@@ -45,9 +45,9 @@ describe('reasoning of a native run',()=>{
   expect(blocks(events)).toEqual([{text:'설정 파일부터 봐야 한다. 그 다음 테스트를 돌린다.',final:true,redacted:false},{text:'목록이 비어 있다.',final:true,redacted:false}]);
   // In order: the reasoning, then the turn's text, then its tool call; the narrative of the first turn is a message of its own.
   const types=events.map(event=>event.type).filter(type=>!['run.usage','session.titled'].includes(type));
-  expect(types).toEqual(['run.queued','run.started','message.thinking','message.delta','message.final','tool.start','tool.result','message.thinking','message.delta','message.final','run.finished']);
-  expect(events.filter(event=>event.type==='message.final').map(event=>event.payload.text)).toEqual(['설정 파일을 먼저 확인하겠습니다.','확인했습니다. 작업 폴더가 비어 있습니다.']);
-  for(const event of events)if(event.type==='message.final'||event.type==='message.delta')expect(String(event.payload.text)).not.toContain('봐야 한다');
+  expect(types).toEqual(['run.queued','run.started','message.thinking','message.delta','message.interim','tool.start','tool.result','message.thinking','message.delta','message.final','run.finished']);
+  expect(events.filter(event=>event.type==='message.interim'||event.type==='message.final').map(event=>event.payload.text)).toEqual(['설정 파일을 먼저 확인하겠습니다.','확인했습니다. 작업 폴더가 비어 있습니다.']);
+  for(const event of events)if(event.type==='message.final'||event.type==='message.interim'||event.type==='message.delta')expect(String(event.payload.text)).not.toContain('봐야 한다');
   // The export shows the reasoning folded, as a quote, before the message it led to.
   const [turn]=buildTurns(input);
   expect(turn!.steps.map(step=>step.kind)).toEqual(['think','say','tool','think','say']);

@@ -8,7 +8,7 @@ import type {NativeChatPlatform,NativeChatSighting} from '@agent-os/contracts/na
 import {RunStatusSource} from './run-status-source.ts';
 import type {NativeChannelGateway,NativeCompletion} from './native-channel.ts';
 import type {IncomingAttachment} from './native-attachments.ts';
-import {activeChildren,activityIcons,childLine,clip,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
+import {activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
 import {balanceFences,clipFenced,discordTables} from './discord-tables.ts';
 import {answerText,newAskToken,typedAnswerText} from './discord-ask.ts';
 import {singleAnswerQuestion} from './native-ask.ts';
@@ -423,6 +423,7 @@ export class ChatCore {
   /** `/pairing` for managers (in a direct chat). */pairing?:{service:ChannelPairing;isManager:(userId:string)=>boolean}|undefined;
   /** Ceiling of automatic answers per chat (default 8 per 60 s). */replyLimit?:{limit:number;ms:number}|undefined;
   /** Failed owner messages (kept for the retry button and /retry), and `/retry [message id]` itself (the channel reads the message again). */
+  /** Whether messages the agent wrote before its tools go to the chat (agent.interimMessages, channels); on when absent. */interim?:(()=>Promise<boolean>)|undefined;
   failures?:ChatFailures|undefined;retry?:((target:ChatTarget,messageId:string|undefined,user:{id:string;name?:string|undefined})=>Promise<string>)|undefined}={}){
   this.budget=new ReplyBudget(options.replyLimit?.limit,options.replyLimit?.ms);
  }
@@ -644,9 +645,11 @@ export class ChatCore {
   let interimWork:Promise<void>=Promise.resolve(),shown=null as string|null;
   const postInterim=(interim:InterimReply)=>{
    interimWork=interimWork.then(async()=>{
+    // Written before tools: unless the owner switched channel messages off (agent.interimMessages), or it answers a steered message.
+    if(interim.interim&&!interim.steers.length&&this.options.interim&&!(await this.options.interim()))return;
     const replyTo=[...interim.steers].reverse().find((id):id is string=>!!id)??(this.#latest.get(runId)||messageId);
     await this.reply(target,interim.text,replyTo||undefined,undefined,this.#guestRuns.has(runId));
-    shown=interim.text.trim();
+    shown=(interim.last??interim.text).trim();
     for(const steer of interim.steers)if(steer)this.#answerSteer(target,runId,steer);
     if(main.terminal)return;
     const old=view;
@@ -658,11 +661,12 @@ export class ChatCore {
     if(!removed){old.set('-# ↪ 진행 상황은 아래에서 이어집니다');await old.flush();}
    }).catch(()=>{report('중간 답변을 보내지 못했습니다.');});
   };
+  const batcher=new InterimBatcher(postInterim);
   const listener=(event:NativeEvent)=>{
    if(event.runId===runId){
     main.apply(event);
     const interim=interims.feed(event);
-    if(interim)postInterim(interim);
+    if(interim)batcher.add(interim);
     if(main.state==='running')this.#runReaction(runId,'working');
     else if(main.state==='queued'&&main.position>0)this.#runReaction(runId,'queued');
     if(event.payload.name==='spawn_agent'&&event.type==='tool.start'&&typeof event.payload.input==='object'&&event.payload.input!==null)tasks.push(spawnTask(event.payload.input as Record<string,unknown>));
@@ -694,8 +698,8 @@ export class ChatCore {
   const ticker=setInterval(()=>{if(Date.now()-drawn>=tick-50)refresh();},tick);
   ticker.unref?.();
   let result:NativeCompletion;
-  try{result=await this.agent.completion(runId,signal);await interimWork;}
-  finally{clearInterval(ticker);unwatch();}
+  try{result=await this.agent.completion(runId,signal);batcher.flush();await interimWork;}
+  finally{batcher.flush();clearInterval(ticker);unwatch();}
   typing.abort();
   if(!main.terminal||main.state!==result.state){main.state=result.state;main.tools.clear();main.pending='';}
   try{

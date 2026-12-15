@@ -3,15 +3,16 @@ import {useQuery} from '@tanstack/react-query';
 import {NativeStats,nativeStatsRanges,nativeUsageSourceLabels,type NativeStatsRange,type NativeUsageBucket,type NativeUsageError,type NativeUsageErrorKind,type NativeUsageGroup,type NativeUsageRequest,type NativeUsageTotals} from '@agent-os/contracts/native-stats';
 import {api} from './api.ts';
 import {Shell} from './shell.tsx';
+import {MetricsHistory} from './metrics-history.tsx';
 import './usage-stats.css';
 
 /*
  * 사용량 통계: tokens and API-equivalent cost of the native agent's model requests per model, provider, account and source, like
  * `omp stats`. Data: GET /api/native-agent/stats (see apps/control/src/native-stats.ts). Charts are plain SVG, no chart library.
  */
-type Section='overview'|'models'|'providers'|'costs'|'requests'|'errors';
+type Section='overview'|'models'|'providers'|'costs'|'requests'|'errors'|'history';
 type ChartMode='requests'|'tokens'|'cost';
-const sections:{key:Section;label:string}[]=[{key:'overview',label:'개요'},{key:'models',label:'모델'},{key:'providers',label:'프로바이더'},{key:'costs',label:'비용'},{key:'requests',label:'요청'},{key:'errors',label:'오류'}];
+const sections:{key:Section;label:string}[]=[{key:'overview',label:'개요'},{key:'models',label:'모델'},{key:'providers',label:'프로바이더'},{key:'costs',label:'비용'},{key:'requests',label:'요청'},{key:'errors',label:'오류'},{key:'history',label:'기록'}];
 const rangeLabels:Record<NativeStatsRange,string>={'1h':'1시간','24h':'24시간','2d':'2일','3d':'3일','7d':'7일','30d':'30일','90d':'90일','all':'전체'};
 const chartModes:{key:ChartMode;label:string}[]=[{key:'requests',label:'요청'},{key:'tokens',label:'토큰'},{key:'cost',label:'비용'}];
 const tokenParts=[{key:'input',label:'캐시 제외 입력',tone:'input'},{key:'cacheRead',label:'캐시 읽기',tone:'read'},{key:'cacheWrite',label:'캐시 쓰기',tone:'write'},{key:'output',label:'출력',tone:'output'}] as const;
@@ -257,9 +258,9 @@ export function UsageStatsPage(){
   <button type="button" className="usage-live" aria-pressed={live} onClick={()=>setLive(value=>!value)} title={live?'15초마다 새로 고칩니다. 누르면 멈춥니다.':'자동 갱신이 멈췄습니다. 누르면 다시 15초마다 새로 고칩니다.'}><i aria-hidden="true"/>실시간</button>
  </div>;
  const counts:Partial<Record<Section,number>>=stats?{models:stats.models.length,providers:stats.providers.length,requests:stats.totals.requests,errors:stats.errors.length}:{};
- return <Shell title="사용량 통계" actions={actions}><div className="usage-stats">
+ return <Shell title="사용량 통계" actions={section==='history'?undefined:actions}><div className="usage-stats">
   <nav className="usage-nav" aria-label="통계 구역">{sections.map(item=><button key={item.key} type="button" aria-pressed={section===item.key} onClick={()=>setSection(item.key)}>{item.label}{counts[item.key]!==undefined&&<span>{number.format(counts[item.key]!)}</span>}</button>)}</nav>
-  <div className="usage-main" aria-busy={query.isFetching}>
+  {section==='history'?<div className="usage-main"><MetricsHistory/></div>:<div className="usage-main" aria-busy={query.isFetching}>
    <p className="usage-status-line" role="status">{stats?<>{rangeLabels[stats.range]} · {fullFormat.format(new Date(stats.from))} – {fullFormat.format(new Date(stats.to))} · {live?'15초마다 갱신':'자동 갱신 멈춤'}</>:query.isLoading?'사용량을 불러오는 중…':''}</p>
    {query.error&&<div className="usage-notice is-error" role="alert"><strong>사용량을 불러오지 못했습니다.</strong> {query.error.message}{stats?' 아래는 마지막으로 받은 값입니다.':''}</div>}
    {stats&&<>
@@ -282,6 +283,6 @@ export function UsageStatsPage(){
      <p>요청 기록은 {stats.retentionDays}일 동안 보관됩니다{stats.since?' (가장 오래된 기록: '+fullFormat.format(new Date(stats.since))+')':''}. 지연·첫 토큰·출력 속도는 측정된 요청만으로 계산합니다.</p>
     </div>
    </>}
-  </div>
+  </div>}
  </div></Shell>;
 }

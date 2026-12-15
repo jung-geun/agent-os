@@ -28,7 +28,7 @@ export function readRequester(value:unknown):NativeRequester|null{
 export function requesterRank(requester:NativeRequester|null|undefined):number{
  if(!requester)return 0;
  if(requester.kind==='owner')return 4;
- if(requester.kind==='automation')return 2;
+ if(requester.kind==='automation')return requester.untrusted===true?0:2;
  if(requester.guest===true)return 0;
  return requester.manager?3:1;
 }

@@ -1,7 +1,7 @@
 import {execFileSync,spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync} from 'node:fs';
-import {chmod,mkdir,mkdtemp,readFile,readlink,realpath,rm,writeFile} from 'node:fs/promises';
+import {chmod,mkdir,mkdtemp,readFile,readlink,realpath,rm,symlink,writeFile} from 'node:fs/promises';
 import {createServer,type IncomingMessage,type Server} from 'node:http';
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
@@ -263,4 +263,50 @@ describe('scripts/install.sh',()=>{
   expect(await readFile(join(scratch,'bin','agentos'),'utf8')).toBe('#!/bin/sh\necho mine\n');
   expect(run.stdout).toContain('바꾸지 않았습니다');
  },60_000);
+
+ it('replaces a link to a source install\'s launcher, records where it pointed and prints how to put it back; other links stay',async()=>{
+  const scratch=join(root,'source-link'),source=join(scratch,'code','agent-os');
+  await mkdir(join(source,'scripts','bin'),{recursive:true});await mkdir(join(scratch,'bin'),{recursive:true});
+  await writeFile(join(source,'scripts','bin','agentos'),'#!/bin/sh\necho source\n');await chmod(join(source,'scripts','bin','agentos'),0o755);
+  await symlink(join(source,'scripts','bin','agentos'),join(scratch,'bin','agentos'));
+  const run=await install({scratch});
+  expect(run.code,run.stderr).toBe(0);
+  expect(await readFile(join(scratch,'bin','agentos'),'utf8')).toContain('agentos-install-launcher');
+  expect((await readFile(join(run.home,'update','cli-previous'),'utf8')).trim()).toBe(join(source,'scripts','bin','agentos'));
+  expect(run.stdout).toContain("되돌리기: ln -sfn '"+join(source,'scripts','bin','agentos')+"' '"+join(scratch,'bin','agentos')+"'");
+  // A link to something that is not an AgentOS launcher is left alone.
+  const other=join(root,'other-link');
+  await mkdir(join(other,'bin'),{recursive:true});await symlink('/usr/bin/true',join(other,'bin','agentos'));
+  const kept=await install({scratch:other});
+  expect(kept.code,kept.stderr).toBe(0);
+  expect(await readlink(join(other,'bin','agentos'))).toBe('/usr/bin/true');
+  expect(kept.stdout).toContain('바꾸지 않았습니다');
+ },60_000);
+
+ it('a home already run by a source install: points to agentos switch-install instead of agentos up (records or the LaunchAgent)',async()=>{
+  // A live service record of another install (this test's own pid stands in for its Control).
+  const scratch=join(root,'owned'),home=join(scratch,'home'),source='/opt/code/agent-os';
+  await mkdir(join(home,'private'),{recursive:true});
+  await writeFile(join(home,'private','control-process.json'),JSON.stringify({pid:process.pid,started:'x',command:'node',executable:'node',entry:source+'/apps/control/src/main.ts',home}));
+  const run=await install({scratch});
+  expect(run.code,run.stderr).toBe(0);
+  expect(run.stdout).toContain('이 홈은 지금 '+source+' 의 소스 설치가 돌리고 있습니다');
+  expect(run.stdout).toContain('agentos switch-install --dry-run');
+  expect(run.stdout).not.toContain('# 시작 (웹 콘솔');
+  // Only a LaunchAgent of this home (no live record): the same.
+  const viaUnit=join(root,'owned-unit'),unitHome=join(viaUnit,'home'),user=join(viaUnit,'user');
+  await mkdir(join(user,'Library','LaunchAgents'),{recursive:true});
+  await writeFile(join(user,'Library','LaunchAgents','ai.agent-os.control.plist'),'<plist><dict><key>ProgramArguments</key><array><string>/node</string><string>/srv/agent-os-dev/scripts/agent-os.ts</string><string>up</string><string>--home</string><string>'+unitHome+'</string></array></dict></plist>');
+  const second=await install({scratch:viaUnit});
+  expect(second.code,second.stderr).toBe(0);
+  expect(second.stdout).toContain('이 홈은 지금 /srv/agent-os-dev 의 소스 설치가 돌리고 있습니다');
+  // A dead record of another install, and a unit of another home: the usual next steps.
+  const free=join(root,'not-owned'),freeHome=join(free,'home');
+  await mkdir(join(freeHome,'private'),{recursive:true});
+  await writeFile(join(freeHome,'private','control-process.json'),JSON.stringify({pid:999999,started:'x',command:'node',executable:'node',entry:source+'/apps/control/src/main.ts',home:freeHome}));
+  const third=await install({scratch:free});
+  expect(third.code,third.stderr).toBe(0);
+  expect(third.stdout).not.toContain('switch-install');
+  expect(third.stdout).toContain('agentos up');
+ },90_000);
 });

@@ -98,9 +98,27 @@ function Otlp({view}:{view:MetricsSettingsView}){
  </section>;
 }
 
+interface HistoryState{enabled:boolean;sizeBytes:number;series:number;samples:number;lastRecordAt:number|null;lastError:string|null;intervalSec:number;maxMB:number;retention:{rawHours:number;minuteDays:number;hourDays:number}}
+const sizeText=(bytes:number)=>bytes>=1048576?(bytes/1048576).toFixed(1)+' MB':Math.max(1,Math.round(bytes/1024))+' KB';
+/** The metrics history's state (apps/control/src/metrics-history.ts); its settings are metrics.history.* (설정 카탈로그, CLI, 채팅). */
+function History(){
+ const query=useQuery({queryKey:['metrics-history','status'],queryFn:()=>api<HistoryState>('/api/metrics/history/status'),refetchInterval:30_000});
+ const state=query.data;
+ return <section className="metrics-section" aria-labelledby="metrics-history-heading">
+  <h3 id="metrics-history-heading">지표 기록 (내장 시계열)</h3>
+  {query.isError&&<p className="error" role="alert">{failure(query.error,'기록 상태를 읽지 못했습니다.')}</p>}
+  {state&&<>
+   <p>상태: {state.enabled?<span className="metrics-ok">기록 중 ({state.intervalSec}초 간격)</span>:'꺼짐'} · 마지막 기록: {state.lastRecordAt?when(new Date(state.lastRecordAt).toISOString()):'없음'}</p>
+   <p>파일 {sizeText(state.sizeBytes)} / 상한 {state.maxMB} MB · 시리즈 {state.series.toLocaleString('ko-KR')}개 · 표본 {state.samples.toLocaleString('ko-KR')}개</p>
+   <p className="metrics-small">보관: 원본 {state.retention.rawHours}시간 → 1분 단위 {state.retention.minuteDays}일 → 1시간 단위 {state.retention.hourDays}일. 설정 <code>metrics.history.enabled</code>·<code>intervalSec</code>·<code>retention</code>·<code>maxMB</code>로 바꿉니다. 그래프는 사용량 통계 앱의 '기록' 구역에 있습니다.</p>
+   {state.lastError&&<p className="error" role="alert">마지막 기록 실패: {state.lastError}</p>}
+  </>}
+ </section>;
+}
+
 export function MetricsSettings(){
  const query=useQuery(metricsSettingsQuery);
  if(query.isPending)return <p role="status">불러오는 중…</p>;
  if(query.isError||!query.data)return <p className="error" role="alert">{failure(query.error,'관측성 설정을 읽지 못했습니다.')}</p>;
- return <div className="metrics-settings"><Token view={query.data}/><Otlp key={query.data.otlp.endpoint??''} view={query.data}/></div>;
+ return <div className="metrics-settings"><Token view={query.data}/><Otlp key={query.data.otlp.endpoint??''} view={query.data}/><History/></div>;
 }

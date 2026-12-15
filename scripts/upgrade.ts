@@ -27,7 +27,7 @@ export function liveRuntime(config:AppConfig,id:string):UpgradeRuntime{
  const gate=async(label:string,args:string[])=>{const result=await node(args);if(result.code!==0)throw new Error(label+' 실패(종료 코드 '+result.code+'):\n'+tail(result.stdout+result.stderr));};
  return {
   // The backup itself quiesces and restarts the stack; the destination sits next to the AgentOS home, never inside it.
-  backup:async()=>{const destination=join(dirname(config.home),'AgentOS Backups','pre-upgrade-'+id.slice(0,8)+'-'+stamp());await createBackup(config,destination,false);return destination;},
+  backup:async()=>{const destination=join(dirname(config.home),'AgentOS Backups','pre-upgrade-'+id.slice(0,8)+'-'+stamp());await mkdir(dirname(destination),{recursive:true,mode:0o700});await createBackup(config,destination,false);return destination;},
   stop:async()=>{
    // The operator check counts isolated runs only; an agent run in progress would be cut off by the restart, so it is waited for instead.
    const db=new Database(config.databasePath);

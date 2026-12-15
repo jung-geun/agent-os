@@ -46,6 +46,7 @@
 | `web.search.provider` | `web-search-routes.ts:55-61` | manager | N | N |
 | `voice.stt`, `voice.tts`, `voice.name` | `native-voice.ts:143-147` | manager | N | N |
 | `metrics.otlp.endpoint` | `metrics-export.ts:246-251` | owner | C | O+A (외부로 지표 송신) |
+| `metrics.history.enabled`, `.intervalSec`, `.retention`, `.maxMB` | `metrics-history.ts` (`metricsHistorySettingRows`) | manager | N | O+A (이 Mac의 SQLite에만 기록, 보관 기간을 줄이면 오래된 기록 삭제) |
 | `workshop.enabled/minToolCalls/dailyLimit/staleDays` | `skill-workshop.ts:424-437` | manager | N | N |
 | `dream.enabled`, `dream.hour` | `agent-vault-dream.ts:243-250` | manager | N | N (Vault 플러그인으로 이동, 키 유지) |
 | `activity.agentAccess`, `activity.vaultJournal` | `activity.ts:62-77` | owner | N | O |

@@ -65,12 +65,14 @@ export function downloadingOptions(options:PackageUpdateWatcherOptions):PackageU
 
 export function describeCheck(check:PackageCheck|null):string{
  if(!check)return '아직 확인한 적이 없습니다.';
- const lines=['마지막 확인: '+check.at+' (채널 '+check.channel+', dist-tag '+check.distTag+')','설치된 버전: '+(check.current??'알 수 없음')];
+ const github=check.source==='github';
+ const lines=['마지막 확인: '+check.at+(github?' (GitHub 릴리스 '+check.distTag.replace(/^github:/,'')+')':' (채널 '+check.channel+', dist-tag '+check.distTag+')'),'설치된 버전: '+(check.current??'알 수 없음')];
  if(check.error)lines.push('확인 실패: '+check.error);
  else if(check.latest===null)lines.push('새 버전을 확인하지 않았습니다(자동 확인이 꺼져 있습니다).');
- else lines.push('레지스트리 최신: '+check.latest+(check.available?' — 새 버전이 있습니다.':' — 최신입니다.'));
+ else lines.push((github?'최신 릴리스: ':'레지스트리 최신: ')+check.latest+(check.available?' — 새 버전이 있습니다.':' — 최신입니다.'));
  if(check.downloaded)lines.push('내려받아 검증해 둔 버전: '+check.downloaded);
- if(check.available)lines.push('적용: 소유자가 터미널에서 `agentos update` 를 실행해야 합니다(채팅에서는 적용하지 않습니다).');
+ if(check.applying)lines.push('자동 적용(update.auto=apply)을 시작했습니다: agentos update --'+(github?'bundle':'tarball')+' (기록: <홈>/update/apply.log, 결과: agentos update status).');
+ else if(check.available)lines.push('적용: 소유자가 터미널에서 `agentos update` 를 실행해야 합니다(채팅에서는 적용하지 않습니다). 자동으로 적용하려면 설정 update.auto=apply.');
  return lines.join('\n');
 }
 
@@ -94,7 +96,8 @@ export function updateTool(deps:UpdateToolDeps,run:NativeRunContext):AgentTool{
     const status=await deps.watcher.status();
     return text(['설치 방식: npm 패키지','업데이트 채널: '+status.settings.channel+', 자동(update.auto): '+status.settings.auto,describeCheck(status.last),status.checking?'(지금 확인 중입니다)':''].filter(Boolean).join('\n'));
    }
-   const check=await(action==='download'?deps.downloader():deps.watcher).checkNow();
+   // Never applies (update.auto=apply is left to the scheduled check and the owner's "check now").
+   const check=action==='download'?await deps.downloader().checkNow({apply:false}):await deps.watcher.checkNow({apply:false});
    const lines=[describeCheck(check)];
    if(action==='download'&&check.available&&!check.downloaded&&!check.error)lines.push('내려받지 못했습니다.');
    return text(lines.join('\n'));

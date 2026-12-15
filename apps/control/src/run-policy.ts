@@ -22,7 +22,7 @@ export const roleRank=(role:RunRole)=>roleOrder.indexOf(role);
 export function roleOf(requester:NativeRequester|null|undefined,channels:ChannelRosters):RunRole{
  if(!requester)return 'guest';
  if(requester.kind==='owner')return 'owner';
- if(requester.kind==='automation')return 'system';
+ if(requester.kind==='automation')return requester.untrusted===true?'guest':'system';
  // A guest let in by <channel>.guestAccess stays a guest whatever the lists say (they are not on them).
  if(requester.guest===true)return 'guest';
  const channel=channels[requester.kind];

@@ -1,6 +1,7 @@
 import {DiscordPanel} from './agent-chat-settings.tsx';
 import {TelegramPanel} from './agent-chat-channels.tsx';
 import './agent-chat.css';
+import './messenger-settings.css';
 
 /**
  * 제어판 › 메신저 연결: Discord, Telegram and Slack (bot tokens, allowed users and managers, allowed server channels and forums,

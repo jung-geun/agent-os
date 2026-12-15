@@ -234,7 +234,7 @@ export class OntologySources {
    if(event.agent_id!==source.native_id||!this.matches(grant.scope,event.agent_id,event.session_id))continue;
    if(event.type==='message.delta'||event.type==='runner.run.state'||/thinking|reasoning|checkpoint/.test(event.type)){skipped++;continue;}
    if(typeof event.user_text==='string')items.push({source_key:'user:'+seq,kind:'pi_message',actor:'user',text:event.user_text,metadata:{...metadata,complete:true},observed_at:at});
-   if(event.type==='message.final'||event.type==='message.user'){
+   if(event.type==='message.final'||event.type==='message.interim'||event.type==='message.user'){
     const text=typeof p.text==='string'?p.text:typeof p.content==='string'?p.content:typeof p.message==='string'?p.message:null;
     if(text!==null)items.push({source_key:'event:'+seq,kind:'pi_message',actor:event.type==='message.user'?'user':'assistant',text,metadata:{...metadata,complete:true},observed_at:at});else skipped++;
    }else if(event.type==='run.created'||event.type==='run.queued'){

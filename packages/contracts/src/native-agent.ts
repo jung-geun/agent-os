@@ -121,7 +121,8 @@ export const NativeRequester=z.discriminatedUnion('kind',[
  z.object({kind:z.literal('discord'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict(),
  z.object({kind:z.literal('telegram'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict(),
  z.object({kind:z.literal('slack'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict(),
- z.object({kind:z.literal('automation'),id:z.string().max(100)}).strict(),
+ /** `untrusted`: the run works on text from outside (a webhook, a feed) and is a guest (docs/hooks-webhooks.md): chat only unless the owner allowed more. */
+ z.object({kind:z.literal('automation'),id:z.string().max(100),untrusted:z.literal(true).optional()}).strict(),
 ]);
 export type NativeRequester=z.infer<typeof NativeRequester>;
 export const NativeSession=z.object({
@@ -173,11 +174,13 @@ export type NativeRun=z.infer<typeof NativeRun>;
 /** `run.retry`: a child agent's attempt failed and it starts again with more reasoning effort, a stronger model or another account. */
 /** `run.compacted` (automatic or `/compact`) carries a NativeCompactionRecord, `run.compaction_failed` a NativeCompactionFailure (native-compaction). */
 /**
+ * `message.interim` is what the agent said before it called tools in the same reply (`text`; `web:false` when the owner switched it off for
+ * the web console, agent.interimMessages); the text a reply ends on is `message.final`. Both count as the agent's words.
  * `message.thinking` is reasoning the model showed while it worked, recorded in batches like `message.delta`: `text` adds to the
  * current reasoning, `final` closes it, `redacted` (with empty text) means the provider kept it hidden (encrypted, redacted, no summary).
  * It is never part of a final answer and never goes back into the model's context.
  */
-export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected']);
+export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected']);
 /**
  * `run.question`: a question asked with ask_user wait:false (the run goes on) changed state: payload `askId`, `state` ("asked" with
  * `toolCallId` and `ask`; "answered" with `delivered` "run" (put into the working run) or "next" (started the next run); "refused"

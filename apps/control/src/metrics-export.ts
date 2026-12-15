@@ -49,6 +49,8 @@ export interface MetricsSources {
  quota():Promise<NativeUsages|null>;
  /** Aggregate host numbers (SystemMetricsService.status: no public address, no processes). */
  system():Promise<SystemMetrics|null>;
+ /** More families (the metrics history's own state); a failure only drops them. */
+ extra?():Promise<MetricFamily[]>;
 }
 export interface MetricsStore {get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}
 export interface MetricsRouteDeps {
@@ -166,6 +168,7 @@ export async function collectFamilies(sources:MetricsSources,version:string,now:
  sys('agentos_disk_free_bytes','Free space of the disk that holds the AgentOS home.',host?.disk?.availableBytes);
  sys('agentos_process_resident_memory_bytes','Resident memory of the Control process.',system?.control.rssBytes);
  sys('agentos_process_uptime_seconds','Uptime of the Control process.',system?.control.uptimeSeconds);
+ if(sources.extra)try{families.push(...await sources.extra());}catch{/* optional */}
  families.push({name:'agentos_metrics_source_up',help:'1 when the data source of the export answered, 0 when it failed (its metrics are then empty).',type:'gauge',samples:up});
  return families;
 }

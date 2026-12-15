@@ -48,7 +48,7 @@ export function buildTurns({runs,events}:ExportInput):Turn[]{
   if(!turn)continue;
   const payload=event.payload;
   switch(event.type){
-   case 'message.final':if(typeof payload.text==='string')turn.steps.push({kind:'say',text:payload.text});break;
+   case 'message.final':case 'message.interim':if(typeof payload.text==='string')turn.steps.push({kind:'say',text:payload.text});break;
    case 'message.thinking':{
     const last=turn.steps.at(-1),text=typeof payload.text==='string'?payload.text:'';
     if(last?.kind==='think'&&last.open)last.text+=text;
@@ -138,7 +138,7 @@ export function trajectorySteps({runs,events}:ExportInput):TrajectoryStep[]{
      if(payload.final===true&&lines.at(-1)?.type==='thinking')closed.add(lines.at(-1)!); // closed: later thinking starts a new line
      break;
     }
-    case 'message.final':if(typeof payload.text==='string'){const total=tokens.get(event.runId);lines.push({role:'assistant',type:'message',result:maskedText(payload.text,8000),...total!==undefined?{tokens:total}:{},...base(event.runId,ts)});}break;
+    case 'message.final':case 'message.interim':if(typeof payload.text==='string'){const total=tokens.get(event.runId);lines.push({role:'assistant',type:'message',result:maskedText(payload.text,8000),...total!==undefined?{tokens:total}:{},...base(event.runId,ts)});}break;
     case 'tool.start':{
      const line:Omit<TrajectoryStep,'step'>={role:'assistant',type:'tool_call',name:String(payload.name),args:maskedArgs(payload.input),...base(event.runId,ts)};
      open.set(String(payload.toolCallId),line);lines.push(line);break;

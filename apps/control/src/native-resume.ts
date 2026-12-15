@@ -222,11 +222,11 @@ export class NativeResume {
  private async rebuilt(sessionId:string):Promise<string>{
   const db=this.host.db;
   const [first]=await db.sql`SELECT prompt FROM native_runs WHERE session_id=${sessionId} ORDER BY created_at,rowid LIMIT 1`;
-  const events=(await db.sql`SELECT type,payload FROM native_events WHERE session_id=${sessionId} AND type IN ('tool.start','tool.result','message.final') ORDER BY seq DESC LIMIT 400`).reverse().map(row=>({type:String(row.type),payload:json(row.payload)}));
+  const events=(await db.sql`SELECT type,payload FROM native_events WHERE session_id=${sessionId} AND type IN ('tool.start','tool.result','message.final','message.interim') ORDER BY seq DESC LIMIT 400`).reverse().map(row=>({type:String(row.type),payload:json(row.payload)}));
   let todos='',last='';
   const calls=new Map<string,{name:string;about:string;result?:string}>(),order:string[]=[];
   for(const {type,payload} of events){
-   if(type==='message.final'&&typeof payload.text==='string')last=payload.text;
+   if((type==='message.final'||type==='message.interim')&&typeof payload.text==='string')last=payload.text;
    const callId=String(payload.toolCallId??''),name=String(payload.name??'tool');
    if(type==='tool.start'){
     const input=json(payload.input);

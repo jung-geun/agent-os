@@ -25,7 +25,7 @@ export interface AutomationAgent {
  createSession(input:{title:string}):Promise<{id:string}>;
  getSession(id:string):Promise<unknown>;
  /** `requester` marks the run as an automation's (never a manager: it cannot change AgentOS settings). */
- submit(sessionId:string,input:{message:string;idempotencyKey:string},requester?:{kind:'automation';id:string}):Promise<{runId:string}>;
+ submit(sessionId:string,input:{message:string;idempotencyKey:string},requester?:{kind:'automation';id:string;untrusted?:true}):Promise<{runId:string}>;
  completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
  /** Pins a conversation to a model (the action's connectionId + model). */
  setSessionModel?(sessionId:string,input:{connectionId:string;model:string}):Promise<unknown>;

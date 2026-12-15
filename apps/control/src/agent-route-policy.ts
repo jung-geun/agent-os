@@ -400,6 +400,19 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/automations/:id/webhook-secret','deny'],
  // Inbound webhooks: public by design (the hook's own secret/signature decides, see automation-hooks.ts); agent credentials never use it.
  ['POST','/api/hooks/in/:hookId','deny'],
+ // OpenClaw-compatible hooks (hooks-gateway.ts): public ingress decided by the dedicated hooks token (off by default); owner management below.
+ ['POST','/hooks','deny'],
+ ['POST','/hooks/*','deny'],
+ ['GET','/hooks/*','deny'],
+ ['PUT','/hooks/*','deny'],
+ ['PATCH','/hooks/*','deny'],
+ ['DELETE','/hooks/*','deny'],
+ ['GET','/api/hooks-gateway','deny'],
+ ['PUT','/api/hooks-gateway/settings','deny'],
+ ['POST','/api/hooks-gateway/token','deny'],
+ ['DELETE','/api/hooks-gateway/token','deny'],
+ ['PUT','/api/hooks-gateway/mappings/:id','deny'],
+ ['DELETE','/api/hooks-gateway/mappings/:id','deny'],
  // The installation owner's local terminal client (agentos CLI/TUI, cli-routes.ts): loopback + private-dir token only, never agents.
  ['GET','/api/cli/overview','deny'],
  ['GET','/api/cli/sessions','deny'],
@@ -424,6 +437,9 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  // Observability export (metrics-export.ts): owner, metrics token or direct loopback scrape only; never agents.
  ['GET','/metrics','deny'],
  ['GET','/api/metrics/settings','deny'],
+ ['GET','/api/metrics/query','deny'],
+ ['GET','/api/metrics/series','deny'],
+ ['GET','/api/metrics/history/status','deny'],
  ['POST','/api/metrics/token','deny'],
  ['DELETE','/api/metrics/token','deny'],
  ['PUT','/api/metrics/otlp','deny'],

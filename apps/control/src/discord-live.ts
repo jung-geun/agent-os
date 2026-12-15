@@ -149,6 +149,8 @@ export class RunFold {
    case 'run.started':this.state='running';this.startedAt??=eventTime(event);break;
    case 'message.delta':this.pending+=text;break;
    case 'message.final':this.lastText=text;this.pending='';break;
+   // Posted as a message of its own (interim replies): not repeated in the live view.
+   case 'message.interim':this.pending='';break;
    case 'tool.start':{
     const name=typeof payload.name==='string'?payload.name:'tool';
     if(name==='todo_write'){const list=NativeTodoList.safeParse(payload.input);if(list.success)this.todos=list.data.todos;}
@@ -212,7 +214,32 @@ export function isInterimReply(text:string){
  * A reply the agent wrote while its run goes on: `text` is the whole assistant text of that turn, `steers` the owner messages it
  * answers (the messages steered in before the model read them; null for one steered in elsewhere, such as the web).
  */
-export interface InterimReply {text:string;steers:(string|null)[]}
+export interface InterimReply {text:string;steers:(string|null)[];
+ /** Written before tools in the same reply (a `message.interim` event): shown unless the owner switched channel messages off. */
+ interim?:boolean;
+ /** The text of the newest message merged into this one (the run's final answer is compared with it). */
+ last?:string}
+/** How long interim messages that follow each other are held to go as one message (a test sets it to 0). */
+export const interimBatch={ms:2000,maxChars:1800};
+/** Holds interim messages for `interimBatch.ms` after the last one and sends those that came in that time as one; `flush` sends what is held. */
+export class InterimBatcher {
+ #held:InterimReply|null=null;
+ #timer:NodeJS.Timeout|undefined;
+ constructor(readonly send:(reply:InterimReply)=>void){}
+ add(reply:InterimReply){
+  const held=this.#held;
+  this.#held=held?{text:held.text.trimEnd()+'\n\n'+reply.text.trimStart(),steers:[...held.steers,...reply.steers],last:reply.last??reply.text,...held.interim&&reply.interim?{interim:true}:{}}:reply;
+  clearTimeout(this.#timer);this.#timer=undefined;
+  if(interimBatch.ms<=0||this.#held.text.length>=interimBatch.maxChars){this.flush();return;}
+  this.#timer=setTimeout(()=>this.flush(),interimBatch.ms);
+  this.#timer.unref?.();
+ }
+ flush(){
+  clearTimeout(this.#timer);this.#timer=undefined;
+  const held=this.#held;this.#held=null;
+  if(held)this.send(held);
+ }
+}
 /**
  * Picks the intermediate replies out of a run's events, as the web shows them: assistant text that is followed by more work (a tool,
  * another turn) rather than by the end of the run, whose text is the final answer. Such a text is a reply when it is the first text the
@@ -231,6 +258,14 @@ export class InterimReplies {
   switch(event.type){
    case 'run.steered':(this.#streaming?this.#late:this.#armed).push(this.steerRef(event.payload.key));return null;
    case 'message.delta':case 'message.thinking':{const out=this.#confirm();this.#streaming=true;return out;}
+   // Written before tools in the same reply: known to be an interim message at once.
+   case 'message.interim':{
+    const out=this.#confirm(),text=typeof event.payload.text==='string'?event.payload.text:'';
+    this.#streaming=false;
+    const steers=this.#armed.splice(0);
+    this.#armed.push(...this.#late.splice(0));
+    return text.trim()?{text,steers,interim:true}:out;
+   }
    case 'message.final':{
     const out=this.#confirm(),text=typeof event.payload.text==='string'?event.payload.text:'';
     if(text.trim())this.#candidate={text,steers:this.#armed.splice(0)};

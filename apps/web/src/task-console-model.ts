@@ -15,6 +15,8 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  // Reasoning the model showed: `final` closes it, `redacted` says the provider kept it hidden.
  z.object({type:z.literal('message.thinking'),payload:z.object({text:z.string(),final:extra,redacted:extra})}),
  z.object({type:z.literal('message.final'),payload:text}),
+ // What the agent said before its tools in the same reply: its own bubble in the conversation (`web:false`: the owner switched it off).
+ z.object({type:z.literal('message.interim'),payload:z.object({text:z.string(),web:extra})}),
  z.object({type:z.literal('tool.start'),payload:tool.extend({input:z.unknown()})}),
  z.object({type:z.literal('tool.result'),payload:tool.extend({isError:z.boolean(),durationMs:count.nullable(),summary:z.string(),sources:z.unknown().optional(),exitCode:extra})}),
  z.object({type:z.literal('run.usage'),payload:z.object({contextTokens:count,contextWindow:count,totalTokens:count,turns:count})}),
@@ -207,6 +209,7 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     break;
    }
    case 'message.final':closeThinking(fold.timeline);fold.timeline.push({kind:'text',id:'text-'+event.seq,text:event.payload.text});fold.pending='';break;
+   case 'message.interim':closeThinking(fold.timeline);if(event.payload.web!==false&&event.payload.text.trim())fold.timeline.push({kind:'text',id:'text-'+event.seq,text:event.payload.text});fold.pending='';break;
    case 'run.steered':fold.timeline.push({kind:'owner',id:'owner-'+event.seq,text:event.payload.text,at:event.at,...event.payload.attachments?.length?{attachments:event.payload.attachments}:{},...event.payload.sender?{sender:event.payload.sender}:{}});break;
    case 'tool.start':{
     const {toolCallId:id,name,input}=event.payload;

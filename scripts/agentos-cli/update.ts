@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {PACKAGE_NAME,PackageVersion,UpdateChannel,channelDistTag,hostPackagePlatform} from '@agent-os/contracts/npm-package';
 import {compareSemver,downloadTarball,fetchPackument,pickRegistry,resolveTarget,verifyIntegrity,type FetchLike,type PackageVersionEntry} from '../../apps/control/src/package-registry.ts';
 import {containerUpdateMessage,detectInstallMethod,hostEditionProbe} from '../../apps/control/src/edition.ts';
+import {downloadBundle,fetchBundleRelease,isBundleRelease,releaseRepo} from '../../apps/control/src/release-bundles.ts';
 import {linkWorkspace,listReleases,materializeNatives,pruneReleases,readCurrent,readPackageInfo,readState,readUpdateSettings,releasePrefix,releaseRoot,releasesDir,safeVersion,switchCurrent,updateDir,updateState,verifyManifest,withUpdateLock,writeUpdateSettings} from './package-release.ts';
 
 /*
@@ -58,7 +59,16 @@ export function defaultServices(home:string,run:CommandRunner=defaultRunner,env:
  const cli=releaseCli(home,run,env);
  const check=async(root:string,args:string[],what:string)=>{const result=await cli(root,args);if(result.code!==0)throw new Error(what+' 실패 (exit '+result.code+'):\n'+tail(result.stderr||result.stdout));};
  return {
-  running:async()=>{for(const name of ['supervisor','control'])if(await lstat(join(home,'private',name+'-process.json')).then(()=>true,()=>false))return true;return false;},
+  // Only this home's releases count: services another install (a source checkout) runs are not stopped or started by an update,
+  // which then only switches <home>/current (agentos switch-install moves the services over).
+  running:async()=>{
+   const mine=[join(home,'current')+'/',join(home,'releases')+'/',await realpath(join(home,'releases')).then(path=>path+'/',()=>null)].filter((item):item is string=>Boolean(item));
+   for(const name of ['supervisor','control']){
+    const entry=await readFile(join(home,'private',name+'-process.json'),'utf8').then(text=>String((JSON.parse(text) as {entry?:unknown}).entry??''),()=>null);
+    if(entry!==null&&(!entry.startsWith('/')||mine.some(prefix=>entry.startsWith(prefix))))return true;
+   }
+   return false;
+  },
   stop:root=>check(root,['down'],'서비스 정지 (agentos down)'),
   start:async root=>{await restartServiceManager(home,root,run,env);await check(root,['up'],'서비스 시작 (agentos up)');},
   healthy:async timeoutMs=>{
@@ -97,6 +107,22 @@ export async function serviceDefinition(home:string,env:NodeJS.ProcessEnv=proces
  return null;
 }
 
+// ---- read-only looks at the Control database (node:sqlite, never written) ----
+/** Rows of a read-only query on private/agent-os.db; null when there is no database or it cannot be read. */
+export async function readDatabase<T>(home:string,query:(db:import('node:sqlite').DatabaseSync)=>T):Promise<T|null>{
+ const path=join(home,'private','agent-os.db');
+ if(!await stat(path).then(info=>info.isFile(),()=>false))return null;
+ const {DatabaseSync}=await import('node:sqlite');
+ let db:import('node:sqlite').DatabaseSync|undefined;
+ try{db=new DatabaseSync(path,{readOnly:true});return query(db);}catch{return null;}finally{try{db?.close();}catch{/* closed */}}
+}
+/** Agent (native) runs queued or running — the upgrade runner's own check before it stops AgentOS (scripts/upgrade.ts). */
+export const activeAgentRuns=(home:string)=>readDatabase(home,db=>{try{return Number((db.prepare("SELECT count(*) AS n FROM native_runs WHERE state IN ('queued','running')").get() as {n?:number}|undefined)?.n??0);}catch{return 0;}});
+/** Migrations the database has applied (aos_migrations), or null. */
+export const appliedMigrations=(home:string)=>readDatabase(home,db=>(db.prepare('SELECT name FROM aos_migrations ORDER BY name').all() as {name:string}[]).map(row=>row.name));
+/** packages/db/migrations/*.sql of an install, sorted. */
+export async function migrationFiles(root:string):Promise<string[]>{return (await readdir(join(root,'packages','db','migrations')).catch(()=>[] as string[])).filter(name=>name.endsWith('.sql')).sort();}
+
 // ---- database snapshot around the switch ----
 const dbFiles=['agent-os.db','agent-os.db-wal','agent-os.db-shm'];
 const fileHash=async(path:string)=>readFile(path).then(bytes=>createHash('sha256').update(bytes).digest('hex'),()=>null);
@@ -131,23 +157,27 @@ export async function packageCommand(argv:readonly string[],deps:UpdateDeps):Pro
    case 'migrate-to-package':{const {migrateCommand}=await import('./package-migrate.ts');return await migrateCommand(rest,deps);}
    case 'package':return await verifyCommand(rest,deps);
    case 'service':{const {serviceCommand}=await import('./package-setup.ts');return await serviceCommand(rest,deps);}
+   case 'switch-install':{const {switchInstallCommand}=await import('./switch-install.ts');return await switchInstallCommand(rest,deps);}
    default:deps.io.err('알 수 없는 명령: '+command);return 2;
   }
  }catch(error){deps.io.err('agentos '+command+': '+describe(error));return 1;}
 }
 
-const updateOptions={check:{type:'boolean'},yes:{type:'boolean',short:'y'},rollback:{type:'boolean'},channel:{type:'string'},version:{type:'string'},registry:{type:'string'},tarball:{type:'string'},bundle:{type:'string'},
+const updateOptions={check:{type:'boolean'},yes:{type:'boolean',short:'y'},rollback:{type:'boolean'},channel:{type:'string'},version:{type:'string'},registry:{type:'string'},tarball:{type:'string'},bundle:{type:'string'},auto:{type:'boolean'},
  json:{type:'boolean'},home:{type:'string'},'health-timeout':{type:'string'},keep:{type:'string'},help:{type:'boolean',short:'h'}} as const;
 export const updateUsage=`agentos update — npm 패키지로 설치한 AgentOS 업데이트 (docs/install.md)
 
   agentos update                    채널의 새 버전을 받아 적용 (터미널이면 확인을 묻고, 아니면 --yes 필요)
   agentos update --check            새 버전이 있는지만 확인
+                                    GitHub 릴리스 번들로 설치했으면(install.sh) 새 버전은 GitHub 릴리스(AGENTOS_RELEASE_REPO, 기본 jung-geun/agent-os)의
+                                    이 플랫폼 번들과 SHA256SUMS 에서, 아니면 npm 레지스트리의 채널 태그에서 찾습니다
   agentos update --channel beta     채널을 바꾸고(저장) 그 채널 기준으로 확인/적용. stable=latest 태그, beta=beta 태그
   agentos update --version X        특정 버전으로 (내리기도 가능). <홈>/releases/X 가 이미 있으면(install.sh가 받아 둠) 그것으로 전환
   agentos update --bundle FILE      GitHub 릴리스 번들(agentos-<버전>-<플랫폼>.tar.gz, scripts/install.sh가 받는 것)로 — 레지스트리 없이
   agentos update --rollback         바로 전 릴리스로 되돌리기
   agentos update status [--json]    현재·이전 버전, 채널, 마지막 확인과 결과
-  옵션: --yes  --registry URL  --tarball FILE(이미 받은 tgz, 레지스트리 무결성 대신 manifest로 검증)  --health-timeout 초(기본 180)  --keep N(보관 릴리스, 기본 3)`;
+  옵션: --yes  --registry URL  --tarball FILE(이미 받은 tgz, 레지스트리 무결성 대신 manifest로 검증)  --health-timeout 초(기본 180)  --keep N(보관 릴리스, 기본 3)
+        --auto  update.auto=apply 가 시작한 적용: 에이전트 작업 중이면 아무것도 바꾸지 않고 끝냄, 두 번 되돌려진 버전은 건너뜀`;
 
 async function updateCommand(argv:readonly string[],deps:UpdateDeps):Promise<number>{
  const {values,positionals}=parseArgs({args:[...argv],allowPositionals:true,strict:true,options:updateOptions});
@@ -164,10 +194,10 @@ async function updateCommand(argv:readonly string[],deps:UpdateDeps):Promise<num
  if(method!=='npm')throw new Error('이 AgentOS는 소스 설치('+deps.root+')입니다. 소스 설치는 agentos_upgrade·릴리스 태그로 업데이트합니다. npm 패키지로 옮기려면: agentos migrate-to-package --dry-run');
  if(values.rollback)return await withUpdateLock(home,()=>rollback(deps,Boolean(values.yes),Number(values['health-timeout']??180)*1000));
  return await withUpdateLock(home,()=>update(deps,{check:Boolean(values.check),yes:Boolean(values.yes),channel:values.channel as UpdateChannel|undefined,version:values.version,registry:values.registry,tarball:values.tarball,
-  bundle:values.bundle,json:Boolean(values.json),healthMs:Number(values['health-timeout']??180)*1000,keep:Number(values.keep??3)}));
+  bundle:values.bundle,json:Boolean(values.json),healthMs:Number(values['health-timeout']??180)*1000,keep:Number(values.keep??3),auto:Boolean(values.auto)}));
 }
 
-interface UpdateRequest {check:boolean;yes:boolean;channel:UpdateChannel|undefined;version:string|undefined;registry:string|undefined;tarball:string|undefined;bundle?:string|undefined;json:boolean;healthMs:number;keep:number}
+interface UpdateRequest {check:boolean;yes:boolean;channel:UpdateChannel|undefined;version:string|undefined;registry:string|undefined;tarball:string|undefined;bundle?:string|undefined;json:boolean;healthMs:number;keep:number;auto?:boolean}
 async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
  const {home,io}=deps,now=deps.now??Date.now,stamp=()=>new Date(now()).toISOString(),run=deps.run??defaultRunner,env=deps.env??process.env;
  const current=await readCurrent(home);
@@ -191,6 +221,21 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
   const tarball=resolve(request.tarball),info=await packageJsonInTarball(tarball,run);
   if(info.name!==current.name)throw new Error('tarball은 '+info.name+' 패키지입니다 (설치된 것: '+current.name+').');
   target={version:info.version,entry:null,tarball};
+ }else if(!request.registry&&isBundleRelease(home,current.version)){
+  // A release-bundle install (scripts/install.sh): new versions are GitHub releases, not an npm registry (release-bundles.ts).
+  const release=await fetchBundleRelease({env,fetch:deps.fetch,version:request.version??null}).catch(error=>{
+   throw new Error(describe(error)+'\nGitHub 릴리스 번들로 설치한 AgentOS입니다 ('+releaseRepo(env)+'). GitHub에 닿지 않으면: 설치 명령(install.sh)을 다시 실행해 새 버전을 <홈>/releases에 받아 두고 agentos update --version <버전>, 또는 받은 파일로 agentos update --bundle agentos-<버전>-<플랫폼>.tar.gz');
+  });
+  await updateState(home,value=>({...value,lastCheckAt:stamp(),latest:request.version?value.latest:{channel,version:release.version}}));
+  const already=await lstat(join(releasePrefix(home,release.version),'bundle.json')).then(()=>true,()=>false)&&release.version!==current.version&&(await verifyManifest(releaseRoot(home,release.version,current.name))).ok;
+  if(release.version===current.version||compareSemver(release.version,current.version)<=0&&!request.version||request.check||already){
+   target={version:release.version,entry:null,tarball:null,...already?{preinstalled:true}:{}};
+  }else{
+   const got=await downloadBundle(release,join(updateDir(home),'cache'),{env,fetch:deps.fetch});
+   if(!request.json)io.out('· '+release.asset.name+(got.reused?' (받아 둔 파일, SHA256SUMS 확인)':' 내려받음 ('+Math.round(got.bytes/1048576)+' MB, SHA256SUMS 확인)')+' — GitHub '+release.repo+' '+release.tag);
+   target={version:release.version,entry:null,tarball:null,bundle:got.path};
+  }
+  registry='github:'+releaseRepo(env);
  }else{
   registry=await pickRegistry({explicit:request.registry,remembered:state.registry,env});
   const fromBundle=await lstat(join(releasePrefix(home,current.version),'bundle.json')).then(()=>true,()=>false);
@@ -203,14 +248,15 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
   await updateState(home,value=>({...value,registry,lastCheckAt:stamp(),latest:request.version?value.latest:{channel,version:resolved.version}}));
  }
  if(!safeVersion(target.version))throw new Error('쓸 수 없는 버전 이름: '+target.version);
- const explicit=Boolean(request.version||request.tarball||request.bundle);
+ // Files handed in by the update.auto=apply check (--auto) are not an owner's explicit choice: rolled-back versions stay skipped.
+ const explicit=Boolean(request.version||(request.tarball||request.bundle)&&!request.auto);
  const newer=compareSemver(target.version,current.version)>0;
  if(target.version===current.version){
   const message='최신입니다: '+current.name+'@'+current.version+(explicit?'':' ('+channel+' 채널)');
   if(!request.check)await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:current.version,outcome:'up_to_date',error:null}}));
   io.out(request.json?json({state:'up_to_date',current:current.version,channel}):message);return 0;
  }
- if(!explicit&&!newer){io.out(request.json?json({state:'up_to_date',current:current.version,latest:target.version,channel}):'최신입니다: 설치된 '+current.version+' ≥ '+channel+' 채널의 '+target.version);return 0;}
+ if(!explicit&&!newer){io.out(request.json?json({state:'up_to_date',current:current.version,latest:target.version,channel}):'최신입니다: 설치된 '+current.version+' ≥ '+(registry?.startsWith('github:')?registry.slice(7)+' 최신 릴리스':channel+' 채널')+'의 '+target.version);return 0;}
  if(!explicit&&(state.rolledBack[target.version]??0)>=2){io.out(target.version+'은(는) 두 번 되돌려져서 자동으로는 다시 시도하지 않습니다. 직접 하려면: agentos update --version '+target.version);return 0;}
  if(request.check){
   io.out(request.json?json({state:'available',current:current.version,latest:target.version,channel,registry}):'새 버전: '+current.name+' '+current.version+' → '+target.version+' ('+channel+' 채널). 적용: agentos update');
@@ -223,6 +269,15 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
  }
  const services=deps.services??defaultServices(home,run,env);
  const step=(text:string)=>{if(!request.json)io.out('· '+text);};
+ // update.auto=apply: like the upgrade runner, never cut an agent's work off; the next check tries again. Nothing is changed.
+ if(request.auto){
+  const busy=await activeAgentRuns(home);
+  if(busy){
+   const message='에이전트 작업 '+busy+'개가 진행 중이라 '+target.version+' 자동 적용을 미뤘습니다 (다음 확인 때 다시 시도). 아무것도 바꾸지 않았습니다.';
+   await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:message}}));
+   io.out(request.json?json({state:'deferred',reason:'agent_busy',runs:busy}):message);return 3;
+  }
+ }
  // 1. Download and verify.
  await mkdir(join(updateDir(home),'cache'),{recursive:true,mode:0o700});
  let tarball=target.tarball;
@@ -266,6 +321,9 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
   }
  }catch(error){if(!target.preinstalled)await rm(staging,{recursive:true,force:true});await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:describe(error).slice(0,1000)}}));throw error;}
  const newRoot=releaseRoot(home,target.version,current.name);
+ // New database migrations are applied by the new release when it starts: the snapshot below is what a rollback puts back.
+ const known=new Set(await migrationFiles(current.root)),added=(await migrationFiles(newRoot)).filter(name=>!known.has(name));
+ if(added.length)step('새 DB 마이그레이션 '+added.length+'개 ('+added.slice(0,4).join(', ')+(added.length>4?' …':'')+'): 적용 전 DB 스냅샷을 남기고, 실패하면 되돌립니다');
  // 4. Switch: stop (old code), snapshot, link, start (new code), health.
  const wasRunning=await services.running();
  if(wasRunning){step('서비스 정지 ('+current.version+') …');try{await services.stop(current.root);}catch(error){await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:describe(error).slice(0,1000)}}));throw new Error(describe(error)+'\n아무것도 바꾸지 않았습니다 (새 릴리스는 '+newRoot+'에 준비됨). 진행 중인 작업이 끝난 뒤 다시 하세요.');}}
@@ -364,7 +422,7 @@ export async function statusCommand(deps:UpdateDeps,asJson:boolean):Promise<numb
  const lines=['설치 방식: '+(installMethod==='npm'?'npm 패키지':installMethod==='container'?'Docker 이미지 (이미지 교체로 업데이트)':'소스')+' · 이 명령: '+root,
   '현재: '+(current?current.version+' ('+current.root+')':'없음 — agentos setup 필요'),
   '이전: '+(state.previous??'없음')+' · 보관 릴리스: '+(releases.join(', ')||'없음'),
-  '채널: '+settings.channel+' (dist-tag '+channelDistTag[settings.channel]+') · 자동: '+settings.auto+' · 레지스트리: '+(state.registry??'기본(npm 설정)'),
+  isBundleRelease(home,current?.version)?'업데이트 출처: GitHub 릴리스 '+releaseRepo(env)+' (릴리스 번들 설치) · 자동: '+settings.auto:'채널: '+settings.channel+' (dist-tag '+channelDistTag[settings.channel]+') · 자동: '+settings.auto+' · 레지스트리: '+(state.registry??'기본(npm 설정)'),
   '마지막 확인: '+(report.lastCheckAt??'없음')+(report.latest?' · 최신: '+report.latest:''),
   '마지막 결과: '+(state.last?state.last.at.slice(0,16).replace('T',' ')+' '+(state.last.from??'?')+' → '+(state.last.to??'?')+' '+state.last.outcome+(state.last.error?' ('+state.last.error.split('\n')[0]!.slice(0,160)+')':''):'없음'),
   '서비스 정의: '+(definition?definition.path+(definition.forHome?'':' (다른 홈)')+(definition.usesCurrent?' → current':' → '+(definition.program??'?')):'없음 (agentos service install 로 로그인 시 자동 시작)'),

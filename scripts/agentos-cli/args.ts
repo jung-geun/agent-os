@@ -48,6 +48,11 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos service install|uninstall  로그인 시 자동 시작 (macOS LaunchAgent / Linux systemd 사용자 유닛)
   agentos package verify [--json] 이 릴리스의 manifest·의존성·네이티브 도우미 점검
   agentos migrate-to-package --dry-run  소스 설치를 npm 패키지로 옮길 때 바뀌는 것 (실행하지 않음)
+  agentos switch-install [--dry-run] [--yes] [--stop-active] [--backup full|db] [--revert]
+                                  이 홈을 돌리는 소스 설치를 이 릴리스 번들 설치로 옮기기 (점검 → 백업 → 정지 → 서비스 정의 교체 →
+                                  번들로 시작 → 헬스 확인, 실패하면 자동 되돌림). 먼저 --dry-run (agentos switch-install --help)
+  agentos switch-install --export DIR [--partial] | --import DIR [--dry-run] [--start]
+                                  다른 홈·기계로 데이터 옮기기 (DB·비공개 설정·비밀값·vault·대화 기록; 빠지는 것은 export.json 에)
   agentos term [list] [--json]    에이전트 터미널(herdr-core) 목록과 상태
   agentos term attach TARGET      이 터미널 창에서 그 터미널에 붙기 (hc attach, Ctrl+\\ 로 떼기)
   agentos term open TARGET        이 Mac의 터미널 앱(terminal.viewer 설정: Ghostty/iTerm/Terminal.app) 새 창으로 열기

@@ -18,6 +18,7 @@ import {MetricsSettings} from './metrics-settings.tsx';
 import {RemoteVmSettings} from './remote-vm.tsx';
 import {LoginSecuritySettings} from './login-security.tsx';
 import {ApiTokensSettings} from './api-tokens.tsx';
+import {HooksSettings} from './webhooks-settings.tsx';
 import {MessengerSettings} from './messenger-settings.tsx';
 import {PluginsPanel,pluginStateLabels} from './plugins-panel.tsx';
 import {PluginAppView,pluginListQuery} from './plugin-apps.tsx';
@@ -43,6 +44,7 @@ const useHostResources:LiveStatus=()=>status(useQuery<{items:{revoked_at:string|
 const useRemoteAccess:LiveStatus=()=>status(useQuery(remoteAccessQuery),data=>data.tailscale.serve?.mapped?'Tailscale Serve 연결됨':data.cloudflare.tunnels.length?'Cloudflare 터널 실행 중':data.publicOrigin.stored?'공개 주소 '+new URL(data.publicOrigin.stored).host:'원격 접속 없음');
 const useWebSearch:LiveStatus=()=>status(useQuery(webSearchQuery),data=>data.provider==='auto'?'자동 · 링크 '+data.backend+(data.answer.using?' · 답변 '+data.answer.using:''):data.provider);
 /** The agent-update plugin's panel (plugins/agent-update): npm installs check and download here; other installs see how they update. */
+function FeedsSettings(){return <PluginAppView appId="plugin.feeds"/>;}
 function AgentUpdateSettings(){return <PluginAppView appId="plugin.agent-update"/>;}
 const useUpdate:LiveStatus=()=>status<PluginListResponse>(useQuery(pluginListQuery()),data=>{const item=data.items.find(entry=>entry.id==='agent-update');return !item?'플러그인 없음':item.state==='blocked'?'npm 설치 전용':item.enabled?pluginStateLabels[item.state]:'꺼짐';});
 const useTheme:LiveStatus=()=>{const theme=useWebDesktop()?.theme;return desktopThemeTitle(theme)??'데스크톱 밖에서는 확인 불가';};
@@ -61,6 +63,8 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'metrics',title:'관측성',icon:'gauge',group:'실행',summary:'Prometheus /metrics · 스크래핑 토큰 · OTLP 내보내기',path:'/agent-settings/metrics',component:MetricsSettings},
  {id:'messengers',title:'메신저 연결',icon:'link',group:'계정·접근',summary:'Discord·Telegram·Slack 봇 연결 · 허용 사용자·관리자 · 서버 채널·포럼 · 페어링 요청',path:'/agent-settings/messengers',component:MessengerSettings},
  {id:'api-tokens',title:'API 토큰',icon:'link',group:'계정·접근',summary:'OpenAI 호환 API(/v1) · 범위 지정 토큰 발급·폐기 · 접속 허용 범위',path:'/agent-settings/api-tokens',component:ApiTokensSettings},
+ {id:'feeds',title:'피드',icon:'link',group:'실행',summary:'RSS·Atom 피드의 새 글을 알림으로 받거나 에이전트에게 요약시킵니다 · 키워드 필터 · 확인 주기',path:'/agent-settings/feeds',component:FeedsSettings},
+ {id:'webhooks',title:'웹훅',icon:'link',group:'계정·접근',summary:'OpenClaw 호환 웹훅(/hooks/wake · /hooks/agent · 매핑) · 토큰 · 접속·실행 권한',path:'/agent-settings/webhooks',component:HooksSettings},
  {id:'login-security',title:'로그인 보안',icon:'user',group:'계정·접근',summary:'2차 인증(OTP·패스키) · 패스키 전용 · 로그인 토큰 · 신뢰 기기·세션',path:'/agent-settings/login-security',component:LoginSecuritySettings},
  {id:'macos-vm',title:'에이전트 컴퓨터',icon:'macos-vm',group:'실행',summary:'컴퓨터 관리 앱에서 VM 이미지·상태·할당 열기',path:'/macos-vm'},
  {id:'remote-vm',title:'원격 VM',icon:'macos-vm',group:'실행',summary:'AWS·GCP·OpenStack 계정 연결 · VM 목록·만들기 · SSH 서버로 연결',path:'/agent-settings/remote-vm',component:RemoteVmSettings},

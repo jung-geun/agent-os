@@ -107,7 +107,8 @@ export async function retainedNativeHostState(home:string,privateDir:string):Pro
 export async function copyTreeIfPresent(source:string,target:string){
  if(await lstat(source).then(()=>true,error=>{if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}))await copyTree(source,target);
 }
-async function copyTree(source:string,target:string,omit=new Set<string>(),initialize?:(target:string)=>Promise<void>){
+/** Owner-only copy (files 0600, or 0700 when executable; folders 0700) that refuses symlinks and special files; also used by `agentos switch-install --export`. */
+export async function copyTree(source:string,target:string,omit=new Set<string>(),initialize?:(target:string)=>Promise<void>){
  await assertPath(source,true);await mkdir(target,{mode:0o700});await initialize?.(target);
  for(const name of await readdir(source)){
   const path=join(source,name);if(omit.has(path))continue;const info=await lstat(path);if(info.isSymbolicLink())throw new Error('Symlink backup is unsupported: '+path+'. No data was skipped; use a regular-file workspace or an explicitly reviewed symlink-aware backup procedure.');

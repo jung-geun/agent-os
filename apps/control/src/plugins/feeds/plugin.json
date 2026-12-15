@@ -1,0 +1,44 @@
+{
+  "format": "agentos-plugin/1",
+  "id": "feeds",
+  "name": "피드",
+  "version": "1.0.0",
+  "publisher": "agentos",
+  "description": "RSS·Atom 피드를 주기적으로 확인해 새 글만 알려 주거나(알림) 에이전트에게 요약시키는 앱. 처음 등록할 때는 기존 글을 본 것으로 표시하고, ETag/If-Modified-Since로 변경이 없으면 가볍게 넘어갑니다. 피드 내용은 신뢰할 수 없는 데이터로만 다룹니다.",
+  "engines": { "agentos": ">=0.1.0 <2" },
+  "dev": false,
+  "defaultEnabled": true,
+  "capabilities": ["routes", "agent.tools", "settings.own", "fs.data", "host-bridge:feeds"],
+  "server": { "entry": "./server.ts" },
+  "web": { "entry": "./index.tsx" },
+  "apps": [
+    {
+      "id": "plugin.feeds",
+      "title": "피드",
+      "tone": "coral",
+      "group": "자료",
+      "path": "/apps/feeds",
+      "width": 860,
+      "height": 640,
+      "launcher": true,
+      "summary": "RSS·Atom 피드의 새 글을 알림으로 받거나 에이전트에게 요약시킵니다."
+    }
+  ],
+  "routes": [
+    { "method": "GET", "path": "/list", "agent": "deny" },
+    { "method": "POST", "path": "/list", "agent": "deny", "bodyLimit": 16384 },
+    { "method": "PATCH", "path": "/list/:id", "agent": "deny", "bodyLimit": 16384 },
+    { "method": "DELETE", "path": "/list/:id", "agent": "deny" },
+    { "method": "POST", "path": "/list/:id/check", "agent": "deny", "bodyLimit": 1024 },
+    { "method": "GET", "path": "/items", "agent": "deny" }
+  ],
+  "tools": [
+    { "name": "feeds", "roles": ["main"], "risk": "network" }
+  ],
+  "settings": [
+    { "key": "defaultIntervalMin", "type": "integer", "default": 30, "min": 5, "max": 1440, "description": "피드별 간격을 따로 정하지 않았을 때 확인 주기(분). 피드가 많을수록 네트워크를 더 씁니다." },
+    { "key": "maxNewPerCheck", "type": "integer", "default": 10, "min": 1, "max": 50, "description": "한 번 확인에서 알림·요약에 담는 새 글의 최대 개수(나머지는 '외 N건'으로만 알립니다)." }
+  ],
+  "secrets": [],
+  "skills": []
+}

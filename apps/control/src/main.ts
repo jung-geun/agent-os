@@ -84,13 +84,16 @@ import {DiscordChannelService,registerDiscordChannelRoutes} from './discord-chan
 import {DiscordApprovals} from './discord-approvals.ts';
 import {TelegramChannelService,registerTelegramChannelRoutes} from './telegram-channel.ts';
 import {startAutomations} from './automation-setup.ts';
+import {HooksGateway,registerHooksIngressRoutes} from './hooks-gateway.ts';
+import {registerHooksRoutes} from './hooks-routes.ts';
 import {installAgentOSSettings} from './agentos-settings-tool.ts';
 import {installMcpServers} from './mcp-servers.ts';
 import {SlackChannelService} from './slack-channel.ts';
 import {registerSlackRoutes} from './slack-routes.ts';
 import {ChannelPairing} from './channel-pairing.ts';
 import {NativeStatusbarService} from './native-statusbar.ts';
-import {registerMetricsRoutes,nativeMetricsSources} from './metrics-export.ts';
+import {registerMetricsRoutes} from './metrics-export.ts';
+import {createMetricsHistory,registerMetricsHistoryRoutes} from './metrics-history.ts';
 import {DiscordMcpApprovals} from './discord-mcp-approvals.ts';
 import {DiscordRemoteApprovals} from './discord-remote-approvals.ts';
 import {DiscordVmHostKeys} from './discord-vm-hostkeys.ts';
@@ -137,6 +140,9 @@ export async function createControl(config:AppConfig,options:{webRoot?:string}={
  try{
  app.addContentTypeParser('application/x-www-form-urlencoded',{parseAs:'string'},(_request,body,done)=>done(null,body));
  await registerRequestLimits(app,()=>({auth,agentPrincipals}));
+ // Set before any route: a route takes the error handler in force when it is registered, and routes are registered early now
+ // (the plugin host awaits its scopes), so a handler set later left them on Fastify's default body ({statusCode,error,message}).
+ app.setErrorHandler((error,request,reply)=>{if(error instanceof z.ZodError)return reply.code(422).send({error:{code:'invalid_input',message:'Request validation failed',retryable:false,details:error.issues}});if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message,retryable:error.retryable,details:error.details}});if(error instanceof Error&&'code' in error&&error.code==='FST_ERR_CTP_BODY_TOO_LARGE')return reply.code(413).send({error:{code:'payload_too_large',message:'Request body exceeds this route limit',retryable:false}});request.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Request failed');return reply.code(500).send({error:{code:'internal_error',message:'Internal operation failed',retryable:false}});});
  await app.register(websocket,{options:{maxPayload:2*1024*1024}});
  const webDir=options.webRoot??fileURLToPath(new URL('../../web/dist/',import.meta.url));
  const agentPrincipals=new AgentPrincipalService(db,config.origin);agentPrincipals.install(app,{webRoot:webDir});
@@ -260,6 +266,8 @@ pluginServices['host-bridge:release-update']={upgrade,onReleases:(watcher:Releas
  releases:{liveRoot,home:config.home,privateDir:await realpath(config.privateDir),git:systemGit(homedir()),extract:systemTar(homedir()),remote:process.env.AGENTOS_RELEASE_REMOTE||null,
   ...Number.isFinite(releaseInterval)&&releaseInterval>=0.25&&releaseInterval<=24*7?{intervalHours:releaseInterval}:{},onError:(error:unknown)=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Release check failed')}};
 // npm installs: the daily update check is the agent-update plugin (plugins/agent-update), applied only by the owner (`agentos update`).
+// Feeds (plugins/feeds): the agent for summaries and the owner notice path (automations' notify, created later: read at call time).
+pluginServices['host-bridge:feeds']={get agent(){return nativeAgent;},notify:(text:string)=>automations.notifyOwner(text)};
 pluginServices['host-bridge:package-update']={home:config.home,store:hostPrivate,onError:(error:unknown)=>app.log.warn({err:error},'npm update check failed')};
 // Owner approvals (upgrade proposals) are also asked in Discord: in the conversation whose run proposed, else the owner's DM.
 const approvals=new DiscordApprovals(hostPrivate,upgrade,{publicUrl:config.publicUrl,sessionChannel:async id=>{const session=await nativeAgent.getSession(id).catch(()=>null);return session?.channel==='discord'&&!/^(telegram|slack):/.test(session.externalRef??'')?session.externalRef??null:null;},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord approvals reported a problem')});
@@ -339,6 +347,17 @@ registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
 const apiTokens=new ApiTokenService({store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'API tokens reported a problem')});
 registerApiTokenRoutes(app,{tokens:apiTokens,auth:ownerAuth});
 registerOpenAiCompatRoutes(app,{tokens:apiTokens,agent:nativeAgent,models});
+// OpenClaw-compatible inbound hooks (POST /hooks/wake, /hooks/agent, /hooks/<mapped>; hooks-gateway.ts) and their owner routes (/api/hooks-gateway*).
+// Results go to the owner or to destinations the owner listed (hooks.deliveryTargets); the network scope is the API tokens' exposure switches.
+const hooks=new HooksGateway({store:hostPrivate,agent:nativeAgent,exposure:()=>apiTokens.exposure(),notify:text=>automations.notifyOwner(text),
+ delivery:{send:async(channel,to,text)=>{
+  if(channel==='discord'){await automations.notifyOwner(text,{channelId:to});return;}
+  const target={chatId:to,ref:channel+':'+to,dm:false};
+  if(channel==='telegram')await telegram.send(target,text);else await slack.send(target,text);
+ }},
+ audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Webhook gateway reported a problem')});
+await hooks.start();everywhere.hooks=hooks;
+registerHooksRoutes(app,{hooks,auth:ownerAuth});await registerHooksIngressRoutes(app,hooks);app.addHook('preClose',async()=>{await hooks.close();});
 discord.connectApprovals(approvals);approvals.start();app.addHook('preClose',async()=>{await settleShutdown(()=>approvals.close());});
 // Remote agent plans and agent VM host keys are decided on Discord cards too (Discord managers only), in the run's Discord conversation, else the managers' DMs.
 {const sessionChannel=async(id:string)=>{const session=await nativeAgent.getSession(id).catch(()=>null);return session?.channel==='discord'&&!/^(telegram|slack):/.test(session.externalRef??'')?session.externalRef??null:null;},onError=(error:unknown)=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord owner-decision cards reported a problem');
@@ -348,9 +367,11 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  const compute=new ComputeBudgetService(db,{runtime,shellScreen});
  const metrics=new SystemMetricsService(config,compute);registerSystemMetricsRoutes(app,{metrics,auth});
  // Prometheus /metrics and OTLP export (metrics-export.ts): owner session, a metrics token, or a direct loopback scrape.
- registerMetricsRoutes(app,{auth:ownerAuth,store:hostPrivate,origin:config.origin,
-  sources:nativeMetricsSources({db,stats:nativeAgent,system:metrics,
-   statusbar:new NativeStatusbarService({db,stats:query=>nativeAgent.stats(query),usages:async()=>(await nativeAgent.sideCommand({message:'/usages'})).usages})})});
+ const metricsStatusbar=new NativeStatusbarService({db,stats:query=>nativeAgent.stats(query),usages:async()=>(await nativeAgent.sideCommand({message:'/usages'})).usages});
+ // Metrics history (metrics-history.ts): a SQLite file of its own under <home>/metrics, recorded every 15 s, shown in 사용량 통계 > 기록.
+ const metricsHistory=createMetricsHistory({home:config.home,settings:hostPrivate,db,stats:nativeAgent,statusbar:metricsStatusbar,system:metrics});
+ metricsHistory.service.start();registerMetricsHistoryRoutes(app,{auth:ownerAuth,history:metricsHistory.service});
+ registerMetricsRoutes(app,{auth:ownerAuth,store:hostPrivate,origin:config.origin,sources:metricsHistory.sources});
  app.addHook('preClose',async()=>{await settleShutdown(()=>vzSandbox.close());});
  await vzSandbox.initialize();
  agents.dependencies.vz=vzSandbox;
@@ -366,7 +387,6 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  await routines.recover();registerAgentRoutineRoutes(app,{routines,auth:ownerAuth});operator.add(routines);
  app.post('/api/providers/compatible',async request=>configureCompatibleProvider(settings,await auth.requireOwnerMutation(requestHeaders(request)),request.body));
  app.get('/health/ready',async(_request,reply)=>{const ready=operator.isAccepting();return reply.code(ready?200:503).send({ready});});
- app.setErrorHandler((error,request,reply)=>{if(error instanceof z.ZodError)return reply.code(422).send({error:{code:'invalid_input',message:'Request validation failed',retryable:false,details:error.issues}});if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message,retryable:error.retryable,details:error.details}});if(error instanceof Error&&'code' in error&&error.code==='FST_ERR_CTP_BODY_TOO_LARGE')return reply.code(413).send({error:{code:'payload_too_large',message:'Request body exceeds this route limit',retryable:false}});request.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Request failed');return reply.code(500).send({error:{code:'internal_error',message:'Internal operation failed',retryable:false}});});
  const authRoute=async(request:FastifyRequest,reply:FastifyReply)=>{
   const headers=requestHeaders(request);
   for(const name of ['content-length','connection','transfer-encoding'])headers.delete(name);
@@ -384,7 +404,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  app.get('/api/setup/status',async(_request,reply)=>{reply.header('cache-control','no-store');const [row]=await db.sql`SELECT user_id,setup_complete FROM owner_settings WHERE singleton=true`;return {edition:currentEdition(),installMethod:currentInstallMethod(),ownerConfigured:Boolean(row?.user_id),setupComplete:Boolean(row?.setup_complete),localSetupUrl:'http://127.0.0.1:'+config.controlPort+'/sign-in',signInUrl:config.origin+'/sign-in'};});
  app.get('/api/health',async()=>({status:'ok',service:'agent-os',platform:process.platform,arch:process.arch,edition:currentEdition()}));
  app.get('/api/me',async request=>auth.ownerPrincipal(new Headers(request.headers as Record<string,string>)));
- if(await stat(webDir).then(s=>s.isDirectory()).catch(()=>false)){await app.register(staticFiles,{root:webDir,prefix:'/',wildcard:false});app.setNotFoundHandler(async(request,reply)=>{const path=request.url.split('?')[0]!;if(path==='/main'||path.startsWith('/main/')||request.url.startsWith('/api/')||request.url.startsWith('/computer/')||request.url.startsWith('/mcp')||request.url.includes('/.well-known/'))return reply.code(404).send({error:{code:'not_found',message:'Route not found',retryable:false}});return reply.sendFile('index.html');});}
+ if(await stat(webDir).then(s=>s.isDirectory()).catch(()=>false)){await app.register(staticFiles,{root:webDir,prefix:'/',wildcard:false});app.setNotFoundHandler(async(request,reply)=>{const path=request.url.split('?')[0]!;if(path==='/main'||path.startsWith('/main/')||request.url.startsWith('/api/')||path==='/hooks'||path.startsWith('/hooks/')||request.url.startsWith('/computer/')||request.url.startsWith('/mcp')||request.url.includes('/.well-known/'))return reply.code(404).send({error:{code:'not_found',message:'Route not found',retryable:false}});return reply.sendFile('index.html');});}
  // Without the sandbox gateway (any host but Apple Silicon macOS) there is no sandbox capacity to admit; native agents do not use it.
  try{await compute.start();await compute.reconcile();}catch(error){if(!gatewaySupport().supported)app.log.info({reason:gatewaySupport().reason},'Sandbox compute admission is not available on this host');else app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Compute admission remains closed until fresh capacity and owned reservations are confirmed');}
  // Fence and settle every actual owned effector even when durable owner maintenance holds admission.

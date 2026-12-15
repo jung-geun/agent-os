@@ -232,7 +232,7 @@ export async function* speakAgentReply(options:SpeakAgentReplyOptions):AsyncGene
    if(event){
     const mine=event.runId===runId;
     if(mine&&event.type==='run.steered'&&event.payload.key===options.idempotencyKey){armed=true;continue;}
-    if(mine&&event.type==='message.final'&&typeof event.payload.text==='string'){
+    if(mine&&(event.type==='message.final'||event.type==='message.interim')&&typeof event.payload.text==='string'){
      finalText=event.payload.text;
      if(armed){if(!streamed.trim())yield* said(splitter.push(finalText));yield* said(splitter.flush());}
      streamed='';continue;

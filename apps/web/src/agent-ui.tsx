@@ -32,7 +32,7 @@ const cursorKey='agent-os.events.cursor';
 const sessionStreamListeners=new Set<(events:EventRecord[])=>void>();
 export function useSessionStream(sessionId:string) {
  const [response,setResponse]=useState<{runId:string;text:string;truncated:boolean}|null>(null);
- useEffect(()=>{setResponse(null);const listener=(events:EventRecord[])=>{const own=events.filter(event=>event.session_id===sessionId&&['message.delta','message.final','run.state'].includes(event.type));if(!own.length)return;setResponse(previous=>{let next=previous;for(const event of own){if(event.type==='message.delta'&&typeof event.payload.text==='string'&&event.run_id){const text=(next?.runId===event.run_id?next.text:'')+event.payload.text;next={runId:event.run_id,text:text.slice(-163840),truncated:(next?.truncated??false)||text.length>163840};}else if(event.type==='message.final'||(event.type==='run.state'&&typeof event.payload.state==='string'&&isTerminal(event.payload.state))){if(next?.runId===event.run_id)next=null;}}return next;});};sessionStreamListeners.add(listener);return()=>{sessionStreamListeners.delete(listener);};},[sessionId]);
+ useEffect(()=>{setResponse(null);const listener=(events:EventRecord[])=>{const own=events.filter(event=>event.session_id===sessionId&&['message.delta','message.final','message.interim','run.state'].includes(event.type));if(!own.length)return;setResponse(previous=>{let next=previous;for(const event of own){if(event.type==='message.delta'&&typeof event.payload.text==='string'&&event.run_id){const text=(next?.runId===event.run_id?next.text:'')+event.payload.text;next={runId:event.run_id,text:text.slice(-163840),truncated:(next?.truncated??false)||text.length>163840};}else if(event.type==='message.final'||event.type==='message.interim'||(event.type==='run.state'&&typeof event.payload.state==='string'&&isTerminal(event.payload.state))){if(next?.runId===event.run_id)next=null;}}return next;});};sessionStreamListeners.add(listener);return()=>{sessionStreamListeners.delete(listener);};},[sessionId]);
  return response;
 }
 export function useRunStream(runId:string) {
@@ -58,7 +58,7 @@ export function useAgentEvents() {
     for(const event of events){
      if(event.type==='message.delta'||event.type==='usage')continue;
      keys.add('task');
-     if(event.type==='message.final')keys.add('session-messages');
+     if(event.type==='message.final'||event.type==='message.interim')keys.add('session-messages');
      else if(event.type==='native.session'||event.type.startsWith('agent.')||event.type.startsWith('session.')||event.type.includes('run.state'))for(const key of ['agents','agent','agent-sessions','session','tasks'])keys.add(key);
      if(event.type.includes('approval')||event.type.startsWith('host.'))for(const key of ['host-approvals','host-operations'])keys.add(key);
     }

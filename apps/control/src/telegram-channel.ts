@@ -1,4 +1,5 @@
 import {safety} from './safety-runtime.ts';
+import {readInterimSettings} from './interim-messages.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
@@ -114,7 +115,7 @@ export class TelegramChannelService implements ChatTransport {
    allowedGroup:chatId=>this.#config.allowedChats.some(item=>item.chatId===chatId),
    download:(fileId,limit,signal)=>this.#download(this.#live(),fileId,limit,signal),
   });
-  this.core=new ChatCore(agent,this,{liveTickMs:options.liveTickMs,...options.pairing?{pairing:{service:options.pairing,isManager:userId=>this.isManager(userId)}}:{},failures:this.failures,retry:(target,messageId,user)=>this.#retry(target,messageId,user.id)});
+  this.core=new ChatCore(agent,this,{liveTickMs:options.liveTickMs,...options.pairing?{pairing:{service:options.pairing,isManager:userId=>this.isManager(userId)}}:{},failures:this.failures,interim:async()=>(await readInterimSettings(store)).channels,retry:(target,messageId,user)=>this.#retry(target,messageId,user.id)});
   this.sightings=new ChatSightings(store,seenFile);
   this.reactions=new StateReactions({
    apply:async(target,messageId,_previous,next)=>{

@@ -2,6 +2,7 @@ import {activitySourceSettingRows,type ActivitySource} from './activity-setting-
 import {cliAgentSettingRows,type CliAgentsSource} from './cli-agent-setting-rows.ts';
 import {envSettingRows,type EnvInfo} from './env-setting-rows.ts';
 import {hostPolicySettingRows,type HostPolicySource} from './host-policy-setting-rows.ts';
+import {hooksSettingRows,type HooksSource} from './hooks-setting-rows.ts';
 import {limitsSettingRows,type LimitsSource} from './limits-setting-rows.ts';
 import type {SettingRow} from './settings-rows-common.ts';
 import {toolsSettingRows,type ToolsSource} from './tools-setting-rows.ts';
@@ -16,7 +17,7 @@ import {toolsSettingRows,type ToolsSource} from './tools-setting-rows.ts';
  */
 export interface EverywhereDeps{
  limits?:LimitsSource|undefined;tools?:ToolsSource|undefined;hostPolicy?:HostPolicySource|undefined;activity?:ActivitySource|undefined;
- cliAgents?:CliAgentsSource|undefined;env?:(()=>EnvInfo)|undefined;
+ cliAgents?:CliAgentsSource|undefined;env?:(()=>EnvInfo)|undefined;hooks?:HooksSource|undefined;
 }
 export function everywhereSettingRows(deps:EverywhereDeps|undefined):SettingRow[]{
  if(!deps)return [];
@@ -27,6 +28,7 @@ export function everywhereSettingRows(deps:EverywhereDeps|undefined):SettingRow[
   ...deps.activity?activitySourceSettingRows(deps.activity):[],
   ...deps.cliAgents?cliAgentSettingRows(deps.cliAgents):[],
   ...deps.env?envSettingRows(deps.env):[],
+  ...deps.hooks?hooksSettingRows(deps.hooks):[],
  ];
 }
 

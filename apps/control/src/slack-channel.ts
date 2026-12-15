@@ -1,4 +1,5 @@
 import {safety} from './safety-runtime.ts';
+import {readInterimSettings} from './interim-messages.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {WebSocket} from 'ws';
 import {z} from 'zod';
@@ -161,7 +162,7 @@ export class SlackChannelService implements ChatTransport {
    download:(url,limit)=>this.#download(this.#live(),url,limit),
    plain:text=>slackPlain(text,this.#connection?.botUserId),
   });
-  this.core=new ChatCore(agent,this,{liveTickMs:options.liveTickMs,...options.pairing?{pairing:{service:options.pairing,isManager:userId=>this.isManager(userId)}}:{},failures:this.failures,retry:(target,messageId,user)=>this.#retry(target,messageId,user.id)});
+  this.core=new ChatCore(agent,this,{liveTickMs:options.liveTickMs,...options.pairing?{pairing:{service:options.pairing,isManager:userId=>this.isManager(userId)}}:{},failures:this.failures,interim:async()=>(await readInterimSettings(store)).channels,retry:(target,messageId,user)=>this.#retry(target,messageId,user.id)});
   this.sightings=new ChatSightings(store,seenFile);
   this.reactions=new StateReactions({
    apply:async(target,messageId,previous,next)=>{

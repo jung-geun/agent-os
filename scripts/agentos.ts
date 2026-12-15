@@ -57,9 +57,10 @@ const outputPaint=(io:Pick<CliIo,'styled'|'colour'>):Paint=>io.styled?painter(io
 export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Promise<number>{
  // `agentos vm …`: the Linux VM on this Mac (scripts/linux-vm.ts). Passed through before parseCli, whose strict options would refuse --disk and the like.
  if(argv[0]==='vm'){const vm=await import('./linux-vm.ts');return await vm.main(argv.slice(1),vm.terminalIo());}
- // npm-package commands (scripts/agentos-cli/update.ts): update, setup/install, migrate-to-package, package verify, service install|uninstall.
+ // npm-package commands (scripts/agentos-cli/update.ts): update, setup/install, migrate-to-package, package verify, service install|uninstall,
+ // switch-install (a home run by a source install → this release bundle, scripts/agentos-cli/switch-install.ts).
  const lead=argv[0]==='--home'?2:argv[0]?.startsWith('--home=')?1:0;
- if(['update','setup','install','migrate-to-package','package','service'].includes(argv[lead]??'')){
+ if(['update','setup','install','migrate-to-package','package','service','switch-install'].includes(argv[lead]??'')){
   const rest=[...argv.slice(lead),...argv.slice(0,lead)];
   const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
   const {packageCommand}=await import('./agentos-cli/update.ts');

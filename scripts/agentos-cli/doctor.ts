@@ -221,7 +221,7 @@ export async function runDoctor(options:DoctorOptions):Promise<DoctorReport>{
   add({id:'service:'+state.name,group:'서비스',title,state:state.own===false?'warn':'ok',
    detail:'실행 중 (pid '+state.record.pid+(state.record.supervision?', '+(state.record.supervision==='standalone'?'백그라운드':linux?'systemd/포그라운드':'LaunchAgent/포그라운드'):'')+')'+(state.own===false?' — 다른 설치('+installOf(state.record.entry)+')에서 시작됨':'')});
  }
- if(ownInstall===false)add({id:'install',group:'서비스',title:'설치 위치',state:'warn',detail:'이 홈의 서비스는 '+installOf(foreignRoot??'')+'에서 시작되었습니다. 지금 agentos는 '+root+'에서 실행 중이라 서비스 시작·재시작·업그레이드 복구는 하지 않습니다. 그 설치의 agentos를 쓰세요.'});
+ if(ownInstall===false)add({id:'install',group:'서비스',title:'설치 위치',state:'warn',detail:'이 홈의 서비스는 '+installOf(foreignRoot??'')+'에서 시작되었습니다. 지금 agentos는 '+root+'에서 실행 중이라 서비스 시작·재시작·업그레이드 복구는 하지 않습니다. 그 설치의 agentos를 쓰세요.'+(installMethod==='npm'?' 이 릴리스 번들 설치로 옮기려면: agentos switch-install --dry-run':'')});
  add({id:'control:health',group:'서비스',title:'Control 응답 (/api/health)',state:health.ok?'ok':'error',
   detail:'127.0.0.1:'+port+' — '+health.detail+(!health.ok&&!controlAlive&&health.status>0?' (다른 프로그램이 이 포트를 쓰고 있습니다. 끄지 않으니 직접 확인하세요)':''),
   ...!health.ok&&controlAlive?{fix:{kind:'restart-services',label:'서비스 다시 시작',explain:'Control 프로세스는 있지만 응답하지 않습니다. agent-os down 후 up을 실행합니다. 진행 중인 격리 작업이 있으면 멈추지 않고 거절합니다. 실행 중인 대화가 끊길 수 있습니다.',safe:false,confirmWord:'재시작'}}:{}});

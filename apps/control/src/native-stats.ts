@@ -88,7 +88,9 @@ export interface NativeStatsOptions {
 export const durationBucketsSeconds=[0.5,1,2,5,10,20,30,60,120,300] as const;
 /** Monotonic per-(provider, model, outcome) request counters kept while records are read (never reduced by journal pruning). */
 export interface UsageMeterEntry {provider:string;model:string;outcome:'ok'|'error'|'aborted';requests:number;input:number;output:number;cacheRead:number;cacheWrite:number;
- /** Non-cumulative counts per `durationBucketsSeconds` bound plus a last +Inf slot. */buckets:number[];durationSum:number;durationCount:number}
+ /** Non-cumulative counts per `durationBucketsSeconds` bound plus a last +Inf slot. */buckets:number[];durationSum:number;durationCount:number;
+ /** Optional extras for the metrics history: price in USD, time to first token and failed replies per error code. */
+ cost?:number;ttftSum?:number;ttftCount?:number;errorCodes?:Record<string,number>}
 const maxMeterEntries=500;
 
 class Sum {
@@ -158,14 +160,17 @@ export class NativeUsageStats {
   let key=usage.provider+'\n'+usage.model+'\n'+outcome,entry=this.meter.get(key);
   if(!entry&&this.meter.size>=maxMeterEntries){key='other\nother\n'+outcome;entry=this.meter.get(key);}
   if(!entry){const other=key.startsWith('other\n');entry={provider:other?'other':usage.provider,model:other?'other':usage.model,outcome,requests:0,input:0,output:0,cacheRead:0,cacheWrite:0,buckets:new Array(durationBucketsSeconds.length+1).fill(0),durationSum:0,durationCount:0};this.meter.set(key,entry);}
-  entry.requests++;entry.input+=usage.input;entry.output+=usage.output;entry.cacheRead+=usage.cacheRead;entry.cacheWrite+=usage.cacheWrite;
+  entry.requests++;entry.cost=(entry.cost??0)+usage.cost;
+  if(usage.ttftMs!==undefined){entry.ttftSum=(entry.ttftSum??0)+usage.ttftMs/1000;entry.ttftCount=(entry.ttftCount??0)+1;}
+  if(outcome==='error'){const codes=entry.errorCodes??={},code=(usage.errorCode??usage.errorType??'unknown').slice(0,60);if(code in codes||Object.keys(codes).length<30)codes[code]=(codes[code]??0)+1;}
+  entry.input+=usage.input;entry.output+=usage.output;entry.cacheRead+=usage.cacheRead;entry.cacheWrite+=usage.cacheWrite;
   if(usage.durationMs!==undefined){
    const seconds=usage.durationMs/1000;let slot=durationBucketsSeconds.findIndex(bound=>seconds<=bound);if(slot<0)slot=durationBucketsSeconds.length;
    entry.buckets[slot]!++;entry.durationSum+=seconds;entry.durationCount++;
   }
  }
  /** Counters of every model request read so far (the journal is read incrementally, so this costs only the rows appended since the last call). */
- async usageMeter():Promise<UsageMeterEntry[]>{await this.sync();return [...this.meter.values()].map(entry=>({...entry,buckets:[...entry.buckets]}));}
+ async usageMeter():Promise<UsageMeterEntry[]>{await this.sync();return [...this.meter.values()].map(entry=>({...entry,buckets:[...entry.buckets],...entry.errorCodes?{errorCodes:{...entry.errorCodes}}:{}}));}
 
  async stats(input:unknown):Promise<NativeStats>{
   const query=NativeStatsQuery.parse(input??{}),key=query.range+'|'+query.tzOffset,now=this.now();

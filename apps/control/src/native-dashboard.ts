@@ -16,7 +16,7 @@ const field=(input:unknown,key:string)=>typeof input==='object'&&input!==null&&t
 export function doingLine(type:string|null,payload:unknown):string|null{
  if(!type)return null;
  const data=(typeof payload==='object'&&payload!==null?payload:{}) as Record<string,unknown>;
- if(type==='message.final')return '답변 작성함';
+ if(type==='message.final'||type==='message.interim')return '답변 작성함';
  const name=String(data.name??'');
  if(!name)return null;
  const about=field(data.input,'command')||field(data.input,'path')||field(data.input,'query')||field(data.input,'task')||field(data.input,'url')||field(data.input,'title');
@@ -70,7 +70,7 @@ export class NativeDashboardService {
   ]);
   const active=await Promise.all(activeRows.slice(0,200).map(async raw=>{
    const row=rowOf(raw);
-   const [last]=row.state==='running'?await db.sql`SELECT type,payload FROM native_events WHERE run_id=${row.id} AND type IN ('tool.start','tool.result','message.final') ORDER BY seq DESC LIMIT 1`:[];
+   const [last]=row.state==='running'?await db.sql`SELECT type,payload FROM native_events WHERE run_id=${row.id} AND type IN ('tool.start','tool.result','message.final','message.interim') ORDER BY seq DESC LIMIT 1`:[];
    return {...row,doing:last?doingLine(String(last.type),typeof last.payload==='string'?safeJson(last.payload):last.payload):null};
   }));
   const questions=questionRows.map(raw=>{const row=rowOf(raw);return {sessionId:row.sessionId,runId:row.id,title:row.title,channel:row.channel,question:clip(text(raw.question)??'',400)||'질문이 있습니다.',at:iso(row.finished)};});

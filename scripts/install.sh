@@ -15,8 +15,12 @@
 #     `agentos setup --no-configure` (manifest check, workspace links, native helpers, <home>/current) — or full `agentos setup --vault`
 #     when --vault is given. A release already there is not downloaded again; another installed version stays current
 #     (switch with `agentos update --version <version>`, or pass --update);
-#  5. writes <bin dir>/agentos (default ~/.local/bin): a small launcher for <home>/current on the pinned Node.
-# Never uses sudo, never registers a service, never starts AgentOS.
+#  5. writes <bin dir>/agentos (default ~/.local/bin): a small launcher for <home>/current on the pinned Node. A link there to another
+#     AgentOS install's launcher (a source checkout's scripts/bin/agentos) is replaced; its target is kept in <home>/update/cli-previous
+#     and the line that puts it back is printed. Anything else there is left alone.
+#  6. when the home is already run by another install (a source checkout: its service records or its LaunchAgent / systemd unit),
+#     says so and points to `agentos switch-install` instead of `agentos up` (which that install's ownership would refuse).
+# Never uses sudo, never registers a service, never starts or stops AgentOS.
 #
 # Environment: AGENTOS_VERSION, AGENT_OS_HOME, AGENTOS_RELEASE_REPO (owner/name, default jung-geun/agent-os),
 #   AGENTOS_RELEASE_BASE_URL (a folder holding the assets and SHA256SUMS: a mirror, http://… or file://…; skips GitHub),
@@ -193,11 +197,49 @@ download_release() {
   api_release
 }
 
+# other_install: the root of another install (a source checkout) that runs this home's services — a live service record, or the
+# LaunchAgent / systemd unit of this home — when it is not a release of this home; empty otherwise. Reads only.
+other_install() {
+  "$NODE" -e '
+    const fs=require("fs"),path=require("path"),home=process.argv[1];
+    let real="";try{real=fs.realpathSync(path.join(home,"releases"))+"/";}catch{}
+    const mine=e=>[path.join(home,"current")+"/",path.join(home,"releases")+"/",real].some(p=>p&&e.startsWith(p));
+    const strip=e=>e.replace(/\/(apps\/control\/src\/main\.ts|scripts\/agent-os\.ts|\.build\/host-bridge\/host-bridge|apps\/host-bridge\/src\/main\.ts)$/,"");
+    for(const name of ["supervisor","control","host-bridge"]){
+      let r;try{r=JSON.parse(fs.readFileSync(path.join(home,"private",name+"-process.json"),"utf8"));}catch{continue;}
+      if(typeof r.entry!=="string"||mine(r.entry))continue;
+      try{process.kill(r.pid,0);}catch(e){if(e.code==="ESRCH")continue;}
+      console.log(strip(r.entry));process.exit(0);
+    }
+    const user=process.env.HOME||"",xdg=process.env.XDG_CONFIG_HOME&&process.env.XDG_CONFIG_HOME.startsWith("/")?process.env.XDG_CONFIG_HOME:path.join(user,".config");
+    for(const unit of [path.join(user,"Library/LaunchAgents/ai.agent-os.control.plist"),path.join(xdg,"systemd/user/agentos.service")]){
+      let t;try{t=fs.readFileSync(unit,"utf8");}catch{continue;}
+      if(!t.includes(home)&&!t.includes(home.replace(/&/g,"&amp;")))continue;
+      const m=/(\/[^"<>\n]*)\/scripts\/agent-os\.ts/.exec(t);
+      if(m&&!mine(m[0])){console.log(m[1]);process.exit(0);}
+    }
+  ' "$HOME_DIR" </dev/null 2>/dev/null || true
+}
+
 write_launcher() {
   link="$BIN_DIR/agentos"
   mkdir -p "$BIN_DIR"
+  CLI_PREVIOUS=""
   if [ -e "$link" ] || [ -L "$link" ]; then
-    if [ -L "$link" ] || ! grep -q 'agentos-install-launcher' "$link" 2>/dev/null; then
+    if [ -L "$link" ]; then
+      target=$(readlink "$link")
+      case $target in /*) ;; *) target="$(cd -P "$(dirname "$link")" && pwd)/$target" ;; esac
+      case $target in
+        */scripts/bin/agentos)
+          # Another AgentOS install's launcher (a source checkout): replaced, and where it pointed is kept.
+          mkdir -p "$HOME_DIR/update"; chmod 700 "$HOME_DIR/update"
+          printf '%s\n' "$target" > "$HOME_DIR/update/cli-previous"
+          CLI_PREVIOUS=$target ;;
+        *)
+          say "! $link 이(가) 이미 있어 바꾸지 않았습니다 ($target 를 가리킴). 이 설치는: $HOME_DIR/current/bin/agentos.mjs"
+          return ;;
+      esac
+    elif ! grep -q 'agentos-install-launcher' "$link" 2>/dev/null; then
       say "! $link 이(가) 이미 있어 바꾸지 않았습니다 (다른 AgentOS 설치의 명령일 수 있음). 이 설치는: $HOME_DIR/current/bin/agentos.mjs"
       return
     fi
@@ -219,6 +261,10 @@ EOF
   chmod 755 "$link.tmp.$$"
   mv "$link.tmp.$$" "$link"
   say "· agentos 명령: $link"
+  if [ -n "$CLI_PREVIOUS" ]; then
+    say "  (원래 $CLI_PREVIOUS 를 가리키던 링크였습니다 — 기록: $HOME_DIR/update/cli-previous"
+    say "   되돌리기: ln -sfn '$CLI_PREVIOUS' '$link')"
+  fi
   case ":$PATH:" in *":$BIN_DIR:"*) ;; *) PATH_HINT=1 ;; esac
 }
 
@@ -326,9 +372,23 @@ main() {
     fi
   fi
   if [ "$LINK" = 1 ]; then write_launcher; fi
+  OTHER=$(other_install)
 
   say ""
-  if [ "$STATE" = added ]; then
+  if [ -n "$OTHER" ] && [ "$STATE" != added ]; then
+    say "AgentOS $VERSION 을(를) 설치했습니다 (홈 $HOME_DIR, $REL)."
+    say "이 홈은 지금 $OTHER 의 소스 설치가 돌리고 있습니다 — 그래서 agentos up 은 거절됩니다. 그 설치는 그대로 동작합니다."
+    say "옮기려면 (데이터는 그대로, 실패하면 자동으로 되돌림):"
+    say "  1. agentos switch-install --dry-run      # 점검과 계획만 (아무것도 바꾸지 않음)"
+    say "  2. agentos switch-install                # 백업 → 소스 정지 → 서비스 정의 교체 → 번들로 시작 → 헬스 확인"
+    say "옮기지 않으려면: 소스 설치의 명령($OTHER/scripts/bin/agentos)을 계속 쓰세요."
+    say "다른 홈·다른 기계로 데이터를 옮길 때는: agentos switch-install --export <폴더> → 새 기계에서 --import <폴더> (agentos switch-install --help)"
+  elif [ -n "$OTHER" ]; then
+    say "AgentOS $VERSION 을(를) $REL 에 받아 두었습니다 (current 는 아직 $current_version)."
+    say "이 홈은 지금 $OTHER 의 소스 설치가 돌리고 있어 current 를 바꿔도 서비스는 멈추지 않습니다:"
+    say "  1. agentos update --version $VERSION --yes   # current 만 $VERSION 으로 (서비스는 그대로)"
+    say "  2. agentos switch-install --dry-run          # 그다음 전환 점검 → agentos switch-install"
+  elif [ "$STATE" = added ]; then
     say "AgentOS $VERSION 을(를) $REL 에 받아 두었습니다. 지금 쓰는 버전은 $current_version 그대로입니다."
     say "전환:  agentos update --version $VERSION      (서비스 정지 → 전환 → 헬스 확인, 실패하면 되돌림)"
   else

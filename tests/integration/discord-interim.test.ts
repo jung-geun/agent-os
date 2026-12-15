@@ -5,7 +5,7 @@ import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import type {NativeEvent} from '@agent-os/contracts/native-agent';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
-import {InterimReplies,isInterimReply} from '../../apps/control/src/discord-live.ts';
+import {InterimReplies,interimBatch,isInterimReply} from '../../apps/control/src/discord-live.ts';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn} from './native-model.ts';
@@ -52,12 +52,13 @@ describe('intermediate replies (picking them out of the events)',()=>{
 describe('Discord intermediate replies from the real agent',()=>{
  let f:IntegrationFixture,discord:FakeDiscord,directory:string,store:PrivateStore,agent:NativeAgentService,service:DiscordChannelService,problems:string[];
  beforeEach(async()=>{
+  interimBatch.ms=0;
   f=await integrationFixture();
   await mkdir(join(f.config.home,'native-workspace'),{recursive:true});
   discord=new FakeDiscord();await discord.listen();
   directory=await mkdtemp(join(tmpdir(),'discord-interim-'));store=new PrivateStore(directory);await store.initialize();problems=[];
  },60000);
- afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true});await f.close();},60000);
+ afterEach(async()=>{interimBatch.ms=2000;await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true});await f.close();},60000);
  const start=async(model:ReturnType<typeof scriptedModel>)=>{
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:join(f.config.home,'native-workspace'),protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{}});
   await agent.start();await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
@@ -107,13 +108,12 @@ describe('Discord intermediate replies from the real agent',()=>{
   // The steered message got ✅ for its answer while the run is still working (its first message shows ⚡).
   await until(()=>discord.reactionsOn.get(steer)?.has('✅')===true,'steer answered');
   expect([...discord.reactionsOn.get(first)??[]]).toEqual(['⚡']);
-  // The live status moved below the reply; the short narration is only in the live view.
-  await until(()=>discord.in(CHANNEL).at(-1)!.content.includes('💬 '+narration)&&discord.deleted.length===1,'live view below');
-  // The live message that sat above the reply was deleted rather than left as a pointer.
-  expect(discord.deleted[0]!.content).toContain('도구');
-  expect(discord.in(CHANNEL).findIndex(message=>message.content.includes('💬 '+narration))).toBe(discord.in(CHANNEL).length-1);
-  expect(discord.in(CHANNEL).findIndex(message=>message.content.includes('남은 일은 하위 작업'))).toBe(discord.in(CHANNEL).length-2);
-  expect(discord.in(CHANNEL).filter(message=>message.content.trim()===narration)).toHaveLength(0);
+  // The short narration before the tools is a message of its own too (agent.interimMessages), and the live status moved below it.
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.trim()===narration),'narration message');
+  await until(()=>discord.in(CHANNEL).at(-1)!.content.includes('도구')||discord.in(CHANNEL).at(-1)!.content.includes('🔧'),'live view below');
+  const order=discord.in(CHANNEL);
+  expect(order.findIndex(message=>message.content.includes('남은 일은 하위 작업'))).toBeLessThan(order.findIndex(message=>message.content.trim()===narration));
+  expect(order.filter(message=>message.content.trim()===narration)).toHaveLength(1);
   finish();
   await until(()=>discord.in(CHANNEL).some(message=>message.content.startsWith('최종 보고:')),'final answer');
   await agent.whenIdle();

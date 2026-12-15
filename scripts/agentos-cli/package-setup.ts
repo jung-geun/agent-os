@@ -72,7 +72,11 @@ export async function setupCommand(argv:readonly string[],deps:UpdateDeps):Promi
  // Configuration (first time) through the release's own agent-os setup.
  const logical=currentLink(home),configured=await exists(join(home,'private','config.json'));
  if(values['no-configure']){
-  const report={installed:name+'@'+version,home,current:logical+' → '+root,steps,natives,configured,next:configured?'agentos up':'agentos setup --vault PATH'};
+  // A home another install (a source checkout) still runs: `agentos up` would refuse, `agentos switch-install` moves it over.
+  const {serviceNames,serviceState}=await import('./doctor.ts');
+  let foreign:string|null=null;
+  for(const service of serviceNames){const state=await serviceState(join(home,'private'),service,logical);if(state.record&&state.alive&&state.own===false){foreign=state.record.entry;break;}}
+  const report={installed:name+'@'+version,home,current:logical+' → '+root,steps,natives,configured,next:foreign?'agentos switch-install --dry-run (이 홈은 다른 설치가 돌리는 중: '+foreign+')':configured?'agentos up':'agentos setup --vault PATH'};
   io.out(values.json?JSON.stringify(report,null,2):['AgentOS '+version+' 설치됨 (홈 '+home+', 설정은 '+(configured?'이미 있음':'아직 없음')+')',...steps.map(line=>'· '+line),'다음: '+report.next].join('\n'));
   return 0;
  }

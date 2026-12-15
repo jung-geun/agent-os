@@ -13,6 +13,7 @@ import {voiceSettingRows} from './native-voice.ts';
 import {remoteAccessSettingRows,type PublicOriginStore} from './remote-access-setting.ts';
 import {balancerSettingRows,type BalancerSettingsHost} from './native-account-balancer.ts';
 import {metricsSettingRows} from './metrics-export.ts';
+import {metricsHistorySettingRows} from './metrics-history.ts';
 import {workshopSettingRows} from './skill-workshop.ts';
 import {dreamSettingRows} from './agent-vault-dream.ts';
 import {nextInputSettingRows} from './next-input.ts';
@@ -22,6 +23,7 @@ import {eagerToolsSettingRows} from './native-prompt.ts';
 import {permissionModeSettingRows} from './native-permission-mode.ts';
 import {terminalSettingRows} from './agent-terminals-tool.ts';
 import {chatHistorySettingRows} from './chat-retry.ts';
+import {interimSettingRows} from './interim-messages.ts';
 import {forumSettingRows} from './discord-forum.ts';
 import {bindExecSandboxStore,execSandboxSettingRows} from './native-exec-sandbox.ts';
 import {remoteVmSettingRows,type RemoteVmSettingsSource} from './remote-vm-settings.ts';
@@ -252,6 +254,7 @@ export class AgentOSSettings {
    ...permissionModeSettingRows(this.deps.store),
    ...terminalSettingRows(this.deps.store),
    ...chatHistorySettingRows(this.deps.store),
+   ...interimSettingRows(this.deps.store),
    ...forumSettingRows(this.deps.store),
    ...execSandboxSettingRows(this.deps.store),
    ...packageUpdateSettingRows(this.deps.store),
@@ -296,6 +299,7 @@ export class AgentOSSettings {
   list.push(...webSearchSettings(this.deps.store));
   list.push(...voiceSettingRows(this.deps.store));
   list.push(...metricsSettingRows(this.deps.store));
+  list.push(...metricsHistorySettingRows(this.deps.store));
   list.push(...workshopSettingRows(this.deps.store));
   list.push(...dreamSettingRows(this.deps.store));
   list.push(...nextInputSettingRows(this.deps.store));

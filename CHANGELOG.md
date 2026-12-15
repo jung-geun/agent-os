@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## [0.1.5] - 2026-12-15
+- **OpenClaw 호환 웹훅 수신.** `POST /hooks/wake`, `/hooks/agent`, 매핑 `POST /hooks/<이름>`을 OpenClaw와 같은 경로·토큰 헤더(`Authorization: Bearer` / `x-openclaw-token`)·필드(`message`·`name`·`sessionKey`·`sessionMode`·`deliver`·`channel`·`to`·`idempotencyKey`·`waitForCompletion`·`forEach` 등)·응답 코드(401/404/405/413/429)로 받는다. 기본은 꺼짐(404), 전용 토큰은 해시로만 보관하고 만들 때 한 번만 보이며 `?token=`은 400으로 거절한다. 외부 입력은 신뢰할 수 없는 데이터로 이스케이프한 블록에만 넣고 실행은 기본적으로 도구 없는 guest 권한(`hooks.toolAccess`), 결과는 소유자 또는 소유자가 허용한 대상(`hooks.deliveryTargets`)으로만 간다. 접속 범위는 API 토큰의 외부 허용 스위치를 따른다. 제어판 → 웹훅, 설정 행 `hooks.*`, 문서 `docs/hooks-webhooks.md`.
+- **RSS/Atom 피드 추적(피드 플러그인).** 피드 주소를 주기적으로(기본 30분, 피드별 5분~7일) 확인해 새 글만 알림으로 보내거나 에이전트가 요약한다. 처음 등록할 때는 기존 글을 본 것으로만 표시하고, ETag/If-Modified-Since, guid/link 해시 중복 제거, 키워드 필터, 실패 시 백오프, SSRF 가드(사설·loopback 거부)를 쓴다. 파서는 의존성 없이 RSS 2.0·Atom 1.0·RSS 1.0. 제어판 → 피드, 선택 도구 `feeds`(`enable_tools`), 설정 `plugins.feeds.*`, 문서 `docs/feeds.md`.
+- 요청자 `automation`에 `untrusted` 표식을 더했다: 외부 텍스트(웹훅·피드)로 시작한 실행은 run policy에서 guest로 본다.
+- **소스 설치 → 릴리스 번들 전환** `agentos switch-install`(--dry-run, --revert, --export/--import로 다른 홈·기계 이전). 같은 홈은 데이터 제자리, DB 스냅샷 뒤 새 마이그레이션 적용, 실패 시 자동 되돌림. 번들 설치는 GitHub 릴리스를 감시하고 `update.auto=apply`로 자동 적용.
+- **중간 응답**: 도구 호출 앞의 글이 `message.interim`으로 남아 웹·CLI 말풍선과 Discord·Telegram·Slack 새 메시지로 보인다(`agent.interimMessages`).
+- **웹훅(OpenClaw 호환 `/hooks/wake`·`/hooks/agent`·매핑)**과 **RSS/Atom 피드 추적**(피드 플러그인).
+- **메트릭 기록**: `<home>/metrics/metrics.sqlite`에 시스템·토큰·에이전트 활동 시계열(15초→1분→1시간), 사용량 통계 앱 '기록'.
+- 검증 오류가 일부 경로에서 Fastify 기본 형식으로 나가 CLI가 오류 코드를 잃던 문제 수정(오류 처리기를 라우트 등록 전에 설정).
+
 ## [0.1.4] - 2026-12-15
 - **macOS 릴리스 번들 빌드 수정.** GitHub의 macOS 빌드 서버(`macos-15`, 옛 SDK)에서 `vz-sandbox-runner.swift`가 macOS 27 SDK에만 있는 게스트 자동 준비 API 때문에 컴파일되지 않던 문제를 고쳤다. 그 부분만 macOS 27 SDK(Swift 6.4)로 빌드할 때 넣고, 옛 SDK로 빌드한 실행기는 그 단계에서 이유를 말하며 거절한다. 소스에서 이 Mac(macOS 27)으로 빌드하면 지금과 같다. v0.1.3은 이 문제로 설치 파일이 올라가지 않았다.
 

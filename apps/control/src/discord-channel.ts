@@ -23,7 +23,8 @@ import {applicationCommands,CommandInteraction,pairingButtons,readPairingButton,
 import {isResumePick,noResumeChoices,readResumeAction,resumeMenu,switchedMessage} from './discord-resume-picker.ts';
 import {isModelPick,modelMenu,pickedMessage,providerMenu,readModelPick} from './discord-model-picker.ts';
 import {balanceFences,discordTables} from './discord-tables.ts';
-import {activeChildren,activityIcons,childLine,clip,InterimReplies,Lane,LiveMessage,oneLine,renderHead,renderLive,roleNames,RunFold,stateLine,statusSubtext,threadName,type ChildLink,type DiscordPoster,type InterimReply} from './discord-live.ts';
+import {readInterimSettings} from './interim-messages.ts';
+import {activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,isInterimReply,Lane,LiveMessage,oneLine,renderHead,renderLive,roleNames,RunFold,stateLine,statusSubtext,threadName,type ChildLink,type DiscordPoster,type InterimReply} from './discord-live.ts';
 import {clipTitle,taskTitle} from './native-title.ts';
 import {automatedSender,loopNotice,ReplyBudget} from './channel-common.ts';
 import {pairedMessage,pairingFullMessage,pairingMessage,parsePairingCommand,runPairingCommand,type ChannelPairing} from './channel-pairing.ts';
@@ -2182,14 +2183,17 @@ export class DiscordChannelService {
   let interimWork:Promise<void>=Promise.resolve(),lastInterim=null as {text:string;id:string|null}|null;
   const postInterim=(interim:InterimReply)=>{
    interimWork=interimWork.then(async()=>{
+    // Written before tools: unless the owner switched channel messages off (agent.interimMessages), or it answers a steered message.
+    if(interim.interim&&!interim.steers.length&&!(await readInterimSettings(this.store)).channels)return;
     // The newest steered message it answers, else the newest owner message of the run.
     const target=[...interim.steers].reverse().find((id):id is string=>!!id)??(this.#latest.get(runId)||messageId);
     const id=await sendChunks(channelId,interim.text,target||undefined);
-    lastInterim={text:interim.text.trim(),id};
+    lastInterim={text:(interim.last??interim.text).trim(),id};
     for(const steer of interim.steers)if(steer)this.#answerSteer(connection,runId,channelId,steer);
     await moveMain(undefined,'remove');
    }).catch(()=>{report('Discord에 중간 답변을 올리지 못했습니다.');});
   };
+  const batcher=new InterimBatcher(postInterim);
   /** A child's intermediate reply goes in its thread (never the main channel); in a DM it stays in the child's live view. */
   const postChildInterim=(child:Child,interim:InterimReply)=>{
    child.interimWork=child.interimWork.then(async()=>{
@@ -2215,7 +2219,7 @@ export class DiscordChannelService {
     main.apply(event);
     syncReaction();
     const interim=interims.feed(event);
-    if(interim)postInterim(interim);
+    if(interim)batcher.add(interim);
     const {name,toolCallId,input,isError}=event.payload;
     if(name==='spawn_agent'&&typeof toolCallId==='string'){
      if(event.type==='tool.start'&&typeof input==='object'&&input!==null){
@@ -2242,7 +2246,8 @@ export class DiscordChannelService {
    child.fold.apply(event);
    if(child.fold.terminal)child.stopTyping?.();
    const interim=child.interims.feed(event);
-   if(interim)postChildInterim(child,interim);
+   // A child's short narration before its tools stays in its live view (as before); its substantial replies get their own message.
+   if(interim&&(!interim.interim||interim.steers.length||isInterimReply(interim.text)))postChildInterim(child,interim);
    refreshChild(child);
    if(event.type==='run.started'||event.type==='run.finished')refresh();
    if(event.type==='run.finished')finalize(child);
@@ -2272,9 +2277,11 @@ export class DiscordChannelService {
    for(let attempt=0;attempt<30&&links().some(child=>!child.fold.terminal);attempt++)await delay(100,undefined,{signal});
    await Promise.all(links().map(child=>child.ready));
    // Intermediate replies still being posted go out before the answer and the children's results.
+   batcher.flush();
    await Promise.all([interimWork,...links().map(child=>child.interimWork)]);
    followed=true;
   }finally{
+   batcher.flush();
    clearInterval(ticker);
    movesStopped=true;clearTimeout(moveTimer);stopMainTyping();
    for(const child of links())child.stopTyping?.();

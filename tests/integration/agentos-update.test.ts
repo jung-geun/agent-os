@@ -35,10 +35,18 @@ async function fixturePackage(dir:string,version:string){
 }
 
 describe('agentos update',()=>{
- let base:string,home:string,fixtures:string,out:string[],err:string[],calls:string[],tags:Record<string,string>,healthyVersions:Set<string>,running:boolean,tampered:Set<string>,unpublished:boolean;
+ let base:string,home:string,fixtures:string,out:string[],err:string[],calls:string[],tags:Record<string,string>,healthyVersions:Set<string>,running:boolean,tampered:Set<string>,unpublished:boolean,github:Map<string,Buffer|object>,githubCalls:{url:string;auth:boolean}[];
  const versions=['0.1.0-test.1','0.1.0-test.2','0.1.0-test.3','0.1.0-test.4'];
  const tarballBytes=(version:string)=>Buffer.from('tarball of '+version);
- const fakeFetch:FetchLike=async url=>{
+ const fakeFetch:FetchLike=async(url,init)=>{
+  // GitHub releases (release-bundle installs): https://api.github.test/repos/<repo>/releases/latest and the asset URLs.
+  if(url.includes('github.test')){
+   githubCalls.push({url,auth:Boolean(init?.headers?.authorization)});
+   const value=github.get(url);
+   if(!value)return {ok:false,status:404,json:async()=>({}),arrayBuffer:async()=>new ArrayBuffer(0)};
+   const bytes=Buffer.isBuffer(value)?value:Buffer.from(JSON.stringify(value));
+   return {ok:true,status:200,json:async()=>JSON.parse(bytes.toString('utf8')),arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length) as ArrayBuffer};
+  }
   if(url.endsWith('/'+PACKAGE_NAME.replace('/','%2f'))&&unpublished)return {ok:false,status:404,json:async()=>({}),arrayBuffer:async()=>new ArrayBuffer(0)};
   if(url.endsWith('/'+PACKAGE_NAME.replace('/','%2f')))return {ok:true,status:200,json:async()=>({name:PACKAGE_NAME,'dist-tags':tags,versions:Object.fromEntries(versions.map(version=>[version,{version,dist:{tarball:'https://registry.test/'+version+'.tgz',integrity:sha512(tarballBytes(version)+(tampered.has(version)?'x':''))}}]))}),arrayBuffer:async()=>new ArrayBuffer(0)};
   const version=/\/([^/]+)\.tgz$/.exec(url)?.[1];
@@ -74,7 +82,7 @@ describe('agentos update',()=>{
 
  beforeEach(async()=>{
   base=await mkdtemp(join(tmpdir(),'aos-update-'));home=join(base,'home');fixtures=join(base,'fixtures');
-  out=[];err=[];calls=[];tags={latest:'0.1.0-test.2',beta:'0.1.0-test.4'};healthyVersions=new Set(['0.1.0-test.1','0.1.0-test.2','0.1.0-test.4']);running=true;tampered=new Set();unpublished=false;
+  out=[];err=[];calls=[];tags={latest:'0.1.0-test.2',beta:'0.1.0-test.4'};healthyVersions=new Set(['0.1.0-test.1','0.1.0-test.2','0.1.0-test.4']);running=true;tampered=new Set();unpublished=false;github=new Map();githubCalls=[];
   for(const version of versions)await fixturePackage(join(fixtures,version),version);
   // Installed: test.1 as <home>/current, with a database.
   await cp(join(fixtures,'0.1.0-test.1'),releaseRoot(home,'0.1.0-test.1',PACKAGE_NAME),{recursive:true});
@@ -200,6 +208,98 @@ describe('agentos update',()=>{
   expect(err.join('\n')).toContain('install.sh');
  });
 
+ /** A release bundle file of a fixture version (agentos-<v>-<platform>.tar.gz with bundle.json), optionally with extra files. */
+ const bundleFile=async(version:string,platform:string,extra:Record<string,string>={})=>{
+  const top='agentos-'+version+'-'+platform,dir=join(base,'bundles',top),root=join(dir,'lib','node_modules',...PACKAGE_NAME.split('/'));
+  await rm(dir,{recursive:true,force:true});
+  await cp(join(fixtures,version),root,{recursive:true});
+  // Extra files (a new migration): written first, then the manifest is made again over the whole tree.
+  if(Object.keys(extra).length){for(const [path,text] of Object.entries(extra)){await mkdir(join(root,path,'..'),{recursive:true});await writeFile(join(root,path),text);}await rm(join(root,'manifest.json'));await fixturePackage(root,version);}
+  await writeFile(join(dir,'bundle.json'),JSON.stringify({format:'agentos-bundle/1',name:PACKAGE_NAME,version,platform}));
+  const file=join(base,'out',top+'.tar.gz');await mkdir(join(base,'out'),{recursive:true});
+  await new Promise((done,fail)=>execFile('tar',['-czf',file,'-C',join(base,'bundles'),top],error=>error?fail(error):done(null)));
+  return file;
+ };
+ /** Publishes `version` as the latest GitHub release of the fake API with this platform's bundle and SHA256SUMS. */
+ const publishRelease=async(version:string,platform:string,options:{tamper?:boolean;extra?:Record<string,string>}={})=>{
+  const file=await bundleFile(version,platform,options.extra),name=file.split('/').at(-1)!,bytes=await readFile(file);
+  const api='https://api.github.test/repos/jung-geun/agent-os',dl='https://github.test/jung-geun/agent-os/releases/download/v'+version+'/';
+  github.set(api+'/releases/latest',{tag_name:'v'+version,draft:false,prerelease:false,assets:[{name,url:api+'/releases/assets/1',browser_download_url:dl+name},{name:'SHA256SUMS',url:api+'/releases/assets/2',browser_download_url:dl+'SHA256SUMS'}]});
+  github.set(dl+name,options.tamper?Buffer.concat([bytes,Buffer.from('x')]):bytes);
+  github.set(dl+'SHA256SUMS',Buffer.from(sha256(bytes)+'  '+name+'\n'+'0'.repeat(64)+'  agentos-'+version+'-other.tar.gz\n'));
+ };
+ const markBundleInstall=async(version:string)=>{await writeFile(join(home,'releases',version,'bundle.json'),JSON.stringify({format:'agentos-bundle/1',name:PACKAGE_NAME,version,platform:hostPackagePlatform()}));};
+ const githubEnv={AGENTOS_GITHUB_API:'https://api.github.test'};
+
+ it('a release-bundle install follows GitHub releases: check, download checked against SHA256SUMS, apply, and new migrations are announced',async()=>{
+  const platform=hostPackagePlatform();
+  if(!platform)return;
+  await markBundleInstall('0.1.0-test.1');
+  // The npm registry is never asked: the package is not published there.
+  unpublished=true;
+  await publishRelease('0.1.0-test.2',platform,{extra:{'packages/db/migrations/0002_new.sql':'CREATE TABLE b(y);\n'}});
+  const run=async(...args:string[])=>packageCommand(args,{home,root:await realpath(join(home,'current')),io:io(),fetch:fakeFetch,run:fakeRun,services,env:{...process.env,...githubEnv,AGENTOS_INSTALL_METHOD:'npm',GH_TOKEN:'',GITHUB_TOKEN:''}});
+  expect(await run('update','--check')).toBe(0);
+  expect(out.join('\n')).toContain('0.1.0-test.1 → 0.1.0-test.2');
+  expect(githubCalls.map(call=>call.url)).toEqual(['https://api.github.test/repos/jung-geun/agent-os/releases/latest']);
+  expect(githubCalls.every(call=>!call.auth)).toBe(true);
+  expect(calls).toEqual([]);
+  out=[];
+  expect(await run('update','--yes')).toBe(0);
+  const text=out.join('\n');
+  expect(text).toContain('SHA256SUMS 확인');
+  expect(text).toContain('새 DB 마이그레이션 1개 (0002_new.sql)');
+  expect(calls.filter(call=>!call.startsWith('tar '))).toEqual(['verify 0.1.0-test.2.staging-'+process.pid,'stop 0.1.0-test.1','start 0.1.0-test.2','health ok']);
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.2');
+  expect(await lstat(join(home,'releases','0.1.0-test.2','bundle.json')).then(()=>true,()=>false)).toBe(true);
+  expect(await readdir(join(home,'private','update-backups'))).toHaveLength(1);
+  // The npm registry setting is left alone (a GitHub repository is not an npm registry).
+  expect(await readState(home)).toMatchObject({registry:null,latest:{version:'0.1.0-test.2'},last:{outcome:'succeeded',to:'0.1.0-test.2'}});
+  // Up to date afterwards.
+  out=[];expect(await run('update','--check')).toBe(0);expect(out.join('\n')).toContain('최신입니다');
+ });
+
+ it('refuses a GitHub bundle whose checksum does not match SHA256SUMS, and changes nothing; no release says how to update',async()=>{
+  const platform=hostPackagePlatform();
+  if(!platform)return;
+  await markBundleInstall('0.1.0-test.1');unpublished=true;
+  await publishRelease('0.1.0-test.2',platform,{tamper:true});
+  const run=async(...args:string[])=>packageCommand(args,{home,root:await realpath(join(home,'current')),io:io(),fetch:fakeFetch,run:fakeRun,services,env:{...process.env,...githubEnv,AGENTOS_INSTALL_METHOD:'npm',GH_TOKEN:'',GITHUB_TOKEN:''}});
+  expect(await run('update','--yes')).toBe(1);
+  expect(err.join('\n')).toContain('체크섬이 다릅니다');
+  expect(calls).toEqual([]);
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.1');
+  expect(await readdir(join(home,'update','cache')).then(names=>names.filter(name=>name.endsWith('.tar.gz')),()=>[])).toEqual([]);
+  github.clear();err=[];
+  expect(await run('update','--check')).toBe(1);
+  expect(err.join('\n')).toContain('install.sh');
+ });
+
+ it('--auto (started by update.auto=apply) defers while an agent run is in progress and changes nothing',async()=>{
+  const platform=hostPackagePlatform();
+  if(!platform)return;
+  await markBundleInstall('0.1.0-test.1');
+  const {DatabaseSync}=await import('node:sqlite');
+  await rm(join(home,'private','agent-os.db'));
+  const db=new DatabaseSync(join(home,'private','agent-os.db'));db.exec("CREATE TABLE native_runs(id text, state text); INSERT INTO native_runs VALUES('r1','running');");db.close();
+  const file=await bundleFile('0.1.0-test.2',platform);
+  expect(await agentos('update','--bundle',file,'--yes','--auto')).toBe(3);
+  expect(out.join('\n')).toContain('자동 적용을 미뤘습니다');
+  expect(calls.filter(call=>!call.startsWith('tar ')).filter(call=>!call.startsWith('verify'))).toEqual([]);
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.1');
+ });
+
+ it('services another install runs (a source checkout) are not ours: the default ServiceControl does not count them as running',async()=>{
+  const {defaultServices}=await import('../../scripts/agentos-cli/update.ts');
+  const record=(entry:string)=>writeFile(join(home,'private','control-process.json'),JSON.stringify({pid:1,entry}),{mode:0o600});
+  await record('/Users/x/code/agent-os/apps/control/src/main.ts');
+  expect(await defaultServices(home).running()).toBe(false);
+  await record(join(home,'current','apps','control','src','main.ts'));
+  expect(await defaultServices(home).running()).toBe(true);
+  await record(join(await realpath(join(home,'releases')),'0.1.0-test.1','lib','x','apps','control','src','main.ts'));
+  expect(await defaultServices(home).running()).toBe(true);
+ });
+
  it('refuses on a source checkout',async()=>{
   const checkout=join(base,'checkout');await mkdir(checkout,{recursive:true});
   const code=await packageCommand(['update','--check'],{home,root:checkout,io:io(),fetch:fakeFetch,run:fakeRun,services,env:{...process.env,AGENTOS_INSTALL_METHOD:'source'}});
@@ -264,7 +364,9 @@ describe('Control: daily check, settings, agentos_upgrade on an npm install',()=
   expect(()=>channel.parse('nightly')).toThrow(AppError);
   await channel.write(channel.parse('BETA'));await auto.write(auto.parse('download'));
   expect(JSON.parse((await store.get('package-update-settings.json'))!)).toEqual({channel:'beta',auto:'download'});
-  expect(()=>auto.parse('apply')).toThrow(AppError);
+  // apply: fetch, verify and apply with agentos update (update.auto=apply); anything else is refused.
+  expect(auto.parse('Apply')).toBe('apply');
+  expect(()=>auto.parse('always')).toThrow(AppError);
  });
 
  it('checks the registry, records the result, downloads with auto=download, and stays idle on a checkout',async()=>{
@@ -283,6 +385,36 @@ describe('Control: daily check, settings, agentos_upgrade on an npm install',()=
   expect(await watcher.check()).toMatchObject({latest:null,available:false});
   const idle=new PackageUpdateWatcher({home,root,store,fetch:fetcher,installMethod:'source'});
   expect(idle.applies).toBe(false);
+ });
+
+ it('on a release-bundle install the daily check reads GitHub releases; auto=apply starts agentos update --bundle once, auto=check only reports',async()=>{
+  const home=join(base,'home'),root=join(base,'pkg');await fixturePackage(root,'1.0.0');
+  const platform=hostPackagePlatform()??'darwin-arm64';
+  await mkdir(join(home,'releases','1.0.0'),{recursive:true});await writeFile(join(home,'releases','1.0.0','bundle.json'),'{}');
+  const name='agentos-1.1.0-'+platform+'.tar.gz',bytes=Buffer.from('bundle 1.1.0'),urls:string[]=[];
+  const answer=(value:Buffer|object)=>{const data=Buffer.isBuffer(value)?value:Buffer.from(JSON.stringify(value));return {ok:true,status:200,json:async()=>JSON.parse(data.toString()),arrayBuffer:async()=>data.buffer.slice(data.byteOffset,data.byteOffset+data.length) as ArrayBuffer};};
+  const fetcher:FetchLike=async url=>{
+   urls.push(url);
+   if(url==='https://api.github.test/repos/o/r/releases/latest')return answer({tag_name:'v1.1.0',assets:[{name,url:'a1',browser_download_url:'https://dl.test/'+name},{name:'SHA256SUMS',url:'a2',browser_download_url:'https://dl.test/SHA256SUMS'}]});
+   if(url==='https://dl.test/'+name)return answer(bytes);
+   if(url==='https://dl.test/SHA256SUMS')return answer(Buffer.from(sha256(bytes)+'  '+name+'\n'));
+   return {ok:false,status:404,json:async()=>({}),arrayBuffer:async()=>new ArrayBuffer(0)};
+  };
+  const store=memoryStore(),applied:unknown[]=[];
+  const watcher=new PackageUpdateWatcher({home,root,store,fetch:fetcher,installMethod:'npm',env:{AGENTOS_GITHUB_API:'https://api.github.test',AGENTOS_RELEASE_REPO:'o/r'},apply:async input=>{applied.push(input);}});
+  expect(await watcher.checkNow()).toMatchObject({source:'github',distTag:'github:o/r',current:'1.0.0',latest:'1.1.0',available:true,downloaded:null,applying:null,error:null});
+  expect(urls.some(url=>url.includes('registry')||url.includes('npmjs'))).toBe(false);
+  expect(applied).toEqual([]);
+  await store.set('package-update-settings.json',JSON.stringify({channel:'stable',auto:'apply'}));
+  expect(await watcher.checkNow()).toMatchObject({downloaded:'1.1.0',applying:'1.1.0'});
+  expect(applied).toEqual([{home,version:'1.1.0',file:join(home,'update','cache',name),kind:'bundle'}]);
+  expect(await readFile(join(home,'update','cache',name),'utf8')).toBe('bundle 1.1.0');
+  // Once per version per run of Control; the agent's tool (apply:false) never starts one.
+  expect(await watcher.checkNow()).toMatchObject({applying:null});
+  expect(applied).toHaveLength(1);
+  const fresh=new PackageUpdateWatcher({home,root,store,fetch:fetcher,installMethod:'npm',env:{AGENTOS_GITHUB_API:'https://api.github.test',AGENTOS_RELEASE_REPO:'o/r'},apply:async input=>{applied.push(input);}});
+  expect(await fresh.checkNow({apply:false})).toMatchObject({downloaded:'1.1.0',applying:null});
+  expect(applied).toHaveLength(1);
  });
 
  it('agentos_upgrade refuses proposals and approvals on an npm install, with the agentos update hint',async()=>{

@@ -84,7 +84,7 @@ export function buildRunFlow({runState,input,events,tools,children,complete}:Run
    if(!openMessage){openMessage=add({id:'message:'+(++messages),lane:'agent',kind:'message',title:'응답 작성 중',detail:'',state:'active',...base});}
    openMessage.detail=brief((openMessage.detail+delta).slice(-160),120);continue;
   }
-  if(event.type==='message.final'){
+  if(event.type==='message.final'||event.type==='message.interim'){
    const detail=brief(payload.text??payload.content);
    if(openMessage){openMessage.state='done';openMessage.title='응답 작성';if(detail)openMessage.detail=detail;openMessage=null;}
    else add({id:'message:'+(++messages),lane:'agent',kind:'message',title:'응답 작성',detail,state:'done',...base});

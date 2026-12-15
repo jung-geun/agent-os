@@ -3,6 +3,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {UpgradeProposal,upgradeBusyStates} from '@agent-os/contracts/upgrade';
 import {loadConfig,type AppConfig} from '../../apps/control/src/config.ts';
+import {detectInstallMethod,hostEditionProbe} from '../../apps/control/src/edition.ts';
 import {command} from '../doctor.ts';
 import {installCli} from './install-cli.ts';
 import {logPath} from './logs.ts';
@@ -42,7 +43,7 @@ async function defaultRecover(){return (await import('../upgrade.ts')).recoverUp
 export async function requireOwnInstall(home:string,root:string){
  for(const name of serviceNames){
   const state=await serviceState(join(home,'private'),name,root);
-  if(state.record&&!state.own)throw new FixRefused('이 홈의 서비스는 다른 설치('+state.record.entry+')에서 시작되었습니다. 그 설치의 agentos로 하세요. 아무것도 바꾸지 않았습니다.');
+  if(state.record&&!state.own)throw new FixRefused('이 홈의 서비스는 다른 설치('+state.record.entry+')에서 시작되었습니다. 그 설치의 agentos로 하세요. 아무것도 바꾸지 않았습니다.'+(detectInstallMethod({...hostEditionProbe(),installRoot:root})==='npm'?' 이 설치(릴리스 번들)로 옮기려면: agentos switch-install --dry-run':''));
  }
 }
 async function configFor(home:string){

@@ -44,8 +44,12 @@ export const updateChannels=['stable','beta'] as const;
 export const UpdateChannel=z.enum(updateChannels);
 export type UpdateChannel=z.infer<typeof UpdateChannel>;
 export const channelDistTag:Record<UpdateChannel,string>={stable:'latest',beta:'beta'};
-/** off: never look; check: look once a day and tell the owner (default); download: also fetch and verify, never apply. */
-export const UpdateAuto=z.enum(['off','check','download']);
+/**
+ * off: never look; check: look once a day and tell the owner (default); download: also fetch and verify, never apply;
+ * apply: fetch, verify and apply it with `agentos update` (stop → database snapshot → switch → start → health, rolled back on failure),
+ * skipped while agent work runs. `agentos switch-install` sets apply when the source install it replaces applied release tags itself.
+ */
+export const UpdateAuto=z.enum(['off','check','download','apply']);
 export type UpdateAuto=z.infer<typeof UpdateAuto>;
 /** Owner settings `update.channel` / `update.auto` (private/package-update-settings.json, apps/control/src/package-update.ts). */
 export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),auto:UpdateAuto.default('check')}).strip();

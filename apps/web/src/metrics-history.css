@@ -1,0 +1,25 @@
+/* 사용량 통계 > 기록: chart cards on a responsive grid (one column in a narrow window). Colors come from usage-stats.css variables. */
+.mh{display:grid;gap:16px;min-width:0}
+.mh-controls{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.mh-grid-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:16px;min-width:0}
+.mh-chart{display:grid;align-content:start;gap:4px}
+.mh-chart .usage-panel-head{margin-bottom:6px}
+.mh-chart h2{overflow-wrap:anywhere}
+.mh-tier{color:var(--muted);font-size:12px;white-space:nowrap}
+.mh-plot{position:relative;display:grid;gap:4px;min-width:0}
+.mh-plot-body{position:relative}
+.mh-plot svg{display:block;width:100%;height:150px;border-bottom:1px solid #b9c6d3;background:#f7f9fb;border-radius:3px;touch-action:pan-y}
+.mh-grid{stroke:#e3e9ef;stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
+.mh-line{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.mh-dot{fill:currentColor}
+.mh-cursor{stroke:#5b6f82;stroke-width:1;stroke-dasharray:3 3;vector-effect:non-scaling-stroke}
+.mh-scale{position:absolute;top:2px;left:4px;font-size:11px;line-height:1;color:var(--muted);pointer-events:none;background:#f7f9facc;padding:1px 3px;border-radius:2px}
+.mh-axis{display:flex;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px}
+.mh-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:2px 0 0;padding:0;list-style:none;font-size:13px;color:#3d5468;min-width:0}
+.mh-legend li{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.mh-legend i{flex:none;width:10px;height:10px;border-radius:2px}
+.mh-legend-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.mh-legend b{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mh-hover{position:absolute;top:2px;right:4px;margin:0;font-size:11px;color:var(--muted);background:#f7f9facc;padding:1px 3px;border-radius:2px}
+.mh-note{margin:0;color:var(--muted);font-size:12px}
+@media (max-width:560px){.mh-controls{display:grid;grid-template-columns:minmax(0,1fr)}.mh-controls .usage-segment{width:100%}.mh-controls .usage-segment button{flex:1 1 auto}.mh-grid-charts{grid-template-columns:minmax(0,1fr)}}

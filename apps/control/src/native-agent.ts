@@ -51,6 +51,7 @@ import {safety} from './safety-runtime.ts';
 import {boundaryLine,routedRole,confirmApproved,confirmQuestion,guardText,newCanary,newTaintTracker,pathInWorkspace,RunOutputGuard,sessionNonce,taintRiskOf,unwrapToolText} from './native-safety.ts';
 import {resolveExecIsolation} from './native-exec-sandbox.ts';
 import {parsePermissionModeArg,permissionModeLabel,permissionModePromptLine,PermissionModeUpdate,type PermissionMode} from '@agent-os/contracts/permission-mode';
+import {readInterimSettings} from './interim-messages.ts';
 import {modeBlockedReason,modeCall,modeCommandText,modeConfirmText,modeHiddenTools,modeRefusedReason,readDefaultPermissionMode,storedPermissionMode} from './native-permission-mode.ts';
 import {renameTool} from './native-title-tool.ts';
 import {askUserDescription} from './native-ask.ts';
@@ -1532,10 +1533,10 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** One line of what a running child is doing now: its todo progress and latest step. */
  private async childNow(id:string):Promise<string>{
-  const [last]=await this.db.sql`SELECT type,payload,created_at FROM native_events WHERE run_id=${id} AND type IN ('tool.start','tool.result','message.final') ORDER BY seq DESC LIMIT 1`;
+  const [last]=await this.db.sql`SELECT type,payload,created_at FROM native_events WHERE run_id=${id} AND type IN ('tool.start','tool.result','message.final','message.interim') ORDER BY seq DESC LIMIT 1`;
   const raw=last?.payload,payload=(typeof raw==='string'?(()=>{try{return JSON.parse(raw) as Record<string,unknown>;}catch{return {};}})():raw??{}) as Record<string,unknown>;
   const todos=this.active.get(id)?.childTitles?.todos??[];
-  const step=last?(last.type==='message.final'?'said: '+preview(String(payload.text??'').replace(/\s+/g,' '),160):(last.type==='tool.start'?'running ':'ran ')+String(payload.name??'tool')+(last.type==='tool.result'&&payload.isError?' (error)':'')):'starting';
+  const step=last?(last.type==='message.final'||last.type==='message.interim'?'said: '+preview(String(payload.text??'').replace(/\s+/g,' '),160):(last.type==='tool.start'?'running ':'ran ')+String(payload.name??'tool')+(last.type==='tool.result'&&payload.isError?' (error)':'')):'starting';
   const age=last?Math.round((Date.now()-Date.parse(String(last.created_at)))/1000):0;
   return (todos.length?'todos '+todos.filter(item=>item.status==='completed').length+'/'+todos.length+', ':'')+'last step '+step+(last?' ('+age+'s ago)':'');
  }
@@ -1861,7 +1862,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private async childProgress(run:ActiveRun):Promise<string|null>{
   const titles=run.childTitles;
   if(!titles)return null;
-  const [said]=await this.db.sql`SELECT payload FROM native_events WHERE run_id=${run.id} AND type='message.final' ORDER BY seq DESC LIMIT 1`;
+  const [said]=await this.db.sql`SELECT payload FROM native_events WHERE run_id=${run.id} AND type IN ('message.final','message.interim') ORDER BY seq DESC LIMIT 1`;
   const payload=said?.payload as {text?:unknown}|undefined,text=typeof payload?.text==='string'?payload.text.trim():'';
   const todos=titles.todos??[],current=todos.find(todo=>todo.status==='in_progress')??todos.find(todo=>todo.status==='pending');
   const basis=(current?.content??'')+'\n'+preview(text,300);
@@ -2568,7 +2569,9 @@ export class NativeAgentService implements NativeChannelGateway {
      const guarded=guardText(currentGuard(),raw),text=guarded.text;
      await leaked(guarded.blocked,'reply');
      turnText=text;
-     if(text){finalText=text;await this.emit(run,'message.final',{text});}
+     // What the reply said before its tool calls is an interim message (its own bubble, and its own message in the chats); the text a reply ends on is the final answer.
+     const beforeTools=message.stopReason!=='error'&&message.content.some(block=>block.type==='toolCall');
+     if(text){finalText=text;await this.emit(run,beforeTools?'message.interim':'message.final',beforeTools&&!(await readInterimSettings(this.options.store)).web?{text,web:false}:{text});}
      if(message.stopReason!=='error')progressed=true;
      if(message.stopReason==='error'){const host=HostAssistant.safeParse(message);errorCode=host.success?host.data.errorCode??null:null;
       // The worker classified the failure (status, type, allowlisted reason; packages/providers/src/provider-errors.ts): shown in Korean with its code.

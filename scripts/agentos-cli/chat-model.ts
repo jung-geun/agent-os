@@ -58,7 +58,7 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
    if(p.final===true)step.live=false;
    break;
   }
-  case 'message.final':closeThinking(run);run.items.push({kind:'text',text:str(p.text)});run.streaming='';break;
+  case 'message.interim':case 'message.final':closeThinking(run);run.items.push({kind:'text',text:str(p.text)});run.streaming='';break;
   case 'run.steered':run.items.push({kind:'owner',text:str(p.text),sender:str(p.sender)||undefined});break;
   case 'tool.start':{
    closeThinking(run);

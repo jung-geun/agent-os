@@ -318,9 +318,16 @@ const noControl=(value:string)=>{if(/[\u0000-\u001f\u007f]/.test(value))throw ne
 export const systemdExecArg=(value:string)=>'"'+noControl(value).replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%').replaceAll('$','$$$$')+'"';
 /** One Environment= assignment (no variable expansion there, but specifiers are expanded). */
 const systemdEnvArg=(name:string,value:string)=>'"'+name+'='+noControl(value).replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%')+'"';
-export const supervisorArguments=(config:AppConfig)=>[process.execPath,...entryNodeFlags(repoRoot),'--import',join(repoRoot,'node_modules/tsx/dist/loader.mjs'),join(repoRoot,'scripts/agent-os.ts'),'up','--foreground','--home',config.home];
-export function renderSystemdUnit(config:AppConfig,host:ServiceHost={}){
- const env=host.env??process.env,home=hostHome(host);
+/** The supervisor command of the install at `root` (default: this one) for `home`: the LaunchAgent's ProgramArguments and the unit's ExecStart. */
+export const supervisorArgumentsFor=(root:string,home:string,node=process.execPath)=>[node,...entryNodeFlags(root),'--import',join(root,'node_modules/tsx/dist/loader.mjs'),join(root,'scripts/agent-os.ts'),'up','--foreground','--home',home];
+export const supervisorArguments=(config:AppConfig)=>supervisorArgumentsFor(repoRoot,config.home);
+/**
+ * Optional parts of a unit written for another install than this module's (scripts/agentos-cli/switch-install.ts): `root` is that
+ * install, `environment` the unit's Environment= lines kept from the unit it replaces (systemd) instead of PATH and HOME of this process.
+ */
+export interface UnitOptions {root?:string;environment?:readonly string[]}
+export function renderSystemdUnit(config:AppConfig,host:ServiceHost={},options:UnitOptions={}){
+ const env=host.env??process.env,home=hostHome(host),root=options.root??repoRoot;
  return ['# AgentOS supervisor for '+noControl(config.home)+' (written by `pnpm agent-os install-service`, scripts/services.ts).',
   '# The same command as the macOS LaunchAgent; directives follow infra/os/session/agentos.service.',
   '#   status/logs:            systemctl --user status agentos.service · journalctl --user -u agentos.service',
@@ -328,9 +335,9 @@ export function renderSystemdUnit(config:AppConfig,host:ServiceHost={}){
   '#   remove:                 pnpm agent-os uninstall-service --home <home>',
   '[Unit]','Description=AgentOS supervisor (host bridge, sandbox gateway, Control)','Documentation=https://jung-geun.github.io/agent-os/','StartLimitIntervalSec=300','StartLimitBurst=5','',
   '[Service]','Type=simple',
-  'ExecStart='+supervisorArguments(config).map(systemdExecArg).join(' '),
-  'WorkingDirectory='+noControl(repoRoot).replaceAll('%','%%'),
-  'Environment='+systemdEnvArg('PATH',env.PATH??'/usr/local/bin:/usr/bin:/bin')+' '+systemdEnvArg('HOME',home),
+  'ExecStart='+supervisorArgumentsFor(root,config.home).map(systemdExecArg).join(' '),
+  'WorkingDirectory='+noControl(root).replaceAll('%','%%'),
+  ...options.environment?.length?options.environment.map(line=>noControl(line)):['Environment='+systemdEnvArg('PATH',env.PATH??'/usr/local/bin:/usr/bin:/bin')+' '+systemdEnvArg('HOME',home)],
   'UMask=0077',
   '# SIGTERM reaches only the supervisor: it stops Control, the bridge and the gateway itself when owned work is quiescent and',
   '# deliberately leaves them running otherwise; systemd must not SIGKILL them behind its back.',
@@ -392,10 +399,25 @@ async function uninstallSystemdService(config:AppConfig,host:ServiceHost){
  await systemctlChecked(host,['disable','--now',systemdUnitName],240000);await unlink(path);await systemctlChecked(host,['daemon-reload']);
  return {state:'uninstalled',data:'retained'};
 }
+export const launchAgentLabel='ai.agent-os.control',launchAgentFile=launchAgentLabel+'.plist';
+/** The LaunchAgent of `install-service` (KeepAlive, logs in private/launchd.log). `environment` is its EnvironmentVariables, in order. */
+export function renderLaunchAgent(config:Pick<AppConfig,'home'|'privateDir'>,environment:Record<string,string>,options:Pick<UnitOptions,'root'>={}){
+ const root=options.root??repoRoot,args=supervisorArgumentsFor(root,config.home);
+ return '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>'+launchAgentLabel+'</string><key>ProgramArguments</key><array>'+args.map(value=>'<string>'+escapeXml(value)+'</string>').join('')+'</array><key>WorkingDirectory</key><string>'+escapeXml(root)+'</string><key>EnvironmentVariables</key><dict>'+Object.entries(environment).map(([key,value])=>'<key>'+escapeXml(key)+'</key><string>'+escapeXml(value)+'</string>').join('')+'</dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardOutPath</key><string>'+escapeXml(join(config.privateDir,'launchd.log'))+'</string><key>StandardErrorPath</key><string>'+escapeXml(join(config.privateDir,'launchd.log'))+'</string></dict></plist>';
+}
+const unescapeXml=(value:string)=>value.replaceAll('&quot;','"').replaceAll('&gt;','>').replaceAll('&lt;','<').replaceAll('&apos;',"'").replaceAll('&amp;','&');
+/** EnvironmentVariables of a LaunchAgent plist (XML form, as renderLaunchAgent or plutil write it), in order; {} when it has none. */
+export function launchAgentEnvironment(plist:string):Record<string,string>{
+ const dict=/<key>\s*EnvironmentVariables\s*<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(plist)?.[1];
+ if(!dict)return {};
+ const out:Record<string,string>={};
+ for(const match of dict.matchAll(/<key>([^<]*)<\/key>\s*(?:<string>([^<]*)<\/string>|<string\/>)/g))out[unescapeXml(match[1]!.trim())]=unescapeXml(match[2]??'');
+ return out;
+}
 export async function installService(config:AppConfig,host:ServiceHost={}){
  if((host.platform??process.platform)==='linux')return installSystemdService(config,host);
  const existing=await inspectService(config,'supervisor');if(existing&&existing.supervision!=='standalone')throw new Error('An existing foreground/LaunchAgent supervisor owns this home; no second supervisor was installed');
- const dir=join(process.env.HOME!,'Library/LaunchAgents');await mkdir(dir,{recursive:true});if(await realpath(dir)!==resolve(dir))throw new Error('LaunchAgents path must not contain symlinks');const path=join(dir,'ai.agent-os.control.plist');const args=[process.execPath,...entryNodeFlags(repoRoot),'--import',join(repoRoot,'node_modules/tsx/dist/loader.mjs'),join(repoRoot,'scripts/agent-os.ts'),'up','--foreground','--home',config.home];const plist='<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>ai.agent-os.control</string><key>ProgramArguments</key><array>'+args.map(value=>'<string>'+escapeXml(value)+'</string>').join('')+'</array><key>WorkingDirectory</key><string>'+escapeXml(repoRoot)+'</string><key>EnvironmentVariables</key><dict><key>PATH</key><string>'+escapeXml(process.env.PATH??'/usr/bin:/bin:/usr/sbin:/sbin')+'</string><key>HOME</key><string>'+escapeXml(process.env.HOME!)+'</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardOutPath</key><string>'+escapeXml(join(config.privateDir,'launchd.log'))+'</string><key>StandardErrorPath</key><string>'+escapeXml(join(config.privateDir,'launchd.log'))+'</string></dict></plist>';const fd=await open(path,'wx',0o600);try{await fd.writeFile(plist);await fd.sync();}finally{await fd.close();}
+ const dir=join(process.env.HOME!,'Library/LaunchAgents');await mkdir(dir,{recursive:true});if(await realpath(dir)!==resolve(dir))throw new Error('LaunchAgents path must not contain symlinks');const path=join(dir,launchAgentFile);const plist=renderLaunchAgent(config,{PATH:process.env.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',HOME:process.env.HOME!});const fd=await open(path,'wx',0o600);try{await fd.writeFile(plist);await fd.sync();}finally{await fd.close();}
  const store=new PrivateStore(config.privateDir),paused=await store.get('operator-paused');let handedOff=false;
  try{if(existing){await pauseSupervision(config,'supervisor-handoff');await store.set('supervisor-handoff',String(existing.pid));await stopService(config,'supervisor');handedOff=true;}if(paused===undefined)await unlink(join(config.privateDir,'operator-paused')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});else await store.set('operator-paused',paused);await checked('/bin/launchctl',['bootstrap','gui/'+process.getuid!(),path]);return {path,supervision:'launchagent',main:'retained'};}
  catch(error){if(paused===undefined)await unlink(join(config.privateDir,'operator-paused')).catch(()=>{});else await store.set('operator-paused',paused);if(handedOff&&!await inspectService(config,'supervisor'))await startService(config,'supervisor');throw error;}

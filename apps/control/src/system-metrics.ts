@@ -41,6 +41,8 @@ export class SystemMetricsService {
  private previousCpu?:CpuSample;
  // A timed-out filesystem/DB read is not launched again while still pending.
  private diskProbe?:Promise<SystemMetrics['host']['disk']>;
+ /** The latest per-process sample (null before the first one or when the sensor is unavailable); aggregate use only, no public address. */
+ get processSnapshot(){return this.ownerProcesses;}
  private computeProbe?:Promise<SystemMetrics['compute']>;
  private sensorProbe?:{promise:Promise<HostSensors|null>;controller:AbortController};
  private publicIpProbe?:{promise:Promise<string|null>;controller:AbortController};

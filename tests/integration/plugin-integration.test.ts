@@ -33,8 +33,8 @@ const manifests=readdirSync(pluginRoot,{withFileTypes:true}).filter(entry=>entry
 });
 
 describe('plugin integration: static wiring',()=>{
- it('finds the four first-party plugins',()=>{
-  expect(manifests.map(m=>m.id).sort()).toEqual(['agent-update','agent-upgrade','agent-vault','docker']);
+ it('finds the first-party plugins (agent-update, agent-upgrade, agent-vault, docker, feeds)',()=>{
+  expect(manifests.map(m=>m.id).sort()).toEqual(['agent-update','agent-upgrade','agent-vault','docker','feeds']);
  });
  it('keeps every legacy route of a plugin in the fixed policy table with the same policy (no gap, no conflict)',()=>{
   const fixed=new Map(agentRoutePolicies.map(([method,path,policy])=>[method+' '+path,policy]));
