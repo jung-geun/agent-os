@@ -200,8 +200,18 @@ promote_tag(){
   ' "$tmp/CHANGELOG.md" | awk 'NF{if(started)for(i=0;i<blank;i++)print "";started=1;blank=0;print;next}{blank++}' > "$tmp/section"
   grep -q '[^[:space:]]' "$tmp/section" || die 2 "CHANGELOG.md has no section for $version (a heading such as \"## [${v}] - $(date +%Y-%m-%d)\" with the changes below it). Write it in the working copy, deploy to dev-mac, promote push, then tag."
 
-  local body record
-  body="$(git -C "$repo_tmp" log -1 --format=%B "$target")"
+  local body record carrier tree_of_target
+  # The record sits on the commit promote push made. Commits on top that change no file (an empty "ci: …" commit that wakes up
+  # GitHub Actions) keep that tree, so the nearest first-parent ancestor with the same tree and a record vouches for the target.
+  carrier="$target";tree_of_target="$(git -C "$repo_tmp" rev-parse "$target^{tree}")"
+  while :; do
+    body="$(git -C "$repo_tmp" log -1 --format=%B "$carrier")"
+    printf '%s\n' "$body" | grep -Eq '^Neo-Verified-Source: [0-9a-f]{64}$' && break
+    git -C "$repo_tmp" rev-parse -q --verify "$carrier^" >/dev/null || break
+    [ "$(git -C "$repo_tmp" rev-parse "$carrier^^{tree}")" = "$tree_of_target" ] || break
+    carrier="$(git -C "$repo_tmp" rev-parse "$carrier^")"
+  done
+  [ "$carrier" = "$target" ] || say "검증 기록: ${carrier:0:12} (파일 내용이 ${target:0:12}과 같음)"
   record="$(printf '%s\n' "$body" | grep -E '^Neo-(Verified-Source|Verified-At|Remote|Health|Tests): ' || true)"
   if ! printf '%s\n' "$record" | grep -Eq '^Neo-Verified-Source: [0-9a-f]{64}$'; then
     [ $allow_unverified = 1 ] || die 2 "${target:0:12} has no dev-mac verification record (Neo-Verified-Source). Only commits made by scripts/promote.sh push are tagged; --allow-unverified overrides."

@@ -44,6 +44,12 @@ const stagingResult=(over:Record<string,unknown>={})=>{
 const push=(file:string,...extra:string[])=>run('push','--source',source,'--base','none','--remote',origin,'--staging-result',file,...extra);
 const tag=(version:string,...extra:string[])=>run('tag',version,'--remote',origin,...extra);
 /** A commit made on the remote by someone else (not through promote.sh). */
+/** A commit on the branch that changes no file (like an empty "ci: …" commit that wakes up GitHub Actions). */
+const emptyCommit=(branch:string)=>{
+ const clone=join(root,'clone-'+Math.random().toString(36).slice(2));
+ git(root,'clone','-q','-b',branch,origin,clone);
+ git(clone,'commit','-q','--allow-empty','-m','ci: wake Actions');git(clone,'push','-q','origin',branch);
+};
 const foreignCommit=(branch:string,path:string,text:string)=>{
  const clone=join(root,'clone-'+Math.random().toString(36).slice(2));
  git(root,'clone','-q','-b',branch,origin,clone);
@@ -145,6 +151,18 @@ describe('promote.sh tag',slow,()=>{
   expect(tag('v1.3.0').status).toBe(0);
   expect(tag('1.3.1').status).toBe(1);expect(tag('v1.3.1-rc.1').status).toBe(1);
   expect(has('refs/tags/v1.4.0')).toBe(false);
+ });
+ it('an empty commit on top of a verified one is tagged with that record; one that changes a file is not',()=>{
+  expect(push(stagingResult()).status).toBe(0);
+  foreignCommit('dev','apps/note.txt','changed after dev-mac\n');emptyCommit('dev');
+  const changed=tag('v1.2.0');
+  expect(changed.status).toBe(2);expect(changed.stderr).toMatch(/no dev-mac verification record/);
+  // Verified again (the push drops the foreign file), then two empty commits on top: tagged with that record.
+  expect(push(stagingResult()).status).toBe(0);
+  emptyCommit('dev');emptyCommit('dev');
+  const tagged=tag('v1.2.0');
+  expect(tagged.status).toBe(0);expect(tagged.stdout+tagged.stderr).toMatch(/검증 기록: [0-9a-f]{12} \(파일 내용이/);
+  expect(git(origin,'cat-file','-p','refs/tags/v1.2.0')).toMatch(/^Neo-Verified-Source: [0-9a-f]{64}$/m);
  });
  it('refuses a dev commit without the dev-mac record and a main that cannot fast-forward',()=>{
   expect(push(stagingResult()).status).toBe(0);
