@@ -288,6 +288,9 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
         let configuration = try loadConfiguration(root)
         let options = VZMacOSVirtualMachineStartOptions()
         if let descriptor = provisionFD {
+            // Guest provisioning is new in the macOS 27 SDK (Swift 6.4, Xcode 27). Built with an older SDK (GitHub's macos-15 runners), the
+            // runner keeps everything else and refuses only this step, saying why.
+            #if compiler(>=6.4)
             if #available(macOS 27.0, *) {
                 var info = stat()
                 // Node/libuv stdio "pipe" entries are Unix socketpairs on macOS; regular files and ttys stay rejected.
@@ -327,6 +330,9 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
                 try options.setGuestProvisioning(setup)
                 try configuration.validate()
             } else { throw NSError(domain:"VZSandbox",code:6,userInfo:[NSLocalizedDescriptionKey:"Automated provisioning requires macOS 27+"]) }
+            #else
+            throw NSError(domain:"VZSandbox",code:6,userInfo:[NSLocalizedDescriptionKey:"Automated provisioning needs a vz-sandbox-runner built with the macOS 27 SDK (Xcode 27); this one was built with an older SDK"])
+            #endif
         }
         let machine = VZVirtualMachine(configuration:configuration)
         vm = machine; machine.delegate = self
