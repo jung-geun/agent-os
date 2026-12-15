@@ -303,8 +303,11 @@ describe('guest safety, wired into the agent and the channels',()=>{
   // A guest.
   const channel=GUEST_DM(70),user=GUEST(70);
   discord.message('알려줘',{channel_id:channel,author:{id:user}});
-  await until(()=>posted(channel).includes('key '),'guest answer');
-  const guestSaw=posted(channel);
+  // Discord markdown escapes "_" and friends in what is posted (temporary directories may hold them): compare unescaped text,
+  // and wait for the whole answer (the live reply is edited until the run ends).
+  const plain=(text:string)=>text.replace(/\\([_*~`|>\\])/g,'$1');
+  await until(()=>plain(posted(channel)).includes('비공개 경로'),'guest answer');
+  const guestSaw=plain(posted(channel));
   expect(guestSaw).not.toContain(fakeKey);
   expect(guestSaw).not.toContain(TOKEN);
   expect(guestSaw).not.toContain(f.config.privateDir);
@@ -318,8 +321,8 @@ describe('guest safety, wired into the agent and the channels',()=>{
   // The owner (a Discord manager) in their DM: only the exact token is masked, as before.
   const ownerChannel='8888888888';
   discord.message('알려줘',{channel_id:ownerChannel,author:{id:OWNER}});
-  await until(()=>posted(ownerChannel).includes('key '),'owner answer');
-  const ownerSaw=posted(ownerChannel);
+  await until(()=>plain(posted(ownerChannel)).includes(privatePath),'owner answer');
+  const ownerSaw=plain(posted(ownerChannel));
   expect(ownerSaw).toContain(fakeKey);
   expect(ownerSaw).toContain(privatePath);
   expect(ownerSaw).not.toContain(TOKEN);
