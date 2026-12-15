@@ -1,0 +1,52 @@
+.web-desktop .desktop-account-trigger {flex-shrink:0;white-space:nowrap}
+.desktop-account-popover[popover] {
+ position:fixed;
+ inset:calc(var(--desktop-topbar-height,48px) + 8px) 12px auto auto;
+ box-sizing:border-box;
+ width:340px;
+ max-width:calc(100vw - 24px);
+ max-height:calc(100dvh - var(--desktop-topbar-height,48px) - 24px);
+ overflow:auto;
+ overscroll-behavior:contain;
+ margin:0;
+ padding:18px;
+ border:1px solid #c4d0dd;
+ border-radius:12px;
+ background:#f8fafdf5;
+ color:#253447;
+ box-shadow:0 14px 42px #10263e35,0 3px 10px #10263e14;
+ font-size:13px;
+ line-height:1.55;
+ white-space:normal;
+ color-scheme:light;
+ scrollbar-color:#acbac9 transparent;
+ scrollbar-width:thin;
+}
+.desktop-account-popover::backdrop {background:transparent}
+.desktop-account-identity {display:flex;align-items:center;gap:12px;min-width:0;padding-bottom:16px;border-bottom:1px solid #d7e0e9}
+.desktop-account-avatar {display:flex;align-items:center;justify-content:center;flex-shrink:0;width:42px;height:42px;border-radius:50%;color:#365d83;background:#e1eaf4}
+.desktop-account-identity>div {min-width:0}
+.desktop-account-identity h2 {margin:0;font-size:15px;font-weight:650;overflow-wrap:anywhere}
+.desktop-account-identity p {margin:3px 0 0;color:#52677e;font-size:12px;overflow-wrap:anywhere}
+.desktop-account-session {margin:14px 0 0;font-size:12px}
+.desktop-account-session dt {color:#52677e}
+.desktop-account-session dd {margin:3px 0 0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.desktop-account-actions {display:grid;gap:3px;margin:16px -6px 0}
+.web-desktop .desktop-account-popover button {display:flex;align-items:center;justify-content:flex-start;gap:10px;min-height:44px;width:100%;padding:9px 10px;border:1px solid transparent;border-radius:6px;background:transparent;color:#253447;font-size:13px;text-align:left;white-space:normal}
+.web-desktop .desktop-account-popover button:hover:not(:disabled) {background:#e3ebf5}
+.web-desktop .desktop-account-popover button:active:not(:disabled) {background:#d6e3f1}
+.desktop-account-popover .desktop-account-detail {margin:16px 0 0;color:#52677e;font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+.desktop-account-popover .desktop-account-profile-error {margin-top:14px;color:#92303d;font-size:12px;overflow-wrap:anywhere}
+.desktop-account-profile-error p {margin:0 0 4px}
+.web-desktop .desktop-account-popover .desktop-account-profile-error button {padding-left:0;text-decoration:underline;text-underline-offset:3px}
+.desktop-account-popover .desktop-account-error {margin:14px 0 0;padding:10px;border:1px solid #dfb8bf;border-radius:6px;background:#fff4f5;color:#92303d;font-size:12px;overflow-wrap:anywhere}
+.web-desktop .desktop-account-popover .desktop-account-signout {justify-content:center;margin-top:16px;border-color:#c5d1df;background:#edf2f8;font-weight:600}
+.web-desktop .desktop-account-popover :is(button,[tabindex]):focus-visible {outline:3px solid var(--focus,#1d71c2);outline-offset:2px}
+.desktop-account-popover ::selection {background:#cfe4fa;color:#173957}
+@media(max-width:719px) {
+ .web-desktop .desktop-account-trigger>span {display:none}
+ .desktop-account-popover[popover] {right:8px;max-width:calc(100vw - 16px);padding:16px}
+}
+@media(prefers-reduced-motion:reduce) {
+ .web-desktop .desktop-account-popover button {transition:none}
+}

@@ -1,0 +1,12 @@
+{
+  "upstream": "https://github.com/mem0ai/mem0",
+  "commit": "753496cf1435d76c3a711f3af51303f7fdcb6420",
+  "source_archive_sha256": "5a603191fb90a2a8772c1d1d6f6961157c1ca15c4e63eed0aa65663628cf286e",
+  "source_package_version": "2.2.1",
+  "source_wheel_identity_path": "/opt/agent-os/source-wheel/SHA256SUMS",
+  "python_base": "python:3.12.12-slim-bookworm@sha256:228390eced221ad2986a3dd77e10b1accca6ba8ceb36f1572de1b346a337cc1a",
+  "platform": "linux/arm64",
+  "dependency_lock": "infra/mem0/requirements.lock",
+  "image_identity": null,
+  "image_verification_state": "not_built"
+}

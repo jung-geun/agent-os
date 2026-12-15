@@ -1,0 +1,18 @@
+{
+  "id": "/",
+  "name": "Agent OS",
+  "short_name": "Agent OS",
+  "description": "에이전트, 지식, 컴퓨터를 관리하는 개인 작업실",
+  "lang": "ko",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#102e51",
+  "theme_color": "#edf3f9",
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}

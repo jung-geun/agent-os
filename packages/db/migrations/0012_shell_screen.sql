@@ -1,0 +1,2 @@
+-- The 'shell-screen' compute_reservations resource kind is declared in 0007_desktop_voice_workspace.sql (SQLite cannot
+-- replace a CHECK constraint in place; migrations always run in order on a fresh database).

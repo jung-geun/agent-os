@@ -1,0 +1,35 @@
+{
+  "platform": "linux/arm64",
+  "agent": {
+    "image": "agent-os-agent@sha256:0cf5cac3bff65fb9a314fa05454bd361edc73887a8c35dee77b01a1ab8d29ea4",
+    "verification": "arm64-nonroot-executables-native-launcher-and-three-harness-sdk-imports-passed; prior-openshell-isolation-evidence-not-requalified-for-this-digest",
+    "node": "24.22.1",
+    "claude_agent_sdk": "0.3.316",
+    "codex_sdk_cli": "0.166.0",
+    "docker_cli": "28.5.2",
+    "docker_cli_archive_sha256": "9e4f82996ab790724094475ebed33a736434bfe5d45231b676fef22ffb80044d"
+  },
+  "mem0": {
+    "image": "agent-os-mem0@sha256:e55c649b93c02595958f9922aeb9521e12c5a86050bfe3f99107c9ec71eac4fb",
+    "verification": "source-import-and-arm64-execution-passed; authenticated-api-awaits-provider-key",
+    "source_commit": "753496cf1435d76c3a711f3af51303f7fdcb6420",
+    "source_wheel_sha256": "f233e4721ad19440a585450e862e7dc7f767c56a37544d63656bf0f17a2364b4"
+  },
+  "desktop-gui": {
+    "image": "agent-os-desktop-gui@sha256:07c942900fd850f50e95948e1c55acccd9fc1d678c4b68c9461cecbdaf1c5691",
+    "verification": "arm64-nonroot-readonly-network-none-chromium-namespace-seccomp-x11-png-passed; retained-agent-screen-image",
+    "node": "24.22.1",
+    "chromium": "156.0.8078.79-1~deb12u1",
+    "packageInventory": "desktop/image-packages.json",
+    "packageInventorySha256": "d5a7e472c4bd9135f1ddbfdedbc206945ee94538b1132bc5f95432caf1644107",
+    "seccompSha256": "c213e534ecb437c8b3a5e29a4b854b618c5dd6e409712f84ac3c9086e3d68fae"
+  },
+  "linux-computer": {
+    "image": "agent-os-linux-computer@sha256:fd69038c79cdc60d327d8f2b3967ce8192a78832d21f7ab3b6c471123ea0db20",
+    "platforms": ["linux/arm64", "linux/amd64"],
+    "verification": "multiarch-image-build-passed; arm64-agent-lease-aos-browser-open-snapshot-click-type-submit-and-owner-screenshot-passed-against-this-digest; amd64-node-execution-smoke-only; full-qualification-stopped-at-final-foreign-container-check-by-preexisting-restarting-container; index-is-a-rebuild-of-an-earlier-verified-index-with-identical-arm64-and-amd64-image-manifests-differing-only-in-attestation-manifests",
+    "node": "24.22.1",
+    "packageInventory": "desktop/computer-image-packages.json",
+    "packageInventorySha256": "beabb6afc5f8f18b95b356077739651fb38c38207cc2537c7c0d4db8d8077c2b"
+  }
+}

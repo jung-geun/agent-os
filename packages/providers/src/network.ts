@@ -1,0 +1,79 @@
+import { createRequire } from 'node:module';
+import { fetchWithSsrFGuard } from 'openclaw/plugin-sdk/ssrf-runtime';
+import { ProviderServiceError } from './contracts.ts';
+
+// The guard pins DNS with a dispatcher from OpenClaw's own undici. Node's built-in fetch bundles an older undici whose handler
+// API that dispatcher rejects (`invalid onRequestStart method`), so dispatcher requests must go through the same undici's fetch.
+const { fetch: dispatcherFetch }: { fetch: typeof fetch } = createRequire(import.meta.resolve('openclaw/plugin-sdk/ssrf-runtime'))('undici');
+
+/**
+ * How long a provider may stay silent: before its response starts, and between two chunks of a streamed body. OpenClaw's guard
+ * arms its timeout once for the whole request (headers and body) and clears it only when the body ends, so with a fixed 120 s it
+ * cut off every model reply that took longer than two minutes to stream, while the reply was still arriving. It is refreshed on
+ * every chunk here, so it bounds silence, not length (undici's own headers/body timeouts get the same value).
+ */
+export const providerIdleTimeoutMs = 300_000;
+function idleError(error: unknown, phase: 'headers' | 'body'): unknown {
+  const named = (value: unknown, key: 'name' | 'code') => value && typeof value === 'object' && key in value ? String((value as Record<string, unknown>)[key]) : '';
+  const cause = error && typeof error === 'object' && 'cause' in error ? (error as { cause?: unknown }).cause : undefined;
+  const timedOut = named(error, 'name') === 'TimeoutError' || /UND_ERR_(?:HEADERS|BODY)_TIMEOUT/.test(named(error, 'code') + named(cause, 'code'));
+  if (!timedOut) return error;
+  const seconds = Math.round(providerIdleTimeoutMs / 1000);
+  const message = phase === 'headers' ? `no response headers within ${seconds}s` : `stream idle timeout after ${seconds}s`;
+  lastTimeout = { message, at: Date.now() };
+  return Object.assign(new Error(message), { name: 'TimeoutError' });
+}
+let lastTimeout: { message: string; at: number } | undefined;
+/**
+ * Which silence limit fired just now, if one did. SDKs rewrap a fetch timeout in their own words ("Request timed out."), so the
+ * worker adds this to a failure's text to say which phase it was and after how long. Read once.
+ */
+export function takeProviderTimeout(): string | undefined {
+  const value = lastTimeout; lastTimeout = undefined;
+  return value && Date.now() - value.at < 30_000 ? value.message : undefined;
+}
+
+/** All SDK fetch paths, including OAuth polling, obtain fresh parent authority before each hop. */
+export function installProviderFetchGuard(options: {
+  signal: AbortSignal; authorize: () => Promise<void>; privateOrigins: readonly string[];
+}): () => Promise<void> {
+  const nativeFetch = globalThis.fetch;
+  const releases = new Set<() => Promise<void>>();
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const original = new URL(request.url);
+    if (original.username || original.password || !['http:', 'https:'].includes(original.protocol)) throw new ProviderServiceError('provider_endpoint_denied', 'Provider URL is not an approved HTTP endpoint');
+    const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
+    const result = await fetchWithSsrFGuard({ url: request.url,
+      fetchImpl: async (target, guardedInit) => {
+        options.signal.throwIfAborted(); await options.authorize(); options.signal.throwIfAborted();
+        const destination = new URL(typeof target === 'string' ? target : target instanceof URL ? target.href : target.url);
+        if (destination.origin !== original.origin) throw new ProviderServiceError('provider_redirect_denied', 'Cross-origin provider redirects are not permitted');
+        return guardedInit && 'dispatcher' in guardedInit ? dispatcherFetch(target, guardedInit) : nativeFetch(target, guardedInit);
+      },
+      init: { ...init, method: request.method, headers: request.headers, body },
+      maxRedirects: request.redirect === 'follow' ? 5 : 0,
+      rejectCrossOriginUnsafeRedirectReplay: true,
+      signal: AbortSignal.any([options.signal, request.signal]),
+      beforeRequest: () => options.signal.throwIfAborted(),
+      policy: { allowedOrigins: [...options.privateOrigins] }, timeoutMs: providerIdleTimeoutMs, capture: false,
+    }).catch(error => { throw idleError(error, 'headers'); });
+    const refresh = () => result.refreshTimeout?.();
+    refresh();
+    const response = result.response;
+    releases.add(result.release);
+    if (!response.body) { releases.delete(result.release); await result.release(); return response; }
+    const reader = response.body.getReader();
+    let released = false;
+    const release = async () => { if (released) return; released = true; releases.delete(result.release); await result.release(); };
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try { const chunk = await reader.read(); if (chunk.done) { controller.close(); await release(); } else { refresh(); controller.enqueue(chunk.value); } }
+        catch (error) { controller.error(idleError(error, 'body')); await release(); }
+      },
+      async cancel(reason) { try { await reader.cancel(reason); } finally { await release(); } },
+    });
+    return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+  };
+  return async () => { globalThis.fetch = nativeFetch; await Promise.all([...releases].map(release => release())); releases.clear(); };
+}

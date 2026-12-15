@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+# This computer has its own network and guest-only profile; never a host profile or cookie mount.
+exec /usr/bin/chromium --user-data-dir=/home/agent/.config/chromium --no-first-run --no-default-browser-check --password-store=basic \
+    --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 "$@"

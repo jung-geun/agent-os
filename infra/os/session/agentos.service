@@ -1,0 +1,30 @@
+# AgentOS as a systemd *user* service (installed as <prefix>/lib/systemd/user/agentos.service).
+# AgentOS is a per-user installation (owner-only 0600 state, process records checked against the user's uid), like the
+# macOS LaunchAgent in scripts/services.ts, so it runs in the user manager, not as a system service.
+#   enable at login:        systemctl --user enable --now agentos.service
+#   run without a login:    sudo loginctl enable-linger <user>
+#   logs:                   journalctl --user -u agentos.service   (AgentOS also writes <home>/private/*.log)
+[Unit]
+Description=AgentOS supervisor (host bridge, sandbox gateway, Control)
+Documentation=https://jung-geun.github.io/agent-os/
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=@LIBEXECDIR@/agentos/agentos-service
+WorkingDirectory=%h
+UMask=0077
+# SIGTERM reaches only the supervisor. It stops Control, the bridge and the gateway itself when owned work is quiescent
+# and deliberately leaves them running otherwise; systemd must not SIGKILL them behind its back.
+KillMode=process
+KillSignal=SIGTERM
+# Control drains for up to 80 s and the bridge for 30 s (scripts/services.ts stopService).
+TimeoutStopSec=200
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=78
+SyslogIdentifier=agentos
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,45 @@
+{
+  "format": "agentos-plugin/1",
+  "id": "agent-update",
+  "name": "에이전트 업데이트",
+  "version": "1.0.0",
+  "publisher": "agentos",
+  "description": "AgentOS 자체 업데이트(개발 모드와 무관). npm 설치: 새 버전 확인·내려받기와 채팅 도구, 적용은 소유자가 agentos update로. 소스(git) 설치: 안정 릴리스 태그(vX.Y.Z) 감시와 자동 적용(upgrade.autoRelease, 업그레이드 실행기의 백업·검사·롤백), 업그레이드 상태·되돌리기 라우트.",
+  "engines": { "agentos": ">=0.1.0 <2" },
+  "dev": false,
+  "defaultEnabled": true,
+  "installMethods": ["source", "npm", "container", "os"],
+  "capabilities": ["routes", "agent.tools", "host-bridge:package-update", "host-bridge:release-update"],
+  "server": { "entry": "./server.ts" },
+  "web": { "entry": "./index.tsx" },
+  "apps": [
+    {
+      "id": "plugin.agent-update",
+      "title": "업데이트",
+      "tone": "teal",
+      "group": "시스템",
+      "path": "/apps/agent-update",
+      "width": 720,
+      "height": 520,
+      "launcher": true,
+      "summary": "설치된 AgentOS 버전, 새 버전(npm 레지스트리 또는 릴리스 태그)과 적용 방법을 보여줍니다."
+    }
+  ],
+  "routes": [
+    { "method": "GET", "path": "/status", "agent": "deny" },
+    { "method": "POST", "path": "/check", "agent": "deny", "bodyLimit": 1024 }
+  ],
+  "legacyRoutes": [
+    { "method": "GET", "path": "/api/upgrade", "agent": "deny" },
+    { "method": "GET", "path": "/api/upgrade/:id", "agent": "deny" },
+    { "method": "POST", "path": "/api/upgrade/:id/revert", "agent": "deny" },
+    { "method": "PUT", "path": "/api/upgrade/releases", "agent": "deny" },
+    { "method": "POST", "path": "/api/upgrade/releases/check", "agent": "deny" }
+  ],
+  "tools": [
+    { "name": "agentos_update", "roles": ["main"], "risk": "network" }
+  ],
+  "settings": [],
+  "secrets": [],
+  "skills": []
+}

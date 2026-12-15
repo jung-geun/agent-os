@@ -1,0 +1,3 @@
+-- Sandboxed Main is an AgentOS-owned container and must be admitted against the managed memory budget.
+-- The widened compute_reservations_resource_kind_check is declared in 0007_desktop_voice_workspace.sql (SQLite cannot
+-- replace a CHECK constraint in place; migrations always run in order on a fresh database).

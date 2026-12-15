@@ -1,0 +1,67 @@
+/* The composer's voice call (voice-call.tsx): the round button of an empty composer, its menu, and the bar shown during a call. */
+.chat-call-group{display:inline-flex;align-items:center;gap:0;flex:none}
+.chat-call{position:relative;display:grid;place-items:center;flex:none;width:34px;height:34px;min-width:34px;min-height:34px;margin:0;padding:0;box-sizing:border-box;border:0;border-radius:50%;background:#1d2733;color:#fff;cursor:pointer;transition:background .15s;touch-action:manipulation;-webkit-touch-callout:none;user-select:none}
+.chat-call:hover:enabled{background:#000}
+.chat-call:disabled{background:#eceff2;color:#8b96a2;cursor:not-allowed}
+.chat-call-more{position:relative;z-index:1;display:grid;place-items:center;flex:none;width:14px;height:34px;min-width:14px;min-height:28px;margin:0 -4px 0 0;padding:0;border:0;border-radius:9px;background:none;color:#5f6b78;cursor:pointer}
+.chat-call-more:hover{background:#f1f3f5;color:#1d2733}
+.chat-call:focus-visible,.chat-call-more:focus-visible,.chat-call-bar button:focus-visible,.chat-voice-menu button:focus-visible{outline:2px solid #1266dc;outline-offset:1px}
+@container app-window (max-width:519px){
+ .chat-call{width:28px;height:28px;min-width:28px;min-height:28px;margin:0}
+ .chat-call-more{width:14px;min-width:14px;height:28px}
+}
+
+/* The ⌃ sits a little over the round button's curved edge, so the pair is only 4px wider than the send button it replaces. */
+.chat-call-group .chat-call{z-index:0}
+
+/* The voice menu: icon, what it does and a small line under it. */
+.chat-voice-menu{width:min(260px,calc(100vw - 16px))}
+.chat-voice-menu ul{margin:0;padding:0;list-style:none}
+.chat-voice-menu button.chat-voice-menu-item{display:flex;align-items:center;gap:10px;width:100%;height:auto;min-height:40px;margin:0;padding:6px 8px;box-sizing:border-box;border:0;border-radius:8px;background:none;color:#1d2733;font-size:13px;text-align:left;cursor:pointer}
+.chat-voice-menu button.chat-voice-menu-item:hover:enabled{background:#f3f5f7}
+.chat-voice-menu button.chat-voice-menu-item:disabled{color:#6b7682;cursor:default}
+.chat-voice-menu button.chat-voice-menu-item svg{flex:none;color:#4a5664}
+.chat-voice-menu button.chat-voice-menu-item>span{display:grid;gap:1px;min-width:0}
+.chat-voice-menu button.chat-voice-menu-item small{color:#5f6b78;font-size:11.5px}
+.chat-voice-menu .chat-voice-toggle[aria-pressed="true"]{background:#eef4fb}
+.chat-voice-menu .chat-voice-toggle[aria-pressed="true"] svg{color:#1d4ed8}
+.chat-voice-menu .chat-mic[data-recording]{color:#b42318}
+.chat-voice-menu-error{display:block;margin:2px 8px 4px;color:#a12d2d;font-size:12px}
+
+/* During a call the composer box becomes one pill: state, level, the newest words, mute and end. */
+.chat-call-bar{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:6px 6px 6px 14px;box-sizing:border-box;border:1px solid #cfd8e3;border-radius:26px;background:#fff;color:#1d2733;box-shadow:0 1px 2px rgba(16,24,40,.04),0 4px 16px rgba(16,24,40,.06)}
+.chat-call-state{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:13px;font-weight:600;white-space:nowrap}
+.chat-call-state i{width:8px;height:8px;border-radius:50%;background:#9aa5b1;flex:none}
+.chat-call-bar[data-state="listening"] .chat-call-state i,.chat-call-bar[data-state="hearing"] .chat-call-state i{background:#1f9d55}
+.chat-call-bar[data-state="thinking"] .chat-call-state i,.chat-call-bar[data-state="connecting"] .chat-call-state i{background:#d69e2e}
+.chat-call-bar[data-state="speaking"] .chat-call-state i{background:#2563eb}
+.chat-call-bar[data-state="working"] .chat-call-state i{background:#7c3aed}
+.chat-call-bar[data-muted] .chat-call-state i{background:#b42318}
+.chat-call-bar:not([data-state="listening"]) .chat-call-state i{animation:chat-call-pulse 1s ease-in-out infinite}
+.chat-call-agent{max-width:14em;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:#4a5664}
+@keyframes chat-call-pulse{50%{opacity:.35}}
+.chat-call-wave{display:inline-flex;align-items:center;gap:2px;flex:none;height:24px;color:#1f9d55}
+.chat-call-wave i{display:block;width:3px;min-height:3px;border-radius:2px;background:currentColor;transition:height .09s linear}
+.chat-call-wave[data-state="speaking"]{color:#2563eb}
+.chat-call-wave[data-state="speaking"] i{animation:chat-call-bars .9s ease-in-out infinite}
+.chat-call-wave[data-state="speaking"] i:nth-child(3n){animation-delay:-.3s}
+.chat-call-wave[data-state="speaking"] i:nth-child(3n+1){animation-delay:-.6s}
+.chat-call-wave[data-state="thinking"],.chat-call-wave[data-state="working"],.chat-call-wave[data-state="connecting"]{color:#9aa5b1}
+@keyframes chat-call-bars{0%,100%{height:4px}50%{height:18px}}
+@media (prefers-reduced-motion:reduce){.chat-call-state i,.chat-call-wave i{animation:none!important;transition:none}}
+.chat-call-caption{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#4a5664;font-size:13px}
+.chat-call-bar button{display:grid;place-items:center;flex:none;width:36px;height:36px;min-width:36px;min-height:36px;margin:0;padding:0;box-sizing:border-box;border:0;border-radius:50%;cursor:pointer}
+.chat-call-mute{background:#f1f3f5;color:#1d2733}
+.chat-call-mute:hover{background:#e4e8ec}
+.chat-call-mute[aria-pressed="true"]{background:#fdecea;color:#b42318}
+.chat-call-end{background:#d92d20;color:#fff}
+.chat-call-end:hover{background:#b42318}
+.chat-call-bar button.chat-call-talk{width:auto;padding:0 12px;border-radius:18px;background:#eef4fb;color:#1d4f8f;font-size:12.5px;font-weight:600;white-space:nowrap}
+.chat-call-bar button.chat-call-talk[aria-pressed="true"]{background:#1d4ed8;color:#fff}
+.chat-call-note{margin:0 8px;color:#4a5664;font-size:12px}
+.chat-call-error{margin:0 8px}
+@container app-window (max-width:519px){
+ .chat-call-bar{gap:6px;padding-left:10px}
+ .chat-call-wave i:nth-child(-n+6){display:none}
+ .chat-call-bar button{width:32px;height:32px;min-width:32px;min-height:32px}
+}

@@ -1,0 +1,396 @@
+import Fastify from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import staticFiles from '@fastify/static';
+import websocket from '@fastify/websocket';
+import {registerRequestLimits,trustedProxy} from './request-limits.ts';
+import { fileURLToPath } from 'node:url';
+import { stat,readFile,realpath } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+import {homedir} from 'node:os';
+import {NextInputService,registerNextInputRoutes} from './next-input.ts';
+import { z } from 'zod';
+import { AppError } from '@agent-os/contracts';
+import { Database, appendEvent } from '@agent-os/db';
+import { controlListenHost, loadConfig, PrivateStore, updatePrivateConfig, type AppConfig } from './config.ts';
+import { authAddresses, createAuth, type AuthService } from './auth.ts';
+import { SettingsService, registerSettingsRoutes } from './settings.ts';
+import { KnowledgeService } from '@agent-os/knowledge';
+import { mainMemoryAction, registerKnowledgeRoutes } from './knowledge-routes.ts';
+import { MemoryService, registerMemoryRoutes } from './memory.ts';
+import { OperatorService, registerOperatorRoutes } from './operator.ts';
+import { configureCompatibleProvider } from './compatible-provider.ts';
+import { registerMcpRoutes } from './mcp.ts';
+import { requestHeaders } from './settings.ts';
+import {registerOwnerEventRoutes} from './owner-events.ts';
+import { createSandboxRuntime, gatewayPaths, gatewaySupport, agentImageVolumes } from '@agent-os/runtime';
+import { LibraryService, registerLibraryRoutes } from './library.ts';
+import { LibraryMarketplaceService } from './library-marketplace.ts';
+import { registerLibraryMarketplaceRoutes } from './library-marketplace-routes.ts';
+import { TerminalService, registerTerminalRoutes } from './terminals.ts';
+import { HostService, registerHostRoutes } from './host.ts';
+import { bridgeConfiguration } from '../../host-bridge/src/config.ts';
+import { AgentService, registerAgentRoutes } from './agents.ts';
+import { ArtifactService, registerArtifactRoutes } from './artifacts.ts';
+import { registerLocalMemoryRoutes } from './memory-routes-local.ts';
+import {ModelConnectionService,registerModelConnectionRoutes} from './model-connections.ts';
+import {registerNativeSubscriptionRoutes} from './native-subscription-routes.ts';
+import {requireSupportedNodeRuntime} from '@agent-os/contracts/node-runtime';
+import {createComputerService,assertComputerBackendUnoccupied} from './computer-service.ts';
+import {BrowserSandboxService} from './browser-sandbox.ts';
+import {registerBrowserRoutes} from './browser-routes.ts';
+import {RealChromeBrowser} from './browser-chrome.ts';
+import {registerVzSandboxRoutes} from './vz-sandbox-routes.ts';
+import {RetiredMainFence} from './retired-main.ts';
+import {assertRetiredMediaSettled} from './retired-media.ts';
+import {ComputeBudgetService} from './compute-budget.ts';
+import {SystemMetricsService,registerSystemMetricsRoutes} from './system-metrics.ts';
+import {registerSystemMemoryRoutes} from './system-memory.ts';
+import {AgentPrincipalService} from './agent-principal.ts';
+import {ShellService,registerShellRoutes} from './shell.ts';
+import {SharedDesktopService} from './shared-desktop.ts';
+import {registerSharedDesktopRoutes} from './shared-desktop-routes.ts';
+import {DockerProxyService} from './docker-proxy.ts';
+import {DockerHostService,recordedProtectedImages} from './docker-host.ts';
+import {DockerEndpointRegistry} from './docker-endpoints.ts';
+import {AgentSshIdentity} from './ssh-identity.ts';
+import {ShellScreenService} from './shell-screen.ts';
+import {ExternalAgentService,registerExternalAgentRoutes} from './external-agents.ts';
+import {RemoteProposalService,registerRemoteProposalRoutes} from './external-agents-proposals.ts';
+import {SshHostService,registerSshHostRoutes} from './ssh-hosts.ts';
+import {registerShellScreenRoutes} from './shell-screen-routes.ts';
+import {StandaloneControlService,registerStandaloneControlRoutes,revokeStandaloneControl,standaloneControlGrant,standaloneControlDescriptor,type StandaloneControlVmRevoke} from './standalone-control.ts';
+import {AgentMigrationService} from './agent-migration.ts';
+import {registerAgentMigrationRoutes} from './agent-migration-routes.ts';
+import {OntologySources} from './ontology-sources.ts';
+import {OntologyService} from './ontology-service.ts';
+import {registerOntologyRoutes} from './ontology-routes.ts';
+import {ontologyModelExtractor} from './ontology-model.ts';
+import {SourceDevService} from './source-dev.ts';
+import {AgentRoutineService,registerAgentRoutineRoutes} from './agent-routines.ts';
+import {NativeAgentService} from './native-agent.ts';
+import {MemoryFacade} from './memory-facade.ts';
+import {agentVaultHandles,configureAgentVaultPlugin,liveAgentVaultTools} from './plugins/agent-vault/deps.ts';
+import {legacySources} from './agent-vault-import.ts';
+import {registerNativeAgentRoutes} from './native-agent-routes.ts';
+import {registerWebSearchRoutes} from './web-search-routes.ts';
+import {connectionAnswerKeys,setAnswerKeys} from './native-web-answer.ts';
+import {connectionKeys,NativeVoice} from './native-voice.ts';
+import {registerNativeVoiceRoutes} from './native-voice-routes.ts';
+import {UpgradeService,detachedRunner,serveSwappedWebFiles} from './upgrade.ts';
+import {systemGit,systemTar,type ReleaseWatcher} from './upgrade-releases.ts';
+import {detectEnvironmentKind,ensureWorkspace} from './native-environment.ts';
+import {DiscordChannelService,registerDiscordChannelRoutes} from './discord-channel.ts';
+import {DiscordApprovals} from './discord-approvals.ts';
+import {TelegramChannelService,registerTelegramChannelRoutes} from './telegram-channel.ts';
+import {startAutomations} from './automation-setup.ts';
+import {installAgentOSSettings} from './agentos-settings-tool.ts';
+import {installMcpServers} from './mcp-servers.ts';
+import {SlackChannelService} from './slack-channel.ts';
+import {registerSlackRoutes} from './slack-routes.ts';
+import {ChannelPairing} from './channel-pairing.ts';
+import {NativeStatusbarService} from './native-statusbar.ts';
+import {registerMetricsRoutes,nativeMetricsSources} from './metrics-export.ts';
+import {DiscordMcpApprovals} from './discord-mcp-approvals.ts';
+import {DiscordRemoteApprovals} from './discord-remote-approvals.ts';
+import {DiscordVmHostKeys} from './discord-vm-hostkeys.ts';
+import {TelegramMcpApprovals} from './telegram-mcp-approvals.ts';
+import {installCliAgents} from './cli-agents.ts';
+import {registerCliRoutes} from './cli-routes.ts';
+import {RemoteAccessService,registerRemoteAccessRoutes} from './remote-access.ts';
+import {ApiTokenService,registerApiTokenRoutes} from './api-tokens.ts';
+import {configureSecretRefs,registerSecretRefRoutes} from './secret-ref.ts';
+import {VoiceLive} from './native-voice-live.ts';
+import {RemoteVmService} from './remote-vm.ts';
+import {AgentTerminals,registerAgentTerminalRoutes} from './agent-terminals.ts';
+import {installChatHistory} from './chat-history.ts';
+import {ActivityService,ActivitySpans} from './activity.ts';
+import {registerAgentOSSettingsRoutes} from './agentos-settings-routes.ts';
+import {currentEdition,currentInstallMethod,ownInstallRoot} from './edition.ts';
+import {createActivityProbe} from './activity-probe.ts';
+import {registerActivityRoutes} from './activity-routes.ts';
+import {installActivity} from './activity-tool.ts';
+import {installAgentTerminals} from './agent-terminals-tool.ts';
+import {registerRemoteVmRoutes} from './remote-vm-routes.ts';
+import {installRemoteVm} from './remote-vm-tool.ts';
+import {RemoteAgentService,registerRemoteAgentRoutes} from './remote-agents.ts';
+import {PluginHost,currentPluginEnvironment} from './plugin-host.ts';
+import {registerPluginRoutes} from './plugin-routes.ts';
+import {devMode as detectDevMode,readDevEnabled} from './dev-mode.ts';
+import {SshRemoteShell} from './remote-agents-ssh.ts';
+import {installRemoteAgents} from './remote-agents-tool.ts';
+import {registerVoiceLiveRoutes} from './native-voice-live-routes.ts';
+import {SkillWorkshop,installSkillWorkshop,registerSkillWorkshopRoutes} from './skill-workshop.ts';
+import {registerSkillRoutes} from './skill-import.ts';
+import {installAgentTools} from './agent-tools.ts';
+import {everywhereSources,installPluginAgent} from './plugin-wiring.ts';
+import {registerOpenAiCompatRoutes} from './openai-compat-routes.ts';
+export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;close():Promise<void> }
+export async function createControl(config:AppConfig,options:{webRoot?:string}={}):Promise<Control>{
+ requireSupportedNodeRuntime();
+ if(await new PrivateStore(config.privateDir).get('main-restore-pending'))throw new AppError('restore_incomplete','Complete native main restoration before starting services',503);
+ if(config.dockerContext){process.env.DOCKER_CONTEXT=config.dockerContext;delete process.env.DOCKER_HOST;}
+ const db=new Database(config.databasePath);await db.sql`SELECT 1`;
+ const app=Fastify({bodyLimit:1048576,logger:{level:'info',redact:['req.headers.authorization','req.headers.cookie','req.body','res.headers.set-cookie'],serializers:{req:(request:FastifyRequest)=>({method:request.method,url:request.url.split('?')[0],hostname:request.hostname,remoteAddress:request.ip})}},trustProxy:trustedProxy});
+ const shutdownFailures:unknown[]=[];
+ const settleShutdown=async(work:()=>Promise<unknown>)=>{try{await work();}catch(error){shutdownFailures.push(error);}};
+ try{
+ app.addContentTypeParser('application/x-www-form-urlencoded',{parseAs:'string'},(_request,body,done)=>done(null,body));
+ await registerRequestLimits(app,()=>({auth,agentPrincipals}));
+ await app.register(websocket,{options:{maxPayload:2*1024*1024}});
+ const webDir=options.webRoot??fileURLToPath(new URL('../../web/dist/',import.meta.url));
+ const agentPrincipals=new AgentPrincipalService(db,config.origin);agentPrincipals.install(app,{webRoot:webDir});
+ const ownerAuth=await createAuth(config,db),auth=agentPrincipals.wrapAuth(ownerAuth);
+const hostPrivate=new PrivateStore(config.privateDir);
+// Plugins (plugin-host.ts, docs/plugins.md): first-party apps under apps/control/src/plugins/<id>. Routes are registered once here
+// under /api/plugins/<id> behind an on/off gate; a plugin that fails to load or start is marked failed and Control goes on.
+// Development mode (dev-mode.ts) gates the dev-only agent-upgrade plugin. The capability services (`pluginServices`) are filled as the core
+// services are created below; plugins.start() runs once they all exist (right after the native agent is built).
+const pluginServices:Record<string,unknown>={};
+const devState=detectDevMode({installRoot:ownInstallRoot,env:process.env,installMethod:currentInstallMethod(),settings:{enabled:await readDevEnabled(hostPrivate)}});
+const plugins=new PluginHost({privateStore:hostPrivate,dataRoot:join(config.home,'plugin-data'),environment:currentPluginEnvironment(devState.active),devMode:{active:devState.active,reasons:devState.reasons},auth:ownerAuth,logger:app.log,services:pluginServices});
+await plugins.load();plugins.register(app);registerPluginRoutes(app,{plugins,auth:ownerAuth});
+// Remote VMs (remote-vm*.ts): set where the SSH host service exists, used again for the remote_vm tool after automations.
+let remoteVms:RemoteVmService|undefined;
+let remoteAgents:RemoteAgentService|undefined;
+// Remote access (remote-access.ts): strips trusted-proxy identity headers from every request and, when the owner enabled it, signs in an allowlisted Tailscale/Cloudflare Access identity.
+const remoteAccess=await new RemoteAccessService({db,auth:ownerAuth,store:hostPrivate,config,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},writePublicOrigin:value=>updatePrivateConfig({publicUrl:value},config.home),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Remote access reported a problem')}).load();remoteAccess.install(app);
+ let ontologySources:OntologySources|undefined,ontology:OntologyService|undefined;
+ let routines:AgentRoutineService|undefined;
+ await assertComputerBackendUnoccupied(db.sql,config.computerBackend);
+ const vzSandbox=createComputerService(config.home,db.sql,{dockerContext:config.dockerContext,backend:config.computerBackend});
+ vzSandbox.validateActor=async actor=>{
+  if(actor.kind!=='main'||!actor.id.startsWith('external:')||!z.string().uuid().safeParse(actor.id.slice(9)).success)throw new AppError('forbidden','등록된 주 에이전트 연결이 필요합니다.',403);
+  const grant=await standaloneControlGrant(hostPrivate,actor.id.slice(9));
+  if(!grant?.capabilities.includes('vm:use'))throw new AppError('forbidden','현재 vm:use 권한이 승인된 연결이 필요합니다.',403);
+ };
+ const revokeVmActor:StandaloneControlVmRevoke=actor=>vzSandbox.revokeActor(actor);
+ const invalidateControlEvidence=async(id:string)=>{await ontologySources?.invalidateNative('control',id);};
+ const externalAgents=new ExternalAgentService(hostPrivate,{revokeControl:id=>revokeStandaloneControl(hostPrivate,id,revokeVmActor),invalidateEvidence:async id=>{
+  const grant=await standaloneControlGrant(hostPrivate,id);
+  const results=await Promise.allSettled([ontologySources?.invalidateNative('external',id),...grant?.capabilities.length?[]:[invalidateControlEvidence(id)]]);
+  const failure=results.find(result=>result.status==='rejected');if(failure?.status==='rejected')throw failure.reason;
+ }});registerExternalAgentRoutes(app,{externalAgents,auth});
+ const remoteProposals=new RemoteProposalService(db,externalAgents);registerRemoteProposalRoutes(app,{proposals:remoteProposals,auth});
+ const sshHosts=new SshHostService(db,{privateDir:config.privateDir,identity:new AgentSshIdentity(config.privateDir)});registerSshHostRoutes(app,{ssh:sshHosts,auth});remoteVms=new RemoteVmService({store:hostPrivate,db,ssh:sshHosts});registerRemoteVmRoutes(app,{remoteVms,auth});
+ remoteAgents=new RemoteAgentService({store:hostPrivate,shell:new SshRemoteShell(sshHosts),legacy:externalAgents,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});registerRemoteAgentRoutes(app,{remoteAgents,auth});
+ const externalEvidence=externalAgents.ontologyReader();
+ const controlEvidence={describe:(id:string)=>standaloneControlDescriptor(hostPrivate,id)};
+ registerOwnerEventRoutes(app,{auth,db});
+ const shell=new ShellService(db);registerShellRoutes(app,{shell,auth,origin:config.origin});
+ registerSharedDesktopRoutes(app,{shared:new SharedDesktopService(db),auth});
+ // The Docker app and its /api/docker* routes are the docker plugin (plugins/docker); the proxy stays core (old Docker agents use it).
+ const docker=new DockerProxyService({db,context:config.dockerContext});
+ pluginServices.docker={proxy:docker,createHost:()=>new DockerHostService(docker,{endpoints:new DockerEndpointRegistry(config.privateDir,{sshHosts}),protectedImages:()=>recordedProtectedImages(db),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}})};
+ const settings=new SettingsService(db,config);registerSettingsRoutes(app,{settings,auth});
+ const models=new ModelConnectionService(join(config.privateDir,'model-providers'));registerModelConnectionRoutes(app,{models,auth});
+ // Remote agents may receive one of these API-key connections (remote-agents-models.ts); the key is read only when an approved plan runs.
+ remoteAgents?.useModels(models);
+const operator=new OperatorService(db);await registerOperatorRoutes(app,{operator,store:settings.store});
+ app.addHook('preClose',async()=>{
+  // A browser can leave a half-finished socket that Node never classifies as idle, which would hold server.close() forever.
+  // Streams and owned work settle first; connections still open after this bounded grace are closed so shutdown always completes.
+  setTimeout(()=>app.server.closeAllConnections(),15_000).unref();
+  await settleShutdown(async()=>{await routines?.close();});
+  await settleShutdown(async()=>{await ontology?.close();});await settleShutdown(()=>externalAgents.close());await settleShutdown(async()=>{await remoteAgents?.close();});await settleShutdown(()=>sshHosts.close());await settleShutdown(()=>operator.quiesce());
+  await settleShutdown(()=>assertRetiredMediaSettled(db,config));
+ });
+ const knowledge=new KnowledgeService(db,{vault:config.vault,embeddingApiKey:async()=>{const [provider]=await db.sql`SELECT state FROM provider_bindings WHERE name='openai'`;return provider?.state==='disabled'?undefined:settings.store.get('openai-api-key');},ontologySourceCurrent:async source=>{try{const current=source.kind==='external'?await externalEvidence.describe(source.native_id):source.kind==='control'?await controlEvidence.describe(source.native_id):null;return current!==null&&current.enabled&&current.incarnation===source.incarnation;}catch{return false;}}});
+ registerKnowledgeRoutes(app,{knowledge,auth});
+ registerMcpRoutes(app,{auth,knowledge,config});
+ const memory=new MemoryService(db,config,settings.store);registerMemoryRoutes(app,{memory,auth});
+// The default memory and knowledge base of every agent is Agent Vault when its bundle is on this machine: `AGENTOS_VAULT_BUNDLE`, a copy under <home>/tools, or the user's installed skill. Its vault lives in <home>/native-agent, which backups include.
+// The old shared memory (Mem0) and knowledge (ontology) stores stay as the fallback without the bundle and as the source of the owner's one-time import.
+// The Library the skill workshop publishes approved drafts to (set below when the sandbox runtime starts).
+let workshopLibrary:LibraryService|undefined;
+// Agent Vault is a plugin (plugins/agent-vault): it builds the vault, its service, routes, uploads and the daily memory tidying, and hands
+// the vault to this core memory facade while it is on. The native agent, the activity journal and the sandbox agents go through the
+// facade (or liveAgentVaultTools); the memory tools stay core (registerTools:false) so there is one set of them.
+const memoryFacade=new MemoryFacade();
+pluginServices['agent.memory-provider']=memoryFacade;
+configureAgentVaultPlugin({home:config.home,privateDir:config.privateDir,userHome:homedir(),legacy:legacySources({memory,knowledge}),store:hostPrivate,light:()=>nativeAgent,
+ bundleCandidates:[process.env.AGENTOS_VAULT_BUNDLE??''].filter(Boolean),registerTools:false,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Memory tidying reported a problem')});
+const vaultTools=liveAgentVaultTools();
+ operator.add({pause:()=>knowledge.stop(),resume:()=>knowledge.start()});
+ ontologySources=new OntologySources(db,{external:externalEvidence,control:controlEvidence,knowledge,artifactRoot:join(config.home,'artifacts'),validateModelSelection:async(connectionId,modelId)=>{const available=await models.models(connectionId);if(!available.items.some(item=>item.id===modelId))throw new AppError('model_unavailable','승인할 모델을 해당 연결에서 찾을 수 없습니다.',422);}});
+ ontology=new OntologyService(db,{knowledge,sources:ontologySources,modelExtract:ontologyModelExtractor(models)});
+ registerOntologyRoutes(app,{ontology,auth:ownerAuth});operator.add(ontology);
+ const runtime=await createSandboxRuntime({gateway:config.gatewayUrl,tlsDir:gatewayPaths({home:config.home,privateDir:config.privateDir,port:config.gatewayPort}).tlsDir,command:['/usr/local/bin/node','--import','/opt/agent-os/node_modules/tsx/dist/loader.mjs','/opt/agent-os/packages/runner/src/main.ts']});
+ // Old Docker agents: their image and volumes only where the sandbox gateway exists (macOS); elsewhere imageDigest is null and the store refuses.
+ const {imageDigest,volumes}=await agentImageVolumes(runtime);
+ if(imageDigest)await db.sql`INSERT INTO settings(key,value) VALUES('agent_image',${db.sql.json(imageDigest)}) ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=settings.revision+1`;
+ let agents:AgentService;
+ const library=new LibraryService(db,config,volumes,{resolveProfile:profile=>models.resolveProfile(profile)});workshopLibrary=library;registerLibraryRoutes(app,{library,auth});
+ registerLibraryMarketplaceRoutes(app,{marketplace:new LibraryMarketplaceService(db,config,library),auth});
+ const [ownerRow]=await db.sql`SELECT user_id FROM owner_settings WHERE singleton=true`;if(ownerRow?.user_id)await library.seedDefaults({id:'owner:'+ownerRow.user_id,kind:'owner',permissions:['*'],prefixes:[]});
+ const host=new HostService(db,await bridgeConfiguration(config.home,'http://127.0.0.1:'+config.controlPort));await host.initialize();registerHostRoutes(app,{host,auth});
+ const terminals=new TerminalService(db,runtime,{getSandboxRef:id=>agents.getSandboxRef(id)});registerTerminalRoutes(app,{terminals,auth,origin:config.origin});
+ const artifacts=new ArtifactService(db,join(config.home,'artifacts'));registerArtifactRoutes(app,auth,artifacts);
+ agents=new AgentService(db,config,{runtime,library,host,terminals,knowledge,memory,vaultTools,volumes,store:settings.store,artifacts,models,docker});registerAgentRoutes(app,{agents,auth});registerLocalMemoryRoutes(app,{auth,agents});registerNativeSubscriptionRoutes(app,{agents,auth});
+ const sourceDev=new SourceDevService({db,home:config.home,privateDir:config.privateDir,artifactsDir:join(config.home,'artifacts'),volumes,spawn:(authority,input,journal,hooks)=>agents.orchestration.mainSource(authority,input,journal,hooks),connections:async()=>(await models.connections()).items.filter(item=>item.status==='configured').map(item=>({id:item.id,providerId:item.providerId,label:item.label,models:item.models.map(model=>model.id)}))});
+ await sourceDev.recover();// its /api/source-dev* routes are the agent-upgrade plugin's (dev only)
+ const retirement=new RetiredMainFence(db,config,runtime);operator.setRetirementFence(()=>retirement.assertStopped());operator.setRetiredMediaFence(()=>assertRetiredMediaSettled(db,config));
+ if(ownerRow?.user_id)await db.sql`UPDATE owner_settings SET setup_complete=true WHERE singleton AND user_id=${ownerRow.user_id}`;
+ const screenImage=z.object({image:z.string().min(1)}).parse(JSON.parse(await readFile(new URL('../../../infra/image-identities.json',import.meta.url),'utf8'))['desktop-gui']).image;
+ const shellScreen=new ShellScreenService(db,{home:config.home,controlPort:config.controlPort,origin:config.origin,image:screenImage,dockerContext:config.dockerContext,principals:agentPrincipals});
+ try{await shellScreen.initialize();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Optional AgentOS screen recovery remains fenced; future screen requests must verify the durable allocation before admission');}
+ registerShellScreenRoutes(app,{screen:shellScreen,auth});
+const browserSandbox=new BrowserSandboxService({home:config.home,dockerContext:config.dockerContext});
+try{await browserSandbox.initialize();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'AgentOS browser could not confirm a clean state; it is started only after a fresh image and capacity check');}
+// The native agent's browser: agent-browser driving the real Google Chrome (dedicated profile under <home>/browser), falling back to the sandbox.
+const realChrome=new RealChromeBrowser({home:config.home,protectedRoots:[config.privateDir],blockedOrigins:[config.origin,'http://127.0.0.1:'+config.controlPort,'http://localhost:'+config.controlPort],fallback:(input,signal)=>browserSandbox.agentAction({actor:{kind:'main',id:'native-agent'},assertCurrent:async()=>{}},input,signal)});
+registerBrowserRoutes(app,{browser:browserSandbox,engine:realChrome,auth,origin:config.origin});
+operator.add({pause:()=>browserSandbox.pause(),resume:()=>browserSandbox.resume()});
+operator.add({pause:()=>realChrome.pause(),resume:()=>realChrome.resume()});
+app.addHook('preClose',async()=>{await settleShutdown(()=>browserSandbox.close());await settleShutdown(()=>realChrome.close());});
+const liveRoot=fileURLToPath(new URL('../../../',import.meta.url)),agentWorkspace=await realpath(await ensureWorkspace(config.home));
+const upgrade=new UpgradeService({liveRoot,privateDir:await realpath(config.privateDir),workspaceRoot:agentWorkspace,spawnRunner:detachedRunner(liveRoot,config.home)});
+// The upgrade service, its runner, restart hooks, Discord approval cards and the swapped web files stay core. Proposals (agentos_upgrade,
+// /api/upgrade/:id/approve|reject) and /api/source-dev* are the dev-only agent-upgrade plugin (plugins/agent-upgrade); release tags and
+// the routes to follow and undo an upgrade (/api/upgrade, /:id, /:id/revert, /releases*) are the agent-update plugin, on every source
+// install with or without development mode (production is updated only by tags, docs/release.md).
+serveSwappedWebFiles(app,join(liveRoot,'apps/web/dist'));
+pluginServices['host-bridge:agent-upgrade']={upgrade,sourceDev,
+ agentAction:async(input:Parameters<UpgradeService['agentAction']>[0],context:{sessionId:string;runId:string})=>{const result=await upgrade.agentAction(input);if(input.action==='propose')approvals.proposed(result,context);return result;}};
+// Stable release tags (vX.Y.Z) of the install's git origin are applied automatically through the same runner (agent-update plugin).
+// AGENTOS_RELEASE_REMOTE overrides the remote and AGENTOS_RELEASE_INTERVAL_HOURS the period (default 6 h); upgrade.autoRelease=false only reports.
+const releaseInterval=Number(process.env.AGENTOS_RELEASE_INTERVAL_HOURS);
+let releases:ReleaseWatcher|null=null;
+pluginServices['host-bridge:release-update']={upgrade,onReleases:(watcher:ReleaseWatcher|null)=>{releases=watcher;},
+ releases:{liveRoot,home:config.home,privateDir:await realpath(config.privateDir),git:systemGit(homedir()),extract:systemTar(homedir()),remote:process.env.AGENTOS_RELEASE_REMOTE||null,
+  ...Number.isFinite(releaseInterval)&&releaseInterval>=0.25&&releaseInterval<=24*7?{intervalHours:releaseInterval}:{},onError:(error:unknown)=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Release check failed')}};
+// npm installs: the daily update check is the agent-update plugin (plugins/agent-update), applied only by the owner (`agentos update`).
+pluginServices['host-bridge:package-update']={home:config.home,store:hostPrivate,onError:(error:unknown)=>app.log.warn({err:error},'npm update check failed')};
+// Owner approvals (upgrade proposals) are also asked in Discord: in the conversation whose run proposed, else the owner's DM.
+const approvals=new DiscordApprovals(hostPrivate,upgrade,{publicUrl:config.publicUrl,sessionChannel:async id=>{const session=await nativeAgent.getSession(id).catch(()=>null);return session?.channel==='discord'&&!/^(telegram|slack):/.test(session.externalRef??'')?session.externalRef??null:null;},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord approvals reported a problem')});
+const nativeAgent=new NativeAgentService(db,{home:config.home,workspaceRoot:agentWorkspace,memory:memoryFacade,protectedRoots:[await realpath(config.privateDir)],environment:await detectEnvironmentKind(),models,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},browser:(input,signal)=>realChrome.agentAction(input,signal),onError:error=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Native agent could not record an event')});
+// Plugins start once every service they get exists, before the agent takes runs (memory provider, plugin tools), so a run continued
+// after an upgrade restart already has agentos_upgrade. Their tools and prompt guides (agentos_upgrade in dev mode, agentos_update everywhere).
+await plugins.start();installPluginAgent(nativeAgent,plugins);
+await nativeAgent.start();registerNativeAgentRoutes(app,{agent:nativeAgent,auth:ownerAuth});const nativeVoice=new NativeVoice({store:settings.store,root:join(config.home,'native-agent','voice'),keys:connectionKeys(join(config.privateDir,'model-providers'),()=>settings.store.get('openai-api-key')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice backend reported a problem')});nativeAgent.voice=nativeVoice;registerNativeVoiceRoutes(app,{voice:nativeVoice,db,auth:ownerAuth});registerVoiceLiveRoutes(app,{live:new VoiceLive({voice:nativeVoice,store:settings.store,privateRoot:join(config.privateDir,'model-providers')}),agent:nativeAgent,auth:ownerAuth});setAnswerKeys(connectionAnswerKeys(join(config.privateDir,'model-providers')));registerWebSearchRoutes(app,{auth:ownerAuth,store:hostPrivate});configureSecretRefs({protectedRoots:[config.privateDir]});registerSecretRefRoutes(app,{auth:ownerAuth});operator.add(nativeAgent);
+const channelPairing=new ChannelPairing(hostPrivate,{onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Channel pairing reported a problem')});
+const discord=new DiscordChannelService(hostPrivate,nativeAgent,{voice:nativeVoice,pairing:channelPairing,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord channel reported a problem')});registerDiscordChannelRoutes(app,{discord,auth:ownerAuth});await discord.start();
+// Telegram as a second chat channel (telegram-channel.ts): long polling, no public URL needed.
+// Pairing codes for people who are not allowed yet (Telegram and Slack, channel-pairing.ts).
+const telegram=new TelegramChannelService(hostPrivate,nativeAgent,{pairing:channelPairing,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Telegram channel reported a problem')});registerTelegramChannelRoutes(app,{telegram,auth:ownerAuth});await telegram.start();
+// Slack as a third chat channel (slack-channel.ts): Socket Mode, no public URL needed; its routes also carry the pairing approvals.
+const slack=new SlackChannelService(hostPrivate,nativeAgent,{pairing:channelPairing,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Slack channel reported a problem')});registerSlackRoutes(app,{slack,pairing:channelPairing,auth:ownerAuth});await slack.start();
+// Upgrades tidy up the agent's work before the restart (drain) and continue it afterwards, once the upgrade has finished (or rolled back).
+upgrade.restartHooks={drain:async(info,progress)=>(await nativeAgent.drainForRestart(info,{progress})).text,cancel:()=>nativeAgent.cancelDrain()};
+{
+ const stopped=nativeAgent.pendingUpgrade();
+ if(stopped)void (async()=>{
+  let state:string|null=null;
+  for(let waited=0;waited<300_000;waited+=3_000){
+   const item=(await upgrade.list().catch(()=>[])).find(entry=>entry.id===stopped.upgradeId);
+   state=item?.state??null;
+   if(!item||!['approved','running'].includes(item.state))break;
+   await new Promise(resolve=>setTimeout(resolve,3_000).unref());
+  }
+  await nativeAgent.resumeAfterRestart(state);
+ })().catch(error=>app.log.error({reason:error instanceof Error?error.message:'unknown'},'Could not continue the work stopped for the upgrade'));
+}
+// Automations (cron jobs and hooks, automation-setup.ts); set up before Discord approvals connect so results can be posted there.
+const automations=await startAutomations({app,auth:ownerAuth,store:hostPrivate,liveRoot,agent:nativeAgent,upgrade,approvals,publicUrl:config.publicUrl});
+
+// MCP servers the owner connects (mcp-servers.ts): owner-only routes, and their tools in every native run.
+const mcpServers=await installMcpServers(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});
+// 'Approval required' MCP calls: cards with buttons in the Discord/Telegram conversation the run came from (else the managers' DM).
+if(mcpServers.approvals){
+ const mcpSessionRef=async(id:string)=>(await nativeAgent.getSession(id).catch(()=>null))?.externalRef??null;
+ const discordMcpApprovals=new DiscordMcpApprovals(mcpServers.approvals,{isManager:id=>discord.isManager(id),sessionChannel:async id=>{const ref=await mcpSessionRef(id);return ref&&!/^(telegram|slack):/.test(ref)?ref.split('#')[0]!:null;},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord MCP approvals reported a problem')});
+ discord.connectMcpApprovals(discordMcpApprovals);
+ const telegramMcpApprovals=new TelegramMcpApprovals(mcpServers.approvals,{isManager:id=>telegram.isManager(id),sessionChat:async id=>/^telegram:(-?\d+)/.exec(await mcpSessionRef(id)??'')?.[1]??null,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Telegram MCP approvals reported a problem')});
+ telegram.connectMcpApprovals(telegramMcpApprovals);
+ app.addHook('preClose',async()=>{await settleShutdown(()=>discordMcpApprovals.close());await settleShutdown(()=>telegramMcpApprovals.close());});
+}
+// CLI-run agents (cli-agents.ts): the official Antigravity / Muse Code CLIs as spawn_agent engines, owner-only status and test routes.
+const cliAgents=installCliAgents(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});
+// Settings that only the web had (settings-everywhere.ts): limits, host policy, CLI agents, environment now; activity and tools below.
+const everywhere=everywhereSources({db,settings,cliAgents,env:()=>({platform:process.platform,home:config.home,origin:config.origin,edition:currentEdition(),installMethod:currentInstallMethod()})});
+// The agent reads and (for a manager's request) changes AgentOS settings through the same services the owner's routes use (agentos-settings.ts).
+// releases: the agent-update plugin's watcher while it runs (source installs, dev mode or not), read each time the catalogue lists.
+const agentosSettings=installAgentOSSettings(nativeAgent,{agent:nativeAgent,discord,telegram,slack,automations,get releases(){return releases??undefined;},browser:realChrome,remote:remoteAccess,remoteVms,everywhere,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'AgentOS settings change failed')});
+// Chat history (chat-history.ts): the agent reads earlier messages of its Discord/Telegram/Slack chat and their attachments; after installAgentOSSettings, which replaces runTools/extraGuide.
+installChatHistory(nativeAgent,{sources:[discord.history,telegram.history,slack.history],attachments:nativeAgent.attachments,getSession:id=>nativeAgent.getSession(id)});
+// Skill workshop (skill-workshop.ts): drafts reusable skills from long successful runs; the owner approves them in the Library.
+const skillWorkshop=new SkillWorkshop({db,store:hostPrivate,agent:nativeAgent,library:workshopLibrary,home:homedir(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Skill workshop reported a problem')});
+installSkillWorkshop(nativeAgent,skillWorkshop);registerSkillWorkshopRoutes(app,{workshop:skillWorkshop,auth:ownerAuth});await skillWorkshop.start();
+// Next-input suggestions (next-input.ts): a small model proposes three short follow-ups for the owner's web conversation.
+registerNextInputRoutes(app,{service:new NextInputService({agent:nativeAgent,store:hostPrivate,home:homedir()}),auth:ownerAuth});
+// Agent terminals (agent-terminals.ts): herdr-core terminals the owner watches in the 에이전트 터미널 app and agents drive with the terminal tool.
+const agentTerminals=new AgentTerminals({root:liveRoot});registerAgentTerminalRoutes(app,{terminals:agentTerminals,auth:ownerAuth});installAgentTerminals(nativeAgent,agentTerminals,hostPrivate);
+// 활동 (activity*.ts): 로컬 전용·옵트인 수집기, 소유자 전용 라우트, 에이전트 요약 도구(activity.agentAccess).
+const activity=new ActivityService({spans:new ActivitySpans(db.sql),store:hostPrivate,probe:createActivityProbe(),get journal(){return memoryFacade.available?(entry:{slug:string;title:string;content:string})=>memoryFacade.record(entry):undefined;},audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Activity tracking reported a problem')});registerActivityRoutes(app,{activity,auth:ownerAuth});everywhere.activity=activity;installActivity(nativeAgent,activity);if(remoteVms)installRemoteVm(nativeAgent,remoteVms);if(remoteAgents)installRemoteAgents(nativeAgent,remoteAgents);await activity.start();app.addHook('preClose',async()=>{activity.close();});
+// Memory tidying (agent-vault-dream.ts) runs inside the Agent Vault plugin (its timer and routes stop with it).
+app.addHook('preClose',async()=>{await settleShutdown(()=>skillWorkshop.close());});
+// 도구·스킬 app: skills the owner writes, uploads or imports from a folder (skill-import.ts, kept by the workshop registry), and the
+// agent's tool catalogue with the built-in tools the owner switched off (agent-tools.ts; read when each native run starts).
+registerSkillRoutes(app,{workshop:skillWorkshop,auth:ownerAuth,protectedRoots:[await realpath(config.privateDir)],home:homedir()});
+// OpenClaw · Hermes settings migration (agent-migration.ts): owner-only scan/apply through the services above; source folders are only read.
+registerAgentMigrationRoutes(app,{migration:new AgentMigrationService({store:hostPrivate,protectedRoots:[await realpath(config.privateDir)],home:homedir(),models,discord,telegram,slack,automations,skills:skillWorkshop,get vault(){return agentVaultHandles()?.vault;},mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}}),auth:ownerAuth});
+const agentToolSettings=await installAgentTools(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Agent tool settings reported a problem')});
+// The installation owner's local terminal client (`agentos` CLI/TUI): loopback-only routes behind a private-dir token (cli-routes.ts).
+everywhere.useTools(agentToolSettings,()=>new Set(nativeAgent.toolCatalog().map(tool=>tool.name)));
+await registerCliRoutes(app,{agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort});
+registerRemoteAccessRoutes(app,{remote:remoteAccess,auth:ownerAuth,settings:agentosSettings});
+registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
+// Scoped API tokens and the OpenAI-compatible API (/v1/chat/completions, /v1/models): owner-issued bearer tokens only (api-tokens.ts, openai-compat-routes.ts).
+const apiTokens=new ApiTokenService({store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'API tokens reported a problem')});
+registerApiTokenRoutes(app,{tokens:apiTokens,auth:ownerAuth});
+registerOpenAiCompatRoutes(app,{tokens:apiTokens,agent:nativeAgent,models});
+discord.connectApprovals(approvals);approvals.start();app.addHook('preClose',async()=>{await settleShutdown(()=>approvals.close());});
+// Remote agent plans and agent VM host keys are decided on Discord cards too (Discord managers only), in the run's Discord conversation, else the managers' DMs.
+{const sessionChannel=async(id:string)=>{const session=await nativeAgent.getSession(id).catch(()=>null);return session?.channel==='discord'&&!/^(telegram|slack):/.test(session.externalRef??'')?session.externalRef??null:null;},onError=(error:unknown)=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord owner-decision cards reported a problem');
+ const cards=[...remoteAgents?[new DiscordRemoteApprovals(hostPrivate,remoteAgents,{isManager:id=>discord.isManager(id),sessionChannel,onError})]:[],...remoteVms?[new DiscordVmHostKeys(hostPrivate,remoteVms,{isManager:id=>discord.isManager(id),sessionChannel,onError})]:[]];
+ for(const item of cards)discord.connectCards(item);app.addHook('preClose',async()=>{for(const item of cards)await settleShutdown(()=>item.close());});}
+app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await settleShutdown(()=>telegram.close());await settleShutdown(()=>discord.close());await settleShutdown(()=>nativeAgent.close());});
+ const compute=new ComputeBudgetService(db,{runtime,shellScreen});
+ const metrics=new SystemMetricsService(config,compute);registerSystemMetricsRoutes(app,{metrics,auth});
+ // Prometheus /metrics and OTLP export (metrics-export.ts): owner session, a metrics token, or a direct loopback scrape.
+ registerMetricsRoutes(app,{auth:ownerAuth,store:hostPrivate,origin:config.origin,
+  sources:nativeMetricsSources({db,stats:nativeAgent,system:metrics,
+   statusbar:new NativeStatusbarService({db,stats:query=>nativeAgent.stats(query),usages:async()=>(await nativeAgent.sideCommand({message:'/usages'})).usages})})});
+ app.addHook('preClose',async()=>{await settleShutdown(()=>vzSandbox.close());});
+ await vzSandbox.initialize();
+ agents.dependencies.vz=vzSandbox;
+ operator.add({pause:()=>vzSandbox.pause(),resume:()=>vzSandbox.resume()});
+ const standaloneControl=new StandaloneControlService(new PrivateStore(config.privateDir),shell,metrics,{revokeVmActor,afterAuthorityRevoke:invalidateControlEvidence,computer:(authority,input,signal)=>shellScreen.externalComputer(authority,input,signal),macosVm:(authority,input,signal)=>vzSandbox.agentAction(input,{kind:'agent',...authority},signal),browser:(authority,input,signal)=>browserSandbox.agentAction(authority,input,signal),subagents:(authority,input,signal)=>agents.orchestration.main(authority,input,signal),remote:{sshHosts:()=>sshHosts.agentHosts(),sshExec:(authority,input,signal)=>sshHosts.agentExec(authority,input,signal),candidates:()=>remoteProposals.candidates(),propose:(authority,input)=>remoteProposals.propose(authority,input)},memory:(authority,input)=>mainMemoryAction(knowledge,db,authority,input),source:(authority,input,signal)=>sourceDev.agentAction(authority,input,signal)});registerStandaloneControlRoutes(app,{control:standaloneControl,controlPort:config.controlPort,auth});
+ const systemMemory=registerSystemMemoryRoutes(app,{auth,origin:config.origin,db,privateDir:config.privateDir});
+ registerVzSandboxRoutes(app, {service: vzSandbox, auth:ownerAuth,agentPrincipals});
+ operator.add(systemMemory);
+ operator.add({pause:()=>shellScreen.pause(),resume:()=>shellScreen.resume()});
+ app.addHook('preClose',async()=>{await settleShutdown(()=>shellScreen.close());});
+ operator.add({pause:()=>agents.pause(),resume:()=>agents.resume()});operator.setCancellation(async id=>{const [owner]=await db.sql`SELECT user_id FROM owner_settings WHERE singleton=true`;if(!owner?.user_id)throw new AppError('unauthorized','Owner must be configured',401);return agents.cancel({id:'owner:'+owner.user_id,kind:'owner',permissions:['*'],prefixes:[]},id);});
+ routines=new AgentRoutineService(db,hostPrivate,agents.orchestration,{models,onError:error=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Routine scheduler could not confirm dispatch; durable occurrence remains fenced')});
+ await routines.recover();registerAgentRoutineRoutes(app,{routines,auth:ownerAuth});operator.add(routines);
+ app.post('/api/providers/compatible',async request=>configureCompatibleProvider(settings,await auth.requireOwnerMutation(requestHeaders(request)),request.body));
+ app.get('/health/ready',async(_request,reply)=>{const ready=operator.isAccepting();return reply.code(ready?200:503).send({ready});});
+ app.setErrorHandler((error,request,reply)=>{if(error instanceof z.ZodError)return reply.code(422).send({error:{code:'invalid_input',message:'Request validation failed',retryable:false,details:error.issues}});if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message,retryable:error.retryable,details:error.details}});if(error instanceof Error&&'code' in error&&error.code==='FST_ERR_CTP_BODY_TOO_LARGE')return reply.code(413).send({error:{code:'payload_too_large',message:'Request body exceeds this route limit',retryable:false}});request.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Request failed');return reply.code(500).send({error:{code:'internal_error',message:'Internal operation failed',retryable:false}});});
+ const authRoute=async(request:FastifyRequest,reply:FastifyReply)=>{
+  const headers=requestHeaders(request);
+  for(const name of ['content-length','connection','transfer-encoding'])headers.delete(name);
+  const body=['GET','HEAD'].includes(request.method)?undefined:typeof request.body==='string'?request.body:JSON.stringify(request.body);
+  const response=await auth.handler(new Request(new URL(request.url,config.origin),{method:request.method,headers,body}),authAddresses(request));
+  if(response.ok&&request.url.split('?')[0]==='/api/owner/bootstrap'){const [owner]=await db.sql`SELECT user_id FROM owner_settings WHERE singleton=true`;if(owner?.user_id){const principal={id:'owner:'+owner.user_id,kind:'owner' as const,permissions:['*'],prefixes:[]};await library.seedDefaults(principal);await db.sql`UPDATE owner_settings SET setup_complete=true WHERE singleton AND user_id=${owner.user_id}`;}}
+  reply.code(response.status);response.headers.forEach((value:string,key:string)=>{if(key!=='set-cookie')reply.header(key,value);});
+  const cookies=response.headers.getSetCookie();if(cookies.length)reply.header('set-cookie',cookies);
+  return reply.send(Buffer.from(await response.arrayBuffer()));
+ };
+ app.route({method:['GET','POST','PUT','PATCH','DELETE','OPTIONS'],url:'/api/auth/*',handler:authRoute});
+ app.route({method:['GET','POST','DELETE'],url:'/api/owner/*',handler:authRoute});
+ app.route({method:['GET','POST','OPTIONS'],url:'/.well-known/*',handler:authRoute});
+ app.route({method:['GET','POST','OPTIONS'],url:'/mcp/.well-known/*',handler:authRoute});
+ app.get('/api/setup/status',async(_request,reply)=>{reply.header('cache-control','no-store');const [row]=await db.sql`SELECT user_id,setup_complete FROM owner_settings WHERE singleton=true`;return {edition:currentEdition(),installMethod:currentInstallMethod(),ownerConfigured:Boolean(row?.user_id),setupComplete:Boolean(row?.setup_complete),localSetupUrl:'http://127.0.0.1:'+config.controlPort+'/sign-in',signInUrl:config.origin+'/sign-in'};});
+ app.get('/api/health',async()=>({status:'ok',service:'agent-os',platform:process.platform,arch:process.arch,edition:currentEdition()}));
+ app.get('/api/me',async request=>auth.ownerPrincipal(new Headers(request.headers as Record<string,string>)));
+ if(await stat(webDir).then(s=>s.isDirectory()).catch(()=>false)){await app.register(staticFiles,{root:webDir,prefix:'/',wildcard:false});app.setNotFoundHandler(async(request,reply)=>{const path=request.url.split('?')[0]!;if(path==='/main'||path.startsWith('/main/')||request.url.startsWith('/api/')||request.url.startsWith('/computer/')||request.url.startsWith('/mcp')||request.url.includes('/.well-known/'))return reply.code(404).send({error:{code:'not_found',message:'Route not found',retryable:false}});return reply.sendFile('index.html');});}
+ // Without the sandbox gateway (any host but Apple Silicon macOS) there is no sandbox capacity to admit; native agents do not use it.
+ try{await compute.start();await compute.reconcile();}catch(error){if(!gatewaySupport().supported)app.log.info({reason:gatewaySupport().reason},'Sandbox compute admission is not available on this host');else app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Compute admission remains closed until fresh capacity and owned reservations are confirmed');}
+ // Fence and settle every actual owned effector even when durable owner maintenance holds admission.
+ try{await operator.quiesce();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Owned effector or legacy runtime physical settlement remains fenced');}
+ if(!await settings.store.get('operator-paused'))try{await operator.resume();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Owned effectors or legacy runtime settlement holds admission');}
+ app.addHook('onClose',async()=>{for(const close of [()=>agents.shutdown(),()=>compute.close(),()=>models.close(),()=>knowledge.stop(),()=>db.close()])await settleShutdown(close);if(shutdownFailures.length)throw new AggregateError(shutdownFailures,'Control shutdown joined cleanup but encountered unconfirmed operations');});return {app,db,auth,config,agentPrincipals,shell,shellScreen,close:()=>app.close()};
+ }catch(error){await app.close().catch(()=>{});await db.close().catch(()=>{});throw error;}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const host=controlListenHost();const control=await createControl(await loadConfig());await control.app.listen({host,port:control.config.controlPort});let closing=false;for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>{if(closing)return;closing=true;void control.close().then(()=>process.exit(0),()=>{console.error('Control cleanup failed; owned process shutdown is unconfirmed');closing=false;process.exitCode=1;});});}

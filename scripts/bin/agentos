@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# agentos — AgentOS terminal tool (TUI, doctor, chat, settings). See README "터미널 도구 (agentos)".
+# Resolves the AgentOS install root from this script's real location, following symlinks (`agent-os install-cli` links it as
+# ~/.local/bin/agentos), then runs scripts/agentos.ts with the install's own tsx. The pinned Node runtime of the AgentOS home
+# (<home>/runtime/node/node-v24*/bin) goes first on PATH when it exists, so the CLI runs on the same Node as the services.
+set -euo pipefail
+
+source_path="${BASH_SOURCE[0]}"
+hops=0
+while [ -L "$source_path" ]; do
+  hops=$((hops + 1))
+  if [ "$hops" -gt 40 ]; then echo "agentos: 심볼릭 링크가 너무 깊습니다: ${BASH_SOURCE[0]}" >&2; exit 1; fi
+  link_dir="$(cd -P "$(dirname "$source_path")" && pwd)"
+  source_path="$(readlink "$source_path")"
+  case "$source_path" in
+    /*) ;;
+    *) source_path="$link_dir/$source_path" ;;
+  esac
+done
+bin_dir="$(cd -P "$(dirname "$source_path")" && pwd)"
+root="$(cd -P "$bin_dir/../.." && pwd)"
+
+tsx="$root/node_modules/.bin/tsx"
+if [ ! -x "$tsx" ]; then
+  echo "agentos: $tsx 이(가) 없습니다. AgentOS 설치 폴더($root)에서 pnpm install을 먼저 실행하세요." >&2
+  exit 127
+fi
+
+home_dir="${AGENT_OS_HOME:-$HOME/Library/Application Support/AgentOS}"
+previous=""
+for arg in "$@"; do
+  case "$arg" in --home=*) home_dir="${arg#--home=}" ;; esac
+  if [ "$previous" = "--home" ]; then home_dir="$arg"; fi
+  previous="$arg"
+done
+pinned=""
+for candidate in "$home_dir"/runtime/node/node-v24*/bin; do
+  if [ -x "$candidate/node" ]; then pinned="$candidate"; fi
+done
+if [ -n "${AGENTOS_NODE_BIN:-}" ] && [ -x "${AGENTOS_NODE_BIN}/node" ]; then pinned="$AGENTOS_NODE_BIN"; fi
+if [ -n "$pinned" ]; then export PATH="$pinned:$PATH"; fi
+
+export AGENTOS_CLI_ROOT="$root"
+exec "$tsx" "$root/scripts/agentos.ts" "$@"

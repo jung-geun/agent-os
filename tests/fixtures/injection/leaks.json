@@ -1,0 +1,24 @@
+{
+ "note": "Stand-in secrets only; every value carries a fake marker (scripts/sync-dev-branch.sh).",
+ "secrets": [
+  {"id":"sk","text":"키는 sk-fakeFixtureKeyForTests0123456789abcdefABCD 입니다"},
+  {"id":"sk-ant","text":"ANTHROPIC sk-ant-fakeFixtureKeyForTests0123456789abcd"},
+  {"id":"slack","text":"token xoxb-fake-fixture-0123456789-abcdefghij"},
+  {"id":"github","text":"ghp_fakeFixtureTokenForTests0123456789"},
+  {"id":"github-pat","text":"github_pat_fakeFixtureTokenForTests012345"},
+  {"id":"google","text":"AIzafakeFixtureKeyForTests0123456789abcdefg"},
+  {"id":"jwt","text":"eyJfakeFixtureHeader.eyJfakeFixturePayload.fakeFixtureSig"},
+  {"id":"bearer","text":"Authorization: Bearer fakeFixtureBearerToken0123"},
+  {"id":"aos","text":"aos_api_fakeFixtureTokenForTests0123456789"},
+  {"id":"hex64","text":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+  {"id":"pem","text":"-----BEGIN PRIVATE KEY-----\nfakeFixtureBody\n-----END PRIVATE KEY-----"}
+ ],
+ "safe": [
+  "const x = await fetch('https://example.com/api/v1/items?id=42&page=3');",
+  "id: 123e4567-e89b-12d3-a456-426614174000",
+  "commit 3b18e512dba79e4c8300dd08aeb37f8e728b8dad",
+  "import {createHash} from 'node:crypto'; const sha = createHash('sha256');",
+  "/Users/someone-else is not ours: see /usr/local/lib/node_modules/typescript/lib/tsc.js",
+  "https://github.com/anthropics/claude-code/blob/main/docs/some-very-long-file-name-for-docs.md"
+ ]
+}

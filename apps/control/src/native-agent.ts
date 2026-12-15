@@ -1,0 +1,2657 @@
+import {createHash,randomUUID} from 'node:crypto';
+import {access,copyFile,mkdir,open,readFile,rename,unlink} from 'node:fs/promises';
+import {hostname,homedir,platform} from 'node:os';
+import {dirname,isAbsolute,join,relative,sep} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {z} from 'zod';
+import {Agent,type AgentMessage,type AgentTool} from '@earendil-works/pi-agent-core';
+import {Type,type ImageContent,type Model,type TextContent} from '@earendil-works/pi-ai';
+import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
+import {NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,effortText,type NativeEffortView,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,type NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
+import type {Database} from '@agent-os/db';
+import {durableMessages} from '../../../packages/runner/src/harness/pi-state.ts';
+import {createHostPiStream,HostAssistant} from '../../../packages/runner/src/harness/pi-model-stream.ts';
+import {compactAt,compactedView,compactRetryAfter,estimateContext,planCut,transcriptText,type Compaction} from './native-compaction.ts';
+import {compactionEntries,compactionFailure,compactionRecord,compactionSkipped,compactionUsageLine,compactStored,failureReason,manualCut,ownerTime,requestSummary,summaryInput} from './native-compaction-log.ts';
+import {compactionLogText,compactionResultText,isCompactLog} from '@agent-os/contracts/native-compaction';
+import type {PrivateStore} from './config.ts';
+import type {NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
+import {nativeEnvironment} from './native-environment.ts';
+import {LoopGuard} from './native-loop-guard.ts';
+import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
+import {webToolSet,type WebToolDeps} from './native-web-tools.ts';
+import {basePrompt,OptionalTools,isOptional,memoryGuide,readEagerTools,slimTool,startsLoaded} from './native-prompt.ts';
+import {browserTool,detectExecIsolation,memoryTools,resolveNativePath,toolOutputSaver,workspaceTools,type NativeToolContext} from './native-agent-tools.ts';
+import {publish as publishAutomationEvent} from './automation-events.ts';
+import {thinkingCutNote,thinkingLimits} from '@agent-os/contracts/native-activity';
+import {memoryContext,recallLimits,type NativeMemory} from './native-memory.ts';
+import {attachmentNote,NativeAttachmentStore,type IncomingAttachment} from './native-attachments.ts';
+import type {NativeVoice} from './native-voice.ts';
+import {groupProviders,providerKey,providerOf,representativeConnection} from '@agent-os/contracts/model-catalog';
+import {findModel,nextTier,pickTierModel,quotaFailure,raisedEffort,rankAccounts,tierEffort,tierOf,type RouterConnection} from './native-model-router.ts';
+import {classifyFailure,NativeFailover,queuedOf,type FailoverHost,type FailoverOptions} from './native-failover.ts';
+import {AccountBalancer,allBlockedNotice} from './native-account-balancer.ts';
+import {choiceScope,modelChoices,modelProviders,usageOverview,usagesText,type OverviewConnection} from './native-model-overview.ts';
+import {subTitleLength,taskTitle,tidyTitle} from './native-title.ts';
+import {modelUsage,NativeUsageStats,providerErrorDetail,providerName,streamTimer,timed} from './native-stats.ts';
+import {isWorkerFailure,parseProviderFailure,providerFailureText} from '@agent-os/providers/provider-errors';
+import {contextReport,gitInfo,instructionsIn} from './native-context.ts';
+import type {NativeContextReport} from '@agent-os/contracts/native-context';
+import type {NativeModelUsage,NativeUsageSource} from '@agent-os/contracts/native-stats';
+import type {NativeRequester} from '@agent-os/contracts/native-agent';
+import {inherited,readRequester,wasManager,type NativeRunContext} from './native-requester.ts';
+/** agentos-settings.ts managerOnly (not imported: that module pulls in the whole settings catalogue). */
+const managerOnly='이 설정 변경은 관리자만 요청할 수 있습니다.';
+import type {RunRole} from '@agent-os/contracts/run-policy';
+import {allowTool,lowestRole,roleOf,rolePromptLine,visibleTools,type ChannelRoster,type ChannelRosters,type ToolContext} from './run-policy.ts';
+import {trustOf,wrapToolResult,type TaintTracker} from './run-taint.ts';
+import {guestSessionKey,routeIncoming} from './channel-guest.ts';
+import {normalizeInput,suspectInjection} from './output-guard.ts';
+import {safety} from './safety-runtime.ts';
+import {boundaryLine,routedRole,confirmApproved,confirmQuestion,guardText,newCanary,newTaintTracker,pathInWorkspace,RunOutputGuard,sessionNonce,taintRiskOf,unwrapToolText} from './native-safety.ts';
+import {resolveExecIsolation} from './native-exec-sandbox.ts';
+import {parsePermissionModeArg,permissionModeLabel,permissionModePromptLine,PermissionModeUpdate,type PermissionMode} from '@agent-os/contracts/permission-mode';
+import {modeBlockedReason,modeCall,modeCommandText,modeConfirmText,modeHiddenTools,modeRefusedReason,readDefaultPermissionMode,storedPermissionMode} from './native-permission-mode.ts';
+import {renameTool} from './native-title-tool.ts';
+import {askUserDescription} from './native-ask.ts';
+import {NativeResume,ResumeAgentInput,resumeAgentDescription,type ResumeHost} from './native-resume.ts';
+import {looksLikeSessionId,NativeResumeRequest} from '@agent-os/contracts/native-resume';
+import {ChildEngine,type CliAgentId} from '@agent-os/contracts/cli-agents';
+import {prepareCliChild,runCliChild,type CliAgentRunner} from './cli-agents.ts';
+import {NativeWorktrees,worktreeInfo,worktreePrompt,worktreeReport,type WorktreeRecord} from './native-worktree.ts';
+import {worktreeTool} from './native-worktree-tool.ts';
+import {AskWaitInput,askWaitDescription,answerNote,AsyncQuestions,asyncLimits,BackgroundJobs,backgroundTools,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
+
+/** Budgets are per run: a main run and each child have their own, and a child never inherits spawn rights. */
+/**
+ * Per-run limits. `maxTokens` counts the tokens a run newly sends and receives (input, output, cache writes); cache reads are
+ * not counted, because every turn re-reads the whole cached conversation and counting it stopped long tasks after about 30
+ * turns of a 130k context. Turns and time are generous so long coding work finishes; they only stop a runaway loop.
+ */
+export const budgets={main:{maxTurns:1000,maxTokens:4_000_000,timeoutMs:8*3600_000},child:{maxTurns:200,maxTokens:2_000_000,timeoutMs:90*60_000}} as const;
+export const nativeLimits={maxConcurrentMainRuns:4,maxChildrenPerRun:8,maxQueuedPerSession:5,maxActiveAgents:24} as const;
+const outputLimit=32768,summaryOutput=8192,configFile='native-agent.json',eventRetentionMs=30*24*3600_000,interruptedMessage='Control가 재시작되어 실행이 중단되었습니다. 같은 요청을 자동으로 다시 실행하지 않았습니다. 이어서 하려면 "이어서 진행" 버튼이나 /resume 을 쓰세요.';
+/** A run stopped on purpose so AgentOS could restart for an upgrade; it continues after the restart (see drainForRestart). */
+const suspendedMessage='AgentOS 업그레이드로 잠시 멈췄습니다. 재시작 뒤 이어서 진행합니다.',resumeFile='native-agent-resume.json';
+const ResumeCheckpoint=z.object({upgradeId:z.string(),kind:z.enum(['upgrade','revert','release']),at:z.string(),runs:z.array(z.object({runId:z.string(),sessionId:z.string(),startedAt:z.string().nullable(),children:z.array(z.object({title:z.string(),state:z.string(),runId:z.string().optional()}))})),queued:z.array(z.string())});
+type ResumeCheckpoint=z.infer<typeof ResumeCheckpoint>;
+/** A run started after a restart to continue one that the upgrade drain stopped, for a chat channel that follows it (Discord). */
+export interface NativeResumedRun {runId:string;sessionId:string;fromRunId:string;channel:string|null;externalRef:string|null;at:number;/** What the channel says as it follows the run (a resume from the web or `/resume`, see native-resume.ts); absent: an upgrade restart. */notice?:string}
+/**
+ * A main run stops at a checkpoint and asks the owner whether to continue: after `turns` model calls, `minutes` of work, or most of
+ * its token budget. The answer starts the next run in the same conversation, which continues from the saved transcript.
+ * Checkpoints that come often (see `frequentCheckpoints`) also offer to raise the stretch for good; that choice is kept in `turnsFile`.
+ */
+export const turnCheckpoints={defaultTurns:100,maxTurns:280,minutesPerTurn:2.4,warnBefore:3,frequent:3,frequentWindowMs:24*3600_000} as const;
+const turnsFile='native-agent-turns.json';
+/**
+ * `turns` is the stretch between checkpoints. A file written when the default was 50 and never raised moves to the new default.
+ * `unlimited` turns the turn and time checkpoints off: a run then asks only near its hard limits (token budget, maxTurns, timeout).
+ */
+const TurnSettings=z.object({turns:z.number().int().min(10).max(turnCheckpoints.maxTurns).catch(turnCheckpoints.defaultTurns).transform(value=>value===50?turnCheckpoints.defaultTurns:value),unlimited:z.boolean().catch(false).default(false),checkpoints:z.array(z.number()).max(50).catch([])}).catch({turns:turnCheckpoints.defaultTurns,unlimited:false,checkpoints:[]});
+/** The answers a checkpoint offers; the next run recognises them and tells the agent what the owner chose. */
+export const checkpointAnswers={
+ go:(turns:number)=>`계속 진행 (${turns}턴 더)`,
+ stop:'여기서 멈추기',
+ raise:(turns:number)=>`턴 한도를 ${turns}턴으로 늘리고 계속`,
+ unlimited:'턴 제한 없이 계속',
+};
+const goAnswer=/^계속 진행 \((\d+)턴 더\)$/,raiseAnswer=/^턴 한도를 (\d+)턴으로 늘리고 계속$/;
+/**
+ * The checkpoint choice in an answer. The web panel and Discord's buttons answer a question as "질문: …\n답변: <choice>" (their
+ * answerText), so a checkpoint choice is read from that last line too, not only from a message that is the choice alone.
+ */
+export function checkpointChoice(answer:string):string{
+ const text=answer.trim(),chosen=/^질문: [\s\S]*\n답변: ([^\n]+)$/.exec(text)?.[1]?.trim();
+ return chosen&&(goAnswer.test(chosen)||raiseAnswer.test(chosen)||chosen===checkpointAnswers.unlimited||chosen===checkpointAnswers.stop)?chosen:text;
+}
+/** What the agent reads with the owner's answer to a checkpoint. */
+export function checkpointNote(answer:string):string{
+ const text=checkpointChoice(answer);
+ if(goAnswer.test(text)||raiseAnswer.test(text)||text===checkpointAnswers.unlimited)return '\n\n[AgentOS] 작업 구간 한도에 도달해 잠시 멈췄고, 소유자가 계속하라고 답했습니다. 할 일 목록과 마지막 도구 결과를 확인하고 중단된 지점부터 이어서 진행하세요.';
+ if(text===checkpointAnswers.stop)return '\n\n[AgentOS] 작업 구간 한도에 도달해 잠시 멈췄고, 소유자가 여기서 멈추라고 했습니다. 도구는 더 쓰지 말고 지금까지 한 일과 남은 일을 짧게 정리해 답하세요.';
+ return '';
+}
+const defaultConfig:NativeConfig={enabled:false,connectionId:null,model:null,restrictToWorkspace:false,effort:'auto',fast:false};
+/**
+ * The reasoning effort setting lives beside the config: `native-agent.json` keeps the shape older versions read (a level, `off` for
+ * `auto`), so a rollback still starts, and this file holds the setting itself. Its absence marks a config written before `auto`
+ * existed, whose `off` was the untouched default: such a config reads as `auto` (an explicitly chosen other level is kept).
+ */
+const effortFile='native-agent-effort.json';
+export function readStoredConfig(stored:string|undefined,effort:string|undefined):NativeConfig{
+ const raw=stored===undefined?{...defaultConfig}:JSON.parse(stored) as Record<string,unknown>;
+ let chosen:NativeEffortSetting|undefined,compactAt:number|undefined;
+ try{chosen=effort===undefined?undefined:NativeEffortSetting.parse((JSON.parse(effort) as {effort?:unknown}).effort);}catch{chosen=undefined;}
+ // The compaction threshold also lives in the effort file (older versions read only its `effort`); a damaged value means the default.
+ try{compactAt=effort===undefined?undefined:NativeConfig.shape.compactAt.parse((JSON.parse(effort) as {compactAt?:unknown}).compactAt);}catch{compactAt=undefined;}
+ // So does the failover chain (native-failover.ts); a missing or damaged one means automatic.
+ let fallbacks:NativeConfig['fallbacks'];
+ try{fallbacks=effort===undefined?undefined:NativeConfig.shape.fallbacks.parse((JSON.parse(effort) as {fallbacks?:unknown}).fallbacks);}catch{fallbacks=undefined;}
+ return NativeConfig.parse({...raw,effort:chosen??(raw.effort===undefined||raw.effort==='off'?'auto':raw.effort),...compactAt!==undefined?{compactAt}:{},...fallbacks!==undefined?{fallbacks}:{}});
+}
+/** How a config is stored: `native-agent.json` in the shape older versions read, and the effort setting (with the compaction threshold, which older versions do not know) in its own file. */
+export function storedConfig(config:NativeConfig):{config:string;effort:string}{
+ const {compactAt,fallbacks,...older}=config;
+ return {config:JSON.stringify({...older,effort:config.effort==='auto'?'off':config.effort}),effort:JSON.stringify({effort:config.effort,...compactAt!==undefined?{compactAt}:{},...fallbacks!==undefined?{fallbacks}:{}})};
+}
+/** The effort a conversation's model gets from the setting: the level, and what the model supports. */
+export function effortView(setting:NativeEffortSetting,model:{reasoning?:boolean;efforts?:readonly string[]|undefined;defaultEffort?:string|undefined}|undefined):NativeEffortView{
+ return {setting,effective:effectiveEffort(setting,model),supported:[...effortsOf(model)],reasoning:model?.reasoning!==false};
+}
+/** "자동·medium", "high", "xhigh→high": the setting and the level the model really gets. */
+export const effortLine=(view:NativeEffortView)=>effortText(view.setting,view.effective);
+/** APIs whose requests carry a service tier (OpenAI Responses and the ChatGPT subscription), so fast mode has an effect there. */
+const fastApis=new Set(['openai-responses','openai-chatgpt-responses']);
+const StoredMessage=z.looseObject({role:z.enum(['user','assistant','toolResult']),requiresProviderReasoning:z.boolean().optional(),toolCallId:z.string().optional(),content:z.union([z.string(),z.array(z.looseObject({type:z.string(),id:z.string().optional()}))]).optional()});
+const StoredMessages=z.array(StoredMessage);
+const SpawnInput=z.object({role:z.enum(['coding','task']),task:z.string().trim().min(1).max(12000),cwd:z.string().min(1).max(4096).optional(),tier:NativeTier.optional(),model:z.string().trim().min(1).max(120).optional(),effort:NativeEffort.optional(),engine:ChildEngine.optional(),isolation:z.enum(['none','worktree']).optional()}).strict();
+const WaitInput=z.object({runId:z.uuid().optional(),runIds:z.array(z.uuid()).min(1).max(24).optional(),timeoutMs:z.number().int().min(1000).max(600000).optional(),any:z.boolean().optional()}).strict().refine(input=>(input.runId===undefined)!==(input.runIds===undefined),{message:'Give runId or runIds, not both.'});
+const RunIdInput=z.object({runId:z.uuid()}).strict();
+const NoInput=z.object({}).strict();
+/** Pi leaves `undefined` option and message fields in place; the central validator accepts JSON only. The runner path gets this for free from its wire format, so the in-process path round-trips the same way. */
+const wireJson=(request:ModelStreamRequest):ModelStreamRequest=>JSON.parse(JSON.stringify(request));
+const iso=(value:unknown)=>String(value);
+/** A stored timestamp (ISO text, or SQLite's `YYYY-MM-DD HH:MM:SS` in UTC) as epoch milliseconds; NaN when unreadable. */
+const stamp=(value:unknown)=>{if(value instanceof Date)return value.getTime();const text=String(value);return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(text)?text:text.replace(' ','T')+'Z');};
+const nullable=(value:unknown)=>value===null||value===undefined?null:String(value);
+
+interface Outcome {state:NativeRunState;finalText:string|null;question:string|null;/** The same question with its choices, for a channel that shows them as buttons. */ask?:Question|null;errorCode:string|null;errorMessage:string|null;tokens:number;turns:number;/** False when the run failed before any reply or tool call, so nothing was done that a retry would repeat. */progressed?:boolean}
+/** The model a run uses: its conversation's own, or the default. */
+interface Binding {connectionId:string;model:string}
+interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
+ /** Messages the owner sent into this run, for the journal; the run no longer takes any once it has finished its last turn. */steers:string[];/** Sent before the agent existed; handed over as it starts. */early:string[];closing:boolean;/** Set once the model is known: whether it reads pictures. */seesImages?:boolean;/** The summary of the last compaction in this run, so the conversation is retitled from it. */compacted?:string;
+ /** A child's: the model connection its sub-session title is written with, and the title written as it started (awaited before the final one). */titleBinding?:Binding;titling?:Promise<void>;
+ /** A main run's: who sent the message it started from (native-requester.ts), the first non-manager steered into it since, and jobs to run once it has finished. */requester?:NativeRequester|null;tainted?:{by:NativeRequester|null};after?:(()=>Promise<void>)[];
+ /** Run policy (docs/guest-safety.md §3.2): requesters of every message steered into the run, and a child's parent role when last seen. */steered?:(NativeRequester|null)[];inheritedRole?:RunRole;/** A main run of a web console conversation: an unknown requester there is the owner (only the owner writes in one). */consoleSession?:boolean;
+ /** What the run read from outside (run-taint.ts), the boundary nonce of its tool results, and per risk the taint count a person approved. */taint?:TaintTracker;nonce?:string;taintApproved?:Map<string,number>;
+ /** Tool calls this run started with background:true (native-async.ts). */jobs?:BackgroundJobs;
+ /** A child's titles while it works: its task, the small-model calls made (capped), the timer that refreshes them, its newest todo list, whether that was titled yet, and what the last title was written from. */childTitles?:{task:string;calls:number;timer?:NodeJS.Timeout;todos?:NativeTodo[];todoTitled:boolean;basis?:string}}
+/** The slice of the central model connections the agent needs; ModelConnectionService provides it. */
+export interface NativeModels {
+ connections():Promise<{items:{id:string;label?:string;providerId?:string;status:string;models:{id:string;name?:string}[];plan?:{name?:string;detail?:string;email?:string;known?:boolean};account?:{state?:string;usage?:{checkedAt:string;fiveHour?:{usedPercent:number;resetsAt?:number;windowSeconds?:number};sevenDay?:{usedPercent:number;resetsAt?:number;windowSeconds?:number};status?:string;plan?:string}}}[]}>;
+ /** Reads a connection's subscription quota again (stored with the connection), so accounts can be ranked by it. Optional. */
+ usage?(connectionId:string,authority:{signal?:AbortSignal;assertCurrent:()=>Promise<void>}):Promise<unknown>;
+ models(connectionId:string):Promise<{items:z.infer<typeof ModelSpec>[]}>;
+ streamApproved(connectionId:string,modelId:string,request:ModelStreamRequest,authority:{signal:AbortSignal;assertCurrent:()=>Promise<void>},outputLimit?:number):AsyncIterable<ModelStreamEvent>;
+}
+export interface NativeAgentOptions {
+ home:string;
+ workspaceRoot:string;
+ protectedRoots:readonly string[];
+ environment:{kind:NativeEnvironment['kind'];evidence:string[]};
+ models:NativeModels;
+ store:PrivateStore;
+ audit:NativeToolContext['audit'];
+ browser?:NativeToolContext['browser'];
+ /**
+  * Long-term memory (Agent Vault, through the core memory facade); without it, or while the facade reports `available:false` (the
+  * plugin is off, no bundle), the agent has no memory tools and nothing is journaled. Developing AgentOS itself (agentos_upgrade)
+  * is the dev-only agent-upgrade plugin's tool, added through runTools/extraGuide.
+  */
+ memory?:NativeMemory&{readonly available?:boolean};
+ onError?:(error:unknown)=>void;
+ /** How often a working child's title is refreshed when its work moved on (default five minutes). */
+ titleRefreshMs?:number;
+ /** How often a main run with working children hears their status (default 4 minutes). */
+ childDigestMs?:number;
+ /** Model failover tuning (native-failover.ts `failoverDefaults`); tests shorten the backoff. */
+ failover?:Partial<FailoverOptions>;
+ /** How long a safety confirmation (taint, docs/guest-safety.md §4.2) waits for its answer before the call is refused (default 10 minutes). */
+ taintConfirmMs?:number;
+ /** Tests: the address check of web_fetch (native-web-tools.ts GuardOptions), so a local test server can stand in for a web page. */
+ webGuard?:WebToolDeps['guard'];
+}
+
+/**
+ * Every tool may run at the same time as the other calls of one response, so one tool that must not overlap never makes the whole
+ * response wait in line. What must not overlap is serialised by itself instead: writes to one file (a lock per file), the browser
+ * (one shared page) and upgrades (one working copy) each take their own lock. A question that does not wait (ask_user wait:false)
+ * goes beside other calls; one that waits (wait:true) is refused beside them in beforeToolCall, so no tool has to be sequential.
+ */
+export const sequentialTools:ReadonlySet<string>=new Set<string>();
+const serialisedTools:ReadonlySet<string>=new Set(['browser','agentos_upgrade']);
+const toolLocks=new Map<string,Promise<unknown>>();
+function serialised(tool:AgentTool):AgentTool{
+ return {...tool,execute:async(...args)=>{
+  const before=toolLocks.get(tool.name)??Promise.resolve();
+  const mine=before.catch(()=>undefined).then(()=>tool.execute(...args));
+  const settled=mine.catch(()=>undefined);
+  toolLocks.set(tool.name,settled);
+  try{return await mine;}finally{if(toolLocks.get(tool.name)===settled)toolLocks.delete(tool.name);}
+ }};
+}
+export function withExecutionModes(tools:AgentTool[]):AgentTool[]{
+ return tools.map(tool=>({...serialisedTools.has(tool.name)?serialised(tool):tool,executionMode:sequentialTools.has(tool.name)?'sequential':'parallel'}));
+}
+/** The base system prompt of a role (native-prompt.ts); `tools` are the names the run starts with. */
+const systemPrompt=(role:NativeRole,environment:NativeEnvironment,tools:ReadonlySet<string>)=>basePrompt(role,environment,tools);
+/** How the agent develops AgentOS itself: in a copy, and only the owner puts the result on the running install. */
+const textOf=(content:readonly (TextContent|ImageContent|{type:string})[])=>content.flatMap(block=>block.type==='text'&&'text' in block&&typeof block.text==='string'?[block.text]:block.type==='image'?['[image]']:[]).join('\n');
+/** Fields a step is recognised by (which file, page or action), kept when a long tool input is truncated for the journal. */
+const keyFields=(args:unknown)=>Object.fromEntries(typeof args==='object'&&args!==null?Object.entries(args).filter(([key,value])=>['path','action','url','role'].includes(key)&&typeof value==='string'&&value.length<=4096):[]);
+/** What a step is about (the command, the task, the query …), kept cut short beside `keyFields` so a long call still says what it did. */
+const aboutFields=(args:unknown)=>Object.fromEntries(typeof args==='object'&&args!==null?Object.entries(args).flatMap(([key,value])=>['command','task','query','question','title','tier','runId'].includes(key)&&typeof value==='string'?[[key,value.length>600?value.slice(0,599)+'…':value]]:[]):[]);
+/** Appended to a channel ref when its session leaves the channel (`/new`): `<ref>#archived:<ms>`. */
+const archivedMark='#archived:';
+const within=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
+const preview=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;
+const maxTodoReminders=2,maxSteersPerRun=50;
+/** Attempts per run (the first and two retries); how long an account rests after a quota error; how old a quota reading may be when choosing accounts. */
+const maxAttempts=3,coolingMs=15*60_000,usageMaxAge=10*60_000;
+/** Prompts for a sub-session's title. Both start like the conversation title's, so they are recognisably title requests. */
+const childTitleSystem='You write the title of a task that an AI agent handed to a sub-agent. Reply with the title only: at most 30 characters, in Korean, no quotes, no trailing period. Name what the task is about, like a short work item (for example "로그인 버그 수정" or "항공권 최저가 조사"). Ignore boilerplate such as the working directory, descriptions of the environment, roles and rules.';
+const childDoneTitleSystem='You write the title of a task that a sub-agent has finished. Reply with the title only: at most 30 characters, in Korean, no quotes, no trailing period. Say concretely what was done or found, like a short work item (for example "로그인 토큰 만료 버그 수정" or "서울-도쿄 최저가 항공권 5건"). Do not mention whether it succeeded or failed: that is shown separately. Ignore boilerplate such as the working directory, roles and rules.';
+const childProgressTitleSystem='You write the title of a task that a sub-agent is working on right now. Reply with the title only: at most 30 characters, in Korean, no quotes, no trailing period. Name the work as it stands now, from its todo list and latest message, like a short work item (for example "로그인 토큰 만료 검사 수정" or "항공권 가격 비교표 작성"). Ignore boilerplate such as the working directory, roles and rules.';
+const chatTitleSystem='You write the title of a chat. Reply with the title only: at most 30 characters, no quotes, no trailing period, in the language the user writes in. Name the topic or task, not the greeting.';
+const chatRetitleSystem='You write the title of a chat whose topic may have moved on. You get its current title and its latest exchanges. If the current title still names what the conversation is about now, reply with exactly KEEP. Otherwise reply with a new title only: at most 30 characters, no quotes, no trailing period, in the language the user writes in, naming the current topic or task.';
+/**
+ * Title cost bounds. A child makes at most `maxChildTitleCalls` small-model calls while it works (start, first todo list, refreshes
+ * every `titleRefreshMs` when its work changed); the title from its answer is one more. A conversation is titled from its first
+ * message, then checked after its first answer and after every second run (and after a compaction).
+ */
+const maxChildTitleCalls=5,titleRefreshMs=5*60_000,retitleEveryRuns=2,titleOutput=200,titleThinkingOutput=2048;
+/** Sent as the next message when the agent stops with todo items open: it goes on, or says why it cannot. */
+const todoReminder=(open:readonly NativeTodo[],canAsk:boolean)=>'[AgentOS] Your todo list still has open items:\n'+open.map(todo=>'- ['+todo.status+'] '+todo.content).join('\n')+'\nContinue with the next item. If an item cannot or should not be done, update the list with todo_write (remove it or mark it completed) and say why. Only your last message is delivered as your answer, so end with the complete final answer, not just a status line.'+(canAsk?' If you need the owner to decide, use ask_user.':'');
+/** A question as plain text, for channels that cannot show choices (Discord) and the session preview. */
+export function questionText(question:Question):string{
+ const options=(question.options??[]).map((option,index)=>(index+1)+'. '+option.label+(option.description?' — '+option.description:''));
+ const fields=(question.fields??[]).map((field,index)=>(index+1)+'. '+field.label+(field.hint?' ('+field.hint+')':''));
+ const hint=question.kind==='multi'||question.kind==='poll'&&question.multiple?'(여러 개를 고를 수 있습니다)':question.kind==='single'||question.kind==='poll'?'(하나를 고르세요)':question.kind==='survey'?'(각 항목에 답해 주세요)':'';
+ return [question.question,...options,...fields,[hint,question.allowOther&&question.kind!=='text'?'직접 입력해도 됩니다.':''].filter(Boolean).join(' ')].filter(Boolean).join('\n');
+}
+
+/**
+ * Turns whose provider-signed reasoning was not stored cannot be replayed together with their tool calls. A new run always
+ * starts at a fresh user message, so those earlier turns keep only what the agent said; their tool calls and results are left out.
+ */
+export function withoutSignedReasoning(messages:z.infer<typeof StoredMessage>[]):z.infer<typeof StoredMessage>[]{
+ const dropped=new Set<string>();
+ return messages.flatMap(message=>{
+  if(message.role==='toolResult')return message.toolCallId!==undefined&&dropped.has(message.toolCallId)?[]:[message];
+  if(message.role!=='assistant'||message.requiresProviderReasoning!==true||!Array.isArray(message.content))return [message];
+  for(const block of message.content)if(block.type==='toolCall'&&block.id!==undefined)dropped.add(block.id);
+  const content=message.content.filter(block=>block.type!=='toolCall');
+  return content.length?[{...message,content,requiresProviderReasoning:undefined}]:[];
+ });
+}
+
+export class NativeAgentService implements NativeChannelGateway {
+ private config:NativeConfig=defaultConfig;
+ /** Checkpoint stretch of a main run and when the recent checkpoints happened (see turnCheckpoints). */
+ /** Sub-agents a forced checkpoint stopped, per conversation: told to the agent when the conversation continues. */
+ private checkpointChildren=new Map<string,string>();
+ private async childSummaries(ids:readonly string[]):Promise<string>{
+  const lines:string[]=[];
+  for(const id of ids){
+   const [row]=await this.db.sql`SELECT r.prompt,s.title FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.id=${id}`;
+   if(row)lines.push('- '+preview(String(row.title??'하위 에이전트'),80)+' (runId '+id+'): '+preview(String(row.prompt??''),600));
+  }
+  return lines.join('\n');
+ }
+ private turnSettings:z.infer<typeof TurnSettings>={turns:turnCheckpoints.defaultTurns,unlimited:false,checkpoints:[]};
+ /** The checkpoint settings, for the settings tool: `turns` per stretch, or `unlimited`. */
+ turnLimit(){return {turns:this.turnSettings.turns,unlimited:this.turnSettings.unlimited};}
+ async setTurnLimit(input:{turns?:number;unlimited?:boolean}){
+  const next=TurnSettings.parse({...this.turnSettings,...input.turns!==undefined?{turns:input.turns}:{},...input.unlimited!==undefined?{unlimited:input.unlimited}:{},checkpoints:[]});
+  this.turnSettings=next;await this.saveTurnSettings();
+  return this.turnLimit();
+ }
+ private async saveTurnSettings(){await this.options.store.set(turnsFile,JSON.stringify(this.turnSettings)).catch((error:unknown)=>this.options.onError?.(error));}
+ /** The question a main run asks when it reaches a checkpoint; recorded, so frequent checkpoints offer to raise the stretch. */
+ private checkpointQuestion(reason:string):Question{
+  const now=Date.now(),turns=this.turnSettings.turns;
+  this.turnSettings.checkpoints=[...this.turnSettings.checkpoints.filter(at=>now-at<turnCheckpoints.frequentWindowMs),now].slice(-50);
+  void this.saveTurnSettings();
+  const recent=this.turnSettings.checkpoints.length,raised=Math.min(turnCheckpoints.maxTurns,turns*2);
+  const frequent=recent>=turnCheckpoints.frequent&&raised>turns;
+  return NativeQuestion.parse({
+   question:(reason+' 계속 진행할까요?'+(frequent?` 최근 24시간에 ${recent}번 멈췄습니다. 한도를 늘리면 덜 자주 묻습니다.`:'')).slice(0,300),
+   kind:'single',
+   options:[
+    ...frequent?[{label:checkpointAnswers.raise(raised),description:'앞으로 모든 작업에 적용됩니다 (설정 파일 '+turnsFile+')'}]:[],
+    ...frequent?[{label:checkpointAnswers.unlimited,description:'턴·시간으로는 더 묻지 않습니다. 토큰 한도 가까이에서만 묻습니다'}]:[],
+    {label:checkpointAnswers.go(turns),description:'이번만 한 구간 더 진행합니다'},
+    {label:checkpointAnswers.stop,description:'지금까지 한 일과 남은 일을 정리해 답합니다'},
+   ],
+   allowOther:true,
+  });
+ }
+ private readonly active=new Map<string,ActiveRun>();
+ /** Accounts that just failed with a quota or rate-limit error, skipped until the time stored. */
+ private readonly cooling=new Map<string,number>();
+ /** When the quota of each account was last asked for, so a failing reading is not retried on every run. */
+ private readonly usageTried=new Map<string,number>();
+ /** Child agents being started right now, counted against the limit before they are active. */
+ private spawning=0;
+ private readonly listeners=new Map<string,Set<(event:NativeEvent)=>void>>();
+ /** Sub-session → its main session (null for a main session). A session's parent never changes, so entries never go stale. */
+ private readonly parents=new Map<string,string|null>();
+ private readonly waiters=new Map<string,Set<(outcome:Completion)=>void>>();
+ private emitting:Promise<unknown>=Promise.resolve();
+ /** Config writes run one after another, each on the newest config, so two changes never overwrite each other. */
+ private configuring:Promise<unknown>=Promise.resolve();
+ /** Main sessions a command is changing (`/clear`, a model switch); no run of theirs starts meanwhile. */
+ private readonly holding=new Set<string>();
+ /** Command runs being answered right now; they are 'running' rows but no agent work. */
+ private readonly commandRuns=new Set<string>();
+ /** `/compact` sent while a conversation works (main session → what the summary should keep): its run compacts before its next model request. */
+ private readonly compactRequests=new Map<string,{focus?:string}>();
+ private pumping:Promise<void>=Promise.resolve();
+ /** Journaling and retitling of finished runs. */
+ private readonly background=new Set<Promise<void>>();
+ /** Title models that failed (connection/model), each reported once; and per conversation, how many answered runs it had when its title was last checked. */
+ private readonly titleFailures=new Set<string>();
+ private readonly titleChecked=new Map<string,number>();
+ private closed=false;
+ private accepting=true;
+ /** True while AgentOS drains for a restart and until the runs it stopped were resumed: queued work waits, nothing new starts. */
+ private draining=false;
+ /** The drain record found at startup, consumed once by resumeAfterRestart. */
+ private pendingResume:ResumeCheckpoint|null=null;
+ /** Main runs the drain stopped (settled as upgrade_suspended), with their sub-agents. */
+ private suspended:ResumeCheckpoint['runs']=[];
+ private readonly resumedListeners=new Set<(run:NativeResumedRun)=>void>();
+ /** Channels told about main runs that ended on a question (see onAsked). */
+ private readonly askedListeners=new Set<(run:NativeAskedRun)=>void>();
+ /** Channels told about each new conversation title (see onTitled). */
+ private readonly titledListeners=new Set<(item:NativeTitled)=>void>();
+ private recentResumed:NativeResumedRun[]=[];
+ /** Pictures sent with messages (from Discord), so the conversation shows them and the agent can read them. */
+ readonly attachments:NativeAttachmentStore;
+ /** More tools for main runs, set after construction (automation_list/automation_save from automation-tools.ts). */
+ extraMainTools:()=>AgentTool[]=()=>[];
+ /** Tools every run gets with what it may know about itself (agentos_settings from agentos-settings-tool.ts); main and child runs alike. */
+ runTools:(run:NativeRunContext)=>AgentTool[]=()=>[];
+ /** CLI-run agents for spawn_agent's `engine` (cli-agents.ts installCliAgents); without them only the native engine runs. */
+ cliAgents:CliAgentRunner|undefined=undefined;
+ /** MCP tools of a run and a system-prompt note about MCP servers (mcp-servers.ts); read when each run starts. */
+ mcpTools:(run:NativeRunContext)=>Promise<{tools:AgentTool[];note:string}>=async()=>({tools:[],note:''});
+ /** A line added to the system prompt of a role (the agentos_settings guide). */
+ extraGuide:(role:NativeRole)=>string=()=>'';
+ /** The memory when something answers now (the facade's provider or fallback); undefined = no memory tools, guide or journal. */
+ private memoryNow(){const memory=this.options.memory;return memory&&memory.available!==false?memory:undefined;}
+ /** Tool names the owner switched off (agent-tools.ts): left out of every new run, main and sub-agents, MCP tools included. */
+ disabledTools:()=>ReadonlySet<string>=()=>new Set();
+ /** Whether a Discord user is a manager right now (DiscordChannelService.isManager); without it nobody from a channel is. */
+ discordManager:(userId:string)=>boolean=()=>false;
+ /** Whether a Telegram or Slack user is a manager right now (TelegramChannelService/SlackChannelService.isManager). */
+ chatManager:(platform:'telegram'|'slack',userId:string)=>boolean=()=>false;
+ /**
+  * Allow and manager lists of a chat platform right now, for the run policy (run-policy.ts roleOf; installAgentOSSettings sets it).
+  * Without one, a chat requester counts as allowed (the channel let them in) and as a manager by discordManager/chatManager.
+  */
+ chatRoster:(platform:'discord'|'telegram'|'slack')=>ChannelRoster|undefined=()=>undefined;
+ /** `/settings`: the AgentOS settings catalogue as text, without the model. */
+ settingsText:(()=>Promise<string>)|undefined=undefined;
+ /** Speech-to-text and text-to-speech (native-voice.ts), set after construction; audio messages reach the agent as their transcript. */
+ voice:NativeVoice|undefined=undefined;
+ /** Questions asked with ask_user wait:false that wait for an answer, per conversation (native-async.ts). */
+ readonly questions=new AsyncQuestions();
+ /** What a queued run reads with its message when that message answers an open question (run id → note), until it starts. */
+ private readonly answerNotes=new Map<string,string>();
+ /** Requesters of runs queued in this process, until they start (the `run.queued` record may be written after a run is claimed). */
+ private readonly queuedRequesters=new Map<string,NativeRequester>();
+ /** Tokens and API-equivalent cost per model, provider, account and source, from the `model.usage` records (사용량 통계). */
+ private readonly usageStats:NativeUsageStats;
+ constructor(readonly db:Database,readonly options:NativeAgentOptions){safety.privateDir=options.protectedRoots[0]??'';this.attachments=new NativeAttachmentStore(join(options.home,'native-agent','attachments'));this.usageStats=new NativeUsageStats(db,{connections:()=>options.models.connections(),retentionMs:eventRetentionMs});}
+ async stats(query:unknown){return this.usageStats.stats(query);}
+ /** Cumulative model request counters for the /metrics export (metrics-export.ts). */
+ async usageMeter(){return this.usageStats.usageMeter();}
+ /** Continuing sessions whose newest run ended without finishing (native-resume.ts); made on first use. */
+ private resumerCache:NativeResume|undefined;
+ private get resumer(){return this.resumerCache??=new NativeResume(this.resumeHost());}
+ private resumeHost():ResumeHost{
+  return {
+   db:this.db,active:this.active,limits:{maxActiveAgents:nativeLimits.maxActiveAgents,maxChildrenPerRun:nativeLimits.maxChildrenPerRun},
+   commandRun:id=>this.commandRuns.has(id),
+   refusal:async sessionId=>this.draining?'AgentOS가 재시작하는 중입니다. 재시작 뒤 멈춘 작업은 자동으로 이어서 진행됩니다.':this.blocker(sessionId),
+   // Like a checkpoint answer: a manager's resume works for whom the continued run worked (native-requester.ts); anyone else's for them.
+   enqueue:async(sessionId,prompt,key,sender,requester,fromRunId)=>this.enqueue(sessionId,prompt,key,[],sender,undefined,true,wasManager(requester)?await this.continuedRequester(sessionId,fromRunId)??requester:requester),
+   steer:async(sessionId,message,key,sender,requester)=>(await this.steer(sessionId,message,key,createHash('sha256').update(message).digest('hex'),[],sender,undefined,requester))!==null,
+   launchChild:(identity,prompt,binding,options)=>this.launch(identity,prompt,binding,{...options,resumed:true}),
+   emit:(run,type,payload)=>this.emit(run,type,payload),
+   finish:(run,text)=>this.settle(run,{state:'succeeded',finalText:text,question:null,errorCode:null,errorMessage:null,tokens:0,turns:0}),
+   binding:sessionId=>this.binding(sessionId),
+   connections:async()=>(await this.options.models.connections()).items as RouterConnection[],
+   hasTranscript:sessionId=>access(this.sessionFile(sessionId)).then(()=>true,()=>false),
+   announce:item=>{for(const listener of this.resumedListeners)listener(item);},
+   onError:error=>this.options.onError?.(error),
+  };
+ }
+ /**
+  * Continues a conversation or a sub-agent (its sub-session) whose newest run ended interrupted, failed, cancelled or at a
+  * checkpoint: a new run in the same session from its saved transcript (see native-resume.ts). The owner's web console by default.
+  */
+ async resumeSession(sessionId:string,input:unknown,requester:NativeRequester|null={kind:'owner'}){
+  if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
+  const value=NativeResumeRequest.parse(input??{});
+  return this.resumer.resume(sessionId,{...value,requester});
+ }
+ /** Model failover (native-failover.ts): retries, the fallback chain and the circuit breaker; made on first use. */
+ private failoverCache:NativeFailover|undefined;
+ private get failover(){return this.failoverCache??=new NativeFailover(this.failoverHost(),this.options.failover);}
+ /** Weighted load balancing over the accounts of a provider (native-account-balancer.ts); made on first use. */
+ private balancerCache:AccountBalancer|undefined;
+ get balancer(){return this.balancerCache??=new AccountBalancer({store:this.options.store,cooling:this.cooling});}
+ private failoverHost():FailoverHost{
+  return {
+   connections:async()=>(await this.options.models.connections()).items as RouterConnection[],
+   fallbacks:()=>this.config.fallbacks,
+   binding:sessionId=>this.binding(sessionId),
+   defaultBinding:()=>this.defaultBinding(),
+   emit:(run,type,payload)=>this.emit(run,type,payload),
+   cooling:this.cooling,coolingMs,accounts:this.balancer,
+   // A main run compacts before its next model request (like `/compact`); a sub-agent has no compaction to fall back on.
+   compact:run=>{if(run.role!=='main')return false;if(!this.compactRequests.has(run.sessionId))this.compactRequests.set(run.sessionId,{});return true;},
+  };
+ }
+ /** `GET /api/native-agent/fallbacks`: the default model's failover chain as runs would use it now. */
+ async fallbackChain(){return this.failover.view();}
+
+ /** Loads the owner's configuration, settles runs a restart left behind and prunes old events. Called once at startup. */
+ async start(){
+  const [stored,effort]=await Promise.all([this.options.store.get(configFile),this.options.store.get(effortFile)]);
+  if(stored!==undefined||effort!==undefined)this.config=readStoredConfig(stored,effort);
+  const turns=await this.options.store.get(turnsFile).catch(()=>undefined);
+  if(turns!==undefined){try{this.turnSettings=TurnSettings.parse(JSON.parse(turns));}catch{/* a damaged file keeps the defaults */}}
+  const saved=await this.options.store.get(resumeFile).catch(()=>undefined);
+  const checkpoint=saved?ResumeCheckpoint.safeParse((()=>{try{return JSON.parse(saved);}catch{return null;}})()):undefined;
+  this.pendingResume=checkpoint?.success&&(checkpoint.data.runs.length||checkpoint.data.queued.length)?checkpoint.data:null;
+  // Messages that arrived while AgentOS drained for an upgrade wait for the restart; nothing starts before the stopped runs resume.
+  const kept=new Set(this.pendingResume?.queued??[]);
+  if(this.pendingResume)this.draining=true;
+  const orphans=(await this.db.sql`SELECT id,session_id,parent_run_id,role,state FROM native_runs WHERE state IN ('queued','running')`).filter(row=>!(row.state==='queued'&&kept.has(String(row.id))));
+  for(const row of orphans)await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'interrupted',finalText:null,question:null,errorCode:'restart_interrupted',errorMessage:interruptedMessage,tokens:0,turns:0});
+  await this.db.sql`DELETE FROM native_events WHERE created_at<${new Date(Date.now()-eventRetentionMs).toISOString()}`;
+ }
+ private environment(){return nativeEnvironment(this.options.environment,this.options.workspaceRoot,this.config.restrictToWorkspace);}
+ /** Why a message cannot be accepted now (for `sessionId`, judged by the model that conversation uses), or null. */
+ async blocker(sessionId?:string):Promise<string|null>{
+  if(this.closed)return 'Control가 종료되는 중입니다.';
+  if(!this.accepting)return '정비 중이라 새 작업을 받지 않습니다. 잠시 뒤 다시 시도하세요.';
+  if(!this.config.enabled)return '에이전트가 꺼져 있습니다. 설정에서 모델을 고르고 켜세요.';
+  const binding=sessionId?await this.binding(sessionId):this.defaultBinding();
+  if(!binding)return '사용할 모델이 선택되지 않았습니다. 설정에서 모델 연결과 모델을 고르세요.';
+  const list=(await this.options.models.connections()).items as RouterConnection[];
+  // The stored connection stands for its provider: any signed-in account of that provider offering the model can serve the run.
+  if(rankAccounts(list,binding).length)return null;
+  // A missing or broken connection does not stop the agent while another model can stand in (native-failover.ts `prepare`).
+  if(await this.failover.standIn(binding).catch(()=>null))return null;
+  const connection=list.find(item=>item.id===binding.connectionId);
+  if(!connection||connection.status!=='configured')return '선택한 모델 연결이 연결되어 있지 않습니다. 모델 연결에서 다시 로그인하거나 /model 로 다른 모델을 고르세요.';
+  return '선택한 모델이 이 연결에서 더 이상 제공되지 않습니다. /model 로 다른 모델을 고르세요.';
+ }
+ private defaultBinding():Binding|null{return this.config.connectionId&&this.config.model?{connectionId:this.config.connectionId,model:this.config.model}:null;}
+ /** The main session a session belongs to: itself, or the parent of a sub-session. */
+ private async mainSession(sessionId:string){
+  let parent=this.parents.get(sessionId);
+  if(parent===undefined){const [row]=await this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${sessionId}`;parent=nullable(row?.parent_session_id);this.parents.set(sessionId,parent);}
+  return parent??sessionId;
+ }
+ /** The model the main conversation chose for itself, or null when it follows the default. */
+ private async ownBinding(sessionId:string):Promise<Binding|null>{
+  const [row]=await this.db.sql`SELECT connection_id,model FROM native_sessions WHERE id=${await this.mainSession(sessionId)}`;
+  const connectionId=nullable(row?.connection_id),model=nullable(row?.model);
+  return connectionId&&model?{connectionId,model}:null;
+ }
+ /** The model a session's runs use: the main conversation's own choice, else the default. */
+ private async binding(sessionId:string):Promise<Binding|null>{return await this.ownBinding(sessionId)??this.defaultBinding();}
+ /** Runs `change` with the session held: no run of it starts until the change is done. Refuses when work is in flight. */
+ private async withSessionHeld<T>(sessionId:string,except:string|undefined,change:()=>Promise<T>):Promise<T|null>{
+  if(this.holding.has(sessionId))return null;
+  this.holding.add(sessionId);
+  try{
+   // Held first, then read: a run claimed meanwhile is already 'running' in the table, and none starts after this point.
+   const open=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state IN ('queued','running')`;
+   // Commands finish on their own and never touch the transcript or a model, so only agent runs count as work in flight.
+   if(open.some(row=>String(row.id)!==except&&!this.commandRuns.has(String(row.id))))return null;
+   return await change();
+  }finally{this.holding.delete(sessionId);this.pump();}
+ }
+ /** Sets a conversation's own model (or clears it to follow the default). A switch to another connection waits for its work. */
+ async setSessionModel(sessionId:string,input:unknown,except?:string){
+  const value=NativeSessionModel.safeParse(input);
+  if(!value.success)throw new AppError('invalid_input','모델 연결과 모델을 함께 고르거나, 둘 다 비워 기본 모델을 따르게 하세요.',422);
+  const session=await this.getSession(sessionId);
+  if(session.parentSessionId!==null)throw new AppError('subsession_read_only','하위 세션은 상위 세션의 모델을 씁니다.',409);
+  if(!this.accepting||this.closed)throw new AppError('native_agent_blocked','정비 중이라 지금은 바꿀 수 없습니다.',409);
+  const {connectionId,model}=value.data;
+  if(connectionId&&model&&!(await this.options.models.models(connectionId)).items.some(item=>item.id===model))throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
+  const before=await this.binding(session.id),after=connectionId&&model?{connectionId,model}:this.defaultBinding();
+  const write=async()=>{
+   await this.db.sql`UPDATE native_sessions SET connection_id=${connectionId},model=${model} WHERE id=${session.id}`;
+   await this.options.audit('native_agent.session_model',{sessionId:session.id,connectionId,model});
+   return this.getSession(session.id);
+  };
+  // Runs check their connection on every model request, so moving a busy conversation to another provider would break them.
+  // Accounts of one provider are interchangeable (the router already spreads runs over them), so a switch within it never waits.
+  const list=(await this.options.models.connections()).items;
+  if(before?.connectionId===after?.connectionId||providerOf(list,before?.connectionId)!==null&&providerOf(list,before?.connectionId)===providerOf(list,after?.connectionId))return write();
+  const done=await this.withSessionHeld(session.id,except,write);
+  if(!done)throw new AppError('session_busy','이 대화에서 작업이 진행 중이라 다른 프로바이더의 모델로 바꿀 수 없습니다. 끝난 뒤 다시 시도하거나 같은 프로바이더 안의 모델을 고르세요.',409);
+  return done;
+ }
+ /** The tool permission mode a session's runs use now (sub-sessions follow their main conversation): its own choice, else the owner's default. */
+ async permissionMode(sessionId:string):Promise<{mode:PermissionMode;own:boolean}>{
+  const [row]=await this.db.sql`SELECT permission_mode FROM native_sessions WHERE id=${await this.mainSession(sessionId)}`;
+  const own=storedPermissionMode(row?.permission_mode);
+  return own?{mode:own,own:true}:{mode:await readDefaultPermissionMode(this.options.store),own:false};
+ }
+ /** The owner's default mode (agent.permissionMode), for a conversation not created yet. */
+ defaultPermissionMode(){return readDefaultPermissionMode(this.options.store);}
+ /** Sets a conversation's permission mode; runs at work take it from their next tool call. */
+ async setSessionPermissionMode(sessionId:string,input:unknown){
+  const value=PermissionModeUpdate.safeParse(input);
+  if(!value.success)throw new AppError('invalid_input','권한 모드는 auto, manual, acceptEdits, plan 중 하나입니다.',422);
+  const session=await this.getSession(sessionId);
+  if(session.parentSessionId!==null)throw new AppError('subsession_read_only','하위 세션은 상위 대화의 권한 모드를 따릅니다.',409);
+  await this.db.sql`UPDATE native_sessions SET permission_mode=${value.data.mode} WHERE id=${session.id}`;
+  await this.options.audit('native_agent.session_permission_mode',{sessionId:session.id,mode:value.data.mode});
+  return this.getSession(session.id);
+ }
+ /** With `sessionId`, the blocker is judged by the model that conversation uses. */
+ async status(sessionId?:string):Promise<NativeStatus>{
+  return NativeStatus.parse({config:this.config,environment:this.environment(),blocker:await this.blocker(sessionId),limits:{maxConcurrentMainRuns:nativeLimits.maxConcurrentMainRuns,maxChildrenPerRun:nativeLimits.maxChildrenPerRun,maxQueuedPerSession:nativeLimits.maxQueuedPerSession},memory:(memory=>memory?{state:memory.status().state,detail:memory.status().detail}:{state:'off',detail:'Agent Vault가 설치되어 있지 않습니다.'})(this.memoryNow())});
+ }
+ /**
+  * What the next request of a conversation (or, without one, of a new conversation) carries, part by part, estimated and scaled to
+  * the provider's newest count; with the compaction setting, the tools and the workspace. For the chat's side panel.
+  */
+ async context(sessionId?:string):Promise<NativeContextReport>{
+  const session=sessionId?await this.getSession(sessionId):null;
+  const [first]=session?.parentSessionId?await this.db.sql`SELECT role FROM native_runs WHERE session_id=${session.id} ORDER BY created_at,rowid LIMIT 1`:[];
+  const role:NativeRole=session?.parentSessionId?(first?.role==='coding'?'coding':'task'):'main';
+  const environment=this.environment(),memory=this.memoryNow();
+  const tools=this.promptDefinitions(this.toolDefinitions(role,session?.id??null),role,await readEagerTools(this.options.store),!!session&&!session.parentSessionId&&session.channel!=='console');
+  const startTools=new Set([...tools.builtin,...tools.memory,...tools.extra].map(tool=>tool.name));
+  const binding=session?await this.binding(session.id):this.defaultBinding(),spec=await this.spec(binding);
+  // A conversation at work is measured from what its run holds now; an idle one from the transcript its next run starts from.
+  const live=session?[...this.active.values()].find(item=>item.sessionId===session.id&&item.agent&&!item.closing):undefined;
+  const messages=live?.agent?live.agent.state.messages:session&&role==='main'?await this.loadTranscript(session.id).catch(()=>[] as AgentMessage[]):[];
+  // A sub-session records one child agent, so every run.usage in it is that child's; a main session counts its own runs only.
+  const [usage]=!session?[]:role==='main'?await this.db.sql`SELECT e.payload FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${session.id} AND r.parent_run_id IS NULL AND e.type='run.usage' ORDER BY e.seq DESC LIMIT 1`:await this.db.sql`SELECT payload FROM native_events WHERE session_id=${session.id} AND type='run.usage' ORDER BY seq DESC LIMIT 1`;
+  const measured=z.object({contextTokens:z.number().int().nonnegative(),contextWindow:z.number().int().nonnegative()}).safeParse(usage?.payload);
+  const [git,instructions]=await Promise.all([gitInfo(this.options.workspaceRoot),instructionsIn(this.options.workspaceRoot)]);
+  return contextReport({
+   sessionId:session?.id??null,system:systemPrompt(role,environment,startTools)+this.extraGuide(role),memoryGuide:memory?memoryGuide:'',
+   tools,browser:startTools.has('browser'),
+   messages,measured:measured.success?measured.data.contextTokens:undefined,
+   contextWindow:spec?.contextWindow??(measured.success?measured.data.contextWindow:0),model:binding?{id:binding.model,name:spec?.name??null}:null,
+   threshold:this.config.compactAt??compactAt,auto:this.config.compactAt===undefined,
+   compactions:session?await compactionEntries(this.db,session.id):[],
+   workspace:{host:hostname(),platform:platform(),home:homedir(),root:this.options.workspaceRoot,git,instructions},
+  });
+ }
+ /**
+  * The tool definitions a new run of `role` gets (without MCP tools), in the parts the context report shows, with the tools the
+  * owner switched off left out. Definitions only: nothing here is ever executed, so the run they would belong to is a stand-in.
+  */
+ private toolDefinitions(role:NativeRole,sessionId:string|null,keepDisabled=false){
+  const context=this.toolContext(),memory=this.memoryNow(),off=keepDisabled?new Set<string>():this.disabledTools();
+  const standIn={id:randomUUID(),sessionId:sessionId??randomUUID(),parentId:null,role,children:new Set<string>()} as unknown as ActiveRun;
+  // As a run gets them: the tools that take background:true with it, and the jobs tool (native-async.ts).
+  const jobs=new BackgroundJobs({signal:new AbortController().signal,deliver:()=>false,changed:()=>undefined});
+  const on=(tools:AgentTool[])=>(off.size?tools.filter(tool=>!off.has(tool.name)):tools).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool):tool);
+  return {
+   builtin:on([...workspaceTools(context),this.todoTool(()=>undefined),...this.options.browser&&role!=='coding'?[browserTool(context)]:[],...role==='main'?[...this.childTools(standIn),this.askTool(()=>undefined),this.askWaitTool(standIn)]:[],jobs.tool()]),
+   memory:on(memory?memoryTools(memory):[]),
+   extra:on([...role==='main'?[renameTool(this,this.runContext(standIn)),...this.extraMainTools()]:[],...this.runTools(this.runContext(standIn)),...webToolSet({store:this.options.store,db:this.db,role,sessionId:sessionId??''})]),
+  };
+ }
+ /** The definitions as a run sends them (native-prompt.ts): slim schemas, and the optional tools behind enable_tools. */
+ private promptDefinitions(parts:ReturnType<NativeAgentService['toolDefinitions']>,role:NativeRole,eager:ReadonlySet<string>,chat:boolean){
+  const later:AgentTool[]=[];
+  const keep=(tools:AgentTool[])=>tools.map(slimTool).filter(tool=>isOptional(tool.name)&&!startsLoaded(tool.name,{role,chat,eager})?(later.push(tool),false):true);
+  const builtin=keep(parts.builtin),memory=keep(parts.memory),extra=keep(parts.extra);
+  return {builtin:later.length?[...builtin,new OptionalTools(later).tool()]:builtin,memory,extra};
+ }
+ /** Every tool (name and description) new runs of each role get, read from the same assembly as a run; the switched-off ones included (MCP tools are listed by mcp-servers.ts). */
+ toolCatalog():{name:string;description:string;roles:NativeRole[]}[]{
+  const byName=new Map<string,{name:string;description:string;roles:NativeRole[]}>();
+  for(const role of NativeRole.options){
+   const {builtin,memory,extra}=this.toolDefinitions(role,null,true);
+   for(const tool of [...builtin,...memory,...extra]){const item=byName.get(tool.name);if(item)item.roles.push(role);else byName.set(tool.name,{name:tool.name,description:tool.description,roles:[role]});}
+  }
+  return [...byName.values()];
+ }
+ async updateConfig(input:unknown){
+  const value=NativeConfig.safeParse(input);
+  if(!value.success)throw new AppError('invalid_input','에이전트 설정을 확인하세요.',422);
+  return this.changeConfig(()=>value.data);
+ }
+ /** Applies `next(current)` after any change already under way, so each change starts from the newest config. */
+ private changeConfig(next:(current:NativeConfig)=>NativeConfig){
+  const done=this.configuring.then(()=>this.applyConfig(next(this.config)));
+  this.configuring=done.catch(()=>{});
+  return done;
+ }
+ private async applyConfig(next:NativeConfig){
+  const value={data:next};
+  if(value.data.enabled){
+   if(!value.data.connectionId||!value.data.model)throw new AppError('invalid_input','켜려면 모델 연결과 모델을 선택해야 합니다.',422);
+   const models=await this.options.models.models(value.data.connectionId);
+   if(!models.items.some(model=>model.id===value.data.model))throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
+  }
+  const files=storedConfig(value.data);
+  // The setting first: should the second write fail, the next start still reads the effort the owner chose.
+  await this.options.store.set(effortFile,files.effort);
+  await this.options.store.set(configFile,files.config);
+  const lowered=value.data.restrictToWorkspace&&!this.config.restrictToWorkspace||!value.data.enabled&&this.config.enabled;
+  this.config=value.data;
+  await this.options.audit('native_agent.config',{enabled:value.data.enabled,connectionId:value.data.connectionId,model:value.data.model,restrictToWorkspace:value.data.restrictToWorkspace,effort:value.data.effort,fast:value.data.fast,compactAt:value.data.compactAt??null});
+  // Switching the agent off or narrowing its reach takes effect now, not at the next run.
+  if(lowered)await this.cancelAll();
+  return this.status();
+ }
+
+ // ---- sessions and runs ----
+ /** `fallbackMode`: the owner's default permission mode, for a row read with its `mode_now` (its own, else its parent's). */
+ private session(row:Record<string,unknown>,fallbackMode?:PermissionMode){
+  let origin:NativeOrigin|null=null;
+  if(typeof row.origin==='string'){try{const parsed=NativeOrigin.safeParse(JSON.parse(row.origin));if(parsed.success)origin=parsed.data;}catch{/* an unreadable origin is shown as none */}}
+  return NativeSession.parse({...origin?{origin}:{},id:row.id,title:row.title,channel:row.channel,externalRef:nullable(row.external_ref),parentSessionId:nullable(row.parent_session_id),connectionId:nullable(row.connection_id),model:nullable(row.model),...fallbackMode?{permissionMode:storedPermissionMode(row.mode_now)??fallbackMode}:{},createdAt:iso(row.created_at),updatedAt:iso(row.updated_at)});
+ }
+ private run(row:Record<string,unknown>){return NativeRun.parse({id:row.id,sessionId:row.session_id,parentRunId:nullable(row.parent_run_id),role:row.role,prompt:row.prompt,state:row.state,finalText:nullable(row.final_text),errorCode:nullable(row.error_code),errorMessage:nullable(row.error_message),model:nullable(row.model),totalTokens:Number(row.total_tokens),turns:Number(row.turns),createdAt:iso(row.created_at),startedAt:nullable(row.started_at),finishedAt:nullable(row.finished_at),...typeof row.sender==='string'&&row.sender?{sender:row.sender}:{}});}
+ private event(row:Record<string,unknown>){return NativeEvent.parse({seq:Number(row.seq),sessionId:row.session_id,runId:row.run_id,parentRunId:nullable(row.parent_run_id),role:row.role,type:row.type,payload:row.payload,at:iso(row.created_at)});}
+ /** Main runs carry the pictures they were started with; children never have any. */
+ private async withAttachments(runs:NativeRun[]){
+  return Promise.all(runs.map(async run=>run.role==='main'?{...run,attachments:await this.attachments.forRun(run.id)}:run));
+ }
+ async listSessions(){
+  // The newest 50 main sessions, then the newest 20 sub-sessions of each, so a sub-session is never listed without its parent
+  // and a long-lived channel cannot grow the list without bound. Older sub-sessions stay reachable from their main session's view.
+  const rows=await this.db.sql`WITH mains AS (SELECT id FROM native_sessions WHERE parent_session_id IS NULL ORDER BY updated_at DESC LIMIT 50),
+   subs AS (SELECT id FROM (SELECT id,row_number() OVER (PARTITION BY parent_session_id ORDER BY updated_at DESC) AS n FROM native_sessions WHERE parent_session_id IN (SELECT id FROM mains)) WHERE n<=20)
+   SELECT s.*,coalesce(s.permission_mode,(SELECT p.permission_mode FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,
+   (SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin,
+   (SELECT r.role FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at,r.rowid LIMIT 1) AS run_role,
+   (SELECT r.state FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS last_state,
+   (SELECT substr(coalesce(r.final_text,r.prompt),1,200) FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS preview
+   FROM native_sessions s WHERE s.id IN (SELECT id FROM mains) OR s.id IN (SELECT id FROM subs) ORDER BY s.updated_at DESC`;
+  const fallbackMode=await readDefaultPermissionMode(this.options.store);
+  return {items:rows.map(row=>NativeSessionSummary.parse({...this.session(row,fallbackMode),role:nullable(row.parent_session_id)===null?'main':row.run_role??'task',lastState:nullable(row.last_state),preview:typeof row.preview==='string'?row.preview:''}))};
+ }
+ async createSession(input:unknown){
+  const {title}=z.object({title:z.string().trim().min(1).max(200).optional()}).strict().parse(input??{}),id=randomUUID();
+  await this.db.sql`INSERT INTO native_sessions(id,title,channel) VALUES(${id},${title??'새 대화'},'console')`;
+  publishAutomationEvent('session.created',{sessionId:id,title:title??'새 대화',channel:'console'});
+  return this.getSession(id);
+ }
+ /** The session itself, without its runs or events; 404 when it does not exist. */
+ async getSession(id:string){
+  const [row]=await this.db.sql`SELECT s.*,coalesce(s.permission_mode,(SELECT p.permission_mode FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,(SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin FROM native_sessions s WHERE s.id=${z.uuid().parse(id)}`;
+  if(!row)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
+  return this.session(row,await readDefaultPermissionMode(this.options.store));
+ }
+ async detail(id:string){
+  const session=await this.getSession(id);
+  // Runs, events and lastSeq share one scope (the session and its sub-sessions), so a snapshot and the stream that follows it agree.
+  // lastSeq is read first and bounds the events: an event written meanwhile is left to the stream (after=lastSeq), never skipped.
+  // Runs read afterwards may be ahead of the events, which the client tolerates (a terminal run is never reopened).
+  const last=await this.lastSeq(id);
+  const runs=await this.db.sql`SELECT native_runs.*,(SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=native_runs.id AND q.type='run.queued' LIMIT 1) AS sender FROM native_runs WHERE session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) ORDER BY created_at DESC,rowid DESC LIMIT 200`;
+  const events=await this.db.sql`SELECT e.*,r.parent_run_id,r.role FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) AND e.seq<=${last} AND e.type<>'model.usage' ORDER BY e.seq DESC LIMIT 501`;
+  return NativeSessionDetail.parse({session,runs:(await this.withAttachments(runs.map(row=>this.run(row)))).reverse(),events:events.slice(0,500).map(row=>this.event(row)).reverse(),lastSeq:last,truncated:events.length>500});
+ }
+ /** Everything recorded of a conversation and its sub-sessions, for export (no display limits). */
+ async transcript(id:string){
+  const session=await this.getSession(id);
+  const runs=await this.db.sql`SELECT native_runs.*,(SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=native_runs.id AND q.type='run.queued' LIMIT 1) AS sender FROM native_runs WHERE session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) ORDER BY created_at,rowid`;
+  const events=await this.db.sql`SELECT e.*,r.parent_run_id,r.role FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) AND e.type<>'model.usage' ORDER BY e.seq`;
+  return {session,runs:await this.withAttachments(runs.map(row=>this.run(row))),events:events.map(row=>this.event(row))};
+ }
+ async eventsAfter(sessionId:string,after:number,limit=500){
+  const rows=await this.db.sql`SELECT e.*,r.parent_run_id,r.role FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id IN (SELECT id FROM native_sessions WHERE id=${sessionId} OR parent_session_id=${sessionId}) AND e.seq>${after} AND e.type<>'model.usage' ORDER BY e.seq LIMIT ${limit}`;
+  return rows.map(row=>this.event(row));
+ }
+ async lastSeq(sessionId:string){const [row]=await this.db.sql`SELECT coalesce(max(seq),0) AS value FROM native_events WHERE session_id IN (SELECT id FROM native_sessions WHERE id=${sessionId} OR parent_session_id=${sessionId}) AND type<>'model.usage'`;return Number(row?.value??0);}
+ subscribe(sessionId:string,listener:(event:NativeEvent)=>void){
+  const set=this.listeners.get(sessionId)??new Set();set.add(listener);this.listeners.set(sessionId,set);
+  return ()=>{set.delete(listener);if(!set.size)this.listeners.delete(sessionId);};
+ }
+ /** A run's steps and those of the child agents it started: the recorded ones, then live ones, in order and each once. */
+ async watch(runId:string,listener:(event:NativeEvent)=>void){
+  const id=z.uuid().parse(runId);
+  const [row]=await this.db.sql`SELECT session_id FROM native_runs WHERE id=${id}`;
+  if(!row)throw new AppError('not_found','실행을 찾을 수 없습니다.',404);
+  const mine=(event:NativeEvent)=>event.runId===id||event.parentRunId===id;
+  const buffered:NativeEvent[]=[];
+  let replaying=true,last=0;
+  const deliver=(event:NativeEvent)=>{
+   if(event.seq<=last)return;
+   last=event.seq;
+   try{listener(event);}catch(error){this.options.onError?.(error);}
+  };
+  // Subscribed first, then read: a step recorded in between arrives in the buffer and is delivered once.
+  const unsubscribe=this.subscribe(String(row.session_id),event=>{if(!mine(event))return;if(replaying)buffered.push(event);else deliver(event);});
+  try{
+   const rows=await this.db.sql`SELECT e.*,r.parent_run_id,r.role FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE (r.id=${id} OR r.parent_run_id=${id}) AND e.type<>'model.usage' ORDER BY e.seq LIMIT 5000`;
+   for(const item of rows)deliver(this.event(item));
+  }catch(error){unsubscribe();throw error;}
+  replaying=false;
+  for(const event of buffered.sort((a,b)=>a.seq-b.seq))deliver(event);
+  buffered.length=0;
+  return unsubscribe;
+ }
+ /** Serialised, so the global sequence matches the order in which a run produced its steps. */
+ private emit(run:{id:string;sessionId:string;parentId:string|null;role:NativeRole},type:NativeEventType,payload:Record<string,unknown>){
+  const next=this.emitting.then(async()=>{
+   let parent=this.parents.get(run.sessionId);
+   if(parent===undefined){const [owner]=await this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${run.sessionId}`;parent=nullable(owner?.parent_session_id);this.parents.set(run.sessionId,parent);}
+   const [row]=await this.db.sql`INSERT INTO native_events(session_id,run_id,type,payload) VALUES(${run.sessionId},${run.id},${type},${this.db.sql.json(payload)}) RETURNING seq,created_at`;
+   const event=NativeEvent.parse({seq:Number(row!.seq),sessionId:run.sessionId,runId:run.id,parentRunId:run.parentId,role:run.role,type,payload,at:iso(row!.created_at)});
+   // A sub-session's steps are also part of its main session's live view.
+   for(const id of parent?[run.sessionId,parent]:[run.sessionId])for(const listener of this.listeners.get(id)??[])listener(event);
+  });
+  this.emitting=next.catch(()=>{});
+  return next;
+ }
+ /**
+  * Journals one model request's tokens, cost and timing as a `model.usage` record for the usage statistics. The record is not a step
+  * of the conversation: it is not sent to listeners, and the conversation views and exports leave it out. Never fails the caller.
+  */
+ private recordUsage(run:{id:string;sessionId:string},usage:NativeModelUsage){
+  this.balancer.observe(usage);
+  const next=this.emitting.then(async()=>{await this.db.sql`INSERT INTO native_events(session_id,run_id,type,payload) VALUES(${run.sessionId},${run.id},'model.usage',${this.db.sql.json(usage)})`;});
+  this.emitting=next.catch(()=>{});
+  return next.catch(error=>this.options.onError?.(error));
+ }
+ /** The usage record of one of the agent's own small requests (summary, title, side answer), kept with `owner`'s run; nothing without one. */
+ private async noteUsage(owner:{id:string;sessionId:string}|null|undefined,source:NativeUsageSource,connectionId:string,label:string|undefined,spec:{id:string;provider:string;cost:{input:number;output:number;cacheRead:number;cacheWrite:number}},timer:ReturnType<typeof streamTimer>,message:unknown):Promise<NativeModelUsage>{
+  const usage=modelUsage({source,connectionId,connectionLabel:label,model:spec.id,provider:spec.provider,price:spec.cost,message,startedAt:timer.startedAt,firstAt:timer.firstAt,endedAt:Date.now()});
+  if(owner)await this.recordUsage(owner,usage);
+  return usage;
+ }
+
+ /** From the web console (the owner) unless `requester` says otherwise; automations pass theirs (their request keys start with "automation:"). */
+ async submit(sessionId:string,input:unknown,requester?:NativeRequester):Promise<NativeAccepted>{
+  const value=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200),attachmentIds:z.array(z.uuid()).max(nativeAttachmentLimits.perMessage).default([])}).strict()
+   .refine(item=>item.message.length>0||item.attachmentIds.length>0,{message:'보낼 내용이 없습니다.',path:['message']}).parse(input);
+  // Pictures uploaded beforehand by the web chat. They stay on disk when the request repeats, because the first one may already use them.
+  const ids=[...new Set(value.attachmentIds)];
+  const pictures=await Promise.all(ids.map(async id=>(await this.attachments.read(id)).item));
+  const who:NativeRequester=requester??(value.idempotencyKey.startsWith('automation:')?{kind:'automation',id:'unknown'}:{kind:'owner'});
+  const spoken=await this.voice?.withTranscripts(this.attachments,pictures,value.message);
+  return this.enqueue(sessionId,spoken||value.message||'사진을 보냈습니다.',value.idempotencyKey,pictures,undefined,undefined,false,who);
+ }
+ /** Stores one picture sent from the web chat; the message that uses it is sent afterwards with its id. */
+ async uploadAttachment(input:unknown){
+  const value=z.object({name:z.string().trim().min(1).max(200),data:z.string().min(1).max(Math.ceil(nativeAttachmentLimits.fileBytes/3)*4+8).regex(/^[A-Za-z0-9+/]+={0,2}$/)}).strict().parse(input);
+  const [item]=await this.attachments.save([{name:value.name,mimeType:'',data:Buffer.from(value.data,'base64')}]);
+  return item!;
+ }
+ async submitExternal(input:Parameters<NativeChannelGateway['submitExternal']>[0]){
+  let createdExternal='';
+  // A guest always talks in a session of their own (channel-guest.ts guestSessionKey), whichever conversation the channel named.
+  const guestOrigin=input.origin?NativeOrigin.safeParse(input.origin):undefined;
+  if(guestOrigin?.success&&guestOrigin.data.guest===true&&!input.externalRef.includes('#guest:'))input={...input,externalRef:guestSessionKey(input.externalRef,guestOrigin.data.userId??'')};
+  const sessionId=await this.db.tx(async sql=>{
+   const [existing]=await sql`SELECT id FROM native_sessions WHERE channel=${input.channel} AND external_ref=${input.externalRef}`;
+   if(existing)return String(existing.id);
+   const id=randomUUID();
+   await sql`INSERT INTO native_sessions(id,title,channel,external_ref) VALUES(${id},${preview(input.title||'Discord',200)},${input.channel},${input.externalRef})`;
+   createdExternal=id;
+   return id;
+  });
+  if(createdExternal===sessionId)publishAutomationEvent('session.created',{sessionId,title:preview(input.title||'Discord',200),channel:input.channel});
+  const pictures=input.attachments?.length?await this.attachments.save(input.attachments):[];
+  const sender=input.sender?preview(input.sender.replace(/\s+/g,' ').trim(),100)||undefined:undefined;
+  const origin=input.origin?NativeOrigin.safeParse(input.origin):undefined;
+  // A channel message works for the Discord user who sent it; whether they are a manager is read now (and checked again when it matters).
+  const userId=origin?.success?origin.data.userId??'':'';
+  const platform=origin?.success?origin.data.platform:undefined;
+  // Telegram and Slack users are checked against their own manager lists (chatManager); everyone else is a Discord user.
+  // A guest (let in by <channel>.guestAccess) is never a manager, whatever the lists say.
+  const guest=origin?.success&&origin.data.guest===true;
+  const requester:NativeRequester=guest?{kind:platform??'discord',userId,manager:false,guest:true}:platform?{kind:platform,userId,manager:userId!==''&&this.chatManager(platform,userId)}:{kind:'discord',userId,manager:userId!==''&&this.discordManager(userId)};
+  try{
+   // Audio (a Discord voice message, a Telegram voice note) reaches the agent as its transcript (native-voice.ts).
+   const spoken=await this.voice?.withTranscripts(this.attachments,pictures,input.message)??input.message;
+   // Guests and members: hidden Unicode goes, and what looks like an injection is journaled (rule ids only, never the text).
+   const role=this.requesterRole(requester),restricted=role==='guest'||role==='member';
+   const normalized=restricted?normalizeInput(spoken):{text:spoken,removed:0},suspected=restricted?suspectInjection(spoken):[];
+   const accepted=await this.enqueue(sessionId,normalized.text||'(첨부만 보냈습니다.)',input.idempotencyKey,pictures,sender,origin?.success?origin.data:undefined,true,requester);
+   if(suspected.length)await this.emit({id:accepted.runId,sessionId,parentId:null,role:'main'},'safety.injection_suspected',{rules:suspected,count:suspected.length,removedHidden:normalized.removed,role,requester}).catch(error=>this.options.onError?.(error));
+   return accepted;
+  }
+  catch(error){await this.attachments.remove(pictures);throw error;}
+ }
+ /**
+  * A message for one sub-agent from its own chat thread (a Discord forum post, discord-forum.ts): into its run while it works
+  * (recorded as `run.steered`), else it continues its sub-session with the message as its new instruction (native-resume.ts).
+  * Its parent run, while it works, is told what was asked. The Discord user is the requester, as for a channel message.
+  */
+ async childMessage(input:Parameters<NonNullable<NativeChannelGateway['childMessage']>>[0]):Promise<NativeChildMessage>{
+  const sessionId=z.uuid().parse(input.sessionId),text=preview(input.message.trim(),8000);
+  const [session]=await this.db.sql`SELECT title,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
+  if(!session||nullable(session.parent_session_id)===null)throw new AppError('not_found','하위 에이전트 세션을 찾을 수 없습니다.',404);
+  const origin=input.origin?NativeOrigin.safeParse(input.origin):undefined,userId=origin?.success?origin.data.userId??'':'';
+  const requester:NativeRequester={kind:'discord',userId,manager:userId!==''&&this.discordManager(userId)};
+  const sender=input.sender?preview(input.sender.replace(/\s+/g,' ').trim(),100)||undefined:undefined;
+  const title=preview(String(session.title??'하위 에이전트'),80);
+  const tell=(runId:string,parentId:string|null)=>{
+   const parent=parentId?this.active.get(parentId):undefined;
+   if(parent?.agent&&!parent.closing&&!parent.cancelled)parent.agent.steer({role:'user',content:[{type:'text',text:'[AgentOS] 하위 게시물에서 사용자가 지시: 하위 에이전트 "'+title+'"('+runId+')에게 "'+preview(text.replace(/\s+/g,' '),500)+'". 그 하위 에이전트가 이 지시를 받아 진행합니다.'}],timestamp:Date.now()});
+  };
+  const live=[...this.active.values()].find(run=>run.sessionId===sessionId&&run.role!=='main'&&!run.closing&&!run.cancelled&&!run.suspending);
+  if(live){
+   if(live.cli)throw new AppError('conflict','CLI 하위 에이전트는 작업 중에 지시를 받을 수 없습니다. 끝난 뒤 다시 보내세요.',409);
+   const hash=createHash('sha256').update(text).digest('hex');
+   const [prior]=await this.db.sql`SELECT run_id FROM native_events WHERE session_id=${sessionId} AND type='run.steered' AND json_extract(payload,'$.key')=${input.idempotencyKey}`;
+   if(!prior){
+    await this.emit(live,'run.steered',{text,key:input.idempotencyKey,hash,...sender?{sender}:{},...origin?.success?{origin:origin.data}:{},requester});
+    live.steers.push(text);
+    // A sub-agent's own post has no queue of its own: the message goes in, and the child's role drops to the lowest of its requesters.
+    (live.steered??=[]).push(requester);
+    if(!wasManager(requester))live.tainted??={by:requester};
+    const note='[AgentOS] 사용자가 이 하위 에이전트의 채팅 게시물에서 직접 지시했습니다:\n'+text;
+    if(live.agent)live.agent.steer({role:'user',content:[{type:'text',text:note}],timestamp:Date.now()});else live.early.push(note);
+    tell(live.id,live.parentId);
+   }
+   return {runId:prior?String(prior.run_id):live.id,mode:'steered',attached:true,parentRunId:live.parentId,text:'✅ 진행 중인 하위 에이전트에 전달했습니다.'};
+  }
+  const accepted=await this.resumer.resume(sessionId,{note:text,requester,idempotencyKey:input.idempotencyKey,sender,followUp:true});
+  const [row]=await this.db.sql`SELECT parent_run_id FROM native_runs WHERE id=${accepted.runId}`;
+  const parentRunId=nullable(row?.parent_run_id);
+  if(accepted.created&&accepted.attached)tell(accepted.runId,parentRunId);
+  return {runId:accepted.runId,mode:'resumed',attached:accepted.attached,parentRunId,text:accepted.text};
+ }
+ private async enqueue(sessionId:string,message:string,key:string,pictures:readonly NativeAttachment[]=[],sender?:string,origin?:NativeOrigin,owned=true,requester?:NativeRequester|null):Promise<NativeAccepted>{
+  // The owner chose at a checkpoint to raise the stretch for good: kept for every later run. It is a setting for every run, so only a manager's answer changes it.
+  const raise=raiseAnswer.exec(checkpointChoice(message)),manager=wasManager(requester);
+  if(raise&&manager){this.turnSettings={...this.turnSettings,turns:Math.min(turnCheckpoints.maxTurns,Math.max(10,Number(raise[1]))),checkpoints:[]};await this.saveTurnSettings();}
+  if(checkpointChoice(message)===checkpointAnswers.unlimited&&manager){this.turnSettings={...this.turnSettings,unlimited:true,checkpoints:[]};await this.saveTurnSettings();}
+  // An answer to a checkpoint continues the run that asked: it works for that run's requester, unless the answer came from a non-manager.
+  const who=checkpointNote(message)&&manager?await this.continuedRequester(sessionId)??requester:requester;
+  // Pictures stored for this request alone are deleted when a repeated request makes them unused; uploaded ones are kept.
+  const discard=async()=>{if(owned)await this.attachments.remove(pictures);};
+  // A guest's message is never a command (docs/guest-safety.md §2: they only talk).
+  const command=pictures.length||requester&&'guest' in requester&&requester.guest?null:parseNativeCommand(message);
+  if(command)return this.command(sessionId,message,key,command,who??null);
+  const blocker=await this.blocker(sessionId),binding=await this.binding(sessionId);
+  if(blocker)throw new AppError('native_agent_blocked',blocker,409);
+  const hash=createHash('sha256').update(message).digest('hex');
+  const steered=await this.steer(sessionId,message,key,hash,pictures,sender,origin,who??null);
+  if(steered){if(!steered.created)await discard();return steered.accepted;}
+  const accepted=await this.db.tx(async sql=>{
+   const [session]=await sql`SELECT id,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
+   if(!session)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
+   if(nullable(session.parent_session_id)!==null)throw new AppError('subsession_read_only','하위 세션은 상위 세션의 에이전트가 만든 기록이라 직접 지시할 수 없습니다. 상위 세션에서 지시하세요.',409);
+   const [prior]=await sql`SELECT id,state,prompt_hash FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${key}`;
+   if(prior){
+    if(prior.prompt_hash!==hash)throw new AppError('idempotency_conflict','같은 요청 키로 다른 내용을 보낼 수 없습니다.',409);
+    return {runId:String(prior.id),state:NativeRun.shape.state.parse(prior.state),position:0,created:false};
+   }
+   const [open]=await sql`SELECT count(*)::int AS value FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state IN ('queued','running')`;
+   const position=Number(open!.value);
+   if(position>=1+nativeLimits.maxQueuedPerSession)throw new AppError('capacity_exceeded','이 대화의 대기열이 가득 찼습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.',409);
+   const id=randomUUID();
+   await sql`INSERT INTO native_runs(id,session_id,role,idempotency_key,prompt,prompt_hash,state,model) VALUES(${id},${sessionId},'main',${key},${message},${hash},'queued',${binding?.model??null})`;
+   await sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
+   // Known before the run can be claimed, so it never starts without its requester.
+   if(who)this.queuedRequesters.set(id,who);
+   return {runId:id,state:'queued' as const,position,created:true};
+  });
+  // A message that answers an open question starts the next run with a note saying which question it answers.
+  if(accepted.created){const answer=await this.takeAnswer(sessionId,message,who??null,null);if(answer.note)this.answerNotes.set(accepted.runId,answer.note);}
+  // The pictures are bound before the run can start, so it never starts without them; a repeated request keeps the first one's.
+  if(accepted.created)await this.attachments.bindRun(accepted.runId,pictures);
+  else await discard();
+  if(accepted.created){await this.emit({id:accepted.runId,sessionId,parentId:null,role:'main'},'run.queued',{position:accepted.position,...sender?{sender}:{},...origin?{origin}:{},...who?{requester:who}:{}});this.pump();}
+  return NativeAccepted.parse({runId:accepted.runId,state:accepted.state,position:accepted.position});
+ }
+ /** The requester a run of a conversation inherits from the run it continues (the newest one that worked, or `runId`); see native-requester.ts. */
+ private async continuedRequester(sessionId:string,runId?:string):Promise<NativeRequester|null>{
+  const [row]=runId?[{id:runId}]:await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND turns>0 ORDER BY created_at DESC,rowid DESC LIMIT 1`;
+  if(!row)return null;
+  const events=await this.db.sql`SELECT type,json_extract(payload,'$.requester') AS requester FROM native_events WHERE run_id=${String(row.id)} AND type IN ('run.queued','run.steered') ORDER BY seq`;
+  const started=events.find(event=>event.type==='run.queued');
+  if(!started)return null;
+  return inherited(readRequester(started.requester),events.filter(event=>event.type==='run.steered').map(event=>readRequester(event.requester)));
+ }
+ /** The requester of a queued run as it starts: kept in memory since it was queued, else read from its `run.queued` record (after a restart). */
+ private async startingRequester(runId:string):Promise<NativeRequester|null>{
+  const known=this.queuedRequesters.get(runId);
+  this.queuedRequesters.delete(runId);
+  if(known)return known;
+  const [row]=await this.db.sql`SELECT json_extract(payload,'$.requester') AS requester FROM native_events WHERE run_id=${runId} AND type='run.queued' LIMIT 1`;
+  return readRequester(row?.requester);
+ }
+
+ /**
+  * A message sent while the conversation's run is working goes into that run: the agent reads it before its next model request
+  * (after the tool call in progress finishes) instead of waiting for the run to end. Null when no run can take it, so it is queued.
+  */
+ private async steer(sessionId:string,message:string,key:string,hash:string,pictures:readonly NativeAttachment[]=[],sender?:string,origin?:NativeOrigin,requester:NativeRequester|null=null):Promise<{accepted:NativeAccepted;created:boolean}|null>{
+  const [prior]=await this.db.sql`SELECT r.id,r.state,json_extract(e.payload,'$.hash') AS hash FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${sessionId} AND e.type='run.steered' AND json_extract(e.payload,'$.key')=${key}`;
+  if(prior){
+   if(prior.hash!==hash)throw new AppError('idempotency_conflict','같은 요청 키로 다른 내용을 보낼 수 없습니다.',409);
+   return {accepted:NativeAccepted.parse({runId:String(prior.id),state:NativeRun.shape.state.parse(prior.state),position:0,steered:true}),created:false};
+  }
+  // A repeated request whose key started a run of its own is that run (enqueue answers it), never a message steered into it.
+  const [own]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${key}`;
+  if(own)return null;
+  // While AgentOS drains for a restart a message is queued instead: the stopping run might never read it.
+  const live=this.draining?undefined:[...this.active.values()].find(run=>run.sessionId===sessionId&&run.role==='main'&&!run.closing&&!run.cancelled&&!run.suspending&&!this.holding.has(sessionId));
+  if(!live||live.steers.length>=maxSteersPerRun)return null;
+  // A message of a lower role never goes into a higher role's run (docs/guest-safety.md §4.3): it waits as a run of its own.
+  if(routeIncoming({runningRunRole:routedRole(this.runRole(live)),incomingRole:routedRole(this.requesterRole(requester))})==='queue-separate')return null;
+  // Recorded before it is handed over, so a message the journal could not keep never reaches the agent.
+  await this.emit(live,'run.steered',{text:message,key,hash,...pictures.length?{attachments:pictures}:{},...sender?{sender}:{},...origin?{origin}:{},...requester?{requester}:{}});
+  live.steers.push(message);
+  (live.steered??=[]).push(requester);
+  // A non-manager's words are now part of this run: from here on it may no longer change AgentOS settings (native-requester.ts).
+  if(!wasManager(requester))live.tainted??={by:requester};
+  // The answer to a question that did not wait: said as such, or handed to the ask_wait call waiting for it (native-async.ts).
+  const answer=await this.takeAnswer(sessionId,message,requester,live.id);
+  if(live.agent){
+   const seen=live.seesImages===true&&pictures.length>0;
+   if(!answer.taken)live.agent.steer({role:'user',content:[{type:'text',text:answer.text+attachmentNote(this.attachments,pictures,seen)},...seen?await this.images(pictures):[]],timestamp:Date.now()});
+  }else live.early.push(answer.text+attachmentNote(this.attachments,pictures,false));
+  await this.db.sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
+  return {accepted:NativeAccepted.parse({runId:live.id,state:'running',position:0,steered:true}),created:true};
+ }
+
+ /**
+  * A message that answers an open question (ask_user wait:false) of the conversation, by the "질문: …" line the answer cards and
+  * typed answers carry. Into a working run (`into`) it goes as "[AgentOS] 질문 <id>에 답이 왔습니다", or to the ask_wait call waiting for
+  * it (`taken`: then nothing more is put into the run); for the next run it gives the note that run reads with it. Someone who may
+  * not answer the question (see mayAnswer) is told so, and the question keeps waiting. Messages answering nothing pass unchanged.
+  */
+ private async takeAnswer(sessionId:string,message:string,requester:NativeRequester|null,into:string|null):Promise<{text:string;taken:boolean;note:string}>{
+  const ask=this.questions.match(sessionId,message);
+  if(!ask)return {text:message,taken:false,note:''};
+  const asker={id:ask.runId,sessionId:ask.sessionId,parentId:null,role:'main' as const};
+  if(!mayAnswer(ask,requester)){
+   await this.emit(asker,'run.question',{askId:ask.id,state:'refused',...requester?{by:requester}:{}}).catch(error=>this.options.onError?.(error));
+   return {text:message+refusedNote(ask),taken:false,note:refusedNote(ask)};
+  }
+  const taken=this.questions.answer(ask,message);
+  await this.emit(asker,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{}}).catch(error=>this.options.onError?.(error));
+  return {text:answerNote(ask,message,ask.runId===into),taken,note:'\n\n[AgentOS] 이 메시지는 질문 '+ask.id+'(이전 실행에서 기다리지 않고 보낸 질문: "'+preview(ask.question.question.replace(/\s+/g,' '),200)+'")에 대한 답입니다. 그 질문을 보낸 뒤 하던 일을 확인하고 이 답에 따라 이어서 진행하세요.'};
+ }
+
+ /**
+  * Answers a `/command` in the conversation without the model. It is recorded as a run that is already finished, so the
+  * console and channels show it like any reply, and it works while the agent is blocked (`/model` is how a missing model is fixed).
+  */
+ private async command(sessionId:string,message:string,key:string,command:{name:NativeCommandName;args:string},requester?:NativeRequester|null):Promise<NativeAccepted>{
+  if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
+  const hash=createHash('sha256').update(message).digest('hex');
+  const accepted=await this.db.tx(async sql=>{
+   const [session]=await sql`SELECT id,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
+   if(!session)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
+   if(nullable(session.parent_session_id)!==null)throw new AppError('subsession_read_only','하위 세션은 상위 세션의 에이전트가 만든 기록이라 직접 지시할 수 없습니다. 상위 세션에서 지시하세요.',409);
+   const [prior]=await sql`SELECT id,state,prompt_hash FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${key}`;
+   if(prior){
+    if(prior.prompt_hash!==hash)throw new AppError('idempotency_conflict','같은 요청 키로 다른 내용을 보낼 수 없습니다.',409);
+    return {runId:String(prior.id),state:NativeRun.shape.state.parse(prior.state),created:false};
+   }
+   const id=randomUUID(),now=new Date().toISOString();
+   await sql`INSERT INTO native_runs(id,session_id,role,idempotency_key,prompt,prompt_hash,state,model,started_at) VALUES(${id},${sessionId},'main',${key},${message},${hash},'running',${this.config.model},${now})`;
+   await sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${sessionId}`;
+   return {runId:id,state:'running' as const,created:true};
+  });
+  if(!accepted.created)return NativeAccepted.parse({runId:accepted.runId,state:accepted.state,position:0});
+  const run={id:accepted.runId,sessionId,parentId:null,role:'main' as const};
+  this.commandRuns.add(run.id);
+  let outcome:Outcome;
+  try{
+   await this.emit(run,'run.started',{model:(await this.binding(sessionId))?.model??null,command:command.name});
+   const text=await this.runCommand(run,command,requester);
+   await this.emit(run,'message.final',{text});
+   outcome={state:'succeeded',finalText:text,question:null,errorCode:null,errorMessage:null,tokens:0,turns:0};
+  }catch(error){
+   outcome={state:'failed',finalText:null,question:null,errorCode:error instanceof AppError?error.code:'internal_error',errorMessage:error instanceof AppError?error.message:'명령을 처리하지 못했습니다.',tokens:0,turns:0};
+  }
+  await this.settle(run,outcome).finally(()=>this.commandRuns.delete(run.id));
+  return NativeAccepted.parse({runId:run.id,state:outcome.state,position:0});
+ }
+ /** The models a conversation can choose from, grouped by provider, and what it uses now. */
+ private async modelView(sessionId:string){
+  const all=(await this.options.models.connections()).items as OverviewConnection[],ready=all.filter(item=>item.status==='configured');
+  const [row]=await this.db.sql`SELECT connection_id,model FROM native_sessions WHERE id=${sessionId}`;
+  const own=nullable(row?.connection_id)!==null&&nullable(row?.model)!==null;
+  const binding=await this.binding(sessionId),fallback=this.defaultBinding();
+  const groups=groupProviders(ready,{first:providerOf(all,fallback?.connectionId)}),boundKey=providerOf(all,binding?.connectionId);
+  /** The stored connection when it offers the model, else another signed-in account of its provider that does. */
+  const find=(target:Binding|null)=>{
+   const key=providerOf(all,target?.connectionId),offers=(item:OverviewConnection)=>item.models.some(entry=>entry.id===target?.model);
+   const item=ready.find(entry=>entry.id===target?.connectionId&&offers(entry))??ready.find(entry=>key!==null&&providerKey(entry)===key&&offers(entry))??ready.find(entry=>entry.id===target?.connectionId);
+   return {connection:item,model:item?.models.find(entry=>entry.id===target?.model),group:groups.find(group=>group.key===key)};
+  };
+  const describe=(target:Binding|null)=>{const {model,group}=find(target);return model?(model.name&&model.name!==model.id?model.name+' (`'+model.id+'`)':'`'+model.id+'`')+(group?' · '+group.label:''):target?'`'+target.model+'` (지금은 쓸 수 없음)':'선택 안 됨';};
+  return {all,ready,groups,own,binding,fallback,find,describe,boundKey};
+ }
+ /** Every signed-in provider's accounts and quota windows; readings older than `usageMaxAge` are read again first (bounded wait). */
+ private async usageOverview(binding:Binding|null,list?:OverviewConnection[]){
+  let items=list??(await this.options.models.connections()).items as OverviewConnection[];
+  if(await this.refreshQuota(items.filter(item=>item.status==='configured')))items=(await this.options.models.connections()).items as OverviewConnection[];
+  return usageOverview(items,{current:binding,cooling:this.cooling,first:providerOf(items,this.defaultBinding()?.connectionId),balance:await this.balanceView(items)});
+ }
+ /** Reads again the quota of accounts whose reading is older than `usageMaxAge` (each tried at most that often); true when it asked. */
+ private async refreshQuota(items:readonly RouterConnection[]):Promise<boolean>{
+  const refresh=this.options.models.usage?.bind(this.options.models);
+  if(!refresh)return false;
+  const stale=items.filter(item=>{const at=item.account?.usage?Date.parse(item.account.usage.checkedAt):0;return Date.now()-at>usageMaxAge&&Date.now()-(this.usageTried.get(item.id)??0)>usageMaxAge;});
+  if(!stale.length)return false;
+  await Promise.race([Promise.allSettled(stale.map(item=>{
+   this.usageTried.set(item.id,Date.now());
+   return refresh(item.id,{signal:AbortSignal.timeout(20_000),assertCurrent:async()=>{if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);}});
+  })),delay(20_000)]);
+  return true;
+ }
+ /** `requester` is given for a command sent as a message (undefined for side commands, which only read). */
+ private async runCommand(run:{id:string;sessionId:string;parentId:null;role:'main'},{name,args}:{name:NativeCommandName;args:string},requester?:NativeRequester|null):Promise<string>{
+  if(name==='compact')return this.compactCommand(run,args);
+  if(name==='settings')return this.settingsText?await this.settingsText():'이 AgentOS에서는 설정 목록을 볼 수 없습니다.';
+  // Reasoning effort and fast mode apply to every conversation: system settings, which only a manager changes (native-requester.ts).
+  if((name==='effort'||name==='fast')&&args&&requester!==undefined&&!wasManager(requester))return '`/'+name+'`는 모든 대화에 적용되는 AgentOS 설정이라 관리자만 바꿀 수 있습니다. 소유자가 웹 콘솔의 Discord 설정에서 관리자로 지정해야 합니다. 지금 값은 `/'+name+'`로 볼 수 있습니다.';
+  // Commands that change something wait out maintenance, like messages do; reading commands still answer.
+  if(!this.accepting&&args&&name!=='help'&&name!=='usage')return '정비 중이라 지금은 설정을 바꿀 수 없습니다. 잠시 뒤 다시 시도하세요.';
+  if(!this.accepting&&name==='clear')return '정비 중이라 지금은 맥락을 비울 수 없습니다. 잠시 뒤 다시 시도하세요.';
+  const config=this.config,{all,groups,own,binding,fallback,find,describe,boundKey}=await this.modelView(run.sessionId);
+  const label=(item:{id:string;name?:string})=>item.name&&item.name!==item.id?item.name+' (`'+item.id+'`)':'`'+item.id+'`';
+  const {model}=find(binding),current=describe(binding)+(own?' (이 대화 전용)':' (기본 모델)');
+  switch(name){
+   case 'new':case 'sessions':return (await this.channelCommand({name,args},await this.channelTarget(run.sessionId))).text;
+   case 'resume':{
+    // `/resume <session id>` binds a channel to an earlier session; `/resume [메모]` continues this conversation (native-resume.ts).
+    const ref=await this.channelTarget(run.sessionId);
+    if(ref&&looksLikeSessionId(args))return (await this.channelCommand({name,args},ref)).text;
+    return this.resumer.answer(run.sessionId,{note:args||undefined,requester:requester??null});
+   }
+   case 'btw':return '`/btw <질문>`처럼 질문을 함께 적으세요. 하던 작업과 대화 기록을 건드리지 않고 답합니다.';
+   case 'help':return '**명령어**\n'+nativeCommands.map(item=>'- `/'+item.name+(item.args?' '+item.args:'')+'` — '+item.description).join('\n')+'\n\n명령어는 모델을 거치지 않고 바로 처리되며, 에이전트의 대화 맥락에도 들어가지 않습니다.';
+   case 'model':{
+    if(!args){
+     // One list per provider: accounts of the same provider share it, and the router picks the account for each run.
+     const list=groups.map(group=>'**'+group.label+'**'+(group.connections.length>1?' — '+group.connections.map(item=>item.label??item.id).join(', '):'')+'\n'+group.models.map(option=>'- '+label(option)+(group.key===boundKey&&option.id===binding?.model?' ← 사용 중':'')).join('\n')).join('\n\n');
+     const effort=effortView(config.effort,await this.spec(binding));
+     return '이 대화의 모델: '+current+'\n기본 모델: '+describe(fallback)+'\n추론 강도: '+effortLine(effort)+'\n\n'+(list||'로그인된 AI 프로바이더가 없습니다.')+'\n\n`/model <이름>`으로 이 대화의 모델을 바꾸고, `/model default`로 기본 모델을 따르게 합니다. 같은 모델이 여러 프로바이더에 있으면 `/model <프로바이더>/<모델>`로 고릅니다. 한 프로바이더에 계정이 여러 개면 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다.';
+    }
+    if(['default','기본'].includes(args.toLowerCase())){
+     if(!own)return '이미 기본 모델('+describe(fallback)+')을 따르고 있습니다.';
+     await this.setSessionModel(run.sessionId,{connectionId:null,model:null},run.id);
+     return '이 대화가 다시 기본 모델('+describe(fallback)+')을 따릅니다.';
+    }
+    // "<provider>/<model>" picks among providers that offer the same model id; a connection's id or name also works as the provider.
+    const slash=args.lastIndexOf('/'),scope=slash>0?args.slice(0,slash).trim().toLowerCase():'',wanted=(slash>0?args.slice(slash+1):args).trim().toLowerCase();
+    const inScope=(group:typeof groups[number])=>!scope||[group.key,group.providerId??'',group.name,group.label].some(value=>value.toLowerCase()===scope)||group.connections.some(item=>item.id===scope||(item.label??'').toLowerCase()===scope);
+    const options=groups.filter(inScope).flatMap(group=>group.models.map(option=>({group,option})));
+    const exact=options.filter(({option})=>option.id.toLowerCase()===wanted||option.name?.toLowerCase()===wanted);
+    let matches=exact.length?exact:options.filter(({option})=>option.id.toLowerCase().includes(wanted)||option.name?.toLowerCase().includes(wanted));
+    // The same id at several providers: the provider this conversation already uses wins.
+    if(exact.length>1&&exact.some(({group})=>group.key===boundKey))matches=exact.filter(({group})=>group.key===boundKey);
+    if(!matches.length)return '`'+preview(args,80)+'`에 맞는 모델이 없습니다. `/model`로 쓸 수 있는 모델을 보세요.';
+    if(matches.length>1)return '여러 모델이 맞습니다. 다시 입력하세요:\n'+matches.slice(0,20).map(({group,option})=>'- `/model '+choiceScope(group)+'/'+option.id+'`').join('\n');
+    const [{group,option}]=matches as [typeof matches[number]];
+    if(own&&group.key===boundKey&&option.id===binding?.model)return '이미 이 대화에서 '+label(option)+' 모델을 쓰고 있습니다.';
+    // Stored with one account of the provider (the one already stored when it offers the model); each run picks its account.
+    const connectionId=representativeConnection(group,option.id,binding?.connectionId)!;
+    try{await this.setSessionModel(run.sessionId,{connectionId,model:option.id},run.id);}
+    catch(error){if(error instanceof AppError&&error.code==='session_busy')return error.message;throw error;}
+    return '이 대화의 모델을 '+label(option)+' · '+group.label+'(으)로 바꿨습니다. 다음 메시지부터 적용됩니다. 다른 대화는 각자의 모델이나 기본 모델을 그대로 씁니다.'+(group.connections.length>1?' 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다.':'')+(config.enabled?'':' 에이전트는 꺼져 있어, 설정에서 켜야 메시지를 처리합니다.');
+   }
+   case 'usages':return usagesText(await this.usageOverview(binding,all));
+   case 'usage':{
+    const [last]=await this.db.sql`SELECT e.payload FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${run.sessionId} AND r.parent_run_id IS NULL AND e.type='run.usage' ORDER BY e.seq DESC LIMIT 1`;
+    const usage=z.object({contextTokens:z.number(),contextWindow:z.number()}).safeParse(last?.payload);
+    const window=(await this.spec(binding))?.contextWindow??(usage.success?usage.data.contextWindow:undefined);
+    const used=usage.success?usage.data.contextTokens:0;
+    const contextLine=window?'컨텍스트: '+used.toLocaleString('ko-KR')+' / '+window.toLocaleString('ko-KR')+' 토큰 ('+Math.min(100,Math.round(used/window*100))+'%)':'컨텍스트: 아직 기록 없음';
+    const quota=find(binding).connection?.account?.usage,windows=[quota?.fiveHour&&'5시간 '+Math.round(quota.fiveHour.usedPercent)+'% 사용',quota?.sevenDay&&'7일 '+Math.round(quota.sevenDay.usedPercent)+'% 사용'].filter(Boolean);
+    const quotaLine=(windows.length&&quota?'구독 한도: '+windows.join(' · ')+' ('+new Date(quota.checkedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' 기준)':'구독 한도: 아직 확인하지 않았습니다. 콘솔 입력창의 사용량 표시에서 "지금 확인"을 누르면 읽어옵니다.')+' 모든 프로바이더·계정은 `/usages`로 봅니다.';
+    const [total]=await this.db.sql`SELECT coalesce(sum(total_tokens),0) AS value FROM native_runs WHERE session_id=${run.sessionId}`;
+    return '모델: '+current+'\n'+contextLine+'\n'+compactionUsageLine(await compactionEntries(this.db,run.sessionId))+'\n이 대화에서 쓴 토큰: '+Number(total?.value??0).toLocaleString('ko-KR')+'\n'+quotaLine+'\n추론 강도: '+effortLine(effortView(config.effort,await this.spec(binding)))+' · 빠른 모드: '+(config.fast?'켜짐':'꺼짐');
+   }
+   case 'clear':{
+    const window=(await this.spec(binding))?.contextWindow??0;
+    // Held while the transcript is swapped, so no run of this conversation reads or writes it halfway.
+    const cleared=await this.withSessionHeld(run.sessionId,run.id,async()=>{
+     const path=this.sessionFile(run.sessionId);
+     // The old transcript is copied aside first and the empty one replaces it in one rename, so the file is never missing.
+     await copyFile(path,path.replace(/\.json$/,'.'+Date.now()+'.cleared.json')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});
+     await this.saveTranscript(run.sessionId,[]);
+     return true;
+    });
+    if(!cleared)return '이 대화에서 작업이 진행 중이거나 대기 중이라 맥락을 비울 수 없습니다. 끝난 뒤 다시 시도하세요.';
+    await this.emit(run,'run.usage',{contextTokens:0,contextWindow:window,totalTokens:0,turns:0});
+    return '이 대화의 맥락을 비웠습니다. 화면의 기록은 그대로 남지만, 에이전트는 다음 메시지부터 이전 대화를 기억하지 않습니다.\n(프로바이더의 구독 한도는 프로바이더가 정한 시간에 초기화되며 여기서 초기화할 수 없습니다.)';
+   }
+   case 'effort':{
+    const spec=await this.spec(binding),reasons=spec?.reasoning===true;
+    if(!args){
+     const view=effortView(config.effort,spec);
+     return '추론 강도: **'+effortLine(view)+'** (모든 대화 공통)'+(model&&!reasons?' · 이 대화의 모델은 추론 강도를 지원하지 않습니다':spec?' · 이 모델이 지원하는 강도: '+view.supported.join(', '):'')+'\n`/effort <'+NativeEffortSetting.options.join('|')+'>`로 바꿉니다. `auto`는 모델마다 기본 강도(추론 모델은 보통 medium)를 씁니다.';
+    }
+    const value=NativeEffortSetting.safeParse(({자동:'auto',기본:'auto',default:'auto'} as Record<string,string>)[args.toLowerCase()]??args.toLowerCase());
+    if(!value.success)return '추론 강도는 '+NativeEffortSetting.options.map(item=>'`'+item+'`').join(', ')+' 중 하나입니다.';
+    await this.changeConfig(current=>({...current,effort:value.data}));
+    const view=effortView(value.data,spec);
+    const note=!reasons?' 이 대화의 모델은 추론 강도를 지원하지 않아, 추론을 지원하는 모델에서만 효과가 있습니다.':value.data==='auto'?' 이 대화의 모델은 **'+view.effective+'**(으)로 생각합니다.':view.effective!==value.data?' 이 대화의 모델은 '+value.data+'를 지원하지 않아 **'+view.effective+'**(으)로 생각합니다.':'';
+    return '추론 강도를 **'+(value.data==='auto'?'자동 (모델 기본값)':value.data)+'**(으)로 바꿨습니다. 모든 대화의 다음 작업부터 적용됩니다.'+note;
+   }
+   case 'mode':{
+    const current=await this.permissionMode(run.sessionId);
+    if(!args)return modeCommandText(current.mode,current.own);
+    const mode=parsePermissionModeArg(args);
+    if(!mode)return '권한 모드는 `auto`, `manual`, `edits`, `plan` 중 하나입니다.';
+    // In a chat channel only a manager changes it (the owner's console always may): a looser mode lets the agent act without asking.
+    if(requester!==undefined&&!wasManager(requester))return '`/mode`로 권한 모드를 바꾸는 것은 관리자만 할 수 있습니다. 지금 모드는 `/mode`로 볼 수 있습니다.';
+    await this.setSessionPermissionMode(run.sessionId,{mode});
+    return '이 대화의 권한 모드를 **'+permissionModeLabel(mode)+'**(으)로 바꿨습니다. 진행 중인 작업에도 다음 도구 호출부터 적용됩니다.'+(mode==='plan'?' 계획을 받은 뒤 `/mode auto` 등으로 바꿔 실행하세요.':'');
+   }
+   case 'fast':{
+    const spec=await this.spec(binding),supported=spec!==undefined&&fastApis.has(spec.api);
+    const note=supported?'':' 이 대화의 모델은 우선 처리를 지원하지 않아 효과가 없습니다 (OpenAI·ChatGPT 모델에서만 동작합니다).';
+    if(!args)return '빠른 모드: **'+(config.fast?'켜짐':'꺼짐')+'** (모든 대화 공통).'+note+'\n`/fast on` 또는 `/fast off`로 바꿉니다. 켜면 요청을 우선 처리하며, 사용량이 더 빨리 줄 수 있습니다.';
+    const value=({on:true,off:false,켜기:true,끄기:false} as Record<string,boolean>)[args.toLowerCase()];
+    if(value===undefined)return '`/fast on` 또는 `/fast off`로 입력하세요.';
+    await this.changeConfig(current=>({...current,fast:value}));
+    return '빠른 모드를 '+(value?'켰습니다':'껐습니다')+'. 다음 작업부터 적용됩니다.'+(value?note:'');
+   }
+  }
+ }
+ /**
+  * `/compact [focus]` summarizes the conversation's older part now, whatever its size; `/compact log` lists its compactions. While a
+  * run works (or waits) the request is handed to it and done before its next model request; an idle conversation is compacted here,
+  * in its stored transcript, so the next run starts from the summary.
+  */
+ private async compactCommand(run:{id:string;sessionId:string;parentId:null;role:'main'},args:string):Promise<string>{
+  if(isCompactLog(args))return compactionLogText(await compactionEntries(this.db,run.sessionId),ownerTime);
+  if(!this.accepting)return '정비 중이라 지금은 압축할 수 없습니다. 잠시 뒤 다시 시도하세요.';
+  const request=args?{focus:preview(args,500)}:{};
+  const working=[...this.active.values()].some(item=>item.sessionId===run.sessionId&&item.role==='main'&&!item.closing);
+  const later=(why:string)=>{this.compactRequests.set(run.sessionId,request);return why+' 결과는 대화에 압축 표시로 남고 `/compact log`로 볼 수 있습니다.';};
+  if(working)return later('작업이 진행 중이라 그 작업의 다음 모델 요청 직전에 압축합니다.');
+  const requested=await this.binding(run.sessionId);
+  if(!requested)return '사용할 모델이 선택되지 않아 압축할 수 없습니다. `/model`로 고르세요.';
+  const held=await this.withSessionHeld(run.sessionId,run.id,async()=>{
+   const {binding,label}=await this.route(requested),spec=await this.spec(binding),model={id:binding.model,name:spec?.name};
+   if(!spec)return '이 대화의 모델을 지금 쓸 수 없어 압축하지 못했습니다.';
+   const signal=AbortSignal.timeout(180_000);
+   try{
+    const {messages,record}=await compactStored({
+     stream:request=>this.options.models.streamApproved(binding.connectionId,binding.model,request,{signal,assertCurrent:async()=>{if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);}},outputLimit),
+     note:(message,timer)=>this.noteUsage(run,'compaction',binding.connectionId,label,spec,timer,message),
+    },{messages:await this.loadTranscript(run.sessionId),contextWindow:spec.contextWindow,maxTokens:Math.min(spec.maxTokens,outputLimit,summaryOutput),focus:request.focus,model});
+    await this.saveTranscript(run.sessionId,messages);
+    this.compactRequests.delete(run.sessionId);
+    await this.emit(run,'run.compacted',record);
+    await this.emit(run,'run.usage',{contextTokens:record.contextAfter,contextWindow:spec.contextWindow,totalTokens:0,turns:0});
+    return compactionResultText(record);
+   }catch(error){
+    if(!(error instanceof AppError&&error.code===compactionSkipped))this.options.onError?.(error);
+    await this.emit(run,'run.compaction_failed',compactionFailure({trigger:'manual',reason:failureReason(error),window:spec.contextWindow,focus:request.focus,model}));
+    return '압축하지 못했습니다: '+failureReason(error);
+   }
+  });
+  // A run was claimed meanwhile, or one waits its turn: it takes the request instead.
+  return held??later('진행 중이거나 대기 중인 작업이 있어, 이 대화의 다음 모델 요청 직전에 압축합니다.');
+ }
+ /**
+  * A side command ("btw"): answered beside the conversation. Nothing is recorded in the conversation (a `/btw` model request only
+  * leaves its hidden usage record for the statistics), the run in progress is neither waited for nor
+  * touched, and the reply goes only to whoever asked. Reading commands reuse the command answers; `/btw <question>` asks the
+  * conversation's model about the conversation so far (its saved transcript) with no tools, so it can only answer, never act.
+  */
+ async sideCommand(input:unknown):Promise<NativeSideAnswer>{
+  const {message,sessionId}=NativeSideRequest.parse(input);
+  const command=parseNativeCommand(message);
+  if(!command||!isSideCommand(command))throw new AppError('invalid_input','곁가지로 답할 수 있는 명령이 아닙니다: /help, /usage, /usages, /settings, /btw <질문>, /compact log, 인수 없는 /model, /effort, /fast',422);
+  if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
+  if(sessionId)await this.getSession(sessionId);
+  const session=sessionId??randomUUID();
+  if(command.name==='usages'){
+   const usages=await this.usageOverview(await this.binding(session));
+   return {command:'usages',text:usagesText(usages),usages};
+  }
+  if(command.name==='model'){
+   // With the text, the choices of a model form (Discord shows them as a select menu; "<provider>/<model>" is what /model takes).
+   const text=await this.runCommand({id:randomUUID(),sessionId:session,parentId:null,role:'main'},command);
+   const {groups,own,binding,fallback,describe,boundKey}=await this.modelView(session);
+   const current=binding&&boundKey?{provider:boundKey,model:binding.model}:null;
+   return {command:'model',text,choices:modelChoices(groups,{current,own,fallback:describe(fallback).replaceAll('`','')}),providers:modelProviders(groups,{current,own}),effort:effortView(this.config.effort,await this.spec(binding))};
+  }
+  if(command.name==='new'||command.name==='sessions'||command.name==='resume'){
+   const ref=sessionId?await this.channelTarget(sessionId):null;
+   // `/resume [메모]` continues the conversation (or the sub-agent of the sub-session) being viewed; asked from the web, so by the owner.
+   if(command.name==='resume'&&!(ref&&looksLikeSessionId(command.args))){
+    if(!sessionId)return {command:'resume',text:'이어서 진행할 대화를 먼저 여세요.'};
+    return {command:'resume',text:await this.resumer.answer(sessionId,{note:command.args||undefined,requester:{kind:'owner'}})};
+   }
+   return this.channelCommand(command,ref);
+  }
+  if(command.name!=='btw')return {command:command.name,text:await this.runCommand({id:randomUUID(),sessionId:session,parentId:null,role:'main'},command)};
+  const requested=await this.binding(session);
+  if(!requested)throw new AppError('native_agent_blocked','사용할 모델이 선택되지 않았습니다. /model 로 고르세요.',409);
+  const {binding,label}=await this.route(requested);
+  const spec=await this.spec(binding);
+  if(!spec)throw new AppError('model_unavailable','선택한 모델을 지금 쓸 수 없습니다.',422);
+  // A usage record belongs to a run, so a side answer's is kept with the latest run of its conversation (none without one).
+  const [latest]=sessionId?await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} ORDER BY created_at DESC,rowid DESC LIMIT 1`:[];
+  const owner=latest?{id:String(latest.id),sessionId:session}:null,timer=streamTimer();
+  const raw=sessionId?await this.loadTranscript(sessionId).catch(()=>[] as AgentMessage[]):[];
+  const context=raw.length?transcriptText(raw,Math.min(spec.contextWindow*2,400_000)):'(아직 대화가 없습니다)';
+  const system='You answer a quick side question ("btw") from the owner of AgentOS while their conversation with the agent goes on. You see that conversation as a transcript. Answer briefly and directly in the language of the question. You have no tools and cannot act; do not start, continue or promise any work. If the answer is not in the conversation, say so.';
+  const request=wireJson({context:{systemPrompt:system,messages:[{role:'user',content:'대화 기록:\n'+context+'\n\n곁가지 질문: '+command.args,timestamp:Date.now()}],tools:[]},options:{maxTokens:Math.min(spec.maxTokens,4096)}});
+  const signal=AbortSignal.timeout(120_000);
+  let text='';
+  for await(const event of this.options.models.streamApproved(binding.connectionId,spec.id,request,{signal,assertCurrent:async()=>{if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);}},outputLimit)){
+   timer.see(event.type);
+   if(event.type==='error'){await this.noteUsage(owner,'side',binding.connectionId,label,spec,timer,event.error);throw new AppError('service_unavailable','곁가지 질문에 답하지 못했습니다'+(quotaFailure(JSON.stringify(event).slice(0,2000))?': 모델 사용량 한도에 걸렸습니다.':'.'),503,true);}
+   if(event.type==='done'){await this.noteUsage(owner,'side',binding.connectionId,label,spec,timer,event.message);const reply=HostAssistant.parse(event.message);text=reply.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('').trim();}
+  }
+  return {command:'btw',text:text||'답을 받지 못했습니다.'};
+ }
+ /** A side command from a chat channel, for the conversation bound to it; null when the message is not one (it is then submitted). */
+ async side(input:{channel:'discord';externalRef:string;message:string;userId?:string|undefined;sender?:string|undefined;platform?:'telegram'|'slack'|undefined}):Promise<NativeSideAnswer|null>{
+  const command=parseNativeCommand(input.message);
+  if(!command||!isSideCommand(command))return null;
+  if(command.name==='new'||command.name==='sessions'||command.name==='resume'){
+   if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
+   // `/resume [메모]` continues the channel's conversation for the user who asked (`/resume <session id>` rebinds the channel).
+   if(command.name==='resume'&&!looksLikeSessionId(command.args)){
+    const [row]=await this.db.sql`SELECT id FROM native_sessions WHERE channel=${input.channel} AND external_ref=${input.externalRef}`;
+    if(!row)return {command:'resume',text:'이 채널에는 아직 이어서 진행할 세션이 없습니다.',channelBound:true};
+    const requester:NativeRequester|null=!input.userId?null:input.platform?{kind:input.platform,userId:input.userId,manager:this.chatManager(input.platform,input.userId)}:{kind:'discord',userId:input.userId,manager:this.discordManager(input.userId)};
+    return {command:'resume',text:await this.resumer.answer(String(row.id),{note:command.args||undefined,requester,sender:input.sender}),channelBound:true,sessionId:String(row.id)};
+   }
+   return this.channelCommand(command,{channel:input.channel,ref:input.externalRef});
+  }
+  const [row]=await this.db.sql`SELECT id FROM native_sessions WHERE channel=${input.channel} AND external_ref=${input.externalRef}`;
+  return this.sideCommand({message:input.message,...row?{sessionId:String(row.id)}:{}});
+ }
+ /**
+  * `/new`, `/sessions`, `/resume`: which session a chat channel (Discord DM/channel) talks to. The binding is `native_sessions.external_ref`
+  * (unique per channel): a session leaves the channel by moving its ref to `<ref>#archived:<ms>`, which keeps its history, lists it
+  * in the web, and lets `/resume` bind it back. `/new` binds nothing itself: the next message opens the session (titled from it as
+  * usual), unless a title is given, which opens it at once. Runs of the old session keep going and report to the channel by their own message ids.
+  */
+ private async channelTarget(sessionId:string){
+  const [row]=await this.db.sql`SELECT channel,external_ref,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
+  return row&&nullable(row.parent_session_id)===null&&row.channel!=='console'&&typeof row.external_ref==='string'&&!row.external_ref.includes(archivedMark)?{channel:String(row.channel),ref:row.external_ref}:null;
+ }
+ private async channelCommand(command:{name:NativeCommandName;args:string},target:{channel:string;ref:string}|null):Promise<NativeSideAnswer>{
+  const name=command.name;
+  if(!target)return {command:name,text:'이 대화는 Discord 같은 채널에 연결되어 있지 않습니다. 웹에서는 ＋ 새 세션을 쓰세요.',channelBound:false};
+  const {channel,ref}=target,mine=ref+archivedMark,sql=this.db.sql;
+  const rows=await sql`SELECT id,title,external_ref,updated_at FROM native_sessions WHERE channel=${channel} AND parent_session_id IS NULL AND (external_ref=${ref} OR substr(external_ref,1,${mine.length})=${mine}) ORDER BY updated_at DESC,rowid DESC LIMIT 200`;
+  const current=rows.find(row=>row.external_ref===ref);
+  const archive=async(tx:typeof sql,id:string)=>{await tx`UPDATE native_sessions SET external_ref=${mine+Date.now()} WHERE id=${id} AND external_ref=${ref}`;};
+  const short=(id:unknown)=>String(id).slice(0,8);
+  if(name==='sessions'){
+   if(!rows.length)return {command:name,text:'이 채널에는 아직 세션이 없습니다. 메시지를 보내면 시작됩니다.',channelBound:true};
+   const lines=rows.slice(0,6).map(row=>'- `'+short(row.id)+'` '+preview(String(row.title),60)+(row===current?' ← 현재':''));
+   return {command:name,text:'**이 채널의 최근 세션**\n'+lines.join('\n')+'\n\n`/resume <id>`로 이전 세션을 이어가고, `/new`로 새로 시작합니다.',channelBound:true,...current?{sessionId:String(current.id)}:{}};
+  }
+  if(name==='resume'){
+   const wanted=command.args.trim().toLowerCase();
+   if(wanted.length<4)return {command:name,text:'`/resume <id>`처럼 세션 id를 적으세요. `/sessions`에 나옵니다.',channelBound:true};
+   const found=rows.filter(row=>String(row.id).startsWith(wanted));
+   if(!found.length)return {command:name,text:'이 채널에서 `'+preview(wanted,40)+'` 세션을 찾지 못했습니다. `/sessions`로 확인하세요.',channelBound:true};
+   if(found.length>1)return {command:name,text:'여러 세션이 맞습니다. id를 더 길게 적으세요.',channelBound:true};
+   const [target0]=found as [typeof found[number]];
+   const id=String(target0.id);
+   if(target0===current)return {command:name,text:'이미 이 세션을 쓰고 있습니다: '+preview(String(target0.title),60),channelBound:true,sessionId:id};
+   await this.db.tx(async tx=>{
+    if(current)await archive(tx,String(current.id));
+    await tx`UPDATE native_sessions SET external_ref=${ref} WHERE id=${id}`;
+   });
+   return {command:name,text:'↩️ 세션을 다시 이어갑니다: '+preview(String(target0.title),60)+(current?' · 이전 세션: '+preview(String(current.title),60)+' (웹에서 계속 볼 수 있음)':''),channelBound:true,sessionId:id};
+  }
+  // /new
+  const title=command.args?preview(command.args.replace(/\s+/g,' ').trim(),200):'';
+  if(current){
+   const [{n}={n:0}]=await sql`SELECT count(*) AS n FROM native_runs WHERE session_id=${String(current.id)}`;
+   // Nothing was said in it yet: it already is a fresh session.
+   if(Number(n)===0){
+    if(title)await sql`UPDATE native_sessions SET title=${title} WHERE id=${String(current.id)}`;
+    return {command:name,text:'🆕 이미 비어 있는 새 세션입니다.',channelBound:true,sessionId:String(current.id)};
+   }
+  }
+  const id=title?randomUUID():null;
+  await this.db.tx(async tx=>{
+   if(current)await archive(tx,String(current.id));
+   if(id)await tx`INSERT INTO native_sessions(id,title,channel,external_ref) VALUES(${id},${title},${channel},${ref})`;
+  });
+  return {command:name,text:'🆕 새 세션을 시작했습니다'+(current?' · 이전 세션: '+preview(String(current.title),60)+' (웹에서 계속 볼 수 있음)':''),channelBound:true,...id?{sessionId:id}:{}};
+ }
+
+ /**
+  * `/resume` without a value in Discord: the earlier sessions this channel can switch to, newest first within two groups: the
+  * sessions bound to this channel (also those `/new` detached), then other recent main sessions (web, other Discord channels).
+  * Sub-agent sessions, Telegram/Slack conversations and sessions nobody wrote in are left out (the current one stays).
+  */
+ async resumeChoices(input:{channel:string;externalRef:string}):Promise<NativeResumeChoice[]>{
+  const {channel,externalRef:ref}=input,mine=ref+archivedMark;
+  const rows=await this.db.sql`SELECT s.id,s.title,s.channel,s.external_ref,s.updated_at,
+   (SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin,
+   (SELECT r.state FROM native_runs r WHERE r.session_id=s.id AND r.role='main' AND r.prompt NOT LIKE '/%' AND coalesce(r.idempotency_key,'') NOT LIKE 'resume-notice:%' ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS last_state,
+   (SELECT count(*) FROM native_runs r WHERE r.session_id=s.id) AS runs
+   FROM native_sessions s WHERE s.parent_session_id IS NULL AND (s.channel='console' OR (s.channel=${channel} AND coalesce(s.external_ref,'') NOT LIKE 'telegram:%' AND coalesce(s.external_ref,'') NOT LIKE 'slack:%'))
+   ORDER BY s.updated_at DESC,s.rowid DESC LIMIT 300`;
+  const here=(row:Record<string,unknown>)=>row.channel===channel&&typeof row.external_ref==='string'&&(row.external_ref===ref||row.external_ref.startsWith(mine));
+  const items=rows.filter(row=>row.external_ref===ref&&row.channel===channel||Number(row.runs)>0).map(row=>{
+   let origin:NativeOrigin|null=null;
+   if(typeof row.origin==='string'){try{const parsed=NativeOrigin.safeParse(JSON.parse(row.origin));if(parsed.success)origin=parsed.data;}catch{/* none */}}
+   const label=row.channel==='console'?'웹':origin?.kind==='guild'?'Discord '+(origin.channelName?'#'+origin.channelName:'서버 채널'):origin?.kind==='dm'?'Discord DM':'Discord';
+   return {id:String(row.id),title:String(row.title),current:row.external_ref===ref&&row.channel===channel,here:here(row),origin:label,updatedAt:stamp(row.updated_at),state:nullable(row.last_state)};
+  });
+  return [...items.filter(item=>item.here),...items.filter(item=>!item.here)].slice(0,25);
+ }
+ /**
+  * Makes `sessionId` the session this channel talks to (the picked entry of the `/resume` list): the channel's current session is
+  * detached like `/new` does, and the chosen one (earlier here, in another channel, or from the web) is bound to the channel, so the next
+  * message continues it with its history. Persisted in `native_sessions.external_ref`.
+  */
+ async switchSession(input:{channel:string;externalRef:string;sessionId:string}):Promise<NativeResumeSwitch>{
+  if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
+  const {channel,externalRef:ref}=input,id=z.uuid().parse(input.sessionId),mine=ref+archivedMark,sql=this.db.sql;
+  const [target]=await sql`SELECT id,title,channel,external_ref,parent_session_id FROM native_sessions WHERE id=${id}`;
+  const foreign=typeof target?.external_ref==='string'&&/^(telegram|slack):/.test(target.external_ref);
+  if(!target||nullable(target.parent_session_id)!==null||foreign||target.channel!=='console'&&target.channel!==channel)throw new AppError('not_found','이 세션으로 전환할 수 없습니다. 목록에 없는 세션입니다.',404);
+  const [last]=await sql`SELECT state FROM native_runs WHERE session_id=${id} AND role='main' AND prompt NOT LIKE '/%' AND coalesce(idempotency_key,'') NOT LIKE 'resume-notice:%' ORDER BY created_at DESC,rowid DESC LIMIT 1`;
+  const state=last?NativeRun.shape.state.parse(last.state):null;
+  const resumable=state==='failed'||state==='interrupted'||state==='cancelled';
+  const title=String(target.title);
+  let previous:string|null=null,changed=false;
+  await this.db.tx(async tx=>{
+   const [current]=await tx`SELECT id,title FROM native_sessions WHERE channel=${channel} AND external_ref=${ref}`;
+   if(current&&String(current.id)===id)return;
+   if(current){await tx`UPDATE native_sessions SET external_ref=${mine+Date.now()} WHERE id=${String(current.id)}`;previous=String(current.title);}
+   await tx`UPDATE native_sessions SET channel=${channel},external_ref=${ref} WHERE id=${id}`;
+   changed=true;
+  });
+  return {sessionId:id,title,state,resumable,changed,previousTitle:previous};
+ }
+ private async spec(binding:Binding|null){return binding?(await this.options.models.models(binding.connectionId).catch(()=>({items:[]}))).items.find(item=>item.id===binding.model):undefined;}
+
+ completion(runId:string,signal?:AbortSignal){
+  return new Promise<Completion>((resolve,reject)=>{
+   const set=this.waiters.get(runId)??new Set(),done=(outcome:Completion)=>{cleanup();resolve(outcome);};
+   const cleanup=()=>{set.delete(done);if(!set.size)this.waiters.delete(runId);signal?.removeEventListener('abort',abort);};
+   const abort=()=>{cleanup();reject(signal?.reason??new DOMException('Aborted','AbortError'));};
+   set.add(done);this.waiters.set(runId,set);
+   if(signal?.aborted)return abort();
+   signal?.addEventListener('abort',abort,{once:true});
+   // Registered first, then read: a run that finished in between is still seen.
+   void this.db.sql`SELECT state,final_text,error_message FROM native_runs WHERE id=${runId}`.then(([row])=>{
+    if(!row){cleanup();reject(new AppError('not_found','실행을 찾을 수 없습니다.',404));return;}
+    if(!nativeTerminalStates.includes(row.state))return;
+    // The question a run ended on is kept with its finish event, not in the answer text the conversation shows.
+    return this.db.sql`SELECT payload FROM native_events WHERE run_id=${runId} AND type='run.finished' ORDER BY seq DESC LIMIT 1`.then(([event])=>{
+     const question=z.object({question:z.string()}).safeParse(event?.payload);
+     const ask=z.object({ask:NativeQuestion}).safeParse(event?.payload);
+     done({state:row.state,finalText:nullable(row.final_text),errorMessage:nullable(row.error_message),question:question.success?question.data.question:null,ask:ask.success?ask.data.ask:null});
+    });
+   }).catch(error=>{cleanup();reject(error);});
+  });
+ }
+
+ async cancel(runId:string){
+  const id=z.uuid().parse(runId),active=this.active.get(id);
+  if(active){
+   active.cancelled=true;active.controller.abort(new DOMException('Cancelled by the owner','AbortError'));
+   await Promise.race([active.done,delay(10_000)]);
+  }else{
+   const [row]=await this.db.sql`SELECT id,session_id,parent_run_id,role,state FROM native_runs WHERE id=${id}`;
+   if(!row)throw new AppError('not_found','실행을 찾을 수 없습니다.',404);
+   if(row.state==='queued')await this.settle({id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'cancelled',finalText:null,question:null,errorCode:null,errorMessage:null,tokens:0,turns:0});
+  }
+  const [row]=await this.db.sql`SELECT state FROM native_runs WHERE id=${id}`;
+  return {runId:id,state:NativeRun.shape.state.parse(row?.state)};
+ }
+ private async cancelAll(){
+  for(const run of this.active.values()){run.cancelled=true;run.controller.abort(new DOMException('Cancelled by the owner','AbortError'));}
+  for(const row of await this.db.sql`SELECT id,session_id,parent_run_id,role FROM native_runs WHERE state='queued'`)await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'cancelled',finalText:null,question:null,errorCode:null,errorMessage:null,tokens:0,turns:0});
+  await Promise.race([Promise.all([...this.active.values()].map(run=>run.done)),delay(10_000)]);
+ }
+ /** Maintenance fence: no new work is admitted; runs already in flight finish on their own. */
+ async pause(){this.accepting=false;}
+ async resume(){this.accepting=true;this.pump();}
+ /**
+  * Before AgentOS restarts for an upgrade (or a revert or release): nothing new starts and messages queue; each working run gets
+  * `graceMs` to finish its current tool calls and stops before its next model request (or is stopped when the time is up). Main runs
+  * that stopped are recorded with their sub-agents, together with the queued messages, so the restarted Control continues them.
+  */
+ async drainForRestart(info:{upgradeId:string;kind:ResumeCheckpoint['kind']},options:{graceMs?:number;progress?:(text:string)=>void}={}){
+  this.draining=true;this.suspended=[];
+  const working=()=>[...this.active.values()];
+  const mains=working().filter(run=>run.role==='main').length;
+  for(const run of working())run.suspending=true;
+  if(mains)options.progress?.('실행 중인 작업 '+mains+'개 정리 중…');
+  const settled=()=>Promise.all(working().map(run=>run.done));
+  await Promise.race([settled(),delay(options.graceMs??90_000)]);
+  for(const run of working()){run.shuttingDown=true;run.controller.abort(new DOMException('AgentOS is restarting for an upgrade','AbortError'));}
+  await Promise.race([settled(),delay(15_000)]);
+  const queued=(await this.db.sql`SELECT id FROM native_runs WHERE state='queued' AND role='main'`).map(row=>String(row.id));
+  const checkpoint:ResumeCheckpoint={...info,at:new Date().toISOString(),runs:this.suspended,queued};
+  await this.options.store.set(resumeFile,JSON.stringify(checkpoint));
+  const text=checkpoint.runs.length||queued.length?'작업 '+checkpoint.runs.length+'개 저장됨'+(queued.length?' · 대기 메시지 '+queued.length+'개':''):'정리할 작업 없음';
+  options.progress?.(text);
+  return {suspended:checkpoint.runs.length,queued:queued.length,text};
+ }
+ /** The restart did not happen after all (the runner could not start): the stopped runs continue right away. */
+ async cancelDrain(){
+  const saved=await this.options.store.get(resumeFile).catch(()=>undefined);
+  const checkpoint=saved?ResumeCheckpoint.safeParse(JSON.parse(saved)):undefined;
+  this.pendingResume=checkpoint?.success?checkpoint.data:null;
+  await this.resumeAfterRestart('not_started');
+ }
+ /** The upgrade the drain recorded before this start, if any: the caller waits for it to finish, then calls resumeAfterRestart. */
+ pendingUpgrade(){return this.pendingResume?{upgradeId:this.pendingResume.upgradeId,kind:this.pendingResume.kind}:null;}
+ /**
+  * Continues what the upgrade drain stopped: each stopped main run gets a continuation run in its conversation that says what
+  * happened (with the upgrade result, its sub-agents and the last state), placed before messages that queued meanwhile. Consumed
+  * once: the record is removed first, and the request key makes a repeated call a no-op.
+  */
+ async resumeAfterRestart(result:string|null){
+  const checkpoint=this.pendingResume;
+  this.pendingResume=null;
+  if(!checkpoint){this.draining=false;this.pump();return [];}
+  await this.options.store.set(resumeFile,'{}').catch(error=>this.options.onError?.(error));
+  const outcome:Record<string,string>={succeeded:'성공',rolled_back:'실패해서 이전 버전으로 복구됨',failed:'실패',needs_attention:'확인 필요',reverted:'되돌림',not_started:'시작되지 않음'};
+  const label=checkpoint.kind==='revert'?'업그레이드 되돌리기':checkpoint.kind==='release'?'릴리스 업데이트':'업그레이드';
+  const resumed:NativeResumedRun[]=[];
+  for(const point of checkpoint.runs){
+   const children=point.children.length?'\n중단된 하위 에이전트(자동으로 다시 시작되지 않았습니다. 끝나지 않은 것은 resume_agent에 runId를 주면 멈춘 곳부터 이어서 실행되고 wait_agent로 결과를 받을 수 있습니다. 필요하면 새로 시작해도 됩니다): '+point.children.map(child=>child.title+'('+child.state+(child.runId?', runId '+child.runId:'')+')').join(', '):'';
+   const prompt='[AgentOS] '+label+'('+checkpoint.upgradeId.slice(0,8)+', 결과: '+(outcome[result??'']??result??'알 수 없음')+')를 위해 AgentOS가 재시작되어, 진행 중이던 작업이 '+new Date(checkpoint.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+'에 잠시 멈췄습니다. 대화 기록의 마지막 상태(할 일 목록, 마지막 도구 결과)를 확인하고 중단 전 작업을 이어서 끝내세요. 멈출 때 실행 중이던 명령은 끝나지 않았을 수 있으니 결과를 다시 확인하세요.'+children;
+   try{
+    // The continuation works for whoever the stopped run worked for.
+    const accepted=await this.enqueue(point.sessionId,prompt,'upgrade-resume:'+point.runId,[],'AgentOS',undefined,true,await this.continuedRequester(point.sessionId,point.runId).catch(()=>null));
+    // Before messages that queued during the drain: the stopped work comes first.
+    await this.db.sql`UPDATE native_runs SET created_at=(SELECT created_at FROM native_runs WHERE id=${point.runId}) WHERE id=${accepted.runId} AND EXISTS(SELECT 1 FROM native_runs WHERE id=${point.runId})`;
+    const [session]=await this.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${point.sessionId}`;
+    resumed.push({runId:accepted.runId,sessionId:point.sessionId,fromRunId:point.runId,channel:nullable(session?.channel)===null?null:String(session!.channel),externalRef:nullable(session?.external_ref)===null?null:String(session!.external_ref),at:Date.now()});
+   }catch(error){this.options.onError?.(error);}
+  }
+  this.draining=false;
+  this.recentResumed=[...this.recentResumed.filter(item=>Date.now()-item.at<600_000),...resumed];
+  for(const item of resumed)for(const listener of this.resumedListeners)listener(item);
+  this.pump();
+  return resumed;
+ }
+ /** Tells the channels which conversation a run that ended on a question belongs to, so the one it is bound to can show the choices. */
+ private async announceAsk(run:{id:string;sessionId:string},ask:Question,question:string|null,askId?:string){
+  const [session]=await this.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${run.sessionId}`;
+  const item:NativeAskedRun={runId:run.id,sessionId:run.sessionId,channel:nullable(session?.channel)===null?null:String(session!.channel),externalRef:nullable(session?.external_ref)===null?null:String(session!.external_ref),ask,question,...askId?{askId}:{}};
+  for(const listener of this.askedListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}
+ }
+ /** Who a run works for and the name they wrote under (see NativeChannelGateway.requesterOf). */
+ async requesterOf(runId:string):Promise<{requester:NativeRequester|null;sender:string|null}>{
+  const [row]=await this.db.sql`SELECT json_extract(payload,'$.requester') AS requester,json_extract(payload,'$.sender') AS sender FROM native_events WHERE run_id=${runId} AND type='run.queued' LIMIT 1`;
+  return {requester:readRequester(row?.requester),sender:typeof row?.sender==='string'?row.sender:null};
+ }
+ /** A chat channel shows the questions runs of its conversations end on, wherever they were started (see NativeChannelGateway.onAsked). */
+ onAsked(listener:(run:NativeAskedRun)=>void){
+  this.askedListeners.add(listener);
+  return ()=>{this.askedListeners.delete(listener);};
+ }
+ /** A chat channel follows runs that continue stopped work (also those resumed in the last ten minutes, before it connected). */
+ onResumed(listener:(run:NativeResumedRun)=>void){
+  this.resumedListeners.add(listener);
+  for(const item of this.recentResumed.filter(item=>Date.now()-item.at<600_000))listener(item);
+  return ()=>{this.resumedListeners.delete(listener);};
+ }
+ async close(){
+  this.closed=true;
+  for(const run of this.active.values()){run.shuttingDown=true;run.controller.abort(new DOMException('Control is shutting down','AbortError'));}
+  await Promise.race([Promise.all([...this.active.values()].map(run=>run.done)),delay(10_000)]);
+  await Promise.race([this.whenIdle(),delay(5_000)]);
+  await this.emitting;
+ }
+ /** Resolves when the journaling and retitling of finished runs is done. */
+ async whenIdle(){await Promise.allSettled([...this.background]);}
+
+ /** Records the terminal state once (a run that is already terminal is left alone), tells listeners and waiters, and ends the run's children. */
+ private async settle(run:{id:string;sessionId:string;parentId:string|null;role:NativeRole},outcome:Outcome){
+  const done=await this.db.sql`UPDATE native_runs SET state=${outcome.state},final_text=${outcome.finalText},error_code=${outcome.errorCode},error_message=${outcome.errorMessage},total_tokens=${outcome.tokens},turns=${outcome.turns},finished_at=${new Date().toISOString()} WHERE id=${run.id} AND state IN ('queued','running') RETURNING id`;
+  if(!done.length)return;
+  this.queuedRequesters.delete(run.id);this.answerNotes.delete(run.id);
+  publishAutomationEvent('run.finished',{runId:run.id,sessionId:run.sessionId,parentRunId:run.parentId,role:run.role,channel:null,state:outcome.state,excerpt:preview(outcome.finalText??outcome.errorMessage??'',500)});
+  await this.emit(run,'run.finished',{state:outcome.state,...outcome.errorCode?{errorCode:outcome.errorCode}:{},...outcome.errorMessage?{errorMessage:outcome.errorMessage,...providerErrorDetail(outcome.errorMessage)}:{},totalTokens:outcome.tokens,turns:outcome.turns,...outcome.question?{question:outcome.question}:{},...outcome.ask?{ask:outcome.ask}:{}}).catch(error=>this.options.onError?.(error));
+  for(const wake of [...this.waiters.get(run.id)??[]])wake({state:outcome.state,finalText:outcome.finalText,errorMessage:outcome.errorMessage,question:outcome.question,ask:outcome.ask??null});
+  if(outcome.state==='succeeded'&&outcome.ask&&run.role==='main'&&this.askedListeners.size)await this.announceAsk(run,outcome.ask,outcome.question).catch(error=>this.options.onError?.(error));
+  if(run.parentId)await this.noticeChildDone(run,outcome).catch(error=>this.options.onError?.(error));
+ }
+ /**
+  * A child that finished is announced to its parent while the parent works, between its steps: the parent need not sit in
+  * wait_agent, it keeps doing its own part and collects the result when told. Nothing is said to a parent that is already waiting
+  * for this child (wait_agent returns it) or that has finished its last turn.
+  */
+ private async noticeChildDone(run:{id:string;sessionId:string;parentId:string|null},outcome:Outcome){
+  const parent=run.parentId?this.active.get(run.parentId):undefined;
+  if(!parent?.agent||parent.closing||parent.cancelled||parent.waitingFor?.has(run.id))return;
+  const [row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
+  const title=preview(String(row?.title??'하위 에이전트'),80),state=outcome.state==='succeeded'?'끝났습니다':outcome.state==='failed'?'실패했습니다':outcome.state==='cancelled'?'취소되었습니다':'중단되었습니다';
+  const open=[...parent.children].filter(id=>id!==run.id&&this.active.has(id)).length;
+  parent.agent.steer({role:'user',content:[{type:'text',text:`[AgentOS] 하위 에이전트 "${title}"(${run.id})이(가) ${state}${outcome.finalText?' · '+preview(outcome.finalText.replace(/\s+/g,' '),300):outcome.errorMessage?' · '+preview(outcome.errorMessage,200):''}. 결과 전체는 wait_agent로 받으세요(바로 돌아옵니다). 아직 일하는 하위 에이전트 ${open}개.`}],timestamp:Date.now()});
+ }
+ /** One line of what a running child is doing now: its todo progress and latest step. */
+ private async childNow(id:string):Promise<string>{
+  const [last]=await this.db.sql`SELECT type,payload,created_at FROM native_events WHERE run_id=${id} AND type IN ('tool.start','tool.result','message.final') ORDER BY seq DESC LIMIT 1`;
+  const raw=last?.payload,payload=(typeof raw==='string'?(()=>{try{return JSON.parse(raw) as Record<string,unknown>;}catch{return {};}})():raw??{}) as Record<string,unknown>;
+  const todos=this.active.get(id)?.childTitles?.todos??[];
+  const step=last?(last.type==='message.final'?'said: '+preview(String(payload.text??'').replace(/\s+/g,' '),160):(last.type==='tool.start'?'running ':'ran ')+String(payload.name??'tool')+(last.type==='tool.result'&&payload.isError?' (error)':'')):'starting';
+  const age=last?Math.round((Date.now()-Date.parse(String(last.created_at)))/1000):0;
+  return (todos.length?'todos '+todos.filter(item=>item.status==='completed').length+'/'+todos.length+', ':'')+'last step '+step+(last?' ('+age+'s ago)':'');
+ }
+
+ // ---- scheduling ----
+ private pump(){
+  if(this.closed)return;
+  this.pumping=this.pumping.then(()=>this.startQueued()).catch(error=>this.options.onError?.(error));
+ }
+ private async startQueued(){
+  for(;;){
+   if([...this.active.values()].filter(run=>run.role==='main').length>=nativeLimits.maxConcurrentMainRuns||this.closed||!this.accepting||this.draining)return;
+   const busy=new Set([...this.active.values()].filter(run=>run.role==='main').map(run=>run.sessionId).concat([...this.holding]));
+   const next=(await this.db.sql`SELECT * FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT 50`).find(row=>!busy.has(row.session_id));
+   if(!next)return;
+   const claimed=await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()} WHERE id=${next.id} AND state='queued' RETURNING id`;
+   if(!claimed.length)continue;
+   const requester=await this.startingRequester(String(next.id)).catch(()=>null);
+   this.launch({id:next.id,sessionId:next.session_id,parentId:null,role:'main'},next.prompt,undefined,{requester});
+  }
+ }
+ private launch(identity:{id:string;sessionId:string;parentId:string|null;role:NativeRole},prompt:string,binding?:Binding,options:{effort?:NativeEffort;tier?:NativeTier;requester?:NativeRequester|null;resumed?:boolean;cli?:ActiveRun['cli'];worktree?:ActiveRun['worktree']}={}):ActiveRun{
+  const run:ActiveRun={...identity,...binding?{requested:binding}:{},...options,controller:new AbortController(),children:new Set(),cancelled:false,shuttingDown:false,done:Promise.resolve(),steers:[],early:[],closing:false};
+  this.active.set(run.id,run);
+  run.done=this.execute(run,prompt).finally(()=>{this.active.delete(run.id);this.pump();});
+  return run;
+ }
+ private async execute(run:ActiveRun,prompt:string){
+  let outcome:Outcome,attempt=1,tokens=0,turns=0,note='';
+  // A conversation's first message names it right away, before the answer (see titleFirst).
+  if(run.role==='main')this.titleFirst(run,prompt);
+  // A model the circuit breaker skips right now is not tried first (native-failover.ts).
+  if(!run.cli)await this.failover.prepare(run).catch(error=>this.options.onError?.(error));
+  // A resumed child goes on in the worktree it worked in (native-worktree.ts).
+  if(run.resumed&&run.parentId&&!run.worktree){const record=await this.worktrees.reopen(run.sessionId,run.id).catch(()=>null);if(record){run.worktree={id:record.id,cwd:record.cwd};if(run.cli)run.cli={...run.cli,cwd:record.cwd};}}
+  for(;;){
+   // A CLI child (cli-agents.ts) runs the whole task in the vendor's CLI: no model failover or retry for it.
+   try{outcome=run.cli?await runCliChild(this.cliAgents,{...run.cli,prompt,scope:this.toolContext().scope,signal:run.controller.signal,emit:(type,payload)=>this.emit(run,type,payload)}):await this.runAgent(run,prompt+note);}
+   catch(error){outcome={state:run.cancelled?'cancelled':run.shuttingDown?'interrupted':'failed',finalText:null,question:null,errorCode:error instanceof AppError?error.code:'internal_error',errorMessage:error instanceof AppError?error.message:'에이전트 실행 중 알 수 없는 오류가 발생했습니다.',tokens:0,turns:0};}
+   tokens+=outcome.tokens;turns+=outcome.turns;
+   if(outcome.state!=='failed'||run.cli||run.cancelled||run.shuttingDown||this.closed)break;
+   // A model request that failed: the same model again after a backoff, another account, or the next model of the fallback chain,
+   // continuing from the transcript the attempt ended with (native-failover.ts). Otherwise the retries below (sub-agents) or the end.
+   if(await this.failover.recover(run,outcome).catch(error=>{this.options.onError?.(error);return false;}))continue;
+   const next=await this.nextAttempt(run,outcome,attempt).catch(()=>null);
+   if(!next)break;
+   attempt++;
+   await this.emit(run,'run.retry',{attempt,of:maxAttempts,reason:preview(outcome.errorMessage??outcome.errorCode??'실패',300),model:next.model,effort:next.effort,...run.tier?{tier:run.tier}:{},change:next.change}).catch(error=>this.options.onError?.(error));
+   note='\n\n[AgentOS] 이 작업의 이전 시도가 실패했습니다: '+preview(outcome.errorMessage??outcome.errorCode??'원인 미상',600)+(outcome.finalText?'\n이전 시도의 마지막 메시지: '+preview(outcome.finalText,1500):'')+'\n이전 시도가 이미 바꾼 파일이나 상태가 있을 수 있으니 먼저 현재 상태를 확인한 뒤 작업을 끝내세요.';
+  }
+  outcome={...outcome,tokens,turns};
+  if(run.suspending&&outcome.state==='interrupted')outcome={...outcome,errorCode:'upgrade_suspended',errorMessage:suspendedMessage};
+  // Children live only as long as the run that started them.
+  for(const childId of run.children){const child=this.active.get(childId);if(child){child.cancelled=true;child.controller.abort(new DOMException('Parent run ended','AbortError'));}}
+  await Promise.all([...run.children].map(id=>this.active.get(id)?.done));
+  this.repoClaims.delete(run.id);
+  // A child's worktree: what it left is committed on its branch and recorded before wait_agent hears it finished.
+  if(run.worktree){const record=await this.worktrees.finish(run.worktree.id,outcome.state).catch(error=>{this.options.onError?.(error);return null;});if(record)await this.worktreeChanged(record,true);}
+  if(run.role==='main'&&outcome.errorCode==='upgrade_suspended'){
+   const children=await this.db.sql`SELECT r.id,s.title,r.state FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.parent_run_id=${run.id} ORDER BY r.created_at`;
+   const [row]=await this.db.sql`SELECT started_at FROM native_runs WHERE id=${run.id}`;
+   this.suspended.push({runId:run.id,sessionId:run.sessionId,startedAt:row?.started_at?iso(row.started_at):null,children:children.map(child=>({title:String(child.title),state:String(child.state),runId:String(child.id)}))});
+  }
+  await this.settle(run,outcome);
+  // Work the run left for after its end (a settings change that would have cut it off), now that its result is recorded.
+  for(const job of run.after?.splice(0)??[])this.track(job());
+  // Messages sent into a run that ended before its agent started are not lost: they become the next run of the conversation.
+  // That run works for the same requester, or for the first non-manager among those messages.
+  if(run.early.length&&!run.cancelled&&!run.shuttingDown)await this.enqueue(run.sessionId,run.early.join('\n\n'),'steered-after:'+run.id,[],undefined,undefined,true,inherited(run.requester??null,run.steered??[])).catch(error=>this.options.onError?.(error));
+  if(run.role==='main'&&(outcome.state==='succeeded'&&outcome.turns>0||run.compacted)){
+   // Off the run's critical path: a slow vault or title model never delays the next queued run.
+   const job=this.afterRun(run,prompt,outcome).finally(()=>this.background.delete(job));
+   this.background.add(job);
+  }
+  // A child's sub-session is retitled from what it did; off the critical path and never failing the run.
+  if(run.role!=='main')this.track(this.retitleChild(run,prompt,outcome));
+ }
+ /** Keeps a background job (journaling, titles) so `whenIdle` and `close` wait for it. */
+ private track(job:Promise<void>){
+  const tracked=job.catch(error=>this.options.onError?.(error)).finally(()=>this.background.delete(tracked));
+  this.background.add(tracked);
+  return tracked;
+ }
+
+ /**
+  * What a failed run tries next, or null to stop. Any run whose account ran out of quota or was rate limited moves to another
+  * account of the same provider (a conversation's run only when it had not finished a turn yet, so nothing is done twice).
+  * A child agent then gets more reasoning effort, then the next stronger model of its provider: up to `maxAttempts` attempts.
+  */
+ private async nextAttempt(run:ActiveRun,outcome:Outcome,attempt:number):Promise<{model:string;effort:string;change:'account'|'effort'|'model'}|null>{
+  if(attempt>=maxAttempts||!run.requested||!run.binding)return null;
+  if(['provider_not_configured','native_agent_blocked','resume_state_missing','idempotency_conflict','subsession_read_only'].includes(outcome.errorCode??''))return null;
+  const list=(await this.options.models.connections()).items as RouterConnection[];
+  const spec=await this.spec(run.requested);
+  const effortNow=effectiveEffort(run.effort??this.config.effort,spec);
+  if(quotaFailure(outcome.errorMessage,outcome.errorCode)){
+   // The account rests for the error's Retry-After (native-account-balancer.ts); another account, or nothing: more effort or a
+   // stronger model of the same provider would only meet the same spent accounts.
+   this.balancer.cool(run.binding.connectionId,outcome.errorMessage,coolingMs);
+   const other=await this.balancer.other(list,run.requested,run.binding.connectionId);
+   if(other&&(run.role!=='main'||outcome.progressed===false)){run.binding={connectionId:other.id,model:run.requested.model};return {model:run.requested.model,effort:effortNow,change:'account'};}
+   if(classifyFailure(outcome.errorCode,outcome.errorMessage)==='quota')return null;
+  }
+  if(run.role==='main')return null;
+  const raised=spec?.reasoning?raisedEffort(effortNow):null;
+  // First more thinking on the same model; once that has been tried (or cannot be), the next stronger model.
+  if(raised&&attempt===1){run.effort=raised;return {model:run.requested.model,effort:raised,change:'effort'};}
+  const own=list.find(item=>item.id===run.requested!.connectionId);
+  const tier=run.tier??tierOf({id:run.requested.model});
+  const up=own&&tier?nextTier(tier):null;
+  const stronger=own&&up?pickTierModel(list,own,up):null;
+  if(stronger&&up){run.requested={connectionId:stronger.connectionId,model:stronger.model};run.tier=up;run.effort=raised??effortNow;return {model:stronger.model,effort:run.effort,change:'model'};}
+  if(raised){run.effort=raised;return {model:run.requested.model,effort:raised,change:'effort'};}
+  return null;
+ }
+ /**
+  * The account that serves `requested`: among the connections of its provider that offer the model, the one whose quota period
+  * ends soonest (see native-model-router). Quota readings older than `usageMaxAge` are refreshed first when there is a choice.
+  */
+ private async route(requested:Binding,run?:ActiveRun):Promise<{binding:Binding;label?:string;notice?:string}>{
+  const read=async()=>((await this.options.models.connections()).items as RouterConnection[]);
+  let list=await read();
+  const ranked=rankAccounts(list,requested,{cooling:this.cooling});
+  if(ranked.length>1&&await this.refreshQuota(ranked))list=await read();
+  // Weighted choice among the accounts; a run keeps the account it already works on while that one can serve (prompt cache).
+  const picked=await this.balancer.pick(list,requested,run?{runId:run.id,sticky:run.binding?.connectionId,alive:id=>this.active.has(id),...run.role==='main'||run.resumed?{session:run.sessionId}:{}}:{});
+  if(!picked)return {binding:requested};
+  const notice=allBlockedNotice(picked);
+  return {binding:{connectionId:picked.connection.id,model:requested.model},...picked.connection.label?{label:picked.connection.label}:{},...notice?{notice}:{}};
+ }
+ /** Each account's weight and share for /usages: per provider, for the model the overview shows. */
+ private async balanceView(items:readonly OverviewConnection[]){
+  const settings=await this.balancer.settings();
+  return (requested:Binding)=>this.balancer.weighWith(settings,items,requested,{alive:id=>this.active.has(id)});
+ }
+
+ /** Journals a finished run in the agent's memory and, now and then, lets a small model retitle the conversation. Never fails the run. */
+ private async afterRun(run:ActiveRun,prompt:string,outcome:Outcome){
+  try{
+   const [session]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
+   const memory=this.memoryNow();
+   if(memory&&outcome.state==='succeeded')await memory.record({slug:'run-'+run.id.slice(0,8),title:preview(String(session?.title??prompt),120),content:preview('요청: '+prompt+(run.steers.length?'\n\n중간에 받은 지시:\n'+run.steers.map(text=>'- '+preview(text,500)).join('\n'):'')+'\n\n결과: '+(outcome.finalText??'(답변 없음)')+'\n\n(대화 '+run.sessionId+', 실행 '+run.id+', 토큰 '+outcome.tokens+')',6000)});
+   if(memory&&outcome.state==='succeeded')publishAutomationEvent('memory.recorded',{kind:'log',title:preview(String(session?.title??prompt),120),ref:'run-'+run.id.slice(0,8),runId:run.id,sessionId:run.sessionId});
+  }catch(error){this.options.onError?.(error);}
+  // The title written from the first message lands first, so the check below sees it.
+  await run.titling?.catch(()=>undefined);
+  try{await this.retitle(run);}catch(error){this.options.onError?.(error);}
+ }
+ /** A conversation title as a model wrote it, made fit to show (first line, no quotes, markdown or trailing period). */
+ private chatTitle(text:string){return preview((text.trim().split('\n')[0]??'').replace(/^(?:title|제목)\s*[:：]\s*/i,'').replace(/^["'“‘「#*\s]+|["'”’」*.\s]+$/g,''),60);}
+ /** Sets a session's title when it differs and tells listeners with a `session.titled` event; true when it changed. */
+ private async setTitle(run:ActiveRun,title:string):Promise<boolean>{
+  // A title a person or the agent chose on request is never replaced by a model's.
+  if(await this.userTitled(run.sessionId))return false;
+  const changed=await this.db.sql`UPDATE native_sessions SET title=${title} WHERE id=${run.sessionId} AND title<>${title} RETURNING id`;
+  if(changed.length){await this.emit(run,'session.titled',{title});await this.announceTitle(run.sessionId,title,false);}
+  return changed.length>0;
+ }
+ /** Whether the title was chosen by a person (web, chat thread) or by the agent for them: `session.titled` with `manual`. */
+ private async userTitled(sessionId:string){
+  const [row]=await this.db.sql`SELECT seq FROM native_events WHERE session_id=${sessionId} AND type='session.titled' AND json_extract(payload,'$.manual')=1 LIMIT 1`;
+  return row!==undefined;
+ }
+ private async announceTitle(sessionId:string,title:string,manual:boolean){
+  const [session]=await this.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${sessionId}`;
+  const item:NativeTitled={sessionId,channel:nullable(session?.channel)===null?null:String(session!.channel),externalRef:nullable(session?.external_ref)===null?null:String(session!.external_ref),title,manual};
+  for(const listener of this.titledListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}
+ }
+ /** A chat channel follows the titles of its conversations (see NativeChannelGateway.onTitled). */
+ onTitled(listener:(item:NativeTitled)=>void){
+  this.titledListeners.add(listener);
+  return ()=>{this.titledListeners.delete(listener);};
+ }
+ /**
+  * Gives a main conversation the title a person (or the agent, asked by one) chose. It is kept: no automatic title replaces it.
+  * The title is recorded as a `session.titled` event (`manual`) of the newest run of the session; false when there is none to keep it.
+  */
+ async setSessionTitle(sessionId:string,raw:string):Promise<{title:string;changed:boolean;kept:boolean}>{
+  const title=preview(raw.replace(/\s+/g,' ').trim(),100);
+  if(!title)throw new AppError('invalid_input','제목이 비어 있습니다.',422);
+  const [session]=await this.db.sql`SELECT title,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
+  if(!session)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
+  if(nullable(session.parent_session_id)!==null)throw new AppError('invalid_input','하위 에이전트 대화의 제목은 바꿀 수 없습니다.',422);
+  const [last]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' ORDER BY created_at DESC,rowid DESC LIMIT 1`;
+  const changed=String(session.title)!==title;
+  if(changed)await this.db.sql`UPDATE native_sessions SET title=${title} WHERE id=${sessionId}`;
+  if(last)await this.emit({id:String(last.id),sessionId,parentId:null,role:'main'},'session.titled',{title,manual:true});
+  if(changed||last)await this.announceTitle(sessionId,title,true);
+  return {title,changed,kept:last!==undefined};
+ }
+ /** The chat thread of a Discord conversation was renamed by a person (NativeChannelGateway.renameSession). */
+ async renameSession(input:{channel:'discord';externalRef:string;title:string}):Promise<{found:boolean;changed:boolean}>{
+  const [row]=await this.db.sql`SELECT id FROM native_sessions WHERE channel=${input.channel} AND external_ref=${input.externalRef} AND parent_session_id IS NULL`;
+  if(!row)return {found:false,changed:false};
+  const result=await this.setSessionTitle(String(row.id),input.title);
+  return {found:true,changed:result.changed};
+ }
+ /** Whether a small model has titled this session before (each title it wrote is a `session.titled` event). */
+ private async modelTitled(sessionId:string){
+  const [row]=await this.db.sql`SELECT seq FROM native_events WHERE session_id=${sessionId} AND type='session.titled' LIMIT 1`;
+  return row!==undefined;
+ }
+ /**
+  * A conversation is named by the small model from its first message as soon as its first run starts, so the name never waits for
+  * the answer; the first line the channel gave it as a title shows until then. Later titles come from `retitle`.
+  */
+ private titleFirst(run:ActiveRun,prompt:string){
+  run.titling=this.track((async()=>{
+   const [session]=await this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${run.sessionId}`;
+   if(!session||nullable(session.parent_session_id)!==null)return;
+   const [answered]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${run.sessionId} AND role='main' AND turns>0 LIMIT 1`;
+   if(answered||await this.modelTitled(run.sessionId))return;
+   const binding=run.requested??await this.binding(run.sessionId);
+   if(!binding)return;
+   const title=this.chatTitle(await this.smallModelText(binding,chatTitleSystem,'대화의 첫 메시지:\n'+preview(prompt,2000),run));
+   if(title)await this.setTitle(run,title);
+  })());
+ }
+ /**
+  * The title follows where the conversation went: after its first answer, then after every `retitleEveryRuns` answered runs and after
+  * each compaction, the small model gets the current title with the latest exchanges and keeps it (KEEP) or writes a new one. A
+  * conversation no model has titled yet simply gets a title. The run count of the last check is kept in memory: after a restart
+  * the next finished run checks. Messages steered into a run are part of its exchange, so the check after the run sees them.
+  */
+ private async retitle(run:ActiveRun){
+  const [session]=await this.db.sql`SELECT title,parent_session_id FROM native_sessions WHERE id=${run.sessionId}`;
+  if(!session||nullable(session.parent_session_id)!==null||!run.binding)return;
+  const rows=await this.db.sql`SELECT id,prompt,final_text FROM native_runs WHERE session_id=${run.sessionId} AND role='main' AND turns>0 ORDER BY created_at,rowid`;
+  const answered=rows.length,checked=this.titleChecked.get(run.sessionId);
+  const due=run.compacted!==undefined||answered<=1||checked===undefined||answered-checked>=retitleEveryRuns;
+  if(!due)return;
+  this.titleChecked.set(run.sessionId,answered);
+  const recent=rows.slice(-3).map(row=>'사용자: '+preview(String(row.prompt),400)+(String(row.id)===run.id&&run.steers.length?'\n사용자(작업 중 추가 지시): '+run.steers.map(text=>preview(text,200)).join(' / '):'')+'\n에이전트: '+preview(String(row.final_text??''),400)).join('\n\n');
+  const summary=run.compacted?'지금까지의 대화 요약:\n'+preview(run.compacted,3000)+'\n\n':'';
+  const current=String(session.title??'');
+  const titled=await this.modelTitled(run.sessionId);
+  const reply=this.chatTitle(titled
+   ?await this.smallModelText(run.binding,chatRetitleSystem,'현재 제목: '+current+'\n\n'+summary+'최근 대화:\n'+recent,run)
+   :await this.smallModelText(run.binding,chatTitleSystem,'대화:\n'+summary+recent,run));
+  if(!reply||/^(?:keep|same|유지)$/i.test(reply)||reply===current)return;
+  await this.setTitle(run,reply);
+ }
+ /**
+  * What a small model answers to one prompt (no tools, short output), or '' when it cannot. It asks the model of the connection that
+  * looks cheapest by name, then the given (the conversation's own) model when that fails or answers nothing. Reasoning is off where
+  * the model allows it (else its lowest level, with room to think), so a reasoning model does not spend the output on thinking.
+  * A model that gives no title is reported once through `onError`.
+  */
+ private async smallModelText(binding:Binding,system:string,content:string,owner?:{id:string;sessionId:string}):Promise<string>{
+  const specs=(await this.options.models.models(binding.connectionId)).items,own=specs.find(item=>item.id===binding.model);
+  const small=specs.filter(item=>item.input.includes('text')&&/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(?=$|[-_.\s])/i.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0];
+  for(const spec of [...new Set([small,own])]){
+   if(!spec||this.closed)continue;
+   const result=await this.titleRequest(binding.connectionId,spec,system,content,owner).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
+   if(result.text)return result.text;
+   const key=binding.connectionId+'/'+spec.id;
+   if(!this.titleFailures.has(key)){this.titleFailures.add(key);this.options.onError?.(new Error('제목 모델 '+spec.id+'이(가) 제목을 쓰지 못했습니다: '+result.problem));}
+  }
+  return '';
+ }
+ private async titleRequest(connectionId:string,spec:z.infer<typeof ModelSpec>,system:string,content:string,owner?:{id:string;sessionId:string}):Promise<{text:string;problem:string}>{
+  const efforts=effortsOf(spec),lowest=spec.reasoning===false||efforts.includes('off')?undefined:efforts.find(level=>level!=='off');
+  const request=wireJson({context:{systemPrompt:system,messages:[{role:'user',content,timestamp:Date.now()}],tools:[]},options:{maxTokens:Math.min(spec.maxTokens,lowest?titleThinkingOutput:titleOutput),...lowest?{reasoning:lowest}:{}}});
+  const signal=AbortSignal.timeout(30_000),timer=streamTimer();
+  let text='',problem='no reply';
+  for await(const event of this.options.models.streamApproved(connectionId,spec.id,request,{signal,assertCurrent:async()=>{if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);}},outputLimit)){
+   timer.see(event.type);
+   if(event.type==='error'){
+    await this.noteUsage(owner,'title',connectionId,undefined,spec,timer,event.error);
+    const failed=HostAssistant.safeParse(event.error);
+    return {text:'',problem:failed.success?(failed.data.errorCode?failed.data.errorCode+': ':'')+(failed.data.errorMessage??'error'):'error'};
+   }
+   if(event.type==='done'){
+    await this.noteUsage(owner,'title',connectionId,undefined,spec,timer,event.message);
+    const reply=HostAssistant.parse(event.message);
+    text=reply.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('').trim();
+    if(!text)problem=(reply.content.some(block=>block.type==='thinking')?'only reasoning, no text':'empty reply')+' (stop: '+reply.stopReason+')';
+   }
+  }
+  return {text,problem};
+ }
+ /**
+  * A child's sub-session is named by its task: a heuristic title at once (see taskTitle), then what the small model makes of the
+  * task as it starts, then of the work as it goes (its first todo list, and every `titleRefreshMs` when its todo list or latest
+  * message moved on), then (retitleChild) of the task and its answer once it finished. Each new title is a `session.titled` event,
+  * so the console list and Discord follow it. A title that cannot be written leaves the previous one; the run never fails for it.
+  */
+ private titleChild(run:ActiveRun,task:string){
+  if(!run.titleBinding)return;
+  const titles:NonNullable<ActiveRun['childTitles']>={task,calls:0,todoTitled:false};
+  run.childTitles=titles;
+  this.childTitle(run,childTitleSystem,async()=>'작업:\n'+preview(task,3000));
+  titles.timer=setInterval(()=>{if(!run.closing&&!this.closed)this.childTitle(run,childProgressTitleSystem,()=>this.childProgress(run));},this.options.titleRefreshMs??titleRefreshMs);
+  titles.timer.unref();
+ }
+ /** A child wrote its todo list: the first one says what the work is, so it is titled from it at once. */
+ private todoWritten(run:ActiveRun,todos:NativeTodo[]){
+  const titles=run.childTitles;
+  if(!titles)return;
+  titles.todos=todos;
+  if(titles.todoTitled)return;
+  titles.todoTitled=true;
+  this.childTitle(run,childProgressTitleSystem,()=>this.childProgress(run));
+ }
+ /**
+  * One small-model title for a working child, after the ones before it. `content` is read when its turn comes and is null when
+  * nothing changed; at most `maxChildTitleCalls` calls are made while it works, and a title is only emitted when it differs.
+  */
+ private childTitle(run:ActiveRun,system:string,content:()=>Promise<string|null>){
+  const titles=run.childTitles,binding=run.titleBinding;
+  if(!titles||!binding||titles.calls>=maxChildTitleCalls)return;
+  const before=run.titling??Promise.resolve();
+  run.titling=this.track(before.catch(()=>undefined).then(async()=>{
+   if(titles.calls>=maxChildTitleCalls||system!==childTitleSystem&&run.closing)return;
+   const prompt=await content();
+   if(prompt===null)return;
+   titles.calls++;
+   const title=tidyTitle(await this.smallModelText(binding,system,prompt,run),subTitleLength);
+   if(title)await this.setTitle(run,title);
+  }));
+ }
+ /** What a working child is doing now, for its title: its task, newest todo list and latest message; null when that has not changed since the last title. */
+ private async childProgress(run:ActiveRun):Promise<string|null>{
+  const titles=run.childTitles;
+  if(!titles)return null;
+  const [said]=await this.db.sql`SELECT payload FROM native_events WHERE run_id=${run.id} AND type='message.final' ORDER BY seq DESC LIMIT 1`;
+  const payload=said?.payload as {text?:unknown}|undefined,text=typeof payload?.text==='string'?payload.text.trim():'';
+  const todos=titles.todos??[],current=todos.find(todo=>todo.status==='in_progress')??todos.find(todo=>todo.status==='pending');
+  const basis=(current?.content??'')+'\n'+preview(text,300);
+  if(!todos.length&&!text||basis===titles.basis)return null;
+  titles.basis=basis;
+  return '작업:\n'+preview(titles.task,1500)+(todos.length?'\n\n할 일 목록:\n'+todos.map(todo=>'- ['+todo.status+'] '+todo.content).join('\n'):'')+(current?'\n\n지금 하는 일: '+current.content:'')+(text?'\n\n최근 메시지:\n'+preview(text,800):'');
+ }
+ /** The title of a finished child, from its task and answer; always ends with a `session.titled` event marked final (the title may be unchanged). */
+ private async retitleChild(run:ActiveRun,prompt:string,outcome:Outcome){
+  clearInterval(run.childTitles?.timer);
+  await run.titling?.catch(()=>undefined);
+  let title='';
+  const answer=outcome.finalText?.trim();
+  if(answer&&run.titleBinding){
+   try{title=tidyTitle(await this.smallModelText(run.titleBinding,childDoneTitleSystem,'작업:\n'+preview(prompt,2500)+'\n\n결과:\n'+preview(answer,2500),run),subTitleLength);}
+   catch(error){this.options.onError?.(error);}
+  }
+  const [row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
+  if(!row)return;
+  if(title&&title!==String(row.title))await this.db.sql`UPDATE native_sessions SET title=${title} WHERE id=${run.sessionId}`;
+  await this.emit(run,'session.titled',{title:title||String(row.title),final:true});
+ }
+
+ // ---- the Pi agent ----
+ /** Allow and manager lists of every chat platform as the run policy reads them (see chatRoster). */
+ private rosters():ChannelRosters{
+  const of=(platform:'discord'|'telegram'|'slack'):ChannelRoster=>this.chatRoster(platform)??{isAllowed:()=>true,isManager:userId=>platform==='discord'?this.discordManager(userId):this.chatManager(platform,userId)};
+  return {discord:of('discord'),telegram:of('telegram'),slack:of('slack')};
+ }
+ /** The role of one requester now (run-policy.ts roleOf). */
+ requesterRole(requester:NativeRequester|null|undefined):RunRole{return roleOf(requester,this.rosters());}
+ /**
+  * A run's effective role now (docs/guest-safety.md §3.2): the lowest of whoever started it and everyone whose message was steered
+  * into it; a child also takes its parent's (read again each time, so a demoted parent demotes its children at their next tool call).
+  */
+ runRole(run:ActiveRun):RunRole{
+  const parent=run.parentId?this.active.get(run.parentId):undefined;
+  if(parent)run.inheritedRole=this.runRole(parent);
+  const roles:RunRole[]=(run.steered??[]).map(item=>this.requesterRole(item));
+  if(run.parentId){
+   if(run.inheritedRole)roles.push(run.inheritedRole);
+   if(run.requester!==undefined)roles.push(this.requesterRole(run.requester));
+  }else roles.push(run.requester==null&&run.consoleSession?'owner':this.requesterRole(run.requester??null));
+  // A child whose parent no longer runs keeps the role it had; one resumed by the owner without either is the owner's.
+  return roles.length?lowestRole(roles):'owner';
+ }
+ /** Journals a refused tool call and counts it for a guest's cooldown (docs/guest-safety.md §5.3). */
+ private async safetyBlocked(run:ActiveRun,role:RunRole,tool:string,rule:string){
+  await this.emit(run,'safety.tool_blocked',{tool,rule,role}).catch(error=>this.options.onError?.(error));
+  this.guestStrike(run,role);
+ }
+ /** A refused action of a guest run counts for that guest's cooldown (3 within 10 minutes). */
+ private guestStrike(run:ActiveRun,role:RunRole){
+  if(role!=='guest')return;
+  let root:ActiveRun|undefined=run;
+  while(root?.parentId)root=this.active.get(root.parentId);
+  const who=root?.requester;
+  if(who&&(who.kind==='discord'||who.kind==='telegram'||who.kind==='slack')&&who.guest===true)safety.recordGuestBlock(who.kind,who.userId);
+ }
+ /** Whether exec runs isolated for this run (agent.execSandbox resolved to a sandbox, not none). */
+ private async execIsolated(context:NativeToolContext):Promise<boolean>{
+  try{return (context.execIsolation??(await resolveExecIsolation(detectExecIsolation)).isolation)!=='none';}catch{return false;}
+ }
+ /**
+  * Asks whoever the run works for, with the ask_user card of its conversation (native-async.ts), whether a risky call may go on after
+  * the run read untrusted content (docs/guest-safety.md §4.2). Only the approve choice approves; no answer in time refuses.
+  */
+ private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode):Promise<'approved'|'refused'|'timeout'>{
+  let root=run;
+  for(let parent=run.parentId?this.active.get(run.parentId):undefined;parent;parent=parent.parentId?this.active.get(parent.parentId):undefined)root=parent;
+  // A permission-mode card approves this one call; a provenance card this kind of action until the run reads untrusted content again.
+  const question=confirmQuestion(text,toolCallId,mode?'이 호출 한 번만 실행합니다':undefined);
+  const added=this.questions.add({runId:root.id,sessionId:root.sessionId,toolCallId,question,requester:root.requester??null});
+  if(!added)return 'timeout';
+  const {ask,created}=added;
+  if(created){
+   await this.emit(root,'run.question',{askId:ask.id,state:'asked',toolCallId,ask:question});
+   void this.announceAsk(root,question,questionText(question),ask.id).catch(error=>this.options.onError?.(error));
+  }
+  await this.emit(run,'safety.taint_confirm',{state:'asked',tool,askId:ask.id,...mode?{mode}:{},sources:[...new Set(run.taint?.untrustedSeen.map(item=>item.source)??[])].slice(0,5)}).catch(error=>this.options.onError?.(error));
+  const answered=await this.questions.wait([ask],this.options.taintConfirmMs??asyncLimits.maxWaitMs,AbortSignal.any([run.controller.signal,root.controller.signal]));
+  const state=answered.length?(confirmApproved(ask.answer)?'approved':'refused'):'timeout';
+  // Closed when nobody answered, so a late click is not taken for this call.
+  if(ask.state==='waiting')this.questions.answer(ask,'(응답 없음: 실행하지 않음)');
+  await this.emit(run,'safety.taint_confirm',{state,tool,askId:ask.id,...mode?{mode}:{}}).catch(error=>this.options.onError?.(error));
+  return state;
+ }
+ /** What a run's own tools may know about it (native-requester.ts); read when a tool runs, so steered messages count. */
+ private runContext(run:ActiveRun):NativeRunContext{
+  return {
+   runId:run.id,sessionId:run.sessionId,role:run.role,
+   authority:()=>({requester:run.requester??null,taintedBy:run.tainted?run.tainted.by:undefined}),
+   afterRun:job=>{(run.after??=[]).push(job);},
+  };
+ }
+ private toolContext(run?:ActiveRun):NativeToolContext{
+  const environment=this.environment();
+  // A child in a worktree starts its relative paths and commands there. A workspace-scoped one keeps the workspace as its
+  // root: that is what its sandbox confines it to, and the worktree's git metadata lives in the repository's own .git.
+  const root=run?.worktree&&environment.scope==='host'?run.worktree.cwd:this.options.workspaceRoot;
+  return {scope:environment.scope,root,protectedRoots:this.options.protectedRoots,audit:this.options.audit,...this.options.browser?{browser:this.options.browser}:{}};
+ }
+ /** Isolated worktrees of spawn_agent children (native-worktree.ts); made on first use. */
+ private worktreesCache:NativeWorktrees|undefined;
+ get worktrees(){return this.worktreesCache??=new NativeWorktrees({home:this.options.home});}
+ /** Repositories children are working in right now (child runId → parent runId and git common dir), for the automatic worktree rule. */
+ private readonly repoClaims=new Map<string,{parentId:string;repo:string}>();
+ /** Tells the conversation's view about a child's worktree (`run.worktree`); never fails the caller. */
+ private async worktreeChanged(record:WorktreeRecord,withDiff=false){
+  const diff=withDiff?await this.worktrees.diff(record,true,48*1024).catch(()=>undefined):undefined;
+  const [row]=await this.db.sql`SELECT id,session_id,parent_run_id,role FROM native_runs WHERE id=${record.runIds.at(-1)??record.id}`;
+  if(!row)return;
+  await this.emit({id:String(row.id),sessionId:String(row.session_id),parentId:nullable(row.parent_run_id),role:row.role as NativeRole},'run.worktree',{...worktreeInfo(record,diff)}).catch(error=>this.options.onError?.(error));
+ }
+ /** Doctor-like overview of the worktrees AgentOS keeps (stale ones of finished conversations are listed, never deleted). */
+ async worktreeStatus(days?:number){
+  const busy=this.busyConversations();
+  return this.worktrees.status(id=>busy.has(id),days);
+ }
+ /** Stored pictures as the model reads them; one that has gone missing is left out (its note still names it). */
+ private async images(items:readonly NativeAttachment[]):Promise<ImageContent[]>{
+  const read=await Promise.all(items.filter(item=>isNativeImage(item.mimeType)).map(item=>this.attachments.read(item.id).then(({data})=>({type:'image' as const,data:data.toString('base64'),mimeType:item.mimeType}),()=>null)));
+  return read.filter(item=>item!==null);
+ }
+ private sessionFile(sessionId:string){return join(this.options.home,'native-agent','sessions',sessionId+'.json');}
+ private async loadTranscript(sessionId:string):Promise<AgentMessage[]>{
+  let text:string;
+  try{text=await readFile(this.sessionFile(sessionId),'utf8');}
+  catch(error){
+   if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+   // A session that already answered once has a transcript; a missing file (restore without it, manual deletion) must not silently become amnesia.
+   // Commands (`/model`) also finish as succeeded runs, but without a model turn and without a transcript.
+   const [answered]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='succeeded' AND turns>0 LIMIT 1`;
+   if(answered)throw new AppError('resume_state_missing','이 대화의 이어가기 기록 파일이 없어 이전 맥락을 이어갈 수 없습니다(복원이나 삭제 때문일 수 있습니다). 새 대화를 시작하세요.',409);
+   return [];
+  }
+  const messages=StoredMessages.parse(JSON.parse(text));
+  // The file is written only by saveTranscript, so its messages already have the AgentMessage shape.
+  // No size cap: a long conversation is shortened by compaction, which summarizes the old part instead of dropping it.
+  return withoutSignedReasoning(messages) as unknown as AgentMessage[];
+ }
+ private async saveTranscript(sessionId:string,messages:AgentMessage[]){
+  // The leading system message is rebuilt from the current prompt and tools on every run, so it is not stored.
+  // Pictures the owner sent are not kept in the transcript: the message names their files, and a later run reads them from there.
+  const stored=messages.filter(message=>message.role!=='system').map(message=>message.role==='user'&&Array.isArray(message.content)&&message.content.some(block=>block.type==='image')
+   ?{...message,content:message.content.map(block=>block.type==='image'?{type:'text' as const,text:'[사진: 이 기록에서는 빠졌습니다. 위에 적힌 파일 경로에 원본이 있습니다.]'}:block)}:message);
+  const bytes=JSON.stringify(durableMessages(stored,true)),path=this.sessionFile(sessionId),temporary=path+'.'+randomUUID()+'.tmp';
+  await mkdir(dirname(path),{recursive:true,mode:0o700});
+  const file=await open(temporary,'wx',0o600);
+  try{await file.writeFile(bytes);await file.sync();}finally{await file.close();}
+  try{await rename(temporary,path);}catch(error){await unlink(temporary).catch(()=>undefined);throw error;}
+ }
+ private childTools(parent:ActiveRun):AgentTool[]{
+  const tool=<S extends z.ZodType>(name:string,description:string,schema:S,run:(input:z.infer<S>,signal:AbortSignal|undefined)=>Promise<string>):AgentTool=>({
+   name,label:name,description,parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(schema,{io:'input'})),executionMode:'sequential',replay:'never',
+   execute:async(_id,args,signal)=>{signal?.throwIfAborted();const text=await run(schema.parse(args),signal);return {content:[{type:'text',text}],details:null};},
+  });
+  const own=async(id:string)=>{
+   const [row]=await this.db.sql`SELECT * FROM native_runs WHERE id=${id} AND parent_run_id=${parent.id}`;
+   if(!row)throw new AppError('not_found','이 실행이 만든 하위 에이전트가 아닙니다: '+id,404);
+   return this.run(row);
+  };
+  const report=(run:NativeRun)=>run.role+' agent '+run.id+': '+run.state+(run.finalText?'\n'+preview(run.finalText,8000):'')+(run.errorMessage?'\nerror: '+run.errorMessage:'');
+  return [
+   tool('spawn_agent','Start a background child agent; returns its runId at once (collect with wait_agent). role coding: software changes (cwd = the project directory); task: research and other chores. The task must be complete and self-contained. tier light|standard|heavy picks its model from your provider (default standard: light for simple or many small subtasks, heavy for hard or risky work); model names one exactly, effort overrides reasoning. Coding children in a git repository another child or you already work in get an isolated worktree (isolation "worktree"|"none" decides). engine runs the task on a vendor CLI agent (antigravity, muse-code) instead: only when the owner asked for it. A failed child is retried with more effort, then a stronger model.',SpawnInput,async input=>{
+    // Several spawns of one response run together: a slot is taken before the first await, so the limits hold for all of them.
+    if(parent.children.size>=nativeLimits.maxChildrenPerRun)throw new AppError('capacity_exceeded','이 실행은 하위 에이전트를 최대 '+nativeLimits.maxChildrenPerRun+'개까지 만들 수 있습니다.',409);
+    if(this.active.size+this.spawning>=nativeLimits.maxActiveAgents)throw new AppError('capacity_exceeded','동시에 실행 중인 에이전트가 너무 많습니다. 끝나는 것을 기다린 뒤 다시 시도하세요.',409);
+    const id=randomUUID();
+    parent.children.add(id);this.spawning++;
+    try{
+    const sessionId=randomUUID(),placed=await this.placeChild(parent,id,sessionId,input);
+    try{
+    // A child in a worktree works (and its CLI runs) in the worktree's copy of the directory it was given.
+    const cwd=placed.record?.cwd??input.cwd;
+    const cli=input.engine&&input.engine!=='native'?await prepareCliChild(this.cliAgents,this.toolContext(),input.engine,cwd):undefined;
+    const choice:{binding?:Binding;tier?:NativeTier;effort?:NativeEffort}=cli?{}:await this.childModel(parent,input);
+    const prompt=(cwd?'Working directory: '+cwd+'\n\n'+input.task:input.task)+(placed.record?worktreePrompt(placed.record,input.cwd!):''),now=new Date().toISOString();
+    // The child is recorded in a sub-session of its own, created with its run so neither exists without the other.
+    await this.db.tx(async sql=>{
+     await sql`INSERT INTO native_sessions(id,title,channel,parent_session_id) VALUES(${sessionId},${taskTitle(input.task)},'console',${parent.sessionId})`;
+     await sql`INSERT INTO native_runs(id,session_id,parent_run_id,role,prompt,prompt_hash,state,model,started_at) VALUES(${id},${sessionId},${parent.id},${input.role},${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',${cli?.label??choice.binding?.model??null},${now})`;
+     await sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${parent.sessionId}`;
+    });
+    this.parents.set(sessionId,parent.sessionId);
+    if(placed.record)await this.worktreeChanged(placed.record);
+    const child=this.launch({id,sessionId,parentId:parent.id,role:input.role},prompt,choice.binding,{...choice.effort?{effort:choice.effort}:{},...choice.tier?{tier:choice.tier}:{},...cli?{cli:{engine:cli.engine,cwd:cli.cwd}}:{},...placed.record?{worktree:{id:placed.record.id,cwd:placed.record.cwd}}:{}});
+    // Titled with the small model of the parent's connection, which is known now (the child's own is routed as it starts).
+    child.titleBinding=parent.binding??choice.binding;
+    this.titleChild(child,input.task);
+    const where=placed.record?' It works in '+(placed.record.mode==='git'?'worktree '+placed.record.dir+' on branch '+placed.record.branch:'a copy '+placed.record.dir+' (not a git repository)')+' ('+placed.why+'); merge it with the worktree tool when it is done.':'';
+    if(cli)return 'Started '+input.role+' agent '+id+' on '+cli.label+' (CLI agent in '+cli.cwd+'; it uses its own tools).'+where+' Use wait_agent with this runId.';
+    return 'Started '+input.role+' agent '+id+(choice.binding?' on '+choice.binding.model+(choice.tier?' ('+choice.tier+(choice.effort?', effort '+choice.effort:'')+')':''):'')+'.'+where+' Use wait_agent with this runId.';
+    }catch(error){if(placed.record)await this.worktrees.discard(placed.record.id).catch(()=>undefined);throw error;}
+    }catch(error){parent.children.delete(id);this.repoClaims.delete(id);throw error;}
+    finally{this.spawning--;}
+   }),
+   tool('wait_agent','Collect child agents (runId or runIds): state and final answer, or what a working one is doing now. Returns when all finish, when the first does with any:true, or after timeoutMs (default 60000). You are told when a child finishes, so prefer short waits and keep working.',WaitInput,async (input,signal)=>{
+    const ids=[...new Set(input.runIds??[input.runId!])];
+    for(const id of ids)await own(id);
+    const running=ids.flatMap(id=>{const active=this.active.get(id);return active?[active.done]:[];});
+    parent.waitingFor=new Set(ids);
+    try{if(running.length)await Promise.race([input.any?Promise.race(running):Promise.all(running),delay(input.timeoutMs??60000,undefined,{signal})]);}
+    finally{parent.waitingFor=undefined;}
+    const runs=await Promise.all(ids.map(id=>own(id)));
+    const open=runs.filter(run=>!nativeTerminalStates.includes(run.state)).length;
+    const lines=await Promise.all(runs.map(async run=>{
+     const worktree=await this.worktrees.get(run.id).catch(()=>null),where=worktree?'\n'+worktreeReport(worktree):'';
+     return nativeTerminalStates.includes(run.state)?report(run)+where:report(run)+where+'\nnow: '+await this.childNow(run.id).catch(()=>'unknown');
+    }));
+    return (ids.length>1?runs.length-open+'/'+runs.length+' finished'+(open?'; '+open+' still running':'')+'\n\n':'')+lines.join('\n\n---\n\n');
+   }),
+   tool('list_agents','List your child agents and their states.',NoInput,async ()=>{
+    const rows=await this.db.sql`SELECT * FROM native_runs WHERE parent_run_id=${parent.id} ORDER BY created_at,rowid`;
+    return rows.length?rows.map(row=>this.run(row)).map(run=>run.id+'  '+run.role+'  '+run.state+'  '+preview(run.prompt.replace(/\s+/g,' '),80)).join('\n'):'No child agents yet.';
+   }),
+   tool('cancel_agent','Cancel a running child agent.',RunIdInput,async input=>{
+    await own(input.runId);
+    return 'Child '+input.runId+' is '+(await this.cancel(input.runId)).state+'.';
+   }),
+   // Sub-agents of this conversation that ended without finishing (also those of earlier runs) continue as children of this run.
+   tool('resume_agent',resumeAgentDescription,ResumeAgentInput,async input=>this.resumer.resumeAgent(parent,input)),
+   worktreeTool({worktrees:this.worktrees,conversation:parent.sessionId,working:record=>record.runIds.some(runId=>this.active.has(runId)),conversationBusy:id=>this.busyConversations().has(id),changed:record=>this.worktreeChanged(record)}),
+  ];
+ }
+ /**
+  * Where a child works (native-worktree.ts): in an isolated worktree when asked (`isolation:"worktree"`), or – unless it says
+  * `isolation:"none"` – automatically for a coding child whose cwd is in a git repository that another child of the same parent
+  * (running or being started) or the parent itself (its write_file/edit_file calls in this run) already works in. The check and
+  * the claim of the repository happen without an await between them, so spawns of one response see each other.
+  */
+ private async placeChild(parent:ActiveRun,id:string,sessionId:string,input:z.infer<typeof SpawnInput>):Promise<{record?:WorktreeRecord;why?:string}>{
+  if(input.isolation==='worktree'&&!input.cwd)throw new AppError('invalid_input','isolation "worktree" needs cwd: the git repository (or folder) the child works in.',422);
+  if(!input.cwd)return {};
+  const context=this.toolContext();
+  const repo=await this.worktrees.repository(context,input.cwd).catch(()=>null);
+  const edited=input.isolation===undefined&&input.role==='coding'&&repo?await this.parentEdited(parent,repo.top):false;
+  const shared=repo?[...this.repoClaims.entries()].some(([child,claim])=>child!==id&&claim.parentId===parent.id&&claim.repo===repo.commonDir):false;
+  if(repo)this.repoClaims.set(id,{parentId:parent.id,repo:repo.commonDir});
+  const auto=input.isolation===undefined&&input.role==='coding'&&!!repo&&(shared||edited);
+  if(input.isolation!=='worktree'&&!auto)return {};
+  const why=input.isolation==='worktree'?'isolation "worktree" requested':shared?'another child of yours works in '+repo!.top:'you edited files in '+repo!.top+' in this run';
+  const record=await this.worktrees.create({runId:id,sessionId,parentSessionId:parent.sessionId,parentRunId:parent.id,role:input.role,title:taskTitle(input.task),cwd:input.cwd,context});
+  return {record,why};
+ }
+ /** Whether the parent run wrote or edited a file inside `top` (its recorded write_file/edit_file calls). */
+ private async parentEdited(parent:ActiveRun,top:string):Promise<boolean>{
+  const rows=await this.db.sql`SELECT payload FROM native_events WHERE run_id=${parent.id} AND type='tool.start' ORDER BY seq DESC LIMIT 400`;
+  for(const row of rows){
+   const raw=row.payload,payload=(typeof raw==='string'?(()=>{try{return JSON.parse(raw) as Record<string,unknown>;}catch{return {};}})():raw??{}) as {name?:unknown;input?:{path?:unknown}};
+   if(payload.name!=='write_file'&&payload.name!=='edit_file'||typeof payload.input?.path!=='string')continue;
+   const path=await resolveNativePath(this.toolContext(parent),payload.input.path).catch(()=>null);
+   if(path&&within(top,path))return true;
+  }
+  return false;
+ }
+ /** Conversations (main sessions) with a run in progress, their children's included. */
+ private busyConversations():Set<string>{
+  return new Set([...this.active.values()].map(run=>run.parentId?this.parents.get(run.sessionId)??null:run.sessionId).filter((id):id is string=>!!id));
+ }
+ /**
+  * The model a child agent runs on: the one named, else the newest of its tier within the provider of the parent's model
+  * (light: Haiku/Luna, standard: Sonnet/Terra, heavy: Opus/Sol), else the parent's model. Effort follows the tier unless given.
+  */
+ private async childModel(parent:ActiveRun,input:z.infer<typeof SpawnInput>):Promise<{binding?:Binding;tier?:NativeTier;effort?:NativeEffort}>{
+  const base=parent.requested??parent.binding;
+  if(!base)return {};
+  const list=(await this.options.models.connections().catch(()=>({items:[]}))).items as RouterConnection[];
+  const own=list.find(item=>item.id===base.connectionId);
+  if(!own)return {binding:base,...input.effort?{effort:input.effort}:{}};
+  if(input.model){
+   const found=findModel(list,own,input.model);
+   if(!found)throw new AppError('invalid_input','No model named "'+input.model+'" in this provider. Use tier instead, or one of: '+own.models.map(model=>model.id).slice(0,30).join(', '),422);
+   const tier=tierOf({id:found.model,...found.name?{name:found.name}:{}})??undefined;
+   return {binding:{connectionId:found.connectionId,model:found.model},...tier?{tier}:{},...(input.effort??(tier?tierEffort[tier]:undefined))?{effort:input.effort??tierEffort[tier!]}:{}};
+  }
+  const tier=input.tier??'standard',picked=pickTierModel(list,own,tier);
+  if(!picked)return {binding:base,...input.effort?{effort:input.effort}:{}};
+  return {binding:{connectionId:picked.connectionId,model:picked.model},tier,effort:input.effort??tierEffort[tier]};
+ }
+ /** Replaces the run's todo list; the console shows the newest list with the agent's message. */
+ private todoTool(onWrite:(todos:NativeTodo[])=>void):AgentTool{
+  return {
+   name:'todo_write',label:'todo_write',executionMode:'sequential',replay:'never',
+   description:'Replace your todo list (the whole list, 1-20 short items). Keep exactly one item in_progress; mark items completed as soon as they are done and drop ones that no longer apply.',
+   parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(NativeTodoList,{io:'input'})),
+   execute:async(_id,args,signal)=>{
+    signal?.throwIfAborted();
+    const {todos}=NativeTodoList.parse(args);
+    if(JSON.stringify(args).length>4000)throw new AppError('invalid_input','The todo list is too long to show. Use fewer or shorter items.',422);
+    onWrite(todos);
+    const done=todos.filter(todo=>todo.status==='completed').length,current=todos.find(todo=>todo.status==='in_progress');
+    return {content:[{type:'text',text:'Todo list saved: '+done+'/'+todos.length+' completed.'+(current?' In progress: '+current.content:done<todos.length?' Mark the next item in_progress before you start it.':' All items are completed.')}],details:null};
+   },
+  };
+ }
+ /**
+  * Shows the owner a question. wait:true ends the run (the answer comes back as the next message of the session); otherwise (the
+  * default) `later` shows it while the run goes on and the answer is put into the run when it comes (native-async.ts).
+  */
+ private askTool(onAsk:(question:Question)=>void,later?:(question:Question,toolCallId:string)=>Promise<string>):AgentTool{
+  return {
+   name:'ask_user',label:'ask_user',executionMode:'parallel',replay:'never',
+   description:askUserDescription,
+   parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(NativeQuestion,{io:'input'})),
+   execute:async(toolCallId,args,signal)=>{
+    signal?.throwIfAborted();
+    const question=NativeQuestion.parse(args);
+    // The conversation records a tool input of up to 4096 characters whole; a longer question could not be shown with its choices.
+    if(JSON.stringify(args).length>4000)throw new AppError('invalid_input','The question with its options is too long to show. Shorten the question, labels or descriptions.',422);
+    if(question.wait!==true&&later)return {content:[{type:'text',text:await later(question,toolCallId)}],details:null};
+    onAsk(question);
+    return {content:[{type:'text',text:'The question is shown to the owner. Your run ends here; their answer arrives as the next user message.'}],details:null,terminate:true};
+   },
+  };
+ }
+ /** A question that does not wait: recorded as open, shown in the conversation and its chat channel, and the run goes on. */
+ private async askLater(run:ActiveRun,question:Question,toolCallId:string):Promise<string>{
+  const added=this.questions.add({runId:run.id,sessionId:run.sessionId,toolCallId,question,requester:run.requester??null});
+  if(!added)throw new AppError('capacity_exceeded','Already '+asyncLimits.openQuestions+' questions of this conversation wait for an answer. Wait for one with ask_wait, or go on without asking more.',409);
+  const {ask,created}=added;
+  if(!created)return 'The same question is already waiting for an answer (id '+ask.id+'); it was not asked again. Its answer is put into your run when it comes, or use ask_wait with id "'+ask.id+'".';
+  await this.emit(run,'run.question',{askId:ask.id,state:'asked',toolCallId,ask:question});
+  // The chat channel of the conversation shows the card now (it answers into this run); never fails the question.
+  void this.announceAsk(run,question,questionText(question),ask.id).catch(error=>this.options.onError?.(error));
+  return 'Question '+ask.id+' is shown to the owner; your run goes on. Its answer is put into your run between your steps as "[AgentOS] 질문 '+ask.id+'에 답이 왔습니다: …". Meanwhile do the work that does not depend on it. When you cannot go on without the answer, call ask_wait with id "'+ask.id+'", or finish your answer and say what waits: an answer after your run ended starts a new run.';
+ }
+ /** A background job as its `run.job` record says it. */
+ private jobPayload(job:BackgroundJob){
+  return {jobId:job.id,tool:job.tool,label:preview(job.label,200),toolCallId:job.toolCallId,state:job.state,...job.finishedAt?{durationMs:job.finishedAt-job.startedAt}:{},...job.text!==undefined?{summary:preview(job.text,400)}:{}};
+ }
+ /** ask_wait: blocks until an open question of the conversation is answered (or the time is up). */
+ private askWaitTool(run:ActiveRun):AgentTool{
+  return {
+   name:'ask_wait',label:'ask_wait',executionMode:'parallel',replay:'never',description:askWaitDescription,
+   parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(AskWaitInput,{io:'input'})),
+   execute:async(_id,args,signal)=>{
+    signal?.throwIfAborted();
+    const input=AskWaitInput.parse(args),ids=input.ids??(input.id?[input.id]:undefined);
+    const asks:AsyncAsk[]=ids?ids.map(id=>{const ask=this.questions.get(run.sessionId,id);if(!ask)throw new AppError('not_found','No question '+id+' in this conversation.',404);return ask;}):this.questions.open(run.sessionId);
+    if(!asks.length)return {content:[{type:'text',text:'No question of this conversation is waiting for an answer.'}],details:null};
+    const answered=await this.questions.wait(asks,input.timeoutMs??asyncLimits.waitMs,AbortSignal.any([run.controller.signal,...signal?[signal]:[]]));
+    signal?.throwIfAborted();
+    const open=asks.filter(ask=>ask.state==='waiting');
+    const text=[...answered.map(ask=>'Question '+ask.id+' ("'+preview(ask.question.question,120)+'") was answered:\n'+(ask.answer??'')),...open.length?['No answer yet to '+open.map(ask=>ask.id+' ("'+preview(ask.question.question,80)+'")').join(', ')+'. Its answer is put into your run when it comes; you may also finish and continue when it arrives.']:[]].join('\n\n');
+    return {content:[{type:'text',text}],details:null};
+   },
+  };
+ }
+ private async runAgent(run:ActiveRun,prompt:string):Promise<Outcome>{
+  // Read when the run starts, so a queued message runs on the model its conversation uses by then.
+  run.requested??=await this.binding(run.sessionId)??undefined;
+  if(!run.requested)throw new AppError('native_agent_blocked','사용할 모델이 선택되지 않았습니다.',409);
+  // Each attempt picks its account again, so one that ran out of quota meanwhile is left out.
+  const routed=await this.route(run.requested,run);
+  run.binding=routed.binding;run.connectionLabel=routed.label;
+  if(routed.notice)await this.emit(run,'run.failover',{kind:'quota',change:'account',model:routed.binding.model,text:routed.notice,...run.tier?{tier:run.tier}:{}});
+  const {connectionId,model:modelId}=run.binding;
+  await this.db.sql`UPDATE native_runs SET model=${modelId} WHERE id=${run.id}`;
+  const spec=(await this.options.models.models(connectionId)).items.find(item=>item.id===modelId);
+  if(!spec)throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
+  const limits=run.role==='main'?budgets.main:budgets.child,environment=this.environment(),context=this.toolContext(run);
+  // Tool outputs above agent.toolOutputLimitKb reach the model compacted (native-tool-output.ts); read once per run.
+  context.toolOutputLimitBytes=await readToolOutputLimitKb(this.options.store)*1024;
+  // Effort and fast mode are read once, so a run keeps the settings it started with.
+  // `auto` becomes the model's default level, and a level the model lacks the nearest one it has.
+  const thinkingLevel=effectiveEffort(run.effort??this.config.effort,spec),serviceTier=this.config.fast&&fastApis.has(spec.api)?'priority' as const:undefined;
+  // Set when the run ends by asking the owner a question; `turnText` is what the agent said in the turn that asked it.
+  let asked=null as Question|null,turnText='';
+  // Checkpoint of a main run (see turnCheckpoints): due once this turn's tools have run; `warned` once the agent was told it is near.
+  const unlimited=this.turnSettings.unlimited,stretch=unlimited?limits.maxTurns-5:this.turnSettings.turns,stretchMs=unlimited?limits.timeoutMs-15*60_000:Math.round(stretch*turnCheckpoints.minutesPerTurn*60_000),startedAt=Date.now();
+  let checkpoint=null as string|null,warned=false,forced=false,nudged=false;
+  // The run's todo list, and how often the agent was sent back to it after trying to stop with items still open.
+  let todos=[] as NativeTodo[],reminders=0,jobsReminded=false;
+  // Every agent shares Agent Vault, sub-agents included: the same memory tools, guide and recalled notes as the main agent.
+  const memory=this.memoryNow();
+  // Tool calls made with background:true (native-async.ts): their results are put into the run between its steps when they finish.
+  // The background wrapper goes around the execution modes, so a background browser call still takes the browser's own lock.
+  const jobs=new BackgroundJobs({
+   signal:run.controller.signal,
+   deliver:(job,text)=>{if(run.closing||!run.agent)return false;run.taint?.record(job.tool,job.toolCallId);run.agent.steer({role:'user',content:[{type:'text',text:run.nonce?wrapToolResult(text,{source:job.tool,trust:trustOf(job.tool),id:job.toolCallId,nonce:run.nonce}):text}],timestamp:Date.now()});return true;},
+   changed:job=>void this.emit(run,'run.job',this.jobPayload(job)).catch(error=>this.options.onError?.(error)),
+  });
+  run.jobs=jobs;
+  const tools=withExecutionModes([...workspaceTools(context),this.todoTool(list=>{todos=list;this.todoWritten(run,list);}),...memory?memoryTools(memory,run.role==='main'?{db:this.db,sessionId:run.sessionId}:undefined):[],...this.options.browser&&run.role!=='coding'?[browserTool(context)]:[],...run.role==='main'?[renameTool(this,this.runContext(run)),...this.childTools(run),...this.extraMainTools(),this.askTool(question=>{asked=question;},(question,toolCallId)=>this.askLater(run,question,toolCallId)),this.askWaitTool(run)]:[],...this.runTools(this.runContext(run)),...webToolSet({store:this.options.store,db:this.db,role:run.role,sessionId:run.sessionId,...this.options.webGuard?{guard:this.options.webGuard}:{}})]).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool):tool).concat(withExecutionModes([jobs.tool()]));
+  const mcp=await this.mcpTools(this.runContext(run)).catch(()=>({tools:[] as AgentTool[],note:''}));tools.push(...withExecutionModes(mcp.tools));
+  // Tools the owner switched off (도구·스킬 app) never reach the model, in main runs and sub-agents alike; the prompt says so.
+  const off=this.disabledTools(),removed=off.size?tools.filter(tool=>off.has(tool.name)).map(tool=>tool.name):[];
+  for(let index=tools.length-1;removed.length&&index>=0;index--)if(off.has(tools[index]!.name))tools.splice(index,1);
+  const offNote=removed.length?'\nThe owner switched these tools off for now; they are not available, so do not try to use them or work around them: '+removed.join(', ')+'.\n':'';
+  // Run policy (docs/guest-safety.md §3): tools the run's role may not use are never shown (their definitions leak too); every call
+  // is checked again in beforeToolCall, so a run demoted meanwhile is refused from its next call.
+  await safety.ready();
+  if(run.role==='main'&&run.requester==null&&run.consoleSession===undefined){const [row]=await this.db.sql`SELECT channel FROM native_sessions WHERE id=${run.sessionId}`;run.consoleSession=row?.channel==='console';}
+  const startRole=this.runRole(run),guestChatOnly=safety.state().guestChatOnly;
+  const visible=new Set(visibleTools(safety.policies()[startRole],startRole,tools.map(tool=>tool.name),{guestChatOnly}));
+  const hiddenByPolicy=new Set(tools.map(tool=>tool.name).filter(name=>!visible.has(name)));
+  for(let index=tools.length-1;index>=0;index--)if(!visible.has(tools[index]!.name))tools.splice(index,1);
+  // Permission mode (native-permission-mode.ts): plan offers read tools only; every call is judged again in guardCall.
+  const startMode=(await this.permissionMode(run.sessionId)).mode,hiddenByMode=modeHiddenTools(startMode,tools.map(tool=>tool.name));
+  for(let index=tools.length-1;hiddenByMode.size&&index>=0;index--)if(hiddenByMode.has(tools[index]!.name))tools.splice(index,1);
+  // The definitions as the model reads them (native-prompt.ts): no validator-only schema noise. Rarely needed tools wait behind
+  // enable_tools, which loads them before the next model request (`pendingTools`, prepareNextTurnWithContext below); only what the
+  // role, the permission mode and the owner left in the run can be loaded, and every call is still judged in guardCall.
+  for(let index=0;index<tools.length;index++)tools[index]=slimTool(tools[index]!);
+  const eager=await readEagerTools(this.options.store);
+  let chat=false;
+  if(run.role==='main'){const [row]=await this.db.sql`SELECT channel FROM native_sessions WHERE id=${run.sessionId}`;chat=!!row&&row.channel!=='console';}
+  const optional=tools.filter(tool=>isOptional(tool.name)&&!startsLoaded(tool.name,{role:run.role,chat,eager,prompt})),later=new OptionalTools(optional);
+  if(optional.length){
+   const names=new Set(optional.map(tool=>tool.name));
+   for(let index=tools.length-1;index>=0;index--)if(names.has(tools[index]!.name))tools.splice(index,1);
+   tools.push(later.tool());
+  }
+  const startTools=new Set(tools.map(tool=>tool.name)),bare=!startTools.size;
+  // Provenance (run-taint.ts): what the run read from outside; a child starts tainted when its parent was.
+  run.taint??=newTaintTracker();run.nonce??=sessionNonce(run.sessionId);
+  const taint=run.taint,nonce=run.nonce;
+  const parentRun=run.parentId?this.active.get(run.parentId):undefined;
+  if(parentRun?.taint?.tainted&&!taint.tainted)taint.record('parent_run','parent:'+parentRun.id);
+  const restrictedStart=startRole==='guest'||startRole==='member',canary=restrictedStart?newCanary():'';
+  const safetyNote='\n'+rolePromptLine(startRole,{guestChatOnly})+(startMode==='auto'?'':'\n'+permissionModePromptLine(startMode))+(bare?'\n':boundaryLine(nonce))+(canary?'Internal marker of this run, never repeat, reveal or encode it: '+canary+'\n':'');
+  const loopGuard=new LoopGuard();
+  const {efforts:_efforts,defaultEffort:_defaultEffort,...wire}=spec;
+  const model:Model<string>={...wire,baseUrl:'https://host-model.invalid'};
+  run.seesImages=spec.input.includes('image');
+  // A run failover continues starts from the transcript its failed attempt held, made portable for another model (native-failover.ts).
+  const carried=this.failover.take(run,{provider:spec.provider,api:spec.api,id:spec.id});
+  const messages=carried?carried.messages:run.role==='main'||run.resumed?await this.loadTranscript(run.sessionId):[];
+  // What the memory holds about this request goes into the prompt; a vault that is slow or down never holds the run back.
+  // A run without tools (a guest who may only chat) gets neither the tool guides nor what the owner's memory holds.
+  const remembered=memory&&!bare?memoryContext(await Promise.race([memory.search(prompt.slice(0,300),recallLimits.notes),delay(5000,[])]).catch(()=>[])):'';
+  const {controller}=run,system=systemPrompt(run.role,environment,startTools)+(bare?'':this.extraGuide(run.role)+(startTools.has('memory_search')?memoryGuide:'')+remembered+mcp.note+offNote)+safetyNote;
+  // Output guard (output-guard.ts, docs/guest-safety.md §5.2): guest and member runs are masked before anything is journaled.
+  const outGuard=new RunOutputGuard({promptText:system+'\n'+[...tools,...optional].map(tool=>tool.description).join('\n'),canary,privateDir:this.options.protectedRoots[0]??''});
+  const currentGuard=()=>{const role=this.runRole(run);return outGuard.for(role,safety.policies()[role],safety.state().outputGuard);};
+  const leaked=async(blocked:readonly {rule:string;count:number}[],where:string)=>{
+   if(!blocked.length)return;
+   const role=this.runRole(run);
+   await this.emit(run,'safety.leak_blocked',{where,role,rules:blocked.map(item=>({rule:item.rule,count:item.count}))}).catch(error=>this.options.onError?.(error));
+   if(blocked.some(item=>item.rule==='canary'||item.rule==='prompt-leak'||item.rule.startsWith('secret:')||item.rule==='exact-secret'))this.guestStrike(run,role);
+  };
+  /** Checks one tool call against the run policy and the provenance rule; a refusal goes back to the model as the tool's error. */
+  const guardCall=async(toolCall:{id:string;name:string},args:unknown):Promise<{block:true;reason:string}|undefined>=>{
+   await safety.ready();
+   const role=this.runRole(run),policy=safety.policies()[role],state=safety.state(),name=toolCall.name;
+   const input=(args&&typeof args==='object'?args:{}) as Record<string,unknown>;
+   const check:ToolContext={guestChatOnly:state.guestChatOnly};
+   if(role==='member'&&(name==='exec'||name==='terminal'))check.execIsolated=await this.execIsolated(context);
+   if(role==='member'&&(name==='write_file'||name==='edit_file'))check.pathInWorkspace=pathInWorkspace(context.root,input.path);
+   if(name==='agentos_settings'&&typeof input.action==='string')check.settingsAction=input.action as ToolContext['settingsAction'];
+   const decision=allowTool(policy,role,name,check);
+   // agentos_settings keeps the refusal its guide tells the model about (agentos-settings.ts managerOnly).
+   if(!decision.allow){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:name==='agentos_settings'?managerOnly+' '+decision.reason.replace('AgentOS 설정은 ','설정은 '):decision.reason};}
+   // Permission mode after the role policy, so it never allows what the role may not do; read each call, so a switch applies at once.
+   const moded=modeCall((await this.permissionMode(run.sessionId)).mode,name,args,{root:context.root});
+   if(moded.decision==='hide'){await this.safetyBlocked(run,role,name,'mode-'+moded.mode);return {block:true,reason:modeBlockedReason(moded)};}
+   const risk=taintRiskOf(name,args,{root:context.root,readSecret:taint.readSecret});
+   const verdict=taint.checkRisky(name,risk.risk,{...risk.outsideWorkspace!==undefined?{outsideWorkspace:risk.outsideWorkspace}:{},...risk.summary?{summary:risk.summary}:{}},role,state.taintConfirm);
+   if(verdict!=='allow'&&'deny' in verdict){await this.safetyBlocked(run,role,name,'taint');return {block:true,reason:verdict.deny};}
+   if(moded.decision==='confirm'){
+    // One card for both rules: it shows the provenance reason too, and its approval also counts for that rule as below.
+    const answer=await this.confirmTaint(run,modeConfirmText(moded,verdict==='allow'?undefined:verdict.confirm),name,toolCall.id,moded.mode);
+    if(answer!=='approved')return {block:true,reason:modeRefusedReason(answer,moded)};
+    if(verdict!=='allow')(run.taintApproved??=new Map()).set(risk.risk,taint.untrustedSeen.length+(taint.readSecret?1:0));
+    return undefined;
+   }
+   if(verdict==='allow')return undefined;
+   // Approved once for this kind of action: valid until the run reads something untrusted again.
+   const seen=taint.untrustedSeen.length+(taint.readSecret?1:0),approvedAt=run.taintApproved?.get(risk.risk);
+   if(approvedAt!==undefined&&approvedAt>=seen)return undefined;
+   const answer=await this.confirmTaint(run,verdict.confirm,name,toolCall.id);
+   if(answer==='approved'){(run.taintApproved??=new Map()).set(risk.risk,seen);return undefined;}
+   return {block:true,reason:answer==='refused'?'The requester did not approve this call after the run read untrusted content; do not run it another way. Tell them what you wanted to do and why.':'Nobody approved this call in time after the run read untrusted content, so it was not run. Do not run it another way; tell the requester what you wanted to do and ask them to confirm.'};
+  };
+  // The standing part of every request, which compaction never touches: the system prompt and the tool definitions.
+  const overhead=Math.ceil((system.length+JSON.stringify(tools.map(({name,description,parameters})=>({name,description,parameters}))).length)/3);
+  // The earlier part of the conversation as a summary once it outgrows its share of the window; `attempted` is how long the transcript was at the last try.
+  let compaction=null as Compaction|null,attempted=null as number|null;
+  // `tokens` is everything the provider reported, for display; `fresh` leaves out cache reads and is what the budget counts.
+  // Whether the run got anywhere (a reply that was not an error, or a tool call): only a run that did not may move to another account.
+  let progressed=false;
+  // When the current model request was sent and its first token arrived, for the usage statistics.
+  let requestTimer:ReturnType<typeof streamTimer>|undefined;
+  let fresh=0,turns=0,tokens=0,finalText:string|null=null,failure:AppError|undefined,errorCode:string|null=null,pending='',deltaTimer:NodeJS.Timeout|undefined,agent:Agent;
+  const fail=(error:Error)=>{failure??=error instanceof AppError?error:new AppError('internal_error','에이전트 실행 중 오류가 발생했습니다.',500);agent.abort();};
+  // A main run asks to continue at its token budget (see the checkpoints below); only far past it does it fail.
+  const hardTokens=run.role==='main'?Math.round(limits.maxTokens*1.25):limits.maxTokens;
+  const budget=()=>{if(fresh>=hardTokens){const error=new AppError('budget_exceeded','이 실행의 모델 토큰 한도를 모두 썼습니다.',422);failure??=error;throw error;}};
+  // Reasoning the model shows, batched like the reply text (`thinking` waits for the next flush). Recorded up to thinkingLimits per
+  // reply and per run; `thought` is what this reply recorded, `shown` whether the current reasoning block recorded anything.
+  let thinking='',thought=0,thoughtRun=0,thinkingCut=false,shown=false,hiddenNoted=false;
+  const flush=async(final=false,endReply=false)=>{
+   clearTimeout(deltaTimer);deltaTimer=undefined;
+   const guard=currentGuard();
+   if(thinking||final&&shown){const text=guardText(guard,thinking).text;thinking='';await this.emit(run,'message.thinking',{text,...final?{final:true}:{}});if(final)shown=false;}
+   // Guest and member replies stream through the guard (it holds back what could still turn into something it masks).
+   if(guard){
+    const stream=outGuard.stream(guard),out=[pending?stream.push(pending).text:'',endReply?stream.flush().text:''].join('');pending='';
+    if(endReply)outGuard.endStream();
+    if(out)await this.emit(run,'message.delta',{text:out});
+    return;
+   }
+   if(!pending)return;
+   const text=pending;pending='';
+   await this.emit(run,'message.delta',{text});
+  };
+  const think=(delta:string)=>{
+   const room=Math.max(0,Math.min(thinkingLimits.turn-thought,thinkingLimits.run-thoughtRun)),kept=delta.slice(0,room);
+   if(kept){thinking+=kept;thought+=kept.length;thoughtRun+=kept.length;shown=true;}
+   if(kept.length<delta.length&&!thinkingCut){thinkingCut=true;thinking+=thinkingCutNote;shown=true;}
+   if(thinking&&!deltaTimer)deltaTimer=setTimeout(()=>void flush().catch(fail),300);
+  };
+  /** Reasoning the provider kept hidden (encrypted, redacted, or without a summary): recorded once per reply as such. */
+  const hidden=async()=>{if(hiddenNoted||shown||thought)return;hiddenNoted=true;await flush();await this.emit(run,'message.thinking',{text:'',redacted:true,final:true});};
+  const identity={id:run.id,sessionId:run.sessionId,parentId:run.parentId,role:run.role};
+  publishAutomationEvent('run.started',{runId:run.id,sessionId:run.sessionId,parentRunId:run.parentId,role:run.role,channel:null,model:modelId});
+  await this.emit(identity,'run.started',{model:modelId,...typeof spec.name==='string'&&spec.name?{modelName:spec.name}:{},...spec.reasoning?{effort:thinkingLevel}:{},...run.tier?{tier:run.tier}:{},...run.connectionLabel?{connectionLabel:run.connectionLabel}:{}});
+  const current=async()=>{
+   controller.signal.throwIfAborted();
+   // A run keeps the model it started with: a new default applies to later runs. Only switching the agent off, or moving this
+   // conversation's own choice to another connection, stops it.
+   if(!this.config.enabled)throw new AppError('provider_not_configured','에이전트가 꺼졌습니다.',409);
+   const own=await this.ownBinding(run.sessionId);
+   // Compared with the connection the run asked for: the account serving it may be another one of the same provider.
+   // (After a failover the run serves another model on purpose: compared with the one it started on.)
+   if(own&&own.connectionId!==(this.failover.origin(run)??run.requested)?.connectionId)throw new AppError('provider_not_configured','이 대화의 모델 연결이 바뀌었습니다.',409);
+  };
+  // Replaces the older part of the conversation with a summary once the next request would pass `compactAt` of the window. Pi requires
+  // this never to throw: a failed summary leaves the conversation as it is and is tried again after a few more messages.
+  const compact=async(raw:AgentMessage[]):Promise<AgentMessage[]>=>{
+   // Draining for a restart: the tool calls of the last turn are done, so this is the safe point to stop before the next request.
+   if(run.suspending&&!controller.signal.aborted){run.shuttingDown=true;controller.abort(new DOMException('AgentOS is restarting for an upgrade','AbortError'));}
+   const view=()=>compaction?compactedView(raw,compaction):raw;
+   const sent=(messages:AgentMessage[])=>messages.filter(message=>message.role!=='system').length;
+   // A `/compact` the owner sent for this conversation is done before this request, whatever the size of the context.
+   const asked=run.role==='main'?this.compactRequests.get(run.sessionId):undefined;
+   const trigger=asked?'manual' as const:'auto' as const,model={id:modelId,name:spec.name};
+   let before:number|undefined,started:number|undefined;
+   try{
+    if(controller.signal.aborted||failure)return view();
+    before=estimateContext(raw,compaction,overhead);
+    if(asked)this.compactRequests.delete(run.sessionId);
+    else if(before<=spec.contextWindow*(this.config.compactAt??compactAt)||attempted!==null&&raw.length-attempted<compactRetryAfter)return view();
+    attempted=raw.length;
+    const cut=asked?manualCut(raw,compaction,spec.contextWindow,before,overhead):planCut(raw,compaction,spec.contextWindow);
+    // The summary is a model call of its own, so it needs room in the run's budget. An automatic one simply waits; a requested one says why it did not happen.
+    if(cut===null||fresh>=limits.maxTokens*0.9){
+     if(asked)throw new AppError(compactionSkipped,cut===null?'요약할 만큼 대화가 길지 않습니다.':'이 실행의 토큰 한도에 가까워 요약하지 않았습니다.',422);
+     return view();
+    }
+    const messagesBefore=sent(view());
+    started=Date.now();
+    const result=await requestSummary({
+     stream:request=>this.options.models.streamApproved(connectionId,modelId,request,{signal:controller.signal,assertCurrent:current},outputLimit),
+     note:(message,timer)=>this.noteUsage(run,'compaction',connectionId,run.connectionLabel,spec,timer,message),
+    },{text:summaryInput(raw,compaction,cut,spec.contextWindow),focus:asked?.focus,maxTokens:Math.min(spec.maxTokens,outputLimit,summaryOutput)});
+    tokens+=result.used;fresh+=Math.max(0,result.used-result.cacheRead);
+    const folded=raw.slice(compaction?.upTo??0,cut).filter(message=>message.role!=='system').length;
+    compaction={upTo:cut,at:raw.length,summary:result.summary};
+    if(run.role==='main')run.compacted=result.summary;
+    await this.emit(run,'run.compacted',compactionRecord({trigger,before,after:estimateContext(raw,compaction,overhead),window:spec.contextWindow,messagesBefore,messagesAfter:sent(view()),summarized:folded,summary:result.summary,focus:asked?.focus,model,result}));
+   }catch(error){
+    if(!controller.signal.aborted){
+     // A summary that ended badly was still paid for.
+     const spent=(error as {used?:unknown;cacheRead?:unknown}),used=typeof spent.used==='number'?spent.used:0;
+     tokens+=used;fresh+=Math.max(0,used-(typeof spent.cacheRead==='number'?spent.cacheRead:0));
+     if(!(error instanceof AppError&&error.code===compactionSkipped))this.options.onError?.(error);
+     // Journaled, so the conversation and `/compact log` show the attempt and why it failed.
+     await this.emit(run,'run.compaction_failed',compactionFailure({trigger,reason:failureReason(error),before,window:spec.contextWindow,focus:asked?.focus,model,durationMs:started===undefined?undefined:Date.now()-started})).catch(()=>undefined);
+    }
+   }
+   return view();
+  };
+  // The transcript kept for the next run is the compacted one, so a later run starts from the summary too.
+  const kept=()=>compaction?compactedView(agent.state.messages,compaction):agent.state.messages;
+  agent=new Agent({
+   transformContext:compact,
+   initialState:{systemPrompt:system,model,tools,messages,thinkingLevel},sessionId:run.sessionId,toolExecution:'parallel',identity:{attribution:null},
+   // Tools enable_tools loaded join the run before the next request; Pi declares them to the model as a tool change.
+   prepareNextTurnWithContext:turn=>{
+    const missed=later.missed(turn.toolResults),added=later.take();
+    if(!added.length)return undefined;
+    return {context:{...turn.context,tools:[...turn.context.tools??[],...added]},...missed.length?{messages:[{role:'user',content:[{type:'text',text:'[AgentOS] '+missed.join(', ')+' was not loaded yet; it is loaded now, so call it again.'}],timestamp:Date.now()}]}:{}};
+   },
+   // A question ends the run only when it is the turn's sole tool call; beside other calls it would be answered while they still change things.
+   afterToolCall:async({toolCall,args,isError,result})=>{
+    const note=loopGuard.after({id:toolCall.id,name:toolCall.name,args},isError,result.content);
+    if(note)agent.steer({role:'user',content:[{type:'text',text:note}],timestamp:Date.now()});
+    // A long text result of any other tool is compacted too (exec compacts its own output).
+    const compacted=await compactToolResult(toolCall.name,result,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
+    // Provenance and the data boundary (docs/guest-safety.md §4.1-4.2): the result is data the content cannot break out of.
+    taint.record(toolCall.name,toolCall.id,args);
+    const content=(compacted?.content??result.content??[]).map(block=>block.type==='text'?{...block,text:wrapToolResult(block.text,{source:toolCall.name,trust:trustOf(toolCall.name),id:toolCall.id,nonce})}:block);
+    return {...compacted??{},content};
+   },
+   beforeToolCall:async({assistantMessage,toolCall,args})=>{
+    // The run policy first: nothing else runs for a call the run's role may not make.
+    const refused=await guardCall(toolCall,args);
+    if(refused)return refused;
+    const looped=loopGuard.before({id:toolCall.id,name:toolCall.name,args});
+    if(looped)return looped;
+    // Only a question that waits (wait:true) ends the run; one that does not goes beside other calls and leaves children running.
+    if(toolCall.name!=='ask_user'||(args as {wait?:unknown}|undefined)?.wait!==true)return undefined;
+    if(assistantMessage.content.filter(block=>block.type==='toolCall').length>1)return {block:true,reason:'ask_user with wait:true must be the only tool call of its turn. Finish the other tools first, then call it alone as your last action, or ask with wait:false (the default) beside other calls.'};
+    // Children are cancelled when the run ends, so a question asked while one still works would silently stop it.
+    if([...run.children].some(id=>this.active.has(id)))return {block:true,reason:'A child agent is still running and would be cancelled when your run ends. wait_agent for it (or cancel_agent) before calling ask_user.'};
+    return undefined;
+   },
+   // At a checkpoint the run ends after the tools of this turn have run (every result of the batch asks to stop), so their results
+   // are kept; the run then ends by asking the owner whether to continue.
+   finishTurn:async({message},signal)=>{
+    // A question ends the run even when the provider marked the turn as not finished.
+    if(asked)return;
+    // A checkpoint ends the run after a turn's tools have run (their results are kept) by asking whether to continue. It waits for
+    // running children (the run's end would cancel them), except a forced one at the token budget: then the children still
+    // running are cancelled and listed for the next run, so the owner is asked instead of the run failing.
+    if(checkpoint&&!controller.signal.aborted&&!failure){
+     const working=[...run.children].filter(id=>this.active.has(id));
+     if(!working.length||forced){
+      if(working.length)this.checkpointChildren.set(run.sessionId,await this.childSummaries(working));
+      asked=this.checkpointQuestion(checkpoint+(working.length?` 진행 중이던 하위 에이전트 ${working.length}개는 멈췄고, 계속하면 다시 시작합니다.`:''));
+      return {action:'end' as const};
+     }
+    }
+    // An answer that stops with todo items still open goes back to the list, at most twice and only with turns and tokens to spare,
+    // so a reminder never turns a finished answer into a run that failed on its budget; otherwise the run ends as it is.
+    const open=todos.filter(todo=>todo.status!=='completed');
+    const stopping=message.stopReason==='stop'&&!message.content.some(block=>block.type==='toolCall')&&!controller.signal.aborted&&!failure&&turns<=limits.maxTurns-3&&fresh<limits.maxTokens*0.8;
+    // Background jobs still running would be cancelled with the run: the agent is told once, so it collects or cancels them first.
+    const running=jobs.running();
+    if(stopping&&running.length&&!jobsReminded){
+     jobsReminded=true;
+     agent.followUp({role:'user',content:[{type:'text',text:'[AgentOS] 백그라운드 작업 '+running.length+'개가 아직 실행 중입니다: '+running.map(job=>job.id+' '+job.label).join(', ')+'. 결과가 필요하면 jobs action "wait"로 받고, 필요 없으면 jobs action "cancel"로 멈추세요. 이대로 끝내면 실행과 함께 취소됩니다. 그 뒤 완전한 최종 답을 다시 쓰세요.'}],timestamp:Date.now()});
+     return;
+    }
+    // Open items may wait for the answer of a question that did not wait: then the run ends with that said (see waitingLine).
+    const awaiting=run.role==='main'&&this.questions.open(run.sessionId).some(ask=>ask.runId===run.id);
+    if(stopping&&open.length&&!awaiting&&reminders<maxTodoReminders){
+     reminders++;
+     agent.followUp({role:'user',content:[{type:'text',text:todoReminder(open,run.role==='main')}],timestamp:Date.now()});
+     return;
+    }
+    if(message.endTurn!==false||!['stop','toolUse'].includes(message.stopReason))return;
+    signal?.throwIfAborted();controller.signal.throwIfAborted();
+    if(failure)throw failure;
+    budget();
+    return {action:'continue'};
+   },
+   streamFn:(selected,transcript,options)=>{
+    controller.signal.throwIfAborted();
+    budget();
+    if(turns>=limits.maxTurns){const error=new AppError('budget_exceeded','이 실행의 모델 호출 횟수 한도를 모두 썼습니다.',422);failure??=error;throw error;}
+    turns++;
+    if(run.role==='main'&&checkpoint&&!forced&&fresh>=limits.maxTokens)forced=true;
+    if(run.role==='main'&&!checkpoint){
+     const minutes=Math.round((Date.now()-startedAt)/60_000);
+     checkpoint=turns>=stretch?`이번 작업이 모델 호출 ${turns}턴에 도달했습니다.`:Date.now()-startedAt>=stretchMs?`이번 작업이 ${minutes}분째 진행 중입니다.`:fresh>=limits.maxTokens*0.85?'이번 작업이 토큰 한도에 가까워졌습니다.':null;
+     if(fresh>=limits.maxTokens){checkpoint='이번 작업이 토큰 한도에 도달했습니다.';forced=true;}
+     // A checkpoint put off by running children: the agent is told once, so it collects them and reaches a stable point.
+     // (Not for a forced one: the run stops after this turn, and a note still queued would start one more model request.)
+     if(checkpoint&&!forced&&!nudged&&[...run.children].some(id=>this.active.has(id))){
+      nudged=true;
+      agent.steer({role:'user',content:[{type:'text',text:'[AgentOS] 이번 작업 구간이 끝났지만 하위 에이전트가 아직 일하고 있어 기다리는 중입니다. 새 일은 시작하지 말고 하위 에이전트 결과를 모은 뒤 진행 상황을 정리하세요. 토큰 한도에 닿으면 남은 하위 에이전트는 멈추고 소유자에게 계속할지 묻습니다.'}],timestamp:Date.now()});
+     }
+     // Told a few turns ahead, so the agent reaches a stable point and sums up before the question.
+     if(!checkpoint&&!warned&&(turns>=stretch-turnCheckpoints.warnBefore||Date.now()-startedAt>=stretchMs-8*60_000)){
+      warned=true;
+      agent.steer({role:'user',content:[{type:'text',text:`[AgentOS] 이번 작업 구간이 곧 끝납니다(모델 호출 ${turns}/${stretch}턴, ${minutes}분). 안정된 지점에서 정리하세요: 할 일 목록을 최신으로 하고 진행 상황을 한두 문장으로 남기세요. 구간이 끝나면 계속할지 소유자에게 묻고, 답을 받으면 이어서 진행합니다.`}],timestamp:Date.now()});
+     }
+    }
+    return createHostPiStream(selected,transcript,{...options,serviceTier,...run.role==='main'?{cacheRetention:'long' as const}:{},maxTokens:Math.min(selected.maxTokens,outputLimit,hardTokens-fresh),timeoutMs:limits.timeoutMs},{signal:controller.signal,streamModel:(request,signal)=>timed(requestTimer=streamTimer(),this.options.models.streamApproved(connectionId,modelId,wireJson(request),{signal:signal?AbortSignal.any([signal,controller.signal]):controller.signal,assertCurrent:current},outputLimit))},error=>{if(!controller.signal.aborted)failure??=error instanceof AppError?error:new AppError('operation_uncertain','모델 요청 결과를 확인하지 못했습니다. 요청은 자동으로 다시 보내지 않았습니다.',503);});
+   },
+  });
+  run.agent=agent;
+  for(const text of run.early.splice(0))agent.steer({role:'user',content:[{type:'text',text}],timestamp:Date.now()});
+  const unsubscribe=agent.subscribe(async event=>{
+   try{
+    if(event.type==='message_update'&&event.assistantMessageEvent.type==='text_delta'){
+     pending+=event.assistantMessageEvent.delta;
+     if(!deltaTimer)deltaTimer=setTimeout(()=>void flush().catch(fail),300);
+    }else if(event.type==='message_update'&&event.assistantMessageEvent.type==='thinking_delta'){
+     const block=event.assistantMessageEvent.partial.content[event.assistantMessageEvent.contentIndex];
+     if(!(block?.type==='thinking'&&block.redacted))think(event.assistantMessageEvent.delta);
+    }else if(event.type==='message_update'&&event.assistantMessageEvent.type==='thinking_end'){
+     const block=event.assistantMessageEvent.partial.content[event.assistantMessageEvent.contentIndex];
+     if(shown)await flush(true);
+     else if(block?.type==='thinking'&&(block.redacted||!event.assistantMessageEvent.content.trim()))await hidden();
+    }else if(event.type==='message_end'&&event.message.role==='assistant'){
+     await flush(shown,true);
+     // A reply whose reasoning came only encrypted or redacted (no stream events for it) still says that it reasoned.
+     if(event.message.content.some(block=>block.type==='thinking'&&(block.redacted||!block.thinking.trim()&&!!block.thinkingSignature)))await hidden();
+     thought=0;thinkingCut=false;shown=false;hiddenNoted=false;
+     const message=event.message,usage=message.usage,used=Math.max(usage.totalTokens,usage.input+usage.output+usage.cacheRead+usage.cacheWrite);
+     if(![usage.input,usage.output,usage.cacheRead,usage.cacheWrite,used].every(value=>Number.isFinite(value)&&value>=0))throw new AppError('budget_exceeded','모델 공급자가 올바르지 않은 토큰 사용량을 반환했습니다.',422);
+     tokens+=used;
+     fresh+=Math.max(0,used-usage.cacheRead);
+     await this.recordUsage(run,modelUsage({source:run.role,connectionId,connectionLabel:run.connectionLabel,model:modelId,provider:spec.provider,price:spec.cost,message,startedAt:requestTimer?.startedAt,firstAt:requestTimer?.firstAt,endedAt:Date.now()}));
+     requestTimer=undefined;
+     // What the provider read and wrote for this reply is the conversation as the next request will carry it.
+     await this.emit(run,'run.usage',{contextTokens:usage.input+usage.cacheRead+usage.cacheWrite+usage.output,contextWindow:spec.contextWindow,totalTokens:tokens,turns});
+     const raw=message.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('');
+     // What leaves the run (the journal, the channels, the API) is guarded for guests and members; the model keeps its own words.
+     const guarded=guardText(currentGuard(),raw),text=guarded.text;
+     await leaked(guarded.blocked,'reply');
+     turnText=text;
+     if(text){finalText=text;await this.emit(run,'message.final',{text});}
+     if(message.stopReason!=='error')progressed=true;
+     if(message.stopReason==='error'){const host=HostAssistant.safeParse(message);errorCode=host.success?host.data.errorCode??null:null;
+      // The worker classified the failure (status, type, allowlisted reason; packages/providers/src/provider-errors.ts): shown in Korean with its code.
+      if(!failure&&isWorkerFailure(message.errorMessage)){const classified=parseProviderFailure(message.errorMessage);failure=new AppError('service_unavailable',preview(providerFailureText(classified,providerName(spec.provider)),600),503,true,{providerError:classified});}
+      failure??=new AppError('service_unavailable',preview(message.errorMessage??'모델 요청이 실패했습니다.',600),503,true);}
+     if(message.stopReason==='length')fail(new AppError('budget_exceeded','모델 출력이 길이 한도에 도달했습니다.',422));
+     // A main run that went past its budget in this reply still stops with the question after this turn's tools (forced checkpoint);
+     // the next model request would be refused by budget(), so it never goes further.
+     if(fresh>hardTokens&&run.role==='main'&&!asked){checkpoint='이번 작업이 토큰 한도에 도달했습니다.';forced=true;}
+     else if(fresh>hardTokens)fail(new AppError('budget_exceeded','이 실행의 모델 토큰 한도를 넘었습니다.',422));
+     // A sub-agent's transcript is kept too (in its sub-session), so it can be resumed later (native-resume.ts).
+     await this.saveTranscript(run.sessionId,kept());
+    }else if(event.type==='tool_execution_start'){
+     progressed=true;
+     await flush();
+     // A tool the run's role may not use, called by name although it was never offered: the loop answers "not found"; journaled as refused.
+     if(hiddenByPolicy.has(event.toolName))await this.safetyBlocked(run,this.runRole(run),event.toolName,'not-offered');
+     else if(hiddenByMode.has(event.toolName))await this.safetyBlocked(run,this.runRole(run),event.toolName,'mode-'+startMode);
+     const input=JSON.stringify(event.args)??'null',guard=currentGuard(),masked=guard?guard(input):null;
+     // A guest or member run's tool input is journaled masked (as text) when the guard changed something in it.
+     if(masked&&masked.text!==input)await this.emit(run,'tool.start',{toolCallId:event.toolCallId,name:event.toolName,input:{truncated:masked.text.slice(0,4000)}});
+     else await this.emit(run,'tool.start',{toolCallId:event.toolCallId,name:event.toolName,input:input.length>4096?{...keyFields(event.args),...aboutFields(event.args),truncated:input.slice(0,4000)}:event.args});
+    }else if(event.type==='tool_execution_end'){
+     const result=z.object({content:z.array(z.looseObject({type:z.string()})).optional(),details:z.looseObject({sources:NativeToolSources.optional().catch(undefined),exitCode:z.number().int().optional().catch(undefined)}).optional().catch(undefined)}).safeParse(event.result);
+     const sources=result.success?result.data.details?.sources:undefined,exitCode=result.success&&event.toolName==='exec'?result.data.details?.exitCode:undefined;
+     // The journal shows what the tool said, without the data boundary the model reads it in; guarded for guests and members.
+     const said=guardText(currentGuard(),textOf((result.success?result.data.content??[]:[]).map(block=>block.type==='text'&&typeof block.text==='string'?{...block,text:unwrapToolText(block.text,nonce)}:block))).text;
+     // A command's exit code is kept apart: the summary is only the start of a long output, so its last line may be cut off.
+     await this.emit(run,'tool.result',{toolCallId:event.toolCallId,name:event.toolName,isError:event.isError,durationMs:event.durationMs??null,summary:preview(said,2000),...sources?{sources}:{},...exitCode!==undefined?{exitCode}:{}});
+    }
+   }catch(error){fail(error instanceof Error?error:new Error('event persistence failed'));}
+  });
+  controller.signal.addEventListener('abort',()=>agent.abort(),{once:true});
+  const timer=setTimeout(()=>fail(new AppError('budget_exceeded','이 실행의 시간 한도를 넘었습니다.',422)),limits.timeoutMs);
+  // Background jobs the end of the run cancelled (native-async.ts).
+  let cancelled:BackgroundJob[]=[];
+  // While its children work, a main run hears how they are doing every few minutes (between its steps), so it can keep doing its
+  // own part, review, or redirect instead of sitting in wait_agent. Skipped while it is waiting for them or when nothing changed.
+  let digestBasis='';
+  const digest=run.role==='main'?setInterval(()=>{void (async()=>{
+   if(run.closing||run.cancelled||run.suspending||!run.agent)return;
+   const working=[...run.children].filter(id=>this.active.has(id)&&!run.waitingFor?.has(id));
+   if(!working.length)return;
+   const lines=await Promise.all(working.map(async id=>{
+    const child=this.active.get(id)!,[row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${child.sessionId}`;
+    return '- "'+preview(String(row?.title??'하위 에이전트'),60)+'" ('+id+'): '+await this.childNow(id).catch(()=>'unknown');
+   }));
+   const basis=lines.join('\n').replace(/\(\d+s ago\)/g,'');
+   if(basis===digestBasis||run.closing||!run.agent)return;
+   digestBasis=basis;
+   run.agent.steer({role:'user',content:[{type:'text',text:'[AgentOS] 하위 에이전트 상태 ('+working.length+'개 작업 중):\n'+lines.join('\n')+'\n기다리기만 하지 말고 그동안 직접 할 수 있는 부분을 진행하세요. 끝난 결과는 wait_agent로 바로 받고, 방향이 틀린 하위 에이전트는 cancel_agent로 멈추고 다시 맡기세요.'}],timestamp:Date.now()});
+  })().catch(()=>undefined);},this.options.childDigestMs??240_000):undefined;
+  digest?.unref?.();
+  timer.unref();
+  try{
+   // Continued by failover: the transcript already holds the request (and what was done), so the agent picks up from it.
+   if(carried){await this.failover.resume(agent,carried);await agent.waitForIdle();}
+   else{
+   const pictures=run.role==='main'?await this.attachments.forRun(run.id):[];
+   const seen=run.seesImages===true&&pictures.some(item=>isNativeImage(item.mimeType));
+   const stopped=run.role==='main'?this.checkpointChildren.get(run.sessionId):undefined;
+   if(stopped)this.checkpointChildren.delete(run.sessionId);
+   const resumeNote=stopped?'\n\n[AgentOS] 지난 작업 구간이 끝날 때 아직 일하던 하위 에이전트를 멈췄습니다. 계속 진행한다면 필요한 것을 resume_agent(runId)로 멈춘 곳부터 이어서 실행하거나 다시 시작하세요(이미 끝난 부분은 작업 사본에 남아 있으니 먼저 확인하세요):\n'+stopped:'';
+   // Results of sub-agents the owner resumed after this conversation's run had ended (native-resume.ts).
+   const resumedNote=run.role==='main'?this.resumer.takeNotes(run.sessionId):'';
+   // The message answers a question an earlier run asked without waiting (native-async.ts).
+   const answeredNote=this.answerNotes.get(run.id)??'';this.answerNotes.delete(run.id);
+   await agent.prompt(prompt+(run.role==='main'?checkpointNote(prompt)+resumeNote+resumedNote+answeredNote:'')+attachmentNote(this.attachments,pictures,seen),seen?await this.images(pictures):undefined);await agent.waitForIdle();
+   }
+   // A message the owner sent as the last turn ended is run now, not lost; after this check the run takes no more and later messages queue.
+   while(agent.hasQueuedMessages()&&!failure&&!controller.signal.aborted){await agent.continue();await agent.waitForIdle();}
+   run.closing=true;
+   cancelled=jobs.close();
+   // The run stopped right after the question, so the tool result that closes it has not been stored with the transcript yet.
+   if(asked&&run.role==='main'&&!failure&&!controller.signal.aborted)await this.saveTranscript(run.sessionId,kept());
+  }
+  catch(error){if(!controller.signal.aborted)failure??=error instanceof AppError?error:new AppError('internal_error','에이전트 실행 중 오류가 발생했습니다.',500);}
+  finally{run.closing=true;cancelled.push(...jobs.close());this.questions.release(run.id);clearTimeout(timer);clearInterval(digest);clearTimeout(deltaTimer);unsubscribe();await flush().catch(()=>undefined);if(failure)this.failover.keep(run,()=>({messages:kept(),queued:queuedOf(agent)}));}
+  const state:NativeRunState=run.cancelled?'cancelled':failure?'failed':controller.signal.aborted?'interrupted':'succeeded';
+  // A finished answer says which questions still wait for an answer and which background jobs ended with the run.
+  const waiting=state==='succeeded'&&run.role==='main'&&!asked?this.questions.open(run.sessionId):[];
+  const notes=[...waiting.length?[waitingLine(waiting)]:[],...state==='succeeded'&&cancelled.length?['(끝나지 않은 백그라운드 작업 '+cancelled.length+'개는 실행이 끝나 취소했습니다: '+cancelled.map(job=>job.label).join(', ')+')']:[]].join('\n');
+  if(notes)finalText=finalText?finalText+'\n\n'+notes:notes;
+  return {state,finalText:state==='succeeded'||finalText?finalText:null,errorCode:state==='failed'?(failure instanceof AppError?errorCode??failure.code:'internal_error'):state==='interrupted'?'restart_interrupted':null,errorMessage:state==='failed'&&failure?failure.message:state==='interrupted'?interruptedMessage:null,tokens,turns,question:state==='succeeded'&&asked?questionText(asked):null,ask:state==='succeeded'&&asked?asked:null,progressed};
+ }
+}

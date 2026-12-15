@@ -1,0 +1,12 @@
+.system-memory-controls {margin-top:24px;padding-top:20px;border-top:1px solid var(--border);line-height:1.65;overflow-wrap:anywhere}
+.system-memory-controls h3 {margin:0 0 12px;font-size:15px}
+.system-memory-controls h4 {margin:0 0 8px;font-size:14px}
+.system-memory-controls p {max-width:85ch}
+.system-memory-warning {padding:12px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface)}
+.system-memory-actions {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.system-memory-controls .system-memory-purge {color:#a22b38;background:#fff5f5;border:1px solid #bd7780}
+.system-memory-controls .system-memory-purge:hover {background:#fce5e8;border-color:#a22b38}
+.system-memory-confirm,.system-memory-result {margin-top:16px;padding:14px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.system-memory-confirm label {display:block;margin-bottom:8px}
+.system-memory-confirm input {display:block;box-sizing:border-box;width:min(100%,360px);font:inherit;padding:7px 9px;border:1px solid var(--border);border-radius:5px;color:inherit;background:var(--surface)}
+.system-memory-confirm input:focus-visible {outline:2px solid var(--focus);outline-offset:2px}

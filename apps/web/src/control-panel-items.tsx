@@ -1,0 +1,89 @@
+import type {ComponentType} from 'react';
+import {AgentOSSettingsPage} from './agentos-settings-page.tsx';
+import {useQuery} from '@tanstack/react-query';
+import {api} from './api.ts';
+import type {DesktopIconName} from './web-desktop-apps.ts';
+import {useWebDesktop} from './web-desktop-context.tsx';
+import {AgentExecutionSettings} from './agent-settings.tsx';
+import {EnvironmentSettings,KnowledgeMcpSettings,VaultSettings,clientGrantsQuery,settingsQuery,vaultStatusQuery} from './settings.tsx';
+import {OwnerAccountSettings} from './owner-account.tsx';
+import {HostSettings} from './approvals.tsx';
+import {AppearanceSettings,desktopThemeTitle} from './web-desktop-appearance.tsx';
+import {ModelConnectionsSettings} from './model-connections.tsx';
+import {SourceDevSettings} from './source-dev.tsx';
+import {McpServersSettings,useMcpServersStatus} from './mcp-servers.tsx';
+import {RemoteAccessSettings,remoteAccessQuery} from './remote-access.tsx';
+import {WebSearchSettings,webSearchQuery} from './web-search-settings.tsx';
+import {MetricsSettings} from './metrics-settings.tsx';
+import {RemoteVmSettings} from './remote-vm.tsx';
+import {LoginSecuritySettings} from './login-security.tsx';
+import {ApiTokensSettings} from './api-tokens.tsx';
+import {MessengerSettings} from './messenger-settings.tsx';
+import {PluginsPanel,pluginStateLabels} from './plugins-panel.tsx';
+import {PluginAppView,pluginListQuery} from './plugin-apps.tsx';
+import type {PluginListResponse} from '@agent-os/contracts/plugin';
+
+export const controlPanelGroups=['모델','실행','저장소·지식','계정·접근','표시'] as const;
+export type ControlPanelGroup=typeof controlPanelGroups[number];
+/** Live status reads an existing query; pending or failed reads say so instead of showing a zero. */
+type LiveStatus=()=>string;
+export interface ControlPanelItem{
+ id:string;title:string;icon:DesktopIconName;group:ControlPanelGroup;summary:string;
+ /** Detail route inside the control-panel window, or another app's route when component is absent. */
+ path:string;component?:ComponentType;useStatus?:LiveStatus;
+}
+export type ControlPanelDetail=ControlPanelItem&{component:ComponentType};
+
+function status<T>(query:{isPending:boolean;error:unknown;data:T|undefined},format:(data:T)=>string){return query.isPending?'상태 확인 중…':query.error||query.data===undefined?'상태 확인 실패':format(query.data);}
+const useLimits:LiveStatus=()=>status(useQuery(settingsQuery),data=>`동시 run ${data.limits.maxRuns} · sandbox ${data.limits.maxSandboxes}`);
+const useEnvironment:LiveStatus=()=>status(useQuery(settingsQuery),data=>`${data.platform}/${data.arch}`);
+const useVault:LiveStatus=()=>status(useQuery(vaultStatusQuery),data=>`vault ${data.vault?.state??'미등록'}`);
+const useClientGrants:LiveStatus=()=>status(useQuery(clientGrantsQuery),data=>`활성 승인 ${data.grants.filter(grant=>grant.state!=='revoked').length}개`);
+const useHostResources:LiveStatus=()=>status(useQuery<{items:{revoked_at:string|null}[]}>({queryKey:['host-resources'],queryFn:()=>api<{items:{revoked_at:string|null}[]}>('/api/host/resources')}),data=>`등록 리소스 ${data.items.filter(item=>item.revoked_at===null).length}개`);
+const useRemoteAccess:LiveStatus=()=>status(useQuery(remoteAccessQuery),data=>data.tailscale.serve?.mapped?'Tailscale Serve 연결됨':data.cloudflare.tunnels.length?'Cloudflare 터널 실행 중':data.publicOrigin.stored?'공개 주소 '+new URL(data.publicOrigin.stored).host:'원격 접속 없음');
+const useWebSearch:LiveStatus=()=>status(useQuery(webSearchQuery),data=>data.provider==='auto'?'자동 · 링크 '+data.backend+(data.answer.using?' · 답변 '+data.answer.using:''):data.provider);
+/** The agent-update plugin's panel (plugins/agent-update): npm installs check and download here; other installs see how they update. */
+function AgentUpdateSettings(){return <PluginAppView appId="plugin.agent-update"/>;}
+const useUpdate:LiveStatus=()=>status<PluginListResponse>(useQuery(pluginListQuery()),data=>{const item=data.items.find(entry=>entry.id==='agent-update');return !item?'플러그인 없음':item.state==='blocked'?'npm 설치 전용':item.enabled?pluginStateLabels[item.state]:'꺼짐';});
+const useTheme:LiveStatus=()=>{const theme=useWebDesktop()?.theme;return desktopThemeTitle(theme)??'데스크톱 밖에서는 확인 불가';};
+
+/** The single control-panel registry: a new setting is one entry here. Order is display order within each group. */
+export const controlPanelItems:readonly ControlPanelItem[]=[
+ {id:'model-connections',title:'AI 프로바이더',icon:'provider',group:'모델',summary:'구독 로그인·API 키 연결, 계정과 남은 한도 확인',path:'/agent-settings/model-connections',component:ModelConnectionsSettings},
+ {id:'execution',title:'서브 실행 한도',icon:'gauge',group:'실행',summary:'동시 실행 · sandbox · CPU · 메모리 · 위임 한도',path:'/agent-settings/execution',component:AgentExecutionSettings,useStatus:useLimits},
+ {id:'agentos-settings',title:'AgentOS 설정',icon:'gauge',group:'실행',summary:'턴 제한(작업 구간) · 에이전트·채널·브라우저 등 전체 설정 · 검색',path:'/agent-settings/agentos-settings',component:AgentOSSettingsPage},
+ {id:'environment',title:'실행 환경',icon:'terminal',group:'실행',summary:'호스트 플랫폼 · 데이터 루트 · 서비스 origin',path:'/agent-settings/environment',component:EnvironmentSettings,useStatus:useEnvironment},
+ {id:'update',title:'업데이트',icon:'refresh',group:'실행',summary:'npm 설치의 새 버전 확인·내려받기 · 채널 · 적용 방법(agentos update)',path:'/agent-settings/update',component:AgentUpdateSettings,useStatus:useUpdate},
+ {id:'plugins',title:'플러그인',icon:'wrench',group:'실행',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
+ {id:'mcp-servers',title:'MCP 서버',icon:'wrench',group:'실행',summary:'MCP 서버 연결 · 에이전트 도구 제공 · 연결 테스트',path:'/agent-settings/mcp-servers',component:McpServersSettings,useStatus:useMcpServersStatus},
+ {id:'tools-skills',title:'도구·스킬',icon:'tools-skills',group:'실행',summary:'도구·스킬 앱에서 MCP 서버·스킬·에이전트 도구를 한곳에서 관리',path:'/tools'},
+ {id:'web-search',title:'웹 검색',icon:'link',group:'실행',summary:'검색 백엔드 선택 · 답변형(Gemini·Perplexity·OpenAI·Claude) · API 키 · 테스트 검색',path:'/agent-settings/web-search',component:WebSearchSettings,useStatus:useWebSearch},
+ {id:'metrics',title:'관측성',icon:'gauge',group:'실행',summary:'Prometheus /metrics · 스크래핑 토큰 · OTLP 내보내기',path:'/agent-settings/metrics',component:MetricsSettings},
+ {id:'messengers',title:'메신저 연결',icon:'link',group:'계정·접근',summary:'Discord·Telegram·Slack 봇 연결 · 허용 사용자·관리자 · 서버 채널·포럼 · 페어링 요청',path:'/agent-settings/messengers',component:MessengerSettings},
+ {id:'api-tokens',title:'API 토큰',icon:'link',group:'계정·접근',summary:'OpenAI 호환 API(/v1) · 범위 지정 토큰 발급·폐기 · 접속 허용 범위',path:'/agent-settings/api-tokens',component:ApiTokensSettings},
+ {id:'login-security',title:'로그인 보안',icon:'user',group:'계정·접근',summary:'2차 인증(OTP·패스키) · 패스키 전용 · 로그인 토큰 · 신뢰 기기·세션',path:'/agent-settings/login-security',component:LoginSecuritySettings},
+ {id:'macos-vm',title:'에이전트 컴퓨터',icon:'macos-vm',group:'실행',summary:'컴퓨터 관리 앱에서 VM 이미지·상태·할당 열기',path:'/macos-vm'},
+ {id:'remote-vm',title:'원격 VM',icon:'macos-vm',group:'실행',summary:'AWS·GCP·OpenStack 계정 연결 · VM 목록·만들기 · SSH 서버로 연결',path:'/agent-settings/remote-vm',component:RemoteVmSettings},
+ {id:'vault',title:'Obsidian vault',icon:'vault',group:'저장소·지식',summary:'vault 등록·색인 상태 · 관리 폴더 소유',path:'/agent-settings/vault',component:VaultSettings,useStatus:useVault},
+ {id:'mcp',title:'외부 지식 MCP',icon:'link',group:'저장소·지식',summary:'MCP 주소와 외부 클라이언트 경로·권한 승인',path:'/agent-settings/mcp',component:KnowledgeMcpSettings,useStatus:useClientGrants},
+ {id:'account',title:'소유자 계정',icon:'user',group:'계정·접근',summary:'로그인 비밀번호 변경 · 다른 세션 종료',path:'/agent-settings/account',component:OwnerAccountSettings},
+ {id:'remote-access',title:'원격 접속',icon:'link',group:'계정·접근',summary:'Tailscale·Cloudflare로 밖에서 콘솔 열기 · 공개 주소 · 원격 세션',path:'/agent-settings/remote-access',component:RemoteAccessSettings,useStatus:useRemoteAccess},
+ {id:'host-tools',title:'macOS 호스트 도구',icon:'wrench',group:'계정·접근',summary:'호스트 도구·리소스 등록과 사전 허용',path:'/agent-settings/host-tools',component:HostSettings,useStatus:useHostResources},
+ {id:'appearance',title:'외형',icon:'appearance',group:'표시',summary:'공유 데스크톱 배경화면',path:'/appearance',component:AppearanceSettings,useStatus:useTheme},
+];
+/** Retired items: their routes stay reachable so saved windows, bookmarks and notification links redirect instead of breaking. Server APIs and data are untouched. */
+export const controlPanelRetiredPaths:Readonly<Record<string,string>>={
+ '/agent-settings/openclaw':'/agent-settings','/agent-settings/channels':'/agent-settings','/agent-settings/providers':'/agent-settings',
+ '/agent-settings/subscriptions':'/agent-settings/model-connections',
+};
+/** Paths that show the tile grid itself. */
+export const controlPanelHomePaths=['/agent-settings','/settings'] as const;
+/**
+ * Details that are not tiles but stay reachable from links elsewhere: the notification center's "AgentOS 소스 개발 열기" on a pending
+ * source patch opens this review (diff, approve/reject, rollback). Without it the button landed on the tile grid and the patch could not be decided.
+ */
+export const controlPanelLinkedDetails:readonly ControlPanelDetail[]=[
+ {id:'source-dev',title:'AgentOS 소스 개발',icon:'wrench',group:'계정·접근',summary:'에이전트가 제안한 소스 패치 검토·승인·되돌리기',path:'/agent-settings/source-dev',component:SourceDevSettings},
+];
+export const controlPanelDetails:readonly ControlPanelDetail[]=[...controlPanelItems.filter((item):item is ControlPanelDetail=>item.component!==undefined),...controlPanelLinkedDetails];
+export const controlPanelItemForPath=(pathname:string)=>controlPanelDetails.find(item=>item.path===pathname);

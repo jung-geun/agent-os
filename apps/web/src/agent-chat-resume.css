@@ -1,0 +1,22 @@
+/* "이어서 진행" (agent-chat-resume.tsx): under a run that ended without finishing, and under a sub-agent card in 태스크. */
+.chat-resume{display:grid;gap:6px;min-width:0}
+.chat-resume-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.chat-resume .chat-resume-button,.chat-resume-button{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 12px;border:1px solid #1266dc;border-radius:8px;background:#1266dc;color:#fff;font-family:inherit;font-size:13px;line-height:1.3;font-weight:600;white-space:nowrap;cursor:pointer}
+.chat-resume .chat-resume-button:hover{background:#0f57bd;border-color:#0f57bd}
+.chat-resume .chat-resume-button:disabled{background:#4f6f99;border-color:#4f6f99;cursor:progress}
+.chat-resume .chat-resume-note-toggle{min-height:30px;padding:0 10px;border:1px solid #9fb6cf;border-radius:8px;background:#fff;color:#1d4f8f;font-family:inherit;font-size:13px;line-height:1.3;font-weight:600;white-space:nowrap;cursor:pointer}
+.chat-resume .chat-resume-note-toggle:hover{background:#f3f8fe}
+.chat-resume .chat-resume-note-toggle[aria-expanded="true"]{background:#e8f1fc;border-color:#6f98c6}
+.chat-resume .chat-resume-note-toggle:disabled{color:#46596c;cursor:progress}
+.chat-resume-button:focus-visible,.chat-resume-note-toggle:focus-visible,.chat-resume-note textarea:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
+.chat-resume-note{display:grid;gap:6px;max-width:560px;padding:10px 12px;border:1px solid #c9d8ea;border-radius:8px;background:#f7fafd}
+.chat-resume-note label{color:#2b3a4a;font-size:12.5px;font-weight:600}
+.chat-resume-note label small{color:#5f7083;font-weight:400}
+.chat-resume-note textarea{width:100%;min-width:0;box-sizing:border-box;padding:6px 8px;border:1px solid #adbdcb;border-radius:6px;background:#fff;color:#1f2d3a;font-family:inherit;font-size:13px;resize:vertical}
+.chat-resume-note-actions{display:flex;flex-wrap:wrap;gap:6px}
+.chat-resume-status{margin:0;color:#46596c;font-size:12.5px}
+.chat-resume-status[data-tone="ok"]{color:#1f6a3f;font-weight:600}
+.chat-resume-error{overflow-wrap:anywhere}
+/* In the task list the control sits under its card, indented to the card's text. */
+.chat-task-item{display:grid;gap:6px;min-width:0}
+.chat-task-item>.chat-resume,.chat-task-item>.chat-resume-status{padding-left:14px}

@@ -1,0 +1,5 @@
+{
+  "format": "agentos-plugin/1", "id": "broken-route", "name": "Broken route", "version": "1.0.0", "publisher": "agentos",
+  "engines": { "agentos": "*" }, "capabilities": ["routes"], "server": { "entry": "./server.ts" },
+  "routes": [ { "method": "GET", "path": "/ok" } ]
+}

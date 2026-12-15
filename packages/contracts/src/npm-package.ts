@@ -1,0 +1,99 @@
+import {z} from 'zod';
+
+/*
+ * AgentOS as an npm package (docs/install.md, docs/release.md): the macOS and Linux native editions installed with
+ * `npm i -g <name>` (or `npx <name> install`) and updated with `agentos update`.
+ *
+ * - scripts/build-npm-package.ts writes dist/npm/<name>/ (generated package.json, sources, prebuilt web, manifest.json) and one
+ *   package per platform with the native helpers (host bridge, PTY, VZ runners, Linux exec sandbox).
+ * - An installed release lives in <home>/releases/<version>/ (an npm global prefix: lib/node_modules/<name>), and <home>/current
+ *   points at the package root of the active one. Services (LaunchAgent / systemd user unit) only name <home>/current.
+ *
+ * The name is one constant: change PACKAGE_NAME (and nothing else) to publish under another name.
+ */
+export const PACKAGE_NAME='@agentos-ai/agentos';
+/** Platform packages: `<PACKAGE_NAME>-<os>-<arch>` (optionalDependencies with os/cpu, like @openai/codex and Claude Code). */
+export const packagePlatforms=['darwin-arm64','linux-arm64','linux-x64'] as const;
+export type PackagePlatform=typeof packagePlatforms[number];
+export const platformPackageName=(platform:PackagePlatform,name=PACKAGE_NAME)=>name+'-'+platform;
+export function hostPackagePlatform(platform:NodeJS.Platform=process.platform,arch:string=process.arch):PackagePlatform|null{
+ const key=platform+'-'+arch;
+ return (packagePlatforms as readonly string[]).includes(key)?key as PackagePlatform:null;
+}
+
+/**
+ * Native helpers per platform: where a platform package keeps the file (`bin/<file>`) and where the runtime looks for it
+ * (`.build/...` under the install root — the paths apps/control and scripts/services.ts already use).
+ * `required` ones stop `agentos doctor` with an error; the others only limit a feature.
+ */
+export interface NativeBinary {file:string;target:string;required:boolean;purpose:string}
+const hostBridge:NativeBinary={file:'host-bridge',target:'.build/host-bridge/host-bridge',required:true,purpose:'host bridge daemon (Control ↔ this computer)'};
+const hostPty:NativeBinary={file:'host-pty',target:'.build/host-pty/host-pty',required:false,purpose:'terminal (PTY) helper for host agent terminals'};
+export const nativeBinaries:Record<PackagePlatform,readonly NativeBinary[]>={
+ 'darwin-arm64':[hostBridge,hostPty,
+  {file:'host-sensors',target:'.build/metrics/host-sensors',required:false,purpose:'host sensors (temperature, power)'},
+  {file:'cache-cleanup',target:'.build/metrics/cache-cleanup',required:false,purpose:'npm cache cleanup helper'},
+  {file:'vz-sandbox-runner',target:'.build/vz/vz-sandbox-runner',required:false,purpose:'macOS VZ computers (signed, virtualization entitlement)'},
+  {file:'vz-linux-runner',target:'.build/vz/vz-linux-runner',required:false,purpose:'agentos vm (Linux VM on this Mac, signed)'}],
+ 'linux-arm64':[hostBridge,hostPty,{file:'native-exec-sandbox',target:'.build/native-exec-sandbox/native-exec-sandbox',required:false,purpose:'Landlock + seccomp exec sandbox'}],
+ 'linux-x64':[hostBridge,hostPty,{file:'native-exec-sandbox',target:'.build/native-exec-sandbox/native-exec-sandbox',required:false,purpose:'Landlock + seccomp exec sandbox'}],
+};
+
+/** Update channels and the npm dist-tag each follows. */
+export const updateChannels=['stable','beta'] as const;
+export const UpdateChannel=z.enum(updateChannels);
+export type UpdateChannel=z.infer<typeof UpdateChannel>;
+export const channelDistTag:Record<UpdateChannel,string>={stable:'latest',beta:'beta'};
+/** off: never look; check: look once a day and tell the owner (default); download: also fetch and verify, never apply. */
+export const UpdateAuto=z.enum(['off','check','download']);
+export type UpdateAuto=z.infer<typeof UpdateAuto>;
+/** Owner settings `update.channel` / `update.auto` (private/package-update-settings.json, apps/control/src/package-update.ts). */
+export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),auto:UpdateAuto.default('check')}).strip();
+export type UpdateSettings=z.infer<typeof UpdateSettings>;
+export const updateSettingsFile='package-update-settings.json';
+
+/** manifest.json at the package root: every file's sha256 (except package.json and the manifest itself), written by the build. */
+export const PACKAGE_MANIFEST_FORMAT='agentos-package/1';
+const Sha256=z.string().regex(/^[a-f0-9]{64}$/);
+export const PackageManifest=z.object({
+ format:z.literal(PACKAGE_MANIFEST_FORMAT),
+ name:z.string().min(1),
+ version:z.string().min(1),
+ builtAt:z.iso.datetime(),
+ /** sha256 over the sorted (path, sha256) list of the source files that went in (generated files excluded). */
+ sourceHash:Sha256,
+ node:z.string(),
+ /** sha256 of the generated package.json: the dependency list cannot change without the manifest noticing. */
+ packageJson:Sha256,
+ platforms:z.array(z.enum(packagePlatforms)),
+ files:z.record(z.string(),Sha256),
+}).strict();
+export type PackageManifest=z.infer<typeof PackageManifest>;
+/** manifest.json of a platform package. */
+export const PlatformManifest=z.object({format:z.literal(PACKAGE_MANIFEST_FORMAT),name:z.string(),version:z.string(),platform:z.enum(packagePlatforms),builtAt:z.iso.datetime(),files:z.record(z.string(),Sha256)}).strict();
+export type PlatformManifest=z.infer<typeof PlatformManifest>;
+
+/** Release versions are npm semver (1.2.3, 1.2.3-beta.1); a local build of a working copy gets `+local.N`. */
+export const PackageVersion=z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/).max(80);
+
+/** <home>/update/state.json: what `agentos update status` shows and the watcher in Control updates. */
+export const UpdateResult=z.object({
+ at:z.string(),from:z.string().nullable(),to:z.string().nullable(),
+ outcome:z.enum(['succeeded','rolled_back','failed','up_to_date','checked']),
+ error:z.string().nullable().default(null),
+}).strip();
+export type UpdateResult=z.infer<typeof UpdateResult>;
+export const UpdateState=z.object({
+ registry:z.string().nullable().default(null),
+ current:z.string().nullable().default(null),
+ previous:z.string().nullable().default(null),
+ lastCheckAt:z.string().nullable().default(null),
+ latest:z.object({channel:UpdateChannel,version:z.string()}).nullable().default(null),
+ /** Versions taken back after a failed health check, with how often: twice means automatic offers skip it. */
+ rolledBack:z.record(z.string(),z.number().int().min(1)).default({}),
+ /** Downloaded and verified (update.auto=download), waiting for the owner. */
+ downloaded:z.object({version:z.string(),tarball:z.string(),integrity:z.string()}).nullable().default(null),
+ last:UpdateResult.nullable().default(null),
+ releases:z.array(z.object({version:z.string(),installedAt:z.string()})).default([]),
+}).strip();
+export type UpdateState=z.infer<typeof UpdateState>;

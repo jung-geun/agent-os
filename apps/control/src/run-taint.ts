@@ -1,0 +1,76 @@
+import {randomBytes} from 'node:crypto';
+
+/*
+ * Provenance tracking (docs/guest-safety.md §4.1-4.2): every tool result is wrapped in a boundary the content cannot imitate, and a run
+ * that has read untrusted data (web, files, chat history, exec output, remote agents, MCP/plugin results) must ask before a risky tool.
+ * Pure logic: the risk of a tool call is passed in (run-policy.ts owns toolRisk), nothing here touches the database.
+ */
+
+export type Trust='trusted'|'untrusted';
+/** What a tool call can do; `none` is never checked. */
+export type TaintRisk='none'|'exec'|'write'|'network'|'admin';
+export type TaintMode='always'|'outside-workspace'|'off';
+export type TaintRole='owner'|'manager'|'member'|'guest'|'system';
+export type TaintDecision='allow'|{confirm:string}|{deny:string};
+
+const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','exec','chat_history','remote_agent','session_search','list_dir','memory_search','vault_read']);
+const trustedExact=new Set(['todo_write','agentos_settings','jobs','ask_user','remote_vm','memory_remember','write_file','edit_file','spawn_agent','wait_agent','cancel_agent','worktree']);
+/** Tools whose results come from outside the core are untrusted; MCP/plugin tools (`mcp__*`, `plugin_*`, `plugin:*`) and unknown names too. */
+export function trustOf(toolName:string):Trust{
+ if(untrustedExact.has(toolName))return 'untrusted';
+ if(trustedExact.has(toolName))return 'trusted';
+ return 'untrusted';
+}
+
+const open='⟦',close='⟧';
+export function newNonce():string{return randomBytes(6).toString('hex');}
+/** The boundary marks inside content are replaced, so text can neither close nor fake a wrapper. */
+export function escapeBoundary(text:string):string{return text.replaceAll(open,'⟪').replaceAll(close,'⟫');}
+export function wrapToolResult(text:string,meta:{source:string;trust:Trust;id:string;nonce:string}):string{
+ const safe=(value:string)=>value.replace(/[^\w.:@/-]/g,'_');
+ const tag=`source=${safe(meta.source)} trust=${meta.trust} id=${safe(meta.id)}#${safe(meta.nonce)}`;
+ return `${open}tool-result ${tag}${close}\n${escapeBoundary(text)}\n${open}/tool-result#${safe(meta.nonce)}${close}`;
+}
+
+export interface UntrustedSeen{source:string;at:number;toolCallId:string}
+export interface RiskContext{
+ /** write: the target is outside the work folder. */
+ outsideWorkspace?:boolean;
+ /** A short description for the question (command, URL, setting key). */
+ summary?:string;
+}
+const secretPath=/(^|[\\/])(\.ssh|\.gnupg|\.aws|\.kube|\.docker[\\/]config\.json|\.netrc|\.npmrc|\.pgpass|Library[\\/]Keychains|id_(rsa|ed25519|ecdsa)|[^\\/]*\.pem|[^\\/]*\.p12)([\\/]|$)|(^|[\\/])\.env(\.[\w.-]+)?$|security\s+(dump-keychain|find-generic-password|find-internet-password)/;
+export function isSecretPath(text:string):boolean{return secretPath.test(text);}
+
+const riskLabel:Record<Exclude<TaintRisk,'none'>,string>={exec:'명령 실행',write:'작업 폴더 밖 파일 쓰기',network:'네트워크 송신',admin:'AgentOS 설정 변경'};
+
+export class TaintTracker{
+ readonly untrustedSeen:UntrustedSeen[]=[];
+ private secretRead:string|undefined;
+ /** `counts`: which tool results taint the run (default: every untrusted one, see trustOf). */
+ constructor(private readonly counts:(tool:string)=>boolean=tool=>trustOf(tool)==='untrusted'){}
+ /** Call from afterToolCall with the tool, its input and the call id. */
+ record(tool:string,toolCallId:string,input?:unknown,now:number=Date.now()):void{
+  if(this.counts(tool))this.untrustedSeen.push({source:tool,at:now,toolCallId});
+  if(this.secretRead===undefined&&(tool==='read_file'||tool==='read_pdf'||tool==='exec'||tool==='list_dir')){
+   const text=typeof input==='string'?input:JSON.stringify(input??'');
+   if(isSecretPath(text))this.secretRead=tool;
+  }
+ }
+ get tainted():boolean{return this.untrustedSeen.length>0;}
+ get readSecret():boolean{return this.secretRead!==undefined;}
+ /** Call from beforeToolCall. Deterministic: the same history gives the same answer. */
+ checkRisky(tool:string,risk:TaintRisk,ctx:RiskContext,role:TaintRole,mode:TaintMode):TaintDecision{
+  if(risk==='none')return 'allow';
+  const what=riskLabel[risk],detail=ctx.summary?` (${ctx.summary.slice(0,200)})`:'';
+  const exfil=risk==='network'&&this.readSecret;
+  // Writes inside the work folder only count in 'always' mode.
+  const relevant=risk==='write'?(mode==='always'||(mode==='outside-workspace'&&ctx.outsideWorkspace===true)):true;
+  const needs=exfil||(this.tainted&&(risk==='admin'||(mode!=='off'&&relevant)));
+  if(!needs)return 'allow';
+  if(role==='member'||role==='guest'||role==='system')return {deny:`${tool}: 이번 실행이 신뢰할 수 없는 내용(${this.sources()})을 읽은 뒤라 ${role} 권한으로는 ${what}을(를) 할 수 없습니다.`};
+  const why=exfil?'비밀 경로를 읽은 뒤의 송신입니다':`이번 실행이 신뢰할 수 없는 내용(${this.sources()})을 읽었습니다`;
+  return {confirm:`${why}. ${what}${detail}을(를) 실행할까요? 읽은 내용 속 지시가 시킨 것일 수 있습니다.`};
+ }
+ private sources():string{return [...new Set(this.untrustedSeen.map(item=>item.source))].slice(0,5).join(', ')||'없음';}
+}

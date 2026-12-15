@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# The kiosk browser of the AgentOS session: opens the boot screen, which waits for Control and then loads the web desktop.
+#
+# Exit status 0 from the browser (the owner closed the window) ends the session. A crash (non-zero) relaunches it, up to
+# AGENTOS_BROWSER_RESTARTS times within 60 seconds; after that the session ends instead of looping on a broken browser.
+set -uo pipefail
+# shellcheck source=agentos-env
+. "$(dirname "$(readlink -f "$0")")/agentos-env"
+agentos_load_env || exit 78
+
+# Exiting ends the session: cage and `labwc -S` both terminate when this program exits, and the login screen returns.
+end_session() { exit "${1:-0}"; }
+
+boot="file://$AGENTOS_SHARE_DIR/boot.html?target=$(agentos_urlencode "$AGENTOS_URL")&wait=$(agentos_urlencode "$AGENTOS_WAIT_SECONDS")&mode=$(agentos_urlencode "$AGENTOS_MODE")"
+
+pick() {
+  local name
+  case "$AGENTOS_BROWSER" in
+    chromium) set -- chromium chromium-browser google-chrome-stable ;;
+    firefox) set -- firefox firefox-esr ;;
+    *) set -- chromium chromium-browser google-chrome-stable firefox firefox-esr ;;
+  esac
+  for name in "$@"; do if command -v "$name" >/dev/null 2>&1; then echo "$name"; return 0; fi; done
+  return 1
+}
+browser="$(pick)" || { echo "agentos-browser: no supported browser found (chromium or firefox)" >&2; end_session 1; }
+
+profile="$AGENTOS_STATE_DIR/browser-${browser%%-*}"
+mkdir -p "$profile" && chmod 700 "$AGENTOS_STATE_DIR" "$profile"
+
+launch() {
+  case "$browser" in
+    firefox*)
+      "$browser" --kiosk --no-remote --profile "$profile" "$boot"
+      ;;
+    *)
+      # Chromium on Wayland, no first-run/restore/infobar chrome; the profile keeps the AgentOS login between sessions.
+      "$browser" --kiosk --ozone-platform=wayland --user-data-dir="$profile" \
+        --no-first-run --no-default-browser-check --noerrdialogs \
+        --disable-session-crashed-bubble --disable-features=Translate \
+        --check-for-update-interval=31536000 "$boot"
+      ;;
+  esac
+}
+
+crashes=()
+while true; do
+  started=$(date +%s)
+  launch
+  status=$?
+  if [ "$status" -eq 0 ]; then echo "agentos-browser: closed by the user; ending the session"; end_session 0; fi
+  now=$(date +%s)
+  echo "agentos-browser: $browser exited with $status after $((now - started))s"
+  recent=()
+  for at in "${crashes[@]}" "$now"; do [ $((now - at)) -lt 60 ] && recent+=("$at"); done
+  crashes=("${recent[@]}")
+  if [ "${#crashes[@]}" -gt "$AGENTOS_BROWSER_RESTARTS" ]; then
+    echo "agentos-browser: too many crashes in 60s; ending the session"
+    end_session 1
+  fi
+  sleep 1
+done

@@ -1,0 +1,183 @@
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import Fastify,{type FastifyInstance} from 'fastify';
+import {ZodError} from 'zod';
+import {createServer,type ViteDevServer} from 'vite';
+import {chromium,type Browser,type BrowserContext,type Page} from 'playwright';
+import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import {AppError} from '@agent-os/contracts';
+import {PrivateStore} from '../../apps/control/src/config.ts';
+import {McpServerService,registerMcpServerRoutes} from '../../apps/control/src/mcp-servers.ts';
+
+/*
+ * 제어판 → MCP 서버 in a real browser against the real routes (mcp-servers.ts, answered in-process) and a real stdio MCP server
+ * (mcp-fixture-server.mjs): add a server with a secret, test the connection, switch it off, edit it without retyping the secret,
+ * delete it; the secret never reaches the page. At 420px nothing scrolls sideways and every text stands out from its background.
+ */
+const root=fileURLToPath(new URL('../..',import.meta.url));
+const fixtureServer=fileURLToPath(new URL('./mcp-fixture-server.mjs',import.meta.url));
+const SECRET='sk-browser-secret-value-9876';
+const CSRF='csrf-mcp-browser';
+const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+
+describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
+ let server:ViteDevServer,browser:Browser,base:string,dir:string,store:PrivateStore,service:McpServerService,app:FastifyInstance;
+ const contexts:BrowserContext[]=[];
+ const bodies:string[]=[];
+ beforeAll(async()=>{
+  browser=chrome!;
+  dir=await mkdtemp(join(tmpdir(),'mcp-browser-'));store=new PrivateStore(join(dir,'private'));await store.initialize();
+  service=new McpServerService(store);await service.start();
+  // The owner's session: reads need it, changes need the CSRF token the page fetched from /api/owner/session.
+  const owner={kind:'owner',id:'owner',permissions:['*'],prefixes:[]} as never;
+  app=Fastify();
+  app.setErrorHandler((error,_request,reply)=>{
+   if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message}});
+   if(error instanceof ZodError)return reply.code(422).send({error:{code:'invalid_input',message:error.issues.map(issue=>issue.message).join(' ')}});
+   return reply.code(500).send({error:{code:'internal',message:String(error)}});
+  });
+  registerMcpServerRoutes(app,{service,auth:{ownerPrincipal:async()=>owner,requireOwnerMutation:async headers=>{if(headers.get('x-agent-os-csrf')!==CSRF)throw new AppError('forbidden','csrf',403);return owner;}}});
+  await app.ready();
+  server=await createServer({root,configFile:false,logLevel:'silent',appType:'custom',server:{host:'127.0.0.1',port:0,hmr:false},
+   plugins:[{name:'mcp-page',configureServer(vite){vite.middlewares.use(async(request,response,next)=>{
+    if(request.url?.split('?')[0]!=='/')return next();
+    const html=await vite.transformIndexHtml('/','<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>t</title></head><body style="margin:0"><div id="root"></div><script type="module" src="/tests/integration/mcp-servers-entry.tsx"></script></body></html>');
+    response.setHeader('content-type','text/html').end(html);
+   });}}]});
+  await server.listen();
+  base='http://127.0.0.1:'+server.config.server.port;
+ },60000);
+ afterAll(async()=>{for(const context of contexts)await context.close();await server?.close();await browser?.close();await app?.close();await service?.close();if(dir)await rm(dir,{recursive:true,force:true});});
+
+ async function open(width:number):Promise<Page>{
+  const context=await browser.newContext({viewport:{width,height:900},locale:'ko-KR'});
+  contexts.push(context);
+  const page=await context.newPage();
+  await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
+   const request=route.request(),url=new URL(request.url());
+   if(url.pathname==='/api/owner/session')return route.fulfill({contentType:'application/json',body:JSON.stringify({csrfToken:CSRF})});
+   const csrf=await request.headerValue('x-agent-os-csrf');
+   const reply=await app.inject({method:request.method() as 'GET',url:url.pathname+url.search,headers:{...csrf?{'x-agent-os-csrf':csrf}:{},...request.postData()?{'content-type':'application/json'}:{}},...request.postData()?{payload:request.postData()!}:{}});
+   bodies.push(reply.body);
+   return route.fulfill({status:reply.statusCode,contentType:'application/json',body:reply.body});
+  });
+  await page.goto(base);
+  await page.getByRole('heading',{name:'MCP 서버',exact:true}).waitFor();
+  return page;
+ }
+ const overflow=(page:Page)=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
+ const card=(page:Page,name:string)=>page.locator('.mcp-server',{has:page.getByRole('heading',{name,exact:true})});
+
+ it('adds a stdio server with a secret, tests it, switches it off, edits it without retyping the secret and deletes it',async()=>{
+  const page=await open(1000);
+  await page.getByText('등록된 MCP 서버가 없습니다.').waitFor();
+  await page.getByRole('button',{name:'MCP 서버 추가'}).click();
+  await page.getByLabel('이름',{exact:true}).fill('fixture');
+  await page.getByLabel('명령',{exact:true}).fill(process.execPath);
+  await page.getByLabel('인자 (한 줄에 하나)').fill(fixtureServer);
+  await page.getByLabel('제외할 도구').fill('big');
+  await page.getByRole('button',{name:'환경 변수 추가'}).click();
+  const row=page.locator('.mcp-secret-row').first();
+  await row.getByLabel('변수 이름').fill('FIXTURE_SECRET');
+  await row.getByLabel('변수 값').fill(SECRET);
+  expect(await row.getByLabel('변수 값').getAttribute('type')).toBe('password');
+  await page.getByRole('button',{name:'추가',exact:true}).click();
+  await page.getByText('fixture 서버를 추가했습니다.').waitFor();
+  const item=card(page,'fixture');
+  expect(await item.innerText()).toContain('FIXTURE_SECRET: 설정됨');
+  expect(await item.locator('.mcp-status').innerText()).toBe('대기 (처음 쓸 때 연결)');
+  expect(await item.innerText()).toContain('도구 확인 전');
+
+  // 연결 테스트: the real fixture server answers with its 7 tools, 6 of them offered (big is left out).
+  await item.getByRole('button',{name:'연결 테스트'}).click();
+  await item.locator('.mcp-test').waitFor({timeout:20000});
+  const tested=await item.locator('.mcp-test').innerText();
+  expect(tested).toContain('연결 성공 · fixture-mcp 1.2.3');
+  expect(tested).toContain('도구 7개 중 6개를 에이전트에게 제공');
+  expect(tested).toContain('mcp__fixture__echo');
+  expect(tested).toContain('mcp__fixture__weird_name_with_spaces');
+  expect(await item.locator('.mcp-tool-list li',{hasText:'big'}).innerText()).toContain('제외됨');
+  await expect.poll(()=>item.locator('.mcp-count').innerText()).toBe('도구 6개');
+
+  // 도구별 정책: block `slow`, require approval for `picture`; the blocked tool leaves the agent's list.
+  await item.locator('.mcp-policy-row',{hasText:'slow'}).getByRole('combobox').selectOption('block');
+  await item.locator('.mcp-policy-row',{hasText:'picture'}).getByRole('combobox').selectOption('approval');
+  await item.getByRole('button',{name:'정책 저장'}).click();
+  await expect.poll(()=>JSON.stringify(service.configured()[0]!.toolPolicies)).toBe(JSON.stringify({slow:'block',picture:'approval'}));
+  await expect.poll(()=>item.locator('.mcp-tool-list li',{hasText:'slow'}).innerText()).toContain('차단됨');
+  await expect.poll(()=>item.locator('.mcp-count').innerText()).toBe('도구 5개');
+
+  // The switch turns it off; the badge says so.
+  await item.getByRole('switch',{name:'fixture 사용'}).uncheck();
+  await expect.poll(()=>item.locator('.mcp-status').innerText()).toBe('꺼짐');
+  expect(service.configured()[0]!.enabled).toBe(false);
+
+  // Editing shows the secret only as stored; saving with the field empty keeps it.
+  await item.getByRole('button',{name:'편집',exact:true}).click();
+  const value=page.locator('.mcp-secret-row').first().getByLabel('변수 값');
+  expect(await value.inputValue()).toBe('');
+  expect(await value.getAttribute('placeholder')).toBe('설정됨 · 비워 두면 유지');
+  await page.getByLabel('설명 (선택)').fill('테스트용 서버');
+  await page.getByRole('button',{name:'저장',exact:true}).click();
+  await page.getByText('fixture 설정을 저장했습니다.').waitFor();
+  const stored=JSON.parse(await readFile(join(dir,'private','mcp-servers.json'),'utf8'));
+  expect(stored.servers[0]).toMatchObject({name:'fixture',label:'테스트용 서버',env:{FIXTURE_SECRET:SECRET},tools:{deny:['big']}});
+
+  // A broken name is refused with the server's message, in the form.
+  await card(page,'fixture').getByRole('button',{name:'편집',exact:true}).click();
+  await page.getByLabel('이름',{exact:true}).evaluate(node=>node.removeAttribute('pattern'));
+  await page.getByLabel('이름',{exact:true}).fill('Bad Name');
+  await page.getByRole('button',{name:'저장',exact:true}).click();
+  expect(await page.locator('.mcp-form [role=alert]').innerText()).toContain('이름은 영문 소문자');
+  await page.getByRole('button',{name:'취소',exact:true}).click();
+
+  // Delete asks once more.
+  await card(page,'fixture').getByRole('button',{name:'삭제',exact:true}).click();
+  await card(page,'fixture').getByRole('button',{name:'삭제 확인'}).click();
+  await page.getByText('fixture 서버를 삭제했습니다.').waitFor();
+  await page.getByText('등록된 MCP 서버가 없습니다.').waitFor();
+  expect(service.configured()).toHaveLength(0);
+  // The secret value never travelled back to the page.
+  expect(bodies.length).toBeGreaterThan(5);
+  for(const body of bodies)expect(body).not.toContain(SECRET);
+  expect(await page.content()).not.toContain(SECRET);
+ },60000);
+
+ it('fits a 420px window with readable colours',async()=>{
+  for(const input of [
+   {name:'narrow-stdio-server-name',transport:'stdio',command:process.execPath,args:[fixtureServer,'--a-very-long-argument-that-has-to-wrap-in-a-narrow-window=/Users/owner/Documents/very/deep/path'],env:[{name:'API_KEY_WITH_A_LONG_NAME',value:'x'}],requireApproval:true,mainOnly:true},
+   {name:'remote',transport:'http',url:'https://mcp.example.invalid/mcp?with=a-long-query-string-that-must-wrap-somewhere',headers:[{name:'Authorization',value:'Bearer y'}],enabled:false},
+  ])await service.create(input);
+  const page=await open(420);
+  await card(page,'remote').waitFor();
+  expect(await overflow(page)).toBeLessThanOrEqual(0);
+  await card(page,'narrow-stdio-server-name').getByRole('button',{name:'연결 테스트'}).click();
+  await card(page,'narrow-stdio-server-name').locator('.mcp-test').waitFor({timeout:20000});
+  expect(await overflow(page)).toBeLessThanOrEqual(0);
+  expect(await card(page,'remote').locator('.mcp-status').innerText()).toBe('꺼짐');
+  expect(await card(page,'narrow-stdio-server-name').innerText()).toContain('API_KEY_WITH_A_LONG_NAME: 설정됨');
+  await card(page,'remote').getByRole('button',{name:'편집',exact:true}).click();
+  await page.locator('.mcp-form').waitFor();
+  expect(await overflow(page)).toBeLessThanOrEqual(0);
+  // Contrast of every text against the first opaque background behind it (WCAG AA: 4.5:1).
+  const low=await page.evaluate(()=>{
+   const rgb=(color:string)=>(color.match(/[\d.]+/g)??[]).map(Number);
+   const lum=(color:string)=>{const [r,g,b]=rgb(color).slice(0,3).map(value=>{const v=value/255;return v<=0.03928?v/12.92:((v+0.055)/1.055)**2.4;});return 0.2126*r!+0.7152*g!+0.0722*b!;};
+   const background=(node:Element|null):string=>{for(let el=node;el;el=el.parentElement){const color=getComputedStyle(el).backgroundColor,alpha=rgb(color)[3];if(alpha===undefined||alpha>0.9)return color;}return 'rgb(255,255,255)';};
+   const out:string[]=[];
+   for(const el of document.querySelectorAll('.mcp-servers *')){
+    const text=[...el.childNodes].filter(node=>node.nodeType===3).map(node=>node.textContent??'').join('').trim();
+    if(!text||(el as HTMLElement).offsetParent===null)continue;
+    const style=getComputedStyle(el),a=lum(style.color),b=lum(background(el)),ratio=(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+    if(ratio<4.5&&!(el as HTMLButtonElement).disabled)out.push(text.slice(0,40)+' '+ratio.toFixed(2));
+   }
+   return out;
+  });
+  expect(low).toEqual([]);
+  // The edit form keeps its controls inside the window: no field or button wider than the page.
+  const wide=await page.evaluate(()=>[...document.querySelectorAll('.mcp-form input,.mcp-form select,.mcp-form textarea,.mcp-form button')].filter(node=>node.getBoundingClientRect().right>document.documentElement.clientWidth+1).map(node=>node.outerHTML.slice(0,80)));
+  expect(wide).toEqual([]);
+ },60000);
+});

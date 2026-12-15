@@ -1,0 +1,478 @@
+import { fork, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { chmod, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, isAbsolute, join } from 'node:path';
+import { z } from 'zod';
+import { chatInput, providerInventory } from './catalog.ts';
+import { assertAuthority, connectionIdSchema, ProviderServiceError, providerIdSchema, type AssistantMessageEvent, type Authority, type ConnectionInfo, type ConnectionIssue, type ConnectionInput, type Context, type Model, type OwnerInteraction, type OwnerNotice, type ProviderInventoryEntry, type SecretResolver, type StoredConnection, type StreamRequestOptions, secretReferenceKind } from './contracts.ts';
+import { workerMessageSchema, type WorkerMessage, type WorkerRequest, type WorkerResult } from './protocol.ts';
+import { parseCredentialImport } from './credential-import.ts';
+import { describePlan, fetchClaudeUsage, inspectClaudeAccount } from './anthropic-oauth.ts';
+import { fetchCodexUsage } from './openai-codex-usage.ts';
+import { manifestCatalogFor, mergeManifestModels, type ModelLifecycle } from './manifest-merge.ts';
+import { installedClaudeCodeVersion } from './claude-code-version.ts';
+import { sanitizeModels } from './model-sanitize.ts';
+import { diagnoseProviderError } from './provider-diagnosis.ts';
+export { catalogsFromManifests, firstPartyCatalogs, manifestCatalogFor, mergeManifestModels, type ManifestProviderCatalog, type ModelLifecycle } from './manifest-merge.ts';
+export { CLAUDE_CODE_MINIMUMS, CLAUDE_CODE_VERSION_FLOOR, claudeCodeMinimum, claudeModelsAboveRuntime, effectiveClaudeCodeVersion, installedClaudeCodeVersion } from './claude-code-version.ts';
+export { parseCredentialImport, type CredentialImportInput } from './credential-import.ts';
+export * from './contracts.ts';
+export { OPENCLAW_VERSION } from './catalog.ts';
+export { diagnoseProviderError, providerLabel, type ProviderDiagnosis } from './provider-diagnosis.ts';
+export { sanitizeModels, type SanitizedModels } from './model-sanitize.ts';
+export { ANTHROPIC_OAUTH_SCOPE, describePlan, fetchClaudeUsage, inspectClaudeAccount, exchangeAnthropicCode, fetchAnthropicProfile, parseAnthropicCode, readAnthropicProfile, refreshAnthropicCredential, startAnthropicLogin, type AnthropicLoginStart, type AnthropicProfile, type AnthropicTokens } from './anthropic-oauth.ts';
+
+const require = createRequire(import.meta.url);
+const storedSchema = z.custom<StoredConnection>((value: unknown): value is StoredConnection => {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return connectionIdSchema.safeParse(v.id).success && providerIdSchema.safeParse(v.providerId).success && typeof v.label === 'string' && typeof v.methodId === 'string'
+    && (v.status === 'configured' || v.status === 'disconnected') && typeof v.environment === 'object' && v.environment !== null
+    && typeof v.config === 'object' && v.config !== null && Array.isArray(v.profiles);
+});
+const promptParams = z.object({ message: z.string().optional(), title: z.string().optional(), label: z.string().optional(), sensitive: z.boolean().optional(), placeholder: z.string().optional(), initialValue: z.unknown().optional(), options: z.array(z.object({ value: z.number(), label: z.string(), hint: z.string().optional() })).optional(), url: z.string().optional(), code: z.string().optional(), expiresInMinutes: z.number().optional(), stopped: z.boolean().optional() });
+const setupEnvironment = new Set(['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_BEARER_TOKEN_BEDROCK', 'GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_CLOUD_API_KEY', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION', 'AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_ENDPOINT', 'AZURE_OPENAI_API_VERSION', 'AZURE_RESOURCE_NAME']);
+
+/** The kind of SecretRef a stored connection's credential points to (the first one found), never its value. */
+function storedSecretRefs(row: StoredConnection): string[] {
+  const credentials = row.profiles.map(profile => profile.credential as { type?: string; key?: unknown; token?: unknown });
+  const values = [...credentials.map(c => c.type === 'api_key' ? c.key : c.type === 'token' ? c.token : undefined), row.config.models?.providers?.[row.providerId]?.apiKey, ...Object.values(row.environment ?? {})];
+  return values.filter((value): value is string => !!secretReferenceKind(value)).map(value => value.trim());
+}
+function storedSecretRef(row: StoredConnection): ConnectionInfo['secretRef'] {
+  const first = storedSecretRefs(row)[0];
+  return first ? secretReferenceKind(first) : undefined;
+}
+function publicInfo(row: StoredConnection): ConnectionInfo {
+  const secretRef = storedSecretRef(row);
+  return { id: row.id, providerId: row.providerId, label: row.label, methodId: row.methodId, status: row.status, verification: row.verification, createdAt: row.createdAt, verifiedAt: row.verifiedAt, plan: describePlan(row.providerId, row.profiles[0]?.credential), account: row.account, ...(secretRef ? { secretRef } : {}) };
+}
+/** The fields of a stored connection that do not have the expected type ("id, profiles"), for the reason of an unreadable file. */
+function unreadableFields(raw: unknown): string {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '';
+  const v = raw as Record<string, unknown>;
+  const bad = [
+    ['id', connectionIdSchema.safeParse(v.id).success], ['providerId', providerIdSchema.safeParse(v.providerId).success], ['label', typeof v.label === 'string'],
+    ['methodId', typeof v.methodId === 'string'], ['status', v.status === 'configured' || v.status === 'disconnected'],
+    ['environment', typeof v.environment === 'object' && v.environment !== null], ['config', typeof v.config === 'object' && v.config !== null], ['profiles', Array.isArray(v.profiles)],
+  ].filter(([, ok]) => !ok).map(([name]) => name);
+  return bad.length ? ` (${bad.join(', ')})` : '';
+}
+function publicModel(model: Model): Model {
+  const { status, replacedBy, defaultThinkingLevel } = model as Model & ModelLifecycle & { defaultThinkingLevel?: unknown };
+  return { id: model.id, name: model.name, provider: model.provider, api: model.api, baseUrl: model.baseUrl,
+    reasoning: model.reasoning, input: chatInput(model.input), contextWindow: model.contextWindow, contextTokens: model.contextTokens,
+    maxTokens: model.maxTokens, cost: model.cost, thinkingLevelMap: model.thinkingLevelMap, compat: model.compat,
+    ...(status ? { status } : {}), ...(replacedBy ? { replacedBy } : {}),
+    // The model's own default reasoning level (manifest metadata), used for the `auto` effort.
+    ...(typeof defaultThinkingLevel === 'string' ? { defaultThinkingLevel } : {}) } as Model;
+}
+
+export class ProviderCatalogRuntime {
+  private readonly root: string;
+  private readonly workers = new Map<string, { child: ChildProcess; exited: Promise<void>; cancel(): void }>();
+  private readonly generations = new Map<string, number>();
+  private readonly locks = new Map<string, Promise<void>>();
+  private closed = false;
+  private readonly claudeCodeVersion: () => Promise<string | undefined>;
+  /** How long a model stream may stay silent before the host stops its worker (above network.ts's 300 s, which reports it first). */
+  private readonly streamIdleMs: number;
+  /** Resolves SecretRef credentials (env:, file:, keychain:, op://) in this process; without it a reference is refused. */
+  private readonly resolveSecret: SecretResolver;
+  /** `claudeCodeVersion` replaces the installed Claude Code probe (tests, hosts without the CLI); `streamIdleMs` shortens the silence limit in tests. */
+  constructor(options: { privateRoot: string; claudeCodeVersion?: () => Promise<string | undefined>; streamIdleMs?: number; resolveSecret?: SecretResolver }) {
+    if (!isAbsolute(options.privateRoot)) throw new Error('Provider privateRoot must be absolute');
+    this.root = options.privateRoot;
+    this.resolveSecret = options.resolveSecret ?? (async () => { throw new ProviderServiceError('secret_ref_unresolved', '참조 해석 실패: 이 실행 환경에는 비밀 참조 해석기가 없음'); });
+    this.claudeCodeVersion = options.claudeCodeVersion ?? installedClaudeCodeVersion;
+    this.streamIdleMs = options.streamIdleMs ?? 6 * 60_000;
+  }
+  private async acquire(id: string): Promise<() => void> {
+    const previous = this.locks.get(id) ?? Promise.resolve();
+    const gate = Promise.withResolvers<void>();
+    const pending = previous.then(() => gate.promise);
+    this.locks.set(id, pending);
+    await previous;
+    return () => { gate.resolve(); if (this.locks.get(id) === pending) this.locks.delete(id); };
+  }
+  private async stopWorker(id: string): Promise<void> {
+    const worker = this.workers.get(id); if (!worker) return;
+    worker.cancel();
+    const escalation = setTimeout(() => { worker.child.kill('SIGKILL'); }, 5000);
+    try { await worker.exited; } finally { clearTimeout(escalation); }
+  }
+  private connectionAuthority(id: string, generation: number, caller: Authority): Authority {
+    return { signal: caller.signal, assertCurrent: async () => {
+      await caller.assertCurrent();
+      if (this.closed || (this.generations.get(id) ?? 0) !== generation) throw new ProviderServiceError('provider_connection_changed', 'Provider connection changed during this operation');
+    } };
+  }
+  private directory(id: string): string { return join(this.root, connectionIdSchema.parse(id)); }
+  private async initialize(): Promise<void> { if (this.closed) throw new ProviderServiceError('provider_runtime_closed', 'Provider runtime is closed'); await mkdir(this.root, { recursive: true, mode: 0o700 }); await chmod(this.root, 0o700); }
+  private async read(id: string): Promise<StoredConnection> {
+    await this.initialize();
+    const file = await open(join(this.directory(id), 'connection.json'), constants.O_RDONLY | constants.O_NOFOLLOW);
+    let text: string;
+    try { text = await file.readFile('utf8'); } finally { await file.close(); }
+    // A damaged or foreign connection file is this connection's problem only: it is reported with a reason, never as a crash
+    // of every operation that lists connections.
+    let raw: unknown;
+    try { raw = JSON.parse(text); } catch { throw new ProviderServiceError('provider_connection_unreadable', '연결 파일(connection.json)의 JSON 형식이 깨져 이 연결을 읽을 수 없습니다'); }
+    const parsed = storedSchema.safeParse(raw);
+    if (!parsed.success) throw new ProviderServiceError('provider_connection_unreadable', `연결 파일(connection.json)의 형식이 맞지 않아 이 연결을 읽을 수 없습니다${unreadableFields(raw)}`);
+    return parsed.data;
+  }
+  /** What can still be told about a connection whose file cannot be read: its id, and the provider and label when they parse. */
+  private async unreadable(id: string, error: unknown): Promise<ConnectionInfo> {
+    let raw: Record<string, unknown> = {};
+    try { const value: unknown = JSON.parse(await readFile(join(this.directory(id), 'connection.json'), 'utf8')); if (value && typeof value === 'object') raw = value as Record<string, unknown>; } catch { /* nothing more to tell */ }
+    const text = (value: unknown, max: number) => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined;
+    const providerId = providerIdSchema.safeParse(raw.providerId).success ? raw.providerId as string : 'unknown';
+    const issue: ConnectionIssue = error instanceof ProviderServiceError ? { code: error.code, message: error.message } : { code: 'provider_connection_unreadable', message: diagnoseProviderError(error, providerId).message };
+    return { id, providerId, label: text(raw.label, 200) ?? `읽을 수 없는 연결 ${id.slice(0, 8)}`, methodId: text(raw.methodId, 256) ?? 'unknown', status: 'disconnected', verification: 'unverified',
+      createdAt: text(raw.createdAt, 64) ?? new Date(0).toISOString(), issues: [issue] };
+  }
+  private async persist(row: StoredConnection, authority: Authority, generation: number): Promise<void> {
+    await assertAuthority(authority);
+    if ((this.generations.get(row.id) ?? 0) !== generation) throw new ProviderServiceError('provider_connection_changed', 'Provider connection changed during the operation');
+    const dir = this.directory(row.id);
+    await mkdir(dir, { recursive: true, mode: 0o700 }); await chmod(dir, 0o700);
+    const temp = join(dir, `connection.${randomUUID()}.tmp`);
+    const file = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try {
+      await file.writeFile(JSON.stringify(row)); await file.sync();
+      await assertAuthority(authority);
+      if ((this.generations.get(row.id) ?? 0) !== generation) throw new ProviderServiceError('provider_connection_changed', 'Provider connection changed during the operation');
+      await rename(temp, join(dir, 'connection.json'));
+      const directory = await open(dir, constants.O_RDONLY); try { await directory.sync(); } finally { await directory.close(); }
+    } finally { await file.close(); await rm(temp, { force: true }); }
+  }
+  async inventory(): Promise<ProviderInventoryEntry[]> { return providerInventory(); }
+  /**
+   * Every stored connection. One that cannot be read (a damaged connection.json, a schema it does not match, a file the process
+   * may not open) is listed as disconnected with the reason in `issues`; it never hides or breaks the others.
+   */
+  async connections(): Promise<ConnectionInfo[]> {
+    await this.initialize();
+    const entries = await readdir(this.root, { withFileTypes: true });
+    const rows = await Promise.all(entries.filter(e => e.isDirectory() && connectionIdSchema.safeParse(e.name).success).map(async e => {
+      try { return publicInfo(await this.read(e.name)); } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return undefined;
+        return this.unreadable(e.name, error);
+      }
+    }));
+    return rows.filter((row): row is ConnectionInfo => !!row);
+  }
+  async listConnections(): Promise<ConnectionInfo[]> { return this.connections(); }
+  async getConnection(id: string): Promise<ConnectionInfo> { return publicInfo(await this.read(id)); }
+  /**
+   * The stored list merged with the current first-party manifest, so a stored connection shows models added to the manifest
+   * after its last discovery without reconnecting. An empty stored list (never discovered, or rejected) stays empty.
+   */
+  async models(id: string): Promise<Model[]> { return (await this.modelsChecked(id)).models; }
+  /**
+   * `models` with what was left out: a stored model row that does not parse (empty id, no limits, a cost that is not a number) is
+   * dropped with a reason in `issues`, a repeated id keeps its first row, unknown input kinds (video, audio, pdf) are reduced to
+   * text and image. The healthy rows of the connection stay usable.
+   */
+  async modelsChecked(id: string): Promise<{ models: Model[]; issues: ConnectionIssue[] }> {
+    const row = await this.read(id);
+    const { models: stored, issues } = sanitizeModels(row.models, row.providerId);
+    const route = row.config.models?.providers?.[row.providerId];
+    let models = stored;
+    try {
+      const catalog = stored.length ? await manifestCatalogFor(row.providerId) : undefined;
+      if (catalog) models = mergeManifestModels({ providerId: row.providerId, models: stored, catalog, transport: { api: route?.api, baseUrl: route?.baseUrl } });
+    } catch {
+      // A first-party manifest that cannot be read leaves the stored list as it is.
+      issues.push({ code: 'provider_manifest_unreadable', message: 'AgentOS 모델 매니페스트를 읽지 못해 저장된 모델 목록만 보여 줍니다' });
+    }
+    return { models: models.map(publicModel), issues };
+  }
+  async resolveModel(id: string, modelId: string): Promise<Model> {
+    const model = (await this.models(id)).find(m => m.id === modelId);
+    if (!model) throw new ProviderServiceError('model_unavailable', 'Discover the selected provider model before selecting it');
+    return model;
+  }
+  private async provider(id: string): Promise<ProviderInventoryEntry> {
+    const row = (await this.inventory()).find(p => p.id === id);
+    if (!row) throw new ProviderServiceError('provider_unavailable', 'Unknown provider');
+    return row;
+  }
+  private async paths(provider: ProviderInventoryEntry): Promise<string[]> {
+    if (provider.source === 'bundled') return [];
+    if (!provider.packageName) throw new ProviderServiceError('provider_plugin_unavailable', 'Provider package missing');
+    const path = require.resolve(`${provider.packageName}/package.json`);
+    const metadata = z.object({ name: z.string(), version: z.string() }).parse(JSON.parse(await readFile(path, 'utf8')));
+    if (metadata.name !== provider.packageName || metadata.version !== provider.packageVersion) throw new ProviderServiceError('provider_plugin_version_mismatch', 'The provider package does not match the pinned release');
+    return [await realpath(dirname(path))];
+  }
+  private async *run(operation: WorkerRequest['operation'], connection: StoredConnection, authority: Authority, interaction?: OwnerInteraction, modelId?: string, context?: Context, options?: StreamRequestOptions): AsyncGenerator<AssistantMessageEvent, WorkerResult> {
+    await this.initialize(); await assertAuthority(authority);
+    const generation = this.generations.get(connection.id) ?? 0;
+    const callerAuthority = authority;
+    authority = { signal: callerAuthority.signal, assertCurrent: async () => {
+      await callerAuthority.assertCurrent();
+      if (this.closed || (this.generations.get(connection.id) ?? 0) !== generation) throw new ProviderServiceError('provider_connection_changed', 'Provider connection changed during this operation');
+    } };
+    const provider = await this.provider(connection.providerId);
+    const openClawRoot = dirname(dirname(dirname(require.resolve('openclaw/plugin-sdk/provider-auth'))));
+    const dir = this.directory(connection.id);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    // SecretRef values of the connection's environment are resolved here, for this worker only; the stored row keeps the reference.
+    const connectionEnvironment: Record<string, string> = {};
+    for (const [name, value] of Object.entries(connection.environment ?? {})) connectionEnvironment[name] = secretReferenceKind(value) ? await this.resolveSecret(value) : value;
+    // The worker may ask to resolve only references this connection holds (or the owner typed into its sign-in prompts).
+    const allowedReferences = new Set(storedSecretRefs(connection));
+    const environment: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8', HOME: dir, USERPROFILE: dir,
+      TMPDIR: join(dir, 'tmp'), XDG_CONFIG_HOME: join(dir, 'config'), XDG_STATE_HOME: join(dir, 'state'), XDG_CACHE_HOME: join(dir, 'cache'),
+      OPENCLAW_STATE_DIR: dir, OPENCLAW_CONFIG_PATH: join(dir, 'openclaw.json'), OPENCLAW_HOME: dir,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: join(openClawRoot, 'dist', 'extensions'),
+      AWS_SHARED_CREDENTIALS_FILE: join(dir, 'aws-credentials'), AWS_CONFIG_FILE: join(dir, 'aws-config'), AWS_EC2_METADATA_DISABLED: 'true',
+      CLOUDSDK_CONFIG: join(dir, 'gcloud'), GOOGLE_APPLICATION_CREDENTIALS: join(dir, 'service-account.json'),
+      ...connectionEnvironment,
+    };
+    for (const folder of ['tmp', 'config', 'state', 'cache', 'gcloud']) await mkdir(join(dir, folder), { recursive: true, mode: 0o700 });
+    const child = fork(new URL('./worker.ts', import.meta.url), [], { execArgv: ['--experimental-transform-types', '--disable-warning=ExperimentalWarning'], env: environment, cwd: dir, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced' });
+    const childExit = Promise.withResolvers<void>();
+    let wake = Promise.withResolvers<void>();
+    const queue: WorkerMessage[] = [];
+    let exited = false;
+    const onMessage = (raw: unknown) => { const parsed = workerMessageSchema.safeParse(raw); if (!parsed.success || queue.length >= 8) { child.kill('SIGKILL'); exited = true; } else queue.push(parsed.data); wake.resolve(); };
+    const onExit = () => { exited = true; childExit.resolve(); wake.resolve(); };
+    child.on('message', onMessage); child.once('exit', onExit); child.once('error', onExit);
+    const cancel = () => { if (child.connected) child.send({ type: 'abort' }); child.kill('SIGTERM'); wake.resolve(); };
+    this.workers.set(connection.id, { child, exited: childExit.promise, cancel });
+    authority.signal?.addEventListener('abort', cancel, { once: true });
+    // A stream is bounded by silence, not length: a long reply of a large model can stream for well over five minutes, and the
+    // fixed 5-minute limit stopped it mid-answer. Every message of the worker re-arms the timer (network.ts bounds silence at 300 s).
+    let idled = false;
+    const limit = operation === 'connect' ? 15 * 60_000 : operation === 'stream' ? this.streamIdleMs : 5 * 60_000;
+    const idle = () => { idled = true; cancel(); };
+    let timeout = setTimeout(idle, limit);
+    const rearm = () => { if (operation !== 'stream') return; clearTimeout(timeout); timeout = setTimeout(idle, limit); };
+    try {
+      const claudeCodeVersion = operation === 'stream' && connection.providerId === 'anthropic' ? await this.claudeCodeVersion().catch(() => undefined) : undefined;
+      const request: WorkerRequest = { operation, root: dir, connection, pluginId: provider.pluginId, pluginPaths: await this.paths(provider), modelId, context, options, ...(claudeCodeVersion ? { claudeCodeVersion } : {}) };
+      await assertAuthority(authority); child.send({ type: 'start', request });
+      while (true) {
+        await assertAuthority(authority);
+        if (!queue.length) { if (exited) throw idled ? new ProviderServiceError('provider_timeout', `stream idle timeout after ${Math.round(limit / 1000)}s`) : new ProviderServiceError('provider_worker_stopped', 'Provider worker stopped without completing the operation'); await wake.promise; wake = Promise.withResolvers<void>(); continue; }
+        const message = queue.shift()!;
+        rearm();
+        if (message.type === 'error') throw new ProviderServiceError(message.code, message.message);
+        if (message.type === 'result') return message.result;
+        if (message.type === 'event') { yield message.event; await assertAuthority(authority); child.send({ type: 'next' }); continue; }
+        let answer: unknown;
+        if (message.method === 'effect') { await assertAuthority(authority); answer = true; }
+        else if (message.method === 'secret') {
+          // The worker found a SecretRef credential; only a reference it read from this connection is resolved, and the value goes
+          // straight back over IPC (never into the stored connection).
+          const reference = z.object({ ref: z.string().max(4096) }).parse(message.params).ref;
+          if (!secretReferenceKind(reference) || !allowedReferences.has(reference.trim())) throw new ProviderServiceError('provider_worker_protocol', 'The provider asked for a secret reference this connection does not hold');
+          await assertAuthority(authority); answer = await this.resolveSecret(reference.trim()); await assertAuthority(authority);
+        }
+        else {
+          if (!interaction) throw new ProviderServiceError('provider_interaction_required', 'Owner interaction is required for provider authentication');
+          const params = promptParams.parse(message.params);
+          if (['text', 'select', 'multiselect', 'confirm'].includes(message.method)) {
+            answer = await interaction.ask({ id: String(message.id), type: message.method === 'text' ? params.sensitive ? 'password' : 'text' : z.enum(['select', 'multiselect', 'confirm']).parse(message.method), label: params.message ?? '', options: params.options, placeholder: params.placeholder });
+            if (message.method === 'text' && secretReferenceKind(answer)) allowedReferences.add((answer as string).trim());
+          } else {
+            const type = z.enum(['notice', 'progress', 'deviceCode', 'openUrl']).parse(message.method);
+            const notice: OwnerNotice = { type, title: params.title ?? params.label, message: params.message, url: params.url, code: params.code, expiresInMinutes: params.expiresInMinutes, stopped: params.stopped };
+            await interaction.notify(notice);
+          }
+          await assertAuthority(authority);
+        }
+        if (message.id) child.send({ type: 'answer', id: message.id, value: answer });
+      }
+    } finally {
+      clearTimeout(timeout); authority.signal?.removeEventListener('abort', cancel);
+      await this.stopWorker(connection.id);
+      this.workers.delete(connection.id);
+      child.removeListener('message', onMessage);
+    }
+  }
+  private async result(operation: WorkerRequest['operation'], row: StoredConnection, authority: Authority, interaction?: OwnerInteraction): Promise<WorkerResult> {
+    const stream = this.run(operation, row, authority, interaction);
+    let next = await stream.next();
+    while (!next.done) next = await stream.next();
+    return next.value;
+  }
+  async authMethods(providerId: string, authority: Authority): Promise<ProviderInventoryEntry['authMethods']> {
+    const row: StoredConnection = { id: randomUUID(), providerId, label: providerId, methodId: '', status: 'configured', verification: 'unverified', createdAt: new Date().toISOString(), environment: {}, profiles: [], config: {} };
+    return (await this.result('methods', row, authority)).methods ?? [];
+  }
+  async connect(input: ConnectionInput, interaction: OwnerInteraction, authority: Authority): Promise<ConnectionInfo> {
+    await assertAuthority(authority); const provider = await this.provider(providerIdSchema.parse(input.providerId));
+    const id = input.connectionId ? connectionIdSchema.parse(input.connectionId) : randomUUID();
+    const release = await this.acquire(id);
+    const generation = (this.generations.get(id) ?? 0) + 1; this.generations.set(id, generation);
+    authority = this.connectionAuthority(id, generation, authority);
+    try {
+      const env = z.record(z.string(), z.string().max(65536)).parse(input.environment ?? {});
+      const cloudEnvironment = provider.id.startsWith('amazon-bedrock') ? [...setupEnvironment].filter(key => key.startsWith('AWS_'))
+        : ['google', 'google-vertex', 'anthropic-vertex'].includes(provider.id) ? [...setupEnvironment].filter(key => !key.startsWith('AWS_') && !key.startsWith('AZURE_'))
+        : provider.id === 'microsoft-foundry' ? [...setupEnvironment].filter(key => key.startsWith('AZURE_')) : [];
+      const allowed = new Set([...provider.envVars, ...cloudEnvironment]);
+      for (const key of Object.keys(env)) if (!allowed.has(key) || /(?:_FILE|_PATH|_DIR|_HOME)$/.test(key) || ['GOOGLE_APPLICATION_CREDENTIALS', 'CLOUDSDK_CONFIG', 'AWS_PROFILE', 'AWS_CONTAINER_CREDENTIALS_FULL_URI', 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI'].includes(key)) throw new ProviderServiceError('provider_environment_invalid', 'Only inline selected-provider credential and setup fields are permitted; external credential files are not imported');
+      const config = input.providerConfig;
+      if (input.methodId === 'configured-credential' && (!['bailian-token-plan', 'llmman', 'custom'].includes(provider.id) || !config || typeof config.apiKey !== 'string' || !config.apiKey.trim() || !config.api)) throw new ProviderServiceError('provider_credentials_required', 'This route requires an explicit endpoint, API family and inline API key');
+      if (config) {
+        for (const key of Object.keys(config)) if (!['api', 'baseUrl', 'models', 'headers', 'auth', 'authHeader', 'apiKey'].includes(key)) throw new ProviderServiceError('provider_config_invalid', 'Unsupported provider connection setting');
+        if (config.apiKey !== undefined && typeof config.apiKey !== 'string') throw new ProviderServiceError('provider_config_invalid', 'Connection credentials must be inline owner inputs, not external secret references');
+        if (input.methodId === 'no-auth' && config.apiKey) throw new ProviderServiceError('provider_config_invalid', 'A no-auth connection cannot contain an API key');
+        const url = new URL(config.baseUrl);
+        if (url.username || url.password || !['http:', 'https:'].includes(url.protocol)) throw new ProviderServiceError('provider_config_invalid', 'Provider endpoint must be an HTTP(S) URL without credentials');
+      }
+      let previous: StoredConnection | undefined;
+      try { previous = await this.read(id); } catch (error) { if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error; }
+      const routeIdentity = { providerId: provider.id, methodId: input.methodId, baseUrl: config?.baseUrl, api: config?.api };
+      if (previous?.routeIdentity && JSON.stringify(previous.routeIdentity) !== JSON.stringify(routeIdentity)) throw new ProviderServiceError('provider_route_changed', 'Use a new connection ID when changing provider, billing method or endpoint');
+      if (input.methodId === 'no-auth' && !['ollama', 'lmstudio', 'vllm', 'sglang', 'litellm', 'copilot-proxy', 'llama-cpp', 'llmman', 'ds4', 'custom'].includes(provider.id)) throw new ProviderServiceError('provider_auth_required', 'This provider does not support an explicit local no-auth connection');
+      if (input.methodId === 'aws-credentials' && !provider.id.startsWith('amazon-bedrock')) throw new ProviderServiceError('provider_auth_method_unavailable', 'AWS credentials only belong to Bedrock providers');
+      if (input.methodId === 'service-account' && !['google-vertex', 'anthropic-vertex'].includes(provider.id)) throw new ProviderServiceError('provider_auth_method_unavailable', 'Service accounts only belong to Google Cloud providers');
+      if (input.methodId === 'aws-credentials' && (!env.AWS_REGION && !env.AWS_DEFAULT_REGION || !env.AWS_BEARER_TOKEN_BEDROCK && (!env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY))) throw new ProviderServiceError('provider_credentials_required', 'AWS region and an explicit access-key pair or Bedrock bearer token are required');
+      const row: StoredConnection = { id, providerId: provider.id, label: input.label?.trim() || provider.label, methodId: input.methodId, status: 'configured', verification: 'unverified', createdAt: new Date().toISOString(), environment: env, profiles: [], config: { models: config ? { providers: { [provider.id]: config } } : undefined } };
+      row.routeIdentity = routeIdentity;
+      row.privateOrigins = input.allowPrivateNetwork && config ? [new URL(config.baseUrl).origin] : [];
+      const dir = this.directory(id); await mkdir(dir, { recursive: true, mode: 0o700 });
+      if (input.serviceAccount) {
+        const account = z.object({ type: z.enum(['service_account', 'authorized_user']), project_id: z.string().optional(), client_email: z.string().optional(), private_key: z.string().optional(), private_key_id: z.string().optional(), client_id: z.string().optional(), client_secret: z.string().optional(), refresh_token: z.string().optional(), token_uri: z.literal('https://oauth2.googleapis.com/token').optional(), auth_uri: z.literal('https://accounts.google.com/o/oauth2/auth').optional(), auth_provider_x509_cert_url: z.literal('https://www.googleapis.com/oauth2/v1/certs').optional(), client_x509_cert_url: z.string().optional(), universe_domain: z.literal('googleapis.com').optional(), quota_project_id: z.string().optional() }).strict().parse(input.serviceAccount);
+        await assertAuthority(authority); await writeFile(join(dir, 'service-account.json'), JSON.stringify(account), { mode: 0o600 });
+      }
+      if (input.methodId === 'service-account' && !input.serviceAccount) throw new ProviderServiceError('provider_credentials_required', 'Explicit Google service-account or ADC credentials are required');
+      const connected = await this.result('connect', row, authority, interaction);
+      connected.connection.models = sanitizeModels(connected.models, provider.id).models.map(publicModel);
+      await this.persist(connected.connection, authority, generation);
+      return publicInfo(connected.connection);
+    } finally { release(); }
+  }
+  async importCredential(input: unknown, authority: Authority): Promise<ConnectionInfo> {
+    await assertAuthority(authority);
+    const value = parseCredentialImport(input), provider = await this.provider(value.providerId);
+    const id = value.connectionId ?? randomUUID();
+    // Revocation happens before waiting for an in-flight stream's lock.
+    const generation = (this.generations.get(id) ?? 0) + 1; this.generations.set(id, generation);
+    await this.stopWorker(id);
+    const release = await this.acquire(id);
+    authority = this.connectionAuthority(id, generation, authority);
+    try {
+      let previous: StoredConnection | undefined;
+      try { previous = await this.read(id); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      if (previous && previous.providerId !== provider.id) throw new ProviderServiceError('provider_auth_identity_mismatch', 'Import cannot change an existing connection provider');
+      const methodId = `import-${value.credential.type}`;
+      const endpoint = value.localEndpoint ?? previous?.routeIdentity?.baseUrl;
+      const routeIdentity = { providerId: provider.id, methodId, baseUrl: endpoint };
+      // A Claude subscription token may be upgraded to a full sign-in in place: both bill the same subscription, and the sign-in is what exposes the plan.
+      const claudeUpgrade = provider.id === 'anthropic' && methodId === 'import-oauth' && ['setup-token', 'import-token'].includes(previous?.routeIdentity?.methodId ?? '');
+      if (previous?.routeIdentity && !claudeUpgrade && JSON.stringify(previous.routeIdentity) !== JSON.stringify(routeIdentity)) throw new ProviderServiceError('provider_route_changed', 'Use a new connection when changing credential type or endpoint');
+      const row: StoredConnection = { id, providerId: provider.id, label: value.label ?? previous?.label ?? provider.label, methodId,
+        status: 'configured', verification: 'unverified', createdAt: previous?.createdAt ?? new Date().toISOString(),
+        environment: {}, profiles: [{ profileId: value.profileId, credential: value.credential }],
+        config: endpoint ? { models: { providers: { [provider.id]: { baseUrl: endpoint, models: [] } } } } : {}, routeIdentity,
+        privateOrigins: value.allowPrivateNetwork === undefined ? previous?.privateOrigins ?? [] : value.allowPrivateNetwork && endpoint ? [new URL(endpoint).origin] : [] };
+      const result = await this.result('connect', row, authority);
+      result.connection.models = sanitizeModels(result.models, provider.id).models.map(publicModel);
+      await this.persist(result.connection, authority, generation);
+      return publicInfo(result.connection);
+    } finally { release(); }
+  }
+  /** Records which account a stored Claude token belongs to. Costs no inference; other providers keep what their credential already says. */
+  async inspectAccount(id: string, authority: Authority): Promise<ConnectionInfo> {
+    const release = await this.acquire(id);
+    const generation = this.generations.get(id) ?? 0;
+    authority = this.connectionAuthority(id, generation, authority);
+    try {
+      const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+      const account = row.providerId === 'anthropic' && row.profiles[0] ? await inspectClaudeAccount(row.profiles[0].credential, authority.signal) : undefined;
+      if (account) { row.account = account; await this.persist(row, authority, generation); }
+      return publicInfo(row);
+    } finally { release(); }
+  }
+  /** Reads the subscription quota windows of a stored Claude token (one-token request) or ChatGPT sign-in (no inference) and records them on the connection. */
+  async checkUsage(id: string, modelId: string | undefined, authority: Authority): Promise<ConnectionInfo> {
+    const release = await this.acquire(id);
+    const generation = this.generations.get(id) ?? 0;
+    authority = this.connectionAuthority(id, generation, authority);
+    try {
+      const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+      const credential = row.profiles[0]?.credential;
+      let usage;
+      if (row.providerId === 'anthropic' && credential && modelId) usage = await fetchClaudeUsage(credential, modelId, authority.signal);
+      else if (row.providerId === 'openai' && credential?.type === 'oauth') usage = await fetchCodexUsage(credential, authority.signal);
+      else throw new ProviderServiceError('provider_quota_unavailable', 'Quota can only be read from a stored Claude sign-in or token, or a ChatGPT sign-in');
+      if (!usage) throw new ProviderServiceError('provider_quota_unavailable', 'The provider did not report quota windows for this connection');
+      // A successful reading proves the token works now, so it replaces an older rejected or expired state.
+      row.account = { ...row.account, state: 'ok', checkedAt: usage.checkedAt, usage };
+      await this.persist(row, authority, generation);
+      return publicInfo(row);
+    } finally { release(); }
+  }
+  async renameConnection(id: string, label: string, authority: Authority): Promise<ConnectionInfo> {
+    const release = await this.acquire(id);
+    const generation = this.generations.get(id) ?? 0;
+    authority = this.connectionAuthority(id, generation, authority);
+    try {
+      const row = await this.read(id); row.label = label;
+      await this.persist(row, authority, generation);
+      return publicInfo(row);
+    } finally { release(); }
+  }
+  async discover(id: string, authority: Authority): Promise<Model[]> {
+    const release = await this.acquire(id);
+    const generation = this.generations.get(id) ?? 0;
+    authority = this.connectionAuthority(id, generation, authority);
+    try {
+      const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+      const result = await this.result('discover', row, authority);
+      result.connection.models = sanitizeModels(result.models, row.providerId).models.map(publicModel);
+      await this.persist(result.connection, authority, generation);
+      return result.connection.models;
+    } finally { release(); }
+  }
+  async *stream(id: string, modelId: string, context: Context, options: StreamRequestOptions, authority: Authority): AsyncIterable<AssistantMessageEvent> {
+    const release = await this.acquire(id);
+    const generation = this.generations.get(id) ?? 0;
+    authority = this.connectionAuthority(id, generation, authority);
+    try {
+      const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+      const result = yield* this.run('stream', row, authority, undefined, modelId, context, options);
+      await this.persist(result.connection, authority, generation);
+    } finally { release(); }
+  }
+  async disconnect(id: string, authority: Authority): Promise<void> {
+    await assertAuthority(authority);
+    const generation = (this.generations.get(id) ?? 0) + 1; this.generations.set(id, generation);
+    await this.stopWorker(id);
+    const release = await this.acquire(id);
+    try {
+      let row: StoredConnection;
+      try { row = await this.read(id); } catch (error) {
+        if (!(error instanceof ProviderServiceError && error.code === 'provider_connection_unreadable')) throw error;
+        // A connection whose file cannot be read can still be disconnected: the file is kept aside (never deleted), the
+        // connection's other files (credentials) go, and the id is free for a new sign-in.
+        await assertAuthority(authority);
+        const dir = this.directory(id), kept = `connection.unreadable-${Date.now()}.json`;
+        await rename(join(dir, 'connection.json'), join(dir, kept));
+        for (const entry of await readdir(dir)) if (entry !== kept && !entry.startsWith('connection.unreadable-')) await rm(join(dir, entry), { recursive: true, force: true });
+        return;
+      }
+      row.status = 'disconnected'; row.environment = {}; row.profiles = []; row.config = {};
+      await assertAuthority(authority);
+      const dir = this.directory(id);
+      for (const entry of await readdir(dir)) if (entry !== 'connection.json') await rm(join(dir, entry), { recursive: true, force: true });
+      await this.persist(row, authority, generation);
+    } finally { release(); }
+  }
+  async close(): Promise<void> {
+    this.closed = true;
+    for (const id of this.generations.keys()) this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
+    await Promise.all([...this.workers.keys()].map(id => this.stopWorker(id)));
+    await Promise.all([...this.locks.values()]);
+  }
+}

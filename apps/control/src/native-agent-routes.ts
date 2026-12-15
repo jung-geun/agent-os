@@ -1,0 +1,115 @@
+import type {FastifyInstance,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {AppError} from '@agent-os/contracts';
+import {requireOwner} from '@agent-os/contracts/security';
+import {isNativeImage,nativeAttachmentLimits} from '@agent-os/contracts/native-agent';
+import {currentAgentAuthority} from './agent-principal.ts';
+import type {AuthService} from './auth.ts';
+import type {NativeAgentService} from './native-agent.ts';
+import {exportConversation,exportFormats} from './native-export.ts';
+import {NativeDashboardService} from './native-dashboard.ts';
+import {NativeStatusbarService} from './native-statusbar.ts';
+import {requestHeaders} from './settings.ts';
+
+const Id=z.object({id:z.uuid()});
+const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
+
+export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agent:NativeAgentService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>}){
+ const owner=async(request:FastifyRequest,mutation=false)=>{
+  // The agent is driven only by the real owner session: agent credentials and delegated principals never reach it.
+  const denied=()=>new AppError('forbidden','소유자만 에이전트를 사용할 수 있습니다.',403);
+  if(currentAgentAuthority())throw denied();
+  const principal=await(mutation?auth.requireOwnerMutation(requestHeaders(request)):auth.ownerPrincipal(requestHeaders(request)));
+  requireOwner(principal);
+  if(principal.delegated||currentAgentAuthority())throw denied();
+ };
+ app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/native-agent'))reply.header('cache-control','no-store');return payload;});
+ app.get('/api/native-agent',async request=>{await owner(request);const {sessionId}=z.object({sessionId:z.uuid().optional()}).parse(request.query??{});return agent.status(sessionId);});
+ app.put('/api/native-agent/sessions/:id/model',async request=>{await owner(request,true);return agent.setSessionModel(Id.parse(request.params).id,request.body);});
+ // The conversation's tool permission mode (native-permission-mode.ts), and the owner's default for a conversation not created yet.
+ app.put('/api/native-agent/sessions/:id/permission-mode',async request=>{await owner(request,true);return agent.setSessionPermissionMode(Id.parse(request.params).id,request.body);});
+ app.get('/api/native-agent/sessions/:id/permission-mode',async request=>{await owner(request);const {id}=Id.parse(request.params);await agent.getSession(id);return agent.permissionMode(id);});
+ app.get('/api/native-agent/permission-mode',async request=>{await owner(request);return {mode:await agent.defaultPermissionMode(),own:false};});
+ app.put('/api/native-agent/config',async request=>{await owner(request,true);return agent.updateConfig(request.body);});
+ // The default model's failover chain as runs would use it now (native-failover.ts), for the settings preview.
+ app.get('/api/native-agent/fallbacks',async request=>{await owner(request);return agent.fallbackChain();});
+ app.get('/api/native-agent/sessions',async request=>{await owner(request);return agent.listSessions();});
+ app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
+ app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id);});
+ // The chat's side panel: what the next request carries part by part (estimated), the compaction setting, tools and workspace.
+ app.get('/api/native-agent/context',async request=>{await owner(request);return agent.context();});
+ app.get('/api/native-agent/sessions/:id/context',async request=>{await owner(request);return agent.context(Id.parse(request.params).id);});
+ app.get('/api/native-agent/sessions/:id/export',async(request,reply)=>{
+  await owner(request);
+  const {format}=z.object({format:z.enum(exportFormats)}).parse(request.query??{});
+  const {body,contentType,filename}=await exportConversation(await agent.transcript(Id.parse(request.params).id),format);
+  return reply.header('content-type',contentType).header('content-disposition',`attachment; filename="chat.${format}"; filename*=UTF-8''${encodeURIComponent(filename)}`).send(body);
+ });
+ app.post('/api/native-agent/sessions/:id/messages',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.submit(Id.parse(request.params).id,request.body));});
+ // A picture or file sent to the agent, for the conversation view. Only the owner reads it. Pictures are served as the image type they were checked
+ // to be; any other file only as a download (plain text as text, everything else as opaque bytes), never as something a browser would run.
+ app.get('/api/native-agent/attachments/:id',async(request,reply)=>{
+  await owner(request);
+  const {item,data}=await agent.attachments.read(Id.parse(request.params).id);
+  const image=isNativeImage(item.mimeType),audio=item.mimeType.startsWith('audio/');
+  return reply.header('content-type',image||audio?item.mimeType:item.mimeType==='text/plain'?'text/plain; charset=utf-8':'application/octet-stream').header('x-content-type-options','nosniff').header('content-security-policy',"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")
+   .header('content-disposition',`${image||audio?'inline':'attachment'}; filename="${image?'image':audio?'audio':'file'}"; filename*=UTF-8''${encodeURIComponent(item.name)}`).send(data);
+ });
+ app.post('/api/native-agent/attachments',{bodyLimit:Math.ceil(nativeAttachmentLimits.fileBytes/3)*4+4096},async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.uploadAttachment(request.body));});
+ // A side command ("btw"): answered beside the conversation, never recorded in it.
+ app.post('/api/native-agent/side',async request=>{await owner(request,true);return agent.sideCommand(request.body);});
+ // Tokens and API-equivalent cost per model, provider, account and source over a time range (사용량 통계).
+ app.get('/api/native-agent/stats',async request=>{await owner(request);return agent.stats(request.query??{});});
+ // The desktop's top status bar: work in progress, today's activity, the tightest subscription quota and tokens (native-statusbar.ts).
+ const statusbar=new NativeStatusbarService({db:agent.db,stats:query=>agent.stats(query),usages:async()=>(await agent.sideCommand({message:'/usages'})).usages});
+ app.get('/api/native-agent/statusbar',async request=>{await owner(request);return statusbar.read(request.query??{});});
+ // The agent chat's 대시보드: what each run is doing, today's endings, questions waiting, newest errors, per channel (native-dashboard.ts).
+ const dashboard=new NativeDashboardService({db:agent.db});
+ app.get('/api/native-agent/dashboard',async request=>{await owner(request);return dashboard.read(request.query??{});});
+ app.post('/api/native-agent/runs/:id/cancel',async request=>{await owner(request,true);return agent.cancel(Id.parse(request.params).id);});
+ // "이어서 진행": continues a conversation or a sub-agent (its sub-session) whose newest run ended without finishing (native-resume.ts).
+ app.post('/api/native-agent/sessions/:id/resume',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});
+ app.get('/api/native-agent/sessions/:id/events',async(request,reply)=>{
+  await owner(request);
+  const {id}=Id.parse(request.params),{after}=After.parse(request.query);
+  // Existence and ownership are checked before the stream is hijacked, so a bad id is a normal 404.
+  await agent.getSession(id);
+  const stream=reply.raw;
+  reply.hijack();
+  stream.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store','connection':'keep-alive','x-accel-buffering':'no'});
+  let cursor=after,closed=false,replaying=true;
+  const buffered:Parameters<Parameters<NativeAgentService['subscribe']>[1]>[0][]=[];
+  const write=(event:(typeof buffered)[number])=>{
+   if(closed||event.seq<=cursor)return;
+   cursor=event.seq;
+   // The cap guards a slow live consumer. A replay is bounded by the stored history and is paced by drain() between pages instead.
+   if(!replaying&&stream.writableLength>1024*1024){closed=true;stream.destroy();return;}
+   stream.write('event: native\ndata: '+JSON.stringify(event)+'\n\n');
+  };
+  // Resolves once the socket buffer has emptied or the client is gone, so a long replay yields to the event loop instead of filling memory.
+  const drain=()=>{
+   if(closed||stream.destroyed||!stream.writableNeedDrain)return Promise.resolve();
+   const {promise,resolve}=Promise.withResolvers<void>();
+   const done=()=>{stream.off('drain',done);stream.off('close',done);resolve();};
+   stream.once('drain',done);stream.once('close',done);
+   return promise;
+  };
+  // Subscribing before the replay read means no event can fall between the two.
+  const unsubscribe=agent.subscribe(id,event=>{if(replaying)buffered.push(event);else write(event);});
+  const heartbeat=setInterval(()=>{if(!closed)stream.write(': keepalive\n\n');},10_000);
+  heartbeat.unref();
+  stream.once('close',()=>{closed=true;clearInterval(heartbeat);unsubscribe();});
+  try{
+   stream.write('event: ready\ndata: '+JSON.stringify({lastSeq:await agent.lastSeq(id)})+'\n\n');
+   for(;;){
+    const page=await agent.eventsAfter(id,cursor);
+    for(const event of page)write(event);
+    // A closed stream never advances the cursor, so without this exit the same full page would be read forever on the event loop.
+    if(closed||stream.destroyed||page.length<500)break;
+    await drain();
+   }
+   replaying=false;
+   for(const event of buffered.splice(0))write(event);
+  }catch{stream.destroy();}
+ });
+}

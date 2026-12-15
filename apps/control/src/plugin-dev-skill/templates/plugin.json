@@ -1,0 +1,49 @@
+{
+  "format": "agentos-plugin/1",
+  "id": "example-notes",
+  "name": "예제 메모",
+  "version": "0.1.0",
+  "publisher": "agentos",
+  "description": "플러그인 템플릿: 메모 목록 앱 창, 라우트 2개, 읽기 도구 1개, 설정 1개.",
+  "engines": { "agentos": ">=0.1.0 <2" },
+  "dev": false,
+  "capabilities": ["routes", "agent.tools", "settings.own", "fs.data"],
+  "server": { "entry": "./server.ts" },
+  "web": { "entry": "./web.tsx" },
+  "apps": [
+    {
+      "id": "plugin.example-notes",
+      "title": "예제 메모",
+      "icon": "./icon.svg",
+      "tone": "teal",
+      "group": "플러그인",
+      "path": "/apps/example-notes",
+      "width": 960,
+      "height": 720,
+      "launcher": true,
+      "summary": "플러그인 템플릿으로 만든 메모 목록입니다."
+    }
+  ],
+  "routes": [
+    { "method": "GET", "path": "/notes", "agent": "deny" },
+    { "method": "POST", "path": "/notes", "agent": "deny", "bodyLimit": 16384 }
+  ],
+  "tools": [
+    { "name": "example_notes_search", "roles": ["main", "coding", "task"], "risk": "read" }
+  ],
+  "settings": [
+    {
+      "key": "maxNotes",
+      "type": "integer",
+      "min": 10,
+      "max": 1000,
+      "default": 200,
+      "who": "manager",
+      "level": "normal",
+      "description": "보관할 메모의 최대 개수."
+    }
+  ],
+  "secrets": [],
+  "skills": [],
+  "integrity": { "files": {}, "signature": null }
+}

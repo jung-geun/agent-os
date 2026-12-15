@@ -1,0 +1,4 @@
+{
+  "format": "agentos-plugin/1", "id": "broken-import", "name": "Broken import", "version": "1.0.0", "publisher": "agentos",
+  "engines": { "agentos": "*" }, "server": { "entry": "./server.ts" }
+}

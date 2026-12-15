@@ -1,0 +1,30 @@
+#!/usr/bin/bash
+# ExecStart of the system service agentos.service on the AgentOS OS edition.
+#
+# First boot (no private/config.json in AGENT_OS_HOME): `agent-os setup --vault $AGENT_OS_HOME/vault` without a terminal, so
+# no provider key is asked for and no owner exists yet — the owner registers in the web console (/sign-in), the normal
+# first-run flow. Then the supervisor runs in the foreground, the same command as the macOS LaunchAgent and the Linux
+# user unit (`scripts/agent-os.ts up --foreground --home …`).
+#
+# Exit 78 (EX_CONFIG) = the image is broken (application or Node missing); the unit does not restart on it.
+set -euo pipefail
+app="${AGENTOS_APP_DIR:-/usr/lib/agentos/app}"
+home="${AGENT_OS_HOME:-/var/lib/agentos}"
+node="${AGENTOS_NODE:-/usr/bin/node-24}"
+loader="$app/node_modules/tsx/dist/loader.mjs"
+fail() { echo "agentos-os-service: $*" >&2; exit 78; }
+
+[ "$(id -u)" != 0 ] || fail "refusing to run AgentOS as root (agentos.service sets User=agentos)"
+[ -f "$app/scripts/agent-os.ts" ] || fail "AgentOS application missing in $app"
+[ -f "$loader" ] || fail "node_modules missing in $app"
+[ -x "$node" ] || fail "Node not found at $node"
+case "$home" in /*) ;; *) fail "AGENT_OS_HOME must be absolute (got $home)" ;; esac
+
+echo "agentos-os-service: edition $(cat /usr/lib/agentos/edition 2>/dev/null || echo unknown), image $(cat /usr/lib/agentos/image-version 2>/dev/null || echo unknown), node $("$node" -v), home $home"
+cd "$app"
+if [ ! -f "$home/private/config.json" ]; then
+  echo "agentos-os-service: first boot, running agent-os setup"
+  mkdir -p "$home/vault"
+  "$node" --import "$loader" "$app/scripts/agent-os.ts" setup --home "$home" --vault "$home/vault" </dev/null
+fi
+exec "$node" --import "$loader" "$app/scripts/agent-os.ts" up --foreground --home "$home"

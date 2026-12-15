@@ -1,0 +1,307 @@
+import {createHash} from 'node:crypto';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import {describePlan,parseAnthropicCode,readAnthropicProfile,refreshAnthropicCredential,startAnthropicLogin} from '@agent-os/providers';
+import {ModelConnectionService} from '../../apps/control/src/model-connections.ts';
+
+const authority={assertCurrent:async()=>{}};
+const owner='owner-1',session='session-1';
+interface Account {uuid:string;email:string;organization_type?:string;rate_limit_tier?:string;profileStatus?:number}
+let accounts:Account[]=[];
+const requests:{url:string;body?:Record<string,string>;authorization?:string}[]=[];
+let issued=0;
+let usageHeaders:Record<string,string>|undefined={'anthropic-ratelimit-unified-5h-utilization':'0.06','anthropic-ratelimit-unified-5h-reset':'1796576400','anthropic-ratelimit-unified-7d-utilization':'0.21','anthropic-ratelimit-unified-7d-reset':'1796698800','anthropic-ratelimit-unified-status':'allowed'};
+let codexUsage:{status:number;body:unknown}={status:200,body:{}},codexAccountHeader:string|null|undefined;
+let modelsAnswer:{status:number;organization?:string}={status:200,organization:'04d084f2-0000-4000-8000-000000000000'};
+const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});
+const nativeFetch=globalThis.fetch;
+// Anthropic's token and profile endpoints, answering for whichever account is next in line.
+beforeEach(()=>{
+ accounts=[];requests.length=0;issued=0;modelsAnswer={status:200,organization:'04d084f2-0000-4000-8000-000000000000'};
+ globalThis.fetch=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  const url=String(input instanceof Request?input.url:input),body=typeof init?.body==='string'?JSON.parse(init.body) as Record<string,string>:undefined;
+  const authorization=new Headers(init?.headers).get('authorization')??undefined;requests.push({url,body,authorization});
+  if(url.endsWith('/v1/oauth/token')){
+   if(body?.code==='revoked'||body?.refresh_token==='revoked-refresh')return json({error:'invalid_grant',error_description:'secret-detail-from-anthropic'},400);
+   const account=accounts[Math.min(issued,accounts.length-1)]!;issued++;
+   return json({access_token:`test-oauth-access-${issued}`,refresh_token:`test-oauth-refresh-${issued}`,expires_in:28800,scope:'user:profile user:inference',account:{uuid:account.uuid,email_address:account.email},organization:{uuid:'org-uuid',name:'Acme Team'}});
+  }
+  if(url==='https://chatgpt.com/backend-api/wham/usage'){codexAccountHeader=new Headers(init?.headers).get('chatgpt-account-id');return json(codexUsage.body,codexUsage.status);}
+  if(url.endsWith('/v1/messages'))return new Response('{}',{status:200,headers:usageHeaders});
+  if(url.includes('/v1/models'))return new Response('{}',{status:modelsAnswer.status,headers:modelsAnswer.organization?{'anthropic-organization-id':modelsAnswer.organization}:{}});
+  if(url.endsWith('/api/oauth/profile')){
+   const account=accounts[Math.max(0,issued-1)]!;if(account.profileStatus)return json({},account.profileStatus);
+   return json({account:{uuid:account.uuid,email:account.email},organization:{organization_type:account.organization_type,rate_limit_tier:account.rate_limit_tier}});
+  }
+  throw new Error('unexpected request '+url);
+ }) as typeof fetch;
+});
+const roots:string[]=[],services:ModelConnectionService[]=[];
+afterEach(async()=>{globalThis.fetch=nativeFetch;for(const service of services.splice(0))await service.close();for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
+async function service(){const root=await mkdtemp(join(tmpdir(),'agent-os-claude-login-'));roots.push(root);const models=new ModelConnectionService(join(root,'providers'));services.push(models);return {models,root};}
+async function login(models:ModelConnectionService,account:Account,code='the-code',who:[string,string]=[owner,session]){
+ accounts.push(account);
+ const started=await models.startClaudeLogin(who[0],who[1],authority);
+ return {started,result:await models.completeClaudeLogin(started.id,who[0],who[1],{code:`${code}#${new URL(started.url).searchParams.get('state')}`},authority)};
+}
+
+describe('Claude browser sign-in',()=>{
+ it('sends the owner to Anthropic with PKCE and a state that is not the verifier',()=>{
+  const {url,verifier,state}=startAnthropicLogin(),params=new URL(url).searchParams;
+  expect(new URL(url).origin+new URL(url).pathname).toBe('https://claude.ai/oauth/authorize');
+  expect(params.get('code_challenge_method')).toBe('S256');
+  expect(params.get('code_challenge')).toBe(createHash('sha256').update(verifier).digest('base64url'));
+  expect(params.get('state')).toBe(state);expect(state).not.toBe(verifier);expect(url).not.toContain(verifier);
+  expect(params.get('scope')).toContain('user:inference');expect(params.get('scope')).toContain('user:profile');
+ });
+ it.each([
+  ['abc#st',{code:'abc',state:'st'}],
+  ['  abc#st\n',{code:'abc',state:'st'}],
+  ['abc',{code:'abc'}],
+  ['https://platform.claude.com/oauth/code/callback?code=abc&state=st',{code:'abc',state:'st'}],
+  ['code=abc&state=st',{code:'abc',state:'st'}],
+ ])('reads the code from what Anthropic shows: %s',(input,expected)=>{expect(parseAnthropicCode(input)).toEqual(expected);});
+ it.each(['','   ','#state-only','https://platform.claude.com/oauth/code/callback?state=st'])('rejects input without a code: %j',input=>{
+  expect(()=>parseAnthropicCode(input)).toThrowError(expect.objectContaining({code:'provider_auth_input_invalid'}));
+ });
+
+ it.each([
+  [{organization_type:'claude_max',rate_limit_tier:'default_claude_max_20x'},'Claude Max','20x'],
+  [{organization_type:'claude_max',rate_limit_tier:'default_claude_max_5x'},'Claude Max','5x'],
+  [{organization_type:'claude_team',rate_limit_tier:'default_raven'},'Claude Team',undefined],
+  [{organization_type:'claude_enterprise'},'Claude Enterprise',undefined],
+  [{organization_type:'claude_pro',rate_limit_tier:'default_claude_ai'},'Claude Pro',undefined],
+ ])('names the plan the account reports: %j',(organization,name,detail)=>{
+  const profile=readAnthropicProfile({account:{uuid:'u'},organization});
+  const plan=describePlan('anthropic',{type:'oauth',provider:'anthropic',access:'a',refresh:'r',expires:1,subscriptionType:profile.subscriptionType,rateLimitTier:profile.rateLimitTier});
+  expect(plan).toMatchObject({name,known:true,...(detail?{detail}:{})});
+  if(!detail)expect(plan?.detail).toBeUndefined();
+ });
+ it('falls back to the account flags, keeps an unfamiliar organization type verbatim, and reads nothing from a malformed profile',()=>{
+  expect(readAnthropicProfile({account:{has_claude_max:true}}).subscriptionType).toBe('max');
+  expect(readAnthropicProfile({account:{has_claude_pro:true}}).subscriptionType).toBe('pro');
+  expect(readAnthropicProfile({organization:{organization_type:'claude_education'}}).subscriptionType).toBe('education');
+  expect(readAnthropicProfile('nope')).toEqual({});
+  expect(readAnthropicProfile({account:'x',organization:7})).toEqual({});
+ });
+ it('never claims a plan for a setup-token or API-key connection',()=>{
+  expect(describePlan('anthropic',{type:'token',provider:'anthropic',token:'t'})).toEqual({name:'Claude 구독 토큰',known:false});
+  expect(describePlan('anthropic',{type:'api_key',provider:'anthropic',key:'k'})).toBeUndefined();
+  expect(describePlan('anthropic',{type:'oauth',provider:'anthropic',access:'a',refresh:'r',expires:1})).toMatchObject({known:false});
+  expect(describePlan('openai',{type:'oauth',provider:'openai',access:'a',refresh:'r',expires:1,chatgptPlanType:'pro'})).toMatchObject({name:'ChatGPT Pro',known:true});
+  expect(describePlan('openai',{type:'oauth',provider:'openai',access:'a',refresh:'r',expires:1})).toBeUndefined();
+ });
+
+ it('stores the sign-in under the plan Anthropic reports, with models, without exposing tokens',async()=>{
+  const {models,root}=await service();
+  const {result}=await login(models,{uuid:'acct-max',email:'max@example.test',organization_type:'claude_max',rate_limit_tier:'default_claude_max_20x'});
+  expect(result).toMatchObject({providerId:'anthropic',methodId:'import-oauth',label:'Claude Max 20x · max@example.test',plan:{name:'Claude Max',detail:'20x',known:true,accountId:'acct-max',email:'max@example.test',organization:'Acme Team'}});
+  expect(result.models.length).toBeGreaterThan(0);
+  const listed=JSON.stringify(await models.connections());
+  expect(listed).not.toContain('sk-ant-');expect(listed).toContain('Claude Max');
+  const tokenCall=requests.find(item=>item.url.endsWith('/v1/oauth/token'))!;
+  expect(tokenCall.body).toMatchObject({grant_type:'authorization_code',code:'the-code'});expect(tokenCall.body!.code_verifier).toBeTruthy();
+  expect(requests.find(item=>item.url.endsWith('/api/oauth/profile'))!.authorization).toBe('Bearer test-oauth-access-1');
+  const stored=JSON.parse(await readFile(join(root,'providers',result.id,'connection.json'),'utf8'));
+  expect(stored.profiles[0].credential).toMatchObject({type:'oauth',subscriptionType:'max',rateLimitTier:'default_claude_max_20x',accountId:'acct-max',email:'max@example.test',displayName:'Acme Team',refresh:'test-oauth-refresh-1'});
+ });
+ it('tells Team from Max and keeps two different accounts as two connections',async()=>{
+  const {models}=await service();
+  await login(models,{uuid:'acct-max',email:'max@example.test',organization_type:'claude_max',rate_limit_tier:'default_claude_max_5x'});
+  await login(models,{uuid:'acct-team',email:'team@example.test',organization_type:'claude_team'});
+  const labels=(await models.connections()).items.map(item=>item.label).sort();
+  expect(labels).toEqual(['Claude Max 5x · max@example.test','Claude Team · team@example.test']);
+ });
+ it('replaces the earlier connection when the same account signs in again, e.g. after a plan change',async()=>{
+  const {models}=await service();
+  const first=await login(models,{uuid:'acct-1',email:'me@example.test',organization_type:'claude_pro'});
+  const second=await login(models,{uuid:'acct-1',email:'me@example.test',organization_type:'claude_max',rate_limit_tier:'default_claude_max_20x'});
+  expect(second.result.id).toBe(first.result.id);
+  const items=(await models.connections()).items;
+  expect(items).toHaveLength(1);expect(items[0]).toMatchObject({label:'Claude Max 20x · me@example.test'});
+ });
+ it('connects without a plan when Anthropic will not answer the profile lookup, and says so',async()=>{
+  const {models}=await service();
+  const {result}=await login(models,{uuid:'acct-x',email:'x@example.test',profileStatus:403});
+  expect(result.label).toBe('Claude 구독 (플랜 확인 불가) · x@example.test');
+  expect(result.plan).toMatchObject({known:false,name:'Claude 구독'});
+ });
+
+ it('accepts a code once, only from the owner session that started it, and only for the matching state',async()=>{
+  const {models}=await service();accounts.push({uuid:'a',email:'a@example.test',organization_type:'claude_pro'});
+  const started=await models.startClaudeLogin(owner,session,authority),state=new URL(started.url).searchParams.get('state');
+  await expect(models.completeClaudeLogin(started.id,owner,'other-session',{code:`c#${state}`},authority)).rejects.toMatchObject({code:'forbidden'});
+  await expect(models.completeClaudeLogin(started.id,owner,session,{code:'c#some-other-state'},authority)).rejects.toMatchObject({code:'invalid_input'});
+  await expect(models.completeClaudeLogin(started.id,owner,session,{code:''},authority)).rejects.toMatchObject({code:'invalid_input'});
+  await models.completeClaudeLogin(started.id,owner,session,{code:`c#${state}`},authority);
+  await expect(models.completeClaudeLogin(started.id,owner,session,{code:`c#${state}`},authority)).rejects.toMatchObject({code:'not_found'});
+ });
+ it('reports a rejected code without echoing Anthropic details and stores nothing',async()=>{
+  const {models}=await service();accounts.push({uuid:'a',email:'a@example.test'});
+  const started=await models.startClaudeLogin(owner,session,authority);
+  const failure=await models.completeClaudeLogin(started.id,owner,session,{code:'revoked'},authority).catch(error=>error as Error);
+  expect(failure).toMatchObject({code:'provider_reauthentication_required'});expect(String(failure)).not.toContain('secret-detail');
+  expect((await models.connections()).items).toHaveLength(0);
+ });
+ it('caps concurrent sign-ins',async()=>{
+  const {models}=await service();
+  for(let i=0;i<8;i++)await models.startClaudeLogin(owner,session,authority);
+  await expect(models.startClaudeLogin(owner,session,authority)).rejects.toMatchObject({code:'capacity_exceeded'});
+ });
+});
+
+describe('Claude token refresh',()=>{
+ const stored={type:'oauth' as const,provider:'anthropic',access:'old-access',refresh:'old-refresh',expires:1,subscriptionType:'max',accountId:'acct-1'};
+ it('rotates both tokens and keeps the plan and account fields',async()=>{
+  accounts.push({uuid:'acct-1',email:'a@example.test'});
+  const next=await refreshAnthropicCredential(stored);
+  expect(next).toMatchObject({access:'test-oauth-access-1',refresh:'test-oauth-refresh-1',subscriptionType:'max',accountId:'acct-1'});
+  expect(next.expires).toBeGreaterThan(Date.now());
+  expect(requests[0]!.body).toMatchObject({grant_type:'refresh_token',refresh_token:'old-refresh'});
+ });
+ it('asks for a new sign-in when the refresh token was revoked, without leaking the provider body',async()=>{
+  const failure=await refreshAnthropicCredential({...stored,refresh:'revoked-refresh'}).catch(error=>error as Error);
+  expect(failure).toMatchObject({code:'provider_reauthentication_required'});expect(String(failure)).not.toContain('secret-detail');
+ });
+});
+
+const setupToken=(token='sk-ant-oat01-'+'t'.repeat(30))=>({format:'openclaw-auth-profiles',providerId:'anthropic',profileId:'anthropic:token',record:{type:'token',provider:'anthropic',token},label:'Claude Ultra'});
+async function until<T>(read:()=>Promise<T|undefined>):Promise<T>{for(let i=0;i<100;i++){const value=await read();if(value!==undefined)return value;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out');}
+
+describe('connections that were added before the plan was read',()=>{
+ it('identifies the account of a stored setup-token in the background, without a new sign-in or a plan guess',async()=>{
+  const {models}=await service();
+  const created=await models.importCredential(setupToken(),authority);
+  expect(created.account).toBeUndefined();
+  const listed=await models.connections();
+  expect(listed.items[0]!.account).toBeUndefined();
+  const checked=await until(async()=>(await models.connections()).items[0]!.account);
+  expect(checked).toMatchObject({state:'ok',organizationId:'04d084f2-0000-4000-8000-000000000000'});
+  const [row]=(await models.connections()).items;
+  expect(row).toMatchObject({label:'Claude Ultra',plan:{known:false}});
+  expect(requests.filter(item=>item.url.includes('/v1/models'))).toHaveLength(1);
+  expect(requests.some(item=>item.url.endsWith('/api/oauth/profile'))).toBe(false);
+ });
+ it('asks once per connection and again only when the owner asks',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential(setupToken(),authority);
+  await models.connections();await until(async()=>(await models.connections()).items[0]!.account);
+  await models.connections();await models.connections();
+  expect(requests.filter(item=>item.url.includes('/v1/models'))).toHaveLength(1);
+  modelsAnswer={status:200,organization:'99999999-0000-4000-8000-000000000000'};
+  const again=await models.inspect(id,authority);
+  expect(again.account).toMatchObject({state:'ok',organizationId:'99999999-0000-4000-8000-000000000000'});
+ });
+ it('reports a token Anthropic refuses and an unreachable provider instead of an account',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential(setupToken(),authority);
+  modelsAnswer={status:401};
+  expect((await models.inspect(id,authority)).account).toMatchObject({state:'rejected'});
+  expect((await models.inspect(id,authority)).account?.organizationId).toBeUndefined();
+  modelsAnswer={status:503};
+  expect((await models.inspect(id,authority)).account).toMatchObject({state:'unreachable'});
+ });
+ it('does not ask Anthropic about an API-key connection, which has no account to read',async()=>{
+  const {models}=await service();
+  await models.importCredential({format:'openclaw-auth-profiles',providerId:'anthropic',profileId:'anthropic:key',record:{type:'api_key',provider:'anthropic',key:'sk-ant-api03-'+'k'.repeat(30)}},authority);
+  await models.connections();await new Promise(resolve=>setTimeout(resolve,100));
+  // An API key has no account to read, so nothing is recorded and nothing is sent.
+  expect((await models.connections()).items[0]!.account).toBeUndefined();
+  expect(requests.filter(item=>item.url.includes('/v1/models'))).toHaveLength(0);
+ });
+ it('renames a connection without touching its credential, and refuses an empty name',async()=>{
+  const {models,root}=await service();
+  const {id}=await models.importCredential(setupToken(),authority);
+  const before=JSON.parse(await readFile(join(root,'providers',id,'connection.json'),'utf8')).profiles;
+  expect(await models.rename(id,{name:'  Claude Team (회사)  '},authority)).toMatchObject({label:'Claude Team (회사)'});
+  expect((await models.connections()).items[0]!.label).toBe('Claude Team (회사)');
+  expect(JSON.parse(await readFile(join(root,'providers',id,'connection.json'),'utf8')).profiles).toEqual(before);
+  await expect(models.rename(id,{name:'   '},authority)).rejects.toMatchObject({code:'invalid_input'});
+  await expect(models.rename(id,{name:'x',extra:1},authority)).rejects.toMatchObject({code:'invalid_input'});
+ });
+ it('shows the plan a stored Codex login already carries, with its account email, whatever the connection is called',async()=>{
+  const {models}=await service();
+  await models.importCredential({format:'openclaw-auth-profiles',providerId:'openai',profileId:'openai:me',record:{type:'oauth',provider:'openai',access:'a-access',refresh:'a-refresh',expires:Date.now()+3600_000,email:'me@example.test',accountId:'acct-o',chatgptPlanType:'prolite'},label:'Codex Pro'},authority);
+  expect((await models.connections()).items[0]).toMatchObject({label:'Codex Pro',plan:{name:'ChatGPT Prolite',known:true,email:'me@example.test'}});
+ });
+});
+
+describe('quota windows',()=>{
+ beforeEach(()=>{usageHeaders={'anthropic-ratelimit-unified-5h-utilization':'0.06','anthropic-ratelimit-unified-5h-reset':'1796576400','anthropic-ratelimit-unified-7d-utilization':'0.21','anthropic-ratelimit-unified-7d-reset':'1796698800','anthropic-ratelimit-unified-status':'allowed'};});
+ it('reads the 5-hour and 7-day windows of a setup-token with a one-token request and keeps the account fields',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential(setupToken(),authority);
+  await models.inspect(id,authority);
+  const result=await models.usage(id,authority);
+  expect(result.account).toMatchObject({state:'ok',organizationId:'04d084f2-0000-4000-8000-000000000000',usage:{fiveHour:{usedPercent:6,resetsAt:1796576400},sevenDay:{usedPercent:21,resetsAt:1796698800},status:'allowed'}});
+  const call=requests.find(item=>item.url.endsWith('/v1/messages'))!;
+  expect(call.body).toMatchObject({max_tokens:1});expect(JSON.stringify(call.body)).toContain('haiku');
+  expect((await models.connections()).items[0]!.account?.usage?.sevenDay?.usedPercent).toBe(21);
+ });
+ it('says so when Anthropic reports no quota windows, and does not record one',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential(setupToken(),authority);
+  usageHeaders={};
+  await expect(models.usage(id,authority)).rejects.toMatchObject({code:'provider_quota_unavailable'});
+  expect((await models.connections()).items[0]!.account?.usage).toBeUndefined();
+ });
+ const codexLogin=(expires=Date.now()+3600_000)=>({format:'openclaw-auth-profiles',providerId:'openai',profileId:'openai:me',record:{type:'oauth',provider:'openai',access:'codex-access',refresh:'codex-refresh',expires,email:'me@example.test',accountId:'acct-o'}});
+ it('reads Codex quota windows of a ChatGPT sign-in from its quota endpoint without inference',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential(codexLogin(),authority);
+  codexUsage={status:200,body:{plan_type:'pro',rate_limit:{primary_window:{used_percent:12.34,limit_window_seconds:18000,reset_at:1796576400},secondary_window:{used_percent:140,limit_window_seconds:604800,reset_at:1796698800}},credits:{balance:'5'}}};
+  const result=await models.usage(id,authority);
+  expect(result.account?.usage).toMatchObject({fiveHour:{usedPercent:12.3,windowSeconds:18000,resetsAt:1796576400},sevenDay:{usedPercent:100,windowSeconds:604800},plan:'pro'});
+  const call=requests.find(item=>item.url.includes('/wham/usage'))!;
+  expect(call.authorization).toBe('Bearer codex-access');expect(codexAccountHeader).toBe('acct-o');
+  expect(requests.some(item=>item.url.endsWith('/v1/messages'))).toBe(false);
+ });
+ it('asks for a new ChatGPT sign-in when the quota endpoint refuses the token, and does not call it with an expired one',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential(codexLogin(),authority);
+  codexUsage={status:401,body:{}};
+  await expect(models.usage(id,authority)).rejects.toMatchObject({code:'provider_reauthentication_required'});
+  const expired=await models.importCredential({...codexLogin(Date.now()-1000),profileId:'openai:old'},authority);
+  requests.length=0;
+  await expect(models.usage(expired.id,authority)).rejects.toMatchObject({code:'provider_quota_unavailable'});
+  expect(requests.some(item=>item.url.includes('/wham/usage'))).toBe(false);
+ });
+ it('refuses to measure quota on an API-key connection',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential({format:'openclaw-auth-profiles',providerId:'anthropic',profileId:'anthropic:key',record:{type:'api_key',provider:'anthropic',key:'sk-ant-api03-'+'k'.repeat(30)}},authority);
+  await expect(models.usage(id,authority)).rejects.toMatchObject({code:'provider_quota_unavailable'});
+  expect(requests.some(item=>item.url.endsWith('/v1/messages'))).toBe(false);
+ });
+});
+
+describe('signing in over an existing Claude connection',()=>{
+ async function signIn(models:ModelConnectionService,account:Account,connectionId?:string){
+  accounts.push(account);
+  const started=await models.startClaudeLogin(owner,session,authority,connectionId?{connectionId}:undefined);
+  return models.completeClaudeLogin(started.id,owner,session,{code:`c#${new URL(started.url).searchParams.get('state')}`},authority);
+ }
+ it('upgrades a setup-token to a sign-in under the same id, so agent settings that point at it keep working',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential(setupToken(),authority);
+  const result=await signIn(models,{uuid:'acct-t',email:'me@example.test',organization_type:'claude_team',rate_limit_tier:'default_claude_max_5x'},id);
+  expect(result).toMatchObject({id,methodId:'import-oauth',label:'Claude Team 5x · me@example.test',plan:{name:'Claude Team',detail:'5x',known:true,email:'me@example.test',organization:'Acme Team'}});
+  const items=(await models.connections()).items;
+  expect(items).toHaveLength(1);expect(items[0]!.id).toBe(id);
+ });
+ it('does not turn an API-key connection into a subscription sign-in',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential({format:'openclaw-auth-profiles',providerId:'anthropic',profileId:'anthropic:key',record:{type:'api_key',provider:'anthropic',key:'sk-ant-api03-'+'k'.repeat(30)}},authority);
+  await expect(signIn(models,{uuid:'a',email:'a@example.test',organization_type:'claude_pro'},id)).rejects.toMatchObject({code:'provider_route_changed'});
+  expect((await models.connections()).items.map(item=>item.methodId)).toEqual(['import-api_key']);
+ });
+ it('refuses an unknown connection and a connection of another provider',async()=>{
+  const {models}=await service();
+  await expect(models.startClaudeLogin(owner,session,authority,{connectionId:'11111111-1111-4111-8111-111111111111'})).rejects.toMatchObject({code:'not_found'});
+  const {id}=await models.importCredential({format:'openclaw-auth-profiles',providerId:'openai',profileId:'openai:k',record:{type:'api_key',provider:'openai',key:'sk-'+'k'.repeat(30)}},authority);
+  await expect(models.startClaudeLogin(owner,session,authority,{connectionId:id})).rejects.toMatchObject({code:'invalid_input'});
+  await expect(models.startClaudeLogin(owner,session,authority,{connectionId:'x',other:1})).rejects.toMatchObject({code:'invalid_input'});
+ });
+});
+

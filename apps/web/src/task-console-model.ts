@@ -1,0 +1,308 @@
+import {z} from 'zod';
+import {NativeAttachment,NativeEvent,NativeRunState,NativeSessionDetail,NativeToolSources,NativeWorktreeInfo,nativeTerminalStates,type NativeRun} from '@agent-os/contracts/native-agent';
+import {NativeCompactionFailure,NativeCompactionRecord} from '@agent-os/contracts/native-compaction';
+
+const count=z.number().int().nonnegative();
+const text=z.object({text:z.string()});
+const tool=z.object({toolCallId:z.string(),name:z.string()});
+/** Fields a newer server may add to a payload: kept as they come and read leniently (see `textOf`), so a malformed one never drops the event. */
+const extra=z.unknown().optional();
+/** The envelope is the shared contract; each type's payload is checked on top of it so a malformed step is dropped, not rendered. */
+export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
+ z.object({type:z.literal('run.queued'),payload:z.object({position:count})}),
+ z.object({type:z.literal('run.started'),payload:z.object({model:z.string().nullable(),effort:extra,tier:extra,connectionLabel:extra})}),
+ z.object({type:z.literal('message.delta'),payload:text}),
+ // Reasoning the model showed: `final` closes it, `redacted` says the provider kept it hidden.
+ z.object({type:z.literal('message.thinking'),payload:z.object({text:z.string(),final:extra,redacted:extra})}),
+ z.object({type:z.literal('message.final'),payload:text}),
+ z.object({type:z.literal('tool.start'),payload:tool.extend({input:z.unknown()})}),
+ z.object({type:z.literal('tool.result'),payload:tool.extend({isError:z.boolean(),durationMs:count.nullable(),summary:z.string(),sources:z.unknown().optional(),exitCode:extra})}),
+ z.object({type:z.literal('run.usage'),payload:z.object({contextTokens:count,contextWindow:count,totalTokens:count,turns:count})}),
+ z.object({type:z.literal('run.steered'),payload:z.object({text:z.string(),attachments:z.array(NativeAttachment).optional().catch(undefined),sender:z.string().max(100).optional().catch(undefined)})}),
+ z.object({type:z.literal('session.titled'),payload:z.object({title:z.string()})}),
+ // A child agent's failed attempt starting again: every field is optional, a malformed one is left out of what is shown.
+ z.object({type:z.literal('run.retry'),payload:z.object({attempt:extra,of:extra,reason:extra,model:extra,effort:extra,tier:extra,connectionLabel:extra})}),
+ // A run moving to the next model of its fallback chain (native-failover.ts): `text` is the one-line notice shown in the conversation.
+ z.object({type:z.literal('run.failover'),payload:z.object({text:extra,model:extra,reason:extra,from:extra,to:extra,kind:extra,tier:extra})}),
+ // The four counts are required. The rest of a compaction record is optional and read on its own when the timeline is built (a
+ // malformed field is left out there): a schema that changes a value cannot be intersected with the envelope's payload.
+ z.object({type:z.literal('run.compacted'),payload:z.object({summarizedMessages:count,contextBefore:count,contextAfter:count,contextWindow:count})}),
+ z.object({type:z.literal('run.compaction_failed'),payload:z.object({reason:z.string()})}),
+ // A child agent's isolated worktree (native-worktree.ts): read on its own when the tree is built, a malformed one is ignored.
+ z.object({type:z.literal('run.worktree'),payload:z.record(z.string(),z.unknown())}),
+ // A question asked without waiting, and a background tool call (native-async.ts): read leniently when the tree is built.
+ z.object({type:z.literal('run.question'),payload:z.record(z.string(),z.unknown())}),
+ z.object({type:z.literal('run.job'),payload:z.record(z.string(),z.unknown())}),
+ z.object({type:z.literal('run.finished'),payload:z.object({
+  state:NativeRunState.refine(state=>nativeTerminalStates.includes(state)),
+  errorCode:z.string().optional(),errorMessage:z.string().optional(),totalTokens:count,turns:count,
+ })}),
+]));
+export type ConsoleEvent=z.infer<typeof ConsoleEvent>;
+
+export const maxConsoleEvents=2000;
+
+/**
+ * A session snapshot as the server sent it. An event this web does not know (a type added to the server later, or a malformed
+ * one) is dropped before the contract check, so it can never fail the whole snapshot; the stream skips such events the same way.
+ */
+export function parseSessionDetail(raw:unknown):z.infer<typeof NativeSessionDetail>{
+ if(raw&&typeof raw==='object'&&Array.isArray((raw as {events?:unknown}).events)){
+  const value=raw as {events:unknown[]};
+  raw={...value,events:value.events.filter(event=>NativeEvent.safeParse(event).success)};
+ }
+ return NativeSessionDetail.parse(raw);
+}
+
+const textOf=(value:unknown,max=200)=>typeof value==='string'&&value.trim()?(value.trim().length>max?value.trim().slice(0,max-1)+'…':value.trim()):undefined;
+const countOf=(value:unknown)=>typeof value==='number'&&Number.isInteger(value)&&value>=0?value:undefined;
+/** The model, reasoning effort, tier and account a run (or its latest retry) works with, as far as its events said. */
+export interface RunAttempt {model?:string;effort?:string;tier?:string;connectionLabel?:string;/** Set after a retry: this attempt's number of how many. */attempt?:number;of?:number}
+function attemptOf(payload:Record<string,unknown>):RunAttempt{
+ const fields:RunAttempt={model:textOf(payload.model,120),effort:textOf(payload.effort,40),tier:textOf(payload.tier,40),connectionLabel:textOf(payload.connectionLabel,120),attempt:countOf(payload.attempt),of:countOf(payload.of)};
+ return Object.fromEntries(Object.entries(fields).filter(([,value])=>value!==undefined)) as RunAttempt;
+}
+/** The step a retry shows in its run: which attempt, with what, and why the one before failed. */
+export function retrySummary(payload:Record<string,unknown>):string{
+ const {attempt,of,model,effort,tier,connectionLabel}=attemptOf(payload),reason=textOf(payload.reason,200);
+ return ['🔁 재시도'+(attempt!==undefined?' '+attempt+(of!==undefined?'/'+of:''):''),model,effort&&'effort '+effort,tier,connectionLabel,reason&&'이전 시도 실패: '+reason].filter(Boolean).join(' · ');
+}
+export interface ConsoleHistory {
+ sessionId:string;
+ lastSeq:number;
+ truncated:boolean;
+ events:readonly ConsoleEvent[];
+ runs:ReadonlyMap<string,NativeRun>;
+}
+type HistoryAction=
+ |{type:'snapshot';detail:z.infer<typeof NativeSessionDetail>}
+ |{type:'event';event:ConsoleEvent};
+
+/** Run row implied by the events seen so far. A run that was never read from the server has an empty prompt until the next snapshot. */
+function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
+ const run:NativeRun=current??{
+  id:event.runId,sessionId:event.sessionId,parentRunId:event.parentRunId,role:event.role,
+  prompt:'',state:'queued',finalText:null,errorCode:null,errorMessage:null,model:null,
+  totalTokens:0,turns:0,createdAt:event.at,startedAt:null,finishedAt:null,attachments:[],
+ };
+ // A terminal state is final: a late or replayed event never reopens a finished run.
+ if(nativeTerminalStates.includes(run.state))return run;
+ switch(event.type){
+  case 'run.started':return {...run,state:'running',model:event.payload.model??run.model,startedAt:event.at};
+  case 'message.final':return {...run,finalText:event.payload.text};
+  case 'run.usage':return {...run,totalTokens:event.payload.totalTokens,turns:event.payload.turns};
+  case 'run.finished':{
+   const {state,errorCode=null,errorMessage=null,totalTokens,turns}=event.payload;
+   return {...run,state,errorCode,errorMessage,totalTokens,turns,finishedAt:event.at};
+  }
+  default:return run;
+ }
+}
+
+/**
+ * Idempotent by `seq`: duplicates and anything not newer than the last applied event are ignored, so a reconnect that
+ * replays old events, or a snapshot that raced a live event, can never move the view backwards.
+ */
+export function consoleHistoryReducer(history:ConsoleHistory|null,action:HistoryAction):ConsoleHistory|null{
+ if(action.type==='snapshot'){
+  const {session,runs,events,lastSeq,truncated}=action.detail;
+  if(history&&history.sessionId===session.id&&lastSeq<history.lastSeq){
+   // The stream is already ahead of this snapshot, so its state is kept. A run the stream only knew from events has no prompt yet;
+   // take that, and only that, from the snapshot, or the prompt would never arrive while events keep coming.
+   let runs:Map<string,NativeRun>|undefined;
+   for(const row of action.detail.runs){
+    const known=history.runs.get(row.id);
+    if(known&&known.prompt!=='')continue;
+    runs??=new Map(history.runs);
+    runs.set(row.id,{...(known??row),prompt:row.prompt,createdAt:row.createdAt,parentRunId:row.parentRunId,role:row.role});
+   }
+   return runs?{...history,runs}:history;
+  }
+  // A main session's snapshot also carries its sub-sessions' runs and events: a child run's steps belong when its parent run does.
+  const known=new Set(runs.map(run=>run.id)),kept:ConsoleEvent[]=[];
+  for(const event of events.slice(-maxConsoleEvents)){
+   const parsed=ConsoleEvent.safeParse(event);
+   if(parsed.success&&(event.sessionId===session.id||event.parentRunId!==null&&known.has(event.parentRunId)))kept.push(parsed.data);
+  }
+  return {sessionId:session.id,lastSeq,truncated:truncated||events.length>maxConsoleEvents,events:kept,runs:new Map(runs.map(run=>[run.id,run]))};
+ }
+ if(!history)return history;
+ const {event}=action;
+ // The viewed session's own steps, or a sub-session's: those of a child agent whose parent run this view holds.
+ if(event.seq<=history.lastSeq||event.sessionId!==history.sessionId&&!(event.parentRunId!==null&&history.runs.has(event.parentRunId)))return history;
+ const current=history.runs.get(event.runId),run=foldRun(current,event);
+ const overflow=history.events.length===maxConsoleEvents;
+ const events=overflow?history.events.slice(1):history.events.slice();
+ events.push(event);
+ return {...history,lastSeq:event.seq,runs:run===current?history.runs:new Map(history.runs).set(event.runId,run),events,truncated:history.truncated||overflow};
+}
+
+export interface ToolStep {kind:'tool';id:string;name:string;state:'running'|'done'|'failed';input?:unknown;summary?:string;durationMs?:number|null;sources?:NativeToolSources;/** When the call started, and a command's exit code. */startedAt?:string;exitCode?:number}
+export interface TextStep {kind:'text';id:string;text:string}
+/** Reasoning the model showed while it worked: `live` while more of it streams, `hidden` when the provider kept it hidden. */
+export interface ThinkingStep {kind:'thinking';id:string;text:string;live:boolean;hidden:boolean}
+/** A message the owner sent while the run worked. */
+export interface OwnerStep {kind:'owner';id:string;text:string;attachments?:NativeAttachment[];/** When it was sent, and who sent it from a chat channel (absent: the owner here). */at?:string;sender?:string}
+/** A context compaction at the point it happened (or an attempt that failed): shown as a notice in the conversation. */
+export interface CompactionStep {kind:'compaction';id:string;at:string;record?:NativeCompactionRecord;failure?:NativeCompactionFailure}
+/** A notice in the conversation where it happened: a switch to another model after errors ("⚠️ Opus 5.5 오류로 GPT-6.2 Sol로 전환"), with why. */
+export interface NoticeStep {kind:'notice';id:string;text:string;at:string;detail?:string}
+export type TimelineStep=TextStep|ToolStep|OwnerStep|CompactionStep|ThinkingStep|NoticeStep;
+/** A question asked with ask_user wait:false: waiting while nobody answered, then where its answer went ("run": into the working run, "next": it started the next run). */
+export interface AsyncAskView {askId:string;state:'waiting'|'answered';delivered?:'run'|'next';refused?:number}
+/** A tool call made with background:true, as its newest `run.job` said. */
+export interface JobView {jobId:string;tool:string;label:string;state:'running'|'succeeded'|'failed'|'cancelled';startedAt:string;durationMs?:number;summary?:string;runId:string}
+export interface RunView {
+ run:NativeRun;
+ /** What the agent said and did, in order. */
+ timeline:TimelineStep[];
+ /** Reply text still arriving; empty once the run is terminal. */
+ streaming:string;
+ children:RunView[];
+ /** What the run works with: from `run.started`, then from its newest `run.retry`. Absent when no event said. */
+ attempt?:RunAttempt;
+ /** The child's isolated worktree (branch, changed files, the diff once it ended), from its newest `run.worktree`. */
+ worktree?:NativeWorktreeInfo;
+ /** Questions this run asked without waiting, by the id of their ask_user step. */
+ asks?:Record<string,AsyncAskView>;
+ /** Its background jobs, oldest first. */
+ jobs?:JobView[];
+}
+
+/** The end of a reasoning the conversation keeps: what streams last is what the agent thinks now. */
+export const maxThinkingShown=20_000;
+/** A reasoning step still open is closed by what follows it (a message, a tool call, the end of the run). */
+function closeThinking(timeline:TimelineStep[]){const last=timeline.at(-1);if(last?.kind==='thinking')last.live=false;}
+/** Folds the retained events into per-run timelines and nests child agents under the run that started them. */
+export function buildRunTree(history:ConsoleHistory):RunView[]{
+ const folds=new Map<string,{timeline:TimelineStep[];pending:string;tools:Map<string,number>;attempt?:RunAttempt;worktree?:NativeWorktreeInfo;asks?:Record<string,AsyncAskView>;jobs?:Map<string,JobView>}>();
+ for(const run of history.runs.values())folds.set(run.id,{timeline:[],pending:'',tools:new Map()});
+ for(const event of history.events){
+  const fold=folds.get(event.runId);
+  if(!fold)continue;
+  switch(event.type){
+   case 'run.started':{const attempt=attemptOf(event.payload);if(Object.keys(attempt).length)fold.attempt=attempt;break;}
+   case 'run.retry':{
+    // What the first attempt said streaming is dropped: the new attempt starts its reply again.
+    fold.attempt=attemptOf(event.payload);fold.pending='';
+    fold.timeline.push({kind:'tool',id:'retry-'+event.seq,name:'run_retry',state:'done',summary:retrySummary(event.payload),durationMs:null});
+    break;
+   }
+   case 'run.failover':{
+    // The run goes on with another model: what the failed attempt said streaming is dropped, and the run shows its new model.
+    const text=textOf(event.payload.text,200),reason=textOf(event.payload.reason,300),model=textOf(event.payload.model,120);
+    fold.pending='';if(model)fold.attempt={...fold.attempt,model};
+    if(text)fold.timeline.push({kind:'notice',id:'failover-'+event.seq,text,at:event.at,...reason?{detail:reason}:{}});
+    break;
+   }
+   case 'message.delta':fold.pending+=event.payload.text;break;
+   case 'message.thinking':{
+    const last=fold.timeline.at(-1),{text,final,redacted}=event.payload;
+    const step:ThinkingStep=last?.kind==='thinking'&&last.live?last:{kind:'thinking',id:'think-'+event.seq,text:'',live:true,hidden:false};
+    if(step!==last)fold.timeline.push(step);
+    // Kept to its newest part: a long reasoning is read as it streams, not as a document.
+    step.text=(step.text+text).slice(-maxThinkingShown);
+    if(redacted===true&&!step.text.trim())step.hidden=true;
+    if(final===true)step.live=false;
+    break;
+   }
+   case 'message.final':closeThinking(fold.timeline);fold.timeline.push({kind:'text',id:'text-'+event.seq,text:event.payload.text});fold.pending='';break;
+   case 'run.steered':fold.timeline.push({kind:'owner',id:'owner-'+event.seq,text:event.payload.text,at:event.at,...event.payload.attachments?.length?{attachments:event.payload.attachments}:{},...event.payload.sender?{sender:event.payload.sender}:{}});break;
+   case 'tool.start':{
+    const {toolCallId:id,name,input}=event.payload;
+    closeThinking(fold.timeline);
+    if(!fold.tools.has(id)){fold.tools.set(id,fold.timeline.length);fold.timeline.push({kind:'tool',id,name,input,state:'running',startedAt:event.at});}
+    break;
+   }
+   case 'tool.result':{
+    // Malformed web sources are dropped on their own; the step they came with is still shown.
+    const {toolCallId:id,name,isError,summary,durationMs}=event.payload,sources=NativeToolSources.safeParse(event.payload.sources),at=fold.tools.get(id),raw=event.payload.exitCode,exitCode=typeof raw==='number'&&Number.isInteger(raw)?raw:undefined;
+    const step:ToolStep={kind:'tool',id,name,summary,durationMs,state:isError?'failed':'done',...sources.success?{sources:sources.data}:{},...exitCode!==undefined?{exitCode}:{}};
+    if(at===undefined){fold.tools.set(id,fold.timeline.length);fold.timeline.push(step);}
+    else fold.timeline[at]={...fold.timeline[at]!,...step};
+    break;
+   }
+   case 'run.compacted':{
+    const parsed=NativeCompactionRecord.safeParse(event.payload),{summarizedMessages,contextBefore,contextAfter,contextWindow}=event.payload,record=parsed.success?parsed.data:{summarizedMessages,contextBefore,contextAfter,contextWindow};
+    fold.timeline.push({kind:'compaction',id:'compact-'+event.seq,at:record.at??event.at,record});
+    break;
+   }
+   case 'run.compaction_failed':{
+    const parsed=NativeCompactionFailure.safeParse(event.payload),failure=parsed.success?parsed.data:{reason:String(event.payload.reason)};
+    fold.timeline.push({kind:'compaction',id:'compact-'+event.seq,at:failure.at??event.at,failure});
+    break;
+   }
+   case 'run.finished':fold.pending='';closeThinking(fold.timeline);break;
+   case 'run.question':{
+    const askId=textOf(event.payload.askId,40),state=event.payload.state;
+    if(!askId)break;
+    const asks=fold.asks??={};
+    const toolCallId=textOf(event.payload.toolCallId,200);
+    if(state==='asked'&&toolCallId){asks[toolCallId]={askId,state:'waiting'};break;}
+    const entry=Object.values(asks).find(item=>item.askId===askId);
+    if(!entry)break;
+    if(state==='answered'){entry.state='answered';const delivered=event.payload.delivered;if(delivered==='run'||delivered==='next')entry.delivered=delivered;}
+    else if(state==='refused')entry.refused=(entry.refused??0)+1;
+    break;
+   }
+   case 'run.job':{
+    const jobId=textOf(event.payload.jobId,40),state=event.payload.state;
+    if(!jobId||!(state==='running'||state==='succeeded'||state==='failed'||state==='cancelled'))break;
+    const jobs=fold.jobs??=new Map(),before=jobs.get(jobId),durationMs=countOf(event.payload.durationMs),summary=textOf(event.payload.summary,400);
+    jobs.set(jobId,{jobId,runId:event.runId,tool:textOf(event.payload.tool,60)??before?.tool??'tool',label:textOf(event.payload.label,200)??before?.label??'',state,startedAt:before?.startedAt??event.at,...durationMs!==undefined?{durationMs}:{},...summary?{summary}:{}});
+    break;
+   }
+   case 'run.worktree':{
+    // A later event without the diff (merged, removed) keeps the diff the child ended with.
+    const parsed=NativeWorktreeInfo.safeParse(event.payload);
+    if(parsed.success){const before=fold.worktree;fold.worktree=parsed.data.patch===undefined&&before?.patch!==undefined?{...parsed.data,stat:before.stat,patch:before.patch,...before.truncated!==undefined?{truncated:before.truncated}:{}}:parsed.data;}
+    break;
+   }
+  }
+ }
+ const views=new Map<string,RunView>();
+ for(const run of history.runs.values()){
+  const {timeline,pending,attempt,worktree,asks,jobs}=folds.get(run.id)!;
+  // The run row carries the final answer even when its event was trimmed away. A final answer that adds to the agent's last message
+  // (the line about questions still waiting, native-async.ts) takes that message's place instead of repeating it.
+  const missingFinal=run.finalText!==null&&!timeline.some(step=>step.kind==='text'&&step.text===run.finalText);
+  const lastText=missingFinal?timeline.findLastIndex(step=>step.kind==='text'):-1,extended=lastText>=0&&nativeTerminalStates.includes(run.state)&&run.finalText!.startsWith((timeline[lastText] as TextStep).text+'\n\n');
+  if(extended)timeline[lastText]={...timeline[lastText] as TextStep,text:run.finalText!};
+  views.set(run.id,{run,timeline:missingFinal&&!extended?[...timeline,{kind:'text',id:'final-'+run.id,text:run.finalText!}]:timeline,streaming:nativeTerminalStates.includes(run.state)?'':pending,children:[],...attempt?{attempt}:{},...worktree?{worktree}:{},...asks?{asks}:{},...jobs?{jobs:[...jobs.values()]}:{}});
+ }
+ const roots:RunView[]=[];
+ for(const view of views.values()){
+  const parent=view.run.parentRunId?views.get(view.run.parentRunId):undefined;
+  if(parent)parent.children.push(view);
+  else roots.push(view);
+ }
+ return roots;
+}
+
+/** True when any run is known only from events and its prompt still has to be read from the server. */
+export function needsSnapshot(history:ConsoleHistory|null){
+ return history!==null&&[...history.runs.values()].some(run=>run.prompt==='');
+}
+/** The runs still waiting for their prompt, as one key: it changes whenever another run joins them, so a reload is asked for again. */
+export const unreadRunsKey=(history:ConsoleHistory|null)=>history?[...history.runs.values()].filter(run=>run.prompt==='').map(run=>run.id).sort().join(','):'';
+/**
+ * How full the conversation's context was after its latest model reply: the newest `run.usage` of a run this view shows at its
+ * top level (a main session's own runs, or a sub-session's child run), not of the children nested under them.
+ */
+export function contextUsage(history:ConsoleHistory|null):{contextTokens:number;contextWindow:number}|null{
+ if(!history)return null;
+ for(let index=history.events.length-1;index>=0;index--){
+  const event=history.events[index]!;
+  if(event.type!=='run.usage')continue;
+  const run=history.runs.get(event.runId);
+  if(run&&(run.parentRunId===null||!history.runs.has(run.parentRunId)))return {contextTokens:event.payload.contextTokens,contextWindow:event.payload.contextWindow};
+ }
+ return null;
+}
+
+export const isBusy=(history:ConsoleHistory|null)=>history!==null&&[...history.runs.values()].some(run=>run.role==='main'&&!nativeTerminalStates.includes(run.state));
+
+export function sessionTitle(prompt:string){
+ const line=/\S[^\r\n]*/.exec(prompt)?.[0].trimEnd()??'';
+ return line.length>60?line.slice(0,59)+'…':line||'새 대화';
+}

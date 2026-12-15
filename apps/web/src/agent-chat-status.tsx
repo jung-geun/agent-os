@@ -1,0 +1,209 @@
+import {useEffect,useId,useRef,useState,type MutableRefObject,type ReactNode,type ToggleEvent} from 'react';
+import {useQuery,useQueryClient} from '@tanstack/react-query';
+import {z} from 'zod';
+import {NativeConfig,NativeEffort,effectiveEffort,effortText,effortsOf,type NativeEffortSetting,type NativeStatus} from '@agent-os/contracts/native-agent';
+import {shortModelName} from '@agent-os/contracts/native-failover';
+import {modelLabel} from '@agent-os/contracts/native-run-status';
+import {groupProviders,providerKey,providerOf,representativeConnection,type ProviderGroup} from '@agent-os/contracts/model-catalog';
+import {api} from './api.ts';
+import {messageOf} from './agent-chat-settings.tsx';
+import type {RunUsage} from './agent-chat-run-status.tsx';
+
+const Window=z.looseObject({usedPercent:z.number(),resetsAt:z.number().optional()});
+const Connections=z.object({items:z.array(z.looseObject({
+ id:z.uuid(),label:z.string(),providerId:z.string(),status:z.string(),plan:z.looseObject({primary:z.string().optional()}).optional().catch(undefined),
+ account:z.looseObject({usage:z.looseObject({checkedAt:z.string(),fiveHour:Window.optional(),sevenDay:Window.optional(),status:z.string().optional()}).optional()}).optional().catch(undefined),
+ models:z.array(z.looseObject({id:z.string(),name:z.string().optional(),contextWindow:z.number().optional(),reasoning:z.boolean().optional(),efforts:z.array(z.string()).optional().catch(undefined),defaultEffort:z.string().optional().catch(undefined)})),
+}))});
+type Connection=z.infer<typeof Connections>['items'][number];
+type Group=ProviderGroup<Connection>;
+
+/** 45200 → "45.2k", 1000000 → "1M". */
+export function formatTokens(value:number):string{
+ if(value>=1_000_000)return Number((value/1_000_000).toFixed(value%1_000_000?1:0))+'M';
+ if(value>=1000)return Number((value/1000).toFixed(value>=100_000?0:1))+'k';
+ return String(value);
+}
+const percent=(used:number,total:number)=>total>0?Math.min(100,Math.round(used/total*100)):0;
+const tone=(value:number)=>value>=95?'bad':value>=80?'warn':'ok';
+/** "턴 46 · 17.2M" beside the ring (`long`: "턴 46/∞ · 토큰 17.2M" for the accessible name); '' before the run has used the model. */
+export function runText(run:RunUsage|null|undefined,long=false):string{
+ if(!run||run.turns<=0&&run.tokens<=0)return '';
+ const turns='턴 '+run.turns+(long&&run.turnLimit?'/'+(run.turnLimit.unlimited?'∞':run.turnLimit.turns):'');
+ return run.tokens>0?turns+' · '+(long?'토큰 ':'')+formatTokens(run.tokens):turns;
+}
+/** The reasoning effort a model gets from the setting, as the composer shows it: "추론: 자동·medium"; null for a model without reasoning. */
+export function effortBadge(setting:NativeEffortSetting,model:{reasoning?:boolean;efforts?:readonly string[];defaultEffort?:string}|undefined):string|null{
+ if(model?.reasoning===false)return null;
+ return '추론: '+effortText(setting,effectiveEffort(setting,model));
+}
+
+const effortWords:Record<NativeEffort,string>={off:'추론 끔',minimal:'최소',low:'낮음',medium:'중간',high:'높음',xhigh:'최고'};
+/** The effort a model gets, in one short word for the composer: "중간", "높음"; null for a model without reasoning. */
+export function effortWord(setting:NativeEffortSetting,model:{reasoning?:boolean;efforts?:readonly string[];defaultEffort?:string}|undefined):string|null{
+ if(model?.reasoning===false)return null;
+ return effortWords[effectiveEffort(setting,model)];
+}
+/** "Claude Opus 5.5" → "Opus 5.5"; without a catalog name the id is read ("claude-opus-5-5" → "Opus 5.5"). */
+export function shortModel(item:{id:string;name?:string}|undefined,id:string|null|undefined):string{
+ if(item?.name)return shortModelName(item.name);
+ const raw=item?.id??id;
+ return raw?modelLabel(raw):'모델 선택';
+}
+
+/** Opens a popover above the button that toggles it, right-aligned to it, in the top layer so the chat's clipping never cuts it off. */
+export function placeAbove(event:ToggleEvent<HTMLElement>,buttonId:string){
+ const button=document.getElementById(buttonId);
+ if(event.newState!=='open'||!button)return;
+ const box=button.getBoundingClientRect(),el=event.currentTarget;
+ el.style.left=Math.max(8,Math.min(box.right-el.offsetWidth,innerWidth-el.offsetWidth-8))+'px';
+ el.style.bottom=(innerHeight-box.top+8)+'px';
+}
+
+/** What tells a provider's accounts apart: "계정 자동 분산" for several, else the account's own label or plan. */
+function providerDetail(group:Group):string|undefined{
+ const alone=group.connections.length===1?group.connections[0]!:undefined;
+ return alone?alone.label!==group.name?alone.label:alone.plan?.primary:'계정 자동 분산';
+}
+
+/** A conversation and the model it chose for itself (both null: it follows the default). */
+export interface SessionModel {sessionId:string;connectionId:string|null;model:string|null}
+
+/**
+ * The quiet row under the composer, right-aligned: the model and its reasoning effort in one button ("Opus 5.5 중간"; click to pick
+ * another model or effort, or follow the default), the permission mode (`modeSlot`), and a small ring that fills with the conversation's
+ * context, with the newest run's turns and tokens beside it (tooltip only in a narrow window); clicking the ring opens the side panel's
+ * 컨텍스트 view (`onContext`). A model standing in after a failover is a ⚠️ beside the name.
+ * Accounts of one provider are one group in the picker: a model is chosen for the provider, and each run goes to the account
+ * whose quota resets soonest. `opener` gets a function that opens the picker (for `/model`); it returns false when it cannot.
+ */
+export function ComposerControls({status,session,usage,run=null,working,opener,contextOpen=false,onContext,modeSlot}:{status:NativeStatus|undefined;session:SessionModel|null;usage:{contextTokens:number;contextWindow:number}|null;/** The newest main run: turns, tokens, quota and a stand-in model. */run?:RunUsage|null;working:boolean;opener?:MutableRefObject<(()=>boolean)|null>;/** Whether the side panel shows the 컨텍스트 view now. */contextOpen?:boolean;/** Opens (or closes) the side panel's 컨텍스트 view. */onContext?:()=>void;/** The permission mode chip, between the model and the ring. */modeSlot?:ReactNode}){
+ const cache=useQueryClient(),base=useId(),picker=useRef<HTMLDivElement>(null);
+ const [error,setError]=useState(''),[saving,setSaving]=useState(false);
+ // The picker's step: null lists the providers, a provider key lists that provider's models. `open` follows the popover.
+ const [step,setStep]=useState<string|null>(null),[open,setOpen]=useState(false),cameFrom=useRef<string|null>(null);
+ const connections=useQuery({queryKey:['native-agent','connections'],queryFn:async()=>Connections.parse(await api('/api/model-connections')),retry:false,refetchOnWindowFocus:false});
+ const config=status?.config,all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
+ const groups=groupProviders(ready,{first:providerOf(all,config?.connectionId)});
+ const own=session?.connectionId&&session.model?{connectionId:session.connectionId,model:session.model}:null;
+ const active=own??(config?{connectionId:config.connectionId,model:config.model}:null);
+ /** The stored connection when it offers the model, else another signed-in account of its provider that does. */
+ const find=(connectionId:string|null|undefined,modelId:string|null|undefined)=>{
+  const key=providerOf(all,connectionId),offers=(entry:Connection)=>entry.models.some(option=>option.id===modelId);
+  const item=ready.find(entry=>entry.id===connectionId&&offers(entry))??ready.find(entry=>key!==null&&providerKey(entry)===key&&offers(entry))??ready.find(entry=>entry.id===connectionId);
+  return {connection:item,model:item?.models.find(entry=>entry.id===modelId),group:groups.find(group=>group.key===key)};
+ };
+ const {model,group:activeGroup}=find(active?.connectionId,active?.model),fallback=find(config?.connectionId,config?.model);
+ const activeKey=providerOf(all,active?.connectionId);
+ // The window of the model in use now: after a switch the next request is measured against it, not the old one.
+ const limit=model?.contextWindow||usage?.contextWindow||0,used=usage?.contextTokens??0,filled=percent(used,limit);
+ const label=(item:{id:string;name?:string}|undefined,id:string|null|undefined)=>item?item.name??item.id:id??'모델 선택';
+ useEffect(()=>{
+  if(!opener)return;
+  opener.current=()=>{
+   const button=document.getElementById(base+'model') as HTMLButtonElement|null,panel=picker.current;
+   if(!panel||!button||button.disabled)return false;
+   if(!panel.matches(':popover-open'))panel.showPopover();
+   return true;
+  };
+  return ()=>{opener.current=null;};
+ },[opener,base]);
+ async function save(path:string,body:unknown,close=true){
+  setSaving(true);setError('');
+  try{await api(path,body,'PUT');await cache.invalidateQueries({queryKey:['native-agent']});if(close)picker.current?.hidePopover();}
+  catch(reason){setError(messageOf(reason));}
+  finally{setSaving(false);}
+ }
+ // In a conversation the choice is that conversation's own; before the first message it is the default for new conversations.
+ // A choice is stored with one account of its provider (the one already stored when it offers the model).
+ const choose=(group:Group|null,modelId:string|null)=>{
+  const connectionId=group&&modelId?representativeConnection(group,modelId,active?.connectionId):null;
+  return session
+   ?save('/api/native-agent/sessions/'+encodeURIComponent(session.sessionId)+'/model',{connectionId,model:connectionId?modelId:null})
+   :config&&connectionId&&modelId?save('/api/native-agent/config',NativeConfig.parse({...config,connectionId,model:modelId})):undefined;
+ };
+ // The effort is one setting for every conversation; changing it keeps the picker open.
+ const chooseEffort=(effort:NativeEffortSetting)=>config&&effort!==config.effort?save('/api/native-agent/config',NativeConfig.parse({...config,effort}),false):undefined;
+ const makeDefault=()=>config&&own?save('/api/native-agent/config',NativeConfig.parse({...config,connectionId:own.connectionId,model:own.model})):undefined;
+ // Shown once the model is known, so it names the level that model really gets.
+ const effort=config?effortWord(config.effort,model):null,effortDetail=config?effortBadge(config.effort,model):null;
+ const ring=2*Math.PI*7;
+ const picked=session?own:active,pickedKey=providerOf(all,picked?.connectionId);
+ const defaultKey=providerOf(all,config?.connectionId),shown=step===null?undefined:groups.find(group=>group.key===step);
+ // Opening shows the models of the provider in use (the back button lists every provider); without one, the providers.
+ const onPickerToggle=(event:ToggleEvent<HTMLElement>)=>{
+  placeAbove(event,base+'model');
+  const opened=event.newState==='open';
+  setOpen(opened);
+  if(opened){cameFrom.current=null;setStep(pickedKey&&groups.some(group=>group.key===pickedKey)?pickedKey:null);}
+ };
+ const goTo=(key:string|null)=>{cameFrom.current=step;setStep(key);};
+ // Each step takes the focus, so the keyboard goes on from where the click was: the provider just left, else the first choice.
+ useEffect(()=>{
+  const panel=picker.current;
+  if(!open||!panel)return;
+  const back=cameFrom.current?panel.querySelector<HTMLButtonElement>(`[data-provider="${CSS.escape(cameFrom.current)}"]`):null;
+  (back??panel.querySelector<HTMLButtonElement>('.chat-model-step li button:not(:disabled)')??panel.querySelector<HTMLButtonElement>('.chat-model-back')??panel.querySelector<HTMLButtonElement>('li button:not(:disabled)'))?.focus();
+ },[open,step,connections.isPending]);
+ const effortModel=model,effortLevels=effortsOf(effortModel),autoLevel=effectiveEffort('auto',effortModel);
+ return <>
+  {error&&<span role="alert" className="chat-controls-error" title={error}>{error}</span>}
+  <button type="button" id={base+'model'} className="chat-model-button" popoverTarget={base+'picker'} aria-haspopup="dialog" disabled={!status} aria-label={'모델 '+label(model,active?.model)+(effortDetail?' · '+effortDetail:'')+(run?.standIn?' · 지금은 '+run.standIn.name+'이(가) 대신 답합니다':'')+' · 모델·추론 강도 선택'}
+   title={label(model,active?.model)+' · '+(activeGroup?.label??'')+(own?' · 이 대화 전용 모델':' · 기본 모델')+(effortDetail?'\n'+effortDetail+' (모든 대화 공통)':'')+(run?.standIn?'\n⚠️ '+run.standIn.name+' 사용 중 ('+run.standIn.replaced+' 대신)':'')}>
+   {status?.blocker&&<span className="chat-model-warn" aria-hidden="true">!</span>}
+   {run?.standIn&&<span className="chat-model-standin" aria-hidden="true">⚠️</span>}
+   <span className="chat-model-name">{shortModel(model,active?.model)}</span>
+   {effort&&<span className="chat-model-effort">{effort}</span>}
+   <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
+  </button>
+  {config?.fast&&<span className="chat-mode-chip" title="빠른 모드 (/fast)" aria-label="빠른 모드">⚡</span>}
+  {modeSlot}
+  <button type="button" id={base+'usage'} className="chat-ring" aria-controls="chat-side-panel" aria-pressed={contextOpen} disabled={!onContext} onClick={onContext} data-tone={tone(filled)}
+   aria-label={(limit?`컨텍스트 ${filled}% 사용 (${formatTokens(used)}/${formatTokens(limit)})`:'컨텍스트')+(runText(run)?' · '+runText(run,true):'')+' · 자세히'}
+   title={(limit?`컨텍스트 ${filled}% · ${formatTokens(used)}/${formatTokens(limit)}`:'컨텍스트')+(run?.line?'\n'+run.line:'')+'\n누르면 컨텍스트 자세히 (사이드 패널)'}>
+   <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><circle cx="9" cy="9" r="7" className="chat-ring-track"/><circle cx="9" cy="9" r="7" className="chat-ring-fill" strokeDasharray={ring} strokeDashoffset={ring*(1-filled/100)} transform="rotate(-90 9 9)"/></svg>
+   {runText(run)&&<span className="chat-ring-text" aria-hidden="true">{runText(run)}</span>}
+  </button>
+  <div ref={picker} id={base+'picker'} popover="auto" className="chat-popover chat-model-picker" role="dialog" aria-label="모델 선택" onToggle={onPickerToggle}>
+   <header><strong>{session?'이 대화의 모델':'새 대화의 기본 모델'}</strong><span>{shown?'2/2 모델':'1/2 프로바이더'}</span></header>
+   {connections.isPending&&<p className="chat-muted">불러오는 중…</p>}
+   {!connections.isPending&&!ready.length&&<p className="chat-muted">로그인된 AI 프로바이더가 없습니다. AI 프로바이더 앱에서 연결하세요.</p>}
+   {working&&<p className="chat-model-note">이 대화가 작업 중이라 같은 프로바이더 안에서만 바꿀 수 있습니다.</p>}
+   {shown?<section className="chat-model-step" aria-label={shown.label+' 모델'}>
+    <div className="chat-model-crumb">
+     <button type="button" className="chat-model-back" onClick={()=>goTo(null)} aria-label="프로바이더 목록으로 돌아가기">‹ 프로바이더</button>
+     <h3 title={shown.connections.map(item=>item.label).join('\n')}>{shown.label}{providerDetail(shown)&&<small>{providerDetail(shown)}</small>}</h3>
+    </div>
+    <ul>{shown.models.map(option=>{
+     const current=pickedKey===shown.key&&picked?.model===option.id,locked=working&&shown.key!==activeKey;
+     return <li key={option.id}><button type="button" aria-current={current||undefined} disabled={saving||locked||current} onClick={()=>void choose(shown,option.id)}>
+      <span>{option.name??option.id}</span>{option.contextWindow&&<small>{formatTokens(option.contextWindow)}</small>}{current&&<b>사용 중</b>}
+     </button></li>;
+    })}</ul>
+   </section>:<>
+    {session&&<ul className="chat-model-default"><li><button type="button" aria-current={!own||undefined} disabled={saving||!own||working&&defaultKey!==activeKey} onClick={()=>void choose(null,null)}>
+     <span>기본 모델 따르기<small> · {label(fallback.model,config?.model)}</small></span>{!own&&<b>사용 중</b>}
+    </button></li></ul>}
+    {groups.length>0&&<ul className="chat-model-providers" aria-label="프로바이더">{groups.map(group=>{
+     const inUse=pickedKey===group.key,accounts=group.connections.length;
+     return <li key={group.key}><button type="button" data-provider={group.key} aria-current={inUse||undefined} title={group.connections.map(item=>item.label).join('\n')} onClick={()=>goTo(group.key)}>
+      <span>{group.name}<small> · {accounts>1?'계정 '+accounts+'개 · ':''}모델 {group.models.length}개</small></span>
+      {inUse?<b>사용 중</b>:group.key===defaultKey&&session?<small>기본</small>:null}
+      <i aria-hidden="true">›</i>
+     </button></li>;
+    })}</ul>}
+   </>}
+   <footer>
+    {config&&<label className="chat-model-effort-control" title="모든 대화에 공통입니다. 자동이면 모델마다 기본 강도를 씁니다.">
+     <span>추론 강도</span>
+     <select value={config.effort} disabled={saving} onChange={event=>void chooseEffort(event.target.value as NativeEffortSetting)}>
+      <option value="auto">{effortModel?.reasoning===false?'자동 (이 모델은 추론 없음)':'자동 ('+autoLevel+')'}</option>
+      {NativeEffort.options.map(level=><option key={level} value={level} disabled={!effortLevels.includes(level)&&level!==config.effort}>{level}{effortLevels.includes(level)?'':' (이 모델 미지원)'}</option>)}
+     </select>
+    </label>}
+    {own&&<button type="button" className="chat-popover-action" disabled={saving} onClick={()=>void makeDefault()}>이 모델을 기본으로 지정</button>}
+    <small>빠른 모드 /fast · 사용량 /usages</small>
+   </footer>
+  </div>
+ </>;
+}

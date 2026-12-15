@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<!--
+  labwc configuration of the "AgentOS (windows)" session (labwc -C <share>/agentos/labwc).
+  The AgentOS web desktop runs as a full-screen kiosk window; this compositor only adds a place for native Linux windows.
+  Copy this directory to ~/.config/agentos/labwc to customise it. Reference: https://labwc.github.io/labwc-config.5.html
+-->
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+    <gap>0</gap>
+  </core>
+  <theme>
+    <cornerRadius>8</cornerRadius>
+  </theme>
+  <keyboard>
+    <!-- labwc's built-in bindings (Alt+Tab window switching, Alt+F4 close, ...) -->
+    <default />
+    <!-- Super+Enter: a native terminal next to the web desktop (foot is installed by the AgentOS image) -->
+    <keybind key="W-Return">
+      <action name="Execute" command="foot" />
+    </keybind>
+  </keyboard>
+</labwc_config>

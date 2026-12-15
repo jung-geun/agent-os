@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Wayland session entry for the AgentOS desktop (Exec= of the wayland-sessions/agentos*.desktop files).
+#
+#   agentos-session cage    one full-screen browser (cage kiosk). Other windows the browser opens are shown maximized.
+#   agentos-session labwc   the same kiosk browser on a stacking compositor (labwc), so native Linux windows
+#                           (terminal, file dialogs, apps the owner starts) can sit next to it.
+#   agentos-session auto    the one AGENTOS_COMPOSITOR names (default cage); the OS edition's greetd auto-login uses it.
+#
+# Leaving the session: close the AgentOS window (Alt+F4 / Ctrl+Shift+Q) -> back to the login screen.
+# Rescue: Ctrl+Alt+F2 switches to a text console (cage is started with -s so VT switching works).
+set -euo pipefail
+# shellcheck source=agentos-env
+. "$(dirname "$(readlink -f "$0")")/agentos-env"
+agentos_load_env || exit 78
+
+compositor="${1:-cage}"
+# auto: the compositor chosen in session.env (AGENTOS_COMPOSITOR), used by the OS edition's greetd auto-login.
+[ "$compositor" = auto ] && compositor="$AGENTOS_COMPOSITOR"
+mkdir -p "$AGENTOS_STATE_DIR" && chmod 700 "$AGENTOS_STATE_DIR"
+log="$AGENTOS_STATE_DIR/session.log"
+# Keep the previous session's log for diagnosis.
+[ -f "$log" ] && mv -f "$log" "$log.old"
+exec >>"$log" 2>&1
+echo "agentos-session: $(date -Is) compositor=$compositor mode=$AGENTOS_MODE url=$AGENTOS_URL"
+
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=agentos
+export XDG_CURRENT_DESKTOP="AgentOS"
+export MOZ_ENABLE_WAYLAND=1
+export AGENTOS_COMPOSITOR="$compositor"
+
+# Local mode: make sure the AgentOS user service runs. --no-block: the boot screen shows progress instead of a black screen.
+# AGENTOS_SERVICE=system (OS edition): the system service agentos.service runs AgentOS for the machine; nothing to start.
+if [ "$AGENTOS_MODE" = local ] && [ "$AGENTOS_SERVICE" = system ]; then
+  echo "agentos-session: AgentOS runs as the system service agentos.service ($(systemctl is-active agentos.service 2>/dev/null || echo unknown))"
+elif [ "$AGENTOS_MODE" = local ] && command -v systemctl >/dev/null 2>&1; then
+  if systemctl --user cat agentos.service >/dev/null 2>&1; then
+    systemctl --user start --no-block agentos.service || echo "agentos-session: could not start agentos.service"
+  else
+    echo "agentos-session: agentos.service is not installed for this user manager"
+  fi
+fi
+
+browser="$AGENTOS_LIBEXEC_DIR/agentos-browser"
+case "$compositor" in
+  cage)
+    command -v cage >/dev/null 2>&1 || { echo "agentos-session: cage is not installed"; exit 1; }
+    # -d: no client-side decorations, -s: allow VT switching (rescue console).
+    exec cage -d -s -- "$browser"
+    ;;
+  labwc)
+    command -v labwc >/dev/null 2>&1 || { echo "agentos-session: labwc is not installed"; exit 1; }
+    config="${XDG_CONFIG_HOME:-$HOME/.config}/agentos/labwc"
+    [ -d "$config" ] || config="$AGENTOS_SHARE_DIR/labwc"
+    export XDG_CURRENT_DESKTOP="AgentOS:labwc:wlroots"
+    # -S (--session) runs the kiosk browser once labwc is up and ends labwc when it exits, like cage does.
+    exec labwc -C "$config" -S "$browser"
+    ;;
+  *)
+    echo "agentos-session: unknown compositor '$compositor' (cage or labwc)"
+    exit 2
+    ;;
+esac

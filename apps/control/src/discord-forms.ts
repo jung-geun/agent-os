@@ -1,0 +1,242 @@
+import {z} from 'zod';
+import {NativeQuestion} from '@agent-os/contracts/native-agent';
+import type {PrivateStore} from './config.ts';
+import {answeredMessage,answerText,askMessage,askModal,closedMessage,formValues,interactionName,interactionUser,newAskToken,parseCustomId,privateAnsweredCard,privateCard,readAnswer,type AskAudience,type Interaction} from './discord-ask.ts';
+import {pollMessage,surveyMessage,surveyModal,type CollectView} from './discord-poll.ts';
+import {formAudience,formMinutes,pollResultText,surveyResultText} from './native-ask.ts';
+
+/**
+ * The questions waiting in Discord (ask_user): who may answer each, the votes and responses of polls and surveys, and when they
+ * close. Kept in a file of the private store, so a restart neither loses an open poll nor turns its buttons dead: they keep
+ * working, and a poll whose time ran out while AgentOS was down is closed and delivered once the bot is connected again.
+ *
+ * Who may answer: `requester` and `private` questions only the Discord user the run works for (others clicking are told so, only
+ * to them); `everyone` any allowed user. A `private` question in a server channel posts a card naming the requester, and its
+ * button opens the form as an ephemeral reply only they see: Discord has no ordinary message for one person, only replies to an
+ * interaction, so one click is needed. Without a Discord requester (a run from the web or an automation) anyone allowed answers.
+ */
+
+export const formsFile='native-discord-forms.json';
+const maxForms=200;
+const Person=z.object({id:z.string().max(40),name:z.string().max(100).nullable()});
+const Form=z.object({
+ token:z.string().regex(/^[0-9a-f]{16}$/),channelId:z.string().max(40),guild:z.boolean(),guildId:z.string().max(40).nullable().default(null),runId:z.string().max(80),
+ question:NativeQuestion,messageId:z.string().max(40).nullable(),requester:Person.nullable(),
+ audience:z.enum(['requester','private','everyone']),explicit:z.boolean(),createdAt:z.number(),closesAt:z.number().nullable(),
+ votes:z.record(z.string(),z.object({name:z.string().max(100).nullable(),picks:z.array(z.number().int().min(0).max(9)).max(10)})).default({}),
+ responses:z.record(z.string(),z.object({name:z.string().max(100).nullable(),values:z.array(z.string().max(4000)).max(5)})).default({}),
+ /** Closed, its result not yet handed to the agent (Discord was not connected); retried on every tick. */
+ closed:z.object({reason:z.string().max(200),at:z.number()}).nullable().default(null),
+ /** Asked while the run goes on (ask_user wait:false): it neither closes nor is closed by other questions, and typed messages do not answer it. */
+ live:z.boolean().optional(),
+});
+type Form=z.infer<typeof Form>;
+
+/** What the forms need from the Discord channel. */
+export interface FormsHost {
+ /** Connected and able to post and deliver. */
+ ready():boolean;
+ send(channelId:string,body:Record<string,unknown>):Promise<string>;
+ edit(channelId:string,messageId:string,body:Record<string,unknown>):Promise<void>;
+ /** Answers an interaction (Discord's callback). */
+ respond(interaction:Interaction,body:Record<string,unknown>):Promise<void>;
+ allowed(userId:string):boolean;
+ manager(userId:string):boolean;
+ /** Sends `text` to the agent in the form's conversation, like a message from `userId`. False when it cannot now (not connected). */
+ deliver(form:{channelId:string;guild:boolean;guildId:string|null;messageId:string|null},text:string,options:{key:string;sender?:string|undefined;userId?:string|undefined;guildId?:string|undefined}):boolean;
+ report(message:string):void;
+ now():number;
+}
+
+const collecting=(form:Form)=>form.question.kind==='poll'||form.question.kind==='survey';
+const expiredNote='이 질문은 이미 답했거나 마감되었습니다. 메시지로 답해 주세요.';
+
+export class DiscordForms {
+ #forms=new Map<string,Form>();
+ #loading:Promise<void>|undefined;
+ #saving:Promise<void>=Promise.resolve();
+ #timer:NodeJS.Timeout|undefined;
+ #stopped=false;
+ constructor(readonly store:PrivateStore,readonly host:FormsHost,readonly options:{tickMs?:number}={}){}
+
+ /** Reads the saved forms once (also when the first question or click comes before start) and starts the clock that closes them. */
+ load():Promise<void>{
+  this.#loading??=(async()=>{
+   try{
+    const text=await this.store.get(formsFile);
+    const items=text?z.array(z.unknown()).catch([]).parse(JSON.parse(text)):[];
+    for(const item of items){const form=Form.safeParse(item);if(form.success&&!this.#forms.has(form.data.token))this.#forms.set(form.data.token,form.data);}
+   }catch{this.host.report('Discord 질문 상태 파일을 읽지 못했습니다. 열려 있던 투표·설문은 메시지로 답해 주세요.');}
+   this.#arm();
+  })();
+  return this.#loading;
+ }
+ stop(){this.#stopped=true;clearInterval(this.#timer);this.#timer=undefined;}
+ #arm(){
+  if(this.#stopped||this.#timer)return;
+  this.#timer=setInterval(()=>void this.tick().catch(()=>undefined),this.options.tickMs??5_000);
+  this.#timer.unref?.();
+ }
+ #save(){
+  const body=JSON.stringify([...this.#forms.values()]);
+  this.#saving=this.#saving.then(()=>this.store.set(formsFile,body)).catch(()=>this.host.report('Discord 질문 상태를 저장하지 못했습니다.'));
+  return this.#saving;
+ }
+ /** Settles once every change so far is on disk. */
+ flush(){return this.#saving;}
+
+ #who(form:Form):AskAudience{return {audience:form.audience,requesterName:form.audience==='everyone'?null:form.requester?.name??'요청자',explicit:form.explicit};}
+ #view(form:Form):Record<string,unknown>{
+  if(collecting(form)){
+   const view:CollectView={question:form.question,token:form.token,closesAt:form.closesAt,who:this.#who(form),votes:Object.values(form.votes),responses:Object.values(form.responses),closed:form.closed??undefined};
+   return form.question.kind==='poll'?pollMessage(view):surveyMessage(view);
+  }
+  return askMessage(form.question,form.token,this.#who(form));
+ }
+ #edit(form:Form,body:Record<string,unknown>){
+  if(!form.messageId)return;
+  void this.host.edit(form.channelId,form.messageId,{allowed_mentions:{parse:[]},...body}).catch(()=>undefined);
+ }
+ #drop(token:string){this.#forms.delete(token);void this.#save();}
+
+ /**
+  * Posts a question. Who may answer follows the question's audience and the run's Discord requester; a newer one-answer question
+  * closes the one waiting in the same channel (polls and surveys stay open). Throws when Discord refuses it, so the caller can
+  * send it as text instead.
+  */
+ async post({channelId,guild,guildId,runId,question,requester,send,live}:{channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
+  await this.load();
+  let audience=formAudience(question);
+  if(audience!=='everyone'&&!requester)audience='everyone';
+  if(audience==='private'&&(!guild||question.kind==='poll'||question.kind==='survey'))audience='requester';
+  const now=this.host.now(),kind=question.kind;
+  const form:Form={token:newAskToken(),channelId,guild,guildId:guildId??null,runId,question,messageId:null,requester,audience,
+   explicit:question.audience!==undefined&&(audience===question.audience||question.audience==='private'&&audience==='requester'),createdAt:now,
+   closesAt:kind==='poll'||kind==='survey'?now+formMinutes(question)*60_000:null,votes:{},responses:{},closed:null,...live?{live:true}:{}};
+  if(!collecting(form)&&!live)for(const item of this.#forms.values())if(item.channelId===channelId&&!collecting(item)&&!item.live)this.expire(item.token,'새 질문이 아래에 있습니다.');
+  const body=audience==='private'?privateCard(form.token,requester!.id):{...this.#view(form),allowed_mentions:{parse:[]}};
+  form.messageId=await(send?send(body):this.host.send(channelId,body));
+  this.#forms.set(form.token,form);
+  // The oldest one-answer questions make room; open polls and surveys are kept until they close.
+  for(const item of [...this.#forms.values()]){if(this.#forms.size<=maxForms)break;if(!collecting(item))this.expire(item.token,'오래되어 닫았습니다. 메시지로 답해 주세요.');}
+  await this.#save();
+  this.#arm();
+ }
+
+ /** The one-answer question a message typed by `userId` in this channel answers: the newest, when they may answer it. */
+ waiting(channelId:string,userId:string|undefined){
+  const form=[...this.#forms.values()].filter(item=>item.channelId===channelId&&!collecting(item)&&!item.live).sort((a,b)=>b.createdAt-a.createdAt)[0];
+  if(!form)return undefined;
+  if(form.audience!=='everyone'&&form.requester&&userId!==form.requester.id)return undefined;
+  return {token:form.token,question:form.question};
+ }
+
+ /** Closes a one-answer question without an answer: its buttons go and a note says why. */
+ expire(token:string,note:string){
+  const form=this.#forms.get(token);
+  if(!form||collecting(form))return;
+  this.#forms.delete(token);
+  void this.#save();
+  this.#edit(form,closedMessage(form.question,note,form.audience==='private'));
+ }
+
+ handles(customId:string){return parseCustomId(customId)!==null;}
+
+ /** A click, a choice or a submitted form on a question. Discord gets its answer within its three seconds. */
+ async interact(interaction:Interaction){
+  await this.load();
+  const id=parseCustomId(interaction.data.custom_id)!,user=interactionUser(interaction),name=interactionName(interaction);
+  const note=(content:string)=>this.host.respond(interaction,{type:4,data:{content,flags:64,allowed_mentions:{parse:[]}}});
+  if(!user||!this.host.allowed(user)){await note('이 질문에는 허용된 사용자만 답할 수 있습니다.');return;}
+  const form=this.#forms.get(id.token);
+  if(!form||form.channelId!==interaction.channel_id||form.closed){await note(expiredNote);return;}
+  const only=form.audience!=='everyone'&&form.requester&&form.requester.id!==user?form.requester:null;
+  const ownerName=(person:{id:string;name:string|null})=>person.name??'<@'+person.id+'>';
+  if(id.action==='x'){
+   // 마감: the requester, a manager, or anyone allowed when the run has no Discord requester.
+   if(form.requester&&form.requester.id!==user&&!this.host.manager(user)){await note('마감은 '+ownerName(form.requester)+'님이나 관리자만 할 수 있습니다.');return;}
+   if(!collecting(form)){await note('이 질문은 마감할 수 없습니다.');return;}
+   form.closed={reason:(name??'참여자')+'님이 마감',at:this.host.now()};
+   void this.#save();
+   await this.host.respond(interaction,{type:7,data:this.#view(form)});
+   this.#handOver(form);
+   return;
+  }
+  if(only){await note('이 질문은 '+ownerName(only)+'님만 '+(id.action==='v'?'볼':'답할')+' 수 있습니다.');return;}
+  if(form.question.kind==='poll'){await this.#vote(form,id.action,interaction,user,name,note);return;}
+  if(form.question.kind==='survey'){await this.#survey(form,id.action,interaction,user,name,note);return;}
+  if(id.action==='v'){await this.host.respond(interaction,{type:4,data:{...askMessage(form.question,form.token,this.#who(form)),flags:64,allowed_mentions:{parse:[]}}});return;}
+  const answer=readAnswer(form.question,id.action,interaction);
+  if(!answer){await note('선택한 내용을 읽지 못했습니다. 다시 고르거나 메시지로 답해 주세요.');return;}
+  if('open' in answer){await this.host.respond(interaction,{type:9,data:askModal(form.question,form.token)});return;}
+  // Taken before the reply to Discord, so a double click answers once.
+  this.#drop(form.token);
+  // The card the click came from shows the answer; a private question's public card says only who answered.
+  const answered=answeredMessage(form.question,answer,name);
+  // A question asked while the run goes on: the answer goes into that work (or starts the next run once it ended).
+  if(form.live)for(const embed of answered.embeds)Object.assign(embed,{footer:{text:'↪ 작업에 전달됨'}});
+  await this.host.respond(interaction,{type:7,data:answered});
+  if(form.audience==='private')this.#edit(form,privateAnsweredCard(name));
+  const everyone=form.audience==='everyone'&&form.explicit;
+  this.host.deliver(form,answerText(form.question,answer.chosen,answer.other,everyone?name??'이름 없음':null),{key:'discord:i:'+interaction.id,sender:name??undefined,userId:user,guildId:interaction.guild_id});
+ }
+
+ async #vote(form:Form,action:string,interaction:Interaction,user:string,name:string|null,note:(content:string)=>Promise<void>){
+  const options=form.question.options??[],index=action.startsWith('p')?Number(action.slice(1)):-1;
+  if(!options[index]){await note('선택한 내용을 읽지 못했습니다.');return;}
+  if(interaction.guild_id&&!form.guildId)form.guildId=interaction.guild_id;
+  const before=form.votes[user]?.picks??[];
+  const picks=form.question.multiple?before.includes(index)?before.filter(item=>item!==index):[...before,index].sort((a,b)=>a-b):before.length===1&&before[0]===index?[]:[index];
+  if(picks.length)form.votes[user]={name,picks};else delete form.votes[user];
+  void this.#save();
+  const mine=picks.length?picks.map(item=>options[item]!.label).join(', '):'없음 (취소했습니다)';
+  // An anonymous poll tells the voter alone what they picked; otherwise the card itself shows their name.
+  if(form.question.anonymous){await note('🗳️ 내 투표: '+mine);this.#edit(form,this.#view(form));}
+  else await this.host.respond(interaction,{type:7,data:this.#view(form)});
+ }
+
+ async #survey(form:Form,action:string,interaction:Interaction,user:string,name:string|null,note:(content:string)=>Promise<void>){
+  if(action==='r'){await this.host.respond(interaction,{type:9,data:surveyModal(form.question,form.token,form.responses[user]?.values)});return;}
+  if(action!=='q'){await note('선택한 내용을 읽지 못했습니다.');return;}
+  const values=formValues(interaction),fields=form.question.fields??[];
+  const answers=fields.map((_,index)=>(values.get('f'+index)??'').trim().slice(0,4000));
+  if(fields.some((field,index)=>!field.optional&&!answers[index])){await note('필수 항목이 비어 있습니다. 다시 응답하기를 눌러 주세요.');return;}
+  if(interaction.guild_id&&!form.guildId)form.guildId=interaction.guild_id;
+  const again=!!form.responses[user];
+  form.responses[user]={name,values:answers};
+  void this.#save();
+  // One person's survey (requester audience) is done with their answer.
+  if(form.audience!=='everyone'){await note('✅ 응답을 보냈습니다.');await this.close(form,(name??'요청자')+'님이 응답');return;}
+  await note(again?'✅ 응답을 고쳤습니다. 마감 전까지 다시 고칠 수 있습니다.':'✅ 응답을 저장했습니다. 마감 전까지 응답하기를 다시 눌러 고칠 수 있습니다.');
+  this.#edit(form,this.#view(form));
+ }
+
+ /** Closes a poll or survey: the card shows the result, and the agent gets it as the next message of the conversation. */
+ async close(form:Form,reason:string){
+  if(form.closed)return;
+  form.closed={reason,at:this.host.now()};
+  await this.#save();
+  this.#edit(form,this.#view(form));
+  this.#handOver(form);
+ }
+ #handOver(form:Form){
+  const votes=Object.values(form.votes),responses=Object.values(form.responses),reason=form.closed?.reason??'마감';
+  const text=form.question.kind==='poll'?pollResultText(form.question,votes,reason):surveyResultText(form.question,responses,reason);
+  if(!this.host.deliver(form,text,{key:'discord:form:'+form.token,sender:form.question.kind==='poll'?'투표 결과':'설문 결과',userId:form.requester?.id,guildId:form.guildId??undefined}))return;
+  this.#drop(form.token);
+ }
+
+ /** Closes polls and surveys whose time is up, and hands over results that could not be delivered before (not connected then). */
+ async tick(){
+  if(!this.host.ready())return;
+  const now=this.host.now();
+  for(const form of [...this.#forms.values()]){
+   if(form.closed){this.#handOver(form);continue;}
+   if(form.closesAt!==null&&form.closesAt<=now)await this.close(form,'시간 종료');
+  }
+ }
+
+ /** For tests and the status: what is open. */
+ open(){return [...this.#forms.values()].map(form=>({token:form.token,kind:form.question.kind,audience:form.audience,closed:!!form.closed,messageId:form.messageId}));}
+}
+

@@ -1,0 +1,467 @@
+import {useCallback,useEffect,useLayoutEffect,useId,useMemo,useRef,useState,type Dispatch,type FormEvent,type KeyboardEvent,type ReactNode,type SetStateAction} from 'react';
+import {keepPreviousData,useQuery,useQueryClient} from '@tanstack/react-query';
+import {Navigate} from 'react-router';
+import {z} from 'zod';
+import {nativeAttachmentLimits,NativeSession,NativeSessionSummary,NativeSideAnswer,NativeStatus,nativeCommands,parseNativeCommand,type NativeOrigin,type NativeUsages} from '@agent-os/contracts/native-agent';
+import {api,ApiError} from './api.ts';
+import {useWebDesktop,useWebWindow} from './web-desktop-context.tsx';
+import {ErrorNotice} from './agent-ui.tsx';
+import {messageOf} from './agent-chat-settings.tsx';
+import {liveLabels,useNativeSession} from './agent-chat-session.ts';
+import {AgentMessage,Avatar,Markdown,OwnerMessage,roleNames,StatePill,TodoDock,type LiveAnswers} from './agent-chat-message.tsx';
+import {collectSources,composerRoute,isLiveState,originDetails,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount} from './agent-chat-model.ts';
+import {ChatSidePanel,sideViews,type SideView} from './agent-chat-panel.tsx';
+import {subAgentTitle,subAgentViews,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
+import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
+import {ComposerControls} from './agent-chat-status.tsx';
+import {useRunUsage} from './agent-chat-run-status.tsx';
+import {ExportMenu} from './agent-chat-export.tsx';
+import {UsagesView} from './agent-chat-usages.tsx';
+import {AttachmentTray,useAttachments,useDropZone} from './agent-chat-attachments.tsx';
+import {RecordingBar,useRecorder} from './agent-chat-voice.tsx';
+import {useVoiceCall,VoiceCallBar,VoiceCallButton} from './voice-call.tsx';
+import {NextInputSuggestions} from './next-input-suggestions.tsx';
+import {PermissionModeChip} from './permission-mode-chip.tsx';
+import {resumableRunId} from './agent-chat-resume-model.ts';
+import {subscribeChatSessionRequests} from './agent-chat-open.ts';
+import {AgentDashboard} from './agent-dashboard.tsx';
+import {useAgentNotifications} from './notification-agent-hook.ts';
+import './agent-screen-monitor.css';
+import './agent-chat.css';
+
+const SessionList=z.object({items:z.array(NativeSessionSummary)});
+const suggestions=['이 컴퓨터의 디스크 사용량을 확인하고 큰 폴더 5개를 알려줘','현재 AgentOS가 정상 동작하는지 점검하고 문제를 요약해줘','~/code 아래 프로젝트들의 git 상태를 표로 정리해줘'];
+const composerMaxHeight=200;
+/**
+ * The side panel's view in a wide window (one of `sideViews`, or "closed"), remembered per browser. Nothing stored, or the old
+ * "open" of the single-column panel, opens 세션 정보. A narrow window (under `overlayBelow`) opens it over the conversation, only on request.
+ */
+const sideKey='agentos.chat.side',overlayBelow=900;
+const readView=():SideView|null=>{
+ try{const value=localStorage.getItem(sideKey);return value==='closed'?null:sideViews.includes(value as SideView)?value as SideView:'session';}
+ catch{return 'session';}
+};
+
+export function AgentChatPage(){
+ const desktop=useWebDesktop(),frame=useWebWindow(),setTitle=frame?.setTitle,agent=desktop?.agent??false;
+ const me=useQuery({queryKey:['me'],queryFn:()=>api<{id:string}>('/api/me'),enabled:!agent});
+ useEffect(()=>setTitle?.('에이전트 채팅'),[setTitle]);
+ if(!agent&&me.error instanceof ApiError&&me.error.status===401)return <Navigate to="/sign-in" replace/>;
+ return <div className="agent-chat-frame">{agent?<p role="status" className="chat-muted chat-notice">에이전트 채팅은 소유자 화면에서만 사용합니다.</p>:<AgentChat/>}</div>;
+}
+
+function useNow(intervalMs:number){
+ const [now,setNow]=useState(()=>Date.now());
+ useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),intervalMs);return ()=>clearInterval(timer);},[intervalMs]);
+ return now;
+}
+function flatten(views:readonly RunView[]):RunView[]{return views.flatMap(view=>[view,...flatten(view.children)]);}
+
+/**
+ * Sends a message to a session, creating the session first for a new conversation. A 4xx answer proves the message was not
+ * accepted; anything else may have reached the agent, so sending the same text again reuses its request key.
+ */
+function useSender(sessionId:string|null,onSent:(sessionId:string)=>void){
+ const [sending,setSending]=useState(false),[error,setError]=useState(''),[uncertain,setUncertain]=useState(false);
+ const attempt=useRef<{message:string;key:string;sessionId:string|null;ids:readonly string[]}|null>(null);
+ // A different session is a different request: a retry key never carries over.
+ useEffect(()=>{attempt.current=null;setError('');setUncertain(false);},[sessionId]);
+ const send=async(message:string,ids:readonly string[]=[]):Promise<boolean>=>{
+  const same=attempt.current?.message===message&&attempt.current.ids.length===ids.length&&attempt.current.ids.every((id,index)=>id===ids[index]);
+  const next=same?attempt.current!:{message,key:crypto.randomUUID(),sessionId,ids};
+  attempt.current=next;setSending(true);setError('');setUncertain(false);
+  try{
+   if(!next.sessionId)next.sessionId=NativeSession.parse(await api('/api/native-agent/sessions',{title:sessionTitle(message||'첨부')})).id;
+   // Pictures and files were uploaded when they were added; the message carries their ids, so a retry sends the same ones.
+   await api('/api/native-agent/sessions/'+encodeURIComponent(next.sessionId)+'/messages',{message,idempotencyKey:next.key,...next.ids.length?{attachmentIds:next.ids}:{}});
+   attempt.current=null;onSent(next.sessionId);
+   return true;
+  }catch(reason){
+   if(reason instanceof ApiError&&reason.status>=400&&reason.status<500){attempt.current=null;setError(reason.message);}
+   else{setUncertain(true);setError(messageOf(reason));}
+   return false;
+  }finally{setSending(false);}
+ };
+ return {send,sending,error,uncertain};
+}
+type Sender=ReturnType<typeof useSender>;
+
+/**
+ * The side panel shows one view at a time. In a wide window it is a column beside the conversation showing the view the owner
+ * last picked, or closed (remembered per browser); in a narrow one (under `overlayBelow`) it covers the conversation and opens only when asked.
+ */
+function useSidePanel(){
+ const root=useRef<HTMLDivElement>(null),opener=useRef<HTMLElement|null>(null);
+ const [pinned,setPinned]=useState(readView),[overlay,setOverlay]=useState<SideView|null>(null),[narrow,setNarrow]=useState(false),[focusRequest,setFocusRequest]=useState(0);
+ useLayoutEffect(()=>{
+  const el=root.current;
+  if(!el)return;
+  const measure=()=>setNarrow(el.getBoundingClientRect().width<overlayBelow);
+  measure();
+  const observer=new ResizeObserver(measure);observer.observe(el);
+  return ()=>observer.disconnect();
+ },[]);
+ const remember=(value:SideView|null)=>{setPinned(value);try{localStorage.setItem(sideKey,value??'closed');}catch{/* private mode: kept for this view */}};
+ const view=narrow?overlay:pinned;
+ /** Opens a view. A button press is the owner's choice and is remembered; an automatic opening (`auto`) is not, and never covers a narrow window or replaces an open view. */
+ const show=(next:SideView,auto=false)=>{
+  if(auto&&(narrow||view))return;
+  if(auto){setPinned(next);return;}
+  remember(next);
+  if(narrow){
+   // The overlay takes the keyboard; closing it gives the keyboard back to whatever opened it.
+   const active=document.activeElement;
+   if(!overlay&&active instanceof HTMLElement&&!active.closest('#chat-side-panel'))opener.current=active;
+   setOverlay(next);setFocusRequest(value=>value+1);
+  }
+ };
+ const close=()=>{
+  if(narrow){setOverlay(null);opener.current?.focus();opener.current=null;}
+  else remember(null);
+ };
+ return {root,view,narrow,focusRequest,show,close,
+  /** A header button: opens its view, or closes the panel when that view is already shown. */
+  toggle:(next:SideView)=>{if(view===next)close();else show(next);},
+  /** Leaves a narrow window's overlay when the conversation changes; a wide window keeps its column. */
+  dismiss:()=>setOverlay(null),
+ };
+}
+
+function AgentChat(){
+ const cache=useQueryClient(),now=useNow(15_000);
+ const sessions=useQuery({
+  queryKey:['native-agent','sessions'],queryFn:async()=>SessionList.parse(await api('/api/native-agent/sessions')),retry:false,refetchOnWindowFocus:false,
+  // Other windows and channels (a Discord message starts a thread here) change the list without this window knowing; working threads change faster.
+  refetchInterval:query=>query.state.data?.items.some(item=>isLiveState(item.lastState))?3000:8000,
+ });
+ // undefined: before the list has loaded, the newest main session is shown; null: a new session that exists once its first message is sent.
+ const [notice,setNotice]=useState(''),[picked,setPicked]=useState<string|null|undefined>(undefined),[sourceRun,setSourceRun]=useState<string|null>(null),[listOpen,setListOpen]=useState(false),[draft,setDraft]=useState(''),[actionError,setActionError]=useState(''),[dashboard,setDashboard]=useState(false);
+ const newest=sessions.data?.items.find(item=>item.parentSessionId===null)?.id;
+ // The newest conversation is opened once and then kept: a thread that arrives later (a Discord message, another window) joins the list without taking the reader away.
+ useEffect(()=>{if(picked===undefined&&newest!==undefined)setPicked(newest);},[picked,newest]);
+ // A sub-session a child agent just started is never followed on its own: the reader stays in the conversation they are in.
+ const items=sessions.data?.items??[],sessionId=picked===undefined?items.find(item=>item.parentSessionId===null)?.id??null:picked,current=items.find(item=>item.id===sessionId);
+ // Whether the agent can take a message depends on the model this conversation uses, so the status is read for it.
+ const side=useSidePanel(),showSide=useRef(side.show);showSide.current=side.show;
+ const status=useQuery({queryKey:['native-agent','status',sessionId],queryFn:async()=>NativeStatus.parse(await api('/api/native-agent'+(sessionId?'?sessionId='+encodeURIComponent(sessionId):''))),retry:false,refetchOnWindowFocus:false,placeholderData:keepPreviousData});
+ const onEvent=useCallback((event:ConsoleEvent)=>{
+  // The agent opening the browser shows it beside a wide conversation when the panel is closed (never over a narrow one).
+  if(event.type==='tool.start'&&event.payload.name==='browser')showSide.current('browser',true);
+  if(event.type==='run.queued'||event.type==='run.finished'||event.type==='session.titled')void cache.invalidateQueries({queryKey:['native-agent','sessions']});
+ },[cache]);
+ const {history,session:loaded,live,error:loadError,reconnect}=useNativeSession(sessionId,onEvent);
+ // The sidebar entry when listed; otherwise the session from its snapshot (a sub-session opened before the list refreshed, or one whose main session is not listed).
+ const parentSessionId=current?.parentSessionId??loaded?.parentSessionId??null;
+ const roots=useMemo(()=>history?buildRunTree(history).sort((a,b)=>Date.parse(a.run.createdAt)-Date.parse(b.run.createdAt)):[],[history]),busy=isBusy(history);
+ const parent=parentSessionId?items.find(item=>item.id===parentSessionId):undefined;
+ // A sub-session records a child agent; only its main session takes instructions. Until a picked session is known, neither the composer nor the notice shows.
+ const known=sessionId===null||current!==undefined||loaded!==null,subsession=parentSessionId!==null,title=loaded?.title??current?.title;
+ const subRole=current?.parentSessionId?current.role:roots[0]?.run.role;
+ // The newest run's todo list, shown in the corner of a wide window.
+ const todoView=roots.at(-1),dockTodos=useMemo(()=>todoView?runTodos(todoView.timeline):null,[todoView]);
+ const allSources=useMemo(()=>collectSources(roots),[roots]),sourceView=sourceRun?flatten(roots).find(view=>view.run.id===sourceRun):undefined;
+ const openSources=(runId:string|null)=>{setSourceRun(runId);side.show('sources');};
+ // The header's 출처 shows every source of the conversation; pressed again while it shows them, it closes the panel.
+ const toggleSources=()=>{if(side.view==='sources'&&sourceRun===null)side.close();else openSources(null);};
+ // Every sub-agent of this conversation, for the task panel; a sub-agent shows under its sub-session title (short, from the server).
+ const tasks=useMemo(()=>subAgentViews(roots),[roots]),tally=taskSummary(tasks);
+ const titles=useMemo(()=>new Map(items.map(item=>[item.id,item.title])),[items]);
+ const titleOf=useCallback((view:RunView)=>subAgentTitle(titles.get(view.run.sessionId),view.run.prompt),[titles]);
+ // The instructions of sub-agents seen in this window, so the sidebar can name an old sub-session whose title is a raw prompt,
+ // also while another conversation is loading (kept across conversations: a sub-session's prompt never changes).
+ const promptCache=useRef(new Map<string,string>());
+ const prompts=useMemo(()=>{for(const view of flatten(roots))if(view.run.prompt)promptCache.current.set(view.run.sessionId,view.run.prompt);return new Map(promptCache.current);},[roots]);
+ const openTasks=()=>side.show('tasks');
+ const open=(id:string|null)=>{setDashboard(false);setPicked(id);setSourceRun(null);side.dismiss();setListOpen(false);setNotice('');};
+ // The menu bar's 에이전트 popover asks for one conversation or sub-agent (agent-chat-open.ts).
+ const openRequested=useRef(open);openRequested.current=open;
+ useEffect(()=>subscribeChatSessionRequests(id=>openRequested.current(id)),[]);
+ // Browser notifications (off by default; only while this tab is hidden): a click opens the conversation.
+ useAgentNotifications(id=>openRequested.current(id));
+ // `/new` from the composer: a new empty conversation; a Discord-bound session also moves its channel to a new session (server side).
+ async function startNew(title:string){
+  let text='';let next:string|null=null;
+  if(sessionId){
+   try{
+    const answer=NativeSideAnswer.parse(await api('/api/native-agent/side',{message:('/new '+title).trim(),sessionId}));
+    if(answer.channelBound){text=answer.text;next=answer.sessionId??null;void cache.invalidateQueries({queryKey:['native-agent']});}
+   }catch(reason){setActionError(messageOf(reason));return;}
+  }
+  open(next);setDraft('');setNotice(text);
+ }
+ const openSession=(id:string)=>{open(id);void cache.invalidateQueries({queryKey:['native-agent','sessions']});};
+ async function cancel(runId:string){
+  setActionError('');
+  try{await api('/api/native-agent/runs/'+encodeURIComponent(runId)+'/cancel',{});}
+  catch(reason){setActionError(messageOf(reason));}
+ }
+ const blocker=status.data?.blocker??null;
+ const sent=(id:string)=>{setPicked(id);void cache.invalidateQueries({queryKey:['native-agent']});};
+ // The composer and the question card each keep their own request key, so a retry on one never changes the other's.
+ const sender=useSender(sessionId,sent),answerSender=useSender(sessionId,sent);
+ // `/model` alone opens the composer's model picker instead of answering with a list.
+ const modelPicker=useRef<(()=>boolean)|null>(null);
+ // A question answered from this window stays closed until the run its answer started arrives, so it cannot be answered twice.
+ const [answered,setAnswered]=useState<string|null>(null);
+ // Only the newest run of a main session can be waiting for an answer, and only while nothing else is queued after it.
+ const last=roots.at(-1),pending=!subsession&&!busy&&blocker===null&&last?pendingQuestion(last):null,waiting=pending&&pending.stepId!==answered?pending:null;
+ const answer=waiting&&last?{runId:last.run.id,send:(text:string)=>void answerSender.send(text).then(ok=>{if(ok)setAnswered(waiting.stepId);}),sending:answerSender.sending,error:answerSender.error,uncertain:answerSender.uncertain}:null;
+ // Questions asked while a run goes on (ask_user wait:false) are answered on their cards at any time; the answer goes into the working run.
+ const liveSender=useSender(sessionId,sent),[liveAnswered,setLiveAnswered]=useState<ReadonlySet<string>>(()=>new Set());
+ const liveAnswers:LiveAnswers|undefined=subsession?undefined:{send:(stepId,text)=>void liveSender.send(text).then(ok=>{if(ok)setLiveAnswered(before=>new Set([...before,stepId]));}),answered:liveAnswered,sending:liveSender.sending,error:liveSender.error,uncertain:liveSender.uncertain};
+ // Background jobs of this conversation's runs, newest first, for the task panel.
+ const jobs=useMemo(()=>roots.flatMap(view=>view.jobs??[]).reverse().slice(0,30),[roots]);
+ // Turns, tokens and a stand-in model of the newest run, shown in the composer's bottom row beside the context ring.
+ const runUsage=useRunUsage(history,busy);
+ // The permission mode chip, between the model and the context ring.
+ const modeSlot:ReactNode=<PermissionModeChip sessionId={sessionId}/>;
+ return <div className="agent-chat" ref={side.root} data-side={side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
+  <SessionSidebar items={items} prompts={prompts} loading={sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} onSettings={()=>side.show('settings')} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}}/>
+  {dashboard&&<section className="chat-main" aria-label="대시보드"><AgentDashboard onOpen={open} onClose={()=>setDashboard(false)}/></section>}
+  <section className="chat-main" aria-label="에이전트 대화" hidden={dashboard||undefined}>
+   <header className="chat-main-head">
+    <button type="button" className="chat-icon-button chat-list-toggle" aria-label="세션 목록" onClick={()=>setListOpen(value=>!value)}>☰</button>
+    <div className="chat-main-title">
+     {parentSessionId&&<button type="button" className="chat-crumb" onClick={()=>open(parentSessionId)}>‹ {parent?.title??'상위 세션'}</button>}
+     <h1>{title?(subsession&&subRole&&subRole!=='main'?roleNames[subRole]+' · '+subAgentTitle(title,roots[0]?.run.prompt):title):sessionId?'세션':'새 세션'}</h1>{current&&<StatePill state={current.lastState}/>}{(current??loaded)?.channel==='discord'&&<OriginBadge origin={(current??loaded)?.origin}/>}
+    </div>
+    <div className="chat-main-tools">
+     {/* The live connection is not labelled (a working stream is the normal state); a lost one is announced and offers a reconnect. */}
+     {sessionId&&<span className="chat-sr" role="status">{live==='lost'?liveLabels.lost:''}</span>}
+     {sessionId&&live==='lost'&&<button type="button" className="chat-link-button" title="실시간 연결이 끊겼습니다" onClick={reconnect}>다시 연결</button>}
+     {sessionId&&!subsession&&<ExportMenu sessionId={sessionId}/>}
+     {/* Each button shows its own view in the side panel, pressed while it is shown; pressed again it closes the panel. */}
+     <button type="button" className="chat-icon-button" aria-controls="chat-side-panel" aria-pressed={side.view==='sources'} title="출처" onClick={toggleSources}>출처{sourceCount(allSources)>0&&<span className="chat-count">{sourceCount(allSources)}</span>}</button>
+     <button type="button" className="chat-icon-button chat-tasks-button" aria-controls="chat-side-panel" aria-pressed={side.view==='tasks'} data-live={tally.live>0||undefined} title={tally.total?`하위 에이전트 ${tally.total}개${tally.live?` · ${tally.live}개 작업 중`:''}`:'하위 에이전트 작업 목록'} onClick={()=>side.toggle('tasks')}>
+      {tally.live>0&&<i className="chat-dot" aria-hidden="true"/>}태스크{tally.total>0&&<span className="chat-count">{tally.total}</span>}{tally.live>0&&<span className="chat-sr"> ({tally.live}개 작업 중)</span>}
+     </button>
+     <button type="button" className="chat-icon-button chat-side-toggle-button" aria-label="세션 정보" aria-pressed={side.view==='session'} aria-controls="chat-side-panel" title="세션 정보 (환경·설정·도구·변경 사항)" onClick={()=>side.toggle('session')}>
+      <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M12.5 3.5v13"/>{side.view==='session'&&<path d="M13 4h3.5v12H13z" fill="currentColor" stroke="none" opacity=".35"/>}</svg>
+     </button>
+    </div>
+   </header>
+   <ErrorNotice error={status.error??(loadError?new Error(loadError):null)}/>
+   {actionError&&<p role="alert" className="chat-banner">{actionError}</p>}
+   {notice&&<p role="status" className="chat-banner">{notice}</p>}
+   {blocker&&<p role="alert" className="chat-banner">에이전트를 지금 쓸 수 없습니다: {blocker} <button type="button" className="chat-link-button" onClick={()=>side.show('settings')}>설정 열기</button></p>}
+   {dockTodos&&todoView&&<TodoDock key={todoView.run.id} todos={dockTodos} live={isLiveState(todoView.run.state)} stopped={runStopped(todoView.run.state)}/>}
+   <Timeline key={sessionId??'new'} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openSession} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft}/>
+   {!known?null:subsession
+    ?<p className="chat-readonly">하위 세션은 상위 세션의 에이전트가 맡긴 작업 기록이라 직접 지시할 수 없습니다. <button type="button" className="chat-link-button" onClick={()=>open(parentSessionId)}>상위 세션에서 지시하기</button></p>
+    :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer sessionId={sessionId} busy={busy} blocked={blocker!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent}
+      controls={<ComposerControls status={status.data} session={sessionId?{sessionId,connectionId:(current??loaded)?.connectionId??null,model:(current??loaded)?.model??null}:null} usage={contextUsage(history)} run={runUsage} working={busy} opener={modelPicker} contextOpen={side.view==='context'} onContext={()=>side.toggle('context')} modeSlot={modeSlot}/>}/></>}
+  </section>
+  <ChatSidePanel view={side.view} overlay={side.narrow} onClose={side.close} onShow={view=>side.show(view)} focusRequest={side.focusRequest} status={status.data} sessionId={sessionId} subsession={subsession} busy={busy} nowMs={now}
+   events={history?.events??[]} sources={sourceView?collectSources([sourceView]):allSources} sourcesScoped={sourceView!==undefined} sourcesKey={sourceRun??'all'} onShowAllSources={()=>setSourceRun(null)}
+   tasks={tasks} jobs={jobs} titleOf={titleOf} onOpenSession={openSession} onModelPicker={()=>modelPicker.current?.()??false}/>
+ </div>;
+}
+
+/** Where a chat-channel conversation lives, as a small badge; the tooltip gives the server, channel, user and their ids. */
+export function OriginBadge({origin}:{origin:NativeOrigin|null|undefined}){
+ const details=originDetails(origin);
+ return <span className="chat-origin" title={details}>{originLabel(origin)}</span>;
+}
+
+/** Main sessions, newest first, each with the sub-sessions its agent started (oldest first) nested under it. */
+function SessionSidebar({items,prompts,loading,selectedId,nowMs,status,onPick,onSettings,dashboard,onDashboard}:{items:NativeSessionSummary[];prompts:ReadonlyMap<string,string>;loading:boolean;selectedId:string|null;nowMs:number;status:NativeStatus|undefined;onPick:(id:string|null)=>void;onSettings:()=>void;dashboard:boolean;onDashboard:()=>void}){
+ const subsessions=useMemo(()=>{
+  const map=new Map<string,NativeSessionSummary[]>();
+  for(const item of items)if(item.parentSessionId)map.set(item.parentSessionId,[...map.get(item.parentSessionId)??[],item]);
+  for(const list of map.values())list.sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));
+  return map;
+ },[items]);
+ const mains=items.filter(item=>item.parentSessionId===null);
+ return <nav className="chat-sidebar" aria-label="세션 목록">
+  <header>
+   <div><strong>AgentOS 에이전트</strong><span className="chat-ready" data-ready={status?status.blocker===null:undefined}>{status?status.blocker===null?'준비됨':'설정 필요':'확인 중'}</span></div>
+   <button type="button" className="chat-new" onClick={()=>onPick(null)} aria-current={selectedId===null&&!dashboard}>＋ 새 세션</button>
+   <button type="button" className="chat-dashboard-button" aria-pressed={dashboard} onClick={onDashboard}>대시보드</button>
+  </header>
+  <ul>
+   {loading&&<li className="chat-muted chat-list-note">불러오는 중…</li>}
+   {!loading&&!mains.length&&<li className="chat-muted chat-list-note">아직 세션이 없습니다. 아래에 지시를 보내면 세션이 만들어집니다.</li>}
+   {mains.map(item=>{
+    // Only sub-sessions still at work are listed; finished ones are in the conversation's task panel.
+    const all=subsessions.get(item.id)??[],children=visibleSubsessions(all,selectedId),working=all.filter(child=>isLiveState(child.lastState)).length;
+    return <li key={item.id}>
+     <button type="button" className="chat-thread" aria-current={item.id===selectedId} data-live={isLiveState(item.lastState)||undefined} onClick={()=>onPick(item.id)}>
+      <span className="chat-thread-title"><StatePill state={item.lastState}/><strong>{item.title}</strong></span>
+      {item.preview&&<span className="chat-thread-preview">{plainText(item.preview)}</span>}
+      <span className="chat-thread-foot">{item.channel==='discord'&&<b className="chat-thread-origin" title={originDetails(item.origin)}>{originLabel(item.origin)}</b>}{working>0&&<span>하위 에이전트 {working}개 작업 중</span>}<time dateTime={item.updatedAt}>{relativeTime(item.updatedAt,nowMs)}</time></span>
+     </button>
+     {children.length>0&&<ul className="chat-subsessions" aria-label={item.title+'의 하위 세션'}>
+      {children.map(child=><li key={child.id}>
+       <button type="button" className="chat-thread" data-sub="true" aria-current={child.id===selectedId} data-live={isLiveState(child.lastState)||undefined} onClick={()=>onPick(child.id)}>
+        <span className="chat-thread-title"><Avatar who={child.role}/><strong title={child.title}>{subAgentTitle(child.title,prompts.get(child.id))}</strong></span>
+        <span className="chat-thread-foot">{roleNames[child.role]}<StatePill state={child.lastState}/></span>
+       </button>
+      </li>)}
+     </ul>}
+    </li>;
+   })}
+  </ul>
+  <footer><button type="button" className="chat-settings-button" onClick={onSettings}>설정 · Discord 연결</button></footer>
+ </nav>;
+}
+
+/** Messages in order. It follows new activity while the reader is at the bottom and says so, instead of jumping, when they have scrolled up. */
+function Timeline({roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf,onSuggest}:{roots:RunView[];answer:{runId:string;send:(text:string)=>void;sending:boolean;error:string;uncertain:boolean}|null;live?:LiveAnswers|undefined;lastSeq:number;truncated:boolean;loaded:boolean;empty:boolean;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks:()=>void;titleOf:(view:RunView)=>string;onSuggest:(text:string)=>void}){
+ const ref=useRef<HTMLDivElement>(null),stick=useRef(true),[away,setAway]=useState(false);
+ // The newest run of the conversation (or of the sub-agent being viewed) ended without finishing: it offers "이어서 진행".
+ const resumeId=useMemo(()=>resumableRunId(roots),[roots]);
+ const onScroll=()=>{const el=ref.current;if(!el)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<96;stick.current=near;setAway(!near);};
+ useLayoutEffect(()=>{const el=ref.current;if(el&&stick.current)el.scrollTop=el.scrollHeight;},[lastSeq,loaded]);
+ const toBottom=()=>{const el=ref.current;if(el){el.scrollTo({top:el.scrollHeight,behavior:'smooth'});stick.current=true;setAway(false);}};
+ return <div className="chat-timeline-wrap">
+  <div className="chat-timeline" ref={ref} onScroll={onScroll} role="log" aria-live="off">
+   {empty&&<div className="chat-welcome">
+    <Avatar who="main"/>
+    <h2>무엇을 도와드릴까요?</h2>
+    <p>지시를 보내면 세션이 만들어지고, 에이전트가 그 안에서 이 컴퓨터의 명령을 실행하며 일합니다. 에이전트가 하위 에이전트에게 일을 나누면 하위 세션으로 따로 기록됩니다. 진행 과정은 이 화면에서 실시간으로 볼 수 있습니다.</p>
+    <ul>{suggestions.map(text=><li key={text}><button type="button" onClick={()=>onSuggest(text)}>{text}</button></li>)}</ul>
+   </div>}
+   {!empty&&!loaded&&<p className="chat-muted chat-notice" role="status">세션을 불러오는 중…</p>}
+   {truncated&&<p className="chat-muted chat-notice">화면에는 최근 기록만 표시합니다.</p>}
+   {roots.map(view=><div className="chat-turn" key={view.run.id}>
+    <OwnerMessage run={view.run} from={view.run.parentRunId?'main':'owner'}/>
+    <AgentMessage view={view} nowMs={nowMs} onCancel={onCancel} onOpenSession={onOpenSession} onOpenSources={onOpenSources} onOpenTasks={onOpenTasks} titleOf={titleOf} resumable={view.run.id===resumeId} {...live?{live}:{}} {...answer?.runId===view.run.id?{onAnswer:answer.send,sending:answer.sending,answerError:answer.error,answerUncertain:answer.uncertain}:{}}/>
+   </div>)}
+   {loaded&&!roots.length&&!empty&&<p className="chat-muted chat-notice">아직 메시지가 없습니다.</p>}
+  </div>
+  {away&&<button type="button" className="chat-to-bottom" onClick={toBottom}>새 활동 ↓</button>}
+ </div>;
+}
+
+export type SideCard={command:string;state:'asking'}|{command:string;state:'answered';text:string;usages?:NativeUsages}|{command:string;state:'failed';error:string};
+/**
+ * Side commands (`/btw <질문>`, `/usage`, `/help`, `/model` without an argument …) are asked beside the conversation: nothing is
+ * recorded in it and the running task is not touched. Only the newest question's answer is kept; an older one arriving late is dropped.
+ */
+function useSideAsk(sessionId:string|null){
+ const [card,setCard]=useState<SideCard|null>(null),latest=useRef(0);
+ // An answer is about the conversation it was asked in: moving to another one closes it.
+ useEffect(()=>{latest.current++;setCard(null);},[sessionId]);
+ const ask=async(message:string):Promise<boolean>=>{
+  const id=++latest.current,command='/'+(parseNativeCommand(message)?.name??'');
+  setCard({command,state:'asking'});
+  try{
+   const answer=NativeSideAnswer.parse(await api('/api/native-agent/side',sessionId?{message,sessionId}:{message}));
+   if(id===latest.current)setCard({command:answer.command?(answer.command.startsWith('/')?answer.command:'/'+answer.command):command,state:'answered',text:answer.text,...answer.usages?{usages:answer.usages}:{}});
+   return true;
+  }catch(reason){
+   if(id===latest.current)setCard({command,state:'failed',error:messageOf(reason)});
+   return false;
+  }
+ };
+ return {card,ask,close:()=>{latest.current++;setCard(null);}};
+}
+
+/** The answer to a side command, right above the composer: not part of the conversation, closed with ✕ or Escape. */
+export function SideAnswerCard({card,onClose}:{card:SideCard;onClose:()=>void}){
+ return <section className="chat-side" aria-label="곁가지 답변" aria-live="polite" data-state={card.state} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();onClose();}}}>
+  <header>
+   <strong><span aria-hidden="true">💬 </span>{card.command}</strong><small>곁가지 답변 · 대화 기록에 남지 않습니다</small>
+   <button type="button" className="chat-side-close" aria-label="곁가지 답변 닫기" title="닫기 (Esc)" onClick={onClose}>✕</button>
+  </header>
+  <div className="chat-side-body">
+   {card.state==='asking'&&<p className="chat-side-note" role="status">답을 가져오는 중…</p>}
+   {card.state==='answered'&&(card.usages?<UsagesView usages={card.usages}/>:<Markdown text={card.text}/>)}
+   {card.state==='failed'&&<p role="alert" className="chat-error">곁가지 질문을 처리하지 못했습니다: {card.error}</p>}
+  </div>
+ </section>;
+}
+
+function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,onNew,onModelPicker,onLiveSession}:{sessionId:string|null;busy:boolean;blocked:boolean;draft:string;onDraft:Dispatch<SetStateAction<string>>;sender:Sender;waiting:boolean;controls:ReactNode;/** `/new [title]`: opens a new conversation. */onNew:(title:string)=>void;/** Opens the model picker; false when it cannot (then `/model` is answered as text). */onModelPicker?:()=>boolean;/** The live voice mode started this conversation. */onLiveSession?:(sessionId:string)=>void}){
+ const {sending,error,uncertain}=sender,field=useRef<HTMLTextAreaElement>(null),picker=useRef<HTMLInputElement>(null),list=useId(),cache=useQueryClient(),pictures=useAttachments(),formRef=useRef<HTMLFormElement>(null),dropZone=useDropZone(formRef,pictures.add),recorder=useRecorder(file=>pictures.add([file]));
+ // The voice call of an empty composer (voice-call.tsx): a conversation it starts opens here like a typed first message.
+ const call=useVoiceCall({sessionId,onSession:id=>onLiveSession?.(id)});
+ // A new conversation starts without the attachments picked for another one.
+ const clearPictures=pictures.clear;
+ useEffect(()=>clearPictures(),[sessionId]);
+ const [active,setActive]=useState(0),[dismissed,setDismissed]=useState(''),side=useSideAsk(sessionId);
+ // One line when empty; it grows with what is typed up to `composerMaxHeight`, then scrolls inside.
+ useLayoutEffect(()=>{const el=field.current;if(el){el.style.height='0px';el.style.height=Math.min(el.scrollHeight,composerMaxHeight)+'px';}},[draft]);
+ // While the first word is being typed after "/", the matching commands are offered; Control answers them without the model.
+ const typed=/^\/([a-z]*)$/.exec(draft)?.[1],suggestions=typed===undefined||dismissed===draft?[]:nativeCommands.filter(command=>command.name.startsWith(typed));
+ // Enter on a fully typed command sends it ("/usage" while "/usages" is also offered); on a partial one it completes the highlighted one.
+ const current=Math.min(active,suggestions.length-1),exact=suggestions[current]?.name===typed;
+ // A blocked agent still takes commands: `/model` is one way to unblock it.
+ // With attachments picked the message is always a normal one: commands carry none. It waits for uploads still going and for failed ones to be retried or removed.
+ const withPictures=pictures.items.length>0,pending=pictures.uploading||pictures.failed,route=withPictures?'chat':composerRoute(draft),command=route==='command'||route==='side'||route==='new',asking=side.card?.state==='asking';
+ // An empty composer offers the voice call where the send button would be (Claude app style); typing brings the send button back.
+ const empty=!draft.trim()&&!withPictures&&!sending;
+ async function askSide(message:string){
+  // Beside the conversation: works while the agent is busy or blocked, and the chat send is never involved.
+  if(await side.ask(message))onDraft(current=>current.trim()===message?'':current);
+ }
+ async function send(message:string){
+  if(!await sender.send(message,pictures.ids))return;
+  onDraft('');pictures.clear();
+  // Control has already answered a command when the send returns, so a changed model, effort or fast mode shows at once.
+  if(parseNativeCommand(message))await cache.invalidateQueries({queryKey:['native-agent']});
+ }
+ function complete(name:string){
+  // Picking /model from the list opens the model picker; `/model <name>` can still be typed.
+  if(name==='model'&&onModelPicker?.()){onDraft('');setActive(0);return;}
+  const args=nativeCommands.find(item=>item.name===name)?.args;
+  onDraft('/'+name+(args?' ':''));setActive(0);field.current?.focus();
+ }
+ function submit(event?:FormEvent){
+  event?.preventDefault();
+  const message=draft.trim();
+  // `/model` alone opens the model picker (a form) instead of answering with a list; `/model <name>` still sets it directly.
+  const parsed=route==='side'?parseNativeCommand(message):null;
+  if(parsed?.name==='model'&&!parsed.args&&onModelPicker?.()){onDraft('');return;}
+  if(route==='new'){onNew(parseNativeCommand(message)?.args??'');return;}
+  if(route==='side'){if(!asking)void askSide(message);return;}
+  if((message||withPictures)&&!pending&&!sending&&(!blocked||command))void send(message);
+ }
+ function keys(event:KeyboardEvent<HTMLTextAreaElement>){
+  if(suggestions.length&&!event.nativeEvent.isComposing){
+   if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();setActive((current+(event.key==='ArrowDown'?1:suggestions.length-1))%suggestions.length);return;}
+   if(event.key==='Escape'){event.preventDefault();setDismissed(draft);return;}
+   if(event.key==='Tab'||event.key==='Enter'&&!event.shiftKey&&!exact){event.preventDefault();complete(suggestions[current]!.name);return;}
+  }
+  if(event.key==='Escape'&&side.card&&!event.nativeEvent.isComposing){event.preventDefault();side.close();return;}
+  // Enter sends, Shift+Enter breaks the line; a key pressed to confirm an IME composition (Korean) is not a send.
+  if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent.isComposing){event.preventDefault();submit();}
+ }
+ const optionId=(name:string)=>list+'-'+name;
+ return <form ref={formRef} className="chat-composer" onSubmit={submit}>
+  {dropZone}
+  {side.card&&<SideAnswerCard card={side.card} onClose={()=>{side.close();field.current?.focus();}}/>}
+  {error&&<p role="alert" className="chat-error">{error}{uncertain&&' 수락 여부를 확인하지 못했습니다. 위 기록에 이미 있는지 확인한 뒤, 없을 때만 다시 보내세요(같은 요청 키를 씁니다).'}</p>}
+  <RecordingBar recorder={recorder}/>
+  <AttachmentTray attach={pictures} disabled={sending} returnFocus={()=>field.current?.focus()}/>
+  {suggestions.length>0&&<ul id={list} role="listbox" className="chat-commands" aria-label="명령어">
+   {suggestions.map((item,index)=><li key={item.name} id={optionId(item.name)} role="option" aria-selected={index===current} onMouseDown={event=>event.preventDefault()} onClick={()=>complete(item.name)}>
+    <code>/{item.name}{item.args&&<span> {item.args}</span>}</code><span>{item.description}</span>{sideTag(item.name)&&<em className="chat-side-tag" title={sideTag(item.name)==='read'?'인자 없이 보기만 하면 곁가지로 답합니다: 대화 기록에 남지 않고 진행 중인 작업을 건드리지 않습니다':'곁가지로 답합니다: 대화 기록에 남지 않고 진행 중인 작업을 건드리지 않습니다'}>{sideTag(item.name)==='read'?'보기만 곁가지':'곁가지'}</em>}
+   </li>)}
+  </ul>}
+  {call.error&&<p role="alert" className="chat-error chat-call-error">{call.error} <button type="button" className="chat-link-button" onClick={call.clearError}>닫기</button></p>}
+  {!call.error&&call.note&&<p role="status" className="chat-call-note">{call.note}</p>}
+  {call.active?<VoiceCallBar call={call}/>:<div className="chat-composer-box">
+   {/* Commands appear only once "/" is typed; "+" adds pictures and files (also by pasting, or dropping them anywhere on the chat). */}
+   <button type="button" className="chat-composer-icon" title={'사진·파일 첨부 (한 번에 '+nativeAttachmentLimits.perMessage+'개까지 · 끌어다 놓아도 됩니다)'} aria-label="사진·파일 첨부" disabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} onClick={()=>picker.current?.click()}>
+    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 4v12M4 10h12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>
+   </button>
+   <input ref={picker} type="file" hidden multiple onChange={event=>{if(event.target.files)pictures.add(Array.from(event.target.files));event.target.value='';}}/>
+   <textarea ref={field} rows={1} maxLength={32000} value={draft} disabled={sending} aria-label="에이전트에게 보낼 지시" title="Enter 보내기 · Shift+Enter 줄바꿈"
+    role="combobox" aria-autocomplete="list" aria-expanded={suggestions.length>0} aria-controls={suggestions.length?list:undefined} aria-activedescendant={suggestions.length?optionId(suggestions[current]!.name):undefined}
+    placeholder={blocked?'에이전트를 켜면 지시할 수 있습니다 · /model 로 모델 선택':waiting?'위 질문에 답하거나 직접 적어 보내세요':sessionId?busy?'작업 중 · 보내면 다음 단계 사이에 바로 반영됩니다':'이어서 지시하기':'무엇이든 요청하세요'}
+    onChange={event=>{onDraft(event.target.value);setActive(0);}} onKeyDown={keys}
+    onPaste={event=>{const files=Array.from(event.clipboardData.files);if(files.length){event.preventDefault();pictures.add(files);}}}/>
+   <div className="chat-composer-actions">
+    {/* Empty: the voice call (a long press or ⌃ opens the voice menu). With text or attachments: the send button, whose label says what a
+        press does now: send, add to the run in progress, run a command or retry the same request. */}
+    {empty
+     ?<VoiceCallButton call={call} recorder={recorder} sessionId={sessionId} disabled={blocked||recorder.state!=='idle'} recordDisabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} onSession={id=>onLiveSession?.(id)}/>
+     :<button type="submit" className="chat-send" disabled={route==='side'?asking:sending||pending||blocked&&!command||!draft.trim()&&!withPictures} aria-label={route==='side'?'곁가지로 묻기':sending?'보내는 중':uncertain?'다시 보내기':command?'명령 실행':busy?'진행 중인 작업에 지시 추가':'보내기'} title={route==='side'?'곁가지로 묻기 · 대화 기록에 남지 않습니다 (Enter)':sending?'보내는 중':uncertain?'다시 보내기':command?'명령 실행':busy?'진행 중인 작업에 바로 반영 (Enter)':'보내기 (Enter)'}>
+      {sending||route==='side'&&asking?<span className="chat-send-spinner" aria-hidden="true"/>:<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M10 15.5V4.5M5 9.5l5-5 5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+     </button>}
+   </div>
+  </div>}
+  <div className="chat-composer-status" role="group" aria-label="모델·컨텍스트 상태">{controls}</div>
+ </form>;
+}

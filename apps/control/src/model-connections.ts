@@ -1,0 +1,383 @@
+import {randomUUID,createHash} from 'node:crypto';
+import {constants} from 'node:fs';
+import {open} from 'node:fs/promises';
+import {join} from 'node:path';
+import {z} from 'zod';
+import {AppError,ModelSpec,type AgentProfile,type ModelStreamRequest,type ModelStreamEvent} from '@agent-os/contracts';
+import {requireOwner} from '@agent-os/contracts/security';
+import {NativeEffort,supportedEfforts} from '@agent-os/contracts/native-agent';
+import {ANTHROPIC_OAUTH_SCOPE,ProviderCatalogRuntime,describePlan,exchangeAnthropicCode,fetchAnthropicProfile,parseAnthropicCode,parseCredentialImport,providerLabel,startAnthropicLogin,type ConnectionInput,type ConnectionInfo,type ConnectionIssue,type Model,type ProviderInventoryEntry} from '@agent-os/providers';
+import {describeProviderFailure,isWorkerFailure,parseProviderFailure} from '@agent-os/providers/provider-errors';
+import type {FastifyInstance,FastifyRequest} from 'fastify';
+import type {AuthService} from './auth.ts';
+import {requestHeaders} from './settings.ts';
+import {boundedJson,parseModelRequest} from './model-auth-validation.ts';
+import {ModelAuthFlow,loginFailure,type LoginAuthority} from './model-auth-flows.ts';
+import {isSecretRef,resolveSecret} from './secret-ref.ts';
+import {ProviderHealth} from './provider-health.ts';
+
+type SafeModel=z.infer<typeof ModelSpec>;
+type StreamAuthority={signal:AbortSignal;assertCurrent:()=>Promise<void>};
+const Id=z.uuid(),ProviderId=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/);
+const Input=z.object({providerId:ProviderId,methodId:z.string().min(1).max(256),name:z.string().trim().min(1).max(200).optional(),config:z.object({environment:z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/),z.string().max(65536)).optional(),serviceAccount:z.record(z.string(),z.unknown()).optional(),providerConfig:z.record(z.string(),z.unknown()).optional(),allowPrivateNetwork:z.boolean().optional()}).strict().optional()}).strict();
+/** A default reasoning level the model's metadata may name (no bundled manifest does yet): used for the `auto` effort when valid. */
+function metadataEffort(model:Model):string|undefined{
+ const value=model as unknown as {defaultThinkingLevel?:unknown;defaultReasoningEffort?:unknown;compat?:{defaultReasoningEffort?:unknown}};
+ const named=[value.defaultThinkingLevel,value.defaultReasoningEffort,value.compat?.defaultReasoningEffort].find(item=>typeof item==='string');
+ return typeof named==='string'&&NativeEffort.safeParse(named).success&&supportedEfforts(model).includes(named as NativeEffort)?named:undefined;
+}
+function safeModel(model:Model):SafeModel{const fallback=metadataEffort(model);return ModelSpec.parse({id:model.id,name:model.name,api:model.api,provider:model.provider,contextWindow:model.contextWindow,maxTokens:model.maxTokens,reasoning:model.reasoning,input:model.input,cost:{input:model.cost.input,output:model.cost.output,cacheRead:model.cost.cacheRead,cacheWrite:model.cost.cacheWrite},efforts:supportedEfforts(model),...fallback?{defaultEffort:fallback}:{}});}
+/**
+ * The models of a connection that fit AgentOS's model contract; one that does not (an empty name, an input kind or a limit the
+ * contract does not take) is left out with a reason instead of failing the whole list.
+ */
+function safeModels(models:readonly Model[]):{models:SafeModel[];issues:ConnectionIssue[]}{
+ const out:SafeModel[]=[],issues:ConnectionIssue[]=[];
+ for(const model of models){try{out.push(safeModel(model));}catch{issues.push({code:'model_invalid',message:'모델 정보가 AgentOS 모델 형식과 맞지 않아 뺐습니다',...typeof model?.id==='string'?{modelId:model.id.slice(0,120)}:{}});}}
+ return {models:out,issues};
+}
+function safeConnection(connection:ConnectionInfo){return {id:connection.id,providerId:connection.providerId,label:connection.label,methodId:connection.methodId,status:connection.status,verification:connection.verification,createdAt:connection.createdAt,...(connection.verifiedAt?{verifiedAt:connection.verifiedAt}:{}),...(connection.plan?{plan:connection.plan}:{}),...(connection.account?{account:connection.account}:{}),...(connection.secretRef?{secretRef:connection.secretRef}:{})};}
+function safeInventory(provider:ProviderInventoryEntry){return {id:provider.id,pluginId:provider.pluginId,label:provider.label,aliases:provider.aliases,categories:provider.categories,chat:provider.chat,source:provider.source,packageName:provider.packageName,packageVersion:provider.packageVersion,envVars:provider.envVars,authMethods:provider.authMethods.map(method=>({id:method.id,label:method.label,kind:method.kind})),discovery:provider.discovery,models:provider.models.map(safeModel)};}
+function providerError(error:unknown):AppError{
+ if(error instanceof AppError)return error;
+ const safe=loginFailure(error),messages:Record<string,string>={
+  provider_import_invalid:'Unsupported or malformed selected credential. Use inline OpenClaw auth-profiles or Pi auth.json credentials; native CLI stores, secret references, commands and custom OAuth endpoints are not imported.',
+  provider_import_reference_invalid:'Command/environment references and non-secret provider markers are unsupported. Supply literal inline credential material; no host command or environment lookup is performed.',
+  provider_import_unavailable:'This provider has no official portable OAuth refresh. Use its supported central sign-in or API key; native CLI credentials are not interchangeable.',
+  provider_auth_identity_mismatch:'The selected credential provider must match the connection exactly; subscription and API identities are not remapped.',
+  provider_reauthentication_required:'The selected credential cannot be refreshed. Supply a current credential or sign in again.',
+  provider_quota_unavailable:'The provider did not report quota windows for this connection; sign in again if its token expired.',
+  provider_unavailable:'This exact provider identity is not supported by the pinned OpenClaw runtime. Select a supported official profile; credentials are not remapped to another provider.',
+  // The host stopped a model stream that stayed silent too long (packages/providers/src/index.ts); the text is fixed words only.
+  provider_timeout:'모델 공급자 오류: 응답 대기 시간 초과 — 공급자가 오래 아무것도 보내지 않아 요청을 멈췄습니다. 다시 시도하면 됩니다. [provider_timeout · stream idle timeout]',
+ };
+ const notConfigured=['provider_not_connected','provider_not_configured','provider_credentials_required'].includes(safe.code);
+ // A classified provider failure (provider-diagnosis.ts) says what the owner has to fix: the key, the model, the stored settings.
+ const ownerFix=['provider_auth','provider_not_found','provider_invalid_request','provider_billing','provider_connection_unreadable','provider_api_unsupported','provider_storage_error'].includes(safe.code);
+ return new AppError(notConfigured?'provider_not_configured':safe.code,notConfigured?'The selected provider connection is not configured':messages[safe.code]??safe.message,notConfigured||safe.code==='provider_aborted'||safe.code.endsWith('_busy')?409:safe.code==='provider_rate_limited'?429:ownerFix||safe.code==='model_unavailable'||safe.code.endsWith('_invalid')||safe.code.endsWith('_required')||safe.code.endsWith('_unavailable')||safe.code==='provider_auth_identity_mismatch'?422:503);
+}
+
+export class ModelConnectionService {
+ readonly runtime:ProviderCatalogRuntime;
+ private readonly flows=new Map<string,ModelAuthFlow>();
+ private readonly epochs=new Map<string,number>();
+ private readonly unavailable=new Set<string>();
+ private readonly active=new Map<string,Set<AbortController>>();
+ private readonly connecting=new Map<string,string>();
+ private readonly cancellations=new Map<string,Promise<void>>();
+ private readonly inspected=new Set<string>();
+ private readonly claudeLogins=new Map<string,{ownerId:string;sessionKey:string;verifier:string;state:string;expiresAt:number;connectionId?:string}>();
+ private closed=false;
+ /** Connections and models set aside after a failed request (provider-health.ts): the router and failover skip them while others can serve. */
+ readonly health:ProviderHealth;
+ /** The last failed quota read of a connection, shown with it until a reading succeeds; it never sets the connection aside. */
+ private readonly quotaFailures=new Map<string,ConnectionIssue>();
+ /** API keys may be SecretRefs (secret-ref.ts): the provider worker asks this process to resolve them when a request needs the key. */
+ private readonly privateRoot:string;
+ private readonly secrets:(reference:string)=>Promise<string>;
+ constructor(privateRoot:string,options:{resolveSecret?:(reference:string)=>Promise<string>;quarantineMs?:number;now?:()=>number}={}){this.privateRoot=privateRoot;this.secrets=options.resolveSecret??resolveSecret;this.runtime=new ProviderCatalogRuntime({privateRoot,resolveSecret:this.secrets});this.health=new ProviderHealth({...options.quarantineMs!==undefined?{ttlMs:options.quarantineMs}:{},...options.now?{now:options.now}:{}});}
+ /**
+  * Control-internal only, never routed: the plain API key of an API-key connection, for an owner-approved remote agent "모델 연결" job
+  * (remote-agents-models.ts), which hands it to SSH stdin. Subscription logins (OAuth, tokens, imported logins) are refused: a second
+  * machine refreshing the same token can sign this Mac out. A SecretRef key is resolved here. Errors are fixed words, never the value.
+  */
+ async remoteApiKey(id:string):Promise<{providerId:string;label:string;key:string}>{
+  Id.parse(id);
+  const refused=(message:string)=>new AppError('invalid_input',message,422);
+  if(this.closed)throw new AppError('service_unavailable','Model connection service is closed',503);
+  let raw:unknown;
+  try{const file=await open(join(this.privateRoot,id,'connection.json'),constants.O_RDONLY|constants.O_NOFOLLOW);try{raw=JSON.parse(await file.readFile('utf8'));}finally{await file.close();}}
+  catch{throw new AppError('provider_not_configured','이 모델 연결을 읽지 못했습니다 (지워졌거나 손상됨)',409);}
+  const row=z.object({providerId:ProviderId,label:z.string(),methodId:z.string(),status:z.string(),environment:z.record(z.string(),z.unknown()).default({}),profiles:z.array(z.object({credential:z.object({type:z.string(),provider:z.string().optional(),key:z.unknown().optional()}).loose()}).loose()).default([])}).loose().safeParse(raw);
+  if(!row.success)throw new AppError('provider_not_configured','이 모델 연결의 형식을 읽지 못했습니다',409);
+  const value=row.data;
+  if(value.status!=='configured')throw new AppError('provider_not_configured','이 모델 연결은 지금 끊겨 있습니다',409);
+  if(value.methodId!=='api-key'&&value.methodId!=='import-api_key')throw refused('API 키 연결이 아니라 원격에 넣지 않습니다 (구독 로그인·가져온 로그인은 옮기지 않음)');
+  if(value.profiles.some(profile=>profile.credential.type!=='api_key'))throw refused('이 연결에는 API 키가 아닌 자격 증명이 있어 원격에 넣지 않습니다');
+  const fromProfile=value.profiles.find(profile=>profile.credential.type==='api_key'&&(profile.credential.provider===undefined||profile.credential.provider===value.providerId))?.credential.key;
+  const fromEnvironment=Object.entries(value.environment).find(([name,item])=>/_API_KEY$/.test(name)&&typeof item==='string'&&item.trim())?.[1];
+  const stored=typeof fromProfile==='string'&&fromProfile.trim()?fromProfile:typeof fromEnvironment==='string'?fromEnvironment:undefined;
+  if(!stored)throw refused('이 연결에서 API 키를 찾지 못했습니다');
+  let key:string;
+  try{key=isSecretRef(stored)?await this.secrets(stored.trim()):stored;}catch{throw new AppError('secret_ref_unresolved','참조 해석 실패: 이 연결의 키 참조를 지금 읽지 못했습니다',422);}
+  if(!key.trim())throw refused('이 연결의 API 키가 비어 있습니다');
+  return {providerId:value.providerId,label:value.label,key:key.trim()};
+ }
+ async catalog(){try{return {version:'2026.10.9',items:(await this.runtime.inventory()).map(safeInventory)};}catch(error){throw providerError(error);}}
+ /**
+  * Every connection with its models. Isolation, item by item: a connection whose file cannot be read, or whose models cannot be
+  * listed, is shown as disconnected with the reason in `issues`; a model row that does not fit is left out with a reason; a
+  * connection a recent request found broken carries `health` (quarantined until …). None of them hides the healthy connections or
+  * blocks the agent.
+  */
+ async connections(){
+  try{
+   const items=[];
+   for(const connection of await this.runtime.connections()){
+    this.inspectInBackground(connection);
+    const health=this.health.get(connection.id),quota=this.quotaFailures.get(connection.id);
+    const base={...safeConnection(connection),...(this.unavailable.has(connection.id)?{status:'disconnected' as const}:{}),...(health?{health}:{})};
+    const known=[...connection.issues??[],...quota?[quota]:[]];
+    if(connection.status==='disconnected'&&connection.issues?.length){items.push({...base,models:[],issues:known});continue;}
+    try{
+     const checked=await this.runtime.modelsChecked(connection.id),listed=safeModels(checked.models),issues=[...known,...checked.issues,...listed.issues];
+     items.push({...base,models:listed.models,...issues.length?{issues}:{}});
+    }catch(error){
+     const failure=loginFailure(error);
+     console.error('Model connection '+connection.id+' models are unavailable: '+failure.code);
+     items.push({...base,status:'disconnected' as const,models:[],issues:[...known,{code:failure.code,message:failure.message}]});
+    }
+   }
+   return {items};
+  }catch(error){throw providerError(error);}
+ }
+ /** Records a failed provider request against the connection (or one of its models) when it is the connection's fault. Never throws. */
+ private noteFailure(connectionId:string,providerId:string|undefined,modelId:string|undefined,code:string|null|undefined,message:string|null|undefined){
+  try{
+   // A failed model reply carries the worker's classification; the reason shown is the Korean description of it.
+   // The runtime's code of a failed reply is often only the HTTP status or the provider's status (Gemini answers a refused key
+   // with INVALID_ARGUMENT); the worker's classification decides (its type says auth or not found) and gives the code shown.
+   const failure=isWorkerFailure(message)?parseProviderFailure(message):undefined;
+   const reason=failure?describeProviderFailure(failure,providerLabel(providerId)):message;
+   const level=this.health.fail(connectionId,{code:failure?.code&&failure.code!=='provider_error'?failure.code:code,message,reason,modelId});
+   if(level)console.error('Model connection '+connectionId+(level==='model'&&modelId?' model '+modelId:'')+' set aside: '+(code??'error'));
+  }catch{/* health is advisory */}
+ }
+ /** A provider stream with its outcome recorded in `health`: a finished reply clears the connection, a failure that is its fault sets it aside. */
+ private async *watched(connectionId:string,providerId:string|undefined,modelId:string,stream:AsyncIterable<ModelStreamEvent>,signal?:AbortSignal):AsyncIterable<ModelStreamEvent>{
+  try{
+   for await(const event of stream){
+    if(event.type==='done')this.health.ok(connectionId,modelId);
+    else if(event.type==='error'&&event.reason==='error'){const failed=event.error as {errorCode?:string;errorMessage?:string};this.noteFailure(connectionId,providerId,modelId,failed.errorCode,failed.errorMessage);}
+    yield event;
+   }
+  }catch(error){
+   // Errors the caller raised itself (an AppError from its authority: the agent was switched off, the run was cancelled) are not the connection's.
+   if(!(error instanceof AppError)&&!signal?.aborted){const failure=loginFailure(error);this.noteFailure(connectionId,providerId,modelId,failure.code,failure.message);}
+   throw error;
+  }
+ }
+ /** A stored Claude token nobody has asked yet is checked once in the background, so the list can name its account without a new sign-in. */
+ private inspectInBackground(connection:ConnectionInfo){
+  if(connection.status!=='configured'||connection.providerId!=='anthropic'||connection.account||this.inspected.has(connection.id)||this.unavailable.has(connection.id))return;
+  this.inspected.add(connection.id);
+  const scoped=this.scoped(connection.id,{assertCurrent:async()=>{if(this.closed)throw new AppError('service_unavailable','Model connection service is closed',503);}});
+  void this.runtime.inspectAccount(connection.id,scoped.authority).catch(()=>undefined).finally(()=>scoped.release());
+ }
+ async inspect(id:string,authority:LoginAuthority){Id.parse(id);await this.connection(id);const scoped=this.scoped(id,authority);try{await scoped.authority.assertCurrent();return safeConnection(await this.runtime.inspectAccount(id,scoped.authority));}catch(error){throw providerError(error);}finally{scoped.release();}}
+ /** Reads the subscription quota a connection reports. Claude needs a one-token request on the cheapest listed model; ChatGPT has a quota endpoint. */
+ async usage(id:string,authority:LoginAuthority){
+  Id.parse(id);const connection=await this.connection(id);
+  let model:Model|undefined;
+  if(connection.providerId==='anthropic'){const models=await this.runtime.models(id);model=models.find(item=>/haiku/i.test(item.id))??models[0];if(!model)throw new AppError('model_unavailable','This connection lists no model to measure quota with',422);}
+  const scoped=this.scoped(id,authority);
+  try{
+   await scoped.authority.assertCurrent();const checked=safeConnection(await this.runtime.checkUsage(id,model?.id,scoped.authority));
+   // A quota reading proves the token works now.
+   this.quotaFailures.delete(id);this.health.ok(id);
+   return checked;
+  }catch(error){
+   const failure=providerError(error);
+   // A quota read that fails is shown with the connection, but never sets it aside: the quota endpoint can refuse what inference accepts.
+   if(!(error instanceof AppError)&&failure.code!=='provider_quota_unavailable'&&failure.code!=='provider_aborted')this.quotaFailures.set(id,{code:'quota_read_failed',message:('한도 조회 실패: '+failure.message).slice(0,300)});
+   throw failure;
+  }finally{scoped.release();}
+ }
+ async rename(id:string,input:unknown,authority:LoginAuthority){
+  Id.parse(id);boundedJson(input,4096);const body=z.object({name:z.string().trim().min(1).max(200)}).strict().safeParse(input);
+  if(!body.success)throw new AppError('invalid_input','Enter a connection name of 1 to 200 characters',422);
+  await this.connection(id);const scoped=this.scoped(id,authority);
+  try{await scoped.authority.assertCurrent();return safeConnection(await this.runtime.renameConnection(id,body.data.name,scoped.authority));}catch(error){throw providerError(error);}finally{scoped.release();}
+ }
+ async models(id:string){try{const connection=await this.connection(Id.parse(id));return {items:safeModels(await this.runtime.models(id)).models,verification:connection.verification,...(connection.verifiedAt?{verifiedAt:connection.verifiedAt}:{})};}catch(error){throw providerError(error);}}
+ private async connection(id:string){if(this.closed||this.unavailable.has(id))throw new AppError('provider_not_configured','The selected connection is disconnected or reconnecting',409);const connection=(await this.runtime.connections()).find(item=>item.id===id);if(!connection||connection.status!=='configured')throw new AppError('provider_not_configured','The selected provider connection is not configured',409);return connection;}
+ private epoch(id:string){return this.epochs.get(id)??0;}
+ private revoke(id:string){this.inspected.delete(id);this.epochs.set(id,this.epoch(id)+1);this.unavailable.add(id);for(const controller of this.active.get(id)??[])controller.abort(new AppError('provider_not_configured','Provider connection was disconnected or replaced',409));}
+ private async revokeLogin(id:string){this.revoke(id);const epoch=this.epoch(id);try{await this.runtime.disconnect(id,{assertCurrent:async()=>{if(this.epoch(id)!==epoch)throw new AppError('provider_aborted','Connection revocation was superseded',409);}});}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
+ private scoped(id:string,authority:LoginAuthority){const epoch=this.epoch(id),controller=new AbortController();const set=this.active.get(id)??new Set<AbortController>();set.add(controller);this.active.set(id,set);const signal=authority.signal?AbortSignal.any([controller.signal,authority.signal]):controller.signal;return {authority:{signal,assertCurrent:async()=>{signal.throwIfAborted();await authority.assertCurrent();if(this.closed||this.epoch(id)!==epoch||this.unavailable.has(id))throw new AppError('provider_not_configured','Provider connection authority has changed',409);signal.throwIfAborted();}},release:()=>{set.delete(controller);if(!set.size)this.active.delete(id);}};}
+ async resolveProfile(profile:AgentProfile):Promise<AgentProfile['modelSpec']>{
+  try{
+   if(profile.harness!=='pi'||profile.authMode!=='connection'||!profile.modelConnectionId||!profile.model||profile.modelEndpoint)throw new AppError('invalid_input','A Pi connection profile must pin exactly one connection and model',422);
+   const connection=await this.connection(profile.modelConnectionId);
+   if(connection.providerId!==profile.provider)throw new AppError('model_unavailable','The profile provider does not match its pinned connection',422);
+   const model=(await this.runtime.models(connection.id)).find(item=>item.id===profile.model);
+   if(!model)throw new AppError('model_unavailable','The selected model is absent from this connection catalog; discover models or select another model',422);
+   const spec=safeModels([model]).models[0];
+   if(!spec)throw new AppError('model_unavailable','The selected model does not fit the model contract; discover models or select another model',422);
+   if(profile.modelSpec&&(profile.modelSpec.id!==spec.id||profile.modelSpec.provider!==spec.provider||profile.modelSpec.api!==spec.api))throw new AppError('model_unavailable','The pinned model routing identity has changed',409);
+   return spec;
+  }catch(error){throw providerError(error);}
+ }
+ async *stream(profile:AgentProfile,request:ModelStreamRequest,authority:StreamAuthority):AsyncIterable<ModelStreamEvent>{
+  await authority.assertCurrent();if(!profile.modelSpec)throw new AppError('model_unavailable','The session is missing its pinned model snapshot',422);const spec=await this.resolveProfile(profile);if(!spec)throw new AppError('model_unavailable','Selected model is unavailable',422);
+  const parsed=parseModelRequest(request,Math.min(spec.maxTokens,profile.limits.maxTokens,2000000));const scoped=this.scoped(profile.modelConnectionId!,authority);
+  try{
+   await scoped.authority.assertCurrent();
+   for await(const event of this.watched(profile.modelConnectionId!,profile.provider,profile.model!,this.runtime.stream(profile.modelConnectionId!,profile.model!,parsed.context,parsed.options,scoped.authority),authority.signal)){
+    await scoped.authority.assertCurrent();
+    // The provider boundary strips SDK exception bodies before emitting events.
+    yield event;
+   }
+  }catch(error){throw providerError(error);}finally{scoped.release();}
+ }
+ /** Explicitly consented background requests retain connection revocation without impersonating an agent run. */
+ async *streamApproved(connectionId:string,modelId:string,request:ModelStreamRequest,authority:StreamAuthority,outputLimit=8192):AsyncIterable<ModelStreamEvent>{
+  Id.parse(connectionId);await authority.assertCurrent();
+  let connection:ConnectionInfo,model:Model|undefined;
+  try{connection=await this.connection(connectionId);model=(await this.runtime.models(connectionId)).find(item=>item.id===modelId);}
+  catch(error){
+   // A connection that is gone, not configured or unreadable is set aside, unless it is only being signed in again right now.
+   if(!this.closed&&!this.unavailable.has(connectionId)){const failure=loginFailure(error);this.noteFailure(connectionId,undefined,modelId,failure.code,failure.message);}
+   throw error instanceof AppError?error:providerError(error);
+  }
+  if(!model){this.noteFailure(connectionId,connection.providerId,modelId,'model_unavailable',providerLabel(connection.providerId)+': 이 연결의 모델 목록에 '+modelId.slice(0,120)+' 모델이 없습니다');throw new AppError('model_unavailable','The approved model is absent from this connection',422);}
+  const parsed=parseModelRequest(request,Math.min(model.maxTokens,outputLimit)),scoped=this.scoped(connectionId,authority);
+  try{
+   await scoped.authority.assertCurrent();
+   for await(const event of this.watched(connectionId,connection.providerId,modelId,this.runtime.stream(connectionId,modelId,parsed.context,parsed.options,scoped.authority),authority.signal)){
+    await scoped.authority.assertCurrent();yield event;
+   }
+  }catch(error){throw providerError(error);}finally{scoped.release();}
+ }
+ /** The connection test: lists the provider's models live. Success clears a quarantine; a failure that is the connection's fault sets it aside with the reason. */
+ async discover(id:string,authority:LoginAuthority){
+  Id.parse(id);const known=await this.connection(id);const scoped=this.scoped(id,authority);
+  try{
+   await scoped.authority.assertCurrent();
+   const items=safeModels(await this.runtime.discover(id,scoped.authority)).models;this.health.ok(id);
+   const connection=await this.connection(id);await scoped.authority.assertCurrent();
+   return {items,verification:connection.verification,...(connection.verifiedAt?{verifiedAt:connection.verifiedAt}:{})};
+  }catch(error){
+   const failure=providerError(error);
+   if(!(error instanceof AppError)&&!authority.signal?.aborted)this.noteFailure(id,known.providerId,undefined,failure.code,failure.message);
+   throw failure;
+  }finally{scoped.release();}
+ }
+ async disconnect(id:string,authority:LoginAuthority){Id.parse(id);await authority.assertCurrent();const flowId=this.connecting.get(id),flow=flowId?this.flows.get(flowId):undefined;if(flow&&(flow.state==='running'||flow.state==='waiting'||this.cancellations.has(flow.id))){flow.cancel();try{await this.cancellations.get(flow.id);return {disconnected:true};}catch(error){throw providerError(error);}}this.revoke(id);this.health.reset(id);this.quotaFailures.delete(id);try{await this.runtime.disconnect(id,{signal:authority.signal,assertCurrent:authority.assertCurrent});return {disconnected:true};}catch(error){throw providerError(error);}}
+ async importCredential(input:unknown,authority:LoginAuthority){
+  if(this.closed)throw new AppError('service_unavailable','Model connection service is closed',503);
+  await authority.assertCurrent();boundedJson(input,256*1024);
+  try{
+   const value=parseCredentialImport(input),id=value.connectionId??randomUUID();
+   if(this.connecting.has(id))throw new AppError('revision_conflict','This connection already has an active credential operation',409);
+   const previous=(await this.runtime.connections()).find(item=>item.id===id);
+   if(value.connectionId&&!previous)throw new AppError('not_found','Provider connection not found',404);
+   if(previous&&previous.providerId!==value.providerId)throw new AppError('provider_auth_identity_mismatch','Import cannot change the connection provider',422);
+   this.revoke(id);const epoch=this.epoch(id),controller=new AbortController(),marker=randomUUID();
+   const set=this.active.get(id)??new Set<AbortController>();set.add(controller);this.active.set(id,set);this.connecting.set(id,marker);
+   const signal=authority.signal?AbortSignal.any([controller.signal,authority.signal]):controller.signal;
+   const current:LoginAuthority={signal,assertCurrent:async()=>{signal.throwIfAborted();await authority.assertCurrent();if(this.closed||this.epoch(id)!==epoch)throw new AppError('provider_aborted','Credential import was superseded',409);signal.throwIfAborted();}};
+   let committed=false;
+   try{
+    if(previous)await this.runtime.disconnect(id,current);
+    const connection=await this.runtime.importCredential({...input as object,connectionId:id},current);committed=true;
+    const models=safeModels(await this.runtime.models(id)).models;
+    await current.assertCurrent();this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);
+    return {...safeConnection(connection),models};
+   }catch(error){
+    if(committed&&this.epoch(id)===epoch)await this.revokeLogin(id);
+    throw error;
+   }finally{set.delete(controller);if(!set.size)this.active.delete(id);if(this.connecting.get(id)===marker)this.connecting.delete(id);}
+  }catch(error){throw providerError(error);}
+ }
+ /** Browser sign-in with a Claude account: the owner approves on Anthropic's page and pastes back the code it shows. */
+ async startClaudeLogin(ownerId:string,sessionKey:string,authority:LoginAuthority,input?:unknown){
+  if(this.closed)throw new AppError('service_unavailable','Model connection service is closed',503);
+  boundedJson(input??{},1024);const body=z.object({connectionId:Id.optional()}).strict().safeParse(input??{});
+  if(!body.success)throw new AppError('invalid_input','Invalid Claude sign-in request',422);
+  await authority.assertCurrent();
+  // Signing in over an existing Claude connection keeps its id, so agent settings that point at it keep working.
+  if(body.data.connectionId){const target=(await this.runtime.connections()).find(item=>item.id===body.data.connectionId);if(!target)throw new AppError('not_found','Provider connection not found',404);if(target.providerId!=='anthropic')throw new AppError('invalid_input','Only a Claude connection can be signed in again here',422);}
+  const now=Date.now();for(const [id,login] of this.claudeLogins)if(login.expiresAt<=now)this.claudeLogins.delete(id);
+  if(this.claudeLogins.size>=8)throw new AppError('capacity_exceeded','Finish or wait out an active Claude sign-in before starting another',409);
+  const {url,verifier,state}=startAnthropicLogin(),id=randomUUID(),expiresAt=now+600000;
+  this.claudeLogins.set(id,{ownerId,sessionKey,verifier,state,expiresAt,...(body.data.connectionId?{connectionId:body.data.connectionId}:{})});
+  return {id,url,expiresAt:new Date(expiresAt).toISOString()};
+ }
+ /** Stores the sign-in as a central connection named after the plan Anthropic reports for the account, and replaces an earlier connection of the same account. */
+ async completeClaudeLogin(id:string,ownerId:string,sessionKey:string,input:unknown,authority:LoginAuthority){
+  boundedJson(input,16384);const body=z.object({code:z.string().min(1).max(4096)}).strict().safeParse(input);
+  if(!body.success)throw new AppError('invalid_input','Paste the code Anthropic shows after you sign in',422);
+  await authority.assertCurrent();
+  const login=this.claudeLogins.get(Id.parse(id));
+  if(!login||login.expiresAt<=Date.now())throw new AppError('not_found','This Claude sign-in expired or does not exist; start again',404);
+  if(login.ownerId!==ownerId||login.sessionKey!==sessionKey)throw new AppError('forbidden','This sign-in belongs to another owner session',403);
+  let code:{code:string;state?:string};
+  try{code=parseAnthropicCode(body.data.code);}catch(error){throw providerError(error);}
+  if(code.state&&code.state!==login.state)throw new AppError('invalid_input','This code is from a different sign-in attempt; start again',422);
+  // An authorization code works once, so a failed exchange needs a fresh sign-in.
+  this.claudeLogins.delete(id);
+  try{
+   const tokens=await exchangeAnthropicCode({code:code.code,state:login.state,verifier:login.verifier},authority.signal);
+   const profile=await fetchAnthropicProfile(tokens.access,authority.signal);
+   const accountId=profile?.accountId??tokens.accountId,email=profile?.email??tokens.email;
+   const record={type:'oauth' as const,provider:'anthropic',access:tokens.access,refresh:tokens.refresh,expires:tokens.expires,authorizationScope:ANTHROPIC_OAUTH_SCOPE,authFlow:'claude-copy-code',...(email?{email}:{}),...(tokens.organizationName?{displayName:tokens.organizationName}:{}),
+    ...(tokens.grantedScope?{grantedScope:tokens.grantedScope}:{}),...(profile?.subscriptionType?{subscriptionType:profile.subscriptionType}:{}),...(profile?.rateLimitTier?{rateLimitTier:profile.rateLimitTier}:{}),...(accountId?{accountId}:{})};
+   const plan=describePlan('anthropic',record),name=plan?.known?[plan.name,plan.detail].filter(Boolean).join(' '):'Claude 구독 (플랜 확인 불가)';
+   const existing=login.connectionId?{id:login.connectionId}:accountId?(await this.runtime.connections()).find(item=>item.providerId==='anthropic'&&item.methodId==='import-oauth'&&item.plan?.accountId===accountId):undefined;
+   return await this.importCredential({format:'openclaw-auth-profiles',providerId:'anthropic',profileId:('anthropic:'+(email??accountId??'sign-in')).replace(/[^a-zA-Z0-9._:@+-]/g,'-').slice(0,256),label:(email?name+' · '+email:name).slice(0,200),record,...(existing?{connectionId:existing.id}:{})},authority);
+  }catch(error){throw providerError(error);}
+ }
+ async start(input:unknown,ownerId:string,sessionKey:string,authority:LoginAuthority,connectionId?:string){
+  if(this.closed)throw new AppError('service_unavailable','Model connection service is closed',503);
+  await authority.assertCurrent();boundedJson(input,512*1024);const parsed=Input.safeParse(input);if(!parsed.success)throw new AppError('invalid_input','Invalid provider connection configuration',422);
+  const value=parsed.data;
+  if(value.methodId.startsWith('import-'))throw new AppError('provider_import_required','Imported credentials must be replaced through /api/model-connections/import',422);
+  if(connectionId){
+   Id.parse(connectionId);const existing=(await this.runtime.connections()).find(item=>item.id===connectionId);
+   if(!existing)throw new AppError('not_found','Provider connection not found',404);
+   if(existing.methodId.startsWith('import-'))throw new AppError('provider_import_required','Reconnect this imported connection through /api/model-connections/import',422);
+   if(existing.providerId!==value.providerId)throw new AppError('invalid_input','Reconnect cannot change the connection provider',422);
+  }
+  for(const [id,flow] of this.flows)if(Date.parse(flow.expiresAt)+600000<=Date.now()){flow.close();this.flows.delete(id);this.cancellations.delete(id);}
+  if(this.flows.size>=256)throw new AppError('capacity_exceeded','Too many recent provider login flows; wait for expired flows to clear',429);
+  if([...this.flows.values()].filter(flow=>flow.state==='running'||flow.state==='waiting').length>=8)throw new AppError('capacity_exceeded','Finish or cancel an active provider login before starting another',409);
+  const id=connectionId??randomUUID();if(this.connecting.has(id))throw new AppError('revision_conflict','This connection already has an active login',409);
+  this.revoke(id);const epoch=this.epoch(id),flow=new ModelAuthFlow(ownerId,sessionKey,authority);flow.connectionId=id;this.flows.set(flow.id,flow);this.connecting.set(id,flow.id);
+  flow.controller.signal.addEventListener('abort',()=>{const cancellation=this.revokeLogin(id);this.cancellations.set(flow.id,cancellation);void cancellation.catch(error=>{flow.error=loginFailure(error);});},{once:true});
+  const config=value.config??{};
+  const runtimeInput:ConnectionInput={connectionId:id,providerId:value.providerId,methodId:value.methodId,...(value.name?{label:value.name}:{}),...config} as ConnectionInput;
+  let committed=false;
+  void (async()=>{try{
+   if(connectionId)await this.runtime.disconnect(id,{signal:flow.controller.signal,assertCurrent:async()=>{await flow.assertCurrent();if(this.epoch(id)!==epoch)throw new AppError('provider_aborted','Connection login has been superseded',409);}});
+   const connection=await this.runtime.connect(runtimeInput,flow.interaction,{signal:flow.controller.signal,assertCurrent:async()=>{await flow.assertCurrent();if(this.epoch(id)!==epoch)throw new AppError('provider_aborted','Connection login has been superseded',409);}});committed=true;
+   const connectionDto={...safeConnection(connection),models:safeModels(await this.runtime.models(id)).models};
+   await flow.assertCurrent();if(this.epoch(id)!==epoch)throw new AppError('provider_aborted','Connection login has been superseded',409);
+   this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);flow.finish(connectionDto,id);
+  }catch(error){const cancelled=flow.controller.signal.aborted;if(committed&&!cancelled)flow.cancel('Authentication failed before activation');if(flow.controller.signal.aborted){try{await this.cancellations.get(flow.id);}catch(revocationError){flow.error=loginFailure(revocationError);}if(!cancelled){flow.state='failed';flow.error=loginFailure(error);}}else flow.fail(error);}finally{if(this.connecting.get(id)===flow.id)this.connecting.delete(id);}})();
+  return flow.snapshot();
+ }
+ async flow(id:string,ownerId:string,sessionKey:string){const flow=this.ownedFlow(id,ownerId,sessionKey);if(flow.state==='running'||flow.state==='waiting'){try{await flow.assertCurrent();}catch(error){flow.cancel('Owner login is no longer active');throw providerError(error);}}return flow.snapshot();}
+ private ownedFlow(id:string,ownerId:string,sessionKey:string){const flow=this.flows.get(Id.parse(id));if(!flow)throw new AppError('not_found','Authentication flow not found',404);flow.assertOwner(ownerId,sessionKey);if(Date.parse(flow.expiresAt)+600000<=Date.now()){flow.close();this.flows.delete(id);throw new AppError('not_found','Authentication flow expired',404);}if(Date.parse(flow.expiresAt)<=Date.now())flow.cancel('Authentication flow expired');return flow;}
+ async reply(id:string,ownerId:string,sessionKey:string,input:unknown){boundedJson(input,65536);const value=z.object({promptId:z.string().min(1).max(256),value:z.unknown()}).strict().safeParse(input);if(!value.success)throw new AppError('invalid_input','Invalid authentication reply',422);const flow=this.ownedFlow(id,ownerId,sessionKey);await flow.reply(value.data.promptId,value.data.value);return flow.snapshot();}
+ async cancel(id:string,ownerId:string,sessionKey:string){const flow=this.ownedFlow(id,ownerId,sessionKey);flow.cancel();try{await this.cancellations.get(flow.id);}catch(error){throw providerError(error);}return flow.snapshot();}
+ async close(){this.closed=true;for(const flow of this.flows.values())flow.close();for(const id of this.active.keys())this.revoke(id);try{await Promise.all(this.cancellations.values());}finally{this.flows.clear();this.cancellations.clear();await this.runtime.close();}}
+}
+
+export function registerModelConnectionRoutes(app:FastifyInstance,{models,auth}:{models:ModelConnectionService;auth:AuthService}){
+ async function owner(request:FastifyRequest,mutation=false){
+  const headers=requestHeaders(request),principal=await (mutation?auth.requireOwnerMutation(headers):auth.ownerPrincipal(headers));requireOwner(principal);
+  const session=await auth.auth.api.getSession({headers});if(!session)throw new AppError('unauthorized','Owner sign-in required',401);
+  const sessionKey=createHash('sha256').update(session.session.id).digest('hex');
+  const authority:LoginAuthority={assertCurrent:async()=>{const current=await auth.ownerPrincipal(headers);const live=await auth.auth.api.getSession({headers});if(current.id!==principal.id||!live||live.session.id!==session.session.id)throw new AppError('unauthorized','Owner login is no longer active',401);}};
+  return {principal,sessionKey,authority};
+ }
+ const privateRoute={logLevel:'silent' as const,bodyLimit:1024*1024};
+ app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/model-'))reply.header('cache-control','no-store').header('referrer-policy','no-referrer');return payload;});
+ app.get('/api/model-providers',async request=>{await owner(request);return models.catalog();});
+ app.get('/api/model-connections',async request=>{await owner(request);return models.connections();});
+ app.post('/api/model-connections',privateRoute,async(request,reply)=>{const context=await owner(request,true);const flow=await models.start(request.body,context.principal.id,context.sessionKey,context.authority);return reply.code(202).send(flow);});
+ app.post('/api/model-connections/claude-login',privateRoute,async(request,reply)=>{const context=await owner(request,true);return reply.code(201).send(await models.startClaudeLogin(context.principal.id,context.sessionKey,context.authority,request.body));});
+ app.post<{Params:{id:string}}>('/api/model-connections/claude-login/:id/complete',privateRoute,async request=>{const context=await owner(request,true);return models.completeClaudeLogin(request.params.id,context.principal.id,context.sessionKey,request.body,context.authority);});
+ app.post('/api/model-connections/import',privateRoute,async request=>{const context=await owner(request,true);return models.importCredential(request.body,context.authority);});
+ app.post<{Params:{id:string}}>('/api/model-connections/:id/connect',privateRoute,async(request,reply)=>{const context=await owner(request,true);return reply.code(202).send(await models.start(request.body,context.principal.id,context.sessionKey,context.authority,request.params.id));});
+ app.get<{Params:{id:string}}>('/api/model-connections/:id/models',async request=>{await owner(request);return models.models(request.params.id);});
+ app.post<{Params:{id:string}}>('/api/model-connections/:id/inspect',privateRoute,async request=>{const context=await owner(request,true);return models.inspect(request.params.id,context.authority);});
+ app.post<{Params:{id:string}}>('/api/model-connections/:id/usage',privateRoute,async request=>{const context=await owner(request,true);return models.usage(request.params.id,context.authority);});
+ app.post<{Params:{id:string}}>('/api/model-connections/:id/rename',privateRoute,async request=>{const context=await owner(request,true);return models.rename(request.params.id,request.body,context.authority);});
+ app.post<{Params:{id:string}}>('/api/model-connections/:id/discover',privateRoute,async request=>{const context=await owner(request,true);return models.discover(request.params.id,context.authority);});
+ app.post<{Params:{id:string}}>('/api/model-connections/:id/disconnect',privateRoute,async request=>{const context=await owner(request,true);return models.disconnect(request.params.id,context.authority);});
+ app.get<{Params:{id:string}}>('/api/model-auth/flows/:id',privateRoute,async request=>{const context=await owner(request);return models.flow(request.params.id,context.principal.id,context.sessionKey);});
+ app.post<{Params:{id:string}}>('/api/model-auth/flows/:id/reply',privateRoute,async request=>{const context=await owner(request,true);return models.reply(request.params.id,context.principal.id,context.sessionKey,request.body);});
+ app.post<{Params:{id:string}}>('/api/model-auth/flows/:id/cancel',privateRoute,async request=>{const context=await owner(request,true);return models.cancel(request.params.id,context.principal.id,context.sessionKey);});
+}

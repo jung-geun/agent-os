@@ -1,0 +1,69 @@
+import type {IncomingAttachment} from './native-attachments.ts';
+import type {NativeEvent,NativeOrigin,NativeQuestion,NativeRequester,NativeRunState,NativeSideAnswer} from '@agent-os/contracts/native-agent';
+
+/** What an external chat channel (Discord) may do with the native agent: submit text, follow the run and await the reply. Nothing else. */
+/** How a run ended. `question` is the question it ended on as plain text, for a channel that cannot show choices. */
+/** `ask` is the same question with its choices, so a channel that can show buttons does (absent from older records). */
+export interface NativeCompletion {state:NativeRunState;finalText:string|null;errorMessage:string|null;question:string|null;ask?:NativeQuestion|null}
+export interface NativeChannelGateway {
+ /** Finds or creates the session bound to (channel, externalRef) and queues the message. Same idempotencyKey returns the same run. */
+ /** `steered`: the message went into the run already working in that conversation, which a channel is already following. */
+ submitExternal(input:{channel:'discord';externalRef:string;title:string;message:string;idempotencyKey:string;/** Pictures sent with the message; refused with a reason when they are not supported ones. */attachments?:IncomingAttachment[];/** The sender's name in that channel, shown in place of "소유자". */sender?:string;/** Where the message came from (DM or server channel) and who sent it. */origin?:NativeOrigin}):Promise<{runId:string;state:NativeRunState;position:number;steered?:boolean}>;
+ /** Settles when the run is terminal. Rejects only when `signal` aborts; a failed run resolves with its state. */
+ completion(runId:string,signal?:AbortSignal):Promise<NativeCompletion>;
+ /**
+  * Follows one run and the child agents it starts: first every step already recorded, then each new one as it happens, in
+  * sequence order and without duplicates. Resolves with the function that stops following. Optional: a channel without it
+  * only posts the final reply.
+  */
+ watch?(runId:string,listener:(event:NativeEvent)=>void):Promise<()=>void>;
+ /**
+  * Answers a side command (see `isSideCommand`: /help, /usage, /usages, /btw <question>, and /model, /effort, /fast without arguments) for
+  * the conversation bound to (channel, externalRef), beside it: nothing is recorded, the run in progress is not touched, and the
+  * caller shows the answer only to the asker. Resolves null when the message is not a side command, so it goes to submitExternal.
+  * `/model` alone also carries `choices` (a channel shows them as a form), `/usages` its `usages` overview.
+  */
+ side?(input:{channel:'discord';externalRef:string;message:string;/** Who asked (Discord user id and name): `/resume` continues the conversation for them. */userId?:string|undefined;sender?:string|undefined;/** Telegram or Slack (absent: Discord): whose manager list `userId` is checked against. */platform?:'telegram'|'slack'|undefined}):Promise<NativeSideAnswer|null>;
+ /**
+  * `/resume` without a value: the sessions this channel can switch to (its own first, then other recent ones), and the switch itself
+  * (the channel is rebound to the chosen session like `/new` rebinds it to a fresh one). Optional: Discord only.
+  */
+ resumeChoices?(input:{channel:'discord';externalRef:string}):Promise<NativeResumeChoice[]>;
+ switchSession?(input:{channel:'discord';externalRef:string;sessionId:string}):Promise<NativeResumeSwitch>;
+ /** The turn checkpoint settings (turns per stretch, or unlimited), shown in the live status line; optional (NativeAgentService.turnLimit has this shape). */
+ turnLimit?():{turns:number;unlimited:boolean};
+ /** Stops a run (the `/stop` of Telegram and Slack); optional. */
+ cancel?(runId:string):Promise<unknown>;
+ /**
+  * A message for one sub-agent from its own chat thread (a Discord forum post of the child, discord-forum.ts): into the child's run
+  * while it works (`steered`), else the child continues its sub-session with it (`resumed`; `attached` when it reports to its parent
+  * run again). The parent run, while it works, is told what was asked. Optional.
+  */
+ childMessage?(input:{sessionId:string;message:string;idempotencyKey:string;sender?:string;origin?:NativeOrigin}):Promise<NativeChildMessage>;
+ /** Runs that continue work an upgrade restart stopped (see NativeAgentService.resumeAfterRestart), so the channel follows them too. */
+ /** Also runs resumed with "이어서 진행" or `/resume` (native-resume.ts), and notices of resumed sub-agents; `notice` is what the channel says as it follows one. */
+ onResumed?(listener:(run:{runId:string;sessionId:string;channel:string|null;externalRef:string|null;notice?:string})=>void):()=>void;
+ /**
+  * Main runs that ended on a question (ask_user or a turn checkpoint), wherever they were started (the web, an automation, a
+  * resume): the channel of the conversation shows the question with its choices once, unless it already did while following the run.
+  */
+ onAsked?(listener:(run:NativeAskedRun)=>void):()=>void;
+ /** Who a run works for (its `run.queued` requester) and the name they wrote under: a question's `requester` audience is them. */
+ requesterOf?(runId:string):Promise<{requester:NativeRequester|null;sender:string|null}>;
+ /** A conversation got a new title (a model's, or one a person or the agent chose: `manual`, which no automatic title replaces any more). */
+ onTitled?(listener:(item:NativeTitled)=>void):()=>void;
+ /** A person renamed the chat thread of a conversation: that name becomes its title (`manual`). `found` is false when no conversation is bound to it. */
+ renameSession?(input:{channel:'discord';externalRef:string;title:string}):Promise<{found:boolean;changed:boolean}>;
+}
+/** One title change, with the chat channel its conversation belongs to (NativeChannelGateway.onTitled). */
+export interface NativeTitled {sessionId:string;channel:string|null;externalRef:string|null;title:string;manual:boolean}
+/** What became of a message for a sub-agent (NativeChannelGateway.childMessage). */
+export interface NativeChildMessage {runId:string;mode:'steered'|'resumed';attached:boolean;parentRunId:string|null;text:string}
+/** A main run that ended on a question, with the chat channel its conversation belongs to. */
+/** `askId`: a question asked with wait:false while the run goes on (native-async.ts): shown at once, and its answer goes into the run. */
+export interface NativeAskedRun {runId:string;sessionId:string;channel:string|null;externalRef:string|null;ask:NativeQuestion;question:string|null;askId?:string}
+
+/** One entry of the `/resume` list: `here` = bound to (or detached from) this channel; `state` = how the newest run of the session ended. */
+export interface NativeResumeChoice {id:string;title:string;current:boolean;here:boolean;origin:string;updatedAt:number;state:string|null}
+/** The result of switching a channel to a session; `resumable`: its newest run ended failed, interrupted or cancelled. */
+export interface NativeResumeSwitch {sessionId:string;title:string;state:string|null;resumable:boolean;changed:boolean;previousTitle:string|null}

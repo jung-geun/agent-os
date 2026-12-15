@@ -1,0 +1,13 @@
+/* Next-input suggestion chips above the chat input (next-input-suggestions.tsx). Text stays ≥4.5:1 in both themes. */
+.next-input{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 6px;min-width:0;max-width:100%}
+.next-input-chip{display:inline-block;max-width:100%;min-height:28px;padding:3px 10px;border:1px solid #a9b7c6;border-radius:14px;background:#f3f6f9;color:#1f3a57;font:inherit;font-size:12.5px;line-height:1.4;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.next-input-chip:hover{background:#e6edf5}
+.next-input-chip:focus-visible{outline:2px solid #1d5799;outline-offset:2px}
+.next-input-hint{font-size:11.5px;color:#46566a;white-space:nowrap}
+.next-input-hint kbd{padding:0 4px;border:1px solid #a9b7c6;border-radius:4px;background:#fff;font:inherit;font-size:11px;color:#26323f}
+:root[data-theme="dark"] .next-input-chip{border-color:#3d4d60;background:#1c2530;color:#cfe0f3}
+:root[data-theme="dark"] .next-input-chip:hover{background:#243142}
+:root[data-theme="dark"] .next-input-chip:focus-visible{outline-color:#8fc1f5}
+:root[data-theme="dark"] .next-input-hint{color:#a9b9cb}
+:root[data-theme="dark"] .next-input-hint kbd{border-color:#3d4d60;background:#141b23;color:#d6e2f0}
+@media (max-width:520px){.next-input-chip{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.next-input-hint{display:none}}

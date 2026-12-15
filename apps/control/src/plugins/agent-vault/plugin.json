@@ -1,0 +1,248 @@
+{
+  "format": "agentos-plugin/1",
+  "id": "agent-vault",
+  "name": "Agent Vault",
+  "version": "1.0.0",
+  "publisher": "agentos",
+  "description": "에이전트의 기억과 지식 저장소",
+  "engines": {
+    "agentos": ">=0.1.0"
+  },
+  "capabilities": [
+    "routes",
+    "agent.tools",
+    "agent.memory-provider",
+    "models.light",
+    "fs.read:home/tools/agent-vault",
+    "process.spawn:node"
+  ],
+  "server": {
+    "entry": "./server.ts"
+  },
+  "web": {
+    "entry": "./index.tsx"
+  },
+  "apps": [
+    {
+      "id": "agent-vault",
+      "title": "Agent Vault",
+      "tone": "violet",
+      "group": "자료",
+      "path": "/vault",
+      "aliases": [
+        "/knowledge",
+        "/memory"
+      ],
+      "width": 1040,
+      "height": 760,
+      "launcher": true,
+      "summary": "에이전트의 기억과 지식을 담는 저장소입니다. 공유 기억을 읽고 지식을 검색·기록·관리합니다."
+    }
+  ],
+  "legacyRoutes": [
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/status",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/notes",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/journal",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/note",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/search",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/links",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/graph",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/hub",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/notes",
+      "agent": "deny"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/agent-vault/note",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/reconsider",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/import/preview",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/import/apply",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads",
+      "agent": "deny",
+      "bodyLimit": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads/:id/chunks",
+      "agent": "deny",
+      "bodyLimit": 786432
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads/:id/batch",
+      "agent": "deny",
+      "bodyLimit": 983040
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads/from-path",
+      "agent": "deny",
+      "bodyLimit": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads/:id/skipped",
+      "agent": "deny",
+      "bodyLimit": 262144
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads/:id/plan",
+      "agent": "deny",
+      "bodyLimit": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads/:id/apply",
+      "agent": "deny",
+      "bodyLimit": 921600
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/agent-vault/uploads/:id",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads/archive",
+      "agent": "deny",
+      "bodyLimit": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads/:id/archive",
+      "agent": "deny",
+      "bodyLimit": 921600
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads/:id/extract",
+      "agent": "deny",
+      "bodyLimit": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/uploads/:id/job",
+      "agent": "deny",
+      "bodyLimit": 921600
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/uploads/:id/job",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/uploads/jobs",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/dream",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/dream/run",
+      "agent": "deny"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/agent-vault/dream/settings",
+      "agent": "deny",
+      "bodyLimit": 4096
+    }
+  ],
+  "tools": [
+    {
+      "name": "memory_search",
+      "roles": [
+        "main",
+        "coding",
+        "task"
+      ],
+      "risk": "read"
+    },
+    {
+      "name": "memory_remember",
+      "roles": [
+        "main",
+        "coding",
+        "task"
+      ],
+      "risk": "write-own"
+    },
+    {
+      "name": "vault_read",
+      "roles": [
+        "main",
+        "coding",
+        "task"
+      ],
+      "risk": "read"
+    }
+  ],
+  "data": {
+    "legacy": [
+      "native-agent/vault",
+      "native-agent/vault-home",
+      "native-agent/vault-backups"
+    ]
+  },
+  "legacy": {
+    "appIds": [
+      "agent-vault"
+    ],
+    "settingKeys": []
+  }
+}

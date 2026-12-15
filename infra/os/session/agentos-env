@@ -1,0 +1,64 @@
+# shellcheck shell=bash
+# Shared by the AgentOS session scripts (sourced, never executed).
+#
+# Settings are KEY=VALUE lines in the same format systemd EnvironmentFile= reads. Precedence, highest first:
+#   1. variables already in the environment (systemd, greetd, the shell)
+#   2. ${XDG_CONFIG_HOME:-~/.config}/agentos/session.env   (the user)
+#   3. /etc/agentos/session.env                             (the machine)
+#   4. <share>/agentos/session.env                          (package defaults)
+# Files are parsed, not sourced: only AGENTOS_* / AGENT_OS_* keys are taken and no shell code runs.
+
+agentos_libexec_dir() { cd "$(dirname "${BASH_SOURCE[0]}")" && pwd; }
+AGENTOS_LIBEXEC_DIR="${AGENTOS_LIBEXEC_DIR:-$(agentos_libexec_dir)}"
+# <prefix>/libexec/agentos -> <prefix>/share/agentos
+AGENTOS_SHARE_DIR="${AGENTOS_SHARE_DIR:-$(cd "$AGENTOS_LIBEXEC_DIR/../../share/agentos" 2>/dev/null && pwd || echo /usr/share/agentos)}"
+
+agentos_read_env_file() {
+  local file=$1 line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in ''|'#'*|';'*) continue ;; esac
+    line="${line#export }"
+    key="${line%%=*}"
+    [ "$key" != "$line" ] || continue
+    value="${line#*=}"
+    [[ "$key" =~ ^(AGENTOS|AGENT_OS)_[A-Z0-9_]+$ ]] || continue
+    # Strip one pair of matching surrounding quotes, as systemd does.
+    if [[ "$value" =~ ^\"(.*)\"$ ]] || [[ "$value" =~ ^\'(.*)\'$ ]]; then value="${BASH_REMATCH[1]}"; fi
+    # Fill only unset keys: files are read from the highest to the lowest priority.
+    if [ -z "${!key+x}" ]; then export "$key=$value"; fi
+  done < "$file"
+}
+
+agentos_load_env() {
+  local file
+  for file in "${XDG_CONFIG_HOME:-$HOME/.config}/agentos/session.env" /etc/agentos/session.env "$AGENTOS_SHARE_DIR/session.env"; do
+    if [ -r "$file" ]; then agentos_read_env_file "$file"; fi
+  done
+  local data="${XDG_DATA_HOME:-$HOME/.local/share}"
+  export AGENTOS_MODE="${AGENTOS_MODE:-local}"
+  export AGENTOS_URL="${AGENTOS_URL:-http://127.0.0.1:4310/}"
+  export AGENTOS_BROWSER="${AGENTOS_BROWSER:-auto}"
+  export AGENTOS_APP_DIR="${AGENTOS_APP_DIR:-$data/agentos-app}"
+  export AGENT_OS_HOME="${AGENT_OS_HOME:-$data/agentos}"
+  export AGENTOS_WAIT_SECONDS="${AGENTOS_WAIT_SECONDS:-180}"
+  export AGENTOS_BROWSER_RESTARTS="${AGENTOS_BROWSER_RESTARTS:-5}"
+  export AGENTOS_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agentos"
+  export AGENTOS_SERVICE="${AGENTOS_SERVICE:-user}"
+  export AGENTOS_COMPOSITOR="${AGENTOS_COMPOSITOR:-cage}"
+  case "$AGENTOS_MODE" in local|remote) ;; *) echo "agentos: AGENTOS_MODE must be local or remote (got '$AGENTOS_MODE')" >&2; return 78 ;; esac
+  case "$AGENTOS_URL" in http://*|https://*) ;; *) echo "agentos: AGENTOS_URL must be an http(s) URL" >&2; return 78 ;; esac
+  case "$AGENTOS_SERVICE" in user|system) ;; *) echo "agentos: AGENTOS_SERVICE must be user or system (got '$AGENTOS_SERVICE')" >&2; return 78 ;; esac
+  case "$AGENTOS_COMPOSITOR" in cage|labwc) ;; *) echo "agentos: AGENTOS_COMPOSITOR must be cage or labwc (got '$AGENTOS_COMPOSITOR')" >&2; return 78 ;; esac
+  case "$AGENTOS_URL" in */) ;; *) AGENTOS_URL="$AGENTOS_URL/" ;; esac
+}
+
+# Percent-encode one value for a URL query string.
+agentos_urlencode() {
+  local LC_ALL=C text=$1 out='' char i
+  for ((i = 0; i < ${#text}; i++)); do
+    char="${text:i:1}"
+    case "$char" in [a-zA-Z0-9.~_-]) out+="$char" ;; *) printf -v char '%%%02X' "'$char"; out+="$char" ;; esac
+  done
+  printf '%s' "$out"
+}

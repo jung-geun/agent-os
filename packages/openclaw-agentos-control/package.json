@@ -1,0 +1,10 @@
+{
+  "name": "@agent-os/openclaw-agentos-control",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "openclaw": {
+    "extensions": ["./index.ts"],
+    "compat": {"pluginApi": ">=2026.10.9"}
+  }
+}

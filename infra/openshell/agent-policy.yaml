@@ -1,0 +1,15 @@
+# Derived from NVIDIA/OpenShell ac7f615cd12d5cc49cb16eb1f5f10ffeb1e90f47
+# SPDX-License-Identifier: Apache-2.0
+# No network permissions: reviewed provider profiles are attached separately.
+version: 1
+filesystem_policy:
+  include_workdir: false
+  read_only: [/bin, /usr, /lib, /lib64, /etc, /proc, /dev/urandom, /opt/agent-os, /sandbox/library]
+  # PTY device access is necessary for tmux; these are not host filesystems.
+  read_write: [/sandbox/work, /tmp, /dev/null, /dev/ptmx, /dev/pts]
+landlock:
+  compatibility: hard_requirement
+process:
+  run_as_user: agent
+  run_as_group: agent
+network_policies: {}

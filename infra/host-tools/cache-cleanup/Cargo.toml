@@ -1,0 +1,12 @@
+[package]
+name = "cache-cleanup"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+
+[features]
+# Test-only synchronisation barriers, equivalent to the old -DAGENTOS_CLEANUP_TEST_* macros.
+test-barrier = []
+test-after-rename = []

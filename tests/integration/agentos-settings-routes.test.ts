@@ -1,0 +1,90 @@
+import {mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import Fastify,{type FastifyInstance} from 'fastify';
+import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {AppError} from '@agent-os/contracts';
+import type {Principal} from '@agent-os/contracts';
+import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
+import {installAgentOSSettings} from '../../apps/control/src/agentos-settings-tool.ts';
+import type {AgentOSSettings} from '../../apps/control/src/agentos-settings.ts';
+import {registerAgentOSSettingsRoutes,type AgentOSSettingsView} from '../../apps/control/src/agentos-settings-routes.ts';
+import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
+import {connectionId,nativeSpec,scriptedModel} from './native-model.ts';
+
+const SECRET='sk-test-secret-value-1234567890';
+describe('제어판 → AgentOS 설정 routes',()=>{
+ let f:IntegrationFixture,app:FastifyInstance,agent:NativeAgentService,settings:AgentOSSettings,audits:string[];
+ beforeEach(async()=>{
+  f=await integrationFixture();audits=[];
+  await mkdir(join(f.config.home,'native-workspace'),{recursive:true});
+  agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:join(f.config.home,'native-workspace'),protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:scriptedModel(()=>({text:'ok'})).api,store:f.store,audit:async()=>{}});
+  await agent.start();await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
+  settings=installAgentOSSettings(agent,{agent,store:f.store,audit:async(type,payload)=>{audits.push(type+':'+String(payload.key));}});
+  app=Fastify();
+  app.setErrorHandler((error,_request,reply)=>{
+   if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message,details:error.details}});
+   if(error instanceof Error&&error.name==='ZodError')return reply.code(422).send({error:{code:'invalid_input'}});
+   throw error;
+  });
+  const delegated=():Principal=>({...f.owner,delegated:true});
+  const read=async(headers:Headers)=>headers.get('x-test-agent')?delegated():f.owner;
+  const write=async(headers:Headers)=>{if(!headers.get('x-agent-os-csrf'))throw new AppError('forbidden','CSRF 확인이 필요합니다.',403);return read(headers);};
+  registerAgentOSSettingsRoutes(app,{settings,auth:{ownerPrincipal:read,requireOwnerMutation:write} as never});
+ },60000);
+ afterEach(async()=>{await app.close();await agent.close();await f.close();},60000);
+ const csrf={'x-agent-os-csrf':'t'};
+ const put=(key:string,body:unknown,headers:Record<string,string>=csrf)=>app.inject({method:'PUT',url:'/api/agentos-settings/'+key,headers,payload:body as object});
+ const view=async()=>(await app.inject({method:'GET',url:'/api/agentos-settings'})).json() as AgentOSSettingsView;
+
+ it('lists settings by group, no-store, with the turn limit rows and secrets only as a state',async()=>{
+  await f.store.set('probe.txt',SECRET);
+  const response=await app.inject({method:'GET',url:'/api/agentos-settings'});
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['cache-control']).toBe('no-store');
+  const data=response.json() as AgentOSSettingsView,items=data.groups.flatMap(group=>group.items);
+  expect(items.find(item=>item.key==='turns.turns')).toMatchObject({group:'작업 구간(체크포인트)',value:100,values:'10 ~ 280',canChange:true,readable:true});
+  expect(items.find(item=>item.key==='turns.unlimited')).toMatchObject({value:false,needsConfirm:false});
+  expect(items.find(item=>item.key==='agent.enabled')).toMatchObject({needsConfirm:true});
+  expect(data.secrets.length).toBeGreaterThan(0);
+  for(const secret of data.secrets){expect(Object.keys(secret).sort()).toEqual(['key','state']);expect(items.some(item=>item.key===secret.key)).toBe(false);}
+  expect(response.body).not.toContain(SECRET);
+ });
+ it('changes turns.turns and turns.unlimited through the service, audited, with old → new',async()=>{
+  const first=await put('turns.turns',{value:150});
+  expect(first.statusCode).toBe(200);
+  expect(first.json()).toMatchObject({key:'turns.turns',old:100,new:150,changed:true,item:{value:150}});
+  expect(agent.turnLimit().turns).toBe(150);
+  expect((await put('turns.unlimited',{value:true})).json()).toMatchObject({old:false,new:true});
+  expect(agent.turnLimit()).toEqual({turns:150,unlimited:true});
+  expect((await put('turns.turns',{value:150})).json()).toMatchObject({changed:false});
+  expect(audits).toEqual(['agentos_settings.set:turns.turns','agentos_settings.set:turns.unlimited']);
+  expect((await settings.history())[1]).toMatchObject({key:'turns.turns',reason:'웹 콘솔 소유자가 설정 화면에서 변경'});
+  expect((await view()).groups.flatMap(group=>group.items).find(item=>item.key==='turns.turns')?.value).toBe(150);
+ });
+ it('refuses values out of range or of the wrong type, unknown keys and secrets',async()=>{
+  for(const value of [9,281,'abc',1.5,null]){const refused=await put('turns.turns',{value});expect(refused.statusCode,String(value)).toBe(422);}
+  expect(agent.turnLimit().turns).toBe(100);
+  expect((await put('turns.unlimited',{value:'maybe'})).statusCode).toBe(422);
+  expect((await put('turns.turns',{})).statusCode).toBe(422);
+  expect((await put('nope.nothing',{value:1})).statusCode).toBe(404);
+  const secret=await put('models.credentials',{value:'x'});
+  expect(secret.statusCode).toBe(403);
+  expect(secret.body).not.toContain('x"');
+ });
+ it('asks for confirmation (409 with the risk) before a value that could stop work',async()=>{
+  const asked=await put('agent.enabled',{value:false});
+  expect(asked.statusCode).toBe(409);
+  expect(asked.json()).toMatchObject({error:{code:'confirmation_required',details:{risk:expect.stringContaining('에이전트를 끄면')}}});
+  expect((await agent.status()).config.enabled).toBe(true);
+  const sure=await put('agent.enabled',{value:false,confirm:true});
+  expect(sure.statusCode).toBe(200);
+  expect((await agent.status()).config.enabled).toBe(false);
+ });
+ it('refuses agent credentials and requests without the CSRF header',async()=>{
+  const agentHeaders={'x-test-agent':'1'};
+  expect((await app.inject({method:'GET',url:'/api/agentos-settings',headers:agentHeaders})).statusCode).toBe(403);
+  expect((await put('turns.turns',{value:200},{...csrf,...agentHeaders})).statusCode).toBe(403);
+  expect((await put('turns.turns',{value:200},{})).statusCode).toBe(403);
+  expect(agent.turnLimit().turns).toBe(100);
+ });
+});

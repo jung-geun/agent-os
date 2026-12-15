@@ -1,0 +1,15 @@
+# greetd login manager for an AgentOS machine (installed as /etc/greetd/config.toml by `install.sh --with-greetd`).
+# tuigreet lists the Wayland sessions, so the owner picks "AgentOS" or "AgentOS (windows)"; --remember-session keeps the choice.
+# Docs: https://man.sr.ht/~kennylevinsen/greetd/  ·  tuigreet: https://github.com/apognu/tuigreet
+[terminal]
+vt = 1
+
+[default_session]
+command = "tuigreet --time --remember --remember-session --asterisks --greeting 'AgentOS' --sessions /usr/share/wayland-sessions"
+user = "@GREETER_USER@"
+
+# Auto-login straight into the AgentOS kiosk (single-owner machines only; the web desktop still asks for the AgentOS login).
+# Uncomment and set the owner's Linux user name:
+# [initial_session]
+# command = "@LIBEXECDIR@/agentos/agentos-session cage"
+# user = "owner"

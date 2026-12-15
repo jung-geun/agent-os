@@ -1,0 +1,15 @@
+# /etc/greetd/config.toml of the AgentOS OS edition.
+# Boot: the kiosk user auto-logs in once (initial_session) into the AgentOS session; AGENTOS_COMPOSITOR in
+# /etc/agentos/session.env picks cage (default, one full-screen browser) or labwc (windows next to it).
+# Closing the browser ends the session and tuigreet appears (owner accounts, the "AgentOS (windows)" session, a shell).
+# The web desktop itself still asks for the AgentOS owner login. Docs: https://man.sr.ht/~kennylevinsen/greetd/
+[terminal]
+vt = 1
+
+[default_session]
+command = "tuigreet --time --remember --remember-session --asterisks --greeting 'AgentOS' --sessions /usr/share/wayland-sessions"
+user = "greetd"
+
+[initial_session]
+command = "/usr/libexec/agentos/agentos-session auto"
+user = "agentos-kiosk"

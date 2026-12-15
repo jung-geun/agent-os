@@ -1,0 +1,4 @@
+-- Docker buildx --load produces an immutable local image ID even without a registry RepoDigest.
+-- SQLite cannot replace a CHECK constraint in place. Migrations always run in order on a fresh database, so the widened
+-- sandboxes_image_digest_check (local image ID or RepoDigest) is declared directly in 0001_foundation.sql; the final schema
+-- is identical to PostgreSQL after this migration.

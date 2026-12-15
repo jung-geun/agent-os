@@ -1,0 +1,498 @@
+import {setTimeout as delay} from 'node:timers/promises';
+import type {AgentMessage} from '@earendil-works/pi-agent-core';
+import {compareModels,groupProviders,providerKey} from '@agent-os/contracts/model-catalog';
+import {failoverLine,maxFallbacks,type NativeChainModel,type NativeFailoverChain,type NativeFailureKind,type NativeFallbacks} from '@agent-os/contracts/native-failover';
+import type {NativeEventType,NativeRole,NativeTier} from '@agent-os/contracts/native-agent';
+import {family,pickTierModel,rankAccounts,tierOf,tierOrder,type RouterConnection} from './native-model-router.ts';
+import {faultOf,quarantined,type FaultLevel} from './provider-health.ts';
+
+/*
+ * Model failover of the native agent (OpenClaw has fallbacks too). A run whose model request fails is not given up at once:
+ *
+ * - transient errors ("Provider returned an error", 5xx, overloaded, timeouts, a broken connection): the same model again after a
+ *   backoff, up to `retries` times; then the next model of the fallback chain (also another provider).
+ * - quota / rate limit: another account of the same provider when one can serve (no wait, within the same run, the transcript
+ *   carried over), else the next model of the chain whose provider still has an account that can serve; the account rests for as
+ *   long as the error's Retry-After asks (native-account-balancer.ts). Rate limits belong to the account, so other models of the
+ *   same provider on the same blocked accounts are skipped. With nothing left the failure says so (no other account, or all spent,
+ *   with the soonest recovery).
+ * - context too long: compaction first (main runs), then the same model once more.
+ * - a broken connection (provider-health.ts: a refused key, 401/403, settings or a stored file that do not parse, a model the
+ *   connection does not offer, a provider operation failed without a known cause): another healthy account of the provider that
+ *   offers the model, else the next healthy model of the chain, in the same run with the transcript; the notice says so
+ *   ("⚠️ Opus 5.5 연결에 문제가 있어 Gemini 4 Neon으로 대신 답합니다"). The broken connection itself is set aside by
+ *   ModelConnectionService, so later runs skip it while another candidate is healthy.
+ * - a binding that cannot be served before the run starts (its connection is gone, disconnected, unreadable or set aside, or no
+ *   longer offers the model): the run starts on a stand-in — the default model, else the chain — with the same notice (`prepare`).
+ *   There is no rule about billing kinds: an automatic chain may move from a subscription to an API key connection of another
+ *   provider, as it already did for transient errors; an owner who does not want that sets agent.fallbacks.
+ * - everything else (an invalid request, a content policy refusal, budget limits, the owner's cancel) is not retried.
+ *
+ * A switch only ever happens between turns: a failed model request ends the attempt after the last complete turn (its tool calls
+ * all have results), and the next attempt continues from there with the transcript the failed attempt held (`keep` → `take`),
+ * so nothing that was done is repeated. When the model or account changes, provider-specific parts of the transcript are made
+ * portable (`carryOver`): reasoning blocks and their signatures are dropped, and the tool calls of the turn in progress are
+ * written out as text, because another model may not accept a tool loop that it did not start (a Claude with thinking enabled
+ * needs its own signed reasoning in front of its tool calls).
+ *
+ * A circuit breaker skips a model that failed `breaker.failures` times within `breaker.windowMs` for `breaker.openMs`: runs that
+ * start meanwhile go straight to the next model of their chain. Every retry is a `run.retry` event and every switch a
+ * `run.failover` event (from/to model, kind, reason and the one-line notice the web and Discord show).
+ */
+
+export interface Binding {connectionId:string;model:string}
+/** Account balancing as failover uses it (native-account-balancer.ts AccountBalancer). */
+export interface FailoverAccounts {
+ /** Rests an account after a quota error (Retry-After, else `fallbackMs`); returns until when. */
+ cool(connectionId:string,message:string|null|undefined,fallbackMs:number):number;
+ /** Another account of the provider that can serve `requested` now (best first), or null. */
+ other(list:readonly RouterConnection[],requested:Binding,except:string|undefined):Promise<RouterConnection|null>;
+ /** Whether some account offering the model can serve it now. */
+ servable(list:readonly RouterConnection[],requested:Binding):Promise<boolean>;
+ /** Why no account is left, for the failure message. */
+ exhaustedNote(list:readonly RouterConnection[],requested:Binding):Promise<string>;
+}
+export interface FailoverOptions {
+ /** Retries on the same model before switching (transient errors). */retries:number;
+ /** Wait before each retry on the same model, by retry number (the last value repeats). */backoffMs:readonly number[];
+ breaker:{failures:number;windowMs:number;openMs:number};
+ /** Recoveries (retries and switches) one run may make in all. */maxRecoveries:number;
+ now?:()=>number;
+}
+export const failoverDefaults:FailoverOptions={retries:2,backoffMs:[2000,8000],breaker:{failures:3,windowMs:5*60_000,openMs:5*60_000},maxRecoveries:10};
+/** Moves to another account one run may make after quota errors (they do not count against `maxRecoveries`). */
+export const maxAccountSwitches=10;
+
+/** What the service lends failover (NativeAgentService.failoverHost). */
+export interface FailoverHost {
+ connections():Promise<RouterConnection[]>;
+ /** The chain setting (NativeConfig.fallbacks): undefined = automatic. */
+ fallbacks():NativeFallbacks|undefined;
+ binding(sessionId:string):Promise<Binding|null>;
+ defaultBinding():Binding|null;
+ emit(run:{id:string;sessionId:string;parentId:string|null;role:NativeRole},type:NativeEventType,payload:Record<string,unknown>):Promise<unknown>;
+ /** Accounts resting after a quota error (shared with the router), and how long one rests. */
+ cooling:Map<string,number>;
+ coolingMs:number;
+ /** The account balancer; without it accounts are judged by `cooling` alone. */
+ accounts?:FailoverAccounts|undefined;
+ /** Asks for a compaction before the run's next model request; false when the run cannot compact (a sub-agent). */
+ compact(run:FailoverRun):boolean;
+}
+/** The slice of a run failover reads and changes (NativeAgentService's ActiveRun). */
+export interface FailoverRun {
+ id:string;sessionId:string;parentId:string|null;role:NativeRole;
+ requested?:Binding|undefined;binding?:Binding|undefined;tier?:NativeTier|undefined;
+ controller:AbortController;closing:boolean;cancelled:boolean;shuttingDown:boolean;agent?:unknown;
+}
+/** The end of one attempt, as the service reports it. */
+export interface FailoverOutcome {state:string;errorCode:string|null;errorMessage:string|null;progressed?:boolean|undefined}
+/** The transcript the next attempt starts from: `resume` continues it as it is (it ends with a user or tool message), else `note` is sent. */
+export interface Carried {messages:AgentMessage[];resume:boolean;note:string}
+
+// ---- failures ----
+const budgetCodes=new Set(['budget_exceeded']);
+const contextCodes=new Set(['context_overflow','context_length_exceeded']);
+const quotaCodes=new Set(['rate_limited','quota_exceeded']);
+const fatalCodes=new Set(['provider_not_configured','native_agent_blocked','resume_state_missing','idempotency_conflict','subsession_read_only','model_unavailable','runtime_identity_mismatch','invalid_input','forbidden','not_found','capacity_exceeded','internal_error','auth_failed','invalid_request','content_policy','malformed_tool_call_arguments']);
+const transientCodes=new Set(['overloaded','provider_unavailable','timeout','network_error','operation_uncertain','PROVIDER_POST_DISPATCH_AMBIGUITY','PROVIDER_FAILURE_WITH_OUTPUT']);
+const providerCodes:Record<string,NativeFailureKind>={
+ provider_overloaded:'transient',provider_server_error:'transient',provider_timeout:'transient',provider_network:'transient',provider_error:'transient',
+ provider_rate_limited:'quota',provider_billing:'quota',
+ provider_invalid_request:'fatal',provider_request_too_large:'fatal',provider_auth:'fatal',provider_not_found:'fatal',provider_aborted:'fatal',
+};
+const contextText=/context[ _-]?(window|length)|maximum context|prompt is too long|too many (input )?tokens|input is too long|exceeds? the (model'?s? )?context/i;
+const quotaText=/rate[ _-]?limit|\b429\b|quota|usage limit|too many requests|insufficient[ _-]?credit|exceeded your/i;
+const fatalText=/unauthori[sz]ed|\b40[0134]\b|\b422\b|forbidden|invalid[ _-]?(x-)?(api[ _-]?key|token|credential)|authenticat|revoked|permission denied|invalid[ _-]?request|content[ _-]?(policy|filter)|moderation|\brefusal\b|refused to/i;
+const transientText=/provider returned an error|overloaded|\b5\d\d\b|internal server error|bad gateway|service unavailable|gateway time-?out|timed? ?out|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|socket hang up|network|fetch failed|connection (reset|closed|error|refused)|terminated|stream (ended|closed)|temporar/i;
+/**
+ * What kind of failure ended an attempt, from its code (a provider error's category, see packages/providers/src/error-category.ts,
+ * or the service's own code) and then its message. Unknown failures are not retried by failover.
+ */
+export function classifyFailure(code:string|null|undefined,message:string|null|undefined):NativeFailureKind{
+ const key=code??'',text=message??'';
+ if(budgetCodes.has(key))return 'budget';
+ if(contextCodes.has(key))return 'context';
+ if(quotaCodes.has(key))return 'quota';
+ if(fatalCodes.has(key))return 'fatal';
+ if(transientCodes.has(key))return 'transient';
+ // The host's classified provider code (packages/providers/src/provider-errors.ts), as a code or in the run's error text "[provider_… · reason]".
+ const providerKind=(name:string)=>Object.hasOwn(providerCodes,name)?providerCodes[name]:undefined;
+ const coded=providerKind(key);
+ if(coded)return contextText.test(text)?'context':coded;
+ // Any other explicit code is a failure failover does not know, and it is left alone. Without one (or with the generic code of a
+ // failed model reply), the text decides: in production the worker's category is the only code a provider failure carries.
+ if(key&&key!=='service_unavailable')return 'unknown';
+ const named=providerKind(/\[(provider_[a-z_]+) ·/.exec(text)?.[1]??'');
+ if(named)return contextText.test(text)?'context':named;
+ if(contextText.test(text))return 'context';
+ if(quotaText.test(text))return 'quota';
+ if(fatalText.test(text))return 'fatal';
+ if(transientText.test(text))return 'transient';
+ return 'unknown';
+}
+
+// ---- the chain ----
+const usable=(connection:RouterConnection)=>connection.status==='configured';
+/** Identifies a model across the accounts of its provider: breaker and "already tried" go by it. */
+export function modelKey(list:readonly RouterConnection[],binding:Binding):string{
+ const connection=list.find(item=>item.id===binding.connectionId);
+ return (connection?providerKey(connection):'connection:'+binding.connectionId)+'/'+binding.model;
+}
+/** Tiers to look for in another provider, nearest first: the tier itself, then weaker ones, then stronger ones. */
+const nearTiers=(tier:NativeTier)=>{const index=tierOrder.indexOf(tier);return [tier,...tierOrder.slice(0,index).reverse(),...tierOrder.slice(index+1)];};
+/** A connection of `of`'s provider that offers `model` (the given one first), or null. */
+function offering(list:readonly RouterConnection[],of:RouterConnection,model:string):RouterConnection|null{
+ const options=family(list,of).filter(item=>item.models.some(entry=>entry.id===model));
+ return options.find(item=>item.id===of.id)??options[0]??null;
+}
+/**
+ * The models a run tries after `start`, in order (at most `maxFallbacks`). `setting` undefined is automatic: the same provider's
+ * next best model of the tier (else of the tier below), then each other signed-in provider's model of the tier. A list names them:
+ * for a main run (`tier` undefined) as they are, for a sub-agent each named model stands for its provider, whose model of the
+ * sub-agent's tier is used. [] means no fallback.
+ */
+export function fallbackChain(list:readonly RouterConnection[],start:Binding,{setting,tier}:{setting?:NativeFallbacks|undefined;tier?:NativeTier|undefined}={}):Binding[]{
+ const own=list.find(item=>item.id===start.connectionId);
+ const out:Binding[]=[],seen=new Set([modelKey(list,start)]);
+ const push=(binding:Binding|null|undefined)=>{if(!binding)return;const key=modelKey(list,binding);if(seen.has(key))return;seen.add(key);out.push({connectionId:binding.connectionId,model:binding.model});};
+ if(setting){
+  for(const entry of setting){
+   const named=list.find(item=>item.id===entry.connectionId);
+   if(!named)continue;
+   if(tier){
+    for(const level of nearTiers(tier)){const picked=pickTierModel(list,named,level);if(picked){push({connectionId:picked.connectionId,model:picked.model});break;}}
+   }else{
+    const account=offering(list,named,entry.model);
+    if(account&&usable(account))push({connectionId:account.id,model:entry.model});
+   }
+  }
+  return out.slice(0,maxFallbacks);
+ }
+ if(!own)return [];
+ const level=tier??tierOf(own.models.find(model=>model.id===start.model)??{id:start.model})??'heavy';
+ // The same provider's next best: another model of the tier (an older version), else the best of the tier below.
+ const same=family(list,own).flatMap(connection=>connection.models.filter(model=>model.id!==start.model&&tierOf(model)===level).map(model=>({...model,connectionId:connection.id})));
+ same.sort((a,b)=>compareModels(a,b)||Number(b.connectionId===own.id)-Number(a.connectionId===own.id));
+ if(same[0])push({connectionId:same[0].connectionId,model:same[0].id});
+ else{const below=tierOrder[tierOrder.indexOf(level)-1];const picked=below?pickTierModel(list,own,below):null;if(picked)push({connectionId:picked.connectionId,model:picked.model});}
+ // Then every other signed-in provider, with its model of the same tier (or the nearest it has).
+ for(const group of groupProviders(list.filter(usable)).filter(group=>group.key!==providerKey(own))){
+  const representative=group.connections[0];
+  if(!representative)continue;
+  for(const near of nearTiers(level)){const picked=pickTierModel(list,representative,near);if(picked){push({connectionId:picked.connectionId,model:picked.model});break;}}
+ }
+ return out.slice(0,maxFallbacks);
+}
+
+// ---- the circuit breaker ----
+/** A model that failed `failures` times within `windowMs` is skipped for `openMs`. */
+export class CircuitBreaker {
+ private readonly failures=new Map<string,number[]>();
+ private readonly openUntil=new Map<string,number>();
+ constructor(private readonly options:FailoverOptions['breaker'],private readonly now:()=>number=Date.now){}
+ fail(key:string){
+  const at=this.now(),recent=(this.failures.get(key)??[]).filter(time=>at-time<this.options.windowMs);
+  recent.push(at);
+  if(recent.length>=this.options.failures){this.openUntil.set(key,at+this.options.openMs);this.failures.delete(key);}
+  else this.failures.set(key,recent);
+ }
+ isOpen(key:string){
+  const until=this.openUntil.get(key);
+  if(until===undefined)return false;
+  if(until<=this.now()){this.openUntil.delete(key);return false;}
+  return true;
+ }
+}
+
+// ---- the transcript ----
+type Loose=Record<string,unknown>&{role:string;content?:unknown};
+const clip=(text:string,max:number)=>text.length>max?text.slice(0,max-1)+'…':text;
+const blocks=(message:Loose)=>Array.isArray(message.content)?message.content as Loose[]:[];
+const failedReply=(message:Loose)=>message.role==='assistant'&&(message.stopReason==='error'||message.stopReason==='aborted');
+/** An assistant message without what only its own model (and account) can read back: reasoning, signatures, provider replay state. */
+function portable(message:Loose):Loose{
+ const {providerReplay:_replay,responseId:_response,...rest}=message;
+ return {...rest,content:blocks(message).filter(block=>block.type!=='thinking').map(block=>{if(block.type!=='toolCall'||!('thoughtSignature' in block))return block;const {thoughtSignature:_signature,...call}=block;return call;})};
+}
+const resumeNote='[AgentOS] The previous model request failed, so this run continues here (possibly on another model). Check the last state above and carry on with the task; do not repeat finished steps.';
+/**
+ * The transcript a failed attempt held, made ready for the next one. Failed or aborted replies at its end are dropped (the next
+ * model answers in their place), and messages still queued for the old agent come last. `target` null keeps everything (same model
+ * and account); otherwise every reply is made portable and the tool loop of the turn in progress (after the last user message) is
+ * written out as text: each call as a line of the reply, each result as a user message. Null when nothing is left.
+ */
+export function carryOver(messages:readonly AgentMessage[],queued:readonly AgentMessage[],target:{provider:string;api:string;id:string}|null):Carried|null{
+ let list=(messages as unknown as Loose[]).filter(message=>message.role!=='system');
+ while(list.length&&failedReply(list.at(-1)!))list=list.slice(0,-1);
+ if(target){
+  const loopStart=list.findLastIndex(message=>message.role==='user')+1,out:Loose[]=[];
+  const names=new Map<string,string>();
+  for(const [index,message] of list.entries()){
+   if(failedReply(message))continue;
+   if(index<loopStart||message.role!=='assistant'&&message.role!=='toolResult'){out.push(message.role==='assistant'?portable(message):message);continue;}
+   if(message.role==='assistant'){
+    const kept=portable(message),content=blocks(kept),calls=content.filter(block=>block.type==='toolCall');
+    if(!calls.length){out.push(kept);continue;}
+    for(const call of calls)names.set(String(call.id),String(call.name));
+    const lines=calls.map(call=>'[AgentOS: tool call '+String(call.name)+' '+clip(JSON.stringify(call.arguments??{}),2000)+']');
+    out.push({...kept,content:[...content.filter(block=>block.type==='text'),{type:'text',text:lines.join('\n')}],stopReason:'stop'});
+    continue;
+   }
+   // A tool result of the written-out loop: one user message per run of results.
+   const text=blocks(message).filter(block=>block.type==='text').map(block=>String(block.text??'')).join('\n');
+   const images=blocks(message).filter(block=>block.type==='image');
+   const entry={type:'text',text:'[AgentOS: result of '+(names.get(String(message.toolCallId))??String(message.toolName??'tool'))+(message.isError===true?' (error)':'')+']\n'+clip(text,20_000)};
+   const last=out.at(-1);
+   if(last?.role==='user'&&last.carriedResults===true){last.content=[...blocks(last),entry,...images];continue;}
+   out.push({role:'user',content:[entry,...images],timestamp:typeof message.timestamp==='number'?message.timestamp:Date.now(),carriedResults:true});
+  }
+  list=out.map(message=>{if(message.carriedResults!==true)return message;const {carriedResults:_mark,...rest}=message;return rest as Loose;});
+ }
+ list=[...list,...(queued as unknown as Loose[])];
+ if(!list.length)return null;
+ const last=list.at(-1)!;
+ return {messages:list as unknown as AgentMessage[],resume:last.role==='user'||last.role==='toolResult',note:resumeNote};
+}
+
+/** Every message still queued in a pi Agent (steering, then follow-ups); its public `peekQueuedMessages` shows only the next one. */
+export function queuedOf(agent:{peekQueuedMessages():AgentMessage[]}):AgentMessage[]{
+ const queues=agent as unknown as {steeringQueue?:{messages?:unknown};followUpQueue?:{messages?:unknown}};
+ const steering=queues.steeringQueue?.messages,followUp=queues.followUpQueue?.messages;
+ if(Array.isArray(steering)&&Array.isArray(followUp))return [...steering,...followUp] as AgentMessage[];
+ return agent.peekQueuedMessages();
+}
+
+// ---- the policy ----
+interface RunState {
+ /** The model the run started on (before any switch): the conversation's own choice is compared with it. */origin?:Binding;
+ /** Retries on the current model so far. */retries:number;recoveries:number;compacted:boolean;
+ /** Moves to another account after quota errors. */accountSwitches:number;
+ /** Models already left behind. */tried:Set<string>;
+ /** The transcript the last attempt ended with, and the one promoted for the next attempt. */
+ last?:{messages:AgentMessage[];queued:AgentMessage[];binding?:Binding|undefined}|undefined;
+ carry?:{messages:AgentMessage[];queued:AgentMessage[];binding?:Binding|undefined}|undefined;
+}
+/**
+ * Whether a failed attempt was the connection's fault (provider-health.ts `faultOf`). `provider_not_configured` is also what the
+ * agent raises itself (switched off, the conversation moved to another model), so it counts only when the connection is really
+ * gone, not configured or set aside.
+ */
+export function connectionFault(list:readonly RouterConnection[],binding:Binding|undefined,outcome:Pick<FailoverOutcome,'errorCode'|'errorMessage'>):FaultLevel|null{
+ const level=faultOf(outcome.errorCode,outcome.errorMessage);
+ if(!level||outcome.errorCode!=='provider_not_configured')return level;
+ const connection=binding?list.find(item=>item.id===binding.connectionId):undefined;
+ return !connection||connection.status!=='configured'||quarantined(connection,binding?.model)?level:null;
+}
+/** Why `binding` cannot be served now, or null when an account can (one that is set aside counts only when every one is). */
+export function unservable(list:readonly RouterConnection[],binding:Binding,now=Date.now()):string|null{
+ const own=list.find(item=>item.id===binding.connectionId),label=own?.label??binding.connectionId.slice(0,8);
+ if(!own)return '설정이 가리키는 모델 연결('+binding.connectionId.slice(0,8)+')이 없습니다.';
+ const accounts=rankAccounts(list,binding,{now});
+ if(!accounts.length)return own.status!=='configured'?label+' 연결이 연결되어 있지 않습니다.':label+' 연결에 '+binding.model+' 모델이 없습니다.';
+ if(accounts.every(item=>quarantined(item,binding.model,now))){const health=accounts[0]!.health;return health?health.reason:label+' 연결에 문제가 있습니다.';}
+ return null;
+}
+const reasonOf=(outcome:FailoverOutcome)=>clip((outcome.errorMessage??outcome.errorCode??'실패')+(outcome.errorCode&&outcome.errorMessage&&!outcome.errorMessage.includes(outcome.errorCode)?' ('+outcome.errorCode+')':''),300);
+
+export class NativeFailover {
+ readonly options:FailoverOptions;
+ readonly breaker:CircuitBreaker;
+ private readonly runs=new WeakMap<object,RunState>();
+ constructor(private readonly host:FailoverHost,options:Partial<FailoverOptions>={}){
+  this.options={...failoverDefaults,...options,breaker:{...failoverDefaults.breaker,...options.breaker}};
+  this.breaker=new CircuitBreaker(this.options.breaker,this.options.now);
+ }
+ private state(run:object):RunState{let state=this.runs.get(run);if(!state){state={retries:0,recoveries:0,compacted:false,accountSwitches:0,tried:new Set()};this.runs.set(run,state);}return state;}
+ /** The model the run started on, once it has switched (else undefined). */
+ origin(run:object):Binding|undefined{return this.runs.get(run)?.origin;}
+ /** The chain of a run from where it started: the main agent's setting, mapped to its tier for a sub-agent. */
+ chain(list:readonly RouterConnection[],run:FailoverRun,start:Binding):Binding[]{
+  return fallbackChain(list,start,{setting:this.host.fallbacks(),tier:run.role==='main'?undefined:run.tier});
+ }
+ private names(list:readonly RouterConnection[],binding:Binding){
+  const connection=list.find(item=>item.id===binding.connectionId);
+  return connection?.models.find(model=>model.id===binding.model)?.name??binding.model;
+ }
+ /** The next model of the run's chain that was not tried yet and is not skipped by the breaker, or null. `servable` also skips models no account can serve now. */
+ private async next(list:readonly RouterConnection[],run:FailoverRun,state:RunState,current:Binding,servable?:(binding:Binding)=>Promise<boolean>):Promise<Binding|null>{
+  const currentKey=modelKey(list,current),chain=this.chain(list,run,state.origin??current);
+  // Healthy models first; one whose every account is set aside (provider-health.ts) only when nothing healthy is left.
+  for(const healthyOnly of [true,false])for(const item of chain){
+   const key=modelKey(list,item);
+   if(key===currentKey||state.tried.has(key)||this.breaker.isOpen(key))continue;
+   if(healthyOnly&&unservable(list,item))continue;
+   if(servable&&!await servable(item))continue;
+   return item;
+  }
+  return null;
+ }
+ /**
+  * A model to stand in for `binding`, which cannot be served: the default model when it can, else the chain from `binding` (the
+  * owner's list, or automatic), else — when `binding` names no usable connection at all — each healthy provider's model of the
+  * tier. Never one that cannot be served. Null when nothing can.
+  */
+ private async standInFor(list:readonly RouterConnection[],run:FailoverRun,state:RunState,binding:Binding):Promise<Binding|null>{
+  const fallback=this.host.defaultBinding();
+  if(fallback&&(fallback.connectionId!==binding.connectionId||fallback.model!==binding.model)&&!unservable(list,fallback))return fallback;
+  const setting=this.host.fallbacks();
+  const chained=await this.next(list,run,state,binding);
+  if(chained&&!unservable(list,chained))return chained;
+  if(setting!==undefined||list.some(item=>item.id===binding.connectionId&&item.status==='configured'))return null;
+  // The automatic chain starts from the binding's provider; with no such connection, every healthy provider is a candidate.
+  const level=run.tier??tierOf({id:binding.model})??'heavy';
+  for(const group of groupProviders(list.filter(usable))){
+   for(const near of [level,...tierOrder.filter(tier=>tier!==level)]){
+    const picked=pickTierModel(list,group.connections[0]!,near);
+    if(picked&&!unservable(list,{connectionId:picked.connectionId,model:picked.model}))return {connectionId:picked.connectionId,model:picked.model};
+   }
+  }
+  return null;
+ }
+ /** For the blocker: the model that would stand in for `binding` now, or null (agent.defaultModel or a conversation's model points at a broken connection). */
+ async standIn(binding:Binding,role:FailoverRun['role']='main'):Promise<Binding|null>{
+  const list=await this.host.connections();
+  if(!unservable(list,binding))return null;
+  return this.standInFor(list,{role} as FailoverRun,{retries:0,recoveries:0,compacted:false,accountSwitches:0,tried:new Set()},binding);
+ }
+ private async switchTo(run:FailoverRun,state:RunState,list:readonly RouterConnection[],from:Binding,to:Binding,kind:'transient'|'quota'|'circuit'|'connection',reason:string){
+  state.origin??=from;state.tried.add(modelKey(list,from));state.retries=0;
+  run.requested=to;
+  const fromName=this.names(list,from),toName=this.names(list,to);
+  await this.host.emit(run,'run.failover',{from:{...from,name:fromName},to:{...to,name:toName},model:to.model,kind,reason,text:failoverLine(fromName,toName,kind),...run.tier?{tier:run.tier}:{}});
+ }
+ /** Before the first attempt: a run whose model the breaker skips starts on the next model of its chain. */
+ async prepare(run:FailoverRun):Promise<void>{
+  run.requested??=await this.host.binding(run.sessionId)??undefined;
+  if(!run.requested)return;
+  const list=await this.host.connections(),key=modelKey(list,run.requested);
+  // A setting that points at a missing, disconnected, unreadable or set-aside connection (or a model it no longer offers) does
+  // not fail the run while another model can stand in.
+  const broken=unservable(list,run.requested);
+  if(broken){
+   const state=this.state(run),to=await this.standInFor(list,run,state,run.requested);
+   if(to)await this.switchTo(run,state,list,run.requested,to,'connection',broken);
+   return;
+  }
+  if(!this.breaker.isOpen(key))return;
+  const state=this.state(run),to=await this.next(list,run,state,run.requested);
+  if(to)await this.switchTo(run,state,list,run.requested,to,'circuit','최근 '+Math.round(this.options.breaker.windowMs/60_000)+'분 동안 '+this.options.breaker.failures+'번 넘게 실패해 '+Math.round(this.options.breaker.openMs/60_000)+'분 동안 건너뜁니다.');
+ }
+ /** Called as an attempt ends (its agent existed): the transcript it holds and the messages still queued for it. Never throws. */
+ keep(run:FailoverRun,read:()=>{messages:AgentMessage[];queued:AgentMessage[]}){
+  try{const {messages,queued}=read();this.state(run).last={messages:[...messages],queued:[...queued],binding:run.binding?{...run.binding}:undefined};}
+  catch{this.state(run).last=undefined;}
+ }
+ /** The transcript the next attempt starts from, when failover continued the run (else undefined: the attempt starts as usual). */
+ take(run:FailoverRun,target:{provider:string;api:string;id:string}):Carried|undefined{
+  const state=this.runs.get(run),carry=state?.carry;
+  if(!state||!carry)return undefined;
+  state.carry=undefined;
+  const same=carry.binding!==undefined&&run.binding!==undefined&&carry.binding.connectionId===run.binding.connectionId&&carry.binding.model===run.binding.model;
+  return carryOver(carry.messages,carry.queued,same?null:target)??undefined;
+ }
+ /** Starts the agent of a continued attempt: from the carried transcript as it is, or with a short note when it ends with a reply. */
+ resume(agent:{continue():Promise<void>;prompt(text:string):Promise<void>},carried:Carried){return carried.resume?agent.continue():agent.prompt(carried.note);}
+ /**
+  * After a failed attempt: true when the run goes on (the same model after a backoff, another account, or the next model of its
+  * chain, continuing from the transcript); false leaves the failure to the caller (the existing child retries, or the end of the run).
+  */
+ async recover(run:FailoverRun,outcome:FailoverOutcome):Promise<boolean>{
+  const state=this.state(run),last=state.last;
+  state.last=undefined;
+  if(outcome.state!=='failed'||run.cancelled||run.shuttingDown||!run.requested)return false;
+  // A broken connection (a refused key, settings that do not parse, a model it does not offer): another healthy candidate.
+  const fault=connectionFault(await this.host.connections(),run.binding??run.requested,outcome);
+  if(fault)return this.recoverConnection(run,state,outcome,last);
+  const kind=classifyFailure(outcome.errorCode,outcome.errorMessage);
+  if(kind!=='transient'&&kind!=='quota'&&kind!=='context')return false;
+  // A move to another account after a quota error has its own bound; every other recovery counts against maxRecoveries.
+  if(kind!=='quota'&&state.recoveries>=this.options.maxRecoveries)return false;
+  // A run that got somewhere since its last failure has a fresh set of retries.
+  if(outcome.progressed)state.retries=0;
+  const list=await this.host.connections(),from=run.requested,key=modelKey(list,from),reason=reasonOf(outcome);
+  if(kind==='context'){
+   if(state.compacted||!this.host.compact(run))return false;
+   state.compacted=true;
+   await this.host.emit(run,'run.retry',{attempt:state.recoveries+2,reason,model:from.model,change:'compact',kind,...run.tier?{tier:run.tier}:{}});
+  }else{
+   if(kind==='quota'){
+    // A rate limit is the account's, not the model's: the breaker is left alone, and the account rests for its Retry-After.
+    const spent=run.binding?.connectionId,accounts=this.host.accounts;
+    if(spent){if(accounts)accounts.cool(spent,outcome.errorMessage,this.host.coolingMs);else this.host.cooling.set(spent,Date.now()+this.host.coolingMs);}
+    const other=state.accountSwitches>=maxAccountSwitches?null:accounts?await accounts.other(list,from,spent):rankAccounts(list,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!((this.host.cooling.get(item.id)??0)>Date.now()))??null;
+    if(other){
+     state.accountSwitches++;
+     // The next attempt keeps this account (the router's sticky choice) and continues the transcript in the same run.
+     run.binding={connectionId:other.id,model:from.model};
+     const fromLabel=spent?list.find(item=>item.id===spent)?.label??spent.slice(0,8):undefined;
+     await this.host.emit(run,'run.retry',{attempt:state.recoveries+state.accountSwitches+1,reason,model:from.model,change:'account',kind,connectionLabel:other.label??other.id.slice(0,8),...fromLabel?{fromConnectionLabel:fromLabel}:{},...run.tier?{tier:run.tier}:{}});
+     run.closing=false;delete run.agent;state.carry=last;
+     return true;
+    }
+    if(state.recoveries>=this.options.maxRecoveries)return false;
+    // Other models of the same provider share the blocked accounts' limits: only a model some account can serve now is tried.
+    const to=await this.next(list,run,state,from,accounts?binding=>accounts.servable(list,binding):undefined);
+    if(!to){
+     if(accounts)outcome.errorMessage=(outcome.errorMessage??'모델 사용량 한도에 걸렸습니다.')+' — '+await accounts.exhaustedNote(list,from).catch(()=>'다른 계정으로 넘어가지 못했습니다.');
+     return false;
+    }
+    this.breaker.fail(key);
+    await this.switchTo(run,state,list,from,to,'quota',reason);
+   }else{
+    this.breaker.fail(key);
+    if(state.retries<this.options.retries&&!this.breaker.isOpen(key)){
+     const wait=this.options.backoffMs[Math.min(state.retries,this.options.backoffMs.length-1)]??0;
+     state.retries++;
+     await this.host.emit(run,'run.retry',{attempt:state.retries+1,of:this.options.retries+1,reason,model:from.model,change:'retry',kind,delayMs:wait,...run.tier?{tier:run.tier}:{}});
+     try{if(wait>0)await delay(wait,undefined,{signal:run.controller.signal});}catch{return false;}
+     if(run.cancelled||run.shuttingDown)return false;
+    }else{
+     const to=await this.next(list,run,state,from);
+     if(!to)return false;
+     await this.switchTo(run,state,list,from,to,'transient',reason);
+    }
+   }
+  }
+  state.recoveries++;
+  state.carry=last;
+  // The run takes messages again (into the next attempt's agent) and is no longer closing.
+  run.closing=false;delete run.agent;
+  return true;
+ }
+ /** After an attempt failed because its connection is broken: another healthy account of the provider, else the next healthy model. */
+ private async recoverConnection(run:FailoverRun,state:RunState,outcome:FailoverOutcome,last:RunState['last']):Promise<boolean>{
+  if(state.recoveries>=this.options.maxRecoveries)return false;
+  const list=await this.host.connections(),from=run.requested!,spent=run.binding?.connectionId??from.connectionId,reason=reasonOf(outcome),accounts=this.host.accounts;
+  const now=Date.now(),resting=(item:RouterConnection)=>(this.host.cooling.get(item.id)??0)>now;
+  let other:RouterConnection|null=null;
+  if(state.accountSwitches<maxAccountSwitches){
+   other=accounts?await accounts.other(list,from,spent):rankAccounts(list,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!resting(item))??null;
+   if(other&&quarantined(other,from.model,now))other=null;
+  }
+  state.recoveries++;
+  if(other){
+   state.accountSwitches++;
+   // The same model on another account of the provider: the transcript stays as it is.
+   run.binding={connectionId:other.id,model:from.model};
+   let fromLabel=list.find(item=>item.id===spent)?.label??spent.slice(0,8),toLabel=other.label??other.id.slice(0,8);
+   // Two accounts with the same label (the same key added twice, the default name kept): the id tells them apart in the notice.
+   if(fromLabel===toLabel){fromLabel+=' ('+spent.slice(0,8)+')';toLabel+=' ('+other.id.slice(0,8)+')';}
+   await this.host.emit(run,'run.failover',{from:{connectionId:spent,model:from.model,name:fromLabel},to:{connectionId:other.id,model:from.model,name:toLabel},model:from.model,kind:'connection',change:'account',reason,text:'⚠️ '+fromLabel+' 연결에 문제가 있어 '+toLabel+' 계정으로 대신 답합니다',...run.tier?{tier:run.tier}:{}});
+  }else{
+   const to=await this.next(list,run,state,from);
+   if(!to){state.recoveries--;return false;}
+   await this.switchTo(run,state,list,from,to,'connection',reason);
+  }
+  state.carry=last;
+  run.closing=false;delete run.agent;
+  return true;
+ }
+ /** The default model's chain as runs would use it now (web settings preview). */
+ async view():Promise<NativeFailoverChain>{
+  const setting=this.host.fallbacks(),start=this.host.defaultBinding(),list=await this.host.connections();
+  const groups=groupProviders(list.filter(usable)),providerName=(binding:Binding)=>{const connection=list.find(item=>item.id===binding.connectionId);return groups.find(group=>connection&&group.key===providerKey(connection))?.name??'';};
+  const describe=(binding:Binding):NativeChainModel=>({connectionId:binding.connectionId,model:binding.model,name:this.names(list,binding),provider:providerName(binding),open:this.breaker.isOpen(modelKey(list,binding))});
+  return {mode:setting===undefined?'auto':setting.length?'custom':'off',model:start?describe(start):null,chain:start?fallbackChain(list,start,{setting}).map(describe):[]};
+ }
+}

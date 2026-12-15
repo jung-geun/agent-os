@@ -1,0 +1,29 @@
+// 설계 단계 템플릿 (docs/plugins.md §5, docs/guest-safety.md §7). 복사 위치: tests/integration/plugin-<id>.test.ts (.tmpl 제거)
+// loadTestPlugin / fakeRun 은 plugin-host 구현(W2)이 제공할 테스트 도우미의 설계 이름입니다. 실제 이름에 맞추세요.
+import {describe,expect,it} from 'vitest';
+import {loadTestPlugin,fakeRun} from '../../apps/control/src/plugin-host-testing.ts';
+
+describe('example-notes plugin',()=>{
+ it('serves its routes to the owner only',async()=>{
+  const host=await loadTestPlugin('apps/control/src/plugins/example-notes');
+  expect((await host.inject({method:'GET',url:'/api/plugins/example-notes/notes',as:'owner'})).statusCode).toBe(200);
+  expect((await host.inject({method:'GET',url:'/api/plugins/example-notes/notes',as:'agent'})).statusCode).toBe(403);
+  expect((await host.inject({method:'POST',url:'/api/plugins/example-notes/notes',as:'owner-no-csrf',payload:{title:'a',body:''}})).statusCode).toBe(403);
+  expect((await host.inject({method:'POST',url:'/api/plugins/example-notes/notes',as:'owner',payload:{title:''}})).statusCode).toBe(422);
+  await host.close();
+ });
+ it('closes routes and drops tools when disabled',async()=>{
+  const host=await loadTestPlugin('apps/control/src/plugins/example-notes');
+  await host.setEnabled(false);
+  expect((await host.inject({method:'GET',url:'/api/plugins/example-notes/notes',as:'owner'})).json().error.code).toBe('plugin_disabled');
+  expect(host.toolsFor(fakeRun({role:'main',requester:{kind:'owner'}})).map(tool=>tool.name)).not.toContain('example_notes_search');
+  await host.close();
+ });
+ it('gives its read tool to the roles the run policy allows',async()=>{
+  const host=await loadTestPlugin('apps/control/src/plugins/example-notes');
+  const names=(requester:unknown)=>host.toolsFor(fakeRun({role:'main',requester})).map(tool=>tool.name);
+  expect(names({kind:'discord',userId:'111111',manager:false})).toContain('example_notes_search');   // member: read allowed
+  expect(names({kind:'discord',userId:'222222',manager:false,guest:true})).not.toContain('example_notes_search'); // guest chatOnly by default
+  await host.close();
+ });
+});

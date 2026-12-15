@@ -1,0 +1,19 @@
+# Build context of infra/os/image/Containerfile is the checkout root (BuildKit reads <Dockerfile>.dockerignore next to it).
+# The image builds node_modules, the web console and the Linux helpers itself; nothing host-built goes in.
+**/node_modules
+**/.build
+**/target
+apps/*/dist
+apps/desktop-mac
+.git
+.web-builds
+.qa
+.private*
+.env*
+.probe-tmp-*
+.agentos-candidate.json
+coverage
+tests
+**/.DS_Store
+vendor
+infra/os/image/output

@@ -1,0 +1,157 @@
+import {parseArgs} from 'node:util';
+import {defaultHomeLabel} from '../../apps/control/src/config.ts';
+
+/** What one `agentos …` invocation asks for. Parsing is pure so it can be tested without a terminal. */
+export type CliCommand=
+ |{kind:'help';topic?:string}
+ |{kind:'version'}
+ |{kind:'tui';screen:'home'|'doctor'|'chat'|'settings'|'logs'}
+ |{kind:'doctor';fix:boolean;json:boolean}
+ |{kind:'chat';message?:string;session?:string;newSession:boolean;json:boolean}
+ |{kind:'settings';action:'list'|'get'|'set'|'history';key?:string;value?:string;json:boolean;confirm:boolean;reason?:string}
+ |{kind:'status';json:boolean}
+ |{kind:'edition';json:boolean}
+ |{kind:'logs';name:LogName;follow:boolean;lines:number;errors:boolean}
+ |{kind:'service';action:'up'|'down'|'restart';stopActive:boolean}
+ |{kind:'upgrade';action:'status';json:boolean}
+ |{kind:'auth';action:'status'|'reset'|'token';all:boolean;json:boolean}
+ |{kind:'term';action:'list'|'attach'|'open';target?:string;json:boolean};
+export interface CliInvocation {command:CliCommand;home?:string|undefined}
+export const logNames=['control','host-bridge','supervisor','launchd'] as const;
+export type LogName=typeof logNames[number];
+
+export class UsageError extends Error {constructor(message:string){super(message);this.name='UsageError';}}
+
+/** How help texts name this computer ("이 Mac" on macOS). */
+const thisMachine=process.platform==='darwin'?'이 Mac':'이 컴퓨터';
+export const usage=`agentos — AgentOS 터미널 도구
+
+사용법:
+  agentos                         TUI 홈 화면 (터미널에서만)
+  agentos doctor [--fix] [--json] 문제 점검. --fix: 안전한 수정만 자동 적용, 나머지는 목록으로
+  agentos chat [메시지] [--session ID|--new] [--json]
+                                  메시지 없이 터미널에서 실행하면 채팅 화면, 메시지가 있으면 보내고 답을 출력
+  agentos settings                설정 목록 (비밀 값은 설정됨/없음만)
+  agentos settings get KEY
+  agentos settings set KEY VALUE [--yes|--confirm] [--reason 이유]
+                                  위험한 변경은 확인을 묻습니다(--yes 로 미리 동의). 값은 JSON이면 JSON으로 읽습니다
+  agentos settings history        최근 설정 변경 기록(누가·무엇을·언제)
+  agentos status [--json]         서비스·에이전트·Discord·업그레이드 상태
+  agentos edition [--json]        에디션(macOS 네이티브 / Linux 네이티브 / AgentOS OS)과 그 에디션의 능력
+  agentos logs [control|host-bridge|supervisor|launchd] [--follow] [--lines N] [--errors]
+  agentos up | down [--stop-active] | restart
+  agentos upgrade status [--json]
+  agentos update [--check|--rollback|status] [--channel stable|beta] [--version X] [--yes]
+                                  npm 패키지 설치의 업데이트 (agentos update --help). 소스 설치는 upgrade
+  agentos setup [--vault PATH] [--port N] [--install-service]
+                                  npm 패키지 첫 설치: 릴리스·current 링크·네이티브 도우미·설정 (npx 패키지 install 도 같음)
+  agentos service install|uninstall  로그인 시 자동 시작 (macOS LaunchAgent / Linux systemd 사용자 유닛)
+  agentos package verify [--json] 이 릴리스의 manifest·의존성·네이티브 도우미 점검
+  agentos migrate-to-package --dry-run  소스 설치를 npm 패키지로 옮길 때 바뀌는 것 (실행하지 않음)
+  agentos term [list] [--json]    에이전트 터미널(herdr-core) 목록과 상태
+  agentos term attach TARGET      이 터미널 창에서 그 터미널에 붙기 (hc attach, Ctrl+\\ 로 떼기)
+  agentos term open TARGET        이 Mac의 터미널 앱(terminal.viewer 설정: Ghostty/iTerm/Terminal.app) 새 창으로 열기
+  agentos auth status [--json]    웹 로그인 보안 모드(비밀번호/2차 인증/패스키/토큰) 확인
+  agentos auth reset [--all]      로그인 잠김 복구: 비밀번호 로그인으로 되돌리고 모든 세션 종료 (--all: OTP·패스키·백업 코드·토큰도 삭제)
+  agentos auth token              새 로그인 토큰 발급(한 번만 표시, 이전 토큰 무효). 토큰 모드가 아니면 토큰 모드로 전환
+                                  auth 명령은 ${thisMachine}의 터미널에서만 동작합니다 (private/recovery-secret 로 확인, 원격 불가)
+  agentos owner bootstrap [--username ID --password-stdin]
+                                  첫 소유자 계정 만들기 (private/bootstrap-secret 으로 확인, 이 컴퓨터·컨테이너 안에서만).
+                                  Docker 이미지: docker exec -it agentos agentos owner bootstrap
+  agentos model add --provider ID --key-file FILE [--label 이름] [--model ID] [--default]
+                                  API 키 모델 연결 추가 (키는 0600 파일에서만 읽음) · agentos model list 로 목록
+
+공통 옵션: --home PATH (AgentOS 홈, 기본 AGENT_OS_HOME 또는 ${defaultHomeLabel()}), --help, --version
+NO_COLOR=1 이면 색을 쓰지 않습니다.`;
+
+/** Parses argv (without node and the script). Throws UsageError for anything it does not understand. */
+export function parseCli(argv:readonly string[],tty=true):CliInvocation{
+ let parsed;
+ try{
+  parsed=parseArgs({args:[...argv],allowPositionals:true,strict:true,options:{
+   home:{type:'string'},help:{type:'boolean',short:'h'},version:{type:'boolean'},json:{type:'boolean'},fix:{type:'boolean'},
+   session:{type:'string'},new:{type:'boolean'},follow:{type:'boolean',short:'f'},lines:{type:'string',short:'n'},errors:{type:'boolean'},
+   confirm:{type:'boolean'},yes:{type:'boolean'},reason:{type:'string'},'stop-active':{type:'boolean'},all:{type:'boolean'},
+  }});
+ }catch(error){throw new UsageError(error instanceof Error?error.message:'잘못된 인수입니다.');}
+ const {values,positionals}=parsed;
+ const home=values.home;
+ const only=(allowed:readonly string[],name:string)=>{
+  const extra=Object.entries(values).filter(([key,value])=>value!==undefined&&key!=='home'&&!allowed.includes(key)).map(([key])=>'--'+key);
+  if(extra.length)throw new UsageError(name+'에는 '+extra.join(', ')+' 옵션을 쓸 수 없습니다.');
+ };
+ const [action,...rest]=positionals;
+ if(values.version)return {command:{kind:'version'},home};
+ if(values.help)return {command:{kind:'help',...action?{topic:action}:{}},home};
+ if(!action){only([],'agentos');return {command:tty?{kind:'tui',screen:'home'}:{kind:'help'},home};}
+ const json=Boolean(values.json);
+ switch(action){
+  case 'help':return {command:{kind:'help',...rest[0]?{topic:rest[0]}:{}},home};
+  case 'tui':{
+   only([],'tui');const screen=rest[0]??'home';
+   if(!['home','doctor','chat','settings','logs'].includes(screen))throw new UsageError('알 수 없는 화면: '+screen);
+   return {command:{kind:'tui',screen:screen as 'home'},home};
+  }
+  case 'doctor':only(['fix','json'],'doctor');if(rest.length)throw new UsageError('doctor는 인수를 받지 않습니다.');return {command:{kind:'doctor',fix:Boolean(values.fix),json},home};
+  case 'chat':{
+   only(['session','new','json'],'chat');
+   if(values.session&&values.new)throw new UsageError('--session과 --new는 함께 쓸 수 없습니다.');
+   if(values.session&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(values.session))throw new UsageError('--session은 대화 ID(UUID)여야 합니다.');
+   const message=rest.join(' ').trim();
+   if(!message&&!tty)throw new UsageError('터미널이 아닐 때는 보낼 메시지를 주세요: agentos chat "메시지"');
+   return {command:{kind:'chat',...message?{message}:{},...values.session?{session:values.session}:{},newSession:Boolean(values.new),json},home};
+  }
+  case 'settings':{
+   only(['json','confirm','yes','reason'],'settings');
+   const sub=rest[0]??'list';
+   if(sub==='list'){if(rest.length>1)throw new UsageError('settings list는 인수를 받지 않습니다.');return {command:{kind:'settings',action:'list',json,confirm:false},home};}
+   if(sub==='history'){if(rest.length>1)throw new UsageError('settings history는 인수를 받지 않습니다.');return {command:{kind:'settings',action:'history',json,confirm:false},home};}
+   if(sub==='get'){if(rest.length!==2)throw new UsageError('사용법: agentos settings get KEY');return {command:{kind:'settings',action:'get',key:rest[1]!,json,confirm:false},home};}
+   if(sub==='set'){
+    if(rest.length<3)throw new UsageError('사용법: agentos settings set KEY VALUE');
+    return {command:{kind:'settings',action:'set',key:rest[1]!,value:rest.slice(2).join(' '),json,confirm:Boolean(values.confirm||values.yes),...values.reason?{reason:values.reason}:{}},home};
+   }
+   throw new UsageError('settings 하위 명령은 list, get, set, history입니다.');
+  }
+  case 'edition':only(['json'],'edition');if(rest.length)throw new UsageError('edition은 인수를 받지 않습니다.');return {command:{kind:'edition',json},home};
+  case 'status':only(['json'],'status');if(rest.length)throw new UsageError('status는 인수를 받지 않습니다.');return {command:{kind:'status',json},home};
+  case 'logs':{
+   only(['follow','lines','errors'],'logs');
+   const name=rest[0]??'control';
+   if(rest.length>1||!(logNames as readonly string[]).includes(name))throw new UsageError('로그 이름은 '+logNames.join(', ')+' 중 하나입니다.');
+   const lines=values.lines===undefined?200:Number(values.lines);
+   if(!Number.isInteger(lines)||lines<1||lines>5000)throw new UsageError('--lines는 1~5000 사이 정수입니다.');
+   return {command:{kind:'logs',name:name as LogName,follow:Boolean(values.follow),lines,errors:Boolean(values.errors)},home};
+  }
+  case 'up':case 'restart':only([],action);if(rest.length)throw new UsageError(action+'는 인수를 받지 않습니다.');return {command:{kind:'service',action,stopActive:false},home};
+  case 'down':only(['stop-active'],'down');if(rest.length)throw new UsageError('down은 인수를 받지 않습니다.');return {command:{kind:'service',action:'down',stopActive:Boolean(values['stop-active'])},home};
+  case 'upgrade':
+   only(['json'],'upgrade');
+   if(rest[0]!=='status'||rest.length!==1)throw new UsageError('사용법: agentos upgrade status (중단된 업그레이드 복구는 agentos doctor에서 안내합니다)');
+   return {command:{kind:'upgrade',action:'status',json},home};
+  case 'term':{
+   only(['json'],'term');
+   const sub=rest[0]??'list';
+   if(!['list','attach','open'].includes(sub))throw new UsageError('사용법: agentos term [list]|attach TARGET|open TARGET');
+   if(sub==='list'){if(rest.length>1)throw new UsageError('term list는 인수를 받지 않습니다.');return {command:{kind:'term',action:'list',json},home};}
+   if(rest.length!==2)throw new UsageError('사용법: agentos term '+sub+' TARGET (t3 같은 주소 또는 이름)');
+   if(sub==='attach'&&!tty)throw new UsageError('term attach는 터미널에서만 쓸 수 있습니다. 창을 띄우려면 agentos term open '+rest[1]);
+   return {command:{kind:'term',action:sub as 'attach',target:rest[1]!,json},home};
+  }
+  case 'auth':{
+   only(['json','all'],'auth');
+   const sub=rest[0]??'status';
+   if(rest.length>1||!['status','reset','token'].includes(sub))throw new UsageError('사용법: agentos auth status|reset [--all]|token');
+   if(values.all&&sub!=='reset')throw new UsageError('--all은 auth reset에만 쓸 수 있습니다.');
+   if(sub!=='status'&&!tty)throw new UsageError('auth '+sub+'는 '+thisMachine+'의 터미널에서 직접 실행하세요 (확인 입력이 필요합니다).');
+   return {command:{kind:'auth',action:sub as 'status',all:Boolean(values.all),json},home};
+  }
+  default:throw new UsageError('알 수 없는 명령: '+action+'\n\n'+usage);
+ }
+}
+
+/** A settings value typed on the command line: JSON when it parses (true, 150, null, ["1"], {"a":1}), otherwise the text itself. */
+export function settingValue(raw:string):unknown{
+ const text=raw.trim();
+ try{return JSON.parse(text) as unknown;}catch{return text;}
+}

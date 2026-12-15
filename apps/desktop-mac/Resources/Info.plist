@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>ai.agentos.desktop</string>
+	<key>CFBundleName</key><string>AgentOS</string>
+	<key>CFBundleDisplayName</key><string>AgentOS</string>
+	<key>CFBundleExecutable</key><string>AgentOS</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>0.0.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>CFBundleDevelopmentRegion</key><string>ko</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>LSMinimumSystemVersion</key><string>14.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSSupportsAutomaticTermination</key><false/>
+	<key>NSSupportsSuddenTermination</key><false/>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSMicrophoneUsageDescription</key><string>AgentOS 웹의 음성 대화에서 말한 내용을 에이전트에게 보낼 때만 마이크를 씁니다.</string>
+	<key>NSCameraUsageDescription</key><string>AgentOS 웹에서 사진을 찍어 첨부할 때만 카메라를 씁니다.</string>
+	<key>NSHumanReadableCopyright</key><string>AgentOS</string>
+	<!-- Control address used until the owner picks one in 설정; scripts/desktop-mac-build.sh --url replaces it. -->
+	<key>AgentOSDefaultControlURL</key><string>http://127.0.0.1:4310</string>
+</dict>
+</plist>

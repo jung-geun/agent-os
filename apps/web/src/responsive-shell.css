@@ -1,0 +1,64 @@
+/*
+ * Responsive shell tiers (loaded after the desktop/shared-canvas rules; selectors match or beat their specificity).
+ *   desktop >= 1100px : free-floating, draggable windows; icon-only desktop shortcuts.
+ *   tablet  720-1099px: one framed window fills the stage; shortcuts become two-column cards with a description;
+ *                       topbar and dock buttons show a text label.
+ *   phone   <= 719px  : one full-screen window; single-column shortcut list; labelled topbar and dock with safe-area insets.
+ * Shared window geometry (--window-x/y/w/h) is a desktop-only concept and is ignored below 1100px, so a phone never
+ * rewrites the layout other browsers see.
+ */
+.topbar-label,.dos-dock-label {display:none}
+.web-desktop .desktop-shortcut-text {display:contents}
+.web-desktop .desktop-shortcut-text>span {max-width:100%}
+.web-desktop .desktop-shortcut-text>small {display:none}
+
+@media(max-width:1099px) {
+ .web-desktop.app-shell {--desktop-taskbar-height:calc(84px + env(safe-area-inset-bottom,0px))}
+
+ /* Topbar: every status control carries its name, not just a glyph. */
+ .web-desktop .desktop-topbar :is(.dos-apps-trigger,.dos-spotlight-trigger,.menubar-item,.notification-bell,.desktop-account-trigger) {display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:44px;min-height:44px;padding:3px 6px}
+ .web-desktop .desktop-topbar :is(.topbar-label,.dos-trigger-label,.desktop-account-trigger>span) {display:block;font-size:10px;line-height:1.15;font-weight:600;white-space:nowrap}
+ .web-desktop .desktop-topbar .dos-spotlight-trigger kbd {display:none}
+ .web-desktop .desktop-topbar .shared-desktop-status>[role="status"] {position:static;width:auto;height:auto;margin:0;padding:0;overflow:visible;clip-path:none;font-size:10px}
+ .web-desktop .desktop-topbar .shared-desktop-status {padding:0 7px;min-height:32px}
+
+ /* Dock: icon plus name. Overflowing running apps scroll sideways inside the dock. */
+ .web-desktop .dos-dock-label {display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:1.2;font-weight:600;color:#2f4d68}
+ .web-desktop .dos-dock {min-height:66px;align-items:flex-start;padding-top:5px}
+ .web-desktop .dos-dock-launch {width:auto;min-width:58px;max-width:78px;min-height:58px;padding:2px 3px;grid-template-rows:auto auto;gap:2px}
+ .web-desktop .dos-dock-desktop {display:grid;grid-template-rows:auto auto;place-items:center;gap:2px;min-width:58px;min-height:58px;padding:2px 3px}
+ .web-desktop .dos-running-dot {bottom:-3px}
+
+ /* Windows: one at a time, filling the stage; no drag, resize or zoom. */
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window,
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window[data-maximized="true"] {inset:auto;top:0;left:0;width:calc(100% - 16px)!important;height:calc(100% - 8px)!important;transform:translate(8px,4px)!important;border:1px solid #bdcbd8;border-radius:12px}
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window:not([hidden]):not([data-active="true"]) {display:none}
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window-titlebar {grid-template-columns:92px minmax(0,1fr) 92px;min-height:44px;border-radius:11px 11px 0 0;cursor:default}
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window-content {border-radius:0 0 11px 11px}
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window-controls .desktop-window-zoom,
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window-resize {display:none}
+ .web-desktop .desktop-window-controls button {width:44px;min-width:44px;min-height:44px}
+ .web-desktop .desktop-window-controls button::before {left:16px}
+
+ /* An open window gets the whole workarea; the resource band returns on the home screen and stays reachable from the topbar status button. */
+ .web-desktop .desktop-workarea[data-widget-layer="band"]:has(.desktop-window:not([hidden])) .desktop-resource-widget {display:none}
+
+ /* Home: shortcuts explain themselves. */
+ .web-desktop .desktop-stage .desktop-shortcuts {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;justify-content:stretch;gap:10px;width:100%;box-sizing:border-box;max-height:100%;overflow-y:auto;overscroll-behavior:contain;padding:16px}
+ .web-desktop .desktop-workarea[data-widget-layer="desktop"] .desktop-shortcuts {padding-right:272px}
+ .web-desktop .desktop-stage .desktop-shortcut {display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:12px;width:100%;min-height:76px;box-sizing:border-box;padding:10px 12px;text-align:left;border:1px solid #d9eeff38;border-radius:14px;background:#0d2540a8;backdrop-filter:blur(10px)}
+ .web-desktop .desktop-shortcut-text {display:grid;gap:2px;min-width:0}
+ .web-desktop .desktop-shortcut-text>span {font-size:14px;font-weight:650;line-height:1.3}
+ .web-desktop .desktop-shortcut-text>small {display:block;font-size:12px;line-height:1.45;font-weight:400;color:#d6e6f5;overflow-wrap:anywhere;text-shadow:none}
+}
+
+@media(max-width:719px) {
+ .web-desktop.app-shell {--desktop-taskbar-height:calc(80px + env(safe-area-inset-bottom,0px))}
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window,
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window[data-maximized="true"] {inset:0;width:100%!important;height:100%!important;transform:none!important;border:0;border-radius:0}
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window-titlebar,
+ .web-desktop .desktop-stage[data-shared-canvas] .desktop-window-content {border-radius:0}
+ .web-desktop .desktop-stage .desktop-shortcuts {grid-template-columns:minmax(0,1fr);gap:8px;padding:12px max(12px,env(safe-area-inset-right,0px)) 12px max(12px,env(safe-area-inset-left,0px))}
+ .web-desktop .desktop-topbar {gap:0}
+ .web-desktop .dos-dock-launch,.web-desktop .dos-dock-desktop {min-width:56px}
+}

@@ -1,0 +1,575 @@
+import {execFile} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {copyFile,lstat,mkdir,open,readFile,readdir,readlink,realpath,rename,rm,rmdir,stat,symlink,unlink,writeFile} from 'node:fs/promises';
+import {homedir,tmpdir} from 'node:os';
+import {basename,dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
+import {AppError} from '@agent-os/contracts';
+import type {NativeRole,NativeWorktreeInfo} from '@agent-os/contracts/native-agent';
+import {resolveNativePath,type NativeToolContext} from './native-agent-tools.ts';
+
+/**
+ * Worktree isolation for spawn_agent children (`isolation:"worktree"`, or chosen automatically when two coding children – or a
+ * child and its parent – work in one git repository).
+ *
+ * git: the child gets `git worktree add -b agentos/<slug>-<run8> <home>/worktrees/<repo>/<run8> <base>`. The base is the main
+ * working tree's HEAD, or – when the main tree has uncommitted changes – a snapshot commit of exactly what the parent sees (tracked
+ * edits and untracked, not ignored files), built with a temporary index: `git add -A` into a copy of the index, `write-tree`,
+ * `commit-tree -p HEAD`. Nothing in the main tree changes (not its index, not its files, no stash entry); only objects are added.
+ * When the child ends, what it left uncommitted is committed on its branch, and commits plus a diff stat are recorded.
+ * Merging a snapshot-based branch cherry-picks only the child's own commits (base..tip), so the parent's uncommitted work is never
+ * committed behind its back; otherwise the branch is merged with --no-ff.
+ *
+ * copy (not a git repository): an APFS clone (`cp -c`, reflink on Linux) of the directory, with a sidecar git directory next to it
+ * (`<run8>.git`, outside the copy) holding the copy's starting state as a baseline commit, so the child's changes come out as an
+ * exact git diff (new, deleted and binary files included) and `merge` can apply them to the original with `git apply --check` first.
+ *
+ * node_modules: never cloned (24.5 s for this repo's 1.9 GB pnpm tree); a real node_modules directory is made in the worktree whose
+ * entries link to the main checkout's (milliseconds). Workspace packages (relative links into the repository, like
+ * `@agent-os/contracts -> ../../packages/contracts`) are recreated with the same relative target, so they point into the worktree's
+ * own sources. Build caches (.vite, .vitest-cache…) are left out so they are not shared.
+ *
+ * Safety: the only commands that change the main working tree are the merge/cherry-pick of `merge` and its abort on conflict.
+ * Create, merge and remove hold a lock per repository; a main tree in the middle of a merge, rebase, cherry-pick or revert is
+ * refused. Worktree directories pass the file tools' path checks (scope and protected AgentOS state).
+ */
+
+export const worktreeLimits={staleDays:7,copyMaxEntries:100_000,patchBytes:48*1024,toolPatchBytes:60*1024,gitTimeoutMs:120_000,records:500} as const;
+export type WorktreeIsolation='none'|'worktree';
+export type WorktreeState='active'|'finished'|'merged'|'removed';
+export interface WorktreeRecord {
+ /** The child's first runId; a resumed child keeps its record (runIds lists every run). */
+ id:string;runIds:string[];
+ /** The child's sub-session and the conversation (main session) and run that started it. */
+ sessionId:string;parentSessionId:string;parentRunId:string;role:NativeRole;title:string;
+ mode:'git'|'copy';
+ /** Main working tree (git: its top level) or the original directory (copy). */
+ repo:string;
+ /** git common dir (git) or the sidecar git dir (copy). */
+ gitDir:string;
+ dir:string;
+ /** The child's working directory: the spawn cwd mapped into the worktree. */
+ cwd:string;
+ branch:string|null;base:string;
+ /** Main tree HEAD when the worktree was made (git). */
+ head:string|null;
+ snapshot:boolean;
+ nodeModules:string[];
+ state:WorktreeState;
+ createdAt:string;finishedAt:string|null;mergedAt:string|null;removedAt:string|null;
+ commits:{sha:string;subject:string}[];
+ stat:{files:number;insertions:number;deletions:number}|null;
+ note?:string;
+}
+export interface WorktreeScope {scope:NativeToolContext['scope'];root:string;protectedRoots:readonly string[]}
+
+const inside=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
+const exists=(path:string)=>lstat(path).then(()=>true,()=>false);
+const short=(sha:string|null)=>sha?sha.slice(0,8):'';
+const cut=(text:string,max:number)=>text.length>max?text.slice(0,max)+'\n[... '+(text.length-max)+' more characters ...]':text;
+/** Branch-safe ASCII slug of a task title; "task" when nothing ASCII is left (a Korean title). */
+export function branchSlug(title:string):string{
+ const slug=title.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,28).replace(/-+$/,'');
+ return slug||'task';
+}
+const dirName=(value:string)=>value.replace(/[^A-Za-z0-9._-]+/g,'-').replace(/^[-.]+/,'').slice(0,60)||'dir';
+
+// ---- git ----
+interface Result {code:number;stdout:string;stderr:string}
+/** Control's environment minus anything that would point git elsewhere (GIT_DIR, GIT_INDEX_FILE…); no prompts, no optional locks. */
+function gitEnv(extra:Record<string,string>={}):Record<string,string>{
+ const env:Record<string,string>={};
+ for(const [key,value] of Object.entries(process.env))if(value!==undefined&&!key.startsWith('GIT_'))env[key]=value;
+ return {...env,GIT_TERMINAL_PROMPT:'0',GIT_OPTIONAL_LOCKS:'0',LC_ALL:'C',...extra};
+}
+function run(file:string,args:string[],options:{cwd:string;env?:Record<string,string>}):Promise<Result>{
+ return new Promise(done=>{
+  execFile(file,args,{cwd:options.cwd,env:gitEnv(options.env),maxBuffer:64*1024*1024,timeout:worktreeLimits.gitTimeoutMs,encoding:'utf8'},(error,stdout,stderr)=>{
+   const code=error?typeof (error as {code?:unknown}).code==='number'?(error as {code:number}).code:1:0;
+   done({code,stdout:String(stdout??''),stderr:String(stderr??'')+(error&&code===1&&!stderr?String(error.message):'')});
+  });
+ });
+}
+const git=(args:string[],cwd:string,env?:Record<string,string>)=>run('git',args,{cwd,...env?{env}:{}});
+async function gitOk(args:string[],cwd:string,env?:Record<string,string>):Promise<string>{
+ const result=await git(args,cwd,env);
+ if(result.code!==0)throw new AppError('worktree_failed','git '+args.slice(0,3).join(' ')+' 실패: '+(result.stderr||result.stdout).trim().slice(0,600),409);
+ return result.stdout;
+}
+/** Commits AgentOS makes itself (snapshots, a child's leftovers, the copy baseline): its own identity, no signing prompt, no hooks. */
+const agentIdentity={GIT_AUTHOR_NAME:'AgentOS sub-agent',GIT_AUTHOR_EMAIL:'agentos@localhost',GIT_COMMITTER_NAME:'AgentOS',GIT_COMMITTER_EMAIL:'agentos@localhost'};
+/** For commits in the owner's main tree (a merge): their identity when configured, else AgentOS's. */
+async function ownerIdentity(cwd:string):Promise<Record<string,string>>{
+ const email=(await git(['config','user.email'],cwd)).stdout.trim();
+ return email?{}:{GIT_AUTHOR_NAME:'AgentOS',GIT_AUTHOR_EMAIL:'agentos@localhost',GIT_COMMITTER_NAME:'AgentOS',GIT_COMMITTER_EMAIL:'agentos@localhost'};
+}
+
+/** The repository `dir` belongs to: its working tree top, this tree's git dir and the shared (common) git dir; null outside git. */
+export async function repoOf(dir:string):Promise<{top:string;gitDir:string;commonDir:string}|null>{
+ const result=await git(['rev-parse','--show-toplevel','--absolute-git-dir','--git-common-dir'],dir);
+ if(result.code!==0)return null;
+ const [top,gitDir,common]=result.stdout.split('\n').map(line=>line.trim());
+ if(!top||!gitDir||!common)return null;
+ return {top:await realpath(top),gitDir:await realpath(gitDir),commonDir:await realpath(resolve(dir,common))};
+}
+/** What the tree is in the middle of, from the markers git leaves in its git dir; null when it is not. */
+export async function midOperation(gitDir:string):Promise<string|null>{
+ for(const [marker,label] of [['MERGE_HEAD','merge'],['rebase-merge','rebase'],['rebase-apply','rebase/am'],['CHERRY_PICK_HEAD','cherry-pick'],['REVERT_HEAD','revert']] as const)if(await exists(join(gitDir,marker)))return label;
+ return null;
+}
+/** Paths `git status` reports in a tree (tracked changes and untracked, not ignored files). */
+async function dirtyPaths(cwd:string,env?:Record<string,string>):Promise<string[]>{
+ const out=await gitOk(['status','--porcelain','-z','--untracked-files=all'],cwd,env),paths:string[]=[];
+ const parts=out.split('\0');
+ for(let index=0;index<parts.length;index++){
+  const entry=parts[index]!;if(entry.length<4)continue;
+  paths.push(entry.slice(3));
+  // A rename lists its source as the next entry.
+  if(entry[0]==='R'||entry[0]==='C')index++;
+ }
+ return paths;
+}
+function shortstat(text:string){
+ const files=/(\d+) files? changed/.exec(text),add=/(\d+) insertions?/.exec(text),del=/(\d+) deletions?/.exec(text);
+ return {files:Number(files?.[1]??0),insertions:Number(add?.[1]??0),deletions:Number(del?.[1]??0)};
+}
+
+// ---- locks ----
+const repoLocks=new Map<string,Promise<unknown>>();
+/** Create, finish, merge and remove of one repository run one after another, so parallel children never race in git. */
+export async function withRepoLock<T>(key:string,work:()=>Promise<T>):Promise<T>{
+ const before=repoLocks.get(key)??Promise.resolve();
+ const mine=before.catch(()=>undefined).then(work);
+ const settled=mine.catch(()=>undefined);
+ repoLocks.set(key,settled);
+ try{return await mine;}finally{if(repoLocks.get(key)===settled)repoLocks.delete(key);}
+}
+
+// ---- node_modules ----
+const cacheEntries=new Set(['.vite','.vite-temp','.vitest-cache','.cache','.turbo','.parcel-cache','.eslintcache']);
+/** node_modules directories of a checkout (not inside another node_modules or .git), at most a few levels deep. */
+async function findModules(root:string,maxDepth=4,budget={dirs:5000}):Promise<string[]>{
+ const found:string[]=[];
+ const walk=async(dir:string,depth:number)=>{
+  if(depth>maxDepth||budget.dirs--<=0)return;
+  const entries=await readdir(join(root,dir),{withFileTypes:true}).catch(()=>[]);
+  for(const entry of entries){
+   if(!entry.isDirectory())continue;
+   const rel=dir?join(dir,entry.name):entry.name;
+   if(entry.name==='node_modules'){found.push(rel);continue;}
+   if(entry.name==='.git'||entry.name.startsWith('.'))continue;
+   await walk(rel,depth+1);
+  }
+ };
+ await walk('',0);
+ return found;
+}
+async function linkEntry(from:string,to:string,checkout:string,modules:string){
+ const info=await lstat(from);
+ if(info.isSymbolicLink()){
+  const target=await readlink(from);
+  // A workspace package: the same relative link, which now points into the worktree's own sources.
+  if(!isAbsolute(target)){const resolved=resolve(dirname(from),target);if(inside(checkout,resolved)&&!inside(modules,resolved)){await symlink(target,to);return;}}
+ }
+ await symlink(from,to);
+}
+async function linkModules(source:string,target:string,modules:string){
+ const from=join(source,modules),to=join(target,modules);
+ for(const entry of await readdir(from,{withFileTypes:true})){
+  if(cacheEntries.has(entry.name))continue;
+  const item=join(from,entry.name),out=join(to,entry.name);
+  if(entry.isDirectory()&&entry.name.startsWith('@')){
+   await mkdir(out,{recursive:true});
+   for(const sub of await readdir(item))await linkEntry(join(item,sub),join(out,sub),source,from);
+   continue;
+  }
+  await linkEntry(item,out,source,from);
+ }
+}
+/**
+ * Makes the checkout's node_modules usable in the worktree (see the header). In a git worktree only where git ignores node_modules,
+ * so the links never become part of the child's commits. Returns the directories linked.
+ */
+async function prepareModules(source:string,target:string,ignoredBy:((rel:string)=>Promise<boolean>)|null):Promise<string[]>{
+ const linked:string[]=[];
+ for(const rel of await findModules(source)){
+  const to=join(target,rel);
+  if(!(await exists(dirname(to)))||await exists(to))continue;
+  await mkdir(to);
+  if(ignoredBy&&!(await ignoredBy(rel))){await rmdir(to).catch(()=>undefined);continue;}
+  try{await linkModules(source,target,rel);linked.push(rel);}
+  catch{await rm(to,{recursive:true,force:true}).catch(()=>undefined);}
+ }
+ return linked;
+}
+
+// ---- copy fallback ----
+async function countEntries(root:string,limit:number):Promise<number>{
+ let count=0;
+ const walk=async(dir:string)=>{
+  for(const entry of await readdir(dir,{withFileTypes:true}).catch(()=>[])){
+   if(++count>limit)return;
+   if(entry.isDirectory()&&entry.name!=='node_modules')await walk(join(dir,entry.name));
+   if(count>limit)return;
+  }
+ };
+ await walk(root);
+ return count;
+}
+/** APFS clonefile on macOS (`cp -c`), reflink where supported elsewhere; a plain copy when cloning is not possible on this volume. */
+async function cloneInto(from:string,toDir:string){
+ const attempts=process.platform==='darwin'?[['-c','-R'],['-R']]:[['-R','--reflink=auto'],['-R']];
+ let last:Result|undefined;
+ for(const flags of attempts){
+  last=await run('cp',[...flags,from,toDir+'/'],{cwd:toDir});
+  if(last.code===0)return;
+  await rm(join(toDir,basename(from)),{recursive:true,force:true}).catch(()=>undefined);
+ }
+ throw new AppError('worktree_failed','복사에 실패했습니다: '+(last?.stderr??'').trim().slice(0,300),409);
+}
+
+// ---- registry ----
+/** The worktree records, a JSON file next to the native agent's sessions; writes are serialised and atomic. */
+class Registry {
+ private records:WorktreeRecord[]|null=null;
+ private chain:Promise<unknown>=Promise.resolve();
+ constructor(private readonly file:string){}
+ private async load():Promise<WorktreeRecord[]>{
+  if(this.records)return this.records;
+  try{const parsed=JSON.parse(await readFile(this.file,'utf8')) as unknown;this.records=Array.isArray(parsed)?parsed as WorktreeRecord[]:[];}
+  catch{this.records=[];}
+  return this.records;
+ }
+ async all():Promise<WorktreeRecord[]>{await this.chain.catch(()=>undefined);return (await this.load()).map(record=>structuredClone(record));}
+ update<T>(change:(records:WorktreeRecord[])=>T):Promise<T>{
+  const next=this.chain.catch(()=>undefined).then(async()=>{
+   const records=await this.load(),result=change(records);
+   // Removed records go first when the file grows past its bound.
+   while(records.length>worktreeLimits.records){const at=records.findIndex(record=>record.state==='removed');records.splice(at>=0?at:0,1);}
+   await mkdir(dirname(this.file),{recursive:true,mode:0o700});
+   const temporary=this.file+'.'+randomUUID()+'.tmp',handle=await open(temporary,'wx',0o600);
+   try{await handle.writeFile(JSON.stringify(records,null,1));await handle.sync();}finally{await handle.close();}
+   try{await rename(temporary,this.file);}catch(error){await unlink(temporary).catch(()=>undefined);throw error;}
+   return result;
+  });
+  this.chain=next.catch(()=>undefined);
+  return next;
+ }
+}
+
+export interface WorktreeCreate {
+ runId:string;sessionId:string;parentSessionId:string;parentRunId:string;role:NativeRole;title:string;
+ /** The directory the child was asked to work in. */
+ cwd:string;
+ context:WorktreeScope;
+}
+
+export class NativeWorktrees {
+ private readonly registry:Registry;
+ constructor(private readonly options:{home:string;file?:string}){this.registry=new Registry(options.file??join(options.home,'native-agent','worktrees.json'));}
+
+ /** Where worktrees live: under the AgentOS home, or inside the workspace for a workspace-scoped agent (the only place it may reach). */
+ private async rootFor(context:WorktreeScope):Promise<string>{
+  const wanted=context.scope==='host'?join(this.options.home,'worktrees'):join(context.root,'.agentos-worktrees');
+  try{return await resolveNativePath(context,wanted);}
+  catch(error){throw new AppError('forbidden','워크트리를 만들 수 있는 곳이 없습니다: '+wanted+' ('+(error instanceof Error?error.message:String(error))+')',403);}
+ }
+ /** The same checks the file tools apply, on a directory that must stay where it was computed (no symlink detours). */
+ private async checked(context:WorktreeScope,path:string,what:string):Promise<string>{
+  const canonical=await resolveNativePath(context,path).catch((error:unknown)=>{
+   throw new AppError('forbidden',what+' 경로를 쓸 수 없습니다: '+(error instanceof Error?error.message:String(error))+(context.scope==='workspace'?' 작업 공간으로 제한된 에이전트는 작업 공간 안에서만 워크트리를 만들 수 있습니다.':''),403);
+  });
+  return canonical;
+ }
+
+ /** The git repository a directory belongs to (for the automatic rule), or null. Path-checked like a file tool path. */
+ async repository(context:WorktreeScope,cwd:string){
+  const dir=await resolveNativePath(context,cwd);
+  if(!(await stat(dir).catch(()=>undefined))?.isDirectory())return null;
+  return repoOf(dir);
+ }
+
+ async create(input:WorktreeCreate):Promise<WorktreeRecord>{
+  const {context}=input;
+  const cwd=await this.checked(context,input.cwd,'작업 디렉터리');
+  if(!(await stat(cwd).catch(()=>undefined))?.isDirectory())throw new AppError('invalid_input','작업 디렉터리가 없습니다: '+cwd,422);
+  const root=await this.rootFor(context),repo=await repoOf(cwd),id8=input.runId.slice(0,8);
+  const record=repo?await this.createGit(input,cwd,root,repo,id8):await this.createCopy(input,cwd,root,id8);
+  await this.registry.update(records=>{records.push(record);});
+  return structuredClone(record);
+ }
+
+ private async createGit(input:WorktreeCreate,cwd:string,root:string,repo:{top:string;gitDir:string;commonDir:string},id8:string):Promise<WorktreeRecord>{
+  const dir=await this.checked(input.context,join(root,dirName(basename(repo.top)),id8),'워크트리');
+  if(inside(repo.top,dir))throw new AppError('forbidden','워크트리 폴더('+dir+')가 저장소 안에 생깁니다. 저장소 밖에 둘 수 없으면 isolation:"none"으로 시작하세요.',403);
+  if(inside(dir,repo.top))throw new AppError('forbidden','저장소가 워크트리 폴더 안에 있습니다: '+repo.top,403);
+  return withRepoLock(repo.commonDir,async()=>{
+   const busy=await midOperation(repo.gitDir);
+   if(busy)throw new AppError('conflict','저장소('+repo.top+')가 '+busy+' 도중입니다. 끝내거나 중단한 뒤 다시 시도하세요.',409);
+   if(await exists(dir))throw new AppError('conflict','워크트리 폴더가 이미 있습니다: '+dir,409);
+   const head=(await git(['rev-parse','--verify','-q','HEAD^{commit}'],repo.top)).stdout.trim();
+   if(!head)throw new AppError('invalid_input','저장소('+repo.top+')에 아직 커밋이 없어 워크트리를 만들 수 없습니다. isolation:"none"으로 시작하세요.',422);
+   const {base,snapshot}=await this.baseOf(repo,head,input.title);
+   let branch='agentos/'+branchSlug(input.title)+'-'+id8;
+   for(let n=2;(await git(['rev-parse','--verify','-q','refs/heads/'+branch],repo.top)).code===0;n++)branch='agentos/'+branchSlug(input.title)+'-'+id8+'-'+n;
+   await mkdir(dirname(dir),{recursive:true});
+   await gitOk(['worktree','add','-q','-b',branch,dir,base],repo.top);
+   const real=await realpath(dir),childCwd=join(real,relative(repo.top,cwd));
+   await mkdir(childCwd,{recursive:true});
+   const nodeModules=await prepareModules(repo.top,real,async rel=>(await git(['check-ignore','-q',rel],real)).code===0).catch(()=>[]);
+   const now=new Date().toISOString();
+   return {id:input.runId,runIds:[input.runId],sessionId:input.sessionId,parentSessionId:input.parentSessionId,parentRunId:input.parentRunId,role:input.role,title:input.title,mode:'git' as const,repo:repo.top,gitDir:repo.commonDir,dir:real,cwd:childCwd,branch,base,head,snapshot,nodeModules,state:'active' as const,createdAt:now,finishedAt:null,mergedAt:null,removedAt:null,commits:[],stat:null};
+  });
+ }
+ /** HEAD, or a snapshot commit of the main tree's uncommitted state made with a temporary index (see the header). */
+ private async baseOf(repo:{top:string;gitDir:string},head:string,title:string):Promise<{base:string;snapshot:boolean}>{
+  if(!(await dirtyPaths(repo.top)).length)return {base:head,snapshot:false};
+  const index=join(tmpdir(),'agentos-index-'+randomUUID());
+  try{
+   const real=(await gitOk(['rev-parse','--git-path','index'],repo.top)).trim();
+   await copyFile(resolve(repo.top,real),index).catch(()=>undefined);
+   const env={GIT_INDEX_FILE:index};
+   await gitOk(['add','-A','--','.'],repo.top,env);
+   const tree=(await gitOk(['write-tree'],repo.top,env)).trim(),headTree=(await gitOk(['rev-parse','HEAD^{tree}'],repo.top)).trim();
+   if(tree===headTree)return {base:head,snapshot:false};
+   const base=(await gitOk(['commit-tree',tree,'-p',head,'-m','AgentOS snapshot: uncommitted changes of the main working tree\n\nThe base of a sub-agent worktree for "'+title.slice(0,100)+'". Not part of any branch of the main tree.'],repo.top,agentIdentity)).trim();
+   return {base,snapshot:true};
+  }finally{await rm(index,{force:true});await rm(index+'.lock',{force:true});}
+ }
+
+ private async createCopy(input:WorktreeCreate,cwd:string,root:string,id8:string):Promise<WorktreeRecord>{
+  if(cwd===homedir()||cwd===dirname(cwd))throw new AppError('invalid_input','홈 폴더나 루트 전체는 복사해서 격리할 수 없습니다. 프로젝트 폴더를 cwd로 주세요.',422);
+  const dir=await this.checked(input.context,join(root,dirName(basename(cwd)),id8),'복사본');
+  if(inside(cwd,dir)||inside(dir,cwd))throw new AppError('forbidden','복사본 폴더('+dir+')가 원본('+cwd+') 안에 생깁니다. isolation:"none"으로 시작하세요.',403);
+  const entries=await countEntries(cwd,worktreeLimits.copyMaxEntries);
+  if(entries>worktreeLimits.copyMaxEntries)throw new AppError('invalid_input','git 저장소가 아닌 폴더를 복사해 격리하려 했지만 항목이 '+worktreeLimits.copyMaxEntries+'개를 넘습니다: '+cwd+'. 더 작은 폴더를 주거나 isolation:"none"으로 시작하세요.',422);
+  const sidecar=dir+'.git';
+  return withRepoLock(cwd,async()=>{
+   if(await exists(dir))throw new AppError('conflict','복사본 폴더가 이미 있습니다: '+dir,409);
+   await mkdir(dir,{recursive:true});
+   try{
+    for(const entry of await readdir(cwd)){if(entry==='node_modules')continue;await cloneInto(join(cwd,entry),dir);}
+    const real=await realpath(dir);
+    const nodeModules=await prepareModules(cwd,real,null).catch(()=>[]);
+    // The baseline: the copy as it starts, in a git dir outside it, so the child's changes are an exact diff.
+    const env={GIT_DIR:sidecar,GIT_WORK_TREE:real};
+    await gitOk(['init','-q'],real,env);
+    await mkdir(join(sidecar,'info'),{recursive:true});
+    await writeFile(join(sidecar,'info','exclude'),'node_modules\n.DS_Store\n');
+    await gitOk(['add','-A','--','.'],real,env);
+    await gitOk(['-c','commit.gpgsign=false','commit','-q','--no-verify','--allow-empty','-m','AgentOS copy baseline of '+cwd],real,{...env,...agentIdentity});
+    const base=(await gitOk(['rev-parse','HEAD'],real,env)).trim(),now=new Date().toISOString();
+    return {id:input.runId,runIds:[input.runId],sessionId:input.sessionId,parentSessionId:input.parentSessionId,parentRunId:input.parentRunId,role:input.role,title:input.title,mode:'copy' as const,repo:cwd,gitDir:sidecar,dir:real,cwd:real,branch:null,base,head:null,snapshot:false,nodeModules,state:'active' as const,createdAt:now,finishedAt:null,mergedAt:null,removedAt:null,commits:[],stat:null};
+   }catch(error){await rm(dir,{recursive:true,force:true}).catch(()=>undefined);await rm(sidecar,{recursive:true,force:true}).catch(()=>undefined);throw error;}
+  });
+ }
+
+ /** Commands for the worktree's own history: the worktree itself (git) or the copy with its sidecar git dir. */
+ private where(record:WorktreeRecord):{cwd:string;env:Record<string,string>|undefined}{
+  return record.mode==='git'?{cwd:record.dir,env:undefined}:{cwd:record.dir,env:{GIT_DIR:record.gitDir,GIT_WORK_TREE:record.dir}};
+ }
+ private lockKey(record:WorktreeRecord){return record.mode==='git'?record.gitDir:record.repo;}
+
+ /**
+  * The child ended (any state): what it left uncommitted is committed on its branch (so nothing is lost and the diff is complete),
+  * and its commits and diff stat are recorded. Never throws: a worktree that cannot be read is recorded with a note.
+  */
+ async finish(id:string,state:string):Promise<WorktreeRecord|null>{
+  const record=await this.get(id);
+  if(!record||record.state==='removed')return record;
+  let note:string|undefined;
+  try{
+   await withRepoLock(this.lockKey(record),async()=>{
+    const {cwd,env}=this.where(record);
+    if((await dirtyPaths(cwd,env)).length){
+     await gitOk(['add','-A','--','.'],cwd,env);
+     await gitOk(['-c','commit.gpgsign=false','commit','-q','--no-verify','-m','AgentOS sub-agent: '+record.title.slice(0,100)+'\n\nChanges the sub-agent left uncommitted when its run ended ('+state+', run '+record.runIds.at(-1)+').'],cwd,{...env,...agentIdentity});
+    }
+   });
+  }catch(error){note='종료 시 커밋하지 못했습니다: '+(error instanceof Error?error.message:String(error)).slice(0,300);}
+  const facts=await this.facts(record).catch(()=>null);
+  return this.save(id,current=>{current.state=current.state==='merged'?'merged':'finished';current.finishedAt=new Date().toISOString();if(facts){current.commits=facts.commits;current.stat=facts.stat;}if(note)current.note=note;else delete current.note;});
+ }
+ /** Commits since the base and the diff stat of the worktree's history. */
+ private async facts(record:WorktreeRecord){
+  const {cwd,env}=this.where(record);
+  const log=await gitOk(['log','--format=%H%x09%s','-n','50',record.base+'..HEAD'],cwd,env);
+  const commits=log.split('\n').filter(Boolean).map(line=>{const [sha,...subject]=line.split('\t');return {sha:sha!,subject:subject.join('\t').slice(0,200)};});
+  const stat=shortstat(await gitOk(['diff','--shortstat',record.base,'HEAD'],cwd,env));
+  return {commits,stat};
+ }
+ /** A resumed child works on in its worktree again. */
+ async reopen(sessionId:string,runId:string):Promise<WorktreeRecord|null>{
+  const record=(await this.registry.all()).filter(item=>item.sessionId===sessionId&&(item.state==='active'||item.state==='finished')).at(-1);
+  if(!record||!(await exists(record.dir)))return null;
+  return this.save(record.id,current=>{current.state='active';if(!current.runIds.includes(runId))current.runIds.push(runId);});
+ }
+ private async save(id:string,change:(record:WorktreeRecord)=>void):Promise<WorktreeRecord|null>{
+  return this.registry.update(records=>{const record=records.find(item=>item.id===id);if(!record)return null;change(record);return structuredClone(record);});
+ }
+ async get(id:string):Promise<WorktreeRecord|null>{return (await this.registry.all()).find(record=>record.id===id||record.runIds.includes(id)||record.sessionId===id)??null;}
+ async ofConversation(parentSessionId:string):Promise<WorktreeRecord[]>{return (await this.registry.all()).filter(record=>record.parentSessionId===parentSessionId);}
+ async all():Promise<WorktreeRecord[]>{return this.registry.all();}
+ /** Discards a worktree whose child never started (spawn failed after it was made). */
+ async discard(id:string){
+  const record=await this.get(id);
+  if(!record)return;
+  await this.removeNow(record).catch(()=>undefined);
+  await this.registry.update(records=>{const at=records.findIndex(item=>item.id===id);if(at>=0)records.splice(at,1);});
+ }
+
+ /** The stat, or the full patch (bounded), of the child's changes; for a child still working, including what it has not committed. */
+ async diff(record:WorktreeRecord,full:boolean,maxBytes:number=worktreeLimits.toolPatchBytes):Promise<{stat:string;patch:string;truncated:boolean;files:number}>{
+  const {cwd,env}=this.where(record);
+  if(!(await exists(record.dir)))return {stat:'(워크트리 폴더가 없습니다)',patch:'',truncated:false,files:0};
+  const live=record.state==='active';
+  // Untracked files of a running child show up through an intent-to-add in a throwaway index.
+  const index=live?join(tmpdir(),'agentos-diff-index-'+randomUUID()):null;
+  try{
+   let diffEnv=env;
+   if(index){
+    const real=(await gitOk(['rev-parse','--git-path','index'],cwd,env)).trim();
+    await copyFile(resolve(cwd,real),index).catch(()=>undefined);
+    diffEnv={...env,GIT_INDEX_FILE:index};
+    await git(['add','-A','-N','--','.'],cwd,diffEnv);
+   }
+   const range=live?[record.base]:[record.base,'HEAD'];
+   const stat=(await gitOk(['diff','--stat=160','--stat-count=200',...range],cwd,diffEnv)).trimEnd();
+   const files=(await gitOk(['diff','--name-only',...range],cwd,diffEnv)).split('\n').filter(Boolean).length;
+   if(!full)return {stat,patch:'',truncated:false,files};
+   const patch=await gitOk(['diff','--binary',...range],cwd,diffEnv);
+   return {stat,patch:patch.length>maxBytes?patch.slice(0,maxBytes):patch,truncated:patch.length>maxBytes,files};
+  }finally{if(index){await rm(index,{force:true});await rm(index+'.lock',{force:true});}}
+ }
+
+ /**
+  * Brings the child's work into the main working tree (git) or the original directory (copy). On a conflict nothing is left
+  * behind: the merge/cherry-pick is aborted and the conflicting files are reported (AppError code `worktree_conflict`).
+  */
+ async merge(record:WorktreeRecord,input:{strategy?:'merge'|'cherry-pick'}={}):Promise<string>{
+  if(record.state==='active')throw new AppError('conflict','하위 에이전트가 아직 이 워크트리에서 일하고 있습니다. wait_agent로 끝난 것을 확인한 뒤 병합하세요.',409);
+  if(record.state==='removed')throw new AppError('conflict','이미 제거된 워크트리입니다.',409);
+  if(record.state==='merged')return '이미 병합되었습니다: '+(record.branch??record.dir);
+  return record.mode==='git'?this.mergeGit(record,input.strategy):this.mergeCopy(record);
+ }
+ private async mergeGit(record:WorktreeRecord,wanted:'merge'|'cherry-pick'|undefined):Promise<string>{
+  return withRepoLock(record.gitDir,async()=>{
+   const main=await repoOf(record.repo);
+   if(!main||main.commonDir!==record.gitDir)throw new AppError('conflict','원래 저장소를 찾을 수 없습니다: '+record.repo,409);
+   const busy=await midOperation(main.gitDir);
+   if(busy)throw new AppError('conflict','메인 작업 트리('+record.repo+')가 '+busy+' 도중이라 병합하지 않았습니다. 먼저 끝내거나 중단하세요.',409);
+   const tip=(await gitOk(['rev-parse','refs/heads/'+record.branch],record.repo)).trim();
+   if(tip===record.base){await this.save(record.id,current=>{current.state='merged';current.mergedAt=new Date().toISOString();});return '병합할 변경이 없습니다(브랜치 '+record.branch+'에 새 커밋 없음).';}
+   const changed=(await gitOk(['diff','--name-only',record.base,tip],record.repo)).split('\n').filter(Boolean);
+   const dirty=new Set(await dirtyPaths(record.repo)),overlap=changed.filter(path=>dirty.has(path));
+   if(overlap.length)throw new AppError('worktree_conflict','메인 작업 트리에 커밋되지 않은 변경이 있는 파일을 이 브랜치도 바꿉니다: '+overlap.slice(0,30).join(', ')+'. 그 파일들을 먼저 커밋(또는 정리)한 뒤 다시 merge 하세요. 메인 작업 트리는 그대로입니다.',409);
+   // git refuses to merge or cherry-pick onto staged changes; said plainly instead of as git's error.
+   if((await git(['diff','--cached','--quiet'],record.repo)).code!==0)throw new AppError('worktree_conflict','메인 작업 트리에 스테이징된(git add) 변경이 있어 병합하지 않았습니다: '+(await gitOk(['diff','--cached','--name-only'],record.repo)).split('\n').filter(Boolean).slice(0,30).join(', ')+'. 커밋하거나 unstage 한 뒤 다시 merge 하세요. 메인 작업 트리는 그대로입니다.',409);
+   // A branch on a snapshot carries the parent's uncommitted work in its first commit: only the child's own commits are taken.
+   const strategy=record.snapshot?'cherry-pick':wanted??'merge';
+   const identity=await ownerIdentity(record.repo);
+   const result=strategy==='merge'
+    ?await git(['merge','--no-ff','--no-edit','-m','Merge AgentOS sub-agent branch '+record.branch+': '+record.title.slice(0,100),'refs/heads/'+record.branch],record.repo,identity)
+    :await git(['cherry-pick','--allow-empty',record.base+'..'+tip],record.repo,identity);
+   if(result.code!==0){
+    const conflicts=(await git(['diff','--name-only','--diff-filter=U'],record.repo)).stdout.split('\n').filter(Boolean);
+    const abort=await git([strategy==='merge'?'merge':'cherry-pick','--abort'],record.repo);
+    const still=await midOperation(main.gitDir);
+    throw new AppError('worktree_conflict',(conflicts.length?'충돌로 병합을 멈췄습니다. 충돌 파일: '+conflicts.join(', '):'병합하지 못했습니다: '+(result.stderr||result.stdout).trim().slice(0,400))+'. '+(abort.code===0&&!still?'메인 작업 트리는 병합 전 상태로 되돌렸습니다(abort).':'abort가 완전하지 않았습니다('+(still??'?')+'): '+(abort.stderr||'').trim().slice(0,200)+' — 메인 작업 트리를 확인하세요.')+' 충돌을 직접 풀거나, 하위 에이전트에게 브랜치 '+record.branch+'에서 메인의 최신 상태를 반영하게 맡긴 뒤 다시 merge 하세요.',409);
+   }
+   const after=(await gitOk(['rev-parse','HEAD'],record.repo)).trim();
+   await this.save(record.id,current=>{current.state='merged';current.mergedAt=new Date().toISOString();});
+   return (strategy==='merge'?'브랜치 '+record.branch+'을(를) 병합했습니다':'브랜치 '+record.branch+'의 커밋 '+record.base.slice(0,8)+'..'+tip.slice(0,8)+'을(를) cherry-pick 했습니다'+(record.snapshot?' (기준이 커밋되지 않은 변경의 스냅샷이라 하위 에이전트의 커밋만 가져왔습니다)':''))+'. '+record.repo+' HEAD는 이제 '+short(after)+'입니다.';
+  });
+ }
+ private async mergeCopy(record:WorktreeRecord):Promise<string>{
+  return withRepoLock(record.repo,async()=>{
+   const {cwd,env}=this.where(record);
+   const patch=await gitOk(['diff','--binary',record.base,'HEAD'],cwd,env);
+   if(!patch.trim()){await this.save(record.id,current=>{current.state='merged';current.mergedAt=new Date().toISOString();});return '원본에 적용할 변경이 없습니다.';}
+   const file=join(tmpdir(),'agentos-copy-'+randomUUID()+'.patch');
+   await writeFile(file,patch,{mode:0o600});
+   try{
+    // Checked first, so a patch that does not fit changes nothing; outside a repository `git apply` works on the files only.
+    const check=await run('git',['apply','--check','--whitespace=nowarn',file],{cwd:record.repo,env:{GIT_CEILING_DIRECTORIES:dirname(record.repo)}});
+    if(check.code!==0){
+     const files=[...new Set([...check.stderr.matchAll(/error: (?:patch failed: )?([^:\n]+?)(?::\d+)?(?:: | already exists| does not exist|$)/gm)].map(match=>match[1]!.trim()).filter(name=>!name.startsWith('No valid patches')))];
+     throw new AppError('worktree_conflict','원본이 그 사이 바뀌어 변경을 적용하지 못했습니다'+(files.length?': '+files.slice(0,30).join(', '):'')+'. 원본은 그대로입니다. diff를 보고 직접 반영하세요.',409);
+    }
+    const applied=await run('git',['apply','--whitespace=nowarn',file],{cwd:record.repo,env:{GIT_CEILING_DIRECTORIES:dirname(record.repo)}});
+    if(applied.code!==0)throw new AppError('worktree_failed','적용에 실패했습니다: '+applied.stderr.trim().slice(0,400),409);
+   }finally{await rm(file,{force:true});}
+   await this.save(record.id,current=>{current.state='merged';current.mergedAt=new Date().toISOString();});
+   return '복사본의 변경을 원본 '+record.repo+'에 적용했습니다.';
+  });
+ }
+
+ /** Whether removing the worktree would lose work: commits not in the main tree, or uncommitted changes in the worktree. */
+ private async unmerged(record:WorktreeRecord):Promise<string|null>{
+  if(!(await exists(record.dir)))return null;
+  const {cwd,env}=this.where(record);
+  const dirty=await dirtyPaths(cwd,env).catch(()=>[]);
+  if(dirty.length)return '커밋되지 않은 변경 '+dirty.length+'개';
+  if(record.state==='merged')return null;
+  const tip=(await git(['rev-parse','HEAD'],cwd,env)).stdout.trim();
+  if(!tip||tip===record.base)return null;
+  if(record.mode==='git'&&(await git(['merge-base','--is-ancestor',tip,'HEAD'],record.repo)).code===0)return null;
+  const count=(await git(['rev-list','--count',record.base+'..'+tip],cwd,env)).stdout.trim();
+  return '병합되지 않은 커밋 '+count+'개';
+ }
+ async remove(record:WorktreeRecord,force=false):Promise<string>{
+  if(record.state==='active')throw new AppError('conflict','하위 에이전트가 아직 이 워크트리에서 일하고 있어 지울 수 없습니다.',409);
+  if(record.state==='removed')return '이미 제거되었습니다.';
+  const lost=await this.unmerged(record);
+  if(lost&&!force)throw new AppError('conflict','지우면 작업이 사라집니다('+lost+'). 먼저 merge 하거나, 정말 버릴 때만 force:true로 다시 요청하세요.',409);
+  await withRepoLock(this.lockKey(record),()=>this.removeNow(record));
+  await this.save(record.id,current=>{current.state='removed';current.removedAt=new Date().toISOString();});
+  return (record.mode==='git'?'워크트리 '+record.dir+'와 브랜치 '+record.branch:'복사본 '+record.dir)+'을(를) 지웠습니다'+(lost?' (버린 것: '+lost+')':'')+'.';
+ }
+ private async removeNow(record:WorktreeRecord){
+  if(record.mode==='git'){
+   if(await exists(record.dir))await gitOk(['worktree','remove','--force',record.dir],record.repo);
+   else await git(['worktree','prune'],record.repo);
+   // Only AgentOS's own branches are ever deleted.
+   if(record.branch?.startsWith('agentos/')&&(await git(['rev-parse','--verify','-q','refs/heads/'+record.branch],record.repo)).code===0)await gitOk(['branch','-D',record.branch],record.repo);
+  }else{
+   await rm(record.dir,{recursive:true,force:true});
+   await rm(record.gitDir,{recursive:true,force:true});
+  }
+ }
+
+ /**
+  * Doctor-like overview of every worktree AgentOS keeps: counts by state, and those of finished conversations older than `days`
+  * (candidates for `remove`; nothing is deleted automatically). `running` says whether a conversation still has work in progress.
+  */
+ async status(running:(parentSessionId:string)=>boolean,days:number=worktreeLimits.staleDays):Promise<{counts:Record<WorktreeState,number>;stale:WorktreeRecord[];missing:WorktreeRecord[]}>{
+  const records=await this.registry.all(),counts={active:0,finished:0,merged:0,removed:0} as Record<WorktreeState,number>;
+  const stale:WorktreeRecord[]=[],missing:WorktreeRecord[]=[],limit=Date.now()-days*24*3600_000;
+  for(const record of records){
+   counts[record.state]++;
+   if(record.state==='removed')continue;
+   if(!(await exists(record.dir))){missing.push(record);continue;}
+   if(!running(record.parentSessionId)&&Date.parse(record.finishedAt??record.createdAt)<limit)stale.push(record);
+  }
+  return {counts,stale,missing};
+ }
+}
+
+/** What the conversation shows for a child's worktree (the `run.worktree` event payload). */
+export function worktreeInfo(record:WorktreeRecord,diff?:{stat:string;patch:string;truncated:boolean;files:number}):NativeWorktreeInfo{
+ return {
+  mode:record.mode,state:record.state,branch:record.branch,dir:record.dir,repo:record.repo,base:record.base.slice(0,12),snapshot:record.snapshot,
+  files:diff?.files??record.stat?.files??0,insertions:record.stat?.insertions??0,deletions:record.stat?.deletions??0,
+  commits:record.commits.slice(0,20).map(commit=>({sha:commit.sha.slice(0,12),subject:commit.subject.slice(0,200)})),
+  ...diff?{stat:cut(diff.stat,8000),patch:diff.patch,truncated:diff.truncated}:{},
+ };
+}
+/** The lines wait_agent adds for a child that worked in a worktree. */
+export function worktreeReport(record:WorktreeRecord):string{
+ const stat=record.stat,where=record.mode==='git'?'worktree '+record.dir+' · branch '+record.branch+' · base '+short(record.base)+(record.snapshot?' (snapshot of the main tree\'s uncommitted changes)':''):'copy '+record.dir+' of '+record.repo+' (not a git repository)';
+ const commits=record.commits.length?'\ncommits: '+record.commits.slice(0,10).map(commit=>short(commit.sha)+' '+commit.subject.split('\n')[0]).join('; ')+(record.commits.length>10?'; …':''):'\ncommits: none';
+ return where+' · state '+record.state+(stat?' · changed '+stat.files+' files (+'+stat.insertions+' −'+stat.deletions+')':'')+commits+(record.note?'\nnote: '+record.note:'')+'\nNext: worktree action "diff" to review, "merge" to bring it into '+record.repo+', "remove" when done.';
+}
+/** The note a worktree child gets at the end of its task. */
+export function worktreePrompt(record:WorktreeRecord,original:string):string{
+ return '\n\n[AgentOS] You work in an isolated '+(record.mode==='git'?'git worktree '+record.dir+' on branch '+record.branch+' (a separate checkout of '+record.repo+(record.snapshot?', including the uncommitted changes it had when you started':'')+')':'copy '+record.dir+' of '+record.repo)+', so other agents working in '+record.repo+' do not collide with you. Paths under '+original+' in this task mean the same files under '+record.cwd+': read and edit them there, never in '+record.repo+'.'+(record.nodeModules.length?' node_modules is linked to the main checkout\'s: do not run package installs here.':'')+' You may commit on your branch; whatever you leave uncommitted is committed for you when you finish. Your parent reviews and merges the result.';
+}

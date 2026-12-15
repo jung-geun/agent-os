@@ -1,0 +1,84 @@
+import {describe,expect,it} from 'vitest';
+import {defaultPermissionMode,modeDecision,parsePermissionModeArg,PermissionMode,permissionModeInfo,permissionModePromptLine,permissionModes,PermissionModeUpdate,type ModeDecision,type PermissionMode as Mode} from './permission-mode.ts';
+import type {PluginRisk} from './plugin.ts';
+
+/*
+ * Every built-in tool (with the risk run-policy.ts gives it) in every mode. Columns: auto, manual (inside / outside the work folder),
+ * acceptEdits (inside / outside), plan. A = allow, C = confirm, H = hide. The risks are repeated here on purpose: a tool that changes
+ * its risk must be looked at again here (tests/integration/permission-mode.test.ts checks this list against run-policy.ts).
+ */
+type Row=[tool:string,risk:PluginRisk|null,auto:string,manual:string,acceptEdits:string,plan:string];
+const table:Row[]=[
+ ['read_file','read','A','AA','AA','A'],['list_dir','read','A','AA','AA','A'],['read_pdf','read','A','AA','AA','A'],
+ ['web_search','read','A','AA','AA','A'],['web_fetch','read','A','AA','AA','A'],['memory_search','read','A','AA','AA','A'],
+ ['session_search','read','A','AA','AA','A'],['vault_read','read','A','AA','AA','A'],['skill_read','read','A','AA','AA','A'],
+ ['chat_history','read','A','AA','AA','A'],['activity','read','A','AA','AA','A'],['todo_write','read','A','AA','AA','A'],
+ ['ask_user','read','A','AA','AA','A'],['ask_wait','read','A','AA','AA','A'],['context_compact','read','A','AA','AA','A'],
+ ['jobs','read','A','AA','AA','A'],['enable_tools','read','A','AA','AA','A'],['list_agents','read','A','AA','AA','A'],['wait_agent','read','A','AA','AA','A'],
+ ['automation_list','read','A','AA','AA','A'],
+ ['memory_remember','write-own','A','AA','AA','H'],['rename_conversation','write-own','A','AA','AA','H'],
+ ['write_file','write','A','CC','AC','H'],['edit_file','write','A','CC','AC','H'],
+ ['spawn_agent','write','A','AA','AA','H'],['resume_agent','write','A','AA','AA','H'],['cancel_agent','write','A','AA','AA','H'],
+ ['worktree','write','A','CC','CC','H'],
+ ['exec','exec','A','CC','CC','H'],['terminal','exec','A','CC','CC','H'],
+ ['browser','network','A','CC','CC','H'],['mcp__notion__search','network','A','CC','CC','H'],
+ ['agentos_settings','admin','A','CC','CC','H'],['agentos_upgrade','admin','A','CC','CC','H'],['remote_agent','admin','A','CC','CC','H'],
+ ['remote_vm','admin','A','CC','CC','H'],['automation_save','admin','A','CC','CC','H'],
+ ['unclassified_plugin_tool',null,'A','CC','CC','H'],
+];
+const letter:Record<ModeDecision,string>={allow:'A',confirm:'C',hide:'H'};
+const at=(mode:Mode,tool:string,risk:PluginRisk|null,inWorkspace?:boolean,readOnlyAction?:boolean)=>letter[modeDecision(mode,{tool,risk,inWorkspace,readOnlyAction})];
+
+describe('permission modes',()=>{
+ it('lists four modes with Korean labels, descriptions and the shortcut digits 1-4; auto is the default',()=>{
+  expect(PermissionMode.options).toEqual(['auto','manual','acceptEdits','plan']);
+  expect(permissionModes).toEqual(PermissionMode.options);
+  expect(defaultPermissionMode).toBe('auto');
+  expect(permissionModeInfo).toEqual({
+   auto:{label:'자동',description:'위험이 낮은 작업은 실행하고 나머지는 확인',shortcut:'1'},
+   manual:{label:'수동',description:'편집과 대부분의 명령 전에 확인',shortcut:'2'},
+   acceptEdits:{label:'편집 수락',description:'묻지 않고 작업 폴더 파일을 편집',shortcut:'3'},
+   plan:{label:'계획',description:'편집하기 전에 탐색하고 계획을 제시',shortcut:'4'},
+  });
+  expect(PermissionModeUpdate.safeParse({mode:'plan'}).success).toBe(true);
+  expect(PermissionModeUpdate.safeParse({mode:'bypass'}).success).toBe(false);
+  expect(PermissionModeUpdate.safeParse({mode:'auto',extra:1}).success).toBe(false);
+ });
+
+ it('decides every built-in tool in every mode as the table says',()=>{
+  for(const [tool,risk,auto,manual,edits,plan] of table){
+   const row=[at('auto',tool,risk,true),at('manual',tool,risk,true)+at('manual',tool,risk,false),at('acceptEdits',tool,risk,true)+at('acceptEdits',tool,risk,false),at('plan',tool,risk,true)];
+   expect(row,tool).toEqual([auto,manual,edits,plan]);
+   // Listing tools (nothing known about the call): only plan hides, and it hides exactly the non-read tools.
+   for(const mode of permissionModes)expect(modeDecision(mode,{tool,risk}),mode+' '+tool).toBe(mode==='plan'&&risk!=='read'?'hide':mode==='plan'||mode==='auto'||risk==='read'||risk==='write-own'||['spawn_agent','resume_agent','cancel_agent','wait_agent','list_agents'].includes(tool)?'allow':'confirm');
+  }
+ });
+
+ it('lets a read-only action through in manual and acceptEdits, never in plan; an unknown workspace answer asks',()=>{
+  for(const tool of ['terminal','agentos_settings','remote_vm','worktree'] as const){
+   const risk:PluginRisk=tool==='terminal'?'exec':tool==='worktree'?'write':'admin';
+   expect(at('manual',tool,risk,undefined,true)).toBe('A');
+   expect(at('acceptEdits',tool,risk,undefined,true)).toBe('A');
+   expect(at('plan',tool,risk,undefined,true)).toBe('H');
+  }
+  expect(at('acceptEdits','write_file','write',undefined)).toBe('C');
+  // acceptEdits only skips the card for the file tools: another write tool inside the work folder still asks.
+  expect(at('acceptEdits','worktree','write',true)).toBe('C');
+ });
+
+ it('reads /mode arguments, short forms and Korean labels',()=>{
+  expect(['auto','default','자동','1'].map(parsePermissionModeArg)).toEqual(['auto','auto','auto','auto']);
+  expect(['manual','수동','2'].map(parsePermissionModeArg)).toEqual(['manual','manual','manual']);
+  expect(['edits','acceptEdits','accept-edits','편집 수락','3'].map(parsePermissionModeArg)).toEqual(Array(5).fill('acceptEdits'));
+  expect(['plan',' PLAN ','계획','4'].map(parsePermissionModeArg)).toEqual(Array(4).fill('plan'));
+  expect(['bypass','','5','yolo'].map(parsePermissionModeArg)).toEqual([null,null,null,null]);
+ });
+
+ it('has a prompt line for every mode but auto; plan says to plan without carrying it out',()=>{
+  expect(permissionModePromptLine('auto')).toBe('');
+  expect(permissionModePromptLine('plan')).toContain('계획만 제시');
+  expect(permissionModePromptLine('plan')).toContain('명령을 실행하지 마세요');
+  expect(permissionModePromptLine('manual')).toContain('확인');
+  expect(permissionModePromptLine('acceptEdits')).toContain('작업 폴더');
+ });
+});

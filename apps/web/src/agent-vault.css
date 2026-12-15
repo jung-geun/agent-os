@@ -1,0 +1,215 @@
+/* Agent Vault: one header, the vault browser tabs (노트 · 작업 기록 · 검색 · 연결 · 상태) and 이전 저장소 as the primary tabs. */
+.vault-summary{max-width:78ch;margin:0 0 14px;color:var(--muted)}
+.vault-banner{max-width:78ch;margin:0 0 14px;padding:10px 14px;border:1px solid var(--border);border-radius:6px;background:#f6f8fa}
+.vault-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--border);margin-bottom:18px}
+.vault-tabs [role=tab]{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:10px 14px;color:var(--muted);font-weight:600;white-space:nowrap}
+.vault-tabs [role=tab][aria-selected=true]{color:inherit;border-bottom-color:var(--accent)}
+.vault-tabs [role=tab]:focus-visible,.vault-subtabs [role=tab]:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.vault-panel{min-width:0}
+.vault-panel>div>p:first-child{margin-top:0}
+.vault-panel>section>h2{margin-top:0}
+/* The views of an old store wrap onto a second row in a narrow window instead of hiding behind a sideways scroll. */
+.tabs.vault-subtabs{flex-wrap:wrap;overflow:visible;margin:12px 0 18px}
+.vault-subtabs [role=tab]{padding:8px 12px}
+
+.vault-section-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px}
+.vault-section-head h2{margin:0}
+.vault-filters{margin:14px 0 18px}
+.vault-filters label{min-width:150px}
+.vault-filters .vault-filter-wide{flex:2 1 260px}
+.vault-check{display:flex;align-items:center;gap:8px;font-weight:400;min-width:0;align-self:center}
+.vault-check input{margin:0}
+
+/* List beside the open entry; stacked when the window is narrow. */
+.vault-browse{display:grid;grid-template-columns:minmax(240px,2fr) minmax(0,3fr);gap:22px;align-items:start}
+.vault-browse-list,.vault-browse-note{min-width:0}
+@container app-window (max-width:860px){.vault-browse{grid-template-columns:minmax(0,1fr)}}
+.vault-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.vault-card{display:grid;gap:4px;width:100%;text-align:left;background:var(--surface);color:inherit;border:1px solid var(--border);border-radius:8px;padding:10px 12px;min-height:0;line-height:1.45}
+.vault-card:hover{background:#f3f6fa;filter:none}
+.vault-card[aria-current=true]{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.vault-card:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.vault-card-title{display:block;font-weight:600;overflow-wrap:anywhere}
+.vault-card-meta{display:block;color:var(--muted);font-size:13px}
+.vault-card-meta .badge{color:#253447}
+.vault-card-excerpt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;color:#344b65;font-size:13px}
+.vault-card-ref{display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.vault-pager{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px}
+.vault-pager-note{margin:10px 0 0;font-size:13px}
+
+.vault-note{min-width:0;border:1px solid var(--border);border-radius:8px;padding:16px 18px;background:var(--surface)}
+.vault-note-head{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px 14px;margin-bottom:12px}
+.vault-note-head h3{margin:0;font-size:16px;overflow-wrap:anywhere;flex:1 1 220px}
+.vault-note-actions{display:flex;flex-wrap:wrap;gap:6px}
+.vault-note-actions button{min-height:36px;padding:6px 12px;white-space:nowrap}
+.vault-facts{grid-template-columns:90px minmax(0,1fr);gap:6px 14px;margin:0 0 14px;font-size:13px}
+@container app-window (max-width:520px){.vault-facts{grid-template-columns:minmax(0,1fr)}.vault-facts dt{margin-top:6px}}
+.vault-notice{color:#1f5130}
+.vault-markdown{border-top:1px solid var(--border);padding-top:12px;overflow-wrap:anywhere;line-height:1.65;max-width:80ch}
+.vault-markdown :is(h3,h4,h5,h6){margin:16px 0 6px}
+.vault-markdown h3{font-size:15px}
+.vault-markdown :is(h4,h5,h6){font-size:14px}
+.vault-markdown p{margin:8px 0}
+.vault-markdown :is(ul,ol){padding-left:22px}
+.vault-markdown blockquote{margin:8px 0;padding:4px 12px;border-left:3px solid var(--border);color:#344b65}
+.vault-markdown code{padding:1px 4px;border-radius:3px;background:#f1f4f8}
+.vault-code{overflow-x:auto;padding:10px 12px;border-radius:6px;background:#f1f4f8;white-space:pre}
+.vault-code code{padding:0;background:none}
+.vault-wikilink{display:inline;min-height:0;padding:0;border:0;background:none;color:#1d5fa8;text-decoration:underline;text-underline-offset:2px;font:inherit;line-height:inherit;cursor:pointer;overflow-wrap:anywhere;text-align:left}
+.vault-wikilink:hover{filter:none;color:#0f4c8a}
+.vault-wikilink:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.vault-wikilink-text{color:#1d5fa8}
+.vault-note-links{margin-top:14px;border-top:1px solid var(--border);padding-top:10px}
+.vault-note-links h4,.vault-links h4{margin:0 0 6px;font-size:14px}
+.vault-link-list{margin:0;padding-left:20px;display:grid;gap:4px}
+.vault-links h3{overflow-wrap:anywhere}
+.vault-links-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+@container app-window (max-width:760px){.vault-links-columns{grid-template-columns:minmax(0,1fr)}}
+
+.vault-form{margin:12px 0 18px}
+.vault-form fieldset{display:grid;gap:14px;border:1px solid var(--border);border-radius:8px;padding:14px 16px;margin:0}
+.vault-form legend{font-weight:600;padding:0 4px}
+.vault-form textarea{width:100%;resize:vertical;font-family:inherit}
+.vault-form-actions{display:flex;flex-wrap:wrap;gap:8px}
+.vault-create{max-width:820px}
+
+.vault-counts{width:100%}
+.vault-capabilities,.vault-checks{padding-left:20px;display:grid;gap:6px;max-width:90ch}
+.vault-checks li{overflow-wrap:anywhere}
+.vault-import{margin-top:28px;border-top:1px solid var(--border);padding-top:16px}
+.vault-import h3{margin-top:0}
+.vault-import>p{max-width:78ch}
+.vault-import table{width:100%}
+
+.vault-legacy{border:1px solid var(--border);border-radius:8px;margin:12px 0;background:var(--surface)}
+.vault-legacy>summary{cursor:pointer;padding:12px 16px;font-weight:600}
+.vault-legacy>summary:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.vault-legacy[open]>summary{border-bottom:1px solid var(--border)}
+.vault-legacy-body{padding:4px 16px 16px;min-width:0}
+
+/* 그래프: filters, counts and legend above the canvas; the opened entry beside it (below it in a narrow window). */
+.vault-graph-intro{max-width:80ch}
+.vault-graph-filters fieldset.vault-graph-checks{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;border:1px solid var(--border);border-radius:6px;padding:6px 12px;margin:0;min-width:0}
+.vault-graph-checks legend{padding:0 4px;font-size:13px;font-weight:600}
+.vault-graph-filters output{font-variant-numeric:tabular-nums;font-weight:400}
+.vault-graph-filters input[type=range]{width:100%}
+.vault-graph-found,.vault-graph-focus{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;overflow-wrap:anywhere}
+.vault-graph-focus code{overflow-wrap:anywhere}
+.vault-graph-summary{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin-bottom:8px}
+.vault-graph-counts{margin:0}
+.vault-graph-warning{margin:0 0 8px;padding:8px 12px;border:1px solid #d9b86c;border-radius:6px;background:#fff8e6;color:#5c4100}
+.vault-graph-legend{display:flex;flex-wrap:wrap;gap:6px 24px;margin:4px 0 12px;font-size:13px}
+.vault-graph-legend ul{display:flex;flex-wrap:wrap;gap:6px 14px;list-style:none;margin:0;padding:0}
+.vault-graph-legend li{display:flex;align-items:center;gap:6px}
+.vault-graph-browse{grid-template-columns:minmax(0,3fr) minmax(260px,2fr)}
+@container app-window (max-width:860px){.vault-graph-browse{grid-template-columns:minmax(0,1fr)}}
+.vault-graph{position:relative;min-width:0;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface)}
+.vault-graph-svg{display:block;max-width:100%;touch-action:none;cursor:grab;user-select:none}
+.vault-graph-svg:active{cursor:grabbing}
+.vault-graph-bg{fill:#fbfcfe}
+.vault-graph-zoom{position:absolute;top:8px;right:8px;display:flex;gap:4px}
+.vault-graph-zoom button{min-width:36px;min-height:36px;padding:4px 10px;background:var(--surface)}
+.vault-node-shape{stroke:#fff;stroke-width:1.5px}
+.vault-node-knowledge{fill:#2368ad}
+.vault-node-note{fill:#1f7a4d}
+.vault-node-log{fill:#8a5a00}
+.vault-graph-node{cursor:pointer}
+.vault-graph-node:hover .vault-node-shape,.vault-highlight .vault-node-shape{stroke:#14202e;stroke-width:2.5px}
+.vault-opened .vault-node-shape{stroke:#b3323d;stroke-width:3px}
+.vault-graph-label{fill:#1b2a3a;font-size:12px;paint-order:stroke;stroke:#fbfcfe;stroke-width:3px;stroke-linejoin:round;pointer-events:none}
+.vault-edge{stroke:#5b6a7a;fill:none}
+.vault-edge-link{stroke:#41556b}
+.vault-edge-replaces{stroke:#b3323d;stroke-dasharray:6 3}
+.vault-edge-tag{stroke:#8a6d00;stroke-dasharray:2 3}
+.vault-edge-similar{stroke:#7d93ab;opacity:.85}
+.vault-arrow-head{fill:#b3323d}
+.vault-dim{opacity:.18}
+.vault-graph-list{gap:10px}
+.vault-graph-item{display:grid;gap:6px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--surface)}
+.vault-graph-item-head{display:grid;gap:2px}
+.vault-graph-item-head .vault-wikilink{font-weight:600}
+.vault-graph-neighbours{margin:0;padding-left:18px;display:grid;gap:2px;font-size:13px;overflow-wrap:anywhere}
+.vault-graph-focus-button{justify-self:start}
+/* 그래프 (지도·이웃·요약): path, more filters, one-line notices, hit areas, hollow replaced entries, the hub pane. */
+.vault-graph-crumbs{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin:0 0 4px}
+.vault-graph-crumbs ol{display:flex;flex-wrap:wrap;align-items:center;gap:4px;list-style:none;margin:0;padding:0;font-size:14px;min-width:0}
+.vault-graph-crumbs li{display:flex;align-items:center;gap:4px;overflow-wrap:anywhere}
+.vault-graph-crumbs li+li::before{content:'›';color:var(--muted)}
+.vault-graph-crumbs [aria-current=page]{font-weight:600;text-decoration:none;color:inherit}
+.vault-graph-more{flex:1 1 100%;min-width:0}
+.vault-graph-more>summary{cursor:pointer;font-size:13px;font-weight:600;width:max-content}
+.vault-graph-more-body{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:8px}
+.vault-graph-summary-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.vault-graph-notices{position:relative;font-size:13px}
+.vault-graph-notices>summary{cursor:pointer;color:#5c4100;padding:6px 10px;border:1px solid #d9b86c;border-radius:6px;background:#fff8e6}
+.vault-graph-notices ul{position:absolute;right:0;z-index:5;width:min(440px,80vw);margin:6px 0 0;padding:10px 14px 10px 28px;border:1px solid #d9b86c;border-radius:6px;background:#fffdf6;color:#3d2c00;display:grid;gap:6px;box-shadow:0 4px 14px rgba(20,32,46,.12)}
+.vault-node-hit{fill:transparent;stroke:none}
+.vault-node-hollow{fill:#fff;stroke-width:2.2px}
+.vault-node-legend{fill:#6b7a8c;stroke:#fff}
+.vault-node-legend.vault-node-hollow{fill:#fff;stroke:#6b7a8c}
+.vault-graph-label-area{font-weight:600}
+.vault-edge-area{stroke:#5b7896}
+.vault-graph-edges .vault-dim{opacity:.25}
+.vault-legend-name{max-width:22ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vault-graph-area-facts{margin:0;font-size:13px;overflow-wrap:anywhere}
+.vault-graph-close{margin-top:10px}
+.vault-graph-neighbourhood h5{margin:10px 0 4px;font-size:13px}
+.vault-graph-neighbourhood-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
+.vault-graph-neighbourhood-head h4{margin:0}
+.vault-hub-counts{margin:0 0 8px}
+.vault-hub-tags{margin:0 0 10px}
+.vault-hub-section{border-top:1px solid var(--border);padding-top:8px;margin-top:10px}
+.vault-hub-section h4{margin:0 0 6px;font-size:14px}
+.vault-hub-list{margin:0;padding-left:18px;display:grid;gap:6px;overflow-wrap:anywhere}
+.vault-hub-excerpt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#344b65;font-size:13px}
+.vault-hub-note{margin:12px 0 0;font-size:13px}
+
+/* 외부 Vault 가져오기: drop zone and folder picker, the local preview, upload progress, options, the dry-run plan and the result. */
+.vault-upload-intro{max-width:80ch}
+.vault-dropzone{display:grid;gap:10px;justify-items:start;border:2px dashed #9fb0c2;border-radius:10px;padding:18px 20px;margin:14px 0;background:#f8fafc}
+.vault-dropzone p{margin:0;font-weight:600}
+.vault-dropzone-active{border-color:var(--accent);background:#eef5fc}
+.vault-dropzone small{color:var(--muted);max-width:80ch}
+.vault-upload-pick{display:grid;gap:6px;font-weight:600;min-width:0;max-width:100%}
+.vault-upload-pick input{max-width:100%;font:inherit}
+.vault-upload-preview,.vault-upload-plan,.vault-upload-result{border:1px solid var(--border);border-radius:8px;padding:14px 16px;margin:14px 0;background:var(--surface);min-width:0}
+.vault-upload-preview h3,.vault-upload-plan h3,.vault-upload-result h3{margin:0 0 10px;font-size:15px;overflow-wrap:anywhere}
+.vault-upload-skipped{margin:0 0 12px}
+.vault-upload-skipped summary{cursor:pointer;font-weight:600}
+.vault-upload-skipped ul{margin:8px 0 0;padding-left:20px;display:grid;gap:4px;overflow-wrap:anywhere}
+.vault-upload-progress{display:grid;gap:8px;margin:14px 0}
+.vault-upload-progress progress{width:100%;height:14px}
+.vault-upload-table{width:100%}
+.vault-upload-table td{overflow-wrap:anywhere}
+.vault-upload .vault-facts dd{overflow-wrap:anywhere}
+/* Stacked into cards (table-stack-early), the caption is an ordinary heading line above them. */
+@container app-window (max-width:760px){.vault-upload-table caption{display:block;text-align:left}}
+
+.vault-upload-modes{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
+.vault-path-form input{width:min(100%,520px);font:inherit}
+.vault-upload-report{border:1px solid var(--border);border-radius:8px;padding:12px 16px;margin:14px 0;background:var(--surface);min-width:0}
+.vault-upload-report h3{margin:0 0 8px;font-size:15px}
+.vault-upload-report code{overflow-wrap:anywhere}
+
+/* ---- 외부 Vault 가져오기 (upload/import): archive pick, conflict step, background apply progress. Owned by the import work. ---- */
+.vault-upload-picks{display:flex;flex-wrap:wrap;gap:12px 28px;min-width:0;max-width:100%}
+.vault-archive-pick{display:grid;gap:6px;font-weight:600;min-width:0;max-width:100%}
+.vault-archive-pick input{max-width:100%;font:inherit}
+.vault-upload-names{margin:8px 0 0;overflow-wrap:anywhere;line-height:1.6}
+.vault-upload-next{margin:14px 0}
+.vault-upload-next p{margin:0 0 8px}
+.vault-conflicts{display:grid;gap:10px;margin:12px 0;min-width:0}
+.vault-conflict-box{display:grid;gap:10px;border:1px solid #d9b86c;border-radius:8px;padding:12px 16px;margin:0;background:#fffdf6;min-width:0}
+.vault-conflict-box legend{font-weight:600;padding:0 4px;overflow-wrap:anywhere}
+.vault-conflict-all{display:grid;gap:6px}
+.vault-conflict-all .vault-check{align-items:flex-start}
+.vault-conflict-all .vault-check span{overflow-wrap:anywhere}
+.vault-conflict-counts{margin:0;font-size:13px}
+.vault-conflict-table select{max-width:100%}
+.vault-job{border:1px solid var(--border);border-radius:8px;padding:12px 16px;background:var(--surface);min-width:0}
+.vault-job label{overflow-wrap:anywhere}
+.vault-job small{overflow-wrap:anywhere}
+.vault-job-steps{display:flex;flex-wrap:wrap;gap:4px 8px;list-style:none;margin:0;padding:0;font-size:13px}
+.vault-job-steps li{padding:2px 10px;border:1px solid var(--border);border-radius:999px;color:var(--muted)}
+.vault-job-steps .vault-job-done{color:#1f5130;border-color:#9cc7aa;background:#f0f8f2}
+.vault-job-steps .vault-job-current{color:inherit;border-color:var(--accent);font-weight:600}

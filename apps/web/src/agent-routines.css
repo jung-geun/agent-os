@@ -1,0 +1,14 @@
+.agent-routines{min-width:0;overflow-wrap:anywhere}
+.agent-routines>p{max-width:75ch}
+.agent-routines table{min-width:760px}
+.agent-routines td{vertical-align:top}
+.agent-routines td .actions{flex-wrap:wrap}
+.agent-routines form{display:block}
+.agent-routines .routine-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;border:0;padding:0;margin:0;min-width:0}
+.agent-routines .routine-wide{grid-column:1/-1;min-width:0}
+.agent-routines .routine-review{display:flex;align-items:flex-start;gap:8px}
+.agent-routines .routine-review input{width:auto;flex:none}
+.agent-routines pre{max-height:320px;max-width:100%;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.agent-routines select,.agent-routines textarea,.agent-routines input{min-width:0;max-width:100%}
+@container (max-width:600px){.agent-routines .routine-fields{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:600px){.agent-routines .routine-fields{grid-template-columns:minmax(0,1fr)}}

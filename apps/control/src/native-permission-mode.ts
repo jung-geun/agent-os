@@ -1,0 +1,102 @@
+import {AppError} from '@agent-os/contracts';
+import {defaultPermissionMode,modeDecision,PermissionMode,permissionModeInfo,permissionModeLabel,type ModeDecision} from '@agent-os/contracts/permission-mode';
+import type {PluginRisk} from '@agent-os/contracts/plugin';
+import {toolRisk} from './run-policy.ts';
+import {pathInWorkspace} from './native-safety.ts';
+
+/*
+ * Tool permission modes (packages/contracts/src/permission-mode.ts) on the server: the owner's default (`agent.permissionMode`,
+ * PrivateStore file native-permission-mode.json), the judgement of one tool call with its arguments, and the texts of the
+ * confirmation card and the refusal. NativeAgentService applies it after the run policy (allowTool) and beside the provenance
+ * rule (taint): a mode only ever adds a card or hides a tool, so the stricter of the two always wins.
+ */
+
+interface Store {get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}
+export const permissionModeFile='native-permission-mode.json';
+
+/** The owner's default mode for conversations that never chose one (auto when unset or unreadable). */
+export async function readDefaultPermissionMode(store:Pick<Store,'get'>):Promise<PermissionMode>{
+ try{
+  const parsed=PermissionMode.safeParse((JSON.parse(await store.get(permissionModeFile)??'{}') as {mode?:unknown}).mode);
+  return parsed.success?parsed.data:defaultPermissionMode;
+ }catch{return defaultPermissionMode;}
+}
+export async function writeDefaultPermissionMode(store:Pick<Store,'set'>,mode:PermissionMode):Promise<void>{
+ await store.set(permissionModeFile,JSON.stringify({mode}));
+}
+/** A stored session value (`native_sessions.permission_mode`), or null when the conversation follows the default. */
+export function storedPermissionMode(value:unknown):PermissionMode|null{
+ const parsed=PermissionMode.safeParse(value);
+ return parsed.success?parsed.data:null;
+}
+
+const modeValues=Object.entries(permissionModeInfo).map(([mode,info])=>mode+' ('+info.label+')').join(' | ');
+/** The `agent.permissionMode` row of the agentos_settings catalogue: the console owner's alone. */
+export function permissionModeSettingRows(store:Store){
+ return [{
+  key:'agent.permissionMode',group:'에이전트',
+  description:'새 대화와 모드를 고르지 않은 대화의 도구 실행 권한 모드. auto: 지금처럼 실행(안전 확인은 safety.taintConfirm), manual: 파일 편집과 대부분의 명령 전에 요청자 확인, acceptEdits: 작업 폴더 안 편집은 바로·명령과 작업 폴더 밖 쓰기는 확인, plan: 읽기 도구만으로 탐색하고 계획만 제시. 대화마다 입력창의 칩이나 /mode로 바꿉니다. 하위 에이전트는 부모 대화의 모드를 따르고, 역할 정책보다 권한을 늘리지 않습니다. 다음 도구 호출부터 적용.',
+  values:modeValues+', 기본 auto',who:'owner' as const,
+  read:async()=>readDefaultPermissionMode(store),
+  parse:(input:unknown)=>{
+   const parsed=PermissionMode.safeParse(typeof input==='string'?input.trim():input);
+   if(!parsed.success)throw new AppError('invalid_input','auto, manual, acceptEdits, plan 중 하나여야 합니다.',422);
+   return parsed.data;
+  },
+  write:async(value:unknown)=>{await writeDefaultPermissionMode(store,value as PermissionMode);},
+ }];
+}
+
+const readOnlyActions:Readonly<Record<string,ReadonlySet<string>>>={
+ terminal:new Set(['list','read','wait']),
+ agentos_settings:new Set(['list','get','history']),
+ remote_vm:new Set(['list','status','options']),
+ remote_agent:new Set(['list','status','read','logs','log','show']),
+ worktree:new Set(['list','diff','status']),
+};
+const actionOf=(input:Record<string,unknown>)=>typeof input.action==='string'?input.action:undefined;
+const short=(value:unknown,max=160)=>{const text=typeof value==='string'?value:JSON.stringify(value)??'';return text.replace(/\s+/g,' ').trim().slice(0,max);};
+
+export interface ModeCall{decision:ModeDecision;mode:PermissionMode;tool:string;risk:PluginRisk|null;summary:string}
+/**
+ * What `mode` does with one call of `tool` with `args` (the work folder `root` decides whether a file edit is inside it). A spawn_agent
+ * child on a vendor CLI runs that CLI's own tools, which the mode cannot see, so it counts as running a command.
+ */
+export function modeCall(mode:PermissionMode,tool:string,args:unknown,context:{root:string;pluginRisks?:ReadonlyMap<string,PluginRisk>}):ModeCall{
+ const input=(args&&typeof args==='object'?args:{}) as Record<string,unknown>;
+ const externalChild=tool==='spawn_agent'&&typeof input.engine==='string'&&input.engine!=='native';
+ const risk=externalChild?'exec':toolRisk(tool,context.pluginRisks);
+ const action=actionOf(input);
+ const readOnlyAction=action!==undefined&&readOnlyActions[tool]?.has(action)===true;
+ const inWorkspace=tool==='write_file'||tool==='edit_file'?pathInWorkspace(context.root,input.path)===true:undefined;
+ const decision=modeDecision(mode,{tool:externalChild?'spawn_agent:cli':tool,risk,inWorkspace,readOnlyAction});
+ const summary=tool==='exec'?short(input.command):tool==='write_file'||tool==='edit_file'?short(input.path)+(inWorkspace?'':' (작업 폴더 밖)'):tool==='terminal'?short(input.input??input.command??action):externalChild?short(input.engine)+' CLI 하위 에이전트':action?tool+' '+action:tool;
+ return {decision,mode,tool,risk,summary};
+}
+/** Hidden tools of a mode, judged by name alone (choosing the tools a run is offered). */
+export function modeHiddenTools(mode:PermissionMode,names:readonly string[],pluginRisks?:ReadonlyMap<string,PluginRisk>):Set<string>{
+ return new Set(names.filter(name=>modeDecision(mode,{tool:name,risk:toolRisk(name,pluginRisks)})==='hide'));
+}
+
+const what=(call:ModeCall)=>call.tool==='write_file'||call.tool==='edit_file'?'파일 편집':call.risk==='exec'?'명령 실행':call.risk==='network'?'외부 송신':call.risk==='admin'?'설정·원격 작업':'작업';
+/** The text of the confirmation card (fits the 300-character question with its tag). */
+export function modeConfirmText(call:ModeCall,taintText?:string):string{
+ const head='권한 모드 "'+permissionModeLabel(call.mode)+'": '+what(call)+' 전에 확인합니다 — '+call.tool+(call.summary&&call.summary!==call.tool?': '+call.summary:'');
+ return taintText?head.slice(0,140)+' / '+taintText:head;
+}
+/** The tool error the model gets when the mode hides the tool. */
+export function modeBlockedReason(call:Pick<ModeCall,'mode'|'tool'>):string{
+ return call.mode==='plan'
+  ?'"'+call.tool+'" is not available in plan mode (권한 모드: 계획). Explore with read-only tools and present a plan; do not change files or run commands. The requester switches to another mode to carry it out.'
+  :'"'+call.tool+'" is not available in the current permission mode ('+permissionModeLabel(call.mode)+').';
+}
+export function modeRefusedReason(answer:'refused'|'timeout',call:Pick<ModeCall,'mode'>):string{
+ return answer==='refused'
+  ?'The requester did not approve this call (권한 모드: '+permissionModeLabel(call.mode)+'); do not run it another way. Tell them what you wanted to do and why.'
+  :'Nobody approved this call in time (권한 모드: '+permissionModeLabel(call.mode)+'), so it was not run. Do not run it another way; tell the requester what you wanted to do and ask them to confirm.';
+}
+/** The answer of `/mode` without an argument, and after a change. */
+export function modeCommandText(mode:PermissionMode,own:boolean):string{
+ const list=(Object.keys(permissionModeInfo) as PermissionMode[]).map(item=>'- `'+(item==='acceptEdits'?'edits':item)+'` '+permissionModeInfo[item].label+' — '+permissionModeInfo[item].description+(item===mode?' ← 사용 중':'')).join('\n');
+ return '이 대화의 권한 모드: **'+permissionModeLabel(mode)+'**'+(own?'':' (기본값)')+'\n'+list+'\n\n`/mode auto|manual|edits|plan`으로 바꿉니다. 하위 에이전트도 이 모드를 따릅니다. 위험한 작업을 묻는 안전 확인 자체는 설정 safety.taintConfirm에서 정합니다.';
+}

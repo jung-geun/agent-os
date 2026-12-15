@@ -1,0 +1,281 @@
+import {spawn,type ChildProcess} from 'node:child_process';
+import {stat} from 'node:fs/promises';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {SSEClientTransport} from '@modelcontextprotocol/sdk/client/sse.js';
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {ReadBuffer,serializeMessage} from '@modelcontextprotocol/sdk/shared/stdio.js';
+import type {Transport} from '@modelcontextprotocol/sdk/shared/transport.js';
+import {ErrorCode,McpError,type CallToolResult,type JSONRPCMessage,type Tool} from '@modelcontextprotocol/sdk/types.js';
+import {mcpLimits,type McpServerState,type McpServerStatus,type McpServerStored} from '@agent-os/contracts/mcp-servers';
+import {resolveSecretRecord} from './secret-ref.ts';
+
+/*
+ * Talking to the owner's MCP servers (configuration: mcp-servers.ts; agent tools: mcp-tools.ts). A server is started or connected
+ * lazily on first use, its tool list is cached (and kept across restarts by the caller), a failed connection is retried with an
+ * exponential backoff, an idle connection is closed after 10 minutes and every call has a time limit. A stdio server runs in its own
+ * process group with a minimal environment (none of Control's credentials) so stopping it stops everything it started.
+ */
+
+const stderrKeep=4096;
+const killGraceMs=2000;
+const backoffBaseMs=2000,backoffMaxMs=5*60_000;
+/** Control's environment carries credentials; a stdio server gets only these, plus what the owner configured for it. */
+const passedEnv=['PATH','LANG','LC_ALL','LC_CTYPE','TMPDIR','USER','LOGNAME','SHELL','TZ'] as const;
+
+export function stdioEnvironment(configured:Record<string,string>):Record<string,string>{
+ const env:Record<string,string>={HOME:homedir(),PATH:'/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin'};
+ for(const name of passedEnv){const value=process.env[name];if(value)env[name]=value;}
+ return {...env,...configured};
+}
+const expandHome=(path:string)=>path==='~'?homedir():path.startsWith('~/')?join(homedir(),path.slice(2)):path;
+const short=(text:string,max=300)=>{const clean=text.replace(/\s+/g,' ').trim();return clean.length>max?clean.slice(0,max-1)+'…':clean;};
+export const errorText=(error:unknown)=>{
+ if(error instanceof McpError&&error.code===ErrorCode.RequestTimeout)return '시간 제한 안에 응답하지 않았습니다';
+ return short(error instanceof Error?error.message:String(error));
+};
+
+/**
+ * stdio transport of the MCP SDK, but the server is the leader of its own process group: close() sends SIGTERM to the whole group,
+ * then SIGKILL to whatever is left after a grace period, so helpers the server started (npx, uvx, a shell) never outlive it.
+ */
+export class ProcessGroupStdioTransport implements Transport{
+ onclose?:()=>void;onerror?:(error:Error)=>void;onmessage?:(message:JSONRPCMessage)=>void;
+ private child:ChildProcess|undefined;
+ private readonly buffer=new ReadBuffer();
+ private tail='';
+ private finished=false;
+ private exited:Promise<void>|undefined;
+ constructor(private readonly params:{command:string;args:string[];cwd:string;env:Record<string,string>}){}
+ get pid(){return this.child?.pid;}
+ /** The end of what the server wrote to stderr, for error messages. */
+ get stderr(){return this.tail;}
+ start():Promise<void>{
+  return new Promise((resolve,reject)=>{
+   const child=spawn(this.params.command,this.params.args,{cwd:this.params.cwd,env:this.params.env,detached:true,stdio:['pipe','pipe','pipe'],windowsHide:true});
+   this.child=child;
+   this.exited=new Promise(done=>child.once('exit',()=>done()));
+   child.once('error',error=>{reject(error);this.onerror?.(error);void this.finish();});
+   child.once('spawn',()=>resolve());
+   child.once('exit',()=>{void this.finish();});
+   child.stdout!.on('data',(chunk:Buffer)=>{
+    this.buffer.append(chunk);
+    for(;;){
+     let message:JSONRPCMessage|null;
+     // A line that is not JSON-RPC (a server logging to stdout) is skipped; the line is consumed either way.
+     try{message=this.buffer.readMessage();}catch{continue;}
+     if(!message)break;
+     this.onmessage?.(message);
+    }
+   });
+   child.stderr!.on('data',(chunk:Buffer)=>{this.tail=(this.tail+chunk.toString('utf8')).slice(-stderrKeep);});
+   child.stdin!.on('error',()=>undefined);
+  });
+ }
+ send(message:JSONRPCMessage):Promise<void>{
+  return new Promise((resolve,reject)=>{
+   const stdin=this.child?.stdin;
+   if(!stdin||this.finished||!stdin.writable)return reject(new Error('MCP 서버 프로세스가 실행 중이 아닙니다.'));
+   if(stdin.write(serializeMessage(message)))resolve();else stdin.once('drain',()=>resolve());
+  });
+ }
+ private signalGroup(signal:NodeJS.Signals){
+  const pid=this.child?.pid;
+  if(pid===undefined)return;
+  try{process.kill(-pid,signal);}catch{/* the group is gone */}
+ }
+ private async finish(){
+  if(this.finished)return;
+  this.finished=true;
+  // The server is gone (or going): whatever it left behind in its group goes with it.
+  this.signalGroup('SIGTERM');
+  setTimeout(()=>this.signalGroup('SIGKILL'),killGraceMs).unref();
+  this.buffer.clear();
+  this.onclose?.();
+ }
+ async close(){
+  const child=this.child;
+  if(!child)return;
+  try{child.stdin?.end();}catch{/* already closed */}
+  this.signalGroup('SIGTERM');
+  const exited=await Promise.race([this.exited!.then(()=>true),new Promise<boolean>(done=>setTimeout(()=>done(false),killGraceMs).unref())]);
+  // Children of the server can outlive a server that exited at SIGTERM; SIGKILL reaches every member left in the group.
+  this.signalGroup('SIGKILL');
+  if(!exited)await Promise.race([this.exited,new Promise(done=>setTimeout(done,1000).unref())]);
+  await this.finish();
+ }
+}
+
+export interface CachedTools {tools:Tool[];server:{name:string;version:string}|null;at:string}
+export interface RuntimeHooks {
+ /** Keeps a freshly listed tool list (persisted by mcp-servers.ts so the next start does not have to start the server). */
+ saveTools(id:string,cache:CachedTools):void;
+ loadTools(id:string):CachedTools|undefined;
+ now?:()=>number;
+ idleStopMs?:number;
+}
+
+interface Live {client:Client;transport:Transport;closing:boolean}
+/** One configured server: its connection (when open), backoff after failures and the last tool list. */
+export class McpConnection{
+ private live:Promise<Live>|undefined;
+ private opened:Live|undefined;
+ private failures=0;
+ private retryAt=0;
+ private lastError:string|null=null;
+ private lastUsed=0;
+ private inflight=0;
+ private checkedAt:string|null=null;
+ private listing:Promise<CachedTools>|undefined;
+ constructor(readonly config:McpServerStored,private readonly hooks:RuntimeHooks){}
+ private now(){return this.hooks.now?.()??Date.now();}
+ get connected(){return !!this.opened&&!this.opened.closing;}
+ get busy(){return this.inflight>0;}
+ get idleFor(){return this.now()-this.lastUsed;}
+ get pid(){return this.opened?.transport instanceof ProcessGroupStdioTransport?this.opened.transport.pid:undefined;}
+
+ status():McpServerStatus{
+  const cache=this.hooks.loadTools(this.config.id);
+  const state:McpServerState=!this.config.enabled?'off':this.connected?'connected':this.live?'connecting':this.lastError?'error':'idle';
+  return {state,detail:state==='off'?null:this.lastError??(cache?.server?cache.server.name+' '+cache.server.version:null),toolCount:null,serverToolCount:cache?cache.tools.length:null,checkedAt:this.checkedAt??cache?.at??null,server:cache?.server??null};
+ }
+
+ /** Opens the connection (starting a stdio server) unless it is open; fails fast while a backoff after a failure runs. */
+ connect(options:{timeoutMs?:number;signal?:AbortSignal}={}):Promise<Live>{
+  if(this.live)return this.live;
+  const wait=this.retryAt-this.now();
+  if(wait>0)return Promise.reject(new Error((this.lastError??'연결 실패')+' (다시 시도까지 '+Math.ceil(wait/1000)+'초)'));
+  const attempt=this.open(options);
+  this.live=attempt;
+  attempt.then(live=>{this.opened=live;this.failures=0;this.retryAt=0;this.lastError=null;},error=>{
+   if(this.live===attempt)this.live=undefined;
+   this.failures++;this.retryAt=this.now()+Math.min(backoffBaseMs*2**(this.failures-1),backoffMaxMs);
+   this.lastError=errorText(error);
+  });
+  return attempt;
+ }
+ private async open(options:{timeoutMs?:number;signal?:AbortSignal}):Promise<Live>{
+  const config=this.config;
+  let transport:Transport;
+  if(config.transport==='stdio'){
+   const cwd=config.cwd?expandHome(config.cwd):homedir();
+   if(!(await stat(cwd).catch(()=>undefined))?.isDirectory())throw new Error('작업 디렉터리가 없습니다: '+cwd);
+   // Configured values may be SecretRefs (env:, file:, keychain:, op://): resolved for this start only, never stored or shown.
+   transport=new ProcessGroupStdioTransport({command:expandHome(config.command),args:config.args,cwd,env:stdioEnvironment(await resolveSecretRecord(config.env,'환경 변수'))});
+  }else{
+   const init={headers:await resolveSecretRecord(config.headers,'헤더')};
+   transport=config.transport==='http'?new StreamableHTTPClientTransport(new URL(config.url),{requestInit:init}):new SSEClientTransport(new URL(config.url),{requestInit:init});
+  }
+  const client=new Client({name:'agentos-native-agent',version:'1'},{capabilities:{}});
+  const live:Live={client,transport,closing:false};
+  try{
+   await client.connect(transport,{timeout:options.timeoutMs??Math.min(config.timeoutMs,30_000),...options.signal?{signal:options.signal}:{}});
+  }catch(error){
+   const stderr=transport instanceof ProcessGroupStdioTransport?short(transport.stderr,300):'';
+   live.closing=true;
+   await transport.close().catch(()=>undefined);
+   const reason=errorText(error);
+   throw new Error(reason==='Connection closed'&&config.transport==='stdio'?'MCP 서버 프로세스가 초기화 중에 종료되었습니다'+(stderr?': '+stderr:''):reason+(stderr?' — stderr: '+stderr:''));
+  }
+  // Set after connect: the SDK sets its own handler while connecting and calls this one from it.
+  const previous=transport.onclose;
+  transport.onclose=()=>{
+   previous?.();
+   if(this.opened===live){this.opened=undefined;this.live=undefined;}
+   if(!live.closing)this.lastError='연결이 끊어졌습니다. 다음에 쓸 때 다시 연결합니다.';
+  };
+  this.lastUsed=this.now();
+  return live;
+ }
+
+ /** The last tool list (this process or an earlier one), without asking the server. */
+ cached():CachedTools|null{return this.hooks.loadTools(this.config.id)??null;}
+ /** The server's tools: listed again when connected (or when `start`), else the cached list; null when never listed. */
+ async tools(options:{start:boolean;timeoutMs:number}):Promise<CachedTools|null>{
+  if(!this.connected&&!options.start)return this.hooks.loadTools(this.config.id)??null;
+  this.listing??=(async()=>{
+   try{
+    const {client}=await this.connect({timeoutMs:options.timeoutMs});
+    const tools:Tool[]=[];let cursor:string|undefined;
+    for(let page=0;page<20&&tools.length<mcpLimits.maxToolsPerServer;page++){
+     const result=await client.listTools(cursor?{cursor}:undefined,{timeout:Math.max(options.timeoutMs,5000)});
+     tools.push(...result.tools);
+     cursor=result.nextCursor;if(!cursor)break;
+    }
+    const version=client.getServerVersion();
+    const cache={tools:tools.slice(0,mcpLimits.maxToolsPerServer),server:version?{name:String(version.name).slice(0,120),version:String(version.version).slice(0,60)}:null,at:new Date(this.now()).toISOString()};
+    this.checkedAt=cache.at;this.lastUsed=this.now();
+    this.hooks.saveTools(this.config.id,cache);
+    return cache;
+   }finally{this.listing=undefined;}
+  })();
+  return this.listing;
+ }
+
+ async call(name:string,args:Record<string,unknown>,signal?:AbortSignal):Promise<CallToolResult>{
+  this.inflight++;this.lastUsed=this.now();
+  const limit=this.config.timeoutMs,started=this.now();
+  try{
+   const {client}=await this.connect({timeoutMs:Math.min(limit,30_000),...signal?{signal}:{}});
+   // First use after a restart: the cached tool list is refreshed in the background once the server is up.
+   if(!this.checkedAt)void this.tools({start:false,timeoutMs:10_000}).catch(()=>undefined);
+   const left=Math.max(1000,limit-(this.now()-started));
+   const result=await client.callTool({name,arguments:args},undefined,{timeout:left,maxTotalTimeout:left,...signal?{signal}:{}});
+   return result as CallToolResult;
+  }catch(error){
+   if(error instanceof McpError&&error.code===ErrorCode.RequestTimeout)throw new Error('MCP 도구 '+name+'이(가) '+Math.round(limit/1000)+'초 안에 응답하지 않아 중단했습니다.');
+   throw error;
+  }finally{this.inflight--;this.lastUsed=this.now();}
+ }
+
+ async close(){
+  const pending=this.live;
+  this.live=undefined;
+  const live=this.opened??await pending?.catch(()=>undefined);
+  this.opened=undefined;
+  if(!live)return;
+  live.closing=true;
+  await live.client.close().catch(()=>undefined);
+  await live.transport.close().catch(()=>undefined);
+ }
+}
+
+/** Every configured server's connection, kept in step with the configuration, with the idle sweep. */
+export class McpRuntime{
+ private readonly connections=new Map<string,McpConnection>();
+ private readonly sweep:NodeJS.Timeout;
+ constructor(private readonly hooks:RuntimeHooks){
+  this.sweep=setInterval(()=>void this.stopIdle(),30_000);
+  this.sweep.unref();
+ }
+ /** Applies the configuration: a changed, removed or switched-off server is disconnected (its process stopped). */
+ async configure(servers:readonly McpServerStored[]){
+  const wanted=new Map(servers.map(server=>[server.id,server]));
+  const stopping:Promise<void>[]=[];
+  for(const [id,connection] of this.connections){
+   const next=wanted.get(id);
+   if(!next||JSON.stringify(next)!==JSON.stringify(connection.config)){this.connections.delete(id);stopping.push(connection.close());}
+  }
+  for(const server of servers)if(!this.connections.has(server.id))this.connections.set(server.id,new McpConnection(server,this.hooks));
+  await Promise.all(stopping);
+ }
+ get(id:string){return this.connections.get(id);}
+ all(){return [...this.connections.values()];}
+ /** Closes connections nobody used for the idle period (stdio servers stop; the next use starts them again). */
+ async stopIdle(){
+  const idle=this.hooks.idleStopMs??mcpLimits.idleStopMs;
+  await Promise.all(this.all().filter(connection=>connection.connected&&!connection.busy&&connection.idleFor>=idle).map(connection=>connection.close()));
+ }
+ /** A fresh connection to `config` that lists its tools and is closed again: the owner's connection test. */
+ async test(config:McpServerStored):Promise<CachedTools>{
+  const probe=new McpConnection(config,{...this.hooks,saveTools:()=>undefined,loadTools:()=>undefined});
+  try{
+   const result=await probe.tools({start:true,timeoutMs:Math.min(config.timeoutMs,30_000)});
+   if(!result)throw new Error('도구 목록을 받지 못했습니다.');
+   this.hooks.saveTools(config.id,result);
+   return result;
+  }finally{await probe.close();}
+ }
+ async close(){clearInterval(this.sweep);const all=this.all();this.connections.clear();await Promise.all(all.map(connection=>connection.close()));}
+}

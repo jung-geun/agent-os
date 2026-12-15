@@ -1,0 +1,95 @@
+/* Authentication shares the desktop's blue-hour landscape, not its app chrome. */
+.os-login {
+ --login-sky:#102e51;
+ --login-horizon:#467b9c;
+ --login-water:#234d6b;
+ --login-shore:#163b55;
+ --login-reflection:#80b0bd;
+ --login-secondary:#fdfeff;
+ position:relative;
+ isolation:isolate;
+ display:flex;
+ flex-direction:column;
+ align-items:center;
+ min-height:100dvh;
+ padding:0 32px;
+ overflow:hidden;
+ color:#fff;
+ color-scheme:dark;
+ font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;
+ font-size:14px;
+ line-height:1.6;
+ background:linear-gradient(180deg,var(--login-sky) 0%,var(--login-horizon) 65%,var(--login-water) 65.2%,var(--login-water) 100%);
+ scrollbar-color:#80b0bd #163b55;
+}
+.os-login::before,.os-login::after {content:"";position:absolute;z-index:-1;pointer-events:none}
+.os-login::before {inset:52% 0 0;background:var(--login-shore);clip-path:polygon(0 36%,34% 32%,60% 19%,77% 24%,100% 0,100% 100%,0 100%);opacity:.72}
+.os-login::after {inset:68% 0 0;background:linear-gradient(175deg,transparent 0 34%,var(--login-reflection) 34.2% 34.4%,transparent 34.7% 100%);opacity:.38}
+.os-login-header {width:100%;padding:28px 0;flex-shrink:0}
+.os-login-wordmark {display:inline-flex;align-items:center;gap:10px;font-size:17px;font-weight:650;letter-spacing:-.025em;text-decoration:none;color:#f4f8fc}
+.os-login-content {width:100%;max-width:360px;margin:auto 0;padding:30px 0 48px;text-align:center}
+.os-login-avatar {display:grid;place-items:center;width:88px;height:88px;margin:0 auto 24px;border:1px solid #aec8dd66;border-radius:50%;background:#d6e9f21a;color:#edf6ff;box-shadow:0 8px 24px #081e3626}
+.os-login h1 {margin:0;font-size:26px;line-height:1.4;font-weight:650;letter-spacing:-.035em;text-wrap:balance}
+.os-login-description {margin:12px 0 0;color:var(--login-secondary);font-size:14px;text-wrap:balance}
+.os-login-form {display:grid;gap:18px;margin:32px 0 0;text-align:left}
+.os-login label {gap:8px;color:#f4f8fc;font-size:13px;font-weight:550}
+.os-login input {width:100%;min-height:48px;padding:11px 14px;border:1px solid #b2c9dd80;border-radius:9px;background:#12304dd9;color:#fff;font-size:16px;line-height:1.5;caret-color:#fff;box-shadow:0 2px 5px #0a20361a;transition:border-color 140ms ease-out,background-color 140ms ease-out}
+.os-login input:hover {border-color:#d0e5f5}
+.os-login input:focus {background:#12304d;border-color:#e2f2ff}
+.os-login input:disabled {opacity:.65;cursor:wait}
+.os-login input:-webkit-autofill {-webkit-text-fill-color:#fff;box-shadow:0 0 0 100px #12304d inset}
+.os-login small {color:var(--login-secondary);font-size:12px;line-height:1.65;font-weight:400}
+.os-login code {font-size:.95em;overflow-wrap:anywhere}
+.os-login button,.os-login-destination {display:flex;align-items:center;justify-content:center;gap:12px;min-height:48px;padding:11px 18px;border:1px solid #eef7ff;border-radius:9px;background:#edf6ff;color:#153854;font-size:14px;font-weight:650;text-decoration:none;box-shadow:0 4px 12px #0a20362e;transition:background-color 140ms ease-out,box-shadow 140ms ease-out}
+.os-login button:hover,.os-login-destination:hover {background:#fff;filter:none;box-shadow:0 5px 16px #0a203645}
+.os-login button:disabled {opacity:.6;cursor:wait;box-shadow:none}
+.os-login-form-help {margin:0;color:var(--login-secondary);font-size:12px;text-align:center}
+.os-login-message {margin:24px 0 0;padding:16px 18px;border:1px solid #b2c9dd66;border-radius:10px;background:#14334ee6;color:#f4f8fc;font-size:14px;line-height:1.7;overflow-wrap:anywhere;text-align:left}
+.os-login-message h2 {margin:0 0 12px;font-size:17px;color:#fff}
+.os-login-message p {margin:0 0 12px}
+.os-login-message p:last-child {margin-bottom:0}
+.os-login-message a {color:#fff;text-decoration-thickness:1px}
+.os-login-message .os-login-destination {margin-top:18px;color:#153854}
+.os-login-form .os-login-message {margin:0}
+.os-login-error {background:#fff0f0;color:#7b202b;border-color:#f0b7be}
+.os-login-notice {background:#e9f4f6;color:#174452;border-color:#a7cbd3}
+.os-login-footer {display:flex;align-items:center;justify-content:center;gap:7px;flex-shrink:0;padding:24px 0 28px;color:var(--login-secondary);font-size:12px;text-align:center}
+.os-login :is(a,button,input):focus-visible {outline:3px solid #c5e8ff;outline-offset:4px}
+.os-login ::selection {background:#cfe4fa;color:#173957}
+.os-login[data-setup="bootstrap"] .os-login-content {max-width:400px;padding-top:20px;padding-bottom:24px}
+.os-login[data-setup="bootstrap"] .os-login-avatar {width:64px;height:64px;margin-bottom:18px}
+.os-login[data-setup="bootstrap"] .os-login-avatar svg {width:38px;height:38px}
+.os-login[data-setup="bootstrap"] .os-login-form {gap:16px;margin-top:28px}
+.os-login-secret {margin-top:4px;padding-top:20px;border-top:1px solid #b2c9dd4d}
+@media (max-width:480px) {
+ .os-login {padding:0 24px}
+ .os-login-header {padding:22px 0}
+ .os-login-content {padding:30px 0}
+ .os-login-avatar {width:76px;height:76px;margin-bottom:22px}
+ .os-login h1 {font-size:24px}
+ .os-login-description {font-size:13px}
+ .os-login-footer {padding:22px 0}
+ .os-login[data-setup="bootstrap"] .os-login-content {padding-top:12px}
+}
+@media (max-height:700px) and (min-width:481px) {
+ .os-login-header {padding:20px 0}
+ .os-login-content {padding:12px 0 24px}
+ .os-login-avatar {width:68px;height:68px;margin-bottom:18px}
+ .os-login-form {margin-top:24px}
+ .os-login-footer {padding:18px 0}
+}
+@media (prefers-reduced-motion:reduce) {
+ .os-login input,.os-login button,.os-login-destination {transition:none}
+}
+/* Login security steps (sign-in.tsx): second factor choice, trust-device check, secondary action. */
+.os-login-methods {display:flex;flex-wrap:wrap;gap:8px}
+.os-login .os-login-method {flex:1 1 0;min-width:0;min-height:40px;padding:8px 10px;border-color:#b2c9dd80;background:#12304dd9;color:#f4f8fc;font-size:13px;font-weight:600;box-shadow:none}
+.os-login .os-login-method[data-selected="true"] {background:#edf6ff;color:#153854;border-color:#eef7ff}
+.os-login .os-login-method:hover {background:#1b4166;color:#fff}
+.os-login .os-login-method[data-selected="true"]:hover {background:#fff;color:#153854}
+.os-login .os-login-check {display:flex;align-items:flex-start;gap:10px;font-weight:450;line-height:1.5}
+.os-login .os-login-check input {flex:none;width:18px;min-height:18px;height:18px;margin:2px 0 0;padding:0;accent-color:#edf6ff;box-shadow:none}
+.os-login .os-login-check span {min-width:0;overflow-wrap:anywhere}
+.os-login .os-login-secondary {min-height:40px;background:transparent;color:#f4f8fc;border-color:#b2c9dd80;box-shadow:none;font-weight:550}
+.os-login .os-login-secondary:hover {background:#ffffff1f;color:#fff}
+.os-login-form-help code {color:#fff}

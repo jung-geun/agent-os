@@ -1,0 +1,162 @@
+# AgentOS OS edition: a bootable OCI image (bootc, Fedora base) that boots straight into AgentOS.
+#
+# Build context is the AgentOS checkout root; the vendored tarballs come from a named context (they are not in the checkout):
+#   docker build -f infra/os/image/Containerfile --build-context vendor=$HOME/code/agent-os/vendor \
+#     --build-arg IMAGE_VERSION=0.1.0-20261213.1200 -t localhost/agentos-os:dev .
+# scripts/build-os-image.ts does exactly this (and the disk image); Containerfile.dockerignore keeps node_modules,
+# build output and the Mac app out of the context.
+#
+# Layout of the running system (https://bootc.dev/bootc/bootc-filesystem.7.html):
+#   /usr/lib/agentos/app       the AgentOS application (source + node_modules + built web console + Linux helpers), read-only
+#   /usr/lib/agentos/edition   "os"  (edition contract read by Control)
+#   /usr/lib/agentos/image-version
+#   /var/lib/agentos           AGENT_OS_HOME: configuration, database, vault, logs (machine-local, survives updates and rollbacks)
+#   agentos.service            systemd *system* service, user agentos (sysusers.d), first boot runs `agent-os setup`
+#   greetd -> agentos-session  kiosk user agentos-kiosk auto-logs in: cage + Chromium on http://127.0.0.1:4310 (labwc optional)
+#
+# This image is built by the owner (or CI), never by the AgentOS upgrade runner. Updates are new images: bootc upgrade/switch.
+
+ARG FEDORA_VERSION=45
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Stage 1: build the AgentOS application. Compilers, cargo and the pnpm store stay in this stage.
+FROM quay.io/fedora/fedora:${FEDORA_VERSION} AS app-build
+ARG PNPM_VERSION=12.16.1
+RUN set -eux; \
+    dnf -y install --setopt=install_weak_deps=False nodejs24 nodejs24-npm cargo rust gcc findutils; \
+    dnf clean all; \
+    ln -s /usr/bin/node-24 /usr/local/bin/node; ln -s /usr/bin/npm-24 /usr/local/bin/npm; \
+    npm install --global --prefix /opt/pnpm "pnpm@${PNPM_VERSION}"; \
+    ln -s /opt/pnpm/bin/pnpm /usr/local/bin/pnpm; \
+    node -v; pnpm -v; cargo -V
+WORKDIR /src
+# The lockfile pins vendor/openshell-sdk-0.1.6.tgz by sha512; pnpm verifies it again during the install.
+COPY --from=vendor openshell-sdk-0.1.6.tgz vendor/openshell-sdk-0.1.6.tgz
+# infra/os (this image's own recipe) and the image build script stay out of the application, so editing them does not
+# rebuild the application layer.
+COPY --exclude=infra/os --exclude=scripts/build-os-image.ts . .
+ENV CI=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 NODE_OPTIONS=--max-old-space-size=3072
+RUN set -eux; \
+    pnpm install --frozen-lockfile --package-import-method=clone-or-copy; \
+    pnpm build:web; \
+    node --import ./node_modules/tsx/dist/loader.mjs scripts/build-host-bridge.ts; \
+    node --import ./node_modules/tsx/dist/loader.mjs scripts/build-exec-sandbox.ts; \
+    # Only the binaries are kept: cargo targets, the pnpm store and caches stay behind in this stage.
+    rm -rf infra/host-tools/target infra/native-exec-sandbox/target vendor/*.tgz.tmp* /root/.cache /root/.local/share/pnpm; \
+    find . -name '.DS_Store' -delete; \
+    # The build scripts create .build/* owner-only (0700). Open the directories here, in the layer that creates them:
+    # A chmod of these directories in a later layer worked under Docker but was not applied on the bootc-installed system
+    # (ostree import; seen on the VM: the agentos user could not reach its host bridge), so it happens in this layer.
+    chmod 0755 .build .build/host-bridge .build/native-exec-sandbox .build/native-exec-sandbox/native-exec-sandbox; \
+    test -f apps/web/dist/index.html; test -x .build/host-bridge/host-bridge; test -x .build/native-exec-sandbox/native-exec-sandbox
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Stage 2: the OS image.
+FROM quay.io/fedora/fedora-bootc:${FEDORA_VERSION}
+
+# vm = virtual machines only (small). pc = also firmware for real hardware (Wi-Fi, GPUs; several hundred MB).
+ARG HARDWARE=vm
+# Static ids: the host bridge must be owned by the uid that runs it (scripts/services.ts startService), so that one file in
+# /usr/lib/agentos/app is owned by AGENTOS_UID. sysusers.d below pins the same ids.
+ARG AGENTOS_UID=940
+ARG KIOSK_UID=941
+
+LABEL org.opencontainers.image.title="AgentOS" \
+      org.opencontainers.image.description="AgentOS OS edition (bootc, Fedora base): AgentOS as a system service and a kiosk web desktop" \
+      org.opencontainers.image.source="https://github.com/jung-geun/agent-os" \
+      containers.bootc="1"
+
+# Desktop session (Wayland kiosk cage + stacking labwc, greetd/tuigreet), Chromium (kiosk and AgentOS browser tools),
+# Korean fonts, audio, Docker engine (AgentOS sandboxes), Node 24 (AgentOS runtime), tools AgentOS shells out to
+# (pdftotext, espeak-ng, ffmpeg, git, tmux, grim screenshots), libsecret, Tailscale (remote access).
+RUN set -eux; \
+    extra=; [ "$HARDWARE" = pc ] && extra="linux-firmware NetworkManager-wifi"; \
+    dnf -y install --setopt=install_weak_deps=False \
+      cage labwc greetd tuigreet foot grim \
+      chromium \
+      google-noto-sans-cjk-fonts google-noto-sans-fonts google-noto-emoji-fonts \
+      mesa-dri-drivers xdg-desktop-portal-wlr \
+      pipewire wireplumber pipewire-pulseaudio \
+      moby-engine docker-compose \
+      nodejs24 git tmux poppler-utils espeak-ng ffmpeg-free libsecret \
+      tailscale \
+      $extra; \
+    dnf clean all; \
+    rm -rf /var/cache/dnf /var/cache/libdnf5 /var/cache/libX11 /var/cache/ldconfig /var/log/dnf*.log /var/lib/dnf \
+           /run/dnf /run/selinux-policy; \
+    # `node`/`npm`/`npx` for tools that look them up by name (Fedora's nodejs24 installs only the -24 names).
+    for b in node npm npx; do [ -e /usr/bin/$b ] || ln -s $b-24 /usr/bin/$b; done; \
+    node -e 'const [a,b,c]=process.versions.node.split(".").map(Number);if(a!==24||b<22||(b===22&&c<1))process.exit(1)'
+
+# The application. Root-owned and read-only, except the host bridge, which must be owned by its runtime uid.
+COPY --from=app-build /src /usr/lib/agentos/app
+RUN set -eux; \
+    chown "${AGENTOS_UID}:${AGENTOS_UID}" /usr/lib/agentos/app/.build/host-bridge/host-bridge; \
+    chmod 0500 /usr/lib/agentos/app/.build/host-bridge/host-bridge; \
+    # Fails the build if a directory on the way is not traversable by the service user (see the chmod in app-build).
+    setpriv --reuid=${AGENTOS_UID} --regid=${AGENTOS_UID} --clear-groups test -x /usr/lib/agentos/app/.build/host-bridge/host-bridge
+
+# One line written to /usr/lib/agentos/image-version and os-release IMAGE_VERSION (scripts/build-os-image.ts: <version>-<UTC date>).
+# Declared this late on purpose: a new version rebuilds only the small layers below, so an update pulls a few MB, not the
+# package and application layers (which change only when packages or AgentOS change).
+ARG IMAGE_VERSION=dev
+LABEL org.opencontainers.image.version="${IMAGE_VERSION}"
+
+# Edition contract (apps/control/src/edition*.ts) and os-release identity. /etc/os-release is a symlink to
+# /usr/lib/os-release, which is where image content belongs (https://www.freedesktop.org/software/systemd/man/latest/os-release.html:
+# VARIANT, VARIANT_ID, IMAGE_ID, IMAGE_VERSION).
+RUN set -eux; \
+    printf 'os\n' > /usr/lib/agentos/edition; \
+    printf '%s\n' "$IMAGE_VERSION" > /usr/lib/agentos/image-version; \
+    sed -i -e '/^VARIANT=/d' -e '/^VARIANT_ID=/d' -e '/^IMAGE_ID=/d' -e '/^IMAGE_VERSION=/d' /usr/lib/os-release; \
+    printf 'VARIANT="AgentOS"\nVARIANT_ID=agentos\nIMAGE_ID=agentos-os\nIMAGE_VERSION="%s"\n' "$IMAGE_VERSION" >> /usr/lib/os-release; \
+    test "$(readlink -f /etc/os-release)" = /usr/lib/os-release
+
+# System users (sysusers.d: created on boot when missing; https://bootc.dev/bootc/building/bootc-users-and-groups.7.html),
+# /var state (tmpfiles.d), the system service, the greetd kiosk auto-login.
+COPY infra/os/image/system/agentos-os.sysusers /usr/lib/sysusers.d/agentos-os.conf
+COPY infra/os/image/agentos-os-tmpfiles.conf /usr/lib/tmpfiles.d/agentos-os.conf
+COPY infra/os/image/system/agentos.service /usr/lib/systemd/system/agentos.service
+COPY infra/os/image/system/chrony-wait-agentos.conf /usr/lib/systemd/system/chrony-wait.service.d/50-agentos.conf
+COPY infra/os/image/system/agentos-os-service /usr/libexec/agentos/agentos-os-service
+COPY infra/os/image/system/greetd-config.toml /usr/share/agentos/greetd/os-config.toml
+COPY infra/os/image/system/bootc-install.toml /usr/lib/bootc/install/50-agentos.toml
+COPY infra/os/image/system/kargs.toml /usr/lib/bootc/kargs.d/50-agentos.toml
+RUN set -eux; \
+    sed -i -e "s/@AGENTOS_UID@/${AGENTOS_UID}/g" -e "s/@KIOSK_UID@/${KIOSK_UID}/g" /usr/lib/sysusers.d/agentos-os.conf; \
+    systemd-sysusers; \
+    test "$(id -u agentos)" = "${AGENTOS_UID}"; test "$(id -u agentos-kiosk)" = "${KIOSK_UID}"; \
+    chmod 0755 /usr/libexec/agentos/agentos-os-service
+
+# The desktop session files, installed as on any Linux machine, then pointed at the system service (OS edition).
+COPY infra/os/session/ /tmp/agentos-session/
+RUN set -eux; \
+    sh /tmp/agentos-session/install.sh --prefix /usr; \
+    rm -rf /tmp/agentos-session; \
+    sed -i -e 's|^AGENTOS_NODE=.*|AGENTOS_NODE=/usr/bin/node-24|' \
+           -e 's|^AGENTOS_APP_DIR=.*|AGENTOS_APP_DIR=/usr/lib/agentos/app|' \
+           -e 's|^AGENT_OS_HOME=.*|AGENT_OS_HOME=/var/lib/agentos|' \
+           -e 's|^AGENTOS_SERVICE=.*|AGENTOS_SERVICE=system|' /usr/share/agentos/session.env; \
+    grep -q '^AGENTOS_SERVICE=system$' /usr/share/agentos/session.env; \
+    install -D -m 0644 /usr/share/agentos/greetd/os-config.toml /etc/greetd/config.toml
+
+# Boot into the kiosk; start AgentOS, Docker and Tailscale. The per-user unit from session/ stays disabled: the OS edition
+# runs AgentOS once, as the system service. The automatic bootc update timer is off: it reboots on its own, which an
+# agent machine must not do in the middle of work; updates are `bootc upgrade` (staged, applied at the next reboot).
+RUN set -eux; \
+    systemctl set-default graphical.target; \
+    # chrony-wait: agentos.service starts after time-sync.target (the boot-time clock step must come first; see the unit).
+    systemctl enable agentos.service chrony-wait.service greetd.service docker.service tailscaled.service; \
+    if [ -e /usr/lib/systemd/system/bootc-fetch-apply-updates.timer ]; then systemctl disable bootc-fetch-apply-updates.timer; fi; \
+    # A package scriptlet ran authselect, which left a file in /var (not in the base image). Ship it in the factory tree
+    # and let tmpfiles copy it on first boot, the systemd pattern for /var content.
+    if [ -f /var/lib/authselect/checksum ]; then \
+      install -D -m 0644 /var/lib/authselect/checksum /usr/share/factory/var/lib/authselect/checksum; \
+      rm -f /var/lib/authselect/checksum; \
+      echo 'C /var/lib/authselect/checksum - - - - /usr/share/factory/var/lib/authselect/checksum' >> /usr/lib/tmpfiles.d/agentos-os.conf; \
+    fi; \
+    systemd-analyze verify /usr/lib/systemd/system/agentos.service; \
+    # systemd-analyze leaves a file in /run (bootc lint: nonempty-run-tmp); /run/systemd/resolve is the build's own mount.
+    rm -f /run/systemd/systemd-units-load
+
+RUN bootc container lint --no-truncate

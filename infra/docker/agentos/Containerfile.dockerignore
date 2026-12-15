@@ -1,0 +1,25 @@
+# Build context of infra/docker/agentos/Containerfile (context = repository root). BuildKit reads this file instead of the root
+# .dockerignore because it is named <Containerfile>.dockerignore. Whatever is not needed to build the npm package stays out.
+**/node_modules
+**/.git
+.git
+**/dist
+**/target
+**/.build
+.build
+.qa
+.private
+.verification
+.agent-vault-project
+.agentos-candidate.json
+.deploy-config.json
+.probe-tmp-*
+**/.env
+**/.env.*
+**/*.log
+**/*.tsbuildinfo
+**/.DS_Store
+apps/web/.impeccable
+apps/desktop-mac
+infra/os
+infra/vz

@@ -1,0 +1,19 @@
+{
+  "upstream": "https://github.com/NVIDIA/OpenShell",
+  "version": "0.1.6",
+  "commit": "ac7f615cd12d5cc49cb16eb1f5f10ffeb1e90f47",
+  "gateway": {
+    "platform": "aarch64-apple-darwin",
+    "asset": "openshell-gateway-aarch64-apple-darwin.tar.gz",
+    "sha256": "8313480f7d00264fc6c8eaad6e522736b20be97bed6a8f309c08fcb10e3c617b",
+    "checksumAsset": "openshell-gateway-checksums-sha256.txt",
+    "checksumAssetSha256": "01ad2724a742a3f4d3e43949668e91ae735233975b0aad6048d9894272df6548"
+  },
+  "upstreamProviderSources": ["anthropic.yaml", "openai.yaml", "claude-code.yaml"],
+  "providerSourcePolicy": "Source references only; never import unchanged. Runtime derives least-privilege profiles without telemetry endpoints.",
+  "agentImageBases": {
+    "ubuntu": "ubuntu:24.04@sha256:19cad59657037cffa0ac9a48107019b768900ff1071140965827513ac866bd5e",
+    "node": "node:24-bookworm-slim@sha256:e80dee4ed3709cf1f8004e34ecfb90df71b7eac8ba0d7d6222ba238a823d1eea",
+    "platform": "linux/arm64"
+  }
+}

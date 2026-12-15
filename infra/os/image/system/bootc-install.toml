@@ -1,0 +1,4 @@
+# /usr/lib/bootc/install/50-agentos.toml — defaults for `bootc install` (also used by bootc-image-builder).
+# Fedora bootc ships no default root filesystem; https://bootc.dev/bootc/man/bootc-install-config.5.html
+[install.filesystem.root]
+type = "xfs"

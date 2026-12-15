@@ -1,0 +1,1 @@
+{ "format": "agentos-plugin/1", "id": "future", "name": "Future", "version": "1.0.0", "publisher": "agentos", "engines": { "agentos": ">=5.0.0" } }

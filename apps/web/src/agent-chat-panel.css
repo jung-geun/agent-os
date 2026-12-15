@@ -1,0 +1,137 @@
+/* The chat's right side panel: one view at a time (출처, 태스크, 컨텍스트, 세션 정보, 브라우저, 설정) under a header with its title
+   and a close button, in the AgentOS light palette. Every text colour keeps at least 4.5:1 on the panel background (#f8fafc) and on white.
+   The app's base button style (style.css: 42px tall, padded, accent fill) is reset for every small control here. */
+.chat-panel-side[hidden]{display:none!important}
+.chat-panel-side{background:#f8fafc}
+.chat-side-top{display:flex;align-items:center;gap:8px;min-height:44px;padding:6px 8px 6px 16px;box-sizing:border-box;border-bottom:1px solid #e3e8ee}
+.chat-side-top .chat-side-title{display:flex;align-items:center;gap:6px;flex:1;min-width:0;margin:0;color:#1d2a38;font-size:14px;font-weight:600;line-height:1.3;white-space:nowrap}
+.chat-side-top .chat-side-title:focus{outline:none}
+.chat-side-top .chat-side-title:focus-visible{outline:2px solid #1266dc;outline-offset:2px;border-radius:4px}
+.chat-side-loading{color:#56677a;font-size:11.5px}
+.chat-side-top .chat-side-close{display:grid;place-items:center;flex:none;width:30px;height:30px;min-height:0;padding:0;border:0;border-radius:6px;background:none;color:#46596c;font-size:13px;cursor:pointer}
+.chat-side-top .chat-side-close:hover{background:#e8edf3;color:#1d2a38}
+.chat-panel-side .chat-panel-body{position:relative;display:grid;align-content:start;gap:14px;padding:12px 14px 28px}
+.chat-panel-side .chat-side-alert{margin:0}
+.chat-side-head-count{flex:none;padding:0 6px;border-radius:999px;background:#e6ebf1;color:#3f5062;font-size:11px;font-weight:600;line-height:18px;font-variant-numeric:tabular-nums}
+.chat-side-chevron{flex:none;color:#6a7a8b;transition:transform .15s}
+.chat-side-chevron[data-open="true"]{transform:rotate(90deg)}
+@media(prefers-reduced-motion:reduce){.chat-side-chevron{transition:none}}
+.chat-panel-side .chat-side-note{margin:0;color:#56677a;font-size:12px;line-height:1.5}
+.chat-panel-side .chat-link-button{min-height:0;line-height:1.5}
+.chat-panel-side .chat-link-button:disabled{color:#6b7886;text-decoration:none;cursor:default}
+
+/* 세션 정보: small grey group headings, rows with an icon, a label, a quiet detail and an action */
+.chat-side-group{display:grid;gap:2px;min-width:0}
+.chat-side-sub{margin:0 0 2px;color:#4f6072;font-size:12px;font-weight:600;letter-spacing:.01em}
+.chat-side-rows{display:grid;gap:1px;margin:0;padding:0;list-style:none;min-width:0}
+.chat-side-row{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0;min-height:34px;padding:3px 6px;border-radius:7px;box-sizing:border-box}
+.chat-side-row:hover{background:#eef2f6}
+.chat-side-icon{display:block;color:#5d6e80}
+.chat-side-row-main{display:grid;gap:0;min-width:0;line-height:1.4}
+.chat-side-row-label{overflow:hidden;color:#1d2a38;font-size:13px;text-overflow:ellipsis;white-space:nowrap}
+.chat-side-row-main small{overflow:hidden;color:#56677a;font-size:11.5px;text-overflow:ellipsis;white-space:nowrap}
+.chat-side-row-action{display:flex;align-items:center;gap:4px;flex:none}
+.chat-side-row-action .chat-link-button{font-size:12px}
+.chat-side-icon-button{display:grid;place-items:center;width:28px;height:28px;min-height:0;padding:0;border:0;border-radius:6px;background:none;color:#4f6072;cursor:pointer}
+.chat-side-icon-button:hover{background:#e3e9f0;color:#1d2a38}
+.chat-side-badge{padding:0 6px;border-radius:999px;background:#e6ebf1;color:#3f5062;font-size:11px;font-weight:600}
+.chat-side-badge[data-ready="true"]{background:#dff3e6;color:#1b6e43}
+.chat-side-badge[data-ready="false"]{background:#fbefd5;color:#7a5000}
+.chat-side-row-button{width:100%;min-height:34px;grid-template-columns:18px minmax(0,1fr) auto 12px;border:0;background:none;color:inherit;font-weight:400;text-align:left;cursor:pointer}
+.chat-side-tool{min-width:0}
+.chat-side-chips{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 6px 32px;padding:0;list-style:none}
+.chat-side-chips code{display:inline-block;padding:1px 6px;border-radius:5px;background:#eaeef3;color:#2c3e50;font-size:11.5px}
+.chat-side-links{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:4px 0 0 6px;color:#56677a;font-size:12px}
+.chat-side-quota{padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap}
+.chat-side-quota[data-state="ok"]{background:#dff3e6;color:#1b6e43}
+.chat-side-quota[data-state="warn"]{background:#fbefd5;color:#7a5000}
+.chat-side-quota[data-state="exhausted"]{background:#fbe3e3;color:#a12d2d}
+.chat-side-quota[data-state="unknown"]{background:#e6ebf1;color:#3f5062}
+.chat-side-preview{display:grid;gap:4px;min-width:0;margin:0 0 4px 32px}
+.chat-side-preview pre{max-height:220px;margin:0;overflow:auto;padding:8px 10px;border:1px solid #e1e7ee;border-radius:7px;background:#fff;color:#1d2a38;font-size:11.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-side-preview small{overflow:hidden;color:#56677a;font-size:11px;text-overflow:ellipsis;white-space:nowrap}
+.chat-side-tabs{display:flex;gap:4px}
+.chat-side-tabs button{min-height:0;padding:2px 8px;border:1px solid #d3dce6;border-radius:6px;background:#fff;color:#33475b;font-size:11.5px;cursor:pointer}
+.chat-side-tabs button[aria-pressed="true"]{border-color:#9fbbe0;background:#eaf1fb;color:#0d4fae}
+/* a group folded to one line: heading, summary, 자세히 */
+.chat-side-fold{display:grid;gap:4px;min-width:0;padding-top:10px;border-top:1px solid #e6ebf0}
+.chat-side-fold-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;min-width:0}
+.chat-side-fold-head .chat-side-sub{flex:none;margin:0}
+.chat-side-fold-summary{flex:1 1 0;min-width:0;overflow:hidden;color:#46596c;font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+.chat-side-fold-head .chat-link-button{flex:none;margin-left:auto}
+.chat-side-fold-body{display:grid;gap:4px;min-width:0}
+
+/* switches for the real settings: 36×20, the knob slides from left (off) to right (on) */
+.chat-side-toggle{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;min-height:36px;padding:3px 6px}
+.chat-panel-side .chat-side-switch{position:relative;flex:none;width:36px;height:20px;min-width:36px;min-height:0;margin:0;padding:0;box-sizing:border-box;border:0;border-radius:10px;background:#7a8a9b;line-height:0;cursor:pointer;transition:background-color .15s}
+.chat-panel-side .chat-side-switch:hover:enabled{filter:none;background:#66778a}
+.chat-side-switch i{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0003;transition:transform .15s}
+.chat-panel-side .chat-side-switch[aria-checked="true"]{background:#1266dc}
+.chat-panel-side .chat-side-switch[aria-checked="true"]:hover:enabled{background:#0d4fae}
+.chat-side-switch[aria-checked="true"] i{transform:translateX(16px)}
+.chat-panel-side .chat-side-switch:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
+.chat-panel-side .chat-side-switch:disabled{opacity:.5;cursor:default}
+@media(prefers-reduced-motion:reduce){.chat-side-switch,.chat-side-switch i{transition:none}}
+
+/* 컨텍스트: usage, segmented bar, compact breakdown, threshold, compaction */
+.chat-side-usage{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0;font-variant-numeric:tabular-nums}
+.chat-side-usage strong{color:#1d2a38;font-size:14px}
+.chat-side-usage span{color:#46596c;font-size:12.5px}
+.chat-side-meter{display:grid;gap:6px;min-width:0}
+.chat-side-bar{position:relative;display:flex;height:8px;margin-bottom:2px;border-radius:4px;background:#edf0f3;overflow:hidden}
+.chat-side-bar i{display:block;flex:none;height:100%;min-width:0}
+.chat-side-bar i+i{box-shadow:inset 1px 0 0 #fff}
+.chat-side-bar-free{background:#e8ecf0}
+.chat-side-bar-buffer{background:repeating-linear-gradient(135deg,#d5dce4 0 3px,#e8ecf0 3px 6px)}
+.chat-side-bar-mark{position:absolute;top:-1px;bottom:-1px;width:2px;margin-left:-1px;background:#33475b}
+.chat-side-select{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;color:#33475b;font-size:12.5px}
+.chat-side-select select{min-width:0;max-width:62%;height:28px;padding:0 6px;border:1px solid #c9d3de;border-radius:7px;background:#fff;color:#1d2a38;font:inherit;font-size:12.5px}
+.chat-side-parts{display:grid;gap:0;margin:0;padding:0;list-style:none}
+.chat-side-part{display:grid;grid-template-columns:9px minmax(0,1fr) auto 34px;align-items:center;gap:8px;width:100%;min-height:22px;margin:0;padding:1px 6px;box-sizing:border-box;border:0;border-radius:5px;background:none;color:#1d2a38;font-size:12px;font-weight:400;line-height:1.4;text-align:left;font-variant-numeric:tabular-nums}
+.chat-panel-side button.chat-side-part{min-height:22px;grid-template-columns:9px minmax(0,1fr) auto 34px 12px;cursor:pointer}
+button.chat-side-part:hover{background:#eef2f6;filter:none}
+.chat-side-part-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-side-part-name small{color:#56677a;font-size:11px}
+.chat-side-part b{font-weight:500}
+.chat-side-part-share{color:#56677a;font-size:11px;text-align:right}
+.chat-side-dot{width:9px;height:9px;border-radius:3px}
+.chat-side-dot-buffer{background:repeating-linear-gradient(135deg,#aeb9c5 0 2px,#e1e6ec 2px 4px)}
+.chat-side-dot-free{background:#fff;box-shadow:inset 0 0 0 1px #aeb9c5}
+.chat-side-items{display:grid;gap:0;margin:0 0 4px 23px;padding:0;list-style:none}
+.chat-side-items li{display:flex;justify-content:space-between;gap:8px;padding:0 6px;color:#46596c;font-size:11.5px;font-variant-numeric:tabular-nums}
+.chat-side-items code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#2c3e50;font-size:11.5px}
+.chat-side-compaction{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 10px;border:1px solid #e1e7ee;border-radius:8px;background:#fff;color:#46596c;font-size:12px}
+.chat-side-compaction>span{flex:1 1 160px;min-width:0}
+.chat-side-compaction strong{color:#1d2a38;font-weight:600}
+.chat-side-action{flex:none;min-height:28px;padding:0 10px;border:1px solid #c9d3de;border-radius:7px;background:transparent;color:#1d4f8f;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+.chat-side-action:hover:enabled{background:#eaf1fb;border-color:#9fbbe0}
+.chat-side-action:disabled{color:#6b7886;cursor:default}
+
+/* changed files */
+.chat-side-files{display:grid;gap:1px;margin:0;padding:0;list-style:none}
+.chat-side-files>li:not(.chat-side-more){display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:8px;min-height:34px;padding:3px 6px;border-radius:7px}
+.chat-side-files>li:hover{background:#eef2f6}
+.chat-side-file-mark{display:grid;place-items:center;width:18px;height:18px;border-radius:5px;background:#e3eefc;color:#1250a8;font-size:11px;font-weight:700}
+.chat-side-file-mark[data-tool="write_file"]{background:#dff3e6;color:#1b6e43}
+.chat-side-file-main{display:grid;min-width:0}
+.chat-side-file-main strong{overflow:hidden;color:#1d2a38;font-size:12.5px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.chat-side-file-main small{overflow:hidden;color:#56677a;font-size:11px;text-overflow:ellipsis;white-space:nowrap}
+.chat-side-file-meta{display:flex;align-items:center;gap:6px;color:#56677a;font-size:11px;white-space:nowrap}
+.chat-side-file-meta em{padding:0 5px;border-radius:999px;background:#fbe3e3;color:#a12d2d;font-style:normal;font-weight:600}
+.chat-side-files>li[data-failed] .chat-side-file-main strong{color:#7e2222}
+.chat-side-more{padding:2px 6px}
+
+/* the reused views: 출처 tabs keep one row in the narrow column (they scroll sideways when they do not fit), the live browser fills the width */
+.chat-panel-side :is(.chat-sources,.chat-tasks,.chat-settings){min-width:0}
+/* (the monitor's own `margin:0 auto` with inline-size containment would shrink it to nothing inside the grid) */
+.chat-panel-side .agent-screen-monitor{width:100%;margin:0;padding:0}
+/* the stopped-browser placeholder keeps the screen's shape in a wide window; in the narrow column its minimum height would force it wider than the panel */
+.chat-panel-side .agent-screen-empty{aspect-ratio:auto!important;min-height:180px;padding:16px 12px}
+.chat-panel-side .chat-tabs{overflow-x:auto}
+.chat-panel-side .chat-tabs button{flex:none;min-height:36px;padding:0 8px;white-space:nowrap;font-size:12.5px}
+
+/* the 세션 정보 button in the conversation header */
+.chat-side-toggle-button{display:inline-grid;place-items:center;width:32px;padding:0!important}
+.chat-side-toggle-button svg{display:block}
+/* the 설정 view's forms (agent settings, Discord, upgrades) use the app's standard 14px action buttons, like every other window */
+.chat-panel-side .chat-settings button:not(.chat-link-button){font-size:14px}

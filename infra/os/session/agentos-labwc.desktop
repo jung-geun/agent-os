@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=AgentOS (windows)
+Name[ko]=AgentOS (창 모드)
+Comment=AgentOS web desktop on the labwc stacking compositor, with room for native Linux windows
+Comment[ko]=labwc 위에서 AgentOS 웹 데스크톱을 열고, 터미널 같은 Linux 앱 창도 함께 씁니다
+Exec=@LIBEXECDIR@/agentos/agentos-session labwc
+TryExec=labwc

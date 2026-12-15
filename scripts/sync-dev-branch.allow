@@ -1,0 +1,16 @@
+# Paths (relative to the repository root, one per line) that sync-dev-branch.sh does not scan for secrets.
+# Each holds only obviously fake values: a placeholder Discord token (MTIzNDU2Nzg5MDEyMzQ1Njc4... = base64 of "12345678901234567 8"),
+# truncated private-key header lines used as rejection examples, "fixture-not-a-real-token", or a made-up
+# "sk-ant-api03-LEAKCHECK…" key that provider-errors.test.ts checks never leaks into error text.
+tests/integration/credential-import.test.ts
+tests/integration/discord-channel.test.ts
+tests/integration/host-bridge-registry.test.ts
+tests/integration/ontology-sources.test.ts
+tests/integration/ssh-hosts.test.ts
+tests/integration/provider-manifest-merge.test.ts
+tests/integration/fake-discord.ts
+packages/providers/src/credential-import.ts
+tests/integration/provider-errors.test.ts
+# Not a secrets file despite the .env name: the OS session defaults (mode, URL, compositor, browser, paths) with no keys or tokens;
+# reviewed 2026-12-13. Any other *.env file is still refused.
+infra/os/session/session.env

@@ -1,0 +1,15 @@
+[package]
+name = "native-auth-exec"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# No dependencies on purpose: the helper is part of the sandbox trust boundary.
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1
+strip = true

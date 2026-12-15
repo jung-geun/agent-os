@@ -1,0 +1,61 @@
+.task-console{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;min-width:0;color:#24394d;line-height:1.6;overflow-wrap:anywhere}
+@container app-window (min-width:1000px){.task-console{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);align-items:start}}
+.task-console-main,.task-console-browser{min-width:0}
+.task-console-main>p{max-width:75ch;margin:0 0 14px;font-size:13px}
+.task-console-env{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:0 0 12px;padding:10px 12px;border:1px solid #d5dee7;border-radius:8px;background:#f6f9fc;font-size:13px}
+.task-console-env[data-ready="true"]{border-color:#7fbf9a;background:#f0f9f3}
+.task-console-env[data-ready="false"]{border-color:#d9b36b;background:#fdf8ec}
+.task-console-env details{flex-basis:100%}
+.task-console-env summary,.task-console-panel summary{cursor:pointer;font-weight:600}
+.task-console-env ul{margin:6px 0;padding-left:20px}
+.task-console-panel{margin:0 0 12px;padding:10px 12px;border:1px solid #d5dee7;border-radius:8px;background:#fff;font-size:13px}
+.task-console-panel form{display:grid;gap:10px;margin-top:10px}
+.task-console-panel label{display:grid;gap:4px;font-weight:600}
+.task-console-panel label.task-console-check{display:flex;align-items:center;gap:8px;font-weight:400}
+.task-console-panel input[type="password"],.task-console-panel textarea,.task-console-panel select{max-width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #adbdcb;border-radius:6px;font:inherit}
+.task-console-panel p{margin:0}
+.task-console-task{display:grid;gap:14px;max-width:none!important}
+.task-console-compose{display:grid;gap:10px}
+.task-console-compose label{display:grid;gap:6px;font-size:13px;font-weight:600}
+.task-console-compose textarea{width:100%;min-height:96px;box-sizing:border-box;padding:10px 12px;border:1px solid #adbdcb;border-radius:8px;font:inherit;font-size:14px;line-height:1.5;resize:vertical}
+.task-console-compose textarea:focus-visible,.task-console-panel :is(input,textarea,select):focus-visible{outline:3px solid #1266dc;outline-offset:2px}
+.task-console-compose p{margin:0;font-size:12px}
+.task-console-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.task-console-actions button{min-height:40px}
+.task-console-sessions{display:flex!important;align-items:center;gap:8px!important;font-weight:400!important}
+.task-console-sessions select{max-width:300px;min-height:40px}
+.task-console-status{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 12px;border:1px solid #d5dee7;border-radius:8px;background:#f6f9fc;font-size:13px}
+.task-console-status[data-live="live"]{border-color:#8fb4e6;background:#f2f7fd}
+.task-console-status[data-live="lost"]{border-color:#e0a0a0;background:#fdf3f3}
+.task-console-status span{color:#455c71}
+.task-console-failure p{margin:4px 0}
+.task-console-failure-reason{white-space:pre-wrap;word-break:break-word;font-size:13px}
+.task-console-runs{display:grid;gap:12px}
+.task-console-run{display:grid;gap:8px;padding:12px;border:1px solid #d5dee7;border-left-width:4px;border-radius:8px;background:#fff}
+.task-console-run[data-state="running"],.task-console-run[data-state="queued"]{border-left-color:#1266dc}
+.task-console-run[data-state="succeeded"]{border-left-color:#2f9e63}
+.task-console-run[data-state="failed"],.task-console-run[data-state="interrupted"]{border-left-color:#c24141}
+.task-console-run[data-state="cancelled"]{border-left-color:#c58a1a}
+.task-console-run header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
+.task-console-run header small{color:#455c71}
+.task-console-run header button{margin-left:auto}
+.task-console-prompt{margin:0;padding:8px 12px;border-left:3px solid #1266dc;border-radius:0 8px 8px 0;background:#f2f7fd;white-space:pre-wrap}
+.task-console-timeline{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.task-console-text{white-space:pre-wrap}
+.task-console-tool{padding:6px 10px;border:1px solid #d5dee7;border-left-width:4px;border-radius:6px;background:#fbfcfd;font-size:13px}
+.task-console-tool[data-state="running"]{border-left-color:#1266dc}
+.task-console-tool[data-state="running"] summary span::before{content:"";display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:#1266dc;animation:task-console-pulse 1.1s ease-in-out infinite}
+.task-console-tool[data-state="done"]{border-left-color:#2f9e63}
+.task-console-tool[data-state="failed"]{border-left-color:#c24141}
+.task-console-tool summary{cursor:pointer}
+.task-console-tool pre{margin:6px 0 0;max-height:240px;overflow:auto;padding:8px;border-radius:6px;background:#f2f5f8;font-size:12px;white-space:pre-wrap;word-break:break-word}
+.task-console-preview{padding:8px 12px;border:1px dashed #8fb4e6;border-radius:8px;background:#f8fbff}
+.task-console-preview p{margin:4px 0 0;white-space:pre-wrap}
+.task-console-children{display:grid;gap:8px;margin-left:12px;padding-left:12px;border-left:2px solid #d5dee7}
+.task-console-children h3{margin:0;font-size:13px}
+.task-console-browser-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.task-console-browser-head h2{margin:0;font-size:15px}
+.task-console-browser .agent-screen-monitor{padding:0}
+.task-console-browser>p{margin:0;font-size:13px}
+@keyframes task-console-pulse{50%{opacity:.3}}
+@media(prefers-reduced-motion:reduce){.task-console-tool[data-state="running"] summary span::before{animation:none}}

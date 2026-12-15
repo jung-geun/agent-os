@@ -1,0 +1,143 @@
+import type {NativeUsages,NativeUsageWindow} from './native-agent.ts';
+import {shortModelName} from './native-failover.ts';
+
+/**
+ * What a chat shows about the run it follows, in one short line (Discord, Telegram, Slack and the web share it):
+ * "🧠 Opus 5.5 · effort high · 턴 47/∞ · 쿼터 5h 62% 남음 (리셋 21:40) · 주간 81%". Folded from the run's own events
+ * (run.started: model, effort, connectionLabel; run.usage and run.finished: turns, totalTokens; run.failover: the model that stood in);
+ * the quota comes from the `/usages` overview and the turn limit from the checkpoint settings, both given by the caller. Every part
+ * that is not known is left out. Account names (mostly e-mail addresses) are only used to find the quota and are never printed.
+ */
+export interface RunStatus {
+ /** The model id now serving the run, its readable name when an event carried one, and the effort applied to it. */
+ model:string|null;name:string|null;effort:string|null;
+ /** Model calls so far and the tokens they used. */
+ turns:number;tokens:number;
+ /** The label of the connection (account) serving the run, to find its quota window; never printed. */
+ connection:string|null;
+ /** Set while another model stands in: the readable name of the one it replaced. */
+ replaced:string|null;
+}
+export const newRunStatus=():RunStatus=>({model:null,name:null,effort:null,turns:0,tokens:0,connection:null,replaced:null});
+export interface RunStatusEvent {type:string;payload:Record<string,unknown>}
+const text=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim().slice(0,120):null;
+const count=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0?Math.floor(value):null;
+
+/** Folds one event into the status. */
+export function applyRunStatus(status:RunStatus,event:RunStatusEvent):void{
+ const payload=event.payload;
+ switch(event.type){
+  case 'run.started':{
+   const model=text(payload.model);
+   if(model&&model!==status.model){status.model=model;status.name=text(payload.modelName)??(status.replaced?status.name:null);}
+   else if(text(payload.modelName))status.name=text(payload.modelName);
+   status.effort=text(payload.effort)??status.effort;
+   status.connection=text(payload.connectionLabel)??status.connection;
+   break;
+  }
+  case 'run.usage':{
+   const turns=count(payload.turns),tokens=count(payload.totalTokens);
+   if(turns!==null&&turns>0)status.turns=Math.max(status.turns,turns);
+   if(tokens!==null&&tokens>0)status.tokens=Math.max(status.tokens,tokens);
+   break;
+  }
+  case 'run.finished':{
+   const turns=count(payload.turns),tokens=count(payload.totalTokens);
+   if(turns!==null)status.turns=Math.max(status.turns,turns);
+   if(tokens!==null)status.tokens=Math.max(status.tokens,tokens);
+   break;
+  }
+  case 'run.failover':{
+   // Only a switch to another model counts; moving to another account of the same model leaves the model as it was.
+   const from=payload.from,to=payload.to;
+   const named=(value:unknown)=>typeof value==='object'&&value!==null?value as Record<string,unknown>:null;
+   const a=named(from),b=named(to);
+   const toModel=text(b?.model)??text(payload.model),fromModel=text(a?.model);
+   if(!toModel||!b||toModel===(fromModel??status.model))break;
+   status.replaced=text(a?.name)?shortModelName(text(a?.name)!):status.name??(status.model?modelLabel(status.model):null);
+   status.model=toModel;status.name=text(b.name)?shortModelName(text(b.name)!):null;
+   break;
+  }
+  case 'run.retry':{
+   const model=text(payload.model);
+   if(model&&model!==status.model){status.model=model;status.name=null;}
+   status.effort=text(payload.effort)??status.effort;
+   break;
+  }
+  default:break;
+ }
+}
+
+const upper=(word:string)=>word?word[0]!.toUpperCase()+word.slice(1):word;
+/** "claude-opus-4-5-20251101" → "Opus 4.5", "gpt-5.2" → "GPT-5.2", "gemini-2.5-pro" → "Gemini 2.5 Pro"; what it cannot read stays as it is. */
+export function modelLabel(id:string):string{
+ let value=id.trim().replace(/^.*\//,'').replace(/[-_]?(\d{8}|latest)$/,'');
+ const claude=/^claude-(?:(\d+(?:-\d+)?)-)?(opus|sonnet|haiku|[a-z]+)(?:-(\d+(?:-\d+)*))?$/i.exec(value);
+ if(claude&&(claude[1]||claude[3]))return upper(claude[2]!)+' '+(claude[1]??claude[3]!).replace(/-/g,'.');
+ if(/^gpt-/i.test(value))return 'GPT-'+value.slice(4);
+ if(/^o\d/i.test(value))return value;
+ value=value.replace(/^(gemini|grok|llama|qwen|mistral|deepseek)-/i,(_match,name:string)=>upper(name.toLowerCase())+' ');
+ return value.split(/[-_]/).map(part=>/^\d/.test(part)?part:upper(part)).join(' ').replace(/\s+/g,' ').trim()||id;
+}
+/** The readable model name: the one an event carried, else made from the id. */
+export const statusModelName=(status:Pick<RunStatus,'model'|'name'>)=>status.name??(status.model?modelLabel(status.model):null);
+
+/** Local clock time "21:40" of an epoch-seconds reset (this machine's time zone). */
+export function resetClock(resetsAt:number):string{
+ const date=new Date(resetsAt*1000);
+ return String(date.getHours()).padStart(2,'0')+':'+String(date.getMinutes()).padStart(2,'0');
+}
+const remaining=(window:NativeUsageWindow,now:number)=>window.resetsAt!==null&&window.resetsAt*1000<=now?100:Math.max(0,Math.round(100-window.usedPercent));
+const span=(window:NativeUsageWindow)=>window.label.split(' ')[0]!;
+
+/** The windows of the account with this connection label (null when no account matches). */
+export function accountWindows(usages:NativeUsages|null|undefined,connection:string|null):NativeUsageWindow[]|null{
+ if(!usages||!connection)return null;
+ for(const provider of usages.providers)for(const account of provider.accounts)if(account.label===connection||account.connectionId===connection)return account.windows;
+ return null;
+}
+/** "5h 62% 남음 (리셋 21:40) · 주간 81%" from the 5-hour and weekly windows (any one window when it has neither); '' when none. */
+export function quotaText(windows:readonly NativeUsageWindow[]|null,now:number):string{
+ if(!windows?.length)return '';
+ const five=windows.find(window=>span(window)==='5h'),week=windows.find(window=>span(window)==='7d');
+ const parts:string[]=[];
+ const first=five??week??windows[0]!;
+ parts.push((first===week?'주간':span(first))+' '+remaining(first,now)+'% 남음'+(first.resetsAt!==null&&first.resetsAt*1000>now?' (리셋 '+resetClock(first.resetsAt)+')':''));
+ if(five&&week)parts.push('주간 '+remaining(week,now)+'%');
+ return parts.join(' · ');
+}
+/** 1234 → "1.2k", 1_200_000 → "1.2M". */
+export function compactTokens(value:number):string{
+ if(value>=1_000_000)return (value/1_000_000).toFixed(1).replace(/\.0$/,'')+'M';
+ if(value>=1_000)return (value/1_000).toFixed(value>=100_000?0:1).replace(/\.0$/,'')+'k';
+ return String(value);
+}
+
+export interface RunStatusContext {
+ /** The `/usages` overview, when the caller has one. */
+ usages?:NativeUsages|null|undefined;
+ /** The checkpoint settings (turns per stretch, or unlimited). */
+ turnLimit?:{turns:number;unlimited:boolean}|null|undefined;
+ now?:number|undefined;
+}
+/** The one-line summary, or '' when nothing is known yet. */
+export function runStatusLine(status:RunStatus,context:RunStatusContext={},options:{besideComposer?:boolean}={}):string{
+ const now=context.now??Date.now(),parts:string[]=[];
+ const name=statusModelName(status);
+ // Beside the web composer, which already shows the model and the effort: only what it does not (a stand-in model, turns, quota).
+ if(options.besideComposer){if(name&&status.replaced)parts.push('⚠️ '+name+' 사용 중 ('+status.replaced+' 대신)');}
+ else{
+  if(name)parts.push('🧠 '+name+(status.replaced?' (⚠️ '+status.replaced+' 대신)':''));
+  if(status.effort)parts.push('effort '+status.effort);
+ }
+ if(status.turns>0||(name&&context.turnLimit))parts.push('턴 '+status.turns+(context.turnLimit?'/'+(context.turnLimit.unlimited?'∞':context.turnLimit.turns):''));
+ const quota=quotaText(accountWindows(context.usages,status.connection),now);
+ if(quota)parts.push('쿼터 '+quota);
+ else if(status.tokens>0)parts.push('토큰 '+compactTokens(status.tokens));
+ return parts.length?(name||options.besideComposer?'':'🧠 ')+parts.join(' · '):'';
+}
+/** A child's own short mention: "Sonnet 5.5" (with the replaced model when one stands in). */
+export function runModelBrief(status:RunStatus):string{
+ const name=statusModelName(status);
+ return name?name+(status.replaced?' (⚠️ '+status.replaced+' 대신)':''):'';
+}

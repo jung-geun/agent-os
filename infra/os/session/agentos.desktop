@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=AgentOS
+Comment=AgentOS web desktop in a full-screen Wayland kiosk (cage)
+Comment[ko]=AgentOS 웹 데스크톱을 전체 화면 Wayland 키오스크(cage)로 엽니다
+Exec=@LIBEXECDIR@/agentos/agentos-session cage
+TryExec=cage

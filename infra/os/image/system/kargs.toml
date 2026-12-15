@@ -1,0 +1,4 @@
+# /usr/lib/bootc/kargs.d/50-agentos.toml — kernel arguments that come with the image (applied on install and on updates).
+# hvc0 = the virtio console of virtual machines (console.log of scripts/linux-vm.ts); tty0 last = the screen is /dev/console.
+# https://bootc.dev/bootc/building/bootc-kernel-arguments.7.html
+kargs = ["console=hvc0", "console=tty0"]

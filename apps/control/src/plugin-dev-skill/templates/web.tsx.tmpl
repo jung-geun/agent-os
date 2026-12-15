@@ -1,0 +1,33 @@
+// 설계 단계 템플릿 (docs/plugins.md §5.2). 복사 위치: apps/web/src/plugins/<id>/web.tsx (확장자 .tmpl 제거)
+// 웹이 GET하는 /api/plugins/<id>/notes 는 tests/integration/ui-window-audit-fixtures.ts 에 픽스처가 필요합니다(통합 단계).
+import {useState,type FormEvent} from 'react';
+import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
+import {api} from '../../api.ts';
+import './example-notes.css';
+
+interface Note {id:string;title:string;body:string;at:string}
+const notesQuery=queryOptions({queryKey:['plugin','example-notes','notes'],queryFn:()=>api<{items:Note[]}>('/api/plugins/example-notes/notes')});
+
+function ExampleNotesPage(){
+ const query=useQuery(notesQuery),cache=useQueryClient();
+ const [title,setTitle]=useState(''),[body,setBody]=useState(''),[problem,setProblem]=useState<string|null>(null);
+ const add=async(event:FormEvent)=>{
+  event.preventDefault();setProblem(null);
+  try{await api('/api/plugins/example-notes/notes',{title,body},'POST');setTitle('');setBody('');await cache.invalidateQueries(notesQuery);}
+  catch(error){setProblem(error instanceof Error?error.message:'메모를 저장하지 못했습니다.');}
+ };
+ return <section className="example-notes">
+  <h1>예제 메모</h1>
+  <form onSubmit={add}>
+   <input value={title} onChange={event=>setTitle(event.target.value)} placeholder="제목" maxLength={120} required/>
+   <textarea value={body} onChange={event=>setBody(event.target.value)} placeholder="내용" maxLength={4000}/>
+   <button type="submit">추가</button>
+   {problem&&<p role="alert">{problem}</p>}
+  </form>
+  {query.isPending?<p>불러오는 중…</p>:query.error?<p role="alert">메모를 불러오지 못했습니다.</p>:
+   <ul>{query.data.items.map(note=><li key={note.id}><strong>{note.title}</strong> <time>{note.at.slice(0,10)}</time><p>{note.body}</p></li>)}</ul>}
+ </section>;
+}
+
+export const apps={'plugin.example-notes':ExampleNotesPage};
+export const icons={'plugin.example-notes':<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="5" width="18" height="22" rx="3" fill="currentColor" fillOpacity=".12" stroke="currentColor" strokeWidth="2"/><path d="M11 12h10M11 17h10M11 22h6" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>};

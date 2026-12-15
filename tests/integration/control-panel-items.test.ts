@@ -1,0 +1,91 @@
+import {describe,expect,it} from 'vitest';
+import {safeSharedPath} from '@agent-os/contracts/shared-desktop';
+import {SystemMetrics} from '@agent-os/contracts/system-metrics';
+import {readFileSync} from 'node:fs';
+import {controlPanelRetiredPaths,controlPanelDetails,controlPanelGroups,controlPanelHomePaths,controlPanelItemForPath,controlPanelItems,controlPanelLinkedDetails} from '../../apps/web/src/control-panel-items.tsx';
+import {applicationForPath} from '../../apps/web/src/web-desktop-apps.ts';
+import {metricTabIssues,metricTabs,tabKeyTarget} from '../../apps/web/src/system-metrics-tabs.ts';
+
+// Prior settings routes and the dedicated model-connection route remain reachable from the tile registry.
+const previouslyReachable:Record<string,string>={
+ '/agent-settings/model-connections':'model-connections','/agent-settings/execution':'execution','/macos-vm':'macos-vm',
+ '/settings#environment-heading':'environment','/settings#vault-heading':'vault','/settings#mcp-heading':'mcp','/settings#owner-account-heading':'account','/settings#host-settings-title':'host-tools',
+ '/appearance':'appearance',
+};
+
+describe('control panel registry',()=>{
+ it('keeps every previously reachable setting on a tile and keeps old routes stable',()=>{
+  for(const [legacy,id] of Object.entries(previouslyReachable)){
+   const item=controlPanelItems.find(entry=>entry.id===id);
+   expect(item,legacy).toBeDefined();
+   if(!legacy.includes('#'))expect(item!.path,legacy).toBe(legacy);
+  }
+ });
+ it('redirects retired items to the home or their replacement and never lists them',()=>{
+  for(const [path,to] of Object.entries(controlPanelRetiredPaths)){
+   expect(controlPanelItems.some(item=>item.path===path),path).toBe(false);
+   expect(controlPanelItemForPath(path)).toBeUndefined();
+   expect(applicationForPath(path)).toBe('control-panel');
+   expect(controlPanelItems.some(item=>item.path===to)||controlPanelHomePaths.includes(to as never),to).toBe(true);
+  }
+  expect(Object.keys(controlPanelRetiredPaths).sort()).toEqual(['/agent-settings/channels','/agent-settings/openclaw','/agent-settings/providers','/agent-settings/subscriptions']);
+ });
+ it('every control-panel path launched from elsewhere in the UI opens a real detail, not a redirect to the tile grid',()=>{
+  // Regression: the source-patch notification launched /agent-settings/source-dev, which had been retired, so the patch review was unreachable.
+  const sources=['notification-center.tsx','menubar-panels.tsx','agents.tsx','desktop-applications.tsx'].map(name=>readFileSync(new URL('../../apps/web/src/'+name,import.meta.url),'utf8')).join('\n');
+  const launched=[...sources.matchAll(/(?:launch|app)\('control-panel','([^'?#]+)/g)].map(match=>match[1]!);
+  expect(launched).toContain('/agent-settings/source-dev');
+  for(const path of launched){
+   expect(controlPanelRetiredPaths[path],path).toBeUndefined();
+   expect(controlPanelItemForPath(path)!==undefined||controlPanelHomePaths.includes(path as never),path).toBe(true);
+  }
+  for(const item of controlPanelLinkedDetails)expect(controlPanelItems.some(tile=>tile.id===item.id||tile.path===item.path),item.id).toBe(false);
+ });
+ it('has unique tiles in known, non-empty groups',()=>{
+  expect(new Set(controlPanelItems.map(item=>item.id)).size).toBe(controlPanelItems.length);
+  expect(new Set(controlPanelItems.map(item=>item.path)).size).toBe(controlPanelItems.length);
+  for(const item of controlPanelItems)expect(controlPanelGroups).toContain(item.group);
+  for(const group of controlPanelGroups)expect(controlPanelItems.some(item=>item.group===group),group).toBe(true);
+ });
+ it('opens every detail inside the control-panel window on a route the shared desktop persists',()=>{
+  for(const item of controlPanelDetails){
+   expect(safeSharedPath(item.path,'control-panel'),item.path).toBe(item.path);
+   expect(applicationForPath(item.path),item.path).toBe('control-panel');
+   expect(controlPanelItemForPath(item.path)).toBe(item);
+  }
+  for(const path of controlPanelHomePaths){
+   expect(safeSharedPath(path,'control-panel')).toBe(path);
+   expect(applicationForPath(path)).toBe('control-panel');
+   expect(controlPanelItemForPath(path)).toBeUndefined();
+  }
+ });
+ it('sends tiles without a detail view to another registered app',()=>{
+  for(const item of controlPanelItems.filter(entry=>!entry.component)){
+   const app=applicationForPath(item.path);
+   expect(app,item.path).not.toBeNull();
+   expect(app).not.toBe('control-panel');
+  }
+ });
+});
+
+describe('resource monitor category tabs',()=>{
+ it('assigns every measurable-unavailable issue and process view to exactly one tab',()=>{
+  expect(new Set(metricTabs.map(tab=>tab.key)).size).toBe(metricTabs.length);
+  for(const issue of SystemMetrics.shape.issues.element.options)expect(metricTabs.filter(tab=>(tab.issues as readonly string[]).includes(issue)).length,issue).toBe(1);
+  expect(metricTabs.flatMap(tab=>tab.issues).length).toBe(SystemMetrics.shape.issues.element.options.length);
+  for(const category of ['cpu','memory','disk','network'])expect(metricTabs.filter(tab=>tab.process===category).length,category).toBe(1);
+ });
+ it('flags a tab only for its own reported issues',()=>{
+  const sensors=metricTabs.find(tab=>tab.key==='sensors')!;
+  expect(metricTabIssues(sensors,['host_power_unavailable','compute_unavailable'])).toEqual(['host_power_unavailable']);
+  expect(metricTabIssues(sensors,[])).toEqual([]);
+ });
+ it('wraps arrow-key selection and ignores unrelated keys',()=>{
+  const count=metricTabs.length;
+  expect(tabKeyTarget('ArrowRight',count-1,count)).toBe(0);
+  expect(tabKeyTarget('ArrowLeft',0,count)).toBe(count-1);
+  expect(tabKeyTarget('Home',3,count)).toBe(0);
+  expect(tabKeyTarget('End',0,count)).toBe(count-1);
+  expect(tabKeyTarget('Enter',2,count)).toBeNull();
+ });
+});

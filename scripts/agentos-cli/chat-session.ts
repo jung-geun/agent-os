@@ -1,0 +1,107 @@
+import {setTimeout as delay} from 'node:timers/promises';
+import {nativeTerminalStates,type NativeSessionSummary} from '@agent-os/contracts/native-agent';
+import {activeRun,applyEvent,chatFromDetail,emptyChat,needsSnapshot,notePrompt,type ChatModel} from './chat-model.ts';
+import {ControlError,type ControlClient} from './client.ts';
+
+/*
+ * One conversation as the CLI drives it: the snapshot, the live event stream (reconnecting after a gap without losing events, since
+ * the stream replays everything after the last seq seen), sending messages and the chat commands of the terminal
+ * (/new, /resume [메모], /stop; other slash commands Control answers on the side, e.g. /help, /usage, /model).
+ */
+
+export type ChatCommandResult={kind:'sent';runId:string;steered:boolean}|{kind:'info';text:string}|{kind:'new';sessionId:string}|{kind:'stopped';runId:string|null};
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The session `agentos chat` uses when none is named: the newest console conversation, else none (a new one is made). */
+export function defaultSession(items:readonly NativeSessionSummary[]):NativeSessionSummary|null{
+ return [...items].filter(item=>item.parentSessionId===null&&item.channel==='console').sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))[0]??null;
+}
+
+export class ChatSession {
+ model:ChatModel;
+ connected=false;
+ lastError:string|null=null;
+ private abort=new AbortController();
+ private streaming:Promise<void>|null=null;
+ private refreshing:Promise<void>|null=null;
+ constructor(private readonly client:ControlClient,readonly sessionId:string,private readonly onChange:()=>void=()=>{}){this.model=emptyChat(sessionId);}
+
+ /** Reads the snapshot (runs, prompts, recorded events). Call before start(): the stream then continues after the snapshot's last seq. */
+ async load(){
+  this.model=chatFromDetail(await this.client.detail(this.sessionId));
+  this.onChange();
+ }
+ /** Streams events until close(); reconnects after a dropped connection. */
+ start(){
+  if(this.streaming)return;
+  const signal=this.abort.signal;
+  this.streaming=(async()=>{
+   let failures=0;
+   while(!signal.aborted){
+    try{
+     this.connected=true;this.onChange();
+     await this.client.events(this.sessionId,this.model.lastSeq,event=>{
+      const {newRun}=applyEvent(this.model,event);
+      if(newRun&&needsSnapshot(this.model))this.refresh();
+      this.onChange();
+     },signal);
+     failures=0;
+    }catch(error){
+     failures++;
+     this.lastError=error instanceof Error?error.message:'연결 오류';
+    }
+    this.connected=false;
+    if(signal.aborted)break;
+    this.onChange();
+    await delay(Math.min(5000,500*2**Math.min(failures,4)),undefined,{signal}).catch(()=>undefined);
+   }
+  })();
+ }
+ /** Reads the snapshot again (prompts of runs that the stream announced), at most one at a time. */
+ refresh(){
+  if(this.refreshing)return;
+  this.refreshing=this.client.detail(this.sessionId).then(detail=>{
+   const fresh=chatFromDetail(detail);
+   for(const run of fresh.runs){const known=this.model.runs.find(item=>item.id===run.id);if(known&&!known.prompt)known.prompt=run.prompt;}
+   if(fresh.title)this.model.title=fresh.title;
+   this.onChange();
+  },()=>undefined).finally(()=>{this.refreshing=null;});
+ }
+ async close(){this.abort.abort();await this.streaming?.catch(()=>undefined);}
+
+ /** Sends what the owner typed: a chat command or a message to the agent. */
+ async input(text:string):Promise<ChatCommandResult>{
+  const trimmed=text.trim();
+  if(!trimmed)return {kind:'info',text:''};
+  const [name,...rest]=trimmed.split(/\s+/),args=rest.join(' ');
+  if(name==='/new')return {kind:'new',sessionId:(await this.client.createSession(args||undefined)).id};
+  if(name==='/stop'||name==='/cancel'){
+   const run=activeRun(this.model);
+   if(!run)return {kind:'stopped',runId:null};
+   await this.client.cancel(run.id);
+   return {kind:'stopped',runId:run.id};
+  }
+  if(name==='/resume'&&!uuid.test(args)){
+   await this.client.resume(this.sessionId,args||undefined);
+   return {kind:'info',text:'이어서 진행하도록 요청했습니다.'};
+  }
+  if(name?.startsWith('/')&&name.length>1&&!name.includes('/',1)){
+   try{const answer=await this.client.side(trimmed,this.sessionId);return {kind:'info',text:answer.text};}
+   catch(error){if(!(error instanceof ControlError)||error.status!==422)throw error;/* not a side command: it goes to the agent */}
+  }
+  const accepted=await this.client.send(this.sessionId,trimmed);
+  notePrompt(this.model,accepted.runId,trimmed,Boolean(accepted.steered));
+  this.onChange();
+  return {kind:'sent',runId:accepted.runId,steered:Boolean(accepted.steered)};
+ }
+ /** Resolves when `runId` (or, for a steered message, the run it joined) has finished. */
+ async waitFor(runId:string,timeoutMs=60*60_000):Promise<string>{
+  const until=Date.now()+timeoutMs;
+  for(;;){
+   const run=this.model.runs.find(item=>item.id===runId);
+   if(run&&nativeTerminalStates.includes(run.state))return run.state;
+   if(Date.now()>until)throw new Error('답을 기다리다 시간이 초과되었습니다.');
+   await delay(200);
+  }
+ }
+}

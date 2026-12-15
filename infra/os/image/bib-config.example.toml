@@ -1,0 +1,15 @@
+# bootc-image-builder configuration for AgentOS disk/installer images.
+# Copy to bib-config.toml (not committed), put the owner's account in it, then: infra/os/image/build.sh disk qcow2
+# Reference: https://github.com/osbuild/bootc-image-builder  (customizations.user, filesystem, kernel)
+# Never put a plain-text password here; use an SSH public key and set the password on first login (passwd).
+
+[[customizations.user]]
+name = "owner"
+# Replace with the owner's SSH public key (ssh-ed25519 AAAA... owner@host).
+key = "ssh-ed25519 REPLACE_WITH_PUBLIC_KEY owner"
+# wheel: sudo for bootc upgrade/rollback; docker: AgentOS drives the Docker engine as this user.
+groups = ["wheel", "docker"]
+
+[[customizations.filesystem]]
+mountpoint = "/"
+minsize = "40 GiB"

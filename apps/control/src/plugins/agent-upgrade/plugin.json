@@ -1,0 +1,85 @@
+{
+  "format": "agentos-plugin/1",
+  "id": "agent-upgrade",
+  "name": "에이전트 업그레이드(개발)",
+  "version": "1.0.0",
+  "publisher": "agentos",
+  "description": "개발 환경 전용: 에이전트의 자체 업그레이드 제안(agentos_upgrade 도구, 제안 승인·거절 /api/upgrade/:id/approve|reject)과 소스 패치 검토(/api/source-dev*). 개발 모드가 아니면 로드되지 않습니다. 릴리스 태그 감시·적용과 업그레이드 상태·되돌리기는 agent-update 플러그인(개발 모드와 무관), 업그레이드 러너·롤백·승인 카드는 코어에 있습니다.",
+  "engines": {
+    "agentos": ">=0.1.0 <2"
+  },
+  "dev": true,
+  "defaultEnabled": true,
+  "installMethods": [
+    "source"
+  ],
+  "capabilities": [
+    "routes",
+    "agent.tools",
+    "dev",
+    "host-bridge:agent-upgrade"
+  ],
+  "server": {
+    "entry": "./server.ts"
+  },
+  "apps": [],
+  "legacyRoutes": [
+    {
+      "method": "POST",
+      "path": "/api/upgrade/:id/approve",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/upgrade/:id/reject",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/source-dev/root",
+      "agent": "deny"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/source-dev/root",
+      "agent": "deny"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/source-dev/root",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/source-dev/patches",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/source-dev/patches/:id",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/source-dev/patches/:id/decision",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/source-dev/patches/:id/rollback",
+      "agent": "deny"
+    }
+  ],
+  "tools": [
+    {
+      "name": "agentos_upgrade",
+      "roles": [
+        "main"
+      ],
+      "risk": "admin"
+    }
+  ],
+  "settings": [],
+  "secrets": [],
+  "skills": []
+}

@@ -1,0 +1,6 @@
+/* Model failover (native-failover.ts): the one-line notice in the conversation and the chain in the agent settings. */
+.chat-failover{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;margin:6px 0;padding:5px 10px;border:1px solid #e6cf8f;border-radius:8px;background:#fdf8e8;color:#5c4710;font-size:12.5px;line-height:1.5}
+.chat-failover time{color:#8a7a4a;font-size:11.5px}
+.chat-fallbacks{display:grid;gap:6px;margin:0;padding:8px 10px;border:1px solid #d5dde6;border-radius:8px}
+.chat-fallbacks legend{font-weight:600;padding:0 4px}
+.chat-fallback-row{display:grid;grid-template-columns:auto 1fr 1fr;gap:6px;align-items:center}

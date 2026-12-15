@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# ExecStart of the systemd user unit agentos.service.
+#
+# Runs the AgentOS supervisor in the foreground, exactly what the macOS LaunchAgent runs
+# (scripts/services.ts installService: `node --import tsx/dist/loader.mjs scripts/agent-os.ts up --foreground --home HOME`).
+# The supervisor starts and watches the host bridge, the sandbox gateway and Control; on SIGTERM it stops them only when
+# owned work is quiescent, otherwise it leaves them running (AgentOS never force-kills active work), hence KillMode=process.
+#
+# Exit 78 (EX_CONFIG) = not installed / not set up; the unit does not restart on it (RestartPreventExitStatus=78).
+set -euo pipefail
+# shellcheck source=agentos-env
+. "$(dirname "$(readlink -f "$0")")/agentos-env"
+agentos_load_env || exit 78
+
+fail() { echo "agentos-service: $*" >&2; exit 78; }
+
+if [ "$AGENTOS_MODE" != local ]; then
+  echo "agentos-service: AGENTOS_MODE=$AGENTOS_MODE; this machine is a thin client and runs no local AgentOS service."
+  exit 0
+fi
+
+app="$AGENTOS_APP_DIR"
+[ -f "$app/scripts/agent-os.ts" ] || fail "AgentOS source not found in $app (set AGENTOS_APP_DIR; see infra/os/session/README.md)"
+loader="$app/node_modules/tsx/dist/loader.mjs"
+[ -f "$loader" ] || fail "dependencies are missing in $app; run: pnpm install --frozen-lockfile && pnpm build"
+
+node="${AGENTOS_NODE:-$(command -v node || true)}"
+if [ -z "$node" ] || [ ! -x "$node" ]; then fail "node not found; install Node 24.22.1+ or set AGENTOS_NODE"; fi
+version="$("$node" -p 'process.versions.node')"
+IFS=. read -r major minor patch <<<"$version"
+if [ "$major" != 24 ] || [ "$minor" -lt 22 ] || { [ "$minor" -eq 22 ] && [ "$patch" -lt 1 ]; }; then
+  fail "AgentOS requires Node 24.22.1+ in the 24 line; $node is $version"
+fi
+
+[ -f "$AGENT_OS_HOME/private/config.json" ] || fail "no AgentOS installation in $AGENT_OS_HOME; run: pnpm agent-os setup --home \"$AGENT_OS_HOME\" --vault /absolute/vault"
+if [ -e "$AGENT_OS_HOME/private/operator-paused" ]; then
+  echo "agentos-service: operator maintenance (agentos down) is active; the supervisor waits. Resume with: pnpm agent-os up --home \"$AGENT_OS_HOME\"" >&2
+fi
+
+cd "$app"
+exec "$node" --import "$loader" "$app/scripts/agent-os.ts" up --foreground --home "$AGENT_OS_HOME"

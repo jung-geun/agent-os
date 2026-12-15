@@ -1,0 +1,38 @@
+// Browser entry for ui-window-audit.test.ts: one desktop window frame around the real app routes and stylesheets.
+// Served by a Vite dev server; the API is answered by the test through Playwright request interception.
+import {createElement as h,StrictMode} from 'react';
+import {createRoot} from 'react-dom/client';
+import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
+import {MemoryRouter} from 'react-router';
+import {AppRoutes} from '../../apps/web/src/app-routes.tsx';
+import {WebDesktopContext,WebWindowContext,type WebAppId,type WebDesktopAPI,type WebWindowAPI} from '../../apps/web/src/web-desktop-context.tsx';
+import {SystemMetricsProvider} from '../../apps/web/src/system-metrics-query.tsx';
+import {SystemMemoryProvider} from '../../apps/web/src/system-memory-query.tsx';
+import {applicationForPath} from '../../apps/web/src/web-desktop-apps.ts';
+import '../../apps/web/src/style.css';
+import '../../apps/web/src/layout.css';
+import '../../apps/web/src/desktop.css';
+import '../../apps/web/src/responsive-shell.css';
+import '../../apps/web/src/web-shell.css';
+
+const params=new URLSearchParams(window.location.search);
+const path=params.get('path')??'/library',width=Number(params.get('width')??1200),height=Number(params.get('height')??860);
+const app=(applicationForPath(path)??'library') as WebAppId;
+const client=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false,refetchInterval:false}}});
+const desktop:WebDesktopAPI={agent:false,openApp:()=>undefined,showDesktop:()=>undefined,theme:'harbor',setTheme:()=>undefined};
+const frame:WebWindowAPI={id:'audit-window',app,active:true,acceptingInput:true,setTitle:title=>{const node=document.getElementById('audit-title');if(node)node.textContent=title;},registerCloseGuard:()=>()=>undefined};
+document.documentElement.lang='ko';
+document.body.style.margin='0';
+
+function Window(){
+ return h('div',{className:'web-desktop app-shell','data-theme':'harbor','data-input-mode':'pointer',style:{display:'block',height:'auto',minHeight:'100vh',padding:'0'}},
+  h('div',{className:'desktop-stage','data-shared-canvas':'true',style:{position:'relative',width:'100%',height:'100vh'}},
+   h('section',{id:'audit-window',className:'desktop-window','data-app':app,'data-active':'true','data-maximized':'false',
+    style:{'--window-x':'0px','--window-y':'0px','--window-w':width+'px','--window-h':height+'px','--window-z':1} as Record<string,string|number>},
+    h('header',{className:'desktop-window-titlebar'},h('div',{className:'desktop-window-title'},h('span',{id:'audit-title'},app))),
+    h('div',{className:'desktop-window-content',id:'audit-content'},
+     h(MemoryRouter,{initialEntries:[path]},h(AppRoutes))))));
+}
+createRoot(document.getElementById('root')!).render(h(StrictMode,null,h(QueryClientProvider,{client},
+ h(WebDesktopContext.Provider,{value:desktop},h(WebWindowContext.Provider,{value:frame},
+  h(SystemMetricsProvider,{enabled:true,children:h(SystemMemoryProvider,{enabled:true,children:h(Window)})}))))));

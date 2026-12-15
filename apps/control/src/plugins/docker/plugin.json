@@ -1,0 +1,43 @@
+{
+  "format": "agentos-plugin/1",
+  "id": "docker",
+  "name": "Docker",
+  "version": "1.0.0",
+  "publisher": "agentos",
+  "description": "격리 실행에 쓰는 컨테이너·이미지·볼륨 상태와 호스트 Docker 엔진·엔드포인트를 확인하고 정리하는 Docker 앱(기존 기능 그대로).",
+  "engines": { "agentos": ">=0.1.0 <2" },
+  "dev": false,
+  "defaultEnabled": true,
+  "capabilities": ["routes", "docker"],
+  "server": { "entry": "./server.ts" },
+  "web": { "entry": "./index.tsx" },
+  "apps": [
+    {
+      "id": "docker",
+      "title": "Docker",
+      "tone": "blue",
+      "group": "시스템",
+      "path": "/docker",
+      "width": 1080,
+      "height": 720,
+      "launcher": true,
+      "summary": "격리 실행에 쓰는 컨테이너·이미지·볼륨 상태를 확인하고 정리합니다."
+    }
+  ],
+  "legacyRoutes": [
+    { "method": "GET", "path": "/api/docker", "agent": "deny" },
+    { "method": "POST", "path": "/api/docker/action", "agent": "deny" },
+    { "method": "GET", "path": "/api/docker/host", "agent": "deny" },
+    { "method": "GET", "path": "/api/docker/host/containers/:id", "agent": "deny" },
+    { "method": "GET", "path": "/api/docker/host/containers/:id/logs", "agent": "deny" },
+    { "method": "POST", "path": "/api/docker/host/containers/:id/actions", "agent": "deny", "bodyLimit": 2048 },
+    { "method": "POST", "path": "/api/docker/host/prune/preview", "agent": "deny", "bodyLimit": 2048 },
+    { "method": "POST", "path": "/api/docker/host/prune/apply", "agent": "deny", "bodyLimit": 1048576 },
+    { "method": "GET", "path": "/api/docker/host/endpoints", "agent": "deny" },
+    { "method": "POST", "path": "/api/docker/host/endpoints", "agent": "deny", "bodyLimit": 262144 },
+    { "method": "POST", "path": "/api/docker/host/endpoints/:id/test", "agent": "deny", "bodyLimit": 1024 },
+    { "method": "POST", "path": "/api/docker/host/endpoints/:id/select", "agent": "deny", "bodyLimit": 1024 },
+    { "method": "DELETE", "path": "/api/docker/host/endpoints/:id", "agent": "deny" }
+  ],
+  "legacy": { "appIds": ["docker"], "settingKeys": [] }
+}

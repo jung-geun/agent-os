@@ -1,0 +1,275 @@
+import {readFile} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {createInterface} from 'node:readline/promises';
+import {defaultHome,loadConfig,readPrivateConfig} from '../apps/control/src/config.ts';
+import {parseCli,settingValue,usage,UsageError,type CliCommand} from './agentos-cli/args.ts';
+import {ControlClient,ControlError} from './agentos-cli/client.ts';
+import {pendingQuestion,renderChat,runStateText,type ChatModel} from './agentos-cli/chat-model.ts';
+import {ChatSession,defaultSession} from './agentos-cli/chat-session.ts';
+import {runDoctor} from './agentos-cli/doctor.ts';
+import {autoFix,requireOwnInstall} from './agentos-cli/doctor-fix.ts';
+import {followLog,formatLogLine,logPath,summarizeErrors,tailLines} from './agentos-cli/logs.ts';
+import {collectStatus} from './agentos-cli/status.ts';
+import {colourEnabled,painter,redact,type Paint} from './agentos-cli/text.ts';
+import {renderAutoFix,renderDoctor,renderSetting,renderSettings,renderStatus,settingValueText} from './agentos-cli/views.ts';
+import {repoRoot} from './services.ts';
+
+/*
+ * `agentos`: the AgentOS terminal tool (launched by scripts/bin/agentos). With no arguments in a terminal it opens the TUI
+ * (agentos-cli/tui.ts); every subcommand also works without a terminal, printing plain text or, with --json, JSON.
+ * It talks to the local Control over 127.0.0.1 with the owner CLI token (agentos-cli/client.ts, apps/control/src/cli-routes.ts) and
+ * runs the existing scripts/services.ts functions for up/down/restart.
+ */
+
+export interface CliIo {
+ out:(text:string)=>void;
+ err:(text:string)=>void;
+ tty:boolean;
+ /** stdout is a terminal: bold/inverse may be used (colour only when `colour` too). Off for pipes and files: plain text. */
+ styled:boolean;
+ colour:boolean;
+ width:number;
+ /** Asks the owner one line (TTY only); null when not interactive. */
+ ask?:((question:string)=>Promise<string>)|undefined;
+}
+const root=resolve(repoRoot);
+
+function terminalIo():CliIo{
+ const tty=Boolean(process.stdout.isTTY&&process.stdin.isTTY);
+ return {
+  out:text=>{process.stdout.write(text+'\n');},
+  err:text=>{process.stderr.write(text+'\n');},
+  tty,styled:Boolean(process.stdout.isTTY),colour:colourEnabled(process.stdout),width:process.stdout.columns||100,
+  ask:tty?async question=>{const input=createInterface({input:process.stdin,output:process.stdout});try{return await input.question(question);}finally{input.close();}}:undefined,
+ };
+}
+async function useDockerContext(home:string){
+ // Like `agent-os doctor`: the gateway and compose checks must see the Docker context this installation uses.
+ try{const stored=await readPrivateConfig(home);if(stored.dockerContext){process.env.DOCKER_CONTEXT=stored.dockerContext;delete process.env.DOCKER_HOST;}}catch{/* not set up */}
+}
+const json=(value:unknown)=>JSON.stringify(value,null,2);
+const plain:Paint=Object.assign((_tone:Parameters<Paint>[0],text:string)=>text,{enabled:false});
+/** No escape sequence at all when stdout is not a terminal. */
+const outputPaint=(io:Pick<CliIo,'styled'|'colour'>):Paint=>io.styled?painter(io.colour):plain;
+
+/** Runs one invocation; resolves with the exit code. */
+export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Promise<number>{
+ // `agentos vm …`: the Linux VM on this Mac (scripts/linux-vm.ts). Passed through before parseCli, whose strict options would refuse --disk and the like.
+ if(argv[0]==='vm'){const vm=await import('./linux-vm.ts');return await vm.main(argv.slice(1),vm.terminalIo());}
+ // npm-package commands (scripts/agentos-cli/update.ts): update, setup/install, migrate-to-package, package verify, service install|uninstall.
+ const lead=argv[0]==='--home'?2:argv[0]?.startsWith('--home=')?1:0;
+ if(['update','setup','install','migrate-to-package','package','service'].includes(argv[lead]??'')){
+  const rest=[...argv.slice(lead),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {packageCommand}=await import('./agentos-cli/update.ts');
+  return await packageCommand(rest,{home:resolve(homeArg??defaultHome()),root:fileURLToPath(new URL('../',import.meta.url)),io});
+ }
+ // `agentos owner bootstrap`: the first owner from this computer's terminal (scripts/agentos-cli/owner-bootstrap.ts).
+ if(argv[lead]==='owner'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {ownerCommand}=await import('./agentos-cli/owner-bootstrap.ts');
+  try{return await ownerCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
+ // `agentos model add|list`: model connections of this home from the terminal (scripts/agentos-cli/model-connect.ts; used by remote "모델 연결").
+ if(argv[lead]==='model'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {modelCommand}=await import('./agentos-cli/model-connect.ts');
+  try{return await modelCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
+ let command:CliCommand,home:string;
+ try{const parsed=parseCli(argv,io.tty);command=parsed.command;home=resolve(parsed.home??defaultHome());}
+ catch(error){if(error instanceof UsageError){io.err(error.message);return 2;}throw error;}
+ const paint=outputPaint(io),view={width:io.width,paint};
+ try{
+  switch(command.kind){
+   case 'help':io.out(usage);return 0;
+   case 'version':{const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8')) as {version?:string};const {currentInstallMethod}=await import('../apps/control/src/edition.ts');io.out('agentos '+(pkg.version??'?')+' ('+root+(currentInstallMethod()==='npm'?', npm 패키지':currentInstallMethod()==='container'?', Docker 이미지':'')+')');return 0;}
+   case 'tui':{await useDockerContext(home);const {runTui}=await import('./agentos-cli/tui.ts');await runTui({home,root,screen:command.screen});return 0;}
+   case 'doctor':{
+    await useDockerContext(home);
+    if(command.fix){
+     const outcome=await autoFix({home,root});
+     if(command.json)io.out(json({applied:outcome.results,refused:outcome.refused,remaining:outcome.remaining.map(item=>({check:item.check,...item.fix})),report:outcome.after}));
+     else io.out(renderAutoFix(outcome,view).join('\n'));
+     return outcome.after.summary.error?1:0;
+    }
+    if(io.tty&&!command.json){const {runTui}=await import('./agentos-cli/tui.ts');await runTui({home,root,screen:'doctor'});return 0;}
+    const report=await runDoctor({home,root});
+    io.out(command.json?json(report):renderDoctor(report,view).join('\n'));
+    return report.summary.error?1:0;
+   }
+   case 'status':{
+    await useDockerContext(home);
+    const status=await collectStatus(home,root);
+    io.out(command.json?json(status):renderStatus(status,view).join('\n'));
+    return 0;
+   }
+   case 'edition':{const {editionCommand}=await import('./agentos-cli/edition.ts');return await editionCommand(command,io);}
+   case 'logs':return await logs(command,home,io);
+   case 'service':return await service(command,home,io);
+   case 'upgrade':{
+    const {client}=await ControlClient.forHome(home);
+    let items:unknown;
+    try{items=(await client.overview()).upgrade;}
+    catch{
+     // Control is down or older: read the proposals directly, as `agent-os upgrade status` does.
+     const {upgradeCommand}=await import('./upgrade.ts');
+     items={items:await upgradeCommand(await loadConfig(home),'status',undefined),source:'files'};
+    }
+    io.out(command.json?json(items):upgradeText(items));
+    return 0;
+   }
+   case 'settings':return await settings(command,home,io);
+   case 'term':{const {termCommand}=await import('./agentos-cli/term.ts');return await termCommand(command,home,io);}
+   case 'auth':{const {authCommand}=await import('./agentos-cli/auth-recovery.ts');return await authCommand(command,home,io);}
+   case 'chat':{
+    if(!command.message){const {runTui}=await import('./agentos-cli/tui.ts');await runTui({home,root,screen:'chat',...command.session?{session:command.session}:{},newSession:command.newSession});return 0;}
+    return await chatOnce(command,home,io);
+   }
+  }
+ }catch(error){
+  io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));
+  return 1;
+ }
+}
+
+function upgradeText(value:unknown):string{
+ const data=value as {items:{id:string;state:string;summary:string;createdAt:string;message:string|null}[];busy?:boolean;releases?:{installedVersion:string|null;latestTag:string|null;auto:boolean}|null};
+ const lines:string[]=[];
+ if(data.releases)lines.push('설치 버전 '+(data.releases.installedVersion??'?')+' · 최신 '+(data.releases.latestTag??'?')+' · 자동 적용 '+(data.releases.auto?'켜짐':'꺼짐'));
+ if(data.busy)lines.push('⏳ 업그레이드 진행 중');
+ if(!data.items.length)lines.push('업그레이드 기록이 없습니다.');
+ for(const item of data.items)lines.push(item.createdAt.slice(0,16).replace('T',' ')+'  '+item.state.padEnd(11)+' '+item.id.slice(0,8)+'  '+item.summary.replace(/\s+/g,' ').slice(0,80)+(item.message?'\n    → '+item.message.replace(/\s+/g,' ').slice(0,160):''));
+ return lines.join('\n');
+}
+
+async function logs(command:Extract<CliCommand,{kind:'logs'}>,home:string,io:CliIo):Promise<number>{
+ const path=logPath(home,command.name);
+ const lines=await tailLines(path,command.lines);
+ if(command.errors){
+  const summary=summarizeErrors(lines);
+  io.out('최근 '+summary.total+'줄: 오류 '+summary.errors+' · 경고 '+summary.warnings);
+  for(const kind of summary.kinds)io.out((kind.level==='error'?'❌ ':'⚠️ ')+String(kind.count).padStart(4)+'× '+kind.signature);
+  return 0;
+ }
+ if(!lines.length&&!command.follow){io.out('로그가 없습니다: '+path);return 0;}
+ for(const line of lines)io.out(formatLogLine(line));
+ if(command.follow){
+  const abort=new AbortController();
+  const stop=()=>abort.abort();
+  process.once('SIGINT',stop);process.once('SIGTERM',stop);
+  try{await followLog(path,batch=>{for(const line of batch)io.out(formatLogLine(line));},abort.signal);}
+  finally{process.off('SIGINT',stop);process.off('SIGTERM',stop);}
+ }
+ return 0;
+}
+
+async function service(command:Extract<CliCommand,{kind:'service'}>,home:string,io:CliIo):Promise<number>{
+ await useDockerContext(home);
+ await requireOwnInstall(home,root);
+ const config=await loadConfig(home);
+ const services=await import('./services.ts');
+ if(command.action==='up'){io.out('AgentOS를 시작합니다 (Control 준비까지 최대 3분)…');io.out(json(await services.up(config)));return 0;}
+ let stopActive=command.stopActive;
+ if(!stopActive&&io.ask&&await services.inspectService(config,'control')){
+  const current=await services.operator(config,'quiesce');
+  if(!services.ownedWorkQuiescent(current)){
+   io.out('진행 중인 격리 작업: '+services.activeWorkSummary(current));
+   stopActive=(await io.ask('이 작업을 취소하고 멈추려면 STOP을 입력하세요 (그 밖의 입력은 취소): '))==='STOP';
+   if(!stopActive){await services.operator(config,'resume').catch(()=>undefined);io.out('멈추지 않았습니다.');return 1;}
+  }
+ }
+ io.out('AgentOS를 멈춥니다…');
+ io.out(json(await services.down(config,stopActive)));
+ if(command.action==='restart'){io.out('다시 시작합니다…');io.out(json(await services.up(config)));}
+ return 0;
+}
+
+async function settings(command:Extract<CliCommand,{kind:'settings'}>,home:string,io:CliIo):Promise<number>{
+ const {client}=await ControlClient.forHome(home);
+ const view={width:io.width,paint:outputPaint(io)};
+ if(command.action==='list'){
+  const data=await client.settings();
+  io.out(command.json?json({items:data.items,secrets:data.secrets}):renderSettings(data,view).join('\n'));
+  return 0;
+ }
+ if(command.action==='history'){
+  const data=await client.settings();
+  io.out(command.json?json(data.history):renderHistory(data.history).join('\n'));
+  return 0;
+ }
+ if(command.action==='get'){
+  const data=await client.settings();
+  const item=data.items.find(entry=>entry.key===command.key);
+  if(!item){
+   const secret=data.secrets.find(entry=>entry.key===command.key);
+   if(secret){io.out(command.json?json(secret):secret.key+': '+secret.state+' (비밀 값은 보여 주지 않습니다)');return 0;}
+   io.err('"'+command.key+'" 설정은 없습니다. agentos settings 로 목록을 보세요.');return 1;
+  }
+  io.out(command.json?json(item):renderSetting(item,view).join('\n'));
+  return 0;
+ }
+ const value=settingValue(command.value??'');
+ const reason=command.reason??'agentos CLI에서 설치 소유자가 변경';
+ try{
+  const result=await client.setSetting(command.key!,value,{confirm:command.confirm,reason});
+  io.out(command.json?json(result):result.message);
+  return 0;
+ }catch(error){
+  if(!(error instanceof ControlError)||error.code!=='confirmation_required')throw error;
+  io.out('⚠️ '+error.message);
+  if(!io.ask){io.err('확인이 필요한 변경입니다. 위험을 확인했다면 --confirm 을 붙여 다시 실행하세요.');return 1;}
+  const answer=await io.ask('정말 '+command.key+'를 '+settingValueText(value)+'(으)로 바꾸려면 "확인"을 입력하세요: ');
+  if(answer.trim()!=='확인'){io.out('바꾸지 않았습니다.');return 1;}
+  const result=await client.setSetting(command.key!,value,{confirm:true,reason});
+  io.out(command.json?json(result):result.message);
+  return 0;
+ }
+}
+
+/** One line per audited change, newest first (the server returns the latest 10). */
+function renderHistory(history:readonly Record<string,unknown>[]):string[]{
+ if(!history.length)return ['아직 바뀐 설정이 없습니다.'];
+ const text=(value:unknown)=>{const out=JSON.stringify(value)??'(없음)';return out.length>60?out.slice(0,59)+'…':out;};
+ return history.map(entry=>String(entry.at??'').slice(0,19).replace('T',' ')+'  '+String(entry.key)+'  '+text(entry.old)+' → '+text(entry.new)+'  ['+String(entry.status)+'] '+String(entry.actor??''));
+}
+
+/** `agentos chat "메시지"`: sends one message and prints the agent's answer when the run ends. */
+async function chatOnce(command:Extract<CliCommand,{kind:'chat'}>,home:string,io:CliIo):Promise<number>{
+ const {client}=await ControlClient.forHome(home);
+ let sessionId=command.session;
+ if(!sessionId&&!command.newSession)sessionId=defaultSession((await client.sessions()).items)?.id;
+ if(!sessionId)sessionId=(await client.createSession()).id;
+ const chat=new ChatSession(client,sessionId);
+ await chat.load();
+ const before=new Set(chat.model.runs.map(run=>run.id));
+ chat.start();
+ try{
+  const result=await chat.input(command.message!);
+  if(result.kind==='info'){io.out(command.json?json({sessionId,text:result.text}):result.text);return 0;}
+  if(result.kind==='new'){io.out(command.json?json({sessionId:result.sessionId}):'새 대화: '+result.sessionId);return 0;}
+  if(result.kind==='stopped'){io.out(result.runId?'작업을 멈췄습니다.':'진행 중인 작업이 없습니다.');return 0;}
+  if(!io.tty&&!command.json)io.err('대화 '+sessionId+' — 답을 기다립니다…');
+  const state=await chat.waitFor(result.runId);
+  const model:ChatModel={...chat.model,runs:chat.model.runs.filter(run=>!before.has(run.id)||run.id===result.runId)};
+  const run=chat.model.runs.find(item=>item.id===result.runId)!;
+  if(command.json){
+   const question=pendingQuestion(chat.model);
+   io.out(json({sessionId,runId:result.runId,state,steered:result.steered,text:run.items.filter(item=>item.kind==='text').map(item=>(item as {text:string}).text).join('\n\n')||run.finalText,error:run.errorMessage,...question?{question}:{}}));
+  }else{
+   io.out(renderChat(model,{width:io.width,showThinking:false,paint:outputPaint(io)}).join('\n'));
+   const question=pendingQuestion(chat.model);
+   if(question){io.out('');io.out('❓ '+question.question);for(const option of question.options??[])io.out('  - '+option.label+(option.description?': '+option.description:''));io.out('답하려면: agentos chat --session '+sessionId+' "답변"');}
+   if(state!=='succeeded')io.err(runStateText(state as never)+(run.errorMessage?': '+run.errorMessage:''));
+  }
+  return state==='succeeded'?0:1;
+ }finally{await chat.close();}
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
+ main().then(code=>{process.exitCode=code;},error=>{process.stderr.write('agentos: '+redact(error instanceof Error?error.message:String(error))+'\n');process.exitCode=1;});

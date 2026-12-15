@@ -1,0 +1,91 @@
+import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
+import type {MetricPoint} from './metric-history.ts';
+import type {MetricTabKey} from './system-metrics-tabs.ts';
+
+/** The system items (one shared metrics sample) and the agent items (GET /api/native-agent/statusbar, statusbar-agent-*.tsx). */
+export type SystemItemId='cpu'|'memory'|'network'|'disk'|'sensors'|'host';
+export type AgentItemId='agent'|'quota'|'tokens';
+export type MenubarItemId=SystemItemId|AgentItemId;
+export const menubarItemIds:readonly SystemItemId[]=['cpu','memory','network','disk','sensors','host'];
+export const agentItemIds:readonly AgentItemId[]=['agent','quota','tokens'];
+export const isAgentItem=(id:MenubarItemId):id is AgentItemId=>(agentItemIds as readonly string[]).includes(id);
+/** The items one phone-layout button opens (with a segmented control inside its popover). */
+export const menubarGroupOf=(id:MenubarItemId):readonly MenubarItemId[]=>isAgentItem(id)?agentItemIds:menubarItemIds;
+/** Each metric item opens the resource monitor on the tab that owns the same measurement. */
+export const menubarMonitorTab:Record<Exclude<SystemItemId,'host'>,MetricTabKey>={cpu:'cpu',memory:'memory',network:'network',disk:'disk',sensors:'sensors'};
+
+/** One compact threshold for the desktop: the widget band and icon-only menu bar items switch together. */
+export const compactDesktopQuery='(max-width:983px),(max-height:760px)';
+export function isCompactDesktop(width:number,height:number){return width<984||height<761;}
+export type MenubarLayout='full'|'icons'|'single';
+/** Full readouts on wide screens, icon-only 44px items when compact, and one status button on phones where six targets cannot fit. */
+export function menubarLayout(width:number,height:number):MenubarLayout{return width<600?'single':isCompactDesktop(width,height)?'icons':'full';}
+
+/**
+ * The three agent items get their own readouts only where the bar has room for them beside the six system items (full layout and
+ * at least 1440px wide (measured: the expanded bar needs about 1380px); narrower, they fold into one 에이전트 button whose popover switches between them. Keep in step with the
+ * brand rule in menubar.css.
+ */
+export const agentItemsMinWidth=1440;
+export function agentItemsExpanded(width:number,height:number){return menubarLayout(width,height)==='full'&&width>=agentItemsMinWidth;}
+
+/** Clamps a popover centred under its item so it stays fully inside the viewport. */
+export function popoverLeft(anchorCenter:number,width:number,viewport:number,margin=8){
+ return Math.max(margin,Math.min(anchorCenter-width/2,viewport-width-margin));
+}
+
+/** Menu bar numbers: a missing reading is a dash, never 0. */
+export function menubarPercent(value:number|null|undefined){return value==null||!Number.isFinite(value)?'—':Math.round(value)+'%';}
+const rateUnits=['K','M','G'];
+/** Short menu bar rate (binary units, like the monitor's KiB/MiB): 117K/s, 1.4M/s. */
+export function menubarRate(bytesPerSecond:number|null|undefined){
+ if(bytesPerSecond==null||!Number.isFinite(bytesPerSecond)||bytesPerSecond<0)return '—';
+ if(bytesPerSecond<1024)return Math.round(bytesPerSecond)+'B/s';
+ let size=bytesPerSecond/1024,index=0;
+ while(size>=1024&&index<rateUnits.length-1){size/=1024;index++;}
+ return (size<10?Math.round(size*10)/10:Math.round(size))+rateUnits[index]!+'/s';
+}
+
+/** What every status surface needs from the one shared metrics query. */
+export interface MetricsView {snapshot:SystemMetrics|undefined;stale:boolean;authorized:boolean;error:Error|null;history:readonly MetricPoint[]}
+export function metricsSampling(view:Pick<MetricsView,'snapshot'|'stale'|'authorized'|'error'>){
+ return !view.authorized?'인증 만료 · 갱신 중지':view.error?view.snapshot?'연결 오류 · 마지막 표본':'연결 오류 · 측정 불가':!view.snapshot?'표본 대기':view.stale?'오래된 표본 · 현재 값 아님':'최신 표본 · 5초 갱신';
+}
+type Host=SystemMetrics['host'];
+export function memoryUsedPercent(memory:Host['memory']|undefined){return memory?.breakdown&&memory.totalBytes>0?memory.breakdown.usedBytes/memory.totalBytes*100:null;}
+/** APFS-aware use estimate: "important" availability includes purgeable space macOS can reclaim. */
+export function diskUsedPercent(disk:Host['disk']|undefined){return disk?.availableImportantBytes!=null&&disk.totalBytes>0?(disk.totalBytes-disk.availableImportantBytes)/disk.totalBytes*100:null;}
+
+export interface HostConnectionInput {items:readonly {status:'unseen'|'online'|'stale'}[]|undefined;error:unknown;active:number;uncertain:number;earlierUncertain:boolean}
+export type HostConnectionState='error'|'loading'|'online'|'stale'|'unregistered';
+/** Control-connection honesty: unread state is never online, and in-flight or unconfirmed tool use stays visible. */
+export function hostConnectionSummary({items,error,active,uncertain,earlierUncertain}:HostConnectionInput){
+ const online=items?.filter(item=>item.status==='online').length??0;
+ const state:HostConnectionState=error?'error':!items?'loading':online?'online':items.length?'stale':'unregistered';
+ const value=state==='error'?'확인 실패':state==='loading'?'확인 중':state==='online'?online+'개 온라인':state==='stale'?'응답 대기':'미등록';
+ const extras=[...active>0?['도구 '+active+'개 진행']:[],...uncertain>0?['결과 미확인 '+uncertain+'개']:[],...earlierUncertain?['이전 미확인 기록']:[]];
+ return {state,online,value,extras,attention:state==='error'||uncertain>0||earlierUncertain};
+}
+export type Readiness={ready:boolean}|undefined;
+export function readinessLabel(health:Readiness){return !health?'확인 중':health.ready?'작업 접수 가능':'작업 접수 확인 필요';}
+
+export type ItemState='ok'|'stale'|'unavailable'|'attention';
+/** `tone` colours an agent item's value (the quota left: green, amber, red). */
+export interface MenubarItemSummary {id:MenubarItemId;label:string;value:string;secondary?:string;accessibleName:string;state:ItemState;tone?:'ok'|'warn'|'bad'}
+/** Menu bar readouts from the shared sample only. Names include the value; unavailable readings say so instead of 0. */
+export function menubarSummaries(view:MetricsView,host:HostConnectionInput,health:Readiness):MenubarItemSummary[]{
+ const h=view.snapshot?.host,stale=!!view.snapshot&&view.stale,suffix=stale?', 최신 표본 아님':'';
+ const missing=view.snapshot?'측정 불가':'측정 대기';
+ const metric=(id:MenubarItemId,label:string,name:string,value:string):MenubarItemSummary=>({id,label,value,accessibleName:name+' '+(value==='—'?missing:value)+suffix,state:value==='—'?'unavailable':stale?'stale':'ok'});
+ const rx=menubarRate(h?.network?.receivedBytesPerSecond),tx=menubarRate(h?.network?.sentBytesPerSecond);
+ const gpu=menubarPercent(h?.gpu?.usagePercent),power=h?.power?Math.round(h.power.totalWatts*10)/10+' W':missing;
+ const connection=hostConnectionSummary(host);
+ return [
+  metric('cpu','CPU','CPU',menubarPercent(h?.cpu.usagePercent)),
+  metric('memory','메모리','메모리',menubarPercent(memoryUsedPercent(h?.memory))),
+  h?.network?{id:'network',label:'네트워크',value:'↓'+rx,secondary:'↑'+tx,accessibleName:'네트워크 수신 '+rx+', 송신 '+tx+suffix,state:stale?'stale':'ok'}:metric('network','네트워크','네트워크','—'),
+  metric('disk','디스크','디스크 사용 추정',menubarPercent(diskUsedPercent(h?.disk))),
+  {...metric('sensors','GPU','센서 GPU',gpu),accessibleName:'센서 GPU '+(gpu==='—'?missing:gpu)+', 전력 '+power+suffix,state:!h?.gpu&&!h?.power?'unavailable':stale?'stale':'ok'},
+  {id:'host',label:'호스트',value:connection.value,accessibleName:'호스트 연결 · 제어 연결 '+connection.value+(connection.extras.length?' · '+connection.extras.join(' · '):'')+' · AgentOS '+readinessLabel(health),state:connection.attention||health?.ready===false?'attention':connection.state==='loading'?'stale':'ok'},
+ ];
+}

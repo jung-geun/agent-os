@@ -1,0 +1,191 @@
+import {NativeQuestion,NativeTodoList,nativeTerminalStates,type NativeEvent,type NativeRun,type NativeRunState,type NativeSessionDetail,type NativeTodo} from '@agent-os/contracts/native-agent';
+import {shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
+import {clip,painter,wrap,type Paint} from './text.ts';
+
+/*
+ * The conversation as the terminal shows it, folded from a session snapshot and its event stream (the same events the web chat
+ * reads, see apps/web/src/task-console-model.ts). Pure functions: no terminal, no network, so they are unit-tested directly.
+ */
+
+export type ChatItem=
+ |{kind:'owner';text:string;sender?:string|undefined}
+ |{kind:'text';text:string}
+ |{kind:'thinking';text:string;live:boolean;hidden:boolean}
+ |{kind:'tool';id:string;name:string;input:unknown;state:'running'|'done'|'failed';summary?:string;durationMs?:number|null;exitCode?:number|undefined}
+ |{kind:'notice';text:string;tone:'muted'|'warn'|'error'};
+export interface ChatRun {
+ id:string;role:string;parentRunId:string|null;state:NativeRunState;prompt:string;sender:string|null;
+ items:ChatItem[];streaming:string;finalText:string|null;errorMessage:string|null;
+}
+export interface ChatModel {sessionId:string;title:string;runs:ChatRun[];lastSeq:number;truncated:boolean;context:{tokens:number;window:number}|null}
+
+const runFrom=(run:Pick<NativeRun,'id'|'role'|'parentRunId'|'state'|'prompt'|'finalText'|'errorMessage'>&{sender?:string|null|undefined}):ChatRun=>({
+ id:run.id,role:run.role,parentRunId:run.parentRunId,state:run.state,prompt:run.prompt,sender:run.sender??null,items:[],streaming:'',finalText:run.finalText,errorMessage:run.errorMessage,
+});
+export function emptyChat(sessionId:string,title=''):ChatModel{return {sessionId,title,runs:[],lastSeq:0,truncated:false,context:null};}
+/** The model of a snapshot: its runs (oldest first) and their recorded events. */
+export function chatFromDetail(detail:NativeSessionDetail):ChatModel{
+ const model:ChatModel={sessionId:detail.session.id,title:detail.session.title,runs:detail.runs.map(runFrom),lastSeq:0,truncated:detail.truncated,context:null};
+ for(const event of detail.events)applyEvent(model,event);
+ model.lastSeq=Math.max(model.lastSeq,detail.lastSeq);
+ // A final answer whose event was trimmed away still shows (the run row carries it).
+ for(const run of model.runs)if(run.finalText&&!run.items.some(item=>item.kind==='text'&&item.text===run.finalText))run.items.push({kind:'text',text:run.finalText});
+ return model;
+}
+const closeThinking=(run:ChatRun)=>{const last=run.items.at(-1);if(last?.kind==='thinking')last.live=false;};
+const str=(value:unknown)=>typeof value==='string'?value:'';
+/** Adds one event (in seq order; an older or repeated seq is ignored). Returns whether the run list itself changed (a new run). */
+export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
+ if(event.seq<=model.lastSeq)return {newRun:false};
+ model.lastSeq=event.seq;
+ let run=model.runs.find(item=>item.id===event.runId),newRun=false;
+ if(!run){
+  // Known only from the stream: the prompt comes with the next snapshot, or from what this terminal just sent.
+  run=runFrom({id:event.runId,role:event.role,parentRunId:event.parentRunId,state:'queued',prompt:'',finalText:null,errorMessage:null,sender:str(event.payload.sender)||null});
+  model.runs.push(run);newRun=true;
+ }
+ const p=event.payload;
+ switch(event.type){
+  case 'run.queued':run.state='queued';break;
+  case 'run.started':run.state='running';break;
+  case 'message.delta':run.streaming+=str(p.text);break;
+  case 'message.thinking':{
+   const last=run.items.at(-1);
+   const step=last?.kind==='thinking'&&last.live?last:{kind:'thinking' as const,text:'',live:true,hidden:false};
+   if(step!==last)run.items.push(step);
+   step.text=(step.text+str(p.text)).slice(-20_000);
+   if(p.redacted===true&&!step.text.trim())step.hidden=true;
+   if(p.final===true)step.live=false;
+   break;
+  }
+  case 'message.final':closeThinking(run);run.items.push({kind:'text',text:str(p.text)});run.streaming='';break;
+  case 'run.steered':run.items.push({kind:'owner',text:str(p.text),sender:str(p.sender)||undefined});break;
+  case 'tool.start':{
+   closeThinking(run);
+   const id=str(p.toolCallId);
+   if(!run.items.some(item=>item.kind==='tool'&&item.id===id))run.items.push({kind:'tool',id,name:str(p.name),input:p.input,state:'running'});
+   break;
+  }
+  case 'tool.result':{
+   const id=str(p.toolCallId),existing=run.items.find((item):item is Extract<ChatItem,{kind:'tool'}>=>item.kind==='tool'&&item.id===id);
+   const result={state:(p.isError===true?'failed':'done') as 'done'|'failed',summary:str(p.summary),durationMs:typeof p.durationMs==='number'?p.durationMs:null,exitCode:typeof p.exitCode==='number'?p.exitCode:undefined};
+   if(existing)Object.assign(existing,result);
+   else run.items.push({kind:'tool',id,name:str(p.name),input:undefined,...result});
+   break;
+  }
+  case 'run.usage':if(run.role==='main'&&typeof p.contextTokens==='number'&&typeof p.contextWindow==='number')model.context={tokens:p.contextTokens,window:p.contextWindow};break;
+  case 'run.compacted':run.items.push({kind:'notice',text:'🗜 컨텍스트를 압축했습니다',tone:'muted'});break;
+  case 'run.compaction_failed':run.items.push({kind:'notice',text:'🗜 컨텍스트 압축 실패: '+str(p.reason),tone:'warn'});break;
+  case 'run.retry':run.streaming='';run.items.push({kind:'notice',text:'🔁 다시 시도합니다'+(str(p.reason)?': '+str(p.reason):''),tone:'warn'});break;
+  case 'session.titled':model.title=str(p.title)||model.title;break;
+  case 'run.finished':{
+   closeThinking(run);run.streaming='';
+   const state=str(p.state) as NativeRunState;
+   if(nativeTerminalStates.includes(state))run.state=state;
+   if(str(p.errorMessage))run.errorMessage=str(p.errorMessage);
+   break;
+  }
+  default:break;
+ }
+ return {newRun};
+}
+/** Records a message this terminal just sent, so its run shows the prompt before the next snapshot. */
+export function notePrompt(model:ChatModel,runId:string,prompt:string,steered:boolean){
+ const run=model.runs.find(item=>item.id===runId);
+ if(steered){if(run&&!run.items.some(item=>item.kind==='owner'&&item.text===prompt))run.items.push({kind:'owner',text:prompt});return;}
+ if(run){if(!run.prompt)run.prompt=prompt;return;}
+ model.runs.push(runFrom({id:runId,role:'main',parentRunId:null,state:'queued',prompt,finalText:null,errorMessage:null}));
+}
+/** Runs known only from the stream whose prompt still has to be read from a snapshot. */
+export const needsSnapshot=(model:ChatModel)=>model.runs.some(run=>run.role==='main'&&run.parentRunId===null&&run.prompt==='');
+/** The main run still working (queued or running), if any. */
+export function activeRun(model:ChatModel):ChatRun|null{
+ return [...model.runs].reverse().find(run=>run.parentRunId===null&&!nativeTerminalStates.includes(run.state))??null;
+}
+/** The newest todo list of the newest main run that wrote one. */
+export function latestTodos(model:ChatModel):{todos:NativeTodo[];stopped:boolean}|null{
+ for(const run of [...model.runs].reverse()){
+  if(run.parentRunId!==null)continue;
+  for(const item of [...run.items].reverse()){
+   if(item.kind!=='tool'||item.name!=='todo_write'||item.state!=='done')continue;
+   const parsed=NativeTodoList.safeParse(item.input);
+   if(parsed.success)return {todos:parsed.data.todos,stopped:['failed','cancelled','interrupted'].includes(run.state)};
+  }
+ }
+ return null;
+}
+/** The question the newest main run ended by asking (ask_user as its last step), waiting for the owner's answer. */
+export function pendingQuestion(model:ChatModel):NativeQuestion|null{
+ const run=[...model.runs].reverse().find(item=>item.parentRunId===null);
+ if(!run||run.state!=='succeeded')return null;
+ const last=[...run.items].reverse().find(item=>item.kind!=='notice');
+ if(last?.kind!=='tool'||last.name!=='ask_user'||last.state!=='done')return null;
+ const parsed=NativeQuestion.safeParse(last.input);
+ return parsed.success?parsed.data:null;
+}
+/** The owner's answer as the next message; it repeats the question so it stands on its own (as the web chat's answerText). */
+export function answerText(question:NativeQuestion,chosen:readonly string[],other:string):string{
+ const labels=(question.options??[]).map(option=>option.label).filter(label=>chosen.includes(label));
+ return '질문: '+question.question+'\n답변: '+[...labels,...other.trim()?[other.trim()]:[]].join(', ');
+}
+
+/** One tool call on one line, as the web shows it: state, icon, name, key argument, duration and outcome. */
+export function toolLine(item:Extract<ChatItem,{kind:'tool'}>):string{
+ const brief=toolBrief(item.name,item.input,{max:80});
+ const mark=item.state==='running'?'…':item.state==='failed'?'✗':'✓';
+ const duration=item.durationMs!==null&&item.durationMs!==undefined?shortDuration(item.durationMs):'';
+ const outcome=item.state==='running'?'':toolOutcome(item.name,item.summary,item.state==='failed',item.exitCode,60);
+ return [mark+' '+brief.icon+' '+brief.name,brief.arg,duration?'('+duration+')':'',outcome?'→ '+outcome:''].filter(Boolean).join(' ');
+}
+const stateWords:Record<NativeRunState,string>={queued:'대기 중',running:'작업 중',succeeded:'완료',failed:'실패',cancelled:'취소됨',interrupted:'중단됨'};
+export const runStateText=(state:NativeRunState)=>stateWords[state];
+
+export interface RenderOptions {width:number;showThinking:boolean;paint?:Paint|undefined}
+/** The whole conversation as display lines (already wrapped to `width`). */
+export function renderChat(model:ChatModel,options:RenderOptions):string[]{
+ const paint=options.paint??painter(false),width=Math.max(20,options.width),lines:string[]=[];
+ const push=(text:string,tone?:Parameters<Paint>[0],indent=''):void=>{for(const line of wrap(text,width-indent.length))lines.push(tone?paint(tone,indent+line):indent+line);};
+ const children=(id:string)=>model.runs.filter(run=>run.parentRunId===id);
+ if(model.truncated)push('(앞부분 기록은 생략되었습니다)','muted');
+ const renderRun=(run:ChatRun,indent:string)=>{
+  const main=run.parentRunId===null;
+  if(main){
+   if(run.prompt){lines.push('');push('🧑 '+(run.sender?run.sender+': ':'')+run.prompt,'bold',indent);}
+  }else push('🤖 하위 에이전트 ('+run.role+') · '+runStateText(run.state)+(run.prompt?' — '+clip(run.prompt.replace(/\s+/g,' '),Math.max(10,width-30-indent.length)):''),'accent',indent);
+  const inner=main?indent:indent+'│ ';
+  for(const item of run.items){
+   switch(item.kind){
+    case 'owner':push('🧑 '+(item.sender?item.sender+': ':'')+item.text,'bold',inner);break;
+    case 'text':if(main){lines.push('');push(item.text,undefined,inner);}else push('↳ '+clip(item.text.replace(/\s+/g,' '),Math.max(10,width-inner.length-4)),'muted',inner);break;
+    case 'thinking':
+     if(item.hidden){if(options.showThinking)push('💭 '+thinkingHidden,'muted',inner);break;}
+     if(!item.text.trim())break;
+     if(options.showThinking)push('💭 '+item.text.trim(),'muted',inner);
+     else if(item.live)push('💭 생각 중… (t: 생각 보기)','muted',inner);
+     break;
+    case 'tool':{
+     if(item.name==='todo_write'&&item.state!=='failed')break;
+     if(item.name==='ask_user'&&item.state==='done'){const q=NativeQuestion.safeParse(item.input);if(q.success){push('❓ '+q.data.question,'accent',inner);break;}}
+     push(clip(toolLine(item),width-inner.length),item.state==='failed'?'error':item.state==='running'?'accent':'muted',inner);
+     if(item.name==='spawn_agent')for(const child of children(run.id).filter(child=>!renderedChildren.has(child.id))){renderedChildren.add(child.id);renderRun(child,inner+'  ');break;}
+     break;
+    }
+    case 'notice':push(item.text,item.tone,inner);break;
+   }
+  }
+  for(const child of children(run.id))if(!renderedChildren.has(child.id)){renderedChildren.add(child.id);renderRun(child,inner+'  ');}
+  if(run.streaming.trim()){lines.push('');push(run.streaming,undefined,inner);}
+  if(main&&(run.state==='failed'||run.state==='interrupted'||run.state==='cancelled'))push('⚠️ '+runStateText(run.state)+(run.errorMessage?': '+run.errorMessage:'')+' — /resume 으로 이어서 진행할 수 있습니다','warn',inner);
+ };
+ const renderedChildren=new Set<string>();
+ for(const run of model.runs)if(run.parentRunId===null||!model.runs.some(other=>other.id===run.parentRunId))renderRun(run,'');
+ const todos=latestTodos(model);
+ if(todos){
+  lines.push('');push('📋 할 일','bold');
+  for(const todo of todos.todos){
+   const mark=todo.status==='completed'?'[x]':todo.status==='in_progress'?'[>]':todos.stopped?'[-]':'[ ]';
+   push(mark+' '+todo.content,todo.status==='completed'?'muted':todo.status==='in_progress'?'accent':undefined,'  ');
+  }
+ }
+ return lines;
+}

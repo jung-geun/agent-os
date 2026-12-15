@@ -1,0 +1,2 @@
+-- main_desktops.lease_agent_id, lease_granted_at and desktop_lease_grant are declared in 0007_desktop_voice_workspace.sql:
+-- SQLite cannot add a table CHECK later and 0015 then adds a NOT NULL column without default, which only CREATE TABLE allows.

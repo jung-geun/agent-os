@@ -1,0 +1,13 @@
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {configureBridgeBinary} from '../apps/host-bridge/src/registry.ts';
+import {requireSupportedNodeRuntime} from '@agent-os/contracts/node-runtime';
+
+requireSupportedNodeRuntime();
+
+// Tool identity is the hash of the shipped bridge executable. Control-side tests only need a stable one, so they never
+// depend on a developer having built the real binary.
+const directory=join(tmpdir(),'agentos-test-bridge');mkdirSync(directory,{recursive:true,mode:0o700});
+export const fixtureBridgeBinary=join(directory,'host-bridge-fixture');writeFileSync(fixtureBridgeBinary,'agent-os fixture bridge executable v1',{mode:0o700});
+configureBridgeBinary(fixtureBridgeBinary);

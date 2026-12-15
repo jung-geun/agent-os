@@ -1,0 +1,82 @@
+name: agent-os
+services:
+  # Memory profile only: mem0's pgvector store. Control uses SQLite (<home>/private/agent-os.db) and never connects here.
+  # A pre-SQLite installation's agent_os database stays untouched in this volume as rollback material; no host port is published.
+  postgres:
+    image: pgvector/pgvector@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8
+    platform: linux/arm64
+    profiles: [memory]
+    environment:
+      POSTGRES_USER: agent_os
+      POSTGRES_DB: agent_os
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+      - mem0_postgres_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/agent-os.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent_os -d agent_os"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  mem0:
+    image: agent-os-mem0:0.1.0
+    platform: linux/arm64
+    profiles: [memory]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: mem0
+      POSTGRES_DB: mem0
+      APP_DB_NAME: mem0
+      POSTGRES_PASSWORD_FILE: /run/secrets/mem0_postgres_password
+      JWT_SECRET_FILE: /run/secrets/mem0_jwt_secret
+      OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
+      HISTORY_DB_PATH: /app/history/history.db
+      MEM0_TELEMETRY: "false"
+      MEM0_DEFAULT_LLM_MODEL: gpt-5-mini
+      MEM0_DEFAULT_EMBEDDER_MODEL: text-embedding-3-small
+    secrets:
+      - mem0_postgres_password
+      - mem0_jwt_secret
+      - openai_api_key
+    ports:
+      - "127.0.0.1:${AGENT_OS_MEM0_PORT:-18888}:8000"
+    volumes:
+      - mem0_history:/app/history
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/auth/setup-status',timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+secrets:
+  postgres_password:
+    file: ${AGENT_OS_PRIVATE:?Set AGENT_OS_PRIVATE}/postgres-password
+  mem0_postgres_password:
+    file: ${AGENT_OS_PRIVATE:?Set AGENT_OS_PRIVATE}/mem0-postgres-password
+  mem0_jwt_secret:
+    file: ${AGENT_OS_PRIVATE:?Set AGENT_OS_PRIVATE}/mem0-jwt-secret
+  openai_api_key:
+    file: ${AGENT_OS_PRIVATE:?Set AGENT_OS_PRIVATE}/openai-api-key
+volumes:
+  postgres_data:
+    name: ${AGENT_OS_POSTGRES_VOLUME:-agent-os_postgres_data}
+    labels:
+      ai.agent-os.role: postgres
+  mem0_history:
+    name: ${AGENT_OS_MEM0_HISTORY_VOLUME:-agent-os_mem0_history}
+    labels:
+      ai.agent-os.role: mem0-history

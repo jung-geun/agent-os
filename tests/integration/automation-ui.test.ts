@@ -1,0 +1,147 @@
+import {fileURLToPath} from 'node:url';
+import {createServer,type ViteDevServer} from 'vite';
+import {chromium,type Browser,type Page} from 'playwright';
+import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import {automationList,historyOf,ids} from './automation-ui-fixtures.ts';
+
+/*
+ * The 자동화 window in real Chrome with a mocked API: hook and cron lists, the on/off switch (PATCH), the cron preview with its
+ * inline error, creating a monitor hook, "지금 실행" and the run history with output. The real route tree and stylesheets run in
+ * the ui-window-audit harness; the API is answered here.
+ */
+const root=fileURLToPath(new URL('../..',import.meta.url));
+const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+if(!chrome)console.warn('automation-ui.test: Google Chrome is not available to Playwright; skipped.');
+
+interface Call {method:string;url:string;body:unknown}
+describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
+ let server:ViteDevServer,browser:Browser,base:string;
+ beforeAll(async()=>{
+  browser=chrome!;
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-automation-ui-vite',server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
+  await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
+ },120_000);
+ afterAll(async()=>{await browser?.close();await server?.close();});
+
+ async function open(calls:Call[],width=1100):Promise<Page>{
+  const items=structuredClone(automationList.items);
+  const page=await browser.newPage({viewport:{width:1200,height:1000},locale:'ko-KR',timezoneId:'Asia/Seoul'});
+  page.setDefaultTimeout(5000);
+  await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
+  await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
+   const request=route.request(),url=new URL(request.url()),method=request.method(),json=(body:unknown,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+   const body=request.postData()?JSON.parse(request.postData()!) as Record<string,unknown>:undefined;
+   if(url.pathname==='/api/me')return json({id:'owner:1'});
+   if(url.pathname==='/api/owner/session')return json({csrfToken:'test'});
+   if(method!=='GET')calls.push({method,url:url.pathname,body});
+   if(url.pathname==='/api/automations'&&method==='GET')return json({...automationList,items});
+   if(url.pathname==='/api/automations'&&method==='POST')return json({...items[0],id:'99999999-9999-4999-8999-999999999999',...body},201);
+   if(url.pathname==='/api/automations/preview'){
+    const expr=String(body?.expr);
+    if(expr==='bad cron')return json({valid:false,error:'크론 식은 "분 시 일 월 요일" 다섯 칸이어야 합니다 (예: 0 9 * * MON-FRI).',timezone:'Asia/Seoul',expr,next:[]});
+    return json({valid:true,error:null,timezone:'Asia/Seoul',expr,next:['2026-12-10T00:00:00.000Z','2026-12-11T00:00:00.000Z','2026-12-12T00:00:00.000Z','2026-12-13T00:00:00.000Z','2026-12-14T00:00:00.000Z']});
+   }
+   const history=/^\/api\/automations\/([^/]+)\/history$/.exec(url.pathname);
+   if(history)return json(historyOf(history[1]!));
+   const run=/^\/api\/automations\/([^/]+)\/run$/.exec(url.pathname);
+   if(run&&method==='POST')return json({entry:{...automationList.history![0]!,id:'run-now',reason:'manual',status:'running',endedAt:null}},202);
+   const one=/^\/api\/automations\/([^/]+)$/.exec(url.pathname);
+   if(one&&method==='PATCH'){const item=items.find(candidate=>candidate.id===one[1]);Object.assign(item!,body);return json(item);}
+   return json({error:{code:'unmocked',message:'unmocked '+url.pathname}},404);
+  });
+  await page.goto(`${base}/audit.html?path=${encodeURIComponent('/automations')}&width=${width}&height=900`);
+  await page.waitForSelector('#audit-content .automation-item',{timeout:20_000});
+  return page;
+ }
+
+ it('lists hooks and cron jobs with Korean trigger summaries, built-in marks and the last run',async()=>{
+  const page=await open([]);
+  expect(await page.getByRole('tab').allTextContents()).toEqual(['훅','크론','웹훅','메일','실행 기록']);
+  const text=(await page.locator('.automation-list').textContent())??'';
+  expect(text).toContain('업그레이드 성공 시');
+  expect(text).toContain('메모리 90% 초과 5분 지속');
+  expect(text).toContain('에이전트가 만듦');
+  expect(await page.locator('.automation-builtin').allTextContents()).toEqual(['기본','기본']);
+  expect(await page.getByRole('switch').evaluateAll(nodes=>nodes.map(node=>(node as HTMLInputElement).checked))).toEqual([true,true,false]);
+  await page.getByRole('tab',{name:'크론'}).click();
+  const cron=(await page.locator('.automation-list').textContent())??'';
+  expect(cron).toContain('매일 09:00 (Asia/Seoul)');
+  expect(cron).toContain('평일 18:30 (Asia/Seoul)');
+  expect(cron).toContain('다음 실행');
+  expect(cron).toContain('성공');
+  await page.close();
+ });
+
+ it('switches an automation off with a PATCH',async()=>{
+  const calls:Call[]=[];
+  const page=await open(calls);
+  await page.getByRole('switch',{name:/업그레이드 성공 후 결과 점검/}).click();
+  await expect.poll(()=>calls.find(call=>call.method==='PATCH')).toMatchObject({url:'/api/automations/'+ids.upgrade,body:{enabled:false}});
+  await page.getByRole('status').filter({hasText:'껐습니다'}).waitFor();
+  await page.close();
+ });
+
+ it('previews the next five runs of a cron expression and shows the server error inline',async()=>{
+  const page=await open([]);
+  await page.getByRole('tab',{name:'크론'}).click();
+  await page.getByRole('button',{name:'새 크론 작업'}).click();
+  const preview=page.locator('.automation-preview');
+  await expect.poll(()=>preview.locator('li').count()).toBe(5);
+  await page.getByLabel('크론 식').fill('bad cron');
+  await preview.getByRole('alert').waitFor();
+  expect(await preview.textContent()).toContain('다섯 칸');
+  await page.getByLabel('크론 식').fill('0 9 * * *');
+  await expect.poll(()=>preview.locator('li').count()).toBe(5);
+  await page.close();
+ });
+
+ it('creates a monitor hook and tells that agent-made commands start switched off',async()=>{
+  const calls:Call[]=[];
+  const page=await open(calls);
+  await page.getByRole('button',{name:'새 훅'}).click();
+  await page.getByLabel('조건 종류').selectOption('monitor');
+  await page.getByLabel('이름',{exact:true}).fill('디스크 부족 경고');
+  await page.getByLabel('항목').selectOption('disk_free');
+  await page.getByLabel('기준값 (%)').fill('10');
+  await page.getByLabel('지속 시간 (분)').fill('5');
+  await page.getByLabel('작업 종류').selectOption('command');
+  expect(await page.locator('.automation-note').textContent()).toContain('에이전트가 만든 명령 자동화는 꺼진 채로 만들어집니다');
+  await page.getByLabel('명령 (bash)').fill('df -h / > /tmp/disk.txt');
+  await page.getByRole('combobox',{name:/^Discord 알림/}).selectOption('failure');
+  await page.getByRole('button',{name:'저장',exact:true}).click();
+  await expect.poll(()=>calls.find(call=>call.method==='POST')).toMatchObject({url:'/api/automations',body:{
+   name:'디스크 부족 경고',trigger:{type:'event',event:'monitor.disk_free',filter:[{field:'percent',op:'lt',value:10}],forSec:300},
+   action:{type:'command',command:'df -h / > /tmp/disk.txt',timeoutSec:120},notify:{when:'failure',target:'dm'}}});
+  await page.close();
+ });
+
+ it('runs an automation now',async()=>{
+  const calls:Call[]=[];
+  const page=await open(calls);
+  await page.locator('.automation-item',{hasText:'메모리 사용률 경고'}).getByRole('button',{name:'지금 실행'}).click();
+  await expect.poll(()=>calls.find(call=>call.url.endsWith('/run'))).toMatchObject({method:'POST',url:'/api/automations/'+ids.memory+'/run'});
+  await page.getByRole('status').filter({hasText:'실행을 시작했습니다'}).waitFor();
+  await page.close();
+ });
+
+ it('shows the run history with status, duration, output and the session link',async()=>{
+  const page=await open([],420);
+  await page.getByRole('tab',{name:'실행 기록'}).click();
+  const rows=page.locator('.automation-runs > li');
+  await expect.poll(()=>rows.count()).toBe(7);
+  const first=rows.first();
+  expect(await first.textContent()).toContain('아침 일정 브리핑');
+  expect(await first.textContent()).toContain('성공');
+  expect(await first.textContent()).toContain('2분');
+  expect(await first.locator('pre').textContent()).toContain('14:00 배포 점검');
+  expect(await first.locator('pre').evaluate(node=>getComputedStyle(node).fontFamily)).toMatch(/mono/i);
+  expect(await first.getByRole('link',{name:'대화 열기'}).getAttribute('href')).toContain('session=bbbbbbbb-0000-4000-8000-000000000001');
+  const failed=rows.filter({hasText:'평일 저녁 백업'}).first();
+  expect(await failed.textContent()).toContain('실패');
+  expect(await failed.textContent()).toContain('255');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+  await page.getByRole('combobox',{name:/^자동화/}).selectOption(ids.backup);
+  await expect.poll(()=>page.locator('.automation-runs > li').count()).toBe(2);
+  await page.close();
+ },30_000);
+});

@@ -1,0 +1,17 @@
+{
+  "id": "agent-os-standalone-control",
+  "name": "AgentOS Standalone Control",
+  "description": "Narrow standalone OpenClaw Main access to AgentOS browser screenshots and mouse/keyboard, desktop state, acknowledged presentation commands, read-only system metrics, per-call owner-approved SSH commands on owner-approved servers, owner-approved remote-connection proposals, with an explicit agent:spawn grant, ephemeral hash-pinned Pi sub-agents and their bundles, with an explicit memory:manage grant, the audited Main memory wiki (sub-agent links and proposal review) and, with an explicit source:develop grant, AgentOS source development through a snapshot-bound Pi child whose patches only the owner approves. No local host shell, account authority or managed Main bridge.",
+  "activation": {"onStartup": true},
+  "skills": ["./skills"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["endpoint", "tokenFile"],
+    "properties": {
+      "endpoint": {"type": "string", "pattern": "^http://127\\.0\\.0\\.1:[1-9][0-9]{0,4}/internal/external/control$"},
+      "tokenFile": {"type": "string", "minLength": 1}
+    }
+  },
+  "contracts": {"tools": ["agent_os_shell", "agent_os_resources", "agent_os_screen", "agent_os_macos_vm", "agent_os_browser", "agent_os_subagents", "agent_os_remote", "agent_os_memory", "agent_os_source"]}
+}

@@ -1,0 +1,185 @@
+import {fileURLToPath} from 'node:url';
+import {createServer,type ViteDevServer} from 'vite';
+import {chromium,type Browser,type Page} from 'playwright';
+import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import {answer} from './ui-window-audit-fixtures.ts';
+import {statusbarFixture} from './statusbar-fixtures.ts';
+
+/*
+ * The desktop's top bar in a real Chrome. From 1440px (full layout) the agent items (에이전트, 구독 한도, 토큰) have their own
+ * readouts beside the six system items; narrower they fold into one 에이전트 button whose popover switches between them, and the
+ * brand text gives way. At every width nothing in the bar overlaps, overflows or is squeezed; each popover stays inside the
+ * viewport; a conversation in the 에이전트 popover opens the agent chat on it; the bar reads the statusbar endpoint once on load.
+ * Screenshots: /tmp/agentos-statusbar-<width>-<bar|agent|quota|tokens>.png.
+ */
+const root=fileURLToPath(new URL('../..',import.meta.url));
+const now=Date.parse('2026-12-09T09:30:00.000Z');
+const systemItems=['cpu','memory','network','disk','sensors','host'];
+let server:ViteDevServer|undefined;
+const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+
+describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
+ let browser:Browser,base:string;
+ beforeAll(async()=>{
+  browser=chrome!;
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-statusbar-vite',
+   server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/statusbar-ui-harness.ts']}});
+  await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
+ },120_000);
+ afterAll(async()=>{await browser?.close();await server?.close();});
+
+ async function open(width:number,variant:'busy'|'tight'='busy',height=900){
+  const page=await browser.newPage({viewport:{width,height},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
+  const errors:string[]=[],statusbar:string[]=[];
+  page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
+  await page.clock.setFixedTime(new Date(now));
+  await page.route(base+'/bar.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/statusbar-ui-harness.ts"></script></body></html>'}));
+  await page.route(url=>url.pathname.startsWith('/api/')||url.pathname.startsWith('/health/'),async route=>{
+   const request=route.request(),url=new URL(request.url());
+   if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
+   if(url.pathname==='/api/native-agent/statusbar'){statusbar.push(url.search);return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(statusbarFixture(now,variant))});}
+   const reply=request.method()==='GET'?answer('GET',url.pathname,url.searchParams):null;
+   return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?reply.body:{error:{code:'unmocked',message:'없음'}})});
+  });
+  await page.goto(base+'/bar.html');
+  await page.waitForSelector('.menubar-item[data-group="agent"]',{timeout:20_000});
+  await expect.poll(()=>page.locator('.menubar-item[data-group="agent"]').first().getAttribute('aria-label')).toContain('실행 중인 대화 2개');
+  await page.waitForTimeout(300);
+  return {page,errors,statusbar};
+ }
+ /** The bar's controls in order, with their boxes and whether any is squeezed narrower than its content. */
+ async function layout(page:Page){
+  return page.evaluate(()=>{
+   const bar=document.querySelector('.desktop-topbar')!;
+   const shown=(node:Element)=>node.getClientRects().length>0&&getComputedStyle(node).display!=='none'&&getComputedStyle(node).visibility!=='hidden';
+   const controls=[...bar.querySelectorAll<HTMLElement>(':scope > *, .menubar-status > *')].filter(node=>shown(node)&&!node.classList.contains('menubar-status')&&!node.matches('[popover]'));
+   return {overflow:bar.scrollWidth-bar.clientWidth,viewport:innerWidth,
+    brand:shown(bar.querySelector('.desktop-brand')!),
+    controls:controls.map(node=>({name:node.dataset.item??node.className.split(' ')[0]!,left:node.getBoundingClientRect().left,right:node.getBoundingClientRect().right,
+     clipped:[node,...node.querySelectorAll<HTMLElement>('.menubar-item-text')].some(element=>element.scrollWidth>element.clientWidth+1)})),
+    items:[...bar.querySelectorAll<HTMLElement>('.menubar-status > .menubar-item')].map(node=>({item:node.dataset.item!,group:node.dataset.group!,text:node.innerText.replace(/\s+/g,' ').trim()}))};
+  });
+ }
+ /** Problems an owner would see in the bar: overflow, a control outside the viewport, overlapping or squeezed controls. */
+ async function problems(page:Page,width:number){
+  const bar=await layout(page),found:string[]=[];
+  if(bar.overflow>0)found.push('bar overflows by '+bar.overflow);
+  for(const control of bar.controls){
+   if(control.left<0||control.right>bar.viewport)found.push(control.name+' outside the viewport');
+   if(control.clipped&&!control.name.startsWith('dos-spotlight'))found.push(control.name+' squeezed');
+  }
+  for(let index=1;index<bar.controls.length;index++)if(bar.controls[index]!.left<bar.controls[index-1]!.right-0.5)found.push(bar.controls[index]!.name+' overlaps '+bar.controls[index-1]!.name);
+  return {bar,found:found.map(text=>text+' at '+width)};
+ }
+ async function checkLayout(page:Page,width:number){const {bar,found}=await problems(page,width);expect(found).toEqual([]);return bar;}
+ const expanded=(width:number)=>width>=1440;
+ async function popover(page:Page,width:number,item:'agent'|'quota'|'tokens'){
+  const node=page.locator('.menubar-popover'),isOpen=()=>node.evaluate(element=>element.matches(':popover-open'));
+  // With a popover open, pointing at another item already switches to it (and a click would close it again): start from closed.
+  if(expanded(width)){if(await isOpen())await page.keyboard.press('Escape');await page.locator(`.menubar-item[data-item="${item}"]`).click();}
+  else{
+   if(!await isOpen())await page.locator('.menubar-item[data-group="agent"]').click();
+   await expect.poll(isOpen).toBe(true);
+   expect(await node.getByRole('tab').allInnerTexts()).toEqual(['에이전트','한도','토큰']);
+   await node.getByRole('tab',{name:{agent:'에이전트',quota:'한도',tokens:'토큰'}[item],exact:true}).click();
+  }
+  await expect.poll(isOpen).toBe(true);
+  await expect.poll(()=>node.getAttribute('data-item')).toBe(item);
+  await page.waitForTimeout(250);
+  const box=(await node.boundingBox())!;
+  expect(box.x,item+' popover at '+width).toBeGreaterThanOrEqual(8);
+  expect(box.x+box.width,item+' popover at '+width).toBeLessThanOrEqual(width-8);
+  // Nothing in the popover is wider than the popover itself.
+  expect(await node.evaluate(element=>element.scrollWidth-element.clientWidth)).toBeLessThanOrEqual(0);
+  return {node,text:(await node.innerText()).replace(/\s+/g,' ')};
+ }
+
+
+ for(const width of [760,1200,1600]){
+  it(`fits the agent items into the bar at ${width}px and opens their popovers`,async()=>{
+   const {page,errors,statusbar}=await open(width);
+   try{
+    const bar=await checkLayout(page,width);
+    if(expanded(width)){
+     expect(bar.items.map(entry=>entry.item)).toEqual(['agent','quota','tokens',...systemItems]);
+     expect(bar.items.slice(0,3).map(entry=>entry.text)).toEqual(['에이전트 · 47분 2개 · 하위 3','5h 18% 7d 42%','1h 2.4M 오늘 18M']);
+     // The quota item takes the colour of what is left: amber at 18%.
+     expect(await page.locator('.menubar-item[data-item="quota"]').getAttribute('data-tone')).toBe('warn');
+     expect(bar.brand).toBe(true);
+    }else{
+     // One 에이전트 button with the number of working conversations; the brand gives way.
+     expect(bar.items.map(entry=>entry.group+':'+entry.item)).toEqual(['agent:agent',...systemItems.map(item=>'system:'+item)]);
+     expect(await page.locator('.menubar-item[data-group="agent"] .menubar-item-count').innerText()).toBe('2');
+     expect(bar.brand).toBe(false);
+    }
+    await page.screenshot({path:`/tmp/agentos-statusbar-${width}-bar.png`,clip:{x:0,y:0,width,height:60}});
+
+    const agent=await popover(page,width,'agent');
+    for(const value of ['오늘 실행 17회 · 활동 시간 3:12','2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토','Discord','하위 에이전트','티어 heavy','에이전트 채팅 열기'])expect(agent.text).toContain(value);
+    await page.screenshot({path:`/tmp/agentos-statusbar-${width}-agent.png`});
+    // A conversation opens the agent chat on it (and closes the popover).
+    await agent.node.getByRole('button',{name:/#release-planning 채널에서 받은 배포 일정 질문에 답하기 대화 열기/}).click();
+    expect(await page.evaluate(()=>[window.__opened,window.__chat])).toEqual([['task-console'],['00000000-0000-4000-8000-000000000801']]);
+    await expect.poll(()=>agent.node.evaluate(element=>element.matches(':popover-open'))).toBe(false);
+
+    const quota=await popover(page,width,'quota');
+    for(const value of ['가장 빠듯한 곳 · Claude 5h','owner@example.invalid','7d Opus','다음 실행','ChatGPT · Codex','Gemini','아직 한도를 읽지 않았습니다.','AI 프로바이더 열기'])expect(quota.text).toContain(value);
+    expect(await quota.node.locator('[role="meter"]').count()).toBe(7);
+    await page.screenshot({path:`/tmp/agentos-statusbar-${width}-quota.png`});
+
+    const tokens=await popover(page,width,'tokens');
+    for(const value of ['토큰 사용량','1시간','오늘','7일','캐시 읽기','API 환산','최근 24시간 · 시간별','자세히 → 사용량 통계 앱'])expect(tokens.text).toContain(value);
+    expect(await tokens.node.locator('.statusbar-spark rect').count()).toBe(24);
+    await page.screenshot({path:`/tmp/agentos-statusbar-${width}-tokens.png`});
+    await tokens.node.getByRole('button',{name:'자세히 → 사용량 통계 앱'}).click();
+    expect(await page.evaluate(()=>window.__opened.at(-1))).toBe('usage-stats');
+
+    // One read on load; the bar polls once a minute, never on every popover.
+    expect(statusbar).toEqual(['?tzOffset=-540']);
+    expect(errors).toEqual([]);
+   }finally{await page.close();}
+  },60_000);
+ }
+
+ it('keeps the bar free of overlap at every layout boundary',async()=>{
+  const {page,errors}=await open(1600);
+  try{
+   for(const [width,height] of [[1920,1080],[1440,900],[1439,900],[1280,800],[1100,900],[1099,900],[984,900],[983,900],[720,900],[719,900],[600,900],[599,900],[420,860],[390,844],[1600,760]] as const){
+    await page.setViewportSize({width,height});
+    await page.waitForTimeout(200);
+    const bar=await checkLayout(page,width);
+    const folded=bar.items.filter(entry=>entry.group==='agent').length===1;
+    expect(folded,'agent items folded at '+width+'x'+height).toBe(!(width>=1440&&height>760));
+   }
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
+ it('shows a spent subscription in red and gives phones one 에이전트 button with its own segments',async()=>{
+  const {page,errors}=await open(1600,'tight');
+  try{
+   expect(await page.locator('.menubar-item[data-item="quota"]').getAttribute('data-tone')).toBe('bad');
+   expect(await page.locator('.menubar-item[data-item="quota"] .menubar-item-badge').count()).toBe(1);
+   const color=await page.locator('.menubar-item[data-item="quota"] .menubar-item-text span').first().evaluate(node=>getComputedStyle(node).color);
+   expect(color).toBe('rgb(179, 38, 47)');
+   await page.setViewportSize({width:420,height:860});
+   await page.waitForTimeout(300);
+   const buttons=page.locator('.menubar-status[data-layout="single"] > .menubar-item');
+   expect(await buttons.count()).toBe(2);
+   // The folded group carries the spent quota as a red count.
+   expect(await buttons.first().locator('.menubar-item-count').getAttribute('data-attention')).toBe('true');
+   await buttons.first().click();
+   const sheet=page.locator('.menubar-popover');
+   await expect.poll(()=>sheet.evaluate(element=>element.matches(':popover-open'))).toBe(true);
+   expect(await sheet.getByRole('tab').allInnerTexts()).toEqual(['에이전트','한도','토큰']);
+   await sheet.getByRole('tab',{name:'한도'}).click();
+   expect(await sheet.innerText()).toContain('구독 한도');
+   await page.screenshot({path:'/tmp/agentos-statusbar-420-quota.png'});
+   // The system button keeps its six segments.
+   await page.keyboard.press('Escape');
+   await buttons.nth(1).click();
+   await expect.poll(()=>sheet.getByRole('tab').count()).toBe(6);
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+});

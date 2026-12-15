@@ -1,0 +1,30 @@
+import type {FastifyInstance,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {AppError} from '@agent-os/contracts';
+import {requireOwner} from '@agent-os/contracts/security';
+import {currentAgentAuthority} from './agent-principal.ts';
+import type {AuthService} from './auth.ts';
+import type {AutomationService} from './automation.ts';
+import {requestHeaders} from './settings.ts';
+
+const Id=z.object({id:z.uuid()});
+
+/** Owner-only automation management (agent-route-policy: 'deny'). Agents manage automations through their own tools instead. */
+export function registerAutomationRoutes(app:FastifyInstance,{automations,auth}:{automations:AutomationService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>}){
+ const owner=async(request:FastifyRequest,mutation=false)=>{
+  const denied=()=>new AppError('forbidden','소유자만 자동화를 관리할 수 있습니다.',403);
+  if(currentAgentAuthority())throw denied();
+  const principal=await(mutation?auth.requireOwnerMutation(requestHeaders(request)):auth.ownerPrincipal(requestHeaders(request)));
+  requireOwner(principal);
+  if(principal.delegated||currentAgentAuthority())throw denied();
+ };
+ app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/automations'))reply.header('cache-control','no-store');return payload;});
+ app.get('/api/automations',async request=>{await owner(request);const {history}=z.object({history:z.enum(['1']).optional()}).parse(request.query??{});return history?{...automations.list(),history:automations.recentHistory().items}:automations.list();});
+ app.post('/api/automations',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await automations.create(request.body,'owner'));});
+ app.post('/api/automations/preview',async request=>{await owner(request);return automations.preview(request.body);});
+ app.patch('/api/automations/:id',async request=>{await owner(request,true);return automations.update(Id.parse(request.params).id,request.body,'owner');});
+ app.delete('/api/automations/:id',async request=>{await owner(request,true);return automations.remove(Id.parse(request.params).id);});
+ app.post('/api/automations/:id/run',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await automations.runNow(Id.parse(request.params).id));});
+ app.post('/api/automations/:id/webhook-secret',async(request,reply)=>{await owner(request,true);reply.header('cache-control','no-store');return reply.code(201).send(await automations.rotateSecret(Id.parse(request.params).id));});
+ app.get('/api/automations/:id/history',async request=>{await owner(request);return automations.historyOf(Id.parse(request.params).id);});
+}

@@ -1,0 +1,38 @@
+.ontology-workspace{min-width:0;overflow-wrap:anywhere;line-height:1.55;accent-color:var(--accent);caret-color:var(--accent);scrollbar-color:var(--border) var(--surface)}
+.ontology-workspace ::selection{background:var(--accent);color:var(--surface)}
+.ontology-workspace :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.ontology-workspace h3[tabindex]:focus{outline:2px solid var(--accent);outline-offset:5px}
+.ontology-workspace section{min-width:0}
+.ontology-workspace p{max-width:75ch}
+.ontology-workspace h3{margin:28px 0 12px}
+.ontology-workspace h4{margin:26px 0 10px}
+.ontology-heading{display:flex;align-items:start;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+.ontology-heading h2{margin:0}
+.ontology-workspace form{max-width:760px;margin:20px 0;display:grid;gap:16px}
+.ontology-workspace fieldset{min-width:0;margin:0;padding:16px;border:1px solid var(--border);display:grid;gap:16px}
+.ontology-workspace legend{padding:0 6px;font-weight:600}
+.ontology-workspace label{min-width:0}
+.ontology-workspace input:not([type=checkbox]),.ontology-workspace textarea,.ontology-workspace select{width:100%;max-width:100%;min-width:0;box-sizing:border-box}
+.ontology-workspace textarea{font-family:inherit}
+.ontology-workspace textarea[spellcheck=false]{font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px;line-height:1.6}
+.ontology-workspace button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.ontology-workspace form button{justify-self:start}
+.ontology-workspace .ontology-check,.ontology-checks label{display:flex;gap:10px;align-items:start;line-height:1.6}
+.ontology-workspace input[type=checkbox]{flex:0 0 auto;margin-top:5px}
+.ontology-checks{display:flex;flex-wrap:wrap;gap:12px 22px}
+.ontology-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.ontology-list{padding:0;list-style:none;margin:20px 0}
+.ontology-list>li{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;padding:16px 0;border-bottom:1px solid var(--border)}
+.ontology-list>li>div{min-width:0;flex:1 1 260px}
+.ontology-list p{margin:4px 0}
+.ontology-workspace code{overflow-wrap:anywhere}
+.ontology-workspace pre{max-width:100%;margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;font-size:12px;line-height:1.65;font-variant-numeric:tabular-nums}
+.ontology-workspace .ontology-body{font-family:inherit;font-size:inherit;white-space:pre-wrap;overflow-wrap:anywhere;max-width:75ch;margin:14px 0}
+.ontology-workspace blockquote{border:1px solid var(--border);padding:16px}
+.ontology-evidence,.ontology-definitions{list-style:none;padding:0}
+.ontology-evidence>li,.ontology-definitions>li{padding:18px 0;border-bottom:1px solid var(--border)}
+.ontology-receipt{margin:20px 0;padding-top:2px;border-top:1px solid var(--border)}
+.ontology-workspace summary{cursor:pointer;overflow-wrap:anywhere}
+.ontology-workspace .facts{font-variant-numeric:tabular-nums}
+@container app-window (max-width:600px){.ontology-workspace fieldset{padding:12px}.ontology-workspace .facts{grid-template-columns:1fr;gap:6px}.ontology-workspace .facts dd{margin-bottom:10px}.ontology-list>li{align-items:start}.ontology-actions{align-items:stretch}.ontology-actions>button{flex:1 1 180px}}
+@media(max-width:600px){.ontology-workspace fieldset{padding:12px}.ontology-workspace .facts{grid-template-columns:1fr;gap:6px}.ontology-workspace .facts dd{margin-bottom:10px}.ontology-list>li{align-items:start}.ontology-actions{align-items:stretch}.ontology-actions>button{flex:1 1 180px}}

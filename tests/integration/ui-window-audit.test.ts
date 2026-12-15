@@ -1,0 +1,277 @@
+import {mkdir,writeFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {createServer,type ViteDevServer} from 'vite';
+import {chromium,type Browser,type Page} from 'playwright';
+import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import {answer,auditWindows} from './ui-window-audit-fixtures.ts';
+
+/*
+ * Design audit of every desktop window in a real browser. Each window is the real route tree with the real stylesheets inside a
+ * desktop window frame (ui-window-audit-harness.ts), fed realistic API data (ui-window-audit-fixtures.ts), measured at several
+ * window widths. A finding is something an owner sees as broken: text squeezed into a column a few characters wide, a button whose
+ * label wraps, a window that scrolls sideways, content escaping or clipped by its box, overlapping controls, unreadable text
+ * contrast and tables that leave the window half empty. Across windows, the design tokens each one renders (page title, section
+ * heading, body text, buttons, window padding) are compared and a window that differs from the rest is reported as inconsistent.
+ * A window that fails to render is a finding too. Run one window: UI_AUDIT_ONLY=library; other widths: UI_AUDIT_WIDTHS=500,900.
+ * UI_AUDIT_DIR=/tmp/ui-audit (default) receives report.json and report.md (findings, design tokens per window), and with
+ * UI_AUDIT_SHOTS=1 or an explicit UI_AUDIT_DIR a PNG per window and width.
+ */
+const root=fileURLToPath(new URL('../..',import.meta.url));
+const outDir=process.env.UI_AUDIT_DIR??'/tmp/ui-audit';
+const widths=(process.env.UI_AUDIT_WIDTHS??'420,760,1200,1600').split(',').map(Number);
+const only=process.env.UI_AUDIT_ONLY?.split(',');
+// Screenshots when asked for (UI_AUDIT_SHOTS=1, or an explicit UI_AUDIT_DIR); a plain suite run only writes the report.
+const shots=process.env.UI_AUDIT_SHOTS?process.env.UI_AUDIT_SHOTS!=='0':!!process.env.UI_AUDIT_DIR;
+
+interface Finding {kind:string;element:string;text:string;detail:string}
+/** Findings that are a deliberate design, each with the reason it is not a defect. Keep this list short. */
+const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:string}[]=[
+ {window:'task-console',kind:'inconsistent-title',reason:'The agent chat is a full-bleed messenger layout (thread list, conversation, composer): its 16px conversation title sits in a compact chat header, not a page header.'},
+ {window:'task-console',kind:'inconsistent-heading',text:/^14px\/600$/,reason:'In a wide window the chat opens with the side panel view the owner left open (세션 정보 by default), titled in its compact 14px header.'},
+ {window:'task-console',kind:'inconsistent-padding',reason:'The agent chat fills the whole window edge to edge; its panes carry their own inner padding.'},
+ ...['tasks','sources','context','session','browser','settings','resume','resume-note'].flatMap(view=>[
+  {window:'task-console-'+view,kind:'inconsistent-title',reason:'The agent chat with one side panel view open: the same compact chat header as task-console.'},
+  {window:'task-console-'+view,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel titles its one view (출처, 태스크, 컨텍스트, 세션 정보, 브라우저, 설정) in its compact 14px header, one step below the 16px conversation title.'},
+  {window:'task-console-'+view,kind:'inconsistent-padding',reason:'The agent chat with a side panel view open fills the window edge to edge, like task-console.'},
+ ]),
+ ...['task-console-resume','task-console-resume-note'].map(window=>({window,kind:'inconsistent-button',text:/^3\dpx 13px r8px$/,reason:'"이어서 진행" is a compact action inside a chat message (like the chat\'s own 30–36px controls), not a page action button; the messenger layout has no page buttons it could match.'})),
+ {window:'resource-monitor',kind:'inconsistent-heading',text:/^12px\//,reason:'The overview opens with metric tiles whose 12px captions (CPU, memory, disk…) label a number, like the menu bar widget; the 16px domain headings follow below.'},
+ {window:'control-panel',kind:'inconsistent-heading',text:/^13px\//,reason:'The control panel home groups its tiles under small category captions (System Settings style); they label a tile grid, they are not section headings.'},
+];
+
+/** Runs in the page: every check over the window content, returning plain findings. */
+function measure():Finding[]{
+ const content=document.getElementById('audit-content')!;
+ const found:Finding[]=[];
+ const name=(element:Element)=>{
+  const own=element.tagName.toLowerCase()+(element.id?'#'+element.id:'')+[...element.classList].slice(0,2).map(value=>'.'+value).join('');
+  const holder=element.parentElement?.closest('[class]');
+  return (holder&&holder!==content?[...holder.classList].slice(0,1).map(value=>'.'+value).join('')+' > ':'')+own;
+ };
+ const snippet=(text:string|null|undefined)=>(text??'').replace(/\s+/g,' ').trim().slice(0,48);
+ // Screen-reader-only text (clipped to a 1px box) is not part of the visible design.
+ const srOnly=(element:Element)=>{for(let up:Element|null=element;up&&up!==content;up=up.parentElement){const style=getComputedStyle(up),rect=up.getBoundingClientRect();if(/inset\(50%\)|rect\(0/.test(style.clipPath+' '+style.clip)||style.overflow==='hidden'&&rect.width<=1&&rect.height<=1)return true;}return false;};
+ const shown=(element:Element)=>{
+  if(element.closest('[hidden],[aria-hidden="true"],.sr-only,.visually-hidden'))return false;
+  const style=getComputedStyle(element);
+  return style.visibility!=='hidden'&&style.display!=='none'&&element.getClientRects().length>0&&!srOnly(element);
+ };
+ const add=(kind:string,element:Element,text:string,detail:string)=>found.push({kind,element:name(element),text:snippet(text),detail});
+ const lineInfo=(node:Text)=>{
+  const range=document.createRange();range.selectNodeContents(node);
+  const rects=[...range.getClientRects()].filter(rect=>rect.width>0.5&&rect.height>0.5);
+  const tops:number[]=[];for(const rect of rects)if(!tops.some(top=>Math.abs(top-rect.top)<rect.height/2))tops.push(rect.top);
+  return {lines:tops.length,rects};
+ };
+ const blockOf=(element:Element)=>{let node:Element|null=element;while(node&&node!==content){if(!getComputedStyle(node).display.startsWith('inline')||node.tagName==='BUTTON'||getComputedStyle(node).display==='inline-block'||getComputedStyle(node).display==='inline-flex'||getComputedStyle(node).display==='inline-grid')return node;node=node.parentElement;}return content;};
+ const contentWidth=(element:Element)=>{const style=getComputedStyle(element);return element.getBoundingClientRect().width-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)-parseFloat(style.borderLeftWidth)-parseFloat(style.borderRightWidth);};
+ const scrollsX=(element:Element)=>{const value=getComputedStyle(element).overflowX;return value==='auto'||value==='scroll';};
+
+ const walker=document.createTreeWalker(content,NodeFilter.SHOW_TEXT);
+ for(let node=walker.nextNode() as Text|null;node;node=walker.nextNode() as Text|null){
+  const text=node.textContent??'',trimmed=text.trim(),element=node.parentElement!;
+  if(!trimmed||element.closest('style,script,textarea,select,option,svg,.xterm,canvas')||!shown(element))continue;
+  const {lines,rects}=lineInfo(node);if(!rects.length)continue;
+  const style=getComputedStyle(element),font=parseFloat(style.fontSize),block=blockOf(element),width=contentWidth(block),chars=[...trimmed].length;
+  const control=element.closest('button,[role=button],[role=tab],summary,a.button,.badge');
+  // 1. Text squeezed into a column a few characters wide (e.g. 're/mo/te' in a table cell).
+  if(lines>=2&&chars>=3&&width<6.5*font)add('narrow-wrap',block,trimmed,`${lines} lines in a ${Math.round(width)}px column`);
+  // 2. A short control label that wraps onto a second line because the control is squeezed (a wide control may wrap a sentence).
+  // A card-like control (a list entry with a title and a clamped preview, a flow step with several lines) is meant to be multi-line.
+  else if(control&&lines>=2&&chars<=40&&style.webkitLineClamp==='none'&&control.getBoundingClientRect().width<16*font&&[...control.querySelectorAll('*')].filter(child=>getComputedStyle(child).display==='block'||getComputedStyle(child).display==='grid'||getComputedStyle(child).display==='-webkit-box').length<2)add('control-wraps',control,trimmed,`${lines} lines at ${Math.round(control.getBoundingClientRect().width)}px`);
+  // 3. Text that runs past the edge of its own box without a scroll container or an ellipsis.
+  const box=block.getBoundingClientRect(),right=Math.max(...rects.map(rect=>rect.right));
+  // (4px of slack: pre-wrap text keeps a hanging space at the line end.)
+  if(right>box.right+4&&!scrollsX(block)&&getComputedStyle(block).textOverflow!=='ellipsis'&&getComputedStyle(element).textOverflow!=='ellipsis'){
+   let clipped=false;for(let up:Element|null=element;up&&up!==content;up=up.parentElement){const value=getComputedStyle(up).overflowX;if(value!=='visible'){clipped=!scrollsX(up);break;}}
+   add(clipped?'text-clipped':'text-escapes-box',block,trimmed,`ends ${Math.round(right-box.right)}px past its box`);
+  }
+  // 4. Contrast below 4.5:1 against the nearest opaque background.
+  if(!element.closest(':disabled,[aria-disabled="true"]')&&Number(style.opacity)>0){
+   const rgba=(value:string)=>{const parts=value.match(/[\d.]+/g)?.map(Number)??[0,0,0,0];return {r:parts[0]!,g:parts[1]!,b:parts[2]!,a:parts[3]??1};};
+   const lum=({r,g,b}:{r:number;g:number;b:number})=>{const f=(c:number)=>{c/=255;return c<=0.03928?c/12.92:((c+0.055)/1.055)**2.4;};return 0.2126*f(r)+0.7152*f(g)+0.0722*f(b);};
+   let bg={r:255,g:255,b:255,a:1};for(let up:Element|null=element;up;up=up.parentElement){const color=rgba(getComputedStyle(up).backgroundColor);if(color.a>0.5){bg=color;break;}}
+   const fg=rgba(style.color),mix={r:fg.r*fg.a+bg.r*(1-fg.a),g:fg.g*fg.a+bg.g*(1-fg.a),b:fg.b*fg.a+bg.b*(1-fg.a)};
+   const [a,b]=[lum(mix),lum(bg)].sort((x,y)=>y-x),ratio=(a!+0.05)/(b!+0.05);
+   if(ratio<4.5)add('low-contrast',element,trimmed,ratio.toFixed(2)+':1');
+  }
+ }
+ const all=[...content.querySelectorAll('*')].filter(shown);
+ // 5. The window itself scrolls sideways: name the outermost elements that stick out.
+ if(content.scrollWidth>content.clientWidth+1){
+  const edge=content.getBoundingClientRect().right;
+  const sticks=(element:Element)=>element.getBoundingClientRect().right>edge+1;
+  const outside=all.filter(element=>{
+   if(!sticks(element)||element.parentElement&&element.parentElement!==content&&sticks(element.parentElement))return false;
+   for(let up=element.parentElement;up&&up!==content;up=up.parentElement)if(scrollsX(up))return false;
+   return true;
+  }).slice(0,3);
+  for(const element of outside.length?outside:[content])add('window-scrolls-x',element,element.textContent??'',`window content is ${content.scrollWidth}px wide in ${content.clientWidth}px`);
+ }
+ for(const element of all){
+  // 6. Boxes that cut their content off without saying so.
+  const style=getComputedStyle(element),rect=element.getBoundingClientRect();
+  if((style.overflowX==='hidden'||style.overflowX==='clip')&&rect.width>4&&element.scrollWidth>element.clientWidth+2&&style.textOverflow!=='ellipsis'&&(element.textContent??'').trim()&&!element.matches('.desktop-window-title,.desktop-window-title *')&&style.position!=='absolute')
+   add('box-clips-content',element,element.textContent??'',`${element.scrollWidth}px of content in ${element.clientWidth}px`);
+  // 7. Tables that leave a large part of their column empty.
+  if(element.tagName==='TABLE'){
+   let holder:Element=element.parentElement!;
+   for(let up:Element|null=element.parentElement;up&&up!==content;up=up.parentElement){
+    holder=up;const parent=up.parentElement;if(!parent)break;const parentStyle=getComputedStyle(parent);
+    const multiColumn=parentStyle.display.includes('grid')&&parentStyle.gridTemplateColumns.trim().split(/\s+/).length>1||parentStyle.display.includes('flex')&&!parentStyle.flexDirection.startsWith('column')&&[...parent.children].filter(shown).length>1;
+    if(multiColumn||up.matches('.workspace,.window-page'))break;
+   }
+   const available=contentWidth(holder.matches('.workspace,.window-page')?holder:holder);
+   if(rect.width<available*0.9-2)add('table-not-full-width',element,element.querySelector('th')?.textContent??'',`table ${Math.round(rect.width)}px of ${Math.round(available)}px`);
+  }
+  // 8. A horizontal scroller in a wide window: the content should fit.
+  if(scrollsX(element)&&element.scrollWidth>element.clientWidth+2&&content.clientWidth>=1100&&!element.matches('.tabs,[role=tablist],.xterm-viewport,pre,code')&&!element.closest('pre,.terminal-host,.xterm'))
+   add('scrolls-x-in-wide-window',element,element.textContent??'',`${element.scrollWidth}px in ${element.clientWidth}px`);
+ }
+ // 9. Controls drawn on top of each other.
+ // A popover (export menu, dropdown) floats over the page on purpose: controls inside an absolute or fixed layer are skipped.
+ const floating=(element:Element)=>{for(let up:Element|null=element;up&&up!==content;up=up.parentElement){const position=getComputedStyle(up).position;if(position==='absolute'||position==='fixed')return true;}return false;};
+ // The part of an element its scrolling or clipping ancestors actually show (null when scrolled out of view).
+ const visible=(element:Element)=>{let {left,top,right,bottom}=element.getBoundingClientRect();for(let up=element.parentElement;up&&up!==content.parentElement;up=up.parentElement){if(getComputedStyle(up).overflow==='visible')continue;const box=up.getBoundingClientRect();left=Math.max(left,box.left);top=Math.max(top,box.top);right=Math.min(right,box.right);bottom=Math.min(bottom,box.bottom);}return right-left>1&&bottom-top>1?{left,top,right,bottom}:null;};
+ const controls=all.filter(element=>element.matches('button,a[href],input:not([type=hidden]),select,textarea,summary,[role=tab]')&&!element.closest('[role=tablist] [role=tab]+[role=tab]')&&!floating(element));
+ for(let i=0;i<controls.length;i++)for(let j=i+1;j<controls.length;j++){
+  const a=controls[i]!,b=controls[j]!;if(a.contains(b)||b.contains(a))continue;
+  const ra=visible(a),rb=visible(b);if(!ra||!rb)continue;
+  const w=Math.min(ra.right,rb.right)-Math.max(ra.left,rb.left),hgt=Math.min(ra.bottom,rb.bottom)-Math.max(ra.top,rb.top);
+  if(w>3&&hgt>3)add('controls-overlap',a,(a.textContent||a.getAttribute('aria-label')||'')+' ⨯ '+(b.textContent||b.getAttribute('aria-label')||''),`${Math.round(w)}×${Math.round(hgt)}px overlap with ${b.tagName.toLowerCase()}`);
+ }
+ const unique=new Map<string,Finding>();for(const finding of found)unique.set(finding.kind+finding.element+finding.text,finding);
+ return [...unique.values()];
+}
+
+/**
+ * Runs in the page: the design tokens a window actually renders with (page title, section headings, body text, buttons, window
+ * padding). Compared across windows afterwards: one window drawing its title or buttons differently from the rest is a design
+ * inconsistency even when nothing in it is broken.
+ */
+function signature():Record<string,string>{
+ const content=document.getElementById('audit-content')!;
+ const shown=(element:Element)=>!element.closest('[hidden],[aria-hidden="true"],dialog:not([open])')&&element.getClientRects().length>0&&getComputedStyle(element).visibility!=='hidden';
+ const first=(selector:string)=>[...content.querySelectorAll(selector)].find(shown);
+ const font=(element:Element|undefined)=>{if(!element)return '';const style=getComputedStyle(element);return `${style.fontSize}/${style.fontWeight}`;};
+ const out:Record<string,string>={};
+ out.title=font(first('h1'));
+ out.heading=font(first('h2'));
+ const body=[...content.querySelectorAll('p')].find(element=>shown(element)&&!element.closest('header,nav,button,small,.muted,[role=alert],[role=status]')&&(element.textContent??'').trim().length>30);
+ out.text=body?getComputedStyle(body).fontSize:'';
+ // A plain action button: not a tab, not an icon-only button, not inside a table row, list chip or a segmented control.
+ // Ghost buttons (transparent, borderless: segmented controls, inline links) are a different component and are not compared,
+ // nor are cards (a whole list entry that opens something, e.g. a sub-agent card in the chat).
+ const button=[...content.querySelectorAll('button')].find(element=>shown(element)&&!element.matches('[role=tab],[aria-pressed],.secondary,.danger,.link,[class*="icon"],[class*="chip"],[class*="card"]')&&!element.closest('[role=tablist],nav,table,menu,ul,ol,summary,.chat-sidebar,.chat-composer')&&(element.textContent??'').trim().length>1&&!/rgba\(0, 0, 0, 0\)|transparent/.test(getComputedStyle(element).backgroundColor));
+ if(button){const style=getComputedStyle(button);out.button=`${Math.round(button.getBoundingClientRect().height)}px ${style.fontSize} r${style.borderTopLeftRadius}`;}
+ const secondary=[...content.querySelectorAll('button.secondary')].find(element=>shown(element)&&!element.closest('table,[role=tablist],nav,.cell-actions'));
+ if(secondary){const style=getComputedStyle(secondary);out.secondary=`${Math.round(secondary.getBoundingClientRect().height)}px ${style.fontSize} r${style.borderTopLeftRadius}`;}
+ const page=content.firstElementChild;
+ if(page){const inner=page.querySelector(':scope>.workspace')??page;const style=getComputedStyle(inner);out.padding=`${style.paddingTop} ${style.paddingLeft}`;}
+ return out;
+}
+
+interface Result {window:string;width:number;findings:Finding[];accepted:(Finding&{reason:string})[];unmocked:string[];alerts:string[];shot?:string;signature?:Record<string,string>}
+let server:ViteDevServer|undefined;
+const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+describe.skipIf(chrome===null)('every desktop window at every width',()=>{
+ let browser:Browser,base:string;
+ beforeAll(async()=>{
+  browser=chrome!;
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-ui-audit-vite',
+   server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
+  await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
+  await mkdir(outDir,{recursive:true});
+ },120_000);
+ afterAll(async()=>{await browser?.close();await server?.close();});
+
+ async function open(path:string,width:number,unmocked:Set<string>,errors:string[]):Promise<Page>{
+  const page=await browser.newPage({viewport:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
+  page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
+  await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
+  await page.route(url=>url.pathname.startsWith('/api/')||url.pathname.startsWith('/health/'),async route=>{
+   const request=route.request(),url=new URL(request.url()),method=request.method();
+   // Live event streams: an open stream with no events (and a long retry) is the quiet steady state of a real install.
+   if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
+   const reply=method==='GET'?answer(method,url.pathname,url.searchParams):null;
+   if(!reply){unmocked.add(method+' '+url.pathname);return route.fulfill({status:method==='GET'?404:409,contentType:'application/json',body:JSON.stringify({error:{code:'audit_unmocked',message:'감사용 응답이 없습니다.'}})});}
+   return route.fulfill({status:reply.status??200,contentType:'application/json',body:JSON.stringify(reply.body)});
+  });
+  await page.goto(`${base}/audit.html?path=${encodeURIComponent(path)}&width=${width}&height=860`);
+  await page.waitForSelector('#audit-content > *',{timeout:20_000});
+  return page;
+ }
+ async function settle(page:Page){await page.waitForTimeout(150);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));}
+
+ it('finds no design defects',async()=>{
+  const results:Result[]=[];
+  for(const spec of auditWindows.filter(spec=>!only||only.includes(spec.id))){
+   const unmocked=new Set<string>(),errors:string[]=[];
+   let page:Page|undefined;
+   try{
+    page=await open(spec.path,widths[0]!,unmocked,errors);
+    await page.waitForTimeout(1200);
+    if(spec.prepare)await spec.prepare(page);
+    await page.evaluate(()=>{for(const node of document.querySelectorAll('#audit-content details'))node.setAttribute('open','');});
+    for(const width of widths){
+     await page.evaluate(value=>document.getElementById('audit-window')!.style.setProperty('--window-w',value+'px'),width);
+     await settle(page);
+     const raw=await page.evaluate(measure);
+     const alerts=await page.evaluate(()=>[...document.querySelectorAll('#audit-content [role=alert]')].map(node=>(node.textContent??'').trim().slice(0,160)).filter(Boolean));
+     const result:Result={window:spec.id,width,findings:[],accepted:[],unmocked:[...unmocked],alerts,signature:await page.evaluate(signature)};
+     for(const finding of raw){
+      const rule=accepted.find(rule=>(!rule.window||rule.window===spec.id)&&rule.kind===finding.kind&&(!rule.text||rule.text.test(finding.text))&&(!rule.element||rule.element.test(finding.element)));
+      if(rule)result.accepted.push({...finding,reason:rule.reason});else result.findings.push(finding);
+     }
+     if(shots){
+      result.shot=`${outDir}/${spec.id}-${width}.png`;
+      await page.evaluate(()=>{const frame=document.getElementById('audit-window')!,content=document.getElementById('audit-content')!;frame.dataset.height=frame.style.getPropertyValue('--window-h');frame.style.setProperty('--window-h',Math.min(content.scrollHeight+46,6000)+'px');});
+      await settle(page);
+      await page.locator('#audit-window').screenshot({path:result.shot,animations:'disabled'});
+      await page.evaluate(()=>{const frame=document.getElementById('audit-window')!;frame.style.setProperty('--window-h',frame.dataset.height!);});
+      await settle(page);
+     }
+     results.push(result);
+    }
+   }catch(error){
+    // A window that does not render at all is the worst finding: record it with the page errors and carry on with the rest.
+    results.push({window:spec.id,width:0,findings:[{kind:'render-failed',element:spec.path,text:String(error instanceof Error?error.message:error).split('\n')[0]!.slice(0,160),detail:errors.join(' | ').slice(0,400)}],accepted:[],unmocked:[...unmocked],alerts:[]});
+   }
+   await page?.close();
+  }
+  // Cross-window consistency: at each width, every design token a window renders is compared with what most windows render.
+  const keys=['title','heading','text','button','secondary','padding'];
+  for(const width of widths){
+   const states=results.filter(result=>result.width===width&&result.signature);
+   for(const key of keys){
+    const values=states.map(result=>result.signature![key]).filter((value):value is string=>!!value);
+    if(values.length<3)continue;
+    const counts=new Map<string,number>();for(const value of values)counts.set(value,(counts.get(value)??0)+1);
+    const mode=[...counts.entries()].sort((a,b)=>b[1]-a[1])[0]![0];
+    for(const result of states){
+     const value=result.signature![key];if(!value||value===mode)continue;
+     const finding={kind:'inconsistent-'+key,element:result.window,text:value,detail:`${value} where most windows use ${mode}`};
+     const rule=accepted.find(rule=>(!rule.window||rule.window===result.window)&&rule.kind===finding.kind&&(!rule.text||rule.text.test(finding.text))&&(!rule.element||rule.element.test(finding.element)));
+     if(rule)result.accepted.push({...finding,reason:rule.reason});else result.findings.push(finding);
+    }
+   }
+  }
+  const lines=['# UI window audit','','| window | width | findings | accepted |','|---|---|---|---|',...results.map(result=>`| ${result.window} | ${result.width} | ${result.findings.length} | ${result.accepted.length} |`),''];
+  for(const result of results.filter(result=>result.findings.length)){
+   lines.push(`## ${result.window} @ ${result.width}px`);
+   for(const finding of result.findings)lines.push(`- **${finding.kind}** \`${finding.element}\` "${finding.text}" — ${finding.detail}`);
+   lines.push('');
+  }
+  lines.push('## Design tokens per window','','| window | width | '+keys.join(' | ')+' |','|---|---|'+keys.map(()=>'---|').join(''),...results.filter(result=>result.signature).map(result=>`| ${result.window} | ${result.width} | ${keys.map(key=>result.signature![key]||'—').join(' | ')} |`),'');
+  const unmocked=[...new Set(results.flatMap(result=>result.unmocked.map(path=>result.window+': '+path)))];
+  if(unmocked.length)lines.push('## Unmocked requests','',...unmocked.map(line=>'- '+line));
+  const alerts=[...new Set(results.flatMap(result=>result.alerts.map(text=>result.window+': '+text)))];
+  if(alerts.length)lines.push('','## Error notices shown (fixture gaps or real states)','',...alerts.map(line=>'- '+line));
+  await writeFile(`${outDir}/report.json`,JSON.stringify(results,null,1));
+  await writeFile(`${outDir}/report.md`,lines.join('\n'));
+  const summary=results.filter(result=>result.findings.length).map(result=>`${result.window}@${result.width}: ${result.findings.length}`);
+  console.log(`ui audit: ${results.length} window states, ${results.reduce((sum,result)=>sum+result.findings.length,0)} findings`+(summary.length?'\n'+summary.join('\n'):''));
+  expect(results.length).toBeGreaterThan(0);
+  expect(results.flatMap(result=>result.findings.map(finding=>`${result.window}@${result.width} ${finding.kind} ${finding.element} "${finding.text}"`))).toEqual([]);
+ },900_000);
+});

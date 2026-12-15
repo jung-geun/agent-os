@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+.qa
+.private
+.git
+.env
+**/.env
+**/dist
+**/*.log
+**/*.tsbuildinfo
+apps/web/.impeccable
+infra/native-auth-exec/target
+infra/host-tools/target
+infra/desktop/input-reset/target

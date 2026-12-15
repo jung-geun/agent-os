@@ -1,0 +1,1341 @@
+[
+  {
+    "id": "amazon-bedrock",
+    "pluginId": "amazon-bedrock",
+    "label": "Amazon Bedrock",
+    "hookAliases": [
+      "bedrock-converse-stream"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [],
+    "customStream": true
+  },
+  {
+    "id": "amazon-bedrock-mantle",
+    "pluginId": "amazon-bedrock-mantle",
+    "label": "Amazon Bedrock Mantle (OpenAI-compatible)",
+    "docsPath": "/providers/bedrock-mantle",
+    "auth": [],
+    "customStream": true
+  },
+  {
+    "id": "anthropic-vertex",
+    "pluginId": "anthropic-vertex",
+    "label": "Anthropic Vertex",
+    "docsPath": "/providers/models",
+    "auth": [],
+    "customStream": false
+  },
+  {
+    "id": "arcee",
+    "pluginId": "arcee",
+    "label": "Arcee AI",
+    "envVars": [
+      "ARCEEAI_API_KEY",
+      "OPENROUTER_API_KEY"
+    ],
+    "docsPath": "/providers/arcee",
+    "auth": [
+      {
+        "id": "arcee-platform",
+        "label": "Arcee AI API key",
+        "kind": "api_key"
+      },
+      {
+        "id": "openrouter",
+        "label": "OpenRouter API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "baseten",
+    "pluginId": "baseten",
+    "label": "Baseten",
+    "envVars": [
+      "BASETEN_API_KEY"
+    ],
+    "docsPath": "/providers/baseten",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Baseten API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "byteplus",
+    "pluginId": "byteplus",
+    "label": "BytePlus",
+    "envVars": [
+      "BYTEPLUS_API_KEY"
+    ],
+    "docsPath": "/concepts/model-providers#byteplus-international",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "BytePlus API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "cerebras",
+    "pluginId": "cerebras",
+    "label": "Cerebras",
+    "envVars": [
+      "CEREBRAS_API_KEY"
+    ],
+    "docsPath": "/providers/cerebras",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Cerebras API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "chutes",
+    "pluginId": "chutes",
+    "label": "Chutes",
+    "envVars": [
+      "CHUTES_API_KEY",
+      "CHUTES_OAUTH_TOKEN"
+    ],
+    "docsPath": "/providers/chutes",
+    "auth": [
+      {
+        "id": "oauth",
+        "label": "Chutes OAuth",
+        "kind": "oauth"
+      },
+      {
+        "id": "api-key",
+        "label": "Chutes API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "cohere",
+    "pluginId": "cohere",
+    "label": "Cohere",
+    "envVars": [
+      "COHERE_API_KEY"
+    ],
+    "docsPath": "/providers/cohere",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Cohere API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "cloudflare-ai-gateway",
+    "pluginId": "cloudflare-ai-gateway",
+    "label": "Cloudflare AI Gateway",
+    "envVars": [
+      "CLOUDFLARE_AI_GATEWAY_API_KEY"
+    ],
+    "docsPath": "/providers/cloudflare-ai-gateway",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Cloudflare AI Gateway",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "comfy",
+    "pluginId": "comfy",
+    "label": "ComfyUI",
+    "envVars": [
+      "COMFY_API_KEY",
+      "COMFY_CLOUD_API_KEY"
+    ],
+    "docsPath": "/providers/comfy",
+    "auth": [
+      {
+        "id": "cloud-api-key",
+        "label": "Comfy Cloud API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "deepinfra",
+    "pluginId": "deepinfra",
+    "label": "DeepInfra",
+    "envVars": [
+      "DEEPINFRA_API_KEY"
+    ],
+    "docsPath": "/providers/deepinfra",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "DeepInfra API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "deepseek",
+    "pluginId": "deepseek",
+    "label": "DeepSeek",
+    "envVars": [
+      "DEEPSEEK_API_KEY"
+    ],
+    "docsPath": "/providers/deepseek",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "DeepSeek API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "featherless",
+    "pluginId": "featherless",
+    "label": "Featherless AI",
+    "envVars": [
+      "FEATHERLESS_API_KEY"
+    ],
+    "docsPath": "/providers/featherless",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Featherless AI API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "gmi",
+    "pluginId": "gmi",
+    "label": "GMI Cloud",
+    "aliases": [
+      "gmi-cloud",
+      "gmicloud"
+    ],
+    "envVars": [
+      "GMI_API_KEY"
+    ],
+    "docsPath": "/providers/gmi",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "GMI Cloud API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "longcat",
+    "pluginId": "longcat",
+    "label": "LongCat",
+    "aliases": [
+      "meituan-longcat"
+    ],
+    "envVars": [
+      "LONGCAT_API_KEY"
+    ],
+    "docsPath": "/providers/longcat",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "LongCat API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "meta",
+    "pluginId": "meta",
+    "label": "Meta",
+    "envVars": [
+      "MODEL_API_KEY"
+    ],
+    "docsPath": "/providers/meta",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Meta API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "mistral",
+    "pluginId": "mistral",
+    "label": "Mistral",
+    "envVars": [
+      "MISTRAL_API_KEY"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Mistral API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "novita",
+    "pluginId": "novita",
+    "label": "NovitaAI",
+    "aliases": [
+      "novita-ai",
+      "novitaai"
+    ],
+    "envVars": [
+      "NOVITA_API_KEY"
+    ],
+    "docsPath": "/providers/novita",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "NovitaAI API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "opencode",
+    "pluginId": "opencode",
+    "label": "OpenCode Zen",
+    "envVars": [
+      "OPENCODE_API_KEY",
+      "OPENCODE_ZEN_API_KEY"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "OpenCode Zen catalog",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "groq",
+    "pluginId": "groq",
+    "label": "Groq",
+    "envVars": [
+      "GROQ_API_KEY"
+    ],
+    "docsPath": "/providers/groq",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Groq API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "kilocode",
+    "pluginId": "kilocode",
+    "label": "Kilo Gateway",
+    "envVars": [
+      "KILOCODE_API_KEY"
+    ],
+    "docsPath": "/providers/kilocode",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Kilo Gateway API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "kimi",
+    "pluginId": "kimi",
+    "label": "Kimi",
+    "aliases": [
+      "kimi-code",
+      "kimi-coding"
+    ],
+    "envVars": [
+      "KIMI_API_KEY",
+      "KIMICODE_API_KEY"
+    ],
+    "docsPath": "/providers/moonshot",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Kimi Code API key (subscription)",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "qianfan",
+    "pluginId": "qianfan",
+    "label": "Qianfan",
+    "envVars": [
+      "QIANFAN_API_KEY"
+    ],
+    "docsPath": "/providers/qianfan",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Qianfan API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "qwen",
+    "pluginId": "qwen",
+    "label": "Qwen Cloud",
+    "aliases": [
+      "modelstudio",
+      "qwencloud"
+    ],
+    "envVars": [
+      "QWEN_API_KEY"
+    ],
+    "docsPath": "/providers/qwen",
+    "auth": [
+      {
+        "id": "standard-api-key-cn",
+        "label": "Standard API Key for China (pay-as-you-go)",
+        "kind": "api_key"
+      },
+      {
+        "id": "standard-api-key",
+        "label": "Standard API Key for Global/Intl (pay-as-you-go)",
+        "kind": "api_key"
+      },
+      {
+        "id": "api-key-cn",
+        "label": "Coding Plan API Key for China (subscription)",
+        "kind": "api_key"
+      },
+      {
+        "id": "api-key",
+        "label": "Coding Plan API Key for Global/Intl (subscription)",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "qwen-token-plan",
+    "pluginId": "qwen",
+    "label": "Qwen Token Plan",
+    "envVars": [
+      "QWEN_TOKEN_PLAN_API_KEY"
+    ],
+    "docsPath": "/providers/qwen",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Qwen Token Plan API Key for Global/Intl (subscription)",
+        "kind": "api_key"
+      },
+      {
+        "id": "api-key-cn",
+        "label": "Qwen Token Plan API Key for China (subscription)",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "bailian-token-plan",
+    "pluginId": "qwen",
+    "label": "Alibaba Token Plan (legacy custom config)",
+    "docsPath": "/providers/qwen",
+    "auth": [],
+    "customStream": false
+  },
+  {
+    "id": "radius",
+    "pluginId": "radius",
+    "label": "Radius",
+    "envVars": [
+      "RADIUS_API_KEY"
+    ],
+    "docsPath": "/providers/radius",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Radius API key",
+        "kind": "api_key"
+      },
+      {
+        "id": "oauth",
+        "label": "Radius browser sign-in",
+        "kind": "device_code"
+      }
+    ],
+    "customStream": true
+  },
+  {
+    "id": "fireworks",
+    "pluginId": "fireworks",
+    "label": "Fireworks",
+    "aliases": [
+      "fireworks-ai"
+    ],
+    "envVars": [
+      "FIREWORKS_API_KEY"
+    ],
+    "docsPath": "/providers/fireworks",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Fireworks API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "moonshot",
+    "pluginId": "moonshot",
+    "label": "Moonshot",
+    "aliases": [
+      "moonshotai",
+      "moonshot-ai"
+    ],
+    "envVars": [
+      "MOONSHOT_API_KEY"
+    ],
+    "docsPath": "/providers/moonshot",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Moonshot API key (.ai)",
+        "kind": "api_key"
+      },
+      {
+        "id": "api-key-cn",
+        "label": "Kimi API key (.cn)",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "tencent-tokenhub",
+    "pluginId": "tencent",
+    "label": "Tencent TokenHub",
+    "envVars": [
+      "TOKENHUB_API_KEY"
+    ],
+    "docsPath": "/providers/tencent",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Tencent TokenHub",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "tencent-tokenplan",
+    "pluginId": "tencent",
+    "label": "Tencent TokenPlan",
+    "envVars": [
+      "TOKENPLAN_API_KEY"
+    ],
+    "docsPath": "/providers/tencent",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Tencent TokenPlan",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "telnyx",
+    "pluginId": "telnyx",
+    "label": "Telnyx",
+    "envVars": [
+      "TELNYX_API_KEY"
+    ],
+    "docsPath": "/providers/telnyx",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Telnyx API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "venice",
+    "pluginId": "venice",
+    "label": "Venice",
+    "envVars": [
+      "VENICE_API_KEY"
+    ],
+    "docsPath": "/providers/venice",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Venice AI API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "vercel-ai-gateway",
+    "pluginId": "vercel-ai-gateway",
+    "label": "Vercel AI Gateway",
+    "envVars": [
+      "AI_GATEWAY_API_KEY"
+    ],
+    "docsPath": "/providers/vercel-ai-gateway",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Vercel AI Gateway API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "vydra",
+    "pluginId": "vydra",
+    "label": "Vydra",
+    "envVars": [
+      "VYDRA_API_KEY"
+    ],
+    "docsPath": "/providers/vydra",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Vydra API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "xiaomi",
+    "pluginId": "xiaomi",
+    "label": "Xiaomi",
+    "envVars": [
+      "XIAOMI_API_KEY"
+    ],
+    "docsPath": "/providers/xiaomi",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Xiaomi API key (Pay-as-you-go)",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "xiaomi-token-plan",
+    "pluginId": "xiaomi",
+    "label": "Xiaomi Token Plan",
+    "envVars": [
+      "XIAOMI_TOKEN_PLAN_API_KEY"
+    ],
+    "docsPath": "/providers/xiaomi",
+    "auth": [
+      {
+        "id": "token-plan-ams",
+        "label": "Xiaomi Token Plan (Europe)",
+        "kind": "api_key"
+      },
+      {
+        "id": "token-plan-cn",
+        "label": "Xiaomi Token Plan (China)",
+        "kind": "api_key"
+      },
+      {
+        "id": "token-plan-sgp",
+        "label": "Xiaomi Token Plan (Singapore)",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "zai",
+    "pluginId": "zai",
+    "label": "Z.AI",
+    "aliases": [
+      "z-ai",
+      "z.ai"
+    ],
+    "envVars": [
+      "ZAI_API_KEY",
+      "Z_AI_API_KEY"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Z.AI API key",
+        "kind": "api_key"
+      },
+      {
+        "id": "coding-global",
+        "label": "Coding-Plan-Global",
+        "kind": "api_key"
+      },
+      {
+        "id": "coding-cn",
+        "label": "Coding-Plan-CN",
+        "kind": "api_key"
+      },
+      {
+        "id": "global",
+        "label": "Global",
+        "kind": "api_key"
+      },
+      {
+        "id": "cn",
+        "label": "CN",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "synthetic",
+    "pluginId": "synthetic",
+    "label": "Synthetic",
+    "envVars": [
+      "SYNTHETIC_API_KEY"
+    ],
+    "docsPath": "/providers/synthetic",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Synthetic API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "volcengine",
+    "pluginId": "volcengine",
+    "label": "Volcengine",
+    "hookAliases": [
+      "volcengine-plan"
+    ],
+    "envVars": [
+      "VOLCANO_ENGINE_API_KEY"
+    ],
+    "docsPath": "/concepts/model-providers#volcano-engine-doubao",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Volcano Engine API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "stepfun",
+    "pluginId": "stepfun",
+    "label": "StepFun",
+    "envVars": [
+      "STEPFUN_API_KEY"
+    ],
+    "docsPath": "/providers/stepfun",
+    "auth": [
+      {
+        "id": "standard-api-key-cn",
+        "label": "StepFun Standard API key (China)",
+        "kind": "api_key"
+      },
+      {
+        "id": "standard-api-key-intl",
+        "label": "StepFun Standard API key (Global/Intl)",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "stepfun-plan",
+    "pluginId": "stepfun",
+    "label": "StepFun Step Plan",
+    "envVars": [
+      "STEPFUN_API_KEY"
+    ],
+    "docsPath": "/providers/stepfun",
+    "auth": [
+      {
+        "id": "plan-api-key-cn",
+        "label": "StepFun Step Plan API key (China)",
+        "kind": "api_key"
+      },
+      {
+        "id": "plan-api-key-intl",
+        "label": "StepFun Step Plan API key (Global/Intl)",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "anthropic",
+    "pluginId": "anthropic",
+    "label": "Anthropic",
+    "hookAliases": [
+      "claude-cli"
+    ],
+    "envVars": [
+      "ANTHROPIC_OAUTH_TOKEN",
+      "ANTHROPIC_API_KEY"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "cli",
+        "label": "Claude CLI",
+        "kind": "custom"
+      },
+      {
+        "id": "setup-token",
+        "label": "Anthropic setup-token",
+        "kind": "token"
+      },
+      {
+        "id": "api-key",
+        "label": "Anthropic API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "apple-fm",
+    "pluginId": "apple-fm",
+    "label": "Apple Foundation Models",
+    "docsPath": "/plugins/apple-fm",
+    "auth": [
+      {
+        "id": "local",
+        "label": "Apple Foundation Models (on-device)",
+        "kind": "custom"
+      }
+    ],
+    "customStream": true
+  },
+  {
+    "id": "clawrouter",
+    "pluginId": "clawrouter",
+    "label": "ClawRouter",
+    "envVars": [
+      "CLAWROUTER_API_KEY"
+    ],
+    "docsPath": "/providers/clawrouter",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "ClawRouter proxy key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "copilot-proxy",
+    "pluginId": "copilot-proxy",
+    "label": "Copilot Proxy",
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "local",
+        "label": "Local proxy",
+        "kind": "custom"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "fal",
+    "pluginId": "fal",
+    "label": "fal",
+    "envVars": [
+      "FAL_KEY"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "fal API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "github-copilot",
+    "pluginId": "github-copilot",
+    "label": "GitHub Copilot",
+    "envVars": [
+      "COPILOT_GITHUB_TOKEN"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "device",
+        "label": "GitHub device login",
+        "kind": "device_code"
+      },
+      {
+        "id": "device-enterprise",
+        "label": "GitHub Enterprise device login (data residency)",
+        "kind": "device_code"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "google-gemini-cli",
+    "pluginId": "google",
+    "label": "Gemini CLI runtime",
+    "aliases": [
+      "gemini-cli"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [],
+    "customStream": false
+  },
+  {
+    "id": "google",
+    "pluginId": "google",
+    "label": "Google AI Studio",
+    "hookAliases": [
+      "google-antigravity",
+      "google-vertex",
+      "google-interactions"
+    ],
+    "envVars": [
+      "GEMINI_API_KEY",
+      "GOOGLE_API_KEY"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Google AI Studio API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": true
+  },
+  {
+    "id": "huggingface",
+    "pluginId": "huggingface",
+    "label": "Hugging Face",
+    "envVars": [
+      "HUGGINGFACE_HUB_TOKEN",
+      "HF_TOKEN"
+    ],
+    "docsPath": "/providers/huggingface",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Hugging Face API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "kie",
+    "pluginId": "kie",
+    "label": "Kie AI",
+    "envVars": [
+      "KIE_API_KEY"
+    ],
+    "docsPath": "/providers/kie",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Kie AI API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "litellm",
+    "pluginId": "litellm",
+    "label": "LiteLLM",
+    "envVars": [
+      "LITELLM_API_KEY"
+    ],
+    "docsPath": "/providers/litellm",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "LiteLLM API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "lmstudio",
+    "pluginId": "lmstudio",
+    "label": "LM Studio",
+    "envVars": [
+      "LM_API_TOKEN"
+    ],
+    "docsPath": "/providers/lmstudio",
+    "auth": [
+      {
+        "id": "custom",
+        "label": "LM Studio",
+        "kind": "custom"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "microsoft-foundry",
+    "pluginId": "microsoft-foundry",
+    "label": "Microsoft Foundry",
+    "envVars": [
+      "AZURE_OPENAI_API_KEY",
+      "AZURE_OPENAI_ENDPOINT"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "entra-id",
+        "label": "Entra ID (az login)",
+        "kind": "custom"
+      },
+      {
+        "id": "api-key",
+        "label": "Azure OpenAI API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "minimax",
+    "pluginId": "minimax",
+    "label": "MiniMax",
+    "hookAliases": [
+      "minimax-cn"
+    ],
+    "envVars": [
+      "MINIMAX_API_KEY"
+    ],
+    "docsPath": "/providers/minimax",
+    "auth": [
+      {
+        "id": "api-global",
+        "label": "MiniMax API key (Global)",
+        "kind": "api_key"
+      },
+      {
+        "id": "api-cn",
+        "label": "MiniMax API key (CN)",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "minimax-portal",
+    "pluginId": "minimax",
+    "label": "MiniMax",
+    "hookAliases": [
+      "minimax-portal-cn"
+    ],
+    "envVars": [
+      "MINIMAX_OAUTH_TOKEN",
+      "MINIMAX_API_KEY"
+    ],
+    "docsPath": "/providers/minimax",
+    "auth": [
+      {
+        "id": "oauth",
+        "label": "MiniMax OAuth (Global)",
+        "kind": "device_code"
+      },
+      {
+        "id": "oauth-cn",
+        "label": "MiniMax OAuth (CN)",
+        "kind": "device_code"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "nvidia",
+    "pluginId": "nvidia",
+    "label": "NVIDIA",
+    "envVars": [
+      "NVIDIA_API_KEY"
+    ],
+    "docsPath": "/providers/nvidia",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "NVIDIA API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "ollama-cloud",
+    "pluginId": "ollama",
+    "label": "Ollama Cloud",
+    "envVars": [
+      "OLLAMA_API_KEY"
+    ],
+    "docsPath": "/providers/ollama",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Ollama Cloud API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": true
+  },
+  {
+    "id": "ollama",
+    "pluginId": "ollama",
+    "label": "Ollama",
+    "envVars": [
+      "OLLAMA_API_KEY"
+    ],
+    "docsPath": "/providers/ollama",
+    "auth": [
+      {
+        "id": "local",
+        "label": "Ollama",
+        "kind": "custom"
+      }
+    ],
+    "customStream": true
+  },
+  {
+    "id": "openai",
+    "pluginId": "openai",
+    "label": "OpenAI",
+    "hookAliases": [
+      "azure-openai",
+      "azure-openai-responses"
+    ],
+    "envVars": [
+      "OPENAI_API_KEY"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "oauth",
+        "label": "Codex login (browser)",
+        "kind": "oauth"
+      },
+      {
+        "id": "device-code",
+        "label": "Codex login (device code)",
+        "kind": "device_code"
+      },
+      {
+        "id": "siwc",
+        "label": "Sign in with ChatGPT (Beta)",
+        "kind": "oauth"
+      },
+      {
+        "id": "api-key",
+        "label": "OpenAI API Key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "opencode-go",
+    "pluginId": "opencode-go",
+    "label": "OpenCode Go",
+    "envVars": [
+      "OPENCODE_API_KEY",
+      "OPENCODE_ZEN_API_KEY"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "OpenCode Go catalog",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "openrouter",
+    "pluginId": "openrouter",
+    "label": "OpenRouter",
+    "envVars": [
+      "OPENROUTER_API_KEY"
+    ],
+    "docsPath": "/providers/models",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "OpenRouter API key",
+        "kind": "api_key"
+      },
+      {
+        "id": "oauth",
+        "label": "OpenRouter OAuth",
+        "kind": "oauth"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "sglang",
+    "pluginId": "sglang",
+    "label": "SGLang",
+    "envVars": [
+      "SGLANG_API_KEY"
+    ],
+    "docsPath": "/providers/sglang",
+    "auth": [
+      {
+        "id": "custom",
+        "label": "SGLang",
+        "kind": "custom"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "together",
+    "pluginId": "together",
+    "label": "Together",
+    "envVars": [
+      "TOGETHER_API_KEY"
+    ],
+    "docsPath": "/providers/together",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "Together AI API key",
+        "kind": "api_key"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "vllm",
+    "pluginId": "vllm",
+    "label": "vLLM",
+    "envVars": [
+      "VLLM_API_KEY"
+    ],
+    "docsPath": "/providers/vllm",
+    "auth": [
+      {
+        "id": "custom",
+        "label": "vLLM",
+        "kind": "custom"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "xai",
+    "pluginId": "xai",
+    "label": "xAI",
+    "aliases": [
+      "x-ai"
+    ],
+    "envVars": [
+      "XAI_API_KEY"
+    ],
+    "docsPath": "/providers/xai",
+    "auth": [
+      {
+        "id": "api-key",
+        "label": "xAI API key",
+        "kind": "api_key"
+      },
+      {
+        "id": "oauth",
+        "label": "xAI OAuth",
+        "kind": "oauth"
+      },
+      {
+        "id": "device-code",
+        "label": "xAI device code",
+        "kind": "device_code"
+      }
+    ],
+    "customStream": false
+  },
+  {
+    "id": "llama-cpp",
+    "pluginId": "llama-cpp",
+    "label": "llama.cpp",
+    "docsPath": "/plugins/llama-cpp",
+    "envVars": [
+      "LLAMA_SERVER_API_KEY"
+    ],
+    "auth": [
+      {
+        "id": "local",
+        "label": "llama.cpp",
+        "kind": "custom"
+      },
+      {
+        "id": "existing-server",
+        "label": "Existing llama-server",
+        "kind": "custom"
+      }
+    ],
+    "customStream": false
+  }
+]

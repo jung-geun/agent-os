@@ -1,0 +1,100 @@
+.dos-apps-panel,.dos-spotlight,.dos-dock-menu {
+ box-sizing:border-box;
+ color:#26384a;
+ background:#f6f9fdf5;
+ border:1px solid #c5d3e0;
+ box-shadow:0 20px 64px #071d3947,0 3px 12px #071d391a;
+ font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;
+ font-size:13px;
+ line-height:1.5;
+ color-scheme:light;
+ backdrop-filter:blur(28px) saturate(1.2);
+}
+.web-desktop .dos-apps-trigger,.web-desktop .dos-spotlight-trigger {
+ display:inline-flex;align-items:center;justify-content:center;gap:7px;min-width:40px;min-height:36px;padding:5px 9px;
+ border:1px solid transparent;border-radius:7px;color:#293e51;background:transparent;white-space:nowrap;font-size:12px;
+}
+.web-desktop :is(.dos-apps-trigger,.dos-spotlight-trigger):hover {background:#ffffff85;border-color:#cfdae5}
+.web-desktop .dos-spotlight-trigger kbd {padding:1px 4px;border:1px solid #bac9d6;border-radius:4px;font-family:inherit;font-size:10px;color:#536b7e}
+.dos-apps-panel[popover] {position:fixed;inset:58px auto auto 10px;margin:0;width:428px;max-width:calc(100vw - 20px);max-height:calc(100dvh - 146px);overflow:auto;padding:18px;border-radius:17px;overscroll-behavior:contain}
+.dos-apps-panel::backdrop,.dos-dock-menu::backdrop {background:transparent}
+.dos-panel-heading {display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px}
+.dos-panel-heading h2,.dos-dock-menu h2 {margin:0;color:#26384a;font-size:15px;font-weight:650}
+.web-desktop .dos-icon-button {display:inline-grid;place-items:center;flex:none;width:32px;min-width:32px;height:32px;min-height:32px;padding:4px;color:#54697c;background:transparent;border:1px solid transparent;border-radius:7px}
+.web-desktop .dos-icon-button:hover {background:#dfe8f1;border-color:#c7d5e2}
+.dos-search {display:flex;align-items:center;gap:8px;min-width:0;margin-bottom:16px;color:#647b8f}
+.web-desktop .dos-search input {box-sizing:border-box;width:100%;min-width:0;min-height:40px;padding:8px 11px;color:#26384a;background:#ffffffdc;border:1px solid #cad8e4;border-radius:9px;font:inherit}
+.dos-apps-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 8px}
+.dos-app-tile {display:flex;flex-direction:column;align-items:stretch;gap:2px;min-width:0;padding:3px;border:1px solid transparent;border-radius:12px}
+.dos-app-tile:focus-within {border-color:#c5d7e8;background:#e8f0f880}
+.web-desktop .dos-app-launch {display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:9px;width:100%;min-width:0;min-height:100px;padding:9px 3px 5px;color:#26384a;background:transparent;border:1px solid transparent;border-radius:10px;font-size:12px;line-height:1.4;text-align:center;overflow-wrap:anywhere;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
+.web-desktop .dos-app-launch:hover {background:#dce8f4a6;border-color:#cad9e6}
+.dos-app-icon {display:grid;place-items:center;flex:none;width:52px;height:52px;border:1px solid #ffffffc9;border-radius:13px;color:var(--tile-ink,#355b7d);background:var(--tile-bg,#d7e7f5);box-shadow:0 3px 6px #19374f20,inset 0 1px #ffffff80;transition:transform 140ms ease-out}
+.dos-app-launch:hover .dos-app-icon {transform:translateY(-2px)}
+.dos-panel-hint {margin:16px 0 0;padding-top:12px;border-top:1px solid #d8e2eb;color:#62788c;font-size:11px;line-height:1.6}
+.dos-empty {margin:24px 12px;color:#60758a;text-align:center;font-size:13px;line-height:1.6}
+.dos-sr-only {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.dos-spotlight {position:fixed;inset:min(17vh,140px) auto auto 50%;transform:translateX(-50%);margin:0;padding:0;width:584px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 40px);overflow:hidden;border-radius:18px}
+.dos-spotlight::backdrop {background:#0c20384a;backdrop-filter:blur(3px)}
+.dos-spotlight-input {display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid #cbd8e4;color:#54708a}
+.web-desktop .dos-spotlight-input input {box-sizing:border-box;flex:1;width:100%;min-width:0;min-height:40px;margin:0;padding:4px 0;border:0;border-radius:0;color:#213a50;background:transparent;font-family:inherit;font-size:19px;box-shadow:none}
+.web-desktop .dos-spotlight-input input:focus-visible {outline-offset:4px;outline-width:2px}
+.dos-spotlight-results {max-height:min(400px,52dvh);padding:7px;overflow:auto;overscroll-behavior:contain;scroll-padding:7px}
+.dos-search-result {display:flex;align-items:center;gap:11px;min-height:60px;box-sizing:border-box;margin:1px 0;padding:8px 11px;border:1px solid transparent;border-radius:10px;cursor:pointer}
+.dos-search-result[aria-selected="true"] {color:#123d66;background:#dbeafa;border-color:#bdd3e9}
+.dos-result-icon {display:grid;place-items:center;flex:none;width:36px;height:36px;border:1px solid #ffffffb0;border-radius:9px;color:var(--tile-ink,#355b7d);background:var(--tile-bg,#d7e7f5);box-shadow:0 1px 3px #17365316}
+.dos-result-copy {display:flex;flex:1;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere}
+.dos-result-copy strong {font-size:13px;font-weight:600}
+.dos-result-copy small {font-size:11px;color:#60768b}
+.dos-result-enter {color:#4c6f90;font-size:20px}
+.dos-spotlight-footer {display:flex;justify-content:space-between;gap:12px;padding:10px 17px;border-top:1px solid #d2dfe9;color:#687d91;font-size:11px}
+.dos-dock-area {position:relative;z-index:3;display:flex;align-items:center;justify-content:center;min-width:0;max-width:100%;padding:5px 10px 9px;box-sizing:border-box}
+.dos-dock {display:flex;align-items:center;gap:4px;box-sizing:border-box;min-width:0;max-width:100%;min-height:62px;padding:4px 8px;border:1px solid #e1edf6cd;border-radius:19px;color:#304f69;background:#e4edf6dc;box-shadow:0 5px 18px #061f3c38,inset 0 1px #ffffff80;backdrop-filter:blur(24px) saturate(1.2);overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scroll-padding:8px;scrollbar-width:thin}
+.dos-dock-item {position:relative;display:flex;flex:none;align-items:center}
+.dos-dock-running-start {margin-left:5px;padding-left:9px;border-left:1px solid #aabfcf}
+.web-desktop .dos-dock-launch {position:relative;display:grid;place-items:center;flex:none;width:48px;min-width:48px;min-height:50px;padding:3px 4px 9px;border:1px solid transparent;border-radius:12px;color:#335a7b;background:transparent}
+.web-desktop .dos-dock-launch:hover {background:#ffffff78;border-color:#ccdae6}
+.web-desktop .dos-dock-launch[aria-pressed="true"] {background:#ffffff91;border-color:#b7cbdd}
+.dos-dock-icon {display:grid;place-items:center;width:37px;height:37px;border:1px solid #ffffffbd;border-radius:10px;color:var(--tile-ink,#355b7d);background:var(--tile-bg,#d7e7f5);box-shadow:0 2px 4px #15324b21;transition:transform 140ms ease-out}
+.dos-dock-launch:hover .dos-dock-icon {transform:translateY(-2px)}
+.dos-dock-launch[data-minimized="true"] .dos-dock-icon {opacity:.78}
+.dos-running-dot {position:absolute;left:calc(50% - 2px);bottom:2px;width:4px;height:4px;border-radius:50%;background:#405a70}
+.web-desktop[data-input-mode="pointer"] :is(.dos-dock-launch,.dos-dock-desktop):focus-visible {outline:none}
+.web-desktop .dos-dock-launch[data-dragging] {opacity:.35}
+.dos-dock-ghost {position:fixed;z-index:1000;display:grid;justify-items:center;gap:6px;transform:translate(-50%,-60%);pointer-events:none;touch-action:none}
+.dos-dock-ghost .dos-dock-icon {width:46px;height:46px;border-radius:12px;box-shadow:0 8px 22px #061f3c55;transition:transform 120ms ease-out,opacity 120ms ease-out}
+.dos-dock-ghost[data-remove] .dos-dock-icon {transform:scale(.88);opacity:.82}
+.dos-dock-ghost-label {padding:3px 9px;border-radius:999px;color:#fff;background:#203548e6;font-size:12px;font-weight:600;box-shadow:0 2px 8px #061f3c40}
+.dos-launcher-ghost .dos-dock-ghost-label {max-width:calc(100vw - 24px);white-space:nowrap}
+.web-desktop:has(.dos-launcher-ghost[data-over-dock]) .dos-dock {border-color:#547fa6;background:#e1effcef;box-shadow:0 5px 18px #061f3c38,inset 0 0 0 1px #547fa6}
+.web-desktop .dos-dock-desktop {display:grid;place-items:center;flex:none;min-width:48px;min-height:46px;margin-left:5px;padding:6px;border:1px solid transparent;border-left-color:#aabfcf;border-radius:8px;color:#365a78;background:transparent}
+.web-desktop .dos-dock-desktop:hover,.web-desktop .dos-dock-desktop[aria-pressed="true"] {background:#ffffff8c}
+.dos-dock-menu[popover] {position:fixed;inset:auto auto auto auto;margin:0;width:224px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 32px);padding:7px;border-radius:11px;overflow:auto}
+.dos-dock-menu h2 {padding:6px 8px 8px;font-size:12px;border-bottom:1px solid #d4dfe9;margin-bottom:4px}
+.web-desktop .dos-dock-menu button {display:block;width:100%;min-height:37px;margin:0;padding:8px 10px;border:1px solid transparent;border-radius:6px;color:#2d455d;background:transparent;text-align:left;font-size:12px}
+.web-desktop .dos-dock-menu button:hover {color:#173d65;background:#dae9f8;border-color:#c7d9eb}
+.dos-pin-notice {position:absolute;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);box-sizing:border-box;width:max-content;max-width:min(520px,calc(100vw - 24px));margin:0;padding:9px 13px;border:1px solid #d6bc7b;border-radius:9px;color:#664c20;background:#fff7e5;box-shadow:0 3px 16px #122f4924;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+@media(max-width:719px) {
+ .web-desktop .dos-spotlight-trigger {min-width:36px;padding-inline:6px}
+ .web-desktop .dos-spotlight-trigger kbd,.dos-spotlight-trigger .dos-trigger-label {display:none}
+ .dos-apps-panel[popover] {inset:56px 8px auto;width:auto;max-width:calc(100vw - 16px);max-height:calc(100dvh - 132px);padding:14px}
+ .dos-apps-grid {gap:7px 3px}
+ .web-desktop .dos-app-launch {font-size:11px;min-height:96px}
+ .dos-app-icon {width:48px;height:48px}
+ .dos-spotlight {inset:60px auto auto 50%;max-height:calc(100dvh - 76px);max-width:calc(100vw - 16px);border-radius:14px}
+ .dos-spotlight-input {gap:8px;padding:10px 12px}
+ .web-desktop .dos-spotlight-input input {font-size:17px}
+ .dos-spotlight-results {max-height:calc(100dvh - 194px)}
+ .dos-search-result {padding-inline:8px}
+ .dos-dock-area {padding:4px 8px 8px}
+ .dos-dock {gap:2px;min-height:58px;padding:3px 5px;border-radius:16px}
+ .dos-dock-item {min-width:0}
+ .web-desktop .dos-dock-launch {width:44px;min-width:44px;min-height:48px;padding-inline:2px}
+ .dos-dock-icon {width:34px;height:34px;border-radius:9px}
+ .web-desktop .dos-dock-desktop {min-width:42px;min-height:44px}
+ .dos-dock-running-start {padding-left:7px;margin-left:3px}
+}
+@media(prefers-reduced-motion:reduce) {
+ .dos-app-icon,.dos-dock-icon {transition:none}
+ .dos-app-launch:hover .dos-app-icon,.dos-dock-launch:hover .dos-dock-icon {transform:none}
+}

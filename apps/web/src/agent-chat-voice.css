@@ -1,0 +1,24 @@
+/* Voice in the chat (agent-chat-voice.tsx). */
+.chat-mic[data-recording]{background:#fdecea;color:#8a1c14}
+.chat-voice-toggle[data-on]{background:#e3f0e6;color:#1f5a2c}
+.chat-voice-bar{display:flex;align-items:center;gap:10px;margin:0 0 6px;padding:6px 10px;border:1px solid #f0c9c5;border-radius:10px;background:#fdf6f5;color:#5a1a14;font-size:13px}
+.chat-voice-dot{flex:none;width:10px;height:10px;border-radius:50%;background:#c0271d;animation:chat-voice-pulse 1.2s ease-in-out infinite}
+@keyframes chat-voice-pulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.chat-voice-dot{animation:none}}
+.chat-voice-time{font:600 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace;min-width:42px}
+.chat-voice-hint{flex:1 1 auto;min-width:0;color:#6b3a35}
+.chat-voice-cancel,.chat-voice-done{flex:none;min-height:28px;padding:2px 12px;border-radius:6px;font-size:13px;cursor:pointer}
+.chat-voice-cancel{border:1px solid #c9b3b0;background:#fff;color:#5a1a14}
+.chat-voice-done{border:0;background:#1d2733;color:#fff}
+.chat-voice-error{margin-bottom:6px}
+.chat-voice-message{display:grid;gap:4px;margin:6px 0 0;max-width:min(420px,100%)}
+.chat-voice-message audio,.chat-voice-player{width:100%;max-width:420px;height:36px}
+.chat-voice-message figcaption{display:grid;gap:2px;padding:6px 10px;border-left:3px solid #9fb4c8;background:#f4f7fa;border-radius:0 6px 6px 0;font-size:13px;color:#1d2733}
+.chat-voice-transcript{white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-voice-note{margin:6px 0 0;font-size:12.5px;color:#4a5560}
+.chat-voice-player{display:block;margin-top:8px}
+.chat-voice-settings{display:grid;gap:8px;min-width:0}
+.chat-voice-tools{display:inline-flex;align-items:center;gap:2px;margin-left:auto}
+.chat-voice-button{display:grid;place-items:center;flex:none;width:28px;height:28px;min-width:28px;min-height:28px;margin:0;padding:0;border:0;border-radius:50%;background:none;color:#5f6b78;cursor:pointer}
+.chat-voice-button:hover:enabled{background:#f1f3f5;color:#1d2733}
+.chat-voice-button:disabled{opacity:.45;cursor:default}

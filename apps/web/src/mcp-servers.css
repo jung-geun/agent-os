@@ -1,0 +1,77 @@
+/* 제어판 → MCP 서버 (mcp-servers.tsx). Cards instead of a table so a server reads well from a 420px window up. */
+.mcp-servers{min-width:0;max-width:960px}
+.mcp-servers code{overflow-wrap:anywhere;word-break:break-word}
+.mcp-servers h3{margin:0;font-size:14px;line-height:1.4}
+.mcp-servers button.secondary{background:#fff;border:1px solid #b8c6d4;color:#253447}
+.mcp-servers button.secondary:hover:not(:disabled){background:#f1f5f9;filter:none}
+.mcp-servers button.danger{background:#fff;border:1px solid #b3323d;color:#a1262f}
+.mcp-server-list{list-style:none;margin:18px 0 0;padding:0;display:grid;gap:14px}
+.mcp-server{min-width:0;border:1px solid var(--border);border-radius:6px;background:var(--surface);padding:14px 16px;display:grid;gap:8px}
+.mcp-server.is-editing{padding:4px 16px 16px}
+.mcp-server-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}
+.mcp-server-head h3{overflow-wrap:anywhere;min-width:0}
+.mcp-status{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.6;white-space:nowrap;border:1px solid transparent}
+.mcp-status-dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
+.mcp-status.is-connected{background:#e6f4ea;color:#1c6434;border-color:#b6dcc1}
+.mcp-status.is-idle{background:#e8f0fa;color:#244b75;border-color:#bfd2ea}
+.mcp-status.is-connecting{background:#fff6e0;color:#6e4a00;border-color:#ecd391}
+.mcp-status.is-off{background:#eef1f4;color:#46525f;border-color:#d0d7de}
+.mcp-status.is-error{background:#fdecee;color:#9b1f2a;border-color:#efb9bf}
+.mcp-count{font-size:13px;color:var(--muted);white-space:nowrap}
+.mcp-label{margin:0;color:#3b4a5a}
+.mcp-target{margin:0;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;min-width:0}
+.mcp-target span{font-size:13px;color:var(--muted);white-space:nowrap}
+.mcp-target code{min-width:0}
+.mcp-flags{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+.mcp-flags li{font-size:12px;line-height:1.6;padding:1px 8px;border:1px solid var(--border);border-radius:4px;background:#f6f8fa;color:#3b4a5a;overflow-wrap:anywhere;min-width:0}
+.mcp-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
+.mcp-actions button{white-space:nowrap}
+.mcp-switch{display:inline-flex;align-items:center;gap:8px;font-weight:600;min-height:42px;padding-right:4px}
+.mcp-switch input{width:18px;height:18px;margin:0;flex:none}
+.mcp-notice{margin:0;padding:8px 12px;border-radius:5px;background:#eef4fb;color:#1f3b5c;border:1px solid #c9d9ec;overflow-wrap:anywhere}
+.mcp-notice.is-error{background:#fdf0f1;color:#8f1d27;border-color:#efc1c6}
+.mcp-servers>.mcp-notice{margin-top:14px}
+.mcp-empty{color:var(--muted)}
+.mcp-servers>.mcp-actions{margin-top:18px}
+.mcp-test{display:grid;gap:8px;border-top:1px solid var(--border);padding-top:10px;min-width:0}
+.mcp-test p{margin:0}
+.mcp-tool-list{list-style:none;margin:0;padding:0;display:grid;gap:6px;max-height:320px;overflow:auto}
+.mcp-tool-list li{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;min-width:0;padding:4px 0;border-bottom:1px solid #edf1f5}
+.mcp-tool-agent{color:#2f4a66;min-width:0}
+.mcp-tool-off{font-size:12px;color:#5b6a7a}
+.mcp-tool-description{flex-basis:100%;font-size:13px;color:#4a5a6b;line-height:1.5;overflow-wrap:anywhere}
+.mcp-form{display:grid;gap:18px;margin-top:18px;max-width:860px;min-width:0}
+.mcp-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px;min-width:0}
+.mcp-fields label,.mcp-secret-row label{min-width:0}
+.mcp-field{display:grid;gap:7px;align-content:start;min-width:0}
+.mcp-fields input,.mcp-fields select,.mcp-fields textarea,.mcp-secret-row input{width:100%;max-width:100%}
+.mcp-wide{grid-column:1/-1}
+.mcp-form fieldset{border:1px solid var(--border);border-radius:4px;padding:14px 16px;display:grid;gap:12px;min-width:0;margin:0}
+.mcp-form legend{padding:0 6px;font-weight:600}
+.mcp-help{margin:0;font-size:13px;color:#4a5a6b;line-height:1.6}
+.mcp-secret-list{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.mcp-secret-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto;gap:10px;align-items:end;min-width:0}
+.mcp-checks{display:grid;gap:10px}
+.mcp-check{display:flex;gap:10px;align-items:flex-start;font-weight:400;line-height:1.6}
+.mcp-check input{flex:none;width:18px;height:18px;margin:3px 0 0}
+@container app-window (max-width:700px){
+ .mcp-fields{grid-template-columns:minmax(0,1fr)}
+ .mcp-secret-row{grid-template-columns:minmax(0,1fr)}
+ .mcp-secret-row .mcp-row-remove{justify-self:start}
+ .mcp-server{padding:12px}
+}
+@media(max-width:700px){
+ .mcp-fields{grid-template-columns:minmax(0,1fr)}
+ .mcp-secret-row{grid-template-columns:minmax(0,1fr)}
+ .mcp-secret-row .mcp-row-remove{justify-self:start}
+}
+
+/* Approval cards of MCP tool calls (mcp-approvals.tsx), in 알림 센터 and 제어판 → MCP 서버. */
+.mcp-approval pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.mcp-approval-reason{display:grid;gap:4px;font-size:13px}
+.mcp-approval-recent{margin:6px 0 0;padding-left:18px;font-size:13px;overflow-wrap:anywhere}
+
+.mcp-policies{margin-top:.75rem;border:1px solid var(--border,#8884);border-radius:8px;padding:.5rem .75rem}
+.mcp-policy-list{list-style:none;margin:.5rem 0;padding:0;display:grid;gap:.4rem}
+.mcp-policy-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem}
+.mcp-policy-row select{min-width:12rem}

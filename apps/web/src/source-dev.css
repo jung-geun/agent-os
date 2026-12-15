@@ -1,0 +1,29 @@
+.source-dev-section{margin-top:18px}
+.source-dev-section h2{margin:0 0 8px}
+.source-dev-note{margin:8px 0;padding:8px 12px;border-left:3px solid #c98a1b;background:#fdf6e8;color:#4a3a14}
+.source-dev-facts{display:grid;gap:6px;margin:8px 0}
+.source-dev-facts>div{display:grid;grid-template-columns:minmax(110px,160px) minmax(0,1fr);gap:8px}
+.source-dev-facts dt{color:var(--muted)}
+.source-dev-facts dd{margin:0;overflow-wrap:anywhere}
+.source-dev-form,.source-dev-confirm{display:grid;gap:8px;margin-top:10px}
+.source-dev-form label,.source-dev-confirm label{display:grid;gap:4px}
+.source-dev-check{display:flex!important;gap:8px;align-items:flex-start}
+.source-dev-actions{display:flex;flex-wrap:wrap;gap:8px}
+.source-dev-confirm{padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.source-dev-files{width:100%;border-collapse:collapse;font-size:13px}
+.source-dev-files th,.source-dev-files td{padding:6px 8px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.source-dev-files tr[aria-selected=true]{background:#eef4fa}
+.source-dev-detail{margin-top:16px;padding-top:12px;border-top:1px solid var(--border)}
+.source-dev-detail h3{margin:0 0 6px;font-size:15px}
+.source-dev-detail h4{margin:12px 0 4px;font-size:13px}
+.source-dev-summary{white-space:pre-wrap;overflow-wrap:anywhere}
+.source-dev-fold{margin:8px 0}
+.source-dev-fold>summary{cursor:pointer;overflow-wrap:anywhere}
+.source-diff{max-height:420px;overflow:auto;margin:6px 0;padding:8px;border:1px solid var(--border);border-radius:6px;background:#f8fafc;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre;tab-size:2}
+.source-diff [data-kind=add]{background:#e6f4ea;color:#1d5d2c}
+.source-diff [data-kind=remove]{background:#fbe9e9;color:#8a1f1f}
+.source-diff [data-kind=hunk]{color:#2a5a86}
+.source-diff [data-kind=file]{color:#42596d;font-weight:600}
+.source-diff:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.source-dev-result{margin-top:10px}
+@media(forced-colors:active){.source-diff [data-kind]{background:Canvas;color:CanvasText}.source-dev-note{border-color:CanvasText;background:Canvas;color:CanvasText}}

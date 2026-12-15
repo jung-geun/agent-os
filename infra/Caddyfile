@@ -1,0 +1,27 @@
+# AGENT_OS_PUBLIC_URL must be the same HTTPS origin saved in AgentOS config.
+# Set AGENT_OS_CONTROL_PORT only when changing the control plane's loopback port.
+{$AGENT_OS_PUBLIC_URL} {
+	encode zstd gzip
+	request_body {
+		max_size 1MB
+	}
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		-Server
+	}
+	# Bootstrap, recovery, maintenance, the local agentos CLI and native MAIN bridge are host-local only.
+	@localOwner path /api/owner/bootstrap /api/owner/recover /api/operator/* /api/cli/* /api/internal/* /internal/main/*
+	respond @localOwner 404
+
+	# This is the sole upstream: web assets, owner APIs, OAuth discovery/auth,
+	# and the bearer-only /mcp endpoint. No route targets PostgreSQL, Mem0,
+	# OpenShell, the runner, or the host bridge socket.
+	reverse_proxy 127.0.0.1:{$AGENT_OS_CONTROL_PORT:4310} {
+		header_up Host {hostport}
+		# Identity headers are only ever set by a local Tailscale Serve or cloudflared (remote-access.ts); never pass a caller's own.
+		header_up -Tailscale-*
+		header_up -Cf-Access-*
+		flush_interval -1
+	}
+}

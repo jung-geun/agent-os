@@ -1,0 +1,13 @@
+{
+  "format": "agentos-plugin/1",
+  "id": "hello",
+  "name": "Hello",
+  "version": "1.0.0",
+  "publisher": "agentos",
+  "description": "테스트용 플러그인: 라우트 1개, 설정 1개, 자기 저장소.",
+  "engines": { "agentos": ">=0.1.0 <2" },
+  "capabilities": ["routes", "settings.own", "fs.data"],
+  "server": { "entry": "./server.ts" },
+  "routes": [ { "method": "GET", "path": "/greet" } ],
+  "settings": [ { "key": "greeting", "type": "string", "default": "안녕하세요", "maxLength": 40, "description": "인사말" } ]
+}

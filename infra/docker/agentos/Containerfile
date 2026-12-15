@@ -1,0 +1,129 @@
+# syntax=docker/dockerfile:1
+#
+# AgentOS as a Docker image, built from the npm package this repository makes (scripts/build-npm-package.ts, docs/release.md).
+#
+#   docker buildx build -f infra/docker/agentos/Containerfile -t agentos:local --load .      (context = repository root)
+#   docker run -d --name agentos -p 127.0.0.1:4310:4310 -v agentos-data:/data agentos:local
+#
+# Stages (BuildKit runs natives and package in parallel):
+#   natives  rust:1-bookworm on the target platform: host-bridge, host-pty, native-exec-sandbox (cargo --locked --offline: the
+#            crates have no dependencies). Bookworm on purpose: rust:1 is Debian 13 now (glibc 2.41), the runtime is Debian 12 (2.36).
+#   package  node on the build platform (the package itself is JavaScript; only the helpers are per architecture):
+#            pnpm install --frozen-lockfile → build-npm-package: the main package + the linux-<arch> platform package as tarballs.
+#   runtime  node:<version>-bookworm-slim + tini, ps, git, poppler, curl → npm install -g of the two tarballs → user agentos (uid 940),
+#            data in the /data volume. infra/docker/agentos/entrypoint.sh sets up /data on the first start and runs the supervisor
+#            in the foreground (host bridge + Control). See infra/docker/agentos/README.md.
+#
+# Build arguments: AGENTOS_VERSION (package version; default package.json version, + "+g<revision>" when AGENTOS_REVISION is set),
+# AGENTOS_REVISION (git commit for the labels), NODE_VERSION (must satisfy package.json engines >=24.22.1 <25).
+# The context's .dockerignore is Containerfile.dockerignore next to this file (BuildKit picks <Containerfile>.dockerignore).
+
+ARG NODE_VERSION=24.22.1
+
+# ---- 1. native helpers --------------------------------------------------------------------------------------------------------
+FROM rust:1-bookworm AS natives
+ARG TARGETARCH
+WORKDIR /src
+COPY infra/host-tools/ host-tools/
+COPY infra/native-exec-sandbox/ native-exec-sandbox/
+RUN --mount=type=cache,target=/cache,sharing=locked \
+    set -eux; \
+    cargo build --release --locked --offline --manifest-path host-tools/Cargo.toml --target-dir "/cache/$TARGETARCH/host-tools" -p host-bridge -p host-pty; \
+    cargo build --release --locked --offline --manifest-path native-exec-sandbox/Cargo.toml --target-dir "/cache/$TARGETARCH/sandbox"; \
+    mkdir -p /out; \
+    cp "/cache/$TARGETARCH/host-tools/release/host-bridge" "/cache/$TARGETARCH/host-tools/release/host-pty" "/cache/$TARGETARCH/sandbox/release/native-exec-sandbox" /out/
+
+# ---- 2. npm packages ----------------------------------------------------------------------------------------------------------
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm AS package
+ARG TARGETARCH
+ARG AGENTOS_VERSION=
+ARG AGENTOS_REVISION=
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
+WORKDIR /src
+# pnpm at the version package.json's packageManager names (corepack reads it).
+RUN corepack enable
+COPY . .
+RUN --mount=type=cache,target=/pnpm-store,sharing=locked \
+    pnpm install --frozen-lockfile --package-import-method=clone-or-copy --store-dir /pnpm-store
+COPY --from=natives /out/ /natives/
+RUN set -eux; \
+    case "$TARGETARCH" in amd64) platform=linux-x64 ;; arm64) platform=linux-arm64 ;; *) echo "unsupported TARGETARCH $TARGETARCH" >&2; exit 1 ;; esac; \
+    version="$AGENTOS_VERSION"; \
+    if [ -z "$version" ]; then \
+      version=$(node -p 'require("./package.json").version'); \
+      if [ -n "$AGENTOS_REVISION" ]; then version="$version+g$(printf '%s' "$AGENTOS_REVISION" | cut -c1-12)"; fi; \
+    fi; \
+    node --import ./node_modules/tsx/dist/loader.mjs scripts/build-npm-package.ts --version "$version" --platforms "$platform" --native-dir "$platform=/natives" --pack --out /build; \
+    mkdir -p /dist; mv /build/*.tgz /dist/; \
+    node -p 'require("/build/agentos/package.json").name' > /dist/name; printf '%s\n' "$version" > /dist/version; \
+    ls -la /dist
+
+# ---- 3. runtime ---------------------------------------------------------------------------------------------------------------
+FROM node:${NODE_VERSION}-bookworm-slim AS runtime
+ARG AGENTOS_VERSION=
+ARG AGENTOS_REVISION=
+# tini: PID 1 (signals, zombies). procps: ps, which the supervisor uses to identify its own processes. git: the agent's coding work.
+# poppler-utils: pdftotext/pdfinfo for the PDF tool. curl: the agent's shell. lsof: the local recovery commands (agentos auth reset,
+# reset-password) check that the loopback socket belongs to the recorded Control (scripts/reset-password.ts names /usr/sbin/lsof). No Chromium (≈400 MB; the browser tool stays off),
+# no Docker CLI and no VM tools: those features stay off as on a Linux host without them.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends tini procps ca-certificates git poppler-utils curl lsof; \
+    rm -rf /var/lib/apt/lists/*; \
+    [ -e /usr/sbin/lsof ] || ln -s /usr/bin/lsof /usr/sbin/lsof; \
+    groupadd --system --gid 940 agentos; \
+    useradd --system --uid 940 --gid 940 --home-dir /data/home --no-create-home --shell /usr/sbin/nologin agentos; \
+    install -d -m 0700 -o agentos -g agentos /data
+ENV AGENTOS_ROOT=/usr/local/lib/node_modules/@agentos-ai/agentos
+COPY --from=package /dist/ /tmp/agentos-dist/
+# --ignore-scripts: nothing runs at install (like the npm install path, docs/install.md). The platform package is installed from its
+# tarball next to the main one; the main package's optionalDependency on it would be looked up on the public registry, so the
+# package's scope points at an address that refuses at once — a package of that name published by someone else can never get in.
+# Then the workspace links (node_modules/@agent-os/*, the vendored OpenShell SDK) by the package's own launcher, the manifest check
+# and the native helpers from the platform package (what `agentos setup` does for an npm install). The supervisor starts only an
+# owner-owned host bridge (scripts/services.ts): the helpers in .build belong to agentos, the code stays root's.
+RUN set -eux; \
+    name=$(cat /tmp/agentos-dist/name); scope=${name%%/*}; \
+    test "/usr/local/lib/node_modules/$name" = "$AGENTOS_ROOT" || { echo "PACKAGE_NAME is $name: change AGENTOS_ROOT in this Containerfile" >&2; exit 1; }; \
+    npm install -g --ignore-scripts --no-audit --no-fund \
+      "--$scope:registry=http://127.0.0.1:9/" --fetch-retry-mintimeout=1000 --fetch-retry-maxtimeout=3000 \
+      /tmp/agentos-dist/*.tgz; \
+    AGENTOS_PACKAGE_DIRECT=1 agentos --help > /dev/null; \
+    test -L "$AGENTOS_ROOT/node_modules/@agent-os/contracts"; \
+    cd "$AGENTOS_ROOT"; \
+    node --import ./node_modules/tsx/dist/loader.mjs --input-type=module -e " \
+      const m=await import('./scripts/agentos-cli/package-release.ts'); \
+      const verdict=await m.verifyManifest(process.cwd()); \
+      if(!verdict.ok){console.error('manifest', JSON.stringify(verdict.problems.slice(0,10)));process.exit(1);} \
+      const natives=await m.materializeNatives(process.cwd(), '$name'); \
+      console.log(JSON.stringify({version:verdict.version,checked:verdict.checked,natives})); \
+      if(natives.problems.length||natives.missing.length)process.exit(1);"; \
+    chown -R agentos:agentos "$AGENTOS_ROOT/.build"; \
+    rm -rf /tmp/agentos-dist /root/.npm
+COPY --chmod=0755 infra/docker/agentos/entrypoint.sh /usr/local/bin/agentos-entrypoint
+
+LABEL org.opencontainers.image.title="AgentOS" \
+      org.opencontainers.image.description="AgentOS — 개인 에이전트 OS (Linux 네이티브 에디션, npm 패키지로 만든 컨테이너 이미지)" \
+      org.opencontainers.image.source="https://github.com/jung-geun/agent-os" \
+      org.opencontainers.image.url="https://github.com/jung-geun/agent-os" \
+      org.opencontainers.image.documentation="https://github.com/jung-geun/agent-os/blob/dev/infra/docker/agentos/README.md" \
+      org.opencontainers.image.version="${AGENTOS_VERSION}" \
+      org.opencontainers.image.revision="${AGENTOS_REVISION}"
+
+# AGENTOS_EDITION=container: Linux native edition, installMethod 'container' (updates = a new image, never in place).
+# AGENT_OS_LISTEN_HOST: Control listens on the container's interfaces so a published port reaches it (honoured only here).
+# AGENT_OS_ORIGIN (unset): the browser address; default http://127.0.0.1:4310 — set http://localhost:<port> for another host port.
+ENV AGENTOS_EDITION=container \
+    AGENT_OS_HOME=/data \
+    HOME=/data/home \
+    AGENT_OS_LISTEN_HOST=0.0.0.0 \
+    AGENTOS_PACKAGE_DIRECT=1
+USER agentos
+WORKDIR /data
+VOLUME ["/data"]
+EXPOSE 4310
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:4310/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/agentos-entrypoint"]
+CMD ["run"]

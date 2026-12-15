@@ -1,0 +1,85 @@
+import type {FastifyInstance,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {AppError} from '@agent-os/contracts';
+import {requireOwner} from '@agent-os/contracts/security';
+import {isNativeImage,nativeAttachmentLimits} from '@agent-os/contracts/native-agent';
+import {currentAgentAuthority} from './agent-principal.ts';
+import type {AuthService} from './auth.ts';
+import type {NativeAgentService} from './native-agent.ts';
+import {exportConversation,exportFormats} from './native-export.ts';
+import {requestHeaders} from './settings.ts';
+
+const Id=z.object({id:z.uuid()});
+const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
+
+export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agent:NativeAgentService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>}){
+ const owner=async(request:FastifyRequest,mutation=false)=>{
+  // The agent is driven only by the real owner session: agent credentials and delegated principals never reach it.
+  const denied=()=>new AppError('forbidden','소유자만 에이전트를 사용할 수 있습니다.',403);
+  if(currentAgentAuthority())throw denied();
+  const principal=await(mutation?auth.requireOwnerMutation(requestHeaders(request)):auth.ownerPrincipal(requestHeaders(request)));
+  requireOwner(principal);
+  if(principal.delegated||currentAgentAuthority())throw denied();
+ };
+ app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/native-agent'))reply.header('cache-control','no-store');return payload;});
+ app.get('/api/native-agent',async request=>{await owner(request);const {sessionId}=z.object({sessionId:z.uuid().optional()}).parse(request.query??{});return agent.status(sessionId);});
+ app.put('/api/native-agent/sessions/:id/model',async request=>{await owner(request,true);return agent.setSessionModel(Id.parse(request.params).id,request.body);});
+ app.put('/api/native-agent/config',async request=>{await owner(request,true);return agent.updateConfig(request.body);});
+ app.get('/api/native-agent/sessions',async request=>{await owner(request);return agent.listSessions();});
+ app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
+ app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id);});
+ app.get('/api/native-agent/sessions/:id/export',async(request,reply)=>{
+  await owner(request);
+  const {format}=z.object({format:z.enum(exportFormats)}).parse(request.query??{});
+  const {body,contentType,filename}=await exportConversation(await agent.transcript(Id.parse(request.params).id),format);
+  return reply.header('content-type',contentType).header('content-disposition',`attachment; filename="chat.${format}"; filename*=UTF-8''${encodeURIComponent(filename)}`).send(body);
+ });
+ app.post('/api/native-agent/sessions/:id/messages',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.submit(Id.parse(request.params).id,request.body));});
+ // A picture or file sent to the agent, for the conversation view. Only the owner reads it. Pictures are served as the image type they were checked
+ // to be; any other file only as a download (plain text as text, everything else as opaque bytes), never as something a browser would run.
+ app.get('/api/native-agent/attachments/:id',async(request,reply)=>{
+  await owner(request);
+  const {item,data}=await agent.attachments.read(Id.parse(request.params).id);
+  const image=isNativeImage(item.mimeType);
+  return reply.header('content-type',image?item.mimeType:item.mimeType==='text/plain'?'text/plain; charset=utf-8':'application/octet-stream').header('x-content-type-options','nosniff').header('content-security-policy',"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")
+   .header('content-disposition',`${image?'inline':'attachment'}; filename="${image?'image':'file'}"; filename*=UTF-8''${encodeURIComponent(item.name)}`).send(data);
+ });
+ app.post('/api/native-agent/attachments',{bodyLimit:Math.ceil(nativeAttachmentLimits.fileBytes/3)*4+4096},async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.uploadAttachment(request.body));});
+ // A side command ("btw"): answered beside the conversation, never recorded in it.
+ app.post('/api/native-agent/side',async request=>{await owner(request,true);return agent.sideCommand(request.body);});
+ // Tokens and API-equivalent cost per model, provider, account and source over a time range (사용량 통계).
+ app.get('/api/native-agent/stats',async request=>{await owner(request);return agent.stats(request.query??{});});
+ app.post('/api/native-agent/runs/:id/cancel',async request=>{await owner(request,true);return agent.cancel(Id.parse(request.params).id);});
+ app.get('/api/native-agent/sessions/:id/events',async(request,reply)=>{
+  await owner(request);
+  const {id}=Id.parse(request.params),{after}=After.parse(request.query);
+  // Existence and ownership are checked before the stream is hijacked, so a bad id is a normal 404.
+  await agent.getSession(id);
+  const stream=reply.raw;
+  reply.hijack();
+  stream.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store','connection':'keep-alive','x-accel-buffering':'no'});
+  let cursor=after,closed=false,replaying=true;
+  const buffered:Parameters<Parameters<NativeAgentService['subscribe']>[1]>[0][]=[];
+  const write=(event:(typeof buffered)[number])=>{
+   if(closed||event.seq<=cursor)return;
+   cursor=event.seq;
+   if(stream.writableLength>1024*1024){closed=true;stream.destroy();return;}
+   stream.write('event: native\ndata: '+JSON.stringify(event)+'\n\n');
+  };
+  // Subscribing before the replay read means no event can fall between the two.
+  const unsubscribe=agent.subscribe(id,event=>{if(replaying)buffered.push(event);else write(event);});
+  const heartbeat=setInterval(()=>{if(!closed)stream.write(': keepalive\n\n');},10_000);
+  heartbeat.unref();
+  stream.once('close',()=>{closed=true;clearInterval(heartbeat);unsubscribe();});
+  try{
+   stream.write('event: ready\ndata: '+JSON.stringify({lastSeq:await agent.lastSeq(id)})+'\n\n');
+   for(;;){
+    const page=await agent.eventsAfter(id,cursor);
+    for(const event of page)write(event);
+    if(page.length<500)break;
+   }
+   replaying=false;
+   for(const event of buffered.splice(0))write(event);
+  }catch{stream.destroy();}
+ });
+}

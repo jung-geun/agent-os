@@ -1,0 +1,165 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { z } from 'zod';
+import { ProviderServiceError, type ConnectionAccount, type ConnectionPlan, type ConnectionUsage, type Credential, type UsageWindow } from './contracts.ts';
+
+// Claude Code's public OAuth client, the same one pi-ai ships for "Claude Pro/Max" sign-in. The copy-code redirect makes the
+// login work from any browser, including one on another machine than the one running AgentOS.
+const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
+const AUTHORIZE_URL = 'https://claude.ai/oauth/authorize';
+const TOKEN_URL = 'https://platform.claude.com/v1/oauth/token';
+const API_URL = 'https://api.anthropic.com';
+const PROFILE_URL = `${API_URL}/api/oauth/profile`;
+const REDIRECT_URI = 'https://platform.claude.com/oauth/code/callback';
+export const ANTHROPIC_OAUTH_SCOPE = 'org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload';
+
+export type OAuthCredential = Extract<Credential, { type: 'oauth' }>;
+const tokenResponse = z.object({
+  access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.number().positive(), scope: z.string().optional(),
+  account: z.object({ uuid: z.string().optional(), email_address: z.string().optional() }).partial().optional(),
+  organization: z.object({ uuid: z.string().optional(), name: z.string().optional() }).partial().optional(),
+});
+const text = z.string().optional().catch(undefined);
+const profileResponse = z.object({
+  account: z.object({ uuid: text, email: text, has_claude_max: z.boolean().optional().catch(undefined), has_claude_pro: z.boolean().optional().catch(undefined) }).partial().optional().catch(undefined),
+  organization: z.object({ organization_type: text, rate_limit_tier: text }).partial().optional().catch(undefined),
+});
+
+const base64Url = (bytes: Buffer) => bytes.toString('base64url');
+const reauthentication = () => new ProviderServiceError('provider_reauthentication_required', 'The Claude sign-in expired or was revoked; sign in again');
+
+export interface AnthropicLoginStart { url: string; verifier: string; state: string }
+/** Builds the authorization URL. The state is independent of the PKCE verifier, so the URL never reveals the verifier. */
+export function startAnthropicLogin(): AnthropicLoginStart {
+  const verifier = base64Url(randomBytes(48)), state = base64Url(randomBytes(24));
+  const params = new URLSearchParams({
+    code: 'true', client_id: CLIENT_ID, response_type: 'code', redirect_uri: REDIRECT_URI, scope: ANTHROPIC_OAUTH_SCOPE,
+    code_challenge: base64Url(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', state,
+  });
+  return { url: `${AUTHORIZE_URL}?${params}`, verifier, state };
+}
+
+/** Accepts what Anthropic's page shows (`code#state`), a pasted redirect URL, or `code=…&state=…`. */
+export function parseAnthropicCode(input: string): { code: string; state?: string } {
+  const value = input.trim();
+  const fail = () => new ProviderServiceError('provider_auth_input_invalid', 'Paste the full code Anthropic shows after you sign in');
+  if (!value) throw fail();
+  try {
+    const url = new URL(value);
+    const code = url.searchParams.get('code'); if (!code) throw fail();
+    return { code, state: url.searchParams.get('state') ?? undefined };
+  } catch (error) { if (error instanceof ProviderServiceError) throw error; }
+  if (value.includes('code=')) {
+    const params = new URLSearchParams(value), code = params.get('code'); if (!code) throw fail();
+    return { code, state: params.get('state') ?? undefined };
+  }
+  const [code, state] = value.split('#', 2);
+  if (!code) throw fail();
+  return { code, state };
+}
+
+async function postToken(body: Record<string, string>, signal?: AbortSignal) {
+  // Resolved per call: inside the provider worker `globalThis.fetch` is the guarded one.
+  const response = await fetch(TOKEN_URL, {
+    method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+  });
+  // The response body can echo request details; it is never surfaced.
+  if (response.status >= 400 && response.status < 500) throw reauthentication();
+  if (!response.ok) throw new ProviderServiceError('provider_unavailable', 'Anthropic sign-in is unavailable right now; try again later');
+  const parsed = tokenResponse.safeParse(await response.json().catch(() => undefined));
+  if (!parsed.success) throw new ProviderServiceError('provider_unavailable', 'Anthropic returned an unreadable sign-in response');
+  return parsed.data;
+}
+
+export interface AnthropicTokens { access: string; refresh: string; expires: number; grantedScope?: string; accountId?: string; email?: string; organizationName?: string }
+function tokens(data: z.infer<typeof tokenResponse>): AnthropicTokens {
+  return { access: data.access_token, refresh: data.refresh_token, expires: Date.now() + data.expires_in * 1000, grantedScope: data.scope, accountId: data.account?.uuid, email: data.account?.email_address, organizationName: data.organization?.name };
+}
+
+export async function exchangeAnthropicCode(input: { code: string; state: string; verifier: string }, signal?: AbortSignal): Promise<AnthropicTokens> {
+  return tokens(await postToken({ grant_type: 'authorization_code', client_id: CLIENT_ID, code: input.code, state: input.state, redirect_uri: REDIRECT_URI, code_verifier: input.verifier }, signal));
+}
+
+/** Refresh tokens rotate: the returned credential replaces the stored one, keeping every other field. */
+export async function refreshAnthropicCredential(credential: OAuthCredential, signal?: AbortSignal): Promise<OAuthCredential> {
+  const next = tokens(await postToken({ grant_type: 'refresh_token', client_id: CLIENT_ID, refresh_token: credential.refresh }, signal));
+  return { ...credential, access: next.access, refresh: next.refresh, expires: next.expires, ...(next.grantedScope ? { grantedScope: next.grantedScope } : {}) };
+}
+
+export interface AnthropicProfile { subscriptionType?: string; rateLimitTier?: string; accountId?: string; email?: string }
+const known = ['max', 'pro', 'team', 'enterprise'];
+/** What the account says it is. `subscriptionType` is `max`/`pro`/`team`/`enterprise`, or the unfamiliar organization type verbatim. */
+export function readAnthropicProfile(body: unknown): AnthropicProfile {
+  const parsed = profileResponse.safeParse(body);
+  if (!parsed.success) return {};
+  const { account, organization } = parsed.data;
+  const organizationType = organization?.organization_type?.replace(/^claude_/, '').toLowerCase();
+  const subscriptionType = organizationType || (account?.has_claude_max ? 'max' : account?.has_claude_pro ? 'pro' : undefined);
+  return { subscriptionType, rateLimitTier: organization?.rate_limit_tier, accountId: account?.uuid, email: account?.email };
+}
+
+/** The plan comes from Anthropic's own profile for this token; a failed lookup leaves it unknown instead of guessing. */
+export async function fetchAnthropicProfile(access: string, signal?: AbortSignal): Promise<AnthropicProfile | undefined> {
+  try {
+    const response = await fetch(PROFILE_URL, { headers: { authorization: `Bearer ${access}`, 'anthropic-beta': 'oauth-2025-04-20', accept: 'application/json' },
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000) });
+    return response.ok ? readAnthropicProfile(await response.json()) : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * Asks which organization a stored Claude token belongs to. The model list call costs nothing and answers with the organization id;
+ * a token without `user:profile` (setup-token) cannot be asked for its plan, so this is all such a token can say about itself.
+ */
+export async function inspectClaudeAccount(credential: Credential, signal?: AbortSignal): Promise<ConnectionAccount | undefined> {
+  const checkedAt = new Date().toISOString();
+  if (credential.type === 'api_key') return undefined;
+  if (credential.type === 'oauth' && credential.expires <= Date.now()) return { state: 'expired', checkedAt };
+  try {
+    const response = await fetch(`${API_URL}/v1/models?limit=1`, {
+      headers: { authorization: `Bearer ${credential.type === 'token' ? credential.token : credential.access}`, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'oauth-2025-04-20' },
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+    });
+    if (response.status === 401 || response.status === 403) return { state: 'rejected', checkedAt };
+    const organizationId = response.headers.get('anthropic-organization-id') ?? undefined;
+    return response.ok ? { state: 'ok', checkedAt, ...(organizationId ? { organizationId } : {}) } : { state: 'unreachable', checkedAt };
+  } catch { return { state: 'unreachable', checkedAt }; }
+}
+
+const quotaWindow = (headers: Headers, name: '5h' | '7d'): UsageWindow | undefined => {
+  const used = Number(headers.get(`anthropic-ratelimit-unified-${name}-utilization`));
+  const reset = Number(headers.get(`anthropic-ratelimit-unified-${name}-reset`));
+  if (headers.get(`anthropic-ratelimit-unified-${name}-utilization`) === null || !Number.isFinite(used)) return undefined;
+  return { usedPercent: Math.round(used * 1000) / 10, ...(headers.get(`anthropic-ratelimit-unified-${name}-reset`) !== null && Number.isFinite(reset) ? { resetsAt: reset } : {}) };
+};
+/**
+ * Reads the subscription quota windows a Claude token reports. No endpoint answers this for a setup-token, but every inference
+ * response carries the 5-hour and 7-day utilization, so this sends the smallest possible request (one output token).
+ */
+export async function fetchClaudeUsage(credential: Credential, modelId: string, signal?: AbortSignal): Promise<ConnectionUsage | undefined> {
+  if (credential.type === 'api_key' || credential.type === 'oauth' && credential.expires <= Date.now()) return undefined;
+  const response = await fetch(`${API_URL}/v1/messages`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${credential.type === 'token' ? credential.token : credential.access}`, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'oauth-2025-04-20,claude-code-20250219', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: modelId, max_tokens: 1, system: [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." }], messages: [{ role: 'user', content: '.' }] }),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+  });
+  if (response.status === 401 || response.status === 403) throw reauthentication();
+  const fiveHour = quotaWindow(response.headers, '5h'), sevenDay = quotaWindow(response.headers, '7d');
+  if (!fiveHour && !sevenDay) return undefined;
+  return { checkedAt: new Date().toISOString(), ...(fiveHour ? { fiveHour } : {}), ...(sevenDay ? { sevenDay } : {}), ...(response.headers.get('anthropic-ratelimit-unified-status') ? { status: response.headers.get('anthropic-ratelimit-unified-status')! } : {}) };
+}
+
+const title = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
+/** The plan a stored credential reports about itself. Never inferred from the connection's label. */
+export function describePlan(providerId: string, credential: Credential | undefined): ConnectionPlan | undefined {
+  if (!credential || credential.type === 'api_key') return undefined;
+  if (providerId === 'anthropic') {
+    if (credential.type === 'token') return { name: 'Claude 구독 토큰', known: false };
+    const type = credential.subscriptionType?.toLowerCase();
+    const multiplier = credential.rateLimitTier?.match(/(\d+)x/)?.[1];
+    return { name: type ? `Claude ${known.includes(type) ? title(type) : type}` : 'Claude 구독', known: Boolean(type), ...(type && multiplier ? { detail: `${multiplier}x` } : {}), ...(credential.accountId ? { accountId: credential.accountId } : {}), ...(credential.email ? { email: credential.email } : {}), ...(credential.displayName ? { organization: credential.displayName } : {}) };
+  }
+  if (credential.type === 'oauth' && credential.chatgptPlanType) return { name: `ChatGPT ${title(credential.chatgptPlanType)}`, known: true, ...(credential.accountId ? { accountId: credential.accountId } : {}), ...(credential.email ? { email: credential.email } : {}) };
+  return undefined;
+}

@@ -1,0 +1,51 @@
+import type {WebAppId} from './web-desktop-context.tsx';
+export type DesktopIconName=WebAppId|'folder'|'document'|'download'|'upload'|'back'|'refresh'|'grid'|'list'|'search'|'launcher'|'minimize'|'maximize'|'restore'|'close'|'desktop'|'stop'|'chevron'|'appearance'|'user'|'more'|'subscription'|'provider'|'channels'|'gauge'|'terminal'|'vault'|'link'|'wrench';
+export interface WebApplication {id:WebAppId;title:string;path:string;icon:DesktopIconName;tone:string;group:string;width:number;height:number;launcher:boolean;summary:string}
+export const webApplications:readonly WebApplication[]=[
+ // Retired from the launcher, Dock and search: the main agent creates sub-agents itself and shows them in the agent chat. The id and
+ // its /agents routes stay so saved windows, shared desktop documents and links keep resolving.
+ {id:'agents',title:'서브 에이전트',path:'/agents',icon:'agents',tone:'teal',group:'작업',width:1050,height:730,launcher:false,summary:'메인 에이전트가 만든 서브 에이전트의 진행 상태·이력을 확인하고 취소·보관하며 예약 루틴을 관리합니다.'},
+ {id:'external-agents',title:'에이전트',path:'/external-agents',icon:'external-agents',tone:'violet',group:'작업',width:1120,height:780,launcher:true,summary:'원격 서버의 OpenClaw·Hermes·AgentOS를 설치·관리하고 작업을 보냅니다. 기존 OpenClaw·Hermes 설정은 마이그레이션 탭에서 가져옵니다.'},
+ {id:'agent-screen',title:'에이전트의 컴퓨터',path:'/agent-screen',icon:'agent-screen',tone:'teal',group:'작업',width:1180,height:820,launcher:true,summary:'에이전트가 쓰는 가상 컴퓨터 화면을 보고, 필요하면 제어권을 가져옵니다.'},
+ {id:'task-console',title:'에이전트 채팅',path:'/task-console',icon:'task-console',tone:'blue',group:'작업',width:1280,height:820,launcher:true,summary:'Slack·Discord처럼 채팅으로 AgentOS 에이전트에게 일을 시키고, 세션과 하위 세션에 기록되는 명령 실행·하위 에이전트 작업과 출처를 실시간으로 지켜봅니다.'},
+ {id:'model-connections',title:'AI 프로바이더',path:'/model-connections',icon:'model-connections',tone:'violet',group:'시스템',width:1050,height:760,launcher:true,summary:'Claude·ChatGPT 구독 로그인이나 API 키로 AI 프로바이더를 연결하고, 연결된 계정과 남은 한도를 확인합니다.'},
+ {id:'control-panel',title:'제어판',path:'/agent-settings',icon:'control-panel',tone:'slate',group:'시스템',width:990,height:720,launcher:true,summary:'AI 프로바이더·실행 한도·vault·계정·외형 등 시스템 설정을 변경합니다.'},
+ {id:'library',title:'라이브러리',path:'/library',icon:'library',tone:'coral',group:'자료',width:1050,height:720,launcher:true,summary:'재사용하는 프롬프트·에이전트 템플릿·스킬을 버전별로 발행하고 검토합니다.'},
+ {id:'macos-vm',title:'컴퓨터 관리',path:'/macos-vm',icon:'macos-vm',tone:'slate',group:'시스템',width:1050,height:740,launcher:false,summary:'에이전트가 쓰는 macOS 가상 컴퓨터를 준비하고 관리합니다.'},
+ // One window for the agent's long-term memory and its knowledge: it replaced the 지식 (/knowledge) and 메모리 (/memory) apps,
+ // whose routes still open the matching tab. The 승인 요청 app is retired: approvals are decided in the notification center.
+ {id:'agent-vault',title:'Agent Vault',path:'/vault',icon:'agent-vault',tone:'violet',group:'자료',width:1040,height:760,launcher:true,summary:'에이전트의 기억과 지식을 담는 저장소입니다. 공유 기억을 읽고 지식을 검색·기록·관리합니다.'},
+ {id:'tasks',title:'작업 상세',path:'/tasks',icon:'tasks',tone:'blue',group:'작업',width:1020,height:740,launcher:false,summary:'개별 작업의 실행 흐름과 결과를 자세히 봅니다.'},
+ {id:'resource-monitor',title:'리소스 모니터',path:'/system/metrics',icon:'resource-monitor',tone:'teal',group:'시스템',width:920,height:720,launcher:true,summary:'CPU·메모리·디스크·네트워크 사용량과 추이를 자세히 봅니다.'},
+ {id:'docker',title:'Docker',path:'/docker',icon:'docker',tone:'blue',group:'시스템',width:1080,height:720,launcher:true,summary:'격리 실행에 쓰는 컨테이너·이미지·볼륨 상태를 확인하고 정리합니다.'},
+ {id:'usage-stats',title:'사용량 통계',path:'/stats',icon:'usage-stats',tone:'violet',group:'시스템',width:1200,height:820,launcher:true,summary:'에이전트가 쓴 모델별·프로바이더별·계정별 토큰과 API 환산 비용, 요청 추이와 오류를 기간별로 확인합니다.'},
+ {id:'activity',title:'활동',path:'/activity',icon:'activity',tone:'teal',group:'작업',width:1120,height:820,launcher:true,summary:'이 Mac에서 앱별 사용 시간·집중 시간·하루 타임라인을 봅니다. 기록은 이 Mac에만 저장되고 항목별로 켜며, 제외 목록·보관 기간·내보내기·삭제와 집중 모드 타이머가 있습니다.'},
+ {id:'automations',title:'자동화',path:'/automations',icon:'automations',tone:'teal',group:'시스템',width:1040,height:780,launcher:true,summary:'정해진 시각(크론)이나 업그레이드·에이전트 실행·시스템 상태 같은 사건(훅)에 맞춰 에이전트 작업과 명령을 자동으로 실행하고 기록을 봅니다.'},
+ {id:'tools-skills',title:'도구·스킬',path:'/tools',icon:'tools-skills',tone:'coral',group:'시스템',width:1100,height:800,launcher:true,summary:'에이전트가 쓰는 MCP 서버·스킬·도구를 한곳에서 관리합니다. MCP 서버 추가·테스트·도구별 정책, 스킬 작성·업로드·폴더에서 가져오기, 기본 도구 켜고 끄기.'},
+];
+/**
+ * Built-in apps that a first-party plugin now serves (docs/plugins.md §8): app id → plugin id. The entries above stay the source of the
+ * desktop definition (icon, path, window size, saved windows), the plugin decides whether the app's server side is on.
+ */
+export const pluginBackedApps:Readonly<Partial<Record<WebAppId,string>>>={docker:'docker','agent-vault':'agent-vault'};
+export const application=(id:WebAppId)=>webApplications.find(app=>app.id===id)!;
+export function applicationForPath(path:string):WebAppId|null{
+ const pathname=path.split('?')[0]!;
+ if(pathname==='/openclaw'||pathname==='/workspace'||pathname==='/external-agents')return 'external-agents';
+ if(pathname==='/macos-vm')return 'macos-vm';
+ if(pathname==='/agent-screen')return 'agent-screen';
+ if(pathname==='/task-console')return 'task-console';
+ if(pathname==='/model-connections')return 'model-connections';
+ if(pathname==='/agents'||pathname.startsWith('/agents/'))return 'agents';
+ if(pathname.startsWith('/tasks/'))return 'tasks';
+ if(pathname==='/settings'||pathname==='/appearance'||pathname==='/agent-settings'||pathname.startsWith('/agent-settings/'))return 'control-panel';
+ if(pathname==='/library')return 'library';
+ if(pathname==='/vault'||pathname==='/knowledge'||pathname==='/memory')return 'agent-vault';
+ if(pathname==='/system/metrics')return 'resource-monitor';
+ if(pathname==='/docker')return 'docker';
+ if(pathname==='/stats')return 'usage-stats';
+ if(pathname==='/activity')return 'activity';
+ if(pathname==='/automations')return 'automations';
+ if(pathname==='/tools')return 'tools-skills';
+ return null;
+}

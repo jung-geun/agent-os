@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentOS 시작 중</title>
+<style>
+ :root{color-scheme:dark;font-family:system-ui,"Noto Sans CJK KR","Noto Sans KR",sans-serif}
+ html,body{margin:0;height:100%;background:radial-gradient(circle at 30% 20%,#1d2b4a,#0b0f19 70%);color:#e6ebf5}
+ main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;text-align:center;padding:0 24px}
+ h1{font-size:32px;font-weight:600;margin:0;letter-spacing:.02em}
+ .spinner{width:42px;height:42px;border-radius:50%;border:3px solid #33415e;border-top-color:#7aa7ff;animation:spin 1s linear infinite}
+ @keyframes spin{to{transform:rotate(360deg)}}
+ p{margin:0;color:#a9b4c9}
+ #help{display:none;max-width:640px;text-align:left;background:#121a2b;border:1px solid #2a3753;border-radius:12px;padding:18px 22px;line-height:1.6}
+ #help code{background:#0b1120;padding:1px 6px;border-radius:4px}
+ #help li{margin:4px 0}
+ button{margin-top:6px;background:#2d5bd7;color:#fff;border:0;border-radius:8px;padding:8px 16px;font-size:15px;cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+ <div class="spinner" id="spinner" aria-hidden="true"></div>
+ <h1>AgentOS</h1>
+ <p id="status">시작하는 중…</p>
+ <p id="target"></p>
+ <section id="help" aria-live="polite">
+  <strong>AgentOS에 연결하지 못했습니다.</strong>
+  <ul id="help-list"></ul>
+  <button id="retry" type="button">다시 시도</button>
+ </section>
+</main>
+<script>
+'use strict';
+// The boot screen of the AgentOS kiosk session (infra/os/session). It waits until Control answers and then replaces itself
+// with the web desktop. A file:// page cannot read a cross-origin response, but a no-cors fetch still resolves when the server
+// answers and rejects when nothing listens, which is all this needs. Every text is set with textContent (no HTML injection).
+const params=new URLSearchParams(location.search);
+const statusLine=document.getElementById('status'),help=document.getElementById('help'),list=document.getElementById('help-list');
+let target;
+try{target=new URL(params.get('target')||'http://127.0.0.1:4310/');if(target.protocol!=='http:'&&target.protocol!=='https:')throw new Error('protocol');}
+catch{target=null;}
+const wait=Math.max(10,Math.min(3600,Number(params.get('wait'))||180));
+const remote=params.get('mode')==='remote';
+document.getElementById('target').textContent=target?target.origin:'';
+function showHelp(lines){
+ document.getElementById('spinner').style.display='none';
+ list.replaceChildren(...lines.map(text=>{const item=document.createElement('li');item.textContent=text;return item;}));
+ help.style.display='block';
+}
+if(!target){statusLine.textContent='설정 오류';showHelp(['AGENTOS_URL 이 http(s) 주소가 아닙니다. ~/.config/agentos/session.env 를 확인하세요.']);}
+else{
+ const started=Date.now();let timer;
+ async function reachable(){
+  const controller=new AbortController(),abort=setTimeout(()=>controller.abort(),3000);
+  try{await fetch(new URL('api/health',target),{mode:'no-cors',cache:'no-store',signal:controller.signal});return true;}
+  catch{return false;}
+  finally{clearTimeout(abort);}
+ }
+ async function poll(){
+  if(await reachable()){statusLine.textContent='연결됨 — 데스크톱을 여는 중…';location.replace(target.href);return;}
+  const elapsed=Math.round((Date.now()-started)/1000);
+  statusLine.textContent=(remote?'원격 AgentOS에 연결하는 중… ':'AgentOS 서비스를 기다리는 중… ')+elapsed+'초';
+  if(elapsed>=wait){
+   statusLine.textContent='응답이 없습니다 ('+elapsed+'초)';
+   showHelp(remote?[
+    '원격 AgentOS 주소('+target.origin+')가 맞는지, 이 기기가 그 네트워크(Tailscale 등)에 연결돼 있는지 확인하세요.',
+    'Ctrl+Alt+F2 로 텍스트 콘솔에 로그인해 ~/.config/agentos/session.env 의 AGENTOS_URL 을 고칠 수 있습니다.',
+   ]:[
+    'Ctrl+Alt+F2 로 텍스트 콘솔에 로그인한 뒤 확인하세요:',
+    'systemctl --user status agentos.service',
+    'journalctl --user -u agentos.service -n 100',
+    '~/.local/state/agentos/session.log',
+    'AgentOS를 아직 설치하지 않았다면 infra/os/session/README.md 의 설치 절차를 따르세요.',
+    '다른 기기의 AgentOS를 열려면 session.env 에 AGENTOS_MODE=remote 와 AGENTOS_URL 을 지정하세요.',
+   ]);
+   return;
+  }
+  timer=setTimeout(poll,1000);
+ }
+ document.getElementById('retry').addEventListener('click',()=>{help.style.display='none';document.getElementById('spinner').style.display='';location.reload();});
+ poll();
+}
+</script>
+</body>
+</html>

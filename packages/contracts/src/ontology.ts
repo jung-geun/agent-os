@@ -1,0 +1,23 @@
+import {z} from 'zod';
+
+const Digest=z.string().regex(/^[a-f0-9]{64}$/);
+const Name=z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
+const Id=z.uuid();
+export const OntologyEvidenceKind=z.enum(['pi_message','pi_tool','artifact','external_message','control_activity','knowledge']);
+export const OntologyEvidenceRef=z.object({kind:z.literal('evidence'),version:z.literal(1),observation_id:Id,normalized_sha256:Digest,locator:z.string().min(1).max(1024),start_byte:z.number().int().nonnegative(),end_byte:z.number().int().positive(),span_sha256:Digest}).strict().refine(v=>v.end_byte>v.start_byte,{message:'Evidence span must be nonempty'});
+export type OntologyEvidenceRef=z.infer<typeof OntologyEvidenceRef>;
+export const OntologySourceInput=z.object({kind:z.enum(['pi','external','control','knowledge']),native_id:z.string().min(1).max(512),label:z.string().trim().min(1).max(100)}).strict();
+export const OntologyScope=z.object({agent_ids:z.array(Id).max(100),session_ids:z.array(z.string().min(1).max(512)).max(100),evidence_kinds:z.array(OntologyEvidenceKind).min(1).max(6)}).strict().refine(v=>v.agent_ids.length+v.session_ids.length>0,{message:'An explicit agent or session scope is required'});
+export const OntologyCollectionInput=z.object({expected_revision:z.number().int().nonnegative(),state:z.enum(['active','paused','revoked']),scope:OntologyScope,destination_prefix:z.string().min(1).max(500).refine(v=>!v.startsWith('/')&&!v.includes('\\')&&v.split('/').every((p,i,a)=>p!=='.'&&p!=='..'&&(p!==''||i===a.length-1)),{message:'Expected a vault-relative prefix'}),content_retention_days:z.number().int().min(1).max(365),external_model_allowed:z.boolean().default(false),provider_binding_id:z.string().min(1).max(200).nullable().default(null),model_id:z.string().min(1).max(500).nullable().default(null),audience:z.enum(['owner','scoped']).default('owner')}).strict().refine(v=>!v.external_model_allowed||(v.provider_binding_id!==null&&v.model_id!==null),{message:'Model use requires an explicitly approved provider connection and model'});
+export const OntologyClaimState=z.enum(['proposed','review_required','rejected','accepted','disputed','stale','retracted']);
+export const OntologyClaim=z.object({subject_id:z.string().min(1).max(512),predicate:Name,object:z.union([z.object({entity_id:z.string().min(1).max(512)}).strict(),z.object({value:z.string().min(1).max(32000),datatype:Name,unit:z.string().max(100).nullable()}).strict()]),title:z.string().trim().min(1).max(500),type:Name,body:z.string().min(1).max(100000),valid_from:z.iso.datetime({offset:true}).nullable(),valid_until:z.iso.datetime({offset:true}).nullable(),dictionary_version:z.number().int().positive(),evidence:z.array(OntologyEvidenceRef).min(1).max(50),contrary_candidate_ids:z.array(Id).max(100).default([])}).strict();
+export type OntologyClaim=z.infer<typeof OntologyClaim>;
+export const OntologyCandidateInput=z.object({claim:OntologyClaim,expected_revision:z.number().int().positive().optional(),idempotency_key:z.string().min(1).max(200)}).strict();
+export const OntologyReviewInput=z.object({decision:z.enum(['accept','reject','dispute']),expected_revision:z.number().int().positive(),evidence_digest:Digest,idempotency_key:z.string().min(1).max(200)}).strict();
+export const OntologyRetractInput=z.object({expected_revision:z.number().int().positive(),reason:z.string().trim().min(1).max(2000),idempotency_key:z.string().min(1).max(200)}).strict();
+export const OntologyDefinition=z.object({name:Name,label:z.string().min(1).max(200),description:z.string().max(10000),domain:z.array(Name).max(100).default([]),range:z.array(Name).max(100).default([]),inverse:Name.nullable().default(null),cardinality:z.enum(['many','one']).default('many'),state:z.enum(['active','retired']).default('active')}).strict();
+export const OntologyVocabularyInput=z.object({expected_version:z.number().int().nonnegative(),types:z.array(OntologyDefinition).min(1).max(200),relations:z.array(OntologyDefinition).min(1).max(200),idempotency_key:z.string().min(1).max(200)}).strict();
+export const OntologyPublication=z.object({candidate_id:Id,dictionary_version:z.number().int().positive(),claim_state:OntologyClaimState,evidence:z.array(OntologyEvidenceRef).min(1).max(50),scope_policy_hash:Digest}).strict();
+export type OntologyPublication=z.infer<typeof OntologyPublication>;
+export const OntologyVocabularyPublication=z.object({version:z.number().int().positive(),types:z.array(OntologyDefinition).min(1).max(200),relations:z.array(OntologyDefinition).min(1).max(200),schema_hash:Digest}).strict();
+export type OntologyVocabularyPublication=z.infer<typeof OntologyVocabularyPublication>;

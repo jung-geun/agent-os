@@ -1,0 +1,15 @@
+/* Context compaction notice in the conversation (agent-chat-compaction.tsx). Every text stays at least 4.5:1 on its background. */
+.chat-compaction{display:grid;gap:4px;margin:6px 0;padding:6px 10px;border:1px dashed #a9b7c6;border-radius:8px;background:#f3f6f9;color:#334150;font-size:12.5px;line-height:1.5;min-width:0}
+.chat-compaction[data-failed]{border-color:#dba8a8;background:#fdf1f1;color:#7f1f1f}
+.chat-compaction-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;margin:0;min-width:0}
+/* Short parts never break inside; they wrap as a whole, each after a dot. */
+.chat-compaction-line>span,.chat-compaction-line>time{white-space:nowrap}
+.chat-compaction-line>*+*::before{content:'·';margin-right:6px;color:inherit}
+.chat-compaction-line strong{font-weight:650}
+.chat-compaction-line time{color:#46566a}
+.chat-compaction[data-failed] .chat-compaction-line time{color:#7f1f1f}
+.chat-compaction-line>.chat-compaction-reason{white-space:normal;overflow-wrap:anywhere;min-width:0}
+.chat-compaction-more>summary{width:max-content;max-width:100%;min-height:24px;padding:2px 0;cursor:pointer;color:#1d5799;font-weight:600}
+.chat-compaction-more>summary:focus-visible{outline:2px solid #1d5799;outline-offset:2px;border-radius:4px}
+.chat-compaction-more>blockquote{margin:4px 0;padding:6px 8px;border-left:3px solid #8fa3b8;border-radius:0 6px 6px 0;background:#fff;color:#26323f;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-compaction-meta{margin:2px 0 0;color:#3e4d5e;overflow-wrap:anywhere}

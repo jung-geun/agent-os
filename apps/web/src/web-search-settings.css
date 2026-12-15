@@ -1,0 +1,15 @@
+/* 제어판 → 웹 검색 (web-search-settings.tsx). */
+.web-search{display:grid;gap:4px;max-width:720px}
+.web-search-section{margin-top:18px;padding-top:12px;border-top:1px solid var(--border);display:grid;gap:8px}
+.web-search-section>h3{margin:0}
+.web-search-field{display:grid;gap:4px;margin-top:6px}
+.web-search-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.web-search-row input{flex:1 1 220px;min-width:0}
+.web-search-state{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600}
+.web-search-state.on{background:#e3f3e6;color:#1d5a2b}
+.web-search-state.off{background:#eef0f2;color:#555}
+.web-search-backends{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.web-search-backends li{display:grid;gap:2px;padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.web-search-result{padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);overflow-wrap:anywhere}
+.web-search-result ol{margin:6px 0 0;padding-left:20px;display:grid;gap:4px}
+.web-search-answer{white-space:pre-wrap;line-height:1.55}

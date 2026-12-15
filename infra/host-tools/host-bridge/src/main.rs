@@ -1,0 +1,144 @@
+//! AgentOS host bridge (Rust).
+//!
+//! Configuration is read exactly like `apps/host-bridge/src/main.ts`: `AGENT_OS_HOME` (default
+//! `~/Library/Application Support/AgentOS` on macOS, `$XDG_DATA_HOME/agentos` or `~/.local/share/agentos` on Linux, like
+//! `platformDataHome` in apps/control/src/config.ts), `AGENT_OS_CONTROL_URL` (default `http://127.0.0.1:4310`), a private
+//! `private/bridge-token` credential created with `O_EXCL` mode 0600, the socket `private/host-bridge.sock` and the
+//! journal `private/host-bridge-journal`.
+//! On Linux the same daemon runs; the macOS-only tools (Xcode, AppleScript) fail closed because their fixed executables
+//! (/usr/bin/xcodebuild, /usr/bin/osascript) do not exist there.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+mod browser;
+mod cdp;
+// The core and ssh modules expose the full surface their differential tests cover; the daemon uses a subset.
+#[allow(dead_code)]
+mod canonical;
+mod daemon;
+mod http;
+#[allow(dead_code)]
+mod json;
+mod proc;
+#[allow(dead_code)]
+mod schema;
+mod sha256;
+#[allow(dead_code)]
+mod ssh;
+mod ws;
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct SigAction {
+    handler: usize,
+    mask: u32,
+    flags: i32,
+}
+/// glibc/musl user-space `struct sigaction` on aarch64 and x86_64: handler, 1024-bit mask, flags, restorer.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct SigAction {
+    handler: usize,
+    mask: [u64; 16],
+    flags: i32,
+    restorer: usize,
+}
+
+extern "C" {
+    fn sigaction(signal: i32, action: *const SigAction, old: *mut SigAction) -> i32;
+    fn getuid() -> u32;
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+extern "C" fn on_stop(_signal: i32) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+#[cfg(target_os = "macos")]
+fn default_home() -> Result<PathBuf, String> {
+    Ok(PathBuf::from(std::env::var("HOME").map_err(|_| "HOME is not set")?).join("Library/Application Support/AgentOS"))
+}
+/// XDG data home only when it is absolute (XDG Base Directory spec), else ~/.local/share.
+#[cfg(target_os = "linux")]
+fn default_home() -> Result<PathBuf, String> {
+    let data = match std::env::var("XDG_DATA_HOME") {
+        Ok(value) if value.starts_with('/') => PathBuf::from(value),
+        _ => PathBuf::from(std::env::var("HOME").map_err(|_| "HOME is not set")?).join(".local/share"),
+    };
+    Ok(data.join("agentos"))
+}
+
+fn configuration() -> Result<daemon::Options, String> {
+    let home = match std::env::var("AGENT_OS_HOME") {
+        Ok(value) => PathBuf::from(value),
+        Err(_) => default_home()?,
+    };
+    let control_url = std::env::var("AGENT_OS_CONTROL_URL").unwrap_or_else(|_| "http://127.0.0.1:4310".into());
+    let private_dir = home.join("private");
+    fs::create_dir_all(&private_dir).map_err(|error| error.to_string())?;
+    fs::set_permissions(&private_dir, fs::Permissions::from_mode(0o700)).map_err(|error| error.to_string())?;
+    let token_path = private_dir.join("bridge-token");
+    match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&token_path) {
+        Ok(mut file) => {
+            let mut bytes = [0u8; 32];
+            File::open("/dev/urandom").and_then(|mut random| random.read_exact(&mut bytes)).map_err(|error| error.to_string())?;
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            file.write_all(hex.as_bytes()).and_then(|()| file.sync_all()).map_err(|error| error.to_string())?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let metadata = fs::symlink_metadata(&token_path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.mode() & 0o077 != 0 || metadata.uid() != unsafe { getuid() } {
+        return Err("Bridge credential must be an owner-only regular file".into());
+    }
+    let credential = fs::read_to_string(&token_path).map_err(|error| error.to_string())?.trim().to_string();
+    if credential.len() != 64 || !credential.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+        return Err("Invalid bridge credential".into());
+    }
+    let base = schema::url::parse(&control_url).ok_or("Invalid control URL")?;
+    let authority = if base.port_string().is_empty() { base.hostname() } else { format!("{}:{}", base.hostname(), base.port_string()) };
+    Ok(daemon::Options {
+        socket_path: private_dir.join("host-bridge.sock").to_string_lossy().into_owned(),
+        journal_dir: private_dir.join("host-bridge-journal").to_string_lossy().into_owned(),
+        credential,
+        authorize_url: format!("{}//{authority}/api/internal/bridge/authorize", base.protocol()),
+    })
+}
+
+fn main() {
+    let options = match configuration() {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+    };
+    let bridge = match daemon::Bridge::start(options) {
+        Ok(bridge) => bridge,
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let action = SigAction { handler: on_stop as *const () as usize, mask: 0, flags: 0 };
+    #[cfg(target_os = "linux")]
+    let action = SigAction { handler: on_stop as *const () as usize, mask: [0; 16], flags: 0, restorer: 0 };
+    unsafe {
+        sigaction(15, &action, std::ptr::null_mut());
+        sigaction(2, &action, std::ptr::null_mut());
+    }
+    println!("AgentOS host bridge ready");
+    let _ = std::io::stdout().flush();
+    while !STOP.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    bridge.close();
+}

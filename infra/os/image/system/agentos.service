@@ -1,0 +1,58 @@
+# /usr/lib/systemd/system/agentos.service — AgentOS on the AgentOS OS edition (system service, not the per-user unit).
+# On a desktop Linux install AgentOS is a per-user systemd *user* unit (infra/os/session/agentos.service); the OS edition
+# is a single-purpose machine, so the same supervisor runs once for the whole machine as the dedicated user agentos,
+# with its data in /var/lib/agentos (machine-local; kept across image updates and rollbacks).
+#   status/logs:  systemctl status agentos · journalctl -u agentos · /var/lib/agentos/private/*.log
+#   first boot:   agentos-os-service runs `agent-os setup` (no owner yet); the owner is registered in the web console /sign-in.
+[Unit]
+Description=AgentOS supervisor (host bridge, Control) — OS edition
+Documentation=https://jung-geun.github.io/agent-os/
+# time-sync.target: the supervisor identifies its processes by their `ps lstart` start time, which moves when chronyd steps
+# the clock at boot (seen on the VM: stepped -1.18 s three seconds after start; the supervisor took its own record for a
+# foreign one, withdrew with exit 0 and left Control orphaned). chrony-wait.service (enabled in the Containerfile, bounded
+# by chrony-wait.service.d/50-agentos.conf) holds time-sync.target until the first step is done.
+After=network-online.target docker.service systemd-tmpfiles-setup.service time-sync.target
+Wants=network-online.target docker.service time-sync.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=agentos
+Group=agentos
+ExecStart=/usr/libexec/agentos/agentos-os-service
+Environment=AGENT_OS_HOME=/var/lib/agentos AGENTOS_APP_DIR=/usr/lib/agentos/app AGENTOS_NODE=/usr/bin/node-24 LANG=C.UTF-8
+StateDirectory=agentos
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/agentos
+UMask=0077
+# SIGTERM reaches only the supervisor. It stops Control and the bridge itself when owned work is quiescent and
+# deliberately leaves them running otherwise; systemd must not SIGKILL them behind its back (scripts/services.ts).
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=200
+# always, not on-failure: the supervisor also ends with exit 0 when it withdraws (it believes another supervisor owns the
+# installation); on a single-purpose machine it is started again (a real second owner makes it fail, StartLimitBurst ends it).
+Restart=always
+RestartSec=10
+# 78 = EX_CONFIG (missing application or Node): restarting cannot help.
+RestartPreventExitStatus=78
+SyslogIdentifier=agentos
+# Hardening that leaves AgentOS working: it needs its home, /tmp, the Docker socket, outbound network and to run
+# Chromium (user namespaces) and its Landlock/seccomp exec helper (which sets no_new_privs itself).
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

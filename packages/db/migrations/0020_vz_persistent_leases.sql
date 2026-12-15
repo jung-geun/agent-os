@@ -1,0 +1,3 @@
+-- NULL is an owner-approved persistent assignment, not a synthetic far-future expiry.
+-- Source/grant revocation still drains used exec/input effects through 0019's receipts.
+-- vz_sandbox_leases.expires_at is declared nullable in 0017_vz_sandboxes.sql (SQLite cannot drop NOT NULL in place).

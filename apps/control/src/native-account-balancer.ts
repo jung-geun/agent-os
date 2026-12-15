@@ -1,0 +1,495 @@
+import {z} from 'zod';
+import {AppError} from '@agent-os/contracts';
+import {exhaustedAt,family,rankAccounts,type Choice,type RouterConnection,type RouterWindow} from './native-model-router.ts';
+import {quarantined} from './provider-health.ts';
+
+/*
+ * Weighted load balancing of runs over the accounts (subscriptions) of one provider.
+ *
+ * Before: every run went to the account whose quota period ended soonest (rankAccounts), so the main run and all its sub-agents
+ * piled onto one subscription until it hit its rate limit (429), while the other subscription idled. Now each account that can
+ * serve the model gets a weight, and runs are spread in proportion to it:
+ *
+ *   w = manual × plan × headroom × urgency × health × load            (0 when the account cannot be used now)
+ *
+ *   manual    the owner's weight for the account, 0–10 (default 1; 0 = do not use it while another account can serve).
+ *   plan      the subscription's size: "Max 20x" 20, "Max 5x"/"Team 5x" 5, Max without a multiplier 5, Pro/Plus/Team 1 …;
+ *             unknown plans take the mean of the known ones of the family (1 when none is known).
+ *   headroom  what is left of the quota windows, mostly the tightest one: 0.8·min(left) + 0.2·mean(left) over the live windows
+ *             (5h, 7d and any per-model window); unknown usage counts as 0.5. plan × headroom ≈ the absolute quota left.
+ *   urgency   1 + elapsed share of the longest window × what is left of it (1 … 2): quota that resets soon is spent first,
+ *             because whatever is left at the reset is lost.
+ *   health    1 / (1 + 0.5 × non-quota errors in the last 10 minutes) (at least 0.2), times a latency factor
+ *             clamp((fastest first-token time of the family + 2 s) / (this account's + 2 s), 0.5, 1): an EWMA of
+ *             first-token times; the 2 s slack keeps small differences from moving runs.
+ *   load      1 / (1 + runs working on the account right now): the main run and its sub-agents do not pile onto one account.
+ *
+ * Two tiers (2026-12-13): subscriptions first, API keys after. Inside a provider the accounts are split into the subscription tier
+ * (OAuth / imported logins, anything with a plan or quota windows) and the pay-per-use tier (API keys, and accounts the owner set
+ * to "last"). While any subscription can serve, the API keys get weight 0 (blocked 'reserve'); they take runs only when every
+ * subscription is out of quota, cooling, quarantined or set to 0 — and give them back as soon as a subscription window resets.
+ * Within a tier the weights below decide.
+ *
+ *   plan      the owner's `capacity` for the account when set (models.accountOptions), else the plan multiplier below.
+ *   urgency   uses the effective reset min(window reset, subscription end): when a subscription ends (models.accountOptions
+ *             `endsAt`) before its 7-day window resets, what is left of that window is lost at the end date, so the account is
+ *             spent first as the end approaches; after the end date it is blocked ('expired').
+ *
+ * Out of quota (a live window ≥ 98% or the provider refused the account), cooling down after a rate-limit error and quarantined after
+ * a request found the connection (or the model on it) broken (provider-health.ts: a refused key, unreadable settings) all mean 0.
+ * When every account is at 0, the one that recovers soonest is used and the run is told so.
+ *
+ * Choice: smooth weighted round-robin (nginx). It is deterministic (tests can check the exact order), it reaches the weights'
+ * proportions within one cycle, and picks made at the same moment (several spawn_agent calls of one response) never collide the
+ * way independent random draws can. Weights are recomputed at every pick, so the round-robin follows the quota as it moves.
+ *
+ * Sticky runs: an account is chosen when a run (main or sub-agent) starts, and the run keeps it for every later turn and for retries
+ * after transient errors, so the provider's prompt cache keeps working. Only a quota or rate-limit error moves a running run to
+ * another account (native-failover.ts), and it continues there with its transcript.
+ * Conversation affinity (soft): a conversation's next run (or a resumed sub-agent) carries a long transcript the provider may still
+ * have cached on the account its last run used, so that account is kept while it can serve and its weight is at least
+ * `affinityRatio` of the best account's. A new sub-agent starts with an empty transcript and is always balanced.
+ */
+
+export type BalancerMode='weighted'|'priority';
+export const balancerModes:readonly BalancerMode[]=['weighted','priority'];
+export const manualRange={min:0,max:10,default:1} as const;
+export const AccountOptions=z.object({
+ /** Relative size of the subscription (Max 20x = 20, Pro = 1 …), replacing what the plan name says. */
+ capacity:z.number().min(0.1).max(100).optional(),
+ /** When the subscription itself ends (ISO time): its quota is spent before then and it is not used after. */
+ endsAt:z.string().datetime({offset:true}).optional(),
+ /** auto: by kind (subscription first, API keys after); last: always in the second tier, like an API key. */
+ tier:z.enum(['auto','last']).optional(),
+});
+export type AccountOptions=z.infer<typeof AccountOptions>;
+export const BalancerSettings=z.object({
+ mode:z.enum(['weighted','priority']).default('weighted'),
+ weights:z.record(z.string().min(1).max(100),z.number().min(manualRange.min).max(manualRange.max)).default({}),
+ accounts:z.record(z.string().min(1).max(100),AccountOptions).default({}),
+});
+export type BalancerSettings=z.infer<typeof BalancerSettings>;
+export const balancerFile='native-account-balancer.json';
+/** The longest an account rests after a rate-limit error, whatever Retry-After says, and the shortest. */
+export const maxCoolingMs=6*3600_000,minCoolingMs=30_000;
+/** A conversation stays on its last account while that account's weight is at least this share of the best one's. */
+export const affinityRatio=0.5;
+
+export type BlockReason='exhausted'|'cooling'|'manual'|'quarantined'|'expired'|'reserve';
+export type AccountTier='subscription'|'api';
+export interface AccountWeight {
+ connectionId:string;label?:string|undefined;
+ /** 0 when blocked. */weight:number;
+ /** Share of new runs it gets now, in % (0–100, the weights normalised). */share:number;
+ blocked:BlockReason|null;
+ /** When a blocked account can serve again (epoch ms), null when unknown. */recoverAt:number|null;
+ factors:{manual:number;plan:number;headroom:number;urgency:number;health:number;load:number};
+ /** Subscription tier (used first) or pay-per-use tier (API keys and accounts set to "last"). */
+ tier:AccountTier;
+ /** One line on why it weighs what it weighs (Korean, for /usages and the status bar). */
+ why:string;
+}
+export interface AccountPick {
+ connection:RouterConnection;accounts:AccountWeight[];mode:BalancerMode;
+ reason:'sticky'|'affinity'|'weighted'|'priority'|'fallback'|'only';
+ /** Set when every account was blocked: the soonest to recover was used. */
+ allBlocked?:{recoverAt:number|null}|undefined;
+}
+
+type Store={get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
+type OverviewPlan={plan?:{name?:string;detail?:string;known?:boolean}};
+
+// ---- the factors ----
+const clamp=(value:number,min:number,max:number)=>Math.min(max,Math.max(min,value));
+const latencySlackMs=2000;
+const defaultSeconds=(key:string)=>/seven|7d|week/i.test(key)?604800:/thirty|30d|month/i.test(key)?2592000:/five|5h/i.test(key)?18000:/day|1d/i.test(key)?86400:18000;
+/** Every quota window a reading carries (fiveHour, sevenDay and per-model ones), with its length in seconds. */
+function windows(connection:RouterConnection):(RouterWindow&{key:string;seconds:number})[]{
+ const usage=connection.account?.usage as Record<string,unknown>|undefined;
+ if(!usage)return [];
+ const out:(RouterWindow&{key:string;seconds:number})[]=[];
+ for(const [key,value] of Object.entries(usage)){
+  if(!value||typeof value!=='object')continue;
+  const window=value as Partial<RouterWindow>;
+  if(typeof window.usedPercent!=='number'||!Number.isFinite(window.usedPercent))continue;
+  out.push({key,usedPercent:clamp(window.usedPercent,0,100),...typeof window.resetsAt==='number'?{resetsAt:window.resetsAt}:{},seconds:typeof window.windowSeconds==='number'&&window.windowSeconds>0?window.windowSeconds:defaultSeconds(key)});
+ }
+ return out;
+}
+const live=(window:RouterWindow,now:number)=>window.resetsAt===undefined||window.resetsAt*1000>now;
+
+/** The subscription's relative size from its plan or label, or null when it cannot tell. */
+export function planMultiplier(connection:RouterConnection&OverviewPlan):number|null{
+ const plan=connection.plan,usagePlan=(connection.account?.usage as {plan?:unknown}|undefined)?.plan;
+ const text=[plan?.known===false?'':plan?.name,plan?.detail,typeof usagePlan==='string'?usagePlan:'',connection.label].filter(Boolean).join(' ');
+ const times=/(\d{1,3})\s*x\b/i.exec(text)?.[1];
+ if(times)return clamp(Number(times),1,100);
+ if(/\bmax\b|ultra/i.test(text))return 5;
+ if(/enterprise/i.test(text))return 5;
+ if(/\bpro\b/i.test(text))return /chatgpt|codex|openai|gpt/i.test(text)?6:1;
+ if(/\b(plus|team|business|free)\b/i.test(text))return 1;
+ return null;
+}
+/**
+ * Subscription or pay-per-use: an API-key login method (…api-key…, …apikey…, "key") or a label that says API is pay-per-use; a
+ * plan, quota windows or an OAuth / imported login is a subscription. Unknown counts as pay-per-use (it is not known to be prepaid).
+ */
+export function accountTier(connection:RouterConnection&{methodId?:string},option?:AccountOptions):AccountTier{
+ if(option?.tier==='last')return 'api';
+ const method=(connection.methodId??'').toLowerCase();
+ if(/api[-_]?key|apikey|(^|[-_])key($|[-_])|token-api/.test(method))return 'api';
+ if(connection.plan?.known!==false&&(connection.plan?.name||connection.plan?.detail))return 'subscription';
+ if(windows(connection).length)return 'subscription';
+ if(/oauth|login|import|subscription|codex|claude-ai|setup-token|device/.test(method))return 'subscription';
+ if(/\bapi\b/i.test(connection.label??''))return 'api';
+ return 'api';
+}
+/** What is left of the windows (0–1), mostly the tightest one; null when the account reports none. */
+export function headroom(connection:RouterConnection,now:number):number|null{
+ const list=windows(connection);
+ if(!list.length)return null;
+ const left=list.map(window=>live(window,now)?(100-window.usedPercent)/100:1);
+ return clamp(0.8*Math.min(...left)+0.2*(left.reduce((sum,value)=>sum+value,0)/left.length),0,1);
+}
+/** 1 … 2: how close the longest window is to its reset, times what is left of it (quota left at a reset is lost). */
+export function urgency(connection:RouterConnection,now:number,endsAt?:number):number{
+ const longest=windows(connection).filter(window=>window.resetsAt!==undefined&&window.resetsAt*1000>now).sort((a,b)=>b.seconds-a.seconds)[0];
+ if(!longest)return 1;
+ // Quota left when the window resets — or when the subscription ends, whichever comes first — is lost.
+ const lostAt=endsAt!==undefined&&endsAt>now?Math.min(longest.resetsAt!*1000,endsAt):longest.resetsAt!*1000;
+ const elapsed=clamp(1-(lostAt-now)/(longest.seconds*1000),0,1);
+ return 1+elapsed*(100-longest.usedPercent)/100;
+}
+/** Why the account cannot serve now (and until when), or null. */
+function block(connection:RouterConnection,now:number,cooling:ReadonlyMap<string,number>,model?:string):{reason:'exhausted'|'cooling'|'quarantined';recoverAt:number|null}|null{
+ const usage=connection.account?.usage;
+ let reason:'exhausted'|'cooling'|'quarantined'|null=null,recoverAt:number|null=0;
+ // A broken connection (or this model on it) is set aside until its quarantine ends or a request on it succeeds.
+ if(quarantined(connection,model,now)){reason='quarantined';recoverAt=Date.parse(connection.health!.until);}
+ if(connection.account?.state==='rejected'||usage?.status==='rejected'){reason='exhausted';recoverAt=null;}
+ const spent=windows(connection).filter(window=>window.usedPercent>=exhaustedAt&&live(window,now));
+ if(spent.length){
+  reason='exhausted';
+  if(recoverAt!==null)recoverAt=spent.some(window=>window.resetsAt===undefined)?null:Math.max(recoverAt,...spent.map(window=>window.resetsAt!*1000));
+ }
+ const cool=cooling.get(connection.id)??0;
+ if(cool>now){reason??='cooling';if(recoverAt!==null)recoverAt=Math.max(recoverAt,cool);}
+ return reason?{reason,recoverAt:recoverAt===0?null:recoverAt}:null;
+}
+
+/** Seconds a rate-limit error asks to wait ("retry after 4021s", "Retry-After: 30", "4021초 뒤"), or null. */
+export function retryAfterSeconds(message:string|null|undefined):number|null{
+ const text=message??'';
+ const found=/retry[ _-]?after:?\s*(\d{1,7})\s*s?\b/i.exec(text)?.[1]??/(\d{1,7})\s*초\s*뒤/.exec(text)?.[1];
+ return found===undefined?null:Number(found);
+}
+/** Until when an account rests after a quota error: the Retry-After it got (30 s … 6 h), else `fallbackMs`. */
+export function coolingUntil(message:string|null|undefined,now:number,fallbackMs:number):number{
+ const seconds=retryAfterSeconds(message);
+ return now+(seconds===null?fallbackMs:clamp(seconds*1000,minCoolingMs,maxCoolingMs));
+}
+
+export interface WeighOptions {
+ now?:number;cooling?:ReadonlyMap<string,number>;
+ /** Runs working on each account right now. */inflight?:ReadonlyMap<string,number>;
+ /** The owner's weights (connection id → 0–10). */manual?:Readonly<Record<string,number>>;
+ /** Non-quota errors in the last minutes and the first-token time (EWMA), per account. */
+ health?:ReadonlyMap<string,{errors:number;ttftMs?:number|undefined}>;
+ /** The model the accounts are weighed for: a quarantine of another model on an account does not block it. */
+ model?:string|undefined;
+ /** The owner's per-account options (capacity, subscription end, tier). */
+ options?:Readonly<Record<string,AccountOptions>>;
+}
+/** The accounts of `requested`'s provider that offer its model, in connection order. */
+export function candidatesOf(connections:readonly RouterConnection[],requested:Choice):RouterConnection[]{
+ const own=connections.find(item=>item.id===requested.connectionId);
+ if(!own)return [];
+ return family(connections,own).filter(item=>item.models.some(model=>model.id===requested.model));
+}
+/** Each candidate's weight and share (see the formula at the top). */
+export function accountWeights(candidates:readonly RouterConnection[],{now=Date.now(),cooling=new Map(),inflight=new Map(),manual={},health=new Map(),model,options={}}:WeighOptions={}):AccountWeight[]{
+ const plans=candidates.map(item=>options[item.id]?.capacity??planMultiplier(item as RouterConnection&OverviewPlan));
+ const known=plans.filter((value):value is number=>value!==null);
+ const meanPlan=known.length?known.reduce((sum,value)=>sum+value,0)/known.length:1;
+ const latencies=candidates.map(item=>health.get(item.id)?.ttftMs).filter((value):value is number=>typeof value==='number'&&value>0).sort((a,b)=>a-b);
+ const fastest=latencies[0];
+ const rows=candidates.map((item,index):AccountWeight=>{
+  const manualWeight=clamp(manual[item.id]??manualRange.default,manualRange.min,manualRange.max);
+  const seen=health.get(item.id),errors=seen?.errors??0,ttft=seen?.ttftMs;
+  const option=options[item.id],endsAt=option?.endsAt?Date.parse(option.endsAt):undefined;
+  const factors={
+   manual:manualWeight,plan:plans[index]??meanPlan,headroom:headroom(item,now)??0.5,urgency:urgency(item,now,endsAt),
+   health:Math.max(0.2,1/(1+0.5*errors))*(fastest&&ttft?clamp((fastest+latencySlackMs)/(ttft+latencySlackMs),0.5,1):1),
+   load:1/(1+(inflight.get(item.id)??0)),
+  };
+  const expired=endsAt!==undefined&&endsAt<=now;
+  const blocked=expired?{reason:'expired' as const,recoverAt:null}:block(item,now,cooling,model);
+  const reason:BlockReason|null=blocked?.reason??(manualWeight<=0?'manual':null);
+  const weight=reason?0:factors.manual*factors.plan*factors.headroom*factors.urgency*factors.health*factors.load;
+  const tier=accountTier(item as RouterConnection&{methodId?:string},option);
+  return {connectionId:item.id,...item.label?{label:item.label}:{},weight:Number.isFinite(weight)?Math.max(0,weight):0,share:0,blocked:reason,recoverAt:blocked?.recoverAt??null,factors,tier,why:''};
+ });
+ // Subscriptions first: while any subscription can serve, the pay-per-use tier waits.
+ const subscriptionsOpen=rows.some(row=>row.tier==='subscription'&&row.weight>0);
+ if(subscriptionsOpen)for(const row of rows)if(row.tier==='api'&&row.weight>0){row.weight=0;row.blocked='reserve';}
+ const total=rows.reduce((sum,row)=>sum+row.weight,0);
+ for(const row of rows){row.share=total>0?Math.round(row.weight/total*1000)/10:0;row.why=whyOf(row,now);}
+ return rows;
+}
+/** One Korean line on the weight: the block, else the factor that stands out. */
+export function whyOf(row:Omit<AccountWeight,'why'>,now:number):string{
+ const until=row.recoverAt?' ('+kst(row.recoverAt)+'까지)':'';
+ switch(row.blocked){
+  case 'reserve':return 'API 키: 구독을 다 쓴 뒤에 사용';
+  case 'expired':return '구독 기간 끝남';
+  case 'exhausted':return '한도 소진 → 쉼'+until;
+  case 'cooling':return '요청 한도 초과 → 잠시 쉼'+until;
+  case 'quarantined':return '연결 문제 → 잠시 제외'+until;
+  case 'manual':return '수동 가중치 0 → 사용 안 함';
+  default:break;
+ }
+ const f=row.factors,parts:string[]=[];
+ if(row.tier==='api')parts.push('구독이 모두 소진되어 API 사용');
+ if(f.headroom<0.15)parts.push('남은 한도 적음 → 아껴 씀');
+ else if(f.urgency>=1.4)parts.push('곧 리셋·많이 남음 → 먼저 씀');
+ if(f.plan>=5&&row.tier==='subscription')parts.push('큰 플랜('+Math.round(f.plan)+'x)');
+ if(f.health<0.8)parts.push('최근 오류·느림');
+ if(f.load<1)parts.push('진행 중 실행 있음');
+ void now;
+ return parts.join(' · ')||'남은 한도 비례';
+}
+/**
+ * The blocked account to use when every one is blocked: the one that recovers soonest (unknown last); a quarantined one after the
+ * accounts that are only out of quota or cooling (those work again by themselves), manual 0 only as a last resort.
+ */
+function soonest(rows:readonly AccountWeight[]):AccountWeight|undefined{
+ const order=(row:AccountWeight)=>row.blocked==='manual'?3:row.blocked==='quarantined'?2:row.recoverAt===null?1:0;
+ return [...rows].sort((a,b)=>order(a)-order(b)||(a.recoverAt??0)-(b.recoverAt??0))[0];
+}
+
+/**
+ * Smooth weighted round-robin: every entry gains its weight, the largest current value wins and gives back the total. Entries at 0
+ * are reset so they do not hoard credit while blocked. Returns the chosen id, or null when every weight is 0.
+ */
+export function smoothPick(current:Map<string,number>,entries:readonly {id:string;weight:number}[]):string|null{
+ let total=0,best:string|null=null,bestValue=-Infinity;
+ for(const entry of entries){
+  if(!(entry.weight>0)){current.set(entry.id,0);continue;}
+  const value=(current.get(entry.id)??0)+entry.weight;
+  current.set(entry.id,value);total+=entry.weight;
+  if(value>bestValue){bestValue=value;best=entry.id;}
+ }
+ if(best!==null)current.set(best,bestValue-total);
+ return best;
+}
+
+const kst=(at:number)=>new Date(at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+const errorWindowMs=10*60_000;
+
+/** The balancer of one NativeAgentService: settings, round-robin state, which run uses which account, recent errors and latency. */
+export class AccountBalancer {
+ readonly cooling:Map<string,number>;
+ private readonly store:Store|undefined;
+ private readonly now:()=>number;
+ private cached:BalancerSettings|undefined;
+ private loading:Promise<BalancerSettings>|undefined;
+ private readonly rotation=new Map<string,Map<string,number>>();
+ /** Run id → the account it works on. */
+ private readonly assigned=new Map<string,string>();
+ /** Conversation (session id) → the account its last run used (soft affinity), newest last, bounded. */
+ private readonly affinity=new Map<string,string>();
+ private readonly errors=new Map<string,number[]>();
+ private readonly latency=new Map<string,number>();
+ constructor({store,cooling=new Map(),now=Date.now,settings}:{store?:Store|undefined;cooling?:Map<string,number>;now?:()=>number;settings?:Partial<BalancerSettings>}={}){
+  this.store=store;this.cooling=cooling;this.now=now;
+  if(settings)this.cached=BalancerSettings.parse(settings);
+ }
+
+ // ---- settings (agentos_settings: models.balancer, models.accountWeights) ----
+ async settings():Promise<BalancerSettings>{
+  if(this.cached)return this.cached;
+  this.loading??=(async()=>{
+   const text=await this.store?.get(balancerFile).catch(()=>undefined);
+   let value:BalancerSettings;
+   try{value=BalancerSettings.parse(text?JSON.parse(text):{});}catch{value=BalancerSettings.parse({});}
+   this.cached??=value;
+   return this.cached;
+  })();
+  return this.loading;
+ }
+ /** Changes the mode and/or weights (a weight of null goes back to the default) and saves them. */
+ async update(change:{mode?:BalancerMode;weights?:Record<string,number|null>;accounts?:Record<string,AccountOptions|null>}):Promise<BalancerSettings>{
+  const current=await this.settings(),weights={...current.weights},accounts={...current.accounts};
+  for(const [id,value] of Object.entries(change.weights??{})){if(value===null||value===manualRange.default)delete weights[id];else weights[id]=value;}
+  for(const [id,value] of Object.entries(change.accounts??{})){if(value===null||!Object.keys(value).length)delete accounts[id];else accounts[id]=AccountOptions.parse(value);}
+  const next=BalancerSettings.parse({mode:change.mode??current.mode,weights,accounts});
+  if(this.store)await this.store.set(balancerFile,JSON.stringify(next));
+  this.cached=next;
+  return next;
+ }
+
+ // ---- what runs report ----
+ /** A finished model request (the `model.usage` record): its first-token time, and an error that was not about quota. */
+ observe(usage:{connectionId:string;ttftMs?:number|undefined;stopReason?:string|undefined;errorCode?:string|undefined}){
+  if(typeof usage.ttftMs==='number'&&usage.ttftMs>0){const before=this.latency.get(usage.connectionId);this.latency.set(usage.connectionId,before===undefined?usage.ttftMs:before*0.7+usage.ttftMs*0.3);}
+  if(usage.stopReason==='error'&&!/rate_limit|quota|billing/.test(usage.errorCode??''))this.failed(usage.connectionId);
+ }
+ failed(connectionId:string){const at=this.now();this.errors.set(connectionId,[...(this.errors.get(connectionId)??[]).filter(time=>at-time<errorWindowMs),at].slice(-20));}
+ /** Rests an account after a quota error, for as long as its Retry-After asks (30 s … 6 h), else `fallbackMs`; never shortens a rest. */
+ cool(connectionId:string,message:string|null|undefined,fallbackMs:number):number{
+  const until=Math.max(this.cooling.get(connectionId)??0,coolingUntil(message,this.now(),fallbackMs));
+  this.cooling.set(connectionId,until);
+  return until;
+ }
+ private health():Map<string,{errors:number;ttftMs?:number}>{
+  const at=this.now(),out=new Map<string,{errors:number;ttftMs?:number}>();
+  for(const id of new Set([...this.errors.keys(),...this.latency.keys()])){
+   const errors=(this.errors.get(id)??[]).filter(time=>at-time<errorWindowMs).length,ttft=this.latency.get(id);
+   out.set(id,{errors,...ttft!==undefined?{ttftMs:ttft}:{}});
+  }
+  return out;
+ }
+ private inflight(alive?:(runId:string)=>boolean,except?:string):Map<string,number>{
+  const out=new Map<string,number>();
+  for(const [runId,connectionId] of this.assigned){
+   if(alive&&!alive(runId)){this.assigned.delete(runId);continue;}
+   if(runId===except)continue;
+   out.set(connectionId,(out.get(connectionId)??0)+1);
+  }
+  return out;
+ }
+ /** Forgets which account a run used (its end); runs that are gone are also dropped on their own when `alive` is given. */
+ release(runId:string){this.assigned.delete(runId);}
+
+ // ---- weights and the choice ----
+ /** Every candidate account of `requested` with its weight and share right now, without choosing (/usages, settings). */
+ async weigh(connections:readonly RouterConnection[],requested:Choice,options:{alive?:(runId:string)=>boolean;except?:string}={}):Promise<{mode:BalancerMode;accounts:AccountWeight[]}>{
+  return this.weighWith(await this.settings(),connections,requested,options);
+ }
+ /** `weigh` with settings already read (synchronous, for /usages after `settings()` resolved). */
+ weighWith(settings:BalancerSettings,connections:readonly RouterConnection[],requested:Choice,{alive,except}:{alive?:(runId:string)=>boolean;except?:string}={}):{mode:BalancerMode;accounts:AccountWeight[]}{
+  const accounts=accountWeights(candidatesOf(connections,requested),{now:this.now(),cooling:this.cooling,inflight:this.inflight(alive,except),manual:settings.weights,health:this.health(),model:requested.model,options:settings.accounts});
+  if(settings.mode==='priority'){
+   // The order of the old router: the first usable account takes every new run.
+   const first=rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>accounts.find(row=>row.connectionId===item.id)?.blocked===null);
+   for(const row of accounts)row.share=row.connectionId===first?.id?100:0;
+  }
+  return {mode:settings.mode,accounts};
+ }
+ /**
+  * The account for a run of `requested` (null when no account offers the model). `sticky` (the account the run already uses) is
+  * kept while it can serve; `runId` records the choice so concurrent runs spread (`alive` tells which runs still work).
+  */
+ async pick(connections:readonly RouterConnection[],requested:Choice,{sticky,runId,alive,session}:{sticky?:string|undefined;runId?:string|undefined;alive?:(runId:string)=>boolean;/** The conversation, for soft affinity. */session?:string|undefined}={}):Promise<AccountPick|null>{
+  const {mode,accounts}=await this.weigh(connections,requested,{...alive?{alive}:{},...runId?{except:runId}:{}});
+  const byId=(id:string|undefined)=>id===undefined?undefined:connections.find(item=>item.id===id);
+  const done=(id:string,reason:AccountPick['reason'],allBlocked?:AccountPick['allBlocked']):AccountPick|null=>{
+   const connection=byId(id);
+   if(!connection)return null;
+   if(runId)this.assigned.set(runId,id);
+   if(session){this.affinity.delete(session);this.affinity.set(session,id);if(this.affinity.size>1000)this.affinity.delete(this.affinity.keys().next().value!);}
+   return {connection,accounts,mode,reason,...allBlocked?{allBlocked}:{}};
+  };
+  if(!accounts.length)return null;
+  const open=accounts.filter(row=>row.blocked===null);
+  if(sticky&&open.some(row=>row.connectionId===sticky))return done(sticky,'sticky');
+  const last=session?this.affinity.get(session):undefined,kept=open.find(row=>row.connectionId===last);
+  if(kept&&mode==='weighted'&&kept.weight>=affinityRatio*Math.max(...open.map(row=>row.weight)))return done(kept.connectionId,'affinity');
+  if(!open.length){
+   const fallback=soonest(accounts)!;
+   return done(fallback.connectionId,accounts.length===1?'only':'fallback',{recoverAt:fallback.recoverAt});
+  }
+  if(accounts.length===1)return done(open[0]!.connectionId,'only');
+  if(mode==='priority'){
+   const first=rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>open.some(row=>row.connectionId===item.id));
+   return done((first?.id??open[0]!.connectionId),'priority');
+  }
+  const key=accounts.map(row=>row.connectionId).sort().join(',');
+  let state=this.rotation.get(key);
+  if(!state){state=new Map();this.rotation.set(key,state);}
+  const chosen=smoothPick(state,accounts.map(row=>({id:row.connectionId,weight:row.weight})))??open[0]!.connectionId;
+  return done(chosen,'weighted');
+ }
+ /** Another account of `requested`'s provider that can serve it now (best weight first), other than `except`; null when none. */
+ async other(connections:readonly RouterConnection[],requested:Choice,except:string|undefined):Promise<RouterConnection|null>{
+  const {mode,accounts}=await this.weigh(connections,requested);
+  const open=accounts.filter(row=>row.blocked===null&&row.connectionId!==except);
+  if(mode==='priority')return rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>open.some(row=>row.connectionId===item.id))??null;
+  const best=open.sort((a,b)=>b.weight-a.weight)[0];
+  return best?connections.find(item=>item.id===best.connectionId)??null:null;
+ }
+ /** Whether some account offering `requested`'s model can serve it now. */
+ async servable(connections:readonly RouterConnection[],requested:Choice):Promise<boolean>{
+  return (await this.weigh(connections,requested)).accounts.some(row=>row.blocked===null);
+ }
+ /** Why no account is left, for the failure message: "다른 계정 없음" or "계정 N개 모두 소진·대기 (가장 빠른 복구 …)". */
+ async exhaustedNote(connections:readonly RouterConnection[],requested:Choice):Promise<string>{
+  const {accounts}=await this.weigh(connections,requested);
+  const soon=accounts.map(row=>row.recoverAt).filter((value):value is number=>value!==null).sort((a,b)=>a-b)[0];
+  const when=soon?' (가장 빠른 복구 '+kst(soon)+' KST)':'';
+  return accounts.length<=1?'이 프로바이더에 전환할 다른 계정이 없습니다'+when+'.':'이 프로바이더의 계정 '+accounts.length+'개가 모두 한도 소진·대기 중입니다'+when+'.';
+ }
+}
+
+/** The run's notice when every account was blocked and the soonest to recover was used. */
+export function allBlockedNotice(pick:AccountPick):string|null{
+ if(!pick.allBlocked)return null;
+ const label=pick.connection.label??pick.connection.id.slice(0,8),at=pick.allBlocked.recoverAt;
+ return '⚠️ '+(pick.accounts.length>1?'계정 '+pick.accounts.length+'개가 모두 한도 소진·대기 중이라 ':'하나뿐인 계정이 한도 소진·대기 중이라 ')+'가장 빨리 풀리는 '+label+'(으)로 시도합니다'+(at?' · 복구 예정 '+kst(at)+' KST':'');
+}
+
+// ---- agentos_settings rows (agentos-settings.ts) ----
+type ConnectionsDep={connections():Promise<{items:{id:string;label?:string;status:string}[]}>};
+const invalid=(message:string)=>new AppError('invalid_input',message,422);
+/** `models.balancer` (weighted | priority) and `models.accountWeights` (0–10 per account; null = default 1). */
+export function balancerSettingRows(balancer:BalancerSettingsHost,models:ConnectionsDep){
+ const configured=async()=>(await models.connections()).items.filter(item=>item.status==='configured');
+ return [
+  {key:'models.balancer',group:'모델 계정 분산',description:'같은 프로바이더 계정(구독) 여러 개에 실행을 나누는 방식. weighted는 남은 한도·리셋 시각·플랜 크기·수동 가중치·최근 오류·진행 중 실행 수로 가중치를 매겨 분산(기본), priority는 예전처럼 한도 기간이 먼저 끝나는 계정 하나에 몰아 씁니다. 한 실행 안에서는 계정을 유지하고 한도 오류(429) 때만 다른 계정으로 넘어갑니다.',
+   values:balancerModes.join(' | '),who:'manager' as const,
+   read:async()=>(await balancer.settings()).mode,
+   parse:(input:unknown)=>{const value=typeof input==='string'?input.trim().toLowerCase():input;if(value!=='weighted'&&value!=='priority')throw invalid('weighted 또는 priority여야 합니다.');return value;},
+   write:async(value:unknown)=>{await balancer.update({mode:value as BalancerMode});}},
+  {key:'models.accountWeights',group:'모델 계정 분산',description:'계정별 수동 가중치(0~10, 기본 1). 0이면 다른 계정이 있는 한 쓰지 않습니다. 키는 연결 id나 계정 라벨·이메일 일부, null은 기본값으로 되돌립니다. 지정하지 않은 계정은 그대로 둡니다.',
+   values:'{"<연결 id 또는 라벨·이메일>": 0~10 | null, …}',who:'manager' as const,
+   read:async()=>{const weights=(await balancer.settings()).weights;return (await configured()).map(item=>({connectionId:item.id,label:item.label??null,weight:weights[item.id]??manualRange.default}));},
+   parse:async(input:unknown)=>{
+    let raw=input;
+    if(typeof raw==='string'){try{raw=JSON.parse(raw) as unknown;}catch{throw invalid('{"<연결 id>": 0~10} 형태의 JSON이어야 합니다.');}}
+    const entries:[string,unknown][]=Array.isArray(raw)?raw.map(item=>{const row=item as {connectionId?:unknown;label?:unknown;weight?:unknown};return [String(row.connectionId??row.label??''),row.weight];}):raw&&typeof raw==='object'?Object.entries(raw):[];
+    if(!entries.length)throw invalid('바꿀 계정과 가중치를 주세요: {"<연결 id 또는 라벨>": 0~10}.');
+    const items=await configured(),out:Record<string,number|null>={};
+    for(const [key,value] of entries){
+     const text=key.trim().toLowerCase(),matches=items.filter(item=>item.id===key||item.id.toLowerCase()===text||(!!text&&(item.label??'').toLowerCase().includes(text)));
+     if(matches.length!==1)throw invalid(matches.length?'"'+key.slice(0,80)+'"에 맞는 계정이 여러 개입니다. 연결 id로 지정하세요.':'"'+key.slice(0,80)+'"에 맞는 로그인된 계정이 없습니다.');
+     if(value===null){out[matches[0]!.id]=null;continue;}
+     const number=typeof value==='string'?Number(value):value;
+     if(typeof number!=='number'||!Number.isFinite(number)||number<manualRange.min||number>manualRange.max)throw invalid('가중치는 '+manualRange.min+'~'+manualRange.max+' 사이 숫자(또는 null)여야 합니다.');
+     out[matches[0]!.id]=number;
+    }
+    return out;
+   },
+   write:async(value:unknown)=>{await balancer.update({weights:value as Record<string,number|null>});}},
+  {key:'models.accountOptions',group:'모델 계정 분산',description:'계정별 분산 옵션. capacity: 구독의 상대 크기(Max 20x=20, Pro=1 — 플랜 이름 대신 씀), endsAt: 구독이 끝나는 시각(ISO, 그 전에 남은 한도를 먼저 쓰고 지나면 쓰지 않음), tier: auto(구독 먼저·API 키 나중) | last(항상 나중, API 키처럼). null이면 그 계정의 옵션을 지웁니다.',
+   values:'{"<연결 id 또는 라벨·이메일>": {"capacity"?: 0.1~100, "endsAt"?: ISO 시각, "tier"?: "auto"|"last"} | null, …}',who:'manager' as const,
+   read:async()=>{const accounts=(await balancer.settings()).accounts;return (await configured()).map(item=>({connectionId:item.id,label:item.label??null,...accounts[item.id]??{}}));},
+   parse:async(input:unknown)=>{
+    let raw=input;
+    if(typeof raw==='string'){try{raw=JSON.parse(raw) as unknown;}catch{throw invalid('{"<연결 id>": {"capacity": 20}} 형태의 JSON이어야 합니다.');}}
+    const entries:[string,unknown][]=raw&&typeof raw==='object'&&!Array.isArray(raw)?Object.entries(raw):[];
+    if(!entries.length)throw invalid('바꿀 계정과 옵션을 주세요: {"<연결 id 또는 라벨>": {"capacity": 20, "endsAt": "2026-12-20T00:00:00+09:00"}}.');
+    const items=await configured(),out:Record<string,AccountOptions|null>={};
+    for(const [key,value] of entries){
+     const text=key.trim().toLowerCase(),matches=items.filter(item=>item.id===key||item.id.toLowerCase()===text||(!!text&&(item.label??'').toLowerCase().includes(text)));
+     if(matches.length!==1)throw invalid(matches.length?'"'+key.slice(0,80)+'"에 맞는 계정이 여러 개입니다. 연결 id로 지정하세요.':'"'+key.slice(0,80)+'"에 맞는 로그인된 계정이 없습니다.');
+     if(value===null){out[matches[0]!.id]=null;continue;}
+     const parsed=AccountOptions.strict().safeParse(value);
+     if(!parsed.success)throw invalid('옵션은 capacity(0.1~100), endsAt(오프셋 있는 ISO 시각), tier(auto|last)만 쓸 수 있습니다.');
+     out[matches[0]!.id]=parsed.data;
+    }
+    return out;
+   },
+   write:async(value:unknown)=>{await balancer.update({accounts:value as Record<string,AccountOptions|null>});}},
+ ];
+}
+export type BalancerSettingsHost=Pick<AccountBalancer,'settings'|'update'>;

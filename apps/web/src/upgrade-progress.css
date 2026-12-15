@@ -1,0 +1,41 @@
+/* AgentOS upgrade progress: a blocking overlay (like a router's firmware update page) and the same card inside the upgrade window. */
+.upgrade-overlay{box-sizing:border-box;width:min(560px,94vw);max-height:90vh;padding:0;overflow:auto;border:1px solid #c9d6e2;border-radius:12px;background:#fff;color:#253447;box-shadow:0 18px 50px #0b233959;font:13px/1.55 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif}
+.upgrade-overlay::backdrop{background:#0b2339b3}
+.upgrade-progress{display:grid;gap:10px;padding:18px 20px 20px;color:#253447}
+.upgrade-window .upgrade-progress{padding:12px 14px;border:1px solid #c9d6e2;border-radius:8px;background:#f7f9fb}
+.upgrade-progress h2{margin:0;font-size:17px;line-height:1.35;color:#1f2f40}
+.upgrade-progress[data-tone="success"] h2{color:#1d6b3f}
+.upgrade-progress[data-tone="warning"] h2{color:#7a4b00}
+.upgrade-progress[data-tone="error"] h2{color:#8f2525}
+.upgrade-progress-note{margin:0;color:#3d4c5c}
+.upgrade-progress-warning{padding:6px 10px;border:1px solid #d9b36b;border-radius:6px;background:#fdf8ec;color:#5a3d00}
+.upgrade-meter{display:grid;gap:4px}
+.upgrade-bar{height:10px;overflow:hidden;border-radius:999px;background:#dbe4ec}
+.upgrade-bar>span{display:block;height:100%;border-radius:999px;background:#1d5fa8;transition:width .6s ease}
+.upgrade-progress[data-tone="success"] .upgrade-bar>span{background:#1d6b3f}
+.upgrade-progress[data-tone="warning"] .upgrade-bar>span,.upgrade-progress[data-tone="error"] .upgrade-bar>span{background:#a56a00}
+.upgrade-meter-line{margin:0;color:#3d4c5c;font-variant-numeric:tabular-nums}
+.upgrade-meter-line strong{color:#1f2f40}
+.upgrade-progress-steps{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.upgrade-progress-steps li{position:relative;display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:center;column-gap:8px;padding:4px 6px;border-radius:6px}
+.upgrade-progress-steps li[data-state="active"]{background:#e6f0fa;color:#123e70;font-weight:600}
+.upgrade-progress-steps li[data-state="pending"],.upgrade-progress-steps li[data-state="skipped"]{color:#4f5d6b}
+.upgrade-progress-steps li[data-state="failed"]{background:#fbe9e9;color:#8f2525;font-weight:600}
+.upgrade-step-icon{display:inline-flex;align-items:center;justify-content:center;width:22px;height:20px}
+.upgrade-step-time{color:inherit;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.upgrade-step-note{grid-column:2/-1;font-size:12px;font-weight:400;color:#2c4a6b;overflow-wrap:anywhere}
+.upgrade-progress-problem{font-size:12px;color:#5a3d00}
+.upgrade-step-detail{grid-column:1/-1;margin:4px 0 2px;padding:6px 8px;max-height:140px;overflow:auto;border:1px solid #e6c2c2;border-radius:6px;background:#fff;color:#8f2525;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.upgrade-progress>.upgrade-step-detail{grid-column:auto}
+.upgrade-spinner{box-sizing:border-box;width:14px;height:14px;border:2px solid #9db9d6;border-top-color:#1d5fa8;border-radius:50%;animation:upgrade-spin .9s linear infinite}
+@keyframes upgrade-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.upgrade-spinner{animation:none;border-top-color:#1d5fa8;border-right-color:#1d5fa8}.upgrade-bar>span{transition:none}}
+.upgrade-visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.upgrade-progress-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.upgrade-progress-actions button{min-height:32px;padding:4px 14px;border:1px solid #1d5fa8;border-radius:6px;background:#1d5fa8;color:#fff;font:inherit;cursor:pointer}
+.upgrade-progress-actions button.secondary{border-color:#b8c6d4;background:#fff;color:#253447}
+.upgrade-progress-actions button:focus-visible{outline:2px solid #1d71c2;outline-offset:2px}
+/* After a live web upgrade: a non-blocking offer to reload (the page itself keeps working). */
+.upgrade-live-banner{position:fixed;z-index:2147483000;right:16px;bottom:16px;box-sizing:border-box;display:grid;gap:8px;width:min(420px,calc(100vw - 32px));padding:12px 14px;border:1px solid #9db9d6;border-radius:10px;background:#fff;color:#253447;box-shadow:0 10px 30px #0b233940;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif}
+.upgrade-live-banner p{margin:0}
+.upgrade-live-banner strong{color:#123e70}

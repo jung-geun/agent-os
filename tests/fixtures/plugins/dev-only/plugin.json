@@ -1,0 +1,5 @@
+{
+  "format": "agentos-plugin/1", "id": "dev-only", "name": "Dev only", "version": "1.0.0", "publisher": "agentos",
+  "engines": { "agentos": "*" }, "dev": true, "capabilities": ["routes", "dev"], "server": { "entry": "./server.ts" },
+  "routes": [ { "method": "GET", "path": "/ping" } ]
+}

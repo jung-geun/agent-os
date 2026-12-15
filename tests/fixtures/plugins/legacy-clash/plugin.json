@@ -1,0 +1,5 @@
+{
+  "format": "agentos-plugin/1", "id": "legacy-clash", "name": "Legacy clash", "version": "1.0.0", "publisher": "agentos",
+  "engines": { "agentos": "*" }, "capabilities": ["routes"], "server": { "entry": "./server.ts" },
+  "legacyRoutes": [ { "method": "GET", "path": "/api/core/ping" } ]
+}

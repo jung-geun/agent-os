@@ -1,0 +1,124 @@
+import {request as httpRequest,type IncomingMessage} from 'node:http';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {z} from 'zod';
+import {CliOverview,CliSettingResult,CliSettings,cliTokenFile} from '@agent-os/contracts/local-cli';
+import {NativeAccepted,NativeEvent,NativeSession,NativeSessionDetail,NativeSessionSummary,NativeSideAnswer} from '@agent-os/contracts/native-agent';
+import {PrivateStore,readPrivateConfig} from '../../apps/control/src/config.ts';
+
+/*
+ * The agentos CLI's connection to the local Control: plain node:http to 127.0.0.1:<controlPort> (no browser-like headers, which the CLI
+ * routes refuse), with the owner token Control wrote to <home>/private/cli-owner-token. The token is never printed or logged.
+ */
+
+export class ControlError extends Error {
+ constructor(readonly status:number,readonly code:string,message:string,readonly details?:unknown){super(message);this.name='ControlError';}
+}
+export interface Endpoint {port:number;token:string|null;tokenProblem:string|null}
+
+/** Where Control listens for this home and the CLI token, if this account can read it. */
+export async function locateControl(home:string):Promise<Endpoint>{
+ const stored=await readPrivateConfig(home);
+ let token:string|null=null,tokenProblem:string|null=null;
+ try{token=(await new PrivateStore(join(home,'private')).get(cliTokenFile))?.trim()??null;if(!token)tokenProblem='CLI 토큰이 없습니다. Control이 이 기능 이전 버전이거나 아직 시작되지 않았습니다.';}
+ catch(error){tokenProblem='CLI 토큰을 읽지 못했습니다: '+(error instanceof Error?error.message:'알 수 없는 오류');}
+ return {port:stored.controlPort,token,tokenProblem};
+}
+
+interface RawResponse {status:number;body:string}
+function send(port:number,method:string,path:string,headers:Record<string,string>,body:string|undefined,timeoutMs:number):Promise<RawResponse>{
+ const {promise,resolve,reject}=Promise.withResolvers<RawResponse>();
+ const request=httpRequest({host:'127.0.0.1',port,method,path,headers:{...headers,...body!==undefined?{'content-type':'application/json','content-length':String(Buffer.byteLength(body))}:{}}},response=>{
+  const chunks:Buffer[]=[];let size=0;
+  response.on('data',(chunk:Buffer)=>{size+=chunk.length;if(size>16*1024*1024){request.destroy(new Error('응답이 너무 큽니다.'));return;}chunks.push(chunk);});
+  response.on('end',()=>resolve({status:response.statusCode??0,body:Buffer.concat(chunks).toString('utf8')}));
+  response.on('error',reject);
+ });
+ request.setTimeout(timeoutMs,()=>request.destroy(new Error('Control이 '+Math.round(timeoutMs/1000)+'초 안에 응답하지 않았습니다.')));
+ request.on('error',reject);
+ request.end(body);
+ return promise;
+}
+
+export class ControlClient {
+ constructor(readonly port:number,private token:string|null,readonly timeoutMs=30_000,private readonly home?:string){}
+ static async forHome(home:string){const endpoint=await locateControl(home);return {client:new ControlClient(endpoint.port,endpoint.token,30_000,home),endpoint};}
+ get hasToken(){return this.token!==null;}
+ /** Control writes a new token on every start: after a 401 (or with no token yet) the file is read again. True when it changed. */
+ private async renewToken():Promise<boolean>{
+  if(!this.home)return false;
+  const endpoint=await locateControl(this.home).catch(()=>null);
+  if(!endpoint?.token||endpoint.token===this.token||endpoint.port!==this.port)return false;
+  this.token=endpoint.token;return true;
+ }
+
+ /** GET /api/health without credentials: whether Control answers at all. */
+ async health():Promise<{ok:boolean;status:number;detail:string}>{
+  try{const response=await send(this.port,'GET','/api/health',{host:'127.0.0.1:'+this.port},undefined,5000);return {ok:response.status===200,status:response.status,detail:response.status===200?'응답함':'HTTP '+response.status};}
+  catch(error){return {ok:false,status:0,detail:error instanceof Error?error.message:'연결 실패'};}
+ }
+ /** GET /health/ready: 503 while Control reconciles or is paused for maintenance. */
+ async ready():Promise<{ok:boolean;status:number}>{
+  try{const response=await send(this.port,'GET','/health/ready',{host:'127.0.0.1:'+this.port},undefined,5000);return {ok:response.status===200,status:response.status};}
+  catch{return {ok:false,status:0};}
+ }
+ async call<T>(method:string,path:string,schema:z.ZodType<T>,body?:unknown,retried=false):Promise<T>{
+  if(!this.token&&!await this.renewToken())throw new ControlError(401,'no_token','CLI 토큰이 없습니다. Control이 실행 중인지, 이 기능이 포함된 버전인지 확인하세요 (agentos doctor).');
+  let response:RawResponse;
+  try{response=await send(this.port,method,path,{host:'127.0.0.1:'+this.port,authorization:'Bearer '+this.token,accept:'application/json'},body===undefined?undefined:JSON.stringify(body),this.timeoutMs);}
+  catch(error){throw new ControlError(0,'unreachable','Control(127.0.0.1:'+this.port+')에 연결하지 못했습니다: '+(error instanceof Error?error.message:'알 수 없는 오류'));}
+  if(response.status===401&&!retried&&await this.renewToken())return this.call(method,path,schema,body,true);
+  let data:unknown=null;
+  try{data=response.body?JSON.parse(response.body):null;}catch{/* not JSON */}
+  if(response.status<200||response.status>=300){
+   const error=z.object({error:z.object({code:z.string(),message:z.string(),details:z.unknown().optional()})}).safeParse(data);
+   if(response.status===404&&!error.success)throw new ControlError(404,'not_found','Control이 이 CLI 경로를 모릅니다(이전 버전). 업그레이드 후 다시 시도하세요.');
+   throw new ControlError(response.status,error.success?error.data.error.code:'http_'+response.status,error.success?error.data.error.message:'Control이 HTTP '+response.status+'로 답했습니다.',error.success?error.data.error.details:undefined);
+  }
+  return schema.parse(data);
+ }
+ overview(){return this.call('GET','/api/cli/overview',CliOverview);}
+ sessions(){return this.call('GET','/api/cli/sessions',z.object({items:z.array(NativeSessionSummary)}));}
+ createSession(title?:string){return this.call('POST','/api/cli/sessions',NativeSession,title?{title}:{});}
+ detail(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id),NativeSessionDetail);}
+ send(id:string,message:string,idempotencyKey='cli:'+randomUUID()){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/messages',NativeAccepted,{message,idempotencyKey});}
+ cancel(runId:string){return this.call('POST','/api/cli/runs/'+encodeURIComponent(runId)+'/cancel',z.unknown());}
+ resume(id:string,note?:string){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/resume',z.unknown(),note?{note}:{});}
+ side(message:string,sessionId?:string){return this.call('POST','/api/cli/side',NativeSideAnswer,{message,...sessionId?{sessionId}:{}});}
+ settings(){return this.call('GET','/api/cli/settings',CliSettings.extend({history:z.array(z.record(z.string(),z.unknown())).default([])}));}
+ setSetting(key:string,value:unknown,options:{confirm?:boolean;reason?:string}={}){return this.call('PUT','/api/cli/settings/'+encodeURIComponent(key),CliSettingResult,{value,...options.reason?{reason:options.reason}:{},...options.confirm?{confirm:true}:{}});}
+
+ /**
+  * Streams a session's events (replay after `after`, then live) until `signal` aborts or the connection ends. Resolves with the last
+  * seq seen, so a caller can reconnect without gaps.
+  */
+ async events(sessionId:string,after:number,onEvent:(event:NativeEvent)=>void,signal:AbortSignal):Promise<number>{
+  if(!this.token)await this.renewToken();
+  const {promise,resolve,reject}=Promise.withResolvers<number>();
+  if(!this.token){reject(new ControlError(401,'no_token','CLI 토큰이 없습니다.'));return promise;}
+  let last=after,buffer='';
+  const request=httpRequest({host:'127.0.0.1',port:this.port,method:'GET',path:'/api/cli/sessions/'+encodeURIComponent(sessionId)+'/events?after='+after,headers:{host:'127.0.0.1:'+this.port,authorization:'Bearer '+this.token,accept:'text/event-stream'}},(response:IncomingMessage)=>{
+   if(response.statusCode!==200){
+    const chunks:Buffer[]=[];response.on('data',(chunk:Buffer)=>chunks.push(chunk));
+    response.on('end',()=>{if(response.statusCode===401)void this.renewToken();let message='이벤트 스트림을 열지 못했습니다 (HTTP '+response.statusCode+').';try{message=(JSON.parse(Buffer.concat(chunks).toString('utf8')) as {error:{message:string}}).error.message;}catch{/* keep */}reject(new ControlError(response.statusCode??0,'stream_failed',message));});
+    return;
+   }
+   response.setEncoding('utf8');
+   response.on('data',(chunk:string)=>{
+    buffer+=chunk;
+    for(let end=buffer.indexOf('\n\n');end>=0;end=buffer.indexOf('\n\n')){
+     const block=buffer.slice(0,end);buffer=buffer.slice(end+2);
+     const type=/^event: (.*)$/m.exec(block)?.[1],data=block.split('\n').filter(line=>line.startsWith('data: ')).map(line=>line.slice(6)).join('\n');
+     if(type!=='native'||!data)continue;
+     try{const event=NativeEvent.parse(JSON.parse(data));if(event.seq>last){last=event.seq;onEvent(event);}}catch{/* an event this CLI does not understand is skipped */}
+    }
+   });
+   response.on('end',()=>resolve(last));
+   response.on('error',()=>resolve(last));
+  });
+  request.on('error',error=>{if(signal.aborted)resolve(last);else reject(new ControlError(0,'unreachable',error.message));});
+  signal.addEventListener('abort',()=>{request.destroy();resolve(last);},{once:true});
+  request.end();
+  return promise;
+ }
+}

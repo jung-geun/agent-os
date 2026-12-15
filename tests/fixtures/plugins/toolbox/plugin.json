@@ -1,0 +1,14 @@
+{
+  "format": "agentos-plugin/1",
+  "id": "toolbox",
+  "name": "Toolbox",
+  "version": "0.2.0",
+  "publisher": "agentos",
+  "engines": { "agentos": ">=0.1.0" },
+  "capabilities": ["agent.tools"],
+  "server": { "entry": "./server.ts" },
+  "tools": [
+    { "name": "toolbox_read", "roles": ["main", "task"], "risk": "read" },
+    { "name": "toolbox_exec", "roles": ["main"], "risk": "exec" }
+  ]
+}

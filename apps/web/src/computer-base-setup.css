@@ -1,0 +1,6 @@
+.computer-base-setup{display:grid;gap:12px;min-width:0;overflow-wrap:anywhere;padding-block:16px;border-top:1px solid var(--border)}
+.computer-base-setup h3,.computer-base-setup h4,.computer-base-setup p{margin:0}
+.computer-base-setup>button{justify-self:start}
+.computer-base-progress{display:grid;gap:8px}
+.computer-base-progress progress{width:100%;height:8px;accent-color:var(--accent)}
+.computer-base-screen{margin:0}

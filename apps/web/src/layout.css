@@ -1,0 +1,92 @@
+.window-page{min-width:0;min-height:100%;background:var(--surface)}
+.window-page>.workspace{width:100%;max-width:none;padding:18px 22px 32px}
+/* Window design tokens, shared by every app window (Shell pages and the apps that draw their own frame: Docker, the agent's
+ * computer): an 18px page title, 16px section headings below it, 14px body text, 18/22px window padding. */
+.page-header h1{margin:0;font-size:18px;letter-spacing:-.02em}
+/* :where keeps these at element specificity: an app's own heading rule (a card label, a group caption) still wins. */
+:where(.window-page) h2{font-size:16px;line-height:1.4;letter-spacing:-.01em}
+:where(.window-page) h3{font-size:14px}
+.workspace section{margin-top:28px}
+.workspace>section{margin-top:0}
+.workspace>section+section{margin-top:28px}
+.workspace section>h2{margin-top:0}
+.workspace section>p{max-width:78ch}
+.facts{display:grid;grid-template-columns:160px minmax(0,1fr);gap:10px 22px}
+.facts dt{color:var(--muted)}
+.facts dd{margin:0;overflow-wrap:anywhere}
+.settings-form{max-width:520px}
+.limit-form{max-width:780px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.limit-form button{justify-self:start}
+/* Long identifiers (hashes, paths, ids) wrap inside their own box instead of widening the window; a fieldset may shrink like any box. */
+:where(.window-page) :is(code,small){overflow-wrap:anywhere}
+:where(.window-page) :is(p,li,dd){overflow-wrap:break-word}
+:where(.window-page) fieldset{min-width:0}
+.secondary{color:var(--accent);background:transparent;border-color:var(--border)}
+.secondary:hover{background:#eaf1f8}
+/* Data tables, shared by every window. Headers and short values stay on one line and words are never split per character, so a
+ * long column cannot squeeze the others into slivers; long free text opts in with .cell-wide, codes break inside their own column.
+ * .table-stack turns rows into labelled cards in a narrow window (each td carries data-label). */
+.table-scroll{overflow-x:auto;max-width:100%;margin-top:20px}
+.table-scroll table{min-width:560px}
+.table-scroll :is(th,td){overflow-wrap:break-word;word-break:keep-all}
+.table-scroll th{white-space:nowrap}
+.table-scroll td code,.table-scroll td small{overflow-wrap:anywhere;word-break:normal;white-space:normal}
+.table-scroll td.cell-wide>:is(small,code){display:block}
+.nowrap,.table-scroll td.nowrap,.table-scroll .nowrap{white-space:nowrap}
+.table-scroll td.cell-wide{min-width:16em}
+.table-scroll td :is(button,.badge,.market-state,.market-health){white-space:nowrap;word-break:keep-all}
+.table-scroll td button{min-height:34px;padding:5px 12px;font-size:13px}
+.table-scroll td>button+button,.table-scroll td>button+label,.table-scroll td>label+button{margin-left:6px}
+.cell-title{display:block;font-weight:600;overflow-wrap:anywhere;word-break:normal}
+.cell-source{display:block}
+.cell-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.cell-check{display:inline-flex;align-items:center;gap:6px;font-weight:400;white-space:nowrap}
+.cell-check input{margin:0}
+.cell-tags{display:flex;flex-wrap:wrap;gap:4px;margin:0;padding:0;list-style:none;min-width:10em}
+.cell-tags code{display:inline-block;padding:1px 6px;border:1px solid var(--border);border-radius:4px;background:#f6f8fa;white-space:nowrap;overflow-wrap:normal}
+/* A table with .table-stack becomes one labelled card per row when the window is narrow (600px; .table-stack-early: 760px for
+ * tables with many columns). Each td carries data-label; the row's title cell (.cell-wide) spans the card without a label. */
+@container app-window (max-width:760px){
+ .table-scroll>table.table-stack-early{min-width:0}
+ .table-stack-early thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .table-stack-early,.table-stack-early tbody,.table-stack-early tr,.table-stack-early td{display:block;width:100%}
+ .table-stack-early tr{border:1px solid var(--border);border-radius:8px;padding:4px 14px;margin-bottom:12px;background:var(--surface)}
+ .table-stack-early td{position:relative;min-width:0;max-width:none;padding:9px 0 9px 8.5em;border-bottom:1px solid #e8edf2;white-space:normal}
+ .table-stack-early td.cell-wide{min-width:0;padding-left:0}
+ .table-stack-early td:last-child{border-bottom:0}
+ .table-stack-early td::before{content:attr(data-label);position:absolute;left:0;top:9px;width:7.5em;color:var(--muted);font-size:12px;font-weight:600;line-height:1.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .table-stack-early td.cell-wide::before,.table-stack-early td:not([data-label])::before{content:none}
+ .table-stack-early td:not([data-label]){padding-left:0}
+}
+@container app-window (max-width:600px){
+ .table-scroll>table.table-stack,table.table-stack{min-width:0}
+ .table-stack thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .table-stack caption{display:block;text-align:left}
+ .table-stack,.table-stack tbody,.table-stack tr,.table-stack td{display:block;width:100%}
+ .table-stack tr{border:1px solid var(--border);border-radius:8px;padding:4px 14px;margin-bottom:12px;background:var(--surface)}
+ .table-stack td{position:relative;min-width:0;max-width:none;padding:9px 0 9px 8.5em;border-bottom:1px solid #e8edf2;white-space:normal}
+ .table-stack td.cell-wide{min-width:0;padding-left:0}
+ .table-stack td:last-child{border-bottom:0}
+ .table-stack td::before{content:attr(data-label);position:absolute;left:0;top:9px;width:7.5em;color:var(--muted);font-size:12px;font-weight:600;line-height:1.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .table-stack td.cell-wide::before,.table-stack td:not([data-label])::before{content:none}
+ .table-stack td:not([data-label]){padding-left:0}
+}
+.empty{padding:20px 0;color:var(--muted)}
+.page-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px}
+.page-actions :is(button,select){font-size:14px}
+.toolbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
+.toolbar label{flex:1;min-width:180px}
+textarea{min-height:120px;resize:vertical}
+.stack{display:grid;gap:20px}
+.tabs{display:flex;gap:4px;overflow:auto;border-bottom:1px solid var(--border)}
+.tabs button{border:0;border-radius:0;background:transparent;color:var(--muted);white-space:nowrap}
+.tabs button[aria-selected=true]{color:var(--accent);box-shadow:inset 0 -2px var(--accent)}
+.mono{font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px}
+.badge{display:inline-block;padding:3px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;white-space:nowrap}
+.danger{color:var(--error);border-color:var(--error);background:transparent}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,.55fr);gap:28px}
+.log-stream{white-space:pre-wrap;overflow-wrap:anywhere;max-height:65dvh;overflow:auto}
+.terminal-host{min-height:420px;background:#141b17;padding:8px}
+.field-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+@media(max-width:700px){.window-page>.workspace{padding:16px 14px 28px}.limit-form{grid-template-columns:1fr}.facts{grid-template-columns:1fr;gap:6px}.facts dd{margin-bottom:12px}.terminal-host{min-height:340px}.page-header{gap:14px;align-items:start;flex-wrap:wrap}.split{grid-template-columns:1fr}}
+@container app-window (max-width:700px){.window-page>.workspace{padding:16px 14px 28px}.limit-form{grid-template-columns:1fr}.facts{grid-template-columns:1fr;gap:6px}.facts dd{margin-bottom:12px}.page-header{gap:14px;align-items:start;flex-wrap:wrap}.split{grid-template-columns:1fr}}

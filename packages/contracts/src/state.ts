@@ -1,0 +1,4 @@
+import {AppError,terminalStates,type RunState} from './index.ts';
+const transitions:Record<RunState,readonly RunState[]>={queued:['provisioning','cancelled'],provisioning:['running','cancelling','failed','interrupted'],running:['waiting_child','waiting_approval','cancelling','succeeded','failed','interrupted'],waiting_child:['running','cancelling','failed','interrupted'],waiting_approval:['running','cancelling','failed','interrupted'],cancelling:['cancelled','interrupted'],succeeded:[],failed:[],cancelled:[],interrupted:[]};
+export function assertRunTransition(from:RunState,to:RunState):void{if(from===to)return;if(!transitions[from].includes(to))throw new AppError('invalid_run_transition','Cannot transition '+from+' to '+to,409);}
+export function isTerminal(state:RunState):boolean{return terminalStates.includes(state);}

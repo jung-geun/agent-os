@@ -1,0 +1,8 @@
+# /usr/lib/sysusers.d/agentos-os.conf — accounts of the AgentOS OS edition (systemd-sysusers creates them on boot when missing).
+# Ids are pinned (Containerfile ARG AGENTOS_UID/KIOSK_UID): the host bridge binary in /usr/lib/agentos/app must be owned by
+# the uid that runs it, so uid drift would stop AgentOS. https://bootc.dev/bootc/building/bootc-users-and-groups.7.html
+#Type Name           ID              GECOS                     Home directory          Shell
+u     agentos        @AGENTOS_UID@   "AgentOS service"         /var/lib/agentos        /usr/sbin/nologin
+u     agentos-kiosk  @KIOSK_UID@     "AgentOS kiosk session"   /var/lib/agentos-kiosk  /bin/bash
+# AgentOS drives the Docker engine (sandboxes, browser sandbox) through /run/docker.sock.
+m     agentos        docker

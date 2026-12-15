@@ -1,0 +1,331 @@
+import {Fragment,useId,useMemo,useState,type FormEvent,type ReactNode} from 'react';
+import {nativeTerminalStates,type NativeAttachment,type NativeQuestion,type NativeTodo,type NativeRole,type NativeRun} from '@agent-os/contracts/native-agent';
+import {Pictures} from './agent-chat-attachments.tsx';
+import {OwnerText,SpokenAnswer} from './agent-chat-voice.tsx';
+import type {AsyncAskView,RunView,ToolStep} from './task-console-model.ts';
+import {answerText,audienceNote,surveyAnswerText,attemptLabel,chatItems,collectSources,isLiveState,runStopped,runTodos,formatElapsed,sourceCount,threadState,todoStatus,toolLabel,workSummary,type Block,type Inline,type WorkStep} from './agent-chat-model.ts';
+import {thinkingTail,toolIcons,toolOutcome} from '@agent-os/contracts/native-activity';
+import {ThinkingBlock,useShowThinking} from './agent-chat-thinking.tsx';
+import {subAgentTitle,toolCount} from './agent-chat-tasks.ts';
+import {parseMarkdown} from './agent-chat-model.ts';
+import {formatTime} from './agent-ui.tsx';
+import {CompactionNotice} from './agent-chat-compaction.tsx';
+import {ResumeControl} from './agent-chat-resume.tsx';
+import {WorktreeLine} from './agent-chat-worktree.tsx';
+import './agent-chat-failover.css';
+
+// A sub-agent may search, code, analyse or anything else: the web never names it after its internal role.
+export const roleNames:Record<NativeRole,string>={main:'에이전트',coding:'하위 에이전트',task:'하위 에이전트'};
+const avatarLetters:Record<'owner'|'main',string>={owner:'나',main:'A'};
+const subAgent=(who:NativeRole|'owner')=>who!=='owner'&&who!=='main';
+const pretty=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,null,2)??'';
+
+function Inlines({items}:{items:Inline[]}):ReactNode{
+ return items.map((item,index)=>{
+  switch(item.type){
+   case 'text':return <Fragment key={index}>{item.text}</Fragment>;
+   case 'code':return <code key={index}>{item.text}</code>;
+   case 'strong':return <strong key={index}><Inlines items={item.children}/></strong>;
+   case 'link':return <a key={index} href={item.href} target="_blank" rel="noopener noreferrer">{item.text}</a>;
+  }
+ });
+}
+function BlockView({block}:{block:Block}){
+ switch(block.type){
+  case 'paragraph':return <p><Inlines items={block.inline}/></p>;
+  case 'heading':{const Tag=(['h3','h3','h4','h5'] as const)[block.level-1]!;return <Tag><Inlines items={block.inline}/></Tag>;}
+  case 'list':{const Tag=block.ordered?'ol':'ul';return <Tag>{block.items.map((item,index)=><li key={index}><Inlines items={item}/></li>)}</Tag>;}
+  case 'quote':return <blockquote><Inlines items={block.inline}/></blockquote>;
+  case 'code':return <pre className="chat-code"><code>{block.text}</code></pre>;
+  case 'rule':return <hr/>;
+  case 'table':return <div className="chat-table-wrap" tabIndex={0} role="region" aria-label="표"><table className="chat-table">
+   <thead><tr>{block.header.map((cell,index)=><th key={index} scope="col" style={{textAlign:block.align[index]??undefined}}><Inlines items={cell}/></th>)}</tr></thead>
+   <tbody>{block.rows.map((row,r)=><tr key={r}>{row.map((cell,index)=><td key={index} style={{textAlign:block.align[index]??undefined}}><Inlines items={cell}/></td>)}</tr>)}</tbody>
+  </table></div>;
+ }
+}
+/** Model output as formatted text. Only plain elements are produced; nothing from the model is ever HTML. */
+export function Markdown({text}:{text:string}){
+ return <div className="chat-markdown">{parseMarkdown(text).map((block,index)=><BlockView key={index} block={block}/>)}</div>;
+}
+
+/** `name` (a Discord sender) puts its first letter in place of the default one. */
+/** A sub-agent (any role) shares one neutral robot mark. */
+export function Avatar({who,name}:{who:NativeRole|'owner';name?:string|null}){
+ if(subAgent(who))return <span className="chat-avatar" data-who="sub" aria-hidden="true"><svg viewBox="0 0 20 20" width="60%" height="60%"><path d="M10 2.5v2.5M5.5 6.5h9a2 2 0 0 1 2 2v5.5a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2zM1.5 10v2.5M18.5 10v2.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/><circle cx="7.6" cy="10.8" r="1.25" fill="currentColor"/><circle cx="12.4" cy="10.8" r="1.25" fill="currentColor"/></svg></span>;
+ const letter=avatarLetters[who as 'owner'|'main'];
+ return <span className="chat-avatar" data-who={who} aria-hidden="true">{name?Array.from(name.trim())[0]?.toUpperCase()??letter:letter}</span>;
+}
+export function StatePill({state}:{state:NativeRun['state']|null}){
+ const {label,tone}=threadState(state);
+ return <span className="chat-pill" data-tone={tone}>{tone==='live'&&<i className="chat-dot"/>}{label}</span>;
+}
+
+/** The instruction a run started from: the owner's for a main run, the parent agent's for a sub-agent. */
+export function OwnerMessage({run,from='owner'}:{run:NativeRun;from?:NativeRole|'owner'}){
+ if(!run.prompt)return null;
+ return <article className="chat-message">
+  <Avatar who={from} name={from==='owner'?run.sender:null}/>
+  <div className="chat-message-body">
+   <header><strong>{from==='owner'?run.sender??'소유자':roleNames[from]}</strong>{from==='owner'&&run.sender&&<small className="chat-channel-tag">Discord</small>}<time dateTime={run.createdAt}>{formatTime(run.createdAt)}</time></header>
+   {/* Voice messages show their player and transcript (agent-chat-voice.tsx); the rest are pictures and files. */}
+   <OwnerText prompt={run.prompt} attachments={from==='owner'?run.attachments:undefined}/>
+   <Pictures items={run.attachments?.filter(item=>from!=='owner'||!item.mimeType.startsWith('audio/'))}/>
+  </div>
+ </article>;
+}
+
+// Pictures and files sent with a message: see agent-chat-attachments.tsx.
+export {Pictures};
+
+/** A command's input as typed (`$ npm test`, then any other fields); any other tool's input as pretty JSON. */
+function inputText(step:ToolStep){
+ const input=typeof step.input==='object'&&step.input!==null?step.input as Record<string,unknown>:null;
+ if(step.name!=='exec'||typeof input?.command!=='string')return pretty(step.input);
+ const {command,...rest}=input;
+ return '$ '+command+(Object.keys(rest).length?'\n\n'+pretty(rest):'');
+}
+/**
+ * One tool call: its icon, name and key argument, how long it has run (live) or took, and a command's exit status. Opened (click or
+ * Enter) it shows the whole input and the result; a failed call is highlighted and open from the start.
+ */
+function ToolRow({step,nowMs,childTitle}:{step:ToolStep;nowMs:number;childTitle?:(runId:string)=>string|undefined}){
+ const [open,setOpen]=useState(step.state==='failed'),{verb,detail}=toolLabel(step,childTitle?{childTitle}:{}),more=useId();
+ const started=step.startedAt?Date.parse(step.startedAt):Number.NaN;
+ const time=step.state==='running'?'실행 중'+(Number.isFinite(started)?' · '+formatElapsed(started,Math.max(started,nowMs)):''):step.durationMs!=null?formatElapsed(0,step.durationMs):step.state==='failed'?'실패':'완료';
+ const status=step.name==='exec'&&step.state!=='running'?toolOutcome('exec',step.summary,false,step.exitCode):'';
+ return <li className="chat-tool" data-state={step.state}>
+  <button type="button" aria-expanded={open} aria-controls={open?more:undefined} onClick={()=>setOpen(value=>!value)}>
+   <i className="chat-tool-mark" aria-hidden="true"/>
+   <span className="chat-tool-icon" aria-hidden="true">{toolIcons[step.name]??'🔧'}</span>
+   <strong>{verb}</strong>
+   {detail&&<span className="chat-tool-detail">{detail}</span>}
+   {step.state==='failed'&&<span className="chat-tool-failed">실패</span>}
+   <small>{time}{status&&' · '+status}</small>
+  </button>
+  {open&&<div className="chat-tool-more" id={more}>
+   {step.input!==undefined&&<><span className="chat-tool-label">입력</span><pre tabIndex={0} aria-label={verb+' 입력'}>{inputText(step)}</pre></>}
+   {step.state!=='running'&&<><span className="chat-tool-label">{step.state==='failed'?'오류':'결과'}</span><pre tabIndex={0} aria-label={verb+(step.state==='failed'?' 오류':' 결과')}>{step.summary||'(출력 없음)'}</pre></>}
+  </div>}
+ </li>;
+}
+
+/**
+ * Consecutive tool calls and the reasoning between them (the 작업 내역 timeline). Open while the run works so it can be followed;
+ * folded once the run is over, unless something failed. `latestThinking` is the run's newest reasoning: open while the run works.
+ */
+function WorkGroup({steps:all,live,nowMs,childTitle,latestThinking}:{steps:WorkStep[];live:boolean;nowMs:number;childTitle?:(runId:string)=>string|undefined;latestThinking?:string|undefined}){
+ const showThinking=useShowThinking(),steps=showThinking?all:all.filter(step=>step.kind==='tool');
+ const [choice,setChoice]=useState<boolean>(),failed=steps.some(step=>step.kind==='tool'&&step.state==='failed'),open=choice??(live||failed);
+ if(!steps.length)return null;
+ return <section className="chat-work" data-open={open}>
+  <button type="button" className="chat-work-head" aria-expanded={open} onClick={()=>setChoice(!open)}>
+   <span aria-hidden="true">{open?'▾':'▸'}</span>{live&&steps.some(step=>step.kind==='tool'?step.state==='running':step.live)&&<i className="chat-dot"/>}<strong>작업 내역</strong><small>{workSummary(steps)}</small>
+  </button>
+  {open&&<ol>{steps.map(step=>step.kind==='thinking'
+   ?<ThinkingBlock key={step.id} step={step} expanded={live&&step.id===latestThinking}/>
+   :<ToolRow key={step.id} step={step} nowMs={nowMs} {...childTitle?{childTitle}:{}}/>)}</ol>}
+ </section>;
+}
+
+function latestActivity(view:RunView){
+ const last=view.timeline.at(-1);
+ if(view.streaming)return '답변 작성 중…';
+ if(last?.kind==='thinking')return last.hidden?'💭 생각 중':'💭 '+(thinkingTail(last.text,100)||'생각 중');
+ if(last?.kind==='tool'){const {verb,detail}=toolLabel(last);return detail?`${verb} · ${detail}`:verb;}
+ if(last?.kind==='text')return last.text.replace(/\s+/g,' ').slice(0,100);
+ return '';
+}
+/**
+ * A child agent started from the message above, while it is queued or running: its state at a glance; its full record is its
+ * own sub-session. Once it finishes it leaves the conversation for the task list (태스크).
+ */
+function SubSessionCard({view,title,onOpen}:{view:RunView;title:string;onOpen:(sessionId:string)=>void}){
+ const {run}=view,tools=toolCount(view),activity=latestActivity(view),works=attemptLabel(view.attempt);
+ return <button type="button" className="chat-thread-card" data-state={run.state} onClick={()=>onOpen(run.sessionId)}>
+  <span className="chat-thread-rail" aria-hidden="true"/>
+  <span className="chat-thread-main">
+   <span className="chat-thread-top"><Avatar who={run.role}/><strong>{roleNames[run.role]}</strong><StatePill state={run.state}/>{works&&<small className="chat-thread-model" title={'이 하위 에이전트의 모델 · 추론 강도 · 등급'}>{works}</small>}<small>도구 {tools}개</small></span>
+   <span className="chat-thread-prompt" title={run.prompt||undefined}>{title}</span>
+   {activity&&<span className="chat-thread-activity">{activity}</span>}
+  </span>
+  <span className="chat-thread-open">하위 세션 열기 ›</span>
+ </button>;
+}
+
+const todoMarks={pending:'대기',in_progress:'진행 중',completed:'완료',stopped:'끝내지 못함'} as const;
+/**
+ * The agent's plan for this run, as it last wrote it, with a round mark per item: white waiting, orange in progress (it
+ * turns while the run works), green done, red left open by a run that failed, was cancelled or was interrupted.
+ */
+function TodoCard({todos,live,stopped,inline=false}:{todos:NativeTodo[];live:boolean;stopped:boolean;inline?:boolean}){
+ const done=todos.filter(todo=>todo.status==='completed').length;
+ // On a wide window the list lives in the corner (TodoDock); this one is for narrow windows.
+ return <section className="chat-todos" data-inline={inline||undefined} aria-label="할 일 목록">
+  <header><strong>할 일</strong><small>{done}/{todos.length} 완료</small></header>
+  <ol>{todos.map((todo,index)=>{
+   const status=todoStatus(todo,stopped);
+   return <li key={index} data-status={status} data-live={live||undefined}>
+    <i className="chat-todo-mark" data-status={status} aria-hidden="true"/><span>{todo.content}</span><span className="chat-sr"> ({todoMarks[status]})</span>
+   </li>;
+  })}</ol>
+ </section>;
+}
+
+/**
+ * The same list for a wide window: a small pill under the title, right-aligned and in the flow, so it never covers the conversation.
+ * Closed it says how many items are done and how many run; open it lists every item with its state in a panel over the page.
+ * `stopped`: the run failed, was cancelled or was interrupted, so open items are shown as not finished.
+ */
+export function TodoDock({todos,live,stopped}:{todos:NativeTodo[];live:boolean;stopped:boolean}){
+ const [open,setOpen]=useState(false),shown=todos.map(todo=>todoStatus(todo,stopped)),done=shown.filter(status=>status==='completed').length;
+ const running=shown.filter(status=>status==='in_progress').length,left=shown.filter(status=>status==='stopped').length;
+ const lead=running?'in_progress':left?'stopped':done===todos.length?'completed':'pending';
+ return <details className="chat-todo-dock" open={open} onToggle={event=>setOpen(event.currentTarget.open)} data-live={live&&running>0||undefined}>
+  <summary aria-label={`할 일 ${todos.length}개 중 ${done}개 완료${running?`, ${running}개 진행 중`:''}${left?`, ${left}개 끝내지 못함`:''}`}>
+   <i className="chat-todo-mark" data-status={lead} aria-hidden="true"/>
+   <strong>할 일</strong><span className="chat-todo-count">{done}/{todos.length}</span>
+   {running>0&&<span className="chat-todo-badge" data-status="in_progress">진행 중 {running}</span>}
+   {left>0&&<span className="chat-todo-badge" data-status="stopped">끝내지 못함 {left}</span>}
+   <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
+  </summary>
+  <div className="chat-todo-panel">
+   <span className="chat-todo-bar" role="meter" aria-label="할 일 진행" aria-valuemin={0} aria-valuemax={todos.length} aria-valuenow={done}><i style={{width:Math.round(done/todos.length*100)+'%'}}/></span>
+   <ol>{todos.map((todo,index)=><li key={index} data-status={shown[index]}>
+    <i className="chat-todo-mark" data-status={shown[index]} aria-hidden="true"/><span>{todo.content}</span><small>{todoMarks[shown[index]!]}</small>
+   </li>)}</ol>
+  </div>
+ </details>;
+}
+
+const kindHints={text:'직접 입력',single:'하나 선택',multi:'여러 개 선택',poll:'투표',survey:'설문'} as const;
+/**
+ * A question the agent asked. While it waits (`onAnswer` given) the owner answers here: a click on a choice sends it at once,
+ * ticked choices and typed answers go with the send button. Otherwise it stays as a record and the answer is the message below.
+ * A poll is answered here as the owner's own vote (one choice, or several when it allows them), a survey with its small form;
+ * the note says how chat channels collect them from several people.
+ */
+function QuestionCard({question,onAnswer,sending,error,uncertain=false,status}:{question:NativeQuestion;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;/** A question asked while the run went on (ask_user wait:false): where it stands ("작업은 계속됩니다", "답변함 · 작업에 전달됨"). */status?:string}){
+ const [chosen,setChosen]=useState<string[]>([]),[other,setOther]=useState(''),[fields,setFields]=useState<string[]>([]),base=useId();
+ const kind=question.kind==='poll'?question.multiple?'multi':'single':question.kind;
+ const options=question.options??[],open=onAnswer!==undefined&&!sending,typed=kind==='text'||question.allowOther===true;
+ const survey=question.fields??[],note=audienceNote(question);
+ const ready=kind==='survey'?survey.every((field,index)=>field.optional||(fields[index]??'').trim()!==''):kind==='multi'?chosen.length>0||other.trim()!=='':other.trim()!=='';
+ function submit(event:FormEvent){
+  event.preventDefault();
+  if(open&&ready)onAnswer?.(kind==='survey'?surveyAnswerText(question,fields):answerText(question,kind==='multi'?chosen:[],other));
+ }
+ return <form className="chat-ask" data-open={onAnswer!==undefined||undefined} onSubmit={submit}>
+  <fieldset disabled={!open}>
+   <legend><span className="chat-ask-kind">{kindHints[question.kind]}<span className="chat-sr">: </span></span>{question.question}</legend>
+   {status&&<p className="chat-ask-live" role="status">{status}</p>}
+   {note&&<p className="chat-muted chat-ask-note">{note}</p>}
+   {kind==='single'&&<ul className="chat-ask-options">
+    {options.map(option=><li key={option.label}><button type="button" className="chat-ask-option" onClick={()=>{if(open)onAnswer?.(answerText(question,[option.label],''));}}>
+     <strong>{option.label}</strong>{option.description&&<span>{option.description}</span>}
+    </button></li>)}
+   </ul>}
+   {kind==='multi'&&!onAnswer&&<ul className="chat-ask-options">{options.map(option=><li key={option.label}><span className="chat-ask-option"><span><strong>{option.label}</strong>{option.description&&<span>{option.description}</span>}</span></span></li>)}</ul>}
+   {kind==='multi'&&onAnswer&&<ul className="chat-ask-options">
+    {options.map((option,index)=><li key={option.label}><label className="chat-ask-option" htmlFor={base+index}>
+     <input id={base+index} type="checkbox" checked={chosen.includes(option.label)} onChange={event=>setChosen(list=>event.target.checked?[...list,option.label]:list.filter(label=>label!==option.label))}/>
+     <span><strong>{option.label}</strong>{option.description&&<span>{option.description}</span>}</span>
+    </label></li>)}
+   </ul>}
+   {kind==='survey'&&<div className="chat-ask-fields">
+    {survey.map((field,index)=><label key={index} className="chat-ask-field" htmlFor={base+'f'+index}>
+     <span>{field.label}{field.optional&&<span className="chat-muted"> (선택)</span>}</span>
+     {field.long
+      ?<textarea id={base+'f'+index} rows={3} maxLength={1500} value={fields[index]??''} placeholder={field.hint} onChange={event=>{const value=event.target.value;setFields(list=>{const next=[...list];next[index]=value;return next;});}}/>
+      :<input id={base+'f'+index} type="text" maxLength={300} value={fields[index]??''} placeholder={field.hint} onKeyDown={event=>{if(event.key==='Enter'&&event.nativeEvent.isComposing)event.preventDefault();}} onChange={event=>{const value=event.target.value;setFields(list=>{const next=[...list];next[index]=value;return next;});}}/>}
+    </label>)}
+   </div>}
+   {open&&(typed||kind==='multi'||kind==='survey')&&<div className="chat-ask-answer">
+    {typed&&<input type="text" maxLength={2000} value={other} onChange={event=>setOther(event.target.value)}
+     onKeyDown={event=>{if(event.key==='Enter'&&event.nativeEvent.isComposing)event.preventDefault();}} aria-label={kind==='text'?'답변':'직접 입력'}
+     placeholder={question.placeholder??(kind==='text'?'답변을 입력하세요':'목록에 없으면 직접 입력')}/>}
+    <button type="submit" disabled={!ready}>{kind==='multi'?'선택 보내기':kind==='survey'?'응답 보내기':'답변 보내기'}</button>
+   </div>}
+   {sending&&<p className="chat-muted chat-ask-note" role="status">답변을 보내는 중…</p>}
+   {error&&<p className="chat-error" role="alert">{error}{uncertain&&' 전달 여부를 확인하지 못했습니다. 같은 답을 다시 보내면 같은 요청으로 처리되어 두 번 전달되지 않습니다.'}</p>}
+  </fieldset>
+ </form>;
+}
+
+const promptTitle=(view:RunView)=>subAgentTitle(null,view.run.prompt);
+/** Sends the answer to a question asked without waiting; `answered` are the steps answered from this window (until the server says so). */
+export interface LiveAnswers {send:(stepId:string,text:string)=>void;answered:ReadonlySet<string>;sending:boolean;error:string;uncertain:boolean}
+function liveAskStatus(ask:AsyncAskView,terminal:boolean,sent:boolean):string{
+ if(ask.state==='answered')return ask.delivered==='next'?'✅ 답변함 · 다음 작업으로 이어짐':'✅ 답변함 · 작업에 전달됨';
+ if(sent)return '답변을 보냈습니다 · 작업에 전달하는 중…';
+ return (terminal?'⏳ 답을 기다립니다 · 답하면 이어서 진행합니다':'⏳ 답을 기다리는 동안 작업은 계속됩니다 · 답하면 진행 중인 작업에 전달됩니다')+(ask.refused?' (요청자가 아닌 사람의 답 '+ask.refused+'건은 받지 않았습니다)':'');
+}
+/** "질문 대기 1 · 백그라운드 작업 2": what goes on beside the run (native-async.ts); '' when nothing does. */
+export function asyncSummary(view:RunView,terminal:boolean):string{
+ const asks=Object.values(view.asks??{}).filter(ask=>ask.state==='waiting').length,jobs=terminal?0:(view.jobs??[]).filter(job=>job.state==='running').length;
+ return [asks?'질문 대기 '+asks:'',jobs?'백그라운드 작업 '+jobs:''].filter(Boolean).join(' · ');
+}
+export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf=promptTitle,onAnswer,sending=false,answerError='',answerUncertain=false,resumable=false,live}:{view:RunView;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks?:()=>void;titleOf?:(view:RunView)=>string;onAnswer?:(text:string)=>void;sending?:boolean;answerError?:string;answerUncertain?:boolean;/** The newest run of its session ended without finishing: offer "이어서 진행" (agent-chat-resume.tsx). */resumable?:boolean;
+ /** Answers to questions asked without waiting (ask_user wait:false), by their step: sent like a message, they go into the working run. */live?:LiveAnswers}){
+ const {run}=view,terminal=nativeTerminalStates.includes(run.state),items=chatItems(view.timeline),todos=useMemo(()=>runTodos(view.timeline),[view.timeline]);
+ const sources=useMemo(()=>collectSources([view]),[view]),searches=sources.visits.filter(visit=>visit.kind==='search').length,total=sourceCount(sources);
+ const startedAt=Date.parse(run.startedAt??run.createdAt),endedAt=run.finishedAt?Date.parse(run.finishedAt):nowMs;
+ const finished=view.children.filter(child=>!isLiveState(child.run.state)).length,failed=view.children.filter(child=>child.run.state==='failed'||child.run.state==='interrupted').length;
+ const asyncLine=asyncSummary(view,terminal);
+ const showThinking=useShowThinking(),lastTool=view.timeline.at(-1),waiting=!terminal&&!view.streaming&&!(lastTool?.kind==='tool'&&lastTool.state==='running')&&!(showThinking&&lastTool?.kind==='thinking'&&lastTool.live);
+ // wait_agent and cancel_agent name the children they act on by title; the newest reasoning stays open while the run works.
+ const childTitles=useMemo(()=>new Map(view.children.map(child=>[child.run.id,titleOf(child)])),[view.children,titleOf]),childTitle=(id:string)=>childTitles.get(id);
+ const latestThinking=view.timeline.findLast(step=>step.kind==='thinking')?.id;
+ return <article className="chat-message chat-agent" data-state={run.state}>
+  <Avatar who={run.role}/>
+  <div className="chat-message-body">
+   <header>
+    <strong>{roleNames[run.role]}</strong><StatePill state={run.state}/>
+    <time dateTime={run.createdAt}>{formatTime(run.createdAt)}</time>
+    {!terminal&&<button type="button" className="chat-link-button" onClick={()=>onCancel(run.id)}>취소</button>}
+   </header>
+   {items.map((item,index)=>item.kind==='say'
+    ?<div key={item.step.id} className="chat-say" data-final={index===items.length-1&&terminal||undefined}><Markdown text={item.step.text}/></div>
+    :item.kind==='steer'
+     ?<div key={item.step.id} className="chat-steer">
+      {/* What the owner typed while the run worked: shown as their input, as it was entered. */}
+      <header><Avatar who="owner" name={item.step.sender}/><strong>{item.step.sender??'소유자'}</strong>{item.step.sender&&<small className="chat-channel-tag">Discord</small>}{item.step.at&&<time dateTime={item.step.at}>{formatTime(item.step.at)}</time>}</header>
+      <p>{item.step.text}</p><Pictures items={item.step.attachments}/>
+     </div>
+     :item.kind==='compaction'
+     ?<CompactionNotice key={item.step.id} step={item.step}/>
+     :item.kind==='notice'
+     ?<p key={item.step.id} className="chat-failover" role="status" title={item.step.detail}>{item.step.text}<time dateTime={item.step.at}>{formatTime(item.step.at)}</time></p>
+     :item.kind==='ask'
+     ?view.asks?.[item.step.id]
+      ?<QuestionCard key={item.step.id} question={item.question} status={liveAskStatus(view.asks[item.step.id]!,terminal,live?.answered.has(item.step.id)??false)} {...view.asks[item.step.id]!.state==='waiting'&&live&&!live.answered.has(item.step.id)?{onAnswer:(text:string)=>live.send(item.step.id,text),sending:live.sending,error:live.error,uncertain:live.uncertain}:{sending:false,error:''}}/>
+      :<QuestionCard key={item.step.id} question={item.question} {...index===items.length-1?{onAnswer,sending,error:answerError,uncertain:answerUncertain}:{sending:false,error:''}}/>
+     :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking}/>)}
+   {view.streaming&&<div className="chat-say chat-streaming" aria-live="polite"><Markdown text={view.streaming}/></div>}
+   {run.role==='main'&&run.state==='succeeded'&&<SpokenAnswer runId={run.id} sessionId={run.sessionId} newest finishedAt={run.finishedAt}/>}
+   {todos&&<TodoCard todos={todos} live={!terminal} stopped={runStopped(run.state)} inline/>}
+   {asyncLine&&<p className="chat-async-status" role="status">{asyncLine}</p>}
+   {waiting&&<p className="chat-typing" role="status"><i/><i/><i/><span className="chat-sr">{run.state==='queued'?'대기 중':'생각 중'}</span></p>}
+   {run.state==='failed'&&<div role="alert" className="chat-failure">
+    <strong>실행이 실패했습니다.{run.errorCode&&<> <code>{run.errorCode}</code></>}</strong>
+    {run.errorMessage?<p>{run.errorMessage}</p>:<p className="chat-muted">모델 공급자가 원인을 알려 주지 않았습니다.</p>}
+   </div>}
+   {run.state==='interrupted'&&<div role="alert" className="chat-failure"><p>{run.errorMessage??'실행이 중단되었습니다.'}</p></div>}
+   {resumable&&<ResumeControl sessionId={run.sessionId} runId={run.id} subject={run.role==='main'?'이 대화':'이 하위 에이전트'}/>}
+   {total>0&&<button type="button" className="chat-sources-chip" onClick={()=>onOpenSources(run.id)}>
+    출처 {total}개{searches>0&&<small>검색 {searches}회</small>}{sources.files.length>0&&<small>파일 {sources.files.length}개</small>}<span className="chat-sources-chip-open">보기 ›</span>
+   </button>}
+   {/* Only sub-agents still at work stay in the conversation; finished ones are listed in the task panel. */}
+   {view.children.filter(child=>isLiveState(child.run.state)).map(child=><Fragment key={child.run.id}><SubSessionCard view={child} title={titleOf(child)} onOpen={onOpenSession}/><WorktreeLine view={child}/></Fragment>)}
+   {finished>0&&onOpenTasks&&<button type="button" className="chat-sources-chip chat-tasks-chip" onClick={onOpenTasks}>
+    하위 에이전트 {finished}개 끝남{failed>0&&<small>실패 {failed}</small>}<span className="chat-sources-chip-open">태스크에서 보기 ›</span>
+   </button>}
+   {terminal&&<footer className="chat-meta">
+    {run.state==='cancelled'&&<span>취소됨</span>}
+    <span>{formatElapsed(startedAt,endedAt)}</span>
+    {run.totalTokens>0&&<span>토큰 {run.totalTokens.toLocaleString('ko-KR')} · {run.turns}턴</span>}
+    {run.model&&<span>{run.model}</span>}
+   </footer>}
+  </div>
+ </article>;
+}

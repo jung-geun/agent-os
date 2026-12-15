@@ -1,0 +1,179 @@
+# Source of .github/workflows/release-binaries.yml: scripts/sync-dev-branch.sh copies infra/github/workflows/*.yml there when it
+# mirrors the running install to origin/dev (the AgentOS self-upgrade never writes .github). Edit this file, not the copy.
+#
+# Release bundles (docs/release.md "C. GitHub 릴리스 번들"): on a tag vX.Y.Z, each platform's self-contained archive is built on
+# its own native runner (no emulation: the dependencies with per-platform binaries must be the target's) and attached to the
+# GitHub Release of that tag, with SHA256SUMS and the installer:
+#   agentos-<version>-darwin-arm64.tar.gz   macOS arm64 runner (cargo + swiftc + ad-hoc codesign of the VZ runners)
+#   agentos-<version>-linux-x64.tar.gz      ubuntu-24.04      (native helpers in rust:1-bookworm, glibc 2.36)
+#   agentos-<version>-linux-arm64.tar.gz    ubuntu-24.04-arm  (〃)
+#   SHA256SUMS, install.sh                  curl -fsSL https://github.com/<repo>/releases/latest/download/install.sh | sh
+# Each bundle is installed by scripts/install.sh into a throwaway home on its runner (agentos --version, agentos package verify)
+# before anything is published. workflow_dispatch with an existing tag rebuilds and replaces that release's assets.
+name: release-binaries
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build release bundles for (vX.Y.Z)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-binaries-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '24.22.1'
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Tag and version
+        id: version
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then tag=$INPUT_TAG; else tag=$GITHUB_REF_NAME; fi
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::not a release tag (vX.Y.Z or vX.Y.Z-pre.N): $tag"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "AgentOS release bundles for $tag" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: darwin-arm64
+            runner: macos-15
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      # pnpm install of the repository + the bundle's own npm install (≈1.4 GB unpacked) + the archive: drop preinstalled toolchains
+      # this build never uses (the docker-publish runs 49265538169 and 49376326222 ran out of space).
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium || true
+          docker system prune -af || true
+          df -h /
+
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.version.outputs.tag }}
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Rust (cargo in ~/.cargo/bin, where scripts/build-npm-package.ts looks on macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+          fi
+          "$HOME/.cargo/bin/cargo" --version
+          xcrun swiftc --version
+
+      - name: Dependencies (pnpm, frozen lockfile)
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Build the bundle
+        run: |
+          node --import ./node_modules/tsx/dist/loader.mjs scripts/build-release-bundle.ts \
+            --version "${{ needs.version.outputs.version }}" --platform "${{ matrix.platform }}" --out dist/release --npm-docker never
+          rm -rf dist/release/.work
+          ls -la dist/release
+
+      - name: Install it with install.sh (throwaway home, no service)
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(cd -P "$RUNNER_TEMP" && pwd)/install-check
+          mkdir -p "$scratch/user"
+          HOME="$scratch/user" AGENT_OS_HOME="$scratch/home" AGENTOS_BIN_DIR="$scratch/bin" \
+            sh scripts/install.sh --base-url "file://$PWD/dist/release" --version "${{ needs.version.outputs.version }}"
+          HOME="$scratch/user" "$scratch/bin/agentos" --version
+          HOME="$scratch/user" "$scratch/bin/agentos" package verify --json | tee "$scratch/verify.json"
+          grep -q '"ok": true' "$scratch/verify.json"
+          rm -rf "$scratch"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle-${{ matrix.platform }}
+          path: dist/release/agentos-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.version.outputs.tag }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist/release
+          pattern: bundle-*
+          merge-multiple: true
+
+      - name: SHA256SUMS
+        working-directory: dist/release
+        run: |
+          cp ../../scripts/install.sh install.sh
+          sha256sum agentos-*.tar.gz install.sh > SHA256SUMS
+          cat SHA256SUMS
+          ls -la
+
+      - name: Attach to the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            pre=()
+            if [[ "$VERSION" == *-* ]]; then pre=(--prerelease); fi
+            gh release create "$TAG" --verify-tag --title "AgentOS $VERSION" "${pre[@]}" \
+              --notes "설치: \`curl -fsSL https://github.com/$GH_REPO/releases/download/$TAG/install.sh | sh -s -- --version $VERSION\` (비공개 저장소면 README의 \"바로 설치\"). 변경 사항: CHANGELOG.md"
+          fi
+          gh release upload "$TAG" dist/release/agentos-*.tar.gz dist/release/SHA256SUMS dist/release/install.sh --clobber
+          {
+            echo "### Assets"
+            echo '```'
+            cat dist/release/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

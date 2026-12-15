@@ -1,0 +1,65 @@
+import {NativeRequester,type NativeRole} from '@agent-os/contracts/native-agent';
+
+/*
+ * Who a native run works for. Each main run records the requester of the message it started from (`run.queued` payload) and of
+ * every message steered into it (`run.steered` payload). A run that continues another one (after an upgrade restart, a checkpoint
+ * answer, messages that arrived before its agent started) inherits the requester of the run it continues.
+ *
+ * Authority rule for changing AgentOS settings (agentos-settings.ts): allowed only when the run is a main run, the requester it
+ * STARTED with is a manager (the web console owner, or a Discord user who is a manager both when the message arrived and now),
+ * and no message from a non-manager was steered into the run since. Automations are never managers; sub-agents only read.
+ */
+
+/** Whether a requester counted as a manager when its message arrived (the console owner always does). */
+export function wasManager(requester:NativeRequester|null|undefined):boolean{
+ return requester?.kind==='owner'||(requester?.kind==='discord'||requester?.kind==='telegram'||requester?.kind==='slack')&&requester.manager;
+}
+/** A requester as stored in an event payload; anything unreadable is unknown (null). */
+export function readRequester(value:unknown):NativeRequester|null{
+ let raw=value;
+ if(typeof raw==='string'){try{raw=JSON.parse(raw);}catch{return null;}}
+ const parsed=NativeRequester.safeParse(raw);
+ return parsed.success?parsed.data:null;
+}
+/**
+ * How much a requester may do, as recorded (no allow lists at hand): owner 4, manager 3, automation 2, chat user 1, guest or unknown 0.
+ * The run policy (run-policy.ts roleOf) decides with the lists; this only orders recorded requesters (docs/guest-safety.md §3.2).
+ */
+export function requesterRank(requester:NativeRequester|null|undefined):number{
+ if(!requester)return 0;
+ if(requester.kind==='owner')return 4;
+ if(requester.kind==='automation')return 2;
+ if(requester.guest===true)return 0;
+ return requester.manager?3:1;
+}
+/**
+ * The requester a continuing run inherits: the lowest of the run it continues (its own requester and everyone steered into it), the
+ * first of them on a tie. With managers only this is that run's own requester; any non-manager steered in counts, as before.
+ */
+export function inherited(started:NativeRequester|null,steered:readonly (NativeRequester|null)[]):NativeRequester|null{
+ let low=started;
+ for(const item of steered)if(!wasManager(item)&&(wasManager(low)||requesterRank(item)<requesterRank(low)))low=item;
+ return low;
+}
+/** "웹 콘솔 소유자", "Discord 사용자 123 (관리자)", "자동화 …": for tool results and the audit. */
+export function requesterLabel(requester:NativeRequester|null|undefined):string{
+ if(!requester)return '알 수 없는 요청자';
+ if(requester.kind==='owner')return '웹 콘솔 소유자';
+ if(requester.kind==='discord')return 'Discord 사용자 '+(requester.userId||'(ID 없음)')+(requester.manager?' (관리자)':'');
+ if(requester.kind==='telegram'||requester.kind==='slack')return (requester.kind==='telegram'?'Telegram':'Slack')+' 사용자 '+(requester.userId||'(ID 없음)')+(requester.manager?' (관리자)':'');
+ return '자동화 '+requester.id;
+}
+
+/** What a tool built for one run may know about it (see NativeAgentService.runTools). */
+export interface NativeRunContext {
+ runId:string;
+ sessionId:string;
+ role:NativeRole;
+ /**
+  * Who the run works for now: the requester it started with, and the first non-manager whose message was steered into it since
+  * (`taintedBy` undefined: none; null: a message from someone unknown).
+  */
+ authority():{requester:NativeRequester|null;taintedBy:NativeRequester|null|undefined};
+ /** Runs `job` once the run has finished (after its result is recorded); failures are reported, never thrown at the run. */
+ afterRun(job:()=>Promise<void>):void;
+}

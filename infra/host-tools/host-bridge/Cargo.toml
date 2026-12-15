@@ -1,0 +1,25 @@
+[package]
+name = "host-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+
+[features]
+# Differential-test binaries only; never part of the shipped artifact.
+diff = []
+
+[[bin]]
+name = "host-bridge"
+path = "src/main.rs"
+
+[[bin]]
+name = "diff_core"
+path = "src/bin/diff_core.rs"
+required-features = ["diff"]
+
+[[bin]]
+name = "diff_ssh"
+path = "src/bin/diff_ssh.rs"
+required-features = ["diff"]

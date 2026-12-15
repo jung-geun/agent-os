@@ -1,0 +1,175 @@
+import {afterEach,describe,expect,it} from 'vitest';
+import {createServer,type IncomingHttpHeaders} from 'node:http';
+import {once} from 'node:events';
+import {randomUUID} from 'node:crypto';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {sortModels} from '@agent-os/contracts/model-catalog';
+import {supportedEfforts} from '@agent-os/contracts/native-agent';
+import {ProviderCatalogRuntime,catalogsFromManifests,claudeModelsAboveRuntime,effectiveClaudeCodeVersion,manifestCatalogFor,mergeManifestModels,type ManifestProviderCatalog,type Model} from '@agent-os/providers';
+
+type Row=Model&{status?:string;replacedBy?:string};
+const cost=(input:number,output:number,cacheRead=0,cacheWrite=0)=>({input,output,cacheRead,cacheWrite});
+const ANTHROPIC='https://api.anthropic.com',CODEX='https://chatgpt.com/backend-api/codex';
+const claude=(id:string,name:string,price=cost(5,25,0.5,6.25),extra:Partial<Row>={}):Row=>({id,name,provider:'anthropic',api:'anthropic-messages',baseUrl:ANTHROPIC,reasoning:true,input:['text','image'],contextWindow:1000000,maxTokens:128000,cost:price,...extra});
+/** The pinned OpenClaw 2026.10.9 Anthropic plugin catalog, i.e. what a Claude subscription connection lists today. */
+const pluginClaude:Row[]=[
+ claude('claude-haiku-5-5','Claude Haiku 5.5',cost(0.1,0.5,0.01,0.125)),claude('claude-opus-5-5','Claude Opus 5.5',cost(4,20,0.2,5)),
+ claude('claude-fable-5-1','Claude Fable 5.1',cost(10,50,0.25,12.5)),claude('claude-fable-5','Claude Fable 5',cost(10,50,1,12.5)),
+ claude('claude-opus-5','Claude Opus 5'),claude('claude-sonnet-5-5','Claude Sonnet 5.5',cost(2,10,0.1,2.5)),claude('claude-sonnet-5','Claude Sonnet 5',cost(2,10,0.2,2.5)),
+ claude('claude-mythos-5','Claude Mythos 5',cost(10,50,1,12.5)),claude('claude-opus-4-8','Claude Opus 4.8',cost(5,25,0.5,6.25),{status:'deprecated'}),
+ claude('claude-haiku-4-5','Claude Haiku 4.5',cost(1,5,0.1,1.25),{contextWindow:200000,maxTokens:64000}),
+];
+const codex=(id:string,name:string,extra:Partial<Row>={}):Row=>({id,name,provider:'openai',api:'openai-chatgpt-responses',baseUrl:CODEX,reasoning:true,input:['text','image'],contextWindow:1050000,maxTokens:128000,cost:cost(0,0),...extra});
+/** The pinned OpenAI plugin's ChatGPT-account (Codex) static catalog. */
+const pluginCodex:Row[]=[
+ codex('gpt-5.6-sol','GPT-5.6 Sol',{contextWindow:372000,contextTokens:272000}),codex('gpt-5.5','GPT-5.5',{status:'deprecated'}),codex('gpt-5.5-pro','gpt-5.5-pro',{status:'deprecated'}),
+ codex('gpt-5.4','GPT-5.4'),codex('gpt-5.4-pro','GPT-5.4 Pro'),codex('gpt-5.4-mini','GPT-5.4 Mini',{contextWindow:400000}),codex('gpt-5.4-nano','GPT-5.4 Nano',{contextWindow:400000}),
+];
+
+const cleanup:(()=>Promise<void>)[]=[];
+afterEach(async()=>{for(const step of cleanup.splice(0).reverse())await step();});
+async function privateRoot(claudeCodeVersion?:string){
+ const root=await mkdtemp(join(tmpdir(),'agent-os-manifest-merge-'));
+ const runtime=new ProviderCatalogRuntime({privateRoot:join(root,'providers'),claudeCodeVersion:async()=>claudeCodeVersion});
+ cleanup.push(async()=>{await runtime.close();await rm(root,{recursive:true,force:true});});
+ // Test-only preload for the provider worker: host names other than the loopback fixture do not resolve, so the real plugin's
+ // live discovery (api.anthropic.com) fails closed instead of reaching the network.
+ const offline=join(root,'offline.mjs');
+ await writeFile(offline,`import dns from 'node:dns';
+const allowed=new Set(['127.0.0.1','localhost','::1']);
+const fail=host=>Object.assign(new Error('getaddrinfo ENOTFOUND '+host),{code:'ENOTFOUND',hostname:host});
+const lookup=dns.lookup;dns.lookup=function(host,options,callback){if(typeof options==='function'){callback=options;options={};}if(!allowed.has(host)){process.nextTick(()=>callback(fail(host)));return;}return lookup.call(this,host,options,callback);};
+const plookup=dns.promises.lookup;dns.promises.lookup=async(host,options)=>{if(!allowed.has(host))throw fail(host);return plookup(host,options);};\n`);
+ return {root:join(root,'providers'),runtime,offline};
+}
+async function store(root:string,row:Record<string,unknown>){
+ const id=randomUUID();await mkdir(join(root,id),{recursive:true,mode:0o700});
+ await writeFile(join(root,id,'connection.json'),JSON.stringify({id,label:'Fixture',status:'configured',verification:'unverified',createdAt:new Date().toISOString(),environment:{},profiles:[],config:{},...row}),{mode:0o600});
+ return id;
+}
+const ids=(models:readonly {id:string}[])=>models.map(m=>m.id);
+
+describe('first-party manifest models merged into plugin catalogs',()=>{
+ it('adds the manifest models a Claude subscription connection lacks, with the connection transport and manifest names',async()=>{
+  const catalog=await manifestCatalogFor('anthropic');
+  const merged=mergeManifestModels({providerId:'anthropic',models:pluginClaude,catalog,transport:{api:'anthropic-messages',baseUrl:ANTHROPIC}}) as Row[];
+  for(const id of ['claude-fable-5-2','claude-mythos-5-2','claude-mythos-5-1','claude-opus-4-7','claude-opus-4-6','claude-sonnet-4-6','claude-opus-4-5'])expect(ids(merged)).toContain(id);
+  expect(new Set(ids(merged)).size).toBe(merged.length);
+  const fable=merged.find(m=>m.id==='claude-fable-5-2')!;
+  expect(fable).toMatchObject({name:'Claude Fable 5.2',provider:'anthropic',api:'anthropic-messages',baseUrl:ANTHROPIC,reasoning:true,contextWindow:1000000,cost:{input:8,output:40}});
+  expect(supportedEfforts(fable)).toContain('xhigh');
+  expect(merged.find(m=>m.id==='claude-opus-4-8')).toMatchObject({status:'deprecated',replacedBy:'claude-opus-5'});
+  expect(merged.find(m=>m.id==='claude-opus-4-5')).toMatchObject({status:'deprecated',replacedBy:'claude-opus-5-5'});
+  expect(sortModels(merged).slice(0,4).map(m=>m.name)).toEqual(['Claude Opus 5.5','Claude Sonnet 5.5','Claude Haiku 5.5','Claude Mythos 5.2']);
+ });
+ it('keeps a ChatGPT-account route: inherits Codex transport, keeps route capacity, drops models retired from that route',async()=>{
+  const catalog=await manifestCatalogFor('openai');
+  const merged=mergeManifestModels({providerId:'openai',models:pluginCodex,catalog,transport:{api:'openai-chatgpt-responses',baseUrl:CODEX}}) as Row[];
+  // The manifest retires GPT-5.4 and GPT-5.4 Mini from chatgpt.com only.
+  expect(ids(merged)).not.toContain('gpt-5.4');expect(ids(merged)).not.toContain('gpt-5.4-mini');
+  for(const id of ['gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-astra','gpt-5.6-terra'])expect(merged.find(m=>m.id===id)).toMatchObject({api:'openai-chatgpt-responses',baseUrl:CODEX,provider:'openai'});
+  expect(merged.find(m=>m.id==='gpt-5.6-sol')).toMatchObject({contextWindow:372000,api:'openai-chatgpt-responses'});
+  expect(merged.find(m=>m.id==='gpt-5.4-nano')).toMatchObject({status:'deprecated',replacedBy:'gpt-6-luna'});
+  // The same model ids stay on the Platform route, where only codex-spark is suppressed.
+  const platform=mergeManifestModels({providerId:'openai',models:[],catalog});
+  expect(ids(platform)).toContain('gpt-5.4');expect(platform.find(m=>m.id==='gpt-6.2-sol')?.baseUrl).toBe('https://api.openai.com/v1');
+ });
+ it('drops retired models, keeps deprecated ones marked, and overrides metadata without touching transport',()=>{
+  const catalog:ManifestProviderCatalog=catalogsFromManifests([{id:'fixture',source:'bundled',modelCatalog:{providers:{fixture:{api:'anthropic-messages',baseUrl:'https://fixture.example',models:[
+   {id:'old-model',name:'Old',status:'retired',reasoning:false,input:['text'],contextWindow:1000,maxTokens:100,cost:cost(1,1)},
+   {id:'kept-model',name:'Kept Model 2',status:'deprecated',replacedBy:'new-model',reasoning:true,input:['text','image'],contextWindow:400000,contextTokens:200000,maxTokens:64000,cost:cost(3,15),thinkingLevelMap:{xhigh:'xhigh'},compat:{supportedReasoningEfforts:['low','high'],codeMode:'manifest'}},
+   {id:'new-model',name:'New Model',reasoning:true,input:['text'],contextWindow:200000,maxTokens:32000},
+  ]}}}}]).get('fixture')!;
+  const plugin=(id:string):Row=>({id,name:id,provider:'fixture',api:'openai-completions',baseUrl:'https://fixture.example',headers:{'x-route':'plugin'},compat:{supportsStore:false,supportedReasoningEfforts:['medium']} as Model['compat'],reasoning:false,input:['text'],contextWindow:8000,maxTokens:1000,cost:cost(9,9)});
+  const merged=mergeManifestModels({providerId:'fixture',models:[plugin('old-model'),plugin('kept-model')],catalog,transport:{api:'openai-completions',baseUrl:'https://proxy.fixture.example',headers:{'x-route':'provider'}}}) as Row[];
+  expect(ids(merged)).toEqual(['kept-model','new-model']);
+  const kept=merged[0]!;
+  expect(kept).toMatchObject({name:'Kept Model 2',status:'deprecated',replacedBy:'new-model',reasoning:true,input:['text','image'],contextWindow:400000,contextTokens:200000,maxTokens:64000,cost:cost(3,15),thinkingLevelMap:{xhigh:'xhigh'},
+   api:'openai-completions',baseUrl:'https://fixture.example',headers:{'x-route':'plugin'}});
+  expect(kept.compat).toEqual({supportsStore:false,supportedReasoningEfforts:['low','high']});
+  expect(merged[1]).toMatchObject({id:'new-model',api:'openai-completions',baseUrl:'https://proxy.fixture.example',headers:{'x-route':'provider'},cost:cost(0,0)});
+  expect(merged[1]).not.toHaveProperty('status');
+ });
+ it('shows manifest models on an existing stored connection at read time, and resolves them, without reconnecting',async()=>{
+  const {root,runtime}=await privateRoot();
+  const stored=pluginClaude.slice(0,3);
+  const id=await store(root,{providerId:'anthropic',methodId:'import-oauth',models:stored});
+  const models=await runtime.models(id) as Row[];
+  expect(ids(models).slice(0,3)).toEqual(ids(stored));
+  expect(models.find(m=>m.id==='claude-opus-5-5')?.cost).toEqual(cost(4,20,0.2,5));
+  expect(models.find(m=>m.id==='claude-sonnet-4-6')).toMatchObject({name:'Claude Sonnet 4.6',baseUrl:ANTHROPIC,api:'anthropic-messages'});
+  expect(models.find(m=>m.id==='claude-opus-4-8')).toMatchObject({status:'deprecated',replacedBy:'claude-opus-5'});
+  expect(await runtime.resolveModel(id,'claude-fable-5-2')).toMatchObject({id:'claude-fable-5-2',name:'Claude Fable 5.2'});
+  // The stored file itself is not rewritten by reading.
+  expect(JSON.parse(await readFile(join(root,id,'connection.json'),'utf8')).models).toHaveLength(3);
+  // A connection whose discovery listed nothing (never discovered, or rejected) is not papered over.
+  const empty=await store(root,{providerId:'anthropic',methodId:'import-oauth',models:[]});
+  expect(await runtime.models(empty)).toEqual([]);
+  // Providers outside the first-party manifests keep exactly their stored list.
+  const other=await store(root,{providerId:'ollama',methodId:'no-auth',models:[{...pluginClaude[0]!,id:'fixture-local:latest',provider:'ollama'}]});
+  expect(ids(await runtime.models(other))).toEqual(['fixture-local:latest']);
+ });
+ it('discovers through the pinned OpenAI plugin and merges the manifest into its catalog',async()=>{
+  const {root,runtime,offline}=await privateRoot();
+  const baseUrl='http://127.0.0.1:9/v1';
+  const id=await store(root,{providerId:'openai',methodId:'api-key',environment:{NODE_OPTIONS:`--import ${offline}`},profiles:[{profileId:'openai:api-key',credential:{type:'api_key',provider:'openai',key:'fixture-not-a-real-key'}}],
+   config:{models:{providers:{openai:{baseUrl,api:'openai-responses',models:[]}}}},privateOrigins:['http://127.0.0.1:9'],routeIdentity:{providerId:'openai',methodId:'api-key',baseUrl,api:'openai-responses'},models:[]});
+  const discovered=await runtime.discover(id,{assertCurrent:async()=>{}}) as Row[];
+  // The plugin's own (older) list is still there; the manifest's newer models joined it on the connection's endpoint.
+  for(const known of ['gpt-6-astra','gpt-6.1-sol','gpt-5.6-sol'])expect(ids(discovered)).toContain(known);
+  // A plugin row on another route than the manifest's (a custom endpoint here) keeps the plugin's price; the manifest says 2/12.
+  expect(discovered.find(m=>m.id==='gpt-5.6-terra')?.cost).toMatchObject({input:2.5,output:15});
+  for(const added of ['gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-terra'])expect(discovered.find(m=>m.id===added)).toMatchObject({baseUrl,provider:'openai'});
+  expect(discovered.find(m=>m.id==='gpt-6.2-sol')?.name).toBe('GPT-6.2 Sol');
+  expect(discovered.find(m=>m.id==='gpt-5.4-nano')).toMatchObject({status:'deprecated',replacedBy:'gpt-6-luna'});
+  expect(ids(await runtime.models(id))).toEqual(ids(discovered));
+ },60000);
+ it('streams a manifest-only Claude model through the pinned plugin with the inherited transport and the installed Claude Code identity',async()=>{
+  const seen:{url:string;headers:IncomingHttpHeaders;body:string}[]=[];
+  const server=createServer(async(request,response)=>{
+   let body='';for await(const chunk of request)body+=chunk;
+   seen.push({url:request.url??'',headers:request.headers,body});
+   if(request.url?.startsWith('/v1/messages')){
+    response.setHeader('content-type','text/event-stream');
+    const event=(type:string,data:unknown)=>response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+    event('message_start',{type:'message_start',message:{id:'msg_fixture',type:'message',role:'assistant',model:JSON.parse(body).model,content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1,output_tokens:0}}});
+    event('content_block_start',{type:'content_block_start',index:0,content_block:{type:'text',text:''}});
+    event('content_block_delta',{type:'content_block_delta',index:0,delta:{type:'text_delta',text:'Fixture answer'}});
+    event('content_block_stop',{type:'content_block_stop',index:0});
+    event('message_delta',{type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:2}});
+    event('message_stop',{type:'message_stop'});response.end();return;
+   }
+   response.statusCode=404;response.end('{}');
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  cleanup.push(async()=>{server.closeAllConnections();const closed=Promise.withResolvers<void>();server.close(()=>closed.resolve());await closed.promise;});
+  const address=server.address();if(!address||typeof address==='string')throw new Error('Fixture address missing');
+  const origin=`http://127.0.0.1:${address.port}`;
+  const {root,runtime,offline}=await privateRoot('2.1.330');
+  // A stored Claude subscription connection whose list predates the manifest update.
+  const id=await store(root,{providerId:'anthropic',methodId:'import-token',environment:{NODE_OPTIONS:`--import ${offline}`},
+   profiles:[{profileId:'anthropic:fixture',credential:{type:'token',provider:'anthropic',token:'sk-ant-oat01-fixture-not-a-real-token'}}],
+   config:{models:{providers:{anthropic:{baseUrl:origin,models:[]}}}},privateOrigins:[origin],routeIdentity:{providerId:'anthropic',methodId:'import-token',baseUrl:origin},
+   models:pluginClaude.map(m=>({...m,baseUrl:origin}))});
+  expect(ids(await runtime.models(id))).toContain('claude-fable-5-2');
+  const events:string[]=[];
+  for await(const event of runtime.stream(id,'claude-fable-5-2',{messages:[{role:'user',content:'Fixture prompt',timestamp:Date.now()}]},{maxTokens:16},{signal:new AbortController().signal,assertCurrent:async()=>{}}))events.push(event.type);
+  expect(events.at(-1)).toBe('done');
+  const call=seen.find(item=>item.url.startsWith('/v1/messages'));
+  expect(call).toBeDefined();
+  expect(JSON.parse(call!.body).model).toBe('claude-fable-5-2');
+  expect(call!.headers.authorization).toBe('Bearer sk-ant-oat01-fixture-not-a-real-token');
+  expect(call!.headers['user-agent']).toBe('claude-cli/2.1.330');
+  expect(String(call!.headers['anthropic-beta'])).toContain('oauth-2025-04-20');
+  const stored=JSON.parse(await readFile(join(root,id,'connection.json'),'utf8'));expect(stored.verification).toBe('inference_succeeded');
+ },60000);
+ it('reports Claude models whose documented Claude Code minimum is above the version that would be sent',()=>{
+  const listed=['claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5','claude-fable-5-2','claude-opus-5'];
+  expect(effectiveClaudeCodeVersion(undefined)).toBe('2.1.280');
+  expect(claudeModelsAboveRuntime(listed,undefined).map(item=>item.id)).toEqual(['claude-sonnet-5-5','claude-haiku-5-5','claude-fable-5-2']);
+  expect(claudeModelsAboveRuntime(listed,'2.1.316').map(item=>item.id)).toEqual(['claude-fable-5-2']);
+  expect(claudeModelsAboveRuntime(listed,'2.1.330')).toEqual([]);
+ });
+});

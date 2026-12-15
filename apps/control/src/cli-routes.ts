@@ -1,0 +1,148 @@
+import {randomBytes} from 'node:crypto';
+import type {FastifyInstance,FastifyRequest} from 'fastify';
+import {z} from 'zod';
+import {AppError} from '@agent-os/contracts';
+import {constantTimeEqual} from '@agent-os/contracts/security';
+import type {NativeEvent} from '@agent-os/contracts/native-agent';
+import {CliSettingChange,cliTokenFile,cliTokenPrefix,type CliOverview} from '@agent-os/contracts/local-cli';
+import {currentAgentAuthority} from './agent-principal.ts';
+import {currentEditionInfo,describeEdition} from './edition.ts';
+import {detectExecIsolation} from './native-agent-tools.ts';
+import {execSandboxStatus,sandboxHint} from './native-exec-sandbox.ts';
+import type {AgentOSSettings} from './agentos-settings.ts';
+import type {NativeAgentService} from './native-agent.ts';
+import type {DiscordChannelService} from './discord-channel.ts';
+import type {UpgradeService} from './upgrade.ts';
+import type {ReleaseWatcher} from './upgrade-releases.ts';
+import type {ModelConnectionService} from './model-connections.ts';
+
+/*
+ * Routes of the local owner CLI (`agentos`, scripts/agentos.ts): the TUI's home screen, chat and settings.
+ *
+ * Why a separate local token instead of the web owner session: the web console authenticates with a password session cookie plus a CSRF
+ * token bound to the browser origin; a terminal has neither, and the existing local secrets do not fit (the bootstrap/recovery secrets
+ * create or reset the owner account; the maintenance token only quiesces and resumes Control). So Control writes a fresh random token on
+ * every start to <home>/private/cli-owner-token, and these routes accept it under all of these conditions:
+ *  - Reading the file requires the installation owner's OS account: the private directory is 0700 and the file 0600 (PrivateStore refuses
+ *    anything else). That account can already read the database, auth-secret and bootstrap secret, so the token grants nothing the
+ *    account does not already have. The native agent cannot read it: the private directory is one of its protected roots.
+ *  - Only a direct loopback connection (the raw socket peer, never request.ip), with no forwarding headers: the public ingress proxy on
+ *    this machine is a loopback peer too, but it always adds X-Forwarded-For, so nothing arriving through it is accepted.
+ *  - No browser: a request carrying Origin or Sec-Fetch-* headers is refused, and Host must be a loopback name with Control's port, so a web
+ *    page (including a DNS-rebinding one) cannot drive these routes even if it guessed the token.
+ *  - Agent credentials never reach a handler: every /api/cli route is `deny` in agent-route-policy.ts (403 from the central gate), and
+ *    the handlers check again.
+ *  - The token is compared in constant time; a missing or wrong token is 401. It is rotated on every Control start.
+ * The routes call the same service methods as the owner's web routes (NativeAgentService, AgentOSSettings.ownerSet, …); requests run
+ * as the owner (`requester: owner`), and a settings change is audited as "설치 소유자 (agentos CLI)".
+ */
+
+const loopbackPeers=['127.0.0.1','::1','::ffff:127.0.0.1'];
+const Id=z.object({id:z.uuid()});
+const Key=z.object({key:z.string().trim().min(1).max(120)});
+const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
+const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200)}).strict();
+
+export interface CliRouteDeps {
+ agent:Pick<NativeAgentService,'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'>;
+ settings:Pick<AgentOSSettings,'entries'|'ownerSet'|'history'>;
+ discord?:Pick<DiscordChannelService,'status'>|undefined;
+ upgrade?:Pick<UpgradeService,'list'>|undefined;
+ releases?:Pick<ReleaseWatcher,'status'>|undefined;
+ models?:Pick<ModelConnectionService,'connections'>|undefined;
+ store:{set(name:string,value:string):Promise<void>};
+ controlPort:number;
+}
+
+/** Throws unless the request is the local owner CLI (see above). Exported for tests. */
+export function authorizeCli(request:Pick<FastifyRequest,'headers'>&{raw:{socket:{remoteAddress?:string|undefined}}},token:string,controlPort:number){
+ if(currentAgentAuthority())throw new AppError('agent_forbidden_account_scope','에이전트 자격 증명으로는 CLI 경로를 쓸 수 없습니다.',403);
+ if(!loopbackPeers.includes(request.raw.socket.remoteAddress??''))throw new AppError('forbidden','agentos CLI 경로는 이 컴퓨터(루프백)에서만 쓸 수 있습니다.',403);
+ const names=Object.keys(request.headers);
+ if(names.some(name=>name==='forwarded'||name==='x-real-ip'||name.startsWith('x-forwarded-')))throw new AppError('forbidden','프록시를 거친 요청은 받지 않습니다.',403);
+ if(names.some(name=>name==='origin'||name.startsWith('sec-fetch-')))throw new AppError('forbidden','브라우저 요청은 받지 않습니다.',403);
+ const host=String(request.headers.host??'');
+ if(!['127.0.0.1:'+controlPort,'localhost:'+controlPort,'[::1]:'+controlPort].includes(host))throw new AppError('forbidden','루프백 주소로 직접 연결해야 합니다.',403);
+ if(!constantTimeEqual(String(request.headers.authorization??''),'Bearer '+token))throw new AppError('unauthorized','agentos CLI 토큰이 없거나 맞지 않습니다.',401);
+}
+
+export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
+ const token=cliTokenPrefix+randomBytes(32).toString('base64url');
+ await deps.store.set(cliTokenFile,token);
+ const local=(request:FastifyRequest)=>authorizeCli(request,token,deps.controlPort);
+ app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/cli/'))reply.header('cache-control','no-store');return payload;});
+
+ app.get('/api/cli/overview',async(request):Promise<CliOverview>=>{
+  local(request);
+  const status=await deps.agent.status();
+  const discord=deps.discord?.status();
+  const connections=deps.models?await deps.models.connections().then(result=>result.items,()=>[]):[];
+  const items=deps.upgrade?await deps.upgrade.list().catch(()=>[]):[];
+  const releases=deps.releases?await deps.releases.status().catch(()=>null):null;
+  const sandbox=await execSandboxStatus(detectExecIsolation).catch(()=>null);
+  return {
+   agent:{enabled:status.config.enabled,connectionId:status.config.connectionId,model:status.config.model,blocker:status.blocker,memory:status.memory},
+   discord:discord?{enabled:discord.enabled,tokenSet:discord.tokenSet,state:discord.state,botName:discord.botName,error:discord.error,warning:discord.warning}:null,
+   models:connections.map(item=>({id:item.id,label:item.label,providerId:item.providerId,status:item.status,models:item.models.length})),
+   execSandbox:sandbox?{mode:sandbox.mode,active:sandbox.active,summary:sandbox.summary,hint:sandboxHint(sandbox)}:null,
+   edition:{...currentEditionInfo(),label:describeEdition()},
+   upgrade:{busy:items.some(item=>item.state==='approved'||item.state==='running'),
+    items:items.slice(0,5).map(item=>({id:item.id,state:item.state,summary:item.summary,createdAt:item.createdAt,message:item.result?.message??null})),
+    releases:releases?{auto:releases.auto,installedVersion:releases.installedVersion,latestTag:releases.latestTag,lastCheckAt:releases.lastCheckAt,lastResult:releases.lastResult?.message??null}:null},
+  };
+ });
+
+ app.get('/api/cli/sessions',async request=>{local(request);const {items}=await deps.agent.listSessions();return {items:items.filter(item=>item.parentSessionId===null)};});
+ app.post('/api/cli/sessions',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.createSession(request.body??{}));});
+ app.get('/api/cli/sessions/:id',async request=>{local(request);return deps.agent.detail(Id.parse(request.params).id);});
+ app.post('/api/cli/sessions/:id/messages',async(request,reply)=>{local(request);const body=Message.parse(request.body);return reply.code(202).send(await deps.agent.submit(Id.parse(request.params).id,body,{kind:'owner'}));});
+ app.post('/api/cli/sessions/:id/resume',async(request,reply)=>{local(request);return reply.code(202).send(await deps.agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});
+ app.post('/api/cli/side',async request=>{local(request);return deps.agent.sideCommand(request.body);});
+ app.post('/api/cli/runs/:id/cancel',async request=>{local(request);return deps.agent.cancel(Id.parse(request.params).id);});
+ // The same replay-then-live stream as the web chat's /api/native-agent/sessions/:id/events (native-agent-routes.ts).
+ app.get('/api/cli/sessions/:id/events',async(request,reply)=>{
+  local(request);
+  const {id}=Id.parse(request.params),{after}=After.parse(request.query);
+  await deps.agent.getSession(id);
+  const stream=reply.raw;
+  reply.hijack();
+  stream.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store','connection':'keep-alive'});
+  let cursor=after,closed=false,replaying=true;
+  const buffered:NativeEvent[]=[];
+  const write=(event:NativeEvent)=>{
+   if(closed||event.seq<=cursor)return;
+   cursor=event.seq;
+   if(!replaying&&stream.writableLength>1024*1024){closed=true;stream.destroy();return;}
+   stream.write('event: native\ndata: '+JSON.stringify(event)+'\n\n');
+  };
+  const drain=()=>{
+   if(closed||stream.destroyed||!stream.writableNeedDrain)return Promise.resolve();
+   const {promise,resolve}=Promise.withResolvers<void>();
+   const done=()=>{stream.off('drain',done);stream.off('close',done);resolve();};
+   stream.once('drain',done);stream.once('close',done);
+   return promise;
+  };
+  const unsubscribe=deps.agent.subscribe(id,event=>{if(replaying)buffered.push(event);else write(event);});
+  const heartbeat=setInterval(()=>{if(!closed)stream.write(': keepalive\n\n');},10_000);
+  heartbeat.unref();
+  stream.once('close',()=>{closed=true;clearInterval(heartbeat);unsubscribe();});
+  try{
+   stream.write('event: ready\ndata: '+JSON.stringify({lastSeq:await deps.agent.lastSeq(id)})+'\n\n');
+   for(;;){
+    const page=await deps.agent.eventsAfter(id,cursor);
+    for(const event of page)write(event);
+    if(closed||stream.destroyed||page.length<500)break;
+    await drain();
+   }
+   replaying=false;
+   for(const event of buffered.splice(0))write(event);
+  }catch{stream.destroy();}
+ });
+
+ app.get('/api/cli/settings',async request=>{local(request);return {...await deps.settings.entries(),history:await deps.settings.history(10)};});
+ app.put('/api/cli/settings/:key',async request=>{
+  local(request);
+  const {key}=Key.parse(request.params),input=CliSettingChange.parse(request.body??{});
+  return deps.settings.ownerSet({key,value:input.value,reason:input.reason,confirm:input.confirm});
+ });
+}

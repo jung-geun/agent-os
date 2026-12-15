@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec /usr/bin/chromium --user-data-dir=/home/agent/.config/chromium --proxy-server=http://127.0.0.1:3128 '--proxy-bypass-list=<-loopback>' --no-first-run --no-default-browser-check --password-store=basic "$@"

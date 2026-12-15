@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "platform": "linux/arm64",
+  "node": "node:24.22.1-bookworm-slim@sha256:932a44adcdb8f5dfbf00f00eb38da8d22b450b2ad258b6d1b2319beca823bfbd",
+  "selkies": {
+    "version": "2.1.0",
+    "debVersion": "2.1.0-1~debianbookworm",
+    "url": "https://github.com/selkies-project/selkies/releases/download/2.1.0/selkies-2.1.0-debianbookworm-arm64.deb",
+    "sha256": "44a9f44aa15f352b01b4b68df71e5700fd0265f3b8303b92afcd1b3c052bddf5",
+    "pixelflux": "2.2.1",
+    "pixelfluxWheelSha256": "39cee4dfec6ffb6453204198bc363f38453c82d3b706202e646994225dfd591e",
+    "pcmflux": "2.2.0"
+  },
+  "seccomp": {
+    "url": "https://raw.githubusercontent.com/microsoft/playwright/v1.64.1/utils/docker/seccomp_profile.json",
+    "upstreamSha256": "cc3e61cabda6bbc1e53e54d27ba4d55a9d3be829b6dd1a596f4a7b31b1cc7849",
+    "sha256": "c213e534ecb437c8b3a5e29a4b854b618c5dd6e409712f84ac3c9086e3d68fae",
+    "ownerApprovedException": "Allow chroot syscall for Chromium user-namespace sandbox; retain UID1000, cap_drop ALL and no-new-privileges"
+  },
+  "installedPackages": "/opt/agent-os/image-packages.txt"
+}
