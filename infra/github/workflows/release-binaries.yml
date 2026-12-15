@@ -1,3 +1,4 @@
+# Registered on the public repository jung-geun/agent-os (default branch main).
 # Source of .github/workflows/release-binaries.yml: scripts/sync-dev-branch.sh copies infra/github/workflows/*.yml there when it
 # mirrors the running install to origin/dev (the AgentOS self-upgrade never writes .github). Edit this file, not the copy.
 #
