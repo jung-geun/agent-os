@@ -2,7 +2,7 @@ import {AppError} from '@agent-os/contracts';
 import {defaultPermissionMode,modeDecision,PermissionMode,permissionModeInfo,permissionModeLabel,type ModeDecision} from '@agent-os/contracts/permission-mode';
 import type {PluginRisk} from '@agent-os/contracts/plugin';
 import {toolRisk} from './run-policy.ts';
-import {pathInWorkspace} from './native-safety.ts';
+import {browserCallSummary,pathInWorkspace} from './native-safety.ts';
 
 /*
  * Tool permission modes (packages/contracts/src/permission-mode.ts) on the server: the owner's default (`agent.permissionMode`,
@@ -60,7 +60,8 @@ const short=(value:unknown,max=160)=>{const text=typeof value==='string'?value:J
 export interface ModeCall{decision:ModeDecision;mode:PermissionMode;tool:string;risk:PluginRisk|null;summary:string}
 /**
  * What `mode` does with one call of `tool` with `args` (the work folder `root` decides whether a file edit is inside it). A spawn_agent
- * child on a vendor CLI runs that CLI's own tools, which the mode cannot see, so it counts as running a command.
+ * child on a vendor CLI runs that CLI's own tools, which the mode cannot see, so it counts as running a command. A browser batch is judged
+ * like each of its steps (the browser has no read-only actions, so every step gets the same decision) and its card lists every step.
  */
 export function modeCall(mode:PermissionMode,tool:string,args:unknown,context:{root:string;pluginRisks?:ReadonlyMap<string,PluginRisk>}):ModeCall{
  const input=(args&&typeof args==='object'?args:{}) as Record<string,unknown>;
@@ -70,7 +71,7 @@ export function modeCall(mode:PermissionMode,tool:string,args:unknown,context:{r
  const readOnlyAction=action!==undefined&&readOnlyActions[tool]?.has(action)===true;
  const inWorkspace=tool==='write_file'||tool==='edit_file'?pathInWorkspace(context.root,input.path)===true:undefined;
  const decision=modeDecision(mode,{tool:externalChild?'spawn_agent:cli':tool,risk,inWorkspace,readOnlyAction});
- const summary=tool==='exec'?short(input.command):tool==='write_file'||tool==='edit_file'?short(input.path)+(inWorkspace?'':' (작업 폴더 밖)'):tool==='terminal'?short(input.input??input.command??action):externalChild?short(input.engine)+' CLI 하위 에이전트':action?tool+' '+action:tool;
+ const summary=tool==='browser'&&action==='batch'?browserCallSummary(input):tool==='exec'?short(input.command):tool==='write_file'||tool==='edit_file'?short(input.path)+(inWorkspace?'':' (작업 폴더 밖)'):tool==='terminal'?short(input.input??input.command??action):externalChild?short(input.engine)+' CLI 하위 에이전트':action?tool+' '+action:tool;
  return {decision,mode,tool,risk,summary};
 }
 /** Hidden tools of a mode, judged by name alone (choosing the tools a run is offered). */

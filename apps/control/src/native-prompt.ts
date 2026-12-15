@@ -89,6 +89,7 @@ export const optionalTools:Readonly<Record<string,string>>={
  agentos_update:'AgentOS version and updates',
  feeds:'follow RSS/Atom feeds (list, add, check, recent entries)',
  terminal:'long-lived terminals the owner can watch',
+ screen_overlay:'draw circles, arrows, text bubbles on the screen the owner watches',
  remote_vm:'the owner\'s cloud VMs',
  remote_agent:'agents on the owner\'s SSH servers',
  activity:'the owner\'s computer activity summary',

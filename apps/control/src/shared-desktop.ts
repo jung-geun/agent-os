@@ -39,10 +39,19 @@ interface Peer {
   cursor: {x: number; y: number} | null;
   updatedAt: number;
   token: symbol;
-  send: (event: 'snapshot' | 'presence', data: unknown) => void;
+  send: (event: SharedDesktopEventName, data: unknown) => void;
   disconnect: () => void;
 }
+/** `overlay` and `agent-signal` are ephemeral screen-overlay events (screen-overlay.ts); they are never stored. */
+export type SharedDesktopEventName = 'snapshot' | 'presence' | 'overlay' | 'agent-signal';
 
+function peer0(peer: Peer | undefined, event: SharedDesktopEventName, data: unknown): void {
+  try {
+    peer?.send(event, data);
+  } catch {
+    peer?.disconnect();
+  }
+}
 const identityKey = (identity: SharedDesktopIdentity) => identity.kind + ':' + identity.id;
 
 /**
@@ -53,8 +62,10 @@ const identityKey = (identity: SharedDesktopIdentity) => identity.kind + ':' + i
  */
 export class SharedDesktopService {
   private readonly peers = new Map<string, Peer>();
+  private readonly syncSources: Array<() => Array<[Exclude<SharedDesktopEventName, 'snapshot' | 'presence'>, unknown]>> = [];
   private readonly sweep: NodeJS.Timeout;
   private closed = false;
+  private lastOwnerActivity = 0;
   constructor(
     private readonly db: Database,
     private readonly presenceTtlMs = SHARED_DESKTOP_PRESENCE_TTL_MS,
@@ -77,6 +88,7 @@ export class SharedDesktopService {
       throw new AppError('forbidden', 'This shared-display client belongs to another principal', 403);
     }
     if (identity.kind === 'screen') assertScreenSharedOperations(request.operations);
+    else this.lastOwnerActivity = Date.now();
     const hash = createHash('sha256').update(JSON.stringify(request.operations)).digest('hex');
     const outcome = await this.db.tx(async (sql) => {
       await sql`SELECT pg_advisory_xact_lock(${LOCK_ID})`;
@@ -111,7 +123,7 @@ export class SharedDesktopService {
   join(
     clientId: string,
     identity: SharedDesktopIdentity,
-    send: (event: 'snapshot' | 'presence', data: unknown) => void,
+    send: (event: SharedDesktopEventName, data: unknown) => void,
     disconnect: () => void,
   ): () => void {
     this.assertOpen();
@@ -123,6 +135,7 @@ export class SharedDesktopService {
     const token = Symbol(clientId);
     this.peers.set(clientId, {clientId, identity: key, kind: identity.kind, cursor: null, updatedAt: Date.now(), token, send, disconnect});
     existing?.disconnect();
+    if (identity.kind === 'owner') for (const source of this.syncSources) for (const [name, data] of source()) peer0(this.peers.get(clientId), name, data);
     this.broadcastPresence();
     return () => {
       if (this.peers.get(clientId)?.token !== token) return;
@@ -139,10 +152,16 @@ export class SharedDesktopService {
       throw new AppError('stale_execution_epoch', 'Presence requires an active shared-display connection', 409);
     }
     const changed = peer.cursor?.x !== cursor?.x || peer.cursor?.y !== cursor?.y;
+    if (changed && cursor !== null && peer.kind === 'owner') this.lastOwnerActivity = Date.now();
     peer.cursor = cursor;
     peer.updatedAt = Date.now();
     if (changed) this.broadcastPresence();
     return this.presence();
+  }
+
+  /** When a person last moved their pointer on, or changed, the shared desktop (ms; 0 = never). An agent batch pauses for it. */
+  ownerActivityAt(): number {
+    return this.lastOwnerActivity;
   }
 
   presence(): SharedDesktopPresence[] {
@@ -178,8 +197,19 @@ export class SharedDesktopService {
     this.broadcast('presence', {peers: this.presence()});
   }
 
-  private broadcast(event: 'snapshot' | 'presence', data: unknown): void {
+  /** Ephemeral events for owner connections (overlay layer); screen principals never receive them. */
+  emit(event: Exclude<SharedDesktopEventName, 'snapshot' | 'presence'>, data: unknown): void {
+    this.broadcast(event, data, true);
+  }
+
+  /** Events a newly joined owner connection receives once (the overlay layer's still-visible drawings). */
+  addSyncSource(source: () => Array<[Exclude<SharedDesktopEventName, 'snapshot' | 'presence'>, unknown]>): void {
+    this.syncSources.push(source);
+  }
+
+  private broadcast(event: SharedDesktopEventName, data: unknown, ownersOnly = false): void {
     for (const peer of [...this.peers.values()]) {
+      if (ownersOnly && peer.kind !== 'owner') continue;
       try {
         peer.send(event, data);
       } catch {

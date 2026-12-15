@@ -15,7 +15,7 @@ const table:Row[]=[
  ['chat_history','read','A','AA','AA','A'],['activity','read','A','AA','AA','A'],['todo_write','read','A','AA','AA','A'],
  ['ask_user','read','A','AA','AA','A'],['ask_wait','read','A','AA','AA','A'],['context_compact','read','A','AA','AA','A'],
  ['jobs','read','A','AA','AA','A'],['enable_tools','read','A','AA','AA','A'],['list_agents','read','A','AA','AA','A'],['wait_agent','read','A','AA','AA','A'],
- ['automation_list','read','A','AA','AA','A'],
+ ['automation_list','read','A','AA','AA','A'],['screen_overlay','read','A','AA','AA','A'],
  ['memory_remember','write-own','A','AA','AA','H'],['rename_conversation','write-own','A','AA','AA','H'],
  ['project','write-own','A','AA','AA','H'],['project_report','write-own','A','AA','AA','H'],
  ['write_file','write','A','CC','AC','H'],['edit_file','write','A','CC','AC','H'],

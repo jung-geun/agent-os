@@ -15,6 +15,7 @@ import { checkVzAdmission, assertVzAdmission, readVzFreeDisk, VZ_MIN_FREE_DISK_B
 import {provisionComputer} from './computer-provision.ts';
 import {authorizeComputerOperation,revokeComputerActorApprovals} from './computer-approval.ts';
 import {readProcessIdentity, RunnerBaseSetupNative, sshUserKnownHostsFileOption, VzBaseSetupController, type VzBaseRegistry, type VzBaseSetupNative} from './vz-base-setup.ts';
+import {guestInputAction,rememberGuestScreen} from './computer-guest.ts';
 
 const execute = promisify(execFile);
 const env = {PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C', LC_ALL: 'C'};
@@ -545,6 +546,8 @@ export class VzSandboxService {
       });
     } finally {await Promise.all(pending);}
   }
+  /** Who controls the guest's display now (agent, owner or transition). */
+  async controlMode(id: string): Promise<VzMonitor['control']['mode']> {return (await this.controlState(id)).mode;}
   private async controlState(id: string): Promise<{mode: VzMonitor['control']['mode']; epoch: number}> {
     const [row] = await this.db()`SELECT controller,controller_epoch FROM vz_sandboxes WHERE id=${uuid.parse(id)}`;
     if (!row) throw new AppError('not_found', 'VZ sandbox not found', 404);
@@ -751,8 +754,9 @@ export class VzSandboxService {
       case 'status': {const status = await this.get(request.id, {actor: access.actor}); await access.assertCurrent(); return status;}
       case 'start': case 'stop': case 'restart': return this.agentLifecycle(request.id, request.leaseId, request.action, access, signal);
       case 'exec': return this.exec(request.id, {leaseId: request.leaseId, command: request.command, timeoutMs: request.timeoutMs}, access, signal);
-      case 'screenshot': return this.screenshot(request.id, request.leaseId, access, signal);
-      case 'input': return this.input(request.id, {leaseId: request.leaseId, input: request.input}, access, signal);
+      case 'screenshot': {const shot = await this.screenshot(request.id, request.leaseId, access, signal); rememberGuestScreen(request.id, request.leaseId, shot.data); return shot;}
+      // One input or a batch, followed by the settled screen (computer-guest.ts); each step is a normal input with its own checks.
+      case 'input': return guestInputAction(this, request, access, signal);
     }
   }
   /** Owner-only control of the one-time default base preparation. */

@@ -26,6 +26,7 @@ import {StandaloneActivityStatus,StandaloneControlProvider,readStandaloneCursor}
 import {AgentOSComputerViewport} from './agentos-computer-viewport.tsx';
 import {SHARED_DESKTOP_DEFAULT_PINS,SHARED_DESKTOP_MAX_EXTENT,SHARED_DESKTOP_MAX_PINS,SHARED_DESKTOP_MAX_SNAPSHOT,assertScreenSharedOperations,fitSharedRectangle,type SharedDesktopDocument,type SharedDesktopOperation} from '@agent-os/contracts/shared-desktop';
 import {useSharedDesktop} from './use-shared-desktop.ts';
+import {feedScreenOverlay} from './screen-overlay-store.ts';
 import {restoreOperations,settleRemoteClose} from './shared-desktop-close.ts';
 import {SharedDesktopStatusChip,SharedPeerCursors} from './shared-desktop-presence.tsx';
 import './web-shell.css';
@@ -128,7 +129,7 @@ export function WebDesktop(){
 }
 function OwnerDesktop({ownerId,agent}:{ownerId:string;agent:boolean}){
  const [clientId]=useState(()=>crypto.randomUUID()),[legacy]=useState(()=>agent?{seed:null,keys:[] as string[]}:legacyDesktop(ownerId));
- const shared=useSharedDesktop(clientId,{seed:()=>legacy.seed,onSeedSettled:()=>{for(const key of legacy.keys){try{localStorage.removeItem(key);}catch{/* The server document is authoritative either way. */}}},onUnauthorized:()=>window.location.assign('/sign-in')});
+ const shared=useSharedDesktop(clientId,{seed:()=>legacy.seed,onSeedSettled:()=>{for(const key of legacy.keys){try{localStorage.removeItem(key);}catch{/* The server document is authoritative either way. */}}},onUnauthorized:()=>window.location.assign('/sign-in'),onEvent:feedScreenOverlay});
  const doc=shared.view.document,submitShared=shared.submit,publishCursor=shared.cursor;
  const [state,dispatch]=useReducer(desktopReducer,emptyDesktop),[bounds,setBounds]=useState(initialBounds),[selected,setSelected]=useState(''),[notice,setNotice]=useState(''),[pinNotice,setPinNotice]=useState('');
  const [keyboardNavigation,setKeyboardNavigation]=useState(false),[loggingOut,setLoggingOut]=useState(false);

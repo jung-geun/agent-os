@@ -255,6 +255,94 @@ export const geminiToolResponse=(callId:string,name:string,output:unknown)=>({to
 export const geminiInject=(text:string)=>({clientContent:{turns:[{role:'user',parts:[{text}]}],turnComplete:true}});
 export const geminiAudio=(base64:string)=>({realtimeInput:{audio:{data:base64,mimeType:'audio/pcm;rate=16000'}}});
 
+// ---- GPT-Live (full duplex, client delegation) ----
+
+/**
+ * What one GPT-Live data-channel event means for the page. Transcripts come as deltas with session-timeline times and no turn end;
+ * a delegation carries only its id (the request is in the transcript); usage is cumulative billable seconds.
+ * https://developers.openai.com/api/docs/guides/live-conversations, /api/docs/guides/live-delegation,
+ * /api/reference/resources/live/primary-websocket
+ */
+export type GptLiveAction=
+ |{kind:'ready';sessionId:string|null}
+ |{kind:'user_transcript';text:string}
+ |{kind:'assistant_transcript';text:string}
+ |{kind:'delegation';id:string}
+ |{kind:'usage';seconds:number}
+ |{kind:'closed';seconds:number|null;reason:string}
+ |{kind:'error';message:string;code:string|null};
+export function gptLiveActions(event:{type?:unknown;[key:string]:unknown}):GptLiveAction[]{
+ switch(String(event.type??'')){
+  case 'session.started':{const id=(event.session as {id?:unknown}|undefined)?.id;return [{kind:'ready',sessionId:typeof id==='string'?id:null}];}
+  case 'session.input_transcript.delta':return typeof event.delta==='string'&&event.delta?[{kind:'user_transcript',text:event.delta}]:[];
+  case 'session.output_transcript.delta':return typeof event.delta==='string'&&event.delta?[{kind:'assistant_transcript',text:event.delta}]:[];
+  case 'session.delegation.created':{
+   const delegation=event.delegation as {id?:unknown;target?:unknown}|undefined;
+   return typeof delegation?.id==='string'&&(delegation.target===undefined||delegation.target==='client')?[{kind:'delegation',id:delegation.id}]:[];
+  }
+  case 'session.usage.updated':{const seconds=(event.usage as {seconds?:unknown}|undefined)?.seconds;return typeof seconds==='number'&&Number.isFinite(seconds)?[{kind:'usage',seconds}]:[];}
+  case 'session.closed':{const seconds=(event.usage as {seconds?:unknown}|undefined)?.seconds;return [{kind:'closed',seconds:typeof seconds==='number'&&Number.isFinite(seconds)?seconds:null,reason:String(event.reason??'unknown')}];}
+  case 'error':{const error=event.error as {message?:unknown;code?:unknown}|undefined;return [{kind:'error',message:String(error?.message??'GPT-Live 오류'),code:typeof error?.code==='string'?error.code:null}];}
+  default:return [];
+ }
+}
+/** Each append takes at most 500 tokens (live-delegation "Send the right kind of update"): Korean text is cut well under that. */
+export function commentaryChunks(text:string,max=600,limit=3):string[]{
+ const out:string[]=[];let rest=text.replace(/```[\s\S]*?```/g,' ').replace(/\s+/g,' ').trim();
+ while(rest&&out.length<limit){
+  if(rest.length<=max){out.push(rest);break;}
+  const head=rest.slice(0,max),cut=Math.max(head.lastIndexOf('. '),head.lastIndexOf('다. '),head.lastIndexOf('? '),head.lastIndexOf('! '));
+  const at=cut>max/2?cut+2:max;
+  out.push(rest.slice(0,at).trim());rest=rest.slice(at).trim();
+ }
+ if(rest&&out.length===limit)out[limit-1]=out[limit-1]!.slice(0,max-1)+'…';
+ return out;
+}
+let gptEvent=0;
+const gptEventId=(kind:string)=>'agentos_'+kind+'_'+Date.now().toString(36)+'_'+(++gptEvent);
+/** A result GPT-Live should say (paraphrased) for a delegation, or (`quiet`) progress it may use without saying it now. */
+export const gptLiveAppend=(delegationId:string|null,content:string,quiet=false)=>({type:quiet?'session.thinking.append':'session.commentary.append',event_id:gptEventId(quiet?'thinking':'commentary'),delegation_id:delegationId,content});
+export const gptLiveClose=()=>({type:'session.close',event_id:gptEventId('close')});
+
+/**
+ * GPT-Live transcripts have no turn end: a speaker's line closes after `gapMs` without new words from them (or when flushed, e.g. as a
+ * delegation starts). Both speakers' lines grow independently (full duplex).
+ */
+export interface TranscriptLine {who:'user'|'ai';text:string}
+export class TranscriptLines {
+ private open:Record<'user'|'ai',{text:string;at:number}|null>={user:null,ai:null};
+ constructor(private readonly gapMs=1500){}
+ push(who:'user'|'ai',text:string,at:number){const line=this.open[who];if(line){line.text+=text;line.at=at;}else this.open[who]={text,at};}
+ /** Lines idle for `gapMs` at `at` (or all with `all`), closed and returned (empty ones dropped). */
+ close(at:number,all=false):TranscriptLine[]{
+  const out:TranscriptLine[]=[];
+  for(const who of ['user','ai'] as const){const line=this.open[who];if(line&&(all||at-line.at>=this.gapMs)){this.open[who]=null;if(line.text.trim())out.push({who,text:line.text.trim()});}}
+  return out;
+ }
+ lastAt(who:'user'|'ai'){return this.open[who]?.at??null;}
+}
+/** What the agent is asked for a delegation: the owner's words since the previous one (else their last line) and the recent talk as context. */
+export function delegationRequest(since:readonly TranscriptLine[],history:readonly TranscriptLine[]):{request:string;context:string}{
+ const said=since.filter(line=>line.who==='user').map(line=>line.text).join(' ').trim();
+ const request=(said||[...history].reverse().find(line=>line.who==='user')?.text||'').slice(-2000);
+ const context=history.slice(-20).map(line=>(line.who==='user'?'사용자: ':'AI: ')+line.text).join('\n');
+ return {request,context:context.length>3800?context.slice(-3800):context};
+}
+/** Lines waiting to be recorded in the chat: sent when there are `size` of them or the oldest has waited `waitMs`. */
+export class TranscriptBatch {
+ private lines:TranscriptLine[]=[];private since=0;
+ constructor(private readonly size=10,private readonly waitMs=30_000){}
+ add(lines:readonly TranscriptLine[],at:number){if(!lines.length)return;if(!this.lines.length)this.since=at;this.lines.push(...lines);}
+ due(at:number){return this.lines.length>=this.size||this.lines.length>0&&at-this.since>=this.waitMs;}
+ take():TranscriptLine[]{const out=this.lines.splice(0,60);return out;}
+ get pending(){return this.lines.length;}
+}
+
+// ---- "말하는 도중 시작" ----
+
+/** Letters and digits heard so far (the server counts the same way for earlyStartChars). */
+export function earlyLength(text:string):number{return text.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu,'').length;}
+
 export interface AgentTurnResult {state:string;text:string}
 export type AskAgent=(request:string,context:string,onStatus:(text:string)=>void)=>Promise<AgentTurnResult>;
 /**
@@ -326,7 +414,8 @@ export function pipelinePlan(server:{ok:boolean;reason?:string|undefined;stt:rea
  ].filter(Boolean);
  return {ok:true,stt,tts,note:notes.length?base+' '+notes.join(' · ')+'.':base};
 }
-export type CallEngine='pipeline'|'realtime-openai'|'realtime-gemini';
+export type CallEngine='pipeline'|'realtime-openai'|'realtime-gemini'|'gpt-live';
+export const callEngineNames:Record<CallEngine,string>={pipeline:'일반',"realtime-openai":'OpenAI Realtime','realtime-gemini':'Gemini Live','gpt-live':'GPT-Live'};
 export interface CallChoice {
  /** The engine the call uses, null when none can start. */
  engine:CallEngine|null;
@@ -339,11 +428,11 @@ export interface CallChoice {
  * The engine a call from the composer uses: the one saved in the live settings when it can start (OpenAI Realtime and Gemini Live need an
  * API key; the pipeline works with any agent model, Claude subscriptions included), else the pipeline with a note saying why.
  */
-export function callEngine(status:{settings:{engine:CallEngine};engines:Record<CallEngine,{ok:boolean;reason?:string|undefined}>;pipeline:{stt:readonly string[];tts:string|null}},browser:BrowserSpeechSupport,chrome=false):CallChoice{
+export function callEngine(status:{settings:{engine:CallEngine};engines:{pipeline:{ok:boolean;reason?:string|undefined}}&Partial<Record<CallEngine,{ok:boolean;reason?:string|undefined}>>;pipeline:{stt:readonly string[];tts:string|null}},browser:BrowserSpeechSupport,chrome=false):CallChoice{
  const saved=status.settings.engine,plan=pipelinePlan({ok:status.engines.pipeline.ok,reason:status.engines.pipeline.reason,stt:status.pipeline.stt,tts:status.pipeline.tts},browser,chrome);
  const pipeline={stt:plan.stt,tts:plan.tts};
- if(saved!=='pipeline'&&status.engines[saved].ok)return {engine:saved,plan:pipeline,note:null};
- if(plan.ok)return {engine:'pipeline',plan:pipeline,note:saved!=='pipeline'?(saved==='realtime-openai'?'OpenAI Realtime':'Gemini Live')+'을(를) 쓸 수 없어 일반 엔진으로 연결합니다'+(status.engines[saved].reason?': '+status.engines[saved].reason:'.'):null};
+ if(saved!=='pipeline'&&status.engines[saved]?.ok)return {engine:saved,plan:pipeline,note:null};
+ if(plan.ok)return {engine:'pipeline',plan:pipeline,note:saved!=='pipeline'?callEngineNames[saved]+'을(를) 쓸 수 없어 일반 엔진으로 연결합니다'+(status.engines[saved]?.reason?': '+status.engines[saved]!.reason:'.'):null};
  return {engine:null,plan:pipeline,note:plan.reason??'음성 대화를 시작할 수 없습니다.'};
 }
 /** Language of the browser recognition and voice: the live setting (ko → ko-KR), else the page's, else Korean. */

@@ -84,6 +84,10 @@ const VzScrollInput = z.object({kind: z.literal('scroll'), deltaY: z.number().fi
 export const VzInput = z.discriminatedUnion('kind', [VzClickInput, VzMoveInput, VzDragInput, z.object({kind: z.literal('type'), text: z.string().min(1).max(4096)}).strict(), VzKeyInput, VzScrollInput]);
 export const VzInputRequest = z.object({leaseId: z.string().uuid().optional(), expectedEpoch: z.number().int().nonnegative().optional(), input: VzInput}).strict();
 export type VzInputRequest = z.infer<typeof VzInputRequest>;
+/** One step of an agent input batch: a guest input, or a wait handled by Control (computer-batch.ts). */
+export const VzInputStep = z.discriminatedUnion('kind', [...VzInput.options, z.object({kind: z.literal('wait'), ms: z.number().int().min(1).max(10000)}).strict()]);
+export type VzInputStep = z.infer<typeof VzInputStep>;
+export const maxVzInputSteps = 20;
 export const VzBaseSetupRequest = z.discriminatedUnion('action', [
   z.object({action: z.literal('start')}).strict(),
   z.object({action: z.literal('cancel'), setupId: z.string().uuid()}).strict(),
@@ -107,6 +111,8 @@ export const VzAgentAction = z.discriminatedUnion('action', [
   z.object({action: z.literal('restart'), id: z.string().uuid(), leaseId: z.string().uuid()}).strict(),
   VzExecRequest.omit({expectedEpoch: true}).extend({action: z.literal('exec'), id: z.string().uuid(), leaseId: z.string().uuid()}),
   VzScreenshotRequest.omit({expectedEpoch: true}).extend({action: z.literal('screenshot'), id: z.string().uuid(), leaseId: z.string().uuid()}),
-  VzInputRequest.omit({expectedEpoch: true}).extend({action: z.literal('input'), id: z.string().uuid(), leaseId: z.string().uuid()}),
+  // One input, or a batch of up to maxVzInputSteps (actions); exactly one of the two.
+  z.object({action: z.literal('input'), id: z.string().uuid(), leaseId: z.string().uuid(), input: VzInput.optional(), actions: z.array(VzInputStep).min(1).max(maxVzInputSteps).optional()}).strict()
+    .refine(value => (value.input === undefined) !== (value.actions === undefined), 'Send either input or actions'),
 ]);
 export type VzAgentAction = z.infer<typeof VzAgentAction>;

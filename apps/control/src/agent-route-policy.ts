@@ -289,6 +289,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/runs/:id/cancel','allow'],
  ['POST','/api/sessions/:id/close','allow'],
  ['POST','/api/sessions/:id/runs','allow'],
+ ['POST','/api/screen-overlay/human-input','deny'],
  ['POST','/api/shared-desktop/operations','allow'],
  // Agent cursors would make every 100ms sample an audited agent request.
  ['POST','/api/shared-desktop/presence','deny'],
@@ -503,6 +504,10 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['PUT','/api/native-agent/voice/live','deny'],
  ['POST','/api/native-agent/voice/live/token','deny'],
  ['POST','/api/native-agent/voice/live/turn','deny'],
+ ['POST','/api/native-agent/voice/live/connect','deny'],
+ ['POST','/api/native-agent/voice/live/usage','deny'],
+ ['POST','/api/native-agent/voice/live/early','deny'],
+ ['POST','/api/native-agent/voice/live/transcript','deny'],
  ['GET','/api/agent-vault/dream','deny'],
  ['POST','/api/agent-vault/dream/run','deny'],
  ['PUT','/api/agent-vault/dream/settings','deny'],

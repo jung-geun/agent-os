@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState,type KeyboardEvent,type PointerEvent} from 'react';
 import {VzMonitor,type VzInputRequest,type VzSandboxStatus} from '@agent-os/contracts/vz-sandbox';
 import {api,ApiError} from './api.ts';
+import {ScreenOverlayLayer} from './screen-overlay-layer.tsx';
 import {useWebWindow,useWindowCloseGuard} from './web-desktop-context.tsx';
 
 type GuestInput=VzInputRequest['input'];
@@ -99,6 +100,7 @@ export function GuestComputerViewer({computer,onRemoved}:{computer:VzSandboxStat
    onContextMenu={event=>{event.preventDefault();if(canInput){input({kind:'click',...point(event,event.currentTarget),button:'right'});keyboard.current?.focus({preventScroll:true});}}}
    onFocus={()=>{if(canInput)keyboard.current?.focus({preventScroll:true});}}>
    {showing?<img draggable={false} src={'data:image/png;base64,'+monitor!.image!.data} alt={computer.name+'의 실제 실행 화면'} onError={()=>{setFresh(false);setError('현재 게스트 이미지를 표시하지 못했습니다.');}}/>:<div className="agent-screen-empty" style={{aspectRatio:'1280 / 800'}}><strong>{error?'실행 화면을 확인할 수 없습니다.':running?'게스트 화면 연결 중…':'컴퓨터가 중지되어 있습니다.'}</strong><p>{running?'실제 게스트 화면이 준비되면 자동으로 표시됩니다.':'위의 컴퓨터 시작을 누르면 이 자리에서 실제 화면이 연결됩니다. 에이전트도 승인된 도구로 필요할 때 직접 시작할 수 있습니다.'}</p></div>}
+   {showing&&<ScreenOverlayLayer target="computer" computerId={computer.id} width={monitor?.logicalWidth??1280} height={monitor?.logicalHeight??800} humanInput={canInput}/>}
    <textarea ref={keyboard} className="guest-keyboard-capture" aria-label="게스트 키보드 입력" disabled={!canInput} autoCapitalize="none" autoComplete="off" spellCheck={false} onKeyDown={key} onCompositionStart={()=>{composing.current=true;}} onCompositionEnd={event=>{composing.current=false;const value=event.currentTarget.value;if(value){input({kind:'type',text:value});event.currentTarget.value='';}}} onInput={event=>{if(composing.current)return;const value=event.currentTarget.value;if(value){input({kind:'type',text:value});event.currentTarget.value='';}}}/>
   </div><figcaption>{owner?'직접 제어 · 클릭·오른쪽 클릭·두 번 클릭·드래그·키보드·스크롤':'같이 보기 · 에이전트가 사용하는 실제 게스트 화면'} · 약 1.25초 간격 PNG 관찰 · 입력 후 실제 결과를 확인하세요.</figcaption></figure>
   <p className="agent-screen-sizing">{monitor?.platform==='macos'?'Apple VZ의 독립 macOS 게스트':monitor?.platform==='linux'?'격리 Linux 컴퓨터':'격리 게스트 컴퓨터'} · {monitor?.logicalWidth??1280} × {monitor?.logicalHeight??800} 입력 좌표. 호스트의 화면·파일·클립보드를 공유하지 않습니다. 전체 화면을 닫으려면 Esc를 누르세요.</p>

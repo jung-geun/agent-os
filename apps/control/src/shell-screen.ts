@@ -8,12 +8,17 @@ import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import type {Database} from '@agent-os/db';
 import {DesktopFrame} from '../../../packages/contracts/src/desktop.ts';
-import {ScreenAction,ScreenControl,ScreenMonitor,ScreenReceipt,ScreenViewerInput,ScreenViewerRemove,type ScreenViewport} from '../../../packages/contracts/src/shell-screen.ts';
+import {ScreenAction,ScreenBatchResult,ScreenControl,ScreenMonitor,ScreenReceipt,ScreenViewerInput,ScreenViewerRemove,type ScreenViewport} from '../../../packages/contracts/src/shell-screen.ts';
 import {desktopDockerCommand} from '../../../packages/runtime/src/screen-docker.ts';
 import type {TrustedMainInvocation} from './host-invocation.ts';
 import {assertComputeBudget,releaseComputeReservation,MiB} from './compute-budget.ts';
 import type {AgentPrincipalService} from './agent-principal.ts';
 import {assertMainInvocationAdmission} from './host-invocation.ts';
+import {cursorPath,imageHash,runActionBatch,settledCapture,speedProfile,type BatchOutcome,type SpeedProfile} from './computer-batch.ts';
+import type {ScreenStep} from '../../../packages/contracts/src/shell-screen.ts';
+
+/** A batch step after double_click became a two-click click; a single ComputerAction fits it too. */
+type ScreenInputStep=Exclude<ScreenStep,{action:'double_click'}>;
 
 export const shellScreenMemoryBytes=768*MiB;
 // Fixture desktop + Dock + keyboard/type: cgroup memory.peak 335,134,720 bytes.
@@ -101,12 +106,16 @@ class DockerScreenDriver implements ScreenDriver {
   await Promise.race([closed.promise,delay(3000)]);if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await closed.promise;}
  }
 }
-export interface ShellScreenOptions {home:string;controlPort:number;origin:string;image:string;dockerContext?:string;idleMs?:number;principals:Pick<AgentPrincipalService,'mint'|'revoke'>;driver?:()=>ScreenDriver;docker?:typeof desktopDockerCommand}
+export interface ShellScreenOptions {home:string;controlPort:number;origin:string;image:string;dockerContext?:string;idleMs?:number;principals:Pick<AgentPrincipalService,'mint'|'revoke'>;driver?:()=>ScreenDriver;docker?:typeof desktopDockerCommand;
+ /** When a person last used the shared desktop (pointer or change, SharedDesktopService.ownerActivityAt); a later one pauses a batch. */
+ humanActivity?:()=>number;
+ /** computer.actionSpeed; read from the bound settings store when omitted. */
+ speed?:()=>Promise<SpeedProfile>}
 export class ShellScreenService {
  private inputUncertain=false;
  private epoch=randomInt(1,2**48-1);private ownerBlocked=false;private controlLoaded=false;private interrupt?:Promise<void>;private stopping=false;
  private cursor:{x:number;y:number}|null=null;private receipt:ScreenReceipt|null=null;
- private chain:Promise<unknown>=Promise.resolve();private record?:Record;private driver?:ScreenDriver;private token?:string;private expiresAt=0;private source?:ScreenSource;private frame?:{value:z.infer<typeof DesktopFrame>;scope:string;at:number};private timer?:NodeJS.Timeout;private closed=false;private paused=false;
+ private chain:Promise<unknown>=Promise.resolve();private record?:Record;private driver?:ScreenDriver;private token?:string;private expiresAt=0;private source?:ScreenSource;private frame?:{value:z.infer<typeof DesktopFrame>;scope:string;at:number;hash?:string};private timer?:NodeJS.Timeout;private closed=false;private paused=false;
  private viewers=new Map<string,Viewer>();private viewerSequence=0;private viewerTimer?:NodeJS.Timeout;
  private viewport:ScreenViewport={width:1280,height:720,source:'default',clientId:null};
  private appliedViewport?:{width:number;height:number};
@@ -350,14 +359,20 @@ export class ShellScreenService {
   return this.serial(async()=>{
    await this.loadControl();this.selectViewport();const assertCurrent=()=>this.assertAuthority(authority,signal,epoch);
    await assertCurrent();const action=ScreenAction.parse(input);
-   if(authority.source.kind==='external'&&action.action!=='screenshot'&&action.risk)fail('screen_owner_approval_required','Consequential external computer actions require owner handling; this connection cannot grant approval',403);
+   // A batch is checked step by step exactly like single calls, before anything is dispatched: a risky step refuses the whole batch.
+   const steps:ScreenInputStep[]|null=action.action==='batch'?action.actions.map(step=>step.action==='double_click'?{action:'click',x:step.x,y:step.y,button:'left',clicks:2,...step.risk?{risk:step.risk}:{}}:step):null;
+   const risky=action.action==='batch'?action.actions.some(step=>'risk'in step&&step.risk):action.action!=='screenshot'&&action.risk;
+   if(authority.source.kind==='external'&&risky)fail('screen_owner_approval_required','Consequential external computer actions require owner handling; this connection cannot grant approval',403);
    if(action.action!=='screenshot'&&(!this.frame||this.frame.value.frameId!==action.frameId||this.frame.scope!==authority.frameScope||this.frame.value.controlEpoch!==epoch||this.frame.value.generation!==this.record?.generation||Date.now()-this.frame.at>frameTtlMs||!this.driver?.alive()||!this.source||Date.now()>=this.source.leaseUntil))fail('screen_stale_frame','Observe a fresh AgentOS screen before acting');
+   // The screen the agent acted on: an equal screen afterwards is reported as unchanged.
+   const previousHash=action.action==='screenshot'?undefined:this.frame?.hash;
    try{await this.start(authority,assertCurrent,signal);await assertCurrent();}
    catch(error){
     if(signal?.aborted&&this.source?.authority.key===authority.key){this.epoch++;this.frame=undefined;this.inputUncertain=true;await this.stopOwned();}
     signal?.throwIfAborted();throw error;
    }
    const source=this.source!,driver=this.driver!;let dispatched=false,neutral=true,interrupted:Promise<void>|undefined;
+   const profile=await (this.options.speed??speedProfile)();
    const abort=()=>{
     if(this.source!==source||this.driver!==driver)return;
     this.frame=undefined;this.cursor=null;this.epoch++;
@@ -366,49 +381,82 @@ export class ShellScreenService {
    signal?.addEventListener('abort',abort,{once:true});
    try{
     await assertCurrent();await this.applyViewport();await assertCurrent();await this.inspect(this.record!);await assertCurrent();
+    let outcome:BatchOutcome|null=null;
     if(action.action!=='screenshot'){
-     const bounds=(point:{x:number;y:number})=>{if(point.x>=this.viewport.width||point.y>=this.viewport.height)fail('screen_out_of_bounds','Screen coordinates exceed the observed image',400);};
-     if('x'in action)bounds(action);if(action.action==='drag')bounds(action.start);
+     const single=action.action==='batch'?null:action,list:ScreenInputStep[]=steps??(single?[single]:[]);
+     list.forEach((step,index)=>{
+      const bounds=(point:{x:number;y:number})=>{if(point.x>=this.viewport.width||point.y>=this.viewport.height)fail('screen_out_of_bounds',(steps?'Step '+(index+1)+' ('+step.action+'): ':'')+'Screen coordinates exceed the observed image',400);};
+      if('x'in step)bounds(step);if(step.action==='drag')bounds(step.start);
+     });
      this.frame=undefined;dispatched=true;
      let lastMousePosition:{x:number;y:number}|undefined;
      const move=async(point:{x:number;y:number},buttons=0)=>{
-      await assertCurrent();await driver.command('Input.dispatchMouseEvent',{type:'mouseMoved',x:point.x,y:point.y,...buttons?{button:'left',buttons}:{}});
-      lastMousePosition={x:point.x,y:point.y};await assertCurrent();this.cursor=lastMousePosition;
+      // computer.actionSpeed slow animates the pointer from where it is; a held button always moves in the drag's own steps.
+      const path=buttons?[point]:cursorPath(this.cursor,point,profile);
+      for(let index=0;index<path.length;index++){
+       const at=path[index]!;
+       await assertCurrent();await driver.command('Input.dispatchMouseEvent',{type:'mouseMoved',x:at.x,y:at.y,...buttons?{button:'left',buttons}:{}});
+       lastMousePosition={x:at.x,y:at.y};await assertCurrent();this.cursor=lastMousePosition;
+       if(index<path.length-1)await delay(Math.round(profile.moveMs/path.length),undefined,{signal});
+      }
      };
-     if(action.action==='drag'){
-      await move(action.start);
-      try{
-       await assertCurrent();neutral=false;await driver.command('Input.dispatchMouseEvent',{type:'mousePressed',...action.start,button:'left',buttons:1,clickCount:1});
-       for(let step=1;step<=10;step++)await move({x:Math.round(action.start.x+(action.x-action.start.x)*step/10),y:Math.round(action.start.y+(action.y-action.start.y)*step/10)},1);
-      }finally{await driver.command('Input.dispatchMouseEvent',{type:'mouseReleased',x:lastMousePosition?.x??action.start.x,y:lastMousePosition?.y??action.start.y,button:'left',buttons:0,clickCount:1});neutral=true;}
-     }else if('x'in action)await move(action);
-     if(action.action==='click'){
-      for(let count=1;count<=action.clicks;count++){
-       await assertCurrent();
-       try{neutral=false;await driver.command('Input.dispatchMouseEvent',{type:'mousePressed',x:action.x,y:action.y,button:action.button,clickCount:count});}
-       finally{await driver.command('Input.dispatchMouseEvent',{type:'mouseReleased',x:action.x,y:action.y,button:action.button,clickCount:count});neutral=true;}
+     const dispatch=async(step:Exclude<ScreenInputStep,{action:'wait'}>)=>{
+      if(step.action==='drag'){
+       await move(step.start);
+       try{
+        await assertCurrent();neutral=false;await driver.command('Input.dispatchMouseEvent',{type:'mousePressed',...step.start,button:'left',buttons:1,clickCount:1});
+        for(let index=1;index<=10;index++)await move({x:Math.round(step.start.x+(step.x-step.start.x)*index/10),y:Math.round(step.start.y+(step.y-step.start.y)*index/10)},1);
+       }finally{await driver.command('Input.dispatchMouseEvent',{type:'mouseReleased',x:lastMousePosition?.x??step.start.x,y:lastMousePosition?.y??step.start.y,button:'left',buttons:0,clickCount:1});neutral=true;}
+      }else if('x'in step)await move(step);
+      if(step.action==='click'){
+       for(let count=1;count<=step.clicks;count++){
+        await assertCurrent();
+        try{neutral=false;await driver.command('Input.dispatchMouseEvent',{type:'mousePressed',x:step.x,y:step.y,button:step.button,clickCount:count});}
+        finally{await driver.command('Input.dispatchMouseEvent',{type:'mouseReleased',x:step.x,y:step.y,button:step.button,clickCount:count});neutral=true;}
+       }
       }
-     }
-     if(action.action==='type'){await assertCurrent();await driver.command('Input.insertText',{text:action.text});}
-     if(action.action==='scroll'){await assertCurrent();await driver.command('Input.dispatchMouseEvent',{type:'mouseWheel',x:action.x,y:action.y,deltaX:(action.direction==='left'?-1:action.direction==='right'?1:0)*action.amount*100,deltaY:(action.direction==='up'?-1:action.direction==='down'?1:0)*action.amount*100});}
-     if(action.action==='key'){
-      let modifiers=0;const pressed:string[]=[];
-      try{for(const name of action.keys){
-       const info=screenKeys[name]!;await assertCurrent();modifiers|=modifierBits[name]??0;
-       const text=!(modifiers&7)&&info.text?((modifiers&8)?info.text.toUpperCase():info.text):undefined;
-       pressed.push(name);neutral=false;await driver.command('Input.dispatchKeyEvent',{type:text?'keyDown':'rawKeyDown',key:info.key.length===1&&(modifiers&8)?info.key.toUpperCase():info.key,code:info.code,windowsVirtualKeyCode:info.vk,modifiers,location:info.location??0,...text?{text,unmodifiedText:info.text}:{}});
-      }}finally{
-       // Releases are cleanup, never contingent on still-current authority.
-       for(const name of pressed.reverse()){const info=screenKeys[name]!;modifiers&=~(modifierBits[name]??0);await driver.command('Input.dispatchKeyEvent',{type:'keyUp',key:info.key,code:info.code,windowsVirtualKeyCode:info.vk,modifiers,location:info.location??0});}
-       neutral=true;
+      if(step.action==='type'){await assertCurrent();await driver.command('Input.insertText',{text:step.text});}
+      if(step.action==='scroll'){await assertCurrent();await driver.command('Input.dispatchMouseEvent',{type:'mouseWheel',x:step.x,y:step.y,deltaX:(step.direction==='left'?-1:step.direction==='right'?1:0)*step.amount*100,deltaY:(step.direction==='up'?-1:step.direction==='down'?1:0)*step.amount*100});}
+      if(step.action==='key'){
+       let modifiers=0;const pressed:string[]=[];
+       try{for(const name of step.keys){
+        const info=screenKeys[name]!;await assertCurrent();modifiers|=modifierBits[name]??0;
+        const text=!(modifiers&7)&&info.text?((modifiers&8)?info.text.toUpperCase():info.text):undefined;
+        pressed.push(name);neutral=false;await driver.command('Input.dispatchKeyEvent',{type:text?'keyDown':'rawKeyDown',key:info.key.length===1&&(modifiers&8)?info.key.toUpperCase():info.key,code:info.code,windowsVirtualKeyCode:info.vk,modifiers,location:info.location??0,...text?{text,unmodifiedText:info.text}:{}});
+       }}finally{
+        // Releases are cleanup, never contingent on still-current authority.
+        for(const name of pressed.reverse()){const info=screenKeys[name]!;modifiers&=~(modifierBits[name]??0);await driver.command('Input.dispatchKeyEvent',{type:'keyUp',key:info.key,code:info.code,windowsVirtualKeyCode:info.vk,modifiers,location:info.location??0});}
+        neutral=true;
+       }
       }
-     }
+     };
+     if(steps){
+      // A person using the shared desktop after the batch began pauses it before its next step (사용자 우선).
+      const began=Date.now();
+      outcome=await runActionBatch(steps,{
+       name:step=>step.action,waitMs:step=>step.action==='wait'?step.ms:undefined,gapMs:profile.gapMs,signal,
+       userActive:()=>(this.options.humanActivity?.()??0)>began,
+       perform:async(step,index)=>{
+        if(step.action==='wait')return;
+        try{await dispatch(step);}
+        catch(error){if(error instanceof Error&&!signal?.aborted)error.message='Step '+(index+1)+'/'+steps.length+' ('+step.action+'): '+error.message;throw error;}
+       },
+       // A failed native dispatch leaves input uncertain: it ends the screen below exactly like a failed single action.
+       fatal:()=>true,
+      });
+     }else if(single)await dispatch(single);
      await delay(150,undefined,{signal});
     }
-    await assertCurrent();const image=await this.capture(driver);await assertCurrent();
+    await assertCurrent();
+    // An observation is one capture; after acting, the screen is captured once it stopped changing (bounded by the speed profile).
+    const settled=action.action==='screenshot'?null:await settledCapture(()=>this.capture(driver),{intervalMs:profile.settleIntervalMs,maxMs:profile.settleMaxMs,signal});
+    const image=settled?.image??await this.capture(driver);await assertCurrent();
+    const hash=settled?.hash??imageHash(image.data);
     const frame=DesktopFrame.parse({frameId:randomUUID(),width:this.viewport.width,height:this.viewport.height,desktopId:this.record!.id,generation:this.record!.generation,controlEpoch:epoch});
     const receipt=ScreenReceipt.parse({id:randomUUID(),action:action.action,sourceFrameId:action.action==='screenshot'?null:action.frameId,frameId:frame.frameId,desktopId:frame.desktopId,generation:frame.generation,controlEpoch:epoch,completedAt:new Date().toISOString(),outcome:'dispatched'});
-    this.frame={value:frame,scope:authority.frameScope,at:Date.now()};this.receipt=receipt;this.touch();return {frame,image,receipt};
+    this.frame={value:frame,scope:authority.frameScope,at:Date.now(),hash};this.receipt=receipt;this.touch();
+    const unchanged=previousHash!==undefined&&previousHash===hash;
+    return {frame,image,receipt,...unchanged?{unchanged:true as const}:{},...outcome?{batch:ScreenBatchResult.parse(outcome)}:{}};
    }catch(error){
     const resized=neutral&&error instanceof AppError&&error.code==='screen_authority_revoked'&&!this.ownerBlocked&&!signal?.aborted;
     if(!resized&&(dispatched||signal?.aborted)&&this.source===source){

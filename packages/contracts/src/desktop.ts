@@ -58,7 +58,7 @@ export const ComputerKey = z.enum([
 const coordinate = z.number().int().nonnegative().max(16383);
 const point = z.object({ x: coordinate, y: coordinate }).strict();
 const mutation = { frameId: z.uuid(), risk: ComputerRisk.optional(), summary: z.string().min(1).max(1000).optional() };
-const inputText = z.string().min(1).max(4096).refine(value =>
+export const ComputerInputText = z.string().min(1).max(4096).refine(value =>
   !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value)
   && new TextEncoder().encode(value).byteLength <= 4096, 'Text must be valid Unicode and at most 4096 UTF-8 bytes');
 export const ComputerAction = z.discriminatedUnion('action', [
@@ -67,7 +67,7 @@ export const ComputerAction = z.discriminatedUnion('action', [
     button: z.enum(['left', 'middle', 'right']).default('left'), clicks: z.union([z.literal(1), z.literal(2)]).default(1),
   }).strict().refine(value => value.clicks !== 2 || value.button === 'left', 'Only left-button double-click is supported'),
   z.object({ action: z.literal('move'), ...mutation, x: coordinate, y: coordinate }).strict(),
-  z.object({ action: z.literal('type'), ...mutation, text: inputText }).strict(),
+  z.object({ action: z.literal('type'), ...mutation, text: ComputerInputText }).strict(),
   z.object({ action: z.literal('key'), ...mutation, keys: z.array(ComputerKey).min(1).max(5)
     .refine(keys => new Set(keys).size === keys.length, 'Keys must be unique') }).strict(),
   z.object({ action: z.literal('scroll'), ...mutation, x: coordinate, y: coordinate,

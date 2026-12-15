@@ -154,6 +154,49 @@ describe('AgentOS screen frame and allocation fencing',()=>{
   expect(moved.receipt).toMatchObject({action:'move',sourceFrameId:first.frame.frameId,frameId:moved.frame.frameId,desktopId:moved.frame.desktopId,generation:moved.frame.generation,controlEpoch:moved.frame.controlEpoch,outcome:'dispatched'});
   expect((await screen.monitor()).cursor).toEqual({x:800,y:400});
  });
+ it('runs a batch from one frame with one capture at the end, reports an unchanged screen and pauses for a person',async()=>{
+  const runtime=await setup(),who=invocation(),first=await screen.computer(who,{action:'screenshot'}),command=vi.mocked(runtime.driver.command);
+  const before=command.mock.calls.length;
+  const done=await screen.computer(who,{action:'batch',frameId:first.frame.frameId,actions:[{action:'click',x:10,y:20},{action:'type',text:'Kim'},{action:'key',keys:['Tab']},{action:'double_click',x:30,y:40},{action:'wait',ms:20},{action:'scroll',x:5,y:5,direction:'down',amount:2}]});
+  const calls=command.mock.calls.slice(before);
+  expect(calls.filter(call=>call[0]==='Input.dispatchMouseEvent').map(call=>(call[1] as {type:string}).type)).toEqual(['mouseMoved','mousePressed','mouseReleased','mouseMoved','mousePressed','mouseReleased','mousePressed','mouseReleased','mouseMoved','mouseWheel']);
+  expect(calls).toContainEqual(['Input.insertText',{text:'Kim'}]);
+  expect(calls).toContainEqual(['Input.dispatchMouseEvent',expect.objectContaining({type:'mousePressed',x:30,y:40,clickCount:2})]);
+  expect(done).toMatchObject({receipt:{action:'batch',sourceFrameId:first.frame.frameId},batch:{completed:6,total:6,stopped:null},unchanged:true});
+  // The fixture screen never changes, so the batch reports it as unchanged; the frame still advances.
+  expect(done.frame.frameId).not.toBe(first.frame.frameId);
+  await expect(screen.computer(who,{action:'click',frameId:first.frame.frameId,x:1,y:1})).rejects.toMatchObject({code:'screen_stale_frame'});
+  // A person moving their pointer on the shared desktop after the batch began pauses it before the next step.
+  let activity=0;Object.assign(runtime.options,{humanActivity:()=>activity});
+  command.mockClear();
+  const original=command.getMockImplementation()!;
+  command.mockImplementation(async(method,params)=>{if(method==='Input.insertText')activity=Date.now()+1;return original(method,params);});
+  const paused=await screen.computer(who,{action:'batch',frameId:done.frame.frameId,actions:[{action:'type',text:'a'},{action:'type',text:'b'},{action:'type',text:'c'}]});
+  expect(command.mock.calls.filter(call=>call[0]==='Input.insertText')).toEqual([['Input.insertText',{text:'a'}]]);
+  expect(paused.batch).toMatchObject({completed:1,total:3,stopped:{index:2,reason:'user'}});
+  expect(paused.image.data.length).toBeGreaterThan(0);
+ });
+ it('checks every batch step before any input: bounds, external risk and frame',async()=>{
+  const runtime=await setup(),who=invocation(),first=await screen.computer(who,{action:'screenshot'});
+  await expect(screen.computer(who,{action:'batch',frameId:first.frame.frameId,actions:[{action:'click',x:1,y:1},{action:'click',x:5000,y:1}]})).rejects.toMatchObject({code:'screen_out_of_bounds',message:expect.stringContaining('Step 2 (click)')});
+  expect(vi.mocked(runtime.driver.command).mock.calls.filter(call=>call[0].startsWith('Input.'))).toHaveLength(0);
+  await expect(screen.computer(who,{action:'batch',frameId:randomUUID(),actions:[{action:'wait',ms:1}]})).rejects.toMatchObject({code:'screen_stale_frame'});
+  await screen.stop();
+  const source={connectionId:randomUUID(),assertCurrent:vi.fn(async()=>{})},seen=await screen.externalComputer(source,{action:'screenshot'});
+  await expect(screen.externalComputer(source,{action:'batch',frameId:seen.frame.frameId,actions:[{action:'click',x:1,y:1},{action:'click',x:2,y:2,risk:'payment'}]})).rejects.toMatchObject({code:'screen_owner_approval_required'});
+  expect(vi.mocked(runtime.driver.command).mock.calls.filter(call=>call[0].startsWith('Input.'))).toHaveLength(0);
+ });
+ it('animates the pointer at computer.actionSpeed slow',async()=>{
+  const runtime=await setup(),who=invocation();
+  Object.assign(runtime.options,{speed:async()=>({gapMs:0,moveSteps:6,moveMs:30,settleIntervalMs:10,settleMaxMs:50})});
+  const first=await screen.computer(who,{action:'screenshot'});
+  const moved=await screen.computer(who,{action:'move',frameId:first.frame.frameId,x:600,y:300});
+  const second=await screen.computer(who,{action:'move',frameId:moved.frame.frameId,x:0,y:0});
+  const moves=vi.mocked(runtime.driver.command).mock.calls.filter(call=>call[0]==='Input.dispatchMouseEvent').map(call=>call[1] as {x:number;y:number});
+  // The first move jumps (no known pointer); the second travels there in six steps.
+  expect(moves).toHaveLength(7);expect(moves[0]).toMatchObject({x:600,y:300});expect(moves.at(-1)).toMatchObject({x:0,y:0});
+  expect(second.receipt.action).toBe('move');
+ });
  it('owner observation neither starts a browser nor consumes the execution actionable frame',async()=>{
   const runtime=await setup();expect((await screen.monitor()).mode).toBe('idle');expect(runtime.counts().creates).toBe(0);
   const who=invocation(),first=await screen.computer(who,{action:'screenshot'}),observed=await screen.monitor();

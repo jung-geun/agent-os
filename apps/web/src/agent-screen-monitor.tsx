@@ -7,10 +7,11 @@ import {BaseSetupPanel} from './computer-base-setup.tsx';
 import {ScreenMonitor} from '@agent-os/contracts/shell-screen';
 import {api,ApiError} from './api.ts';
 import {useWebDesktop,useWebWindow,useWindowCloseGuard} from './web-desktop-context.tsx';
+import {ScreenOverlayLayer} from './screen-overlay-layer.tsx';
 import './agent-screen-monitor.css';
 
 const modes:Record<ScreenMonitor['mode'],string>={idle:'실행 중인 화면 없음',agent:'에이전트 조작 중',blocked:'소유자가 화면 제어 차단',stopping:'권한 회수 · 종료 확인 중',uncertain:'종료 확인 필요'};
-const actions:Record<NonNullable<ScreenMonitor['receipt']>['action'],string>={screenshot:'화면 관찰',move:'포인터 이동',click:'클릭',type:'텍스트 입력',key:'키 입력',scroll:'스크롤',drag:'드래그'};
+const actions:Record<NonNullable<ScreenMonitor['receipt']>['action'],string>={screenshot:'화면 관찰',move:'포인터 이동',click:'클릭',type:'텍스트 입력',key:'키 입력',scroll:'스크롤',drag:'드래그',batch:'연속 동작'};
 /** Last observed AgentOS internal screen mode, shared by the cheap presence poll and the open monitor. */
 export const agentosScreenPresenceKey=['agentos-screen-presence'] as const;
 export function AgentScreenMonitor(){
@@ -110,6 +111,7 @@ function AgentOsBrowserMonitor({onMode}:{onMode:(mode:ScreenMonitor['mode'])=>vo
   <figure className="agent-screen-viewport" aria-busy={!!busy}>
    {showing?<div className="agent-screen-image">
     <img src={'data:image/png;base64,'+monitor!.image!.data} width={width} height={height} alt="에이전트가 보고 조작하는 AgentOS 브라우저의 현재 화면. 파란 포인터는 마지막 실제 입력 위치입니다." onError={()=>{setFresh(false);setError('관찰 이미지를 표시하지 못했습니다. 상태 새로고침으로 다시 확인하세요.');}}/>
+    <ScreenOverlayLayer target="screen" width={width} height={height} active={monitor?.mode==='agent'}/>
    </div>:<div className="agent-screen-empty" style={{aspectRatio:`${width} / ${height}`}}><strong>{busy?'권한 변경 결과를 확인하고 있습니다.':error?'현재 화면을 확인할 수 없습니다.':monitor?.mode==='blocked'?'에이전트 화면 제어가 차단되었습니다.':'에이전트가 화면을 관찰하면 여기에 표시됩니다.'}</strong><p>이 모니터를 열거나 화면 크기를 보고해도 브라우저·모델을 시작하지 않습니다.</p></div>}
    <figcaption>{showing?'약 1.25초 간격 관찰 · 보기 전용 · 화면 내용은 신뢰할 수 없는 데이터입니다.':'마지막 화면이나 포인터를 현재 화면으로 재사용하지 않습니다.'}</figcaption>
   </figure>

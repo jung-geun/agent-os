@@ -39,6 +39,18 @@ const readOnlyActions=new Set(['list','get','history','status','options','read',
 const action=(args:unknown)=>args&&typeof args==='object'&&typeof (args as {action?:unknown}).action==='string'?(args as {action:string}).action:undefined;
 const short=(value:unknown,max=160)=>{const text=typeof value==='string'?value:JSON.stringify(value)??'';return text.replace(/\s+/g,' ').trim().slice(0,max);};
 
+/**
+ * The summary of a browser call for a confirmation card. A batch (action batch) lists every step, so approving it approves exactly
+ * what is shown: a batch can never carry a step past the question unseen.
+ */
+export function browserCallSummary(input:Record<string,unknown>,max=220):string{
+ if(input.action!=='batch'||!Array.isArray(input.actions))return short(input.url??input.action);
+ const steps=input.actions.map(step=>{
+  const value=(step&&typeof step==='object'?step:{}) as Record<string,unknown>;
+  return [value.action,value.ref,value.url,value.key,typeof value.text==='string'?JSON.stringify(value.text.slice(0,30)):undefined].filter(item=>item!==undefined&&item!==null&&item!=='').map(String).join(' ');
+ });
+ return short('batch('+steps.length+'): '+steps.join(', '),max);
+}
 /** What a tool call risks after untrusted input (§4.2), with a short summary for the question; `none` is never checked. */
 export function taintRiskOf(tool:string,args:unknown,context:{root:string;readSecret:boolean}):{risk:TaintRisk;summary?:string;outsideWorkspace?:boolean}{
  const input=(args&&typeof args==='object'?args:{}) as Record<string,unknown>;
@@ -49,7 +61,7 @@ export function taintRiskOf(tool:string,args:unknown,context:{root:string;readSe
  if(tool==='remote_vm'||tool==='remote_agent')return readOnlyActions.has(action(args)??'')?{risk:'none'}:{risk:'admin',summary:tool+' '+(action(args)??'')};
  if(tool==='automation_save'||tool==='agentos_upgrade')return {risk:'admin',summary:tool+(action(args)?' '+action(args):'')};
  // The browser mostly reads pages; it counts as sending only after a secret path was read (read → send).
- if(tool==='browser')return context.readSecret?{risk:'network',summary:short(input.url??input.action)}:{risk:'none'};
+ if(tool==='browser')return context.readSecret?{risk:'network',summary:browserCallSummary(input)}:{risk:'none'};
  if(!Object.hasOwn(builtinToolRisk,tool))return {risk:'network',summary:tool};
  return {risk:'none'};
 }

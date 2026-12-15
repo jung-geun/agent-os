@@ -231,9 +231,12 @@ export class MetricsHistoryService {
  }
 }
 
-/** The history service over the running services (main.ts). */
-export function createMetricsHistory(input:{home:string;settings:MetricsStore;db:Database;stats:{usageMeter():Promise<UsageMeterEntry[]>};statusbar:{quotaUsages():Promise<NativeUsages|null>};system:{status():Promise<SystemMetrics>;readonly processSnapshot?:SystemMetrics['host']['processes']};version?:string;timer?:boolean}){
- const sources=nativeMetricsSources({db:input.db,stats:input.stats,statusbar:input.statusbar,system:input.system}),memory=newHistoryMemory(),version=input.version??controlVersion();
+/**
+ * The history service over the running services (main.ts). `extra` adds families recorded and exported as they are (the realtime
+ * voice usage by time, native-voice-live.ts VoiceUsageMeter); a failure only drops them.
+ */
+export function createMetricsHistory(input:{home:string;settings:MetricsStore;db:Database;stats:{usageMeter():Promise<UsageMeterEntry[]>};statusbar:{quotaUsages():Promise<NativeUsages|null>};system:{status():Promise<SystemMetrics>;readonly processSnapshot?:SystemMetrics['host']['processes']};version?:string;timer?:boolean;extra?:()=>Promise<MetricFamily[]>}){
+ const sources={...nativeMetricsSources({db:input.db,stats:input.stats,statusbar:input.statusbar,system:input.system}),...input.extra?{extra:input.extra}:{}},memory=newHistoryMemory(),version=input.version??controlVersion();
  const extras:HistoryExtras={
   activeRuns:async()=>(await input.db.sql`SELECT r.role AS role,s.channel AS channel,r.state AS state,count(*) AS n FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.state IN ('queued','running') GROUP BY r.role,s.channel,r.state`).map(row=>({role:String(row.role),channel:String(row.channel),state:String(row.state),count:Number(row.n)})),
   runStates:async()=>(await input.db.sql`SELECT state,count(*) AS n FROM native_runs GROUP BY state`).map(row=>({state:String(row.state),count:Number(row.n)})),
@@ -243,7 +246,7 @@ export function createMetricsHistory(input:{home:string;settings:MetricsStore;db
   processes:()=>input.system.processSnapshot??null,
  };
  const service=new MetricsHistoryService({path:join(input.home,'metrics','metrics.sqlite'),settings:input.settings,timer:input.timer,collect:()=>collectHistoryFamilies(sources,extras,memory,Date.now(),version)});
- return {service,sources:{...sources,extra:()=>service.selfFamilies()} satisfies MetricsSources};
+ return {service,sources:{...sources,extra:async()=>[...await service.selfFamilies(),...input.extra?await input.extra().catch(()=>[]):[]]} satisfies MetricsSources};
 }
 
 // ---- Routes ------------------------------------------------------------------------------------------------------------------

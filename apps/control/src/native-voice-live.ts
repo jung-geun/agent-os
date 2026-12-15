@@ -7,7 +7,8 @@ import {delimiter,join} from 'node:path';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import type {NativeEvent,NativeRequester} from '@agent-os/contracts/native-agent';
-import {geminiLiveVoices,openAiRealtimeVoices,voiceLiveInstructions,VoiceLiveSettings,VoiceLiveSettingsPatch,voiceLiveTools,type VoiceLiveEngine,type VoiceLiveStatus,type VoiceLiveToken} from '@agent-os/contracts/voice-live';
+import {geminiLiveVoices,gptLiveInstructions,gptLiveVoices,openAiRealtimeVoices,voiceLiveInstructions,VoiceLiveSettings,VoiceLiveSettingsPatch,voiceLiveTools,type VoiceLiveConnect,type VoiceLiveEngine,type VoiceLiveStatus,type VoiceLiveToken} from '@agent-os/contracts/voice-live';
+import {safeLabel,type MetricFamily} from './metrics-export.ts';
 import {openAiVoices,sniffAudio,speechText,type NativeVoice} from './native-voice.ts';
 
 /*
@@ -22,6 +23,14 @@ import {openAiVoices,sniffAudio,speechText,type NativeVoice} from './native-voic
  *     https://ai.google.dev/gemini-api/docs/ephemeral-tokens and googleapis/js-genai src/tokens.ts, src/live.ts. Ephemeral tokens work, so
  *     no WebSocket proxy is needed.
  *   Both credentials must be used within a minute (OpenAI expires_after 60 s; Gemini newSessionExpireTime 60 s, one use).
+ *   · GPT-Live (gpt-live-1.1, full duplex): no client credential at all. The browser posts its WebRTC SDP offer here and this server
+ *     creates the session with POST /v1/live/sessions {session, transport:{type:'webrtc', sdp}} → 201 {session:{id}, transport:{sdp}}.
+ *     Delegation is `client`: the page hands requests to the AgentOS agent and answers with session.commentary.append; the data channel
+ *     may send only the few events the page needs (client.data_channel.allowed_client_events).
+ *     https://developers.openai.com/api/docs/guides/voice-webrtc?api=live, /api/reference/resources/live/methods/create,
+ *     /api/docs/guides/live-delegation
+ * - Realtime voice is billed by session time: VoiceUsageMeter counts each session's seconds (the page reports while connected;
+ *   GPT-Live adds the provider's billable seconds from session.usage.updated) for the status and the metrics history.
  * - Any model ("pipeline"): `speakAgentReply` hands a spoken request to the AgentOS agent of a chat session, follows the run and turns its
  *   reply text into speech sentence by sentence as it streams (the first sentence plays while the agent still writes). It is also meant
  *   for other voice channels (PCM 16/24/48 kHz output).
@@ -71,6 +80,100 @@ export class MintLimiter {
  left(){this.prune();const minute=this.now()-60_000;return Math.max(0,Math.min(this.perMinute-this.stamps.filter(stamp=>stamp>minute).length,this.perHour-this.stamps.length));}
  take(){if(this.left()<=0)throw new AppError('rate_limited','라이브 연결을 너무 자주 시작했습니다. 잠시 후 다시 시도하세요.',429);this.stamps.push(this.now());}
 }
+
+// ---- Usage by time ----
+
+const usageKey='native-voice-live-usage';
+interface UsageSession {engine:string;model:string;createdAt:number;firstAt:number|null;lastAt:number|null;provider:number|null;counted:number}
+interface UsageTotal {engine:string;model:string;sessions:number;seconds:number}
+const UsageFile=z.object({totals:z.array(z.object({engine:z.string(),model:z.string(),sessions:z.number().int().nonnegative(),seconds:z.number().nonnegative()}))});
+/**
+ * Seconds of realtime voice sessions: a session minted here counts from the page's first report (it connected) to its last one
+ * (every 30 s and at the end), or the provider's billable seconds when the page relays them (GPT-Live session.usage.updated /
+ * session.closed). A page that vanishes stops counting at its last report; a session never reported counts nothing. Totals are
+ * kept in the store, so the metrics history's counters survive a restart.
+ */
+export class VoiceUsageMeter {
+ private readonly sessions=new Map<string,UsageSession>();
+ private totals:Map<string,UsageTotal>|null=null;private lastSaved=0;
+ constructor(private readonly store:Store,private readonly now:()=>number=Date.now,private readonly idleMs=5*60_000){}
+ private async load(){
+  if(this.totals)return this.totals;
+  let rows:UsageTotal[]=[];
+  try{rows=UsageFile.parse(JSON.parse(await this.store.get(usageKey)??'{"totals":[]}')).totals;}catch{/* starts again */}
+  this.totals??=new Map(rows.map(row=>[row.engine+'\n'+row.model,row]));
+  return this.totals;
+ }
+ private async save(force:boolean){
+  const at=this.now();
+  if(!force&&at-this.lastSaved<60_000)return;
+  this.lastSaved=at;
+  await this.store.set(usageKey,JSON.stringify({totals:[...(await this.load()).values()]}));
+ }
+ private prune(){
+  const at=this.now();
+  for(const [id,session] of this.sessions)if(at-(session.lastAt??session.createdAt)>(session.lastAt===null?10*60_000:this.idleMs))this.sessions.delete(id);
+ }
+ /** A new session (a credential or a GPT-Live connection was made); its id goes to the page. */
+ begin(engine:string,model:string):string{
+  this.prune();
+  const id=randomUUID();
+  this.sessions.set(id,{engine,model,createdAt:this.now(),firstAt:null,lastAt:null,provider:null,counted:0});
+  return id;
+ }
+ /** A report of the page; false for an unknown or finished session. */
+ async report(id:string,input:{seconds?:number|undefined;ended?:boolean|undefined}):Promise<boolean>{
+  const session=this.sessions.get(id);
+  if(!session)return false;
+  const totals=await this.load(),key=session.engine+'\n'+session.model,total=totals.get(key)??{engine:session.engine,model:session.model,sessions:0,seconds:0};
+  totals.set(key,total);
+  const at=this.now(),first=session.firstAt===null;
+  if(first){session.firstAt=at;total.sessions++;}
+  session.lastAt=at;
+  if(typeof input.seconds==='number')session.provider=Math.max(session.provider??0,input.seconds);
+  const seconds=session.provider??(session.lastAt-(session.firstAt??at))/1000,delta=Math.max(0,seconds-session.counted);
+  session.counted+=delta;total.seconds+=delta;
+  if(input.ended)this.sessions.delete(id);
+  // Written at once when a session starts or ends, else at most once a minute.
+  await this.save(input.ended===true||first);
+  return true;
+ }
+ /** Sessions that reported within the idle window. */
+ active(engine:string,model:string){this.prune();return [...this.sessions.values()].filter(item=>item.engine===engine&&item.model===model&&item.firstAt!==null).length;}
+ async list(){
+  const totals=await this.load();
+  return [...totals.values()].map(item=>({...item,seconds:Math.round(item.seconds),active:this.active(item.engine,item.model)}));
+ }
+ /** Counters for /metrics and the metrics history (agentos_voice_live_*). */
+ async families():Promise<MetricFamily[]>{
+  const rows=await this.list();
+  if(!rows.length)return [];
+  const labels=(row:{engine:string;model:string})=>({engine:safeLabel(row.engine,40),model:safeLabel(row.model,80)});
+  return [
+   {name:'agentos_voice_live_seconds_total',help:'Seconds of realtime voice sessions (billed by time; GPT-Live: the provider\'s billable seconds).',type:'counter',samples:rows.map(row=>({labels:labels(row),value:row.seconds}))},
+   {name:'agentos_voice_live_sessions_total',help:'Realtime voice sessions that connected.',type:'counter',samples:rows.map(row=>({labels:labels(row),value:row.sessions}))},
+   {name:'agentos_voice_live_active',help:'Realtime voice sessions connected now.',type:'gauge',samples:rows.map(row=>({labels:labels(row),value:row.active}))},
+  ];
+ }
+}
+
+// ---- "말하는 도중 시작" ----
+
+const normalized=(text:string)=>text.toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu,'');
+/**
+ * Whether the final words go on from the words a held run started with (so they continue it) rather than saying something else
+ * (so it is cancelled). Speech recognisers revise the last words of a partial result, so the partial's first 70 % (at least) must
+ * open the final words, ignoring spaces, punctuation and case.
+ */
+export function earlyContinues(partial:string,final:string):boolean{
+ const head=normalized(partial),whole=normalized(final);
+ if(!head||!whole)return false;
+ let same=0;
+ while(same<head.length&&same<whole.length&&head[same]===whole[same])same++;
+ return same>=Math.max(3,Math.ceil(head.length*0.7));
+}
+/** The message a held run starts with (shown in the chat). */
+export function liveEarlyMessage(text:string):string{return '🎙️ (말하는 중) '+text.trim();}
 
 // ---- Sentences ----
 
@@ -161,6 +264,12 @@ const run=(file:string,args:string[],options:{path:string;cwd:string;timeoutMs:n
 export interface LiveAgentPort {
  submit(sessionId:string,input:unknown,requester?:NativeRequester):Promise<{runId:string;state:string;steered?:boolean|undefined}>;
  watch(runId:string,listener:(event:NativeEvent)=>void):Promise<()=>void>;
+ /** "말하는 도중 시작": a run on the words so far, held to read tools until its final words reach the model (NativeAgentService). */
+ submitHeld?(sessionId:string,input:unknown,requester?:NativeRequester):Promise<{runId:string;state:string}|null>;
+ releaseHeld?(runId:string,sessionId:string,message:string):Promise<'armed'|'gone'>;
+ cancelHeld?(runId:string,sessionId:string):Promise<boolean>;
+ /** A record in the chat without a run (a realtime call's small talk). */
+ recordNote?(sessionId:string,text:string,options:{key:string;kind:string}):Promise<boolean>;
 }
 export type SpokenReplyEvent=
  |{type:'run';runId:string;steered:boolean}
@@ -292,7 +401,9 @@ export class VoiceLive {
  private readonly fetcher:typeof fetch;
  readonly limiter:MintLimiter;
  private readonly turns=new MintLimiter(30,600);
- constructor(readonly options:VoiceLiveOptions){this.fetcher=options.fetch??fetch;this.limiter=options.limiter??new MintLimiter(6,60,options.now);}
+ /** Seconds of realtime sessions (billed by time). */
+ readonly usage:VoiceUsageMeter;
+ constructor(readonly options:VoiceLiveOptions){this.fetcher=options.fetch??fetch;this.limiter=options.limiter??new MintLimiter(6,60,options.now);this.usage=new VoiceUsageMeter(options.store,options.now);}
  private get openaiBase(){return (this.options.openaiBase??'https://api.openai.com').replace(/\/+$/,'');}
  private get geminiBase(){return (this.options.geminiBase??'https://generativelanguage.googleapis.com').replace(/\/+$/,'');}
  private get path(){return this.options.path??this.options.voice.options.path??defaultPath();}
@@ -336,23 +447,61 @@ export class VoiceLive {
    engines:{
     'realtime-openai':realtime(openai,logins.openai,'OpenAI',whyOpenai),
     'realtime-gemini':realtime(gemini,logins.gemini,'Gemini',whyGemini),
+    'gpt-live':realtime(openai,logins.openai,'OpenAI',whyOpenai),
     pipeline:sttUsable.length&&tts?{ok:true}:{ok:false,reason:!sttUsable.length?'음성 인식(받아쓰기) 백엔드가 없습니다: OpenAI·Gemini API 키 연결 또는 로컬 whisper가 필요하고, voice.stt가 꺼져 있지 않아야 합니다.'+(whyGemini?' Gemini: '+whyGemini:'')+(whyOpenai?' OpenAI: '+whyOpenai:''):'음성 합성 백엔드가 없습니다: OpenAI·Gemini API 키 연결 또는 macOS say가 필요합니다.'},
    },
    pipeline:{stt:sttUsable,tts},
-   voices:{openai:[...openAiRealtimeVoices],gemini:[...geminiLiveVoices],pipeline:[...new Set([...openAiRealtimeVoices,...openAiVoices])]},
+   voices:{openai:[...openAiRealtimeVoices],gemini:[...geminiLiveVoices],gptLive:[...gptLiveVoices],pipeline:[...new Set([...openAiRealtimeVoices,...openAiVoices])]},
    mintsLeft:this.limiter.left(),
+   usage:await this.usage.list(),
   };
  }
 
  /** A short-lived credential for a realtime engine. The API key never leaves this process. */
- async mint(engine:Exclude<VoiceLiveEngine,'pipeline'>):Promise<VoiceLiveToken>{
+ async mint(engine:Exclude<VoiceLiveEngine,'pipeline'|'gpt-live'>):Promise<VoiceLiveToken>{
   const keys=this.options.voice.options.keys,key=engine==='realtime-openai'?await keys.openai():await keys.gemini();
   if(!key){
    const status=await this.status();
    throw new AppError('voice_live_unavailable',status.engines[engine].reason??'API 키 연결이 필요합니다.',409);
   }
   this.limiter.take();
-  return engine==='realtime-openai'?this.mintOpenAi(key):this.mintGemini(key);
+  const token=engine==='realtime-openai'?await this.mintOpenAi(key):await this.mintGemini(key);
+  return {...token,usageId:this.usage.begin(engine,token.model)};
+ }
+ /**
+  * GPT-Live: creates the session with the browser's SDP offer and returns the SDP answer (WebRTC "unified" setup; the API key and the
+  * session configuration stay here). POST /v1/live/sessions → 201 {session:{id}, transport:{type:'webrtc', sdp}}.
+  * https://developers.openai.com/api/reference/resources/live/methods/create
+  */
+ async connectGptLive(sdp:string):Promise<VoiceLiveConnect>{
+  const key=await this.options.voice.options.keys.openai();
+  if(!key){
+   const status=await this.status();
+   throw new AppError('voice_live_unavailable',status.engines['gpt-live'].reason??'OpenAI API 키 연결이 필요합니다.',409);
+  }
+  this.limiter.take();
+  const session=await this.gptLiveSession();
+  const response=await this.fetcher(this.openaiBase+'/v1/live/sessions',{method:'POST',redirect:'error',signal:AbortSignal.timeout(30_000),
+   headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({session,transport:{type:'webrtc',sdp}})});
+  if(!response.ok){const status=response.status;await response.body?.cancel().catch(()=>undefined);throw this.failure('OpenAI GPT-Live',status);}
+  const body=z.object({session:z.object({id:z.string().min(1).max(200)}).loose(),transport:z.object({type:z.literal('webrtc'),sdp:z.string().min(1)}).loose()}).loose().parse(await response.json());
+  return {engine:'gpt-live',sdp:body.transport.sdp,liveSessionId:body.session.id,model:session.model,voice:session.audio.output.voice,usageId:this.usage.begin('gpt-live',session.model)};
+ }
+ /**
+  * The GPT-Live session configuration (MediaSessionConfig): client delegation (the AgentOS agent is the backend), the voice, the
+  * prompting guide's structure, and a data channel that may only send what the page needs: context appends for delegation results,
+  * input mute and the graceful close. WebRTC negotiates the audio format, so there is no audio.format.
+  */
+ async gptLiveSession(){
+  const settings=await this.settings();
+  const voice=(gptLiveVoices as readonly string[]).includes(settings.gptLiveVoice)?settings.gptLiveVoice:'marin';
+  const language=settings.language?'\nSpeak in the language with ISO code "'+settings.language.slice(0,2)+'" unless the owner switches language.':'';
+  return {
+   model:settings.gptLiveModel,instructions:gptLiveInstructions+language,
+   audio:{output:{voice}},
+   delegation:{type:'client' as const},
+   client:{data_channel:{allowed_client_events:['session.thinking.append','session.commentary.append','session.input_audio.mute','session.input_audio.unmute','session.close']}},
+  };
  }
  private failure(provider:string,status:number):AppError{
   const why=status===401?'API 키가 거부되었습니다':status===403||status===404?'이 API 키로는 실시간 음성 모델을 쓸 수 없습니다(모델 접근 권한 확인)':status===429?'제공자의 사용 한도에 걸렸습니다':'제공자가 요청을 처리하지 못했습니다';
@@ -438,6 +587,11 @@ export class VoiceLive {
 
  /** One spoken turn may start a run: a bounded rate, separate from the credential mints. */
  takeTurn(){this.turns.take();}
+ private readonly notes=new MintLimiter(60,1200);
+ private readonly early=new MintLimiter(30,600);
+ /** Transcript records of realtime calls and early starts ("말하는 도중 시작") have rates of their own. */
+ takeNote(){this.notes.take();}
+ takeEarly(){this.early.take();}
 
  /** Transcribes one utterance with the voice.stt backend; audio that is not audio is refused. */
  async transcribe(data:Buffer,mimeType:string,signal?:AbortSignal):Promise<string>{
@@ -522,3 +676,10 @@ export function liveMessage(text:string,source:'pipeline'|'ask_agent',context?:s
  if(source==='pipeline')return '🎙️ '+said;
  return '🎙️ 라이브 음성 요청: '+said+(context?.trim()?'\n\n(이번 요청 전 음성 대화)\n'+context.trim():'');
 }
+/** How a realtime call's words are recorded in the chat (a notice, not a request to the agent). */
+export function liveTranscriptNote(engine:'realtime-openai'|'realtime-gemini'|'gpt-live',lines:readonly {who:'user'|'ai';text:string}[]):string{
+ const name=engine==='gpt-live'?'GPT-Live':engine==='realtime-openai'?'OpenAI Realtime':'Gemini Live';
+ return '🎙️ 음성 대화 기록 ('+name+')\n'+lines.map(line=>(line.who==='user'?'나: ':'AI: ')+line.text.replace(/\s+/g,' ').trim()).join('\n');
+}
+/** Letters and digits of the words heard so far: what earlyStartChars counts. */
+export function earlyLength(text:string):number{return normalized(text).length;}

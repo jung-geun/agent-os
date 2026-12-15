@@ -34,6 +34,8 @@ export interface SharedDesktopClientOptions {
  /** Called once the server has a document (seeded here or elsewhere); the legacy copy is no longer needed. */
  onSeedSettled?:()=>void;
  onUnauthorized?:()=>void;
+ /** Ephemeral screen-overlay events (`overlay`, `agent-signal`): parsed JSON, not part of the document (screen-overlay-store.ts). */
+ onEvent?:(type:'overlay'|'agent-signal',data:unknown)=>void;
 }
 interface Batch {operationId:string;operations:SharedDesktopOperation[];sent:boolean}
 
@@ -172,6 +174,11 @@ export class SharedDesktopClient {
    let value:unknown;try{value=JSON.parse(event.data);}catch{value=null;}
    const parsed=SharedDesktopPresenceEvent.safeParse(value);
    if(parsed.success){this.peers=parsed.data.peers;this.changed();}
+  });
+  for(const type of ['overlay','agent-signal'] as const)source.addEventListener(type,event=>{
+   if(!live())return;alive();
+   let value:unknown;try{value=JSON.parse(event.data);}catch{return;}
+   this.options.onEvent?.(type,value);
   });
   source.addEventListener('ping',()=>{if(live())alive();});
   source.onerror=()=>{if(live())this.disconnected();};

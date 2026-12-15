@@ -17,6 +17,7 @@ const engineLabels:Record<VoiceLiveEngine,{title:string;note:string}>={
  pipeline:{title:'일반 (모든 모델)',note:'말 → 받아쓰기 → 이 대화의 에이전트 → 문장마다 음성. 구독 모델(Claude 등)로도 동작합니다.'},
  'realtime-openai':{title:'OpenAI Realtime',note:'음성 모델과 직접 대화합니다. 실제 작업은 에이전트에게 맡깁니다(ask_agent).'},
  'realtime-gemini':{title:'Gemini Live',note:'음성 모델과 직접 대화합니다. 실제 작업은 에이전트에게 맡깁니다(ask_agent).'},
+ 'gpt-live':{title:'GPT-Live',note:'말하는 동안에도 듣는 동시 양방향 음성 모델(gpt-live-1.1). 실제 작업은 이 대화의 에이전트에게 맡기고 결과를 말해 줍니다.'},
 };
 const stateLabels:Record<LiveState|'idle',string>={idle:'대기 중',connecting:'연결 중…',listening:'듣는 중',hearing:'말씀 듣는 중',thinking:'생각 중',working:'에이전트 작업 중',speaking:'말하는 중'};
 const sensitivityLabels={low:'낮음 (시끄러운 곳)',medium:'보통',high:'높음 (작은 목소리)'} as const;
@@ -134,7 +135,8 @@ export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null
    caption:(who,text,how)=>setCaptions(list=>nextCaptions(list,who,text,how,++captionId.current)),
    agent:value=>setAgent(value),
    error:value=>setError(value),
-   session:id=>{setCurrent(id);onSession(id);},
+   // At once, not on the next render: a transcript record or an early start that created the conversation is followed by a turn for it.
+   session:id=>{currentRef.current=id;setCurrent(id);onSession(id);},
    sessionId:()=>currentRef.current,
   }});
   engine.current=created;setLive('connecting');
@@ -171,8 +173,11 @@ export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null
  const engineState=(item:VoiceLiveEngine)=>item==='pipeline'&&plan?{ok:plan.ok,reason:plan.reason,note:plan.note}:{ok:status?.engines[item].ok??false,reason:status?.engines[item].reason,note:engineLabels[item].note};
  const engineKey=settings?.engine??'pipeline',availability=status?engineState(engineKey):undefined;
  const browserVoice=engineKey==='pipeline'&&plan?.tts==='browser';
- const voiceField=engineKey==='realtime-openai'?'openaiVoice':engineKey==='realtime-gemini'?'geminiVoice':'pipelineVoice';
- const voices=engineKey==='realtime-openai'?status?.voices.openai:engineKey==='realtime-gemini'?status?.voices.gemini:status?.voices.pipeline;
+ const voiceField=engineKey==='realtime-openai'?'openaiVoice':engineKey==='realtime-gemini'?'geminiVoice':engineKey==='gpt-live'?'gptLiveVoice':'pipelineVoice';
+ const voices=engineKey==='realtime-openai'?status?.voices.openai:engineKey==='realtime-gemini'?status?.voices.gemini:engineKey==='gpt-live'?status?.voices.gptLive:status?.voices.pipeline;
+ // Realtime voice is billed by time: the minutes recorded for the chosen engine (all its models).
+ const usedSeconds=status?.usage?.filter(item=>item.engine===engineKey).reduce((total,item)=>total+item.seconds,0);
+ const usedMinutes=usedSeconds?Math.round(usedSeconds/60*10)/10:null;
  const running=live!=='idle';
  const log=useRef<HTMLOListElement>(null);
  useEffect(()=>{const el=log.current;if(el)el.scrollTop=el.scrollHeight;},[captions]);
@@ -192,12 +197,12 @@ export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null
    {status&&settings&&<>
     <fieldset className="voice-live-engines" disabled={running}>
      <legend>엔진</legend>
-     {(['pipeline','realtime-openai','realtime-gemini'] as const).map(item=><label key={item} className="voice-live-engine" data-off={!engineState(item).ok||undefined}>
+     {(['pipeline','gpt-live','realtime-openai','realtime-gemini'] as const).map(item=><label key={item} className="voice-live-engine" data-off={!engineState(item).ok||undefined}>
       <input type="radio" name={titleId+'-engine'} value={item} checked={settings.engine===item} onChange={()=>void save({engine:item})}/>
       <span><strong>{engineLabels[item].title}</strong><small>{engineState(item).ok?engineState(item).note:engineState(item).reason}</small></span>
      </label>)}
     </fieldset>
-    {settings.engine!=='pipeline'&&<p className="voice-live-cost">💸 실시간 모드는 연결된 동안 분 단위로 과금되어 일반 채팅보다 훨씬 비쌉니다. 쓰지 않을 때는 종료하세요.</p>}
+    {settings.engine!=='pipeline'&&<p className="voice-live-cost">💸 실시간 모드는 연결된 동안 분 단위로 과금되어 일반 채팅보다 훨씬 비쌉니다. 쓰지 않을 때는 종료하세요.{usedMinutes!==null?' (지금까지 이 엔진 '+usedMinutes+'분 사용)':''}</p>}
     <div className="voice-live-devices">
      <label>마이크
       <select aria-label="마이크 장치" value={input} disabled={running||!inputs.options.length} onChange={event=>setInput(event.target.value)}>
@@ -235,6 +240,8 @@ export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null
        </select>
       </label>
       <label className="voice-live-check"><input type="checkbox" checked={settings.pushToTalk} disabled={saving} onChange={event=>void save({pushToTalk:event.target.checked})}/> 누르고 말하기 (스페이스바를 누르는 동안만 듣기)</label>
+      {settings.engine==='pipeline'&&<label className="voice-live-check"><input type="checkbox" checked={settings.earlyStart} disabled={saving} onChange={event=>void save({earlyStart:event.target.checked})}/> 말하는 도중 시작 (말이 끝나기 전에 에이전트가 읽기만 하며 미리 준비)</label>}
+      {settings.engine!=='pipeline'&&<label className="voice-live-check"><input type="checkbox" checked={settings.recordTranscripts} disabled={saving} onChange={event=>void save({recordTranscripts:event.target.checked})}/> 음성 대화를 채팅 기록에 텍스트로 남기기</label>}
       {running&&<p className="voice-live-muted">바꾼 설정은 다음 연결부터 적용됩니다.</p>}
       {settings.engine==='pipeline'&&<p className="voice-live-muted">받아쓰기: {plan?.stt==='browser'?'브라우저 음성 인식':status.pipeline.stt.join(', ')||'없음'} · 음성: {plan?.tts==='browser'?'브라우저 음성':status.pipeline.tts??'없음'}</p>}
      </div>
@@ -254,7 +261,7 @@ export function LiveOverlay({sessionId,onSession,onClose}:{sessionId:string|null
        <button type="button" className="voice-live-end" onClick={end}>종료</button>
       </>}
     </footer>
-    <p className="voice-live-foot">{settings.engine==='pipeline'?'말한 내용과 답변은 이 대화의 채팅 기록에도 남습니다.':'에이전트에게 맡긴 요청과 결과는 채팅 기록에 남습니다(음성 모델과의 잡담은 남지 않음).'} 단축키: M 음소거{settings.pushToTalk?' · Space 누르고 말하기':''} · Esc 닫기</p>
+    <p className="voice-live-foot">{settings.engine==='pipeline'?'말한 내용과 답변은 이 대화의 채팅 기록에도 남습니다.':settings.recordTranscripts?'에이전트에게 맡긴 요청과 결과, 음성 모델과 나눈 말이 채팅 기록에 남습니다.':'에이전트에게 맡긴 요청과 결과는 채팅 기록에 남습니다(음성 모델과의 잡담은 남지 않음).'} 단축키: M 음소거{settings.pushToTalk?' · Space 누르고 말하기':''} · Esc 닫기</p>
    </>}
   </div>
  </div>;

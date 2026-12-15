@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.1.9] - 2026-12-15
+- **빠른 화면 조작(Skydive식 ①).** 동작 뒤 화면이 안정되면 결과에 자동으로 붙이고(변화 없으면 이미지 생략), `browser`·`agent_os_screen`·`agent_os_macos_vm`에 동작 묶음(최대 20단계, 첫 실패에서 멈춤, 단계마다 기존 확인 적용), `computer.actionSpeed`(slow/normal/fast), 사람이 조작하면 묶음 일시정지. 5단계 폼 채우기 모델 호출 8→3(브라우저), 12→3(VM·Linux).
+- **화면 표시층(Skydive식 ③).** 선택 도구 `screen_overlay`로 공유 데스크톱·VM 뷰어 위에 점·동그라미·사각형·화살표·말풍선, 에이전트 클릭·입력 위치 표시, 정지 버튼과 Esc 두 번으로 실행 중지, 사람 입력 시 에이전트 동작 일시정지 신호(`computer.overlay.*`).
+- **GPT-Live 음성 엔진(Skydive식 ②).** 라이브 음성·음성 대화에 `GPT-Live`(gpt-live-1.1, 말하는 동안에도 듣는 동시 양방향) 엔진 추가. 브라우저의 WebRTC 제안(SDP)을 서버가 받아 API 키로 `POST /v1/live/sessions`를 만들고 답(SDP)만 돌려준다(임시 키도 브라우저로 나가지 않음). 클라이언트 위임: `session.delegation.created`가 오면 그동안의 전사로 요청을 만들어 이 대화의 AgentOS 에이전트에게 맡기고(`/voice/live/turn`, 대화에 기록), 결과를 `session.commentary.append`로 돌려준다. 데이터 채널은 필요한 이벤트만 보낼 수 있게 제한. OpenAI API 키가 없으면 기존처럼 일반 엔진으로 전환하며 이유를 알린다. 새 경로 `/voice/live/connect`·`/usage`·`/early`·`/transcript`(에이전트 자격 거부).
+- **실시간 음성 잡담 기록.** GPT-Live·OpenAI Realtime·Gemini Live에서 음성 모델과 나눈 말도 채팅에 "🎙️ 음성 대화 기록" 알림으로 남긴다(에이전트 실행 없음, `recordTranscripts`로 끔). **시간 기준 사용량**: 실시간 세션 시간(GPT-Live는 제공자 과금 초)을 세어 상태와 메트릭 기록(`agentos_voice_live_seconds_total`·`_sessions_total`·`_active`)에 남긴다.
+- **말하는 도중 시작(일반 엔진, 기본 꺼짐 `earlyStart`).** 받아쓰기 중간 결과가 `earlyStartChars`(기본 16자)에 이르면(서버 받아쓰기는 `earlyStartMs` 뒤 한 번 전사) 에이전트가 보류된 실행으로 미리 시작한다. 보류 실행은 최종 전사를 모델이 읽을 때까지 읽기 도구만 쓸 수 있고(plan 모드 판정, 그 전에 계획한 쓰기도 차단), 최종 전사가 이어지면 그 실행에 steer되고, 다른 말이면 취소 후 새로 시작한다.
+
 ## [0.1.8] - 2026-12-15
 - **오케스트레이터 O2.** 프로젝트 오케스트레이터 런이 끝나도 작업자(하위 에이전트)는 계속 돌고, 작업자가 끝나면(2초 안에 끝난 것은 한 번으로 모아) 오케스트레이터가 결과를 받고 다시 시작한다. 프로젝트 런은 일반 대화 한도와 따로 센다(`orchestrator.maxProjectRuns`, 기본 2). 작업자 최대 8은 런을 넘어 살아 있는 수로 센다. 업그레이드 재시작 뒤 작업자를 이어가고, 일반 재시작으로 끊긴 작업자는 오케스트레이터에 한 번 알린다.
 - **오케스트레이터 O5: Discord 프로젝트 채널과 `<채널>-task` 포럼.** 프로젝트에 Discord 텍스트 채널을 연결하면(`project` 도구 `discordChannel`, 웹 프로젝트 카드, `POST /api/projects/:id/discord`) 그 채널이 프로젝트 오케스트레이터 대화가 되고, 같은 카테고리에 `<채널 이름>-task` 포럼을 찾거나 만들어(권한 덮어쓰기 복사) 작업자·하달 작업을 게시물로 관리한다. 사용자가 그 포럼에 올린 게시물은 프로젝트의 작업 스레드가 된다. 새 마이그레이션 `0041_project_channels`.

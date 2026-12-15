@@ -50,6 +50,9 @@ import {AgentPrincipalService} from './agent-principal.ts';
 import {ShellService,registerShellRoutes} from './shell.ts';
 import {SharedDesktopService} from './shared-desktop.ts';
 import {registerSharedDesktopRoutes} from './shared-desktop-routes.ts';
+import {ScreenOverlay,installScreenOverlay} from './screen-overlay.ts';
+import {setGuestHumanInput} from './computer-guest.ts';
+import {registerScreenOverlayRoutes} from './screen-overlay-routes.ts';
 import {DockerProxyService} from './docker-proxy.ts';
 import {DockerHostService,recordedProtectedImages} from './docker-host.ts';
 import {DockerEndpointRegistry} from './docker-endpoints.ts';
@@ -188,7 +191,12 @@ const remoteAccess=await new RemoteAccessService({db,auth:ownerAuth,store:hostPr
  const controlEvidence={describe:(id:string)=>standaloneControlDescriptor(hostPrivate,id)};
  registerOwnerEventRoutes(app,{auth,db});
  const shell=new ShellService(db);registerShellRoutes(app,{shell,auth,origin:config.origin});
- registerSharedDesktopRoutes(app,{shared:new SharedDesktopService(db),auth});
+ const sharedDesktop=new SharedDesktopService(db);
+ registerSharedDesktopRoutes(app,{shared:sharedDesktop,auth});
+ const screenOverlay=new ScreenOverlay(sharedDesktop,hostPrivate);
+ registerScreenOverlayRoutes(app,{overlay:screenOverlay,auth});
+ screenOverlay.observeComputerInput(vzSandbox);
+ setGuestHumanInput(id=>screenOverlay.humanPaused('computer',id));
  // The Docker app and its /api/docker* routes are the docker plugin (plugins/docker); the proxy stays core (old Docker agents use it).
  const docker=new DockerProxyService({db,context:config.dockerContext});
  pluginServices.docker={proxy:docker,createHost:()=>new DockerHostService(docker,{endpoints:new DockerEndpointRegistry(config.privateDir,{sshHosts}),protectedImages:()=>recordedProtectedImages(db),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}})};
@@ -242,9 +250,10 @@ const vaultTools=liveAgentVaultTools();
  const retirement=new RetiredMainFence(db,config,runtime);operator.setRetirementFence(()=>retirement.assertStopped());operator.setRetiredMediaFence(()=>assertRetiredMediaSettled(db,config));
  if(ownerRow?.user_id)await db.sql`UPDATE owner_settings SET setup_complete=true WHERE singleton AND user_id=${ownerRow.user_id}`;
  const screenImage=z.object({image:z.string().min(1)}).parse(JSON.parse(await readFile(new URL('../../../infra/image-identities.json',import.meta.url),'utf8'))['desktop-gui']).image;
- const shellScreen=new ShellScreenService(db,{home:config.home,controlPort:config.controlPort,origin:config.origin,image:screenImage,dockerContext:config.dockerContext,principals:agentPrincipals});
+ const shellScreen=new ShellScreenService(db,{home:config.home,controlPort:config.controlPort,origin:config.origin,image:screenImage,dockerContext:config.dockerContext,principals:agentPrincipals,humanActivity:()=>sharedDesktop.ownerActivityAt()});
  try{await shellScreen.initialize();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Optional AgentOS screen recovery remains fenced; future screen requests must verify the durable allocation before admission');}
  registerShellScreenRoutes(app,{screen:shellScreen,auth});
+ shellScreen.computer=screenOverlay.observeScreen(invocation=>({kind:'native',id:invocation.nativeExecutionRunId}),shellScreen.computer.bind(shellScreen));
 const browserSandbox=new BrowserSandboxService({home:config.home,dockerContext:config.dockerContext});
 try{await browserSandbox.initialize();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'AgentOS browser could not confirm a clean state; it is started only after a fresh image and capacity check');}
 // The native agent's browser: agent-browser driving the real Google Chrome (dedicated profile under <home>/browser), falling back to the sandbox.
@@ -279,7 +288,7 @@ const nativeAgent=new NativeAgentService(db,{home:config.home,workspaceRoot:agen
 // Plugins start once every service they get exists, before the agent takes runs (memory provider, plugin tools), so a run continued
 // after an upgrade restart already has agentos_upgrade. Their tools and prompt guides (agentos_upgrade in dev mode, agentos_update everywhere).
 await plugins.start();installPluginAgent(nativeAgent,plugins);
-await nativeAgent.start();registerNativeAgentRoutes(app,{agent:nativeAgent,auth:ownerAuth});const nativeVoice=new NativeVoice({store:settings.store,root:join(config.home,'native-agent','voice'),keys:connectionKeys(join(config.privateDir,'model-providers'),()=>settings.store.get('openai-api-key')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice backend reported a problem')});nativeAgent.voice=nativeVoice;registerNativeVoiceRoutes(app,{voice:nativeVoice,db,auth:ownerAuth});registerVoiceLiveRoutes(app,{live:new VoiceLive({voice:nativeVoice,store:settings.store,privateRoot:join(config.privateDir,'model-providers')}),agent:nativeAgent,auth:ownerAuth});setAnswerKeys(connectionAnswerKeys(join(config.privateDir,'model-providers')));registerWebSearchRoutes(app,{auth:ownerAuth,store:hostPrivate});configureSecretRefs({protectedRoots:[config.privateDir]});registerSecretRefRoutes(app,{auth:ownerAuth});operator.add(nativeAgent);
+await nativeAgent.start();registerNativeAgentRoutes(app,{agent:nativeAgent,auth:ownerAuth});const nativeVoice=new NativeVoice({store:settings.store,root:join(config.home,'native-agent','voice'),keys:connectionKeys(join(config.privateDir,'model-providers'),()=>settings.store.get('openai-api-key')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice backend reported a problem')});nativeAgent.voice=nativeVoice;registerNativeVoiceRoutes(app,{voice:nativeVoice,db,auth:ownerAuth});const voiceLive=new VoiceLive({voice:nativeVoice,store:settings.store,privateRoot:join(config.privateDir,'model-providers')});registerVoiceLiveRoutes(app,{live:voiceLive,agent:nativeAgent,auth:ownerAuth});setAnswerKeys(connectionAnswerKeys(join(config.privateDir,'model-providers')));registerWebSearchRoutes(app,{auth:ownerAuth,store:hostPrivate});configureSecretRefs({protectedRoots:[config.privateDir]});registerSecretRefRoutes(app,{auth:ownerAuth});operator.add(nativeAgent);
 const channelPairing=new ChannelPairing(hostPrivate,{onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Channel pairing reported a problem')});
 const discord=new DiscordChannelService(hostPrivate,nativeAgent,{voice:nativeVoice,pairing:channelPairing,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord channel reported a problem')});registerDiscordChannelRoutes(app,{discord,auth:ownerAuth});await discord.start();
 // Telegram as a second chat channel (telegram-channel.ts): long polling, no public URL needed.
@@ -331,7 +340,7 @@ installSkillWorkshop(nativeAgent,skillWorkshop);registerSkillWorkshopRoutes(app,
 // Next-input suggestions (next-input.ts): a small model proposes three short follow-ups for the owner's web conversation.
 registerNextInputRoutes(app,{service:new NextInputService({agent:nativeAgent,store:hostPrivate,home:homedir()}),auth:ownerAuth});
 // Agent terminals (agent-terminals.ts): herdr-core terminals the owner watches in the 에이전트 터미널 app and agents drive with the terminal tool.
-const agentTerminals=new AgentTerminals({root:liveRoot});registerAgentTerminalRoutes(app,{terminals:agentTerminals,auth:ownerAuth});installAgentTerminals(nativeAgent,agentTerminals,hostPrivate);
+const agentTerminals=new AgentTerminals({root:liveRoot});registerAgentTerminalRoutes(app,{terminals:agentTerminals,auth:ownerAuth});installAgentTerminals(nativeAgent,agentTerminals,hostPrivate);installScreenOverlay(nativeAgent,screenOverlay);
 // Projects (projects.ts, docs/orchestrators.md O1): resident task orchestrators, the main agent's project tool, the 프로젝트 app's routes.
 const projects=new ProjectService({db,agent:nativeAgent,store:hostPrivate,workspace:async()=>{const status=await nativeAgent.status();return {root:status.environment.workspaceRoot,restricted:status.config.restrictToWorkspace};},protectedRoots:[await realpath(config.privateDir)],
  audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Projects reported a problem')});
@@ -381,14 +390,14 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  // Prometheus /metrics and OTLP export (metrics-export.ts): owner session, a metrics token, or a direct loopback scrape.
  const metricsStatusbar=new NativeStatusbarService({db,stats:query=>nativeAgent.stats(query),usages:async()=>(await nativeAgent.sideCommand({message:'/usages'})).usages});
  // Metrics history (metrics-history.ts): a SQLite file of its own under <home>/metrics, recorded every 15 s, shown in 사용량 통계 > 기록.
- const metricsHistory=createMetricsHistory({home:config.home,settings:hostPrivate,db,stats:nativeAgent,statusbar:metricsStatusbar,system:metrics});
+ const metricsHistory=createMetricsHistory({home:config.home,settings:hostPrivate,db,stats:nativeAgent,statusbar:metricsStatusbar,system:metrics,extra:()=>voiceLive.usage.families()});
  metricsHistory.service.start();registerMetricsHistoryRoutes(app,{auth:ownerAuth,history:metricsHistory.service});
  registerMetricsRoutes(app,{auth:ownerAuth,store:hostPrivate,origin:config.origin,sources:metricsHistory.sources});
  app.addHook('preClose',async()=>{await settleShutdown(()=>vzSandbox.close());});
  await vzSandbox.initialize();
  agents.dependencies.vz=vzSandbox;
  operator.add({pause:()=>vzSandbox.pause(),resume:()=>vzSandbox.resume()});
- const standaloneControl=new StandaloneControlService(new PrivateStore(config.privateDir),shell,metrics,{revokeVmActor,afterAuthorityRevoke:invalidateControlEvidence,computer:(authority,input,signal)=>shellScreen.externalComputer(authority,input,signal),macosVm:(authority,input,signal)=>vzSandbox.agentAction(input,{kind:'agent',...authority},signal),browser:(authority,input,signal)=>browserSandbox.agentAction(authority,input,signal),subagents:(authority,input,signal)=>agents.orchestration.main(authority,input,signal),remote:{sshHosts:()=>sshHosts.agentHosts(),sshExec:(authority,input,signal)=>sshHosts.agentExec(authority,input,signal),candidates:()=>remoteProposals.candidates(),propose:(authority,input)=>remoteProposals.propose(authority,input)},memory:(authority,input)=>mainMemoryAction(knowledge,db,authority,input),source:(authority,input,signal)=>sourceDev.agentAction(authority,input,signal)});registerStandaloneControlRoutes(app,{control:standaloneControl,controlPort:config.controlPort,auth});
+ const standaloneControl=new StandaloneControlService(new PrivateStore(config.privateDir),shell,metrics,{revokeVmActor,afterAuthorityRevoke:invalidateControlEvidence,computer:screenOverlay.observeScreen(()=>({kind:'screen',id:'external'}),(authority,input,signal)=>shellScreen.externalComputer(authority,input,signal)),macosVm:(authority,input,signal)=>vzSandbox.agentAction(input,{kind:'agent',...authority},signal),browser:(authority,input,signal)=>browserSandbox.agentAction(authority,input,signal),subagents:(authority,input,signal)=>agents.orchestration.main(authority,input,signal),remote:{sshHosts:()=>sshHosts.agentHosts(),sshExec:(authority,input,signal)=>sshHosts.agentExec(authority,input,signal),candidates:()=>remoteProposals.candidates(),propose:(authority,input)=>remoteProposals.propose(authority,input)},memory:(authority,input)=>mainMemoryAction(knowledge,db,authority,input),source:(authority,input,signal)=>sourceDev.agentAction(authority,input,signal)});registerStandaloneControlRoutes(app,{control:standaloneControl,controlPort:config.controlPort,auth});
  const systemMemory=registerSystemMemoryRoutes(app,{auth,origin:config.origin,db,privateDir:config.privateDir});
  registerVzSandboxRoutes(app, {service: vzSandbox, auth:ownerAuth,agentPrincipals});
  operator.add(systemMemory);

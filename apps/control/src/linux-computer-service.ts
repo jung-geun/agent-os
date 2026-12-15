@@ -14,6 +14,7 @@ import type {VzSandboxAccess} from './vz-sandbox-service.ts';
 import type {ComputerService} from './computer-service.ts';
 import {provisionComputer} from './computer-provision.ts';
 import {authorizeComputerOperation,revokeComputerActorApprovals} from './computer-approval.ts';
+import {guestInputAction,rememberGuestScreen} from './computer-guest.ts';
 
 const execute = promisify(execFile);
 const uuid = z.string().uuid();
@@ -495,6 +496,8 @@ export class LinuxComputerService implements ComputerService {
     const items = await Promise.all(ids.map(async row => ({sandbox: await this.get(row.sandbox_id,{actor}),leases: (await this.leases(row.sandbox_id)).filter(lease => lease.actor.kind === actor.kind && lease.actor.id === actor.id && !lease.revokedAt && (lease.expiresAt === null || Date.parse(lease.expiresAt) > Date.now()))})));
     await access.assertCurrent(); return {items};
   }
+  /** Who controls the computer's display now (agent, owner or transition). */
+  async controlMode(id: string): Promise<VzMonitor['control']['mode']> {const [row] = await this.sql`SELECT control_mode FROM linux_computers WHERE id=${id}`;return row ? Row.shape.control_mode.parse(row.control_mode) : 'agent';}
   async agentAction(input: VzAgentAction,access: VzSandboxAccess,signal?: AbortSignal): Promise<unknown> {
     if (access.kind !== 'agent') throw new AppError('forbidden','실제 에이전트 권한이 필요합니다.',403);
     this.available();await this.source(access);signal?.throwIfAborted();const request = VzAgentAction.parse(input);
@@ -508,8 +511,9 @@ export class LinuxComputerService implements ComputerService {
       case 'status': {const status = await this.get(request.id,{actor: access.actor});await access.assertCurrent();return status;}
       case 'start': case 'stop': case 'restart': return this.lifecycle(request.id,request.action,request.leaseId,access,signal);
       case 'exec': return this.exec(request.id,{leaseId: request.leaseId,command: request.command,timeoutMs: request.timeoutMs},access,signal);
-      case 'screenshot': return this.screenshot(request.id,request.leaseId,access,signal);
-      case 'input': return this.input(request.id,{leaseId: request.leaseId,input: request.input},access,signal);
+      case 'screenshot': {const shot = await this.screenshot(request.id,request.leaseId,access,signal);rememberGuestScreen(request.id,request.leaseId,shot.data);return shot;}
+      // One input or a batch, followed by the settled screen (computer-guest.ts); each step is a normal input with its own checks.
+      case 'input': return guestInputAction(this,request,access,signal);
     }
   }
   async pause(): Promise<void> {this.paused = true;for (const operation of this.operations.values()) operation.abort.abort();const pending = [...this.operations.values()].map(operation => operation.done);if (this.releaseLock) await this.serial(async () => {for (const row of await this.sql`SELECT id FROM linux_computers`) await this.stop(row.id);});await Promise.all(pending);}

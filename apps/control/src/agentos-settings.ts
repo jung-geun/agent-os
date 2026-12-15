@@ -22,10 +22,12 @@ import {toolOutputSettingRows} from './native-tool-output.ts';
 import {eagerToolsSettingRows} from './native-prompt.ts';
 import {permissionModeSettingRows} from './native-permission-mode.ts';
 import {terminalSettingRows} from './agent-terminals-tool.ts';
+import {overlaySettingRows} from './screen-overlay.ts';
 import {chatHistorySettingRows} from './chat-retry.ts';
 import {interimSettingRows} from './interim-messages.ts';
 import {forumSettingRows} from './discord-forum.ts';
 import {bindExecSandboxStore,execSandboxSettingRows} from './native-exec-sandbox.ts';
+import {bindComputerSpeedStore,computerSpeedSettingRows} from './computer-batch.ts';
 import {remoteVmSettingRows,type RemoteVmSettingsSource} from './remote-vm-settings.ts';
 import {safety,safetySettingRows} from './safety-runtime.ts';
 import {everywhereSettingRows,type EverywhereDeps} from './settings-everywhere.ts';
@@ -173,6 +175,8 @@ export class AgentOSSettings {
  // exec reads agent.execSandbox* from the same store (native-exec-sandbox.ts).
  constructor(readonly deps:AgentOSSettingsDeps){
   bindExecSandboxStore(deps.store);
+  // Screen operation (computer-batch.ts) reads computer.actionSpeed from the same store.
+  bindComputerSpeedStore(deps.store);
   // The guest-safety state (safety-runtime.ts) lives in the same store; refusals and guest cooldowns go to the journal and the owner.
   safety.bind(deps.store);
   safety.audit=deps.audit;
@@ -256,10 +260,12 @@ export class AgentOSSettings {
    ...eagerToolsSettingRows(this.deps.store),
    ...permissionModeSettingRows(this.deps.store),
    ...terminalSettingRows(this.deps.store),
+   ...overlaySettingRows(this.deps.store),
    ...chatHistorySettingRows(this.deps.store),
    ...interimSettingRows(this.deps.store),
    ...forumSettingRows(this.deps.store),
    ...execSandboxSettingRows(this.deps.store),
+   ...computerSpeedSettingRows(this.deps.store),
    ...packageUpdateSettingRows(this.deps.store),
    {key:'turns.turns',group:'작업 구간(체크포인트)',description:'메인 작업이 계속할지 묻기 전까지의 모델 호출 수.',values:'10 ~ 280',who:'manager',read:async()=>agent.turnLimit().turns,parse:input=>int(input,10,280),write:async value=>{await agent.setTurnLimit({turns:value as number});}},
    {key:'turns.unlimited',group:'작업 구간(체크포인트)',description:'턴·시간 체크포인트 끄기 (토큰 한도 가까이에서만 묻습니다).',values:'true | false',who:'manager',read:async()=>agent.turnLimit().unlimited,parse:bool,write:async value=>{await agent.setTurnLimit({unlimited:value as boolean});}},

@@ -11,7 +11,7 @@ import {
 import type {AuthService} from './auth.ts';
 import {currentAgentAuthority} from './agent-principal.ts';
 import {requestHeaders} from './settings.ts';
-import type {SharedDesktopIdentity, SharedDesktopService} from './shared-desktop.ts';
+import type {SharedDesktopEventName, SharedDesktopIdentity, SharedDesktopService} from './shared-desktop.ts';
 
 /** A stream whose client stops reading beyond this backlog is dropped and must reconnect. */
 const MAX_STREAM_BACKLOG = 256 * 1024;
@@ -75,7 +75,7 @@ export function registerSharedDesktopRoutes(
     // initial snapshot and live delivery; events wait until headers exist.
     const pending: [string, unknown][] = [];
     let ready = false;
-    const send = (event: 'snapshot' | 'presence', data: unknown) => {
+    const send = (event: SharedDesktopEventName, data: unknown) => {
       const payload = event === 'snapshot' ? visible(data as SharedDesktopSnapshot, identity) : data;
       if (ready) write(event, payload);
       else if (pending.length < 64) pending.push([event, payload]);

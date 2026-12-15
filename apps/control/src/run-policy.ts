@@ -56,7 +56,7 @@ export function effectiveRole(run:RunRoleInput,channels:ChannelRosters):RunRole{
 export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  read_file:'read',list_dir:'read',read_pdf:'read',web_search:'read',web_fetch:'read',
  memory_search:'read',session_search:'read',vault_read:'read',skill_read:'read',chat_history:'read',activity:'read',
- todo_write:'read',ask_user:'read',ask_wait:'read',context_compact:'read',jobs:'read',enable_tools:'read',
+ todo_write:'read',ask_user:'read',ask_wait:'read',context_compact:'read',jobs:'read',enable_tools:'read',screen_overlay:'read',
  list_agents:'read',wait_agent:'read',automation_list:'read',
  memory_remember:'write-own',rename_conversation:'write-own',project:'write-own',project_report:'write-own',
  write_file:'write',edit_file:'write',spawn_agent:'write',resume_agent:'write',cancel_agent:'write',worktree:'write',

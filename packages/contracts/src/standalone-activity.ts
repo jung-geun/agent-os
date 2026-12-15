@@ -25,6 +25,7 @@ export const StandaloneActivityAction = z.enum([
   'index', 'log', 'lint', 'search', 'read', 'links', 'link', 'unlink', 'proposals', 'promote', 'reject',
   'develop', 'propose_patch', 'patches',
   'open', 'goto', 'back', 'forward', 'reload', 'snapshot', 'tabs', 'activate',
+  'batch',
 ]);
 export type StandaloneActivityAction = z.infer<typeof StandaloneActivityAction>;
 

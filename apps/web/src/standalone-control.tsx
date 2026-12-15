@@ -25,7 +25,7 @@ export function summary(activity:Pick<Activity,'tool'|'action'|'kind'>){
  if(activity.tool==='agent_os_remote')return activity.action==='ssh_exec'?'SSH 명령 요청':activity.action==='ssh_hosts'?'SSH 서버 목록 조회':activity.action==='propose_connection'?'원격 연결 제안':'원격 연결 후보 조회';
  if(activity.tool==='agent_os_memory')return activity.action==='link'?'메모리 페이지 연결':activity.action==='unlink'?'메모리 연결 회수':activity.action==='promote'?'메모리 제안 반영':activity.action==='reject'?'메모리 제안 거절':'메인 메모리 조회';
  if(activity.tool==='agent_os_screen'){
-  switch(activity.action){case 'screenshot':return 'AgentOS 화면 캡처';case 'move':return '포인터 이동';case 'click':return '화면 클릭';case 'double-click':return '화면 두 번 클릭';case 'drag':return '화면 드래그';case 'type':return '문자 입력';case 'key':return '키 입력';case 'scroll':return '화면 스크롤';default:return 'AgentOS 화면 조작';}
+  switch(activity.action){case 'screenshot':return 'AgentOS 화면 캡처';case 'move':return '포인터 이동';case 'click':return '화면 클릭';case 'double-click':return '화면 두 번 클릭';case 'drag':return '화면 드래그';case 'type':return '문자 입력';case 'key':return '키 입력';case 'scroll':return '화면 스크롤';case 'batch':return '화면 연속 동작';default:return 'AgentOS 화면 조작';}
  }
  return activity.action==='state'?'바탕화면 상태 조회':activity.kind?commandLabels[activity.kind]:'바탕화면 제어';
 }
