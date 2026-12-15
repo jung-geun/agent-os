@@ -161,7 +161,7 @@ describe('promote.sh tag',slow,()=>{
   expect(push(stagingResult()).status).toBe(0);
   emptyCommit('dev');emptyCommit('dev');
   const tagged=tag('v1.2.0');
-  expect(tagged.status).toBe(0);expect(tagged.stdout+tagged.stderr).toMatch(/검증 기록: [0-9a-f]{12} \(파일 내용이/);
+  expect(tagged.status).toBe(0);expect(tagged.stderr).toMatch(/검증 기록: [0-9a-f]{12} \(파일 내용이/);
   expect(git(origin,'cat-file','-p','refs/tags/v1.2.0')).toMatch(/^Neo-Verified-Source: [0-9a-f]{64}$/m);
  });
  it('refuses a dev commit without the dev-mac record and a main that cannot fast-forward',()=>{

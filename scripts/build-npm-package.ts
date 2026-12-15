@@ -323,10 +323,15 @@ export async function buildNatives(root:string,out:string,platform:PackagePlatfo
  const script=['set -e',
   'cargo build --release --locked --offline --manifest-path /src/host-tools/Cargo.toml --target-dir /cache/target -p host-bridge -p host-pty',
   'cargo build --release --locked --offline --manifest-path /src/native-exec-sandbox/Cargo.toml --target-dir /cache/target-sandbox',
-  'cp /cache/target/release/host-bridge /cache/target/release/host-pty /cache/target-sandbox/release/native-exec-sandbox /out/'].join('\n');
+  'cp /cache/target/release/host-bridge /cache/target/release/host-pty /cache/target-sandbox/release/native-exec-sandbox /out/',
+  // The container runs as root: on a Linux host (GitHub's runners) its files would stay root-owned and the chmod below would fail
+  // with EPERM (Docker Desktop on macOS maps ownership, so it never showed there). Hand them, and the cargo cache, back.
+  'chmod 755 /out/host-bridge /out/host-pty /out/native-exec-sandbox',
+  'chown -R "$HOST_UID:$HOST_GID" /out /cache'].join('\n');
+ const owner=['-e','HOST_UID='+(process.getuid?.()??0),'-e','HOST_GID='+(process.getgid?.()??0)];
  await mkdir(join(cache,'target-'+platform),{recursive:true});
- await run('docker',['run','--rm','--platform',arch,'-v',join(root,'infra')+':/src:ro','-v',join(cache,'target-'+platform)+':/cache','-v',target+':/out','rust:1-bookworm','sh','-c',script],{timeout:3_600_000,maxBuffer:16*1024*1024});
- for(const name of ['host-bridge','host-pty','native-exec-sandbox'])await chmod(join(target,name),0o755);
+ await run('docker',['run','--rm','--platform',arch,...owner,'-v',join(root,'infra')+':/src:ro','-v',join(cache,'target-'+platform)+':/cache','-v',target+':/out','rust:1-bookworm','sh','-c',script],{timeout:3_600_000,maxBuffer:16*1024*1024});
+ for(const name of ['host-bridge','host-pty','native-exec-sandbox'])await chmod(join(target,name),0o755).catch(async error=>{if((await lstat(join(target,name))).mode&0o111)return;throw error;});
  return target;
 }
 

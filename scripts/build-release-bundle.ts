@@ -94,8 +94,11 @@ export async function buildReleaseBundle(options:BundleOptions):Promise<BundleRe
   const arch=platform==='linux-arm64'?'linux/arm64':'linux/amd64';
   log(platform+': docker node:'+NODE_VERSION+'-bookworm ('+arch+') npm install -g …');
   const inside=(path:string)=>'/work/'+relative(work,path).split(sep).join('/');
-  await run('docker',['run','--rm','--platform',arch,'-v',work+':/work','-e','npm_config_update_notifier=false','node:'+NODE_VERSION+'-bookworm',
-   'npm',...npmFlags,'--prefix',inside(prefix),...built.tarballs.map(inside)],{timeout:3_600_000,maxBuffer:64*1024*1024});
+  // As root in the container; on a Linux host the installed tree would stay root-owned (packing and cleaning it would fail), so
+  // the same shell hands it back to the user who runs the build.
+  const npmLine=['npm',...npmFlags,'--prefix',inside(prefix),...built.tarballs.map(inside)].map(part=>"'"+part.replaceAll("'","'\\''")+"'").join(' ');
+  await run('docker',['run','--rm','--platform',arch,'-v',work+':/work','-e','npm_config_update_notifier=false','-e','HOST_UID='+(process.getuid?.()??0),'-e','HOST_GID='+(process.getgid?.()??0),'node:'+NODE_VERSION+'-bookworm',
+   'sh','-c','set -e; '+npmLine+'; chown -R "$HOST_UID:$HOST_GID" /work'],{timeout:3_600_000,maxBuffer:64*1024*1024});
  }else{
   log(platform+': npm install -g (이 기계) …');
   const nodeBin=dirname(process.execPath);
