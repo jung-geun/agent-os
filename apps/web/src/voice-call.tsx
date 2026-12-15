@@ -1,17 +1,13 @@
-import {useCallback,useEffect,useId,useRef,useState} from 'react';
-import {createPortal} from 'react-dom';
+import {useCallback,useEffect,useRef,useState} from 'react';
 import {VoiceLiveStatus} from '@agent-os/contracts/voice-live';
 import {api} from './api.ts';
 import {browserSpeechSupport,isChromium,microphoneError,Speaker} from './voice-live-audio.ts';
 import {createEngine,type LiveEngine,type LiveState} from './voice-live-engines.ts';
 import {callEngine,deviceOptions,insecureNote,pickDevice,readDeviceChoice,speechLanguage,type DeviceInfo} from './voice-live-model.ts';
-import {LiveOverlay} from './voice-live.tsx';
-import {MicButton,VoiceToggle,type Recorder} from './agent-chat-voice.tsx';
-import {placeAbove} from './agent-chat-status.tsx';
 import './voice-call.css';
 
 /*
- * The composer's voice call: the round button of an empty composer starts it at once and it runs like a phone call — listening all the
+ * The composer's voice call: the round button of an empty composer starts it at once (its settings are in the + menu) and it runs like a phone call — listening all the
  * time, sending what was said when the speaker stops (voice activity detection), reading the answer aloud, listening again; speaking over
  * the answer stops it (barge-in). It uses the engine saved in the live settings (voice-live-engines.ts): the pipeline (speech to text →
  * this conversation's agent → speech, any model, Claude subscriptions included), OpenAI Realtime or Gemini Live (API keys; the server
@@ -129,50 +125,19 @@ export function VoiceCallBar({call}:{call:VoiceCall}){
    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="7" y="2.5" width="6" height="10" rx="3" fill="none" stroke="currentColor" strokeWidth="1.6"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/>{call.muted&&<path d="M3.5 3.5l13 13" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/>}</svg>
   </button>
   <button type="button" className="chat-call-end" aria-label="음성 대화 끝내기" title="끝내기" onClick={call.end}>
-   <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M2.6 11.6c4.2-4 10.6-4 14.8 0l-1.7 2.1a.9.9 0 0 1-1.1.2l-2.3-1.2a.9.9 0 0 1-.5-.8V10a7.9 7.9 0 0 0-3.6 0v1.9a.9.9 0 0 1-.5.8l-2.3 1.2a.9.9 0 0 1-1.1-.2z" fill="currentColor"/></svg>
+   <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M2.6 11.6c4.2-4 10.6-4 14.8 0l-1.7 2.1a.9.9 0 0 1-1.1.2l-2.3-1.2a.9.9 0 0 1-.5-.8V10a7.9 7.9 0 0 0-3.6 0v1.9a.9.9 0 0 1-.5.8l-2.3 1.2a.9.9 0 0 1-1.1-.2z" fill="currentColor"/></svg>
   </button>
  </div>;
 }
 
-const waveIcon=<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 10h.5M6.2 7v6M9.4 4v12M12.6 6.5v7M15.8 8.5v3M17 10h.1" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>;
-const pressMs=550;
+const waveIcon=<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 10h.5M6.2 7v6M9.4 4v12M12.6 6.5v7M15.8 8.5v3M17 10h.1" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>;
 
 /**
- * The round voice button of an empty composer and the small ⌄ beside it. A press starts the call; a long press or the ⌄ opens the voice
- * menu: record a voice message (attached like a file), "음성으로 답하기" of this conversation, and the call settings (engine, microphone,
- * speaker, voice, detection) in the live voice panel.
+ * The round voice button of an empty composer: a press starts the call. (Recording a voice message, "음성으로 답하기" and the call
+ * settings are in the composer's + menu: composer-plus-menu.tsx.)
  */
-export function VoiceCallButton({call,recorder,sessionId,disabled,recordDisabled,onSession}:{call:VoiceCall;recorder:Recorder;sessionId:string|null;disabled:boolean;recordDisabled:boolean;onSession:(id:string)=>void}){
- const base=useId(),menu=useRef<HTMLDivElement>(null),timer=useRef<ReturnType<typeof setTimeout>|null>(null),held=useRef(false),button=useRef<HTMLButtonElement>(null);
- const [settings,setSettings]=useState(false);
- // Releasing a long press can light-dismiss the menu it opened (the release lands on the button), so the click after it opens it again.
- const openMenu=()=>{const panel=menu.current;if(panel&&!panel.matches(':popover-open'))panel.showPopover();};
- const closeMenu=()=>{const panel=menu.current;if(panel?.matches(':popover-open'))panel.hidePopover();};
- const cancelHold=()=>{if(timer.current){clearTimeout(timer.current);timer.current=null;}};
- useEffect(()=>cancelHold,[]);
- return <>
-  <span className="chat-call-group">
-   <button type="button" id={base+'more'} className="chat-call-more" popoverTarget={base+'menu'} aria-haspopup="dialog" aria-label="음성 메뉴" title="음성 메뉴 (녹음 · 음성 답변 · 설정)">
-    <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 7.5l3-3 3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
-   </button>
-   <button ref={button} type="button" className="chat-call" disabled={disabled||call.phase==='connecting'} aria-label="음성 대화 시작" title="음성 대화 — 말하면 듣고 답을 읽어 줍니다 (길게 누르면 음성 메뉴)"
-    onPointerDown={event=>{if(event.button!==0)return;held.current=false;cancelHold();timer.current=setTimeout(()=>{held.current=true;timer.current=null;openMenu();},pressMs);}}
-    onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold}
-    onContextMenu={event=>{event.preventDefault();cancelHold();held.current=true;openMenu();}}
-    onClick={()=>{if(held.current){held.current=false;openMenu();return;}void call.start();}}>
-    {call.phase==='connecting'?<span className="chat-send-spinner" aria-hidden="true"/>:waveIcon}
-   </button>
-  </span>
-  <div ref={menu} id={base+'menu'} popover="auto" className="chat-popover chat-voice-menu" role="dialog" aria-label="음성" onToggle={event=>placeAbove(event,base+'more')}>
-   <ul>
-    <li><MicButton recorder={recorder} disabled={recordDisabled} labelled onAction={closeMenu}/></li>
-    <li><VoiceToggle sessionId={sessionId} labelled/></li>
-    <li><button type="button" className="chat-voice-menu-item" onClick={()=>{closeMenu();setSettings(true);}}>
-     <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M4 6h7M15 6h1M4 14h1M9 14h7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/><circle cx="13" cy="6" r="2" fill="none" stroke="currentColor" strokeWidth="1.6"/><circle cx="7" cy="14" r="2" fill="none" stroke="currentColor" strokeWidth="1.6"/></svg>
-     <span>음성 대화 설정<small>엔진 · 마이크 · 스피커</small></span>
-    </button></li>
-   </ul>
-  </div>
-  {settings&&typeof document!=='undefined'&&createPortal(<LiveOverlay sessionId={sessionId} onSession={onSession} onClose={()=>{setSettings(false);button.current?.focus();}}/>,document.body)}
- </>;
+export function VoiceCallButton({call,disabled}:{call:VoiceCall;disabled:boolean}){
+ return <button type="button" className="chat-call" disabled={disabled||call.phase==='connecting'} aria-label="음성 대화 시작" title="음성 대화 — 말하면 듣고 답을 읽어 줍니다" onClick={()=>void call.start()}>
+  {call.phase==='connecting'?<span className="chat-send-spinner" aria-hidden="true"/>:waveIcon}
+ </button>;
 }

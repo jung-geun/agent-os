@@ -1,5 +1,7 @@
 /* macOS-style Notification Center: menu-bar bell, top-right popover and banners under the menu bar. */
 .notification-anchor{display:flex;align-items:center}
+/* Mobile shell: no bell; the anchor only carries the upgrade window and restart overlay (top layer / fixed), so it takes no space. */
+.notification-anchor[data-trigger="none"]{display:contents}
 .desktop-topbar .notification-bell{position:relative;min-width:40px}
 .notification-badge{position:absolute;top:3px;right:2px;min-width:16px;height:16px;padding:0 4px;box-sizing:border-box;border-radius:8px;background:#c93545;color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center;font-variant-numeric:tabular-nums;pointer-events:none}
 .notification-bell[data-pending] .notification-badge{background:#b5621b}

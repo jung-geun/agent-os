@@ -8,6 +8,8 @@ export interface WebDesktopAPI {
  showDesktop():void;
  theme:DesktopTheme;
  setTheme(theme:DesktopTheme):void;
+ /** The mobile shell (mobile-shell.ts): apps fill the screen and drop desktop-only controls (window buttons, export). */
+ mobile?:boolean;
 }
 export interface WebWindowAPI {
  id:string;

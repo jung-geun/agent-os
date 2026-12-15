@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.1.8] - 2026-12-15
+- **오케스트레이터 O2.** 프로젝트 오케스트레이터 런이 끝나도 작업자(하위 에이전트)는 계속 돌고, 작업자가 끝나면(2초 안에 끝난 것은 한 번으로 모아) 오케스트레이터가 결과를 받고 다시 시작한다. 프로젝트 런은 일반 대화 한도와 따로 센다(`orchestrator.maxProjectRuns`, 기본 2). 작업자 최대 8은 런을 넘어 살아 있는 수로 센다. 업그레이드 재시작 뒤 작업자를 이어가고, 일반 재시작으로 끊긴 작업자는 오케스트레이터에 한 번 알린다.
+- **오케스트레이터 O5: Discord 프로젝트 채널과 `<채널>-task` 포럼.** 프로젝트에 Discord 텍스트 채널을 연결하면(`project` 도구 `discordChannel`, 웹 프로젝트 카드, `POST /api/projects/:id/discord`) 그 채널이 프로젝트 오케스트레이터 대화가 되고, 같은 카테고리에 `<채널 이름>-task` 포럼을 찾거나 만들어(권한 덮어쓰기 복사) 작업자·하달 작업을 게시물로 관리한다. 사용자가 그 포럼에 올린 게시물은 프로젝트의 작업 스레드가 된다. 새 마이그레이션 `0041_project_channels`.
+- **입력창 음성 UI 정리.** `^` 버튼과 길게 누르기를 없애고 원형 버튼 하나(빈 입력 = 음성 대화, 글 있음 = 전송)만 둔다. 음성 메시지 녹음·음성으로 답하기·음성 대화 설정은 `+` 메뉴로 옮겼다. 모델 버튼과 권한 모드 칩 모양 통일. 팝오버가 화면 왼쪽 위에 열리던 버그 수정(React toggle 이벤트에 `newState`가 없었음).
+- **모바일·태블릿(폭 1024px 이하) 레이아웃.** 창 틀 없이 앱 하나가 화면을 채우고, 하단 Dock 대신 열린 앱 탭 바(길게 눌러 닫기), 알림은 계정 버튼 배지와 계정 메뉴로, 공유 화면 알약·알림 벨·시계·내보내기는 숨김. 채팅 제목 아래에 연결된 SNS 출처(Discord·Telegram·Slack) 표시. 세션 목록은 폰에서 전체 시트. UI 감사에 390·768 폭 추가.
+
 ## [0.1.7] - 2026-12-15
 - **번들 설치에서 모든 모델 요청이 실패하던 문제 수정(provider_worker_stopped).** 모델 공급자 작업자와 컴퓨터 MCP 서버를 Node 형식 제거(`--experimental-transform-types`)로 띄웠는데, Node는 `node_modules` 아래의 `.ts`를 거부한다(번들은 `releases/<v>/lib/node_modules/…`에 설치된다). 이제 tsx의 ESM 로더(`--import tsx/esm`)로 띄운다. tsx 로더 전체를 쓰면 CommonJS 훅이 OpenClaw 플러그인 로딩을 깨서(`provider_plugin_unavailable`) ESM 훅만 쓴다. 회귀 테스트 `worker-loader.test.ts`.
 - 작업자가 결과 없이 끝나면 소유자에게는 오류 코드만 보이고(예: `(ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING)`), stderr 원문은 자격 증명이 섞일 수 있어 비공개 Control 로그에만 남는다.

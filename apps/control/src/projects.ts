@@ -29,6 +29,8 @@ export interface ProjectAgent {
  requesterRole(requester:NativeRequester|null|undefined):RunRole;
  /** Sub-agents of a conversation working right now. */
  activeChildren(sessionId:string):number;
+ /** Stops the sub-agents of a conversation that work on after their run ended (step O2: a paused or archived project's workers). */
+ cancelWorkers?(sessionId:string):Promise<number>;
 }
 export interface ProjectServiceOptions {
  db:Database;
@@ -103,6 +105,13 @@ export class ProjectService {
   if(this.sessions.has(sessionId))return {tier:settings.tier,project:true};
   return settings.mainTier==='heavy'?{tier:'heavy',project:false}:null;
  }
+ // ---- step O2: run slots and waking (docs/orchestrators.md §4.2, project-wake.ts) ----
+ /** Whether a conversation is a project's (its runs take the projects' run slots; its workers outlive its runs). */
+ isProject(sessionId:string):boolean{return this.sessions.has(sessionId);}
+ /** Whether a project's conversation may be woken by its workers' results: only while the project is active (paused, archived: never). */
+ wakeable(sessionId:string):boolean{return this.sessions.get(sessionId)?.state==='active';}
+ /** How many projects' orchestrator runs may go at once (orchestrator.maxProjectRuns), apart from the main conversations' runs. */
+ maxRuns():number{return this.settings().maxProjectRuns;}
 
  // ---- reading ----
  private project(row:Record<string,unknown>):Project{
@@ -110,7 +119,9 @@ export class ProjectService {
   try{createdBy=row.created_by===null||row.created_by===undefined?null:readRequester(typeof row.created_by==='string'?JSON.parse(row.created_by):row.created_by);}catch{createdBy=null;}
   return Project.parse({id:row.id,slug:row.slug,name:row.name,charter:row.charter,workDir:row.work_dir,repo:nullable(row.repo),vaultProject:row.vault_project,sessionId:row.session_id,
    connectionId:nullable(row.connection_id),model:nullable(row.model),workerTier:row.worker_tier,maxWorkers:Number(row.max_workers),access:row.access,state:row.state,pausedReason:nullable(row.paused_reason),
-   statusMd:row.status_md??'',createdBy,createdAt:String(row.created_at),updatedAt:String(row.updated_at)});
+   statusMd:row.status_md??'',createdBy,createdAt:String(row.created_at),updatedAt:String(row.updated_at),
+   // Its Discord channel and task forum (step O5, project-discord.ts).
+   discord:row.discord_channel_id&&row.discord_guild_id?{guildId:String(row.discord_guild_id),channelId:String(row.discord_channel_id),forumId:nullable(row.discord_forum_id),forumProblem:nullable(row.discord_forum_problem)}:null});
  }
  private assignment(row:Record<string,unknown>):ProjectAssignment{
   // A queued hand-over whose run is working is shown as working.
@@ -211,6 +222,8 @@ export class ProjectService {
   const entry=this.sessions.get(String(row.session_id));if(entry)entry.state=state;
   if(state!=='active'){
    for(const run of await this.db.sql`SELECT id FROM native_runs WHERE session_id=${String(row.session_id)} AND role='main' AND state IN ('queued','running')`)await this.options.agent.cancel(String(run.id)).catch(error=>this.options.onError?.(error));
+   // Workers that went on after their run ended (step O2) stop with it, as they did with their run before.
+   await this.options.agent.cancelWorkers?.(String(row.session_id)).catch(error=>this.options.onError?.(error));
   }
   await this.options.audit('project.state',{projectId:id,slug:row.slug,from:row.state,to:state,reason:reason??null,by:actor.requester,viaTool:actor.tool??null});
   return this.get(id);
@@ -311,6 +324,7 @@ export class ProjectService {
    return '\n\nYou are the task orchestrator of project "'+String(row.name)+'" ('+String(row.slug)+'), working directory '+String(row.work_dir)+'. You lead it across runs: this conversation is the project. '
     +'Delegate real work to child agents (spawn_agent; coding for code changes, tier '+String(row.worker_tier)+' by default) and verify their results with tests; change little yourself. '
     +'Work handed to you by a main conversation arrives as "[AgentOS] 메인 오케스트레이터 … 하달 #…": report progress, questions and the result with project_report (kind progress|question|escalation|done, its assignmentId) and keep the project status in its status field. '
+    +'Your workers keep working after your run ends: when they finish you are started again with their results (wait_agent gets a full answer), so once the work is handed out, end the run instead of waiting. '
     +'If there is nothing to do, end at once with a one-line status.'
     +(charter?'\nCharter:\n'+clip(charter,projectLimits.charterMax):'')+(status?'\nLast status:\n'+clip(status,1500):'');
   }

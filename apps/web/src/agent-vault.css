@@ -183,7 +183,7 @@
 .vault-upload-table td{overflow-wrap:anywhere}
 .vault-upload .vault-facts dd{overflow-wrap:anywhere}
 /* Stacked into cards (table-stack-early), the caption is an ordinary heading line above them. */
-@container app-window (max-width:760px){.vault-upload-table caption{display:block;text-align:left}}
+@container app-window (max-width:900px){.vault-upload-table caption{display:block;text-align:left}}
 
 .vault-upload-modes{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
 .vault-path-form input{width:min(100%,520px);font:inherit}

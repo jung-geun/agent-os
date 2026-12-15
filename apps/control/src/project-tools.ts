@@ -7,6 +7,7 @@ import type {RunRole} from '@agent-os/contracts/run-policy';
 import {ProjectReportInput,ProjectToolInput,type ProjectSummary} from '@agent-os/contracts/projects';
 import {inherited,type NativeRunContext} from './native-requester.ts';
 import {accessAllows,type ProjectService} from './projects.ts';
+import type {ProjectDiscordLinks} from './project-discord.ts';
 
 /*
  * The agent's project tools (docs/orchestrators.md §6.1-6.2, step O1).
@@ -16,10 +17,12 @@ import {accessAllows,type ProjectService} from './projects.ts';
  *    conversation that handed the work, with the project's status summary.
  * Sub-agents get neither. Every action is checked here against the run's role (run policy `write-own` lets members reach the tool;
  * creating and pausing need an owner or manager, handing work needs the project's access).
- * Wiring (main.ts): installProjects(nativeAgent,projects) after installAgentOSSettings (which replaces runTools).
+ * Wiring (main.ts): installProjects(nativeAgent,projects,discordLinks) after installAgentOSSettings (which replaces runTools).
+ * Step O5: create and update take `discordChannel` (a text channel id, new, or none): the project talks in that Discord channel.
  */
 export const projectDescription='Projects: long-lived work led by a resident task orchestrator (its own conversation, heavy model, up to 8 workers). '
- +'list; status {project} (status summary, open hand-overs, cost); create {name, workDir, charter?, slug?} (only for an owner\'s or manager\'s request; the owner is told); '
+ +'list; status {project} (status summary, open hand-overs, cost); create {name, workDir, charter?, slug?, discordChannel?} (only for an owner\'s or manager\'s request; the owner is told); '
+ +'update {project, discordChannel}: its Discord text channel (id, new, none; workers get posts in "<channel>-task"); '
  +'assign {project, message, priority?}: hand it a self-contained piece of work (its result comes back to this conversation as a notice, also after your run ended); '
  +'pause / resume {project, reason}. Hand a project\'s work to it instead of doing it here.';
 export const projectReportDescription='Report to the main conversation that handed this project work: kind progress|question|escalation|done, text, assignmentId (default: the newest open hand-over), status (the project status summary to keep). question/escalation wake that conversation; done finishes the hand-over.';
@@ -41,7 +44,7 @@ function actorOf(run:NativeRunContext,roleOf:(requester:NativeRequester|null)=>R
  return {on,role,requester:low};
 }
 
-export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(requester:NativeRequester|null)=>RunRole):AgentTool{
+export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(requester:NativeRequester|null)=>RunRole,discord?:ProjectDiscordLinks):AgentTool{
  return {
   name:'project',label:'project',description:projectDescription,executionMode:'sequential',replay:'never',
   parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(ProjectToolInput,{io:'input'})),
@@ -66,8 +69,20 @@ export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(
      +(item.statusMd?'\n\n상태:\n'+item.statusMd:'')+'\n\n하달 '+open.length+'건 진행 중'+(recent.length?':\n'+recent.join('\n'):''));
    }
    if(input.action==='create'){
-    const project=await service.create({name:need(input.name,'name'),workDir:need(input.workDir,'workDir'),...input.slug?{slug:input.slug}:{},...input.charter!==undefined?{charter:input.charter}:{}},{requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}});
-    return text('프로젝트를 만들었습니다: '+project.slug+' ("'+project.name+'", 작업 폴더 '+project.workDir+'). 소유자에게 알렸습니다. 일은 project assign으로 하달하세요.');
+    const who={requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}};
+    const project=await service.create({name:need(input.name,'name'),workDir:need(input.workDir,'workDir'),...input.slug?{slug:input.slug}:{},...input.charter!==undefined?{charter:input.charter}:{}},who);
+    let linked='';
+    // The Discord channel goes with it (step O5); the project stays when linking fails, and the reason is said.
+    if(input.discordChannel&&input.discordChannel!=='none'){
+     if(!discord)linked=' Discord 채널은 연결하지 못했습니다(Discord 연동이 없습니다).';
+     else try{linked=' '+(await discord.link(project.id,input.discordChannel,who)).text;}catch(error){linked=' Discord 채널은 연결하지 못했습니다: '+(error instanceof Error?error.message:String(error));}
+    }
+    return text('프로젝트를 만들었습니다: '+project.slug+' ("'+project.name+'", 작업 폴더 '+project.workDir+'). 소유자에게 알렸습니다. 일은 project assign으로 하달하세요.'+linked);
+   }
+   if(input.action==='update'){
+    if(input.discordChannel===undefined)throw new AppError('invalid_input','update는 지금 discordChannel(채널 ID, new, none)만 바꿉니다.',422);
+    if(!discord)throw new AppError('service_unavailable','Discord 연동이 없어 프로젝트 채널을 바꿀 수 없습니다.',503);
+    return text((await discord.link(ref(),input.discordChannel,{requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}})).text);
    }
    if(input.action==='assign'){
     const result=await service.assign(ref(),{message:need(input.message,'message'),priority:input.priority},{sessionId:run.sessionId,runId:run.runId,on:actor.on});
@@ -99,9 +114,14 @@ export function projectReportTool(service:ProjectService,run:NativeRunContext):A
 export function installProjects(agent:{
  runTools:(run:NativeRunContext)=>AgentTool[];
  requesterRole(requester:NativeRequester|null|undefined):RunRole;
- projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:'light'|'standard'|'heavy';project:boolean}|null;workerLimit(sessionId:string):number|null}|undefined;
-},service:ProjectService){
+ projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:'light'|'standard'|'heavy';project:boolean}|null;workerLimit(sessionId:string):number|null;isProject?(sessionId:string):boolean;wakeable?(sessionId:string):boolean;maxRuns?():number}|undefined;
+ /** Step O2: tells the orchestrators about workers a restart cut off, once projects are known. */
+ projectsReady?():void;
+},service:ProjectService,discord?:ProjectDiscordLinks){
  const tools=agent.runTools,roleOf=(requester:NativeRequester|null)=>agent.requesterRole(requester);
- agent.runTools=run=>[...tools(run),...run.role!=='main'?[]:service.projectOf(run.sessionId)?[projectReportTool(service,run)]:[projectTool(service,run,roleOf)]];
- agent.projects={prompt:sessionId=>service.promptFor(sessionId),tier:sessionId=>service.tierFor(sessionId),workerLimit:sessionId=>service.workerLimit(sessionId)};
+ agent.runTools=run=>[...tools(run),...run.role!=='main'?[]:service.projectOf(run.sessionId)?[projectReportTool(service,run)]:[projectTool(service,run,roleOf,discord)]];
+ // Step O2: projects' own run slots (orchestrator.maxProjectRuns), workers that outlive their run and wake a project that is active.
+ agent.projects={prompt:sessionId=>service.promptFor(sessionId),tier:sessionId=>service.tierFor(sessionId),workerLimit:sessionId=>service.workerLimit(sessionId),
+  isProject:sessionId=>service.isProject(sessionId),wakeable:sessionId=>service.wakeable(sessionId),maxRuns:()=>service.maxRuns()};
+ agent.projectsReady?.();
 }

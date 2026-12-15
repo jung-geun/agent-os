@@ -25,3 +25,9 @@
 .projects-archived{margin-top:18px}
 .projects-archived summary{cursor:pointer;font-weight:600;min-height:32px;display:flex;align-items:center}
 .projects-archived .projects-list{margin-top:8px}
+/* Step O5: the project's Discord channel (a folded form under the facts). */
+.projects-discord{font-size:13px;min-width:0}
+.projects-discord>summary{cursor:pointer;color:var(--muted)}
+.projects-discord p{margin:6px 0;overflow-wrap:anywhere}
+.projects-discord label{display:flex;align-items:center;gap:6px;min-width:0}
+.projects-discord input{width:min(220px,100%);min-width:0}

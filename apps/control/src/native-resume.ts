@@ -49,6 +49,10 @@ export interface ResumeHost {
  /** A chat channel (Discord) follows a run that continues work in its conversation. */
  announce(item:{runId:string;sessionId:string;fromRunId:string;channel:string|null;externalRef:string|null;at:number;notice:string}):void;
  onError(error:unknown):void;
+ /** A conversation whose sub-agents report on their own when they run without a parent (a project's: it wakes its orchestrator). */
+ ownsReport?(mainSessionId:string):boolean;
+ /** A project's worker limit when it is reached now (another worker would be one too many), else null. */
+ workerRoom?(mainSessionId:string):number|null;
 }
 
 const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;
@@ -179,6 +183,8 @@ export class NativeResume {
   const parent=input.attach??(usable(original)?original:undefined);
   if(parent&&!usable(parent))throw new AppError('native_agent_blocked','상위 실행이 끝나는 중이라 하위 에이전트를 붙일 수 없습니다.',409);
   if(parent&&[...parent.children].filter(child=>active.has(child)).length>=this.host.limits.maxChildrenPerRun)throw new AppError('capacity_exceeded','이 실행은 하위 에이전트를 동시에 최대 '+this.host.limits.maxChildrenPerRun+'개까지 돌릴 수 있습니다.',409);
+  const full=this.host.workerRoom?.(mainSessionId)??null;
+  if(full!==null)throw new AppError('capacity_exceeded','이 프로젝트는 작업자(하위 에이전트)를 동시에 '+full+'개까지 돌릴 수 있습니다. 끝나는 것을 기다린 뒤 다시 시도하세요.',409);
   const choice=await this.childChoice(String(latest.id),nullable(latest.model),mainSessionId);
   const context=await this.host.hasTranscript(sessionId)?'':await this.rebuilt(sessionId);
   const prompt=(followUp?followUpPrompt(input.note!):resumePrompt(status,input.note))+context;
@@ -196,8 +202,9 @@ export class NativeResume {
   try{child=this.host.launchChild(identity,prompt,choice.binding,{...choice.effort?{effort:choice.effort}:{},...choice.tier?{tier:choice.tier}:{},...input.requester?{requester:input.requester}:{}});}
   catch(error){parent?.children.delete(id);throw error;}
   if(parent&&!input.attach)parent.agent?.steer({role:'user',content:[{type:'text',text:`[AgentOS] 소유자가 하위 에이전트 "${title}"(${String(latest.id)}, ${status})을(를) 이어서 실행합니다. 새 runId: ${id}. 끝나면 알려 드리며, 결과는 wait_agent로 받으세요.`}],timestamp:Date.now()});
-  if(!parent)void child.done.then(()=>this.report(identity,mainSessionId,title,input.requester)).catch(error=>this.host.onError(error));
-  return NativeResumeAccepted.parse({runId:id,sessionId,state:'running',created:true,kind:'child',attached:!!parent,text:'↩️ 하위 에이전트 "'+title+'"을(를) 이어서 실행합니다'+(parent?' (상위 실행에 다시 연결됨)':' (상위 실행이 끝나 따로 실행하고, 끝나면 대화에 결과를 남깁니다)')+'.'});
+  // A project's worker reports through its conversation's wake instead (NativeAgentService.workerDone, step O2).
+  if(!parent&&!this.host.ownsReport?.(mainSessionId))void child.done.then(()=>this.report(identity,mainSessionId,title,input.requester)).catch(error=>this.host.onError(error));
+  return NativeResumeAccepted.parse({runId:id,sessionId,state:'running',created:true,kind:'child',attached:!!parent,text:'↩️ 하위 에이전트 "'+title+'"을(를) 이어서 실행합니다'+(parent?' (상위 실행에 다시 연결됨)':this.host.ownsReport?.(mainSessionId)?' (상위 실행이 끝나 따로 실행하고, 끝나면 프로젝트 오케스트레이터를 깨워 결과를 전합니다)':' (상위 실행이 끝나 따로 실행하고, 끝나면 대화에 결과를 남깁니다)')+'.'});
  }
 
  /** The model, effort and tier the sub-agent last ran with (its latest `run.started`); the conversation's model when that is gone. */

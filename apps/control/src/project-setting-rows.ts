@@ -12,14 +12,22 @@ import {projectLimits} from '@agent-os/contracts/projects';
  *  - orchestrator.tier: the model tier of a project's orchestrator when its conversation chose no model (D2: heavy).
  *  - orchestrator.mainTier: main conversations that follow the default model run on its provider's heavy model (D2: heavy), or on
  *    the default model itself (default). A conversation that chose its own model (/model) keeps it either way.
+ *  - orchestrator.maxProjectRuns: projects' orchestrator runs going at once (step O2: their own slots, apart from the main
+ *    conversations' 4, so projects woken by their workers never hold up a person's conversation). Default 2, at most 8.
+ *  - projects.discordTaskForum: a project's Discord text channel gets the forum "<channel>-task" of the same category (found, else
+ *    created by the bot) where its workers and hand-overs get posts (step O5). Off: the project works in its channel alone.
  */
 type Store={get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
 export const projectSettingsFile='projects-settings.json';
+/** The most orchestrator runs of projects that may go at once (orchestrator.maxProjectRuns). */
+export const projectRunsMax=8;
 export const ProjectSettings=z.object({
  enabled:z.boolean().catch(true).default(true),
  maxWorkers:z.number().int().min(1).max(projectLimits.maxWorkers).catch(projectLimits.maxWorkers).default(projectLimits.maxWorkers),
  tier:NativeTier.catch('heavy').default('heavy'),
  mainTier:z.enum(['default','heavy']).catch('heavy').default('heavy'),
+ maxProjectRuns:z.number().int().min(1).max(projectRunsMax).catch(2).default(2),
+ discordTaskForum:z.boolean().catch(true).default(true),
 });
 export type ProjectSettings=z.infer<typeof ProjectSettings>;
 export const defaultProjectSettings:ProjectSettings=ProjectSettings.parse({});
@@ -74,5 +82,11 @@ export function projectSettingRows(store:Store){
    if(!parsed.success)throw invalid('default 또는 heavy여야 합니다.');
    return parsed.data;
   }),
+  row('orchestrator.maxProjectRuns','maxProjectRuns','프로젝트·오케스트레이터','동시에 도는 프로젝트 오케스트레이터 실행 수. 메인 대화의 실행 한도(4)와 따로 셉니다: 작업자가 끝나 깨어난 프로젝트들이 사람의 대화를 막지 않습니다. 넘으면 차례를 기다립니다. 기본 2.','1 ~ '+projectRunsMax,input=>{
+   const value=typeof input==='string'&&input.trim()!==''?Number(input):input;
+   if(typeof value!=='number'||!Number.isInteger(value)||value<1||value>projectRunsMax)throw invalid('1~'+projectRunsMax+' 사이의 정수여야 합니다.');
+   return value;
+  },value=>typeof value==='number'&&value>2?'프로젝트 실행을 '+value+'개까지 동시에 돌리면 모델 구독 한도를 더 빨리 씁니다(heavy 모델).':null),
+  row('projects.discordTaskForum','discordTaskForum','프로젝트·오케스트레이터','Discord 채널에 연결된 프로젝트마다 같은 카테고리의 "<채널 이름>-task" 포럼을 작업 기록으로 씁니다: 있으면 그 포럼을, 없으면 봇이 채널과 같은 권한으로 만듭니다(채널 관리 권한 필요). 작업자·하달마다 게시물 하나. 끄면 채널만으로 동작합니다. 기본 켜짐.','true | false',bool),
  ];
 }

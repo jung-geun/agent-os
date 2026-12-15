@@ -35,7 +35,15 @@ export class FakeDiscord {
  /** Answers to interactions (clicks, menus, forms), in the order Discord received them. */
  readonly callbacks:{id:string;token:string;body:{type:number;data?:Record<string,unknown>}}[]=[];
  /** Channels and servers the bot can see, as Discord would answer for them; a thread or forum post has its `parent`, a forum its `tags`, a post the tags `applied` to it. */
- readonly channelInfo=new Map<string,{guild:string;name:string;type:number;parent?:string;tags?:{id:string;name:string}[];applied?:string[]}>();
+ readonly channelInfo=new Map<string,{guild:string;name:string;type:number;parent?:string;tags?:{id:string;name:string}[];applied?:string[];overwrites?:{id:string;type:number;allow:string;deny:string}[]}>();
+ /** Channels the bot asked to create (POST /guilds/{g}/channels), with the status each got (project channels and task forums). */
+ readonly createdChannels:{guild:string;body:Record<string,unknown>;status:number}[]=[];
+ /** Answer channel creation with 403 (no Manage Channels). */
+ refuseChannelCreate=false;
+ /** Answer the creation of forums with 400, as a server without the Community feature does. */
+ forumsUnsupported=false;
+ /** When set, creating a channel with permission overwrites that allow or deny any other bit is answered 403 (the bot lacks those permissions). */
+ overwriteBits:bigint|null=null;
  readonly guildNames=new Map<string,string>();
  /** The intents of each identify, and whether the privileged Message Content intent is refused as it is until it is switched on in the portal. */
  readonly identifies:number[]=[];
@@ -190,7 +198,20 @@ export class FakeDiscord {
    if(tags)this.channelPatches.push({id:info[1]!,body:body!,status:200});
    this.json(response,200,{id:info[1],type:11,name:thread?.name??channel?.name,...channel?.parent?{parent_id:channel.parent}:{},...tags?{applied_tags:tags}:{}});return;
   }
-  if(info&&method==='GET'){const channel=this.channelInfo.get(info[1]!);if(!channel){this.json(response,404,{code:10003,message:'Unknown Channel'});return;}this.json(response,200,{id:info[1],guild_id:channel.guild,name:channel.name,type:channel.type,...channel.parent?{parent_id:channel.parent}:{},...channel.tags?{available_tags:channel.tags}:{},...channel.applied?{applied_tags:channel.applied}:{}});return;}
+  if(info&&method==='GET'){const channel=this.channelInfo.get(info[1]!);if(!channel){this.json(response,404,{code:10003,message:'Unknown Channel'});return;}this.json(response,200,{id:info[1],guild_id:channel.guild,name:channel.name,type:channel.type,...channel.parent?{parent_id:channel.parent}:{},...channel.tags?{available_tags:channel.tags}:{},...channel.applied?{applied_tags:channel.applied}:{},...channel.overwrites?{permission_overwrites:channel.overwrites}:{}});return;}
+  info=/^\/guilds\/(\d+)\/channels$/.exec(url);
+  if(info&&method==='GET'){this.json(response,200,[...this.channelInfo].filter(([,channel])=>channel.guild===info![1]&&channel.type!==11).map(([id,channel])=>({id,type:channel.type,name:channel.name,guild_id:channel.guild,parent_id:channel.parent??null})));return;}
+  if(info&&method==='POST'){
+   const guild=info[1]!,type=Number(body?.type??0),overwrites=(body?.permission_overwrites??[]) as {id:string;type:number;allow:string;deny:string}[];
+   const outside=this.overwriteBits!==null&&overwrites.some(item=>(BigInt(item.allow)|BigInt(item.deny))&~this.overwriteBits!);
+   const status=this.refuseChannelCreate||outside?403:this.forumsUnsupported&&type===15?400:201;
+   this.createdChannels.push({guild,body:body!,status});
+   if(status!==201){this.json(response,status,status===403?{code:50013,message:'Missing Permissions'}:{code:50035,message:'Invalid Form Body'});return;}
+   const id=String(++this.ids),name=String(body?.name),parent=typeof body?.parent_id==='string'?body.parent_id:undefined;
+   const tags=Array.isArray(body?.available_tags)?(body.available_tags as {name:string}[]).map(tag=>({id:String(++this.ids),name:tag.name})):undefined;
+   this.channelInfo.set(id,{guild,name,type,...parent?{parent}:{},...tags?{tags}:{},overwrites});
+   this.json(response,201,{id,type,name,guild_id:guild,...parent?{parent_id:parent}:{},...tags?{available_tags:tags}:{},permission_overwrites:overwrites});return;
+  }
   info=/^\/guilds\/(\d+)$/.exec(url);
   if(info&&method==='GET'){const name=this.guildNames.get(info[1]!);if(name===undefined){this.json(response,404,{code:10004});return;}this.json(response,200,{id:info[1],name});return;}
   const callback=/^\/interactions\/(\d+)\/([^/]+)\/callback$/.exec(url);

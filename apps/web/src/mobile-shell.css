@@ -1,0 +1,68 @@
+/*
+ * Mobile shell (tablets and phones; the breakpoint lives in mobile-shell.ts, these rules key on data-shell="mobile").
+ *   - one app fills the screen between the top bar and the tab bar: no title bar, window buttons, resize edges or shadows;
+ *   - the top bar: 앱 launcher, the current app's name, then icon-only 검색 · 에이전트 · 상태 · 계정 (the account button carries
+ *     the notification badge and the notification center); no shared-screen chip, bell or clock;
+ *   - an iOS-style tab bar of the open apps replaces the Dock, above the home indicator (safe area).
+ * Loaded after responsive-shell.css; every rule starts with .web-desktop[data-shell="mobile"], one attribute above the width tiers.
+ */
+.web-desktop[data-shell="mobile"].app-shell {--desktop-topbar-height:calc(52px + env(safe-area-inset-top,0px));--desktop-taskbar-height:calc(58px + env(safe-area-inset-bottom,0px))}
+
+/* Top bar */
+.web-desktop[data-shell="mobile"] .desktop-topbar {gap:2px;padding:env(safe-area-inset-top,0px) max(6px,env(safe-area-inset-right,0px)) 0 max(4px,env(safe-area-inset-left,0px))}
+.web-desktop[data-shell="mobile"] .desktop-topbar :is(.dos-apps-trigger,.dos-spotlight-trigger,.menubar-item,.desktop-account-trigger) {position:relative;display:inline-flex;flex-direction:row;align-items:center;justify-content:center;gap:0;flex:none;min-width:44px;min-height:44px;padding:0 10px;border-radius:10px}
+.web-desktop[data-shell="mobile"] .desktop-topbar :is(.topbar-label,.dos-trigger-label,.desktop-account-trigger>span:not(.notification-badge)),
+.web-desktop[data-shell="mobile"] .desktop-topbar .dos-spotlight-trigger kbd,
+.web-desktop[data-shell="mobile"] .desktop-topbar .menubar-separator {display:none}
+.web-desktop[data-shell="mobile"] .desktop-topbar .menubar-status {gap:0}
+.web-desktop[data-shell="mobile"] .desktop-topbar .menubar-item-count {top:4px;right:2px}
+.web-desktop[data-shell="mobile"] .desktop-account-trigger .desktop-account-badge {top:4px;right:1px}
+.mobile-app-title {display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;padding:0 6px;color:#1f3347;font-size:15px;font-weight:650;letter-spacing:-.01em}
+.mobile-app-title>span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mobile-app-title>svg {flex:none;color:#3a6489}
+
+/* Apps fill the stage: no frame, one at a time. */
+.web-desktop[data-shell="mobile"] .desktop-stage[data-shared-canvas] .desktop-window,
+.web-desktop[data-shell="mobile"] .desktop-stage[data-shared-canvas] .desktop-window[data-maximized="true"] {inset:0;width:100%!important;height:100%!important;transform:none!important;border:0;border-radius:0;box-shadow:none}
+.web-desktop[data-shell="mobile"] .desktop-stage[data-shared-canvas] .desktop-window:not([hidden]):not([data-active="true"]) {display:none}
+.web-desktop[data-shell="mobile"] .desktop-stage[data-shared-canvas] .desktop-window-content {border-radius:0}
+.web-desktop[data-shell="mobile"] .desktop-window[data-frame="none"]:focus,
+.web-desktop[data-shell="mobile"] .desktop-window[data-frame="none"]:focus-visible {outline:none}
+
+/* Account menu: a sheet under the top bar, the notification center first. */
+.web-desktop[data-shell="mobile"] .desktop-account-trigger {position:relative}
+.web-desktop[data-shell="mobile"] .desktop-account-popover[popover] {inset:calc(var(--desktop-topbar-height) + 6px) max(8px,env(safe-area-inset-right,0px)) auto auto;width:min(440px,calc(100vw - 16px));max-width:none;max-height:calc(100dvh - var(--desktop-topbar-height) - var(--desktop-taskbar-height) - 12px);padding:16px}
+.web-desktop[data-shell="mobile"] .desktop-account-popover:focus-visible {outline:none}
+.desktop-account-popover .desktop-account-notifications {margin:14px 0 0;padding:14px 0 2px;border-top:1px solid #d7e0e9;font-size:13px;line-height:1.55}
+.desktop-account-popover .desktop-account-notifications .notification-group:last-child {padding-bottom:4px}
+.desktop-account-popover .desktop-account-notifications+.desktop-account-session {padding-top:14px;border-top:1px solid #d7e0e9}
+
+/* Launcher: the open apps (switch, close) above every app. */
+.dos-open-apps {margin:0 0 14px;padding:0 0 12px;border-bottom:1px solid #d4dfe9}
+.dos-open-apps h3 {margin:0 0 6px;color:#4a6075;font-size:12px;font-weight:650}
+.dos-open-apps ul {display:grid;gap:2px;margin:0;padding:0;list-style:none}
+.dos-open-apps li {display:flex;align-items:center;gap:4px;min-width:0;border-radius:10px}
+.dos-open-apps li[data-active] {background:#dbeafa}
+.web-desktop .dos-open-app {display:flex;align-items:center;gap:10px;flex:1;min-width:0;min-height:48px;padding:4px 8px;border:0;border-radius:10px;background:transparent;color:#21384f;font-size:14px;font-weight:600;text-align:left}
+.web-desktop .dos-open-app>span:last-child {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.web-desktop .dos-open-app-close {display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:0;border-radius:10px;background:transparent;color:#4a6075}
+.web-desktop .dos-open-app-close:hover,.web-desktop .dos-open-app:hover {background:#e6eef7}
+
+/* Tab bar */
+.mobile-tabbar-area {position:relative;z-index:3;display:flex;min-width:0;box-sizing:border-box;padding:0 env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);border-top:1px solid #c3d0dc;background:#f4f7fbf0;box-shadow:0 -1px 8px #0b233912;backdrop-filter:blur(20px) saturate(1.2);-webkit-backdrop-filter:blur(20px) saturate(1.2)}
+.mobile-tabbar {display:flex;align-items:stretch;flex:1;min-width:0;height:58px}
+.mobile-tabbar-apps {display:flex;flex:1;min-width:0;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:none}
+.mobile-tabbar-apps::-webkit-scrollbar {display:none}
+.web-desktop .mobile-tab {position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;flex:1 0 68px;min-width:68px;max-width:128px;min-height:44px;padding:5px 4px 4px;border:0;border-radius:0;background:transparent;color:#465b70;font-size:10.5px;font-weight:600;line-height:1.2;scroll-snap-align:start;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+.web-desktop .mobile-tab-home {flex:0 0 64px;min-width:64px;border-right:1px solid #d4dde6}
+.web-desktop .mobile-tab:hover {background:#e6eef7}
+.web-desktop .mobile-tab[aria-current="page"] {color:#15599f;background:#e3eefa}
+.web-desktop .mobile-tab[aria-current="page"]::before {content:"";position:absolute;top:0;left:24%;right:24%;height:3px;border-radius:0 0 3px 3px;background:#1d71c2}
+.web-desktop .mobile-tab:focus-visible {outline:3px solid var(--focus);outline-offset:-3px}
+.mobile-tab-icon {display:grid;place-items:center;width:30px;height:30px;border-radius:8px;color:var(--tile-ink,#355b7d);background:var(--tile-bg,#d7e7f5)}
+.mobile-tab[data-minimized] .mobile-tab-icon {opacity:.75}
+.mobile-tab-label {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mobile-tabbar-empty {align-self:center;margin:0;padding:0 14px;color:#4f6275;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mobile-tab-menu[popover] {width:220px}
+.web-desktop .mobile-tab-menu .mobile-tab-close {color:#9b2c36}
+@media(forced-colors:active) {.web-desktop .mobile-tab[aria-current="page"]::before {background:Highlight}.mobile-tabbar-area {border-top-color:CanvasText}}

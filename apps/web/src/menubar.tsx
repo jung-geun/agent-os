@@ -18,10 +18,11 @@ export function useMetricsView():MetricsView{
  const stale=!!snapshot&&(!!query.error||!metricSampleFresh(snapshot.sampledAt,snapshot.reportedAt,query.data!.requestedAt,now));
  return {snapshot,stale,authorized,error:query.error,history};
 }
-function useMenubarLayout(){
- const read=()=>({layout:menubarLayout(window.innerWidth,window.innerHeight),agentExpanded:agentItemsExpanded(window.innerWidth,window.innerHeight)});
+/** `mobile`: the mobile shell's top bar has room for two status buttons only (에이전트 and 상태), at any tablet width. */
+function useMenubarLayout(mobile:boolean){
+ const read=()=>mobile?{layout:'single' as MenubarLayout,agentExpanded:false}:{layout:menubarLayout(window.innerWidth,window.innerHeight),agentExpanded:agentItemsExpanded(window.innerWidth,window.innerHeight)};
  const [state,setState]=useState(read);
- useEffect(()=>{const update=()=>setState(current=>{const next=read();return next.layout===current.layout&&next.agentExpanded===current.agentExpanded?current:next;});window.addEventListener('resize',update);return()=>window.removeEventListener('resize',update);},[]);
+ useEffect(()=>{const update=()=>setState(current=>{const next=read();return next.layout===current.layout&&next.agentExpanded===current.agentExpanded?current:next;});update();window.addEventListener('resize',update);return()=>window.removeEventListener('resize',update);},[mobile]);
  return state;
 }
 
@@ -39,8 +40,8 @@ const grouped=(layout:MenubarLayout,agentExpanded:boolean,id:MenubarItemId)=>isA
 const triggerKey=(layout:MenubarLayout,agentExpanded:boolean,id:MenubarItemId)=>!grouped(layout,agentExpanded,id)?id:isAgentItem(id)?agentTrigger:singleTrigger;
 
 /** macOS-style menu bar extras: one popover at a time, anchored under its item, hover switches while open. */
-export function MenubarStatusProvider({health,healthError,openApp,children}:{health:Readiness;healthError:boolean;openApp:(app:WebAppId,path?:string)=>void;children:ReactNode}){
- const view=useMetricsView(),control=useStandaloneControl(),{layout,agentExpanded}=useMenubarLayout(),popoverId=useId();
+export function MenubarStatusProvider({health,healthError,openApp,mobile=false,children}:{health:Readiness;healthError:boolean;openApp:(app:WebAppId,path?:string)=>void;mobile?:boolean;children:ReactNode}){
+ const view=useMetricsView(),control=useStandaloneControl(),{layout,agentExpanded}=useMenubarLayout(mobile),popoverId=useId();
  // The agent items (owner only): never polled on the agent's own screen.
  const agent=useAgentBar(!useWebDesktop()?.agent),now=useTicker(true);
  const [open,setOpen]=useState<MenubarItemId|null>(null),openRef=useRef<MenubarItemId|null>(null);openRef.current=open;

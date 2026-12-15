@@ -68,7 +68,9 @@ function useAppOptionsMenu(placement:'above'|'below'='below'){
 }
 
 interface LauncherDrag {id:WebAppId;pointerId:number;startX:number;startY:number;x:number;y:number;active:boolean;overDock:boolean}
-export function DesktopApplications({openApp,pins,togglePin}:{openApp:OpenApp;pins:WebAppId[];togglePin:(id:WebAppId)=>void}){
+/** The mobile shell has no Dock: the launcher lists the open apps (switch, close) above all apps and leaves pinning to the desktop. */
+export interface LauncherOpenApps {windows:readonly DesktopWindowState[];activeId:string|null;activate:(id:string)=>void;closeWindow:(id:string)=>void}
+export function DesktopApplications({openApp,pins,togglePin,mobile}:{openApp:OpenApp;pins:WebAppId[];togglePin:(id:WebAppId)=>void;mobile?:LauncherOpenApps}){
  const id=useId(),panel=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null),input=useRef<HTMLInputElement>(null);
  const [query,setQuery]=useState(''),[open,setOpen]=useState(false),[drag,setDrag]=useState<LauncherDrag|null>(null);
  const options=useAppOptionsMenu(),dragRef=useRef<LauncherDrag|null>(null),suppressClick=useRef(false),pinsRef=useRef(pins),togglePinRef=useRef(togglePin);
@@ -113,6 +115,7 @@ export function DesktopApplications({openApp,pins,togglePin}:{openApp:OpenApp;pi
   <button ref={trigger} type="button" className="dos-apps-trigger" popoverTarget={id} aria-label="모든 앱" aria-expanded={open} aria-controls={id} title="모든 앱"><DesktopIcon name="launcher" size={22}/><span className="dos-trigger-label">앱</span></button>
   <div ref={panel} id={id} popover="auto" className="dos-apps-panel" aria-labelledby={id+'-title'}>
    <div className="dos-panel-heading"><h2 id={id+'-title'}>모든 앱</h2><button type="button" className="dos-icon-button" aria-label="앱 목록 닫기" onClick={()=>{panel.current?.hidePopover();restoreFocus(trigger.current);}}><DesktopIcon name="close" size={18}/></button></div>
+   {mobile&&<LauncherRunning {...mobile} close={()=>panel.current?.hidePopover()}/>}
    <label className="dos-search"><DesktopIcon name="search" size={19}/><input ref={input} value={query} onChange={event=>setQuery(event.target.value)} placeholder="앱 이름 검색" aria-label="앱 이름 검색" autoComplete="off" spellCheck={false} onKeyDown={event=>{if(event.key==='ArrowDown'){event.preventDefault();panel.current?.querySelector<HTMLButtonElement>('[data-app-launch]')?.focus();}}}/></label>
    <div className="dos-apps-grid" onKeyDown={event=>moveButtonFocus(event,'[data-app-launch]',3)}>
     {apps.map(app=><div className="dos-app-tile" key={app.id}>
@@ -128,14 +131,26 @@ export function DesktopApplications({openApp,pins,togglePin}:{openApp:OpenApp;pi
     </div>)}
    </div>
    {!apps.length&&<p className="dos-empty" role="status">일치하는 앱이 없습니다.</p>}
-   <p className="dos-panel-hint">앱을 선택하면 열립니다. Dock으로 끌어 고정하거나, 우클릭으로 옵션을 여세요.</p>
+   <p className="dos-panel-hint">{mobile?'앱을 선택하면 열리고 아래 탭 바에 추가됩니다. 탭을 길게 누르면 닫을 수 있습니다.':'앱을 선택하면 열립니다. Dock으로 끌어 고정하거나, 우클릭으로 옵션을 여세요.'}</p>
    <div ref={options.menu} id={options.id} popover="auto" role="menu" className="dos-dock-menu" aria-label="앱 옵션" style={options.position} onKeyDown={options.onKeyDown}>
-    {options.app&&<><h2 role="presentation">{application(options.app).title}</h2><button type="button" role="menuitem" onClick={()=>{options.dismiss();launch(options.app!);}}>열기</button><button type="button" role="menuitem" onClick={()=>{togglePin(options.app!);options.dismiss();}}>{pins.includes(options.app)?'Dock에서 고정 해제':'Dock에 고정'}</button></>}
+    {options.app&&<><h2 role="presentation">{application(options.app).title}</h2><button type="button" role="menuitem" onClick={()=>{options.dismiss();launch(options.app!);}}>열기</button>{!mobile&&<button type="button" role="menuitem" onClick={()=>{togglePin(options.app!);options.dismiss();}}>{pins.includes(options.app)?'Dock에서 고정 해제':'Dock에 고정'}</button>}</>}
    </div>
   </div>
   {drag?.active&&trigger.current?.closest('.web-desktop')&&createPortal(<div className="dos-dock-ghost dos-launcher-ghost" data-over-dock={drag.overDock||undefined} style={{left:drag.x,top:drag.y}} aria-hidden="true"><span className={'dos-dock-icon tone-'+application(drag.id).tone}><DesktopIcon name={application(drag.id).icon} size={30}/></span><span className="dos-dock-ghost-label">{drag.overDock?(pins.includes(drag.id)?'이미 고정됨':'놓아서 고정'):'Dock으로 끌어 고정'}</span></div>,trigger.current.closest('.web-desktop')!)}
   {drag?.active&&<p className="dos-sr-only" role="status">{drag.overDock?'Dock에 놓으면 고정됩니다':'Dock으로 끌어 놓으세요. Escape로 취소합니다.'}</p>}
  </>;
+}
+
+function LauncherRunning({windows,activeId,activate,closeWindow,close}:LauncherOpenApps&{close:()=>void}){
+ const open=windows.filter(window=>!window.closed);
+ if(!open.length)return null;
+ return <section className="dos-open-apps" aria-label="열린 앱">
+  <h3>열린 앱 · {open.length}개</h3>
+  <ul>{open.map(model=>{const app=application(model.app);return <li key={model.id} data-active={model.id===activeId||undefined}>
+   <button type="button" className="dos-open-app" aria-current={model.id===activeId?'page':undefined} onClick={()=>{close();activate(model.id);}}><span className={'dos-result-icon tone-'+app.tone}><DesktopIcon name={app.icon} size={20}/></span><span>{app.title}</span></button>
+   <button type="button" className="dos-open-app-close" aria-label={app.title+' 닫기'} title="앱 닫기" disabled={model.closingToken!==null} onClick={()=>closeWindow(model.id)}><DesktopIcon name="close" size={16}/></button>
+  </li>;})}</ul>
+ </section>;
 }
 
 interface SearchDestination {key:string;app:WebAppId;title:string;detail:string;icon:DesktopIconName;tone:string;path?:string}

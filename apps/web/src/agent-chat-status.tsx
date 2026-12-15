@@ -51,13 +51,26 @@ export function shortModel(item:{id:string;name?:string}|undefined,id:string|nul
  return raw?modelLabel(raw):'모델 선택';
 }
 
-/** Opens a popover above the button that toggles it, right-aligned to it, in the top layer so the chat's clipping never cuts it off. */
-export function placeAbove(event:ToggleEvent<HTMLElement>,buttonId:string){
- const button=document.getElementById(buttonId);
- if(event.newState!=='open'||!button)return;
- const box=button.getBoundingClientRect(),el=event.currentTarget;
- el.style.left=Math.max(8,Math.min(box.right-el.offsetWidth,innerWidth-el.offsetWidth-8))+'px';
+/**
+ * Whether a popover's toggle event opened it. React's synthetic toggle event does not copy `newState` from the native event, so it is
+ * read from there (without it nothing placed the popovers: they opened in the window's top-left corner, far from their button).
+ */
+export const opening=(event:{newState?:string;nativeEvent?:Event}):boolean=>((event.nativeEvent as {newState?:string}|undefined)?.newState??event.newState)==='open';
+
+/**
+ * Opens a popover above the button that toggles it, in the top layer so the chat's clipping never cuts it off. It stays attached to
+ * the button: `right` (default) ends at the button's right edge, `left` starts at its left edge; always kept inside the window.
+ */
+export function placeAbove(event:ToggleEvent<HTMLElement>,buttonId:string,align:'left'|'right'='right'){
+ const button=document.getElementById(buttonId),el=event.currentTarget;
+ // Hidden (by CSS, `[data-placed]`) from opening until it has its place, so it never shows in a corner first.
+ if(!opening(event)){delete el.dataset.placed;return;}
+ if(!button){el.dataset.placed='';return;}
+ const box=button.getBoundingClientRect();
+ const left=align==='left'?box.left:box.right-el.offsetWidth;
+ el.style.left=Math.max(8,Math.min(left,innerWidth-el.offsetWidth-8))+'px';
  el.style.bottom=(innerHeight-box.top+8)+'px';
+ el.dataset.placed='';
 }
 
 /** What tells a provider's accounts apart: "계정 자동 분산" for several, else the account's own label or plan. */
@@ -133,7 +146,7 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  // Opening shows the models of the provider in use (the back button lists every provider); without one, the providers.
  const onPickerToggle=(event:ToggleEvent<HTMLElement>)=>{
   placeAbove(event,base+'model');
-  const opened=event.newState==='open';
+  const opened=opening(event);
   setOpen(opened);
   if(opened){cameFrom.current=null;setStep(pickedKey&&groups.some(group=>group.key===pickedKey)?pickedKey:null);}
  };
@@ -149,7 +162,7 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  return <>
   {error&&<span role="alert" className="chat-controls-error" title={error}>{error}</span>}
   <button type="button" id={base+'model'} className="chat-model-button" popoverTarget={base+'picker'} aria-haspopup="dialog" disabled={!status} aria-label={'모델 '+label(model,active?.model)+(effortDetail?' · '+effortDetail:'')+(run?.standIn?' · 지금은 '+run.standIn.name+'이(가) 대신 답합니다':'')+' · 모델·추론 강도 선택'}
-   title={label(model,active?.model)+' · '+(activeGroup?.label??'')+(own?' · 이 대화 전용 모델':' · 기본 모델')+(effortDetail?'\n'+effortDetail+' (모든 대화 공통)':'')+(run?.standIn?'\n⚠️ '+run.standIn.name+' 사용 중 ('+run.standIn.replaced+' 대신)':'')}>
+   title={open?undefined:label(model,active?.model)+' · '+(activeGroup?.label??'')+(own?' · 이 대화 전용 모델':' · 기본 모델')+(effortDetail?'\n'+effortDetail+' (모든 대화 공통)':'')+(run?.standIn?'\n⚠️ '+run.standIn.name+' 사용 중 ('+run.standIn.replaced+' 대신)':'')}>
    {status?.blocker&&<span className="chat-model-warn" aria-hidden="true">!</span>}
    {run?.standIn&&<span className="chat-model-standin" aria-hidden="true">⚠️</span>}
    <span className="chat-model-name">{shortModel(model,active?.model)}</span>

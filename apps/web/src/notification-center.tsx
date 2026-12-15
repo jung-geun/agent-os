@@ -162,15 +162,26 @@ export function NotificationCenterProvider({enabled,ownerId,seedCursor,openApp,c
 
 function BellIcon(){return <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M5 8.2a5 5 0 0 1 10 0c0 3.6 1.4 5 1.9 5.6H3.1C3.6 13.2 5 11.8 5 8.2Z"/><path d="M8.2 16.4a2 2 0 0 0 3.6 0"/></svg>;}
 
-/** Menu-bar bell with a pending/unread badge; its popover is the center itself. `activity` is the owner's live tool-activity status line. */
-export function NotificationBell({activity}:{activity?:ReactNode}){
- const center=useContext(Context),mcpPending=useMcpApprovalCount(),pendingCount=center.approvals.shell.length+center.approvals.bridge.length+center.approvals.source.length+center.approvals.upgrade.length+mcpPending,unread=unreadCount(center.items,center.memory.read),badge=pendingCount+unread;
+/** The id of the element that hosts the notification panel: the bell's popover, or on the mobile shell the account menu. */
+export const notificationPanelId=panelId;
+/** What the bell (or the mobile account button) shows: pending approvals plus unread notifications. */
+export function useNotificationCount(){
+ const center=useContext(Context),mcpPending=useMcpApprovalCount(),pending=center.approvals.shell.length+center.approvals.bridge.length+center.approvals.source.length+center.approvals.upgrade.length+mcpPending,unread=unreadCount(center.items,center.memory.read);
+ return {enabled:center.enabled,pending,unread,badge:pending+unread,label:`대기 승인 ${pending}건 · 읽지 않은 알림 ${unread}건`};
+}
+/**
+ * Menu-bar bell with a pending/unread badge; its popover is the center itself. `activity` is the owner's live tool-activity status line.
+ * Without `trigger` (the mobile shell) only the upgrade window and restart overlay are kept here; the panel then lives in the
+ * account menu (`NotificationPanel` inside the element with `notificationPanelId`).
+ */
+export function NotificationBell({activity,trigger=true}:{activity?:ReactNode;trigger?:boolean}){
+ const center=useContext(Context),{pending:pendingCount,unread,badge}=useNotificationCount();
  const [upgradeWindow,setUpgradeWindow]=useState<{focus:string|null}|null>(null);
  useEffect(()=>center.enabled?onUpgradeWindow(focus=>setUpgradeWindow({focus})):undefined,[center.enabled]);
  if(!center.enabled)return null;
- return <div className="notification-anchor">
-  <button type="button" className="notification-bell" popoverTarget={panelId} aria-label={`알림 센터 · 대기 승인 ${pendingCount}건 · 읽지 않은 알림 ${unread}건`} title="알림 센터" data-pending={pendingCount>0||undefined}><BellIcon/><span className="topbar-label">알림</span>{badge>0&&<span className="notification-badge" aria-hidden="true">{badge>99?'99+':badge}</span>}</button>
-  <div id={panelId} className="notification-center" popover="auto" role="dialog" aria-label="알림 센터"><NotificationPanel activity={activity}/></div>
+ return <div className="notification-anchor" data-trigger={trigger?undefined:'none'}>
+  {trigger&&<button type="button" className="notification-bell" popoverTarget={panelId} aria-label={`알림 센터 · 대기 승인 ${pendingCount}건 · 읽지 않은 알림 ${unread}건`} title="알림 센터" data-pending={pendingCount>0||undefined}><BellIcon/><span className="topbar-label">알림</span>{badge>0&&<span className="notification-badge" aria-hidden="true">{badge>99?'99+':badge}</span>}</button>}
+  {trigger&&<div id={panelId} className="notification-center" popover="auto" role="dialog" aria-label="알림 센터"><NotificationPanel activity={activity}/></div>}
   {/* Outside the popover, so closing the popover does not take the window with it. */}
   {upgradeWindow&&<Suspense fallback={null}><UpgradeWindow key={upgradeWindow.focus??'all'} focus={upgradeWindow.focus} onClose={()=>setUpgradeWindow(null)}/></Suspense>}
   {/* Blocks the desktop while an upgrade runs or AgentOS restarts, and reloads the page when the new version is up. */}
@@ -178,7 +189,7 @@ export function NotificationBell({activity}:{activity?:ReactNode}){
  </div>;
 }
 
-function NotificationPanel({activity}:{activity:ReactNode}){
+export function NotificationPanel({activity}:{activity:ReactNode}){
  const center=useContext(Context),cache=useQueryClient(),{shell,bridge,source,upgrade,manualReleases,policy,unavailable}=center.approvals;
  const [busy,setBusy]=useState<string|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[modeDraft,setModeDraft]=useState<{mode:HostOperationMode;revision:number}|null>(null),[revealed,setRevealed]=useState<Set<string>>(()=>new Set()),[selection,setSelection]=useState<ReadonlySet<string>>(()=>new Set());
  const selected=pruneSelection(selection,center.items),hostCount=shell.length+bridge.length+source.length,count=hostCount+upgrade.length,read=new Set(center.memory.read),unread=unreadCount(center.items,center.memory.read);

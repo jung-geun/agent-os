@@ -108,8 +108,8 @@ export function useConversationVoice(sessionId:string|null){
  return {data};
 }
 
-/** "음성으로 답하기": the switch of the conversation. */
-export function VoiceToggle({sessionId,labelled=false}:{sessionId:string|null;/** With its words, in the voice menu. */labelled?:boolean}){
+/** The "음성으로 답하기" switch of a conversation as state: on/off, the request in flight, the last error and the toggle itself. */
+export function useVoiceReply(sessionId:string|null){
  const voice=useConversationVoice(sessionId),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const on=voice.data?.enabled===true;
  async function toggle(){
@@ -122,6 +122,12 @@ export function VoiceToggle({sessionId,labelled=false}:{sessionId:string|null;/*
   }catch(reason){setError(reason instanceof Error?reason.message:'바꾸지 못했습니다.');}
   finally{setBusy(false);}
  }
+ return {on,busy,error,toggle,available:sessionId!==null};
+}
+
+/** "음성으로 답하기": the switch of the conversation (the composer's + menu has its own row for it; see composer-plus-menu.tsx). */
+export function VoiceToggle({sessionId,labelled=false}:{sessionId:string|null;/** With its words, in the voice menu. */labelled?:boolean}){
+ const {on,busy,error,toggle}=useVoiceReply(sessionId);
  return <>
   <button type="button" className={'chat-voice-button chat-voice-toggle'+(labelled?' chat-voice-menu-item':'')} aria-pressed={on} data-on={on||undefined} disabled={!sessionId||busy}
    aria-label="음성으로 답하기" title={sessionId?(on?'음성으로 답하기 켜짐 — 눌러서 끄기':'음성으로 답하기 (답변을 소리로도 만듭니다)'):'대화를 시작하면 음성 답변을 켤 수 있습니다'} onClick={()=>void toggle()}>

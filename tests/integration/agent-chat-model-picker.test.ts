@@ -187,7 +187,7 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
    });
    expect(m.controlsInBox).toBe(false);
    expect(m.sendInBox).toBe(true);
-   expect(m.boxChildren).toBe('BUTTON,INPUT,TEXTAREA,DIV');
+   expect(m.boxChildren).toBe('SPAN,INPUT,TEXTAREA,DIV');
    // The text keeps at least 80% of a narrow box (420px, or 1200px beside the open side panel) and 85% of a wide one.
    expect(m.area/m.composer).toBeGreaterThanOrEqual(m.composer<600?0.8:0.85);
    expect(Math.abs(m.rowTop-m.sendTop)).toBeLessThan(40);
@@ -207,12 +207,13 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
    await page.locator('.chat-composer-icon').focus();
    for(let i=0;i<6;i++){order.push(await page.evaluate(()=>{const e=document.activeElement!;return e.classList[0]??e.tagName;}));await page.keyboard.press('Tab');}
    expect(order.slice(0,4)).toEqual(['chat-composer-icon','TEXTAREA','chat-send','chat-model-button']);
-   // Emptied again, the composer offers the voice call (with its ⌃ menu) instead of the send button.
+   // Emptied again, the composer offers the voice call (no ⌃ beside it any more) instead of the send button.
    await page.locator('.chat-composer textarea').fill('');
    expect(await page.locator('.chat-composer-box .chat-send').count()).toBe(0);
    expect(await page.getByRole('button',{name:'음성 대화 시작'}).isVisible()).toBe(true);
+   expect(await page.locator('.chat-call-more,.chat-call-group').count()).toBe(0);
    // Popovers open upward from the status line and stay inside the window.
-   for(const [button,panel] of [['.chat-model-button','.chat-model-picker'],['.chat-call-more','.chat-voice-menu']] as const){
+   for(const [button,panel] of [['.chat-model-button','.chat-model-picker'],['.chat-composer-icon','.chat-plus-menu']] as const){
     await page.locator(button).click();
     await page.waitForFunction(p=>document.querySelector(p)?.matches(':popover-open'),panel);
     const fit=await page.evaluate(([b,p])=>{const x=document.querySelector(b!)!.getBoundingClientRect(),y=document.querySelector(p!)!.getBoundingClientRect();return {left:y.left>=0,right:y.right<=innerWidth,above:y.bottom<=x.top+1,top:y.top>=0};},[button,panel]);

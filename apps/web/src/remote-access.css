@@ -30,8 +30,8 @@
 .remote-badge{margin-left:8px;font-weight:400}
 .remote-audit{margin:0;padding-left:18px;display:grid;gap:4px;line-height:1.5;overflow-wrap:anywhere}
 .remote-audit-time{color:var(--muted);font-variant-numeric:tabular-nums}
-/* The sessions table folds into cards at 760px (.table-stack-early); its caption must become a block then too, or it is squeezed. */
-@container app-window (max-width:760px){.remote-section .table-stack-early caption{display:block;text-align:left}}
+/* The sessions table folds into cards at 900px (.table-stack-early); its caption must become a block then too, or it is squeezed. */
+@container app-window (max-width:900px){.remote-section .table-stack-early caption{display:block;text-align:left}}
 @container app-window (max-width:560px){.remote-facts>div{grid-template-columns:1fr;gap:2px}}
 @media(max-width:560px){.remote-facts>div{grid-template-columns:1fr;gap:2px}}
 @media(forced-colors:active){.remote-risks,.remote-note,.remote-warning,.remote-command-text{border-color:CanvasText;background:Canvas;color:CanvasText}}

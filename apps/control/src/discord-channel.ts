@@ -36,6 +36,8 @@ import {invalidRequest,type DiscordApprovals,type DiscordBridge} from './discord
 import type {DiscordMcpApprovals} from './discord-mcp-approvals.ts';
 import {DiscordHistory,discordCatchUp,readRetryButton,retryRow} from './discord-history.ts';
 import {ChatCatchUpLog,ChatFailures,parseRetryCommand,readChatHistorySettings,retryStamp} from './chat-retry.ts';
+import {looksLikeSessionId} from '@agent-os/contracts/native-resume';
+import {createProjectChannel,DiscordTaskForums,handoverIntro,lookUpProjectChannel,type DiscordProjectHost,type DiscordRest,type ProjectChannelLink,type ProjectChannelSpec} from './discord-projects.ts';
 import {appliedTags,baseTitle,boardNote,ChannelFactsCache,ChannelFacts,childIntro,DiscordBoards,forumTypes,isStop,knownPostOf,missingTags,placeOf,postName,readForumSettings,RenameBudget,sameTags,statusTag,worktreeKey,worktreeLine,WorktreeNote,boardTagNames,type BoardPost,type BoardTag,type Place,type PostState} from './discord-forum.ts';
 
 const configFile='native-discord.json',tokenFile='native-discord-token',greetedFile='native-discord-greeted.json';
@@ -310,6 +312,16 @@ export class DiscordChannelService {
  /** Forums whose missing AgentOS tags were tried to be created, and problems already reported (once each while Control runs). */
  #tagCreating=new Map<string,Promise<void>>();
  #forumReported=new Set<string>();
+ /**
+  * Projects linked to Discord channels (discord-projects.ts, connectProjects): the posts of their task forums known so far (post id →
+  * project id), the project conversations watched for runs that start outside Discord, and whether the gateway was identified with
+  * the Message Content intent (a project channel is talked to without a mention).
+  */
+ #projects:DiscordProjectHost|undefined;
+ #taskForums:DiscordTaskForums|undefined;
+ #taskPosts=new Map<string,string>();
+ #projectWatch=new Map<string,()=>void>();
+ #identifiedContent=false;
  /** The agent in voice channels (discord-voice-call.ts): fed with the main gateway's voice events, driven by `/voice join|leave`. */
  readonly calls:DiscordVoiceCalls|undefined;
  #voiceCalls(voice:NativeVoice,options:VoiceCallOptions){
@@ -454,6 +466,8 @@ export class DiscordChannelService {
   this.#unresumed?.();this.#unresumed=undefined;
   this.#unasked?.();this.#unasked=undefined;
   this.#untitled?.();this.#untitled=undefined;
+  for(const stop of this.#projectWatch.values())stop();
+  this.#projectWatch.clear();
   this.#formsValue?.stop();
   await this.#formsValue?.flush();
   this.#stop();
@@ -632,6 +646,12 @@ export class DiscordChannelService {
      if(op===0&&s!=null)connection.seq=s;
      // Threads and forum posts as Discord changes them: what a forum post's place and tags are known by (discord-forum.ts).
      if(op===0&&t==='THREAD_UPDATE')this.#threadRenamed(d);
+     // Project channels and their task forums (discord-projects.ts): a deleted one is told or unlinked, a renamed channel's forum follows.
+     if(op===0&&(t==='CHANNEL_DELETE'||t==='CHANNEL_UPDATE')&&this.#taskForums&&typeof d==='object'&&d!==null&&typeof (d as {id?:unknown}).id==='string'){
+      const changed=d as {id:string;name?:unknown};
+      if(t==='CHANNEL_DELETE'){this.#facts.drop(changed.id);void this.#taskForums.deleted(changed.id).catch(()=>undefined);}
+      else if(typeof changed.name==='string')void this.#taskForums.renamed(changed.id,changed.name).catch(()=>undefined);
+     }
      if(op===0&&(t==='THREAD_CREATE'||t==='THREAD_UPDATE'||t==='CHANNEL_UPDATE'))this.#facts.put(d);
      else if(op===0&&t==='THREAD_DELETE'&&typeof d==='object'&&d!==null&&typeof (d as {id?:unknown}).id==='string')this.#facts.drop((d as {id:string}).id);
      if(op===10&&interval===undefined){
@@ -639,7 +659,10 @@ export class DiscordChannelService {
       const jitter=this.options.now?Math.abs(this.options.now()%1000)/1000:Math.random();
       heartbeat=setTimeout(tick,Math.floor(interval*jitter));
       if(connection.session)send(6,{token:connection.token,session_id:connection.session.id,seq:connection.seq});
-      else send(2,{token:connection.token,intents:(this.#wantsContent()?intents|messageContentIntent:intents)|(this.calls?voiceStatesIntent:0)|(this.#wantsReactions()?reactionsIntent:0),properties:{os:process.platform,browser:'AgentOS',device:'AgentOS'}});
+      else{
+       this.#identifiedContent=this.#wantsContent();
+       send(2,{token:connection.token,intents:(this.#wantsContent()?intents|messageContentIntent:intents)|(this.calls?voiceStatesIntent:0)|(this.#wantsReactions()?reactionsIntent:0),properties:{os:process.platform,browser:'AgentOS',device:'AgentOS'}});
+      }
      }else if(op===1){send(1,connection.seq);awaitingAck=true;}
      else if(op===11)awaitingAck=false;
      else if(op===7)this.#reconnect(connection);
@@ -656,6 +679,8 @@ export class DiscordChannelService {
       void this.#registerCommands(connection,this.#applicationId);
       // A new session (not a resume): what arrived while there was none is read from the channels (discord-history.ts).
       void this.#catchUp(connection).catch(()=>{if(!connection.controller.signal.aborted)this.#report('Discord에서 놓친 메시지를 읽지 못했습니다.');});
+      // Each project channel's task forum is checked (found or created when missing) whenever the bot connects.
+      void this.#taskForums?.ensureAll();
       if(this.#config.botProfile!==false){send(3,botPresence);void this.#setProfile(connection,ready.user.id);}
      }else if(op===0&&t==='RESUMED'&&connection.session){
       this.#state='ready';
@@ -689,9 +714,9 @@ export class DiscordChannelService {
  }
 
  /** Whether the identify asks for the Message Content intent: some allowed channel is answered without a mention, and Discord has not refused it. */
- #wantsContent(){return !this.#contentRefused&&this.#config.allowedChannels.some(rule=>!rule.requireMention);}
+ #wantsContent(){return !this.#contentRefused&&(this.#config.allowedChannels.some(rule=>!rule.requireMention)||!!this.#projects?.links().length);}
  /** Whether the identify asks for reactions: a channel list (a forum on it gets child posts) or child posts kept from before. */
- #wantsReactions(){return this.#config.allowedChannels.length>0||this.#boards.size>0;}
+ #wantsReactions(){return this.#config.allowedChannels.length>0||this.#boards.size>0||!!this.#projects?.links().length;}
 
  /**
   * A message appeared in a channel: a live status of that channel is no longer at its bottom and moves down (#live debounces it).
@@ -743,6 +768,18 @@ export class DiscordChannelService {
   // A child agent's forum post (or sibling thread): the owner manages that child there (discord-forum.ts).
   const board=guild_id?this.#boards.get(channel_id):undefined;
   if(board)return guest?undefined:this.#boardMessage(connection,message,board,mentioned,hooks);
+  // A project's text channel or a post of its task forum (discord-projects.ts): the project's conversation, talked to without a
+  // mention, whatever the allowed-channel list says (linking it was the owner's or a manager's choice). Guests never talk to a project.
+  if(guild_id&&!this.#threads.has(channel_id)){
+   const project=this.#projectPlaceKnown(channel_id);
+   if(project)return guest?undefined:this.#accept(connection,botId,message,hooks);
+   if(project===undefined&&this.#projects?.links().some(link=>link.guildId===guild_id&&link.forumId))return this.#projectPlace(channel_id).then(found=>found?guest?undefined:this.#accept(connection,botId,message,hooks):this.#listedChannel(connection,botId,message,hooks,mentioned));
+  }
+  return this.#listedChannel(connection,botId,message,hooks,mentioned);
+ }
+ /** A message of a DM or of a server channel that is not a project's: the allowed-channel and mention rules (see #receive). */
+ #listedChannel(connection:Connection,botId:string,message:z.infer<typeof Message>,hooks:{retry?:string;submitted?:()=>void;guest?:boolean},mentioned:boolean):Promise<void>|undefined{
+  const {channel_id,guild_id}=message;
   // A thread the bot opened for a child agent is not a channel to talk in: a mention there is answered with a note.
   if(guild_id&&!this.#threads.has(channel_id)){
    const channels=this.#config.allowedChannels;
@@ -768,9 +805,12 @@ export class DiscordChannelService {
   */
  async #ruleOf(channelId:string,guildId:string):Promise<NativeDiscordChannel|'any'|null>{
   const channels=this.#config.allowedChannels;
-  if(!channels.length)return 'any';
   const own=channels.find(item=>item.channelId===channelId&&item.guildId===guildId);
   if(own)return own;
+  // A project's channel, its task forum (the board of its workers' posts) and that forum's posts are used like a listed channel without a mention.
+  const projects=this.#projects?.links()??[];
+  if(projects.length&&(projects.some(link=>link.guildId===guildId&&(link.channelId===channelId||link.forumId===channelId))||(await this.#projectPlace(channelId))?.link.guildId===guildId))return {guildId,channelId,name:null,guildName:null,requireMention:false};
+  if(!channels.length)return 'any';
   if(!channels.some(item=>item.guildId===guildId))return null;
   const place=await placeOf(this.#facts,channelId).catch(():Place=>({kind:'channel'}));
   if(place.kind!=='forum')return null;
@@ -962,6 +1002,10 @@ export class DiscordChannelService {
  #guestRuns=new Set<string>();
  async #deliver(connection:Connection,channelId:string,id:string,text:string,guild:boolean,files:readonly z.infer<typeof Attachment>[]=[],options:{key?:string;sender?:string;from?:{guildId?:string|undefined;userId?:string|undefined};retry?:string;submitted?:()=>void;guest?:boolean}={}){
   const {signal}=connection.controller,guest=options.guest===true;
+  // In a project's channel or a post of its task forum the conversation is the project's (bound to its channel, discord-projects.ts):
+  // `ref` names it, while the answer is shown where the message was written. A guest never talks to a project.
+  const project=guild?await this.#projectPlace(channelId):null,ref=project?project.link.channelId:channelId;
+  if(project&&guest)return;
   // The bot token and every other known secret value; a guest's answer also loses secret shapes and paths (docs/guest-safety.md §5.2).
   const redact=(value:string)=>this.#mask(connection,value,guest);
   const post=async(path:string,body?:object,requestSignal=signal)=>{
@@ -985,6 +1029,13 @@ export class DiscordChannelService {
    void this.failures.record({chatId:channelId,messageId:id,userId:options.from?.userId,reason:value});
    await post('messages',{content:clip(redact(value),1900),components:retryRow(id),allowed_mentions:{parse:[]},message_reference:{message_id:id,fail_if_not_exists:false}});
   };
+  if(project){
+   // The project's access (and its state) decide, besides the allowed list; the channel stays the project's (no /new, no switching).
+   const refusal=this.#projectRefusal(project.link,options.from?.userId);
+   if(refusal){mark(reactionIcons.failed);await reply('🔒 '+refusal);return;}
+   const named=parseNativeCommand(text);
+   if(named&&(named.name==='new'||named.name==='sessions'||named.name==='resume'&&(!named.args||looksLikeSessionId(named.args)))){mark(reactionIcons.interrupted);await reply('이 채널은 프로젝트 "'+project.link.name+'"의 대화에 고정되어 있어 세션을 바꾸지 않습니다. 멈춘 작업은 `/resume <메모>`로 이어 갑니다.');return;}
+  }
   // `/retry [message id]`: the newest failed message of this channel (or the one named) is handled again.
   const retry=!options.key&&!files.length&&!guest?parseRetryCommand(text):null;
   if(retry){await reply(await this.#retry(connection,channelId,retry.id,options.from?.userId??'',options.from?.guildId));mark(reactionIcons.succeeded);return;}
@@ -1007,7 +1058,7 @@ export class DiscordChannelService {
   }
   if(command&&isSideCommand(command)){
    let answer:Awaited<ReturnType<NonNullable<NativeChannelGateway['side']>>>;
-   try{answer=await this.agent.side!({channel:'discord',externalRef:channelId,message:text,userId:options.from?.userId,sender:options.sender});}
+   try{answer=await this.agent.side!({channel:'discord',externalRef:ref,message:text,userId:options.from?.userId,sender:options.sender});}
    catch(error){signal.throwIfAborted();mark(reactionIcons.interrupted);await reply('⚠️ '+redact(error instanceof Error?error.message:String(error)).slice(0,500));return;}
    signal.throwIfAborted();
    // `/model` alone comes back as a form: a select menu of the models (discord-model-picker.ts).
@@ -1026,13 +1077,15 @@ export class DiscordChannelService {
   // A message typed while a question waits here carries the question and its numbered choices, and closes its buttons.
   const waiting=options.key||guest?undefined:this.forms.waiting(channelId,options.from?.userId);
   if(waiting){message=typedAnswerText(waiting.question,message);this.forms.expire(waiting.token,'메시지로 답했습니다.');}
+  // Written in a post of the project's task forum: the orchestrator knows which work thread it came from (the answer goes there).
+  if(project?.post&&message){const name=baseTitle(this.#facts.known(channelId)?.name??'');message='[AgentOS] 작업 포럼 게시물 "'+clip(oneLine(name||'게시물'),80)+'"(Discord <#'+channelId+'>)에 쓴 메시지입니다. 진행과 답은 그 게시물에 표시됩니다.\n'+message;}
   let runId:string,steered:boolean|undefined,submitted:{state:string;position:number}={state:'queued',position:0};
   try{
    let title='',count=0;
    for(const cp of text||(voices.length?'음성 메시지':'사진')){title+=cp;if(++count===60)break;}
    const origin=await this.#origin(connection,channelId,options.from?.guildId,options.from?.userId,options.sender);
    // A guest gets a session of their own (channel-guest.ts guestSessionKey): never the conversation of the allowed users here.
-   const result=await this.agent.submitExternal({channel:'discord',externalRef:guest?guestSessionKey(channelId,options.from?.userId??''):channelId,title,...guest?{origin:{...origin,guest:true as const}}:{},message,idempotencyKey:options.key??(options.retry?`discord:${id}:retry:${options.retry}`:`discord:${id}`),...options.sender?{sender:options.sender}:{},...pictures.length?{attachments:pictures}:{},...guest?{}:{origin}});
+   const result=await this.agent.submitExternal({channel:'discord',externalRef:guest?guestSessionKey(channelId,options.from?.userId??''):ref,title,...guest?{origin:{...origin,guest:true as const}}:{},message,idempotencyKey:options.key??(options.retry?`discord:${id}:retry:${options.retry}`:`discord:${id}`),...options.sender?{sender:options.sender}:{},...pictures.length?{attachments:pictures}:{},...guest?{}:{origin}});
    ({runId,steered}=result);submitted=result;
    if(guest){this.#guestRuns.add(runId);if(this.#guestRuns.size>500)this.#guestRuns.delete(this.#guestRuns.values().next().value!);}
    options.submitted?.();
@@ -1047,6 +1100,9 @@ export class DiscordChannelService {
   // A run started elsewhere, such as the web, is followed from here on so its answer reaches this channel too.
   if(reacts)this.#track(connection,runId,channelId,id,submitted);
   if(steered&&this.#followed.has(runId)){
+   // A project's run shown in another place (its channel, or another post of its task forum): the message went in, the answer comes there.
+   const shown=this.#below.get(runId)?.channelId;
+   if(shown&&shown!==channelId){await reply((notice?notice+'\n':'')+'-# ✅ 진행 중인 프로젝트 작업에 전달했습니다. 진행과 답은 <#'+shown+'>에서 이어집니다.');return;}
    this.#latest.set(runId,id);
    // The live status follows the conversation: it continues as a reply to this newest instruction.
    this.#relive.get(runId)?.(id);
@@ -1266,6 +1322,126 @@ export class DiscordChannelService {
  /** More owner-decision cards (discord-remote-approvals.ts, discord-vm-hostkeys.ts): same bot, their buttons forwarded from #interact; a new one of the same kind replaces the old. */
  #cards:{handles(customId:string):boolean;interact(interaction:Interaction):Promise<void>}[]=[];
  connectCards(cards:{attach(bridge:DiscordBridge):void;handles(customId:string):boolean;interact(interaction:Interaction):Promise<void>}){this.#cards=[...this.#cards.filter(item=>item.constructor!==cards.constructor),cards];cards.attach(this.#approvalBridge());}
+ /**
+  * Projects in Discord (discord-projects.ts, docs/orchestrators.md §11 D4): a project's text channel is its conversation (bound to the
+  * channel, so the usual paths answer there), its forum "<channel>-task" holds a post per worker and per hand-over, and a post of
+  * that forum is a work thread of the project's conversation. Connected once the projects are loaded (main.ts).
+  */
+ connectProjects(host:DiscordProjectHost){
+  this.#projects=host;
+  this.#taskForums=new DiscordTaskForums({host,rest:(method,path,body)=>this.#projectRest(method,path,body),post:(channelId,content)=>this.#projectSay(channelId,content),report:message=>this.#report(message)});
+  host.attach({resolve:(spec,project)=>this.#resolveProjectChannel(spec,project)});
+  host.onChange(()=>this.#projectsChanged());
+  this.#projectsChanged();
+ }
+ #projectRest:DiscordRest=async(method,path,body)=>{
+  const connection=this.#state==='ready'?this.#connection:undefined;
+  if(!connection)throw new AppError('service_unavailable','Discord에 연결되어 있지 않습니다.',503);
+  const response=await this.#rest(connection,path,body,AbortSignal.any([connection.controller.signal,AbortSignal.timeout(15_000)]),method==='POST'?undefined:method);
+  const text=await response.text().catch(()=>'');
+  let value:unknown;
+  try{value=text?JSON.parse(text):undefined;}catch{value=undefined;}
+  return {status:response.status,body:value};
+ };
+ async #projectSay(channelId:string,content:string){
+  const connection=this.#state==='ready'?this.#connection:undefined;
+  if(!connection)return;
+  await this.#lane(connection,channelId).run(()=>this.#poster(connection).send(channelId,{content:this.#mask(connection,content),allowed_mentions:{parse:[]}}));
+ }
+ /** Looks up (or creates) the channel a project is linked to; the people who may talk to it see a new one. */
+ async #resolveProjectChannel(spec:ProjectChannelSpec,project:{slug:string;name:string;access:ProjectChannelLink['access']}){
+  if(this.#state!=='ready'||!this.#connection)throw new AppError('service_unavailable','Discord에 연결되어 있지 않습니다. 설정에서 Discord 연결을 켠 뒤 다시 하세요.',503);
+  if(spec.kind==='existing')return lookUpProjectChannel(this.#projectRest,spec.channelId);
+  const botId=this.#botId??this.#connection.session?.botId;
+  if(!botId)throw new AppError('service_unavailable','Discord 봇 정보를 아직 모릅니다. 잠시 뒤 다시 하세요.',503);
+  const allowed=this.#config.allowedUserIds,managers=allowed.filter(id=>this.isManager(id));
+  const userIds=project.access==='members'||!managers.length?allowed:managers;
+  return createProjectChannel(this.#projectRest,{guildId:spec.guildId,categoryId:spec.categoryId,slug:project.slug,name:project.name,botId,userIds});
+ }
+ /** The links changed (or were loaded): runs of their conversations are watched, their forums checked, the intents kept right. */
+ #projectsChanged(){
+  const links=this.#projects?.links()??[],sessions=new Set(links.map(link=>link.sessionId));
+  for(const [id,stop] of this.#projectWatch)if(!sessions.has(id)){stop();this.#projectWatch.delete(id);}
+  const subscribe=this.agent.subscribe?.bind(this.agent);
+  if(subscribe&&!this.#closed)for(const link of links)if(!this.#projectWatch.has(link.sessionId)){const sessionId=link.sessionId;this.#projectWatch.set(sessionId,subscribe(sessionId,event=>this.#projectEvent(sessionId,event)));}
+  if(this.#state!=='ready'||!this.#connection)return;
+  // A project channel is talked to without a mention: a connection identified without the message text reconnects, once nothing is
+  // under way (its READY checks the forums).
+  if(links.length&&!this.#identifiedContent&&this.#wantsContent()){
+   if(this.#active===0&&this.#followed.size===0){this.#restart();return;}
+   this.#forumNote('project:content','프로젝트 채널에서 멘션 없이 대화하려면 Discord에 다시 연결해야 합니다. 진행 중인 작업이 끝난 뒤 Discord 설정을 다시 저장하세요.');
+  }
+  void this.#taskForums?.ensureAll();
+ }
+ /**
+  * A step of a project's conversation: a run that did not start from a Discord message (a hand-over from a main conversation, the
+  * web, a worker's result waking the orchestrator) is followed here too — a hand-over in a post of its own in the task forum,
+  * anything else in the project channel. Runs started from Discord are followed where they were asked.
+  */
+ #projectEvent(sessionId:string,event:NativeEvent){
+  if(event.type!=='run.queued'||event.role!=='main'||event.parentRunId||event.sessionId!==sessionId||event.payload.origin)return;
+  void this.#followProjectRun(sessionId,event.runId,event.payload.requester).catch(()=>{if(!this.#closed)this.#report('프로젝트 작업을 Discord에 표시하지 못했습니다.');});
+ }
+ async #followProjectRun(sessionId:string,runId:string,requester:unknown){
+  if(!this.#config.enabled)return;
+  for(let waited=0;waited<120_000&&!this.#closed&&!(this.#state==='ready'&&this.#connection);waited+=1_000)await delay(1_000,undefined,{ref:false});
+  const connection=this.#state==='ready'?this.#connection:undefined,link=this.#projects?.links().find(item=>item.sessionId===sessionId);
+  const taken=()=>this.#followed.has(runId)||this.#handling.has(runId);
+  if(!connection||!link||this.#closed||!this.agent.watch||taken())return;
+  this.#handling.add(runId);
+  try{
+   let channelId=link.channelId,notice='-# ⚙️ 웹·자동화·작업자 결과로 시작된 프로젝트 작업입니다.';
+   const handover=typeof requester==='object'&&requester!==null&&(requester as {kind?:unknown}).kind==='orchestrator';
+   if(handover)notice='-# 📥 메인 대화의 하달로 시작된 작업입니다.';
+   if(handover&&link.forumId){
+    const {title,intro}=handoverIntro({text:await this.#projects!.runText(runId).catch(()=>null)??'',channelId:link.channelId});
+    const tags=await this.#boardTags(connection,link.forumId,['agent','running']).catch(()=>null);
+    const response=await this.#rest(connection,`/channels/${link.forumId}/threads`,{name:postName('running',title),auto_archive_duration:1440,message:{content:this.#mask(connection,intro),allowed_mentions:{parse:[]}},...tags?{applied_tags:tags}:{}}).catch(()=>undefined);
+    if(response?.ok){
+     const created:unknown=await response.json();
+     const post=Created.parse(created).id;
+     this.#facts.put(created);this.#taskPosts.set(post,link.projectId);
+     await this.#projectSay(link.channelId,'📥 하달 작업 → <#'+post+'>').catch(()=>undefined);
+     channelId=post;notice='';
+    }else{
+     await response?.body?.cancel();
+     this.#forumNote('handover:'+link.forumId,'작업 기록 포럼에 하달 게시물을 만들지 못해 프로젝트 채널에 표시합니다'+(response?' (HTTP '+response.status+')':'')+'.');
+    }
+   }
+   const poster=this.#poster(connection);
+   const reply=async(content:string)=>{await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]}}));};
+   if(this.#followed.has(runId))return;
+   await this.#live(connection,{channelId,messageId:'',runId,guild:true,guildId:link.guildId,reply,notice});
+  }finally{this.#handling.delete(runId);}
+ }
+ /**
+  * Whether a server channel is a project's: its text channel (`post` null) or a post of its task forum (`post` the post). Answered
+  * from what is known without a request: undefined when that needs a lookup (#projectPlace).
+  */
+ #projectPlaceKnown(channelId:string):{link:ProjectChannelLink;post:string|null}|null|undefined{
+  const links=this.#projects?.links()??[];
+  if(!links.length)return null;
+  const own=links.find(link=>link.channelId===channelId);
+  if(own)return {link:own,post:null};
+  const known=this.#taskPosts.get(channelId),link=known?links.find(item=>item.projectId===known):undefined;
+  if(link)return {link,post:channelId};
+  const facts=this.#facts.known(channelId);
+  if(facts&&facts.type!==11)return null;
+  if(facts?.parent_id&&!links.some(item=>item.forumId===facts.parent_id))return null;
+  return links.some(item=>item.forumId)?undefined:null;
+ }
+ async #projectPlace(channelId:string):Promise<{link:ProjectChannelLink;post:string|null}|null>{
+  const known=this.#projectPlaceKnown(channelId);
+  if(known!==undefined)return known;
+  const place=await placeOf(this.#facts,channelId).catch(():Place=>({kind:'channel'}));
+  const link=place.kind==='forum'?this.#projects?.links().find(item=>item.forumId===place.board):undefined;
+  if(!link)return null;
+  this.#taskPosts.set(channelId,link.projectId);
+  if(this.#taskPosts.size>2000)this.#taskPosts.delete(this.#taskPosts.keys().next().value!);
+  return {link,post:channelId};
+ }
+ /** Why this allowed user may not talk to the project (its access, its state), or null. */
+ #projectRefusal(link:ProjectChannelLink,userId:string|undefined){return this.#projects?.refusal(link,{userId:userId??'',manager:!!userId&&this.isManager(userId)})??null;}
  #approvalBridge():DiscordBridge{
   const live=()=>{const connection=this.#connection;if(!connection||this.#closed)throw new Error('Discord에 연결되어 있지 않습니다.');return connection;};
   const redact=(connection:Connection,body:Record<string,unknown>)=>JSON.parse(this.#mask(connection,JSON.stringify(body))) as Record<string,unknown>;
@@ -1297,21 +1473,23 @@ export class DiscordChannelService {
   const user=interactionUser(interaction),channelId=interaction.channel_id,guildId=interaction.guild_id;
   if(!user||!this.#config.allowedUserIds.includes(user)){await note('모델은 허용된 사용자만 바꿀 수 있습니다.');return;}
   if(guildId&&(this.#threads.has(channelId)||!await this.#usableIn(channelId,guildId))){await note('이 채널에서는 봇을 쓸 수 없습니다.');return;}
+  const project=guildId?await this.#projectPlace(channelId):null,ref=project?project.link.channelId:channelId;
+  if(project){const refusal=this.#projectRefusal(project.link,user);if(refusal){await note('🔒 '+refusal);return;}}
   const pick=readModelPick(interaction.data.custom_id,interaction.data.values);
   if(!pick){await note('선택한 내용을 읽지 못했습니다. `/model`을 다시 실행해 주세요.');return;}
   await this.#callback(connection,interaction,{type:6});
   const edit=async(body:Record<string,unknown>)=>{const response=await this.#rest(connection,`/webhooks/${this.#applicationId??connection.session?.botId}/${interaction.token}/messages/@original`,{...body,allowed_mentions:{parse:[]}},connection.controller.signal,'PATCH');await response.body?.cancel();};
   try{
    if(pick.kind==='provider'||pick.kind==='back'){
-    const form=this.agent.side?await this.agent.side({channel:'discord',externalRef:channelId,message:'/model'}):null;
+    const form=this.agent.side?await this.agent.side({channel:'discord',externalRef:ref,message:'/model'}):null;
     const next=form?pick.kind==='back'?modelMenu(form):providerMenu(form,pick.value):null;
     await edit(next??{content:'⚠️ 이 프로바이더의 모델을 찾지 못했습니다. `/model`을 다시 실행해 주세요.',components:[]});
     return;
    }
    const sender=interactionName(interaction)??undefined,origin=await this.#origin(connection,channelId,guildId,user,sender);
-   const {runId}=await this.agent.submitExternal({channel:'discord',externalRef:channelId,title:pick.message,message:pick.message,idempotencyKey:'discord:i:'+interaction.id,...sender?{sender}:{},origin});
+   const {runId}=await this.agent.submitExternal({channel:'discord',externalRef:ref,title:pick.message,message:pick.message,idempotencyKey:'discord:i:'+interaction.id,...sender?{sender}:{},origin});
    const result=await this.agent.completion(runId,connection.controller.signal);
-   const after=this.agent.side?await this.agent.side({channel:'discord',externalRef:channelId,message:'/model'}):null;
+   const after=this.agent.side?await this.agent.side({channel:'discord',externalRef:ref,message:'/model'}):null;
    // The chosen model may sit beyond the 25 flat choices: the provider lists hold it too.
    const current=after?.choices?.find(choice=>choice.current)??after?.providers?.flatMap(item=>item.models).find(choice=>choice.current);
    const applied=result.state==='succeeded'&&(pick.kind==='effort'?/바꿨습니다/.test(result.finalText??''):current?.value===pick.value||!this.agent.side);
@@ -1331,6 +1509,7 @@ export class DiscordChannelService {
   const user=interactionUser(interaction),channelId=interaction.channel_id,guildId=interaction.guild_id;
   if(!user||!this.#config.allowedUserIds.includes(user)){await note('세션은 허용된 사용자만 바꿀 수 있습니다.');return;}
   if(guildId&&(this.#threads.has(channelId)||!await this.#usableIn(channelId,guildId))){await note('이 채널에서는 봇을 쓸 수 없습니다.');return;}
+  if(guildId&&await this.#projectPlace(channelId)){await note('이 채널은 프로젝트의 대화에 고정되어 있어 세션을 바꾸지 않습니다.');return;}
   const action=readResumeAction(interaction.data.custom_id,interaction.data.values);
   if(!action){await note('선택한 내용을 읽지 못했습니다. `/resume`을 다시 실행해 주세요.');return;}
   if(action.user&&action.user!==user){await note('이 메뉴는 `/resume`을 입력한 사람만 쓸 수 있습니다.');return;}
@@ -1458,7 +1637,11 @@ export class DiscordChannelService {
    // A slash command is an explicit address to the bot, so without a list any channel will do; with one, only its channels (and posts of its forums).
    if(!await this.#usableIn(channelId,guildId)){await refuse('이 채널에서는 봇을 쓸 수 없습니다. 허용된 채널이나 DM에서 써 주세요.');return;}
   }
+  // A project's channel or task post: the project's conversation, under its access; its channel is not switched to another session.
+  const project=guildId?await this.#projectPlace(channelId):null,ref=project?project.link.channelId:channelId;
+  if(project){const refusal=this.#projectRefusal(project.link,user);if(refusal){await refuse('🔒 '+refusal);return;}}
   const message=commandMessage(interaction),parsed=parseNativeCommand(message);
+  if(project&&parsed&&(parsed.name==='new'||parsed.name==='sessions'||parsed.name==='resume'&&(!parsed.args||looksLikeSessionId(parsed.args)))){await refuse('이 채널은 프로젝트 "'+project.link.name+'"의 대화에 고정되어 있어 세션을 바꾸지 않습니다.');return;}
   // `/pairing` belongs to the channel: managers only, answered only to the asker, with a button per waiting request.
   if(!parsed&&interaction.data.name==='pairing'){await this.#pairingCommand(connection,interaction,user,message,refuse,callback);return;}
   // `/retry [message]`: the newest failed message of this channel (or the one named) is handled again; answered only to the asker.
@@ -1487,7 +1670,7 @@ export class DiscordChannelService {
   if(parsed.name==='resume'&&!parsed.args&&this.agent.resumeChoices&&this.agent.switchSession){
    await callback({type:5,data:{flags:64}});
    try{
-    const menu=resumeMenu(await this.agent.resumeChoices({channel:'discord',externalRef:channelId}));
+    const menu=resumeMenu(await this.agent.resumeChoices({channel:'discord',externalRef:ref}));
     signal.throwIfAborted();
     await webhook('/messages/@original',menu?{content:menu.content,components:menu.components,allowed_mentions:{parse:[]}}:{content:noResumeChoices,components:[],allowed_mentions:{parse:[]}},'PATCH');
    }catch(error){
@@ -1500,7 +1683,7 @@ export class DiscordChannelService {
   await callback({type:5,...side?{data:{flags:64}}:{}});
   if(side){
    try{
-    const result=await this.agent.side!({channel:'discord',externalRef:channelId,message,userId:user,sender:commandUserName(interaction)??undefined});
+    const result=await this.agent.side!({channel:'discord',externalRef:ref,message,userId:user,sender:commandUserName(interaction)??undefined});
     signal.throwIfAborted();
     const menu=result?.choices||result?.providers?modelMenu(result):null;
     if(menu){await webhook('/messages/@original',{content:menu.content,components:menu.components,allowed_mentions:{parse:[]}},'PATCH');return;}
@@ -1521,7 +1704,7 @@ export class DiscordChannelService {
    let runId:string,steered:boolean|undefined;
    try{
     const origin=await this.#origin(connection,channelId,guildId,user,sender);
-    ({runId,steered}=await this.agent.submitExternal({channel:'discord',externalRef:channelId,title:clip(message,60),message,idempotencyKey:`discord:i:${interaction.id}`,...sender?{sender}:{},origin}));
+    ({runId,steered}=await this.agent.submitExternal({channel:'discord',externalRef:ref,title:clip(message,60),message,idempotencyKey:`discord:i:${interaction.id}`,...sender?{sender}:{},origin}));
    }catch(error){
     if(!(error instanceof AppError))throw error;
     await answer('⚠️ '+error.message.slice(0,500),!!side);
@@ -1643,6 +1826,10 @@ export class DiscordChannelService {
     first=false;
    }
   };
+  // A worker of a project (its post in the project's task forum) is managed under the project's access.
+  const project=this.#projects?.links().find(link=>link.forumId===board.board);
+  const refusal=project?this.#projectRefusal(project,author.id):null;
+  if(refusal){await reply('🔒 '+refusal);return;}
   if(!text){if(message.attachments?.length)await reply('하위 게시물에서는 글로 지시해 주세요. 사진·파일은 원래 대화 게시물로 보내 주세요.');return;}
   if(isStop(text)){await this.#stopChild(connection,board,reply);return;}
   if(!this.agent.childMessage){await reply(threadNote);return;}
@@ -1690,6 +1877,8 @@ export class DiscordChannelService {
   const board=this.#boards.get(reaction.channel_id);
   if(!board||!this.#config.allowedUserIds.includes(reaction.user_id))return;
   if(!await this.#ruleOf(board.board,reaction.guild_id))return;
+  const project=this.#projects?.links().find(link=>link.forumId===board.board);
+  if(project&&this.#projectRefusal(project,reaction.user_id))return;
   const key='stop:'+reaction.message_id+':'+reaction.user_id;
   if(this.#recent.has(key))return;
   this.#recent.add(key);
@@ -1703,6 +1892,8 @@ export class DiscordChannelService {
   * with it in front of its state, within the rename budget (#applyPostState applies only the newest wish).
   */
  #titlePost(post:string,title:string){
+  // A post of a project's task forum keeps its own name (a hand-over's, or the one its author gave it), never the project conversation's title.
+  if(this.#taskPosts.has(post))return;
   const clean=title.replace(/\s+/g,' ').trim();
   if(!clean)return;
   this.#postTitles.set(post,clean);
@@ -1842,6 +2033,8 @@ export class DiscordChannelService {
   const response=await this.#rest(connection,'/channels/'+channelId,undefined,connection.controller.signal,'GET').catch(()=>undefined);
   const info=response?.ok?ChannelInfo.safeParse(await response.json().catch(()=>undefined)):undefined;
   if(response&&!response.ok)await response.body?.cancel().catch(()=>undefined);
+  // Another path (a project's run started elsewhere, discord-projects.ts) may have taken it meanwhile.
+  if(this.#followed.has(runId))return;
   const guildId=info?.success?info.data.guild_id:undefined,poster=this.#poster(connection);
   const reply=async(content:string)=>{await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]}}));};
   await this.#live(connection,{channelId,messageId:'',runId,guild:!!guildId,guildId,reply,notice:notice??'🔄 AgentOS 업그레이드 후 멈췄던 작업을 이어서 진행합니다.'}).catch(()=>{if(!this.#closed)this.#report('업그레이드 후 이어서 진행하는 작업을 Discord에 표시하지 못했습니다.');});
@@ -1890,6 +2083,8 @@ export class DiscordChannelService {
   // Where the conversation sits (discord-forum.ts): a forum post shows its state in its title and tags, and children of a forum post
   // or of a text channel's thread get sibling posts or threads, since Discord has no thread inside a thread.
   const place:Promise<Place>=guild?placeOf(this.#facts,channelId).catch(():Place=>({kind:'channel'})):Promise.resolve({kind:'channel'});
+  // A project's channel (discord-projects.ts): its children get posts in the project's task forum instead of threads of the channel.
+  const childPlace:Promise<Place>=Promise.all([place,guild?this.#projectPlace(channelId).catch(()=>null):null]).then(([where,project])=>project&&!project.post&&project.link.forumId?{kind:'forum',board:project.link.forumId,post:channelId}:where);
   void place.then(async where=>{
    // The title a model writes from the first message usually follows within seconds: waited for briefly, so the post starts with a real name instead of spending a rename on the owner's.
    const wait=this.options.threadTitleWaitMs??4_000;
@@ -2034,7 +2229,7 @@ export class DiscordChannelService {
    const child:Child={fold:new RunFold(event.runId,event.role),index:children.size+1,threadId:null,channelId,ready:Promise.resolve(),...title?{title}:{},named:null,renames:[],renaming:Promise.resolve(),modelTitled:early.has(event.runId),finalTitle:false,renameReported:false,interims:new InterimReplies(),interimWork:Promise.resolve(),interimText:null};
    children.set(event.runId,child);
    child.ready=(async()=>{
-    const where=await place;
+    const where=await childPlace;
     const board=where.kind==='forum'||where.kind==='thread'?where:undefined;
     /** The first message of the child's view is already posted (a forum post is created with it), or the post is the child's from before. */
     let introduced=false,resumed=false;

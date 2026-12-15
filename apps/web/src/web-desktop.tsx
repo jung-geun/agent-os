@@ -16,10 +16,12 @@ import {compactDesktopQuery} from './menubar-state.ts';
 import {resizeEdges,resizedRectangle,type ResizeEdge} from './web-desktop-geometry.ts';
 import {safePath,serializeDesktop,restoreDesktop,type WindowScrollPosition} from './web-desktop-persistence.ts';
 import {useWindowScroll} from './web-desktop-scroll.ts';
-import {DesktopAccountMenu} from './desktop-account-menu.tsx';
+import {DesktopAccountMenu,type DesktopAccountMenuProps} from './desktop-account-menu.tsx';
 import {DesktopApplications,DesktopDock,DesktopSpotlight} from './desktop-applications.tsx';
 import {useWebShell,type ShellSession} from './web-shell.ts';
-import {NotificationBell,NotificationCenterProvider,NotificationToasts} from './notification-center.tsx';
+import {NotificationBell,NotificationCenterProvider,NotificationPanel,NotificationToasts,notificationPanelId,useNotificationCount} from './notification-center.tsx';
+import {useMobileShell} from './mobile-shell.ts';
+import {MobileTabBar} from './mobile-tab-bar.tsx';
 import {StandaloneActivityStatus,StandaloneControlProvider,readStandaloneCursor} from './standalone-control.tsx';
 import {AgentOSComputerViewport} from './agentos-computer-viewport.tsx';
 import {SHARED_DESKTOP_DEFAULT_PINS,SHARED_DESKTOP_MAX_EXTENT,SHARED_DESKTOP_MAX_PINS,SHARED_DESKTOP_MAX_SNAPSHOT,assertScreenSharedOperations,fitSharedRectangle,type SharedDesktopDocument,type SharedDesktopOperation} from '@agent-os/contracts/shared-desktop';
@@ -67,9 +69,12 @@ function WindowNavigation({id,path,version,onLocation}:NavigationProps){
 interface ContentProps extends NavigationProps {initialPath:string}
 const WindowContent=memo(function WindowContent({initialPath,...navigation}:ContentProps){return <MemoryRouter initialEntries={[initialPath]}><WindowNavigation {...navigation}/><AppRoutes/></MemoryRouter>;});
 interface Drag {kind:'move'|ResizeEdge;startX:number;startY:number;rectangle:WindowRectangle;latest:WindowRectangle}
-interface FrameProps {model:DesktopWindowState;active:boolean;hidden:boolean;z:number;bounds:DesktopBounds;dispatch:Dispatch<DesktopAction>;openApp:(id:WebAppId,path?:string)=>void;closeWindow:(id:string)=>void;registerGuard:(id:string,guard:()=>Promise<void>)=>()=>void;onLocation:NavigationProps['onLocation'];scrollPosition:WindowScrollPosition|undefined;onScrollPosition:(id:string,position:WindowScrollPosition)=>void}
-/** Windows render at real pixels: the shared rectangle is projected into this workspace and only a local move/resize publishes geometry. */
-function DesktopWindow({model,active,hidden,z,bounds,dispatch,openApp,closeWindow,registerGuard,onLocation,scrollPosition,onScrollPosition}:FrameProps){
+interface FrameProps {mobile:boolean;model:DesktopWindowState;active:boolean;hidden:boolean;z:number;bounds:DesktopBounds;dispatch:Dispatch<DesktopAction>;openApp:(id:WebAppId,path?:string)=>void;closeWindow:(id:string)=>void;registerGuard:(id:string,guard:()=>Promise<void>)=>()=>void;onLocation:NavigationProps['onLocation'];scrollPosition:WindowScrollPosition|undefined;onScrollPosition:(id:string,position:WindowScrollPosition)=>void}
+/**
+ * Windows render at real pixels: the shared rectangle is projected into this workspace and only a local move/resize publishes geometry.
+ * On the mobile shell an app has no frame at all (no title bar, window buttons or resize edges): it fills the screen and the tab bar switches and closes apps.
+ */
+function DesktopWindow({mobile,model,active,hidden,z,bounds,dispatch,openApp,closeWindow,registerGuard,onLocation,scrollPosition,onScrollPosition}:FrameProps){
  const element=useRef<HTMLElement>(null),content=useRef<HTMLDivElement>(null),drag=useRef<Drag|null>(null),definition=application(model.app);
  const localScrollAt=useRef(0),screen=windowFrame(model,bounds);
  const saveScroll=useCallback((position:WindowScrollPosition)=>{localScrollAt.current=Date.now();onScrollPosition(model.id,position);},[model.id,onScrollPosition]);
@@ -83,24 +88,36 @@ function DesktopWindow({model,active,hidden,z,bounds,dispatch,openApp,closeWindo
  const acceptingInput=!model.closed&&model.closingToken===null;
  const context=useMemo<WebWindowAPI>(()=>({id:model.id,app:model.app,active:active&&!hidden,acceptingInput,setTitle,registerCloseGuard}),[active,hidden,acceptingInput,model.id,model.app,setTitle,registerCloseGuard]);
  function begin(event:PointerEvent<HTMLElement>,kind:'move'|ResizeEdge){
-  if(drag.current||event.button!==0||model.maximized||window.matchMedia(singleWindowQuery).matches||event.target instanceof Element&&event.target.closest('.desktop-window-controls'))return;
+  if(mobile||drag.current||event.button!==0||model.maximized||window.matchMedia(singleWindowQuery).matches||event.target instanceof Element&&event.target.closest('.desktop-window-controls'))return;
   event.preventDefault();activate();event.currentTarget.setPointerCapture(event.pointerId);drag.current={kind,startX:event.clientX,startY:event.clientY,rectangle:screen,latest:screen};if(element.current)element.current.dataset.interacting='true';
  }
  function move(event:PointerEvent<HTMLElement>){const current=drag.current;if(!current||!event.currentTarget.hasPointerCapture(event.pointerId))return;const dx=event.clientX-current.startX,dy=event.clientY-current.startY;current.latest=current.kind==='move'?projectRectangle({...current.rectangle,x:current.rectangle.x+dx,y:current.rectangle.y+dy},bounds):resizedRectangle(current.rectangle,current.kind,dx,dy,bounds);const style=element.current?.style,next=current.latest;if(style){style.setProperty('--window-x',next.x+'px');style.setProperty('--window-y',next.y+'px');style.setProperty('--window-w',next.width+'px');style.setProperty('--window-h',next.height+'px');}}
  function end(event:PointerEvent<HTMLElement>){if(!drag.current)return;const {rectangle,latest}=drag.current;drag.current=null;if(element.current)element.current.dataset.interacting='false';if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);if(latest.x!==rectangle.x||latest.y!==rectangle.y||latest.width!==rectangle.width||latest.height!==rectangle.height)dispatch({type:'rectangle',id:model.id,rectangle:latest,bounds});}
  function crossApp(event:MouseEvent<HTMLElement>){if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.defaultPrevented)return;const anchor=event.target instanceof Element?event.target.closest('a'):null;if(!anchor||anchor.target&&anchor.target!=='_self'||anchor.hasAttribute('download'))return;const href=anchor.getAttribute('href');if(!href||href.startsWith('#'))return;const url=new URL(href,window.location.origin);if(url.origin!==window.location.origin)return;const app=applicationForPath(url.pathname);if(app&&app!==model.app){event.preventDefault();openApp(app,windowPath(url.pathname+url.search));}}
  const style={'--window-x':screen.x+'px','--window-y':screen.y+'px','--window-w':screen.width+'px','--window-h':screen.height+'px','--window-z':z} as CSSProperties;
- return <WebWindowContext.Provider value={context}><section ref={element} className="desktop-window" style={style} hidden={hidden} data-app={model.app} data-active={active} data-maximized={model.maximized} aria-labelledby={'window-title-'+model.id} onPointerDownCapture={activate} onFocusCapture={activate} onClickCapture={crossApp}>
-  <header className="desktop-window-titlebar" onPointerDown={event=>begin(event,'move')} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onDoubleClick={event=>{if(!window.matchMedia(singleWindowQuery).matches&&!(event.target instanceof Element&&event.target.closest('button')))dispatch({type:'maximize',id:model.id});}}>
+ return <WebWindowContext.Provider value={context}><section ref={element} className="desktop-window" style={style} hidden={hidden} data-app={model.app} data-active={active} data-maximized={model.maximized} data-frame={mobile?'none':undefined} tabIndex={mobile?-1:undefined} aria-labelledby={mobile?undefined:'window-title-'+model.id} aria-label={mobile?model.title:undefined} onPointerDownCapture={activate} onFocusCapture={activate} onClickCapture={crossApp}>
+  {!mobile&&<header className="desktop-window-titlebar" onPointerDown={event=>begin(event,'move')} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onDoubleClick={event=>{if(!window.matchMedia(singleWindowQuery).matches&&!(event.target instanceof Element&&event.target.closest('button')))dispatch({type:'maximize',id:model.id});}}>
    <div className="desktop-window-title" tabIndex={0} aria-label={model.title+' 창 이동: 방향키'} onKeyDown={event=>{if(!event.key.startsWith('Arrow')||bounds.width<720||model.maximized)return;event.preventDefault();const step=event.shiftKey?32:12;dispatch({type:'rectangle',id:model.id,bounds,rectangle:{...screen,x:screen.x+(event.key==='ArrowLeft'?-step:event.key==='ArrowRight'?step:0),y:screen.y+(event.key==='ArrowUp'?-step:event.key==='ArrowDown'?step:0)}});}}><DesktopIcon name={definition.icon} size={18}/><span id={'window-title-'+model.id}>{model.title}</span></div>
    <div className="desktop-window-controls" aria-label="창 제어"><button type="button" className="desktop-window-close" aria-label={model.title+' 닫기'} title="창 닫기 · 수락된 작업은 계속됩니다" disabled={model.closingToken!==null} onClick={()=>closeWindow(model.id)}><DesktopIcon name="close"/></button><button type="button" className="desktop-window-minimize" aria-label={model.title+' 최소화'} title="최소화" onClick={()=>dispatch({type:'minimize',id:model.id})}><DesktopIcon name="minimize"/></button><button type="button" className="desktop-window-zoom" aria-label={model.title+(model.maximized?' 크기 복원':' 최대화')} title={model.maximized?'크기 복원':'최대화'} onClick={()=>dispatch({type:'maximize',id:model.id})}><DesktopIcon name={model.maximized?'restore':'maximize'}/></button></div>
-  </header>
+  </header>}
   {model.closeError&&<p className="desktop-window-error" role="alert">{model.closeError}</p>}
   {model.closingToken&&<p className="desktop-window-error" role="status">연결과 마이크 정지 확인 중…</p>}
   <div ref={content} className="desktop-window-content" inert={!acceptingInput}><WindowContent id={model.id} initialPath={model.initialPath} path={model.requestedPath} version={model.requestVersion} onLocation={onLocation}/></div>
   {!active&&<div className="desktop-iframe-shield" onPointerDown={event=>{event.preventDefault();activate();}}/>}
-  {!model.maximized&&resizeEdges.map(edge=><div key={edge} className="desktop-window-resize" data-edge={edge} role={edge==='se'?'separator':undefined} aria-label={edge==='se'?model.title+' 크기 조절':undefined} aria-orientation={edge==='se'?'horizontal':undefined} aria-valuemin={edge==='se'?Math.min(340,bounds.width-16):undefined} aria-valuemax={edge==='se'?bounds.width-16:undefined} aria-valuenow={edge==='se'?Math.round(screen.width):undefined} aria-valuetext={edge==='se'?Math.round(screen.width)+' × '+Math.round(screen.height):undefined} tabIndex={edge==='se'?0:undefined} onPointerDown={event=>begin(event,edge)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onKeyDown={event=>{if(!event.key.startsWith('Arrow')||bounds.width<720)return;event.preventDefault();dispatch({type:'rectangle',id:model.id,bounds,rectangle:resizedRectangle(screen,edge,event.key==='ArrowLeft'?-16:event.key==='ArrowRight'?16:0,event.key==='ArrowUp'?-16:event.key==='ArrowDown'?16:0,bounds)});}}/>)}
+  {!mobile&&!model.maximized&&resizeEdges.map(edge=><div key={edge} className="desktop-window-resize" data-edge={edge} role={edge==='se'?'separator':undefined} aria-label={edge==='se'?model.title+' 크기 조절':undefined} aria-orientation={edge==='se'?'horizontal':undefined} aria-valuemin={edge==='se'?Math.min(340,bounds.width-16):undefined} aria-valuemax={edge==='se'?bounds.width-16:undefined} aria-valuenow={edge==='se'?Math.round(screen.width):undefined} aria-valuetext={edge==='se'?Math.round(screen.width)+' × '+Math.round(screen.height):undefined} tabIndex={edge==='se'?0:undefined} onPointerDown={event=>begin(event,edge)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onKeyDown={event=>{if(!event.key.startsWith('Arrow')||bounds.width<720)return;event.preventDefault();dispatch({type:'rectangle',id:model.id,bounds,rectangle:resizedRectangle(screen,edge,event.key==='ArrowLeft'?-16:event.key==='ArrowRight'?16:0,event.key==='ArrowUp'?-16:event.key==='ArrowDown'?16:0,bounds)});}}/>)}
  </section></WebWindowContext.Provider>;
+}
+
+/** Mobile top bar: the current app's name in place of the brand ("홈" on the app shortcuts). */
+function MobileAppTitle({model}:{model:DesktopWindowState|undefined}){
+ const app=model?application(model.app):null;
+ return <div className="mobile-app-title">{app?<DesktopIcon name={app.icon} size={20}/>:<DesktopIcon name="desktop" size={20}/>}<span>{app?.title??'홈'}</span></div>;
+}
+/** The owner's account menu; on the mobile shell it also carries the notification badge and the notification center. */
+function ShellAccountMenu({mobile,...props}:DesktopAccountMenuProps&{mobile:boolean}){
+ const count=useNotificationCount();
+ const notifications=mobile&&count.enabled?{badge:count.badge,label:count.label,panel:<NotificationPanel activity={<StandaloneActivityStatus/>}/>,popoverId:notificationPanelId}:undefined;
+ return <DesktopAccountMenu {...props} notifications={notifications}/>;
 }
 
 export function WebDesktop(){
@@ -115,7 +132,7 @@ function OwnerDesktop({ownerId,agent}:{ownerId:string;agent:boolean}){
  const doc=shared.view.document,submitShared=shared.submit,publishCursor=shared.cursor;
  const [state,dispatch]=useReducer(desktopReducer,emptyDesktop),[bounds,setBounds]=useState(initialBounds),[selected,setSelected]=useState(''),[notice,setNotice]=useState(''),[pinNotice,setPinNotice]=useState('');
  const [keyboardNavigation,setKeyboardNavigation]=useState(false),[loggingOut,setLoggingOut]=useState(false);
- const compact=useCompactDesktop(),theme:DesktopTheme=doc?.theme??'harbor',pins=(doc?.pins??SHARED_DESKTOP_DEFAULT_PINS) as WebAppId[];
+ const compact=useCompactDesktop(),mobile=useMobileShell(),theme:DesktopTheme=doc?.theme??'harbor',pins=(doc?.pins??SHARED_DESKTOP_DEFAULT_PINS) as WebAppId[];
  const stateRef=useRef(state),docRef=useRef(doc),pinsRef=useRef(pins),boundsRef=useRef(bounds);stateRef.current=state;docRef.current=doc;pinsRef.current=pins;boundsRef.current=bounds;
  // Windows remotely closed (or whose close failed) stay mounted until their local guards settle.
  const retain=useRef(new Set<string>()),intent=useRef<HistoryMode|null>(null),remoteChange=useRef(false),scrollTimers=useRef(new Map<WebAppId,number>());
@@ -189,7 +206,7 @@ function OwnerDesktop({ownerId,agent}:{ownerId:string;agent:boolean}){
   }
  },[openApp,submit]);
  const registerGuard=useCallback((id:string,guard:()=>Promise<void>)=>{let set=guards.get(id);if(!set){set=new Set();guards.set(id,set);}set.add(guard);return()=>{set!.delete(guard);if(!set!.size)guards.delete(id);};},[guards]);
- const desktop=useMemo<WebDesktopAPI>(()=>({agent,openApp,showDesktop,theme,setTheme}),[agent,openApp,showDesktop,theme,setTheme]);
+ const desktop=useMemo<WebDesktopAPI>(()=>({agent,openApp,showDesktop,theme,setTheme,mobile}),[agent,openApp,showDesktop,theme,setTheme,mobile]);
  const closeWindow=useCallback(async(id:string,mayCommit:()=>boolean=()=>true)=>{
   const model=stateRef.current.windows.find(window=>window.id===id);if(!model)return;
   const token=crypto.randomUUID();dispatch({type:'closing',id,token});
@@ -228,20 +245,31 @@ function OwnerDesktop({ownerId,agent}:{ownerId:string;agent:boolean}){
  useEffect(()=>{if(historyVersion.current===state.historyVersion)return;historyVersion.current=state.historyVersion;if(state.historyMode==='none')return;const active=state.windows.find(window=>window.id===state.activeId),path=state.showingDesktop||!active?'/':browserPath(active.path);if(window.location.pathname+window.location.search!==path)window.history[state.historyMode==='push'?'pushState':'replaceState'](null,'',path);},[state]);
  useEffect(()=>{const pop=()=>{const path=window.location.pathname+window.location.search;if(path==='/'){submit([{op:'show-desktop'}],'none');return;}if(window.location.pathname==='/sign-in'||window.location.pathname==='/consent'){window.location.reload();return;}const app=applicationForPath(path);if(app)openApp(app,windowPath(path),'none');};window.addEventListener('popstate',pop);return()=>window.removeEventListener('popstate',pop);},[openApp,submit]);
  // Another client's focus change must not steal this client's keyboard focus.
- useLayoutEffect(()=>{if(remoteChange.current)return;const frame=stage.current?.querySelector<HTMLElement>('.desktop-window[data-active="true"]:not([hidden])'),focused=document.activeElement;if(frame){if(!frame.contains(focused)||focused instanceof HTMLButtonElement&&focused.disabled||focused instanceof Element&&focused.closest('[inert]'))frame.querySelector<HTMLElement>('.desktop-window-title')?.focus({preventScroll:true});}else document.querySelector<HTMLElement>('.dos-dock-desktop')?.focus({preventScroll:true});},[state.activeId,state.showingDesktop,state.order,state.windows.find(window=>window.id===state.activeId)?.closingToken,state.windows.find(window=>window.id===state.activeId)?.closeError]);
+ useLayoutEffect(()=>{if(remoteChange.current)return;const frame=stage.current?.querySelector<HTMLElement>('.desktop-window[data-active="true"]:not([hidden])'),focused=document.activeElement;if(frame){if(!frame.contains(focused)||focused instanceof HTMLButtonElement&&focused.disabled||focused instanceof Element&&focused.closest('[inert]'))(frame.querySelector<HTMLElement>('.desktop-window-title')??frame).focus({preventScroll:true});}else document.querySelector<HTMLElement>('.dos-dock-desktop,.mobile-tab-home')?.focus({preventScroll:true});},[state.activeId,state.showingDesktop,state.order,state.windows.find(window=>window.id===state.activeId)?.closingToken,state.windows.find(window=>window.id===state.activeId)?.closeError]);
  const beginLogout=useCallback(async()=>{setLoggingOut(true);try{await Promise.all([...guards.values()].flatMap(set=>[...set]).map(guard=>guard()));}catch(error){setLoggingOut(false);throw error;}return ()=>setLoggingOut(false);},[guards]);
  const shell=useWebShell(state,pins,{state:()=>stateRef.current,dispatch:perform,openApp,closeWindow,pins:()=>pinsRef.current,togglePin,rectangle:(id,rectangle)=>perform({type:'rectangle',id,rectangle,bounds:boundsRef.current})});
  const trackCursor=useCallback((event:PointerEvent<HTMLDivElement>)=>{
-  if(agent)return;
+  // A full-screen phone app has no shared geometry to point at: the mobile shell neither publishes nor draws cursors.
+  if(agent||mobile)return;
   const rect=event.currentTarget.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;
   publishCursor(x>=0&&y>=0&&x<=Math.min(rect.width,SHARED_DESKTOP_MAX_EXTENT)&&y<=Math.min(rect.height,SHARED_DESKTOP_MAX_EXTENT)?{x:Math.round(x),y:Math.round(y)}:null);
- },[agent,publishCursor]);
+ },[agent,mobile,publishCursor]);
  useEffect(()=>{if(agent)return;const hide=()=>{if(document.visibilityState==='hidden')publishCursor(null);};document.addEventListener('visibilitychange',hide);window.addEventListener('blur',hide);return()=>{document.removeEventListener('visibilitychange',hide);window.removeEventListener('blur',hide);};},[agent,publishCursor]);
  function shortcut(event:MouseEvent<HTMLButtonElement>,key:string,app:WebAppId,path?:string){setSelected(key);if(event.detail>1||window.matchMedia('(pointer:coarse)').matches)openApp(app,path);}
  const sharedNotice=notice||shared.view.error;
- return <WebDesktopContext.Provider value={desktop}><SystemMetricsProvider enabled={!agent}><SystemMemoryProvider enabled={!agent}><NotificationCenterProvider enabled={!agent} ownerId={ownerId} seedCursor={readStandaloneCursor} openApp={openApp}><StandaloneControlProvider enabled={!agent}><MenubarStatusProvider health={health.error?undefined:health.data} healthError={!!health.error} openApp={openApp}><div className="web-desktop app-shell" data-theme={theme} data-input-mode={keyboardNavigation?'keyboard':'pointer'} onPointerDownCapture={()=>setKeyboardNavigation(false)} onKeyDownCapture={event=>{if(event.key==='Tab'||event.key.startsWith('Arrow'))setKeyboardNavigation(true);}}>
+ const activeModel=state.showingDesktop?undefined:state.windows.find(window=>window.id===state.activeId&&!window.closed);
+ const openApps={windows:state.windows,activeId:state.showingDesktop?null:state.activeId,activate:(id:string)=>perform({type:'activate',id}),closeWindow:(id:string)=>void closeWindow(id).catch(()=>{})};
+ return <WebDesktopContext.Provider value={desktop}><SystemMetricsProvider enabled={!agent}><SystemMemoryProvider enabled={!agent}><NotificationCenterProvider enabled={!agent} ownerId={ownerId} seedCursor={readStandaloneCursor} openApp={openApp}><StandaloneControlProvider enabled={!agent}><MenubarStatusProvider health={health.error?undefined:health.data} healthError={!!health.error} openApp={openApp} mobile={mobile}><div className="web-desktop app-shell" data-theme={theme} data-shell={mobile?'mobile':'desktop'} data-input-mode={keyboardNavigation?'keyboard':'pointer'} onPointerDownCapture={()=>setKeyboardNavigation(false)} onKeyDownCapture={event=>{if(event.key==='Tab'||event.key.startsWith('Arrow'))setKeyboardNavigation(true);}}>
   <AgentOSComputerViewport owner={!agent}/>
-  <header className="desktop-topbar"><DesktopApplications openApp={openApp} pins={pins} togglePin={togglePin}/><span className="desktop-brand">Agent OS</span><DesktopSpotlight openApp={openApp}/>{!agent&&<MenubarStatusItems/>}{!agent&&<NotificationBell activity={<StandaloneActivityStatus/>}/>}<SharedDesktopStatusChip status={shared.view.status} pending={shared.view.pending} peers={shared.view.peers.length}/><Clock/>{agent?<span className="shell-agent-principal">에이전트 화면</span>:<DesktopAccountMenu openSettings={()=>openApp('control-panel','/agent-settings/account')} openSystem={()=>openApp('control-panel','/agent-settings')} beginLogout={beginLogout}/>}</header>
+  <header className="desktop-topbar">
+   <DesktopApplications openApp={openApp} pins={pins} togglePin={togglePin} mobile={mobile?openApps:undefined}/>
+   {mobile?<MobileAppTitle model={activeModel}/>:<span className="desktop-brand">Agent OS</span>}
+   <DesktopSpotlight openApp={openApp}/>{!agent&&<MenubarStatusItems/>}
+   {/* The mobile shell keeps the bar to the app: notifications move into the account button, the shared-screen chip and clock go. */}
+   {!agent&&<NotificationBell activity={<StandaloneActivityStatus/>} trigger={!mobile}/>}
+   {!mobile&&<SharedDesktopStatusChip status={shared.view.status} pending={shared.view.pending} peers={shared.view.peers.length}/>}{!mobile&&<Clock/>}
+   {agent?<span className="shell-agent-principal">에이전트 화면</span>:<ShellAccountMenu mobile={mobile} openSettings={()=>openApp('control-panel','/agent-settings/account')} openSystem={()=>openApp('control-panel','/agent-settings')} beginLogout={beginLogout}/>}
+  </header>
   <div className="shell-action-feedback" role="status" aria-live="polite" aria-atomic="true">{shell.action}</div>
   {shell.error&&<p className="shell-connection-error" role="status">{shell.error}</p>}
   {!agent&&<NotificationToasts/>}
@@ -251,11 +279,13 @@ function OwnerDesktop({ownerId,agent}:{ownerId:string;agent:boolean}){
    {!agent&&!compact&&<DesktopResourceWidget openDetails={()=>openApp('resource-monitor')}/>}
    <nav className="desktop-shortcuts" aria-label="바탕화면 앱">{desktopLaunchers.map(app=><button type="button" className="desktop-shortcut" key={app.id} aria-pressed={selected===app.id} onClick={event=>shortcut(event,app.id,app.id)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();openApp(app.id);}}} title={app.title+' · 두 번 클릭하여 열기'}><span className={'desktop-icon tile tone-'+app.tone}><DesktopIcon name={app.icon} size={34}/></span><span className="desktop-shortcut-text"><span>{app.title}</span><small>{app.summary}</small></span></button>)}<button type="button" className="desktop-shortcut" aria-pressed={selected===monitor.id} onClick={event=>shortcut(event,monitor.id,monitor.id)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();openApp(monitor.id);}}} title={monitor.title+' · 두 번 클릭하여 열기'}><span className={'desktop-icon tile tone-'+monitor.tone}><DesktopIcon name={monitor.icon} size={34}/></span><span className="desktop-shortcut-text"><span>{monitor.title}</span><small>{monitor.summary}</small></span></button></nav>
    {sharedNotice&&<p className="desktop-window-error" role="status">{sharedNotice}</p>}
-   {state.windows.map(model=>{const current=doc?.windows.find(window=>window.app===model.app),scroll=current?.scroll&&safePath(model.path,model.app)===current.path?{path:model.path,left:current.scroll.left,top:current.scroll.top}:undefined;return <DesktopWindow key={model.id} model={model} active={!state.showingDesktop&&state.activeId===model.id} hidden={model.closed||model.minimized||state.showingDesktop} z={state.order.indexOf(model.id)+1} bounds={bounds} dispatch={perform} openApp={openApp} closeWindow={id=>void closeWindow(id).catch(()=>{})} registerGuard={registerGuard} onLocation={onLocation} scrollPosition={scroll} onScrollPosition={onScrollPosition}/>;})}
-   <SharedPeerCursors peers={shared.view.peers} bounds={bounds}/>
+   {state.windows.map(model=>{const current=doc?.windows.find(window=>window.app===model.app),scroll=current?.scroll&&safePath(model.path,model.app)===current.path?{path:model.path,left:current.scroll.left,top:current.scroll.top}:undefined;return <DesktopWindow key={model.id} mobile={mobile} model={model} active={!state.showingDesktop&&state.activeId===model.id} hidden={model.closed||model.minimized||state.showingDesktop} z={state.order.indexOf(model.id)+1} bounds={bounds} dispatch={perform} openApp={openApp} closeWindow={id=>void closeWindow(id).catch(()=>{})} registerGuard={registerGuard} onLocation={onLocation} scrollPosition={scroll} onScrollPosition={onScrollPosition}/>;})}
+   {!mobile&&<SharedPeerCursors peers={shared.view.peers} bounds={bounds}/>}
   </div>
   </div>
-  <DesktopDock pins={pins} pinNotice={pinNotice} togglePin={togglePin} windows={state.windows} activeId={state.activeId} showingDesktop={state.showingDesktop} openApp={openApp} activate={id=>perform({type:'activate',id})} minimize={id=>perform({type:'minimize',id})} showDesktop={showDesktop}/>
+  {mobile
+   ?<MobileTabBar windows={state.windows} activeId={state.activeId} showingDesktop={state.showingDesktop} activate={openApps.activate} showDesktop={showDesktop} closeWindow={openApps.closeWindow}/>
+   :<DesktopDock pins={pins} pinNotice={pinNotice} togglePin={togglePin} windows={state.windows} activeId={state.activeId} showingDesktop={state.showingDesktop} openApp={openApp} activate={id=>perform({type:'activate',id})} minimize={id=>perform({type:'minimize',id})} showDesktop={showDesktop}/>}
   {!agent&&<MenubarStatusPopover/>}
  </div></MenubarStatusProvider></StandaloneControlProvider></NotificationCenterProvider></SystemMemoryProvider></SystemMetricsProvider></WebDesktopContext.Provider>;
 }

@@ -363,6 +363,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/projects','deny'],
  ['GET','/api/projects/:id','deny'],
  ['POST','/api/projects/:id/state','deny'],
+ ['POST','/api/projects/:id/discord','deny'],
  ['GET','/api/native-agent/cli-agents/:id/job','deny'],
  ['POST','/api/native-agent/cli-agents/:id/job/cancel','deny'],
  ['POST','/api/native-agent/cli-agents/:id/latest','deny'],

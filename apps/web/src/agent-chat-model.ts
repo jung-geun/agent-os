@@ -395,23 +395,27 @@ export function sideTag(name:NativeCommandName):'always'|'read'|null{
 }
 
 const shortId=(id:string|undefined)=>id?(id.length>8?'…'+id.slice(-6):id):undefined;
-/** One line saying where a chat-channel conversation lives: a Discord DM and with whom, or a server channel; plain "Discord" when unknown. */
+/** The chat platform a channel conversation came from (Telegram and Slack sessions are stored like Discord ones, `origin.platform`). */
+export function originPlatform(origin:NativeOrigin|null|undefined):string{return origin?.platform==='telegram'?'Telegram':origin?.platform==='slack'?'Slack':'Discord';}
+/** One line saying where a chat-channel conversation lives: a DM and with whom, or a server channel, prefixed by the platform; plain "Discord" when unknown. */
 export function originLabel(origin:NativeOrigin|null|undefined):string{
- if(!origin)return 'Discord';
+ const platform=originPlatform(origin);
+ if(!origin)return platform;
  if(origin.kind==='dm'){
   const who=origin.userName?.trim()||shortId(origin.userId);
-  return 'Discord DM'+(who?' · '+who:'');
+  return platform+' DM'+(who?' · '+who:'');
  }
  const server=origin.guildName?.trim()||shortId(origin.guildId),channel=origin.channelName?.trim()||shortId(origin.channelId);
- return 'Discord'+(server||channel?' · '+[server,channel&&'#'+channel].filter(Boolean).join(' '):'');
+ return platform+(server||channel?' · '+[server,channel&&'#'+channel].filter(Boolean).join(' '):'');
 }
 /** Every detail of the origin, one per line, for a tooltip: server, channel, user and their ids. */
 export function originDetails(origin:NativeOrigin|null|undefined):string{
- if(!origin)return 'Discord에서 온 대화';
+ const platform=originPlatform(origin);
+ if(!origin)return platform+'에서 온 대화';
  const named=(name:string|undefined,id:string|undefined)=>[name,id&&'('+id+')'].filter(Boolean).join(' ');
  return [
-  origin.kind==='dm'?'Discord DM':'Discord 서버 채널',
-  origin.kind==='guild'&&(origin.guildName||origin.guildId)?'서버: '+named(origin.guildName,origin.guildId):'',
+  origin.kind==='dm'?platform+' DM':platform+(platform==='Discord'?' 서버 채널':' 채널'),
+  origin.kind==='guild'&&(origin.guildName||origin.guildId)?(platform==='Slack'?'워크스페이스: ':'서버: ')+named(origin.guildName,origin.guildId):'',
   '채널: '+named(origin.channelName&&'#'+origin.channelName,origin.channelId),
   origin.userName||origin.userId?(origin.kind==='dm'?'상대: ':'마지막 작성자: ')+named(origin.userName,origin.userId):'',
  ].filter(Boolean).join('\n');

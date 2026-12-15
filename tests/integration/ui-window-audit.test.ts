@@ -13,12 +13,16 @@ import {answer,auditWindows} from './ui-window-audit-fixtures.ts';
  * contrast and tables that leave the window half empty. Across windows, the design tokens each one renders (page title, section
  * heading, body text, buttons, window padding) are compared and a window that differs from the rest is reported as inconsistent.
  * A window that fails to render is a finding too. Run one window: UI_AUDIT_ONLY=library; other widths: UI_AUDIT_WIDTHS=500,900.
+ * The mobile shell (tablets and phones, mobile-shell.ts) is audited too: each window as the frameless full-screen app in a viewport
+ * of that width (UI_AUDIT_MOBILE_WIDTHS, default 390,768; empty to skip); results carry the width with an "m" (390m).
  * UI_AUDIT_DIR=/tmp/ui-audit (default) receives report.json and report.md (findings, design tokens per window), and with
  * UI_AUDIT_SHOTS=1 or an explicit UI_AUDIT_DIR a PNG per window and width.
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const outDir=process.env.UI_AUDIT_DIR??'/tmp/ui-audit';
 const widths=(process.env.UI_AUDIT_WIDTHS??'420,760,1200,1600').split(',').map(Number);
+const mobileWidths=(process.env.UI_AUDIT_MOBILE_WIDTHS??'390,768').split(',').filter(Boolean).map(Number);
+const mobileHeight=(width:number)=>width<=430?844:1024;
 const only=process.env.UI_AUDIT_ONLY?.split(',');
 // Screenshots when asked for (UI_AUDIT_SHOTS=1, or an explicit UI_AUDIT_DIR); a plain suite run only writes the report.
 const shots=process.env.UI_AUDIT_SHOTS?process.env.UI_AUDIT_SHOTS!=='0':!!process.env.UI_AUDIT_DIR;
@@ -29,7 +33,7 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
  {window:'task-console',kind:'inconsistent-title',reason:'The agent chat is a full-bleed messenger layout (thread list, conversation, composer): its 16px conversation title sits in a compact chat header, not a page header.'},
  {window:'task-console',kind:'inconsistent-heading',text:/^14px\/600$/,reason:'In a wide window the chat opens with the side panel view the owner left open (세션 정보 by default), titled in its compact 14px header.'},
  {window:'task-console',kind:'inconsistent-padding',reason:'The agent chat fills the whole window edge to edge; its panes carry their own inner padding.'},
- ...['tasks','sources','context','session','browser','settings','resume','resume-note'].flatMap(view=>[
+ ...['tasks','sources','context','session','browser','settings','resume','resume-note','plus-menu','mode-menu'].flatMap(view=>[
   {window:'task-console-'+view,kind:'inconsistent-title',reason:'The agent chat with one side panel view open: the same compact chat header as task-console.'},
   {window:'task-console-'+view,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel titles its one view (출처, 태스크, 컨텍스트, 세션 정보, 브라우저, 설정) in its compact 14px header, one step below the 16px conversation title.'},
   {window:'task-console-'+view,kind:'inconsistent-padding',reason:'The agent chat with a side panel view open fills the window edge to edge, like task-console.'},
@@ -171,7 +175,7 @@ function signature():Record<string,string>{
  return out;
 }
 
-interface Result {window:string;width:number;findings:Finding[];accepted:(Finding&{reason:string})[];unmocked:string[];alerts:string[];shot?:string;signature?:Record<string,string>}
+interface Result {window:string;width:number;mobile?:boolean;findings:Finding[];accepted:(Finding&{reason:string})[];unmocked:string[];alerts:string[];shot?:string;signature?:Record<string,string>}
 let server:ViteDevServer|undefined;
 const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
 describe.skipIf(chrome===null)('every desktop window at every width',()=>{
@@ -185,8 +189,8 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(path:string,width:number,unmocked:Set<string>,errors:string[]):Promise<Page>{
-  const page=await browser.newPage({viewport:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
+ async function open(path:string,width:number,unmocked:Set<string>,errors:string[],mobile=false):Promise<Page>{
+  const page=await browser.newPage({viewport:mobile?{width,height:mobileHeight(width)}:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
   await page.route(url=>url.pathname.startsWith('/api/')||url.pathname.startsWith('/health/'),async route=>{
@@ -197,11 +201,34 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
    if(!reply){unmocked.add(method+' '+url.pathname);return route.fulfill({status:method==='GET'?404:409,contentType:'application/json',body:JSON.stringify({error:{code:'audit_unmocked',message:'감사용 응답이 없습니다.'}})});}
    return route.fulfill({status:reply.status??200,contentType:'application/json',body:JSON.stringify(reply.body)});
   });
-  await page.goto(`${base}/audit.html?path=${encodeURIComponent(path)}&width=${width}&height=860`);
+  await page.goto(`${base}/audit.html?path=${encodeURIComponent(path)}&width=${width}&height=860${mobile?'&mobile=1':''}`);
   await page.waitForSelector('#audit-content > *',{timeout:20_000});
   return page;
  }
  async function settle(page:Page){await page.waitForTimeout(150);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));}
+
+ /** Measures the page as it is now (one window at one width) into a result: findings, accepted findings, alerts, design tokens. */
+ async function audit(page:Page,id:string,width:number,unmocked:Set<string>,mobile:boolean):Promise<Result>{
+  const raw=await page.evaluate(measure);
+  const alerts=await page.evaluate(()=>[...document.querySelectorAll('#audit-content [role=alert]')].map(node=>(node.textContent??'').trim().slice(0,160)).filter(Boolean));
+  const result:Result={window:id,width,...mobile?{mobile:true}:{},findings:[],accepted:[],unmocked:[...unmocked],alerts,signature:await page.evaluate(signature)};
+  for(const finding of raw){
+   const rule=accepted.find(rule=>(!rule.window||rule.window===id)&&rule.kind===finding.kind&&(!rule.text||rule.text.test(finding.text))&&(!rule.element||rule.element.test(finding.element)));
+   if(rule)result.accepted.push({...finding,reason:rule.reason});else result.findings.push(finding);
+  }
+  if(shots){
+   result.shot=`${outDir}/${id}-${width}${mobile?'m':''}.png`;
+   if(mobile)await page.screenshot({path:result.shot,animations:'disabled',fullPage:false});
+   else{
+    await page.evaluate(()=>{const frame=document.getElementById('audit-window')!,content=document.getElementById('audit-content')!;frame.dataset.height=frame.style.getPropertyValue('--window-h');frame.style.setProperty('--window-h',Math.min(content.scrollHeight+46,6000)+'px');});
+    await settle(page);
+    await page.locator('#audit-window').screenshot({path:result.shot,animations:'disabled'});
+    await page.evaluate(()=>{const frame=document.getElementById('audit-window')!;frame.style.setProperty('--window-h',frame.dataset.height!);});
+    await settle(page);
+   }
+  }
+  return result;
+ }
 
  it('finds no design defects',async()=>{
   const results:Result[]=[];
@@ -216,22 +243,19 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
     for(const width of widths){
      await page.evaluate(value=>document.getElementById('audit-window')!.style.setProperty('--window-w',value+'px'),width);
      await settle(page);
-     const raw=await page.evaluate(measure);
-     const alerts=await page.evaluate(()=>[...document.querySelectorAll('#audit-content [role=alert]')].map(node=>(node.textContent??'').trim().slice(0,160)).filter(Boolean));
-     const result:Result={window:spec.id,width,findings:[],accepted:[],unmocked:[...unmocked],alerts,signature:await page.evaluate(signature)};
-     for(const finding of raw){
-      const rule=accepted.find(rule=>(!rule.window||rule.window===spec.id)&&rule.kind===finding.kind&&(!rule.text||rule.text.test(finding.text))&&(!rule.element||rule.element.test(finding.element)));
-      if(rule)result.accepted.push({...finding,reason:rule.reason});else result.findings.push(finding);
-     }
-     if(shots){
-      result.shot=`${outDir}/${spec.id}-${width}.png`;
-      await page.evaluate(()=>{const frame=document.getElementById('audit-window')!,content=document.getElementById('audit-content')!;frame.dataset.height=frame.style.getPropertyValue('--window-h');frame.style.setProperty('--window-h',Math.min(content.scrollHeight+46,6000)+'px');});
+     results.push(await audit(page,spec.id,width,unmocked,false));
+    }
+    if(mobileWidths.length){
+     await page.close();
+     page=await open(spec.path,mobileWidths[0]!,unmocked,errors,true);
+     await page.waitForTimeout(1200);
+     if(spec.prepare)await spec.prepare(page);
+     await page.evaluate(()=>{for(const node of document.querySelectorAll('#audit-content details'))node.setAttribute('open','');});
+     for(const width of mobileWidths){
+      await page.setViewportSize({width,height:mobileHeight(width)});
       await settle(page);
-      await page.locator('#audit-window').screenshot({path:result.shot,animations:'disabled'});
-      await page.evaluate(()=>{const frame=document.getElementById('audit-window')!;frame.style.setProperty('--window-h',frame.dataset.height!);});
-      await settle(page);
+      results.push(await audit(page,spec.id,width,unmocked,true));
      }
-     results.push(result);
     }
    }catch(error){
     // A window that does not render at all is the worst finding: record it with the page errors and carry on with the rest.
@@ -241,8 +265,8 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   }
   // Cross-window consistency: at each width, every design token a window renders is compared with what most windows render.
   const keys=['title','heading','text','button','secondary','padding'];
-  for(const width of widths){
-   const states=results.filter(result=>result.width===width&&result.signature);
+  for(const [width,mobile] of [...widths.map(width=>[width,false] as const),...mobileWidths.map(width=>[width,true] as const)]){
+   const states=results.filter(result=>result.width===width&&!!result.mobile===mobile&&result.signature);
    for(const key of keys){
     const values=states.map(result=>result.signature![key]).filter((value):value is string=>!!value);
     if(values.length<3)continue;
@@ -256,22 +280,22 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
     }
    }
   }
-  const lines=['# UI window audit','','| window | width | findings | accepted |','|---|---|---|---|',...results.map(result=>`| ${result.window} | ${result.width} | ${result.findings.length} | ${result.accepted.length} |`),''];
+  const lines=['# UI window audit','','| window | width | findings | accepted |','|---|---|---|---|',...results.map(result=>`| ${result.window} | ${result.width}${result.mobile?'m':''} | ${result.findings.length} | ${result.accepted.length} |`),''];
   for(const result of results.filter(result=>result.findings.length)){
-   lines.push(`## ${result.window} @ ${result.width}px`);
+   lines.push(`## ${result.window} @ ${result.width}px${result.mobile?' (mobile shell)':''}`);
    for(const finding of result.findings)lines.push(`- **${finding.kind}** \`${finding.element}\` "${finding.text}" — ${finding.detail}`);
    lines.push('');
   }
-  lines.push('## Design tokens per window','','| window | width | '+keys.join(' | ')+' |','|---|---|'+keys.map(()=>'---|').join(''),...results.filter(result=>result.signature).map(result=>`| ${result.window} | ${result.width} | ${keys.map(key=>result.signature![key]||'—').join(' | ')} |`),'');
+  lines.push('## Design tokens per window','','| window | width | '+keys.join(' | ')+' |','|---|---|'+keys.map(()=>'---|').join(''),...results.filter(result=>result.signature).map(result=>`| ${result.window} | ${result.width}${result.mobile?'m':''} | ${keys.map(key=>result.signature![key]||'—').join(' | ')} |`),'');
   const unmocked=[...new Set(results.flatMap(result=>result.unmocked.map(path=>result.window+': '+path)))];
   if(unmocked.length)lines.push('## Unmocked requests','',...unmocked.map(line=>'- '+line));
   const alerts=[...new Set(results.flatMap(result=>result.alerts.map(text=>result.window+': '+text)))];
   if(alerts.length)lines.push('','## Error notices shown (fixture gaps or real states)','',...alerts.map(line=>'- '+line));
   await writeFile(`${outDir}/report.json`,JSON.stringify(results,null,1));
   await writeFile(`${outDir}/report.md`,lines.join('\n'));
-  const summary=results.filter(result=>result.findings.length).map(result=>`${result.window}@${result.width}: ${result.findings.length}`);
+  const summary=results.filter(result=>result.findings.length).map(result=>`${result.window}@${result.width}${result.mobile?'m':''}: ${result.findings.length}`);
   console.log(`ui audit: ${results.length} window states, ${results.reduce((sum,result)=>sum+result.findings.length,0)} findings`+(summary.length?'\n'+summary.join('\n'):''));
   expect(results.length).toBeGreaterThan(0);
-  expect(results.flatMap(result=>result.findings.map(finding=>`${result.window}@${result.width} ${finding.kind} ${finding.element} "${finding.text}"`))).toEqual([]);
- },900_000);
+  expect(results.flatMap(result=>result.findings.map(finding=>`${result.window}@${result.width}${result.mobile?'m':''} ${finding.kind} ${finding.element} "${finding.text}"`))).toEqual([]);
+ },1_800_000);
 });

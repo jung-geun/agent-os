@@ -1,0 +1,29 @@
+/* The conversation header on the mobile shell (agent-chat-header.tsx): title, then where the conversation lives and its state; icon tools. */
+/* A grid: ☰ beside everything; the title shares its row with the tools; the channel line below runs under the tools as well. */
+.chat-main-head[data-layout="mobile"] {display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"list crumb crumb" "list title tools" "list meta meta";align-items:center;gap:0 4px;min-height:54px;box-sizing:border-box;padding:4px 6px 5px 8px}
+.chat-main-head[data-layout="mobile"] .chat-list-toggle {grid-area:list;align-self:center;justify-content:center;min-width:40px;min-height:40px;padding:0;border:0;background:transparent;font-size:18px}
+.chat-main-head[data-layout="mobile"] .chat-main-title {display:contents}
+.chat-main-head[data-layout="mobile"] .chat-main-title h1 {grid-area:title;min-width:0;font-size:15px;line-height:1.35}
+.chat-main-head[data-layout="mobile"] .chat-crumb {grid-area:crumb;flex-basis:auto}
+.chat-main-head[data-layout="mobile"] .chat-main-meta {grid-area:meta;align-self:start}
+/* With a channel/state line the title sits at the bottom of the tools' row, right above it. */
+.chat-main-head[data-layout="mobile"]:has(.chat-main-meta) .chat-main-title h1 {align-self:end}
+.chat-main-meta {display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:1.35}
+.chat-main-meta .chat-pill {padding:0 6px;font-size:10.5px;line-height:1.6}
+.chat-main-source {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#3c46b0;font-weight:600}
+.chat-main-head[data-layout="mobile"] .chat-main-tools {grid-area:tools;flex:none;flex-wrap:nowrap;gap:0;margin-left:0}
+.chat-main-head[data-layout="mobile"] .chat-tool-icon {position:relative;display:inline-flex;align-items:center;justify-content:center;gap:2px;min-width:40px;height:40px;padding:0 6px;border:0;border-radius:8px;background:transparent;color:#33475b;cursor:pointer}
+.chat-main-head[data-layout="mobile"] .chat-tool-icon:hover,.chat-main-head[data-layout="mobile"] .chat-tool-icon[aria-pressed="true"] {background:#eaf1fb;color:#0d4fae}
+.chat-tool-count {font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
+.chat-main-head[data-layout="mobile"] .chat-tool-icon .chat-dot {position:absolute;top:6px;left:5px;width:6px;height:6px}
+
+/* The session list as a sheet over the conversation (where the chat is narrow enough to fold it): wide, dimmed behind, closes on ✕, a tap outside or Escape. */
+.chat-sidebar-close,.chat-list-backdrop {display:none}
+@container app-window (max-width:759px) {
+ .web-desktop[data-shell="mobile"] .agent-chat .chat-sidebar {width:min(440px,88%);box-shadow:8px 0 28px #0b1f3340}
+ .web-desktop[data-shell="mobile"] .agent-chat[data-list="open"] .chat-sidebar-close {display:inline-grid;place-items:center;flex:none;width:40px;height:40px;margin:-6px -6px -6px 0;padding:0;border:0;border-radius:8px;background:transparent;color:#33475b;font-size:16px;cursor:pointer}
+ .web-desktop[data-shell="mobile"] .agent-chat .chat-sidebar-close:hover {background:#e3ebf5}
+ .web-desktop[data-shell="mobile"] .agent-chat .chat-sidebar>header>div {gap:10px}
+ .web-desktop[data-shell="mobile"] .agent-chat .chat-sidebar>header>div>strong {margin-right:auto}
+ .web-desktop[data-shell="mobile"] .chat-list-backdrop {display:block;position:absolute;inset:0;z-index:6;width:100%;height:100%;margin:0;padding:0;border:0;border-radius:0;background:#0b1f335c;cursor:default}
+}

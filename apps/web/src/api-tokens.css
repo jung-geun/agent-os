@@ -26,7 +26,7 @@ tr[data-state=revoked] .cell-title,tr[data-state=expired] .cell-title{text-decor
 .api-token-example-head h4{margin:0}
 .api-token-code{margin:0;padding:8px 10px;border-radius:6px;background:#f4f7fa;border:1px solid var(--border);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto}
 .api-token-notes{margin:12px 0 0;padding-left:20px;display:grid;gap:6px;line-height:1.55}
-@container app-window (max-width:760px){.api-token-section .table-stack-early caption,.api-tokens .table-stack-early caption{display:block;text-align:left}}
+@container app-window (max-width:900px){.api-token-section .table-stack-early caption,.api-tokens .table-stack-early caption{display:block;text-align:left}}
 @media(forced-colors:active){.api-token-risk,.api-token-issued,.api-token-warning,.api-token-code{border-color:CanvasText;background:Canvas;color:CanvasText}}
 .api-token-scope{white-space:nowrap}
 .api-token-counters,.api-token-models{display:block;color:var(--muted);overflow-wrap:anywhere}

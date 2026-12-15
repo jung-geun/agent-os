@@ -1,0 +1,24 @@
+/* The composer's + menu (composer-plus-menu.tsx). The frame is .chat-popover; rows, padding and type match the model picker (.chat-model-picker). */
+.chat-plus-menu{width:min(280px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto;box-sizing:border-box}
+.chat-plus-menu ul{margin:0;padding:0;list-style:none}
+.chat-plus-menu section{margin-top:2px;padding:2px 0;border-top:1px solid #f0f2f4}
+.chat-plus-menu h3{margin:8px 8px 2px;font-size:11.5px;font-weight:600;color:#4a5664}
+.chat-plus-menu li button{display:flex;align-items:center;gap:8px;width:100%;min-height:30px;margin:0;padding:7px 8px;box-sizing:border-box;border:0;border-radius:8px;background:none;color:inherit;font-family:inherit;font-size:13px;text-align:left;cursor:pointer}
+.chat-plus-menu li button:hover:enabled,.chat-plus-menu li button:focus-visible{background:#f3f5f7}
+.chat-plus-menu li button:focus-visible{outline:2px solid #1266dc;outline-offset:-2px}
+.chat-plus-menu li button:disabled{color:#a6b0ba;cursor:default}
+.chat-plus-menu li button svg{flex:none;color:#4a5664}
+.chat-plus-menu li button:disabled svg{color:inherit}
+.chat-plus-menu li button span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-plus-menu li button small{flex:none;color:#5f6b78;font-size:11.5px;white-space:nowrap}
+.chat-plus-menu li button:disabled small{color:#8b96a2}
+.chat-plus-menu li button[aria-checked="true"]{background:#eef4fb}
+.chat-plus-menu li button[aria-checked="true"] svg,.chat-plus-menu li button[aria-checked="true"] small{color:#1d4ed8}
+.chat-plus-menu li button[data-recording]{color:#b42318}
+.chat-plus-menu li button[data-recording] svg{color:#b42318}
+.chat-plus-error{display:block;margin:2px 8px 4px;color:#a12d2d;font-size:12px}
+:where([data-color-scheme="dark"]) .chat-plus-menu section{border-top-color:#343a42}
+:where([data-color-scheme="dark"]) .chat-plus-menu li button:hover:enabled,:where([data-color-scheme="dark"]) .chat-plus-menu li button:focus-visible{background:#2c3137}
+:where([data-color-scheme="dark"]) .chat-plus-menu li button:disabled{color:#7d8791}
+:where([data-color-scheme="dark"]) .chat-plus-menu li button[aria-checked="true"] svg,:where([data-color-scheme="dark"]) .chat-plus-menu li button[aria-checked="true"] small{color:#8cb9f0}
+:where([data-color-scheme="dark"]) .chat-plus-menu li button[data-recording],:where([data-color-scheme="dark"]) .chat-plus-menu li button[data-recording] svg{color:#ffb4ab}

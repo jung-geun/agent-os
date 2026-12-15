@@ -30,7 +30,7 @@
 .usage-spark-line{fill:none;stroke-width:1.6;vector-effect:non-scaling-stroke;stroke:currentColor}
 .usage-spark-area{stroke:none;fill:currentColor;opacity:.12}
 .usage-spark .tone-cost{color:var(--usage-cost)}.usage-spark .tone-ok{color:var(--usage-ok)}.usage-spark .tone-output{color:var(--usage-output)}.usage-spark .tone-read{color:var(--usage-read)}.usage-spark .tone-failed{color:var(--usage-failed)}
-.usage-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:1px;margin:0;border:1px solid var(--border);border-radius:8px;background:var(--border);overflow:hidden}
+.usage-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:1px;margin:0;border:1px solid var(--border);border-radius:8px;background:var(--border);overflow:hidden}
 .usage-fact{padding:10px 14px;background:var(--surface);min-width:0}
 .usage-fact dt{color:var(--muted);font-size:12px;font-weight:600}
 .usage-fact dd{margin:2px 0 0;font-size:16px;font-weight:600;color:#1d2c3c}

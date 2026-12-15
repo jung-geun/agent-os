@@ -2,12 +2,12 @@ import {useCallback,useEffect,useLayoutEffect,useId,useMemo,useRef,useState,type
 import {keepPreviousData,useQuery,useQueryClient} from '@tanstack/react-query';
 import {Navigate} from 'react-router';
 import {z} from 'zod';
-import {nativeAttachmentLimits,NativeSession,NativeSessionSummary,NativeSideAnswer,NativeStatus,nativeCommands,parseNativeCommand,type NativeOrigin,type NativeUsages} from '@agent-os/contracts/native-agent';
+import {nativeAttachmentLimits,NativeSession,NativeSessionSummary,NativeSideAnswer,NativeStatus,nativeCommands,parseNativeCommand,type NativeUsages} from '@agent-os/contracts/native-agent';
 import {api,ApiError} from './api.ts';
 import {useWebDesktop,useWebWindow} from './web-desktop-context.tsx';
 import {ErrorNotice} from './agent-ui.tsx';
 import {messageOf} from './agent-chat-settings.tsx';
-import {liveLabels,useNativeSession} from './agent-chat-session.ts';
+import {useNativeSession} from './agent-chat-session.ts';
 import {AgentMessage,Avatar,Markdown,OwnerMessage,roleNames,StatePill,TodoDock,type LiveAnswers} from './agent-chat-message.tsx';
 import {collectSources,composerRoute,isLiveState,originDetails,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount} from './agent-chat-model.ts';
 import {ChatSidePanel,sideViews,type SideView} from './agent-chat-panel.tsx';
@@ -15,11 +15,12 @@ import {subAgentTitle,subAgentViews,taskSummary,visibleSubsessions} from './agen
 import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
 import {ComposerControls} from './agent-chat-status.tsx';
 import {useRunUsage} from './agent-chat-run-status.tsx';
-import {ExportMenu} from './agent-chat-export.tsx';
+import {ChatHeader} from './agent-chat-header.tsx';
 import {UsagesView} from './agent-chat-usages.tsx';
 import {AttachmentTray,useAttachments,useDropZone} from './agent-chat-attachments.tsx';
 import {RecordingBar,useRecorder} from './agent-chat-voice.tsx';
 import {useVoiceCall,VoiceCallBar,VoiceCallButton} from './voice-call.tsx';
+import {ComposerPlusMenu} from './composer-plus-menu.tsx';
 import {NextInputSuggestions} from './next-input-suggestions.tsx';
 import {PermissionModeChip} from './permission-mode-chip.tsx';
 import {resumableRunId} from './agent-chat-resume-model.ts';
@@ -216,30 +217,12 @@ function AgentChat(){
  // The permission mode chip, between the model and the context ring.
  const modeSlot:ReactNode=<PermissionModeChip sessionId={sessionId}/>;
  return <div className="agent-chat" ref={side.root} data-side={side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
-  <SessionSidebar items={items} prompts={prompts} loading={sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} onSettings={()=>side.show('settings')} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}}/>
+  <SessionSidebar items={items} prompts={prompts} loading={sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} onSettings={()=>side.show('settings')} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}/>
   {dashboard&&<section className="chat-main" aria-label="대시보드"><AgentDashboard onOpen={open} onClose={()=>setDashboard(false)}/></section>}
   <section className="chat-main" aria-label="에이전트 대화" hidden={dashboard||undefined}>
-   <header className="chat-main-head">
-    <button type="button" className="chat-icon-button chat-list-toggle" aria-label="세션 목록" onClick={()=>setListOpen(value=>!value)}>☰</button>
-    <div className="chat-main-title">
-     {parentSessionId&&<button type="button" className="chat-crumb" onClick={()=>open(parentSessionId)}>‹ {parent?.title??'상위 세션'}</button>}
-     <h1>{title?(subsession&&subRole&&subRole!=='main'?roleNames[subRole]+' · '+subAgentTitle(title,roots[0]?.run.prompt):title):sessionId?'세션':'새 세션'}</h1>{current&&<StatePill state={current.lastState}/>}{(current??loaded)?.channel==='discord'&&<OriginBadge origin={(current??loaded)?.origin}/>}
-    </div>
-    <div className="chat-main-tools">
-     {/* The live connection is not labelled (a working stream is the normal state); a lost one is announced and offers a reconnect. */}
-     {sessionId&&<span className="chat-sr" role="status">{live==='lost'?liveLabels.lost:''}</span>}
-     {sessionId&&live==='lost'&&<button type="button" className="chat-link-button" title="실시간 연결이 끊겼습니다" onClick={reconnect}>다시 연결</button>}
-     {sessionId&&!subsession&&<ExportMenu sessionId={sessionId}/>}
-     {/* Each button shows its own view in the side panel, pressed while it is shown; pressed again it closes the panel. */}
-     <button type="button" className="chat-icon-button" aria-controls="chat-side-panel" aria-pressed={side.view==='sources'} title="출처" onClick={toggleSources}>출처{sourceCount(allSources)>0&&<span className="chat-count">{sourceCount(allSources)}</span>}</button>
-     <button type="button" className="chat-icon-button chat-tasks-button" aria-controls="chat-side-panel" aria-pressed={side.view==='tasks'} data-live={tally.live>0||undefined} title={tally.total?`하위 에이전트 ${tally.total}개${tally.live?` · ${tally.live}개 작업 중`:''}`:'하위 에이전트 작업 목록'} onClick={()=>side.toggle('tasks')}>
-      {tally.live>0&&<i className="chat-dot" aria-hidden="true"/>}태스크{tally.total>0&&<span className="chat-count">{tally.total}</span>}{tally.live>0&&<span className="chat-sr"> ({tally.live}개 작업 중)</span>}
-     </button>
-     <button type="button" className="chat-icon-button chat-side-toggle-button" aria-label="세션 정보" aria-pressed={side.view==='session'} aria-controls="chat-side-panel" title="세션 정보 (환경·설정·도구·변경 사항)" onClick={()=>side.toggle('session')}>
-      <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M12.5 3.5v13"/>{side.view==='session'&&<path d="M13 4h3.5v12H13z" fill="currentColor" stroke="none" opacity=".35"/>}</svg>
-     </button>
-    </div>
-   </header>
+   <ChatHeader title={title?(subsession&&subRole&&subRole!=='main'?roleNames[subRole]+' · '+subAgentTitle(title,roots[0]?.run.prompt):title):sessionId?'세션':'새 세션'} state={current?.lastState} channel={(current??loaded)?.channel==='discord'?{origin:(current??loaded)?.origin}:null}
+    crumb={parentSessionId?{title:parent?.title??'상위 세션',open:()=>open(parentSessionId)}:null} sessionId={sessionId} subsession={subsession} live={live} reconnect={reconnect}
+    sideView={side.view} sources={sourceCount(allSources)} tasks={tally} onSources={toggleSources} onTasks={()=>side.toggle('tasks')} onSession={()=>side.toggle('session')} listOpen={listOpen} setListOpen={setListOpen}/>
    <ErrorNotice error={status.error??(loadError?new Error(loadError):null)}/>
    {actionError&&<p role="alert" className="chat-banner">{actionError}</p>}
    {notice&&<p role="status" className="chat-banner">{notice}</p>}
@@ -257,14 +240,11 @@ function AgentChat(){
  </div>;
 }
 
-/** Where a chat-channel conversation lives, as a small badge; the tooltip gives the server, channel, user and their ids. */
-export function OriginBadge({origin}:{origin:NativeOrigin|null|undefined}){
- const details=originDetails(origin);
- return <span className="chat-origin" title={details}>{originLabel(origin)}</span>;
-}
+/** The channel badge moved to the header module with the header; kept here for existing imports. */
+export {OriginBadge} from './agent-chat-header.tsx';
 
 /** Main sessions, newest first, each with the sub-sessions its agent started (oldest first) nested under it. */
-function SessionSidebar({items,prompts,loading,selectedId,nowMs,status,onPick,onSettings,dashboard,onDashboard}:{items:NativeSessionSummary[];prompts:ReadonlyMap<string,string>;loading:boolean;selectedId:string|null;nowMs:number;status:NativeStatus|undefined;onPick:(id:string|null)=>void;onSettings:()=>void;dashboard:boolean;onDashboard:()=>void}){
+function SessionSidebar({items,prompts,loading,selectedId,nowMs,status,onPick,onSettings,dashboard,onDashboard,onClose}:{items:NativeSessionSummary[];prompts:ReadonlyMap<string,string>;loading:boolean;selectedId:string|null;nowMs:number;status:NativeStatus|undefined;onPick:(id:string|null)=>void;onSettings:()=>void;dashboard:boolean;onDashboard:()=>void;onClose:()=>void}){
  const subsessions=useMemo(()=>{
   const map=new Map<string,NativeSessionSummary[]>();
   for(const item of items)if(item.parentSessionId)map.set(item.parentSessionId,[...map.get(item.parentSessionId)??[],item]);
@@ -274,7 +254,7 @@ function SessionSidebar({items,prompts,loading,selectedId,nowMs,status,onPick,on
  const mains=items.filter(item=>item.parentSessionId===null);
  return <nav className="chat-sidebar" aria-label="세션 목록">
   <header>
-   <div><strong>AgentOS 에이전트</strong><span className="chat-ready" data-ready={status?status.blocker===null:undefined}>{status?status.blocker===null?'준비됨':'설정 필요':'확인 중'}</span></div>
+   <div><strong>AgentOS 에이전트</strong><span className="chat-ready" data-ready={status?status.blocker===null:undefined}>{status?status.blocker===null?'준비됨':'설정 필요':'확인 중'}</span>{/* Shown only where the list is a sheet over the conversation (mobile shell, agent-chat-header.css). */}<button type="button" className="chat-sidebar-close" aria-label="세션 목록 닫기" onClick={onClose}>✕</button></div>
    <button type="button" className="chat-new" onClick={()=>onPick(null)} aria-current={selectedId===null&&!dashboard}>＋ 새 세션</button>
    <button type="button" className="chat-dashboard-button" aria-pressed={dashboard} onClick={onDashboard}>대시보드</button>
   </header>
@@ -442,10 +422,8 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
   {call.error&&<p role="alert" className="chat-error chat-call-error">{call.error} <button type="button" className="chat-link-button" onClick={call.clearError}>닫기</button></p>}
   {!call.error&&call.note&&<p role="status" className="chat-call-note">{call.note}</p>}
   {call.active?<VoiceCallBar call={call}/>:<div className="chat-composer-box">
-   {/* Commands appear only once "/" is typed; "+" adds pictures and files (also by pasting, or dropping them anywhere on the chat). */}
-   <button type="button" className="chat-composer-icon" title={'사진·파일 첨부 (한 번에 '+nativeAttachmentLimits.perMessage+'개까지 · 끌어다 놓아도 됩니다)'} aria-label="사진·파일 첨부" disabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} onClick={()=>picker.current?.click()}>
-    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 4v12M4 10h12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>
-   </button>
+   {/* Commands appear only once "/" is typed; "+" opens the menu of attachments and voice (pictures and files also by pasting, or dropping them anywhere on the chat). */}
+   <ComposerPlusMenu sessionId={sessionId} recorder={recorder} attachDisabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} recordDisabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} onAttach={()=>picker.current?.click()} onSession={id=>onLiveSession?.(id)}/>
    <input ref={picker} type="file" hidden multiple onChange={event=>{if(event.target.files)pictures.add(Array.from(event.target.files));event.target.value='';}}/>
    <textarea ref={field} rows={1} maxLength={32000} value={draft} disabled={sending} aria-label="에이전트에게 보낼 지시" title="Enter 보내기 · Shift+Enter 줄바꿈"
     role="combobox" aria-autocomplete="list" aria-expanded={suggestions.length>0} aria-controls={suggestions.length?list:undefined} aria-activedescendant={suggestions.length?optionId(suggestions[current]!.name):undefined}
@@ -453,10 +431,10 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
     onChange={event=>{onDraft(event.target.value);setActive(0);}} onKeyDown={keys}
     onPaste={event=>{const files=Array.from(event.clipboardData.files);if(files.length){event.preventDefault();pictures.add(files);}}}/>
    <div className="chat-composer-actions">
-    {/* Empty: the voice call (a long press or ⌃ opens the voice menu). With text or attachments: the send button, whose label says what a
+    {/* Empty: the voice call (recording, spoken answers and the settings are in the + menu). With text or attachments: the send button, whose label says what a
         press does now: send, add to the run in progress, run a command or retry the same request. */}
     {empty
-     ?<VoiceCallButton call={call} recorder={recorder} sessionId={sessionId} disabled={blocked||recorder.state!=='idle'} recordDisabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} onSession={id=>onLiveSession?.(id)}/>
+     ?<VoiceCallButton call={call} disabled={blocked||recorder.state!=='idle'}/>
      :<button type="submit" className="chat-send" disabled={route==='side'?asking:sending||pending||blocked&&!command||!draft.trim()&&!withPictures} aria-label={route==='side'?'곁가지로 묻기':sending?'보내는 중':uncertain?'다시 보내기':command?'명령 실행':busy?'진행 중인 작업에 지시 추가':'보내기'} title={route==='side'?'곁가지로 묻기 · 대화 기록에 남지 않습니다 (Enter)':sending?'보내는 중':uncertain?'다시 보내기':command?'명령 실행':busy?'진행 중인 작업에 바로 반영 (Enter)':'보내기 (Enter)'}>
       {sending||route==='side'&&asking?<span className="chat-send-spinner" aria-hidden="true"/>:<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M10 15.5V4.5M5 9.5l5-5 5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
      </button>}

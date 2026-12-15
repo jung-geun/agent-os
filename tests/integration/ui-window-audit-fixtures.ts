@@ -464,6 +464,9 @@ export const auditWindows:AuditWindow[]=[
  {id:'task-console-resume',path:'/task-console',prepare:pickResumeSession},
  {id:'task-console-resume-note',path:'/task-console',prepare:async page=>{await pickResumeSession(page);await page.getByRole('button',{name:'메모 추가'}).first().click({timeout:5000});await page.getByLabel(/에이전트에게 남길 메모/).fill('테스트만 다시 돌리고 마무리해 줘');await page.waitForTimeout(300);}},
  {id:'task-console-settings',path:'/task-console',prepare:async page=>{await clickTab('세션 정보','button')(page);await page.getByRole('button',{name:'에이전트 설정 열기'}).click({timeout:5000});await page.waitForTimeout(700);}},
+ // The composer's + menu (attach and the voice items) and the permission-mode popover open.
+ {id:'task-console-plus-menu',path:'/task-console',prepare:async page=>{await page.getByRole('button',{name:'첨부·음성 메뉴'}).click({timeout:5000});await page.getByRole('menu',{name:'첨부·음성'}).waitFor({timeout:5000});await page.waitForTimeout(300);}},
+ {id:'task-console-mode-menu',path:'/task-console',prepare:async page=>{await page.getByRole('button',{name:/^권한 모드/}).click({timeout:5000});await page.locator('.perm-mode-menu:popover-open').waitFor({timeout:5000});await page.waitForTimeout(300);}},
  {id:'model-connections',path:'/model-connections'},
  // 프로바이더 추가: Gemini opens on its API key tab with the terms-risk kinds disabled; then its CLI 실행 slot, and a Claude subscription login.
  {id:'model-connections-api',path:'/model-connections',prepare:clickTab('Gemini (Google)','button')},

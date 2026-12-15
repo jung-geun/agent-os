@@ -1,6 +1,6 @@
 # 오케스트레이터와 에이전트 나누기 (메인 · 서브 · 태스크(프로젝트) 오케스트레이터)
 
-> 상태: **설계 문서** (2026-12-15). **O1(최소 상주)은 구현됨** — §12. O2 이후는 아직 설계입니다. 현재 구조 설명에는 작업 사본(agentos-next)의 `파일:행` 근거를 달았습니다.
+> 상태: **설계 문서** (2026-12-15). **O1(최소 상주)·O2(깨우기·분리)는 구현됨** — §12, §13. O3 이후는 아직 설계입니다. 현재 구조 설명에는 작업 사본(agentos-next)의 `파일:행` 근거를 달았습니다.
 > `native-agent.ts`는 조사 중에도 다른 작업으로 바뀌고 있어 행 번호가 ±몇 줄 밀릴 수 있습니다. 그래서 함수 이름도 함께 적었습니다.
 > 함께 읽을 문서: [guest-safety.md](guest-safety.md)(실행 역할), [native-prompt.md](native-prompt.md)(프롬프트 예산),
 > [settings-everywhere.md](settings-everywhere.md)(설정 등급), [discord-forum.md](discord-forum.md)(형제 게시물),
@@ -451,3 +451,49 @@ O1에서 정한 것:
 - 하달 결과: 하달 런이 끝나면 하달을 끝내고(또는 `project_report kind:done`) 메인 대화에 알림 — 메인 런이 돌고 있으면 steer, 아니면 기록된 알림 + 다음 런이 읽음. question/escalation은 메인 대화를 깨움.
 
 O1에서 뺀 것(다음 단계): 실행 슬롯 분리 `maxProjectRuns`·런 종료 시 작업자 분리·완료 시 재기동(O2), 예산 판정(D5로 표시만, O3), 정기 점검 자동화(O4), Discord 프로젝트 텍스트 채널·작업자 포럼 게시물(D4, O5 — 데이터 모델 `channels`도 O5에서), 서브 오케스트레이터·handsOn(O6), 리뷰 게이트·작업자 연결 분리(O7), CLI·Telegram/Slack(O8), Vault `proj-<slug>` 기본 범위(값은 저장, 메모리 도구 기본값 변경은 후속), 백로그 `project_backlog`, 프로젝트 상세 화면(대화는 기존 에이전트 채팅으로 엶), `PATCH`·영구 삭제·트리·사용량 경로.
+
+## 13. 구현 상태: O2 깨우기·분리 (2026-12-15)
+
+§9 O2를 구현했습니다. 마이그레이션은 없습니다(상태는 기존 `native_runs`·`native_sessions.project_id`와 업그레이드 체크포인트 파일로 충분).
+
+| 부분 | 파일 | 내용 |
+|---|---|---|
+| 깨우기 | `apps/control/src/project-wake.ts` (새 파일) | `ProjectWake`: 부모 런 없이 끝난 작업자 결과를 대화별로 모음(디바운스 기본 2초, `projectWakeMs`) → 메시지 하나(`[AgentOS] 계기: 작업자 N개가 끝났습니다…`, 결과 앞부분·runId·아직 일하는 수, 8 KB 상한, "지시가 아님" 표시). 프로젝트가 active면 진행 중 런에 steer, 없으면 새 런(대기열), 이미 대기 런이 있으면 기록만(그 런이 읽음). paused/archived는 기록만. 깨운 런의 요청자 = 작업자를 시킨 런들의 요청자 중 최저(`inherited`; 프로젝트 대화는 console이라 기록 없는 요청자는 소유자로 셈), 요청자를 읽지 못하면 깨우지 않고 기록만 |
+| 슬롯 | `native-agent.ts` `startQueued` | 메인 런을 프로젝트 대화/일반 대화로 나눠 셈: 일반 `maxConcurrentMainRuns` 4 그대로, 프로젝트 `orchestrator.maxProjectRuns`(기본 2, 1~8). 전역 `maxActiveAgents` 24는 공유 |
+| 분리 | `native-agent.ts` `execute` | 프로젝트 대화의 런이 끝나도 자식(작업자)을 멈추지 않음. 예외: 런이 취소됨(사용자 중지·일시정지), Control 종료, 업그레이드 중단(`upgrade_suspended`: 기존처럼 이어가기 런에 목록으로 알림) |
+| 완료 알림 | `native-agent.ts` `noticeChildDone`→`workerDone` | 부모 런이 듣지 않는 작업자가 끝나면 `ProjectWake`로. 부모가 살아 있는데 취소·중단된 자식, 지금 `wait_agent`로 기다리는 런이 있는 작업자는 제외 |
+| 이전 런의 작업자 | `childTools` | 프로젝트 오케스트레이터는 `wait_agent`/`cancel_agent`로 같은 대화의 모든 작업자에 접근, `list_agents`·4분 상태 요약에 이전 런의 작업 중인 작업자 포함. `ask_user wait:true`·체크포인트가 작업자를 기다리지 않음 |
+| 작업자 한도(D3) | `spawn_agent`, `native-resume.ts` | 살아 있는 작업자 수(런 경계 무관)로 셈 — spawn과 하위 에이전트 이어가기(`workerRoom`) 모두 |
+| 재시작 | `native-agent.ts` `drainForRestart`/`resumeAfterRestart`/`start`/`projectsReady` | 업그레이드: 모은 깨우기를 체크포인트 전에 보냄, 부모 없이 일하다 멈춘 작업자를 체크포인트 `workers`에 저장 → 재시작 뒤 같은 하위 세션에서 자동 이어가기(시킨 런의 요청자로) → 끝나면 깨움. 이어가지 못하면·프로젝트가 active가 아니면 "중단됨" 알림. 일반 재시작/크래시: `restart_interrupted`로 끝난 작업자 중 이어가지 않았고 그 뒤 오케스트레이터가 돈 적 없는 것(24시간 안)을 `installProjects`→`projectsReady` 때 "재시작으로 중단, resume_agent로 이어가세요"로 깨움(알림 자체가 대화의 런이라 다음 시작 때 반복 안 함) |
+| 일시정지·보관 | `projects.ts` `setState` | 진행 런 취소 + 작업자도 취소(`cancelWorkers`, O1까지 런과 함께 멈추던 것과 같음). 깨우지 않고 결과는 기록만 |
+| 이어가기 보고 | `native-resume.ts` | 부모 없이 이어서 실행한 하위 에이전트: 프로젝트 대화면 기존 "기록된 알림" 대신 깨우기 경로(`ownsReport`) |
+| 프롬프트 | `projects.ts` `promptFor` | 프로젝트 블록에 한 문장: 작업자는 런이 끝나도 계속, 끝나면 결과와 함께 다시 시작되니 맡긴 뒤 기다리지 말고 끝내라 |
+| 설정 | `project-setting-rows.ts` | `orchestrator.maxProjectRuns` 행(1~8, 2 초과는 확인 필요). `ProjectList.settings` 계약은 바꾸지 않음(웹 표시 없음) |
+
+O2에서 뺀 것: 프로젝트 대기열 10·시간당 12 런·정기 점검 건너뛰기(W5의 나머지, O4 정기 점검과 함께), 하달 체인 깊이. 디바운스 창(2초) 안에 Control이 죽으면 그 결과는 깨우기에 실리지 않음(작업자 결과 자체는 하위 세션에 남음).
+
+## 14. 구현 상태: O5 Discord 프로젝트 채널과 `<채널>-task` 작업 포럼 (2026-12-15)
+
+§11 D4와 소유자 추가 요구("`agent os` 프로젝트 채널이 있으면 `{}-task` 포럼을 자동으로 만들어 거기서 스레드를 관리")대로 구현했습니다. §6.5의 "전용 프로젝트 포럼 게시물 = 프로젝트" 안은 쓰지 않습니다.
+
+| 부분 | 파일 | 내용 |
+|---|---|---|
+| 저장 | `packages/db/migrations/0041_project_channels.sql` | `projects.discord_guild_id/channel_id/forum_id/forum_problem`(denied·unsupported·deleted), 채널 id 유일 |
+| 계약 | `packages/contracts/src/projects.ts` | `Project.discord {guildId,channelId,forumId,forumProblem}`(null: 연결 안 됨), `discordChannel` 입력(`<채널 id>`·`new[:서버[:카테고리]]`·`none`), 도구 `update` |
+| 프로젝트 측 | `apps/control/src/project-discord.ts` | `ProjectDiscordLinks`: 연결/해제(소유자·관리자), 접근 판정, 포럼 상태 저장, 채널 삭제 시 해제 |
+| Discord 측 | `apps/control/src/discord-projects.ts` | 포럼 찾기/만들기(`findOrCreateTaskForum`), 새 비공개 채널(`createProjectChannel`), 안내 문구, `DiscordTaskForums`(연결·READY마다 확인, 삭제·이름 변경 추적) |
+| 통합 | `discord-channel.ts`(`connectProjects`), `native-channel.ts`(`subscribe?`), `project-tools.ts`, `projects-routes.ts`(`POST /api/projects/:id/discord`), `main.ts`, `project-setting-rows.ts`(`projects.discordTaskForum`), 웹 `projects.tsx` | |
+
+동작:
+- **연결 = 세션 바인딩**: 프로젝트 대화 세션을 `channel='discord', external_ref=<채널 id>`로 옮깁니다(`/resume`이 세션을 채널에 묶는 것과 같은 규칙, 그 채널의 이전 대화는 `#archived:`로 분리되어 웹에 남음). 그래서 채널 메시지·답·중간 응답·질문 카드·재시작 이어가기·제목이 기존 Discord 경로 그대로 그 채널로 갑니다. 해제하면 `console`로 돌아갑니다. `native-agent.ts`는 바꾸지 않았습니다.
+- **채널**: 허용 채널 목록과 상관없이 멘션 없이 대화(연결 자체가 소유자·관리자의 선택). 허용 사용자 + 프로젝트 `access`(관리자=manager, 그 외 허용 사용자=member) + 상태(일시정지·보관이면 거절)를 함께 봅니다. guest(`discord.guestAccess`)는 프로젝트 채널·게시물에서 무시합니다(다른 채널의 guest 규칙은 그대로). `/new`·`/sessions`·세션 바꾸는 `/resume`은 거절(`/resume <메모>` 이어가기는 허용).
+- **포럼 `<채널 이름>-task`**: 같은 카테고리에서 이름으로 찾고(대소문자 무시), 없으면 `POST /guilds/{g}/channels type 15`로 만듭니다: 채널의 권한 덮어쓰기 복사(비공개 자물쇠 유지) + AgentOS 태그. 봇이 가진 권한 밖 비트가 있어 403이면 초대 권한 비트만 남겨 한 번 더(View Channel deny는 유지). 시점: 연결할 때, Discord 연결(READY)마다. 이미 있으면 확인만(중복 생성 없음).
+- **작업자** = 포럼의 게시물(기존 보드 구조: 제목 `⚡/✅/❌/❓ 상태 · 제목`, 태그, 게시물 안 메시지로 steer, `/stop`·🛑). 프로젝트 채널 대화의 자식만 포럼으로 가고 다른 채널은 예전처럼 스레드.
+- **하달** = 포럼 게시물 하나(`⚡ 진행 중 · 하달 #xxxxxxxx · <첫 줄>`, 첫 메시지에 하달 본문). 그 실행의 진행·답이 그 게시물에, 채널에는 `📥 하달 작업 → <#게시물>` 한 줄. Discord 메시지가 아닌 계기(웹, 작업자 결과로 깨움, 자동화)로 시작된 실행은 채널에서 따라갑니다(`run.queued`에 `origin`이 없으면).
+- **사용자가 올린 게시물(설계 판단)**: 그 게시물을 **프로젝트 대화의 작업 스레드**로 받습니다. 게시물의 메시지는 `[AgentOS] 작업 포럼 게시물 "<제목>"(Discord <#id>)에 쓴 메시지입니다…` 머리말과 함께 프로젝트 대화로 가고, 그 실행의 진행·답·질문 카드는 그 게시물에, 작업자는 같은 포럼의 형제 게시물로. 이유: 오케스트레이터 하나가 프로젝트의 모든 결정을 일관되게 보고(D3), 게시물마다 별도 대화를 만들면 프로젝트 맥락·작업자 한도·하달 추적이 갈라지기 때문. 게시물 제목은 대화 제목으로 바꾸지 않고 상태 머리말만 붙입니다. 이미 다른 곳(채널·다른 게시물)에서 진행 중인 실행에 들어간 메시지는 "진행과 답은 <#…>에서 이어집니다"로 안내합니다.
+- **채널 이름 변경**: 포럼이 아직 AgentOS가 준 이름(`<옛 이름>-task`)이면 `<새 이름>-task`로 따라 바꾸고, 사람이 바꾼 포럼 이름은 그대로 둡니다. 어느 쪽이든 저장된 포럼 id로 계속 동작합니다.
+- **실패**: 403(채널 관리 없음)·400(커뮤니티 아닌 서버)·포럼 삭제(`CHANNEL_DELETE`)는 프로젝트 채널에 한 번만 안내(이유를 DB에 저장해 재시작 후에도 반복 안 함)하고 작업 게시물 없이 채널만으로 계속(작업자는 채널 스레드). 삭제된 포럼은 다음 재시작이나 재연결 때 다시 찾거나 만듭니다. 프로젝트 채널이 삭제되면 연결을 풀고 대화는 웹으로.
+- **새 채널(`new`)**: 슬러그 이름의 비공개 텍스트 채널(@everyone 보기 거부, 봇과 접근 범위의 Discord 사용자 — `members`면 허용 사용자 전부, 아니면 관리자 — 허용). 봇이 여러 서버에 있으면 `new:<서버 id>`.
+- Discord 권한: 초대 링크에 이미 있는 **채널 관리**(포럼·채널 생성, 포럼 이름 변경, 태그), 스레드 관리(게시물 이름), 메시지 보내기/스레드에서 보내기. 권한 덮어쓰기 복사에 역할 관리는 필요 없습니다(봇 권한 밖 비트는 빼고 다시 시도). 멘션 없이 대화하려면 Message Content Intent.
+
+O5에서 뺀 것: Discord `/project` 슬래시 명령, 프로젝트 상태 태그·생성 카드(§6.5), Telegram/Slack 매핑(O8), 작업자가 오케스트레이터 실행보다 오래 살 때(O2) 그 작업자 게시물의 최종 상태 갱신은 O2 병합 후 확인 필요.

@@ -1,9 +1,10 @@
-import {useId,useRef,useState,type KeyboardEvent,type ToggleEvent} from 'react';
+import {useId,useRef,useState,type KeyboardEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {z} from 'zod';
 import {PermissionMode,permissionModeInfo,permissionModes,type PermissionMode as Mode} from '@agent-os/contracts/permission-mode';
 import {api} from './api.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
+import {opening,placeAbove} from './agent-chat-status.tsx';
 import './permission-mode-chip.css';
 
 /*
@@ -15,15 +16,6 @@ import './permission-mode-chip.css';
 
 const ModeView=z.object({mode:PermissionMode,own:z.boolean().optional()});
 const settingsPath='/agent-settings/agentos-settings';
-
-/** Places the popover above the chip, left-aligned to it, kept inside the window (top layer: the chat's clipping never cuts it). */
-function placeAbove(event:ToggleEvent<HTMLElement>,buttonId:string){
- const button=document.getElementById(buttonId);
- if(event.newState!=='open'||!button)return;
- const box=button.getBoundingClientRect(),el=event.currentTarget;
- el.style.left=Math.max(8,Math.min(box.left,innerWidth-el.offsetWidth-8))+'px';
- el.style.bottom=(innerHeight-box.top+8)+'px';
-}
 
 /** The list inside the popover (also rendered on its own by tests). */
 export function PermissionModeMenu({current,own,isDefault,saving=false,error='',onPick,onOpenSettings}:{current:Mode|null;own?:boolean;/** No conversation yet: the choice is the default for new conversations. */isDefault:boolean;saving?:boolean;error?:string;onPick:(mode:Mode)=>void;onOpenSettings:(()=>void)|null}){
@@ -49,7 +41,7 @@ export function PermissionModeMenu({current,own,isDefault,saving=false,error='',
 
 export function PermissionModeChip({sessionId}:{sessionId:string|null}){
  const cache=useQueryClient(),desktop=useWebDesktop(),base=useId(),menu=useRef<HTMLDivElement>(null);
- const [saving,setSaving]=useState(false),[error,setError]=useState('');
+ const [saving,setSaving]=useState(false),[error,setError]=useState(''),[open,setOpen]=useState(false);
  const view=useQuery({queryKey:['native-agent','permission-mode',sessionId],queryFn:async()=>ModeView.parse(await api(sessionId?'/api/native-agent/sessions/'+sessionId+'/permission-mode':'/api/native-agent/permission-mode')),retry:false,refetchOnWindowFocus:false});
  const current=view.data?.mode??null,info=current?permissionModeInfo[current]:null;
  async function pick(mode:Mode){
@@ -71,13 +63,13 @@ export function PermissionModeChip({sessionId}:{sessionId:string|null}){
  };
  const openSettings=desktop?()=>{menu.current?.hidePopover();desktop.openApp('control-panel',settingsPath);}:null;
  return <>
-  <button type="button" id={base+'chip'} className="perm-mode-chip" data-mode={current??undefined} popoverTarget={base+'menu'} aria-haspopup="menu" disabled={!view.data}
-   aria-label={'권한 모드 '+(info?.label??'불러오는 중')+' · 바꾸기'} title={info?info.label+' — '+info.description+(sessionId?'':' (새 대화의 기본값)'):'권한 모드'}>
+  <button type="button" id={base+'chip'} className="perm-mode-chip" data-mode={current??undefined} popoverTarget={base+'menu'} aria-haspopup="menu" aria-expanded={open} disabled={!view.data}
+   aria-label={'권한 모드 '+(info?.label??'불러오는 중')+' · 바꾸기'} title={open?undefined:info?info.label+' — '+info.description+(sessionId?'':' (새 대화의 기본값)'):'권한 모드'}>
    <span>{info?.label??'권한'}</span>
    <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
   </button>
   <div ref={menu} id={base+'menu'} popover="auto" className="chat-popover perm-mode-menu" aria-label="권한 모드" onKeyDown={onKey}
-   onToggle={event=>{placeAbove(event,base+'chip');if(event.newState==='open'){setError('');(menu.current?.querySelector('button[aria-checked="true"]') as HTMLButtonElement|null)?.focus();}}}>
+   onToggle={event=>{placeAbove(event,base+'chip','left');setOpen(opening(event));if(opening(event)){setError('');(menu.current?.querySelector('button[aria-checked="true"]') as HTMLButtonElement|null)?.focus();}}}>
    <PermissionModeMenu current={current} own={view.data?.own} isDefault={!sessionId} saving={saving} error={error} onPick={mode=>void pick(mode)} onOpenSettings={openSettings}/>
   </div>
  </>;

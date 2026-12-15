@@ -21,6 +21,23 @@ export const ProjectAssignmentState=z.enum(['queued','working','done','failed','
 /** An absolute working directory (POSIX or Windows), without control characters. */
 export const ProjectWorkDir=z.string().trim().min(1).max(4096).refine(value=>/^(?:\/|[A-Za-z]:[\\/])/.test(value)&&!/[\0-\x1f]/.test(value),'작업 폴더는 절대 경로여야 합니다.');
 
+/**
+ * The project's Discord place (step O5, owner decision D4): the text channel its conversation talks in, and the forum
+ * "<channel>-task" where its workers and hand-overs get posts. `forumProblem`: why there is no forum (the bot may not create
+ * channels, the server cannot have forums, the forum was deleted); the project then works in its channel alone.
+ */
+export const DiscordSnowflake=z.string().regex(/^\d{5,25}$/,'Discord ID는 5~25자리 숫자입니다.');
+export const ProjectDiscordForumProblem=z.enum(['denied','unsupported','deleted']);
+export type ProjectDiscordForumProblem=z.infer<typeof ProjectDiscordForumProblem>;
+export const ProjectDiscord=z.object({guildId:DiscordSnowflake,channelId:DiscordSnowflake,forumId:DiscordSnowflake.nullable(),forumProblem:ProjectDiscordForumProblem.nullable()});
+export type ProjectDiscord=z.infer<typeof ProjectDiscord>;
+/**
+ * Which Discord channel a project talks in: a text channel id, `new` (the bot creates a private text channel named after the
+ * project; `new:<server id>` or `new:<server id>:<category id>` where the bot is in several servers or it belongs in a category),
+ * or `none` (unlinked: the conversation goes back to the web only).
+ */
+export const ProjectDiscordChannelInput=z.string().trim().regex(/^(?:\d{5,25}|new(?::\d{5,25}(?::\d{5,25})?)?|none)$/,'discordChannel은 채널 ID, new(또는 new:<서버 ID>[:<카테고리 ID>]), none 중 하나입니다.');
+
 /** API-equivalent cost of the project conversation and its sub-agents (model.usage records), in USD; shown only (D5). */
 export const ProjectCost=z.object({todayUsd:z.number().nonnegative(),monthUsd:z.number().nonnegative(),totalUsd:z.number().nonnegative(),tokens:z.number().int().nonnegative()});
 export type ProjectCost=z.infer<typeof ProjectCost>;
@@ -37,6 +54,8 @@ export const Project=z.object({
  /** The orchestrator's latest status summary (project_report). */
  statusMd:z.string(),
  createdBy:NativeRequester.nullable(),createdAt:z.string(),updatedAt:z.string(),
+ /** Its Discord text channel and task forum (step O5); null: not linked. */
+ discord:ProjectDiscord.nullable().default(null),
 });
 export type Project=z.infer<typeof Project>;
 /** A project as the list shows it: with its latest activity, what its conversation does now, open hand-overs and cost. */
@@ -71,9 +90,13 @@ export const ProjectCreate=z.object({
  access:ProjectAccess.optional(),
  workerTier:NativeTier.optional(),
  maxWorkers:z.number().int().min(1).max(projectLimits.maxWorkers).optional(),
+ /** Links a Discord text channel right after creation (step O5; see ProjectDiscordChannelInput). */
+ discordChannel:ProjectDiscordChannelInput.optional(),
 }).strict();
 export type ProjectCreate=z.infer<typeof ProjectCreate>;
 export const ProjectStateChange=z.object({state:ProjectState,reason:z.string().trim().max(500).optional()}).strict();
+/** Linking or unlinking a project's Discord channel (web: POST /api/projects/:id/discord; tool: project update). */
+export const ProjectDiscordLink=z.object({channel:ProjectDiscordChannelInput}).strict();
 
 /** A slug from a name: ASCII letters and digits kept, the rest a hyphen; `project` when nothing is left. */
 export function slugFrom(name:string):string{
@@ -83,7 +106,7 @@ export function slugFrom(name:string):string{
 
 /** The main agent's `project` tool (flat top-level fields, like agentos_settings). */
 export const ProjectToolInput=z.object({
- action:z.enum(['list','status','create','assign','pause','resume']),
+ action:z.enum(['list','status','create','update','assign','pause','resume']),
  project:z.string().trim().min(1).max(80).optional().describe('slug or id'),
  message:z.string().trim().min(1).max(projectLimits.messageMax).optional().describe('assign: the work, self-contained'),
  priority:z.enum(['normal','high']).optional(),
@@ -92,6 +115,7 @@ export const ProjectToolInput=z.object({
  charter:z.string().max(projectLimits.charterMax).optional().describe('create: goal, scope, definition of done, what not to do'),
  workDir:ProjectWorkDir.optional(),
  reason:z.string().trim().min(1).max(500).optional(),
+ discordChannel:ProjectDiscordChannelInput.optional().describe('create/update: Discord text channel id, new, or none'),
 }).strict();
 export type ProjectToolInput=z.infer<typeof ProjectToolInput>;
 /** The task orchestrator's `project_report`: progress, done, a question or an escalation, to the main conversation that handed the work. */

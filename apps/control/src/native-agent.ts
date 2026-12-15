@@ -61,6 +61,7 @@ import {ChildEngine,type CliAgentId} from '@agent-os/contracts/cli-agents';
 import {prepareCliChild,runCliChild,type CliAgentRunner} from './cli-agents.ts';
 import {NativeWorktrees,worktreeInfo,worktreePrompt,worktreeReport,type WorktreeRecord} from './native-worktree.ts';
 import {worktreeTool} from './native-worktree-tool.ts';
+import {ProjectWake,type WorkerResult} from './project-wake.ts';
 import {AskWaitInput,askWaitDescription,answerNote,AsyncQuestions,asyncLimits,BackgroundJobs,backgroundTools,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
 
 /** Budgets are per run: a main run and each child have their own, and a child never inherits spawn rights. */
@@ -74,7 +75,9 @@ export const nativeLimits={maxConcurrentMainRuns:4,maxChildrenPerRun:8,maxQueued
 const outputLimit=32768,summaryOutput=8192,configFile='native-agent.json',eventRetentionMs=30*24*3600_000,interruptedMessage='Control가 재시작되어 실행이 중단되었습니다. 같은 요청을 자동으로 다시 실행하지 않았습니다. 이어서 하려면 "이어서 진행" 버튼이나 /resume 을 쓰세요.';
 /** A run stopped on purpose so AgentOS could restart for an upgrade; it continues after the restart (see drainForRestart). */
 const suspendedMessage='AgentOS 업그레이드로 잠시 멈췄습니다. 재시작 뒤 이어서 진행합니다.',resumeFile='native-agent-resume.json';
-const ResumeCheckpoint=z.object({upgradeId:z.string(),kind:z.enum(['upgrade','revert','release']),at:z.string(),runs:z.array(z.object({runId:z.string(),sessionId:z.string(),startedAt:z.string().nullable(),children:z.array(z.object({title:z.string(),state:z.string(),runId:z.string().optional()}))})),queued:z.array(z.string())});
+const ResumeCheckpoint=z.object({upgradeId:z.string(),kind:z.enum(['upgrade','revert','release']),at:z.string(),runs:z.array(z.object({runId:z.string(),sessionId:z.string(),startedAt:z.string().nullable(),children:z.array(z.object({title:z.string(),state:z.string(),runId:z.string().optional()}))})),queued:z.array(z.string()),
+ /** Workers of projects that worked on after their run had ended (step O2): continued after the restart. Absent in older records. */
+ workers:z.array(z.object({runId:z.string(),sessionId:z.string(),conversationId:z.string(),parentRunId:z.string().nullable(),title:z.string()})).optional()});
 type ResumeCheckpoint=z.infer<typeof ResumeCheckpoint>;
 /** A run started after a restart to continue one that the upgrade drain stopped, for a chat channel that follows it (Discord). */
 export interface NativeResumedRun {runId:string;sessionId:string;fromRunId:string;channel:string|null;externalRef:string|null;at:number;/** What the channel says as it follows the run (a resume from the web or `/resume`, see native-resume.ts); absent: an upgrade restart. */notice?:string}
@@ -196,6 +199,8 @@ export interface NativeAgentOptions {
  titleRefreshMs?:number;
  /** How often a main run with working children hears their status (default 4 minutes). */
  childDigestMs?:number;
+ /** How long results of project workers are gathered before their orchestrator is woken (project-wake.ts; default 2 s, tests shorten it). */
+ projectWakeMs?:number;
  /** Model failover tuning (native-failover.ts `failoverDefaults`); tests shorten the backoff. */
  failover?:Partial<FailoverOptions>;
  /** How long a safety confirmation (taint, docs/guest-safety.md §4.2) waits for its answer before the call is refused (default 10 minutes). */
@@ -374,8 +379,31 @@ export class NativeAgentService implements NativeChannelGateway {
   * Projects (projects.ts, installProjects in project-tools.ts; docs/orchestrators.md): the system-prompt lines of a main conversation
   * (a project's own block, or the list of projects), the model tier its runs get when it chose no model of its own, and how many
   * sub-agents a project's conversation may run at once. Undefined: no projects (every main run as before).
+  * Step O2 (optional): whether a conversation is a project's (its main runs take the projects' own run slots, `maxRuns`, and its
+  * workers outlive the run that started them), and whether its orchestrator may be woken by their results (`wakeable`).
   */
- projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:NativeTier;project:boolean}|null;workerLimit(sessionId:string):number|null}|undefined=undefined;
+ projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:NativeTier;project:boolean}|null;workerLimit(sessionId:string):number|null;isProject?(sessionId:string):boolean;wakeable?(sessionId:string):boolean;maxRuns?():number}|undefined=undefined;
+ /** Whether `sessionId` is a project's conversation (step O2; false without projects). */
+ private isProject(sessionId:string):boolean{return this.projects?.isProject?.(sessionId)??false;}
+ /**
+  * Results of project workers that finished after their run ended, gathered into one wake of the orchestrator (project-wake.ts).
+  * Made on first use.
+  */
+ private wakeCache:ProjectWake|undefined;
+ private get projectWake(){
+  return this.wakeCache??=new ProjectWake({
+   wakeable:sessionId=>this.projects?.wakeable?.(sessionId)??false,
+   queued:async sessionId=>(await this.db.sql`SELECT 1 FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='queued' LIMIT 1`).length>0,
+   notify:(sessionId,text,options)=>this.notifyConversation(sessionId,text,options),
+   requesterOf:(sessionId,runId)=>this.continuedRequester(sessionId,runId),
+   working:sessionId=>this.activeChildren(sessionId),
+   onError:error=>this.options.onError?.(error),
+  },{...this.options.projectWakeMs!==undefined?{debounceMs:this.options.projectWakeMs}:{}});
+ }
+ /** Project workers an upgrade drain stopped after their run had ended: continued after the restart (resumeAfterRestart). */
+ private suspendedWorkers:NonNullable<ResumeCheckpoint['workers']>=[];
+ /** Project workers a plain restart left interrupted (found by start), told to their orchestrators once projects are installed. */
+ private lostWorkers:WorkerResult[]=[];
  /** Notices for the next run of a conversation (projects' reports while nothing worked there), taken once by that run. */
  private readonly conversationNotes=new Map<string,string[]>();
  /** Sub-agents being started right now per conversation, counted against a project's worker limit before they are active. */
@@ -428,6 +456,9 @@ export class NativeAgentService implements NativeChannelGateway {
    hasTranscript:sessionId=>access(this.sessionFile(sessionId)).then(()=>true,()=>false),
    announce:item=>{for(const listener of this.resumedListeners)listener(item);},
    onError:error=>this.options.onError?.(error),
+   // A project's workers (step O2): they count against its worker limit, and one running on its own reports by waking the orchestrator.
+   ownsReport:sessionId=>this.isProject(sessionId),
+   workerRoom:sessionId=>{const limit=this.projects?.workerLimit(sessionId)??null;return limit===null||this.activeChildren(sessionId)+(this.spawningIn.get(sessionId)??0)<limit?null:limit;},
   };
  }
  /**
@@ -468,12 +499,20 @@ export class NativeAgentService implements NativeChannelGateway {
   if(turns!==undefined){try{this.turnSettings=TurnSettings.parse(JSON.parse(turns));}catch{/* a damaged file keeps the defaults */}}
   const saved=await this.options.store.get(resumeFile).catch(()=>undefined);
   const checkpoint=saved?ResumeCheckpoint.safeParse((()=>{try{return JSON.parse(saved);}catch{return null;}})()):undefined;
-  this.pendingResume=checkpoint?.success&&(checkpoint.data.runs.length||checkpoint.data.queued.length)?checkpoint.data:null;
+  this.pendingResume=checkpoint?.success&&(checkpoint.data.runs.length||checkpoint.data.queued.length||checkpoint.data.workers?.length)?checkpoint.data:null;
   // Messages that arrived while AgentOS drained for an upgrade wait for the restart; nothing starts before the stopped runs resume.
   const kept=new Set(this.pendingResume?.queued??[]);
   if(this.pendingResume)this.draining=true;
   const orphans=(await this.db.sql`SELECT id,session_id,parent_run_id,role,state FROM native_runs WHERE state IN ('queued','running')`).filter(row=>!(row.state==='queued'&&kept.has(String(row.id))));
   for(const row of orphans)await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'interrupted',finalText:null,question:null,errorCode:'restart_interrupted',errorMessage:interruptedMessage,tokens:0,turns:0});
+  // Workers of projects that a plain restart (or Control shutting down) cut off (step O2): not continued since, and their project's
+  // orchestrator has not run since either (so it was never told). Told once projects are installed (projectsReady); the notice is
+  // itself a run of the conversation, so a later start does not tell it again.
+  const lost=await this.db.sql`SELECT r.id,r.parent_run_id,s.title,s.parent_session_id AS conversation FROM native_runs r JOIN native_sessions s ON s.id=r.session_id JOIN native_sessions m ON m.id=s.parent_session_id
+   WHERE r.role<>'main' AND r.state='interrupted' AND r.error_code='restart_interrupted' AND m.project_id IS NOT NULL AND r.finished_at>=${new Date(Date.now()-24*3600_000).toISOString()}
+   AND NOT EXISTS(SELECT 1 FROM native_runs n WHERE n.session_id=r.session_id AND n.created_at>r.created_at)
+   AND NOT EXISTS(SELECT 1 FROM native_runs o WHERE o.session_id=m.id AND o.role='main' AND o.created_at>r.finished_at)`;
+  this.lostWorkers=lost.map(row=>({runId:String(row.id),conversationId:String(row.conversation),parentRunId:nullable(row.parent_run_id),title:String(row.title??'작업자'),state:'interrupted',finalText:null,errorMessage:null}));
   await this.db.sql`DELETE FROM native_events WHERE created_at<${new Date(Date.now()-eventRetentionMs).toISOString()}`;
  }
  private environment(){return nativeEnvironment(this.options.environment,this.options.workspaceRoot,this.config.restrictToWorkspace);}
@@ -1429,7 +1468,7 @@ export class NativeAgentService implements NativeChannelGateway {
   * that stopped are recorded with their sub-agents, together with the queued messages, so the restarted Control continues them.
   */
  async drainForRestart(info:{upgradeId:string;kind:ResumeCheckpoint['kind']},options:{graceMs?:number;progress?:(text:string)=>void}={}){
-  this.draining=true;this.suspended=[];
+  this.draining=true;this.suspended=[];this.suspendedWorkers=[];
   const working=()=>[...this.active.values()];
   const mains=working().filter(run=>run.role==='main').length;
   for(const run of working())run.suspending=true;
@@ -1438,10 +1477,13 @@ export class NativeAgentService implements NativeChannelGateway {
   await Promise.race([settled(),delay(options.graceMs??90_000)]);
   for(const run of working()){run.shuttingDown=true;run.controller.abort(new DOMException('AgentOS is restarting for an upgrade','AbortError'));}
   await Promise.race([settled(),delay(15_000)]);
+  // Results of project workers gathered for a wake are delivered now, so the run they start is recorded with the queue below.
+  if(this.wakeCache)await Promise.race([this.wakeCache.flush(),delay(5_000)]);
   const queued=(await this.db.sql`SELECT id FROM native_runs WHERE state='queued' AND role='main'`).map(row=>String(row.id));
-  const checkpoint:ResumeCheckpoint={...info,at:new Date().toISOString(),runs:this.suspended,queued};
+  const checkpoint:ResumeCheckpoint={...info,at:new Date().toISOString(),runs:this.suspended,queued,...this.suspendedWorkers.length?{workers:this.suspendedWorkers}:{}};
   await this.options.store.set(resumeFile,JSON.stringify(checkpoint));
-  const text=checkpoint.runs.length||queued.length?'작업 '+checkpoint.runs.length+'개 저장됨'+(queued.length?' · 대기 메시지 '+queued.length+'개':''):'정리할 작업 없음';
+  const workers=this.suspendedWorkers.length;
+  const text=checkpoint.runs.length||queued.length||workers?'작업 '+checkpoint.runs.length+'개 저장됨'+(workers?' · 프로젝트 작업자 '+workers+'개':'')+(queued.length?' · 대기 메시지 '+queued.length+'개':''):'정리할 작업 없음';
   options.progress?.(text);
   return {suspended:checkpoint.runs.length,queued:queued.length,text};
  }
@@ -1483,7 +1525,37 @@ export class NativeAgentService implements NativeChannelGateway {
   this.recentResumed=[...this.recentResumed.filter(item=>Date.now()-item.at<600_000),...resumed];
   for(const item of resumed)for(const listener of this.resumedListeners)listener(item);
   this.pump();
+  await this.resumeWorkers(checkpoint.workers??[]);
   return resumed;
+ }
+ /**
+  * Project workers the drain stopped after their run had ended (step O2) continue in their sub-sessions on their own, for whom their
+  * run worked; their results wake the orchestrator as before (project-wake.ts). One that cannot continue is told to the orchestrator
+  * as lost, so it can resume it or hand the work out again. A paused or archived project's workers stay stopped (and it is told).
+  */
+ private async resumeWorkers(workers:NonNullable<ResumeCheckpoint['workers']>){
+  const lost:WorkerResult[]=[];
+  for(const worker of workers){
+   const item:WorkerResult={runId:worker.runId,conversationId:worker.conversationId,parentRunId:worker.parentRunId,title:worker.title,state:'interrupted',finalText:null,errorMessage:null};
+   if(!this.isProject(worker.conversationId)||!(this.projects?.wakeable?.(worker.conversationId)??false)){lost.push(item);continue;}
+   try{
+    const requester=worker.parentRunId?await this.continuedRequester(worker.conversationId,worker.parentRunId).catch(()=>null):null;
+    await this.resumer.resume(worker.sessionId,{requester,idempotencyKey:'upgrade-worker:'+worker.runId,note:'AgentOS 업그레이드 재시작 뒤 자동으로 이어서 실행합니다.'});
+   }catch(error){
+    this.options.onError?.(error);
+    lost.push({...item,errorMessage:error instanceof Error?error.message:null});
+   }
+  }
+  if(lost.length)this.projectWake.lost(lost);
+ }
+ /**
+  * Projects are installed (project-tools.ts installProjects, after start): the orchestrators of workers a plain restart cut off are
+  * told now (step O2), so they can resume them.
+  */
+ projectsReady(){
+  const lost=this.lostWorkers.filter(item=>this.isProject(item.conversationId));
+  this.lostWorkers=[];
+  if(lost.length)this.projectWake.lost(lost);
  }
  /** Tells the channels which conversation a run that ended on a question belongs to, so the one it is bound to can show the choices. */
  private async announceAsk(run:{id:string;sessionId:string},ask:Question,question:string|null,askId?:string){
@@ -1509,6 +1581,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  async close(){
   this.closed=true;
+  this.wakeCache?.close();
   for(const run of this.active.values()){run.shuttingDown=true;run.controller.abort(new DOMException('Control is shutting down','AbortError'));}
   await Promise.race([Promise.all([...this.active.values()].map(run=>run.done)),delay(10_000)]);
   await Promise.race([this.whenIdle(),delay(5_000)]);
@@ -1532,14 +1605,53 @@ export class NativeAgentService implements NativeChannelGateway {
   * A child that finished is announced to its parent while the parent works, between its steps: the parent need not sit in
   * wait_agent, it keeps doing its own part and collects the result when told. Nothing is said to a parent that is already waiting
   * for this child (wait_agent returns it) or that has finished its last turn.
+  * A project's worker whose run no longer listens (it ended and left the worker working, step O2) reports to the project's
+  * conversation instead: gathered with others finishing about then, it wakes the orchestrator (project-wake.ts).
   */
  private async noticeChildDone(run:{id:string;sessionId:string;parentId:string|null},outcome:Outcome){
   const parent=run.parentId?this.active.get(run.parentId):undefined;
-  if(!parent?.agent||parent.closing||parent.cancelled||parent.waitingFor?.has(run.id))return;
+  if(!parent?.agent||parent.closing||parent.cancelled){
+   if(!parent?.cancelled)await this.workerDone(run,outcome);
+   return;
+  }
+  if(parent.waitingFor?.has(run.id))return;
   const [row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
   const title=preview(String(row?.title??'하위 에이전트'),80),state=outcome.state==='succeeded'?'끝났습니다':outcome.state==='failed'?'실패했습니다':outcome.state==='cancelled'?'취소되었습니다':'중단되었습니다';
   const open=[...parent.children].filter(id=>id!==run.id&&this.active.has(id)).length;
   parent.agent.steer({role:'user',content:[{type:'text',text:`[AgentOS] 하위 에이전트 "${title}"(${run.id})이(가) ${state}${outcome.finalText?' · '+preview(outcome.finalText.replace(/\s+/g,' '),300):outcome.errorMessage?' · '+preview(outcome.errorMessage,200):''}. 결과 전체는 wait_agent로 받으세요(바로 돌아옵니다). 아직 일하는 하위 에이전트 ${open}개.`}],timestamp:Date.now()});
+ }
+ /**
+  * A project's worker that ended with no run of its own listening (step O2). Stopped by the upgrade drain: recorded so it continues
+  * after the restart. Cut off by a restart or Control shutting down: told by projectsReady after the restart. Otherwise its result
+  * goes to the project's conversation, unless a run there is waiting for it right now (wait_agent returns it).
+  */
+ private async workerDone(run:{id:string;sessionId:string;parentId:string|null},outcome:Outcome){
+  if(!run.parentId||!this.projects?.isProject)return;
+  // Stopped by its run as that run ends (cancelled with it, or stopped for an upgrade and listed for its continuation): that run's to tell.
+  if(this.active.has(run.parentId)&&(outcome.state==='cancelled'||outcome.state==='interrupted'))return;
+  const conversationId=await this.mainSession(run.sessionId);
+  if(conversationId===run.sessionId||!this.isProject(conversationId))return;
+  const [row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
+  const title=String(row?.title??'작업자');
+  if(outcome.errorCode==='upgrade_suspended'){this.suspendedWorkers.push({runId:run.id,sessionId:run.sessionId,conversationId,parentRunId:run.parentId,title});return;}
+  if(this.closed||outcome.errorCode==='restart_interrupted')return;
+  const listening=[...this.active.values()].some(other=>other.sessionId===conversationId&&other.role==='main'&&other.waitingFor?.has(run.id));
+  if(listening)return;
+  this.projectWake.workerDone({runId:run.id,conversationId,parentRunId:run.parentId,title,state:outcome.state,finalText:outcome.finalText,errorMessage:outcome.errorMessage});
+ }
+ /** Working sub-agents of a conversation (its sub-sessions), whichever run started them. */
+ private workersOf(sessionId:string):ActiveRun[]{
+  return [...this.active.values()].filter(run=>run.parentId!==null&&this.parents.get(run.sessionId)===sessionId);
+ }
+ /**
+  * Stops a project's workers, also those working on after their run ended (a paused or archived project, projects.ts setState). How
+  * many it stopped.
+  */
+ async cancelWorkers(sessionId:string):Promise<number>{
+  const workers=this.workersOf(sessionId);
+  for(const worker of workers){worker.cancelled=true;worker.controller.abort(new DOMException('The project was paused','AbortError'));}
+  await Promise.race([Promise.all(workers.map(worker=>worker.done)),delay(10_000)]);
+  return workers.length;
  }
  /** One line of what a running child is doing now: its todo progress and latest step. */
  private async childNow(id:string):Promise<string>{
@@ -1558,9 +1670,14 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  private async startQueued(){
   for(;;){
-   if([...this.active.values()].filter(run=>run.role==='main').length>=nativeLimits.maxConcurrentMainRuns||this.closed||!this.accepting||this.draining)return;
-   const busy=new Set([...this.active.values()].filter(run=>run.role==='main').map(run=>run.sessionId).concat([...this.holding]));
-   const next=(await this.db.sql`SELECT * FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT 50`).find(row=>!busy.has(row.session_id));
+   if(this.closed||!this.accepting||this.draining)return;
+   // Projects' orchestrator runs have slots of their own (orchestrator.maxProjectRuns, step O2), apart from the conversations' runs,
+   // so projects woken by their workers never hold up a person's conversation (and the other way round).
+   const mains=[...this.active.values()].filter(run=>run.role==='main'),projectRuns=mains.filter(run=>this.isProject(run.sessionId)).length;
+   const roomForMain=mains.length-projectRuns<nativeLimits.maxConcurrentMainRuns,roomForProject=projectRuns<(this.projects?.maxRuns?.()??0);
+   if(!roomForMain&&!roomForProject)return;
+   const busy=new Set(mains.map(run=>run.sessionId).concat([...this.holding]));
+   const next=(await this.db.sql`SELECT * FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT 50`).find(row=>!busy.has(row.session_id)&&(this.isProject(String(row.session_id))?roomForProject:roomForMain));
    if(!next)return;
    const claimed=await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()} WHERE id=${next.id} AND state='queued' RETURNING id`;
    if(!claimed.length)continue;
@@ -1601,9 +1718,14 @@ export class NativeAgentService implements NativeChannelGateway {
   }
   outcome={...outcome,tokens,turns};
   if(run.suspending&&outcome.state==='interrupted')outcome={...outcome,errorCode:'upgrade_suspended',errorMessage:suspendedMessage};
-  // Children live only as long as the run that started them.
-  for(const childId of run.children){const child=this.active.get(childId);if(child){child.cancelled=true;child.controller.abort(new DOMException('Parent run ended','AbortError'));}}
-  await Promise.all([...run.children].map(id=>this.active.get(id)?.done));
+  // Children live only as long as the run that started them, except a project's workers (step O2): they go on after its
+  // orchestrator run ended (unless it was stopped, or stopped for an upgrade: then they are listed for its continuation) and their
+  // results wake it again (workerDone).
+  const detach=run.role==='main'&&!run.cancelled&&!this.closed&&outcome.errorCode!=='upgrade_suspended'&&this.isProject(run.sessionId);
+  if(!detach){
+   for(const childId of run.children){const child=this.active.get(childId);if(child){child.cancelled=true;child.controller.abort(new DOMException('Parent run ended','AbortError'));}}
+   await Promise.all([...run.children].map(id=>this.active.get(id)?.done));
+  }
   this.repoClaims.delete(run.id);
   // A child's worktree: what it left is committed on its branch and recorded before wait_agent hears it finished.
   if(run.worktree){const record=await this.worktrees.finish(run.worktree.id,outcome.state).catch(error=>{this.options.onError?.(error);return null;});if(record)await this.worktreeChanged(record,true);}
@@ -1680,9 +1802,7 @@ export class NativeAgentService implements NativeChannelGateway {
   return '\n\n'+preview(items.join('\n\n'),12000);
  }
  /** Sub-agents of a conversation (its sub-sessions) working right now. */
- activeChildren(sessionId:string):number{
-  return [...this.active.values()].filter(run=>run.parentId!==null&&this.parents.get(run.sessionId)===sessionId).length;
- }
+ activeChildren(sessionId:string):number{return this.workersOf(sessionId).length;}
  /** Keeps a background job (journaling, titles) so `whenIdle` and `close` wait for it. */
  private track(job:Promise<void>){
   const tracked=job.catch(error=>this.options.onError?.(error)).finally(()=>this.background.delete(tracked));
@@ -2090,8 +2210,13 @@ export class NativeAgentService implements NativeChannelGateway {
    name,label:name,description,parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(schema,{io:'input'})),executionMode:'sequential',replay:'never',
    execute:async(_id,args,signal)=>{signal?.throwIfAborted();const text=await run(schema.parse(args),signal);return {content:[{type:'text',text}],details:null};},
   });
+  // A project's orchestrator also reaches the workers its earlier runs started (they outlive their run, step O2): any sub-agent of
+  // its conversation.
+  const project=parent.role==='main'&&this.isProject(parent.sessionId);
   const own=async(id:string)=>{
-   const [row]=await this.db.sql`SELECT * FROM native_runs WHERE id=${id} AND parent_run_id=${parent.id}`;
+   const [row]=project
+    ?await this.db.sql`SELECT r.* FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.id=${id} AND r.parent_run_id IS NOT NULL AND (r.parent_run_id=${parent.id} OR s.parent_session_id=${parent.sessionId})`
+    :await this.db.sql`SELECT * FROM native_runs WHERE id=${id} AND parent_run_id=${parent.id}`;
    if(!row)throw new AppError('not_found','이 실행이 만든 하위 에이전트가 아닙니다: '+id,404);
    return this.run(row);
   };
@@ -2103,7 +2228,7 @@ export class NativeAgentService implements NativeChannelGateway {
     if(this.active.size+this.spawning>=nativeLimits.maxActiveAgents)throw new AppError('capacity_exceeded','동시에 실행 중인 에이전트가 너무 많습니다. 끝나는 것을 기다린 뒤 다시 시도하세요.',409);
     // A project runs at most its worker limit of sub-agents at once (projects.maxWorkers, owner decision D3: 8).
     const workers=this.projects?.workerLimit(parent.sessionId)??null;
-    if(workers!==null&&this.activeChildren(parent.sessionId)+(this.spawningIn.get(parent.sessionId)??0)>=workers)throw new AppError('capacity_exceeded','이 프로젝트는 작업자(하위 에이전트)를 동시에 '+workers+'개까지 돌릴 수 있습니다. 끝나는 것을 기다린 뒤(wait_agent) 다시 맡기세요.',409);
+    if(workers!==null&&this.activeChildren(parent.sessionId)+(this.spawningIn.get(parent.sessionId)??0)>=workers)throw new AppError('capacity_exceeded','이 프로젝트는 작업자(하위 에이전트)를 동시에 '+workers+'개까지 돌릴 수 있습니다(이전 실행이 맡겨 아직 일하는 작업자도 셉니다). 끝나는 것을 기다린 뒤(wait_agent) 다시 맡기거나, 실행을 끝내면 작업자가 끝날 때 다시 깨워 드립니다.',409);
     const id=randomUUID();
     parent.children.add(id);this.spawning++;this.spawningIn.set(parent.sessionId,(this.spawningIn.get(parent.sessionId)??0)+1);
     try{
@@ -2149,7 +2274,11 @@ export class NativeAgentService implements NativeChannelGateway {
     return (ids.length>1?runs.length-open+'/'+runs.length+' finished'+(open?'; '+open+' still running':'')+'\n\n':'')+lines.join('\n\n---\n\n');
    }),
    tool('list_agents','List your child agents and their states.',NoInput,async ()=>{
-    const rows=await this.db.sql`SELECT * FROM native_runs WHERE parent_run_id=${parent.id} ORDER BY created_at,rowid`;
+    // A project's orchestrator: also the workers of its earlier runs that still work.
+    const earlier=project?this.workersOf(parent.sessionId).filter(worker=>worker.parentId!==parent.id).map(worker=>worker.id):[];
+    const rows=earlier.length
+     ?await this.db.sql`SELECT * FROM native_runs WHERE parent_run_id=${parent.id} OR id IN (SELECT value FROM json_each(${JSON.stringify(earlier)})) ORDER BY created_at,rowid`
+     :await this.db.sql`SELECT * FROM native_runs WHERE parent_run_id=${parent.id} ORDER BY created_at,rowid`;
     return rows.length?rows.map(row=>this.run(row)).map(run=>run.id+'  '+run.role+'  '+run.state+'  '+preview(run.prompt.replace(/\s+/g,' '),80)).join('\n'):'No child agents yet.';
    }),
    tool('cancel_agent','Cancel a running child agent.',RunIdInput,async input=>{
@@ -2286,6 +2415,8 @@ export class NativeAgentService implements NativeChannelGateway {
   };
  }
  private async runAgent(run:ActiveRun,prompt:string):Promise<Outcome>{
+  // A project's orchestrator run: its workers outlive it (step O2), so nothing waits for them before a question or a checkpoint.
+  const projectRun=run.role==='main'&&this.isProject(run.sessionId);
   // Read when the run starts, so a queued message runs on the model its conversation uses by then.
   run.requested??=await this.binding(run.sessionId)??undefined;
   if(!run.requested)throw new AppError('native_agent_blocked','사용할 모델이 선택되지 않았습니다.',409);
@@ -2543,8 +2674,9 @@ export class NativeAgentService implements NativeChannelGateway {
     // Only a question that waits (wait:true) ends the run; one that does not goes beside other calls and leaves children running.
     if(toolCall.name!=='ask_user'||(args as {wait?:unknown}|undefined)?.wait!==true)return undefined;
     if(assistantMessage.content.filter(block=>block.type==='toolCall').length>1)return {block:true,reason:'ask_user with wait:true must be the only tool call of its turn. Finish the other tools first, then call it alone as your last action, or ask with wait:false (the default) beside other calls.'};
-    // Children are cancelled when the run ends, so a question asked while one still works would silently stop it.
-    if([...run.children].some(id=>this.active.has(id)))return {block:true,reason:'A child agent is still running and would be cancelled when your run ends. wait_agent for it (or cancel_agent) before calling ask_user.'};
+    // Children are cancelled when the run ends, so a question asked while one still works would silently stop it (a project's
+    // workers go on, step O2).
+    if(!projectRun&&[...run.children].some(id=>this.active.has(id)))return {block:true,reason:'A child agent is still running and would be cancelled when your run ends. wait_agent for it (or cancel_agent) before calling ask_user.'};
     return undefined;
    },
    // At a checkpoint the run ends after the tools of this turn have run (every result of the batch asks to stop), so their results
@@ -2556,7 +2688,8 @@ export class NativeAgentService implements NativeChannelGateway {
     // running children (the run's end would cancel them), except a forced one at the token budget: then the children still
     // running are cancelled and listed for the next run, so the owner is asked instead of the run failing.
     if(checkpoint&&!controller.signal.aborted&&!failure){
-     const working=[...run.children].filter(id=>this.active.has(id));
+     // A project's workers go on after the run (step O2): nothing to wait for.
+     const working=projectRun?[]:[...run.children].filter(id=>this.active.has(id));
      if(!working.length||forced){
       if(working.length)this.checkpointChildren.set(run.sessionId,await this.childSummaries(working));
       asked=this.checkpointQuestion(checkpoint+(working.length?` 진행 중이던 하위 에이전트 ${working.length}개는 멈췄고, 계속하면 다시 시작합니다.`:''));
@@ -2599,7 +2732,7 @@ export class NativeAgentService implements NativeChannelGateway {
      if(fresh>=limits.maxTokens){checkpoint='이번 작업이 토큰 한도에 도달했습니다.';forced=true;}
      // A checkpoint put off by running children: the agent is told once, so it collects them and reaches a stable point.
      // (Not for a forced one: the run stops after this turn, and a note still queued would start one more model request.)
-     if(checkpoint&&!forced&&!nudged&&[...run.children].some(id=>this.active.has(id))){
+     if(checkpoint&&!forced&&!nudged&&!projectRun&&[...run.children].some(id=>this.active.has(id))){
       nudged=true;
       agent.steer({role:'user',content:[{type:'text',text:'[AgentOS] 이번 작업 구간이 끝났지만 하위 에이전트가 아직 일하고 있어 기다리는 중입니다. 새 일은 시작하지 말고 하위 에이전트 결과를 모은 뒤 진행 상황을 정리하세요. 토큰 한도에 닿으면 남은 하위 에이전트는 멈추고 소유자에게 계속할지 묻습니다.'}],timestamp:Date.now()});
      }
@@ -2688,7 +2821,8 @@ export class NativeAgentService implements NativeChannelGateway {
   let digestBasis='';
   const digest=run.role==='main'?setInterval(()=>{void (async()=>{
    if(run.closing||run.cancelled||run.suspending||!run.agent)return;
-   const working=[...run.children].filter(id=>this.active.has(id)&&!run.waitingFor?.has(id));
+   // A project's orchestrator hears about its earlier runs' workers too (step O2).
+   const working=(projectRun?this.workersOf(run.sessionId).map(worker=>worker.id):[...run.children].filter(id=>this.active.has(id))).filter(id=>!run.waitingFor?.has(id));
    if(!working.length)return;
    const lines=await Promise.all(working.map(async id=>{
     const child=this.active.get(id)!,[row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${child.sessionId}`;

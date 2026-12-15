@@ -18,6 +18,11 @@ export interface NativeChannelGateway {
   */
  watch?(runId:string,listener:(event:NativeEvent)=>void):Promise<()=>void>;
  /**
+  * Every new step of a conversation and its sub-sessions as it is recorded (no replay); returns the function that stops listening.
+  * Optional: a Discord project channel uses it to follow the project's runs that start outside Discord (discord-projects.ts).
+  */
+ subscribe?(sessionId:string,listener:(event:NativeEvent)=>void):()=>void;
+ /**
   * Answers a side command (see `isSideCommand`: /help, /usage, /usages, /btw <question>, and /model, /effort, /fast without arguments) for
   * the conversation bound to (channel, externalRef), beside it: nothing is recorded, the run in progress is not touched, and the
   * caller shows the answer only to the asker. Resolves null when the message is not a side command, so it goes to submitExternal.

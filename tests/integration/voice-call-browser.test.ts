@@ -9,12 +9,12 @@ import {answer} from './ui-window-audit-fixtures.ts';
  * The composer's voice call in the real agent chat (the ui-window-audit harness: real routes, components and stylesheets) in Chrome,
  * with a fake microphone that "speaks" for one second: an empty composer shows the round voice button instead of send, a press starts
  * a call that listens, sends the utterance as 16 kHz WAV to /voice/live/turn for this conversation, shows what it is doing and the
- * newest words, plays the answer and listens again; mute and the red end button work and the microphone is released. The ⌃ (or a long
- * press) opens the voice menu: voice message, spoken answers, call settings. A saved realtime engine without a key falls back to the
- * pipeline with a note. Screenshots of the composer (light and dark, narrow and wide) go to /tmp/agentos-composer-shots.
+ * newest words, plays the answer and listens again; mute and the red end button work and the microphone is released. The + menu holds the
+ * voice items: voice message, spoken answers, call settings (there is no ⌃ beside the round button). A saved realtime engine without a key falls back to the
+ * pipeline with a note. Screenshots of the composer (light and dark, narrow and wide) go to /tmp/agentos-composer-shots2.
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const shots='/tmp/agentos-composer-shots';
+const shots='/tmp/agentos-composer-shots2';
 const chrome=await chromium.launch({channel:'chrome',headless:true,args:['--autoplay-policy=no-user-gesture-required']}).then(browser=>browser,()=>null);
 const created='7a1b2c3d-1111-4222-8333-444455556666';
 const liveStatus=(engine='pipeline')=>({
@@ -37,7 +37,7 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
  afterAll(async()=>{await browser?.close();await server?.close();});
 
  async function open(width:number,options:{engine?:string}={}){
-  const turns:Record<string,unknown>[]=[],errors:string[]=[];
+  const turns:Record<string,unknown>[]=[],errors:string[]=[],replies:boolean[]=[];
   const page=await browser.newPage({viewport:{width,height:820},locale:'ko-KR',timezoneId:'Asia/Seoul'});
   page.on('pageerror',error=>errors.push(error.message));
   await page.addInitScript(()=>{
@@ -69,14 +69,17 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
      {type:'sentence',index:0,text:'디스크는 40% 사용 중입니다.'},{type:'audio',index:0,mimeType:'audio/wav',data:wav,backend:'openai'},{type:'final',state:'succeeded',text:'디스크는 40% 사용 중입니다.'}];
     return route.fulfill({status:200,contentType:'application/x-ndjson',body:lines.map(line=>JSON.stringify(line)).join('\n')+'\n'});
    }
-   if(/^\/api\/native-agent\/sessions\/[^/]+\/voice$/.test(url.pathname))return json({enabled:false,backend:'openai'});
+   if(/^\/api\/native-agent\/sessions\/[^/]+\/voice$/.test(url.pathname)){
+    if(method==='PUT'){const body=request.postDataJSON() as {enabled:boolean};replies.push(body.enabled);return json({enabled:body.enabled,backend:'openai'});}
+    return json({enabled:replies.at(-1)??false,backend:'openai'});
+   }
    const reply=method==='GET'?answer(method,url.pathname,url.searchParams):null;
    return reply?json(reply.body):route.fulfill({status:404,contentType:'application/json',body:'{"error":{"code":"unmocked","message":"없음"}}'});
   });
   await page.goto(`${base}/audit.html?path=${encodeURIComponent('/task-console')}&width=${width-100}&height=780`);
   await page.waitForSelector('.chat-composer textarea',{timeout:20_000});
   await page.waitForFunction(()=>!(document.querySelector('.chat-model-button') as HTMLButtonElement|null)?.disabled);
-  return {page,turns,errors};
+  return {page,turns,errors,replies};
  }
  /** Visible texts under `selector` below 4.5:1 against their background (opaque ancestors), as "ratio class text". */
  const lowContrast=(page:Page,selector:string)=>page.evaluate(selector=>{
@@ -149,27 +152,138 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
   await page.close();
  },60_000);
 
- it('the ⌃ and a long press open the voice menu: voice message, spoken answers, call settings',async()=>{
-  const {page,errors}=await open(1200);
-  await page.getByRole('button',{name:'음성 메뉴'}).click();
-  const menu=page.getByRole('dialog',{name:'음성'});
+ it('the + menu holds attach and the voice items; the round button is alone, small and inside the box',async()=>{
+  const {page,errors,replies}=await open(1200);
+  // No ⌃ next to the round voice button, which is smaller than the old 34px and sits inside the input box with room around it.
+  expect(await page.locator('.chat-call-more,.chat-call-group,[aria-label="음성 메뉴"]').count()).toBe(0);
+  const size=await page.evaluate(()=>{const b=document.querySelector('.chat-call')!.getBoundingClientRect(),box=document.querySelector('.chat-composer-box')!.getBoundingClientRect();return {w:b.width,h:b.height,top:b.top-box.top,bottom:box.bottom-b.bottom,right:box.right-b.right};});
+  expect(size.w).toBeLessThanOrEqual(34);expect(size.w).toBeGreaterThanOrEqual(30);expect(size.h).toBe(size.w);
+  expect(size.top).toBeGreaterThanOrEqual(6);expect(size.bottom).toBeGreaterThanOrEqual(6);expect(size.right).toBeGreaterThanOrEqual(6);
+  const plus=page.getByRole('button',{name:'첨부·음성 메뉴'}),menu=page.getByRole('menu',{name:'첨부·음성'});
+  expect(await plus.getAttribute('title')).toBeTruthy();
+  await plus.click();
   await menu.waitFor();
-  expect(await menu.getByRole('button',{name:'음성 녹음'}).isVisible()).toBe(true);
-  expect(await menu.getByRole('button',{name:'음성으로 답하기'}).isVisible()).toBe(true);
-  const fit=await page.evaluate(()=>{const b=document.querySelector('.chat-call-more')!.getBoundingClientRect(),m=document.querySelector('.chat-voice-menu')!.getBoundingClientRect();return {above:m.bottom<=b.top+1,inside:m.left>=0&&m.right<=innerWidth&&m.top>=0};});
-  expect(fit).toEqual({above:true,inside:true});
-  await menu.getByRole('button',{name:/음성 대화 설정/}).click();
+  // The menu is attached to the + button (left edges aligned, above it, inside the window) and the button's tooltip is gone while it is open.
+  const fit=await page.evaluate(()=>{const b=document.querySelector('.chat-composer-icon')!.getBoundingClientRect(),m=document.querySelector('.chat-plus-menu')!.getBoundingClientRect();return {above:m.bottom<=b.top+1,gap:b.top-m.bottom,aligned:Math.abs(m.left-b.left)<=1,inside:m.left>=0&&m.right<=innerWidth&&m.top>=0};});
+  expect(fit).toMatchObject({above:true,aligned:true,inside:true});
+  expect(fit.gap).toBeLessThanOrEqual(12);
+  expect(await plus.getAttribute('title')).toBeNull();
+  expect(await plus.getAttribute('aria-expanded')).toBe('true');
+  for(const name of ['사진·파일 첨부','음성 메시지 녹음','음성으로 답하기','음성 대화 설정'])expect(await menu.getByRole(name==='음성으로 답하기'?'menuitemcheckbox':'menuitem',{name}).isVisible()).toBe(true);
+  // The spoken-answers row shows and flips its state.
+  const spoken=menu.getByRole('menuitemcheckbox',{name:'음성으로 답하기'});
+  expect(await spoken.getAttribute('aria-checked')).toBe('false');
+  expect(await spoken.innerText()).toContain('꺼짐');
+  await spoken.click();
+  await page.waitForFunction(()=>document.querySelector('.chat-plus-menu [role="menuitemcheckbox"]')?.getAttribute('aria-checked')==='true');
+  expect(replies).toEqual([true]);
+  expect(await spoken.innerText()).toContain('켜짐');
+  // The call settings open the live voice panel and Esc returns to the + button.
+  await menu.getByRole('menuitem',{name:'음성 대화 설정'}).click();
   await page.getByRole('dialog',{name:'라이브 음성 대화'}).waitFor();
+  expect(await menu.isVisible()).toBe(false);
   await page.keyboard.press('Escape');
   await page.getByRole('dialog',{name:'라이브 음성 대화'}).waitFor({state:'detached'});
-  // A long press on the round button opens the menu instead of starting a call.
-  const call=page.getByRole('button',{name:'음성 대화 시작'}),box=(await call.boundingBox())!;
-  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
-  await page.mouse.down();await page.waitForTimeout(800);await page.mouse.up();
-  await menu.waitFor();
+  expect(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label'))).toBe('첨부·음성 메뉴');
   expect(await page.locator('.chat-call-bar').count()).toBe(0);
   expect(errors).toEqual([]);
   await page.close();
+ },60_000);
+
+ it('the + menu sits on its button at 420, 760, 1200 and 1600px without covering anything it should not',async()=>{
+  for(const width of [420,760,1200,1600]){
+   const {page,errors}=await open(width);
+   // The row height of the model picker is the reference for the + menu.
+   await page.locator('.chat-model-button').click();
+   await page.waitForSelector('.chat-model-picker li button');
+   const reference=await page.$eval('.chat-model-picker li button',e=>e.getBoundingClientRect().height);
+   await page.keyboard.press('Escape');
+   await page.getByRole('button',{name:'첨부·음성 메뉴'}).click();
+   await page.getByRole('menu',{name:'첨부·음성'}).waitFor();
+   const m=await page.evaluate(()=>{const b=document.querySelector('.chat-composer-icon')!.getBoundingClientRect(),menu=document.querySelector('.chat-plus-menu')!.getBoundingClientRect();
+    const rows=[...document.querySelectorAll('.chat-plus-menu [role^="menuitem"]')].map(item=>{const r=item.getBoundingClientRect(),label=item.querySelector('span')!;return {h:r.height,wraps:label.scrollWidth>label.clientWidth+1,out:r.left<menu.left-0.5||r.right>menu.right+0.5};});
+    const model=document.querySelector('.chat-model-button')!.getBoundingClientRect();
+    return {gap:b.top-menu.bottom,dx:menu.left-b.left,inside:menu.left>=0&&menu.right<=innerWidth&&menu.top>=0&&menu.bottom<=innerHeight,rows,tooltip:document.querySelector('.chat-composer-icon')!.hasAttribute('title'),
+     coversStatus:menu.bottom>model.top&&menu.right>model.left&&menu.left<model.right};});
+   expect(m.inside).toBe(true);
+   expect(m.gap).toBeGreaterThanOrEqual(0);expect(m.gap).toBeLessThanOrEqual(12);
+   expect(m.dx).toBeLessThanOrEqual(1);expect(m.dx).toBeGreaterThanOrEqual(-1);
+   expect(m.tooltip).toBe(false);
+   expect(m.coversStatus).toBe(false);
+   for(const row of m.rows){expect(Math.abs(row.h-reference)).toBeLessThanOrEqual(1);expect(row.wraps).toBe(false);expect(row.out).toBe(false);}
+   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
+   expect(errors).toEqual([]);
+   await page.close();
+  }
+ },90_000);
+
+ it('the + menu works from the keyboard: Enter/Space open, arrows move, Esc closes and gives the focus back',async()=>{
+  const {page,errors}=await open(1200);
+  const menu=page.getByRole('menu',{name:'첨부·음성'}),plus=page.getByRole('button',{name:'첨부·음성 메뉴'});
+  const focused=()=>page.evaluate(()=>document.activeElement?.getAttribute('aria-label'));
+  for(const key of ['Enter','Space']){
+   await plus.focus();
+   await page.keyboard.press(key);
+   await menu.waitFor();
+   await page.waitForFunction(()=>document.querySelector('.chat-plus-menu')!.contains(document.activeElement));
+   expect([key,await focused()]).toEqual([key,'사진·파일 첨부']);
+   await page.keyboard.press('ArrowDown');expect(await focused()).toBe('음성 메시지 녹음');
+   await page.keyboard.press('ArrowDown');expect(await focused()).toBe('음성으로 답하기');
+   await page.keyboard.press('ArrowDown');expect(await focused()).toBe('음성 대화 설정');
+   await page.keyboard.press('ArrowDown');expect(await focused()).toBe('사진·파일 첨부');
+   await page.keyboard.press('ArrowUp');expect(await focused()).toBe('음성 대화 설정');
+   await page.keyboard.press('Home');expect(await focused()).toBe('사진·파일 첨부');
+   await page.keyboard.press('End');expect(await focused()).toBe('음성 대화 설정');
+   await page.keyboard.press('Escape');
+   await menu.waitFor({state:'hidden'});
+   expect(await focused()).toBe('첨부·음성 메뉴');
+  }
+  // Enter on "사진·파일 첨부" opens the file chooser.
+  await plus.focus();await page.keyboard.press('Enter');await menu.waitFor();
+  await page.waitForFunction(()=>document.querySelector('.chat-plus-menu')!.contains(document.activeElement));
+  const chooser=page.waitForEvent('filechooser');
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Enter');
+  expect(await chooser).toBeTruthy();
+  expect(errors).toEqual([]);
+  await page.close();
+ },60_000);
+
+ it('records a voice message from the + menu and attaches it',async()=>{
+  const {page,errors}=await open(1200);
+  await page.getByRole('button',{name:'첨부·음성 메뉴'}).click();
+  const menu=page.getByRole('menu',{name:'첨부·음성'});
+  await menu.getByRole('menuitem',{name:'음성 메시지 녹음'}).click();
+  // The menu closes and the recording bar takes over.
+  await page.getByRole('group',{name:'음성 녹음 중'}).waitFor({timeout:10_000});
+  expect(await menu.isVisible()).toBe(false);
+  await page.waitForTimeout(1500);
+  await page.locator('.chat-voice-done').click();
+  await page.locator('.chat-attach-card').first().waitFor({timeout:10_000});
+  expect(await page.locator('.chat-attach-card').count()).toBeGreaterThanOrEqual(1);
+  expect(await stopped(page)).toBeGreaterThanOrEqual(1);
+  expect(errors).toEqual([]);
+  await page.close();
+ },60_000);
+
+ it('the bottom row: the model button and the permission mode look alike (no background, same height and size)',async()=>{
+  for(const width of [420,1200]){
+   const {page,errors}=await open(width);
+   await page.locator('.perm-mode-chip:not([disabled])').waitFor();
+   const look=await page.evaluate(()=>{const read=(selector:string)=>{const e=document.querySelector(selector)!,c=getComputedStyle(e),b=e.getBoundingClientRect(),v=e.querySelector('svg')!.getBoundingClientRect();return {bg:c.backgroundColor,height:b.height,size:c.fontSize,radius:c.borderRadius,icon:v.width};};return {model:read('.chat-model-button'),mode:read('.perm-mode-chip')};});
+   expect(look.mode.bg).toBe('rgba(0, 0, 0, 0)');expect(look.model.bg).toBe('rgba(0, 0, 0, 0)');
+   expect(look.mode).toEqual(look.model);
+   // Hover gives both the same light background; a popover opened from either hides that button's tooltip.
+   for(const selector of ['.chat-model-button','.perm-mode-chip']){
+    await page.hover(selector);
+    await page.waitForFunction(s=>getComputedStyle(document.querySelector(s)!).backgroundColor==='rgb(241, 243, 245)',selector,{timeout:3000});
+    await page.click(selector);
+    await page.waitForFunction(s=>document.querySelector('.chat-popover:popover-open')&&!document.querySelector(s)!.hasAttribute('title'),selector,{timeout:3000});
+    await page.keyboard.press('Escape');
+   }
+   expect(errors).toEqual([]);
+   await page.close();
+  }
  },60_000);
 
  it('a saved realtime engine without a key falls back to the pipeline and says so',async()=>{
@@ -189,14 +303,19 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
   const composer=page.locator('.chat-composer');
   const shot=async(name:string)=>{const box=(await composer.boundingBox())!;await page.screenshot({path:`${shots}/${name}-${scheme}-${width}.png`,clip:{x:box.x,y:box.y-6,width:box.width,height:box.height+12}});};
   await shot('empty');
+  // Every control stays inside the input box with room to spare, nothing wraps or is cut off, and the box is not taller than before.
+  const inside=await page.evaluate(()=>{const box=document.querySelector('.chat-composer-box')!.getBoundingClientRect();return {height:box.height,controls:[...document.querySelectorAll('.chat-composer-box button:not(.chat-plus-menu button)')].map(b=>{const r=b.getBoundingClientRect();return Math.min(r.top-box.top,box.bottom-r.bottom,r.left-box.left,box.right-r.right);})};});
+  expect(inside.height).toBeLessThanOrEqual(50);
+  for(const room of inside.controls)expect(room).toBeGreaterThanOrEqual(width<520?3:6);
   expect(await lowContrast(page,'.chat-composer-status')).toEqual([]);
   await page.locator('.chat-composer textarea').fill('디스크 사용량 확인해 줘');
   await shot('typed');
   await page.locator('.chat-composer textarea').fill('');
-  await page.getByRole('button',{name:'음성 메뉴'}).click();
-  await page.locator('.chat-voice-menu').waitFor();
+  await page.getByRole('button',{name:'첨부·음성 메뉴'}).click();
+  await page.locator('.chat-plus-menu').waitFor();
   await page.screenshot({path:`${shots}/menu-${scheme}-${width}.png`});
-  expect(await lowContrast(page,'.chat-voice-menu')).toEqual([]);
+  expect(await lowContrast(page,'.chat-plus-menu')).toEqual([]);
+  expect(await page.evaluate(()=>{const m=document.querySelector('.chat-plus-menu')!.getBoundingClientRect();return m.left>=0&&m.right<=innerWidth;})).toBe(true);
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'음성 대화 시작'}).click();
   await page.locator('.chat-call-bar[data-state="listening"],.chat-call-bar[data-state="hearing"]').first().waitFor({timeout:10_000});
