@@ -45,6 +45,8 @@ export interface MacWindowProps{
  sidebarLabel?:string;
  inspector?:ReactNode;
  inspectorLabel?:string;
+ /** A window narrower than ~1280px puts the inspector under the content (beside the sidebar) instead of a third column. */
+ foldInspector?:boolean;
  /**
   * Narrow windows (≤700px): "stack" puts the sidebar above the content as a wrapping row; "navigate" shows one pane at a time —
   * the sidebar list or the content, chosen by `pane` (iOS Settings; also the mobile shell at every width).
@@ -62,10 +64,10 @@ export interface MacWindowProps{
  * keeps Shell's owner check (useOwnerGate) around the content. The content pane is the scroller and the `app-window` container, so
  * a page inside it lays out for the pane's width.
  */
-export function MacWindow({title,windowTitle,subtitle,className,navigation,leading,toolbar,sidebar,sidebarLabel,inspector,inspectorLabel,compact='stack',pane='content',tone='plain',contentLabel,contentRef,children}:MacWindowProps){
+export function MacWindow({title,windowTitle,subtitle,className,navigation,leading,toolbar,sidebar,sidebarLabel,inspector,inspectorLabel,foldInspector,compact='stack',pane='content',tone='plain',contentLabel,contentRef,children}:MacWindowProps){
  const {signedOut,gate}=useOwnerGate(windowTitle??title);
  if(signedOut)return <Navigate to="/sign-in" replace/>;
- return <div className={'window-page mac-app'+(className?' '+className:'')} data-sidebar={sidebar?'':undefined} data-inspector={inspector?'':undefined} data-compact={compact} data-pane={pane} data-pane-tone={tone}>
+ return <div className={'window-page mac-app'+(className?' '+className:'')} data-sidebar={sidebar?'':undefined} data-inspector={inspector?'':undefined} data-inspector-fold={inspector&&foldInspector?'':undefined} data-compact={compact} data-pane={pane} data-pane-tone={tone}>
   {sidebar&&<nav className="mac-sidebar" aria-label={sidebarLabel??title+' 사이드바'}>{sidebar}</nav>}
   <header className="mac-toolbar">
    {navigation&&<MacHistoryButtons navigation={navigation}/>}

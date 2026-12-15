@@ -1,10 +1,11 @@
-.docker-app{min-width:0;padding:18px 22px 32px;font-size:14px;line-height:1.6;overflow-wrap:break-word}
+.docker-app{min-width:0;font-size:14px;line-height:1.6;overflow-wrap:break-word}
+.docker-agent{padding:18px 22px 32px}
 .docker-app ::selection{background:#d5e8fa;color:#173e65}
 .docker-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
 .docker-header>div{min-width:0}.docker-header>button{flex-shrink:0}
 .docker-header h1{margin:0 0 6px;font-size:18px;letter-spacing:-.02em}
 .docker-header p{margin:0;max-width:72ch;color:var(--muted)}
-.docker-app :is(table,.docker-actions,.docker-tabs,.docker-host-nav,.docker-scope) button{min-height:34px;padding:5px 12px;font-size:13px}
+.docker-app :is(.docker-actions,.docker-tabs,.docker-scope) button{min-height:34px;padding:5px 12px;font-size:13px}
 .docker-app button:focus-visible{outline:2px solid #3a7cad;outline-offset:2px}
 .docker-app button.is-danger{background:#fff;border:1px solid #d9a7ae;color:#9d303d}
 .docker-app button.is-danger:hover:not(:disabled){background:#fff3f3}
@@ -32,8 +33,8 @@
 .docker-logs header{display:flex;align-items:center;justify-content:space-between;gap:12px}.docker-logs h2{font-size:14px}
 .docker-logs pre{max-height:360px;overflow:auto;margin:0;padding:12px;border-radius:4px;background:#17212b;color:#e8eef3;font-size:12px;white-space:pre-wrap}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@container app-window (max-width:620px){.docker-summary{grid-template-columns:minmax(0,1fr)}.docker-header{flex-direction:column}.docker-tenant thead{display:none}.docker-tenant tr{display:grid;padding:8px 0;border-bottom:1px solid #e7edf2}.docker-tenant td{padding:3px 0;border:0}.docker-actions{justify-content:flex-start}.docker-app :is(table,.docker-actions,.docker-tabs,.docker-host-nav,.docker-scope) button{min-height:40px}}
-@media(max-width:620px){.docker-summary{grid-template-columns:minmax(0,1fr)}.docker-header{flex-direction:column}.docker-tenant thead{display:none}.docker-tenant tr{display:grid;padding:8px 0;border-bottom:1px solid #e7edf2}.docker-tenant td{padding:3px 0;border:0}.docker-actions{justify-content:flex-start}.docker-app :is(table,.docker-actions,.docker-tabs,.docker-host-nav,.docker-scope) button{min-height:40px}}
+@container app-window (max-width:620px){.docker-summary{grid-template-columns:minmax(0,1fr)}.docker-header{flex-direction:column}.docker-tenant thead{display:none}.docker-tenant tr{display:grid;padding:8px 0;border-bottom:1px solid #e7edf2}.docker-tenant td{padding:3px 0;border:0}.docker-actions{justify-content:flex-start}.docker-app :is(.docker-actions,.docker-tabs,.docker-scope) button{min-height:40px}}
+@media(max-width:620px){.docker-summary{grid-template-columns:minmax(0,1fr)}.docker-header{flex-direction:column}.docker-tenant thead{display:none}.docker-tenant tr{display:grid;padding:8px 0;border-bottom:1px solid #e7edf2}.docker-tenant td{padding:3px 0;border:0}.docker-actions{justify-content:flex-start}.docker-app :is(.docker-actions,.docker-tabs,.docker-scope) button{min-height:40px}}
 .docker-app>h1{margin:0 0 14px;font-size:18px;letter-spacing:-.02em}
 .docker-scope{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:22px}
 .docker-scope button{background:#fff;color:#42596d;border:1px solid var(--border)}
@@ -95,8 +96,8 @@
 .docker-confirm .docker-actions{margin-top:20px}
 .docker-tenant-controls{min-width:0;margin:0;padding:0;border:0}
 .docker-logs pre{max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;scrollbar-color:#7891a7 #17212b;scrollbar-width:thin}
-@container app-window (max-width:700px){.docker-app{padding:16px 14px 28px}}@container app-window (max-width:620px){.docker-filters,.docker-facts{grid-template-columns:minmax(0,1fr)}.docker-detail>header{flex-direction:column}.docker-scope button{flex:1 1 auto}.docker-detail .docker-actions{justify-content:flex-start}}
-@media(max-width:620px){.docker-app{padding:16px 14px 28px}.docker-filters,.docker-facts{grid-template-columns:minmax(0,1fr)}.docker-detail>header{flex-direction:column}.docker-scope button{flex:1 1 auto}.docker-detail .docker-actions{justify-content:flex-start}}
+@container app-window (max-width:700px){.docker-agent{padding:16px 14px 28px}}@container app-window (max-width:620px){.docker-filters,.docker-facts{grid-template-columns:minmax(0,1fr)}.docker-detail>header{flex-direction:column}.docker-scope button{flex:1 1 auto}.docker-detail .docker-actions{justify-content:flex-start}}
+@media(max-width:620px){.docker-agent{padding:16px 14px 28px}.docker-filters,.docker-facts{grid-template-columns:minmax(0,1fr)}.docker-detail>header{flex-direction:column}.docker-scope button{flex:1 1 auto}.docker-detail .docker-actions{justify-content:flex-start}}
 .docker-resource-search{display:grid;gap:4px;max-width:480px;color:#42596d;font-size:12px;font-weight:500}
 .docker-resource-table{min-width:680px}
 .docker-endpoint-settings{display:grid;gap:8px;min-width:0}
@@ -144,10 +145,8 @@
 @container app-window (max-width:620px){.docker-endpoint-material{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:620px){.docker-endpoint-material{grid-template-columns:minmax(0,1fr)}}
 /* Docker Desktop-style engine bar: current engine, health and quick switch, above navigation and content. */
-.docker-engine-bar{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 16px;padding:8px 12px;border:1px solid var(--border);border-radius:6px;background:#f6f8fa}
-.docker-engine-picker{display:flex;align-items:center;gap:8px;min-width:0;color:#42596d;font-size:12px;font-weight:600}.docker-engine-picker>span{flex:none;white-space:nowrap}
-.docker-engine-picker select{min-width:14rem;max-width:100%}
-.docker-engine-manage{margin-left:auto}
+.docker-engine-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}
+.docker-engine-picker{display:flex;align-items:center;gap:6px;min-width:0;color:var(--mac-secondary);font-size:12px;font-weight:600}.docker-engine-picker>span{flex:none;white-space:nowrap}
 .docker-health{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#28654f;white-space:nowrap}
 .docker-health-dot{width:9px;height:9px;border-radius:50%;background:currentColor;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 18%,transparent)}
 .docker-health.is-stale{color:#855415}
@@ -187,7 +186,7 @@
 .ssh-copy-field textarea{resize:vertical;min-height:0}
 .ssh-copy-field button{flex:none;min-width:5.5rem}
 .ssh-ok{color:#28654f;font-weight:600}
-@container app-window (max-width:620px){.docker-engine-manage{margin-left:0}.ssh-copy-row{flex-direction:column}.docker-endpoint-table .docker-actions{flex-wrap:wrap}}
+@container app-window (max-width:620px){.ssh-copy-row{flex-direction:column}.docker-endpoint-table .docker-actions{flex-wrap:wrap}}
 /* Engine connection screen: one scroll surface, aligned actions, quiet secondary buttons. */
 .docker-app button.secondary{background:#fff;border:1px solid var(--border);color:#344b65}
 .docker-app button.secondary:hover:not(:disabled){background:#f1f5f9}

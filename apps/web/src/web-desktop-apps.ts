@@ -1,5 +1,5 @@
 import type {WebAppId} from './web-desktop-context.tsx';
-export type DesktopIconName=WebAppId|'folder'|'document'|'download'|'upload'|'back'|'refresh'|'grid'|'list'|'search'|'launcher'|'minimize'|'maximize'|'restore'|'close'|'desktop'|'stop'|'chevron'|'appearance'|'user'|'more'|'subscription'|'provider'|'channels'|'gauge'|'terminal'|'vault'|'link'|'wrench';
+export type DesktopIconName=WebAppId|'folder'|'document'|'download'|'upload'|'back'|'refresh'|'grid'|'list'|'search'|'launcher'|'minimize'|'maximize'|'restore'|'close'|'desktop'|'stop'|'chevron'|'appearance'|'user'|'more'|'subscription'|'provider'|'channels'|'gauge'|'terminal'|'vault'|'link'|'wrench'|'play'|'pause'|'restart'|'trash'|'plus'|'info'|'tree'|'lock'|'tag'|'quit';
 export interface WebApplication {id:WebAppId;title:string;path:string;icon:DesktopIconName;tone:string;group:string;width:number;height:number;launcher:boolean;summary:string}
 export const webApplications:readonly WebApplication[]=[
  // Retired from the launcher, Dock and search: the main agent creates sub-agents itself and shows them in the agent chat. The id and

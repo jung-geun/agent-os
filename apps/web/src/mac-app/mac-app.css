@@ -223,8 +223,9 @@ a.mac-row,button.mac-row{width:100%;border:0;border-radius:0;background:transpar
 .mac-form-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:-8px 0 22px}
 /* Tables inside a group box share its border; buttons in cells are compact and never wrap. */
 .mac-group-box>.mac-table-scroll{border:0;border-radius:0}
-.window-page .mac-table td :is(button,.badge){min-height:30px;padding:3px 10px;font-size:13px;white-space:nowrap}
+.window-page .mac-table td :is(button:not(.mac-icon-button,.mac-bare),.badge){min-height:30px;padding:3px 10px;font-size:13px;white-space:nowrap}
 .mac-table td small{display:inline;color:var(--mac-secondary)}
+.mac-table td.nowrap{white-space:nowrap}
 /* A narrow pane turns each row into a labelled block (the first column is the row's title), like .table-stack. */
 @container app-window (max-width:600px){
  .mac-table,.mac-table tbody,.mac-table tr,.mac-table td{display:block;width:100%}
@@ -235,6 +236,7 @@ a.mac-row,button.mac-row{width:100%;border:0;border-radius:0;background:transpar
  .mac-table td:not([data-label]){padding-left:12px}
  .mac-table td[data-label]::before{content:attr(data-label);position:absolute;left:12px;top:5px;width:7em;color:var(--mac-secondary);font-size:12px;font-weight:600;line-height:1.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
  .mac-table td[data-align="end"]{text-align:left}
+ .mac-table td.nowrap{white-space:normal}
 }
 /* Beside a sidebar the pane of a 1200px window is only ~920px wide, so the many-column tables of layout.css (.table-stack-early,
  * cards at 900px elsewhere) fold into labelled cards up to 1000px in a kit window with a sidebar. Same rules as layout.css. */
@@ -255,3 +257,22 @@ a.mac-row,button.mac-row{width:100%;border:0;border-radius:0;background:transpar
 @container app-window (max-width:700px){.mac-app[data-compact="stack"] .mac-source-tabs{display:flex;flex-wrap:wrap;gap:4px}}
 /* Push buttons in the toolbar and in rows keep the console's 14px button text (rows and toolbar text are 13px). */
 .mac-toolbar-items>:is(button:not(.mac-icon-button),select),.mac-row-control>:is(button:not(.mac-icon-button),a.button){font-size:14px}
+
+/* Visually hidden, still read (a column header whose cells are icon buttons; a search field's name). */
+.mac-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* Table cells that hold a few icon buttons (row actions) stay on one line at the row's end; two-line cells (name over a detail). */
+.mac-table td.mac-actions-cell{width:1%;white-space:nowrap}
+.mac-row-actions{display:flex;justify-content:flex-end;gap:2px}
+.mac-cell-secondary{display:block;color:var(--mac-secondary);font-size:12px}
+.mac-table tbody tr[aria-selected="true"] :is(.mac-cell-secondary,code){color:inherit}
+@container app-window (max-width:600px){.mac-table td.mac-actions-cell{width:100%}.mac-row-actions{justify-content:flex-start}}
+.window-page .mac-icon-button.is-danger{color:var(--mac-destructive)}
+
+/* foldInspector: in a window of 701–1280px the inspector sits under the content (beside the sidebar), so the table keeps its width.
+ * Only the children are restyled (a container cannot restyle itself): the inspector takes an implicit third row, the sidebar spans it. */
+@container app-window (min-width:701px) and (max-width:1280px){
+ .mac-app[data-inspector-fold]>.mac-inspector{grid-area:auto;grid-column:2/-1;grid-row:3;width:auto;max-height:45vh;border-left:0;border-top:1px solid var(--mac-separator)}
+ .mac-app[data-inspector-fold]>.mac-content{max-height:100%}
+ .mac-app[data-inspector-fold][data-sidebar]>.mac-sidebar{grid-row:1/span 3}
+ .mac-app[data-inspector-fold]:not([data-sidebar])>.mac-inspector{grid-column:1/-1}
+}

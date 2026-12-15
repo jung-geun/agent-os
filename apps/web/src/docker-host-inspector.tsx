@@ -2,7 +2,8 @@ import {useEffect,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
 import {DockerHostInspect,DockerHostLogs,DockerImageDetail,DockerNetworkDetail,DockerRawInspect,DockerVolumeDetail,type DockerHostContainer} from '@agent-os/contracts/docker-host';
 import {dockerAuthError,dockerError,useDockerQuery} from './docker-query.ts';
-import {Icon} from './docker-host-dialogs.tsx';
+import {Icon,IconButton} from './docker-host-dialogs.tsx';
+import {MacButton,MacSegmented} from './mac-app/index.ts';
 
 /* Right-hand inspector: details of the selected object, its actions, logs and the engine JSON (folded). */
 const number=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1});
@@ -26,8 +27,8 @@ function InlineJson({value,label}:{value:unknown;label:string}){return <details 
 
 export function InspectorShell({title,subtitle,actions,children,onClose}:{title:string;subtitle?:ReactNode;actions?:ReactNode;children:ReactNode;onClose:()=>void}){
  const heading=useRef<HTMLHeadingElement>(null);
- return <aside className="docker-inspector" aria-label="선택한 항목 정보"><header><div><h2 ref={heading} tabIndex={-1}>{title}</h2>{subtitle&&<p>{subtitle}</p>}</div><button type="button" className="docker-icon-button" aria-label="정보 닫기" title="정보 닫기" onClick={onClose}><Icon name="kill"/></button></header>
-  {actions&&<div className="docker-inspector-actions">{actions}</div>}<div className="docker-inspector-body">{children}</div></aside>;
+ return <div className="docker-inspector"><header><div><h2 ref={heading} tabIndex={-1}>{title}</h2>{subtitle&&<p>{subtitle}</p>}</div><IconButton icon="kill" label="정보 닫기" onClick={onClose}/></header>
+  {actions&&<div className="docker-inspector-actions">{actions}</div>}<div className="docker-inspector-body">{children}</div></div>;
 }
 
 export function ContainerInspector({id,visible,actions,onClose}:{id:string;visible:boolean;actions:(item:DockerHostInspect)=>ReactNode;onClose:()=>void}){
@@ -43,7 +44,7 @@ export function ContainerInspector({id,visible,actions,onClose}:{id:string;visib
   {query.isPending&&<p role="status" className="docker-help">컨테이너 정보를 읽는 중입니다.</p>}{query.error&&<Issue error={query.error}/>}
   {item&&<>
    {item.protectedReason&&<Locked reason={item.protectedReason}/>}
-   <div className="docker-segmented" role="group" aria-label="컨테이너 정보 보기"><button type="button" aria-pressed={tab==='info'} onClick={()=>setTab('info')}>정보</button><button type="button" aria-pressed={tab==='logs'} onClick={()=>setTab('logs')}>로그</button></div>
+   <MacSegmented label="컨테이너 정보 보기" value={tab} onChange={setTab} options={[{value:'info',label:'정보'},{value:'logs',label:'로그'}]}/>
    {tab==='info'?<>
     <Facts items={[['ID',<code key="id">{item.id.slice(0,12)}</code>],['상태',`${item.status}${item.health?'':' · 상태 검사 없음'}`],['프로젝트 / 서비스',`${item.project??'없음'} / ${item.service??'없음'}`],['생성',date(item.createdAt)],['시작',date(item.startedAt)],['재시작 정책',item.restartPolicy||'없음'],['네트워크',item.networkNames.join(', ')||'없음'],['포트',item.ports.map(portText).join(', ')||'없음'],['CPU / RAM',item.stats?`${item.stats.cpuPercent==null?'측정 불가':number.format(item.stats.cpuPercent)+'%'} / ${size(item.stats.memoryBytes)}`:'측정 불가'],['프로세스',String(item.stats?.pids??'측정 불가')]]}/>
     <h3>마운트</h3>{item.mounts.length?<ul className="docker-inspector-list">{item.mounts.map((mount,index)=><li key={index}><code>{mount.destination}</code><span>{mount.type} · {mount.source||'익명'}{mount.readOnly?' · 읽기 전용':''}</span></li>)}</ul>:<p className="docker-help">마운트가 없습니다.</p>}
@@ -51,7 +52,7 @@ export function ContainerInspector({id,visible,actions,onClose}:{id:string;visib
    </>:<section className="docker-logs" aria-label="컨테이너 로그">
     <div className="docker-log-controls"><label>꼬리<select value={tail} onChange={event=>setTail(Number(event.target.value))}>{[100,200,500,1000].map(value=><option key={value} value={value}>{value}줄</option>)}</select></label>
      <label className="docker-check is-inline"><input type="checkbox" checked={follow} onChange={event=>setFollow(event.target.checked)}/>따라가기</label>
-     <button type="button" disabled={logs.isFetching} onClick={()=>void logs.refetch()}>{logs.isFetching?'읽는 중…':'다시 읽기'}</button></div>
+     <MacButton role="secondary" small disabled={logs.isFetching} onClick={()=>void logs.refetch()}>{logs.isFetching?'읽는 중…':'다시 읽기'}</MacButton></div>
     {logs.error&&<Issue error={logs.error}/>}{logs.data?.truncated&&<p className="docker-help">출력 한도(256 KiB)에 닿아 앞부분을 생략했습니다.</p>}
     <pre ref={pre} tabIndex={0} aria-label={item.name+' 로그'}>{logs.isPending?'로그를 읽는 중…':logs.data?.logs||'출력된 로그가 없습니다.'}</pre>
     <p className="docker-help">컨테이너가 출력한 신뢰되지 않은 텍스트입니다.{follow?' 2초마다 다시 읽습니다.':''}</p>
@@ -92,7 +93,7 @@ export function NetworkInspector({id,visible,actions,onDisconnect,onClose}:{id:s
   {item&&<>{item.protectedReason&&<Locked reason={item.protectedReason}/>}
    <Facts items={[['서브넷',item.subnets.join(', ')||'없음'],['게이트웨이',item.gateways.join(', ')||'없음'],['내부 전용',item.internal?'예':'아니요'],['IPv6',item.ipv6?'사용':'사용 안 함'],['수동 연결',item.attachable?'허용':'허용 안 함']]}/>
    <h3>연결된 컨테이너 ({item.containers.length})</h3>
-   {item.containers.length?<ul className="docker-inspector-list">{item.containers.map(entry=><li key={entry.id}><code>{entry.name||entry.id.slice(0,12)}</code><span>{entry.ipv4||'IP 없음'}</span>{(!item.protectedReason||item.name==='bridge')&&<button type="button" className="docker-small-button" onClick={()=>onDisconnect(item,entry)}>연결 끊기</button>}</li>)}</ul>:<p className="docker-help">연결된 컨테이너가 없습니다.</p>}
+   {item.containers.length?<ul className="docker-inspector-list">{item.containers.map(entry=><li key={entry.id}><code>{entry.name||entry.id.slice(0,12)}</code><span>{entry.ipv4||'IP 없음'}</span>{(!item.protectedReason||item.name==='bridge')&&<MacButton role="secondary" small onClick={()=>onDisconnect(item,entry)}>연결 끊기</MacButton>}</li>)}</ul>:<p className="docker-help">연결된 컨테이너가 없습니다.</p>}
    <InlineJson value={item.raw} label={item.name}/>
   </>}
  </InspectorShell>;

@@ -47,6 +47,16 @@ const icons:Record<DesktopIconName,ReactNode>={
  terminal:<><rect x="3" y="5" width="26" height="22" rx="2.5"/><path d="m8 12 5 4-5 4m8 1h7"/></>,
  vault:<><rect x="4" y="4" width="24" height="24" rx="2.5" fill="currentColor" fillOpacity=".12"/><circle cx="17" cy="16" r="5"/><path d="M17 11v2m0 6v2m-5-5h2m6 0h2M8 11v3m0 4v3"/></>,
  link:<><path d="M14 18a5 5 0 0 0 7 0l5-5a5 5 0 0 0-7-7l-2 2"/><path d="M18 14a5 5 0 0 0-7 0l-5 5a5 5 0 0 0 7 7l2-2"/></>,
+ play:<path d="M10 6v20l17-10z" fill="currentColor" fillOpacity=".2"/>,
+ pause:<><rect x="8" y="6" width="5" height="20" rx="1.5" fill="currentColor" fillOpacity=".2"/><rect x="19" y="6" width="5" height="20" rx="1.5" fill="currentColor" fillOpacity=".2"/></>,
+ restart:<path d="M26 12a11 11 0 1 0 1 8M26 4v8h-8"/>,
+ trash:<path d="M5 8h22M12 8V5h8v3M8 8l1.2 19h13.6L24 8M13 13v9m6-9v9"/>,
+ plus:<path d="M16 5v22M5 16h22"/>,
+ info:<><circle cx="16" cy="16" r="12"/><path d="M16 15v8m0-12.5v.1"/></>,
+ tree:<path d="M8 5v22M8 11h9M8 23h9M20 8h8M20 20h8"/>,
+ lock:<><rect x="6" y="14" width="20" height="14" rx="2.5" fill="currentColor" fillOpacity=".12"/><path d="M10 14V10a6 6 0 0 1 12 0v4"/></>,
+ tag:<><path d="M4 4h10l14 14-10 10L4 14z" fill="currentColor" fillOpacity=".12"/><path d="M10 10h.01"/></>,
+ quit:<><circle cx="16" cy="16" r="12"/><path d="m11 11 10 10m0-10-10 10"/></>,
  wrench:<><path d="M20 4a7 7 0 0 0-6 10L4 24a3 3 0 0 0 4 4l10-10a7 7 0 0 0 10-6l-4 4-4-1-1-4 4-4a7 7 0 0 0-3-1Z" fill="currentColor" fillOpacity=".12"/></>,
 };
 

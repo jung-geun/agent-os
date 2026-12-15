@@ -8,6 +8,7 @@ import {DockerEndpointSettings,EndpointBadge,EngineBar,HealthDot,type EngineHeal
 import {DockerPrunePanel} from './docker-host-prune.tsx';
 import {ConfirmSheet,ContainerSheet,ContextMenu,FieldSheet,Icon,IconButton,JobTray,NetworkSheet,Sheet,errorText,type ConfirmSpec,type MenuItem} from './docker-host-dialogs.tsx';
 import {ContainerInspector,ImageInspector,NetworkInspector,VolumeInspector,date,portText,size} from './docker-host-inspector.tsx';
+import {MacButton,MacIconButton,MacPopup,MacSearchField,MacSourceList,MacTable,MacWindow,type MacColumn,type MacSourceGroup} from './mac-app/index.ts';
 import './docker-host-mac.css';
 
 /*
@@ -29,11 +30,11 @@ function QueryIssue({error,cached}:{error:unknown;cached:boolean}){
  return <div className="docker-notice is-error" role="alert"><strong>{dockerAuthError(error)?'소유자 접근 권한을 확인하세요.':'Docker 상태를 읽지 못했습니다.'}</strong><p>{dockerError(error)}</p><p>{dockerAuthError(error)?'자동 조회를 중지했습니다. 소유자로 다시 로그인한 뒤 이 화면을 다시 여세요.':cached?'아래는 마지막 조회 결과이며 현재 상태가 아닐 수 있습니다. 연결을 확인하고 새로 고침하세요.':'엔진 연결을 확인한 뒤 새로 고침하세요.'}</p></div>;
 }
 function RowButtons({label,items,onMenu,children}:{label:string;items:(MenuItem|'separator')[];onMenu:(event:ReactMouseEvent,label:string,items:(MenuItem|'separator')[])=>void;children?:ReactNode}){
- return <div className="docker-row-actions">{children}<IconButton icon="more" label={label+' 작업 메뉴'} onClick={event=>onMenu(event,label+' 작업',items)}/></div>;
+ return <div className="mac-row-actions">{children}<IconButton icon="more" label={label+' 작업 메뉴'} onClick={event=>onMenu(event,label+' 작업',items)}/></div>;
 }
 function LockMark({reason}:{reason:string|null}){return reason?<span className="docker-lock" title={'보호됨: '+reason} aria-label={'보호됨: '+reason} role="img"><Icon name="lock"/></span>:null;}
 
-export function DockerHostView(){
+export function DockerHostView({scope}:{scope?:ReactNode}){
  const visible=useDockerVisibility(),client=useQueryClient();
  const changingEngine=useIsMutating({mutationKey:['docker-endpoint-change']})>0;
  const overview=useDockerQuery<HostOverview>(['docker-host','overview'],'/api/docker/host',visible,true,HostOverview);
@@ -135,9 +136,6 @@ export function DockerHostView(){
    <IconButton icon="trash" danger label={item.name+' 삭제'} title={title} disabled={locked} onClick={()=>removeContainer(item)}/>
   </RowButtons>;
  }
- const rowProps=(kind:Kind,id:string,label:string,items:(MenuItem|'separator')[])=>({tabIndex:0,'aria-selected':selection?.kind===kind&&selection.id===id,'data-selected':selection?.kind===kind&&selection.id===id,
-  onClick:()=>setSelection({kind,id}),onKeyDown:(event:React.KeyboardEvent)=>{if(event.target!==event.currentTarget)return;if(event.key==='Enter'||event.key===' '){event.preventDefault();setSelection({kind,id});}else if(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10')){event.preventDefault();const rect=event.currentTarget.getBoundingClientRect();setMenu({x:rect.left+24,y:rect.bottom,label:label+' 작업',items});}},
-  onContextMenu:(event:ReactMouseEvent)=>{setSelection({kind,id});openMenu(event,label+' 작업',items);}});
 
  // ---- content ----
  const containers=data?.containers??[],resources=data?.resources;
@@ -153,24 +151,66 @@ export function DockerHostView(){
  const inspector=selection&&data&&(section==='containers'||section==='images'||section==='volumes'||section==='networks');
  const inspectorVisible=visible&&!dockerAuthError(overview.error);
 
- return <div className={'docker-host docker-mac'+(inspector?' has-inspector':'')} data-testid="docker-host-console" tabIndex={-1}>
-  <header className="docker-toolbar">
-   <EngineBar visible={inspectorVisible} busy={pending||changingEngine} health={health} current={data?.endpoint??null} onChanged={engineChanged} onManage={()=>go('engines')}/>
-   <div className="docker-toolbar-main">
-    <div className="docker-toolbar-title"><h2>{section==='system'?'시스템 개요':section==='engines'?'Docker 엔진 연결':label}</h2>{count(section)!==null&&<span className="docker-badge">{count(section)}</span>}</div>
-    <div className="docker-toolbar-tools">
-     {creates[section]&&<IconButton icon="plus" label={creates[section]!} disabled={blocked||!data} onClick={()=>setSheet(section==='containers'?{kind:'container'}:section==='images'?{kind:'pull'}:section==='volumes'?{kind:'volume'}:{kind:'network'})}/>}
-     {(section==='containers'||section==='images'||section==='volumes'||section==='networks')&&<label className="docker-search"><Icon name="search"/><span className="visually-hidden">{label} 검색</span><input type="search" value={search} onChange={event=>setSearch(event.target.value)} placeholder="검색"/></label>}
-     <IconButton icon="refresh" label={overview.isFetching?'새로 고치는 중':'새로 고침'} disabled={!visible||changingEngine||dockerAuthError(overview.error)} onClick={()=>{if(!overview.isFetching)void refresh();}}/>
-    </div>
-   </div>
-  </header>
-  <nav className="docker-sidebar docker-host-nav" aria-label="Docker 호스트 보기">
-   {(['resources','manage'] as const).map(group=><div key={group} className="docker-sidebar-group"><p aria-hidden="true">{group==='resources'?'리소스':'관리'}</p>
-    {sections.filter(entry=>entry.group===group).map(entry=><button key={entry.id} type="button" aria-pressed={section===entry.id} onClick={()=>go(entry.id)}>{entry.label}{count(entry.id)!==null&&<span>{count(entry.id)}</span>}</button>)}</div>)}
-   <JobTray visible={inspectorVisible} onFinished={changed}/>
-  </nav>
-  <main className="docker-main docker-host-content">
+ const selectedKey=(kind:Kind)=>selection?.kind===kind?selection.id:null;
+ const menuKey=(label:string,items:(MenuItem|'separator')[])=>(_row:unknown,element:HTMLTableRowElement)=>{const rect=element.getBoundingClientRect();setMenu({x:rect.left+24,y:rect.bottom,label:label+' 작업',items});};
+ const secondary=(value:ReactNode)=><span className="mac-cell-secondary">{value}</span>;
+ const nameCell=(name:string,reason:string|null,lead?:ReactNode)=><span className="docker-name-cell">{lead}<strong>{name}</strong><LockMark reason={reason}/></span>;
+ const actionsColumn=<T,>(render:(row:T)=>ReactNode):MacColumn<T>=>({key:'actions',label:'작업',hideLabel:true,className:'mac-actions-cell',render});
+ function hostTable<T>(kind:Kind,caption:string,rows:readonly T[],key:(row:T)=>string,name:(row:T)=>string,menuOf:(row:T)=>(MenuItem|'separator')[],columns:MacColumn<T>[],emptyNode:ReactNode){
+  const pick=(id:string)=>setSelection({kind,id});
+  return <MacTable caption={caption} columns={columns} rows={rows} rowKey={key} selected={selectedKey(kind)} onSelect={pick} onOpen={row=>pick(key(row))} empty={emptyNode}
+   onContextMenu={(row,event)=>openMenu(event,name(row)+' 작업',menuOf(row))} onMenuKey={(row,element)=>menuKey(name(row),menuOf(row))(row,element)}/>;
+ }
+ const containerColumns:MacColumn<HostContainer>[]=[
+  {key:'name',label:'이름 / 이미지',sortValue:item=>item.name.toLocaleLowerCase(),render:item=><>{nameCell(item.name,item.protectedReason,<span className={'docker-dot is-'+item.state} aria-hidden="true"/>)}<code className="mac-cell-secondary">{item.image}</code></>},
+  {key:'state',label:'상태',sortValue:item=>item.state,nowrap:true,render:item=><><span className={'docker-state is-'+item.state}>{item.state}</span>{secondary(item.status)}</>},
+  {key:'project',label:'프로젝트',sortValue:item=>item.project,nowrap:true,render:item=><>{item.project??'—'}{secondary(item.service??'')}</>},
+  {key:'cpu',label:'CPU / RAM',sortValue:item=>item.stats?.cpuPercent??null,nowrap:true,render:item=><>{item.stats?.cpuPercent==null?'—':number.format(item.stats.cpuPercent)+'%'}{secondary(item.stats?`${size(item.stats.memoryBytes)} / ${size(item.stats.memoryLimitBytes)}`:'측정 안 됨')}</>},
+  {key:'ports',label:'포트',nowrap:true,render:item=><>{item.ports.filter(port=>port.hostPort!=null).map((port,index)=><code key={index} className="mac-cell-secondary">{portText(port)}</code>)}{!item.ports.some(port=>port.hostPort!=null)&&'—'}</>},
+  actionsColumn(containerButtons),
+ ];
+ const imageColumns:MacColumn<DockerHostImage>[]=[
+  {key:'name',label:'태그 / ID',sortValue:item=>(item.tags[0]??'').toLocaleLowerCase(),render:item=><>{nameCell(item.tags[0]??'<태그 없음>',item.protectedReason)}{item.tags.slice(1).map(tag=><code key={tag} className="mac-cell-secondary">{tag}</code>)}<code className="mac-cell-secondary">{item.id.slice(7,19)}</code></>},
+  {key:'size',label:'크기',sortValue:item=>item.sizeBytes,nowrap:true,render:item=>size(item.sizeBytes)},
+  {key:'created',label:'생성',sortValue:item=>item.createdAt==null?null:String(item.createdAt),nowrap:true,render:item=>date(item.createdAt)},
+  {key:'used',label:'사용 중',className:'docker-wide',render:item=>item.containerNames.join(', ')||'—'},
+  actionsColumn(item=>{const locked=!!item.protectedReason||blocked,title=item.protectedReason?'보호됨: '+item.protectedReason:undefined,name=item.tags[0]??item.id.slice(7,19);
+   return <RowButtons onMenu={openMenu} label={name} items={imageMenu(item)}>{item.tags[0]&&<IconButton icon="download" label={name+' 다시 받기'} title={title??'같은 태그를 다시 받습니다'} disabled={locked} onClick={()=>{setPending(true);void pullJob(item.tags[0]!).catch(error=>setProblem(errorText(error))).finally(()=>setPending(false));}}/>}<IconButton icon="trash" danger label={name+' 삭제'} title={title} disabled={locked} onClick={()=>removeImage(item,null)}/></RowButtons>;}),
+ ];
+ const volumeColumns:MacColumn<DockerHostVolume>[]=[
+  {key:'name',label:'이름',sortValue:item=>item.name.toLocaleLowerCase(),render:item=>nameCell(item.name,item.protectedReason)},
+  {key:'driver',label:'드라이버',sortValue:item=>item.driver,nowrap:true,render:item=><>{item.driver||'?'}{secondary(item.scope)}</>},
+  {key:'size',label:'크기 / 생성',sortValue:item=>item.sizeBytes,nowrap:true,render:item=><>{size(item.sizeBytes)}{secondary(date(item.createdAt))}</>},
+  {key:'used',label:'사용 중',className:'docker-wide',render:item=>item.containerNames.join(', ')||'—'},
+  actionsColumn(item=><RowButtons onMenu={openMenu} label={item.name} items={volumeMenu(item)}><IconButton icon="trash" danger label={item.name+' 삭제'} title={item.protectedReason?'보호됨: '+item.protectedReason:undefined} disabled={!!item.protectedReason||blocked} onClick={()=>removeVolume(item)}/></RowButtons>),
+ ];
+ const networkColumns:MacColumn<DockerHostNetwork>[]=[
+  {key:'name',label:'이름',sortValue:item=>item.name.toLocaleLowerCase(),render:item=><>{nameCell(item.name,item.protectedReason)}<code className="mac-cell-secondary">{item.id.slice(0,12)}</code></>},
+  {key:'driver',label:'드라이버 / 범위',sortValue:item=>item.driver,nowrap:true,render:item=><>{item.driver}{secondary(item.scope+(item.internal?' · 내부 전용':''))}</>},
+  {key:'subnets',label:'서브넷',nowrap:true,render:item=>item.subnets.join(', ')||'—'},
+  {key:'used',label:'연결',className:'docker-wide',render:item=>item.containerNames.join(', ')||'—'},
+  actionsColumn(item=><RowButtons onMenu={openMenu} label={item.name} items={networkMenu(item)}><IconButton icon="trash" danger label={item.name+' 삭제'} title={item.protectedReason?'보호됨: '+item.protectedReason:undefined} disabled={!!item.protectedReason||blocked} onClick={()=>removeNetwork(item)}/></RowButtons>),
+ ];
+ const sidebarGroups:MacSourceGroup[]=(['resources','manage'] as const).map(group=>({id:group,title:group==='resources'?'리소스':'관리',items:sections.filter(entry=>entry.group===group).map(entry=>({id:entry.id,label:entry.label,badge:count(entry.id)??undefined}))}));
+ const filterPopup=(caption:string,value:string,onChange:(value:string)=>void,options:{value:string;label:string}[])=><label className="docker-filter"><span>{caption}</span><MacPopup value={value} onChange={onChange} options={options} label={caption}/></label>;
+ const inspectorNode=inspector&&<>
+  {selection.kind==='container'&&<ContainerInspector key={selection.id} id={selection.id} visible={inspectorVisible} onClose={()=>setSelection(null)} actions={detail=>{const item=containers.find(entry=>entry.id===detail.id)??detail;return <>{containerButtons(item)}</>;}}/>}
+  {selection.kind==='image'&&<ImageInspector key={selection.id} id={selection.id} visible={inspectorVisible} onClose={()=>setSelection(null)} actions={detail=>{const item=resources?.images?.find(entry=>entry.id===detail.id)??detail;return <><MacButton role="secondary" small disabled={blocked||!item.tags.length} onClick={()=>setSheet({kind:'container',image:item.tags[0]})}>컨테이너 만들기</MacButton><RowButtons onMenu={openMenu} label={item.tags[0]??item.id.slice(7,19)} items={imageMenu(item)}/></>;}}/>}
+  {selection.kind==='volume'&&<VolumeInspector key={selection.id} name={selection.id} visible={inspectorVisible} onClose={()=>setSelection(null)} actions={detail=><RowButtons onMenu={openMenu} label={detail.name} items={volumeMenu(resources?.volumes?.find(entry=>entry.name===detail.name)??detail)}/>}/>}
+  {selection.kind==='network'&&<NetworkInspector key={selection.id} id={selection.id} visible={inspectorVisible} onClose={()=>setSelection(null)} onDisconnect={(network,container)=>disconnect(network,container)} actions={detail=>{const item=resources?.networks?.find(entry=>entry.id===detail.id)??detail;return <><MacButton role="secondary" small disabled={blocked||(!!item.protectedReason&&item.name!=='bridge')} onClick={()=>setSheet({kind:'connect',network:item})}>컨테이너 연결</MacButton><RowButtons onMenu={openMenu} label={item.name} items={networkMenu(item)}/></>;}}/>}
+ </>;
+ const total=count(section);
+ const toolbar=<>
+  {scope}
+  <EngineBar visible={inspectorVisible} busy={pending||changingEngine} health={health} current={data?.endpoint??null} onChanged={engineChanged} onManage={()=>go('engines')}/>
+  {creates[section]&&<MacIconButton icon="plus" label={creates[section]!} disabled={blocked||!data} onClick={()=>setSheet(section==='containers'?{kind:'container'}:section==='images'?{kind:'pull'}:section==='volumes'?{kind:'volume'}:{kind:'network'})}/>}
+  {(section==='containers'||section==='images'||section==='volumes'||section==='networks')&&<MacSearchField label={label+' 검색'} value={search} onChange={setSearch}/>}
+  <MacIconButton icon="refresh" label={overview.isFetching?'새로 고치는 중':'새로 고침'} disabled={!visible||changingEngine||dockerAuthError(overview.error)} onClick={()=>{if(!overview.isFetching)void refresh();}}/>
+ </>;
+ const sidebar=<><MacSourceList groups={sidebarGroups} selected={section} onSelect={id=>go(id as Section)} label="Docker 호스트 보기"/><JobTray visible={inspectorVisible} onFinished={changed}/></>;
+
+ return <MacWindow className="docker-app docker-host" title={section==='system'?'시스템 개요':section==='engines'?'Docker 엔진 연결':label} windowTitle="컨테이너 시스템" subtitle={total!==null?String(total):undefined} toolbar={toolbar} sidebar={sidebar} sidebarLabel="Docker 호스트 보기" inspector={inspectorNode||undefined} inspectorLabel="선택한 항목 정보" foldInspector contentLabel="Docker 호스트">
+  <div className="docker-pane" data-testid="docker-host-console">
    {overview.error&&section!=='engines'&&<QueryIssue error={overview.error} cached={!!data}/>}{overview.isPending&&section!=='engines'&&<p role="status" className="docker-empty">Docker 엔진과 컨테이너 표본을 읽는 중입니다.</p>}
    {notice&&<p className="docker-notice is-information" role="status">{notice}<button type="button" className="docker-link-button" onClick={()=>setNotice('')}>닫기</button></p>}{problem&&<p className="docker-notice is-error" role="alert">{problem}</p>}
    {section==='system'&&data&&<>
@@ -184,46 +224,23 @@ export function DockerHostView(){
    {section==='engines'&&<DockerEndpointSettings visible={inspectorVisible} busy={pending||changingEngine} onChanged={engineChanged}/>}
    {section==='prune'&&data&&<DockerPrunePanel endpoint={data.endpoint} blocked={blocked} onApplied={()=>void refresh()}/>}
    {section==='containers'&&data&&<>
-    <div className="docker-filterbar"><label>프로젝트<select value={project} onChange={event=>setProject(event.target.value)}><option value="*">모든 프로젝트</option><option value="-">프로젝트 없음</option>{projects.map(value=><option key={value} value={value}>{value}</option>)}</select></label><label>상태<select value={state} onChange={event=>setState(event.target.value)}><option value="*">모든 상태</option>{states.map(value=><option key={value} value={value}>{value}</option>)}</select></label><span className="docker-help">{filteredContainers.length} / {containers.length}개 · CPU 100% = 코어 1개</span></div>
-    {!filteredContainers.length?empty(containers.length,'컨테이너'):<div className="docker-table-scroll docker-mac-scroll" role="region" aria-label="호스트 컨테이너 목록"><table className="docker-mac-table"><thead><tr><th scope="col">이름 / 이미지</th><th scope="col">상태</th><th scope="col">프로젝트</th><th scope="col">CPU / RAM</th><th scope="col">포트</th><th scope="col"><span className="visually-hidden">작업</span></th></tr></thead>
-     <tbody>{filteredContainers.map(item=><tr key={item.id} {...rowProps('container',item.id,item.name,containerMenu(item))}>
-      <td data-label="이름"><span className="docker-name-cell"><span className={'docker-dot is-'+item.state} aria-hidden="true"/><strong>{item.name}</strong><LockMark reason={item.protectedReason}/></span><code className="docker-cell-secondary">{item.image}</code></td>
-      <td data-label="상태" className="nowrap"><span className={'docker-state is-'+item.state}>{item.state}</span><span className="docker-cell-secondary">{item.status}</span></td>
-      <td data-label="프로젝트" className="nowrap">{item.project??'—'}<span className="docker-cell-secondary">{item.service??''}</span></td>
-      <td data-label="CPU / RAM" className="docker-numeric">{item.stats?.cpuPercent==null?'—':number.format(item.stats.cpuPercent)+'%'}<span className="docker-cell-secondary">{item.stats?`${size(item.stats.memoryBytes)} / ${size(item.stats.memoryLimitBytes)}`:'측정 안 됨'}</span></td>
-      <td data-label="포트" className="nowrap">{item.ports.filter(port=>port.hostPort!=null).map((port,index)=><code key={index} className="docker-cell-secondary">{portText(port)}</code>)}{!item.ports.some(port=>port.hostPort!=null)&&'—'}</td>
-      <td className="docker-actions-cell">{containerButtons(item)}</td></tr>)}</tbody></table></div>}
+    <div className="docker-filterbar">{filterPopup('프로젝트',project,setProject,[{value:'*',label:'모든 프로젝트'},{value:'-',label:'프로젝트 없음'},...projects.map(value=>({value,label:value}))])}{filterPopup('상태',state,setState,[{value:'*',label:'모든 상태'},...states.map(value=>({value,label:value}))])}<span className="docker-help">{filteredContainers.length} / {containers.length}개 · CPU 100% = 코어 1개</span></div>
+    {hostTable('container','호스트 컨테이너 목록',filteredContainers,item=>item.id,item=>item.name,containerMenu,containerColumns,empty(containers.length,'컨테이너'))}
    </>}
    {section==='images'&&data&&(images===undefined?unavailable('이미지'):<>
-    <div className="docker-filterbar"><span className="docker-help">{images.length} / {resources!.images!.length}개 · 크기 합계는 공유 레이어 때문에 실제 점유량과 다를 수 있습니다.</span><button type="button" className="docker-small-button" onClick={()=>go('prune')}>안 쓰는 이미지 정리…</button></div>
-    {!images.length?empty(resources!.images!.length,'이미지'):<div className="docker-table-scroll docker-mac-scroll" role="region" aria-label="호스트 이미지 목록"><table className="docker-mac-table"><thead><tr><th scope="col">태그 / ID</th><th scope="col">크기</th><th scope="col">생성</th><th scope="col">사용 중</th><th scope="col"><span className="visually-hidden">작업</span></th></tr></thead>
-     <tbody>{images.map(item=>{const locked=!!item.protectedReason||blocked,title=item.protectedReason?'보호됨: '+item.protectedReason:undefined,name=item.tags[0]??item.id.slice(7,19);return <tr key={item.id} {...rowProps('image',item.id,name,imageMenu(item))}>
-      <td data-label="태그"><span className="docker-name-cell"><strong>{item.tags[0]??'<태그 없음>'}</strong><LockMark reason={item.protectedReason}/></span>{item.tags.slice(1).map(tag=><code key={tag} className="docker-cell-secondary">{tag}</code>)}<code className="docker-cell-secondary">{item.id.slice(7,19)}</code></td>
-      <td data-label="크기" className="docker-numeric">{size(item.sizeBytes)}</td><td data-label="생성" className="docker-numeric">{date(item.createdAt)}</td><td data-label="사용 중">{item.containerNames.join(', ')||'—'}</td>
-      <td className="docker-actions-cell"><RowButtons onMenu={openMenu} label={name} items={imageMenu(item)}>{item.tags[0]&&<IconButton icon="download" label={name+' 다시 받기'} title={title??'같은 태그를 다시 받습니다'} disabled={locked} onClick={()=>{setPending(true);void pullJob(item.tags[0]!).catch(error=>setProblem(errorText(error))).finally(()=>setPending(false));}}/>}<IconButton icon="trash" danger label={name+' 삭제'} title={title} disabled={locked} onClick={()=>removeImage(item,null)}/></RowButtons></td></tr>;})}</tbody></table></div>}
+    <div className="docker-filterbar"><span className="docker-help">{images.length} / {resources!.images!.length}개 · 크기 합계는 공유 레이어 때문에 실제 점유량과 다를 수 있습니다.</span><MacButton role="secondary" small onClick={()=>go('prune')}>안 쓰는 이미지 정리…</MacButton></div>
+    {hostTable('image','호스트 이미지 목록',images,item=>item.id,item=>item.tags[0]??item.id.slice(7,19),imageMenu,imageColumns,empty(resources!.images!.length,'이미지'))}
    </>)}
    {section==='volumes'&&data&&(volumes===undefined?unavailable('볼륨'):<>
-    <div className="docker-filterbar"><span className="docker-help">{volumes.length} / {resources!.volumes!.length}개 · 사용량은 엔진이 보고할 때만 표시합니다.</span><button type="button" className="docker-small-button" onClick={()=>go('prune')}>안 쓰는 볼륨 정리…</button></div>
-    {!volumes.length?empty(resources!.volumes!.length,'볼륨'):<div className="docker-table-scroll docker-mac-scroll" role="region" aria-label="호스트 볼륨 목록"><table className="docker-mac-table"><thead><tr><th scope="col">이름</th><th scope="col">드라이버</th><th scope="col">크기 / 생성</th><th scope="col">사용 중</th><th scope="col"><span className="visually-hidden">작업</span></th></tr></thead>
-     <tbody>{volumes.map(item=><tr key={item.name} {...rowProps('volume',item.name,item.name,volumeMenu(item))}>
-      <td data-label="이름"><span className="docker-name-cell"><strong>{item.name}</strong><LockMark reason={item.protectedReason}/></span></td><td data-label="드라이버" className="nowrap">{item.driver||'?'}<span className="docker-cell-secondary">{item.scope}</span></td>
-      <td data-label="크기" className="docker-numeric">{size(item.sizeBytes)}<span className="docker-cell-secondary">{date(item.createdAt)}</span></td><td data-label="사용 중">{item.containerNames.join(', ')||'—'}</td>
-      <td className="docker-actions-cell"><RowButtons onMenu={openMenu} label={item.name} items={volumeMenu(item)}><IconButton icon="trash" danger label={item.name+' 삭제'} title={item.protectedReason?'보호됨: '+item.protectedReason:undefined} disabled={!!item.protectedReason||blocked} onClick={()=>removeVolume(item)}/></RowButtons></td></tr>)}</tbody></table></div>}
+    <div className="docker-filterbar"><span className="docker-help">{volumes.length} / {resources!.volumes!.length}개 · 사용량은 엔진이 보고할 때만 표시합니다.</span><MacButton role="secondary" small onClick={()=>go('prune')}>안 쓰는 볼륨 정리…</MacButton></div>
+    {hostTable('volume','호스트 볼륨 목록',volumes,item=>item.name,item=>item.name,volumeMenu,volumeColumns,empty(resources!.volumes!.length,'볼륨'))}
    </>)}
    {section==='networks'&&data&&(networks===undefined?unavailable('네트워크'):<>
     <div className="docker-filterbar"><span className="docker-help">{networks.length} / {resources!.networks!.length}개 · bridge·host·none은 Docker 기본 네트워크라 지울 수 없습니다.</span></div>
-    {!networks.length?empty(resources!.networks!.length,'네트워크'):<div className="docker-table-scroll docker-mac-scroll" role="region" aria-label="호스트 네트워크 목록"><table className="docker-mac-table"><thead><tr><th scope="col">이름</th><th scope="col">드라이버 / 범위</th><th scope="col">서브넷</th><th scope="col">연결</th><th scope="col"><span className="visually-hidden">작업</span></th></tr></thead>
-     <tbody>{networks.map(item=><tr key={item.id} {...rowProps('network',item.id,item.name,networkMenu(item))}>
-      <td data-label="이름"><span className="docker-name-cell"><strong>{item.name}</strong><LockMark reason={item.protectedReason}/></span><code className="docker-cell-secondary">{item.id.slice(0,12)}</code></td><td data-label="드라이버" className="nowrap">{item.driver}<span className="docker-cell-secondary">{item.scope}{item.internal?' · 내부 전용':''}</span></td>
-      <td data-label="서브넷" className="nowrap">{item.subnets.join(', ')||'—'}</td><td data-label="연결">{item.containerNames.join(', ')||'—'}</td>
-      <td className="docker-actions-cell"><RowButtons onMenu={openMenu} label={item.name} items={networkMenu(item)}><IconButton icon="trash" danger label={item.name+' 삭제'} title={item.protectedReason?'보호됨: '+item.protectedReason:undefined} disabled={!!item.protectedReason||blocked} onClick={()=>removeNetwork(item)}/></RowButtons></td></tr>)}</tbody></table></div>}
+    {hostTable('network','호스트 네트워크 목록',networks,item=>item.id,item=>item.name,networkMenu,networkColumns,empty(resources!.networks!.length,'네트워크'))}
    </>)}
-  </main>
-  {inspector&&selection.kind==='container'&&<ContainerInspector key={selection.id} id={selection.id} visible={inspectorVisible} onClose={()=>setSelection(null)} actions={detail=>{const item=containers.find(entry=>entry.id===detail.id)??detail;return <>{containerButtons(item)}</>;}}/>}
-  {inspector&&selection.kind==='image'&&<ImageInspector key={selection.id} id={selection.id} visible={inspectorVisible} onClose={()=>setSelection(null)} actions={detail=>{const item=resources?.images?.find(entry=>entry.id===detail.id)??detail;return <><button type="button" className="docker-small-button" disabled={blocked||!item.tags.length} onClick={()=>setSheet({kind:'container',image:item.tags[0]})}>컨테이너 만들기</button><RowButtons onMenu={openMenu} label={item.tags[0]??item.id.slice(7,19)} items={imageMenu(item)}/></>;}}/>}
-  {inspector&&selection.kind==='volume'&&<VolumeInspector key={selection.id} name={selection.id} visible={inspectorVisible} onClose={()=>setSelection(null)} actions={detail=><RowButtons onMenu={openMenu} label={detail.name} items={volumeMenu(resources?.volumes?.find(entry=>entry.name===detail.name)??detail)}/>}/>}
-  {inspector&&selection.kind==='network'&&<NetworkInspector key={selection.id} id={selection.id} visible={inspectorVisible} onClose={()=>setSelection(null)} onDisconnect={(network,container)=>disconnect(network,container)} actions={detail=>{const item=resources?.networks?.find(entry=>entry.id===detail.id)??detail;return <><button type="button" className="docker-small-button" disabled={blocked||(!!item.protectedReason&&item.name!=='bridge')} onClick={()=>setSheet({kind:'connect',network:item})}>컨테이너 연결</button><RowButtons onMenu={openMenu} label={item.name} items={networkMenu(item)}/></>;}}/>}
-  {data&&<footer className={'docker-sample docker-host-status'+(stale?' is-warning':'')}><span className="docker-host-status-engine"><strong>{data.endpoint.name}</strong> <EndpointBadge endpoint={data.endpoint}/> <HealthDot health={health}/></span><span>{stale?'지난 표본 · 현재 상태 확인 필요':'최근 표본'} {date(data.sampledAt)} · {visible?'5초 간격 조회':'자동 조회 중지'}</span></footer>}
+   {data&&<footer className={'docker-sample docker-host-status'+(stale?' is-warning':'')}><span className="docker-host-status-engine"><strong>{data.endpoint.name}</strong> <EndpointBadge endpoint={data.endpoint}/> <HealthDot health={health}/></span><span>{stale?'지난 표본 · 현재 상태 확인 필요':'최근 표본'} {date(data.sampledAt)} · {visible?'5초 간격 조회':'자동 조회 중지'}</span></footer>}
+  </div>
   {menu&&<ContextMenu {...menu} onClose={()=>setMenu(null)}/>}
   {sheet?.kind==='confirm'&&<ConfirmSheet spec={sheet.spec} onClose={closeSheet} onDone={message=>message?done(message):setSheet(null)}/>}
   {sheet?.kind==='container'&&data&&<ContainerSheet overview={data} initialImage={sheet.image} onClose={closeSheet} onStarted={jobStarted}/>}
@@ -236,13 +253,13 @@ export function DockerHostView(){
   {sheet?.kind==='rename'&&<FieldSheet title="컨테이너 이름 변경" label="새 이름" initial={sheet.container.name} confirmLabel="이름 변경" description={<p><strong>{sheet.container.name}</strong>의 이름을 바꿉니다. 이름으로 이 컨테이너를 찾는 스크립트나 링크가 있으면 함께 바꿔야 합니다.</p>} onClose={closeSheet}
    run={async name=>DockerManageResult.parse(await api(`/api/docker/host/containers/${sheet.container.id}/rename`,{endpointId,confirmName:sheet.container.name,name})).message} onDone={done}/>}
   {sheet?.kind==='connect'&&<ConnectSheet network={sheet.network} containers={containers} endpointId={endpointId} onClose={closeSheet} onDone={done}/>}
- </div>;
+ </MacWindow>;
 }
 
 function ConnectSheet({network,containers,endpointId,onClose,onDone}:{network:{id:string;name:string};containers:HostContainer[];endpointId:string;onClose:()=>void;onDone:(message:string)=>void}){
  const choices=containers.filter(item=>!item.protectedReason),[target,setTarget]=useState(choices[0]?.id??''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  async function submit(){if(!target||busy)return;setBusy(true);setError('');try{onDone(DockerManageResult.parse(await api(`/api/docker/host/networks/${network.id}/connect`,{endpointId,containerId:target})).message);}catch(caught){setError(errorText(caught));setBusy(false);}}
- return <Sheet title="네트워크에 컨테이너 연결" description={<p><strong>{network.name}</strong>에 연결할 컨테이너를 고르세요. 보호된 AgentOS 컨테이너는 목록에 없습니다.</p>} busy={busy} onClose={onClose} onSubmit={()=>void submit()} footer={<><button type="button" onClick={onClose} disabled={busy}>취소</button><button type="submit" className="is-primary" disabled={busy||!target}>{busy?'연결 중…':'연결'}</button></>}>
+ return <Sheet title="네트워크에 컨테이너 연결" description={<p><strong>{network.name}</strong>에 연결할 컨테이너를 고르세요. 보호된 AgentOS 컨테이너는 목록에 없습니다.</p>} busy={busy} onClose={onClose} onSubmit={()=>void submit()} footer={<><MacButton role="secondary" onClick={onClose} disabled={busy}>취소</MacButton><MacButton role="primary" type="submit" disabled={busy||!target}>{busy?'연결 중…':'연결'}</MacButton></>}>
   <label>컨테이너<select value={target} onChange={event=>setTarget(event.target.value)} autoFocus>{choices.map(item=><option key={item.id} value={item.id}>{item.name} · {item.state}</option>)}</select></label>
   {!choices.length&&<p className="docker-help">연결할 수 있는 컨테이너가 없습니다.</p>}{error&&<p className="docker-notice is-error" role="alert">{error}</p>}
  </Sheet>;

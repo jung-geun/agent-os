@@ -2,7 +2,6 @@ import {useEffect,useId,useMemo,useRef,useState,type ReactNode} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import type {TaskNetwork,TaskProcess,TaskProcessDetail,TaskProcessList,TaskResources} from '@agent-os/contracts/task-manager';
 import {api} from './api.ts';
-import {Shell} from './shell.tsx';
 import {useSystemMetrics} from './system-metrics-query.tsx';
 import {ResourceMonitorView} from './system-metrics.tsx';
 import {MetricsHistory} from './metrics-history.tsx';
@@ -12,13 +11,14 @@ import {NetworkGraph,PercentGraph,StackedPercentGraph} from './metric-charts.tsx
 import {EventsDialog,LaunchDialog,SignalDialog} from './task-manager-dialogs.tsx';
 import {NetworkConnections} from './task-manager-network.tsx';
 import {appendProcessHistory,appendRates,compareProcesses,filterProcesses,formatBytes,formatCpuTime,formatNumber,formatPercent,formatRate,formatTime,processScopes,processTree,stateLabel,taskTabs,type ProcessSample,type ProcessScope,type RateSample,type SortState,type TaskTab} from './task-manager-model.ts';
+import {MacButton,MacEmptyState,MacGroup,MacGroupItem,MacIconButton,MacSearchField,MacSegmented,MacSourceList,MacTable,MacValueRow,MacWindow,type MacColumn,type MacSourceGroup} from './mac-app/index.ts';
 import './task-manager.css';
 import './usage-stats.css';
 
 /*
- * 작업 관리자 (replaces 리소스 모니터 under the same app id and /system/metrics path): an Activity Monitor-style window — toolbar
- * (stop/signal, info, launch, history, tab segments, search), the process table (list or tree) with an inspector, and per-tab summary
- * graphs below. 모니터 embeds the former resource monitor (memory cleanup, Docker VM budget, sensors, public IP); 기록 the recorded history.
+ * 작업 관리자 (replaces 리소스 모니터 under the same app id and /system/metrics path): a kit window (mac-app/) — the sidebar lists the
+ * views, the toolbar holds stop/signal, info, launch, history, pause and search, the process table (list or tree) sits in the content with
+ * the process inspector at the right, and per-tab summary graphs below. 모니터 embeds the former resource monitor (memory cleanup, Docker VM budget, sensors, public IP); 기록 the recorded history.
  */
 const tabRequestEvent='agent-os:resource-monitor-tab';
 type Column={key:string;label:string;text?:boolean;fill?:boolean;render:(row:TaskProcess)=>ReactNode};
@@ -68,34 +68,25 @@ export function Sparkline({values,max,label,height=36,tone='cpu'}:{values:readon
  </svg>;
 }
 
-function Icon({name}:{name:'stop'|'info'|'play'|'list'|'tree'}){
- const paths={stop:<><circle cx="10" cy="10" r="7.5"/><path d="m7 7 6 6M13 7l-6 6"/></>,info:<><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1"/></>,play:<><circle cx="10" cy="10" r="7.5"/><path d="m8.2 6.8 5 3.2-5 3.2z"/></>,list:<path d="M4 6h12M4 10h12M4 14h12"/>,tree:<path d="M5 4v12M5 8h5M5 14h5M12 6h4M12 12h4"/>};
- return <svg className="tm-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">{paths[name]}</svg>;
-}
+interface ProcessEntry{row:TaskProcess;depth:number;hasChildren:boolean}
 
 function ProcessTable({rows,columns,sort,onSort,tree,selected,onSelect,onOpen,collapsed,onToggle}:{rows:TaskProcess[];columns:Column[];sort:SortState;onSort:(key:string)=>void;tree:boolean;selected:number|null;onSelect:(pid:number)=>void;onOpen:(pid:number)=>void;collapsed:ReadonlySet<number>;onToggle:(pid:number)=>void}){
  const [limit,setLimit]=useState(300);
- const ordered=useMemo(()=>tree?processTree(rows,sort,collapsed):[...rows].sort(compareProcesses(sort)).map(row=>({row,depth:0,hasChildren:false})),[rows,sort,tree,collapsed]);
- const all=[{key:'name',label:'프로세스 이름',text:true,render:(row:TaskProcess)=>row.name} as Column,...columns];
- const sortButton=(column:Column)=><button type="button" onClick={()=>onSort(column.key)} aria-label={column.label+' 기준 정렬'}>{column.label}<span className="tm-sort" aria-hidden="true">{sort.key===column.key?(sort.direction==='descending'?'▼':'▲'):''}</span></button>;
+ const ordered=useMemo<ProcessEntry[]>(()=>tree?processTree(rows,sort,collapsed):[...rows].sort(compareProcesses(sort)).map(row=>({row,depth:0,hasChildren:false})),[rows,sort,tree,collapsed]);
+ const all=useMemo<MacColumn<ProcessEntry>[]>(()=>[
+  {key:'name',label:'프로세스 이름',sortable:true,nowrap:true,className:'tm-name',render:({row,depth,hasChildren})=><span className="tm-name-cell" style={{paddingInlineStart:depth*14}}>
+   {tree&&(hasChildren?<button type="button" className="tm-disclosure mac-bare" aria-expanded={!collapsed.has(row.pid)} aria-label={(collapsed.has(row.pid)?'펼치기: ':'접기: ')+row.name} onClick={event=>{event.stopPropagation();onToggle(row.pid);}}>{collapsed.has(row.pid)?'▸':'▾'}</button>:<span className="tm-disclosure-space" aria-hidden="true"/>)}
+   <span className="tm-process-name">{row.name}</span>
+   {row.agentos&&<span className="tm-badge" data-kind="agentos">AgentOS</span>}
+   {row.protection.level!=='ok'&&<span className="tm-badge" data-kind={row.protection.level} title={row.protection.reasons.join('\n')}>{row.protection.level==='deny'?'보호':'주의'}</span>}
+  </span>},
+  ...columns.map((column):MacColumn<ProcessEntry>=>({key:column.key,label:column.label,sortable:true,align:column.text?undefined:'end',nowrap:!column.fill,className:column.fill?'tm-fill':undefined,render:entry=>column.render(entry.row)})),
+ ],[columns,tree,collapsed,onToggle]);
  return <>
-  <div className="tm-table-wrap" tabIndex={0} role="region" aria-label="프로세스 표 · 가로·세로 스크롤 가능">
-   <table className="tm-table tm-process-table" aria-rowcount={ordered.length}>
-    <thead><tr>{all.map(column=><th key={column.key} data-col={column.key} scope="col" className={column.text?'is-text':''} aria-sort={sort.key===column.key?sort.direction:'none'}>{sortButton(column)}</th>)}</tr></thead>
-    <tbody>{ordered.slice(0,limit).map(({row,depth,hasChildren})=><tr key={row.pid} aria-selected={selected===row.pid} data-protection={row.protection.level} onClick={()=>onSelect(row.pid)} onDoubleClick={()=>onOpen(row.pid)}>
-     <th scope="row" className="is-text tm-name" style={{paddingInlineStart:8+depth*14}}>
-      {tree&&(hasChildren?<button type="button" className="tm-disclosure" aria-expanded={!collapsed.has(row.pid)} aria-label={(collapsed.has(row.pid)?'펼치기: ':'접기: ')+row.name} onClick={event=>{event.stopPropagation();onToggle(row.pid);}}>{collapsed.has(row.pid)?'▸':'▾'}</button>:<span className="tm-disclosure-space" aria-hidden="true"/>)}
-      <button type="button" className="tm-row-select" aria-pressed={selected===row.pid} onClick={event=>{event.stopPropagation();onSelect(row.pid);}} onKeyDown={event=>{if(event.key==='Enter'&&selected===row.pid){event.preventDefault();onOpen(row.pid);}}}>{row.name}</button>
-      {row.agentos&&<span className="tm-badge" data-kind="agentos">AgentOS</span>}
-      {row.protection.level!=='ok'&&<span className="tm-badge" data-kind={row.protection.level} title={row.protection.reasons.join('\n')}>{row.protection.level==='deny'?'보호':'주의'}</span>}
-     </th>
-     {columns.map(column=><td key={column.key} data-col={column.key} className={(column.text?'is-text':'')+(column.fill?' tm-fill':'')}>{column.render(row)}</td>)}
-    </tr>)}
-    {!ordered.length&&<tr><td colSpan={all.length} className="tm-empty">표시할 프로세스가 없습니다. 검색어나 범위를 바꿔 보세요.</td></tr>}
-    </tbody>
-   </table>
-  </div>
-  {ordered.length>limit&&<button type="button" className="secondary tm-more" onClick={()=>setLimit(value=>value+300)}>{Math.min(300,ordered.length-limit)}개 더 보기 ({ordered.length-limit}개 남음)</button>}
+  <MacTable caption="프로세스 표" className="tm-process-table" columns={all} rows={ordered.slice(0,limit)} rowKey={entry=>String(entry.row.pid)} selected={selected===null?null:String(selected)}
+   onSelect={(_key,entry)=>onSelect(entry.row.pid)} onOpen={entry=>onOpen(entry.row.pid)} sort={sort} onSortChange={onSort}
+   empty={<MacEmptyState icon="list" title="표시할 프로세스가 없습니다">검색어나 범위를 바꿔 보세요.</MacEmptyState>}/>
+  {ordered.length>limit&&<MacButton role="secondary" small className="tm-more" onClick={()=>setLimit(value=>value+300)}>{Math.min(300,ordered.length-limit)}개 더 보기 ({ordered.length-limit}개 남음)</MacButton>}
  </>;
 }
 
@@ -103,18 +94,18 @@ function Inspector({pid,list,history,enabled,onClose,onSignal}:{pid:number;list:
  const detail=useQuery({queryKey:['task-manager','process',pid],queryFn:()=>api<TaskProcessDetail>('/api/system/task-manager/processes/'+pid),enabled,refetchInterval:enabled?4000:false,refetchOnWindowFocus:false,retry:false});
  const row:TaskProcess|undefined=detail.data??list,heading=useRef<HTMLHeadingElement>(null);
  useEffect(()=>{heading.current?.focus();},[pid]);
- return <aside className="tm-inspector" aria-label="프로세스 정보">
-  <header><h2 ref={heading} tabIndex={-1}>{row?.name??'PID '+pid}</h2><button type="button" className="secondary tm-small" onClick={onClose}>닫기</button></header>
+ return <div className="tm-inspector">
+  <header><h2 ref={heading} tabIndex={-1}>{row?.name??'PID '+pid}</h2><MacButton role="secondary" small onClick={onClose}>닫기</MacButton></header>
   {detail.error&&!list&&<p className="tm-error" role="alert">{detail.error.message}</p>}
   {detail.error&&list&&<p className="tm-notice" role="status">상세 정보를 다시 읽지 못했습니다: {detail.error.message}</p>}
   {row&&<>
-   <dl className="tm-facts">
-    <div><dt>PID</dt><dd>{row.pid}</dd></div><div><dt>부모</dt><dd>{row.ppid}{detail.data?.parentName?' · '+detail.data.parentName:''}</dd></div>
-    <div><dt>사용자</dt><dd>{row.user??'—'}{row.uid!==null?' (UID '+row.uid+')':''}</dd></div><div><dt>상태</dt><dd>{stateLabel(row.state)} <small>{row.state}</small></dd></div>
-    <div><dt>시작</dt><dd>{formatTime(row.startedAt)}</dd></div><div><dt>CPU</dt><dd>{formatPercent(row.cpuPercent)} · {formatCpuTime(row.cpuTimeSeconds)}</dd></div>
-    <div><dt>메모리</dt><dd>{formatBytes(row.rssBytes)}</dd></div><div><dt>스레드</dt><dd>{formatNumber(row.threads)}</dd></div>
-    <div><dt>열린 파일</dt><dd>{detail.data?formatNumber(detail.data.openFiles):'…'}</dd></div><div><dt>하위 프로세스</dt><dd>{detail.data?detail.data.children:'…'}</dd></div>
-   </dl>
+   <MacGroup title="정보">
+    <MacValueRow label="PID">{row.pid}</MacValueRow><MacValueRow label="부모">{row.ppid}{detail.data?.parentName?' · '+detail.data.parentName:''}</MacValueRow>
+    <MacValueRow label="사용자">{row.user??'—'}{row.uid!==null?' (UID '+row.uid+')':''}</MacValueRow><MacValueRow label="상태">{stateLabel(row.state)} <small>{row.state}</small></MacValueRow>
+    <MacValueRow label="시작">{formatTime(row.startedAt)}</MacValueRow><MacValueRow label="CPU">{formatPercent(row.cpuPercent)} · {formatCpuTime(row.cpuTimeSeconds)}</MacValueRow>
+    <MacValueRow label="메모리">{formatBytes(row.rssBytes)}</MacValueRow><MacValueRow label="스레드">{formatNumber(row.threads)}</MacValueRow>
+    <MacValueRow label="열린 파일">{detail.data?formatNumber(detail.data.openFiles):'…'}</MacValueRow><MacValueRow label="하위 프로세스">{detail.data?detail.data.children:'…'}</MacValueRow>
+   </MacGroup>
    <div className="tm-inspector-graphs">
     <figure><figcaption>CPU {formatPercent(row.cpuPercent)}</figcaption><Sparkline values={history.map(sample=>sample.cpu)} label={row.name+' CPU 추이'} max={Math.max(100,...history.map(sample=>sample.cpu??0))}/></figure>
     <figure><figcaption>메모리 {formatBytes(row.rssBytes)}</figcaption><Sparkline values={history.map(sample=>sample.rss)} label={row.name+' 메모리 추이'} tone="memory"/></figure>
@@ -125,66 +116,71 @@ function Inspector({pid,list,history,enabled,onClose,onSignal}:{pid:number;list:
    <h3>포트·소켓 {detail.data?<small>{detail.data.sockets.length}개</small>:null}</h3>
    {detail.data&&(detail.data.sockets.length?<ul className="tm-sockets">{detail.data.sockets.slice(0,60).map((socket,index)=><li key={index}><code>{socket.protocol.toUpperCase()}</code> <span className="tm-mono">{socket.localAddress}:{socket.localPort??'*'}</span>{socket.remoteAddress&&<> → <span className="tm-mono">{socket.remoteAddress}:{socket.remotePort??'*'}</span></>} <small>{socket.state??(socket.listening?'바인드':'')}</small></li>)}</ul>:<p className="tm-muted">열린 네트워크 소켓이 없거나 읽을 권한이 없습니다.</p>)}
    {row.protection.level!=='ok'&&<div className="tm-protection" data-level={row.protection.level}><strong>{row.protection.level==='deny'?'보호됨':'주의'}</strong><ul>{row.protection.reasons.map(reason=><li key={reason}>{reason}</li>)}</ul></div>}
-   <div className="tm-dialog-actions"><button type="button" className="tm-danger" onClick={()=>onSignal(row)} disabled={row.protection.level==='deny'}>신호 보내기…</button></div>
+   <div className="tm-dialog-actions"><MacButton role="destructive" onClick={()=>onSignal(row)} disabled={row.protection.level==='deny'}>신호 보내기…</MacButton></div>
   </>}
- </aside>;
+ </div>;
 }
+
+const gpuColumns:MacColumn<TaskResources['gpus'][number]>[]=[
+ {key:'name',label:'이름',render:gpu=>gpu.name},{key:'usage',label:'사용률',align:'end',render:gpu=>formatPercent(gpu.usagePercent)},{key:'used',label:'사용 중 메모리',align:'end',render:gpu=>formatBytes(gpu.memoryUsedBytes)},
+ {key:'total',label:'전체 메모리',align:'end',render:gpu=>gpu.memoryTotalBytes===null?'—':formatBytes(gpu.memoryTotalBytes)},{key:'source',label:'출처',render:gpu=>gpu.source},
+];
+const interfaceColumns:MacColumn<TaskResources['interfaces'][number]>[]=[
+ {key:'name',label:'이름',nowrap:true,render:item=><>{item.name}{!item.up&&<small> · 꺼짐</small>}</>},
+ {key:'addresses',label:'주소',className:'tm-fill',render:item=><span className="tm-command" title={item.addresses.join(', ')}>{item.addresses.slice(0,3).join(', ')||'—'}</span>},
+ {key:'rx',label:'수신/s',align:'end',nowrap:true,render:item=>formatRate(item.receivedBytesPerSecond)},{key:'tx',label:'송신/s',align:'end',nowrap:true,render:item=>formatRate(item.sentBytesPerSecond)},
+ {key:'rxTotal',label:'누적 수신',align:'end',nowrap:true,render:item=>formatBytes(item.receivedBytes)},{key:'txTotal',label:'누적 송신',align:'end',nowrap:true,render:item=>formatBytes(item.sentBytes)},
+];
 
 function Summary({tab,resources,diskRates,netRates}:{tab:TaskTab;resources:TaskResources|undefined;diskRates:RateSample[];netRates:RateSample[]}){
  const {query,history,now}=useSystemMetrics(),data=query.data?.snapshot;
  const fresh=!!data&&metricSampleFresh(data.sampledAt,data.reportedAt,query.data?.requestedAt??now,now);
  const host=data?.host;
  if(tab==='cpu')return <section className="tm-summary" aria-label="CPU 요약">
-  <div className="tm-summary-block"><h2>CPU 부하</h2><StackedPercentGraph history={history} kind="cpu" height={72}/><div className="tm-legend"><span data-tone="user">사용자 {formatPercent(host?.cpu.userPercent)}</span><span data-tone="system">시스템 {formatPercent(host?.cpu.systemPercent)}</span><span>유휴 {host?.cpu.usagePercent!=null?formatPercent(100-host.cpu.usagePercent):'—'}</span></div></div>
-  <div className="tm-summary-block"><h2>코어별 <small>{resources?.cpu.model??''}</small></h2>
+  <MacGroup title="CPU 부하"><MacGroupItem><StackedPercentGraph history={history} kind="cpu" height={72}/><div className="tm-legend"><span data-tone="user">사용자 {formatPercent(host?.cpu.userPercent)}</span><span data-tone="system">시스템 {formatPercent(host?.cpu.systemPercent)}</span><span>유휴 {host?.cpu.usagePercent!=null?formatPercent(100-host.cpu.usagePercent):'—'}</span></div></MacGroupItem></MacGroup>
+  <MacGroup title={<>코어별 <small>{resources?.cpu.model??''}</small></>}><MacGroupItem>
    <div className="tm-cores">{(resources?.cpu.cores??[]).map((core,index)=>{const total=core.userPercent===null||core.systemPercent===null?null:core.userPercent+core.systemPercent;return <div key={index} className="tm-core" title={'코어 '+(index+1)+' · '+formatPercent(total)}><span style={{blockSize:(total??0)+'%'}} data-known={total!==null}/><small>{index+1}</small></div>;})}</div>
-   <div className="tm-legend"><span>부하 평균 {host?host.cpu.loadAverage.map(value=>formatNumber(value)).join(' / '):'—'}</span><span>{host?.cpu.logicalCores??'—'}개 논리 코어 · 프로세스 % CPU는 코어 1개 = 100%</span></div></div>
+   <div className="tm-legend"><span>부하 평균 {host?host.cpu.loadAverage.map(value=>formatNumber(value)).join(' / '):'—'}</span><span>{host?.cpu.logicalCores??'—'}개 논리 코어 · 프로세스 % CPU는 코어 1개 = 100%</span></div></MacGroupItem></MacGroup>
  </section>;
  if(tab==='memory'){
   const breakdown=host?.memory.breakdown;
   return <section className="tm-summary" aria-label="메모리 요약">
-   <div className="tm-summary-block"><h2>메모리 압력 <span className="tm-pressure" data-pressure={fresh?host?.memoryPressure??'unknown':'unknown'}>{memoryPressureLabel(host?.memoryPressure,fresh)}</span></h2><StackedPercentGraph history={history} kind="memory" height={72}/></div>
-   <div className="tm-summary-block"><h2>구성</h2><dl className="tm-facts tm-facts-compact">
-    <div><dt>물리 메모리</dt><dd>{formatBytes(resources?.memory.totalBytes??host?.memory.totalBytes)}</dd></div>
-    <div><dt>사용</dt><dd>{formatBytes(breakdown?.usedBytes)}</dd></div><div><dt>와이어드</dt><dd>{formatBytes(breakdown?.wiredBytes)}</dd></div>
-    <div><dt>압축</dt><dd>{formatBytes(breakdown?.compressedBytes)}</dd></div><div><dt>캐시된 파일</dt><dd>{formatBytes(breakdown?.cachedBytes)}</dd></div>
-    <div><dt>스왑 사용</dt><dd>{resources?.memory.swap?formatBytes(resources.memory.swap.usedBytes)+' / '+formatBytes(resources.memory.swap.totalBytes):'—'}</dd></div>
-   </dl>
-   {!!resources?.memory.details.length&&<details className="tm-details"><summary>커널 세부 값</summary><dl className="tm-facts tm-facts-compact">{resources.memory.details.map(item=><div key={item.label}><dt>{item.label}</dt><dd>{formatBytes(item.bytes)}</dd></div>)}</dl></details>}
-   <small className="tm-help">메모리 정리(캐시 비우기)는 모니터 탭의 메모리 항목에 있습니다.</small></div>
+   <MacGroup title={<>메모리 압력 <span className="tm-pressure" data-pressure={fresh?host?.memoryPressure??'unknown':'unknown'}>{memoryPressureLabel(host?.memoryPressure,fresh)}</span></>}><MacGroupItem><StackedPercentGraph history={history} kind="memory" height={72}/></MacGroupItem></MacGroup>
+   <MacGroup title="구성" footer="메모리 정리(캐시 비우기)는 모니터 탭의 메모리 항목에 있습니다.">
+    <MacValueRow label="물리 메모리">{formatBytes(resources?.memory.totalBytes??host?.memory.totalBytes)}</MacValueRow>
+    <MacValueRow label="사용">{formatBytes(breakdown?.usedBytes)}</MacValueRow><MacValueRow label="와이어드">{formatBytes(breakdown?.wiredBytes)}</MacValueRow>
+    <MacValueRow label="압축">{formatBytes(breakdown?.compressedBytes)}</MacValueRow><MacValueRow label="캐시된 파일">{formatBytes(breakdown?.cachedBytes)}</MacValueRow>
+    <MacValueRow label="스왑 사용">{resources?.memory.swap?formatBytes(resources.memory.swap.usedBytes)+' / '+formatBytes(resources.memory.swap.totalBytes):'—'}</MacValueRow>
+    {!!resources?.memory.details.length&&<MacGroupItem><details className="tm-details"><summary>커널 세부 값</summary>{resources.memory.details.map(item=><MacValueRow key={item.label} label={item.label}>{formatBytes(item.bytes)}</MacValueRow>)}</details></MacGroupItem>}
+   </MacGroup>
   </section>;
  }
  if(tab==='gpu')return <section className="tm-summary tm-summary-wide" aria-label="GPU">
-  <div className="tm-summary-block"><h2>GPU 사용률 {host?.gpu?formatPercent(host.gpu.usagePercent):''}</h2><PercentGraph history={history} series="gpu" label="GPU 사용률 추이" height={96}/></div>
-  <div className="tm-summary-block"><h2>장치</h2>
-   {resources?.gpus.length?<div className="tm-table-wrap" tabIndex={0} role="region" aria-label="GPU 장치 표"><table className="tm-table"><thead><tr><th scope="col" className="is-text">이름</th><th scope="col">사용률</th><th scope="col">사용 중 메모리</th><th scope="col">전체 메모리</th><th scope="col" className="is-text">출처</th></tr></thead>
-    <tbody>{resources.gpus.map((gpu,index)=><tr key={index}><td className="is-text">{gpu.name}</td><td>{formatPercent(gpu.usagePercent)}</td><td>{formatBytes(gpu.memoryUsedBytes)}</td><td>{gpu.memoryTotalBytes===null?'—':formatBytes(gpu.memoryTotalBytes)}</td><td className="is-text">{gpu.source}</td></tr>)}</tbody></table></div>
-   :<p className="tm-muted">{resources?'GPU 정보: 알 수 없음':'불러오는 중…'}</p>}
-   {resources?.gpuNote&&<small className="tm-help">{resources.gpuNote}</small>}
-   <small className="tm-help">프로세스별 GPU 사용량은 운영체제가 공개 인터페이스로 제공하지 않아 표시하지 않습니다.</small></div>
+  <MacGroup title={<>GPU 사용률 {host?.gpu?formatPercent(host.gpu.usagePercent):''}</>}><MacGroupItem><PercentGraph history={history} series="gpu" label="GPU 사용률 추이" height={96}/></MacGroupItem></MacGroup>
+  <MacGroup title="장치" footer={<>{resources?.gpuNote&&<span className="tm-help">{resources.gpuNote}</span>}<span className="tm-help">프로세스별 GPU 사용량은 운영체제가 공개 인터페이스로 제공하지 않아 표시하지 않습니다.</span></>}>
+   {resources?.gpus.length?<MacTable caption="GPU 장치 표" columns={gpuColumns} rows={resources.gpus} rowKey={gpu=>gpu.name+gpu.source}/>:<MacGroupItem><p className="tm-muted">{resources?'GPU 정보: 알 수 없음':'불러오는 중…'}</p></MacGroupItem>}
+  </MacGroup>
  </section>;
  if(tab==='disk'){
   const io=resources?.diskIo;
   return <section className="tm-summary" aria-label="디스크 요약">
-   <div className="tm-summary-block"><h2>디스크 I/O</h2>
+   <MacGroup title="디스크 I/O"><MacGroupItem>
     <Sparkline values={diskRates.map(sample=>sample.values[0]??null)} label="읽기 속도 추이" tone="read" height={44}/><Sparkline values={diskRates.map(sample=>sample.values[1]??null)} label="쓰기 속도 추이" tone="write" height={44}/>
     <div className="tm-legend"><span data-tone="read">읽기 {formatRate(io?.readBytesPerSecond)}</span><span data-tone="write">쓰기 {formatRate(io?.writtenBytesPerSecond)}</span><span>읽기 {formatNumber(io?.readOpsPerSecond)}회/s · 쓰기 {formatNumber(io?.writeOpsPerSecond)}회/s</span></div>
-    {!io&&<p className="tm-muted">{resources?'디스크 I/O 카운터를 읽지 못했습니다.':'불러오는 중…'}</p>}</div>
-   <div className="tm-summary-block"><h2>볼륨</h2>
-    {resources?.volumes.length?<ul className="tm-volumes">{resources.volumes.map(volume=><li key={volume.device+volume.mount}><div><strong title={volume.device}>{volume.mount}</strong><small>{formatBytes(volume.availableBytes)} 남음 / {formatBytes(volume.totalBytes)}</small></div><meter min={0} max={volume.totalBytes} value={volume.totalBytes-volume.availableBytes} aria-label={volume.mount+' 사용량'}/></li>)}</ul>:<p className="tm-muted">{resources?'볼륨 정보를 읽지 못했습니다.':'불러오는 중…'}</p>}
-    <small className="tm-help">사용량 = 전체 − 남은 공간(APFS는 볼륨이 공간을 공유합니다). 프로세스별 디스크 I/O는 위 표의 읽기/쓰기 열입니다.</small></div>
+    {!io&&<p className="tm-muted">{resources?'디스크 I/O 카운터를 읽지 못했습니다.':'불러오는 중…'}</p>}</MacGroupItem></MacGroup>
+   <MacGroup title="볼륨" footer="사용량 = 전체 − 남은 공간(APFS는 볼륨이 공간을 공유합니다). 프로세스별 디스크 I/O는 위 표의 읽기/쓰기 열입니다.">
+    <MacGroupItem>{resources?.volumes.length?<ul className="tm-volumes">{resources.volumes.map(volume=><li key={volume.device+volume.mount}><div><strong title={volume.device}>{volume.mount}</strong><small>{formatBytes(volume.availableBytes)} 남음 / {formatBytes(volume.totalBytes)}</small></div><meter min={0} max={volume.totalBytes} value={volume.totalBytes-volume.availableBytes} aria-label={volume.mount+' 사용량'}/></li>)}</ul>:<p className="tm-muted">{resources?'볼륨 정보를 읽지 못했습니다.':'불러오는 중…'}</p>}</MacGroupItem>
+   </MacGroup>
   </section>;
  }
  if(tab==='network'){
   const active=(resources?.interfaces??[]).filter(item=>(item.receivedBytes??0)>0||(item.sentBytes??0)>0||item.addresses.length>0);
   return <section className="tm-summary" aria-label="네트워크 요약">
-   <div className="tm-summary-block"><h2>전체 송수신 <small>물리 인터페이스</small></h2><NetworkGraph history={history} height={72}/>
-    <div className="tm-legend"><span data-tone="rx">수신 {formatRate(host?.network?.receivedBytesPerSecond)}</span><span data-tone="tx">송신 {formatRate(host?.network?.sentBytesPerSecond)}</span><span>모든 인터페이스 합 수신 {formatRate(netRates.at(-1)?.values[0])}</span></div></div>
-   <div className="tm-summary-block"><h2>인터페이스</h2>
-    <div className="tm-table-wrap" tabIndex={0} role="region" aria-label="네트워크 인터페이스 표"><table className="tm-table"><thead><tr><th scope="col" className="is-text">이름</th><th scope="col" className="is-text">주소</th><th scope="col">수신/s</th><th scope="col">송신/s</th><th scope="col">누적 수신</th><th scope="col">누적 송신</th></tr></thead>
-     <tbody>{active.map(item=><tr key={item.name} data-down={!item.up}><td className="is-text">{item.name}{!item.up&&<small> · 꺼짐</small>}</td><td className="is-text tm-mono tm-fill"><span className="tm-command" title={item.addresses.join(', ')}>{item.addresses.slice(0,3).join(', ')||'—'}</span></td><td>{formatRate(item.receivedBytesPerSecond)}</td><td>{formatRate(item.sentBytesPerSecond)}</td><td>{formatBytes(item.receivedBytes)}</td><td>{formatBytes(item.sentBytes)}</td></tr>)}
-     {!active.length&&<tr><td colSpan={6} className="tm-empty">{resources?'인터페이스 정보가 없습니다.':'불러오는 중…'}</td></tr>}</tbody></table></div>
-    <small className="tm-help">연결·열린 포트·원격 IP는 연결 탭에서 봅니다.</small></div>
+   <MacGroup title={<>전체 송수신 <small>물리 인터페이스</small></>}><MacGroupItem><NetworkGraph history={history} height={72}/>
+    <div className="tm-legend"><span data-tone="rx">수신 {formatRate(host?.network?.receivedBytesPerSecond)}</span><span data-tone="tx">송신 {formatRate(host?.network?.sentBytesPerSecond)}</span><span>모든 인터페이스 합 수신 {formatRate(netRates.at(-1)?.values[0])}</span></div></MacGroupItem></MacGroup>
+   <MacGroup title="인터페이스" footer="연결·열린 포트·원격 IP는 연결 탭에서 봅니다.">
+    {active.length?<MacTable caption="네트워크 인터페이스 표" columns={interfaceColumns} rows={active} rowKey={item=>item.name}/>:<MacGroupItem><p className="tm-muted">{resources?'인터페이스 정보가 없습니다.':'불러오는 중…'}</p></MacGroupItem>}
+   </MacGroup>
   </section>;
  }
  return null;
@@ -222,35 +218,30 @@ export function TaskManagerPage(){
  const done=(message:string)=>{setSignalTarget(null);setNotice(message);void cache.invalidateQueries({queryKey:['task-manager']});};
  const searchLabel=tab==='connections'?'연결 검색 (프로세스·주소·포트·상태)':'프로세스 검색 (이름·PID·사용자·명령줄)';
  const dataError=processes.error??(processTab?processes.data?.error?new Error(processes.data.error):null:null);
- return <Shell title="작업 관리자" actions={<div className="tm-header-actions"><button type="button" className="secondary" aria-pressed={paused} onClick={()=>setPaused(value=>!value)}>{paused?'갱신 재개':'갱신 일시정지'}</button></div>}>
+ const showInspector=processTab&&inspector&&selected!==null;
+ const sidebarGroups:MacSourceGroup[]=[{id:'process',title:'프로세스',items:taskTabs.filter(item=>item.group==='process').map(item=>({id:item.key,label:item.label}))},{id:'system',title:'시스템',items:taskTabs.filter(item=>item.group==='other').map(item=>({id:item.key,label:item.label}))}];
+ const toolbar=<>
+  <MacIconButton icon="quit" label="중지" onClick={()=>selectedRow&&setSignalTarget(selectedRow)} disabled={!selectedRow||selectedRow.protection.level==='deny'} title={selectedRow?selectedRow.protection.level==='deny'?'보호된 프로세스':'선택한 프로세스에 신호 보내기':'먼저 프로세스를 선택하세요'}/>
+  <MacIconButton icon="info" label="정보" pressed={inspector&&selected!==null} onClick={()=>setInspector(value=>!value)} disabled={selected===null} title="선택한 프로세스 정보"/>
+  <MacIconButton icon="play" label="실행" onClick={()=>setDialog('launch')} title="새 프로세스 실행"/>
+  <MacIconButton icon="list" label="기록" onClick={()=>setDialog('events')} title="보낸 신호와 실행 기록"/>
+  {(processTab||tab==='connections')&&<MacSearchField id={id+'-search'} label={searchLabel} value={search} onChange={setSearch}/>}
+  <MacButton role="secondary" small aria-pressed={paused} onClick={()=>setPaused(value=>!value)}>{paused?'갱신 재개':'갱신 일시정지'}</MacButton>
+ </>;
+ return <MacWindow title="작업 관리자" toolbar={toolbar} sidebar={<MacSourceList label="작업 관리자 보기" groups={sidebarGroups} selected={tab} onSelect={key=>selectTab(key as TaskTab)} tabs={{id:key=>id+'-tab-'+key,panel:()=>id+'-panel'}}/>} sidebarLabel="작업 관리자 보기" foldInspector
+  inspector={showInspector?<Inspector pid={selected} list={selectedRow} history={selectedRow?history.get(selectedRow.pid+':'+selectedRow.startIdentity)??[]:[]} enabled={live} onClose={()=>setInspector(false)} onSignal={setSignalTarget}/>:undefined} inspectorLabel="프로세스 정보">
   <div className="tm" data-tab={tab}>
-   <div className="tm-toolbar" role="toolbar" aria-label="작업 관리자 도구">
-    <div className="tm-tools">
-     <button type="button" className="tm-tool" onClick={()=>selectedRow&&setSignalTarget(selectedRow)} disabled={!selectedRow||selectedRow.protection.level==='deny'} title={selectedRow?selectedRow.protection.level==='deny'?'보호된 프로세스':'선택한 프로세스에 신호 보내기':'먼저 프로세스를 선택하세요'}><Icon name="stop"/><span>중지</span></button>
-     <button type="button" className="tm-tool" aria-pressed={inspector&&selected!==null} onClick={()=>setInspector(value=>!value)} disabled={selected===null} title="선택한 프로세스 정보"><Icon name="info"/><span>정보</span></button>
-     <button type="button" className="tm-tool" onClick={()=>setDialog('launch')} title="새 프로세스 실행"><Icon name="play"/><span>실행</span></button>
-     <button type="button" className="tm-tool" onClick={()=>setDialog('events')} title="보낸 신호와 실행 기록"><Icon name="list"/><span>기록</span></button>
-    </div>
-    <div className="tm-tabs" role="tablist" aria-label="작업 관리자 보기">{taskTabs.map(item=><button key={item.key} id={id+'-tab-'+item.key} type="button" role="tab" aria-selected={tab===item.key} aria-controls={id+'-panel'} tabIndex={tab===item.key?0:-1} data-group={item.group} onClick={()=>selectTab(item.key)} onKeyDown={event=>{
-     const index=taskTabs.findIndex(entry=>entry.key===item.key),next=event.key==='ArrowRight'?(index+1)%taskTabs.length:event.key==='ArrowLeft'?(index+taskTabs.length-1)%taskTabs.length:null;
-     if(next===null)return;event.preventDefault();selectTab(taskTabs[next]!.key);event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-    }}>{item.label}</button>)}</div>
-    {(processTab||tab==='connections')&&<label className="tm-search" htmlFor={id+'-search'}><span className="tm-sr-only">{searchLabel}</span><input id={id+'-search'} type="search" value={search} onChange={event=>setSearch(event.target.value)} placeholder="검색"/></label>}
-   </div>
    {notice&&<p className="tm-notice" role="status">{notice} <button type="button" className="tm-link" onClick={()=>setNotice('')}>닫기</button></p>}
    <div id={id+'-panel'} role="tabpanel" aria-labelledby={id+'-tab-'+tab} className="tm-panel">
     {processTab&&<>
      <div className="tm-filters">
-      <div className="tm-segment" role="group" aria-label="프로세스 범위">{processScopes.map(item=><button key={item.key} type="button" aria-pressed={scope===item.key} onClick={()=>setScope(item.key)}>{item.label}</button>)}</div>
-      <div className="tm-segment" role="group" aria-label="표 보기"><button type="button" aria-pressed={!tree} onClick={()=>setTree(false)}><Icon name="list"/>목록</button><button type="button" aria-pressed={tree} onClick={()=>setTree(true)}><Icon name="tree"/>트리</button></div>
+      <MacSegmented label="프로세스 범위" value={scope} onChange={setScope} options={processScopes.map(item=>({value:item.key,label:item.label}))}/>
+      <MacSegmented label="표 보기" value={tree?'tree':'list'} onChange={value=>setTree(value==='tree')} options={[{value:'list',label:'목록'},{value:'tree',label:'트리'}]}/>
       <span className="tm-count" role="status">{processes.data?`${visible.length}개 표시 · 전체 ${rows.length}개 · ${processes.data.source} · ${formatTime(processes.data.sampledAt,false)}`:processes.isFetching?'불러오는 중…':'대기'}{paused?' · 일시정지':''}</span>
      </div>
      {dataError&&<p className="tm-error" role="alert">프로세스 목록을 불러오지 못했습니다: {dataError.message}</p>}
      {processes.data?.source==='host-sensors'&&<p className="tm-notice" role="status">ps를 실행할 수 없어 센서 표본으로 대신 표시합니다. 부모 PID·상태·명령줄은 알 수 없습니다.</p>}
-     <div className={'tm-main'+(inspector&&selected!==null?' has-inspector':'')}>
-      <div className="tm-main-table"><ProcessTable rows={visible} columns={tabColumns[tab]} sort={sort} onSort={onSort} tree={tree} selected={selected} onSelect={setSelected} onOpen={pid=>{setSelected(pid);setInspector(true);}} collapsed={collapsed} onToggle={pid=>setCollapsed(current=>{const next=new Set(current);if(next.has(pid))next.delete(pid);else next.add(pid);return next;})}/></div>
-      {inspector&&selected!==null&&<Inspector pid={selected} list={selectedRow} history={selectedRow?history.get(selectedRow.pid+':'+selectedRow.startIdentity)??[]:[]} enabled={live} onClose={()=>setInspector(false)} onSignal={setSignalTarget}/>}
-     </div>
+     <ProcessTable rows={visible} columns={tabColumns[tab]} sort={sort} onSort={onSort} tree={tree} selected={selected} onSelect={setSelected} onOpen={pid=>{setSelected(pid);setInspector(true);}} collapsed={collapsed} onToggle={pid=>setCollapsed(current=>{const next=new Set(current);if(next.has(pid))next.delete(pid);else next.add(pid);return next;})}/>
      <Summary tab={tab} resources={resources.data} diskRates={diskRates} netRates={netRates}/>
     </>}
     {tab==='gpu'&&<Summary tab="gpu" resources={resources.data} diskRates={diskRates} netRates={netRates}/>}
@@ -262,5 +253,5 @@ export function TaskManagerPage(){
    {dialog==='launch'&&<LaunchDialog onClose={()=>setDialog(null)} onSelectPid={selectPid}/>}
    {dialog==='events'&&<EventsDialog onClose={()=>setDialog(null)}/>}
   </div>
- </Shell>;
+ </MacWindow>;
 }

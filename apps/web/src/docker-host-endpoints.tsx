@@ -1,4 +1,5 @@
 import {useId,useState} from 'react';
+import {MacButton,MacPopup} from './mac-app/index.ts';
 import type {FormEvent} from 'react';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {DockerEndpointList,DockerEndpointSummary,DockerEndpointTestResult,type DockerEndpointKind,type DockerEndpointRef,type DockerEndpointStage,type DockerSshAuth,type DockerTlsMaterial} from '@agent-os/contracts/docker-host';
@@ -38,10 +39,10 @@ export function EngineBar({visible,busy,health,current,onChanged,onManage}:{visi
  const select=useEndpointChange(useApplyList(onChanged)),id=useId();
  const selectedId=list.data?.selectedId??current?.id??'local';
  return <div className="docker-engine-bar">
-  <label htmlFor={id} className="docker-engine-picker"><span>엔진</span><select id={id} value={selectedId} disabled={!list.data||busy||select.isPending} onChange={event=>select.mutate(event.target.value)}>{(list.data?.endpoints??(current?[{...current,target:''}]:[])).map(endpoint=><option key={endpoint.id} value={endpoint.id}>{endpoint.name} · {endpointKindLabels[endpoint.kind]}</option>)}</select></label>
+  <label htmlFor={id} className="docker-engine-picker"><span>엔진</span><MacPopup id={id} value={selectedId} disabled={!list.data||busy||select.isPending} onChange={value=>select.mutate(value)} options={(list.data?.endpoints??(current?[{...current,target:''}]:[])).map(endpoint=>({value:endpoint.id,label:endpoint.name+' · '+endpointKindLabels[endpoint.kind]}))}/></label>
   <HealthDot health={select.isPending?'connecting':health}/>
   {select.error&&<span className="docker-endpoint-error" role="alert">{dockerError(select.error)} 선택을 변경하지 않았습니다.</span>}
-  <button type="button" className="docker-engine-manage" onClick={onManage}>엔진 연결 관리</button>
+  <MacButton role="secondary" small onClick={onManage}>엔진 연결 관리</MacButton>
  </div>;
 }
 type Material={source:'path'|'pem';value:string};
@@ -55,7 +56,7 @@ function MaterialField({name,material,disabled,form,onChange}:{name:keyof typeof
   <label htmlFor={id+'-source'}>제공 방식<select id={id+'-source'} value={material.source} disabled={disabled} onChange={event=>onChange({source:event.target.value as Material['source'],value:''})}><option value="path">호스트의 파일 경로</option><option value="pem">PEM 파일 업로드</option></select></label>
   {material.source==='path'?<label htmlFor={id+'-value'}>절대 경로<input id={id+'-value'} form={form} value={material.value} disabled={disabled} autoComplete="off" spellCheck={false} placeholder={'/Users/me/.docker/remote/'+(name==='ca'?'ca':name)+'.pem'} onChange={event=>onChange({...material,value:event.target.value})}/></label>
   // PEM content is read into memory only; it is never rendered back, just its size, and is dropped when sent.
-  :<div className="docker-endpoint-pem"><label htmlFor={id+'-value'}>PEM 파일<input id={id+'-value'} type="file" accept=".pem,.crt,.cer,.key" disabled={disabled} onChange={event=>{const file=event.target.files?.[0];event.target.value='';if(file)void file.text().then(value=>onChange({source:'pem',value}));}}/></label><span className="docker-help">{material.value?`PEM 입력됨 · ${new Blob([material.value]).size}바이트 · 내용은 표시하지 않음`:'선택한 파일 없음'}</span>{material.value&&<button type="button" disabled={disabled} onClick={()=>onChange({source:'pem',value:''})}>지우기</button>}</div>}
+  :<div className="docker-endpoint-pem"><label htmlFor={id+'-value'}>PEM 파일<input id={id+'-value'} type="file" accept=".pem,.crt,.cer,.key" disabled={disabled} onChange={event=>{const file=event.target.files?.[0];event.target.value='';if(file)void file.text().then(value=>onChange({source:'pem',value}));}}/></label><span className="docker-help">{material.value?`PEM 입력됨 · ${new Blob([material.value]).size}바이트 · 내용은 표시하지 않음`:'선택한 파일 없음'}</span>{material.value&&<MacButton role="secondary" disabled={disabled} onClick={()=>onChange({source:'pem',value:''})}>지우기</MacButton>}</div>}
  </fieldset>;
 }
 
@@ -93,7 +94,7 @@ function EndpointManager({list,busy,onChanged,onRegistered}:{list:DockerEndpoint
   <div className="docker-table-scroll" tabIndex={0} role="region" aria-label="등록된 Docker 엔진"><table className="docker-host-table docker-endpoint-table"><thead><tr><th scope="col">이름 / 종류</th><th scope="col">연결 대상</th><th scope="col">연결 시험</th><th scope="col">작업</th></tr></thead><tbody>
    {list.endpoints.map(endpoint=>{const result=tests[endpoint.id];return <tr key={endpoint.id} data-selected={endpoint.selected}><td><strong>{endpoint.name}</strong> <EndpointBadge endpoint={endpoint}/>{endpoint.selected&&<span className="docker-cell-secondary">현재 선택됨</span>}</td><td><code>{endpoint.target}</code>{endpoint.kind==='tcp'&&<span className="docker-cell-secondary">{endpoint.tls?'상호 TLS · 키 자료는 표시하지 않음':'루프백 평문 · 명시 승인됨'}</span>}{endpoint.kind==='ssh'&&<span className="docker-cell-secondary">{endpoint.sshHostId?'고정 호스트 키 · '+(endpoint.auth==='agentos-key'?'AgentOS 키':'호스트 사용자 키'):'호스트 사용자 SSH 설정·known_hosts'}</span>}</td>
     <td>{result?<><StageList result={result}/><span className="docker-cell-secondary">{new Date(result.testedAt).toLocaleTimeString('ko-KR')} 시험</span></>:<span className="docker-cell-secondary">아직 시험하지 않음</span>}</td>
-    <td><div className="docker-actions">{!endpoint.selected&&<button type="button" disabled={pending} onClick={()=>select.mutate(endpoint.id)} aria-label={`${endpoint.name} 엔진 사용`}>사용</button>}<button type="button" disabled={test.isPending} onClick={()=>test.mutate(endpoint.id)}>{test.isPending&&test.variables===endpoint.id?'시험 중…':'연결 시험'}</button>{!endpoint.isDefault&&<button type="button" className="is-danger" disabled={pending} onClick={()=>{if(window.confirm(`${endpoint.name} 엔진 등록을 삭제합니다. 저장된 TLS 자료도 함께 삭제되며, 원격 엔진의 컨테이너와 데이터는 변경하지 않습니다.`))remove.mutate(endpoint.id);}}>등록 삭제</button>}</div></td></tr>;})}
+    <td><div className="docker-actions">{!endpoint.selected&&<MacButton role="secondary" disabled={pending} onClick={()=>select.mutate(endpoint.id)} aria-label={`${endpoint.name} 엔진 사용`}>사용</MacButton>}<MacButton role="secondary" disabled={test.isPending} onClick={()=>test.mutate(endpoint.id)}>{test.isPending&&test.variables===endpoint.id?'시험 중…':'연결 시험'}</MacButton>{!endpoint.isDefault&&<MacButton role="destructive" disabled={pending} onClick={()=>{if(window.confirm(`${endpoint.name} 엔진 등록을 삭제합니다. 저장된 TLS 자료도 함께 삭제되며, 원격 엔진의 컨테이너와 데이터는 변경하지 않습니다.`))remove.mutate(endpoint.id);}}>등록 삭제</MacButton>}</div></td></tr>;})}
   </tbody></table></div>
   {notice&&<p className="docker-notice is-information" role="status">{notice}</p>}{error&&<p className="docker-notice is-error" role="alert">{error}</p>}{select.error&&<p className="docker-notice is-error" role="alert">{dockerError(select.error)} 선택을 변경하지 않았습니다.</p>}
   {/* FirstContact below is its own <form>; forms cannot nest, so this form stays empty and its controls join it with the form attribute. */}
@@ -134,7 +135,7 @@ function EndpointManager({list,busy,onChanged,onRegistered}:{list:DockerEndpoint
     {tls?<div className="docker-endpoint-materials"><MaterialField name="ca" material={ca} disabled={pending} form={formId} onChange={setCa}/><MaterialField name="cert" material={cert} disabled={pending} form={formId} onChange={setCert}/><MaterialField name="key" material={key} disabled={pending} form={formId} onChange={setKey}/><p className="docker-help">TLS 자료는 소유자 전용 비공개 저장소에만 보관하며 어떤 화면이나 API 응답에도 다시 표시하지 않습니다. 개인 키 파일은 그룹·다른 사용자 접근 권한이 없어야 합니다.</p></div>
     :<div className="docker-notice"><strong>평문 TCP는 위험합니다.</strong><p>Docker API 평문 연결은 엔진 전체 제어권을 노출합니다. 127.x 또는 ::1 루프백 주소에서만 허용하며 명시 승인이 필요합니다.</p><label className="docker-endpoint-check"><input type="checkbox" checked={plaintextApproved} disabled={pending} onChange={event=>setPlaintextApproved(event.target.checked)}/>루프백 평문 연결을 명시적으로 승인합니다</label></div>}
    </>}
-   <div className="docker-actions"><button type="submit" form={formId} disabled={pending||!name||kind==='tcp'&&!tls&&!plaintextApproved||kind==='ssh'&&sshMode==='server'&&!sshHostId}>{add.isPending?'등록 확인 중…':'엔진 등록 후 연결 시험'}</button></div>
+   <div className="docker-actions"><MacButton role="primary" type="submit" form={formId} disabled={pending||!name||kind==='tcp'&&!tls&&!plaintextApproved||kind==='ssh'&&sshMode==='server'&&!sshHostId}>{add.isPending?'등록 확인 중…':'엔진 등록 후 연결 시험'}</MacButton></div>
   </section>
  </div>;
 }

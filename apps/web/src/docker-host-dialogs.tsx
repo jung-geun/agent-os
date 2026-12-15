@@ -1,9 +1,11 @@
-import {useEffect,useId,useRef,useState} from 'react';
+import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import type {FormEvent,ReactNode} from 'react';
 import {useQuery} from '@tanstack/react-query';
 import {DockerContainerCreateInput,DockerJob,DockerJobList,DockerManageResult,dockerCreateWarnings,type DockerHostOverview,type DockerMountInput,type DockerPortMapping} from '@agent-os/contracts/docker-host';
 import {ApiError,api} from './api.ts';
 import {dockerAuthError,dockerError} from './docker-query.ts';
+import {MacButton,MacIconButton} from './mac-app/index.ts';
+import type {DesktopIconName} from './web-desktop-apps.ts';
 
 /* Shared pieces of the Docker console: icons, a modal shell, confirmation, create/pull/tag/rename/connect forms, a context menu and the job tray. */
 
@@ -17,8 +19,9 @@ export function Icon({name}:{name:keyof typeof paths|string}){
  const filled=name==='play'||name==='stop'||name==='pause';
  return <svg className="docker-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d={paths[name]??''} fill={filled?'currentColor':'none'} stroke={filled?'none':'currentColor'} strokeWidth={name==='more'?2.6:1.5} strokeLinecap="round" strokeLinejoin="round"/></svg>;
 }
+const macIcons:Record<string,DesktopIconName>={play:'play',stop:'stop',restart:'restart',pause:'pause',trash:'trash',more:'more',plus:'plus',refresh:'refresh',download:'download',kill:'close',search:'search',lock:'lock',tag:'tag'};
 export function IconButton({icon,label,onClick,disabled,danger,title}:{icon:string;label:string;onClick:(event:React.MouseEvent<HTMLButtonElement>)=>void;disabled?:boolean;danger?:boolean;title?:string}){
- return <button type="button" className={'docker-icon-button'+(danger?' is-danger':'')} aria-label={label} title={title??label} disabled={disabled} onClick={event=>{event.stopPropagation();onClick(event);}}><Icon name={icon}/></button>;
+ return <MacIconButton icon={macIcons[icon]??'more'} label={label} title={title??label} className={danger?'is-danger':undefined} disabled={disabled} onClick={event=>{event.stopPropagation();onClick(event);}}/>;
 }
 export const errorText=(error:unknown)=>error instanceof ApiError&&error.status>=400&&error.status<500?dockerError(error):error instanceof ApiError?dockerError(error)+' 적용 여부가 불확실하면 새로 고쳐 확인하세요. 자동으로 다시 보내지 않았습니다.':'요청 응답을 확인하지 못했습니다. 적용 여부가 불확실하며 자동으로 다시 보내지 않았습니다.';
 
@@ -44,7 +47,7 @@ export function ConfirmSheet({spec,onClose,onDone}:{spec:ConfirmSpec;onClose:()=
  const needsName=!!spec.typeName&&(spec.typeAlways||spec.options?.some(option=>option.typeToConfirm&&options[option.id]));
  const ready=!busy&&(!needsName||typed===spec.typeName);
  async function submit(){if(!ready)return;setBusy(true);setError('');try{onDone(await spec.run(options));}catch(caught){setError(errorText(caught));setBusy(false);}}
- return <Sheet title={spec.title} description={spec.description} busy={busy} onClose={onClose} onSubmit={()=>void submit()} footer={<><button type="button" onClick={onClose} disabled={busy}>취소</button><button type="submit" className={spec.danger?'is-danger':'is-primary'} disabled={!ready}>{busy?'요청 중…':spec.confirmLabel}</button></>}>
+ return <Sheet title={spec.title} description={spec.description} busy={busy} onClose={onClose} onSubmit={()=>void submit()} footer={<><MacButton role="secondary" onClick={onClose} disabled={busy}>취소</MacButton><MacButton role={spec.danger?"destructive":"primary"} type="submit" disabled={!ready}>{busy?'요청 중…':spec.confirmLabel}</MacButton></>}>
   {spec.facts&&<dl className="docker-facts">{spec.facts.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
   {spec.options?.map(option=><label key={option.id} className="docker-check"><input type="checkbox" checked={!!options[option.id]} disabled={busy} onChange={event=>setOptions({...options,[option.id]:event.target.checked})}/><span><strong>{option.label}</strong>{option.hint&&<span className="docker-help">{option.hint}</span>}</span></label>)}
   {needsName&&<><label htmlFor={id+'-name'}>확인을 위해 이름을 정확히 입력하세요: <code>{spec.typeName}</code></label><input id={id+'-name'} autoFocus autoComplete="off" spellCheck={false} value={typed} onChange={event=>setTyped(event.target.value)} disabled={busy}/></>}
@@ -57,7 +60,7 @@ export function ConfirmSheet({spec,onClose,onDone}:{spec:ConfirmSpec;onClose:()=
 export function FieldSheet({title,description,label,initial,placeholder,confirmLabel,extra,onClose,run,onDone}:{title:string;description?:ReactNode;label:string;initial?:string;placeholder?:string;confirmLabel:string;extra?:ReactNode;onClose:()=>void;run:(value:string)=>Promise<string>;onDone:(message:string)=>void}){
  const [value,setValue]=useState(initial??''),[busy,setBusy]=useState(false),[error,setError]=useState(''),id=useId();
  async function submit(){if(!value.trim()||busy)return;setBusy(true);setError('');try{onDone(await run(value.trim()));}catch(caught){setError(errorText(caught));setBusy(false);}}
- return <Sheet title={title} description={description} busy={busy} onClose={onClose} onSubmit={()=>void submit()} footer={<><button type="button" onClick={onClose} disabled={busy}>취소</button><button type="submit" className="is-primary" disabled={busy||!value.trim()}>{busy?'요청 중…':confirmLabel}</button></>}>
+ return <Sheet title={title} description={description} busy={busy} onClose={onClose} onSubmit={()=>void submit()} footer={<><MacButton role="secondary" onClick={onClose} disabled={busy}>취소</MacButton><MacButton role="primary" type="submit" disabled={busy||!value.trim()}>{busy?'요청 중…':confirmLabel}</MacButton></>}>
   <label htmlFor={id}>{label}</label><input id={id} autoFocus autoComplete="off" spellCheck={false} value={value} placeholder={placeholder} disabled={busy} onChange={event=>setValue(event.target.value)}/>
   {extra}{error&&<p className="docker-notice is-error" role="alert">{error}</p>}
  </Sheet>;
@@ -70,7 +73,7 @@ export function NetworkSheet({endpointId,onClose,onDone}:{endpointId:string;onCl
   try{const result=DockerManageResult.parse(await api('/api/docker/host/networks',{endpointId,name:form.name.trim(),driver:form.driver,subnet:form.subnet.trim()||null,gateway:form.gateway.trim()||null,internal:form.internal,attachable:form.attachable}));onDone(result.message);}
   catch(caught){setError(errorText(caught));setBusy(false);}
  }
- return <Sheet title="새 네트워크" busy={busy} onClose={onClose} onSubmit={()=>void submit()} footer={<><button type="button" onClick={onClose} disabled={busy}>취소</button><button type="submit" className="is-primary" disabled={busy||!form.name.trim()}>{busy?'만드는 중…':'만들기'}</button></>}>
+ return <Sheet title="새 네트워크" busy={busy} onClose={onClose} onSubmit={()=>void submit()} footer={<><MacButton role="secondary" onClick={onClose} disabled={busy}>취소</MacButton><MacButton role="primary" type="submit" disabled={busy||!form.name.trim()}>{busy?'만드는 중…':'만들기'}</MacButton></>}>
   <div className="docker-form-grid">
    <label htmlFor={id+'-name'}>이름<input id={id+'-name'} autoFocus value={form.name} onChange={event=>setForm({...form,name:event.target.value})} placeholder="backend" autoComplete="off" spellCheck={false}/></label>
    <label htmlFor={id+'-driver'}>드라이버<select id={id+'-driver'} value={form.driver} onChange={event=>setForm({...form,driver:event.target.value})}><option value="bridge">bridge</option><option value="overlay">overlay (Swarm 필요)</option><option value="macvlan">macvlan</option><option value="ipvlan">ipvlan</option></select></label>
@@ -120,7 +123,7 @@ export function ContainerSheet({overview,initialImage,onClose,onStarted}:{overvi
  }
  const imageOptions=[...new Set(overview.resources.images?.flatMap(entry=>entry.tags)??[])].sort();
  return <Sheet wide title="새 컨테이너" description={<p>대상 엔진 <strong>{overview.endpoint.name}</strong>. 이미지가 없으면 먼저 받은 뒤 만듭니다.</p>} busy={busy} onClose={onClose} onSubmit={()=>void submit()}
-  footer={<><button type="button" onClick={onClose} disabled={busy}>취소</button><button type="submit" className="is-primary" disabled={busy||!parsed.success||(warnings.length>0&&!acknowledged)}>{busy?'요청 중…':start?'만들고 시작':'만들기'}</button></>}>
+  footer={<><MacButton role="secondary" onClick={onClose} disabled={busy}>취소</MacButton><MacButton role="primary" type="submit" disabled={busy||!parsed.success||(warnings.length>0&&!acknowledged)}>{busy?'요청 중…':start?'만들고 시작':'만들기'}</MacButton></>}>
   <div className="docker-form-grid">
    <label htmlFor={id+'-image'}>이미지<input id={id+'-image'} autoFocus list={id+'-images'} value={image} onChange={event=>setImage(event.target.value)} placeholder="nginx:1.27" autoComplete="off" spellCheck={false}/></label>
    <datalist id={id+'-images'}>{imageOptions.map(tag=><option key={tag} value={tag}/>)}</datalist>
@@ -134,7 +137,7 @@ export function ContainerSheet({overview,initialImage,onClose,onStarted}:{overvi
     <select aria-label={`포트 ${index+1} 프로토콜`} value={port.protocol} onChange={event=>setPorts(ports.map((entry,at)=>at===index?{...entry,protocol:event.target.value as PortRow['protocol']}:entry))}><option>tcp</option><option>udp</option><option>sctp</option></select>
     <IconButton icon="trash" label={`포트 ${index+1} 삭제`} onClick={()=>setPorts(ports.filter((_,at)=>at!==index))}/>
    </div>)}
-   <button type="button" className="docker-add-row" onClick={()=>setPorts([...ports,{hostIp:'127.0.0.1',hostPort:'',containerPort:'',protocol:'tcp'}])}><Icon name="plus"/>포트 추가</button>
+   <MacButton role="secondary" small className="docker-add-row" onClick={()=>setPorts([...ports,{hostIp:'127.0.0.1',hostPort:'',containerPort:'',protocol:'tcp'}])}><Icon name="plus"/>포트 추가</MacButton>
   </fieldset>
   <fieldset className="docker-rows"><legend>볼륨 · 마운트</legend>
    {mounts.map((mount,index)=><div className="docker-row-fields" key={index}>
@@ -145,7 +148,7 @@ export function ContainerSheet({overview,initialImage,onClose,onStarted}:{overvi
     <IconButton icon="trash" label={`마운트 ${index+1} 삭제`} onClick={()=>setMounts(mounts.filter((_,at)=>at!==index))}/>
    </div>)}
    <datalist id={id+'-volumes'}>{overview.resources.volumes?.map(volume=><option key={volume.name} value={volume.name}/>)}</datalist>
-   <button type="button" className="docker-add-row" onClick={()=>setMounts([...mounts,{type:'volume',source:'',target:'',readOnly:false}])}><Icon name="plus"/>마운트 추가</button>
+   <MacButton role="secondary" small className="docker-add-row" onClick={()=>setMounts([...mounts,{type:'volume',source:'',target:'',readOnly:false}])}><Icon name="plus"/>마운트 추가</MacButton>
   </fieldset>
   <label htmlFor={id+'-env'}>환경 변수 (한 줄에 KEY=value)</label><textarea id={id+'-env'} rows={3} value={env} onChange={event=>setEnv(event.target.value)} placeholder={'TZ=Asia/Seoul\nLOG_LEVEL=info'} spellCheck={false}/>
   <details className="docker-advanced"><summary>고급 설정</summary>
@@ -171,7 +174,7 @@ export function ContainerSheet({overview,initialImage,onClose,onStarted}:{overvi
 export interface MenuItem {label:string;icon?:string;danger?:boolean;disabled?:boolean;title?:string;onSelect:()=>void}
 /** Context menu (right click or the ⋯ button): arrow keys move, Escape or a click outside closes. */
 export function ContextMenu({x,y,label,items,onClose}:{x:number;y:number;label:string;items:(MenuItem|'separator')[];onClose:()=>void}){
- const menu=useRef<HTMLDivElement>(null),close=useRef(onClose);close.current=onClose;
+ const menu=useRef<HTMLMenuElement>(null),close=useRef(onClose);close.current=onClose;
  // Mounted once per opening: inventory polling re-renders must not move focus back to the first item.
  useEffect(()=>{
   const element=menu.current,previous=document.activeElement;element?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
@@ -180,11 +183,13 @@ export function ContextMenu({x,y,label,items,onClose}:{x:number;y:number;label:s
   return()=>{document.removeEventListener('pointerdown',away,true);window.removeEventListener('blur',dismiss);window.removeEventListener('resize',dismiss);if(previous instanceof HTMLElement&&previous.isConnected&&element?.contains(document.activeElement))previous.focus();};
  },[]);
  const style={left:Math.max(8,Math.min(x,window.innerWidth-236)),top:Math.max(8,Math.min(y,window.innerHeight-items.length*34-16))};
- return <div ref={menu} className="docker-menu" role="menu" aria-label={label} style={style} onKeyDown={event=>{
+ // A kit window's content pane contains layout, so `fixed` is relative to the pane: shift the menu back to the viewport coordinates.
+ useLayoutEffect(()=>{const element=menu.current;if(!element)return;const rect=element.getBoundingClientRect(),dx=rect.left-style.left,dy=rect.top-style.top;if(Math.abs(dx)>.5||Math.abs(dy)>.5){element.style.left=style.left-dx+'px';element.style.top=style.top-dy+'px';}},[style.left,style.top]);
+ return <menu ref={menu} className="docker-menu" role="menu" aria-label={label} style={style} onKeyDown={event=>{
   const buttons=[...(menu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')??[])],index=buttons.indexOf(document.activeElement as HTMLButtonElement);
   if(event.key==='Escape'){event.preventDefault();onClose();}
   else if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();buttons[(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();}
- }}>{items.map((item,index)=>item==='separator'?<hr key={'s'+index}/>:<button key={item.label} type="button" role="menuitem" className={item.danger?'is-danger':undefined} disabled={item.disabled} title={item.title} onClick={()=>{onClose();item.onSelect();}}>{item.icon?<Icon name={item.icon}/>:<span className="docker-icon"/>}<span>{item.label}</span></button>)}</div>;
+ }}>{items.map((item,index)=>item==='separator'?<hr key={'s'+index}/>:<button key={item.label} type="button" role="menuitem" className={item.danger?'is-danger':undefined} disabled={item.disabled} title={item.title} onClick={()=>{onClose();item.onSelect();}}>{item.icon?<Icon name={item.icon}/>:<span className="docker-icon"/>}<span>{item.label}</span></button>)}</menu>;
 }
 
 const jobKinds:Record<DockerJob['kind'],string>={pull:'이미지 받기',create:'컨테이너 만들기',recreate:'컨테이너 갱신'};

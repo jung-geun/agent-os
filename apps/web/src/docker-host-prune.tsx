@@ -1,4 +1,5 @@
 import {useEffect,useId,useRef,useState} from 'react';
+import {MacButton} from './mac-app/index.ts';
 import type {FormEvent} from 'react';
 import {useMutation} from '@tanstack/react-query';
 import {DockerPrunePreview,DockerPruneApplyResult,dockerPruneConfirmation,type DockerEndpointRef,type DockerPruneCandidate,type DockerPruneKind,type DockerPruneScope} from '@agent-os/contracts/docker-host';
@@ -54,14 +55,14 @@ export function DockerPrunePanel({endpoint,blocked,onApplied}:{endpoint:DockerEn
    {imagesAllowed&&<label className="docker-prune-danger"><input type="checkbox" checked={allImages} disabled={busy} onChange={event=>setAllImages(event.target.checked)}/><span><strong>사용하지 않는 모든 이미지 (위험)</strong> 태그가 있어도 컨테이너가 참조하지 않으면 후보에 넣습니다. 다시 쓰려면 pull 또는 build가 필요합니다.</span></label>}
    {scope==='system'&&<label><input type="checkbox" checked={includeBuildCache} disabled={busy} onChange={event=>setIncludeBuildCache(event.target.checked)}/><span><strong>빌드 캐시 포함</strong> 사용 중이 아닌 빌드 캐시를 후보에 넣습니다.</span></label>}
   </div>
-  <div className="docker-actions docker-prune-compute"><button type="button" disabled={busy||scope==='volumes'&&!includeVolumes} onClick={()=>compute.mutate()}>{compute.isPending?'후보 계산 중…':preview?'미리보기 다시 계산':'미리보기 계산'}</button></div>
+  <div className="docker-actions docker-prune-compute"><MacButton role="secondary" disabled={busy||scope==='volumes'&&!includeVolumes} onClick={()=>compute.mutate()}>{compute.isPending?'후보 계산 중…':preview?'미리보기 다시 계산':'미리보기 계산'}</MacButton></div>
   {scope==='volumes'&&!includeVolumes&&<p className="docker-help">볼륨 정리는 위의 ‘볼륨 포함’을 명시적으로 선택해야 계산할 수 있습니다.</p>}
   {error&&<p className="docker-notice is-error" role="alert">{error}</p>}
   {preview&&<>
    {preview.warnings.map(warning=><p key={warning} className="docker-notice" role="status">{warning}</p>)}
    <dl className="docker-summary docker-prune-summary"><div><dt>후보 / 선택</dt><dd>{preview.candidates.length}개 / {selected.length}개</dd></div><div><dt>선택 항목 예상 회수량</dt><dd className={preview.sizeReport==='complete'&&!unknown?'':'is-warning'}>{preview.sizeReport==='unavailable'?'엔진이 보고하지 않음':bytes(selectedBytes)+(unknown?` 이상 · ${unknown}개 크기 미보고`:'')}</dd><dd className="docker-disk-detail">공유 레이어는 제외한 추정치입니다. 실제 회수량은 엔진 상태에 따라 다를 수 있습니다.</dd></div><div><dt>표본 시각</dt><dd>{new Date(preview.sampledAt).toLocaleString('ko-KR')}</dd><dd className="docker-disk-detail">미리보기는 {new Date(preview.expiresAt).toLocaleTimeString('ko-KR')}까지 유효하며 한 번만 적용할 수 있습니다.</dd></div></dl>
    {!preview.candidates.length?<p className="docker-empty">정리할 후보가 없습니다.</p>:<>
-    <div className="docker-actions docker-prune-bulk"><button type="button" disabled={busy} onClick={()=>setSelection(new Set(preview.candidates.filter(candidate=>candidate.defaultSelected).map(keyOf)))}>기본 선택으로</button>{volumeCandidates.length>0&&<button type="button" className="is-danger" disabled={busy} onClick={()=>setSelection(current=>new Set([...current,...volumeCandidates.map(keyOf)]))}>볼륨 {volumeCandidates.length}개 모두 선택</button>}<button type="button" disabled={busy} onClick={()=>setSelection(new Set())}>모두 해제</button></div>
+    <div className="docker-actions docker-prune-bulk"><MacButton role="secondary" disabled={busy} onClick={()=>setSelection(new Set(preview.candidates.filter(candidate=>candidate.defaultSelected).map(keyOf)))}>기본 선택으로</MacButton>{volumeCandidates.length>0&&<MacButton role="destructive" disabled={busy} onClick={()=>setSelection(current=>new Set([...current,...volumeCandidates.map(keyOf)]))}>볼륨 {volumeCandidates.length}개 모두 선택</MacButton>}<MacButton role="secondary" disabled={busy} onClick={()=>setSelection(new Set())}>모두 해제</MacButton></div>
     <div className="docker-table-scroll" tabIndex={0} role="region" aria-label="정리 후보"><table className="docker-host-table docker-prune-table"><thead><tr><th scope="col"><span className="visually-hidden">선택</span></th><th scope="col">종류</th><th scope="col">이름 / ID</th><th scope="col">예상 크기</th><th scope="col">사유 / 주의</th></tr></thead><tbody>
      {preview.candidates.map(candidate=>{const key=keyOf(candidate),checked=selection.has(key),missing=candidate.dependsOn.filter(dependency=>!preview.candidates.some(item=>item.id===dependency&&selection.has(keyOf(item))));return <tr key={key} data-selected={checked}>
       <td><input type="checkbox" checked={checked} disabled={busy} onChange={()=>toggle(candidate)} aria-label={`${kinds[candidate.kind]} ${candidate.name} 선택`}/></td>
@@ -74,7 +75,7 @@ export function DockerPrunePanel({endpoint,blocked,onApplied}:{endpoint:DockerEn
     <form className="docker-prune-confirm" onSubmit={submit}>
      <label htmlFor={id+'-confirm'}>엔진 이름과 선택 개수를 확인하는 문구를 정확히 입력하세요: <code>{phrase}</code></label>
      <input id={id+'-confirm'} value={confirmation} onChange={event=>setConfirmation(event.target.value)} disabled={busy||!selected.length} autoComplete="off" spellCheck={false}/>
-     <div className="docker-actions"><button type="submit" className="is-danger" disabled={busy||!selected.length||confirmation!==phrase}>{apply.isPending?'삭제하고 확인하는 중…':`선택한 ${selected.length}개 삭제`}</button></div>
+     <div className="docker-actions"><MacButton role="destructive" type="submit" disabled={busy||!selected.length||confirmation!==phrase}>{apply.isPending?'삭제하고 확인하는 중…':`선택한 ${selected.length}개 삭제`}</MacButton></div>
     </form>
    </>}
    {preview.excluded.length>0&&<details className="docker-prune-excluded"><summary>보호 대상이거나 사용 중이라 제외한 항목 {preview.excluded.length}개</summary><ul>{preview.excluded.map(item=><li key={item.kind+':'+item.id}>{kinds[item.kind]} <code>{item.name}</code> · {item.reason}</li>)}</ul></details>}

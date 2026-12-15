@@ -2,6 +2,7 @@ import {useEffect,useId,useRef,useState,type FormEvent,type ReactNode} from 'rea
 import {useQuery} from '@tanstack/react-query';
 import {taskSignalNames,type TaskEvent,type TaskLaunch,type TaskProcess} from '@agent-os/contracts/task-manager';
 import {api,ApiError} from './api.ts';
+import {MacButton} from './mac-app/index.ts';
 import {formatTime,parseArgumentLines} from './task-manager-model.ts';
 
 /** A modal <dialog> that returns focus to where it was opened from. */
@@ -64,8 +65,8 @@ export function SignalDialog({process,onClose,onDone}:{process:TaskProcess;onClo
    {error&&<p className="tm-error" role="alert">{error}</p>}
    <small className="tm-help">보내기 직전에 서버가 같은 프로세스인지(시작 시각) 다시 확인하고, 결과는 작업 기록에 남습니다.</small>
    <div className="tm-dialog-actions">
-    <button type="button" className="secondary" onClick={onClose} disabled={busy}>취소</button>
-    <button type="submit" className={danger?'tm-danger':''} disabled={busy||denied||!numberValid||(needsAck&&!acknowledged)}>{busy?'보내는 중…':label+' 보내기'}</button>
+    <MacButton role="secondary" onClick={onClose} disabled={busy}>취소</MacButton>
+    <MacButton type="submit" role={danger?'destructive':'primary'} disabled={busy||denied||!numberValid||(needsAck&&!acknowledged)}>{busy?'보내는 중…':label+' 보내기'}</MacButton>
    </div>
   </form>
  </Modal>;
@@ -91,20 +92,20 @@ export function LaunchDialog({onClose,onSelectPid}:{onClose:()=>void;onSelectPid
    <label className="tm-field" htmlFor={id+'-args'}><span>인자 (한 줄에 하나)</span><textarea id={id+'-args'} rows={3} value={args} onChange={event=>setArgs(event.target.value)} placeholder={shell?'$1, $2 … 로 전달':'-l\n/tmp'} spellCheck={false}/></label>
    <label className="tm-field" htmlFor={id+'-cwd'}><span>작업 폴더 (절대 경로, 비우면 홈)</span><input id={id+'-cwd'} value={cwd} onChange={event=>setCwd(event.target.value)} placeholder="/Users/…" autoComplete="off" spellCheck={false}/></label>
    <label className="tm-check"><input type="checkbox" checked={shell} onChange={event=>setShell(event.target.checked)}/> 셸로 해석(/bin/sh -c) — 파이프·리디렉션을 쓰지만 따옴표 실수가 위험할 수 있습니다</label>
-   <div className="tm-dialog-actions"><button type="button" className="secondary" onClick={onClose}>닫기</button><button type="submit" disabled={!command.trim()}>확인…</button></div>
+   <div className="tm-dialog-actions"><MacButton role="secondary" onClick={onClose}>닫기</MacButton><MacButton type="submit" disabled={!command.trim()}>확인…</MacButton></div>
   </form>:<div className="tm-form">
    <div className="tm-protection" data-level="warn" role="note"><strong>다음을 실행합니다</strong>
     <dl className="tm-facts"><div><dt>방식</dt><dd>{shell?'셸 (/bin/sh -c)':'셸 없음 (argv)'}</dd></div><div><dt>명령</dt><dd><code>{command}</code></dd></div><div><dt>인자</dt><dd>{argv.length?argv.map((item,index)=><code key={index}>{item}</code>):'없음'}</dd></div><div><dt>작업 폴더</dt><dd><code>{cwd.trim()||'홈 폴더'}</code></dd></div></dl>
    </div>
    {error&&<p className="tm-error" role="alert">{error}</p>}
-   <div className="tm-dialog-actions"><button type="button" className="secondary" onClick={()=>setStep('form')} disabled={busy}>뒤로</button><button type="button" onClick={()=>void run()} disabled={busy}>{busy?'실행 중…':'실행'}</button></div>
+   <div className="tm-dialog-actions"><MacButton role="secondary" onClick={()=>setStep('form')} disabled={busy}>뒤로</MacButton><MacButton onClick={()=>void run()} disabled={busy}>{busy?'실행 중…':'실행'}</MacButton></div>
   </div>}
   <section className="tm-launches" aria-label="최근 실행">
    <h3>최근 실행 <small>출력은 마지막 64KB만 보관하며 비밀값 모양은 가립니다</small></h3>
    {launches.error&&<p className="tm-error" role="alert">{launches.error.message}</p>}
    {!launches.data?.items.length?<p className="tm-muted">이 Control 실행 동안 실행한 프로세스가 없습니다.</p>:<ul>{launches.data.items.map(item=><li key={item.id}>
     <div className="tm-launch-head"><code>{item.label}</code><span className="tm-launch-state" data-running={item.running}>{item.running?'실행 중':item.error?item.error:item.signal?'신호 '+item.signal+'로 종료':'종료 코드 '+item.exitCode}</span></div>
-    <div className="tm-launch-meta"><span>PID {item.pid??'—'}</span><span>{formatTime(item.startedAt)}</span><span>{item.shell?'셸':'argv'}</span>{item.running&&item.pid!==null&&<button type="button" className="secondary" onClick={()=>{onSelectPid(item.pid!);onClose();}}>목록에서 선택</button>}</div>
+    <div className="tm-launch-meta"><span>PID {item.pid??'—'}</span><span>{formatTime(item.startedAt)}</span><span>{item.shell?'셸':'argv'}</span>{item.running&&item.pid!==null&&<MacButton role="secondary" small onClick={()=>{onSelectPid(item.pid!);onClose();}}>목록에서 선택</MacButton>}</div>
     {item.output&&<pre className="tm-output" tabIndex={0} aria-label="출력 꼬리">{item.output.slice(-4000)}</pre>}
    </li>)}</ul>}
   </section>
@@ -117,6 +118,6 @@ export function EventsDialog({onClose}:{onClose:()=>void}){
  return <Modal title="작업 기록" onClose={onClose} description={<p>이 Control 실행 동안 보낸 신호와 실행 요청입니다. 같은 내용이 감사 이벤트로도 남으며, 명령줄 원문은 기록하지 않습니다.</p>}>
   {events.error&&<p className="tm-error" role="alert">{events.error.message}</p>}
   {!events.data?.items.length?<p className="tm-muted">아직 기록이 없습니다.</p>:<ol className="tm-events">{events.data.items.map((item,index)=><li key={item.at+':'+index} data-outcome={item.outcome}><time>{formatTime(item.at)}</time><span className="tm-event-kind">{item.kind==='signal'?'신호':'실행'} · {outcome[item.outcome]}</span><span>{item.summary}</span></li>)}</ol>}
-  <div className="tm-dialog-actions"><button type="button" onClick={onClose}>닫기</button></div>
+  <div className="tm-dialog-actions"><MacButton onClick={onClose}>닫기</MacButton></div>
  </Modal>;
 }

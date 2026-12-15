@@ -11,6 +11,10 @@ windows, menu bar links and shared desktop documents keep working. The former mo
 - **GPU**: utilisation graph and devices (macOS IOAccelerator; Linux nvidia-smi or amdgpu sysfs; otherwise "알 수 없음").
 - **연결**: every socket with process/PID, open ports per process, and remote IPs tracked across samples.
 
+The window is a kit window (`apps/web/src/mac-app/`, `MacWindow`): the tabs are the sidebar's source list (프로세스 / 시스템), the
+process table is a `MacTable` (sortable headers, row selection, cards in a narrow window) and the inspector is the window's inspector
+(under the table in windows below ~1280px). Only the tree indent, sparklines and per-tab graphs keep a small `task-manager.css`.
+
 Toolbar: 중지 (send a signal), 정보 (inspector: full masked command line, open files, sockets, CPU/memory mini graphs), 실행
 (launch a process), 기록 (signals and launches of this Control run).
 
