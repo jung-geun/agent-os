@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.1.7] - 2026-12-15
+- **번들 설치에서 모든 모델 요청이 실패하던 문제 수정(provider_worker_stopped).** 모델 공급자 작업자와 컴퓨터 MCP 서버를 Node 형식 제거(`--experimental-transform-types`)로 띄웠는데, Node는 `node_modules` 아래의 `.ts`를 거부한다(번들은 `releases/<v>/lib/node_modules/…`에 설치된다). 이제 tsx의 ESM 로더(`--import tsx/esm`)로 띄운다. tsx 로더 전체를 쓰면 CommonJS 훅이 OpenClaw 플러그인 로딩을 깨서(`provider_plugin_unavailable`) ESM 훅만 쓴다. 회귀 테스트 `worker-loader.test.ts`.
+- 작업자가 결과 없이 끝나면 소유자에게는 오류 코드만 보이고(예: `(ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING)`), stderr 원문은 자격 증명이 섞일 수 있어 비공개 Control 로그에만 남는다.
+
 ## [0.1.6] - 2026-12-15
 - **프로젝트(태스크 오케스트레이터) 1단계.** 프로젝트마다 상주하는 오케스트레이터 대화를 두고, 메인 에이전트가 선택 도구 `project`로 만들고(소유자·관리자 요청, 소유자에게 알림) 일을 하달한다(`assign`: 요청자 권한 그대로, 설정 변경 불가). 오케스트레이터는 `project_report`로 메인 대화에 보고한다. 오케스트레이터와 메인 대화는 heavy 모델이 기본(`orchestrator.tier`, `orchestrator.mainTier`), 프로젝트당 작업자 최대 8(`projects.maxWorkers`). 웹 '프로젝트' 앱에서 상태·최근 활동·비용(표시만)을 보고 대화를 연다. 마이그레이션 `0040_projects.sql`(재시작 업그레이드). 설계 docs/orchestrators.md §12.
 - 새 DB 마이그레이션 `0040_projects`(프로젝트·하달 기록, `native_sessions.project_id`). 소스 설치의 태그 자동 적용은 이 때문에 "직접 설치 필요"로 멈춘다: 번들 설치(`agentos switch-install`)는 DB 스냅샷 뒤 자동 적용한다.

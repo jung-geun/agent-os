@@ -35,6 +35,12 @@ const storedSchema = z.custom<StoredConnection>((value: unknown): value is Store
 const promptParams = z.object({ message: z.string().optional(), title: z.string().optional(), label: z.string().optional(), sensitive: z.boolean().optional(), placeholder: z.string().optional(), initialValue: z.unknown().optional(), options: z.array(z.object({ value: z.number(), label: z.string(), hint: z.string().optional() })).optional(), url: z.string().optional(), code: z.string().optional(), expiresInMinutes: z.number().optional(), stopped: z.boolean().optional() });
 const setupEnvironment = new Set(['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_BEARER_TOKEN_BEDROCK', 'GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_CLOUD_API_KEY', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION', 'AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_ENDPOINT', 'AZURE_OPENAI_API_VERSION', 'AZURE_RESOURCE_NAME']);
 
+function workerStoppedMessage(stderr: string): string {
+  // Only an error code reaches the owner: raw stderr can carry credential-bearing text and is written to the private Control log instead.
+  const code = /\b(ERR_[A-Z0-9_]+|E[A-Z]{3,})\b/.exec(stderr)?.[1];
+  return code ? `Provider worker stopped without completing the operation (${code})` : 'Provider worker stopped without completing the operation';
+}
+
 /** The kind of SecretRef a stored connection's credential points to (the first one found), never its value. */
 function storedSecretRefs(row: StoredConnection): string[] {
   const credentials = row.profiles.map(profile => profile.credential as { type?: string; key?: unknown; token?: unknown });
@@ -236,11 +242,16 @@ export class ProviderCatalogRuntime {
       ...connectionEnvironment,
     };
     for (const folder of ['tmp', 'config', 'state', 'cache', 'gcloud']) await mkdir(join(dir, folder), { recursive: true, mode: 0o700 });
-    const child = fork(new URL('./worker.ts', import.meta.url), [], { execArgv: ['--experimental-transform-types', '--disable-warning=ExperimentalWarning'], env: environment, cwd: dir, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced' });
+    // tsx/esm, not --experimental-transform-types: Node refuses to strip types under node_modules, which is where a packaged install lives.
+    // ESM hooks only: tsx's CommonJS hook breaks OpenClaw's plugin loading (ERR_PACKAGE_PATH_NOT_EXPORTED for import-only packages).
+    const child = fork(new URL('./worker.ts', import.meta.url), [], { execArgv: ['--import', import.meta.resolve('tsx/esm'), '--disable-warning=ExperimentalWarning'], env: environment, cwd: dir, stdio: ['ignore', 'ignore', 'pipe', 'ipc'], serialization: 'advanced' });
     const childExit = Promise.withResolvers<void>();
     let wake = Promise.withResolvers<void>();
     const queue: WorkerMessage[] = [];
     let exited = false;
+    let stderrTail = '';
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => { stderrTail = (stderrTail + chunk).slice(-4096); });
     const onMessage = (raw: unknown) => { const parsed = workerMessageSchema.safeParse(raw); if (!parsed.success || queue.length >= 8) { child.kill('SIGKILL'); exited = true; } else queue.push(parsed.data); wake.resolve(); };
     const onExit = () => { exited = true; childExit.resolve(); wake.resolve(); };
     child.on('message', onMessage); child.once('exit', onExit); child.once('error', onExit);
@@ -260,7 +271,7 @@ export class ProviderCatalogRuntime {
       await assertAuthority(authority); child.send({ type: 'start', request });
       while (true) {
         await assertAuthority(authority);
-        if (!queue.length) { if (exited) throw idled ? new ProviderServiceError('provider_timeout', `stream idle timeout after ${Math.round(limit / 1000)}s`) : new ProviderServiceError('provider_worker_stopped', 'Provider worker stopped without completing the operation'); await wake.promise; wake = Promise.withResolvers<void>(); continue; }
+        if (!queue.length) { if (exited) { if (idled) throw new ProviderServiceError('provider_timeout', `stream idle timeout after ${Math.round(limit / 1000)}s`); if (stderrTail.trim()) process.stderr.write(`[providers] worker for ${connection.providerId} stopped; stderr tail:\n${stderrTail}\n`); throw new ProviderServiceError('provider_worker_stopped', workerStoppedMessage(stderrTail)); } await wake.promise; wake = Promise.withResolvers<void>(); continue; }
         const message = queue.shift()!;
         rearm();
         if (message.type === 'error') throw new ProviderServiceError(message.code, message.message);
