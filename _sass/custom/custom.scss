@@ -1,0 +1,29 @@
+// AgentOS 웹 UI 스타일 맞춤
+$agentos-font: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+$agentos-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+body, .site-title, .site-nav, .main-content { font-family: $agentos-font; }
+code, pre, .highlight, .highlighter-rouge { font-family: $agentos-mono; }
+h1, h2, h3, h4 { letter-spacing: -.03em; font-weight: 700; }
+.main-content p, .main-content li { line-height: 1.7; }
+a { text-underline-offset: 3px; }
+:focus-visible { outline: 3px solid #1d71c2; outline-offset: 3px; }
+::selection { background: #cfe4fa; color: #173957; }
+.site-header { border-bottom: 1px solid #d5dde5; }
+.site-title { font-weight: 750; letter-spacing: -.04em; color: #1d2733; }
+.site-button, .btn { border-radius: 8px; }
+.btn-primary { background-color: #2368ad; border: 1px solid #2368ad; box-shadow: none; }
+.btn-primary:hover { filter: brightness(.94); background-color: #2368ad; }
+.side-bar { border-right: 1px solid #d5dde5; }
+.search-input, .search-results { border-radius: 8px; }
+.search-results { box-shadow: 0 8px 24px #102c4624; }
+div.highlighter-rouge, pre.highlight, code.highlighter-rouge, figure.highlight { border-radius: 8px; box-shadow: none; border: 1px solid #d5dde5; }
+code { border-radius: 4px; font-size: .85em; }
+.table-wrapper { border-radius: 8px; box-shadow: 0 1px 7px #08213a12; border: 1px solid #d5dde5; }
+table { font-variant-numeric: tabular-nums; }
+th { background: #edf2f8; color: #1d2733; }
+.note, .warning, .important, .highlight, .new, .opaque { border-radius: 8px; }
+.navigation-list-link.active { font-weight: 600; }
+.nav-list .nav-list-item.active > .nav-list-link { color: #2368ad; }
+.aux-nav .aux-nav-list-item a { color: #2368ad; }
+.site-footer { color: #5b6a7a; }
+@media (max-width: 50rem) { .main-content { line-height: 1.7; } }

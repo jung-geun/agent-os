@@ -1,0 +1,55 @@
+title: AgentOS 문서
+description: macOS Apple Silicon 1인 셀프호스팅 AgentOS 작업실 문서
+lang: ko
+url: "https://jung-geun.github.io"
+baseurl: "/agent-os"
+permalink: pretty
+
+remote_theme: just-the-docs/just-the-docs
+plugins:
+  - jekyll-remote-theme
+  - jekyll-relative-links
+
+relative_links:
+  enabled: true
+  collections: false
+
+search_enabled: true
+search:
+  heading_level: 2
+  previews: 3
+  button: true
+
+heading_anchors: true
+color_scheme: agentos
+
+callouts_level: quiet
+callouts:
+  note:
+    title: 참고
+    color: blue
+  important:
+    title: 중요
+    color: red
+  warning:
+    title: 주의
+    color: yellow
+
+aux_links:
+  "GitHub 저장소":
+    - "https://github.com/jung-geun/agent-os"
+aux_links_new_tab: true
+
+back_to_top: true
+back_to_top_text: "맨 위로"
+
+footer_content: "AgentOS 문서 · <a href=\"https://github.com/jung-geun/agent-os\">jung-geun/agent-os</a>"
+
+exclude:
+  - README.md
+
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default
