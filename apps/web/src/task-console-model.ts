@@ -26,6 +26,8 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  z.object({type:z.literal('run.retry'),payload:z.object({attempt:extra,of:extra,reason:extra,model:extra,effort:extra,tier:extra,connectionLabel:extra})}),
  // A run moving to the next model of its fallback chain (native-failover.ts): `text` is the one-line notice shown in the conversation.
  z.object({type:z.literal('run.failover'),payload:z.object({text:extra,model:extra,reason:extra,from:extra,to:extra,kind:extra,tier:extra})}),
+ // The conversation's model (or the effort) changed while the run works (native-model-switch.ts): pending, applied from a turn, cancelled, failed.
+ z.object({type:z.literal('run.model_changed'),payload:z.object({state:extra,text:extra,from:extra,to:extra,effort:extra,turn:extra,reason:extra})}),
  // The four counts are required. The rest of a compaction record is optional and read on its own when the timeline is built (a
  // malformed field is left out there): a schema that changes a value cannot be intersected with the envelope's payload.
  z.object({type:z.literal('run.compacted'),payload:z.object({summarizedMessages:count,contextBefore:count,contextAfter:count,contextWindow:count})}),
@@ -195,6 +197,14 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     const text=textOf(event.payload.text,200),reason=textOf(event.payload.reason,300),model=textOf(event.payload.model,120);
     fold.pending='';if(model)fold.attempt={...fold.attempt,model};
     if(text)fold.timeline.push({kind:'notice',id:'failover-'+event.seq,text,at:event.at,...reason?{detail:reason}:{}});
+    break;
+   }
+   case 'run.model_changed':{
+    // Applied from a turn (or refused): a notice where it happened, and the run shows its new model. A pending one is the model button's.
+    const state=textOf(event.payload.state,20),text=textOf(event.payload.text,200),reason=textOf(event.payload.reason,300);
+    const to=event.payload.to&&typeof event.payload.to==='object'?textOf((event.payload.to as {model?:unknown}).model,120):undefined;
+    if(state==='applied'&&to)fold.attempt={...fold.attempt,model:to};
+    if((state==='applied'||state==='failed')&&text)fold.timeline.push({kind:'notice',id:'model-'+event.seq,text,at:event.at,...reason?{detail:reason}:{}});
     break;
    }
    case 'message.delta':fold.pending+=event.payload.text;break;

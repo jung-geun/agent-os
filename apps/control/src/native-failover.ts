@@ -206,14 +206,17 @@ export class CircuitBreaker {
 }
 
 // ---- the transcript ----
-type Loose=Record<string,unknown>&{role:string;content?:unknown};
+export type Loose=Record<string,unknown>&{role:string;content?:unknown};
 const clip=(text:string,max:number)=>text.length>max?text.slice(0,max-1)+'…':text;
 const blocks=(message:Loose)=>Array.isArray(message.content)?message.content as Loose[]:[];
 const failedReply=(message:Loose)=>message.role==='assistant'&&(message.stopReason==='error'||message.stopReason==='aborted');
 /** An assistant message without what only its own model (and account) can read back: reasoning, signatures, provider replay state. */
-function portable(message:Loose):Loose{
+export function portable(message:Loose):Loose{
  const {providerReplay:_replay,responseId:_response,...rest}=message;
- return {...rest,content:blocks(message).filter(block=>block.type!=='thinking').map(block=>{if(block.type!=='toolCall'||!('thoughtSignature' in block))return block;const {thoughtSignature:_signature,...call}=block;return call;})};
+ return {...rest,content:blocks(message).filter(block=>block.type!=='thinking').map(block=>{
+  if(block.type==='text'&&'textSignature' in block){const {textSignature:_signature,...text}=block;return text;}
+  if(block.type!=='toolCall'||!('thoughtSignature' in block))return block;const {thoughtSignature:_signature,...call}=block;return call;
+ })};
 }
 const resumeNote='[AgentOS] The previous model request failed, so this run continues here (possibly on another model). Check the last state above and carry on with the task; do not repeat finished steps.';
 /**
@@ -225,34 +228,44 @@ const resumeNote='[AgentOS] The previous model request failed, so this run conti
 export function carryOver(messages:readonly AgentMessage[],queued:readonly AgentMessage[],target:{provider:string;api:string;id:string}|null):Carried|null{
  let list=(messages as unknown as Loose[]).filter(message=>message.role!=='system');
  while(list.length&&failedReply(list.at(-1)!))list=list.slice(0,-1);
- if(target){
-  const loopStart=list.findLastIndex(message=>message.role==='user')+1,out:Loose[]=[];
-  const names=new Map<string,string>();
-  for(const [index,message] of list.entries()){
-   if(failedReply(message))continue;
-   if(index<loopStart||message.role!=='assistant'&&message.role!=='toolResult'){out.push(message.role==='assistant'?portable(message):message);continue;}
-   if(message.role==='assistant'){
-    const kept=portable(message),content=blocks(kept),calls=content.filter(block=>block.type==='toolCall');
-    if(!calls.length){out.push(kept);continue;}
-    for(const call of calls)names.set(String(call.id),String(call.name));
-    const lines=calls.map(call=>'[AgentOS: tool call '+String(call.name)+' '+clip(JSON.stringify(call.arguments??{}),2000)+']');
-    out.push({...kept,content:[...content.filter(block=>block.type==='text'),{type:'text',text:lines.join('\n')}],stopReason:'stop'});
-    continue;
-   }
-   // A tool result of the written-out loop: one user message per run of results.
-   const text=blocks(message).filter(block=>block.type==='text').map(block=>String(block.text??'')).join('\n');
-   const images=blocks(message).filter(block=>block.type==='image');
-   const entry={type:'text',text:'[AgentOS: result of '+(names.get(String(message.toolCallId))??String(message.toolName??'tool'))+(message.isError===true?' (error)':'')+']\n'+clip(text,20_000)};
-   const last=out.at(-1);
-   if(last?.role==='user'&&last.carriedResults===true){last.content=[...blocks(last),entry,...images];continue;}
-   out.push({role:'user',content:[entry,...images],timestamp:typeof message.timestamp==='number'?message.timestamp:Date.now(),carriedResults:true});
-  }
-  list=out.map(message=>{if(message.carriedResults!==true)return message;const {carriedResults:_mark,...rest}=message;return rest as Loose;});
- }
+ if(target)list=writeOutLoop(list,()=>true);
  list=[...list,...(queued as unknown as Loose[])];
  if(!list.length)return null;
  const last=list.at(-1)!;
  return {messages:list as unknown as AgentMessage[],resume:last.role==='user'||last.role==='toolResult',note:resumeNote};
+}
+/**
+ * Makes the replies `foreign` picks portable (portable()) and writes out their tool calls in the tool loop in progress (after the last
+ * user message) as text: each call as a line of the reply, each of its results as a user message (consecutive results share one).
+ * Failed or aborted replies are dropped. Shared by failover (`carryOver`: every reply, another model continues the transcript) and a
+ * model chosen while the run works (native-model-switch.ts `switchedView`: only the replies another model or setting wrote).
+ */
+export function writeOutLoop(list:readonly Loose[],foreign:(message:Loose)=>boolean):Loose[]{
+ const loopStart=list.findLastIndex(message=>message.role==='user')+1,out:Loose[]=[];
+ const names=new Map<string,string>();
+ for(const [index,message] of list.entries()){
+  if(failedReply(message))continue;
+  const mine=message.role==='assistant'&&foreign(message);
+  if(index<loopStart||message.role!=='assistant'&&message.role!=='toolResult'){out.push(mine?portable(message):message);continue;}
+  if(message.role==='assistant'){
+   if(!mine){out.push(message);continue;}
+   const kept=portable(message),content=blocks(kept),calls=content.filter(block=>block.type==='toolCall');
+   if(!calls.length){out.push(kept);continue;}
+   for(const call of calls)names.set(String(call.id),String(call.name));
+   const lines=calls.map(call=>'[AgentOS: tool call '+String(call.name)+' '+clip(JSON.stringify(call.arguments??{}),2000)+']');
+   out.push({...kept,content:[...content.filter(block=>block.type==='text'),{type:'text',text:lines.join('\n')}],stopReason:'stop'});
+   continue;
+  }
+  // A result of a call the model never made itself stays as it is; one of a written-out call becomes text of one user message per run of results.
+  if(!names.has(String(message.toolCallId))){out.push(message);continue;}
+  const text=blocks(message).filter(block=>block.type==='text').map(block=>String(block.text??'')).join('\n');
+  const images=blocks(message).filter(block=>block.type==='image');
+  const entry={type:'text',text:'[AgentOS: result of '+(names.get(String(message.toolCallId))??String(message.toolName??'tool'))+(message.isError===true?' (error)':'')+']\n'+clip(text,20_000)};
+  const last=out.at(-1);
+  if(last?.role==='user'&&last.carriedResults===true){last.content=[...blocks(last),entry,...images];continue;}
+  out.push({role:'user',content:[entry,...images],timestamp:typeof message.timestamp==='number'?message.timestamp:Date.now(),carriedResults:true});
+ }
+ return out.map(message=>{if(message.carriedResults!==true)return message;const {carriedResults:_mark,...rest}=message;return rest as Loose;});
 }
 
 /** Every message still queued in a pi Agent (steering, then follow-ups); its public `peekQueuedMessages` shows only the next one. */
@@ -306,6 +319,11 @@ export class NativeFailover {
  private state(run:object):RunState{let state=this.runs.get(run);if(!state){state={retries:0,recoveries:0,compacted:false,accountSwitches:0,tried:new Set()};this.runs.set(run,state);}return state;}
  /** The model the run started on, once it has switched (else undefined). */
  origin(run:object):Binding|undefined{return this.runs.get(run)?.origin;}
+ /**
+  * The conversation's model was changed while the run works (native-model-switch.ts): its chain starts again from the new model,
+  * with fresh retries and nothing left behind. Recoveries and account switches made so far still count against their bounds.
+  */
+ rebase(run:object){const state=this.runs.get(run);if(!state)return;state.origin=undefined;state.tried.clear();state.retries=0;}
  /** The chain of a run from where it started: the main agent's setting, mapped to its tier for a sub-agent. */
  chain(list:readonly RouterConnection[],run:FailoverRun,start:Binding):Binding[]{
   return fallbackChain(list,start,{setting:this.host.fallbacks(),tier:run.role==='main'?undefined:run.tier});

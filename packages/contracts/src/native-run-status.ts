@@ -4,7 +4,8 @@ import {shortModelName} from './native-failover.ts';
 /**
  * What a chat shows about the run it follows, in one short line (Discord, Telegram, Slack and the web share it):
  * "🧠 Opus 5.5 · effort high · 턴 47/∞ · 쿼터 5h 62% 남음 (리셋 21:40) · 주간 81%". Folded from the run's own events
- * (run.started: model, effort, connectionLabel; run.usage and run.finished: turns, totalTokens; run.failover: the model that stood in);
+ * (run.started: model, effort, connectionLabel; run.usage and run.finished: turns, totalTokens; run.failover: the model that stood in;
+ * run.model_changed: a model chosen while the run works, "다음 턴: X" while it waits for the next model request, then the model itself);
  * the quota comes from the `/usages` overview and the turn limit from the checkpoint settings, both given by the caller. Every part
  * that is not known is left out. Account names (mostly e-mail addresses) are only used to find the quota and are never printed.
  */
@@ -17,8 +18,10 @@ export interface RunStatus {
  connection:string|null;
  /** Set while another model stands in: the readable name of the one it replaced. */
  replaced:string|null;
+ /** A model chosen while the run works, waiting for the run's next model request (run.model_changed "pending"): its readable name. */
+ pending?:{model:string;name:string}|null;
 }
-export const newRunStatus=():RunStatus=>({model:null,name:null,effort:null,turns:0,tokens:0,connection:null,replaced:null});
+export const newRunStatus=():RunStatus=>({model:null,name:null,effort:null,turns:0,tokens:0,connection:null,replaced:null,pending:null});
 export interface RunStatusEvent {type:string;payload:Record<string,unknown>}
 const text=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim().slice(0,120):null;
 const count=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0?Math.floor(value):null;
@@ -42,6 +45,8 @@ export function applyRunStatus(status:RunStatus,event:RunStatusEvent):void{
    break;
   }
   case 'run.finished':{
+   // A change still pending when the run ended is the next run's model, not this run's.
+   status.pending=null;
    const turns=count(payload.turns),tokens=count(payload.totalTokens);
    if(turns!==null)status.turns=Math.max(status.turns,turns);
    if(tokens!==null)status.tokens=Math.max(status.tokens,tokens);
@@ -56,6 +61,21 @@ export function applyRunStatus(status:RunStatus,event:RunStatusEvent):void{
    if(!toModel||!b||toModel===(fromModel??status.model))break;
    status.replaced=text(a?.name)?shortModelName(text(a?.name)!):status.name??(status.model?modelLabel(status.model):null);
    status.model=toModel;status.name=text(b.name)?shortModelName(text(b.name)!):null;
+   break;
+  }
+  case 'run.model_changed':{
+   // The conversation's model changed while the run works: pending until its next model request, then the model it runs on.
+   const named=(value:unknown)=>typeof value==='object'&&value!==null?value as Record<string,unknown>:null;
+   const to=named(payload.to),toModel=text(to?.model),toName=text(to?.name),state=text(payload.state);
+   const effort=named(payload.effort),toEffort=text(effort?.to);
+   if(state==='cancelled'){status.pending=null;break;}
+   if(state==='pending'){status.pending=toModel?{model:toModel,name:toName?shortModelName(toName):modelLabel(toModel)}:null;break;}
+   if(state!=='applied')break;
+   status.pending=null;
+   if(toModel){status.model=toModel;status.name=toName?shortModelName(toName):null;status.replaced=null;}
+   if(toEffort)status.effort=toEffort;
+   else if(effort&&effort.to===null)status.effort=null;
+   if(text(to?.connectionLabel))status.connection=text(to?.connectionLabel);
    break;
   }
   case 'run.retry':{
@@ -130,6 +150,8 @@ export function runStatusLine(status:RunStatus,context:RunStatusContext={},optio
   if(name)parts.push('🧠 '+name+(status.replaced?' (⚠️ '+status.replaced+' 대신)':''));
   if(status.effort)parts.push('effort '+status.effort);
  }
+ // Shown beside the composer too: the model button names what the conversation chose, this line what the run still works with.
+ if(status.pending&&status.pending.model!==status.model)parts.push('다음 턴: '+status.pending.name);
  if(status.turns>0||(name&&context.turnLimit))parts.push('턴 '+status.turns+(context.turnLimit?'/'+(context.turnLimit.unlimited?'∞':context.turnLimit.turns):''));
  const quota=quotaText(accountWindows(context.usages,status.connection),now);
  if(quota)parts.push('쿼터 '+quota);

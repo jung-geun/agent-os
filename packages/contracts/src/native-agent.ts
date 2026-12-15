@@ -189,7 +189,7 @@ export type NativeRun=z.infer<typeof NativeRun>;
  * current reasoning, `final` closes it, `redacted` (with empty text) means the provider kept it hidden (encrypted, redacted, no summary).
  * It is never part of a final answer and never goes back into the model's context.
  */
-export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected']);
+export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected']);
 /**
  * `run.question`: a question asked with ask_user wait:false (the run goes on) changed state: payload `askId`, `state` ("asked" with
  * `toolCallId` and `ask`; "answered" with `delivered` "run" (put into the working run) or "next" (started the next run); "refused"
@@ -198,6 +198,12 @@ export const NativeEventType=z.enum(['run.queued','run.started','message.delta',
  */
 /** `safety.*` (docs/guest-safety.md §5.3): a tool refused by the run policy, a confirmation asked after untrusted input, output the guard masked, a message that looks like an injection. Rule ids and counts only, never the original text. */
 /** `run.failover`: a run moved to the next model of its fallback chain (payload from/to model, kind, reason and the notice `text`). */
+/**
+ * `run.model_changed`: the conversation's model (or the effort) was changed while the run works (owner decision 2026-12-15: never refused,
+ * applied from the next model request). Payload `state`: "pending" (chosen, the request in progress and its tool calls finish on the
+ * old model), "applied" (from this request on: `turn` is the model call that uses it), "cancelled" (the pending change was taken back);
+ * `from`/`to` {connectionId, model, name}, `effort` {from,to} when it changed, and the one-line notice `text`.
+ */
 /** `model.usage` is one model request's tokens, cost and timing (native-stats NativeModelUsage); it is journaled for 사용량 통계 only and never shown in a conversation. */
 export type NativeEventType=z.infer<typeof NativeEventType>;
 /**
@@ -309,7 +315,7 @@ export type NativeStatus=z.infer<typeof NativeStatus>;
 export const nativeCommands=[
  {name:'help',args:'',description:'쓸 수 있는 명령어를 봅니다'},
  {name:'btw',args:'<질문>',description:'하던 작업과 대화 기록을 건드리지 않고 곁가지로 묻습니다'},
- {name:'model',args:'[모델|default]',description:'이 대화의 모델을 보거나 바꿉니다'},
+ {name:'model',args:'[모델|default|cancel]',description:'이 대화의 모델을 보거나 바꿉니다 (작업 중이면 다음 턴부터)'},
  {name:'usage',args:'',description:'이 대화의 컨텍스트와 남은 사용량을 봅니다'},
  {name:'usages',args:'',description:'연결된 모든 프로바이더·계정의 구독 한도를 한눈에 봅니다'},
  {name:'clear',args:'',description:'이 대화의 맥락을 비웁니다 (기록은 남습니다)'},

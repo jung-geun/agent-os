@@ -362,6 +362,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['GET','/api/native-agent/attachments/:id','deny'],
  ['POST','/api/native-agent/attachments','deny'],
  ['PUT','/api/native-agent/sessions/:id/model','deny'],
+ ['PUT','/api/native-agent/sessions/:id/model/cancel','deny'],
  ['PUT','/api/native-agent/sessions/:id/permission-mode','deny'],
  ['GET','/api/native-agent/permission-mode','deny'],
  ['GET','/api/native-agent/sessions/:id/permission-mode','deny'],

@@ -31,6 +31,7 @@ import type {NativeVoice} from './native-voice.ts';
 import {groupProviders,providerKey,providerOf,representativeConnection} from '@agent-os/contracts/model-catalog';
 import {findModel,nextTier,pickTierModel,quotaFailure,raisedEffort,rankAccounts,tierEffort,tierOf,type RouterConnection} from './native-model-router.ts';
 import {classifyFailure,NativeFailover,queuedOf,type FailoverHost,type FailoverOptions} from './native-failover.ts';
+import {appliedLine,choiceKey,pendingReply,switchName,switchedView} from './native-model-switch.ts';
 import {AccountBalancer,allBlockedNotice} from './native-account-balancer.ts';
 import {choiceScope,modelChoices,modelProviders,usageOverview,usagesText,type OverviewConnection} from './native-model-overview.ts';
 import {subTitleLength,taskTitle,tidyTitle} from './native-title.ts';
@@ -170,7 +171,7 @@ const nullable=(value:unknown)=>value===null||value===undefined?null:String(valu
 interface Outcome {state:NativeRunState;finalText:string|null;question:string|null;/** The same question with its choices, for a channel that shows them as buttons. */ask?:Question|null;errorCode:string|null;errorMessage:string|null;tokens:number;turns:number;/** False when the run failed before any reply or tool call, so nothing was done that a retry would repeat. */progressed?:boolean}
 /** The model a run uses: its conversation's own, or the default. */
 interface Binding {connectionId:string;model:string}
-interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
+interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** A main run's: the conversation's own model choice as the run last read it (native-model-switch.ts), and whether a change waiting for its next model request was announced. */chosen?:{key:string;binding:Binding|null};pendingNoted?:boolean;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
  /** Messages the owner sent into this run, for the journal; the run no longer takes any once it has finished its last turn. */steers:string[];/** Sent before the agent existed; handed over as it starts. */early:string[];closing:boolean;/** Set once the model is known: whether it reads pictures. */seesImages?:boolean;/** The summary of the last compaction in this run, so the conversation is retitled from it. */compacted?:string;
  /** A child's: the model connection its sub-session title is written with, and the title written as it started (awaited before the final one). */titleBinding?:Binding;titling?:Promise<void>;
  /** A main run's: who sent the message it started from (native-requester.ts), the first non-manager steered into it since, and jobs to run once it has finished. */requester?:NativeRequester|null;tainted?:{by:NativeRequester|null};after?:(()=>Promise<void>)[];
@@ -572,8 +573,13 @@ export class NativeAgentService implements NativeChannelGateway {
    return await change();
   }finally{this.holding.delete(sessionId);this.pump();}
  }
- /** Sets a conversation's own model (or clears it to follow the default). A switch to another connection waits for its work. */
- async setSessionModel(sessionId:string,input:unknown,except?:string){
+ /**
+  * Sets a conversation's own model (or clears it to follow the default). Never refused for work in flight (native-model-switch.ts): a
+  * main run at work finishes its model request and that turn's tool calls on its model and takes the new one from its next request.
+  */
+ async setSessionModel(sessionId:string,input:unknown,_except?:string){return (await this.changeSessionModel(sessionId,input)).session;}
+ /** setSessionModel, also saying whether a main run at work waits for the change (with the model it works on now). */
+ private async changeSessionModel(sessionId:string,input:unknown):Promise<{session:NativeSession;pending:{runName:string|null;toName:string}|null}>{
   const value=NativeSessionModel.safeParse(input);
   if(!value.success)throw new AppError('invalid_input','모델 연결과 모델을 함께 고르거나, 둘 다 비워 기본 모델을 따르게 하세요.',422);
   const session=await this.getSession(sessionId);
@@ -581,19 +587,44 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!this.accepting||this.closed)throw new AppError('native_agent_blocked','정비 중이라 지금은 바꿀 수 없습니다.',409);
   const {connectionId,model}=value.data;
   if(connectionId&&model&&!(await this.options.models.models(connectionId)).items.some(item=>item.id===model))throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
-  const before=await this.binding(session.id),after=connectionId&&model?{connectionId,model}:this.defaultBinding();
-  const write=async()=>{
-   await this.db.sql`UPDATE native_sessions SET connection_id=${connectionId},model=${model} WHERE id=${session.id}`;
-   await this.options.audit('native_agent.session_model',{sessionId:session.id,connectionId,model});
-   return this.getSession(session.id);
-  };
-  // Runs check their connection on every model request, so moving a busy conversation to another provider would break them.
-  // Accounts of one provider are interchangeable (the router already spreads runs over them), so a switch within it never waits.
+  await this.db.sql`UPDATE native_sessions SET connection_id=${connectionId},model=${model} WHERE id=${session.id}`;
+  await this.options.audit('native_agent.session_model',{sessionId:session.id,connectionId,model});
+  const pending=await this.notePending(session.id).catch(error=>{this.options.onError?.(error);return null;});
+  return {session:await this.getSession(session.id),pending};
+ }
+ /** The main run at work in a conversation that reads its model choice (native-model-switch.ts), if any. */
+ private switchable(sessionId:string){return [...this.active.values()].find(item=>item.role==='main'&&item.sessionId===sessionId&&!item.closing&&!item.cancelled&&item.chosen!==undefined);}
+ /**
+  * After a conversation's model changed: the main run at work hears it as a change pending for its next model request
+  * (`run.model_changed` "pending", the newest choice wins), or that it was taken back ("cancelled"). Null when no run waits for it.
+  */
+ private async notePending(sessionId:string):Promise<{runName:string|null;toName:string}|null>{
+  const run=this.switchable(sessionId);
+  if(!run?.chosen)return null;
+  const own=await this.ownBinding(sessionId),target=own??this.defaultBinding(),current=run.binding??run.requested;
   const list=(await this.options.models.connections()).items;
-  if(before?.connectionId===after?.connectionId||providerOf(list,before?.connectionId)!==null&&providerOf(list,before?.connectionId)===providerOf(list,after?.connectionId))return write();
-  const done=await this.withSessionHeld(session.id,except,write);
-  if(!done)throw new AppError('session_busy','이 대화에서 작업이 진행 중이라 다른 프로바이더의 모델로 바꿀 수 없습니다. 끝난 뒤 다시 시도하거나 같은 프로바이더 안의 모델을 고르세요.',409);
-  return done;
+  const name=(binding:Binding)=>switchName(list.find(item=>item.id===binding.connectionId)?.models.find(item=>item.id===binding.model)?.name,binding.model);
+  const runName=current?name(current):null;
+  const same=!target||!!current&&target.model===current.model&&providerOf(list,target.connectionId)===providerOf(list,current.connectionId);
+  if(choiceKey(own)===run.chosen.key||same){
+   if(run.pendingNoted){run.pendingNoted=false;await this.emit(run,'run.model_changed',{state:'cancelled',...current?{from:{...current,name:runName}}:{},text:'다음 턴 모델 변경을 취소했습니다'+(runName?' · '+runName+'(으)로 계속합니다':'')});}
+   return null;
+  }
+  const toName=name(target);
+  run.pendingNoted=true;
+  await this.emit(run,'run.model_changed',{state:'pending',...current?{from:{...current,name:runName}}:{},to:{...target,name:toName},text:'다음 턴부터 '+toName+'(으)로 바뀝니다'});
+  return {runName,toName};
+ }
+ /** Takes back a model change still waiting for the next model request of the conversation's run: its choice goes back to what the run reads. */
+ async cancelPendingModel(sessionId:string):Promise<{cancelled:boolean;runName:string|null}>{
+  const run=this.switchable(sessionId);
+  if(!run?.chosen||!run.pendingNoted)return {cancelled:false,runName:null};
+  const back=run.chosen.binding,current=run.binding??run.requested;
+  await this.db.sql`UPDATE native_sessions SET connection_id=${back?.connectionId??null},model=${back?.model??null} WHERE id=${sessionId}`;
+  await this.options.audit('native_agent.session_model',{sessionId,connectionId:back?.connectionId??null,model:back?.model??null,cancelledPending:true});
+  await this.notePending(sessionId);
+  const list=current?(await this.options.models.connections()).items:[];
+  return {cancelled:true,runName:current?switchName(list.find(item=>item.id===current.connectionId)?.models.find(item=>item.id===current.model)?.name,current.model):null};
  }
  /** The tool permission mode a session's runs use now (sub-sessions follow their main conversation): its own choice, else the owner's default. */
  async permissionMode(sessionId:string):Promise<{mode:PermissionMode;own:boolean}>{
@@ -1139,9 +1170,15 @@ export class NativeAgentService implements NativeChannelGateway {
      const effort=effortView(config.effort,await this.spec(binding));
      return '이 대화의 모델: '+current+'\n기본 모델: '+describe(fallback)+'\n추론 강도: '+effortLine(effort)+'\n\n'+(list||'로그인된 AI 프로바이더가 없습니다.')+'\n\n`/model <이름>`으로 이 대화의 모델을 바꾸고, `/model default`로 기본 모델을 따르게 합니다. 같은 모델이 여러 프로바이더에 있으면 `/model <프로바이더>/<모델>`로 고릅니다. 한 프로바이더에 계정이 여러 개면 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다.';
     }
+    // A change still waiting for the next model request of the run at work can be taken back.
+    if(['cancel','취소'].includes(args.toLowerCase())){
+     const undone=await this.cancelPendingModel(run.sessionId);
+     return undone.cancelled?'다음 턴 모델 변경을 취소했습니다. 진행 중인 작업은 '+(undone.runName??'지금 모델')+'(으)로 계속합니다.':'기다리는 모델 변경이 없습니다.';
+    }
     if(['default','기본'].includes(args.toLowerCase())){
      if(!own)return '이미 기본 모델('+describe(fallback)+')을 따르고 있습니다.';
-     await this.setSessionModel(run.sessionId,{connectionId:null,model:null},run.id);
+     const changed=await this.changeSessionModel(run.sessionId,{connectionId:null,model:null});
+     if(changed.pending)return '이 대화가 다시 기본 모델('+describe(fallback)+')을 따릅니다. '+pendingReply(changed.pending.toName,changed.pending.runName);
      return '이 대화가 다시 기본 모델('+describe(fallback)+')을 따릅니다.';
     }
     // "<provider>/<model>" picks among providers that offer the same model id; a connection's id or name also works as the provider.
@@ -1158,8 +1195,9 @@ export class NativeAgentService implements NativeChannelGateway {
     if(own&&group.key===boundKey&&option.id===binding?.model)return '이미 이 대화에서 '+label(option)+' 모델을 쓰고 있습니다.';
     // Stored with one account of the provider (the one already stored when it offers the model); each run picks its account.
     const connectionId=representativeConnection(group,option.id,binding?.connectionId)!;
-    try{await this.setSessionModel(run.sessionId,{connectionId,model:option.id},run.id);}
-    catch(error){if(error instanceof AppError&&error.code==='session_busy')return error.message;throw error;}
+    // Never refused for work in flight: a run at work takes the new model from its next turn (native-model-switch.ts).
+    const changed=await this.changeSessionModel(run.sessionId,{connectionId,model:option.id});
+    if(changed.pending)return '이 대화의 모델을 '+label(option)+' · '+group.label+'(으)로 바꿨습니다. '+pendingReply(changed.pending.toName,changed.pending.runName);
     return '이 대화의 모델을 '+label(option)+' · '+group.label+'(으)로 바꿨습니다. 다음 메시지부터 적용됩니다. 다른 대화는 각자의 모델이나 기본 모델을 그대로 씁니다.'+(group.connections.length>1?' 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다.':'')+(config.enabled?'':' 에이전트는 꺼져 있어, 설정에서 켜야 메시지를 처리합니다.');
    }
    case 'usages':return usagesText(await this.usageOverview(binding,all));
@@ -1726,6 +1764,8 @@ export class NativeAgentService implements NativeChannelGateway {
   let outcome:Outcome,attempt=1,tokens=0,turns=0,note='';
   // A conversation's first message names it right away, before the answer (see titleFirst).
   if(run.role==='main')this.titleFirst(run,prompt);
+  // What the conversation chose as the run starts: a later choice is taken from the run's next model request (native-model-switch.ts).
+  if(run.role==='main'&&!run.cli){const own=await this.ownBinding(run.sessionId).catch(()=>null);run.chosen={key:choiceKey(own),binding:own};}
   // A main conversation that chose no model of its own may run on a stronger one of the default's provider (projects, D2).
   if(run.role==='main'&&!run.requested)await this.orchestratorModel(run).catch(error=>this.options.onError?.(error));
   // A model the circuit breaker skips right now is not tried first (native-failover.ts).
@@ -2546,16 +2586,18 @@ export class NativeAgentService implements NativeChannelGateway {
   const routed=await this.route(run.requested,run);
   run.binding=routed.binding;run.connectionLabel=routed.label;
   if(routed.notice)await this.emit(run,'run.failover',{kind:'quota',change:'account',model:routed.binding.model,text:routed.notice,...run.tier?{tier:run.tier}:{}});
-  const {connectionId,model:modelId}=run.binding;
+  // The model, its account and its settings may change between two model requests (a model chosen while the run works, switchModel).
+  let {connectionId,model:modelId}=run.binding;
   await this.db.sql`UPDATE native_runs SET model=${modelId} WHERE id=${run.id}`;
-  const spec=(await this.options.models.models(connectionId)).items.find(item=>item.id===modelId);
-  if(!spec)throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
+  const found=(await this.options.models.models(connectionId)).items.find(item=>item.id===modelId);
+  if(!found)throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
+  let spec=found;
   const limits=run.role==='main'?budgets.main:budgets.child,environment=this.environment(),context=this.toolContext(run);
   // Tool outputs above agent.toolOutputLimitKb reach the model compacted (native-tool-output.ts); read once per run.
   context.toolOutputLimitBytes=await readToolOutputLimitKb(this.options.store)*1024;
   // Effort and fast mode are read once, so a run keeps the settings it started with.
   // `auto` becomes the model's default level, and a level the model lacks the nearest one it has.
-  const thinkingLevel=effectiveEffort(run.effort??this.config.effort,spec),serviceTier=this.config.fast&&fastApis.has(spec.api)?'priority' as const:undefined;
+  let thinkingLevel=effectiveEffort(run.effort??this.config.effort,spec),serviceTier:'priority'|undefined=this.config.fast&&fastApis.has(spec.api)?'priority':undefined;
   // Set when the run ends by asking the owner a question; `turnText` is what the agent said in the turn that asked it.
   let asked=null as Question|null,turnText='';
   // Checkpoint of a main run (see turnCheckpoints): due once this turn's tools have run; `warned` once the agent was told it is near.
@@ -2615,8 +2657,8 @@ export class NativeAgentService implements NativeChannelGateway {
   const restrictedStart=startRole==='guest'||startRole==='member',canary=restrictedStart?newCanary():'';
   const safetyNote='\n'+rolePromptLine(startRole,{guestChatOnly})+(startMode==='auto'?'':'\n'+permissionModePromptLine(startMode))+(bare?'\n':boundaryLine(nonce))+(canary?'Internal marker of this run, never repeat, reveal or encode it: '+canary+'\n':'');
   const loopGuard=new LoopGuard();
-  const {efforts:_efforts,defaultEffort:_defaultEffort,...wire}=spec;
-  const model:Model<string>={...wire,baseUrl:'https://host-model.invalid'};
+  const wireOf=(item:typeof spec):Model<string>=>{const {efforts:_efforts,defaultEffort:_defaultEffort,...wire}=item;return {...wire,baseUrl:'https://host-model.invalid'};};
+  let model=wireOf(spec);
   run.seesImages=spec.input.includes('image');
   // A run failover continues starts from the transcript its failed attempt held, made portable for another model (native-failover.ts).
   const carried=this.failover.take(run,{provider:spec.provider,api:spec.api,id:spec.id});
@@ -2729,13 +2771,9 @@ export class NativeAgentService implements NativeChannelGateway {
   await this.emit(identity,'run.started',{model:modelId,...typeof spec.name==='string'&&spec.name?{modelName:spec.name}:{},...spec.reasoning?{effort:thinkingLevel}:{},...run.tier?{tier:run.tier}:{},...run.connectionLabel?{connectionLabel:run.connectionLabel}:{}});
   const current=async()=>{
    controller.signal.throwIfAborted();
-   // A run keeps the model it started with: a new default applies to later runs. Only switching the agent off, or moving this
-   // conversation's own choice to another connection, stops it.
+   // A new default applies to later runs, and a conversation's new choice from the run's next model request (switchModel): a request
+   // in progress always finishes on the model it was sent to. Only switching the agent off stops it.
    if(!this.config.enabled)throw new AppError('provider_not_configured','에이전트가 꺼졌습니다.',409);
-   const own=await this.ownBinding(run.sessionId);
-   // Compared with the connection the run asked for: the account serving it may be another one of the same provider.
-   // (After a failover the run serves another model on purpose: compared with the one it started on.)
-   if(own&&own.connectionId!==(this.failover.origin(run)??run.requested)?.connectionId)throw new AppError('provider_not_configured','이 대화의 모델 연결이 바뀌었습니다.',409);
   };
   // Replaces the older part of the conversation with a summary once the next request would pass `compactAt` of the window. Pi requires
   // this never to throw: a failed summary leaves the conversation as it is and is tried again after a few more messages.
@@ -2783,11 +2821,71 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    return view();
   };
+  /**
+   * Right before each model request of a main run (pi-agent-core `prepareRequest`): a model the conversation chose since the run read
+   * its choice (native-model-switch.ts), and the effort setting, apply from this request on. The request before it and the tool calls
+   * of its turn are done. The run goes on in place: same agent, tools, todos, jobs, children and budgets; the new model's window is the
+   * one compaction measures next, and usage is recorded with the model that serves each request. Children keep their model.
+   */
+  const switchModel=async():Promise<boolean>=>{
+   if(run.role!=='main'||!run.chosen||controller.signal.aborted||failure)return false;
+   let changed=false;
+   const own=await this.ownBinding(run.sessionId).catch(()=>undefined);
+   if(own!==undefined&&choiceKey(own)!==run.chosen.key){
+    const noted=run.pendingNoted;
+    run.chosen={key:choiceKey(own),binding:own};run.pendingNoted=false;
+    const target=own??this.defaultBinding(),list=(await this.options.models.connections().catch(()=>({items:[]}))).items as RouterConnection[];
+    const fromName=switchName(spec.name,modelId),from={connectionId,model:modelId,name:spec.name??modelId};
+    // The same model of the same provider: accounts are interchangeable, the router already spreads runs over them.
+    if(!target||target.model===modelId&&providerOf(list,target.connectionId)===providerOf(list,connectionId)){
+     if(noted)await this.emit(run,'run.model_changed',{state:'cancelled',from,text:'다음 턴 모델 변경을 취소했습니다 · '+fromName+'(으)로 계속합니다'});
+    }else{
+     try{
+      const routed=await this.route(target,run);
+      const next=(await this.options.models.models(routed.binding.connectionId)).items.find(item=>item.id===routed.binding.model);
+      if(!next)throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
+      const fromEffort=spec.reasoning?thinkingLevel:null;
+      run.requested=target;run.binding=routed.binding;run.connectionLabel=routed.label;
+      // The fallback chain starts again from the model the owner chose.
+      this.failover.rebase(run);
+      connectionId=routed.binding.connectionId;modelId=next.id;spec=next;model=wireOf(next);run.seesImages=next.input.includes('image');
+      thinkingLevel=effectiveEffort(run.effort??this.config.effort,spec);serviceTier=this.config.fast&&fastApis.has(spec.api)?'priority':undefined;
+      // The new window decides compaction from this request on, without waiting out the retry spacing of the old one.
+      attempted=null;
+      await this.db.sql`UPDATE native_runs SET model=${modelId} WHERE id=${run.id}`;
+      const toEffort=spec.reasoning?thinkingLevel:null,turn=turns+1;
+      await this.emit(run,'run.model_changed',{state:'applied',from,to:{connectionId,model:modelId,name:spec.name??modelId,...run.connectionLabel?{connectionLabel:run.connectionLabel}:{}},...fromEffort!==toEffort?{effort:{from:fromEffort,to:toEffort}}:{},turn,text:appliedLine(fromName,switchName(spec.name,modelId),turn)});
+      if(routed.notice)await this.emit(run,'run.failover',{kind:'quota',change:'account',model:modelId,text:routed.notice});
+      changed=true;
+     }catch(error){
+      if(!(error instanceof AppError))this.options.onError?.(error);
+      const reason=error instanceof Error?error.message:String(error);
+      await this.emit(run,'run.model_changed',{state:'failed',from,to:{...target,name:target.model},reason:preview(reason,300),text:'⚠️ '+switchName(null,target.model)+'(으)로 바꾸지 못해 '+fromName+'(으)로 계속합니다'});
+     }
+    }
+   }
+   // The effort is one setting for every conversation; a main run takes a new level from its next request too (unless its own is set).
+   const level=effectiveEffort(run.effort??this.config.effort,spec);
+   if(level!==thinkingLevel){
+    const before=thinkingLevel;thinkingLevel=level;
+    if(!changed&&spec.reasoning){const name=switchName(spec.name,modelId),turn=turns+1;await this.emit(run,'run.model_changed',{state:'applied',from:{connectionId,model:modelId,name:spec.name??modelId},to:{connectionId,model:modelId,name:spec.name??modelId},effort:{from:before,to:level},turn,text:appliedLine(name,name,turn,{from:before,to:level})});}
+    changed=true;
+   }
+   return changed;
+  };
   // The transcript kept for the next run is the compacted one, so a later run starts from the summary too.
   const kept=()=>compaction?compactedView(agent.state.messages,compaction):agent.state.messages;
   agent=new Agent({
    // Older screen images give way to newer ones before the size check (computer-batch.ts pruneScreenImages); the transcript keeps them.
-   transformContext:raw=>compact(pruneScreenImages(raw)),
+   // After a model change, what only another model can read back is left out of the request (native-model-switch.ts switchedView).
+   transformContext:async raw=>switchedView(await compact(pruneScreenImages(raw)),model,thinkingLevel!=='off'),
+   // A model or effort chosen while the run works applies from this request on (switchModel); the request carries the model it goes to.
+   // (Also kept in the agent's state, so a continuation started after this loop, for a message sent as it ended, starts on it too.)
+   prepareRequest:async request=>{
+    if(await switchModel()){agent.state.model=model;agent.state.thinkingLevel=thinkingLevel;}
+    const same=request.model.id===model.id&&request.model.provider===model.provider&&request.model.api===model.api&&request.thinkingLevel===thinkingLevel;
+    return same?undefined:{model,thinkingLevel};
+   },
    initialState:{systemPrompt:system,model,tools,messages,thinkingLevel},sessionId:run.sessionId,toolExecution:'parallel',identity:{attribution:null},
    // Tools enable_tools loaded join the run before the next request; Pi declares them to the model as a tool change.
    prepareNextTurnWithContext:turn=>{
@@ -2883,7 +2981,11 @@ export class NativeAgentService implements NativeChannelGateway {
       agent.steer({role:'user',content:[{type:'text',text:`[AgentOS] 이번 작업 구간이 곧 끝납니다(모델 호출 ${turns}/${stretch}턴, ${minutes}분). 안정된 지점에서 정리하세요: 할 일 목록을 최신으로 하고 진행 상황을 한두 문장으로 남기세요. 구간이 끝나면 계속할지 소유자에게 묻고, 답을 받으면 이어서 진행합니다.`}],timestamp:Date.now()});
      }
     }
-    return createHostPiStream(selected,transcript,{...options,serviceTier,...run.role==='main'?{cacheRetention:'long' as const}:{},maxTokens:Math.min(selected.maxTokens,outputLimit,hardTokens-fresh),timeoutMs:limits.timeoutMs},{signal:controller.signal,streamModel:(request,signal)=>timed(requestTimer=streamTimer(),this.options.models.streamApproved(connectionId,modelId,wireJson(request),{signal:signal?AbortSignal.any([signal,controller.signal]):controller.signal,assertCurrent:current},outputLimit))},error=>{if(!controller.signal.aborted)failure??=error instanceof AppError?error:new AppError('operation_uncertain','모델 요청 결과를 확인하지 못했습니다. 요청은 자동으로 다시 보내지 않았습니다.',503);});
+    // The stream is checked against the model this request really goes to (runtime_identity_mismatch otherwise): the one the run serves
+    // now, after a model change or a failover alike, never the one it started on.
+    const actual=model,via=connectionId,viaModel=modelId;
+    if(selected.id!==actual.id||selected.provider!==actual.provider||selected.api!==actual.api)this.options.onError?.(new Error('native agent: the loop asked for '+selected.provider+'/'+selected.id+' while the run serves '+actual.provider+'/'+actual.id));
+    return createHostPiStream(actual,transcript,{...options,serviceTier,...run.role==='main'?{cacheRetention:'long' as const}:{},maxTokens:Math.min(actual.maxTokens,outputLimit,hardTokens-fresh),timeoutMs:limits.timeoutMs},{signal:controller.signal,streamModel:(request,signal)=>timed(requestTimer=streamTimer(),this.options.models.streamApproved(via,viaModel,wireJson(request),{signal:signal?AbortSignal.any([signal,controller.signal]):controller.signal,assertCurrent:current},outputLimit))},error=>{if(!controller.signal.aborted)failure??=error instanceof AppError?error:new AppError('operation_uncertain','모델 요청 결과를 확인하지 못했습니다. 요청은 자동으로 다시 보내지 않았습니다.',503);});
    },
   });
   run.agent=agent;

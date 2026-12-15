@@ -158,7 +158,7 @@ describe('native Pi agent service',()=>{
    await service.resume();
   });
 
-  it('refuses to clear a busy session or to switch connection while work runs',async()=>{
+  it('refuses to clear a busy session, but takes a model on another connection for the run\'s next turn',async()=>{
    let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
    const model=scriptedModel(()=>({hold:gate,text:'done'})),service=await make(model),session=await service.createSession({});
    const other='0b6f2c9e-4d7a-4f1e-8c3b-2a9d5e7f1c40';
@@ -168,8 +168,11 @@ describe('native Pi agent service',()=>{
    const running=await send(service,session.id,'오래 걸리는 일');
    await new Promise(resolve=>setTimeout(resolve,150));
    expect(await answer(service,session.id,'/clear')).toContain('비울 수 없습니다');
-   expect(await answer(service,session.id,'/model other-model')).toContain('작업이 진행 중이라');
-   expect((await service.getSession(session.id)).connectionId).toBeNull();
+   // Never refused for work in flight (native-model-switch.ts): stored now, the run takes it from its next model request.
+   const switched=await answer(service,session.id,'/model other-model');
+   expect(switched).toContain('다음 턴부터 other-model(으)로 바뀝니다');
+   expect(switched).not.toContain('작업이 진행 중이라');
+   expect((await service.getSession(session.id)).connectionId).toBe(other);
    // Another conversation is not held back by this one's work.
    const quiet=await service.createSession({});
    expect(await answer(service,quiet.id,'/model other-model')).toContain('바꿨습니다');

@@ -27,6 +27,8 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/native-agent'))reply.header('cache-control','no-store');return payload;});
  app.get('/api/native-agent',async request=>{await owner(request);const {sessionId}=z.object({sessionId:z.uuid().optional()}).parse(request.query??{});return agent.status(sessionId);});
  app.put('/api/native-agent/sessions/:id/model',async request=>{await owner(request,true);return agent.setSessionModel(Id.parse(request.params).id,request.body);});
+ // Takes back a model chosen while the conversation works that still waits for the run's next turn (native-model-switch.ts).
+ app.put('/api/native-agent/sessions/:id/model/cancel',async request=>{await owner(request,true);return agent.cancelPendingModel(Id.parse(request.params).id);});
  // The conversation's tool permission mode (native-permission-mode.ts), and the owner's default for a conversation not created yet.
  app.put('/api/native-agent/sessions/:id/permission-mode',async request=>{await owner(request,true);return agent.setSessionPermissionMode(Id.parse(request.params).id,request.body);});
  app.get('/api/native-agent/sessions/:id/permission-mode',async request=>{await owner(request);const {id}=Id.parse(request.params);await agent.getSession(id);return agent.permissionMode(id);});

@@ -107,7 +107,6 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
   return {connection:item,model:item?.models.find(entry=>entry.id===modelId),group:groups.find(group=>group.key===key)};
  };
  const {model,group:activeGroup}=find(active?.connectionId,active?.model),fallback=find(config?.connectionId,config?.model);
- const activeKey=providerOf(all,active?.connectionId);
  // The window of the model in use now: after a switch the next request is measured against it, not the old one.
  const limit=model?.contextWindow||usage?.contextWindow||0,used=usage?.contextTokens??0,filled=percent(used,limit);
  const label=(item:{id:string;name?:string}|undefined,id:string|null|undefined)=>item?item.name??item.id:id??'모델 선택';
@@ -161,7 +160,7 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  const effortModel=model,effortLevels=effortsOf(effortModel),autoLevel=effectiveEffort('auto',effortModel);
  return <>
   {error&&<span role="alert" className="chat-controls-error" title={error}>{error}</span>}
-  <button type="button" id={base+'model'} className="chat-model-button" popoverTarget={base+'picker'} aria-haspopup="dialog" disabled={!status} aria-label={'모델 '+label(model,active?.model)+(effortDetail?' · '+effortDetail:'')+(run?.standIn?' · 지금은 '+run.standIn.name+'이(가) 대신 답합니다':'')+' · 모델·추론 강도 선택'}
+  <button type="button" id={base+'model'} className="chat-model-button" popoverTarget={base+'picker'} aria-haspopup="dialog" disabled={!status} aria-label={'모델 '+label(model,active?.model)+(effortDetail?' · '+effortDetail:'')+(run?.standIn?' · 지금은 '+run.standIn.name+'이(가) 대신 답합니다':'')+(run?.pending?' · 다음 턴: '+run.pending.name:'')+' · 모델·추론 강도 선택'}
    title={open?undefined:label(model,active?.model)+' · '+(activeGroup?.label??'')+(own?' · 이 대화 전용 모델':' · 기본 모델')+(effortDetail?'\n'+effortDetail+' (모든 대화 공통)':'')+(run?.standIn?'\n⚠️ '+run.standIn.name+' 사용 중 ('+run.standIn.replaced+' 대신)':'')}>
    {status?.blocker&&<span className="chat-model-warn" aria-hidden="true">!</span>}
    {run?.standIn&&<span className="chat-model-standin" aria-hidden="true">⚠️</span>}
@@ -169,6 +168,10 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
    {effort&&<span className="chat-model-effort">{effort}</span>}
    <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
   </button>
+  {session&&run?.pending&&<span className="chat-model-pending" role="status" title={'진행 중인 턴은 지금 모델로 마치고, 다음 턴부터 '+run.pending.name+'(으)로 바뀝니다'}>
+   다음 턴: {run.pending.name}
+   <button type="button" disabled={saving} aria-label="다음 턴 모델 변경 취소" title="취소" onClick={()=>void save('/api/native-agent/sessions/'+encodeURIComponent(session.sessionId)+'/model/cancel',{},false)}>×</button>
+  </span>}
   {config?.fast&&<span className="chat-mode-chip" title="빠른 모드 (/fast)" aria-label="빠른 모드">⚡</span>}
   {modeSlot}
   <button type="button" id={base+'usage'} className="chat-ring" aria-controls="chat-side-panel" aria-pressed={contextOpen} disabled={!onContext} onClick={onContext} data-tone={tone(filled)}
@@ -181,20 +184,20 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
    <header><strong>{session?'이 대화의 모델':'새 대화의 기본 모델'}</strong><span>{shown?'2/2 모델':'1/2 프로바이더'}</span></header>
    {connections.isPending&&<p className="chat-muted">불러오는 중…</p>}
    {!connections.isPending&&!ready.length&&<p className="chat-muted">로그인된 AI 프로바이더가 없습니다. AI 프로바이더 앱에서 연결하세요.</p>}
-   {working&&<p className="chat-model-note">이 대화가 작업 중이라 같은 프로바이더 안에서만 바꿀 수 있습니다.</p>}
+   {working&&<p className="chat-model-note">{run?.pending?'다음 턴부터 '+run.pending.name+'(으)로 바뀝니다. 다시 고르면 마지막 선택이 적용됩니다.':'작업 중에 바꾸면 진행 중인 턴은 지금 모델로 마치고 다음 턴부터 바뀝니다.'}</p>}
    {shown?<section className="chat-model-step" aria-label={shown.label+' 모델'}>
     <div className="chat-model-crumb">
      <button type="button" className="chat-model-back" onClick={()=>goTo(null)} aria-label="프로바이더 목록으로 돌아가기">‹ 프로바이더</button>
      <h3 title={shown.connections.map(item=>item.label).join('\n')}>{shown.label}{providerDetail(shown)&&<small>{providerDetail(shown)}</small>}</h3>
     </div>
     <ul>{shown.models.map(option=>{
-     const current=pickedKey===shown.key&&picked?.model===option.id,locked=working&&shown.key!==activeKey;
-     return <li key={option.id}><button type="button" aria-current={current||undefined} disabled={saving||locked||current} onClick={()=>void choose(shown,option.id)}>
+     const current=pickedKey===shown.key&&picked?.model===option.id;
+     return <li key={option.id}><button type="button" aria-current={current||undefined} disabled={saving||current} onClick={()=>void choose(shown,option.id)}>
       <span>{option.name??option.id}</span>{option.contextWindow&&<small>{formatTokens(option.contextWindow)}</small>}{current&&<b>사용 중</b>}
      </button></li>;
     })}</ul>
    </section>:<>
-    {session&&<ul className="chat-model-default"><li><button type="button" aria-current={!own||undefined} disabled={saving||!own||working&&defaultKey!==activeKey} onClick={()=>void choose(null,null)}>
+    {session&&<ul className="chat-model-default"><li><button type="button" aria-current={!own||undefined} disabled={saving||!own} onClick={()=>void choose(null,null)}>
      <span>기본 모델 따르기<small> · {label(fallback.model,config?.model)}</small></span>{!own&&<b>사용 중</b>}
     </button></li></ul>}
     {groups.length>0&&<ul className="chat-model-providers" aria-label="프로바이더">{groups.map(group=>{

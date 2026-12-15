@@ -159,7 +159,7 @@ describe('native agent routing',()=>{
   expect((await service.getSession(session.id)).connectionId).toBe(A);
  });
 
- it('switches models within the provider while the conversation works, but not to another provider',async()=>{
+ it('takes a model change while the conversation works, within the provider or to another one, for the next turn',async()=>{
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   // (The fixture serves the same model list for every connection, so the other provider offers a model id of that list.)
   const codex:RouterConnection={id:C,label:'Other',providerId:'openai-codex',status:'configured',models:[{id:'claude-opus-5-5',name:'Other Opus'}]};
@@ -168,10 +168,11 @@ describe('native agent routing',()=>{
   const running=await service.submit(session.id,{message:'오래',idempotencyKey:'w1'});
   await new Promise(resolve=>setTimeout(resolve,150));
   const same=await service.completion((await service.submit(session.id,{message:'/model claude-haiku-5-5',idempotencyKey:'w2'})).runId,AbortSignal.timeout(20_000));
-  expect(same.finalText).toContain('바꿨습니다');
+  expect(same.finalText).toContain('다음 턴부터 Haiku 5.5(으)로 바뀝니다');
   const other=await service.completion((await service.submit(session.id,{message:'/model openai-codex/claude-opus-5-5',idempotencyKey:'w3'})).runId,AbortSignal.timeout(20_000));
-  expect(other.finalText).toContain('다른 프로바이더의 모델로 바꿀 수 없습니다');
-  expect((await service.getSession(session.id)).model).toBe('claude-haiku-5-5');
+  expect(other.finalText).toContain('다음 턴부터 Other Opus(으)로 바뀝니다');
+  expect(other.finalText).not.toContain('바꿀 수 없습니다');
+  expect(await service.getSession(session.id)).toMatchObject({connectionId:C,model:'claude-opus-5-5'});
   release();
   expect((await service.completion(running.runId,AbortSignal.timeout(20_000))).state).toBe('succeeded');
  });

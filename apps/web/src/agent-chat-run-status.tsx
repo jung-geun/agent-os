@@ -28,6 +28,8 @@ export interface RunUsage {
  quota:string;
  /** Another model answering after a failover, and the one it replaced. */
  standIn:{name:string;replaced:string}|null;
+ /** The model id the run works on now, and a model chosen while it works that waits for its next turn (run.model_changed). */
+ model?:string|null;pending?:{model:string;name:string}|null;
  /** The whole line for the ring's tooltip: "턴 47/∞ · 쿼터 5h 62% 남음 …" (runStatusLine beside the composer). */
  line:string;
 }
@@ -51,6 +53,7 @@ export function useRunUsage(history:ConsoleHistory|null,busy:boolean):RunUsage|n
   turns:status.turns,tokens:status.tokens,turnLimit,
   quota,
   standIn:name&&status.replaced?{name,replaced:status.replaced}:null,
+  model:status.model,pending:busy&&status.pending&&status.pending.model!==status.model?status.pending:null,
   line,
  };
 }

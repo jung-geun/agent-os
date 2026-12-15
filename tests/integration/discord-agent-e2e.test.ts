@@ -207,4 +207,29 @@ describe('Discord live replies from the real agent',()=>{
   expect(roots[0]!.run.state).toBe('failed');
   expect(problems).toEqual([]);
  },60_000);
+ it('/model while the agent works: answered with "다음 턴부터", the live status names the waiting model, then the 🧠 line shows the new one',async()=>{
+  let first!:()=>void,second!:()=>void;const gate1=new Promise<void>(resolve=>{first=resolve;}),gate2=new Promise<void>(resolve=>{second=resolve;});
+  const other={...nativeSpec,id:'fixture-other',name:'Other Sol',contextWindow:100000};
+  const served:string[]=[];
+  const base=scriptedModel((request,call)=>call===0?{hold:gate1,tools:[{name:'exec',args:{command:'echo working'}}]}:toolResults(request).length<2?{hold:gate2,tools:[{name:'exec',args:{command:'echo more'}}]}:{text:'모두 끝'},[nativeSpec,other]);
+  const model={...base,api:{...base.api,async *streamApproved(...args:Parameters<typeof base.api.streamApproved>){if(!systemPromptOf(args[2]).startsWith('You write the title'))served.push(args[1]);yield* base.api.streamApproved(...args);}}};
+  await start(model);
+  discord.message('오래 걸리는 작업');
+  await until(()=>base.requests.length>0,'first request');
+  discord.message('/model fixture-other');
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('다음 턴부터 Other Sol(으)로 바뀝니다')),'pending reply');
+  expect(occurrences('바꿀 수 없습니다')).toBe(0);
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('다음 턴: Other Sol')),'live status names the waiting model');
+  first();
+  await until(()=>served.length>=2,'second request');
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('🧠 Other Sol')&&!message.content.includes('다음 턴:')),'🧠 line shows the new model');
+  second();
+  await until(()=>occurrences('모두 끝')>=1,'final reply');
+  await agent.whenIdle();
+  // Only the request that was streaming when /model came ran on the old model; every later one on the new.
+  expect(served[0]).toBe('fixture-native');
+  expect(served.length).toBeGreaterThanOrEqual(3);
+  expect(served.slice(1).every(id=>id==='fixture-other')).toBe(true);
+  expect(problems).toEqual([]);
+ },60_000);
 });
