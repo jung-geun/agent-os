@@ -370,6 +370,16 @@ export class NativeAgentService implements NativeChannelGateway {
  mcpTools:(run:NativeRunContext)=>Promise<{tools:AgentTool[];note:string}>=async()=>({tools:[],note:''});
  /** A line added to the system prompt of a role (the agentos_settings guide). */
  extraGuide:(role:NativeRole)=>string=()=>'';
+ /**
+  * Projects (projects.ts, installProjects in project-tools.ts; docs/orchestrators.md): the system-prompt lines of a main conversation
+  * (a project's own block, or the list of projects), the model tier its runs get when it chose no model of its own, and how many
+  * sub-agents a project's conversation may run at once. Undefined: no projects (every main run as before).
+  */
+ projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:NativeTier;project:boolean}|null;workerLimit(sessionId:string):number|null}|undefined=undefined;
+ /** Notices for the next run of a conversation (projects' reports while nothing worked there), taken once by that run. */
+ private readonly conversationNotes=new Map<string,string[]>();
+ /** Sub-agents being started right now per conversation, counted against a project's worker limit before they are active. */
+ private readonly spawningIn=new Map<string,number>();
  /** The memory when something answers now (the facade's provider or fallback); undefined = no memory tools, guide or journal. */
  private memoryNow(){const memory=this.options.memory;return memory&&memory.available!==false?memory:undefined;}
  /** Tool names the owner switched off (agent-tools.ts): left out of every new run, main and sub-agents, MCP tools included. */
@@ -1568,6 +1578,8 @@ export class NativeAgentService implements NativeChannelGateway {
   let outcome:Outcome,attempt=1,tokens=0,turns=0,note='';
   // A conversation's first message names it right away, before the answer (see titleFirst).
   if(run.role==='main')this.titleFirst(run,prompt);
+  // A main conversation that chose no model of its own may run on a stronger one of the default's provider (projects, D2).
+  if(run.role==='main'&&!run.requested)await this.orchestratorModel(run).catch(error=>this.options.onError?.(error));
   // A model the circuit breaker skips right now is not tried first (native-failover.ts).
   if(!run.cli)await this.failover.prepare(run).catch(error=>this.options.onError?.(error));
   // A resumed child goes on in the worktree it worked in (native-worktree.ts).
@@ -1613,6 +1625,63 @@ export class NativeAgentService implements NativeChannelGateway {
   }
   // A child's sub-session is retitled from what it did; off the critical path and never failing the run.
   if(run.role!=='main')this.track(this.retitleChild(run,prompt,outcome));
+ }
+ /**
+  * The model of a main run whose conversation chose none (docs/orchestrators.md §8.1, owner decision D2): the newest model of the tier
+  * `projects.tier` names (a project's orchestrator: orchestrator.tier; another conversation: heavy unless orchestrator.mainTier is
+  * default) within the default model's provider, else the default model. A project's run also thinks at that tier's effort when the
+  * owner left the effort on auto. A conversation's own model (/model) is always kept.
+  */
+ private async orchestratorModel(run:ActiveRun){
+  const wanted=this.projects?.tier(run.sessionId);
+  if(!wanted||await this.ownBinding(run.sessionId))return;
+  const base=this.defaultBinding();
+  if(!base)return;
+  const list=(await this.options.models.connections()).items as RouterConnection[];
+  const own=list.find(item=>item.id===base.connectionId);
+  const current=tierOf({id:base.model});
+  const picked=current===wanted.tier||!own?null:pickTierModel(list,own,wanted.tier);
+  if(!picked&&current!==wanted.tier)return;
+  run.requested=picked?{connectionId:picked.connectionId,model:picked.model}:base;
+  run.tier=wanted.tier;
+  if(wanted.project&&this.config.effort==='auto')run.effort=tierEffort[wanted.tier];
+ }
+ /**
+  * A notice into a main conversation (a project's report, docs/orchestrators.md §4.1): into the run working there (it reads it between
+  * its steps), else, with `wake`, as a run of its own; otherwise recorded in the conversation (shown like a sub-agent's late result)
+  * and read by its next run. `key` makes a repeated notice a no-op.
+  */
+ async notifyConversation(sessionId:string,text:string,options:{key:string;wake:boolean;requester:NativeRequester|null}):Promise<'steered'|'queued'|'noted'>{
+  const message=preview(text,8000),hash=createHash('sha256').update(message).digest('hex');
+  if(!this.closed&&this.accepting&&!this.draining&&await this.steer(sessionId,message,options.key,hash,[],'AgentOS',undefined,options.requester).catch(()=>null))return 'steered';
+  if(options.wake){
+   try{await this.enqueue(sessionId,message,options.key,[],'AgentOS',undefined,true,options.requester);return 'queued';}
+   catch(error){if(!(error instanceof AppError))throw error;}
+  }
+  const id=randomUUID(),now=new Date().toISOString();
+  try{await this.db.sql`INSERT INTO native_runs(id,session_id,role,idempotency_key,prompt,prompt_hash,state,started_at) VALUES(${id},${sessionId},'main',${'notice:'+options.key},'',${createHash('sha256').update('').digest('hex')},'running',${now})`;}
+  catch(error){
+   const [posted]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${'notice:'+options.key}`;
+   if(posted)return 'noted';
+   throw error;
+  }
+  const notice={id,sessionId,parentId:null,role:'main' as const};
+  await this.emit(notice,'run.started',{model:null,notice:'project'});
+  await this.emit(notice,'message.final',{text:message});
+  await this.settle(notice,{state:'succeeded',finalText:message,question:null,errorCode:null,errorMessage:null,tokens:0,turns:0});
+  this.conversationNotes.set(sessionId,[...this.conversationNotes.get(sessionId)??[],message].slice(-5));
+  return 'noted';
+ }
+ /** Notices recorded for a conversation's next run (notifyConversation), as a note for its prompt; taken once. */
+ private takeConversationNotes(sessionId:string):string{
+  const items=this.conversationNotes.get(sessionId);
+  if(!items?.length)return '';
+  this.conversationNotes.delete(sessionId);
+  return '\n\n'+preview(items.join('\n\n'),12000);
+ }
+ /** Sub-agents of a conversation (its sub-sessions) working right now. */
+ activeChildren(sessionId:string):number{
+  return [...this.active.values()].filter(run=>run.parentId!==null&&this.parents.get(run.sessionId)===sessionId).length;
  }
  /** Keeps a background job (journaling, titles) so `whenIdle` and `close` wait for it. */
  private track(job:Promise<void>){
@@ -1956,6 +2025,7 @@ export class NativeAgentService implements NativeChannelGateway {
    runId:run.id,sessionId:run.sessionId,role:run.role,
    authority:()=>({requester:run.requester??null,taintedBy:run.tainted?run.tainted.by:undefined}),
    afterRun:job=>{(run.after??=[]).push(job);},
+   runRole:()=>this.runRole(run),
   };
  }
  private toolContext(run?:ActiveRun):NativeToolContext{
@@ -2031,8 +2101,11 @@ export class NativeAgentService implements NativeChannelGateway {
     // Several spawns of one response run together: a slot is taken before the first await, so the limits hold for all of them.
     if(parent.children.size>=nativeLimits.maxChildrenPerRun)throw new AppError('capacity_exceeded','이 실행은 하위 에이전트를 최대 '+nativeLimits.maxChildrenPerRun+'개까지 만들 수 있습니다.',409);
     if(this.active.size+this.spawning>=nativeLimits.maxActiveAgents)throw new AppError('capacity_exceeded','동시에 실행 중인 에이전트가 너무 많습니다. 끝나는 것을 기다린 뒤 다시 시도하세요.',409);
+    // A project runs at most its worker limit of sub-agents at once (projects.maxWorkers, owner decision D3: 8).
+    const workers=this.projects?.workerLimit(parent.sessionId)??null;
+    if(workers!==null&&this.activeChildren(parent.sessionId)+(this.spawningIn.get(parent.sessionId)??0)>=workers)throw new AppError('capacity_exceeded','이 프로젝트는 작업자(하위 에이전트)를 동시에 '+workers+'개까지 돌릴 수 있습니다. 끝나는 것을 기다린 뒤(wait_agent) 다시 맡기세요.',409);
     const id=randomUUID();
-    parent.children.add(id);this.spawning++;
+    parent.children.add(id);this.spawning++;this.spawningIn.set(parent.sessionId,(this.spawningIn.get(parent.sessionId)??0)+1);
     try{
     const sessionId=randomUUID(),placed=await this.placeChild(parent,id,sessionId,input);
     try{
@@ -2058,7 +2131,7 @@ export class NativeAgentService implements NativeChannelGateway {
     return 'Started '+input.role+' agent '+id+(choice.binding?' on '+choice.binding.model+(choice.tier?' ('+choice.tier+(choice.effort?', effort '+choice.effort:'')+')':''):'')+'.'+where+' Use wait_agent with this runId.';
     }catch(error){if(placed.record)await this.worktrees.discard(placed.record.id).catch(()=>undefined);throw error;}
     }catch(error){parent.children.delete(id);this.repoClaims.delete(id);throw error;}
-    finally{this.spawning--;}
+    finally{this.spawning--;const left=(this.spawningIn.get(parent.sessionId)??1)-1;if(left>0)this.spawningIn.set(parent.sessionId,left);else this.spawningIn.delete(parent.sessionId);}
    }),
    tool('wait_agent','Collect child agents (runId or runIds): state and final answer, or what a working one is doing now. Returns when all finish, when the first does with any:true, or after timeoutMs (default 60000). You are told when a child finishes, so prefer short waits and keep working.',WaitInput,async (input,signal)=>{
     const ids=[...new Set(input.runIds??[input.runId!])];
@@ -2295,7 +2368,9 @@ export class NativeAgentService implements NativeChannelGateway {
   // What the memory holds about this request goes into the prompt; a vault that is slow or down never holds the run back.
   // A run without tools (a guest who may only chat) gets neither the tool guides nor what the owner's memory holds.
   const remembered=memory&&!bare?memoryContext(await Promise.race([memory.search(prompt.slice(0,300),recallLimits.notes),delay(5000,[])]).catch(()=>[])):'';
-  const {controller}=run,system=systemPrompt(run.role,environment,startTools)+(bare?'':this.extraGuide(run.role)+(startTools.has('memory_search')?memoryGuide:'')+remembered+mcp.note+offNote)+safetyNote;
+  // A project's orchestrator reads its project block; other main conversations one line naming the projects (none without projects).
+  const projectNote=run.role==='main'&&!bare&&this.projects?await this.projects.prompt(run.sessionId).catch(()=>''):'';
+  const {controller}=run,system=systemPrompt(run.role,environment,startTools)+(bare?'':this.extraGuide(run.role)+projectNote+(startTools.has('memory_search')?memoryGuide:'')+remembered+mcp.note+offNote)+safetyNote;
   // Output guard (output-guard.ts, docs/guest-safety.md §5.2): guest and member runs are masked before anything is journaled.
   const outGuard=new RunOutputGuard({promptText:system+'\n'+[...tools,...optional].map(tool=>tool.description).join('\n'),canary,privateDir:this.options.protectedRoots[0]??''});
   const currentGuard=()=>{const role=this.runRole(run);return outGuard.for(role,safety.policies()[role],safety.state().outputGuard);};
@@ -2636,7 +2711,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(stopped)this.checkpointChildren.delete(run.sessionId);
    const resumeNote=stopped?'\n\n[AgentOS] 지난 작업 구간이 끝날 때 아직 일하던 하위 에이전트를 멈췄습니다. 계속 진행한다면 필요한 것을 resume_agent(runId)로 멈춘 곳부터 이어서 실행하거나 다시 시작하세요(이미 끝난 부분은 작업 사본에 남아 있으니 먼저 확인하세요):\n'+stopped:'';
    // Results of sub-agents the owner resumed after this conversation's run had ended (native-resume.ts).
-   const resumedNote=run.role==='main'?this.resumer.takeNotes(run.sessionId):'';
+   const resumedNote=run.role==='main'?this.resumer.takeNotes(run.sessionId)+this.takeConversationNotes(run.sessionId):'';
    // The message answers a question an earlier run asked without waiting (native-async.ts).
    const answeredNote=this.answerNotes.get(run.id)??'';this.answerNotes.delete(run.id);
    await agent.prompt(prompt+(run.role==='main'?checkpointNote(prompt)+resumeNote+resumedNote+answeredNote:'')+attachmentNote(this.attachments,pictures,seen),seen?await this.images(pictures):undefined);await agent.waitForIdle();

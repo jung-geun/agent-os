@@ -14,6 +14,7 @@ import {LibraryPage} from './library.tsx';
 import {SystemMetricsPage} from './system-metrics.tsx';
 import {UsageStatsPage} from './usage-stats.tsx';
 import {ActivityPage} from './activity.tsx';
+import {ProjectsPage} from './projects.tsx';
 import {AutomationsPage} from './automation.tsx';
 import {ToolsSkillsPage} from './tools-skills.tsx';
 import {DockerPage} from './docker.tsx';
@@ -51,6 +52,7 @@ export function AppRoutes(){return <Routes>
  <Route path="/system/metrics" element={<SystemMetricsPage/>}/><Route path="/docker" element={<PluginBackedRoute app="docker"><DockerPage/></PluginBackedRoute>}/>
  <Route path="/stats" element={<UsageStatsPage/>}/>
  <Route path="/activity" element={<ActivityPage/>}/>
+ <Route path="/projects" element={<ProjectsPage/>}/>
  <Route path="/automations" element={<AutomationsPage/>}/>
  <Route path="/tools" element={<ToolsSkillsPage/>}/>
  <Route element={<ControlPanelLayout/>}>

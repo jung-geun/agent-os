@@ -1,4 +1,5 @@
 import {NativeRequester,type NativeRole} from '@agent-os/contracts/native-agent';
+import type {RunRole} from '@agent-os/contracts/run-policy';
 
 /*
  * Who a native run works for. Each main run records the requester of the message it started from (`run.queued` payload) and of
@@ -27,6 +28,8 @@ export function readRequester(value:unknown):NativeRequester|null{
  */
 export function requesterRank(requester:NativeRequester|null|undefined):number{
  if(!requester)return 0;
+ // A project's hand-over ranks like whom the handing run worked for, a step below when that was a manager (it never is one itself).
+ if(requester.kind==='orchestrator')return Math.min(requesterRank(requester.on),2);
  if(requester.kind==='owner')return 4;
  if(requester.kind==='automation')return requester.untrusted===true?0:2;
  if(requester.guest===true)return 0;
@@ -45,6 +48,7 @@ export function inherited(started:NativeRequester|null,steered:readonly (NativeR
 export function requesterLabel(requester:NativeRequester|null|undefined):string{
  if(!requester)return '알 수 없는 요청자';
  if(requester.kind==='owner')return '웹 콘솔 소유자';
+ if(requester.kind==='orchestrator')return '메인 오케스트레이터의 하달 ('+requesterLabel(requester.on)+')';
  if(requester.kind==='discord')return 'Discord 사용자 '+(requester.userId||'(ID 없음)')+(requester.manager?' (관리자)':'');
  if(requester.kind==='telegram'||requester.kind==='slack')return (requester.kind==='telegram'?'Telegram':'Slack')+' 사용자 '+(requester.userId||'(ID 없음)')+(requester.manager?' (관리자)':'');
  return '자동화 '+requester.id;
@@ -62,4 +66,6 @@ export interface NativeRunContext {
  authority():{requester:NativeRequester|null;taintedBy:NativeRequester|null|undefined};
  /** Runs `job` once the run has finished (after its result is recorded); failures are reported, never thrown at the run. */
  afterRun(job:()=>Promise<void>):void;
+ /** The run's effective role now (run-policy.ts: the lowest of everyone involved); absent in older wiring and tests. */
+ runRole?():RunRole;
 }

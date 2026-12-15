@@ -92,6 +92,7 @@ export const optionalTools:Readonly<Record<string,string>>={
  remote_vm:'the owner\'s cloud VMs',
  remote_agent:'agents on the owner\'s SSH servers',
  activity:'the owner\'s computer activity summary',
+ project:'projects: list, status, create, hand work to a project (assign), pause',
 };
 /**
  * Optional tools a run starts with: the owner's eager ones, the ones its message names (a continuation note pointing to

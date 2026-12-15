@@ -13,6 +13,7 @@ const icons:Record<DesktopIconName,ReactNode>={
  tasks:<><rect x="6" y="5" width="21" height="24" rx="2"/><rect x="11" y="3" width="11" height="5" rx="1.5" fill="var(--icon-knob, #fff)"/><path d="m10 15 2 2 3-4m3 3h5m-13 7h3m5 0h5"/></>,
  'resource-monitor':<><rect x="3" y="4" width="26" height="24" rx="3"/><path d="M3 11h26M7 21h4l3-7 4 11 3-7h4"/></>,
  'usage-stats':<><path d="M4 28h24"/><rect x="6" y="16" width="5" height="9" rx="1" fill="currentColor" fillOpacity=".12"/><rect x="13.5" y="9" width="5" height="16" rx="1" fill="currentColor" fillOpacity=".12"/><rect x="21" y="5" width="5" height="20" rx="1" fill="currentColor" fillOpacity=".12"/></>,
+ projects:<><path d="M3 9a2 2 0 0 1 2-2h7l3 3h12a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="currentColor" fillOpacity=".12"/><circle cx="16" cy="18" r="3"/><path d="M16 13v2m0 6v2m-5-5h2m6 0h2"/></>,
  activity:<><path d="M4 27h24"/><rect x="5" y="18" width="4" height="6" rx="1" fill="currentColor" fillOpacity=".12"/><rect x="11" y="13" width="4" height="11" rx="1" fill="currentColor" fillOpacity=".12"/><circle cx="22" cy="12" r="7"/><path d="M22 8.5V12l2.5 1.5"/></>,
  automations:<><circle cx="13" cy="16" r="9" fill="currentColor" fillOpacity=".12"/><path d="M13 11v5l3 2"/><path d="m22 5-3 7h5l-4 8" strokeLinejoin="round"/><path d="M26 22a6 6 0 0 1-3 5"/></>,
  'tools-skills':<><path d="M19 4a6 6 0 0 0-5 8.5L5 21.5a2.5 2.5 0 0 0 3.5 3.5l9-9A6 6 0 0 0 26 11l-3.5 3.5-3.5-1-1-3.5L21.5 6.5A6 6 0 0 0 19 4Z" fill="currentColor" fillOpacity=".12"/><path d="M20 22l3 3 5-6"/></>,

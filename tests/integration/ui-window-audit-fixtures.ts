@@ -7,6 +7,7 @@ import {usageStatsFixture} from './usage-stats-fixtures.ts';
 import {metricsHistoryQuery,metricsHistoryStatus} from './metrics-history-fixtures.ts';
 import {planDetail as remoteAgentPlan,remoteAgentsFixture} from './remote-agents-ui-fixtures.ts';
 import {activityStatus,activitySummary} from './activity-ui-fixtures.ts';
+import {projectList} from './projects-ui-fixtures.ts';
 import {automationList,historyOf as automationHistoryOf} from './automation-ui-fixtures.ts';
 import {fakeVanishingVaultFolder,fakeVaultFolder,vaultGraph,vaultGraphUploadAnswer} from './agent-vault-ui-fixtures.ts';
 import {remoteAccessStatus,remoteSessions} from './remote-access-ui-fixtures.ts';
@@ -331,6 +332,7 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/native-agent$/,()=>nativeStatus],
  [/^\/api\/native-agent\/stats$/,query=>usageStatsFixture(query)],
  [/^\/api\/activity\/status$/,()=>activityStatus],
+ [/^\/api\/projects$/,()=>projectList],
  [/^\/api\/remote-agents$/,()=>({...remoteAgentsFixture,legacy:{items:[],error:null}})],
  [/^\/api\/remote-agents\/plans\/[^/]+$/,()=>remoteAgentPlan],
  [/^\/api\/agent-migration\/scan$/,()=>({generatedAt:'2026-12-13T12:00:00.000Z',sources:[{source:'openclaw',label:'OpenClaw',detected:true,root:'~/.openclaw',paths:['~/.openclaw/openclaw.json','~/.openclaw/workspace','~/.openclaw/cron/jobs.json'],items:[{id:'openclaw:channel:discord',source:'openclaw',category:'channel',label:'Discord 봇',detail:'봇 토큰 있음 · 허용 사용자 2명 · 서버 채널 3개',sourcePath:'~/.openclaw/openclaw.json',target:'Discord 채널 설정',status:'ready',reason:null,conflictModes:[],secret:true,fingerprint:'0123456789abcdef',importedAt:null,ref:null},{id:'openclaw:document:AGENTS.md',source:'openclaw',category:'document',label:'AGENTS.md',detail:'기본 규칙 문서 (4.2KB)',sourcePath:'~/.openclaw/workspace/AGENTS.md',target:'Agent Vault 노트',status:'imported',reason:'지난 가져오기 이후 바뀐 것이 없습니다',conflictModes:[],secret:false,fingerprint:'fedcba9876543210',importedAt:'2026-12-13T11:00:00.000Z',ref:'imports/openclaw/AGENTS.md'},{id:'openclaw:automation:morning',source:'openclaw',category:'automation',label:'매일 아침 요약',detail:'0 9 * * * · agentTurn',sourcePath:'~/.openclaw/cron/jobs.json',target:'자동화 (꺼진 상태로)',status:'conflict',reason:'같은 이름의 자동화가 이미 있습니다 — 장기 실행 작업 이름이 길어 줄바꿈되는 경우도 확인합니다',conflictModes:['skip','overwrite','both'],secret:false,fingerprint:'00112233445566aa',importedAt:null,ref:null},{id:'openclaw:automation:heartbeat',source:'openclaw',category:'automation',label:'heartbeat',detail:'30분마다',sourcePath:'~/.openclaw/openclaw.json',target:'—',status:'unsupported',reason:'heartbeat는 AgentOS 자동화로 옮길 수 없습니다',conflictModes:[],secret:false,fingerprint:'99887766554433bb',importedAt:null,ref:null}],warnings:[]},{source:'hermes',label:'Hermes Agent',detected:false,root:'~/.hermes',paths:[],items:[],warnings:[]}],counts:{ready:1,imported:1,conflict:1,unsupported:1}})],
@@ -515,6 +517,8 @@ export const auditWindows:AuditWindow[]=[
  {id:'docker-tenant',path:'/docker',prepare:clickTab('Docker · AgentOS 격리 객체','button')},
  // 사용량 통계: every section, the chart by tokens and by cost, a long range and an empty range (1h answers an empty install).
  {id:'usage-stats',path:'/stats'},
+ {id:'projects',path:'/projects'},
+ {id:'projects-create',path:'/projects',prepare:async page=>{await page.getByRole('button',{name:'새 프로젝트'}).click({timeout:5000});await page.waitForTimeout(300);}},
  {id:'activity',path:'/activity'},{id:'activity-week',path:'/activity?tab=week'},{id:'activity-focus',path:'/activity?tab=focus'},{id:'activity-settings',path:'/activity?tab=settings'},
  {id:'usage-stats-tokens',path:'/stats',prepare:async page=>{await page.getByRole('group',{name:'차트 기준'}).getByRole('button',{name:'토큰'}).click({timeout:5000});await page.waitForTimeout(300);}},
  ...(['모델','프로바이더','비용','요청','오류'] as const).map((section,index)=>({id:'usage-stats-'+['models','providers','costs','requests','errors'][index],path:'/stats',prepare:async(page:Page)=>{await page.getByRole('navigation',{name:'통계 구역'}).getByRole('button',{name:new RegExp('^'+section)}).click({timeout:5000});await page.waitForTimeout(300);}})),

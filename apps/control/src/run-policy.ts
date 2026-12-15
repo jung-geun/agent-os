@@ -21,6 +21,8 @@ export const roleRank=(role:RunRole)=>roleOrder.indexOf(role);
  */
 export function roleOf(requester:NativeRequester|null|undefined,channels:ChannelRosters):RunRole{
  if(!requester)return 'guest';
+ // Work a main conversation handed to a project (docs/orchestrators.md §5.2) has the role of whom that run worked for, never more.
+ if(requester.kind==='orchestrator')return roleOf(requester.on,channels);
  if(requester.kind==='owner')return 'owner';
  if(requester.kind==='automation')return requester.untrusted===true?'guest':'system';
  // A guest let in by <channel>.guestAccess stays a guest whatever the lists say (they are not on them).
@@ -56,7 +58,7 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  memory_search:'read',session_search:'read',vault_read:'read',skill_read:'read',chat_history:'read',activity:'read',
  todo_write:'read',ask_user:'read',ask_wait:'read',context_compact:'read',jobs:'read',enable_tools:'read',
  list_agents:'read',wait_agent:'read',automation_list:'read',
- memory_remember:'write-own',rename_conversation:'write-own',
+ memory_remember:'write-own',rename_conversation:'write-own',project:'write-own',project_report:'write-own',
  write_file:'write',edit_file:'write',spawn_agent:'write',resume_agent:'write',cancel_agent:'write',worktree:'write',
  exec:'exec',terminal:'exec',
  browser:'network',

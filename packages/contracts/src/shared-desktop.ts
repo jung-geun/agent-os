@@ -59,6 +59,7 @@ export const SharedDesktopApp = z.enum([
   'activity',
   'automations',
   'tools-skills',
+  'projects',
 ]);
 export type SharedDesktopApp = z.infer<typeof SharedDesktopApp>;
 
@@ -70,7 +71,7 @@ const pinnable = new Set<SharedDesktopApp>(SHARED_DESKTOP_PINNABLE_APPS);
  * Apps whose backing APIs are owner-only for agent principals. Agent screen
  * principals see them as placeholders and cannot change them.
  */
-export const SHARED_DESKTOP_OWNER_ONLY_APPS: readonly SharedDesktopApp[] = ['external-agents', 'agent-screen', 'task-console', 'model-connections', 'docker', 'macos-vm', 'activity', 'usage-stats', 'automations', 'tools-skills'];
+export const SHARED_DESKTOP_OWNER_ONLY_APPS: readonly SharedDesktopApp[] = ['external-agents', 'agent-screen', 'task-console', 'model-connections', 'docker', 'macos-vm', 'activity', 'usage-stats', 'automations', 'tools-skills', 'projects'];
 const ownerOnly = new Set<SharedDesktopApp>(SHARED_DESKTOP_OWNER_ONLY_APPS);
 
 /** Default dock pins (visible launcher apps only); reused by the web client and the seed converter. */
@@ -94,6 +95,7 @@ export const DEFAULT_SHARED_PATHS: Readonly<Record<SharedDesktopApp, string>> = 
   activity: '/activity',
   automations: '/automations',
   'tools-skills': '/tools',
+  projects: '/projects',
 };
 
 const controlPanelPaths = new Set([
@@ -140,6 +142,7 @@ function routeSharedApp(pathname: string): SharedDesktopApp | null {
   if (pathname === '/docker') return 'docker';
   if (pathname === '/stats') return 'usage-stats';
   if (pathname === '/activity') return 'activity';
+  if (pathname === '/projects') return 'projects';
   if (pathname === '/automations') return 'automations';
   if (pathname === '/tools') return 'tools-skills';
   if (pathname === '/library') return 'library';

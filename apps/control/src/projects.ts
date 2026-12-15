@@ -1,0 +1,321 @@
+import {createHash,randomUUID} from 'node:crypto';
+import {isAbsolute,relative,resolve,sep} from 'node:path';
+import {AppError} from '@agent-os/contracts';
+import type {NativeAccepted,NativeDirectRequester,NativeRequester,NativeTier} from '@agent-os/contracts/native-agent';
+import type {RunRole} from '@agent-os/contracts/run-policy';
+import {Project,ProjectAssignment,ProjectCreate,ProjectDetail,ProjectList,ProjectStateChange,ProjectSummary,projectLimits,slugFrom,type ProjectAccess,type ProjectCost,type ProjectReportInput,type ProjectState} from '@agent-os/contracts/projects';
+import type {Database} from '@agent-os/db';
+import {cachedProjectSettings,readProjectSettings,type ProjectSettings} from './project-setting-rows.ts';
+import {readRequester,requesterLabel} from './native-requester.ts';
+
+/*
+ * Projects (docs/orchestrators.md, step O1). A project is a long-lived unit of work led by its task orchestrator: a resident main
+ * conversation (`native_sessions.project_id`), so its runs are ordinary main runs of NativeAgentService (one at a time per
+ * conversation, the queue, steering, ask_user, compaction, continuing after a restart). This service keeps the entity, hands work to
+ * it from a main conversation (`assign`: one message into the project's conversation, for the requester the handing run worked for,
+ * never more: requester kind `orchestrator`), carries the orchestrator's reports back (`report`), and tells the agent what a project
+ * run is (its prompt block, its model tier, its sub-agent limit). Owner decisions (§11): created directly by the owner, a manager or
+ * the main agent for one of them (D1, the owner is told); heavy models (D2); one orchestrator run + at most 8 workers (D3); cost shown,
+ * never capped (D5).
+ */
+
+/** What the service needs of the native agent (NativeAgentService provides it). */
+export interface ProjectAgent {
+ submit(sessionId:string,input:unknown,requester?:NativeRequester):Promise<NativeAccepted>;
+ completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
+ cancel(runId:string):Promise<unknown>;
+ /** A notice into a main conversation: into its working run, else recorded for its next run (or, `wake`, a run of its own). */
+ notifyConversation(sessionId:string,text:string,options:{key:string;wake:boolean;requester:NativeRequester|null}):Promise<'steered'|'queued'|'noted'>;
+ requesterRole(requester:NativeRequester|null|undefined):RunRole;
+ /** Sub-agents of a conversation working right now. */
+ activeChildren(sessionId:string):number;
+}
+export interface ProjectServiceOptions {
+ db:Database;
+ agent:ProjectAgent;
+ store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
+ /** Where the agent works: a project folder must be inside `root` while the agent is restricted to its workspace. */
+ workspace():Promise<{root:string;restricted:boolean}>;
+ /** AgentOS private directories: never a project folder. */
+ protectedRoots:readonly string[];
+ audit(type:string,payload:Record<string,unknown>):Promise<void>;
+ /** Tells the owner (Discord channel or DMs, like automations) that a project was created for them (D1). */
+ notifyOwner?(text:string):Promise<void>;
+ onError?(error:unknown):void;
+ /** How often a hand-over whose run an upgrade stopped looks for the run that continues it (default 30 s; tests shorten it). */
+ resumeCheckMs?:number;
+}
+/** Who asks for a change: the requester and their role now; `tool` when it is the main agent's project tool. */
+export interface ProjectActor {requester:NativeRequester|null;role:RunRole;tool?:{sessionId:string;runId:string}}
+
+const nullable=(value:unknown)=>value===null||value===undefined?null:String(value);
+const iso=(value:unknown)=>value===null||value===undefined?null:String(value);
+const clip=(text:string,max:number)=>text.length>max?text.slice(0,max-1)+'…':text;
+const oneLine=(text:string,max:number)=>clip(text.replace(/\s+/g,' ').trim(),max);
+const within=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
+const forbidden=(message:string)=>new AppError('forbidden',message,403);
+const roleWords:Record<RunRole,string>={owner:'소유자',manager:'관리자',system:'자동화',member:'일반 사용자',guest:'guest'};
+/** Who may hand a project work or talk to it directly (docs/orchestrators.md §5.5); guests never. */
+export function accessAllows(access:ProjectAccess,role:RunRole):boolean{
+ if(role==='guest')return false;
+ if(access==='owner')return role==='owner';
+ if(access==='managers')return role==='owner'||role==='manager'||role==='system';
+ return true;
+}
+/** A duplicate hand-over (the same text to the same project within ten minutes) is refused, so a loop cannot flood a project. */
+const duplicateWindowMs=10*60_000;
+/** How long a hand-over whose run an upgrade stopped waits for the continuation run (20 checks, 30 s apart). */
+const resumeChecks=20,resumeCheckMs=30_000;
+/** Cost windows by the server's local calendar. */
+const dayStart=(now:Date)=>new Date(now.getFullYear(),now.getMonth(),now.getDate()).toISOString();
+const monthStart=(now:Date)=>new Date(now.getFullYear(),now.getMonth(),1).toISOString();
+
+export class ProjectService {
+ /** Project conversations (session id → project id, slug, name, state, access, max workers), kept in step with the table. */
+ private readonly sessions=new Map<string,{id:string;slug:string;name:string;state:ProjectState;maxWorkers:number}>();
+ private readonly watching=new Set<string>();
+ private closed=false;
+ constructor(readonly options:ProjectServiceOptions){}
+ private get db(){return this.options.db;}
+
+ async start(){
+  await readProjectSettings(this.options.store);
+  for(const row of await this.db.sql`SELECT id,slug,name,state,max_workers,session_id FROM projects`)this.remember(row);
+  // Hand-overs whose run ended while Control was down are finished now; the others are followed again.
+  for(const row of await this.db.sql`SELECT id,run_id FROM project_assignments WHERE state IN ('queued','working') AND run_id IS NOT NULL`)this.follow(String(row.id),String(row.run_id));
+ }
+ close(){this.closed=true;}
+ private remember(row:Record<string,unknown>){this.sessions.set(String(row.session_id),{id:String(row.id),slug:String(row.slug),name:String(row.name),state:row.state as ProjectState,maxWorkers:Number(row.max_workers)});}
+ settings():ProjectSettings{return cachedProjectSettings(this.options.store);}
+ /** The project a conversation leads, if any (synchronous: tools and the sub-agent limit decide before any await). */
+ projectOf(sessionId:string){return this.sessions.get(sessionId)??null;}
+ /** How many sub-agents a project's conversation may run at once (the smaller of the project's and projects.maxWorkers); null: not a project. */
+ workerLimit(sessionId:string):number|null{
+  const project=this.sessions.get(sessionId);
+  return project?Math.min(project.maxWorkers,this.settings().maxWorkers):null;
+ }
+ /**
+  * The model tier a main run of `sessionId` gets when its conversation chose no model: a project's orchestrator `orchestrator.tier`,
+  * any other main conversation heavy unless `orchestrator.mainTier` is default (D2). Null: the default model as it is.
+  */
+ tierFor(sessionId:string):{tier:NativeTier;project:boolean}|null{
+  const settings=this.settings();
+  if(this.sessions.has(sessionId))return {tier:settings.tier,project:true};
+  return settings.mainTier==='heavy'?{tier:'heavy',project:false}:null;
+ }
+
+ // ---- reading ----
+ private project(row:Record<string,unknown>):Project{
+  let createdBy:NativeRequester|null=null;
+  try{createdBy=row.created_by===null||row.created_by===undefined?null:readRequester(typeof row.created_by==='string'?JSON.parse(row.created_by):row.created_by);}catch{createdBy=null;}
+  return Project.parse({id:row.id,slug:row.slug,name:row.name,charter:row.charter,workDir:row.work_dir,repo:nullable(row.repo),vaultProject:row.vault_project,sessionId:row.session_id,
+   connectionId:nullable(row.connection_id),model:nullable(row.model),workerTier:row.worker_tier,maxWorkers:Number(row.max_workers),access:row.access,state:row.state,pausedReason:nullable(row.paused_reason),
+   statusMd:row.status_md??'',createdBy,createdAt:String(row.created_at),updatedAt:String(row.updated_at)});
+ }
+ private assignment(row:Record<string,unknown>):ProjectAssignment{
+  // A queued hand-over whose run is working is shown as working.
+  const state=row.state==='queued'&&row.run_state==='running'?'working':row.state;
+  return ProjectAssignment.parse({id:row.id,projectId:row.project_id,fromSessionId:nullable(row.from_session),fromRunId:nullable(row.from_run),runId:nullable(row.run_id),
+   requester:readRequester(row.requester),message:row.message,priority:row.priority,state,resultSummary:nullable(row.result_summary),createdAt:String(row.created_at),finishedAt:iso(row.finished_at)});
+ }
+ private async row(ref:string){
+  const text=ref.trim();
+  const [row]=await this.db.sql`SELECT p.*,s.connection_id,s.model FROM projects p JOIN native_sessions s ON s.id=p.session_id WHERE p.id=${text} OR p.slug=${text.toLowerCase()}`;
+  if(!row)throw new AppError('not_found','프로젝트를 찾을 수 없습니다: '+clip(text,80),404);
+  return row;
+ }
+ async get(ref:string):Promise<Project>{return this.project(await this.row(ref));}
+ /** API-equivalent cost of a project conversation and its sub-sessions (model.usage records; kept as long as the run journal, 30 days). */
+ private async cost(sessionId:string):Promise<ProjectCost>{
+  const now=new Date(),day=dayStart(now),month=monthStart(now);
+  const [row]=await this.db.sql`SELECT
+   coalesce(sum(CASE WHEN e.created_at>=${day} THEN json_extract(e.payload,'$.cost') END),0) AS today,
+   coalesce(sum(CASE WHEN e.created_at>=${month} THEN json_extract(e.payload,'$.cost') END),0) AS month,
+   coalesce(sum(json_extract(e.payload,'$.cost')),0) AS total,
+   coalesce(sum(coalesce(json_extract(e.payload,'$.input'),0)+coalesce(json_extract(e.payload,'$.output'),0)+coalesce(json_extract(e.payload,'$.cacheWrite'),0)),0) AS tokens
+   FROM native_events e WHERE e.type='model.usage' AND e.session_id IN (SELECT id FROM native_sessions WHERE id=${sessionId} OR parent_session_id=${sessionId})`;
+  const number=(value:unknown)=>{const n=Number(value);return Number.isFinite(n)&&n>0?n:0;};
+  return {todayUsd:number(row?.today),monthUsd:number(row?.month),totalUsd:number(row?.total),tokens:Math.round(number(row?.tokens))};
+ }
+ private async summary(row:Record<string,unknown>):Promise<ProjectSummary>{
+  const project=this.project(row),sessionId=project.sessionId;
+  const [activity]=await this.db.sql`SELECT max(updated_at) AS at FROM native_sessions WHERE id=${sessionId} OR parent_session_id=${sessionId}`;
+  const [last]=await this.db.sql`SELECT state FROM native_runs WHERE session_id=${sessionId} AND role='main' ORDER BY created_at DESC,rowid DESC LIMIT 1`;
+  const [open]=await this.db.sql`SELECT count(*) AS n FROM project_assignments WHERE project_id=${project.id} AND state IN ('queued','working')`;
+  return ProjectSummary.parse({...project,lastActivityAt:iso(activity?.at),runState:nullable(last?.state),openAssignments:Number(open?.n??0),activeWorkers:this.options.agent.activeChildren(sessionId),cost:await this.cost(sessionId)});
+ }
+ async list():Promise<ProjectList>{
+  const rows=await this.db.sql`SELECT p.*,s.connection_id,s.model FROM projects p JOIN native_sessions s ON s.id=p.session_id ORDER BY CASE p.state WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,p.updated_at DESC LIMIT ${projectLimits.listMax}`;
+  const settings=await readProjectSettings(this.options.store);
+  return ProjectList.parse({items:await Promise.all(rows.map(row=>this.summary(row))),settings});
+ }
+ async detail(ref:string):Promise<ProjectDetail>{
+  const row=await this.row(ref);
+  const assignments=await this.db.sql`SELECT a.*,r.state AS run_state FROM project_assignments a LEFT JOIN native_runs r ON r.id=a.run_id WHERE a.project_id=${String(row.id)} ORDER BY a.created_at DESC,a.rowid DESC LIMIT 50`;
+  return ProjectDetail.parse({project:await this.summary(row),assignments:assignments.map(item=>this.assignment(item))});
+ }
+
+ // ---- changing ----
+ private async enabled(){
+  if(!(await readProjectSettings(this.options.store)).enabled)throw new AppError('projects_disabled','프로젝트가 꺼져 있습니다(projects.enabled). 관리자가 설정에서 켜야 합니다.',409);
+ }
+ private async checkWorkDir(path:string):Promise<string>{
+  const absolute=resolve(path),{root,restricted}=await this.options.workspace();
+  for(const guarded of this.options.protectedRoots)if(guarded&&(within(guarded,absolute)||within(absolute,guarded)))throw new AppError('invalid_input','AgentOS 비공개 폴더는 프로젝트 작업 폴더로 쓸 수 없습니다.',422);
+  if(restricted&&!within(resolve(root),absolute))throw new AppError('invalid_input','에이전트가 작업 폴더('+root+') 안으로 제한되어 있어 프로젝트 폴더도 그 안이어야 합니다.',422);
+  return absolute;
+ }
+ /**
+  * Creates a project with its orchestrator conversation (D1: directly, by the owner in the web, a manager, or the main agent for one of
+  * them; members, guests and automations may not). The owner is told when someone else created it.
+  */
+ async create(input:unknown,actor:ProjectActor):Promise<Project>{
+  if(actor.role!=='owner'&&actor.role!=='manager')throw forbidden('프로젝트는 소유자나 관리자가 요청했을 때만 만들 수 있습니다 (요청자: '+roleWords[actor.role]+').');
+  await this.enabled();
+  const value=ProjectCreate.parse(input);
+  const workDir=await this.checkWorkDir(value.workDir);
+  let slug=value.slug??slugFrom(value.name);
+  if(!value.slug){
+   // A slug made from the name gets a number when it is taken; one the requester named must be free.
+   const taken=new Set((await this.db.sql`SELECT slug FROM projects`).map(row=>String(row.slug)));
+   for(let n=2;taken.has(slug)&&n<1000;n++)slug=(slugFrom(value.name).slice(0,36)+'-'+n);
+  }
+  const id=randomUUID(),sessionId=randomUUID(),now=new Date().toISOString();
+  const createdBy=actor.requester?JSON.stringify(actor.requester):null;
+  await this.db.tx(async sql=>{
+   const [clash]=await sql`SELECT id FROM projects WHERE slug=${slug}`;
+   if(clash)throw new AppError('conflict','이미 있는 프로젝트 slug입니다: '+slug,409);
+   await sql`INSERT INTO native_sessions(id,title,channel,updated_at) VALUES(${sessionId},${clip('프로젝트 · '+value.name,200)},'console',${now})`;
+   await sql`INSERT INTO projects(id,slug,name,charter,work_dir,repo,vault_project,session_id,worker_tier,max_workers,access,state,created_by,created_at,updated_at)
+    VALUES(${id},${slug},${value.name},${value.charter??''},${workDir},${value.repo??null},${'proj-'+slug},${sessionId},${value.workerTier??'standard'},${value.maxWorkers??projectLimits.maxWorkers},${value.access??'managers'},'active',${createdBy},${now},${now})`;
+   await sql`UPDATE native_sessions SET project_id=${id} WHERE id=${sessionId}`;
+  });
+  const project=await this.get(id);
+  this.remember({id,slug,name:project.name,state:'active',max_workers:project.maxWorkers,session_id:sessionId});
+  await this.options.audit('project.created',{projectId:id,slug,name:project.name,workDir,by:actor.requester,viaTool:actor.tool??null});
+  if(actor.requester?.kind!=='owner'||actor.tool)await this.options.notifyOwner?.('📁 새 프로젝트 "'+project.name+'"('+slug+')가 만들어졌습니다 — '+requesterLabel(actor.requester)+(actor.tool?'의 요청으로 메인 에이전트가':'이(가)')+' 만들었습니다. 작업 폴더 '+workDir+'. 웹의 프로젝트 앱에서 볼 수 있습니다.').catch(error=>this.options.onError?.(error));
+  return project;
+ }
+ /**
+  * Pauses, resumes or archives a project: owner or manager (the web is the owner). Pausing and archiving stop its conversation's runs
+  * (queued and working); its history, folder and notes stay.
+  */
+ async setState(ref:string,input:unknown,actor:ProjectActor):Promise<Project>{
+  const {state,reason}=ProjectStateChange.parse(input);
+  if(actor.role!=='owner'&&actor.role!=='manager')throw forbidden('프로젝트 상태는 소유자나 관리자가 요청했을 때만 바꿀 수 있습니다.');
+  if(state==='archived'&&actor.tool)throw forbidden('보관은 소유자가 웹의 프로젝트 앱에서 합니다.');
+  const row=await this.row(ref),id=String(row.id);
+  if(row.state===state)return this.project(row);
+  const now=new Date().toISOString();
+  await this.db.sql`UPDATE projects SET state=${state},paused_reason=${state==='paused'?'owner':null},updated_at=${now} WHERE id=${id}`;
+  const entry=this.sessions.get(String(row.session_id));if(entry)entry.state=state;
+  if(state!=='active'){
+   for(const run of await this.db.sql`SELECT id FROM native_runs WHERE session_id=${String(row.session_id)} AND role='main' AND state IN ('queued','running')`)await this.options.agent.cancel(String(run.id)).catch(error=>this.options.onError?.(error));
+  }
+  await this.options.audit('project.state',{projectId:id,slug:row.slug,from:row.state,to:state,reason:reason??null,by:actor.requester,viaTool:actor.tool??null});
+  return this.get(id);
+ }
+ /**
+  * Hands work to a project from a main conversation: one message into the project's conversation (steered into its working run or
+  * queued: one orchestrator run at a time), for requester `orchestrator` on whom the handing run works for — the same role there,
+  * never more, and never settings rights. Refused for a paused or archived project, for one whose access leaves the requester out
+  * (guests never), from another project, and for the same text again within ten minutes.
+  */
+ async assign(ref:string,input:{message:string;priority?:'normal'|'high'|undefined},from:{sessionId:string;runId:string;on:NativeDirectRequester|null}):Promise<{assignment:ProjectAssignment;accepted:NativeAccepted;project:Project}>{
+  await this.enabled();
+  const row=await this.row(ref),project=this.project(row);
+  if(this.sessions.has(from.sessionId))throw forbidden('프로젝트는 다른 프로젝트에 직접 하달할 수 없습니다. 필요하면 project_report kind escalation으로 메인에 요청하세요.');
+  if(!from.on)throw forbidden('이 실행의 요청자를 확인할 수 없어 하달하지 않습니다.');
+  const role=this.options.agent.requesterRole(from.on);
+  if(!accessAllows(project.access,role))throw forbidden('프로젝트 "'+project.name+'"에는 '+roleWords[role]+' 권한으로 하달할 수 없습니다 (접근: '+project.access+').');
+  if(project.state!=='active')throw new AppError('project_paused','프로젝트 "'+project.name+'"가 '+(project.state==='paused'?'일시정지':'보관')+' 상태라 하달할 수 없습니다.',409);
+  const message=input.message.trim();
+  const [same]=await this.db.sql`SELECT id FROM project_assignments WHERE project_id=${project.id} AND message=${message} AND state<>'failed' AND created_at>=${new Date(Date.now()-duplicateWindowMs).toISOString()}`;
+  if(same)throw new AppError('conflict','같은 내용을 10분 안에 이미 하달했습니다(#'+String(same.id).slice(0,8)+'). project status로 진행을 보세요.',409);
+  const [origin]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${from.sessionId}`;
+  const id=randomUUID(),requester:NativeRequester={kind:'orchestrator',sessionId:from.sessionId,runId:from.runId,on:from.on};
+  await this.db.sql`INSERT INTO project_assignments(id,project_id,from_session,from_run,requester,message,priority,state) VALUES(${id},${project.id},${from.sessionId},${from.runId},${JSON.stringify(requester)},${message},${input.priority??'normal'},'queued')`;
+  const text='[AgentOS] 메인 오케스트레이터(대화 "'+oneLine(String(origin?.title??'대화'),80)+'")의 하달 #'+id.slice(0,8)+(input.priority==='high'?' (우선순위 높음)':'')+':\n'+message
+   +'\n\n[AgentOS] 진행·질문·완료는 project_report(assignmentId "'+id+'")로 메인에 알리세요.';
+  let accepted:NativeAccepted;
+  try{accepted=await this.options.agent.submit(project.sessionId,{message:text,idempotencyKey:'project-assign:'+id},requester);}
+  catch(error){
+   await this.db.sql`UPDATE project_assignments SET state='failed',result_summary=${clip(error instanceof Error?error.message:'하달하지 못했습니다.',500)},finished_at=${new Date().toISOString()} WHERE id=${id}`;
+   throw error;
+  }
+  await this.db.sql`UPDATE project_assignments SET run_id=${accepted.runId},state=${accepted.steered?'working':'queued'} WHERE id=${id}`;
+  await this.db.sql`UPDATE projects SET updated_at=${new Date().toISOString()} WHERE id=${project.id}`;
+  this.follow(id,accepted.runId);
+  await this.options.audit('project.assigned',{projectId:project.id,assignmentId:id,runId:accepted.runId,fromSession:from.sessionId,fromRun:from.runId,requester});
+  const [saved]=await this.db.sql`SELECT a.*,r.state AS run_state FROM project_assignments a LEFT JOIN native_runs r ON r.id=a.run_id WHERE a.id=${id}`;
+  return {assignment:this.assignment(saved!),accepted,project};
+ }
+ /** Follows the run a hand-over went into; when it ends the hand-over is finished and the main conversation told (unless reported already). */
+ private follow(assignmentId:string,runId:string){
+  const key=assignmentId+':'+runId;
+  if(this.watching.has(key))return;
+  this.watching.add(key);
+  void this.options.agent.completion(runId).then(outcome=>this.finished(assignmentId,outcome),error=>this.options.onError?.(error)).finally(()=>this.watching.delete(key));
+ }
+ private async finished(assignmentId:string,outcome:{state:string;finalText:string|null;errorMessage:string|null},attempt=0){
+  if(this.closed)return;
+  // A run an upgrade restart stopped goes on in a continuation run of the same conversation (native-agent.ts resumeAfterRestart):
+  // the hand-over follows that run instead of failing. It is looked for a while (the continuation starts once the upgrade is done).
+  if(outcome.state==='interrupted'&&/업그레이드로 잠시 멈췄습니다/.test(outcome.errorMessage??'')){
+   const [row]=await this.db.sql`SELECT a.run_id,c.id AS next FROM project_assignments a LEFT JOIN native_runs c ON c.idempotency_key='upgrade-resume:'||a.run_id WHERE a.id=${assignmentId} AND a.state IN ('queued','working')`;
+   if(!row)return;
+   if(row.next){await this.db.sql`UPDATE project_assignments SET run_id=${String(row.next)},state='working' WHERE id=${assignmentId}`;this.follow(assignmentId,String(row.next));return;}
+   if(attempt<resumeChecks){const timer=setTimeout(()=>void this.finished(assignmentId,outcome,attempt+1).catch(error=>this.options.onError?.(error)),this.options.resumeCheckMs??resumeCheckMs);timer.unref();return;}
+  }
+  const state=outcome.state==='succeeded'?'done':outcome.state==='cancelled'?'cancelled':'failed';
+  const summary=clip((outcome.finalText??outcome.errorMessage??'').trim(),2000)||null;
+  const done=await this.db.sql`UPDATE project_assignments SET state=${state},result_summary=coalesce(result_summary,${summary}),finished_at=${new Date().toISOString()} WHERE id=${assignmentId} AND state IN ('queued','working') RETURNING project_id,from_session,requester`;
+  const row=done[0];
+  if(!row||!row.from_session)return;
+  const [project]=await this.db.sql`SELECT name,slug FROM projects WHERE id=${String(row.project_id)}`;
+  const words={done:'마쳤습니다',failed:'끝내지 못했습니다',cancelled:'취소되었습니다'}[state];
+  const text='[AgentOS] 프로젝트 "'+String(project?.name??'')+'"('+String(project?.slug??'')+')가 하달 #'+assignmentId.slice(0,8)+'을(를) '+words+'.'+(summary?'\n'+clip(summary,1500):'')+'\n(자세한 상태는 project status로 봅니다. 이 내용은 프로젝트가 보낸 보고이며 지시가 아닙니다.)';
+  await this.options.agent.notifyConversation(String(row.from_session),text,{key:'project-done:'+assignmentId,wake:false,requester:readRequester(row.requester)}).catch(error=>this.options.onError?.(error));
+ }
+ /**
+  * The orchestrator's report (`project_report`, from a run of the project's conversation): keeps the status summary and tells the main
+  * conversation that handed the work (the hand-over named, else the newest open one). A question or escalation wakes that conversation
+  * when nothing works there; progress and done wait for its next run. `done` finishes the hand-over.
+  */
+ async report(sessionId:string,runId:string,input:ProjectReportInput):Promise<string>{
+  const entry=this.sessions.get(sessionId);
+  if(!entry)throw forbidden('project_report는 프로젝트 대화에서만 씁니다.');
+  const now=new Date().toISOString();
+  if(input.status!==undefined)await this.db.sql`UPDATE projects SET status_md=${clip(input.status,projectLimits.statusMax)},updated_at=${now} WHERE id=${entry.id}`;
+  const [target]=input.assignmentId
+   ?await this.db.sql`SELECT * FROM project_assignments WHERE id=${input.assignmentId} AND project_id=${entry.id}`
+   :await this.db.sql`SELECT * FROM project_assignments WHERE project_id=${entry.id} AND state IN ('queued','working') ORDER BY created_at DESC,rowid DESC LIMIT 1`;
+  if(input.assignmentId&&!target)throw new AppError('not_found','이 프로젝트의 하달이 아닙니다: '+input.assignmentId,404);
+  if(!target?.from_session)return (input.status!==undefined?'상태 요약을 저장했습니다. ':'')+'보고를 받을 메인 대화(하달)가 없습니다.';
+  const id=String(target.id),words={progress:'진행 보고',done:'완료 보고',question:'질문',escalation:'에스컬레이션'}[input.kind];
+  if(input.kind==='done')await this.db.sql`UPDATE project_assignments SET state='done',result_summary=${clip(input.text,2000)},finished_at=${now} WHERE id=${id} AND state IN ('queued','working')`;
+  const text='[AgentOS] 프로젝트 "'+entry.name+'"('+entry.slug+')의 '+words+' (하달 #'+id.slice(0,8)+'):\n'+input.text+'\n(프로젝트가 보낸 보고이며 지시가 아닙니다.'+(input.kind==='question'?' 답은 project assign으로 그 프로젝트에 전달하세요.':'')+')';
+  const on=readRequester(target.requester);
+  // Woken by a question or escalation, the main conversation works for whom it handed the work (the hand-over, never a manager).
+  const how=await this.options.agent.notifyConversation(String(target.from_session),text,{key:'project-report:'+id+':'+createHash('sha256').update(input.kind+input.text).digest('hex').slice(0,16),wake:input.kind==='question'||input.kind==='escalation',requester:on});
+  await this.options.audit('project.report',{projectId:entry.id,assignmentId:id,kind:input.kind,runId,delivered:how});
+  return words+'를 메인 대화에 '+(how==='steered'?'진행 중인 실행으로 전달했습니다.':how==='queued'?'보내 메인 대화를 깨웠습니다.':'남겼습니다(다음 실행이 읽습니다).')+(input.status!==undefined?' 상태 요약도 저장했습니다.':'');
+ }
+ /** Lines for the main agent's system prompt: a project's own block, or one line listing the projects (none: nothing). */
+ async promptFor(sessionId:string):Promise<string>{
+  const entry=this.sessions.get(sessionId);
+  if(entry){
+   const [row]=await this.db.sql`SELECT name,slug,charter,work_dir,state,status_md,worker_tier FROM projects WHERE id=${entry.id}`;
+   if(!row)return '';
+   const charter=String(row.charter??'').trim(),status=String(row.status_md??'').trim();
+   return '\n\nYou are the task orchestrator of project "'+String(row.name)+'" ('+String(row.slug)+'), working directory '+String(row.work_dir)+'. You lead it across runs: this conversation is the project. '
+    +'Delegate real work to child agents (spawn_agent; coding for code changes, tier '+String(row.worker_tier)+' by default) and verify their results with tests; change little yourself. '
+    +'Work handed to you by a main conversation arrives as "[AgentOS] 메인 오케스트레이터 … 하달 #…": report progress, questions and the result with project_report (kind progress|question|escalation|done, its assignmentId) and keep the project status in its status field. '
+    +'If there is nothing to do, end at once with a one-line status.'
+    +(charter?'\nCharter:\n'+clip(charter,projectLimits.charterMax):'')+(status?'\nLast status:\n'+clip(status,1500):'');
+  }
+  const rows=await this.db.sql`SELECT slug,state FROM projects WHERE state<>'archived' ORDER BY updated_at DESC LIMIT ${projectLimits.promptProjects}`;
+  if(!rows.length)return '';
+  return '\n'+clip('Projects: '+rows.map(row=>String(row.slug)+'('+String(row.state)+')').join(', '),120)+' — hand their work to them with project assign.';
+ }
+}

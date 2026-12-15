@@ -358,6 +358,11 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  // Install / update of the official CLIs by Control itself (cli-agents-install.ts): owner clicks only.
  ['POST','/api/native-agent/cli-agents/:id/install','deny'],
  ['POST','/api/native-agent/cli-agents/:id/update','deny'],
+ // Projects (projects-routes.ts, docs/orchestrators.md §6.3): the owner's web app only; agents use their project tool.
+ ['GET','/api/projects','deny'],
+ ['POST','/api/projects','deny'],
+ ['GET','/api/projects/:id','deny'],
+ ['POST','/api/projects/:id/state','deny'],
  ['GET','/api/native-agent/cli-agents/:id/job','deny'],
  ['POST','/api/native-agent/cli-agents/:id/job/cancel','deny'],
  ['POST','/api/native-agent/cli-agents/:id/latest','deny'],

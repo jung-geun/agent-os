@@ -61,7 +61,7 @@ export function mayAnswer(ask:Pick<AsyncAsk,'question'|'requester'>,by:NativeReq
  // The audience default of native-ask.ts formAudience (not imported: native-ask.ts reads asyncLimits from here).
  const audience=ask.question.audience??(ask.question.kind==='poll'||ask.question.kind==='survey'?'everyone':'requester');
  if(by?.kind==='owner'||audience==='everyone')return true;
- const owner=ask.requester;
+ const owner=ask.requester?.kind==='orchestrator'?ask.requester.on:ask.requester;
  if(!owner||owner.kind==='owner'||owner.kind==='automation')return true;
  return !!by&&by.kind===owner.kind&&'userId' in by&&by.userId===owner.userId;
 }

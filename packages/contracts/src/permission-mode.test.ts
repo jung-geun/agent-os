@@ -17,6 +17,7 @@ const table:Row[]=[
  ['jobs','read','A','AA','AA','A'],['enable_tools','read','A','AA','AA','A'],['list_agents','read','A','AA','AA','A'],['wait_agent','read','A','AA','AA','A'],
  ['automation_list','read','A','AA','AA','A'],
  ['memory_remember','write-own','A','AA','AA','H'],['rename_conversation','write-own','A','AA','AA','H'],
+ ['project','write-own','A','AA','AA','H'],['project_report','write-own','A','AA','AA','H'],
  ['write_file','write','A','CC','AC','H'],['edit_file','write','A','CC','AC','H'],
  ['spawn_agent','write','A','AA','AA','H'],['resume_agent','write','A','AA','AA','H'],['cancel_agent','write','A','AA','AA','H'],
  ['worktree','write','A','CC','CC','H'],

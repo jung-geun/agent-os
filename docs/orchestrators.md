@@ -1,6 +1,6 @@
 # 오케스트레이터와 에이전트 나누기 (메인 · 서브 · 태스크(프로젝트) 오케스트레이터)
 
-> 상태: **설계 문서** (2026-12-15). 아직 구현되지 않았습니다. 현재 구조 설명에는 작업 사본(agentos-next)의 `파일:행` 근거를 달았습니다.
+> 상태: **설계 문서** (2026-12-15). **O1(최소 상주)은 구현됨** — §12. O2 이후는 아직 설계입니다. 현재 구조 설명에는 작업 사본(agentos-next)의 `파일:행` 근거를 달았습니다.
 > `native-agent.ts`는 조사 중에도 다른 작업으로 바뀌고 있어 행 번호가 ±몇 줄 밀릴 수 있습니다. 그래서 함수 이름도 함께 적었습니다.
 > 함께 읽을 문서: [guest-safety.md](guest-safety.md)(실행 역할), [native-prompt.md](native-prompt.md)(프롬프트 예산),
 > [settings-everywhere.md](settings-everywhere.md)(설정 등급), [discord-forum.md](discord-forum.md)(형제 게시물),
@@ -427,3 +427,27 @@ project {action:"pause", project, reason}
 | D4 | Discord: **프로젝트마다 텍스트 채널**, 서브 에이전트(작업자)는 **포럼 게시물** | 프로젝트 채널 = 태스크 오케스트레이터 대화, 작업자 = 에이전트 보드 포럼의 게시물(프로젝트 태그), 채널에 🧵 링크 |
 | D5 | 예산은 **상한 없이 비용 표시만** | 정지·경고 없음; 프로젝트 화면·Discord에 일·월 누계(API 환산) 표시 |
 | D6 | 메인은 **지금처럼 대화마다 하나**, 설정 공유 | 메인 엔티티를 따로 만들지 않음 |
+
+## 12. 구현 상태: O1 (2026-12-15)
+
+§11 결정대로 O1만 구현했습니다. 설계 본문과 다른 점은 이 절이 기준입니다.
+
+| 부분 | 파일 | 내용 |
+|---|---|---|
+| 계약 | `packages/contracts/src/projects.ts`, `native-agent.ts` | Project·Summary·Assignment·Create·도구 입력 zod. 요청자 `orchestrator{sessionId,runId,on}`(`on`은 사람·자동화 요청자만) |
+| 저장 | `packages/db/migrations/0040_projects.sql` | `projects`, `project_assignments`, `native_sessions.project_id`. 상태 `active/paused/archived`(D1로 `proposed` 없음), `paused_reason` 필수 쌍 |
+| 서비스 | `apps/control/src/projects.ts` | `ProjectService`: 생성(세션 1:1), 상태, 하달, 보고, 프롬프트 줄, 모델 등급, 작업자 한도, 비용 집계(표시만) |
+| 도구 | `apps/control/src/project-tools.ts` | 메인: 선택 도구 `project`(list/status/create/assign/pause/resume). 프로젝트 대화: `project_report`. 하위 에이전트: 없음 |
+| 에이전트 | `native-agent.ts` | 훅 `projects`(prompt/tier/workerLimit), `notifyConversation`, `activeChildren`, 런 시작 시 등급 모델 선택(`orchestratorModel`) |
+| 설정 | `project-setting-rows.ts` | `projects.enabled`(true), `projects.maxWorkers`(8), `orchestrator.tier`(heavy), `orchestrator.mainTier`(heavy) — agentos_settings 카탈로그(웹·CLI·채팅) |
+| HTTP | `projects-routes.ts` | `GET/POST /api/projects`, `GET /api/projects/:id`, `POST /api/projects/:id/state` (소유자 세션만, 에이전트 `deny`) |
+| 웹 | `apps/web/src/projects.tsx` | 데스크톱 앱 '프로젝트'(`/projects`, 작업 그룹): 카드(이름·상태·상태 요약·최근 활동·하달/작업자·오늘/이번 달/누계 비용), 대화 열기, 일시정지·재개·보관, 생성 폼 |
+
+O1에서 정한 것:
+- 프로젝트 모델 = 프로젝트 세션의 자체 모델(`/model`, `native_sessions.connection_id/model`). 없으면 기본 모델의 프로바이더에서 `orchestrator.tier` 최신 모델, effort는 소유자가 auto면 등급 기본(heavy→high).
+- D2 메인 heavy: 자체 모델이 없는 메인 대화는 기본 모델 프로바이더의 heavy 모델(`orchestrator.mainTier=default`로 끔). 대화가 고른 모델은 그대로.
+- 하달 권한: 프로젝트 런의 요청자는 `orchestrator`(역할 = 하달한 런이 일하던 요청자 중 최저, 설정 변경 불가). 접근 `owner`/`managers`(기본: 소유자·관리자·자동화)/`members`, guest는 언제나 거절. 프로젝트→프로젝트 하달 금지. 같은 본문 10분 안 재하달 거절.
+- 동시성: 프로젝트당 오케스트레이터 런 1(기존 대화당 메인 런 1 규칙 그대로; 같은 역할 이상은 steer, 낮은 역할은 대기열). 작업자는 프로젝트 대화의 하위 에이전트 동시 수 ≤ min(프로젝트 max_workers, `projects.maxWorkers`).
+- 하달 결과: 하달 런이 끝나면 하달을 끝내고(또는 `project_report kind:done`) 메인 대화에 알림 — 메인 런이 돌고 있으면 steer, 아니면 기록된 알림 + 다음 런이 읽음. question/escalation은 메인 대화를 깨움.
+
+O1에서 뺀 것(다음 단계): 실행 슬롯 분리 `maxProjectRuns`·런 종료 시 작업자 분리·완료 시 재기동(O2), 예산 판정(D5로 표시만, O3), 정기 점검 자동화(O4), Discord 프로젝트 텍스트 채널·작업자 포럼 게시물(D4, O5 — 데이터 모델 `channels`도 O5에서), 서브 오케스트레이터·handsOn(O6), 리뷰 게이트·작업자 연결 분리(O7), CLI·Telegram/Slack(O8), Vault `proj-<slug>` 기본 범위(값은 저장, 메모리 도구 기본값 변경은 후속), 백로그 `project_backlog`, 프로젝트 상세 화면(대화는 기존 에이전트 채팅으로 엶), `PATCH`·영구 삭제·트리·사용량 경로.

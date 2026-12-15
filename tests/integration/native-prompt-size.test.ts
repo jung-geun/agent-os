@@ -15,6 +15,8 @@ import type {RemoteVmService} from '../../apps/control/src/remote-vm.ts';
 import {installRemoteAgents} from '../../apps/control/src/remote-agents-tool.ts';
 import type {RemoteAgentService} from '../../apps/control/src/remote-agents.ts';
 import {installActivity} from '../../apps/control/src/activity-tool.ts';
+import {ProjectService} from '../../apps/control/src/projects.ts';
+import {installProjects} from '../../apps/control/src/project-tools.ts';
 import {automationTools} from '../../apps/control/src/automation-tools.ts';
 import type {AutomationService} from '../../apps/control/src/automation.ts';
 import {installPluginAgent} from '../../apps/control/src/plugin-wiring.ts';
@@ -73,7 +75,7 @@ describe('native agent prompt size',()=>{
    const role=/coding agent/.test(system)?'coding':/task agent/.test(system)?'task':'main';
    if(role!=='main'){if(!captured.has(role))captured.set(role,request);return {text:role+' done'};}
    const user=JSON.stringify((request.context as {messages:unknown[]}).messages[0]??'');
-   const key=user.includes('SPAWN')?'main':user.includes('AUTOMATION')?'automation':user.includes('MANAGER')?'channel-manager':user.includes('MEMBER')?'channel-member':user.includes('GUEST')?'channel-guest':user.includes('MISSED')?'missed':user.includes('MENTION')?'mention':'other';
+   const key=user.includes('PROJECTRUN')?'project':user.includes('SPAWN')?'main':user.includes('AUTOMATION')?'automation':user.includes('MANAGER')?'channel-manager':user.includes('MEMBER')?'channel-member':user.includes('GUEST')?'channel-guest':user.includes('MISSED')?'missed':user.includes('MENTION')?'mention':'other';
    if(!captured.has(key))captured.set(key,request);
    // A direct call of an optional tool that is not loaded yet loads it for the next step.
    if(key==='missed'){const results=toolResults(request);if(results.length<2)return {tools:[{name:'read_pdf',args:{path:'missing.pdf'}}]};captured.set('missed-after',request);return {text:'ok'};}
@@ -106,12 +108,19 @@ describe('native agent prompt size',()=>{
   installActivity(service,{settings:async()=>({agentAccess:'off'}),cachedSettings:()=>({agentAccess:'off'}),agentSummary:async()=>''} as unknown as Parameters<typeof installActivity>[1]);
   installRemoteVm(service,{} as RemoteVmService);
   installRemoteAgents(service,{} as RemoteAgentService);
+  // Projects (O1): the project tool for main conversations, a project's own block and project_report for its orchestrator.
+  const projects=new ProjectService({db:f.db,agent:service,store:f.store,workspace:async()=>({root:workspace,restricted:false}),protectedRoots:[f.config.privateDir],audit:async()=>{}});
+  await projects.start();installProjects(service,projects);
   await service.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
   pi=await piBaseline();
   const finish=async(runId:string)=>{for(let i=0;i<400;i++){const run=await service.completion(runId,AbortSignal.timeout(30000)).catch(()=>null);if(run)return;}};
   const console=await service.createSession({});
   await finish((await service.submit(console.id,{message:'SPAWN two children',idempotencyKey:'k-main'})).runId);
   for(const [word,text] of [['missed','MISSED read it'],['mention','MENTION: look it up with session_search']] as const){const session=await service.createSession({});await finish((await service.submit(session.id,{message:text,idempotencyKey:'k-'+word})).runId);}
+  // A project's orchestrator run (charter left empty: it has its own room, up to 8 KB).
+  const project=await projects.create({name:'Prompt size project',slug:'prompt-size',workDir:workspace},{requester:{kind:'owner'},role:'owner'});
+  const handed=await projects.assign(project.slug,{message:'PROJECTRUN do the work'},{sessionId:console.id,runId:'00000000-0000-4000-8000-0000000000aa',on:{kind:'owner'}});
+  await finish(handed.accepted.runId);
   const auto=await service.createSession({});
   await finish((await service.submit(auto.id,{message:'AUTOMATION run',idempotencyKey:'automation:k'},{kind:'automation',id:'a1'})).runId);
   for(const [who,userId,guest] of [['MANAGER','mgr',false],['MEMBER','u1',false],['GUEST','g1',true]] as const){
@@ -121,7 +130,7 @@ describe('native agent prompt size',()=>{
  },120000);
  afterAll(async()=>{await service?.close();await f?.close();},60000);
 
- const roles=['main','coding','task','channel-manager','channel-member','channel-guest','automation'] as const;
+ const roles=['main','coding','task','channel-manager','channel-member','channel-guest','automation','project'] as const;
  const measure=(request:ModelStreamRequest)=>{const system=systemPromptOf(request),tools=toolsOf(request);return {system:system.length,tools:tools.length,toolChars:toolChars(tools),total:system.length+toolChars(tools)};};
 
  it('reports the standing prompt of every role next to Pi\'s',async()=>{
@@ -154,7 +163,7 @@ describe('native agent prompt size',()=>{
  });
 
  /** Characters of system prompt + tool definitions per role (2026-12-15: main 66,537 before slimming → ~16,600). Raise only on purpose. */
- const budgets:Record<(typeof roles)[number],number>={main:19_000,coding:12_000,task:14_000,'channel-manager':20_000,'channel-member':20_000,'channel-guest':1_000,automation:19_000};
+ const budgets:Record<(typeof roles)[number],number>={main:19_000,coding:12_000,task:14_000,'channel-manager':20_000,'channel-member':20_000,'channel-guest':1_000,automation:19_000,project:20_000};
  it('stays within the budget of every role, at most three times Pi\'s own harness for a main run',()=>{
   for(const role of roles)expect(measure(captured.get(role)!).total,role).toBeLessThanOrEqual(budgets[role]);
   expect(measure(captured.get('main')!).total).toBeLessThanOrEqual(3.2*(pi.system.length+toolChars(pi.tools)));
@@ -167,7 +176,7 @@ describe('native agent prompt size',()=>{
 
  it('keeps every tool definition short, the optional ones included',()=>{
   const all=toolsOf(captured.get('main-loaded')!);
-  expect(all.map(tool=>tool.name)).toEqual(expect.arrayContaining(['browser','remote_vm','remote_agent','terminal','agentos_settings','automation_save','agentos_upgrade']));
+  expect(all.map(tool=>tool.name)).toEqual(expect.arrayContaining(['browser','remote_vm','remote_agent','terminal','agentos_settings','automation_save','agentos_upgrade','project']));
   for(const tool of all){
    expect(tool.description.length,tool.name).toBeLessThanOrEqual(tool.name==='enable_tools'?1_100:1_300);
    expect(JSON.stringify(tool.parameters).length,tool.name).toBeLessThanOrEqual(2_000);
@@ -191,7 +200,12 @@ describe('native agent prompt size',()=>{
   // What a role may not use is never offered for loading either.
   const member=enableNames(captured.get('channel-member')!);
   for(const name of ['agentos_upgrade','remote_vm','remote_agent','automation_save'])expect(member,name).not.toContain(name);
-  expect(enableNames(captured.get('main')!)).toEqual(expect.arrayContaining(['agentos_upgrade','remote_vm']));
+  expect(enableNames(captured.get('main')!)).toEqual(expect.arrayContaining(['agentos_upgrade','remote_vm','project']));
+  // A project's orchestrator starts with project_report (not the project tool), its block and the hand-over.
+  const project=captured.get('project')!;
+  expect(toolsOf(project).map(tool=>tool.name)).toContain('project_report');
+  expect(enableNames(project)).not.toContain('project');
+  expect(systemPromptOf(project)).toMatch(/task orchestrator of project "Prompt size project"/);
   // Calling an optional tool before loading it loads it: the next request has it, with a note to call it again.
   const missed=captured.get('missed-after')!;
   expect(toolResults(missed)[0]).toMatchObject({name:'read_pdf',text:'Tool read_pdf not found'});

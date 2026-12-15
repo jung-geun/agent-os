@@ -1,0 +1,107 @@
+import type {AgentTool} from '@earendil-works/pi-agent-core';
+import {Type} from '@earendil-works/pi-ai';
+import {z} from 'zod';
+import {AppError} from '@agent-os/contracts';
+import type {NativeDirectRequester,NativeRequester} from '@agent-os/contracts/native-agent';
+import type {RunRole} from '@agent-os/contracts/run-policy';
+import {ProjectReportInput,ProjectToolInput,type ProjectSummary} from '@agent-os/contracts/projects';
+import {inherited,type NativeRunContext} from './native-requester.ts';
+import {accessAllows,type ProjectService} from './projects.ts';
+
+/*
+ * The agent's project tools (docs/orchestrators.md §6.1-6.2, step O1).
+ *  - project (main conversations; an optional tool loaded with enable_tools): list, status, create (D1: directly, for an owner's or
+ *    manager's run), assign (one message into the project's conversation, for whom this run works: never more), pause / resume.
+ *  - project_report (a project's own conversation only): progress, questions, escalations and the result back to the main
+ *    conversation that handed the work, with the project's status summary.
+ * Sub-agents get neither. Every action is checked here against the run's role (run policy `write-own` lets members reach the tool;
+ * creating and pausing need an owner or manager, handing work needs the project's access).
+ * Wiring (main.ts): installProjects(nativeAgent,projects) after installAgentOSSettings (which replaces runTools).
+ */
+export const projectDescription='Projects: long-lived work led by a resident task orchestrator (its own conversation, heavy model, up to 8 workers). '
+ +'list; status {project} (status summary, open hand-overs, cost); create {name, workDir, charter?, slug?} (only for an owner\'s or manager\'s request; the owner is told); '
+ +'assign {project, message, priority?}: hand it a self-contained piece of work (its result comes back to this conversation as a notice, also after your run ended); '
+ +'pause / resume {project, reason}. Hand a project\'s work to it instead of doing it here.';
+export const projectReportDescription='Report to the main conversation that handed this project work: kind progress|question|escalation|done, text, assignmentId (default: the newest open hand-over), status (the project status summary to keep). question/escalation wake that conversation; done finishes the hand-over.';
+
+const text=(value:string)=>({content:[{type:'text' as const,text:value}],details:null});
+const usd=(value:number)=>'$'+(value<10?value.toFixed(2):value.toFixed(0));
+/** The first line of a status summary that says something (headings skipped unless nothing else is there). */
+const firstLine=(value:string)=>{const lines=value.split('\n').map(line=>line.trim()).filter(Boolean);return (lines.find(line=>!/^#+\s/.test(line))??lines[0]??'').slice(0,160);};
+const line=(item:ProjectSummary)=>item.slug+'  '+item.name+'  ['+item.state+(item.pausedReason?':'+item.pausedReason:'')+']'+(item.runState?'  run:'+item.runState:'')+(item.openAssignments?'  하달 '+item.openAssignments+'건 진행':'')+'  오늘 '+usd(item.cost.todayUsd)+' · 이번 달 '+usd(item.cost.monthUsd)+(item.statusMd?'\n  '+firstLine(item.statusMd):'');
+const need=<T>(value:T|undefined,name:string):T=>{if(value===undefined)throw new AppError('invalid_input',name+'을(를) 주세요.',422);return value;};
+
+/** Whom a run works for as one requester (the first non-manager steered in, else who started it) and its role now. */
+function actorOf(run:NativeRunContext,roleOf:(requester:NativeRequester|null)=>RunRole):{on:NativeDirectRequester|null;role:RunRole;requester:NativeRequester|null}{
+ const {requester,taintedBy}=run.authority();
+ const low=inherited(requester,taintedBy===undefined?[]:[taintedBy]);
+ // A hand-over is never handed on: a run working for one (a project's own) gives its original requester.
+ const on=low?.kind==='orchestrator'?low.on:low;
+ const role=run.runRole?.()??roleOf(low);
+ return {on,role,requester:low};
+}
+
+export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(requester:NativeRequester|null)=>RunRole):AgentTool{
+ return {
+  name:'project',label:'project',description:projectDescription,executionMode:'sequential',replay:'never',
+  parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(ProjectToolInput,{io:'input'})),
+  execute:async(_id,args,signal)=>{
+   signal?.throwIfAborted();
+   const input=ProjectToolInput.parse(args);
+   if(run.role!=='main')throw new AppError('forbidden','project 도구는 메인 에이전트만 씁니다.',403);
+   const actor=actorOf(run,roleOf);
+   if(actor.role==='guest')throw new AppError('forbidden','guest 권한으로는 프로젝트를 쓸 수 없습니다.',403);
+   if(input.action==='list'){
+    // A member sees only the projects open to members (§5.5); the owner and managers see all.
+    const items=(await service.list()).items.filter(item=>accessAllows(item.access,actor.role));
+    return text(items.length?items.map(line).join('\n'):'프로젝트가 없습니다. 오래 이어질 일이면 project create로 만들 수 있습니다 (소유자·관리자 요청일 때).');
+   }
+   const ref=()=>need(input.project,'project(slug 또는 id)');
+   if(input.action==='status'){
+    const detail=await service.detail(ref()),item=detail.project;
+    if(!accessAllows(item.access,actor.role))throw new AppError('forbidden','이 프로젝트는 '+item.access+' 접근이라 이 요청자에게 보여 줄 수 없습니다.',403);
+    const open=detail.assignments.filter(entry=>entry.state==='queued'||entry.state==='working');
+    const recent=detail.assignments.slice(0,5).map(entry=>'- #'+entry.id.slice(0,8)+' ['+entry.state+'] '+entry.message.replace(/\s+/g,' ').slice(0,100)+(entry.resultSummary?' → '+entry.resultSummary.replace(/\s+/g,' ').slice(0,200):''));
+    return text(line(item)+'\n작업 폴더: '+item.workDir+'\n대화: '+item.sessionId+' · 작업자 '+item.activeWorkers+'/'+item.maxWorkers+' · 누계 '+usd(item.cost.totalUsd)+' (API 환산, 표시만)'
+     +(item.statusMd?'\n\n상태:\n'+item.statusMd:'')+'\n\n하달 '+open.length+'건 진행 중'+(recent.length?':\n'+recent.join('\n'):''));
+   }
+   if(input.action==='create'){
+    const project=await service.create({name:need(input.name,'name'),workDir:need(input.workDir,'workDir'),...input.slug?{slug:input.slug}:{},...input.charter!==undefined?{charter:input.charter}:{}},{requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}});
+    return text('프로젝트를 만들었습니다: '+project.slug+' ("'+project.name+'", 작업 폴더 '+project.workDir+'). 소유자에게 알렸습니다. 일은 project assign으로 하달하세요.');
+   }
+   if(input.action==='assign'){
+    const result=await service.assign(ref(),{message:need(input.message,'message'),priority:input.priority},{sessionId:run.sessionId,runId:run.runId,on:actor.on});
+    return text('프로젝트 "'+result.project.name+'"에 하달했습니다 (#'+result.assignment.id.slice(0,8)+', '+(result.accepted.steered?'진행 중인 오케스트레이터 실행에 전달':result.accepted.position?'대기열 '+result.accepted.position+'번째':'곧 시작')+'). 결과는 끝나면 이 대화에 알림으로 옵니다(이 실행이 끝난 뒤에도). 기다릴 필요는 없습니다.');
+   }
+   const project=await service.setState(ref(),{state:input.action==='pause'?'paused':'active',...input.reason?{reason:input.reason}:{}},{requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}});
+   return text('프로젝트 "'+project.name+'"를 '+(project.state==='paused'?'일시정지했습니다 (진행 중이던 실행은 멈췄습니다).':'다시 시작했습니다.'));
+  },
+ };
+}
+
+export function projectReportTool(service:ProjectService,run:NativeRunContext):AgentTool{
+ return {
+  name:'project_report',label:'project_report',description:projectReportDescription,executionMode:'sequential',replay:'never',
+  parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(ProjectReportInput,{io:'input'})),
+  execute:async(_id,args,signal)=>{
+   signal?.throwIfAborted();
+   const input=ProjectReportInput.parse(args);
+   if(run.role!=='main')throw new AppError('forbidden','project_report는 프로젝트 오케스트레이터만 씁니다. 결과는 최종 답으로 돌려주세요.',403);
+   return text(await service.report(run.sessionId,run.runId,input));
+  },
+ };
+}
+
+/**
+ * Gives main runs their project tool: `project` in ordinary conversations, `project_report` in a project's own; sub-agents neither.
+ * Also tells the agent what a project run is (prompt block, model tier, sub-agent limit). Call after installAgentOSSettings.
+ */
+export function installProjects(agent:{
+ runTools:(run:NativeRunContext)=>AgentTool[];
+ requesterRole(requester:NativeRequester|null|undefined):RunRole;
+ projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:'light'|'standard'|'heavy';project:boolean}|null;workerLimit(sessionId:string):number|null}|undefined;
+},service:ProjectService){
+ const tools=agent.runTools,roleOf=(requester:NativeRequester|null)=>agent.requesterRole(requester);
+ agent.runTools=run=>[...tools(run),...run.role!=='main'?[]:service.projectOf(run.sessionId)?[projectReportTool(service,run)]:[projectTool(service,run,roleOf)]];
+ agent.projects={prompt:sessionId=>service.promptFor(sessionId),tier:sessionId=>service.tierFor(sessionId),workerLimit:sessionId=>service.workerLimit(sessionId)};
+}

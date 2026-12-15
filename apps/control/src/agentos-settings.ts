@@ -29,6 +29,7 @@ import {bindExecSandboxStore,execSandboxSettingRows} from './native-exec-sandbox
 import {remoteVmSettingRows,type RemoteVmSettingsSource} from './remote-vm-settings.ts';
 import {safety,safetySettingRows} from './safety-runtime.ts';
 import {everywhereSettingRows,type EverywhereDeps} from './settings-everywhere.ts';
+import {projectSettingRows} from './project-setting-rows.ts';
 
 /*
  * AgentOS settings the native agent can read and, for a manager, change (the agentos_settings tool, agentos-settings-tool.ts).
@@ -187,6 +188,8 @@ export class AgentOSSettings {
   if(!requester)return {refusal:managerOnly+' 이 작업을 요청한 사람을 확인할 수 없습니다.'};
   if(requester.kind==='owner')return {actor:{kind:'owner'}};
   if(requester.kind==='automation')return {refusal:managerOnly+' 자동화가 시작한 작업은 설정을 바꿀 수 없습니다.'};
+  // Work a main conversation handed to a project never changes settings (docs/orchestrators.md §5.2).
+  if(requester.kind==='orchestrator')return {refusal:managerOnly+' 메인 오케스트레이터가 하달한 작업은 설정을 바꿀 수 없습니다. 관리자가 직접 요청해야 합니다.'};
   // A manager both when the message arrived and now: a role taken away meanwhile counts at once.
   const channel=requester.kind==='discord'?this.deps.discord:this.deps[requester.kind];
   if(requester.manager&&channel?.isManager(requester.userId))return {actor:{kind:requester.kind,userId:requester.userId}};
@@ -304,6 +307,7 @@ export class AgentOSSettings {
   list.push(...dreamSettingRows(this.deps.store));
   list.push(...nextInputSettingRows(this.deps.store));
   list.push(...activitySettingRows(this.deps.store));
+  list.push(...projectSettingRows(this.deps.store));
   if(this.deps.remote)list.push(...remoteAccessSettingRows(this.deps.remote));
   if(this.deps.remoteVms)list.push(...await remoteVmSettingRows(this.deps.remoteVms));
   // guest-safety (docs/guest-safety.md §6): owner-only; opening a guest door needs confirm:true.

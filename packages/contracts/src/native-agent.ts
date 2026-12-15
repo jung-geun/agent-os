@@ -116,13 +116,22 @@ export type NativeOrigin=z.infer<typeof NativeOrigin>;
  * older records, which count as unknown): the owner in the web console, a Discord user (and whether they were a manager when the
  * message arrived), or an automation. Only a manager's run may change AgentOS settings (see agentos-settings.ts).
  */
+const requesterOwner=z.object({kind:z.literal('owner')}).strict();
+const requesterDiscord=z.object({kind:z.literal('discord'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict();
+const requesterTelegram=z.object({kind:z.literal('telegram'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict();
+const requesterSlack=z.object({kind:z.literal('slack'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict();
+/** `untrusted`: the run works on text from outside (a webhook, a feed) and is a guest (docs/hooks-webhooks.md): chat only unless the owner allowed more. */
+const requesterAutomation=z.object({kind:z.literal('automation'),id:z.string().max(100),untrusted:z.literal(true).optional()}).strict();
+/** A person or automation: every requester except an orchestrator's hand-over. */
+export const NativeDirectRequester=z.discriminatedUnion('kind',[requesterOwner,requesterDiscord,requesterTelegram,requesterSlack,requesterAutomation]);
+export type NativeDirectRequester=z.infer<typeof NativeDirectRequester>;
 export const NativeRequester=z.discriminatedUnion('kind',[
- z.object({kind:z.literal('owner')}).strict(),
- z.object({kind:z.literal('discord'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict(),
- z.object({kind:z.literal('telegram'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict(),
- z.object({kind:z.literal('slack'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict(),
- /** `untrusted`: the run works on text from outside (a webhook, a feed) and is a guest (docs/hooks-webhooks.md): chat only unless the owner allowed more. */
- z.object({kind:z.literal('automation'),id:z.string().max(100),untrusted:z.literal(true).optional()}).strict(),
+ requesterOwner,requesterDiscord,requesterTelegram,requesterSlack,requesterAutomation,
+ /**
+  * Work a main conversation handed to a project (docs/orchestrators.md §5.2, `project assign`): it counts with the role of `on`, the
+  * requester the handing run worked for (never more), and never as a manager (no settings changes through a hand-over).
+  */
+ z.object({kind:z.literal('orchestrator'),sessionId:z.uuid(),runId:z.uuid(),on:NativeDirectRequester}).strict(),
 ]);
 export type NativeRequester=z.infer<typeof NativeRequester>;
 export const NativeSession=z.object({

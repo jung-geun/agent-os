@@ -1,6 +1,6 @@
 import {createContext,useContext,useLayoutEffect,useRef} from 'react';
 
-export type WebAppId='activity'|'agents'|'library'|'agent-vault'|'control-panel'|'tasks'|'resource-monitor'|'docker'|'macos-vm'|'external-agents'|'agent-screen'|'task-console'|'model-connections'|'usage-stats'|'automations'|'tools-skills';
+export type WebAppId='projects'|'activity'|'agents'|'library'|'agent-vault'|'control-panel'|'tasks'|'resource-monitor'|'docker'|'macos-vm'|'external-agents'|'agent-screen'|'task-console'|'model-connections'|'usage-stats'|'automations'|'tools-skills';
 export type DesktopTheme='harbor'|'slate'|'mist';
 export interface WebDesktopAPI {
  agent:boolean;

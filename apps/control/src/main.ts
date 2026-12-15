@@ -116,6 +116,9 @@ import {installActivity} from './activity-tool.ts';
 import {installAgentTerminals} from './agent-terminals-tool.ts';
 import {registerRemoteVmRoutes} from './remote-vm-routes.ts';
 import {installRemoteVm} from './remote-vm-tool.ts';
+import {ProjectService} from './projects.ts';
+import {installProjects} from './project-tools.ts';
+import {registerProjectRoutes} from './projects-routes.ts';
 import {RemoteAgentService,registerRemoteAgentRoutes} from './remote-agents.ts';
 import {PluginHost,currentPluginEnvironment} from './plugin-host.ts';
 import {registerPluginRoutes} from './plugin-routes.ts';
@@ -328,6 +331,10 @@ installSkillWorkshop(nativeAgent,skillWorkshop);registerSkillWorkshopRoutes(app,
 registerNextInputRoutes(app,{service:new NextInputService({agent:nativeAgent,store:hostPrivate,home:homedir()}),auth:ownerAuth});
 // Agent terminals (agent-terminals.ts): herdr-core terminals the owner watches in the 에이전트 터미널 app and agents drive with the terminal tool.
 const agentTerminals=new AgentTerminals({root:liveRoot});registerAgentTerminalRoutes(app,{terminals:agentTerminals,auth:ownerAuth});installAgentTerminals(nativeAgent,agentTerminals,hostPrivate);
+// Projects (projects.ts, docs/orchestrators.md O1): resident task orchestrators, the main agent's project tool, the 프로젝트 app's routes.
+const projects=new ProjectService({db,agent:nativeAgent,store:hostPrivate,workspace:async()=>{const status=await nativeAgent.status();return {root:status.environment.workspaceRoot,restricted:status.config.restrictToWorkspace};},protectedRoots:[await realpath(config.privateDir)],
+ audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Projects reported a problem')});
+await projects.start();installProjects(nativeAgent,projects);registerProjectRoutes(app,{projects,auth:ownerAuth});app.addHook('preClose',async()=>{projects.close();});
 // 활동 (activity*.ts): 로컬 전용·옵트인 수집기, 소유자 전용 라우트, 에이전트 요약 도구(activity.agentAccess).
 const activity=new ActivityService({spans:new ActivitySpans(db.sql),store:hostPrivate,probe:createActivityProbe(),get journal(){return memoryFacade.available?(entry:{slug:string;title:string;content:string})=>memoryFacade.record(entry):undefined;},audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Activity tracking reported a problem')});registerActivityRoutes(app,{activity,auth:ownerAuth});everywhere.activity=activity;installActivity(nativeAgent,activity);if(remoteVms)installRemoteVm(nativeAgent,remoteVms);if(remoteAgents)installRemoteAgents(nativeAgent,remoteAgents);await activity.start();app.addHook('preClose',async()=>{activity.close();});
 // Memory tidying (agent-vault-dream.ts) runs inside the Agent Vault plugin (its timer and routes stop with it).

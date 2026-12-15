@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.1.6] - 2026-12-15
+- **프로젝트(태스크 오케스트레이터) 1단계.** 프로젝트마다 상주하는 오케스트레이터 대화를 두고, 메인 에이전트가 선택 도구 `project`로 만들고(소유자·관리자 요청, 소유자에게 알림) 일을 하달한다(`assign`: 요청자 권한 그대로, 설정 변경 불가). 오케스트레이터는 `project_report`로 메인 대화에 보고한다. 오케스트레이터와 메인 대화는 heavy 모델이 기본(`orchestrator.tier`, `orchestrator.mainTier`), 프로젝트당 작업자 최대 8(`projects.maxWorkers`). 웹 '프로젝트' 앱에서 상태·최근 활동·비용(표시만)을 보고 대화를 연다. 마이그레이션 `0040_projects.sql`(재시작 업그레이드). 설계 docs/orchestrators.md §12.
+- 새 DB 마이그레이션 `0040_projects`(프로젝트·하달 기록, `native_sessions.project_id`). 소스 설치의 태그 자동 적용은 이 때문에 "직접 설치 필요"로 멈춘다: 번들 설치(`agentos switch-install`)는 DB 스냅샷 뒤 자동 적용한다.
+- 운영 영향: 모델을 따로 고르지 않은 메인 대화도 heavy 등급 모델로 실행된다(`orchestrator.mainTier`, 되돌리려면 `default`).
+
 ## [0.1.5] - 2026-12-15
 - **OpenClaw 호환 웹훅 수신.** `POST /hooks/wake`, `/hooks/agent`, 매핑 `POST /hooks/<이름>`을 OpenClaw와 같은 경로·토큰 헤더(`Authorization: Bearer` / `x-openclaw-token`)·필드(`message`·`name`·`sessionKey`·`sessionMode`·`deliver`·`channel`·`to`·`idempotencyKey`·`waitForCompletion`·`forEach` 등)·응답 코드(401/404/405/413/429)로 받는다. 기본은 꺼짐(404), 전용 토큰은 해시로만 보관하고 만들 때 한 번만 보이며 `?token=`은 400으로 거절한다. 외부 입력은 신뢰할 수 없는 데이터로 이스케이프한 블록에만 넣고 실행은 기본적으로 도구 없는 guest 권한(`hooks.toolAccess`), 결과는 소유자 또는 소유자가 허용한 대상(`hooks.deliveryTargets`)으로만 간다. 접속 범위는 API 토큰의 외부 허용 스위치를 따른다. 제어판 → 웹훅, 설정 행 `hooks.*`, 문서 `docs/hooks-webhooks.md`.
 - **RSS/Atom 피드 추적(피드 플러그인).** 피드 주소를 주기적으로(기본 30분, 피드별 5분~7일) 확인해 새 글만 알림으로 보내거나 에이전트가 요약한다. 처음 등록할 때는 기존 글을 본 것으로만 표시하고, ETag/If-Modified-Since, guid/link 해시 중복 제거, 키워드 필터, 실패 시 백오프, SSRF 가드(사설·loopback 거부)를 쓴다. 파서는 의존성 없이 RSS 2.0·Atom 1.0·RSS 1.0. 제어판 → 피드, 선택 도구 `feeds`(`enable_tools`), 설정 `plugins.feeds.*`, 문서 `docs/feeds.md`.
