@@ -235,7 +235,7 @@ describe('guest safety, wired into the agent and the channels',()=>{
   // No answer: refused when the wait is over; never approved by itself.
   const first=await a.submit(session.id,{message:'이 문서 읽고 정리해',idempotencyKey:'c1'});
   const question=await askedQuestion(session.id);
-  expect(question).toMatch(/^\[안전 확인 [0-9a-f]{6}\] .*web_fetch/);
+  expect(question).toMatch(/^\[안전 확인 [0-9a-f]{6}\] .*웹 페이지/);
   expect(question).toContain('명령 실행');
   const done=await a.completion(first.runId,AbortSignal.timeout(20_000));
   expect(done.state).toBe('succeeded');

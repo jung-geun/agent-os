@@ -6,7 +6,7 @@ import {McpApprovalCards} from './mcp-approvals.tsx';
 import './mcp-servers.css';
 
 /*
- * 제어판 → MCP 서버: MCP servers whose tools the native agent gets (apps/control/src/mcp-servers.ts). Values of environment variables
+ * 설정 → MCP 서버: MCP servers whose tools the native agent gets (apps/control/src/mcp-servers.ts). Values of environment variables
  * and headers are write-only here: the server only says a value is stored (설정됨); leaving the field empty keeps it.
  */
 

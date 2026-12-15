@@ -1,0 +1,257 @@
+/*
+ * macOS-style app kit (mac-app/): the window structure every app shares — a unified toolbar (title, back/forward, segmented
+ * control, search, icon actions), a translucent source-list sidebar, the content pane and an optional inspector — plus the inset
+ * group boxes with rows (설정 and app panes), switches, pop-up buttons, button roles, a sortable table and an empty state.
+ *
+ * Design tokens stay the console's own (18px window title, 16px section headings, 14px body, 42px buttons, 18/22px content padding,
+ * so a kit window reads like every other window); the kit adds macOS chrome around them: 13px sidebar/toolbar/row text, 8–10px
+ * corners, hairline separators and the accent-coloured rounded selection. A dark host (an ancestor with data-color-scheme="dark")
+ * gets the dark palette. Breakpoints key on the window (container app-window): 700px and below a sidebar either stacks above the
+ * content (data-compact="stack") or becomes its own list screen (data-compact="navigate", iOS Settings), which the mobile shell
+ * always uses for navigate apps.
+ */
+:root{
+ --mac-accent:var(--accent,#2368ad);--mac-accent-ink:#fff;--mac-text:#1f2933;--mac-secondary:#4f5d6c;
+ --mac-sidebar-bg:#eceff3e6;--mac-sidebar-hover:#00000010;--mac-separator:#0000001f;--mac-hairline:#00000014;
+ --mac-pane-bg:#f5f6f8;--mac-group-bg:#fff;--mac-group-border:#00000017;--mac-control-bg:#fff;--mac-control-border:#00000026;
+ --mac-switch-off:#c9ced6;--mac-toolbar-bg:#fbfbfcf0;--mac-badge-bg:#00000014;--mac-mark:#ffe06a;--mac-row-hover:#0000000a;
+ --mac-destructive:var(--error,#b3323d);
+}
+[data-color-scheme="dark"]{
+ --mac-accent:#3d8bfd;--mac-accent-ink:#fff;--mac-text:#e8eaed;--mac-secondary:#aab2bc;
+ --mac-sidebar-bg:#26282ce6;--mac-sidebar-hover:#ffffff14;--mac-separator:#ffffff24;--mac-hairline:#ffffff17;
+ --mac-pane-bg:#1c1d20;--mac-group-bg:#25272b;--mac-group-border:#ffffff17;--mac-control-bg:#2e3035;--mac-control-border:#ffffff26;
+ --mac-switch-off:#4a4e55;--mac-toolbar-bg:#202225f0;--mac-badge-bg:#ffffff1f;--mac-mark:#8a6d00;--mac-row-hover:#ffffff0d;
+ --mac-destructive:#ff6b6b;
+}
+
+/* ---- window: sidebar | toolbar over content (+ inspector) ---- */
+.window-page.mac-app{display:grid;grid-template-columns:var(--mac-sidebar-w,228px) minmax(0,1fr) auto;grid-template-rows:auto minmax(0,1fr);
+ grid-template-areas:"sidebar toolbar toolbar" "sidebar content inspector";height:100%;min-height:0;background:var(--surface);color:var(--mac-text);
+ font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+.window-page.mac-app:not([data-sidebar]){grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"toolbar toolbar" "content inspector"}
+.mac-app>.mac-sidebar{grid-area:sidebar;display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;
+ padding:12px 10px 16px;background:var(--mac-sidebar-bg);border-right:1px solid var(--mac-separator);-webkit-backdrop-filter:blur(24px) saturate(1.4);backdrop-filter:blur(24px) saturate(1.4)}
+.mac-app>.mac-toolbar{grid-area:toolbar;display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;min-width:0;min-height:56px;padding:8px 22px;
+ background:var(--mac-toolbar-bg);border-bottom:1px solid var(--mac-separator)}
+.mac-app>.mac-content{grid-area:content;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;container-type:inline-size;container-name:app-window}
+.mac-app>.mac-inspector{grid-area:inspector;width:var(--mac-inspector-w,300px);min-width:0;min-height:0;overflow:auto;padding:18px 18px 28px;border-left:1px solid var(--mac-separator);background:var(--mac-pane-bg)}
+.mac-app[data-pane-tone="grouped"]>.mac-content{background:var(--mac-pane-bg)}
+.mac-app>.mac-content:focus{outline:none}
+.mac-app>.mac-content:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+
+/* Toolbar parts */
+.mac-toolbar-title{display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;flex:1 1 auto;min-width:0}
+.mac-toolbar-title h1{margin:0;font-size:18px;font-weight:700;line-height:1.3;letter-spacing:-.02em;overflow-wrap:anywhere;color:var(--mac-text)}
+.mac-toolbar-subtitle{color:var(--mac-secondary);font-size:13px}
+.mac-toolbar-items{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;min-width:0;max-width:100%;font-size:13px}
+.mac-toolbar-nav{display:inline-flex;gap:2px;flex:none}
+.window-page .mac-icon-button{display:inline-grid;place-items:center;flex:none;width:34px;height:34px;min-height:34px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--mac-secondary)}
+.window-page .mac-icon-button:hover:enabled{background:var(--mac-sidebar-hover);color:var(--mac-text)}
+.window-page .mac-icon-button:disabled{opacity:.4;cursor:default}
+.window-page .mac-icon-button[aria-pressed="true"]{background:var(--mac-badge-bg);color:var(--mac-text)}
+.mac-icon-button svg{display:block}
+.mac-back-link{display:inline-flex;align-items:center;gap:2px;min-height:34px;padding:4px 8px 4px 2px;border-radius:7px;color:var(--mac-accent);font-size:15px;font-weight:500;text-decoration:none;flex:none}
+.mac-back-link:hover{background:var(--mac-sidebar-hover)}
+.mac-back-link svg{transform:scaleX(-1)}
+
+/* Segmented control */
+.mac-segmented{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:8px;background:var(--mac-badge-bg);max-width:100%}
+.window-page .mac-segmented>button{min-height:30px;padding:3px 11px;border:0;border-radius:6px;background:transparent;color:var(--mac-text);font-size:13px;font-weight:500;line-height:1.3;white-space:nowrap}
+.window-page .mac-segmented>button:hover{background:var(--mac-sidebar-hover)}
+.window-page .mac-segmented>button[aria-pressed="true"]{background:var(--mac-control-bg);box-shadow:0 1px 2px #0000002e,0 0 0 .5px #0000001a;font-weight:600}
+
+/* Search field */
+.mac-search{position:relative;display:flex;align-items:center;min-width:0;max-width:100%}
+.mac-search>svg{position:absolute;left:9px;color:var(--mac-secondary);pointer-events:none}
+.window-page .mac-search input{width:100%;min-height:32px;padding:5px 10px 5px 30px;border:1px solid var(--mac-control-border);border-radius:8px;background:var(--mac-control-bg);font-size:13px;color:var(--mac-text)}
+.window-page .mac-search input::placeholder{color:var(--mac-secondary)}
+.window-page .mac-search input:focus-visible{outline:3px solid color-mix(in srgb,var(--mac-accent) 45%,transparent);outline-offset:0;border-color:var(--mac-accent)}
+.mac-toolbar .mac-search{width:220px}
+
+/* ---- sidebar: source list ---- */
+.mac-source-list{display:grid;gap:12px;min-width:0}
+.mac-source-group{display:grid;gap:1px;min-width:0}
+.mac-source-group+.mac-source-group{padding-top:10px;border-top:1px solid var(--mac-hairline)}
+.mac-source-group-title{padding:0 10px 4px;color:var(--mac-secondary);font-size:11px;font-weight:600;letter-spacing:.02em}
+.mac-source-group ul{display:grid;gap:1px;margin:0;padding:0;list-style:none;min-width:0}
+.window-page .mac-source-item{display:flex;align-items:center;gap:8px;width:100%;min-width:0;min-height:32px;padding:4px 8px;border:0;border-radius:7px;background:transparent;
+ color:var(--mac-text);font-size:13px;font-weight:500;line-height:1.3;text-align:left;text-decoration:none;cursor:default}
+.window-page .mac-source-item:hover{background:var(--mac-sidebar-hover)}
+.window-page .mac-source-item:is([aria-current]:not([aria-current="false"]),[aria-selected="true"]){background:var(--mac-accent);color:var(--mac-accent-ink)}
+.window-page .mac-source-item:is([aria-current]:not([aria-current="false"]),[aria-selected="true"]) :is(.mac-source-badge,.mac-source-detail){color:var(--mac-accent-ink);background:#ffffff33}
+.window-page .mac-source-item:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.mac-source-icon{display:grid;place-items:center;flex:none;color:var(--mac-accent)}
+.mac-source-item:is([aria-current]:not([aria-current="false"]),[aria-selected="true"]) .mac-source-icon{color:inherit}
+.mac-source-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mac-source-badge{flex:none;min-width:20px;padding:1px 6px;border-radius:9px;background:var(--mac-badge-bg);color:var(--mac-secondary);font-size:11px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
+.mac-source-list mark,.mac-mark{border-radius:3px;background:var(--mac-mark);color:inherit;padding:0 1px}
+
+/* App icon: a white glyph on a coloured rounded square (설정 items, launcher-like lists). */
+.mac-app-icon{display:inline-grid;place-items:center;flex:none;width:var(--mac-icon-size,22px);height:var(--mac-icon-size,22px);border-radius:calc(var(--mac-icon-size,22px)*.26);
+ background:linear-gradient(180deg,color-mix(in srgb,var(--mac-tone) 86%,#fff),var(--mac-tone));color:#fff;box-shadow:inset 0 0 0 .5px #0000001f;--icon-knob:var(--mac-tone)}
+.mac-app-icon svg{display:block}
+.mac-app-icon[data-tone="blue"]{--mac-tone:#2f7cf6}.mac-app-icon[data-tone="indigo"]{--mac-tone:#5856d6}.mac-app-icon[data-tone="purple"]{--mac-tone:#a550d8}
+.mac-app-icon[data-tone="pink"]{--mac-tone:#e5457a}.mac-app-icon[data-tone="red"]{--mac-tone:#e5484d}.mac-app-icon[data-tone="orange"]{--mac-tone:#f0861a}
+.mac-app-icon[data-tone="green"]{--mac-tone:#30a14e}.mac-app-icon[data-tone="teal"]{--mac-tone:#1597ad}.mac-app-icon[data-tone="gray"]{--mac-tone:#8a8f98}
+.mac-app-icon[data-tone="graphite"]{--mac-tone:#5c6878}.mac-app-icon[data-tone="brown"]{--mac-tone:#9c7a50}.mac-app-icon[data-tone="mint"]{--mac-tone:#14a38b}
+
+/* ---- inset group boxes and rows (System Settings) ---- */
+.mac-group{margin:0 0 22px;min-width:0}
+.workspace section.mac-group{margin-top:0}
+.mac-group-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;margin:0 0 7px;padding:0 4px}
+.window-page .mac-group-title{margin:0;font-size:13px;font-weight:650;color:var(--mac-text);letter-spacing:0}
+.mac-group-box{display:block;min-width:0;border:1px solid var(--mac-group-border);border-radius:10px;background:var(--mac-group-bg);overflow:hidden}
+.mac-group-box>:where(.mac-row,.mac-group-item)+:where(.mac-row,.mac-group-item){border-top:1px solid var(--mac-hairline)}
+.mac-group-item{padding:12px 14px;min-width:0}
+.mac-group-footer{margin:7px 4px 0;color:var(--mac-secondary);font-size:12px;line-height:1.5}
+.mac-row{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;min-height:44px;padding:8px 14px;min-width:0;color:var(--mac-text);font-size:13px}
+.mac-row-text{display:grid;gap:2px;flex:1 1 220px;min-width:0}
+.mac-row-label{font-size:13px;font-weight:500;line-height:1.4;overflow-wrap:anywhere}
+.mac-row-description{color:var(--mac-secondary);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.mac-row-control{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:0 1 auto;flex-wrap:wrap;min-width:0;max-width:100%}
+.mac-row-value{color:var(--mac-secondary);font-size:13px;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.mac-row-value code{font-size:12px}
+a.mac-row,button.mac-row{width:100%;border:0;border-radius:0;background:transparent;text-align:left;text-decoration:none;color:var(--mac-text);cursor:default}
+.window-page button.mac-row{min-height:44px;padding:8px 14px;font-size:13px;line-height:1.4}
+:is(a,button).mac-row:hover{background:var(--mac-row-hover)}
+:is(a,button).mac-row:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.mac-row-chevron{flex:none;color:var(--mac-secondary)}
+.mac-row-icon{flex:none}
+.mac-row>.mac-row-icon+.mac-row-text{flex-basis:160px}
+.mac-row-stack{display:grid;gap:8px;min-width:0;flex:1 1 100%}
+
+/* Switch: a real checkbox (role=switch) drawn as the macOS toggle. */
+.window-page input.mac-switch[type=checkbox]{appearance:none;-webkit-appearance:none;position:relative;flex:none;width:38px;height:22px;min-height:0;margin:0;padding:0;border:0;border-radius:11px;background:var(--mac-switch-off);cursor:pointer;transition:background .15s}
+.window-page input.mac-switch[type=checkbox]::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #00000040;transition:transform .15s}
+.window-page input.mac-switch[type=checkbox]:checked{background:var(--mac-accent)}
+.window-page input.mac-switch[type=checkbox]:checked::after{transform:translateX(16px)}
+.window-page input.mac-switch[type=checkbox]:disabled{opacity:.45;cursor:default}
+.window-page input.mac-switch[type=checkbox]:focus-visible{outline:3px solid color-mix(in srgb,var(--mac-accent) 50%,transparent);outline-offset:1px}
+
+/* Pop-up button: a native select with the macOS double chevron. */
+.window-page select.mac-popup{appearance:none;-webkit-appearance:none;width:auto;min-height:30px;max-width:100%;padding:4px 28px 4px 10px;border:1px solid var(--mac-control-border);border-radius:7px;font-size:13px;color:var(--mac-text);
+ background:var(--mac-control-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='14' viewBox='0 0 10 14' fill='none' stroke='%23505c6a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 5 3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E") no-repeat right 9px center;box-shadow:0 1px 1px #0000000f}
+.window-page select.mac-popup:focus-visible{outline:3px solid color-mix(in srgb,var(--mac-accent) 45%,transparent);outline-offset:0}
+
+/* Button roles: the console's own button tokens (42px, 14px, 5px corners — the UI audit compares them across windows); primary = accent, secondary = bordered, destructive = red text. */
+.window-page .mac-button.secondary{background:var(--mac-control-bg);color:var(--mac-text);border-color:var(--mac-control-border);box-shadow:0 1px 1px #0000000f}
+.window-page .mac-button.secondary:hover:enabled{background:color-mix(in srgb,var(--mac-control-bg) 92%,#000)}
+.window-page .mac-button.danger{background:var(--mac-control-bg);color:var(--mac-destructive);border-color:var(--mac-control-border)}
+.window-page .mac-button.mac-small{min-height:30px;padding:3px 11px;font-size:13px}
+
+/* Empty state */
+.mac-empty{display:grid;justify-items:center;gap:8px;max-width:420px;margin:40px auto;padding:0 16px;text-align:center;color:var(--mac-secondary)}
+.mac-empty-icon{color:var(--mac-secondary);opacity:.7}
+.window-page .mac-empty-title{margin:0;color:var(--mac-text);font-size:15px;font-weight:650}
+.mac-empty-text{margin:0;font-size:13px;line-height:1.5}
+
+/* ---- table: column header sort, row selection, no stripes ---- */
+.mac-table-scroll{overflow-x:auto;max-width:100%;border:1px solid var(--mac-group-border);border-radius:10px;background:var(--mac-group-bg)}
+.mac-table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;color:var(--mac-text)}
+.mac-table caption{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.mac-table th{position:sticky;top:0;z-index:1;padding:0;border-bottom:1px solid var(--mac-separator);background:var(--mac-group-bg);font-size:12px;font-weight:600;color:var(--mac-secondary);text-align:left;white-space:nowrap}
+.mac-table th>span,.window-page .mac-table th>button{display:flex;align-items:center;gap:4px;width:100%;min-height:30px;padding:5px 12px;border:0;border-radius:0;background:transparent;color:inherit;font:inherit;text-align:inherit}
+.window-page .mac-table th>button:hover{background:var(--mac-row-hover);color:var(--mac-text)}
+.mac-table th[aria-sort]:not([aria-sort="none"]){color:var(--mac-text)}
+.mac-table th[data-align="end"]>*{justify-content:flex-end}
+.mac-table td{padding:7px 12px;border-bottom:1px solid var(--mac-hairline);vertical-align:middle;overflow-wrap:anywhere}
+.mac-table tbody tr:last-child td{border-bottom:0}
+.mac-table td[data-align="end"]{text-align:right;font-variant-numeric:tabular-nums}
+.mac-table tbody tr[aria-selected]{cursor:default}
+.mac-table tbody tr:hover td{background:var(--mac-row-hover)}
+.mac-table tbody tr[aria-selected="true"] td{background:var(--mac-accent);color:var(--mac-accent-ink)}
+.mac-table tbody tr[aria-selected="true"] :is(small,.muted,a){color:inherit}
+.mac-table tbody tr:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.mac-table-sort{font-size:10px}
+
+/* ---- narrow windows ---- */
+@container app-window (max-width:700px){
+ .window-page.mac-app{height:auto;min-height:100%;grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-template-areas:"toolbar" "sidebar" "content" "inspector"}
+ .window-page.mac-app:not([data-sidebar]){grid-template-columns:minmax(0,1fr);grid-template-areas:"toolbar" "content" "inspector"}
+ .mac-app>.mac-content,.mac-app>.mac-sidebar,.mac-app>.mac-inspector{overflow:visible}
+ .mac-app>.mac-toolbar{padding:8px 14px}
+ .mac-app>.mac-inspector{width:auto;border-left:0;border-top:1px solid var(--mac-separator)}
+ .mac-app>.mac-toolbar>.mac-toolbar-items{flex:1 1 100%;justify-content:flex-start}
+ .mac-toolbar .mac-search{width:auto;flex:1 1 200px}
+ .mac-app[data-compact="stack"]>.mac-sidebar{padding:8px 14px;border-right:0;border-bottom:1px solid var(--mac-separator)}
+ .mac-app[data-compact="stack"] .mac-source-list{display:flex;flex-wrap:wrap;gap:4px 10px}
+ .mac-app[data-compact="stack"] .mac-source-group{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+ .mac-app[data-compact="stack"] .mac-source-group+.mac-source-group{padding-top:0;border-top:0}
+ .mac-app[data-compact="stack"] .mac-source-group-title{display:none}
+ .mac-app[data-compact="stack"] .mac-source-group ul{display:flex;flex-wrap:wrap;gap:4px}
+ .mac-app[data-compact="stack"] .mac-source-item{width:auto}
+ .mac-app[data-compact="stack"] .mac-source-label{overflow:visible}
+ .mac-app[data-compact="navigate"]>.mac-sidebar{padding:12px 14px 24px;border-right:0;background:var(--mac-pane-bg);-webkit-backdrop-filter:none;backdrop-filter:none}
+ .mac-app[data-compact="navigate"][data-pane="sidebar"]>:is(.mac-content,.mac-inspector){display:none}
+ .mac-app[data-compact="navigate"][data-pane="content"]>.mac-sidebar{display:none}
+ .mac-app[data-compact="navigate"]>.mac-toolbar .mac-toolbar-nav{display:none}
+ .mac-table-scroll{border-radius:8px}
+}
+@container app-window (min-width:701px){.mac-compact-only{display:none!important}}
+/* The mobile shell (data-shell="mobile", up to 1024px) always navigates list → detail, like iOS Settings. */
+[data-shell="mobile"] .window-page.mac-app[data-compact="navigate"]{height:auto;min-height:100%;grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-template-areas:"toolbar" "sidebar" "content" "inspector"}
+[data-shell="mobile"] .mac-app[data-compact="navigate"]>:is(.mac-content,.mac-sidebar,.mac-inspector){overflow:visible}
+[data-shell="mobile"] .mac-app[data-compact="navigate"]>.mac-sidebar{padding:12px 14px 24px;border-right:0;background:var(--mac-pane-bg);-webkit-backdrop-filter:none;backdrop-filter:none}
+[data-shell="mobile"] .mac-app[data-compact="navigate"]>.mac-inspector{width:auto;border-left:0;border-top:1px solid var(--mac-separator)}
+[data-shell="mobile"] .mac-app[data-compact="navigate"][data-pane="sidebar"]>:is(.mac-content,.mac-inspector){display:none}
+[data-shell="mobile"] .mac-app[data-compact="navigate"][data-pane="content"]>.mac-sidebar{display:none}
+[data-shell="mobile"] .mac-app[data-compact="navigate"]>.mac-toolbar .mac-toolbar-nav{display:none}
+[data-shell="mobile"] .mac-app[data-compact="navigate"] .mac-compact-only{display:revert!important}
+[data-shell="mobile"] .mac-app[data-compact="navigate"] .mac-back-link.mac-compact-only{display:inline-flex!important}
+@media(max-width:700px){
+ .window-page.mac-app{height:auto;min-height:100%;grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-template-areas:"toolbar" "sidebar" "content" "inspector"}
+ .window-page.mac-app:not([data-sidebar]){grid-template-columns:minmax(0,1fr);grid-template-areas:"toolbar" "content" "inspector"}
+ .mac-app>:is(.mac-content,.mac-sidebar,.mac-inspector){overflow:visible}
+ .mac-app>.mac-inspector{width:auto;border-left:0}
+ .mac-app[data-compact="navigate"][data-pane="sidebar"]>:is(.mac-content,.mac-inspector){display:none}
+ .mac-app[data-compact="navigate"][data-pane="content"]>.mac-sidebar{display:none}
+}
+
+@media(forced-colors:active){
+ .window-page .mac-source-item:is([aria-current]:not([aria-current="false"]),[aria-selected="true"]),.mac-table tbody tr[aria-selected="true"] td{background:Highlight;color:HighlightText;forced-color-adjust:none}
+ .mac-group-box,.mac-table-scroll,.window-page select.mac-popup,.window-page .mac-search input{border-color:CanvasText}
+ .window-page input.mac-switch[type=checkbox]{appearance:auto;-webkit-appearance:auto;width:auto;height:auto}
+ .window-page input.mac-switch[type=checkbox]::after{content:none}
+ .mac-app-icon{border:1px solid CanvasText;background:Canvas;color:CanvasText}
+}
+@media(prefers-reduced-motion:reduce){.window-page input.mac-switch[type=checkbox],.window-page input.mac-switch[type=checkbox]::after{transition:none}}
+/* Inline field in a row (a number, a short text): right-aligned, compact. */
+.window-page .mac-row-control :is(input.mac-field,select.mac-field){width:120px;max-width:100%;min-height:32px;padding:4px 8px;border:1px solid var(--mac-control-border);border-radius:7px;background:var(--mac-control-bg);font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
+.mac-group-item>form{margin:0}
+.mac-group-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:10px 14px}
+.mac-form-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:-8px 0 22px}
+/* Tables inside a group box share its border; buttons in cells are compact and never wrap. */
+.mac-group-box>.mac-table-scroll{border:0;border-radius:0}
+.window-page .mac-table td :is(button,.badge){min-height:30px;padding:3px 10px;font-size:13px;white-space:nowrap}
+.mac-table td small{display:inline;color:var(--mac-secondary)}
+/* A narrow pane turns each row into a labelled block (the first column is the row's title), like .table-stack. */
+@container app-window (max-width:600px){
+ .mac-table,.mac-table tbody,.mac-table tr,.mac-table td{display:block;width:100%}
+ .mac-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .mac-table tbody tr{padding:6px 0;border-bottom:1px solid var(--mac-separator)}
+ .mac-table tbody tr:last-child{border-bottom:0}
+ .mac-table td{position:relative;padding:5px 12px 5px calc(12px + 7.5em);border-bottom:0;text-align:left}
+ .mac-table td:not([data-label]){padding-left:12px}
+ .mac-table td[data-label]::before{content:attr(data-label);position:absolute;left:12px;top:5px;width:7em;color:var(--mac-secondary);font-size:12px;font-weight:600;line-height:1.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .mac-table td[data-align="end"]{text-align:left}
+}
+/* Beside a sidebar the pane of a 1200px window is only ~920px wide, so the many-column tables of layout.css (.table-stack-early,
+ * cards at 900px elsewhere) fold into labelled cards up to 1000px in a kit window with a sidebar. Same rules as layout.css. */
+@container app-window (max-width:1000px){
+ .mac-app[data-sidebar] .table-scroll>table.table-stack-early{min-width:0}
+ .mac-app[data-sidebar] .table-stack-early thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .mac-app[data-sidebar] .table-stack-early caption{display:block;text-align:left}
+ .mac-app[data-sidebar] :is(.table-stack-early,.table-stack-early tbody,.table-stack-early tr,.table-stack-early td){display:block;width:100%}
+ .mac-app[data-sidebar] .table-stack-early tr{border:1px solid var(--border);border-radius:8px;padding:4px 14px;margin-bottom:12px;background:var(--surface)}
+ .mac-app[data-sidebar] .table-stack-early td{position:relative;min-width:0;max-width:none;padding:9px 0 9px 8.5em;border-bottom:1px solid #e8edf2;white-space:normal}
+ .mac-app[data-sidebar] .table-stack-early td.cell-wide{min-width:0;padding-left:0}
+ .mac-app[data-sidebar] .table-stack-early td:last-child{border-bottom:0}
+ .mac-app[data-sidebar] .table-stack-early td::before{content:attr(data-label);position:absolute;left:0;top:9px;width:7.5em;color:var(--muted);font-size:12px;font-weight:600;line-height:1.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .mac-app[data-sidebar] :is(.table-stack-early td.cell-wide,.table-stack-early td:not([data-label]))::before{content:none}
+ .mac-app[data-sidebar] .table-stack-early td:not([data-label]){padding-left:0}
+}
+.mac-source-tabs{display:grid;gap:1px;min-width:0}
+@container app-window (max-width:700px){.mac-app[data-compact="stack"] .mac-source-tabs{display:flex;flex-wrap:wrap;gap:4px}}
+/* Push buttons in the toolbar and in rows keep the console's 14px button text (rows and toolbar text are 13px). */
+.mac-toolbar-items>:is(button:not(.mac-icon-button),select),.mac-row-control>:is(button:not(.mac-icon-button),a.button){font-size:14px}

@@ -1,4 +1,4 @@
-/* 제어판 → MCP 서버 (mcp-servers.tsx). Cards instead of a table so a server reads well from a 420px window up. */
+/* 설정 → MCP 서버 (mcp-servers.tsx). Cards instead of a table so a server reads well from a 420px window up. */
 .mcp-servers{min-width:0;max-width:960px}
 .mcp-servers code{overflow-wrap:anywhere;word-break:break-word}
 .mcp-servers h3{margin:0;font-size:14px;line-height:1.4}
@@ -66,7 +66,7 @@
  .mcp-secret-row .mcp-row-remove{justify-self:start}
 }
 
-/* Approval cards of MCP tool calls (mcp-approvals.tsx), in 알림 센터 and 제어판 → MCP 서버. */
+/* Approval cards of MCP tool calls (mcp-approvals.tsx), in 알림 센터 and 설정 → MCP 서버. */
 .mcp-approval pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .mcp-approval-reason{display:grid;gap:4px;font-size:13px}
 .mcp-approval-recent{margin:6px 0 0;padding-left:18px;font-size:13px;overflow-wrap:anywhere}

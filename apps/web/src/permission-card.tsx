@@ -1,0 +1,51 @@
+import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
+import type {NativeQuestion} from '@agent-os/contracts/native-agent';
+import {toolRuleScopeLabels,type PermissionCardChoices} from '@agent-os/contracts/tool-permissions';
+import {answerText} from './agent-chat-model.ts';
+import './permission-card.css';
+
+/*
+ * The tool confirmation card of a run (apps/control/src/native-safety.ts confirmQuestion) in the conversation: 한 번 허용, 항상 허용 ▾
+ * (a small menu of the scopes the server offered: this conversation, this project, everywhere; the rule it adds is shown on the card)
+ * and 거절, which can carry a reason for the agent. The answer is the same text a chat card sends ("답변: 항상 허용 · 전역").
+ */
+export function PermissionCard({question,choices,onAnswer,sending,error,uncertain=false,status}:{question:NativeQuestion;choices:PermissionCardChoices;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;status?:string}){
+ const [menu,setMenu]=useState(false),[reasoning,setReasoning]=useState(false),[reason,setReason]=useState('');
+ const open=onAnswer!==undefined&&!sending,base=useId(),menuRef=useRef<HTMLDivElement>(null);
+ const send=(label:string,other='')=>{if(open)onAnswer?.(answerText(question,label?[label]:[],other));};
+ useEffect(()=>{
+  if(!menu)return;
+  const close=(event:MouseEvent|KeyboardEvent)=>{if(event instanceof KeyboardEvent?event.key==='Escape':!menuRef.current?.contains(event.target as Node))setMenu(false);};
+  document.addEventListener('mousedown',close);document.addEventListener('keydown',close);
+  return ()=>{document.removeEventListener('mousedown',close);document.removeEventListener('keydown',close);};
+ },[menu]);
+ function refuseWithReason(event:FormEvent){event.preventDefault();if(reason.trim())send('',reason.trim());}
+ const text=question.question.replace(/^\[안전 확인 [0-9a-f]{6}\]\s*/,'');
+ return <form className="chat-ask perm-card" data-open={onAnswer!==undefined||undefined} onSubmit={refuseWithReason}>
+  <fieldset disabled={!open}>
+   <legend><span className="chat-ask-kind">도구 실행 확인<span className="chat-sr">: </span></span>{text}</legend>
+   {status&&<p className="chat-ask-live" role="status">{status}</p>}
+   {choices.rules&&<p className="perm-card-rule">항상 허용 규칙 <code>{choices.rules}</code></p>}
+   <div className="perm-card-actions">
+    <button type="button" className="perm-card-once" onClick={()=>send(choices.once.label)}>한 번 허용</button>
+    {choices.always.length>0&&<div className="perm-card-always" ref={menuRef}>
+     <button type="button" aria-haspopup="menu" aria-expanded={menu} aria-controls={base+'menu'} onClick={()=>setMenu(value=>!value)}>항상 허용 <span aria-hidden="true">▾</span></button>
+     {menu&&<ul id={base+'menu'} role="menu" aria-label="항상 허용 범위" className="perm-card-menu">
+      {choices.always.map(item=><li key={item.scope} role="none"><button type="button" role="menuitem" onClick={()=>{setMenu(false);send(item.label);}}>
+       <strong>{toolRuleScopeLabels[item.scope]}</strong><small>{item.scope==='session'?'이 대화와 하위 에이전트':item.scope==='project'?'이 프로젝트의 대화':'모든 대화'}</small>
+      </button></li>)}
+     </ul>}
+    </div>}
+    <button type="button" className="perm-card-refuse" onClick={()=>send(choices.refuse.label)}>거절</button>
+    {question.allowOther&&<button type="button" className="perm-card-reason-toggle" aria-expanded={reasoning} onClick={()=>setReasoning(value=>!value)}>이유 적고 거절</button>}
+   </div>
+   {reasoning&&open&&<div className="chat-ask-answer">
+    <input type="text" maxLength={500} value={reason} onChange={event=>setReason(event.target.value)} aria-label="거절 이유"
+     onKeyDown={event=>{if(event.key==='Enter'&&event.nativeEvent.isComposing)event.preventDefault();}} placeholder={question.placeholder??'거절 이유 (에이전트에게 전달)'}/>
+    <button type="submit" disabled={!reason.trim()}>거절 보내기</button>
+   </div>}
+   {sending&&<p className="chat-muted chat-ask-note" role="status">답변을 보내는 중…</p>}
+   {error&&<p className="chat-error" role="alert">{error}{uncertain&&' 전달 여부를 확인하지 못했습니다. 같은 답을 다시 보내면 같은 요청으로 처리되어 두 번 전달되지 않습니다.'}</p>}
+  </fieldset>
+ </form>;
+}

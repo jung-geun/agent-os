@@ -4,7 +4,7 @@ import {api} from './api.ts';
 import './metrics-settings.css';
 
 /*
- * 제어판 → 관측성 (apps/control/src/metrics-export.ts): the Prometheus address (GET /metrics), the scrape token (issued once, only its
+ * 설정 → 관측성 (apps/control/src/metrics-export.ts): the Prometheus address (GET /metrics), the scrape token (issued once, only its
  * hash is kept), a prometheus.yml example and the optional OTLP/HTTP push (endpoint; header values are write-only).
  */
 export interface MetricsSettingsView{

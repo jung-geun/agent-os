@@ -5,6 +5,7 @@ import {WebSocket} from 'ws';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {nativeAttachmentLimits,nativeImageTypes} from '@agent-os/contracts/native-agent';
+import {permissionChoice,permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 import {NativeSlackChannel,NativeSlackStatus,NativeSlackTestRequest,NativeSlackUpdate,SlackUserId,type NativeChatTest} from '@agent-os/contracts/native-chat-channels';
 import type {PrivateStore} from './config.ts';
 import type {NativeChannelGateway} from './native-channel.ts';
@@ -719,14 +720,15 @@ export class SlackChannelService implements ChatTransport {
  /** The buttons of a question: one per choice; several-choice questions as toggles with 완료; a typed answer is a message. */
  #buttons(ask:PendingChatAsk):object[]{
   const options=ask.question.options??[],kind=options.length?ask.question.kind:'text',id=(action:string)=>'a:'+ask.token+':'+action;
-  const button=(text:string,action:string,style?:'primary')=>({type:'button',text:{type:'plain_text',text:clip(text,75),emoji:true},action_id:id(action),value:action,...style?{style}:{}});
+  const permission=permissionCardChoices(ask.question)!==null;
+  const button=(text:string,action:string,style?:'primary'|'danger')=>({type:'button',text:{type:'plain_text',text:clip(text,75),emoji:true},action_id:id(action),value:action,...style?{style}:{}});
   const buttons:object[]=[];
-  if(kind==='single')for(const [index,option] of options.entries())buttons.push(button(clip(oneLine(option.label),70),'o'+index));
+  if(kind==='single')for(const [index,option] of options.entries())buttons.push(button(clip(oneLine(option.label),70),'o'+index,permission&&option.label===permissionChoice.once?'primary':permission&&option.label===permissionChoice.refuse?'danger':undefined));
   if(kind==='multi'){
    for(const [index,option] of options.entries())buttons.push(button((ask.selected.includes(index)?'☑️ ':'⬜ ')+clip(oneLine(option.label),66),'t'+index));
    buttons.push(button('✅ 완료'+(ask.selected.length?' ('+ask.selected.length+')':''),'d','primary'));
   }
-  if(kind==='text'||ask.question.allowOther)buttons.push(button(kind==='text'?'✏️ 답변 입력':'✏️ 직접 입력','x'));
+  if(kind==='text'||ask.question.allowOther)buttons.push(button(kind==='text'?'✏️ 답변 입력':permission?'✏️ 이유 적고 거절':'✏️ 직접 입력','x'));
   const blocks:object[]=[];
   // An actions block holds at most 25 elements; a block id is new on every redraw (Slack's advice for updated messages).
   for(let start=0;start<buttons.length;start+=25)blocks.push({type:'actions',block_id:'ask-'+ask.token+'-'+start+'-'+ask.selected.join('.'),elements:buttons.slice(start,start+25)});

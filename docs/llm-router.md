@@ -7,7 +7,7 @@ AI 모델을 쓰게 하는 기능입니다. 요청은 소유자의 **API 키 연
 > 목록에도 나오지 않으며, 그 모델을 지정하면 403입니다 — 개인 구독을 다른 사용자에게 API로 내주는 것은 공급자 이용약관 위반이기 때문입니다.
 
 코드: `apps/control/src/llm-router.ts`(후보·가중치·장애 전환), `llm-wire.ts`(형식 변환), `openai-compat-routes.ts`(경로),
-`api-tokens.ts`(토큰·한도·사용량·라우터 설정). 화면: 제어판 → API 토큰.
+`api-tokens.ts`(토큰·한도·사용량·라우터 설정). 화면: 설정 → API 토큰.
 
 ## 경로
 
@@ -32,7 +32,7 @@ OpenAI `{error:{message,type,param,code}}`, Anthropic `{type:"error",error:{type
 | `<연결 UUID>/<모델>` | 그 연결만 (분산 없음) |
 | `<모델>` (예 `claude-sonnet-4-5`) | 그 모델 id를 내주는 **모든 API 키 연결**(여러 계정·공급자) |
 | `<공급자>/<모델>` (예 `anthropic/claude-sonnet-4-5`) | 위와 같되 그 공급자 연결만 |
-| 별칭 | 소유자 표(제어판 → API 토큰 → LLM 라우터) 또는 기본 별칭 → 대상을 위 규칙으로 해석 |
+| 별칭 | 소유자 표(설정 → API 토큰 → LLM 라우터) 또는 기본 별칭 → 대상을 위 규칙으로 해석 |
 
 기본 별칭: `auto` = `anthropic/*sonnet*,openai/gpt-*,google/gemini-*,*`, `claude-opus|sonnet|haiku` = `anthropic/*opus*` 등,
 `gpt` = `openai/gpt-*`, `gemini` = `google/gemini-*`. 대상의 `*`는 패턴(맞는 것 중 **가장 최신** 모델, `compareModels` 순서),
@@ -59,7 +59,7 @@ API 키는 한도 창 정보가 없어 남은한도 0.5·긴급도 1로 같고, 
   429/쿼터면 그 연결을 쿨링으로 기록합니다. 400(잘못된 요청)·컨텍스트 초과·콘텐츠 정책은 전환 없이 바로 돌려줍니다.
 - 출력이 시작된 **뒤**에는 전환하지 않습니다. 스트림은 오류 이벤트(OpenAI `data: {"error":…}`, Anthropic `event: error`)로 끝납니다.
 - 모든 후보가 실패하면 마지막 오류: 429(`retry-after` = 가장 빨리 풀리는 후보), 529 과부하, 502 그 밖.
-- 응답 헤더: `x-agentos-route: r-<해시 10자>`(연결 id의 해시 — 계정 이메일·키·라벨 노출 없음, 제어판의 "경로 ID"와 같음),
+- 응답 헤더: `x-agentos-route: r-<해시 10자>`(연결 id의 해시 — 계정 이메일·키·라벨 노출 없음, 설정 앱의 "경로 ID"와 같음),
   전환이 있었으면 `x-agentos-failovers: <횟수>`.
 
 ## 형식 변환
@@ -82,7 +82,7 @@ toolResult 메시지, tools)로 공급자 워커에 보냅니다. 워커가 공�
 
 ## 사용자 = 토큰
 
-토큰마다(제어판 → API 토큰 → 편집, `PATCH /api/api-tokens/:id`):
+토큰마다(설정 → API 토큰 → 편집, `PATCH /api/api-tokens/:id`):
 - **허용 모델**(없으면 전체): 요청 이름·해석된 모델 id·`<공급자>/<모델>` 중 하나가 맞으면 허용, `*` 패턴 가능. 목록(`/v1/models`)도 걸러짐.
 - **분당 요청 한도**(기존), **일일 토큰 한도**(입력+출력, 한국 시간 자정 리셋, 넘으면 429 `daily_token_limit_exceeded`).
 - **사용량**: 최근 7일(요청·토큰, 기존 사용량 기록)과 라우터 누적(입력/출력 토큰, 요청 수, 마지막 사용, 공급자별, 오늘) —
@@ -94,8 +94,8 @@ toolResult 메시지, tools)로 공급자 워커에 보냅니다. 워커가 공�
 
 ## 공개 주소에서 쓰기
 
-1. 제어판 → 원격 접속에서 공개 주소(Caddy·Cloudflare Tunnel 등)를 준비합니다.
-2. 제어판 → API 토큰 → "그 밖의 프록시(LAN·공개 인터넷)에서 온 요청 허용"을 켭니다(소유자 확인 필요, 기본 꺼짐).
+1. 설정 → 원격 접속에서 공개 주소(Caddy·Cloudflare Tunnel 등)를 준비합니다.
+2. 설정 → API 토큰 → "그 밖의 프록시(LAN·공개 인터넷)에서 온 요청 허용"을 켭니다(소유자 확인 필요, 기본 꺼짐).
    tailnet(Tailscale Serve)은 기본 허용, 이 Mac(127.0.0.1)은 항상 허용.
 3. 범위 `models`(또는 `both`), 만료·허용 모델·한도를 둔 토큰을 발급해 사용자에게 줍니다.
 

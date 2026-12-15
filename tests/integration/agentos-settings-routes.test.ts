@@ -12,7 +12,7 @@ import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel} from './native-model.ts';
 
 const SECRET='sk-test-secret-value-1234567890';
-describe('제어판 → AgentOS 설정 routes',()=>{
+describe('설정 → AgentOS 설정 routes',()=>{
  let f:IntegrationFixture,app:FastifyInstance,agent:NativeAgentService,settings:AgentOSSettings,audits:string[];
  beforeEach(async()=>{
   f=await integrationFixture();audits=[];

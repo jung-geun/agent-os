@@ -80,7 +80,7 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
    const policy=mcpToolPolicy(current,tool.name);
    if(policy==='block'){
     await host.audit('native_agent.mcp_refused',{...details,runId:run.runId,reason:'blocked'});
-    return {content:[{type:'text',text:'Refused: the owner blocked MCP tool "'+server.name+'/'+tool.name+'". Tell the owner what you wanted to do; they can allow it in 제어판 → MCP 서버.'} satisfies TextContent],details:{...details,refused:true,reason:'blocked'},isError:true} as never;
+    return {content:[{type:'text',text:'Refused: the owner blocked MCP tool "'+server.name+'/'+tool.name+'". Tell the owner what you wanted to do; they can allow it in 설정 → MCP 서버.'} satisfies TextContent],details:{...details,refused:true,reason:'blocked'},isError:true} as never;
    }
    const needsApproval=policy==='approval';
    if(needsApproval&&host.approvals){
@@ -95,7 +95,7 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
    }
    else if(needsApproval){
     await host.audit('native_agent.mcp_refused',{...details,runId:run.runId,reason:'requires_approval'});
-    return {content:[{type:'text',text:'Refused: the owner marked MCP server "'+server.name+'" as requiring approval, and AgentOS cannot ask for approval in the middle of a run, so its tools are not run by agents. Tell the owner which tool you wanted to call with which arguments and why; they can run it themselves or switch off "승인 필요" for this server in 제어판 → MCP 서버.'} satisfies TextContent],details:{...details,refused:true},isError:true} as never;
+    return {content:[{type:'text',text:'Refused: the owner marked MCP server "'+server.name+'" as requiring approval, and AgentOS cannot ask for approval in the middle of a run, so its tools are not run by agents. Tell the owner which tool you wanted to call with which arguments and why; they can run it themselves or switch off "승인 필요" for this server in 설정 → MCP 서버.'} satisfies TextContent],details:{...details,refused:true},isError:true} as never;
    }
    const connection=host.runtime.get(server.id);
    if(!connection)return {content:[{type:'text',text:'MCP server "'+server.name+'" was removed or changed; this tool is no longer available.'}],details,isError:true} as never;

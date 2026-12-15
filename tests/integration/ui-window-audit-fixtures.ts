@@ -5,6 +5,7 @@ import {rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {usageStatsFixture} from './usage-stats-fixtures.ts';
 import {metricsHistoryQuery,metricsHistoryStatus} from './metrics-history-fixtures.ts';
+import {taskEvents,taskLaunches,taskNetwork,taskProcessDetail,taskProcessList,taskResources} from './task-manager-ui-fixtures.ts';
 import {planDetail as remoteAgentPlan,remoteAgentsFixture} from './remote-agents-ui-fixtures.ts';
 import {activityStatus,activitySummary} from './activity-ui-fixtures.ts';
 import {projectList} from './projects-ui-fixtures.ts';
@@ -260,20 +261,57 @@ const vmList={platform:'macos',runtimeKind:'vz',capacity:{hostSupported:true,run
  base:{state:'ready',image:{id:uuid(1010),name:'macOS 26.1 기본 컴퓨터',platform:'macos',cpuCount:4,memoryBytes:8*gib,diskSizeBytes:64*gib,createdAt:iso(50000)},setup:null,setupSupported:true,blocker:null}};
 const screen={target:'isolated-agentos-browser',mode:'idle',controlEpoch:3,desktopId:null,generation:null,viewport:{width:1280,height:800,source:'default',clientId:null},source:null,cursor:null,receipt:null,sampledAt:iso(0),frame:null,image:null};
 const digest=(seed:string)=>hex(seed,64);
-const dockerContainers=([['agent-os-control','ghcr.io/example/agent-os-control:2026.12.1','running','Up 3 days (healthy)'],['openshell-gateway-with-a-long-container-name','ghcr.io/example/openshell-gateway@sha256:'+digest('osg'),'running','Up 3 days'],['postgres','postgres:16-alpine','exited','Exited (0) 2 hours ago']] as const).map(([name,image,state,status],index)=>({
- id:digest('c'+index),name,image,state,status,health:index===0?'healthy':null,project:index<2?'agent-os':null,service:index<2?name:null,createdAt:Math.round(now/1000)-86400*(index+3),startedAt:index===2?null:iso(4320),
- ports:index===0?[{hostIp:'127.0.0.1',hostPort:8787,containerPort:8787,protocol:'tcp'},{hostIp:'::',hostPort:9443,containerPort:443,protocol:'tcp'}]:[],stats:index===2?null:{cpuPercent:12.4-index*5,memoryBytes:Math.round((0.6+index)*gib),memoryLimitBytes:4*gib,pids:42},protectedReason:index===0?'AgentOS 제어 서비스는 이 화면에서 중지할 수 없습니다.':null}));
+const dockerContainers=([
+ ['agent-os-control','ghcr.io/example/agent-os-control:2026.12.1','running','agent-os','AgentOS control-plane project'],
+ ['openshell-gateway-with-a-long-container-name','ghcr.io/example/openshell-gateway@sha256:'+digest('osg'),'running','agent-os','OpenShell-managed resource'],
+ ['postgres','postgres:16-alpine','exited',null,null],
+ ['blog-web','node:22-bookworm','running','blog',null],
+ ['redis-cache','redis:7-alpine','paused',null,null],
+ ['qdrant','qdrant/qdrant:v1.12.4','running','vector',null],
+] as const).map(([name,image,state,project,protectedReason],index)=>({
+ id:digest('c'+index),name,image,state,status:state==='running'?(index===0?'running (healthy)':'running'):state,health:index===0?'healthy':null,project,service:project?name.split('-')[0]!:null,createdAt:Math.round(now/1000)-86400*(index+3),startedAt:state==='exited'?null:iso(4320-index*300),
+ ports:index===0?[{hostIp:'127.0.0.1',hostPort:8787,containerPort:8787,protocol:'tcp'},{hostIp:'::',hostPort:9443,containerPort:443,protocol:'tcp'}]:index===3?[{hostIp:'127.0.0.1',hostPort:3000,containerPort:3000,protocol:'tcp'}]:index===5?[{hostIp:'127.0.0.1',hostPort:6333,containerPort:6333,protocol:'tcp'},{hostIp:null,hostPort:null,containerPort:6334,protocol:'tcp'}]:[],
+ stats:state!=='running'?null:{cpuPercent:12.4-index*1.7,memoryBytes:Math.round((0.3+index*0.4)*gib),memoryLimitBytes:4*gib,pids:42-index},protectedReason}));
+const dockerImages=[
+ {id:'sha256:'+digest('i1'),tags:['ghcr.io/example/agent-os-control:2026.12.1'],digests:[],createdAt:Math.round(now/1000)-86400,sizeBytes:812_000_000,containerNames:['agent-os-control'],protectedReason:'보호된 컨테이너가 사용하는 이미지'},
+ {id:'sha256:'+digest('i2'),tags:[],digests:['ghcr.io/example/openshell-gateway@sha256:'+digest('osg')],createdAt:null,sizeBytes:null,containerNames:['openshell-gateway-with-a-long-container-name'],protectedReason:'OpenShell-managed resource'},
+ {id:'sha256:'+digest('i3'),tags:['postgres:16-alpine'],digests:['postgres@sha256:'+digest('pg')],createdAt:Math.round(now/1000)-86400*20,sizeBytes:276_000_000,containerNames:['postgres'],protectedReason:null},
+ {id:'sha256:'+digest('i4'),tags:['node:22-bookworm','node:22'],digests:[],createdAt:Math.round(now/1000)-86400*9,sizeBytes:1_100_000_000,containerNames:['blog-web'],protectedReason:null},
+ {id:'sha256:'+digest('i5'),tags:['redis:7-alpine'],digests:[],createdAt:Math.round(now/1000)-86400*40,sizeBytes:41_000_000,containerNames:['redis-cache'],protectedReason:null},
+ {id:'sha256:'+digest('i6'),tags:[],digests:[],createdAt:Math.round(now/1000)-86400*60,sizeBytes:530_000_000,containerNames:[],protectedReason:null},
+].map(image=>({...image,createdAt:image.createdAt===null?null:image.createdAt*1000}));
+const dockerNetworks=[
+ ...(['bridge','host','none'] as const).map((name,index)=>({id:digest('nb'+index),name,driver:name==='none'?'null':name,scope:'local',internal:false,ipv6:false,subnets:name==='bridge'?['172.17.0.0/16']:[],containerNames:name==='bridge'?['redis-cache']:[],protectedReason:'Docker 기본 네트워크'})),
+ {id:digest('n1'),name:'agent-os_default',driver:'bridge',scope:'local',internal:false,ipv6:false,subnets:['172.18.0.0/16'],containerNames:['agent-os-control','openshell-gateway-with-a-long-container-name'],protectedReason:'AgentOS control-plane project'},
+ {id:digest('n2'),name:'blog_default',driver:'bridge',scope:'local',internal:false,ipv6:false,subnets:['172.21.0.0/16'],containerNames:['blog-web','postgres'],protectedReason:null},
+];
+const dockerVolumes=[
+ {name:'agent-os_postgres-data-volume-with-long-name',driver:'local',scope:'local',createdAt:iso(50000),sizeBytes:3_400_000_000,containerNames:['agent-os-control'],protectedReason:'AgentOS control-plane project'},
+ {name:'blog-uploads',driver:'local',scope:'local',createdAt:iso(20000),sizeBytes:820_000_000,containerNames:['blog-web'],protectedReason:null},
+ {name:'pgdata',driver:'local',scope:'local',createdAt:iso(30000),sizeBytes:null,containerNames:['postgres'],protectedReason:null},
+ {name:hex('anon-volume'),driver:'local',scope:'local',createdAt:iso(9000),sizeBytes:12_000,containerNames:[],protectedReason:null},
+];
 const dockerHost={endpoint:{id:'local',name:'local',kind:'local',isDefault:true},context:'desktop-linux',version:'28.5.1',os:'Docker Desktop',architecture:'aarch64',cpus:8,memoryBytes:16*gib,disk:{freeBytes:48*gib,vmBytes:64*gib,hostBytes:212*gib,reserveBytes:8*gib,ready:true,availability:'measured'},sampledAt:now,containers:dockerContainers,
- resources:{images:[{id:'sha256:'+digest('i1'),tags:['ghcr.io/example/agent-os-control:2026.12.1'],digests:[],createdAt:Math.round(now/1000)-86400,sizeBytes:812_000_000,containerNames:['agent-os-control']},{id:'sha256:'+digest('i2'),tags:[],digests:['ghcr.io/example/openshell-gateway@sha256:'+digest('osg')],createdAt:null,sizeBytes:null,containerNames:[]}],
-  networks:[{id:digest('n1'),name:'agent-os_default',driver:'bridge',scope:'local',internal:false,ipv6:false,subnets:['172.18.0.0/16'],containerNames:['agent-os-control','openshell-gateway-with-a-long-container-name']}],
-  volumes:[{name:'agent-os_postgres-data-volume-with-long-name',driver:'local',scope:'local',createdAt:iso(50000),sizeBytes:3_400_000_000,containerNames:['postgres']}]}};
+ resources:{images:dockerImages,networks:dockerNetworks,volumes:dockerVolumes}};
+const dockerContainerDetail=(id:string)=>{const item=dockerContainers.find(entry=>entry.id===id)??dockerContainers[3]!;return {...item,mounts:item.name==='blog-web'?[{type:'volume',source:'/var/lib/docker/volumes/blog-uploads/_data',destination:'/app/uploads',readOnly:false},{type:'bind',source:'/Users/owner/projects/blog/content-with-a-very-long-directory-name',destination:'/app/content',readOnly:true}]:[],restartPolicy:'unless-stopped',networkNames:item.name==='blog-web'?['blog_default']:['bridge']};};
+const dockerRaw=(id:string)=>({kind:'container',id,raw:{Id:id,Name:'/blog-web',Config:{Image:'node:22-bookworm',Env:['NODE_ENV=production','DATABASE_PASSWORD=••••••','PATH=/usr/local/bin:/usr/bin'],Cmd:['node','server.js']},HostConfig:{RestartPolicy:{Name:'unless-stopped',MaximumRetryCount:0},PortBindings:{'3000/tcp':[{HostIp:'127.0.0.1',HostPort:'3000'}]}}}});
+const dockerLogs=(id:string)=>({id,name:'blog-web',logs:Array.from({length:40},(_,index)=>`2026-12-09T09:${String(index%60).padStart(2,'0')}:00.000000000Z GET /posts/${1000+index} 200 ${12+index%9}ms`).join('\n'),truncated:false});
+const dockerImageDetail=(id:string)=>{const item=dockerImages.find(entry=>entry.id===id)??dockerImages[2]!;return {...item,os:'linux',architecture:'arm64',cmd:['postgres'],entrypoint:['docker-entrypoint.sh'],exposedPorts:['5432/tcp'],workingDir:'',
+ layers:['/bin/sh -c #(nop) ADD file:9a3c1b8f0e2d in /','/bin/sh -c set -eux; apk add --no-cache bash su-exec tzdata icu-data-full musl-locales musl-locales-lang','ENV PGDATA=/var/lib/postgresql/data','ENTRYPOINT ["docker-entrypoint.sh"]','CMD ["postgres"]'].map((createdBy,index)=>({id:index?'<missing>':id,createdAt:now-86400_000*20,createdBy,sizeBytes:[7_800_000,182_000_000,0,0,0][index]!,comment:''})),raw:{Id:id,RepoTags:item.tags,Os:'linux',Architecture:'arm64'}};};
+const dockerVolumeDetail=(name:string)=>{const item=dockerVolumes.find(entry=>entry.name===name)??dockerVolumes[1]!;return {...item,mountpoint:'/var/lib/docker/volumes/'+item.name+'/_data',labels:item.protectedReason?{'com.docker.compose.project':'agent-os'}:{},options:{},raw:{Name:item.name,Driver:'local'}};};
+const dockerNetworkDetail=(id:string)=>{const item=dockerNetworks.find(entry=>entry.id===id)??dockerNetworks[4]!;return {...item,gateways:item.subnets.map(subnet=>subnet.replace(/0\/16$/,'1')),attachable:false,labels:{},builtin:['bridge','host','none'].includes(item.name),containers:item.containerNames.map((name,index)=>({id:digest('cn'+name),name,ipv4:`172.21.0.${index+2}/16`,ipv6:''})),raw:{Id:item.id,Name:item.name}};};
+const dockerJobs={jobs:[
+ {id:uuid(1201),kind:'pull',endpoint:{id:'local',name:'local',kind:'local',isDefault:true},target:'ghcr.io/example/very-long-organization-name/analytics-worker:2026.12.09-rc.1',state:'running',steps:[{id:'pull',label:'이미지 받기',state:'running'},{id:'verify',label:'받은 이미지 확인',state:'pending'}],progress:{percent:62.5,detail:'레이어 3/5 · Downloading'},message:null,resultId:null,warnings:[],startedAt:now-40_000,finishedAt:null},
+ {id:uuid(1202),kind:'recreate',endpoint:{id:'local',name:'local',kind:'local',isDefault:true},target:'blog-web',state:'succeeded',steps:[],progress:null,message:'blog-web을(를) 새 이미지로 다시 만들었습니다.',resultId:digest('c3'),warnings:[],startedAt:now-600_000,finishedAt:now-560_000},
+]};
 const dockerEndpoints={selectedId:'local',endpoints:[{id:'local',name:'local',kind:'local',isDefault:true,target:'unix:///Users/owner/.docker/run/docker.sock',tls:null,selected:true,createdAt:null,sshHostId:null,auth:null},{id:uuid(1020),name:'build-server',kind:'ssh',isDefault:false,target:'ssh://deploy@build-server-with-a-long-hostname.internal.example',tls:null,selected:false,createdAt:iso(9000),sshHostId:uuid(630),auth:'agentos-key'}]};
 const dockerTenant={version:'28.5.1',disk:{freeBytes:48*gib,vmBytes:64*gib,hostBytes:212*gib,reserveBytes:8*gib,ready:true},tenants:[{tenant:{kind:'main',id:'main',generation:3},containers:[{Id:digest('t1'),Names:['/aos-0123456789abcdef0123-release-build'],Image:'node:22-bookworm',State:'running',Status:'Up 12 minutes'}],images:[{Id:'sha256:'+digest('ti'),RepoTags:['node:22-bookworm'],Size:1_100_000_000}],volumes:[{Name:'aos-0123456789abcdef0123-pnpm-store',Driver:'local',CreatedAt:iso(800)}],networks:[{Id:digest('tn'),Name:'aos-0123456789abcdef0123-net',Driver:'bridge',Internal:true}]}]};
 
 type Answer={status?:number;body:unknown};
-type Handler=(query:URLSearchParams,method:string)=>unknown;
+type Handler=(query:URLSearchParams,method:string,pathname?:string)=>unknown;
 const routes:[RegExp,Handler][]=[
  [/^\/api\/me$/,()=>({id:'owner:'+uuid(1),name:'소유자',email:'owner@example.invalid'})],
+ [/^\/api\/owner\/profile$/,()=>({user:{id:'owner:'+uuid(1),name:'소유자',email:'owner@example.invalid',username:'owner'},session:{expiresAt:'2027-01-15T12:00:00.000Z'}})],
  [/^\/api\/remote-access$/,()=>remoteAccessStatus],
  [/^\/api\/remote-access\/sessions$/,()=>remoteSessions],
  [/^\/api\/library-marketplace\/resources$/,()=>({items:resources,truncated:false,facets:facets(resources,[{value:'owner',label:'직접 등록',count:3},...marketSources.map(source=>({value:source.id,label:source.label,count:2}))])})],
@@ -303,6 +341,12 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/ssh\/identity$/,()=>({identity:null})],
  [/^\/api\/standalone-control$/,()=>standalone],
  [/^\/api\/system\/metrics$/,()=>metrics()],
+ [/^\/api\/system\/task-manager\/processes$/,()=>taskProcessList()],
+ [/^\/api\/system\/task-manager\/processes\/\d+$/,(_query,_method,path)=>taskProcessDetail(Number(path?.split('/').pop()))],
+ [/^\/api\/system\/task-manager\/resources$/,()=>taskResources()],
+ [/^\/api\/system\/task-manager\/network$/,()=>taskNetwork()],
+ [/^\/api\/system\/task-manager\/launches$/,()=>taskLaunches()],
+ [/^\/api\/system\/task-manager\/events$/,()=>taskEvents()],
  [/^\/api\/system\/memory$/,()=>memoryStatus],
  [/^\/api\/model-connections$/,()=>({items:modelConnections})],
  [/^\/api\/model-providers$/,()=>modelProviders],
@@ -316,6 +360,14 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/native-agent\/voice\/live$/,()=>({settings:{engine:'pipeline',openaiModel:'gpt-realtime-2.1',openaiVoice:'marin',geminiModel:'gemini-2.5-flash-native-audio-latest',geminiVoice:'Kore',pipelineTts:'auto',pipelineVoice:'',vadSensitivity:'medium',pushToTalk:false,language:''},engines:{pipeline:{ok:true},'realtime-openai':{ok:false,reason:'OpenAI API 키 연결이 필요합니다.'},'realtime-gemini':{ok:false,reason:'Gemini API 키 연결이 필요합니다.'},'gpt-live':{ok:false,reason:'OpenAI API 키 연결이 필요합니다.'}},pipeline:{stt:['openai'],tts:'openai'},voices:{openai:['marin'],gemini:['Kore'],gptLive:['marin','noeul'],pipeline:['alloy']},mintsLeft:6})],
  [/^\/api\/native-agent\/sessions\/[^/]+\/permission-mode$/,()=>({mode:'auto'})],
  [/^\/api\/native-agent\/permission-mode$/,()=>({mode:'auto'})],
+ [/^\/api\/tool-permissions$/,()=>({readOnlyCommands:true,rules:[
+  {id:'tr-0a1b2c3d4e',tool:'exec',pattern:'git log',effect:'allow',scope:'global',scopeId:null,createdAt:iso(1440),createdBy:'소유자 · 확인 카드',lastUsedAt:iso(1),uses:42},
+  {id:'tr-1a1b2c3d4e',tool:'exec',pattern:'npm run build',effect:'allow',scope:'session',scopeId:nativeSessions[0]!.id,scopeLabel:'에이전트 OS 개선',createdAt:iso(120),createdBy:'discord 123456789 · 확인 카드',lastUsedAt:null,uses:0},
+  {id:'tr-2a1b2c3d4e',tool:'edit',pattern:'/Users/owner/Documents/Projects/agent-os/apps/web/src/very/long/path/that/should/wrap/in/the/table/cell',effect:'allow',scope:'project',scopeId:'proj-1',scopeLabel:'agent-os',createdAt:iso(60),createdBy:'소유자 (설정)',lastUsedAt:iso(0),uses:7},
+  {id:'tr-3a1b2c3d4e',tool:'exec',pattern:'git push',effect:'deny',scope:'global',scopeId:null,createdAt:iso(60),createdBy:'소유자 (설정)',lastUsedAt:null,uses:0,note:'푸시는 직접 합니다'},
+  {id:'tr-4a1b2c3d4e',tool:'web_fetch',pattern:'docs.example.com',effect:'allow',scope:'global',scopeId:null,createdAt:iso(60),createdBy:'소유자 (설정)',lastUsedAt:null,uses:3},
+  {id:'tr-5a1b2c3d4e',tool:'mcp__notion__search',pattern:'*',effect:'allow',scope:'global',scopeId:null,createdAt:iso(60),createdBy:'소유자 (설정)',lastUsedAt:null,uses:1},
+ ]})],
  [/^\/api\/native-agent\/sessions\/[^/]+\/suggestions$/,()=>({items:[{text:'다음 단계로 테스트까지 이어서 진행해 줘',kind:'next'},{text:'방금 바꾼 부분이 제대로 동작하는지 확인해 줘',kind:'verify'},{text:'이 변경이 다른 기능에 영향을 주는지 알려 줘',kind:'ask'}],model:'claude-haiku',generatedAt:iso(1)})],
  [/^\/api\/native-agent\/context$/,()=>({...nativeContext,sessionId:null,measured:false,contextTokens:14500,parts:nativeContext.parts.map(part=>part.group==='conversation'?{...part,tokens:0,count:0}:part),compaction:{...nativeContext.compaction,freeTokens:75500,count:0,last:null}})],
  [/^\/api\/native-agent\/discord$/,()=>nativeDiscord],
@@ -394,6 +446,13 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/shell\/screen$/,()=>screen],
  [/^\/api\/docker\/host$/,()=>dockerHost],
  [/^\/api\/docker\/host\/endpoints$/,()=>dockerEndpoints],
+ [/^\/api\/docker\/host\/jobs$/,()=>dockerJobs],
+ [/^\/api\/docker\/host\/containers\/([a-f0-9]{64})$/,(_query,_method,path)=>dockerContainerDetail(path!.split('/')[5]!)],
+ [/^\/api\/docker\/host\/containers\/([a-f0-9]{64})\/inspect$/,(_query,_method,path)=>dockerRaw(path!.split('/')[5]!)],
+ [/^\/api\/docker\/host\/containers\/([a-f0-9]{64})\/logs$/,(_query,_method,path)=>dockerLogs(path!.split('/')[5]!)],
+ [/^\/api\/docker\/host\/images\/sha256:[a-f0-9]{64}$/,(_query,_method,path)=>dockerImageDetail(decodeURIComponent(path!.split('/')[5]!))],
+ [/^\/api\/docker\/host\/volumes\/[^/]+$/,(_query,_method,path)=>dockerVolumeDetail(decodeURIComponent(path!.split('/')[5]!))],
+ [/^\/api\/docker\/host\/networks\/[a-z0-9]+$/,(_query,_method,path)=>dockerNetworkDetail(path!.split('/')[5]!)],
  [/^\/api\/docker$/,()=>dockerTenant],
  [/^\/api\/ontology\/status$/,()=>({paused:false,workers:{extractor:'idle'},pending_candidates:1})],
  [/^\/api\/ontology\/sources$/,()=>({items:[{id:uuid(1100),kind:'pi',native_id:uuid(300),label:'release-manager-agent-with-long-name',incarnation:'1',grant:{id:uuid(1101),revision:2,state:'active',scope:{agent_ids:[uuid(300)],session_ids:[],evidence_kinds:['pi_message','pi_tool']},destination_prefix:'Ontology/agents/release-manager/',content_retention_days:30,external_model_allowed:false,provider_binding_id:null,model_id:null,audience:'owner'}},{id:uuid(1102),kind:'knowledge',native_id:uuid(910),label:'Obsidian vault',incarnation:'1',grant:null}]})],
@@ -406,7 +465,7 @@ const routes:[RegExp,Handler][]=[
 export interface AuditWindow {id:string;path:string;prepare?:(page:import('playwright').Page)=>Promise<void>}
 type Page=import('playwright').Page;
 const clickTab=(name:string|RegExp,role:'tab'|'button'='tab')=>async(page:Page)=>{await page.getByRole(role,{name}).first().click({timeout:5000});await page.waitForTimeout(700);};
-const controlPanelPages=['messengers','plugins','update','model-connections','execution','environment','vault','mcp','account','host-tools','remote-access','web-search','metrics','api-tokens','webhooks','feeds','remote-vm','login-security','agentos-settings'];
+const controlPanelPages=['messengers','plugins','update','model-connections','execution','environment','vault','mcp','account','host-tools','remote-access','web-search','metrics','api-tokens','webhooks','feeds','remote-vm','login-security','agentos-settings','tool-permissions'];
 /** A view of an old store inside Agent Vault's 이전 저장소: its own tabs, never the vault browser's tabs of the same name. */
 const legacyTab=(name:string)=>async(page:Page)=>{await page.locator('.vault-legacy[open]').getByRole('tab',{name,exact:true}).first().click({timeout:5000});await page.waitForTimeout(700);};
 const openFirstCard=async(page:Page)=>{await page.locator('.vault-card').first().click({timeout:5000});await page.waitForTimeout(700);};
@@ -513,11 +572,31 @@ export const auditWindows:AuditWindow[]=[
  {id:'automations-webhook-secret',path:'/automations',prepare:async page=>{await clickTab('웹훅')(page);await page.getByRole('button',{name:'편집',exact:true}).first().click({timeout:5000});await page.route(url=>url.pathname.endsWith('/webhook-secret'),route=>route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({secret:'whsec_fakeExample0000000000000000000000000',hookId:'Zk3Qx9vT2mR7pLw5HnB8cYdE4sJfUa6G',url:'/api/hooks/in/Zk3Qx9vT2mR7pLw5HnB8cYdE4sJfUa6G'})}));page.once('dialog',dialog=>void dialog.accept());await page.getByRole('button',{name:'시크릿 재발급'}).click({timeout:5000});await page.getByText('한 번만 표시됩니다').waitFor({timeout:5000});await page.waitForTimeout(700);}},
  {id:'automations-webhook-new',path:'/automations',prepare:async page=>{await clickTab('웹훅')(page);await page.getByRole('button',{name:'새 웹훅'}).click({timeout:5000});await page.getByLabel('서명 검증').selectOption('generic');await page.waitForTimeout(500);}},
  {id:'task-detail',path:'/tasks/'+uuid(400)},
+ // 작업 관리자 (task-manager.tsx, the resource-monitor app): its tabs, the tree view, the inspector, the signal (with a warning), launch
+ // confirmation and history dialogs, remote IP tracking, and the former resource monitor embedded in 모니터 (overview, memory, Docker VM).
+ // Kept to the most telling states: the full audit is close to the 15-minute exec limit.
  {id:'resource-monitor',path:'/system/metrics'},
- ...(['CPU','메모리','디스크','네트워크','센서·GPU','Docker VM'] as const).map((tab,index)=>({id:'resource-monitor-'+['cpu','memory','disk','network','sensors','compute'][index],path:'/system/metrics',prepare:clickTab(new RegExp('^'+tab))})),
+ ...(['메모리','GPU','디스크','네트워크','연결'] as const).map((tab,index)=>({id:'task-manager-'+['memory','gpu','disk','network','connections'][index],path:'/system/metrics',prepare:clickTab(new RegExp('^'+tab+'$'))})),
+ {id:'task-manager-tree',path:'/system/metrics',prepare:clickTab('트리','button')},
+ {id:'task-manager-inspector',path:'/system/metrics',prepare:async page=>{await page.locator('.tm-row-select').nth(4).dblclick({timeout:5000});await page.waitForTimeout(900);}},
+ {id:'task-manager-signal-warn',path:'/system/metrics',prepare:async page=>{await page.getByRole('button',{name:'Dock',exact:true}).first().click({timeout:5000});await page.getByRole('button',{name:'중지'}).click({timeout:5000});await page.waitForTimeout(600);}},
+ {id:'task-manager-launch-confirm',path:'/system/metrics',prepare:async page=>{await page.getByRole('button',{name:'실행',exact:true}).click({timeout:5000});await page.getByLabel(/명령/).first().fill('/usr/bin/python3');await page.getByLabel(/인자/).fill('-m\nhttp.server\n8000');await page.getByRole('button',{name:'확인…'}).click({timeout:5000});await page.waitForTimeout(500);}},
+ {id:'task-manager-events',path:'/system/metrics',prepare:async page=>{await page.getByRole('button',{name:'기록',exact:true}).first().click({timeout:5000});await page.waitForTimeout(600);}},
+ ...(['원격 IP 추적'] as const).map(view=>({id:'task-manager-connections-remotes',path:'/system/metrics',prepare:async(page:Page)=>{await clickTab(/^연결$/)(page);await page.getByRole('group',{name:'연결 보기'}).getByRole('button',{name:view}).click({timeout:5000});await page.waitForTimeout(500);}})),
+ {id:'resource-monitor-overview',path:'/system/metrics',prepare:clickTab(/^모니터$/)},
+ ...(['메모리','Docker VM'] as const).map((tab,index)=>({id:'resource-monitor-'+['memory','compute'][index],path:'/system/metrics',prepare:async(page:Page)=>{await clickTab(/^모니터$/)(page);await page.locator('.resource-category-tabs').getByRole('tab',{name:new RegExp('^'+tab)}).click({timeout:5000});await page.waitForTimeout(700);}})),
  {id:'docker',path:'/docker'},
  ...(['이미지','볼륨','네트워크','정리','시스템','엔진 연결'] as const).map((tab,index)=>({id:'docker-'+['images','volumes','networks','prune','system','engines'][index],path:'/docker',prepare:clickTab(new RegExp('^'+tab),'button')})),
  {id:'docker-tenant',path:'/docker',prepare:clickTab('Docker · AgentOS 격리 객체','button')},
+ // Docker host console as a mac app: a selected row with the inspector, the row context menu, the new-container sheet (with 고급),
+ // the typed-name volume removal, and the image/network inspectors.
+ {id:'docker-inspector',path:'/docker',prepare:async page=>{await page.getByRole('row',{name:/blog-web/}).first().click({timeout:5000});await page.waitForTimeout(900);}},
+ {id:'docker-inspector-logs',path:'/docker',prepare:async page=>{await page.getByRole('row',{name:/blog-web/}).first().click({timeout:5000});await page.getByRole('button',{name:'로그',exact:true}).click({timeout:5000});await page.waitForTimeout(900);}},
+ {id:'docker-menu',path:'/docker',prepare:async page=>{await page.getByRole('row',{name:/blog-web/}).first().click({button:'right',timeout:5000});await page.waitForTimeout(500);}},
+ {id:'docker-create',path:'/docker',prepare:async page=>{await page.getByRole('button',{name:'새 컨테이너'}).first().click({timeout:5000});await page.getByText('고급 설정').click({timeout:5000});await page.waitForTimeout(500);}},
+ {id:'docker-volume-remove',path:'/docker',prepare:async page=>{await clickTab(/^볼륨/,'button')(page);await page.getByRole('button',{name:'blog-uploads 삭제'}).click({timeout:5000});await page.waitForTimeout(500);}},
+ {id:'docker-image-inspector',path:'/docker',prepare:async page=>{await clickTab(/^이미지/,'button')(page);await page.getByRole('row',{name:/postgres:16/}).first().click({timeout:5000});await page.waitForTimeout(900);}},
+ {id:'docker-network-inspector',path:'/docker',prepare:async page=>{await clickTab(/^네트워크/,'button')(page);await page.getByRole('row',{name:/blog_default/}).first().click({timeout:5000});await page.waitForTimeout(900);}},
  // 사용량 통계: every section, the chart by tokens and by cost, a long range and an empty range (1h answers an empty install).
  {id:'usage-stats',path:'/stats'},
  {id:'projects',path:'/projects'},
@@ -534,6 +613,6 @@ export const auditWindows:AuditWindow[]=[
 ];
 
 export function answer(method:string,pathname:string,query:URLSearchParams):Answer|null{
- for(const [pattern,handler] of routes)if(pattern.test(pathname)){const body=handler(query,method);return body===undefined?null:{body};}
+ for(const [pattern,handler] of routes)if(pattern.test(pathname)){const body=handler(query,method,pathname);return body===undefined?null:{body};}
  return null;
 }

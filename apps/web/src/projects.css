@@ -31,3 +31,4 @@
 .projects-discord p{margin:6px 0;overflow-wrap:anywhere}
 .projects-discord label{display:flex;align-items:center;gap:6px;min-width:0}
 .projects-discord input{width:min(220px,100%);min-width:0}
+.projects-discord button{font-size:14px}

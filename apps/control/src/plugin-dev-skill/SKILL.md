@@ -98,7 +98,7 @@ export const icons={'<app id>':<svg viewBox="0 0 32 32">…</svg>};
 
 ## 6. 설정·비밀
 
-- 설정은 매니페스트에만 선언하면 웹(제어판 → AgentOS 설정), TUI(`agentos settings`), 채팅(`agentos_settings`)에 자동으로 나옵니다. 화면을 따로 만들 필요가 없고, 만들더라도 저장은 같은 키로.
+- 설정은 매니페스트에만 선언하면 웹(설정 → AgentOS 설정), TUI(`agentos settings`), 채팅(`agentos_settings`)에 자동으로 나옵니다. 화면을 따로 만들 필요가 없고, 만들더라도 저장은 같은 키로.
 - 보안 등급: 접근·노출·비용을 넓히는 값은 `level:"approval"`(소유자 승인 카드), 누군가를 잠그거나 작업을 멈추는 값은 `"confirm"`. 값에 따라 다르면 서버에서 `level(value,current)` 함수로(설계).
 - 비밀 값을 로그·도구 결과·오류 메시지·이벤트에 넣지 마세요.
 

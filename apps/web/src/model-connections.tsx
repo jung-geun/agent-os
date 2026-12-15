@@ -4,7 +4,7 @@ import {Link,useSearchParams} from 'react-router';
 import type {AgentProfile} from '@agent-os/contracts';
 import {api} from './api.ts';
 import {ErrorNotice,type AgentDetail} from './agent-ui.tsx';
-import {Shell} from './shell.tsx';
+import {MacWindow} from './mac-app/index.ts';
 import {apiKeyRouteFor,resetIn,subscriptionKinds,windowName,type QuotaUsage,type QuotaWindow} from './subscription-plans.ts';
 import {ClaudeSignIn,ConnectionFlow,featuredRank,providerDisplayName,verificationLabel,type Provider} from './provider-connect-parts.tsx';
 import {AddProviderFlow} from './provider-add-flow.tsx';
@@ -242,4 +242,4 @@ export function AgentModelSettings({agent}:{agent:AgentDetail}) {
 }
 
 /** The same connection screen as the control panel's, as its own app so it can be found in the launcher. */
-export function ModelConnectionsPage(){return <Shell title="AI 프로바이더"><ModelConnectionsSettings/></Shell>;}
+export function ModelConnectionsPage(){return <MacWindow title="AI 프로바이더"><ModelConnectionsSettings/></MacWindow>;}

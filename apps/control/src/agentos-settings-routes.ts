@@ -8,7 +8,7 @@ import type {AgentOSSettings} from './agentos-settings.ts';
 import {requestHeaders} from './settings.ts';
 
 /*
- * 제어판 → AgentOS 설정: the same catalogue the agentos_settings tool and the `agentos` CLI use (agentos-settings.ts), for the web console
+ * 설정 → AgentOS 설정: the same catalogue the agentos_settings tool and the `agentos` CLI use (agentos-settings.ts), for the web console
  * owner. Reads call AgentOSSettings.entries, changes call AgentOSSettings.ownerSet, so values are parsed and checked by the one existing
  * schema and every change is audited. Secrets only ever show as 설정됨 / 없음. Owner session only (a deny for agent credentials in
  * agent-route-policy.ts); changes need the CSRF header (auth.requireOwnerMutation).

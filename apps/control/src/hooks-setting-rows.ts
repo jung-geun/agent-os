@@ -2,7 +2,7 @@ import {HookSettings,type HooksGateway} from './hooks-gateway.ts';
 import {rowBool,rowInt,rowInvalid,rowJson,rowList,type SettingRow} from './settings-rows-common.ts';
 
 /*
- * Catalogue rows `hooks.*` (web 제어판 "웹훅", the TUI/CLI and chat edit the same service). Turning hooks on, letting a request pick its
+ * Catalogue rows `hooks.*` (web 설정 "웹훅", the TUI/CLI and chat edit the same service). Turning hooks on, letting a request pick its
  * session and adding delivery targets widen who can start agent runs or where results go: owner-only and confirm:true. The token is a
  * secret and never a row (secretNotes: `hooks.token`). Mappings are one JSON list (`hooks.mappings`).
  */
@@ -14,7 +14,7 @@ export function hooksSettingRows(source:HooksSource):SettingRow[]{
   write:async value=>{await source.updateSettings({[key]:value,confirm:true});},
  });
  return [
-  field('enabled',{description:'OpenClaw 호환 웹훅(POST /hooks/wake, /hooks/agent, /hooks/<이름>) 수신. 꺼져 있으면 404입니다. 토큰은 웹 제어판 → 웹훅에서 만듭니다.',values:'true | false',parse:rowBool,
+  field('enabled',{description:'OpenClaw 호환 웹훅(POST /hooks/wake, /hooks/agent, /hooks/<이름>) 수신. 꺼져 있으면 404입니다. 토큰은 웹 설정 → 웹훅에서 만듭니다.',values:'true | false',parse:rowBool,
    risk:(value,_actor,current)=>value===true&&current!==true?'웹훅 수신을 켜면 토큰을 가진 외부 시스템이 에이전트를 실행할 수 있습니다(실행은 자동화 권한: 설정 변경·관리자 도구 불가). 접속 범위는 API 토큰의 외부 허용 스위치를 따릅니다.':null}),
   field('allowRequestSessionKey',{description:'요청이 sessionKey로 기존 대화를 이어 가게 허용(기본 꺼짐).',values:'true | false',parse:rowBool,
    risk:(value,_actor,current)=>value===true&&current!==true?'웹훅 요청이 sessionKey로 같은 대화를 이어 갈 수 있게 됩니다(이전 대화 내용이 새 외부 입력과 섞입니다).':null}),

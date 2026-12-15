@@ -379,7 +379,7 @@ export class RemoteAccessService implements PublicOriginStore{
   if(!trusted)return;
   if(!config.allowlist.includes(trusted.identity)){
    await this.record({type:'refused',summary:'허용 목록에 없는 '+(trusted.via==='tailscale'?'Tailscale 로그인':'Cloudflare Access 이메일')+': '+trusted.identity,via:trusted.via,identity:trusted.identity});
-   throw new AppError('forbidden','"'+trusted.identity+'"은(는) 이 AgentOS의 원격 접속 허용 목록에 없습니다. 소유자가 제어판 → 원격 접속에서 추가할 수 있습니다.',403);
+   throw new AppError('forbidden','"'+trusted.identity+'"은(는) 이 AgentOS의 원격 접속 허용 목록에 없습니다. 소유자가 설정 → 원격 접속에서 추가할 수 있습니다.',403);
   }
   const owner=await this.ownerUserId();
   if(!owner)return;

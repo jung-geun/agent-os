@@ -1,4 +1,4 @@
-/* 제어판 → 로그인 보안 (login-security.tsx). Narrow windows (420px) stack every row; nothing has a fixed width wider than that. */
+/* 설정 → 로그인 보안 (login-security.tsx). Narrow windows (420px) stack every row; nothing has a fixed width wider than that. */
 .login-security{display:grid;gap:4px;min-width:0}
 .login-sec-current{margin:0 0 6px;overflow-wrap:anywhere}
 .login-sec-section{margin-top:18px;padding-top:12px;border-top:1px solid var(--border);min-width:0}

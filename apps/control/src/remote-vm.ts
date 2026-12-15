@@ -104,7 +104,7 @@ const mergedManage=(account:{agentManage?:RemoteVmAgentManage|undefined},patch:z
  return {...merged,allowedSizes:[...new Set(merged.allowedSizes??[])],autoDeleteHours:merged.autoDeleteHours??null,allowFloatingIp:merged.allowFloatingIp??true};
 };
 const isAgentVm=(record:StoredVm|undefined):boolean=>!!record&&record.managed&&!record.deletedAt&&record.createdBy==='agent';
-const disabled=(label:string)=>new AppError('remote_vm_agent_disabled','계정 '+label+'에서는 에이전트 VM 관리가 꺼져 있습니다. 소유자나 Discord 관리자에게 켜 달라고 요청하세요: 관리자가 요청한 실행이면 agentos_settings의 remoteVm.<계정 id>.agentManage로 바꿀 수 있고(켜기는 confirm 필요), 웹 콘솔(제어판 → 원격 VM → 계정 카드 → 에이전트 VM 관리)에서도 됩니다',403);
+const disabled=(label:string)=>new AppError('remote_vm_agent_disabled','계정 '+label+'에서는 에이전트 VM 관리가 꺼져 있습니다. 소유자나 Discord 관리자에게 켜 달라고 요청하세요: 관리자가 요청한 실행이면 agentos_settings의 remoteVm.<계정 id>.agentManage로 바꿀 수 있고(켜기는 confirm 필요), 웹 콘솔(설정 → 원격 VM → 계정 카드 → 에이전트 VM 관리)에서도 됩니다',403);
 
 const now=()=>new Date().toISOString();
 const messageOf=(error:unknown)=>error instanceof AppError?error.message:'알 수 없는 오류';

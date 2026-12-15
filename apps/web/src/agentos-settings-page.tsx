@@ -4,7 +4,7 @@ import {api,ApiError} from './api.ts';
 import './agentos-settings-page.css';
 
 /*
- * 제어판 → AgentOS 설정 (apps/control/src/agentos-settings-routes.ts): the catalogue the agent's agentos_settings tool also edits. The
+ * 설정 → AgentOS 설정 (apps/control/src/agentos-settings-routes.ts): the catalogue the agent's agentos_settings tool also edits. The
  * "작업 구간(턴 제한)" card is first; every other setting follows by group (switch for true/false, select for a fixed list, number for
  * a range, text or JSON otherwise). Secrets only show 설정됨/없음. A change the server marks risky asks first (its 409 text is the dialog).
  */

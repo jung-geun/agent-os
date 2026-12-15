@@ -51,7 +51,7 @@ export function DesktopAccountMenu({openSettings,openSystem,beginLogout,notifica
    {profile.error&&<div className="desktop-account-profile-error" role="alert"><p>현재 계정 정보를 확인하지 못했습니다. {profile.error.message}</p><button type="button" disabled={profile.isFetching||busy} onClick={()=>void profile.refetch()}>계정 정보 다시 확인</button></div>}
    {notifications&&<section className="notification-center desktop-account-notifications" aria-label="알림 센터">{notifications.panel}</section>}
    {account&&<dl className="desktop-account-session"><div><dt>현재 로그인 만료</dt><dd>{validExpiration?<time dateTime={account.session.expiresAt}>{expiresAt.toLocaleString('ko-KR',{dateStyle:'medium',timeStyle:'short'})}</time>:'서버 만료 시각 확인 필요'}</dd></div></dl>}
-   <div className="desktop-account-actions"><button ref={firstAction} type="button" disabled={busy} onClick={()=>launch(openSettings)}><DesktopIcon name="user" size={18}/><span>계정 설정</span></button><button type="button" disabled={busy} onClick={()=>launch(openSystem)}><DesktopIcon name="control-panel" size={18}/><span>제어판</span></button></div>
+   <div className="desktop-account-actions"><button ref={firstAction} type="button" disabled={busy} onClick={()=>launch(openSettings)}><DesktopIcon name="user" size={18}/><span>계정 설정</span></button><button type="button" disabled={busy} onClick={()=>launch(openSystem)}><DesktopIcon name="control-panel" size={18}/><span>설정</span></button></div>
    <p id={notice} className="desktop-account-detail">로그아웃해도 이미 수락된 작업은 계속됩니다. 이 브라우저의 화면 연결과 마이크는 종료를 확인한 뒤 로그아웃합니다.</p>
    {error&&<p ref={errorNotice} className="desktop-account-error" role="alert" tabIndex={-1}>{error}</p>}
    {busy&&<p className="desktop-account-detail" role="status">연결과 마이크 종료 확인 후 로그아웃 중…</p>}

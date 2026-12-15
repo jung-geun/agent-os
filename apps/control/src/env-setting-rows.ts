@@ -1,7 +1,7 @@
 import type {SettingRow} from './settings-rows-common.ts';
 
 /*
- * 실행 환경 (웹 제어판 "실행 환경"의 읽기 전용 값) as catalogue rows `env.*`, so every surface shows what the web shows. They cannot be
+ * 실행 환경 (웹 설정 "실행 환경"의 읽기 전용 값) as catalogue rows `env.*`, so every surface shows what the web shows. They cannot be
  * changed: `permit` refuses every change (the value comes from the installation, not from a setting).
  */
 export interface EnvInfo{platform:string;home:string;origin:string;edition?:string|undefined;installMethod?:string|undefined}

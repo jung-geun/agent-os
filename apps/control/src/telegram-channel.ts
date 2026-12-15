@@ -5,6 +5,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {nativeAttachmentLimits,nativeImageTypes} from '@agent-os/contracts/native-agent';
+import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 import {NativeTelegramStatus,NativeTelegramTestRequest,NativeTelegramUpdate,type NativeChatTest,type NativeTelegramChat} from '@agent-os/contracts/native-chat-channels';
 import {requireOwner} from '@agent-os/contracts/security';
 import {currentAgentAuthority} from './agent-principal.ts';
@@ -531,7 +532,7 @@ export class TelegramChannelService implements ChatTransport {
    for(const [index,option] of options.entries())rows.push([{text:(ask.selected.includes(index)?'☑️ ':'⬜ ')+clip(oneLine(option.label),56),callback_data:id('t'+index)}]);
    rows.push([{text:'✅ 완료'+(ask.selected.length?' ('+ask.selected.length+')':''),callback_data:id('d')}]);
   }
-  if(kind==='text'||ask.question.allowOther)rows.push([{text:kind==='text'?'✏️ 답변 입력':'✏️ 직접 입력',callback_data:id('x')}]);
+  if(kind==='text'||ask.question.allowOther)rows.push([{text:kind==='text'?'✏️ 답변 입력':permissionCardChoices(ask.question)?'✏️ 이유 적고 거절':'✏️ 직접 입력',callback_data:id('x')}]);
   return rows;
  }
  #askBody(ask:PendingChatAsk){

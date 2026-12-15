@@ -105,7 +105,7 @@ lockfile·workspace, 새 DB 마이그레이션, 관리 트리(`apps/ packages/ s
 `docs/`는 실행에 쓰이지 않아 예외입니다 — docs만 바뀌어도 자동 적용되며 운영의 docs 사본은 갱신되지 않습니다.
 승인 대기 중인 에이전트 제안과 같은 파일을 바꾸는 릴리스, 다른 업그레이드가 진행 중일 때는 다음 확인으로 미룹니다.
 
-상태 보기: 웹 업그레이드 창(알림 종), 제어판 **업데이트** 패널(`/api/plugins/agent-update/status`), 채팅 도구 `agentos_update`(상태만 — 자동 적용이
+상태 보기: 웹 업그레이드 창(알림 종), 설정 앱 **업데이트** 패널(`/api/plugins/agent-update/status`), 채팅 도구 `agentos_update`(상태만 — 자동 적용이
 켜져 있으면 확인이 곧 적용이라 도구는 확인을 시작하지 않음), `agentos status`.
 
 ## A6. 되돌리기 (롤백)
@@ -134,7 +134,7 @@ lockfile·workspace, 새 DB 마이그레이션, 관리 트리(`apps/ packages/ s
    운영에 lockfile·package.json(버전 외)·마이그레이션 차이가 있으면 "직접 설치 필요"로 멈춥니다(2026-12-15 비교: 셋 다 같음).
    `vitest.hosted.config.ts`처럼 운영 저장소에만 있는 루트 파일은 push가 지우려 하면 거부하므로, 남길지 정해 작업 사본에 넣거나 `--allow-deletions`.
 3. 운영의 **지금 코드**(코어 감시, `upgrade.autoRelease`가 켜져 있어야 함)가 6시간 안에 태그를 적용합니다. 업그레이드 창에서 `succeeded`를 확인합니다.
-4. 새 코드로 돈 뒤 확인: 제어판 업데이트 패널에 릴리스 상태, `agentos settings`에 `upgrade.autoRelease`, `agentos status`의 releases.
+4. 새 코드로 돈 뒤 확인: 설정 앱 업데이트 패널에 릴리스 상태, `agentos settings`에 `upgrade.autoRelease`, `agentos status`의 releases.
 5. 그다음 **`.agentos-dev`를 지웁니다**: `agentos dev disable`(= `~/code/agent-os/.agentos-dev` 삭제) → Control 재시작(개발 모드는 시작할 때 정해짐).
    확인: agent-upgrade 플러그인 `blocked`, `agentos_upgrade` 없음, 업데이트 패널·업그레이드 창·`upgrade.autoRelease`는 그대로.
    이 순서를 지키는 이유: 3) 전에 지우면 옛 코드에서도 감시는 코어라 돌지만, 새 코드가 적용된 것을 확인한 뒤 지워야 "태그로 갱신되는 운영"이 실제로 검증됩니다.

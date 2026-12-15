@@ -26,7 +26,7 @@ export function DesktopResourceWidget({openDetails}:{openDetails:()=>void}){
  const power=host?.power;
  const missing=data?'측정 불가':'측정 대기';
  return <aside className="desktop-resource-widget" aria-labelledby="desktop-resource-heading" data-stale={stale} data-authenticated={authorized} data-expanded={expanded}>
-  <header className="desktop-resource-heading"><h2 id="desktop-resource-heading">시스템 리소스</h2><button type="button" className="desktop-monitor-button" onClick={openDetails} aria-label="리소스 모니터 상세 열기" title="리소스 모니터 상세 열기"><DesktopIcon name="resource-monitor" size={15}/><span>상세</span></button></header>
+  <header className="desktop-resource-heading"><h2 id="desktop-resource-heading">시스템 리소스</h2><button type="button" className="desktop-monitor-button" onClick={openDetails} aria-label="작업 관리자에서 상세 보기" title="작업 관리자에서 상세 보기"><DesktopIcon name="resource-monitor" size={15}/><span>상세</span></button></header>
   <button type="button" className="desktop-resource-toggle" aria-expanded={expanded} aria-controls="desktop-resource-grid" onClick={()=>setExpanded(value=>!value)}>{expanded?'간단히':'더 보기'}</button>
   <div className="desktop-resource-sampling" role="status">{metricsSampling(view)}</div>
   <div className="desktop-resource-uptime">호스트 가동 시간 · {host?metricUptime(host.uptimeSeconds):missing}{stale?' · 마지막 표본':''}</div>

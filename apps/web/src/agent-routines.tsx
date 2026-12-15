@@ -2,8 +2,8 @@ import {useId,useRef,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Link} from 'react-router';
 import {api} from './api.ts';
-import {Shell} from './shell.tsx';
-import {Empty,ErrorNotice,formatTime} from './agent-ui.tsx';
+import {MacWindow} from './mac-app/index.ts';
+import {Empty,ErrorNotice,SubagentSidebar,formatTime} from './agent-ui.tsx';
 import './agent-routines.css';
 
 type Template={id:string;name:string;content_hash:string;metadata:{description?:string;permissions?:string[];model?:string;provider?:string}};
@@ -37,7 +37,7 @@ export function AgentRoutinesPage(){
   const saved=await mutate(()=>api(editing?'/api/agent-routines/'+editing.id:'/api/agent-routines',editing?{configuration,expected_revision:editing.revision}:configuration,editing?'PUT':'POST'),message);
   if(saved){setOpen(false);setEditing(null);setDraft(initial);}
  }
- return <Shell title="루틴" actions={<Link to="/agents">서브 에이전트 · 실행 이력</Link>}><div className="agent-routines">
+ return <MacWindow title="루틴" windowTitle="루틴 · 서브 에이전트" sidebar={<SubagentSidebar current="routines"/>} sidebarLabel="서브 에이전트 사이드바"><div className="agent-routines">
   <p>기존 OpenClaw / Hermes 연결의 <code>agent:spawn</code> 승인으로 검토한 Pi 템플릿을 주기 실행합니다. 호스트 에이전트에 메시지를 보내거나 새 권한을 만들지 않습니다.</p>
   <p>간격은 서버 UTC 시각의 경과 시간 기준이며 시간대·서머타임을 사용하지 않습니다. 아래 시각은 브라우저 현지 시간입니다. 저장·재개 후 한 간격 뒤부터 15초 주기로 실행 시각을 확인합니다.</p>
   <p>누락된 간격은 가장 최근 한 회로 합치고, 이전 작업이 대기·실행 중이면 해당 회차를 건너뜁니다. 일시 정지·삭제는 진행 작업을 취소하지 않습니다. 작업 취소는 실행 상세에서 하세요.</p>
@@ -61,5 +61,5 @@ export function AgentRoutinesPage(){
    <label className="routine-wide routine-review"><input type="checkbox" required checked={draft.reviewed} disabled={!review.data||review.isFetching||review.isError} onChange={event=>setDraft(current=>({...current,reviewed:event.target.checked}))}/>위 고정 해시의 템플릿·권한·작업을 검토했으며 반복 실행을 승인합니다.</label>
    <div className="actions routine-wide"><button disabled={!draft.reviewed||!review.data||review.isFetching||catalog.isError||!sources.some(item=>item.id===draft.source_connection_id)}>{busy?'저장 중…':editing?'변경 저장':'루틴 저장'}</button><button type="button" className="secondary" onClick={()=>{setOpen(false);setEditing(null);setDraft(initial);}}>취소</button></div>
   </fieldset></form></section>}
- </div></Shell>;
+ </div></MacWindow>;
 }

@@ -1,4 +1,4 @@
-/* 제어판 → 웹 검색 (web-search-settings.tsx). */
+/* 설정 → 웹 검색 (web-search-settings.tsx). */
 .web-search{display:grid;gap:4px;max-width:720px}
 .web-search-section{margin-top:18px;padding-top:12px;border-top:1px solid var(--border);display:grid;gap:8px}
 .web-search-section>h3{margin:0}

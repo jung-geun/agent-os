@@ -5,7 +5,7 @@ import {api,ApiError} from './api.ts';
 import './remote-access.css';
 
 /*
- * 제어판 → 원격 접속 (apps/control/src/remote-access.ts): the console's public origin, Tailscale Serve and Cloudflare Tunnel detection
+ * 설정 → 원격 접속 (apps/control/src/remote-access.ts): the console's public origin, Tailscale Serve and Cloudflare Tunnel detection
  * with the exact commands (copy; the predefined tailscale serve commands also run after a confirm), a server-side health check,
  * the optional trusted-proxy identity, the owner's active sessions with revoke, and the recent remote-access audit.
  */

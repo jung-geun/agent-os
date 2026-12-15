@@ -126,6 +126,7 @@ const controlPanelPaths = new Set([
   '/agent-settings/remote-vm',
   '/agent-settings/login-security',
   '/agent-settings/agentos-settings',
+  '/agent-settings/tool-permissions',
   '/agent-settings/source-dev',
 ]);
 

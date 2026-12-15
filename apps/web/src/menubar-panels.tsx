@@ -45,7 +45,7 @@ function Legend({items}:{items:readonly {id:string;label:string;value:string}[]}
  return <ul className="menubar-legend">{items.map(entry=><li key={entry.id} data-legend={entry.id}><i aria-hidden="true"/><span>{entry.label}</span><b>{entry.value}</b></li>)}</ul>;
 }
 export function Footer({label,icon,onOpen,onSettings}:{label:string;icon:DesktopIconName;onOpen:()=>void;onSettings:()=>void}){
- return <footer className="menubar-footer"><button type="button" className="menubar-open" onClick={onOpen}><DesktopIcon name={icon} size={15}/><span>{label}</span></button><button type="button" className="menubar-gear" onClick={onSettings} aria-label="제어판 열기" title="제어판 열기"><GearGlyph/></button></footer>;
+ return <footer className="menubar-footer"><button type="button" className="menubar-open" onClick={onOpen}><DesktopIcon name={icon} size={15}/><span>{label}</span></button><button type="button" className="menubar-gear" onClick={onSettings} aria-label="설정 열기" title="설정 열기"><GearGlyph/></button></footer>;
 }
 function Sampling({view}:{view:MetricsView}){
  const fresh=!!view.snapshot&&!view.stale&&view.authorized&&!view.error;
@@ -55,7 +55,7 @@ function Sampling({view}:{view:MetricsView}){
 /** One popover body per status item. Every value comes from the shared sample; unavailable stays explicit. */
 export function MenubarPanel({item,titleId,view,connection,health,healthError,actions}:MenubarPanelProps){
  const host=view.snapshot?.host,missing=view.snapshot?'측정 불가':'측정 대기',settings=()=>actions.app('control-panel','/settings');
- const monitorFooter=item==='host'?null:<><Sampling view={view}/><Footer label="리소스 모니터 열기" icon="resource-monitor" onOpen={()=>actions.monitor(menubarMonitorTab[item])} onSettings={settings}/></>;
+ const monitorFooter=item==='host'?null:<><Sampling view={view}/><Footer label="작업 관리자 열기" icon="resource-monitor" onOpen={()=>actions.monitor(menubarMonitorTab[item])} onSettings={settings}/></>;
  const percent=(value:number|null|undefined)=>value==null?'—':metricPercent(value);
  switch(item){
   case 'cpu':{

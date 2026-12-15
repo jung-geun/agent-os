@@ -1,4 +1,4 @@
-import {useId,useMemo,useState,type ChangeEvent,type FormEvent,type KeyboardEvent} from 'react';
+import {useId,useMemo,useState,type ChangeEvent,type FormEvent} from 'react';
 import {useSearchParams} from 'react-router';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {AgentToolCatalog,agentToolSourceLabels,type AgentToolInfo,type AgentToolSource} from '@agent-os/contracts/agent-tools';
@@ -6,7 +6,7 @@ import {mcpToolPolicyLabels} from '@agent-os/contracts/mcp-servers';
 import type {NativeRole} from '@agent-os/contracts/native-agent';
 import {SkillImportResult,SkillScanResult,SkillWorkshopView,skillLimits,skillSourceLabels,type SkillDraftView} from '@agent-os/contracts/skill-workshop';
 import {api} from './api.ts';
-import {Shell} from './shell.tsx';
+import {MacSourceList,MacWindow} from './mac-app/index.ts';
 import {McpServersSettings} from './mcp-servers.tsx';
 import {SkillWorkshopPanel} from './skill-workshop.tsx';
 import './tools-skills.css';
@@ -30,20 +30,14 @@ const toolsKey=['agent-tools'] as const;
 export function ToolsSkillsPage(){
  const [params,setParams]=useSearchParams(),base=useId(),tab=tabOf(params.get('tab'));
  const change=(next:Tab)=>setParams(current=>{const query=new URLSearchParams(current);if(next==='mcp')query.delete('tab');else query.set('tab',next);return query;},{replace:true});
- const keys=(event:KeyboardEvent<HTMLDivElement>)=>{
-  const index=tabs.findIndex(item=>item.key===tab),step=event.key==='ArrowRight'?1:event.key==='ArrowLeft'?-1:0;
-  if(!step)return;
-  event.preventDefault();const next=tabs[(index+step+tabs.length)%tabs.length]!;change(next.key);document.getElementById(base+next.key)?.focus();
- };
- return <Shell title="도구·스킬"><div className="tools-skills">
+ const sidebar=<MacSourceList label="도구·스킬 구분" selected={tab} onSelect={value=>change(value as Tab)} tabs={{id:key=>base+key,panel:()=>base+'panel'}}
+  groups={[{id:'tabs',items:tabs.map(item=>({id:item.key,label:item.label}))}]}/>;
+ return <MacWindow title="도구·스킬" subtitle={tabs.find(item=>item.key===tab)?.label} sidebar={sidebar} sidebarLabel="도구·스킬 사이드바"><div className="tools-skills">
   <p className="tools-skills-intro">AgentOS 에이전트가 쓰는 MCP 서버, 스킬, 도구를 한곳에서 관리합니다. 바꾼 내용은 새로 시작하는 실행부터 적용되며, 이미 진행 중인 작업은 시작할 때의 도구를 그대로 씁니다.</p>
-  <div className="tabs tools-skills-tabs" role="tablist" aria-label="도구·스킬 구분" onKeyDown={keys}>
-   {tabs.map(item=><button key={item.key} id={base+item.key} type="button" role="tab" aria-selected={tab===item.key} aria-controls={base+'panel'} tabIndex={tab===item.key?0:-1} onClick={()=>change(item.key)}>{item.label}</button>)}
-  </div>
   <div role="tabpanel" id={base+'panel'} aria-labelledby={base+tab}>
    {tab==='mcp'?<McpServersSettings/>:tab==='skills'?<SkillsPanel/>:<ToolsPanel/>}
   </div>
- </div></Shell>;
+ </div></MacWindow>;
 }
 
 // ---- 스킬 ---------------------------------------------------------------------------------------------------------------------

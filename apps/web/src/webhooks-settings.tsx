@@ -4,7 +4,7 @@ import {api} from './api.ts';
 import './api-tokens.css';
 
 /*
- * 제어판 → 웹훅 (apps/control/src/hooks-gateway.ts, docs/hooks-webhooks.md): the OpenClaw-compatible inbound hooks. The owner switches
+ * 설정 → 웹훅 (apps/control/src/hooks-gateway.ts, docs/hooks-webhooks.md): the OpenClaw-compatible inbound hooks. The owner switches
  * them on (off by default), makes the dedicated hooks token (shown once), tunes the limits and what a hook run may do, lists where results
  * may go, defines mappings (POST /hooks/<path> → message template) and sees the latest requests. Everything here is also a settings row
  * (hooks.*) for chat, the CLI and the TUI; the token is web-only.

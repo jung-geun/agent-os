@@ -2,7 +2,7 @@ import {z} from 'zod';
 
 /*
  * Scoped API tokens for the OpenAI-compatible API (apps/control/src/api-tokens.ts, openai-compat-routes.ts) and the owner's
- * 제어판 → API 토큰 page (apps/web/src/api-tokens.tsx).
+ * 설정 → API 토큰 page (apps/web/src/api-tokens.tsx).
  *
  * A token is `aos_api_<id>_<secret>`: a 12-character public id (to find the record) and a 43-character secret (32 random bytes).
  * Only a salted SHA-256 of the whole token is stored; the token itself is shown once, when it is issued.

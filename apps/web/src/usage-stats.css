@@ -1,21 +1,12 @@
-/* 사용량 통계: a section nav on the left (a wrapping row in a narrow window), KPI cards with sparklines, an SVG activity chart,
+/* 사용량 통계 (mac-app kit window: sections in the sidebar, range and live in the toolbar), KPI cards with sparklines, an SVG activity chart,
  * the token mix, share lists and the shared data tables (layout.css: .table-scroll, .table-stack-early). Light theme like the rest. */
 .usage-stats{--usage-input:#2368ad;--usage-read:#6fa8dc;--usage-write:#d08a1e;--usage-output:#2f8a64;--usage-cost:#6b4fb0;--usage-ok:#2368ad;--usage-failed:#b3323d;
- display:grid;grid-template-columns:170px minmax(0,1fr);gap:24px;align-items:start;min-width:0;font-variant-numeric:tabular-nums}
+ display:block;min-width:0;font-variant-numeric:tabular-nums}
 .usage-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
-.usage-segment{display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;border:1px solid var(--border);border-radius:6px;background:#f6f8fa}
-.window-page .usage-segment button{min-height:32px;padding:4px 10px;font-size:13px;border:1px solid transparent;border-radius:4px;background:transparent;color:#3d5468}
-.window-page .usage-segment button:hover{background:#eaf0f6}
-.window-page .usage-segment button[aria-pressed=true]{background:var(--surface);border-color:#9db9ce;color:#173e65;font-weight:600;box-shadow:0 1px 2px #1b324a1f}
 .window-page .usage-live{display:inline-flex;align-items:center;gap:7px;min-height:38px;padding:5px 12px;font-size:13px;background:var(--surface);color:#3d5468;border-color:var(--border)}
 .usage-live i{width:8px;height:8px;border-radius:50%;background:#8796a5}
 .window-page .usage-live[aria-pressed=true]{color:#1d5a3f;border-color:#8fc1a7;background:#eef8f2}
 .usage-live[aria-pressed=true] i{background:#2f8a64;box-shadow:0 0 0 3px #2f8a6433}
-.usage-nav{position:sticky;top:0;display:grid;gap:3px;padding:6px;background:#f6f8fa;border:1px solid var(--border);border-radius:6px}
-.window-page .usage-nav button{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:38px;padding:6px 10px;text-align:left;background:transparent;color:#3d5468;border:1px solid transparent;font-size:14px}
-.window-page .usage-nav button:hover{background:#eef3f7}
-.window-page .usage-nav button[aria-pressed=true]{background:#e9f1f8;color:#173e65;border-color:#9db9ce;font-weight:600}
-.usage-nav span{color:var(--muted);font-size:12px;font-weight:400}
 .usage-main{display:grid;gap:22px;min-width:0}
 .usage-main>*{min-width:0}
 .usage-status-line{margin:0;color:var(--muted);font-size:13px;min-height:1.4em}
@@ -92,9 +83,6 @@
 .usage-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @container app-window (max-width:1000px){.usage-columns{grid-template-columns:minmax(0,1fr)}}
 @container app-window (max-width:760px){
- .usage-stats{grid-template-columns:minmax(0,1fr);gap:14px}
- .usage-nav{position:static;display:flex;flex-wrap:wrap}
- .window-page .usage-nav button{flex:1 1 auto;justify-content:center}
  .usage-controls{justify-content:flex-start}
 }
 @container app-window (max-width:480px){

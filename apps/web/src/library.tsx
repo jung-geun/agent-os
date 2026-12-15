@@ -2,7 +2,8 @@ import {useEffect,useMemo,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {LibraryResourceList,MarketplaceDetachResult,type LibraryResourceEntry} from '@agent-os/contracts/library-marketplace';
 import {api} from './api.ts';
-import {Shell} from './shell.tsx';
+import {MacSourceList,MacWindow} from './mac-app/index.ts';
+import {DesktopIcon} from './desktop-icons.tsx';
 import {FacetSelect,LibraryMarketplace,MARKET_LABELS,SORT_LABELS,facetQuery,queryString,type SortKey} from './library-marketplace.tsx';
 import './library-marketplace.css';
 import {SkillWorkshopPanel} from './skill-workshop.tsx';
@@ -55,13 +56,11 @@ export function LibraryPage(){
  async function bind(event:FormEvent){event.preventDefault();if(!agentLibrary.data)return;setBusy(true);setError('');setNotice('');try{const result=await api<{profileVersion:number}>('/api/agents/'+agentId+'/bindings',{expectedProfileVersion:agentLibrary.data.version,bindings:Object.entries(bindings).map(([id,hash])=>({id,hash})),profile:{permissions:permissions.split('\n').map(permission=>permission.trim()).filter(Boolean)}});await cache.invalidateQueries({queryKey:['agent-library',agentId]});await cache.invalidateQueries({queryKey:['agents']});setNotice(`프로필 V${result.profileVersion} 생성 완료. 새 세션부터 사용하며 기존 세션의 자원 경로는 보존됩니다.`);}catch(reason){setError(reason instanceof Error?reason.message:'프로필 바인딩 실패');}finally{setBusy(false);}}
  async function detach(resource:LibraryResourceEntry){setBusy(true);setError('');setNotice('');try{const result=MarketplaceDetachResult.parse(await api('/api/library-marketplace/resources/'+resource.id+'/detach',{}));await Promise.all(['library-resources','library-market-items','library-market-sources'].map(key=>cache.invalidateQueries({queryKey:[key]})));setNotice(`${resource.name} 마켓플레이스 관리를 해제했습니다. 불변 버전은 유지되며 ${result.boundProfiles}개 프로필 바인딩이 계속 참조합니다.`);}catch(reason){setError(reason instanceof Error?reason.message:'관리 해제 실패');}finally{setBusy(false);}}
  function toggleBinding(id:string,hash:string,checked:boolean){setBindings(current=>{const next={...current};if(checked)next[id]=hash;else delete next[id];return next;});}
- return <Shell title="라이브러리" actions={<button type="button" onClick={startNew} disabled={busy}>새 자원 등록</button>}>
+ const views=[['resources','자원','library'],['marketplace','마켓플레이스','download'],['workshop','스킬 워크숍','tools-skills']] as const;
+ const sidebar=<MacSourceList label="라이브러리 보기" selected={tab} onSelect={value=>switchTab(value as typeof tab)} tabs={{id:key=>'library-tab-'+key,panel:key=>'library-panel-'+key}}
+  groups={[{id:'library',items:views.map(([key,label,icon])=>({id:key,label,icon:<DesktopIcon name={icon} size={16}/>}))}]}/>;
+ return <MacWindow title="라이브러리" subtitle={views.find(([key])=>key===tab)?.[1]} toolbar={<button type="button" onClick={startNew} disabled={busy}>새 자원 등록</button>} sidebar={sidebar} sidebarLabel="라이브러리 사이드바">
   <div className="library-page">
-  <div role="tablist" aria-label="라이브러리 보기" className="library-tabs">
-   <button type="button" role="tab" id="library-tab-resources" aria-controls="library-panel-resources" aria-selected={tab==='resources'} onClick={()=>switchTab('resources')}>자원</button>
-   <button type="button" role="tab" id="library-tab-marketplace" aria-controls="library-panel-marketplace" aria-selected={tab==='marketplace'} onClick={()=>switchTab('marketplace')}>마켓플레이스</button>
-   <button type="button" role="tab" id="library-tab-workshop" aria-controls="library-panel-workshop" aria-selected={tab==='workshop'} onClick={()=>switchTab('workshop')}>스킬 워크숍</button>
-  </div>
   {tab!=='resources'?<>{marketError&&<p role="alert" className="error">{marketError}</p>}{marketNotice&&<p role="status">{marketNotice}</p>}</>:<>{error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}</>}
   {tab==='workshop'?<div role="tabpanel" id="library-panel-workshop" aria-labelledby="library-tab-workshop"><SkillWorkshopPanel onError={setMarketError} onNotice={setMarketNotice}/></div>:tab==='marketplace'?<div role="tabpanel" id="library-panel-marketplace" aria-labelledby="library-tab-marketplace"><LibraryMarketplace onError={setMarketError} onNotice={setMarketNotice}/></div>:<div role="tabpanel" id="library-panel-resources" aria-labelledby="library-tab-resources">
   <p>도구·스킬·프롬프트·템플릿을 검토한 뒤 불변 버전으로 발행합니다. 새 버전은 에이전트 프로필에 명시적으로 연결해야 하며, 실행 중 작업이나 기존 세션은 바뀌지 않습니다. 마켓플레이스에서 가져온 자원도 같은 규칙을 따릅니다.</p>
@@ -103,5 +102,5 @@ export function LibraryPage(){
   </section>
   </div>}
   </div>
- </Shell>;
+ </MacWindow>;
 }

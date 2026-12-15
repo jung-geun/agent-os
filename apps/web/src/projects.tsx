@@ -3,7 +3,8 @@ import {useNavigate} from 'react-router';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {ProjectList,projectLimits,type ProjectSummary} from '@agent-os/contracts/projects';
 import {api} from './api.ts';
-import {Shell} from './shell.tsx';
+import {MacSearchField,MacSourceList,MacWindow,MacEmptyState} from './mac-app/index.ts';
+import {DesktopIcon} from './desktop-icons.tsx';
 import {requestChatSession} from './agent-chat-open.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {ago,runLabel,stateLabel,statusLine,usd} from './projects-model.ts';
@@ -26,11 +27,20 @@ export function discordLine(item:Pick<ProjectSummary,'discord'>):string{
  return '채널 '+link.channelId+' · '+(link.forumId?'작업 포럼 '+link.forumId:link.forumProblem?forumProblems[link.forumProblem]:'작업 포럼 확인 중');
 }
 
+type ProjectFilter='all'|'active'|'paused'|'archived';
+const filterLabels:Record<ProjectFilter,string>={all:'모든 프로젝트',active:'활성',paused:'일시정지',archived:'보관됨'};
+const filterIcons={all:'projects',active:'refresh',paused:'stop',archived:'folder'} as const;
 export function ProjectsPage(){
  const list=useQuery({queryKey:projectsKey,queryFn:async()=>ProjectList.parse(await api('/api/projects')),refetchInterval:15_000});
  const [creating,setCreating]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
- const data=list.data,shown=data?.items.filter(item=>item.state!=='archived')??[],archived=data?.items.filter(item=>item.state==='archived')??[];
- return <Shell title="프로젝트" actions={<button type="button" onClick={()=>setCreating(value=>!value)} aria-expanded={creating}>{creating?'만들기 닫기':'새 프로젝트'}</button>}><div className="projects">
+ const [filter,setFilter]=useState<ProjectFilter>('all'),[search,setSearch]=useState('');
+ const data=list.data,needle=search.trim().toLocaleLowerCase();
+ const matches=(item:ProjectSummary)=>!needle||[item.name,item.slug,item.workDir].some(value=>value?.toLocaleLowerCase().includes(needle));
+ const count=(state:ProjectFilter)=>data?state==='all'?data.items.length:data.items.filter(item=>item.state===state).length:undefined;
+ const shown=data?.items.filter(item=>(filter==='all'?item.state!=='archived':item.state===filter)&&matches(item))??[],archived=filter==='all'?data?.items.filter(item=>item.state==='archived'&&matches(item))??[]:[];
+ const sidebar=<MacSourceList selected={filter} onSelect={key=>setFilter(key as ProjectFilter)} groups={[{id:'projects',title:'보기',items:(Object.keys(filterLabels) as ProjectFilter[]).map(key=>({id:key,label:filterLabels[key],icon:<DesktopIcon name={filterIcons[key]} size={16}/>,badge:count(key)}))}]}/>;
+ const toolbar=<><MacSearchField label="프로젝트 검색" placeholder="이름·slug·폴더 검색" value={search} onChange={setSearch}/><button type="button" onClick={()=>setCreating(value=>!value)} aria-expanded={creating}>{creating?'만들기 닫기':'새 프로젝트'}</button></>;
+ return <MacWindow title="프로젝트" subtitle={filter==='all'?undefined:filterLabels[filter]} toolbar={toolbar} sidebar={sidebar} sidebarLabel="프로젝트 보기"><div className="projects">
   <p className="projects-intro">프로젝트마다 상주하는 태스크 오케스트레이터가 목표를 이끌고 작업자(하위 에이전트)에게 일을 나눠 줍니다. 메인 대화에서 "프로젝트에 맡겨줘"라고 하면 메인 에이전트가 하달하고, 결과는 그 대화로 돌아옵니다. 비용은 API 환산 금액으로 표시만 합니다.</p>
   {data&&<p className="projects-settings muted">{data.settings.enabled?'새 일 받는 중':'꺼짐 (projects.enabled)'} · 작업자 최대 {data.settings.maxWorkers}개 · 오케스트레이터 {data.settings.tier} 등급 · 메인 대화 {data.settings.mainTier==='heavy'?'heavy 등급':'기본 모델'}</p>}
   {notice&&<p role="status" className="projects-notice">{notice}</p>}
@@ -38,11 +48,12 @@ export function ProjectsPage(){
   {creating&&<CreateForm onDone={name=>{setCreating(false);setError('');setNotice('프로젝트 "'+name+'"를 만들었습니다.');}} onError={value=>{setNotice('');setError(value);}}/>}
   {list.error?<p role="alert" className="error">{message(list.error)}</p>:!data?<p role="status">불러오는 중…</p>
    :!data.items.length?<p className="empty">아직 프로젝트가 없습니다. 오래 이어질 일을 "새 프로젝트"로 만들거나 메인 대화에서 에이전트에게 만들어 달라고 하세요.</p>
+   :!shown.length&&!archived.length?<MacEmptyState icon="projects" title={needle?'"'+search.trim()+'"와 맞는 프로젝트가 없습니다':filterLabels[filter]+' 프로젝트가 없습니다'}>{needle?'검색어를 바꾸거나 지워 보세요.':'왼쪽에서 다른 보기를 고르세요.'}</MacEmptyState>
    :<>
-    <ul className="projects-list" aria-label="프로젝트 목록">{shown.map(item=><ProjectCard key={item.id} item={item} onNotice={value=>{setError('');setNotice(value);}} onError={value=>{setNotice('');setError(value);}}/>)}</ul>
+    {shown.length>0&&<ul className="projects-list" aria-label="프로젝트 목록">{shown.map(item=><ProjectCard key={item.id} item={item} onNotice={value=>{setError('');setNotice(value);}} onError={value=>{setNotice('');setError(value);}}/>)}</ul>}
     {archived.length>0&&<details className="projects-archived"><summary>보관된 프로젝트 {archived.length}개</summary><ul className="projects-list">{archived.map(item=><ProjectCard key={item.id} item={item} onNotice={setNotice} onError={setError}/>)}</ul></details>}
    </>}
- </div></Shell>;
+ </div></MacWindow>;
 }
 
 function ProjectCard({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text:string)=>void;onError:(text:string)=>void}){

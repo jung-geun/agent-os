@@ -2,7 +2,16 @@ import {useEffect,useState,type ReactNode} from 'react';
 import {useQueryClient} from '@tanstack/react-query';
 import {Link} from 'react-router';
 import type {AgentProfile,RunState} from '@agent-os/contracts';
+import {MacSourceList} from './mac-app/index.ts';
+import {DesktopIcon} from './desktop-icons.tsx';
 import './agents.css';
+/** The 서브 에이전트 window's sidebar (mac-app source list): the sub-agent list and the routines, each its own route. */
+export function SubagentSidebar({current}:{current:'agents'|'routines'}){
+ return <MacSourceList label="서브 에이전트 보기" selected={current} groups={[{id:'subagents',items:[
+  {id:'agents',label:'서브 에이전트',to:'/agents',icon:<DesktopIcon name="agents" size={16}/>},
+  {id:'routines',label:'루틴',to:'/agents/routines',icon:<DesktopIcon name="automations" size={16}/>},
+ ]}]}/>;
+}
 
 export interface AgentRecord {id:string;name:string;harness:'pi'|'claude'|'codex';profile_version:number;retention:'persistent'|'ephemeral';lifecycle:string;workspace_id:string;workspace_state:string;sandbox_id:string|null;active_run_id:string|null;active_state?:string|null;sandbox_state?:string|null;last_heartbeat_at?:string|null;owner_root_run_id?:string|null;created_by:string;spawned?:boolean;created_by_actor?:string|null;caller_agent_id?:string|null;caller_agent_name?:string|null;run_count?:number;last_completed_at?:string|null}
 export interface SessionRecord {id:string;agent_id:string;profile_version:number;harness:string;native_session_id:string|null;state:'open'|'closed';created_at:string}

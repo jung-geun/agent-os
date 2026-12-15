@@ -155,10 +155,10 @@ function LauncherRunning({windows,activeId,activate,closeWindow,close}:LauncherO
 
 interface SearchDestination {key:string;app:WebAppId;title:string;detail:string;icon:DesktopIconName;tone:string;path?:string}
 /** Every control-panel tile is searchable; the registry is the single source, so new settings appear here automatically. */
-const settingsDestinations:SearchDestination[]=controlPanelItems.map(item=>({key:'settings-'+item.id,app:applicationForPath(item.path)??'control-panel',title:item.title,detail:'제어판 · '+item.group+' · '+item.summary,icon:item.icon,tone:'slate',path:item.path}));
+const settingsDestinations:SearchDestination[]=controlPanelItems.map(item=>({key:'settings-'+item.id,app:applicationForPath(item.path)??'control-panel',title:item.title,detail:'설정 · '+item.group+' · '+item.summary,icon:item.icon,tone:'slate',path:item.path}));
 /** Agent Vault's two areas are searchable by the names of the windows it replaced (메모리, 지식). */
 const vaultDestinations:SearchDestination[]=([['memory','기억 · 메모리','Agent Vault · 메인 에이전트가 관리하는 공유 기억·위키'],['knowledge','지식','Agent Vault · Obsidian 지식 검색·기록·온톨로지·색인']] as const).map(([tab,title,detail])=>({key:'vault-'+tab,app:'agent-vault',title,detail,icon:'agent-vault',tone:application('agent-vault').tone,path:'/vault?tab='+tab}));
-const searchDestinations:SearchDestination[]=[...launcherApps.map(app=>({key:app.id,app:app.id,title:app.title,detail:app.group+' · 앱',icon:app.icon,tone:app.tone})),...vaultDestinations,...settingsDestinations];
+const searchDestinations:SearchDestination[]=[...launcherApps.map(app=>({key:app.id,app:app.id,title:app.title,detail:app.group+' · 앱'+(app.id==='control-panel'?' · 시스템 설정 (예전 이름: 제어판)':''),icon:app.icon,tone:app.tone})),...vaultDestinations,...settingsDestinations];
 export function DesktopSpotlight({openApp}:{openApp:OpenApp}){
  const id=useId(),dialog=useRef<HTMLDialogElement>(null),input=useRef<HTMLInputElement>(null),previousFocus=useRef<HTMLElement|null>(null);
  const [query,setQuery]=useState(''),[selected,setSelected]=useState(0);

@@ -1,4 +1,4 @@
-/* 제어판 → 관측성 (metrics-settings.tsx). */
+/* 설정 → 관측성 (metrics-settings.tsx). */
 .metrics-section{margin-top:22px;padding-top:14px;border-top:1px solid var(--border)}
 .metrics-section>h3{margin:0 0 8px}
 .metrics-form{display:grid;gap:10px;max-width:640px;margin-top:10px}

@@ -1,4 +1,4 @@
-/* 제어판 → 원격 VM (remote-vm.tsx). Shared tokens only (--accent, --border, --surface, --muted, --error, --focus); every row wraps so a
+/* 설정 → 원격 VM (remote-vm.tsx). Shared tokens only (--accent, --border, --surface, --muted, --error, --focus); every row wraps so a
    420px window never scrolls sideways. */
 .rvm{display:grid;gap:12px;max-width:860px;min-width:0}
 .rvm *{box-sizing:border-box}

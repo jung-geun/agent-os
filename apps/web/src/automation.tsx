@@ -1,9 +1,9 @@
-import {useId,useState,type FormEvent,type KeyboardEvent} from 'react';
+import {useId,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import type {AutomationList,AutomationView} from '@agent-os/contracts/automation';
 import {api} from './api.ts';
 import {ErrorNotice} from './agent-ui.tsx';
-import {Shell} from './shell.tsx';
+import {MacSourceList,MacWindow} from './mac-app/index.ts';
 import {AutomationEditor,formatAt} from './automation-editor.tsx';
 import {HistoryList,ItemHistory,StatusBadge} from './automation-history.tsx';
 import {actionText,bodyOf,draftOf,emptyDraft,notifyText,triggerText,type Draft,type TriggerKind} from './automation-model.ts';
@@ -38,11 +38,6 @@ export function AutomationsPage(){
   setBusy(true);setError(null);setNotice('');
   try{await work();setNotice(done);await refresh();return true;}catch(failure){setError(failure);return false;}finally{setBusy(false);}
  };
- const keys=(event:KeyboardEvent<HTMLDivElement>)=>{
-  const index=tabs.findIndex(item=>item.key===tab),step=event.key==='ArrowRight'?1:event.key==='ArrowLeft'?-1:0;
-  if(!step)return;
-  event.preventDefault();const next=tabs[(index+step+tabs.length)%tabs.length]!;setTab(next.key);document.getElementById(base+next.key)?.focus();
- };
  const all=list.data?.items??[];
  const origin=list.data?.publicOrigin??window.location.origin;
  const items=all.filter(item=>item.trigger.type===tab);
@@ -62,11 +57,10 @@ export function AutomationsPage(){
   if(ok)setDraft(null);
  };
  const changeTab=(next:Tab)=>{setTab(next);if(draft&&next!=='history'&&tabOfKind(draft.kind)!==next)setDraft(null);};
- return <Shell title="자동화" actions={tab!=='history'&&<button type="button" onClick={()=>{setDraft(emptyDraft(kind,timezone));setProblem('');setNotice('');}}>{newLabels[tab]}</button>}><div className="automation">
+ const sidebar=<MacSourceList label="자동화 구분" selected={tab} onSelect={value=>changeTab(value as Tab)} tabs={{id:key=>base+key,panel:()=>base+'panel'}}
+  groups={[{id:'tabs',items:tabs.map(item=>({id:item.key,label:item.label}))}]}/>;
+ return <MacWindow title="자동화" subtitle={tabs.find(item=>item.key===tab)?.label} toolbar={tab!=='history'&&<button type="button" onClick={()=>{setDraft(emptyDraft(kind,timezone));setProblem('');setNotice('');}}>{newLabels[tab]}</button>} sidebar={sidebar} sidebarLabel="자동화 사이드바"><div className="automation">
   <p className="automation-intro">훅은 업그레이드·에이전트 실행·시스템 상태 같은 사건이 조건에 맞을 때, 크론은 정해진 시각에, 웹훅은 외부 서비스가 주소로 요청을 보낼 때 에이전트 작업·명령·웹훅을 자동으로 실행합니다. 자동화가 시작한 실행이 만든 사건은 한 번만 다른 훅을 깨웁니다.</p>
-  <div className="tabs automation-tabs" role="tablist" aria-label="자동화 구분" onKeyDown={keys}>
-   {tabs.map(item=><button key={item.key} id={base+item.key} type="button" role="tab" aria-selected={tab===item.key} aria-controls={base+'panel'} tabIndex={tab===item.key?0:-1} onClick={()=>changeTab(item.key)}>{item.label}</button>)}
-  </div>
   <ErrorNotice error={list.error??error}/>{notice&&<p role="status" className="automation-notice">{notice}</p>}
   <div role="tabpanel" id={base+'panel'} aria-labelledby={base+tab}>
    {issued&&<IssuedSecretNotice issued={issued} origin={origin} onClose={()=>setIssued(null)}/>}
@@ -84,7 +78,7 @@ export function AutomationsPage(){
       onDelete={()=>{if(window.confirm('"'+item.name+'" 자동화를 삭제할까요? 실행 기록도 함께 지워집니다.'))void act(()=>api('/api/automations/'+item.id,undefined,'DELETE'),'삭제했습니다.');}}/>)}</ul>
    :<p className="empty">{emptyLabels[tab]}</p>}
   </div>
- </div></Shell>;
+ </div></MacWindow>;
 }
 
 function Row({item,busy,open,timezone,origin,onToggle,onRun,onEdit,onHistory,onDelete}:{item:AutomationView;busy:boolean;open:boolean;timezone:string;origin:string;onToggle:()=>void;onRun:()=>void;onEdit:()=>void;onHistory:()=>void;onDelete:()=>void}){

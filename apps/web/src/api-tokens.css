@@ -1,4 +1,4 @@
-/* 제어판 → API 토큰 (api-tokens.tsx). */
+/* 설정 → API 토큰 (api-tokens.tsx). */
 .api-token-section{margin-top:22px;padding-top:14px;border-top:1px solid var(--border)}
 .api-token-section>h3{margin:0 0 8px}
 .api-token-risk{margin:10px 0;padding:10px 14px;border:1px solid #e2c98f;border-radius:8px;background:#fdf8ec;color:#3f3418;line-height:1.55}

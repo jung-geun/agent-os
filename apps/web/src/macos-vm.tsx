@@ -2,7 +2,7 @@ import {useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {VzSandboxList,type VzSandboxStatus,type VzLease} from '@agent-os/contracts/vz-sandbox';
 import {api} from './api.ts';
-import {Shell} from './shell.tsx';
+import {MacWindow} from './mac-app/index.ts';
 import {BaseSetupPanel} from './computer-base-setup.tsx';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import './macos-vm.css';
@@ -13,7 +13,7 @@ const states:Record<string,string>={stopped:'중지됨',starting:'시작 중',ru
 const errorText=(error:unknown)=>error instanceof Error?error.message:'요청을 완료하지 못했습니다.';
 export function MacosVmPage(){
  const agent=useWebDesktop()?.agent??false;
- return <Shell title="컴퓨터 설정">{agent?<p>필요한 컴퓨터는 승인된 도구의 provision으로 준비하고 start로 시작하세요. 기본 컴퓨터 준비 확인·임의 할당·권한 회수는 소유자만 관리합니다.</p>:<ComputerManager/>}</Shell>;
+ return <MacWindow title="컴퓨터 설정">{agent?<p>필요한 컴퓨터는 승인된 도구의 provision으로 준비하고 start로 시작하세요. 기본 컴퓨터 준비 확인·임의 할당·권한 회수는 소유자만 관리합니다.</p>:<ComputerManager/>}</MacWindow>;
 }
 function ComputerManager(){
  const desktop=useWebDesktop(),cache=useQueryClient();

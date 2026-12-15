@@ -11,13 +11,13 @@
 
 | 화면 | 경로 | 근거 |
 |---|---|---|
-| 웹 | 제어판 → "AgentOS 설정" (불리언=스위치, 고정 목록=선택, 범위=숫자, 그 밖 JSON) | `apps/web/src/control-panel-items.tsx:47`, `apps/web/src/agentos-settings-page.tsx:6-30`(`kindOf`), 라우트 `apps/control/src/agentos-settings-routes.ts:48-49` |
+| 웹 | 설정 → "AgentOS 설정" (불리언=스위치, 고정 목록=선택, 범위=숫자, 그 밖 JSON) | `apps/web/src/control-panel-items.tsx:47`, `apps/web/src/agentos-settings-page.tsx:6-30`(`kindOf`), 라우트 `apps/control/src/agentos-settings-routes.ts:48-49` |
 | TUI / CLI | `agentos tui settings`, `agentos settings list/get/set KEY VALUE [--confirm]` | `scripts/agentos-cli/tui-screens.ts:144-170`(편집·확인 모달 157-167행), `scripts/agentos-cli/args.ts:102-111`, 서버 `apps/control/src/cli-routes.ts:142-147` → `AgentOSSettings.ownerSet`(`agentos-settings.ts:387`) |
 | 채팅(에이전트) | `agentos_settings` 도구 list/get/set/history | `apps/control/src/agentos-settings-tool.ts:29-47` → `AgentOSSettings.set`(`agentos-settings.ts:417`) |
 
 권한·안전장치도 이미 있다: `who:'manager'|'owner'`(`:90`, 관리자 판정 `:166-179`), 잠금 위험 값은 `risk` → `confirm:true` 필요(`:97`, `:422-423`; 도구 설명은 "ask_user로 소유자 동의 후"), 요청 중인 런을 끊을 변경은 런이 끝난 뒤 예약 적용(`defer/settle` `:98-104`), 모든 변경 감사(`:79-84`), 비밀은 설정됨/없음만(`:306-315`).
 
-**안 된 것:** 카탈로그 **밖**의 설정들. 각 앱·제어판 페이지가 자기 라우트로 직접 저장하고(아래 §2.2), TUI·채팅 경로가 없다.
+**안 된 것:** 카탈로그 **밖**의 설정들. 각 앱·설정 페이지가 자기 라우트로 직접 저장하고(아래 §2.2), TUI·채팅 경로가 없다.
 
 ## 2. 인벤토리
 
@@ -62,7 +62,7 @@
 
 | 설정·기능 | 웹 | TUI | 채팅 | 근거(웹 라우트 / 화면) | 제안 등급 |
 |---|---|---|---|---|---|
-| AI 프로바이더 연결 추가·로그인·삭제 | ✓ | △ `agentos model add`(API 키 파일만) | ✗ | 제어판 `control-panel-items.tsx:45`, `scripts/agentos-cli/model-connect.ts:6-15` | 추가=A(자격 증명), 삭제=C, 키 값=S |
+| AI 프로바이더 연결 추가·로그인·삭제 | ✓ | △ `agentos model add`(API 키 파일만) | ✗ | 설정 `control-panel-items.tsx:45`, `scripts/agentos-cli/model-connect.ts:6-15` | 추가=A(자격 증명), 삭제=C, 키 값=S |
 | 서브 실행 한도(동시 run·sandbox·CPU·메모리) | ✓ | ✗ | ✗ | `PUT /api/settings/limits` `settings.ts:30`, `control-panel-items.tsx:46` | 늘리기 C(비용·자원), 줄이기 N |
 | 실행 환경(플랫폼·데이터 루트·origin) | R | R(`agentos status/edition`) | ✗ | `control-panel-items.tsx:48` | 읽기 전용 → 카탈로그에 R 행 |
 | MCP 서버 추가·수정·켜기·도구별 정책 | ✓ | ✗ | ✗(호출 승인만) | `mcp-servers.ts:167-170`, `control-panel-items.tsx:49` | 추가·명령 변경=A(코드 실행), 끄기 N, 정책 완화 A |

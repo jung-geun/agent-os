@@ -18,7 +18,7 @@ const fields:{field:keyof Limits;min:number;max:number;text:string;grow:string}[
 export function limitsSettingRows(source:LimitsSource):SettingRow[]{
  return fields.map(item=>({
   key:'limits.'+item.field,group:'실행 한도',
-  description:item.text+'. 새 작업부터 적용됩니다(웹 제어판 "실행 한도"와 같은 값).',
+  description:item.text+'. 새 작업부터 적용됩니다(웹 설정 "실행 한도"와 같은 값).',
   values:item.min+' ~ '+item.max+' (정수)',who:'manager' as const,
   read:async()=>(await source.get())[item.field],
   parse:(input:unknown)=>rowInt(input,item.min,item.max),

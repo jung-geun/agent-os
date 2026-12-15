@@ -39,8 +39,8 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
   {window:'task-console-'+view,kind:'inconsistent-padding',reason:'The agent chat with a side panel view open fills the window edge to edge, like task-console.'},
  ]),
  ...['task-console-resume','task-console-resume-note'].map(window=>({window,kind:'inconsistent-button',text:/^3\dpx 13px r8px$/,reason:'"이어서 진행" is a compact action inside a chat message (like the chat\'s own 30–36px controls), not a page action button; the messenger layout has no page buttons it could match.'})),
- {window:'resource-monitor',kind:'inconsistent-heading',text:/^12px\//,reason:'The overview opens with metric tiles whose 12px captions (CPU, memory, disk…) label a number, like the menu bar widget; the 16px domain headings follow below.'},
- {window:'control-panel',kind:'inconsistent-heading',text:/^13px\//,reason:'The control panel home groups its tiles under small category captions (System Settings style); they label a tile grid, they are not section headings.'},
+ {window:'vault-search',kind:'inconsistent-secondary',text:/^36px 14px r5px$/,reason:'The search tab\'s first secondary button is the note reader\'s compact action strip (편집 · 덧붙이기 · 연결 보기, 36px); the window\'s own 42px 새로고침 moved into the mac-app toolbar as an icon button, so it no longer stands in for the window.'},
+ {window:'resource-monitor-overview',kind:'inconsistent-heading',text:/^12px\//,reason:'The overview opens with metric tiles whose 12px captions (CPU, memory, disk…) label a number, like the menu bar widget; the 16px domain headings follow below.'},
 ];
 
 /** Runs in the page: every check over the window content, returning plain findings. */

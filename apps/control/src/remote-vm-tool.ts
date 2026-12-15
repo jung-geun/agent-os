@@ -29,7 +29,7 @@ const need=(value:string|undefined,name:string,hint:string)=>{if(!value)throw ne
 
 export function connectionText(result:RemoteVmAgentConnectResult|{state:'failed';reason:string}){
  if(result.state==='connected')return result.already?'SSH 호스트로 이미 등록되어 있습니다: 별칭 '+result.host.alias:'SSH 호스트로 등록했습니다: 별칭 '+result.host.alias+' ('+result.user+'@'+result.address+', 호스트 키 '+result.host.fingerprint+', 콘솔 출력으로 확인해 고정). SSH 도구에서 이 별칭을 쓰세요 (명령마다 소유자 승인 필요).';
- if(result.state==='needs_confirmation')return '호스트 키 지문 확인이 필요합니다: '+result.reason+' 서버가 제시한 지문: '+result.keys.map(key=>key.type+' '+key.fingerprint).join(', ')+'. 지문을 직접 고정할 수 없습니다. 소유자나 Discord 관리자에게 Discord 확인 카드(또는 웹 콘솔 제어판 → 원격 VM → 연결)에서 지문을 확인해 달라고 하세요. 확인되면 SSH 호스트로 등록되고, 그 전에 콘솔 출력에 키가 나타나면 connect로 다시 시도해도 됩니다.';
+ if(result.state==='needs_confirmation')return '호스트 키 지문 확인이 필요합니다: '+result.reason+' 서버가 제시한 지문: '+result.keys.map(key=>key.type+' '+key.fingerprint).join(', ')+'. 지문을 직접 고정할 수 없습니다. 소유자나 Discord 관리자에게 Discord 확인 카드(또는 웹 콘솔 설정 → 원격 VM → 연결)에서 지문을 확인해 달라고 하세요. 확인되면 SSH 호스트로 등록되고, 그 전에 콘솔 출력에 키가 나타나면 connect로 다시 시도해도 됩니다.';
  if(result.state==='booting')return '아직 부팅 중입니다: '+result.reason;
  return '연결 시도 실패: '+result.reason;
 }
@@ -53,14 +53,14 @@ export function remoteVmTool(service:RemoteVmService,actor:RemoteVmAgentActor={k
    const input=RemoteVmToolInput.parse(args);
    if(input.action==='list'){
     const accounts=await service.agentList(input.account);
-    if(!accounts.length)return text('연결된 클라우드 계정이 없습니다. 소유자가 웹 콘솔(제어판 → 원격 VM)에서 계정을 추가해야 합니다.');
+    if(!accounts.length)return text('연결된 클라우드 계정이 없습니다. 소유자가 웹 콘솔(설정 → 원격 VM)에서 계정을 추가해야 합니다.');
     return text(accounts.map(item=>'# '+item.account+' ('+item.provider+')\n'+(item.error?'오류: '+item.error:item.vms!.length?item.vms!.map(line).join('\n'):'(VM 없음)')).join('\n\n'));
    }
    if(input.action==='options'){
     const result=await service.agentOptions(input.account),manage=result.agentManage;
     const head='# '+result.account+' ('+result.provider+')\n에이전트 VM 관리: '+(manage.enabled?'켜짐':'꺼짐')+' · 에이전트 VM '+result.agentCreated+'/'+manage.maxVms+'대 · AgentOS 전체 '+result.created+'/'+result.maxCreated+'대'
      +' · 허용 크기: '+(manage.allowedSizes.length?manage.allowedSizes.join(', '):'전부')+' · 자동 삭제: '+(manage.autoDeleteHours?manage.autoDeleteHours+'시간 뒤':'없음');
-    if(!result.enabled)return text(head+'\n이 계정에서는 VM을 만들거나 지울 수 없습니다. 필요하면 소유자나 Discord 관리자에게 켜 달라고 요청하세요 (관리자가 요청한 실행이면 agentos_settings remoteVm.<계정 id>.agentManage, 켜기는 ask_user로 확인 후 confirm:true; 웹 콘솔 제어판 → 원격 VM → 계정 카드에서도 됩니다).');
+    if(!result.enabled)return text(head+'\n이 계정에서는 VM을 만들거나 지울 수 없습니다. 필요하면 소유자나 Discord 관리자에게 켜 달라고 요청하세요 (관리자가 요청한 실행이면 agentos_settings remoteVm.<계정 id>.agentManage, 켜기는 ask_user로 확인 후 confirm:true; 웹 콘솔 설정 → 원격 VM → 계정 카드에서도 됩니다).');
     return text([head,
      '기본 SSH 허용 CIDR: '+(result.defaultSshCidrs.length?result.defaultSshCidrs.join(', '):'(확인 못 함: create에 sshCidr를 직접 주세요)')+(result.sshNote?'\n'+result.sshNote:'')+'\n플로팅 IP 연결: '+(manage.allowFloatingIp?'허용 (create의 floatingIp:true 또는 attach_floating_ip)':'꺼짐 (소유자·관리자가 agentManage의 allowFloatingIp를 켜야 함)'),
      '기본 디스크: '+result.defaultDiskGb+'GB · '+result.loginUserNote,

@@ -137,7 +137,7 @@ export class LlmRouter{
     const found=this.direct(allowed,option)??this.globbed(allowed,option);
     if(found)return {requested:name,...found,alias:name};
    }
-   throw new RouteError(404,'별칭 "'+name.slice(0,80)+'"('+target.slice(0,200)+')에 맞는 API 키 연결 모델이 없습니다. 제어판 → API 토큰 → 라우터에서 별칭을 확인하세요.','not_found_error','model_not_found','model');
+   throw new RouteError(404,'별칭 "'+name.slice(0,80)+'"('+target.slice(0,200)+')에 맞는 API 키 연결 모델이 없습니다. 설정 → API 토큰 → 라우터에서 별칭을 확인하세요.','not_found_error','model_not_found','model');
   }
   if(blocked.some(item=>item.modelId===name||(name.includes('/')&&item.modelId===name.slice(name.indexOf('/')+1))))throw subscriptionRefusal();
   throw this.missing(name);

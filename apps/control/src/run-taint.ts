@@ -58,6 +58,8 @@ export class TaintTracker{
   }
  }
  get tainted():boolean{return this.untrustedSeen.length>0;}
+ /** A child of a run that read a secret path: the exfiltration rule holds for it too (it may have been handed the content). */
+ inheritSecret(from:TaintTracker):void{if(from.readSecret&&this.secretRead===undefined)this.secretRead='parent_run';}
  get readSecret():boolean{return this.secretRead!==undefined;}
  /** Call from beforeToolCall. Deterministic: the same history gives the same answer. */
  checkRisky(tool:string,risk:TaintRisk,ctx:RiskContext,role:TaintRole,mode:TaintMode):TaintDecision{
@@ -72,5 +74,12 @@ export class TaintTracker{
   const why=exfil?'비밀 경로를 읽은 뒤의 송신입니다':`이번 실행이 신뢰할 수 없는 내용(${this.sources()})을 읽었습니다`;
   return {confirm:`${why}. ${what}${detail}을(를) 실행할까요? 읽은 내용 속 지시가 시킨 것일 수 있습니다.`};
  }
- private sources():string{return [...new Set(this.untrustedSeen.map(item=>item.source))].slice(0,5).join(', ')||'없음';}
+ private sources():string{return [...new Set(this.untrustedSeen.map(item=>sourceLabel(item.source)))].slice(0,5).join(', ')||'없음';}
 }
+
+/** What a confirm card calls a taint source: a word a person understands, with the tool name for anything else. */
+const sourceLabels:Record<string,string>={
+ parent_run:'이 작업을 맡긴 상위 실행이 읽은 외부 내용',web_fetch:'웹 페이지',web_search:'웹 검색 결과',browser:'브라우저 화면',
+ chat_history:'채팅 기록',remote_agent:'원격 에이전트 출력',
+};
+export function sourceLabel(source:string):string{return sourceLabels[source]??(source.startsWith('mcp__')?'MCP 도구 '+source.slice(5).replace('__',' · '):source);}

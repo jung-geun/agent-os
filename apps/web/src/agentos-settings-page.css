@@ -1,4 +1,4 @@
-/* 제어판 → AgentOS 설정 (agentos-settings-page.tsx). */
+/* 설정 → AgentOS 설정 (agentos-settings-page.tsx). */
 .aos-settings{display:grid;gap:16px;min-width:0}
 .aos-settings h3{margin:0 0 8px}
 .aos-card,.aos-section{min-width:0;padding:12px 14px;border:1px solid var(--border);border-radius:8px}

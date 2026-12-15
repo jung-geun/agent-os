@@ -45,6 +45,8 @@ import {RetiredMainFence} from './retired-main.ts';
 import {assertRetiredMediaSettled} from './retired-media.ts';
 import {ComputeBudgetService} from './compute-budget.ts';
 import {SystemMetricsService,registerSystemMetricsRoutes} from './system-metrics.ts';
+import {TaskManagerService} from './task-manager.ts';
+import {registerTaskManagerRoutes} from './task-manager-routes.ts';
 import {registerSystemMemoryRoutes} from './system-memory.ts';
 import {AgentPrincipalService} from './agent-principal.ts';
 import {ShellService,registerShellRoutes} from './shell.ts';
@@ -387,6 +389,8 @@ discord.connectApprovals(approvals);approvals.start();app.addHook('preClose',asy
 app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await settleShutdown(()=>telegram.close());await settleShutdown(()=>discord.close());await settleShutdown(()=>nativeAgent.close());});
  const compute=new ComputeBudgetService(db,{runtime,shellScreen});
  const metrics=new SystemMetricsService(config,compute);registerSystemMetricsRoutes(app,{metrics,auth});
+ // 작업 관리자 (task-manager.ts): owner-only processes, signals, launch, resources and connections; every route is denied to agents.
+ registerTaskManagerRoutes(app,{taskManager:new TaskManagerService({home:config.home,processSnapshot:()=>metrics.processSnapshot,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}}),auth});
  // Prometheus /metrics and OTLP export (metrics-export.ts): owner session, a metrics token, or a direct loopback scrape.
  const metricsStatusbar=new NativeStatusbarService({db,stats:query=>nativeAgent.stats(query),usages:async()=>(await nativeAgent.sideCommand({message:'/usages'})).usages});
  // Metrics history (metrics-history.ts): a SQLite file of its own under <home>/metrics, recorded every 15 s, shown in 사용량 통계 > 기록.

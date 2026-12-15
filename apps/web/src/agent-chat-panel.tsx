@@ -284,7 +284,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    {view==='context'&&contextView}
    {view==='session'&&sessionView}
    {view==='browser'&&<section className="agent-screen-monitor"><AgentBrowserSurface/></section>}
-   {view==='settings'&&(status?<div className="chat-settings"><StatusStrip status={status}/><SettingsPanel status={status}/><p className="chat-muted chat-side-note">Discord·Telegram·Slack 연결은 <button type="button" className="chat-link-button" disabled={!desktop} onClick={()=>desktop?.openApp('control-panel','/agent-settings/messengers')}>제어판 › 메신저 연결</button>에서 설정합니다.</p><VoicePanel/><UpgradePanel/></div>:<p className="chat-muted chat-side-note">불러오는 중…</p>)}
+   {view==='settings'&&(status?<div className="chat-settings"><StatusStrip status={status}/><SettingsPanel status={status}/><p className="chat-muted chat-side-note">Discord·Telegram·Slack 연결은 <button type="button" className="chat-link-button" disabled={!desktop} onClick={()=>desktop?.openApp('control-panel','/agent-settings/messengers')}>설정 › 메신저 연결</button>에서 설정합니다.</p><VoicePanel/><UpgradePanel/></div>:<p className="chat-muted chat-side-note">불러오는 중…</p>)}
   </div>}
  </aside>;
 }

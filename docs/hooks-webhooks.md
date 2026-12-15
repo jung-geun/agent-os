@@ -5,7 +5,7 @@
 
 ## 켜기
 
-1. 제어판 → **웹훅**에서 "웹훅 수신 켜기"(확인 필요) — 또는 설정 `hooks.enabled`(웹·CLI·채팅 모두, `confirm`).
+1. 설정 → **웹훅**에서 "웹훅 수신 켜기"(확인 필요) — 또는 설정 `hooks.enabled`(웹·CLI·채팅 모두, `confirm`).
 2. "토큰 만들기": 토큰(`aoh_…`)은 **그때 한 번만** 보이고 소유자 비공개 저장소에는 솔트 SHA-256만 남는다. 다시 만들면 이전 토큰은 즉시 무효.
 3. 호출:
 
@@ -26,7 +26,7 @@ curl -i http://127.0.0.1:4310/hooks/wake -H 'x-openclaw-token: aoh_…' -H 'Cont
 - 기본 꺼짐(모든 요청 404). 켜도 토큰 없이는 401. 인증 실패는 클라이언트당 분당 20회를 넘으면 429(`Retry-After`), 루프백도 예외 없음.
 - 토큰은 헤더로만(`Authorization: Bearer` 우선, 없으면 `x-openclaw-token`, `x-agentos-token`도 받음). 쿼리 `?token=`은 OpenClaw처럼 **400으로 거절**(URL 로그에 비밀이 남지 않게).
 - 본문 1 MiB(초과 413), 분당 `hooks.perMinute`(기본 60, 초과 429).
-- **네트워크 범위는 API 토큰과 같은 스위치**(제어판 → API 토큰 → 접속 허용 범위): 이 Mac은 항상, tailnet은 기본 허용, LAN·공개 프록시 등은 소유자가 켜야(꺼져 있으면 403 `network_not_allowed`).
+- **네트워크 범위는 API 토큰과 같은 스위치**(설정 → API 토큰 → 접속 허용 범위): 이 Mac은 항상, tailnet은 기본 허용, LAN·공개 프록시 등은 소유자가 켜야(꺼져 있으면 403 `network_not_allowed`).
 - **페이로드는 신뢰할 수 없는 입력**이다. 에이전트에는 JSON-이스케이프된 `<external_data>` 블록(닫는 태그 위조 불가)으로만 들어가고, 소유자가 쓴 지시는 블록 밖에 둔다. 실행은 자동화 요청자(`automation`, `untrusted` 표식)로 시작:
   - `hooks.toolAccess=chat`(기본): run policy상 **guest** — 도구 없음, 대화만. 프롬프트 인젝션이 와도 부를 도구가 없다.
   - `hooks.toolAccess=system`: 자동화 권한 — 파일·명령·네트워크 도구는 가능, **설정 변경(agentos_settings set)·automation_save·업그레이드·원격 에이전트/VM은 항상 불가**. 켜려면 확인.
@@ -58,7 +58,7 @@ curl -i http://127.0.0.1:4310/hooks/wake -H 'x-openclaw-token: aoh_…' -H 'Cont
 
 ## 매핑 예 (Gmail 푸시 형태)
 
-설정 `hooks.mappings` (JSON) 또는 제어판의 매핑 폼:
+설정 `hooks.mappings` (JSON) 또는 설정 앱의 매핑 폼:
 
 ```json
 [{"id":"gmail","path":"gmail","source":"gmail","action":"agent","forEach":"messages",

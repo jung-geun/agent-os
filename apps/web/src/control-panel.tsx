@@ -1,63 +1,134 @@
-import {useEffect,useRef,type KeyboardEvent} from 'react';
-import {Link,Outlet,useLocation} from 'react-router';
+import {useEffect,useMemo,useRef,useState} from 'react';
+import {Link,Outlet,useLocation,useNavigate} from 'react-router';
+import {useQuery} from '@tanstack/react-query';
+import {api} from './api.ts';
 import {Shell} from './shell.tsx';
 import {DesktopIcon} from './desktop-icons.tsx';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {controlPanelGroups,controlPanelItemForPath,controlPanelItems,type ControlPanelItem} from './control-panel-items.tsx';
+import {MacAppIcon,MacGroup,MacHighlight,MacLinkRow,MacSearchField,MacSourceList,MacWindow,useMacHistory,type MacSourceGroup,type MacTone} from './mac-app/index.ts';
 import './control-panel.css';
 
+/*
+ * 설정 (app id `control-panel`, routes /agent-settings/* and /settings kept for saved windows and links): macOS System Settings.
+ * The sidebar is always there — a search field, the owner's account card, then the items of control-panel-items.tsx by group,
+ * each a coloured rounded icon and its name. The detail pane shows the chosen item under a toolbar with ‹ › and its title. In a
+ * narrow window and in the mobile shell it is iOS Settings: the list is its own screen and an item opens full width with "‹ 설정".
+ */
+export const settingsTitle='설정';
 const home='/agent-settings';
-/** Owner-only window frame for both the tile grid and every tile's detail view. */
-export function ControlPanelLayout(){
- const desktop=useWebDesktop(),location=useLocation(),item=controlPanelItemForPath(location.pathname);
- const detail=useRef<HTMLDivElement>(null),shown=useRef(item?.id);
- // Move focus into a detail only after in-window navigation, never when the window first opens.
- useEffect(()=>{if(item&&shown.current!==item.id)detail.current?.focus({preventScroll:true});shown.current=item?.id;},[item]);
- if(desktop?.agent)return <Shell title="제어판"><p role="status">모델·실행·계정 설정은 소유자 화면에서만 관리합니다.</p></Shell>;
- return <Shell title={item?item.title+' · 제어판':'제어판'}><div className="settings-page agent-settings-page control-panel">
-  {item&&<div className="control-panel-trail">
-   <Link className="control-panel-back" to={home} state={{focus:item.id}}><DesktopIcon name="back" size={16}/>모든 설정</Link>
-   <nav aria-label="제어판 경로"><ol className="control-panel-breadcrumb"><li><Link to={home} state={{focus:item.id}}>제어판</Link></li><li>{item.group}</li><li aria-current="page">{item.title}</li></ol></nav>
-  </div>}
-  {item?<div ref={detail} tabIndex={-1} className="control-panel-detail" aria-label={item.title+' 설정'} role="region"><Outlet/></div>:<Outlet/>}
- </div></Shell>;
+/** Icon colour per item (System Settings style); an item without one is grey. */
+const tones:Readonly<Record<string,MacTone>>={
+ 'model-connections':'purple',execution:'orange','agentos-settings':'graphite',environment:'gray',update:'blue',plugins:'indigo','mcp-servers':'teal',
+ 'tools-skills':'orange','web-search':'blue',metrics:'green',messengers:'green','api-tokens':'graphite',feeds:'orange',webhooks:'pink',
+ 'login-security':'red','macos-vm':'gray','remote-vm':'teal',vault:'purple',mcp:'indigo',account:'blue','remote-access':'blue','host-tools':'graphite',
+ appearance:'graphite','source-dev':'brown',
+};
+/** Icon per item where a more specific glyph than the registry's exists. */
+const icons:Readonly<Partial<Record<string,ControlPanelItem['icon']>>>={
+ 'agentos-settings':'control-panel',plugins:'launcher','web-search':'search',metrics:'usage-stats',messengers:'task-console',feeds:'document',
+ webhooks:'automations','remote-access':'external-agents','remote-vm':'desktop',mcp:'agent-vault','mcp-servers':'tools-skills',update:'refresh',
+};
+/** Setting keys and other words an item answers to in the search field, besides its name and summary. */
+const keywords:Readonly<Record<string,string>>={
+ 'model-connections':'claude chatgpt codex anthropic openai gemini openrouter api key 구독 로그인 모델 연결 providers',
+ execution:'limits limits.maxRuns maxSandboxes cpu memory 메모리 동시 위임',
+ 'agentos-settings':'agentos_settings turn 턴 작업 구간 agent channel browser 카탈로그',
+ environment:'env env.platform origin 데이터 루트 플랫폼',
+ update:'update update.channel update.auto upgrade.autoRelease npm 버전 릴리스 agent-update',
+ plugins:'plugin plugins 개발 모드 권한',
+ 'mcp-servers':'mcp server stdio http 도구 연결 테스트',
+ 'web-search':'webSearch web_search gemini perplexity openai claude brave 검색 백엔드',
+ metrics:'metrics prometheus otlp 스크래핑 토큰 opentelemetry',
+ messengers:'discord telegram slack 봇 페어링 채널 포럼',
+ 'api-tokens':'openai /v1 compat 토큰 라우터 tailnet',
+ feeds:'rss atom feed 피드 구독',
+ webhooks:'hooks hooks.enabled hooks.* openclaw wake 웹훅 매핑',
+ 'login-security':'otp passkey 패스키 2fa 2차 인증 세션 기기',
+ 'macos-vm':'vm 가상 컴퓨터 이미지',
+ 'remote-vm':'remoteVm aws gcp openstack ssh 클라우드',
+ vault:'obsidian AGENT_OS_VAULT 색인 vault',
+ mcp:'oauth notion grant 클라이언트 승인',
+ account:'비밀번호 password 세션 소유자',
+ 'remote-access':'tailscale cloudflare publicOrigin 터널 공개 주소',
+ 'host-tools':'host host.fs bridge 호스트 리소스 승인',
+ appearance:'theme 테마 배경화면 wallpaper 외형 화면',
+};
+const iconOf=(item:ControlPanelItem,size=22)=><MacAppIcon icon={icons[item.id]??item.icon} tone={tones[item.id]??'gray'} size={size}/>;
+/** Items matching a search: every word must appear in the name, group, summary or keywords. */
+export function settingsMatches(item:ControlPanelItem,query:string){
+ const words=query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+ if(!words.length)return true;
+ const haystack=[item.title,item.group,item.summary,keywords[item.id]??''].join(' ').toLocaleLowerCase();
+ return words.every(word=>haystack.includes(word));
 }
 
-function TileStatus({read}:{read:()=>string}){return <span className="control-panel-tile-status">{read()}</span>;}
-function Tile({item}:{item:ControlPanelItem}){
- return <li><Link className="control-panel-tile" to={item.path} data-control-tile={item.id}>
-  <span className="control-panel-tile-icon"><DesktopIcon name={item.icon} size={26}/></span>
-  <span className="control-panel-tile-title">{item.title}{!item.component&&<span className="control-panel-tile-external"> · 앱 열기</span>}</span>
-  <span className="control-panel-tile-summary">{item.summary}</span>
-  {item.useStatus&&<TileStatus read={item.useStatus}/>}
- </Link></li>;
+type OwnerProfile={user:{name:string;email:string|null;username?:string|null;displayUsername?:string|null}};
+function useOwnerProfile(){return useQuery({queryKey:['owner-profile'],queryFn:()=>api<OwnerProfile>('/api/owner/profile'),retry:false,refetchOnWindowFocus:false,staleTime:60_000});}
+/** The account card at the top of the sidebar (System Settings' Apple Account): the owner's name, linking to 소유자 계정. */
+function AccountCard({current}:{current:boolean}){
+ const profile=useOwnerProfile(),user=profile.data?.user;
+ const name=user?.name||'소유자',detail=user?.displayUsername||user?.username||user?.email||'AgentOS 소유자 계정';
+ return <Link to={home+'/account'} className="settings-account" aria-current={current?'page':undefined} data-mac-item="account" aria-label={name+' · 소유자 계정'}>
+  <span className="settings-account-avatar" aria-hidden="true"><DesktopIcon name="user" size={22}/></span>
+  <span className="settings-account-text"><span className="settings-account-name">{name}</span><span className="settings-account-detail">{detail}</span></span>
+ </Link>;
 }
-/** Arrow keys move between tiles by visual position; Tab and Enter keep native link behaviour. */
-function moveTileFocus(event:KeyboardEvent<HTMLElement>){
- const tiles=[...event.currentTarget.querySelectorAll<HTMLElement>('[data-control-tile]')],index=tiles.findIndex(tile=>tile===document.activeElement);
- if(index<0)return;
- let next:HTMLElement|undefined;
- if(event.key==='ArrowRight')next=tiles[index+1];
- else if(event.key==='ArrowLeft')next=tiles[index-1];
- else if(event.key==='Home')next=tiles[0];
- else if(event.key==='End')next=tiles.at(-1);
- else if(event.key==='ArrowDown'||event.key==='ArrowUp'){
-  const down=event.key==='ArrowDown',from=tiles[index]!.getBoundingClientRect();
-  next=tiles.map(tile=>({tile,rect:tile.getBoundingClientRect()})).filter(({rect})=>down?rect.top>=from.bottom-1:rect.bottom<=from.top+1)
-   .sort((a,b)=>(down?a.rect.top-b.rect.top:b.rect.top-a.rect.top)||Math.abs(a.rect.left-from.left)-Math.abs(b.rect.left-from.left))[0]?.tile;
- }
- else return;
- if(!next)return;
- event.preventDefault();next.focus();
+
+/** The owner's settings window: sidebar (search, account, items) and the chosen item's pane. */
+export function ControlPanelLayout(){
+ const desktop=useWebDesktop(),location=useLocation(),navigate=useNavigate(),item=controlPanelItemForPath(location.pathname),history=useMacHistory();
+ const [query,setQuery]=useState('');
+ const detail=useRef<HTMLElement>(null),shown=useRef(item?.id);
+ const focusTarget=(location.state as {focus?:unknown}|null)?.focus;
+ // In-window navigation: when the sidebar is hidden (narrow window, mobile) the opened pane takes focus; back on the list, the item
+ // that was open does. A wide window keeps focus in the sidebar, like macOS.
+ useEffect(()=>{
+  if(shown.current===item?.id)return;
+  shown.current=item?.id;
+  const sidebar=detail.current?.parentElement?.querySelector<HTMLElement>('.mac-sidebar');
+  const sidebarHidden=!sidebar||sidebar.getClientRects().length===0;
+  if(item&&sidebarHidden)detail.current?.focus({preventScroll:true});
+  if(!item&&typeof focusTarget==='string')sidebar?.querySelector<HTMLElement>(`[data-mac-item="${CSS.escape(focusTarget)}"]`)?.focus({preventScroll:false});
+ },[item,focusTarget]);
+ const searching=query.trim().length>0;
+ const groups=useMemo<MacSourceGroup[]>(()=>controlPanelGroups.map(group=>({id:group,title:group,items:controlPanelItems
+  .filter(entry=>entry.group===group&&(searching||entry.id!=='account')&&settingsMatches(entry,query))
+  .map(entry=>({id:entry.id,label:<MacHighlight text={entry.title} query={searching&&!query.includes(' ')?query:''}/>,text:entry.title+(entry.component?'':' · 앱 열기'),to:entry.path,
+   icon:iconOf(entry),badge:entry.component?undefined:<span aria-label="다른 앱에서 열림">↗</span>}))})),[query,searching]);
+ const results=groups.flatMap(group=>group.items);
+ if(desktop?.agent)return <Shell title={settingsTitle}><p role="status">모델·실행·계정 설정은 소유자 화면에서만 관리합니다.</p></Shell>;
+ const sidebar=<>
+  <MacSearchField label="설정 검색" placeholder="검색" value={query} onChange={setQuery} className="settings-search"
+   onKeyDown={event=>{if(event.key==='Escape'&&query){event.preventDefault();setQuery('');}else if(event.key==='Enter'&&results[0]){event.preventDefault();navigate(results[0].to!);}}}/>
+  {!searching&&<AccountCard current={item?.id==='account'}/>}
+  {searching&&<p className="settings-search-count" role="status">{results.length?`결과 ${results.length}개`:`"${query.trim()}"에 대한 결과 없음`}</p>}
+  <MacSourceList groups={groups} selected={item?.id??null}/>
+ </>;
+ const back=item&&<Link className="mac-back-link mac-compact-only" to={home} state={{focus:item.id}}><DesktopIcon name="chevron" size={16}/>{settingsTitle}</Link>;
+ return <MacWindow className="settings-app" title={item?item.title:settingsTitle} windowTitle={item?item.title+' · '+settingsTitle:settingsTitle} navigation={history} leading={back}
+  sidebar={sidebar} sidebarLabel="설정 항목" compact="navigate" pane={item?'content':'sidebar'} tone="grouped" contentRef={detail} contentLabel={item?item.title+' 설정':'설정 개요'}>
+  <div className="settings-page agent-settings-page control-panel settings-detail" data-settings-item={item?.id}><Outlet/></div>
+ </MacWindow>;
 }
+
+function ItemStatus({read}:{read:()=>string}){return <>{read()}</>;}
+/**
+ * /agent-settings and /settings in a wide window: an overview beside the sidebar — the account and every item by group with its
+ * summary and live state (what the tiles used to show). A narrow window shows the sidebar list instead.
+ */
 export function ControlPanelHome(){
- const location=useLocation(),grid=useRef<HTMLDivElement>(null),focus=(location.state as {focus?:unknown}|null)?.focus;
- useEffect(()=>{if(typeof focus==='string')grid.current?.querySelector<HTMLElement>(`[data-control-tile="${CSS.escape(focus)}"]`)?.focus({preventScroll:false});},[focus]);
- return <div ref={grid} className="control-panel-home" onKeyDown={moveTileFocus}>
-  <p className="muted">AI 모델 계정, 실행 한도·환경, Obsidian vault·MCP, 계정·호스트 도구, 화면 표시 설정입니다. 에이전트 대화·Discord·업그레이드는 각 앱에서 설정합니다. 항목을 선택하면 이 창에서 열립니다. 화살표 키로 항목 사이를 이동할 수 있습니다.</p>
-  {controlPanelGroups.map((group,index)=><section key={group} className="control-panel-group" aria-labelledby={'control-panel-group-'+index}>
-   <h2 id={'control-panel-group-'+index}>{group}</h2>
-   <ul className="control-panel-grid">{controlPanelItems.filter(item=>item.group===group).map(item=><Tile key={item.id} item={item}/>)}</ul>
-  </section>)}
+ const profile=useOwnerProfile(),name=profile.data?.user.name||'소유자';
+ return <div className="settings-overview">
+  <Link to={home+'/account'} className="settings-overview-account">
+   <span className="settings-account-avatar settings-account-avatar-large" aria-hidden="true"><DesktopIcon name="user" size={34}/></span>
+   <span className="settings-account-text"><span className="settings-overview-name">{name}</span><span className="settings-account-detail">소유자 계정 · 비밀번호 · 로그인 세션</span></span>
+   <span className="mac-row-chevron"><DesktopIcon name="chevron" size={12}/></span>
+  </Link>
+  <p className="settings-overview-intro">AI 모델 계정, 실행 한도·환경, Obsidian vault·MCP, 계정·접근, 화면 표시를 여기서 바꿉니다. 왼쪽 목록에서 항목을 고르거나 검색하세요(↑↓ 키로 이동).</p>
+  {controlPanelGroups.map(group=><MacGroup key={group} title={group}>
+   {controlPanelItems.filter(entry=>entry.group===group&&entry.id!=='account').map(entry=><MacLinkRow key={entry.id} to={entry.path} icon={iconOf(entry,26)} label={entry.title+(entry.component?'':' ↗')} description={entry.summary}
+    value={entry.useStatus?<ItemStatus read={entry.useStatus}/>:undefined}/>)}
+  </MacGroup>)}
  </div>;
 }

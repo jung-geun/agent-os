@@ -5,7 +5,7 @@ import {api} from './api.ts';
 import './api-tokens.css';
 
 /*
- * 제어판 → API 토큰 (apps/control/src/api-tokens.ts, openai-compat-routes.ts, llm-router.ts): the owner issues scoped tokens for the
+ * 설정 → API 토큰 (apps/control/src/api-tokens.ts, openai-compat-routes.ts, llm-router.ts): the owner issues scoped tokens for the
  * OpenAI- and Anthropic-compatible API (/v1/chat/completions, /v1/messages, /v1/models), sees each token's scope, expiry, last use and
  * usage, edits its allowed models and limits, revokes it, chooses which networks may call the API, watches the LLM router (candidate
  * connections with their weight and cooling, aliases) and copies ready-made examples. A new token is shown exactly once.
@@ -145,7 +145,7 @@ function Exposure({exposure}:{exposure:ApiExposure}){
  };
  return <section className="api-token-section" aria-labelledby="api-token-exposure-heading">
   <h3 id="api-token-exposure-heading">어디서 호출할 수 있나</h3>
-  <p>이 Mac에서 직접(127.0.0.1) 보내는 요청은 항상 받습니다. 원격 접속(제어판 → 원격 접속)의 Tailscale Serve를 거친 요청은 기본으로 받고, 그 밖의 프록시를 거친 요청은 켜야만 받습니다.</p>
+  <p>이 Mac에서 직접(127.0.0.1) 보내는 요청은 항상 받습니다. 원격 접속(설정 → 원격 접속)의 Tailscale Serve를 거친 요청은 기본으로 받고, 그 밖의 프록시를 거친 요청은 켜야만 받습니다.</p>
   <Messages error={error} notice={notice}/>
   <label className="api-token-check"><input type="checkbox" disabled={busy} checked={exposure.allowTailnet} onChange={event=>void save({...exposure,allowTailnet:event.target.checked})}/><span>tailnet(Tailscale Serve)에서 온 요청 허용</span></label>
   <label className="api-token-check"><input type="checkbox" disabled={busy} checked={exposure.allowExternal} onChange={event=>void save({...exposure,allowExternal:event.target.checked})}/><span>그 밖의 프록시(LAN·공개 인터넷)에서 온 요청 허용</span></label>
@@ -176,7 +176,7 @@ function Router(){
   <p className="api-token-warning">구독 로그인(Claude Max/Pro, ChatGPT/Codex 등)은 라우터에 절대 쓰지 않습니다 — 개인 구독을 다른 사용자에게 API로 내주는 것은 공급자 이용약관 위반입니다.{data?<> 제외된 구독 연결 {data.excluded.subscription}개{data.excluded.other?<>, 그 밖(로컬·무인증) {data.excluded.other}개</>:null}.</>:null}</p>
   <Messages error={error} notice={notice}/>
   {status.isPending?<p role="status">라우터 상태 확인 중…</p>:status.error||!data?<p className="error" role="alert">{failure(status.error,'라우터 상태를 불러오지 못했습니다.')}</p>:<>
-   {!data.connections.length?<p className="empty">라우터가 쓸 API 키 연결이 없습니다. 제어판 → 모델 연결에서 API 키로 연결하세요.</p>:
+   {!data.connections.length?<p className="empty">라우터가 쓸 API 키 연결이 없습니다. 설정 → 모델 연결에서 API 키로 연결하세요.</p>:
     <div className="table-scroll"><table className="table-stack table-stack-early"><caption>후보 연결</caption>
      <thead><tr><th scope="col">연결</th><th scope="col">경로 ID</th><th scope="col">모델</th><th scope="col">수동 가중치 (0~10)</th><th scope="col">상태</th><th scope="col">진행 중 · 최근 오류</th></tr></thead>
      <tbody>{data.connections.map(item=><tr key={item.connectionId}>

@@ -1,9 +1,9 @@
-import {useEffect,useId,useState,type FormEvent,type KeyboardEvent} from 'react';
+import {useEffect,useId,useState,type FormEvent} from 'react';
 import {useSearchParams} from 'react-router';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {ActivityStatus,ActivitySummary,activityLimits,type ActivityAmount} from '@agent-os/contracts/personal-activity';
 import {api} from './api.ts';
-import {Shell} from './shell.tsx';
+import {MacSourceList,MacWindow} from './mac-app/index.ts';
 import {ActivitySettingsPanel} from './activity-settings.tsx';
 import {appColor,clock,countdown,dateLabel,duration,localDate,percent,shiftDate} from './activity-model.ts';
 import './activity.css';
@@ -26,25 +26,19 @@ export function ActivityPage(){
  const [params,setParams]=useSearchParams(),base=useId(),tab=tabOf(params.get('tab'));
  const status=useQuery({queryKey:activityStatusKey,queryFn:async()=>ActivityStatus.parse(await api('/api/activity/status')),refetchInterval:15_000});
  const change=(next:Tab)=>setParams(current=>{const query=new URLSearchParams(current);if(next==='day')query.delete('tab');else query.set('tab',next);query.delete('date');return query;},{replace:true});
- const keys=(event:KeyboardEvent<HTMLDivElement>)=>{
-  const index=tabs.findIndex(item=>item.key===tab),step=event.key==='ArrowRight'?1:event.key==='ArrowLeft'?-1:0;
-  if(!step)return;
-  event.preventDefault();const next=tabs[(index+step+tabs.length)%tabs.length]!;change(next.key);document.getElementById(base+next.key)?.focus();
- };
  const data=status.data,on=data?.settings.enabled&&(data.settings.collect.apps||data.settings.collect.idle);
- return <Shell title="활동"><div className="activity">
+ const sidebar=<MacSourceList label="활동 보기" selected={tab} onSelect={value=>change(value as Tab)} tabs={{id:key=>base+key,panel:()=>base+'panel'}}
+  groups={[{id:'tabs',items:tabs.map(item=>({id:item.key,label:item.label}))}]}/>;
+ return <MacWindow title="활동" subtitle={tabs.find(item=>item.key===tab)?.label} sidebar={sidebar} sidebarLabel="활동 사이드바"><div className="activity">
   <p className="activity-intro">이 Mac에서 내가 어떤 앱에 시간을 썼는지, 얼마나 집중했는지 봅니다. 기록은 이 Mac에만 저장되고, 켠 항목만 수집합니다. 키 입력·화면 내용·클립보드는 수집하지 않습니다.</p>
   {status.error?<p role="alert" className="error">{status.error.message}</p>:data&&!data.collector.supported?<p className="activity-banner" role="status">이 컴퓨터({data.collector.platform})에는 아직 활동 수집기가 없습니다. 지금은 macOS만 지원합니다.</p>
    :data&&!on&&tab!=='settings'?<p className="activity-banner" role="status">활동 기록이 꺼져 있습니다. <button type="button" className="secondary" onClick={()=>change('settings')}>설정에서 켜기</button></p>:null}
-  <div className="tabs activity-tabs" role="tablist" aria-label="활동 보기" onKeyDown={keys}>
-   {tabs.map(item=><button key={item.key} id={base+item.key} type="button" role="tab" aria-selected={tab===item.key} aria-controls={base+'panel'} tabIndex={tab===item.key?0:-1} onClick={()=>change(item.key)}>{item.label}</button>)}
-  </div>
   <div role="tabpanel" id={base+'panel'} aria-labelledby={base+tab} className="activity-panel">
    {tab==='settings'?data?<ActivitySettingsPanel status={data}/>:<p role="status">불러오는 중…</p>
     :tab==='focus'?<FocusPanel status={data}/>
     :<SummaryPanel range={tab==='week'?'week':'day'}/>}
   </div>
- </div></Shell>;
+ </div></MacWindow>;
 }
 
 function useDate():[string,(next:string|null)=>void]{

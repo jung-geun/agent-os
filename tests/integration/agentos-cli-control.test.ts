@@ -74,7 +74,7 @@ describe('agentos CLI routes on Control',()=>{
   for(const [method,url,policy] of routes){
    expect(policy,url).toBe('deny');
    const path=url.replace(':id',randomUUID()).replace(':key','turns.turns');
-   const body=method==='GET'?undefined:'{}';
+   const body=method==='GET'||method==='DELETE'?undefined:'{}';
    expect((await raw(port,method,path,{authorization:'Bearer '+agentToken},body)).status,method+' '+url).toBe(403);
    expect((await raw(port,method,path,{},body)).status,method+' '+url+' without a token').toBe(401);
   }

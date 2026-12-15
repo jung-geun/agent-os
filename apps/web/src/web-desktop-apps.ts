@@ -10,14 +10,15 @@ export const webApplications:readonly WebApplication[]=[
  {id:'projects',title:'프로젝트',path:'/projects',icon:'projects',tone:'teal',group:'작업',width:1100,height:780,launcher:true,summary:'프로젝트마다 상주하는 태스크 오케스트레이터의 상태·최근 활동·비용을 보고, 프로젝트 대화를 열거나 일시정지·보관하고 새 프로젝트를 만듭니다.'},
  {id:'task-console',title:'에이전트 채팅',path:'/task-console',icon:'task-console',tone:'blue',group:'작업',width:1280,height:820,launcher:true,summary:'Slack·Discord처럼 채팅으로 AgentOS 에이전트에게 일을 시키고, 세션과 하위 세션에 기록되는 명령 실행·하위 에이전트 작업과 출처를 실시간으로 지켜봅니다.'},
  {id:'model-connections',title:'AI 프로바이더',path:'/model-connections',icon:'model-connections',tone:'violet',group:'시스템',width:1050,height:760,launcher:true,summary:'Claude·ChatGPT 구독 로그인이나 API 키로 AI 프로바이더를 연결하고, 연결된 계정과 남은 한도를 확인합니다.'},
- {id:'control-panel',title:'제어판',path:'/agent-settings',icon:'control-panel',tone:'slate',group:'시스템',width:990,height:720,launcher:true,summary:'AI 프로바이더·실행 한도·vault·계정·외형 등 시스템 설정을 변경합니다.'},
+ {id:'control-panel',title:'설정',path:'/agent-settings',icon:'control-panel',tone:'slate',group:'시스템',width:990,height:720,launcher:true,summary:'AI 프로바이더·실행 한도·vault·계정·외형 등 시스템 설정을 변경합니다.'},
  {id:'library',title:'라이브러리',path:'/library',icon:'library',tone:'coral',group:'자료',width:1050,height:720,launcher:true,summary:'재사용하는 프롬프트·에이전트 템플릿·스킬을 버전별로 발행하고 검토합니다.'},
  {id:'macos-vm',title:'컴퓨터 관리',path:'/macos-vm',icon:'macos-vm',tone:'slate',group:'시스템',width:1050,height:740,launcher:false,summary:'에이전트가 쓰는 macOS 가상 컴퓨터를 준비하고 관리합니다.'},
  // One window for the agent's long-term memory and its knowledge: it replaced the 지식 (/knowledge) and 메모리 (/memory) apps,
  // whose routes still open the matching tab. The 승인 요청 app is retired: approvals are decided in the notification center.
  {id:'agent-vault',title:'Agent Vault',path:'/vault',icon:'agent-vault',tone:'violet',group:'자료',width:1040,height:760,launcher:true,summary:'에이전트의 기억과 지식을 담는 저장소입니다. 공유 기억을 읽고 지식을 검색·기록·관리합니다.'},
  {id:'tasks',title:'작업 상세',path:'/tasks',icon:'tasks',tone:'blue',group:'작업',width:1020,height:740,launcher:false,summary:'개별 작업의 실행 흐름과 결과를 자세히 봅니다.'},
- {id:'resource-monitor',title:'리소스 모니터',path:'/system/metrics',icon:'resource-monitor',tone:'teal',group:'시스템',width:920,height:720,launcher:true,summary:'CPU·메모리·디스크·네트워크 사용량과 추이를 자세히 봅니다.'},
+  // 작업 관리자 replaced 리소스 모니터 under the same id and path, so saved windows, menu bar links and shared desktops keep working.
+ {id:'resource-monitor',title:'작업 관리자',path:'/system/metrics',icon:'resource-monitor',tone:'teal',group:'시스템',width:1120,height:780,launcher:true,summary:'프로세스·CPU·메모리·GPU·디스크·네트워크를 자세히 보고, 프로세스에 신호를 보내거나 새로 실행하며, 연결·열린 포트·원격 IP를 추적합니다.'},
  {id:'docker',title:'Docker',path:'/docker',icon:'docker',tone:'blue',group:'시스템',width:1080,height:720,launcher:true,summary:'격리 실행에 쓰는 컨테이너·이미지·볼륨 상태를 확인하고 정리합니다.'},
  {id:'usage-stats',title:'사용량 통계',path:'/stats',icon:'usage-stats',tone:'violet',group:'시스템',width:1200,height:820,launcher:true,summary:'에이전트가 쓴 모델별·프로바이더별·계정별 토큰과 API 환산 비용, 요청 추이와 오류를 기간별로 확인합니다.'},
  {id:'activity',title:'활동',path:'/activity',icon:'activity',tone:'teal',group:'작업',width:1120,height:820,launcher:true,summary:'이 Mac에서 앱별 사용 시간·집중 시간·하루 타임라인을 봅니다. 기록은 이 Mac에만 저장되고 항목별로 켜며, 제외 목록·보관 기간·내보내기·삭제와 집중 모드 타이머가 있습니다.'},

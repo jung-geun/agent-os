@@ -44,7 +44,7 @@ const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
 const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200)}).strict();
 
 export interface CliRouteDeps {
- agent:Pick<NativeAgentService,'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'>;
+ agent:Pick<NativeAgentService,'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'>;
  settings:Pick<AgentOSSettings,'entries'|'ownerSet'|'history'>;
  discord?:Pick<DiscordChannelService,'status'>|undefined;
  upgrade?:Pick<UpgradeService,'list'>|undefined;
@@ -145,4 +145,10 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
   const {key}=Key.parse(request.params),input=CliSettingChange.parse(request.body??{});
   return deps.settings.ownerSet({key,value:input.value,reason:input.reason,confirm:input.confirm});
  });
+ // `agentos permissions list|add|rm`: the owner's tool permission rules (tool-permission-store.ts).
+ const RuleId=z.object({id:z.string().regex(/^tr-[0-9a-f]{10}$/)});
+ app.get('/api/cli/tool-permissions',async request=>{local(request);return {rules:await deps.agent.toolRules.list()};});
+ app.post('/api/cli/tool-permissions',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.toolRules.add(request.body,'소유자 (CLI)'));});
+ app.put('/api/cli/tool-permissions/:id',async request=>{local(request);return deps.agent.toolRules.update(RuleId.parse(request.params).id,request.body);});
+ app.delete('/api/cli/tool-permissions/:id',async request=>{local(request);return deps.agent.toolRules.remove(RuleId.parse(request.params).id);});
 }

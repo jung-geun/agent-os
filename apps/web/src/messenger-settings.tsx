@@ -4,7 +4,7 @@ import './agent-chat.css';
 import './messenger-settings.css';
 
 /**
- * 제어판 › 메신저 연결: Discord, Telegram and Slack (bot tokens, allowed users and managers, allowed server channels and forums,
+ * 설정 › 메신저 연결: Discord, Telegram and Slack (bot tokens, allowed users and managers, allowed server channels and forums,
  * pairing requests). They used to sit in the agent chat's side panel; they are AgentOS-wide connections, not settings of one chat,
  * so they live here now. Each card is the same component as before (agent-chat-settings.tsx, agent-chat-channels.tsx, slack-settings.tsx).
  */

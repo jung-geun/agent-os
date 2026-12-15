@@ -23,6 +23,7 @@ import {MessengerSettings} from './messenger-settings.tsx';
 import {PluginsPanel,pluginStateLabels} from './plugins-panel.tsx';
 import {PluginAppView,pluginListQuery} from './plugin-apps.tsx';
 import type {PluginListResponse} from '@agent-os/contracts/plugin';
+import {ToolPermissionsSettings} from './tool-permissions-settings.tsx';
 
 export const controlPanelGroups=['모델','실행','저장소·지식','계정·접근','표시'] as const;
 export type ControlPanelGroup=typeof controlPanelGroups[number];
@@ -57,6 +58,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'environment',title:'실행 환경',icon:'terminal',group:'실행',summary:'호스트 플랫폼 · 데이터 루트 · 서비스 origin',path:'/agent-settings/environment',component:EnvironmentSettings,useStatus:useEnvironment},
  {id:'update',title:'업데이트',icon:'refresh',group:'실행',summary:'npm 설치의 새 버전 확인·내려받기 · 채널 · 적용 방법(agentos update)',path:'/agent-settings/update',component:AgentUpdateSettings,useStatus:useUpdate},
  {id:'plugins',title:'플러그인',icon:'wrench',group:'실행',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
+ {id:'tool-permissions',title:'도구 허용 규칙',icon:'wrench',group:'실행',summary:'확인 카드의 항상 허용·거절 규칙 · 범위·사용 횟수 · 검색·편집·삭제',path:'/agent-settings/tool-permissions',component:ToolPermissionsSettings},
  {id:'mcp-servers',title:'MCP 서버',icon:'wrench',group:'실행',summary:'MCP 서버 연결 · 에이전트 도구 제공 · 연결 테스트',path:'/agent-settings/mcp-servers',component:McpServersSettings,useStatus:useMcpServersStatus},
  {id:'tools-skills',title:'도구·스킬',icon:'tools-skills',group:'실행',summary:'도구·스킬 앱에서 MCP 서버·스킬·에이전트 도구를 한곳에서 관리',path:'/tools'},
  {id:'web-search',title:'웹 검색',icon:'link',group:'실행',summary:'검색 백엔드 선택 · 답변형(Gemini·Perplexity·OpenAI·Claude) · API 키 · 테스트 검색',path:'/agent-settings/web-search',component:WebSearchSettings,useStatus:useWebSearch},

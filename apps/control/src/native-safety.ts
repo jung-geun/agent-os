@@ -8,6 +8,7 @@ import {TaintTracker,type TaintRisk} from './run-taint.ts';
 import type {RoutedRole} from './channel-guest.ts';
 import {createOutputGuard,type BlockedRule,type GuardResult,type OutputGuard,type StreamGuard} from './output-guard.ts';
 import {guardModeOf,guardRoleOf,safety} from './safety-runtime.ts';
+import {alwaysChoiceLabel,permissionChoice,type ToolRuleScope} from '@agent-os/contracts/tool-permissions';
 
 /*
  * The run-side glue of guest safety (docs/guest-safety.md §3-§5) for NativeAgentService: which tool results taint a run, what a tool
@@ -74,17 +75,40 @@ export function routedRole(role:RunRole):RoutedRole{
  return role==='owner'||role==='manager'?'manager':role==='guest'?'guest':'member';
 }
 
+/** Answers of the older two-button card, still read (a typed "답변: 실행 허용" approves the call once). */
 export const confirmChoices={approve:'실행 허용',refuse:'중단'} as const;
-/** The confirmation card (ask_user form): asked of whoever the run works for; only the approve button lets the call run. */
-export function confirmQuestion(text:string,toolCallId:string,approveDescription='이번 실행에서 이 종류의 작업을 계속합니다'):NativeQuestion{
+/** What a card offers beyond "한 번 허용 / 거절": the rule(s) "항상 허용" would add, and where it may apply. */
+export interface ConfirmOffer {rules:string;scopes:readonly ToolRuleScope[]}
+/**
+ * The confirmation card (an ask_user one-choice question, so every surface can answer it): 한 번 허용 (this call only), 항상 허용 · <scope>
+ * when `offer` (adds the rule, see tool-permissions.ts), 거절. A typed answer refuses and tells the agent why. The web console and
+ * Discord recognise the card by these choices (permissionCardChoices) and draw three buttons with a scope menu.
+ */
+export function confirmQuestion(text:string,toolCallId:string,offer?:ConfirmOffer|null):NativeQuestion{
  const tag=createHash('sha256').update(toolCallId).digest('hex').slice(0,6);
  const question=('[안전 확인 '+tag+'] '+text).slice(0,300);
- return {question,kind:'single',options:[{label:confirmChoices.approve,description:approveDescription},{label:confirmChoices.refuse,description:'실행하지 않습니다'}],audience:'requester'} as NativeQuestion;
+ const rules=offer?.rules.replace(/\s+/g,' ').trim().slice(0,160)??'';
+ const always=offer&&rules?offer.scopes.map(scope=>({label:alwaysChoiceLabel(scope),description:rules})):[];
+ return {question,kind:'single',options:[{label:permissionChoice.once,description:'이 호출만 실행합니다'},...always,{label:permissionChoice.refuse,description:'실행하지 않습니다 · 직접 입력하면 이유와 함께 거절'}],allowOther:true,placeholder:'거절 이유 (에이전트에게 전달)',audience:'requester'} as NativeQuestion;
 }
-/** Only the approve choice of the card (or a typed "답변: 실행 허용") approves; anything else, and no answer, refuses. */
-export function confirmApproved(answer:string|undefined):boolean{
- if(!answer)return false;
- return /^답변:\s*실행 허용\s*$/m.test(answer);
+export type ConfirmAnswer={choice:'once'}|{choice:'always';scope:ToolRuleScope}|{choice:'refuse';reason?:string};
+/**
+ * What an answer to the card chose. Only the exact choices approve (한 번 허용, the older 실행 허용, 항상 허용 · <offered scope>);
+ * anything else refuses, and typed text is passed on as the reason. `by` is the name a chat card adds ("답한 사람: …").
+ */
+export function confirmAnswer(answer:string|undefined,offered:readonly ToolRuleScope[]=[]):ConfirmAnswer&{by?:string}{
+ if(!answer)return {choice:'refuse'};
+ const by=/^답한 사람:\s*(.+)$/m.exec(answer)?.[1]?.trim();
+ const line=/^답변:[ \t]*([\s\S]*?)(?:\n답한 사람:[\s\S]*)?$/m.exec(answer)?.[1]??/^메시지:[ \t]*([\s\S]*)$/m.exec(answer)?.[1]??answer;
+ const chosen=line.trim(),who=by?{by}:{};
+ if(chosen===permissionChoice.once||chosen===confirmChoices.approve)return {choice:'once',...who};
+ for(const scope of offered)if(chosen===alwaysChoiceLabel(scope))return {choice:'always',scope,...who};
+ if(chosen===permissionChoice.refuse||chosen===confirmChoices.refuse||!chosen)return {choice:'refuse',...who};
+ return {choice:'refuse',reason:chosen.slice(0,500),...who};
+}
+/** Whether an answer approves the call (once or always). */
+export function confirmApproved(answer:string|undefined,offered:readonly ToolRuleScope[]=[]):boolean{
+ return confirmAnswer(answer,offered).choice!=='refuse';
 }
 
 const nonceKey=randomBytes(32);

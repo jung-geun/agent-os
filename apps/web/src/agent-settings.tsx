@@ -3,6 +3,7 @@ import {useQuery,queryOptions} from '@tanstack/react-query';
 import {Link} from 'react-router';
 import {api} from './api.ts';
 import {settingsQuery,useSettingsMutation} from './settings.tsx';
+import {MacGroup,MacRow} from './mac-app/index.ts';
 import './agent-settings.css';
 interface Provider{id:string;name:string;provider:string;endpoint:string;state:string;revision:number}
 export const providersQuery=queryOptions({queryKey:['providers'],queryFn:()=>api<{items:Provider[]}>('/api/providers')});
@@ -79,8 +80,13 @@ export function AgentExecutionSettings(){
  return <>
   {error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}
   {settings.isPending?<p role="status">설정 확인 중…</p>:settings.error?<p role="alert" className="error">{settings.error.message}</p>:settings.data&&<>
-   <section aria-labelledby="limits-heading"><h2 id="limits-heading">서브 에이전트 실행 한도</h2><p>이 한도는 격리된 Linux / OpenShell 서브 에이전트에 적용됩니다. 호스트 에이전트의 모델·채널·실행 설정은 각 원본 시스템에서 관리합니다.</p><p className="muted">대기 중인 child/승인은 부모의 제품 harness 슬롯을 유지합니다. 이미 예약된 용량보다 낮출 수 없습니다.</p>
-    <form key={JSON.stringify(settings.data.limits)} onSubmit={limitsSubmit} className="limit-form">{limitFields.map(([key,label,min,max])=><label key={key}>{label}<input type="number" name={key} min={min} max={max} step={1} required disabled={busy} defaultValue={settings.data!.limits[key]}/></label>)}<button disabled={busy} type="submit">한도 저장</button></form>
+   <section aria-labelledby="limits-heading" className="mac-pane"><h2 id="limits-heading">서브 에이전트 실행 한도</h2><p>이 한도는 격리된 Linux / OpenShell 서브 에이전트에 적용됩니다. 호스트 에이전트의 모델·채널·실행 설정은 각 원본 시스템에서 관리합니다.</p>
+    <form key={JSON.stringify(settings.data.limits)} onSubmit={limitsSubmit} className="mac-limit-form">
+     <MacGroup title="한도" footer="대기 중인 child/승인은 부모의 제품 harness 슬롯을 유지합니다. 이미 예약된 용량보다 낮출 수 없습니다.">
+      {limitFields.map(([key,label,min,max])=><MacRow key={key} label={label} labelId={'limit-'+key} description={min+'–'+max}><input className="mac-field" aria-labelledby={'limit-'+key} type="number" name={key} min={min} max={max} step={1} required disabled={busy} defaultValue={settings.data!.limits[key]}/></MacRow>)}
+     </MacGroup>
+     <div className="mac-form-actions"><button disabled={busy} type="submit">한도 저장</button></div>
+    </form>
    </section>
   </>}
  </>;

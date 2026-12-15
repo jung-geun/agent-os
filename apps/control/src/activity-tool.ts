@@ -29,7 +29,7 @@ export function activityTool(service:Pick<ActivityService,'settings'|'agentSumma
    signal?.throwIfAborted();
    const input=ActivityToolInput.parse(args??{});
    if(run.role!=='main')throw refused('활동 요약은 메인 에이전트만 읽을 수 있습니다.');
-   if((await service.settings()).agentAccess!=='summary')throw refused('소유자가 에이전트의 활동 기록 접근을 꺼 두었습니다 (설정 activity.agentAccess = off). 소유자가 활동 앱이나 제어판에서 summary로 바꾸면 요약을 읽을 수 있습니다.');
+   if((await service.settings()).agentAccess!=='summary')throw refused('소유자가 에이전트의 활동 기록 접근을 꺼 두었습니다 (설정 activity.agentAccess = off). 소유자가 활동 앱이나 설정에서 summary로 바꾸면 요약을 읽을 수 있습니다.');
    const {requester,taintedBy}=run.authority();
    if(!wasManager(requester))throw refused('활동 요약은 소유자나 관리자가 요청한 실행에서만 읽을 수 있습니다 (요청자: '+requesterLabel(requester)+').');
    if(taintedBy!==undefined)throw refused('이 실행에 다른 사람('+requesterLabel(taintedBy)+')의 메시지가 들어와 활동 요약을 읽지 않습니다.');

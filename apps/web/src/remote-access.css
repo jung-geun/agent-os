@@ -1,4 +1,4 @@
-/* 제어판 → 원격 접속 (remote-access.tsx). */
+/* 설정 → 원격 접속 (remote-access.tsx). */
 .remote-section{margin-top:22px;padding-top:14px;border-top:1px solid var(--border)}
 .remote-section>h3{margin:0 0 8px}
 .remote-risks{padding:12px 16px;border:1px solid #e2c98f;border-radius:8px;background:#fdf8ec;color:#3f3418}

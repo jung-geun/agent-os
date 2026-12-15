@@ -1,0 +1,26 @@
+/* The tool confirmation card in a conversation (permission-card.tsx); its frame is .chat-ask (agent-chat.css). */
+.perm-card-rule{margin:0;color:#4c5865;font-size:12.5px;overflow-wrap:anywhere}
+.perm-card-rule code{padding:1px 5px;border-radius:5px;background:#eef2f6;font-size:12px}
+.perm-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.perm-card-actions>button,.perm-card-always>button{min-height:34px;margin:0;padding:0 14px;border:1px solid #b8c7d8;border-radius:8px;background:#fff;color:#1f2933;font:inherit;font-size:13.5px;font-weight:600;cursor:pointer}
+.perm-card-actions .perm-card-once{border-color:#1266dc;background:#1266dc;color:#fff}
+.perm-card-actions .perm-card-refuse{color:#a32630}
+.perm-card-actions .perm-card-reason-toggle{border-color:transparent;background:none;color:#4c5865;font-weight:500}
+.perm-card fieldset:enabled .perm-card-actions>button:hover,.perm-card fieldset:enabled .perm-card-always>button:hover{filter:brightness(.96)}
+.perm-card button:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
+.perm-card fieldset:disabled .perm-card-actions>button,.perm-card fieldset:disabled .perm-card-always>button{opacity:.55;cursor:default}
+.perm-card-always{position:relative}
+.perm-card-menu{position:absolute;z-index:20;top:calc(100% + 4px);left:0;display:grid;gap:2px;min-width:200px;margin:0;padding:4px;border:1px solid #d3dbe4;border-radius:10px;background:#fff;box-shadow:0 8px 24px #0f1b2a24;list-style:none}
+.perm-card-menu button{display:grid;gap:1px;width:100%;margin:0;padding:7px 10px;border:0;border-radius:7px;background:none;color:inherit;font:inherit;font-size:13px;text-align:left;cursor:pointer}
+.perm-card-menu button:hover,.perm-card-menu button:focus-visible{background:#eef4fb}
+.perm-card-menu small{color:#5f6b78;font-size:11.5px}
+
+:where([data-color-scheme="dark"]) .perm-card-rule{color:#b6c0ca}
+:where([data-color-scheme="dark"]) .perm-card-rule code{background:#2a3038}
+:where([data-color-scheme="dark"]) .perm-card-actions>button,:where([data-color-scheme="dark"]) .perm-card-always>button{border-color:#46515d;background:#22272d;color:#e3e8ed}
+:where([data-color-scheme="dark"]) .perm-card-actions .perm-card-once{border-color:#3d8bfd;background:#2f6fd6;color:#fff}
+:where([data-color-scheme="dark"]) .perm-card-actions .perm-card-refuse{color:#ff8a8f}
+:where([data-color-scheme="dark"]) .perm-card-actions .perm-card-reason-toggle{background:none;color:#b6c0ca}
+:where([data-color-scheme="dark"]) .perm-card-menu{border-color:#3a434d;background:#22272d}
+:where([data-color-scheme="dark"]) .perm-card-menu button:hover,:where([data-color-scheme="dark"]) .perm-card-menu button:focus-visible{background:#2c3540}
+:where([data-color-scheme="dark"]) .perm-card-menu small{color:#9aa4ae}

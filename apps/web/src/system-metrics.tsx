@@ -97,7 +97,10 @@ function MetricDomain({title,meta,children}:{title:string;meta?:ReactNode;childr
  return <section className="resource-domain" aria-labelledby={id}><header className="resource-domain-heading"><h2 id={id}>{title}</h2>{meta}</header>{children}</section>;
 }
 
-export function SystemMetricsPage(){
+/** The 리소스 모니터 page on its own route (kept for direct use); the 작업 관리자 embeds the same view in its 모니터 tab. */
+export function SystemMetricsPage(){return <ResourceMonitorView/>;}
+/** The whole resource monitor (summary, CPU, memory with cleanup, disk, network and public IP, sensors, Docker VM budget). */
+export function ResourceMonitorView({embedded=false}:{embedded?:boolean}){
  const frame=useWebWindow(),id=useId();
  const [tab,setTab]=useState<MetricTabKey>(()=>pendingMetricTab()??'overview'),[processSearch,setProcessSearch]=useState('');
  // Panels mount on first visit and then stay mounted while hidden, so in-progress memory confirmations and process sort survive tab switches.
@@ -178,7 +181,8 @@ export function SystemMetricsPage(){
   </>,
  }:null;
  const refreshControls=<div className="resource-controls"><button type="button" className="secondary" aria-pressed={paused} onClick={()=>{setHeld({data:query.data,error:query.error,history:liveHistory});setPaused(value=>!value);}} disabled={!visible}>{paused?'화면 자동 갱신 재개':'화면 자동 갱신 일시정지'}</button><button type="button" className="secondary" disabled={!visible||!authorized||query.isFetching} onClick={()=>{void query.refetch().then(result=>setHeld({data:result.data,error:result.error,history:liveHistory}));}}><DesktopIcon name="refresh" size={16}/>{query.isFetching?'확인 중…':'새로고침'}</button></div>;
- return <Shell title="리소스 모니터" actions={refreshControls}><div className="resource-monitor">
+ const body=<div className={'resource-monitor'+(embedded?' is-embedded':'')}>
+  {embedded&&refreshControls}
   <div className="resource-sampling" role="status"><span className={'resource-freshness'+(stale?' is-stale':'')}>{!data?'표본 대기':stale?'오래된 표본':'최신 표본'}</span><span>{!authorized?'인증 만료 · 갱신 중지':paused?'이 화면만 일시정지 · 데스크톱은 계속 갱신':!documentVisible?'문서가 보이면 갱신':'데스크톱과 공유 · 5초마다 갱신'}</span>{data&&<span>호스트 측정 <SampleTime timestamp={data.sampledAt}/></span>}</div>
   <p className="resource-intro">macOS 호스트와 Docker VM의 측정 범위는 다릅니다. 리소스 조회는 컴퓨터·모델·마이크를 시작하지 않습니다. 메모리 정리 작업은 메모리 탭의 관리 영역에서 직접 확인한 경우에만 실행합니다.</p>
   {error&&<div className="resource-notice is-error" role="alert"><strong>메트릭을 새로 불러오지 못했습니다.</strong><p>{error.message}</p><p>{data?'아래는 마지막으로 받은 표본입니다. 현재 상태가 아닐 수 있습니다.':'아직 표시할 측정값이 없습니다.'} {authorized?'새로고침으로 다시 확인하세요.':'다시 로그인하세요.'}</p></div>}
@@ -197,5 +201,6 @@ export function SystemMetricsPage(){
    {metricTabs.map(entry=><div key={entry.key} id={id+'-panel-'+entry.key} role="tabpanel" aria-labelledby={id+'-tab-'+entry.key} tabIndex={0} hidden={tab!==entry.key} className="resource-panel">{visited.has(entry.key)&&panels[entry.key]}</div>)}
    <p className="resource-footnote">최신 표본 표시는 해당 측정 시각이 15초 이내이고 최근 조회가 성공했음을 뜻합니다. 서로 다른 범위의 값은 합산하지 않습니다.</p>
   </>}
- </div></Shell>;
+ </div>;
+ return embedded?body:<Shell title="리소스 모니터" actions={refreshControls}>{body}</Shell>;
 }

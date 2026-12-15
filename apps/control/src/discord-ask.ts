@@ -1,6 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {z} from 'zod';
 import type {NativeQuestion} from '@agent-os/contracts/native-agent';
+import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 
 /**
  * A question the agent ended its run on, shown in Discord as one embed card: the question as its title, the choices as buttons
@@ -79,8 +80,27 @@ export function listsChoices(question:NativeQuestion){
  return options.length>5||options.some(option=>option.description||oneLine(option.label).length>40);
 }
 
+/**
+ * A tool confirmation card (native-safety.ts confirmQuestion): 한 번 허용, a "항상 허용 ▾" menu of the scopes, 거절 and 이유 적고 거절.
+ * Discord keeps a menu in a row of its own, so the three choices are three rows in that order.
+ */
+function permissionMessage(question:NativeQuestion,token:string,who:AskAudience){
+ const choices=permissionCardChoices(question)!,options=question.options??[];
+ const id=(action:string)=>'ask:'+token+':'+action,at=(label:string)=>options.findIndex(option=>option.label===label);
+ const head=cardHead('🛡️',question.question);
+ const embed:Record<string,unknown>={title:head.title,color:colors.open,footer:{text:clipTo([choices.always.length?'한 번 허용은 이 호출만 · 항상 허용은 범위를 고르면 규칙이 저장됩니다':'한 번 허용은 이 호출만 실행합니다',audienceNote(who)].filter(Boolean).join(' · '),limits.footer)}};
+ const description=joinDescription(head.lead,choices.rules?'항상 허용 규칙: `'+clipTo(choices.rules,300)+'`':'');
+ if(description)embed.description=description;
+ const rows:Record<string,unknown>[]=[{type:1,components:[{type:2,style:3,label:choices.once.label,emoji:{name:'✅'},custom_id:id('o'+at(choices.once.label))}]}];
+ if(choices.always.length)rows.push({type:1,components:[{type:3,custom_id:id('s'),placeholder:clipTo('항상 허용 ▾ '+choices.rules,limits.placeholder),min_values:1,max_values:1,
+  options:choices.always.map(item=>({label:clipTo(item.label,limits.option),value:String(at(item.label)),...item.description?{description:clipTo(oneLine(item.description),limits.optionDescription)}:{}}))}]});
+ rows.push({type:1,components:[{type:2,style:4,label:choices.refuse.label,custom_id:id('o'+at(choices.refuse.label))},...question.allowOther?[{type:2,style:2,label:'이유 적고 거절',emoji:{name:'✏️'},custom_id:id('t')}]:[]]});
+ return {content:'',embeds:[embed],components:rows};
+}
+
 /** The question message: an embed card and the components that answer it. Nothing in it is repeated. */
 export function askMessage(question:NativeQuestion,token:string,who:AskAudience=anyone){
+ if(permissionCardChoices(question))return permissionMessage(question,token,who);
  const options=question.options??[];
  const kind=options.length?question.kind==='multi'?'multi':'single':'text';
  const listed=kind==='single'&&listsChoices(question);

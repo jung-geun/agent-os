@@ -6,6 +6,7 @@ import {DockerHostId,DockerHostActionInput,DockerHostImage,DockerHostNetwork,Doc
 import type {DockerProxyService} from './docker-proxy.ts';
 import type {DockerRequester,DockerResponse} from './docker-engine.ts';
 import type {DockerEndpointRegistry} from './docker-endpoints.ts';
+import {DockerHostManager} from './docker-host-manage.ts';
 
 type ObjectValue=Record<string,any>;
 interface CpuCounters {total:number|null;system:number|null}
@@ -20,9 +21,9 @@ const started=(value:ObjectValue):string|null=>{const at=text(value.State?.Start
 const invalid=()=>new AppError('invalid_input','A full lowercase Docker container ID and valid input are required',422);
 function id(value:unknown):string{const parsed=DockerHostId.safeParse(value);if(!parsed.success)throw invalid();return parsed.data;}
 const strings=(value:unknown)=>Array.isArray(value)?value.filter((item):item is string=>typeof item==='string'):[];
-const OPENSHELL_IMAGE=/(?:^|\/)openshell(?:[-_/:@]|$)/i;
+export const OPENSHELL_IMAGE=/(?:^|\/)openshell(?:[-_/:@]|$)/i;
 /** Labels/names that mark AgentOS control-plane, runtime, tenant or OpenShell objects on ANY engine kind. */
-function labelProtection(labels:ObjectValue,name:string):string|null{
+export function labelProtection(labels:ObjectValue,name:string):string|null{
  if(/^agent-os(?:$|[-_])/.test(text(labels['com.docker.compose.project'])))return 'AgentOS control-plane project';
  if(Object.keys(labels).some(key=>key.startsWith('ai.agent-os.')||key.startsWith('agent-os.')))return 'AgentOS-managed runtime';
  if(Object.entries(labels).some(([key,label])=>/openshell/i.test(key)||key==='io.kubernetes.pod.namespace'&&/openshell/i.test(text(label))))return 'OpenShell-managed resource';
@@ -31,20 +32,20 @@ function labelProtection(labels:ObjectValue,name:string):string|null{
  if(/^agent-os[-_.]/.test(name))return 'AgentOS-named resource';
  return null;
 }
-function protectedReason(value:ObjectValue):string|null{
+export function protectedReason(value:ObjectValue):string|null{
  return labelProtection(object(value.Config?.Labels),text(value.Name).replace(/^\//,''))??(OPENSHELL_IMAGE.test(text(value.Config?.Image))?'OpenShell-managed resource':null);
 }
 // Known foreign workloads on the owner's hosts; they are listed for prune but never preselected.
 const FOREIGN=/(?:^|[/_.:-])(?:blog|postgres|postgresql|pgvector|redis|qdrant)(?:$|[/_.:@-])/i;
 function foreignWorkload(labels:ObjectValue,...names:string[]){return !!text(labels['com.docker.compose.project'])||names.some(name=>FOREIGN.test(name));}
-const STOPPED=['created','exited','dead'],BUILTIN_NETWORKS=['bridge','host','none'];
-const containerName=(value:ObjectValue)=>text(value.Name).replace(/^\//,'');
+export const STOPPED=['created','exited','dead'],BUILTIN_NETWORKS=['bridge','host','none'];
+export const containerName=(value:ObjectValue)=>text(value.Name).replace(/^\//,'');
 const containerIdentity=(value:ObjectValue)=>text(value.Created)+'|'+text(value.State?.StartedAt);
 /** List `Created` is Unix seconds; inspect `Created` is RFC3339 with nanoseconds. */
 const imageIdentity=(created:unknown)=>typeof created==='number'?String(created):String(Math.floor(Date.parse(text(created))/1000));
-const VOLUME_NAME=/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$/,IMAGE_REFERENCE=/^[a-zA-Z0-9][a-zA-Z0-9_./:@-]{0,511}$/,BUILD_CACHE_ID=/^[a-z0-9]{1,64}$/;
+export const VOLUME_NAME=/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$/,IMAGE_REFERENCE=/^[a-zA-Z0-9][a-zA-Z0-9_./:@-]{0,511}$/,BUILD_CACHE_ID=/^[a-z0-9]{1,64}$/;
 const LOCAL_ENDPOINT:DockerEndpointRef={id:'local',name:'local',kind:'local',isDefault:true};
-type Session={ref:DockerEndpointRef;engine:DockerRequester};
+export type Session={ref:DockerEndpointRef;engine:DockerRequester};
 interface PruneInventory {containers:ObjectValue[];images:ObjectValue[]|null;networks:ObjectValue[]|null;volumes:ObjectValue[]|null;df:ObjectValue|null;sampledAt:number}
 const pruneUnavailable=(what:string)=>new AppError('docker_prune_inventory_unavailable',what+' inventory is unavailable; prune candidates cannot be computed safely',503);
 
@@ -56,8 +57,28 @@ export async function recordedProtectedImages(db:Database):Promise<string[]>{
  return [typeof value==='string'?value:text(object(value).image)||text(object(value).digest),...Object.values(identities).map(entry=>text(object(entry).image)),'agent-os-agent:0.1.0',...ledger.map(entry=>text(entry.image_id))].filter(Boolean);
 }
 // Tenant-private tags created by proxy pulls/builds (`aos-<20 hex>-repo:tag`); pulled images carry no labels.
-const TENANT_IMAGE=/^aos-[a-f0-9]{20}-/;
+export const TENANT_IMAGE=/^aos-[a-f0-9]{20}-/;
 
+const digestOf=(reference:string)=>reference.slice(reference.indexOf('@')+1);
+/** Console lock for an image: used by a protected container, tenant/AgentOS/OpenShell references, labels, or the recorded set.
+ * `recorded` null means the record is unavailable, which locks every image (fail closed). */
+export function imageProtection(image:ObjectValue,labels:ObjectValue,containers:readonly ObjectValue[],recorded:readonly string[]|null):string|null{
+ const imageId=text(image.Id),references=[...strings(image.RepoTags).filter(tag=>tag!=='<none>:<none>'),...strings(image.RepoDigests)];
+ if(containers.some(container=>(container.Image===imageId||container.ImageID===imageId)&&protectedReason(container)))return '보호된 컨테이너가 사용하는 이미지';
+ if(references.some(reference=>TENANT_IMAGE.test(reference)))return 'AgentOS 격리 tenant 이미지';
+ if(references.some(reference=>/^(?:[^/]+\/)*agent-os[-_.]/.test(reference)))return 'AgentOS 이미지';
+ const label=labelProtection(labels,'')??(references.some(reference=>OPENSHELL_IMAGE.test(reference))?'OpenShell-managed resource':null);if(label)return label;
+ if(recorded===null)return 'AgentOS 보호 이미지 기록을 확인하지 못해 잠갔습니다';
+ const set=new Set(recorded.flatMap(reference=>reference.includes('@')?[reference,digestOf(reference)]:[reference]));
+ if(set.has(imageId)||references.some(reference=>set.has(reference)||reference.includes('@')&&set.has(digestOf(reference))))return 'AgentOS가 기록한 런타임·tenant 이미지';
+ return null;
+}
+/** Docker's own networks (bridge/host/none, ingress) and AgentOS/OpenShell networks are never removed from the console. */
+export function networkProtection(network:ObjectValue):string|null{
+ const name=text(network.Name);
+ if(BUILTIN_NETWORKS.includes(name)||['host','null'].includes(text(network.Driver))||network.Ingress===true)return 'Docker 기본 네트워크';
+ return labelProtection(object(network.Labels),name);
+}
 /** Pure candidate computation from ONE bounded sample; protection and in-use checks always win over selection. */
 export function prunePlan(inventory:PruneInventory,options:DockerPruneOptions,protectedReferences:readonly string[]){
  // Both the full `repo@sha256:` reference and its bare digest: the digest may be the image ID or a manifest digest.
@@ -159,24 +180,26 @@ function stats(value:ObjectValue,baseline:CpuCounters|null):NonNullable<DockerHo
  const memory=object(value.memory_stats),cache=number(memory.stats?.inactive_file)??number(memory.stats?.total_inactive_file),used=number(memory.usage);
  return {cpuPercent:cpuPercent!==null&&Number.isFinite(cpuPercent)?cpuPercent:null,memoryBytes:used===null?null:cache!==null&&cache<=used?used-cache:used,memoryLimitBytes:number(memory.limit),pids:number(value.pids_stats?.current)};
 }
-function summary(value:ObjectValue,sample:DockerHostContainer['stats']):DockerHostContainer{
+export function summary(value:ObjectValue,sample:DockerHostContainer['stats']):DockerHostContainer{
  const labels=object(value.Config?.Labels),state=text(value.State?.Status),health=text(value.State?.Health?.Status)||null,created=Date.parse(text(value.Created));
  if(!DockerHostId.safeParse(value.Id).success||!text(value.Name)||!Number.isFinite(created)||!state)throw new AppError('docker_invalid_response','Docker container identity or metadata is invalid',502);
  return {id:value.Id,name:text(value.Name).replace(/^\//,''),image:text(value.Config?.Image),state,status:state+(health?' ('+health+')':''),health,project:text(labels['com.docker.compose.project'])||null,service:text(labels['com.docker.compose.service'])||null,createdAt:created,startedAt:started(value),ports:ports(value),stats:sample,protectedReason:protectedReason(value)};
 }
-function resourceProjection(raw:[unknown[]|null,unknown[]|null,unknown[]|null],containers:ObjectValue[]):DockerHostResources{
+function resourceProjection(raw:[unknown[]|null,unknown[]|null,unknown[]|null],containers:ObjectValue[],recorded:readonly string[]|null):DockerHostResources{
  const names=(matches:(container:ObjectValue)=>boolean)=>containers.filter(matches).map(containerName).sort();
  function project<T>(items:unknown[]|null,convert:(item:ObjectValue)=>T):T[]|null{if(items===null)return null;try{return items.map(item=>convert(object(item)));}catch{return null;}}
  return {
-  images:project(raw[0],item=>DockerHostImage.parse({id:item.Id,tags:strings(item.RepoTags).filter(tag=>tag!=='<none>:<none>'),digests:strings(item.RepoDigests),createdAt:number(item.Created)===null?null:item.Created*1000,sizeBytes:number(item.Size),containerNames:names(container=>container.Image===item.Id)})),
-  networks:project(raw[1],item=>DockerHostNetwork.parse({id:item.Id,name:item.Name,driver:text(item.Driver),scope:text(item.Scope),internal:item.Internal,ipv6:item.EnableIPv6,subnets:(Array.isArray(item.IPAM?.Config)?item.IPAM.Config:[]).map((entry:unknown)=>text(object(entry).Subnet)).filter(Boolean),containerNames:names(container=>Object.entries(object(container.NetworkSettings?.Networks)).some(([name,value])=>name===item.Name||object(value).NetworkID===item.Id))})),
-  volumes:project(raw[2],item=>DockerHostVolume.parse({name:typeof item.Name==='string'&&item.Name?item.Name:undefined,driver:text(item.Driver),scope:text(item.Scope),createdAt:text(item.CreatedAt)||null,sizeBytes:number(item.UsageData?.Size),containerNames:names(container=>(Array.isArray(container.Mounts)?container.Mounts:[]).some((mount:ObjectValue)=>mount.Type==='volume'&&mount.Name===item.Name))})),
+  images:project(raw[0],item=>DockerHostImage.parse({id:item.Id,tags:strings(item.RepoTags).filter(tag=>tag!=='<none>:<none>'),digests:strings(item.RepoDigests),createdAt:number(item.Created)===null?null:item.Created*1000,sizeBytes:number(item.Size),containerNames:names(container=>container.Image===item.Id),protectedReason:imageProtection(item,object(item.Labels),containers,recorded)})),
+  networks:project(raw[1],item=>DockerHostNetwork.parse({id:item.Id,name:item.Name,driver:text(item.Driver),scope:text(item.Scope),internal:item.Internal,ipv6:item.EnableIPv6,subnets:(Array.isArray(item.IPAM?.Config)?item.IPAM.Config:[]).map((entry:unknown)=>text(object(entry).Subnet)).filter(Boolean),containerNames:names(container=>Object.entries(object(container.NetworkSettings?.Networks)).some(([name,value])=>name===item.Name||object(value).NetworkID===item.Id)),protectedReason:networkProtection(item)})),
+  volumes:project(raw[2],item=>DockerHostVolume.parse({name:typeof item.Name==='string'&&item.Name?item.Name:undefined,driver:text(item.Driver),scope:text(item.Scope),createdAt:text(item.CreatedAt)||null,sizeBytes:number(item.UsageData?.Size),containerNames:names(container=>(Array.isArray(container.Mounts)?container.Mounts:[]).some((mount:ObjectValue)=>mount.Type==='volume'&&mount.Name===item.Name)),protectedReason:labelProtection(object(item.Labels),text(item.Name))})),
  };
 }
 
 /** Owner host console. The default endpoint is the SAME local engine as the isolated tenant proxy; a selected external
  * endpoint changes only this console and is never handed to the proxy, compute admission or local runtime paths. */
-export interface DockerHostOptions {timeoutMs?:number;cacheMs?:number;sampleTimeoutMs?:number;statsTimeoutMs?:number;previewTtlMs?:number;endpoints?:DockerEndpointRegistry;audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;protectedImages?:()=>Promise<string[]>}
+export interface DockerHostOptions {timeoutMs?:number;cacheMs?:number;sampleTimeoutMs?:number;statsTimeoutMs?:number;previewTtlMs?:number;endpoints?:DockerEndpointRegistry;audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;protectedImages?:()=>Promise<string[]>;
+ /** Budget of one long engine stream (image pull) inside a job. */
+ streamTimeoutMs?:number}
 type ItemOutcome={outcome:DockerPruneItemResult['outcome'];reason:string|null;estimatedBytes?:number|null};
 const ORDER:DockerPruneCandidate['kind'][]=['container','network','volume','image','build-cache'],DF_TIMEOUT=45_000;
 const skipped=(reason:string):ItemOutcome=>({outcome:'skipped',reason});
@@ -192,27 +215,40 @@ export class DockerHostService {
  private readonly acting=new Set<string>();
  private pruning=false;
  private readonly previews=new Map<string,{preview:DockerPrunePreview;candidates:Map<string,DockerPruneCandidate>}>();
- constructor(readonly docker:Pick<DockerProxyService,'engine'|'options'|'diskStatus'|'reserveBytes'>,readonly options:DockerHostOptions={}){}
- private async session(selected?:string):Promise<Session>{
+ /** Create, remove and update operations (docker-host-manage.ts); they share this service's engine session, budgets and locks. */
+ readonly manage:DockerHostManager;
+ constructor(readonly docker:Pick<DockerProxyService,'engine'|'options'|'diskStatus'|'reserveBytes'>,readonly options:DockerHostOptions={}){this.manage=new DockerHostManager(this);}
+ /** @internal The selected engine session (shared with DockerHostManager). */
+ async session(selected?:string):Promise<Session>{
   if(!this.options.endpoints){if(selected!==undefined&&selected!=='local')throw new AppError('not_found','Docker endpoint not found',404);return {ref:LOCAL_ENDPOINT,engine:this.docker.engine};}
   const resolved=await this.options.endpoints.resolve(selected);
   return {ref:resolved.ref,engine:resolved.engine??this.docker.engine};
  }
  private registry(){if(!this.options.endpoints)throw new AppError('docker_endpoints_unavailable','External Docker endpoints are not configured',503);return this.options.endpoints;}
  private assertIdle(){if(this.pruning||this.acting.size)throw new AppError('docker_action_busy','A Docker lifecycle or prune operation is in progress',409);}
+ /** @internal Per-object lock shared by lifecycle actions and management; refused while a prune runs. */
+ claim(key:string){if(this.pruning||this.acting.has(key))throw new AppError('docker_action_busy','다른 Docker 작업이 이 대상에서 진행 중입니다. 끝난 뒤 다시 시도하세요.',409);this.acting.add(key);return ()=>{this.acting.delete(key);};}
  // Fails closed: without the recorded image set, the current agent image would look like an unused tag.
- private async protectedImages(){
+ /** @internal */
+ async protectedImages(){
   if(!this.options.protectedImages)throw new AppError('docker_prune_unavailable','Protected AgentOS image records are not configured',503);
   try{return await this.options.protectedImages();}catch{throw new AppError('docker_prune_inventory_unavailable','AgentOS runtime and tenant image records are unavailable',503);}
  }
  private async response(s:Session,method:string,path:string,limit=MAX_JSON,truncate=false,outer?:AbortSignal,timeoutMs?:number):Promise<{body:Buffer;truncated:boolean;status:number}>{
+  const result=await this.exchange(s,method,path,{limit,truncate,signal:outer,timeoutMs});
+  if(result.status<200||result.status>=300)throw new AppError('docker_engine_error','Docker engine rejected the operation',result.status===404?404:result.status===409?409:503);
+  return result;
+ }
+ /** @internal One bounded engine request with an optional JSON body; any HTTP status is returned to the caller. */
+ async exchange(s:Session,method:string,path:string,{limit=MAX_JSON,truncate=false,signal:outer,timeoutMs,body}:{limit?:number;truncate?:boolean;signal?:AbortSignal;timeoutMs?:number;body?:unknown}={}):Promise<{body:Buffer;truncated:boolean;status:number}>{
   const controller=new AbortController(),signal=outer?AbortSignal.any([controller.signal,outer]):controller.signal;
   let response:DockerResponse|undefined;
   const timer=setTimeout(()=>controller.abort(),this.options.timeoutMs??timeoutMs??(method==='GET'?8_000:20_000));
   const aborted=()=>response?.body.destroy();signal.addEventListener('abort',aborted,{once:true});
   try{
    // The race also bounds context discovery and fixture engines. Late responses are closed, never consumed.
-   const pending=s.engine.request(method,path,undefined,{},signal);
+   const payload=body===undefined?undefined:Buffer.from(JSON.stringify(body));
+   const pending=s.engine.request(method,path,payload,payload?{'content-type':'application/json','content-length':String(payload.length)}:{},signal);
    void pending.then(value=>{if(signal.aborted)value.body.destroy();},()=>{});
    const interrupted=Promise.withResolvers<never>();const reject=()=>interrupted.reject(new AppError('docker_timeout','Docker request timed out',504));
    signal.addEventListener('abort',reject,{once:true});
@@ -221,18 +257,18 @@ export class DockerHostService {
     const collect=async()=>{const chunks:Buffer[]=[];let length=0,truncated=false;
      for await(const chunk of response!.body){const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk),remaining=limit-length;if(bytes.length>remaining){if(!truncate)throw new AppError('docker_response_limit','Docker response exceeds its safety limit',502);if(remaining>0)chunks.push(bytes.subarray(0,remaining));length+=Math.max(0,remaining);truncated=true;response!.body.destroy();break;}chunks.push(bytes);length+=bytes.length;}
      return {body:Buffer.concat(chunks,length),truncated,status:response!.statusCode};};
-    const result=await Promise.race([collect(),interrupted.promise]);
-    if(result.status<200||result.status>=300)throw new AppError('docker_engine_error','Docker engine rejected the operation',result.status===404?404:result.status===409?409:503);
-    return result;
+    return await Promise.race([collect(),interrupted.promise]);
    }finally{signal.removeEventListener('abort',reject);}
   }catch(error){if(error instanceof AppError)throw error;if(signal.aborted)throw new AppError('docker_timeout','Docker request timed out',504);throw new AppError('docker_unavailable','Docker engine connection failed',503);}
   finally{clearTimeout(timer);signal.removeEventListener('abort',aborted);response?.body.destroy();}
  }
- private async json(s:Session,path:string,signal?:AbortSignal,timeoutMs?:number):Promise<any>{const result=await this.response(s,'GET',path,MAX_JSON,false,signal,timeoutMs);try{return JSON.parse(result.body.toString());}catch{throw new AppError('docker_invalid_response','Docker returned invalid JSON',502);}}
+ /** @internal */
+ async json(s:Session,path:string,signal?:AbortSignal,timeoutMs?:number):Promise<any>{const result=await this.response(s,'GET',path,MAX_JSON,false,signal,timeoutMs);try{return JSON.parse(result.body.toString());}catch{throw new AppError('docker_invalid_response','Docker returned invalid JSON',502);}}
  private async resourceList(s:Session,path:string,signal:AbortSignal,volumes=false):Promise<unknown[]|null>{
   try{const response=await this.json(s,path,signal),items=volumes&&response?.Volumes===null?[]:volumes?response?.Volumes:response;if(volumes&&response?.Warnings?.length)return null;if(!Array.isArray(items)||items.length>MAX_RESOURCES)return null;return items;}catch{return null;}
  }
- private async target(s:Session,targetId:string,signal?:AbortSignal):Promise<ObjectValue>{const value=object(await this.json(s,'/containers/'+targetId+'/json',signal));if(value.Id!==targetId)throw new AppError('docker_target_changed','Docker target identity changed',409);return value;}
+ /** @internal */
+ async target(s:Session,targetId:string,signal?:AbortSignal):Promise<ObjectValue>{const value=object(await this.json(s,'/containers/'+targetId+'/json',signal));if(value.Id!==targetId)throw new AppError('docker_target_changed','Docker target identity changed',409);return value;}
  private async resourcesFor(s:Session,value:ObjectValue,signal?:AbortSignal):Promise<DockerHostContainer['stats']>{
   if(!value.State?.Running||signal?.aborted)return null;
   const targetId=id(value.Id),identity=text(value.State?.StartedAt),cacheKey=s.ref.id+':'+targetId,cached=this.resources.get(cacheKey),key=cacheKey+':'+identity;
@@ -275,13 +311,14 @@ export class DockerHostService {
   try{
    const versionRequest=this.json(s,'/version',signal),infoRequest=this.json(s,'/info',signal),listRequest=this.json(s,'/containers/json?all=1',signal),diskRequest=this.disk(s,signal);
    const resourcesRequest=Promise.all([this.resourceList(s,'/images/json?all=1',signal),this.resourceList(s,'/networks',signal),this.resourceList(s,'/volumes',signal,true)]);
-   pending.push(versionRequest,infoRequest,listRequest,diskRequest,resourcesRequest);
+   const recordedRequest=this.options.protectedImages?this.options.protectedImages().catch(()=>null):Promise.resolve(null);
+   pending.push(recordedRequest,versionRequest,infoRequest,listRequest,diskRequest,resourcesRequest);
    const [version,info,listed,disk]=await Promise.all([versionRequest,infoRequest,listRequest,diskRequest]);
    if(!Array.isArray(listed)||listed.length>MAX_CONTAINERS)throw new AppError('docker_inventory_limit','Docker inventory exceeds the supported bounded sample',503);
    const metadata=await this.inspectAll(s,listed,signal,pending);signal.throwIfAborted();
    const live=metadata.map(value=>({container:summary(value,null),running:value.State?.Running===true,metadata:value}));
    if(!text(version.Version)||!text(version.Os)||!text(version.Arch)||number(info.NCPU)===null||number(info.MemTotal)===null)throw new AppError('docker_invalid_response','Docker engine metadata is unavailable',502);
-   const resources=resourceProjection(await resourcesRequest,metadata);signal.throwIfAborted();clearTimeout(timer);
+   const resources=resourceProjection(await resourcesRequest,metadata,await recordedRequest);signal.throwIfAborted();clearTimeout(timer);
    const statsController=new AbortController(),statsTimer=setTimeout(()=>statsController.abort(),this.options.statsTimeoutMs??4_000),offset=this.statsCursor;
    let statsNext=0;
    try{
@@ -327,17 +364,24 @@ export class DockerHostService {
    const value=await this.target(s,targetId),before=summary(value,null);
    if(before.protectedReason)throw new AppError('docker_protected',before.protectedReason,403);
    if(before.name!==confirmName||before.startedAt!==expectedStartedAt)throw new AppError('docker_target_changed','Docker target name or start identity changed; inspect it again',409);
-   if(action==='start'?!['created','exited'].includes(before.state):before.state!=='running')throw new AppError('docker_state_conflict','Docker target state does not permit this action',409);
+   const allowed=action==='start'?['created','exited'].includes(before.state):action==='unpause'?before.state==='paused':before.state==='running';
+   if(!allowed)throw new AppError('docker_state_conflict','Docker target state does not permit this action',409);
    this.invalidate(s,targetId);
    let outcome:'applied'|'uncertain'='uncertain';
-   try{const result=await this.response(s,'POST',`/containers/${targetId}/${action}${action==='start'?'':'?t=10'}`,64*1024);if(result.status===204)outcome='applied';}
+   const suffix=action==='stop'||action==='restart'?'?t=10':'';
+   try{const result=await this.response(s,'POST',`/containers/${targetId}/${action}${suffix}`,64*1024);if(result.status===204)outcome='applied';}
    catch(error){if(error instanceof AppError&&error.code==='docker_engine_error')throw error;}
-   try{const after=summary(await this.target(s,targetId),null);const desired=action==='stop'?after.state==='exited':after.state==='running';if(after.name!==before.name||!desired||action==='restart'&&after.startedAt===before.startedAt)outcome='uncertain';return {id:targetId,action,state:after.state,startedAt:after.startedAt,outcome};}
-   catch{return {id:targetId,action,state:'unknown',startedAt:null,outcome:'uncertain'};}
+   let result:DockerHostActionResult;
+   try{const after=summary(await this.target(s,targetId),null);const desired=action==='stop'||action==='kill'?['exited','dead'].includes(after.state):action==='pause'?after.state==='paused':after.state==='running';if(after.name!==before.name||!desired||action==='restart'&&after.startedAt===before.startedAt)outcome='uncertain';result={id:targetId,action,state:after.state,startedAt:after.startedAt,outcome};}
+   catch{result={id:targetId,action,state:'unknown',startedAt:null,outcome:'uncertain'};}
+   // Lifecycle actions were never audited before; the record is best effort and never changes the answer.
+   if(this.options.audit)await this.options.audit('docker.host.manage_result',{operation:'container.'+action,endpointId:s.ref.id,endpointName:s.ref.name,endpointKind:s.ref.kind,id:targetId,name:before.name,outcome:result.outcome}).catch(()=>{});
+   return result;
   }finally{this.invalidate(s,targetId);this.acting.delete(key);}
  }
  private invalidate(s:Session,targetId:string){this.epoch++;this.sample=undefined;this.sampling=undefined;this.resources.delete(s.ref.id+':'+targetId);}
- private invalidateAll(){this.epoch++;this.sample=undefined;this.sampling=undefined;this.resources.clear();}
+ /** @internal */
+ invalidateAll(){this.epoch++;this.sample=undefined;this.sampling=undefined;this.resources.clear();}
 
  async endpoints():Promise<DockerEndpointList>{return this.registry().list(this.docker.options.context);}
  async addEndpoint(input:unknown):Promise<DockerEndpointSummary>{return this.registry().add(input);}

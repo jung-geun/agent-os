@@ -1,4 +1,4 @@
-// 제어판 → MCP 서버 for ui-window-audit.test.ts and mcp-servers-ui.test.ts: servers in every state, long names, long commands and
+// 설정 → MCP 서버 for ui-window-audit.test.ts and mcp-servers-ui.test.ts: servers in every state, long names, long commands and
 // addresses, secrets shown only as 설정됨, and a connection test with many tools (apps/web/src/mcp-servers.tsx).
 import type {McpServerList,McpServerView,McpTestResult} from '@agent-os/contracts/mcp-servers';
 type Page=import('playwright').Page;

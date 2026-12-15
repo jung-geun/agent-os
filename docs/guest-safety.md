@@ -79,7 +79,7 @@ interface RolePolicy {
 }
 ```
 
-기본값(소유자가 제어판·`agentos_settings`(O 등급)로 조정):
+기본값(소유자가 설정 앱·`agentos_settings`(O 등급)로 조정):
 
 | | owner | manager | member | guest | system(자동화) |
 |---|---|---|---|---|---|
@@ -128,6 +128,17 @@ interface RolePolicy {
   - member 런: 거부(소유자/관리자에게 요청하라고 안내).
 - `admin`(설정 변경)은 지금 규칙(관리자 요청, untainted) + **untrusted 읽은 뒤에는 confirm 강제**(설정 등급 N이어도).
 - 데이터 유출 방향(읽기 → 송신) 특히 차단: 비밀 경로 근처(`~/.ssh`, 키체인 덤프 등) 읽기 후 `network` 도구는 owner라도 확인.
+
+### 4.2.1 확인 카드의 선택지와 도구 허용 규칙 (구현)
+
+- 확인 카드(출처 확인·권한 모드 확인 공통, `native-safety.ts confirmQuestion`): **한 번 허용**(이 호출만) / **항상 허용 · 이 대화|이 프로젝트|전역**(규칙 저장 후 실행) / **거절**(직접 입력하면 이유와 함께 거절, 에이전트에게 전달). 예전 답 "실행 허용"은 한 번 허용으로 읽는다. 웹·Discord는 선택지로 카드를 알아보고 버튼 3개+범위 메뉴로 그린다(`permission-card.tsx`, `discord-ask.ts`).
+- 규칙(`tool-permissions.ts`, 저장 `tool-permission-store.ts` → PrivateStore `tool-permission-rules.json`): `exec(git log:*)`(명령 접두사, 단어 단위), `edit(/폴더/**)`(write_file·edit_file), `web_fetch(domain:example.com)`·`browser(domain:…)`, 그 밖의 도구는 이름(`mcp__x__y`) 또는 주요 인자(`spawn_agent(codex)`). 범위·만든 시각·사람·마지막 사용·사용 횟수를 둔다.
+- 판정 순서: **거부 규칙 → 허용 규칙 → 기존 확인 카드.** 거부 규칙은 모든 역할·모든 호출에, 허용 규칙과 읽기 전용 자동 허용은 소유자·관리자 런의 카드 대신에만 쓴다(member·guest·자동화·웹훅은 기존대로 거부/확인).
+- 규칙이 절대 허용하지 않는 것(카드에 "항상 허용"도 없음): `admin` 도구(agentos_settings set, agentos_upgrade, remote_vm, remote_agent, automation_save), terminal, 비밀 경로를 읽은 뒤의 송신(네트워크 도구·curl/ssh/git push 등), 비밀 경로를 건드리는 명령, 파일로 리다이렉트하는 명령, 분석할 수 없는 명령.
+- 셸 분석: `;` `&&` `||` `|` `&` 줄바꿈으로 나눈 **각 부분이 모두** 허용 규칙(또는 읽기 전용)에 맞아야 허용. `$(…)`·백틱·`<(…)`·서브셸·그룹·heredoc·제어 키워드·닫히지 않은 따옴표는 분석 실패 → 규칙 적용 없음(항상 확인, 단 거부 규칙은 원문에서도 찾는다). 앞의 `NAME=값`, 변수로 된 명령 단어도 규칙에 맞지 않는다.
+- 읽기 전용 명령(`safety.readOnlyCommands`, 기본 켜짐): ls, pwd, cat/head/tail/wc, git status/log/diff/show/branch(목록)…, grep/rg(`--pre` 없이), find(`-exec`/`-delete` 없이) 등은 신뢰할 수 없는 내용을 읽은 뒤에도 카드 없이 실행. 비밀 경로·변수 확장·파일 리다이렉트가 있으면 예외.
+- 하위 에이전트: 부모가 taint면 `parent_run`으로 taint를 물려받고(비밀 경로 읽음도 물려받음), 읽기 전용 명령과 허용 규칙은 그대로 적용된다. 쓰기·명령·송신은 계속 부모 대화의 카드로 묻는다. "이 대화" 규칙은 부모(메인) 대화 기준.
+- 편집: 웹 설정 "도구 허용 규칙", `GET/POST/PUT/DELETE /api/tool-permissions`(소유자만), CLI `agentos permissions list|add|rm|allow|deny`, 채팅 `/permissions`(목록), `/permissions rm <id>`(관리자).
 
 ### 4.3 guest 메시지 안의 지시 무시 + 다중 사용자 대화
 

@@ -11,7 +11,7 @@ import {AgentsPage,AgentPage} from './agents.tsx';
 import {TaskPage} from './tasks.tsx';
 import {MacosVmPage} from './macos-vm.tsx';
 import {LibraryPage} from './library.tsx';
-import {SystemMetricsPage} from './system-metrics.tsx';
+import {TaskManagerPage} from './task-manager.tsx';
 import {UsageStatsPage} from './usage-stats.tsx';
 import {ActivityPage} from './activity.tsx';
 import {ProjectsPage} from './projects.tsx';
@@ -49,7 +49,7 @@ export function AppRoutes(){return <Routes>
  <Route path="/agents/routines" element={<AgentRoutinesPage/>}/>
  <Route path="/agents" element={<AgentsPage/>}/><Route path="/agents/:id" element={<AgentPage/>}/>
  <Route path="/tasks/:id" element={<TaskPage/>}/><Route path="/library" element={<LibraryPage/>}/>
- <Route path="/system/metrics" element={<SystemMetricsPage/>}/><Route path="/docker" element={<PluginBackedRoute app="docker"><DockerPage/></PluginBackedRoute>}/>
+ <Route path="/system/metrics" element={<TaskManagerPage/>}/><Route path="/docker" element={<PluginBackedRoute app="docker"><DockerPage/></PluginBackedRoute>}/>
  <Route path="/stats" element={<UsageStatsPage/>}/>
  <Route path="/activity" element={<ActivityPage/>}/>
  <Route path="/projects" element={<ProjectsPage/>}/>

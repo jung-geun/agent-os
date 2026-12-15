@@ -18,6 +18,8 @@ export interface GuestChannelState {access:GuestAccess;cooldownMinutes:number}
 export interface SafetyState {
  guestChatOnly:boolean;
  taintConfirm:SafetyTaintConfirm;
+ /** An owner's or manager's run that read untrusted content runs obviously read-only commands (ls, git log …) without a card (tool-permissions.ts). */
+ readOnlyCommands:boolean;
  outputGuard:SafetyOutputGuard;
  roles:SafetyRolesOverrides;
  guest:Record<GuestPlatform,GuestChannelState>;
@@ -28,7 +30,7 @@ const guestDefaults:GuestChannelState={access:'off',cooldownMinutes:30};
 const accesses:readonly GuestAccess[]=['off','mention','open'];
 
 export function defaultSafetyState():SafetyState{
- return {guestChatOnly:safetySettingDefaults.guestChatOnly,taintConfirm:safetySettingDefaults.taintConfirm,outputGuard:safetySettingDefaults.outputGuard,roles:{},
+ return {guestChatOnly:safetySettingDefaults.guestChatOnly,taintConfirm:safetySettingDefaults.taintConfirm,readOnlyCommands:true,outputGuard:safetySettingDefaults.outputGuard,roles:{},
   guest:{discord:{...guestDefaults},telegram:{...guestDefaults},slack:{...guestDefaults}}};
 }
 /** A stored state, part by part: what is unreadable falls back to its default (never to something more open). */
@@ -37,6 +39,7 @@ export function readSafetyState(raw:unknown):SafetyState{
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return state;
  const value=raw as Record<string,unknown>;
  if(typeof value.guestChatOnly==='boolean')state.guestChatOnly=value.guestChatOnly;
+ if(typeof value.readOnlyCommands==='boolean')state.readOnlyCommands=value.readOnlyCommands;
  const taint=SafetyTaintConfirm.safeParse(value.taintConfirm);if(taint.success)state.taintConfirm=taint.data;
  const guard=SafetyOutputGuard.safeParse(value.outputGuard);if(guard.success)state.outputGuard=guard.data;
  const roles=SafetyRolesOverrides.safeParse(value.roles);
@@ -214,6 +217,10 @@ export function safetySettingRows(store:Store|undefined,runtime:SafetyRuntime=sa
    parse:(input:unknown)=>{const parsed=SafetyTaintConfirm.safeParse(word(input));if(!parsed.success)throw invalid('always, outside-workspace, off 중 하나여야 합니다.');return parsed.data;},
    risk:(value:unknown)=>value==='off'?'읽은 웹 페이지 등에 숨은 지시로 명령 실행·파일 쓰기가 확인 없이 진행될 수 있습니다.':null,
    write:async(value:unknown)=>{await runtime.update(state=>({...state,taintConfirm:value as SafetyTaintConfirm}));}},
+  {key:'safety.readOnlyCommands',group,description:'신뢰할 수 없는 내용을 읽은 소유자·관리자 실행도 명백한 읽기 전용 명령(ls, pwd, cat/head/tail/wc, git status/log/diff/show/branch, grep/rg, -exec·-delete 없는 find 등, 파일로 리다이렉트 없음)은 확인 카드 없이 실행합니다. 비밀 경로(~/.ssh, .env 등)를 읽는 명령은 계속 확인. 도구 허용 규칙(항상 허용·거절)은 웹 설정 "도구 허용 규칙"·/permissions에서 따로 관리. 다음 도구 호출부터 적용.',values:'true | false (기본 true)',who:'owner' as const,
+   read:async()=>(await read()).readOnlyCommands,parse:bool,
+   risk:(value:unknown)=>value===false?null:'외부 내용을 읽은 실행이 읽기 전용 명령을 확인 없이 실행합니다 (쓰기·송신·비밀 경로는 계속 확인).',
+   write:async(value:unknown)=>{await runtime.update(state=>({...state,readOnlyCommands:value as boolean}));}},
   {key:'safety.outputGuard',group,description:'채널·API로 나가는 답에서 비밀·내부 경로·시스템 지침을 가리는 강도. standard: guest·일반 사용자는 모두 가리고 소유자·관리자는 알려진 비밀 값만, strict: 소유자도 비밀 형식 문자열을 가리고 지침 겹침 판정을 엄격하게, owner-off: standard와 같되 소유자 답은 알려진 비밀 값만.',values:'strict | standard | owner-off (기본 standard)',who:'owner' as const,
    read:async()=>(await read()).outputGuard,
    parse:(input:unknown)=>{const parsed=SafetyOutputGuard.safeParse(word(input));if(!parsed.success)throw invalid('strict, standard, owner-off 중 하나여야 합니다.');return parsed.data;},

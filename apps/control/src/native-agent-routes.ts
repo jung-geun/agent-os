@@ -10,6 +10,7 @@ import {exportConversation,exportFormats} from './native-export.ts';
 import {NativeDashboardService} from './native-dashboard.ts';
 import {NativeStatusbarService} from './native-statusbar.ts';
 import {requestHeaders} from './settings.ts';
+import {safety} from './safety-runtime.ts';
 
 const Id=z.object({id:z.uuid()});
 const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
@@ -30,6 +31,13 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.put('/api/native-agent/sessions/:id/permission-mode',async request=>{await owner(request,true);return agent.setSessionPermissionMode(Id.parse(request.params).id,request.body);});
  app.get('/api/native-agent/sessions/:id/permission-mode',async request=>{await owner(request);const {id}=Id.parse(request.params);await agent.getSession(id);return agent.permissionMode(id);});
  app.get('/api/native-agent/permission-mode',async request=>{await owner(request);return {mode:await agent.defaultPermissionMode(),own:false};});
+ // Tool permission rules (tool-permission-store.ts): the owner's "항상 허용 / 항상 거절" list, edited in the console and by the CLI.
+ const RuleId=z.object({id:z.string().regex(/^tr-[0-9a-f]{10}$/)});
+ const rulesView=async()=>{await safety.ready();return {rules:await agent.toolRules.list(),readOnlyCommands:safety.state().readOnlyCommands};};
+ app.get('/api/tool-permissions',async request=>{await owner(request);return rulesView();});
+ app.post('/api/tool-permissions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.toolRules.add(request.body,'소유자 (설정)'));});
+ app.put('/api/tool-permissions/:id',async request=>{await owner(request,true);return agent.toolRules.update(RuleId.parse(request.params).id,request.body);});
+ app.delete('/api/tool-permissions/:id',async request=>{await owner(request,true);return agent.toolRules.remove(RuleId.parse(request.params).id);});
  app.put('/api/native-agent/config',async request=>{await owner(request,true);return agent.updateConfig(request.body);});
  // The default model's failover chain as runs would use it now (native-failover.ts), for the settings preview.
  app.get('/api/native-agent/fallbacks',async request=>{await owner(request);return agent.fallbackChain();});

@@ -100,8 +100,8 @@ describe('resource monitor tab deep link',()=>{
 describe('menu bar popover contents',()=>{
  it('renders real values with the hero, card rows and footer actions',()=>{
   const cpu=text(panel('cpu',view(live)));
-  for(const value of ['10코어 전체 = 100%','18','유저','12%','시스템','6.4%','유휴','81.6%','2.1 / 1.8 / 1.6','20 GiB / 32 GiB','리소스 모니터 열기'])expect(cpu).toContain(value);
-  expect(panel('cpu',view(live))).toContain('aria-label="제어판 열기"');
+  for(const value of ['10코어 전체 = 100%','18','유저','12%','시스템','6.4%','유휴','81.6%','2.1 / 1.8 / 1.6','20 GiB / 32 GiB','작업 관리자 열기'])expect(cpu).toContain(value);
+  expect(panel('cpu',view(live))).toContain('aria-label="설정 열기"');
   const network=text(panel('network',view(live)));for(const value of ['203.0.113.24','인터페이스 1개','117.2 KiB/s'])expect(network).toContain(value);
   const disk=text(panel('disk',view(live)));for(const value of ['82','180 GiB','120 GiB','1,000 GiB'])expect(disk).toContain(value);
   expect(text(panel('sensors',view(live)))).toContain('12.5 W');

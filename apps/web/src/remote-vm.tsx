@@ -5,7 +5,7 @@ import {SecretInput,SecretStatus} from './secret-input.tsx';
 import './remote-vm.css';
 
 /*
- * 제어판 → 원격 VM (apps/control/src/remote-vm*.ts): cloud accounts (AWS / GCP / OpenStack) → 연결 테스트 → VM 목록 → 만들기 마법사 → 연결.
+ * 설정 → 원격 VM (apps/control/src/remote-vm*.ts): cloud accounts (AWS / GCP / OpenStack) → 연결 테스트 → VM 목록 → 만들기 마법사 → 연결.
  * Secrets are entered once (value or SecretRef) and only ever shown as 설정됨/없음. "연결" registers the VM as an AgentOS SSH host; the host
  * key is pinned from the cloud console when cloud-init printed it, otherwise the owner confirms the fingerprint shown here.
  */
@@ -346,7 +346,7 @@ function VmPanel({account,onAccountsChanged}:{account:Account;onAccountsChanged:
  </section>;
 }
 
-/** 제어판 → 원격 VM. */
+/** 설정 → 원격 VM. */
 export function RemoteVmSettings(){
  const cache=useQueryClient(),accounts=useQuery(remoteVmAccountsQuery),[selected,setSelected]=useState<string|null>(null),[adding,setAdding]=useState(false);
  const refresh=()=>void cache.invalidateQueries({queryKey:accountsKey});

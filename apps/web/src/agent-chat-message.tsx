@@ -13,6 +13,8 @@ import {CompactionNotice} from './agent-chat-compaction.tsx';
 import {ResumeControl} from './agent-chat-resume.tsx';
 import {WorktreeLine} from './agent-chat-worktree.tsx';
 import './agent-chat-failover.css';
+import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
+import {PermissionCard} from './permission-card.tsx';
 
 // A sub-agent may search, code, analyse or anything else: the web never names it after its internal role.
 export const roleNames:Record<NativeRole,string>={main:'에이전트',coding:'하위 에이전트',task:'하위 에이전트'};
@@ -207,6 +209,9 @@ const kindHints={text:'직접 입력',single:'하나 선택',multi:'여러 개 �
  */
 function QuestionCard({question,onAnswer,sending,error,uncertain=false,status}:{question:NativeQuestion;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;/** A question asked while the run went on (ask_user wait:false): where it stands ("작업은 계속됩니다", "답변함 · 작업에 전달됨"). */status?:string}){
  const [chosen,setChosen]=useState<string[]>([]),[other,setOther]=useState(''),[fields,setFields]=useState<string[]>([]),base=useId();
+ // A tool confirmation card (한 번 허용 / 항상 허용 ▾ / 거절) has its own layout (permission-card.tsx).
+ const permission=permissionCardChoices(question);
+ if(permission)return <PermissionCard question={question} choices={permission} sending={sending} error={error} uncertain={uncertain} {...onAnswer?{onAnswer}:{}} {...status!==undefined?{status}:{}}/>;
  const kind=question.kind==='poll'?question.multiple?'multi':'single':question.kind;
  const options=question.options??[],open=onAnswer!==undefined&&!sending,typed=kind==='text'||question.allowOther===true;
  const survey=question.fields??[],note=audienceNote(question);

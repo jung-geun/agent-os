@@ -7,7 +7,7 @@ import {createPasskey,getPasskey,passkeysInBrowser,type CreationOptionsJson,type
 import './login-security.css';
 
 /*
- * 제어판 → 로그인 보안 (apps/control/src/login-security.ts, routes /api/owner/security*): login mode, OTP app (QR), passkeys,
+ * 설정 → 로그인 보안 (apps/control/src/login-security.ts, routes /api/owner/security*): login mode, OTP app (QR), passkeys,
  * backup codes, login token, trusted devices and sessions. Every change needs a fresh confirmation of the current login factors
  * ("다시 확인", 5 minutes). Tokens and backup codes are shown exactly once. Agents can neither read nor change any of this.
  */

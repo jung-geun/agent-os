@@ -9,7 +9,7 @@ export interface ToolsSource{disabled():ReadonlySet<string>;update(names:string[
 export function toolsSettingRows(source:ToolsSource):SettingRow[]{
  return [{
   key:'tools.disabled',group:'도구',
-  description:'끄여 있는 기본 도구 이름 목록(새 작업부터 적용). 비어 있으면 전부 켜짐. 실행이 의존하는 도구와 MCP 도구는 끌 수 없습니다(MCP는 서버별 정책). 도구 이름은 웹 제어판 → 도구에서 봅니다.',
+  description:'끄여 있는 기본 도구 이름 목록(새 작업부터 적용). 비어 있으면 전부 켜짐. 실행이 의존하는 도구와 MCP 도구는 끌 수 없습니다(MCP는 서버별 정책). 도구 이름은 웹 설정 → 도구에서 봅니다.',
   values:'도구 이름 배열 ["browser","web_search"] 또는 쉼표로 구분한 이름, none = 전부 켜기',who:'manager' as const,
   read:async()=>[...source.disabled()].sort(),
   parse:(input:unknown)=>rowList(input,'끌 도구 목록',100).sort(),

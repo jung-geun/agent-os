@@ -36,6 +36,11 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos settings set KEY VALUE [--yes|--confirm] [--reason 이유]
                                   위험한 변경은 확인을 묻습니다(--yes 로 미리 동의). 값은 JSON이면 JSON으로 읽습니다
   agentos settings history        최근 설정 변경 기록(누가·무엇을·언제)
+  agentos permissions [list] [--json]
+                                  도구 허용 규칙(확인 카드의 항상 허용·거절) 목록
+  agentos permissions add RULE [--deny] [--scope global|session|project --id ID] [--note 메모]
+                                  예: agentos permissions add 'exec(git log:*)'
+  agentos permissions rm ID       규칙 삭제 · allow|deny ID 로 허용/거부 전환
   agentos status [--json]         서비스·에이전트·Discord·업그레이드 상태
   agentos edition [--json]        에디션(macOS 네이티브 / Linux 네이티브 / AgentOS OS)과 그 에디션의 능력
   agentos logs [control|host-bridge|supervisor|launchd] [--follow] [--lines N] [--errors]

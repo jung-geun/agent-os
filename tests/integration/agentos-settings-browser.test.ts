@@ -13,7 +13,7 @@ import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel} from './native-model.ts';
 
 /*
- * 제어판 → AgentOS 설정 in a real browser against the real routes: the 작업 구간(턴 제한) card (switch and number reach the agent's
+ * 설정 → AgentOS 설정 in a real browser against the real routes: the 작업 구간(턴 제한) card (switch and number reach the agent's
  * turn limit), a risky change asks first, search, JSON errors, and no sideways scroll at 420px.
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));

@@ -2,7 +2,9 @@ import {useState,type SyntheticEvent} from 'react';
 import {useIsFetching,useQueryClient,type Query} from '@tanstack/react-query';
 import {useSearchParams} from 'react-router';
 import {AGENT_VAULT_TABS,type AgentVaultTab} from '@agent-os/contracts/shared-desktop';
-import {Shell} from './shell.tsx';
+import {MacIconButton,MacSourceList,MacWindow} from './mac-app/index.ts';
+import {DesktopIcon} from './desktop-icons.tsx';
+import type {DesktopIconName} from './web-desktop-apps.ts';
 import {MemoryVaultPanel} from './memory.tsx';
 import {KnowledgeVaultPanel} from './knowledge.tsx';
 import {VaultJournalPanel,VaultLinksPanel,VaultNotesPanel,VaultSearchPanel,VaultStatusPanel,useVaultStatus,type VaultScope,type VaultSelection} from './agent-vault-browser.tsx';
@@ -13,6 +15,7 @@ import './agent-vault.css';
 
 type ShownTab=Exclude<AgentVaultTab,'memory'|'knowledge'>;
 const tabs:readonly (readonly [ShownTab,string])[]=[['notes','노트(지식)'],['journal','작업 기록(저널)'],['search','검색'],['links','연결'],['graph','그래프'],['import','외부 Vault 가져오기'],['status','상태'],['legacy','이전 저장소']];
+const tabIcons:Record<ShownTab,DesktopIconName>={notes:'document',journal:'list',search:'search',links:'link',graph:'agent-vault',import:'upload',status:'gauge',legacy:'folder'};
 /** Every query a tab reads (the vault and the old stores): the header's one reload refreshes the whole window. */
 const vaultQuery=(query:Query)=>{const head=query.queryKey[0];return typeof head==='string'&&(head==='agent-vault'||head==='knowledge'||head==='ontology'||head.startsWith('owner-memory'));};
 export const vaultTab=(value:string|null):AgentVaultTab=>(AGENT_VAULT_TABS as readonly string[]).includes(value??'')?value as AgentVaultTab:'notes';
@@ -53,11 +56,13 @@ export function AgentVaultPage(){
  const showLinks=(target:VaultSelection)=>{setSelection(target);setParams({tab:'links'});};
  const missing=status.data?.state==='missing';
  const shared={status:status.data,scope,setScope,selection,select:setSelection,onLinks:showLinks};
- return <Shell title="Agent Vault" actions={<button type="button" className="secondary" disabled={fetching>0} onClick={()=>void cache.invalidateQueries({predicate:vaultQuery})}>새로고침</button>}>
+ const sidebar=<MacSourceList label="Agent Vault 영역" selected={tab} onSelect={value=>select(value as ShownTab)} tabs={{id:value=>'vault-tab-'+value,panel:value=>'vault-panel-'+value}}
+  groups={[{id:'vault',items:tabs.map(([value,label])=>({id:value,label,icon:<DesktopIcon name={tabIcons[value]} size={16}/>}))}]}/>;
+ return <MacWindow title="Agent Vault" subtitle={tabs.find(([value])=>value===tab)?.[1]} sidebar={sidebar} sidebarLabel="Agent Vault 보관함"
+  toolbar={<MacIconButton icon="refresh" label="새로고침" disabled={fetching>0} onClick={()=>void cache.invalidateQueries({predicate:vaultQuery})}/>}>
   <p className="vault-summary">모든 에이전트가 기본으로 쓰는 기억·지식 저장소입니다. 소유자의 agent-vault 스킬을 통해 읽고 쓰며, 에이전트는 memory_search·memory_remember·vault_read 도구로 같은 내용을 봅니다.</p>
   {missing&&<p role="status" className="vault-banner">Agent Vault 스킬을 찾지 못해 에이전트가 이전 저장소를 쓰고 있습니다. 스킬을 설치하면 자동으로 기본 저장소가 됩니다. 이전 내용은 ‘이전 저장소’ 탭에 있습니다.</p>}
   {status.data?.state==='unavailable'&&<p role="alert" className="error">Agent Vault에 연결하지 못했습니다: {status.data.detail}</p>}
-  <div role="tablist" aria-label="Agent Vault 영역" className="vault-tabs">{tabs.map(([value,label])=><button type="button" role="tab" key={value} id={'vault-tab-'+value} aria-controls={'vault-panel-'+value} aria-selected={tab===value} onClick={()=>select(value)}>{label}</button>)}</div>
   <div role="tabpanel" id={'vault-panel-'+tab} aria-labelledby={'vault-tab-'+tab} className="vault-panel">
    {tab==='legacy'?<LegacyStores key={routeTab+(recordId??'')} open={routeTab==='memory'||routeTab==='knowledge'?routeTab:null} recordId={recordId}/>
     :tab==='status'?<><VaultStatusPanel status={status.data} error={status.error} pending={status.isPending}/>{!missing&&<VaultDreamPanel/>}</>
@@ -69,5 +74,5 @@ export function AgentVaultPage(){
     :tab==='import'?<VaultUploadPanel available={status.data?.state==='ready'}/>
     :<VaultLinksPanel selection={selection} select={target=>{setSelection(target);setParams({tab:'notes'});}}/>}
   </div>
- </Shell>;
+ </MacWindow>;
 }

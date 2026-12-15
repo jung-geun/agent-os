@@ -314,7 +314,7 @@ export interface ApiTokenRouteDeps {
 }
 const Id=z.object({id:z.string().regex(/^[A-Za-z0-9_-]{12}$/)});
 
-/** Owner-only routes of 제어판 → API 토큰 (each is `deny` for agent credentials in agent-route-policy.ts). */
+/** Owner-only routes of 설정 → API 토큰 (each is `deny` for agent credentials in agent-route-policy.ts). */
 export function registerApiTokenRoutes(app:FastifyInstance,{tokens,auth}:ApiTokenRouteDeps){
  const owner=async(request:FastifyRequest,reply:FastifyReply,mutation:boolean)=>{
   reply.header('cache-control','no-store');

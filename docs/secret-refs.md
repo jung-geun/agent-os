@@ -36,11 +36,11 @@ mkdir -p ~/.secrets && umask 077 && pbpaste > ~/.secrets/brave-key && chmod 600 
 
 ## 어디에 쓸 수 있나
 
-- **모델 연결 API 키** (제어판 → AI 프로바이더 → API 키, 고급 설정의 환경 변수 값, `configured-credential` 의 `apiKey`).
+- **모델 연결 API 키** (설정 → AI 프로바이더 → API 키, 고급 설정의 환경 변수 값, `configured-credential` 의 `apiKey`).
   키는 프로바이더 작업 프로세스(worker)가 요청에 쓸 때 Control 에 해석을 요청하고, 연결 파일에는 참조만 남습니다.
   worker 는 그 연결이 가진 참조만 해석을 요청할 수 있습니다. 연결할 때 참조가 해석되지 않으면 연결이 실패하고 이유가 표시됩니다.
   1Password 참조를 모델 연결에 쓸 때는 vault/item 이름에 영문·숫자를 쓰세요(공급자 플러그인이 입력값의 비ASCII 문자를 지웁니다). ID 를 써도 됩니다.
-- **웹 검색 키** (제어판 → 웹 검색: Brave, Tavily, Perplexity). 답변형 검색이 모델 연결의 키를 빌려 쓸 때도 같은 방식으로 해석합니다.
+- **웹 검색 키** (설정 → 웹 검색: Brave, Tavily, Perplexity). 답변형 검색이 모델 연결의 키를 빌려 쓸 때도 같은 방식으로 해석합니다.
   저장할 때 참조 **형식** 만 확인하고, 해석은 검색할 때 합니다. 실패하면 "Brave API 키 참조 해석 실패: …" 처럼 이유만 나옵니다.
 - **MCP 서버** 의 환경 변수 값과 HTTP 헤더 값 (서버를 시작·연결할 때 해석). 헤더 값 전체가 참조여야 합니다
   (`Authorization: Bearer …` 가 필요하면 `Bearer …` 전체를 파일·키체인에 저장하세요).

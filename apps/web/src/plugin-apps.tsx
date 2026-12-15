@@ -94,7 +94,7 @@ export function PluginAppView({appId}:{appId:string}){
  switch(availability.kind){
   case 'loading':return <PluginNotice title="플러그인을 불러오는 중입니다" text="잠시만 기다려 주세요."/>;
   case 'missing':return <PluginNotice title="찾을 수 없는 플러그인 앱입니다" text="이 앱을 제공하던 플러그인이 설치되어 있지 않습니다. 창을 닫아 주세요."/>;
-  case 'off':return <PluginNotice title={availability.name+' 플러그인이 꺼져 있습니다'} text="제어판의 플러그인 화면에서 켜면 이 앱을 다시 쓸 수 있습니다."/>;
+  case 'off':return <PluginNotice title={availability.name+' 플러그인이 꺼져 있습니다'} text="설정 앱의 플러그인 화면에서 켜면 이 앱을 다시 쓸 수 있습니다."/>;
   case 'failed':return <PluginNotice title={availability.name+' 플러그인이 실패했습니다'} text={availability.error??'플러그인을 시작하지 못했습니다.'}/>;
   case 'blocked':return <PluginNotice title={availability.name+' 플러그인을 쓸 수 없습니다'} text={availability.error??'이 환경에서는 불러오지 않는 플러그인입니다.'}/>;
   case 'ready':break;

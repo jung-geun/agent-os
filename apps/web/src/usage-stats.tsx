@@ -2,8 +2,10 @@ import {useMemo,useState,type ReactNode} from 'react';
 import {useQuery} from '@tanstack/react-query';
 import {NativeStats,nativeStatsRanges,nativeUsageSourceLabels,type NativeStatsRange,type NativeUsageBucket,type NativeUsageError,type NativeUsageErrorKind,type NativeUsageGroup,type NativeUsageRequest,type NativeUsageTotals} from '@agent-os/contracts/native-stats';
 import {api} from './api.ts';
-import {Shell} from './shell.tsx';
+import {MacSegmented,MacSourceList,MacWindow} from './mac-app/index.ts';
 import {MetricsHistory} from './metrics-history.tsx';
+import {DesktopIcon} from './desktop-icons.tsx';
+import type {DesktopIconName} from './web-desktop-apps.ts';
 import './usage-stats.css';
 
 /*
@@ -17,6 +19,7 @@ const rangeLabels:Record<NativeStatsRange,string>={'1h':'1시간','24h':'24시�
 const chartModes:{key:ChartMode;label:string}[]=[{key:'requests',label:'요청'},{key:'tokens',label:'토큰'},{key:'cost',label:'비용'}];
 const tokenParts=[{key:'input',label:'캐시 제외 입력',tone:'input'},{key:'cacheRead',label:'캐시 읽기',tone:'read'},{key:'cacheWrite',label:'캐시 쓰기',tone:'write'},{key:'output',label:'출력',tone:'output'}] as const;
 const liveMs=15_000;
+const sectionIcons:Record<Section,DesktopIconName>={overview:'grid',models:'provider',providers:'link',costs:'usage-stats',requests:'list',errors:'stop',history:'resource-monitor'};
 
 // ---- formatting ----
 const number=new Intl.NumberFormat('ko-KR');
@@ -187,7 +190,7 @@ function Panel({title,children,actions,className}:{title:string;children:ReactNo
 }
 function ChartPanel({stats,title='활동'}:{stats:NativeStats;title?:string}){
  const [mode,setMode]=useState<ChartMode>('requests');
- return <Panel title={title} actions={<div className="usage-segment" role="group" aria-label="차트 기준">{chartModes.map(item=><button key={item.key} type="button" aria-pressed={mode===item.key} onClick={()=>setMode(item.key)}>{item.label}</button>)}</div>}>
+ return <Panel title={title} actions={<MacSegmented label="차트 기준" options={chartModes.map(item=>({value:item.key,label:item.label}))} value={mode} onChange={setMode}/>}>
   <ActivityChart stats={stats} mode={mode}/>
  </Panel>;
 }
@@ -254,12 +257,15 @@ export function UsageStatsPage(){
  // While another range loads, the previous answer stays on screen; the status line names the range it shows.
  const stats=query.data;
  const actions=<div className="usage-controls">
-  <div className="usage-segment usage-range" role="group" aria-label="기간">{nativeStatsRanges.map(item=><button key={item} type="button" aria-pressed={range===item} onClick={()=>setRange(item)}>{rangeLabels[item]}</button>)}</div>
+  <MacSegmented className="usage-range" label="기간" options={nativeStatsRanges.map(item=>({value:item,label:rangeLabels[item]}))} value={range} onChange={setRange}/>
   <button type="button" className="usage-live" aria-pressed={live} onClick={()=>setLive(value=>!value)} title={live?'15초마다 새로 고칩니다. 누르면 멈춥니다.':'자동 갱신이 멈췄습니다. 누르면 다시 15초마다 새로 고칩니다.'}><i aria-hidden="true"/>실시간</button>
  </div>;
  const counts:Partial<Record<Section,number>>=stats?{models:stats.models.length,providers:stats.providers.length,requests:stats.totals.requests,errors:stats.errors.length}:{};
- return <Shell title="사용량 통계" actions={section==='history'?undefined:actions}><div className="usage-stats">
-  <nav className="usage-nav" aria-label="통계 구역">{sections.map(item=><button key={item.key} type="button" aria-pressed={section===item.key} onClick={()=>setSection(item.key)}>{item.label}{counts[item.key]!==undefined&&<span>{number.format(counts[item.key]!)}</span>}</button>)}</nav>
+ const sidebar=<MacSourceList selected={section} onSelect={key=>setSection(key as Section)} groups={[
+  {id:'usage',title:'사용량',items:sections.filter(item=>item.key!=='history').map(item=>({id:item.key,label:item.label,icon:<DesktopIcon name={sectionIcons[item.key]} size={16}/>,badge:counts[item.key]!==undefined?number.format(counts[item.key]!):undefined}))},
+  {id:'history',title:'장기 추이',items:[{id:'history',label:'기록',icon:<DesktopIcon name="resource-monitor" size={16}/>}]},
+ ]}/>;
+ return <MacWindow title="사용량 통계" subtitle={sections.find(item=>item.key===section)?.label} toolbar={section==='history'?undefined:actions} sidebar={sidebar} sidebarLabel="통계 구역"><div className="usage-stats">
   {section==='history'?<div className="usage-main"><MetricsHistory/></div>:<div className="usage-main" aria-busy={query.isFetching}>
    <p className="usage-status-line" role="status">{stats?<>{rangeLabels[stats.range]} · {fullFormat.format(new Date(stats.from))} – {fullFormat.format(new Date(stats.to))} · {live?'15초마다 갱신':'자동 갱신 멈춤'}</>:query.isLoading?'사용량을 불러오는 중…':''}</p>
    {query.error&&<div className="usage-notice is-error" role="alert"><strong>사용량을 불러오지 못했습니다.</strong> {query.error.message}{stats?' 아래는 마지막으로 받은 값입니다.':''}</div>}
@@ -284,5 +290,5 @@ export function UsageStatsPage(){
     </div>
    </>}
   </div>}
- </div></Shell>;
+ </div></MacWindow>;
 }

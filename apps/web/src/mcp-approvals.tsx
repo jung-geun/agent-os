@@ -6,7 +6,7 @@ import './mcp-servers.css';
 
 /*
  * Pending approvals of MCP tool calls (apps/control/src/mcp-approvals.ts): a card per call with the server, the tool, the arguments
- * (secret values are already masked by Control) and "이번만 승인 / 이 세션 동안 승인 / 거부". Shown in 알림 센터 and in 제어판 → MCP 서버.
+ * (secret values are already masked by Control) and "이번만 승인 / 이 세션 동안 승인 / 거부". Shown in 알림 센터 and in 설정 → MCP 서버.
  * The list is polled; a request decided elsewhere (Discord, Telegram) disappears by itself.
  */
 export const mcpApprovalsKey=['mcp-approvals'] as const;

@@ -56,9 +56,9 @@ describe('bounded selected host Docker service',()=>{
  it('projects all host images, networks and volumes read-only with observed container references and no secrets',async()=>{
   const c=fixture(),overview=await c.host.overview();
   expect(overview.resources).toEqual({
-   images:[{id:'sha256:'+'a'.repeat(64),tags:['foreign/image:tag'],digests:['foreign/image@sha256:'+'a'.repeat(64)],createdAt:1762128000000,sizeBytes:2048,containerNames:['foreign-worker']}],
-   networks:[{id:'d'.repeat(64),name:'foreign',driver:'bridge',scope:'local',internal:false,ipv6:false,subnets:['172.18.0.0/16'],containerNames:['foreign-worker']}],
-   volumes:[{name:'foreign-data',driver:'local',scope:'local',createdAt:'2026-11-03T00:00:00Z',sizeBytes:null,containerNames:['foreign-worker']}],
+   images:[{id:'sha256:'+'a'.repeat(64),tags:['foreign/image:tag'],digests:['foreign/image@sha256:'+'a'.repeat(64)],createdAt:1762128000000,sizeBytes:2048,containerNames:['foreign-worker'],protectedReason:null}],
+   networks:[{id:'d'.repeat(64),name:'foreign',driver:'bridge',scope:'local',internal:false,ipv6:false,subnets:['172.18.0.0/16'],containerNames:['foreign-worker'],protectedReason:null}],
+   volumes:[{name:'foreign-data',driver:'local',scope:'local',createdAt:'2026-11-03T00:00:00Z',sizeBytes:null,containerNames:['foreign-worker'],protectedReason:null}],
   });
   expect(JSON.stringify(overview.resources)).not.toContain('do-not-project');
   expect(c.request.mock.calls.every(([method])=>method==='GET')).toBe(true);expect(mutations(c)).toHaveLength(0);
@@ -71,8 +71,8 @@ describe('bounded selected host Docker service',()=>{
   ]));
   const overview=await c.host.overview();expect(DockerHostOverview.parse(overview)).toEqual(overview);
   expect(overview.resources.networks).toEqual([
-   {id:bridge,name:'foreign',driver:'bridge',scope:'local',internal:false,ipv6:false,subnets:['172.18.0.0/16'],containerNames:['foreign-worker']},
-   {id:overlay,name:'swarm-overlay',driver:'overlay',scope:'swarm',internal:false,ipv6:false,subnets:['10.0.0.0/24'],containerNames:[]},
+   {id:bridge,name:'foreign',driver:'bridge',scope:'local',internal:false,ipv6:false,subnets:['172.18.0.0/16'],containerNames:['foreign-worker'],protectedReason:null},
+   {id:overlay,name:'swarm-overlay',driver:'overlay',scope:'swarm',internal:false,ipv6:false,subnets:['10.0.0.0/24'],containerNames:[],protectedReason:null},
   ]);expect(mutations(c)).toHaveLength(0);
  });
  it('distinguishes failed, malformed and oversized resource inventories from successful empty lists',async()=>{
@@ -223,9 +223,12 @@ describe('real owner host Docker HTTP authorization',()=>{
  }
  const paths=['/api/docker/host',`/api/docker/host/containers/${target}`,`/api/docker/host/containers/${target}/logs`];
  const endpointId='6c1b8e1e-6f55-4d6f-9f43-1c7f3e1f2a10';
- const mutationRoutes:Array<['POST'|'DELETE',string]>=[['POST','/api/docker/host/prune/preview'],['POST','/api/docker/host/prune/apply'],['POST','/api/docker/host/endpoints'],['POST',`/api/docker/host/endpoints/${endpointId}/test`],['POST',`/api/docker/host/endpoints/${endpointId}/select`],['DELETE',`/api/docker/host/endpoints/${endpointId}`]];
+ const mutationRoutes:Array<['POST'|'DELETE',string]>=[['POST','/api/docker/host/prune/preview'],['POST','/api/docker/host/prune/apply'],['POST','/api/docker/host/endpoints'],['POST',`/api/docker/host/endpoints/${endpointId}/test`],['POST',`/api/docker/host/endpoints/${endpointId}/select`],['DELETE',`/api/docker/host/endpoints/${endpointId}`],
+  // Object management (docker-host-manage.ts): owner only, no agent path.
+  ...([`/api/docker/host/containers`,`/api/docker/host/containers/${target}/remove`,`/api/docker/host/containers/${target}/rename`,`/api/docker/host/containers/${target}/recreate`,'/api/docker/host/images/pull',`/api/docker/host/images/sha256:${'a'.repeat(64)}/remove`,`/api/docker/host/images/sha256:${'a'.repeat(64)}/tag`,'/api/docker/host/volumes','/api/docker/host/volumes/foreign-data/remove','/api/docker/host/networks',`/api/docker/host/networks/${'d'.repeat(64)}/remove`,`/api/docker/host/networks/${'d'.repeat(64)}/connect`,`/api/docker/host/networks/${'d'.repeat(64)}/disconnect`].map(url=>['POST',url] as ['POST',string]))];
+ const managePaths=[`/api/docker/host/containers/${target}/inspect`,`/api/docker/host/images/sha256:${'a'.repeat(64)}`,'/api/docker/host/volumes/foreign-data',`/api/docker/host/networks/${'d'.repeat(64)}`,'/api/docker/host/jobs','/api/docker/host/jobs/6c1b8e1e-6f55-4d6f-9f43-1c7f3e1f2a10'];
  it('denies unauthenticated reads/actions and owner actions without session-bound CSRF before engine effects',async()=>{
-  const c=await setup();for(const url of paths)expect((await c.app.inject({url})).statusCode).toBe(401);
+  const c=await setup();for(const url of [...paths,...managePaths])expect((await c.app.inject({url})).statusCode,url).toBe(401);
   const action=`/api/docker/host/containers/${target}/actions`,payload={endpointId:'local',action:'stop',confirmName:'foreign-worker',expectedStartedAt:startedAt};expect((await c.app.inject({method:'POST',url:action,headers:{origin:f.config.origin},payload})).statusCode).toBe(401);
   for(const [method,url] of mutationRoutes)expect((await c.app.inject({method,url,headers:{origin:f.config.origin},payload:{}})).statusCode,url).toBe(401);
   const headers=await ownerSession(c.auth),{['x-agent-os-csrf']:csrf,...withoutCsrf}=headers;expect(csrf).toBeTruthy();for(const invalid of [withoutCsrf,{...headers,'x-agent-os-csrf':'wrong'},{...headers,origin:'https://attacker.invalid'}])expect((await c.app.inject({method:'POST',url:action,headers:invalid,payload})).statusCode).toBe(403);expect(c.request).not.toHaveBeenCalled();
@@ -233,7 +236,7 @@ describe('real owner host Docker HTTP authorization',()=>{
  it('centrally denies every host route for Main/subagent owner-shaped credentials even combined with owner cookies',async()=>{
   const c=await setup(),headers=await ownerSession(c.auth),agent=await seedAgent(f);
   for(const actor of [{kind:'main' as const,id:randomUUID()},{kind:'subagent' as const,id:agent.id}]){const credential=await c.principals.mint({actor,purpose:'tools'});for(const credentials of [{authorization:'Bearer '+credential.token},{...headers,authorization:'Bearer '+credential.token}]){
-   for(const url of [...paths,'/api/docker/host/endpoints']){const result=await c.app.inject({url,headers:credentials});expect(result.statusCode).toBe(403);expect(result.json().error.code).toBe('agent_forbidden_account_scope');}
+   for(const url of [...paths,...managePaths,'/api/docker/host/endpoints']){const result=await c.app.inject({url,headers:credentials});expect(result.statusCode).toBe(403);expect(result.json().error.code).toBe('agent_forbidden_account_scope');}
    const result=await c.app.inject({method:'POST',url:`/api/docker/host/containers/${target}/actions`,headers:credentials,payload:{endpointId:'local',action:'stop',confirmName:'foreign-worker',expectedStartedAt:startedAt}});expect(result.statusCode).toBe(403);expect(result.json().error.code).toBe('agent_forbidden_account_scope');
    // Agents can neither prune nor see, add, test, select or remove external engines.
    for(const [method,url] of mutationRoutes){const denied=await c.app.inject({method,url,headers:credentials,payload:{scope:'system'}});expect(denied.statusCode,url).toBe(403);expect(denied.json().error.code).toBe('agent_forbidden_account_scope');}

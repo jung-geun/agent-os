@@ -1,29 +1,51 @@
-.control-panel-group{margin-top:22px}
-.control-panel-group h2{margin:0 0 10px;font-size:13px;font-weight:650;color:#42596d;letter-spacing:.01em}
-.control-panel-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:10px;margin:0;padding:0;list-style:none}
-.control-panel-grid>li{display:flex;min-width:0}
-.control-panel-tile{display:grid;grid-template-columns:44px minmax(0,1fr);grid-template-areas:"icon title" "icon summary" "icon status";align-content:start;column-gap:12px;row-gap:2px;width:100%;min-height:84px;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:inherit;text-decoration:none}
-.control-panel-tile:hover{background:#f1f6fb;border-color:#a9bfd3}
-.control-panel-tile:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
-.control-panel-tile-icon{grid-area:icon;display:grid;place-items:center;width:44px;height:44px;border-radius:9px;background:#e8f0f7;color:#2a5a86}
-.control-panel-tile-title{grid-area:title;font-weight:650;color:#263b4f;overflow-wrap:anywhere}
-.control-panel-tile-external{font-weight:400;color:var(--muted);font-size:12px}
-.control-panel-tile-summary{grid-area:summary;color:var(--muted);font-size:12px;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.control-panel-tile-status{grid-area:status;color:#28654f;font-size:12px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.control-panel-trail{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin:4px 0 18px;padding-bottom:12px;border-bottom:1px solid var(--border)}
-.control-panel-back{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:6px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);text-decoration:none;font-size:13px;font-weight:600}
-.control-panel-back:hover{background:#f1f6fb}
-.control-panel-breadcrumb{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0;padding:0;list-style:none;color:var(--muted);font-size:13px}
-.control-panel-breadcrumb li+li::before{content:"›";margin-right:4px;color:#8a9aab}
-.control-panel-breadcrumb [aria-current=page]{color:#263b4f;font-weight:600}
-.control-panel-detail:focus{outline:none}
-.control-panel-detail:focus-visible{outline:2px solid var(--focus);outline-offset:4px}
-.control-panel :is(.control-panel-back,.control-panel-breadcrumb a):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
-@container app-window (max-width:560px){.control-panel-tile{min-height:72px;padding:10px 12px}.control-panel-tile-summary{white-space:normal}}
-@media(max-width:560px){.control-panel-tile{min-height:72px;padding:10px 12px}.control-panel-tile-summary{white-space:normal}}
-@media(forced-colors:active){
- .control-panel-tile,.control-panel-back{border-color:CanvasText;background:Canvas;color:LinkText}
- .control-panel-tile-icon{background:Canvas;color:CanvasText;border:1px solid CanvasText}
- .control-panel-tile-summary,.control-panel-tile-status,.control-panel-tile-external,.control-panel-breadcrumb{color:CanvasText}
- .control-panel-tile:focus-visible,.control-panel-detail:focus-visible,.control-panel :is(.control-panel-back,.control-panel-breadcrumb a):focus-visible{outline-color:Highlight}
+/* 설정 (control-panel.tsx): System Settings on top of the mac-app kit (mac-app/mac-app.css). */
+.settings-app{--mac-sidebar-w:236px}
+.settings-search{flex:none}
+.settings-search-count{margin:0;padding:0 6px;color:var(--mac-secondary);font-size:12px}
+
+/* Account card (sidebar top) and the overview's large one. */
+.settings-account,.settings-overview-account{display:flex;align-items:center;gap:10px;min-width:0;padding:8px;border-radius:9px;color:var(--mac-text);text-decoration:none}
+.settings-account:hover,.settings-overview-account:hover{background:var(--mac-sidebar-hover)}
+.settings-account[aria-current="page"]{background:var(--mac-accent);color:var(--mac-accent-ink)}
+.settings-account[aria-current="page"] .settings-account-detail{color:inherit}
+.settings-account:focus-visible,.settings-overview-account:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.settings-account-avatar{display:grid;place-items:center;flex:none;width:38px;height:38px;border-radius:50%;background:linear-gradient(180deg,#9aa6b4,#6c7889);color:#fff}
+.settings-account-avatar-large{width:58px;height:58px}
+.settings-account-text{display:grid;gap:1px;flex:1 1 auto;min-width:0}
+.settings-account-name{font-size:13px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.settings-account-detail{color:var(--mac-secondary);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.settings-account[aria-current="page"] .settings-account-avatar{background:#ffffff40}
+
+/* Overview (wide windows at /agent-settings). */
+.settings-overview-account{margin:0 0 14px;padding:14px;border:1px solid var(--mac-group-border);border-radius:10px;background:var(--mac-group-bg)}
+.settings-overview-name{font-size:17px;font-weight:700;overflow-wrap:anywhere}
+.settings-overview-intro{max-width:78ch;margin:0 0 20px;color:var(--mac-secondary)}
+.settings-overview .mac-row-value{max-width:220px}
+
+/* Every page in the detail pane: its top-level sections read as inset group boxes on the grey pane (pages already built from
+ * MacGroup keep their own boxes). Facts lists become label | value rows. */
+.settings-detail>section:not(.mac-group):not(.mac-pane),.settings-detail>form,.settings-detail>article,.settings-detail>div:not(.settings-overview):not([class*="mac-"])>section:not(.mac-group):not(.mac-pane){
+ margin:0 0 20px;padding:16px 18px;border:1px solid var(--mac-group-border);border-radius:10px;background:var(--mac-group-bg);min-width:0}
+.settings-detail>section+section{margin-top:0}
+.settings-detail .facts{grid-template-columns:minmax(120px,240px) minmax(0,1fr);gap:0;border:1px solid var(--mac-group-border);border-radius:10px;background:var(--mac-group-bg);overflow:hidden}
+.settings-detail .facts>:is(dt,dd){padding:10px 14px;border-top:1px solid var(--mac-hairline);margin:0}
+.settings-detail .facts>:is(dt,dd):nth-child(-n+2){border-top:0}
+.settings-detail .facts>dt{color:var(--mac-text);font-weight:500;font-size:13px}
+.settings-detail .facts>dd{color:var(--mac-secondary);font-size:13px;text-align:right}
+.settings-detail section .facts{background:transparent}
+.settings-detail fieldset{border-color:var(--mac-group-border);border-radius:10px}
+.settings-detail>p:first-child{margin-top:0}
+@container app-window (max-width:700px){
+ .settings-detail .facts{grid-template-columns:minmax(0,1fr);gap:0}
+ .settings-detail .facts>dd{margin:0;padding-top:0;border-top:0;text-align:left}
+ .settings-detail .facts>dt:not(:first-child){border-top:1px solid var(--mac-hairline)}
+ .settings-detail>section:not(.mac-group):not(.mac-pane),.settings-detail>form,.settings-detail>article{padding:14px}
 }
+@media(max-width:700px){.settings-detail .facts{grid-template-columns:minmax(0,1fr)}.settings-detail .facts>dd{text-align:left}}
+@media(forced-colors:active){
+ .settings-account[aria-current="page"]{background:Highlight;color:HighlightText;forced-color-adjust:none}
+ .settings-account-avatar{border:1px solid CanvasText;background:Canvas;color:CanvasText}
+}
+/* A page built from the kit (section.mac-pane): its heading, then group boxes on the grey pane. */
+.settings-detail .mac-pane>h2{margin:0 0 14px}
+.settings-detail .mac-pane>p{max-width:78ch}

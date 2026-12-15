@@ -176,7 +176,8 @@ describe('permission modes in the agent',()=>{
   // Asked before it ran: the file is as it was.
   expect(await readFile(file,'utf8')).toBe('old text');
   const card=(await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='asked')!.payload.ask as {options:{label:string;description:string}[]};
-  expect(card.options.map(option=>option.label+' · '+option.description)).toEqual(['실행 허용 · 이 호출 한 번만 실행합니다','중단 · 실행하지 않습니다']);
+  // 한 번 허용 / 항상 허용 (the folder of the file, tool-permissions.ts) / 거절; the older "실행 허용" answer still approves once.
+  expect(card.options.map(option=>option.label+' · '+option.description)).toEqual(['한 번 허용 · 이 호출만 실행합니다','항상 허용 · 이 대화 · edit('+workspace+'/**)','항상 허용 · 전역 · edit('+workspace+'/**)','거절 · 실행하지 않습니다 · 직접 입력하면 이유와 함께 거절']);
   await answer(a,session.id,question,'실행 허용','n1-a');
   expect((await a.completion(run.runId,AbortSignal.timeout(20_000))).state).toBe('succeeded');
   expect(await readFile(file,'utf8')).toBe('new text');

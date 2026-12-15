@@ -23,7 +23,7 @@ describe('permission mode chip',()=>{
   expect(html).toContain('title="자동 — 위험이 낮은 작업은 실행하고 나머지는 확인"');
   expect(html).toMatch(/<div[^>]*popover="auto"[^>]*class="chat-popover perm-mode-menu"/);
   expect(chip('11111111-1111-4111-8111-111111111111',{mode:'plan',own:true})).toContain('data-mode="plan"');
-  // Inside the desktop the link opens 제어판 → AgentOS 설정; outside it (no desktop) it is disabled.
+  // Inside the desktop the link opens 설정 → AgentOS 설정; outside it (no desktop) it is disabled.
   expect(html).toContain('class="chat-popover-action perm-mode-settings" disabled=""');
   const desktop:WebDesktopAPI={agent:false,openApp:()=>undefined,showDesktop:()=>undefined,theme:'harbor',setTheme:()=>undefined};
   expect(chip('11111111-1111-4111-8111-111111111111',{mode:'auto'},desktop)).toContain('<button type="button" class="chat-popover-action perm-mode-settings">안전 설정 열기</button>');

@@ -168,14 +168,14 @@ describe.skipIf(chrome===null)('mobile shell (≤1024px) and desktop (1280px)',(
    await page.locator('.mobile-tab[data-app="control-panel"]').click();
    await page.waitForSelector('.desktop-window[data-app="control-panel"][data-active="true"]');
    expect(await page.locator('.mobile-tabbar [aria-current="page"]').getAttribute('data-app')).toBe('control-panel');
-   expect(await page.locator('.mobile-app-title').textContent()).toBe('제어판');
+   expect(await page.locator('.mobile-app-title').textContent()).toBe('설정');
    await page.waitForTimeout(500);
    await shot(page,`${width}-control-panel`);
 
    // The launcher lists the open apps first; new apps open from it.
    await page.locator('.dos-apps-trigger').click();
    await page.waitForSelector('.dos-apps-panel:popover-open .dos-open-apps');
-   expect(await page.locator('.dos-open-apps .dos-open-app').allTextContents()).toEqual(['제어판','에이전트 채팅']);
+   expect(await page.locator('.dos-open-apps .dos-open-app').allTextContents()).toEqual(['설정','에이전트 채팅']);
    await shot(page,`${width}-launcher`);
    await page.keyboard.press('Escape');
 
@@ -236,7 +236,7 @@ describe.skipIf(chrome===null)('mobile shell (≤1024px) and desktop (1280px)',(
   expect(await page.locator('.desktop-account-popover .desktop-account-notifications').count()).toBe(0);
   await shot(page,'1280-account-menu');
   await page.keyboard.press('Escape');
-  await page.locator('.dos-dock-launch[aria-label^="제어판"]').click();
+  await page.locator('.dos-dock-launch[aria-label^="설정"]').click();
   await page.waitForSelector('.desktop-window[data-app="control-panel"][data-active="true"]');
   await page.waitForTimeout(500);
   await shot(page,'1280-control-panel');

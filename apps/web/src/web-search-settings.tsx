@@ -5,7 +5,7 @@ import {SecretInput,SecretStatus} from './secret-input.tsx';
 import './web-search-settings.css';
 
 /*
- * 제어판 → 웹 검색 (apps/control/src/web-search-routes.ts): which backend the agent's web_search uses, the API keys (only 설정됨/없음 is
+ * 설정 → 웹 검색 (apps/control/src/web-search-routes.ts): which backend the agent's web_search uses, the API keys (only 설정됨/없음 is
  * ever shown; a key may be a SecretRef, shown as 설정됨 · 참조: keychain), which answer-style backends the current model connections allow,
  * and a test search.
  */

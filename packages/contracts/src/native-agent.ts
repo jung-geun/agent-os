@@ -316,6 +316,7 @@ export const nativeCommands=[
  {name:'effort',args:'[auto|off|minimal|low|medium|high|xhigh]',description:'추론 강도를 보거나 바꿉니다 (auto: 모델 기본값)'},
  {name:'fast',args:'[on|off]',description:'빠른 처리(우선 처리) 모드를 켜거나 끕니다'},
  {name:'mode',args:'[auto|manual|edits|plan]',description:'이 대화의 도구 실행 권한 모드를 보거나 바꿉니다 (plan: 계획만)'},
+ {name:'permissions',args:'[rm <id>]',description:'도구 허용 규칙(항상 허용·거절)을 보거나 지웁니다'},
  {name:'compact',args:'[지시|log]',description:'이 대화의 컨텍스트를 지금 요약해 줄입니다 (log: 압축 기록)'},
  {name:'new',args:'[제목]',description:'채널(Discord)에 새 세션을 열어 맥락 없이 다시 시작합니다 (이전 세션은 남습니다)'},
  {name:'sessions',args:'',description:'이 채널의 최근 세션 목록을 봅니다'},
@@ -338,6 +339,8 @@ export function parseNativeCommand(message:string):{name:NativeCommandName;args:
  */
 export function isSideCommand(command:{name:NativeCommandName;args:string}):boolean{
  if(command.name==='help'||command.name==='usage'||command.name==='usages'||command.name==='settings')return true;
+ // `/permissions` only lists; `/permissions rm <id>` changes the rules, so it stays on record.
+ if(command.name==='permissions')return !command.args;
  // Channel binding commands: answered beside the conversation (they act on the channel, not on a conversation's record).
  if(command.name==='new'||command.name==='sessions'||command.name==='resume')return true;
  if(command.name==='btw')return command.args!=='';

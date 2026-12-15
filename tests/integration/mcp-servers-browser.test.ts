@@ -12,7 +12,7 @@ import {PrivateStore} from '../../apps/control/src/config.ts';
 import {McpServerService,registerMcpServerRoutes} from '../../apps/control/src/mcp-servers.ts';
 
 /*
- * 제어판 → MCP 서버 in a real browser against the real routes (mcp-servers.ts, answered in-process) and a real stdio MCP server
+ * 설정 → MCP 서버 in a real browser against the real routes (mcp-servers.ts, answered in-process) and a real stdio MCP server
  * (mcp-fixture-server.mjs): add a server with a secret, test the connection, switch it off, edit it without retyping the secret,
  * delete it; the secret never reaches the page. At 420px nothing scrolls sideways and every text stands out from its background.
  */

@@ -363,7 +363,7 @@ export const PluginManifest=ManifestObject.superRefine((m,ctx)=>{
  m.legacy.appIds.forEach((id,i)=>{if(!m.apps.some(a=>a.id===id))add('legacy.appIds의 앱이 apps에 없습니다: '+id,['legacy','appIds',i]);});
  m.controlPanel.forEach((t,i)=>{
   const ok=t.path===appBase||t.path.startsWith(appBase+'/')||t.path.startsWith('/agent-settings/plugins/'+m.id+'/')||t.path==='/agent-settings/plugins/'+m.id||(firstParty&&m.legacy.appIds.length>0);
-  if(!ok)add('제어판 타일 경로는 "'+appBase+'" 또는 "/agent-settings/plugins/'+m.id+'" 아래여야 합니다.',['controlPanel',i,'path']);
+  if(!ok)add('설정 항목 경로는 "'+appBase+'" 또는 "/agent-settings/plugins/'+m.id+'" 아래여야 합니다.',['controlPanel',i,'path']);
  });
 
  // uniqueness
@@ -373,7 +373,7 @@ export const PluginManifest=ManifestObject.superRefine((m,ctx)=>{
  const d4=duplicates(m.tools.map(t=>t.name));if(d4)add('도구 이름이 중복되었습니다: '+d4,['tools']);
  const d5=duplicates(m.settings.map(s=>s.key));if(d5)add('설정 키가 중복되었습니다: '+d5,['settings']);
  const d6=duplicates(m.secrets.map(s=>s.key));if(d6)add('비밀 키가 중복되었습니다: '+d6,['secrets']);
- const d7=duplicates(m.controlPanel.map(t=>t.id));if(d7)add('제어판 타일 id가 중복되었습니다: '+d7,['controlPanel']);
+ const d7=duplicates(m.controlPanel.map(t=>t.id));if(d7)add('설정 항목 id가 중복되었습니다: '+d7,['controlPanel']);
  const d8=duplicates(m.skills.map(s=>s.replace(/^\.\//,'')));if(d8)add('스킬 경로가 중복되었습니다: '+d8,['skills']);
  const allPaths=[...m.apps.flatMap(a=>[a.path,...a.aliases])];
  const d9=duplicates(allPaths);if(d9)add('앱 경로가 중복되었습니다: '+d9,['apps']);

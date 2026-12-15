@@ -119,8 +119,8 @@ export function classifyClient(request:{headers:Record<string,string|string[]|un
  return {network:inList(tailnet,peer)?'tailnet':'external',address:peer||null};
 }
 function assertNetwork(network:ApiClientNetwork,exposure:ApiExposure){
- if(network==='tailnet'&&!exposure.allowTailnet)throw new RouteError(403,'tailnet(Tailscale)에서 온 API 요청은 꺼져 있습니다. 소유자가 제어판 → API 토큰에서 켤 수 있습니다.','permission_error','network_not_allowed');
- if(network==='external'&&!exposure.allowExternal)throw new RouteError(403,'이 Mac이나 tailnet 밖(LAN·공개 인터넷 프록시)에서 온 API 요청은 꺼져 있습니다. 소유자가 제어판 → API 토큰에서 켤 수 있습니다.','permission_error','network_not_allowed');
+ if(network==='tailnet'&&!exposure.allowTailnet)throw new RouteError(403,'tailnet(Tailscale)에서 온 API 요청은 꺼져 있습니다. 소유자가 설정 → API 토큰에서 켤 수 있습니다.','permission_error','network_not_allowed');
+ if(network==='external'&&!exposure.allowExternal)throw new RouteError(403,'이 Mac이나 tailnet 밖(LAN·공개 인터넷 프록시)에서 온 API 요청은 꺼져 있습니다. 소유자가 설정 → API 토큰에서 켤 수 있습니다.','permission_error','network_not_allowed');
 }
 
 // ---- limits ----
@@ -258,7 +258,7 @@ export function registerOpenAiCompatRoutes(app:FastifyInstance,deps:OpenAiRouteD
  function assertAllowed(token:VerifiedApiToken,resolved:Resolved){
   if(!token.allowedModels)return;
   const names=[resolved.requested,resolved.modelId,...resolved.candidates.map(item=>item.providerId+'/'+item.spec.id)];
-  if(!matchesAny(token.allowedModels,names))throw new RouteError(403,'이 토큰은 모델 "'+resolved.requested.slice(0,120)+'"을(를) 쓸 수 없습니다 (토큰의 허용 모델 목록 밖). 소유자가 제어판 → API 토큰에서 바꿀 수 있습니다.','permission_error','model_not_allowed','model');
+  if(!matchesAny(token.allowedModels,names))throw new RouteError(403,'이 토큰은 모델 "'+resolved.requested.slice(0,120)+'"을(를) 쓸 수 없습니다 (토큰의 허용 모델 목록 밖). 소유자가 설정 → API 토큰에서 바꿀 수 있습니다.','permission_error','model_not_allowed','model');
  }
  async function assertDaily(token:VerifiedApiToken){
   if(!token.dailyTokenLimit)return;
