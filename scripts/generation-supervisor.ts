@@ -94,6 +94,9 @@ export class GenerationSupervisor {
  }
  async freePort(){
   const used=new Set([...(this.switcher?.state.active?[this.switcher.state.active.port]:[]),...this.switcher?.state.draining.map(item=>item.port)??[]]);
+  // Ports the configuration gives other services (a custom gateway or Mem0 port inside controlPort+1…+16 would collide).
+  const config=this.host.config as {gatewayPort?:number;mem0Port?:number;mainGatewayPort?:number;postgresPort?:number};
+  for(const port of [config.gatewayPort,config.mem0Port,config.mainGatewayPort,config.postgresPort])if(typeof port==='number')used.add(port);
   for(let port=this.host.config.controlPort+1;port<=this.host.config.controlPort+16;port++){
    if(used.has(port))continue;
    const free=await new Promise<boolean>(resolve=>{const server=createServer();server.once('error',()=>resolve(false));server.listen({host:'127.0.0.1',port,exclusive:true},()=>server.close(()=>resolve(true)));});

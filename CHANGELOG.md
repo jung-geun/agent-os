@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## [0.1.17] - 2026-12-17
+- 무중단 업데이트: 세대용 내부 포트(controlPort+1…+16)를 고를 때 설정이 다른 서비스에 준 포트(gateway·Mem0·main gateway·Postgres)는 건너뛴다. 사용자 지정 포트가 그 범위에 있으면 충돌해 `agentos down`이 실패하던 문제(진짜 v0.1.16 번들로 neo에서 발견). 기본 포트는 겹치지 않음.
+
 ## [0.1.16] - 2026-12-17
 - **완전 무중단 업데이트 2단계 — 운영 배선(번들 설치).** supervisor가 `controlPort`(4310)의 L4 라우터를 맡고 Control을 "세대"로 내부 포트(+1…+16)에서 띄운다. `agentos update`가 새 버전을 옆에 띄워 헬스 확인 뒤 새 요청부터 넘기고, 진행 중 실행은 이전 버전에서 끝까지 마친 뒤 이전 세대가 은퇴(최대 drain 30분, `--max-drain`). 헬스·감시(30초) 실패는 자동 롤백. 채널(Discord/Telegram/Slack)은 리더 세대에서만 연결되고 close 뒤 다시 start 가능, cron·피드·감시·기록은 리더만 실행(cron 인계 시 중복 없음). 다른 세대가 살아 있는 동안 새 세대는 브라우저·컴퓨터·VM 등 호스트 효과기를 정리·사용하지 않고 "준비 중"으로 안내. supervisor 재시작은 세대를 그대로 인수, `down`은 drain 중 세대까지 정지. 소스 설치는 그대로. 끄기: `agentos update --zero-downtime off`(다음 down/up부터), 비상 `AGENTOS_ZERO_DOWNTIME=off`. neo 실측: 150초 실행 중 전환, 새 연결 폴링 실패 0, 롤백 2종 정상(docs/zero-downtime-update.md §7).
 
