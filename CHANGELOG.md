@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## [0.1.14] - 2026-12-16
+- **남은 의존성 경고 3건.** `@fastify/static` 10.1.8→10.1.12(glob 13.0.7→14.0.6: `ignore` 패턴 관련 2건, 13.x에는 고친 버전 없음), minimatch 기준 11.0.10 이상(11.0.13: 공유 캐시 키 문제 1건). GitHub 의존성 비교(v0.1.12…v0.1.14)에서 새로 추가된 버전의 알려진 취약점 0건.
+
 ## [0.1.13] - 2026-12-16
 - **의존성 보안 갱신(Dependabot 52건: critical 1·high 31).** `pnpm-workspace.yaml` overrides로 간접 의존성을 고친 버전으로: tar 7.5.22→8.0.2, undici→8.12.2, hono→4.13.16, @hono/node-server→2.1.12, glob→13.0.7, minimatch→11.0.8, css-what→8.1.0, cross-spawn→7.1.1, zod→4.6.7. 직접 의존성 ws 8.22.0→8.23.2, @fastify/websocket 11.3.4→11.3.8(ws 8.23은 `Sec-WebSocket-Version`을 문자열로만 받아 구버전의 테스트용 `injectWS`가 400을 받았음; 실제 브라우저 연결은 영향 없음). 대부분 openclaw가 끌어오던 구버전.
 

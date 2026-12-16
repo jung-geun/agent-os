@@ -1,6 +1,6 @@
 {
   "name": "agent-os",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.16.1",
@@ -40,7 +40,7 @@
     "@earendil-works/pi-ai": "1.4.0",
     "@earendil-works/pi-coding-agent": "1.4.0",
     "@fastify/rate-limit": "11.2.1",
-    "@fastify/static": "10.1.8",
+    "@fastify/static": "10.1.12",
     "@fastify/websocket": "11.3.8",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/node": "2.1.2",
