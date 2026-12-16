@@ -1,4 +1,4 @@
-import {constants} from 'node:fs';
+import {constants,realpathSync} from 'node:fs';
 import {access,lstat,readFile,readdir,statfs} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {dirname,join,sep} from 'node:path';
@@ -98,11 +98,21 @@ export async function serviceState(privateDir:string,name:ServiceName,root:strin
  }
  const identity=await processIdentity(record.pid).catch(()=>undefined);
  const alive=Boolean(identity&&identity.started===record.started&&identity.command===record.command);
- return {name,record,alive,problem:null,own:ownsEntry(root,record)};
+ return {name,record,alive,problem:null,own:ownsEntry(root,record)||name==='control'&&ownsGenerationEntry(privateDir,root,record)};
 }
 const withSep=(path:string)=>path.endsWith(sep)?path:path+sep;
 /** Whether a process record was written by services started from `root` (the bridge executable and Node entries live under it). */
 export const ownsEntry=(root:string,record:{entry:string})=>record.entry.startsWith(withSep(root));
+/**
+ * Generation mode (scripts/generation-supervisor.ts): the active Control of a release-bundle install may run from another release of
+ * the same home (a zero-downtime update started it from <home>/releases/<version>); a CLI of any release of that home owns it.
+ */
+export function ownsGenerationEntry(privateDir:string,root:string,record:{entry:string}){
+ if(!record.entry.endsWith('/apps/control/src/main.ts'))return false;
+ const home=dirname(privateDir),real=(path:string)=>{try{return realpathSync(path);}catch{return path;}};
+ const releases=withSep(real(join(home,'releases'))),ownRoot=real(root);
+ return real(record.entry).startsWith(releases)&&(ownRoot.startsWith(releases)||ownRoot===real(join(home,'current')));
+}
 /** Whether `pid` is gone (ESRCH). A pid that exists under another owner (EPERM) counts as alive. */
 export function pidDead(pid:number):boolean{
  try{process.kill(pid,0);return false;}catch(error){return (error as NodeJS.ErrnoException).code==='ESRCH';}

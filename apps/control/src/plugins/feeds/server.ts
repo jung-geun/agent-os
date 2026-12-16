@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {definePlugin} from '../../plugin-host.ts';
 import {FeedService} from '../../feeds.ts';
+import {isLeaderProcess} from '../../control-generation.ts';
 import type {AutomationAgent} from '../../automation.ts';
 import type {GuardOptions} from '../../native-web-guard.ts';
 import {feedsTool} from './tool.ts';
@@ -36,7 +37,8 @@ export default definePlugin({
   const feeds=new FeedService({store:ctx.store,agent:bridge.agent,notify:bridge.notify,settings:()=>values,guard:bridge.guard,now:bridge.now,onError:error=>ctx.log.warn({error:error instanceof Error?error.message:String(error)},'피드 확인 중 문제가 있었습니다')});
   await feeds.start();
   ctx.onClose(()=>feeds.close());
-  ctx.timers.every(60_000,async()=>{await feeds.checkDue();});
+  // Generation mode: feeds are checked by the leader generation only (control-generation.ts isLeaderProcess).
+  ctx.timers.every(60_000,async()=>{if(isLeaderProcess())await feeds.checkDue();});
 
   ctx.routes.get('/list',async request=>{await ctx.owner(request);return {items:feeds.list(),defaults:{...values}};});
   ctx.routes.post('/list',{bodyLimit:16384},async(request,reply)=>{await ctx.owner(request,{mutation:true});return reply.code(201).send(await feeds.add(request.body,'owner'));});

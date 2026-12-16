@@ -1,3 +1,4 @@
+import {isLeaderProcess} from './control-generation.ts';
 import {join} from 'node:path';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
@@ -182,7 +183,7 @@ export class MetricsHistoryService {
   const schedule=async()=>{
    if(this.closed)return;
    let delay=15_000;
-   try{delay=(await this.settings()).intervalSec*1000;await this.tick();}catch{/* recorded in lastError */}
+   try{delay=(await this.settings()).intervalSec*1000;if(isLeaderProcess())await this.tick();}catch{/* recorded in lastError */}
    if(!this.closed){this.timer=setTimeout(()=>{void schedule();},delay);this.timer.unref();}
   };
   this.timer=setTimeout(()=>{void schedule();},2000);this.timer.unref();

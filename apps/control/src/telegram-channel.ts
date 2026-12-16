@@ -106,7 +106,7 @@ export class TelegramChannelService implements ChatTransport {
   * `apiBase`: the Bot API root (tests use a local fake). `editGapMs`: least time between two requests in one chat (default 1 s);
   * `groupWindow`: messages per window in a group (default 20 per minute). `pollTimeoutSec`: the long-poll wait (default 25 s).
   */
- constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{fetch?:typeof fetch;apiBase?:string;onError?:(error:unknown)=>void;editGapMs?:number;groupWindow?:{limit:number;ms:number};pollTimeoutSec?:number;liveTickMs?:number;reactionGapMs?:number;albumWaitMs?:number;typingEveryMs?:number;/** Pairing codes for people who are not allowed yet (channel-pairing.ts). */pairing?:ChannelPairing}={}){
+ constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{fetch?:typeof fetch;apiBase?:string;onError?:(error:unknown)=>void;editGapMs?:number;groupWindow?:{limit:number;ms:number};pollTimeoutSec?:number;liveTickMs?:number;reactionGapMs?:number;albumWaitMs?:number;typingEveryMs?:number;/** Pairing codes for people who are not allowed yet (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): stopped until start() — only the leader generation polls/connects; a settings save meanwhile only saves. */startStopped?:boolean}={}){
   this.typingEveryMs=options.typingEveryMs??4_500;
   this.failures=new ChatFailures(store,'native-telegram-failures.json');
   this.received=new TelegramHistory(store,async()=>(await readChatHistorySettings(store)).telegramHistory);
@@ -127,7 +127,12 @@ export class TelegramChannelService implements ChatTransport {
    lane:chatId=>{let lane=this.#reactLanes.get(chatId);const signal=this.signal();if(!lane||lane.signal!==signal){lane=new ChatLane(this.options.reactionGapMs??300,signal);this.#reactLanes.set(chatId,lane);}return lane;},
    report:message=>this.#report(message),signal:()=>this.signal(),
   });
-  this.#unpaired=options.pairing?.register('telegram',{allow:userId=>this.allowUser(userId),isAllowed:userId=>this.#config.allowedUserIds.includes(userId),
+  this.#closed=options.startStopped===true;
+  if(!this.#closed)this.#pair();
+ }
+ /** Pairing approvals add users here while the service runs (one leader generation at a time). */
+ #pair(){
+  this.#unpaired??=this.options.pairing?.register('telegram',{allow:userId=>this.allowUser(userId),isAllowed:userId=>this.#config.allowedUserIds.includes(userId),
    notify:async request=>{const connection=this.#connection;if(connection)await this.#call(connection,'sendMessage',{chat_id:request.userId,text:pairedMessage});}});
  }
 
@@ -148,7 +153,7 @@ export class TelegramChannelService implements ChatTransport {
   const operation=this.#serial.then(async()=>{
    const parsed=NativeTelegramUpdate.safeParse(input);
    if(!parsed.success)throw new AppError('invalid_input','Telegram 연결 설정을 확인하세요: '+parsed.error.issues.slice(0,2).map(issue=>issue.message).join('; '),422);
-   if(this.#closed)throw new AppError('service_unavailable','Telegram 연결이 종료되었습니다.',503);
+   // A stopped service (another generation leads, or Control is closing) saves the settings without connecting; start() reads them.
    try{await this.#load();}catch{throw new AppError('service_unavailable','Telegram 연결 설정을 읽지 못했습니다.',503);}
    const {enabled,allowedUserIds,token,clearToken}=parsed.data;
    const nextToken=clearToken?undefined:token??this.#token;
@@ -221,7 +226,10 @@ export class TelegramChannelService implements ChatTransport {
   }finally{connection.controller.abort();}
  }
 
+ /** Starts, also again after close (generation mode: the leader lease came back after a rollback); settings and shared files are read again. */
  start():Promise<void>{
+  if(this.#closed){this.#closed=false;this.#loaded=false;void this.failures.reload();}
+  this.#pair();
   this.#unresumed??=this.agent.onResumed?.(item=>{
    if(item.channel!=='discord'||!item.externalRef?.startsWith('telegram:'))return;
    const target=this.#targetOf(item.externalRef.split('#')[0]!);

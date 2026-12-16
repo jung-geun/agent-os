@@ -306,6 +306,68 @@ describe('agentos update',()=>{
   expect(code).toBe(1);
   expect(err.join('\n')).toContain('migrate-to-package');
  });
+ // ---- zero-downtime path (docs/zero-downtime-update.md) ----
+ /** The release `version` gains generation support and `migration` (re-manifested), the home a supervisor in generation mode and a busy run. */
+ async function zeroDowntimeHome(version:string,migration:string|null){
+  await mkdir(join(fixtures,version,'apps','control','src'),{recursive:true});await writeFile(join(fixtures,version,'apps','control','src','control-generation.ts'),'// generation mode\n');
+  if(migration){await mkdir(join(fixtures,version,'packages','db','migrations'),{recursive:true});await writeFile(join(fixtures,version,'packages','db','migrations','0099_zero.sql'),migration);}
+  await fixturePackage(join(fixtures,version),version);
+  await writeFile(join(home,'private','supervisor-state.json'),JSON.stringify({pid:1,started:'x',paused:false,generations:1}),{mode:0o600});
+  await writeFile(join(home,'private','generations.json'),JSON.stringify({format:1,active:{id:'g-old-00000001',version:'0.1.0-test.1',root:join(home,'current'),port:4311,pid:1},draining:[],updatedAt:new Date().toISOString()}),{mode:0o600});
+  const {DatabaseSync}=await import('node:sqlite');
+  await rm(join(home,'private','agent-os.db'));
+  const db=new DatabaseSync(join(home,'private','agent-os.db'));db.exec("CREATE TABLE native_runs(id text, state text); INSERT INTO native_runs VALUES('r1','running');");db.close();
+ }
+ const switches:string[]=[];
+ const zeroDowntime=async(reply:Partial<import('../../scripts/control-generations.ts').SwitchReply>,...args:string[])=>{
+  const root=await realpath(join(home,'current'));
+  return packageCommand(args,{home,root,io:io(),fetch:fakeFetch,run:fakeRun,services,
+   generations:{switch:async request=>{switches.push(request.version+' '+versionOf(request.root));return {id:request.id,outcome:'promoted',reason:null,active:'g-new',draining:'g-old-00000001',ownedByDraining:1,...reply};}},
+   env:{...process.env,AGENTOS_NPM_REGISTRY:'https://registry.test/',AGENTOS_INSTALL_METHOD:'npm',AGENTOS_GENERATION_MIN_FREE_MB:'0'}});
+ };
+
+ it('zero-downtime: update.auto=apply no longer waits for a busy agent — the new release takes new requests, the old one finishes its run',async()=>{
+  await zeroDowntimeHome('0.1.0-test.2','-- aos:compat expand\nCREATE TABLE zero_downtime_test(id text);\n');switches.length=0;
+  expect(await zeroDowntime({},'update','--yes','--auto')).toBe(0);
+  expect(switches).toEqual(['0.1.0-test.2 0.1.0-test.2']);
+  // Nothing was stopped or started: the supervisor switched generations.
+  expect(calls.filter(call=>call.startsWith('stop')||call.startsWith('start'))).toEqual([]);
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.2');
+  expect(out.join('\n')).toContain('무중단 업데이트 완료');
+  expect(out.join('\n')).toContain('1개는 0.1.0-test.1에서 끝까지');
+  expect(await readState(home)).toMatchObject({current:'0.1.0-test.2',previous:'0.1.0-test.1',last:{outcome:'succeeded'}});
+  // The draining release is kept.
+  expect(await lstat(releaseRoot(home,'0.1.0-test.1',PACKAGE_NAME)).then(()=>true,()=>false)).toBe(true);
+ });
+
+ it('zero-downtime: a destructive migration falls back to the old path with the reason (busy + --auto: deferred, release prepared)',async()=>{
+  await zeroDowntimeHome('0.1.0-test.2','-- aos:compat expand\nALTER TABLE native_runs DROP COLUMN model;\n');switches.length=0;
+  expect(await zeroDowntime({},'update','--yes','--auto')).toBe(3);
+  expect(switches).toEqual([]);
+  expect(out.join('\n')).toContain('이전 코드와 함께 쓸 수 없는 DB 마이그레이션: 0099_zero.sql');
+  expect(out.join('\n')).toContain('자동 적용을 미뤘습니다');
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.1');
+  expect(calls.filter(call=>call.startsWith('stop')||call.startsWith('start'))).toEqual([]);
+  // An explicit update takes the old path (stop → switch → start) and says why.
+  out=[];calls=[];
+  expect(await zeroDowntime({},'update','--yes')).toBe(0);
+  expect(out.join('\n')).toContain('무중단 경로를 쓸 수 없어 기존 방식');
+  expect(calls).toContain('stop 0.1.0-test.1');expect(calls).toContain('start 0.1.0-test.2');
+ });
+
+ it('zero-downtime: a new generation that fails its health check changes nothing (the old one keeps running) and counts as rolled back',async()=>{
+  await zeroDowntimeHome('0.1.0-test.2',null);switches.length=0;
+  expect(await zeroDowntime({outcome:'rolled_back',reason:'헬스 확인 시간 초과'},'update','--yes')).toBe(1);
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.1');
+  expect(calls.filter(call=>call.startsWith('stop')||call.startsWith('start'))).toEqual([]);
+  expect(err.join('\n')).toContain('끊김 없이 계속 동작');
+  expect(await readState(home)).toMatchObject({rolledBack:{'0.1.0-test.2':1},last:{outcome:'rolled_back'}});
+  // status shows whether the zero-downtime path is available.
+  out=[];
+  expect(await zeroDowntime({},'update','status')).toBe(0);
+  expect(out.join('\n')).toContain('무중단 업데이트: 가능');
+ });
+
 });
 
 describe('registry helpers',()=>{
@@ -427,4 +489,5 @@ describe('Control: daily check, settings, agentos_upgrade on an npm install',()=
   expect(error).toMatchObject({code:'package_install_update',status:409,message:expect.stringContaining('agentos update')});
   expect((await service.status()).edition).toMatchObject({installMethod:'npm',hint:expect.stringContaining('agentos update')});
  });
+
 });

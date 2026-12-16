@@ -1,3 +1,4 @@
+import {isLeaderProcess} from './control-generation.ts';
 import {execFile} from 'node:child_process';
 import {publish as publishAutomationEvent} from './automation-events.ts';
 /** A release found by the watcher is announced to hooks once per run of Control (release.available). */
@@ -216,7 +217,7 @@ export class ReleaseWatcher implements ReleaseControls {
   const schedule=(delay:number)=>{
    if(this.stopped)return;
    this.nextAt=this.now()+delay;
-   this.timer=setTimeout(()=>{void this.check().catch(error=>this.options.onError?.(error)).finally(()=>schedule(this.intervalMs));},delay);
+   this.timer=setTimeout(()=>{void (isLeaderProcess()?this.check():Promise.resolve()).catch(error=>this.options.onError?.(error)).finally(()=>schedule(this.intervalMs));},delay);
    this.timer.unref();
   };
   schedule(this.options.firstCheckDelayMs??2*60*1000);

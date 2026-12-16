@@ -1,3 +1,4 @@
+import {isLeaderProcess} from './control-generation.ts';
 import {spawn} from 'node:child_process';
 import {closeSync,openSync} from 'node:fs';
 import {mkdir,readFile,rename,writeFile} from 'node:fs/promises';
@@ -115,7 +116,7 @@ export class PackageUpdateWatcher {
   if(!this.applies)return;
   const schedule=(delay:number)=>{
    if(this.stopped)return;
-   this.timer=setTimeout(()=>{void this.check().catch(error=>this.options.onError?.(error)).finally(()=>schedule((this.options.intervalHours??(this.sourceFor(this.lastVersion)==='github'?6:24))*3_600_000));},delay);
+   this.timer=setTimeout(()=>{void (isLeaderProcess()?this.check():Promise.resolve()).catch(error=>this.options.onError?.(error)).finally(()=>schedule((this.options.intervalHours??(this.sourceFor(this.lastVersion)==='github'?6:24))*3_600_000));},delay);
    this.timer.unref?.();
   };
   schedule(this.options.firstCheckDelayMs??5*60_000);

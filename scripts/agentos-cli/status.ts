@@ -6,6 +6,7 @@ import {PrivateStore,loadConfig,readPrivateConfig} from '../../apps/control/src/
 import {gatewayConfiguration,lastSupervisorError} from '../services.ts';
 import {ControlClient,ControlError} from './client.ts';
 import {serviceNames,serviceState,type ServiceName} from './doctor.ts';
+import {readGenerations,type GenerationLine} from './zero-downtime.ts';
 
 /*
  * What `agentos status` and the TUI home screen show: the services of this home (from their process records, read-only), Control's
@@ -21,6 +22,8 @@ export interface StatusSnapshot {
  overview:CliOverview|null;
  /** Why the overview is missing (no token, older Control, unreachable…). */
  overviewProblem:string|null;
+ /** Control generations during a zero-downtime update (docs/zero-downtime-update.md); empty outside generation mode. */
+ generations?:GenerationLine[];
 }
 
 export async function collectStatus(home:string,root:string,client?:ControlClient):Promise<StatusSnapshot>{
@@ -42,5 +45,6 @@ export async function collectStatus(home:string,root:string,client?:ControlClien
  if(!health.ok)overviewProblem='Control이 응답하지 않습니다';
  else if(!control.hasToken)overviewProblem='CLI 토큰이 없습니다 (이전 버전의 Control이거나 아직 시작 중)';
  else try{overview=await control.overview();}catch(error){overviewProblem=error instanceof ControlError?error.message:'개요를 읽지 못했습니다';}
- return {home,port,at:new Date().toISOString(),services,paused,health:{ok:health.ok,detail:health.detail},overview,overviewProblem};
+ const generations=await readGenerations(home).catch(()=>[]);
+ return {home,port,at:new Date().toISOString(),services,paused,health:{ok:health.ok,detail:health.detail},overview,overviewProblem,generations};
 }

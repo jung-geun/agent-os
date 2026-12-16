@@ -52,7 +52,16 @@ export const channelDistTag:Record<UpdateChannel,string>={stable:'latest',beta:'
 export const UpdateAuto=z.enum(['off','check','download','apply']);
 export type UpdateAuto=z.infer<typeof UpdateAuto>;
 /** Owner settings `update.channel` / `update.auto` (private/package-update-settings.json, apps/control/src/package-update.ts). */
-export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),auto:UpdateAuto.default('check')}).strip();
+/**
+ * zeroDowntime: 'auto' runs a release-bundle install's Control as generations behind the supervisor's router, so `agentos update`
+ * switches without stopping work (docs/zero-downtime-update.md); 'off' keeps the stop-and-restart path. Read when the supervisor
+ * starts its services (so a change applies after `agentos down` + `agentos up`). maxDrainMinutes: how long an old generation may
+ * finish its runs before they are stopped at a safe point and continued by the new one.
+ */
+export const ZeroDowntimeSetting=z.enum(['auto','off']);
+export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),auto:UpdateAuto.default('check'),zeroDowntime:ZeroDowntimeSetting.optional(),maxDrainMinutes:z.number().int().min(1).max(1440).optional()}).strip();
+/** Absent settings: zero-downtime on (where the install supports it), 30 minutes of drain. */
+export const zeroDowntimeDefaults={zeroDowntime:'auto' as const,maxDrainMinutes:30};
 export type UpdateSettings=z.infer<typeof UpdateSettings>;
 export const updateSettingsFile='package-update-settings.json';
 

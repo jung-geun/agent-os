@@ -44,18 +44,20 @@ const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
 const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200)}).strict();
 
 export interface CliRouteDeps {
+ /** Generation mode: also accept the token another generation wrote to the file since this one started. */
+ sharedToken?:boolean;
  agent:Pick<NativeAgentService,'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'>;
  settings:Pick<AgentOSSettings,'entries'|'ownerSet'|'history'>;
  discord?:Pick<DiscordChannelService,'status'>|undefined;
  upgrade?:Pick<UpgradeService,'list'>|undefined;
  releases?:Pick<ReleaseWatcher,'status'>|undefined;
  models?:Pick<ModelConnectionService,'connections'>|undefined;
- store:{set(name:string,value:string):Promise<void>};
+ store:{set(name:string,value:string):Promise<void>;get?(name:string):Promise<string|undefined>};
  controlPort:number;
 }
 
 /** Throws unless the request is the local owner CLI (see above). Exported for tests. */
-export function authorizeCli(request:Pick<FastifyRequest,'headers'>&{raw:{socket:{remoteAddress?:string|undefined}}},token:string,controlPort:number){
+export function authorizeCli(request:Pick<FastifyRequest,'headers'>&{raw:{socket:{remoteAddress?:string|undefined}}},token:string|readonly string[],controlPort:number){
  if(currentAgentAuthority())throw new AppError('agent_forbidden_account_scope','에이전트 자격 증명으로는 CLI 경로를 쓸 수 없습니다.',403);
  if(!loopbackPeers.includes(request.raw.socket.remoteAddress??''))throw new AppError('forbidden','agentos CLI 경로는 이 컴퓨터(루프백)에서만 쓸 수 있습니다.',403);
  const names=Object.keys(request.headers);
@@ -63,13 +65,19 @@ export function authorizeCli(request:Pick<FastifyRequest,'headers'>&{raw:{socket
  if(names.some(name=>name==='origin'||name.startsWith('sec-fetch-')))throw new AppError('forbidden','브라우저 요청은 받지 않습니다.',403);
  const host=String(request.headers.host??'');
  if(!['127.0.0.1:'+controlPort,'localhost:'+controlPort,'[::1]:'+controlPort].includes(host))throw new AppError('forbidden','루프백 주소로 직접 연결해야 합니다.',403);
- if(!constantTimeEqual(String(request.headers.authorization??''),'Bearer '+token))throw new AppError('unauthorized','agentos CLI 토큰이 없거나 맞지 않습니다.',401);
+ const given=String(request.headers.authorization??'');
+ if(!(typeof token==='string'?[token]:token).some(value=>constantTimeEqual(given,'Bearer '+value)))throw new AppError('unauthorized','agentos CLI 토큰이 없거나 맞지 않습니다.',401);
 }
 
 export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  const token=cliTokenPrefix+randomBytes(32).toString('base64url');
  await deps.store.set(cliTokenFile,token);
- const local=(request:FastifyRequest)=>authorizeCli(request,token,deps.controlPort);
+ // Generation mode (control-generation.ts): a generation started beside this one rotates the file; this one also accepts the token in
+ // the file then (re-read every 2 s), so a CLI that read the new token is not refused by the generation it is still connected to.
+ let latest=token;
+ const read=deps.store.get?.bind(deps.store);
+ if(deps.sharedToken&&read){const timer=setInterval(()=>{void read(cliTokenFile).then(value=>{const next=value?.trim();if(next&&next.startsWith(cliTokenPrefix))latest=next;},()=>undefined);},2_000);timer.unref();app.addHook('onClose',async()=>{clearInterval(timer);});}
+ const local=(request:FastifyRequest)=>authorizeCli(request,latest===token?token:[token,latest],deps.controlPort);
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/cli/'))reply.header('cache-control','no-store');return payload;});
 
  app.get('/api/cli/overview',async(request):Promise<CliOverview>=>{

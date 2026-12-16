@@ -3,11 +3,14 @@ import {chmod,copyFile,lstat,mkdir,readdir,readFile,realpath,rename,rm,stat} fro
 import {homedir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {parseArgs} from 'node:util';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {PACKAGE_NAME,PackageVersion,UpdateChannel,channelDistTag,hostPackagePlatform} from '@agent-os/contracts/npm-package';
 import {compareSemver,downloadTarball,fetchPackument,pickRegistry,resolveTarget,verifyIntegrity,type FetchLike,type PackageVersionEntry} from '../../apps/control/src/package-registry.ts';
 import {containerUpdateMessage,detectInstallMethod,hostEditionProbe} from '../../apps/control/src/edition.ts';
 import {downloadBundle,fetchBundleRelease,isBundleRelease,releaseRepo} from '../../apps/control/src/release-bundles.ts';
+import {PrivateStore} from '../../apps/control/src/config.ts';
+import {requestSwitch,type SwitchReply,type SwitchRequest} from '../control-generations.ts';
+import {planZeroDowntime,zeroDowntimeAvailable} from './zero-downtime.ts';
 import {linkWorkspace,listReleases,materializeNatives,pruneReleases,readCurrent,readPackageInfo,readState,readUpdateSettings,releasePrefix,releaseRoot,releasesDir,safeVersion,switchCurrent,updateDir,updateState,verifyManifest,withUpdateLock,writeUpdateSettings} from './package-release.ts';
 
 /*
@@ -33,7 +36,9 @@ export interface ServiceControl {
  start(root:string):Promise<void>;
  healthy(timeoutMs:number):Promise<{ok:boolean;detail:string}>;
 }
-export interface UpdateDeps {home:string;root:string;io:UpdateIo;env?:NodeJS.ProcessEnv;fetch?:FetchLike;run?:CommandRunner;services?:ServiceControl;now?:()=>number}
+/** The supervisor's generation switch (control-generations.ts); the default asks it through private/generation-request.json. */
+export interface GenerationSwitch {switch(request:SwitchRequest,timeoutMs:number):Promise<SwitchReply>}
+export interface UpdateDeps {home:string;root:string;io:UpdateIo;env?:NodeJS.ProcessEnv;fetch?:FetchLike;run?:CommandRunner;services?:ServiceControl;now?:()=>number;generations?:GenerationSwitch}
 
 const json=(value:unknown)=>JSON.stringify(value,null,2);
 const describe=(error:unknown)=>(error instanceof Error?error.message:String(error)).replace(/\s+$/,'');
@@ -164,7 +169,7 @@ export async function packageCommand(argv:readonly string[],deps:UpdateDeps):Pro
 }
 
 const updateOptions={check:{type:'boolean'},yes:{type:'boolean',short:'y'},rollback:{type:'boolean'},channel:{type:'string'},version:{type:'string'},registry:{type:'string'},tarball:{type:'string'},bundle:{type:'string'},auto:{type:'boolean'},
- json:{type:'boolean'},home:{type:'string'},'health-timeout':{type:'string'},keep:{type:'string'},help:{type:'boolean',short:'h'}} as const;
+ json:{type:'boolean'},home:{type:'string'},'health-timeout':{type:'string'},keep:{type:'string'},'zero-downtime':{type:'string'},'max-drain':{type:'string'},help:{type:'boolean',short:'h'}} as const;
 export const updateUsage=`agentos update — npm 패키지로 설치한 AgentOS 업데이트 (docs/install.md)
 
   agentos update                    채널의 새 버전을 받아 적용 (터미널이면 확인을 묻고, 아니면 --yes 필요)
@@ -177,7 +182,12 @@ export const updateUsage=`agentos update — npm 패키지로 설치한 AgentOS 
   agentos update --rollback         바로 전 릴리스로 되돌리기
   agentos update status [--json]    현재·이전 버전, 채널, 마지막 확인과 결과
   옵션: --yes  --registry URL  --tarball FILE(이미 받은 tgz, 레지스트리 무결성 대신 manifest로 검증)  --health-timeout 초(기본 180)  --keep N(보관 릴리스, 기본 3)
-        --auto  update.auto=apply 가 시작한 적용: 에이전트 작업 중이면 아무것도 바꾸지 않고 끝냄, 두 번 되돌려진 버전은 건너뜀`;
+        --auto  update.auto=apply 가 시작한 적용: 무중단 경로를 쓸 수 없고 에이전트 작업 중이면 아무것도 바꾸지 않고 끝냄, 두 번 되돌려진 버전은 건너뜀
+  무중단 경로(docs/zero-downtime-update.md): supervisor가 세대 모드이고 새 DB 마이그레이션이 모두 확장형이면 새 버전을 옆에 띄워 새 요청부터 넘기고,
+  진행 중 작업은 이전 버전에서 끝까지 마무리합니다. 조건이 안 되면 이유를 보여 주고 기존 방식(정지 → 전환 → 시작)으로 합니다.
+  agentos update --zero-downtime auto|off   무중단 경로 켜기(기본, 번들 설치)·끄기 — supervisor가 서비스를 다시 띄울 때(agentos down 뒤 up) 적용
+  agentos update --max-drain 분             이전 버전이 진행 중 작업을 마무리할 최대 시간 (기본 30분; 넘으면 안전 지점에서 멈추고 새 버전이 이어감)
+  비상 끄기: 서비스 환경에 AGENTOS_ZERO_DOWNTIME=off (LaunchAgent/systemd) 후 agentos down && agentos up`;
 
 async function updateCommand(argv:readonly string[],deps:UpdateDeps):Promise<number>{
  const {values,positionals}=parseArgs({args:[...argv],allowPositionals:true,strict:true,options:updateOptions});
@@ -192,6 +202,15 @@ async function updateCommand(argv:readonly string[],deps:UpdateDeps):Promise<num
  const method=detectInstallMethod({...hostEditionProbe(env),installRoot:deps.root});
  if(method==='container')throw new Error(containerUpdateMessage);
  if(method!=='npm')throw new Error('이 AgentOS는 소스 설치('+deps.root+')입니다. 소스 설치는 agentos_upgrade·릴리스 태그로 업데이트합니다. npm 패키지로 옮기려면: agentos migrate-to-package --dry-run');
+ if(values['zero-downtime']!==undefined||values['max-drain']!==undefined){
+  const mode=values['zero-downtime']?.trim().toLowerCase();
+  if(mode!==undefined&&!['auto','on','off'].includes(mode))throw new Error('--zero-downtime 은 auto(=on) 또는 off 입니다.');
+  const minutes=values['max-drain']===undefined?undefined:Number(values['max-drain']);
+  if(minutes!==undefined&&(!Number.isInteger(minutes)||minutes<1||minutes>1440))throw new Error('--max-drain 은 1~1440 사이의 분입니다.');
+  const saved=await writeUpdateSettings(home,{...mode?{zeroDowntime:mode==='off'?'off' as const:'auto' as const}:{},...minutes?{maxDrainMinutes:minutes}:{}});
+  io.out(values.json?json({zeroDowntime:saved.zeroDowntime??'auto',maxDrainMinutes:saved.maxDrainMinutes??30}):'무중단 업데이트: '+((saved.zeroDowntime??'auto')==='off'?'꺼짐':'켜짐(번들 설치)')+' · 최대 drain '+(saved.maxDrainMinutes??30)+'분 — 켜고 끄기는 다음 agentos down && agentos up 부터 적용됩니다.');
+  return 0;
+ }
  if(values.rollback)return await withUpdateLock(home,()=>rollback(deps,Boolean(values.yes),Number(values['health-timeout']??180)*1000));
  return await withUpdateLock(home,()=>update(deps,{check:Boolean(values.check),yes:Boolean(values.yes),channel:values.channel as UpdateChannel|undefined,version:values.version,registry:values.registry,tarball:values.tarball,
   bundle:values.bundle,json:Boolean(values.json),healthMs:Number(values['health-timeout']??180)*1000,keep:Number(values.keep??3),auto:Boolean(values.auto)}));
@@ -264,19 +283,22 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
  }
  if(!request.yes){
   if(!io.ask){io.err(current.version+' → '+target.version+' 업데이트는 확인이 필요합니다. agentos update --yes 로 다시 실행하세요.');return 1;}
-  const answer=await io.ask(current.version+' → '+target.version+(newer?'':' (이전 버전으로 내리기)')+' 업데이트를 적용할까요? 서비스가 잠시 멈췄다가 다시 시작됩니다. [y/N] ');
+  const answer=await io.ask(current.version+' → '+target.version+(newer?'':' (이전 버전으로 내리기)')+' 업데이트를 적용할까요? '+((await zeroDowntimeAvailable({home,currentRoot:current.root,env})).ok?'무중단으로 전환합니다(진행 중 작업은 이전 버전에서 마무리).':'서비스가 잠시 멈췄다가 다시 시작됩니다.')+' [y/N] ');
   if(!/^(y|yes|예|네)$/i.test(answer.trim())){io.out('적용하지 않았습니다.');return 1;}
  }
  const services=deps.services??defaultServices(home,run,env);
  const step=(text:string)=>{if(!request.json)io.out('· '+text);};
- // update.auto=apply: like the upgrade runner, never cut an agent's work off; the next check tries again. Nothing is changed.
- if(request.auto){
+ // update.auto=apply: like the upgrade runner, never cut an agent's work off. On the zero-downtime path the work goes on in the old
+ // release while the new one takes new requests, so busy is no reason to wait; without that path the next check tries again.
+ const early=await zeroDowntimeAvailable({home,currentRoot:current.root,env});
+ const defer=async(busy:number,reasons:readonly string[],prepared:boolean)=>{
+  const message='에이전트 작업 '+busy+'개가 진행 중이라 '+target.version+' 자동 적용을 미뤘습니다 (다음 확인 때 다시 시도). '+(prepared?'새 릴리스는 준비해 두었고 서비스는 그대로입니다.':'아무것도 바꾸지 않았습니다.')+' 무중단 경로를 쓸 수 없는 이유: '+reasons.join('; ');
+  await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:message}}));
+  io.out(request.json?json({state:'deferred',reason:'agent_busy',runs:busy,zeroDowntime:{ok:false,reasons}}):message);return 3;
+ };
+ if(request.auto&&!early.ok){
   const busy=await activeAgentRuns(home);
-  if(busy){
-   const message='에이전트 작업 '+busy+'개가 진행 중이라 '+target.version+' 자동 적용을 미뤘습니다 (다음 확인 때 다시 시도). 아무것도 바꾸지 않았습니다.';
-   await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:message}}));
-   io.out(request.json?json({state:'deferred',reason:'agent_busy',runs:busy}):message);return 3;
-  }
+  if(busy)return await defer(busy,early.reasons,false);
  }
  // 1. Download and verify.
  await mkdir(join(updateDir(home),'cache'),{recursive:true,mode:0o700});
@@ -324,8 +346,46 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
  // New database migrations are applied by the new release when it starts: the snapshot below is what a rollback puts back.
  const known=new Set(await migrationFiles(current.root)),added=(await migrationFiles(newRoot)).filter(name=>!known.has(name));
  if(added.length)step('새 DB 마이그레이션 '+added.length+'개 ('+added.slice(0,4).join(', ')+(added.length>4?' …':'')+'): 적용 전 DB 스냅샷을 남기고, 실패하면 되돌립니다');
- // 4. Switch: stop (old code), snapshot, link, start (new code), health.
  const wasRunning=await services.running();
+ // 4a. Zero-downtime: the supervisor starts the new release beside the running one and moves new requests over (control-generations.ts).
+ if(wasRunning){
+  const plan=await planZeroDowntime({home,currentRoot:current.root,newRoot,env,added});
+  let refused:string[]=plan.reasons;
+  if(plan.ok){
+   step('무중단 전환: '+target.version+'을(를) 옆에 띄워 헬스 확인 뒤 새 요청부터 넘깁니다 (진행 중 작업은 '+current.version+'에서 끝까지)');
+   const switcher=deps.generations??{switch:(item:SwitchRequest,timeoutMs:number)=>requestSwitch(new PrivateStore(join(home,'private')),item,timeoutMs)};
+   const maxDrainMinutes=(await readUpdateSettings(home)).maxDrainMinutes;
+   const reply=await switcher.switch({id:randomUUID(),version:target.version,root:newRoot,at:stamp(),...maxDrainMinutes?{maxDrainMs:maxDrainMinutes*60_000}:{}},request.healthMs+120_000);
+   if(reply.outcome==='promoted'){
+    await switchCurrent(home,target.version,current.name);
+    await updateState(home,value=>({...value,current:target.version,previous:current.version,releases:[{version:target.version,installedAt:stamp()},...value.releases.filter(item=>item.version!==target.version)].slice(0,20)}));
+    // The draining release keeps its files until its generation ends.
+    const removed=await pruneReleases(home,current.name,{keep:Math.max(2,request.keep),protect:[target.version,current.version],order:[target.version,...state.releases.map(item=>item.version)]});
+    await updateState(home,value=>({...value,downloaded:null,last:{at:stamp(),from:current.version,to:target.version,outcome:'succeeded',error:null}}));
+    io.out(request.json?json({state:'succeeded',mode:'zero_downtime',from:current.version,to:target.version,active:reply.active,draining:reply.draining,drainingRuns:reply.ownedByDraining,removed}):
+     '무중단 업데이트 완료: '+current.version+' → '+target.version+' · 새 요청은 '+target.version+'에서 처리'+(reply.ownedByDraining?' · 진행 중이던 작업 '+reply.ownedByDraining+'개는 '+current.version+'에서 끝까지 마무리한 뒤 그 세대가 종료됩니다':' · 이전 세대는 곧 종료됩니다')+(removed.length?' · 지운 옛 릴리스: '+removed.join(', '):'')+' · 되돌리기: agentos update --rollback');
+    return 0;
+   }
+   if(reply.outcome==='rolled_back'){
+    const reason=reply.reason??'알 수 없음';
+    await updateState(home,value=>({...value,rolledBack:{...value.rolledBack,[target.version]:(value.rolledBack[target.version]??0)+1},last:{at:stamp(),from:current.version,to:target.version,outcome:'rolled_back',error:reason.slice(0,1000)}}));
+    io.err('새 버전 '+target.version+'이(가) 준비되지 않아 전환하지 않았습니다 — 이전 버전 '+current.version+'이(가) 끊김 없이 계속 동작합니다.\n'+reason);
+    io.out(request.json?json({state:'rolled_back',mode:'zero_downtime',from:current.version,to:target.version,error:reason}):'되돌림: '+current.version+' 그대로 (새 버전은 '+newRoot+'에 남아 있음)');
+    return 1;
+   }
+   // A generation of the previous update still finishes its runs: the stop-and-restart path would cut them off. Nothing changes;
+   // the next try (or the next update.auto check) goes through once that generation has ended.
+   if(reply.draining){
+    const message=target.version+' 적용을 미뤘습니다: '+(reply.reason??'이전 버전 세대가 작업을 마무리하는 중')+'. 그 작업이 끝나면 다시 하세요 (새 릴리스는 '+newRoot+'에 준비됨). 상태: agentos update status';
+    await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:message}}));
+    io.out(request.json?json({state:'deferred',reason:'generation_draining',draining:reply.draining}):message);return 3;
+   }
+   refused=['supervisor가 무중단 전환을 거절: '+(reply.reason??'이유 없음')];
+  }
+  step('무중단 경로를 쓸 수 없어 기존 방식(정지 → 전환 → 시작)으로 진행합니다: '+refused.join('; '));
+  if(request.auto){const busy=await activeAgentRuns(home);if(busy)return await defer(busy,refused,true);}
+ }
+ // 4b. Switch: stop (old code), snapshot, link, start (new code), health.
  if(wasRunning){step('서비스 정지 ('+current.version+') …');try{await services.stop(current.root);}catch(error){await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:describe(error).slice(0,1000)}}));throw new Error(describe(error)+'\n아무것도 바꾸지 않았습니다 (새 릴리스는 '+newRoot+'에 준비됨). 진행 중인 작업이 끝난 뒤 다시 하세요.');}}
  const snapshot=await snapshotDatabase(home,current.version,now());
  if(snapshot)step('데이터베이스 스냅샷: '+snapshot.dir);
@@ -414,10 +474,12 @@ export async function statusCommand(deps:UpdateDeps,asJson:boolean):Promise<numb
  const definition=await serviceDefinition(home,env);
  const control=await readFile(join(home,'private','control-process.json'),'utf8').then(text=>(JSON.parse(text) as {entry?:string;pid?:number}),()=>null);
  const installMethod=detectInstallMethod({...hostEditionProbe(env),installRoot:root});
+ const {readGenerations,generationText,zeroDowntimeAvailable}=await import('./zero-downtime.ts');
+ const generations=await readGenerations(home).catch(()=>[]),zero=await zeroDowntimeAvailable({home,currentRoot:current?.root??root,env});
  const report={installMethod,cli:root,current:current?{version:current.version,root:current.root}:null,previous:state.previous,channel:settings.channel,distTag:channelDistTag[settings.channel],auto:settings.auto,
   registry:state.registry,lastCheckAt:(check?.at as string|undefined)??state.lastCheckAt,latest:(check?.latest as string|undefined)??state.latest?.version??null,last:state.last,releases,rolledBack:state.rolledBack,
   service:definition?{kind:definition.kind,path:definition.path,forThisHome:definition.forHome,usesCurrent:definition.usesCurrent,program:definition.program}:null,
-  control:control?{pid:control.pid??null,entry:control.entry??null}:null};
+  control:control?{pid:control.pid??null,entry:control.entry??null}:null,generations,zeroDowntime:{ok:zero.ok,reasons:zero.reasons}};
  if(asJson){io.out(json(report));return 0;}
  const lines=['설치 방식: '+(installMethod==='npm'?'npm 패키지':installMethod==='container'?'Docker 이미지 (이미지 교체로 업데이트)':'소스')+' · 이 명령: '+root,
   '현재: '+(current?current.version+' ('+current.root+')':'없음 — agentos setup 필요'),
@@ -426,7 +488,8 @@ export async function statusCommand(deps:UpdateDeps,asJson:boolean):Promise<numb
   '마지막 확인: '+(report.lastCheckAt??'없음')+(report.latest?' · 최신: '+report.latest:''),
   '마지막 결과: '+(state.last?state.last.at.slice(0,16).replace('T',' ')+' '+(state.last.from??'?')+' → '+(state.last.to??'?')+' '+state.last.outcome+(state.last.error?' ('+state.last.error.split('\n')[0]!.slice(0,160)+')':''):'없음'),
   '서비스 정의: '+(definition?definition.path+(definition.forHome?'':' (다른 홈)')+(definition.usesCurrent?' → current':' → '+(definition.program??'?')):'없음 (agentos service install 로 로그인 시 자동 시작)'),
-  'Control 프로세스: '+(control?'pid '+control.pid+' '+control.entry:'실행 기록 없음')];
+  'Control 프로세스: '+(control?'pid '+control.pid+' '+control.entry:'실행 기록 없음'),
+  '무중단 업데이트: '+(zero.ok?'가능':'불가 — '+zero.reasons.join('; ')),...generationText(generations).map(line=>'  '+line)];
  io.out(lines.join('\n'));
  return 0;
 }

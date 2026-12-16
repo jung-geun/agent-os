@@ -284,7 +284,7 @@ export class DiscordChannelService {
   * `threadTitleWaitMs`: how long a child's thread waits for the model's first title before it is created (default 4 s).
   * `renameWindowMs`: the sliding window in which a thread is renamed at most twice (Discord's limit; default ten minutes).
   */
- constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions}={}){
+ constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions}={}){
   this.#budget=new ReplyBudget(options.replyLimit?.limit,options.replyLimit?.ms);
   this.failures=new ChatFailures(store,'native-discord-failures.json',options.now);this.#seen=new ChatCatchUpLog(store,'native-discord-seen.json',options.now);
   this.calls=options.voice&&options.voiceCalls!==false?this.#voiceCalls(options.voice,options.voiceCalls||{}):undefined;
@@ -297,8 +297,11 @@ export class DiscordChannelService {
    if(!response.ok){await response.body?.cancel();throw new Error('HTTP '+response.status);}
    return response.json() as Promise<unknown>;
   });
-  this.#unpaired=options.pairing?.register('discord',{allow:userId=>this.allowUser(userId),isAllowed:userId=>this.#config.allowedUserIds.includes(userId),notify:request=>this.#tell(request.userId,pairedMessage)});
+  this.#closed=options.startStopped===true;
+  if(!this.#closed)this.#pair();
  }
+ /** Pairing codes approved with /pairing add users here (registered while the service runs: one leader generation at a time). */
+ #pair(){this.#unpaired??=this.options.pairing?.register('discord',{allow:userId=>this.allowUser(userId),isAllowed:userId=>this.#config.allowedUserIds.includes(userId),notify:request=>this.#tell(request.userId,pairedMessage)});}
  #budget:ReplyBudget;
  #unpaired:(()=>void)|undefined;
  /** Channel facts (type, parent, tags) of forum posts and their forums (discord-forum.ts), read through the connection of the moment. */
@@ -370,7 +373,7 @@ export class DiscordChannelService {
    const parsed=NativeDiscordUpdate.safeParse(input);
    if(!parsed.success)throw new AppError('invalid_input','Discord 연결 설정을 확인하세요.',422);
    const {enabled,allowedUserIds,token,clearToken}=parsed.data;
-   if(this.#closed)throw new AppError('service_unavailable','Discord 연결이 종료되었습니다.',503);
+   // A stopped service (another generation leads, or Control is closing) saves the settings without connecting; start() reads them.
    try{await this.#load();}catch{throw new AppError('service_unavailable','Discord 연결 설정을 읽지 못했습니다.',503);}
    const nextToken=clearToken?undefined:token??this.#token;
    if(enabled&&!nextToken)throw new AppError('invalid_input','Discord 연결을 켜려면 봇 토큰이 필요합니다.',422);
@@ -440,7 +443,15 @@ export class DiscordChannelService {
   }));
  }
 
+ /**
+  * Starts (or starts again after close: generation mode stops the channel on the generation that hands the leader lease back and
+  * starts it again if that generation leads again after a rollback). A start after close reads the settings and the shared state
+  * files again (another generation may have changed them) and subscribes each listener once.
+  */
  start():Promise<void> {
+  if(this.#closed){this.#closed=false;this.#loaded=false;void this.#seen.reload();void this.failures.reload();}
+  this.#pair();
+  if(this.#projects)this.#projectsChanged();
   // Work an upgrade restart stopped continues in its conversation; when that conversation is a Discord channel, it is followed there.
   // Telegram and Slack conversations share the 'discord' session channel with a 'telegram:'/'slack:' ref; their channels follow them.
   this.#unresumed??=this.agent.onResumed?.(item=>{if(item.channel==='discord'&&item.externalRef&&!/^(telegram|slack):/.test(item.externalRef))void this.#followResumed(item.runId,item.externalRef.split('#')[0]!,item.notice);});
@@ -468,8 +479,9 @@ export class DiscordChannelService {
   this.#untitled?.();this.#untitled=undefined;
   for(const stop of this.#projectWatch.values())stop();
   this.#projectWatch.clear();
-  this.#formsValue?.stop();
-  await this.#formsValue?.flush();
+  const forms=this.#formsValue;this.#formsValue=undefined;
+  forms?.stop();
+  await forms?.flush();
   this.#stop();
   this.#state='off';
   this.#botName=this.#error=null;

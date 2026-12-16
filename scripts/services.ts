@@ -19,6 +19,8 @@ import lockfile from 'proper-lockfile';
 import {assertRetiredHostStopped,RetiredMainFence} from '../apps/control/src/retired-main.ts';
 import {assertRetiredMediaSettled} from '../apps/control/src/retired-media.ts';
 import {entryNodeFlags,logicalInstallRoot} from './install-root.ts';
+import {GenerationSupervisor,controlEntry,generationMode,releasePrefixOf} from './generation-supervisor.ts';
+import {generationsFileName,readGenerationsFile} from './control-generations.ts';
 
 // An npm-installed active release is named through <home>/current (scripts/install-root.ts); a checkout is its own path.
 export const repoRoot=logicalInstallRoot(fileURLToPath(new URL('../',import.meta.url)));
@@ -76,7 +78,27 @@ export function linuxStartTicks(stat:string):string|undefined{
 }
 async function linuxStarted(pid:number):Promise<string|undefined>{try{return linuxStartTicks(await readFile('/proc/'+pid+'/stat','utf8'));}catch{return undefined;}}
 export async function processIdentity(pid:number){const env=hostEnvironment({LANG:'C',LC_ALL:'C'});const [a,b,ticks]=await Promise.all([command('/bin/ps',['-p',String(pid),'-o','lstart='],{env}),command('/bin/ps',['-p',String(pid),'-o','command='],{env}),process.platform==='linux'?linuxStarted(pid):Promise.resolve(undefined)]);if(a.code===0&&b.code===0)return {started:ticks??a.stdout.trim(),command:b.stdout.trim()};try{process.kill(pid,0);}catch(error){if((error as NodeJS.ErrnoException).code==='ESRCH')return;throw new Error('Process identity is unavailable; ownership takeover refused');}throw new Error('A live process could not be identified; ownership takeover refused');}
-export async function inspectService(config:AppConfig,name:ServiceName):Promise<ProcessRecord|undefined>{let data;try{const path=join(config.privateDir,name+'-process.json'),info=await lstat(path);if(!info.isFile()||info.isSymbolicLink()||info.uid!==process.getuid?.()||(info.mode&0o077)!==0)throw new Error('Unsafe process record');data=RecordSchema.parse(JSON.parse(await readFile(path,'utf8')));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}const actual=await processIdentity(data.pid);if(data.home!==config.home||!((data.entry===join(repoRoot,entries[name])&&data.executable===executableFor(name))||(name==='host-bridge'&&legacyBridgeRecord(data))))throw new Error('Service record belongs to a different installation');return actual?.started===data.started&&actual.command===data.command?data:undefined;}
+export async function inspectService(config:AppConfig,name:ServiceName):Promise<ProcessRecord|undefined>{let data;try{const path=join(config.privateDir,name+'-process.json'),info=await lstat(path);if(!info.isFile()||info.isSymbolicLink()||info.uid!==process.getuid?.()||(info.mode&0o077)!==0)throw new Error('Unsafe process record');data=RecordSchema.parse(JSON.parse(await readFile(path,'utf8')));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}const actual=await processIdentity(data.pid);if(data.home!==config.home||!((data.entry===join(repoRoot,entries[name])&&data.executable===executableFor(name))||(name==='host-bridge'&&legacyBridgeRecord(data))||(name==='control'&&data.executable===process.execPath&&await generationEntry(config,data.entry))))throw new Error('Service record belongs to a different installation');return actual?.started===data.started&&actual.command===data.command?data:undefined;}
+/**
+ * Generation mode (generation-supervisor.ts): the active Control may run from another release of this home than the supervisor's own
+ * root (a zero-downtime update started it from <home>/releases/<new version>); its record names that release's entry.
+ */
+async function generationEntry(config:AppConfig,entry:string){
+ if(!entry.endsWith('/'+controlEntry))return false;
+ const root=entry.slice(0,-controlEntry.length-1),releases=await realpath(join(config.home,'releases')).catch(()=>null),real=await realpath(root).catch(()=>null);
+ return Boolean(releases&&real&&real.startsWith(releases+'/')&&releasePrefixOf(real));
+}
+/** private/control-process.json for the active generation (its entry under its own release root). */
+export async function recordGeneration(config:AppConfig,pid:number,entry:string){
+ const identity=await processIdentity(pid);
+ if(!identity||!identity.command.startsWith(process.execPath+' ')||!identity.command.includes(entry)||!identity.command.includes(config.home))throw new Error('control generation exited or has a different executable/state-path identity');
+ await new PrivateStore(config.privateDir).set('control-process.json',JSON.stringify({...identity,pid,executable:process.execPath,entry,home:config.home}));
+}
+/** The supervisor's generation side (router + generations) while it runs in generation mode; undefined otherwise. */
+export function generationHost(config:AppConfig,report:{info(line:string):Promise<void>},mode:Awaited<ReturnType<typeof generationMode>>){
+ return new GenerationSupervisor({config,root:repoRoot,mode,log:line=>report.info(line),identity:pid=>processIdentity(pid),recordControl:(pid,entry)=>recordGeneration(config,pid,entry),
+  env:extra=>configuredHostEnvironment(config,{...imageEnvironment(),AGENT_OS_HOME:config.home,AGENT_OS_CONTROL_URL:'http://127.0.0.1:'+config.controlPort,...extra})});
+}
 export async function recordProcess(config:AppConfig,name:ServiceName,pid:number){const identity=await processIdentity(pid),entry=join(repoRoot,entries[name]),executable=executableFor(name);if(!identity||(name==='supervisor'?pid!==process.pid:!identity.command.startsWith(executable+' ')||!identity.command.includes(entry)||!identity.command.includes(config.home)))throw new Error(name+' exited or has a different executable/state-path identity');const store=new PrivateStore(config.privateDir);await store.set(name+'-process.json',JSON.stringify({...identity,pid,executable,entry,home:config.home,...name==='supervisor'?{supervision:process.env.AGENT_OS_SUPERVISOR_MODE==='standalone'?'standalone':'foreground'}:{}}));}
 /**
  * The host bridge is its own owner-only executable and Control is started only after it answers. A source install on Linux builds it
@@ -98,7 +120,9 @@ export async function startService(config:AppConfig,name:ServiceName){
   if(!child.pid)throw new Error('Service has no PID');if(name!=='supervisor')await recordProcess(config,name,child.pid);child.unref();
  }finally{await log.close();}
 }
-export async function stopService(config:AppConfig,name:ServiceName){const processRecord=await inspectService(config,name);if(!processRecord)return;if(name==='control'){const state=await operator(config,'quiesce');if(!ownedWorkQuiescent(state))throw new Error('Control shutdown refused: owned work is not confirmed quiescent. '+activeWorkSummary(state));await assertRetiredMediaStopped(config);}process.kill(processRecord.pid,'SIGTERM');const deadline=Date.now()+(name==='control'?80000:30000);while(Date.now()<deadline){if(!await inspectService(config,name)){await unlink(join(config.privateDir,name+'-process.json')).catch(()=>{});return;}await delay(100);}throw new Error(name+' did not stop; no forced termination performed');}
+/** Generation mode: the internal port of the generation whose record this is (the router may be gone: down stops the supervisor first). */
+async function controlPortFor(config:AppConfig,pid:number){const state=await readGenerationsFile(config.privateDir);return state?.active?.pid===pid?state.active.port:config.controlPort;}
+export async function stopService(config:AppConfig,name:ServiceName){const processRecord=await inspectService(config,name);if(!processRecord)return;if(name==='control'){const state=await operator(config,'quiesce',await controlPortFor(config,processRecord.pid));if(!ownedWorkQuiescent(state))throw new Error('Control shutdown refused: owned work is not confirmed quiescent. '+activeWorkSummary(state));await assertRetiredMediaStopped(config);}process.kill(processRecord.pid,'SIGTERM');const deadline=Date.now()+(name==='control'?80000:30000);while(Date.now()<deadline){if(!await inspectService(config,name)){await unlink(join(config.privateDir,name+'-process.json')).catch(()=>{});return;}await delay(100);}throw new Error(name+' did not stop; no forced termination performed');}
 export const OperatorStatus=z.object({accepting:z.boolean(),active_runs:z.array(z.object({id:z.string(),state:z.string()}).passthrough()),legacyRuntime:z.object({state:z.enum(['stopped','unsettled']),reason:z.string().nullable()}).nullable().optional(),retiredMedia:z.object({state:z.enum(['settled','unsettled']),reason:z.string().nullable()}).nullable().optional(),runner:z.object({state:z.string(),agents:z.number()}).passthrough()}).passthrough();
 export function ownedWorkQuiescent(state:z.infer<typeof OperatorStatus>){return state.active_runs.length===0&&state.retiredMedia?.state==='settled';}
 export function activeWorkSummary(state:z.infer<typeof OperatorStatus>){const runs=state.active_runs.map(run=>'isolated '+run.id+' ('+run.state+')');if(state.retiredMedia?.state!=='settled')runs.push('retired media settlement unconfirmed');return runs.join(', ');}
@@ -109,7 +133,7 @@ export async function quiesceForShutdown(config:AppConfig,stopActive:boolean){
  if(!ownedWorkQuiescent(state))throw new Error('Owned operations are not quiescent; services remain running. '+activeWorkSummary(state));
  return state;
 }
-export async function operator(config:AppConfig,action?:'quiesce'|'resume'|'stop-active') {const token=await new PrivateStore(config.privateDir).get('maintenance-token');if(!token)throw new Error('Operator authentication is not initialized');const response=await fetch('http://127.0.0.1:'+config.controlPort+'/api/operator/'+(action?'maintenance':'status'),{method:action?'POST':'GET',redirect:'error',headers:{authorization:'Bearer '+token,host:new URL(config.origin).host,...(action?{'content-type':'application/json'}:{})},body:action?JSON.stringify({action}):undefined,signal:AbortSignal.timeout(action==='stop-active'?160000:30000)});if(!response.ok)throw new Error('Local operator endpoint returned '+response.status);return OperatorStatus.parse(await response.json());}
+export async function operator(config:AppConfig,action?:'quiesce'|'resume'|'stop-active',port=config.controlPort) {const token=await new PrivateStore(config.privateDir).get('maintenance-token');if(!token)throw new Error('Operator authentication is not initialized');const response=await fetch('http://127.0.0.1:'+port+'/api/operator/'+(action?'maintenance':'status'),{method:action?'POST':'GET',redirect:'error',headers:{authorization:'Bearer '+token,host:new URL(config.origin).host,...(action?{'content-type':'application/json'}:{})},body:action?JSON.stringify({action}):undefined,signal:AbortSignal.timeout(action==='stop-active'?160000:30000)});if(!response.ok)throw new Error('Local operator endpoint returned '+response.status);return OperatorStatus.parse(await response.json());}
 export async function awaitControl(config:AppConfig){
  const deadline=Date.now()+120000;let state:z.infer<typeof OperatorStatus>|undefined;
  while(Date.now()<deadline){
@@ -147,7 +171,7 @@ export async function assertRetiredMediaStopped(config:AppConfig){
  if(!await controlDatabasePresent(config))return;const db=new Database(config.databasePath);
  try{await assertRetiredMediaSettled(db,config);}finally{await db.close();}
 }
-async function upServices(config:AppConfig,isOwner:()=>boolean){
+async function upServices(config:AppConfig,isOwner:()=>boolean,generations?:GenerationSupervisor){
  requireSupportedNodeRuntime();
  if(await new PrivateStore(config.privateDir).get('main-restore-pending'))throw new Error('Native Main restore rebinding is incomplete. No services were started; resolve the native public-CLI relocation failure before removing private/main-restore-pending. Never edit native SQLite/transcripts or reuse source-home paths.');
  const store=new PrivateStore(config.privateDir);await store.create('maintenance-token',randomBytes(48).toString('base64url'));const memory=(await prepareMem0Secrets(store)).configured;
@@ -162,7 +186,7 @@ async function upServices(config:AppConfig,isOwner:()=>boolean){
  const gateway=gatewayConfiguration(config);await prepareGateway(gateway);
  await startGateway(gateway,{verifyReady:async paths=>{await createSandboxRuntime({gateway:config.gatewayUrl,tlsDir:paths.tlsDir});}});
  if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');
- await startService(config,'host-bridge');await awaitBridge(config);if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');if(!await inspectService(config,'control'))await assertPortAvailable(config.controlPort);await startService(config,'control');if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');await awaitControl(config);
+ await startService(config,'host-bridge');await awaitBridge(config);if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');if(generations)await generations.ensure();else{if(!await inspectService(config,'control'))await assertPortAvailable(config.controlPort);await startService(config,'control');}if(!isOwner()||await store.get('operator-paused'))throw new Error('Supervisor no longer has startup authority');await awaitControl(config);
  return {memory:memory?'configured':'not_configured',...(await operator(config))};
 }
 export async function up(config:AppConfig){
@@ -226,7 +250,7 @@ export async function down(config:AppConfig,stopActive:boolean,reason='down'){
  await pauseSupervision(config,reason);
  if(await inspectService(config,'control'))await quiesceForShutdown(config,stopActive);
  const supervisor=await inspectService(config,'supervisor');if(supervisor?.supervision==='standalone'&&supervisor.pid!==process.pid)await stopService(config,'supervisor');
- await stopOwnedSandboxes(config);await assertRetiredMediaStopped(config);await stopService(config,'control');await stopService(config,'host-bridge');
+ await stopOwnedSandboxes(config);await assertRetiredMediaStopped(config);await stopDrainingGenerations(config,stopActive);await stopService(config,'control');await clearGenerations(config);await stopService(config,'host-bridge');
  // Owned effectors are settled first. Do not stop shared dependencies of an unresolved historical runtime.
  await assertRetiredHostStopped(config);
  if(await controlDatabasePresent(config)){
@@ -234,11 +258,36 @@ export async function down(config:AppConfig,stopActive:boolean,reason='down'){
  }else if((await inspectGateway(gatewayConfiguration(config))).state==='running')throw new Error('Ownership database unavailable; owned effectors are stopped but shared gateway custody is retained');
  await stopGateway(gatewayConfiguration(config));if(await dockerEngineAvailable(config))await compose(config,['--profile','memory','stop']);return {state:'stopped',volumes:'retained'};
 }
+/**
+ * Generation mode: generations still finishing their runs after a zero-downtime update are quiesced and stopped too (down stops the
+ * whole installation). Without --stop-active a generation with work refuses, as the active one does.
+ */
+export async function stopDrainingGenerations(config:AppConfig,stopActive:boolean){
+ const state=await readGenerationsFile(config.privateDir);
+ for(const item of state?.draining??[]){
+  if(!item.pid)continue;
+  try{process.kill(item.pid,0);}catch{continue;}
+  const identity=await processIdentity(item.pid).catch(()=>undefined);
+  if(identity&&(!identity.command.includes('/'+controlEntry)||!identity.command.includes(config.home)))continue;
+  let state=await operator(config,'quiesce',item.port).catch(()=>null);
+  if(state&&!ownedWorkQuiescent(state)){
+   if(!stopActive)throw new Error('이전 버전 세대 '+item.id+'('+item.version+')가 아직 작업 중입니다: '+activeWorkSummary(state)+'. 끝난 뒤 다시 하거나 --stop-active');
+   state=await operator(config,'stop-active',item.port);
+  }
+  process.kill(item.pid,'SIGTERM');
+  const until=Date.now()+120000;
+  while(Date.now()<until){try{process.kill(item.pid,0);}catch{break;}await delay(200);}
+ }
+}
+async function clearGenerations(config:AppConfig){
+ if(await readGenerationsFile(config.privateDir))await new PrivateStore(config.privateDir).set(generationsFileName,JSON.stringify({format:1,active:null,draining:[],updatedAt:new Date().toISOString()}));
+}
 export async function status(config:AppConfig){
  const [control,bridge,gateway,supervisor]=await Promise.all([inspectService(config,'control'),inspectService(config,'host-bridge'),inspectGateway({home:config.home,privateDir:config.privateDir,port:config.gatewayPort}),inspectService(config,'supervisor')]);
  const raw=await dockerEngineAvailable(config)?(await compose(config,['--profile','memory','ps','--format','json'])).trim():'';const services:unknown=raw?(raw.startsWith('[')?JSON.parse(raw):raw.split('\n').filter(Boolean).map(line=>JSON.parse(line))):[];
  const lastError=supervisor?await lastSupervisorError(new PrivateStore(config.privateDir)):undefined;
- return {supervisor:supervisor?{state:'running',pid:supervisor.pid,mode:supervisor.supervision??'foreground',...lastError?{lastError}:{}}:{state:'stopped'},control:control?{state:'running',pid:control.pid}:{state:'stopped'},bridge:bridge?{state:'running',pid:bridge.pid}:{state:'stopped'},gateway:{state:gateway.state,pid:gateway.pid},compose:services,runtime:control?await operator(config):{legacyRuntime:{state:'unsettled',reason:'control_not_connected'},retiredMedia:{state:'unsettled',reason:'control_not_connected'},runner:{state:'not_connected',agents:0},accepting:false}};
+ const generations=await readGenerationsFile(config.privateDir);
+ return {supervisor:supervisor?{state:'running',pid:supervisor.pid,mode:supervisor.supervision??'foreground',...lastError?{lastError}:{}}:{state:'stopped'},control:control?{state:'running',pid:control.pid}:{state:'stopped'},...generations?.active||generations?.draining.length?{generations:{active:generations.active,draining:generations.draining}}:{},bridge:bridge?{state:'running',pid:bridge.pid}:{state:'stopped'},gateway:{state:gateway.state,pid:gateway.pid},compose:services,runtime:control?await operator(config,undefined,await controlPortFor(config,control.pid)):{legacyRuntime:{state:'unsettled',reason:'control_not_connected'},retiredMedia:{state:'unsettled',reason:'control_not_connected'},runner:{state:'not_connected',agents:0},accepting:false}};
 }
 export async function supervise(config:AppConfig){
  const report=supervisorReporter(config),mode=process.env.AGENT_OS_SUPERVISOR_MODE==='standalone'?'standalone':'foreground/service manager';
@@ -256,6 +305,8 @@ async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervis
  }
  if(!release)throw new Error('Dead supervisor lease has not become recoverable; no live owner was replaced');
  const stop=()=>{stopping=true;};process.once('SIGTERM',stop);process.once('SIGINT',stop);const store=new PrivateStore(config.privateDir);let owned:ProcessRecord|undefined;
+ // Generation mode (generation-supervisor.ts): decided whenever the services are (re)started, so `down` + `up` applies a changed setting.
+ let generations:GenerationSupervisor|undefined;
  try{
   if(await inspectService(config,'supervisor'))throw new Error('A live supervisor acquired ownership first');await recordProcess(config,'supervisor',process.pid);owned=await inspectService(config,'supervisor');let last=Date.now(),initialized=false;
   // Started again by the service manager after it stopped us (reboot, logout, systemctl stop): resume. An operator `down` stays.
@@ -263,14 +314,26 @@ async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervis
   while(!stopping){
    try{
     const current=await inspectService(config,'supervisor');if(current?.pid!==process.pid||current.started!==owned?.started){withdrawn=true;break;}
-    const paused=Boolean(await store.get('operator-paused')),lastError=report.lastError();await store.set('supervisor-state.json',JSON.stringify({pid:process.pid,started:owned?.started,paused,...lastError?{lastError}:{}}));if(paused){await delay(2000);continue;}
+    const paused=Boolean(await store.get('operator-paused')),lastError=report.lastError();await store.set('supervisor-state.json',JSON.stringify({pid:process.pid,started:owned?.started,paused,...generations?{generations:1}:{},...lastError?{lastError}:{}}));if(paused){await delay(2000);continue;}
     const now=Date.now(),woke=now-last>15000;last=now;
     if(!initialized||(await inspectGateway({home:config.home,privateDir:config.privateDir,port:config.gatewayPort})).state==='stopped'){
-     if(initialized&&await inspectService(config,'control'))await operator(config,'quiesce');if(stopping)break;await upServices(config,()=>!withdrawn&&!stopping);
-     if(!initialized)await report.info('services ready: Control on 127.0.0.1:'+config.controlPort);initialized=true;
+     if(initialized&&await inspectService(config,'control'))await operator(config,'quiesce');if(stopping)break;
+     const mode=await generationMode(config,repoRoot);
+     // Switched off (setting, AGENTOS_ZERO_DOWNTIME=off) and no generation runs any more (after down): the router gives the port back.
+     if(generations&&!mode.on&&!await inspectService(config,'control').catch(()=>undefined)){await generations.close();generations=undefined;await report.info('zero-downtime generation mode: off ('+mode.reason+')');}
+     if(!generations){
+      // A Control started the classic way still listens on controlPort: it keeps running until the next down/up.
+      const classic=mode.on&&!(await readGenerationsFile(config.privateDir))?.active&&await inspectService(config,'control').catch(()=>undefined);
+      if(mode.on&&!classic)generations=generationHost(config,report,mode);
+      else if(!initialized&&mode.on)await report.info('generation mode deferred: a Control started without generations is running');
+      await report.info('zero-downtime generation mode: '+(generations?'on':'off')+' ('+mode.reason+')');
+     }
+     await upServices(config,()=>!withdrawn&&!stopping,generations);
+     if(!initialized)await report.info('services ready: Control on 127.0.0.1:'+config.controlPort+(generations?' (router → generation '+generations.switcher?.state.active?.id+')':''));initialized=true;
     }else{
      if(woke&&await inspectService(config,'control')){await operator(config,'quiesce');if(stopping)break;await awaitControl(config);}
-     for(const name of ['host-bridge','control'] as const){if(stopping||await store.get('operator-paused'))break;if(!await inspectService(config,name)){if(name==='host-bridge'&&await inspectService(config,'control'))await operator(config,'quiesce');if(stopping||await store.get('operator-paused'))break;await report.attempt('restarting '+name);await startService(config,name);if(name==='host-bridge')await awaitBridge(config);if(stopping||await store.get('operator-paused'))break;if(await inspectService(config,'control'))await awaitControl(config);}}
+     if(generations&&!stopping&&!await store.get('operator-paused')){const before=generations.switcher?.state.active?.id;await generations.tick();if(generations.switcher?.state.active?.id!==before)await awaitControl(config);}
+     for(const name of ['host-bridge','control'] as const){if(stopping||await store.get('operator-paused'))break;if(name==='control'&&generations)continue;if(!await inspectService(config,name)){if(name==='host-bridge'&&await inspectService(config,'control'))await operator(config,'quiesce');if(stopping||await store.get('operator-paused'))break;await report.attempt('restarting '+name);await startService(config,name);if(name==='host-bridge')await awaitBridge(config);if(stopping||await store.get('operator-paused'))break;if(await inspectService(config,'control'))await awaitControl(config);}}
     }
     await report.recovered();
    }catch(error){await report.failure(error instanceof Error?error.message:'Owned service recovery failed; services retained');}
@@ -279,6 +342,7 @@ async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervis
   if(!withdrawn&&!await store.get('operator-paused')&&await store.get('supervisor-handoff')!==String(process.pid)&&await inspectService(config,'control')){const state=await operator(config,'quiesce');if(ownedWorkQuiescent(state))await down(config,false,serviceStopPause);else console.error('Admission paused; active or unknown work retained. Explicit down --stop-active is required.');}
  }finally{
   process.off('SIGTERM',stop);process.off('SIGINT',stop);
+  await generations?.close().catch(()=>undefined);
   if(!withdrawn){await release();const current=await inspectService(config,'supervisor');if(current?.pid===process.pid&&current.started===owned?.started){await unlink(join(config.privateDir,'supervisor-process.json'));await unlink(join(config.privateDir,'supervisor-state.json')).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});}if(await store.get('supervisor-handoff')===String(process.pid))await unlink(join(config.privateDir,'supervisor-handoff'));}
  }
 }

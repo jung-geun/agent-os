@@ -150,7 +150,7 @@ export class SlackChannelService implements ChatTransport {
   * where the bot token may be sent with a file download (default https://files.slack.com). `editGapMs`: least time between two
   * requests in one channel (default 1.1 s). `pingMs`: socket heartbeat. `pairing`: codes for people who are not allowed yet.
   */
- constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{fetch?:typeof fetch;apiBase?:string;fileOrigins?:string[];onError?:(error:unknown)=>void;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;pingMs?:number;backoffMs?:number;pairing?:ChannelPairing}={}){
+ constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{fetch?:typeof fetch;apiBase?:string;fileOrigins?:string[];onError?:(error:unknown)=>void;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;pingMs?:number;backoffMs?:number;pairing?:ChannelPairing;/** Generation mode (control-generation.ts): stopped until start() — only the leader generation polls/connects; a settings save meanwhile only saves. */startStopped?:boolean}={}){
   this.failures=new ChatFailures(store,'native-slack-failures.json');
   this.#seen=new ChatCatchUpLog(store,'native-slack-seen.json');
   this.history=new SlackHistory({
@@ -178,7 +178,12 @@ export class SlackChannelService implements ChatTransport {
    lane:chatId=>{let lane=this.#reactLanes.get(chatId);const signal=this.signal();if(!lane||lane.signal!==signal){lane=new ChatLane(this.options.reactionGapMs??300,signal);this.#reactLanes.set(chatId,lane);}return lane;},
    report:message=>this.#report(message),signal:()=>this.signal(),
   });
-  this.#unpaired=options.pairing?.register('slack',{allow:userId=>this.allowUser(userId),isAllowed:userId=>this.#config.allowedUserIds.includes(userId),
+  this.#closed=options.startStopped===true;
+  if(!this.#closed)this.#pair();
+ }
+ /** Pairing approvals add users here while the service runs (one leader generation at a time). */
+ #pair(){
+  this.#unpaired??=this.options.pairing?.register('slack',{allow:userId=>this.allowUser(userId),isAllowed:userId=>this.#config.allowedUserIds.includes(userId),
    notify:async request=>{const connection=this.#connection;if(connection)await this.#api(connection,'chat.postMessage',{channel:request.userId,text:pairedMessage});}});
  }
 
@@ -203,7 +208,7 @@ export class SlackChannelService implements ChatTransport {
   const operation=this.#serial.then(async()=>{
    const parsed=NativeSlackUpdate.safeParse(input);
    if(!parsed.success)throw new AppError('invalid_input','Slack 연결 설정을 확인하세요: '+parsed.error.issues.slice(0,2).map(issue=>issue.message).join('; '),422);
-   if(this.#closed)throw new AppError('service_unavailable','Slack 연결이 종료되었습니다.',503);
+   // A stopped service (another generation leads, or Control is closing) saves the settings without connecting; start() reads them.
    try{await this.#load();}catch{throw new AppError('service_unavailable','Slack 연결 설정을 읽지 못했습니다.',503);}
    const {enabled,allowedUserIds}=parsed.data,{botToken,appToken}=this.#nextTokens(parsed.data);
    if(enabled&&(!botToken||!appToken))throw new AppError('invalid_input','Slack 연결을 켜려면 봇 토큰(xoxb-)과 앱 토큰(xapp-)이 모두 필요합니다.',422);
@@ -275,7 +280,10 @@ export class SlackChannelService implements ChatTransport {
   return {ok,detail:notes.join('\n')};
  }
 
+ /** Starts, also again after close (generation mode: the leader lease came back after a rollback); settings and shared files are read again. */
  start():Promise<void>{
+  if(this.#closed){this.#closed=false;this.#loaded=false;void this.#seen.reload();void this.failures.reload();}
+  this.#pair();
   this.#unresumed??=this.agent.onResumed?.(item=>{
    if(item.channel!=='discord'||!item.externalRef?.startsWith('slack:'))return;
    const target=this.#targetOf(item.externalRef.split('#')[0]!);

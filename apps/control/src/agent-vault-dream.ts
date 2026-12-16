@@ -1,3 +1,4 @@
+import {isLeaderProcess} from './control-generation.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
@@ -62,9 +63,10 @@ export class AgentVaultDream {
  async start(){
   await this.load();
   if(this.timer||this.closed)return;
-  this.timer=setInterval(()=>{void this.tick().catch(error=>this.deps.onError?.(error));},this.deps.tickMs??60_000);
+  // Generation mode: memory tidying runs on the leader generation only (control-generation.ts isLeaderProcess).
+  this.timer=setInterval(()=>{if(isLeaderProcess())void this.tick().catch(error=>this.deps.onError?.(error));},this.deps.tickMs??60_000);
   this.timer.unref();
-  void this.tick().catch(error=>this.deps.onError?.(error));
+  if(isLeaderProcess())void this.tick().catch(error=>this.deps.onError?.(error));
  }
  /** Stops the timer and waits for a run in progress. */
  async close(){this.closed=true;if(this.timer)clearInterval(this.timer);this.timer=undefined;await this.running?.catch(()=>undefined);}

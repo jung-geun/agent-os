@@ -137,7 +137,8 @@ import {registerSkillRoutes} from './skill-import.ts';
 import {installAgentTools} from './agent-tools.ts';
 import {everywhereSources,installPluginAgent} from './plugin-wiring.ts';
 import {registerOpenAiCompatRoutes} from './openai-compat-routes.ts';
-export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;close():Promise<void> }
+import {ControlGeneration,EffectorFence,effectorsPreparingMessage,generationFromEnv,leadership,registerGenerationRoutes} from './control-generation.ts';
+export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;/** Generation mode only (AGENTOS_GENERATION_ID): this Control's generation; it listens on generation.identity.port. */generation?:ControlGeneration;close():Promise<void> }
 export async function createControl(config:AppConfig,options:{webRoot?:string}={}):Promise<Control>{
  requireSupportedNodeRuntime();
  if(await new PrivateStore(config.privateDir).get('main-restore-pending'))throw new AppError('restore_incomplete','Complete native main restoration before starting services',503);
@@ -152,6 +153,21 @@ export async function createControl(config:AppConfig,options:{webRoot?:string}={
  // Set before any route: a route takes the error handler in force when it is registered, and routes are registered early now
  // (the plugin host awaits its scopes), so a handler set later left them on Fastify's default body ({statusCode,error,message}).
  app.setErrorHandler((error,request,reply)=>{if(error instanceof z.ZodError)return reply.code(422).send({error:{code:'invalid_input',message:'Request validation failed',retryable:false,details:error.issues}});if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message,retryable:error.retryable,details:error.details}});if(error instanceof Error&&'code' in error&&error.code==='FST_ERR_CTP_BODY_TOO_LARGE')return reply.code(413).send({error:{code:'payload_too_large',message:'Request body exceeds this route limit',retryable:false}});request.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Request failed');return reply.code(500).send({error:{code:'internal_error',message:'Internal operation failed',retryable:false}});});
+ /*
+  * Generation mode (control-generation.ts, docs/zero-downtime-update.md): the supervisor of a release-bundle install starts Control as
+  * a "generation" (AGENTOS_GENERATION_ID/PORT/ROLE) on an internal port behind its router on controlPort. Services that must run once
+  * per installation follow the leader lease (chat channels start and stop with it; cron, feeds, watchers and recorders check it per
+  * tick), and a generation started while another one lives leaves the host effectors to that one until it ends (EffectorFence).
+  * Outside generation mode `generation` is undefined and everything below behaves as before.
+  */
+ const ownRoot=await realpath(fileURLToPath(new URL('../../../',import.meta.url)));
+ const generationIdentity=generationFromEnv(process.env,{version:await readFile(join(ownRoot,'package.json'),'utf8').then(text=>String((JSON.parse(text) as {version?:unknown}).version??'0.0.0'),()=>'0.0.0'),root:ownRoot,port:config.controlPort});
+ const generation=generationIdentity?new ControlGeneration(db,generationIdentity,generationIdentity.role,new PrivateStore(config.privateDir),{onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Control generation reported a problem')}):undefined;
+ const othersAlive=generation?[...await generation.registry.alive()].filter(id=>id!==generation.id).length:0;
+ const effectors=new EffectorFence(othersAlive===0);effectors.alone=othersAlive===0;
+ if(generation){leadership.isLeader=()=>generation.gate.leader;generation.server=app.server;app.log.info({generation:generation.id,role:generation.role,others:othersAlive},othersAlive?'Generation mode: another generation lives; host effectors wait until it ends':'Generation mode');}
+ // Host effector routes answer "preparing" while another generation still owns the effectors (docs/zero-downtime-update.md §5, Q2).
+ app.addHook('onRequest',async request=>{if(effectors.blocks(request.method,request.url))throw new AppError('service_unavailable',effectorsPreparingMessage,503,true);});
  await app.register(websocket,{options:{maxPayload:2*1024*1024}});
  const webDir=options.webRoot??fileURLToPath(new URL('../../web/dist/',import.meta.url));
  const agentPrincipals=new AgentPrincipalService(db,config.origin);agentPrincipals.install(app,{webRoot:webDir});
@@ -206,7 +222,7 @@ const remoteAccess=await new RemoteAccessService({db,auth:ownerAuth,store:hostPr
  const models=new ModelConnectionService(join(config.privateDir,'model-providers'));registerModelConnectionRoutes(app,{models,auth});
  // Remote agents may receive one of these API-key connections (remote-agents-models.ts); the key is read only when an approved plan runs.
  remoteAgents?.useModels(models);
-const operator=new OperatorService(db);await registerOperatorRoutes(app,{operator,store:settings.store});
+const operator=new OperatorService(db);operator.effectorsOwned=()=>effectors.ready;operator.sharedAdmission=()=>effectors.alone;await registerOperatorRoutes(app,{operator,store:settings.store});
  app.addHook('preClose',async()=>{
   // A browser can leave a half-finished socket that Node never classifies as idle, which would hold server.close() forever.
   // Streams and owned work settle first; connections still open after this bounded grace are closed so shutdown always completes.
@@ -248,22 +264,23 @@ const vaultTools=liveAgentVaultTools();
  const artifacts=new ArtifactService(db,join(config.home,'artifacts'));registerArtifactRoutes(app,auth,artifacts);
  agents=new AgentService(db,config,{runtime,library,host,terminals,knowledge,memory,vaultTools,volumes,store:settings.store,artifacts,models,docker});registerAgentRoutes(app,{agents,auth});registerLocalMemoryRoutes(app,{auth,agents});registerNativeSubscriptionRoutes(app,{agents,auth});
  const sourceDev=new SourceDevService({db,home:config.home,privateDir:config.privateDir,artifactsDir:join(config.home,'artifacts'),volumes,spawn:(authority,input,journal,hooks)=>agents.orchestration.mainSource(authority,input,journal,hooks),connections:async()=>(await models.connections()).items.filter(item=>item.status==='configured').map(item=>({id:item.id,providerId:item.providerId,label:item.label,models:item.models.map(model=>model.id)}))});
- await sourceDev.recover();// its /api/source-dev* routes are the agent-upgrade plugin's (dev only)
+ if(effectors.ready)await sourceDev.recover();// its /api/source-dev* routes are the agent-upgrade plugin's (dev only); generation mode beside another generation: later (openHostEffectors)
  const retirement=new RetiredMainFence(db,config,runtime);operator.setRetirementFence(()=>retirement.assertStopped());operator.setRetiredMediaFence(()=>assertRetiredMediaSettled(db,config));
  if(ownerRow?.user_id)await db.sql`UPDATE owner_settings SET setup_complete=true WHERE singleton AND user_id=${ownerRow.user_id}`;
  const screenImage=z.object({image:z.string().min(1)}).parse(JSON.parse(await readFile(new URL('../../../infra/image-identities.json',import.meta.url),'utf8'))['desktop-gui']).image;
  const shellScreen=new ShellScreenService(db,{home:config.home,controlPort:config.controlPort,origin:config.origin,image:screenImage,dockerContext:config.dockerContext,principals:agentPrincipals,humanActivity:()=>sharedDesktop.ownerActivityAt()});
- try{await shellScreen.initialize();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Optional AgentOS screen recovery remains fenced; future screen requests must verify the durable allocation before admission');}
+ if(effectors.ready)try{await shellScreen.initialize();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Optional AgentOS screen recovery remains fenced; future screen requests must verify the durable allocation before admission');}
  registerShellScreenRoutes(app,{screen:shellScreen,auth});
  shellScreen.computer=screenOverlay.observeScreen(invocation=>({kind:'native',id:invocation.nativeExecutionRunId}),shellScreen.computer.bind(shellScreen));
 const browserSandbox=new BrowserSandboxService({home:config.home,dockerContext:config.dockerContext});
-try{await browserSandbox.initialize();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'AgentOS browser could not confirm a clean state; it is started only after a fresh image and capacity check');}
+if(effectors.ready)try{await browserSandbox.initialize();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'AgentOS browser could not confirm a clean state; it is started only after a fresh image and capacity check');}
 // The native agent's browser: agent-browser driving the real Google Chrome (dedicated profile under <home>/browser), falling back to the sandbox.
 const realChrome=new RealChromeBrowser({home:config.home,protectedRoots:[config.privateDir],blockedOrigins:[config.origin,'http://127.0.0.1:'+config.controlPort,'http://localhost:'+config.controlPort],fallback:(input,signal)=>browserSandbox.agentAction({actor:{kind:'main',id:'native-agent'},assertCurrent:async()=>{}},input,signal)});
 registerBrowserRoutes(app,{browser:browserSandbox,engine:realChrome,auth,origin:config.origin});
-operator.add({pause:()=>browserSandbox.pause(),resume:()=>browserSandbox.resume()});
-operator.add({pause:()=>realChrome.pause(),resume:()=>realChrome.resume()});
-app.addHook('preClose',async()=>{await settleShutdown(()=>browserSandbox.close());await settleShutdown(()=>realChrome.close());});
+operator.add({pause:()=>browserSandbox.pause(),resume:()=>browserSandbox.resume()},{effector:true});
+operator.add({pause:()=>realChrome.pause(),resume:()=>realChrome.resume()},{effector:true});
+// Effectors this generation never owned (another generation used them the whole time) are not stopped by its shutdown.
+app.addHook('preClose',async()=>{if(!effectors.ready)return;await settleShutdown(()=>browserSandbox.close());await settleShutdown(()=>realChrome.close());});
 const liveRoot=fileURLToPath(new URL('../../../',import.meta.url)),agentWorkspace=await realpath(await ensureWorkspace(config.home));
 const upgrade=new UpgradeService({liveRoot,privateDir:await realpath(config.privateDir),workspaceRoot:agentWorkspace,spawnRunner:detachedRunner(liveRoot,config.home)});
 // The upgrade service, its runner, restart hooks, Discord approval cards and the swapped web files stay core. Proposals (agentos_upgrade,
@@ -286,18 +303,19 @@ pluginServices['host-bridge:feeds']={get agent(){return nativeAgent;},notify:(te
 pluginServices['host-bridge:package-update']={home:config.home,store:hostPrivate,onError:(error:unknown)=>app.log.warn({err:error},'npm update check failed')};
 // Owner approvals (upgrade proposals) are also asked in Discord: in the conversation whose run proposed, else the owner's DM.
 const approvals=new DiscordApprovals(hostPrivate,upgrade,{publicUrl:config.publicUrl,sessionChannel:async id=>{const session=await nativeAgent.getSession(id).catch(()=>null);return session?.channel==='discord'&&!/^(telegram|slack):/.test(session.externalRef??'')?session.externalRef??null:null;},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord approvals reported a problem')});
-const nativeAgent=new NativeAgentService(db,{home:config.home,workspaceRoot:agentWorkspace,memory:memoryFacade,protectedRoots:[await realpath(config.privateDir)],environment:await detectEnvironmentKind(),models,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},browser:(input,signal)=>realChrome.agentAction(input,signal),onError:error=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Native agent could not record an event')});
+const nativeAgent=new NativeAgentService(db,{home:config.home,workspaceRoot:agentWorkspace,memory:memoryFacade,protectedRoots:[await realpath(config.privateDir)],environment:await detectEnvironmentKind(),models,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},browser:(input,signal)=>{effectors.assert();return realChrome.agentAction(input,signal);},...generation?{generation}:{},onError:error=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Native agent could not record an event')});
 // Plugins start once every service they get exists, before the agent takes runs (memory provider, plugin tools), so a run continued
 // after an upgrade restart already has agentos_upgrade. Their tools and prompt guides (agentos_upgrade in dev mode, agentos_update everywhere).
 await plugins.start();installPluginAgent(nativeAgent,plugins);
 await nativeAgent.start();registerNativeAgentRoutes(app,{agent:nativeAgent,auth:ownerAuth});const nativeVoice=new NativeVoice({store:settings.store,root:join(config.home,'native-agent','voice'),keys:connectionKeys(join(config.privateDir,'model-providers'),()=>settings.store.get('openai-api-key')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice backend reported a problem')});nativeAgent.voice=nativeVoice;registerNativeVoiceRoutes(app,{voice:nativeVoice,db,auth:ownerAuth});const voiceLive=new VoiceLive({voice:nativeVoice,store:settings.store,privateRoot:join(config.privateDir,'model-providers')});registerVoiceLiveRoutes(app,{live:voiceLive,agent:nativeAgent,auth:ownerAuth});setAnswerKeys(connectionAnswerKeys(join(config.privateDir,'model-providers')));registerWebSearchRoutes(app,{auth:ownerAuth,store:hostPrivate});configureSecretRefs({protectedRoots:[config.privateDir]});registerSecretRefRoutes(app,{auth:ownerAuth});operator.add(nativeAgent);
 const channelPairing=new ChannelPairing(hostPrivate,{onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Channel pairing reported a problem')});
-const discord=new DiscordChannelService(hostPrivate,nativeAgent,{voice:nativeVoice,pairing:channelPairing,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord channel reported a problem')});registerDiscordChannelRoutes(app,{discord,auth:ownerAuth});await discord.start();
+// Generation mode: the chat channels connect on the leader generation only (started and stopped with the lease, below).
+const discord=new DiscordChannelService(hostPrivate,nativeAgent,{voice:nativeVoice,pairing:channelPairing,startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord channel reported a problem')});registerDiscordChannelRoutes(app,{discord,auth:ownerAuth});if(!generation)await discord.start();
 // Telegram as a second chat channel (telegram-channel.ts): long polling, no public URL needed.
 // Pairing codes for people who are not allowed yet (Telegram and Slack, channel-pairing.ts).
-const telegram=new TelegramChannelService(hostPrivate,nativeAgent,{pairing:channelPairing,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Telegram channel reported a problem')});registerTelegramChannelRoutes(app,{telegram,auth:ownerAuth});await telegram.start();
+const telegram=new TelegramChannelService(hostPrivate,nativeAgent,{pairing:channelPairing,startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Telegram channel reported a problem')});registerTelegramChannelRoutes(app,{telegram,auth:ownerAuth});if(!generation)await telegram.start();
 // Slack as a third chat channel (slack-channel.ts): Socket Mode, no public URL needed; its routes also carry the pairing approvals.
-const slack=new SlackChannelService(hostPrivate,nativeAgent,{pairing:channelPairing,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Slack channel reported a problem')});registerSlackRoutes(app,{slack,pairing:channelPairing,auth:ownerAuth});await slack.start();
+const slack=new SlackChannelService(hostPrivate,nativeAgent,{pairing:channelPairing,startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Slack channel reported a problem')});registerSlackRoutes(app,{slack,pairing:channelPairing,auth:ownerAuth});if(!generation)await slack.start();
 // Upgrades tidy up the agent's work before the restart (drain) and continue it afterwards, once the upgrade has finished (or rolled back).
 upgrade.restartHooks={drain:async(info,progress)=>(await nativeAgent.drainForRestart(info,{progress})).text,cancel:()=>nativeAgent.cancelDrain()};
 {
@@ -363,7 +381,7 @@ registerAgentMigrationRoutes(app,{migration:new AgentMigrationService({store:hos
 const agentToolSettings=await installAgentTools(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Agent tool settings reported a problem')});
 // The installation owner's local terminal client (`agentos` CLI/TUI): loopback-only routes behind a private-dir token (cli-routes.ts).
 everywhere.useTools(agentToolSettings,()=>new Set(nativeAgent.toolCatalog().map(tool=>tool.name)));
-await registerCliRoutes(app,{agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort});
+await registerCliRoutes(app,{sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort});
 registerRemoteAccessRoutes(app,{remote:remoteAccess,auth:ownerAuth,settings:agentosSettings});
 registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
 // Scoped API tokens and the OpenAI-compatible API (/v1/chat/completions, /v1/models): owner-issued bearer tokens only (api-tokens.ts, openai-compat-routes.ts).
@@ -397,19 +415,19 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  const metricsHistory=createMetricsHistory({home:config.home,settings:hostPrivate,db,stats:nativeAgent,statusbar:metricsStatusbar,system:metrics,extra:()=>voiceLive.usage.families()});
  metricsHistory.service.start();registerMetricsHistoryRoutes(app,{auth:ownerAuth,history:metricsHistory.service});
  registerMetricsRoutes(app,{auth:ownerAuth,store:hostPrivate,origin:config.origin,sources:metricsHistory.sources});
- app.addHook('preClose',async()=>{await settleShutdown(()=>vzSandbox.close());});
- await vzSandbox.initialize();
+ app.addHook('preClose',async()=>{if(effectors.ready)await settleShutdown(()=>vzSandbox.close());});
+ if(effectors.ready)await vzSandbox.initialize();
  agents.dependencies.vz=vzSandbox;
- operator.add({pause:()=>vzSandbox.pause(),resume:()=>vzSandbox.resume()});
+ operator.add({pause:()=>vzSandbox.pause(),resume:()=>vzSandbox.resume()},{effector:true});
  const standaloneControl=new StandaloneControlService(new PrivateStore(config.privateDir),shell,metrics,{revokeVmActor,afterAuthorityRevoke:invalidateControlEvidence,computer:screenOverlay.observeScreen(()=>({kind:'screen',id:'external'}),(authority,input,signal)=>shellScreen.externalComputer(authority,input,signal)),macosVm:(authority,input,signal)=>vzSandbox.agentAction(input,{kind:'agent',...authority},signal),browser:(authority,input,signal)=>browserSandbox.agentAction(authority,input,signal),subagents:(authority,input,signal)=>agents.orchestration.main(authority,input,signal),remote:{sshHosts:()=>sshHosts.agentHosts(),sshExec:(authority,input,signal)=>sshHosts.agentExec(authority,input,signal),candidates:()=>remoteProposals.candidates(),propose:(authority,input)=>remoteProposals.propose(authority,input)},memory:(authority,input)=>mainMemoryAction(knowledge,db,authority,input),source:(authority,input,signal)=>sourceDev.agentAction(authority,input,signal)});registerStandaloneControlRoutes(app,{control:standaloneControl,controlPort:config.controlPort,auth});
  const systemMemory=registerSystemMemoryRoutes(app,{auth,origin:config.origin,db,privateDir:config.privateDir});
  registerVzSandboxRoutes(app, {service: vzSandbox, auth:ownerAuth,agentPrincipals});
- operator.add(systemMemory);
- operator.add({pause:()=>shellScreen.pause(),resume:()=>shellScreen.resume()});
- app.addHook('preClose',async()=>{await settleShutdown(()=>shellScreen.close());});
- operator.add({pause:()=>agents.pause(),resume:()=>agents.resume()});operator.setCancellation(async id=>{const [owner]=await db.sql`SELECT user_id FROM owner_settings WHERE singleton=true`;if(!owner?.user_id)throw new AppError('unauthorized','Owner must be configured',401);return agents.cancel({id:'owner:'+owner.user_id,kind:'owner',permissions:['*'],prefixes:[]},id);});
+ operator.add(systemMemory,{effector:true});
+ operator.add({pause:()=>shellScreen.pause(),resume:()=>shellScreen.resume()},{effector:true});
+ app.addHook('preClose',async()=>{if(effectors.ready)await settleShutdown(()=>shellScreen.close());});
+ operator.add({pause:()=>agents.pause(),resume:()=>agents.resume()},{effector:true});operator.setCancellation(async id=>{const [owner]=await db.sql`SELECT user_id FROM owner_settings WHERE singleton=true`;if(!owner?.user_id)throw new AppError('unauthorized','Owner must be configured',401);return agents.cancel({id:'owner:'+owner.user_id,kind:'owner',permissions:['*'],prefixes:[]},id);});
  routines=new AgentRoutineService(db,hostPrivate,agents.orchestration,{models,onError:error=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Routine scheduler could not confirm dispatch; durable occurrence remains fenced')});
- await routines.recover();registerAgentRoutineRoutes(app,{routines,auth:ownerAuth});operator.add(routines);
+ if(effectors.ready)await routines.recover();registerAgentRoutineRoutes(app,{routines,auth:ownerAuth});operator.add(routines,{effector:true});
  app.post('/api/providers/compatible',async request=>configureCompatibleProvider(settings,await auth.requireOwnerMutation(requestHeaders(request)),request.body));
  app.get('/health/ready',async(_request,reply)=>{const ready=operator.isAccepting();return reply.code(ready?200:503).send({ready});});
  const authRoute=async(request:FastifyRequest,reply:FastifyReply)=>{
@@ -431,11 +449,41 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  app.get('/api/me',async request=>auth.ownerPrincipal(new Headers(request.headers as Record<string,string>)));
  if(await stat(webDir).then(s=>s.isDirectory()).catch(()=>false)){await app.register(staticFiles,{root:webDir,prefix:'/',wildcard:false});app.setNotFoundHandler(async(request,reply)=>{const path=request.url.split('?')[0]!;if(path==='/main'||path.startsWith('/main/')||request.url.startsWith('/api/')||path==='/hooks'||path.startsWith('/hooks/')||request.url.startsWith('/computer/')||request.url.startsWith('/mcp')||request.url.includes('/.well-known/'))return reply.code(404).send({error:{code:'not_found',message:'Route not found',retryable:false}});return reply.sendFile('index.html');});}
  // Without the sandbox gateway (any host but Apple Silicon macOS) there is no sandbox capacity to admit; native agents do not use it.
- try{await compute.start();await compute.reconcile();}catch(error){if(!gatewaySupport().supported)app.log.info({reason:gatewaySupport().reason},'Sandbox compute admission is not available on this host');else app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Compute admission remains closed until fresh capacity and owned reservations are confirmed');}
+ if(effectors.ready)try{await compute.start();await compute.reconcile();}catch(error){if(!gatewaySupport().supported)app.log.info({reason:gatewaySupport().reason},'Sandbox compute admission is not available on this host');else app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Compute admission remains closed until fresh capacity and owned reservations are confirmed');}
  // Fence and settle every actual owned effector even when durable owner maintenance holds admission.
  try{await operator.quiesce();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Owned effector or legacy runtime physical settlement remains fenced');}
  if(!await settings.store.get('operator-paused'))try{await operator.resume();}catch(error){app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Owned effectors or legacy runtime settlement holds admission');}
- app.addHook('onClose',async()=>{for(const close of [()=>agents.shutdown(),()=>compute.close(),()=>models.close(),()=>knowledge.stop(),()=>db.close()])await settleShutdown(close);if(shutdownFailures.length)throw new AggregateError(shutdownFailures,'Control shutdown joined cleanup but encountered unconfirmed operations');});return {app,db,auth,config,agentPrincipals,shell,shellScreen,close:()=>app.close()};
+ if(generation){
+  // Leader services: the chat channels (one gateway / poller / socket per bot). onLead also takes over the cron schedule and follows
+  // chat runs another generation still works on, so their answers are posted by this generation's channels.
+  for(const [name,service] of [['discord',discord],['telegram',telegram],['slack',slack]] as const)generation.gate.add({name,start:()=>service.start(),stop:()=>service.close()});
+  generation.gate.onLead=async()=>{await automations.takeOver();await nativeAgent.followForeignChannelRuns();};
+  generation.agent=nativeAgent;
+  await registerGenerationRoutes(app,{generation,store:hostPrivate});
+  // The clean-up skipped above (another generation used the effectors) runs once this generation is the only live one and the leader.
+  const openHostEffectors=async()=>{
+   const warn=(what:string)=>(error:unknown)=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError',reason:error instanceof Error?error.message:'unknown'},what);
+   await sourceDev.recover().catch(warn('Source development recovery failed'));
+   await shellScreen.initialize().catch(warn('Optional AgentOS screen recovery remains fenced'));
+   await browserSandbox.initialize().catch(warn('AgentOS browser could not confirm a clean state'));
+   await vzSandbox.initialize().catch(warn('Computer service could not start'));
+   await routines!.recover().catch(warn('Routine recovery failed'));
+   try{await compute.start();await compute.reconcile();}catch(error){if(gatewaySupport().supported)warn('Compute admission remains closed until fresh capacity and owned reservations are confirmed')(error);}
+   effectors.open();
+   await operator.openEffectors().catch(warn('Owned effectors hold admission'));
+   app.log.info({generation:generation.id},'Host effectors are this generation\'s now (the other generation ended)');
+  };
+  let opening=false;
+  const watch=setInterval(()=>{if(opening)return;opening=true;void (async()=>{
+   const others=[...await generation.registry.alive()].filter(id=>id!==generation.id);
+   effectors.alone=others.length===0;
+   if(!effectors.ready&&effectors.alone&&generation.gate.leader)await openHostEffectors();
+  })().catch(error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Generation watch failed')).finally(()=>{opening=false;});},2_000);watch.unref();
+  // Last preClose: the services above are closed; the lease goes back and the row says retired (or failed on an error exit).
+  app.addHook('preClose',async()=>{clearInterval(watch);await settleShutdown(()=>generation.close(process.exitCode?'failed':'retired'));});
+  await generation.start();
+ }
+ app.addHook('onClose',async()=>{for(const close of [...effectors.ready?[()=>agents.shutdown(),()=>compute.close()]:[],()=>models.close(),()=>knowledge.stop(),()=>db.close()])await settleShutdown(close);if(shutdownFailures.length)throw new AggregateError(shutdownFailures,'Control shutdown joined cleanup but encountered unconfirmed operations');});return {app,db,auth,config,agentPrincipals,shell,shellScreen,...generation?{generation}:{},close:()=>app.close()};
  }catch(error){await app.close().catch(()=>{});await db.close().catch(()=>{});throw error;}
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const host=controlListenHost();const control=await createControl(await loadConfig());await control.app.listen({host,port:control.config.controlPort});let closing=false;for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>{if(closing)return;closing=true;void control.close().then(()=>process.exit(0),()=>{console.error('Control cleanup failed; owned process shutdown is unconfirmed');closing=false;process.exitCode=1;});});}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const host=controlListenHost();const control=await createControl(await loadConfig());await control.app.listen({host,port:control.generation?.identity.port??control.config.controlPort});let closing=false;for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>{if(closing)return;closing=true;void control.close().then(()=>process.exit(0),()=>{console.error('Control cleanup failed; owned process shutdown is unconfirmed');closing=false;process.exitCode=1;});});}

@@ -247,7 +247,7 @@ export async function inspectSwitch(deps:SwitchDeps,host:SwitchHost,options:{sto
  const records:SwitchPlan['records']=[];
  for(const name of serviceNames){
   const state=await serviceState(privateDir,name,logical);
-  if(state.record)records.push({name,pid:state.record.pid,entry:state.record.entry,alive:state.alive,fromBundle:ownsEntry(logical,state.record)||ownsEntry(active,state.record),supervision:state.record.supervision??null});
+  if(state.record)records.push({name,pid:state.record.pid,entry:state.record.entry,alive:state.alive,fromBundle:Boolean(state.own)||ownsEntry(logical,state.record)||ownsEntry(active,state.record),supervision:state.record.supervision??null});
  }
  const definition=await serviceDefinition(home,env);
  const unit=definition?{kind:definition.kind,path:definition.path,program:definition.program,forHome:definition.forHome,usesCurrent:definition.usesCurrent,environment:await unitEnvironment(definition)}:null;

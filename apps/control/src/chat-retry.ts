@@ -93,6 +93,8 @@ export class ChatFailures {
  load(){
   return this.#loaded??=this.store.get(this.file).then(text=>{this.#items=z.array(Failure).max(total).catch([]).parse(text===undefined?[]:JSON.parse(text) as unknown);},()=>{this.#items=[];});
  }
+ /** Reads the file again on the next use: a channel started again (generation mode) sees what another generation recorded meanwhile. */
+ async reload(){await this.#saver.flush();this.#loaded=undefined;await this.load();}
  #prune(){
   const now=this.now();
   this.#items=this.#items.filter(item=>now-item.at<failureMaxAgeMs);
@@ -169,9 +171,12 @@ export class ChatCatchUpLog {
    const value=Seen.safeParse(text===undefined?{handled:[],chats:[]}:JSON.parse(text) as unknown);
    if(!value.success)return;
    for(const id of value.data.handled)this.#handled.add(id);
-   for(const chat of value.data.chats)this.#chats.set(chat.chatId,chat);
+   // Merged (reload after another generation wrote the file): the further read mark wins.
+   for(const chat of value.data.chats){const known=this.#chats.get(chat.chatId);if(!known||compareIds(chat.last,known.last)>0)this.#chats.set(chat.chatId,chat);}
   },()=>undefined);
  }
+ /** Merges the file again into what is known (generation mode: a channel started again after another generation handled messages). */
+ reload(){this.#loaded=undefined;return this.load();}
  /** A message was accepted in a chat: it is not handled again, and the chat is read from it on the next catch-up. */
  accepted(chatId:string,messageId:string,meta:{dm:boolean;userId?:string|null|undefined;guildId?:string|null|undefined}){
   void this.load().then(()=>{

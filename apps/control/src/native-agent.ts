@@ -70,6 +70,7 @@ import {ToolRules,rulesListText} from './tool-permission-store.ts';
 import {neverAllowedByRule,suggestRule,type RuleScopeIds} from './tool-permissions.ts';
 import {toolRuleText,type ToolRuleScope} from '@agent-os/contracts/tool-permissions';
 import {ProjectWake,type WorkerResult} from './project-wake.ts';
+import type {ForwardedSteer,NativeGenerationHooks} from './control-generation.ts';
 import {AskWaitInput,askWaitDescription,answerNote,AsyncQuestions,asyncLimits,BackgroundJobs,backgroundTools,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
 
 /** Budgets are per run: a main run and each child have their own, and a child never inherits spawn rights. */
@@ -213,6 +214,12 @@ export interface NativeAgentOptions {
  failover?:Partial<FailoverOptions>;
  /** How long a safety confirmation (taint, docs/guest-safety.md §4.2) waits for its answer before the call is refused (default 10 minutes). */
  taintConfirmMs?:number;
+ /**
+  * Generation mode (control-generation.ts, docs/zero-downtime-update.md): this Control shares the database with another generation during
+  * a zero-downtime update. Runs are stamped with their generation; another live generation's runs are left to it (start, pump), a
+  * cancel or a message for them goes there, and their steps reach this process's listeners through a short database poll.
+  */
+ generation?:NativeGenerationHooks;
  /** Tests: the address check of web_fetch (native-web-tools.ts GuardOptions), so a local test server can stand in for a web page. */
  webGuard?:WebToolDeps['guard'];
 }
@@ -456,7 +463,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private get resumer(){return this.resumerCache??=new NativeResume(this.resumeHost());}
  private resumeHost():ResumeHost{
   return {
-   db:this.db,active:this.active,limits:{maxActiveAgents:nativeLimits.maxActiveAgents,maxChildrenPerRun:nativeLimits.maxChildrenPerRun},
+   db:this.db,generationId:this.options.generation?.id??null,active:this.active,limits:{maxActiveAgents:nativeLimits.maxActiveAgents,maxChildrenPerRun:nativeLimits.maxChildrenPerRun},
    commandRun:id=>this.commandRuns.has(id),
    refusal:async sessionId=>this.draining?'AgentOS가 재시작하는 중입니다. 재시작 뒤 멈춘 작업은 자동으로 이어서 진행됩니다.':this.blocker(sessionId),
    // Like a checkpoint answer: a manager's resume works for whom the continued run worked (native-requester.ts); anyone else's for them.
@@ -517,7 +524,10 @@ export class NativeAgentService implements NativeChannelGateway {
   // Messages that arrived while AgentOS drained for an upgrade wait for the restart; nothing starts before the stopped runs resume.
   const kept=new Set(this.pendingResume?.queued??[]);
   if(this.pendingResume)this.draining=true;
-  const orphans=(await this.db.sql`SELECT id,session_id,parent_run_id,role,state FROM native_runs WHERE state IN ('queued','running')`).filter(row=>!(row.state==='queued'&&kept.has(String(row.id))));
+  // Generation mode: runs another live generation owns are its own (an update in progress), and so are unowned ones while one lives.
+  const others=this.options.generation?[...await this.options.generation.alive()].filter(id=>id!==this.options.generation!.id):[];
+  const elsewhere=(owner:string|null)=>owner===null?others.length>0:owner!==this.options.generation?.id&&others.includes(owner);
+  const orphans=(await this.db.sql`SELECT id,session_id,parent_run_id,role,state,owner_generation FROM native_runs WHERE state IN ('queued','running')`).filter(row=>!(row.state==='queued'&&kept.has(String(row.id)))&&!elsewhere(nullable(row.owner_generation)));
   for(const row of orphans)await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'interrupted',finalText:null,question:null,errorCode:'restart_interrupted',errorMessage:interruptedMessage,tokens:0,turns:0});
   // Workers of projects that a plain restart (or Control shutting down) cut off (step O2): not continued since, and their project's
   // orchestrator has not run since either (so it was never told). Told once projects are installed (projectsReady); the notice is
@@ -528,6 +538,7 @@ export class NativeAgentService implements NativeChannelGateway {
    AND NOT EXISTS(SELECT 1 FROM native_runs o WHERE o.session_id=m.id AND o.role='main' AND o.created_at>r.finished_at)`;
   this.lostWorkers=lost.map(row=>({runId:String(row.id),conversationId:String(row.conversation),parentRunId:nullable(row.parent_run_id),title:String(row.title??'작업자'),state:'interrupted',finalText:null,errorMessage:null}));
   await this.db.sql`DELETE FROM native_events WHERE created_at<${new Date(Date.now()-eventRetentionMs).toISOString()}`;
+  if(this.options.generation)this.startGenerationLoops();
  }
  private environment(){return nativeEnvironment(this.options.environment,this.options.workspaceRoot,this.config.restrictToWorkspace);}
  /** Why a message cannot be accepted now (for `sessionId`, judged by the model that conversation uses), or null. */
@@ -967,8 +978,10 @@ export class NativeAgentService implements NativeChannelGateway {
   if(blocker)throw new AppError('native_agent_blocked',blocker,409);
   const hash=createHash('sha256').update(message).digest('hex');
   // A held run is never words steered into another run: that run would act on them unheld.
-  const steered=held?null:await this.steer(sessionId,message,key,hash,pictures,sender,origin,who??null);
+  // Generation mode: the conversation's run may work in another generation (an update in progress); the message is steered there.
+  const steered=held?null:await this.steer(sessionId,message,key,hash,pictures,sender,origin,who??null)??await this.forwardSteer(sessionId,message,key,pictures,sender,origin,who??null);
   if(steered){if(!steered.created)await discard();return steered.accepted;}
+  const queuedOwner=await this.queuedOwner();
   const accepted=await this.db.tx(async sql=>{
    const [session]=await sql`SELECT id,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
    if(!session)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
@@ -983,7 +996,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(position>=1+nativeLimits.maxQueuedPerSession)throw new AppError('capacity_exceeded','이 대화의 대기열이 가득 찼습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.',409);
    if(held&&position>0)throw new AppError('conflict','이 대화에서 다른 작업이 진행 중이라 미리 시작하지 않습니다.',409);
    const id=randomUUID();
-   await sql`INSERT INTO native_runs(id,session_id,role,idempotency_key,prompt,prompt_hash,state,model) VALUES(${id},${sessionId},'main',${key},${message},${hash},'queued',${binding?.model??null})`;
+   await sql`INSERT INTO native_runs(owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,model) VALUES(${queuedOwner},${id},${sessionId},'main',${key},${message},${hash},'queued',${binding?.model??null})`;
    // Held from the start, before any pump can claim the run.
    if(held)this.heldRuns.set(id,{sessionId,marker:null});
    await sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
@@ -1088,7 +1101,7 @@ export class NativeAgentService implements NativeChannelGateway {
     return {runId:String(prior.id),state:NativeRun.shape.state.parse(prior.state),created:false};
    }
    const id=randomUUID(),now=new Date().toISOString();
-   await sql`INSERT INTO native_runs(id,session_id,role,idempotency_key,prompt,prompt_hash,state,model,started_at) VALUES(${id},${sessionId},'main',${key},${message},${hash},'running',${this.config.model},${now})`;
+   await sql`INSERT INTO native_runs(owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,model,started_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},'main',${key},${message},${hash},'running',${this.config.model},${now})`;
    await sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${sessionId}`;
    return {runId:id,state:'running' as const,created:true};
   });
@@ -1509,14 +1522,155 @@ export class NativeAgentService implements NativeChannelGateway {
   });
  }
 
+ // ---- generation mode (control-generation.ts, docs/zero-downtime-update.md) ----
+ private generationTimers:NodeJS.Timeout[]=[];
+ private foreignCursor:number|null=null;
+ private tailing:Promise<void>=Promise.resolve();
+ private startGenerationLoops(){
+  const tick=setInterval(()=>{void this.generationTick().catch(error=>this.options.onError?.(error));},2_000);tick.unref();
+  const tail=setInterval(()=>{this.tailing=this.tailing.then(()=>this.tailForeign()).catch(error=>this.options.onError?.(error));},250);tail.unref();
+  this.generationTimers.push(tick,tail);
+ }
+ /** The generation new main runs belong to: this one, or the active one while this one drains (it starts nothing new). */
+ private async queuedOwner():Promise<string|null>{
+  const generation=this.options.generation;
+  if(!generation)return null;
+  if(!generation.draining())return generation.id;
+  return await generation.activeId()??generation.id;
+ }
+ /** The working main run of a conversation when another live generation runs it. */
+ private async foreignRunOf(sessionId:string):Promise<{runId:string;owner:string}|null>{
+  const generation=this.options.generation;
+  if(!generation)return null;
+  const [row]=await this.db.sql`SELECT id,owner_generation FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='running' AND owner_generation IS NOT NULL AND owner_generation<>${generation.id} ORDER BY started_at DESC LIMIT 1`;
+  if(!row)return null;
+  const owner=String(row.owner_generation);
+  return (await generation.alive()).has(owner)?{runId:String(row.id),owner}:null;
+ }
+ /** A message (an answer to its question too) for a run another generation works on goes into that run there; null: queue it here. */
+ private async forwardSteer(sessionId:string,message:string,key:string,pictures:readonly NativeAttachment[],sender:string|undefined,origin:NativeOrigin|undefined,requester:NativeRequester|null):Promise<{accepted:NativeAccepted;created:boolean}|null>{
+  const foreign=await this.foreignRunOf(sessionId);
+  if(!foreign)return null;
+  const accepted=await this.options.generation!.forwardSteer(foreign.owner,{sessionId,message,key,attachmentIds:pictures.map(item=>item.id),...sender?{sender}:{},...origin?{origin}:{},...requester?{requester}:{}}).catch(error=>{this.options.onError?.(error);return null;});
+  return accepted?{accepted:NativeAccepted.parse(accepted),created:true}:null;
+ }
+ /** The owning side of forwardSteer: into this generation's working run only, never queued here (null when no run took it). */
+ async steerForwarded(input:ForwardedSteer):Promise<NativeAccepted|null>{
+  const pictures=await Promise.all(input.attachmentIds.map(async id=>(await this.attachments.read(id)).item));
+  const origin=input.origin===undefined?undefined:NativeOrigin.safeParse(input.origin);
+  const steered=await this.steer(input.sessionId,input.message,input.key,createHash('sha256').update(input.message).digest('hex'),pictures,input.sender,origin?.success?origin.data:undefined,readRequester(input.requester));
+  return steered?.accepted??null;
+ }
+ /** Runs this generation works on and main runs queued for it (the supervisor retires a draining generation at zero). */
+ async ownedWork(){
+  const id=this.options.generation?.id??null;
+  const [queued]=id?await this.db.sql`SELECT count(*)::int AS value FROM native_runs WHERE state='queued' AND owner_generation=${id}`:[{value:0}];
+  return {running:this.active.size,queued:Number(queued?.value??0)};
+ }
+ /** Draining: main runs queued here (and unowned ones) are left to the active generation `to`. */
+ async handOverQueued(to:string){
+  const id=this.options.generation?.id??null;
+  const moved=await this.db.sql`UPDATE native_runs SET owner_generation=${to} WHERE state='queued' AND role='main' AND (owner_generation IS NULL OR owner_generation=${id}) RETURNING id`;
+  return moved.length;
+ }
+ /** The longest drain is over: the runs still working here stop at a safe point and are recorded (as for a restart) for the active generation. */
+ async suspendForHandover(info:{upgradeId:string;graceMs?:number}){return this.drainForRestart({upgradeId:info.upgradeId,kind:'release'},{graceMs:info.graceMs??30_000});}
+ /** The active generation continues the runs a draining one suspended (its drain record), like after a restart. */
+ async adoptSuspended(result='succeeded'){
+  const saved=await this.options.store.get(resumeFile).catch(()=>undefined);
+  const checkpoint=saved?ResumeCheckpoint.safeParse((()=>{try{return JSON.parse(saved);}catch{return null;}})()):undefined;
+  if(!checkpoint?.success||!(checkpoint.data.runs.length||checkpoint.data.workers?.length))return 0;
+  this.pendingResume=checkpoint.data;
+  return (await this.resumeAfterRestart(result)).length;
+ }
+ /**
+  * Every 2 s in generation mode: the active generation takes over what a dead generation left (queued runs move here, running ones end
+  * interrupted as after a restart), and queued runs waiting for another generation's run are tried again.
+  */
+ private async generationTick(){
+  const generation=this.options.generation;
+  if(!generation||this.closed)return;
+  if(generation.isActive()){
+   const alive=await generation.alive();
+   for(const row of await this.db.sql`SELECT id,session_id,parent_run_id,role,state,owner_generation FROM native_runs WHERE state IN ('queued','running') AND owner_generation IS NOT NULL AND owner_generation<>${generation.id}`){
+    const owner=String(row.owner_generation);
+    if(alive.has(owner))continue;
+    if(row.state==='queued'&&row.role==='main')await this.db.sql`UPDATE native_runs SET owner_generation=${generation.id} WHERE id=${row.id} AND state='queued' AND owner_generation=${owner}`;
+    else await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'interrupted',finalText:null,question:null,errorCode:'restart_interrupted',errorMessage:interruptedMessage,tokens:0,turns:0});
+   }
+  }
+  if(!generation.draining())this.pump();
+ }
+ /**
+  * Steps other generations record reach this process's listeners (the web chat's stream, a channel's live view, completion waiters):
+  * a short poll of native_events past the last sequence seen. A question asked there or a run ending on one is told to this process's
+  * chat channels, which only the leader generation runs.
+  */
+ private async tailForeign(){
+  const generation=this.options.generation;
+  if(!generation||this.closed)return;
+  const [top]=await this.db.sql`SELECT coalesce(max(seq),0) AS value FROM native_events`;
+  const last=Number(top?.value??0);
+  if(this.foreignCursor===null||last<this.foreignCursor){this.foreignCursor=last;return;}
+  if(last===this.foreignCursor)return;
+  const rows=await this.db.sql`SELECT e.*,r.parent_run_id,r.role FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.seq>${this.foreignCursor} AND e.seq<=${last} AND r.owner_generation IS NOT NULL AND r.owner_generation<>${generation.id} AND e.type<>'model.usage' ORDER BY e.seq LIMIT 1000`;
+  this.foreignCursor=rows.length===1000?Number(rows.at(-1)!.seq):last;
+  for(const row of rows){
+   const event=this.event(row);
+   let parent=this.parents.get(event.sessionId);
+   if(parent===undefined){const [owner]=await this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${event.sessionId}`;parent=nullable(owner?.parent_session_id);this.parents.set(event.sessionId,parent);}
+   for(const id of parent?[event.sessionId,parent]:[event.sessionId])for(const listener of this.listeners.get(id)??[]){try{listener(event);}catch(error){this.options.onError?.(error);}}
+   const payload=event.payload as Record<string,unknown>,run={id:event.runId,sessionId:event.sessionId};
+   if(event.type==='run.question'&&payload.state==='asked'&&typeof payload.askId==='string'&&this.askedListeners.size){
+    const ask=NativeQuestion.safeParse(payload.ask);
+    if(ask.success)await this.announceAsk(run,ask.data,questionText(ask.data),payload.askId).catch(error=>this.options.onError?.(error));
+   }
+   if(event.type==='run.finished'){
+    await this.wakeForeign(event.runId).catch(error=>this.options.onError?.(error));
+    const ask=NativeQuestion.safeParse(payload.ask);
+    if(payload.state==='succeeded'&&ask.success&&event.role==='main'&&this.askedListeners.size)await this.announceAsk(run,ask.data,typeof payload.question==='string'?payload.question:null).catch(error=>this.options.onError?.(error));
+   }
+  }
+ }
+ /** Completion waiters of a run another generation finished. */
+ private async wakeForeign(runId:string){
+  const set=this.waiters.get(runId);
+  if(!set?.size)return;
+  const [row]=await this.db.sql`SELECT state,final_text,error_message FROM native_runs WHERE id=${runId}`;
+  if(!row||!nativeTerminalStates.includes(row.state))return;
+  const [event]=await this.db.sql`SELECT payload FROM native_events WHERE run_id=${runId} AND type='run.finished' ORDER BY seq DESC LIMIT 1`;
+  const question=z.object({question:z.string()}).safeParse(event?.payload),ask=z.object({ask:NativeQuestion}).safeParse(event?.payload);
+  for(const wake of [...set])wake({state:row.state,finalText:nullable(row.final_text),errorMessage:nullable(row.error_message),question:question.success?question.data.question:null,ask:ask.success?ask.data.ask:null});
+ }
+ /**
+  * On becoming the leader (it runs the chat channels): chat-channel runs another generation still works on are followed here, the way
+  * runs continued after a restart are (onResumed), so their answers are posted by this generation's channels — the old one's are closed.
+  */
+ async followForeignChannelRuns(notice='🔄 AgentOS 새 버전으로 넘어가는 중입니다. 진행 중인 작업의 결과는 이어서 여기에 전달합니다.'){
+  const generation=this.options.generation;
+  if(!generation)return 0;
+  const alive=await generation.alive();
+  const rows=await this.db.sql`SELECT r.id,r.session_id,r.owner_generation,s.channel,s.external_ref FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.role='main' AND r.state='running' AND r.owner_generation IS NOT NULL AND r.owner_generation<>${generation.id} AND s.channel<>'console' AND s.external_ref IS NOT NULL`;
+  const items:NativeResumedRun[]=rows.filter(row=>alive.has(String(row.owner_generation))).map(row=>({runId:String(row.id),sessionId:String(row.session_id),fromRunId:String(row.id),channel:String(row.channel),externalRef:String(row.external_ref),at:Date.now(),notice}));
+  this.recentResumed=[...this.recentResumed.filter(item=>Date.now()-item.at<600_000),...items];
+  for(const item of items)for(const listener of this.resumedListeners)listener(item);
+  return items.length;
+ }
+
  async cancel(runId:string){
   const id=z.uuid().parse(runId),active=this.active.get(id);
   if(active){
    active.cancelled=true;active.controller.abort(new DOMException('Cancelled by the owner','AbortError'));
    await Promise.race([active.done,delay(10_000)]);
   }else{
-   const [row]=await this.db.sql`SELECT id,session_id,parent_run_id,role,state FROM native_runs WHERE id=${id}`;
+   const [row]=await this.db.sql`SELECT id,session_id,parent_run_id,role,state,owner_generation FROM native_runs WHERE id=${id}`;
    if(!row)throw new AppError('not_found','실행을 찾을 수 없습니다.',404);
+   // Generation mode: a run working in another live generation is cancelled there.
+   const owner=nullable(row.owner_generation),generation=this.options.generation;
+   if(row.state==='running'&&owner!==null&&generation&&owner!==generation.id&&(await generation.alive()).has(owner)){
+    const forwarded=await generation.forwardCancel(owner,id);
+    if(forwarded)return {runId:id,state:NativeRun.shape.state.parse(forwarded.state)};
+   }
    if(row.state==='queued')await this.settle({id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'cancelled',finalText:null,question:null,errorCode:null,errorMessage:null,tokens:0,turns:0});
   }
   const [row]=await this.db.sql`SELECT state FROM native_runs WHERE id=${id}`;
@@ -1649,6 +1803,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  async close(){
   this.closed=true;
+  for(const timer of this.generationTimers.splice(0))clearInterval(timer);
   this.wakeCache?.close();
   for(const run of this.active.values()){run.shuttingDown=true;run.controller.abort(new DOMException('Control is shutting down','AbortError'));}
   await Promise.race([Promise.all([...this.active.values()].map(run=>run.done)),delay(10_000)]);
@@ -1739,16 +1894,22 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  private async startQueued(){
   for(;;){
-   if(this.closed||!this.accepting||this.draining)return;
+   if(this.closed||!this.accepting||this.draining||this.options.generation?.draining())return;
    // Projects' orchestrator runs have slots of their own (orchestrator.maxProjectRuns, step O2), apart from the conversations' runs,
    // so projects woken by their workers never hold up a person's conversation (and the other way round).
    const mains=[...this.active.values()].filter(run=>run.role==='main'),projectRuns=mains.filter(run=>this.isProject(run.sessionId)).length;
    const roomForMain=mains.length-projectRuns<nativeLimits.maxConcurrentMainRuns,roomForProject=projectRuns<(this.projects?.maxRuns?.()??0);
    if(!roomForMain&&!roomForProject)return;
    const busy=new Set(mains.map(run=>run.sessionId).concat([...this.holding]));
-   const next=(await this.db.sql`SELECT * FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT 50`).find(row=>!busy.has(row.session_id)&&(this.isProject(String(row.session_id))?roomForProject:roomForMain));
+   const generation=this.options.generation;
+   // Generation mode: a conversation whose run works in another generation waits for it (one run per conversation across generations),
+   // and only this generation's queued runs (and unowned ones, when this is the active generation) are taken.
+   if(generation)for(const row of await this.db.sql`SELECT session_id FROM native_runs WHERE state='running' AND role='main' AND owner_generation IS NOT NULL AND owner_generation<>${generation.id}`)busy.add(String(row.session_id));
+   const mine=(owner:string|null)=>!generation||owner===generation.id||owner===null&&generation.isActive();
+   const next=(await this.db.sql`SELECT * FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT ${generation?200:50}`).find(row=>mine(nullable(row.owner_generation))&&!busy.has(row.session_id)&&(this.isProject(String(row.session_id))?roomForProject:roomForMain));
    if(!next)return;
-   const claimed=await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()} WHERE id=${next.id} AND state='queued' RETURNING id`;
+   const claimed=generation?await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()},owner_generation=${generation.id} WHERE id=${next.id} AND state='queued' AND (owner_generation IS NULL OR owner_generation=${generation.id}) RETURNING id`
+    :await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()} WHERE id=${next.id} AND state='queued' RETURNING id`;
    if(!claimed.length)continue;
    const requester=await this.startingRequester(String(next.id)).catch(()=>null);
    this.launch({id:next.id,sessionId:next.session_id,parentId:null,role:'main'},next.prompt,undefined,{requester});
@@ -1852,7 +2013,7 @@ export class NativeAgentService implements NativeChannelGateway {
    catch(error){if(!(error instanceof AppError))throw error;}
   }
   const id=randomUUID(),now=new Date().toISOString();
-  try{await this.db.sql`INSERT INTO native_runs(id,session_id,role,idempotency_key,prompt,prompt_hash,state,started_at) VALUES(${id},${sessionId},'main',${'notice:'+options.key},'',${createHash('sha256').update('').digest('hex')},'running',${now})`;}
+  try{await this.db.sql`INSERT INTO native_runs(owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,started_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},'main',${'notice:'+options.key},'',${createHash('sha256').update('').digest('hex')},'running',${now})`;}
   catch(error){
    const [posted]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${'notice:'+options.key}`;
    if(posted)return 'noted';
@@ -1911,7 +2072,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!session)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
   if(nullable(session.parent_session_id)!==null)throw new AppError('subsession_read_only','하위 세션에는 기록할 수 없습니다.',409);
   const id=randomUUID(),now=new Date().toISOString(),key='note:'+options.key;
-  try{await this.db.sql`INSERT INTO native_runs(id,session_id,role,idempotency_key,prompt,prompt_hash,state,started_at) VALUES(${id},${sessionId},'main',${key},'',${createHash('sha256').update('').digest('hex')},'running',${now})`;}
+  try{await this.db.sql`INSERT INTO native_runs(owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,started_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},'main',${key},'',${createHash('sha256').update('').digest('hex')},'running',${now})`;}
   catch(error){
    const [posted]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${key}`;
    if(posted)return false;
@@ -2404,7 +2565,7 @@ export class NativeAgentService implements NativeChannelGateway {
     // The child is recorded in a sub-session of its own, created with its run so neither exists without the other.
     await this.db.tx(async sql=>{
      await sql`INSERT INTO native_sessions(id,title,channel,parent_session_id) VALUES(${sessionId},${taskTitle(input.task)},'console',${parent.sessionId})`;
-     await sql`INSERT INTO native_runs(id,session_id,parent_run_id,role,prompt,prompt_hash,state,model,started_at) VALUES(${id},${sessionId},${parent.id},${input.role},${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',${cli?.label??choice.binding?.model??null},${now})`;
+     await sql`INSERT INTO native_runs(owner_generation,id,session_id,parent_run_id,role,prompt,prompt_hash,state,model,started_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},${parent.id},${input.role},${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',${cli?.label??choice.binding?.model??null},${now})`;
      await sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${parent.sessionId}`;
     });
     this.parents.set(sessionId,parent.sessionId);

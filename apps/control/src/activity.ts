@@ -1,3 +1,4 @@
+import {isLeaderProcess} from './control-generation.ts';
 import {AppError} from '@agent-os/contracts';
 import {ActivityFocusInput,ActivityFocusSession,ActivitySettings,ActivitySettingsPatch,activityLimits,defaultActivitySettings,type ActivityAmount,type ActivityPermission,type ActivitySpanView,type ActivityStatus,type ActivitySummary} from '@agent-os/contracts/personal-activity';
 import type {Sql} from '@agent-os/db';
@@ -247,9 +248,10 @@ export class ActivityService {
  async start(){
   this.cached=await readActivitySettings(this.options.store);
   await this.maintain().catch(error=>this.options.onError?.(error));
-  const schedule=()=>{if(this.closed)return;this.timer=setTimeout(()=>{void this.tick().catch(error=>this.options.onError?.(error)).finally(schedule);},this.cached.intervalSec*1000);this.timer.unref();};
+  // Generation mode: one collector per installation, on the leader generation (control-generation.ts isLeaderProcess).
+  const schedule=()=>{if(this.closed)return;this.timer=setTimeout(()=>{void (isLeaderProcess()?this.tick():Promise.resolve()).catch(error=>this.options.onError?.(error)).finally(schedule);},this.cached.intervalSec*1000);this.timer.unref();};
   schedule();
-  this.maintenance=setInterval(()=>{void this.maintain().catch(error=>this.options.onError?.(error));},hour);this.maintenance.unref();
+  this.maintenance=setInterval(()=>{if(isLeaderProcess())void this.maintain().catch(error=>this.options.onError?.(error));},hour);this.maintenance.unref();
  }
  close(){this.closed=true;if(this.timer)clearTimeout(this.timer);if(this.maintenance)clearInterval(this.maintenance);}
 

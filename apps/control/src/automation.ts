@@ -1,3 +1,4 @@
+import {isLeaderProcess} from './control-generation.ts';
 import {execFile,spawn} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {cpus,homedir,totalmem,freemem} from 'node:os';
@@ -169,16 +170,42 @@ export class AutomationService {
   const cron=await this.read(files.cron,z.object({checkedAt:z.number()}),{checkedAt:0});
   this.checkedAt=cron.checkedAt;
   this.unsubscribe=subscribe(event=>{void this.handleEvent(event).catch(error=>this.options.onError?.(error));});
-  await this.catchUp().catch(error=>this.options.onError?.(error));
+  // Generation mode: cron, monitors and polls run on the leader generation only (control-generation.ts isLeaderProcess); a generation
+  // that becomes the leader later counts on from where the last one stopped (takeOver).
+  if(isLeaderProcess())await this.catchUp().catch(error=>this.options.onError?.(error));
   if(this.options.timers!==false){
-   const every=(ms:number,work:()=>Promise<unknown>)=>{const timer=setInterval(()=>{void work().catch(error=>this.options.onError?.(error));},ms);timer.unref();this.timers.push(timer);};
+   const every=(ms:number,work:()=>Promise<unknown>)=>{const timer=setInterval(()=>{if(!isLeaderProcess())return;void work().catch(error=>this.options.onError?.(error));},ms);timer.unref();this.timers.push(timer);};
    every(automationLimits.tickMs,()=>this.tick());
    const sample=this.options.sample??systemSampler();
    every(automationLimits.monitorMs,()=>this.monitor(sample));
    if(this.options.upgrades)every(automationLimits.upgradePollMs,()=>this.pollUpgrades());
   }
-  if(this.options.upgrades)await this.pollUpgrades().catch(error=>this.options.onError?.(error));
+  if(this.options.upgrades&&isLeaderProcess())await this.pollUpgrades().catch(error=>this.options.onError?.(error));
   publish('control.started',{at:this.now().toISOString(),version:null});
+ }
+ /**
+  * Generation mode: this Control became the leader (a zero-downtime update promoted it, or a rollback gave the lease back). The
+  * automations, their secrets and history are read again (another generation may have changed them), and cron times are counted
+  * from the last minute the previous leader checked (automation-cron-state.json): a job it ran is not run again, one it did not reach
+  * runs at the next tick (or is skipped / run once when more than two minutes late, as after a restart).
+  */
+ async takeOver(){
+  if(this.closed)return;
+  this.items=await this.read(files.automations,Stored,[]);
+  const history=await this.read(files.history,HistoryFile,{history:{},sessions:{}});
+  this.history=history.history;this.sessions=history.sessions;
+  for(const [id,session] of Object.entries(this.sessions))this.automationSessions.set(session,{automationId:id,depth:1});
+  this.secrets=await this.read(files.secrets,z.record(z.string(),z.string()),{});
+  this.mailSecrets=await this.read(files.mailSecrets,z.record(z.string(),z.string()),{});
+  this.mailState=await this.read(files.mailState,z.record(z.string(),z.object({uidValidity:z.number().optional(),lastUid:z.number().optional(),lastCheckAt:z.string().optional(),lastError:z.string().nullable().optional()})),{});
+  const cron=await this.read(files.cron,z.object({checkedAt:z.number()}),{checkedAt:0});
+  this.checkedAt=cron.checkedAt;
+  const now=this.now(),from=new Date(cron.checkedAt>0&&cron.checkedAt<=now.getTime()?cron.checkedAt:now.getTime());
+  this.next.clear();
+  for(const item of this.items){
+   if(item.trigger.type!=='cron'||!item.enabled)continue;
+   try{this.next.set(item.id,nextCronRun(parseCron(item.trigger.expr),from,item.trigger.timezone));}catch{this.next.set(item.id,null);}
+  }
  }
  /** Built-ins are created once each: a marker in the store remembers them, so one the owner deleted never comes back. */
  private async createBuiltins(){

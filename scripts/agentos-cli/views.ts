@@ -2,6 +2,7 @@ import type {CliSettingEntry,CliSettings} from '@agent-os/contracts/local-cli';
 import type {CheckState,DoctorCheck,DoctorReport} from './doctor.ts';
 import type {AutoFixOutcome} from './doctor-fix.ts';
 import type {StatusSnapshot} from './status.ts';
+import {generationText} from './zero-downtime.ts';
 import {secretNote} from '../../apps/control/src/settings-secret-notes.ts';
 import {clip,painter,wrap,type Paint,type Tone} from './text.ts';
 
@@ -73,6 +74,8 @@ export function renderStatus(status:StatusSnapshot,options:ViewOptions):string[]
   push((service.running?'✅ ':status.paused?'⏸ ':'❌ ')+serviceLabel[service.name]+': '+(service.running?'실행 중 (pid '+service.pid+')':status.paused?'중지됨 (down)':'꺼짐')+(service.note?' — '+service.note:''),service.running?undefined:'warn','  ');
  }
  push((status.health.ok?'✅ ':'❌ ')+'Control 응답: '+(status.health.ok?'정상':status.health.detail)+' (127.0.0.1:'+status.port+')',status.health.ok?undefined:'error','  ');
+ // A zero-downtime update in progress: the active generation takes new work, a draining one finishes its runs.
+ if(status.generations?.length){push('Control 세대 (무중단 업데이트)','bold');for(const line of generationText(status.generations))push(line,line.includes('⚠️')?'warn':line.startsWith('⏳')?'accent':undefined,'  ');}
  lines.push('');
  const overview=status.overview;
  if(!overview){push('에이전트·Discord·모델 정보를 가져오지 못했습니다: '+(status.overviewProblem??'알 수 없음'),'muted');return lines;}

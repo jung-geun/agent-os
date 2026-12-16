@@ -28,6 +28,8 @@ interface Identity {id:string;sessionId:string;parentId:string|null;role:NativeR
 /** What NativeAgentService lends this module. */
 export interface ResumeHost {
  db:Database;
+ /** Generation mode: the generation that runs what this module starts (native_runs.owner_generation), else null. */
+ generationId?:string|null;
  active:ReadonlyMap<string,ResumeRun>;
  limits:{maxActiveAgents:number;maxChildrenPerRun:number};
  /** Command runs (answered without the model) being answered now: they are 'running' rows but no agent work. */
@@ -190,7 +192,7 @@ export class NativeResume {
   const prompt=(followUp?followUpPrompt(input.note!):resumePrompt(status,input.note))+context;
   const id=randomUUID(),role=String(latest.role) as NativeRole,parentId=parent?.id??String(latest.parent_run_id),now=new Date().toISOString();
   await db.tx(async sql=>{
-   await sql`INSERT INTO native_runs(id,session_id,parent_run_id,role,prompt,prompt_hash,state,model,started_at) VALUES(${id},${sessionId},${parentId},${role},${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',${choice.binding?.model??null},${now})`;
+   await sql`INSERT INTO native_runs(owner_generation,id,session_id,parent_run_id,role,prompt,prompt_hash,state,model,started_at) VALUES(${this.host.generationId??null},${id},${sessionId},${parentId},${role},${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',${choice.binding?.model??null},${now})`;
    await sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${sessionId}`;
    await sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${mainSessionId}`;
   });
@@ -261,7 +263,7 @@ export class NativeResume {
   if(await this.host.steer(mainSessionId,'[AgentOS] '+head+clip(body,3000),key,'AgentOS',requester).catch(()=>false))return;
   const [session]=await this.host.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${mainSessionId}`;
   const id=randomUUID(),now=new Date().toISOString();
-  try{await this.host.db.sql`INSERT INTO native_runs(id,session_id,role,idempotency_key,prompt,prompt_hash,state,started_at) VALUES(${id},${mainSessionId},'main',${key},'',${createHash('sha256').update('').digest('hex')},'running',${now})`;}
+  try{await this.host.db.sql`INSERT INTO native_runs(owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,started_at) VALUES(${this.host.generationId??null},${id},${mainSessionId},'main',${key},'',${createHash('sha256').update('').digest('hex')},'running',${now})`;}
   catch(error){
    // Posted already (the same sub-agent run reports once).
    const [posted]=await this.host.db.sql`SELECT id FROM native_runs WHERE session_id=${mainSessionId} AND idempotency_key=${key}`;
