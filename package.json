@@ -1,6 +1,6 @@
 {
   "name": "agent-os",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.16.1",
@@ -41,7 +41,7 @@
     "@earendil-works/pi-coding-agent": "1.4.0",
     "@fastify/rate-limit": "11.2.1",
     "@fastify/static": "10.1.8",
-    "@fastify/websocket": "11.3.4",
+    "@fastify/websocket": "11.3.8",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/sdk": "1.32.2",
@@ -113,7 +113,7 @@
     "remark-parse": "11.0.0",
     "unified": "11.0.5",
     "unist-util-visit": "5.2.0",
-    "ws": "8.22.0",
+    "ws": "8.23.2",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },

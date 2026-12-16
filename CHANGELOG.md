@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## [0.1.13] - 2026-12-16
+- **의존성 보안 갱신(Dependabot 52건: critical 1·high 31).** `pnpm-workspace.yaml` overrides로 간접 의존성을 고친 버전으로: tar 7.5.22→8.0.2, undici→8.12.2, hono→4.13.16, @hono/node-server→2.1.12, glob→13.0.7, minimatch→11.0.8, css-what→8.1.0, cross-spawn→7.1.1, zod→4.6.7. 직접 의존성 ws 8.22.0→8.23.2, @fastify/websocket 11.3.4→11.3.8(ws 8.23은 `Sec-WebSocket-Version`을 문자열로만 받아 구버전의 테스트용 `injectWS`가 400을 받았음; 실제 브라우저 연결은 영향 없음). 대부분 openclaw가 끌어오던 구버전.
+
 ## [0.1.12] - 2026-12-16
 - **작업 관리자·Docker 화면을 macOS식 앱 키트로 통일.** 창 구조(툴바·사이드바·표·인스펙터)를 `MacWindow`·`MacSourceList`·`MacTable`로, 자체 CSS 약 40% 감소(작업 관리자 211→139줄, Docker 187→87줄). 기능·API·보호 규칙·앱 id는 그대로. 키트: `MacTable` 제어 정렬·열 옵션·메뉴 키, `MacWindow foldInspector`(중간 폭에서 인스펙터를 아래로), 아이콘 10개, `td.nowrap`.
 
