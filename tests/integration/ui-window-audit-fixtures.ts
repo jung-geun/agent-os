@@ -162,7 +162,7 @@ const longDetail={session:(({role:_role,lastState:_state,preview:_preview,...res
 const pickLongSession=async(page:import('playwright').Page)=>{
  const toggle=page.getByRole('button',{name:'세션 목록'});
  if(await toggle.isVisible()){await toggle.click({timeout:5000});await page.waitForTimeout(300);}
- await page.locator('.chat-sidebar .chat-thread',{hasText:'#release-planning'}).first().click({timeout:5000});
+ await page.locator('.chat-sidebar .chat-thread[title*="#release-planning"]').first().click({timeout:5000});
  await page.locator('.chat-more-turns').waitFor({timeout:5000});
  // At the top of what is drawn: the next page joins and the notice for the rest stays in view.
  await page.locator('.chat-timeline').evaluate(el=>{el.scrollTop=0;});
@@ -533,6 +533,8 @@ export const auditWindows:AuditWindow[]=[
  {id:'agent-screen',path:'/agent-screen'},
  {id:'task-console',path:'/task-console'},
  {id:'task-console-long',path:'/task-console',prepare:pickLongSession},
+ // The next-input suggestion chips above the composer (the first session is idle, so the mocked suggestions show).
+ {id:'task-console-suggestions',path:'/task-console',prepare:async page=>{await page.locator('.next-input-chip').first().waitFor({timeout:8000});await page.waitForTimeout(300);}},
  // The chat's side panel shows one view at a time; each view is its own state (opened at 420px, then remembered for the wider widths).
  {id:'task-console-tasks',path:'/task-console',prepare:clickTab(/^태스크/,'button')},
  {id:'task-console-sources',path:'/task-console',prepare:clickTab(/^출처/,'button')},

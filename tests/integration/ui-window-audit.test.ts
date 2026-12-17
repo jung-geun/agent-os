@@ -203,6 +203,7 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   });
   await page.goto(`${base}/audit.html?path=${encodeURIComponent(path)}&width=${width}&height=860${mobile?'&mobile=1':''}`);
   await page.waitForSelector('#audit-content > *',{timeout:20_000});
+  if(process.env.UI_AUDIT_DARK==='1')await page.evaluate(()=>document.documentElement.setAttribute('data-color-scheme','dark'));
   return page;
  }
  async function settle(page:Page){await page.waitForTimeout(150);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));}

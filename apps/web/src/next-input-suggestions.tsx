@@ -35,7 +35,7 @@ export function NextInputSuggestions({sessionId,busy,draft,onPick}:{sessionId:st
  },[visible,first]);
  if(!visible)return null;
  return <div className="next-input" role="group" aria-label="다음 입력 추천">
-  {items.map(item=><button key={item.text} type="button" className="next-input-chip" data-kind={item.kind} title={kindLabel[item.kind]+': '+item.text} onClick={()=>onPick(item.text)}>{item.text}</button>)}
+  {items.map(item=><button key={item.text} type="button" className="next-input-chip" data-kind={item.kind} title={kindLabel[item.kind]+': '+item.text} onClick={()=>onPick(item.text)}><svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6z"/></svg><span>{item.text}</span></button>)}
   <span className="next-input-hint"><kbd>Tab</kbd> 첫 추천 채우기</span>
  </div>;
 }

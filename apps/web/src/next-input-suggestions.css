@@ -1,13 +1,23 @@
-/* Next-input suggestion chips above the chat input (next-input-suggestions.tsx). Text stays ≥4.5:1 in both themes. */
-.next-input{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 6px;min-width:0;max-width:100%}
-.next-input-chip{display:inline-block;max-width:100%;min-height:28px;padding:3px 10px;border:1px solid #a9b7c6;border-radius:14px;background:#f3f6f9;color:#1f3a57;font:inherit;font-size:12.5px;line-height:1.4;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.next-input-chip:hover{background:#e6edf5}
-.next-input-chip:focus-visible{outline:2px solid #1d5799;outline-offset:2px}
-.next-input-hint{font-size:11.5px;color:#46566a;white-space:nowrap}
-.next-input-hint kbd{padding:0 4px;border:1px solid #a9b7c6;border-radius:4px;background:#fff;font:inherit;font-size:11px;color:#26323f}
-:root[data-theme="dark"] .next-input-chip{border-color:#3d4d60;background:#1c2530;color:#cfe0f3}
-:root[data-theme="dark"] .next-input-chip:hover{background:#243142}
-:root[data-theme="dark"] .next-input-chip:focus-visible{outline-color:#8fc1f5}
-:root[data-theme="dark"] .next-input-hint{color:#a9b9cb}
-:root[data-theme="dark"] .next-input-hint kbd{border-color:#3d4d60;background:#141b23;color:#d6e2f0}
-@media (max-width:520px){.next-input-chip{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.next-input-hint{display:none}}
+/* Next-input suggestion chips above the chat composer (next-input-suggestions.tsx). Same left/right edges and width as the composer
+   box, one step quieter than it: pane-tone surface, hairline border, the model/mode chip's text size and colour. Text ≥4.5:1 in
+   light, dark and high contrast. Dark follows data-color-scheme like the rest of the chat. */
+.next-input{display:flex;flex-wrap:wrap;align-items:center;gap:6px;box-sizing:border-box;width:100%;max-width:860px;margin:0 auto;padding:6px 20px 0;min-width:0;background:#fff}
+.next-input-chip{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;max-width:100%;min-width:0;min-height:30px;margin:0;padding:0 12px;border:1px solid #e3e7ec;border-radius:15px;background:#f5f6f8;color:#3b4652;font:inherit;font-size:13px;font-weight:400;line-height:1.3;text-align:left;cursor:pointer;transition:background .15s,border-color .15s}
+.next-input-chip svg{flex:none;color:#6b7785}
+.next-input-chip span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.next-input-chip:hover{background:#eceff3;border-color:#d3d9e0;color:#1d2733}
+.next-input-chip:active{background:#e3e7ec}
+.next-input-chip:focus-visible{outline:2px solid #1266dc;outline-offset:1px}
+.next-input-hint{display:inline-flex;align-items:center;gap:4px;margin-left:auto;padding:0 4px;font-size:11.5px;color:#5d6874;white-space:nowrap}
+.next-input-hint kbd{padding:1px 5px;border:1px solid #d6dce2;border-radius:5px;background:#f7f9fb;color:#4c5865;font:inherit;font-size:11px;text-align:center}
+[data-color-scheme="dark"] .next-input{background:#16191d}
+[data-color-scheme="dark"] .next-input-chip{border-color:#343a42;background:#1f2327;color:#d5dbe1}
+[data-color-scheme="dark"] .next-input-chip svg{color:#98a3af}
+[data-color-scheme="dark"] .next-input-chip:hover{background:#2c3137;border-color:#454c55;color:#f1f3f5}
+[data-color-scheme="dark"] .next-input-chip:active{background:#343a42}
+[data-color-scheme="dark"] .next-input-chip:focus-visible{outline-color:#8fc1f5}
+[data-color-scheme="dark"] .next-input-hint{color:#aeb7c1}
+[data-color-scheme="dark"] .next-input-hint kbd{border-color:#454c55;background:#22262b;color:#c9d0d7}
+@media (forced-colors:active){.next-input-chip{border-color:ButtonText;background:ButtonFace;color:ButtonText}.next-input-chip:focus-visible{outline-color:Highlight}}
+@container app-window (max-width:759px){.next-input{padding:6px 10px 0}}
+@media (max-width:1024px){.next-input-chip{min-height:34px}.next-input-hint{display:none}}

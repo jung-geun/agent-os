@@ -8,8 +8,8 @@ import {useWebDesktop,useWebWindow} from './web-desktop-context.tsx';
 import {ErrorNotice} from './agent-ui.tsx';
 import {messageOf} from './agent-chat-settings.tsx';
 import {useNativeSession} from './agent-chat-session.ts';
-import {AgentMessage,Avatar,Markdown,OwnerMessage,roleNames,StatePill,TodoDock,type LiveAnswers} from './agent-chat-message.tsx';
-import {collectSources,composerRoute,isLiveState,originDetails,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount,turnPage,visibleTurns} from './agent-chat-model.ts';
+import {AgentMessage,Avatar,Markdown,OwnerMessage,roleNames,TodoDock,type LiveAnswers} from './agent-chat-message.tsx';
+import {collectSources,composerRoute,threadState,isLiveState,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount,turnPage,visibleTurns} from './agent-chat-model.ts';
 import {ChatSidePanel,sideViews,type SideView} from './agent-chat-panel.tsx';
 import {subAgentTitle,subAgentViews,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
 import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
@@ -253,7 +253,7 @@ function SessionSidebar({items,prompts,loading,selectedId,nowMs,status,onPick,on
   for(const list of map.values())list.sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));
   return map;
  },[items]);
- const mains=items.filter(item=>item.parentSessionId===null);
+ const mains=items.filter(item=>item.parentSessionId===null),[folded,setFolded]=useState<ReadonlySet<string>>(new Set());
  return <nav className="chat-sidebar" aria-label="세션 목록">
   <header>
    <div><strong>AgentOS 에이전트</strong><span className="chat-ready" data-ready={status?status.blocker===null:undefined}>{status?status.blocker===null?'준비됨':'설정 필요':'확인 중'}</span>{/* Shown only where the list is a sheet over the conversation (mobile shell, agent-chat-header.css). */}<button type="button" className="chat-sidebar-close" aria-label="세션 목록 닫기" onClick={onClose}>✕</button></div>
@@ -265,26 +265,60 @@ function SessionSidebar({items,prompts,loading,selectedId,nowMs,status,onPick,on
    {!loading&&!mains.length&&<li className="chat-muted chat-list-note">아직 세션이 없습니다. 아래에 지시를 보내면 세션이 만들어집니다.</li>}
    {mains.map(item=>{
     // Only sub-sessions still at work are listed; finished ones are in the conversation's task panel.
-    const all=subsessions.get(item.id)??[],children=visibleSubsessions(all,selectedId),working=all.filter(child=>isLiveState(child.lastState)).length;
+    const all=subsessions.get(item.id)??[],children=visibleSubsessions(all,selectedId),open=!folded.has(item.id);
     return <li key={item.id}>
-     <button type="button" className="chat-thread" aria-current={item.id===selectedId} data-live={isLiveState(item.lastState)||undefined} onClick={()=>onPick(item.id)}>
-      <span className="chat-thread-title"><StatePill state={item.lastState}/><strong>{item.title}</strong></span>
-      {item.preview&&<span className="chat-thread-preview">{plainText(item.preview)}</span>}
-      <span className="chat-thread-foot">{item.channel==='discord'&&<b className="chat-thread-origin" title={originDetails(item.origin)}>{originLabel(item.origin)}</b>}{working>0&&<span>하위 에이전트 {working}개 작업 중</span>}<time dateTime={item.updatedAt}>{relativeTime(item.updatedAt,nowMs)}</time></span>
-     </button>
-     {children.length>0&&<ul className="chat-subsessions" aria-label={item.title+'의 하위 세션'}>
-      {children.map(child=><li key={child.id}>
-       <button type="button" className="chat-thread" data-sub="true" aria-current={child.id===selectedId} data-live={isLiveState(child.lastState)||undefined} onClick={()=>onPick(child.id)}>
-        <span className="chat-thread-title"><Avatar who={child.role}/><strong title={child.title}>{subAgentTitle(child.title,prompts.get(child.id))}</strong></span>
-        <span className="chat-thread-foot">{roleNames[child.role]}<StatePill state={child.lastState}/></span>
-       </button>
-      </li>)}
+     <div className="chat-row">
+      <SessionRow item={item} selectedId={selectedId} nowMs={nowMs} onPick={onPick}/>
+      {children.length>0&&<button type="button" className="chat-fold" aria-expanded={open} aria-label={`${item.title}의 하위 에이전트 ${children.length}개 ${open?'접기':'펼치기'}`} title={`하위 에이전트 ${children.length}개`} onClick={()=>setFolded(before=>{const next=new Set(before);if(next.has(item.id))next.delete(item.id);else next.add(item.id);return next;})}><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="m3 4.5 3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg></button>}
+     </div>
+     {open&&children.length>0&&<ul className="chat-subsessions" aria-label={item.title+'의 하위 세션'}>
+      {children.map(child=><li key={child.id}><SessionRow item={child} sub title={subAgentTitle(child.title,prompts.get(child.id))} selectedId={selectedId} nowMs={nowMs} onPick={onPick}/></li>)}
      </ul>}
     </li>;
    })}
   </ul>
   <footer><button type="button" className="chat-settings-button" onClick={onSettings}>설정 · Discord 연결</button></footer>
  </nav>;
+}
+
+/**
+ * What a session is, as one small symbol: a sub-agent in an isolated worktree, a sub-agent, an orchestrator project's conversation,
+ * one an automation started, a chat platform, or this computer (console). Derived from the listed fields (traits: native-agent.ts
+ * listSessions) only.
+ */
+export function sessionKind(item:NativeSessionSummary):{kind:'discord'|'telegram'|'slack'|'local'|'sub'|'worktree'|'project'|'automation';label:string}{
+ const traits=item.traits??[];
+ if(item.parentSessionId!==null)return traits.includes('worktree')?{kind:'worktree',label:'하위 에이전트 · 워크트리 작업'}:{kind:'sub',label:'하위 에이전트'};
+ if(traits.includes('project'))return {kind:'project',label:'프로젝트 (오케스트레이터)'};
+ if(traits.includes('automation'))return {kind:'automation',label:'자동화로 시작된 대화'};
+ if(item.channel==='discord'){const platform=item.origin?.platform??'discord';return {kind:platform,label:platform==='telegram'?'Telegram':platform==='slack'?'Slack':'Discord'};}
+ return {kind:'local',label:'로컬 세션 (웹 콘솔)'};
+}
+const kindPaths:Record<ReturnType<typeof sessionKind>['kind'],ReactNode>={
+ discord:<path d="M3 4.5A1.5 1.5 0 0 1 4.500 3h7A1.5 1.5 0 0 1 13 4.500v5A1.5 1.5 0 0 1 11.500 11H8l-3 2.500V11h-.5A1.5 1.5 0 0 1 3 9.500z"/>,
+ telegram:<path d="M13.500 3 2.500 7.500l3.200 1.200L6.500 12l2-2 2.800 2.200zM5.700 8.700l5-3.200"/>,
+ slack:<path d="M3 4.500A1.500 1.500 0 0 1 4.500 3h7A1.500 1.500 0 0 1 13 4.500v5a1.500 1.500 0 0 1-1.500 1.500H8l-3 2.500V11h-.5A1.500 1.500 0 0 1 3 9.500zM6 6h4M6 8h2.500"/>,
+ local:<path d="M2.500 3.500h11v7h-11zM6 13.500h4M8 10.500v3"/>,
+ sub:<path d="M4 3v6.500A2.500 2.500 0 0 0 6.500 12H11M4 6.500h3.500A2.500 2.500 0 0 1 10 9M11 10l2 2-2 2"/>,
+ // A branch (fork) mark, like Codex's worktree sessions.
+ worktree:<path d="M5 3.500v9M5 8.500c0-2 6-1 6-4M5 3.500a1 1 0 1 0 0-.01M11 4.500a1 1 0 1 0 0-.01M5 12.500a1 1 0 1 0 0-.01"/>,
+ project:<path d="M2.500 4.500A1 1 0 0 1 3.500 3.500h3l1.500 1.500h4.500a1 1 0 0 1 1 1v5.500a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/>,
+ automation:<path d="M8 2.500v2M8 11.500v2M2.500 8h2M11.500 8h2M8 5.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5M4.100 4.100l1.400 1.400M10.500 10.500l1.400 1.400M4.100 11.900l1.400-1.400M10.500 5.500l1.400-1.400"/>,
+};
+function SessionKindIcon({item}:{item:NativeSessionSummary}){
+ const {kind,label}=sessionKind(item);
+ return <svg className="chat-kind" viewBox="0 0 16 16" width="14" height="14" role="img" aria-label={label} fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"><title>{label}</title>{kindPaths[kind]}</svg>;
+}
+
+/** One line per session: [state dot] title … type symbol. Everything else (origin, time, state words) is in the tooltip. */
+function SessionRow({item,sub,title,selectedId,nowMs,onPick}:{item:NativeSessionSummary;sub?:boolean;title?:string;selectedId:string|null;nowMs:number;onPick:(id:string|null)=>void}){
+ const text=title??item.title,{label,tone}=threadState(item.lastState),dot=tone==='live'||tone==='bad'||tone==='warn';
+ const tip=[text,item.channel==='discord'?originLabel(item.origin):'',label,relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
+ return <button type="button" className="chat-thread" data-sub={sub?'true':undefined} aria-current={item.id===selectedId} data-live={isLiveState(item.lastState)||undefined} title={tip} onClick={()=>onPick(item.id)}>
+  {dot&&<i className="chat-state-dot" data-tone={tone} role="img" aria-label={label}/>}
+  <span className="chat-thread-title">{text}</span>
+  <SessionKindIcon item={item}/>
+ </button>;
 }
 
 /** Messages in order. It follows new activity while the reader is at the bottom and says so, instead of jumping, when they have scrolled up. */

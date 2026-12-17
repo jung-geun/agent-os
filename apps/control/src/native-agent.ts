@@ -7,7 +7,7 @@ import {z} from 'zod';
 import {Agent,type AgentMessage,type AgentTool} from '@earendil-works/pi-agent-core';
 import {Type,type ImageContent,type Model,type TextContent} from '@earendil-works/pi-ai';
 import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
-import {nativeQueueLimits,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,effortText,type NativeEffortView,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,type NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
+import {nativeQueueLimits,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,effortText,type NativeEffortView,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,type NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {Database} from '@agent-os/db';
 import {durableMessages} from '../../../packages/runner/src/harness/pi-state.ts';
 import {createHostPiStream,HostAssistant} from '../../../packages/runner/src/harness/pi-model-stream.ts';
@@ -809,10 +809,14 @@ export class NativeAgentService implements NativeChannelGateway {
    (SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin,
    (SELECT r.role FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at,r.rowid LIMIT 1) AS run_role,
    (SELECT r.state FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS last_state,
-   (SELECT substr(coalesce(r.final_text,r.prompt),1,200) FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS preview
+   (SELECT substr(coalesce(r.final_text,r.prompt),1,200) FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS preview,
+   (SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.idempotency_key LIKE 'automation:%' LIMIT 1) AS from_automation
    FROM native_sessions s WHERE s.id IN (SELECT id FROM mains) OR s.id IN (SELECT id FROM subs) ORDER BY s.updated_at DESC`;
+  // Sub-agents that worked in an isolated worktree (native-worktree.ts records, read from their small JSON file).
+  const isolated=new Set((await this.worktrees.all().catch(()=>[])).map(record=>record.sessionId));
   const fallbackMode=await readDefaultPermissionMode(this.options.store);
-  return {items:rows.map(row=>NativeSessionSummary.parse({...this.session(row,fallbackMode),role:nullable(row.parent_session_id)===null?'main':row.run_role??'task',lastState:nullable(row.last_state),preview:typeof row.preview==='string'?row.preview:''}))};
+  const traitsOf=(row:Record<string,unknown>)=>{const traits:NativeSessionTrait[]=[];if(nullable(row.project_id)!==null)traits.push('project');if(nullable(row.from_automation)!==null)traits.push('automation');if(isolated.has(String(row.id)))traits.push('worktree');return traits;};
+  return {items:rows.map(row=>NativeSessionSummary.parse({...this.session(row,fallbackMode),role:nullable(row.parent_session_id)===null?'main':row.run_role??'task',lastState:nullable(row.last_state),preview:typeof row.preview==='string'?row.preview:'',traits:traitsOf(row)}))};
  }
  async createSession(input:unknown){
   const {title}=z.object({title:z.string().trim().min(1).max(200).optional()}).strict().parse(input??{}),id=randomUUID();

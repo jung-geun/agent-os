@@ -146,9 +146,11 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   const knob=async()=>{const sw=(await fast.boundingBox())!,dot=(await fast.locator('i').boundingBox())!;return {left:dot.x-sw.x,top:dot.y-sw.y,size:dot.width,height:sw.height,color:await fast.evaluate(node=>getComputedStyle(node).backgroundColor)};};
   const off=await knob();
   expect(off.left).toBeLessThan(4);expect(off.top).toBeGreaterThan(0);expect(off.top+off.size).toBeLessThan(off.height);
-  await fast.evaluate(node=>node.setAttribute('aria-checked','true'));await page.waitForTimeout(250);
+  // The knob slides with a CSS transition: under load it can still be moving after a fixed pause, so wait until it has arrived.
+  await fast.evaluate(node=>node.setAttribute('aria-checked','true'));
+  await expect.poll(async()=>(await knob()).left-off.left,{timeout:3000}).toBeGreaterThanOrEqual(14);
   const on=await knob();
-  expect(on.left-off.left).toBeGreaterThanOrEqual(14);expect(on.color).not.toBe(off.color);
+  expect(on.color).not.toBe(off.color);
   await fast.evaluate(node=>node.setAttribute('aria-checked','false'));await page.waitForTimeout(250);
   // Tools and changes are one line each until 자세히 opens them in place.
   const tools=panel(page).locator('.chat-side-fold').filter({hasText:'도구·연결'}),changes=panel(page).locator('.chat-side-fold').filter({hasText:'변경 사항'});

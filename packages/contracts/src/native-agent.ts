@@ -149,7 +149,11 @@ export type NativeSession=z.infer<typeof NativeSession>;
 export const NativeSessionModel=z.object({connectionId:z.uuid().nullable(),model:z.string().min(1).max(256).nullable()}).strict()
  .refine(value=>(value.connectionId===null)===(value.model===null),{message:'connectionId and model are set together'});
 /** A session as listed in the sidebar: who works in it, the state of its newest run and the start of its last message. */
-export const NativeSessionSummary=NativeSession.extend({role:NativeRole,lastState:NativeRunState.nullable(),preview:z.string().max(200)}).strict();
+/** What a listed session is besides its channel, for the small type symbol of the session list: an orchestrator project's
+ * conversation, one an automation started, a sub-agent working in an isolated worktree. Taken from the session row only. */
+export const NativeSessionTrait=z.enum(['project','automation','worktree']);
+export type NativeSessionTrait=z.infer<typeof NativeSessionTrait>;
+export const NativeSessionSummary=NativeSession.extend({role:NativeRole,lastState:NativeRunState.nullable(),preview:z.string().max(200),traits:z.array(NativeSessionTrait).max(3).optional()}).strict();
 export type NativeSessionSummary=z.infer<typeof NativeSessionSummary>;
 
 /** Pictures the agent can be given with a message: what the model providers accept. */
