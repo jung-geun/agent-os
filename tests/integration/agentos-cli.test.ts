@@ -12,6 +12,7 @@ import {editKey,emptyEditor,layoutEditor,parseKeys,type Editor,type Key} from '.
 import {fitLine,frameDiff} from '../../scripts/agentos-cli/tui-terminal.ts';
 import {viewport} from '../../scripts/agentos-cli/tui-screens.ts';
 import {renderDoctor,renderSettings,renderStatus,settingLine} from '../../scripts/agentos-cli/views.ts';
+import type {StatusSnapshot} from '../../scripts/agentos-cli/status.ts';
 import type {DoctorReport} from '../../scripts/agentos-cli/doctor.ts';
 
 /* The agentos CLI/TUI as pure functions: argument parsing, keyboard and text field, frame drawing, the shell and the chat view. */
@@ -273,9 +274,13 @@ describe('agentos: logs and views',()=>{
   const text=renderDoctor(report,{width:80}).join('\n');
   expect(text).toContain('✅ Node (정상)');expect(text).toContain('❌ Control (문제): 꺼짐');expect(text).toContain('→ 고치기: 서비스 시작 (안전');
   expect(renderDoctor(report,{width:80,selected:1,explain:true}).join('\n')).toContain('▶ ❌ Control');
-  const status=renderStatus({home:'/h',port:4310,at:'',paused:false,health:{ok:true,detail:'응답함'},overviewProblem:null,
+  const STATUS_ARG:StatusSnapshot={home:'/h',port:4310,at:'',paused:false,health:{ok:true,detail:'응답함'},overviewProblem:null,
    services:[{name:'control',running:true,pid:12,note:null},{name:'host-bridge',running:false,pid:null,note:null}],
-   overview:{agent:{enabled:true,connectionId:null,model:'gpt-x',blocker:null,memory:{state:'ready',detail:''}},discord:{enabled:true,tokenSet:true,state:'ready',botName:'bot',error:null,warning:null},models:[{id:'m',label:'OpenAI',providerId:'openai',status:'configured',models:3}],upgrade:{busy:false,items:[],releases:null}}},{width:80}).join('\n');
+   overview:{agent:{enabled:true,connectionId:null,model:'gpt-x',blocker:null,memory:{state:'ready',detail:''}},discord:{enabled:true,tokenSet:true,state:'ready',botName:'bot',error:null,warning:null},models:[{id:'m',label:'OpenAI',providerId:'openai',status:'configured',models:3}],upgrade:{busy:false,items:[],releases:null}}};
+  const status=renderStatus(STATUS_ARG,{width:80}).join('\n');
+  // A release-bundle install shows its last `agentos update`, not the proposals of an earlier source install.
+  const bundled=renderStatus(JSON.parse(JSON.stringify(STATUS_ARG).replace('"upgrade":{','"upgrade":{"package":{"current":"0.1.17","last":{"at":"2026-12-16T20:42:43.686Z","from":"0.1.12","to":"0.1.17","outcome":"succeeded","error":null}},')),{width:80}).join('\n');
+  expect(bundled).toContain('마지막 업데이트: 2026-12-16 20:42 0.1.12 → 0.1.17 성공');expect(bundled).not.toMatch(/마지막: /);
   expect(status).toContain('✅ Control: 실행 중 (pid 12)');expect(status).toContain('❌ host-bridge: 꺼짐');expect(status).toContain('토큰 설정됨');expect(status).toContain('1/1 로그인됨');
   const settings={items:[{key:'turns.turns',group:'작업 구간',description:'d',values:'10 ~ 280',who:'manager' as const,guarded:false,value:150,readable:true},{key:'agent.enabled',group:'에이전트',description:'d',values:'true | false',who:'manager' as const,guarded:true,value:true,readable:true}],secrets:[{key:'discord.token',state:'설정됨'}]};
   const list=renderSettings(settings,{width:80}).join('\n');

@@ -90,6 +90,15 @@ export function renderStatus(status:StatusSnapshot,options:ViewOptions):string[]
  push('업그레이드','bold');
  const releases=overview.upgrade.releases;
  if(releases)push('설치 버전 '+(releases.installedVersion??'?')+' · 최신 '+(releases.latestTag??'?')+' · 자동 '+(releases.auto?'켜짐':'꺼짐'),undefined,'  ');
+ const pkg=overview.upgrade.package;
+ if(pkg){
+  // A release-bundle install updates with `agentos update`; the source-upgrade proposals of an earlier source install are history.
+  const result=pkg.last;
+  const word:Record<string,string>={succeeded:'성공',rolled_back:'되돌림',failed:'실패',up_to_date:'최신',checked:'확인'};
+  push(result?'마지막 업데이트: '+result.at.slice(0,16).replace('T',' ')+' '+(result.from??'?')+' → '+(result.to??'?')+' '+(word[result.outcome]??result.outcome)+(result.error?' — '+clip(result.error,160):''):'업데이트 기록 없음',result&&['failed','rolled_back'].includes(result.outcome)?'warn':undefined,'  ');
+  if(overview.upgrade.busy)push('⏳ 업그레이드가 진행 중입니다','accent','  ');
+  return lines;
+ }
  const last=overview.upgrade.items[0];
  push(last?'마지막: '+last.createdAt.slice(0,16).replace('T',' ')+' '+last.state+' — '+clip(last.message??last.summary,200):'기록 없음',last&&['failed','uncertain','rolled_back'].includes(last.state)?'warn':undefined,'  ');
  if(overview.upgrade.busy)push('⏳ 업그레이드가 진행 중입니다','accent','  ');

@@ -68,7 +68,12 @@ export interface HistoryExtras {
  /** The latest per-process sample of the host (Control's own pid is process.pid). */
  processes():SystemMetrics['host']['processes'];
  sessions():Promise<number>;
+ /** Step O3: active and paused projects (slug only: a safe label) with their cost (project-usage.ts, cached) and working workers. */
+ projects?():Promise<ProjectMetric[]>;
 }
+export interface ProjectMetric {slug:string;todayUsd:number;monthUsd:number;totalUsd:number;apiKeyTodayUsd:number;todayTokens:number;workers:number}
+/** At most this many projects get series of their own (the busiest by cost this month). */
+const projectTop=50;
 const pressureLevel:Record<string,number>={normal:0,warning:1,critical:2};
 const knownRoles=['main','coding','task'],knownStates=['queued','running'];
 const toolTop=30;
@@ -83,7 +88,7 @@ export const newHistoryMemory=():HistoryMemory=>({channels:new Set(['console','d
 export async function collectHistoryFamilies(sources:MetricsSources,extras:HistoryExtras,memory:HistoryMemory,now:number,version='history'):Promise<MetricFamily[]>{
  const families=(await collectFamilies({...sources,runs:async()=>[]},version,now)).filter(family=>!['agentos_build_info','agentos_runs_total','agentos_runs_active'].includes(family.name));
  const attempt=async<T>(work:()=>Promise<T>,fallback:T):Promise<T>=>{try{return await work();}catch{return fallback;}};
- const [active,states,usage,system,sessions]=await Promise.all([attempt(()=>extras.activeRuns(),null),attempt(()=>extras.runStates(),null),attempt(()=>extras.usage(),[] as UsageMeterEntry[]),attempt(()=>extras.system(),null),attempt(()=>extras.sessions(),null)]);
+ const [active,states,usage,system,sessions,projects]=await Promise.all([attempt(()=>extras.activeRuns(),null),attempt(()=>extras.runStates(),null),attempt(()=>extras.usage(),[] as UsageMeterEntry[]),attempt(()=>extras.system(),null),attempt(()=>extras.sessions(),null),attempt(()=>extras.projects?.()??Promise.resolve([] as ProjectMetric[]),[] as ProjectMetric[])]);
  const gauge=(name:string,help:string,samples:Sample[])=>{if(samples.length)families.push({name,help,type:'gauge',samples});};
  const counter=(name:string,help:string,samples:Sample[])=>{if(samples.length)families.push({name,help,type:'counter',samples});};
  // tools: top N by calls (a name that once had its own series keeps it), the rest as "other"
@@ -110,6 +115,15 @@ export async function collectHistoryFamilies(sources:MetricsSources,extras:Histo
   gauge('agentos_runs_queued','Runs waiting in the queue.',[{labels:{},value:active.filter(row=>row.state==='queued').reduce((total,row)=>total+row.count,0)}]);
  }
  if(sessions!==null)gauge('agentos_sessions_active','Sessions that have a queued or running run.',[{labels:{},value:sessions}]);
+ // Projects (step O3): cost shown, never capped (D5). The label is the slug only ([a-z0-9-], through safeLabel like every label).
+ if(projects.length){
+  const top=[...projects].sort((a,b)=>b.monthUsd-a.monthUsd||a.slug.localeCompare(b.slug)).slice(0,projectTop);
+  const label=(item:ProjectMetric)=>({project:safeLabel(item.slug,40)});
+  gauge('agentos_project_cost_usd','Cost of a project (orchestrator and workers) in USD at API prices, by window: today, month (local calendar) or total.',top.flatMap(item=>(['today','month','total'] as const).map(window=>({labels:{...label(item),window},value:item[(window+'Usd') as 'todayUsd'|'monthUsd'|'totalUsd']}))));
+  gauge('agentos_project_api_key_cost_usd','The part of a project\'s cost today that went through API-key connections (billed).',top.map(item=>({labels:label(item),value:item.apiKeyTodayUsd})));
+  gauge('agentos_project_tokens_today','Tokens (input, output, cache writes) a project used today.',top.map(item=>({labels:label(item),value:item.todayTokens})));
+  gauge('agentos_project_workers_active','Workers (sub-agents) of a project working now.',top.map(item=>({labels:label(item),value:item.workers})));
+ }
  if(states){
   counter('agentos_runs_state_total','Runs ever recorded, by their current state (started = the sum of all states).',states.map(row=>({labels:{state:safeLabel(row.state,20)},value:row.count})));
   counter('agentos_runs_started_total','Runs started or queued, all states summed.',[{labels:{},value:states.reduce((total,row)=>total+row.count,0)}]);
@@ -236,7 +250,7 @@ export class MetricsHistoryService {
  * The history service over the running services (main.ts). `extra` adds families recorded and exported as they are (the realtime
  * voice usage by time, native-voice-live.ts VoiceUsageMeter); a failure only drops them.
  */
-export function createMetricsHistory(input:{home:string;settings:MetricsStore;db:Database;stats:{usageMeter():Promise<UsageMeterEntry[]>};statusbar:{quotaUsages():Promise<NativeUsages|null>};system:{status():Promise<SystemMetrics>;readonly processSnapshot?:SystemMetrics['host']['processes']};version?:string;timer?:boolean;extra?:()=>Promise<MetricFamily[]>}){
+export function createMetricsHistory(input:{home:string;settings:MetricsStore;db:Database;stats:{usageMeter():Promise<UsageMeterEntry[]>};statusbar:{quotaUsages():Promise<NativeUsages|null>};system:{status():Promise<SystemMetrics>;readonly processSnapshot?:SystemMetrics['host']['processes']};version?:string;timer?:boolean;extra?:()=>Promise<MetricFamily[]>;projects?:()=>Promise<ProjectMetric[]>}){
  const sources={...nativeMetricsSources({db:input.db,stats:input.stats,statusbar:input.statusbar,system:input.system}),...input.extra?{extra:input.extra}:{}},memory=newHistoryMemory(),version=input.version??controlVersion();
  const extras:HistoryExtras={
   activeRuns:async()=>(await input.db.sql`SELECT r.role AS role,s.channel AS channel,r.state AS state,count(*) AS n FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.state IN ('queued','running') GROUP BY r.role,s.channel,r.state`).map(row=>({role:String(row.role),channel:String(row.channel),state:String(row.state),count:Number(row.n)})),
@@ -245,6 +259,7 @@ export function createMetricsHistory(input:{home:string;settings:MetricsStore;db
   usage:()=>input.stats.usageMeter(),
   system:()=>input.system.status(),
   processes:()=>input.system.processSnapshot??null,
+  ...input.projects?{projects:input.projects}:{},
  };
  const service=new MetricsHistoryService({path:join(input.home,'metrics','metrics.sqlite'),settings:input.settings,timer:input.timer,collect:()=>collectHistoryFamilies(sources,extras,memory,Date.now(),version)});
  return {service,sources:{...sources,extra:async()=>[...await service.selfFamilies(),...input.extra?await input.extra().catch(()=>[]):[]]} satisfies MetricsSources};

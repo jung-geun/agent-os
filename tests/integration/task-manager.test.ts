@@ -85,6 +85,9 @@ describe('task manager parsers',()=>{
   expect(rows[2]).toMatchObject({pid:2201,process:'Safari',localAddress:'192.168.50.50',localPort:52234,remoteAddress:'17.57.146.20',remotePort:5223,state:'ESTABLISHED',listening:false});
   expect(rows[3]).toMatchObject({localAddress:'fe80:6::1c',remoteAddress:'2606:4700::6810:84e5',remotePort:443,state:'CLOSE_WAIT'});
   expect(rows[4]).toMatchObject({protocol:'udp',localPort:5353,remoteAddress:null,listening:true,state:null});
+  // The same socket held on two descriptors (sshd's session) is one connection, not two rows.
+  const twice=parseLsof(['p77','csshd-session','u0','f5','tIPv4','PTCP','n10.0.0.2:22->10.0.0.9:51000','TST=ESTABLISHED','f7','tIPv4','PTCP','n10.0.0.2:22->10.0.0.9:51000','TST=ESTABLISHED'].join('\n'));
+  expect(twice).toHaveLength(1);
   expect(splitEndpoint('[::ffff:127.0.0.1]:8080')).toEqual({address:'::ffff:127.0.0.1',port:8080});
   expect(splitEndpoint('0.0.0.0%lo:53')).toEqual({address:'0.0.0.0',port:53});
  });

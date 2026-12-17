@@ -70,6 +70,7 @@ import {ToolRules,rulesListText} from './tool-permission-store.ts';
 import {neverAllowedByRule,suggestRule,type RuleScopeIds} from './tool-permissions.ts';
 import {toolRuleText,type ToolRuleScope} from '@agent-os/contracts/tool-permissions';
 import {ProjectWake,type WorkerResult} from './project-wake.ts';
+import {archiveProjectUsage} from './project-usage.ts';
 import type {ForwardedSteer,NativeGenerationHooks} from './control-generation.ts';
 import {AskWaitInput,askWaitDescription,answerNote,AsyncQuestions,asyncLimits,BackgroundJobs,backgroundTools,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
 
@@ -397,7 +398,11 @@ export class NativeAgentService implements NativeChannelGateway {
   * Step O2 (optional): whether a conversation is a project's (its main runs take the projects' own run slots, `maxRuns`, and its
   * workers outlive the run that started them), and whether its orchestrator may be woken by their results (`wakeable`).
   */
- projects:{projectOf?(sessionId:string):{id:string;name:string}|null;prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:NativeTier;project:boolean}|null;workerLimit(sessionId:string):number|null;isProject?(sessionId:string):boolean;wakeable?(sessionId:string):boolean;maxRuns?():number}|undefined=undefined;
+ projects:{projectOf?(sessionId:string):{id:string;name:string}|null;prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:NativeTier;project:boolean}|null;workerLimit(sessionId:string):number|null;isProject?(sessionId:string):boolean;wakeable?(sessionId:string):boolean;maxRuns?():number;
+  /** Step O4: a project's queue (10, a conversation's is 5) and its hourly most of runs (wakes by workers' results only record past it). */
+  maxQueued?(sessionId:string):number|null;runLimited?(sessionId:string):Promise<boolean>;
+  /** Step O3: the project's cost line for `/usage` in its conversation ('' elsewhere). */
+  usageLine?(sessionId:string):Promise<string>}|undefined=undefined;
  /** Whether `sessionId` is a project's conversation (step O2; false without projects). */
  private isProject(sessionId:string):boolean{return this.projects?.isProject?.(sessionId)??false;}
  /**
@@ -412,6 +417,7 @@ export class NativeAgentService implements NativeChannelGateway {
    notify:(sessionId,text,options)=>this.notifyConversation(sessionId,text,options),
    requesterOf:(sessionId,runId)=>this.continuedRequester(sessionId,runId),
    working:sessionId=>this.activeChildren(sessionId),
+   limited:sessionId=>this.projects?.runLimited?.(sessionId)??Promise.resolve(false),
    onError:error=>this.options.onError?.(error),
   },{...this.options.projectWakeMs!==undefined?{debounceMs:this.options.projectWakeMs}:{}});
  }
@@ -458,6 +464,8 @@ export class NativeAgentService implements NativeChannelGateway {
  async stats(query:unknown){return this.usageStats.stats(query);}
  /** Cumulative model request counters for the /metrics export (metrics-export.ts). */
  async usageMeter(){return this.usageStats.usageMeter();}
+ /** Model usage of sessions from the records the statistics hold (project cost, project-usage.ts; no query of its own). */
+ sessionUsage(sessions:ReadonlySet<string>,bounds:{today:number;month:number;after?:number}){return this.usageStats.sessionUsage(sessions,bounds);}
  /** Continuing sessions whose newest run ended without finishing (native-resume.ts); made on first use. */
  private resumerCache:NativeResume|undefined;
  private get resumer(){return this.resumerCache??=new NativeResume(this.resumeHost());}
@@ -537,7 +545,10 @@ export class NativeAgentService implements NativeChannelGateway {
    AND NOT EXISTS(SELECT 1 FROM native_runs n WHERE n.session_id=r.session_id AND n.created_at>r.created_at)
    AND NOT EXISTS(SELECT 1 FROM native_runs o WHERE o.session_id=m.id AND o.role='main' AND o.created_at>r.finished_at)`;
   this.lostWorkers=lost.map(row=>({runId:String(row.id),conversationId:String(row.conversation),parentRunId:nullable(row.parent_run_id),title:String(row.title??'작업자'),state:'interrupted',finalText:null,errorMessage:null}));
-  await this.db.sql`DELETE FROM native_events WHERE created_at<${new Date(Date.now()-eventRetentionMs).toISOString()}`;
+  // Project usage the journal drops is summed into project_usage_archive first, in the same transaction (step O3: a project's total
+  // outlives the 30-day journal; nothing counted twice, also when two generations start at once).
+  const cutoff=new Date(Date.now()-eventRetentionMs).toISOString();
+  await this.db.tx(async sql=>{await archiveProjectUsage(sql,cutoff);await sql`DELETE FROM native_events WHERE created_at<${cutoff}`;});
   if(this.options.generation)this.startGenerationLoops();
  }
  private environment(){return nativeEnvironment(this.options.environment,this.options.workspaceRoot,this.config.restrictToWorkspace);}
@@ -993,7 +1004,8 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    const [open]=await sql`SELECT count(*)::int AS value FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state IN ('queued','running')`;
    const position=Number(open!.value);
-   if(position>=1+nativeLimits.maxQueuedPerSession)throw new AppError('capacity_exceeded','이 대화의 대기열이 가득 찼습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.',409);
+   const queueMax=this.projects?.maxQueued?.(sessionId)??nativeLimits.maxQueuedPerSession;
+   if(position>=1+queueMax)throw new AppError('capacity_exceeded',queueMax===nativeLimits.maxQueuedPerSession?'이 대화의 대기열이 가득 찼습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.':'이 프로젝트의 대기열('+queueMax+'개)이 가득 찼습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.',409);
    if(held&&position>0)throw new AppError('conflict','이 대화에서 다른 작업이 진행 중이라 미리 시작하지 않습니다.',409);
    const id=randomUUID();
    await sql`INSERT INTO native_runs(owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,model) VALUES(${queuedOwner},${id},${sessionId},'main',${key},${message},${hash},'queued',${binding?.model??null})`;
@@ -1223,7 +1235,9 @@ export class NativeAgentService implements NativeChannelGateway {
     const quota=find(binding).connection?.account?.usage,windows=[quota?.fiveHour&&'5시간 '+Math.round(quota.fiveHour.usedPercent)+'% 사용',quota?.sevenDay&&'7일 '+Math.round(quota.sevenDay.usedPercent)+'% 사용'].filter(Boolean);
     const quotaLine=(windows.length&&quota?'구독 한도: '+windows.join(' · ')+' ('+new Date(quota.checkedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' 기준)':'구독 한도: 아직 확인하지 않았습니다. 콘솔 입력창의 사용량 표시에서 "지금 확인"을 누르면 읽어옵니다.')+' 모든 프로바이더·계정은 `/usages`로 봅니다.';
     const [total]=await this.db.sql`SELECT coalesce(sum(total_tokens),0) AS value FROM native_runs WHERE session_id=${run.sessionId}`;
-    return '모델: '+current+'\n'+contextLine+'\n'+compactionUsageLine(await compactionEntries(this.db,run.sessionId))+'\n이 대화에서 쓴 토큰: '+Number(total?.value??0).toLocaleString('ko-KR')+'\n'+quotaLine+'\n추론 강도: '+effortLine(effortView(config.effort,await this.spec(binding)))+' · 빠른 모드: '+(config.fast?'켜짐':'꺼짐');
+    // A project's conversation (its web chat or Discord channel) also shows the project's cost (step O3: shown only, D5).
+    const projectLine=await this.projects?.usageLine?.(run.sessionId).catch(()=>'')??'';
+    return '모델: '+current+'\n'+contextLine+'\n'+compactionUsageLine(await compactionEntries(this.db,run.sessionId))+'\n이 대화에서 쓴 토큰: '+Number(total?.value??0).toLocaleString('ko-KR')+(projectLine?'\n'+projectLine:'')+'\n'+quotaLine+'\n추론 강도: '+effortLine(effortView(config.effort,await this.spec(binding)))+' · 빠른 모드: '+(config.fast?'켜짐':'꺼짐');
    }
    case 'clear':{
     const window=(await this.spec(binding))?.contextWindow??0;

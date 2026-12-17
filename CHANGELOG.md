@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.1.18] - 2026-12-17
+- **오케스트레이터 O3 비용 표시·O4 정기 점검**(docs/orchestrators.md §15, 마이그레이션 0043 expand). 프로젝트(오케스트레이터+작업자) 비용을 오늘·이번 달·누계(30일 일지를 넘어 보관), API 환산과 API 키 실청구를 나눠 모델별·대화별로 웹 프로젝트 앱 상세, `project status`, 프로젝트 대화의 `/usage`, 메트릭 기록(`agentos_project_*`, 슬러그 라벨)에 표시. 상한 없음(D5), 선택 알림 `projects.costAlertUsd`(기본 끔). 정기 점검 `projects.checkMinutes`(기본 6시간, 프로젝트별 지정 가능): 리더 세대에서만, 변화 없음·진행 중·시간당 12회 초과면 모델 호출 없이 건너뜀, 실행은 자동화(system) 권한. 프로젝트 대기열 10·시간당 실행 12.
+- **`agentos status` 업데이트 줄**: 번들 설치는 `agentos update`의 마지막 결과(예: "마지막 업데이트: 0.1.12 → 0.1.17 성공")를 보여 준다. 예전 소스 설치 때의 업그레이드 제안 기록(옛 0039 'manual' 등)을 더는 보여 주지 않는다.
+- **작업 관리자 연결 목록**: lsof가 같은 소켓을 파일 디스크립터마다 내보내 생기던 중복 행(sshd 등)을 하나로 합친다.
+- **정적 파일 404**: 없는 `/favicon.ico`·`/robots.txt`·`/apple-touch-icon.png`·`/assets/*`에 웹 화면 HTML(200) 대신 404를 준다.
+- 테스트: exec 출력 접기의 새 형식에 맞춘 `native-agent-tools`, `docker-proxy`가 필요한 이미지를 스스로 받고(없으면 이유와 함께 건너뜀) 운영 postgres 컨테이너가 없는 환경도 처리.
+
 ## [0.1.17] - 2026-12-17
 - 무중단 업데이트: 세대용 내부 포트(controlPort+1…+16)를 고를 때 설정이 다른 서비스에 준 포트(gateway·Mem0·main gateway·Postgres)는 건너뛴다. 사용자 지정 포트가 그 범위에 있으면 충돌해 `agentos down`이 실패하던 문제(진짜 v0.1.16 번들로 neo에서 발견). 기본 포트는 겹치지 않음.
 

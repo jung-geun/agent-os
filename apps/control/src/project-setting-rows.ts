@@ -16,6 +16,11 @@ import {projectLimits} from '@agent-os/contracts/projects';
  *    conversations' 4, so projects woken by their workers never hold up a person's conversation). Default 2, at most 8.
  *  - projects.discordTaskForum: a project's Discord text channel gets the forum "<channel>-task" of the same category (found, else
  *    created by the bot) where its workers and hand-overs get posts (step O5). Off: the project works in its channel alone.
+ *  - projects.checkMinutes: how often an active project's orchestrator is checked on (step O4, project-check.ts): a run only when
+ *    there is something to look at (activity since the last check, an open hand-over, a failed run). Default 360 (6 hours), 0 off;
+ *    a project may set its own (check_minutes).
+ *  - projects.costAlertUsd: the owner is told once a day when a project's cost today (API-equivalent) passes this (step O3). 0
+ *    (default): never. Only a notice: nothing is paused or refused for cost (owner decision D5).
  */
 type Store={get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
 export const projectSettingsFile='projects-settings.json';
@@ -28,6 +33,8 @@ export const ProjectSettings=z.object({
  mainTier:z.enum(['default','heavy']).catch('heavy').default('heavy'),
  maxProjectRuns:z.number().int().min(1).max(projectRunsMax).catch(2).default(2),
  discordTaskForum:z.boolean().catch(true).default(true),
+ checkMinutes:z.number().int().refine(value=>value===0||value>=projectLimits.checkMinMinutes&&value<=projectLimits.checkMaxMinutes).catch(projectLimits.checkDefaultMinutes).default(projectLimits.checkDefaultMinutes),
+ costAlertUsd:z.number().min(0).max(100_000).catch(0).default(0),
 });
 export type ProjectSettings=z.infer<typeof ProjectSettings>;
 export const defaultProjectSettings:ProjectSettings=ProjectSettings.parse({});
@@ -87,6 +94,16 @@ export function projectSettingRows(store:Store){
    if(typeof value!=='number'||!Number.isInteger(value)||value<1||value>projectRunsMax)throw invalid('1~'+projectRunsMax+' 사이의 정수여야 합니다.');
    return value;
   },value=>typeof value==='number'&&value>2?'프로젝트 실행을 '+value+'개까지 동시에 돌리면 모델 구독 한도를 더 빨리 씁니다(heavy 모델).':null),
+  row('projects.checkMinutes','checkMinutes','프로젝트·오케스트레이터','활성 프로젝트의 정기 점검 주기(분). 주기가 되면 오케스트레이터가 상태·열린 하달·작업자 결과·실패한 실행을 보고 다음 할 일을 정합니다. 지난 점검 뒤 아무 일도 없었거나, 이미 실행·작업자가 돌고 있거나, 시간당 실행 '+projectLimits.runsPerHour+'개를 넘으면 건너뜁니다(모델 호출 없음). 점검 실행은 자동화 권한(system)입니다. 프로젝트마다 따로 정할 수 있습니다(웹 프로젝트 앱, project update checkMinutes). 0이면 끔. 기본 '+projectLimits.checkDefaultMinutes+'(6시간).','0 | '+projectLimits.checkMinMinutes+' ~ '+projectLimits.checkMaxMinutes,input=>{
+   const value=typeof input==='string'&&input.trim()!==''?Number(input):input;
+   if(typeof value!=='number'||!Number.isInteger(value)||value!==0&&(value<projectLimits.checkMinMinutes||value>projectLimits.checkMaxMinutes))throw invalid('0(끄기) 또는 '+projectLimits.checkMinMinutes+'~'+projectLimits.checkMaxMinutes+' 사이의 정수(분)여야 합니다.');
+   return value;
+  },value=>typeof value==='number'&&value>0&&value<120?'점검을 '+value+'분마다 하면 할 일이 있을 때마다 heavy 모델 실행이 자주 시작되어 구독 한도를 빨리 씁니다.':null),
+  row('projects.costAlertUsd','costAlertUsd','프로젝트·오케스트레이터','프로젝트 하나의 오늘 비용(API 환산, 미국 달러)이 이 값을 넘으면 소유자에게 하루 한 번 알립니다. 알림만 하고 실행을 멈추거나 거절하지 않습니다. 0이면 알리지 않음(기본).','0 ~ 100000 (달러)',input=>{
+   const value=typeof input==='string'&&input.trim()!==''?Number(input.trim().replace(/^\$/,'')):input;
+   if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>100_000)throw invalid('0~100000 사이의 금액(달러)이어야 합니다.');
+   return Math.round(value*100)/100;
+  }),
   row('projects.discordTaskForum','discordTaskForum','프로젝트·오케스트레이터','Discord 채널에 연결된 프로젝트마다 같은 카테고리의 "<채널 이름>-task" 포럼을 작업 기록으로 씁니다: 있으면 그 포럼을, 없으면 봇이 채널과 같은 권한으로 만듭니다(채널 관리 권한 필요). 작업자·하달마다 게시물 하나. 끄면 채널만으로 동작합니다. 기본 켜짐.','true | false',bool),
  ];
 }

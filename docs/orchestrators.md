@@ -1,6 +1,6 @@
 # 오케스트레이터와 에이전트 나누기 (메인 · 서브 · 태스크(프로젝트) 오케스트레이터)
 
-> 상태: **설계 문서** (2026-12-15). **O1(최소 상주)·O2(깨우기·분리)는 구현됨** — §12, §13. O3 이후는 아직 설계입니다. 현재 구조 설명에는 작업 사본(agentos-next)의 `파일:행` 근거를 달았습니다.
+> 상태: **설계 문서** (2026-12-15). **O1(최소 상주)·O2(깨우기·분리)·O5(Discord)·O3(비용 표시)·O4(정기 점검)는 구현됨** — §12, §13, §14, §15. O6 이후는 아직 설계입니다. 현재 구조 설명에는 작업 사본(agentos-next)의 `파일:행` 근거를 달았습니다.
 > `native-agent.ts`는 조사 중에도 다른 작업으로 바뀌고 있어 행 번호가 ±몇 줄 밀릴 수 있습니다. 그래서 함수 이름도 함께 적었습니다.
 > 함께 읽을 문서: [guest-safety.md](guest-safety.md)(실행 역할), [native-prompt.md](native-prompt.md)(프롬프트 예산),
 > [settings-everywhere.md](settings-everywhere.md)(설정 등급), [discord-forum.md](discord-forum.md)(형제 게시물),
@@ -497,3 +497,40 @@ O2에서 뺀 것: 프로젝트 대기열 10·시간당 12 런·정기 점검 건
 - Discord 권한: 초대 링크에 이미 있는 **채널 관리**(포럼·채널 생성, 포럼 이름 변경, 태그), 스레드 관리(게시물 이름), 메시지 보내기/스레드에서 보내기. 권한 덮어쓰기 복사에 역할 관리는 필요 없습니다(봇 권한 밖 비트는 빼고 다시 시도). 멘션 없이 대화하려면 Message Content Intent.
 
 O5에서 뺀 것: Discord `/project` 슬래시 명령, 프로젝트 상태 태그·생성 카드(§6.5), Telegram/Slack 매핑(O8), 작업자가 오케스트레이터 실행보다 오래 살 때(O2) 그 작업자 게시물의 최종 상태 갱신은 O2 병합 후 확인 필요.
+
+## 15. 구현 상태: O3 비용 표시 · O4 정기 점검 (2026-12-17)
+
+§11 D5(상한 없이 비용 표시만)대로 §5.3의 "예산 판정"은 **표시와 선택적 알림만** 구현했습니다: 비용 때문에 실행을 멈추거나 거절하는 경로는 없습니다(`paused_reason='budget'`은 쓰지 않음). O2에서 남긴 W5(대기열 10·시간당 12·정기 점검 건너뛰기)도 여기서 넣었습니다.
+
+| 부분 | 파일 | 내용 |
+|---|---|---|
+| 저장 | `packages/db/migrations/0043_project_checks_usage.sql` (`-- aos:compat expand`) | `projects.check_minutes`(NULL=전역, 0=끔, 30~10080) · `last_check_at` · `last_check_outcome` · `cost_alert_day`, 표 `project_usage_archive`(세션·UTC 날짜·연결·모델별 요청·토큰·비용, `archived_before`) |
+| 계약 | `packages/contracts/src/projects.ts` | `ProjectCost`에 `apiKey{today,month,total}`·`todayTokens`·`monthTokens`·`requests`·`since`(모두 기본값: 옛 응답도 읽힘), `ProjectUsage`(모델별·대화별 줄), `ProjectCheck`, `ProjectCheckChange`, `ProjectSummary.check`, `ProjectDetail.usage`, `ProjectList.settings.checkMinutes/costAlertUsd`, 도구 `update checkMinutes`, `projectLimits.queueMax 10 / runsPerHour 12 / checkDefaultMinutes 360` |
+| 집계 | `native-stats.ts` `sessionUsage`, `project-usage.ts` | 사용량 통계가 이미 메모리에 들고 있는 `model.usage` 기록(증분 읽기)을 프로젝트 세션+하위 세션으로 한 번에 합산 + 보관 표. 자체 쿼리는 프로젝트 세션 목록(색인 두 번)과 작은 보관 표뿐, 15초 캐시 |
+| 보관 | `native-agent.ts` `start` | 30일 일지 정리 직전, 같은 트랜잭션에서 프로젝트 기록을 `project_usage_archive`로 합산(`archiveProjectUsage`). 두 세대가 동시에 시작해도 이중 계산 없음. 집계는 `archived_before` 이후 기록만 메모리에서 셈 |
+| 점검 | `project-check.ts` `ProjectChecks` | 60초마다 리더 세대에서만(`isLeaderProcess`) 활성 프로젝트를 봄. 주기가 되면 `last_check_at` 비교-후-갱신(UPDATE … WHERE last_check_at=이전값)으로 한 번만 잡고, 실행 멱등 키는 `project-check:<id>:<이전값>` |
+| 깨우기 상한 | `project-wake.ts` `limited`, `projects.ts` `runLimited`/`maxQueued`, `native-agent.ts` 대기열 | 프로젝트 대화 대기열 10(일반 대화 5 그대로). 지난 1시간 실행(기록 알림 제외) 12개 이상이면 작업자 결과는 기록만, 점검은 건너뜀, 하달은 `capacity_exceeded`(돌고 있는 실행에 steer되는 경우 제외). 사람이 직접 보낸 메시지는 막지 않음 |
+| 표시 | `projects.ts`, `project-tools.ts`, `native-agent.ts` `/usage`, `metrics-history.ts`, 웹 `projects.tsx` | 아래 |
+| 설정 | `project-setting-rows.ts` | `projects.checkMinutes`(0 또는 30~10080, 기본 360), `projects.costAlertUsd`(0~100000달러, 기본 0=끔) — agentos_settings 카탈로그(웹·CLI·채팅). 프로젝트별 주기: 웹 상세, `POST /api/projects/:id/check {minutes}`(소유자, 에이전트 `deny`), 도구 `project update {project, checkMinutes}`(소유자·관리자 요청만) |
+
+**비용 계산**
+- 범위: 프로젝트 대화(오케스트레이터) + 그 하위 세션(작업자). 창: 오늘·이번 달(서버 로컬 달력), 누계(보관 포함, `since`부터).
+- 금액: 요청마다 기록된 `cost`(응답이 보고한 비용, 없으면 카탈로그 가격). 구독 연결(`account` 있음)은 **API 환산**, API 키 연결은 **실청구**로 보고 `apiKey`에 따로 합산. 지금 설정에 없는 연결은 API 키로 세지 않음.
+- 토큰: input + output + cache write(cache read 제외 — O1 카드와 같은 기준).
+- 모델별·대화별 내역은 최대 50줄(나머지는 "그 외 N개"), 대화별은 오케스트레이터가 맨 앞, 작업자는 첫 실행 역할(코딩/작업)로 표시.
+
+**표시 위치**
+- 웹 프로젝트 앱: 카드 "비용 (API 환산)" 줄(오늘·이번 달·누계, API 키 실청구가 있으면 이번 달 금액)과 "정기 점검" 줄(주기·다음 시각). "비용·점검" 버튼 → 상세: 기간별 표(전체/API 키/토큰), 모델별 표, 대화별 표, 점검 결과와 이 프로젝트의 주기 선택.
+- `project status`: `프로젝트 비용(API 환산, 표시만): 오늘 … · 이번 달 … · 누계 … · 그중 API 키 실청구 … · 토큰 …` + 모델별·대화별 상위 3 + 정기 점검 줄. `project list`: 이번 달 API 키 금액.
+- Discord 프로젝트 채널(과 웹 프로젝트 대화): `/usage` 답에 같은 프로젝트 비용 줄. Discord `/project` 명령은 아직 없음(O5에서 뺌).
+- 메트릭 기록: `agentos_project_cost_usd{project,window=today|month|total}`, `agentos_project_api_key_cost_usd{project}`, `agentos_project_tokens_today{project}`, `agentos_project_workers_active{project}` — 라벨은 슬러그만(`safeLabel`), 이번 달 비용 상위 50개, 보관 프로젝트 제외.
+- 알림: `projects.costAlertUsd`가 0보다 크면 프로젝트의 오늘 비용이 넘을 때 소유자에게 하루 한 번(자동화 알림 경로). `cost_alert_day`로 재시작·세대 전환 뒤에도 반복 없음.
+
+**정기 점검**
+- 기본 6시간(360분), 새 프로젝트의 첫 점검은 만든 지 한 주기 뒤. 일시정지·보관·`projects.enabled` 끔·주기 0이면 점검 없음.
+- 주기가 되면 판정(모델 호출 없음): 실행이 돌거나 대기 중이거나 작업자가 일하면 `skipped-busy`(작업자가 끝나면 O2 깨우기가 함), 시간당 12개 넘으면 `skipped-hourly`, 지난 점검 뒤 (점검 실행 말고) 실행·알림이 없고 열린 하달이 없고 최근 실행이 실패·중단이 아니면 `skipped-idle`. 아니면 짧은 메시지 하나로 실행 시작(`[AgentOS] 계기: 정기 점검 (6시간마다 · …). … 할 일이 없으면 도구를 쓰지 말고 한 줄 상태로 바로 끝내세요.`). 결과는 `last_check_outcome`(웹 상세·도구 status에 표시).
+- 실행 역할: 요청자 `{kind:'automation',id:'project-check:<slug>'}` → system(§5.2: 위임 가능, 설정 변경·원격·업그레이드 불가, `wasManager` 거짓). 프로젝트 접근이 owner여도 올라가지 않음.
+- 재시작·무중단 업데이트: 일정은 DB(`last_check_at`)에만 있어 메모리 상태 없음. 리더 세대만 점검하고, 두 세대가 잠깐 둘 다 리더라고 믿어도 CAS로 한 번. 내려가 있던 동안 여러 주기가 지나도 점검은 한 번. 설계 §3.3의 "자동화 cron + 고정 대화"는 쓰지 않았습니다: 건너뛰기 판정·프로젝트 상태·리더 CAS를 자동화 엔진에 넣는 것보다 프로젝트 쪽 스케줄러 하나가 작고, 프로젝트를 보관하면 자동화를 따로 끌 필요도 없기 때문입니다(웹훅·RSS 같은 이벤트 계기는 지금처럼 자동화의 고정 대화로 프로젝트 대화에 보낼 수 있음).
+
+O3·O4에서 뺀 것: 예산 상한·자동 일시정지(D5로 하지 않음), 역할별(서브/리뷰어) 막대(O6·O7 뒤), `/stats`의 프로젝트 필터, 하달 체인 깊이 2, 같은 이벤트 합치기(대기열이 가득 차면 `notifyConversation`이 기록만 함), 프로젝트 화면의 자동화 편집기 래퍼(W7). 알려진 한계: 30일 넘게 재시작 없이 돈 Control에서는 31일 지난 기록이 다음 재시작(보관) 때까지 누계에서 빠짐. 보관 행의 "이번 달" 판정은 UTC 날짜 기준(월말 하루 정도 오차 가능).
+

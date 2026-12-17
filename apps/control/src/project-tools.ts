@@ -7,6 +7,7 @@ import type {RunRole} from '@agent-os/contracts/run-policy';
 import {ProjectReportInput,ProjectToolInput,type ProjectSummary} from '@agent-os/contracts/projects';
 import {inherited,type NativeRunContext} from './native-requester.ts';
 import {accessAllows,type ProjectService} from './projects.ts';
+import {ProjectUsageService} from './project-usage.ts';
 import type {ProjectDiscordLinks} from './project-discord.ts';
 
 /*
@@ -22,7 +23,7 @@ import type {ProjectDiscordLinks} from './project-discord.ts';
  */
 export const projectDescription='Projects: long-lived work led by a resident task orchestrator (its own conversation, heavy model, up to 8 workers). '
  +'list; status {project} (status summary, open hand-overs, cost); create {name, workDir, charter?, slug?, discordChannel?} (only for an owner\'s or manager\'s request; the owner is told); '
- +'update {project, discordChannel}: its Discord text channel (id, new, none; workers get posts in "<channel>-task"); '
+ +'update {project, discordChannel?, checkMinutes?}: its Discord text channel (id, new, none; workers get posts in "<channel>-task"), its periodic check interval (minutes, 0 off, null default); '
  +'assign {project, message, priority?}: hand it a self-contained piece of work (its result comes back to this conversation as a notice, also after your run ended); '
  +'pause / resume {project, reason}. Hand a project\'s work to it instead of doing it here.';
 export const projectReportDescription='Report to the main conversation that handed this project work: kind progress|question|escalation|done, text, assignmentId (default: the newest open hand-over), status (the project status summary to keep). question/escalation wake that conversation; done finishes the hand-over.';
@@ -31,7 +32,10 @@ const text=(value:string)=>({content:[{type:'text' as const,text:value}],details
 const usd=(value:number)=>'$'+(value<10?value.toFixed(2):value.toFixed(0));
 /** The first line of a status summary that says something (headings skipped unless nothing else is there). */
 const firstLine=(value:string)=>{const lines=value.split('\n').map(line=>line.trim()).filter(Boolean);return (lines.find(line=>!/^#+\s/.test(line))??lines[0]??'').slice(0,160);};
-const line=(item:ProjectSummary)=>item.slug+'  '+item.name+'  ['+item.state+(item.pausedReason?':'+item.pausedReason:'')+']'+(item.runState?'  run:'+item.runState:'')+(item.openAssignments?'  하달 '+item.openAssignments+'건 진행':'')+'  오늘 '+usd(item.cost.todayUsd)+' · 이번 달 '+usd(item.cost.monthUsd)+(item.statusMd?'\n  '+firstLine(item.statusMd):'');
+const line=(item:ProjectSummary)=>item.slug+'  '+item.name+'  ['+item.state+(item.pausedReason?':'+item.pausedReason:'')+']'+(item.runState?'  run:'+item.runState:'')+(item.openAssignments?'  하달 '+item.openAssignments+'건 진행':'')+'  오늘 '+usd(item.cost.todayUsd)+' · 이번 달 '+usd(item.cost.monthUsd)+(item.cost.apiKey.monthUsd>0?' (API 키 '+usd(item.cost.apiKey.monthUsd)+')':'')+(item.statusMd?'\n  '+firstLine(item.statusMd):'');
+/** The periodic check as one line (step O4). */
+const every=(minutes:number)=>minutes%1440===0?(minutes/1440)+'일':minutes%60===0?(minutes/60)+'시간':minutes+'분';
+const checkLine=(check:ProjectSummary['check'])=>!check?'':'정기 점검: '+(check.effectiveMinutes>0?every(check.effectiveMinutes)+'마다'+(check.minutes===null?'(기본)':'')+(check.nextAt?' · 다음 '+check.nextAt.slice(0,16).replace('T',' ')+' UTC':''):'꺼짐'+(check.minutes===0?'(이 프로젝트)':''))+(check.lastAt?' · 지난 '+check.lastAt.slice(0,16).replace('T',' ')+' UTC '+(check.lastOutcome??''):'');
 const need=<T>(value:T|undefined,name:string):T=>{if(value===undefined)throw new AppError('invalid_input',name+'을(를) 주세요.',422);return value;};
 
 /** Whom a run works for as one requester (the first non-manager steered in, else who started it) and its role now. */
@@ -65,7 +69,12 @@ export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(
     if(!accessAllows(item.access,actor.role))throw new AppError('forbidden','이 프로젝트는 '+item.access+' 접근이라 이 요청자에게 보여 줄 수 없습니다.',403);
     const open=detail.assignments.filter(entry=>entry.state==='queued'||entry.state==='working');
     const recent=detail.assignments.slice(0,5).map(entry=>'- #'+entry.id.slice(0,8)+' ['+entry.state+'] '+entry.message.replace(/\s+/g,' ').slice(0,100)+(entry.resultSummary?' → '+entry.resultSummary.replace(/\s+/g,' ').slice(0,200):''));
-    return text(line(item)+'\n작업 폴더: '+item.workDir+'\n대화: '+item.sessionId+' · 작업자 '+item.activeWorkers+'/'+item.maxWorkers+' · 누계 '+usd(item.cost.totalUsd)+' (API 환산, 표시만)'
+    // Cost (step O3): the totals and the three biggest models and conversations.
+    const top=(lines:{label:string;detail:string|null;monthUsd:number;totalUsd:number}[])=>lines.slice(0,3).map(entry=>entry.label+(entry.detail?' ('+entry.detail+')':'')+' '+usd(entry.totalUsd)).join(', ');
+    const usage=detail.usage;
+    return text(line(item)+'\n작업 폴더: '+item.workDir+'\n대화: '+item.sessionId+' · 작업자 '+item.activeWorkers+'/'+item.maxWorkers
+     +'\n'+ProjectUsageService.line(item.cost)+(usage?.models.length?'\n모델별 누계: '+top(usage.models):'')+(usage&&usage.workers.length>1?'\n대화별 누계: '+top(usage.workers):'')
+     +(item.check?'\n'+checkLine(item.check):'')
      +(item.statusMd?'\n\n상태:\n'+item.statusMd:'')+'\n\n하달 '+open.length+'건 진행 중'+(recent.length?':\n'+recent.join('\n'):''));
    }
    if(input.action==='create'){
@@ -80,9 +89,18 @@ export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(
     return text('프로젝트를 만들었습니다: '+project.slug+' ("'+project.name+'", 작업 폴더 '+project.workDir+'). 소유자에게 알렸습니다. 일은 project assign으로 하달하세요.'+linked);
    }
    if(input.action==='update'){
-    if(input.discordChannel===undefined)throw new AppError('invalid_input','update는 지금 discordChannel(채널 ID, new, none)만 바꿉니다.',422);
-    if(!discord)throw new AppError('service_unavailable','Discord 연동이 없어 프로젝트 채널을 바꿀 수 없습니다.',503);
-    return text((await discord.link(ref(),input.discordChannel,{requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}})).text);
+    if(input.discordChannel===undefined&&input.checkMinutes===undefined)throw new AppError('invalid_input','update는 discordChannel(채널 ID, new, none)이나 checkMinutes(정기 점검 주기, 분; 0 끄기, null 기본값)를 바꿉니다.',422);
+    const who={requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}},said:string[]=[];
+    // Step O4: the project's own check interval (owner or manager, like its other settings).
+    if(input.checkMinutes!==undefined){
+     const project=await service.setCheck(ref(),{minutes:input.checkMinutes},who),check=await service.checkOf(project.id);
+     said.push('프로젝트 "'+project.name+'"의 '+checkLine(check)+'.');
+    }
+    if(input.discordChannel!==undefined){
+     if(!discord)throw new AppError('service_unavailable','Discord 연동이 없어 프로젝트 채널을 바꿀 수 없습니다.',503);
+     said.push((await discord.link(ref(),input.discordChannel,who)).text);
+    }
+    return text(said.join(' '));
    }
    if(input.action==='assign'){
     const result=await service.assign(ref(),{message:need(input.message,'message'),priority:input.priority},{sessionId:run.sessionId,runId:run.runId,on:actor.on});
@@ -114,7 +132,8 @@ export function projectReportTool(service:ProjectService,run:NativeRunContext):A
 export function installProjects(agent:{
  runTools:(run:NativeRunContext)=>AgentTool[];
  requesterRole(requester:NativeRequester|null|undefined):RunRole;
- projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:'light'|'standard'|'heavy';project:boolean}|null;workerLimit(sessionId:string):number|null;isProject?(sessionId:string):boolean;wakeable?(sessionId:string):boolean;maxRuns?():number}|undefined;
+ projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:'light'|'standard'|'heavy';project:boolean}|null;workerLimit(sessionId:string):number|null;isProject?(sessionId:string):boolean;wakeable?(sessionId:string):boolean;maxRuns?():number;
+  maxQueued?(sessionId:string):number|null;runLimited?(sessionId:string):Promise<boolean>;usageLine?(sessionId:string):Promise<string>}|undefined;
  /** Step O2: tells the orchestrators about workers a restart cut off, once projects are known. */
  projectsReady?():void;
 },service:ProjectService,discord?:ProjectDiscordLinks){
@@ -122,6 +141,8 @@ export function installProjects(agent:{
  agent.runTools=run=>[...tools(run),...run.role!=='main'?[]:service.projectOf(run.sessionId)?[projectReportTool(service,run)]:[projectTool(service,run,roleOf,discord)]];
  // Step O2: projects' own run slots (orchestrator.maxProjectRuns), workers that outlive their run and wake a project that is active.
  agent.projects={prompt:sessionId=>service.promptFor(sessionId),tier:sessionId=>service.tierFor(sessionId),workerLimit:sessionId=>service.workerLimit(sessionId),
-  isProject:sessionId=>service.isProject(sessionId),wakeable:sessionId=>service.wakeable(sessionId),maxRuns:()=>service.maxRuns()};
+  isProject:sessionId=>service.isProject(sessionId),wakeable:sessionId=>service.wakeable(sessionId),maxRuns:()=>service.maxRuns(),
+  // Step O4: the project queue (10) and hourly most of runs (12); step O3: the cost line of `/usage` in a project's conversation.
+  maxQueued:sessionId=>service.maxQueued(sessionId),runLimited:sessionId=>service.runLimited(sessionId),usageLine:sessionId=>service.usageLine(sessionId)};
  agent.projectsReady?.();
 }

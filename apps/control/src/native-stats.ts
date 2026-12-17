@@ -75,6 +75,8 @@ export async function* timed<T extends {type:string}>(timer:{see(type:string):vo
 }
 
 interface UsageRecord {seq:number;at:number;sessionId:string;runId:string;usage:NativeModelUsage}
+/** Usage of one session through one connection and model (NativeUsageStats.sessionUsage). */
+export interface SessionUsageEntry {sessionId:string;connectionId:string;provider:string;model:string;subscription:boolean|null;/** Its earliest record (ms). */first:number;today:{cost:number;tokens:number;requests:number};month:{cost:number;tokens:number;requests:number};total:{cost:number;tokens:number;requests:number}}
 interface Connection {id:string;label?:string|undefined;providerId?:string|undefined;account?:unknown}
 export interface NativeStatsOptions {
  connections:()=>Promise<{items:Connection[]}>;
@@ -168,6 +170,30 @@ export class NativeUsageStats {
    const seconds=usage.durationMs/1000;let slot=durationBucketsSeconds.findIndex(bound=>seconds<=bound);if(slot<0)slot=durationBucketsSeconds.length;
    entry.buckets[slot]!++;entry.durationSum+=seconds;entry.durationCount++;
   }
+ }
+ /**
+  * Model usage of the given sessions (a project's conversation and its workers, project-usage.ts) per session, connection and model,
+  * from the records already in memory: no query of its own beyond the incremental read. Windows: since `today` and `month`
+  * (milliseconds) and everything the journal still has (from `after`: older records are archived, project_usage_archive). `subscription`: the connection is a subscription account (its cost is
+  * API-equivalent), false an API key (billed), null a connection no longer configured. Tokens: input + output + cache writes.
+  */
+ async sessionUsage(sessions:ReadonlySet<string>,bounds:{today:number;month:number;after?:number}):Promise<{entries:SessionUsageEntry[];first:number|null;subscriptions:ReadonlyMap<string,boolean>}>{
+  await this.sync();
+  const connections=new Map((await this.options.connections().catch(()=>({items:[] as Connection[]}))).items.map(item=>[item.id,item.account!==undefined&&item.account!==null]));
+  const entries=new Map<string,SessionUsageEntry>();
+  let first:number|null=null;
+  for(const record of this.records){
+   if(!sessions.has(record.sessionId)||bounds.after!==undefined&&record.at<bounds.after)continue;
+   const {usage}=record,key=record.sessionId+'\n'+usage.connectionId+'\n'+usage.provider+'\n'+usage.model;
+   let entry=entries.get(key);
+   if(!entry){entry={sessionId:record.sessionId,connectionId:usage.connectionId,provider:usage.provider,model:usage.model,subscription:connections.get(usage.connectionId)??null,first:record.at,today:{cost:0,tokens:0,requests:0},month:{cost:0,tokens:0,requests:0},total:{cost:0,tokens:0,requests:0}};entries.set(key,entry);}
+   const tokens=usage.input+usage.output+usage.cacheWrite;
+   const add=(sum:{cost:number;tokens:number;requests:number})=>{sum.cost+=usage.cost;sum.tokens+=tokens;sum.requests++;};
+   add(entry.total);if(record.at>=bounds.month)add(entry.month);if(record.at>=bounds.today)add(entry.today);
+   if(record.at<entry.first)entry.first=record.at;
+   if(first===null||record.at<first)first=record.at;
+  }
+  return {entries:[...entries.values()],first,subscriptions:connections};
  }
  /** Counters of every model request read so far (the journal is read incrementally, so this costs only the rows appended since the last call). */
  async usageMeter():Promise<UsageMeterEntry[]>{await this.sync();return [...this.meter.values()].map(entry=>({...entry,buckets:[...entry.buckets],...entry.errorCodes?{errorCodes:{...entry.errorCodes}}:{}}));}

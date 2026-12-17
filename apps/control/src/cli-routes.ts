@@ -51,6 +51,8 @@ export interface CliRouteDeps {
  discord?:Pick<DiscordChannelService,'status'>|undefined;
  upgrade?:Pick<UpgradeService,'list'>|undefined;
  releases?:Pick<ReleaseWatcher,'status'>|undefined;
+ /** Release-bundle installs: <home>/update/state.json (the version installed and the last `agentos update` result). */
+ packageUpdate?:()=>Promise<{current:string|null;last:{at:string;from:string|null;to:string|null;outcome:string;error:string|null}|null}|null>;
  models?:Pick<ModelConnectionService,'connections'>|undefined;
  store:{set(name:string,value:string):Promise<void>;get?(name:string):Promise<string|undefined>};
  controlPort:number;
@@ -87,6 +89,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
   const connections=deps.models?await deps.models.connections().then(result=>result.items,()=>[]):[];
   const items=deps.upgrade?await deps.upgrade.list().catch(()=>[]):[];
   const releases=deps.releases?await deps.releases.status().catch(()=>null):null;
+  const packageUpdate=deps.packageUpdate?await deps.packageUpdate().catch(()=>null):null;
   const sandbox=await execSandboxStatus(detectExecIsolation).catch(()=>null);
   return {
    agent:{enabled:status.config.enabled,connectionId:status.config.connectionId,model:status.config.model,blocker:status.blocker,memory:status.memory},
@@ -96,6 +99,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
    edition:{...currentEditionInfo(),label:describeEdition()},
    upgrade:{busy:items.some(item=>item.state==='approved'||item.state==='running'),
     items:items.slice(0,5).map(item=>({id:item.id,state:item.state,summary:item.summary,createdAt:item.createdAt,message:item.result?.message??null})),
+    package:packageUpdate,
     releases:releases?{auto:releases.auto,installedVersion:releases.installedVersion,latestTag:releases.latestTag,lastCheckAt:releases.lastCheckAt,lastResult:releases.lastResult?.message??null}:null},
   };
  });

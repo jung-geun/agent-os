@@ -24,6 +24,8 @@ export const CliOverview=z.object({
  edition:EditionInfo.extend({label:z.string()}).optional(),
  upgrade:z.object({busy:z.boolean(),
   items:z.array(z.object({id:z.string(),state:z.string(),summary:z.string(),createdAt:z.string(),message:z.string().nullable()})),
+  // Release-bundle installs: the installed version and the last `agentos update` (null: a source install, or no state file yet).
+  package:z.object({current:z.string().nullable(),last:z.object({at:z.string(),from:z.string().nullable(),to:z.string().nullable(),outcome:z.string(),error:z.string().nullable()}).nullable()}).nullable().optional(),
   releases:z.object({auto:z.boolean(),installedVersion:z.string().nullable(),latestTag:z.string().nullable(),lastCheckAt:z.string().nullable(),lastResult:z.string().nullable()}).nullable()}),
 });
 export type CliOverview=z.infer<typeof CliOverview>;

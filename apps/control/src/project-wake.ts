@@ -10,7 +10,8 @@ import {inherited} from './native-requester.ts';
  *    once start one run, not one each;
  *  - an active project: the message goes into its working orchestrator run (steered), else starts a run (queued: one orchestrator run
  *    per project, in the projects' own run slots); when a run already waits in its queue, the message is recorded for that run instead;
- *  - a paused or archived project is never woken: the message is only recorded (shown in the conversation, read by its next run).
+ *  - a paused or archived project is never woken: the message is only recorded (shown in the conversation, read by its next run);
+ *  - step O4: neither is a project that started projectLimits.runsPerHour runs within the hour (recorded for its next run).
  * The run it starts works for whom the workers' runs worked (the lowest of them, never more: native-requester.ts `inherited`).
  * Restarts: workers an upgrade stopped are continued by the agent and come back here when they end; workers a plain restart (or a
  * failed continuation) lost are told to the orchestrator with `lost`, so it can resume them (resume_agent) or hand the work out again.
@@ -39,6 +40,8 @@ export interface ProjectWakeHost {
  requesterOf(conversationId:string,runId:string):Promise<NativeRequester|null>;
  /** Workers of the conversation still working. */
  working(conversationId:string):number;
+ /** Step O4: the project started its hourly most of runs (projectLimits.runsPerHour): the message is recorded, no run started. */
+ limited?(conversationId:string):Promise<boolean>;
  onError(error:unknown):void;
 }
 
@@ -109,8 +112,9 @@ export class ProjectWake {
   const requester=requesters.length?inherited(requesters[0]!,requesters.slice(1)):null;
   const ids=entry.items.map(item=>item.runId).sort().join(',');
   const notice='project-'+(entry.kind==='lost'?'lost':'workers')+':'+createHash('sha256').update(ids).digest('hex').slice(0,24);
-  // Paused or archived: recorded only. A run already waiting in the queue reads it when it starts (one wake, not two).
-  const wake=!unknown&&requester!==null&&this.host.wakeable(conversationId)&&!await this.host.queued(conversationId);
+  // Paused or archived: recorded only. A run already waiting in the queue reads it when it starts (one wake, not two). Past the
+  // hourly most of runs (step O4) recorded only too: its next run reads it. A full queue (10) records it as well (notifyConversation).
+  const wake=!unknown&&requester!==null&&this.host.wakeable(conversationId)&&!await this.host.queued(conversationId)&&!await (this.host.limited?.(conversationId)??false);
   await this.host.notify(conversationId,text,{key:notice,wake,requester});
  }
 }

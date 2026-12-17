@@ -178,7 +178,7 @@ describe('projects (task orchestrators)',()=>{
   const list=ProjectList.parse(await projects.list());
   expect(list.items[0]).toMatchObject({slug:'payments',runState:'succeeded',openAssignments:0});
   expect(list.items[0]!.cost.totalUsd).toBeGreaterThanOrEqual(0);
-  expect(list.settings).toEqual({enabled:true,maxWorkers:8,tier:'heavy',mainTier:'heavy'});
+  expect(list.settings).toEqual({enabled:true,maxWorkers:8,tier:'heavy',mainTier:'heavy',checkMinutes:360,costAlertUsd:0});
   // orchestrator.mainTier default: the main conversation keeps the default model; a project keeps heavy.
   await writeProjectSettings(f.store,{mainTier:'default'});
   handler=()=>({text:'ok'});

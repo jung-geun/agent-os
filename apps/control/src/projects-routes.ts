@@ -15,6 +15,8 @@ import {requestHeaders} from './settings.ts';
  * itself is the ordinary /api/native-agent/sessions/:id/* (its session id is `sessionId`).
  * Step O5: POST /api/projects/:id/discord {channel} links its Discord text channel (an id, `new`, or `none`), and a new project may name
  * one (`discordChannel`); the project is made either way and a failed link is said in `discordError`.
+ * Steps O3/O4: GET /api/projects/:id carries the cost by model and conversation (`usage`); POST /api/projects/:id/check {minutes}
+ * sets the project's own periodic check interval (0: off, null: projects.checkMinutes).
  */
 const Id=z.object({id:z.string().trim().min(1).max(80)});
 const owner={requester:{kind:'owner' as const},role:'owner' as const};
@@ -41,6 +43,7 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
  });
  app.get('/api/projects/:id',async request=>{await only(request);return projects.detail(Id.parse(request.params).id);});
  app.post('/api/projects/:id/state',async request=>{await only(request,true);return projects.setState(Id.parse(request.params).id,request.body,owner);});
+ app.post('/api/projects/:id/check',async request=>{await only(request,true);const project=await projects.setCheck(Id.parse(request.params).id,request.body,owner);return {project,check:await projects.checkOf(project.id)};});
  app.post('/api/projects/:id/discord',async request=>{
   await only(request,true);
   if(!discord)throw new AppError('service_unavailable','Discord 연동이 없습니다.',503);

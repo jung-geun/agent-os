@@ -16,6 +16,7 @@ import {integrationFixture,seedComputeCapacity,type IntegrationFixture} from './
 
 const exec=promisify(execFile),context=process.env.AGENT_OS_TEST_DOCKER_CONTEXT??'desktop-linux',image='redis:7-alpine',qualification='ai.agent-os.docker.qualification';
 const docker=async(...args:string[])=>(await exec('docker',['--context',context,...args],{timeout:120_000,maxBuffer:8*1024*1024})).stdout.trim();
+let ready=false,pulledHere=false,skipReason='';
 let f:IntegrationFixture,proxy:DockerProxyService,server:Server,port:number,imageId:string,freeBytes=64*1024**3;
 const run=randomUUID().slice(0,8),a:DockerTenant={kind:'agent',id:'qual-a-'+run,generation:1},b:DockerTenant={kind:'main',id:'qual-b-'+run,generation:3};
 const foreign={volume:'aos-qual-foreign-'+run,network:'aos-qual-foreign-'+run,container:'aos-qual-foreign-'+run};
@@ -29,8 +30,17 @@ async function call(tenant:DockerTenant,method:string,url:string,body?:unknown){
 const cli=(...args:string[])=>exec('docker',['-H','tcp://127.0.0.1:'+port,...args],{timeout:120_000,maxBuffer:8*1024*1024,env:{...process.env,DOCKER_CONTEXT:'',DOCKER_HOST:'',DOCKER_BUILDKIT:'0'}});
 
 describe('sandbox Docker proxy against the host engine',()=>{
- beforeEach(async()=>{if(f)await seedComputeCapacity(f.db);});
+ beforeEach(async ctx=>{
+  if(!ready){console.warn('skipped: '+skipReason);ctx.skip();}
+  await seedComputeCapacity(f.db);
+ });
  beforeAll(async()=>{
+  // The image must be on the host engine; pull it when missing (time-limited). Without a registry the file is skipped, not failed.
+  try{await docker('image','inspect',image);}
+  catch{
+   try{await docker('pull',image);pulledHere=true;}
+   catch(error){skipReason='image '+image+' is not on the host engine and could not be pulled: '+(error instanceof Error?error.message.split('\n')[0]:String(error));return;}
+  }
   f=await integrationFixture();
   // Real engine for every Docker call; only the capacity sample is substituted so the reserve path is deterministic.
   const engine=new HostDockerEngine(context);engine.disk=async()=>({freeBytes,vmBytes:freeBytes,hostBytes:freeBytes});
@@ -40,15 +50,18 @@ describe('sandbox Docker proxy against the host engine',()=>{
   await docker('volume','create','--label',qualification+'=foreign',foreign.volume);
   await docker('network','create','--internal','--label',qualification+'=foreign',foreign.network);
   await docker('create','--name',foreign.container,'--label',qualification+'=foreign','--network','none','-v',foreign.volume+':/data','--entrypoint','/bin/sh',image,'-c','sleep 300');
+  ready=true;
   server=createServer(proxy.requestHandler(()=>a));server.on('upgrade',proxy.upgradeHandler(()=>a));
   const listening=Promise.withResolvers<void>();server.listen(0,'127.0.0.1',listening.resolve);await listening.promise;port=(server.address() as {port:number}).port;
  },180_000);
  afterAll(async()=>{
+  if(!ready){await f?.close();return;}
   server?.close();
   for(const tenant of [a,b])await proxy?.removeTenant(tenant).catch(()=>undefined);
   await docker('rm','--force','--volumes',foreign.container).catch(()=>undefined);
   await docker('network','rm',foreign.network).catch(()=>undefined);
   await docker('volume','rm',foreign.volume).catch(()=>undefined);
+  if(pulledHere)await docker('image','rm',image).catch(()=>undefined);
   await f?.close();
  },180_000);
 
@@ -181,6 +194,9 @@ describe('sandbox Docker proxy against the host engine',()=>{
   const auth={ownerPrincipal:check,requireOwnerMutation:async(headers:Headers)=>{await check(headers);if(headers.get('origin')!==origin||headers.get('x-agent-os-csrf')!=='fixture-csrf')throw new AppError('forbidden','Fixture owner CSRF required',403);return f.owner;}} as unknown as AuthService;
   const app=Fastify();app.setErrorHandler((error,_request,reply)=>{const status=error instanceof AppError?error.status:422;reply.code(status).send({error:{code:error instanceof AppError?error.code:'invalid_input'}});});registerDockerRoutes(app,{docker:proxy,auth});
   const headers={cookie:'owner=fixture',origin,'x-agent-os-csrf':'fixture-csrf'};
+  // The production Postgres container exists only where AgentOS itself runs on Docker (not on a dev host): its state must simply not change.
+  const postgresState=()=>docker('inspect','--format','{{.State.Running}}','agent-os-postgres-1').catch(()=>'absent');
+  const postgresBefore=await postgresState();
   try{
    expect((await app.inject({method:'GET',url:'/api/docker'})).statusCode).toBe(401);
    const overview=(await app.inject({method:'GET',url:'/api/docker',headers})).json();
@@ -194,7 +210,7 @@ describe('sandbox Docker proxy against the host engine',()=>{
    expect((await app.inject({method:'POST',url:'/api/docker/action',headers,payload:{tenant:a,kind:'containers',id:worker.Id,action:'start'}})).statusCode).toBe(200);
    expect(await docker('inspect','--format','{{.State.Running}}',worker.Id)).toBe('true');
    expect((await app.inject({method:'POST',url:'/api/docker/action',headers,payload:{tenant:a,kind:'containers',id:worker.Id,action:'stop'}})).statusCode).toBe(200);
-   expect(await docker('inspect','--format','{{.State.Running}}','agent-os-postgres-1')).toBe('true');
+   expect(await postgresState()).toBe(postgresBefore);
   }finally{await app.close();}
  },120_000);
 

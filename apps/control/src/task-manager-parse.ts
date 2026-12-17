@@ -108,14 +108,16 @@ function connection(input:{pid:number|null;process:string|null;uid:number|null;p
  * n "local->remote", T "ST=LISTEN").
  */
 export function parseLsof(text:string):TaskConnection[]{
- const result:TaskConnection[]=[];
+ const result:TaskConnection[]=[],seen=new Set<string>();
  let process:{pid:number;name:string|null;uid:number|null}|null=null;
  let file:{type?:string;protocol?:string;name?:string;state?:string}|null=null;
  const flush=()=>{
   if(process&&file?.name&&file.protocol){
    const [local,remote]=file.name.split('->');
    const row=connection({pid:process.pid,process:process.name,uid:process.uid,protocol:file.protocol,family:file.type,local:local!,remote:remote??null,state:file.state??null});
-   if(row)result.push(row);
+   // lsof prints one record per file descriptor; a socket a process holds twice (sshd's session, a forked child's inherited fd)
+   // would show as the same connection twice.
+   if(row){const key=[row.pid,row.protocol,file.name,row.state].join('|');if(!seen.has(key)){seen.add(key);result.push(row);}}
   }
   file=null;
  };

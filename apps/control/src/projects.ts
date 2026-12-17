@@ -3,10 +3,11 @@ import {isAbsolute,relative,resolve,sep} from 'node:path';
 import {AppError} from '@agent-os/contracts';
 import type {NativeAccepted,NativeDirectRequester,NativeRequester,NativeTier} from '@agent-os/contracts/native-agent';
 import type {RunRole} from '@agent-os/contracts/run-policy';
-import {Project,ProjectAssignment,ProjectCreate,ProjectDetail,ProjectList,ProjectStateChange,ProjectSummary,projectLimits,slugFrom,type ProjectAccess,type ProjectCost,type ProjectReportInput,type ProjectState} from '@agent-os/contracts/projects';
+import {Project,ProjectAssignment,ProjectCheckChange,ProjectCreate,ProjectDetail,ProjectList,ProjectStateChange,ProjectSummary,projectLimits,slugFrom,type ProjectAccess,type ProjectCheck,type ProjectCost,type ProjectReportInput,type ProjectState} from '@agent-os/contracts/projects';
 import type {Database} from '@agent-os/db';
 import {cachedProjectSettings,readProjectSettings,type ProjectSettings} from './project-setting-rows.ts';
 import {readRequester,requesterLabel} from './native-requester.ts';
+import {ProjectUsageService,type ProjectUsageSource} from './project-usage.ts';
 
 /*
  * Projects (docs/orchestrators.md, step O1). A project is a long-lived unit of work led by its task orchestrator: a resident main
@@ -31,6 +32,8 @@ export interface ProjectAgent {
  activeChildren(sessionId:string):number;
  /** Stops the sub-agents of a conversation that work on after their run ended (step O2: a paused or archived project's workers). */
  cancelWorkers?(sessionId:string):Promise<number>;
+ /** Model usage of sessions from the usage statistics (step O3, native-stats.ts sessionUsage); without it only the archive counts. */
+ sessionUsage?:ProjectUsageSource['sessionUsage'];
 }
 export interface ProjectServiceOptions {
  db:Database;
@@ -68,16 +71,21 @@ export function accessAllows(access:ProjectAccess,role:RunRole):boolean{
 const duplicateWindowMs=10*60_000;
 /** How long a hand-over whose run an upgrade stopped waits for the continuation run (20 checks, 30 s apart). */
 const resumeChecks=20,resumeCheckMs=30_000;
-/** Cost windows by the server's local calendar. */
-const dayStart=(now:Date)=>new Date(now.getFullYear(),now.getMonth(),now.getDate()).toISOString();
-const monthStart=(now:Date)=>new Date(now.getFullYear(),now.getMonth(),1).toISOString();
+/** A text or timestamp column as an ISO string (the database layer may return a Date). */
+const isoText=(value:unknown)=>value===null||value===undefined?null:value instanceof Date?value.toISOString():String(value);
+const hourMs=3600_000;
 
 export class ProjectService {
  /** Project conversations (session id → project id, slug, name, state, access, max workers), kept in step with the table. */
  private readonly sessions=new Map<string,{id:string;slug:string;name:string;state:ProjectState;maxWorkers:number}>();
  private readonly watching=new Set<string>();
  private closed=false;
- constructor(readonly options:ProjectServiceOptions){}
+ /** Project cost (step O3, project-usage.ts): the usage statistics' records plus the archive. */
+ readonly usage:ProjectUsageService;
+ constructor(readonly options:ProjectServiceOptions){
+  const agent=options.agent;
+  this.usage=new ProjectUsageService(options.db,()=>agent.sessionUsage?{sessionUsage:(sessions,bounds)=>agent.sessionUsage!(sessions,bounds)}:undefined);
+ }
  private get db(){return this.options.db;}
 
  async start(){
@@ -112,6 +120,39 @@ export class ProjectService {
  wakeable(sessionId:string):boolean{return this.sessions.get(sessionId)?.state==='active';}
  /** How many projects' orchestrator runs may go at once (orchestrator.maxProjectRuns), apart from the main conversations' runs. */
  maxRuns():number{return this.settings().maxProjectRuns;}
+ // ---- step O4: the rest of O2's W5 (docs/orchestrators.md §4.2, §5.3) ----
+ /** How many runs a project's conversation may hold queued (projectLimits.queueMax, a conversation's is 5); null: not a project. */
+ maxQueued(sessionId:string):number|null{return this.sessions.has(sessionId)?projectLimits.queueMax:null;}
+ /** Runs (not recorded notices) a conversation started within the last hour. */
+ async runsLastHour(sessionId:string,now=Date.now()):Promise<number>{
+  const [row]=await this.db.sql`SELECT count(*) AS n FROM native_runs WHERE session_id=${sessionId} AND role='main' AND created_at>=${new Date(now-hourMs).toISOString()} AND (idempotency_key IS NULL OR idempotency_key NOT LIKE 'notice:%')`;
+  return Number(row?.n??0);
+ }
+ /**
+  * Whether a project's conversation started its hourly most of runs (projectLimits.runsPerHour, §5.3 "깨어남 폭주 방지"): then workers'
+  * results and periodic checks do not start another run (results are recorded for its next run) and hand-overs are refused.
+  * A person's own message is never refused for it. False for any other conversation.
+  */
+ async runLimited(sessionId:string):Promise<boolean>{
+  if(!this.sessions.has(sessionId))return false;
+  return await this.runsLastHour(sessionId)>=projectLimits.runsPerHour;
+ }
+ /** The project cost line for `/usage` in a project's conversation (step O3); '' for any other conversation. */
+ async usageLine(sessionId:string):Promise<string>{
+  const entry=this.sessions.get(sessionId);
+  return entry?ProjectUsageService.line(await this.usage.cost(entry.id)):'';
+ }
+ /** The check interval in force for a project row (0: none): its own, else projects.checkMinutes; none while not active or projects are off. */
+ checkMinutes(row:Record<string,unknown>):number{
+  const settings=this.settings();
+  if(!settings.enabled||row.state!=='active')return 0;
+  return row.check_minutes===null||row.check_minutes===undefined?settings.checkMinutes:Number(row.check_minutes);
+ }
+ private check(row:Record<string,unknown>):ProjectCheck{
+  const minutes=this.checkMinutes(row),lastAt=isoText(row.last_check_at),from=Date.parse(lastAt??isoText(row.created_at)??'');
+  return {minutes:row.check_minutes===null||row.check_minutes===undefined?null:Number(row.check_minutes),effectiveMinutes:minutes,lastAt,lastOutcome:isoText(row.last_check_outcome),
+   nextAt:minutes>0&&Number.isFinite(from)?new Date(Math.max(from+minutes*60_000,Date.now())).toISOString():null};
+ }
 
  // ---- reading ----
  private project(row:Record<string,unknown>):Project{
@@ -136,34 +177,27 @@ export class ProjectService {
   return row;
  }
  async get(ref:string):Promise<Project>{return this.project(await this.row(ref));}
- /** API-equivalent cost of a project conversation and its sub-sessions (model.usage records; kept as long as the run journal, 30 days). */
- private async cost(sessionId:string):Promise<ProjectCost>{
-  const now=new Date(),day=dayStart(now),month=monthStart(now);
-  const [row]=await this.db.sql`SELECT
-   coalesce(sum(CASE WHEN e.created_at>=${day} THEN json_extract(e.payload,'$.cost') END),0) AS today,
-   coalesce(sum(CASE WHEN e.created_at>=${month} THEN json_extract(e.payload,'$.cost') END),0) AS month,
-   coalesce(sum(json_extract(e.payload,'$.cost')),0) AS total,
-   coalesce(sum(coalesce(json_extract(e.payload,'$.input'),0)+coalesce(json_extract(e.payload,'$.output'),0)+coalesce(json_extract(e.payload,'$.cacheWrite'),0)),0) AS tokens
-   FROM native_events e WHERE e.type='model.usage' AND e.session_id IN (SELECT id FROM native_sessions WHERE id=${sessionId} OR parent_session_id=${sessionId})`;
-  const number=(value:unknown)=>{const n=Number(value);return Number.isFinite(n)&&n>0?n:0;};
-  return {todayUsd:number(row?.today),monthUsd:number(row?.month),totalUsd:number(row?.total),tokens:Math.round(number(row?.tokens))};
- }
+ /**
+  * Cost of a project conversation and its sub-sessions (step O3, project-usage.ts): the usage statistics' model.usage records (no
+  * query of its own) plus what outlived the 30-day journal; API-equivalent with the API-key part apart. Shown only (D5).
+  */
+ cost(projectId:string):Promise<ProjectCost>{return this.usage.cost(projectId);}
  private async summary(row:Record<string,unknown>):Promise<ProjectSummary>{
   const project=this.project(row),sessionId=project.sessionId;
   const [activity]=await this.db.sql`SELECT max(updated_at) AS at FROM native_sessions WHERE id=${sessionId} OR parent_session_id=${sessionId}`;
   const [last]=await this.db.sql`SELECT state FROM native_runs WHERE session_id=${sessionId} AND role='main' ORDER BY created_at DESC,rowid DESC LIMIT 1`;
   const [open]=await this.db.sql`SELECT count(*) AS n FROM project_assignments WHERE project_id=${project.id} AND state IN ('queued','working')`;
-  return ProjectSummary.parse({...project,lastActivityAt:iso(activity?.at),runState:nullable(last?.state),openAssignments:Number(open?.n??0),activeWorkers:this.options.agent.activeChildren(sessionId),cost:await this.cost(sessionId)});
+  return ProjectSummary.parse({...project,lastActivityAt:iso(activity?.at),runState:nullable(last?.state),openAssignments:Number(open?.n??0),activeWorkers:this.options.agent.activeChildren(sessionId),cost:await this.cost(project.id),check:this.check(row)});
  }
  async list():Promise<ProjectList>{
   const rows=await this.db.sql`SELECT p.*,s.connection_id,s.model FROM projects p JOIN native_sessions s ON s.id=p.session_id ORDER BY CASE p.state WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,p.updated_at DESC LIMIT ${projectLimits.listMax}`;
   const settings=await readProjectSettings(this.options.store);
-  return ProjectList.parse({items:await Promise.all(rows.map(row=>this.summary(row))),settings});
+  return ProjectList.parse({items:await Promise.all(rows.map(row=>this.summary(row))),settings:{enabled:settings.enabled,maxWorkers:settings.maxWorkers,tier:settings.tier,mainTier:settings.mainTier,checkMinutes:settings.checkMinutes,costAlertUsd:settings.costAlertUsd}});
  }
  async detail(ref:string):Promise<ProjectDetail>{
   const row=await this.row(ref);
   const assignments=await this.db.sql`SELECT a.*,r.state AS run_state FROM project_assignments a LEFT JOIN native_runs r ON r.id=a.run_id WHERE a.project_id=${String(row.id)} ORDER BY a.created_at DESC,a.rowid DESC LIMIT 50`;
-  return ProjectDetail.parse({project:await this.summary(row),assignments:assignments.map(item=>this.assignment(item))});
+  return ProjectDetail.parse({project:await this.summary(row),assignments:assignments.map(item=>this.assignment(item)),usage:await this.usage.usage(String(row.id),String(row.session_id))});
  }
 
  // ---- changing ----
@@ -208,6 +242,27 @@ export class ProjectService {
   return project;
  }
  /**
+  * Sets a project's own check interval (step O4): minutes (0: no checks, 30–10080) or null (projects.checkMinutes). Owner or manager.
+  */
+ async setCheck(ref:string,input:unknown,actor:ProjectActor):Promise<Project>{
+  const {minutes}=ProjectCheckChange.parse(input);
+  if(actor.role!=='owner'&&actor.role!=='manager')throw forbidden('프로젝트 점검 주기는 소유자나 관리자가 요청했을 때만 바꿀 수 있습니다.');
+  const row=await this.row(ref),id=String(row.id);
+  await this.db.sql`UPDATE projects SET check_minutes=${minutes},updated_at=${new Date().toISOString()} WHERE id=${id}`;
+  await this.options.audit('project.check',{projectId:id,slug:row.slug,from:row.check_minutes??null,to:minutes,by:actor.requester,viaTool:actor.tool??null});
+  return this.get(id);
+ }
+ /** Active and paused projects for the metrics history (step O3): slug, cost (cached sums) and working workers. */
+ async metrics():Promise<{slug:string;todayUsd:number;monthUsd:number;totalUsd:number;apiKeyTodayUsd:number;todayTokens:number;workers:number}[]>{
+  const rows=await this.db.sql`SELECT id,slug,session_id FROM projects WHERE state<>'archived' ORDER BY updated_at DESC LIMIT ${projectLimits.listMax}`;
+  return Promise.all(rows.map(async row=>{
+   const cost=await this.cost(String(row.id));
+   return {slug:String(row.slug),todayUsd:cost.todayUsd,monthUsd:cost.monthUsd,totalUsd:cost.totalUsd,apiKeyTodayUsd:cost.apiKey.todayUsd,todayTokens:cost.todayTokens,workers:this.options.agent.activeChildren(String(row.session_id))};
+  }));
+ }
+ /** The check of a project as the tool and the web show it. */
+ async checkOf(ref:string):Promise<ProjectCheck>{return this.check(await this.row(ref));}
+ /**
   * Pauses, resumes or archives a project: owner or manager (the web is the owner). Pausing and archiving stop its conversation's runs
   * (queued and working); its history, folder and notes stay.
   */
@@ -242,6 +297,9 @@ export class ProjectService {
   const role=this.options.agent.requesterRole(from.on);
   if(!accessAllows(project.access,role))throw forbidden('프로젝트 "'+project.name+'"에는 '+roleWords[role]+' 권한으로 하달할 수 없습니다 (접근: '+project.access+').');
   if(project.state!=='active')throw new AppError('project_paused','프로젝트 "'+project.name+'"가 '+(project.state==='paused'?'일시정지':'보관')+' 상태라 하달할 수 없습니다.',409);
+  // A loop of hand-overs cannot start runs without end (§5.3): past the hourly most, a hand-over that would start a run is refused.
+  if(await this.runLimited(project.sessionId)&&!(await this.db.sql`SELECT 1 FROM native_runs WHERE session_id=${project.sessionId} AND role='main' AND state='running' LIMIT 1`).length)
+   throw new AppError('capacity_exceeded','프로젝트 "'+project.name+'"가 지난 1시간에 실행을 '+projectLimits.runsPerHour+'번 시작해 지금은 하달을 받지 않습니다. 잠시 뒤 다시 하달하세요.',409);
   const message=input.message.trim();
   const [same]=await this.db.sql`SELECT id FROM project_assignments WHERE project_id=${project.id} AND message=${message} AND state<>'failed' AND created_at>=${new Date(Date.now()-duplicateWindowMs).toISOString()}`;
   if(same)throw new AppError('conflict','같은 내용을 10분 안에 이미 하달했습니다(#'+String(same.id).slice(0,8)+'). project status로 진행을 보세요.',409);

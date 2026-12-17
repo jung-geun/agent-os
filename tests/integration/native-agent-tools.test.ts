@@ -175,7 +175,8 @@ describe('native agent file and exec tools',()=>{
    // npm comes from the toolchain on PATH; inside the macOS sandbox a per-user toolchain is out of reach, which is the point.
    'if npm --version >/dev/null 2>&1; then cd proj && npm init -y >/dev/null && npm pack --silent && echo npm-ok; else echo npm-unavailable; fi',
   ].join('\n')})).split('\n').filter(line=>!line.includes('xcrun_db')).join('\n');
-  expect(output).toMatch(/ran-script\n1\nran-script\nran-script\nran-script\n/);
+  // The three identical trailing lines are folded into one with a repeat count (compactOutput/foldLines in native-tool-output.ts).
+  expect(output).toMatch(/ran-script\n1\nran-script\n…\(같은 줄 3번 반복\)\n/);
   expect(output).toMatch(/proj-1\.0\.0\.tgz\nnpm-ok|npm-unavailable/);
   expect(output).toContain('[exit code 0]');
   if(isolation==='landlock')expect(output).toContain('npm-ok');
@@ -223,11 +224,17 @@ describe('native agent file and exec tools',()=>{
   await expect(pending).rejects.toThrow();
   expect(Date.now()-started).toBeLessThan(10_000);
  },30_000);
- it.skipIf(!sandboxed)('keeps head and tail of long output with an explicit omission count',async()=>{
-  const text=await run('workspace','exec',{command:'for i in $(seq 1 20000); do echo line-$i; done'});
-  expect(text).toContain('line-1\n');
-  expect(text).toContain('line-20000');
-  expect(text).toMatch(/\[\.\.\. \d+ bytes omitted \.\.\.\]/);
+ it.skipIf(!sandboxed)('folds numbered lines into a counted marker and keeps head and tail of long output with an explicit omission count',async()=>{
+  // Lines that differ only in a number are folded, and the fold says how many lines it hides.
+  const folded=await run('workspace','exec',{command:'for i in $(seq 1 20000); do echo line-$i; done'});
+  expect(folded).toContain('line-1\n');
+  expect(folded).toContain('line-20000');
+  expect(folded).toMatch(/…\(비슷한 줄 \d+개 접음\)/);
+  // Distinct lines cannot be folded: past the limit the middle is cut, and the marker names how much and where the whole output is.
+  const text=await run('workspace','exec',{command:'echo first-line; head -c 60000 /dev/urandom | base64; echo last-line'});
+  expect(text).toContain('first-line\n');
+  expect(text).toContain('last-line');
+  expect(text).toMatch(/…\(중간 \d+줄, 약 .*생략 — 전체 출력: /);
   expect(text).toContain('output truncated');
  });
  it('edits only an exact, unambiguous match',async()=>{

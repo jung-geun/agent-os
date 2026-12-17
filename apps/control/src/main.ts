@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import staticFiles from '@fastify/static';
 import websocket from '@fastify/websocket';
+import {UpdateState} from '@agent-os/contracts/npm-package';
 import {registerRequestLimits,trustedProxy} from './request-limits.ts';
 import { fileURLToPath } from 'node:url';
 import { stat,readFile,realpath } from 'node:fs/promises';
@@ -125,6 +126,7 @@ import {ProjectService} from './projects.ts';
 import {installProjects} from './project-tools.ts';
 import {registerProjectRoutes} from './projects-routes.ts';
 import {ProjectDiscordLinks} from './project-discord.ts';
+import {ProjectChecks} from './project-check.ts';
 import {RemoteAgentService,registerRemoteAgentRoutes} from './remote-agents.ts';
 import {PluginHost,currentPluginEnvironment} from './plugin-host.ts';
 import {registerPluginRoutes} from './plugin-routes.ts';
@@ -368,7 +370,11 @@ await projects.start();
 // A project's Discord text channel and its "<channel>-task" forum (project-discord.ts, discord-projects.ts; docs/orchestrators.md §11 D4, O5).
 const projectDiscord=new ProjectDiscordLinks({db,projects,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project Discord channels reported a problem')});
 await projectDiscord.start();discord.connectProjects(projectDiscord);
-installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord});app.addHook('preClose',async()=>{projects.close();});
+installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord});
+// Periodic checks and the daily cost notice (project-check.ts, docs/orchestrators.md §15, steps O3/O4): scheduled on the leader generation only.
+const projectChecks=new ProjectChecks({db,projects,agent:nativeAgent,notifyOwner:text=>automations.notifyOwner(text),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project checks reported a problem')});
+projectChecks.start();
+app.addHook('preClose',async()=>{projectChecks.close();projects.close();});
 // 활동 (activity*.ts): 로컬 전용·옵트인 수집기, 소유자 전용 라우트, 에이전트 요약 도구(activity.agentAccess).
 const activity=new ActivityService({spans:new ActivitySpans(db.sql),store:hostPrivate,probe:createActivityProbe(),get journal(){return memoryFacade.available?(entry:{slug:string;title:string;content:string})=>memoryFacade.record(entry):undefined;},audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Activity tracking reported a problem')});registerActivityRoutes(app,{activity,auth:ownerAuth});everywhere.activity=activity;installActivity(nativeAgent,activity);if(remoteVms)installRemoteVm(nativeAgent,remoteVms);if(remoteAgents)installRemoteAgents(nativeAgent,remoteAgents);await activity.start();app.addHook('preClose',async()=>{activity.close();});
 // Memory tidying (agent-vault-dream.ts) runs inside the Agent Vault plugin (its timer and routes stop with it).
@@ -381,7 +387,8 @@ registerAgentMigrationRoutes(app,{migration:new AgentMigrationService({store:hos
 const agentToolSettings=await installAgentTools(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Agent tool settings reported a problem')});
 // The installation owner's local terminal client (`agentos` CLI/TUI): loopback-only routes behind a private-dir token (cli-routes.ts).
 everywhere.useTools(agentToolSettings,()=>new Set(nativeAgent.toolCatalog().map(tool=>tool.name)));
-await registerCliRoutes(app,{sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort});
+await registerCliRoutes(app,{sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,
+ packageUpdate:async()=>{const state=UpdateState.parse(JSON.parse(await readFile(join(config.home,'update','state.json'),'utf8')));return {current:state.current,last:state.last};}});
 registerRemoteAccessRoutes(app,{remote:remoteAccess,auth:ownerAuth,settings:agentosSettings});
 registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
 // Scoped API tokens and the OpenAI-compatible API (/v1/chat/completions, /v1/models): owner-issued bearer tokens only (api-tokens.ts, openai-compat-routes.ts).
@@ -412,7 +419,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  // Prometheus /metrics and OTLP export (metrics-export.ts): owner session, a metrics token, or a direct loopback scrape.
  const metricsStatusbar=new NativeStatusbarService({db,stats:query=>nativeAgent.stats(query),usages:async()=>(await nativeAgent.sideCommand({message:'/usages'})).usages});
  // Metrics history (metrics-history.ts): a SQLite file of its own under <home>/metrics, recorded every 15 s, shown in 사용량 통계 > 기록.
- const metricsHistory=createMetricsHistory({home:config.home,settings:hostPrivate,db,stats:nativeAgent,statusbar:metricsStatusbar,system:metrics,extra:()=>voiceLive.usage.families()});
+ const metricsHistory=createMetricsHistory({home:config.home,settings:hostPrivate,db,stats:nativeAgent,statusbar:metricsStatusbar,system:metrics,extra:()=>voiceLive.usage.families(),projects:()=>projects.metrics()});
  metricsHistory.service.start();registerMetricsHistoryRoutes(app,{auth:ownerAuth,history:metricsHistory.service});
  registerMetricsRoutes(app,{auth:ownerAuth,store:hostPrivate,origin:config.origin,sources:metricsHistory.sources});
  app.addHook('preClose',async()=>{if(effectors.ready)await settleShutdown(()=>vzSandbox.close());});
@@ -447,7 +454,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  app.get('/api/setup/status',async(_request,reply)=>{reply.header('cache-control','no-store');const [row]=await db.sql`SELECT user_id,setup_complete FROM owner_settings WHERE singleton=true`;return {edition:currentEdition(),installMethod:currentInstallMethod(),ownerConfigured:Boolean(row?.user_id),setupComplete:Boolean(row?.setup_complete),localSetupUrl:'http://127.0.0.1:'+config.controlPort+'/sign-in',signInUrl:config.origin+'/sign-in'};});
  app.get('/api/health',async()=>({status:'ok',service:'agent-os',platform:process.platform,arch:process.arch,edition:currentEdition()}));
  app.get('/api/me',async request=>auth.ownerPrincipal(new Headers(request.headers as Record<string,string>)));
- if(await stat(webDir).then(s=>s.isDirectory()).catch(()=>false)){await app.register(staticFiles,{root:webDir,prefix:'/',wildcard:false});app.setNotFoundHandler(async(request,reply)=>{const path=request.url.split('?')[0]!;if(path==='/main'||path.startsWith('/main/')||request.url.startsWith('/api/')||path==='/hooks'||path.startsWith('/hooks/')||request.url.startsWith('/computer/')||request.url.startsWith('/mcp')||request.url.includes('/.well-known/'))return reply.code(404).send({error:{code:'not_found',message:'Route not found',retryable:false}});return reply.sendFile('index.html');});}
+ if(await stat(webDir).then(s=>s.isDirectory()).catch(()=>false)){await app.register(staticFiles,{root:webDir,prefix:'/',wildcard:false});app.setNotFoundHandler(async(request,reply)=>{const path=request.url.split('?')[0]!;if(path==='/main'||path.startsWith('/main/')||request.url.startsWith('/api/')||path==='/hooks'||path.startsWith('/hooks/')||request.url.startsWith('/computer/')||request.url.startsWith('/mcp')||request.url.includes('/.well-known/')||path.startsWith('/assets/')||path==='/favicon.ico'||path==='/robots.txt'||path==='/apple-touch-icon.png')return reply.code(404).send({error:{code:'not_found',message:'Route not found',retryable:false}});return reply.sendFile('index.html');});}
  // Without the sandbox gateway (any host but Apple Silicon macOS) there is no sandbox capacity to admit; native agents do not use it.
  if(effectors.ready)try{await compute.start();await compute.reconcile();}catch(error){if(!gatewaySupport().supported)app.log.info({reason:gatewaySupport().reason},'Sandbox compute admission is not available on this host');else app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Compute admission remains closed until fresh capacity and owned reservations are confirmed');}
  // Fence and settle every actual owned effector even when durable owner maintenance holds admission.

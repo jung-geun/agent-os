@@ -1,13 +1,13 @@
 import {useId,useState,type FormEvent} from 'react';
 import {useNavigate} from 'react-router';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
-import {ProjectList,projectLimits,type ProjectSummary} from '@agent-os/contracts/projects';
+import {ProjectDetail,ProjectList,projectLimits,type ProjectSummary,type ProjectUsageLine} from '@agent-os/contracts/projects';
 import {api} from './api.ts';
-import {MacSearchField,MacSourceList,MacWindow,MacEmptyState} from './mac-app/index.ts';
+import {MacSearchField,MacSourceList,MacTable,MacWindow,MacEmptyState,type MacColumn} from './mac-app/index.ts';
 import {DesktopIcon} from './desktop-icons.tsx';
 import {requestChatSession} from './agent-chat-open.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
-import {ago,runLabel,stateLabel,statusLine,usd} from './projects-model.ts';
+import {ago,checkChoices,checkLabel,costLabel,intervalLabel,outcomeLabel,runLabel,stateLabel,statusLine,tokensLabel,usd} from './projects-model.ts';
 import './projects.css';
 
 /*
@@ -16,6 +16,9 @@ import './projects.css';
  * form to create one. Server: apps/control/src/projects-routes.ts (owner only). The main agent creates and hands work to projects with
  * its project tool; a project's conversation is an ordinary agent chat conversation.
  * Step O5: each card shows and changes the project's Discord text channel (its "<channel>-task" forum is found or made by the bot).
+ * Steps O3/O4: each card shows the cost today / this month / in total (API-equivalent, the API-key part apart) and its periodic check;
+ * "비용·점검" opens the detail (GET /api/projects/:id): cost by window, model and conversation (orchestrator and workers), and the
+ * project's own check interval (POST /api/projects/:id/check).
  */
 export const projectsKey=['projects'] as const;
 const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
@@ -42,7 +45,7 @@ export function ProjectsPage(){
  const toolbar=<><MacSearchField label="프로젝트 검색" placeholder="이름·slug·폴더 검색" value={search} onChange={setSearch}/><button type="button" onClick={()=>setCreating(value=>!value)} aria-expanded={creating}>{creating?'만들기 닫기':'새 프로젝트'}</button></>;
  return <MacWindow title="프로젝트" subtitle={filter==='all'?undefined:filterLabels[filter]} toolbar={toolbar} sidebar={sidebar} sidebarLabel="프로젝트 보기"><div className="projects">
   <p className="projects-intro">프로젝트마다 상주하는 태스크 오케스트레이터가 목표를 이끌고 작업자(하위 에이전트)에게 일을 나눠 줍니다. 메인 대화에서 "프로젝트에 맡겨줘"라고 하면 메인 에이전트가 하달하고, 결과는 그 대화로 돌아옵니다. 비용은 API 환산 금액으로 표시만 합니다.</p>
-  {data&&<p className="projects-settings muted">{data.settings.enabled?'새 일 받는 중':'꺼짐 (projects.enabled)'} · 작업자 최대 {data.settings.maxWorkers}개 · 오케스트레이터 {data.settings.tier} 등급 · 메인 대화 {data.settings.mainTier==='heavy'?'heavy 등급':'기본 모델'}</p>}
+  {data&&<p className="projects-settings muted">{data.settings.enabled?'새 일 받는 중':'꺼짐 (projects.enabled)'} · 작업자 최대 {data.settings.maxWorkers}개 · 오케스트레이터 {data.settings.tier} 등급 · 메인 대화 {data.settings.mainTier==='heavy'?'heavy 등급':'기본 모델'} · 정기 점검 {data.settings.checkMinutes>0?intervalLabel(data.settings.checkMinutes)+'마다':'꺼짐'}{data.settings.costAlertUsd>0?' · 하루 '+usd(data.settings.costAlertUsd)+' 넘으면 알림':''}</p>}
   {notice&&<p role="status" className="projects-notice">{notice}</p>}
   {error&&<p role="alert" className="error">{error}</p>}
   {creating&&<CreateForm onDone={name=>{setCreating(false);setError('');setNotice('프로젝트 "'+name+'"를 만들었습니다.');}} onError={value=>{setNotice('');setError(value);}}/>}
@@ -57,7 +60,7 @@ export function ProjectsPage(){
 }
 
 function ProjectCard({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text:string)=>void;onError:(text:string)=>void}){
- const cache=useQueryClient(),desktop=useWebDesktop(),navigate=useNavigate(),[busy,setBusy]=useState(false),title=useId();
+ const cache=useQueryClient(),desktop=useWebDesktop(),navigate=useNavigate(),[busy,setBusy]=useState(false),[details,setDetails]=useState(false),title=useId(),panel=useId();
  const open=()=>{requestChatSession(item.sessionId);if(desktop)desktop.openApp('task-console');else void navigate('/task-console');};
  const change=async(state:'active'|'paused'|'archived',done:string)=>{
   setBusy(true);
@@ -65,7 +68,7 @@ function ProjectCard({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text
   catch(error){onError(message(error));}finally{setBusy(false);}
  };
  const status=statusLine(item.statusMd);
- return <li className={'projects-card is-'+item.state} aria-labelledby={title}>
+ return <li className={'projects-card is-'+item.state+(details?' is-expanded':'')} aria-labelledby={title}>
   <div className="projects-card-head">
    <h2 id={title}>{item.name}</h2>
    <span className={'badge projects-state is-'+item.state}>{stateLabel(item)}</span>
@@ -75,16 +78,19 @@ function ProjectCard({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text
   <dl className="projects-facts">
    <div><dt>최근 활동</dt><dd>{ago(item.lastActivityAt)} · {runLabel(item.runState)}</dd></div>
    <div><dt>하달·작업자</dt><dd>하달 {item.openAssignments}건 진행 · 작업자 {item.activeWorkers}/{item.maxWorkers}</dd></div>
-   <div><dt>비용 (API 환산)</dt><dd>오늘 {usd(item.cost.todayUsd)} · 이번 달 {usd(item.cost.monthUsd)} · 누계 {usd(item.cost.totalUsd)}</dd></div>
+   <div><dt>비용 (API 환산)</dt><dd>{costLabel(item.cost)}</dd></div>
+   <div><dt>정기 점검</dt><dd>{checkLabel(item)}</dd></div>
    <div><dt>Discord</dt><dd>{discordLine(item)}</dd></div>
   </dl>
   {item.state!=='archived'&&<DiscordLink item={item} onNotice={onNotice} onError={onError}/>}
   <div className="projects-actions">
    <button type="button" onClick={open}>대화 열기</button>
+   <button type="button" className="secondary" aria-expanded={details} aria-controls={panel} onClick={()=>setDetails(value=>!value)}>{details?'상세 닫기':'비용·점검'}</button>
    {item.state==='active'&&<button type="button" className="secondary" disabled={busy} onClick={()=>void change('paused','"'+item.name+'"를 일시정지했습니다.')}>일시정지</button>}
    {item.state!=='active'&&<button type="button" className="secondary" disabled={busy} onClick={()=>void change('active','"'+item.name+'"를 다시 시작했습니다.')}>다시 시작</button>}
    {item.state!=='archived'&&<button type="button" className="danger" disabled={busy} onClick={()=>{if(window.confirm('"'+item.name+'" 프로젝트를 보관할까요? 대화 기록과 작업 폴더는 그대로 남고, 진행 중인 실행은 멈춥니다.'))void change('archived','"'+item.name+'"를 보관했습니다.');}}>보관</button>}
   </div>
+  {details&&<ProjectDetails id={panel} item={item} onNotice={onNotice} onError={onError}/>}
  </li>;
 }
 
@@ -129,4 +135,54 @@ function CreateForm({onDone,onError}:{onDone:(name:string)=>void;onError:(text:s
   </div>
   <div className="projects-actions"><button type="submit" disabled={busy||!name.trim()||!workDir.trim()}>{busy?'만드는 중…':'만들기'}</button></div>
  </form>;
+}
+
+type UsageRow=ProjectUsageLine;
+const money=(pick:(row:UsageRow)=>number):((row:UsageRow)=>string)=>row=>usd(pick(row));
+/**
+ * The detail of one project (steps O3/O4): cost by window (API-equivalent and the API-key part), by model and by conversation
+ * (the orchestrator, then its workers), and its periodic check with the interval it may set for itself.
+ */
+export function ProjectDetails({id,item,onNotice,onError}:{id:string;item:ProjectSummary;onNotice:(text:string)=>void;onError:(text:string)=>void}){
+ const cache=useQueryClient(),[busy,setBusy]=useState(false),select=useId();
+ const detail=useQuery({queryKey:[...projectsKey,item.id],queryFn:async()=>ProjectDetail.parse(await api('/api/projects/'+item.id)),refetchInterval:30_000});
+ const usage=detail.data?.usage,cost=usage?.cost??item.cost,check=detail.data?.project.check??item.check;
+ const setCheck=async(minutes:number|null)=>{
+  setBusy(true);
+  try{await api('/api/projects/'+item.id+'/check',{minutes});onNotice('"'+item.name+'"의 정기 점검을 '+(minutes===null?'기본값':minutes===0?'끄기':intervalLabel(minutes)+'마다')+'로 바꿨습니다.');await cache.invalidateQueries({queryKey:projectsKey});}
+  catch(error){onError(message(error));}finally{setBusy(false);}
+ };
+ const windows=[{key:'today',label:'오늘',usd:cost.todayUsd,key2:cost.apiKey.todayUsd,tokens:cost.todayTokens},{key:'month',label:'이번 달',usd:cost.monthUsd,key2:cost.apiKey.monthUsd,tokens:cost.monthTokens},{key:'total',label:'누계',usd:cost.totalUsd,key2:cost.apiKey.totalUsd,tokens:cost.tokens}];
+ const windowColumns:MacColumn<typeof windows[number]>[]=[
+  {key:'label',label:'기간',render:row=>row.label,nowrap:true},
+  {key:'usd',label:'전체 (API 환산)',render:row=>usd(row.usd),align:'end',nowrap:true},
+  {key:'key',label:'API 키 (실청구)',render:row=>usd(row.key2),align:'end',nowrap:true},
+  {key:'tokens',label:'토큰',render:row=>tokensLabel(row.tokens),align:'end',nowrap:true},
+ ];
+ const lineColumns=(first:string):MacColumn<UsageRow>[]=>[
+  {key:'label',label:first,render:row=><><span className="projects-usage-name">{row.label}</span>{row.detail&&<span className="muted"> · {row.detail}</span>}</>,sortValue:row=>row.label},
+  {key:'month',label:'이번 달',render:money(row=>row.monthUsd),sortValue:row=>row.monthUsd,align:'end',nowrap:true},
+  {key:'total',label:'누계',render:money(row=>row.totalUsd),sortValue:row=>row.totalUsd,align:'end',nowrap:true},
+  {key:'key',label:'API 키',render:money(row=>row.apiKeyUsd),sortValue:row=>row.apiKeyUsd,align:'end',nowrap:true},
+  {key:'tokens',label:'토큰',render:row=>tokensLabel(row.tokens),sortValue:row=>row.tokens,align:'end',nowrap:true},
+ ];
+ return <section id={id} className="projects-details" aria-label={item.name+' 비용·점검'}>
+  <h3>비용</h3>
+  <p className="muted projects-details-note">구독 사용분은 API 가격으로 환산한 금액, API 키 사용분은 실제 청구 금액입니다. 표시만 하며 비용 때문에 실행을 멈추지 않습니다.{cost.since?' 누계는 '+new Date(cost.since).toLocaleDateString('ko-KR')+'부터.':''}</p>
+  <MacTable caption="기간별 비용" columns={windowColumns} rows={windows} rowKey={row=>row.key}/>
+  {detail.error?<p role="alert" className="error">{message(detail.error)}</p>:!usage?<p role="status">내역을 불러오는 중…</p>:<>
+   <h3>모델별</h3>
+   <MacTable caption="모델별 비용" columns={lineColumns('모델')} rows={usage.models} rowKey={row=>row.key} empty={<p className="muted">아직 모델 사용 기록이 없습니다.</p>}/>
+   <h3>대화별 (오케스트레이터·작업자)</h3>
+   <MacTable caption="대화별 비용" columns={lineColumns('대화')} rows={usage.workers} rowKey={row=>row.key} empty={<p className="muted">아직 모델 사용 기록이 없습니다.</p>}/>
+  </>}
+  <h3>정기 점검</h3>
+  <p className="projects-details-note">{checkLabel({state:item.state,check})}{check?.lastAt?' · 지난 점검 '+ago(check.lastAt)+(check.lastOutcome?' ('+outcomeLabel(check.lastOutcome)+')':''):''}</p>
+  <p className="muted projects-details-note">주기가 되면 오케스트레이터가 상태를 확인하고 다음 할 일을 정합니다. 지난 점검 뒤 변화가 없거나 실행이 진행 중이면 모델을 부르지 않고 건너뜁니다.</p>
+  {item.state!=='archived'&&<div className="projects-actions">
+   <label htmlFor={select}>이 프로젝트의 주기<select id={select} disabled={busy} value={check?.minutes===null||check?.minutes===undefined?'default':String(check.minutes)} onChange={event=>void setCheck(event.target.value==='default'?null:Number(event.target.value))}>
+    {checkChoices.map(choice=><option key={String(choice.value)} value={choice.value===null?'default':String(choice.value)}>{choice.label}</option>)}
+   </select></label>
+  </div>}
+ </section>;
 }

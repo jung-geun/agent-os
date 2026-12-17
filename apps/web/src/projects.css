@@ -32,3 +32,11 @@
 .projects-discord label{display:flex;align-items:center;gap:6px;min-width:0}
 .projects-discord input{width:min(220px,100%);min-width:0}
 .projects-discord button{font-size:14px}
+/* Steps O3/O4: the cost and check detail of one card (the card spans the row while it is open). */
+.projects-card.is-expanded{grid-column:1/-1}
+.projects-details{border-top:1px solid var(--border);padding-top:10px;display:grid;gap:8px;min-width:0}
+.projects-details h3{font-size:14px;margin:6px 0 0}
+.projects-details-note{margin:0;font-size:13px;overflow-wrap:anywhere}
+.projects-details .mac-table-scroll{min-width:0}
+.projects-usage-name{overflow-wrap:anywhere}
+.projects-details label{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}

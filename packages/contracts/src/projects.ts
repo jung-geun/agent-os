@@ -8,7 +8,11 @@ import {NativeRequester,NativeTier} from './native-agent.ts';
  * Budgets are shown only (owner decision D5): no caps.
  */
 
-export const projectLimits={nameMax:80,charterMax:8192,statusMax:4096,messageMax:12000,reportMax:6000,maxWorkers:8,listMax:200,promptProjects:10} as const;
+export const projectLimits={nameMax:80,charterMax:8192,statusMax:4096,messageMax:12000,reportMax:6000,maxWorkers:8,listMax:200,promptProjects:10,
+ /** Step O4 (§4.2, §5.3): a project's queue (its conversation's queued runs, more than a conversation's 5: hand-overs and events gather) and its runs started per hour. */
+ queueMax:10,runsPerHour:12,
+ /** Periodic check interval in minutes (0: off); the default is conservative (heavy model runs). */
+ checkMinMinutes:30,checkMaxMinutes:10080,checkDefaultMinutes:360} as const;
 export const ProjectSlug=z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/,'slug는 소문자·숫자·하이픈 3~40자이며 하이픈으로 시작하거나 끝나지 않습니다.');
 export const ProjectState=z.enum(['active','paused','archived']);
 export type ProjectState=z.infer<typeof ProjectState>;
@@ -38,9 +42,38 @@ export type ProjectDiscord=z.infer<typeof ProjectDiscord>;
  */
 export const ProjectDiscordChannelInput=z.string().trim().regex(/^(?:\d{5,25}|new(?::\d{5,25}(?::\d{5,25})?)?|none)$/,'discordChannel은 채널 ID, new(또는 new:<서버 ID>[:<카테고리 ID>]), none 중 하나입니다.');
 
-/** API-equivalent cost of the project conversation and its sub-agents (model.usage records), in USD; shown only (D5). */
-export const ProjectCost=z.object({todayUsd:z.number().nonnegative(),monthUsd:z.number().nonnegative(),totalUsd:z.number().nonnegative(),tokens:z.number().int().nonnegative()});
+/**
+ * Cost of the project conversation and its sub-agents (model.usage records), in USD; shown only, never capped (D5). The totals are
+ * every request at its API price (a subscription's use as API-equivalent, an API key's as billed); `apiKey` is the part that went
+ * through API-key connections (real billing). Today and this month by the server's local calendar; the total includes what outlived
+ * the 30-day run journal (project_usage_archive) and starts at `since`.
+ */
+const usdAmount=z.number().nonnegative();
+export const ProjectCost=z.object({todayUsd:usdAmount,monthUsd:usdAmount,totalUsd:usdAmount,tokens:z.number().int().nonnegative(),
+ apiKey:z.object({todayUsd:usdAmount,monthUsd:usdAmount,totalUsd:usdAmount}).default({todayUsd:0,monthUsd:0,totalUsd:0}),
+ todayTokens:z.number().int().nonnegative().default(0),monthTokens:z.number().int().nonnegative().default(0),
+ requests:z.number().int().nonnegative().default(0),since:z.string().nullable().default(null)});
 export type ProjectCost=z.infer<typeof ProjectCost>;
+/** One line of a project's cost breakdown: a model, or a conversation (the orchestrator or one worker). */
+export const ProjectUsageLine=z.object({key:z.string(),label:z.string(),detail:z.string().nullable(),
+ todayUsd:usdAmount,monthUsd:usdAmount,totalUsd:usdAmount,apiKeyUsd:usdAmount,tokens:z.number().int().nonnegative(),requests:z.number().int().nonnegative()});
+export type ProjectUsageLine=z.infer<typeof ProjectUsageLine>;
+/** A project's cost by model and by conversation (orchestrator first, then workers by cost; at most 50 each, the rest summed as "그 외"). */
+export const ProjectUsage=z.object({cost:ProjectCost,models:z.array(ProjectUsageLine),workers:z.array(ProjectUsageLine)});
+export type ProjectUsage=z.infer<typeof ProjectUsage>;
+/** What a periodic check did last: started a run, or why it was skipped. */
+export const ProjectCheckOutcome=z.enum(['started','skipped-idle','skipped-busy','skipped-hourly','failed']);
+export type ProjectCheckOutcome=z.infer<typeof ProjectCheckOutcome>;
+/**
+ * The project's periodic check (step O4): its own interval (null: projects.checkMinutes), the interval in force (0: off — also while
+ * paused or archived), when the last one was due and taken, what it did and when the next is due (null: none).
+ */
+export const ProjectCheck=z.object({minutes:z.number().int().nullable(),effectiveMinutes:z.number().int().nonnegative(),lastAt:z.string().nullable(),
+ lastOutcome:z.string().nullable(),nextAt:z.string().nullable()});
+export type ProjectCheck=z.infer<typeof ProjectCheck>;
+/** Changing a project's check interval: minutes (0: off, 30–10080) or null (follow projects.checkMinutes). */
+export const ProjectCheckMinutes=z.number().int().refine(value=>value===0||value>=projectLimits.checkMinMinutes&&value<=projectLimits.checkMaxMinutes,'점검 주기는 0(끄기) 또는 '+projectLimits.checkMinMinutes+'~'+projectLimits.checkMaxMinutes+'분입니다.');
+export const ProjectCheckChange=z.object({minutes:ProjectCheckMinutes.nullable()}).strict();
 
 export const Project=z.object({
  id:z.uuid(),slug:ProjectSlug,name:z.string().min(1).max(projectLimits.nameMax),charter:z.string().max(projectLimits.charterMax),
@@ -66,9 +99,13 @@ export const ProjectSummary=Project.extend({
  openAssignments:z.number().int().nonnegative(),
  activeWorkers:z.number().int().nonnegative(),
  cost:ProjectCost,
+ /** Its periodic check (step O4); null from an older Control. */
+ check:ProjectCheck.nullable().default(null),
 });
 export type ProjectSummary=z.infer<typeof ProjectSummary>;
-export const ProjectList=z.object({items:z.array(ProjectSummary),settings:z.object({enabled:z.boolean(),maxWorkers:z.number().int(),tier:NativeTier,mainTier:z.enum(['default','heavy'])})});
+export const ProjectList=z.object({items:z.array(ProjectSummary),settings:z.object({enabled:z.boolean(),maxWorkers:z.number().int(),tier:NativeTier,mainTier:z.enum(['default','heavy']),
+ /** Step O4/O3: the global check interval (0: off) and the daily cost the owner is told about (0: never). */
+ checkMinutes:z.number().int().nonnegative().default(projectLimits.checkDefaultMinutes),costAlertUsd:z.number().nonnegative().default(0)})});
 export type ProjectList=z.infer<typeof ProjectList>;
 
 export const ProjectAssignment=z.object({
@@ -77,7 +114,9 @@ export const ProjectAssignment=z.object({
  resultSummary:z.string().nullable(),createdAt:z.string(),finishedAt:z.string().nullable(),
 });
 export type ProjectAssignment=z.infer<typeof ProjectAssignment>;
-export const ProjectDetail=z.object({project:ProjectSummary,assignments:z.array(ProjectAssignment)});
+export const ProjectDetail=z.object({project:ProjectSummary,assignments:z.array(ProjectAssignment),
+ /** Cost by model and conversation (step O3); null from an older Control. */
+ usage:ProjectUsage.nullable().default(null)});
 export type ProjectDetail=z.infer<typeof ProjectDetail>;
 
 /** Creating a project: from the web (owner) or the main agent's `project create` (an owner's or manager's run, D1: no approval card). */
@@ -116,6 +155,7 @@ export const ProjectToolInput=z.object({
  workDir:ProjectWorkDir.optional(),
  reason:z.string().trim().min(1).max(500).optional(),
  discordChannel:ProjectDiscordChannelInput.optional().describe('create/update: Discord text channel id, new, or none'),
+ checkMinutes:ProjectCheckMinutes.nullable().optional().describe('update: periodic check interval in minutes (0 off, null default)'),
 }).strict();
 export type ProjectToolInput=z.infer<typeof ProjectToolInput>;
 /** The task orchestrator's `project_report`: progress, done, a question or an escalation, to the main conversation that handed the work. */
