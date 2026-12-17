@@ -59,6 +59,12 @@ export function processTree(rows:readonly TaskProcess[],sort:SortState,collapsed
  return result;
 }
 
+/** Columns a sample may not know at all (macOS ps has no thread count): hidden when no row has a value, instead of a column of dashes. */
+const optionalColumns=new Set(['threads']);
+export function processColumnsFor(keys:readonly string[],rows:readonly TaskProcess[]):string[]{
+ return keys.filter(key=>!optionalColumns.has(key)||!rows.length||rows.some(row=>processValue(row,key)!==null));
+}
+
 /** Per-process samples kept in the browser for the inspector's mini graphs (identity-checked, at most `limit` points). */
 export interface ProcessSample {at:number;cpu:number|null;rss:number|null}
 export function appendProcessHistory(history:ReadonlyMap<string,ProcessSample[]>,rows:readonly TaskProcess[],at:number,limit=90):Map<string,ProcessSample[]>{

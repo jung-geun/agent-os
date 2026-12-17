@@ -108,6 +108,18 @@ describe('agent-vault plugin under the host',()=>{
   expect((await call('GET','/api/agent-vault/status','agent')).statusCode).toBe(403);
   expect((await call('GET','/api/agent-vault/status','delegated')).statusCode).toBe(403);
   expect((await call('PUT','/api/agent-vault/dream/settings','owner')).statusCode).not.toBe(404);
+  // the managed bundle and the 1.4/1.5 upkeep: owner only
+  const update=await call('GET','/api/agent-vault/update');
+  expect(update.statusCode).toBe(200);
+  expect(update.json()).toMatchObject({installed:{found:false,version:null},settings:{autoUpdate:'notify'},active:{path:'/fake/bundle'}});
+  expect((await call('GET','/api/agent-vault/update','agent')).statusCode).toBe(403);
+  expect((await call('GET','/api/agent-vault/update','delegated')).statusCode).toBe(403);
+  expect((await call('POST','/api/agent-vault/update/apply','delegated')).statusCode).toBe(403);
+  expect((await call('GET','/api/agent-vault/embed')).json()).toMatchObject({embedding:null,job:null,neuralEngine:{supported:expect.any(Boolean)}});
+  expect((await call('GET','/api/agent-vault/embed','agent')).statusCode).toBe(403);
+  expect((await call('GET','/api/agent-vault/wiki-lint')).json()).toMatchObject({last:null});
+  expect((await call('POST','/api/agent-vault/wiki-lint/run','agent')).statusCode).toBe(403);
+  expect(agentVaultHandles()?.updater).toBeDefined();
   expect((await facade.search('질문'))[0]!.title).toBe('금고 기억');
   await facade.record({slug:'run-1',title:'t',content:'c'});
   expect(fake.calls).toContain('search:질문');expect(fake.calls).toContain('record:run-1');

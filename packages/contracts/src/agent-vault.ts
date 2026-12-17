@@ -80,8 +80,11 @@ export interface AgentVaultStatus {
  projects:{id:string;title:string|null;registered:boolean;counts:AgentVaultCounts}[];
  global:AgentVaultCounts;userDocuments:number;
  reviews:{pending:number;ready:number}|null;
- checks:{name:string;status:string;detail:string}[];
+ /** The skill's diagnose checks; `fix` is its suggested action (1.3+), when it gives one. */
+ checks:{name:string;status:string;detail:string;fix?:string}[];
  capabilities:{delete:false;updateKnowledge:false;links:'wikilinks'};
+ /** Embedding search of the default project and global memory (skill `stats`), when the vault answered. */
+ embedding?:{provider:string;available:boolean;model:string|null;endpoint:string|null;coverage:{embedded:number;total:number};reason:string|null}|null;
 }
 export type AgentVaultImportAction='create'|'duplicate'|'credential'|'skipped';
 export interface AgentVaultImportItem {

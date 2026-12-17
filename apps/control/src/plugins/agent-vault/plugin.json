@@ -14,6 +14,9 @@
     "agent.memory-provider",
     "models.light",
     "fs.read:home/tools/agent-vault",
+    "fs.write:home/tools",
+    "net.outbound:api.github.com",
+    "net.outbound:codeload.github.com",
     "process.spawn:node"
   ],
   "server": {
@@ -199,6 +202,54 @@
     {
       "method": "PUT",
       "path": "/api/agent-vault/dream/settings",
+      "agent": "deny",
+      "bodyLimit": 4096
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/update",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/update/check",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/update/apply",
+      "agent": "deny",
+      "bodyLimit": 4096
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/update/rollback",
+      "agent": "deny"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/agent-vault/update/settings",
+      "agent": "deny",
+      "bodyLimit": 4096
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/embed",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/embed/run",
+      "agent": "deny"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent-vault/wiki-lint",
+      "agent": "deny"
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent-vault/wiki-lint/run",
       "agent": "deny",
       "bodyLimit": 4096
     }

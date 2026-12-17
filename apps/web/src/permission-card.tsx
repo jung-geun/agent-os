@@ -1,8 +1,24 @@
-import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
+import {useEffect,useId,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import type {NativeQuestion,NativeQuestionCall} from '@agent-os/contracts/native-agent';
-import {toolRuleScopeLabels,type PermissionCardChoices} from '@agent-os/contracts/tool-permissions';
+import {permissionChoice,toolRuleScopeLabels,type PermissionCardChoices} from '@agent-os/contracts/tool-permissions';
 import {answerText} from './agent-chat-model.ts';
 import './permission-card.css';
+
+/** What became of a card: waiting, its answer is on its way (`sending`), answered (what was chosen, by whom), or closed without one. */
+export interface CardResult {state:'waiting'|'sending'|'answered'|'closed';answer?:string|undefined;by?:string|undefined;note?:string|undefined}
+export interface CardVerdict {tone:'allow'|'refuse'|'closed'|'sending';text:string}
+/** The one-line outcome of a settled card ("✅ 한 번 허용 (소유자)", "⛔ 거절", "⏹ 작업이 끝나 닫힘"); null while it waits. */
+export function cardVerdict(choices:PermissionCardChoices,result:CardResult):CardVerdict|null{
+ if(result.state==='waiting')return null;
+ if(result.state==='sending')return {tone:'sending',text:'⏳ 답변 전달 중'};
+ if(result.state==='closed')return {tone:'closed',text:(result.note?result.note.replace('더 이상 필요 없음','닫힘'):'⏹ 작업이 끝나 닫힘').slice(0,80)};
+ const answer=(result.answer??'').trim(),by=' ('+(result.by??'소유자')+')';
+ if(answer===choices.once.label||answer==='실행 허용')return {tone:'allow',text:'✅ 한 번 허용'+by};
+ if(answer.startsWith(permissionChoice.alwaysPrefix))return {tone:'allow',text:'✅ '+answer+by};
+ if(choices.abort&&answer===choices.abort.label)return {tone:'refuse',text:'⛔ 중단'+by};
+ if(!answer||answer===choices.refuse.label)return answer?{tone:'refuse',text:'⛔ 거절'+by}:{tone:'allow',text:'✅ 답변함'+by};
+ return {tone:'refuse',text:'⛔ 거절: '+(answer.length>40?answer.slice(0,40)+'…':answer)+by};
+}
 
 /*
  * The tool confirmation card of a run (apps/control/src/native-safety.ts confirmQuestion) in the conversation: 한 번 허용, 항상 허용 ▾
@@ -10,11 +26,12 @@ import './permission-card.css';
  * and 거절, which can carry a reason for the agent, and 중단, which does not run the call and stops the whole run. The answer is the same
  * text a chat card sends ("답변: 항상 허용 · 전역").
  */
-export function PermissionCard({question,choices,onAnswer,sending,error,uncertain=false,status,source}:{question:NativeQuestion;choices:PermissionCardChoices;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;status?:string;/** Where the card comes from (conversation, sub-agent, run), one small line on top. */source?:string}){
+export function PermissionCard({question,choices,onAnswer,sending,error,uncertain=false,status,source,result}:{question:NativeQuestion;choices:PermissionCardChoices;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;status?:string;/** The card's state as data (see CardResult): a settled one folds to a line. */result?:CardResult;/** Where the card comes from (conversation, sub-agent, run), one small line on top. */source?:string}){
  const [menu,setMenu]=useState(false),[reasoning,setReasoning]=useState(false),[reason,setReason]=useState('');
  const open=onAnswer!==undefined&&!sending,base=useId(),menuRef=useRef<HTMLDivElement>(null);
  // Answered or closed (status says which, onAnswer gone): no buttons any more, only what became of it.
  const settled=onAnswer===undefined&&status!==undefined;
+ const verdict=result&&onAnswer===undefined?cardVerdict(choices,result):null;
  const send=(label:string,other='')=>{if(open)onAnswer?.(answerText(question,label?[label]:[],other));};
  useEffect(()=>{
   if(!menu)return;
@@ -24,6 +41,17 @@ export function PermissionCard({question,choices,onAnswer,sending,error,uncertai
  },[menu]);
  function refuseWithReason(event:FormEvent){event.preventDefault();if(reason.trim())send('',reason.trim());}
  const text=question.question.replace(/^\[안전 확인 [0-9a-f]{6}\]\s*/,'');
+ // Answered or closed: one line (what was chosen, by whom), the tool, the original input and the rule behind "펼치기", read only.
+ if(verdict)return <details className="perm-card perm-card-done" data-tone={verdict.tone}>
+  <summary><span aria-hidden="true">🛡️</span> <span className="perm-card-done-tool">{question.call?.tool??'도구'} 확인</span><span className="perm-card-done-verdict">{verdict.text}</span><span className="perm-card-done-more"><span className="perm-card-when-closed">펼치기 ▸</span><span className="perm-card-when-open">접기 ▾</span></span></summary>
+  <div className="perm-card-done-body">
+   {source&&<p className="perm-card-source" title={source}>📍 {source}</p>}
+   <p className="perm-card-done-question">{text}</p>
+   {question.call&&<CallBlock call={question.call}/>}
+   {choices.rules&&<p className="perm-card-rule">항상 허용 규칙 <code>{choices.rules}</code></p>}
+   {status&&<p className="chat-ask-live" role="status">{status}</p>}
+  </div>
+ </details>;
  return <form className="chat-ask perm-card" data-open={onAnswer!==undefined||undefined} onSubmit={refuseWithReason}>
   <fieldset disabled={!open}>
    {source&&<p className="perm-card-source" title={source}>📍 {source}</p>}
@@ -70,4 +98,17 @@ export function CallBlock({call}:{call:NativeQuestionCall}){
   {call.redacted&&<p className="perm-card-note">🔒 비밀값으로 보이는 부분은 [가림]으로 바꿔 보여 줍니다 (실행은 원래 값으로).</p>}
   {call.truncated&&<p className="perm-card-note">✂️ 입력이 너무 길어 가운데를 생략해 보여 줍니다.</p>}
  </div>;
+}
+
+/**
+ * Settled cards that stay under the run (no tool row of theirs to sit at): one line per card, and after the run ended several of
+ * them behind one "🛡️ 확인 카드 N개 (허용 n · 거절 m)" line. `cards` are the rendered settled cards, `verdicts` their outcomes.
+ */
+export function SettledCards({verdicts,ended,children}:{verdicts:readonly CardVerdict[];ended:boolean;children:ReactNode}){
+ if(!ended||verdicts.length<2)return <>{children}</>;
+ const allow=verdicts.filter(item=>item.tone==='allow').length,refuse=verdicts.filter(item=>item.tone==='refuse').length,closed=verdicts.length-allow-refuse;
+ return <details className="perm-card-bundle">
+  <summary><span aria-hidden="true">🛡️</span> 확인 카드 {verdicts.length}개 <small>(허용 {allow} · 거절 {refuse}{closed>0&&' · 닫힘 '+closed})</small><span className="perm-card-done-more"><span className="perm-card-when-closed">펼치기 ▸</span><span className="perm-card-when-open">접기 ▾</span></span></summary>
+  <div className="perm-card-bundle-body">{children}</div>
+ </details>;
 }

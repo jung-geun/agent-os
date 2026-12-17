@@ -225,7 +225,8 @@ describe('a model chosen while the run works: runs',()=>{
    const seen=JSON.stringify(messagesOf(request));
    if(seen.includes('자식 결과'))return {text:'최종 보고'};
    const runId=/agent ([0-9a-f-]{36})/.exec(seen)?.[1];
-   if(!runId)return {tools:[{name:'spawn_agent',args:{role:'task',task:'조사 작업'}}]};
+   // heavy: Claude Opus (Codex offers only GPT-6.2 Sol, a standard model in the tier table), so the child starts on another model than the switch's.
+   if(!runId)return {tools:[{name:'spawn_agent',args:{role:'task',task:'조사 작업',tier:'heavy'}}]};
    return {tools:[{name:'wait_agent',args:{runId}}]};
   });
   const session=await service.createSession({});

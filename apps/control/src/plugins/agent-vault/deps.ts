@@ -5,6 +5,8 @@ import type {LegacySources} from '../../agent-vault-import.ts';
 import type {DreamStore} from '../../agent-vault-dream.ts';
 import type {LightModelHost} from '../../light-model.ts';
 import type {memoryTools} from '../../native-agent-tools.ts';
+import type {AgentVaultUpdater} from '../../agent-vault-updater.ts';
+import type {AgentVaultMaintenance} from '../../agent-vault-maintenance.ts';
 
 /*
  * What Control gives the Agent Vault plugin besides the memory facade (service `agent.memory-provider`): the pieces that main.ts builds
@@ -35,8 +37,14 @@ export interface AgentVaultPluginDeps {
  /** Tests: a stand-in for the MCP client. */
  createVault?:((paths:AgentVaultPaths)=>AgentVault)|undefined;
  onError?:((error:unknown)=>void)|undefined;
+ /** Tells the owner about a new Agent Vault release or an automatic update (main.ts: automations.notifyOwner). */
+ notifyOwner?:((text:string)=>Promise<void>|void)|undefined;
+ /** Tests: the hourly auto-update look is not started (default true). */
+ autoUpdateTimer?:boolean|undefined;
 }
-export interface AgentVaultHandles {vault:AgentVault|undefined;service:AgentVaultService;tools:AgentVaultTools;dream:{close():Promise<void>}}
+export interface AgentVaultHandles {vault:AgentVault|undefined;service:AgentVaultService;tools:AgentVaultTools;dream:{close():Promise<void>};
+ /** The AgentOS-managed bundle in <home>/tools/agent-vault (check, install/update, rollback), and the owner's 1.4/1.5 upkeep. */
+ updater?:AgentVaultUpdater|undefined;maintenance?:AgentVaultMaintenance|undefined}
 
 let deps:AgentVaultPluginDeps|null=null;
 let handles:AgentVaultHandles|null=null;

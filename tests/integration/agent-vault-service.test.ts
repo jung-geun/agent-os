@@ -40,7 +40,8 @@ const fakeAuth=(()=>{const pick=async(headers:Headers)=>headers.get('x-test-agen
 describe('Agent Vault routes are owner only',()=>{
  it('classifies every Agent Vault route as deny for agent credentials',()=>{
   const routes=agentRoutePolicies.filter(([,url])=>url.startsWith('/api/agent-vault/'));
-  expect(routes.length).toBe(30);// including POST /uploads/:id/batch, the archive upload (archive, :id/archive, :id/extract), the apply job (POST/GET :id/job, GET jobs) and GET /hub
+  expect(routes.length).toBe(39);// including POST /uploads/:id/batch, the archive upload (archive, :id/archive, :id/extract), the apply job (POST/GET :id/job, GET jobs), GET /hub, and the managed bundle and upkeep (update ×5, embed ×2, wiki-lint ×2)
+  expect(agentRoutePolicies.filter(([,url])=>url.startsWith('/api/cli/agent-vault')).map(([,,policy])=>policy)).toEqual(['deny','deny','deny']);
   for(const [method,url] of routes)expect(agentRoutePolicy(method,url),method+' '+url).toBe('deny');
  });
  it('reads wikilinks and the skill write rules without a vault',()=>{

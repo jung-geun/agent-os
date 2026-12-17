@@ -11,3 +11,7 @@ requireSupportedNodeRuntime();
 const directory=join(tmpdir(),'agentos-test-bridge');mkdirSync(directory,{recursive:true,mode:0o700});
 export const fixtureBridgeBinary=join(directory,'host-bridge-fixture');writeFileSync(fixtureBridgeBinary,'agent-os fixture bridge executable v1',{mode:0o700});
 configureBridgeBinary(fixtureBridgeBinary);
+
+// The background metrics collector is on by default (prometheus-runtime.ts collectorDefaultEnabled): a Control started by a test must
+// never download Prometheus from GitHub or start resident processes. Tests that cover the default pass their own environment.
+process.env.AGENTOS_METRICS_COLLECTOR??='off';

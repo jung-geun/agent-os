@@ -72,9 +72,12 @@ describe('Gemini and Muse ordering and tiers',()=>{
  it('lists Muse by line (Wonder > Spark > Ember), newest version first, Standard before Contributor',()=>{
   expect(ids(sortModels(muse))).toEqual(['muse-wonder-1.0','muse-spark-1.3','muse-spark-1.3-contributor','muse-spark-1.2','muse-ember-1.1','muse-ember-1.0']);
  });
- it('maps light/standard/heavy to Hydrogen/Neon/Carbon when only Gemini is connected, and to Flash-Lite/Flash/Pro on Gemini 3',()=>{
+ it('maps light/standard/heavy to Flash-Lite/Hydrogen/Carbon when only Gemini is connected, and to Flash-Lite/Flash/Pro on Gemini 3',()=>{
   const only:RouterConnection={id:'gemini',providerId:'google',status:'configured',models:gemini};
-  expect((['light','standard','heavy'] as const).map(tier=>pickTierModel([only],only,tier)?.model)).toEqual(['gemini-4-hydrogen','gemini-4-neon','gemini-4-carbon']);
+  // The tier table (model-tiers.ts, 2026-12-18): Google compares Hydrogen with Sonnet 5.5 / GPT-6.1 Terra (standard) and Neon is a
+  // frontier model (heavy, after Carbon); Flash-Lite is Gemini's light model.
+  expect((['light','standard','heavy'] as const).map(tier=>pickTierModel([only],only,tier)?.model)).toEqual(['gemini-3.5-flash-lite','gemini-4-hydrogen','gemini-4-carbon']);
+  expect(tierOf({id:'gemini-4-neon'})).toBe('heavy');
   const three:RouterConnection={...only,models:gemini.filter(model=>!model.id.startsWith('gemini-4'))};
   expect((['light','standard','heavy'] as const).map(tier=>pickTierModel([three],three,tier)?.model)).toEqual(['gemini-3.5-flash-lite','gemini-3.8-flash','gemini-3.1-pro-preview']);
   expect(tierOf({id:'gemini-4-argon',name:'Gemini 4 Argon'})).toBeNull();
@@ -87,7 +90,7 @@ describe('Gemini and Muse ordering and tiers',()=>{
   expect(pickTierModel([contributorOnly],contributorOnly,'standard')).toBeNull();
  });
  it('keeps Claude, GPT and other providers\' Flash models where they were',()=>{
-  expect(['claude-haiku-5-5','gpt-6-luna','claude-sonnet-5-5','gpt-5.6-terra','claude-opus-5-5','gpt-6.1-sol','gpt-5.4-mini','deepseek-v4-flash'].map(id=>tierOf({id}))).toEqual(['light','light','standard','standard','heavy','heavy','light','light']);
+  expect(['claude-haiku-5-5','gpt-6-luna','claude-sonnet-5-5','gpt-5.6-terra','claude-opus-5-5','gpt-6.1-sol','gpt-5.4-mini','deepseek-v4-flash'].map(id=>tierOf({id}))).toEqual(['light','light','standard','standard','heavy','standard','light','light']);
  });
 });
 

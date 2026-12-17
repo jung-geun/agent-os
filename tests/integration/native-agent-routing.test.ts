@@ -21,7 +21,8 @@ const usage=(sevenDayResetDays:number,sevenDayUsed=10,fiveHourUsed=10,checkedAgo
 
 describe('model router',()=>{
  it('knows the tiers and versions of both providers',()=>{
-  expect(['claude-haiku-5-5','gpt-6-luna','claude-sonnet-5-5','gpt-5.6-terra','claude-opus-5-5','gpt-6.1-sol','claude-fable-5-1'].map(id=>tierOf({id}))).toEqual(['light','light','standard','standard','heavy','heavy',null]);
+  // The tier table (model-tiers.ts, 2026-12-18): Sol is OpenAI's everyday (standard) model, Fable a heavy Claude model.
+  expect(['claude-haiku-5-5','gpt-6-luna','claude-sonnet-5-5','gpt-5.6-terra','claude-opus-5-5','gpt-6.1-sol','claude-fable-5-1','gpt-6.3-astra'].map(id=>tierOf({id}))).toEqual(['light','light','standard','standard','heavy','standard','heavy','heavy']);
   expect(versionOf('claude-opus-4-20250514')).toEqual([4]);
   expect(versionOf('gpt-6.1-sol')).toEqual([6,1]);
   const own=connection(A,'A');
@@ -30,7 +31,8 @@ describe('model router',()=>{
   expect(findModel([own],own,'opus')?.model).toBe('claude-opus-5-5');
   // Another provider's models are never picked for a Claude conversation.
   const codex:RouterConnection={id:C,providerId:'openai-codex',status:'configured',models:[{id:'gpt-6-luna'},{id:'gpt-6-terra'},{id:'gpt-6.1-sol'}]};
-  expect(pickTierModel([own,codex],codex,'heavy')?.model).toBe('gpt-6.1-sol');
+  expect(pickTierModel([own,codex],codex,'standard')?.model).toBe('gpt-6.1-sol');
+  expect(pickTierModel([own,codex],codex,'heavy')).toBeNull();
   expect(pickTierModel([own,codex],own,'heavy')?.connectionId).toBe(A);
  });
 

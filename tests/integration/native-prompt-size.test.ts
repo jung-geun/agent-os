@@ -5,6 +5,8 @@ import type {ModelStreamRequest} from '@agent-os/contracts';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import type {MemoryNote,NativeMemory} from '../../apps/control/src/native-memory.ts';
 import {installAgentOSSettings} from '../../apps/control/src/agentos-settings-tool.ts';
+import {installAgentOSStatus} from '../../apps/control/src/agentos-status-tool.ts';
+import type {AgentOSStatus} from '../../apps/control/src/agentos-status.ts';
 import type {AgentOSSettingsDeps} from '../../apps/control/src/agentos-settings.ts';
 import {installChatHistory} from '../../apps/control/src/chat-history.ts';
 import {installSkillWorkshop,SkillWorkshop} from '../../apps/control/src/skill-workshop.ts';
@@ -99,6 +101,7 @@ describe('native agent prompt size',()=>{
   await service.start();
   service.extraMainTools=()=>automationTools({} as AutomationService);
   installAgentOSSettings(service,{} as AgentOSSettingsDeps);
+  installAgentOSStatus(service,{} as AgentOSStatus);
   service.chatRoster=()=>({isAllowed:()=>true,isManager:userId=>userId==='mgr'});
   service.discordManager=userId=>userId==='mgr';
   installChatHistory(service,{sources:[],attachments:service.attachments,getSession:id=>service.getSession(id)});
@@ -179,7 +182,8 @@ describe('native agent prompt size',()=>{
   expect(all.map(tool=>tool.name)).toEqual(expect.arrayContaining(['browser','remote_vm','remote_agent','terminal','agentos_settings','automation_save','agentos_upgrade','project']));
   for(const tool of all){
    expect(tool.description.length,tool.name).toBeLessThanOrEqual(tool.name==='enable_tools'?1_100:1_300);
-   expect(JSON.stringify(tool.parameters).length,tool.name).toBeLessThanOrEqual(2_000);
+   // automation_save carries the whole automation event enum (2026-12-18: + agentos.updated took it to ~2,007).
+   expect(JSON.stringify(tool.parameters).length,tool.name).toBeLessThanOrEqual(tool.name==='automation_save'?2_100:2_000);
    // Validator-only schema noise never reaches the model.
    expect(JSON.stringify(tool.parameters),tool.name).not.toMatch(/"\$schema"|"~standard"|"maxLength"/);
   }
@@ -199,8 +203,9 @@ describe('native agent prompt size',()=>{
   expect(toolsOf(captured.get('channel-manager')!).map(tool=>tool.name)).toContain('chat_history');
   // What a role may not use is never offered for loading either.
   const member=enableNames(captured.get('channel-member')!);
-  for(const name of ['agentos_upgrade','remote_vm','remote_agent','automation_save'])expect(member,name).not.toContain(name);
-  expect(enableNames(captured.get('main')!)).toEqual(expect.arrayContaining(['agentos_upgrade','remote_vm','project']));
+  for(const name of ['agentos_upgrade','remote_vm','remote_agent','automation_save','agentos_status'])expect(member,name).not.toContain(name);
+  expect(enableNames(captured.get('automation')!)).toContain('agentos_status');
+  expect(enableNames(captured.get('main')!)).toEqual(expect.arrayContaining(['agentos_upgrade','remote_vm','project','agentos_status']));
   // A project's orchestrator starts with project_report (not the project tool), its block and the hand-over.
   const project=captured.get('project')!;
   expect(toolsOf(project).map(tool=>tool.name)).toContain('project_report');

@@ -1,6 +1,8 @@
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import staticFiles from '@fastify/static';
+import {createReadStream} from 'node:fs';
+import {assetContentTypes,staleAssetFinder} from './stale-assets.ts';
 import websocket from '@fastify/websocket';
 import {UpdateState} from '@agent-os/contracts/npm-package';
 import {registerRequestLimits,trustedProxy} from './request-limits.ts';
@@ -117,7 +119,7 @@ import {AgentTerminals,registerAgentTerminalRoutes} from './agent-terminals.ts';
 import {installChatHistory} from './chat-history.ts';
 import {ActivityService,ActivitySpans} from './activity.ts';
 import {registerAgentOSSettingsRoutes} from './agentos-settings-routes.ts';
-import {currentEdition,currentInstallMethod,ownInstallRoot} from './edition.ts';
+import {currentEdition,currentInstallMethod,describeEdition,ownInstallRoot} from './edition.ts';
 import {createActivityProbe} from './activity-probe.ts';
 import {registerActivityRoutes} from './activity-routes.ts';
 import {installActivity} from './activity-tool.ts';
@@ -141,7 +143,10 @@ import {registerSkillRoutes} from './skill-import.ts';
 import {installAgentTools} from './agent-tools.ts';
 import {everywhereSources,installPluginAgent} from './plugin-wiring.ts';
 import {registerOpenAiCompatRoutes} from './openai-compat-routes.ts';
-import {ControlGeneration,EffectorFence,effectorsPreparingMessage,generationFromEnv,leadership,registerGenerationRoutes} from './control-generation.ts';
+import {ControlGeneration,EffectorFence,effectorsPreparingMessage,generationFromEnv,isLeaderProcess,leadership,registerGenerationRoutes} from './control-generation.ts';
+import {AgentOSStatus,AgentOSVersionTracker,drainNote,readUpdateState} from './agentos-status.ts';
+import {installAgentOSStatus} from './agentos-status-tool.ts';
+import {publish as publishAutomationEvent} from './automation-events.ts';
 export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;/** Generation mode only (AGENTOS_GENERATION_ID): this Control's generation; it listens on generation.identity.port. */generation?:ControlGeneration;close():Promise<void> }
 export async function createControl(config:AppConfig,options:{webRoot?:string}={}):Promise<Control>{
  requireSupportedNodeRuntime();
@@ -252,7 +257,8 @@ let workshopLibrary:LibraryService|undefined;
 const memoryFacade=new MemoryFacade();
 pluginServices['agent.memory-provider']=memoryFacade;
 configureAgentVaultPlugin({home:config.home,privateDir:config.privateDir,userHome:homedir(),legacy:legacySources({memory,knowledge}),store:hostPrivate,light:()=>nativeAgent,
- bundleCandidates:[process.env.AGENTOS_VAULT_BUNDLE??''].filter(Boolean),registerTools:false,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Memory tidying reported a problem')});
+ bundleCandidates:[process.env.AGENTOS_VAULT_BUNDLE??''].filter(Boolean),registerTools:false,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Memory tidying reported a problem'),
+ notifyOwner:text=>automations.notifyOwner(text)});
 const vaultTools=liveAgentVaultTools();
  operator.add({pause:()=>knowledge.stop(),resume:()=>knowledge.start()});
  ontologySources=new OntologySources(db,{external:externalEvidence,control:controlEvidence,knowledge,artifactRoot:join(config.home,'artifacts'),validateModelSelection:async(connectionId,modelId)=>{const available=await models.models(connectionId);if(!available.items.some(item=>item.id===modelId))throw new AppError('model_unavailable','승인할 모델을 해당 연결에서 찾을 수 없습니다.',422);}});
@@ -434,6 +440,26 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  const collector=new PrometheusCollector({home:config.home,controlPort:config.controlPort,store:hostPrivate,onError:error=>app.log.warn({reason:error instanceof Error?error.message.slice(0,200):'unknown'},'Metrics collector reported a problem')});
  collectorHooks.poke=()=>collector.poke();collector.start();registerPrometheusRoutes(app,{collector,auth});
  app.addHook('preClose',async()=>{collectorHooks.poke=()=>{};await settleShutdown(()=>collector.close());});
+ // AgentOS's own state for the agent (agentos-status.ts, the optional tool agentos_status) and the tracking of its updates: the leader
+ // journals and publishes `agentos.updated` and tells the working main runs; a draining generation tells its runs which version took over.
+ {
+  const ownVersion=generationIdentity?.version??await readFile(join(ownRoot,'package.json'),'utf8').then(text=>String((JSON.parse(text) as {version?:unknown}).version??'0.0.0'),()=>'0.0.0');
+  const warnStatus=(error:unknown)=>app.log.warn({reason:error instanceof Error?error.message.slice(0,200):'unknown'},'AgentOS status tracking reported a problem');
+  const agentosStatus=new AgentOSStatus({version:ownVersion,root:ownRoot,home:config.home,store:hostPrivate,db,startedAt:Date.now()-process.uptime()*1000,
+   installMethod:()=>currentEdition()==='os'?'os':currentInstallMethod(),edition:()=>describeEdition(),
+   generation:()=>generation?{id:generation.id,state:generation.state,leader:generation.gate.leader}:null,
+   releases:async()=>releases?await releases.status():null,
+   upgrades:async()=>(await upgrade.list()).map(item=>({id:item.id,state:item.state,summary:item.summary,createdAt:item.createdAt,proposer:item.proposer,version:item.version})),
+   channels:()=>({discord:discord.status(),telegram:telegram.status(),slack:slack.status()}),
+   agent:{liveRuns:()=>nativeAgent.liveRunCount(),openQuestions:()=>nativeAgent.questions.counts(),toolRules:async()=>(await nativeAgent.toolRules.list()).length},
+   collector:async()=>{const status=await collector.status();return {enabled:status.enabled,phase:status.phase,running:status.processes.some(item=>item.kind==='prometheus'&&item.running)};}});
+  installAgentOSStatus(nativeAgent,agentosStatus);
+  const tracker=new AgentOSVersionTracker({version:ownVersion,store:hostPrivate,readUpdateState:()=>readUpdateState(config.home),
+   record:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},publish:(event,data)=>publishAutomationEvent(event,data),
+   notify:text=>nativeAgent.noticeLiveRuns(text),isLeader:isLeaderProcess,mode:()=>othersAlive>0?'zero_downtime':'restart',generation:()=>generation?.id??null,onError:warnStatus});
+  await tracker.started().catch(warnStatus);tracker.start();app.addHook('preClose',async()=>{tracker.close();});
+  if(generation)generation.onDrain=async activeId=>{const row=await generation.registry.get(activeId);nativeAgent.noticeLiveRuns(drainNote(ownVersion,row?.version??null));};
+ }
  app.addHook('preClose',async()=>{if(effectors.ready)await settleShutdown(()=>vzSandbox.close());});
  if(effectors.ready)await vzSandbox.initialize();
  agents.dependencies.vz=vzSandbox;
@@ -466,7 +492,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  app.get('/api/setup/status',async(_request,reply)=>{reply.header('cache-control','no-store');const [row]=await db.sql`SELECT user_id,setup_complete FROM owner_settings WHERE singleton=true`;return {edition:currentEdition(),installMethod:currentInstallMethod(),ownerConfigured:Boolean(row?.user_id),setupComplete:Boolean(row?.setup_complete),localSetupUrl:'http://127.0.0.1:'+config.controlPort+'/sign-in',signInUrl:config.origin+'/sign-in'};});
  app.get('/api/health',async()=>({status:'ok',service:'agent-os',platform:process.platform,arch:process.arch,edition:currentEdition()}));
  app.get('/api/me',async request=>auth.ownerPrincipal(new Headers(request.headers as Record<string,string>)));
- if(await stat(webDir).then(s=>s.isDirectory()).catch(()=>false)){await app.register(staticFiles,{root:webDir,prefix:'/',wildcard:false});app.setNotFoundHandler(async(request,reply)=>{const path=request.url.split('?')[0]!;if(path==='/main'||path.startsWith('/main/')||request.url.startsWith('/api/')||path==='/hooks'||path.startsWith('/hooks/')||request.url.startsWith('/computer/')||request.url.startsWith('/mcp')||request.url.includes('/.well-known/')||path.startsWith('/assets/')||path==='/favicon.ico'||path==='/robots.txt'||path==='/apple-touch-icon.png')return reply.code(404).send({error:{code:'not_found',message:'Route not found',retryable:false}});return reply.sendFile('index.html');});}
+ if(await stat(webDir).then(s=>s.isDirectory()).catch(()=>false)){await app.register(staticFiles,{root:webDir,prefix:'/',wildcard:false});const staleAssets=staleAssetFinder(webDir);app.setNotFoundHandler(async(request,reply)=>{const path=request.url.split('?')[0]!;if(path.startsWith('/assets/')&&(request.method==='GET'||request.method==='HEAD')){let name=path.slice(8);try{name=decodeURIComponent(name);}catch{name='';}const file=name&&!name.includes('/')&&!name.includes('\\')?await staleAssets.find(name):null;if(file)return reply.header('cache-control','public, max-age=31536000, immutable').type(assetContentTypes[name.slice(name.lastIndexOf('.')+1)]??'application/octet-stream').send(createReadStream(file));}if(path==='/main'||path.startsWith('/main/')||request.url.startsWith('/api/')||path==='/hooks'||path.startsWith('/hooks/')||request.url.startsWith('/computer/')||request.url.startsWith('/mcp')||request.url.includes('/.well-known/')||path.startsWith('/assets/')||path==='/favicon.ico'||path==='/robots.txt'||path==='/apple-touch-icon.png')return reply.code(404).send({error:{code:'not_found',message:'Route not found',retryable:false}});return reply.sendFile('index.html');});}
  // Without the sandbox gateway (any host but Apple Silicon macOS) there is no sandbox capacity to admit; native agents do not use it.
  if(effectors.ready)try{await compute.start();await compute.reconcile();}catch(error){if(!gatewaySupport().supported)app.log.info({reason:gatewaySupport().reason},'Sandbox compute admission is not available on this host');else app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Compute admission remains closed until fresh capacity and owned reservations are confirmed');}
  // Fence and settle every actual owned effector even when durable owner maintenance holds admission.

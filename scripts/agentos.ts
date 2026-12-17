@@ -82,6 +82,14 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   try{return await permissionsCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
+ // `agentos vault status|update|rollback`: the AgentOS-managed Agent Vault bundle (scripts/agentos-cli/vault.ts).
+ if(argv[lead]==='vault'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {vaultCommand}=await import('./agentos-cli/vault.ts');
+  try{return await vaultCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
  // `agentos model add|list`: model connections of this home from the terminal (scripts/agentos-cli/model-connect.ts; used by remote "모델 연결").
  if(argv[lead]==='model'){
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];

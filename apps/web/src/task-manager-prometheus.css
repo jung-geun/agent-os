@@ -25,3 +25,5 @@
  .tmp-query-form{flex-wrap:wrap}
  .tmp-query-input{flex-basis:100%}
 }
+.tmp-notice{margin:0;padding:8px 12px;border:1px solid color-mix(in srgb,var(--mac-accent) 40%,transparent);border-radius:6px;background:color-mix(in srgb,var(--mac-accent) 8%,transparent);font-size:13px;line-height:1.55}
+.tmp-history>.tmp-source-status{margin:0}

@@ -9,6 +9,11 @@ import {AgentVaultTools} from '../../agent-vault-tools.ts';
 import {withAutoLinks} from '../../agent-vault-linker.ts';
 import {AgentVaultDream} from '../../agent-vault-dream.ts';
 import {memoryTools} from '../../native-agent-tools.ts';
+import {AgentVaultUpdater,type PausableVault} from '../../agent-vault-updater.ts';
+import {AgentVaultMaintenance} from '../../agent-vault-maintenance.ts';
+import {isLeaderProcess} from '../../control-generation.ts';
+import {AgentVaultUpdateRequest} from '@agent-os/contracts/agent-vault-update';
+import type {Principal} from '@agent-os/contracts';
 import {agentVaultPluginDeps,setAgentVaultHandles,type AgentVaultPaths,type AgentVaultPluginDeps} from './deps.ts';
 
 /*
@@ -40,7 +45,15 @@ export default definePlugin({
   const light=deps.light;
   const dream=new AgentVaultDream({vault,service,agent:{status:()=>light().status(),get options(){return light().options;}},store:deps.store,home:deps.userHome,
    onError:error=>{if(deps.onError)deps.onError(error);else ctx.log.warn({reason:error instanceof Error?error.message:'unknown'},'Memory tidying reported a problem');}});
-  routes(ctx,service,dream);
+  // The AgentOS-managed bundle (agent-vault-updater.ts) and the 1.4/1.5 upkeep (agent-vault-maintenance.ts): neither replaces the
+  // bundle while the other works on it. The updater exists without a vault too, so a missing bundle can be installed from the app.
+  const pausable=vault&&typeof (vault as Partial<PausableVault>).pause==='function'?vault as PausableVault:undefined;
+  const maintenance:AgentVaultMaintenance=new AgentVaultMaintenance({vault,homePath:join(deps.home,'native-agent','vault-home'),store:deps.store,updating:()=>updater.running});
+  const updater:AgentVaultUpdater=new AgentVaultUpdater({home:deps.home,store:deps.store,vault:()=>pausable,active:()=>vault,busy:()=>maintenance.busy(),
+   notify:async text=>{ctx.log.info({text},'Agent Vault 업데이트 알림');await deps.notifyOwner?.(text);}});
+  if(deps.autoUpdateTimer!==false)updater.startTimer(isLeaderProcess,error=>{ctx.log.warn({reason:error instanceof Error?error.message:'unknown'},'Agent Vault update check failed');});
+  ctx.onClose(async()=>{await updater.close();await maintenance.close();});
+  routes(ctx,service,dream,updater,maintenance);
   await dream.start();
   ctx.onClose(async()=>{await dream.close();});
 
@@ -50,7 +63,7 @@ export default definePlugin({
    ctx.onClose(()=>{withdraw();});
   }
   if(deps.registerTools!==false)registerTools(ctx,facade,deps);
-  setAgentVaultHandles({vault,service,tools,dream});
+  setAgentVaultHandles({vault,service,tools,dream,updater,maintenance});
   ctx.onClose(()=>{setAgentVaultHandles(null);});
   ctx.log.info({vault:vault?'on':'no bundle'},'Agent Vault 플러그인 시작');
  }
@@ -60,7 +73,9 @@ function registerTools(ctx:PluginContext,facade:MemoryFacade,deps:AgentVaultPlug
  ctx.agent.addTools(run=>facade.available?memoryTools(facade,run.role==='main'&&deps.db?{db:deps.db,sessionId:run.sessionId}:undefined):[]);
 }
 
-function routes(ctx:PluginContext,service:AgentVaultService,dream:AgentVaultDream){
+const ownerOnly=(principal:Principal)=>{if(principal.kind!=='owner'||principal.delegated)throw new AppError('forbidden','Agent Vault 업데이트·관리는 소유자만 할 수 있습니다.',403);return principal;};
+
+function routes(ctx:PluginContext,service:AgentVaultService,dream:AgentVaultDream,updater:AgentVaultUpdater,maintenance:AgentVaultMaintenance){
  const r=ctx.routes;
  const base='/api/agent-vault';
  const read=(request:FastifyRequest)=>ctx.owner(request);
@@ -104,4 +119,15 @@ function routes(ctx:PluginContext,service:AgentVaultService,dream:AgentVaultDrea
   if(principal.kind!=='owner'||principal.delegated)throw new AppError('forbidden','기억 정리는 소유자만 실행하고 볼 수 있습니다.',403);
   return dream.updateSettings(request.body);
  });
+ // the AgentOS-managed bundle (agent-vault-updater.ts), owner only: status, look now, install/update, rollback, auto-update setting
+ get('/update',(_q,p)=>{ownerOnly(p);return updater.status();});
+ r.post(base+'/update/check',async request=>{ownerOnly(await change(request));return updater.status({check:true});});
+ r.post(base+'/update/apply',{bodyLimit:4096},async request=>{ownerOnly(await change(request));updater.start('update',AgentVaultUpdateRequest.parse(request.body??{}),'owner');return updater.status();});
+ r.post(base+'/update/rollback',async request=>{ownerOnly(await change(request));updater.start('rollback',{},'owner');return updater.status();});
+ r.put(base+'/update/settings',{bodyLimit:4096},async request=>{ownerOnly(await change(request));await updater.updateSettings(request.body);return updater.status();});
+ // 1.4/1.5 upkeep (agent-vault-maintenance.ts), owner only: re-embedding in the background, the wiki lint
+ get('/embed',(_q,p)=>maintenance.embedStatus(p));
+ r.post(base+'/embed/run',async request=>maintenance.embedStart(await change(request)));
+ get('/wiki-lint',(_q,p)=>maintenance.wikiLintStatus(p));
+ r.post(base+'/wiki-lint/run',{bodyLimit:4096},async request=>maintenance.wikiLintRun(await change(request),request.body));
 }

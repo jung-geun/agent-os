@@ -90,7 +90,7 @@ export interface SessionModel {sessionId:string;connectionId:string|null;model:s
  * Accounts of one provider are one group in the picker: a model is chosen for the provider, and each run goes to the account
  * whose quota resets soonest. `opener` gets a function that opens the picker (for `/model`); it returns false when it cannot.
  */
-export function ComposerControls({status,session,usage,run=null,working,opener,contextOpen=false,onContext,modeSlot}:{status:NativeStatus|undefined;session:SessionModel|null;usage:{contextTokens:number;contextWindow:number}|null;/** The newest main run: turns, tokens, quota and a stand-in model. */run?:RunUsage|null;working:boolean;opener?:MutableRefObject<(()=>boolean)|null>;/** Whether the side panel shows the 컨텍스트 view now. */contextOpen?:boolean;/** Opens (or closes) the side panel's 컨텍스트 view. */onContext?:()=>void;/** The permission mode chip, between the model and the ring. */modeSlot?:ReactNode}){
+export function ComposerControls({status,session,usage,run=null,working,opener,contextOpen=false,onContext,modeSlot,subsSlot}:{status:NativeStatus|undefined;session:SessionModel|null;usage:{contextTokens:number;contextWindow:number}|null;/** The newest main run: turns, tokens, quota and a stand-in model. */run?:RunUsage|null;working:boolean;opener?:MutableRefObject<(()=>boolean)|null>;/** Whether the side panel shows the 컨텍스트 view now. */contextOpen?:boolean;/** Opens (or closes) the side panel's 컨텍스트 view. */onContext?:()=>void;/** The permission mode chip, between the model and the ring. */modeSlot?:ReactNode;/** The sub-agents chip, at the left end of the row. */subsSlot?:ReactNode}){
  const cache=useQueryClient(),base=useId(),picker=useRef<HTMLDivElement>(null);
  const [error,setError]=useState(''),[saving,setSaving]=useState(false);
  // The picker's step: null lists the providers, a provider key lists that provider's models. `open` follows the popover.
@@ -159,6 +159,7 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  },[open,step,connections.isPending]);
  const effortModel=model,effortLevels=effortsOf(effortModel),autoLevel=effectiveEffort('auto',effortModel);
  return <>
+  {subsSlot}
   {error&&<span role="alert" className="chat-controls-error" title={error}>{error}</span>}
   <button type="button" id={base+'model'} className="chat-model-button" popoverTarget={base+'picker'} aria-haspopup="dialog" disabled={!status} aria-label={'모델 '+label(model,active?.model)+(effortDetail?' · '+effortDetail:'')+(run?.standIn?' · 지금은 '+run.standIn.name+'이(가) 대신 답합니다':'')+(run?.pending?' · 다음 턴: '+run.pending.name:'')+' · 모델·추론 강도 선택'}
    title={open?undefined:label(model,active?.model)+' · '+(activeGroup?.label??'')+(own?' · 이 대화 전용 모델':' · 기본 모델')+(effortDetail?'\n'+effortDetail+' (모든 대화 공통)':'')+(run?.standIn?'\n⚠️ '+run.standIn.name+' 사용 중 ('+run.standIn.replaced+' 대신)':'')}>

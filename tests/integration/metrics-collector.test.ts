@@ -11,7 +11,7 @@ import {AppError} from '@agent-os/contracts';
 import {agentRoutePolicy} from '../../apps/control/src/agent-route-policy.ts';
 import {MetricsConfig,registerMetricsRoutes,type MetricsStore} from '../../apps/control/src/metrics-export.ts';
 import {
- CollectorError,collectorAsset,collectorDefaults,collectorPaths,collectorReleases,exporterArgs,installCollector,installedBinary,liveCollector,platformKey,
+ CollectorError,collectorAsset,collectorDefaultEnabled,collectorDefaults,collectorDefaultsFor,collectorPaths,collectorReleases,exporterArgs,installCollector,installedBinary,liveCollector,platformKey,
  prometheusArgs,renderPrometheusConfig,startCollector,stopCollector,stopMetricsCollectors,
 } from '../../apps/control/src/prometheus-runtime.ts';
 import {PrometheusCollector,collectorSettingsFile,prometheusSettingRows,readCollectorSettings,registerPrometheusRoutes} from '../../apps/control/src/prometheus-service.ts';
@@ -61,6 +61,8 @@ describe('release pins and generated files',()=>{
   // A 5 s interval still scrapes AgentOS (a 15 s cached snapshot) every 15 s.
   const fast=JSON.parse(renderPrometheusConfig({settings:{...settings,scrapeIntervalSec:5},controlPort:4310,tokenFile:paths.token}).replace(/^#.*\n/,''));
   expect(fast.global.scrape_interval).toBe('5s');expect(fast.scrape_configs[1].scrape_interval).toBe('15s');
+  // Prometheus's own ~800 series are scraped every 15 s too (only the host moves every 5 s).
+  expect(fast.scrape_configs[0].scrape_interval).toBeUndefined();expect(fast.scrape_configs[2].scrape_interval).toBe('15s');
   const args=prometheusArgs(paths,settings);
   expect(args).toEqual(expect.arrayContaining(['--storage.tsdb.retention.time=15d','--storage.tsdb.retention.size=2048MB','--web.listen-address=127.0.0.1:39090','--storage.tsdb.path=/home/x/runtime/prometheus/data']));
   expect(args.some(arg=>arg.startsWith('--web.enable-lifecycle')||arg.startsWith('--web.enable-admin-api'))).toBe(false);
@@ -122,10 +124,34 @@ describe('collector processes',()=>{
 });
 
 describe('settings rows',()=>{
- it('is off by default, asks before turning on, validates ports and reconciles on change',async()=>{
+ it('is on by default (5 s host scrapes), except in the Docker image or when the environment turns it off',async()=>{
+  expect(collectorDefaultsFor({})).toEqual({enabled:true,scrapeIntervalSec:5,retentionDays:15,maxMB:2048,memoryLimitMB:256,prometheusPort:39090,exporterPort:39100});
+  expect(collectorDefaultEnabled({AGENTOS_EDITION:'container'})).toBe(false);
+  for(const off of ['off','0','false','NO'])expect(collectorDefaultEnabled({AGENTOS_METRICS_COLLECTOR:off})).toBe(false);
+  expect(collectorDefaultEnabled({AGENTOS_METRICS_COLLECTOR:'on'})).toBe(true);
+  // the test suite itself runs with AGENTOS_METRICS_COLLECTOR=off (tests/setup-bridge-binary.ts): no test downloads Prometheus
+  expect(collectorDefaults.enabled).toBe(false);
+  const store=memoryStore();
+  expect(await readCollectorSettings(store,{})).toMatchObject({enabled:true,scrapeIntervalSec:5});
+  // an owner's choice wins over the default
+  store.files.set(collectorSettingsFile,JSON.stringify({v:2,enabled:false}));expect((await readCollectorSettings(store,{})).enabled).toBe(false);
+ });
+ it('migrates a 0.1.27 settings file: the frozen 15 s default interval becomes 5 s, every other choice stays',async()=>{
+  const store=memoryStore();
+  store.files.set(collectorSettingsFile,JSON.stringify({enabled:true,scrapeIntervalSec:15,retentionDays:30,maxMB:2048,memoryLimitMB:256,prometheusPort:39090,exporterPort:39100}));
+  expect(await readCollectorSettings(store,{})).toMatchObject({enabled:true,scrapeIntervalSec:5,retentionDays:30});
+  // an interval the owner picked (not the old default) is kept
+  store.files.set(collectorSettingsFile,JSON.stringify({enabled:true,scrapeIntervalSec:30}));expect((await readCollectorSettings(store,{})).scrapeIntervalSec).toBe(30);
+  // the current format keeps an explicit 15
+  store.files.set(collectorSettingsFile,JSON.stringify({v:2,scrapeIntervalSec:15}));expect((await readCollectorSettings(store,{})).scrapeIntervalSec).toBe(15);
+  // a change writes only what the owner set (plus the version), never the defaults
+  store.files.set(collectorSettingsFile,JSON.stringify({enabled:true,scrapeIntervalSec:15,retentionDays:30}));
+  await prometheusSettingRows(store).find(row=>row.key==='metrics.prometheus.maxMB')!.write(4096);
+  expect(JSON.parse(store.files.get(collectorSettingsFile)!)).toEqual({enabled:true,retentionDays:30,maxMB:4096,v:2});
+ });
+ it('asks before turning on, validates ports and reconciles on change',async()=>{
   const store=memoryStore();let pokes=0;
   expect(await readCollectorSettings(store)).toEqual(collectorDefaults);
-  expect(collectorDefaults).toMatchObject({enabled:false,scrapeIntervalSec:15,retentionDays:15,maxMB:2048,memoryLimitMB:256});
   const rows=prometheusSettingRows(store,()=>{pokes++;}),row=(key:string)=>rows.find(item=>item.key===key)!;
   expect(rows.map(item=>item.key)).toEqual(['metrics.prometheus.enabled','metrics.prometheus.scrapeIntervalSec','metrics.prometheus.retentionDays','metrics.prometheus.maxMB','metrics.prometheus.memoryLimitMB','metrics.prometheus.ports']);
   expect(row('metrics.prometheus.enabled').who).toBe('owner');
@@ -134,7 +160,7 @@ describe('settings rows',()=>{
   expect(row('metrics.prometheus.enabled').risk!(true,{} as never,false)).toContain('127.0.0.1');
   expect(row('metrics.prometheus.enabled').risk!(false,{} as never,true)).toBeNull();
   await row('metrics.prometheus.enabled').write(row('metrics.prometheus.enabled').parse('켜기'));
-  expect(pokes).toBe(1);expect(JSON.parse(store.files.get(collectorSettingsFile)!)).toMatchObject({enabled:true,retentionDays:15});
+  expect(pokes).toBe(1);expect(JSON.parse(store.files.get(collectorSettingsFile)!)).toEqual({enabled:true,v:2});expect(await readCollectorSettings(store)).toMatchObject({enabled:true,retentionDays:15});
   expect(()=>row('metrics.prometheus.scrapeIntervalSec').parse('2')).toThrow();expect(row('metrics.prometheus.retentionDays').parse('30')).toBe(30);
   expect(row('metrics.prometheus.retentionDays').risk!(7,{} as never,15)).toContain('지워');
   const ports=row('metrics.prometheus.ports');
@@ -190,11 +216,11 @@ describe('PromQL proxy and status for the 작업 관리자',()=>{
   for(const bad of ['','?query=','?query=up&start=10&end=5','?query=up&start=0&end=86400&step=1','?query=up&step=0.5','?query=up&end=abc'])
    expect((await app.inject({url:'/api/system/task-manager/prometheus/query_range'+bad})).statusCode,bad).toBe(422);
  });
- it('says 503 when Prometheus does not answer (the web then shows the built-in history)',async()=>{
+ it('says 503 when Prometheus does not answer (the web then draws only live samples)',async()=>{
   const {port}=await serve(()=>({body:'{}'}));const closed=port;await new Promise<void>(resolve=>servers.pop()!.close(()=>resolve()));
   const {app,collector}=await setup({port:closed});
   const response=await app.inject({url:'/api/system/task-manager/prometheus/query?query=up'});
-  expect(response.statusCode).toBe(503);expect(response.json().error.message).toContain('내장 기록');
+  expect(response.statusCode).toBe(503);expect(response.json().error.message).toContain('실시간 표본');
   const status=await collector.status();
   expect(status).toMatchObject({enabled:true,queryable:false,leader:true});expect(status.processes.every(item=>!item.running)).toBe(true);
  });

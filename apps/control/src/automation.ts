@@ -1,3 +1,4 @@
+import {existsSync} from 'node:fs';
 import {isLeaderProcess} from './control-generation.ts';
 import {execFile,spawn} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -829,6 +830,15 @@ export class AutomationService {
   * `/bin/bash -c <command>` in its own process group with a small environment. The event arrives as JSON in AGENTOS_EVENT and is never
   * put into the command text; `env` values are rendered from templates into environment variables only.
   */
+ /**
+  * The working folder of a command. A built-in automation (backup, dev-branch sync) was saved with the release folder of the AgentOS that
+  * created it; an update replaces that folder (releases/<version>, or a removed source checkout), so a built-in always runs in the live
+  * root of this AgentOS. A folder that does not exist is reported plainly instead of Node's misleading "spawn /bin/bash ENOENT".
+  */
+ private commandCwd(action:Extract<AutomationAction,{type:'command'}>,item:Automation):{path:string;missing?:string}{
+  const path=item.builtin&&action.cwd?this.options.liveRoot:action.cwd??homedir();
+  return existsSync(path)?{path}:{path,missing:path};
+ }
  private runCommand(action:Extract<AutomationAction,{type:'command'}>,item:Automation,event?:AutomationBusEvent):Promise<Outcome>{
   const env:Record<string,string>={PATH:process.env.PATH||'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',HOME:process.env.HOME||homedir(),LANG:process.env.LANG||'en_US.UTF-8',AGENTOS_AUTOMATION_ID:item.id,AGENTOS_AUTOMATION_NAME:item.name,AGENTOS_EVENT:event?eventJson(event):''};
   for(const name of ['USER','LOGNAME','TMPDIR','SSH_AUTH_SOCK','SHELL'])if(process.env[name])env[name]=process.env[name]!;
@@ -836,10 +846,13 @@ export class AutomationService {
   const controller=new AbortController();this.controllers.add(controller);
   return new Promise(resolve=>{
    let output='',finished=false,timedOut=false;
-   const child=spawn('/bin/bash',['-c',action.command],{cwd:action.cwd??homedir(),env,detached:true,stdio:['ignore','pipe','pipe']});
+   let timer:ReturnType<typeof setTimeout>|undefined;
+   const done=(outcome:Outcome)=>{if(finished)return;finished=true;if(timer)clearTimeout(timer);this.controllers.delete(controller);resolve(outcome);};
+   const cwd=this.commandCwd(action,item);
+   if(cwd.missing){done({status:'failed',detail:'error',excerpt:'작업 폴더가 없습니다: '+cwd.missing+' (자동화 편집에서 폴더를 고치세요)'});return;}
+   const child=spawn('/bin/bash',['-c',action.command],{cwd:cwd.path,env,detached:true,stdio:['ignore','pipe','pipe']});
    const killGroup=()=>{try{if(child.pid)process.kill(-child.pid,'SIGKILL');}catch{try{child.kill('SIGKILL');}catch{/* gone */}}};
-   const done=(outcome:Outcome)=>{if(finished)return;finished=true;clearTimeout(timer);this.controllers.delete(controller);resolve(outcome);};
-   const timer=setTimeout(()=>{timedOut=true;killGroup();},action.timeoutSec*1000);
+   timer=setTimeout(()=>{timedOut=true;killGroup();},action.timeoutSec*1000);
    controller.signal.addEventListener('abort',killGroup,{once:true});
    const collect=(chunk:Buffer)=>{output+=chunk.toString('utf8');if(output.length>64_000)output=output.slice(-32_000);};
    child.stdout.on('data',collect);child.stderr.on('data',collect);

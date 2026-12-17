@@ -1,3 +1,4 @@
+import {realpath as realpathAsync} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {chmod,mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -145,6 +146,28 @@ describe('command actions',()=>{
   expect(JSON.parse(await readFile(join(dir,'event.json'),'utf8')).data.message).toBe(evil);
   expect(await readFile(join(dir,'msg.txt'),'utf8')).toBe(evil);
   expect((await readFile(join(dir,'secrets.txt'),'utf8')).trim()).toBe('0');
+ });
+ it('a missing working folder is reported as such; a built-in runs in the live root, not the folder it was saved with',async()=>{
+  // Production 0.1.27: the built-in 예약 백업 kept the release folder of the AgentOS that created it; once that folder was gone the
+  // command failed with Node's misleading "spawn /bin/bash ENOENT".
+  const store=memoryStore();
+  const first=new AutomationService({store,liveRoot:join(dir,'release-old'),timers:false});services.push(first);await first.start();
+  const backup=first.list().items.find(entry=>entry.builtin==='backup')!;
+  expect(backup.action).toMatchObject({type:'command',cwd:join(dir,'release-old')});
+  await first.close();
+  const live=join(dir,'release-new');await mkdir(join(live,'scripts'),{recursive:true});
+  const second=new AutomationService({store,liveRoot:live,timers:false});services.push(second);await second.start();
+  const saved=second.get(backup.id);
+  await second.update(saved.id,{action:{...saved.action,command:'pwd > '+join(dir,'builtin-cwd.txt')} as never});
+  await second.runNow(saved.id);await second.idle();
+  expect(second.get(saved.id).last).toMatchObject({status:'ok'});
+  expect((await readFile(join(dir,'builtin-cwd.txt'),'utf8')).trim()).toBe(await realpathAsync(live));
+  const {service}=await make();
+  const lost=await service.create({name:'lost',trigger:{type:'event',event:'session.created'},action:{type:'command',command:'true',cwd:join(dir,'no-such-folder'),timeoutSec:5}});
+  await service.runNow(lost.id);await service.idle();
+  expect(service.get(lost.id).last).toMatchObject({status:'failed',detail:'error'});
+  expect(service.get(lost.id).last!.excerpt).toContain('작업 폴더가 없습니다');
+  expect(service.get(lost.id).last!.excerpt).not.toContain('ENOENT');
  });
  it('stop at the timeout (also children) and report exit codes',async()=>{
   const {service}=await make();

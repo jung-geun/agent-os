@@ -15,6 +15,8 @@ import type {DiscordChannelService} from './discord-channel.ts';
 import type {UpgradeService} from './upgrade.ts';
 import type {ReleaseWatcher} from './upgrade-releases.ts';
 import type {ModelConnectionService} from './model-connections.ts';
+import {agentVaultHandles} from './plugins/agent-vault/deps.ts';
+import {AgentVaultUpdateRequest} from '@agent-os/contracts/agent-vault-update';
 
 /*
  * Routes of the local owner CLI (`agentos`, scripts/agentos.ts): the TUI's home screen, chat and settings.
@@ -163,4 +165,16 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  app.post('/api/cli/tool-permissions',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.toolRules.add(request.body,'소유자 (CLI)'));});
  app.put('/api/cli/tool-permissions/:id',async request=>{local(request);return deps.agent.toolRules.update(RuleId.parse(request.params).id,request.body);});
  app.delete('/api/cli/tool-permissions/:id',async request=>{local(request);return deps.agent.toolRules.remove(RuleId.parse(request.params).id);});
+ // `agentos vault status|update|rollback` (scripts/agentos-cli/vault.ts): the Agent Vault plugin's updater (agent-vault-updater.ts).
+ // An update or rollback starts in the background; the CLI follows it through GET. --from/--archive name local paths (owner's terminal).
+ const vaultUpdater=()=>{const updater=agentVaultHandles()?.updater;if(!updater)throw new AppError('agent_vault_plugin_off','Agent Vault 플러그인이 꺼져 있습니다(설정 › 플러그인).',503);return updater;};
+ const CliVaultUpdate=AgentVaultUpdateRequest.extend({from:z.string().min(1).max(1000).optional(),archive:z.string().min(1).max(1000).optional()}).strict();
+ app.get('/api/cli/agent-vault',async request=>{local(request);const check=(request.query as {check?:unknown}|undefined)?.check==='1';return vaultUpdater().status({check});});
+ app.post('/api/cli/agent-vault/update',async request=>{
+  local(request);
+  const input=CliVaultUpdate.parse(request.body??{});
+  if(input.from&&input.archive)throw new AppError('invalid_input','--from과 --archive 중 하나만 쓰세요.',422);
+  const updater=vaultUpdater();updater.start('update',input,'cli');return updater.status();
+ });
+ app.post('/api/cli/agent-vault/rollback',async request=>{local(request);const updater=vaultUpdater();updater.start('rollback',{},'cli');return updater.status();});
 }

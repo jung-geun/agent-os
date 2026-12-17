@@ -20,7 +20,7 @@
 .tm-badge[data-kind=deny]{background:color-mix(in srgb,var(--mac-destructive) 20%,transparent);color:var(--mac-destructive)}
 .tm-badge[data-kind=warn]{background:color-mix(in srgb,var(--tm-amber) 16%,transparent);color:var(--tm-amber)}
 .mac-table td.tm-fill{width:100%;max-width:0}
-.tm-command{display:block;min-width:120px;overflow:hidden;text-overflow:ellipsis;color:var(--mac-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.tm-command{display:block;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal;color:var(--mac-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .mac-table :is(td,th).tm-wide{min-width:8rem}
 /* Dense tables (many columns): tighter cell padding, and the least useful remote-IP columns drop in a narrow pane. */
 @container app-window (min-width:601px){.window-page .tm .mac-table td{padding-inline:8px}.window-page .tm .mac-table th>:is(span,button){padding-inline:8px}}
@@ -33,6 +33,15 @@
 .tm-muted{font-size:14px}
 /* A narrow table area drops the columns the inspector repeats; the table then scrolls sideways. */
 .tm-process-table{min-width:560px}
+/* One line per process like a task manager: fixed 28px rows, every cell on one line (the command line ends in …, its title holds it all). */
+@container app-window (min-width:601px){
+ .tm-process-table tbody tr{height:28px}
+ .window-page .tm .tm-process-table td{height:28px;padding-block:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal;line-height:20px;max-width:28ch}
+ .window-page .tm .tm-process-table td.tm-fill{max-width:0}
+ .window-page .tm .tm-process-table td.tm-name{max-width:340px}
+ .tm-process-table .tm-name-cell{display:flex;max-width:100%}
+ .tm-process-table .tm-process-name{white-space:nowrap}
+}
 @container app-window (max-width:1000px){.tm-process-table :is([data-col=started],[data-col=ppid],[data-col=state]){display:none}}
 @container app-window (max-width:860px){.tm-process-table [data-col=cpuTime]{display:none}}
 @container app-window (max-width:600px){.tm-process-table{min-width:0}.tm-process-table td.tm-fill{max-width:none}.tm-process-table :is([data-col=started],[data-col=ppid],[data-col=state],[data-col=cpuTime]){display:block}}
@@ -131,9 +140,6 @@
 .tm-event-kind{font-weight:600;color:var(--mac-secondary)}
 .tm-events li[data-outcome=denied] .tm-event-kind,.tm-events li[data-outcome=error] .tm-event-kind{color:var(--mac-destructive)}
 
-/* embedded monitor */
-.resource-monitor.is-embedded{margin-top:4px}
-.resource-monitor.is-embedded>.resource-controls{justify-content:flex-end;margin-bottom:6px}
 
 /* narrow windows: one column of summaries; the inspector is the kit's (stacked or folded) */
 @container app-window (max-width:760px){.tm-summary{grid-template-columns:minmax(0,1fr)}.tm-inspector-graphs{grid-template-columns:minmax(0,1fr)}.tm-events li{grid-template-columns:minmax(0,1fr)}}

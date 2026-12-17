@@ -3,6 +3,7 @@ import {useQuery} from '@tanstack/react-query';
 import type {PluginApp,PluginListItem,PluginListResponse} from '@agent-os/contracts/plugin';
 import {api} from './api.ts';
 import {appNameOf,loadPluginWebEntry,type PluginAppComponents} from './plugin-registry.ts';
+import {recoverFromStaleChunk,staleChunkMessage} from './stale-chunk.ts';
 import {webApplications,type DesktopIconName} from './web-desktop-apps.ts';
 
 /*
@@ -77,7 +78,7 @@ export class PluginErrorBoundary extends Component<BoundaryProps,BoundaryState>{
 function PluginNotice({title,text,action}:{title:string;text:string;action?:ReactNode}){
  return <div className="plugin-notice" role="status"><h2>{title}</h2><p>{text}</p>{action}</div>;
 }
-type Loaded={state:'loading'}|{state:'none'}|{state:'error';message:string}|{state:'ready';components:PluginAppComponents};
+type Loaded={state:'loading'}|{state:'none'}|{state:'error';message:string}|{state:'updating'}|{state:'ready';components:PluginAppComponents};
 export function PluginAppView({appId}:{appId:string}){
  const query=useQuery(pluginListQuery());
  const availability=pluginAppAvailability(query.data,appId);
@@ -87,7 +88,7 @@ export function PluginAppView({appId}:{appId:string}){
  useEffect(()=>{
   if(!pluginId)return;
   let alive=true;setLoaded({state:'loading'});
-  loadPluginWebEntry(pluginId).then(entry=>{if(alive)setLoaded(entry?{state:'ready',components:entry.apps}:{state:'none'});},error=>{if(alive)setLoaded({state:'error',message:error instanceof Error?error.message:String(error)});});
+  loadPluginWebEntry(pluginId).then(entry=>{if(alive)setLoaded(entry?{state:'ready',components:entry.apps}:{state:'none'});},error=>{const fail=()=>{if(alive)setLoaded({state:'error',message:error instanceof Error?error.message:String(error)});};void recoverFromStaleChunk(error).then(r=>{if(r==='reloading'){if(alive)setLoaded({state:'updating'});}else fail();},fail);});
   return ()=>{alive=false;};
  },[pluginId,attempt]);
  if(query.error&&!query.data)return <PluginNotice title="플러그인 목록을 불러오지 못했습니다" text={query.error instanceof Error?query.error.message:'요청을 처리하지 못했습니다.'} action={<button type="button" onClick={()=>void query.refetch()}>다시 불러오기</button>}/>;
@@ -102,6 +103,7 @@ export function PluginAppView({appId}:{appId:string}){
  const plugin=availability.plugin;
  if(loaded.state==='loading')return <PluginNotice title={plugin.name+' 앱을 불러오는 중입니다'} text="잠시만 기다려 주세요."/>;
  if(loaded.state==='none')return <PluginNotice title={plugin.name+' 앱의 화면이 이 빌드에 없습니다'} text="이 플러그인은 웹 화면을 포함하지 않거나 아직 빌드에 들어 있지 않습니다."/>;
+ if(loaded.state==='updating')return <PluginNotice title={staleChunkMessage} text="잠시만 기다려 주세요."/>;
  if(loaded.state==='error')return <PluginNotice title={plugin.name+' 앱을 불러오지 못했습니다'} text={loaded.message} action={<button type="button" onClick={()=>setAttempt(n=>n+1)}>다시 시도</button>}/>;
  const View=loaded.components[appNameOf(plugin.id,appId)];
  if(!View)return <PluginNotice title={plugin.name+' 앱의 화면을 찾지 못했습니다'} text={'앱 이름 "'+appNameOf(plugin.id,appId)+'"을(를) 내보내는 컴포넌트가 없습니다.'}/>;

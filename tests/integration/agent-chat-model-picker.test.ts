@@ -206,7 +206,8 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
    await page.locator('.chat-composer textarea').fill('x');
    await page.locator('.chat-composer-icon').focus();
    for(let i=0;i<6;i++){order.push(await page.evaluate(()=>{const e=document.activeElement!;return e.classList[0]??e.tagName;}));await page.keyboard.press('Tab');}
-   expect(order.slice(0,4)).toEqual(['chat-composer-icon','TEXTAREA','chat-send','chat-model-button']);
+   // The fixture's two running sub-agents put their chip (left end of the row) before the model button.
+   expect(order.slice(0,5)).toEqual(['chat-composer-icon','TEXTAREA','chat-send','chat-subs-chip','chat-model-button']);
    // Emptied again, the composer offers the voice call (no ⌃ beside it any more) instead of the send button.
    await page.locator('.chat-composer textarea').fill('');
    expect(await page.locator('.chat-composer-box .chat-send').count()).toBe(0);

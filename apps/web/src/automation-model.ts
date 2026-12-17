@@ -15,7 +15,7 @@ export type Metric=keyof typeof metricLabels;
 const eventWhen:Record<AutomationEventName,string>={
  'run.started':'에이전트 실행 시작 시','run.finished':'에이전트 실행 종료 시','session.created':'새 대화 생성 시','discord.message':'Discord 메시지 수신 시',
  'upgrade.proposed':'업그레이드 제안 시','upgrade.approved':'업그레이드 승인 시','upgrade.succeeded':'업그레이드 성공 시','upgrade.failed':'업그레이드 실패 시','upgrade.rolled_back':'업그레이드 롤백 시',
- 'release.available':'새 릴리스 발견 시','control.started':'AgentOS 시작 시','memory.recorded':'메모리 기록 시','skill.installed':'스킬 설치 시',
+ 'release.available':'새 릴리스 발견 시','agentos.updated':'AgentOS 버전이 바뀔 때(업데이트·되돌림)','control.started':'AgentOS 시작 시','memory.recorded':'메모리 기록 시','skill.installed':'스킬 설치 시',
  'monitor.cpu':'CPU 사용률 조건','monitor.memory':'메모리 사용률 조건','monitor.disk_free':'디스크 여유 공간 조건',
 };
 const signs:Record<AutomationFilterOp,string>={eq:'=',ne:'≠',contains:'포함',regex:'~',gt:'>',gte:'≥',lt:'<',lte:'≤'};

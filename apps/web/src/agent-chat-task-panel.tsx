@@ -56,3 +56,16 @@ export function TasksPanel({views,jobs=[],titleOf,nowMs,onOpen}:{views:readonly 
   {done.length>0&&section('끝난 작업',done)}
  </div>;
 }
+
+/**
+ * The small chip at the left end of the composer's bottom row: how many sub-agents are queued or running ("🤖 하위 에이전트 3").
+ * Nothing when none is; a press opens the task panel, where each one's state and details are. One sub-agent shows the chip too,
+ * so the row reads the same however many there are.
+ */
+export function SubAgentsChip({active,onOpen,open=false}:{active:number;onOpen:()=>void;open?:boolean}){
+ if(active<=0)return null;
+ return <button type="button" className="chat-subs-chip" aria-controls="chat-side-panel" aria-pressed={open} onClick={onOpen}
+  aria-label={`하위 에이전트 ${active}개 활성 · 태스크 패널 열기`} title="활성 하위 에이전트 (실행 중·대기 중) · 누르면 태스크 패널">
+  <span aria-hidden="true">🤖</span><span>하위 에이전트</span><b>{active}</b>
+ </button>;
+}

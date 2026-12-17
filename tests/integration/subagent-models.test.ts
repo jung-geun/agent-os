@@ -1,0 +1,299 @@
+import {mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import type {ModelSpec,ModelStreamRequest} from '@agent-os/contracts';
+import type {z} from 'zod';
+import {appendEvent} from '@agent-os/db';
+import {groupProviders} from '@agent-os/contracts/model-catalog';
+import {NativeAgentService,type NativeModels} from '../../apps/control/src/native-agent.ts';
+import {pickTierModel,tierOf,type Choice,type RouterConnection} from '../../apps/control/src/native-model-router.ts';
+import {accountWeights,candidatesOf} from '../../apps/control/src/native-account-balancer.ts';
+import {modelTiers,rankTierModels,tierEntry} from '../../apps/control/src/model-tiers.ts';
+import {SubagentModels,availability,billingNote,pickChildModel,resolveModelName,subagentModelSettingRows,tierCandidates,type Candidate,type SubagentModels as Setting} from '../../apps/control/src/native-subagent-models.ts';
+import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
+import {nativeSpec,scriptedModel,systemPromptOf,toolResults,type Turn} from './native-model.ts';
+
+/*
+ * Sub-agent models across providers (2026-12-18): fake connections, each with a small, a middle and a large model. Claude and
+ * Codex are subscriptions (OAuth), Gemini an API key unless a test says otherwise: children go to the subscriptions, the API
+ * key only when no subscription can serve (owner request "구독 계정들만 먼저 LB로 거치고 api들은 fallback으로만").
+ */
+const C='11111111-1111-4111-8111-111111111111',O='22222222-2222-4222-8222-222222222222',G='33333333-3333-4333-8333-333333333333',CK='44444444-4444-4444-8444-444444444444';
+type Spec=z.infer<typeof ModelSpec>;
+const spec=(id:string,name:string,provider:string,efforts?:Spec['efforts']):Spec=>({...nativeSpec,id,name,provider,reasoning:true,...efforts?{efforts}:{}});
+const claudeSpecs=[spec('claude-haiku-5-5','Claude Haiku 5.5','anthropic'),spec('claude-sonnet-5-5','Claude Sonnet 5.5','anthropic'),spec('claude-opus-5-5','Claude Opus 5.5','anthropic')];
+const specs:Record<string,Spec[]>={
+ [C]:claudeSpecs,
+ [CK]:claudeSpecs,
+ [O]:[spec('gpt-6-luna','GPT-6 Luna','openai-codex'),spec('gpt-5.4-mini','GPT-5.4 mini','openai-codex'),spec('gpt-6.1-terra','GPT-6.1 Terra','openai-codex'),spec('gpt-6.2-sol','GPT-6.2 Sol','openai-codex'),spec('gpt-6.3-astra','GPT-6.3 Astra','openai-codex')],
+ // Gemini here knows low..high only: a wanted xhigh becomes high, minimal becomes low.
+ [G]:[spec('gemini-3.5-flash-lite','Gemini 3.5 Flash-Lite','google',['low','medium','high']),spec('gemini-3.8-flash','Gemini 3.8 Flash','google',['low','medium','high']),spec('gemini-3.1-pro-preview','Gemini 3.1 Pro','google',['low','medium','high'])],
+};
+const now=Date.now();
+const spent={account:{state:'ok',usage:{checkedAt:new Date(now).toISOString(),fiveHour:{usedPercent:99,resetsAt:Math.round(now/1000+3600)},sevenDay:{usedPercent:40,resetsAt:Math.round(now/1000+86400*3)}}}};
+const conn=(id:string,providerId:string,label:string,extra:Partial<RouterConnection>={}):RouterConnection=>({id,label,providerId,status:'configured',models:specs[id]!.map(({id:model,name})=>({id:model,name})),...extra});
+/** Claude and Codex subscriptions, Gemini by API key (or by a subscription sign-in with gemini 'oauth'). */
+const three=(gemini='api-key')=>[conn(C,'anthropic','Claude a',{methodId:'oauth'}),conn(O,'openai-codex','Codex b',{methodId:'oauth'}),conn(G,'google','Gemini c',{methodId:gemini})];
+const parse=(value:unknown):Setting=>SubagentModels.parse(value);
+const always=()=>true;
+/** The balancer's own account rows (subscriptions first within a provider), with these connections out of quota or quarantined. */
+const balancerRows=(list:RouterConnection[],blocked:Record<string,'spent'|'quarantined'>={})=>{
+ const at=(item:RouterConnection):RouterConnection=>blocked[item.id]==='spent'?{...item,...spent}:blocked[item.id]==='quarantined'?{...item,health:{state:'quarantined',code:'provider_auth',reason:'test',since:new Date(now).toISOString(),until:new Date(now+600_000).toISOString()}}:item;
+ const live=list.map(at);
+ return availability((choice:Choice)=>accountWeights(candidatesOf(live,choice),{now,model:choice.model}));
+};
+
+describe('sub-agent model choice',()=>{
+ it('groups every provider\'s models by size, subscriptions first',()=>{
+  const list=three(),own=list[0]!;
+  const models=(tier:'light'|'standard'|'heavy')=>tierCandidates(list,tier,parse({}),own).map(item=>item.model);
+  expect(models('light')).toEqual(['claude-haiku-5-5','gpt-6-luna','gemini-3.5-flash-lite']);
+  // The tier table: GPT-6.2 Sol is standard (before Terra), GPT-6.3 Astra heavy; Gemini 3.1 Pro stays heavy for its generation.
+  expect(models('standard')).toEqual(['claude-sonnet-5-5','gpt-6.2-sol','gemini-3.8-flash']);
+  expect(models('heavy')).toEqual(['claude-opus-5-5','gpt-6.3-astra','gemini-3.1-pro-preview']);
+  expect(tierCandidates(list,'light',parse({}),own).map(item=>item.billing)).toEqual(['subscription','subscription','api']);
+ });
+
+ it('spreads consecutive children over the subscriptions only, fewest working first, and skips those that cannot serve',()=>{
+  const list=three(),own=list[0]!,rotation=new Map<string,number>();
+  const pick=(open:(item:Candidate)=>boolean=always,load=new Map<string,number>())=>pickChildModel(list,{own,tier:'light',setting:parse({}),open,load,rotation})!;
+  const models=Array.from({length:4},()=>pick()).map(item=>item.binding.model);
+  // Gemini is an API key: never picked while a subscription can serve.
+  expect(models).toEqual(['claude-haiku-5-5','gpt-6-luna','claude-haiku-5-5','gpt-6-luna']);
+  expect(pick(always,new Map([['anthropic',2],['openai-codex',1]]))).toMatchObject({binding:{model:'gpt-6-luna'},billing:'subscription'});
+  // A subscription provider out of quota or quarantined is skipped while another subscription can serve — still not the API key.
+  const blocked=(item:Candidate)=>item.connectionId!==O;
+  expect(new Set(Array.from({length:4},()=>pick(blocked).binding.model))).toEqual(new Set(['claude-haiku-5-5']));
+  // Nothing can serve: still a subscription candidate (the balancer then reports the soonest recovery), not the API key.
+  expect(pick(()=>false).binding.model).toMatch(/haiku|luna/);
+ });
+
+ it('spreads over all three when all three are subscriptions',()=>{
+  const list=three('oauth'),own=list[0]!,rotation=new Map<string,number>();
+  const pick=()=>pickChildModel(list,{own,tier:'light',setting:parse({}),open:always,load:new Map(),rotation})!.binding.model;
+  expect([pick(),pick(),pick(),pick()]).toEqual(['claude-haiku-5-5','gpt-6-luna','gemini-3.5-flash-lite','claude-haiku-5-5']);
+ });
+
+ it('falls back to the API key only when every subscription candidate is spent or quarantined, and says why',()=>{
+  const list=three(),own=list[0]!;
+  const pick=(blocked:Record<string,'spent'|'quarantined'>)=>{const {open,why}=balancerRows(list,blocked);return pickChildModel(list,{own,tier:'standard',setting:parse({}),open,why,load:new Map(),rotation:new Map()})!;};
+  expect(pick({[C]:'spent'})).toMatchObject({binding:{connectionId:O,model:'gpt-6.2-sol'},billing:'subscription'});
+  const both=pick({[C]:'spent',[O]:'spent'});
+  expect(both).toMatchObject({binding:{connectionId:G,model:'gemini-3.8-flash'},billing:'api'});
+  expect(billingNote(both)).toBe('API 대체 — 구독 후보 쿼터 소진 (Claude 한도 소진, Codex 한도 소진) → API');
+  const mixed=pick({[C]:'spent',[O]:'quarantined'});
+  expect(mixed.billing).toBe('api');
+  expect(mixed.fallback).toBe('구독 후보 모두 사용 불가 (Claude 한도 소진, Codex 오류 격리)');
+  // No subscription offers the tier at all: the API key, with that reason.
+  const geminiOnly=[conn(G,'google','Gemini c',{methodId:'api-key'})];
+  expect(billingNote(pickChildModel(geminiOnly,{tier:'light',setting:parse({}),open:always,load:new Map(),rotation:new Map()})!)).toBe('API 대체 — 이 등급 모델을 내는 구독 연결 없음 → API');
+ });
+
+ it('uses a provider\'s subscription before its own API key (the balancer\'s rule), and the key when the subscription is spent',()=>{
+  const list=[conn(C,'anthropic','Claude sub',{methodId:'oauth'}),conn(CK,'anthropic','Claude key',{methodId:'api-key'})];
+  const pick=(blocked:Record<string,'spent'>={},model?:string)=>{const {open,why}=balancerRows(list,blocked);return pickChildModel(list,{tier:'light',...model?{model}:{},setting:parse({}),open,why,load:new Map(),rotation:new Map()})!;};
+  expect(pick()).toMatchObject({binding:{connectionId:C,model:'claude-haiku-5-5'},billing:'subscription'});
+  expect(pick({[C]:'spent'})).toMatchObject({binding:{connectionId:CK,model:'claude-haiku-5-5'},billing:'api',fallback:'구독 후보 쿼터 소진 (Claude 한도 소진)'});
+  // A model the main agent names: the subscription connection offering it first, the API key only when it cannot serve.
+  expect(pick({},'claude-opus-5-5')).toMatchObject({binding:{connectionId:C,model:'claude-opus-5-5'},billing:'subscription',named:true});
+  expect(pick({[C]:'spent'},'claude-opus-5-5')).toMatchObject({binding:{connectionId:CK},billing:'api',named:true});
+ });
+
+ it('treats API keys as ordinary candidates with api "mix" and never uses them with api "never"',()=>{
+  const list=three(),own=list[0]!;
+  const mix=parse({api:'mix'}),never=parse({api:'never'}),rotation=new Map<string,number>();
+  const picks=Array.from({length:3},()=>pickChildModel(list,{own,tier:'light',setting:mix,open:always,load:new Map(),rotation})!);
+  expect(picks.map(item=>item.binding.model)).toEqual(['claude-haiku-5-5','gpt-6-luna','gemini-3.5-flash-lite']);
+  expect(billingNote(picks[2]!)).toBe('API');
+  // never: even with both subscriptions blocked the child stays on a subscription; a model only an API key offers is refused.
+  expect(tierCandidates(list,'light',never,own).map(item=>item.model)).toEqual(['claude-haiku-5-5','gpt-6-luna']);
+  expect(pickChildModel(list,{own,tier:'light',setting:never,open:()=>false,load:new Map(),rotation:new Map()})!.billing).toBe('subscription');
+  expect(()=>pickChildModel(list,{own,tier:'light',model:'gemini:flash',setting:never,open:always,load:new Map(),rotation:new Map()})).toThrow(/API key/);
+  expect(pickChildModel([conn(G,'google','Gemini c',{methodId:'api-key'})],{tier:'light',setting:never,open:always,load:new Map(),rotation:new Map()})).toBeNull();
+ });
+
+ it('resolves the names and aliases the main agent uses',()=>{
+  const list=three(),own=list[0]!,groups=groupProviders(list,{first:'anthropic'});
+  const first=(name:string)=>resolveModelName(groups,name,own)[0]?.model;
+  expect(first('claude:haiku')).toBe('claude-haiku-5-5');
+  expect(first('openai:luna')).toBe('gpt-6-luna');
+  expect(first('openai:mini')).toBe('gpt-5.4-mini');
+  expect(first('gemini:flash')).toBe('gemini-3.8-flash');
+  expect(first('gemini:flash-lite')).toBe('gemini-3.5-flash-lite');
+  expect(first('gemini:light')).toBe('gemini-3.5-flash-lite');
+  expect(first('codex:heavy')).toBe('gpt-6.3-astra');
+  expect(first('codex:standard')).toBe('gpt-6.2-sol');
+  expect(first('codex/gpt-6.1-terra')).toBe('gpt-6.1-terra');
+  expect(first('gemini-3.1-pro-preview')).toBe('gemini-3.1-pro-preview');
+  expect(first('sonnet')).toBe('claude-sonnet-5-5');
+  expect(first('terra')).toBe('gpt-6.1-terra');
+  expect(resolveModelName(groups,'muse:spark',own)).toEqual([]);
+  expect(()=>pickChildModel(list,{own,tier:'standard',model:'muse:spark',setting:parse({}),open:always,load:new Map(),rotation:new Map()})).toThrow(/No connected model matches/);
+  // The named model keeps its own tier.
+  expect(pickChildModel(list,{own,tier:'standard',model:'openai:luna',setting:parse({}),open:always,load:new Map(),rotation:new Map()})).toMatchObject({binding:{connectionId:O,model:'gpt-6-luna'},tier:'light',named:true,billing:'subscription'});
+  // Named on an API key only: used, and the reply says it is the API fallback.
+  const gemini=pickChildModel(list,{own,tier:'standard',model:'gemini:flash',setting:parse({}),open:always,load:new Map(),rotation:new Map()})!;
+  expect(billingNote(gemini)).toBe('API 대체 — 이 모델을 내는 구독 연결 없음 → API');
+ });
+
+ it('follows the owner\'s candidates, order and exclusions',()=>{
+  const list=three(),own=list[0]!;
+  // Default (api fallback): the owner's order within each layer, the subscriptions first.
+  const ordered=parse({mode:'ordered',light:['gemini:flash-lite','claude:haiku']});
+  expect(tierCandidates(list,'light',ordered,own).map(item=>item.model)).toEqual(['claude-haiku-5-5','gemini-3.5-flash-lite']);
+  expect(pickChildModel(list,{own,tier:'light',setting:ordered,open:always,load:new Map(),rotation:new Map()})!.binding.model).toBe('claude-haiku-5-5');
+  expect(pickChildModel(list,{own,tier:'light',setting:ordered,open:item=>item.connectionId!==C,load:new Map(),rotation:new Map()})!.binding.model).toBe('gemini-3.5-flash-lite');
+  // api mix: the owner's order as written, API key included.
+  const mixed=parse({mode:'ordered',api:'mix',light:['gemini:flash-lite','claude:haiku']});
+  expect(tierCandidates(list,'light',mixed,own).map(item=>item.model)).toEqual(['gemini-3.5-flash-lite','claude-haiku-5-5']);
+  expect(pickChildModel(list,{own,tier:'light',setting:mixed,open:always,load:new Map(),rotation:new Map()})!.binding.model).toBe('gemini-3.5-flash-lite');
+  expect(tierCandidates(list,'heavy',parse({exclude:['google','openai:astra']}),own).map(item=>item.model)).toEqual(['claude-opus-5-5']);
+  expect(tierCandidates(list,'light',parse({exclude:['gpt-6-luna']}),own).map(item=>item.model)).toEqual(['claude-haiku-5-5','gemini-3.5-flash-lite']);
+  expect(()=>pickChildModel(list,{own,tier:'light',model:'gemini:flash',setting:parse({exclude:['gemini']}),open:always,load:new Map(),rotation:new Map()})).toThrow(/excluded/);
+  // parent: the old rule, the parent's provider only.
+  expect(tierCandidates(list,'standard',parse({mode:'parent'}),list[1]).map(item=>item.model)).toEqual(['gpt-6.2-sol']);
+ });
+
+ it('is one settings row: auto, parent, ordered or a JSON object',async()=>{
+  const files=new Map<string,string>();
+  const store={get:async(name:string)=>files.get(name),set:async(name:string,value:string)=>{files.set(name,value);}};
+  const [row]=subagentModelSettingRows(store);
+  expect(row!.key).toBe('agent.subagentModels');
+  expect(row!.description).toContain('docs/model-tiers.md');
+  expect(await row!.read()).toBe('auto');
+  expect(row!.parse('parent')).toMatchObject({mode:'parent',api:'fallback'});
+  const value=row!.parse('{"light":["claude:haiku","openai:luna"],"exclude":["google"]}');
+  await row!.write(value);
+  expect(await row!.read()).toMatchObject({mode:'spread',api:'fallback',light:['claude:haiku','openai:luna'],exclude:['google']});
+  await row!.write(row!.parse('{"api":"never"}'));
+  expect(await row!.read()).toMatchObject({api:'never'});
+  expect(()=>row!.parse('{"api":"sometimes"}')).toThrow(/형식/);
+  expect(()=>row!.parse('{"light":"haiku"}')).toThrow(/형식/);
+  expect(()=>row!.parse('whatever')).toThrow();
+  await row!.write(row!.parse('auto'));
+  expect(await row!.read()).toBe('auto');
+ });
+});
+
+describe('the model tier table',()=>{
+ it('decides the tier of the models it lists, the name rule only the others',()=>{
+  const tier=(id:string)=>tierOf({id});
+  expect(['gpt-6.3-astra','claude-opus-5-5','claude-fable-5-2','gemini-4-carbon','gemini-4-neon'].map(tier)).toEqual(['heavy','heavy','heavy','heavy','heavy']);
+  expect(['gpt-6.2-sol','gpt-6.1-terra','claude-sonnet-5-5','gemini-4-hydrogen','gemini-3.8-flash'].map(tier)).toEqual(['standard','standard','standard','standard','standard']);
+  expect(['gpt-6-luna','claude-haiku-5-5','gemini-3.5-flash-lite'].map(tier)).toEqual(['light','light','light']);
+  // Ids as providers report them: dated snapshots, "models/" prefixes, Bedrock ids.
+  expect(tierEntry({id:'claude-opus-5-5-20260922'})?.id).toBe('claude-opus-5-5');
+  expect(tier('models/gemini-3.5-flash-lite')).toBe('light');
+  expect(tier('global.anthropic.claude-opus-5-5')).toBe('heavy');
+  // Deprecated and non-chat models are never picked by tier.
+  expect(tier('gemini-4-argon')).toBeNull();
+  expect(tier('gemini-3.8-flash-tts')).toBeNull();
+  expect(tier('gemini-3.8-flash-lite-tts')).toBeNull();
+  // Not in the table: the name rule (in step with the table).
+  expect(tierEntry({id:'gpt-7-sol'})).toBeUndefined();
+  expect(['gpt-7-sol','gpt-7-astra','claude-haiku-6','gemini-5-neon','gemini-5-hydrogen'].map(tier)).toEqual(['standard','heavy','light','heavy','standard']);
+ });
+
+ it('orders a tier by the table (capability for the price), a newer unlisted model first',()=>{
+  const ids=(list:string[])=>rankTierModels(list.map(id=>({id}))).map(model=>model.id);
+  expect(ids(['claude-opus-5','claude-fable-5-2','claude-opus-5-5'])).toEqual(['claude-opus-5-5','claude-fable-5-2','claude-opus-5']);
+  expect(ids(['claude-opus-5-5','claude-opus-6'])).toEqual(['claude-opus-6','claude-opus-5-5']);
+  expect(ids(['claude-opus-3','claude-opus-5-5'])).toEqual(['claude-opus-5-5','claude-opus-3']);
+  // The main model's tier mapping (/model, orchestrator.mainTier) and retries use the same order.
+  const codex=conn(O,'openai-codex','Codex b',{methodId:'oauth'});
+  expect(pickTierModel([codex],codex,'heavy')?.model).toBe('gpt-6.3-astra');
+  expect(pickTierModel([codex],codex,'standard')?.model).toBe('gpt-6.2-sol');
+  expect(pickTierModel([codex],codex,'light')?.model).toBe('gpt-6-luna');
+ });
+
+ it('lists every row with a tier, a score, a source and no guessed price',()=>{
+  for(const row of modelTiers){
+   expect(row.score,row.id).toBeGreaterThanOrEqual(0);
+   expect(row.score,row.id).toBeLessThanOrEqual(100);
+   expect(row.basis.length,row.id).toBeGreaterThan(3);
+   if(row.price)expect(row.cost,row.id).toBe(Math.round(row.price.output/10*100)/100);
+  }
+  expect(new Set(modelTiers.map(row=>row.id)).size).toBe(modelTiers.length);
+ });
+});
+
+describe('sub-agents on other providers',()=>{
+ let f:IntegrationFixture,workspace:string;
+ const services:NativeAgentService[]=[];
+ beforeEach(async()=>{f=await integrationFixture();workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});},60000);
+ afterEach(async()=>{for(const service of services.splice(0))await service.close();await f?.close();},60000);
+ const isChild=(request:ModelStreamRequest)=>systemPromptOf(request).includes('agent started by AgentOS Agent');
+
+ async function make(spawns:Record<string,unknown>[],accounts:RouterConnection[]=three()){
+  const served:{connectionId:string;model:string}[]=[];
+  let current={connectionId:'',model:''};
+  const decide=(request:ModelStreamRequest):Turn=>{
+   if(isChild(request))return {text:'done on '+current.model};
+   const results=toolResults(request);
+   if(!results.length)return {tools:spawns.map(args=>({name:'spawn_agent',args:{role:'task',...args}}))};
+   if(!results.some(item=>item.name==='wait_agent')){
+    const ids=results.filter(item=>item.name==='spawn_agent').map(item=>/agent ([0-9a-f-]{36})/.exec(item.text)?.[1]).filter(Boolean);
+    return {tools:[{name:'wait_agent',args:{runIds:ids,timeoutMs:20000}},{name:'list_agents',args:{}}]};
+   }
+   return {text:results.filter(item=>item.name==='spawn_agent'||item.name==='list_agents').map(item=>item.text).join('\n')};
+  };
+  const base=scriptedModel(decide,Object.values(specs).flat());
+  const api:NativeModels={
+   connections:async()=>({items:accounts}),
+   models:async id=>({items:specs[id]??[]}),
+   usage:async()=>({}),
+   async *streamApproved(connectionId,modelId,request,authority,limit){
+    current={connectionId,model:modelId};
+    if(!systemPromptOf(request).startsWith('You write the title'))served.push(current);
+    yield* base.api.streamApproved(connectionId,modelId,request,authority,limit);
+   },
+  };
+  const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:api,store:f.store,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});}});
+  services.push(service);await service.start();
+  await service.updateConfig({enabled:true,connectionId:C,model:'claude-opus-5-5',restrictToWorkspace:false});
+  const session=await service.createSession({});
+  const accepted=await service.submit(session.id,{message:'나눠서 해 줘',idempotencyKey:'s1'});
+  const result=await service.completion(accepted.runId,AbortSignal.timeout(30_000));
+  const detail=await service.detail(session.id);
+  const started=detail.events.filter(event=>event.type==='run.started'&&event.runId!==accepted.runId).map(event=>event.payload as {model:string;provider:string;effort?:string;tier?:string});
+  return {result,served,started};
+ }
+
+ it('starts light children on the two subscriptions, not on the API key, and says so',async()=>{
+  const {result,started}=await make([{task:'하나'},{task:'둘'},{task:'셋'}].map(args=>({...args,tier:'light'})));
+  expect(result.state).toBe('succeeded');
+  expect(new Set(started.map(item=>item.provider+'/'+item.model))).toEqual(new Set(['anthropic/claude-haiku-5-5','openai-codex/gpt-6-luna']));
+  expect(started.every(item=>item.tier==='light'&&item.effort==='low')).toBe(true);
+  expect(result.finalText).toMatch(/on gpt-6-luna \(Codex, 구독, light, effort low/);
+  // list_agents shows what each child ran on and how it is billed.
+  expect(result.finalText).toMatch(/\[claude-haiku-5-5[^\]]*구독\]/);
+ });
+
+ it('starts three light children on three providers when all three are subscriptions',async()=>{
+  const {result,started}=await make([{task:'하나'},{task:'둘'},{task:'셋'}].map(args=>({...args,tier:'light'})),three('oauth'));
+  expect(result.state).toBe('succeeded');
+  expect(started.map(item=>item.provider+'/'+item.model).sort()).toEqual(['anthropic/claude-haiku-5-5','google/gemini-3.5-flash-lite','openai-codex/gpt-6-luna']);
+  expect(result.finalText).toMatch(/\[gemini-3\.5-flash-lite[^\]]*\]/);
+ });
+
+ it('runs a named model with the effort fitted to it, and leaves out a provider out of quota',async()=>{
+  const named=await make([{task:'조사',model:'gemini:flash',effort:'xhigh'}]);
+  expect(named.started).toEqual([expect.objectContaining({provider:'google',model:'gemini-3.8-flash',effort:'high',tier:'standard'})]);
+  expect(named.result.finalText).toContain('xhigh is not supported by this model');
+  expect(named.result.finalText).toContain('API 대체 — 이 모델을 내는 구독 연결 없음 → API');
+  for(const service of services.splice(0))await service.close();
+  const accounts=three();accounts[1]={...accounts[1]!,...spent};
+  const busy=await make([{task:'a',tier:'heavy'},{task:'b',tier:'heavy'},{task:'c',tier:'heavy'}],accounts);
+  expect(busy.started.map(item=>item.model)).not.toContain('gpt-6.3-astra');
+  // Codex is spent but Claude's subscription can serve: the Gemini API key is not used.
+  expect(new Set(busy.started.map(item=>item.provider))).toEqual(new Set(['anthropic']));
+ });
+
+ it('moves children to the API key when both subscriptions are spent, with the reason',async()=>{
+  const accounts=three();accounts[0]={...accounts[0]!,...spent};accounts[1]={...accounts[1]!,...spent};
+  const {result,started}=await make([{task:'a',tier:'standard'}],accounts);
+  expect(started).toEqual([expect.objectContaining({provider:'google',model:'gemini-3.8-flash'})]);
+  expect(result.finalText).toContain('API 대체 — 구독 후보 쿼터 소진 (Claude 한도 소진, Codex 한도 소진) → API');
+  expect(result.finalText).toMatch(/\[gemini-3\.8-flash[^\]]*API 대체[^\]]*\]/);
+ });
+});

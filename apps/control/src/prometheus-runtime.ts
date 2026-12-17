@@ -126,10 +126,24 @@ export async function installCollector(paths:CollectorPaths,kind:CollectorKind,o
 // ---- Settings and config -----------------------------------------------------------------------------------------------------
 export interface CollectorSettings {enabled:boolean;scrapeIntervalSec:number;retentionDays:number;maxMB:number;memoryLimitMB:number;prometheusPort:number;exporterPort:number}
 /**
- * Defaults: off (see docs/metrics-collector.md — it downloads ~115 MB and keeps two more processes resident); when on, 15 s scrapes,
- * 15 days or 2 GB of TSDB (whichever is reached first) and a 256 MiB soft memory limit for Prometheus.
+ * Defaults (docs/metrics-collector.md §2): **on** since 0.1.28 — the 작업 관리자 draws every resource graph and its history from
+ * Prometheus (the built-in SQLite history was retired). Measured on an 8 GB M1 (0.1.19): Prometheus ~44 MB and node_exporter ~20 MB
+ * resident, the TSDB grows ~2 MB/hour. node_exporter is scraped every 5 s so the live graphs move like a task manager's (AgentOS and
+ * Prometheus itself at most every 15 s); 15 days or 2 GB of TSDB (whichever is reached first); a 256 MiB soft memory limit.
+ * Off by default where it cannot see the real host or must not download: the Docker image (AGENTOS_EDITION=container: node_exporter
+ * would see the container) and AGENTOS_METRICS_COLLECTOR=off (the test suite, managed installs). The owner can still switch it on.
  */
-export const collectorDefaults:CollectorSettings={enabled:false,scrapeIntervalSec:15,retentionDays:15,maxMB:2048,memoryLimitMB:256,prometheusPort:39090,exporterPort:39100};
+export function collectorDefaultEnabled(env:NodeJS.ProcessEnv=process.env):boolean{
+ if(env.AGENTOS_EDITION?.trim().toLowerCase()==='container')return false;
+ return !/^(off|0|false|no)$/i.test(env.AGENTOS_METRICS_COLLECTOR?.trim()??'');
+}
+export function collectorDefaultsFor(env:NodeJS.ProcessEnv=process.env):CollectorSettings{
+ return {enabled:collectorDefaultEnabled(env),scrapeIntervalSec:5,retentionDays:15,maxMB:2048,memoryLimitMB:256,prometheusPort:39090,exporterPort:39100};
+}
+/** The defaults for this process's environment (read at import; readCollectorSettings re-reads the environment on every call). */
+export const collectorDefaults:CollectorSettings=collectorDefaultsFor();
+/** The scrape interval of AgentOS and Prometheus itself: AgentOS caches its snapshot for 15 s, Prometheus's own series need no more. */
+export const slowJobInterval=(interval:number)=>Math.max(15,interval);
 
 /** prometheus.yml (JSON is YAML): node_exporter, AgentOS /metrics with the scrape token from its credentials file, Prometheus itself. */
 export function renderPrometheusConfig(input:{settings:CollectorSettings;controlPort:number;tokenFile:string}):string{
@@ -140,8 +154,9 @@ export function renderPrometheusConfig(input:{settings:CollectorSettings;control
   scrape_configs:[
    {job_name:'node',static_configs:target(input.settings.exporterPort)},
    // AgentOS caches its snapshot for 15 s; a shorter interval only repeats values.
-   {job_name:'agentos',metrics_path:'/metrics',scrape_interval:Math.max(15,interval)+'s',scrape_timeout:Math.min(10,Math.max(15,interval))+'s',authorization:{type:'Bearer',credentials_file:input.tokenFile},static_configs:target(input.controlPort)},
-   {job_name:'prometheus',static_configs:target(input.settings.prometheusPort)},
+   {job_name:'agentos',metrics_path:'/metrics',scrape_interval:slowJobInterval(interval)+'s',scrape_timeout:Math.min(10,slowJobInterval(interval))+'s',authorization:{type:'Bearer',credentials_file:input.tokenFile},static_configs:target(input.controlPort)},
+   // Prometheus's own ~800 series change slowly; scraping them as often as the host would triple their storage for nothing.
+   {job_name:'prometheus',scrape_interval:slowJobInterval(interval)+'s',scrape_timeout:Math.min(10,slowJobInterval(interval))+'s',static_configs:target(input.settings.prometheusPort)},
   ],
  };
  return '# Written by AgentOS (prometheus-service.ts); changes are overwritten. Bound to 127.0.0.1 only.\n'+JSON.stringify(config,null,2)+'\n';

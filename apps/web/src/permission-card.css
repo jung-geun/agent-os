@@ -42,3 +42,46 @@
 :where([data-color-scheme="dark"]) .perm-card-menu{border-color:#3a434d;background:#22272d}
 :where([data-color-scheme="dark"]) .perm-card-menu button:hover,:where([data-color-scheme="dark"]) .perm-card-menu button:focus-visible{background:#2c3540}
 :where([data-color-scheme="dark"]) .perm-card-menu small{color:#9aa4ae}
+
+/* A settled card (answered or closed): one line, read only behind 펼치기 (permission-card.tsx cardVerdict). */
+.perm-card-done,.perm-card-bundle{min-width:0;margin:0;border:1px solid #dde3ea;border-radius:8px;background:#f7f9fb;color:#33475b;font-size:12.5px}
+.perm-card-done>summary,.perm-card-bundle>summary{display:flex;align-items:center;gap:8px;min-width:0;min-height:30px;padding:3px 10px;cursor:pointer;list-style:none}
+.perm-card-done>summary::-webkit-details-marker,.perm-card-bundle>summary::-webkit-details-marker{display:none}
+.perm-card-done>summary:hover,.perm-card-bundle>summary:hover{background:#eef2f6;border-radius:8px}
+.perm-card-done>summary:focus-visible,.perm-card-bundle>summary:focus-visible{outline:2px solid #1266dc;outline-offset:1px;border-radius:8px}
+.perm-card-done-tool{flex:none;font-weight:600}
+.perm-card-done-verdict{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.perm-card-done[data-tone="allow"] .perm-card-done-verdict{color:#17653d}
+.perm-card-done[data-tone="refuse"] .perm-card-done-verdict{color:#a32630}
+.perm-card-done-more{flex:none;margin-left:auto;color:#4c5865;font-size:12px;white-space:nowrap}
+.perm-card-bundle small{color:#5f6b78;font-size:12px}
+.perm-card-when-open,.perm-card-done[open]>summary .perm-card-when-closed,.perm-card-bundle[open]>summary .perm-card-when-closed{display:none}
+.perm-card-done[open]>summary .perm-card-when-open,.perm-card-bundle[open]>summary .perm-card-when-open{display:inline}
+.perm-card-done-body,.perm-card-bundle-body{display:grid;gap:8px;min-width:0;padding:6px 10px 10px}
+.perm-card-bundle-body{padding:6px}
+.perm-card-done-question{margin:0;overflow-wrap:anywhere}
+.chat-tool-card{min-width:0;margin:2px 0 6px 24px}
+.chat-tool-confirm{flex:none;padding:0 6px;border-radius:999px;background:#e4f3ea;color:#17653d;font-size:11px;font-weight:700;white-space:nowrap}
+.chat-tool-confirm[data-tone="refuse"]{background:#fbe1e1;color:#8f1f1f}
+.chat-tool-confirm[data-tone="closed"],.chat-tool-confirm[data-tone="sending"]{background:#eceff3;color:#4c5865}
+.chat-tool-confirm[data-tone="waiting"]{background:#e4eefb;color:#0d4fae}
+@media (max-width:1024px){
+ .perm-card-done>summary{flex-wrap:wrap;row-gap:0}
+ .perm-card-done-verdict{flex-basis:100%;order:3;white-space:normal}
+ .chat-tool-card{margin-left:8px}
+}
+:where([data-color-scheme="dark"]) .perm-card-done,:where([data-color-scheme="dark"]) .perm-card-bundle{border-color:#3a434d;background:#1f242a;color:#cdd5dd}
+:where([data-color-scheme="dark"]) .perm-card-done>summary:hover,:where([data-color-scheme="dark"]) .perm-card-bundle>summary:hover{background:#2a3038}
+:where([data-color-scheme="dark"]) .perm-card-done[data-tone="allow"] .perm-card-done-verdict{color:#6fd49b}
+:where([data-color-scheme="dark"]) .perm-card-done[data-tone="refuse"] .perm-card-done-verdict{color:#ff8a8f}
+:where([data-color-scheme="dark"]) .perm-card-done-more,:where([data-color-scheme="dark"]) .perm-card-bundle small{color:#9aa4ae}
+:where([data-color-scheme="dark"]) .chat-tool-confirm{background:#173a27;color:#6fd49b}
+:where([data-color-scheme="dark"]) .chat-tool-confirm[data-tone="refuse"]{background:#4a2326;color:#ff8a8f}
+:where([data-color-scheme="dark"]) .chat-tool-confirm[data-tone="closed"],:where([data-color-scheme="dark"]) .chat-tool-confirm[data-tone="sending"]{background:#2a3038;color:#b6c0ca}
+:where([data-color-scheme="dark"]) .chat-tool-confirm[data-tone="waiting"]{background:#1d3252;color:#9cc4ff}
+.chat-work-cards{color:#0d4fae}
+:where([data-color-scheme="dark"]) .chat-work-cards{color:#9cc4ff}
+:where([data-color-scheme="dark"]) .perm-card.chat-ask{border-color:#3a434d;background:#1f242a;color:#e3e8ed}
+:where([data-color-scheme="dark"]) .perm-card.chat-ask[data-open]{border-color:#3d6fb0;background:#1b2530;box-shadow:0 0 0 3px #3d8bfd22}
+:where([data-color-scheme="dark"]) .perm-card .chat-ask-live{color:#b6c0ca}
+:where([data-color-scheme="dark"]) .perm-card .chat-ask-kind{color:#8ab8ff}

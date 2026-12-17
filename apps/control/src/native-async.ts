@@ -135,6 +135,12 @@ export class AsyncQuestions {
   return kept.filter(ask=>ask.state==='waiting');
  }
  get(sessionId:string,id:string){return (this.#bySession.get(sessionId)??[]).find(ask=>ask.id===id);}
+ /** Questions waiting for an answer in this process, every conversation (agentos_status); confirmation cards counted apart. */
+ counts():{questions:number;confirmCards:number}{
+  let questions=0,confirmCards=0;
+  for(const sessionId of [...this.#bySession.keys()])for(const ask of this.open(sessionId)){if(isConfirmCard(ask.question))confirmCards++;else questions++;}
+  return {questions,confirmCards};
+ }
  /** A new open question; the same question text already waiting is returned instead (one card, one match). Null when the limit is reached. */
  add(input:Omit<AsyncAsk,'id'|'askedAt'|'state'|'waiters'>):{ask:AsyncAsk;created:boolean}|null{
   const open=this.open(input.sessionId),same=open.find(ask=>ask.question.question.trim()===input.question.question.trim());

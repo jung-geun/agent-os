@@ -1,12 +1,17 @@
 # 백그라운드 지표 수집기 (Prometheus + node_exporter)
 
-AgentOS can run a real **Prometheus** server and **node_exporter** in the background, collect OS metrics and AgentOS's own
-`GET /metrics`, and show them in the 작업 관리자 (**모니터**: the collector's state; **기록**: PromQL charts). When the collector is
-off or not answering, 기록 shows the built-in metrics history (`metrics-history.ts`, SQLite) as before.
+AgentOS runs a real **Prometheus** server and **node_exporter** in the background (on by default since 0.1.28), collects OS metrics
+and AgentOS's own `GET /metrics`, and draws **every resource graph of the 작업 관리자** from it: the graph strip above the process
+table, the 모니터 (Windows 작업 관리자 > 성능 layout) and 기록 (1 hour – 7 days), plus 사용량 통계 > 기록. The built-in SQLite history
+(`metrics-history.ts`) is **retired**: it no longer records unless the owner sets `metrics.history.enabled` again, and nothing reads
+it. Without a queryable Prometheus (switched off, still downloading, failed, Docker image) the graphs fall back to Control's live
+samples kept in browser memory only — no history, with a notice and a switch to turn the collector on.
 
 Code: `apps/control/src/prometheus-runtime.ts` (install, config, processes), `apps/control/src/prometheus-service.ts` (reconcile
-loop, settings rows, owner-only PromQL proxy), `apps/web/src/task-manager-prometheus.tsx` (panel and charts),
-`packages/contracts/src/metrics-collector.ts` (view types). Tests: `tests/integration/metrics-collector.test.ts`.
+loop, settings rows, owner-only PromQL proxy), `apps/web/src/task-manager-promql.ts` (the live PromQL and parsers),
+`apps/web/src/task-manager-live.tsx` (Prometheus range queries or the live fallback), `apps/web/src/task-manager-perf*.ts(x)` (graph
+strip, 모니터), `apps/web/src/task-manager-prometheus.tsx` (collector panel and 기록 charts), `packages/contracts/src/metrics-collector.ts`
+(view types). Tests: `metrics-collector.test.ts`, `task-manager-promql.test.ts`, `task-manager-ui.test.ts`.
 
 ## 1. Design
 
@@ -38,16 +43,18 @@ command line (a reused pid running something else does not count) — no gap in 
 keeps the data. The supervisor is not involved, so it does not clash with the generation structure.
 
 ### What is scraped (all on 127.0.0.1)
-- `node` — node_exporter (`--web.listen-address=127.0.0.1:39100`)
+- `node` — node_exporter (`--web.listen-address=127.0.0.1:39100`), every `scrapeIntervalSec` (5 s by default: the live graphs)
 - `agentos` — Control `GET /metrics` through the router port (`controlPort`, 4310), `Authorization: Bearer` from `credentials_file`;
   at least every 15 s (Control caches its snapshot for 15 s)
-- `prometheus` — itself (`127.0.0.1:39090`)
+- `prometheus` — itself (`127.0.0.1:39090`), at least every 15 s (its ~800 series change slowly)
 
 What node_exporter cannot give on macOS is exported by AgentOS from host-sensors and collected next to it: `agentos_gpu_usage_ratio`,
 `agentos_power_watts`, `agentos_memory_pressure_level`, `agentos_memory_breakdown_bytes{kind}`, `agentos_memory_used_bytes`,
 network rates, and the busiest processes by name (`agentos_host_process_cpu_percent{process}`,
-`agentos_host_process_resident_bytes{process}`, top 10 each, names through `safeLabel`) and `agentos_host_processes`. The built-in
-SQLite history does not record the per-process families (name churn).
+`agentos_host_process_resident_bytes{process}`, top 10 each, names through `safeLabel`) and `agentos_host_processes`. Since 0.1.28
+`/metrics` also carries the agent-activity families the SQLite history used to compute (runs by role/channel and state, queue,
+sub-agents, active sessions, run states, API-equivalent cost, first-token time, model errors by kind, project cost, AgentOS process
+CPU/RSS), so Prometheus records them.
 
 ### Security
 - Only loopback listeners; no `--web.enable-lifecycle`/`--web.enable-admin-api`.
@@ -64,8 +71,8 @@ SQLite history does not record the per-process families (name churn).
 
 | Key | Default | Who | Notes |
 |---|---|---|---|
-| `metrics.prometheus.enabled` | **false** | owner | turning on asks for confirmation (download ~115 MB, resident processes) |
-| `metrics.prometheus.scrapeIntervalSec` | 15 | manager | 5–300 |
+| `metrics.prometheus.enabled` | **true** (Docker image: false) | owner | turning on asks for confirmation (download ~115 MB, resident processes) |
+| `metrics.prometheus.scrapeIntervalSec` | **5** | manager | 5–300; node_exporter only (AgentOS and Prometheus ≥ 15 s) |
 | `metrics.prometheus.retentionDays` | 15 | manager | `--storage.tsdb.retention.time`; lowering asks |
 | `metrics.prometheus.maxMB` | 2048 | manager | `--storage.tsdb.retention.size`; whichever limit is reached first |
 | `metrics.prometheus.memoryLimitMB` | 256 | manager | `GOMEMLIMIT` of Prometheus (soft); node_exporter gets 64 MiB |
@@ -73,21 +80,39 @@ SQLite history does not record the per-process families (name churn).
 
 Changing retention, size, memory or ports restarts Prometheus (a few seconds without samples); the interval reloads it (SIGHUP).
 
-**Why off by default:** turning it on downloads ~115 MB from GitHub and keeps two more processes resident (Prometheus typically
-100–200 MB RSS with ~1–2k series, node_exporter ~20–30 MB) plus up to `maxMB` of disk. On 8 GB machines that
-is a noticeable share, and the built-in SQLite history already covers the basic charts at almost no cost. The owner turns it on with
-one switch in 작업 관리자 > 모니터 (or the setting); every limit above then applies.
+**Why on by default (0.1.28):** the owner asked for the task manager's graphs to come from exporter + Prometheus, not SQLite. Measured
+on the production 8 GB M1 (0.1.19): Prometheus 44 MB and node_exporter 20 MB resident; the TSDB grew 59 KB in 2 minutes at 15 s.
+With node_exporter at 5 s (~530 series) the head holds ~1.6k series and the disk grows roughly 4–6 MB/hour before compaction, far
+under the 2 GB cap. The first enable downloads ~115 MB in the background (the leader's reconcile loop; progress is shown in the
+작업 관리자). Off by default where it cannot help: the Docker image (`AGENTOS_EDITION=container`: node_exporter would see the
+container) and `AGENTOS_METRICS_COLLECTOR=off` (the test suite sets it so no test downloads anything).
+
+**Settings file:** `metrics-prometheus.json` stores only what the owner changed (`"v": 2`). Files written by ≤ 0.1.27 froze every
+default at the time; their `scrapeIntervalSec: 15` was the old default, so it is dropped and 5 s applies — on/off, retention, size,
+memory limit and ports stay as they were.
+
+### The retired SQLite history (`metrics.history.*`)
+Kept, not deleted: the four settings stay (marked 폐기), `GET /api/metrics/{series,query,history/status}` stay owner-only and read the
+old file if it exists, and `<home>/metrics/metrics.sqlite` is never removed by AgentOS (deleting recorded data is the owner's call).
+Recording is off by default; a pre-0.1.28 `enabled: true` no longer counts — the switch is now stored as `recording`, so only setting
+`metrics.history.enabled` again turns it back on. A new install never creates the file.
 
 ## 3. 작업 관리자
-- **모니터** — under the embedded resource monitor: "백그라운드 수집기 (Prometheus)" panel: on/off switch (asks first), state
-  (설치 중 with download progress / 시작 중 / 수집 중 / 오류 / 다른 세대가 관리 중), each process (PID, memory, port), targets
-  (OS · AgentOS · Prometheus, 정상/실패), storage (size / cap, retention, series, oldest sample).
-- **기록** — data source switch **Prometheus / 내장 기록**. Prometheus groups: 시스템 (CPU by mode, load, memory incl. the macOS
-  "app + wired + compressed" formula, memory pressure, disk usage per volume, disk I/O, network without loopback/virtual interfaces,
-  temperature where node_exporter has it, GPU and power from AgentOS), 프로세스 (CPU/memory top 8 over the period, AgentOS and collector
-  memory, process count), AgentOS (runs, tokens, requests, latency, tool calls, quota), 수집기 (up, scrape time, series, storage), and a
-  free PromQL box (`$__rate`, `$__range` placeholders). Periods 1h / 6h / 24h / 7d, live refresh every 30 s. If Prometheus is off or
-  does not answer, the built-in history is shown with the reason and the panel.
+- **CPU · 메모리 · 디스크 · 네트워크 · GPU tabs** — the graph strip on top (last minute, current value in large type; the tab's own
+  graph highlighted, a tile selects its tab), the process table below (one 28 px line per process, the command line ends in … with the
+  whole line in its tooltip; a column no process has a value for, e.g. 스레드 on macOS, is hidden).
+- **모니터** — Windows 작업 관리자 > 성능: on the left CPU, 메모리, 디스크 N (per physical disk), adapters (per interface), GPU, Neural
+  Engine, Docker VM with a sparkline and a one-line readout (`CPU 12% 3.2GHz`, `메모리 6.5/8 GB (81%)`, `디스크 0 (/) 3%`,
+  `네트워크 en0 S: 59 Kbps R: 61 Kbps`); on the right the selected one's graph (1 / 5 / 15 minutes, grid, top of scale) and figures:
+  CPU (usage, speed if known, processes, threads, uptime, logical processors, user/system, load, temperature, power, model; a
+  per-logical-processor grid from `node_cpu_seconds_total{cpu}`), memory (in use with compressed, available, swap, cached, wired,
+  pressure, composition bar, cache clean-up), disk (active time — macOS: read+write time, capped at 100% —, average response, read/write
+  speed, volumes with format), network (send/receive, adapter, IPv4/IPv6 from the interface, the public IP masked until shown), GPU,
+  Neural Engine (power and state; Apple publishes no utilisation), Docker VM budget. Narrow windows and phones: list → detail.
+- **기록** — Prometheus only: 시스템, 프로세스, 토큰·비용, 에이전트 활동, 도구, 수집기 and a free PromQL box (`$__rate`, `$__range`);
+  1h / 6h / 24h / 7d, refresh every 30 s; the collector panel (switch, state, processes, targets, storage) below. 사용량 통계 > 기록 shows
+  the same view opened on 토큰·비용.
+- Live graphs use `irate(…[max(20s, 4×scrape)])` so they move every scrape; history charts use `rate` over the step.
 
 ## 4. 실측 / 확인
 See the change report for the measurements of this version (download, scrape of all three targets, PromQL through the Control

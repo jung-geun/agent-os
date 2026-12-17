@@ -76,7 +76,7 @@ describe('allowTool role × risk',()=>{
   const shown=visibleTools(policies.guest,'guest',Object.keys(builtinToolRisk),{guestChatOnly:false});
   expect(shown).toContain('web_search');
   expect(shown).toContain('read_file');
-  for(const hidden of ['exec','write_file','memory_search','agentos_settings','spawn_agent','skill_read','list_agents','session_search','chat_history'])expect(shown).not.toContain(hidden);
+  for(const hidden of ['exec','write_file','memory_search','agentos_settings','agentos_status','spawn_agent','skill_read','list_agents','session_search','chat_history'])expect(shown).not.toContain(hidden);
  });
  it('member exec needs a sandbox; writes stay in the workspace',()=>{
   expect(allowTool(policies.member,'member','exec',{execIsolated:false}).allow).toBe(false);
@@ -141,7 +141,7 @@ describe('merge and settings schemas',()=>{
 });
 describe('built-in tool guard',()=>{
  const src=(file:string)=>readFileSync(new URL('../../apps/control/src/'+file,import.meta.url),'utf8');
- const files=['native-agent.ts','native-prompt.ts','native-agent-tools.ts','native-web-tools.ts','automation-tools.ts','chat-history.ts','activity-tool.ts','agentos-settings-tool.ts','remote-agents-tool.ts','remote-vm-tool.ts','native-title-tool.ts','native-worktree-tool.ts','agent-terminals-tool.ts','screen-overlay.ts','skill-workshop.ts','project-tools.ts'];
+ const files=['native-agent.ts','native-prompt.ts','native-agent-tools.ts','native-web-tools.ts','automation-tools.ts','chat-history.ts','activity-tool.ts','agentos-settings-tool.ts','agentos-status-tool.ts','remote-agents-tool.ts','remote-vm-tool.ts','native-title-tool.ts','native-worktree-tool.ts','agent-terminals-tool.ts','screen-overlay.ts','skill-workshop.ts','project-tools.ts'];
  const found=new Set<string>();
  for(const file of files){
   const text=src(file);

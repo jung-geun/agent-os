@@ -3,7 +3,7 @@ import {useQuery} from '@tanstack/react-query';
 import {NativeStats,nativeStatsRanges,nativeUsageSourceLabels,type NativeStatsRange,type NativeUsageBucket,type NativeUsageError,type NativeUsageErrorKind,type NativeUsageGroup,type NativeUsageRequest,type NativeUsageTotals} from '@agent-os/contracts/native-stats';
 import {api} from './api.ts';
 import {MacSegmented,MacSourceList,MacWindow} from './mac-app/index.ts';
-import {MetricsHistory} from './metrics-history.tsx';
+import {TaskManagerHistory} from './task-manager-prometheus.tsx';
 import {DesktopIcon} from './desktop-icons.tsx';
 import type {DesktopIconName} from './web-desktop-apps.ts';
 import './usage-stats.css';
@@ -266,7 +266,7 @@ export function UsageStatsPage(){
   {id:'history',title:'장기 추이',items:[{id:'history',label:'기록',icon:<DesktopIcon name="resource-monitor" size={16}/>}]},
  ]}/>;
  return <MacWindow title="사용량 통계" subtitle={sections.find(item=>item.key===section)?.label} toolbar={section==='history'?undefined:actions} sidebar={sidebar} sidebarLabel="통계 구역"><div className="usage-stats">
-  {section==='history'?<div className="usage-main"><MetricsHistory/></div>:<div className="usage-main" aria-busy={query.isFetching}>
+  {section==='history'?<div className="usage-main"><TaskManagerHistory initialGroup="tokens"/></div>:<div className="usage-main" aria-busy={query.isFetching}>
    <p className="usage-status-line" role="status">{stats?<>{rangeLabels[stats.range]} · {fullFormat.format(new Date(stats.from))} – {fullFormat.format(new Date(stats.to))} · {live?'15초마다 갱신':'자동 갱신 멈춤'}</>:query.isLoading?'사용량을 불러오는 중…':''}</p>
    {query.error&&<div className="usage-notice is-error" role="alert"><strong>사용량을 불러오지 못했습니다.</strong> {query.error.message}{stats?' 아래는 마지막으로 받은 값입니다.':''}</div>}
    {stats&&<>

@@ -17,10 +17,12 @@ import {metricsHistorySettingRows} from './metrics-history.ts';
 import {collectorHooks,prometheusSettingRows} from './prometheus-service.ts';
 import {workshopSettingRows} from './skill-workshop.ts';
 import {dreamSettingRows} from './agent-vault-dream.ts';
+import {agentVaultUpdateSettingRows} from './agent-vault-updater.ts';
 import {nextInputSettingRows} from './next-input.ts';
 import {activitySettingRows} from './activity.ts';
 import {toolOutputSettingRows} from './native-tool-output.ts';
 import {askWaitSettingRows} from './native-ask.ts';
+import {subagentModelSettingRows} from './native-subagent-models.ts';
 import {eagerToolsSettingRows} from './native-prompt.ts';
 import {permissionModeSettingRows} from './native-permission-mode.ts';
 import {terminalSettingRows} from './agent-terminals-tool.ts';
@@ -265,6 +267,7 @@ export class AgentOSSettings {
     write:async value=>writeConfig({fallbacks:value==='auto'?undefined:value as NativeFallbacks})},
    ...toolOutputSettingRows(this.deps.store),
    ...askWaitSettingRows(this.deps.store),
+   ...subagentModelSettingRows(this.deps.store),
    ...eagerToolsSettingRows(this.deps.store),
    ...permissionModeSettingRows(this.deps.store),
    ...terminalSettingRows(this.deps.store),
@@ -327,6 +330,7 @@ export class AgentOSSettings {
   list.push(...prometheusSettingRows(this.deps.store,()=>collectorHooks.poke()));
   list.push(...workshopSettingRows(this.deps.store));
   list.push(...dreamSettingRows(this.deps.store));
+  list.push(...agentVaultUpdateSettingRows(this.deps.store));
   list.push(...nextInputSettingRows(this.deps.store));
   list.push(...activitySettingRows(this.deps.store));
   list.push(...projectSettingRows(this.deps.store));

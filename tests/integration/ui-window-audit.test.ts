@@ -3,7 +3,7 @@ import {fileURLToPath} from 'node:url';
 import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
-import {answer,auditWindows} from './ui-window-audit-fixtures.ts';
+import {answer,auditWindows,type AuditWindow} from './ui-window-audit-fixtures.ts';
 
 /*
  * Design audit of every desktop window in a real browser. Each window is the real route tree with the real stylesheets inside a
@@ -33,14 +33,14 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
  {window:'task-console',kind:'inconsistent-title',reason:'The agent chat is a full-bleed messenger layout (thread list, conversation, composer): its 16px conversation title sits in a compact chat header, not a page header.'},
  {window:'task-console',kind:'inconsistent-heading',text:/^14px\/600$/,reason:'In a wide window the chat opens with the side panel view the owner left open (세션 정보 by default), titled in its compact 14px header.'},
  {window:'task-console',kind:'inconsistent-padding',reason:'The agent chat fills the whole window edge to edge; its panes carry their own inner padding.'},
- ...['tasks','sources','context','session','browser','settings','resume','resume-note','plus-menu','mode-menu','long'].flatMap(view=>[
+ ...['subagents','tasks','sources','context','session','browser','settings','resume','resume-note','card-open','card-done','plus-menu','mode-menu','long'].flatMap(view=>[
   {window:'task-console-'+view,kind:'inconsistent-title',reason:'The agent chat with one side panel view open: the same compact chat header as task-console.'},
   {window:'task-console-'+view,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel titles its one view (출처, 태스크, 컨텍스트, 세션 정보, 브라우저, 설정) in its compact 14px header, one step below the 16px conversation title.'},
   {window:'task-console-'+view,kind:'inconsistent-padding',reason:'The agent chat with a side panel view open fills the window edge to edge, like task-console.'},
  ]),
- ...['task-console-resume','task-console-resume-note'].map(window=>({window,kind:'inconsistent-button',text:/^3\dpx 13px r8px$/,reason:'"이어서 진행" is a compact action inside a chat message (like the chat\'s own 30–36px controls), not a page action button; the messenger layout has no page buttons it could match.'})),
+ ...['task-console-resume','task-console-resume-note','task-console-card-open','task-console-card-done'].map(window=>({window,kind:'inconsistent-button',text:/^3\dpx 13px r8px$/,reason:'"이어서 진행" is a compact action inside a chat message (like the chat\'s own 30–36px controls), not a page action button; the messenger layout has no page buttons it could match.'})),
  {window:'vault-search',kind:'inconsistent-secondary',text:/^36px 14px r5px$/,reason:'The search tab\'s first secondary button is the note reader\'s compact action strip (편집 · 덧붙이기 · 연결 보기, 36px); the window\'s own 42px 새로고침 moved into the mac-app toolbar as an icon button, so it no longer stands in for the window.'},
- {window:'resource-monitor-overview',kind:'inconsistent-heading',text:/^12px\//,reason:'The overview opens with metric tiles whose 12px captions (CPU, memory, disk…) label a number, like the menu bar widget; the 16px domain headings follow below.'},
+ ...['resource-monitor-overview','task-manager-monitor-memory','task-manager-monitor-disk','task-manager-monitor-network','task-manager-monitor-gpu','task-manager-monitor-npu','task-manager-monitor-compute','task-manager-monitor-cores','task-manager-fallback-monitor'].map(window=>({window,kind:'inconsistent-heading',text:/^22px\/600$/,reason:'The 모니터 is laid out like Windows 작업 관리자 > 성능: the selected resource (CPU, 메모리, 디스크 0 …) is the large 22px title of the detail pane, the way Windows names the graph it shows.'})),
 ];
 
 /** Runs in the page: every check over the window content, returning plain findings. */
@@ -189,7 +189,7 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(path:string,width:number,unmocked:Set<string>,errors:string[],mobile=false):Promise<Page>{
+ async function open(path:string,width:number,unmocked:Set<string>,errors:string[],mobile=false,override?:AuditWindow['answer']):Promise<Page>{
   const page=await browser.newPage({viewport:mobile?{width,height:mobileHeight(width)}:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
@@ -197,7 +197,7 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
    const request=route.request(),url=new URL(request.url()),method=request.method();
    // Live event streams: an open stream with no events (and a long retry) is the quiet steady state of a real install.
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
-   const reply=method==='GET'?answer(method,url.pathname,url.searchParams):null;
+   const reply=method==='GET'?override?.(method,url.pathname,url.searchParams)??answer(method,url.pathname,url.searchParams):null;
    if(!reply){unmocked.add(method+' '+url.pathname);return route.fulfill({status:method==='GET'?404:409,contentType:'application/json',body:JSON.stringify({error:{code:'audit_unmocked',message:'감사용 응답이 없습니다.'}})});}
    return route.fulfill({status:reply.status??200,contentType:'application/json',body:JSON.stringify(reply.body)});
   });
@@ -237,7 +237,7 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
    const unmocked=new Set<string>(),errors:string[]=[];
    let page:Page|undefined;
    try{
-    page=await open(spec.path,widths[0]!,unmocked,errors);
+    page=await open(spec.path,widths[0]!,unmocked,errors,false,spec.answer);
     await page.waitForTimeout(1200);
     if(spec.prepare)await spec.prepare(page);
     await page.evaluate(()=>{for(const node of document.querySelectorAll('#audit-content details'))node.setAttribute('open','');});
@@ -248,7 +248,7 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
     }
     if(mobileWidths.length){
      await page.close();
-     page=await open(spec.path,mobileWidths[0]!,unmocked,errors,true);
+     page=await open(spec.path,mobileWidths[0]!,unmocked,errors,true,spec.answer);
      await page.waitForTimeout(1200);
      if(spec.prepare)await spec.prepare(page);
      await page.evaluate(()=>{for(const node of document.querySelectorAll('#audit-content details'))node.setAttribute('open','');});

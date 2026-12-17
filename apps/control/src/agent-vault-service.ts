@@ -44,6 +44,14 @@ export function editMode(path:string):'replace'|'append'|null{
  return 'replace';
 }
 const emptyCounts=():AgentVaultCounts=>({knowledge:0,log:0,worktree:0,handoff:0,documents:0});
+/** The `embedding` block of the skill's `stats` (provider, model, endpoint, how many active knowledge memories have a vector), or null. */
+export function embeddingOf(value:unknown):NonNullable<AgentVaultStatus['embedding']>|null{
+ if(typeof value!=='object'||value===null)return null;
+ const row=value as Row,coverage=typeof row.coverage==='object'&&row.coverage?row.coverage as Row:{};
+ if(typeof row.provider!=='string')return null;
+ return {provider:row.provider,available:row.available===true,model:str(row.model)??null,endpoint:str(row.endpoint)??null,
+  coverage:{embedded:Math.max(0,Math.trunc(Number(coverage.embedded??0))||0),total:Math.max(0,Math.trunc(Number(coverage.total??0))||0)},reason:str(row.reason)?.slice(0,300)??null};
+}
 
 /** A durable record (history/long_search row) as a list entry. */
 function recordItem(row:Row):AgentVaultItem|null{
@@ -99,7 +107,7 @@ export class AgentVaultService {
    const listed=await vault.tool('project_list',{});
    const projects=Array.isArray(listed.projects)?listed.projects as Row[]:[];
    const documents=async(args:Row)=>{try{const body=await vault.tool('doc_list',{...args,limit:1});return typeof body.total==='number'?body.total:0;}catch{return 0;}};
-   const global=emptyCounts();let reviews:AgentVaultStatus['reviews']=null,globalCounted=false;
+   const global=emptyCounts();let reviews:AgentVaultStatus['reviews']=null,globalCounted=false,embedding:AgentVaultStatus['embedding']=null;
    const rows=await Promise.all(projects.slice(0,50).map(async project=>{
     const id=String(project.id),counts=emptyCounts();
     const stats=await vault.tool('stats',{project:id});
@@ -111,15 +119,17 @@ export class AgentVaultService {
     }
     globalCounted=true;
     const review=stats.reviews as Row|undefined;if(review&&!reviews)reviews={pending:Number(review.pending??0),ready:Number(review.ready??0)};
+    if(id===agentProject||!embedding)embedding=embeddingOf(stats.embedding)??embedding;
     counts.documents=await documents({scope:'project',project:id});
     return {id,title:str(project.title)??null,registered:project.registered===true,counts};
    }));
    global.documents=await documents({scope:'shared'});
    const userDocuments=await documents({scope:'user'});
    let checks:AgentVaultStatus['checks']=[];
-   try{const diagnosis=await vault.tool('diagnose',{project:agentProject});checks=(Array.isArray(diagnosis.checks)?diagnosis.checks as Row[]:[]).slice(0,30).map(check=>({name:String(check.name??''),status:String(check.status??''),detail:String(check.detail??'').slice(0,400)}));}catch{/* diagnosis is optional */}
+   try{const diagnosis=await vault.tool('diagnose',{project:agentProject});checks=(Array.isArray(diagnosis.checks)?diagnosis.checks as Row[]:[]).slice(0,30).map(check=>({name:String(check.name??''),status:String(check.status??''),detail:String(check.detail??'').slice(0,400),...typeof check.fix==='string'?{fix:check.fix.slice(0,400)}:{}}));}catch{/* diagnosis is optional */}
    rows.sort((a,b)=>a.id===agentProject?-1:b.id===agentProject?1:a.id.localeCompare(b.id));
-   return {...base,state:'ready',detail:'Agent Vault '+(vault.version??'')+' 연결됨',bundle,vaultPath:vault.vaultPath,projects:rows,global,userDocuments,reviews,checks};
+   if(!embedding&&!projects.some(project=>String(project.id)===agentProject))embedding=embeddingOf((await vault.tool('stats',{}).catch(()=>({}) as Row)).embedding);
+   return {...base,state:'ready',detail:'Agent Vault '+(vault.version??'')+' 연결됨',bundle:{...bundle,version:vault.version},vaultPath:vault.vaultPath,projects:rows,global,userDocuments,reviews,checks,embedding};
   }catch(error){
    return {...base,state:'unavailable',detail:error instanceof AppError?error.message:'Agent Vault 상태를 읽지 못했습니다.',bundle,vaultPath:vault.vaultPath};
   }

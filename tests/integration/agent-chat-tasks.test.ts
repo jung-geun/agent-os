@@ -5,9 +5,9 @@ import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import type {NativeRun,NativeRunState,NativeSessionSummary} from '@agent-os/contracts/native-agent';
-import {fallbackTaskTitle,sortTasks,stripTaskBoilerplate,subAgentTitle,subAgentViews,taskDuration,taskModel,taskResult,taskSummary,toolCount,visibleSubsessions} from '../../apps/web/src/agent-chat-tasks.ts';
+import {fallbackTaskTitle,sortTasks,spawnPlacement,stripTaskBoilerplate,subAgentTitle,subAgentViews,taskDuration,taskModel,taskResult,taskSummary,toolCount,visibleSubsessions} from '../../apps/web/src/agent-chat-tasks.ts';
 import {AgentMessage,Avatar,roleNames} from '../../apps/web/src/agent-chat-message.tsx';
-import {TasksPanel} from '../../apps/web/src/agent-chat-task-panel.tsx';
+import {SubAgentsChip,TasksPanel} from '../../apps/web/src/agent-chat-task-panel.tsx';
 import type {RunView} from '../../apps/web/src/task-console-model.ts';
 import {answer} from './ui-window-audit-fixtures.ts';
 
@@ -69,12 +69,37 @@ describe('sub-agents as background tasks',()=>{
   expect(taskResult(live)).toEqual({text:'명령 실행 · pnpm test',tone:'live'});
   expect(taskResult(queued)).toEqual({text:'시작을 기다리는 중',tone:'live'});
  });
- it('keeps only queued and running sub-agents inline under the message; finished ones become one link to the task panel',()=>{
-  const html=renderToStaticMarkup(createElement(AgentMessage,{view:main,nowMs:Date.parse(at(30)),onCancel:()=>undefined,onOpenSession:()=>undefined,onOpenSources:()=>undefined,onOpenTasks:()=>undefined,titleOf:item=>'제목 '+item.run.id}));
-  expect(html.match(/class="chat-thread-card"/g)).toHaveLength(2);
-  expect(html).toContain('제목 live');expect(html).toContain('제목 queued');
-  expect(html).not.toContain('제목 old');expect(html).not.toContain('제목 failed');
-  expect(html).toMatch(/chat-tasks-chip[^>]*>하위 에이전트 2개 끝남<small>실패 1<\/small><span class="chat-sources-chip-open">태스크에서 보기 ›/);
+ it('draws each sub-agent small under the spawn_agent call that started it, not at the bottom of the message',()=>{
+  const spawn=(id:string,child:RunView|null)=>[
+   {kind:'tool' as const,id:'sp-'+id,name:'spawn_agent',state:child?'done' as const:'running' as const,input:{role:'task',task:'작업 '+id},...child?{summary:'Started task agent '+child.run.id+' on gpt-5.1 (standard). Use wait_agent with this runId.'}:{}},
+  ];
+  const parent=view(run('main',{role:'main',parentRunId:null,state:'running',finishedAt:null}),{children:[old,live,failed,queued],timeline:[...spawn('old',old),...spawn('live',live),...spawn('failed',failed),...spawn('queued',queued)]});
+  const html=renderToStaticMarkup(createElement(AgentMessage,{view:parent,nowMs:Date.parse(at(30)),onCancel:()=>undefined,onOpenSession:()=>undefined,onOpenSources:()=>undefined,titleOf:item=>'제목 '+item.run.id}));
+  // Finished ones stay at their call too, each a one-line card; the open work list holds all four.
+  expect(html.match(/class="chat-thread-card"/g)).toHaveLength(4);
+  for(const id of ['old','live','failed','queued'])expect(html).toContain('제목 '+id);
+  expect(html).not.toContain('chat-tasks-chip');
+  // Each card sits inside its tool row, right after the call's own header button; nothing is left after the work list.
+  expect(html).toMatch(/<li class="chat-tool"[^>]*>(?:(?!<\/li>).)*하위 에이전트 시작(?:(?!<\/li>).)*chat-thread-card[^>]*data-state="succeeded"(?:(?!<\/li>).)*제목 old/);
+  expect(html.slice(html.lastIndexOf('</ol>'))).not.toContain('chat-thread-card');
+  expect(html).toContain('열기 ›');
+  // A call still running (no result yet) takes the oldest child nobody claimed.
+  const pending=view(run('p2',{role:'main',parentRunId:null,state:'running',finishedAt:null}),{children:[queued],timeline:spawn('q',null)});
+  expect(spawnPlacement(pending.timeline,pending.children).bySpawn.get('sp-q')).toBe(queued);
+  // A child no call names follows the steps.
+  expect(spawnPlacement([],[queued]).orphans).toEqual([queued]);
+ });
+ it('folds the sub-agent cards with the work list once the run is over',()=>{
+  const done=view(run('main',{role:'main',parentRunId:null,state:'succeeded'}),{children:[live],timeline:[{kind:'tool',id:'sp1',name:'spawn_agent',state:'done',summary:'Started task agent '+live.run.id+'.'}]});
+  const html=renderToStaticMarkup(createElement(AgentMessage,{view:done,nowMs:Date.parse(at(30)),onCancel:()=>undefined,onOpenSession:()=>undefined,onOpenSources:()=>undefined}));
+  expect(html).not.toContain('chat-thread-card');
+ });
+ it('counts sub-agents at work for the composer chip: queued and running, nothing when none',()=>{
+  const chip=(active:number)=>renderToStaticMarkup(createElement(SubAgentsChip,{active,onOpen:()=>undefined}));
+  expect(taskSummary(subAgentViews([main])).live).toBe(2);
+  expect(chip(0)).toBe('');
+  expect(chip(1)).toContain('하위 에이전트</span><b>1</b>');
+  expect(chip(3)).toMatch(/aria-label="하위 에이전트 3개 활성[^"]*"[^>]*>.*🤖.*<b>3<\/b>/);
  });
  it('lists all of them in the task panel with state, title, model, tools, duration, outcome and a link to the sub-session',()=>{
   const html=renderToStaticMarkup(createElement(TasksPanel,{views:subAgentViews([main]),titleOf:item=>'제목 '+item.run.id,nowMs:Date.parse(at(30)),onOpen:()=>undefined}));
@@ -140,11 +165,15 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
  }
  it('shows running sub-agents inline, hides finished sub-sessions in the sidebar and lists every sub-agent in the 태스크 panel',async()=>{
   const page=await open(1200);
-  // Inline: only the running one, under its short title.
-  await expect.poll(()=>page.locator('.chat-thread-card').count()).toBe(1);
-  expect(await page.locator('.chat-thread-card .chat-thread-prompt').innerText()).toBe('통합 테스트 결과 분석');
-  expect(await page.locator('.chat-tasks-chip').innerText()).toMatch(/하위 에이전트 2개 끝남\s*실패 1\s*태스크에서 보기/);
-  expect(await page.locator('.chat-main').innerText()).not.toMatch(/코딩 에이전트|작업 에이전트/);
+  // The composer's left-bottom chip counts the two at work (4 and 6); the cards sit at their spawn calls, inside the folded 작업 내역.
+  await expect.poll(()=>page.locator('.chat-subs-chip').count()).toBe(1);
+  expect((await page.locator('.chat-subs-chip').innerText()).replace(/\s+/g,' ')).toContain('하위 에이전트 2');
+  expect(await page.locator('.chat-thread-card').count()).toBe(0);
+  const folded=page.locator('.chat-work-head[aria-expanded="false"]');
+  while(await folded.count())await folded.first().click();
+  await expect.poll(()=>page.locator('.chat-tool .chat-thread-card').count()).toBe(4);
+  expect(await page.locator('.chat-thread-card .chat-thread-prompt').allInnerTexts()).toContain('통합 테스트 결과 분석');
+  expect(await page.locator('.chat-tasks-chip').count()).toBe(0);
   // Sidebar: the running sub-session only.
   const subs=page.locator('.chat-subsessions .chat-thread');
   expect(await subs.count()).toBe(1);
@@ -152,28 +181,34 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
   expect(await page.locator('.chat-sidebar').innerText()).not.toContain('Working directory');
   // Header button: count and running mark, right after 출처, then the 세션 정보 panel button.
   const button=page.locator('.chat-tasks-button');
-  expect(await button.innerText()).toMatch(/^태스크\s*3/);
+  expect(await button.innerText()).toMatch(/^태스크\s*4/);
   expect(await button.getAttribute('data-live')).toBe('true');
   expect(await page.locator('.chat-main-tools > button.chat-icon-button').evaluateAll(nodes=>nodes.map(node=>node.textContent?.trim().match(/^[^\d\s(]+/)?.[0]??node.getAttribute('aria-label')))).toEqual(['출처','태스크','세션 정보']);
-  await button.click();
+  // The composer chip opens the same task panel.
+  await page.locator('.chat-subs-chip').click();
+  await page.locator('#chat-side-panel[data-view="tasks"]').waitFor();
+  expect(await button.getAttribute('aria-pressed')).toBe('true');
+  // Opening it again from the header button would close it; check the panel's content as it is.
+  expect(await page.locator('.chat-subs-chip').getAttribute('aria-pressed')).toBe('true');
   // 태스크 is its own view of the side panel: titled 태스크 with the count, the button pressed, nothing of the other views.
   const panel=page.locator('#chat-side-panel[data-view="tasks"]');
   await panel.waitFor();
-  expect((await panel.locator('.chat-side-title').innerText()).replace(/\s+/g,'')).toBe('태스크3');
+  expect((await panel.locator('.chat-side-title').innerText()).replace(/\s+/g,'')).toBe('태스크4');
   expect(await button.getAttribute('aria-pressed')).toBe('true');
   expect(await panel.locator('.chat-sources,.chat-side-parts,.chat-side-switch,.chat-settings').count()).toBe(0);
   await headerFits(page);
   const items=panel.locator('.chat-task');
-  expect(await items.count()).toBe(3);
+  expect(await items.count()).toBe(4);
   const texts=await items.allInnerTexts();
-  expect(texts[0]).toMatch(/통합 테스트 결과 분석[\s\S]*작업 중[\s\S]*claude-sonnet-4-5-20250929 · high · standard[\s\S]*도구 1개[\s\S]*하위 세션 열기 ›/);
+  expect(texts.slice(0,2).join('\n')).toMatch(/릴리스 노트 초안의 링크[\s\S]*작업 중/);
+  expect(texts[0]+texts[1]).toMatch(/통합 테스트 결과 분석[\s\S]*작업 중[\s\S]*claude-sonnet-4-5-20250929 · high · standard[\s\S]*도구 1개[\s\S]*하위 세션 열기 ›/);
   // Finished ones, newest first: the failed one, then the one with an old raw-prompt title shown by its task.
-  expect(texts[1]).toMatch(/마이그레이션 롤백 경로 조사[\s\S]*실패[\s\S]*모델 공급자가 요청을 거절했습니다/);
-  expect(texts[2]).toMatch(/통합 테스트 전체를 돌리고 실패한 항목을 요약해 줘\.[\s\S]*완료[\s\S]*통합 테스트 42개가 모두 통과했습니다\./);
+  expect(texts[2]).toMatch(/마이그레이션 롤백 경로 조사[\s\S]*실패[\s\S]*모델 공급자가 요청을 거절했습니다/);
+  expect(texts[3]).toMatch(/통합 테스트 전체를 돌리고 실패한 항목을 요약해 줘\.[\s\S]*완료[\s\S]*통합 테스트 42개가 모두 통과했습니다\./);
   expect(texts.join('\n')).not.toContain('Working directory');
   await page.locator('#audit-window').screenshot({path:'/tmp/agentos-task-panel.png'});
   // A finished one opens its sub-session, reachable although the sidebar no longer lists it.
-  await items.nth(2).click();
+  await items.nth(3).click();
   await page.locator('.chat-readonly').waitFor();
   expect(await page.locator('.chat-main-title h1').innerText()).toMatch(/^하위 에이전트 · /);
   expect(await page.locator('.chat-subsessions .chat-thread[aria-current="true"]').innerText()).toContain('통합 테스트 전체를 돌리고');

@@ -59,9 +59,9 @@ describe('web sub-agent card',()=>{
  it('shows turns, tokens and elapsed time next to the model',()=>{
   expect(taskStats(child,T0+125_000)).toBe('effort high · 턴 7 · 토큰 3.8M · 2분 5초');
   const html=renderToStaticMarkup(createElement(AgentMessage,{view:main,nowMs:T0+125_000,onCancel:()=>undefined,onOpenSession:()=>undefined,onOpenSources:()=>undefined,onOpenTasks:()=>undefined,titleOf:()=>'제목'}));
-  expect(html).toContain('claude-opus-5-5 · high · heavy');
-  expect(html).toMatch(/chat-thread-stats"[^>]*>턴 7 · 토큰 3.8M · 2분 5초</);
-  expect(html).toContain('title="이 하위 에이전트의 Opus 5.5 · effort high · 턴 7 · 토큰 3.8M · 2분 5초"');
+  // One small line: model · effort · tier, then turns, tokens and elapsed time (its full text is the tooltip).
+  expect(html).toMatch(/chat-thread-meta">claude-opus-5-5 · high · heavy · 턴 7 · 토큰 3.8M · 2분 5초</);
+  expect(html).toContain('title="제목 · 작업 중 · claude-opus-5-5 · high · heavy · 턴 7 · 토큰 3.8M · 2분 5초"');
  });
  it('shows the same in the task panel',()=>{
   const html=renderToStaticMarkup(createElement(TasksPanel,{views:[child],titleOf:()=>'제목',nowMs:T0+125_000,onOpen:()=>undefined}));

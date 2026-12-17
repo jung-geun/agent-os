@@ -11,6 +11,7 @@ import {VaultJournalPanel,VaultLinksPanel,VaultNotesPanel,VaultSearchPanel,Vault
 import {VaultGraphPanel} from './agent-vault-graph.tsx';
 import {VaultUploadPanel} from './agent-vault-upload.tsx';
 import {VaultDreamPanel} from './agent-vault-dream.tsx';
+import {VaultEmbeddingPanel,VaultUpdatePanel,VaultWikiLintPanel} from './agent-vault-maintenance.tsx';
 import './agent-vault.css';
 
 type ShownTab=Exclude<AgentVaultTab,'memory'|'knowledge'>;
@@ -61,11 +62,11 @@ export function AgentVaultPage(){
  return <MacWindow title="Agent Vault" subtitle={tabs.find(([value])=>value===tab)?.[1]} sidebar={sidebar} sidebarLabel="Agent Vault 보관함"
   toolbar={<MacIconButton icon="refresh" label="새로고침" disabled={fetching>0} onClick={()=>void cache.invalidateQueries({predicate:vaultQuery})}/>}>
   <p className="vault-summary">모든 에이전트가 기본으로 쓰는 기억·지식 저장소입니다. 소유자의 agent-vault 스킬을 통해 읽고 쓰며, 에이전트는 memory_search·memory_remember·vault_read 도구로 같은 내용을 봅니다.</p>
-  {missing&&<p role="status" className="vault-banner">Agent Vault 스킬을 찾지 못해 에이전트가 이전 저장소를 쓰고 있습니다. 스킬을 설치하면 자동으로 기본 저장소가 됩니다. 이전 내용은 ‘이전 저장소’ 탭에 있습니다.</p>}
+  {missing&&<p role="status" className="vault-banner">Agent Vault 스킬을 찾지 못해 에이전트가 이전 저장소를 쓰고 있습니다. ‘상태’ 탭의 ‘Agent Vault 업데이트’에서 최신 버전을 설치하면 기본 저장소가 됩니다. 이전 내용은 ‘이전 저장소’ 탭에 있습니다.</p>}
   {status.data?.state==='unavailable'&&<p role="alert" className="error">Agent Vault에 연결하지 못했습니다: {status.data.detail}</p>}
   <div role="tabpanel" id={'vault-panel-'+tab} aria-labelledby={'vault-tab-'+tab} className="vault-panel">
    {tab==='legacy'?<LegacyStores key={routeTab+(recordId??'')} open={routeTab==='memory'||routeTab==='knowledge'?routeTab:null} recordId={recordId}/>
-    :tab==='status'?<><VaultStatusPanel status={status.data} error={status.error} pending={status.isPending}/>{!missing&&<VaultDreamPanel/>}</>
+    :tab==='status'?<><VaultStatusPanel status={status.data} error={status.error} pending={status.isPending}/><VaultUpdatePanel/>{!missing&&<><VaultEmbeddingPanel/><VaultWikiLintPanel/><VaultDreamPanel/></>}</>
     :missing?<p className="empty">Agent Vault가 설치되어 있지 않습니다. ‘이전 저장소’ 탭에서 이전 기억과 지식을 볼 수 있습니다.</p>
     :tab==='notes'?<VaultNotesPanel {...shared}/>
     :tab==='journal'?<VaultJournalPanel {...shared}/>

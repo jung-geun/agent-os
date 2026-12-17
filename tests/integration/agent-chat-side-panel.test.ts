@@ -202,8 +202,8 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   // 태스크 switches the view (no closing in between).
   await button(page,'태스크').click();
   await only(page,'tasks');
-  expect(await title(page)).toBe('태스크3');
-  expect(await panel(page).locator('.chat-task').count()).toBe(3);
+  expect(await title(page)).toBe('태스크4');
+  expect(await panel(page).locator('.chat-task').count()).toBe(4);
   expect(await panel(page).innerText()).not.toContain('항목을 누르면 그 세션을 엽니다');
   expect(await pressed(page)).toEqual(['false','true','false']);
   await fits(page);
@@ -341,7 +341,7 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   const status=await page.locator('.chat-composer-status').innerText();
   for(const gone of ['베어메탈','호스트 전체','Shift+Enter','이 컴퓨터에서 실행'])expect(status).not.toContain(gone);
   // Short: "Sonnet 4.5 높음" and the ring; the context share is in the ring's name and tooltip.
-  expect(status).toMatch(/^\s*Sonnet 4\.5\s*높음/);
+  expect(status).toMatch(/^\s*🤖\s*하위 에이전트\s*2\s*Sonnet 4\.5\s*높음/);
   expect(status).not.toMatch(/Claude|추론|컨텍스트/);
   expect(await page.locator('.chat-ring').getAttribute('aria-label')).toMatch(/^컨텍스트 24% 사용/);
   // Fast mode is off in the fixture, so its chip is absent.

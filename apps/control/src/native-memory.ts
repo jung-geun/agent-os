@@ -98,10 +98,39 @@ export class AgentVault implements NativeMemory {
  private client:Promise<Client>|undefined;
  private lastError='';
  private serverVersion:string|null=null;
+ /** Tool calls in progress, and who waits for them to end (pause). */
+ private inflight=0;
+ private idle:(()=>void)[]=[];
+ /** Set while the bundle is being replaced: new calls wait here. */
+ private held:Promise<void>|undefined;
  constructor(private readonly options:{bundle:string;vaultPath:string;homePath:string}){}
 
  get bundle(){return this.options.bundle;}
  get vaultPath(){return this.options.vaultPath;}
+ get homePath(){return this.options.homePath;}
+ /** Tool calls in progress right now. */
+ get busy(){return this.inflight;}
+ /**
+  * For a bundle update (agent-vault-updater.ts): new calls wait, calls in progress may finish (at most `timeoutMs`, else this throws
+  * and nothing changes), then the MCP server process is closed. The returned `resume` lets the waiting calls go on; the next call
+  * starts the server again from the bundle folder, so it runs whatever version is there by then.
+  */
+ async pause(timeoutMs=60_000):Promise<()=>void>{
+  if(this.held)throw new AppError('revision_conflict','Agent Vault 연결이 이미 멈춰 있습니다(다른 업데이트 진행 중).',409);
+  let release!:()=>void;
+  this.held=new Promise<void>(resolve=>{release=resolve;});
+  const resume=()=>{if(!this.held)return;this.held=undefined;release();};
+  try{
+   if(this.inflight>0)await new Promise<void>((resolve,reject)=>{
+    const done=()=>{clearTimeout(timer);resolve();};
+    const timer=setTimeout(()=>{this.idle=this.idle.filter(item=>item!==done);reject(new AppError('revision_conflict','진행 중인 Agent Vault 호출이 '+Math.round(timeoutMs/1000)+'초 안에 끝나지 않아 교체하지 않았습니다. 잠시 뒤 다시 시도하세요.',409,true));},timeoutMs);
+    this.idle.push(done);
+   });
+   await this.close();
+   this.serverVersion=null;this.lastError='';
+  }catch(error){resume();throw error;}
+  return resume;
+ }
  /** The skill's own version as its MCP server reports it, once connected. */
  get version(){return this.serverVersion;}
  status(){return this.lastError?{state:'unavailable' as const,detail:this.lastError}:{state:'ready' as const,detail:'Agent Vault'};}
@@ -128,6 +157,12 @@ export class AgentVault implements NativeMemory {
 
  /** One MCP tool call of the skill, arguments as given. Vault refusals become AppErrors; a broken connection is `memory_unavailable`. */
  async tool(name:string,args:Record<string,unknown>={}):Promise<Row>{
+  while(this.held)await this.held;
+  this.inflight++;
+  try{return await this.callOnce(name,args);}
+  finally{if(--this.inflight===0)for(const done of this.idle.splice(0))done();}
+ }
+ private async callOnce(name:string,args:Record<string,unknown>):Promise<Row>{
   let reply;
   try{reply=await (await this.connect()).callTool({name,arguments:args},undefined,{timeout:callTimeoutMs});}
   catch(error){

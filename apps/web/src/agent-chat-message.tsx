@@ -6,7 +6,7 @@ import type {AsyncAskView,RunView,ToolStep} from './task-console-model.ts';
 import {answerText,audienceNote,surveyAnswerText,attemptLabel,chatItems,collectSources,isLiveState,runStopped,runTodos,formatElapsed,sourceCount,threadState,todoStatus,toolLabel,workSummary,type Block,type Inline,type WorkStep} from './agent-chat-model.ts';
 import {thinkingTail,toolIcons,toolOutcome} from '@agent-os/contracts/native-activity';
 import {ThinkingBlock,useShowThinking} from './agent-chat-thinking.tsx';
-import {subAgentTitle,taskStats,toolCount} from './agent-chat-tasks.ts';
+import {spawnPlacement,subAgentTitle,taskStats} from './agent-chat-tasks.ts';
 import {parseMarkdown} from './agent-chat-model.ts';
 import {formatTime} from './agent-ui.tsx';
 import {CompactionNotice} from './agent-chat-compaction.tsx';
@@ -14,7 +14,7 @@ import {ResumeControl} from './agent-chat-resume.tsx';
 import {WorktreeLine} from './agent-chat-worktree.tsx';
 import './agent-chat-failover.css';
 import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
-import {PermissionCard} from './permission-card.tsx';
+import {PermissionCard,SettledCards,cardVerdict,type CardResult,type CardVerdict} from './permission-card.tsx';
 
 // A sub-agent may search, code, analyse or anything else: the web never names it after its internal role.
 export const roleNames:Record<NativeRole,string>={main:'에이전트',coding:'하위 에이전트',task:'하위 에이전트'};
@@ -91,7 +91,9 @@ function inputText(step:ToolStep){
  * One tool call: its icon, name and key argument, how long it has run (live) or took, and a command's exit status. Opened (click or
  * Enter) it shows the whole input and the result; a failed call is highlighted and open from the start.
  */
-function ToolRow({step,nowMs,childTitle}:{step:ToolStep;nowMs:number;childTitle?:(runId:string)=>string|undefined}){
+/** The confirmation card of a tool call, at its row: a badge on the row and the card itself (open while it waits, a line once settled). */
+export interface RowCard {badge:string;tone:CardVerdict['tone']|'waiting';waiting:boolean;card:ReactNode}
+function ToolRow({step,nowMs,childTitle,below,card}:{step:ToolStep;nowMs:number;childTitle?:(runId:string)=>string|undefined;/** The sub-agent this call started (spawn_agent): its small card sits right under the call. */below?:ReactNode;card?:RowCard|undefined}){
  const [open,setOpen]=useState(step.state==='failed'),{verb,detail}=toolLabel(step,childTitle?{childTitle}:{}),more=useId();
  const started=step.startedAt?Date.parse(step.startedAt):Number.NaN;
  const time=step.state==='running'?'실행 중'+(Number.isFinite(started)?' · '+formatElapsed(started,Math.max(started,nowMs)):''):step.durationMs!=null?formatElapsed(0,step.durationMs):step.state==='failed'?'실패':'완료';
@@ -103,12 +105,15 @@ function ToolRow({step,nowMs,childTitle}:{step:ToolStep;nowMs:number;childTitle?
    <strong>{verb}</strong>
    {detail&&<span className="chat-tool-detail">{detail}</span>}
    {step.state==='failed'&&<span className="chat-tool-failed">실패</span>}
+   {card&&<span className="chat-tool-confirm" data-tone={card.tone}>{card.badge}</span>}
    <small>{time}{status&&' · '+status}</small>
   </button>
+  {below}
   {open&&<div className="chat-tool-more" id={more}>
    {step.input!==undefined&&<><span className="chat-tool-label">입력</span><pre tabIndex={0} aria-label={verb+' 입력'}>{inputText(step)}</pre></>}
    {step.state!=='running'&&<><span className="chat-tool-label">{step.state==='failed'?'오류':'결과'}</span><pre tabIndex={0} aria-label={verb+(step.state==='failed'?' 오류':' 결과')}>{step.summary||'(출력 없음)'}</pre></>}
   </div>}
+  {card&&<div className="chat-tool-card">{card.card}</div>}
  </li>;
 }
 
@@ -116,42 +121,34 @@ function ToolRow({step,nowMs,childTitle}:{step:ToolStep;nowMs:number;childTitle?
  * Consecutive tool calls and the reasoning between them (the 작업 내역 timeline). Open while the run works so it can be followed;
  * folded once the run is over, unless something failed. `latestThinking` is the run's newest reasoning: open while the run works.
  */
-function WorkGroup({steps:all,live,nowMs,childTitle,latestThinking}:{steps:WorkStep[];live:boolean;nowMs:number;childTitle?:(runId:string)=>string|undefined;latestThinking?:string|undefined}){
+function WorkGroup({steps:all,live,nowMs,childTitle,latestThinking,childCard,cards}:{steps:WorkStep[];live:boolean;nowMs:number;childTitle?:(runId:string)=>string|undefined;latestThinking?:string|undefined;childCard?:(stepId:string)=>ReactNode;cards?:ReadonlyMap<string,RowCard>}){
  const showThinking=useShowThinking(),steps=showThinking?all:all.filter(step=>step.kind==='tool');
- const [choice,setChoice]=useState<boolean>(),failed=steps.some(step=>step.kind==='tool'&&step.state==='failed'),open=choice??(live||failed);
+ const [choice,setChoice]=useState<boolean>(),failed=steps.some(step=>step.kind==='tool'&&step.state==='failed'),cardCount=steps.filter(step=>step.kind==='tool'&&cards?.has(step.id)).length,waitingCard=steps.some(step=>step.kind==='tool'&&cards?.get(step.id)?.waiting===true),open=choice??(live||failed||waitingCard);
  if(!steps.length)return null;
  return <section className="chat-work" data-open={open}>
   <button type="button" className="chat-work-head" aria-expanded={open} onClick={()=>setChoice(!open)}>
-   <span aria-hidden="true">{open?'▾':'▸'}</span>{live&&steps.some(step=>step.kind==='tool'?step.state==='running':step.live)&&<i className="chat-dot"/>}<strong>작업 내역</strong><small>{workSummary(steps)}</small>
+   <span aria-hidden="true">{open?'▾':'▸'}</span>{live&&steps.some(step=>step.kind==='tool'?step.state==='running':step.live)&&<i className="chat-dot"/>}<strong>작업 내역</strong><small>{workSummary(steps)}</small>{cardCount>0&&<small className="chat-work-cards" title="이 작업의 도구 실행 확인 카드">🛡️ 확인 {cardCount}</small>}
   </button>
   {open&&<ol>{steps.map(step=>step.kind==='thinking'
    ?<ThinkingBlock key={step.id} step={step} expanded={live&&step.id===latestThinking}/>
-   :<ToolRow key={step.id} step={step} nowMs={nowMs} {...childTitle?{childTitle}:{}}/>)}</ol>}
+   :<ToolRow key={step.id} step={step} nowMs={nowMs} card={cards?.get(step.id)} {...childTitle?{childTitle}:{}} {...childCard?{below:childCard(step.id)}:{}}/>)}</ol>}
  </section>;
 }
 
-function latestActivity(view:RunView){
- const last=view.timeline.at(-1);
- if(view.streaming)return '답변 작성 중…';
- if(last?.kind==='thinking')return last.hidden?'💭 생각 중':'💭 '+(thinkingTail(last.text,100)||'생각 중');
- if(last?.kind==='tool'){const {verb,detail}=toolLabel(last);return detail?`${verb} · ${detail}`:verb;}
- if(last?.kind==='text')return last.text.replace(/\s+/g,' ').slice(0,100);
- return '';
-}
 /**
- * A child agent started from the message above, while it is queued or running: its state at a glance; its full record is its
- * own sub-session. Once it finishes it leaves the conversation for the task list (태스크).
+ * A child agent started by the spawn_agent call above it, as one small line: state dot, title, model · effort, turns, tokens,
+ * elapsed and "열기 ›". Finished ones stay at their call (folded with 작업 내역); the full record is its sub-session, and the task
+ * panel lists them all.
  */
 function SubSessionCard({view,title,nowMs,onOpen}:{view:RunView;title:string;nowMs:number;onOpen:(sessionId:string)=>void}){
- const {run}=view,tools=toolCount(view),activity=latestActivity(view),works=attemptLabel(view.attempt),stats=taskStats(view,nowMs).replace(/^effort \S+( · )?/,'');
- return <button type="button" className="chat-thread-card" data-state={run.state} onClick={()=>onOpen(run.sessionId)}>
-  <span className="chat-thread-rail" aria-hidden="true"/>
-  <span className="chat-thread-main">
-   <span className="chat-thread-top"><Avatar who={run.role}/><strong>{roleNames[run.role]}</strong><StatePill state={run.state}/>{works&&<small className="chat-thread-model" title={'이 하위 에이전트의 모델 · 추론 강도 · 등급'}>{works}</small>}<small>도구 {tools}개</small>{stats&&<small className="chat-thread-stats" title={'이 하위 에이전트의 '+taskStats(view,nowMs,true)}>{stats}</small>}</span>
-   <span className="chat-thread-prompt" title={run.prompt||undefined}>{title}</span>
-   {activity&&<span className="chat-thread-activity">{activity}</span>}
-  </span>
-  <span className="chat-thread-open">하위 세션 열기 ›</span>
+ const {run}=view,{label,tone}=threadState(run.state),works=attemptLabel(view.attempt),stats=taskStats(view,nowMs).replace(/^effort \S+( · )?/,'');
+ const meta=[works,stats].filter(Boolean).join(' · ');
+ return <button type="button" className="chat-thread-card" data-state={run.state} data-tone={tone} title={title+' · '+label+(meta?' · '+meta:'')} onClick={()=>onOpen(run.sessionId)}>
+  <i className="chat-thread-dot" aria-hidden="true"/>
+  <span className="chat-sr">{label}: </span>
+  <span className="chat-thread-prompt">{title}</span>
+  {meta&&<small className="chat-thread-meta">{meta}</small>}
+  <span className="chat-thread-open">열기 ›</span>
  </button>;
 }
 
@@ -207,11 +204,11 @@ const kindHints={text:'직접 입력',single:'하나 선택',multi:'여러 개 �
  * A poll is answered here as the owner's own vote (one choice, or several when it allows them), a survey with its small form;
  * the note says how chat channels collect them from several people.
  */
-function QuestionCard({question,onAnswer,sending,error,uncertain=false,status,source}:{question:NativeQuestion;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;/** A question asked while the run went on (ask_user, waiting in its call or with wait:false): where it stands ("작업은 계속됩니다", "답변함 · 작업에 전달됨"). */status?:string;/** Where a confirmation card comes from (conversation, sub-agent, run). */source?:string}){
+function QuestionCard({question,onAnswer,sending,error,uncertain=false,status,source,result}:{result?:CardResult;question:NativeQuestion;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;/** A question asked while the run went on (ask_user, waiting in its call or with wait:false): where it stands ("작업은 계속됩니다", "답변함 · 작업에 전달됨"). */status?:string;/** Where a confirmation card comes from (conversation, sub-agent, run). */source?:string}){
  const [chosen,setChosen]=useState<string[]>([]),[other,setOther]=useState(''),[fields,setFields]=useState<string[]>([]),base=useId();
  // A tool confirmation card (한 번 허용 / 항상 허용 ▾ / 거절) has its own layout (permission-card.tsx).
  const permission=permissionCardChoices(question);
- if(permission)return <PermissionCard question={question} choices={permission} sending={sending} error={error} uncertain={uncertain} {...onAnswer?{onAnswer}:{}} {...status!==undefined?{status}:{}} {...source?{source}:{}}/>;
+ if(permission)return <PermissionCard question={question} choices={permission} sending={sending} error={error} uncertain={uncertain} {...onAnswer?{onAnswer}:{}} {...status!==undefined?{status}:{}} {...result?{result}:{}} {...source?{source}:{}}/>;
  const kind=question.kind==='poll'?question.multiple?'multi':'single':question.kind;
  const options=question.options??[],open=onAnswer!==undefined&&!sending,typed=kind==='text'||question.allowOther===true;
  const survey=question.fields??[],note=audienceNote(question);
@@ -257,6 +254,8 @@ function QuestionCard({question,onAnswer,sending,error,uncertain=false,status,so
  </form>;
 }
 
+/** The small mark on the tool row of a call a card asked about. */
+function cardBadge(verdict:CardVerdict):string{return verdict.tone==='allow'?'✅ 허용됨':verdict.tone==='refuse'?'⛔ 거절됨':verdict.tone==='closed'?'⏹ 닫힘':'⏳ 전달 중';}
 const promptTitle=(view:RunView)=>subAgentTitle(null,view.run.prompt);
 /** Sends the answer to a question asked without waiting; `answered` are the steps answered from this window (until the server says so). */
 export interface LiveAnswers {send:(stepId:string,text:string)=>void;answered:ReadonlySet<string>;sending:boolean;error:string;uncertain:boolean}
@@ -267,17 +266,25 @@ function liveAskStatus(ask:AsyncAskView,terminal:boolean,sent:boolean):string{
  if(sent)return '답변을 보냈습니다 · 작업에 전달하는 중…';
  return (terminal?'⏳ 답을 기다립니다 · 답하면 이어서 진행합니다':'⏳ 답을 기다리는 동안 작업은 계속됩니다 · 답하면 진행 중인 작업에 전달됩니다')+(ask.refused?' (요청자가 아닌 사람의 답 '+ask.refused+'건은 받지 않았습니다)':'');
 }
+/** A card's state as data (permission-card.tsx folds a settled one to a line); `sent` is an answer sent from this window the server has not reported yet. */
+export function askResult(ask:AsyncAskView,sent:boolean):CardResult{
+ if(ask.state==='answered')return {state:'answered',answer:ask.answer,by:ask.by};
+ if(ask.state==='closed')return {state:'closed',note:ask.note};
+ return {state:sent?'sending':'waiting'};
+}
 /** "질문 대기 1 · 백그라운드 작업 2": what goes on beside the run (native-async.ts); '' when nothing does. */
 export function asyncSummary(view:RunView,terminal:boolean):string{
  const asks=Object.values(view.asks??{}).filter(ask=>ask.state==='waiting').length,jobs=terminal?0:(view.jobs??[]).filter(job=>job.state==='running').length;
  return [asks?'질문 대기 '+asks:'',jobs?'백그라운드 작업 '+jobs:''].filter(Boolean).join(' · ');
 }
-export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf=promptTitle,onAnswer,sending=false,answerError='',answerUncertain=false,resumable=false,live}:{view:RunView;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks?:()=>void;titleOf?:(view:RunView)=>string;onAnswer?:(text:string)=>void;sending?:boolean;answerError?:string;answerUncertain?:boolean;/** The newest run of its session ended without finishing: offer "이어서 진행" (agent-chat-resume.tsx). */resumable?:boolean;
+export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,titleOf=promptTitle,onAnswer,sending=false,answerError='',answerUncertain=false,resumable=false,live}:{view:RunView;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks?:()=>void;titleOf?:(view:RunView)=>string;onAnswer?:(text:string)=>void;sending?:boolean;answerError?:string;answerUncertain?:boolean;/** The newest run of its session ended without finishing: offer "이어서 진행" (agent-chat-resume.tsx). */resumable?:boolean;
  /** Answers to questions asked without waiting (ask_user, waiting in its call or with wait:false), by their step: sent like a message, they go into the working run. */live?:LiveAnswers}){
  const {run}=view,terminal=nativeTerminalStates.includes(run.state),items=chatItems(view.timeline),todos=useMemo(()=>runTodos(view.timeline),[view.timeline]);
  const sources=useMemo(()=>collectSources([view]),[view]),searches=sources.visits.filter(visit=>visit.kind==='search').length,total=sourceCount(sources);
  const startedAt=Date.parse(run.startedAt??run.createdAt),endedAt=run.finishedAt?Date.parse(run.finishedAt):nowMs;
- const finished=view.children.filter(child=>!isLiveState(child.run.state)).length,failed=view.children.filter(child=>child.run.state==='failed'||child.run.state==='interrupted').length;
+ // Each sub-agent is drawn at the spawn_agent call that started it, small; the composer's chip counts the active ones.
+ const placement=useMemo(()=>spawnPlacement(view.timeline,view.children),[view.timeline,view.children]);
+ const childBlock=(child:RunView)=><div key={child.run.id} className="chat-thread-slot"><SubSessionCard view={child} title={titleOf(child)} nowMs={nowMs} onOpen={onOpenSession}/><WorktreeLine view={child}/></div>;
  const asyncLine=asyncSummary(view,terminal);
  const showThinking=useShowThinking(),lastTool=view.timeline.at(-1),waiting=!terminal&&!view.streaming&&!(lastTool?.kind==='tool'&&lastTool.state==='running')&&!(showThinking&&lastTool?.kind==='thinking'&&lastTool.live);
  // wait_agent and cancel_agent name the children they act on by title; the newest reasoning stays open while the run works.
@@ -293,6 +300,20 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
   view.children.forEach(walk);
   return found;
  },[view.children]).filter(([key,ask])=>ask.state==='waiting'||live?.answered.has(key));
+ const toolIds=new Set(view.timeline.flatMap(step=>step.kind==='tool'?[step.id]:[]));
+ const cardOf=(stepId:string,ask:AsyncAskView)=>{
+  const sent=live?.answered.has(stepId)??false,question=ask.question!,choices=permissionCardChoices(question)!,result=askResult(ask,sent);
+  const verdict=cardVerdict(choices,result),waiting=verdict===null;
+  const node=<QuestionCard key={'confirm-'+stepId} question={question} {...ask.source?{source:ask.source}:{}} status={liveAskStatus(ask,terminal,sent)} result={result} {...ask.state==='waiting'&&live&&!sent?{onAnswer:(text:string)=>live.send(stepId,text),sending:live.sending,error:live.error,uncertain:live.uncertain}:{sending:false,error:''}}/>;
+  return {node,verdict,waiting};
+ };
+ const rowCards=new Map<string,RowCard>(),bottomCards:{node:ReactNode;verdict:CardVerdict|null}[]=[];
+ for(const [stepId,ask] of confirmCards){
+  const card=cardOf(stepId,ask);
+  if(toolIds.has(stepId))rowCards.set(stepId,{badge:card.verdict?cardBadge(card.verdict):'⏳ 확인 대기',tone:card.verdict?.tone??'waiting',waiting:card.waiting,card:card.node});
+  else bottomCards.push(card);
+ }
+ for(const [stepId,ask] of childCards)bottomCards.push(cardOf(stepId,ask));
  return <article className="chat-message chat-agent" data-state={run.state}>
   <Avatar who={run.role}/>
   <div className="chat-message-body">
@@ -317,9 +338,11 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
      ?view.asks?.[item.step.id]
       ?<QuestionCard key={item.step.id} question={item.question} status={liveAskStatus(view.asks[item.step.id]!,terminal,live?.answered.has(item.step.id)??false)} {...view.asks[item.step.id]!.state==='waiting'&&live&&!live.answered.has(item.step.id)?{onAnswer:(text:string)=>live.send(item.step.id,text),sending:live.sending,error:live.error,uncertain:live.uncertain}:{sending:false,error:''}}/>
       :<QuestionCard key={item.step.id} question={item.question} {...index===items.length-1?{onAnswer,sending,error:answerError,uncertain:answerUncertain}:{sending:false,error:''}}/>
-     :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking}/>)}
-   {/* Confirmation cards (native-safety.ts confirmQuestion) have no ask_user step: drawn from the run's questions, with the call they ask about. */}
-   {[...confirmCards,...childCards].map(([stepId,ask])=><QuestionCard key={'confirm-'+stepId} question={ask.question!} {...ask.source?{source:ask.source}:{}} status={liveAskStatus(ask,terminal,live?.answered.has(stepId)??false)} {...ask.state==='waiting'&&live&&!live.answered.has(stepId)?{onAnswer:(text:string)=>live.send(stepId,text),sending:live.sending,error:live.error,uncertain:live.uncertain}:{sending:false,error:''}}/>)}
+     :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking} cards={rowCards} childCard={stepId=>{const child=placement.bySpawn.get(stepId);return child?childBlock(child):null;}}/>)}
+   {/* Confirmation cards (native-safety.ts confirmQuestion) have no ask_user step: drawn from the run's questions, with the call they ask about.
+       The card of a call listed above sits at that tool row; the rest (a worker's, or one whose call is not listed) stay here. */}
+   {bottomCards.filter(card=>card.verdict===null).map(card=>card.node)}
+   <SettledCards verdicts={bottomCards.flatMap(card=>card.verdict?[card.verdict]:[])} ended={terminal}>{bottomCards.filter(card=>card.verdict!==null).map(card=>card.node)}</SettledCards>
    {view.streaming&&<div className="chat-say chat-streaming" aria-live="polite"><Markdown text={view.streaming}/></div>}
    {run.role==='main'&&run.state==='succeeded'&&<SpokenAnswer runId={run.id} sessionId={run.sessionId} newest finishedAt={run.finishedAt}/>}
    {todos&&<TodoCard todos={todos} live={!terminal} stopped={runStopped(run.state)} inline/>}
@@ -334,11 +357,8 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
    {total>0&&<button type="button" className="chat-sources-chip" onClick={()=>onOpenSources(run.id)}>
     출처 {total}개{searches>0&&<small>검색 {searches}회</small>}{sources.files.length>0&&<small>파일 {sources.files.length}개</small>}<span className="chat-sources-chip-open">보기 ›</span>
    </button>}
-   {/* Only sub-agents still at work stay in the conversation; finished ones are listed in the task panel. */}
-   {view.children.filter(child=>isLiveState(child.run.state)).map(child=><Fragment key={child.run.id}><SubSessionCard view={child} title={titleOf(child)} nowMs={nowMs} onOpen={onOpenSession}/><WorktreeLine view={child}/></Fragment>)}
-   {finished>0&&onOpenTasks&&<button type="button" className="chat-sources-chip chat-tasks-chip" onClick={onOpenTasks}>
-    하위 에이전트 {finished}개 끝남{failed>0&&<small>실패 {failed}</small>}<span className="chat-sources-chip-open">태스크에서 보기 ›</span>
-   </button>}
+   {/* Children no spawn_agent call of this run names (a project's worker from an earlier run) follow the steps. */}
+   {placement.orphans.map(childBlock)}
    {terminal&&<footer className="chat-meta">
     {run.state==='cancelled'&&<span>취소됨</span>}
     <span>{formatElapsed(startedAt,endedAt)}</span>

@@ -30,6 +30,7 @@ import {attachmentNote,NativeAttachmentStore,type IncomingAttachment} from './na
 import type {NativeVoice} from './native-voice.ts';
 import {groupProviders,providerKey,providerOf,representativeConnection} from '@agent-os/contracts/model-catalog';
 import {findModel,nextTier,pickTierModel,quotaFailure,raisedEffort,rankAccounts,tierEffort,tierOf,type RouterConnection} from './native-model-router.ts';
+import {availability,billingKind,billingNote,effortNote,pickChildModel,readSubagentModels} from './native-subagent-models.ts';
 import {classifyFailure,NativeFailover,queuedOf,type FailoverHost,type FailoverOptions} from './native-failover.ts';
 import {appliedLine,choiceKey,pendingReply,switchName,switchedView} from './native-model-switch.ts';
 import {AccountBalancer,allBlockedNotice} from './native-account-balancer.ts';
@@ -183,7 +184,7 @@ const nullable=(value:unknown)=>value===null||value===undefined?null:String(valu
 interface Outcome {state:NativeRunState;finalText:string|null;question:string|null;/** The same question with its choices, for a channel that shows them as buttons. */ask?:Question|null;errorCode:string|null;errorMessage:string|null;tokens:number;turns:number;/** False when the run failed before any reply or tool call, so nothing was done that a retry would repeat. */progressed?:boolean}
 /** The model a run uses: its conversation's own, or the default. */
 interface Binding {connectionId:string;model:string}
-interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** A main run's: the conversation's own model choice as the run last read it (native-model-switch.ts), and whether a change waiting for its next model request was announced. */chosen?:{key:string;binding:Binding|null};pendingNoted?:boolean;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;/** Aborted when the current attempt ends (finished, failed, timed out): its open confirmation cards close. */asksDone?:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
+interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** A main run's: the conversation's own model choice as the run last read it (native-model-switch.ts), and whether a change waiting for its next model request was announced. */chosen?:{key:string;binding:Binding|null};pendingNoted?:boolean;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;/** A child's: subscription or API fallback, as its model was chosen (native-subagent-models.ts billingNote). */billing?:string;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;/** Aborted when the current attempt ends (finished, failed, timed out): its open confirmation cards close. */asksDone?:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
  /** Messages the owner sent into this run, for the journal; the run no longer takes any once it has finished its last turn. */steers:string[];/** Fired by every message steered in (native-async.ts Attention): waits return at once, a long command moves to a background job. */attention:Attention;/** ask_user calls waiting for their answer in this attempt right now (`open`, since when), and the time spent so far (askInRun): the time checkpoint leaves it out. */userWait?:{open:number;since:number;totalMs:number};/** Sent before the agent existed; handed over as it starts. */early:string[];closing:boolean;/** Set once the model is known: whether it reads pictures. */seesImages?:boolean;/** The summary of the last compaction in this run, so the conversation is retitled from it. */compacted?:string;
  /** A child's: the model connection its sub-session title is written with, and the title written as it started (awaited before the final one). */titleBinding?:Binding;titling?:Promise<void>;
  /** A main run's: who sent the message it started from (native-requester.ts), the first non-manager steered into it since, and jobs to run once it has finished. */requester?:NativeRequester|null;tainted?:{by:NativeRequester|null};after?:(()=>Promise<void>)[];
@@ -365,6 +366,10 @@ export class NativeAgentService implements NativeChannelGateway {
  private readonly active=new Map<string,ActiveRun>();
  /** Accounts that just failed with a quota or rate-limit error, skipped until the time stored. */
  private readonly cooling=new Map<string,number>();
+ /** Round-robin position per tier of children's providers (native-subagent-models.ts). */
+ private readonly childRotation=new Map<string,number>();
+ /** Child run id → how its model was chosen (구독 / API 대체 …), for list_agents after the child finished; newest last, bounded. */
+ private readonly childBilling=new Map<string,string>();
  /** When the quota of each account was last asked for, so a failing reading is not retried on every run. */
  private readonly usageTried=new Map<string,number>();
  /** Child agents being started right now, counted against the limit before they are active. */
@@ -1792,6 +1797,21 @@ export class NativeAgentService implements NativeChannelGateway {
   const [queued]=id?await this.db.sql`SELECT count(*)::int AS value FROM native_runs WHERE state='queued' AND owner_generation=${id}`:[{value:0}];
   return {running:this.active.size,queued:Number(queued?.value??0)};
  }
+ /**
+  * A short system note for every main run working in this process (an AgentOS update: agentos-status.ts updateNote / drainNote),
+  * read before its next step like a steered message; nothing is woken or interrupted. Returns how many runs got it.
+  */
+ noticeLiveRuns(text:string):number{
+  let count=0;
+  for(const run of this.active.values()){
+   if(run.role!=='main'||run.parentId!==null||run.closing||run.cancelled)continue;
+   if(run.agent)run.agent.steer({role:'user',content:[{type:'text',text}],timestamp:Date.now()});else run.early.push(text);
+   count++;
+  }
+  return count;
+ }
+ /** Main runs working in this process now (agentos_status). */
+ liveRunCount(){return [...this.active.values()].filter(run=>run.role==='main'&&!run.closing).length;}
  /** Draining: main runs queued here (and unowned ones) are left to the active generation `to`. */
  async handOverQueued(to:string){
   const id=this.options.generation?.id??null;
@@ -2173,7 +2193,7 @@ export class NativeAgentService implements NativeChannelGateway {
    this.launch({id:next.id,sessionId:next.session_id,parentId:null,role:'main'},claimed[0]!.prompt,undefined,{requester});
   }
  }
- private launch(identity:{id:string;sessionId:string;parentId:string|null;role:NativeRole},prompt:string,binding?:Binding,options:{effort?:NativeEffort;tier?:NativeTier;requester?:NativeRequester|null;resumed?:boolean;cli?:ActiveRun['cli'];worktree?:ActiveRun['worktree']}={}):ActiveRun{
+ private launch(identity:{id:string;sessionId:string;parentId:string|null;role:NativeRole},prompt:string,binding?:Binding,options:{effort?:NativeEffort;tier?:NativeTier;billing?:string;requester?:NativeRequester|null;resumed?:boolean;cli?:ActiveRun['cli'];worktree?:ActiveRun['worktree']}={}):ActiveRun{
   const run:ActiveRun={...identity,...binding?{requested:binding}:{},...options,controller:new AbortController(),children:new Set(),cancelled:false,shuttingDown:false,done:Promise.resolve(),steers:[],early:[],attention:new Attention(),closing:false};
   this.active.set(run.id,run);
   run.done=this.execute(run,prompt).finally(()=>{this.active.delete(run.id);this.pump();});
@@ -2978,7 +2998,7 @@ export class NativeAgentService implements NativeChannelGateway {
   };
   const report=(run:NativeRun)=>run.role+' agent '+run.id+': '+run.state+(run.finalText?'\n'+preview(run.finalText,8000):'')+(run.errorMessage?'\nerror: '+run.errorMessage:'');
   return [
-   tool('spawn_agent','Start a background child agent; returns its runId at once (collect with wait_agent). role coding: software changes (cwd = the project directory); task: research and other chores. The task must be complete and self-contained. tier light|standard|heavy picks its model from your provider (default standard: light for simple or many small subtasks, heavy for hard or risky work); model names one exactly, effort overrides reasoning. Coding children in a git repository another child or you already work in get an isolated worktree (isolation "worktree"|"none" decides). engine runs the task on a vendor CLI agent (antigravity, muse-code) instead: only when the owner asked for it. A failed child is retried with more effort, then a stronger model.',SpawnInput,async input=>{
+   tool('spawn_agent','Start a background child agent; returns its runId at once (collect with wait_agent). role coding: software changes (cwd = the project directory); task: research and other chores. The task must be complete and self-contained. tier picks a model across providers (Claude, OpenAI, Gemini), spread over subscriptions first: light (Haiku, Luna, Flash-Lite) for small or many simple tasks, standard (default) for research, review; heavy for hard coding or risky work. model: an id or provider:family (claude:haiku, openai:luna, gemini:flash); effort minimal..xhigh, fit to the model. Coding children in a git repository another child or you already work in get an isolated worktree (isolation "worktree"|"none" decides). engine runs the task on a vendor CLI agent (antigravity, muse-code) instead: only when the owner asked for it. A failed child is retried with more effort, then a stronger model.',SpawnInput,async input=>{
     // Several spawns of one response run together: a slot is taken before the first await, so the limits hold for all of them.
     if(parent.children.size>=nativeLimits.maxChildrenPerRun)throw new AppError('capacity_exceeded','이 실행은 하위 에이전트를 최대 '+nativeLimits.maxChildrenPerRun+'개까지 만들 수 있습니다.',409);
     if(this.active.size+this.spawning>=nativeLimits.maxActiveAgents)throw new AppError('capacity_exceeded','동시에 실행 중인 에이전트가 너무 많습니다. 끝나는 것을 기다린 뒤 다시 시도하세요.',409);
@@ -2993,7 +3013,7 @@ export class NativeAgentService implements NativeChannelGateway {
     // A child in a worktree works (and its CLI runs) in the worktree's copy of the directory it was given.
     const cwd=placed.record?.cwd??input.cwd;
     const cli=input.engine&&input.engine!=='native'?await prepareCliChild(this.cliAgents,this.toolContext(),input.engine,cwd):undefined;
-    const choice:{binding?:Binding;tier?:NativeTier;effort?:NativeEffort}=cli?{}:await this.childModel(parent,input);
+    const choice:{binding?:Binding;tier?:NativeTier;effort?:NativeEffort;note?:string;billing?:string}=cli?{}:await this.childModel(parent,input);
     const prompt=(cwd?'Working directory: '+cwd+'\n\n'+input.task:input.task)+(placed.record?worktreePrompt(placed.record,input.cwd!):''),now=new Date().toISOString();
     // The child is recorded in a sub-session of its own, created with its run so neither exists without the other.
     await this.db.tx(async sql=>{
@@ -3003,13 +3023,14 @@ export class NativeAgentService implements NativeChannelGateway {
     });
     this.parents.set(sessionId,parent.sessionId);
     if(placed.record)await this.worktreeChanged(placed.record);
-    const child=this.launch({id,sessionId,parentId:parent.id,role:input.role},prompt,choice.binding,{...choice.effort?{effort:choice.effort}:{},...choice.tier?{tier:choice.tier}:{},...cli?{cli:{engine:cli.engine,cwd:cli.cwd}}:{},...placed.record?{worktree:{id:placed.record.id,cwd:placed.record.cwd}}:{}});
+    const child=this.launch({id,sessionId,parentId:parent.id,role:input.role},prompt,choice.binding,{...choice.effort?{effort:choice.effort}:{},...choice.tier?{tier:choice.tier}:{},...choice.billing?{billing:choice.billing}:{},...cli?{cli:{engine:cli.engine,cwd:cli.cwd}}:{},...placed.record?{worktree:{id:placed.record.id,cwd:placed.record.cwd}}:{}});
     // Titled with the small model of the parent's connection, which is known now (the child's own is routed as it starts).
+    if(choice.billing){this.childBilling.set(id,choice.billing);if(this.childBilling.size>500)this.childBilling.delete(this.childBilling.keys().next().value!);}
     child.titleBinding=parent.binding??choice.binding;
     this.titleChild(child,input.task);
     const where=placed.record?' It works in '+(placed.record.mode==='git'?'worktree '+placed.record.dir+' on branch '+placed.record.branch:'a copy '+placed.record.dir+' (not a git repository)')+' ('+placed.why+'); merge it with the worktree tool when it is done.':'';
     if(cli)return 'Started '+input.role+' agent '+id+' on '+cli.label+' (CLI agent in '+cli.cwd+'; it uses its own tools).'+where+' Use wait_agent with this runId.';
-    return 'Started '+input.role+' agent '+id+(choice.binding?' on '+choice.binding.model+(choice.tier?' ('+choice.tier+(choice.effort?', effort '+choice.effort:'')+')':''):'')+'.'+where+' Use wait_agent with this runId.';
+    return 'Started '+input.role+' agent '+id+(choice.binding?' on '+choice.binding.model+(choice.note?' ('+choice.note+')':''):'')+'.'+where+' Use wait_agent with this runId.';
     }catch(error){if(placed.record)await this.worktrees.discard(placed.record.id).catch(()=>undefined);throw error;}
     }catch(error){parent.children.delete(id);this.repoClaims.delete(id);throw error;}
     finally{this.spawning--;const left=(this.spawningIn.get(parent.sessionId)??1)-1;if(left>0)this.spawningIn.set(parent.sessionId,left);else this.spawningIn.delete(parent.sessionId);}
@@ -3037,7 +3058,7 @@ export class NativeAgentService implements NativeChannelGateway {
     const rows=earlier.length
      ?await this.db.sql`SELECT * FROM native_runs WHERE parent_run_id=${parent.id} OR id IN (SELECT value FROM json_each(${JSON.stringify(earlier)})) ORDER BY created_at,rowid`
      :await this.db.sql`SELECT * FROM native_runs WHERE parent_run_id=${parent.id} ORDER BY created_at,rowid`;
-    return rows.length?rows.map(row=>this.run(row)).map(run=>run.id+'  '+run.role+'  '+run.state+'  '+preview(run.prompt.replace(/\s+/g,' '),80)).join('\n'):'No child agents yet.';
+    return rows.length?rows.map(row=>this.run(row)).map(run=>{const live=this.active.get(run.id),how=[run.model,...live?.effort?['effort '+live.effort]:[],...live?.tier?[live.tier]:[],...live?.billing??this.childBilling.get(run.id)?[live?.billing??this.childBilling.get(run.id)!]:[]].filter(Boolean).join(' · ');return run.id+'  '+run.role+'  '+run.state+(how?'  ['+how+']':'')+'  '+preview(run.prompt.replace(/\s+/g,' '),80);}).join('\n'):'No child agents yet.';
    }),
    tool('cancel_agent','Cancel a running child agent.',RunIdInput,async input=>{
     await own(input.runId);
@@ -3084,24 +3105,35 @@ export class NativeAgentService implements NativeChannelGateway {
   return new Set([...this.active.values()].map(run=>run.parentId?this.parents.get(run.sessionId)??null:run.sessionId).filter((id):id is string=>!!id));
  }
  /**
-  * The model a child agent runs on: the one named, else the newest of its tier within the provider of the parent's model
-  * (light: Haiku/Luna, standard: Sonnet/Terra, heavy: Opus/Sol), else the parent's model. Effort follows the tier unless given.
+  * The model a child agent runs on (native-subagent-models.ts): the one named (an id, provider/model, provider:family), else the
+  * best model of its tier (model-tiers.ts) across the signed-in providers. Subscriptions first: the providers with a subscription
+  * account share the children (fewest children working first, then in turn), and API keys are used only when no subscription
+  * candidate can serve (agent.subagentModels `api` changes it); the reply and list_agents say which and why. Else the parent's
+  * model. Effort follows the tier unless given, fit to the levels the chosen model supports.
   */
- private async childModel(parent:ActiveRun,input:z.infer<typeof SpawnInput>):Promise<{binding?:Binding;tier?:NativeTier;effort?:NativeEffort}>{
+ private async childModel(parent:ActiveRun,input:z.infer<typeof SpawnInput>):Promise<{binding?:Binding;tier?:NativeTier;effort?:NativeEffort;note?:string;billing?:string}>{
   const base=parent.requested??parent.binding;
-  if(!base)return {};
   const list=(await this.options.models.connections().catch(()=>({items:[]}))).items as RouterConnection[];
-  const own=list.find(item=>item.id===base.connectionId);
-  if(!own)return {binding:base,...input.effort?{effort:input.effort}:{}};
-  if(input.model){
-   const found=findModel(list,own,input.model);
-   if(!found)throw new AppError('invalid_input','No model named "'+input.model+'" in this provider. Use tier instead, or one of: '+own.models.map(model=>model.id).slice(0,30).join(', '),422);
-   const tier=tierOf({id:found.model,...found.name?{name:found.name}:{}})??undefined;
-   return {binding:{connectionId:found.connectionId,model:found.model},...tier?{tier}:{},...(input.effort??(tier?tierEffort[tier]:undefined))?{effort:input.effort??tierEffort[tier!]}:{}};
+  const own=base?list.find(item=>item.id===base.connectionId):undefined;
+  if(base&&!own)return {binding:base,...input.effort?{effort:input.effort}:{}};
+  const [setting,weights]=await Promise.all([readSubagentModels(this.options.store),this.balancer.settings()]);
+  // Children working now per provider, so a new one goes where fewer work.
+  const load=new Map<string,number>();
+  for(const run of this.active.values()){
+   const connection=run.parentId&&run.requested?list.find(item=>item.id===run.requested!.connectionId):undefined;
+   if(connection)load.set(providerKey(connection),(load.get(providerKey(connection))??0)+1);
   }
-  const tier=input.tier??'standard',picked=pickTierModel(list,own,tier);
-  if(!picked)return {binding:base,...input.effort?{effort:input.effort}:{}};
-  return {binding:{connectionId:picked.connectionId,model:picked.model},tier,effort:input.effort??tierEffort[tier]};
+  // Per candidate: can an account of its kind (subscription / API key) serve it now, and if not why (the balancer's rows).
+  const {open,why}=availability(choice=>this.balancer.weighWith(weights,list,choice,{alive:id=>this.active.has(id)}).accounts);
+  const picked=pickChildModel(list,{own,tier:input.tier??'standard',...input.model?{model:input.model}:{},setting,open,why,kind:billingKind(weights.accounts),load,rotation:this.childRotation});
+  if(!picked)return base?{binding:base,...input.effort?{effort:input.effort}:{}}:{};
+  const tier=picked.tier??undefined,asked=input.effort??(tier?tierEffort[tier]:undefined);
+  const spec=asked?await this.spec(picked.binding):undefined;
+  const effort=asked&&spec?effectiveEffort(asked,spec):asked;
+  const others=picked.named?[]:picked.candidates.filter(item=>item.model!==picked.binding.model).map(item=>item.model);
+  const billing=billingNote(picked);
+  const note=[picked.providerName,billing,...tier?[tier]:[],...effort?[effortNote(asked,effort)]:[]].join(', ')+(others.length?'; other '+tier+' models: '+others.slice(0,4).join(', '):'');
+  return {binding:picked.binding,...tier?{tier}:{},...effort?{effort}:{},note,billing:picked.billing==='subscription'?'구독':picked.fallback?'API 대체: '+picked.fallback:'API'};
  }
  /** Replaces the run's todo list; the console shows the newest list with the agent's message. */
  private todoTool(onWrite:(todos:NativeTodo[])=>void):AgentTool{
@@ -3413,7 +3445,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const hidden=async()=>{if(hiddenNoted||shown||thought)return;hiddenNoted=true;await flush();await this.emit(run,'message.thinking',{text:'',redacted:true,final:true});};
   const identity={id:run.id,sessionId:run.sessionId,parentId:run.parentId,role:run.role};
   publishAutomationEvent('run.started',{runId:run.id,sessionId:run.sessionId,parentRunId:run.parentId,role:run.role,channel:null,model:modelId});
-  await this.emit(identity,'run.started',{model:modelId,...typeof spec.name==='string'&&spec.name?{modelName:spec.name}:{},...spec.reasoning?{effort:thinkingLevel}:{},...run.tier?{tier:run.tier}:{},...run.connectionLabel?{connectionLabel:run.connectionLabel}:{}});
+  await this.emit(identity,'run.started',{model:modelId,provider:spec.provider,...typeof spec.name==='string'&&spec.name?{modelName:spec.name}:{},...spec.reasoning?{effort:thinkingLevel}:{},...run.tier?{tier:run.tier}:{},...run.connectionLabel?{connectionLabel:run.connectionLabel}:{}});
   const current=async()=>{
    controller.signal.throwIfAborted();
    // A new default applies to later runs, and a conversation's new choice from the run's next model request (switchModel): a request

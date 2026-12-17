@@ -11,7 +11,7 @@ import {ReportRoute,ReportRouteInEffect} from './report-route.ts';
 
 export const automationEvents=[
  'run.started','run.finished','session.created','discord.message',
- 'upgrade.proposed','upgrade.approved','upgrade.succeeded','upgrade.failed','upgrade.rolled_back','release.available',
+ 'upgrade.proposed','upgrade.approved','upgrade.succeeded','upgrade.failed','upgrade.rolled_back','release.available','agentos.updated',
  'control.started','memory.recorded','skill.installed',
  'monitor.cpu','monitor.memory','monitor.disk_free',
 ] as const;
@@ -19,7 +19,7 @@ export const AutomationEventName=z.enum(automationEvents);
 export type AutomationEventName=z.infer<typeof AutomationEventName>;
 export const automationEventLabels:Record<AutomationEventName,string>={
  'run.started':'에이전트 실행 시작','run.finished':'에이전트 실행 종료','session.created':'새 대화 생성','discord.message':'Discord 메시지 수신',
- 'upgrade.proposed':'업그레이드 제안','upgrade.approved':'업그레이드 승인','upgrade.succeeded':'업그레이드·릴리스 적용 성공','upgrade.failed':'업그레이드 실패','upgrade.rolled_back':'업그레이드 롤백','release.available':'새 릴리스 발견',
+ 'upgrade.proposed':'업그레이드 제안','upgrade.approved':'업그레이드 승인','upgrade.succeeded':'업그레이드·릴리스 적용 성공','upgrade.failed':'업그레이드 실패','upgrade.rolled_back':'업그레이드 롤백','release.available':'새 릴리스 발견','agentos.updated':'AgentOS 버전 변경(업데이트·되돌림)',
  'control.started':'AgentOS 시작','memory.recorded':'메모리 기록','skill.installed':'스킬 설치',
  'monitor.cpu':'CPU 사용률(%)','monitor.memory':'메모리 사용률(%)','monitor.disk_free':'디스크 여유 공간(%)',
 };
@@ -27,6 +27,8 @@ export const automationEventLabels:Record<AutomationEventName,string>={
  * The data fields each event carries: filters use them as `field` and templates as {{event.<field>}} (or {{event.data.<field>}}).
  * upgrade.*: kind is upgrade or release; summaryLine is the summary's first line; headline is one line such as
  * "AgentOS 업그레이드 1a2b3c4d: <summaryLine>" or "AgentOS 릴리스 v1.2.3: <summaryLine>" (a commit message).
+ * agentos.updated (apps/control/src/agentos-status.ts): the running version changed or `agentos update` recorded a result, on every
+ * install method; outcome succeeded | rolled_back | failed | downgraded, mode zero_downtime | restart | null (from the update record).
  */
 export const automationEventFields:Record<AutomationEventName,readonly string[]>={
  'run.started':['runId','sessionId','parentRunId','role','channel','model'],
@@ -39,6 +41,7 @@ export const automationEventFields:Record<AutomationEventName,readonly string[]>
  'upgrade.failed':['upgradeId','kind','state','summary','summaryLine','headline','proposer','version','message'],
  'upgrade.rolled_back':['upgradeId','kind','state','summary','summaryLine','headline','proposer','version','message'],
  'release.available':['version','state','message'],
+ 'agentos.updated':['from','to','outcome','mode','error','at','version'],
  'control.started':['at','version'],
  'memory.recorded':['kind','title','ref','runId','sessionId'],
  'skill.installed':['name','source','path','resourceId'],

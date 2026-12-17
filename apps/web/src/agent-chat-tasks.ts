@@ -136,3 +136,25 @@ export function taskStats(view:RunView,nowMs:number,model=false):string{
  const {run}=view,start=Date.parse(run.startedAt??run.createdAt),end=run.finishedAt?Date.parse(run.finishedAt):nowMs;
  return runSummaryLine(taskStatus(view),{model,elapsedMs:Number.isFinite(start)&&Number.isFinite(end)?Math.max(0,end-start):null});
 }
+
+const startedId=/\bagent ([\w-]{3,})/i;
+/**
+ * Where each child of a run sits in its timeline: at the spawn_agent call that started it ("Started coding agent <runId> …" is the
+ * call's result). A call still running has no result yet, so it takes the oldest child no call claimed. Children no call names
+ * (a project worker started by an earlier run) are `orphans`: the message shows them after its steps.
+ */
+export function spawnPlacement(timeline:RunView['timeline'],children:readonly RunView[]):{bySpawn:Map<string,RunView>;orphans:RunView[]}{
+ const bySpawn=new Map<string,RunView>(),claimed=new Set<string>(),spawns=timeline.filter(step=>step.kind==='tool'&&step.name==='spawn_agent');
+ for(const step of spawns){
+  if(step.kind!=='tool')continue;
+  const id=startedId.exec(step.summary??'')?.[1]?.toLowerCase(),child=id?children.find(item=>item.run.id.toLowerCase()===id):undefined;
+  if(child&&!claimed.has(child.run.id)){bySpawn.set(step.id,child);claimed.add(child.run.id);}
+ }
+ const free=children.filter(child=>!claimed.has(child.run.id)).sort((a,b)=>Date.parse(a.run.createdAt)-Date.parse(b.run.createdAt));
+ for(const step of spawns){
+  if(step.kind!=='tool'||step.state!=='running'||bySpawn.has(step.id))continue;
+  const child=free.shift();
+  if(child){bySpawn.set(step.id,child);claimed.add(child.run.id);}
+ }
+ return {bySpawn,orphans:children.filter(child=>!claimed.has(child.run.id))};
+}

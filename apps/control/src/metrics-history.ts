@@ -1,4 +1,5 @@
 import {isLeaderProcess} from './control-generation.ts';
+import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
@@ -15,6 +16,13 @@ import {defaultRetention,MetricsHistoryStore,parseSelector,type Aggregation,type
 import type {UsageMeterEntry} from './native-stats.ts';
 
 /*
+ * RETIRED in 0.1.28 (owner: "sqlite 기반으로 진행하지 마"): the 작업 관리자 and 사용량 통계 > 기록 chart Prometheus (prometheus-service.ts)
+ * instead. Recording is off by default and an old `enabled: true` no longer turns it on — only setting metrics.history.enabled again
+ * does (stored as `recording`). The file is opened only when recording or when it already exists (so a new install never creates
+ * it); existing data is kept and stays readable through the routes below. Nothing deletes it — the owner decides.
+ * The agent-activity families computed here (runs by role and channel, sessions, cost, first-token time, errors, AgentOS process
+ * CPU/RSS) are exported on GET /metrics through `sources.extra`, so Prometheus records them instead.
+ *
  * Metrics history: records what GET /metrics shows (and a few more host and agent numbers) into a SQLite file of its own every
  * `intervalSec` seconds, rolls it up (raw → 1 minute → 1 hour), and answers GET /api/metrics/query for the 사용량 통계 > 기록 screen.
  * Storage: metrics-history-store.ts. Everything recorded comes from caches and incremental readers that already exist (SystemMetricsService
@@ -22,22 +30,31 @@ import type {UsageMeterEntry} from './native-stats.ts';
  * two index-only counts over native_runs and one over its active rows.
  */
 export const metricsHistoryFile='metrics-history.json';
-export const metricsHistoryDefaults={enabled:true,intervalSec:15,maxMB:200};
+export const metricsHistoryDefaults={enabled:false,intervalSec:15,maxMB:200};
 export interface HistorySettings {enabled:boolean;intervalSec:number;retention:Retention;maxMB:number}
 const RetentionSchema=z.object({rawHours:z.number().int().min(1).max(24*30),minuteDays:z.number().int().min(1).max(365),hourDays:z.number().int().min(1).max(3650)});
-const StoredSettings=z.object({enabled:z.boolean().catch(true),intervalSec:z.number().int().min(5).max(300).catch(15),retention:RetentionSchema.catch(defaultRetention),maxMB:z.number().int().min(20).max(20480).catch(200)});
+const StoredSettings=z.object({enabled:z.boolean().catch(false),intervalSec:z.number().int().min(5).max(300).catch(15),retention:RetentionSchema.catch(defaultRetention),maxMB:z.number().int().min(20).max(20480).catch(200)});
 
+/** The stored file; `enabled` comes from `recording` (0.1.28+) — the `enabled` key of older files is ignored (the history is retired). */
+async function storedHistory(store:MetricsStore|undefined):Promise<Record<string,unknown>>{
+ const text=await store?.get(metricsHistoryFile);
+ const value:unknown=text===undefined?{}:JSON.parse(text);
+ return value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
+}
 export async function readHistorySettings(store:MetricsStore|undefined):Promise<HistorySettings>{
- try{const text=await store?.get(metricsHistoryFile);return StoredSettings.parse(text===undefined?{}:JSON.parse(text));}
+ try{const raw=await storedHistory(store);return StoredSettings.parse({...raw,enabled:raw.recording});}
  catch{return StoredSettings.parse({});}
 }
 
 /** Rows for agentos-settings.ts: `...metricsHistorySettingRows(this.deps.store)`. Changes apply at the next recording tick. */
 export function metricsHistorySettingRows(store:MetricsStore){
- const update=async(patch:Partial<HistorySettings>)=>{await store.set(metricsHistoryFile,JSON.stringify({...await readHistorySettings(store),...patch}));};
+ const update=async(patch:Partial<HistorySettings>)=>{
+  const {enabled,...rest}=patch,raw=await storedHistory(store).catch(()=>({} as Record<string,unknown>));
+  await store.set(metricsHistoryFile,JSON.stringify({...raw,...rest,...enabled===undefined?{}:{recording:enabled}}));
+ };
  const group='관측성',who='manager' as const;
  return [
-  {key:'metrics.history.enabled',group,who,description:'시스템·토큰·에이전트 활동 지표를 이 Mac의 전용 SQLite 파일(<home>/metrics/metrics.sqlite)에 기록해 사용량 통계 > 기록 화면에 보여 줍니다. 끄면 기록만 멈추고 이미 쌓인 기록은 남습니다. 프롬프트·비밀·이메일·경로는 기록하지 않습니다.',values:'true | false',
+  {key:'metrics.history.enabled',group,who,description:'(폐기됨, 기본 꺼짐) 예전 내장 SQLite 지표 기록(<home>/metrics/metrics.sqlite). 작업 관리자와 사용량 통계 > 기록은 이제 Prometheus 수집기(metrics.prometheus.*)를 씁니다. 켜면 SQLite에 다시 기록하지만 화면에는 쓰이지 않습니다. 이미 쌓인 기록은 지우지 않습니다.',values:'true | false (기본 false)',
    read:async()=>(await readHistorySettings(store)).enabled,parse:rowBool,write:async(value:unknown)=>update({enabled:value as boolean})},
   {key:'metrics.history.intervalSec',group,who,description:'지표를 기록하는 간격(초). 짧을수록 원본(raw) 기록이 촘촘하고 파일이 커집니다.',values:'5~300 사이 정수 (기본 15)',
    read:async()=>(await readHistorySettings(store)).intervalSec,parse:(input:unknown)=>rowInt(input,5,300),write:async(value:unknown)=>update({intervalSec:value as number})},
@@ -87,10 +104,6 @@ export const newHistoryMemory=():HistoryMemory=>({channels:new Set(['console','d
 export async function collectHistoryFamilies(sources:MetricsSources,extras:HistoryExtras,memory:HistoryMemory,now:number,version='history'):Promise<MetricFamily[]>{
  // Host process names churn (a new series per short-lived name), so the per-name families stay in Prometheus only.
  const families=(await collectFamilies({...sources,runs:async()=>[]},version,now)).filter(family=>!['agentos_build_info','agentos_runs_total','agentos_runs_active','agentos_host_process_cpu_percent','agentos_host_process_resident_bytes'].includes(family.name));
- const attempt=async<T>(work:()=>Promise<T>,fallback:T):Promise<T>=>{try{return await work();}catch{return fallback;}};
- const [active,states,usage,sessions,projects]=await Promise.all([attempt(()=>extras.activeRuns(),null),attempt(()=>extras.runStates(),null),attempt(()=>extras.usage(),[] as UsageMeterEntry[]),attempt(()=>extras.sessions(),null),attempt(()=>extras.projects?.()??Promise.resolve([] as ProjectMetric[]),[] as ProjectMetric[])]);
- const gauge=(name:string,help:string,samples:Sample[])=>{if(samples.length)families.push({name,help,type:'gauge',samples});};
- const counter=(name:string,help:string,samples:Sample[])=>{if(samples.length)families.push({name,help,type:'counter',samples});};
  // tools: top N by calls (a name that once had its own series keeps it), the rest as "other"
  const tools=families.find(family=>family.name==='agentos_tool_calls_total');
  if(tools&&tools.type!=='histogram'){
@@ -102,6 +115,21 @@ export async function collectHistoryFamilies(sources:MetricsSources,extras:Histo
   }
   tools.samples=[...merged.values()];
  }
+ families.push(...await agentActivityFamilies(extras,memory));
+ return families;
+}
+
+/**
+ * Agent activity beyond the /metrics snapshot: runs by role and channel, queue, sub-agents, sessions, project cost, run states,
+ * API-equivalent cost, first-token time, model errors and the AgentOS processes' CPU/RSS. Recorded by the (retired) SQLite history
+ * and exported on GET /metrics (createMetricsHistory → sources.extra) so Prometheus keeps them. A failing source only drops its families.
+ */
+export async function agentActivityFamilies(extras:HistoryExtras,memory:HistoryMemory):Promise<MetricFamily[]>{
+ const families:MetricFamily[]=[];
+ const attempt=async<T>(work:()=>Promise<T>,fallback:T):Promise<T>=>{try{return await work();}catch{return fallback;}};
+ const [active,states,usage,sessions,projects]=await Promise.all([attempt(()=>extras.activeRuns(),null),attempt(()=>extras.runStates(),null),attempt(()=>extras.usage(),[] as UsageMeterEntry[]),attempt(()=>extras.sessions(),null),attempt(()=>extras.projects?.()??Promise.resolve([] as ProjectMetric[]),[] as ProjectMetric[])]);
+ const gauge=(name:string,help:string,samples:Sample[])=>{if(samples.length)families.push({name,help,type:'gauge',samples});};
+ const counter=(name:string,help:string,samples:Sample[])=>{if(samples.length)families.push({name,help,type:'counter',samples});};
  if(active){
   for(const row of active)memory.channels.add(safeLabel(row.channel,20));
   const sum=(pick:(row:{role:string;channel:string})=>string,keys:Iterable<string>,label:string)=>{
@@ -174,10 +202,14 @@ export interface MetricsHistoryOptions {
  maintenanceMs?:number;
 }
 export class MetricsHistoryService {
- readonly store:MetricsHistoryStore;
+ #store?:MetricsHistoryStore;
  private timer?:NodeJS.Timeout;private running?:Promise<void>;private closed=false;
  private lastMaintenance=0;private lastPrune=0;private lastRecordAt:number|null=null;private lastError:string|null=null;
- constructor(private readonly options:MetricsHistoryOptions){this.store=new MetricsHistoryStore(options.path,{now:options.now});}
+ constructor(private readonly options:MetricsHistoryOptions){}
+ /** The SQLite store, opened (and created) on first use: recording, or reading a file that exists. */
+ get store():MetricsHistoryStore{if(this.closed&&!this.#store)throw new Error('metrics history closed');return this.#store??=new MetricsHistoryStore(this.options.path,{now:this.options.now});}
+ /** The store when it is open or its file exists, else null — reading never creates the file of a retired history. */
+ readable():MetricsHistoryStore|null{return this.#store??(existsSync(this.options.path)?this.store:null);}
  private now(){return this.options.now?.()??Date.now();}
  settings(){return readHistorySettings(this.options.settings);}
  /** Starts the loop; the interval is re-read after every tick, so a setting applies within one interval. */
@@ -214,12 +246,19 @@ export class MetricsHistoryService {
   }catch(error){this.lastError=error instanceof Error?error.message.slice(0,200):'recording failed';throw error;}
  }
  async status():Promise<StoreStatus&{enabled:boolean;intervalSec:number;maxMB:number;retention:Retention;lastRecordAt:number|null;lastError:string|null}>{
-  const settings=await this.settings();
-  return {...this.store.status(),enabled:settings.enabled,intervalSec:settings.intervalSec,maxMB:settings.maxMB,retention:settings.retention,lastRecordAt:this.lastRecordAt,lastError:this.lastError};
+  const settings=await this.settings(),store=settings.enabled?this.store:this.readable();
+  const empty:StoreStatus={path:this.options.path,sizeBytes:0,series:0,samples:0,lastSampleAt:null,schemaVersion:0,rejected:0,droppedSeries:0,lastCapAt:null};
+  return {...store?store.status():empty,enabled:settings.enabled,intervalSec:settings.intervalSec,maxMB:settings.maxMB,retention:settings.retention,lastRecordAt:this.lastRecordAt,lastError:this.lastError};
  }
- async query(input:Parameters<MetricsHistoryStore['query']>[0]):Promise<QueryResult>{return this.store.query(input,(await this.settings()).retention);}
+ async query(input:Parameters<MetricsHistoryStore['query']>[0]):Promise<QueryResult>{
+  const store=this.readable();
+  if(!store)return {tier:'raw',step:input.step,from:input.from,to:input.to,agg:input.agg??'avg',truncated:false,series:[]};
+  return store.query(input,(await this.settings()).retention);
+ }
  /** Gauges for GET /metrics about the history itself. */
  async selfFamilies():Promise<MetricFamily[]>{
+  // Retired: nothing to report unless the owner turned recording back on.
+  if(!(await this.settings()).enabled)return [];
   const status=await this.status();
   return [
    {name:'agentos_metrics_history_db_bytes',help:'Size of the metrics history database files.',type:'gauge',samples:[{labels:{},value:status.sizeBytes}]},
@@ -231,7 +270,7 @@ export class MetricsHistoryService {
  async close(){
   this.closed=true;if(this.timer)clearTimeout(this.timer);
   try{await this.running;}catch{/* already recorded */}
-  this.store.close();
+  this.#store?.close();
  }
 }
 
@@ -251,7 +290,9 @@ export function createMetricsHistory(input:{home:string;settings:MetricsStore;db
   ...input.projects?{projects:input.projects}:{},
  };
  const service=new MetricsHistoryService({path:join(input.home,'metrics','metrics.sqlite'),settings:input.settings,timer:input.timer,collect:()=>collectHistoryFamilies(sources,extras,memory,Date.now(),version)});
- return {service,sources:{...sources,extra:async()=>[...await service.selfFamilies(),...input.extra?await input.extra().catch(()=>[]):[]]} satisfies MetricsSources};
+ // GET /metrics also carries the agent-activity families, so Prometheus records what the retired history used to (own label memory).
+ const exportMemory=newHistoryMemory();
+ return {service,sources:{...sources,extra:async()=>[...await service.selfFamilies().catch(()=>[]),...await agentActivityFamilies(extras,exportMemory).catch(()=>[]),...input.extra?await input.extra().catch(()=>[]):[]]} satisfies MetricsSources};
 }
 
 // ---- Routes ------------------------------------------------------------------------------------------------------------------
@@ -275,7 +316,7 @@ export function registerMetricsHistoryRoutes(app:FastifyInstance,deps:{auth:Pick
  app.get('/api/metrics/series',async request=>{
   await owner(request);
   const {name}=request.query as {name?:string};
-  const series=deps.history.store.listSeries(typeof name==='string'&&name?name:undefined).slice(0,5000).map(info=>({name:info.name,kind:info.kind,labels:info.labels,lastAt:info.lastAt*1000}));
+  const series=(deps.history.readable()?.listSeries(typeof name==='string'&&name?name:undefined)??[]).slice(0,5000).map(info=>({name:info.name,kind:info.kind,labels:info.labels,lastAt:info.lastAt*1000}));
   return {series,names:[...new Set(series.map(item=>item.name))]};
  });
  app.get('/api/metrics/history/status',async request=>{await owner(request);return deps.history.status();});

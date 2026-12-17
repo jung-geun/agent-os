@@ -10,6 +10,8 @@ import {collectHistoryFamilies,familySamples,MetricsHistoryService,metricsHistor
 import type {MetricFamily,MetricsSources,MetricsStore} from '../../apps/control/src/metrics-export.ts';
 
 const memoryStore=():MetricsStore&{files:Map<string,string>}=>{const files=new Map<string,string>();return {files,get:async name=>files.get(name),set:async(name,value)=>{files.set(name,value);}};};
+/** The history is retired (0.1.28: off by default, Prometheus instead); the recorder tests switch it back on like an owner would. */
+const recordingStore=async()=>{const store=memoryStore();await metricsHistorySettingRows(store).find(row=>row.key==='metrics.history.enabled')!.write(true);return store;};
 const T0=Date.parse('2026-03-10T00:00:00Z');
 let dir='';
 beforeEach(()=>{dir=mkdtempSync(join(tmpdir(),'metrics-history-'));});
@@ -148,7 +150,7 @@ describe('storage',()=>{
 describe('recording service',()=>{
  const families=(value:number):MetricFamily[]=>[{name:'agentos_cpu_usage_ratio',help:'',type:'gauge',samples:[{labels:{},value}]},{name:'agentos_model_tokens_total',help:'',type:'counter',samples:[{labels:{provider:'anthropic',model:'m',kind:'input'},value:value*100}]},{name:'agentos_model_request_duration_seconds',help:'',type:'histogram',samples:[{labels:{provider:'anthropic',model:'m'},bounds:[1],counts:[1,0],sum:0.5*value,count:value}]}];
  it('records ticks, honours the enabled setting and survives restarts',async()=>{
-  const clock={now:T0},settings=memoryStore();let n=0;
+  const clock={now:T0},settings=await recordingStore();let n=0;
   const make=()=>new MetricsHistoryService({path:join(dir,'svc','metrics.sqlite'),settings,now:()=>clock.now,timer:false,collect:async()=>families(++n)});
   const service=make();
   await service.tick();clock.now+=15_000;await service.tick();
@@ -165,22 +167,48 @@ describe('recording service',()=>{
   await again.close();
  });
  it('rolls up and prunes on its maintenance rounds and reports a failing collector',async()=>{
-  const clock={now:T0},settings=memoryStore();let fail=false;
+  const clock={now:T0},settings=await recordingStore();let fail=false;
   const service=new MetricsHistoryService({path:join(dir,'svc2','metrics.sqlite'),settings,now:()=>clock.now,timer:false,maintenanceMs:60_000,collect:async()=>{if(fail)throw new Error('boom');return families(1);}});
   for(let i=0;i<10;i++){clock.now=T0+i*15_000;await service.tick();}
   expect(Number(SQL(service.store).prepare('SELECT count(*) AS n FROM minute').get()!.n)).toBeGreaterThan(0);
   fail=true;await expect(service.tick()).rejects.toThrow('boom');expect((await service.status()).lastError).toBe('boom');
   await service.close();
  });
+ it('is retired: off by default, an old enabled:true does not record, only the setting turns it back on',async()=>{
+  const settings=memoryStore(),row=metricsHistorySettingRows(settings).find(item=>item.key==='metrics.history.enabled')!;
+  expect(await readHistorySettings(settings)).toMatchObject({enabled:false});
+  expect(row.description).toContain('폐기');
+  // a file written by 0.1.27 or earlier (every change saved the whole object, enabled:true included)
+  settings.files.set('metrics-history.json',JSON.stringify({enabled:true,intervalSec:30,retention:defaultRetention,maxMB:500}));
+  expect(await readHistorySettings(settings)).toEqual({enabled:false,intervalSec:30,retention:defaultRetention,maxMB:500});
+  await row.write(true);expect(await readHistorySettings(settings)).toMatchObject({enabled:true,intervalSec:30});
+  expect(JSON.parse(settings.files.get('metrics-history.json')!)).toMatchObject({recording:true,intervalSec:30});
+  await row.write(false);expect(await readHistorySettings(settings)).toMatchObject({enabled:false});
+ });
+ it('never creates the SQLite file while off, and still reads one that exists',async()=>{
+  const path=join(dir,'retired','metrics.sqlite'),{existsSync}=await import('node:fs');
+  const service=new MetricsHistoryService({path,settings:memoryStore(),timer:false,collect:async()=>{throw new Error('must not collect');}});
+  await service.tick();
+  expect(await service.status()).toMatchObject({enabled:false,series:0,sizeBytes:0});
+  expect(await service.query({name:'agentos_cpu_usage_ratio',from:0,to:60,step:15})).toMatchObject({series:[]});
+  expect(await service.selfFamilies()).toEqual([]);
+  expect(existsSync(path)).toBe(false);
+  await service.close();
+  // data recorded before the retirement stays readable (nothing deletes it)
+  const old=new MetricsHistoryStore(path);old.append([gauge('agentos_cpu_usage_ratio',0.5)]);old.flush(T0);old.close();
+  const again=new MetricsHistoryService({path,settings:memoryStore(),timer:false,collect:async()=>[]});
+  expect((await again.status()).series).toBe(1);
+  await again.close();
+ });
  it('setting rows validate and merge',async()=>{
   const settings=memoryStore(),rows=Object.fromEntries(metricsHistorySettingRows(settings).map(row=>[row.key,row]));
   expect(Object.keys(rows)).toEqual(['metrics.history.enabled','metrics.history.intervalSec','metrics.history.retention','metrics.history.maxMB']);
-  expect(await readHistorySettings(settings)).toEqual({enabled:true,intervalSec:15,retention:defaultRetention,maxMB:200});
+  expect(await readHistorySettings(settings)).toEqual({enabled:false,intervalSec:15,retention:defaultRetention,maxMB:200});
   expect(()=>rows['metrics.history.intervalSec']!.parse(2)).toThrow();expect(()=>rows['metrics.history.maxMB']!.parse(5)).toThrow();
   expect(()=>rows['metrics.history.retention']!.parse('{"bogus":1}')).toThrow();expect(()=>rows['metrics.history.retention']!.parse({})).toThrow();
   await rows['metrics.history.retention']!.write(await rows['metrics.history.retention']!.parse('{"minuteDays":7}'));
   await rows['metrics.history.intervalSec']!.write(30);
-  expect(await readHistorySettings(settings)).toEqual({enabled:true,intervalSec:30,retention:{...defaultRetention,minuteDays:7},maxMB:200});
+  expect(await readHistorySettings(settings)).toEqual({enabled:false,intervalSec:30,retention:{...defaultRetention,minuteDays:7},maxMB:200});
   settings.files.set('metrics-history.json','{broken');expect((await readHistorySettings(settings)).intervalSec).toBe(15);
  });
  it('collects system, token and agent activity families without secrets',async()=>{
@@ -234,7 +262,7 @@ describe('routes',()=>{
   expect((await app.inject({method:'GET',url:'/api/metrics/query',headers:owner})).statusCode).toBe(422);
   expect((await app.inject({method:'GET',url:'/api/metrics/query?series=a&from=-1h&to=-2h',headers:owner})).statusCode).toBe(422);
   const status=(await app.inject({method:'GET',url:'/api/metrics/history/status',headers:owner})).json();
-  expect(status).toMatchObject({enabled:true,series:2,intervalSec:15,maxMB:200});expect(status.sizeBytes).toBeGreaterThan(0);
+  expect(status).toMatchObject({enabled:false,series:2,intervalSec:15,maxMB:200});expect(status.sizeBytes).toBeGreaterThan(0);
  });
  it('is denied to agents by the route policy',()=>{
   for(const url of ['/api/metrics/query','/api/metrics/series','/api/metrics/history/status'])expect(agentRoutePolicy('GET',url)).toBe('deny');
@@ -251,7 +279,7 @@ describe('over the real database',()=>{
    const sessionId=randomUUID(),runId=randomUUID(),prompt='secret prompt owner@example.com';
    await f.db.sql`INSERT INTO native_sessions(id,title,channel) VALUES(${sessionId},'chat','console')`;
    await f.db.sql`INSERT INTO native_runs(id,session_id,role,prompt,prompt_hash,state,turns) VALUES(${runId},${sessionId},'main',${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',1)`;
-   const {service}=createMetricsHistory({home:dir,settings:memoryStore(),db:f.db,stats:{usageMeter:async()=>[]},statusbar:{quotaUsages:async()=>null},system:{status:async()=>{throw new Error('no host');}},timer:false});
+   const {service,sources}=createMetricsHistory({home:dir,settings:await recordingStore(),db:f.db,stats:{usageMeter:async()=>[]},statusbar:{quotaUsages:async()=>null},system:{status:async()=>{throw new Error('no host');}},timer:false});
    await service.tick();
    const names=service.store.listSeries().map(s=>s.name);
    expect(names).toEqual(expect.arrayContaining(['agentos_runs_active_by_role','agentos_runs_active_by_channel','agentos_sessions_active','agentos_runs_started_total','agentos_runs_state_total','agentos_runs_queued']));
@@ -259,6 +287,9 @@ describe('over the real database',()=>{
    const now=Date.now()/1000,result=service.store.query({name:'agentos_runs_active_by_role',match:{role:'main',state:'running'},from:now-60,to:now+5,step:1});
    expect(running).toBeTruthy();expect(result.series[0]!.points.at(-1)![1]).toBe(1);
    expect(JSON.stringify(service.store.listSeries())).not.toContain('owner@example.com');
+   // GET /metrics carries the agent-activity families too, so Prometheus records what the retired history did
+   const exported=(await sources.extra!()).map(family=>family.name);
+   expect(exported).toEqual(expect.arrayContaining(['agentos_runs_active_by_role','agentos_sessions_active','agentos_runs_state_total','agentos_subagents_active']));
    await service.close();
   }finally{await f.close?.();}
  });

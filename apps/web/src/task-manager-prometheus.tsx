@@ -3,15 +3,17 @@ import {useQueries,useQuery,useQueryClient} from '@tanstack/react-query';
 import type {CollectorPhase,CollectorStatus,PromQueryResult} from '@agent-os/contracts/metrics-collector';
 import {api,ApiError} from './api.ts';
 import {metricBytes} from './system-metrics-query.tsx';
-import {ChartPlot,MetricsHistory,type Line,type Unit} from './metrics-history.tsx';
+import {ChartPlot,type Line,type Unit} from './metrics-history.tsx';
 import {MacButton,MacGroup,MacGroupItem,MacSegmented,MacToggleRow,MacValueRow} from './mac-app/index.ts';
+import {diskFilter,fsFilter,memoryTotalExpr,memoryUsedExpr,nicFilter} from './task-manager-promql.ts';
 import './task-manager-prometheus.css';
 
 /*
- * 작업 관리자 ↔ the background collector (apps/control/src/prometheus-service.ts): the 모니터 tab shows the collector (on/off, processes,
- * targets, storage); the 기록 tab charts PromQL range queries through Control's owner-only proxy (system, processes, AgentOS, the
- * collector itself, and a free PromQL box) for 1 hour to 7 days. When Prometheus is off or does not answer, 기록 shows the built-in
- * metrics history (metrics-history.tsx) instead, as before.
+ * 작업 관리자 ↔ the background collector (apps/control/src/prometheus-service.ts): the 기록 tab shows the collector (on/off, processes,
+ * targets, storage) and charts PromQL range queries through Control's owner-only proxy (system, processes, tokens and cost, agent
+ * activity, tools, the collector itself, and a free PromQL box) for 1 hour to 7 days; 사용량 통계 > 기록 shows the same charts opened on
+ * 토큰·비용. There is no other history: the built-in SQLite history was retired (0.1.28) — without Prometheus the tab explains how to
+ * turn the collector on.
  */
 const statusPath='/api/system/task-manager/prometheus';
 export const collectorStatusKey=['task-manager','prometheus','status'] as const;
@@ -26,7 +28,7 @@ const jobName:Record<string,string>={node:'OS(node_exporter)',agentos:'AgentOS',
 const when=(ms:number|null)=>ms?new Date(ms).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
 
 /** Turns the collector on or off through the settings catalogue (metrics.prometheus.enabled, the owner only; turning on asks first). */
-async function setCollectorEnabled(value:boolean):Promise<boolean>{
+export async function setCollectorEnabled(value:boolean):Promise<boolean>{
  const path='/api/agentos-settings/'+encodeURIComponent('metrics.prometheus.enabled');
  try{await api(path,{value},'PUT');return true;}
  catch(caught){
@@ -36,7 +38,7 @@ async function setCollectorEnabled(value:boolean):Promise<boolean>{
  }
 }
 
-/** The collector's state and switch (모니터 tab; also above the fallback in 기록). */
+/** The collector's state and switch (기록 tab, 사용량 통계 > 기록). */
 export function CollectorPanel({compact=false}:{compact?:boolean}){
  const status=useCollectorStatus(),cache=useQueryClient(),data=status.data;
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -50,7 +52,7 @@ export function CollectorPanel({compact=false}:{compact?:boolean}){
  const footer=<>Prometheus(LTS)와 node_exporter 공식 바이너리를 <code>&lt;home&gt;/runtime/prometheus</code>에 두고 127.0.0.1에서만 실행합니다. 설정 <code>metrics.prometheus.*</code>(보관 기간·용량·간격·메모리 목표·포트)는 설정 앱·CLI·채팅에서 바꿉니다.</>;
  return <MacGroup title="백그라운드 수집기 (Prometheus)" footer={compact?undefined:footer} className="tmp-panel">
   {status.error&&<MacGroupItem><p className="tm-error" role="alert">수집기 상태를 읽지 못했습니다: {status.error.message}</p></MacGroupItem>}
-  <MacToggleRow label="수집기 켜기" description={data?.enabled?'켜져 있습니다. 끄면 프로세스를 멈추고 쌓인 데이터는 남깁니다.':'켜면 약 115 MB를 내려받고 메모리 약 100~200 MB를 씁니다.'} checked={Boolean(data?.enabled)} onChange={value=>void toggle(value)} disabled={busy||!data}/>
+  <MacToggleRow label="수집기 켜기" description={data?.enabled?'켜져 있습니다. 끄면 프로세스를 멈추고 쌓인 데이터는 남기며, 작업 관리자는 실시간 표본만 보여 줍니다.':'켜면 약 115 MB를 백그라운드로 내려받고 메모리 약 50~100 MB를 씁니다. 작업 관리자의 그래프와 기록이 Prometheus로 바뀝니다.'} checked={Boolean(data?.enabled)} onChange={value=>void toggle(value)} disabled={busy||!data}/>
   {error&&<MacGroupItem><p className="tm-error" role="alert">{error}</p></MacGroupItem>}
   {data&&<>
    <MacValueRow label="상태"><span className="tmp-phase" data-phase={data.phase}>{phaseLabel[data.phase]}</span>{data.message?' · '+data.message:''}{progress?' · '+metricBytes(progress.receivedBytes)+(progress.totalBytes?' / '+metricBytes(progress.totalBytes):''):''}</MacValueRow>
@@ -69,25 +71,23 @@ export function CollectorPanel({compact=false}:{compact?:boolean}){
 interface Ctx {/** rate window */w:string;/** whole range */range:string}
 interface PromLine {query:(ctx:Ctx)=>string;label?:string;labelKeys?:string[];top?:number}
 interface PromChart {id:string;title:string;unit:Unit;fixedMax?:number;note?:string;lines:PromLine[]}
-type Group='system'|'processes'|'agentos'|'collector'|'query';
-const groups:{value:Group;label:string}[]=[{value:'system',label:'시스템'},{value:'processes',label:'프로세스'},{value:'agentos',label:'AgentOS'},{value:'collector',label:'수집기'},{value:'query',label:'PromQL'}];
+export type Group='system'|'processes'|'tokens'|'agents'|'tools'|'collector'|'query';
+const groups:{value:Group;label:string}[]=[{value:'system',label:'시스템'},{value:'processes',label:'프로세스'},{value:'tokens',label:'토큰·비용'},{value:'agents',label:'에이전트 활동'},{value:'tools',label:'도구'},{value:'collector',label:'수집기'},{value:'query',label:'PromQL'}];
 type Range='1h'|'6h'|'24h'|'7d';
 const ranges:{value:Range;label:string;seconds:number}[]=[{value:'1h',label:'1시간',seconds:3600},{value:'6h',label:'6시간',seconds:6*3600},{value:'24h',label:'24시간',seconds:86400},{value:'7d',label:'7일',seconds:7*86400}];
-const fs='fstype!~"tmpfs|devfs|autofs|nullfs|overlay|squashfs|ramfs|fuse.*",mountpoint!~"/System/Volumes/(Preboot|VM|Update|xarts|iSCPreboot|Hardware|Recovery).*|/dev.*|/run.*|/boot.*|/snap/.*|/var/lib/docker/.*"';
-const nic='device!~"lo.*|utun.*|awdl.*|llw.*|bridge.*|veth.*|docker.*|br-.*|gif.*|stf.*|anpi.*|ap[0-9]+"';
 const charts:Record<Exclude<Group,'query'>,PromChart[]>={
  system:[
   {id:'cpu',title:'CPU 사용률',unit:'percent',fixedMax:100,lines:[{query:c=>`100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[${c.w}])))`,label:'전체'},{query:c=>`100 * sum by (mode) (rate(node_cpu_seconds_total{mode=~"user|system|iowait"}[${c.w}])) / scalar(count(count by (cpu) (node_cpu_seconds_total)))`,labelKeys:['mode']}]},
   {id:'load',title:'로드 평균',unit:'load',lines:[{query:()=>'node_load1',label:'1분'},{query:()=>'node_load5',label:'5분'},{query:()=>'node_load15',label:'15분'}]},
   {id:'memory',title:'메모리',unit:'bytes',note:'macOS: 앱 메모리 + 와이어드 + 압축 (활성 상태 보기와 같은 기준)',lines:[
-   {query:()=>'(node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes) or (node_memory_internal_bytes - node_memory_purgeable_bytes + node_memory_wired_bytes + node_memory_compressed_bytes)',label:'사용 중'},
-   {query:()=>'node_memory_MemTotal_bytes or node_memory_total_bytes',label:'전체'},
-   {query:()=>'(node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes) or node_memory_swap_used_bytes',label:'스왑 사용'}]},
+   {query:()=>memoryUsedExpr,label:'사용 중'},
+   {query:()=>memoryTotalExpr,label:'전체'},
+   {query:()=>'max(node_memory_swap_used_bytes or (node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes))',label:'스왑 사용'}]},
   {id:'pressure',title:'메모리 압력',unit:'count',fixedMax:2,note:'0 정상 · 1 주의 · 2 위험 (AgentOS 센서)',lines:[{query:()=>'agentos_memory_pressure_level',label:'압력 단계'}]},
-  {id:'disk',title:'디스크 사용률',unit:'percent',fixedMax:100,lines:[{query:()=>`100 * (1 - node_filesystem_avail_bytes{${fs}} / node_filesystem_size_bytes{${fs}})`,labelKeys:['mountpoint'],top:6}]},
-  {id:'disk-io',title:'디스크 I/O',unit:'bytesPerSecond',lines:[{query:c=>`sum(rate(node_disk_read_bytes_total[${c.w}]))`,label:'읽기'},{query:c=>`sum(rate(node_disk_written_bytes_total[${c.w}]))`,label:'쓰기'}]},
-  {id:'network',title:'네트워크',unit:'bytesPerSecond',note:'루프백·가상 인터페이스 제외',lines:[{query:c=>`sum(rate(node_network_receive_bytes_total{${nic}}[${c.w}]))`,label:'수신'},{query:c=>`sum(rate(node_network_transmit_bytes_total{${nic}}[${c.w}]))`,label:'송신'}]},
-  {id:'temperature',title:'온도',unit:'celsius',note:'node_exporter가 읽을 수 있는 센서 중 가장 높은 값',lines:[{query:()=>'max(node_hwmon_temp_celsius) or max(node_thermal_temperature_celsius) or max(node_thermal_zone_temp)',label:'최고 온도'}]},
+  {id:'disk',title:'디스크 사용률',unit:'percent',fixedMax:100,lines:[{query:()=>`100 * (1 - node_filesystem_avail_bytes{${fsFilter}} / node_filesystem_size_bytes{${fsFilter}})`,labelKeys:['mountpoint'],top:6}]},
+  {id:'disk-io',title:'디스크 I/O',unit:'bytesPerSecond',lines:[{query:c=>`sum(rate(node_disk_read_bytes_total{${diskFilter}}[${c.w}]))`,label:'읽기'},{query:c=>`sum(rate(node_disk_written_bytes_total{${diskFilter}}[${c.w}]))`,label:'쓰기'}]},
+  {id:'network',title:'네트워크',unit:'bytesPerSecond',note:'루프백·가상 인터페이스 제외',lines:[{query:c=>`sum(rate(node_network_receive_bytes_total{${nicFilter}}[${c.w}]))`,label:'수신'},{query:c=>`sum(rate(node_network_transmit_bytes_total{${nicFilter}}[${c.w}]))`,label:'송신'}]},
+  {id:'temperature',title:'온도',unit:'celsius',note:'node_exporter가 읽을 수 있는 센서 중 가장 높은 값',lines:[{query:()=>'max(node_hwmon_temp_celsius) or max(node_thermal_zone_temp) or max(node_thermal_temperature_celsius)',label:'최고 온도'}]},
   {id:'gpu',title:'GPU 사용률',unit:'percent',fixedMax:100,note:'AgentOS 센서 (node_exporter는 GPU를 읽지 않습니다)',lines:[{query:()=>'100 * agentos_gpu_usage_ratio',label:'GPU'}]},
   {id:'power',title:'전력',unit:'watts',note:'AgentOS 센서 (지원하는 Mac만)',lines:[{query:()=>'agentos_power_watts',label:'시스템 전력'}]},
   {id:'npu',title:'Neural Engine·NPU',unit:'watts',note:'AgentOS 센서 · 에너지 카운터 기준 전력, 0 W는 전원 꺼짐',lines:[{query:()=>'sum(agentos_npu_power_watts)',label:'전력'}]},
@@ -95,16 +95,31 @@ const charts:Record<Exclude<Group,'query'>,PromChart[]>={
  processes:[
   {id:'top-cpu',title:'CPU 상위 프로세스',unit:'percent',note:'이름별 합계, 코어 1개 = 100%. 기간 평균 상위 8개',lines:[{query:c=>`agentos_host_process_cpu_percent and on(process) topk(8, avg_over_time(agentos_host_process_cpu_percent[${c.range}] @ end()))`,labelKeys:['process']}]},
   {id:'top-memory',title:'메모리 상위 프로세스',unit:'bytes',note:'이름별 상주 메모리 합계. 기간 평균 상위 8개',lines:[{query:c=>`agentos_host_process_resident_bytes and on(process) topk(8, avg_over_time(agentos_host_process_resident_bytes[${c.range}] @ end()))`,labelKeys:['process']}]},
-  {id:'agentos-processes',title:'AgentOS·수집기 메모리',unit:'bytes',note:'Prometheus는 macOS에서 Go 런타임 합계로 표시됩니다.',lines:[{query:()=>'agentos_process_resident_memory_bytes',label:'Control'},{query:()=>'process_resident_memory_bytes{job="node"}',label:'node_exporter'},{query:()=>'process_resident_memory_bytes{job="prometheus"} or go_memstats_sys_bytes{job="prometheus"}',label:'Prometheus'}]},
+  {id:'agentos-cpu',title:'AgentOS 프로세스 CPU',unit:'percent',note:'논리 코어 1개 = 100%',lines:[{query:()=>'max by (process) (agentos_process_cpu_percent)',labelKeys:['process']}]},
+  {id:'agentos-processes',title:'AgentOS·수집기 메모리',unit:'bytes',note:'Prometheus는 macOS에서 Go 런타임 합계로 표시됩니다.',lines:[{query:()=>'agentos_process_resident_memory_bytes',label:'Control'},{query:()=>'max(agentos_process_rss_bytes{process="host-bridge"})',label:'host-bridge'},{query:()=>'process_resident_memory_bytes{job="node"}',label:'node_exporter'},{query:()=>'process_resident_memory_bytes{job="prometheus"} or go_memstats_sys_bytes{job="prometheus"}',label:'Prometheus'}]},
   {id:'process-count',title:'프로세스 수',unit:'count',lines:[{query:()=>'agentos_host_processes',label:'프로세스'}]},
  ],
- agentos:[
-  {id:'runs',title:'실행·대기 중인 런',unit:'count',lines:[{query:()=>'agentos_runs_active',label:'런'}]},
+ tokens:[
   {id:'tokens',title:'토큰 (분당)',unit:'perMinute',lines:[{query:c=>`60 * sum by (kind) (rate(agentos_model_tokens_total[${c.w}]))`,labelKeys:['kind']}]},
+  {id:'tokens-model',title:'모델별 출력 토큰 (분당)',unit:'perMinute',lines:[{query:c=>`60 * sum by (model) (rate(agentos_model_tokens_total{kind="output"}[${c.w}]))`,labelKeys:['model'],top:6}]},
   {id:'requests',title:'모델 요청 (분당)',unit:'perMinute',lines:[{query:c=>`60 * sum by (outcome) (rate(agentos_model_requests_total[${c.w}]))`,labelKeys:['outcome']}]},
-  {id:'latency',title:'평균 응답 시간',unit:'seconds',lines:[{query:c=>`sum(rate(agentos_model_request_duration_seconds_sum[${c.w}])) / sum(rate(agentos_model_request_duration_seconds_count[${c.w}]))`,label:'전체'}]},
-  {id:'tools',title:'도구 호출 (분당)',unit:'perMinute',lines:[{query:c=>`60 * sum by (outcome) (rate(agentos_tool_calls_total[${c.w}]))`,labelKeys:['outcome']}]},
-  {id:'quota',title:'쿼터 사용률',unit:'percent',fixedMax:100,lines:[{query:()=>'100 * max by (provider, window) (agentos_quota_used_ratio)',labelKeys:['provider','window']}]},
+  {id:'errors',title:'모델 오류 (시간당, 종류별)',unit:'perHour',lines:[{query:c=>`3600 * sum by (kind) (rate(agentos_model_errors_total[${c.w}]))`,labelKeys:['kind'],top:6}]},
+  {id:'cost',title:'API 환산 비용 (시간당)',unit:'usd',note:'공개 가격 기준 환산액이며 실제 청구액이 아닙니다.',lines:[{query:c=>`3600 * sum by (model) (rate(agentos_model_cost_usd_total[${c.w}]))`,labelKeys:['model'],top:6}]},
+  {id:'latency',title:'평균 응답 시간',unit:'seconds',lines:[{query:c=>`sum(rate(agentos_model_request_duration_seconds_sum[${c.w}])) / sum(rate(agentos_model_request_duration_seconds_count[${c.w}]))`,label:'전체'},{query:c=>`sum(rate(agentos_model_ttft_seconds_sum[${c.w}])) / sum(rate(agentos_model_ttft_seconds_count[${c.w}]))`,label:'첫 토큰'}]},
+  {id:'quota',title:'쿼터 사용률 (5시간·주간 창)',unit:'percent',fixedMax:100,lines:[{query:()=>'100 * max by (provider, window) (agentos_quota_used_ratio)',labelKeys:['provider','window']}]},
+ ],
+ agents:[
+  {id:'runs',title:'실행·대기 중인 런',unit:'count',lines:[{query:()=>'sum(agentos_runs_active)',label:'런'}]},
+  {id:'runs-role',title:'실행 중인 런 (역할별)',unit:'count',lines:[{query:()=>'max by (role) (agentos_runs_active_by_role{state="running"})',labelKeys:['role']}]},
+  {id:'runs-channel',title:'실행 중인 런 (채널별)',unit:'count',lines:[{query:()=>'max by (channel) (agentos_runs_active_by_channel{state="running"})',labelKeys:['channel']}]},
+  {id:'queue',title:'대기 큐 · 하위 에이전트 · 활성 세션',unit:'count',lines:[{query:()=>'max(agentos_runs_queued)',label:'대기 중인 런'},{query:()=>'max(agentos_subagents_active)',label:'하위 에이전트'},{query:()=>'max(agentos_sessions_active)',label:'활성 세션'}]},
+  {id:'runs-flow',title:'런 시작·완료·실패 (시간당)',unit:'perHour',lines:[{query:c=>`3600 * sum(rate(agentos_runs_started_total[${c.w}]))`,label:'시작'},{query:c=>`3600 * sum(rate(agentos_runs_state_total{state="succeeded"}[${c.w}]))`,label:'완료'},{query:c=>`3600 * sum(rate(agentos_runs_state_total{state="failed"}[${c.w}]))`,label:'실패'}]},
+  {id:'projects',title:'프로젝트 비용 (오늘)',unit:'usd',note:'API 가격 환산, 상위 6개 프로젝트',lines:[{query:()=>'max by (project) (agentos_project_cost_usd{window="today"})',labelKeys:['project'],top:6}]},
+ ],
+ tools:[
+  {id:'tool-calls',title:'도구 호출 (분당, 상위 8개)',unit:'perMinute',lines:[{query:c=>`60 * sum by (tool) (rate(agentos_tool_calls_total[${c.w}]))`,labelKeys:['tool'],top:8}]},
+  {id:'tool-errors',title:'도구 오류 (시간당)',unit:'perHour',lines:[{query:c=>`3600 * sum by (tool) (rate(agentos_tool_calls_total{outcome="error"}[${c.w}]))`,labelKeys:['tool'],top:8}]},
+  {id:'tool-outcome',title:'도구 호출 결과 (분당)',unit:'perMinute',lines:[{query:c=>`60 * sum by (outcome) (rate(agentos_tool_calls_total[${c.w}]))`,labelKeys:['outcome']}]},
  ],
  collector:[
   {id:'up',title:'수집 대상 상태',unit:'count',fixedMax:1,note:'1 정상 · 0 실패',lines:[{query:()=>'up',labelKeys:['job']}]},
@@ -150,7 +165,7 @@ function PromChartView({def,range,scrape,live}:{def:PromChart;range:{value:Range
    :loading&&!lines.length?<p className="empty" role="status">불러오는 중…</p>
    :lines.length?<ChartPlot def={def} lines={lines} from={start*1000} to={end*1000} stepMs={step*1000} rangeSeconds={range.seconds}/>
    :<p className="empty">이 기간에 값이 없습니다.</p>}
-  {def.note&&<p className="mh-note">{def.note}</p>}
+  {def.note&&<small className="mh-note">{def.note}</small>}
  </section>;
 }
 
@@ -170,8 +185,8 @@ function QueryBox({range,scrape,live}:{range:{value:Range;seconds:number};scrape
  </div>;
 }
 
-function PrometheusCharts({status}:{status:CollectorStatus}){
- const [group,setGroup]=useState<Group>('system'),[rangeKey,setRangeKey]=useState<Range>('6h'),[live,setLive]=useState(true);
+export function PrometheusCharts({status,initialGroup='system'}:{status:CollectorStatus;initialGroup?:Group}){
+ const [group,setGroup]=useState<Group>(initialGroup),[rangeKey,setRangeKey]=useState<Range>('6h'),[live,setLive]=useState(true);
  const range=ranges.find(item=>item.value===rangeKey)!,scrape=status.settings.scrapeIntervalSec;
  return <div className="tmp-charts">
   <div className="tmp-controls">
@@ -184,21 +199,20 @@ function PrometheusCharts({status}:{status:CollectorStatus}){
  </div>;
 }
 
-type Source='prometheus'|'builtin';
-/** 기록 tab: Prometheus charts when it answers, else (or on request) the built-in metrics history. */
-export function TaskManagerHistory(){
+/**
+ * 기록 tab (and 사용량 통계 > 기록): Prometheus charts, with the collector panel; without a queryable Prometheus, why and how to turn it on.
+ * There is no SQLite fallback any more (retired in 0.1.28).
+ */
+export function TaskManagerHistory({initialGroup='system'}:{initialGroup?:Group}){
  const status=useCollectorStatus(),data=status.data;
- const [choice,setChoice]=useState<Source|null>(null);
- const source:Source=choice??(data?.queryable?'prometheus':'builtin');
- const reason=!data?null:!data.enabled?'Prometheus 수집기가 꺼져 있어 내장 기록(SQLite)을 보여 줍니다.':!data.queryable?'Prometheus가 아직 응답하지 않아('+phaseLabel[data.phase]+') 내장 기록(SQLite)을 보여 줍니다.':null;
+ const reason=!data?null:!data.enabled?'Prometheus 수집기가 꺼져 있습니다. 켜면 시스템·토큰·에이전트 지표가 쌓이고 여기에 기간 그래프가 보입니다(이전 기록은 없습니다).'
+  :data.phase==='installing'?'Prometheus 수집기를 내려받는 중입니다. 설치가 끝나고 몇 분 지나면 그래프가 보입니다.'
+  :data.phase==='unsupported'?'이 플랫폼에서는 Prometheus 수집기를 실행할 수 없어 기록을 보여 줄 수 없습니다.'
+  :!data.queryable?'Prometheus가 아직 응답하지 않습니다('+phaseLabel[data.phase]+'). 잠시 뒤 다시 확인합니다.':null;
  return <div className="tmp-history">
-  <div className="tmp-source">
-   <MacSegmented label="데이터 원본" value={source} onChange={setChoice} options={[{value:'prometheus',label:'Prometheus'},{value:'builtin',label:'내장 기록'}]}/>
-   {data&&<span className="tmp-source-status" role="status"><span className="tmp-phase" data-phase={data.phase}>{phaseLabel[data.phase]}</span>{data.queryable&&data.storage.headSeries!==null?' · 시리즈 '+data.storage.headSeries.toLocaleString('ko-KR')+'개':''}</span>}
-  </div>
-  {source==='prometheus'&&data?.queryable?<PrometheusCharts status={data}/>:<>
-   {data&&!data.queryable&&choice!=='builtin'&&<><p className="tm-notice" role="status">{reason}</p><CollectorPanel compact/></>}
-   <MetricsHistory/>
-  </>}
+  {data&&<p className="tmp-source-status" role="status"><span className="tmp-phase" data-phase={data.phase}>{phaseLabel[data.phase]}</span>{data.queryable&&data.storage.headSeries!==null?' · 시리즈 '+data.storage.headSeries.toLocaleString('ko-KR')+'개':''}{data.queryable&&data.storage.bytes!==null?' · 저장소 '+metricBytes(data.storage.bytes):''}</p>}
+  {status.isPending&&<p className="empty" role="status">수집기 상태를 불러오는 중…</p>}
+  {data?.queryable?<PrometheusCharts status={data} initialGroup={initialGroup}/>:reason&&<p className="tmp-notice" role="status">{reason}</p>}
+  <CollectorPanel compact={!!data?.queryable}/>
  </div>;
 }

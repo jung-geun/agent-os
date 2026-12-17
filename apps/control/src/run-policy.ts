@@ -57,7 +57,7 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  read_file:'read',list_dir:'read',read_pdf:'read',web_search:'read',web_fetch:'read',
  memory_search:'read',session_search:'read',vault_read:'read',skill_read:'read',chat_history:'read',activity:'read',
  todo_write:'read',ask_user:'read',ask_wait:'read',context_compact:'read',jobs:'read',enable_tools:'read',screen_overlay:'read',
- list_agents:'read',wait_agent:'read',automation_list:'read',
+ list_agents:'read',wait_agent:'read',automation_list:'read',agentos_status:'read',
  memory_remember:'write-own',rename_conversation:'write-own',project:'write-own',project_report:'write-own',
  write_file:'write',edit_file:'write',spawn_agent:'write',resume_agent:'write',cancel_agent:'write',worktree:'write',
  exec:'exec',terminal:'exec',
@@ -107,6 +107,8 @@ export function allowTool(policy:RolePolicy,role:RunRole,tool:string,ctx:ToolCon
  const who=roleName[role]+' 권한';
  if(role==='guest'&&(ctx.guestChatOnly??true))return deny(who+'으로는 도구를 쓸 수 없고 대화만 할 수 있습니다.');
  if(policy.tools.deny?.includes(tool))return deny('"'+tool+'" 도구는 '+who+'에서 막혀 있습니다.');
+ // AgentOS's own state (versions, services, channels, counts): owner, manager and automations only, though it only reads.
+ if(tool==='agentos_status'&&role!=='owner'&&role!=='manager'&&role!=='system')return deny('AgentOS 상태는 '+who+'에서 볼 수 없습니다.');
  const risk=toolRisk(tool,ctx.pluginRisks);
  if(risk===null){
   if(role==='owner'||role==='manager')return {allow:true};

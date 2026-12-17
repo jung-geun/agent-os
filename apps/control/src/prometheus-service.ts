@@ -10,7 +10,7 @@ import {MetricsConfig,type MetricsStore} from './metrics-export.ts';
 import {requestHeaders} from './settings.ts';
 import {rowBool,rowInt,rowInvalid,rowJson,type SettingRow} from './settings-rows-common.ts';
 import {
- CollectorError,binaryPath,collectorDefaults,collectorEnv,collectorKinds,collectorPaths,collectorReleases,directoryBytes,exporterArgs,fingerprint,installCollector,installedBinary,liveCollector,
+ CollectorError,binaryPath,collectorDefaultsFor,collectorEnv,collectorKinds,collectorPaths,collectorReleases,directoryBytes,exporterArgs,fingerprint,installCollector,installedBinary,liveCollector,
  logTail,platformKey,portInUse,prepareCollectorDirs,processRss,prometheusArgs,reloadCollector,renderPrometheusConfig,startCollector,stopCollector,writePrivateFile,
  type CollectorPaths,type CollectorSettings,type InstallOptions,
 } from './prometheus-runtime.ts';
@@ -24,34 +24,57 @@ import {
  * Who runs it: the leader Control generation (isLeaderProcess(), like the other once-per-installation work) reconciles every 30 s:
  * install → write config (SIGHUP on change) → start what is not running → restart what runs with other flags. The processes are
  * detached and recorded, so a zero-downtime update's new generation adopts them without a gap, and `agentos down` stops them. Every
- * generation can read them (status, PromQL) for the 작업 관리자; when Prometheus is off or not answering the web falls back to the
- * built-in metrics history (metrics-history.ts).
+ * generation can read them (status, PromQL) for the 작업 관리자; when Prometheus is off or not answering the web draws Control's live
+ * 5 s samples from browser memory only (no history; the SQLite history of metrics-history.ts is retired).
  */
 export const collectorSettingsFile='metrics-prometheus.json';
 /** main.ts points this at the running collector, so a settings change (agentos-settings.ts rows) reconciles at once. */
 export const collectorHooks:{poke:()=>void}={poke:()=>{}};
-const Stored=z.object({
- enabled:z.boolean().catch(collectorDefaults.enabled),scrapeIntervalSec:z.number().int().min(5).max(300).catch(collectorDefaults.scrapeIntervalSec),
- retentionDays:z.number().int().min(1).max(365).catch(collectorDefaults.retentionDays),maxMB:z.number().int().min(256).max(204800).catch(collectorDefaults.maxMB),
- memoryLimitMB:z.number().int().min(64).max(4096).catch(collectorDefaults.memoryLimitMB),
- prometheusPort:z.number().int().min(1024).max(65535).catch(collectorDefaults.prometheusPort),exporterPort:z.number().int().min(1024).max(65535).catch(collectorDefaults.exporterPort),
-});
-export async function readCollectorSettings(store:MetricsStore):Promise<CollectorSettings>{
- try{const text=await store.get(collectorSettingsFile);return Stored.parse(text===undefined?{}:JSON.parse(text));}catch{return Stored.parse({});}
+/**
+ * The stored file holds only what the owner changed (`v: 2`). Up to 0.1.27 every change wrote the whole settings object, freezing the
+ * defaults of that time into the file; such a file's `scrapeIntervalSec: 15` was the old default, not a choice, so it is dropped and the
+ * current default (5 s) applies. Everything else in an old file (on/off, retention, size, ports) is kept as the owner left it.
+ */
+const storedVersion=2,legacyDefaultInterval=15;
+function storedObject(text:string|undefined):Record<string,unknown>{
+ if(text===undefined)return {};
+ const value:unknown=JSON.parse(text);
+ if(!value||typeof value!=='object'||Array.isArray(value))return {};
+ const raw={...value as Record<string,unknown>};
+ if(raw.v!==storedVersion&&raw.scrapeIntervalSec===legacyDefaultInterval)delete raw.scrapeIntervalSec;
+ return raw;
+}
+function settingsSchema(defaults:CollectorSettings){
+ return z.object({
+  enabled:z.boolean().catch(defaults.enabled),scrapeIntervalSec:z.number().int().min(5).max(300).catch(defaults.scrapeIntervalSec),
+  retentionDays:z.number().int().min(1).max(365).catch(defaults.retentionDays),maxMB:z.number().int().min(256).max(204800).catch(defaults.maxMB),
+  memoryLimitMB:z.number().int().min(64).max(4096).catch(defaults.memoryLimitMB),
+  prometheusPort:z.number().int().min(1024).max(65535).catch(defaults.prometheusPort),exporterPort:z.number().int().min(1024).max(65535).catch(defaults.exporterPort),
+ });
+}
+export async function readCollectorSettings(store:MetricsStore,env:NodeJS.ProcessEnv=process.env):Promise<CollectorSettings>{
+ const schema=settingsSchema(collectorDefaultsFor(env));
+ try{return schema.parse(storedObject(await store.get(collectorSettingsFile)));}catch{return schema.parse({});}
+}
+/** Writes a change: the keys the owner set so far plus the patch (never the defaults), marked as the current file version. */
+async function writeCollectorPatch(store:MetricsStore,patch:Partial<CollectorSettings>){
+ let raw:Record<string,unknown>={};
+ try{raw=storedObject(await store.get(collectorSettingsFile));}catch{/* unreadable: start over */}
+ await store.set(collectorSettingsFile,JSON.stringify({...raw,...patch,v:storedVersion}));
 }
 
 /** Rows of the agentos_settings catalogue (웹 설정, CLI, 채팅): `metrics.prometheus.*`. `onChange` reconciles at once. */
 export function prometheusSettingRows(store:MetricsStore,onChange?:()=>void):SettingRow[]{
- const update=async(patch:Partial<CollectorSettings>)=>{await store.set(collectorSettingsFile,JSON.stringify({...await readCollectorSettings(store),...patch}));onChange?.();};
+ const update=async(patch:Partial<CollectorSettings>)=>{await writeCollectorPatch(store,patch);onChange?.();};
  const group='관측성';
  const read=<K extends keyof CollectorSettings>(key:K)=>async()=>(await readCollectorSettings(store))[key];
  return [
   {key:'metrics.prometheus.enabled',group,who:'owner',
-   description:'백그라운드 지표 수집기: Prometheus(LTS)와 node_exporter 공식 바이너리를 내려받아(약 115 MB, SHA-256 확인) <home>/runtime/prometheus에 두고 127.0.0.1에서만 실행합니다. OS 지표와 AgentOS 지표(GPU·전력·상위 프로세스·에이전트·토큰)를 모아 작업 관리자 > 기록에 보여 줍니다. 메모리 약 100~200 MB, 디스크는 보관 상한까지 씁니다. 끄면 프로세스를 멈추고 쌓인 데이터는 남깁니다.',
-   values:'true | false (기본 false)',read:read('enabled'),parse:rowBool,
-   risk:(value,_actor,current)=>value===true&&current!==true?'Prometheus와 node_exporter를 GitHub 공식 릴리스에서 내려받아(약 115 MB) 이 컴퓨터에서 상주 실행합니다(메모리 약 100~200 MB, 디스크는 metrics.prometheus.maxMB까지). 외부에는 열지 않습니다(127.0.0.1).':null,
+   description:'백그라운드 지표 수집기: Prometheus(LTS)와 node_exporter 공식 바이너리를 내려받아(약 115 MB, SHA-256 확인) <home>/runtime/prometheus에 두고 127.0.0.1에서만 실행합니다. OS 지표와 AgentOS 지표(GPU·전력·상위 프로세스·에이전트·토큰)를 모아 작업 관리자의 리소스 그래프·모니터·기록과 사용량 통계 > 기록에 보여 줍니다. 처음 켜질 때 백그라운드로 내려받고, 메모리 약 50~100 MB(실측 Prometheus 44 MB + node_exporter 20 MB), 디스크는 보관 상한까지 씁니다. 끄면 프로세스를 멈추고 쌓인 데이터는 남기며, 작업 관리자는 실시간 표본만 보여 줍니다(기록 없음).',
+   values:'true | false (기본 true, Docker 이미지는 false)',read:read('enabled'),parse:rowBool,
+   risk:(value,_actor,current)=>value===true&&current!==true?'Prometheus와 node_exporter를 GitHub 공식 릴리스에서 내려받아(약 115 MB) 이 컴퓨터에서 상주 실행합니다(메모리 약 50~100 MB, 디스크는 metrics.prometheus.maxMB까지). 외부에는 열지 않습니다(127.0.0.1).':null,
    write:async value=>update({enabled:value as boolean})},
-  {key:'metrics.prometheus.scrapeIntervalSec',group,who:'manager',description:'수집 간격(초). 짧을수록 촘촘하지만 저장 공간과 CPU를 더 씁니다. AgentOS 지표는 15초보다 짧게 모으지 않습니다.',values:'5~300 사이 정수 (기본 15)',
+  {key:'metrics.prometheus.scrapeIntervalSec',group,who:'manager',description:'OS 지표(node_exporter) 수집 간격(초). 작업 관리자의 실시간 그래프가 이 간격으로 움직입니다. 짧을수록 촘촘하지만 저장 공간과 CPU를 더 씁니다. AgentOS·Prometheus 자체 지표는 15초보다 짧게 모으지 않습니다.',values:'5~300 사이 정수 (기본 5)',
    read:read('scrapeIntervalSec'),parse:input=>rowInt(input,5,300),write:async value=>update({scrapeIntervalSec:value as number})},
   {key:'metrics.prometheus.retentionDays',group,who:'manager',description:'Prometheus가 지표를 보관하는 기간(일). 용량 상한(maxMB)에 먼저 닿으면 그보다 일찍 지웁니다. 바꾸면 Prometheus가 다시 시작합니다(수집이 몇 초 끊깁니다).',values:'1~365 사이 정수 (기본 15)',
    read:read('retentionDays'),parse:input=>rowInt(input,1,365),
@@ -174,7 +197,7 @@ export class PrometheusCollector {
   for(const [key,value] of Object.entries(params))url.searchParams.set(key,value);
   let response:Response;
   try{response=await (this.options.fetch??fetch)(url,{redirect:'error',signal:AbortSignal.timeout(timeoutMs)});}
-  catch(error){throw new AppError('service_unavailable','Prometheus가 응답하지 않습니다'+(error instanceof Error&&error.name==='TimeoutError'?' (시간 초과)':'')+'. 작업 관리자는 내장 기록을 대신 보여 줍니다.',503,true);}
+  catch(error){throw new AppError('service_unavailable','Prometheus가 응답하지 않습니다'+(error instanceof Error&&error.name==='TimeoutError'?' (시간 초과)':'')+'. 작업 관리자는 실시간 표본만 보여 줍니다.',503,true);}
   const body=await response.json().catch(()=>null) as {status?:string;data?:T;error?:string;errorType?:string;warnings?:string[]}|null;
   if(!response.ok||body?.status!=='success'){
    if(response.status===400||response.status===422||body?.errorType==='bad_data')throw new AppError('invalid_input','PromQL 오류: '+String(body?.error??'잘못된 질의').slice(0,300),422);

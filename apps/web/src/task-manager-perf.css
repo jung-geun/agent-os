@@ -1,0 +1,110 @@
+/* 작업 관리자 resource views (task-manager-perf.tsx): the graph strip above the process table and the 모니터 laid out like Windows
+   작업 관리자 > 성능. Kit colours (--mac-*) for surfaces and text; one tone per resource (light and dark) like Windows. */
+.tm{--tm-tone-cpu:#15619a;--tm-tone-memory:#7526a8;--tm-tone-disk:#2b710e;--tm-tone-network:#8f4c06;--tm-tone-gpu:#1d4bb0;--tm-tone-npu:#00675a;--tm-tone-docker:#4b5d6f}
+[data-color-scheme="dark"] .tm{--tm-tone-cpu:#5cb0ff;--tm-tone-memory:#c48af2;--tm-tone-disk:#82d057;--tm-tone-network:#f2a65a;--tm-tone-gpu:#7ea6ff;--tm-tone-npu:#4fd1bf;--tm-tone-docker:#9fb3c6}
+.tm [data-tone=cpu]{--tone:var(--tm-tone-cpu)}.tm [data-tone=memory]{--tone:var(--tm-tone-memory)}.tm [data-tone=disk]{--tone:var(--tm-tone-disk)}
+.tm [data-tone=network]{--tone:var(--tm-tone-network)}.tm [data-tone=gpu]{--tone:var(--tm-tone-gpu)}.tm [data-tone=npu]{--tone:var(--tm-tone-npu)}.tm [data-tone=docker]{--tone:var(--tm-tone-docker)}
+
+/* Tints are a background-image over the kit's opaque surface (the background colour stays a plain colour for contrast checks). */
+.tm [data-tone]{--tone-tint:linear-gradient(color-mix(in srgb,var(--tone) 7%,transparent),color-mix(in srgb,var(--tone) 7%,transparent))}
+/* graphs */
+.tm-graph{display:block;width:100%;border:1px solid color-mix(in srgb,var(--tone,var(--mac-accent)) 55%,transparent);background:linear-gradient(color-mix(in srgb,var(--tone,var(--mac-accent)) 4%,transparent),color-mix(in srgb,var(--tone,var(--mac-accent)) 4%,transparent)),var(--mac-group-bg);box-sizing:border-box}
+.tm-graph-grid line{stroke:color-mix(in srgb,var(--tone,var(--mac-accent)) 16%,transparent);stroke-width:1;vector-effect:non-scaling-stroke}
+.tm-graph-series{color:var(--tone,var(--mac-accent))}
+.tm-graph-line{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.tm-graph-series[data-alt] .tm-graph-line{stroke-dasharray:5 3;stroke-width:1.4}
+.tm-graph-area{fill:currentColor;fill-opacity:.14;stroke:none}
+.tm-graph-series circle{fill:currentColor}
+.tm-graph-frame{margin:0;min-width:0}
+.tm-graph-head,.tm-graph-foot{display:flex;justify-content:space-between;gap:8px;color:var(--mac-secondary);font-size:12px;font-variant-numeric:tabular-nums;line-height:1.5}
+.tm-graph-head{margin-bottom:2px}.tm-graph-foot{margin-top:2px}
+
+/* graph strip */
+.tm-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:0 0 12px;min-width:0}
+.window-page button.tm-tile,.tm-tile{display:grid;gap:4px;min-width:0;min-height:0;padding:8px 10px;border:1px solid var(--mac-group-border);border-radius:8px;background:var(--mac-group-bg);color:var(--mac-text);font:inherit;text-align:left;cursor:pointer;line-height:1.3}
+.window-page button.tm-tile:hover{border-color:color-mix(in srgb,var(--tone) 50%,var(--mac-group-border))}
+.window-page button.tm-tile[aria-pressed="true"]{border-color:var(--tone);box-shadow:inset 0 0 0 1px var(--tone);background:var(--tone-tint),var(--mac-group-bg)}
+.tm-tile:focus-visible{outline:2px solid var(--focus,var(--mac-accent));outline-offset:2px}
+.tm-tile-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;min-width:0}
+.tm-tile-title{font-size:12px;font-weight:600;color:var(--mac-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tm-tile[aria-pressed="true"] .tm-tile-title{color:var(--tone)}
+.tm-tile-value{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:-.01em}
+.tm-tile-sub{font-size:11px;color:var(--mac-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.tm-tile .tm-graph{border-radius:3px}
+/* Narrow windows and the mobile shell: the strip scrolls sideways instead of squeezing the tiles. */
+@container app-window (max-width:700px){.tm-strip{display:flex;overflow-x:auto;scroll-snap-type:x proximity;padding-bottom:4px}.window-page button.tm-tile,.tm-tile{flex:0 0 156px;scroll-snap-align:start}}
+
+/* data source */
+.tm-source{display:flex;align-items:center;gap:6px;margin:10px 0 0;color:var(--mac-secondary);font-size:12px}
+.tm-source-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--mac-secondary);flex:none}
+.tm-source-dot[data-source=prometheus]{background:var(--tm-green)}
+.tm-source-dot[data-source=live]{background:var(--tm-amber)}
+.tm-source-fallback{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:0 0 12px;padding:8px 12px;border:1px solid color-mix(in srgb,var(--tm-amber) 45%,transparent);border-radius:8px;background:color-mix(in srgb,var(--tm-amber) 8%,transparent);font-size:13px}
+.tm-source-fallback p{display:flex;align-items:center;gap:6px;margin:0;flex:1 1 280px;min-width:0}
+.tm-source-fallback progress{flex:1 1 160px;max-width:240px}
+.tm-perf-detail .tm-source-fallback{margin:14px 0 0}
+
+/* 모니터: Windows 성능 layout */
+.tm-perf{display:grid;grid-template-columns:minmax(200px,250px) minmax(0,1fr);gap:16px;align-items:start;min-width:0}
+.tm-perf-list{display:grid;gap:2px;min-width:0;position:sticky;top:0}
+.window-page button.tm-perf-item,.tm-perf-item{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;gap:10px;min-width:0;min-height:0;padding:7px 8px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--mac-text);font:inherit;text-align:left;cursor:pointer;line-height:1.3}
+.window-page button.tm-perf-item:hover{background:var(--mac-row-hover)}
+.window-page button.tm-perf-item[aria-selected="true"]{background:var(--tone-tint),var(--mac-group-bg);border-color:color-mix(in srgb,var(--tone) 45%,transparent)}
+.tm-perf-item:focus-visible{outline:2px solid var(--focus,var(--mac-accent));outline-offset:1px}
+.tm-perf-spark{display:block;min-width:0}
+.tm-perf-spark-empty{display:block;height:34px;border:1px solid color-mix(in srgb,var(--tone) 55%,transparent);background:linear-gradient(color-mix(in srgb,var(--tone) 4%,transparent),color-mix(in srgb,var(--tone) 4%,transparent)),var(--mac-group-bg)}
+.tm-perf-text{display:grid;min-width:0}
+.tm-perf-title{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tm-perf-readout{font-size:12px;color:var(--mac-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.tm-perf-detail{min-width:0}
+.tm-perf-head{display:flex;align-items:baseline;gap:6px 14px;flex-wrap:wrap;margin:0 0 8px}
+.tm-perf-head h2{margin:0;font-size:22px;font-weight:600;line-height:1.25}
+.tm-perf-model{margin-left:auto;color:var(--mac-secondary);font-size:14px;min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.window-page button.tm-perf-back,.tm-perf-back{display:none;min-height:0;padding:2px 0;border:0;background:transparent;color:var(--mac-accent);font:inherit;font-size:14px;cursor:pointer}
+.tm-perf-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 10px}
+.tm-legend-line{display:flex;flex-wrap:wrap;gap:4px 16px;margin:6px 0 0;color:var(--mac-secondary);font-size:12px}
+.tm-legend-line span::before{content:"";display:inline-block;width:14px;height:0;margin-right:6px;vertical-align:middle;border-top:2px solid var(--tone)}
+.tm-legend-line span[data-alt]::before{border-top-style:dashed}
+.tm-cores-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;min-width:0}
+.tm-core-cell{margin:0;min-width:0}
+.tm-core-cell figcaption{display:flex;justify-content:space-between;gap:6px;margin-top:2px;font-size:11px;color:var(--mac-secondary);font-variant-numeric:tabular-nums}
+
+/* figures under the graph: large primary values, then label/value pairs (Windows layout) */
+.tm-stats{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:12px 28px;margin-top:16px;align-items:start}
+.tm-stats dl{margin:0;min-width:0}
+.tm-stats-primary{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px 18px}
+.tm-stats-primary dt{font-size:12px;color:var(--mac-secondary)}
+.tm-stats-primary dd{margin:1px 0 0;font-size:20px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1.3;overflow-wrap:anywhere}
+.tm-stats-secondary{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;font-size:13px}
+.tm-stats-secondary>div{display:contents}
+.tm-stats-secondary dt{color:var(--mac-secondary);white-space:nowrap}
+.tm-stats-secondary dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-width:0}
+.tm-perf-block{margin-top:16px;min-width:0}
+.tm-perf-block h3{display:flex;align-items:center;gap:6px;margin:0 0 6px;font-size:13px;font-weight:600}
+.tm-info{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;color:var(--mac-secondary);font-size:12px;font-weight:400;cursor:help;border-radius:50%}
+.tm-info:focus-visible{outline:2px solid var(--focus,var(--mac-accent))}
+.tm-budget{width:100%;height:12px}
+.tm-ip{display:inline-flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+
+/* Narrow: list → detail in two steps (a back button returns to the list). */
+@container app-window (max-width:700px){
+ .tm-perf{grid-template-columns:minmax(0,1fr)}
+ .tm-perf-list{position:static}
+ .tm-perf[data-step=list] .tm-perf-detail,.tm-perf[data-step=detail] .tm-perf-list{display:none}
+ .window-page button.tm-perf-back,.tm-perf-back{display:inline-block}
+ .tm-perf-model{margin-left:0;flex-basis:100%}
+ .tm-stats{grid-template-columns:minmax(0,1fr)}
+ .window-page button.tm-perf-item,.tm-perf-item{grid-template-columns:96px minmax(0,1fr);padding:9px 8px}
+}
+/* The mobile shell (tablets and phones, ≤1024px): the same two steps and a sideways strip, whatever the window container says. */
+@media (max-width:1024px){
+ [data-shell="mobile"] .tm-strip{display:flex;overflow-x:auto;scroll-snap-type:x proximity;padding-bottom:4px}
+ [data-shell="mobile"] .tm-tile{flex:0 0 156px;scroll-snap-align:start}
+ [data-shell="mobile"] .tm-perf{grid-template-columns:minmax(0,1fr)}
+ [data-shell="mobile"] .tm-perf-list{position:static}
+ [data-shell="mobile"] .tm-perf[data-step=list] .tm-perf-detail,[data-shell="mobile"] .tm-perf[data-step=detail] .tm-perf-list{display:none}
+ [data-shell="mobile"] .tm-perf-back{display:inline-block}
+ [data-shell="mobile"] .tm-perf-model{margin-left:0;flex-basis:100%}
+}
+/* The memory bar's long footnote lives in the ⓘ of its heading here (the 모니터 keeps explanations out of the way). */
+.tm-perf-block .memory-usage-note{display:none}

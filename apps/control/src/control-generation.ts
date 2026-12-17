@@ -193,6 +193,8 @@ export class ControlGeneration implements NativeGenerationHooks {
  /** Set when an HTTP server is known: draining closes idle keep-alive connections so the next request goes through the router. */
  server:{closeIdleConnections?():void}|undefined;
  agent:GenerationAgent|undefined;
+ /** Called once this generation drains for `activeId` (main.ts tells its working runs: agentos-status.ts drainNote); never awaited. */
+ onDrain:((activeId:string)=>Promise<void>|void)|undefined;
  constructor(readonly db:Database,readonly identity:GenerationIdentity,readonly role:'active'|'standby',readonly store:PrivateStore,private readonly options:{now?:()=>number;onError?:(error:unknown)=>void;fetch?:typeof fetch}={}){
   const now=options.now??Date.now;
   this.registry=new GenerationRegistry(db,identity,now);this.leases=new LeaseStore(db,now);
@@ -231,7 +233,9 @@ export class ControlGeneration implements NativeGenerationHooks {
  async promote(){this.#state='active';await this.registry.setState('active');this.#alive=null;await this.gate.step().catch(()=>undefined);return this.status();}
  /** Supervisor: stop taking new work; leader services stop and the lease goes back; queued main runs move to the active generation. */
  async drain(activeId:string){
+  const first=this.#state!=='draining';
   this.#state='draining';await this.registry.setState('draining');this.#alive=null;
+  if(first&&this.onDrain)void Promise.resolve().then(()=>this.onDrain?.(activeId)).catch(error=>this.options.onError?.(error));
   await this.gate.release();
   const moved=await this.agent?.handOverQueued(activeId)??0;
   this.server?.closeIdleConnections?.();

@@ -30,8 +30,11 @@
  grid-template-areas:"sidebar toolbar toolbar" "sidebar content inspector";height:100%;min-height:0;background:var(--surface);color:var(--mac-text);
  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Apple SD Gothic Neo","Noto Sans KR",sans-serif}
 .window-page.mac-app:not([data-sidebar]){grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"toolbar toolbar" "content inspector"}
+/* No backdrop-filter: directly behind the sidebar is only the window's own opaque surface, so a blur changes nothing on screen, and
+   WebKit (the macOS app's WKWebView) can leave a backdrop-filtered scroller unpainted — an empty white sidebar — after the window is
+   resized narrow or sent behind another window. */
 .mac-app>.mac-sidebar{grid-area:sidebar;display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;
- padding:12px 10px 16px;background:var(--mac-sidebar-bg);border-right:1px solid var(--mac-separator);-webkit-backdrop-filter:blur(24px) saturate(1.4);backdrop-filter:blur(24px) saturate(1.4)}
+ padding:12px 10px 16px;background:var(--mac-sidebar-bg);border-right:1px solid var(--mac-separator)}
 .mac-app>.mac-toolbar{grid-area:toolbar;display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;min-width:0;min-height:56px;padding:8px 22px;
  background:var(--mac-toolbar-bg);border-bottom:1px solid var(--mac-separator)}
 .mac-app>.mac-content{grid-area:content;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;container-type:inline-size;container-name:app-window}

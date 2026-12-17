@@ -1,6 +1,7 @@
 import type {NativeEffort,NativeTier} from '@agent-os/contracts/native-agent';
 import {compareModels,versionOf} from '@agent-os/contracts/model-catalog';
 import {quarantined,type ConnectionHealth} from './provider-health.ts';
+import {rankTierModels,tierEntry} from './model-tiers.ts';
 
 /**
  * Picks models and accounts for the native agent.
@@ -8,11 +9,11 @@ import {quarantined,type ConnectionHealth} from './provider-health.ts';
  *   asks for, native-account-balancer.ts spreads runs over them by weight (quota left, reset time, plan size, the owner's weights,
  *   errors, runs in progress). `rankAccounts` below is the older priority order (the account whose quota period ends soonest takes
  *   every run), still used by the "priority" setting and for checks. Accounts out of quota, refused or cooling down are skipped.
- * - Models: a child agent's tier picks the family member: light (Haiku, Luna), standard (Sonnet, Terra), heavy (Opus, Sol),
- *   newest version first, within the provider of the conversation's own model. Gemini: light Hydrogen / Flash-Lite, standard
- *   Neon / Flash, heavy Carbon / Pro. Meta Muse: light Ember, standard Spark, heavy Wonder; Contributor-mode variants (Meta may
- *   train on their traffic) and deprecated Gemini 4 Argon are never picked by tier, only when named. Models are ranked by the same rule the model
- *   pickers list them in (`compareModels` in @agent-os/contracts/model-catalog: newest version, then the more capable family).
+ * - Models: a tier picks the family member by the tier table (model-tiers.ts, docs/model-tiers.md, 2026-12-18): light (Haiku,
+ *   Luna, Gemini Flash-Lite), standard (Sonnet, Sol, Terra, Gemini Hydrogen / Flash), heavy (Opus, Fable, Astra, Gemini Carbon /
+ *   Neon / Pro), in the table's pick order (capability for the price); a model the table does not list gets the tier of its
+ *   family word. Meta Muse: light Ember, standard Spark, heavy Wonder; Contributor-mode variants (Meta may train on their
+ *   traffic), deprecated models (Gemini 4 Argon) and speech/image/embedding models are never picked by tier, only when named.
  */
 
 export interface RouterWindow {usedPercent:number;resetsAt?:number;windowSeconds?:number}
@@ -28,19 +29,32 @@ export interface RouterConnection {
 }
 export interface Choice {connectionId:string;model:string}
 
+/*
+ * Tiers come from the explicit table in model-tiers.ts (docs/model-tiers.md, checked 2026-12-18). These name patterns are only
+ * the fallback for a model the table does not list (a release after it), in step with the table: OpenAI Sol and Terra are
+ * standard and Astra heavy; Gemini 4 Neon heavy and Hydrogen standard; Claude Fable and Mythos heavy.
+ */
 const tierPatterns:Record<NativeTier,RegExp>={
  // A Gemini Flash that is not Flash-Lite is Gemini's standard tier; Flash of other providers stays light.
- light:/haiku|luna|\bmini\b|-mini\b|nano|(?<!gemini[- ][\d.]{1,6}[- ])flash|lite|hydrogen|ember/i,
- heavy:/opus|(^|[-_ ])sol($|[-_ ])|(^|[-_ ])pro($|[-_ ])|carbon|wonder/i,
- standard:/sonnet|terra|neon|spark|gemini[- ][\d.]{1,6}[- ]flash/i,
+ light:/haiku|luna|\bmini\b|-mini\b|nano|(?<!gemini[- ][\d.]{1,6}[- ])flash|lite|ember/i,
+ heavy:/opus|fable|mythos|astra|(^|[-_ ])pro($|[-_ ])|carbon|neon|wonder/i,
+ standard:/sonnet|(^|[-_ ])sol($|[-_ ])|terra|hydrogen|spark|gemini[- ][\d.]{1,6}[- ]flash/i,
 };
-/** Never picked by tier: Meta's Contributor-mode variants and models the provider has deprecated. */
-const untiered=/contributor|gemini-4-argon/i;
+/**
+ * Never picked by tier: Meta's Contributor-mode variants, models the provider has deprecated, and models that are not general
+ * chat models (speech, live audio, images, embeddings, restricted cyber models …) whose names share a family word.
+ */
+const untiered=/contributor|gemini-4-argon|(^|[-_ ])(tts|live|image|images|embedding|transcribe|realtime|audio|whisper|banana|imagen|veo|lyria|genie|omni|decision|robotics|cyber|deep-research|computer-use)($|[-_ ])/i;
 export const tierOrder:readonly NativeTier[]=['light','standard','heavy'];
-/** The tier a model belongs to by its name, or null for a family the router does not know (it is then never picked by tier). */
-export function tierOf(model:{id:string;name?:string}):NativeTier|null{
+/**
+ * The tier of a model: the tier table's (model-tiers.ts; null there for deprecated or restricted models), else by its name, or
+ * null for a family the router does not know (it is then never picked by tier).
+ */
+export function tierOf(model:{id:string;name?:string|undefined}):NativeTier|null{
+ const listed=tierEntry(model);
+ if(listed)return listed.tier;
  const text=model.id+' '+(model.name??'');
- if(untiered.test(text))return null;
+ if(untiered.test(model.id)||untiered.test(text))return null;
  for(const tier of ['light','heavy','standard'] as const)if(tierPatterns[tier].test(text))return tier;
  return null;
 }
@@ -56,12 +70,17 @@ export function family(connections:readonly RouterConnection[],of:RouterConnecti
  return connections.filter(item=>usable(item)&&(of.providerId?item.providerId===of.providerId:item.id===of.id));
 }
 
-/** The newest model of `tier` the provider family offers, or null. */
+/**
+ * The best model of `tier` the provider family offers, or null: the tier table's pick order (capability for the price,
+ * model-tiers.ts), a newer model the table does not list first.
+ */
 export function pickTierModel(connections:readonly RouterConnection[],of:RouterConnection,tier:NativeTier):{model:string;name?:string;connectionId:string}|null{
- const options=family(connections,of).flatMap(connection=>connection.models.filter(model=>tierOf(model)===tier).map(model=>({model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id})));
- // Aliases without a version ("claude-sonnet-latest") rank below numbered ones; ties keep the conversation's own connection.
- options.sort((a,b)=>byModel(a,b)||Number(b.connectionId===of.id)-Number(a.connectionId===of.id));
- return options[0]??null;
+ const options=family(connections,of).flatMap(connection=>connection.models.filter(model=>tierOf(model)===tier).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id})));
+ // Ties (the same model on several accounts) keep the conversation's own connection.
+ const ranked=rankTierModels(options),at=(item:{id:string})=>ranked.findIndex(other=>other.id===item.id);
+ options.sort((a,b)=>at(a)-at(b)||Number(b.connectionId===of.id)-Number(a.connectionId===of.id));
+ const best=options[0];
+ return best?{model:best.model,...best.name?{name:best.name}:{},connectionId:best.connectionId}:null;
 }
 
 /** A model named by the orchestrator ("sonnet", "claude-opus-5-5", "Claude Haiku 5.5") within the family, newest first. */

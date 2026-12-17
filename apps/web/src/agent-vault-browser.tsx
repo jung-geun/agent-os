@@ -265,7 +265,7 @@ export function VaultStatusPanel({status,error,pending}:{status?:AgentVaultStatu
     <li>연결은 [[위키링크]]와 memory:&lt;번호&gt; 인용입니다. ‘그래프’ 탭은 여기에 AgentOS가 계산한 같은 태그·비슷한 내용 연결을 더해 보여 주며, 기존 기록의 본문은 바꾸지 않습니다.</li>
     <li>새로 만드는 기억·문서에는 관련 항목을 가리키는 ‘관련:’ 줄이 한 번 붙습니다(끄려면 autoLink: false). 다른 vault 폴더는 ‘외부 Vault 가져오기’ 탭에서 미리보기 후 가져옵니다.</li>
    </ul>
-   {status.checks.length>0&&<><h3>점검 결과</h3><ul className="vault-checks">{status.checks.map(check=><li key={check.name} data-status={check.status}><strong>{check.name}</strong> <span className="badge">{check.status}</span> <span>{check.detail}</span></li>)}</ul></>}
+   {status.checks.length>0&&<><h3>점검 결과</h3><ul className="vault-checks">{status.checks.map(check=><li key={check.name} data-status={check.status}><strong>{check.name}</strong> <span className="badge">{check.status}</span> <span>{check.detail}</span>{check.fix&&check.status!=='ok'&&<span className="muted"> → {check.fix}</span>}</li>)}</ul></>}
   </>}
   <ImportPanel available={status?.state==='ready'}/>
  </section>;

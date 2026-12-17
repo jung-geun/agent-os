@@ -41,6 +41,9 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos permissions add RULE [--deny] [--scope global|session|project --id ID] [--note 메모]
                                   예: agentos permissions add 'exec(git log:*)'
   agentos permissions rm ID       규칙 삭제 · allow|deny ID 로 허용/거부 전환
+  agentos vault [status] [--check] [--json]
+                                  Agent Vault 스킬 번들(tools/agent-vault)의 설치·최신 버전·백업
+  agentos vault update [--tag v1.5.0] [--from 폴더|--archive 파일]  최신(또는 지정) 릴리스로 설치·업데이트 · vault rollback 이전 번들로
   agentos status [--json]         서비스·에이전트·Discord·업그레이드 상태
   agentos edition [--json]        에디션(macOS 네이티브 / Linux 네이티브 / AgentOS OS)과 그 에디션의 능력
   agentos logs [control|host-bridge|supervisor|launchd] [--follow] [--lines N] [--errors]

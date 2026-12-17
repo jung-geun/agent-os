@@ -130,11 +130,13 @@ describe('confirmation card on each surface',()=>{
   ]);
   expect(view.asks?.['call-1']).toMatchObject({askId:'q-1',state:'closed',note:'⏹ 작업이 끝나 더 이상 필요 없음 (취소됨)',question:{call:{tool:'exec',input:'npm test'}}});
   const html=renderToStaticMarkup(createElement(AgentMessage,{view,nowMs:Date.parse(at),onCancel:()=>undefined,onOpenSession:()=>undefined,onOpenSources:()=>undefined}));
-  expect(html).toContain('도구 실행 확인');
+  expect(html).toContain('exec 확인');
   expect(html).toContain('<pre class="perm-card-input"');
-  expect(html).toContain('⏹ 작업이 끝나 더 이상 필요 없음 (취소됨)');
-  // Closed: no answering any more.
-  expect(html).toMatch(/<fieldset disabled/);
+  expect(html).toContain('⏹ 작업이 끝나 닫힘 (취소됨)');
+  // Closed: no answering any more; the card folds to one line (confirm-card-collapse.test.ts), the call behind "펼치기".
+  expect(html).toContain('perm-card-done');
+  expect(html).not.toContain('<fieldset');
+  expect(html).not.toContain('perm-card-once');
   const waiting=foldEvents([{type:'run.question',payload:{askId:'q-2',state:'asked',toolCallId:'call-2',ask:question}}]);
   const live=renderToStaticMarkup(createElement(AgentMessage,{view:waiting,nowMs:Date.parse(at),onCancel:()=>undefined,onOpenSession:()=>undefined,onOpenSources:()=>undefined,live:{send:()=>undefined,answered:new Set<string>(),sending:false,error:'',uncertain:false}}));
   expect(live).toContain('한 번 허용');

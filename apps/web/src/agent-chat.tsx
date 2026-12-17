@@ -12,6 +12,7 @@ import {AgentMessage,Avatar,Markdown,OwnerMessage,roleNames,TodoDock,type LiveAn
 import {collectSources,composerRoute,threadState,isLiveState,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount,turnPage,visibleTurns} from './agent-chat-model.ts';
 import {ChatSidePanel,sideViews,type SideView} from './agent-chat-panel.tsx';
 import {subAgentTitle,subAgentViews,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
+import {SubAgentsChip} from './agent-chat-task-panel.tsx';
 import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
 import {ComposerControls} from './agent-chat-status.tsx';
 import {useRunUsage} from './agent-chat-run-status.tsx';
@@ -219,6 +220,8 @@ function AgentChat(){
  const runUsage=useRunUsage(history,busy);
  // The permission mode chip, between the model and the context ring.
  const modeSlot:ReactNode=<PermissionModeChip sessionId={sessionId}/>;
+ // Sub-agents still queued or running, as one chip at the left of the same row (details: the task panel).
+ const subsSlot:ReactNode=<SubAgentsChip active={tally.live} open={side.view==='tasks'} onOpen={openTasks}/>;
  return <div className="agent-chat" ref={side.root} data-side={side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
   <SessionSidebar items={items} prompts={prompts} loading={sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} onSettings={()=>side.show('settings')} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}/>
   {dashboard&&<section className="chat-main" aria-label="대시보드"><AgentDashboard onOpen={open} onClose={()=>setDashboard(false)}/></section>}
@@ -235,7 +238,7 @@ function AgentChat(){
    {!known?null:subsession
     ?<p className="chat-readonly">하위 세션은 상위 세션의 에이전트가 맡긴 작업 기록이라 직접 지시할 수 없습니다. <button type="button" className="chat-link-button" onClick={()=>open(parentSessionId)}>상위 세션에서 지시하기</button></p>
     :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer sessionId={sessionId} busy={busy} blocked={blocker!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent}
-      controls={<ComposerControls status={status.data} session={sessionId?{sessionId,connectionId:(current??loaded)?.connectionId??null,model:(current??loaded)?.model??null}:null} usage={contextUsage(history)} run={runUsage} working={busy} opener={modelPicker} contextOpen={side.view==='context'} onContext={()=>side.toggle('context')} modeSlot={modeSlot}/>}/></>}
+      controls={<ComposerControls status={status.data} session={sessionId?{sessionId,connectionId:(current??loaded)?.connectionId??null,model:(current??loaded)?.model??null}:null} usage={contextUsage(history)} run={runUsage} working={busy} opener={modelPicker} contextOpen={side.view==='context'} onContext={()=>side.toggle('context')} modeSlot={modeSlot} subsSlot={subsSlot}/>}/></>}
   </section>
   <ChatSidePanel view={side.view} overlay={side.narrow} onClose={side.close} onShow={view=>side.show(view)} focusRequest={side.focusRequest} status={status.data} sessionId={sessionId} subsession={subsession} busy={busy} nowMs={now}
    events={history?.events??[]} sources={sourceView?collectSources([sourceView]):allSources} sourcesScoped={sourceView!==undefined} sourcesKey={sourceRun??'all'} onShowAllSources={()=>setSourceRun(null)}
@@ -295,20 +298,32 @@ export function sessionKind(item:NativeSessionSummary):{kind:'discord'|'telegram
  if(item.channel==='discord'){const platform=item.origin?.platform??'discord';return {kind:platform,label:platform==='telegram'?'Telegram':platform==='slack'?'Slack':'Discord'};}
  return {kind:'local',label:'로컬 세션 (웹 콘솔)'};
 }
-const kindPaths:Record<ReturnType<typeof sessionKind>['kind'],ReactNode>={
- discord:<path d="M3 4.5A1.5 1.5 0 0 1 4.500 3h7A1.5 1.5 0 0 1 13 4.500v5A1.5 1.5 0 0 1 11.500 11H8l-3 2.500V11h-.5A1.5 1.5 0 0 1 3 9.500z"/>,
- telegram:<path d="M13.500 3 2.500 7.500l3.200 1.200L6.500 12l2-2 2.800 2.200zM5.700 8.700l5-3.200"/>,
- slack:<path d="M3 4.500A1.500 1.500 0 0 1 4.500 3h7A1.500 1.500 0 0 1 13 4.500v5a1.500 1.500 0 0 1-1.500 1.500H8l-3 2.500V11h-.5A1.500 1.500 0 0 1 3 9.500zM6 6h4M6 8h2.500"/>,
- local:<path d="M2.500 3.500h11v7h-11zM6 13.500h4M8 10.500v3"/>,
- sub:<path d="M4 3v6.500A2.500 2.500 0 0 0 6.500 12H11M4 6.500h3.500A2.500 2.500 0 0 1 10 9M11 10l2 2-2 2"/>,
- // A branch (fork) mark, like Codex's worktree sessions.
- worktree:<path d="M5 3.500v9M5 8.500c0-2 6-1 6-4M5 3.500a1 1 0 1 0 0-.01M11 4.500a1 1 0 1 0 0-.01M5 12.500a1 1 0 1 0 0-.01"/>,
- project:<path d="M2.500 4.500A1 1 0 0 1 3.500 3.500h3l1.500 1.500h4.500a1 1 0 0 1 1 1v5.500a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/>,
- automation:<path d="M8 2.500v2M8 11.500v2M2.500 8h2M11.500 8h2M8 5.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5M4.100 4.100l1.400 1.400M10.500 10.500l1.400 1.400M4.100 11.900l1.400-1.400M10.500 5.500l1.400-1.400"/>,
+// One glyph per kind, drawn on a 16px grid so each reads by its shape alone (solid parts are `fill`, lines are strokes): a chat
+// platform's mark (Discord face, Telegram plane, Slack hash), a browser window (this console), a folder (project), an alarm
+// clock (automation), the robot face of the chat's sub-agent mark, and a git branch (a sub-agent in an isolated worktree).
+const solid={fill:'currentColor',stroke:'none'} as const;
+const robot=(x:number,y:number,k:number)=><g transform={`translate(${x} ${y}) scale(${k})`}><path d="M8 1.500v2.500M4.500 4h7a2 2 0 0 1 2 2v5.500a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM.800 7.500v2.500M15.200 7.500v2.500"/><circle cx="6" cy="8.500" r="1.200" {...solid}/><circle cx="10" cy="8.500" r="1.200" {...solid}/></g>;
+export const kindPaths:Record<ReturnType<typeof sessionKind>['kind'],ReactNode>={
+ // Discord's mascot-like silhouette, simplified (two eyes cut out).
+ discord:<path {...solid} fillRule="evenodd" d="M3.300 12.800c-.800-2.600-1-5.100-.500-7.500 1-.600 2-.900 3.100-1.100l.400.800a9 9 0 0 1 3.400 0l.400-.800c1.100.200 2.100.500 3.100 1.100.500 2.400.300 4.900-.500 7.500-.900.500-1.800.800-2.800.900l-.700-1.100c.300-.100.700-.300 1-.500l-.300-.200c-1.700.800-3.600.800-5.300 0l-.300.200c.300.200.700.400 1 .500l-.700 1.100c-1-.100-1.900-.400-2.800-.900zM6.400 7.300a1.100 1.300 0 1 0 0 2.600 1.100 1.300 0 0 0 0-2.600zM9.600 7.300a1.100 1.300 0 1 0 0 2.600 1.100 1.300 0 0 0 0-2.600z"/>,
+ // A paper plane.
+ telegram:<path {...solid} d="M14.600 2.200 1.500 7.300c-.600.200-.600.700-.100.900l3.300 1 1.300 4c.100.400.400.500.700.200l1.800-1.700 3.400 2.500c.500.300 1 .100 1.100-.500l2.100-10.200c.200-.800-.300-1.200-.900-.900zM5.500 8.800l6.200-3.900c.300-.200.500 0 .300.200L6.800 9.800l-.200 2.200z" fillRule="evenodd"/>,
+ // A hash with round ends.
+ slack:<path strokeWidth="1.700" d="M6.200 2.500 5 13.500M11 2.500 9.800 13.500M2.500 6h11M2.200 10h11"/>,
+ // A browser window: this web console.
+ local:<><rect x="1.500" y="2.500" width="13" height="11" rx="2" strokeWidth="1.400"/><path strokeWidth="1.400" d="M1.500 6h13"/><circle cx="4" cy="4.300" r=".7" {...solid}/><circle cx="6.200" cy="4.300" r=".7" {...solid}/></>,
+ // The sub-agent mark of the conversation (Avatar), alone.
+ sub:robot(0,.5,1),
+ // A git branch: the sub-agent works in an isolated worktree on its own branch.
+ worktree:<><circle cx="4.500" cy="3.500" r="1.700" strokeWidth="1.400"/><circle cx="4.500" cy="12.500" r="1.700" strokeWidth="1.400"/><circle cx="11.500" cy="5.500" r="1.700" strokeWidth="1.400"/><path strokeWidth="1.400" d="M4.500 5.200v5.600M11.500 7.200c0 3.200-7 1.800-7 3.600"/></>,
+ // A folder (project / orchestrator), solid.
+ project:<path {...solid} d="M1.500 4.500a1.500 1.500 0 0 1 1.500-1.500h3l1.500 1.700H13a1.500 1.500 0 0 1 1.500 1.500v6A1.500 1.500 0 0 1 13 13.700H3a1.500 1.500 0 0 1-1.500-1.500z"/>,
+ // An alarm clock.
+ automation:<><circle cx="8" cy="9" r="5" strokeWidth="1.500"/><path strokeWidth="1.500" d="M8 6.300V9l1.900 1.200M2 3.800l2.200-1.800M14 3.800 11.800 2"/></>,
 };
-function SessionKindIcon({item}:{item:NativeSessionSummary}){
+export function SessionKindIcon({item}:{item:NativeSessionSummary}){
  const {kind,label}=sessionKind(item);
- return <svg className="chat-kind" viewBox="0 0 16 16" width="14" height="14" role="img" aria-label={label} fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"><title>{label}</title>{kindPaths[kind]}</svg>;
+ return <svg className="chat-kind" data-kind={kind} viewBox="0 0 16 16" width="15" height="15" role="img" aria-label={label} fill="none" stroke="currentColor" strokeWidth="1.300" strokeLinecap="round" strokeLinejoin="round"><title>{label}</title>{kindPaths[kind]}</svg>;
 }
 
 /** One line per session: [state dot] title … type symbol. Everything else (origin, time, state words) is in the tooltip. */
