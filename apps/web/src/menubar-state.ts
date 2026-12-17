@@ -1,5 +1,6 @@
 import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
 import type {MetricPoint} from './metric-history.ts';
+import {acceleratorHeading,acceleratorReadout,acceleratorStateLabel} from './accelerator-state.ts';
 import type {MetricTabKey} from './system-metrics-tabs.ts';
 
 /** The system items (one shared metrics sample) and the agent items (GET /api/native-agent/statusbar, statusbar-agent-*.tsx). */
@@ -79,13 +80,14 @@ export function menubarSummaries(view:MetricsView,host:HostConnectionInput,healt
  const metric=(id:MenubarItemId,label:string,name:string,value:string):MenubarItemSummary=>({id,label,value,accessibleName:name+' '+(value==='—'?missing:value)+suffix,state:value==='—'?'unavailable':stale?'stale':'ok'});
  const rx=menubarRate(h?.network?.receivedBytesPerSecond),tx=menubarRate(h?.network?.sentBytesPerSecond);
  const gpu=menubarPercent(h?.gpu?.usagePercent),power=h?.power?Math.round(h.power.totalWatts*10)/10+' W':missing;
+ const npuItems=h?.accelerators??[],npu=npuItems.length?', '+acceleratorHeading(npuItems)+' '+acceleratorReadout(npuItems[0]!)+(npuItems[0]!.state?' '+acceleratorStateLabel[npuItems[0]!.state]:''):'';
  const connection=hostConnectionSummary(host);
  return [
   metric('cpu','CPU','CPU',menubarPercent(h?.cpu.usagePercent)),
   metric('memory','메모리','메모리',menubarPercent(memoryUsedPercent(h?.memory))),
   h?.network?{id:'network',label:'네트워크',value:'↓'+rx,secondary:'↑'+tx,accessibleName:'네트워크 수신 '+rx+', 송신 '+tx+suffix,state:stale?'stale':'ok'}:metric('network','네트워크','네트워크','—'),
   metric('disk','디스크','디스크 사용 추정',menubarPercent(diskUsedPercent(h?.disk))),
-  {...metric('sensors','GPU','센서 GPU',gpu),accessibleName:'센서 GPU '+(gpu==='—'?missing:gpu)+', 전력 '+power+suffix,state:!h?.gpu&&!h?.power?'unavailable':stale?'stale':'ok'},
+  {...metric('sensors','GPU','센서 GPU',gpu),accessibleName:'센서 GPU '+(gpu==='—'?missing:gpu)+npu+', 전력 '+power+suffix,state:!h?.gpu&&!h?.power?'unavailable':stale?'stale':'ok'},
   {id:'host',label:'호스트',value:connection.value,accessibleName:'호스트 연결 · 제어 연결 '+connection.value+(connection.extras.length?' · '+connection.extras.join(' · '):'')+' · AgentOS '+readinessLabel(health),state:connection.attention||health?.ready===false?'attention':connection.state==='loading'?'stale':'ok'},
  ];
 }

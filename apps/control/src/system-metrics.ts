@@ -8,7 +8,7 @@ import type {AppConfig} from './config.ts';
 import type {AuthService} from './auth.ts';
 import type {ComputeBudgetService} from './compute-budget.ts';
 import {requestHeaders} from './settings.ts';
-import {collectHostSensors,networkRate,parseHostSensors,processRates,type HostSensors} from './host-sensors.ts';
+import {acceleratorRates,collectHostSensors,networkRate,parseHostSensors,processRates,type HostSensors} from './host-sensors.ts';
 import {currentAgentAuthority} from './agent-principal.ts';
 
 export const systemMetricsTtlMs=5000;
@@ -48,6 +48,7 @@ export class SystemMetricsService {
  private publicIpProbe?:{promise:Promise<string|null>;controller:AbortController};
  private publicIpCached?:{at:number;value:string|null};
  private previousNetwork?:HostSensors['network'];
+ private previousAccelerators?:HostSensors['accelerators'];
  private previousProcesses?:HostSensors['processes'];
  private ownerProcesses:SystemMetrics['host']['processes']=null;
  constructor(readonly config:Pick<AppConfig,'home'>,readonly compute:Pick<ComputeBudgetService,'status'>,readonly options:SystemMetricsOptions={}){}
@@ -150,6 +151,8 @@ export class SystemMetricsService {
   const disk=immediateDisk?{...immediateDisk,availableImportantBytes:capacity!==null&&capacity>=immediateDisk.availableBytes&&capacity<=immediateDisk.totalBytes?capacity:null}:null;
   const gpu=sensors?.gpu??null,power=sensors?.power??null,network=networkRate(this.previousNetwork,sensors?.network??null);
   this.previousNetwork=sensors?.network??null;
+  const accelerators=acceleratorRates(this.previousAccelerators,sensors?.accelerators??null);
+  this.previousAccelerators=sensors?.accelerators??null;
   const memoryBreakdown=sensors?.memoryBreakdown??null;
   const breakdown=memoryBreakdown&&memoryBreakdown.usedBytes+memoryBreakdown.availableBytes<=host.memory.totalBytes?memoryBreakdown:null;
   const memoryPressure=sensors?.memoryPressure??null,processes=processRates(this.previousProcesses,sensors?.processes??null);
@@ -162,7 +165,7 @@ export class SystemMetricsService {
   if(!network)issues.push('host_network_unavailable');
   if(!power)issues.push('host_power_unavailable');
   if(!breakdown)issues.push('host_memory_breakdown_unavailable');
-  const value=SystemMetrics.parse({sampledAt,reportedAt:sampledAt,host:{...host,memory:{...host.memory,breakdown},memoryPressure,processes:null,disk,gpu,network,power},control,compute,issues});
+  const value=SystemMetrics.parse({sampledAt,reportedAt:sampledAt,host:{...host,memory:{...host.memory,breakdown},memoryPressure,processes:null,disk,gpu,accelerators,network,power},control,compute,issues});
   this.ownerProcesses=processes;
   this.cached={at,value};return value;
  }

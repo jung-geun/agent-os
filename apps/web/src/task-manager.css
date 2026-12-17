@@ -137,3 +137,5 @@
 
 /* narrow windows: one column of summaries; the inspector is the kit's (stacked or folded) */
 @container app-window (max-width:760px){.tm-summary{grid-template-columns:minmax(0,1fr)}.tm-inspector-graphs{grid-template-columns:minmax(0,1fr)}.tm-events li{grid-template-columns:minmax(0,1fr)}}
+.tm-npu-state{color:var(--mac-secondary)}
+.tm-npu-state[data-state=active]{color:var(--tm-green);font-weight:600}

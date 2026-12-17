@@ -3,7 +3,8 @@ import {DesktopIcon} from './desktop-icons.tsx';
 import {metricBytes,metricPercent,metricWatts} from './system-metrics-query.tsx';
 import {memoryPressureLabel} from './system-metrics-state.ts';
 import {MemoryUsageBar} from './memory-usage-bar.tsx';
-import {NetworkGraph,PercentGraph,StackedPercentGraph,UsageRing} from './metric-charts.tsx';
+import {NetworkGraph,PercentGraph,StackedPercentGraph,UsageRing,WattsGraph} from './metric-charts.tsx';
+import {acceleratorDetail,acceleratorHeading,acceleratorLabel,acceleratorMissing,acceleratorPeakUsage,acceleratorReadout,acceleratorStateLabel,acceleratorTotalWatts,acceleratorWatts} from './accelerator-state.ts';
 import {StandaloneStatus} from './standalone-control.tsx';
 import {diskUsedPercent,hostConnectionSummary,memoryUsedPercent,menubarMonitorTab,metricsSampling,readinessLabel,type HostConnectionInput,type MenubarItemId,type MetricsView,type SystemItemId,type Readiness} from './menubar-state.ts';
 import type {MetricTabKey} from './system-metrics-tabs.ts';
@@ -109,12 +110,19 @@ export function MenubarPanel({item,titleId,view,connection,health,healthError,ac
    </>;
   }
   case 'sensors':{
-   const gpu=host?.gpu,power=host?.power;
+   const gpu=host?.gpu,power=host?.power,accelerators=host?.accelerators,heading=acceleratorHeading(accelerators),npuMissing=acceleratorMissing(accelerators,!!view.snapshot);
+   const npuWatts=acceleratorTotalWatts(accelerators),npuUsage=acceleratorPeakUsage(accelerators),graphed=accelerators?.some(item=>item.source!=='presence'&&item.source!=='power-state');
    return <>
-    <Hero item="sensors" titleId={titleId} title="센서" subtitle="실제 호스트 센서 · GPU"><HeroValue value={gpu?.usagePercent} unit="%" note={missing}/></Hero>
+    <Hero item="sensors" titleId={titleId} title={'GPU · '+heading} subtitle="실제 호스트 센서"><HeroValue value={gpu?.usagePercent} unit="%" note={missing}/></Hero>
     <section className="menubar-card" aria-label="GPU 최근 기록"><PercentGraph history={view.history} series="gpu" label="호스트 GPU 사용률" height={48}/></section>
+    {graphed&&<section className="menubar-card" aria-label={heading+' 최근 기록'}>
+     {npuUsage!==null&&npuWatts===null?<PercentGraph history={view.history} series="npuUsage" label={heading+' 사용률'} height={28}/>:<WattsGraph history={view.history} label={heading+' 전력'} height={28}/>}
+     <Legend items={[{id:'npu',label:heading,value:npuWatts!==null?acceleratorWatts(npuWatts):npuUsage!==null?metricPercent(npuUsage):'—'}]}/>
+    </section>}
     <dl className="menubar-card menubar-rows">
      <Row label="GPU 사용률">{gpu?metricPercent(gpu.usagePercent):missing}</Row>
+     {accelerators?.map((item,index)=><Row key={index} label={acceleratorLabel(item)}><span className="menubar-npu" data-state={item.state??'unknown'}>{acceleratorReadout(item)}{item.state&&<small>{acceleratorStateLabel[item.state]}</small>}</span><small>{acceleratorDetail(item)}</small></Row>)}
+     {npuMissing&&<Row label={heading}><span data-unavailable="true">{npuMissing}</span></Row>}
      <Row label="시스템 전력">{power?metricWatts(power.totalWatts):missing}<small>SMC 시스템 센서 · 벽전력 아님</small></Row>
     </dl>
     {monitorFooter}

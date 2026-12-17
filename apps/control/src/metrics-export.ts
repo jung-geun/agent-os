@@ -184,6 +184,17 @@ export async function collectFamilies(sources:MetricsSources,version:string,now:
   sys('agentos_network_transmit_bytes_per_second','Host network send rate.',host.network?.sentBytesPerSecond);
   sys('agentos_gpu_usage_ratio','Host GPU usage (0..1).',host.gpu?host.gpu.usagePercent/100:null);
   sys('agentos_power_watts','Host power draw in watts (system scope).',host.power?.totalWatts);
+  // Neural accelerators (Apple Neural Engine, Intel NPU, …): one series per device, by kind and position.
+  const npuPower:Sample[]=[],npuUsage:Sample[]=[],npuActive:Sample[]=[];
+  for(const [index,accelerator] of (host.accelerators??[]).entries()){
+   const labels={kind:accelerator.kind,device:String(index)};
+   if(accelerator.powerWatts!==null)npuPower.push({labels,value:accelerator.powerWatts});
+   if(accelerator.usagePercent!==null)npuUsage.push({labels,value:accelerator.usagePercent/100});
+   if(accelerator.state!==null)npuActive.push({labels,value:accelerator.state==='active'?1:0});
+  }
+  if(npuPower.length)families.push({name:'agentos_npu_power_watts',help:'Neural accelerator (NPU, Apple Neural Engine) power in watts from its energy counter; 0 when power-gated.',type:'gauge',samples:npuPower});
+  if(npuUsage.length)families.push({name:'agentos_npu_usage_ratio',help:'Neural accelerator busy share (0..1) from its busy-time counter (Intel NPU); Apple publishes none.',type:'gauge',samples:npuUsage});
+  if(npuActive.length)families.push({name:'agentos_npu_active',help:'1 when the neural accelerator was working in the last sample interval, else 0.',type:'gauge',samples:npuActive});
  }
  const processRows=sources.processes?.()?.rows;
  if(processRows?.length){

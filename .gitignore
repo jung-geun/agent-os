@@ -12,3 +12,6 @@ dist/
 .DS_Store
 *.tsbuildinfo
 .gstack/
+
+# Rust build output of the host tools (cargo); never shipped from a working tree.
+infra/host-tools/target/

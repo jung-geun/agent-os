@@ -7,7 +7,10 @@ import {ResourceMonitorView} from './system-metrics.tsx';
 import {CollectorPanel,TaskManagerHistory} from './task-manager-prometheus.tsx';
 import {pendingMetricTab} from './system-metrics-tabs.ts';
 import {memoryPressureLabel,metricSampleFresh} from './system-metrics-state.ts';
-import {NetworkGraph,PercentGraph,StackedPercentGraph} from './metric-charts.tsx';
+import {NetworkGraph,PercentGraph,StackedPercentGraph,WattsGraph} from './metric-charts.tsx';
+import {acceleratorDetail,acceleratorHeading,acceleratorLabel,acceleratorMissing,acceleratorPeakUsage,acceleratorReadout,acceleratorStateLabel,acceleratorTotalWatts,acceleratorWatts} from './accelerator-state.ts';
+import type {MetricPoint} from './metric-history.ts';
+import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
 import {EventsDialog,LaunchDialog,SignalDialog} from './task-manager-dialogs.tsx';
 import {NetworkConnections} from './task-manager-network.tsx';
 import {appendProcessHistory,appendRates,compareProcesses,filterProcesses,formatBytes,formatCpuTime,formatNumber,formatPercent,formatRate,formatTime,processScopes,processTree,stateLabel,taskTabs,type ProcessSample,type ProcessScope,type RateSample,type SortState,type TaskTab} from './task-manager-model.ts';
@@ -158,6 +161,7 @@ function Summary({tab,resources,diskRates,netRates}:{tab:TaskTab;resources:TaskR
  }
  if(tab==='gpu')return <section className="tm-summary tm-summary-wide" aria-label="GPU">
   <MacGroup title={<>GPU 사용률 {host?.gpu?formatPercent(host.gpu.usagePercent):''}</>}><MacGroupItem><PercentGraph history={history} series="gpu" label="GPU 사용률 추이" height={96}/></MacGroupItem></MacGroup>
+  <AcceleratorGroup host={host} history={history} sampled={!!host}/>
   <MacGroup title="장치" footer={<>{resources?.gpuNote&&<span className="tm-help">{resources.gpuNote}</span>}<span className="tm-help">프로세스별 GPU 사용량은 운영체제가 공개 인터페이스로 제공하지 않아 표시하지 않습니다.</span></>}>
    {resources?.gpus.length?<MacTable caption="GPU 장치 표" columns={gpuColumns} rows={resources.gpus} rowKey={gpu=>gpu.name+gpu.source}/>:<MacGroupItem><p className="tm-muted">{resources?'GPU 정보: 알 수 없음':'불러오는 중…'}</p></MacGroupItem>}
   </MacGroup>
@@ -185,6 +189,19 @@ function Summary({tab,resources,diskRates,netRates}:{tab:TaskTab;resources:TaskR
   </section>;
  }
  return null;
+}
+
+/** Neural Engine / NPU card of the GPU tab: power (and usage when the device reports it) with its 6-minute history. */
+function AcceleratorGroup({host,history,sampled}:{host:SystemMetrics['host']|undefined;history:readonly MetricPoint[];sampled:boolean}){
+ const accelerators=host?.accelerators,heading=acceleratorHeading(accelerators),missing=acceleratorMissing(accelerators,sampled);
+ const watts=acceleratorTotalWatts(accelerators),usage=acceleratorPeakUsage(accelerators),graphed=accelerators?.some(item=>item.source!=='presence'&&item.source!=='power-state');
+ return <MacGroup title={<>{heading} {watts!==null?acceleratorWatts(watts):usage!==null?formatPercent(usage):''}</>}
+  footer={<span className="tm-help">{accelerators?.some(item=>item.kind==='ane')?'Apple Neural Engine 전력은 IOReport 에너지 카운터(관리자 권한 불필요)의 5초 간격 변화량입니다. Apple은 ANE 사용률(%)을 공개하지 않아 전력과 작동 여부로 표시합니다. 프로세스별 사용량은 알 수 없습니다.':'NPU 사용률은 드라이버가 사용 시간 카운터를 공개할 때만 표시합니다(Intel NPU). 다른 NPU는 존재만 확인합니다.'}</span>}>
+  {missing?<MacGroupItem><p className="tm-muted">{missing}</p></MacGroupItem>:<>
+   {graphed&&<MacGroupItem>{usage!==null&&watts===null?<PercentGraph history={history} series="npuUsage" label={heading+' 사용률 추이'} height={72}/>:<WattsGraph history={history} label={heading+' 전력 추이'} height={72}/>}</MacGroupItem>}
+   {accelerators!.map((item,index)=><MacValueRow key={index} label={acceleratorLabel(item)} description={acceleratorDetail(item)}>{acceleratorReadout(item)}{item.state&&<> · <span className="tm-npu-state" data-state={item.state}>{acceleratorStateLabel[item.state]}</span></>}</MacValueRow>)}
+  </>}
+ </MacGroup>;
 }
 
 export function TaskManagerPage(){

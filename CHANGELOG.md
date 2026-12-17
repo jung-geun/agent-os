@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## [0.1.26] - 2026-12-17
+- **NPU · Apple Neural Engine 상태.** 메뉴바 GPU 팝오버("GPU · Neural Engine")와 작업 관리자 GPU 탭·모니터에 Neural Engine 전력 그래프와 상태(작동 중/유휴/전원 꺼짐, 코어 수·아키텍처)를 표시한다. macOS는 호스트 센서 도우미가 IOReport `PMP` 그룹의 ANE 누적 에너지를 sudo 없이 읽어(전원 관리 드라이버 하나에만 질의, 2~3 ms) 직전 표본과의 차이로 W를 계산한다(첫 표본·카운터 초기화는 "측정 중"). Apple은 ANE 사용률(%)을 공개하지 않아 %는 지어내지 않고 전력과 상태로 보여 준다. Linux는 Intel NPU의 사용 시간 카운터(커널 6.11+)로 %를, AMD XDNA·Rockchip은 존재만 표시하고, 없으면 "이 장치에는 NPU 없음". 기록 시리즈 `npuWatts`/`npuUsage`, Prometheus `agentos_npu_power_watts`·`agentos_npu_usage_ratio`·`agentos_npu_active{kind,device}`. M1 실측: 유휴 0 W, Vision 이미지 분류 중 0.5~1.1 W.
+
 ## [0.1.25] - 2026-12-17
 - **자동화·프로젝트별 보고 경로 강제**(docs/report-routes.md). 기본은 그대로 관리자 DM, 자동화마다(`report`) 또는 프로젝트마다(기본값, 속한 자동화가 상속) `discord:<서버>/<채널>[/<스레드>]`·`telegram:<채팅>`·`slack:<채널>`·`dm`을 지정하면 결과 줄, notify 메시지, 에이전트·스킬 실행의 진행 표시·중간 응답·최종 답·질문 카드(Discord), 프로젝트 비용 알림이 그 곳으로만 간다. 저장 때 Discord에 봇의 서버·채널 접근과 채널 소속을 확인해 거절하고, 실행 때 보낼 수 없으면 DM으로 대신 보내며 `⚠️ 보고 경로 실패 (…): 이유`를 붙인다. 지정은 소유자·관리자만, 그 채널의 질문 카드는 관리자만 답할 수 있다(보고 전용). 웹 자동화 앱 편집·상세, 프로젝트 상세, `automation_save`/`automation_list`, `project update reportRoute`, `POST /api/projects/:id/report-route`(에이전트 deny). 마이그레이션 `0045_project_report_route.sql`(확장형), 자동화 경로는 `automation-report-routes.json`(되돌려도 자동화 유지).
 - **Discord 등 채널에서 보낸 메시지가 웹에 반영되지 않던 문제.** 웹 대화 스냅숏은 최근 실행 200개만 담는데, 재시작 뒤 이어가기 실행은 생성 시각을 멈춘 실행 것으로 되돌려 지금 일하는 실행이 밖으로 밀렸고, 웹은 스냅숏에 없는 실행을 이벤트만 보고 "대기 중" 자리표시로 그려 끝나지 않는 `•••` 말풍선이 남았다. 스냅숏이 진행 중·대기 실행, 반환 이벤트의 실행, 하위 실행의 부모를 항상 포함하고, 웹은 `run.queued`일 때만 "대기 중"으로 그리며 스냅숏의 진행된 상태를 반영(되돌리지는 않음), 스트림이 끊기면 2~30초 간격으로 다시 붙어 스냅숏을 새로 읽는다. 세대 사이 steer 응답이 유실돼도 저널에 기록이 있으면 대기 실행을 새로 만들지 않는다. 목록 상태는 진행 중 실행이 있으면 그 상태.

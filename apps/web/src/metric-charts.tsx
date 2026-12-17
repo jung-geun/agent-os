@@ -1,6 +1,7 @@
 import {useId} from 'react';
 import {historyWindowMs,seriesPeak,seriesRuns,stackedRuns,type StackedPoint,type MetricPoint,type SeriesKey} from './metric-history.ts';
 import {metricBytes,metricPercent} from './system-metrics-query.tsx';
+import {acceleratorWatts} from './accelerator-state.ts';
 import './metric-charts.css';
 
 const width=240;
@@ -24,6 +25,20 @@ export function PercentGraph({history,series,label,height=34}:{history:readonly 
   <line className="metric-graph-grid" x1={0} x2={width} y1={y(50)} y2={y(50)}/>
   {runs.map((run,i)=><g key={i}><path className="metric-graph-area" d={areaPath(run,latest,y,height)}/><path className="metric-graph-line" d={linePath(run,latest,y)}/></g>)}
  </svg>;
+}
+
+/** Accelerator power history on an auto scale (window peak, at least `floor` W) with the scale shown in the corner. */
+export function WattsGraph({history,series='npuWatts',label,height=34,floor=1}:{history:readonly MetricPoint[];series?:SeriesKey;label:string;height?:number;floor?:number}){
+ const runs=seriesRuns(history,series),latest=latestAt(history),peak=seriesPeak(history,series),scale=Math.max(peak??0,floor);
+ const y=(value:number)=>height-1-value/scale*(height-2);
+ const summary=runs.length?label+' 최근 '+windowLabel+' 기록, 최고 '+acceleratorWatts(peak??0):label+' 기록 없음';
+ return <div className="metric-network-graph">
+  <svg className="metric-graph" data-series={series} viewBox={'0 0 '+width+' '+height} preserveAspectRatio="none" role="img" aria-label={summary} style={{height}}>
+   <line className="metric-graph-grid" x1={0} x2={width} y1={y(scale/2)} y2={y(scale/2)}/>
+   {runs.map((run,i)=><g key={i}><path className="metric-graph-area" d={areaPath(run,latest,y,height)}/><path className="metric-graph-line" d={linePath(run,latest,y)}/></g>)}
+  </svg>
+  <span className="metric-graph-scale" aria-hidden="true">{acceleratorWatts(scale)}</span>
+ </div>;
 }
 
 const stackParts={cpu:[{id:'user',label:'유저'},{id:'system',label:'시스템'}],memory:[{id:'anonymous',label:'앱·익명'},{id:'wired',label:'Wired'},{id:'compressed',label:'압축'},{id:'cached',label:'캐시'},{id:'free',label:'여유'},{id:'other',label:'기타'}]} as const;

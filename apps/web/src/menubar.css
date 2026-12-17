@@ -111,6 +111,11 @@
 .menubar-legend [data-legend="idle"] i {background:#bfc7cf}
 .menubar-legend [data-legend="rx"] i {background:#2b8fc4}
 .menubar-legend [data-legend="tx"] i {background:#c0489a}
+.menubar-legend [data-legend="npu"] i {background:#8a55c9}
+.menubar-npu {display:inline-flex;align-items:baseline;justify-content:flex-end;flex-wrap:wrap;gap:0 6px}
+.menubar-npu small {color:var(--mb-secondary);font-size:10.5px;font-weight:500}
+.menubar-npu[data-state="active"] small {color:#6f3fb0;font-weight:600}
+.menubar-row [data-unavailable="true"] {color:var(--mb-secondary);font-weight:500}
 .menubar-legend b {color:var(--mb-text);font-weight:600}
 
 .menubar-rows {display:grid;padding-block:3px}

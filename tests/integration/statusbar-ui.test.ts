@@ -155,6 +155,33 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
   }finally{await page.close();}
  },60_000);
 
+ it('shows the Neural Engine under GPU in the sensors popover, inside the viewport on desktop and phone widths',async()=>{
+  const {page,errors}=await open(1600);
+  try{
+   const node=page.locator('.menubar-popover'),isOpen=()=>node.evaluate(element=>element.matches(':popover-open'));
+   for(const [width,height] of [[1600,900],[760,900],[390,844]] as const){
+    if(await isOpen())await page.keyboard.press('Escape');
+    await page.setViewportSize({width,height});await page.waitForTimeout(250);
+    const single=await page.locator('.menubar-status[data-layout="single"]').count()>0;
+    if(single){await page.locator('.menubar-status > .menubar-item').nth(1).click();await expect.poll(isOpen).toBe(true);await node.locator('[role="tab"][id$="sensors"]').click();}
+    else await page.locator('.menubar-item[data-item="sensors"]').click();
+    await expect.poll(isOpen).toBe(true);await expect.poll(()=>node.getAttribute('data-item')).toBe('sensors');
+    await page.waitForTimeout(250);
+    const text=(await node.innerText()).replace(/\s+/g,' ');
+    for(const value of ['GPU · Neural Engine','GPU 사용률','Neural Engine','0.96 W','작동 중','16코어','시스템 전력','작업 관리자 열기'])expect(text,'sensors popover at '+width).toContain(value);
+    const box=(await node.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);expect(box.x+box.width).toBeLessThanOrEqual(width);
+    expect(await node.evaluate(element=>element.scrollWidth-element.clientWidth)).toBeLessThanOrEqual(0);
+    // No row value is squeezed narrower than its text.
+    expect(await node.evaluate(element=>[...element.querySelectorAll<HTMLElement>('.menubar-row dd, .menubar-row dt')].filter(cell=>cell.scrollWidth>cell.clientWidth+1).map(cell=>cell.innerText))).toEqual([]);
+    // The GPU chip stays "GPU n%"; its accessible name also reads the Neural Engine (phones fold it into one system button).
+    if(!single)expect(await page.locator('.menubar-item[data-item="sensors"]').getAttribute('aria-label')).toContain('Neural Engine 0.96 W');
+    await page.screenshot({path:`/tmp/agentos-statusbar-${width}-sensors.png`});
+   }
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
  it('shows a spent subscription in red and gives phones one 에이전트 button with its own segments',async()=>{
   const {page,errors}=await open(1600,'tight');
   try{

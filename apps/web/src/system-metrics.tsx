@@ -8,7 +8,8 @@ import {DesktopIcon} from './desktop-icons.tsx';
 import {useWebWindow} from './web-desktop-context.tsx';
 import {metricSampleFresh,metricUptime as duration,memoryPressureLabel} from './system-metrics-state.ts';
 import {MemoryUsageBar} from './memory-usage-bar.tsx';
-import {CpuReadout,NetworkGraph,PercentGraph,StackedPercentGraph,UsageRing} from './metric-charts.tsx';
+import {CpuReadout,NetworkGraph,PercentGraph,StackedPercentGraph,UsageRing,WattsGraph} from './metric-charts.tsx';
+import {acceleratorDetail,acceleratorHeading,acceleratorLabel,acceleratorMissing,acceleratorReadout,acceleratorStateLabel} from './accelerator-state.ts';
 import type {MetricPoint} from './metric-history.ts';
 import './system-metrics.css';
 
@@ -154,9 +155,11 @@ export function ResourceMonitorView({embedded=false}:{embedded?:boolean}){
    {processes('network')}
   </>,
   sensors:<>
-   <MetricDomain title="센서 · GPU"><dl className="resource-metrics">
+   <MetricDomain title={"센서 · GPU · "+acceleratorHeading(data.host.accelerators)}><dl className="resource-metrics">
      <MetricRow label="GPU 사용률" value={data.host.gpu?percent(data.host.gpu.usagePercent):'측정 불가'}><PercentGraph history={history} series="gpu" label="호스트 GPU 사용률" height={64}/><small>최근 6분 · 실제 호스트 GPU 센서 사용률입니다. 센서가 없으면 CPU 값이나 0으로 대신하지 않습니다.</small></MetricRow>
-     <MetricRow label="시스템 센서 전력" value={data.host.power?metricWatts(data.host.power.totalWatts):'측정 불가'}><small>실제 SMC 시스템 전력 센서(PSTR)의 합계입니다. CPU·GPU·ANE 분해값은 제공되지 않습니다. 벽 콘센트 소비전력이 아니며, 센서를 읽지 못하면 추정하지 않습니다.</small></MetricRow>
+     {data.host.accelerators?.length?data.host.accelerators.map((item,index)=><MetricRow key={index} label={acceleratorLabel(item)} value={acceleratorReadout(item)+(item.state?' · '+acceleratorStateLabel[item.state]:'')}>{index===0&&item.source!=='presence'&&item.source!=='power-state'&&(item.usagePercent!==null&&item.powerWatts===null?<PercentGraph history={history} series="npuUsage" label={acceleratorLabel(item)+' 사용률'} height={48}/>:<WattsGraph history={history} label={acceleratorLabel(item)+' 전력'} height={48}/>)}<small>{acceleratorDetail(item)}{item.kind==='ane'?'. 에너지 카운터의 5초 간격 변화량이며, Apple은 ANE 사용률(%)을 공개하지 않습니다.':''}</small></MetricRow>)
+      :<MetricRow label={acceleratorHeading(data.host.accelerators)} value={acceleratorMissing(data.host.accelerators,true)!}><small>NPU가 없거나 센서가 정보를 제공하지 않으면 다른 값으로 대신하지 않습니다.</small></MetricRow>}
+     <MetricRow label="시스템 센서 전력" value={data.host.power?metricWatts(data.host.power.totalWatts):'측정 불가'}><small>실제 SMC 시스템 전력 센서(PSTR)의 합계입니다. CPU·GPU 분해값은 제공되지 않습니다(Neural Engine 전력은 위 행). 벽 콘센트 소비전력이 아니며, 센서를 읽지 못하면 추정하지 않습니다.</small></MetricRow>
    </dl></MetricDomain>
   </>,
   compute:<>

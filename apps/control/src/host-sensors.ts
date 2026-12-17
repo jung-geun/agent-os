@@ -21,8 +21,21 @@ const ProcessCounters=z.object({
  }).strict()).max(4096),
  omittedCount:z.number().int().nonnegative(),
 }).strict().refine(value=>new Set(value.rows.map(row=>row.pid)).size===value.rows.length);
+/** One neural accelerator as a sensor reports it: identity plus raw cumulative counters (Control derives rates). */
+const RawAccelerator=z.object({
+ kind:z.enum(['ane','intel-npu','amd-xdna','npu']),name:z.string().min(1).max(64),
+ model:z.string().min(1).max(64).nullable().default(null),driver:z.string().min(1).max(64).nullable().default(null),
+ cores:z.number().int().positive().max(1024).nullable().default(null),powered:z.boolean().nullable().default(null),
+ sampledAtNanoseconds:counter.nullable().default(null),
+ energyNanojoules:counter.nullable().default(null),energySource:z.enum(['pmp','energy-model']).nullable().default(null),
+ busyMicroseconds:counter.nullable().default(null),
+}).strict();
+const RawAccelerators=z.array(RawAccelerator).max(16);
+export type RawAccelerators=z.infer<typeof RawAccelerators>;
 export interface HostSensors {
  gpu:SystemMetrics['host']['gpu'];
+ /** null: the sensor did not report accelerators (an older helper, or none probed); []: none present. */
+ accelerators:RawAccelerators|null;
  network:z.infer<typeof NetworkCounters>|null;
  power:SystemMetrics['host']['power'];
  memoryBreakdown:SystemMetrics['host']['memory']['breakdown'];
@@ -37,7 +50,8 @@ export function parseHostSensors(value:unknown):HostSensors|null {
  const raw=value as Record<string,unknown>;
  const gpu=SystemMetrics.shape.host.shape.gpu.safeParse(raw.gpu),network=NetworkCounters.nullable().safeParse(raw.network),power=SystemMetrics.shape.host.shape.power.safeParse(raw.power),memory=SystemMetrics.shape.host.shape.memory.shape.breakdown.safeParse(raw.memoryBreakdown),volumeCapacity=VolumeCapacity.nullable().safeParse(raw.volumeCapacity);
  const pressure=SystemMetrics.shape.host.shape.memoryPressure.safeParse(raw.memoryPressure),processes=ProcessCounters.nullable().safeParse(raw.processes);
- return {gpu:gpu.success?gpu.data:null,network:network.success?network.data:null,power:power.success?power.data:null,memoryBreakdown:memory.success?memory.data:null,volumeCapacity:volumeCapacity.success?volumeCapacity.data:null,memoryPressure:pressure.success?pressure.data:null,processes:processes.success?processes.data:null};
+ const accelerators=raw.accelerators===undefined?null:RawAccelerators.safeParse(raw.accelerators);
+ return {gpu:gpu.success?gpu.data:null,accelerators:accelerators?.success?accelerators.data:null,network:network.success?network.data:null,power:power.success?power.data:null,memoryBreakdown:memory.success?memory.data:null,volumeCapacity:volumeCapacity.success?volumeCapacity.data:null,memoryPressure:pressure.success?pressure.data:null,processes:processes.success?processes.data:null};
 }
 
 const executable=fileURLToPath(new URL('../../../.build/metrics/host-sensors',import.meta.url));
@@ -122,6 +136,36 @@ export function networkRate(previous:HostSensors['network']|undefined,current:Ho
  return {receivedBytesPerSecond,sentBytesPerSecond,interfaceCount:current.interfaces.length};
 }
 
+/** Above this draw (or busy share) an accelerator counts as working rather than idle; counters resolve ~0.2 mW over 5 s. */
+const activeWatts=0.01,activePercent=1;
+/**
+ * Watts from two energy counters (nJ per ns = W) and busy % from two busy-time counters, matched by position, kind and
+ * name. A first sample, a different counter source or a counter that went backwards gives null, never a guess; a block
+ * the driver reports power-gated draws 0 W.
+ */
+export function acceleratorRates(previous:RawAccelerators|null|undefined,current:RawAccelerators|null):SystemMetrics['host']['accelerators'] {
+ if(!current)return null;
+ return current.map((row,index)=>{
+  const before=previous?.[index],same=before?.kind===row.kind&&before.name===row.name?before:undefined;
+  let powerWatts:number|null=null,usagePercent:number|null=null,reset=false;
+  const elapsed=row.sampledAtNanoseconds!==null&&same?.sampledAtNanoseconds!=null?BigInt(row.sampledAtNanoseconds)-BigInt(same.sampledAtNanoseconds):0n;
+  if(row.energyNanojoules!==null&&same?.energyNanojoules!=null&&same.energySource===row.energySource&&elapsed>0n){
+   const delta=BigInt(row.energyNanojoules)-BigInt(same.energyNanojoules);
+   if(delta<0n)reset=true;else{const watts=Number(delta)/Number(elapsed);if(Number.isFinite(watts))powerWatts=watts;}
+  }
+  if(row.busyMicroseconds!==null&&same?.busyMicroseconds!=null&&elapsed>0n){
+   const delta=BigInt(row.busyMicroseconds)-BigInt(same.busyMicroseconds);
+   if(delta<0n)reset=true;else{const share=Number(delta)*1000/Number(elapsed)*100;if(Number.isFinite(share))usagePercent=Math.min(100,share);}
+  }
+  if(powerWatts===null&&row.powered===false)powerWatts=0;
+  const counted=row.energyNanojoules!==null||row.busyMicroseconds!==null;
+  const unavailable=powerWatts!==null||usagePercent!==null?null:reset?'counter_reset':counted?'warming_up':'no_counter';
+  const state=powerWatts!==null&&powerWatts>=activeWatts||usagePercent!==null&&usagePercent>=activePercent?'active':row.powered===false?'off':powerWatts!==null||usagePercent!==null||row.powered===true?'idle':null;
+  const source=row.energySource==='pmp'?'ioreport-pmp':row.energySource==='energy-model'?'ioreport-energy-model':row.busyMicroseconds!==null?'sysfs-busy-time':row.powered!==null?'power-state':'presence';
+  return {kind:row.kind,name:row.name,model:row.model,driver:row.driver,cores:row.cores,powerWatts,usagePercent,state,source,unavailable};
+ });
+}
+
 /** Preserve integer precision before converting nanoseconds into fractional seconds. */
 function secondsFromNanoseconds(value:bigint):number {
  return Number(value/1000000000n)+Number(value%1000000000n)/1e9;
@@ -173,6 +217,10 @@ export function processRates(previous:HostSensors['processes']|undefined,current
  * - processes: /proc/<pid>/stat (CPU in USER_HZ = 100 ticks/s, the fixed Linux user ABI value, thread count, start time as
  *   identity), status (VmRSS, effective UID) and io (read/write bytes). A process whose io is not readable (another user's,
  *   without CAP_SYS_PTRACE) or that changed identity while being read is counted in omittedCount, as on macOS.
+ * - accelerators: compute accelerators of the DRM accel subsystem (/sys/class/accel/accelN), named by the bound driver from
+ *   device/uevent (intel_vpu = Intel NPU, amdxdna = AMD XDNA, others by name). Intel NPU's cumulative busy time
+ *   (device/npu_busy_time_us, Linux 6.11+) gives usage; others report presence only. Without accel devices, a devfreq
+ *   node named *npu* (vendor Rockchip kernels) is reported as present. [] when none.
  * - gpu, power and volumeCapacity are not measured on Linux (null).
  */
 export interface LinuxSensorReader {read(path:string):Promise<string>;list(path:string):Promise<string[]>;now():bigint}
@@ -232,11 +280,35 @@ async function linuxProcesses(reader:LinuxSensorReader,signal:AbortSignal){
  }
  return {sampledAtNanoseconds,rows,omittedCount:omitted};
 }
+const acceleratorDrivers:Record<string,{kind:RawAccelerators[number]['kind'];name:string}>={
+ intel_vpu:{kind:'intel-npu',name:'Intel NPU'},amdxdna:{kind:'amd-xdna',name:'AMD XDNA NPU'},
+ rocket:{kind:'npu',name:'Rockchip NPU'},ethosu:{kind:'npu',name:'Arm Ethos-U NPU'},qaic:{kind:'npu',name:'Qualcomm Cloud AI'},habanalabs:{kind:'npu',name:'Intel Gaudi'},
+};
+const sysfsName=(value:string|undefined)=>value!==undefined&&/^[A-Za-z0-9_.:-]{1,64}$/.test(value)?value:null;
+export async function linuxAccelerators(reader:LinuxSensorReader):Promise<RawAccelerators>{
+ const names=(await reader.list('/sys/class/accel').catch(()=>[] as string[])).filter(name=>/^accel\d{1,4}$/.test(name)).sort((a,b)=>Number(a.slice(5))-Number(b.slice(5))).slice(0,16);
+ const rows:RawAccelerators=[];
+ for(const name of names){
+  const base='/sys/class/accel/'+name+'/device/';
+  const uevent=await reader.read(base+'uevent').catch(()=>null);
+  const driver=sysfsName(uevent===null?undefined:/^DRIVER=(.+)$/m.exec(uevent)?.[1]);
+  const known=driver?acceleratorDrivers[driver]:undefined;
+  let busyMicroseconds:string|null=null,sampledAtNanoseconds:string|null=null;
+  if(known?.kind==='intel-npu'){
+   const busy=(await reader.read(base+'npu_busy_time_us').catch(()=>null))?.trim();
+   if(busy!==undefined&&counter.safeParse(busy).success){busyMicroseconds=busy;sampledAtNanoseconds=reader.now().toString();}
+  }
+  rows.push({kind:known?.kind??'npu',name:known?.name??'NPU',model:null,driver,cores:null,powered:null,sampledAtNanoseconds,energyNanojoules:null,energySource:null,busyMicroseconds});
+ }
+ if(rows.length)return rows;
+ const devfreq=(await reader.list('/sys/class/devfreq').catch(()=>[] as string[])).filter(entry=>/npu/i.test(entry)&&sysfsName(entry)).sort().slice(0,4);
+ return devfreq.map(entry=>({kind:'npu' as const,name:'NPU',model:entry,driver:null,cores:null,powered:null,sampledAtNanoseconds:null,energyNanojoules:null,energySource:null,busyMicroseconds:null}));
+}
 export async function collectLinuxHostSensors(signal:AbortSignal,reader:LinuxSensorReader=procReader):Promise<unknown>{
  const [meminfo,pressure]=await Promise.all([reader.read('/proc/meminfo').catch(()=>null),reader.read('/proc/pressure/memory').catch(()=>null)]);
  const memory=meminfo===null?null:parseLinuxMeminfo(meminfo),stall=pressure===null?null:parseLinuxPressure(pressure);
  const level=memory?linuxPressureLevel(memory,stall):null;
- const [network,processes]=await Promise.all([linuxNetwork(reader),linuxProcesses(reader,signal)]);
- return {gpu:null,network,power:null,memoryBreakdown:meminfo===null?null:linuxBreakdown(meminfo),volumeCapacity:null,
+ const [network,processes,accelerators]=await Promise.all([linuxNetwork(reader),linuxProcesses(reader,signal),linuxAccelerators(reader)]);
+ return {gpu:null,accelerators,network,power:null,memoryBreakdown:meminfo===null?null:linuxBreakdown(meminfo),volumeCapacity:null,
   memoryPressure:level===null?null:level===4?'critical':level===2?'warning':'normal',processes};
 }

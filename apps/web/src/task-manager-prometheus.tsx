@@ -90,6 +90,7 @@ const charts:Record<Exclude<Group,'query'>,PromChart[]>={
   {id:'temperature',title:'온도',unit:'celsius',note:'node_exporter가 읽을 수 있는 센서 중 가장 높은 값',lines:[{query:()=>'max(node_hwmon_temp_celsius) or max(node_thermal_temperature_celsius) or max(node_thermal_zone_temp)',label:'최고 온도'}]},
   {id:'gpu',title:'GPU 사용률',unit:'percent',fixedMax:100,note:'AgentOS 센서 (node_exporter는 GPU를 읽지 않습니다)',lines:[{query:()=>'100 * agentos_gpu_usage_ratio',label:'GPU'}]},
   {id:'power',title:'전력',unit:'watts',note:'AgentOS 센서 (지원하는 Mac만)',lines:[{query:()=>'agentos_power_watts',label:'시스템 전력'}]},
+  {id:'npu',title:'Neural Engine·NPU',unit:'watts',note:'AgentOS 센서 · 에너지 카운터 기준 전력, 0 W는 전원 꺼짐',lines:[{query:()=>'sum(agentos_npu_power_watts)',label:'전력'}]},
  ],
  processes:[
   {id:'top-cpu',title:'CPU 상위 프로세스',unit:'percent',note:'이름별 합계, 코어 1개 = 100%. 기간 평균 상위 8개',lines:[{query:c=>`agentos_host_process_cpu_percent and on(process) topk(8, avg_over_time(agentos_host_process_cpu_percent[${c.range}] @ end()))`,labelKeys:['process']}]},

@@ -1,8 +1,9 @@
 import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
 import {memoryComposition} from './memory-usage-state.ts';
+import {acceleratorPeakUsage,acceleratorTotalWatts} from './accelerator-state.ts';
 
 /** One real sample on the server clock. Missing sensors stay null (drawn as gaps), never 0. */
-export interface MetricPoint {at:number;cpu:number|null;cpuUser:number|null;cpuSystem:number|null;gpu:number|null;memory:number|null;memoryParts:number[]|null;rx:number|null;tx:number|null}
+export interface MetricPoint {at:number;cpu:number|null;cpuUser:number|null;cpuSystem:number|null;gpu:number|null;memory:number|null;memoryParts:number[]|null;rx:number|null;tx:number|null;npuWatts:number|null;npuUsage:number|null}
 export const historyWindowMs=6*60_000;
 /** Samples further apart than this are not joined by a line: the stream was paused, hidden or failing. */
 export const historyGapMs=16_000;
@@ -12,7 +13,8 @@ export function metricPoint(snapshot:SystemMetrics):MetricPoint{
  return {at:snapshot.sampledAt,cpu:host.cpu.usagePercent,cpuUser:host.cpu.userPercent,cpuSystem:host.cpu.systemPercent,gpu:host.gpu?.usagePercent??null,
   memory:b&&host.memory.totalBytes>0?b.usedBytes/host.memory.totalBytes*100:null,
   memoryParts:parts?.map(part=>part.bytes/host.memory.totalBytes*100)??null,
-  rx:host.network?.receivedBytesPerSecond??null,tx:host.network?.sentBytesPerSecond??null};
+  rx:host.network?.receivedBytesPerSecond??null,tx:host.network?.sentBytesPerSecond??null,
+  npuWatts:acceleratorTotalWatts(host.accelerators),npuUsage:acceleratorPeakUsage(host.accelerators)};
 }
 /** Appends a new sample once (cached repeats are ignored), drops samples outside the window, and resets on a clock regression. */
 export function appendHistory(history:readonly MetricPoint[],point:MetricPoint):readonly MetricPoint[]{
@@ -23,7 +25,7 @@ export function appendHistory(history:readonly MetricPoint[],point:MetricPoint):
  const kept=base.filter(item=>item.at>=start);
  return [...kept,point];
 }
-export type SeriesKey='cpu'|'cpuUser'|'cpuSystem'|'gpu'|'memory'|'rx'|'tx';
+export type SeriesKey='cpu'|'cpuUser'|'cpuSystem'|'gpu'|'memory'|'rx'|'tx'|'npuWatts'|'npuUsage';
 const nullableNumber=(value:unknown):value is number|null=>value===null||typeof value==='number'&&Number.isFinite(value)&&value>=0;
 /** Restores a stored history; anything malformed is discarded rather than drawn. Window trimming happens on the next real sample. */
 export function parseHistory(text:string|null):readonly MetricPoint[]{
@@ -36,8 +38,11 @@ export function parseHistory(text:string|null):readonly MetricPoint[]{
   const p=item as Record<string,unknown>;
   if(typeof p.at!=='number'||!Number.isFinite(p.at)||!nullableNumber(p.cpu)||!nullableNumber(p.gpu)||!nullableNumber(p.memory)||!nullableNumber(p.rx)||!nullableNumber(p.tx))return [];
   if(!nullableNumber(p.cpuUser)||!nullableNumber(p.cpuSystem)||!validMemoryParts(p.memoryParts))return [];
+  // Histories stored before the accelerator series simply lack them.
+  const npuWatts=p.npuWatts===undefined?null:p.npuWatts,npuUsage=p.npuUsage===undefined?null:p.npuUsage;
+  if(!nullableNumber(npuWatts)||!nullableNumber(npuUsage))return [];
   if(points.length&&p.at<=points.at(-1)!.at)return [];
-  points.push({at:p.at,cpu:p.cpu,cpuUser:p.cpuUser,cpuSystem:p.cpuSystem,gpu:p.gpu,memory:p.memory,memoryParts:p.memoryParts,rx:p.rx,tx:p.tx});
+  points.push({at:p.at,cpu:p.cpu,cpuUser:p.cpuUser,cpuSystem:p.cpuSystem,gpu:p.gpu,memory:p.memory,memoryParts:p.memoryParts,rx:p.rx,tx:p.tx,npuWatts,npuUsage});
  }
  return points.slice(-Math.ceil(historyWindowMs/1000));
 }

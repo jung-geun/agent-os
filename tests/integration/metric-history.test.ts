@@ -2,7 +2,7 @@ import {describe,expect,it} from 'vitest';
 import {appendHistory,historyWindowMs,metricPoint,parseHistory,seriesPeak,seriesRuns,stackedRuns,type MetricPoint} from '../../apps/web/src/metric-history.ts';
 import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
 
-const point=(at:number,cpu:number|null,rx:number|null=null):MetricPoint=>({at,cpu,cpuUser:null,cpuSystem:null,gpu:null,memory:null,memoryParts:null,rx,tx:null});
+const point=(at:number,cpu:number|null,rx:number|null=null):MetricPoint=>({at,cpu,cpuUser:null,cpuSystem:null,gpu:null,memory:null,memoryParts:null,rx,tx:null,npuWatts:null,npuUsage:null});
 
 describe('resource graph history',()=>{
  it('ignores a cached repeat of the same server sample',()=>{

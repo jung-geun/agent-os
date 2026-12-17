@@ -31,6 +31,7 @@ const MAX_PIDS: usize = 4096;
 const SIGPIPE: c_int = 13;
 const SIG_DFL: usize = 0;
 
+const CF_NUMBER_SINT64_TYPE: CFIndex = 4;
 const CF_NUMBER_DOUBLE_TYPE: CFIndex = 13;
 const CF_URL_POSIX_PATH_STYLE: CFIndex = 0;
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
@@ -349,8 +350,53 @@ extern "C" {
     ) -> CFTypeRef;
 }
 
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFTypeArrayCallBacks: CfArrayCallBacks;
+    fn CFArrayCreate(allocator: CFTypeRef, values: *const CFTypeRef, count: CFIndex, callbacks: *const CfArrayCallBacks) -> CFTypeRef;
+    fn CFArrayGetCount(array: CFTypeRef) -> CFIndex;
+    fn CFArrayGetTypeID() -> usize;
+    fn CFArrayGetValueAtIndex(array: CFTypeRef, index: CFIndex) -> CFTypeRef;
+    fn CFDictionaryCreateMutableCopy(allocator: CFTypeRef, capacity: CFIndex, dictionary: CFTypeRef) -> CFTypeRef;
+    fn CFDictionarySetValue(dictionary: CFTypeRef, key: *const c_void, value: *const c_void);
+    fn CFStringGetCString(string: CFStringRef, buffer: *mut c_char, size: CFIndex, encoding: u32) -> u8;
+    fn CFStringGetTypeID() -> usize;
+}
+
+/// CFArrayCallBacks; only its address (kCFTypeArrayCallBacks) is used.
+#[repr(C)]
+struct CfArrayCallBacks {
+    version: CFIndex,
+    retain: *const c_void,
+    release: *const c_void,
+    copy_description: *const c_void,
+    equal: *const c_void,
+}
+
+// libIOReport (private, in the shared cache; the SDK ships its .tbd). The same read-only channel API macmon and mactop
+// use without root: copy channel descriptions, subscribe to a filtered copy, take one sample of cumulative counters.
+#[link(name = "IOReport", kind = "dylib")]
+extern "C" {
+    fn IOReportCopyChannelsForDriver(service: MachPort, a: u64, b: u64) -> CFTypeRef;
+    fn IOReportCopyChannelsInGroup(group: CFStringRef, subgroup: CFStringRef, a: u64, b: u64, c: u64) -> CFTypeRef;
+    fn IOReportChannelGetGroup(channel: CFTypeRef) -> CFStringRef;
+    fn IOReportChannelGetSubGroup(channel: CFTypeRef) -> CFStringRef;
+    fn IOReportChannelGetChannelName(channel: CFTypeRef) -> CFStringRef;
+    fn IOReportChannelGetUnitLabel(channel: CFTypeRef) -> CFStringRef;
+    fn IOReportCreateSubscription(
+        a: *const c_void,
+        desired: CFTypeRef,
+        subscribed: *mut CFTypeRef,
+        channel_id: u64,
+        b: CFTypeRef,
+    ) -> CFTypeRef;
+    fn IOReportCreateSamples(subscription: CFTypeRef, subscribed: CFTypeRef, a: CFTypeRef) -> CFTypeRef;
+    fn IOReportSimpleGetIntegerValue(sample: CFTypeRef, index: i32) -> i64;
+}
+
 #[link(name = "IOKit", kind = "framework")]
 extern "C" {
+    fn IORegistryEntryGetParentEntry(entry: MachPort, plane: *const c_char, parent: *mut MachPort) -> KernReturn;
     fn IOConnectCallStructMethod(
         connection: MachPort,
         selector: u32,
@@ -682,6 +728,205 @@ fn gpu(out: &mut Vec<u8>) {
     }
 }
 
+/// A borrowed CFString as bounded UTF-8 text; None for other types or longer text.
+fn cf_text(value: CFTypeRef) -> Option<String> {
+    if value.is_null() || unsafe { CFGetTypeID(value) != CFStringGetTypeID() } {
+        return None;
+    }
+    let mut buffer = [0 as c_char; 128];
+    if unsafe { CFStringGetCString(value, buffer.as_mut_ptr(), buffer.len() as CFIndex, CF_STRING_ENCODING_UTF8) } == 0 {
+        return None;
+    }
+    unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_str().ok().map(str::to_owned)
+}
+
+/// A borrowed CFNumber from a CFDictionary as an integer.
+fn dictionary_integer(dictionary: CFTypeRef, key: &CStr) -> Option<i64> {
+    let number = unsafe { CFDictionaryGetValue(dictionary, constant_string(key)) };
+    let mut value: i64 = 0;
+    (!number.is_null()
+        && unsafe { CFGetTypeID(number) == CFNumberGetTypeID() }
+        && unsafe { CFNumberGetValue(number, CF_NUMBER_SINT64_TYPE, (&mut value as *mut i64).cast()) } != 0)
+        .then_some(value)
+}
+
+fn registry_dictionary(service: &IoObject, key: &CStr) -> Option<CfOwned> {
+    let value = CfOwned::new(unsafe { IORegistryEntryCreateCFProperty(service.0, constant_string(key), ptr::null(), 0) })?;
+    value.has_type(unsafe { CFDictionaryGetTypeID() }).then_some(value)
+}
+
+/// Energy units IOReport uses for its simple energy counters, in nanojoules.
+fn nanojoules_per_unit(label: &str) -> Option<u64> {
+    match label {
+        "mJ" => Some(1_000_000),
+        "uJ" | "µJ" => Some(1_000),
+        "nJ" => Some(1),
+        _ => None,
+    }
+}
+
+type ChannelFilter = fn(&str, &str, &str) -> bool;
+
+fn channel_matches(channel: CFTypeRef, filter: ChannelFilter) -> bool {
+    let group = cf_text(unsafe { IOReportChannelGetGroup(channel) }).unwrap_or_default();
+    let subgroup = cf_text(unsafe { IOReportChannelGetSubGroup(channel) }).unwrap_or_default();
+    let name = cf_text(unsafe { IOReportChannelGetChannelName(channel) }).unwrap_or_default();
+    filter(&group, &subgroup, &name)
+}
+
+/// One sample of the matching cumulative energy channels (summed, in nanojoules). Subscribes to a filtered copy of
+/// `channels`, so only these counters are read.
+fn sampled_energy(channels: &CfOwned, filter: ChannelFilter) -> Option<u64> {
+    if !channels.has_type(unsafe { CFDictionaryGetTypeID() }) {
+        return None;
+    }
+    let list = unsafe { CFDictionaryGetValue(channels.0, constant_string(c"IOReportChannels")) };
+    if list.is_null() || unsafe { CFGetTypeID(list) != CFArrayGetTypeID() } {
+        return None;
+    }
+    let count = unsafe { CFArrayGetCount(list) };
+    let mut wanted: Vec<CFTypeRef> = Vec::new();
+    for index in 0..count.clamp(0, 4096) {
+        let channel = unsafe { CFArrayGetValueAtIndex(list, index) };
+        if !channel.is_null() && unsafe { CFGetTypeID(channel) == CFDictionaryGetTypeID() } && channel_matches(channel, filter) {
+            wanted.push(channel);
+        }
+        if wanted.len() == 16 {
+            break;
+        }
+    }
+    if wanted.is_empty() {
+        return None;
+    }
+    let filtered = CfOwned::new(unsafe { CFArrayCreate(ptr::null(), wanted.as_ptr(), wanted.len() as CFIndex, &kCFTypeArrayCallBacks) })?;
+    let desired = CfOwned::new(unsafe { CFDictionaryCreateMutableCopy(ptr::null(), 0, channels.0) })?;
+    unsafe { CFDictionarySetValue(desired.0, constant_string(c"IOReportChannels"), filtered.0) };
+    let mut subscribed: CFTypeRef = ptr::null();
+    let subscription = CfOwned::new(unsafe { IOReportCreateSubscription(ptr::null(), desired.0, &mut subscribed, 0, ptr::null()) });
+    let subscribed = CfOwned::new(subscribed);
+    let (subscription, subscribed) = (subscription?, subscribed?);
+    let samples = CfOwned::new(unsafe { IOReportCreateSamples(subscription.0, subscribed.0, ptr::null()) })?;
+    if !samples.has_type(unsafe { CFDictionaryGetTypeID() }) {
+        return None;
+    }
+    let rows = unsafe { CFDictionaryGetValue(samples.0, constant_string(c"IOReportChannels")) };
+    if rows.is_null() || unsafe { CFGetTypeID(rows) != CFArrayGetTypeID() } {
+        return None;
+    }
+    let mut total: u64 = 0;
+    let mut found = false;
+    for index in 0..unsafe { CFArrayGetCount(rows) }.clamp(0, 16) {
+        let sample = unsafe { CFArrayGetValueAtIndex(rows, index) };
+        if sample.is_null() || unsafe { CFGetTypeID(sample) != CFDictionaryGetTypeID() } || !channel_matches(sample, filter) {
+            continue;
+        }
+        let scale = nanojoules_per_unit(&cf_text(unsafe { IOReportChannelGetUnitLabel(sample) })?)?;
+        let value = u64::try_from(unsafe { IOReportSimpleGetIntegerValue(sample, 0) }).ok()?;
+        total = total.checked_add(value.checked_mul(scale)?)?;
+        found = true;
+    }
+    found.then_some(total)
+}
+
+fn pmp_ane(group: &str, subgroup: &str, name: &str) -> bool {
+    group == "PMP" && subgroup == "Energy Counters" && name == "ANE"
+}
+fn energy_model_ane(group: &str, _subgroup: &str, name: &str) -> bool {
+    group == "Energy Model" && name.starts_with("ANE")
+}
+
+/// The power-management coprocessor's IOReport endpoint (RTBuddy(PMP)): its per-block energy counters include ANE.
+/// Asking this one driver costs a few milliseconds; a registry-wide group lookup costs tens.
+fn pmp_ane_energy() -> Option<u64> {
+    let iterator = matching_services(c"RTBuddyIOReportingEndpoint")?;
+    while let Some(service) = next_service(&iterator) {
+        let mut parent = IO_OBJECT_NULL;
+        if unsafe { IORegistryEntryGetParentEntry(service.0, c"IOService".as_ptr(), &mut parent) } != KERN_SUCCESS {
+            continue;
+        }
+        let parent = IoObject(parent);
+        let mut name = [0 as c_char; 128];
+        if unsafe { IORegistryEntryGetName(parent.0, name.as_mut_ptr()) } != KERN_SUCCESS
+            || unsafe { CStr::from_ptr(name.as_ptr()) } != c"RTBuddy(PMP)"
+        {
+            continue;
+        }
+        let Some(channels) = CfOwned::new(unsafe { IOReportCopyChannelsForDriver(service.0, 0, 0) }) else {
+            continue;
+        };
+        if let Some(energy) = sampled_energy(&channels, pmp_ane) {
+            return Some(energy);
+        }
+    }
+    None
+}
+
+/// Apple Neural Engine: the H11ANEIn driver's core count, architecture and power state, and the cumulative ANE energy
+/// counter. Control turns two counters into watts; a power-gated ANE (state 0) draws nothing. ANE utilisation has no
+/// public counter, so none is invented. The registry-wide "Energy Model" fallback (Macs without the PMP endpoint) runs
+/// only while the ANE is powered.
+fn accelerators(out: &mut Vec<u8>) {
+    let Some(service) = matching_services(c"H11ANEIn").and_then(|iterator| next_service(&iterator)) else {
+        emit!(out, "\"accelerators\":[],");
+        return;
+    };
+    let (mut cores, mut model) = (None, None);
+    if let Some(properties) = registry_dictionary(&service, c"DeviceProperties") {
+        cores = dictionary_integer(properties.0, c"ANEDevicePropertyNumANECores").filter(|value| (1..=1024).contains(value));
+        model = cf_text(unsafe { CFDictionaryGetValue(properties.0, constant_string(c"ANEDevicePropertyTypeANEArchitectureTypeStr")) })
+            .filter(|text| (1..=16).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    }
+    let powered = registry_dictionary(&service, c"IOPowerManagement")
+        .and_then(|power| dictionary_integer(power.0, c"CurrentPowerState"))
+        .map(|state| state > 0);
+    drop(service);
+    let mut source = "pmp";
+    let mut energy = pmp_ane_energy();
+    if energy.is_none() && powered == Some(true) {
+        source = "energy-model";
+        energy = CfOwned::new(unsafe {
+            IOReportCopyChannelsInGroup(constant_string(c"Energy Model"), ptr::null(), 0, 0, 0)
+        })
+        .and_then(|channels| sampled_energy(&channels, energy_model_ane));
+    }
+    let at = monotonic_ns();
+    emit!(out, "\"accelerators\":[{{\"kind\":\"ane\",\"name\":\"Apple Neural Engine\",\"cores\":");
+    match cores {
+        Some(value) => {
+            emit!(out, "{value}");
+        }
+        None => {
+            emit!(out, "null");
+        }
+    }
+    emit!(out, ",\"model\":");
+    match model {
+        Some(text) => {
+            emit!(out, "\"{text}\"");
+        }
+        None => {
+            emit!(out, "null");
+        }
+    }
+    emit!(out, ",\"powered\":");
+    match powered {
+        Some(value) => {
+            emit!(out, "{value}");
+        }
+        None => {
+            emit!(out, "null");
+        }
+    }
+    match energy.filter(|_| at != 0) {
+        Some(nanojoules) => {
+            emit!(out, ",\"sampledAtNanoseconds\":\"{at}\",\"energyNanojoules\":\"{nanojoules}\",\"energySource\":\"{source}\"}}],");
+        }
+        None => {
+            emit!(out, ",\"sampledAtNanoseconds\":null,\"energyNanojoules\":null,\"energySource\":null}}],");
+        }
+    }
+}
+
 // Kernel interface indices and counters stay internal; API exposes only rates/count.
 #[derive(Clone, Copy, Default)]
 struct Counters {
@@ -914,6 +1159,7 @@ fn run() -> i32 {
         }
     }
     gpu(&mut out);
+    accelerators(&mut out);
     network(&mut out);
     memory(&mut out);
     memory_pressure(&mut out);

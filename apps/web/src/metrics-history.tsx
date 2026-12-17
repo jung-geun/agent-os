@@ -29,6 +29,8 @@ const charts:Record<Group,ChartDef[]>={
   {id:'process-rss',title:'AgentOS 프로세스 메모리(RSS)',unit:'bytes',lines:[{expr:'agentos_process_rss_bytes',by:['process'],labelKey:'process'}]},
   {id:'sensors',title:'전력(W)',unit:'watts',lines:[{expr:'agentos_power_watts',label:'시스템 전력'}]},
   {id:'gpu',title:'GPU 사용률',unit:'percent',fixedMax:100,lines:[{expr:'agentos_gpu_usage_ratio',scale:100,label:'GPU'}]},
+  {id:'npu',title:'Neural Engine·NPU 전력(W)',unit:'watts',note:'에너지 카운터 기준 · 0 W는 전원 꺼짐(유휴)',lines:[{expr:'agentos_npu_power_watts',label:'Neural Engine·NPU'}]},
+  {id:'npu-usage',title:'NPU 사용률',unit:'percent',fixedMax:100,note:'사용 시간 카운터가 있는 장치만(Intel NPU). Apple Neural Engine은 사용률 지표를 공개하지 않습니다.',lines:[{expr:'agentos_npu_usage_ratio',scale:100,label:'NPU'}]},
  ],
  tokens:[
   {id:'tokens',title:'토큰 (분당)',unit:'perMinute',lines:[{expr:'agentos_model_tokens_total',agg:'rate',by:['kind'],scale:perMinute,labelKey:'kind'}]},
