@@ -21,6 +21,7 @@ import {assertRetiredMediaSettled} from '../apps/control/src/retired-media.ts';
 import {entryNodeFlags,logicalInstallRoot} from './install-root.ts';
 import {GenerationSupervisor,controlEntry,generationMode,releasePrefixOf} from './generation-supervisor.ts';
 import {generationsFileName,readGenerationsFile} from './control-generations.ts';
+import {stopMetricsCollectors} from '../apps/control/src/prometheus-runtime.ts';
 
 // An npm-installed active release is named through <home>/current (scripts/install-root.ts); a checkout is its own path.
 export const repoRoot=logicalInstallRoot(fileURLToPath(new URL('../',import.meta.url)));
@@ -251,6 +252,8 @@ export async function down(config:AppConfig,stopActive:boolean,reason='down'){
  if(await inspectService(config,'control'))await quiesceForShutdown(config,stopActive);
  const supervisor=await inspectService(config,'supervisor');if(supervisor?.supervision==='standalone'&&supervisor.pid!==process.pid)await stopService(config,'supervisor');
  await stopOwnedSandboxes(config);await assertRetiredMediaStopped(config);await stopDrainingGenerations(config,stopActive);await stopService(config,'control');await clearGenerations(config);await stopService(config,'host-bridge');
+ // The background metrics collector (Prometheus, node_exporter) outlives Control generations; down stops it too (prometheus-runtime.ts).
+ await stopMetricsCollectors(config.home).catch(()=>[]);
  // Owned effectors are settled first. Do not stop shared dependencies of an unresolved historical runtime.
  await assertRetiredHostStopped(config);
  if(await controlDatabasePresent(config)){

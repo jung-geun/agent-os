@@ -3,6 +3,7 @@ import {guestSessionKey} from './channel-guest.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
+import {steeredAck} from '@agent-os/contracts/native-activity';
 import {isSideCommand,parseNativeCommand,type NativeEvent,type NativeOrigin,NativeQuestion,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {NativeChatPlatform,NativeChatSighting} from '@agent-os/contracts/native-chat-channels';
 import {RunStatusSource} from './run-status-source.ts';
@@ -302,6 +303,8 @@ export class ReplyBudget {
   return 'ok';
  }
 }
+/** Said when a message was appended to the newest queued one because the conversation's queue was full (NativeAccepted.merged). */
+export const mergedNotice='📎 대기열이 가득 차서 앞서 대기 중인 메시지에 합쳤습니다. 그 메시지와 함께 한 번에 처리합니다.';
 export const loopNotice='이 대화에서 짧은 시간에 자동 응답이 너무 많아 잠시 멈춥니다. 봇끼리 대화가 이어지는 것일 수 있습니다. 1분쯤 뒤에 다시 보내 주세요.';
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -523,7 +526,7 @@ export class ChatCore {
   if(!text&&!pictures.length){mark('interrupted');await reply('받을 수 있는 내용이 없습니다.'+(skipped.length?'\n'+skipped.map(line=>'⚠️ '+line).join('\n'):''));return;}
   const photos=pictures.length-voices;
   // Received pictures/voice are not announced; only problems are.
-  const notice=skipped.map(line=>'⚠️ '+line).join('\n');
+  let notice=skipped.map(line=>'⚠️ '+line).join('\n');
   // An audio-only message stays empty: its transcript becomes the text (NativeAgentService.submitExternal).
   let message=text||(voices&&!photos?'':'(사진만 보냈습니다. 사진을 보고 무엇을 원하는지 판단하거나 물어보세요.)');
   // A message typed while a question waits carries the question and its numbered choices, and closes its buttons.
@@ -534,12 +537,12 @@ export class ChatCore {
    const verdict=this.budget.take(target.chatId);
    if(verdict!=='ok'){mark('interrupted');if(verdict==='notice')await reply(loopNotice);return;}
   }
-  let runId:string,steered:boolean|undefined,submitted:{state:string;position:number};
+  let runId:string,steered:boolean|undefined,merged:boolean|undefined,submitted:{state:string;position:number};
   try{
    const title=[...(text||(voices?'음성 메시지':'사진'))].slice(0,60).join('');
    // A guest gets a session of their own (channel-guest.ts guestSessionKey): never the conversation of the allowed users here.
    const result=await this.agent.submitExternal({channel:'discord',externalRef:guest?guestSessionKey(target.ref,input.userId):target.ref,title,message,idempotencyKey:input.key??t.platform+':'+target.chatId+':'+input.messageId+(input.retry?':retry:'+input.retry:''),...input.userName?{sender:input.userName}:{},...pictures.length?{attachments:pictures}:{},origin:this.origin(input)});
-   ({runId,steered}=result);submitted=result;
+   ({runId,steered,merged}=result);submitted=result;
    input.submitted?.();
   }catch(error){
    if(!(error instanceof AppError))throw error;
@@ -558,10 +561,15 @@ export class ChatCore {
   if(!refs){refs=new Set();this.#byRef.set(target.ref,refs);}
   refs.add(runId);
   if(reacts)this.#track(target,runId,input.messageId,submitted);
+  // The conversation's queue was full: the message joined the newest one still waiting (NativeAgentService.mergeQueued).
+  if(merged){
+   if(this.#followed.has(runId)){await reply((notice?notice+'\n':'')+mergedNotice);return;}
+   notice=(notice?notice+'\n':'')+mergedNotice;
+  }
   if(steered&&this.#followed.has(runId)){
    if(input.messageId)this.#latest.set(runId,input.messageId);
    const reacted=reacts&&await t.reacted(target,input.messageId);
-   if(!reacted||notice)await reply((notice?notice+'\n':'')+(reacted?'':'✅ 입력이 전달되었습니다.'));
+   if(!reacted||notice)await reply((notice?notice+'\n':'')+(reacted?'':steeredAck));
    return;
   }
   const typing=new AbortController();

@@ -7,7 +7,7 @@ import {z} from 'zod';
 import {Agent,type AgentMessage,type AgentTool} from '@earendil-works/pi-agent-core';
 import {Type,type ImageContent,type Model,type TextContent} from '@earendil-works/pi-ai';
 import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
-import {NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,effortText,type NativeEffortView,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,type NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
+import {nativeQueueLimits,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,effortText,type NativeEffortView,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,type NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {Database} from '@agent-os/db';
 import {durableMessages} from '../../../packages/runner/src/harness/pi-state.ts';
 import {createHostPiStream,HostAssistant} from '../../../packages/runner/src/harness/pi-model-stream.ts';
@@ -52,7 +52,7 @@ import {allowTool,lowestRole,roleOf,rolePromptLine,visibleTools,type ChannelRost
 import {trustOf,wrapToolResult,type TaintTracker} from './run-taint.ts';
 import {guestSessionKey,routeIncoming} from './channel-guest.ts';
 import {normalizeInput,suspectInjection} from './output-guard.ts';
-import {safety} from './safety-runtime.ts';
+import {safety,trustedFetch} from './safety-runtime.ts';
 import {boundaryLine,routedRole,confirmAnswer,confirmQuestion,type ConfirmOffer,guardText,newCanary,newTaintTracker,pathInWorkspace,RunOutputGuard,sessionNonce,taintRiskOf,unwrapToolText} from './native-safety.ts';
 import {resolveExecIsolation} from './native-exec-sandbox.ts';
 import {parsePermissionModeArg,permissionModeLabel,permissionModePromptLine,PermissionModeUpdate,type PermissionMode} from '@agent-os/contracts/permission-mode';
@@ -72,7 +72,7 @@ import {toolRuleText,type ToolRuleScope} from '@agent-os/contracts/tool-permissi
 import {ProjectWake,type WorkerResult} from './project-wake.ts';
 import {archiveProjectUsage} from './project-usage.ts';
 import type {ForwardedSteer,NativeGenerationHooks} from './control-generation.ts';
-import {AskWaitInput,askWaitDescription,answerNote,AsyncQuestions,asyncLimits,BackgroundJobs,backgroundTools,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
+import {AskWaitInput,askWaitDescription,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,interruptedNote,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
 
 /** Budgets are per run: a main run and each child have their own, and a child never inherits spawn rights. */
 /**
@@ -81,7 +81,15 @@ import {AskWaitInput,askWaitDescription,answerNote,AsyncQuestions,asyncLimits,Ba
  * turns of a 130k context. Turns and time are generous so long coding work finishes; they only stop a runaway loop.
  */
 export const budgets={main:{maxTurns:1000,maxTokens:4_000_000,timeoutMs:8*3600_000},child:{maxTurns:200,maxTokens:2_000_000,timeoutMs:90*60_000}} as const;
-export const nativeLimits={maxConcurrentMainRuns:4,maxChildrenPerRun:8,maxQueuedPerSession:5,maxActiveAgents:24} as const;
+export const nativeLimits={maxConcurrentMainRuns:4,maxChildrenPerRun:8,maxQueuedPerSession:nativeQueueLimits.default,maxActiveAgents:24} as const;
+/**
+ * The queue of one conversation (`agent.maxQueuedPerSession`, kept in `queueFile`): how many messages may wait as runs of their own.
+ * Past it a message is appended to the newest queued run (see NativeAgentService.mergeQueued) as long as that prompt stays within
+ * `maxPromptChars`; only otherwise is it refused.
+ */
+export const queueLimits=nativeQueueLimits;
+const queueFile='native-agent-queue.json';
+const QueueSettings=z.object({maxQueuedPerSession:z.number().int().min(queueLimits.min).max(queueLimits.max)});
 const outputLimit=32768,summaryOutput=8192,configFile='native-agent.json',eventRetentionMs=30*24*3600_000,interruptedMessage='Control가 재시작되어 실행이 중단되었습니다. 같은 요청을 자동으로 다시 실행하지 않았습니다. 이어서 하려면 "이어서 진행" 버튼이나 /resume 을 쓰세요.';
 /** A run stopped on purpose so AgentOS could restart for an upgrade; it continues after the restart (see drainForRestart). */
 const suspendedMessage='AgentOS 업그레이드로 잠시 멈췄습니다. 재시작 뒤 이어서 진행합니다.',resumeFile='native-agent-resume.json';
@@ -174,7 +182,7 @@ interface Outcome {state:NativeRunState;finalText:string|null;question:string|nu
 /** The model a run uses: its conversation's own, or the default. */
 interface Binding {connectionId:string;model:string}
 interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** A main run's: the conversation's own model choice as the run last read it (native-model-switch.ts), and whether a change waiting for its next model request was announced. */chosen?:{key:string;binding:Binding|null};pendingNoted?:boolean;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
- /** Messages the owner sent into this run, for the journal; the run no longer takes any once it has finished its last turn. */steers:string[];/** Sent before the agent existed; handed over as it starts. */early:string[];closing:boolean;/** Set once the model is known: whether it reads pictures. */seesImages?:boolean;/** The summary of the last compaction in this run, so the conversation is retitled from it. */compacted?:string;
+ /** Messages the owner sent into this run, for the journal; the run no longer takes any once it has finished its last turn. */steers:string[];/** Fired by every message steered in (native-async.ts Attention): waits return at once, a long command moves to a background job. */attention:Attention;/** Sent before the agent existed; handed over as it starts. */early:string[];closing:boolean;/** Set once the model is known: whether it reads pictures. */seesImages?:boolean;/** The summary of the last compaction in this run, so the conversation is retitled from it. */compacted?:string;
  /** A child's: the model connection its sub-session title is written with, and the title written as it started (awaited before the final one). */titleBinding?:Binding;titling?:Promise<void>;
  /** A main run's: who sent the message it started from (native-requester.ts), the first non-manager steered into it since, and jobs to run once it has finished. */requester?:NativeRequester|null;tainted?:{by:NativeRequester|null};after?:(()=>Promise<void>)[];
  /** Run policy (docs/guest-safety.md §3.2): requesters of every message steered into the run, and a child's parent role when last seen. */steered?:(NativeRequester|null)[];inheritedRole?:RunRole;/** A main run of a web console conversation: an unknown requester there is the owner (only the owner writes in one). */consoleSession?:boolean;
@@ -320,6 +328,15 @@ export class NativeAgentService implements NativeChannelGateway {
   return this.turnLimit();
  }
  private async saveTurnSettings(){await this.options.store.set(turnsFile,JSON.stringify(this.turnSettings)).catch((error:unknown)=>this.options.onError?.(error));}
+ private queueMax:number=nativeLimits.maxQueuedPerSession;
+ /** How many messages of one conversation may wait as runs of their own (`agent.maxQueuedPerSession`); a project has its own. */
+ queueLimit():number{return this.queueMax;}
+ async setQueueLimit(value:number):Promise<number>{
+  const next=QueueSettings.parse({maxQueuedPerSession:value});
+  await this.options.store.set(queueFile,JSON.stringify(next));
+  this.queueMax=next.maxQueuedPerSession;
+  return this.queueMax;
+ }
  /** The question a main run asks when it reaches a checkpoint; recorded, so frequent checkpoints offer to raise the stretch. */
  private checkpointQuestion(reason:string):Question{
   const now=Date.now(),turns=this.turnSettings.turns;
@@ -526,6 +543,8 @@ export class NativeAgentService implements NativeChannelGateway {
   if(stored!==undefined||effort!==undefined)this.config=readStoredConfig(stored,effort);
   const turns=await this.options.store.get(turnsFile).catch(()=>undefined);
   if(turns!==undefined){try{this.turnSettings=TurnSettings.parse(JSON.parse(turns));}catch{/* a damaged file keeps the defaults */}}
+  const queue=await this.options.store.get(queueFile).catch(()=>undefined);
+  if(queue!==undefined){try{this.queueMax=QueueSettings.parse(JSON.parse(queue)).maxQueuedPerSession;}catch{/* a damaged file keeps the default */}}
   const saved=await this.options.store.get(resumeFile).catch(()=>undefined);
   const checkpoint=saved?ResumeCheckpoint.safeParse((()=>{try{return JSON.parse(saved);}catch{return null;}})()):undefined;
   this.pendingResume=checkpoint?.success&&(checkpoint.data.runs.length||checkpoint.data.queued.length||checkpoint.data.workers?.length)?checkpoint.data:null;
@@ -668,7 +687,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** With `sessionId`, the blocker is judged by the model that conversation uses. */
  async status(sessionId?:string):Promise<NativeStatus>{
-  return NativeStatus.parse({config:this.config,environment:this.environment(),blocker:await this.blocker(sessionId),limits:{maxConcurrentMainRuns:nativeLimits.maxConcurrentMainRuns,maxChildrenPerRun:nativeLimits.maxChildrenPerRun,maxQueuedPerSession:nativeLimits.maxQueuedPerSession},memory:(memory=>memory?{state:memory.status().state,detail:memory.status().detail}:{state:'off',detail:'Agent Vault가 설치되어 있지 않습니다.'})(this.memoryNow())});
+  return NativeStatus.parse({config:this.config,environment:this.environment(),blocker:await this.blocker(sessionId),limits:{maxConcurrentMainRuns:nativeLimits.maxConcurrentMainRuns,maxChildrenPerRun:nativeLimits.maxChildrenPerRun,maxQueuedPerSession:this.queueMax},memory:(memory=>memory?{state:memory.status().state,detail:memory.status().detail}:{state:'off',detail:'Agent Vault가 설치되어 있지 않습니다.'})(this.memoryNow())});
  }
  /**
   * What the next request of a conversation (or, without one, of a new conversation) carries, part by part, estimated and scaled to
@@ -963,6 +982,8 @@ export class NativeAgentService implements NativeChannelGateway {
     if(!wasManager(requester))live.tainted??={by:requester};
     const note='[AgentOS] 사용자가 이 하위 에이전트의 채팅 게시물에서 직접 지시했습니다:\n'+text;
     if(live.agent)live.agent.steer({role:'user',content:[{type:'text',text:note}],timestamp:Date.now()});else live.early.push(note);
+    // As in a main run: its waits return and a long command moves to the background, so it reads the message at its next step.
+    live.attention.fire();
     tell(live.id,live.parentId);
    }
    return {runId:prior?String(prior.run_id):live.id,mode:'steered',attached:true,parentRunId:live.parentId,text:'✅ 진행 중인 하위 에이전트에 전달했습니다.'};
@@ -988,6 +1009,9 @@ export class NativeAgentService implements NativeChannelGateway {
   const blocker=await this.blocker(sessionId),binding=await this.binding(sessionId);
   if(blocker)throw new AppError('native_agent_blocked',blocker,409);
   const hash=createHash('sha256').update(message).digest('hex');
+  // A repeated request whose message was merged into a queued run (the queue was full) is that merge, never a second one.
+  const merged=await this.mergedBefore(this.db.sql,sessionId,key,hash);
+  if(merged){await discard();return NativeAccepted.parse({runId:merged.runId,state:merged.state,position:0,merged:true});}
   // A held run is never words steered into another run: that run would act on them unheld.
   // Generation mode: the conversation's run may work in another generation (an update in progress); the message is steered there.
   const steered=held?null:await this.steer(sessionId,message,key,hash,pictures,sender,origin,who??null)??await this.forwardSteer(sessionId,message,key,pictures,sender,origin,who??null);
@@ -999,13 +1023,22 @@ export class NativeAgentService implements NativeChannelGateway {
    if(nullable(session.parent_session_id)!==null)throw new AppError('subsession_read_only','하위 세션은 상위 세션의 에이전트가 만든 기록이라 직접 지시할 수 없습니다. 상위 세션에서 지시하세요.',409);
    const [prior]=await sql`SELECT id,state,prompt_hash FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${key}`;
    if(prior){
-    if(prior.prompt_hash!==hash)throw new AppError('idempotency_conflict','같은 요청 키로 다른 내용을 보낼 수 없습니다.',409);
+    // A run that later took merged messages has a new prompt hash; the message that started it is still its own request.
+    if(prior.prompt_hash!==hash&&await this.originalHash(sql,String(prior.id))!==hash)throw new AppError('idempotency_conflict','같은 요청 키로 다른 내용을 보낼 수 없습니다.',409);
     return {runId:String(prior.id),state:NativeRun.shape.state.parse(prior.state),position:0,created:false};
    }
+   const again=await this.mergedBefore(sql,sessionId,key,hash);
+   if(again)return {runId:again.runId,state:again.state,position:0,created:false,merged:true};
    const [open]=await sql`SELECT count(*)::int AS value FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state IN ('queued','running')`;
    const position=Number(open!.value);
-   const queueMax=this.projects?.maxQueued?.(sessionId)??nativeLimits.maxQueuedPerSession;
-   if(position>=1+queueMax)throw new AppError('capacity_exceeded',queueMax===nativeLimits.maxQueuedPerSession?'이 대화의 대기열이 가득 찼습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.':'이 프로젝트의 대기열('+queueMax+'개)이 가득 찼습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.',409);
+   const projectMax=this.projects?.maxQueued?.(sessionId)??null,queueMax=projectMax??this.queueMax;
+   if(position>=1+queueMax){
+    // Full: the message joins the newest queued run (it has not started, so it reads both as one request); refused only when it cannot.
+    const into=held?null:await this.mergeQueued(sql,sessionId,{message,key,hash,pictures,who:who??null});
+    if(!into)throw new AppError('capacity_exceeded',projectMax===null?'이 대화의 대기열('+queueMax+'개)이 가득 찼고, 대기 중인 메시지에 합칠 수도 없습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.':'이 프로젝트의 대기열('+queueMax+'개)이 가득 찼고, 대기 중인 메시지에 합칠 수도 없습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.',409);
+    await sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
+    return {runId:into.runId,state:'queued' as const,position:position-1,created:true,merged:true,previousHash:into.previousHash};
+   }
    if(held&&position>0)throw new AppError('conflict','이 대화에서 다른 작업이 진행 중이라 미리 시작하지 않습니다.',409);
    const id=randomUUID();
    await sql`INSERT INTO native_runs(owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,model) VALUES(${queuedOwner},${id},${sessionId},'main',${key},${message},${hash},'queued',${binding?.model??null})`;
@@ -1016,6 +1049,14 @@ export class NativeAgentService implements NativeChannelGateway {
    if(who)this.queuedRequesters.set(id,who);
    return {runId:id,state:'queued' as const,position,created:true};
   });
+  if('merged' in accepted&&accepted.merged){
+   if(!accepted.created){await discard();return NativeAccepted.parse({runId:accepted.runId,state:accepted.state,position:0,merged:true});}
+   // Journaled like a steered message (the conversation shows it, a repeated key finds it); its pictures were bound to the run in mergeQueued.
+   await this.emit({id:accepted.runId,sessionId,parentId:null,role:'main'},'run.merged',{text:message,key,hash,previousHash:accepted.previousHash,...pictures.length?{attachments:pictures}:{},...sender?{sender}:{},...origin?{origin}:{},...who?{requester:who}:{}});
+   const answer=await this.takeAnswer(sessionId,message,who??null,null);
+   if(answer.note)this.answerNotes.set(accepted.runId,(this.answerNotes.get(accepted.runId)??'')+answer.note);
+   return NativeAccepted.parse({runId:accepted.runId,state:accepted.state,position:accepted.position,merged:true});
+  }
   // A message that answers an open question starts the next run with a note saying which question it answers.
   if(accepted.created){const answer=await this.takeAnswer(sessionId,message,who??null,null);const note=(answer.note??'')+(held?heldRunNote:'');if(note)this.answerNotes.set(accepted.runId,note);}
   // The pictures are bound before the run can start, so it never starts without them; a repeated request keeps the first one's.
@@ -1024,22 +1065,62 @@ export class NativeAgentService implements NativeChannelGateway {
   if(accepted.created){await this.emit({id:accepted.runId,sessionId,parentId:null,role:'main'},'run.queued',{position:accepted.position,...sender?{sender}:{},...origin?{origin}:{},...who?{requester:who}:{}});this.pump();}
   return NativeAccepted.parse({runId:accepted.runId,state:accepted.state,position:accepted.position});
  }
+ /** A message merged into a queued run before under `key` (a repeated request): that run, or null; another text under the key is refused. */
+ private async mergedBefore(sql:Database['sql'],sessionId:string,key:string,hash:string):Promise<{runId:string;state:NativeRun['state']}|null>{
+  const [row]=await sql`SELECT r.id,r.state,json_extract(e.payload,'$.hash') AS hash FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${sessionId} AND e.type='run.merged' AND json_extract(e.payload,'$.key')=${key} LIMIT 1`;
+  if(!row)return null;
+  if(row.hash!==hash)throw new AppError('idempotency_conflict','같은 요청 키로 다른 내용을 보낼 수 없습니다.',409);
+  return {runId:String(row.id),state:NativeRun.shape.state.parse(row.state)};
+ }
+ /** The prompt hash a run had before messages were merged into it (its own request's), or null when nothing was merged. */
+ private async originalHash(sql:Database['sql'],runId:string):Promise<string|null>{
+  const [row]=await sql`SELECT json_extract(payload,'$.previousHash') AS hash FROM native_events WHERE run_id=${runId} AND type='run.merged' ORDER BY seq LIMIT 1`;
+  return typeof row?.hash==='string'?row.hash:null;
+ }
+ /**
+  * The conversation's queue is full: the message is appended to its newest queued run (not started yet), so both are read as one
+  * request, its pictures added to that run's. Inside the caller's transaction. Null (the caller refuses) when that run is held, a
+  * resume, of a requester the message may not join (the steering rule, docs/guest-safety.md §4.3), or would grow past the prompt or
+  * attachment bounds. The run then works for the lowest of its requesters (native-requester.ts inherited), as a steered run does.
+  */
+ private async mergeQueued(sql:Database['sql'],sessionId:string,input:{message:string;key:string;hash:string;pictures:readonly NativeAttachment[];who:NativeRequester|null}):Promise<{runId:string;previousHash:string}|null>{
+  const [target]=await sql`SELECT id,prompt,prompt_hash FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='queued' ORDER BY created_at DESC,rowid DESC LIMIT 1`;
+  if(!target)return null;
+  const runId=String(target.id);
+  if(this.heldRuns.has(runId))return null;
+  const [queued]=await sql`SELECT json_extract(payload,'$.requester') AS requester,json_extract(payload,'$.resumedFrom') AS resumed FROM native_events WHERE run_id=${runId} AND type='run.queued' LIMIT 1`;
+  if(queued&&nullable(queued.resumed)!==null)return null;
+  const mergedIn=(await sql`SELECT json_extract(payload,'$.requester') AS requester FROM native_events WHERE run_id=${runId} AND type='run.merged' ORDER BY seq`).map(row=>readRequester(row.requester));
+  const owner=this.queuedRequesters.get(runId)??inherited(readRequester(queued?.requester),mergedIn);
+  if(routeIncoming({runningRunRole:routedRole(this.requesterRole(owner)),incomingRole:routedRole(this.requesterRole(input.who))})==='queue-separate')return null;
+  const prompt=String(target.prompt)+'\n\n---\n[대기열이 가득 차 이 요청에 이어 붙인 메시지]\n'+input.message;
+  if(prompt.length>queueLimits.maxPromptChars)return null;
+  const before=input.pictures.length?await this.attachments.forRun(runId):[];
+  if(before.length+input.pictures.length>nativeAttachmentLimits.perMessage)return null;
+  const [changed]=await sql`UPDATE native_runs SET prompt=${prompt},prompt_hash=${createHash('sha256').update(prompt).digest('hex')} WHERE id=${runId} AND state='queued' RETURNING id`;
+  if(!changed)return null;
+  if(input.pictures.length)await this.attachments.bindRun(runId,[...before,...input.pictures]);
+  const now=inherited(owner,[input.who]);
+  if(now)this.queuedRequesters.set(runId,now);
+  return {runId,previousHash:String(target.prompt_hash)};
+ }
  /** The requester a run of a conversation inherits from the run it continues (the newest one that worked, or `runId`); see native-requester.ts. */
  private async continuedRequester(sessionId:string,runId?:string):Promise<NativeRequester|null>{
   const [row]=runId?[{id:runId}]:await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND turns>0 ORDER BY created_at DESC,rowid DESC LIMIT 1`;
   if(!row)return null;
-  const events=await this.db.sql`SELECT type,json_extract(payload,'$.requester') AS requester FROM native_events WHERE run_id=${String(row.id)} AND type IN ('run.queued','run.steered') ORDER BY seq`;
+  const events=await this.db.sql`SELECT type,json_extract(payload,'$.requester') AS requester FROM native_events WHERE run_id=${String(row.id)} AND type IN ('run.queued','run.steered','run.merged') ORDER BY seq`;
   const started=events.find(event=>event.type==='run.queued');
   if(!started)return null;
-  return inherited(readRequester(started.requester),events.filter(event=>event.type==='run.steered').map(event=>readRequester(event.requester)));
+  return inherited(readRequester(started.requester),events.filter(event=>event.type==='run.steered'||event.type==='run.merged').map(event=>readRequester(event.requester)));
  }
  /** The requester of a queued run as it starts: kept in memory since it was queued, else read from its `run.queued` record (after a restart). */
  private async startingRequester(runId:string):Promise<NativeRequester|null>{
   const known=this.queuedRequesters.get(runId);
   this.queuedRequesters.delete(runId);
   if(known)return known;
-  const [row]=await this.db.sql`SELECT json_extract(payload,'$.requester') AS requester FROM native_events WHERE run_id=${runId} AND type='run.queued' LIMIT 1`;
-  return readRequester(row?.requester);
+  const rows=await this.db.sql`SELECT type,json_extract(payload,'$.requester') AS requester FROM native_events WHERE run_id=${runId} AND type IN ('run.queued','run.merged') ORDER BY seq`;
+  // Messages merged into it while it waited (mergeQueued) count like steered ones.
+  return inherited(readRequester(rows.find(row=>row.type==='run.queued')?.requester),rows.filter(row=>row.type==='run.merged').map(row=>readRequester(row.requester)));
  }
 
  /**
@@ -1052,9 +1133,11 @@ export class NativeAgentService implements NativeChannelGateway {
    if(prior.hash!==hash)throw new AppError('idempotency_conflict','같은 요청 키로 다른 내용을 보낼 수 없습니다.',409);
    return {accepted:NativeAccepted.parse({runId:String(prior.id),state:NativeRun.shape.state.parse(prior.state),position:0,steered:true}),created:false};
   }
-  // A repeated request whose key started a run of its own is that run (enqueue answers it), never a message steered into it.
+  // A repeated request whose key started a run of its own, or was merged into a queued one, is that run (enqueue answers it), never a message steered into it.
   const [own]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${key}`;
   if(own)return null;
+  const [merged]=await this.db.sql`SELECT run_id FROM native_events WHERE session_id=${sessionId} AND type='run.merged' AND json_extract(payload,'$.key')=${key} LIMIT 1`;
+  if(merged)return null;
   // While AgentOS drains for a restart a message is queued instead: the stopping run might never read it.
   // A held run ("말하는 도중 시작") takes only its own final words (releaseHeld sets the marker first): anything else waits as a run of its own.
   const live=this.draining?undefined:[...this.active.values()].find(run=>run.sessionId===sessionId&&run.role==='main'&&!run.closing&&!run.cancelled&&!run.suspending&&!this.holding.has(sessionId)&&this.heldRuns.get(run.id)?.marker!==null);
@@ -1071,8 +1154,10 @@ export class NativeAgentService implements NativeChannelGateway {
   const answer=await this.takeAnswer(sessionId,message,requester,live.id);
   if(live.agent){
    const seen=live.seesImages===true&&pictures.length>0;
-   if(!answer.taken)live.agent.steer({role:'user',content:[{type:'text',text:answer.text+attachmentNote(this.attachments,pictures,seen)},...seen?await this.images(pictures):[]],timestamp:Date.now()});
-  }else live.early.push(answer.text+attachmentNote(this.attachments,pictures,false));
+   if(!answer.taken){live.agent.steer({role:'user',content:[{type:'text',text:answer.text+attachmentNote(this.attachments,pictures,seen)},...seen?await this.images(pictures):[]],timestamp:Date.now()});live.attention.fire();}
+  }else{live.early.push(answer.text+attachmentNote(this.attachments,pictures,false));live.attention.fire();}
+  // Human in the loop (native-async.ts Attention): the message is read at the next step, not after the call in progress. A call that
+  // only waits returns at once, and a long foreground command moves to a background job (it goes on; its result arrives later).
   await this.db.sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
   return {accepted:NativeAccepted.parse({runId:live.id,state:'running',position:0,steered:true}),created:true};
  }
@@ -1922,15 +2007,16 @@ export class NativeAgentService implements NativeChannelGateway {
    const mine=(owner:string|null)=>!generation||owner===generation.id||owner===null&&generation.isActive();
    const next=(await this.db.sql`SELECT * FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT ${generation?200:50}`).find(row=>mine(nullable(row.owner_generation))&&!busy.has(row.session_id)&&(this.isProject(String(row.session_id))?roomForProject:roomForMain));
    if(!next)return;
-   const claimed=generation?await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()},owner_generation=${generation.id} WHERE id=${next.id} AND state='queued' AND (owner_generation IS NULL OR owner_generation=${generation.id}) RETURNING id`
-    :await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()} WHERE id=${next.id} AND state='queued' RETURNING id`;
+   // The prompt as claimed: a message merged into the run (mergeQueued) after the SELECT above is part of it.
+   const claimed=generation?await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()},owner_generation=${generation.id} WHERE id=${next.id} AND state='queued' AND (owner_generation IS NULL OR owner_generation=${generation.id}) RETURNING id,prompt`
+    :await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()} WHERE id=${next.id} AND state='queued' RETURNING id,prompt`;
    if(!claimed.length)continue;
    const requester=await this.startingRequester(String(next.id)).catch(()=>null);
-   this.launch({id:next.id,sessionId:next.session_id,parentId:null,role:'main'},next.prompt,undefined,{requester});
+   this.launch({id:next.id,sessionId:next.session_id,parentId:null,role:'main'},claimed[0]!.prompt,undefined,{requester});
   }
  }
  private launch(identity:{id:string;sessionId:string;parentId:string|null;role:NativeRole},prompt:string,binding?:Binding,options:{effort?:NativeEffort;tier?:NativeTier;requester?:NativeRequester|null;resumed?:boolean;cli?:ActiveRun['cli'];worktree?:ActiveRun['worktree']}={}):ActiveRun{
-  const run:ActiveRun={...identity,...binding?{requested:binding}:{},...options,controller:new AbortController(),children:new Set(),cancelled:false,shuttingDown:false,done:Promise.resolve(),steers:[],early:[],closing:false};
+  const run:ActiveRun={...identity,...binding?{requested:binding}:{},...options,controller:new AbortController(),children:new Set(),cancelled:false,shuttingDown:false,done:Promise.resolve(),steers:[],early:[],attention:new Attention(),closing:false};
   this.active.set(run.id,run);
   run.done=this.execute(run,prompt).finally(()=>{this.active.delete(run.id);this.pump();});
   return run;
@@ -2595,20 +2681,22 @@ export class NativeAgentService implements NativeChannelGateway {
     }catch(error){parent.children.delete(id);this.repoClaims.delete(id);throw error;}
     finally{this.spawning--;const left=(this.spawningIn.get(parent.sessionId)??1)-1;if(left>0)this.spawningIn.set(parent.sessionId,left);else this.spawningIn.delete(parent.sessionId);}
    }),
-   tool('wait_agent','Collect child agents (runId or runIds): state and final answer, or what a working one is doing now. Returns when all finish, when the first does with any:true, or after timeoutMs (default 60000). You are told when a child finishes, so prefer short waits and keep working.',WaitInput,async (input,signal)=>{
+   tool('wait_agent','Collect child agents (runId or runIds): state and final answer, or what a working one is doing now. Returns when all finish, when the first does with any:true, when the user sends a message, or after timeoutMs (default 60000). You are told when a child finishes, so prefer short waits and keep working.',WaitInput,async (input,signal)=>{
     const ids=[...new Set(input.runIds??[input.runId!])];
     for(const id of ids)await own(id);
     const running=ids.flatMap(id=>{const active=this.active.get(id);return active?[active.done]:[];});
     parent.waitingFor=new Set(ids);
-    try{if(running.length)await Promise.race([input.any?Promise.race(running):Promise.all(running),delay(input.timeoutMs??60000,undefined,{signal})]);}
-    finally{parent.waitingFor=undefined;}
+    // A user message ends the wait (native-async.ts Attention): the children go on, and the parent reads the message first.
+    const message=parent.attention.next();
+    try{if(running.length)await Promise.race([input.any?Promise.race(running):Promise.all(running),delay(input.timeoutMs??60000,undefined,{signal}),message.arrived]);}
+    finally{parent.waitingFor=undefined;message.off();}
     const runs=await Promise.all(ids.map(id=>own(id)));
     const open=runs.filter(run=>!nativeTerminalStates.includes(run.state)).length;
     const lines=await Promise.all(runs.map(async run=>{
      const worktree=await this.worktrees.get(run.id).catch(()=>null),where=worktree?'\n'+worktreeReport(worktree):'';
      return nativeTerminalStates.includes(run.state)?report(run)+where:report(run)+where+'\nnow: '+await this.childNow(run.id).catch(()=>'unknown');
     }));
-    return (ids.length>1?runs.length-open+'/'+runs.length+' finished'+(open?'; '+open+' still running':'')+'\n\n':'')+lines.join('\n\n---\n\n');
+    return (ids.length>1?runs.length-open+'/'+runs.length+' finished'+(open?'; '+open+' still running':'')+'\n\n':'')+lines.join('\n\n---\n\n')+(open&&parent.attention.pending?'\n\n'+interruptedNote+' 아직 일하는 하위 에이전트는 끝나면 알려 드립니다.':'');
    }),
    tool('list_agents','List your child agents and their states.',NoInput,async ()=>{
     // A project's orchestrator: also the workers of its earlier runs that still work.
@@ -2731,7 +2819,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** A background job as its `run.job` record says it. */
  private jobPayload(job:BackgroundJob){
-  return {jobId:job.id,tool:job.tool,label:preview(job.label,200),toolCallId:job.toolCallId,state:job.state,...job.finishedAt?{durationMs:job.finishedAt-job.startedAt}:{},...job.text!==undefined?{summary:preview(job.text,400)}:{}};
+  return {jobId:job.id,tool:job.tool,label:preview(job.label,200),toolCallId:job.toolCallId,state:job.state,...job.handedOff?{handedOff:true}:{},...job.finishedAt?{durationMs:job.finishedAt-job.startedAt}:{},...job.text!==undefined?{summary:preview(job.text,400)}:{}};
  }
  /** ask_wait: blocks until an open question of the conversation is answered (or the time is up). */
  private askWaitTool(run:ActiveRun):AgentTool{
@@ -2743,10 +2831,11 @@ export class NativeAgentService implements NativeChannelGateway {
     const input=AskWaitInput.parse(args),ids=input.ids??(input.id?[input.id]:undefined);
     const asks:AsyncAsk[]=ids?ids.map(id=>{const ask=this.questions.get(run.sessionId,id);if(!ask)throw new AppError('not_found','No question '+id+' in this conversation.',404);return ask;}):this.questions.open(run.sessionId);
     if(!asks.length)return {content:[{type:'text',text:'No question of this conversation is waiting for an answer.'}],details:null};
-    const answered=await this.questions.wait(asks,input.timeoutMs??asyncLimits.waitMs,AbortSignal.any([run.controller.signal,...signal?[signal]:[]]));
+    const answered=await this.questions.wait(asks,input.timeoutMs??asyncLimits.waitMs,AbortSignal.any([run.controller.signal,...signal?[signal]:[]]),run.attention);
     signal?.throwIfAborted();
     const open=asks.filter(ask=>ask.state==='waiting');
-    const text=[...answered.map(ask=>'Question '+ask.id+' ("'+preview(ask.question.question,120)+'") was answered:\n'+(ask.answer??'')),...open.length?['No answer yet to '+open.map(ask=>ask.id+' ("'+preview(ask.question.question,80)+'")').join(', ')+'. Its answer is put into your run when it comes; you may also finish and continue when it arrives.']:[]].join('\n\n');
+    // A user message that is no answer ends the wait too: it is read at the next step (run.attention, native-async.ts).
+    const text=[...answered.map(ask=>'Question '+ask.id+' ("'+preview(ask.question.question,120)+'") was answered:\n'+(ask.answer??'')),...open.length?['No answer yet to '+open.map(ask=>ask.id+' ("'+preview(ask.question.question,80)+'")').join(', ')+'. Its answer is put into your run when it comes; you may also finish and continue when it arrives.'+(!answered.length&&run.attention?.pending?'\n'+interruptedNote:'')]:[]].join('\n\n');
     return {content:[{type:'text',text}],details:null};
    },
   };
@@ -2788,6 +2877,7 @@ export class NativeAgentService implements NativeChannelGateway {
    signal:run.controller.signal,
    deliver:(job,text)=>{if(run.closing||!run.agent)return false;run.taint?.record(job.tool,job.toolCallId);run.agent.steer({role:'user',content:[{type:'text',text:run.nonce?wrapToolResult(text,{source:job.tool,trust:trustOf(job.tool),id:job.toolCallId,nonce:run.nonce}):text}],timestamp:Date.now()});return true;},
    changed:job=>void this.emit(run,'run.job',this.jobPayload(job)).catch(error=>this.options.onError?.(error)),
+   attention:run.attention,
   });
   run.jobs=jobs;
   const tools=withExecutionModes([...workspaceTools(context),this.todoTool(list=>{todos=list;this.todoWritten(run,list);}),...memory?memoryTools(memory,run.role==='main'?{db:this.db,sessionId:run.sessionId}:undefined):[],...this.options.browser&&run.role!=='coding'?[browserTool(context)]:[],...run.role==='main'?[renameTool(this,this.runContext(run)),...this.childTools(run),...this.extraMainTools(),this.askTool(question=>{asked=question;},(question,toolCallId)=>this.askLater(run,question,toolCallId)),this.askWaitTool(run)]:[],...this.runTools(this.runContext(run)),...webToolSet({store:this.options.store,db:this.db,role:run.role,sessionId:run.sessionId,...this.options.webGuard?{guard:this.options.webGuard}:{}})]).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool):tool).concat(withExecutionModes([jobs.tool()]));
@@ -3061,7 +3151,10 @@ export class NativeAgentService implements NativeChannelGateway {
     const same=request.model.id===model.id&&request.model.provider===model.provider&&request.model.api===model.api&&request.thinkingLevel===thinkingLevel;
     return same?undefined:{model,thinkingLevel};
    },
-   initialState:{systemPrompt:system,model,tools,messages,thinkingLevel},sessionId:run.sessionId,toolExecution:'parallel',identity:{attribution:null},
+   initialState:{systemPrompt:system,model,tools,messages,thinkingLevel},sessionId:run.sessionId,toolExecution:'parallel',
+   // Everything steered in while a turn worked enters the next request together, so a user message never waits behind job results
+   // or notes queued before it (one at a time would put it a step later for each of them).
+   steeringMode:'all',identity:{attribution:null},
    // Tools enable_tools loaded join the run before the next request; Pi declares them to the model as a tool change.
    prepareNextTurnWithContext:turn=>{
     const missed=later.missed(turn.toolResults),added=later.take();
@@ -3075,7 +3168,8 @@ export class NativeAgentService implements NativeChannelGateway {
     // A long text result of any other tool is compacted too (exec compacts its own output).
     const compacted=await compactToolResult(toolCall.name,result,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
     // Provenance and the data boundary (docs/guest-safety.md §4.1-4.2): the result is data the content cannot break out of.
-    taint.record(toolCall.name,toolCall.id,args);
+    // A page web_fetch read from the owner's trusted sites only (https, every redirect hop) does not taint the run; it stays wrapped as data.
+    if(!(toolCall.name==='web_fetch'&&trustedFetch((result as {details?:unknown}).details,safety.state().trustedSites)))taint.record(toolCall.name,toolCall.id,args);
     const content=(compacted?.content??result.content??[]).map(block=>block.type==='text'?{...block,text:wrapToolResult(block.text,{source:toolCall.name,trust:trustOf(toolCall.name),id:toolCall.id,nonce})}:block);
     return {...compacted??{},content};
    },
@@ -3169,6 +3263,8 @@ export class NativeAgentService implements NativeChannelGateway {
    try{
     // The final words of a held run are in the next request now: its hold ends (calls planned before them were held).
     if(event.type==='message_start'&&event.message.role==='user'){
+     // What was steered in is in the model's context now (all of it at once, steeringMode 'all'): no user message waits unread.
+     run.attention.read();
      const held=this.heldRuns.get(run.id),content=(event.message as {content?:unknown}).content;
      const text=typeof content==='string'?content:Array.isArray(content)?content.map(part=>part&&typeof part==='object'&&'text' in part?String((part as {text:unknown}).text):'').join(''):'';
      if(held?.marker&&text.includes(held.marker))this.heldRuns.delete(run.id);

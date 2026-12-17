@@ -23,6 +23,11 @@ export interface SafetyState {
  outputGuard:SafetyOutputGuard;
  roles:SafetyRolesOverrides;
  guest:Record<GuestPlatform,GuestChannelState>;
+ /**
+  * The owner's trusted sites: what web_fetch read from one of them over https (every hop, see trustedFetch) does not taint the run.
+  * Exact hosts or `*.example.com`; changed only in the web console by the owner (PUT /api/safety/trusted-sites), never by a run.
+  */
+ trustedSites:string[];
 }
 interface Store {get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}
 const settingsFile='safety-settings.json';
@@ -31,7 +36,7 @@ const accesses:readonly GuestAccess[]=['off','mention','open'];
 
 export function defaultSafetyState():SafetyState{
  return {guestChatOnly:safetySettingDefaults.guestChatOnly,taintConfirm:safetySettingDefaults.taintConfirm,readOnlyCommands:true,outputGuard:safetySettingDefaults.outputGuard,roles:{},
-  guest:{discord:{...guestDefaults},telegram:{...guestDefaults},slack:{...guestDefaults}}};
+  guest:{discord:{...guestDefaults},telegram:{...guestDefaults},slack:{...guestDefaults}},trustedSites:[]};
 }
 /** A stored state, part by part: what is unreadable falls back to its default (never to something more open). */
 export function readSafetyState(raw:unknown):SafetyState{
@@ -44,6 +49,7 @@ export function readSafetyState(raw:unknown):SafetyState{
  const guard=SafetyOutputGuard.safeParse(value.outputGuard);if(guard.success)state.outputGuard=guard.data;
  const roles=SafetyRolesOverrides.safeParse(value.roles);
  if(roles.success){try{resolveRolePolicies(roles.data);state.roles=roles.data;}catch{/* an override that breaks the policy schema is ignored */}}
+ if(Array.isArray(value.trustedSites))state.trustedSites=[...new Set(value.trustedSites.map(trustedSiteEntry).filter((item):item is string=>item!==null))].slice(0,trustedSiteLimits.max);
  const guest=value.guest&&typeof value.guest==='object'?value.guest as Record<string,unknown>:{};
  for(const platform of guestPlatforms){
   const item=guest[platform]&&typeof guest[platform]==='object'?guest[platform] as Record<string,unknown>:{};
@@ -51,6 +57,56 @@ export function readSafetyState(raw:unknown):SafetyState{
   if(typeof item.cooldownMinutes==='number'&&Number.isInteger(item.cooldownMinutes)&&item.cooldownMinutes>=0&&item.cooldownMinutes<=1440)state.guest[platform].cooldownMinutes=item.cooldownMinutes;
  }
  return state;
+}
+
+// ---- trusted sites (taint exception for web_fetch) ----
+export const trustedSiteLimits={max:100,entryChars:253} as const;
+const label=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/**
+ * One trusted-site entry as stored: a lowercase (punycode) host name of two or more labels, or `*.` before one. No scheme, port, path,
+ * user, IP address or bare wildcard. Null when the entry is not one.
+ */
+export function trustedSiteEntry(input:unknown):string|null{
+ if(typeof input!=='string')return null;
+ let text=input.trim().toLowerCase().replace(/\.$/,'');
+ if(!text||text.length>trustedSiteLimits.entryChars||/[\s/:@?#\\[\]]/.test(text))return null;
+ const wild=text.startsWith('*.');
+ if(wild)text=text.slice(2);
+ if(text.includes('*'))return null;
+ let host:string;
+ try{host=new URL('https://'+text).hostname;}catch{return null;}
+ const labels=host.split('.');
+ if(labels.length<2||!labels.every(part=>label.test(part))||/^\d+$/.test(labels.at(-1)!))return null;
+ return (wild?'*.':'')+host;
+}
+/** The owner's list as entered (one per item): each checked; the problems name the entries that are not hosts. */
+export function parseTrustedSites(input:unknown):string[]{
+ if(!Array.isArray(input))throw invalid('신뢰 사이트는 호스트 이름 배열이어야 합니다.');
+ const bad:string[]=[],sites:string[]=[];
+ for(const item of input){const entry=trustedSiteEntry(item);if(entry===null)bad.push(String(item).slice(0,80));else if(!sites.includes(entry))sites.push(entry);}
+ if(bad.length)throw invalid('호스트 이름(docs.example.com) 또는 *.example.com 형식만 넣을 수 있습니다(https://·경로·포트·IP 주소 제외): '+bad.slice(0,5).join(', '));
+ if(sites.length>trustedSiteLimits.max)throw invalid('신뢰 사이트는 최대 '+trustedSiteLimits.max+'개입니다.');
+ return sites;
+}
+/** Whether `raw` is an https URL without user info whose host is one of `sites` (exact, or below a `*.` entry; not the bare domain of one). */
+export function trustedSiteMatch(raw:string,sites:readonly string[]):boolean{
+ if(!sites.length)return false;
+ let url:URL;
+ try{url=new URL(raw);}catch{return false;}
+ if(url.protocol!=='https:'||url.username||url.password)return false;
+ const host=url.hostname.toLowerCase().replace(/\.$/,'');
+ return sites.some(site=>site.startsWith('*.')?host.endsWith(site.slice(1))&&host.length>site.length-1:host===site);
+}
+/**
+ * Whether a web_fetch result came from trusted sites only: its details (native-web-tools.ts) name every URL it requested (`chain`,
+ * the first through each redirect to the final `url`), and each is a trusted https site. Anything else, or details of another shape
+ * (a background call's job note), is not.
+ */
+export function trustedFetch(details:unknown,sites:readonly string[]):boolean{
+ if(!sites.length||!details||typeof details!=='object')return false;
+ const {url,chain}=details as {url?:unknown;chain?:unknown};
+ if(typeof url!=='string'||!Array.isArray(chain)||!chain.length||chain.at(-1)!==url)return false;
+ return chain.every(item=>typeof item==='string'&&trustedSiteMatch(item,sites));
 }
 
 export type SafetyAudit=(type:string,payload:Record<string,unknown>)=>Promise<void>;
@@ -225,6 +281,11 @@ export function safetySettingRows(store:Store|undefined,runtime:SafetyRuntime=sa
    read:async()=>(await read()).outputGuard,
    parse:(input:unknown)=>{const parsed=SafetyOutputGuard.safeParse(word(input));if(!parsed.success)throw invalid('strict, standard, owner-off 중 하나여야 합니다.');return parsed.data;},
    write:async(value:unknown)=>{await runtime.update(state=>({...state,outputGuard:value as SafetyOutputGuard}));}},
+  // Read-only here: a run must never lift its own safety check (only the owner, in the web console, changes it).
+  {key:'safety.trustedSites',group,description:'신뢰 사이트: 여기 있는 https 사이트에서 web_fetch로 읽은 내용은 명령 실행 전 안전 확인(taint)을 요구하지 않습니다. 읽기 전용 — 웹 콘솔 → 도구 허용 규칙에서 소유자만 바꿉니다.',values:'읽기 전용 (호스트 또는 *.example.com, 최대 '+trustedSiteLimits.max+'개)',who:'owner' as const,
+   read:async()=>(await read()).trustedSites,parse:(input:unknown)=>input,
+   permit:()=>'safety.trustedSites는 읽기 전용입니다. 안전 확인을 줄이는 설정이라 웹 콘솔(설정 → 도구 허용 규칙 → 신뢰 사이트)에서 소유자만 바꿀 수 있습니다.',
+   write:async()=>{throw new AppError('forbidden','safety.trustedSites는 웹 콘솔에서만 바꿀 수 있습니다.',403);}},
   ...(['member','guest'] as const).map(role=>({key:'safety.roles.'+role,group,
    description:(role==='member'?'일반 사용자(허용 목록·비관리자)':'guest')+' 실행 정책의 소유자 조정값(기본값 위에 덮어씀). 예: {"tools":{"deny":["browser"]}}, {"memory":"read"}. null이면 기본값.',
    values:'RolePolicy 부분 객체 {tools?:{allow?,deny?,extraAllow?},settings?,memory?,subAgents?,remote?,vm?,upgrade?,skills?,output?} 또는 null',who:'owner' as const,

@@ -14,6 +14,11 @@ import type {NativeQuestion,NativeRequester} from '@agent-os/contracts/native-ag
  * - Background tool calls (`background:true` on the tools in `backgroundTools`): the call returns a job id at once and its result is
  *   put into the run between its steps when done; `jobs` lists, waits for and cancels them (BackgroundJobs, one per run). Jobs still
  *   running when the run ends are cancelled: nobody would read their result, and a command would outlive the run that owns it.
+ * - A user message while the run works (Attention, human in the loop like Codex, Claude Code and pi): Pi reads a steered message only
+ *   at the next turn boundary, after every tool call of the turn has returned. So calls that only wait (jobs wait, ask_wait,
+ *   wait_agent) return at once, and a foreground command still running `handoffGraceMs` after the message (the tools in
+ *   `handoffTools`) becomes a background job of the run: it keeps running and collecting its output, its result arrives later like
+ *   any job's, and the call returns now saying so. Quick calls and file edits finish as they are; stopping is still /stop (cancel).
  */
 
 export const asyncLimits={
@@ -22,7 +27,39 @@ export const asyncLimits={
  /** Characters of a finished job's result put into the run (the whole result: jobs wait). */jobResultChars:6000,
  /** Default and longest wait of ask_wait / jobs wait. */waitMs:120_000,maxWaitMs:600_000,
  /** An open question older than this no longer catches answers. */questionTtlMs:7*24*3600_000,
+ /** A foreground command still running this long after a user message arrived moves to a background job (a quick one just finishes). */handoffGraceMs:800,
 } as const;
+
+/** Foreground tools whose long call moves to a background job when a user message arrives (they keep running there). */
+export const handoffTools:ReadonlySet<string>=new Set(['exec']);
+
+/**
+ * A run's "a user message arrived" signal. NativeAgentService fires it when a message is steered into the working run and marks it
+ * read when the next user message enters the model's context; `pending` is true in between, so a wait that starts after the message
+ * arrived (in the same turn) returns at once too.
+ */
+export class Attention {
+ readonly #listeners=new Set<()=>void>();
+ /** Messages so far, and those not yet in the model's context. */
+ count=0;
+ #unread=0;
+ get pending(){return this.#unread>0;}
+ on(listener:()=>void):()=>void{this.#listeners.add(listener);return ()=>{this.#listeners.delete(listener);};}
+ fire(){this.count++;this.#unread++;for(const listener of [...this.#listeners])listener();}
+ read(){this.#unread=0;}
+ /** Resolves when a message arrives (at once when one is pending); `off` stops listening. */
+ next():{arrived:Promise<void>;off:()=>void}{
+  let off:()=>void=()=>undefined;
+  const arrived=this.pending?Promise.resolve():new Promise<void>(resolve=>{off=this.on(()=>{off();resolve();});});
+  return {arrived,off:()=>off()};
+ }
+}
+/** Appended to the result of a wait that a user message ended. */
+export const interruptedNote='[AgentOS] 사용자 메시지가 도착해 기다림을 멈췄습니다. 그 메시지를 먼저 읽고 반영하세요(다음 단계에 들어옵니다). 필요하면 그 뒤 다시 기다리세요.';
+/** The result of a foreground call that moved to a background job. */
+export function handedOffText(job:Pick<BackgroundJob,'id'|'label'|'startedAt'>):string{
+ return '[AgentOS] 사용자 메시지가 도착해 이 명령을 백그라운드 job '+job.id+'로 넘겼습니다('+job.label+', '+seconds(Date.now()-job.startedAt)+' 실행됨). 명령은 계속 실행되며 출력도 계속 모읍니다; 끝나면 결과가 자동으로 들어오고, jobs action "wait" id "'+job.id+'"로 기다리거나 "cancel"로 멈출 수 있습니다. 먼저 사용자 메시지를 읽고 반영하세요.';
+}
 
 /**
  * Tools that take `background:true`. The rule: a call that may take seconds or more (network, a process, a page) and that only reads
@@ -100,18 +137,19 @@ export class AsyncQuestions {
   for(const wake of waiters)wake(ask);
   return waiters.length>0;
  }
- /** Waits until one of `asks` is answered, the time is up or `signal` aborts; resolves with the answered ones. */
- async wait(asks:readonly AsyncAsk[],timeoutMs:number,signal?:AbortSignal):Promise<AsyncAsk[]>{
+ /** Waits until one of `asks` is answered, the time is up, `signal` aborts or a user message arrives (`attention`); resolves with the answered ones. */
+ async wait(asks:readonly AsyncAsk[],timeoutMs:number,signal?:AbortSignal,attention?:Attention):Promise<AsyncAsk[]>{
   const answered=()=>asks.filter(ask=>ask.state==='answered');
-  if(answered().length||!asks.length)return answered();
+  if(answered().length||!asks.length||attention?.pending)return answered();
   await new Promise<void>(resolve=>{
-   let timer:NodeJS.Timeout|undefined;
-   const done=()=>{clearTimeout(timer);for(const ask of asks)ask.waiters.delete(wake);signal?.removeEventListener('abort',done);resolve();};
+   let timer:NodeJS.Timeout|undefined,unlisten=()=>{};
+   const done=()=>{clearTimeout(timer);unlisten();for(const ask of asks)ask.waiters.delete(wake);signal?.removeEventListener('abort',done);resolve();};
    const wake=()=>done();
    for(const ask of asks)ask.waiters.add(wake);
    timer=setTimeout(done,timeoutMs);timer.unref?.();
    if(signal?.aborted)return done();
    signal?.addEventListener('abort',done,{once:true});
+   if(attention)unlisten=attention.on(done);
   });
   return answered();
  }
@@ -131,7 +169,7 @@ export function waitingLine(asks:readonly AsyncAsk[]):string{
  return '⏳ 답을 기다리는 질문 '+asks.length+'개: '+asks.map(ask=>'"'+clip(oneLine(ask.question.question),80)+'"').join(', ')+'. 답하면 이어서 진행합니다.';
 }
 
-export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one). Returns at the first answer or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Use it only when nothing else can be done without the answer; answers also arrive by themselves between steps.';
+export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one). Returns at the first answer, when the user sends a message, or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Use it only when nothing else can be done without the answer; answers also arrive by themselves between steps.';
 export const AskWaitInput=z.object({id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.openQuestions).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional()}).strict();
 
 // ---- background jobs ----
@@ -141,6 +179,7 @@ export interface BackgroundJob {
  id:string;tool:string;toolCallId:string;label:string;state:JobState;startedAt:number;finishedAt?:number;
  /** The whole result text, once finished. */text?:string;
  /** Whether the agent has its result (injected, or returned by jobs wait). */delivered:boolean;
+ /** A foreground call that moved here when a user message arrived (handoffTools), not one started with background:true. */handedOff?:boolean;
  controller:AbortController;done:Promise<void>;
 }
 export interface JobsHost {
@@ -150,9 +189,11 @@ export interface JobsHost {
  changed(job:BackgroundJob):void;
  /** The run's own signal: everything stops with the run. */
  signal:AbortSignal;
+ /** User messages arriving while the run works: `jobs wait` returns, a long foreground call of `handoffTools` becomes a job. */
+ attention?:Attention;
 }
 const JobsInput=z.object({action:z.enum(['list','wait','cancel']),id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.jobsPerRun).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional(),any:z.boolean().optional()}).strict();
-export const jobsDescription='Background jobs (calls made with background:true): action list; wait (id or ids, any:true for the first, timeoutMs, default '+asyncLimits.waitMs+') returns finished results; cancel. Results also arrive by themselves between steps; jobs still running when the run ends are cancelled.';
+export const jobsDescription='Background jobs (calls made with background:true): action list; wait (id or ids, any:true for the first, timeoutMs, default '+asyncLimits.waitMs+'; a user message ends it) returns finished results; cancel. Results also arrive by themselves between steps; jobs still running when the run ends are cancelled.';
 
 /** What a job is about, for lists and the injected result: the tool and its query, url, command or action. */
 export function jobLabel(tool:string,args:unknown):string{
@@ -177,24 +218,39 @@ export class BackgroundJobs {
   return {...tool,parameters:Type.Unsafe<Record<string,unknown>>(parameters),
    execute:async(toolCallId,args,signal,onUpdate)=>{
     const {background,...rest}=(args??{}) as Record<string,unknown>;
-    if(background!==true)return tool.execute(toolCallId,rest as never,signal,onUpdate);
+    if(background!==true)return handoffTools.has(tool.name)&&this.host.attention?this.#foreground(tool,toolCallId,rest,signal,onUpdate):tool.execute(toolCallId,rest as never,signal,onUpdate);
     signal?.throwIfAborted();
     const job=this.start(tool,toolCallId,rest);
     return {content:[{type:'text',text:'Started background job '+job.id+' ('+job.label+'). Its result is put into your run between your steps when it finishes; meanwhile continue with work that does not need it. jobs action "wait" with id "'+job.id+'" waits for it, "cancel" stops it.'}],details:{job:job.id}};
    }};
  }
+ /** Why no job can start now, or null. */
+ #refusal():string|null{
+  if(this.#closed)return 'This run is ending; no background job can start now.';
+  if(this.running().length>=asyncLimits.runningJobs)return 'Too many background jobs are running ('+asyncLimits.runningJobs+'). Wait for one with jobs action "wait" (any:true) or cancel one first.';
+  if(this.#jobs.size>=asyncLimits.jobsPerRun)return 'This run already started '+asyncLimits.jobsPerRun+' background jobs; run further calls normally.';
+  return null;
+ }
  start(tool:AgentTool,toolCallId:string,args:Record<string,unknown>):BackgroundJob{
-  if(this.#closed)throw new Error('This run is ending; no background job can start now.');
-  if(this.running().length>=asyncLimits.runningJobs)throw new Error('Too many background jobs are running ('+asyncLimits.runningJobs+'). Wait for one with jobs action "wait" (any:true) or cancel one first.');
-  if(this.#jobs.size>=asyncLimits.jobsPerRun)throw new Error('This run already started '+asyncLimits.jobsPerRun+' background jobs; run further calls normally.');
+  const refused=this.#refusal();
+  if(refused)throw new Error(refused);
   const controller=new AbortController(),signal=AbortSignal.any([controller.signal,this.host.signal]);
-  const job:BackgroundJob={id:shortId('j-'),tool:tool.name,toolCallId,label:jobLabel(tool.name,args),state:'running',startedAt:Date.now(),delivered:false,controller,done:Promise.resolve()};
+  const job=this.#open(tool.name,toolCallId,args,controller,Date.now());
+  this.#follow(job,()=>tool.execute(toolCallId+':'+job.id,args as never,signal),signal);
+  return job;
+ }
+ #open(tool:string,toolCallId:string,args:Record<string,unknown>,controller:AbortController,startedAt:number,handedOff=false):BackgroundJob{
+  const job:BackgroundJob={id:shortId('j-'),tool,toolCallId,label:jobLabel(tool,args),state:'running',startedAt,delivered:false,...handedOff?{handedOff:true}:{},controller,done:Promise.resolve()};
   this.#jobs.set(job.id,job);
   this.host.changed(job);
+  return job;
+ }
+ /** Waits for a job's call and records how it ended: its result goes into the run unless a `jobs wait` call takes it. */
+ #follow(job:BackgroundJob,call:()=>Promise<AgentToolResult<unknown>>,signal:AbortSignal){
   job.done=(async()=>{
    let text:string,failed=false;
    try{
-    const result=await tool.execute(toolCallId+':'+job.id,args as never,signal);
+    const result=await call();
     text=textOf(result)||'(빈 결과)';failed=result.isError===true;
    }catch(error){text=error instanceof Error?error.message:String(error);failed=true;}
    if(job.state!=='running')return;
@@ -203,7 +259,35 @@ export class BackgroundJobs {
    if(job.state==='cancelled'||this.#waiting.has(job.id))return;
    if(this.host.deliver(job,this.#injected(job)))job.delivered=true;
   })();
-  return job;
+ }
+ /**
+  * A foreground call of a `handoffTools` tool. It runs on a signal of its own that the turn's signal stops while the call is still
+  * the turn's; when a user message arrives (or is waiting already) and the call is still running `handoffGraceMs` later, it becomes a
+  * background job – the same running call, so nothing is started twice and its output is kept – and the call returns now. When no job
+  * may start (the job limits, the run ending) it simply goes on in the foreground.
+  */
+ async #foreground(tool:AgentTool,toolCallId:string,args:Record<string,unknown>,signal:AbortSignal|undefined,onUpdate:Parameters<AgentTool['execute']>[3]):Promise<AgentToolResult<unknown>>{
+  signal?.throwIfAborted();
+  const attention=this.host.attention!,startedAt=Date.now();
+  const controller=new AbortController(),own=AbortSignal.any([controller.signal,this.host.signal]);
+  const stop=()=>controller.abort(signal?.reason);
+  signal?.addEventListener('abort',stop,{once:true});
+  let attached=true,timer:NodeJS.Timeout|undefined;
+  const running=tool.execute(toolCallId,args as never,own,onUpdate?partial=>{if(attached)onUpdate(partial);}:undefined);
+  const settled=running.then(()=>'done' as const,()=>'done' as const);
+  const message=attention.next();
+  const due=message.arrived.then(()=>new Promise<'handoff'>(resolve=>{timer=setTimeout(()=>resolve('handoff'),asyncLimits.handoffGraceMs);timer.unref?.();}));
+  try{
+   if(await Promise.race([settled,due])==='done'||this.#refusal()!==null)return await running;
+   attached=false;
+   signal?.removeEventListener('abort',stop);
+   const job=this.#open(tool.name,toolCallId,args,controller,startedAt,true);
+   this.#follow(job,()=>running,own);
+   return {content:[{type:'text',text:handedOffText(job)}],details:{job:job.id,handedOff:true}};
+  }finally{
+   message.off();clearTimeout(timer);
+   if(attached)signal?.removeEventListener('abort',stop);
+  }
  }
  /** The message a finished job puts into the run. */
  #injected(job:BackgroundJob):string{
@@ -221,20 +305,25 @@ export class BackgroundJobs {
   if(!jobs.length)return 'No background jobs are running.';
   const open=jobs.filter(job=>job.state==='running');
   for(const job of open)this.#waiting.add(job.id);
+  // A user message ends the wait (at once when one already waits to be read): the jobs go on and report by themselves.
+  const message=this.host.attention?.next();
+  let interrupted=false;
   try{
    if(open.length){
     const all=input.any?Promise.race(open.map(job=>job.done)):Promise.all(open.map(job=>job.done));
     let timer:NodeJS.Timeout|undefined;
     const aborted=new Promise<void>(resolve=>{signal?.addEventListener('abort',()=>resolve(),{once:true});});
-    await Promise.race([all,new Promise<void>(resolve=>{timer=setTimeout(resolve,input.timeoutMs??asyncLimits.waitMs);timer.unref?.();}),aborted]);
+    const arrived=message?message.arrived.then(()=>{interrupted=true;}):new Promise<void>(()=>undefined);
+    await Promise.race([all,new Promise<void>(resolve=>{timer=setTimeout(resolve,input.timeoutMs??asyncLimits.waitMs);timer.unref?.();}),aborted,arrived]);
     clearTimeout(timer);
    }
-  }finally{for(const job of open)this.#waiting.delete(job.id);}
+  }finally{message?.off();for(const job of open)this.#waiting.delete(job.id);}
   signal?.throwIfAborted();
   const finished=jobs.filter(job=>job.state!=='running'),running=jobs.length-finished.length;
   // Finished while waited for: the result is here, so nothing more is put into the run for it.
   for(const job of finished)job.delivered=true;
-  return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n');
+  // Jobs still running when a user message ended the wait put their result into the run by themselves when they finish.
+  return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n')+(interrupted&&running?'\n\n'+interruptedNote+' 아직 실행 중인 작업은 끝나면 결과가 자동으로 들어옵니다.':'');
  }
  cancel(input:{id?:string|undefined;ids?:string[]|undefined}):string{
   const jobs=this.#pick(input,()=>this.running()),stopped=jobs.filter(job=>this.#stop(job));

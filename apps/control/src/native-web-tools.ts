@@ -51,8 +51,8 @@ export function webFetchTool(deps:Pick<WebToolDeps,'guard'>):AgentTool{
   const response=await guardedFetch(input.url,{...deps.guard,signal});
   const type=String(response.headers['content-type']??'').toLowerCase(),mime=type.split(';')[0]!.trim();
   const head='URL: '+response.url+(response.redirects?' (리다이렉트 '+response.redirects+'번)':'')+'\nHTTP '+response.status+' · '+(mime||'content-type 없음')+'\n\n';
-  if(response.status>=400)return {content:[{type:'text',text:head+'페이지를 가져오지 못했습니다 (HTTP '+response.status+').'}],details:{url:response.url,status:response.status},isError:true};
-  if(mime==='application/pdf'||response.body.subarray(0,5).toString('latin1')==='%PDF-')return out(head+'PDF는 지원하지 않습니다. exec로 내려받아(curl) pdftotext 등으로 변환하거나 browser 도구로 열어 보세요.',{url:response.url,status:response.status,unsupported:'pdf'});
+  if(response.status>=400)return {content:[{type:'text',text:head+'페이지를 가져오지 못했습니다 (HTTP '+response.status+').'}],details:{url:response.url,status:response.status,chain:response.chain},isError:true};
+  if(mime==='application/pdf'||response.body.subarray(0,5).toString('latin1')==='%PDF-')return out(head+'PDF는 지원하지 않습니다. exec로 내려받아(curl) pdftotext 등으로 변환하거나 browser 도구로 열어 보세요.',{url:response.url,status:response.status,chain:response.chain,unsupported:'pdf'});
   const max=input.maxChars??20_000;
   let body:string,title='',links:{url:string;title:string}[]=[];
   if(mime==='text/html'||mime==='application/xhtml+xml'||(!mime&&/^\s*<(!doctype|html)/i.test(response.body.subarray(0,200).toString('latin1')))){
@@ -63,7 +63,7 @@ export function webFetchTool(deps:Pick<WebToolDeps,'guard'>):AgentTool{
    try{body=JSON.stringify(JSON.parse(raw),null,1);}catch{body=raw;}
   }else if(mime.startsWith('text/')||mime==='application/xml'||mime.endsWith('+xml')||mime==='application/javascript'||!mime){
    body=decode(response.body,type);
-  }else return out(head+'지원하지 않는 콘텐츠 형식입니다 ('+mime+'). HTML, 텍스트, JSON만 읽을 수 있습니다.',{url:response.url,status:response.status,unsupported:mime});
+  }else return out(head+'지원하지 않는 콘텐츠 형식입니다 ('+mime+'). HTML, 텍스트, JSON만 읽을 수 있습니다.',{url:response.url,status:response.status,chain:response.chain,unsupported:mime});
   const {text,cut}=limitText(body,max);
   const origin=new URL(response.url),external:NativeToolSources['links']=[];
   for(const link of links){
@@ -72,7 +72,7 @@ export function webFetchTool(deps:Pick<WebToolDeps,'guard'>):AgentTool{
    if(link.url.length<=2048)external.push({url:link.url,title:Array.from(link.title).slice(0,300).join('')});
   }
   const sources:NativeToolSources={page:{url:response.url,title:Array.from(title).slice(0,300).join('')},links:external};
-  return out(head+text+(response.truncated?'\n\n[10 MB에서 잘렸습니다]':''),{url:response.url,status:response.status,contentType:mime,chars:body.length,truncated:cut||response.truncated,sources});
+  return out(head+text+(response.truncated?'\n\n[10 MB에서 잘렸습니다]':''),{url:response.url,status:response.status,chain:response.chain,contentType:mime,chars:body.length,truncated:cut||response.truncated,sources});
  });
 }
 

@@ -129,3 +129,22 @@ export function thinkingTail(text:string,max=200):string{
  const points=Array.from(tail),kept=points.slice(-(max-1)).join('');
  return '…'+kept.replace(/^\S{0,20}\s/,'');
 }
+
+/*
+ * Human in the loop (apps/control/src/native-async.ts Attention): a message sent while a run works is read at its next step. Calls
+ * that only wait return at once and a long exec moves to a background job, so every surface says that, the same way.
+ */
+/** Tools that stop waiting when a message arrives, and tools whose long call moves to a background job. */
+const waitingTools=new Set(['wait_agent','ask_wait','jobs']),handedOffTools=new Set(['exec']);
+/** What a message sent into a working run does, from the tools the run has running now (their names). */
+export function steeredLine(running:readonly string[]):string{
+ const waits=running.some(name=>waitingTools.has(name)),commands=running.some(name=>handedOffTools.has(name));
+ const doing=[waits?'기다리던 도구를 멈추고':'',commands?'진행 중인 명령은 오래 걸리면 백그라운드로 넘기고':''].filter(Boolean).join(', ');
+ return '↪ 새 메시지를 받았습니다 · '+(doing?doing+' 바로 반영합니다':running.length?'지금 단계가 끝나는 대로 반영합니다':'다음 단계에서 바로 반영합니다');
+}
+/** The text reply to a message that went into a working run (when no reaction acknowledges it). */
+export const steeredAck='✅ 입력이 전달되었습니다. 다음 단계에서 바로 반영합니다(기다리던 도구는 멈추고, 오래 걸리는 명령은 백그라운드로 넘깁니다).';
+/** A `run.job` with `handedOff`: a foreground call moved to a background job because a message arrived. */
+export function handoffNotice(label:string,jobId:string):string{
+ return '⏩ 메시지가 도착해 진행 중이던 '+clipText(oneLine(label),80)+'을(를) 백그라운드 작업 '+jobId+'(으)로 넘기고 메시지를 반영합니다';
+}

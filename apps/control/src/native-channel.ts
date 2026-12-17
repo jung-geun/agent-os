@@ -8,7 +8,7 @@ export interface NativeCompletion {state:NativeRunState;finalText:string|null;er
 export interface NativeChannelGateway {
  /** Finds or creates the session bound to (channel, externalRef) and queues the message. Same idempotencyKey returns the same run. */
  /** `steered`: the message went into the run already working in that conversation, which a channel is already following. */
- submitExternal(input:{channel:'discord';externalRef:string;title:string;message:string;idempotencyKey:string;/** Pictures sent with the message; refused with a reason when they are not supported ones. */attachments?:IncomingAttachment[];/** The sender's name in that channel, shown in place of "소유자". */sender?:string;/** Where the message came from (DM or server channel) and who sent it. */origin?:NativeOrigin}):Promise<{runId:string;state:NativeRunState;position:number;steered?:boolean}>;
+ submitExternal(input:{channel:'discord';externalRef:string;title:string;message:string;idempotencyKey:string;/** Pictures sent with the message; refused with a reason when they are not supported ones. */attachments?:IncomingAttachment[];/** The sender's name in that channel, shown in place of "소유자". */sender?:string;/** Where the message came from (DM or server channel) and who sent it. */origin?:NativeOrigin}):Promise<{runId:string;state:NativeRunState;position:number;steered?:boolean;/** Appended to the conversation's newest queued message because its queue was full. */merged?:boolean}>;
  /** Settles when the run is terminal. Rejects only when `signal` aborts; a failed run resolves with its state. */
  completion(runId:string,signal?:AbortSignal):Promise<NativeCompletion>;
  /**

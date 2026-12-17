@@ -100,6 +100,7 @@ import {ChannelPairing} from './channel-pairing.ts';
 import {NativeStatusbarService} from './native-statusbar.ts';
 import {registerMetricsRoutes} from './metrics-export.ts';
 import {createMetricsHistory,registerMetricsHistoryRoutes} from './metrics-history.ts';
+import {PrometheusCollector,collectorHooks,registerPrometheusRoutes} from './prometheus-service.ts';
 import {DiscordMcpApprovals} from './discord-mcp-approvals.ts';
 import {DiscordRemoteApprovals} from './discord-remote-approvals.ts';
 import {DiscordVmHostKeys} from './discord-vm-hostkeys.ts';
@@ -422,6 +423,10 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  const metricsHistory=createMetricsHistory({home:config.home,settings:hostPrivate,db,stats:nativeAgent,statusbar:metricsStatusbar,system:metrics,extra:()=>voiceLive.usage.families(),projects:()=>projects.metrics()});
  metricsHistory.service.start();registerMetricsHistoryRoutes(app,{auth:ownerAuth,history:metricsHistory.service});
  registerMetricsRoutes(app,{auth:ownerAuth,store:hostPrivate,origin:config.origin,sources:metricsHistory.sources});
+ // Background collector (prometheus-service.ts): Prometheus + node_exporter on loopback, run by the leader generation, read by the 작업 관리자.
+ const collector=new PrometheusCollector({home:config.home,controlPort:config.controlPort,store:hostPrivate,onError:error=>app.log.warn({reason:error instanceof Error?error.message.slice(0,200):'unknown'},'Metrics collector reported a problem')});
+ collectorHooks.poke=()=>collector.poke();collector.start();registerPrometheusRoutes(app,{collector,auth});
+ app.addHook('preClose',async()=>{collectorHooks.poke=()=>{};await settleShutdown(()=>collector.close());});
  app.addHook('preClose',async()=>{if(effectors.ready)await settleShutdown(()=>vzSandbox.close());});
  if(effectors.ready)await vzSandbox.initialize();
  agents.dependencies.vz=vzSandbox;

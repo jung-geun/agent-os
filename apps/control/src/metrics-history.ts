@@ -74,7 +74,6 @@ export interface HistoryExtras {
 export interface ProjectMetric {slug:string;todayUsd:number;monthUsd:number;totalUsd:number;apiKeyTodayUsd:number;todayTokens:number;workers:number}
 /** At most this many projects get series of their own (the busiest by cost this month). */
 const projectTop=50;
-const pressureLevel:Record<string,number>={normal:0,warning:1,critical:2};
 const knownRoles=['main','coding','task'],knownStates=['queued','running'];
 const toolTop=30;
 
@@ -86,9 +85,10 @@ const toolTop=30;
 export interface HistoryMemory {channels:Set<string>;tools:Set<string>}
 export const newHistoryMemory=():HistoryMemory=>({channels:new Set(['console','discord']),tools:new Set()});
 export async function collectHistoryFamilies(sources:MetricsSources,extras:HistoryExtras,memory:HistoryMemory,now:number,version='history'):Promise<MetricFamily[]>{
- const families=(await collectFamilies({...sources,runs:async()=>[]},version,now)).filter(family=>!['agentos_build_info','agentos_runs_total','agentos_runs_active'].includes(family.name));
+ // Host process names churn (a new series per short-lived name), so the per-name families stay in Prometheus only.
+ const families=(await collectFamilies({...sources,runs:async()=>[]},version,now)).filter(family=>!['agentos_build_info','agentos_runs_total','agentos_runs_active','agentos_host_process_cpu_percent','agentos_host_process_resident_bytes'].includes(family.name));
  const attempt=async<T>(work:()=>Promise<T>,fallback:T):Promise<T>=>{try{return await work();}catch{return fallback;}};
- const [active,states,usage,system,sessions,projects]=await Promise.all([attempt(()=>extras.activeRuns(),null),attempt(()=>extras.runStates(),null),attempt(()=>extras.usage(),[] as UsageMeterEntry[]),attempt(()=>extras.system(),null),attempt(()=>extras.sessions(),null),attempt(()=>extras.projects?.()??Promise.resolve([] as ProjectMetric[]),[] as ProjectMetric[])]);
+ const [active,states,usage,sessions,projects]=await Promise.all([attempt(()=>extras.activeRuns(),null),attempt(()=>extras.runStates(),null),attempt(()=>extras.usage(),[] as UsageMeterEntry[]),attempt(()=>extras.sessions(),null),attempt(()=>extras.projects?.()??Promise.resolve([] as ProjectMetric[]),[] as ProjectMetric[])]);
  const gauge=(name:string,help:string,samples:Sample[])=>{if(samples.length)families.push({name,help,type:'gauge',samples});};
  const counter=(name:string,help:string,samples:Sample[])=>{if(samples.length)families.push({name,help,type:'counter',samples});};
  // tools: top N by calls (a name that once had its own series keeps it), the rest as "other"
@@ -139,17 +139,6 @@ export async function collectHistoryFamilies(sources:MetricsSources,extras:Histo
  counter('agentos_model_ttft_seconds_sum','Sum of the time to first token of model requests.',ttftSum);
  counter('agentos_model_ttft_seconds_count','Model requests that reported a time to first token.',ttftCount);
  counter('agentos_model_errors_total','Failed model requests by provider, model and error kind.',errors);
- const host=system?.host;
- if(host){
-  const one=(name:string,help:string,value:number|null|undefined,labels:Record<string,string>={})=>{if(typeof value==='number'&&Number.isFinite(value))gauge(name,help,[{labels,value}]);};
-  one('agentos_memory_used_bytes','Host memory in use.',host.memory.breakdown?.usedBytes??(host.memory.totalBytes-host.memory.freeBytes));
-  one('agentos_memory_pressure_level','Host memory pressure: 0 normal, 1 warning, 2 critical.',host.memoryPressure?pressureLevel[host.memoryPressure]:null);
-  one('agentos_disk_used_ratio','Share (0..1) of the disk holding the AgentOS home that is used.',host.disk&&host.disk.totalBytes>0?1-host.disk.availableBytes/host.disk.totalBytes:null);
-  one('agentos_network_receive_bytes_per_second','Host network receive rate.',host.network?.receivedBytesPerSecond);
-  one('agentos_network_transmit_bytes_per_second','Host network send rate.',host.network?.sentBytesPerSecond);
-  one('agentos_gpu_usage_ratio','Host GPU usage (0..1).',host.gpu?host.gpu.usagePercent/100:null);
-  one('agentos_power_watts','Host power draw in watts (system scope).',host.power?.totalWatts);
- }
  const rows=extras.processes()?.rows??[];
  const control=rows.find(row=>row.pid===process.pid),bridge=rows.filter(row=>/host-?bridge/i.test(row.name));
  const proc=(label:string,list:typeof rows)=>{

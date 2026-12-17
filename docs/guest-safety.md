@@ -140,6 +140,13 @@ interface RolePolicy {
 - 하위 에이전트: 부모가 taint면 `parent_run`으로 taint를 물려받고(비밀 경로 읽음도 물려받음), 읽기 전용 명령과 허용 규칙은 그대로 적용된다. 쓰기·명령·송신은 계속 부모 대화의 카드로 묻는다. "이 대화" 규칙은 부모(메인) 대화 기준.
 - 편집: 웹 설정 "도구 허용 규칙", `GET/POST/PUT/DELETE /api/tool-permissions`(소유자만), CLI `agentos permissions list|add|rm|allow|deny`, 채팅 `/permissions`(목록), `/permissions rm <id>`(관리자).
 
+### 4.2.2 신뢰 사이트 (taint 예외, 구현)
+
+- 소유자가 정한 신뢰 사이트(`safety-settings.json`의 `trustedSites`, 정확한 호스트 또는 `*.example.com`, 최대 100개, 기본 빈 목록)에서 **web_fetch**로 읽은 결과는 런을 오염시키지 않는다. 판정(`safety-runtime.ts trustedFetch`): web_fetch details의 `chain`(첫 URL → 모든 리다이렉트 → 최종 URL)이 **전부** https이고 목록과 맞을 때만. 하나라도 밖으로 나가면 기존처럼 taint.
+- 범위 밖(계속 taint): web_search 결과·스니펫, browser, 파일, chat_history, 원격·하위 에이전트, MCP·플러그인, 그리고 background:true로 돌린 web_fetch(결과가 나중에 전달되어 URL 체인을 확인하지 않음).
+- 데이터 경계 래핑(`trust=untrusted`)은 그대로: 바뀌는 것은 확인 카드가 필요한지뿐이다.
+- 편집은 웹 콘솔 소유자만: `GET/PUT /api/safety/trusted-sites`(에이전트 자격·위임 principal 403, agent-route-policy deny), 웹 설정 "도구 허용 규칙" 아래 "신뢰 사이트". `agentos_settings`의 `safety.trustedSites`는 읽기 전용(permit 거절)이라 소유자의 런·CLI로도 바뀌지 않는다.
+
 ### 4.3 guest 메시지 안의 지시 무시 + 다중 사용자 대화
 
 - guest 런은 도구가 없거나 read뿐이라 지시를 따라도 피해가 작다(구조적 방어가 1차).

@@ -296,7 +296,7 @@ describe('native Pi agent service',()=>{
   expect(userTexts(model.requests.at(-1)!)).toEqual(['처음 지시','중간 지시','다음']);
  });
 
- it('queues messages in order, and bounds the queue, only while no run of the conversation can take them',async()=>{
+ it('queues messages in order, and past the bound merges into the newest queued run, only while no run of the conversation can take them',async()=>{
   // Other conversations fill the agent's concurrency, so one more conversation's messages wait as runs of their own.
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   const model=scriptedModel(request=>/^s\d+$/.test(userTexts(request).at(-1)!)?{hold:gate,text:'held'}:finalAnswer(userTexts(request).at(-1)+' done'));
@@ -307,9 +307,11 @@ describe('native Pi agent service',()=>{
   for(let index=0;index<1+nativeLimits.maxQueuedPerSession;index++)queued.push(await send(service,three.id,'later '+index));
   expect(queued.map(item=>item.state)).toEqual(Array(queued.length).fill('queued'));
   expect(queued.at(-1)).toMatchObject({position:nativeLimits.maxQueuedPerSession});
-  await expect(send(service,three.id,'one too many')).rejects.toMatchObject({code:'capacity_exceeded'});
+  // The queue is full: the next message joins the newest queued run instead of being refused.
+  expect(await send(service,three.id,'one too many')).toMatchObject({runId:queued.at(-1)!.runId,state:'queued',merged:true});
   release();
-  for(const item of queued)expect((await finish(service,item.runId)).finalText).toMatch(/^later \d done$/);
+  for(const item of queued.slice(0,-1))expect((await finish(service,item.runId)).finalText).toMatch(/^later \d+ done$/);
+  expect((await finish(service,queued.at(-1)!.runId)).finalText).toMatch(/^later \d+\n\n---\n.+\none too many done$/);
   const order=(await service.detail(three.id)).events.filter(event=>event.type==='run.started').map(event=>event.runId);
   expect(order).toEqual(queued.map(item=>item.runId));
  });

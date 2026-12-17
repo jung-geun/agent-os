@@ -1,0 +1,27 @@
+/* 작업 관리자 ↔ background collector (task-manager-prometheus.tsx). Kit colours (--mac-*) and the task manager's own (--tm-*). */
+.tmp-monitor{margin-top:16px;min-width:0}
+.tmp-panel code{font-size:12px;overflow-wrap:anywhere}
+.tmp-phase{font-weight:600}
+.tmp-phase[data-phase=running]{color:var(--tm-green,#1f6b49)}
+.tmp-phase[data-phase=error]{color:var(--mac-destructive)}
+.tmp-phase[data-phase=installing],.tmp-phase[data-phase=starting],.tmp-phase[data-phase=standby]{color:var(--tm-amber,#8a5a00)}
+.tmp-phase[data-phase=disabled],.tmp-phase[data-phase=unsupported]{color:var(--mac-secondary)}
+.tmp-targets{display:inline-flex;flex-wrap:wrap;gap:4px 10px;justify-content:flex-end}
+.tmp-targets span{white-space:nowrap}
+.tmp-targets span[data-health=up]{color:var(--tm-green,#1f6b49)}
+.tmp-targets span[data-health=down]{color:var(--mac-destructive)}
+.tmp-history,.tmp-charts{display:grid;gap:12px;min-width:0}
+.tmp-source,.tmp-controls{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;min-width:0}
+.tmp-source-status{color:var(--mac-secondary);font-size:12px;font-variant-numeric:tabular-nums}
+.tmp-query{display:grid;gap:8px;min-width:0}
+.tmp-query-form{display:flex;gap:8px;align-items:center;min-width:0}
+.tmp-query-form label{font-size:13px;font-weight:600;flex:none}
+.tmp-query-input{flex:1 1 auto;min-width:0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:5px 8px;border:1px solid var(--mac-separator,#c8c8cc);border-radius:6px;background:transparent;color:inherit}
+.tmp-query-input:focus-visible{outline:3px solid color-mix(in srgb,var(--mac-accent) 45%,transparent);outline-offset:1px}
+.tmp-help{margin:0;color:var(--mac-secondary);font-size:12px}
+@media (max-width:560px){
+ .tmp-source,.tmp-controls{display:grid;grid-template-columns:minmax(0,1fr)}
+ .tmp-controls>*,.tmp-source>*{max-width:100%;overflow-x:auto}
+ .tmp-query-form{flex-wrap:wrap}
+ .tmp-query-input{flex-basis:100%}
+}

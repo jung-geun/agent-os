@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.1.19] - 2026-12-17
+- **사람 개입이 바로 반영됨(Codex·Claude Code식 HITL).** 실행 중 사용자 메시지가 오면 다음 단계에서 바로 읽는다: `wait_agent`·`ask_wait`·`jobs wait`는 즉시 돌아오고(하위 에이전트·질문은 그대로 진행), 오래 걸리는 포그라운드 `exec`(유예 후)는 죽이지 않고 백그라운드 job으로 넘겨 계속 돌린다(결과는 나중에 자동으로 들어오거나 `jobs`로 확인). 하위 에이전트 게시물에서 직접 지시해도 같다. 채널 안내도 실제 상태로("진행 중인 명령을 백그라운드로 넘기고 메시지를 반영합니다"). `/stop`은 그대로 취소. 프롬프트에 긴 대기는 background로 하라는 한 줄.
+- **백그라운드 지표 수집기 (Prometheus + node_exporter)** (docs/metrics-collector.md). 설정 `metrics.prometheus.enabled`(기본 끔)를 켜면 리더 세대가 Prometheus 3.13.7(LTS)·node_exporter 1.13.1 공식 바이너리를 SHA-256 확인 뒤 `<home>/runtime/prometheus`에 설치하고 127.0.0.1에서만 실행. OS 지표 + AgentOS `/metrics`(별도 스크레이프 토큰, 0600 파일) + 자기 자신을 수집, 보관 15일·2 GB·GOMEMLIMIT 256 MiB 기본. 프로세스는 분리 실행·기록되어 무중단 업데이트의 새 세대가 재시작 없이 인수, `agentos down`이 정지. AgentOS `/metrics`에 host-sensors 값(GPU·전력·메모리 압력·메모리 구성)과 상위 프로세스(이름별 CPU·메모리 상위 10) 추가. 작업 관리자 모니터에 수집기 패널(켜기·상태·대상·저장소), 기록에 PromQL 차트(시스템·프로세스·AgentOS·수집기·자유 질의, 1h/6h/24h/7d); Prometheus가 없거나 응답하지 않으면 기존 내장 기록으로 대체. PromQL은 Control 프록시(소유자 전용, 에이전트 deny). 설정 `metrics.prometheus.{scrapeIntervalSec,retentionDays,maxMB,memoryLimitMB,ports}`.
+
 ## [0.1.18] - 2026-12-17
 - **오케스트레이터 O3 비용 표시·O4 정기 점검**(docs/orchestrators.md §15, 마이그레이션 0043 expand). 프로젝트(오케스트레이터+작업자) 비용을 오늘·이번 달·누계(30일 일지를 넘어 보관), API 환산과 API 키 실청구를 나눠 모델별·대화별로 웹 프로젝트 앱 상세, `project status`, 프로젝트 대화의 `/usage`, 메트릭 기록(`agentos_project_*`, 슬러그 라벨)에 표시. 상한 없음(D5), 선택 알림 `projects.costAlertUsd`(기본 끔). 정기 점검 `projects.checkMinutes`(기본 6시간, 프로젝트별 지정 가능): 리더 세대에서만, 변화 없음·진행 중·시간당 12회 초과면 모델 호출 없이 건너뜀, 실행은 자동화(system) 권한. 프로젝트 대기열 10·시간당 실행 12.
 - **`agentos status` 업데이트 줄**: 번들 설치는 `agentos update`의 마지막 결과(예: "마지막 업데이트: 0.1.12 → 0.1.17 성공")를 보여 준다. 예전 소스 설치 때의 업그레이드 제안 기록(옛 0039 'manual' 등)을 더는 보여 주지 않는다.

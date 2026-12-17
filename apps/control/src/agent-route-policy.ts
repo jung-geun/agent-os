@@ -68,6 +68,10 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/system/task-manager/launch','deny'],
  ['GET','/api/system/task-manager/launches','deny'],
  ['GET','/api/system/task-manager/events','deny'],
+ // Background collector (prometheus-service.ts): status and read-only PromQL, the human owner only.
+ ['GET','/api/system/task-manager/prometheus','deny'],
+ ['GET','/api/system/task-manager/prometheus/query_range','deny'],
+ ['GET','/api/system/task-manager/prometheus/query','deny'],
  ['GET','/api/docker/host','deny'],
  ['GET','/api/docker/host/containers/:id','deny'],
  ['GET','/api/docker/host/containers/:id/logs','deny'],
@@ -379,6 +383,9 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/tool-permissions','deny'],
  ['PUT','/api/tool-permissions/:id','deny'],
  ['DELETE','/api/tool-permissions/:id','deny'],
+ // Trusted sites lift the taint check: the owner's console only, never an agent.
+ ['GET','/api/safety/trusted-sites','deny'],
+ ['PUT','/api/safety/trusted-sites','deny'],
  ['GET','/api/native-agent/sessions/:id/export','deny'],
  ['POST','/api/native-agent/sessions/:id/messages','deny'],
  ['GET','/api/native-agent/sessions/:id/events','deny'],

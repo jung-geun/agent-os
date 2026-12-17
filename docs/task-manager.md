@@ -2,7 +2,9 @@
 
 The 작업 관리자 window replaces 리소스 모니터 under the same app id (`resource-monitor`) and path (`/system/metrics`), so saved
 windows, menu bar links and shared desktop documents keep working. The former monitor is embedded unchanged in the **모니터** tab
-(memory cleanup, Docker VM budget, sensors, public IP) and the recorded history in **기록**.
+(memory cleanup, Docker VM budget, sensors, public IP) and the recorded history in **기록**. The background collector (Prometheus +
+node_exporter, off by default) adds its panel to **모니터** and PromQL charts to **기록**, falling back to the built-in history when it is
+off or not answering — see [metrics-collector.md](metrics-collector.md).
 
 ## Tabs
 - **CPU · 메모리 · 디스크 · 네트워크**: the process table (name, % CPU, CPU time, threads, PID, user, state, start, parent PID, command

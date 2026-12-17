@@ -244,17 +244,20 @@ describe('projects steps O3/O4 with the agent',()=>{
   expect(await checkRuns(project.sessionId)).toHaveLength(2);
  },60000);
 
- it('holds 10 runs in a project queue (a conversation keeps 5) and records workers\' results past the hourly most',async()=>{
+ it('holds 10 runs in a project queue (a conversation keeps 20), merges past them, and records workers\' results past the hourly most',async()=>{
   const project=await create('queue');
   const {held,release}=gate();
   handler=()=>({hold:held,text:'끝'});
   const first=await service.submit(project.sessionId,{message:'첫 작업',idempotencyKey:'q0'},owner);
   for(let n=1;n<=10;n++)await service.submit(project.sessionId,{message:'작업 '+n,idempotencyKey:'q'+n},{kind:'discord',userId:'m',manager:false});
-  await expect(service.submit(project.sessionId,{message:'작업 11',idempotencyKey:'q11'},{kind:'discord',userId:'m',manager:false})).rejects.toThrow(/프로젝트의 대기열\(10개\)/);
+  // Full: the 11th joins the newest queued run (same requester); an owner's message may not join a member's queued run, so it is refused.
+  expect(await service.submit(project.sessionId,{message:'작업 11',idempotencyKey:'q11'},{kind:'discord',userId:'m',manager:false})).toMatchObject({merged:true,state:'queued'});
+  await expect(service.submit(project.sessionId,{message:'작업 12',idempotencyKey:'q12'},{kind:'discord',userId:'m2',manager:false,guest:true})).rejects.toThrow(/프로젝트의 대기열\(10개\)/);
   const plain=(await service.createSession({title:'일반'})).id;
   await service.submit(plain,{message:'첫',idempotencyKey:'p0'},owner);
-  for(let n=1;n<=5;n++)await service.submit(plain,{message:'일 '+n,idempotencyKey:'p'+n},{kind:'discord',userId:'m',manager:false});
-  await expect(service.submit(plain,{message:'일 6',idempotencyKey:'p6'},{kind:'discord',userId:'m',manager:false})).rejects.toThrow(/이 대화의 대기열이 가득/);
+  for(let n=1;n<=20;n++)await service.submit(plain,{message:'일 '+n,idempotencyKey:'p'+n},{kind:'discord',userId:'m',manager:false});
+  expect(await service.submit(plain,{message:'일 21',idempotencyKey:'p21'},{kind:'discord',userId:'m',manager:false})).toMatchObject({merged:true});
+  await expect(service.submit(plain,{message:'일 22',idempotencyKey:'p22'},{kind:'discord',userId:'g',manager:false,guest:true})).rejects.toThrow(/이 대화의 대기열\(20개\)이 가득/);
   for(const row of await f.db.sql`SELECT id FROM native_runs WHERE state IN ('queued','running')`)await service.cancel(String(row.id));
   release();await finish(first.runId).catch(()=>undefined);
  },60000);

@@ -1,5 +1,5 @@
 import {NativeQuestion,NativeTodoList,nativeTerminalStates,type NativeEvent,type NativeRun,type NativeRunState,type NativeSessionDetail,type NativeTodo} from '@agent-os/contracts/native-agent';
-import {shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
+import {handoffNotice,shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
 import {clip,painter,wrap,type Paint} from './text.ts';
 
 /*
@@ -78,6 +78,8 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
   case 'run.compaction_failed':run.items.push({kind:'notice',text:'🗜 컨텍스트 압축 실패: '+str(p.reason),tone:'warn'});break;
   case 'run.retry':run.streaming='';run.items.push({kind:'notice',text:'🔁 다시 시도합니다'+(str(p.reason)?': '+str(p.reason):''),tone:'warn'});break;
   case 'session.titled':model.title=str(p.title)||model.title;break;
+  // A command moved to a background job because a message arrived (native-async.ts): said where it happened, as in the web chat.
+  case 'run.job':if(p.handedOff===true&&p.state==='running'&&str(p.jobId))run.items.push({kind:'notice',text:handoffNotice(str(p.label)||'명령',str(p.jobId)),tone:'muted'});break;
   case 'run.finished':{
    closeThinking(run);run.streaming='';
    const state=str(p.state) as NativeRunState;

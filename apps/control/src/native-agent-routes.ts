@@ -10,7 +10,7 @@ import {exportConversation,exportFormats} from './native-export.ts';
 import {NativeDashboardService} from './native-dashboard.ts';
 import {NativeStatusbarService} from './native-statusbar.ts';
 import {requestHeaders} from './settings.ts';
-import {safety} from './safety-runtime.ts';
+import {parseTrustedSites,safety,trustedSiteLimits} from './safety-runtime.ts';
 
 const Id=z.object({id:z.uuid()});
 const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
@@ -40,6 +40,19 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.post('/api/tool-permissions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.toolRules.add(request.body,'소유자 (설정)'));});
  app.put('/api/tool-permissions/:id',async request=>{await owner(request,true);return agent.toolRules.update(RuleId.parse(request.params).id,request.body);});
  app.delete('/api/tool-permissions/:id',async request=>{await owner(request,true);return agent.toolRules.remove(RuleId.parse(request.params).id);});
+ // Trusted sites (safety-runtime.ts trustedSites): what web_fetch reads from them over https does not taint a run. The owner's alone, in
+ // the web console: agent credentials and delegated principals are refused here (owner) and the agentos_settings row is read-only.
+ const trustedView=async()=>{await safety.ready();return {sites:safety.state().trustedSites,max:trustedSiteLimits.max};};
+ app.get('/api/safety/trusted-sites',async request=>{await owner(request);return trustedView();});
+ app.put('/api/safety/trusted-sites',async request=>{
+  await owner(request,true);
+  const sites=parseTrustedSites(z.object({sites:z.array(z.string().max(300)).max(trustedSiteLimits.max*2)}).strict().parse(request.body).sites);
+  await safety.ready();
+  const old=safety.state().trustedSites;
+  await safety.update(state=>({...state,trustedSites:sites}));
+  await agent.options.audit('safety.trusted_sites',{actor:'웹 콘솔 소유자',old,new:sites});
+  return trustedView();
+ });
  app.put('/api/native-agent/config',async request=>{await owner(request,true);return agent.updateConfig(request.body);});
  // The default model's failover chain as runs would use it now (native-failover.ts), for the settings preview.
  app.get('/api/native-agent/fallbacks',async request=>{await owner(request);return agent.fallbackChain();});

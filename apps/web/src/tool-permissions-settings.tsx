@@ -3,6 +3,7 @@ import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {ProjectList} from '@agent-os/contracts/projects';
 import {parseToolRuleText,toolRuleScopeLabels,toolRuleText,type ToolRule,type ToolRuleEffect,type ToolRuleList,type ToolRuleScope} from '@agent-os/contracts/tool-permissions';
 import {api} from './api.ts';
+import {TrustedSitesSettings} from './trusted-sites-settings.tsx';
 import './tool-permissions-settings.css';
 
 /*
@@ -177,5 +178,6 @@ export function ToolPermissionsSettings(){
    ?<ul className="tool-rules-list" aria-label={'규칙 '+rules.length+'개'}>{rules.map(rule=><RuleRow key={rule.id} rule={rule}/>)}</ul>
    :<p className="tool-rules-empty">{list.data.rules.length?'검색에 맞는 규칙이 없습니다.':'아직 규칙이 없습니다. 확인 카드에서 항상 허용을 고르거나 규칙 추가로 만드세요.'}</p>)}
   <p className="tool-rules-hint">채팅에서는 <code>/permissions</code>로 목록을 보고 <code>/permissions rm &lt;id&gt;</code>로 지웁니다. CLI: <code>agentos permissions list|add|rm</code>.</p>
+  <TrustedSitesSettings/>
  </section>;
 }

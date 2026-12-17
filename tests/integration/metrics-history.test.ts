@@ -191,6 +191,8 @@ describe('recording service',()=>{
    system:async()=>({sampledAt:1,reportedAt:1,host:{platform:'darwin',architecture:'arm64',uptimeSeconds:1,publicIp:null,cpu:{logicalCores:8,usagePercent:10,userPercent:5,systemPercent:5,loadAverage:[1,1,1]},memory:{totalBytes:100,freeBytes:40},memoryPressure:'warning',processes:null,disk:{totalBytes:100,availableBytes:25,availableImportantBytes:null},gpu:null,network:{receivedBytesPerSecond:5,sentBytesPerSecond:7,interfaceCount:1},power:null},control:{rssBytes:1,uptimeSeconds:1},compute:null,issues:[]} as never),
    processes:()=>({rows:[{pid:process.pid,name:'node',cpuPercent:12,rssBytes:500,cpuTimeSeconds:1,threadCount:1,user:null,disk:null,network:null,diskTotals:null,networkTotals:null}],omittedCount:0}),
   };
+  // Host families come from the shared /metrics collector (metrics-export.ts), which reads `system` from the sources.
+  base.system=async()=>(await extras.system())!;
   const result=await collectHistoryFamilies(base,extras,newHistoryMemory(),T0);
   const names=result.map(f=>f.name);
   expect(names).not.toContain('agentos_runs_total');expect(names).not.toContain('agentos_build_info');

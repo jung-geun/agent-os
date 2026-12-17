@@ -189,12 +189,13 @@ export type NativeRun=z.infer<typeof NativeRun>;
  * current reasoning, `final` closes it, `redacted` (with empty text) means the provider kept it hidden (encrypted, redacted, no summary).
  * It is never part of a final answer and never goes back into the model's context.
  */
-export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected']);
+export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged']);
 /**
  * `run.question`: a question asked with ask_user wait:false (the run goes on) changed state: payload `askId`, `state` ("asked" with
  * `toolCallId` and `ask`; "answered" with `delivered` "run" (put into the working run) or "next" (started the next run); "refused"
  * when someone who may not answer it sent the answer). `run.job`: a background tool call (background:true) changed state: payload
- * `jobId`, `tool`, `label`, `toolCallId`, `state` (running, succeeded, failed, cancelled), `durationMs` once it ended.
+ * `jobId`, `tool`, `label`, `toolCallId`, `state` (running, succeeded, failed, cancelled), `durationMs` once it ended; `handedOff`
+ * when it is a foreground command that moved to the background because a user message arrived (native-async.ts Attention).
  */
 /** `safety.*` (docs/guest-safety.md §5.3): a tool refused by the run policy, a confirmation asked after untrusted input, output the guard masked, a message that looks like an injection. Rule ids and counts only, never the original text. */
 /** `run.failover`: a run moved to the next model of its fallback chain (payload from/to model, kind, reason and the notice `text`). */
@@ -419,7 +420,14 @@ export type NativeTier=z.infer<typeof NativeTier>;
 export const NativeSessionCreate=z.object({title:z.string().trim().min(1).max(200).optional()}).strict();
 export const NativeMessage=z.object({message:z.string().trim().min(1).max(32000),idempotencyKey:z.string().min(1).max(200)}).strict();
 /** `steered`: the message went into the run already working (its `runId`) instead of starting a run of its own. */
-export const NativeAccepted=z.object({runId:z.uuid(),state:NativeRunState,position:z.number().int().nonnegative(),steered:z.boolean().optional()}).strict();
+/** One conversation's queue (`agent.maxQueuedPerSession`): its bounds and default, and how long a prompt merged messages may make. */
+export const nativeQueueLimits={min:1,max:50,default:20,maxPromptChars:32000} as const;
+/**
+ * `merged`: the conversation's queue was full, so the message was appended to its newest queued (not yet started) run instead of
+ * queuing a run of its own (`run.merged` event: payload `text`, `key`, `hash`, `previousHash`, optional `attachments`, `sender`,
+ * `origin`, `requester`). The caller can say "앞서 대기 중인 메시지에 합쳤습니다".
+ */
+export const NativeAccepted=z.object({runId:z.uuid(),state:NativeRunState,position:z.number().int().nonnegative(),steered:z.boolean().optional(),merged:z.boolean().optional()}).strict();
 export type NativeAccepted=z.infer<typeof NativeAccepted>;
 /** A main session's detail also carries its sub-sessions' runs and events, so the conversation shows what each child did. */
 export const NativeSessionDetail=z.object({session:NativeSession,runs:z.array(NativeRun),events:z.array(NativeEvent),lastSeq:z.number().int().nonnegative(),truncated:z.boolean()}).strict();

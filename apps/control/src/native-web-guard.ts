@@ -54,6 +54,10 @@ export interface GuardOptions {
  headers?:Record<string,string>;
  method?:'GET'|'POST';
  body?:string;
+ /** Tests only: the address a fixture hostname resolves to (it is still checked, see allowAddress). */
+ resolveHost?:(hostname:string)=>string|undefined;
+ /** Tests only: an extra CA certificate (PEM) for an https fixture server. */
+ ca?:string;
 }
 export interface GuardedResponse {
  url:string;
@@ -63,11 +67,13 @@ export interface GuardedResponse {
  /** The body was cut at maxBytes. */
  truncated:boolean;
  redirects:number;
+ /** Every URL requested, the first one through each redirect to the final one (`url`). */
+ chain:string[];
 }
 const denied=(message:string)=>new AppError('forbidden',message,403);
 
 function resolveSafe(hostname:string,options:GuardOptions):Promise<{address:string;family:4|6}>{
- const host=hostname.replace(/^\[|\]$/g,'');
+ const host=options.resolveHost?.(hostname)??hostname.replace(/^\[|\]$/g,'');
  const permitted=(address:string)=>!isBlockedAddress(address)||options.allowAddress?.(address)===true;
  const literal=isIP(host);
  if(literal){
@@ -95,7 +101,7 @@ function once(url:URL,options:GuardOptions,deadline:number):Promise<{status:numb
     if((lookupOptions as {all?:boolean}|undefined)?.all)(callback as (error:null,addresses:{address:string;family:number}[])=>void)(null,[{address:target.address,family:target.family}]);
     else (callback as (error:null,address:string,family:number)=>void)(null,target.address,target.family);
    },
-   ...url.protocol==='https:'?{servername:isIP(url.hostname.replace(/^\[|\]$/g,''))?undefined:url.hostname}:{},
+   ...url.protocol==='https:'?{servername:isIP(url.hostname.replace(/^\[|\]$/g,''))?undefined:url.hostname,...options.ca?{ca:options.ca}:{}}:{},
   },response=>{
    const chunks:Buffer[]=[];let size=0,truncated=false;
    response.on('data',(chunk:Buffer)=>{
@@ -129,6 +135,7 @@ export function parseWebUrl(raw:string):URL{
 /** GET (or POST) a public web address with SSRF protection, redirects followed by hand. */
 export async function guardedFetch(raw:string,options:GuardOptions={}):Promise<GuardedResponse>{
  let url=parseWebUrl(raw);
+ const chain=[url.href];
  const deadline=Date.now()+(options.timeoutMs??webLimits.timeoutMs),maxRedirects=options.maxRedirects??webLimits.maxRedirects;
  for(let hops=0;;hops++){
   const response=await once(url,options,deadline);
@@ -137,9 +144,10 @@ export async function guardedFetch(raw:string,options:GuardOptions={}):Promise<G
    if(hops>=maxRedirects)throw new AppError('invalid_input','리다이렉트가 너무 많습니다 (최대 '+maxRedirects+'번).',422);
    // The next hop is validated like the first one: scheme, credentials, then DNS and address in once().
    url=parseWebUrl(new URL(location,url).href);
+   chain.push(url.href);
    if(response.status===303||(response.status===301||response.status===302)&&options.method==='POST'){options={...options,method:'GET'};delete options.body;}
    continue;
   }
-  return {url:url.href,status:response.status,headers:response.headers,body:response.body,truncated:response.truncated,redirects:hops};
+  return {url:url.href,status:response.status,headers:response.headers,body:response.body,truncated:response.truncated,redirects:hops,chain};
  }
 }

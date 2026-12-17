@@ -12,9 +12,9 @@ export type HistoryRange='1h'|'6h'|'24h'|'7d'|'30d'|'90d';
 export const historyRanges:{key:HistoryRange;label:string;seconds:number}[]=[{key:'1h',label:'1시간',seconds:3600},{key:'6h',label:'6시간',seconds:6*3600},{key:'24h',label:'24시간',seconds:86400},{key:'7d',label:'7일',seconds:7*86400},{key:'30d',label:'30일',seconds:30*86400},{key:'90d',label:'90일',seconds:90*86400}];
 type Group='system'|'tokens'|'agents'|'tools';
 const groups:{key:Group;label:string}[]=[{key:'system',label:'시스템'},{key:'tokens',label:'토큰·비용'},{key:'agents',label:'에이전트 활동'},{key:'tools',label:'도구'}];
-type Unit='percent'|'bytes'|'bytesPerSecond'|'count'|'perMinute'|'perHour'|'usd'|'seconds'|'watts'|'load';
-interface LineDef {expr:string;agg?:'avg'|'max'|'sum'|'rate';by?:string[];scale?:number;label?:string;labelKey?:string;/** Divide by this series (same agg and grouping), e.g. a latency sum by its count. */over?:string;top?:number}
-interface ChartDef {id:string;title:string;unit:Unit;lines:LineDef[];fixedMax?:number;note?:string}
+export type Unit='percent'|'bytes'|'bytesPerSecond'|'count'|'perMinute'|'perHour'|'usd'|'seconds'|'watts'|'load'|'celsius';
+export interface LineDef {expr:string;agg?:'avg'|'max'|'sum'|'rate';by?:string[];scale?:number;label?:string;labelKey?:string;/** Divide by this series (same agg and grouping), e.g. a latency sum by its count. */over?:string;top?:number}
+export interface ChartDef {id:string;title:string;unit:Unit;lines:LineDef[];fixedMax?:number;note?:string}
 const perMinute=60,perHour=3600;
 const charts:Record<Group,ChartDef[]>={
  system:[
@@ -57,7 +57,7 @@ interface QueryResponse {from:number;to:number;results:{expr:string;step:number;
 interface HistoryStatus {enabled:boolean;path:string;sizeBytes:number;series:number;samples:number;lastRecordAt:number|null;lastError:string|null;intervalSec:number;maxMB:number}
 export interface Line {key:string;label:string;points:[number,number][]}
 
-const palette=['#2368ad','#2f8a64','#d08a1e','#6b4fb0','#c24e68','#258c83','#8a6d3b','#5b6f82'];
+export const palette=['#2368ad','#2f8a64','#d08a1e','#6b4fb0','#c24e68','#258c83','#8a6d3b','#5b6f82'];
 const numberFormat=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),smallFormat=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:3});
 export function formatValue(unit:Unit,value:number):string{
  switch(unit){
@@ -67,6 +67,7 @@ export function formatValue(unit:Unit,value:number):string{
   case 'usd':return '$'+(Math.abs(value)<1?smallFormat.format(value):numberFormat.format(value));
   case 'seconds':return value<1?Math.round(value*1000)+'ms':numberFormat.format(value)+'초';
   case 'watts':return numberFormat.format(value)+' W';
+  case 'celsius':return numberFormat.format(value)+'°C';
   case 'perMinute':return numberFormat.format(value)+'/분';
   case 'perHour':return numberFormat.format(value)+'/시간';
   case 'load':return smallFormat.format(value);
@@ -99,7 +100,7 @@ export function toLines(line:LineDef,main:QuerySeries[],over?:QuerySeries[]):Lin
  return lines;
 }
 
-function ChartPlot({def,lines,from,to,stepMs,rangeSeconds}:{def:ChartDef;lines:Line[];from:number;to:number;stepMs:number;rangeSeconds:number}){
+export function ChartPlot({def,lines,from,to,stepMs,rangeSeconds}:{def:Pick<ChartDef,'title'|'unit'|'fixedMax'>;lines:Line[];from:number;to:number;stepMs:number;rangeSeconds:number}){
  const [hover,setHover]=useState<number|null>(null);
  const width=600,height=150;
  const peak=Math.max(def.fixedMax??0,...lines.flatMap(line=>line.points.map(point=>point[1])));

@@ -4,7 +4,7 @@ import {compactionEntry,compactionFailureNotice,compactionLiveLine} from '@agent
 import {clipFenced,discordTables} from './discord-tables.ts';
 import {subAgentName,taskTitle} from './native-title.ts';
 import {applyRunStatus,newRunStatus,runModelBrief,runStatusLine,type RunStatus,type RunStatusContext} from '@agent-os/contracts/native-run-status';
-import {shortDuration,thinkingHidden,thinkingTail,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
+import {handoffNotice,shortDuration,thinkingHidden,thinkingTail,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
 
 /**
  * Live rendering of a native run in Discord: one message per agent that is edited as the run streams, showing its todo list,
@@ -46,6 +46,8 @@ const plain=(value:string)=>value.replace(/[`*_~|>#\\[\]]/g,match=>'\\'+match);
  */
 export type ActivityStep=
  |{kind:'say';text:string}
+ /** A line AgentOS adds: a command moved to a background job because a message arrived (handoffNotice). */
+ |{kind:'note';text:string}
  |{kind:'think';text:string;hidden:boolean;open:boolean}
  |{kind:'tool';id:string;name:string;input:unknown;group:number;startedAt:number;state:'running'|'done'|'failed';durationMs?:number;outcome?:string};
 /** Steps a fold keeps (older ones are only counted), and how much of a reasoning it keeps: its end, which is what is shown. */
@@ -131,6 +133,10 @@ export class RunFold {
     step.outcome=toolOutcome(step.name,payload.summary,payload.isError===true,payload.exitCode);
     break;
    }
+   case 'run.job':
+    // A foreground command moved to the background when a message arrived (native-async.ts): said where the run is now.
+    if(payload.handedOff===true&&payload.state==='running'&&typeof payload.jobId==='string')this.#push({kind:'note',text:handoffNotice(typeof payload.label==='string'?payload.label:'명령',payload.jobId)});
+    break;
    case 'run.finished':this.#closeThinking();break;
    default:break;
   }
@@ -397,6 +403,7 @@ export function renderActivity(fold:RunFold,budget:number,options:LiveOptions={}
   shown.forEach((step,index)=>{
    if(step.kind==='say')lines.push(activityIcons.say+' '+plain(clip(oneLine(step.text),index===shown.length-1?200:120)));
    else if(step.kind==='think')lines.push(thinkingLine(step,index===lastThink));
+   else if(step.kind==='note')lines.push('-# '+plain(clip(oneLine(step.text),200)));
    else{
     const group=steps.filter((item):item is ActivityStep&{kind:'tool'}=>item.kind==='tool'&&item.group===step.group);
     if(group.length<2){lines.push(toolActivity(step,now,options));return;}

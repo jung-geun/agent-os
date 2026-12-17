@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {NativeAttachment,NativeEvent,NativeRunState,NativeSessionDetail,NativeToolSources,NativeWorktreeInfo,nativeTerminalStates,type NativeRun} from '@agent-os/contracts/native-agent';
 import {NativeCompactionFailure,NativeCompactionRecord} from '@agent-os/contracts/native-compaction';
+import {handoffNotice} from '@agent-os/contracts/native-activity';
 
 const count=z.number().int().nonnegative();
 const text=z.object({text:z.string()});
@@ -155,7 +156,7 @@ export type TimelineStep=TextStep|ToolStep|OwnerStep|CompactionStep|ThinkingStep
 /** A question asked with ask_user wait:false: waiting while nobody answered, then where its answer went ("run": into the working run, "next": it started the next run). */
 export interface AsyncAskView {askId:string;state:'waiting'|'answered';delivered?:'run'|'next';refused?:number}
 /** A tool call made with background:true, as its newest `run.job` said. */
-export interface JobView {jobId:string;tool:string;label:string;state:'running'|'succeeded'|'failed'|'cancelled';startedAt:string;durationMs?:number;summary?:string;runId:string}
+export interface JobView {jobId:string;tool:string;label:string;state:'running'|'succeeded'|'failed'|'cancelled';startedAt:string;durationMs?:number;summary?:string;runId:string;/** A command that moved here from the foreground because a message arrived (native-async.ts). */handedOff?:boolean}
 export interface RunView {
  run:NativeRun;
  /** What the agent said and did, in order. */
@@ -262,7 +263,10 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     const jobId=textOf(event.payload.jobId,40),state=event.payload.state;
     if(!jobId||!(state==='running'||state==='succeeded'||state==='failed'||state==='cancelled'))break;
     const jobs=fold.jobs??=new Map(),before=jobs.get(jobId),durationMs=countOf(event.payload.durationMs),summary=textOf(event.payload.summary,400);
-    jobs.set(jobId,{jobId,runId:event.runId,tool:textOf(event.payload.tool,60)??before?.tool??'tool',label:textOf(event.payload.label,200)??before?.label??'',state,startedAt:before?.startedAt??event.at,...durationMs!==undefined?{durationMs}:{},...summary?{summary}:{}});
+    const handedOff=event.payload.handedOff===true||before?.handedOff===true;
+    jobs.set(jobId,{jobId,runId:event.runId,tool:textOf(event.payload.tool,60)??before?.tool??'tool',label:textOf(event.payload.label,200)??before?.label??'',state,startedAt:before?.startedAt??event.at,...durationMs!==undefined?{durationMs}:{},...summary?{summary}:{},...handedOff?{handedOff}:{}});
+    // Said in the conversation where it happened: the run moved its command aside to read the message that just arrived.
+    if(handedOff&&!before&&state==='running')fold.timeline.push({kind:'notice',id:'handoff-'+event.seq,text:handoffNotice(textOf(event.payload.label,200)??'명령',jobId),at:event.at});
     break;
    }
    case 'run.worktree':{

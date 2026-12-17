@@ -4,7 +4,7 @@ import type {TaskNetwork,TaskProcess,TaskProcessDetail,TaskProcessList,TaskResou
 import {api} from './api.ts';
 import {useSystemMetrics} from './system-metrics-query.tsx';
 import {ResourceMonitorView} from './system-metrics.tsx';
-import {MetricsHistory} from './metrics-history.tsx';
+import {CollectorPanel,TaskManagerHistory} from './task-manager-prometheus.tsx';
 import {pendingMetricTab} from './system-metrics-tabs.ts';
 import {memoryPressureLabel,metricSampleFresh} from './system-metrics-state.ts';
 import {NetworkGraph,PercentGraph,StackedPercentGraph} from './metric-charts.tsx';
@@ -18,7 +18,8 @@ import './usage-stats.css';
 /*
  * 작업 관리자 (replaces 리소스 모니터 under the same app id and /system/metrics path): a kit window (mac-app/) — the sidebar lists the
  * views, the toolbar holds stop/signal, info, launch, history, pause and search, the process table (list or tree) sits in the content with
- * the process inspector at the right, and per-tab summary graphs below. 모니터 embeds the former resource monitor (memory cleanup, Docker VM budget, sensors, public IP); 기록 the recorded history.
+ * the process inspector at the right, and per-tab summary graphs below. 모니터 embeds the former resource monitor (memory cleanup, Docker VM budget, sensors, public IP)
+ * and the background collector's state; 기록 charts Prometheus (task-manager-prometheus.tsx) or, without it, the built-in recorded history.
  */
 const tabRequestEvent='agent-os:resource-monitor-tab';
 type Column={key:string;label:string;text?:boolean;fill?:boolean;render:(row:TaskProcess)=>ReactNode};
@@ -246,8 +247,8 @@ export function TaskManagerPage(){
     </>}
     {tab==='gpu'&&<Summary tab="gpu" resources={resources.data} diskRates={diskRates} netRates={netRates}/>}
     {tab==='connections'&&<NetworkConnections data={network.data} error={network.error} search={search} onSelectPid={selectPid}/>}
-    {visited.has('monitor')&&<div hidden={tab!=='monitor'}><ResourceMonitorView embedded/></div>}
-    {visited.has('history')&&<div hidden={tab!=='history'}><MetricsHistory/></div>}
+    {visited.has('monitor')&&<div hidden={tab!=='monitor'}><ResourceMonitorView embedded/><div className="tmp-monitor"><CollectorPanel/></div></div>}
+    {visited.has('history')&&<div hidden={tab!=='history'}><TaskManagerHistory/></div>}
    </div>
    {signalTarget&&<SignalDialog process={signalTarget} onClose={()=>setSignalTarget(null)} onDone={done}/>}
    {dialog==='launch'&&<LaunchDialog onClose={()=>setDialog(null)} onSelectPid={selectPid}/>}

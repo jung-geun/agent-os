@@ -63,18 +63,20 @@ function flatten(views:readonly RunView[]):RunView[]{return views.flatMap(view=>
  * accepted; anything else may have reached the agent, so sending the same text again reuses its request key.
  */
 function useSender(sessionId:string|null,onSent:(sessionId:string)=>void){
- const [sending,setSending]=useState(false),[error,setError]=useState(''),[uncertain,setUncertain]=useState(false);
+ const [sending,setSending]=useState(false),[error,setError]=useState(''),[uncertain,setUncertain]=useState(false),[notice,setNotice]=useState('');
  const attempt=useRef<{message:string;key:string;sessionId:string|null;ids:readonly string[]}|null>(null);
  // A different session is a different request: a retry key never carries over.
- useEffect(()=>{attempt.current=null;setError('');setUncertain(false);},[sessionId]);
+ useEffect(()=>{attempt.current=null;setError('');setUncertain(false);setNotice('');},[sessionId]);
  const send=async(message:string,ids:readonly string[]=[]):Promise<boolean>=>{
   const same=attempt.current?.message===message&&attempt.current.ids.length===ids.length&&attempt.current.ids.every((id,index)=>id===ids[index]);
   const next=same?attempt.current!:{message,key:crypto.randomUUID(),sessionId,ids};
-  attempt.current=next;setSending(true);setError('');setUncertain(false);
+  attempt.current=next;setSending(true);setError('');setUncertain(false);setNotice('');
   try{
    if(!next.sessionId)next.sessionId=NativeSession.parse(await api('/api/native-agent/sessions',{title:sessionTitle(message||'첨부')})).id;
    // Pictures and files were uploaded when they were added; the message carries their ids, so a retry sends the same ones.
-   await api('/api/native-agent/sessions/'+encodeURIComponent(next.sessionId)+'/messages',{message,idempotencyKey:next.key,...next.ids.length?{attachmentIds:next.ids}:{}});
+   const accepted=await api<{merged?:boolean}|null>('/api/native-agent/sessions/'+encodeURIComponent(next.sessionId)+'/messages',{message,idempotencyKey:next.key,...next.ids.length?{attachmentIds:next.ids}:{}});
+   // The conversation's queue was full: the message was appended to the newest one still waiting (NativeAccepted.merged).
+   if(accepted?.merged)setNotice('대기열이 가득 차서 앞서 대기 중인 메시지에 합쳤습니다. 그 메시지와 함께 한 번에 처리합니다.');
    attempt.current=null;onSent(next.sessionId);
    return true;
   }catch(reason){
@@ -83,7 +85,7 @@ function useSender(sessionId:string|null,onSent:(sessionId:string)=>void){
    return false;
   }finally{setSending(false);}
  };
- return {send,sending,error,uncertain};
+ return {send,sending,error,uncertain,notice};
 }
 type Sender=ReturnType<typeof useSender>;
 
@@ -353,7 +355,7 @@ export function SideAnswerCard({card,onClose}:{card:SideCard;onClose:()=>void}){
 }
 
 function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,onNew,onModelPicker,onLiveSession}:{sessionId:string|null;busy:boolean;blocked:boolean;draft:string;onDraft:Dispatch<SetStateAction<string>>;sender:Sender;waiting:boolean;controls:ReactNode;/** `/new [title]`: opens a new conversation. */onNew:(title:string)=>void;/** Opens the model picker; false when it cannot (then `/model` is answered as text). */onModelPicker?:()=>boolean;/** The live voice mode started this conversation. */onLiveSession?:(sessionId:string)=>void}){
- const {sending,error,uncertain}=sender,field=useRef<HTMLTextAreaElement>(null),picker=useRef<HTMLInputElement>(null),list=useId(),cache=useQueryClient(),pictures=useAttachments(),formRef=useRef<HTMLFormElement>(null),dropZone=useDropZone(formRef,pictures.add),recorder=useRecorder(file=>pictures.add([file]));
+ const {sending,error,uncertain,notice}=sender,field=useRef<HTMLTextAreaElement>(null),picker=useRef<HTMLInputElement>(null),list=useId(),cache=useQueryClient(),pictures=useAttachments(),formRef=useRef<HTMLFormElement>(null),dropZone=useDropZone(formRef,pictures.add),recorder=useRecorder(file=>pictures.add([file]));
  // The voice call of an empty composer (voice-call.tsx): a conversation it starts opens here like a typed first message.
  const call=useVoiceCall({sessionId,onSession:id=>onLiveSession?.(id)});
  // A new conversation starts without the attachments picked for another one.
@@ -412,6 +414,7 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
   {dropZone}
   {side.card&&<SideAnswerCard card={side.card} onClose={()=>{side.close();field.current?.focus();}}/>}
   {error&&<p role="alert" className="chat-error">{error}{uncertain&&' 수락 여부를 확인하지 못했습니다. 위 기록에 이미 있는지 확인한 뒤, 없을 때만 다시 보내세요(같은 요청 키를 씁니다).'}</p>}
+  {!error&&notice&&<p role="status" className="chat-call-note">{notice}</p>}
   <RecordingBar recorder={recorder}/>
   <AttachmentTray attach={pictures} disabled={sending} returnFocus={()=>field.current?.focus()}/>
   {suggestions.length>0&&<ul id={list} role="listbox" className="chat-commands" aria-label="명령어">

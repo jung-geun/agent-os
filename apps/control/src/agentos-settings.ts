@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {packageUpdateSettingRows} from './package-update.ts';
 import {AppError} from '@agent-os/contracts';
-import {NativeConfig,NativeDiscordChannel,NativeEffortSetting,type NativeDiscordStatus,type NativeRequester,type NativeStatus} from '@agent-os/contracts/native-agent';
+import {nativeQueueLimits,NativeConfig,NativeDiscordChannel,NativeEffortSetting,type NativeDiscordStatus,type NativeRequester,type NativeStatus} from '@agent-os/contracts/native-agent';
 import {compactAtRange} from '@agent-os/contracts/native-context';
 import {maxFallbacks,type NativeFallbacks} from '@agent-os/contracts/native-failover';
 import {ownerReviewedActions,type AutomationAction} from '@agent-os/contracts/automation';
@@ -14,6 +14,7 @@ import {remoteAccessSettingRows,type PublicOriginStore} from './remote-access-se
 import {balancerSettingRows,type BalancerSettingsHost} from './native-account-balancer.ts';
 import {metricsSettingRows} from './metrics-export.ts';
 import {metricsHistorySettingRows} from './metrics-history.ts';
+import {collectorHooks,prometheusSettingRows} from './prometheus-service.ts';
 import {workshopSettingRows} from './skill-workshop.ts';
 import {dreamSettingRows} from './agent-vault-dream.ts';
 import {nextInputSettingRows} from './next-input.ts';
@@ -64,6 +65,9 @@ export interface AgentOSSettingsDeps {
   updateConfig(input:unknown):Promise<unknown>;
   turnLimit():{turns:number;unlimited:boolean};
   setTurnLimit(input:{turns?:number;unlimited?:boolean}):Promise<unknown>;
+  /** One conversation's queue (`agent.maxQueuedPerSession`); absent in older wiring and tests. */
+  queueLimit?():number;
+  setQueueLimit?(value:number):Promise<unknown>;
   getSession(id:string):Promise<{channel:string;externalRef?:string|null}>;
   options:{models:{connections():Promise<{items:{id:string;label?:string;status:string;models:{id:string;name?:string}[]}[]}>;models(connectionId:string):Promise<{items:{id:string}[]}>}};
   /** Account balancing over the subscriptions of a provider (native-account-balancer.ts): `models.balancer`, `models.accountWeights`. */
@@ -270,6 +274,11 @@ export class AgentOSSettings {
    {key:'turns.turns',group:'작업 구간(체크포인트)',description:'메인 작업이 계속할지 묻기 전까지의 모델 호출 수.',values:'10 ~ 280',who:'manager',read:async()=>agent.turnLimit().turns,parse:input=>int(input,10,280),write:async value=>{await agent.setTurnLimit({turns:value as number});}},
    {key:'turns.unlimited',group:'작업 구간(체크포인트)',description:'턴·시간 체크포인트 끄기 (토큰 한도 가까이에서만 묻습니다).',values:'true | false',who:'manager',read:async()=>agent.turnLimit().unlimited,parse:bool,write:async value=>{await agent.setTurnLimit({unlimited:value as boolean});}},
   ];
+  if(agent.queueLimit&&agent.setQueueLimit){
+   const {queueLimit,setQueueLimit}={queueLimit:agent.queueLimit.bind(agent),setQueueLimit:agent.setQueueLimit.bind(agent)};
+   list.push({key:'agent.maxQueuedPerSession',group:'에이전트',description:'한 대화에서 따로 기다릴 수 있는 메시지 수(실행 중인 작업 제외). 가득 차면 새 메시지는 가장 마지막에 대기 중인 메시지에 이어 붙고, 합칠 수 없을 때만 거절합니다. 프로젝트 대화는 프로젝트 한도를 따릅니다. 다음 메시지부터 적용.',values:nativeQueueLimits.min+' ~ '+nativeQueueLimits.max+' (기본 '+nativeQueueLimits.default+')',who:'manager',
+    read:async()=>queueLimit(),parse:input=>int(input,nativeQueueLimits.min,nativeQueueLimits.max),write:async value=>{await setQueueLimit(value as number);}});
+  }
   if(discord){
    const full=(change:Record<string,unknown>)=>{
     const now=discord.status();
@@ -309,6 +318,7 @@ export class AgentOSSettings {
   list.push(...voiceSettingRows(this.deps.store));
   list.push(...metricsSettingRows(this.deps.store));
   list.push(...metricsHistorySettingRows(this.deps.store));
+  list.push(...prometheusSettingRows(this.deps.store,()=>collectorHooks.poke()));
   list.push(...workshopSettingRows(this.deps.store));
   list.push(...dreamSettingRows(this.deps.store));
   list.push(...nextInputSettingRows(this.deps.store));

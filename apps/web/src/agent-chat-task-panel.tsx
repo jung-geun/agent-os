@@ -32,7 +32,7 @@ function JobItem({job,nowMs}:{job:JobView;nowMs:number}){
  const took=job.durationMs??(job.state==='running'?Math.max(0,nowMs-Date.parse(job.startedAt)):undefined);
  return <li className="chat-task-item chat-job" data-state={job.state}>
   <span className="chat-task-top"><strong title={job.label}>{job.label||job.tool}</strong><span className="chat-job-state">{jobStates[job.state]}</span></span>
-  <span className="chat-task-meta"><span>{job.jobId}</span>{took!==undefined&&<span>{formatElapsed(0,took)}</span>}</span>
+  <span className="chat-task-meta"><span>{job.jobId}</span>{job.handedOff&&<span title="메시지가 도착해 진행 중이던 명령을 백그라운드로 넘겼습니다">메시지로 넘김</span>}{took!==undefined&&<span>{formatElapsed(0,took)}</span>}</span>
   {job.summary&&<span className="chat-task-result">{job.summary.split('\n')[0]}</span>}
  </li>;
 }

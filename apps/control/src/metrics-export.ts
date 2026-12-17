@@ -32,7 +32,7 @@ import {durationBucketsSeconds,type UsageMeterEntry} from './native-stats.ts';
 
 export const metricsCacheMs=15_000,otlpIntervalMs=60_000;
 export const prometheusContentType='text/plain; version=0.0.4; charset=utf-8';
-const tokenFile='metrics-token.json',otlpFile='metrics-otlp.json',tokenPrefix='aos_metrics_';
+const tokenFile='metrics-token.json',scrapeTokenFile='metrics-scrape-token.json',otlpFile='metrics-otlp.json',tokenPrefix='aos_metrics_';
 
 export interface Sample {labels:Record<string,string>;value:number}
 export interface HistogramSample {labels:Record<string,string>;bounds:readonly number[];/** Non-cumulative, one more than `bounds` (the +Inf slot). */counts:number[];sum:number;count:number}
@@ -51,6 +51,8 @@ export interface MetricsSources {
  system():Promise<SystemMetrics|null>;
  /** More families (the metrics history's own state); a failure only drops them. */
  extra?():Promise<MetricFamily[]>;
+ /** The latest per-process sample of the host (SystemMetricsService.processSnapshot); only the busiest names are exported. */
+ processes?():SystemMetrics['host']['processes'];
 }
 export interface MetricsStore {get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}
 export interface MetricsRouteDeps {
@@ -120,6 +122,8 @@ export function otlpPayload(families:readonly MetricFamily[],input:{version:stri
 // ---- Snapshot ---------------------------------------------------------------------------------------------------------
 const quotaRatio=(window:{usedPercent:number;resetsAt:number|null},now:number)=>window.resetsAt!==null&&window.resetsAt*1000<=now?0:Math.min(1,Math.max(0,window.usedPercent/100));
 const maxTools=200;
+/** Process names exported per family (agentos_host_process_*). */
+export const topProcesses=10;
 
 export async function collectFamilies(sources:MetricsSources,version:string,now:number):Promise<MetricFamily[]>{
  const up:Sample[]=[];
@@ -168,6 +172,28 @@ export async function collectFamilies(sources:MetricsSources,version:string,now:
  sys('agentos_disk_free_bytes','Free space of the disk that holds the AgentOS home.',host?.disk?.availableBytes);
  sys('agentos_process_resident_memory_bytes','Resident memory of the Control process.',system?.control.rssBytes);
  sys('agentos_process_uptime_seconds','Uptime of the Control process.',system?.control.uptimeSeconds);
+ // Host sensors node_exporter does not give on macOS (GPU, power, memory pressure and the Darwin memory breakdown), and the busiest
+ // processes by name: the local Prometheus collects them next to node_exporter (prometheus-service.ts).
+ if(host){
+  sys('agentos_memory_used_bytes','Host memory in use.',host.memory.breakdown?.usedBytes??(host.memory.totalBytes-host.memory.freeBytes));
+  const breakdown=host.memory.breakdown;
+  if(breakdown)families.push({name:'agentos_memory_breakdown_bytes',help:'Host memory by kind (Darwin: wired and compressed overlap used; cached overlaps available).',type:'gauge',samples:(['wired','compressed','cached','free'] as const).map(kind=>({labels:{kind},value:breakdown[(kind+'Bytes') as 'wiredBytes']}))});
+  sys('agentos_memory_pressure_level','Host memory pressure: 0 normal, 1 warning, 2 critical.',host.memoryPressure?{normal:0,warning:1,critical:2}[host.memoryPressure]:null);
+  sys('agentos_disk_used_ratio','Share (0..1) of the disk holding the AgentOS home that is used.',host.disk&&host.disk.totalBytes>0?1-host.disk.availableBytes/host.disk.totalBytes:null);
+  sys('agentos_network_receive_bytes_per_second','Host network receive rate.',host.network?.receivedBytesPerSecond);
+  sys('agentos_network_transmit_bytes_per_second','Host network send rate.',host.network?.sentBytesPerSecond);
+  sys('agentos_gpu_usage_ratio','Host GPU usage (0..1).',host.gpu?host.gpu.usagePercent/100:null);
+  sys('agentos_power_watts','Host power draw in watts (system scope).',host.power?.totalWatts);
+ }
+ const processRows=sources.processes?.()?.rows;
+ if(processRows?.length){
+  const byName=new Map<string,{cpu:number;rss:number;count:number}>();
+  for(const row of processRows){const name=safeLabel(row.name,64),item=byName.get(name)??{cpu:0,rss:0,count:0};item.cpu+=row.cpuPercent??0;item.rss+=row.rssBytes;item.count++;byName.set(name,item);}
+  const top=(pick:(item:{cpu:number;rss:number})=>number)=>[...byName].sort((a,b)=>pick(b[1])-pick(a[1])||a[0].localeCompare(b[0])).slice(0,topProcesses);
+  families.push({name:'agentos_host_process_cpu_percent',help:'CPU of the busiest host processes, summed by process name (one logical core = 100); the top '+topProcesses+' names only.',type:'gauge',samples:top(item=>item.cpu).map(([process,item])=>({labels:{process},value:Math.round(item.cpu*10)/10}))});
+  families.push({name:'agentos_host_process_resident_bytes',help:'Resident memory of the largest host processes, summed by process name; the top '+topProcesses+' names only.',type:'gauge',samples:top(item=>item.rss).map(([process,item])=>({labels:{process},value:item.rss}))});
+  families.push({name:'agentos_host_processes',help:'Host processes in the latest sample.',type:'gauge',samples:[{labels:{},value:processRows.length}]});
+ }
  if(sources.extra)try{families.push(...await sources.extra());}catch{/* optional */}
  families.push({name:'agentos_metrics_source_up',help:'1 when the data source of the export answered, 0 when it failed (its metrics are then empty).',type:'gauge',samples:up});
  return families;
@@ -192,7 +218,7 @@ export class ToolCallMeter {
   return [...this.counts].map(([key,count])=>{const [tool,outcome]=key.split('\n');return {tool:tool!,outcome:outcome==='error'?'error' as const:'ok' as const,count};});
  }
 }
-export function nativeMetricsSources(input:{db:Database;stats:{usageMeter():Promise<UsageMeterEntry[]>};statusbar:{quotaUsages():Promise<NativeUsages|null>};system:{status():Promise<SystemMetrics>}}):MetricsSources{
+export function nativeMetricsSources(input:{db:Database;stats:{usageMeter():Promise<UsageMeterEntry[]>};statusbar:{quotaUsages():Promise<NativeUsages|null>};system:{status():Promise<SystemMetrics>;readonly processSnapshot?:SystemMetrics['host']['processes']}}):MetricsSources{
  const tools=new ToolCallMeter(input.db);
  return {
   runs:async()=>(await input.db.sql`SELECT r.state AS state,r.role AS role,s.channel AS channel,count(*) AS n FROM native_runs r JOIN native_sessions s ON s.id=r.session_id GROUP BY r.state,r.role,s.channel`).map(row=>({state:String(row.state),role:String(row.role),channel:String(row.channel),count:Number(row.n)})),
@@ -200,6 +226,7 @@ export function nativeMetricsSources(input:{db:Database;stats:{usageMeter():Prom
   usage:()=>input.stats.usageMeter(),
   quota:()=>input.statusbar.quotaUsages(),
   system:()=>input.system.status(),
+  processes:()=>input.system.processSnapshot??null,
  };
 }
 
@@ -227,10 +254,22 @@ export class MetricsConfig {
  /** Issues a new token (replacing the old one) and returns it once; only its SHA-256 is stored. */
  async issueToken(now:Date){const token=tokenPrefix+randomBytes(32).toString('base64url');await this.store.set(tokenFile,JSON.stringify({hash:sha(token),createdAt:now.toISOString()}));return token;}
  async revokeToken(){await this.store.set(tokenFile,JSON.stringify({hash:null,createdAt:null}));}
+ /** The owner's token or the local collector's scrape token (prometheus-service.ts). */
  async tokenMatches(candidate:string):Promise<boolean>{
-  const {hash}=await this.token();if(!hash)return false;
-  const left=Buffer.from(sha(candidate),'hex'),right=Buffer.from(hash,'hex');return left.length===right.length&&timingSafeEqual(left,right);
+  const left=Buffer.from(sha(candidate),'hex');
+  for(const hash of [(await this.token()).hash,(await this.scrapeToken()).hash]){
+   if(!hash)continue;const right=Buffer.from(hash,'hex');
+   if(left.length===right.length&&timingSafeEqual(left,right))return true;
+  }
+  return false;
  }
+ private async scrapeToken(){try{return StoredToken.parse(JSON.parse(await this.store.get(scrapeTokenFile)??'null')??{hash:null,createdAt:null});}catch{return {hash:null,createdAt:null};}}
+ /**
+  * The token the local Prometheus sends: a separate token (issuing or revoking the owner's token does not touch it); the plain value
+  * lives only in the collector's 0600 credentials file, only its SHA-256 here.
+  */
+ async issueScrapeToken(now:Date){const token=tokenPrefix+randomBytes(32).toString('base64url');await this.store.set(scrapeTokenFile,JSON.stringify({hash:sha(token),createdAt:now.toISOString()}));return token;}
+ async scrapeTokenMatches(candidate:string){const {hash}=await this.scrapeToken();if(!hash)return false;const left=Buffer.from(sha(candidate),'hex'),right=Buffer.from(hash,'hex');return left.length===right.length&&timingSafeEqual(left,right);}
  async otlp():Promise<{endpoint:string|null;headers:Record<string,string>}>{try{return StoredOtlp.parse(JSON.parse(await this.store.get(otlpFile)??'null')??{endpoint:null,headers:{}});}catch{return {endpoint:null,headers:{}};}}
  async setOtlp(update:{endpoint:string|null;headers?:Record<string,string>|undefined}){
   const current=await this.otlp(),endpoint=normalizeOtlpEndpoint(update.endpoint);

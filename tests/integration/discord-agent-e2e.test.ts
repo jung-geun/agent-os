@@ -145,7 +145,8 @@ describe('Discord live replies from the real agent',()=>{
   expect(occurrences('답: 첫 지시 | 중간 지시')).toBe(1);
   const all=discord.in(CHANNEL);
   expect(all[0]!.body).toMatchObject({message_reference:{message_id:first}});
-  expect(all[0]!.content).toContain('새 지시를 받아 진행 상황은 아래에서 이어집니다');
+  // It says what the message does now: nothing was running as it arrived (the model request was held), so it goes into the next step.
+  expect(all[0]!.content).toContain('↪ 새 메시지를 받았습니다 · 다음 단계에서 바로 반영합니다 · 진행 상황은 아래에서 이어집니다');
   expect(all[1]!.body).toMatchObject({message_reference:{message_id:steered}});
   expect(all[1]!.content).toContain('답변은 아래 ↓');
   expect(all[2]!.content).toBe('답: 첫 지시 | 중간 지시');

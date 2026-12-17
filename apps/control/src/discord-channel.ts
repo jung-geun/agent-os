@@ -5,6 +5,7 @@ import {publish as publishAutomationEvent} from './automation-events.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
+import {steeredAck,steeredLine} from '@agent-os/contracts/native-activity';
 import {isSideCommand,nativeAttachmentLimits,nativeImageTypes,parseNativeCommand,type NativeOrigin,type NativeQuestion,NativeDiscordChannel,NativeDiscordUpdate,type NativeDiscordChannelList,type NativeDiscordChannelOption,type NativeDiscordGreeting,type NativeDiscordGuildOption,type NativeDiscordStatus,type NativeEvent} from '@agent-os/contracts/native-agent';
 import {requireOwner} from '@agent-os/contracts/security';
 import {currentAgentAuthority} from './agent-principal.ts';
@@ -26,7 +27,7 @@ import {balanceFences,discordTables} from './discord-tables.ts';
 import {readInterimSettings} from './interim-messages.ts';
 import {activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,isInterimReply,Lane,LiveMessage,oneLine,renderHead,renderLive,roleNames,RunFold,stateLine,statusSubtext,threadName,type ChildLink,type DiscordPoster,type InterimReply} from './discord-live.ts';
 import {clipTitle,taskTitle} from './native-title.ts';
-import {automatedSender,loopNotice,ReplyBudget} from './channel-common.ts';
+import {automatedSender,loopNotice,mergedNotice,ReplyBudget} from './channel-common.ts';
 import {pairedMessage,pairingFullMessage,pairingMessage,parsePairingCommand,runPairingCommand,type ChannelPairing} from './channel-pairing.ts';
 import {applyBotProfile,botPresence} from './discord-profile.ts';
 import {DiscordUsers,sightingOf,type UserRest} from './discord-users.ts';
@@ -1083,7 +1084,7 @@ export class DiscordChannelService {
   if(!text&&!pictures.length){mark(reactionIcons.interrupted);await reply('받을 수 있는 내용이 없습니다.'+(skipped.length?'\n'+skipped.map(line=>'⚠️ '+line).join('\n'):''));return;}
   const photos=pictures.filter(item=>!voices.includes(item));
   // Received pictures/voice are not announced (owner: just keep answering in place); only problems are.
-  const notice=skipped.map(line=>'⚠️ '+line).join('\n');
+  let notice=skipped.map(line=>'⚠️ '+line).join('\n');
   // An audio-only message stays empty here: its transcript becomes the text (NativeAgentService.submitExternal).
   let message=text||(photos.length?'(사진만 보냈습니다. 사진을 보고 무엇을 원하는지 판단하거나 물어보세요.)':'');
   // A message typed while a question waits here carries the question and its numbered choices, and closes its buttons.
@@ -1091,14 +1092,14 @@ export class DiscordChannelService {
   if(waiting){message=typedAnswerText(waiting.question,message);this.forms.expire(waiting.token,'메시지로 답했습니다.');}
   // Written in a post of the project's task forum: the orchestrator knows which work thread it came from (the answer goes there).
   if(project?.post&&message){const name=baseTitle(this.#facts.known(channelId)?.name??'');message='[AgentOS] 작업 포럼 게시물 "'+clip(oneLine(name||'게시물'),80)+'"(Discord <#'+channelId+'>)에 쓴 메시지입니다. 진행과 답은 그 게시물에 표시됩니다.\n'+message;}
-  let runId:string,steered:boolean|undefined,submitted:{state:string;position:number}={state:'queued',position:0};
+  let runId:string,steered:boolean|undefined,merged:boolean|undefined,submitted:{state:string;position:number}={state:'queued',position:0};
   try{
    let title='',count=0;
    for(const cp of text||(voices.length?'음성 메시지':'사진')){title+=cp;if(++count===60)break;}
    const origin=await this.#origin(connection,channelId,options.from?.guildId,options.from?.userId,options.sender);
    // A guest gets a session of their own (channel-guest.ts guestSessionKey): never the conversation of the allowed users here.
    const result=await this.agent.submitExternal({channel:'discord',externalRef:guest?guestSessionKey(channelId,options.from?.userId??''):ref,title,...guest?{origin:{...origin,guest:true as const}}:{},message,idempotencyKey:options.key??(options.retry?`discord:${id}:retry:${options.retry}`:`discord:${id}`),...options.sender?{sender:options.sender}:{},...pictures.length?{attachments:pictures}:{},...guest?{}:{origin}});
-   ({runId,steered}=result);submitted=result;
+   ({runId,steered,merged}=result);submitted=result;
    if(guest){this.#guestRuns.add(runId);if(this.#guestRuns.size>500)this.#guestRuns.delete(this.#guestRuns.values().next().value!);}
    options.submitted?.();
   }catch(error){
@@ -1111,6 +1112,11 @@ export class DiscordChannelService {
   // A run that is already followed here (the message that started it, or an earlier one joined) must not get a second view that repeats every step.
   // A run started elsewhere, such as the web, is followed from here on so its answer reaches this channel too.
   if(reacts)this.#track(connection,runId,channelId,id,submitted);
+  // The conversation's queue was full: the message joined the newest one still waiting (NativeAgentService.mergeQueued).
+  if(merged){
+   if(this.#followed.has(runId)){await reply((notice?notice+'\n':'')+mergedNotice);return;}
+   notice=(notice?notice+'\n':'')+mergedNotice;
+  }
   if(steered&&this.#followed.has(runId)){
    // A project's run shown in another place (its channel, or another post of its task forum): the message went in, the answer comes there.
    const shown=this.#below.get(runId)?.channelId;
@@ -1120,7 +1126,7 @@ export class DiscordChannelService {
    this.#relive.get(runId)?.(id);
    // The reaction says the message reached the run; the text reply stays only when no reaction could be put on it.
    const reacted=reacts&&await this.#reactor(connection).settled(channelId,id);
-   if(!reacted||notice)await reply((notice?notice+'\n':'')+(reacted?'':'✅ 입력이 전달되었습니다.'));
+   if(!reacted||notice)await reply((notice?notice+'\n':'')+(reacted?'':steeredAck));
    return;
   }
   const stopTyping=this.#typing(connection,runId,channelId);
@@ -1713,10 +1719,10 @@ export class DiscordChannelService {
   let handled:string|undefined,stopTyping=()=>{};
   try{
    const sender=commandUserName(interaction)??undefined;
-   let runId:string,steered:boolean|undefined;
+   let runId:string,steered:boolean|undefined,merged:boolean|undefined;
    try{
     const origin=await this.#origin(connection,channelId,guildId,user,sender);
-    ({runId,steered}=await this.agent.submitExternal({channel:'discord',externalRef:ref,title:clip(message,60),message,idempotencyKey:`discord:i:${interaction.id}`,...sender?{sender}:{},origin}));
+    ({runId,steered,merged}=await this.agent.submitExternal({channel:'discord',externalRef:ref,title:clip(message,60),message,idempotencyKey:`discord:i:${interaction.id}`,...sender?{sender}:{},origin}));
    }catch(error){
     if(!(error instanceof AppError))throw error;
     await answer('⚠️ '+error.message.slice(0,500),!!side);
@@ -1724,7 +1730,9 @@ export class DiscordChannelService {
    }
    signal.throwIfAborted();
    // Joined into a run already working here, which this channel follows; its answer arrives there.
-   if(steered){await answer('✅ 입력이 전달되었습니다.',!!side);return;}
+   if(steered){await answer(steeredAck,!!side);return;}
+   // Joined the newest message still waiting in the full queue; its answer arrives where that message is followed.
+   if(merged&&this.#followed.has(runId)){await answer(mergedNotice,!!side);return;}
    this.#handling.add(runId);handled=runId;
    stopTyping=this.#typing(connection,runId,channelId);
    const result=await this.agent.completion(runId,signal);
@@ -2354,6 +2362,8 @@ export class DiscordChannelService {
    if(main.terminal)return Promise.resolve();
    lastMoveAt=Date.now();
    const before=mainMessage;
+   // What the steered message does now, from the tools running as it arrived (waits stop, a long command moves to the background).
+   const pointer=old==='point'?'-# '+steeredLine([...main.toolKinds.values()])+' · 진행 상황은 아래에서 이어집니다':'-# ↪ 진행 상황은 아래에서 이어집니다';
    mainMessage=new LiveMessage(poster,lane(channelId),channelId,{...reference?{reference}:{},redact,report});
    refresh();
    return (async()=>{
@@ -2361,7 +2371,7 @@ export class DiscordChannelService {
     if(before.id===null||before.failed)return;
     if(old==='remove'&&await removeMessage(channelId,before.id))return;
     const link=mainMessage.id?' · [이동](https://discord.com/channels/'+(guildId??'@me')+'/'+channelId+'/'+mainMessage.id+')':'';
-    before.set((old==='point'?'-# ↪ 새 지시를 받아 진행 상황은 아래에서 이어집니다':'-# ↪ 진행 상황은 아래에서 이어집니다')+link);
+    before.set(pointer+link);
     await before.flush();
    })().catch(()=>undefined);
   };
