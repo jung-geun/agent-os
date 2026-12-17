@@ -1,3 +1,5 @@
+**한국어** | [English](README.en.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
+
 # Agent OS
 
 macOS Apple Silicon에서 **Pi 코어 기반 AgentOS 에이전트**(코딩·작업 하위 에이전트 포함), 소유자 Docker 관리, 격리된 Pi 작업과 지식을 운영하는 1인 셀프호스팅 작업실이다. 호스트 OpenClaw/Hermes 연결은 선택 사항이다.
@@ -22,17 +24,6 @@ curl -fsSL https://github.com/jung-geun/agent-os/releases/latest/download/instal
 ```
 
 특정 버전·설정까지 한 번에: `curl -fsSL …/install.sh | sh -s -- --version 1.2.3 --vault "$HOME/agentos-vault"`
-
-**저장소가 비공개일 때** (토큰은 명령줄·로그에 남지 않게 환경 변수나 `gh` 로그인으로만 전달된다):
-
-```sh
-# gh CLI로 로그인돼 있으면 (gh auth login) — 설치 스크립트도 gh 로그인으로 릴리스를 받는다
-gh release download -R jung-geun/agent-os -p install.sh -O - | sh
-
-# 토큰으로 (Contents: Read 권한의 fine-grained 토큰 등)
-export GH_TOKEN=…          # 또는 GITHUB_TOKEN
-gh release download -R jung-geun/agent-os -p install.sh -O - | sh    # 또는 받아 둔 install.sh: sh install.sh
-```
 
 릴리스를 다른 저장소(예: 공개 릴리스 전용 저장소)에서 받으려면 `AGENTOS_RELEASE_REPO=owner/name`, 미러·사내 서버의 폴더면
 `AGENTOS_RELEASE_BASE_URL=https://…/agentos`(자산과 `SHA256SUMS`가 있는 곳)를 준다. 옵션 전체: `sh install.sh --help`.

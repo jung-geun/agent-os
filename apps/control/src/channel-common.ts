@@ -611,6 +611,17 @@ export class ChatCore {
   finally{typing.abort();refs.delete(runId);if(!refs.size&&this.#byRef.get(target.ref)===refs)this.#byRef.delete(target.ref);}
  }
 
+ /**
+  * A message for this conversation sent from outside the chat (the web console, an automation; native-channel-mirror.ts): its line
+  * first, then the run it started followed like a resumed one (live view, interim replies, answer, question). Messages from the chat
+  * itself are never told, and a run followed already is not followed twice.
+  */
+ async outside(target:ChatTarget,item:{runId:string;line:string|null;follow:boolean;mode?:'queued'|'steered'|'merged'}){
+  if(item.line)await this.reply(target,item.line);
+  // Only a run the message started: one it was steered into is followed already, and may have ended meanwhile.
+  if(item.follow&&(item.mode??'queued')==='queued')await this.follow(target,item.runId,'');
+ }
+
  /** The final answer (or failure) as new messages replying to the newest owner message, then the question with its buttons. */
  async #answer(target:ChatTarget,runId:string,messageId:string,result:NativeCompletion,notice='',shown:string|null=null){
   const t=this.transport;

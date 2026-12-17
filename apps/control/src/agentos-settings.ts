@@ -26,6 +26,7 @@ import {terminalSettingRows} from './agent-terminals-tool.ts';
 import {overlaySettingRows} from './screen-overlay.ts';
 import {chatHistorySettingRows} from './chat-retry.ts';
 import {interimSettingRows} from './interim-messages.ts';
+import {channelMirrorSettingRows} from './native-channel-mirror.ts';
 import {forumSettingRows} from './discord-forum.ts';
 import {bindExecSandboxStore,execSandboxSettingRows} from './native-exec-sandbox.ts';
 import {bindComputerSpeedStore,computerSpeedSettingRows} from './computer-batch.ts';
@@ -267,6 +268,7 @@ export class AgentOSSettings {
    ...overlaySettingRows(this.deps.store),
    ...chatHistorySettingRows(this.deps.store),
    ...interimSettingRows(this.deps.store),
+   ...channelMirrorSettingRows(this.deps.store),
    ...forumSettingRows(this.deps.store),
    ...execSandboxSettingRows(this.deps.store),
    ...computerSpeedSettingRows(this.deps.store),

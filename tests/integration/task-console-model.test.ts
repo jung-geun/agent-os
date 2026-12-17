@@ -207,7 +207,8 @@ describe('task console history model',()=>{
    event('run.job',{jobId:'j-000001',tool:'web_search',label:'web_search "리전 가격"',toolCallId:'s',state:'running'}),event('message.final',{text:'조사 중입니다.'})];
   let history=apply(start(),...asked);
   let [view]=buildRunTree(history!);
-  expect(view!.asks).toEqual({q:{askId:'q-aaaaaa',state:'waiting'}});
+  // The card also keeps its question (and, for a confirmation card, the call) so a reloaded page can draw it.
+  expect(view!.asks).toMatchObject({q:{askId:'q-aaaaaa',state:'waiting'}});
   expect(view!.jobs).toMatchObject([{jobId:'j-000001',tool:'web_search',state:'running'}]);
   expect(asyncSummary(view!,false)).toBe('질문 대기 1 · 백그라운드 작업 1');
   // The card stays in the conversation (a step done), and pendingQuestion (the run-ending kind) does not claim it.

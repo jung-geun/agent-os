@@ -183,6 +183,13 @@ export function pendingQuestion(view:RunView):{stepId:string;question:NativeQues
 }
 /** What a todo item shows: its own status, or `stopped` when its run ended badly (failed, cancelled, interrupted) with the item not done. */
 export type TodoStatus=NativeTodo['status']|'stopped';
+/** Turns a conversation draws at first, and adds each time the reader reaches its top: a long one is never drawn all at once. */
+export const turnPage=30;
+/** The newest `shown` turns of a conversation, and how many older ones are not drawn yet. */
+export function visibleTurns<T>(roots:readonly T[],shown:number):{hidden:number;visible:readonly T[]}{
+ const hidden=Math.max(0,roots.length-Math.max(1,shown));
+ return {hidden,visible:hidden?roots.slice(hidden):roots};
+}
 export const runStopped=(state:NativeRunState)=>state==='failed'||state==='cancelled'||state==='interrupted';
 export const todoStatus=(todo:NativeTodo,stopped:boolean):TodoStatus=>stopped&&todo.status!=='completed'?'stopped':todo.status;
 /** The newest todo list the run wrote, or null when it wrote none the console can show. */

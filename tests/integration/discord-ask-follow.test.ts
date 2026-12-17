@@ -73,8 +73,10 @@ describe('Discord question choices for runs started elsewhere',()=>{
   expect((await agent.completion(run.runId)).ask?.question).toBe(pick.question);
   await until(()=>formsFor(pick.question).length===1,'question form');
   const [id,message]=formsFor(pick.question)[0]!;
-  // The channel is told where the question comes from, right above it.
-  expect(discord.in(CHANNEL).some(item=>item.content.includes('이 대화의 작업(웹·자동화·이어서 진행 등)이 질문으로 끝났습니다'))).toBe(true);
+  // The channel shows the web message and follows its run (native-channel-mirror.ts), so the card comes below that run's answer
+  // and needs no "ended on a question" notice.
+  expect(discord.in(CHANNEL).some(item=>item.content.startsWith('🌐 웹에서 소유자: 질문해줘 (웹에서)'))).toBe(true);
+  expect(discord.in(CHANNEL).some(item=>item.content.includes('이 대화의 작업(웹·자동화·이어서 진행 등)이 질문으로 끝났습니다'))).toBe(false);
   const buttons=componentsOf(message);
   expect(buttons.map(button=>button.label??button.emoji?.name)).toEqual(['1️⃣','2️⃣','직접 입력']);
   await settle();

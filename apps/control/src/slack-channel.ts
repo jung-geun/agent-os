@@ -134,6 +134,8 @@ export class SlackChannelService implements ChatTransport {
  #lanes=new Map<string,ChatLane>();
  #reactLanes=new Map<string,ChatLane>();
  #unresumed:(()=>void)|undefined;
+ /** Stops showing messages sent to this platform's conversations from outside it (ChatCore.outside). */
+ #unoutside:(()=>void)|undefined;
  #unpaired:(()=>void)|undefined;
  /** Socket connections opened so far (tests and status). */
  connections=0;
@@ -289,6 +291,12 @@ export class SlackChannelService implements ChatTransport {
    const target=this.#targetOf(item.externalRef.split('#')[0]!);
    if(target)void this.#whenReady().then(ready=>ready?this.core.follow(target,item.runId,item.notice??'🔄 AgentOS 업그레이드 후 멈췄던 작업을 이어서 진행합니다.'):undefined).catch(()=>{if(!this.#closed)this.#report('이어서 진행하는 작업을 Slack에 표시하지 못했습니다.');});
   });
+  // A message for a Slack conversation sent from outside Slack (the web, an automation) is shown here, and its run followed.
+  this.#unoutside??=this.agent.onOutside?.(item=>{
+   if(item.channel!=='discord'||!item.externalRef.startsWith('slack:'))return;
+   const target=this.#targetOf(item.externalRef);
+   if(target)void this.#whenReady().then(ready=>ready?this.core.outside(target,item):undefined).catch(()=>{if(!this.#closed)this.#report('웹에서 보낸 메시지를 Slack에 표시하지 못했습니다.');});
+  });
   const operation=this.#serial.then(async()=>{
    if(this.#closed||this.#connection)return;
    try{await this.#load();}catch{this.#fail('Slack 연결 설정을 읽지 못했습니다.');return;}
@@ -301,6 +309,7 @@ export class SlackChannelService implements ChatTransport {
  async close(){
   this.#closed=true;
   this.#unresumed?.();this.#unresumed=undefined;
+  this.#unoutside?.();this.#unoutside=undefined;
   this.#unpaired?.();this.#unpaired=undefined;
   this.#stop();
   this.#state='off';

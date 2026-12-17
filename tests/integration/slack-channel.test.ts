@@ -10,6 +10,7 @@ import {NativeChannelPairingList,NativeSlackStatus} from '@agent-os/contracts/na
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {ChannelPairing} from '../../apps/control/src/channel-pairing.ts';
 import type {NativeChannelGateway,NativeCompletion} from '../../apps/control/src/native-channel.ts';
+import type {NativeOutsideMessage} from '../../apps/control/src/native-channel-mirror.ts';
 import {requesterLabel,wasManager} from '../../apps/control/src/native-requester.ts';
 import {SlackChannelService,slackPlain,slackSections} from '../../apps/control/src/slack-channel.ts';
 import {registerSlackRoutes} from '../../apps/control/src/slack-routes.ts';
@@ -49,6 +50,8 @@ class FakeAgent implements NativeChannelGateway {
   return input.message.startsWith('/new')?{command:'new',text:'🆕 새 세션을 시작했습니다.',channelBound:true}:null;
  }
  async cancel(){return undefined;}
+ outside:((item:NativeOutsideMessage)=>void)|undefined;
+ onOutside(listener:(item:NativeOutsideMessage)=>void){this.outside=listener;return ()=>{this.outside=undefined;};}
  emit(type:string,payload:Record<string,unknown>){this.listener?.({seq:++this.seq,sessionId:randomUUID(),runId:this.runId,parentRunId:null,role:'main',type,payload,createdAt:new Date().toISOString()} as unknown as NativeEvent);}
 }
 
@@ -109,6 +112,25 @@ describe('Slack channel for the native agent (Socket Mode)',()=>{
   const saved=(await Promise.all((await readdir(directory)).filter(name=>!name.includes('token')).map(name=>readFile(join(directory,name),'utf8')))).join('\n');
   expect(saved).not.toContain(SLACK_BOT_TOKEN);
   expect(saved).not.toContain(SLACK_APP_TOKEN);
+ });
+
+ it('a message sent to a Slack conversation from the web is shown there as a line, then its run is followed to the answer',async()=>{
+  await service.start();
+  await until(()=>agent.outside!==undefined,'outside hook');
+  agent.runId=randomUUID();
+  // Another platform's conversation is not this channel's.
+  agent.outside!({runId:randomUUID(),sessionId:randomUUID(),channel:'discord',externalRef:'telegram:5123456789',mode:'queued',line:'🌐 웹에서 소유자: 다른 곳',follow:true,requester:{kind:'owner'}});
+  agent.outside!({runId:agent.runId,sessionId:randomUUID(),channel:'discord',externalRef:'slack:'+CHANNEL,mode:'queued',line:'🌐 웹에서 소유자: 웹에서 보낸 일',follow:true,requester:{kind:'owner'}});
+  await until(()=>texts(CHANNEL).some(text=>text.includes('에이전트 답변')),'answer');
+  const all=texts(CHANNEL);
+  expect(all.findIndex(text=>text.includes('🌐 웹에서 소유자: 웹에서 보낸 일'))).toBeGreaterThanOrEqual(0);
+  expect(all.findIndex(text=>text.includes('🌐 웹에서 소유자: 웹에서 보낸 일'))).toBeLessThan(all.findIndex(text=>text.includes('에이전트 답변')));
+  expect(all.some(text=>text.includes('다른 곳'))).toBe(false);
+  // A message steered into that run (already followed): the line only, the run is not followed twice.
+  agent.outside!({runId:agent.runId,sessionId:randomUUID(),channel:'discord',externalRef:'slack:'+CHANNEL,mode:'steered',line:'🌐 웹에서 소유자 (진행 중인 작업에 추가): 더',follow:true,requester:{kind:'owner'}});
+  await until(()=>texts(CHANNEL).some(text=>text.includes('진행 중인 작업에 추가')),'steered line');
+  await new Promise(resolve=>setTimeout(resolve,200));
+  expect(texts(CHANNEL).filter(text=>text.includes('에이전트 답변'))).toHaveLength(1);
  });
 
  it('shows model, effort, turns and quota under the live view, and keeps the account name out of it',async()=>{

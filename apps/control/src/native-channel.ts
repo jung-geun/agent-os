@@ -1,4 +1,5 @@
 import type {IncomingAttachment} from './native-attachments.ts';
+import type {NativeOutsideMessage} from './native-channel-mirror.ts';
 import type {NativeEvent,NativeOrigin,NativeQuestion,NativeRequester,NativeRunState,NativeSideAnswer} from '@agent-os/contracts/native-agent';
 
 /** What an external chat channel (Discord) may do with the native agent: submit text, follow the run and await the reply. Nothing else. */
@@ -53,6 +54,12 @@ export interface NativeChannelGateway {
   * resume): the channel of the conversation shows the question with its choices once, unless it already did while following the run.
   */
  onAsked?(listener:(run:NativeAskedRun)=>void):()=>void;
+ /**
+  * Messages for a conversation bound to a chat that came from outside it (the web console, the CLI, an automation, an AgentOS notice
+  * waking it): the chat shows `line` and follows the run (`follow`), as it does for its own messages (native-channel-mirror.ts).
+  * Messages from the chat itself are not told. Optional.
+  */
+ onOutside?(listener:(item:NativeOutsideMessage)=>void):()=>void;
  /** A question that closed without an answer (its run ended, or nobody answered in time): its card shows `note` and takes no answer. */
  onAskClosed?(listener:(item:NativeAskClosed)=>void):()=>void;
  /** Who a run works for (its `run.queued` requester) and the name they wrote under: a question's `requester` audience is them. */

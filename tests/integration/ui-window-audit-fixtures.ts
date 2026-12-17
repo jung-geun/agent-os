@@ -153,6 +153,23 @@ const resumeDetail={session:(({role:_role,lastState:_state,preview:_preview,...r
  resumeEvent(106,'message.final',{text:'원인은 표 셀의 min-width가 없어서였습니다. 좁은 창 CSS를 고치는 중입니다.'}),
  resumeEvent(107,'run.finished',{state:'failed',errorCode:'service_unavailable',errorMessage:'Provider returned an error',totalTokens:48210,turns:9}),
 ]};
+// A long Discord conversation (75 turns): the chat draws its newest 30 and offers the older ones above it ("이전 메시지 30개 더 보기").
+const longRuns=Array.from({length:75},(_,n)=>({id:uuid(3000+n),sessionId:uuid(801),parentRunId:null,role:'main',prompt:'릴리스 일정 '+(n+1)+'번째 질문: 이번 주 배포 순서를 정리해 줘.',state:'succeeded',finalText:'배포 순서 '+(n+1)+': 마이그레이션, Control, 웹 순서로 진행합니다.',errorCode:null,errorMessage:null,model:'claude-sonnet-4-5-20250929',totalTokens:1200,turns:1,createdAt:iso(900-n*10),startedAt:iso(900-n*10),finishedAt:iso(899-n*10)}));
+const longDetail={session:(({role:_role,lastState:_state,preview:_preview,...rest})=>rest)(nativeSessions[1]!),runs:longRuns,lastSeq:150,truncated:false,events:longRuns.flatMap((run,n)=>[
+ {seq:n*2+1,sessionId:uuid(801),runId:run.id,parentRunId:null,role:'main',type:'message.final',payload:{text:run.finalText},at:iso(899-n*10)},
+ {seq:n*2+2,sessionId:uuid(801),runId:run.id,parentRunId:null,role:'main',type:'run.finished',payload:{state:'succeeded',totalTokens:1200,turns:1},at:iso(899-n*10)},
+])};
+const pickLongSession=async(page:import('playwright').Page)=>{
+ const toggle=page.getByRole('button',{name:'세션 목록'});
+ if(await toggle.isVisible()){await toggle.click({timeout:5000});await page.waitForTimeout(300);}
+ await page.locator('.chat-sidebar .chat-thread',{hasText:'#release-planning'}).first().click({timeout:5000});
+ await page.locator('.chat-more-turns').waitFor({timeout:5000});
+ // At the top of what is drawn: the next page joins and the notice for the rest stays in view.
+ await page.locator('.chat-timeline').evaluate(el=>{el.scrollTop=0;});
+ await page.waitForTimeout(600);
+ await page.locator('.chat-timeline').evaluate(el=>{el.scrollTop=0;});
+ await page.waitForTimeout(300);
+};
 const pickResumeSession=async(page:import('playwright').Page)=>{
  const item=page.locator('.chat-sidebar .chat-thread',{hasText:'라이브러리 창 디자인 점검'}).first();
  // A narrow chat keeps its session list off screen behind ☰.
@@ -353,6 +370,7 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/models$/,()=>({items:[]})],
  [/^\/api\/native-agent\/sessions$/,()=>({items:nativeSessions})],
  [new RegExp('^/api/native-agent/sessions/'+uuid(802)+'$'),()=>resumeDetail],
+ [new RegExp('^/api/native-agent/sessions/'+uuid(801)+'$'),()=>longDetail],
  [/^\/api\/native-agent\/sessions\/[^/]+$/,()=>({session:(({role:_role,lastState:_state,preview:_preview,...rest})=>rest)(nativeSessions[0]!),runs:nativeRuns,events:nativeEvents,lastSeq:23,truncated:false})],
  [/^\/api\/native-agent\/sessions\/[^/]+\/context$/,()=>nativeContext],
  // The composer's voice menu ("음성으로 답하기") and the voice call (read when a call starts).
@@ -514,6 +532,7 @@ export const auditWindows:AuditWindow[]=[
  {id:'external-agents-ssh',path:'/external-agents?tab=ssh'},
  {id:'agent-screen',path:'/agent-screen'},
  {id:'task-console',path:'/task-console'},
+ {id:'task-console-long',path:'/task-console',prepare:pickLongSession},
  // The chat's side panel shows one view at a time; each view is its own state (opened at 420px, then remembered for the wider widths).
  {id:'task-console-tasks',path:'/task-console',prepare:clickTab(/^태스크/,'button')},
  {id:'task-console-sources',path:'/task-console',prepare:clickTab(/^출처/,'button')},

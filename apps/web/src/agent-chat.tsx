@@ -9,7 +9,7 @@ import {ErrorNotice} from './agent-ui.tsx';
 import {messageOf} from './agent-chat-settings.tsx';
 import {useNativeSession} from './agent-chat-session.ts';
 import {AgentMessage,Avatar,Markdown,OwnerMessage,roleNames,StatePill,TodoDock,type LiveAnswers} from './agent-chat-message.tsx';
-import {collectSources,composerRoute,isLiveState,originDetails,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount} from './agent-chat-model.ts';
+import {collectSources,composerRoute,isLiveState,originDetails,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount,turnPage,visibleTurns} from './agent-chat-model.ts';
 import {ChatSidePanel,sideViews,type SideView} from './agent-chat-panel.tsx';
 import {subAgentTitle,subAgentViews,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
 import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
@@ -295,6 +295,19 @@ function Timeline({roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCanc
  const onScroll=()=>{const el=ref.current;if(!el)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<96;stick.current=near;setAway(!near);};
  useLayoutEffect(()=>{const el=ref.current;if(el&&stick.current)el.scrollTop=el.scrollHeight;},[lastSeq,loaded]);
  const toBottom=()=>{const el=ref.current;if(el){el.scrollTo({top:el.scrollHeight,behavior:'smooth'});stick.current=true;setAway(false);}};
+ // A long conversation is drawn from its newest turns: older ones join when the reader reaches the top (or presses the button),
+ // keeping what they were reading where it was. The view is keyed by session, so each conversation starts from its newest turns.
+ const [shown,setShown]=useState(turnPage),top=useRef<HTMLDivElement>(null),keep=useRef<number|null>(null);
+ const {hidden,visible}=visibleTurns(roots,shown);
+ const more=useCallback(()=>{if(!hidden)return;const el=ref.current;keep.current=el?el.scrollHeight-el.scrollTop:null;setShown(value=>value+turnPage);},[hidden]);
+ useLayoutEffect(()=>{const el=ref.current,from=keep.current;if(el&&from!==null){el.scrollTop=el.scrollHeight-from;keep.current=null;}},[shown]);
+ useEffect(()=>{
+  const node=top.current,el=ref.current;
+  if(!node||!el||typeof IntersectionObserver==='undefined')return;
+  const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))more();},{root:el,rootMargin:'240px 0px 0px 0px'});
+  observer.observe(node);
+  return ()=>observer.disconnect();
+ },[more]);
  return <div className="chat-timeline-wrap">
   <div className="chat-timeline" ref={ref} onScroll={onScroll} role="log" aria-live="off">
    {empty&&<div className="chat-welcome">
@@ -304,8 +317,9 @@ function Timeline({roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCanc
     <ul>{suggestions.map(text=><li key={text}><button type="button" onClick={()=>onSuggest(text)}>{text}</button></li>)}</ul>
    </div>}
    {!empty&&!loaded&&<p className="chat-muted chat-notice" role="status">세션을 불러오는 중…</p>}
-   {truncated&&<p className="chat-muted chat-notice">화면에는 최근 기록만 표시합니다.</p>}
-   {roots.map(view=><div className="chat-turn" key={view.run.id}>
+   {truncated&&!hidden&&<p className="chat-muted chat-notice">화면에는 최근 기록만 표시합니다.</p>}
+   {hidden>0&&<div className="chat-muted chat-notice chat-more-turns" ref={top}><button type="button" className="chat-link-button" onClick={more}>이전 메시지 {Math.min(hidden,turnPage)}개 더 보기</button> · 위에 {hidden}개 더 있음</div>}
+   {visible.map(view=><div className="chat-turn" key={view.run.id}>
     <OwnerMessage run={view.run} from={view.run.parentRunId?'main':'owner'}/>
     <AgentMessage view={view} nowMs={nowMs} onCancel={onCancel} onOpenSession={onOpenSession} onOpenSources={onOpenSources} onOpenTasks={onOpenTasks} titleOf={titleOf} resumable={view.run.id===resumeId} {...live?{live}:{}} {...answer?.runId===view.run.id?{onAnswer:answer.send,sending:answer.sending,answerError:answer.error,answerUncertain:answer.uncertain}:{}}/>
    </div>)}

@@ -257,7 +257,7 @@ docker rm -f aos-verdaccio && docker rmi verdaccio/verdaccio:6                  
 
 # C. GitHub 릴리스 번들 (clone 없이 설치)
 
-README "바로 설치"가 쓰는 배포 단위입니다. npm 레지스트리에 게시하지 않아도(또는 저장소가 비공개여도) 원격 서버에 한 줄로 설치됩니다.
+README "바로 설치"가 쓰는 배포 단위입니다. npm 레지스트리에 게시하지 않아도 원격 서버에 한 줄로 설치됩니다.
 
 ## C1. 자산
 
@@ -321,8 +321,8 @@ POSIX sh(`shellcheck -s sh` 통과). 플랫폼 감지(Rosetta 셸은 arm64로, m
 | 경우 | 동작 |
 |---|---|
 | 공개 저장소 (기본 `jung-geun/agent-os`, `AGENTOS_RELEASE_REPO`/`--repo`) | `github.com/<repo>/releases/latest`가 가리키는 태그 → `…/releases/download/v<버전>/<자산>` (API 호출 없음) |
-| 비공개 저장소 + `GH_TOKEN`/`GITHUB_TOKEN` | API `releases/latest`(또는 `releases/tags/v<버전>`) → 자산 id → `releases/assets/<id>`를 `Accept: application/octet-stream`으로. 토큰은 curl 설정(표준입력)으로만 넘김 — 명령줄·출력에 없음, 저장소 호스트로 리디렉션될 때 curl이 Authorization을 넘기지 않음 |
-| 비공개 + 토큰 없음 + `gh` 로그인 | 공개 주소가 실패하면 `gh auth token`으로 위와 같이 |
+| 인증이 필요한 저장소(포크 등) + `GH_TOKEN`/`GITHUB_TOKEN` | API `releases/latest`(또는 `releases/tags/v<버전>`) → 자산 id → `releases/assets/<id>`를 `Accept: application/octet-stream`으로. 토큰은 curl 설정(표준입력)으로만 넘김 — 명령줄·출력에 없음, 저장소 호스트로 리디렉션될 때 curl이 Authorization을 넘기지 않음 |
+| 인증 필요 + 토큰 없음 + `gh` 로그인 | 공개 주소가 실패하면 `gh auth token`으로 위와 같이 |
 | 미러·사내 서버·로컬 폴더 (`AGENTOS_RELEASE_BASE_URL`/`--base-url`, `http(s)://`·`file://`) | `<URL>/SHA256SUMS`에서 이 플랫폼 번들의 버전을 읽고(여럿이면 `--version` 필요) `<URL>/<자산>` |
 
 환경 변수: `AGENTOS_VERSION`, `AGENT_OS_HOME`, `AGENTOS_BIN_DIR`, `AGENTOS_RELEASE_REPO`, `AGENTOS_RELEASE_BASE_URL`, `GH_TOKEN`/`GITHUB_TOKEN`,
@@ -339,7 +339,7 @@ POSIX sh(`shellcheck -s sh` 통과). 플랫폼 감지(Rosetta 셸은 arm64로, m
   Control의 하루 한 번 확인(`update.auto=check`)도 레지스트리 기준이라 번들 설치에서는 새 릴리스를 알리지 못합니다(아직 GitHub 릴리스 확인 없음).
 
 테스트: `tests/integration/install-script.test.ts`(가짜 GitHub 웹·API·nodejs.org: 플랫폼 감지, root·Intel 거부, 번들·Node 체크섬 불일치 거부,
-비공개 저장소 토큰 헤더·자산 id·octet-stream·출력에 토큰 없음, 이미 받은 버전 재사용·새 버전 추가·`--update`, `file://` 폴더, `--vault`,
+토큰 헤더·자산 id·octet-stream·출력에 토큰 없음, 이미 받은 버전 재사용·새 버전 추가·`--update`, `file://` 폴더, `--vault`,
 남의 `agentos` 파일 보존). 실제 시험: dev-mac(macOS arm64)에서 임시 HOME/홈으로 `curl … | sh`(임시 HTTP 서버) → `agentos --version`,
 `package verify`, `setup --vault`(다른 포트), `doctor`, 새 버전 추가 → `update --version`, `--rollback`, `update --bundle`.
 

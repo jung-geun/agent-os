@@ -1,3 +1,5 @@
+**한국어** | [English](install.en.md)
+
 # AgentOS 설치와 업데이트 (npm 패키지 — macOS 네이티브 · Linux 네이티브)
 
 macOS 네이티브와 Linux 네이티브 에디션([editions.md](editions.md))은 **npm 패키지**로 설치하고 `agentos update`로 업데이트합니다.

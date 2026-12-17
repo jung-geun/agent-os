@@ -27,7 +27,8 @@ const blocks=(message:AgentMessage):Block[]=>{
 export const toolTokens=(tool:ToolDefinition)=>Math.ceil(JSON.stringify({name:tool.name,description:tool.description,parameters:tool.parameters}).length/bytesPerToken);
 
 /** Splits a transcript into what the owner and the agent said, tool calls with their results, pictures and the compaction summary. */
-export function conversationParts(messages:readonly AgentMessage[]):Record<'messages'|'toolResults'|'images'|'summary',{tokens:number;count:number}>{
+export type ConversationParts=Record<'messages'|'toolResults'|'images'|'summary',{tokens:number;count:number}>;
+export function conversationParts(messages:readonly AgentMessage[]):ConversationParts{
  const parts={messages:{tokens:0,count:0},toolResults:{tokens:0,count:0},images:{tokens:0,count:0},summary:{tokens:0,count:0}};
  for(const message of messages){
   if(message.role==='system')continue;
@@ -66,7 +67,8 @@ export interface ContextInput {
  memoryGuide:string;
  tools:{builtin:readonly ToolDefinition[];memory:readonly ToolDefinition[];extra:readonly ToolDefinition[]};
  browser:boolean;
- messages:readonly AgentMessage[];
+ /** The conversation, or its parts already measured (conversationParts: the service keeps them per saved transcript). */
+ messages?:readonly AgentMessage[];conversation?:ConversationParts;
  /** The newest provider count of the conversation (0 or undefined: none, or the context was just cleared). */
  measured?:number|undefined;
  contextWindow:number;
@@ -76,7 +78,7 @@ export interface ContextInput {
  workspace:NativeContextReport['workspace'];
 }
 export function contextReport(input:ContextInput):NativeContextReport{
- const conversation=conversationParts(input.messages);
+ const conversation=input.conversation??conversationParts(input.messages??[]);
  const tool=(list:readonly ToolDefinition[])=>({tokens:list.reduce((sum,item)=>sum+toolTokens(item),0),count:list.length,items:list.map(item=>({name:item.name,tokens:toolTokens(item)}))});
  const raw:{key:NativeContextPartKey;group:'standing'|'conversation';tokens:number;count:number;items?:{name:string;tokens:number}[]}[]=[
   {key:'messages',group:'conversation',...conversation.messages},

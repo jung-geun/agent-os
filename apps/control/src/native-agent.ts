@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {access,copyFile,mkdir,open,readFile,rename,unlink} from 'node:fs/promises';
+import {access,copyFile,mkdir,open,readFile,rename,stat,unlink} from 'node:fs/promises';
 import {hostname,homedir,platform} from 'node:os';
 import {dirname,isAbsolute,join,relative,sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -37,7 +37,7 @@ import {choiceScope,modelChoices,modelProviders,usageOverview,usagesText,type Ov
 import {subTitleLength,taskTitle,tidyTitle} from './native-title.ts';
 import {modelUsage,NativeUsageStats,providerErrorDetail,providerName,streamTimer,timed} from './native-stats.ts';
 import {isWorkerFailure,parseProviderFailure,providerFailureText} from '@agent-os/providers/provider-errors';
-import {contextReport,gitInfo,instructionsIn} from './native-context.ts';
+import {contextReport,conversationParts,gitInfo,instructionsIn,type ConversationParts} from './native-context.ts';
 import type {NativeContextReport} from '@agent-os/contracts/native-context';
 import type {NativeModelUsage,NativeUsageSource} from '@agent-os/contracts/native-stats';
 import type {NativeQuestionCall,NativeRequester} from '@agent-os/contracts/native-agent';
@@ -57,6 +57,7 @@ import {boundaryLine,routedRole,callDetail,closedAnswerNote,confirmAnswer,confir
 import {resolveExecIsolation} from './native-exec-sandbox.ts';
 import {parsePermissionModeArg,permissionModeLabel,permissionModePromptLine,PermissionModeUpdate,type PermissionMode} from '@agent-os/contracts/permission-mode';
 import {readInterimSettings} from './interim-messages.ts';
+import {ChannelMirror,type NativeOutsideMessage} from './native-channel-mirror.ts';
 import {modeBlockedReason,modeCall,modeCommandText,modeConfirmText,modeHiddenTools,modeRefusedReason,readDefaultPermissionMode,storedPermissionMode} from './native-permission-mode.ts';
 import {renameTool} from './native-title-tool.ts';
 import {askUserDescription} from './native-ask.ts';
@@ -366,6 +367,8 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Child agents being started right now, counted against the limit before they are active. */
  private spawning=0;
  private readonly listeners=new Map<string,Set<(event:NativeEvent)=>void>>();
+ /** The context panel's measure of each saved transcript, by the file's size and time: reading and splitting a long one again on every panel refresh is what made it slow. */
+ private readonly transcriptParts=new Map<string,{key:string;parts:ConversationParts}>();
  /** Sub-session → its main session (null for a main session). A session's parent never changes, so entries never go stale. */
  private readonly parents=new Map<string,string|null>();
  private readonly waiters=new Map<string,Set<(outcome:Completion)=>void>>();
@@ -393,6 +396,8 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Main runs the drain stopped (settled as upgrade_suspended), with their sub-agents. */
  private suspended:ResumeCheckpoint['runs']=[];
  private readonly resumedListeners=new Set<(run:NativeResumedRun)=>void>();
+ /** Tells chat channels about messages for their conversations that came from outside them (native-channel-mirror.ts, onOutside). */
+ private readonly channelMirror:ChannelMirror;
  /** Channels told about main runs that ended on a question (see onAsked). */
  private readonly askedListeners=new Set<(run:NativeAskedRun)=>void>();
  /** Channels told about each new conversation title (see onTitled). */
@@ -479,7 +484,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private readonly heldRuns=new Map<string,{sessionId:string;marker:string|null}>();
  /** Tokens and API-equivalent cost per model, provider, account and source, from the `model.usage` records (사용량 통계). */
  private readonly usageStats:NativeUsageStats;
- constructor(readonly db:Database,readonly options:NativeAgentOptions){safety.privateDir=options.protectedRoots[0]??'';this.attachments=new NativeAttachmentStore(join(options.home,'native-agent','attachments'));this.usageStats=new NativeUsageStats(db,{connections:()=>options.models.connections(),retentionMs:eventRetentionMs});}
+ constructor(readonly db:Database,readonly options:NativeAgentOptions){safety.privateDir=options.protectedRoots[0]??'';this.attachments=new NativeAttachmentStore(join(options.home,'native-agent','attachments'));this.channelMirror=new ChannelMirror({sql:db.sql,attachmentsOf:runId=>this.attachments.forRun(runId),store:options.store,onError:error=>options.onError?.(error)});this.usageStats=new NativeUsageStats(db,{connections:()=>options.models.connections(),retentionMs:eventRetentionMs});}
  async stats(query:unknown){return this.usageStats.stats(query);}
  /** Cumulative model request counters for the /metrics export (metrics-export.ts). */
  async usageMeter(){return this.usageStats.usageMeter();}
@@ -705,7 +710,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const binding=session?await this.binding(session.id):this.defaultBinding(),spec=await this.spec(binding);
   // A conversation at work is measured from what its run holds now; an idle one from the transcript its next run starts from.
   const live=session?[...this.active.values()].find(item=>item.sessionId===session.id&&item.agent&&!item.closing):undefined;
-  const messages=live?.agent?live.agent.state.messages:session&&role==='main'?await this.loadTranscript(session.id).catch(()=>[] as AgentMessage[]):[];
+  const conversation=live?.agent?conversationParts(live.agent.state.messages):session&&role==='main'?await this.savedParts(session.id):conversationParts([]);
   // A sub-session records one child agent, so every run.usage in it is that child's; a main session counts its own runs only.
   const [usage]=!session?[]:role==='main'?await this.db.sql`SELECT e.payload FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${session.id} AND r.parent_run_id IS NULL AND e.type='run.usage' ORDER BY e.seq DESC LIMIT 1`:await this.db.sql`SELECT payload FROM native_events WHERE session_id=${session.id} AND type='run.usage' ORDER BY seq DESC LIMIT 1`;
   const measured=z.object({contextTokens:z.number().int().nonnegative(),contextWindow:z.number().int().nonnegative()}).safeParse(usage?.payload);
@@ -713,7 +718,7 @@ export class NativeAgentService implements NativeChannelGateway {
   return contextReport({
    sessionId:session?.id??null,system:systemPrompt(role,environment,startTools)+this.extraGuide(role),memoryGuide:memory?memoryGuide:'',
    tools,browser:startTools.has('browser'),
-   messages,measured:measured.success?measured.data.contextTokens:undefined,
+   conversation,measured:measured.success?measured.data.contextTokens:undefined,
    contextWindow:spec?.contextWindow??(measured.success?measured.data.contextWindow:0),model:binding?{id:binding.model,name:spec?.name??null}:null,
    threshold:this.config.compactAt??compactAt,auto:this.config.compactAt===undefined,
    compactions:session?await compactionEntries(this.db,session.id):[],
@@ -880,6 +885,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const event=NativeEvent.parse({seq:Number(row!.seq),sessionId:run.sessionId,runId:run.id,parentRunId:run.parentId,role:run.role,type,payload,at:iso(row!.created_at)});
    // A sub-session's steps are also part of its main session's live view.
    for(const id of parent?[run.sessionId,parent]:[run.sessionId])for(const listener of this.listeners.get(id)??[])listener(event);
+   this.channelMirror.observe(event);
   });
   this.emitting=next.catch(()=>{});
   return next;
@@ -1899,6 +1905,10 @@ export class NativeAgentService implements NativeChannelGateway {
   this.askedListeners.add(listener);
   return ()=>{this.askedListeners.delete(listener);};
  }
+ /** A chat channel shows messages for its conversation sent from outside it (the web, an automation) and follows their runs (see NativeChannelGateway.onOutside). */
+ onOutside(listener:(item:NativeOutsideMessage)=>void){return this.channelMirror.on(listener);}
+ /** Settles once the outside messages recorded so far were handed to the channels (tests). */
+ channelMirrorIdle(){return this.channelMirror.idle();}
  /** A chat channel follows runs that continue stopped work (also those resumed in the last ten minutes, before it connected). */
  onResumed(listener:(run:NativeResumedRun)=>void){
   this.resumedListeners.add(listener);
@@ -2629,6 +2639,15 @@ export class NativeAgentService implements NativeChannelGateway {
   return read.filter(item=>item!==null);
  }
  private sessionFile(sessionId:string){return join(this.options.home,'native-agent','sessions',sessionId+'.json');}
+ /** The parts of the transcript a conversation's next run starts from, measured once per version of its file (none when it cannot be read). */
+ private async savedParts(sessionId:string):Promise<ConversationParts>{
+  const info=await stat(this.sessionFile(sessionId)).catch(()=>null),key=info?info.size+':'+info.mtimeMs:'';
+  const cached=this.transcriptParts.get(sessionId);
+  if(cached&&key&&cached.key===key)return cached.parts;
+  const parts=conversationParts(await this.loadTranscript(sessionId).catch(()=>[] as AgentMessage[]));
+  if(key){this.transcriptParts.delete(sessionId);this.transcriptParts.set(sessionId,{key,parts});if(this.transcriptParts.size>50)this.transcriptParts.delete(this.transcriptParts.keys().next().value!);}
+  return parts;
+ }
  private async loadTranscript(sessionId:string):Promise<AgentMessage[]>{
   let text:string;
   try{text=await readFile(this.sessionFile(sessionId),'utf8');}

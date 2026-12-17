@@ -3,8 +3,6 @@
 #
 #   curl -fsSL https://github.com/jung-geun/agent-os/releases/latest/download/install.sh | sh
 #   curl -fsSL …/install.sh | sh -s -- --version 1.2.3 --vault "$HOME/agentos-vault"
-#   private repository:  gh release download -R jung-geun/agent-os -p install.sh -O - | sh      (uses the gh login)
-#                        GH_TOKEN=… sh install.sh                                                (token from the environment)
 #
 # What it does (README "바로 설치", docs/release.md "C. GitHub 릴리스 번들"):
 #  1. detects the platform (darwin-arm64, linux-arm64, linux-x64; glibc), refuses root;
@@ -24,7 +22,7 @@
 #
 # Environment: AGENTOS_VERSION, AGENT_OS_HOME, AGENTOS_RELEASE_REPO (owner/name, default jung-geun/agent-os),
 #   AGENTOS_RELEASE_BASE_URL (a folder holding the assets and SHA256SUMS: a mirror, http://… or file://…; skips GitHub),
-#   GH_TOKEN / GITHUB_TOKEN (private repository; sent only to the GitHub API, never on a command line), AGENTOS_BIN_DIR,
+#   GH_TOKEN / GITHUB_TOKEN (optional: when set, the release is read through the GitHub API; sent only to the GitHub API, never on a command line), AGENTOS_BIN_DIR,
 #   AGENTOS_GITHUB_API, AGENTOS_GITHUB_URL, AGENTOS_NODE_MIRROR (other endpoints, for mirrors and tests).
 set -eu
 
@@ -44,7 +42,6 @@ AgentOS 설치 (GitHub 릴리스 번들, 저장소 clone 없음)
   --base-url URL  GitHub 대신 이 주소의 자산과 SHA256SUMS (http(s):// 또는 file://; AGENTOS_RELEASE_BASE_URL)
   --update        이미 다른 버전이 설치돼 있으면 받은 뒤 agentos update --version X --yes 로 전환
   --no-link       agentos 명령을 만들지 않음
-비공개 저장소: GH_TOKEN 또는 GITHUB_TOKEN 환경 변수, 또는 로그인된 gh CLI(gh auth login).
 EOF
 }
 
@@ -148,7 +145,7 @@ api_release() {
   ASSET_URL="$AGENTOS_GITHUB_API/repos/$REPO/releases/assets/$id"; ASSET_VIA=api
 }
 
-# Public release: plain github.com URLs (no API rate limit). Returns 1 when the release cannot be read (private repository?).
+# Public release: plain github.com URLs (no API rate limit). Returns 1 when the release cannot be read (needs credentials?).
 web_release() {
   if [ -z "$VERSION" ]; then
     effective=$(curl -fsSIL --retry 2 -o /dev/null -w '%{url_effective}' "$AGENTOS_GITHUB_URL/$REPO/releases/latest" 2>/dev/null) || return 1
@@ -186,11 +183,11 @@ download_release() {
   if [ -n "$BASE_URL" ]; then base_release; return; fi
   if [ -z "$TOKEN" ]; then
     if web_release; then return; fi
-    # Not readable without credentials: a private repository. A logged-in gh CLI has a token (kept in a variable, never printed).
+    # Not readable without credentials: a repository that needs credentials. A logged-in gh CLI has a token (kept in a variable, never printed).
     if command -v gh >/dev/null 2>&1 && TOKEN=$(gh auth token 2>/dev/null </dev/null) && [ -n "$TOKEN" ]; then
-      say "· 공개 주소로 받지 못해 gh 로그인으로 다시 시도합니다 (비공개 저장소)"
+      say "· 공개 주소로 받지 못해 gh 로그인으로 다시 시도합니다 "
     else
-      die "릴리스를 받지 못했습니다 ($AGENTOS_GITHUB_URL/$REPO). 비공개 저장소면 GH_TOKEN(또는 GITHUB_TOKEN)을 주거나 gh auth login 후 다시 실행하세요"
+      die "릴리스를 받지 못했습니다 ($AGENTOS_GITHUB_URL/$REPO). 인증이 필요한 저장소(예: 포크)라면 GH_TOKEN(또는 GITHUB_TOKEN)을 주거나 gh auth login 후 다시 실행하세요"
     fi
   fi
   case $TOKEN in *[!A-Za-z0-9_.-]*) die "GH_TOKEN/GITHUB_TOKEN 형식이 아닙니다" ;; esac

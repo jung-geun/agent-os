@@ -1,3 +1,5 @@
+**한국어** | [English](editions.en.md)
+
 # AgentOS 에디션
 
 AgentOS는 세 에디션으로 나뉩니다. 소유자 결정(2026-12-13): "리눅스 기반으로 전환하는건 좋지만 macos 기반의 native, linux 기반의 native, fedora bootc 기반의 agent 만을 위한 os 로 이렇게 나누어서 진행되었으면 해."

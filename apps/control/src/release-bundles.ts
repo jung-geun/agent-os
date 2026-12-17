@@ -54,7 +54,7 @@ export async function fetchBundleRelease(options:{env?:NodeJS.ProcessEnv;fetch?:
  if(!platform)throw new Error('이 기계('+process.platform+'-'+process.arch+')용 릴리스 번들은 없습니다');
  const url=base+'/repos/'+repo+'/releases/'+(options.version?'tags/v'+encodeURIComponent(options.version):'latest');
  const response=await fetcher(url,{headers:headers(env,'application/vnd.github+json',true),signal:AbortSignal.timeout(30_000)});
- if(response.status===404)throw new Error(options.version?'릴리스 v'+options.version+'이(가) '+repo+'에 없습니다':repo+'에 릴리스가 없습니다 (비공개 저장소면 GH_TOKEN 이 필요합니다)');
+ if(response.status===404)throw new Error(options.version?'릴리스 v'+options.version+'이(가) '+repo+'에 없습니다':repo+'에 릴리스가 없습니다 (인증이 필요한 저장소·포크면 GH_TOKEN 을 주세요)');
  if(!response.ok)throw new Error('GitHub 릴리스 응답 '+response.status+' ('+repo+')');
  const release=Release.parse(await response.json());
  if(release.draft||release.prerelease&&!options.version)throw new Error('릴리스 '+release.tag_name+'은(는) '+(release.draft?'초안':'사전 릴리스')+'입니다');

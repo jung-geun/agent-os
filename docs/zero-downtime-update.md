@@ -174,7 +174,7 @@
 - **작업 폴더·worktree**: 실행이 쓰는 폴더는 실행 소유 세대만 쓴다(실행 단위). git worktree 잠금은 git 자체 잠금.
 - **파일 잠금**: `supervisor.lock`(proper-lockfile)은 supervisor 하나. Control 은 lock 을 잡지 않음. PrivateStore 는 원자 rename.
 - **메모리 상한**: 두 Control 동시 상주. 시작 전 여유 메모리 검사: `os.freemem()+reclaimable` 이 현재 Control RSS × 1.2 + 256MB 이상이어야
-  세대 모드(아니면 기존 경로, 이유 표시). neo(8GB)도 같은 규칙.
+  세대 모드(아니면 기존 경로, 이유 표시). 개발 서버(8GB)도 같은 규칙.
 - **이전 세대 종료 조건**: 소유 실행 0개(running+queued) + 열린 터미널/음성 0 + 유예 30초 → 종료(SIGTERM, 정상 close).
   **최대 drain 시간**(기본 30분, `AGENTOS_GENERATION_MAX_DRAIN_MS`) 초과 → 남은 실행에 기존 `drainForRestart` 를 적용해 체크포인트를 남기고,
   활성 세대가 `adopt-resume` 으로 받아 `resumeAfterRestart` 로 이어간다(재시작 이어가기와 같은 결과) → 옛 세대 종료.
@@ -186,13 +186,13 @@
 
 ---
 
-## 6. 소스 설치·neo·Linux
+## 6. 소스 설치·개발 서버·Linux
 
-- **소스 설치**(`~/code/agent-os`, neo 의 `~/code/agent-os-dev`): 업그레이드가 **작업 트리 파일을 제자리에서** 바꾼다(`scripts/upgrade.ts`,
+- **소스 설치**(`~/code/agent-os`, 개발 서버의 `~/code/agent-os-dev`): 업그레이드가 **작업 트리 파일을 제자리에서** 바꾼다(`scripts/upgrade.ts`,
   journal/rollback). 두 세대가 서로 다른 코드를 동시에 돌리려면 트리가 둘 필요 → 1단계는 **기존 경로 유지**(라이브 분류 + drain/resume,
   `docs/live-upgrade.md`). 2단계 후보: 소스 업그레이드가 `<홈>/generations/<id>` 에 APFS 복제(`cp -c`)로 섀도 트리를 만들고 그 트리로 세대 시작
   (live-upgrade 의 verify 단계가 이미 섀도 트리를 만듦).
-- **neo**: `scripts/deploy-staging.sh` 로 소스 배포 → 위와 같음. 번들 설치로 바꾸면 세대 모드 대상.
+- **개발 서버**: `scripts/deploy-staging.sh` 로 소스 배포 → 위와 같음. 번들 설치로 바꾸면 세대 모드 대상.
 - **Linux(systemd)**: 유닛 `KillMode=process`(`scripts/services.ts:344`) — supervisor 만 신호를 받고 Control 세대들은 남음(지금과 같음).
   라우터는 supervisor 안이라 같은 코드. `TimeoutStopSec=200` 안에 down 이 모든 세대를 닫아야 함(down 은 세대 전부를 quiesce).
 - **Docker 이미지 에디션**: 제외(§1, 이미지 교체로 업데이트).
@@ -243,7 +243,7 @@ Discord RESUME 인계, 메모리 기반 승인(MCP·셸) 전달, 라우터 별�
 
 테스트: `channel-restart.test.ts`(채널 재시작), `zero-downtime-control.test.ts`(실제 `createControl` 두 세대: 공존 중 효과기 정리·정지 없음, 준비 중 503, 승격/drain 으로 채널 이동, 옛 세대 종료 뒤 정리·열기, 세대 모드 밖은 그대로), `zero-downtime-supervisor.test.ts`(모드 판정, 펜스·operator, cron 인계 중복 없음), 기존 `zero-downtime-*`.
 
-#### neo 실측 (2026-12-17, 임시 홈 `/private/tmp/zd2t`, 라우터 14390, 번들 레이아웃 0.1.90~0.1.93, Gemini 호환 가짜 모델)
+#### 개발 서버 실측 (2026-12-17, 임시 홈 `/private/tmp/zd2t`, 라우터 14390, 번들 레이아웃 0.1.90~0.1.93, Gemini 호환 가짜 모델)
 | 시나리오 | 결과 |
 |---|---|
 | 세대 모드 `up` | 4.9초 (라우터 → 세대 14391) |
@@ -256,7 +256,7 @@ Discord RESUME 인계, 메모리 기반 승인(MCP·셸) 전달, 라우터 별�
 
 ### 운영 안내
 
-- **적용 순서(운영 Mac, 번들 0.1.12)**: 이 버전을 담은 릴리스를 만든다 → 첫 업데이트는 옛 supervisor(세대 모드 없음)라 **기존 방식**(정지 → 전환 → 시작, 진행 중 작업이 없을 때)으로 한 번 간다 → LaunchAgent supervisor 가 새 릴리스로 다시 뜨면서 세대 모드가 켜진다(`private/supervisor.log`: `zero-downtime generation mode: on`) → 그다음 업데이트부터 무중단. 소스 설치(`~/code/agent-os`, neo `~/code/agent-os-dev`)는 바뀌지 않는다(`generation mode: off (소스 설치…)`, Control 이 4310 에 직접 listen).
+- **적용 순서(운영 Mac, 번들 0.1.12)**: 이 버전을 담은 릴리스를 만든다 → 첫 업데이트는 옛 supervisor(세대 모드 없음)라 **기존 방식**(정지 → 전환 → 시작, 진행 중 작업이 없을 때)으로 한 번 간다 → LaunchAgent supervisor 가 새 릴리스로 다시 뜨면서 세대 모드가 켜진다(`private/supervisor.log`: `zero-downtime generation mode: on`) → 그다음 업데이트부터 무중단. 소스 설치(`~/code/agent-os`, 개발 서버 `~/code/agent-os-dev`)는 바뀌지 않는다(`generation mode: off (소스 설치…)`, Control 이 4310 에 직접 listen).
 - **확인**: `agentos update status`(무중단 가능 여부·이유, 세대 목록), `agentos status`(세대 표시), `<홈>/private/generations.json`(활성·drain 중 세대 pid/포트), `<홈>/private/supervisor.log`(`switch requested` / `switch to X done in N ms` / `rolled back at …` / `retired`), `lsof -iTCP:4310` 은 supervisor(node agent-os.ts) 가 listen.
 - **롤백**: 새 세대가 헬스·감시 단계에서 실패하면 자동으로 이전 세대가 계속(이전 버전 그대로). 승격 뒤 문제가 보이면 `agentos update --rollback`(기존 방식: 정지 → 이전 릴리스 → 시작; drain 중 세대가 있으면 그 작업이 끝난 뒤).
 - **끄기**: `agentos update --zero-downtime off` 후 `agentos down && agentos up`(진행 중 작업이 없을 때) — supervisor 가 라우터를 내려놓고 Control 을 4310 에 직접 띄운다. **비상**(설정을 쓸 수 없을 때): `agentos down`(작업 중이면 `--stop-active`) → LaunchAgent `EnvironmentVariables` 에 `AGENTOS_ZERO_DOWNTIME=off` → `launchctl kickstart -k gui/$UID/ai.agent-os.control` → `agentos up`. (순서를 바꿔 down 전에 supervisor 를 끄기 모드로 재시작하면, 세대 Control 은 살아 있지만 4310 을 맡는 라우터가 없어 `down`·`up` 전까지 접속이 끊긴다.) 다시 켜기: `--zero-downtime auto`.
@@ -267,14 +267,14 @@ Discord RESUME 인계, 메모리 기반 승인(MCP·셸) 전달, 라우터 별�
 - supervisor 자신은 무중단 업데이트로 바뀌지 않는다(옛 릴리스 코드로 계속 돈다). supervisor/라우터 수정은 다음 서비스 재시작(로그아웃·재부팅·`launchctl kickstart`)에 반영.
 - 승격 뒤 감시(30초)가 지난 다음 새 세대가 죽으면 supervisor 는 drain 중 옛 세대를 다시 활성화하지만 `current` 링크는 새 버전을 가리킨 채다 → 다음 supervisor 재시작이 새(망가진) 버전을 띄울 수 있다. 그때는 `agentos update --rollback`.
 - 이벤트 트리거 자동화(`run.finished` 등)는 프로세스 안 이벤트라, drain 중 옛 세대에서 끝난 실행의 이벤트는 새 리더의 자동화에 닿지 않는다(R5). 공존 중 새 세대에서 브라우저·컴퓨터·VM 기능은 "준비 중"(최대 drain 시간까지).
-- 실측은 neo 의 **번들 레이아웃 흉내**(소스 사본 + dev node_modules 복제 + 직접 만든 manifest/bundle.json)였다. `scripts/build-release-bundle.ts` 로 만든 진짜 번들·Discord/Telegram/Slack 실계정 이관·Linux(systemd)·운영 Mac 에서는 실행하지 않았다.
+- 실측은 개발 서버의 **번들 레이아웃 흉내**(소스 사본 + dev node_modules 복제 + 직접 만든 manifest/bundle.json)였다. `scripts/build-release-bundle.ts` 로 만든 진짜 번들·Discord/Telegram/Slack 실계정 이관·Linux(systemd)·운영 Mac 에서는 실행하지 않았다.
 - Q3(host-bridge·runner 콜백이 옛 세대 작업일 때)·Q8(메모리 기반 승인 카드)은 1단계 그대로(조사·감수).
 
 ---
 
 ## 8. 위험·미해결 질문
 
-**소유자 결정(2026-12-17, 모두 추천대로)**: Q1 라우터는 supervisor 안(죽으면 수 초 접속 불가 감수) · Q2 공존 중 새 세대 효과기는 "준비 중" · Q4 최대 drain 30분(설정) · Q5 같은 대화 새 메시지는 옛 세대 실행으로 steer · Q6 이관 1~3초 Discord 버튼 유실 감수 · Q7 운영은 번들 설치(0.1.12), 소스 설치·neo 는 그대로 · Q9 채널 재시작 가능화 진행 · Q10 가용 메모리 1GB 미만이면 기존 방식. 구현은 §7 "2단계 — 운영 배선".
+**소유자 결정(2026-12-17, 모두 추천대로)**: Q1 라우터는 supervisor 안(죽으면 수 초 접속 불가 감수) · Q2 공존 중 새 세대 효과기는 "준비 중" · Q4 최대 drain 30분(설정) · Q5 같은 대화 새 메시지는 옛 세대 실행으로 steer · Q6 이관 1~3초 Discord 버튼 유실 감수 · Q7 운영은 번들 설치(0.1.12), 소스 설치·개발 서버는 그대로 · Q9 채널 재시작 가능화 진행 · Q10 가용 메모리 1GB 미만이면 기존 방식. 구현은 §7 "2단계 — 운영 배선".
 
 | # | 질문 / 위험 | 소유자 결정 필요 |
 |---|---|---|
@@ -287,7 +287,7 @@ Discord RESUME 인계, 메모리 기반 승인(MCP·셸) 전달, 라우터 별�
 | Q7 | 소스 설치(운영 `~/code/agent-os` 가 소스 설치라면)는 1단계 대상이 아님 — 운영이 번들 설치인지 확인 필요(`agentos update status` 의 설치 방식) | **예**(확인) |
 | Q8 | 메모리 기반 승인(MCP·셸) 카드는 옛 세대 종료 시 만료 — 감수 여부 | 예 |
 | Q9 | 채널 서비스(Discord/Telegram/Slack)를 재시작 가능하게(pause/resume) 바꾸는 작업을 진행할지 — 운영 배선의 선행 조건 | **예**(진행 승인) |
-| Q10 | 메모리 조건: 전체 6GB 미만이면 여유 1GB(`AGENTOS_GENERATION_MIN_FREE_MB`) 필요. neo(8GB)는 통과. 기준이 적절한지 | 예 |
+| Q10 | 메모리 조건: 전체 6GB 미만이면 여유 1GB(`AGENTOS_GENERATION_MIN_FREE_MB`) 필요. 개발 서버(8GB)는 통과. 기준이 적절한지 | 예 |
 | R3 | foreign tail 은 250ms 폴링 — 다른 세대 실행의 스트림이 최대 ~250ms 늦게 보임. 공존 구간에만 해당 | — |
 | R4 | 다른 세대가 하위 에이전트를 둔 실행의 진행 표시(하위 세션 SSE)는 tail 로 오지만, 하위 에이전트 포럼 게시물(Discord) 갱신은 옛 세대의 Discord 가 닫힌 뒤 멈춤(최종 답은 새 리더가 올림) | — |
 | R1 | 공존 중 같은 PrivateStore 파일을 두 세대가 고치면 마지막 쓰기 승(설정 화면 저장은 활성 세대로만 가므로 보통 문제 없음) | — |

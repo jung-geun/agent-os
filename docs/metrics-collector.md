@@ -12,7 +12,7 @@ loop, settings rows, owner-only PromQL proxy), `apps/web/src/task-manager-promet
 
 | | Native binaries (chosen) | Docker containers |
 |---|---|---|
-| Runs on | this Mac, neo, any Linux (darwin/linux × arm64/amd64 official archives) | only where Docker runs; on macOS inside the Docker VM |
+| Runs on | macOS, any Linux (darwin/linux × arm64/amd64 official archives) | only where Docker runs; on macOS inside the Docker VM |
 | OS metrics | node_exporter sees the real host (macOS: CPU, memory, disk, network, load; Linux: everything incl. hwmon) | node_exporter in a VM sees **the VM**, not the Mac |
 | Memory | Prometheus + exporter only | + Docker VM share |
 | Lifecycle | AgentOS starts/stops processes it recorded | depends on Docker Desktop being up |
@@ -74,7 +74,7 @@ SQLite history does not record the per-process families (name churn).
 Changing retention, size, memory or ports restarts Prometheus (a few seconds without samples); the interval reloads it (SIGHUP).
 
 **Why off by default:** turning it on downloads ~115 MB from GitHub and keeps two more processes resident (Prometheus typically
-100–200 MB RSS with ~1–2k series, node_exporter ~20–30 MB) plus up to `maxMB` of disk. On the 8 GB machines (this Mac, neo) that
+100–200 MB RSS with ~1–2k series, node_exporter ~20–30 MB) plus up to `maxMB` of disk. On 8 GB machines that
 is a noticeable share, and the built-in SQLite history already covers the basic charts at almost no cost. The owner turns it on with
 one switch in 작업 관리자 > 모니터 (or the setting); every limit above then applies.
 

@@ -13,6 +13,7 @@ import type {AuthService} from './auth.ts';
 import type {PrivateStore} from './config.ts';
 import {RunStatusSource} from './run-status-source.ts';
 import type {NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeCompletion} from './native-channel.ts';
+import type {NativeOutsideMessage} from './native-channel-mirror.ts';
 import {requestHeaders} from './settings.ts';
 import {sniffImage,type IncomingAttachment} from './native-attachments.ts';
 import {audioLimits,sniffAudio,type NativeVoice} from './native-voice.ts';
@@ -236,6 +237,8 @@ export class DiscordChannelService {
  #typers=new Map<string,AbortController>();
  /** Stops following the runs that continue work an upgrade restart stopped. */
  #unresumed:(()=>void)|undefined;
+ /** Stops showing messages sent to Discord conversations from outside Discord (see #outside). */
+ #unoutside:(()=>void)|undefined;
  /** Stops listening for the questions runs of Discord conversations end on (see #followAsk). */
  #unasked:(()=>void)|undefined;
  #unclosedAsks:(()=>void)|undefined;
@@ -457,6 +460,8 @@ export class DiscordChannelService {
   // Work an upgrade restart stopped continues in its conversation; when that conversation is a Discord channel, it is followed there.
   // Telegram and Slack conversations share the 'discord' session channel with a 'telegram:'/'slack:' ref; their channels follow them.
   this.#unresumed??=this.agent.onResumed?.(item=>{if(item.channel==='discord'&&item.externalRef&&!/^(telegram|slack):/.test(item.externalRef))void this.#followResumed(item.runId,item.externalRef.split('#')[0]!,item.notice);});
+  // A message for a Discord conversation sent from outside Discord (the web, an automation) is shown here, and its run followed.
+  this.#unoutside??=this.agent.onOutside?.(item=>{if(item.channel==='discord'&&!/^(telegram|slack):/.test(item.externalRef)&&!item.externalRef.includes('#'))void this.#outside(item).catch(()=>{if(!this.#closed)this.#report('웹에서 보낸 메시지를 Discord에 표시하지 못했습니다.');});});
   // A question a run of a Discord conversation ends on is shown here with its choices, also when the run was started elsewhere.
   // A question that closed with its run (a confirmation card of a sub-agent that timed out, say) turns its card into the note.
   this.#unclosedAsks??=this.agent.onAskClosed?.(item=>void this.forms.closeAsk(item.askId,item.note).catch(()=>undefined));
@@ -479,6 +484,7 @@ export class DiscordChannelService {
   this.#closed=true;
   this.#unpaired?.();this.#unpaired=undefined;
   this.#unresumed?.();this.#unresumed=undefined;
+  this.#unoutside?.();this.#unoutside=undefined;
   this.#unasked?.();this.#unasked=undefined;this.#unclosedAsks?.();this.#unclosedAsks=undefined;
   this.#untitled?.();this.#untitled=undefined;
   for(const stop of this.#projectWatch.values())stop();
@@ -1410,17 +1416,21 @@ export class DiscordChannelService {
   */
  #projectEvent(sessionId:string,event:NativeEvent){
   if(event.type!=='run.queued'||event.role!=='main'||event.parentRunId||event.sessionId!==sessionId||event.payload.origin)return;
+  // With the chat mirror (#outside) only a hand-over is taken here: anything else is shown and followed there, after its line.
+  const handover=typeof event.payload.requester==='object'&&event.payload.requester!==null&&(event.payload.requester as {kind?:unknown}).kind==='orchestrator';
+  if(this.agent.onOutside&&!handover)return;
   void this.#followProjectRun(sessionId,event.runId,event.payload.requester).catch(()=>{if(!this.#closed)this.#report('프로젝트 작업을 Discord에 표시하지 못했습니다.');});
  }
- async #followProjectRun(sessionId:string,runId:string,requester:unknown){
+ async #followProjectRun(sessionId:string,runId:string,requester:unknown,shown?:string,/** #outside holds it already. */claimed=false){
   if(!this.#config.enabled)return;
   for(let waited=0;waited<120_000&&!this.#closed&&!(this.#state==='ready'&&this.#connection);waited+=1_000)await delay(1_000,undefined,{ref:false});
   const connection=this.#state==='ready'?this.#connection:undefined,link=this.#projects?.links().find(item=>item.sessionId===sessionId);
   const taken=()=>this.#followed.has(runId)||this.#handling.has(runId);
-  if(!connection||!link||this.#closed||!this.agent.watch||taken())return;
+  if(!connection||!link||this.#closed||!this.agent.watch||!claimed&&taken())return;
   this.#handling.add(runId);
   try{
-   let channelId=link.channelId,notice='-# ⚙️ 웹·자동화·작업자 결과로 시작된 프로젝트 작업입니다.';
+   // `shown`: the line #outside already posted for the message, which says where it came from.
+   let channelId=link.channelId,notice=shown??'-# ⚙️ 웹·자동화·작업자 결과로 시작된 프로젝트 작업입니다.';
    const handover=typeof requester==='object'&&requester!==null&&(requester as {kind?:unknown}).kind==='orchestrator';
    if(handover)notice='-# 📥 메인 대화의 하달로 시작된 작업입니다.';
    if(handover&&link.forumId){
@@ -2053,12 +2063,40 @@ export class DiscordChannelService {
   * Follows a run that continues work an upgrade restart stopped, in the Discord channel of its conversation: a live status message
   * (not a reply: there is no new owner message) and the answer, as for any run. Waits up to two minutes for the bot to connect.
   */
- async #followResumed(runId:string,channelId:string,notice?:string){
+ async #followResumed(runId:string,channelId:string,notice?:string,what='업그레이드 후 이어서 진행하는 작업'){
   // Its question is posted below its answer by #live; #followAsk leaves it alone meanwhile.
   this.#handling.add(runId);
-  try{await this.#followResumedNow(runId,channelId,notice);}finally{this.#handling.delete(runId);}
+  try{await this.#followResumedNow(runId,channelId,notice,what);}finally{this.#handling.delete(runId);}
  }
- async #followResumedNow(runId:string,channelId:string,notice?:string){
+ /**
+  * A message for a conversation bound to a Discord channel, thread or forum post that came from outside Discord (the web console, the
+  * CLI, an automation, an AgentOS notice; native-channel-mirror.ts): the channel shows its line, then follows the run it started like a
+  * run of its own messages (live view, interim replies, answer, question). A message steered or merged into a run is only shown: that
+  * run is followed already (it started here, or outside and was followed then). Messages from Discord itself never come here, so nothing is shown twice. A
+  * project's channel follows such runs whatever agent.channelMirror says (as before) and leaves a hand-over to #projectEvent.
+  */
+ async #outside(item:NativeOutsideMessage){
+  if(!this.#config.enabled)return;
+  const link=this.#projects?.links().find(entry=>entry.sessionId===item.sessionId);
+  if(link&&item.requester?.kind==='orchestrator')return;
+  const {runId}=item,follow=item.mode==='queued'&&(item.follow||!!link)&&!this.#followed.has(runId)&&!this.#handling.has(runId);
+  if(!item.line&&!follow)return;
+  // Taken before the line is posted: a question the run ends on meanwhile waits for this path (#followAsk) and comes below the answer.
+  if(follow)this.#handling.add(runId);
+  try{
+   for(let waited=0;waited<120_000&&!this.#closed&&!(this.#state==='ready'&&this.#connection);waited+=1_000)await delay(1_000,undefined,{ref:false});
+   const connection=this.#state==='ready'?this.#connection:undefined,channelId=item.externalRef;
+   if(!connection||this.#closed)return;
+   if(item.line){
+    const poster=this.#poster(connection),content=this.#mask(connection,item.line);
+    await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]}})).catch(()=>{if(!this.#closed)this.#report('웹에서 보낸 메시지를 Discord에 표시하지 못했습니다.');});
+   }
+   if(!follow||this.#followed.has(runId))return;
+   if(link)await this.#followProjectRun(item.sessionId,runId,item.requester,item.line?'':undefined,true);
+   else await this.#followResumedNow(runId,channelId,'','채널 밖에서 시작된 작업');
+  }finally{if(follow)this.#handling.delete(runId);}
+ }
+ async #followResumedNow(runId:string,channelId:string,notice?:string,what='업그레이드 후 이어서 진행하는 작업'){
   for(let waited=0;waited<120_000&&!this.#closed&&!(this.#state==='ready'&&this.#connection);waited+=1_000)await delay(1_000,undefined,{ref:false});
   const connection=this.#state==='ready'?this.#connection:undefined;
   if(!connection||this.#closed||this.#followed.has(runId)||!this.agent.watch)return;
@@ -2069,7 +2107,7 @@ export class DiscordChannelService {
   if(this.#followed.has(runId))return;
   const guildId=info?.success?info.data.guild_id:undefined,poster=this.#poster(connection);
   const reply=async(content:string)=>{await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]}}));};
-  await this.#live(connection,{channelId,messageId:'',runId,guild:!!guildId,guildId,reply,notice:notice??'🔄 AgentOS 업그레이드 후 멈췄던 작업을 이어서 진행합니다.'}).catch(()=>{if(!this.#closed)this.#report('업그레이드 후 이어서 진행하는 작업을 Discord에 표시하지 못했습니다.');});
+  await this.#live(connection,{channelId,messageId:'',runId,guild:!!guildId,guildId,reply,notice:notice??'🔄 AgentOS 업그레이드 후 멈췄던 작업을 이어서 진행합니다.'}).catch(()=>{if(!this.#closed)this.#report(what+'을 Discord에 표시하지 못했습니다.');});
  }
  /**
   * Shows the question a run of this channel's conversation ended on when no Discord path did: a run started from the web or by an
