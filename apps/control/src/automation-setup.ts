@@ -7,12 +7,13 @@ import {automationTools} from './automation-tools.ts';
 import type {DiscordApprovals,DiscordBridge} from './discord-approvals.ts';
 import type {NativeAgentService} from './native-agent.ts';
 import type {UpgradeService} from './upgrade.ts';
+import {reportRoutes,type ReportRouteDeps} from './report-routes.ts';
 
 /**
  * Wires the automation engine into Control (called from main.ts before Discord approvals are connected). Discord: the approvals
  * feature receives the bot's bridge when it is connected; it is captured here so a result line can go to the allowed users' DMs.
  */
-export async function startAutomations({app,auth,store,liveRoot,agent,upgrade,approvals,publicUrl}:{app:FastifyInstance;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};liveRoot:string;agent:NativeAgentService;upgrade:Pick<UpgradeService,'list'>;approvals:DiscordApprovals;publicUrl?:string|undefined}){
+export async function startAutomations({app,auth,store,liveRoot,agent,upgrade,approvals,publicUrl,channels}:{app:FastifyInstance;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};liveRoot:string;agent:NativeAgentService;upgrade:Pick<UpgradeService,'list'>;approvals:DiscordApprovals;publicUrl?:string|undefined;/** The chat channels report routes post to (report-routes.ts); absent: reports go to the DM only. */channels?:ReportRouteDeps|undefined}){
  let bridge:DiscordBridge|undefined;
  const attach=approvals.attach.bind(approvals);
  approvals.attach=(value:DiscordBridge)=>{bridge=value;attach(value);};
@@ -24,9 +25,11 @@ export async function startAutomations({app,auth,store,liveRoot,agent,upgrade,ap
    try{await bridge.send(await bridge.openDm(user),body);}catch{/* skipped silently */}
   }
  };
- const automations=new AutomationService({store,liveRoot,agent,notify,publicUrl,upgrades:()=>upgrade.list(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Automation engine reported a problem')});
+ const automations=new AutomationService({store,liveRoot,agent,notify,publicUrl,...channels?{reports:reportRoutes(channels)}:{},upgrades:()=>upgrade.list(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Automation engine reported a problem')});
  await automations.start();
- agent.extraMainTools=()=>automationTools(automations);
+ // Per run (main runs only): the tool checks who the run works for before it sets a report route.
+ const tools=agent.runTools;
+ agent.runTools=run=>[...tools(run),...run.role==='main'?automationTools(automations,run):[]];
  registerAutomationRoutes(app,{automations,auth});
  await registerWebhookInbox(app,automations);
  app.addHook('preClose',async()=>{await automations.close();});

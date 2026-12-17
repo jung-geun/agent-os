@@ -31,6 +31,11 @@ const Form=z.object({
  live:z.boolean().optional(),
  /** The open question it shows (native-async.ts): when that closes without an answer (its run ended), so does the card (closeAsk). */
  askId:z.string().max(40).optional(),
+ /**
+  * A report route's card (an automation's run shown in a channel that is not its conversation, report-routes.ts): its answer goes to
+  * this conversation, only managers may answer it, and typed messages in the channel never answer it.
+  */
+ sessionId:z.string().max(80).optional(),
 });
 type Form=z.infer<typeof Form>;
 
@@ -45,7 +50,7 @@ export interface FormsHost {
  allowed(userId:string):boolean;
  manager(userId:string):boolean;
  /** Sends `text` to the agent in the form's conversation, like a message from `userId`. False when it cannot now (not connected). */
- deliver(form:{channelId:string;guild:boolean;guildId:string|null;messageId:string|null},text:string,options:{key:string;sender?:string|undefined;userId?:string|undefined;guildId?:string|undefined}):boolean;
+ deliver(form:{channelId:string;guild:boolean;guildId:string|null;messageId:string|null;sessionId?:string|undefined},text:string,options:{key:string;sender?:string|undefined;userId?:string|undefined;guildId?:string|undefined}):boolean;
  report(message:string):void;
  now():number;
 }
@@ -106,7 +111,7 @@ export class DiscordForms {
   * closes the one waiting in the same channel (polls and surveys stay open). Throws when Discord refuses it, so the caller can
   * send it as text instead.
   */
- async post({channelId,guild,guildId,runId,question,requester,send,live,askId}:{askId?:string|undefined;channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
+ async post({channelId,guild,guildId,runId,question,requester,send,live,askId,sessionId}:{askId?:string|undefined;/** A report route's card: answers go to this conversation, managers only (see Form.sessionId). */sessionId?:string|undefined;channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
   await this.load();
   let audience=formAudience(question);
   if(audience!=='everyone'&&!requester)audience='everyone';
@@ -114,8 +119,8 @@ export class DiscordForms {
   const now=this.host.now(),kind=question.kind;
   const form:Form={token:newAskToken(),channelId,guild,guildId:guildId??null,runId,question,messageId:null,requester,audience,
    explicit:question.audience!==undefined&&(audience===question.audience||question.audience==='private'&&audience==='requester'),createdAt:now,
-   closesAt:kind==='poll'||kind==='survey'?now+formMinutes(question)*60_000:null,votes:{},responses:{},closed:null,...live?{live:true}:{},...askId?{askId}:{}};
-  if(!collecting(form)&&!live)for(const item of this.#forms.values())if(item.channelId===channelId&&!collecting(item)&&!item.live)this.expire(item.token,'새 질문이 아래에 있습니다.');
+   closesAt:kind==='poll'||kind==='survey'?now+formMinutes(question)*60_000:null,votes:{},responses:{},closed:null,...live?{live:true}:{},...askId?{askId}:{},...sessionId?{sessionId}:{}};
+  if(!collecting(form)&&!live)for(const item of this.#forms.values())if(item.channelId===channelId&&!collecting(item)&&!item.live&&item.sessionId===form.sessionId)this.expire(item.token,'새 질문이 아래에 있습니다.');
   const body=audience==='private'?privateCard(form.token,requester!.id):{...this.#view(form),allowed_mentions:{parse:[]}};
   form.messageId=await(send?send(body):this.host.send(channelId,body));
   this.#forms.set(form.token,form);
@@ -127,7 +132,7 @@ export class DiscordForms {
 
  /** The one-answer question a message typed by `userId` in this channel answers: the newest, when they may answer it. */
  waiting(channelId:string,userId:string|undefined){
-  const form=[...this.#forms.values()].filter(item=>item.channelId===channelId&&!collecting(item)&&!item.live).sort((a,b)=>b.createdAt-a.createdAt)[0];
+  const form=[...this.#forms.values()].filter(item=>item.channelId===channelId&&!collecting(item)&&!item.live&&!item.sessionId).sort((a,b)=>b.createdAt-a.createdAt)[0];
   if(!form)return undefined;
   if(form.audience!=='everyone'&&form.requester&&userId!==form.requester.id)return undefined;
   return {token:form.token,question:form.question};
@@ -169,6 +174,8 @@ export class DiscordForms {
   const form=this.#forms.get(id.token);
   if(!form&&this.#ended.has(id.token)){await note(closedAnswerNote);return;}
   if(!form||form.channelId!==interaction.channel_id||form.closed){await note(expiredNote);return;}
+  // A report route's card: the channel only gets the report, so only managers answer (or close) it.
+  if(form.sessionId&&!this.host.manager(user)){await note('이 질문은 자동화 보고용이라 관리자만 답할 수 있습니다.');return;}
   const only=form.audience!=='everyone'&&form.requester&&form.requester.id!==user?form.requester:null;
   const ownerName=(person:{id:string;name:string|null})=>person.name??'<@'+person.id+'>';
   if(id.action==='x'){

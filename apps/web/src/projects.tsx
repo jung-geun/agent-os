@@ -19,6 +19,8 @@ import './projects.css';
  * Steps O3/O4: each card shows the cost today / this month / in total (API-equivalent, the API-key part apart) and its periodic check;
  * "비용·점검" opens the detail (GET /api/projects/:id): cost by window, model and conversation (orchestrator and workers), and the
  * project's own check interval (POST /api/projects/:id/check).
+ * Report routes: the detail also shows and sets the project's default report route (POST /api/projects/:id/report-route), where its
+ * automations (unless they name their own) and its notices report instead of the managers' DM.
  */
 export const projectsKey=['projects'] as const;
 const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
@@ -144,12 +146,19 @@ const money=(pick:(row:UsageRow)=>number):((row:UsageRow)=>string)=>row=>usd(pic
  * (the orchestrator, then its workers), and its periodic check with the interval it may set for itself.
  */
 export function ProjectDetails({id,item,onNotice,onError}:{id:string;item:ProjectSummary;onNotice:(text:string)=>void;onError:(text:string)=>void}){
- const cache=useQueryClient(),[busy,setBusy]=useState(false),select=useId();
+ const cache=useQueryClient(),[busy,setBusy]=useState(false),select=useId(),routeField=useId(),[routeDraft,setRouteDraft]=useState<string|null>(null);
  const detail=useQuery({queryKey:[...projectsKey,item.id],queryFn:async()=>ProjectDetail.parse(await api('/api/projects/'+item.id)),refetchInterval:30_000});
  const usage=detail.data?.usage,cost=usage?.cost??item.cost,check=detail.data?.project.check??item.check;
  const setCheck=async(minutes:number|null)=>{
   setBusy(true);
   try{await api('/api/projects/'+item.id+'/check',{minutes});onNotice('"'+item.name+'"의 정기 점검을 '+(minutes===null?'기본값':minutes===0?'끄기':intervalLabel(minutes)+'마다')+'로 바꿨습니다.');await cache.invalidateQueries({queryKey:projectsKey});}
+  catch(error){onError(message(error));}finally{setBusy(false);}
+ };
+ const reportRoute=detail.data?.project.reportRoute??item.reportRoute??null;
+ // A route other than the DM is checked on Discord (or Telegram/Slack) by the server before it is kept; null: the managers' DM again.
+ const setReportRoute=async(route:string|null)=>{
+  setBusy(true);
+  try{const saved=await api('/api/projects/'+item.id+'/report-route',{route}) as {project?:{reportRoute?:{label:string}|null}};onNotice('"'+item.name+'"의 보고 경로를 '+(saved.project?.reportRoute?.label??'관리자 DM (기본)')+'(으)로 바꿨습니다.');setRouteDraft(null);await cache.invalidateQueries({queryKey:projectsKey});}
   catch(error){onError(message(error));}finally{setBusy(false);}
  };
  const windows=[{key:'today',label:'오늘',usd:cost.todayUsd,key2:cost.apiKey.todayUsd,tokens:cost.todayTokens},{key:'month',label:'이번 달',usd:cost.monthUsd,key2:cost.apiKey.monthUsd,tokens:cost.monthTokens},{key:'total',label:'누계',usd:cost.totalUsd,key2:cost.apiKey.totalUsd,tokens:cost.tokens}];
@@ -184,5 +193,14 @@ export function ProjectDetails({id,item,onNotice,onError}:{id:string;item:Projec
     {checkChoices.map(choice=><option key={String(choice.value)} value={choice.value===null?'default':String(choice.value)}>{choice.label}</option>)}
    </select></label>
   </div>}
+  <h3>보고 경로</h3>
+  <p className="projects-details-note">{reportRoute?reportRoute.label+' · '+reportRoute.route:'관리자 DM (기본)'}</p>
+  <p className="muted projects-details-note">이 프로젝트에 속한 자동화(따로 정하지 않은 것)와 프로젝트 알림이 관리자 DM 대신 여기로 갑니다. 저장할 때 봇이 그 서버·채널을 볼 수 있는지 확인하고, 보낼 수 없게 되면 이유와 함께 DM으로 보냅니다. 보고만 하며 그 채널 사람들이 실행 권한을 얻지는 않습니다.</p>
+  {item.state!=='archived'&&<form className="projects-actions" onSubmit={event=>{event.preventDefault();const value=(routeDraft??'').trim();void setReportRoute(value&&value!=='dm'?value:null);}}>
+   <label htmlFor={routeField}>보고 경로</label>
+   <input id={routeField} className="mono" maxLength={100} disabled={busy} value={routeDraft??reportRoute?.route??''} placeholder="discord:<서버 ID>/<채널 ID>" onChange={event=>setRouteDraft(event.target.value)}/>
+   <button type="submit" disabled={busy||routeDraft===null}>저장</button>
+   {reportRoute&&<button type="button" className="secondary" disabled={busy} onClick={()=>void setReportRoute(null)}>DM으로 되돌리기</button>}
+  </form>}
  </section>;
 }

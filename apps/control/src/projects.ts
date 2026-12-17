@@ -3,7 +3,7 @@ import {isAbsolute,relative,resolve,sep} from 'node:path';
 import {AppError} from '@agent-os/contracts';
 import type {NativeAccepted,NativeDirectRequester,NativeRequester,NativeTier} from '@agent-os/contracts/native-agent';
 import type {RunRole} from '@agent-os/contracts/run-policy';
-import {Project,ProjectAssignment,ProjectCheckChange,ProjectCreate,ProjectDetail,ProjectList,ProjectStateChange,ProjectSummary,projectLimits,slugFrom,type ProjectAccess,type ProjectCheck,type ProjectCost,type ProjectReportInput,type ProjectState} from '@agent-os/contracts/projects';
+import {Project,ProjectAssignment,ProjectCheckChange,ProjectReportRouteChange,ProjectCreate,ProjectDetail,ProjectList,ProjectStateChange,ProjectSummary,projectLimits,slugFrom,type ProjectAccess,type ProjectCheck,type ProjectCost,type ProjectReportInput,type ProjectState} from '@agent-os/contracts/projects';
 import type {Database} from '@agent-os/db';
 import {cachedProjectSettings,readProjectSettings,type ProjectSettings} from './project-setting-rows.ts';
 import {readRequester,requesterLabel} from './native-requester.ts';
@@ -46,6 +46,8 @@ export interface ProjectServiceOptions {
  audit(type:string,payload:Record<string,unknown>):Promise<void>;
  /** Tells the owner (Discord channel or DMs, like automations) that a project was created for them (D1). */
  notifyOwner?(text:string):Promise<void>;
+ /** Checks a report route on its platform (automation.ts checkRoute); absent: only `dm` can be set. */
+ checkReportRoute?(route:string):Promise<{route:string;label:string}>;
  onError?(error:unknown):void;
  /** How often a hand-over whose run an upgrade stopped looks for the run that continues it (default 30 s; tests shorten it). */
  resumeCheckMs?:number;
@@ -79,6 +81,8 @@ export class ProjectService {
  /** Project conversations (session id → project id, slug, name, state, access, max workers), kept in step with the table. */
  private readonly sessions=new Map<string,{id:string;slug:string;name:string;state:ProjectState;maxWorkers:number}>();
  private readonly watching=new Set<string>();
+ /** Every project by id with its report route, for synchronous readers (the automation list shows a project's inherited route). */
+ private readonly byId=new Map<string,{id:string;slug:string;name:string;report:{route:string;label:string}|null}>();
  private closed=false;
  /** Project cost (step O3, project-usage.ts): the usage statistics' records plus the archive. */
  readonly usage:ProjectUsageService;
@@ -90,12 +94,21 @@ export class ProjectService {
 
  async start(){
   await readProjectSettings(this.options.store);
-  for(const row of await this.db.sql`SELECT id,slug,name,state,max_workers,session_id FROM projects`)this.remember(row);
+  for(const row of await this.db.sql`SELECT id,slug,name,state,max_workers,session_id,report_route,report_route_label FROM projects`)this.remember(row);
   // Hand-overs whose run ended while Control was down are finished now; the others are followed again.
   for(const row of await this.db.sql`SELECT id,run_id FROM project_assignments WHERE state IN ('queued','working') AND run_id IS NOT NULL`)this.follow(String(row.id),String(row.run_id));
  }
  close(){this.closed=true;}
- private remember(row:Record<string,unknown>){this.sessions.set(String(row.session_id),{id:String(row.id),slug:String(row.slug),name:String(row.name),state:row.state as ProjectState,maxWorkers:Number(row.max_workers)});}
+ private remember(row:Record<string,unknown>){
+  this.sessions.set(String(row.session_id),{id:String(row.id),slug:String(row.slug),name:String(row.name),state:row.state as ProjectState,maxWorkers:Number(row.max_workers)});
+  const route=nullable(row.report_route);
+  this.byId.set(String(row.id),{id:String(row.id),slug:String(row.slug),name:String(row.name),report:route?{route,label:nullable(row.report_route_label)??route}:null});
+ }
+ /** A project by id or slug with its report route (null: the managers' DM); null when there is none. */
+ reportOf(ref:string){
+  const text=ref.trim();
+  return this.byId.get(text)??[...this.byId.values()].find(item=>item.slug===text.toLowerCase())??null;
+ }
  settings():ProjectSettings{return cachedProjectSettings(this.options.store);}
  /** The project a conversation leads, if any (synchronous: tools and the sub-agent limit decide before any await). */
  projectOf(sessionId:string){return this.sessions.get(sessionId)??null;}
@@ -162,7 +175,9 @@ export class ProjectService {
    connectionId:nullable(row.connection_id),model:nullable(row.model),workerTier:row.worker_tier,maxWorkers:Number(row.max_workers),access:row.access,state:row.state,pausedReason:nullable(row.paused_reason),
    statusMd:row.status_md??'',createdBy,createdAt:String(row.created_at),updatedAt:String(row.updated_at),
    // Its Discord channel and task forum (step O5, project-discord.ts).
-   discord:row.discord_channel_id&&row.discord_guild_id?{guildId:String(row.discord_guild_id),channelId:String(row.discord_channel_id),forumId:nullable(row.discord_forum_id),forumProblem:nullable(row.discord_forum_problem)}:null});
+   discord:row.discord_channel_id&&row.discord_guild_id?{guildId:String(row.discord_guild_id),channelId:String(row.discord_channel_id),forumId:nullable(row.discord_forum_id),forumProblem:nullable(row.discord_forum_problem)}:null,
+   // Where its automations and notices report by default (0045, report-route.ts).
+   reportRoute:row.report_route?{route:String(row.report_route),label:nullable(row.report_route_label)??String(row.report_route)}:null});
  }
  private assignment(row:Record<string,unknown>):ProjectAssignment{
   // A queued hand-over whose run is working is shown as working.
@@ -236,7 +251,7 @@ export class ProjectService {
    await sql`UPDATE native_sessions SET project_id=${id} WHERE id=${sessionId}`;
   });
   const project=await this.get(id);
-  this.remember({id,slug,name:project.name,state:'active',max_workers:project.maxWorkers,session_id:sessionId});
+  this.remember({id,slug,name:project.name,state:'active',max_workers:project.maxWorkers,session_id:sessionId,report_route:null});
   await this.options.audit('project.created',{projectId:id,slug,name:project.name,workDir,by:actor.requester,viaTool:actor.tool??null});
   if(actor.requester?.kind!=='owner'||actor.tool)await this.options.notifyOwner?.('📁 새 프로젝트 "'+project.name+'"('+slug+')가 만들어졌습니다 — '+requesterLabel(actor.requester)+(actor.tool?'의 요청으로 메인 에이전트가':'이(가)')+' 만들었습니다. 작업 폴더 '+workDir+'. 웹의 프로젝트 앱에서 볼 수 있습니다.').catch(error=>this.options.onError?.(error));
   return project;
@@ -251,6 +266,25 @@ export class ProjectService {
   await this.db.sql`UPDATE projects SET check_minutes=${minutes},updated_at=${new Date().toISOString()} WHERE id=${id}`;
   await this.options.audit('project.check',{projectId:id,slug:row.slug,from:row.check_minutes??null,to:minutes,by:actor.requester,viaTool:actor.tool??null});
   return this.get(id);
+ }
+ /**
+  * Sets a project's default report route (report-route.ts): where its automations report unless they name their own, and where its
+  * notices go (cost alert). A route other than `dm`/null is checked on its platform first. Owner or manager, like its other settings.
+  */
+ async setReportRoute(ref:string,input:unknown,actor:ProjectActor):Promise<Project>{
+  const {route}=ProjectReportRouteChange.parse(input);
+  if(actor.role!=='owner'&&actor.role!=='manager')throw forbidden('프로젝트 보고 경로는 소유자나 관리자가 요청했을 때만 바꿀 수 있습니다 (요청자: '+roleWords[actor.role]+').');
+  const row=await this.row(ref),id=String(row.id);
+  let checked:{route:string;label:string}|null=null;
+  if(route&&route!=='dm'){
+   if(!this.options.checkReportRoute)throw new AppError('service_unavailable','보고 경로를 확인할 채팅 채널 연결이 없습니다.',503);
+   checked=await this.options.checkReportRoute(route);
+  }
+  await this.db.sql`UPDATE projects SET report_route=${checked?.route??null},report_route_label=${checked?checked.label.slice(0,200):null},updated_at=${new Date().toISOString()} WHERE id=${id}`;
+  await this.options.audit('project.report_route',{projectId:id,slug:row.slug,from:row.report_route??null,to:checked?.route??null,by:actor.requester,viaTool:actor.tool??null});
+  const fresh=await this.row(id);
+  this.remember(fresh);
+  return this.project(fresh);
  }
  /** Active and paused projects for the metrics history (step O3): slug, cost (cached sums) and working workers. */
  async metrics():Promise<{slug:string;todayUsd:number;monthUsd:number;totalUsd:number;apiKeyTodayUsd:number;todayTokens:number;workers:number}[]>{

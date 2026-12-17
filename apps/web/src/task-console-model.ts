@@ -83,11 +83,15 @@ type HistoryAction=
  |{type:'snapshot';detail:z.infer<typeof NativeSessionDetail>}
  |{type:'event';event:ConsoleEvent};
 
-/** Run row implied by the events seen so far. A run that was never read from the server has an empty prompt until the next snapshot. */
+/**
+ * Run row implied by the events seen so far. A run that was never read from the server has an empty prompt until the next snapshot.
+ * Only `run.queued` says a run waits: a run first seen from any other event (a message steered into it, a step) already works, so
+ * it is never drawn as a waiting run of its own ("대기 중") while it goes on.
+ */
 function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
  const run:NativeRun=current??{
   id:event.runId,sessionId:event.sessionId,parentRunId:event.parentRunId,role:event.role,
-  prompt:'',state:'queued',finalText:null,errorCode:null,errorMessage:null,model:null,
+  prompt:'',state:event.type==='run.queued'?'queued':'running',finalText:null,errorCode:null,errorMessage:null,model:null,
   totalTokens:0,turns:0,createdAt:event.at,startedAt:null,finishedAt:null,attachments:[],
  };
  // A terminal state is final: a late or replayed event never reopens a finished run.
@@ -104,6 +108,8 @@ function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
  }
 }
 
+/** How far a run has come: waiting, working, ended. A view never moves a run back. */
+const stateRank=(state:NativeRun['state'])=>nativeTerminalStates.includes(state)?2:state==='running'?1:0;
 /**
  * Idempotent by `seq`: duplicates and anything not newer than the last applied event are ignored, so a reconnect that
  * replays old events, or a snapshot that raced a live event, can never move the view backwards.
@@ -113,13 +119,16 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
   const {session,runs,events,lastSeq,truncated}=action.detail;
   if(history&&history.sessionId===session.id&&lastSeq<history.lastSeq){
    // The stream is already ahead of this snapshot, so its state is kept. A run the stream only knew from events has no prompt yet;
-   // take that, and only that, from the snapshot, or the prompt would never arrive while events keep coming.
+   // take that from the snapshot, or the prompt would never arrive while events keep coming. A run the snapshot shows further on
+   // (started, or ended: a terminal state is final) takes that state too, so a run whose start or end the stream missed (a stream
+   // that came back after a restart) never stays "대기 중" or "작업 중".
    let runs:Map<string,NativeRun>|undefined;
    for(const row of action.detail.runs){
-    const known=history.runs.get(row.id);
-    if(known&&known.prompt!=='')continue;
+    const known=history.runs.get(row.id),ahead=known&&stateRank(row.state)>stateRank(known.state);
+    if(known&&known.prompt!==''&&!ahead)continue;
     runs??=new Map(history.runs);
-    runs.set(row.id,{...(known??row),prompt:row.prompt,createdAt:row.createdAt,parentRunId:row.parentRunId,role:row.role});
+    const base=known??row,progressed=ahead?{state:row.state,startedAt:row.startedAt??base.startedAt,finishedAt:row.finishedAt,finalText:row.finalText??base.finalText,errorCode:row.errorCode,errorMessage:row.errorMessage,totalTokens:Math.max(row.totalTokens,base.totalTokens),turns:Math.max(row.turns,base.turns),model:row.model??base.model}:{};
+    runs.set(row.id,{...base,...progressed,prompt:row.prompt,createdAt:row.createdAt,parentRunId:row.parentRunId,role:row.role,...row.sender?{sender:row.sender}:{},...row.attachments?.length?{attachments:row.attachments}:{}});
    }
    return runs?{...history,runs}:history;
   }

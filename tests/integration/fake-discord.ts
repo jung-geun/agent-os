@@ -21,6 +21,8 @@ export class FakeDiscord {
  /** Answer changes of forum tags (available_tags) with 403 (no Manage Channels). */
  refuseTagEdits=false;
  refuseThreads=false;
+ /** Channels whose new messages are refused with this status (403: no permission, 404: the channel was deleted), e.g. a report route gone bad. */
+ readonly refuseMessagesIn=new Map<string,number>();
  /** Answer renames of threads and posts with 403 (the bot lacks Manage Threads for a post somebody else made). */
  refuseRenames=false;
  /** Renames of a channel or thread (PATCH /channels/{id} with a name), in order, with the status each one got. */
@@ -250,6 +252,8 @@ export class FakeDiscord {
   }
   match=/^\/channels\/(\d+)\/messages$/.exec(url);
   if(match&&method==='POST'){
+   const refusal=this.refuseMessagesIn.get(match[1]!);
+   if(refusal){this.json(response,refusal,refusal===404?{code:10003,message:'Unknown Channel'}:{code:50013,message:'Missing Permissions'});return;}
    const id=String(++this.ids),content=String(body?.content);
    this.messages.set(id,{channel:match[1]!,content,history:[content],body:body!});this.json(response,200,{id,channel_id:match[1]});return;
   }

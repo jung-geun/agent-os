@@ -10,12 +10,14 @@ export function withTitle(session:NativeSession|null,event:ConsoleEvent):NativeS
 }
 
 export const liveLabels={off:'세션 없음',connecting:'연결 중',live:'실시간',lost:'연결 끊김'} as const;
+/** How long a lost stream waits before it connects again by itself: 2 s, then longer, at most 30 s (the reader can still press 다시 연결). */
+export const reconnectDelayMs=(tries:number)=>Math.min(30_000,2_000*2**Math.max(0,tries));
 
 /** One conversation: loads its snapshot, then follows its event stream from the snapshot's last sequence number. */
 export function useNativeSession(sessionId:string|null,onEvent:(event:ConsoleEvent)=>void){
  const [history,dispatch]=useReducer(consoleHistoryReducer,null);
  const [live,setLive]=useState<keyof typeof liveLabels>('off'),[error,setError]=useState(''),[attempt,setAttempt]=useState(0),[session,setSession]=useState<NativeSession|null>(null);
- const handler=useRef(onEvent),open=useRef(sessionId);
+ const handler=useRef(onEvent),open=useRef(sessionId),retries=useRef(0);
  handler.current=onEvent;open.current=sessionId;
  const load=useCallback(async(id:string)=>{
   // An event type this web does not know yet is dropped, not a reason to fail the whole snapshot.
@@ -26,12 +28,19 @@ export function useNativeSession(sessionId:string|null,onEvent:(event:ConsoleEve
  },[]);
  useEffect(()=>{
   if(!sessionId){setLive('off');return;}
-  let disposed=false,source:EventSource|undefined;
+  let disposed=false,source:EventSource|undefined,timer:ReturnType<typeof setTimeout>|undefined,dropped=false;
   setLive('connecting');setError('');
+  // A stream that ended for good (Control restarted, an update moved the work to another generation, the network went away) comes
+  // back by itself with a fresh snapshot: a view left on its last state showed runs that had long ended as still waiting or working.
+  const again=()=>{if(disposed||timer)return;timer=setTimeout(()=>{if(!disposed)setAttempt(value=>value+1);},reconnectDelayMs(retries.current++));};
   load(sessionId).then(detail=>{
    if(disposed)return;
    source=new EventSource('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/events?after='+detail.lastSeq);
-   source.addEventListener('ready',()=>setLive('live'));
+   source.addEventListener('ready',()=>{
+    setLive('live');retries.current=0;
+    // Back after the browser connected again on its own: the snapshot is read again, so nothing that changed meanwhile is missed.
+    if(dropped){dropped=false;void load(sessionId).catch(()=>undefined);}
+   });
    source.addEventListener('native',message=>{
     if(!(message instanceof MessageEvent)||typeof message.data!=='string')return;
     try{
@@ -43,9 +52,15 @@ export function useNativeSession(sessionId:string|null,onEvent:(event:ConsoleEve
      handler.current(parsed.data);
     }catch{/* An unreadable frame is skipped; the next snapshot restores anything it carried. */}
    });
-   source.onerror=()=>{if(!disposed)setLive(source?.readyState===EventSource.CLOSED?'lost':'connecting');};
-  }).catch(reason=>{if(!disposed){setError(messageOf(reason));setLive('lost');}});
-  return ()=>{disposed=true;source?.close();};
+   source.onerror=()=>{
+    if(disposed)return;
+    dropped=true;
+    const closed=source?.readyState===EventSource.CLOSED;
+    setLive(closed?'lost':'connecting');
+    if(closed)again();
+   };
+  }).catch(reason=>{if(!disposed){setError(messageOf(reason));setLive('lost');again();}});
+  return ()=>{disposed=true;clearTimeout(timer);source?.close();};
  },[sessionId,attempt,load]);
  const shown=history&&history.sessionId===sessionId?history:null;
  // A run that only the stream has mentioned (a message sent from another window or Discord) has no prompt yet.
@@ -53,5 +68,5 @@ export function useNativeSession(sessionId:string|null,onEvent:(event:ConsoleEve
  const unread=unreadRunsKey(shown);
  useEffect(()=>{if(unread&&sessionId)void load(sessionId).catch(()=>undefined);},[unread,sessionId,load]);
  // The session as the server last described it: known before the sidebar list catches up, or when it is not listed at all.
- return {history:shown,session:session?.id===sessionId?session:null,live,error,reconnect:()=>setAttempt(value=>value+1),load};
+ return {history:shown,session:session?.id===sessionId?session:null,live,error,reconnect:()=>{retries.current=0;setAttempt(value=>value+1);},load};
 }

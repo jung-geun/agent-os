@@ -6,7 +6,7 @@ import {ErrorNotice} from './agent-ui.tsx';
 import {MacSourceList,MacWindow} from './mac-app/index.ts';
 import {AutomationEditor,formatAt} from './automation-editor.tsx';
 import {HistoryList,ItemHistory,StatusBadge} from './automation-history.tsx';
-import {actionText,bodyOf,draftOf,emptyDraft,notifyText,triggerText,type Draft,type TriggerKind} from './automation-model.ts';
+import {actionText,bodyOf,draftOf,emptyDraft,notifyText,reportText,triggerText,type Draft,type TriggerKind} from './automation-model.ts';
 import {IssuedSecretNotice,hookIdOf,hookUrl,type IssuedSecret} from './automation-webhook.tsx';
 import './automation.css';
 
@@ -96,6 +96,7 @@ function Row({item,busy,open,timezone,origin,onToggle,onRun,onEdit,onHistory,onD
    {item.email&&<div><dt>메일 확인</dt><dd>{item.email.hasPassword?'비밀번호 설정됨':'비밀번호 없음'} · {item.email.lastCheckAt?formatAt(item.email.lastCheckAt,timezone)+' 확인':'아직 확인 안 함'}{item.email.lastError&&<> · <span className="error">{item.email.lastError}</span></>}</dd></div>}
    {item.trigger.type==='cron'&&<div><dt>다음 실행</dt><dd>{item.enabled?formatAt(item.nextRun,item.trigger.timezone):'꺼져 있음'}</dd></div>}
    <div><dt>알림</dt><dd>{notifyText(item.notify)}</dd></div>
+   <div><dt>보고</dt><dd>{reportText(item.reportRoute)}</dd></div>
   </dl>
   <div className="actions automation-actions">
    <button type="button" disabled={busy} onClick={onRun}>지금 실행</button>

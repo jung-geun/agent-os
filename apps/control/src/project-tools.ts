@@ -23,7 +23,7 @@ import type {ProjectDiscordLinks} from './project-discord.ts';
  */
 export const projectDescription='Projects: long-lived work led by a resident task orchestrator (its own conversation, heavy model, up to 8 workers). '
  +'list; status {project} (status summary, open hand-overs, cost); create {name, workDir, charter?, slug?, discordChannel?} (only for an owner\'s or manager\'s request; the owner is told); '
- +'update {project, discordChannel?, checkMinutes?}: its Discord text channel (id, new, none; workers get posts in "<channel>-task"), its periodic check interval (minutes, 0 off, null default); '
+ +'update {project, discordChannel?, checkMinutes?, reportRoute?}: its Discord text channel (id, new, none; workers get posts in "<channel>-task"), its periodic check interval (minutes, 0 off, null default), its default report route for its automations and notices (discord:<guildId>/<channelId>[/<threadId>], telegram:<chatId>, slack:<channelId>, null = managers\' DM; only when the owner or a manager asked); '
  +'assign {project, message, priority?}: hand it a self-contained piece of work (its result comes back to this conversation as a notice, also after your run ended); '
  +'pause / resume {project, reason}. Hand a project\'s work to it instead of doing it here.';
 export const projectReportDescription='Report to the main conversation that handed this project work: kind progress|question|escalation|done, text, assignmentId (default: the newest open hand-over), status (the project status summary to keep). question/escalation wake that conversation; done finishes the hand-over.';
@@ -89,12 +89,16 @@ export function projectTool(service:ProjectService,run:NativeRunContext,roleOf:(
     return text('프로젝트를 만들었습니다: '+project.slug+' ("'+project.name+'", 작업 폴더 '+project.workDir+'). 소유자에게 알렸습니다. 일은 project assign으로 하달하세요.'+linked);
    }
    if(input.action==='update'){
-    if(input.discordChannel===undefined&&input.checkMinutes===undefined)throw new AppError('invalid_input','update는 discordChannel(채널 ID, new, none)이나 checkMinutes(정기 점검 주기, 분; 0 끄기, null 기본값)를 바꿉니다.',422);
+    if(input.discordChannel===undefined&&input.checkMinutes===undefined&&input.reportRoute===undefined)throw new AppError('invalid_input','update는 discordChannel(채널 ID, new, none), checkMinutes(정기 점검 주기, 분; 0 끄기, null 기본값)나 reportRoute(보고 경로, null 관리자 DM)를 바꿉니다.',422);
     const who={requester:actor.requester,role:actor.role,tool:{sessionId:run.sessionId,runId:run.runId}},said:string[]=[];
     // Step O4: the project's own check interval (owner or manager, like its other settings).
     if(input.checkMinutes!==undefined){
      const project=await service.setCheck(ref(),{minutes:input.checkMinutes},who),check=await service.checkOf(project.id);
      said.push('프로젝트 "'+project.name+'"의 '+checkLine(check)+'.');
+    }
+    if(input.reportRoute!==undefined){
+     const project=await service.setReportRoute(ref(),{route:input.reportRoute},who);
+     said.push('프로젝트 "'+project.name+'"의 보고 경로: '+(project.reportRoute?project.reportRoute.label+' ('+project.reportRoute.route+')':'관리자 DM (기본)')+'. 이 프로젝트에 속한 자동화는 따로 정하지 않으면 여기로 보고합니다.');
     }
     if(input.discordChannel!==undefined){
      if(!discord)throw new AppError('service_unavailable','Discord 연동이 없어 프로젝트 채널을 바꿀 수 없습니다.',503);

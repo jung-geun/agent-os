@@ -74,7 +74,7 @@ import {permissionCardChoices,toolRuleText,type ToolRuleScope} from '@agent-os/c
 import {ProjectWake,type WorkerResult} from './project-wake.ts';
 import {archiveProjectUsage} from './project-usage.ts';
 import type {ForwardedSteer,NativeGenerationHooks} from './control-generation.ts';
-import {AskWaitInput,askWaitDescription,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,interruptedNote,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
+import {AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,interruptedNote,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
 
 /** Budgets are per run: a main run and each child have their own, and a child never inherits spawn rights. */
 /**
@@ -589,10 +589,12 @@ export class NativeAgentService implements NativeChannelGateway {
   * for any question its run left open. Confirmation cards are closed instead: the call they asked about is gone with its run, so their
   * cards say so and a late answer is refused. Runs still working in another live generation keep their own questions.
   */
- private async restoreQuestions(){
+ private async restoreQuestions(runIds?:readonly string[],why='Control가 재시작되어 이 확인은 더 이상 쓰이지 않습니다'){
   const since=new Date(Date.now()-asyncLimits.questionTtlMs).toISOString();
-  const rows=await this.db.sql`SELECT e.run_id,e.session_id,e.payload,e.created_at,r.state,r.role,r.parent_run_id FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.type='run.question' AND e.created_at>=${since} ORDER BY e.seq`;
-  const open=new Map<string,{runId:string;sessionId:string;parentId:string|null;role:NativeRole;state:string;toolCallId:string;question:Question;askedAt:number}>();
+  // All of them at start; later only those of the runs named (a run another generation ended, a card a late answer names).
+  const rows=runIds?runIds.length?await this.db.sql`SELECT e.run_id,e.session_id,e.payload,e.created_at,r.state,r.role,r.parent_run_id FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.run_id IN ${this.db.sql([...new Set(runIds)])} AND e.type='run.question' AND e.created_at>=${since} ORDER BY e.seq`:[]
+   :await this.db.sql`SELECT e.run_id,e.session_id,e.payload,e.created_at,r.state,r.role,r.parent_run_id FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.type='run.question' AND e.created_at>=${since} ORDER BY e.seq`;
+  const open=new Map<string,{runId:string;sessionId:string;parentId:string|null;role:NativeRole;state:string;toolCallId:string;question:Question;askedAt:number}>(),closed=new Map<string,{runId:string;sessionId:string;toolCallId:string;question:Question;askedAt:number;note:string}>();
   for(const row of rows){
    let payload:Record<string,unknown>;
    try{payload=(typeof row.payload==='string'?JSON.parse(row.payload):row.payload) as Record<string,unknown>;}catch{continue;}
@@ -601,14 +603,24 @@ export class NativeAgentService implements NativeChannelGateway {
    if(payload.state==='asked'){
     const question=NativeQuestion.safeParse(payload.ask);
     if(question.success&&typeof payload.toolCallId==='string')open.set(askId,{runId:String(row.run_id),sessionId:String(row.session_id),parentId:nullable(row.parent_run_id),role:NativeRole.parse(row.role),state:String(row.state),toolCallId:payload.toolCallId,question:question.data,askedAt:Date.parse(iso(row.created_at))});
-   }else if(payload.state==='answered'||payload.state==='closed')open.delete(askId);
+   }else if(payload.state==='answered'){open.delete(askId);closed.delete(askId);}
+   else if(payload.state==='closed'){const item=open.get(askId);open.delete(askId);if(item)closed.set(askId,{...item,note:typeof payload.note==='string'&&payload.note?payload.note:'⏹ 작업이 끝나 더 이상 필요 없음'});}
+  }
+  // Closed before this start (or in another generation): memory forgot them, so a late answer to such a card went into the
+  // conversation as an ordinary message. Put back as closed, it is refused again (matchClosed, "이미 끝난 작업입니다"), and a chat
+  // channel that still shows its buttons closes it when it connects (onAskClosed replays recent closings).
+  for(const [id,item] of closed){
+   if(this.questions.get(item.sessionId,id))continue;
+   const ask=this.questions.restore({id,runId:item.runId,sessionId:item.sessionId,toolCallId:item.toolCallId,question:item.question,askedAt:item.askedAt,state:'waiting',requester:null});
+   this.questions.close(ask,item.note);
+   this.rememberClosed({askId:id,runId:item.runId,sessionId:item.sessionId,note:item.note});
   }
   for(const [id,item] of open){
    if(!nativeTerminalStates.includes(item.state as NativeRunState)||this.questions.get(item.sessionId,id))continue;
    const base={id,runId:item.runId,sessionId:item.sessionId,toolCallId:item.toolCallId,question:item.question,askedAt:item.askedAt,state:'waiting' as const};
    if(permissionCardChoices(item.question)||item.question.call){
     const ask=this.questions.restore({...base,requester:null});
-    await this.closeAsk({id:item.runId,sessionId:item.sessionId,parentId:item.parentId,role:item.role},ask,endedNote('Control가 재시작되어 이 확인은 더 이상 쓰이지 않습니다'));
+    await this.closeAsk({id:item.runId,sessionId:item.sessionId,parentId:item.parentId,role:item.role},ask,endedNote(why||undefined));
     continue;
    }
    if(item.role!=='main')continue;
@@ -846,7 +858,7 @@ export class NativeAgentService implements NativeChannelGateway {
    SELECT s.*,coalesce(s.permission_mode,(SELECT p.permission_mode FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,
    (SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin,
    (SELECT r.role FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at,r.rowid LIMIT 1) AS run_role,
-   (SELECT r.state FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS last_state,
+   coalesce((SELECT r.state FROM native_runs r WHERE r.session_id=s.id AND r.state IN ('running','queued') ORDER BY r.state='running' DESC LIMIT 1),(SELECT r.state FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1)) AS last_state,
    (SELECT substr(coalesce(r.final_text,r.prompt),1,200) FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS preview,
    (SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.idempotency_key LIKE 'automation:%' LIMIT 1) AS from_automation
    FROM native_sessions s WHERE s.id IN (SELECT id FROM mains) OR s.id IN (SELECT id FROM subs) ORDER BY s.updated_at DESC`;
@@ -874,8 +886,18 @@ export class NativeAgentService implements NativeChannelGateway {
   // lastSeq is read first and bounds the events: an event written meanwhile is left to the stream (after=lastSeq), never skipped.
   // Runs read afterwards may be ahead of the events, which the client tolerates (a terminal run is never reopened).
   const last=await this.lastSeq(id);
-  const runs=await this.db.sql`SELECT native_runs.*,(SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=native_runs.id AND q.type='run.queued' LIMIT 1) AS sender FROM native_runs WHERE session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) ORDER BY created_at DESC,rowid DESC LIMIT 200`;
+  const newest=await this.db.sql`SELECT native_runs.*,(SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=native_runs.id AND q.type='run.queued' LIMIT 1) AS sender FROM native_runs WHERE session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) ORDER BY created_at DESC,rowid DESC LIMIT 200`;
   const events=await this.db.sql`SELECT e.*,r.parent_run_id,r.role FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) AND e.seq<=${last} AND e.type<>'model.usage' ORDER BY e.seq DESC LIMIT 501`;
+  // The newest 200 runs by created_at can leave out the run working now: a continuation after a restart takes the created_at of the
+  // run it continues (resumeAfterRestart), so in a long conversation it sorts far back. The view then knew it only from its live
+  // events and drew each as a run of its own that never left "대기 중". Runs still queued or running, runs the returned events belong
+  // to and the parents of returned children are always part of the snapshot.
+  const have=new Set(newest.map(row=>String(row.id))),wanted=new Set<string>();
+  for(const row of events.slice(0,500))if(!have.has(String(row.run_id)))wanted.add(String(row.run_id));
+  for(const row of newest){const parent=nullable(row.parent_run_id);if(parent&&!have.has(parent))wanted.add(parent);}
+  const extra=(await this.db.sql`SELECT native_runs.*,(SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=native_runs.id AND q.type='run.queued' LIMIT 1) AS sender FROM native_runs WHERE session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) AND (state IN ('queued','running') OR id IN ${this.db.sql(wanted.size?[...wanted].slice(0,200):[''])}) ORDER BY created_at DESC,rowid DESC LIMIT 300`).filter(row=>!have.has(String(row.id)));
+  // Oldest first, as before: the extra runs take their place by created_at.
+  const runs=[...newest,...extra].sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));
   return NativeSessionDetail.parse({session,runs:(await this.withAttachments(runs.map(row=>this.run(row)))).reverse(),events:events.slice(0,500).map(row=>this.event(row)).reverse(),lastSeq:last,truncated:events.length>500});
  }
  /** Everything recorded of a conversation and its sub-sessions, for export (no display limits). */
@@ -1057,7 +1079,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const command=held||pictures.length||requester&&'guest' in requester&&requester.guest?null:parseNativeCommand(message);
   if(command)return this.command(sessionId,message,key,command,who??null);
   // A late answer to a card that closed with its run (or ran out of time) starts nothing: the work it asked about is over.
-  if(!this.questions.match(sessionId,message)&&this.questions.matchClosed(sessionId,message))throw new AppError('question_closed',closedAnswerNote,409);
+  await this.refuseLateAnswer(sessionId,message);
   const blocker=await this.blocker(sessionId),binding=await this.binding(sessionId);
   if(blocker)throw new AppError('native_agent_blocked',blocker,409);
   const hash=createHash('sha256').update(message).digest('hex');
@@ -1711,7 +1733,11 @@ export class NativeAgentService implements NativeChannelGateway {
   const foreign=await this.foreignRunOf(sessionId);
   if(!foreign)return null;
   const accepted=await this.options.generation!.forwardSteer(foreign.owner,{sessionId,message,key,attachmentIds:pictures.map(item=>item.id),...sender?{sender}:{},...origin?{origin}:{},...requester?{requester}:{}}).catch(error=>{this.options.onError?.(error);return null;});
-  return accepted?{accepted:NativeAccepted.parse(accepted),created:true}:null;
+  if(accepted)return {accepted:NativeAccepted.parse(accepted),created:true};
+  // The other generation may have taken it although its answer never came back (out of time, a connection it closed while draining):
+  // the journal says so. Queued here as well, the run would read the message a second time once that run ends.
+  const [taken]=await this.db.sql`SELECT e.run_id,r.state FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${sessionId} AND e.type='run.steered' AND json_extract(e.payload,'$.key')=${key} LIMIT 1`;
+  return taken?{accepted:NativeAccepted.parse({runId:String(taken.run_id),state:taken.state,position:0,steered:true}),created:true}:null;
  }
  /** The owning side of forwardSteer: into this generation's working run only, never queued here (null when no run took it). */
  async steerForwarded(input:ForwardedSteer):Promise<NativeAccepted|null>{
@@ -1755,7 +1781,11 @@ export class NativeAgentService implements NativeChannelGateway {
     const owner=String(row.owner_generation);
     if(alive.has(owner))continue;
     if(row.state==='queued'&&row.role==='main')await this.db.sql`UPDATE native_runs SET owner_generation=${generation.id} WHERE id=${row.id} AND state='queued' AND owner_generation=${owner}`;
-    else await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'interrupted',finalText:null,question:null,errorCode:'restart_interrupted',errorMessage:interruptedMessage,tokens:0,turns:0});
+    else{
+     await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'interrupted',finalText:null,question:null,errorCode:'restart_interrupted',errorMessage:interruptedMessage,tokens:0,turns:0});
+     // Its confirmation cards went with it: closed here (the generation that asked them is gone), as after a restart.
+     await this.restoreQuestions([String(row.id)]).catch(error=>this.options.onError?.(error));
+    }
    }
   }
   if(!generation.draining())this.pump();
@@ -1787,6 +1817,9 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    if(event.type==='run.finished'){
     await this.wakeForeign(event.runId).catch(error=>this.options.onError?.(error));
+    // A card that run left open (an older version closed none; a drain can stop a run before it closes its own) is closed now, and
+    // a question it ended on is taken up here: a late answer is then refused, or taken as that answer, instead of a new message.
+    if(generation.isActive())await this.restoreQuestions([event.runId],'').catch(error=>this.options.onError?.(error));
     const ask=NativeQuestion.safeParse(payload.ask);
     if(payload.state==='succeeded'&&ask.success&&event.role==='main'&&this.askedListeners.size)await this.announceAsk(run,ask.data,typeof payload.question==='string'?payload.question:null).catch(error=>this.options.onError?.(error));
    }
@@ -2056,7 +2089,19 @@ export class NativeAgentService implements NativeChannelGateway {
   if(this.closed)return;
   this.pumping=this.pumping.then(()=>this.startQueued()).catch(error=>this.options.onError?.(error));
  }
+ /**
+  * Queued runs whose message already went into a working run under the same request key (a message steered into another generation's
+  * run whose answer was lost, so it was queued here too): they end at once instead of doing the same work again later. Until then
+  * they showed as "대기 중" behind the run that had already read them.
+  */
+ private async dropDelivered(){
+  const rows=await this.db.sql`SELECT r.id,r.session_id FROM native_runs r WHERE r.state='queued' AND r.role='main' AND r.idempotency_key IS NOT NULL
+   AND EXISTS(SELECT 1 FROM native_events e WHERE e.session_id=r.session_id AND e.type='run.steered' AND e.run_id<>r.id AND json_extract(e.payload,'$.key')=r.idempotency_key)`;
+  for(const row of rows)await this.settle({id:String(row.id),sessionId:String(row.session_id),parentId:null,role:'main'},{state:'cancelled',finalText:null,question:null,errorCode:'already_delivered',errorMessage:'이 메시지는 진행 중이던 작업에 이미 전달되어 따로 실행하지 않았습니다.',tokens:0,turns:0});
+ }
  private async startQueued(){
+  if(this.closed||!this.accepting||this.draining||this.options.generation?.draining())return;
+  await this.dropDelivered().catch(error=>this.options.onError?.(error));
   for(;;){
    if(this.closed||!this.accepting||this.draining||this.options.generation?.draining())return;
    // Projects' orchestrator runs have slots of their own (orchestrator.maxProjectRuns, step O2), apart from the conversations' runs,
@@ -2077,6 +2122,8 @@ export class NativeAgentService implements NativeChannelGateway {
     :await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()} WHERE id=${next.id} AND state='queued' RETURNING id,prompt`;
    if(!claimed.length)continue;
    const requester=await this.startingRequester(String(next.id)).catch(()=>null);
+   // Control began to close while the run was claimed: it does not start now (the next start ends it as cut off, like any other).
+   if(this.closed)return;
    this.launch({id:next.id,sessionId:next.session_id,parentId:null,role:'main'},claimed[0]!.prompt,undefined,{requester});
   }
  }
@@ -2625,11 +2672,37 @@ export class NativeAgentService implements NativeChannelGateway {
   await this.emit(asker,'run.question',{askId:ask.id,state:'closed',toolCallId:ask.toolCallId,note}).catch(error=>this.options.onError?.(error));
   this.tellAskClosed({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,note});
  }
- private tellAskClosed(item:NativeAskClosed){for(const listener of this.askClosedListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}}
+ private tellAskClosed(item:NativeAskClosed){this.rememberClosed(item);for(const listener of this.askClosedListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}}
+ /**
+  * Questions closed lately, told again to a channel that starts listening later: cards closed at start (restoreQuestions runs before
+  * the chat channels connect) or while a channel was down otherwise kept their buttons, and a click on them went in as a message.
+  */
+ private recentClosed:(NativeAskClosed&{at:number})[]=[];
+ private rememberClosed(item:NativeAskClosed){
+  const now=Date.now();
+  this.recentClosed=[...this.recentClosed.filter(entry=>entry.askId!==item.askId&&now-entry.at<asyncLimits.questionTtlMs),{...item,at:now}].slice(-500);
+ }
  /** A chat channel turns the card of a question that closed without an answer into its note (NativeChannelGateway.onAskClosed). */
  onAskClosed(listener:(item:NativeAskClosed)=>void){
   this.askClosedListeners.add(listener);
+  for(const {at:_at,...item} of this.recentClosed){try{listener(item);}catch(error){this.options.onError?.(error);}}
   return ()=>{this.askClosedListeners.delete(listener);};
+ }
+ /**
+  * A message that answers a question ("질문: …") nobody waits for any more is refused (409 question_closed) instead of going into the
+  * conversation as an ordinary message. Besides the cards this process closed, that is a card it never held: asked before a restart or
+  * by another generation (an update in progress), whose run has ended since – the journal says so, and the card is closed now.
+  */
+ private async refuseLateAnswer(sessionId:string,message:string){
+  const named=answeredQuestion(message);
+  if(!named||this.questions.match(sessionId,message))return;
+  if(!this.questions.matchClosed(sessionId,message)){
+   const since=new Date(Date.now()-asyncLimits.questionTtlMs).toISOString(),line=(text:string)=>text.replace(/\s+/g,' ').trim();
+   const asked=await this.db.sql`SELECT e.run_id,json_extract(e.payload,'$.ask.question') AS question FROM native_events e WHERE e.session_id=${sessionId} AND e.type='run.question' AND json_extract(e.payload,'$.state')='asked' AND e.created_at>=${since}`;
+   const runs=asked.filter(row=>typeof row.question==='string'&&(row.question.trim()===named.trim()||line(row.question)===line(named))).map(row=>String(row.run_id));
+   if(runs.length)await this.restoreQuestions(runs,'');
+  }
+  if(!this.questions.match(sessionId,message)&&this.questions.matchClosed(sessionId,message))throw new AppError('question_closed',closedAnswerNote,409);
  }
  /** Who chose "항상 허용" on a card, as the rule records it. */
  private ruleAuthor(run:ActiveRun,by?:string):string{

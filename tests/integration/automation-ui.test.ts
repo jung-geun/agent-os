@@ -69,6 +69,9 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
   expect(cron).toContain('평일 18:30 (Asia/Seoul)');
   expect(cron).toContain('다음 실행');
   expect(cron).toContain('성공');
+  // Where each one reports: its own route by name, else the DM.
+  expect(cron).toContain('보고#아침-브리핑 (테스트 서버)');
+  expect(cron).toContain('보고관리자 DM (기본)');
   await page.close();
  });
 

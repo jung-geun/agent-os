@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {NativeRequester,NativeTier} from './native-agent.ts';
+import {ReportRoute} from './report-route.ts';
 
 /*
  * Projects (docs/orchestrators.md §3): a long-lived unit of work led by its task orchestrator, a resident conversation (a main native
@@ -74,6 +75,8 @@ export type ProjectCheck=z.infer<typeof ProjectCheck>;
 /** Changing a project's check interval: minutes (0: off, 30–10080) or null (follow projects.checkMinutes). */
 export const ProjectCheckMinutes=z.number().int().refine(value=>value===0||value>=projectLimits.checkMinMinutes&&value<=projectLimits.checkMaxMinutes,'점검 주기는 0(끄기) 또는 '+projectLimits.checkMinMinutes+'~'+projectLimits.checkMaxMinutes+'분입니다.');
 export const ProjectCheckChange=z.object({minutes:ProjectCheckMinutes.nullable()}).strict();
+/** Setting a project's default report route (POST /api/projects/:id/report-route): a route, or null (the managers' DM). */
+export const ProjectReportRouteChange=z.object({route:ReportRoute.nullable()}).strict();
 
 export const Project=z.object({
  id:z.uuid(),slug:ProjectSlug,name:z.string().min(1).max(projectLimits.nameMax),charter:z.string().max(projectLimits.charterMax),
@@ -89,6 +92,8 @@ export const Project=z.object({
  createdBy:NativeRequester.nullable(),createdAt:z.string(),updatedAt:z.string(),
  /** Its Discord text channel and task forum (step O5); null: not linked. */
  discord:ProjectDiscord.nullable().default(null),
+ /** Where its automations and notices report by default (report-route.ts) and the name it was checked under; null: the managers' DM. */
+ reportRoute:z.object({route:ReportRoute,label:z.string().max(200)}).nullable().default(null),
 });
 export type Project=z.infer<typeof Project>;
 /** A project as the list shows it: with its latest activity, what its conversation does now, open hand-overs and cost. */
@@ -156,6 +161,7 @@ export const ProjectToolInput=z.object({
  reason:z.string().trim().min(1).max(500).optional(),
  discordChannel:ProjectDiscordChannelInput.optional().describe('create/update: Discord text channel id, new, or none'),
  checkMinutes:ProjectCheckMinutes.nullable().optional().describe('update: periodic check interval in minutes (0 off, null default)'),
+ reportRoute:ReportRoute.nullable().optional().describe('update: default report route of its automations and notices: discord:<guildId>/<channelId>[/<threadId>], telegram:<chatId>, slack:<channelId>, or null (managers\' DM)'),
 }).strict();
 export type ProjectToolInput=z.infer<typeof ProjectToolInput>;
 /** The task orchestrator's `project_report`: progress, done, a question or an escalation, to the main conversation that handed the work. */

@@ -62,6 +62,11 @@ export interface NativeChannelGateway {
  onOutside?(listener:(item:NativeOutsideMessage)=>void):()=>void;
  /** A question that closed without an answer (its run ended, or nobody answered in time): its card shows `note` and takes no answer. */
  onAskClosed?(listener:(item:NativeAskClosed)=>void):()=>void;
+ /**
+  * Queues a message in one main conversation by its id, for `requester` (NativeAgentService.submit). Optional: a report route's
+  * question card (an automation's run shown in a Discord channel, report-routes.ts) answers into the run's own conversation with it.
+  */
+ submit?(sessionId:string,input:{message:string;idempotencyKey:string},requester?:NativeRequester):Promise<{runId:string}>;
  /** Who a run works for (its `run.queued` requester) and the name they wrote under: a question's `requester` audience is them. */
  requesterOf?(runId:string):Promise<{requester:NativeRequester|null;sender:string|null}>;
  /** A conversation got a new title (a model's, or one a person or the agent chose: `manual`, which no automatic title replaces any more). */

@@ -33,6 +33,8 @@ export interface ProjectCheckOptions {
  agent:{submit(sessionId:string,input:unknown,requester?:NativeRequester):Promise<NativeAccepted>;activeChildren(sessionId:string):number};
  /** Tells the owner (the automations' notice path) that a project passed projects.costAlertUsd today. */
  notifyOwner?(text:string):Promise<void>;
+ /** A project's notice to its report route (else the DM; automation.ts notifyProject); preferred over notifyOwner when given. */
+ notifyProject?(projectId:string,text:string):Promise<void>;
  /** Whether this process schedules (generation mode: the lease holder); default isLeaderProcess. */
  leader?():boolean;
  now?():number;
@@ -138,7 +140,8 @@ export class ProjectChecks {
   if(isoText(row.cost_alert_day)===day)return;
   const taken=await this.options.db.sql`UPDATE projects SET cost_alert_day=${day} WHERE id=${id} AND (cost_alert_day IS NULL OR cost_alert_day<>${day}) RETURNING id`;
   if(!taken.length)return;
-  await this.options.notifyOwner?.('💸 프로젝트 "'+String(row.name)+'"('+String(row.slug)+')의 오늘 비용이 '+usd(cost.todayUsd)+'로 알림 기준 '+usd(limit)+'을 넘었습니다. '+ProjectUsageService.line(cost)+'. 알림만 하며 실행은 멈추지 않습니다(설정 projects.costAlertUsd).');
+  const alert='💸 프로젝트 "'+String(row.name)+'"('+String(row.slug)+')의 오늘 비용이 '+usd(cost.todayUsd)+'로 알림 기준 '+usd(limit)+'을 넘었습니다. '+ProjectUsageService.line(cost)+'. 알림만 하며 실행은 멈추지 않습니다(설정 projects.costAlertUsd).';
+  if(this.options.notifyProject)await this.options.notifyProject(id,alert);else await this.options.notifyOwner?.(alert);
   await this.options.audit?.('project.cost.alert',{projectId:id,slug:row.slug,todayUsd:cost.todayUsd,limit}).catch(()=>undefined);
  }
 }

@@ -339,7 +339,8 @@ upgrade.restartHooks={drain:async(info,progress)=>(await nativeAgent.drainForRes
  })().catch(error=>app.log.error({reason:error instanceof Error?error.message:'unknown'},'Could not continue the work stopped for the upgrade'));
 }
 // Automations (cron jobs and hooks, automation-setup.ts); set up before Discord approvals connect so results can be posted there.
-const automations=await startAutomations({app,auth:ownerAuth,store:hostPrivate,liveRoot,agent:nativeAgent,upgrade,approvals,publicUrl:config.publicUrl});
+// Report routes (report-routes.ts): an automation's (or its project's) reports go to a Discord channel/thread, Telegram chat or Slack channel instead of the DM.
+const automations=await startAutomations({app,auth:ownerAuth,store:hostPrivate,liveRoot,agent:nativeAgent,upgrade,approvals,publicUrl:config.publicUrl,channels:{discord,telegram,slack}});
 
 // MCP servers the owner connects (mcp-servers.ts): owner-only routes, and their tools in every native run.
 const mcpServers=await installMcpServers(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});
@@ -370,14 +371,16 @@ registerNextInputRoutes(app,{service:new NextInputService({agent:nativeAgent,sto
 const agentTerminals=new AgentTerminals({root:liveRoot});registerAgentTerminalRoutes(app,{terminals:agentTerminals,auth:ownerAuth});installAgentTerminals(nativeAgent,agentTerminals,hostPrivate);installScreenOverlay(nativeAgent,screenOverlay);
 // Projects (projects.ts, docs/orchestrators.md O1): resident task orchestrators, the main agent's project tool, the 프로젝트 app's routes.
 const projects=new ProjectService({db,agent:nativeAgent,store:hostPrivate,workspace:async()=>{const status=await nativeAgent.status();return {root:status.environment.workspaceRoot,restricted:status.config.restrictToWorkspace};},protectedRoots:[await realpath(config.privateDir)],
- audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Projects reported a problem')});
+ audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},notifyOwner:text=>automations.notifyOwner(text),checkReportRoute:route=>automations.checkRoute(route),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Projects reported a problem')});
 await projects.start();
+// A project's report route is the default of the automations that belong to it (automation.ts routeOf).
+automations.connectProjects({find:ref=>projects.reportOf(ref)});
 // A project's Discord text channel and its "<channel>-task" forum (project-discord.ts, discord-projects.ts; docs/orchestrators.md §11 D4, O5).
 const projectDiscord=new ProjectDiscordLinks({db,projects,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project Discord channels reported a problem')});
 await projectDiscord.start();discord.connectProjects(projectDiscord);
 installProjects(nativeAgent,projects,projectDiscord);registerProjectRoutes(app,{projects,auth:ownerAuth,discord:projectDiscord});
 // Periodic checks and the daily cost notice (project-check.ts, docs/orchestrators.md §15, steps O3/O4): scheduled on the leader generation only.
-const projectChecks=new ProjectChecks({db,projects,agent:nativeAgent,notifyOwner:text=>automations.notifyOwner(text),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project checks reported a problem')});
+const projectChecks=new ProjectChecks({db,projects,agent:nativeAgent,notifyOwner:text=>automations.notifyOwner(text),notifyProject:(projectId,text)=>automations.notifyProject(projectId,text),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Project checks reported a problem')});
 projectChecks.start();
 app.addHook('preClose',async()=>{projectChecks.close();projects.close();});
 // 활동 (activity*.ts): 로컬 전용·옵트인 수집기, 소유자 전용 라우트, 에이전트 요약 도구(activity.agentAccess).

@@ -2,6 +2,7 @@ import {
  automationEventLabels,automationStatusLabels,expandCron,isMonitorEvent,
  type Automation,type AutomationRunDetail,type AutomationAction,type AutomationEventName,type AutomationFilterOp,type AutomationHistoryEntry,type AutomationRunStatus,type AutomationTrigger,
 } from '@agent-os/contracts/automation';
+import {reportRoutePattern,reportRouteText,reportRouteValues,type ReportRouteInEffect} from '@agent-os/contracts/report-route';
 
 /* Pure helpers of the 자동화 app: Korean one-line summaries, the editor draft and its conversion to and from the API shape. */
 
@@ -82,6 +83,8 @@ export function actionText(action:AutomationAction){
  }
 }
 export const notifyLabels={off:'알림 없음',always:'Discord: 항상',failure:'Discord: 실패했을 때',success:'Discord: 성공했을 때'} as const;
+/** Where its reports go now, as the list shows it: "#채널 (서버)", "… (프로젝트 기본)", "관리자 DM (기본)". */
+export const reportText=(effect:ReportRouteInEffect|undefined)=>reportRouteText(effect).replace(/^보고: /,'');
 export const notifyText=(notify:Automation['notify'])=>notifyLabels[notify?.when??'off']+(notify&&notify.target==='origin'?' (원래 채널)':'');
 
 export function runSeconds(entry:Pick<AutomationHistoryEntry,'startedAt'|'endedAt'>){
@@ -99,6 +102,8 @@ export type TriggerKind='event'|'cron'|'monitor'|'webhook'|'email';
 export type ActionKind=AutomationAction['type'];
 export interface Draft {
  id:string|null;original:Automation|null;name:string;enabled:boolean;notify:'off'|'always'|'failure'|'success';notifyTarget:'dm'|'origin';overlap:'skip'|'queue';kind:TriggerKind;
+ /** Report route (report-route.ts): '' — the project's route or the managers' DM; `dm`, `discord:<서버>/<채널>[/<스레드>]`, `telegram:<id>`, `slack:<id>`. */
+ report:string;
  event:AutomationEventName;filters:{field:string;op:AutomationFilterOp;value:string}[];cooldownSec:string;
  expr:string;timezone:string;missed:'skip'|'run_once';
  metric:Metric;compare:'gt'|'lt';threshold:string;durationMin:string;
@@ -109,7 +114,7 @@ export interface Draft {
  command:string;cwd:string;timeoutSec:string;url:string;method:'POST'|'PUT';message:string;
 }
 export const emptyDraft=(kind:TriggerKind,timezone:string):Draft=>({
- id:null,original:null,name:'',enabled:true,notify:'off',notifyTarget:'dm',overlap:'skip',kind,
+ id:null,original:null,name:'',enabled:true,notify:'off',notifyTarget:'dm',overlap:'skip',kind,report:'',
  event:'upgrade.succeeded',filters:[],cooldownSec:'',expr:'0 9 * * *',timezone,missed:'skip',metric:'memory',compare:'gt',threshold:'90',durationMin:'5',hookToken:true,hookSignature:'none',
  mailHost:'imap.gmail.com',mailUser:'',mailPassword:'',mailHasPassword:false,mailFolder:'INBOX',mailFrom:'',mailSubject:'',mailRegex:'',mailInterval:'5',
  backupFreq:'daily',backupTime:'03:00',backupDay:'0',backupKeep:'7',backupDir:'',backupExternal:'',
@@ -117,7 +122,7 @@ export const emptyDraft=(kind:TriggerKind,timezone:string):Draft=>({
 });
 
 export function draftOf(item:Automation&{email?:{hasPassword:boolean}},timezone:string):Draft{
- const draft:Draft={...emptyDraft(item.trigger.type==='cron'?'cron':item.trigger.type==='webhook'?'webhook':item.trigger.type==='email'?'email':'event',timezone),id:item.id,original:item,name:item.name,enabled:item.enabled,notify:item.notify?.when??'off',notifyTarget:item.notify?.target??'dm',overlap:item.overlap};
+ const draft:Draft={...emptyDraft(item.trigger.type==='cron'?'cron':item.trigger.type==='webhook'?'webhook':item.trigger.type==='email'?'email':'event',timezone),id:item.id,original:item,name:item.name,enabled:item.enabled,notify:item.notify?.when??'off',notifyTarget:item.notify?.target??'dm',overlap:item.overlap,report:item.report??''};
  const trigger=item.trigger;
  if(trigger.type==='cron'){draft.expr=trigger.expr;draft.timezone=trigger.timezone;draft.missed=trigger.missed;}
  else if(trigger.type==='email'){
@@ -143,16 +148,29 @@ export function draftOf(item:Automation&{email?:{hasPassword:boolean}},timezone:
  return draft;
 }
 
+/**
+ * The report field of the request body: left out when unchanged (the server keeps the name it checked), null to drop the own route
+ * (the project's or the DM again), else the route, which the server checks on Discord (or Telegram/Slack) before it saves.
+ */
+export function reportBody(draft:Pick<Draft,'id'|'original'|'report'>):{report?:string|null}|{problem:string}{
+ const value=draft.report.trim();
+ if(value&&!reportRoutePattern.test(value))return {problem:'보고 경로는 '+reportRouteValues+' 형식이어야 합니다.'};
+ if(!draft.id)return value?{report:value}:{};
+ if(value===(draft.original?.report??''))return {};
+ return {report:value||null};
+}
 const filterValue=(op:AutomationFilterOp,value:string):string|number=>(op==='gt'||op==='gte'||op==='lt'||op==='lte')&&value.trim()!==''&&Number.isFinite(Number(value))?Number(value):value;
 
 /** The request body for POST / PATCH, or the first problem the owner can fix before sending. */
 export function bodyOf(draft:Draft):{body:Record<string,unknown>}|{problem:string}{
  if(!draft.name.trim())return {problem:'이름을 입력하세요.'};
+ const report=reportBody(draft);
+ if('problem' in report)return report;
  let trigger:Record<string,unknown>;
  if(draft.kind==='cron'&&draft.original?.builtin==='backup'){
   const built=backupBody(draft);
   if('problem' in built)return built;
-  return {body:{name:draft.name.trim(),enabled:draft.enabled,trigger:{type:'cron',expr:built.expr,timezone:draft.timezone.trim(),missed:draft.missed},action:built.action,notify:draft.notify==='off'?(draft.id?null:undefined):{when:draft.notify,target:draft.notifyTarget},overlap:draft.overlap}};
+  return {body:{name:draft.name.trim(),enabled:draft.enabled,trigger:{type:'cron',expr:built.expr,timezone:draft.timezone.trim(),missed:draft.missed},action:built.action,notify:draft.notify==='off'?(draft.id?null:undefined):{when:draft.notify,target:draft.notifyTarget},overlap:draft.overlap,...report}};
  }
  if(draft.kind==='cron'){
   if(!draft.expr.trim())return {problem:'크론 식을 입력하세요.'};
@@ -189,7 +207,7 @@ export function bodyOf(draft:Draft):{body:Record<string,unknown>}|{problem:strin
  }else if(draft.action==='webhook'){if(!draft.url.trim())return {problem:'웹훅 주소를 입력하세요.'};action={...old,type:'webhook',url:draft.url.trim(),method:draft.method,timeoutSec:Number(draft.timeoutSec)||30};}
  else{if(!draft.message.trim())return {problem:'알림 내용을 입력하세요.'};action={type:'notify',message:draft.message};}
  if(draft.action==='agent'||draft.action==='skill'){delete action.timeoutSec;}
- return {body:{name:draft.name.trim(),enabled:draft.enabled,trigger,action,notify:draft.notify==='off'?(draft.id?null:undefined):{when:draft.notify,target:draft.notifyTarget},overlap:draft.overlap}};
+ return {body:{name:draft.name.trim(),enabled:draft.enabled,trigger,action,notify:draft.notify==='off'?(draft.id?null:undefined):{when:draft.notify,target:draft.notifyTarget},overlap:draft.overlap,...report}};
 }
 export {automationEventLabels};
 

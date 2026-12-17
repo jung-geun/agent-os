@@ -6,7 +6,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {steeredAck,steeredLine} from '@agent-os/contracts/native-activity';
-import {isSideCommand,nativeAttachmentLimits,nativeImageTypes,parseNativeCommand,type NativeOrigin,type NativeQuestion,NativeDiscordChannel,NativeDiscordUpdate,type NativeDiscordChannelList,type NativeDiscordChannelOption,type NativeDiscordGreeting,type NativeDiscordGuildOption,type NativeDiscordStatus,type NativeEvent} from '@agent-os/contracts/native-agent';
+import {isSideCommand,nativeAttachmentLimits,nativeImageTypes,parseNativeCommand,type NativeOrigin,type NativeQuestion,NativeDiscordChannel,NativeDiscordUpdate,type NativeDiscordChannelList,type NativeDiscordChannelOption,type NativeDiscordGreeting,type NativeDiscordGuildOption,type NativeDiscordStatus,type NativeEvent,type NativeRequester} from '@agent-os/contracts/native-agent';
 import {requireOwner} from '@agent-os/contracts/security';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
@@ -465,7 +465,13 @@ export class DiscordChannelService {
   // A question a run of a Discord conversation ends on is shown here with its choices, also when the run was started elsewhere.
   // A question that closed with its run (a confirmation card of a sub-agent that timed out, say) turns its card into the note.
   this.#unclosedAsks??=this.agent.onAskClosed?.(item=>void this.forms.closeAsk(item.askId,item.note).catch(()=>undefined));
-  this.#unasked??=this.agent.onAsked?.(item=>{if(item.channel==='discord'&&item.externalRef&&!/^(telegram|slack):/.test(item.externalRef))void (item.askId?this.#liveAsk(item):this.#followAsk(item)).catch(()=>{if(!this.#closed)this.#report('Discord에 질문 선택지를 올리지 못했습니다.');});});
+  // An automation's run shown on its report route (reportFollow): a question it asks while it goes on is posted in that channel (its
+  // card answers into the run's own conversation, managers only); the question it ends on comes below its answer (#live).
+  this.#unasked??=this.agent.onAsked?.(item=>{
+   const report=item.askId?this.#reportRuns.get(item.runId):undefined;
+   if(report){void this.#liveAsk({...item,externalRef:report.channelId}).catch(()=>{if(!this.#closed)this.#report('보고 채널에 질문 선택지를 올리지 못했습니다.');});return;}
+   if(item.channel==='discord'&&item.externalRef&&!/^(telegram|slack):/.test(item.externalRef))void (item.askId?this.#liveAsk(item):this.#followAsk(item)).catch(()=>{if(!this.#closed)this.#report('Discord에 질문 선택지를 올리지 못했습니다.');});
+  });
   // A conversation's title (a model's, or one chosen in the web or by the agent) is shown on its forum post or thread.
   this.#untitled??=this.agent.onTitled?.(item=>{if(item.channel==='discord'&&item.externalRef&&/^\d{5,25}$/.test(item.externalRef))this.#titlePost(item.externalRef,item.title);});
   // Polls and surveys left open by the last run of Control keep counting, and close once connected when their time ran out.
@@ -1307,7 +1313,8 @@ export class DiscordChannelService {
   const who=await this.agent.requesterOf?.(runId).catch(()=>null);
   const requester=who?.requester?.kind==='discord'&&who.requester.userId?{id:who.requester.userId,name:who.sender?.slice(0,100)??null}:null;
   try{
-   await this.forms.post({channelId,guild,guildId,runId,question,requester,...live?{live:true,askId:key}:{},send:body=>poster.send(channelId,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>)});
+   const report=this.#reportRuns.get(runId);
+   await this.forms.post({channelId,guild,guildId,runId,question,requester,...live?{live:true,askId:key}:{},...report?{sessionId:report.sessionId}:{},send:body=>poster.send(channelId,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>)});
   }catch{
    if(connection.controller.signal.aborted)return;
    this.#report('Discord에 선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');
@@ -1320,13 +1327,19 @@ export class DiscordChannelService {
   return this.#formsValue??=new DiscordForms(this.store,{
    ready:()=>!this.#closed&&this.#state==='ready'&&!!this.#connection,
    send:(channelId,body)=>{const connection=this.#connection;if(!connection)return Promise.reject(new Error('Discord에 연결되어 있지 않습니다.'));return this.#poster(connection).send(channelId,body);},
-   edit:async(channelId,messageId,body)=>{const connection=this.#connection;if(!connection)return;await this.#lane(connection,channelId).run(()=>this.#poster(connection).edit(channelId,messageId,body));},
+   // A card closed before the gateway is up (questions closed at start reach the channel as it starts) is edited once it is.
+   edit:async(channelId,messageId,body)=>{
+    for(let waited=0;waited<120_000&&!this.#closed&&!(this.#state==='ready'&&this.#connection);waited+=500)await delay(500,undefined,{ref:false});
+    const connection=this.#connection;if(!connection||this.#closed)return;
+    await this.#lane(connection,channelId).run(()=>this.#poster(connection).edit(channelId,messageId,body));
+   },
    respond:(interaction,body)=>{const connection=this.#connection;if(!connection)return Promise.reject(new Error('Discord에 연결되어 있지 않습니다.'));return this.#callback(connection,interaction,body);},
    allowed:userId=>this.#config.allowedUserIds.includes(userId),
    manager:userId=>this.isManager(userId),
    deliver:(form,text,{key,sender,userId,guildId})=>{
     const connection=this.#state==='ready'?this.#connection:undefined;
     if(!connection||this.#closed)return false;
+    if(form.sessionId)return this.#answerReport(form.channelId,form.sessionId,text,key,userId);
     if(this.#active>=maxConcurrentDeliveries){
      void this.#rest(connection,`/channels/${form.channelId}/messages`,{content:'지금 동시에 처리 중인 메시지가 너무 많습니다('+maxConcurrentDeliveries+'개). 하나가 끝난 뒤 다시 답해 주세요.',allowed_mentions:{parse:[]}}).then(response=>response.body?.cancel()).catch(()=>{});
      return true;
@@ -1482,6 +1495,100 @@ export class DiscordChannelService {
  }
  /** Why this allowed user may not talk to the project (its access, its state), or null. */
  #projectRefusal(link:ProjectChannelLink,userId:string|undefined){return this.#projects?.refusal(link,{userId:userId??'',manager:!!userId&&this.isManager(userId)})??null;}
+ // ---- report routes (packages/contracts/src/report-route.ts, report-routes.ts) ----
+ /** Agent runs shown in a report route's channel (run → its own conversation): their question cards answer into that conversation. */
+ #reportRuns=new Map<string,{sessionId:string;channelId:string}>();
+ /** The connection once ready, waiting up to `ms` (a report right after a start or reconnect); undefined when it does not come. */
+ async #readyConnection(ms:number){
+  for(let waited=0;waited<ms&&!this.#closed&&!(this.#state==='ready'&&this.#connection);waited+=250)await delay(250,undefined,{ref:false});
+  return this.#state==='ready'&&!this.#closed?this.#connection:undefined;
+ }
+ /** Why Discord refused a request on a report route's channel, in words the owner can act on. */
+ static reportRefusal(status:number){
+  if(status===403)return '봇에게 그 채널을 보거나 글을 쓸 권한이 없습니다 (HTTP 403). 채널 권한에 봇을 추가하세요';
+  if(status===404)return '채널을 찾을 수 없습니다 — 삭제되었거나 봇이 그 서버에서 나갔습니다 (HTTP 404)';
+  if(status===401)return 'Discord 봇 토큰이 거절되었습니다 (HTTP 401)';
+  return 'Discord가 요청을 거절했습니다 (HTTP '+status+')';
+ }
+ /**
+  * Checks a report route's place when it is set: the bot is connected and in that server, sees the channel and the channel is in that
+  * server (a thread: of that channel). A forum channel needs a post (thread) id: a forum takes no plain message. Returns its name
+  * "#채널 (서버)". Throws an AppError the owner can act on. Sending is not tried here: a refusal later falls back to the DM.
+  */
+ async reportCheck(guildId:string,channelId:string,threadId?:string):Promise<{label:string}>{
+  const connection=await this.#readyConnection(5_000);
+  if(!connection)throw new AppError('conflict','Discord 봇이 연결되어 있지 않아 보고 경로를 확인할 수 없습니다. Discord 연결을 켠 뒤 다시 저장하세요.',409);
+  const look=async(path:string)=>{
+   const response=await this.#rest(connection,path,undefined,connection.controller.signal,'GET').catch(()=>undefined);
+   if(!response)return {status:0,value:undefined};
+   if(!response.ok){await response.body?.cancel();return {status:response.status,value:undefined};}
+   return {status:response.status,value:await response.json().catch(()=>undefined) as unknown};
+  };
+  const Place=ChannelInfo.extend({parent_id:Snowflake.nullable().optional()});
+  const guild=await look('/guilds/'+guildId);
+  if(!guild.value)throw new AppError('invalid_input','봇이 서버 '+guildId+'에 없거나 그 서버를 볼 수 없습니다'+(guild.status?' (HTTP '+guild.status+')':'')+'. 봇을 그 서버에 초대했는지 확인하세요.',422);
+  const channel=await look('/channels/'+channelId),info=Place.safeParse(channel.value);
+  if(!info.success)throw new AppError('invalid_input','봇이 채널 '+channelId+'을(를) 볼 수 없습니다 — '+(channel.status?DiscordChannelService.reportRefusal(channel.status):'Discord에 묻지 못했습니다')+'. 비공개 채널이면 그 채널 권한에 봇을 추가하세요.',422);
+  if(info.data.guild_id!==guildId)throw new AppError('invalid_input','채널 '+channelId+'은(는) 서버 '+guildId+'에 속해 있지 않습니다.',422);
+  if(!talkChannelTypes.has(info.data.type))throw new AppError('invalid_input','채널 '+channelId+'은(는) 글을 올릴 수 있는 텍스트 채널이나 포럼이 아닙니다.',422);
+  let where='#'+clip(info.data.name??channelId,80);
+  if(threadId){
+   const thread=await look('/channels/'+threadId),post=Place.safeParse(thread.value);
+   if(!post.success)throw new AppError('invalid_input','봇이 스레드 '+threadId+'을(를) 볼 수 없습니다 — '+(thread.status?DiscordChannelService.reportRefusal(thread.status):'Discord에 묻지 못했습니다')+'.',422);
+   if(post.data.guild_id!==guildId||post.data.parent_id!==channelId)throw new AppError('invalid_input','스레드 '+threadId+'은(는) 채널 '+channelId+'의 스레드가 아닙니다.',422);
+   where+=' › '+clip(post.data.name??threadId,80);
+  }else if(forumTypes.has(info.data.type))throw new AppError('invalid_input','채널 '+channelId+'은(는) 포럼입니다. 포럼에는 글을 바로 올릴 수 없으니 게시물(스레드) ID까지 discord:<서버>/<포럼>/<게시물> 로 지정하세요.',422);
+  const name=GuildInfo.safeParse(guild.value);
+  return {label:this.#mask(connection,where+' ('+(name.success?clip(name.data.name,80):guildId)+')')};
+ }
+ /** Posts a report line in a route's channel or thread (secrets masked, split as Discord requires). Throws with the reason. */
+ async reportSend(channelId:string,text:string):Promise<void>{
+  const connection=await this.#readyConnection(30_000);
+  if(!connection)throw new Error('Discord 봇이 연결되어 있지 않습니다');
+  const poster=this.#poster(connection);
+  try{
+   await this.#lane(connection,channelId).run(async()=>{for(const content of replyChunks(this.#mask(connection,text)))await poster.send(channelId,{content,allowed_mentions:{parse:[]}});});
+  }catch(error){
+   const status=/HTTP (\d{3})/.exec(error instanceof Error?error.message:'')?.[1];
+   throw new Error(status?DiscordChannelService.reportRefusal(Number(status)):'Discord에 보내지 못했습니다');
+  }
+ }
+ /**
+  * Shows an automation's agent run in a report route's channel as a run of its own (live view, interim replies, answer, and the
+  * question it ends on as a card that managers answer into the run's conversation). Resolves once the channel was found; throws with
+  * the reason when it cannot be (the caller reports to the DM instead). The people of that channel get nothing to run: a card there
+  * takes managers' answers only, and typed messages in the channel stay the channel's own conversation.
+  */
+ async reportFollow(channelId:string,run:{runId:string;sessionId:string},notice:string):Promise<true>{
+  const connection=await this.#readyConnection(30_000);
+  if(!connection)throw new Error('Discord 봇이 연결되어 있지 않습니다');
+  if(!this.agent.watch)throw new Error('이 에이전트는 실행을 채널에 보여 줄 수 없습니다');
+  const response=await this.#rest(connection,'/channels/'+channelId,undefined,connection.controller.signal,'GET').catch(()=>undefined);
+  if(!response)throw new Error('Discord에 채널을 묻지 못했습니다');
+  await response.body?.cancel();
+  if(!response.ok)throw new Error(DiscordChannelService.reportRefusal(response.status));
+  this.#reportRuns.set(run.runId,{sessionId:run.sessionId,channelId});
+  if(this.#reportRuns.size>500)this.#reportRuns.delete(this.#reportRuns.keys().next().value!);
+  void this.#followResumedNow(run.runId,channelId,notice,'자동화 작업');
+  return true;
+ }
+ /**
+  * The answer to a question card of a report run (DiscordForms with `sessionId`): from a manager only, into the run's own conversation
+  * (not the channel's), and the run it starts is shown in the channel too. Anyone else's click was already refused by the form.
+  */
+ #answerReport(channelId:string,sessionId:string,text:string,key:string,userId:string|undefined):boolean{
+  const submit=this.agent.submit;
+  if(!submit){this.#report('보고 채널의 질문 답을 대화에 전할 수 없습니다.');return true;}
+  // A poll's or survey's result (no single person) goes in as the automation's; a click as the manager who answered.
+  const requester:NativeRequester|undefined=userId?this.isManager(userId)?{kind:'discord',userId,manager:true}:undefined:{kind:'automation',id:'discord-report'};
+  if(!requester)return true;
+  void submit.call(this.agent,sessionId,{message:text,idempotencyKey:key.slice(0,200)},requester).then(accepted=>{
+   this.#reportRuns.set(accepted.runId,{sessionId,channelId});
+   void this.#followResumedNow(accepted.runId,channelId,'','자동화 대화에서 이어진 작업');
+  }).catch(()=>{if(!this.#closed)this.#report('보고 채널의 질문 답을 대화에 전하지 못했습니다.');});
+  return true;
+ }
+
  #approvalBridge():DiscordBridge{
   const live=()=>{const connection=this.#connection;if(!connection||this.#closed)throw new Error('Discord에 연결되어 있지 않습니다.');return connection;};
   const redact=(connection:Connection,body:Record<string,unknown>)=>JSON.parse(this.#mask(connection,JSON.stringify(body))) as Record<string,unknown>;
