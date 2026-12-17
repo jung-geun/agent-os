@@ -337,6 +337,10 @@ const SECRET_WORD='[\\w.-]*(?:pass(?:word|wd)?|secret|token|api[-_]?key|apikey|a
 const SECRET_ASSIGNMENT=new RegExp('((?:^|\\s)-{0,2}'+SECRET_WORD+'=)("[^"]*"|\'[^\']*\'|\\S+)','gi');
 /** --name value (only options with dashes, so plain words such as a "tokenizer" program are left alone). */
 const SECRET_OPTION=new RegExp('((?:^|\\s)--?'+SECRET_WORD+'\\s+)(?!-)("[^"]*"|\'[^\']*\'|\\S+)','gi');
+/** Credential-looking option values only (`--token x`, `API_KEY=x` become `[가림]`), line breaks and everything else kept. */
+export function maskCredentialOptions(text:string):string{
+ return text.replace(SECRET_ASSIGNMENT,(_match,name:string)=>name+'[가림]').replace(SECRET_OPTION,(_match,name:string)=>name+'[가림]');
+}
 /** Masks a command line before it leaves Control: secret-patterns plus credential-looking option values. */
 export function maskCommand(command:string,limit=512):string{
  const masked=redactSecretText(command.replace(SECRET_ASSIGNMENT,(_match,name:string)=>name+'[가림]').replace(SECRET_OPTION,(_match,name:string)=>name+'[가림]'));

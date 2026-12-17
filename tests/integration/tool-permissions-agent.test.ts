@@ -11,7 +11,7 @@ import {z} from 'zod';
 import {AppError,type ModelStreamRequest} from '@agent-os/contracts';
 import type {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {permissionCardChoices,toolRuleText,type ToolRule} from '@agent-os/contracts/tool-permissions';
-import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
+import {budgets,NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {registerNativeAgentRoutes} from '../../apps/control/src/native-agent-routes.ts';
 import {installAgentOSSettings} from '../../apps/control/src/agentos-settings-tool.ts';
 import {agentRoutePolicies} from '../../apps/control/src/agent-route-policy.ts';
@@ -85,7 +85,8 @@ describe('tool permission rules in the agent',()=>{
   const run=await a.submit(first.id,{message:'문서 읽고 테스트',idempotencyKey:'a1'});
   const card=await asked(first.id);
   expect(card.question).toMatch(/^\[안전 확인 [0-9a-f]{6}\] .*웹 페이지/);
-  expect(card.question).toContain('npm test');
+  expect(card.question).toContain('exec 명령을 실행할까요?');
+  expect(card.call).toEqual({tool:'exec',input:'npm test'});
   expect(labels(card)).toEqual(['한 번 허용','항상 허용 · 이 대화','항상 허용 · 전역','거절']);
   expect(permissionCardChoices(card)!.rules).toBe('exec(npm test:*)');
   await answer(a,first.id,card,'항상 허용 · 이 대화','a1-answer');
@@ -153,7 +154,7 @@ describe('tool permission rules in the agent',()=>{
   expect(labels(settings)).toEqual(['한 번 허용','거절']);
   await answer(a,session.id,settings,'거절','l1-a');
   const secret=await asked(session.id,1);
-  expect(secret.question).toContain('cat ~/.ssh/id_ed25519');
+  expect(secret.call?.input).toContain('cat ~/.ssh/id_ed25519');
   expect(labels(secret)).toEqual(['한 번 허용','거절']);
   await answer(a,session.id,secret,'거절','l1-b');
   await a.completion(run.runId,AbortSignal.timeout(60_000));
@@ -180,12 +181,69 @@ describe('tool permission rules in the agent',()=>{
   const run=await a.submit(session.id,{message:'하위 에이전트로 확인',idempotencyKey:'c1'});
   const card=await asked(session.id);
   expect(card.question).toContain('이 작업을 맡긴 상위 실행이 읽은 외부 내용');
-  expect(card.question).toContain('npm run lint');
+  expect(card.call?.input).toContain('npm run lint');
   expect(labels(card)).toContain('항상 허용 · 이 대화');
   await answer(a,session.id,card,'항상 허용 · 이 대화','c1-a');
   expect((await a.completion(run.runId,AbortSignal.timeout(90_000))).state).toBe('succeeded');
   expect(await confirms(session.id,true)).toEqual(['auto:read-only','asked','approved','rule_added']);
   expect((await a.toolRules.list()).map(rule=>[toolRuleText(rule),rule.scope,rule.scopeId])).toEqual([['exec(npm run lint:*)','session',session.id]]);
+ },120000);
+
+ it('the card shows the tool and its whole input; cancelling the run closes it, and a late answer runs nothing',async()=>{
+  const a=await makeAgent();
+  const command="cd \"/tmp/work dir\" && python3 - <<'EOF'\np='tests/integration/native-hitl.test.ts'\ns=open(p).read()\n"+Array.from({length:12},(_,index)=>"s=s.replace('old line "+index+"','new   line "+index+"')  # keep   spacing").join('\n')+"\nopen(p,'w').write(s)\nEOF";
+  expect(command.length).toBeGreaterThan(500);
+  script=request=>{
+   const results=toolResults(request);
+   if(!results.length)return {tools:[{name:'web_fetch',args:{url}}]};
+   if(results.length===1)return {tools:[{name:'exec',args:{command}}]};
+   return {text:'done'};
+  };
+  const closed:{askId:string;note:string}[]=[];
+  a.onAskClosed(item=>closed.push(item));
+  const session=await a.createSession({title:'cancel'});
+  const run=await a.submit(session.id,{message:'문서 읽고 고쳐',idempotencyKey:'x1'});
+  const card=await asked(session.id);
+  expect(card.question).toMatch(/^\[안전 확인 [0-9a-f]{6}\] .*웹 페이지.*exec 명령을 실행할까요\?/);
+  expect(card.call).toEqual({tool:'exec',input:command});
+  await a.cancel(run.runId);
+  await until(async()=>(await eventsOf(session.id,'run.question')).some(event=>event.payload.state==='closed'),'closed card');
+  const note=(await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='closed')!.payload.note;
+  expect(note).toMatch(/^⏹ 작업이 끝나 더 이상 필요 없음/);
+  expect(closed).toHaveLength(1);
+  await expect(answer(a,session.id,card,'한 번 허용','x1-late')).rejects.toMatchObject({code:'question_closed',status:409});
+  expect(await confirms(session.id)).not.toContain('approved');
+ },120000);
+
+ it('a sub-agent that runs out of time closes its card ("시간 한도"), and a click afterwards is refused',async()=>{
+  const a=await makeAgent();
+  const child=budgets.child as {timeoutMs:number},before=child.timeoutMs;
+  child.timeoutMs=1500;
+  try{
+   script=request=>{
+    const results=toolResults(request);
+    if(isChild(request)){
+     if(!results.length)return {tools:[{name:'exec',args:{command:'npm run lint -- --fix'}}]};
+     return {text:'child done'};
+    }
+    if(!results.length)return {tools:[{name:'web_fetch',args:{url}}]};
+    if(results.length===1)return {tools:[{name:'spawn_agent',args:{role:'task',task:'린트 고치기'}}]};
+    const id=/agent ([0-9a-f-]{36})/.exec(results[1]!.text)?.[1];
+    if(results.length===2)return {tools:[{name:'wait_agent',args:{runId:id,timeoutMs:60000}}]};
+    return {text:'main: '+results.at(-1)!.text.slice(0,200)};
+   };
+   const session=await a.createSession({title:'child timeout'});
+   const run=await a.submit(session.id,{message:'하위 에이전트로 린트',idempotencyKey:'t1'});
+   const card=await asked(session.id);
+   expect(card.call).toEqual({tool:'exec',input:'npm run lint -- --fix'});
+   await until(async()=>(await eventsOf(session.id,'run.question')).some(event=>event.payload.state==='closed'),'closed card');
+   const note=String((await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='closed')!.payload.note);
+   expect(note).toContain('⏹ 작업이 끝나 더 이상 필요 없음');
+   expect(note).toContain('시간 한도');
+   await expect(answer(a,session.id,card,'한 번 허용','t1-late')).rejects.toMatchObject({code:'question_closed'});
+   expect((await a.completion(run.runId,AbortSignal.timeout(60_000))).state).toBe('succeeded');
+   expect(await confirms(session.id,true)).not.toContain('approved');
+  }finally{child.timeoutMs=before;}
  },120000);
 
  it('safety.readOnlyCommands off: read-only commands ask again; /permissions lists and removes (a member may not remove)',async()=>{

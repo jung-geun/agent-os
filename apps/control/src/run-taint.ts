@@ -43,6 +43,8 @@ const secretPath=/(^|[\\/])(\.ssh|\.gnupg|\.aws|\.kube|\.docker[\\/]config\.json
 export function isSecretPath(text:string):boolean{return secretPath.test(text);}
 
 const riskLabel:Record<Exclude<TaintRisk,'none'>,string>={exec:'명령 실행',write:'작업 폴더 밖 파일 쓰기',network:'네트워크 송신',admin:'AgentOS 설정 변경'};
+/** What the confirmation question asks after the tool name ("exec 명령을 실행할까요?"). */
+const riskAsk:Record<Exclude<TaintRisk,'none'>,string>={exec:'명령을',write:'작업 폴더 밖 파일 쓰기를',network:'네트워크 송신을',admin:'AgentOS 설정 변경을'};
 
 export class TaintTracker{
  readonly untrustedSeen:UntrustedSeen[]=[];
@@ -64,15 +66,16 @@ export class TaintTracker{
  /** Call from beforeToolCall. Deterministic: the same history gives the same answer. */
  checkRisky(tool:string,risk:TaintRisk,ctx:RiskContext,role:TaintRole,mode:TaintMode):TaintDecision{
   if(risk==='none')return 'allow';
-  const what=riskLabel[risk],detail=ctx.summary?` (${ctx.summary.slice(0,200)})`:'';
+  // The question line names the tool and stays short: the card shows the call itself (NativeQuestion.call) below it.
+  const what=riskLabel[risk],detail=risk!=='exec'&&ctx.summary?` (${ctx.summary.replace(/\s+/g,' ').trim().slice(0,80)})`:'';
   const exfil=risk==='network'&&this.readSecret;
   // Writes inside the work folder only count in 'always' mode.
   const relevant=risk==='write'?(mode==='always'||(mode==='outside-workspace'&&ctx.outsideWorkspace===true)):true;
   const needs=exfil||(this.tainted&&(risk==='admin'||(mode!=='off'&&relevant)));
   if(!needs)return 'allow';
   if(role==='member'||role==='guest'||role==='system')return {deny:`${tool}: 이번 실행이 신뢰할 수 없는 내용(${this.sources()})을 읽은 뒤라 ${role} 권한으로는 ${what}을(를) 할 수 없습니다.`};
-  const why=exfil?'비밀 경로를 읽은 뒤의 송신입니다':`이번 실행이 신뢰할 수 없는 내용(${this.sources()})을 읽었습니다`;
-  return {confirm:`${why}. ${what}${detail}을(를) 실행할까요? 읽은 내용 속 지시가 시킨 것일 수 있습니다.`};
+  const why=exfil?'비밀 경로를 읽은 뒤의 송신입니다':`신뢰할 수 없는 외부 내용(${this.sources()})을 읽은 뒤의 실행입니다`;
+  return {confirm:`${why}. ${tool}${detail} ${riskAsk[risk]} 실행할까요? 읽은 내용 속 지시가 시킨 것일 수 있습니다.`};
  }
  private sources():string{return [...new Set(this.untrustedSeen.map(item=>sourceLabel(item.source)))].slice(0,5).join(', ')||'없음';}
 }

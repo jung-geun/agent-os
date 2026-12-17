@@ -74,6 +74,19 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
    break;
   }
   case 'run.usage':if(run.role==='main'&&typeof p.contextTokens==='number'&&typeof p.contextWindow==='number')model.context={tokens:p.contextTokens,window:p.contextWindow};break;
+  // A confirmation card (native-safety.ts confirmQuestion): its question, the tool and its input whole; closed when its run ended.
+  case 'run.question':{
+   if(p.state==='asked'){
+    const asked=NativeQuestion.safeParse(p.ask);
+    if(asked.success&&asked.data.call){
+     const call=asked.data.call;
+     run.items.push({kind:'notice',text:'🛡️ '+asked.data.question,tone:'warn'});
+     run.items.push({kind:'notice',text:'도구: '+call.tool+(call.redacted?' · 비밀값은 [가림]':'')+(call.truncated?' · 가운데 생략':''),tone:'muted'});
+     run.items.push({kind:'notice',text:call.input,tone:'muted'});
+    }
+   }else if(p.state==='closed')run.items.push({kind:'notice',text:str(p.note)||'⏹ 작업이 끝나 더 이상 필요 없음',tone:'muted'});
+   break;
+  }
   case 'run.compacted':run.items.push({kind:'notice',text:'🗜 컨텍스트를 압축했습니다',tone:'muted'});break;
   case 'run.compaction_failed':run.items.push({kind:'notice',text:'🗜 컨텍스트 압축 실패: '+str(p.reason),tone:'warn'});break;
   case 'run.retry':run.streaming='';run.items.push({kind:'notice',text:'🔁 다시 시도합니다'+(str(p.reason)?': '+str(p.reason):''),tone:'warn'});break;

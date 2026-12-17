@@ -254,7 +254,16 @@ export const NativeSurveyField=z.object({label:z.string().trim().min(1).max(45),
 export type NativeSurveyField=z.infer<typeof NativeSurveyField>;
 export const nativePollMinutes={default:60,max:10080} as const;
 export const nativeSurveyMinutes={default:1440,max:10080} as const;
-export const NativeQuestion=z.object({
+/**
+ * The tool call a confirmation card asks about (apps/control/src/native-safety.ts callDetail): the tool's name and its input as sent,
+ * line breaks kept (an exec command whole, a file write's path and content, other tools' arguments as indented JSON). Longer than
+ * nativeCallLimits.input it keeps its start and end around "…(중간 N자 생략)" (`truncated`); secret values are shown as "[가림]"
+ * (`redacted`). Only shown: the card approves the real call, whatever this text says.
+ */
+export const nativeCallLimits={input:8000} as const;
+export const NativeQuestionCall=z.object({tool:z.string().min(1).max(200),input:z.string().max(nativeCallLimits.input+200),truncated:z.boolean().optional(),redacted:z.boolean().optional()}).strict();
+export type NativeQuestionCall=z.infer<typeof NativeQuestionCall>;
+const nativeQuestionShape={
  question:z.string().trim().min(1).max(300),
  kind:NativeQuestionKind,
  options:z.array(NativeQuestionOption).max(8).optional(),
@@ -274,7 +283,8 @@ export const NativeQuestion=z.object({
   * starts the next run once it ended). true: the run ends with the question and the answer arrives as the next message.
   */
  wait:z.boolean().optional(),
-}).strict().superRefine((value,context)=>{
+};
+const questionRules=(value:z.infer<z.ZodObject<typeof nativeQuestionShape>>,context:z.RefinementCtx)=>{
  const options=value.options??[];
  if((value.kind==='text'||value.kind==='survey')&&options.length)context.addIssue({code:'custom',path:['options'],message:'A '+value.kind+' question takes no options'});
  if(value.kind!=='text'&&value.kind!=='survey'&&options.length<2)context.addIssue({code:'custom',path:['options'],message:'A choice question needs at least 2 options'});
@@ -284,7 +294,11 @@ export const NativeQuestion=z.object({
  if(value.kind!=='poll'&&(value.multiple!==undefined||value.anonymous!==undefined))context.addIssue({code:'custom',path:['multiple'],message:'multiple and anonymous are for a poll'});
  if(value.kind!=='poll'&&value.kind!=='survey'&&value.durationMinutes!==undefined)context.addIssue({code:'custom',path:['durationMinutes'],message:'durationMinutes is for a poll or survey'});
  if((value.kind==='poll'||value.kind==='survey')&&value.allowOther)context.addIssue({code:'custom',path:['allowOther'],message:'allowOther is for single and multi questions'});
-});
+};
+/** The ask_user tool input: what a model may ask (never a `call`, which only a confirmation card of AgentOS carries). */
+export const NativeAskUserInput=z.object(nativeQuestionShape).strict().superRefine(questionRules);
+/** A question as recorded and shown: the ask_user input, or a confirmation card with the `call` it asks about. */
+export const NativeQuestion=z.object({...nativeQuestionShape,call:NativeQuestionCall.optional()}).strict().superRefine(questionRules);
 export type NativeQuestion=z.infer<typeof NativeQuestion>;
 
 /**

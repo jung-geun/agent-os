@@ -1,6 +1,6 @@
 import {randomBytes} from 'node:crypto';
 import {z} from 'zod';
-import type {NativeQuestion} from '@agent-os/contracts/native-agent';
+import type {NativeQuestion,NativeQuestionCall} from '@agent-os/contracts/native-agent';
 import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 
 /**
@@ -80,6 +80,37 @@ export function listsChoices(question:NativeQuestion){
  return options.length>5||options.some(option=>option.description||oneLine(option.label).length>40);
 }
 
+const fence='```';
+/** A code block's text that cannot end it early: every ``` inside is broken with zero-width spaces. */
+export const escapeFence=(text:string)=>text.replace(/```/g,'`\u200b`\u200b`');
+/** The name of the file that carries a call's whole input when the card cannot (command.txt). */
+export const callFileName='command.txt';
+/**
+ * The call a confirmation card asks about (NativeQuestion.call) as Markdown for an embed description: "도구: `exec`", the input whole
+ * in a code block (line breaks kept), and notes when secrets were hidden or the middle left out. When it does not fit `room`, the
+ * block keeps its start and the card says the whole input is in the attached file (`attached`: callFile).
+ */
+export function callMarkdown(call:NativeQuestionCall,room:number):{text:string;attached:boolean}{
+ const head='도구: `'+call.tool.replace(/`/g,"'")+'`',lang=call.tool==='exec'||call.tool==='terminal'?'sh':'';
+ const notes=[call.redacted?'*🔒 비밀값으로 보이는 부분은 [가림]으로 바꿔 보여 줍니다 (실행은 원래 값으로).*':'',call.truncated?'*✂️ 입력이 너무 길어 가운데를 생략해 보여 줍니다.*':''].filter(Boolean);
+ const body=escapeFence(call.input);
+ const full=[head,fence+lang+'\n'+body+'\n'+fence,...notes].join('\n');
+ if(full.length<=room)return {text:full,attached:false};
+ const pointer='*… 전체 입력은 첨부 파일 '+callFileName+'에 있습니다.*';
+ const fixed=[head,fence+lang+'\n\n…\n'+fence,pointer,...notes].join('\n').length;
+ const kept=body.slice(0,Math.max(0,room-fixed-1)).replace(/`+$/,'');
+ return {text:[head,fence+lang+'\n'+kept+'\n…\n'+fence,pointer,...notes].join('\n'),attached:true};
+}
+/** The file a card attaches when its call does not fit (sent as multipart, see discord-channel.ts #rest). */
+export function callFile(call:NativeQuestionCall){return {name:callFileName,content:call.input};}
+/** The description of a confirmation card: the question (when the title could not hold it), the call, then `after` (rule, answer, note). */
+function permissionDescription(question:NativeQuestion,lead:string,after:string){
+ if(!question.call)return {description:joinDescription(lead,after),attached:false};
+ const room=limits.embedDescription-[lead,after].filter(Boolean).join('\n\n').length-4;
+ const call=callMarkdown(question.call,room);
+ return {description:joinDescription(lead,call.text,after),attached:call.attached};
+}
+
 /**
  * A tool confirmation card (native-safety.ts confirmQuestion): 한 번 허용, a "항상 허용 ▾" menu of the scopes, 거절 and 이유 적고 거절.
  * Discord keeps a menu in a row of its own, so the three choices are three rows in that order.
@@ -89,13 +120,13 @@ function permissionMessage(question:NativeQuestion,token:string,who:AskAudience)
  const id=(action:string)=>'ask:'+token+':'+action,at=(label:string)=>options.findIndex(option=>option.label===label);
  const head=cardHead('🛡️',question.question);
  const embed:Record<string,unknown>={title:head.title,color:colors.open,footer:{text:clipTo([choices.always.length?'한 번 허용은 이 호출만 · 항상 허용은 범위를 고르면 규칙이 저장됩니다':'한 번 허용은 이 호출만 실행합니다',audienceNote(who)].filter(Boolean).join(' · '),limits.footer)}};
- const description=joinDescription(head.lead,choices.rules?'항상 허용 규칙: `'+clipTo(choices.rules,300)+'`':'');
+ const {description,attached}=permissionDescription(question,head.lead,choices.rules?'항상 허용 규칙: `'+clipTo(choices.rules,300)+'`':'');
  if(description)embed.description=description;
  const rows:Record<string,unknown>[]=[{type:1,components:[{type:2,style:3,label:choices.once.label,emoji:{name:'✅'},custom_id:id('o'+at(choices.once.label))}]}];
  if(choices.always.length)rows.push({type:1,components:[{type:3,custom_id:id('s'),placeholder:clipTo('항상 허용 ▾ '+choices.rules,limits.placeholder),min_values:1,max_values:1,
   options:choices.always.map(item=>({label:clipTo(item.label,limits.option),value:String(at(item.label)),...item.description?{description:clipTo(oneLine(item.description),limits.optionDescription)}:{}}))}]});
  rows.push({type:1,components:[{type:2,style:4,label:choices.refuse.label,custom_id:id('o'+at(choices.refuse.label))},...question.allowOther?[{type:2,style:2,label:'이유 적고 거절',emoji:{name:'✏️'},custom_id:id('t')}]:[]]});
- return {content:'',embeds:[embed],components:rows};
+ return {content:'',embeds:[embed],components:rows,...attached&&question.call?{attachedFiles:[callFile(question.call)]}:{}};
 }
 
 /** The question message: an embed card and the components that answer it. Nothing in it is repeated. */
@@ -178,6 +209,9 @@ export const shownAnswer=(answer:{chosen:string[];other:string})=>[...answer.cho
 
 /** The question card once answered: "✅ <who>: <answer>", and no more buttons. */
 export function answeredMessage(question:NativeQuestion,answer:{chosen:string[];other:string},who:string|null){
+ const said='✅ '+(who?'**'+clipTo(oneLine(who),60)+'**: ':'')+shownAnswer(answer);
+ // A confirmation card keeps the call it asked about (its file, if any, stays attached to the message).
+ if(permissionCardChoices(question)){const head=cardHead('🛡️',question.question);return {content:'',embeds:[{title:head.title,description:permissionDescription(question,head.lead,said).description,color:colors.done}],components:[]};}
  const head=cardHead('❓',question.question);
  return {content:'',embeds:[{title:head.title,description:joinDescription(head.lead,'✅ '+(who?'**'+clipTo(oneLine(who),60)+'**: ':'')+shownAnswer(answer)),color:colors.done}],components:[]};
 }
@@ -187,6 +221,8 @@ export function privateAnsweredCard(who:string|null){
 }
 /** A question closed without an answer here (answered by message, replaced by a newer question). */
 export function closedMessage(question:NativeQuestion,note:string,secret=false){
+ const shown=note.startsWith('⏹')?note:'⏹️ '+note;
+ if(!secret&&permissionCardChoices(question)){const head=cardHead('🛡️',question.question);return {content:'',allowed_mentions:{parse:[]},embeds:[{title:head.title,description:permissionDescription(question,head.lead,shown).description,color:colors.closed}],components:[]};}
  const head=secret?{title:'🔒 비공개 질문',lead:''}:cardHead('❓',question.question);
- return {content:'',allowed_mentions:{parse:[]},embeds:[{title:head.title,description:joinDescription(head.lead,'⏹️ '+note),color:colors.closed}],components:[]};
+ return {content:'',allowed_mentions:{parse:[]},embeds:[{title:head.title,description:joinDescription(head.lead,shown),color:colors.closed}],components:[]};
 }

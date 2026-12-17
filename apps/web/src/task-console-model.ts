@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {NativeAttachment,NativeEvent,NativeRunState,NativeSessionDetail,NativeToolSources,NativeWorktreeInfo,nativeTerminalStates,type NativeRun} from '@agent-os/contracts/native-agent';
+import {NativeAttachment,NativeEvent,NativeQuestion,NativeRunState,NativeSessionDetail,NativeToolSources,NativeWorktreeInfo,nativeTerminalStates,type NativeRun} from '@agent-os/contracts/native-agent';
 import {NativeCompactionFailure,NativeCompactionRecord} from '@agent-os/contracts/native-compaction';
 import {handoffNotice} from '@agent-os/contracts/native-activity';
 
@@ -154,7 +154,9 @@ export interface CompactionStep {kind:'compaction';id:string;at:string;record?:N
 export interface NoticeStep {kind:'notice';id:string;text:string;at:string;detail?:string}
 export type TimelineStep=TextStep|ToolStep|OwnerStep|CompactionStep|ThinkingStep|NoticeStep;
 /** A question asked with ask_user wait:false: waiting while nobody answered, then where its answer went ("run": into the working run, "next": it started the next run). */
-export interface AsyncAskView {askId:string;state:'waiting'|'answered';delivered?:'run'|'next';refused?:number}
+export interface AsyncAskView {askId:string;state:'waiting'|'answered'|'closed';delivered?:'run'|'next';refused?:number;
+ /** The question as asked (a confirmation card has no ask_user step of its own, so the conversation draws it from here). */question?:NativeQuestion;
+ /** Closed without an answer (its run ended, or nobody answered in time): what its card says now. */note?:string}
 /** A tool call made with background:true, as its newest `run.job` said. */
 export interface JobView {jobId:string;tool:string;label:string;state:'running'|'succeeded'|'failed'|'cancelled';startedAt:string;durationMs?:number;summary?:string;runId:string;/** A command that moved here from the foreground because a message arrived (native-async.ts). */handedOff?:boolean}
 export interface RunView {
@@ -252,11 +254,12 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     if(!askId)break;
     const asks=fold.asks??={};
     const toolCallId=textOf(event.payload.toolCallId,200);
-    if(state==='asked'&&toolCallId){asks[toolCallId]={askId,state:'waiting'};break;}
+    if(state==='asked'&&toolCallId){const asked=NativeQuestion.safeParse(event.payload.ask);asks[toolCallId]={askId,state:'waiting',...asked.success?{question:asked.data}:{}};break;}
     const entry=Object.values(asks).find(item=>item.askId===askId);
     if(!entry)break;
     if(state==='answered'){entry.state='answered';const delivered=event.payload.delivered;if(delivered==='run'||delivered==='next')entry.delivered=delivered;}
     else if(state==='refused')entry.refused=(entry.refused??0)+1;
+    else if(state==='closed'&&entry.state==='waiting'){entry.state='closed';entry.note=textOf(event.payload.note,300)||'⏹ 작업이 끝나 더 이상 필요 없음';}
     break;
    }
    case 'run.job':{

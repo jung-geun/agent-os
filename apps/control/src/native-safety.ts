@@ -1,7 +1,10 @@
 import {createHash,createHmac,randomBytes} from 'node:crypto';
 import {homedir} from 'node:os';
 import {isAbsolute,join,relative,resolve,sep} from 'node:path';
-import type {NativeQuestion} from '@agent-os/contracts/native-agent';
+import {nativeCallLimits,type NativeQuestion,type NativeQuestionCall} from '@agent-os/contracts/native-agent';
+import {redactSecretPatterns} from './secret-patterns.ts';
+export {closedAnswerNote,endedNote} from './native-ask.ts';
+import {maskCredentialOptions} from './task-manager-parse.ts';
 import type {RolePolicy,RunRole,SafetyOutputGuard} from '@agent-os/contracts/run-policy';
 import {builtinToolRisk} from './run-policy.ts';
 import {TaintTracker,type TaintRisk} from './run-taint.ts';
@@ -75,6 +78,52 @@ export function routedRole(role:RunRole):RoutedRole{
  return role==='owner'||role==='manager'?'manager':role==='guest'?'guest':'member';
 }
 
+/** The marker a confirmation card shows where it hid a secret value. */
+export const hiddenMark='[가림]';
+/**
+ * Secret values in a card's text (native-safety.ts callDetail): the owner's known secrets, credential-looking option values
+ * (task-manager-parse.ts maskCredentialOptions) and secret shapes (secret-patterns.ts), each shown as "[가림]". Line breaks stay.
+ */
+export function hideSecrets(text:string,known:readonly string[]=[]):{text:string;redacted:boolean}{
+ let out=text;
+ for(const secret of known)if(secret.length>=6)out=out.split(secret).join(hiddenMark);
+ out=redactSecretPatterns(maskCredentialOptions(out),hiddenMark).text;
+ return {text:out,redacted:out!==text};
+}
+/** Text over `max` characters keeps its start and end around "…(중간 N자 생략)…". */
+export function clipMiddle(text:string,max:number=nativeCallLimits.input):{text:string;truncated:boolean}{
+ if(text.length<=max)return {text,truncated:false};
+ const head=Math.floor(max*0.7),tail=max-head,cut=text.length-head-tail;
+ return {text:text.slice(0,head)+'\n…(중간 '+cut.toLocaleString('en-US')+'자 생략)…\n'+text.slice(text.length-tail),truncated:true};
+}
+const asText=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,null,2)??String(value);
+/**
+ * What a confirmation card shows of the call it asks about (NativeQuestion.call): the tool and its input as sent, not folded or cut
+ * short. exec and terminal: the command whole, then its other settings (cwd, background, timeoutMs …) one per line; write_file and
+ * edit_file: the path and the content (oldText / newText); other tools: their arguments as indented JSON. Secrets are hidden
+ * (hideSecrets), a very long input keeps its start and end (clipMiddle). Display only: the card approves the real call.
+ */
+export function callDetail(tool:string,args:unknown,known:readonly string[]=[]):NativeQuestionCall{
+ const input=(args&&typeof args==='object'&&!Array.isArray(args)?args:{}) as Record<string,unknown>;
+ const rest=(skip:readonly string[])=>Object.entries(input).filter(([key,value])=>!skip.includes(key)&&value!==undefined).map(([key,value])=>key+': '+(typeof value==='string'?value:JSON.stringify(value)));
+ let text:string;
+ const command=tool==='exec'?'command':tool==='terminal'?['input','command'].find(key=>typeof input[key]==='string'):undefined;
+ if(command&&typeof input[command]==='string'){
+  const extra=rest([command]);
+  text=String(input[command])+(extra.length?'\n\n# '+extra.join('\n# '):'');
+ }else if((tool==='write_file'||tool==='edit_file')&&typeof input.path==='string'){
+  const extra=rest(['path','content','oldText','newText','edits']);
+  const parts=['# '+tool+' '+input.path,...extra.map(line=>'# '+line)];
+  if(input.content!==undefined)parts.push('','--- content ---',asText(input.content));
+  if(input.oldText!==undefined)parts.push('','--- oldText ---',asText(input.oldText));
+  if(input.newText!==undefined)parts.push('','--- newText ---',asText(input.newText));
+  if(Array.isArray(input.edits))parts.push('','--- edits ---',asText(input.edits));
+  text=parts.join('\n');
+ }else text=args===undefined?'':asText(args);
+ const hidden=hideSecrets(text,known),clipped=clipMiddle(hidden.text);
+ return {tool,input:clipped.text,...clipped.truncated?{truncated:true}:{},...hidden.redacted?{redacted:true}:{}};
+}
+
 /** Answers of the older two-button card, still read (a typed "답변: 실행 허용" approves the call once). */
 export const confirmChoices={approve:'실행 허용',refuse:'중단'} as const;
 /** What a card offers beyond "한 번 허용 / 거절": the rule(s) "항상 허용" would add, and where it may apply. */
@@ -84,12 +133,12 @@ export interface ConfirmOffer {rules:string;scopes:readonly ToolRuleScope[]}
  * when `offer` (adds the rule, see tool-permissions.ts), 거절. A typed answer refuses and tells the agent why. The web console and
  * Discord recognise the card by these choices (permissionCardChoices) and draw three buttons with a scope menu.
  */
-export function confirmQuestion(text:string,toolCallId:string,offer?:ConfirmOffer|null):NativeQuestion{
+export function confirmQuestion(text:string,toolCallId:string,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null):NativeQuestion{
  const tag=createHash('sha256').update(toolCallId).digest('hex').slice(0,6);
  const question=('[안전 확인 '+tag+'] '+text).slice(0,300);
  const rules=offer?.rules.replace(/\s+/g,' ').trim().slice(0,160)??'';
  const always=offer&&rules?offer.scopes.map(scope=>({label:alwaysChoiceLabel(scope),description:rules})):[];
- return {question,kind:'single',options:[{label:permissionChoice.once,description:'이 호출만 실행합니다'},...always,{label:permissionChoice.refuse,description:'실행하지 않습니다 · 직접 입력하면 이유와 함께 거절'}],allowOther:true,placeholder:'거절 이유 (에이전트에게 전달)',audience:'requester'} as NativeQuestion;
+ return {question,kind:'single',options:[{label:permissionChoice.once,description:'이 호출만 실행합니다'},...always,{label:permissionChoice.refuse,description:'실행하지 않습니다 · 직접 입력하면 이유와 함께 거절'}],allowOther:true,placeholder:'거절 이유 (에이전트에게 전달)',audience:'requester',...call?{call}:{}} as NativeQuestion;
 }
 export type ConfirmAnswer={choice:'once'}|{choice:'always';scope:ToolRuleScope}|{choice:'refuse';reason?:string};
 /**

@@ -238,6 +238,7 @@ export class DiscordChannelService {
  #unresumed:(()=>void)|undefined;
  /** Stops listening for the questions runs of Discord conversations end on (see #followAsk). */
  #unasked:(()=>void)|undefined;
+ #unclosedAsks:(()=>void)|undefined;
  /** Stops listening for conversation titles (see #titlePost). */
  #untitled:(()=>void)|undefined;
  /** A forum post's or thread's conversation title (the web's), the name AgentOS gave the post last, the posts that refused a rename, and who waits for a title. */
@@ -457,6 +458,8 @@ export class DiscordChannelService {
   // Telegram and Slack conversations share the 'discord' session channel with a 'telegram:'/'slack:' ref; their channels follow them.
   this.#unresumed??=this.agent.onResumed?.(item=>{if(item.channel==='discord'&&item.externalRef&&!/^(telegram|slack):/.test(item.externalRef))void this.#followResumed(item.runId,item.externalRef.split('#')[0]!,item.notice);});
   // A question a run of a Discord conversation ends on is shown here with its choices, also when the run was started elsewhere.
+  // A question that closed with its run (a confirmation card of a sub-agent that timed out, say) turns its card into the note.
+  this.#unclosedAsks??=this.agent.onAskClosed?.(item=>void this.forms.closeAsk(item.askId,item.note).catch(()=>undefined));
   this.#unasked??=this.agent.onAsked?.(item=>{if(item.channel==='discord'&&item.externalRef&&!/^(telegram|slack):/.test(item.externalRef))void (item.askId?this.#liveAsk(item):this.#followAsk(item)).catch(()=>{if(!this.#closed)this.#report('Discord에 질문 선택지를 올리지 못했습니다.');});});
   // A conversation's title (a model's, or one chosen in the web or by the agent) is shown on its forum post or thread.
   this.#untitled??=this.agent.onTitled?.(item=>{if(item.channel==='discord'&&item.externalRef&&/^\d{5,25}$/.test(item.externalRef))this.#titlePost(item.externalRef,item.title);});
@@ -476,7 +479,7 @@ export class DiscordChannelService {
   this.#closed=true;
   this.#unpaired?.();this.#unpaired=undefined;
   this.#unresumed?.();this.#unresumed=undefined;
-  this.#unasked?.();this.#unasked=undefined;
+  this.#unasked?.();this.#unasked=undefined;this.#unclosedAsks?.();this.#unclosedAsks=undefined;
   this.#untitled?.();this.#untitled=undefined;
   for(const stop of this.#projectWatch.values())stop();
   this.#projectWatch.clear();
@@ -892,8 +895,17 @@ export class DiscordChannelService {
  async #rest(connection:Connection,path:string,body?:object,signal=connection.controller.signal,method?:'PATCH'|'GET'|'PUT'|'DELETE',rateLimited:'wait'|'return'='wait'):Promise<Response>{
   const apiBase=(this.options.apiBase??'https://discord.com/api/v10').replace(/\/+$/,'');
   const fetcher=this.options.fetch??fetch;
-  const headers={Authorization:`Bot ${connection.token}`,...(body?{'Content-Type':'application/json'}:{})};
-  const requestBody=body===undefined?undefined:JSON.stringify(body);
+  // `attachedFiles` (a confirmation card's command.txt, discord-ask.ts callFile) go as multipart files beside the JSON payload.
+  const files=body&&Array.isArray((body as {attachedFiles?:unknown}).attachedFiles)?(body as {attachedFiles:{name:string;content:string}[]}).attachedFiles:undefined;
+  const headers={Authorization:`Bot ${connection.token}`,...(body&&!files?{'Content-Type':'application/json'}:{})};
+  let requestBody:string|FormData|undefined=body===undefined?undefined:JSON.stringify(body);
+  if(files){
+   const {attachedFiles:_files,...payload}=body as Record<string,unknown>;
+   const form=new FormData();
+   form.set('payload_json',JSON.stringify({...payload,attachments:files.map((file,index)=>({id:index,filename:file.name}))}));
+   files.forEach((file,index)=>form.set('files['+index+']',new Blob([file.content],{type:'text/plain;charset=utf-8'}),file.name));
+   requestBody=form;
+  }
   for(let attempt=0;;attempt++){
    signal.throwIfAborted();
    const response=await fetcher(apiBase+path,{method:method??(getPaths.has(path)?'GET':'POST'),headers,body:requestBody,redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(15_000)])});
@@ -1289,7 +1301,7 @@ export class DiscordChannelService {
   const who=await this.agent.requesterOf?.(runId).catch(()=>null);
   const requester=who?.requester?.kind==='discord'&&who.requester.userId?{id:who.requester.userId,name:who.sender?.slice(0,100)??null}:null;
   try{
-   await this.forms.post({channelId,guild,guildId,runId,question,requester,...live?{live:true}:{},send:body=>poster.send(channelId,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>)});
+   await this.forms.post({channelId,guild,guildId,runId,question,requester,...live?{live:true,askId:key}:{},send:body=>poster.send(channelId,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>)});
   }catch{
    if(connection.controller.signal.aborted)return;
    this.#report('Discord에 선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');

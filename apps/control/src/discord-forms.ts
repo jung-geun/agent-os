@@ -3,7 +3,7 @@ import {NativeQuestion} from '@agent-os/contracts/native-agent';
 import type {PrivateStore} from './config.ts';
 import {answeredMessage,answerText,askMessage,askModal,closedMessage,formValues,interactionName,interactionUser,newAskToken,parseCustomId,privateAnsweredCard,privateCard,readAnswer,type AskAudience,type Interaction} from './discord-ask.ts';
 import {pollMessage,surveyMessage,surveyModal,type CollectView} from './discord-poll.ts';
-import {formAudience,formMinutes,pollResultText,surveyResultText} from './native-ask.ts';
+import {closedAnswerNote,formAudience,formMinutes,pollResultText,surveyResultText} from './native-ask.ts';
 
 /**
  * The questions waiting in Discord (ask_user): who may answer each, the votes and responses of polls and surveys, and when they
@@ -29,6 +29,8 @@ const Form=z.object({
  closed:z.object({reason:z.string().max(200),at:z.number()}).nullable().default(null),
  /** Asked while the run goes on (ask_user wait:false): it neither closes nor is closed by other questions, and typed messages do not answer it. */
  live:z.boolean().optional(),
+ /** The open question it shows (native-async.ts): when that closes without an answer (its run ended), so does the card (closeAsk). */
+ askId:z.string().max(40).optional(),
 });
 type Form=z.infer<typeof Form>;
 
@@ -104,7 +106,7 @@ export class DiscordForms {
   * closes the one waiting in the same channel (polls and surveys stay open). Throws when Discord refuses it, so the caller can
   * send it as text instead.
   */
- async post({channelId,guild,guildId,runId,question,requester,send,live}:{channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
+ async post({channelId,guild,guildId,runId,question,requester,send,live,askId}:{askId?:string|undefined;channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
   await this.load();
   let audience=formAudience(question);
   if(audience!=='everyone'&&!requester)audience='everyone';
@@ -112,7 +114,7 @@ export class DiscordForms {
   const now=this.host.now(),kind=question.kind;
   const form:Form={token:newAskToken(),channelId,guild,guildId:guildId??null,runId,question,messageId:null,requester,audience,
    explicit:question.audience!==undefined&&(audience===question.audience||question.audience==='private'&&audience==='requester'),createdAt:now,
-   closesAt:kind==='poll'||kind==='survey'?now+formMinutes(question)*60_000:null,votes:{},responses:{},closed:null,...live?{live:true}:{}};
+   closesAt:kind==='poll'||kind==='survey'?now+formMinutes(question)*60_000:null,votes:{},responses:{},closed:null,...live?{live:true}:{},...askId?{askId}:{}};
   if(!collecting(form)&&!live)for(const item of this.#forms.values())if(item.channelId===channelId&&!collecting(item)&&!item.live)this.expire(item.token,'새 질문이 아래에 있습니다.');
   const body=audience==='private'?privateCard(form.token,requester!.id):{...this.#view(form),allowed_mentions:{parse:[]}};
   form.messageId=await(send?send(body):this.host.send(channelId,body));
@@ -140,6 +142,22 @@ export class DiscordForms {
   this.#edit(form,closedMessage(form.question,note,form.audience==='private'));
  }
 
+ /** Cards whose question closed with its run (closeAsk), so a late click is told the work is over (in memory; a restart forgets them). */
+ #ended=new Map<string,string>();
+ /**
+  * The question `askId` closed without an answer (its run ended or timed out, native-agent.ts closeAsk): its card loses its buttons
+  * and shows `note`, and a later click only hears that the work is over.
+  */
+ async closeAsk(askId:string,note:string){
+  await this.load();
+  for(const form of [...this.#forms.values()]){
+   if(form.askId!==askId)continue;
+   this.#ended.set(form.token,note);
+   if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
+   this.expire(form.token,note);
+  }
+ }
+
  handles(customId:string){return parseCustomId(customId)!==null;}
 
  /** A click, a choice or a submitted form on a question. Discord gets its answer within its three seconds. */
@@ -149,6 +167,7 @@ export class DiscordForms {
   const note=(content:string)=>this.host.respond(interaction,{type:4,data:{content,flags:64,allowed_mentions:{parse:[]}}});
   if(!user||!this.host.allowed(user)){await note('이 질문에는 허용된 사용자만 답할 수 있습니다.');return;}
   const form=this.#forms.get(id.token);
+  if(!form&&this.#ended.has(id.token)){await note(closedAnswerNote);return;}
   if(!form||form.channelId!==interaction.channel_id||form.closed){await note(expiredNote);return;}
   const only=form.audience!=='everyone'&&form.requester&&form.requester.id!==user?form.requester:null;
   const ownerName=(person:{id:string;name:string|null})=>person.name??'<@'+person.id+'>';

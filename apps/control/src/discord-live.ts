@@ -174,7 +174,7 @@ export class RunFold {
    case 'run.failover':if(text)this.failover=clip(oneLine(text),200);break;
    case 'run.question':{
     const id=typeof payload.askId==='string'?payload.askId:'';
-    if(id&&payload.state==='asked')this.asks.add(id);else if(id&&payload.state==='answered')this.asks.delete(id);
+    if(id&&payload.state==='asked')this.asks.add(id);else if(id&&(payload.state==='answered'||payload.state==='closed'))this.asks.delete(id);
     break;
    }
    case 'run.job':{

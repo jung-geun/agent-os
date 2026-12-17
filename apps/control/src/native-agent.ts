@@ -7,7 +7,7 @@ import {z} from 'zod';
 import {Agent,type AgentMessage,type AgentTool} from '@earendil-works/pi-agent-core';
 import {Type,type ImageContent,type Model,type TextContent} from '@earendil-works/pi-ai';
 import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
-import {nativeQueueLimits,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,effortText,type NativeEffortView,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,type NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
+import {nativeQueueLimits,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,effortText,type NativeEffortView,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,type NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {Database} from '@agent-os/db';
 import {durableMessages} from '../../../packages/runner/src/harness/pi-state.ts';
 import {createHostPiStream,HostAssistant} from '../../../packages/runner/src/harness/pi-model-stream.ts';
@@ -15,7 +15,7 @@ import {compactAt,compactedView,compactRetryAfter,estimateContext,planCut,transc
 import {compactionEntries,compactionFailure,compactionRecord,compactionSkipped,compactionUsageLine,compactStored,failureReason,manualCut,ownerTime,requestSummary,summaryInput} from './native-compaction-log.ts';
 import {compactionLogText,compactionResultText,isCompactLog} from '@agent-os/contracts/native-compaction';
 import type {PrivateStore} from './config.ts';
-import type {NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
+import type {NativeAskClosed,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
 import {nativeEnvironment} from './native-environment.ts';
 import {LoopGuard} from './native-loop-guard.ts';
 import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
@@ -40,7 +40,7 @@ import {isWorkerFailure,parseProviderFailure,providerFailureText} from '@agent-o
 import {contextReport,gitInfo,instructionsIn} from './native-context.ts';
 import type {NativeContextReport} from '@agent-os/contracts/native-context';
 import type {NativeModelUsage,NativeUsageSource} from '@agent-os/contracts/native-stats';
-import type {NativeRequester} from '@agent-os/contracts/native-agent';
+import type {NativeQuestionCall,NativeRequester} from '@agent-os/contracts/native-agent';
 import {inherited,readRequester,wasManager,type NativeRunContext} from './native-requester.ts';
 /** agentos-settings.ts managerOnly (not imported: that module pulls in the whole settings catalogue). */
 const managerOnly='이 설정 변경은 관리자만 요청할 수 있습니다.';
@@ -53,7 +53,7 @@ import {trustOf,wrapToolResult,type TaintTracker} from './run-taint.ts';
 import {guestSessionKey,routeIncoming} from './channel-guest.ts';
 import {normalizeInput,suspectInjection} from './output-guard.ts';
 import {safety,trustedFetch} from './safety-runtime.ts';
-import {boundaryLine,routedRole,confirmAnswer,confirmQuestion,type ConfirmOffer,guardText,newCanary,newTaintTracker,pathInWorkspace,RunOutputGuard,sessionNonce,taintRiskOf,unwrapToolText} from './native-safety.ts';
+import {boundaryLine,routedRole,callDetail,closedAnswerNote,confirmAnswer,confirmQuestion,endedNote,type ConfirmOffer,guardText,newCanary,newTaintTracker,pathInWorkspace,RunOutputGuard,sessionNonce,taintRiskOf,unwrapToolText} from './native-safety.ts';
 import {resolveExecIsolation} from './native-exec-sandbox.ts';
 import {parsePermissionModeArg,permissionModeLabel,permissionModePromptLine,PermissionModeUpdate,type PermissionMode} from '@agent-os/contracts/permission-mode';
 import {readInterimSettings} from './interim-messages.ts';
@@ -181,7 +181,7 @@ const nullable=(value:unknown)=>value===null||value===undefined?null:String(valu
 interface Outcome {state:NativeRunState;finalText:string|null;question:string|null;/** The same question with its choices, for a channel that shows them as buttons. */ask?:Question|null;errorCode:string|null;errorMessage:string|null;tokens:number;turns:number;/** False when the run failed before any reply or tool call, so nothing was done that a retry would repeat. */progressed?:boolean}
 /** The model a run uses: its conversation's own, or the default. */
 interface Binding {connectionId:string;model:string}
-interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** A main run's: the conversation's own model choice as the run last read it (native-model-switch.ts), and whether a change waiting for its next model request was announced. */chosen?:{key:string;binding:Binding|null};pendingNoted?:boolean;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
+interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** A main run's: the conversation's own model choice as the run last read it (native-model-switch.ts), and whether a change waiting for its next model request was announced. */chosen?:{key:string;binding:Binding|null};pendingNoted?:boolean;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;/** Aborted when the current attempt ends (finished, failed, timed out): its open confirmation cards close. */asksDone?:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
  /** Messages the owner sent into this run, for the journal; the run no longer takes any once it has finished its last turn. */steers:string[];/** Fired by every message steered in (native-async.ts Attention): waits return at once, a long command moves to a background job. */attention:Attention;/** Sent before the agent existed; handed over as it starts. */early:string[];closing:boolean;/** Set once the model is known: whether it reads pictures. */seesImages?:boolean;/** The summary of the last compaction in this run, so the conversation is retitled from it. */compacted?:string;
  /** A child's: the model connection its sub-session title is written with, and the title written as it started (awaited before the final one). */titleBinding?:Binding;titling?:Promise<void>;
  /** A main run's: who sent the message it started from (native-requester.ts), the first non-manager steered into it since, and jobs to run once it has finished. */requester?:NativeRequester|null;tainted?:{by:NativeRequester|null};after?:(()=>Promise<void>)[];
@@ -288,7 +288,9 @@ export function questionText(question:Question):string{
  const options=(question.options??[]).map((option,index)=>(index+1)+'. '+option.label+(option.description?' — '+option.description:''));
  const fields=(question.fields??[]).map((field,index)=>(index+1)+'. '+field.label+(field.hint?' ('+field.hint+')':''));
  const hint=question.kind==='multi'||question.kind==='poll'&&question.multiple?'(여러 개를 고를 수 있습니다)':question.kind==='single'||question.kind==='poll'?'(하나를 고르세요)':question.kind==='survey'?'(각 항목에 답해 주세요)':'';
- return [question.question,...options,...fields,[hint,question.allowOther&&question.kind!=='text'?'직접 입력해도 됩니다.':''].filter(Boolean).join(' ')].filter(Boolean).join('\n');
+ // A confirmation card's text form (when its buttons cannot be posted) shows the call too: the tool and its input whole.
+ const call=question.call?['도구: '+question.call.tool,'```',question.call.input.replace(/```/g,'`\u200b`\u200b`'),'```']:[];
+ return [question.question,...call,...options,...fields,[hint,question.allowOther&&question.kind!=='text'?'직접 입력해도 됩니다.':''].filter(Boolean).join(' ')].filter(Boolean).join('\n');
 }
 
 /**
@@ -1006,6 +1008,8 @@ export class NativeAgentService implements NativeChannelGateway {
   // A guest's message is never a command (docs/guest-safety.md §2: they only talk).
   const command=held||pictures.length||requester&&'guest' in requester&&requester.guest?null:parseNativeCommand(message);
   if(command)return this.command(sessionId,message,key,command,who??null);
+  // A late answer to a card that closed with its run (or ran out of time) starts nothing: the work it asked about is over.
+  if(!this.questions.match(sessionId,message)&&this.questions.matchClosed(sessionId,message))throw new AppError('question_closed',closedAnswerNote,409);
   const blocker=await this.blocker(sessionId),binding=await this.binding(sessionId);
   if(blocker)throw new AppError('native_agent_blocked',blocker,409);
   const hash=createHash('sha256').update(message).digest('hex');
@@ -1720,6 +1724,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(parent===undefined){const [owner]=await this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${event.sessionId}`;parent=nullable(owner?.parent_session_id);this.parents.set(event.sessionId,parent);}
    for(const id of parent?[event.sessionId,parent]:[event.sessionId])for(const listener of this.listeners.get(id)??[]){try{listener(event);}catch(error){this.options.onError?.(error);}}
    const payload=event.payload as Record<string,unknown>,run={id:event.runId,sessionId:event.sessionId};
+   if(event.type==='run.question'&&payload.state==='closed'&&typeof payload.askId==='string')this.tellAskClosed({askId:payload.askId,runId:event.runId,sessionId:event.sessionId,note:typeof payload.note==='string'?payload.note:'⏹ 작업이 끝나 더 이상 필요 없음'});
    if(event.type==='run.question'&&payload.state==='asked'&&typeof payload.askId==='string'&&this.askedListeners.size){
     const ask=NativeQuestion.safeParse(payload.ask);
     if(ask.success)await this.announceAsk(run,ask.data,questionText(ask.data),payload.askId).catch(error=>this.options.onError?.(error));
@@ -2510,10 +2515,11 @@ export class NativeAgentService implements NativeChannelGateway {
   * Asks whoever the run works for, with the ask_user card of its conversation (native-async.ts), whether a risky call may go on after
   * the run read untrusted content (docs/guest-safety.md §4.2). Only the approve choice approves; no answer in time refuses.
   */
- private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null):Promise<{state:'approved'|'refused'|'timeout';always?:ToolRuleScope;reason?:string;by?:string}>{
+ private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null):Promise<{state:'approved'|'refused'|'timeout';always?:ToolRuleScope;reason?:string;by?:string}>{
   const root=this.rootRun(run);
   // 한 번 허용 approves this call only; 항상 허용 adds a rule as well (guardCall); a typed answer refuses with its reason.
-  const question=confirmQuestion(text,toolCallId,offer);
+  // The card shows the call itself (tool and input, secrets hidden); the approval is still for the real call.
+  const question=confirmQuestion(text,toolCallId,offer,call);
   const added=this.questions.add({runId:root.id,sessionId:root.sessionId,toolCallId,question,requester:root.requester??null});
   if(!added)return {state:'timeout'};
   const {ask,created}=added;
@@ -2522,13 +2528,35 @@ export class NativeAgentService implements NativeChannelGateway {
    void this.announceAsk(root,question,questionText(question),ask.id).catch(error=>this.options.onError?.(error));
   }
   await this.emit(run,'safety.taint_confirm',{state:'asked',tool,askId:ask.id,...mode?{mode}:{},sources:[...new Set(run.taint?.untrustedSeen.map(item=>item.source)??[])].slice(0,5)}).catch(error=>this.options.onError?.(error));
-  const answered=await this.questions.wait([ask],this.options.taintConfirmMs??asyncLimits.maxWaitMs,AbortSignal.any([run.controller.signal,root.controller.signal]));
+  // The wait ends with the run (cancelled, failed, out of time) as well as with the answer: a card must not outlive its call.
+  const ending=[run.controller.signal,root.controller.signal,...[run.asksDone?.signal,root.asksDone?.signal].filter((signal):signal is AbortSignal=>!!signal)];
+  const answered=await this.questions.wait([ask],this.options.taintConfirmMs??asyncLimits.maxWaitMs,AbortSignal.any(ending));
   const choice=answered.length?confirmAnswer(ask.answer,offer?.scopes??[]):undefined;
   const state=!choice?'timeout':choice.choice==='refuse'?'refused':'approved';
-  // Closed when nobody answered, so a late click is not taken for this call.
-  if(ask.state==='waiting')this.questions.answer(ask,'(응답 없음: 실행하지 않음)');
+  // Closed when nobody answered, so a late click is taken neither for this call nor as a new request: its cards say why.
+  if(ask.state==='waiting'){
+   const ended=ending.find(signal=>signal.aborted);
+   await this.closeAsk(root,ask,ended?endedNote(ended.reason):'⏹ 시간 안에 답이 없어 실행하지 않았습니다');
+  }
   await this.emit(run,'safety.taint_confirm',{state,tool,askId:ask.id,...mode?{mode}:{},...choice?{choice:choice.choice==='always'?'always:'+choice.scope:choice.choice}:{}}).catch(error=>this.options.onError?.(error));
   return {state,...choice?.choice==='always'?{always:choice.scope}:{},...choice?.choice==='refuse'&&choice.reason?{reason:choice.reason}:{},...choice?.by?{by:choice.by}:{}};
+ }
+ /** Channels told when an open question closes without an answer (see onAskClosed). */
+ private readonly askClosedListeners=new Set<(item:NativeAskClosed)=>void>();
+ /**
+  * Closes a question nobody answered (its run ended, or the time ran out): recorded (`run.question` closed, so the web card shows it),
+  * and the chat channels turn its card into `note`. A later answer to it is refused (send: "이미 끝난 작업입니다").
+  */
+ private async closeAsk(asker:{id:string;sessionId:string;parentId:string|null;role:NativeRole},ask:AsyncAsk,note:string){
+  if(!this.questions.close(ask,note))return;
+  await this.emit(asker,'run.question',{askId:ask.id,state:'closed',toolCallId:ask.toolCallId,note}).catch(error=>this.options.onError?.(error));
+  this.tellAskClosed({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,note});
+ }
+ private tellAskClosed(item:NativeAskClosed){for(const listener of this.askClosedListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}}
+ /** A chat channel turns the card of a question that closed without an answer into its note (NativeChannelGateway.onAskClosed). */
+ onAskClosed(listener:(item:NativeAskClosed)=>void){
+  this.askClosedListeners.add(listener);
+  return ()=>{this.askClosedListeners.delete(listener);};
  }
  /** Who chose "항상 허용" on a card, as the rule records it. */
  private ruleAuthor(run:ActiveRun,by?:string):string{
@@ -2794,10 +2822,10 @@ export class NativeAgentService implements NativeChannelGateway {
   return {
    name:'ask_user',label:'ask_user',executionMode:'parallel',replay:'never',
    description:askUserDescription,
-   parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(NativeQuestion,{io:'input'})),
+   parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(NativeAskUserInput,{io:'input'})),
    execute:async(toolCallId,args,signal)=>{
     signal?.throwIfAborted();
-    const question=NativeQuestion.parse(args);
+    const question:Question=NativeAskUserInput.parse(args);
     // The conversation records a tool input of up to 4096 characters whole; a longer question could not be shown with its choices.
     if(JSON.stringify(args).length>4000)throw new AppError('invalid_input','The question with its options is too long to show. Shorten the question, labels or descriptions.',422);
     if(question.wait!==true&&later)return {content:[{type:'text',text:await later(question,toolCallId)}],details:null};
@@ -2982,7 +3010,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const suggestion=trusted&&!locked?suggestRule(ruleCall,{rules:await this.toolRules.applicable(ruleIds).catch(()=>[]),readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil}):null;
    const offer=suggestion?{rules:suggestion.patterns.map(item=>toolRuleText({tool:suggestion.tool,...item})).join(', '),scopes:(['session',...ruleIds.projectId?['project' as const]:[],'global'] as ToolRuleScope[])}:null;
    const cardText=moded.decision==='confirm'?modeConfirmText(moded,verdict==='allow'?undefined:verdict.confirm):verdict!=='allow'?verdict.confirm:'';
-   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer);
+   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets()));
    if(answer.state==='approved'){
     if(answer.always&&suggestion)await this.addCardRules(run,suggestion,answer.always,answer.by);
     return undefined;
@@ -3001,7 +3029,9 @@ export class NativeAgentService implements NativeChannelGateway {
   // When the current model request was sent and its first token arrived, for the usage statistics.
   let requestTimer:ReturnType<typeof streamTimer>|undefined;
   let fresh=0,turns=0,tokens=0,finalText:string|null=null,failure:AppError|undefined,errorCode:string|null=null,pending='',deltaTimer:NodeJS.Timeout|undefined,agent:Agent;
-  const fail=(error:Error)=>{failure??=error instanceof AppError?error:new AppError('internal_error','에이전트 실행 중 오류가 발생했습니다.',500);agent.abort();};
+  // Ends the confirmation cards of this attempt when it fails or finishes (confirmTaint): the time limit only aborts the agent.
+  const asksDone=new AbortController();run.asksDone=asksDone;
+  const fail=(error:Error)=>{failure??=error instanceof AppError?error:new AppError('internal_error','에이전트 실행 중 오류가 발생했습니다.',500);asksDone.abort(failure.message);agent.abort();};
   // A main run asks to continue at its token budget (see the checkpoints below); only far past it does it fail.
   const hardTokens=run.role==='main'?Math.round(limits.maxTokens*1.25):limits.maxTokens;
   const budget=()=>{if(fresh>=hardTokens){const error=new AppError('budget_exceeded','이 실행의 모델 토큰 한도를 모두 썼습니다.',422);failure??=error;throw error;}};
@@ -3378,7 +3408,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(asked&&run.role==='main'&&!failure&&!controller.signal.aborted)await this.saveTranscript(run.sessionId,kept());
   }
   catch(error){if(!controller.signal.aborted)failure??=error instanceof AppError?error:new AppError('internal_error','에이전트 실행 중 오류가 발생했습니다.',500);}
-  finally{run.closing=true;cancelled.push(...jobs.close());this.questions.release(run.id);clearTimeout(timer);clearInterval(digest);clearTimeout(deltaTimer);unsubscribe();await flush().catch(()=>undefined);if(failure)this.failover.keep(run,()=>({messages:kept(),queued:queuedOf(agent)}));}
+  finally{run.closing=true;asksDone.abort(run.cancelled?'취소됨':failure?.message);cancelled.push(...jobs.close());this.questions.release(run.id);if(run.role!=='main')for(const ask of this.questions.waitingOf(run.id))await this.closeAsk(run,ask,endedNote(run.cancelled?'취소됨':failure?.message));clearTimeout(timer);clearInterval(digest);clearTimeout(deltaTimer);unsubscribe();await flush().catch(()=>undefined);if(failure)this.failover.keep(run,()=>({messages:kept(),queued:queuedOf(agent)}));}
   const state:NativeRunState=run.cancelled?'cancelled':failure?'failed':controller.signal.aborted?'interrupted':'succeeded';
   // A finished answer says which questions still wait for an answer and which background jobs ended with the run.
   const waiting=state==='succeeded'&&run.role==='main'&&!asked?this.questions.open(run.sessionId):[];

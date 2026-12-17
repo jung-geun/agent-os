@@ -262,6 +262,7 @@ const promptTitle=(view:RunView)=>subAgentTitle(null,view.run.prompt);
 export interface LiveAnswers {send:(stepId:string,text:string)=>void;answered:ReadonlySet<string>;sending:boolean;error:string;uncertain:boolean}
 function liveAskStatus(ask:AsyncAskView,terminal:boolean,sent:boolean):string{
  if(ask.state==='answered')return ask.delivered==='next'?'✅ 답변함 · 다음 작업으로 이어짐':'✅ 답변함 · 작업에 전달됨';
+ if(ask.state==='closed')return ask.note??'⏹ 작업이 끝나 더 이상 필요 없음';
  if(sent)return '답변을 보냈습니다 · 작업에 전달하는 중…';
  return (terminal?'⏳ 답을 기다립니다 · 답하면 이어서 진행합니다':'⏳ 답을 기다리는 동안 작업은 계속됩니다 · 답하면 진행 중인 작업에 전달됩니다')+(ask.refused?' (요청자가 아닌 사람의 답 '+ask.refused+'건은 받지 않았습니다)':'');
 }
@@ -281,6 +282,8 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
  // wait_agent and cancel_agent name the children they act on by title; the newest reasoning stays open while the run works.
  const childTitles=useMemo(()=>new Map(view.children.map(child=>[child.run.id,titleOf(child)])),[view.children,titleOf]),childTitle=(id:string)=>childTitles.get(id);
  const latestThinking=view.timeline.findLast(step=>step.kind==='thinking')?.id;
+ const askSteps=new Set(items.flatMap(item=>item.kind==='ask'?[item.step.id]:[]));
+ const confirmCards=Object.entries(view.asks??{}).filter(([stepId,ask])=>ask.question&&!askSteps.has(stepId)&&permissionCardChoices(ask.question));
  return <article className="chat-message chat-agent" data-state={run.state}>
   <Avatar who={run.role}/>
   <div className="chat-message-body">
@@ -306,6 +309,8 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
       ?<QuestionCard key={item.step.id} question={item.question} status={liveAskStatus(view.asks[item.step.id]!,terminal,live?.answered.has(item.step.id)??false)} {...view.asks[item.step.id]!.state==='waiting'&&live&&!live.answered.has(item.step.id)?{onAnswer:(text:string)=>live.send(item.step.id,text),sending:live.sending,error:live.error,uncertain:live.uncertain}:{sending:false,error:''}}/>
       :<QuestionCard key={item.step.id} question={item.question} {...index===items.length-1?{onAnswer,sending,error:answerError,uncertain:answerUncertain}:{sending:false,error:''}}/>
      :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking}/>)}
+   {/* Confirmation cards (native-safety.ts confirmQuestion) have no ask_user step: drawn from the run's questions, with the call they ask about. */}
+   {confirmCards.map(([stepId,ask])=><QuestionCard key={'confirm-'+stepId} question={ask.question!} status={liveAskStatus(ask,terminal,live?.answered.has(stepId)??false)} {...ask.state==='waiting'&&live&&!live.answered.has(stepId)?{onAnswer:(text:string)=>live.send(stepId,text),sending:live.sending,error:live.error,uncertain:live.uncertain}:{sending:false,error:''}}/>)}
    {view.streaming&&<div className="chat-say chat-streaming" aria-live="polite"><Markdown text={view.streaming}/></div>}
    {run.role==='main'&&run.state==='succeeded'&&<SpokenAnswer runId={run.id} sessionId={run.sessionId} newest finishedAt={run.finishedAt}/>}
    {todos&&<TodoCard todos={todos} live={!terminal} stopped={runStopped(run.state)} inline/>}

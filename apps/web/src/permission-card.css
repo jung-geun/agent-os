@@ -15,7 +15,20 @@
 .perm-card-menu button:hover,.perm-card-menu button:focus-visible{background:#eef4fb}
 .perm-card-menu small{color:#5f6b78;font-size:11.5px}
 
+.perm-card-call{display:grid;gap:4px;min-width:0}
+.perm-card-tool{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0;color:#4c5865;font-size:12.5px}
+.perm-card-tool code{padding:1px 5px;border-radius:5px;background:#eef2f6;color:#1f2933;font-size:12px;font-weight:600}
+.perm-card-copy{min-height:26px;margin:0;padding:0 10px;border:1px solid #c9d3de;border-radius:6px;background:#fff;color:#1f2933;font:inherit;font-size:12px;cursor:pointer}
+.perm-card-input{max-height:min(420px,50vh);margin:0;padding:9px 11px;overflow:auto;border:1px solid #dde3ea;border-radius:8px;background:#f6f8fa;color:#1f2933;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;tab-size:4}
+.perm-card-input:focus-visible{outline:2px solid #1266dc;outline-offset:1px}
+.perm-card-note{margin:0;color:#5f6b78;font-size:12px}
+
 :where([data-color-scheme="dark"]) .perm-card-rule{color:#b6c0ca}
+:where([data-color-scheme="dark"]) .perm-card-tool{color:#b6c0ca}
+:where([data-color-scheme="dark"]) .perm-card-tool code{background:#2a3038;color:#e3e8ed}
+:where([data-color-scheme="dark"]) .perm-card-copy{border-color:#46515d;background:#22272d;color:#e3e8ed}
+:where([data-color-scheme="dark"]) .perm-card-input{border-color:#3a434d;background:#1b1f24;color:#e3e8ed}
+:where([data-color-scheme="dark"]) .perm-card-note{color:#9aa4ae}
 :where([data-color-scheme="dark"]) .perm-card-rule code{background:#2a3038}
 :where([data-color-scheme="dark"]) .perm-card-actions>button,:where([data-color-scheme="dark"]) .perm-card-always>button{border-color:#46515d;background:#22272d;color:#e3e8ed}
 :where([data-color-scheme="dark"]) .perm-card-actions .perm-card-once{border-color:#3d8bfd;background:#2f6fd6;color:#fff}

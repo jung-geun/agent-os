@@ -4,15 +4,15 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {steeredAck} from '@agent-os/contracts/native-activity';
-import {isSideCommand,parseNativeCommand,type NativeEvent,type NativeOrigin,NativeQuestion,type NativeRunState} from '@agent-os/contracts/native-agent';
+import {isSideCommand,parseNativeCommand,type NativeEvent,type NativeOrigin,NativeQuestion,type NativeQuestionCall,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {NativeChatPlatform,NativeChatSighting} from '@agent-os/contracts/native-chat-channels';
 import {RunStatusSource} from './run-status-source.ts';
 import type {NativeChannelGateway,NativeCompletion} from './native-channel.ts';
 import type {IncomingAttachment} from './native-attachments.ts';
 import {activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
 import {balanceFences,clipFenced,discordTables} from './discord-tables.ts';
-import {answerText,newAskToken,typedAnswerText} from './discord-ask.ts';
-import {singleAnswerQuestion} from './native-ask.ts';
+import {answerText,callFileName,escapeFence,newAskToken,typedAnswerText} from './discord-ask.ts';
+import {closedAnswerNote,singleAnswerQuestion} from './native-ask.ts';
 import {clipTitle,taskTitle} from './native-title.ts';
 import {parsePairingCommand,runPairingCommand,type ChannelPairing} from './channel-pairing.ts';
 import {parseRetryCommand,type ChatFailures} from './chat-retry.ts';
@@ -358,6 +358,7 @@ export const finalReactionState:Record<NativeRunState,ReactionState>={queued:'qu
 /** A question the agent ended its run on, waiting in a chat. `selected`: the choices ticked so far (several-choice questions). */
 export interface PendingChatAsk {token:string;target:ChatTarget;runId:string;question:NativeQuestion;messageId:string|null;selected:number[];
  /** Asked while the run goes on (ask_user wait:false): answered by its buttons only, never closed by a newer question. */live?:boolean|undefined;
+ /** The open question it shows (native-async.ts): when that closes without an answer (its run ended), so does the card. */askId?:string|undefined;
  /** The message asking for a typed answer (Telegram ForceReply), whose reply is the answer. */promptId?:string|undefined}
 
 /** What a channel does on its platform; everything here takes Markdown and converts it itself. */
@@ -679,7 +680,7 @@ export class ChatCore {
     else if(main.state==='queued'&&main.position>0)this.#runReaction(runId,'queued');
     if(event.payload.name==='spawn_agent'&&event.type==='tool.start'&&typeof event.payload.input==='object'&&event.payload.input!==null)tasks.push(spawnTask(event.payload.input as Record<string,unknown>));
     // A question asked while the run goes on (ask_user wait:false) is shown at once; its answer goes into the run.
-    if(event.type==='run.question'&&event.payload.state==='asked'){const asked=NativeQuestion.safeParse(event.payload.ask);if(asked.success)void this.postAsk(target,runId,asked.data,asked.data.question,true).catch(()=>undefined);}
+    if(event.type==='run.question'&&event.payload.state==='asked'){const asked=NativeQuestion.safeParse(event.payload.ask);if(asked.success)void this.postAsk(target,runId,asked.data,asked.data.question,true,typeof event.payload.askId==='string'?event.payload.askId:undefined).catch(()=>undefined);}
     refresh();
     return;
    }
@@ -761,13 +762,26 @@ export class ChatCore {
  // --- Questions (ask_user) ---
 
  /** Posts a question with its buttons; when that fails, as numbered text. Closes the question waiting in the same conversation. */
- async postAsk(target:ChatTarget,runId:string,asked:NativeQuestion,fallback:string,live=false){
+ /** Cards whose question closed with its run (closeAsk): a late click is told the work is over. */
+ #ended=new Map<string,string>();
+ #unclosed:(()=>void)|undefined;
+ /** The question `askId` closed without an answer (its run ended or timed out): its card loses its buttons and shows `note`. */
+ closeAsk(askId:string,note:string){
+  for(const ask of [...this.#asks.values()]){
+   if(ask.askId!==askId)continue;
+   this.#ended.set(ask.token,note);
+   if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
+   this.#expire(ask.token,note);
+  }
+ }
+ async postAsk(target:ChatTarget,runId:string,asked:NativeQuestion,fallback:string,live=false,askId?:string){
+  if(askId)this.#unclosed??=this.agent.onAskClosed?.(item=>this.closeAsk(item.askId,item.note));
   // A poll or survey is collected from several people only in Discord; here it takes one answer: a choice, or text for a survey.
   const question=singleAnswerQuestion(asked);
   // A question asked while the run goes on stays beside the others: typed messages keep going to the run, not to it.
   const t=this.transport,earlier=live?undefined:this.#askByRef.get(target.ref);
   if(earlier)this.#expire(earlier,'새 질문이 아래에 있습니다.');
-  const ask:PendingChatAsk={token:newAskToken(),target,runId,question,messageId:null,selected:[],...live?{live:true}:{}};
+  const ask:PendingChatAsk={token:newAskToken(),target,runId,question,messageId:null,selected:[],...live?{live:true}:{},...askId?{askId}:{}};
   try{
    ask.messageId=await t.lane(target.chatId).run(()=>t.postAsk(ask));
    this.#asks.set(ask.token,ask);if(!live)this.#askByRef.set(target.ref,ask.token);
@@ -795,6 +809,7 @@ export class ChatCore {
   */
   async askAction(token:string,chatId:string,user:{id:string;name?:string|undefined},action:AskAction,key:string):Promise<{note:string}|{open:PendingChatAsk}|{ticked:PendingChatAsk}|{answered:string}>{
   const ask=this.#asks.get(token);
+  if(!ask&&this.#ended.has(token))return {note:closedAnswerNote};
   if(!ask||ask.target.chatId!==chatId)return {note:'이 질문은 이미 답했거나 만료되었습니다(AgentOS가 다시 시작됐을 수 있습니다). 메시지로 답해 주세요.'};
   const options=ask.question.options??[];
   let chosen:string[]=[],other='';
@@ -839,9 +854,22 @@ export async function readLimited(response:Response,max:number):Promise<Buffer|n
  }
  return Buffer.concat(chunks);
 }
-/** The question as text with its choices, for the message that carries the buttons. */
-export function askText(question:NativeQuestion,hint:string){
+/**
+ * The call a confirmation card asks about (NativeQuestion.call) as Markdown: "도구: `exec`" and its input whole in a code block, line
+ * breaks kept, with notes when secrets were hidden or the middle left out. Beyond `max` characters the block keeps the input's start
+ * and says the whole is in the attached file (`cut`: the channel attaches callFileName).
+ */
+export function callText(call:NativeQuestionCall,max=Number.POSITIVE_INFINITY):{text:string;cut:boolean}{
+ const lang=call.tool==='exec'||call.tool==='terminal'?'sh':'';
+ let body=escapeFence(call.input),cut=false;
+ if(body.length>max){body=body.slice(0,Math.max(0,max)).replace(/`+$/,'')+'\n…';cut=true;}
+ const notes=[cut?'_… 전체 입력은 첨부 파일 '+callFileName+'에 있습니다._':'',call.redacted?'_🔒 비밀값으로 보이는 부분은 [가림]으로 바꿔 보여 줍니다 (실행은 원래 값으로)._':'',call.truncated?'_✂️ 입력이 너무 길어 가운데를 생략해 보여 줍니다._':''].filter(Boolean);
+ return {text:['도구: `'+call.tool.replace(/`/g,"'")+'`','```'+lang,body,'```',...notes].join('\n'),cut};
+}
+/** The question as text with its choices, for the message that carries the buttons; a confirmation card shows its call (callText). */
+export function askText(question:NativeQuestion,hint:string,callMax?:number){
  const options=question.options??[],kind=options.length?question.kind:'text';
  const described=options.filter(option=>option.description).map(option=>'**'+oneLine(option.label)+'** — '+oneLine(option.description!));
- return ['❓ **'+oneLine(question.question)+'**',...kind!=='text'?described:[],'-# '+hint+' 메시지로 답해도 됩니다.'].join('\n');
+ const call=question.call?callText(question.call,callMax).text:'';
+ return ['❓ **'+oneLine(question.question)+'**',...call?[call]:[],...kind!=='text'?described:[],'-# '+hint+' 메시지로 답해도 됩니다.'].join('\n');
 }

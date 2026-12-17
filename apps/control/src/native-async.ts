@@ -80,7 +80,8 @@ const seconds=(ms:number)=>ms<1000?ms+'ms':(ms/1000).toFixed(ms<10_000?1:0)+'초
 export interface AsyncAsk {
  id:string;runId:string;sessionId:string;toolCallId:string;question:NativeQuestion;
  /** Who the run that asked works for: a `requester`/`private` question takes answers from them (and the console owner) only. */
- requester:NativeRequester|null;askedAt:number;state:'waiting'|'answered';answer?:string;
+ requester:NativeRequester|null;askedAt:number;state:'waiting'|'answered'|'closed';answer?:string;
+ /** Closed without an answer (its run ended, or nobody answered in time): why, as its cards now say. */closedNote?:string;
  /** ask_wait calls waiting for this one right now. */waiters:Set<(ask:AsyncAsk)=>void>;
 }
 
@@ -130,6 +131,23 @@ export class AsyncQuestions {
   // Newest first: a question asked again later is the one being answered.
   return [...this.open(sessionId)].reverse().find(ask=>ask.question.question.trim()===named||oneLine(ask.question.question)===oneLine(named));
  }
+ /** A question closed without an answer that `message` answers (a late click on its card): refused, never taken as a new request. */
+ matchClosed(sessionId:string,message:string):AsyncAsk|undefined{
+  const named=answeredQuestion(message);
+  if(!named)return undefined;
+  this.open(sessionId);
+  return [...this.#bySession.get(sessionId)??[]].reverse().find(ask=>ask.state==='closed'&&(ask.question.question.trim()===named||oneLine(ask.question.question)===oneLine(named)));
+ }
+ /** Closes a question nobody answered (its run ended, or the time is up): waiters wake, later answers are refused (matchClosed). */
+ close(ask:AsyncAsk,note:string):boolean{
+  if(ask.state!=='waiting')return false;
+  ask.state='closed';ask.closedNote=note;
+  const waiters=[...ask.waiters];ask.waiters.clear();
+  for(const wake of waiters)wake(ask);
+  return true;
+ }
+ /** Questions of a run still waiting (to close them when it ends). */
+ waitingOf(runId:string):AsyncAsk[]{return [...this.#bySession.values()].flat().filter(ask=>ask.runId===runId&&ask.state==='waiting');}
  /** Records the answer and wakes ask_wait calls waiting for it; true when one took it (then nothing more is put into the run). */
  answer(ask:AsyncAsk,text:string):boolean{
   ask.state='answered';ask.answer=text;

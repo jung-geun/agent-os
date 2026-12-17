@@ -53,6 +53,8 @@ export interface NativeChannelGateway {
   * resume): the channel of the conversation shows the question with its choices once, unless it already did while following the run.
   */
  onAsked?(listener:(run:NativeAskedRun)=>void):()=>void;
+ /** A question that closed without an answer (its run ended, or nobody answered in time): its card shows `note` and takes no answer. */
+ onAskClosed?(listener:(item:NativeAskClosed)=>void):()=>void;
  /** Who a run works for (its `run.queued` requester) and the name they wrote under: a question's `requester` audience is them. */
  requesterOf?(runId:string):Promise<{requester:NativeRequester|null;sender:string|null}>;
  /** A conversation got a new title (a model's, or one a person or the agent chose: `manual`, which no automatic title replaces any more). */
@@ -66,6 +68,8 @@ export interface NativeTitled {sessionId:string;channel:string|null;externalRef:
 export interface NativeChildMessage {runId:string;mode:'steered'|'resumed';attached:boolean;parentRunId:string|null;text:string}
 /** A main run that ended on a question, with the chat channel its conversation belongs to. */
 /** `askId`: a question asked with wait:false while the run goes on (native-async.ts): shown at once, and its answer goes into the run. */
+/** A question closed without an answer (NativeChannelGateway.onAskClosed). */
+export interface NativeAskClosed {askId:string;runId:string;sessionId:string;note:string}
 export interface NativeAskedRun {runId:string;sessionId:string;channel:string|null;externalRef:string|null;ask:NativeQuestion;question:string|null;askId?:string}
 
 /** One entry of the `/resume` list: `here` = bound to (or detached from) this channel; `state` = how the newest run of the session ended. */

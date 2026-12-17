@@ -6,6 +6,7 @@ import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {nativeAttachmentLimits,nativeImageTypes} from '@agent-os/contracts/native-agent';
 import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
+import {callFileName} from './discord-ask.ts';
 import {NativeTelegramStatus,NativeTelegramTestRequest,NativeTelegramUpdate,type NativeChatTest,type NativeTelegramChat} from '@agent-os/contracts/native-chat-channels';
 import {requireOwner} from '@agent-os/contracts/security';
 import {currentAgentAuthority} from './agent-principal.ts';
@@ -543,9 +544,31 @@ export class TelegramChannelService implements ChatTransport {
   if(kind==='text'||ask.question.allowOther)rows.push([{text:kind==='text'?'✏️ 답변 입력':permissionCardChoices(ask.question)?'✏️ 이유 적고 거절':'✏️ 직접 입력',callback_data:id('x')}]);
   return rows;
  }
- #askBody(ask:PendingChatAsk){
-  const options=ask.question.options??[],kind=options.length?ask.question.kind:'text';
-  return askText(ask.question,kind==='single'?'아래에서 하나를 고르세요.':kind==='multi'?'여러 개를 고른 뒤 완료를 누르세요.':'아래 버튼을 눌러 답을 입력하세요.');
+ #askBody(ask:PendingChatAsk){return this.#askContent(ask).text;}
+ /**
+  * The question message. A confirmation card shows its call in a <pre> block; one that would pass Telegram's 4096 characters keeps
+  * the start of the input (`cut`) and the whole goes along as a file (postAsk).
+  */
+ #askContent(ask:PendingChatAsk):{text:string;cut:boolean}{
+  const options=ask.question.options??[],kind=options.length?ask.question.kind:'text',call=ask.question.call;
+  const hint=kind==='single'?'아래에서 하나를 고르세요.':kind==='multi'?'여러 개를 고른 뒤 완료를 누르세요.':'아래 버튼을 눌러 답을 입력하세요.';
+  let text=askText(ask.question,hint);
+  if(!call||telegramHtml(text).length<=telegramAskMax)return {text,cut:false};
+  let max=call.input.length;
+  do{max=Math.floor(max*0.8);text=askText(ask.question,hint,max);}while(max>0&&telegramHtml(text).length>telegramAskMax);
+  return {text,cut:true};
+ }
+ /** Sends a text file (a confirmation card's whole call, command.txt) as a reply to `replyTo`. */
+ async #document(connection:Connection,target:ChatTarget,name:string,content:string,replyTo:string){
+  const base=(this.options.apiBase??'https://api.telegram.org').replace(/\/+$/,''),fetcher=this.options.fetch??fetch;
+  const form=new FormData();
+  form.set('chat_id',target.chatId);
+  if(target.threadId)form.set('message_thread_id',target.threadId);
+  form.set('reply_parameters',JSON.stringify({message_id:Number(replyTo),allow_sending_without_reply:true}));
+  form.set('document',new Blob([connection.redact(content)],{type:'text/plain;charset=utf-8'}),name);
+  const response=await fetcher(base+'/bot'+connection.token+'/sendDocument',{method:'POST',body:form,redirect:'error',signal:AbortSignal.any([connection.controller.signal,AbortSignal.timeout(30_000)])});
+  const parsed=Reply.safeParse(await response.json().catch(()=>null));
+  if(!parsed.success||!parsed.data.ok)throw new TelegramError(parsed.success?parsed.data.error_code??response.status:response.status,'sendDocument failed');
  }
 
  // --- ChatTransport ---
@@ -587,9 +610,12 @@ export class TelegramChannelService implements ChatTransport {
  reacted(target:ChatTarget,messageId:string){return this.reactions.settled(target,messageId);}
  async typing(target:ChatTarget){await this.#call(this.#live(),'sendChatAction',{...this.#where(target),action:'typing'});}
  async postAsk(ask:PendingChatAsk){
-  const connection=this.#live();
-  const sent=await this.#html(connection,'sendMessage',{...this.#where(ask.target),reply_markup:{inline_keyboard:this.#keyboard(ask)}},this.#askBody(ask));
-  return String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
+  const connection=this.#live(),content=this.#askContent(ask);
+  const sent=await this.#html(connection,'sendMessage',{...this.#where(ask.target),reply_markup:{inline_keyboard:this.#keyboard(ask)}},content.text);
+  const id=String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
+  // The whole call when the card could not hold it: a file under the card.
+  if(content.cut&&ask.question.call)await this.#document(connection,ask.target,callFileName,ask.question.call.input,id).catch(()=>this.#report('확인 카드의 전체 입력을 파일로 보내지 못했습니다.'));
+  return id;
  }
  async updateAsk(ask:PendingChatAsk,change:{answer?:string;note?:string}){
   const connection=this.#live();
@@ -606,6 +632,9 @@ export class TelegramChannelService implements ChatTransport {
   return {chatId,threadId:match[2],ref,dm:!chatId.startsWith('-'),...title?{chatName:title}:{}};
  }
 }
+
+/** Longest question message (Telegram HTML) before a confirmation card's call is cut and sent as a file (Telegram allows 4096). */
+const telegramAskMax=4000;
 
 export function registerTelegramChannelRoutes(app:FastifyInstance,{telegram,auth}:{telegram:TelegramChannelService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>}):void{
  const authorize=async(request:FastifyRequest,mutation:boolean)=>{

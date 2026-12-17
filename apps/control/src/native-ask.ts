@@ -65,3 +65,11 @@ export function singleAnswerQuestion(question:NativeQuestion):NativeQuestion{
  }
  return question;
 }
+
+/** What a card that closed with its run says ("⏹ 작업이 끝나 더 이상 필요 없음 (이 실행의 시간 한도를 넘었습니다.)"). */
+export function endedNote(reason?:unknown):string{
+ const why=typeof reason==='string'?reason.replace(/\s+/g,' ').trim().slice(0,120):'';
+ return '⏹ 작업이 끝나 더 이상 필요 없음'+(why?' ('+why+')':'');
+}
+/** What a late answer to a closed card is told: nothing runs. */
+export const closedAnswerNote='이미 끝난 작업입니다. 이 확인 카드는 닫혔고, 답해도 실행되지 않습니다.';

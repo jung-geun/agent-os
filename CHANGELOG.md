@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.1.20] - 2026-12-17
+- **도구 실행 확인 카드에 도구 이름과 입력 원문 전체.** 질문 줄은 짧게("… exec 명령을 실행할까요?"), 그 아래 `도구: exec`와 입력 원문(줄바꿈·heredoc 그대로; exec는 cwd·background 등 함께, write/edit_file은 경로+내용, 그 밖은 들여쓴 JSON)을 코드 블록으로 보여 준다(웹 카드 `<pre>`+복사, Discord 임베드 코드 블록·4,096자 넘으면 `command.txt` 첨부, Telegram `<pre>`·넘으면 문서 첨부, Slack 여러 블록, CLI). 8,000자 넘으면 앞뒤만 남기고 "…(중간 N자 생략)…". 토큰·비밀번호 등은 `[가림]`으로 바꿔 보여 주고 그 사실을 카드에 적는다(승인은 실제 호출 그대로). `NativeQuestion.call`(선택, 하위 호환), ask_user 도구 입력에는 없음(`NativeAskUserInput`).
+- **끝난 실행의 확인 카드 자동 닫기.** 실행(특히 하위 에이전트)이 취소·실패·시간 한도 초과로 끝나거나 답 없이 시간이 지나면 그 카드는 `run.question` closed로 닫히고 웹·Discord·Telegram·Slack 카드가 "⏹ 작업이 끝나 더 이상 필요 없음 (사유)"로 바뀐다. 시간 한도 초과는 전에 에이전트만 멈추고 카드 대기는 남아 있었다. 닫힌 카드에 나중에 답하면 실행하지 않고 "이미 끝난 작업입니다"만 알린다(웹·API는 409 `question_closed`).
+
 ## [0.1.19] - 2026-12-17
 - **사람 개입이 바로 반영됨(Codex·Claude Code식 HITL).** 실행 중 사용자 메시지가 오면 다음 단계에서 바로 읽는다: `wait_agent`·`ask_wait`·`jobs wait`는 즉시 돌아오고(하위 에이전트·질문은 그대로 진행), 오래 걸리는 포그라운드 `exec`(유예 후)는 죽이지 않고 백그라운드 job으로 넘겨 계속 돌린다(결과는 나중에 자동으로 들어오거나 `jobs`로 확인). 하위 에이전트 게시물에서 직접 지시해도 같다. 채널 안내도 실제 상태로("진행 중인 명령을 백그라운드로 넘기고 메시지를 반영합니다"). `/stop`은 그대로 취소. 프롬프트에 긴 대기는 background로 하라는 한 줄.
 - **백그라운드 지표 수집기 (Prometheus + node_exporter)** (docs/metrics-collector.md). 설정 `metrics.prometheus.enabled`(기본 끔)를 켜면 리더 세대가 Prometheus 3.13.7(LTS)·node_exporter 1.13.1 공식 바이너리를 SHA-256 확인 뒤 `<home>/runtime/prometheus`에 설치하고 127.0.0.1에서만 실행. OS 지표 + AgentOS `/metrics`(별도 스크레이프 토큰, 0600 파일) + 자기 자신을 수집, 보관 15일·2 GB·GOMEMLIMIT 256 MiB 기본. 프로세스는 분리 실행·기록되어 무중단 업데이트의 새 세대가 재시작 없이 인수, `agentos down`이 정지. AgentOS `/metrics`에 host-sensors 값(GPU·전력·메모리 압력·메모리 구성)과 상위 프로세스(이름별 CPU·메모리 상위 10) 추가. 작업 관리자 모니터에 수집기 패널(켜기·상태·대상·저장소), 기록에 PromQL 차트(시스템·프로세스·AgentOS·수집기·자유 질의, 1h/6h/24h/7d); Prometheus가 없거나 응답하지 않으면 기존 내장 기록으로 대체. PromQL은 Control 프록시(소유자 전용, 에이전트 deny). 설정 `metrics.prometheus.{scrapeIntervalSec,retentionDays,maxMB,memoryLimitMB,ports}`.
