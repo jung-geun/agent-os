@@ -27,7 +27,7 @@ const Form=z.object({
  responses:z.record(z.string(),z.object({name:z.string().max(100).nullable(),values:z.array(z.string().max(4000)).max(5)})).default({}),
  /** Closed, its result not yet handed to the agent (Discord was not connected); retried on every tick. */
  closed:z.object({reason:z.string().max(200),at:z.number()}).nullable().default(null),
- /** Asked while the run goes on (ask_user wait:false): it neither closes nor is closed by other questions, and typed messages do not answer it. */
+ /** Asked while the run goes on (ask_user, waiting in its call or with wait:false): it neither closes nor is closed by other questions, and typed messages do not answer it. */
  live:z.boolean().optional(),
  /** The open question it shows (native-async.ts): when that closes without an answer (its run ended), so does the card (closeAsk). */
  askId:z.string().max(40).optional(),

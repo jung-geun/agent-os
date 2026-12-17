@@ -138,12 +138,13 @@ describe('the suggestion and the card',()=>{
  });
  it('has three kinds of choices, recognised from the question alone, and reads the answers',()=>{
   const card=confirmQuestion('명령 실행 (npm test)','call-1',{rules:'exec(npm test:*)',scopes:['session','project','global']});
-  expect(card.options!.map(option=>option.label)).toEqual(['한 번 허용','항상 허용 · 이 대화','항상 허용 · 이 프로젝트','항상 허용 · 전역','거절']);
+  expect(card.options!.map(option=>option.label)).toEqual(['한 번 허용','항상 허용 · 이 대화','항상 허용 · 이 프로젝트','항상 허용 · 전역','거절','중단']);
   expect(card.allowOther).toBe(true);
   const choices=permissionCardChoices(card)!;
   expect(choices.once.label).toBe('한 번 허용');
   expect(choices.always.map(item=>item.scope)).toEqual(['session','project','global']);
   expect(choices.rules).toBe('exec(npm test:*)');
+  expect(choices.abort?.label).toBe('중단');
   expect(permissionCardChoices(confirmQuestion('설정 변경','call-2'))!.always).toEqual([]);
   expect(permissionCardChoices({question:'아무 질문',kind:'single',options:[{label:'한 번 허용'},{label:'거절'}]})).toBeNull();
   const scopes=['session','global'] as const;
@@ -153,7 +154,7 @@ describe('the suggestion and the card',()=>{
   // A scope the card did not offer is not taken.
   expect(confirmAnswer('질문: x\n답변: '+alwaysChoiceLabel('project'),scopes).choice).toBe('refuse');
   expect(confirmAnswer('질문: x\n답변: 거절',scopes)).toEqual({choice:'refuse'});
-  expect(confirmAnswer('질문: x\n답변: 중단',scopes)).toEqual({choice:'refuse'});
+  expect(confirmAnswer('질문: x\n답변: 중단',scopes)).toEqual({choice:'abort'});
   expect(confirmAnswer('질문: x\n답변: 테스트 말고 빌드만 해',scopes)).toEqual({choice:'refuse',reason:'테스트 말고 빌드만 해'});
   expect(confirmAnswer(undefined,scopes)).toEqual({choice:'refuse'});
  });

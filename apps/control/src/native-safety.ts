@@ -87,7 +87,8 @@ export const hiddenMark='[가림]';
 export function hideSecrets(text:string,known:readonly string[]=[]):{text:string;redacted:boolean}{
  let out=text;
  for(const secret of known)if(secret.length>=6)out=out.split(secret).join(hiddenMark);
- out=redactSecretPatterns(maskCredentialOptions(out),hiddenMark).text;
+ // A hidden-secret placeholder (llm-redaction.ts ⟦secret:kind:N⟧) is shown as it is: it reveals nothing, and it tells the owner which secret goes where.
+ out=out.split(/(⟦secret:[a-z0-9-]{1,24}:\d{1,6}⟧)/).map((part,index)=>index%2?part:redactSecretPatterns(maskCredentialOptions(part),hiddenMark).text).join('');
  return {text:out,redacted:out!==text};
 }
 /** Text over `max` characters keeps its start and end around "…(중간 N자 생략)…". */
@@ -124,26 +125,30 @@ export function callDetail(tool:string,args:unknown,known:readonly string[]=[]):
  return {tool,input:clipped.text,...clipped.truncated?{truncated:true}:{},...hidden.redacted?{redacted:true}:{}};
 }
 
-/** Answers of the older two-button card, still read (a typed "답변: 실행 허용" approves the call once). */
-export const confirmChoices={approve:'실행 허용',refuse:'중단'} as const;
+/**
+ * Answers of the older two-button card, still read (a typed "답변: 실행 허용" approves the call once). Its other button, "중단",
+ * refused the call; that label is now the card's own 중단 choice (permissionChoice.abort), which also stops the run.
+ */
+export const confirmChoices={approve:'실행 허용'} as const;
 /** What a card offers beyond "한 번 허용 / 거절": the rule(s) "항상 허용" would add, and where it may apply. */
 export interface ConfirmOffer {rules:string;scopes:readonly ToolRuleScope[]}
 /**
  * The confirmation card (an ask_user one-choice question, so every surface can answer it): 한 번 허용 (this call only), 항상 허용 · <scope>
- * when `offer` (adds the rule, see tool-permissions.ts), 거절. A typed answer refuses and tells the agent why. The web console and
- * Discord recognise the card by these choices (permissionCardChoices) and draw three buttons with a scope menu.
+ * when `offer` (adds the rule, see tool-permissions.ts), 거절 (the agent is told and goes on), 중단 (the call does not run and the whole
+ * run is cancelled, like Codex's Abort). A typed answer refuses and tells the agent why. The web console and Discord recognise the
+ * card by these choices (permissionCardChoices) and draw its buttons with a scope menu.
  */
 export function confirmQuestion(text:string,toolCallId:string,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null):NativeQuestion{
  const tag=createHash('sha256').update(toolCallId).digest('hex').slice(0,6);
  const question=('[안전 확인 '+tag+'] '+text).slice(0,300);
  const rules=offer?.rules.replace(/\s+/g,' ').trim().slice(0,160)??'';
  const always=offer&&rules?offer.scopes.map(scope=>({label:alwaysChoiceLabel(scope),description:rules})):[];
- return {question,kind:'single',options:[{label:permissionChoice.once,description:'이 호출만 실행합니다'},...always,{label:permissionChoice.refuse,description:'실행하지 않습니다 · 직접 입력하면 이유와 함께 거절'}],allowOther:true,placeholder:'거절 이유 (에이전트에게 전달)',audience:'requester',...call?{call}:{}} as NativeQuestion;
+ return {question,kind:'single',options:[{label:permissionChoice.once,description:'이 호출만 실행합니다'},...always,{label:permissionChoice.refuse,description:'실행하지 않습니다 · 직접 입력하면 이유와 함께 거절'},{label:permissionChoice.abort,description:'실행하지 않고 이 작업 전체를 멈춥니다'}],allowOther:true,placeholder:'거절 이유 (에이전트에게 전달)',audience:'requester',...call?{call}:{}} as NativeQuestion;
 }
-export type ConfirmAnswer={choice:'once'}|{choice:'always';scope:ToolRuleScope}|{choice:'refuse';reason?:string};
+export type ConfirmAnswer={choice:'once'}|{choice:'always';scope:ToolRuleScope}|{choice:'refuse';reason?:string}|{choice:'abort'};
 /**
  * What an answer to the card chose. Only the exact choices approve (한 번 허용, the older 실행 허용, 항상 허용 · <offered scope>);
- * anything else refuses, and typed text is passed on as the reason. `by` is the name a chat card adds ("답한 사람: …").
+ * 중단 aborts the run; anything else refuses, and typed text is passed on as the reason. `by` is the name a chat card adds ("답한 사람: …").
  */
 export function confirmAnswer(answer:string|undefined,offered:readonly ToolRuleScope[]=[]):ConfirmAnswer&{by?:string}{
  if(!answer)return {choice:'refuse'};
@@ -152,12 +157,14 @@ export function confirmAnswer(answer:string|undefined,offered:readonly ToolRuleS
  const chosen=line.trim(),who=by?{by}:{};
  if(chosen===permissionChoice.once||chosen===confirmChoices.approve)return {choice:'once',...who};
  for(const scope of offered)if(chosen===alwaysChoiceLabel(scope))return {choice:'always',scope,...who};
- if(chosen===permissionChoice.refuse||chosen===confirmChoices.refuse||!chosen)return {choice:'refuse',...who};
+ if(chosen===permissionChoice.abort)return {choice:'abort',...who};
+ if(chosen===permissionChoice.refuse||!chosen)return {choice:'refuse',...who};
  return {choice:'refuse',reason:chosen.slice(0,500),...who};
 }
 /** Whether an answer approves the call (once or always). */
 export function confirmApproved(answer:string|undefined,offered:readonly ToolRuleScope[]=[]):boolean{
- return confirmAnswer(answer,offered).choice!=='refuse';
+ const choice=confirmAnswer(answer,offered).choice;
+ return choice==='once'||choice==='always';
 }
 
 const nonceKey=randomBytes(32);
@@ -186,12 +193,16 @@ export function newCanary():string{return 'AOS-CANARY-'+randomBytes(8).toString(
 export class RunOutputGuard {
  #key='';#guard:OutputGuard|null=null;#stream:StreamGuard|null=null;
  constructor(private readonly input:{promptText:string;canary:string;privateDir:string}){}
- /** The guard for `role` now, or null when nothing is masked in the journal. */
- for(role:RunRole,policy:RolePolicy,setting:SafetyOutputGuard):OutputGuard|null{
+ /**
+  * The guard for `role` now, or null when nothing is masked in the journal. `secretShapes` (agent.redactLlm on, llm-redaction.ts):
+  * owner, manager and system runs mask secret shapes and known secret values too, so a secret the model writes out never reaches the
+  * journal; ⟦secret:…⟧ placeholders are not secret shapes and stay as they are.
+  */
+ for(role:RunRole,policy:RolePolicy,setting:SafetyOutputGuard,secretShapes=false):OutputGuard|null{
   const guardRole=guardRoleOf(role,policy);
   // Owner, manager and system runs leave the journal as it is (the channels and the API mask on their way out).
-  if(guardRole==='owner'){this.#key='owner';this.#guard=null;this.#stream=null;return null;}
-  const mode=guardModeOf(role,guardRole,setting),key=guardRole+':'+mode+':'+safety.knownSecrets().length;
+  if(guardRole==='owner'&&!secretShapes){this.#key='owner';this.#guard=null;this.#stream=null;return null;}
+  const mode=guardRole==='owner'?(setting==='strict'?'strict':'standard'):guardModeOf(role,guardRole,setting),key=guardRole+':'+mode+':'+safety.knownSecrets().length;
   if(key!==this.#key){
    this.#key=key;this.#stream=null;
    this.#guard=createOutputGuard({role:guardRole,mode,exactSecrets:safety.knownSecrets(),home:homedir(),privateDir:this.input.privateDir,promptText:this.input.promptText,canary:this.input.canary});

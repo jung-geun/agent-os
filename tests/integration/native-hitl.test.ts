@@ -122,7 +122,7 @@ describe('a user message while a tool call is in progress',()=>{
 
  it('ends ask_wait at once for a message that is no answer',async()=>{
   const model=scriptedModel((request,call):Turn=>{
-   if(call===0)return {tools:[{name:'ask_user',args:{question:'어느 서버?',kind:'text'}}]};
+   if(call===0)return {tools:[{name:'ask_user',args:{question:'어느 서버?',kind:'text',wait:false}}]};
    if(call===1)return {tools:[{name:'ask_wait',args:{timeoutMs:60000}}]};
    return {text:'대기 결과: '+lastResult(request,'ask_wait')};
   });

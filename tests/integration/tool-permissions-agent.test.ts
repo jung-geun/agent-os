@@ -87,7 +87,7 @@ describe('tool permission rules in the agent',()=>{
   expect(card.question).toMatch(/^\[안전 확인 [0-9a-f]{6}\] .*웹 페이지/);
   expect(card.question).toContain('exec 명령을 실행할까요?');
   expect(card.call).toEqual({tool:'exec',input:'npm test'});
-  expect(labels(card)).toEqual(['한 번 허용','항상 허용 · 이 대화','항상 허용 · 전역','거절']);
+  expect(labels(card)).toEqual(['한 번 허용','항상 허용 · 이 대화','항상 허용 · 전역','거절','중단']);
   expect(permissionCardChoices(card)!.rules).toBe('exec(npm test:*)');
   await answer(a,first.id,card,'항상 허용 · 이 대화','a1-answer');
   expect((await a.completion(run.runId,AbortSignal.timeout(60_000))).state).toBe('succeeded');
@@ -151,11 +151,11 @@ describe('tool permission rules in the agent',()=>{
   const session=await a.createSession({title:'locked'});
   const run=await a.submit(session.id,{message:'agentos_settings로 설정 바꿔',idempotencyKey:'l1'});
   const settings=await asked(session.id);
-  expect(labels(settings)).toEqual(['한 번 허용','거절']);
+  expect(labels(settings)).toEqual(['한 번 허용','거절','중단']);
   await answer(a,session.id,settings,'거절','l1-a');
   const secret=await asked(session.id,1);
   expect(secret.call?.input).toContain('cat ~/.ssh/id_ed25519');
-  expect(labels(secret)).toEqual(['한 번 허용','거절']);
+  expect(labels(secret)).toEqual(['한 번 허용','거절','중단']);
   await answer(a,session.id,secret,'거절','l1-b');
   await a.completion(run.runId,AbortSignal.timeout(60_000));
   expect(await confirms(session.id)).toEqual(['asked','refused','asked','refused']);
@@ -316,7 +316,7 @@ describe('tool permission rules in the agent',()=>{
 
 describe('the confirmation card on the surfaces',()=>{
  const card=confirmQuestion('명령 실행 (npm test)을(를) 실행할까요?','call-9',{rules:'exec(npm test:*)',scopes:['session','project','global']});
- it('Discord: 한 번 허용 button, a 항상 허용 ▾ menu of the scopes, 거절 and 이유 적고 거절; a menu pick answers with the scope',()=>{
+ it('Discord: 한 번 허용 button, a 항상 허용 ▾ menu of the scopes, 거절, 이유 적고 거절 and 중단; a menu pick answers with the scope',()=>{
   const message=askMessage(card,'0123456789abcdef');
   const rows=message.components as {components:Record<string,unknown>[]}[];
   expect(rows).toHaveLength(3);
@@ -325,14 +325,15 @@ describe('the confirmation card on the surfaces',()=>{
   expect(menu).toMatchObject({type:3,custom_id:'ask:0123456789abcdef:s',min_values:1,max_values:1});
   expect(String(menu.placeholder)).toContain('항상 허용 ▾');
   expect((menu.options as {label:string;value:string}[]).map(option=>option.label)).toEqual(['항상 허용 · 이 대화','항상 허용 · 이 프로젝트','항상 허용 · 전역']);
-  expect(rows[2]!.components.map(item=>[item.label,item.style])).toEqual([['거절',4],['이유 적고 거절',2]]);
+  expect(rows[2]!.components.map(item=>[item.label,item.style])).toEqual([['거절',4],['이유 적고 거절',2],['중단',4]]);
+  expect(readAnswer(card,'o5',{data:{custom_id:'ask:0123456789abcdef:o5'}} as Interaction)).toEqual({chosen:['중단'],other:''});
   const picked=readAnswer(card,'s',{data:{custom_id:'ask:0123456789abcdef:s',values:[(menu.options as {value:string}[])[2]!.value]}} as Interaction);
   expect(picked).toEqual({chosen:['항상 허용 · 전역'],other:''});
   // No rule offered (settings, a secret path): no menu.
   const locked=askMessage(confirmQuestion('설정 변경','call-10'),'0123456789abcdef').components as {components:Record<string,unknown>[]}[];
-  expect(locked.map(row=>row.components.map(item=>item.label??item.type))).toEqual([['한 번 허용'],['거절','이유 적고 거절']]);
+  expect(locked.map(row=>row.components.map(item=>item.label??item.type))).toEqual([['한 번 허용'],['거절','이유 적고 거절','중단']]);
  });
- it('web: three buttons, the rule, and the scope menu behind 항상 허용',()=>{
+ it('web: the buttons (중단 included), the rule, and the scope menu behind 항상 허용',()=>{
   const html=renderToStaticMarkup(createElement(PermissionCard,{question:card,choices:permissionCardChoices(card)!,onAnswer:()=>undefined,sending:false,error:''}));
   expect(html).toContain('도구 실행 확인');
   expect(html).not.toContain('[안전 확인');
@@ -340,6 +341,7 @@ describe('the confirmation card on the surfaces',()=>{
   expect(html).toMatch(/<button type="button" aria-haspopup="menu" aria-expanded="false"[^>]*>항상 허용 <span aria-hidden="true">▾<\/span><\/button>/);
   expect(html).toMatch(/<button type="button" class="perm-card-refuse">거절<\/button>/);
   expect(html).toContain('이유 적고 거절');
+  expect(html).toMatch(/<button type="button" class="perm-card-abort" title="실행하지 않고 이 작업 전체를 멈춥니다">중단<\/button>/);
   expect(html).toContain('<code>exec(npm test:*)</code>');
   const plain=renderToStaticMarkup(createElement(PermissionCard,{question:confirmQuestion('설정 변경','call-10'),choices:permissionCardChoices(confirmQuestion('설정 변경','call-10'))!,sending:false,error:''}));
   expect(plain).not.toContain('항상 허용');

@@ -357,7 +357,7 @@ export type ReactionState='read'|'queued'|'working'|'succeeded'|'failed'|'cancel
 export const finalReactionState:Record<NativeRunState,ReactionState>={queued:'queued',running:'working',succeeded:'succeeded',failed:'failed',cancelled:'cancelled',interrupted:'interrupted'};
 /** A question the agent ended its run on, waiting in a chat. `selected`: the choices ticked so far (several-choice questions). */
 export interface PendingChatAsk {token:string;target:ChatTarget;runId:string;question:NativeQuestion;messageId:string|null;selected:number[];
- /** Asked while the run goes on (ask_user wait:false): answered by its buttons only, never closed by a newer question. */live?:boolean|undefined;
+ /** Asked while the run goes on (ask_user, waiting in its call or with wait:false): answered by its buttons only, never closed by a newer question. */live?:boolean|undefined;
  /** The open question it shows (native-async.ts): when that closes without an answer (its run ended), so does the card. */askId?:string|undefined;
  /** The message asking for a typed answer (Telegram ForceReply), whose reply is the answer. */promptId?:string|undefined}
 
@@ -690,7 +690,7 @@ export class ChatCore {
     if(main.state==='running')this.#runReaction(runId,'working');
     else if(main.state==='queued'&&main.position>0)this.#runReaction(runId,'queued');
     if(event.payload.name==='spawn_agent'&&event.type==='tool.start'&&typeof event.payload.input==='object'&&event.payload.input!==null)tasks.push(spawnTask(event.payload.input as Record<string,unknown>));
-    // A question asked while the run goes on (ask_user wait:false) is shown at once; its answer goes into the run.
+    // A question asked while the run goes on (ask_user, waiting in its call or with wait:false) is shown at once; its answer goes into the run.
     if(event.type==='run.question'&&event.payload.state==='asked'){const asked=NativeQuestion.safeParse(event.payload.ask);if(asked.success)void this.postAsk(target,runId,asked.data,asked.data.question,true,typeof event.payload.askId==='string'?event.payload.askId:undefined).catch(()=>undefined);}
     refresh();
     return;

@@ -10,7 +10,7 @@ import {answeredQuestion,asyncLimits,mayAnswer} from '../../apps/control/src/nat
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,toolResults,userTexts,type Turn} from './native-model.ts';
 
-// ask_user wait:false (the default): the run goes on, the answer is put into it between steps (or starts the next run once it ended).
+// ask_user wait:false (the asynchronous form; by default ask_user waits in the run, native-ask-inloop.test.ts): the run goes on, the answer is put into it between steps (or starts the next run once it ended).
 describe('native agent questions that do not wait',()=>{
  let f:IntegrationFixture,workspace:string;
  const services:NativeAgentService[]=[];
@@ -46,7 +46,7 @@ describe('native agent questions that do not wait',()=>{
  it('goes on beside other tools after asking, and puts the answer into the working run',async()=>{
   const held=gate();
   const model=scriptedModel((request,call):Turn=>{
-   if(call===0)return {text:'물어보고 계속 볼게요.',tools:[{name:'ask_user',args:{question:'배포 대상은?',kind:'single',options:[{label:'스테이징'},{label:'운영'}]}},{name:'list_dir',args:{path:'.'}}]};
+   if(call===0)return {text:'물어보고 계속 볼게요.',tools:[{name:'ask_user',args:{question:'배포 대상은?',kind:'single',options:[{label:'스테이징'},{label:'운영'}],wait:false}},{name:'list_dir',args:{path:'.'}}]};
    if(call===1)return {hold:held.hold,tools:[{name:'list_dir',args:{path:'.'}}]};
    return {text:'끝: '+userTexts(request).at(-1)};
   });
@@ -83,7 +83,7 @@ describe('native agent questions that do not wait',()=>{
   const model=scriptedModel((request,call):Turn=>{
    const last=userTexts(request).at(-1)??'';
    if(last.includes('답변:'))return {text:'이어서 진행: '+last};
-   return call===0?{tools:[{name:'ask_user',args:{question:'로그 보관 기간은?',kind:'text'}}]}:{text:'답과 무관한 부분은 끝냈습니다.'};
+   return call===0?{tools:[{name:'ask_user',args:{question:'로그 보관 기간은?',kind:'text',wait:false}}]}:{text:'답과 무관한 부분은 끝냈습니다.'};
   });
   const service=await make(model),session=await service.createSession({});
   const first=await finish(service,(await send(service,session.id,'정리해줘')).runId);
@@ -108,7 +108,7 @@ describe('native agent questions that do not wait',()=>{
   const model=scriptedModel((request,call):Turn=>{
    const last=userTexts(request).at(-1)??'';
    if(last.includes('에 답이 왔습니다'))return {text:'받았습니다'};
-   if(call===0)return {tools:[{name:'ask_user',args:{question:'어느 리전?',kind:'text'}}]};
+   if(call===0)return {tools:[{name:'ask_user',args:{question:'어느 리전?',kind:'text',wait:false}}]};
    if(call===1)return {hold:held.hold,tools:[{name:'list_dir',args:{path:'.'}}]};
    return {tools:[{name:'list_dir',args:{path:'.'}}]};
   });
@@ -135,8 +135,8 @@ describe('native agent questions that do not wait',()=>{
  });
 
  it('keeps at most five questions waiting and does not ask the same one twice',async()=>{
-  const questions=Array.from({length:asyncLimits.openQuestions+1},(_,index)=>({name:'ask_user',args:{question:'질문 '+index+'?',kind:'text'}}));
-  const model=scriptedModel((request,call):Turn=>call===0?{tools:[...questions,{name:'ask_user',args:{question:'질문 0?',kind:'text'}}]}:{text:'다 물어봤습니다'});
+  const questions=Array.from({length:asyncLimits.openQuestions+1},(_,index)=>({name:'ask_user',args:{question:'질문 '+index+'?',kind:'text',wait:false}}));
+  const model=scriptedModel((request,call):Turn=>call===0?{tools:[...questions,{name:'ask_user',args:{question:'질문 0?',kind:'text',wait:false}}]}:{text:'다 물어봤습니다'});
   const service=await make(model),session=await service.createSession({});
   const result=await finish(service,(await send(service,session.id,'여러 개 물어봐')).runId);
   const results=(await service.detail(session.id)).events.filter(event=>event.type==='tool.result'&&event.payload.name==='ask_user').map(event=>event.payload);
@@ -151,7 +151,7 @@ describe('native agent questions that do not wait',()=>{
   let id='';
   const model=scriptedModel((request,call):Turn=>{
    const results=toolResults(request);
-   if(call===0)return {tools:[{name:'ask_user',args:{question:'계속할까요?',kind:'single',options:[{label:'예'},{label:'아니오'}]}}]};
+   if(call===0)return {tools:[{name:'ask_user',args:{question:'계속할까요?',kind:'single',options:[{label:'예'},{label:'아니오'}],wait:false}}]};
    if(call===1){id=askId(results[0]!.text)!;return {tools:[{name:'ask_wait',args:{id,timeoutMs:20000}}]};}
    return {text:'대기 결과: '+results.at(-1)!.text};
   });
@@ -167,22 +167,24 @@ describe('native agent questions that do not wait',()=>{
   // Taken by ask_wait: the agent did not also get it as "[AgentOS] 질문 … 답이 왔습니다".
   expect(model.requests.flatMap(request=>userTexts(request)).some(text=>text.includes('에 답이 왔습니다'))).toBe(false);
   // Without an answer it returns when the time is up.
-  const quiet=scriptedModel((request,call):Turn=>call===0?{tools:[{name:'ask_user',args:{question:'아무도 답하지 않는 질문',kind:'text'}}]}:call===1?{tools:[{name:'ask_wait',args:{timeoutMs:1000}}]}:{text:toolResults(request).at(-1)!.text});
+  const quiet=scriptedModel((request,call):Turn=>call===0?{tools:[{name:'ask_user',args:{question:'아무도 답하지 않는 질문',kind:'text',wait:false}}]}:call===1?{tools:[{name:'ask_wait',args:{timeoutMs:1000}}]}:{text:toolResults(request).at(-1)!.text});
   const other=await make(quiet),otherSession=await other.createSession({});
   const timedOut=await finish(other,(await send(other,otherSession.id,'물어봐')).runId);
   expect(timedOut.finalText).toContain('No answer yet to q-');
  });
 
- it('keeps wait:true as before: alone, it ends the run with the question, and the answer is the next message',async()=>{
+ it('no longer ends the run on wait:true: the call waits for the answer and returns it, as the default does',async()=>{
   const question={question:'어느 쪽?',kind:'single',options:[{label:'A'},{label:'B'}],wait:true};
-  const model=scriptedModel(request=>userTexts(request).length>1?{text:'고른 것: '+userTexts(request).at(-1)}:{text:'골라 주세요.',tools:[{name:'ask_user',args:question}]});
+  const model=scriptedModel(request=>toolResults(request).length?{text:'고른 것: '+toolResults(request).at(-1)!.text}:{text:'골라 주세요.',tools:[{name:'ask_user',args:question}]});
   const service=await make(model),session=await service.createSession({});
-  const asked=await finish(service,(await send(service,session.id,'시작')).runId);
-  expect(asked).toMatchObject({state:'succeeded',finalText:'골라 주세요.',ask:question});
+  const accepted=await send(service,session.id,'시작');
+  await until(()=>service.questions.open(session.id).length===1,'the question');
   expect(model.requests).toHaveLength(1);
-  expect(await questionEvents(service,session.id)).toHaveLength(0);
-  expect(service.questions.open(session.id)).toHaveLength(0);
-  const answered=await finish(service,(await send(service,session.id,'질문: 어느 쪽?\n답변: B')).runId);
-  expect(answered.finalText).toBe('고른 것: 질문: 어느 쪽?\n답변: B');
+  expect((await send(service,session.id,'질문: 어느 쪽?\n답변: B')).runId).toBe(accepted.runId);
+  const answered=await finish(service,accepted.runId);
+  expect(answered).toMatchObject({state:'succeeded',ask:null,question:null});
+  expect(answered.finalText).toContain('고른 것: Question q-');
+  expect(answered.finalText).toContain('답변: B');
+  expect((await service.detail(session.id)).runs).toHaveLength(1);
  });
 });

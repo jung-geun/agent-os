@@ -209,7 +209,7 @@ function AgentChat(){
  // Only the newest run of a main session can be waiting for an answer, and only while nothing else is queued after it.
  const last=roots.at(-1),pending=!subsession&&!busy&&blocker===null&&last?pendingQuestion(last):null,waiting=pending&&pending.stepId!==answered?pending:null;
  const answer=waiting&&last?{runId:last.run.id,send:(text:string)=>void answerSender.send(text).then(ok=>{if(ok)setAnswered(waiting.stepId);}),sending:answerSender.sending,error:answerSender.error,uncertain:answerSender.uncertain}:null;
- // Questions asked while a run goes on (ask_user wait:false) are answered on their cards at any time; the answer goes into the working run.
+ // Questions asked while a run goes on (ask_user, waiting in its call or with wait:false) are answered on their cards at any time; the answer goes into the working run.
  const liveSender=useSender(sessionId,sent),[liveAnswered,setLiveAnswered]=useState<ReadonlySet<string>>(()=>new Set());
  const liveAnswers:LiveAnswers|undefined=subsession?undefined:{send:(stepId,text)=>void liveSender.send(text).then(ok=>{if(ok)setLiveAnswered(before=>new Set([...before,stepId]));}),answered:liveAnswered,sending:liveSender.sending,error:liveSender.error,uncertain:liveSender.uncertain};
  // Background jobs of this conversation's runs, newest first, for the task panel.

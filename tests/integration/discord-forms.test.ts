@@ -33,11 +33,15 @@ describe('Discord question audiences, polls and surveys',()=>{
  },60000);
  afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true});await f.close();},60000);
  const until=async(check:()=>boolean,what:string,limit=400)=>{for(let attempt=0;attempt<limit;attempt++){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
- /** A message containing "질문해" asks `question`; anything else is echoed as "받음: …". */
+ /**
+  * A message containing "질문해" asks `question` without waiting (wait:false: several people answer, others talk meanwhile) and the
+  * run ends; an answer then starts the next run with it. Anything else is echoed as "받음: …".
+  */
  const start=async(question:Record<string,unknown>)=>{
   model=scriptedModel((request:ModelStreamRequest):Turn=>{
    const last=userTexts(request).at(-1)??'';
-   return last.includes('질문해')?{tools:[{name:'ask_user',args:{...question,wait:true}}]}:{text:'받음: '+last};
+   if((request.context as {messages:{role:string}[]}).messages.at(-1)?.role==='toolResult')return {text:'물어봤습니다'};
+   return last.includes('질문해')?{tools:[{name:'ask_user',args:{...question,wait:false}}]}:{text:'받음: '+last};
   });
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:join(f.config.home,'native-workspace'),protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{}});
   await agent.start();await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
@@ -65,7 +69,8 @@ describe('Discord question audiences, polls and surveys',()=>{
   const [id,message]=find()!;
   return {id,message,embed:(message.body.embeds as Embed[])[0]!,buttons:(message.body.components as {components:Component[]}[]).flatMap(row=>row.components)};
  };
- const told=(prefix:string)=>model.requests.map(request=>userTexts(request).at(-1)??'').filter(text=>text.includes(prefix));
+ /** What the agent was told, without the note an answer to a question of an earlier run carries ("[AgentOS] 이 메시지는 질문 …"). */
+ const told=(prefix:string)=>model.requests.map(request=>(userTexts(request).at(-1)??'').replace(/\n\n\[AgentOS\] 이 메시지는 질문 q-[\s\S]*$/,'')).filter(text=>text.includes(prefix));
  const lastEdit=(message:string)=>discord.edits.filter(edit=>edit.message===message).at(-1)?.body;
 
  it('only the requester answers by default; anyone else is told so, only to them',async()=>{
@@ -82,6 +87,9 @@ describe('Discord question audiences, polls and surveys',()=>{
   say('저는 staging이요',MINA,'mina');
   await until(()=>told('저는 staging이요').length>0,'mina message');
   expect(told('[Discord에서')).toHaveLength(0);
+  // Her message started a run of its own (the asking run had ended): the owner answers once it is done, so the answer starts the next run.
+  const sessionId=(await agent.listSessions()).items.find(item=>item.channel==='discord')!.id;
+  for(let attempt=0;attempt<400&&(await agent.detail(sessionId)).runs.some(run=>run.state==='running'||run.state==='queued');attempt++)await new Promise(resolve=>setTimeout(resolve,20));
   const answered=await callbackOf(click(3,id,{custom_id:buttons[1]!.custom_id,component_type:2},OWNER,'owner'));
   expect(answered).toMatchObject({type:7,data:{components:[]}});
   expect((answered.data!.embeds as Embed[])[0]!.description).toBe('✅ **owner**: staging');
@@ -91,6 +99,8 @@ describe('Discord question audiences, polls and surveys',()=>{
 
  it('a private question posts a card; its form opens only for the requester, ephemerally',async()=>{
   await start({question:'급여 계좌를 바꿀까요?',kind:'single',audience:'private',options:[{label:'바꾸기'},{label:'그대로'}]});
+  // A question asked while the run goes on is posted by the channel's own lookup of where it is (a server channel here).
+  discord.channelInfo.set(CHANNEL,{guild:GUILD,name:'일반',type:0});
   say('질문해 줘');
   const {id,message,embed,buttons}=await card('🔒');
   // The card names the requester and shows neither the question nor its choices.

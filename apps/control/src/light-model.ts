@@ -5,6 +5,8 @@ import type {z} from 'zod';
 import {HostAssistant} from '../../../packages/runner/src/harness/pi-model-stream.ts';
 import type {NativeModels} from './native-agent.ts';
 import {pickTierModel,type RouterConnection} from './native-model-router.ts';
+import {LlmRedaction,redactedStream} from './llm-redaction.ts';
+import {safety} from './safety-runtime.ts';
 
 /*
  * One short request to the small ("light" tier) model, without tools, for AgentOS's own background jobs (skill-workshop.ts,
@@ -15,7 +17,8 @@ import {pickTierModel,type RouterConnection} from './native-model-router.ts';
 export interface LightModelHost {
  /** The agent's configuration (NativeAgentService.status): its default connection and model. */
  status():Promise<{config:{connectionId?:string|null|undefined;model?:string|null|undefined}}>;
- options:{models:NativeModels};
+ /** `store`: the private store, for agent.redactLlm (secrets in the prompt become placeholders, llm-redaction.ts). */
+ options:{models:NativeModels;store?:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}};
 }
 export interface LightResult {text:string;model:string|null;problem:string|null}
 type Spec=z.infer<typeof ModelSpec>;
@@ -48,20 +51,22 @@ export async function lightText(host:LightModelHost,system:string,content:string
  let problem='no reply';
  for(const {connectionId,spec} of candidates){
   if(options.signal?.aborted)break;
-  const result=await request(host.options.models,connectionId,spec,system,content,options).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
+  const result=await request(host.options.models,connectionId,spec,system,content,options,host.options.store).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
   if(result.text)return {text:result.text,model:spec.id,problem:null};
   problem=spec.id+': '+result.problem;
  }
  return {text:'',model:null,problem};
 }
 
-async function request(models:NativeModels,connectionId:string,spec:Spec,system:string,content:string,options:{maxTokens?:number;timeoutMs?:number;signal?:AbortSignal}):Promise<{text:string;problem:string}>{
+async function request(models:NativeModels,connectionId:string,spec:Spec,system:string,content:string,options:{maxTokens?:number;timeoutMs?:number;signal?:AbortSignal},store?:LightModelHost['options']['store']):Promise<{text:string;problem:string}>{
  const efforts=effortsOf(spec),lowest=spec.reasoning===false||efforts.includes('off')?undefined:efforts.find(level=>level!=='off');
  const maxTokens=Math.min(spec.maxTokens,options.maxTokens??2048)+(lowest?2048:0);
  const body:ModelStreamRequest=JSON.parse(JSON.stringify({context:{systemPrompt:system,messages:[{role:'user',content,timestamp:Date.now()}],tools:[]},options:{maxTokens:Math.min(spec.maxTokens,maxTokens),...lowest?{reasoning:lowest}:{}}}));
  const timeout=AbortSignal.timeout(options.timeoutMs??90_000),signal=options.signal?AbortSignal.any([timeout,options.signal]):timeout;
  let text='',problem='no reply';
- for await(const event of models.streamApproved(connectionId,spec.id,body,{signal,assertCurrent:async()=>{if(options.signal?.aborted)throw new AppError('cancelled','취소되었습니다.',409);}})){
+ // These jobs belong to no conversation: their placeholders live for this one request.
+ const redactor=await new LlmRedaction(store,()=>safety.knownSecrets()).forScope(null);
+ for await(const event of redactedStream(redactor,body,masked=>models.streamApproved(connectionId,spec.id,masked,{signal,assertCurrent:async()=>{if(options.signal?.aborted)throw new AppError('cancelled','취소되었습니다.',409);}}))){
   if(event.type==='error'){
    const failed=HostAssistant.safeParse(event.error);
    return {text:'',problem:failed.success?(failed.data.errorCode?failed.data.errorCode+': ':'')+(failed.data.errorMessage??'error'):'error'};

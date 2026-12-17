@@ -74,7 +74,7 @@ export interface NativeTitled {sessionId:string;channel:string|null;externalRef:
 /** What became of a message for a sub-agent (NativeChannelGateway.childMessage). */
 export interface NativeChildMessage {runId:string;mode:'steered'|'resumed';attached:boolean;parentRunId:string|null;text:string}
 /** A main run that ended on a question, with the chat channel its conversation belongs to. */
-/** `askId`: a question asked with wait:false while the run goes on (native-async.ts): shown at once, and its answer goes into the run. */
+/** `askId`: a question asked with ask_user (waiting in its call or with wait:false) while the run goes on (native-async.ts): shown at once, and its answer goes into the run. */
 /** A question closed without an answer (NativeChannelGateway.onAskClosed). */
 export interface NativeAskClosed {askId:string;runId:string;sessionId:string;note:string}
 export interface NativeAskedRun {runId:string;sessionId:string;channel:string|null;externalRef:string|null;ask:NativeQuestion;question:string|null;askId?:string}

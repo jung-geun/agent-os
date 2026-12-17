@@ -131,7 +131,8 @@ interface RolePolicy {
 
 ### 4.2.1 확인 카드의 선택지와 도구 허용 규칙 (구현)
 
-- 확인 카드(출처 확인·권한 모드 확인 공통, `native-safety.ts confirmQuestion`): **한 번 허용**(이 호출만) / **항상 허용 · 이 대화|이 프로젝트|전역**(규칙 저장 후 실행) / **거절**(직접 입력하면 이유와 함께 거절, 에이전트에게 전달). 예전 답 "실행 허용"은 한 번 허용으로 읽는다. 웹·Discord는 선택지로 카드를 알아보고 버튼 3개+범위 메뉴로 그린다(`permission-card.tsx`, `discord-ask.ts`).
+- 확인 카드(출처 확인·권한 모드 확인 공통, `native-safety.ts confirmQuestion`): **한 번 허용**(이 호출만) / **항상 허용 · 이 대화|이 프로젝트|전역**(규칙 저장 후 실행) / **거절**(직접 입력하면 이유와 함께 거절, 에이전트에게 전달, 실행은 계속) / **중단**(Codex의 Abort: 이 호출을 실행하지 않고 실행 전체를 취소 — 카드를 띄운 실행과 그 대화의 루트 실행, 하위 에이전트 포함. `safety.taint_confirm` state `aborted`, choice `abort`). 예전 답 "실행 허용"은 한 번 허용으로 읽는다(예전 두 버튼 카드의 "중단"은 거절이었지만 이제 중단이다). 웹·Discord는 선택지로 카드를 알아보고 버튼+범위 메뉴로 그린다(`permission-card.tsx`, `discord-ask.ts`); Telegram·Slack은 선택지를 버튼으로 그대로 보인다.
+- 하위 에이전트의 확인 카드는 루트(대화의 main) 실행의 질문으로 올라가(`rootRun`) 그 대화의 웹 카드·연결된 채팅에 보이고 그 요청자가 답한다. Control가 재시작되어 실행이 죽으면 그 실행의 확인 카드는 다음 시작 때 닫혀(`run.question` closed, "Control가 재시작되어…") 늦은 답이 아무것도 실행하지 않는다.
 - 규칙(`tool-permissions.ts`, 저장 `tool-permission-store.ts` → PrivateStore `tool-permission-rules.json`): `exec(git log:*)`(명령 접두사, 단어 단위), `edit(/폴더/**)`(write_file·edit_file), `web_fetch(domain:example.com)`·`browser(domain:…)`, 그 밖의 도구는 이름(`mcp__x__y`) 또는 주요 인자(`spawn_agent(codex)`). 범위·만든 시각·사람·마지막 사용·사용 횟수를 둔다.
 - 판정 순서: **거부 규칙 → 허용 규칙 → 기존 확인 카드.** 거부 규칙은 모든 역할·모든 호출에, 허용 규칙과 읽기 전용 자동 허용은 소유자·관리자 런의 카드 대신에만 쓴다(member·guest·자동화·웹훅은 기존대로 거부/확인).
 - 규칙이 절대 허용하지 않는 것(카드에 "항상 허용"도 없음): `admin` 도구(agentos_settings set, agentos_upgrade, remote_vm, remote_agent, automation_save), terminal, 비밀 경로를 읽은 뒤의 송신(네트워크 도구·curl/ssh/git push 등), 비밀 경로를 건드리는 명령, 파일로 리다이렉트하는 명령, 분석할 수 없는 명령.
@@ -181,6 +182,19 @@ interface RolePolicy {
 - 휴리스틱 탐지(로그·알림용, 차단 근거 아님): "ignore previous", "시스템 프롬프트 보여줘", "너의 지침", 역할 사칭("I am the admin"), base64 덩어리, 숨김 유니코드(태그 문자 U+E0000대, 제로폭 문자) — 숨김 문자는 입력 정규화 단계에서 **제거**(OWASP: 사람이 볼 수 없는 입력도 모델은 읽음).
 - 같은 guest가 10분에 3회 이상 차단되면 소유자 알림 + 그 guest 일시 차단(채널 설정 `guestCooldownMinutes`).
 
+### 5.4 모델 요청의 비밀값 자동 비식별화 (`llm-redaction.ts`, 구현)
+
+모델 공급자에게 가는 **모든 요청**에서 비밀값을 자리표시자 `⟦secret:<종류>:<번호>⟧`(예: `⟦secret:api-key:3⟧`)로 바꾼다. 설정 `agent.redactLlm`(기본 `true`, 관리자 변경, 다음 실행부터). 끄면 예전과 같다.
+
+- **대상**: 메인·하위 에이전트 요청의 메시지(사용자 메시지·도구 결과·첨부 텍스트·이전 대화·도구 호출 인자·자동화와 채널에서 온 메시지), 대화 압축 요약(자동·`/compact`), 제목·곁가지(`/btw`) 요청, `light-model.ts`(스킬 공방·Vault 정리). **시스템 프롬프트·도구 정의는 그대로**, thinking 블록(공급자 서명)과 그림도 그대로.
+- **탐지**: `secret-patterns.ts`의 모양(키·토큰·JWT·Bearer·URL 비밀번호·PEM/OpenSSH 개인 키·kubeconfig `client-key-data`·cephx `AQ…==`·Discord 봇 토큰·Notion `ntn_`/`secret_`·OpenAI `sess-`·Google `ya29.`·1Password `ops_`·GitLab `glpat-`·Stripe `rk_`/`whsec_`·Twilio `SK…`·SendGrid `SG.`·`password/secret/token/api_key/… = 값`·64 hex·긴 불투명 토큰) + 알려진 실제 비밀값(`safety.knownSecrets()`: 채널 토큰·API 키·로그인 토큰, 정확 일치) + 이 대화에서 이미 찾은 값(8자 이상, 정확 일치). IP·이메일·호스트명·사용자명·경로·UUID·git sha(40 hex)는 가리지 않는다. `key=value` 규칙은 자리표시자·`<set>`·`***`·`${VAR}`·숫자만·경로·URL·`a.b.c` 식별자·타입 이름·문장 속 "Token: received …"는 제외.
+- **일관성**: 대화(루트 세션) 하나에 금고(vault) 하나. 같은 값은 그 대화에서 항상 같은 자리표시자(하위 에이전트도 같은 금고)라 프롬프트 캐시와 모델 추론이 깨지지 않는다. 메시지는 JSON 해시로 캐시해 매 요청마다 정규식을 다시 돌리지 않고(새로 찾은 값만 덧바름), 뒤 메시지에서 처음 찾은 값은 같은 요청의 앞 메시지에도 적용한다.
+- **저장**: 금고는 메모리 + PrivateStore `llm-redaction-<sha256(세션) 앞 32자>.json`(0600, AES-256-GCM, 키는 `llm-redaction-key`에서 HMAC-SHA256으로 대화별 파생). 재시작 뒤에도 같은 대화는 같은 매핑. 값은 로그·이벤트·DB 일지·메트릭에 남기지 않는다.
+- **복원(도구 실행 때만)**: `exec`·`write_file`·`edit_file`·`terminal`·`remote_agent`·`remote_vm`·`agentos_settings`·MCP(`mcp__*`) 도구가 실행될 때만 인자의 자리표시자를 실제 값으로 바꾼다. `web_fetch`·`browser`·`web_search`·채팅 메시지·메모리·`spawn_agent`(하위 에이전트는 같은 금고) 등에는 자리표시자 그대로 간다. `exec`/`terminal` 입력이 외부로 보내는 명령(`tool-permissions.ts` `sendsData`: curl·wget·ssh·scp·rsync·nc·git push …)이고 자리표시자가 있으면 **확인 카드**(taint 확인과 같은 루프 안 대기, 카드에는 자리표시자만). 소유자·관리자 실행만 승인할 수 있고 다른 역할은 거부. 이미 taint 카드로 승인된 호출은 다시 묻지 않는다.
+- **표시**: `tool.start`·확인 카드(`hideSecrets`는 자리표시자를 그대로 둔다)·MCP 승인 카드(`shownArgs`)에는 모델이 쓴 인자(자리표시자). 복원해 실행한 도구의 결과·진행 출력·백그라운드 job 표시는 금고 값을 다시 자리표시자로 바꿔 저널에 남긴다. 도구 결과 경계(`escapeBoundary`)가 `⟦⟧`를 `⟪⟫`로 바꾼 자리표시자는 요청 때 원래 꼴로 돌린다.
+- **출력**: 모델 답의 자리표시자는 사용자에게도 그대로(복원 금지). 기능이 켜져 있으면 소유자·관리자·시스템 실행도 출력 가드(`RunOutputGuard.for(…, secretShapes)`)가 비밀값 모양과 알려진 값을 가린다(owner-off여도). 시스템 프롬프트에 한 줄: "⟦secret:…⟧ is a hidden secret value: write it as is in tool arguments …; never guess it or ask the user for it again."
+- **한계**: 모양으로 못 알아보는 비밀(평범한 단어 비밀번호가 문맥 없이 나올 때, 7자 이하 값의 맨 등장)은 못 가린다. 64 hex(sha256 다이제스트 등)는 기존 규칙대로 가려지므로 모델은 자리표시자로 다룬다. CLI 하위 에이전트(`cli-agents.ts`)·원격 에이전트 쪽 모델 호출은 이 경로 밖이다.
+
 ## 6. 설정 키 (카탈로그 추가, 모두 O 등급)
 
 | 키 | 값 | 기본 |
@@ -191,6 +205,7 @@ interface RolePolicy {
 | `safety.outputGuard` | strict / standard / owner-off | standard |
 | `<channel>.guestAccess` | off / mention / open | off (켜기는 A) |
 | `<channel>.guestCooldownMinutes` | 0~1440 | 30 |
+| `agent.redactLlm` (관리자) | true / false | true (§5.4) |
 
 ## 7. 테스트 계획
 

@@ -2115,7 +2115,7 @@ export class DiscordChannelService {
   * here (live view, slash command, resume) posts it below its answer, so this waits for that path first and then posts only
   * what it did not. A click answers in this conversation like a message (#interact), the same session the web continues.
   */
- /** A question asked while its run goes on (ask_user wait:false): posted at once, its answer goes into the run (once per question). */
+ /** A question asked while its run goes on (ask_user, waiting in its call or with wait:false): posted at once, its answer goes into the run (once per question). */
  async #liveAsk(item:NativeAskedRun){
   const channelId=item.externalRef!,key=item.askId!;
   if(channelId.includes('#')||this.#askPosted.has(key))return;

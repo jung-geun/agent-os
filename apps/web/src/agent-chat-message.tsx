@@ -207,7 +207,7 @@ const kindHints={text:'직접 입력',single:'하나 선택',multi:'여러 개 �
  * A poll is answered here as the owner's own vote (one choice, or several when it allows them), a survey with its small form;
  * the note says how chat channels collect them from several people.
  */
-function QuestionCard({question,onAnswer,sending,error,uncertain=false,status}:{question:NativeQuestion;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;/** A question asked while the run went on (ask_user wait:false): where it stands ("작업은 계속됩니다", "답변함 · 작업에 전달됨"). */status?:string}){
+function QuestionCard({question,onAnswer,sending,error,uncertain=false,status}:{question:NativeQuestion;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;/** A question asked while the run went on (ask_user, waiting in its call or with wait:false): where it stands ("작업은 계속됩니다", "답변함 · 작업에 전달됨"). */status?:string}){
  const [chosen,setChosen]=useState<string[]>([]),[other,setOther]=useState(''),[fields,setFields]=useState<string[]>([]),base=useId();
  // A tool confirmation card (한 번 허용 / 항상 허용 ▾ / 거절) has its own layout (permission-card.tsx).
  const permission=permissionCardChoices(question);
@@ -272,7 +272,7 @@ export function asyncSummary(view:RunView,terminal:boolean):string{
  return [asks?'질문 대기 '+asks:'',jobs?'백그라운드 작업 '+jobs:''].filter(Boolean).join(' · ');
 }
 export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf=promptTitle,onAnswer,sending=false,answerError='',answerUncertain=false,resumable=false,live}:{view:RunView;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks?:()=>void;titleOf?:(view:RunView)=>string;onAnswer?:(text:string)=>void;sending?:boolean;answerError?:string;answerUncertain?:boolean;/** The newest run of its session ended without finishing: offer "이어서 진행" (agent-chat-resume.tsx). */resumable?:boolean;
- /** Answers to questions asked without waiting (ask_user wait:false), by their step: sent like a message, they go into the working run. */live?:LiveAnswers}){
+ /** Answers to questions asked without waiting (ask_user, waiting in its call or with wait:false), by their step: sent like a message, they go into the working run. */live?:LiveAnswers}){
  const {run}=view,terminal=nativeTerminalStates.includes(run.state),items=chatItems(view.timeline),todos=useMemo(()=>runTodos(view.timeline),[view.timeline]);
  const sources=useMemo(()=>collectSources([view]),[view]),searches=sources.visits.filter(visit=>visit.kind==='search').length,total=sourceCount(sources);
  const startedAt=Date.parse(run.startedAt??run.createdAt),endedAt=run.finishedAt?Date.parse(run.finishedAt):nowMs;

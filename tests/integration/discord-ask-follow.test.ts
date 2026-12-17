@@ -11,8 +11,8 @@ import {connectionId,nativeSpec,scriptedModel,toolResults,userTexts,type Turn} f
 import {CHANNEL,FakeDiscord,OWNER,TOKEN} from './fake-discord.ts';
 
 /**
- * A question a run of a Discord conversation ends on is shown in that channel with its choices, wherever the run was started
- * (the web, a resume, a slash command), once; a click answers in the same conversation, once.
+ * A question a run of a Discord conversation asks (ask_user waits in the run) or ends on (a checkpoint) is shown in that channel with
+ * its choices, wherever the run was started (the web, a resume, a slash command), once; a click answers in the same conversation, once.
  */
 const pick={question:'어떤 방식으로 할까요?',kind:'single',allowOther:true,options:[{label:'빠르게'},{label:'꼼꼼하게',description:'테스트까지'}]};
 const several={question:'무엇을 지울까요?',kind:'multi',allowOther:true,options:[{label:'옛 백업'},{label:'옛 이미지'},{label:'휴지통'}]};
@@ -36,12 +36,14 @@ describe('Discord question choices for runs started elsewhere',()=>{
    if(last.includes('에 답이 왔습니다'))return {text:'반영: '+last};
    if(last.startsWith('같이 진행')){
     const results=toolResults(request);
-    if(!results.length)return {tools:[{name:'ask_user',args:question},{name:'list_dir',args:{path:'.'}}]};
+    if(!results.length)return {tools:[{name:'ask_user',args:{...question,wait:false}},{name:'list_dir',args:{path:'.'}}]};
     return results.length===2?{hold:liveHold,tools:[{name:'list_dir',args:{path:'./.'}}]}:{text:'답 없이 끝남'};
    }
    // Long work lists the workspace by ever different paths, so the repeated-call guard never steps in.
    if(userTexts(request).some(text=>text.startsWith('오래')))return {tools:[{name:'list_dir',args:{path:'.'+'/.'.repeat(call%4)}}]};
-   if(last.startsWith('질문해')||last.startsWith('[AgentOS] 이전 실행이'))return {tools:[{name:'ask_user',args:{...question,wait:true}}]};
+   // The question waits in the run: its answer comes back as the call's result, echoed as "받음: …".
+   if((request.context as {messages:{role:string}[]}).messages.at(-1)?.role==='toolResult'&&toolResults(request).at(-1)?.name==='ask_user')return {text:'받음: '+toolResults(request).at(-1)!.text};
+   if(last.startsWith('질문해')||last.startsWith('[AgentOS] 이전 실행이'))return {tools:[{name:'ask_user',args:question}]};
    if(last.startsWith('실패'))return {fail:{message:'Provider returned an error',code:'provider_error'}};
    return {text:'받음: '+last};
   });
@@ -65,12 +67,13 @@ describe('Discord question choices for runs started elsewhere',()=>{
  const formsFor=(text:string)=>forms().filter(([,message])=>title(message).includes(text));
  const componentsOf=(message:{body:Record<string,unknown>})=>(message.body.components as {components:{type:number;custom_id:string;label?:string;emoji?:{name:string};options?:{label:string;value:string}[]}[]}[]).flatMap(row=>row.components);
  const answers=(text:string)=>model.requests.filter(request=>userTexts(request).at(-1)===text).length;
+ /** Requests in which the agent's ask_user call returned `text` (the answer taken in the run). */
+ const taken=(text:string)=>model.requests.filter(request=>{const last=toolResults(request).at(-1);return (request.context as {messages:{role:string}[]}).messages.at(-1)?.role==='toolResult'&&last?.name==='ask_user'&&last.text.includes(text);}).length;
  const settle=async()=>{await agent.whenIdle();await new Promise(resolve=>setTimeout(resolve,400));};
 
- it('a run started from the web in a Discord conversation posts its question form there once, and a click continues that conversation once',async()=>{
+ it('a run started from the web in a Discord conversation posts its question form there once, and a click answers that run once',async()=>{
   const session=await start(pick);
   const run=await agent.submit(session.id,{message:'질문해줘 (웹에서)',idempotencyKey:'web-1'});
-  expect((await agent.completion(run.runId)).ask?.question).toBe(pick.question);
   await until(()=>formsFor(pick.question).length===1,'question form');
   const [id,message]=formsFor(pick.question)[0]!;
   // The channel shows the web message and follows its run (native-channel-mirror.ts), so the card comes below that run's answer
@@ -84,12 +87,13 @@ describe('Discord question choices for runs started elsewhere',()=>{
   discord.interact(3,id,{custom_id:buttons[1]!.custom_id,component_type:2});
   discord.interact(3,id,{custom_id:buttons[1]!.custom_id,component_type:2});
   const answer='질문: 어떤 방식으로 할까요?\n답변: 꼼꼼하게';
-  await until(()=>discord.in(CHANNEL).some(item=>item.content.includes('받음: 질문: 어떤 방식으로 할까요?')),'answer reply');
+  await until(()=>discord.in(CHANNEL).some(item=>item.content.includes('받음: Question q-')),'answer reply');
   await settle();
-  expect(answers(answer)).toBe(1);
-  // The answer went into the same conversation the web run belonged to.
+  expect(taken(answer)).toBe(1);
+  // The answer went into the web run that asked, which went on and finished: no run of its own.
+  expect((await agent.completion(run.runId)).state).toBe('succeeded');
   const detail=await agent.detail(session.id);
-  expect(detail.runs.some(item=>item.prompt===answer)).toBe(true);
+  expect(detail.runs.some(item=>item.prompt===answer)).toBe(false);
   expect((await agent.listSessions()).items.filter(item=>item.channel==='discord')).toHaveLength(1);
  },60000);
 
@@ -132,13 +136,13 @@ describe('Discord question choices for runs started elsewhere',()=>{
   expect((await agent.completion(failed.runId)).state).toBe('failed');
   await settle();
   const resumed=await agent.resumeSession(session.id,{idempotencyKey:'resume-1'});
-  expect((await agent.completion(resumed.runId)).ask?.question).toBe(pick.question);
   await until(()=>formsFor(pick.question).length===1,'question form');
   await settle();
   expect(formsFor(pick.question)).toHaveLength(1);
   const [id,message]=formsFor(pick.question)[0]!;
   discord.interact(3,id,{custom_id:componentsOf(message)[0]!.custom_id,component_type:2});
-  await until(()=>answers('질문: 어떤 방식으로 할까요?\n답변: 빠르게')===1,'answer delivered');
+  await until(()=>taken('질문: 어떤 방식으로 할까요?\n답변: 빠르게')===1,'answer delivered');
+  expect((await agent.completion(resumed.runId)).state).toBe('succeeded');
  },60000);
 
  it('a turn checkpoint of a web run is answered with its buttons in Discord',async()=>{

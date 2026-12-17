@@ -7,10 +7,12 @@ import type {NativeQuestion,NativeRequester} from '@agent-os/contracts/native-ag
 /*
  * Work that goes on while the agent does something else (NativeAgentService wires both into a run):
  *
- * - Questions that do not wait (`ask_user` with wait:false, the default of the main agent): the card goes out, the run continues and
- *   the answer is put into the run between its steps like a steered message ("[AgentOS] 질문 <id>에 답이 왔습니다"). A run that has
- *   ended gets the answer as its next message, as before. `ask_wait` blocks on open questions when the agent cannot go on without.
- *   Kept in memory per conversation (AsyncQuestions): after a restart an answer still arrives as the plain "질문: …\n답변: …" text.
+ * - Questions (`ask_user`). By default the call waits for its answer in the run (like Claude Code's AskUserQuestion) and returns it as
+ *   its result, up to agent.askWaitMinutes; children and background jobs go on meanwhile, and a /stop or a user message ends the wait.
+ *   With no answer by then (or with wait:false, the default of poll and survey) the question stays open while the run goes on: its
+ *   answer is put into the run between its steps like a steered message ("[AgentOS] 질문 <id>에 답이 왔습니다"), and a run that has
+ *   ended gets it as its next message. `ask_wait` blocks on open questions when the agent cannot go on without.
+ *   Kept in memory per conversation (AsyncQuestions); NativeAgentService.start restores the open ones from the journal after a restart.
  * - Background tool calls (`background:true` on the tools in `backgroundTools`): the call returns a job id at once and its result is
  *   put into the run between its steps when done; `jobs` lists, waits for and cancels them (BackgroundJobs, one per run). Jobs still
  *   running when the run ends are cancelled: nobody would read their result, and a command would outlive the run that owns it.
@@ -171,13 +173,19 @@ export class AsyncQuestions {
   });
   return answered();
  }
+ /** Puts back a question recorded before a restart (NativeAgentService.restoreQuestions), with its id and time; open or closed. */
+ restore(input:Omit<AsyncAsk,'waiters'>):AsyncAsk{
+  const ask:AsyncAsk={...input,waiters:new Set()},list=(this.#bySession.get(input.sessionId)??[]).filter(item=>item.id!==input.id);
+  this.#bySession.set(input.sessionId,[...list,ask].sort((a,b)=>a.askedAt-b.askedAt));
+  return ask;
+ }
  /** A run ended: its ask_wait calls stop waiting (the questions stay open for the next message). */
  release(runId:string){for(const list of this.#bySession.values())for(const ask of list)if(ask.runId===runId)ask.waiters.clear();}
 }
 
 /** What the agent reads when an answer arrives while it works (or with the message that starts the next run). */
 export function answerNote(ask:AsyncAsk,message:string,current:boolean):string{
- return '[AgentOS] 질문 '+ask.id+'에 답이 왔습니다'+(current?'':' (이전 실행에서 기다리지 않고 보낸 질문: "'+clip(oneLine(ask.question.question),200)+'")')+':\n'+message;
+ return '[AgentOS] 질문 '+ask.id+'에 답이 왔습니다'+(current?'':' (이전 실행에서 보낸 질문: "'+clip(oneLine(ask.question.question),200)+'")')+':\n'+message;
 }
 export function refusedNote(ask:AsyncAsk):string{
  return '\n\n[AgentOS] 위 메시지는 질문 '+ask.id+'의 답 형식이지만, 보낸 사람은 이 질문에 답할 수 있는 사람(요청자)이 아니어서 답으로 받지 않았습니다. 질문은 계속 답을 기다립니다.';

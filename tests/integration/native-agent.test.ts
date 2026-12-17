@@ -388,50 +388,52 @@ describe('native Pi agent service',()=>{
   await expect(send(service,sub.id,'직접 지시')).rejects.toMatchObject({code:'subsession_read_only',status:409});
  });
 
- it('ends the run on a question, shows it as the answer text and takes the reply as the next message',async()=>{
+ it('waits in the run for the answer to a question (wait:true too) and returns it as the call\'s result',async()=>{
   const question={question:'어떤 순서로 진행할까요?',kind:'single',options:[{label:'git init부터',description:'첫 커밋을 남깁니다'},{label:'테스트부터'}],allowOther:true,wait:true};
-  const model=scriptedModel(request=>userTexts(request).length>1?finalAnswer('알겠습니다: '+userTexts(request).at(-1)):{text:'몇 가지만 정할게요.',tools:[{name:'ask_user',args:question}]});
+  const model=scriptedModel(request=>toolResults(request).length?finalAnswer('알겠습니다: '+toolResults(request).at(-1)!.text):{text:'몇 가지만 정할게요.',tools:[{name:'ask_user',args:question}]});
   const service=await make(model),session=await service.createSession({});
-  const asked=await finish(service,(await send(service,session.id,'이 agent os 분석해줘')).runId);
-  // The question is the last step: no model call follows it, and the answer text carries the question for channels without choices.
+  const accepted=await send(service,session.id,'이 agent os 분석해줘');
+  for(let i=0;i<400&&!service.questions.open(session.id).length;i++)await new Promise(resolve=>setTimeout(resolve,25));
+  expect(service.questions.open(session.id)).toHaveLength(1);
+  // The run waits in the call: no further model call until the answer comes.
   expect(model.requests).toHaveLength(1);
-  // The answer text stays what the agent said, as the conversation shows it; the question comes apart, as text for a channel without choices.
-  expect(asked).toMatchObject({state:'succeeded',finalText:'몇 가지만 정할게요.',question:'어떤 순서로 진행할까요?\n1. git init부터 — 첫 커밋을 남깁니다\n2. 테스트부터\n(하나를 고르세요) 직접 입력해도 됩니다.'});
-  expect((await service.detail(session.id)).runs[0]!.finalText).toBe('몇 가지만 정할게요.');
-  // A reader that asks after the run finished gets the same question from the record.
-  expect(await service.completion((await service.detail(session.id)).runs[0]!.id)).toMatchObject({question:asked.question});
+  const answer=await send(service,session.id,'질문: 어떤 순서로 진행할까요?\n답변: 테스트부터');
+  expect(answer).toMatchObject({runId:accepted.runId,steered:true});
+  const answered=await finish(service,accepted.runId);
+  expect(answered).toMatchObject({state:'succeeded',question:null,ask:null});
+  expect(answered.finalText).toContain('알겠습니다: Question q-');
+  expect(answered.finalText).toContain('답변: 테스트부터');
   const start=(await events(service,session.id)).find(event=>event.type==='tool.start')!;
   expect(start.payload).toMatchObject({name:'ask_user',input:question});
-  const answered=await finish(service,(await send(service,session.id,'질문: 어떤 순서로 진행할까요?\n답변: 테스트부터')).runId);
-  expect(answered).toMatchObject({state:'succeeded',finalText:'알겠습니다: 질문: 어떤 순서로 진행할까요?\n답변: 테스트부터'});
-  // The stored conversation closed the question with its tool result before the answer, so the provider accepts the replay.
+  // The answer is the ask_user tool result of the same conversation, so the provider gets a well-formed replay.
   const replay=JSON.stringify(model.requests[1]!.context);
   expect(replay).toContain('"toolName":"ask_user"');
   expect(replay.indexOf('"toolName":"ask_user"')).toBeLessThan(replay.indexOf('답변: 테스트부터'));
+  expect((await service.detail(session.id)).runs).toHaveLength(1);
  });
 
- it('ends on the question even when the provider marks the turn as unfinished',async()=>{
-  const model=scriptedModel(()=>({text:'하나만 물어볼게요.',tools:[{name:'ask_user',args:{question:'이름은?',kind:'text',wait:true}}],endTurn:false}));
-  const service=await make(model),session=await service.createSession({});
-  const result=await finish(service,(await send(service,session.id,'시작')).runId);
-  expect(result).toMatchObject({state:'succeeded',finalText:'하나만 물어볼게요.',question:'이름은?'});
-  expect(model.requests).toHaveLength(1);
- });
 
- it('refuses a question while a child it would cancel is still running',async()=>{
+ it('asks while a child is still running: the question is not refused and the child goes on',async()=>{
   let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
   const model=scriptedModel(request=>{
    if(systemPromptOf(request).includes('task agent started by'))return {hold:held,text:'child done'};
    const results=toolResults(request);
    if(!results.length)return {tools:[{name:'spawn_agent',args:{role:'task',task:'오래 걸리는 조사'}}]};
    if(results.length===1)return {tools:[{name:'ask_user',args:{question:'계속할까요?',kind:'text',wait:true}}]};
-   release();return finalAnswer('기다린 뒤 끝냈습니다');
+   if(results.length===2)return {tools:[{name:'wait_agent',args:{runId:/[0-9a-f]{8}-[0-9a-f-]{27}/.exec(results[0]!.text)![0],timeoutMs:20000}}]};
+   return finalAnswer('기다린 뒤 끝냈습니다');
   });
   const service=await make(model),session=await service.createSession({});
-  const result=await finish(service,(await send(service,session.id,'조사해줘')).runId);
-  expect(result).toMatchObject({state:'succeeded',question:null});
-  const refused=(await events(service,session.id)).find(event=>event.type==='tool.result'&&event.payload.name==='ask_user')!;
-  expect(refused.payload).toMatchObject({isError:true,summary:expect.stringContaining('child agent is still running')});
+  const accepted=await send(service,session.id,'조사해줘');
+  for(let i=0;i<400&&!service.questions.open(session.id).length;i++)await new Promise(resolve=>setTimeout(resolve,25));
+  expect((await service.detail(session.id)).runs.find(run=>run.role==='task')?.state).toBe('running');
+  await send(service,session.id,'질문: 계속할까요?\n답변: 네');
+  release();
+  const result=await finish(service,accepted.runId);
+  expect(result).toMatchObject({state:'succeeded',question:null,finalText:'기다린 뒤 끝냈습니다'});
+  const asked=(await events(service,session.id)).find(event=>event.type==='tool.result'&&event.payload.name==='ask_user')!;
+  expect(asked.payload).toMatchObject({isError:false,summary:expect.stringContaining('답변: 네')});
+  expect((await service.detail(session.id)).runs.find(run=>run.role==='task')?.state).toBe('succeeded');
  });
 
  it('sends the agent back to its todo list when it stops with items open, and ends once they are done',async()=>{
@@ -470,14 +472,17 @@ describe('native Pi agent service',()=>{
   expect(results[1]).toMatchObject({name:'todo_write',isError:false,summary:expect.stringContaining('In progress: a')});
  });
 
- it('refuses a question asked beside other tool calls and lets the agent go on',async()=>{
-  const model=scriptedModel(request=>toolResults(request).length?finalAnswer('명령만 실행했습니다'):{tools:[{name:'exec',args:{command:'echo side'}},{name:'ask_user',args:{question:'계속할까요?',kind:'text',wait:true}}]});
+ it('asks beside other tool calls: they run, and the question waits for its own answer',async()=>{
+  const model=scriptedModel(request=>toolResults(request).length?finalAnswer('결과 '+toolResults(request).length+'개'):{tools:[{name:'exec',args:{command:'echo side'}},{name:'ask_user',args:{question:'계속할까요?',kind:'text',wait:true}}]});
   const service=await make(model),session=await service.createSession({});
-  const result=await finish(service,(await send(service,session.id,'해줘')).runId);
-  expect(result).toMatchObject({state:'succeeded',finalText:'명령만 실행했습니다'});
+  const accepted=await send(service,session.id,'해줘');
+  for(let i=0;i<400&&!service.questions.open(session.id).length;i++)await new Promise(resolve=>setTimeout(resolve,25));
+  await send(service,session.id,'질문: 계속할까요?\n답변: 네');
+  const result=await finish(service,accepted.runId);
+  expect(result).toMatchObject({state:'succeeded',finalText:'결과 2개'});
   expect(model.requests).toHaveLength(2);
   const results=(await events(service,session.id)).filter(event=>event.type==='tool.result').map(event=>event.payload);
-  expect(results).toEqual(expect.arrayContaining([expect.objectContaining({name:'exec',isError:false}),expect.objectContaining({name:'ask_user',isError:true,summary:expect.stringContaining('only tool call')})]));
+  expect(results).toEqual(expect.arrayContaining([expect.objectContaining({name:'exec'}),expect.objectContaining({name:'ask_user',isError:false,summary:expect.stringContaining('답변: 네')})]));
  });
 
  it('ends a child when the run that started it ends, and caps children per run',async()=>{

@@ -7,7 +7,8 @@ import './permission-card.css';
 /*
  * The tool confirmation card of a run (apps/control/src/native-safety.ts confirmQuestion) in the conversation: 한 번 허용, 항상 허용 ▾
  * (a small menu of the scopes the server offered: this conversation, this project, everywhere; the rule it adds is shown on the card)
- * and 거절, which can carry a reason for the agent. The answer is the same text a chat card sends ("답변: 항상 허용 · 전역").
+ * and 거절, which can carry a reason for the agent, and 중단, which does not run the call and stops the whole run. The answer is the same
+ * text a chat card sends ("답변: 항상 허용 · 전역").
  */
 export function PermissionCard({question,choices,onAnswer,sending,error,uncertain=false,status}:{question:NativeQuestion;choices:PermissionCardChoices;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;status?:string}){
  const [menu,setMenu]=useState(false),[reasoning,setReasoning]=useState(false),[reason,setReason]=useState('');
@@ -39,6 +40,7 @@ export function PermissionCard({question,choices,onAnswer,sending,error,uncertai
     </div>}
     <button type="button" className="perm-card-refuse" onClick={()=>send(choices.refuse.label)}>거절</button>
     {question.allowOther&&<button type="button" className="perm-card-reason-toggle" aria-expanded={reasoning} onClick={()=>setReasoning(value=>!value)}>이유 적고 거절</button>}
+    {choices.abort&&<button type="button" className="perm-card-abort" title={choices.abort.description} onClick={()=>send(choices.abort!.label)}>중단</button>}
    </div>
    {reasoning&&open&&<div className="chat-ask-answer">
     <input type="text" maxLength={500} value={reason} onChange={event=>setReason(event.target.value)} aria-label="거절 이유"

@@ -153,7 +153,7 @@ export interface CompactionStep {kind:'compaction';id:string;at:string;record?:N
 /** A notice in the conversation where it happened: a switch to another model after errors ("⚠️ Opus 5.5 오류로 GPT-6.2 Sol로 전환"), with why. */
 export interface NoticeStep {kind:'notice';id:string;text:string;at:string;detail?:string}
 export type TimelineStep=TextStep|ToolStep|OwnerStep|CompactionStep|ThinkingStep|NoticeStep;
-/** A question asked with ask_user wait:false: waiting while nobody answered, then where its answer went ("run": into the working run, "next": it started the next run). */
+/** A question asked with ask_user (waiting in its call or with wait:false): waiting while nobody answered, then where its answer went ("run": into the working run, "next": it started the next run). */
 export interface AsyncAskView {askId:string;state:'waiting'|'answered'|'closed';delivered?:'run'|'next';refused?:number;
  /** The question as asked (a confirmation card has no ask_user step of its own, so the conversation draws it from here). */question?:NativeQuestion;
  /** Closed without an answer (its run ended, or nobody answered in time): what its card says now. */note?:string}

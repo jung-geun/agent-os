@@ -87,7 +87,7 @@ describe('permission modes in the agent',()=>{
   await until(async()=>{const list=(await eventsOf(sessionId,'run.question')).filter(event=>event.payload.state==='asked');question=String((list[index]?.payload.ask as {question?:string}|undefined)?.question??'');return !!question;},'card '+index);
   return question;
  };
- const answer=(a:NativeAgentService,sessionId:string,question:string,choice:'실행 허용'|'중단',key:string)=>a.submit(sessionId,{message:'질문: '+question+'\n답변: '+choice,idempotencyKey:key});
+ const answer=(a:NativeAgentService,sessionId:string,question:string,choice:'실행 허용'|'거절',key:string)=>a.submit(sessionId,{message:'질문: '+question+'\n답변: '+choice,idempotencyKey:key});
  const exists=(path:string)=>stat(path).then(()=>true,()=>false);
  const confirmStates=async(sessionId:string,withSubs=false)=>(await eventsOf(sessionId,'safety.taint_confirm',withSubs)).map(event=>event.payload.state+':'+String(event.payload.mode??'-'));
 
@@ -159,7 +159,7 @@ describe('permission modes in the agent',()=>{
   expect((await eventsOf(session.id,'safety.tool_blocked')).map(event=>event.payload.rule)).toEqual(['mode-plan']);
  },60000);
 
- it('manual: reading runs, edit_file asks the requester; 실행 허용 runs it once, 중단 leaves the file alone',async()=>{
+ it('manual: reading runs, edit_file asks the requester; 실행 허용 runs it once, 거절 leaves the file alone',async()=>{
   const a=await makeAgent({taintConfirmMs:20_000});
   const file=join(workspace,'notes.txt');await writeFile(file,'old text');
   script=request=>{
@@ -177,7 +177,7 @@ describe('permission modes in the agent',()=>{
   expect(await readFile(file,'utf8')).toBe('old text');
   const card=(await eventsOf(session.id,'run.question')).find(event=>event.payload.state==='asked')!.payload.ask as {options:{label:string;description:string}[]};
   // 한 번 허용 / 항상 허용 (the folder of the file, tool-permissions.ts) / 거절; the older "실행 허용" answer still approves once.
-  expect(card.options.map(option=>option.label+' · '+option.description)).toEqual(['한 번 허용 · 이 호출만 실행합니다','항상 허용 · 이 대화 · edit('+workspace+'/**)','항상 허용 · 전역 · edit('+workspace+'/**)','거절 · 실행하지 않습니다 · 직접 입력하면 이유와 함께 거절']);
+  expect(card.options.map(option=>option.label+' · '+option.description)).toEqual(['한 번 허용 · 이 호출만 실행합니다','항상 허용 · 이 대화 · edit('+workspace+'/**)','항상 허용 · 전역 · edit('+workspace+'/**)','거절 · 실행하지 않습니다 · 직접 입력하면 이유와 함께 거절','중단 · 실행하지 않고 이 작업 전체를 멈춥니다']);
   await answer(a,session.id,question,'실행 허용','n1-a');
   expect((await a.completion(run.runId,AbortSignal.timeout(20_000))).state).toBe('succeeded');
   expect(await readFile(file,'utf8')).toBe('new text');
@@ -188,7 +188,7 @@ describe('permission modes in the agent',()=>{
   const second=await a.createSession({title:'manual 2'});
   await a.setSessionPermissionMode(second.id,{mode:'manual'});
   const refused=await a.submit(second.id,{message:'고쳐줘',idempotencyKey:'n2'});
-  await answer(a,second.id,await asked(second.id),'중단','n2-a');
+  await answer(a,second.id,await asked(second.id),'거절','n2-a');
   expect((await a.completion(refused.runId,AbortSignal.timeout(20_000))).finalText).toContain('did not approve');
   expect(await readFile(file,'utf8')).toBe('old again');
   expect(await confirmStates(second.id)).toEqual(['asked:manual','refused:manual']);
@@ -216,7 +216,7 @@ describe('permission modes in the agent',()=>{
   const second=await asked(session.id,1);
   expect(second).toContain('명령 실행 전에 확인합니다 — exec: touch');
   expect(await readFile(outside,'utf8')).toBe('out');
-  await answer(a,session.id,second,'중단','e1-b');
+  await answer(a,session.id,second,'거절','e1-b');
   const done=await a.completion(run.runId,AbortSignal.timeout(20_000));
   expect(done.finalText).toContain('did not approve');
   expect(await exists(marker)).toBe(false);

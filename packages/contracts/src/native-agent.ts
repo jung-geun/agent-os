@@ -195,7 +195,7 @@ export type NativeRun=z.infer<typeof NativeRun>;
  */
 export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged']);
 /**
- * `run.question`: a question asked with ask_user wait:false (the run goes on) changed state: payload `askId`, `state` ("asked" with
+ * `run.question`: a question asked with ask_user (waiting in the call, or wait:false while the run goes on) or a confirmation card changed state: payload `askId`, `state` ("asked" with
  * `toolCallId` and `ask`; "answered" with `delivered` "run" (put into the working run) or "next" (started the next run); "refused"
  * when someone who may not answer it sent the answer). `run.job`: a background tool call (background:true) changed state: payload
  * `jobId`, `tool`, `label`, `toolCallId`, `state` (running, succeeded, failed, cancelled), `durationMs` once it ended; `handedOff`
@@ -283,8 +283,10 @@ const nativeQuestionShape={
  /** survey: the questions each person answers (1-5). */
  fields:z.array(NativeSurveyField).min(1).max(5).optional(),
  /**
-  * ask_user only. false (the default): the card goes out and the run goes on; the answer is put into the run between its steps (or
-  * starts the next run once it ended). true: the run ends with the question and the answer arrives as the next message.
+  * ask_user only. Omitted or true (the default, except for poll and survey): the call waits for the answer in the run and returns
+  * it as its result (up to agent.askWaitMinutes; then it returns "no answer yet" and the question stays open). false: the card goes
+  * out and the run goes on at once; the answer is put into the run between its steps (or starts the next run once it ended).
+  * (Before 2026-12 true ended the run; it now means the same as the default.)
   */
  wait:z.boolean().optional(),
 };

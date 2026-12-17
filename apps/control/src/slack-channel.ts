@@ -740,7 +740,7 @@ export class SlackChannelService implements ChatTransport {
   const permission=permissionCardChoices(ask.question)!==null;
   const button=(text:string,action:string,style?:'primary'|'danger')=>({type:'button',text:{type:'plain_text',text:clip(text,75),emoji:true},action_id:id(action),value:action,...style?{style}:{}});
   const buttons:object[]=[];
-  if(kind==='single')for(const [index,option] of options.entries())buttons.push(button(clip(oneLine(option.label),70),'o'+index,permission&&option.label===permissionChoice.once?'primary':permission&&option.label===permissionChoice.refuse?'danger':undefined));
+  if(kind==='single')for(const [index,option] of options.entries())buttons.push(button(clip(oneLine(option.label),70),'o'+index,permission&&option.label===permissionChoice.once?'primary':permission&&(option.label===permissionChoice.refuse||option.label===permissionChoice.abort)?'danger':undefined));
   if(kind==='multi'){
    for(const [index,option] of options.entries())buttons.push(button((ask.selected.includes(index)?'☑️ ':'⬜ ')+clip(oneLine(option.label),66),'t'+index));
    buttons.push(button('✅ 완료'+(ask.selected.length?' ('+ask.selected.length+')':''),'d','primary'));

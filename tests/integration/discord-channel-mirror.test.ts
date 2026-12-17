@@ -43,7 +43,9 @@ describe('Discord channel mirror of messages sent from the web',()=>{
     if(!toolResults(request).length)return {hold:gate,tools:[{name:'list_dir',args:{path:'.'}}]};
     return {text:'끝: '+(texts.some(text=>text.includes('웹에서 추가'))?'추가 반영':'추가 없음')};
    }
-   if(last.startsWith('질문해'))return {tools:[{name:'ask_user',args:{...pick,wait:true}}]};
+   // The question waits in the run; its answer (the call's result) is echoed.
+   if((request.context as {messages:{role:string}[]}).messages.at(-1)?.role==='toolResult'&&toolResults(request).at(-1)?.name==='ask_user')return {text:'받음: '+toolResults(request).at(-1)!.text.split('\n')[0]};
+   if(last.startsWith('질문해'))return {tools:[{name:'ask_user',args:pick}]};
    return {text:'받음: '+last.split('\n')[0]};
   });
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:join(f.config.home,'native-workspace'),protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{},failover:{retries:0}});
@@ -107,15 +109,18 @@ describe('Discord channel mirror of messages sent from the web',()=>{
   expect(count(CHANNEL,'🌐')).toBe(1);
  },60000);
 
- it('a web run that ends on a question shows the line, the answer and the question card once',async()=>{
+ it('a web run that asks a question shows the line and the question card once, and the answer goes into that run',async()=>{
   await start();
   discord.message('안녕');
   await until(()=>count(CHANNEL,'받음: 안녕')===1,'first answer');
   const conversation=await session(CHANNEL);
   const run=await agent.submit(conversation.id,{message:'질문해 줘',idempotencyKey:'web-ask'});
-  expect((await agent.completion(run.runId)).ask?.question).toBe(pick.question);
   const cards=()=>[...discord.messages.values()].filter(message=>message.channel===CHANNEL&&((message.body.embeds as {title?:string}[]|undefined)?.[0]?.title??'').includes(pick.question));
   await until(()=>cards().length===1,'question card');
+  // Answered on the web: the run that asked takes it and goes on.
+  expect(await agent.submit(conversation.id,{message:'질문: '+pick.question+'\n답변: '+pick.options[0]!.label,idempotencyKey:'web-answer'})).toMatchObject({runId:run.runId,steered:true});
+  expect((await agent.completion(run.runId)).state).toBe('succeeded');
+  await until(()=>count(CHANNEL,'받음: Question q-')===1,'answer of the run');
   await settle();
   expect(cards()).toHaveLength(1);
   expect(count(CHANNEL,'🌐 웹에서 소유자: 질문해 줘')).toBe(1);

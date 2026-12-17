@@ -112,7 +112,7 @@ function permissionDescription(question:NativeQuestion,lead:string,after:string)
 }
 
 /**
- * A tool confirmation card (native-safety.ts confirmQuestion): 한 번 허용, a "항상 허용 ▾" menu of the scopes, 거절 and 이유 적고 거절.
+ * A tool confirmation card (native-safety.ts confirmQuestion): 한 번 허용, a "항상 허용 ▾" menu of the scopes, 거절, 이유 적고 거절 and 중단.
  * Discord keeps a menu in a row of its own, so the three choices are three rows in that order.
  */
 function permissionMessage(question:NativeQuestion,token:string,who:AskAudience){
@@ -125,7 +125,7 @@ function permissionMessage(question:NativeQuestion,token:string,who:AskAudience)
  const rows:Record<string,unknown>[]=[{type:1,components:[{type:2,style:3,label:choices.once.label,emoji:{name:'✅'},custom_id:id('o'+at(choices.once.label))}]}];
  if(choices.always.length)rows.push({type:1,components:[{type:3,custom_id:id('s'),placeholder:clipTo('항상 허용 ▾ '+choices.rules,limits.placeholder),min_values:1,max_values:1,
   options:choices.always.map(item=>({label:clipTo(item.label,limits.option),value:String(at(item.label)),...item.description?{description:clipTo(oneLine(item.description),limits.optionDescription)}:{}}))}]});
- rows.push({type:1,components:[{type:2,style:4,label:choices.refuse.label,custom_id:id('o'+at(choices.refuse.label))},...question.allowOther?[{type:2,style:2,label:'이유 적고 거절',emoji:{name:'✏️'},custom_id:id('t')}]:[]]});
+ rows.push({type:1,components:[{type:2,style:4,label:choices.refuse.label,custom_id:id('o'+at(choices.refuse.label))},...question.allowOther?[{type:2,style:2,label:'이유 적고 거절',emoji:{name:'✏️'},custom_id:id('t')}]:[],...choices.abort?[{type:2,style:4,label:choices.abort.label,emoji:{name:'⏹️'},custom_id:id('o'+at(choices.abort.label))}]:[]]});
  return {content:'',embeds:[embed],components:rows,...attached&&question.call?{attachedFiles:[callFile(question.call)]}:{}};
 }
 

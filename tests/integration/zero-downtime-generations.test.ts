@@ -34,7 +34,7 @@ describe('zero-downtime update: two Control generations',()=>{
  afterEach(async()=>{for(const item of holds.values())item.open();holds.clear();for(const item of harnesses.splice(0))await item.close().catch(()=>undefined);await router.close(true);await f?.close();},60000);
 
  /** A message containing "hold:<name>" keeps the model call open until that gate opens; every answer says which generation gave it. */
- const question={question:'운영에 배포할까요?',kind:'single',options:[{label:'예'},{label:'아니오'}]};
+ const question={question:'운영에 배포할까요?',kind:'single',options:[{label:'예'},{label:'아니오'}],wait:false};
  const modelFor=(id:string)=>scriptedModel(request=>{
   const text=JSON.stringify((request.context as {messages:unknown[]}).messages);
   // "askme": asks without waiting (after gate q1), keeps working (until gate q2), then says whether the answer reached it.

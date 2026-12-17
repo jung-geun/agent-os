@@ -20,12 +20,14 @@ import {dreamSettingRows} from './agent-vault-dream.ts';
 import {nextInputSettingRows} from './next-input.ts';
 import {activitySettingRows} from './activity.ts';
 import {toolOutputSettingRows} from './native-tool-output.ts';
+import {askWaitSettingRows} from './native-ask.ts';
 import {eagerToolsSettingRows} from './native-prompt.ts';
 import {permissionModeSettingRows} from './native-permission-mode.ts';
 import {terminalSettingRows} from './agent-terminals-tool.ts';
 import {overlaySettingRows} from './screen-overlay.ts';
 import {chatHistorySettingRows} from './chat-retry.ts';
 import {interimSettingRows} from './interim-messages.ts';
+import {llmRedactionSettingRows} from './llm-redaction.ts';
 import {channelMirrorSettingRows} from './native-channel-mirror.ts';
 import {forumSettingRows} from './discord-forum.ts';
 import {bindExecSandboxStore,execSandboxSettingRows} from './native-exec-sandbox.ts';
@@ -262,12 +264,14 @@ export class AgentOSSettings {
     },
     write:async value=>writeConfig({fallbacks:value==='auto'?undefined:value as NativeFallbacks})},
    ...toolOutputSettingRows(this.deps.store),
+   ...askWaitSettingRows(this.deps.store),
    ...eagerToolsSettingRows(this.deps.store),
    ...permissionModeSettingRows(this.deps.store),
    ...terminalSettingRows(this.deps.store),
    ...overlaySettingRows(this.deps.store),
    ...chatHistorySettingRows(this.deps.store),
    ...interimSettingRows(this.deps.store),
+   ...llmRedactionSettingRows(this.deps.store),
    ...channelMirrorSettingRows(this.deps.store),
    ...forumSettingRows(this.deps.store),
    ...execSandboxSettingRows(this.deps.store),

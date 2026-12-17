@@ -4,6 +4,7 @@ import type {CallToolResult,Tool} from '@modelcontextprotocol/sdk/types.js';
 import {mcpLimits,mcpToolAllowed,mcpToolName,mcpToolPolicy,type McpServerStored} from '@agent-os/contracts/mcp-servers';
 import {errorText,type CachedTools,type McpRuntime} from './mcp-runtime.ts';
 import {refusalText,type McpApprovals,type McpApprovalWho} from './mcp-approvals.ts';
+import {shownArgs} from './llm-redaction.ts';
 
 /*
  * The MCP tools of one native run. Every enabled server's allowed tools become agent tools named mcp__<server>__<tool> with the
@@ -86,7 +87,8 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
    if(needsApproval&&host.approvals){
     const secrets=server.transport==='stdio'?Object.values(server.env):Object.values(server.headers);
     let who:McpApprovalWho|undefined;try{who=run.requester?.();}catch{who=undefined;}
-    const outcome=await host.approvals.request({runId:run.runId,sessionId:run.sessionId,server:server.name,tool:tool.name,args:args??{},secrets,...who?{origin:who}:{},signal});
+    // The card shows the arguments as the model wrote them: hidden secrets (llm-redaction.ts) stay placeholders there.
+    const outcome=await host.approvals.request({runId:run.runId,sessionId:run.sessionId,server:server.name,tool:tool.name,args:shownArgs(args)??{},secrets,...who?{origin:who}:{},signal});
     signal?.throwIfAborted();
     if(!outcome.approved){
      await host.audit('native_agent.mcp_refused',{...details,runId:run.runId,reason:outcome.reason});

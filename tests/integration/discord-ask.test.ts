@@ -8,10 +8,11 @@ import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
 import {askMessage} from '../../apps/control/src/discord-ask.ts';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
-import {connectionId,nativeSpec,scriptedModel,userTexts,type Turn} from './native-model.ts';
+import {connectionId,nativeSpec,scriptedModel,toolResults,userTexts,type Turn} from './native-model.ts';
 import {CHANNEL,FakeDiscord,OWNER,TOKEN} from './fake-discord.ts';
 
-// A question the agent ends on is answered in Discord with buttons, a menu or a form, and the agent gets the choices' own words.
+// A question the agent asks (ask_user waits in its run) is answered in Discord with buttons, a menu or a form, and the agent gets the
+// choices' own words as the result of its call.
 const cleanup={question:'무엇을 지울까요?',kind:'multi',options:[{label:'업그레이드 옛 백업',description:'약 40G'},{label:'Docker 옛 이미지'},{label:'휴지통'}]};
 const pick={question:'어떤 방식으로 할까요?',kind:'single',allowOther:true,options:[{label:'빠르게'},{label:'꼼꼼하게',description:'테스트까지'}]};
 
@@ -24,16 +25,19 @@ describe('Discord question choices',()=>{
   directory=await mkdtemp(join(tmpdir(),'discord-ask-'));
  },60000);
  afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true});await f.close();},60000);
- /** The first message of each conversation asks `question`; every later one is answered by echoing what the agent was told. */
+ /** "정리…"/"진행…" asks `question` and waits; the answer (the call's result) or any later message is echoed as "받음: …". */
  const start=async(question:Record<string,unknown>)=>{
   model=scriptedModel((request:ModelStreamRequest):Turn=>{
-   const last=userTexts(request).at(-1)??'';
-   return last.startsWith('정리')||last.startsWith('진행')?{tools:[{name:'ask_user',args:{...question,wait:true}}]}:{text:'받음: '+last};
+   const last=userTexts(request).at(-1)??'',after=(request.context as {messages:{role:string}[]}).messages.at(-1)?.role==='toolResult';
+   if(after)return {text:'받음: '+toolResults(request).at(-1)!.text};
+   return last.startsWith('정리')||last.startsWith('진행')?{tools:[{name:'ask_user',args:question}]}:{text:'받음: '+last};
   });
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:join(f.config.home,'native-workspace'),protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{}});
   await agent.start();await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
   const store=new PrivateStore(directory);await store.initialize();
   service=new DiscordChannelService(store,agent,{apiBase:discord.apiBase,editGapMs:15});
+  // As Control does: start() makes the channel show the questions of its conversations (onAsked).
+  await service.start();
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
   await until(()=>service.status().state==='ready','ready');
  };
@@ -44,6 +48,8 @@ describe('Discord question choices',()=>{
   return {id,message,embed:(message.body.embeds as {title:string;description?:string;footer?:{text:string}}[])[0]!,components:message.body.components as {components:{type:number;custom_id:string;label?:string;emoji?:{name:string};options?:{label:string;value:string;description?:string}[];max_values?:number}[]}[]};
  };
  const answered=(text:string)=>until(()=>discord.in(CHANNEL).some(message=>message.content.includes(text)),'answer '+text);
+ /** What the ask_user call returned in the newest request. */
+ const result=()=>toolResults(model.requests.at(-1)!).at(-1)!;
 
  it('shows several choices as a menu, sends the chosen labels, and closes the question',async()=>{
   await start(cleanup);
@@ -66,18 +72,20 @@ describe('Discord question choices',()=>{
   // Discord's message is updated at once: the answer is shown and the menu is gone.
   expect(discord.callbacks[0]!.body).toMatchObject({type:7,data:{components:[]}});
   expect((discord.callbacks[0]!.body.data!.embeds as {description:string}[])[0]!.description).toBe('✅ **alex**: 업그레이드 옛 백업, 휴지통');
-  // The agent reads the labels in the question's order, exactly as the web panel would send them.
-  await answered('받음: 질문: 무엇을 지울까요?');
-  expect(userTexts(model.requests.at(-1)!).at(-1)).toBe('질문: 무엇을 지울까요?\n답변: 업그레이드 옛 백업, 휴지통');
-  // An answer given by a click carries the clicker's name too; a message typed in AgentOS itself has none.
-  const runs=(await agent.detail(session.id)).runs;
-  expect(runs.at(-1)!.sender).toBe('alex');
+  // The agent reads the labels in the question's order, exactly as the web panel would send them, as the result of its ask_user call.
+  await answered('받음: Question q-');
+  expect(result()).toMatchObject({name:'ask_user'});
+  expect(result().text).toContain('질문: 무엇을 지울까요?\n답변: 업그레이드 옛 백업, 휴지통');
+  // An answer given by a click carries the clicker's name too (the message it went in as); the run that asked goes on.
+  const detail=await agent.detail(session.id);
+  expect(detail.runs).toHaveLength(1);
+  expect(detail.events.find(event=>event.type==='run.steered')?.payload).toMatchObject({sender:'alex'});
   expect((await agent.detail((await agent.createSession({})).id)).runs).toEqual([]);
   // A second click on the same (now closed) question does not answer again.
   discord.interact(3,id,{custom_id:menu.custom_id,component_type:3,values:['1']});
   await until(()=>discord.callbacks.length===2,'second callback');
   expect(discord.callbacks[1]!.body).toMatchObject({type:4,data:{flags:64}});
-  expect(model.requests.filter(request=>userTexts(request).at(-1)?.startsWith('질문:'))).toHaveLength(1);
+  expect(model.requests.filter(request=>toolResults(request).some(item=>item.name==='ask_user'))).toHaveLength(1);
  },30000);
 
  it('shows one choice as buttons, opens a form for "직접 입력", and refuses anyone else',async()=>{
@@ -97,22 +105,26 @@ describe('Discord question choices',()=>{
   const form=discord.callbacks[1]!.body;
   expect(form.type).toBe(9);
   discord.interact(5,id,{custom_id:form.data!.custom_id,components:[{type:1,components:[{type:4,custom_id:'answer',value:'내일 오전에 천천히'}]}]});
-  await answered('받음: 질문: 어떤 방식으로 할까요?');
-  expect(userTexts(model.requests.at(-1)!).at(-1)).toBe('질문: 어떤 방식으로 할까요?\n답변: 내일 오전에 천천히');
+  await answered('받음: Question q-');
+  expect(result().text).toContain('질문: 어떤 방식으로 할까요?\n답변: 내일 오전에 천천히');
  },30000);
 
- it('gives a typed answer the question and its numbered choices, and closes the buttons',async()=>{
+ it('a typed message while the question waits reaches the agent at once; the card stays open for its buttons',async()=>{
   await start(cleanup);
   discord.message('정리해줘');
-  const {id}=await questionMessage();
+  const {id,components}=await questionMessage();
   discord.message('1, 3 지워');
-  await answered('받음: [Discord에서');
-  const told=userTexts(model.requests.at(-1)!).at(-1)!;
-  expect(told).toContain('질문: 무엇을 지울까요?');
-  expect(told).toContain('1. 업그레이드 옛 백업\n2. Docker 옛 이미지\n3. 휴지통');
-  expect(told).toContain('메시지: 1, 3 지워');
-  await until(()=>(discord.messages.get(id)!.history.length>1),'buttons closed');
-  expect(discord.requests.some(request=>request.method==='PATCH'&&request.path.endsWith('/'+id)&&Array.isArray(request.body?.components)&&(request.body!.components as unknown[]).length===0)).toBe(true);
+  // The message ends the wait (human in the loop, native-async.ts Attention): the call says so and the message is read next.
+  await answered('받음: 1, 3 지워');
+  expect(toolResults(model.requests.at(-1)!).at(-1)!.text).toContain('No answer yet');
+  const session=(await agent.listSessions()).items.find(item=>item.channel==='discord')!;
+  expect(agent.questions.open(session.id)).toHaveLength(1);
+  expect((discord.messages.get(id)!.body.components as unknown[]).length).toBeGreaterThan(0);
+  // A click later still answers it: the run has ended, so the answer starts the next one with its id.
+  discord.interact(3,id,{custom_id:components[0]!.components[0]!.custom_id,component_type:3,values:['1']});
+  await answered('받음: 질문: 무엇을 지울까요?');
+  expect(userTexts(model.requests.at(-1)!).at(-1)).toContain('답변: Docker 옛 이미지');
+  expect(agent.questions.open(session.id)).toHaveLength(0);
  },30000);
 
  it('keeps every part inside Discord limits',()=>{

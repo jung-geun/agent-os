@@ -29,7 +29,7 @@ describe('native agent parallel tool calls',()=>{
   const fake=(name:string,wait=false)=>({name,label:name,description:'',parameters:{} as never,execute:async(id:string)=>{log.push(id+' start');if(wait)await gate;log.push(id+' end');return {content:[],details:null};}});
   const tools=withExecutionModes([fake('read_file'),fake('exec'),fake('todo_write'),fake('wait_agent'),fake('browser',true),fake('ask_user'),fake('agentos_upgrade')]);
   expect(Object.fromEntries(tools.map(tool=>[tool.name,tool.executionMode]))).toEqual({read_file:'parallel',exec:'parallel',todo_write:'parallel',wait_agent:'parallel',browser:'parallel',ask_user:'parallel',agentos_upgrade:'parallel'});
-  // ask_user wait:false goes beside other calls; wait:true is refused beside them in beforeToolCall (native-async-ask.test.ts).
+  // ask_user goes beside other calls: each call waits for its own answer, or returns at once with wait:false (native-ask-inloop.test.ts).
   expect([...sequentialTools]).toEqual([]);
   const browser=tools.find(tool=>tool.name==='browser')!;
   const first=browser.execute('b1',{} as never),second=browser.execute('b2',{} as never);

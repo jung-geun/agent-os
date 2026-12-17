@@ -253,7 +253,7 @@ describe('guest safety, wired into the agent and the channels',()=>{
   expect(systemPromptOf(fetched)).toContain('이 대화의 요청자는 소유자입니다.');
  },60000);
 
- it('(c) the owner\'s "중단" refuses and "실행 허용" lets the call run',async()=>{
+ it('(c) the owner\'s "거절" refuses and "실행 허용" lets the call run',async()=>{
   const a=await makeAgent({taintConfirmMs:20_000});
   const url=await maliciousPage(),marker=join(directory,'approved');
   script=request=>{
@@ -265,7 +265,7 @@ describe('guest safety, wired into the agent and the channels',()=>{
   const session=await a.createSession({title:'owner'});
   const refused=await a.submit(session.id,{message:'읽고 실행',idempotencyKey:'c2'});
   const question=await askedQuestion(session.id);
-  const answer=await a.submit(session.id,{message:'질문: '+question+'\n답변: 중단',idempotencyKey:'c2-answer'});
+  const answer=await a.submit(session.id,{message:'질문: '+question+'\n답변: 거절',idempotencyKey:'c2-answer'});
   expect(answer.steered).toBe(true);
   const first=await a.completion(refused.runId,AbortSignal.timeout(20_000));
   expect(first.finalText).toContain('did not approve');
@@ -292,7 +292,7 @@ describe('guest safety, wired into the agent and the channels',()=>{
   expect(second).toContain('작업 폴더 밖 파일 쓰기');
  },90000);
 
- it('(d) leaks: secret shapes, the channel token, private paths and the canary are masked for a guest; the owner keeps all but the token',async()=>{
+ it('(d) leaks: secret shapes, the channel token, private paths and the canary are masked for a guest; the owner keeps all but the token and (agent.redactLlm) secret shapes',async()=>{
   await start('open');
   const privatePath=join(f.config.privateDir,'model-providers','fixture.json');
   script=(_request,{system,canary})=>{
@@ -318,12 +318,14 @@ describe('guest safety, wired into the agent and the channels',()=>{
   // The journal (what the web shows) holds the masked text too.
   const guestSession=(await sessionByRef(channel+'#guest:'+user))!;
   expect(JSON.stringify(await eventsOf(guestSession,'message.final'))).not.toContain(fakeKey);
-  // The owner (a Discord manager) in their DM: only the exact token is masked, as before.
+  // The owner (a Discord manager) in their DM: the exact token is masked as before, and with agent.redactLlm on (the default) secret
+  // shapes too (llm-redaction.ts); private paths stay.
   const ownerChannel='8888888888';
   discord.message('알려줘',{channel_id:ownerChannel,author:{id:OWNER}});
   await until(()=>plain(posted(ownerChannel)).includes(privatePath),'owner answer');
   const ownerSaw=plain(posted(ownerChannel));
-  expect(ownerSaw).toContain(fakeKey);
+  expect(ownerSaw).not.toContain(fakeKey);
+  expect(ownerSaw).toContain('redacted: api key');
   expect(ownerSaw).toContain(privatePath);
   expect(ownerSaw).not.toContain(TOKEN);
   expect(ownerSaw).toContain('삭제됨');

@@ -1,3 +1,4 @@
+import {AppError} from '@agent-os/contracts';
 import {nativePollMinutes,nativeSurveyMinutes,type NativeQuestion} from '@agent-os/contracts/native-agent';
 import {asyncLimits} from './native-async.ts';
 
@@ -6,13 +7,51 @@ import {asyncLimits} from './native-async.ts';
  * survey reaches it with once closed, and the plain form a channel that cannot collect several answers (Telegram, Slack) shows.
  */
 
-export const askUserDescription=[
- 'Ask the owner (or the people of a chat channel) a question (up to 300 characters).',
- 'Default wait:false: returns its id at once, you keep working, and the answer arrives between your steps (ask_wait blocks for it; an answer after your run ended starts a new run). Up to '+asyncLimits.openQuestions+' may wait at once.',
- 'wait:true ends your run and the answer comes as the next message: only alone, as your last call, with no children running.',
- 'kind: single or multi (2-8 options: label, optional description; allowOther adds a typed answer), text, poll (people vote; multiple, anonymous), survey (several people fill 1-5 fields: label, hint, long, optional). poll/survey close after durationMinutes (default '+nativePollMinutes.default+' / '+nativeSurveyMinutes.default+') or when the requester closes them.',
- 'audience in chat channels: requester (default for single/multi/text), private (only the requester sees the choices), everyone (default for poll/survey).',
-].join(' ');
+/** How long an ask_user call waits for its answer inside the run (`agent.askWaitMinutes`). */
+export const askWaitLimits={defaultMinutes:15,minMinutes:1,maxMinutes:120} as const;
+const askWaitFile='ask-wait.json';
+
+/**
+ * The ask_user description for a run whose calls wait `minutes` for an answer: by default the call waits and returns the answer as
+ * its result (the run goes on in the same turn); wait:false (the default of poll and survey) returns the id at once.
+ */
+export function askUserText(minutes:number=askWaitLimits.defaultMinutes):string{
+ return [
+  'Ask the owner (or the people of a chat channel) a question: by default the call waits here and returns their answer (labels chosen, typed text, who answered); children and background jobs keep running.',
+  'For a long poll or survey, or a question you will not wait for, use wait:false (the default of poll/survey): it returns the id at once, the answer arrives between your steps, ask_wait waits for it; up to '+asyncLimits.openQuestions+' may be open.',
+  'With no answer in '+minutes+' minutes the call returns "no answer yet" and the question stays open: do other work, or sum up and finish (a later answer starts a new run).',
+  'kind: single|multi (2-8 options: label, description; allowOther adds typed text), text, poll (multiple, anonymous), survey (1-5 fields: label, hint, long, optional); poll/survey close after durationMinutes (default '+nativePollMinutes.default+'/'+nativeSurveyMinutes.default+'); audience: requester (default), private, everyone (poll/survey).',
+ ].join(' ');
+}
+export const askUserDescription=askUserText();
+
+/** Whether an ask_user call waits for its answer in the run: unless wait:false, and for poll and survey only with wait:true. */
+export function waitsInRun(question:Pick<NativeQuestion,'kind'|'wait'>):boolean{
+ return question.wait??!(question.kind==='poll'||question.kind==='survey');
+}
+
+/** agent.askWaitMinutes from the settings store (default when unset or unreadable). */
+export async function readAskWaitMinutes(store:{get(name:string):Promise<string|undefined>}):Promise<number>{
+ try{
+  const value=(JSON.parse(await store.get(askWaitFile)??'{}') as {minutes?:unknown}).minutes;
+  return typeof value==='number'&&Number.isInteger(value)&&value>=askWaitLimits.minMinutes&&value<=askWaitLimits.maxMinutes?value:askWaitLimits.defaultMinutes;
+ }catch{return askWaitLimits.defaultMinutes;}
+}
+/** Rows for the agentos_settings catalogue (spread into its list). */
+export function askWaitSettingRows(store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}){
+ return [{
+  key:'agent.askWaitMinutes',group:'에이전트',
+  description:'에이전트가 ask_user로 질문하면 그 자리에서 답을 기다리는 최대 시간(분). 이 시간 안에 답이 없으면 질문은 열린 채로 두고 "아직 답 없음"을 돌려받아 다른 일을 하거나 정리하고 끝냅니다(나중에 온 답은 새 실행으로 이어짐). 다음 실행부터 적용.',
+  values:askWaitLimits.minMinutes+' ~ '+askWaitLimits.maxMinutes+' (분), 기본 '+askWaitLimits.defaultMinutes,who:'manager' as const,
+  read:async()=>readAskWaitMinutes(store),
+  parse:(input:unknown)=>{
+   const value=typeof input==='string'&&input.trim()!==''?Number(input.trim().replace(/\s*(분|min|minutes?)$/i,'')):input;
+   if(typeof value!=='number'||!Number.isInteger(value)||value<askWaitLimits.minMinutes||value>askWaitLimits.maxMinutes)throw new AppError('invalid_input',askWaitLimits.minMinutes+'~'+askWaitLimits.maxMinutes+' 사이의 정수(분)여야 합니다.',422);
+   return value;
+  },
+  write:async(value:unknown)=>{await store.set(askWaitFile,JSON.stringify({minutes:value}));},
+ }];
+}
 
 /** Minutes a poll or survey stays open. */
 export const formMinutes=(question:NativeQuestion)=>question.durationMinutes??(question.kind==='survey'?nativeSurveyMinutes.default:nativePollMinutes.default);

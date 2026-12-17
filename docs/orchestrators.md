@@ -462,7 +462,7 @@ O1에서 뺀 것(다음 단계): 실행 슬롯 분리 `maxProjectRuns`·런 종�
 | 슬롯 | `native-agent.ts` `startQueued` | 메인 런을 프로젝트 대화/일반 대화로 나눠 셈: 일반 `maxConcurrentMainRuns` 4 그대로, 프로젝트 `orchestrator.maxProjectRuns`(기본 2, 1~8). 전역 `maxActiveAgents` 24는 공유 |
 | 분리 | `native-agent.ts` `execute` | 프로젝트 대화의 런이 끝나도 자식(작업자)을 멈추지 않음. 예외: 런이 취소됨(사용자 중지·일시정지), Control 종료, 업그레이드 중단(`upgrade_suspended`: 기존처럼 이어가기 런에 목록으로 알림) |
 | 완료 알림 | `native-agent.ts` `noticeChildDone`→`workerDone` | 부모 런이 듣지 않는 작업자가 끝나면 `ProjectWake`로. 부모가 살아 있는데 취소·중단된 자식, 지금 `wait_agent`로 기다리는 런이 있는 작업자는 제외 |
-| 이전 런의 작업자 | `childTools` | 프로젝트 오케스트레이터는 `wait_agent`/`cancel_agent`로 같은 대화의 모든 작업자에 접근, `list_agents`·4분 상태 요약에 이전 런의 작업 중인 작업자 포함. `ask_user wait:true`·체크포인트가 작업자를 기다리지 않음 |
+| 이전 런의 작업자 | `childTools` | 프로젝트 오케스트레이터는 `wait_agent`/`cancel_agent`로 같은 대화의 모든 작업자에 접근, `list_agents`·4분 상태 요약에 이전 런의 작업 중인 작업자 포함. 체크포인트가 작업자를 기다리지 않음(`ask_user`는 실행 안에서 답을 기다리므로 작업자와 무관) |
 | 작업자 한도(D3) | `spawn_agent`, `native-resume.ts` | 살아 있는 작업자 수(런 경계 무관)로 셈 — spawn과 하위 에이전트 이어가기(`workerRoom`) 모두 |
 | 재시작 | `native-agent.ts` `drainForRestart`/`resumeAfterRestart`/`start`/`projectsReady` | 업그레이드: 모은 깨우기를 체크포인트 전에 보냄, 부모 없이 일하다 멈춘 작업자를 체크포인트 `workers`에 저장 → 재시작 뒤 같은 하위 세션에서 자동 이어가기(시킨 런의 요청자로) → 끝나면 깨움. 이어가지 못하면·프로젝트가 active가 아니면 "중단됨" 알림. 일반 재시작/크래시: `restart_interrupted`로 끝난 작업자 중 이어가지 않았고 그 뒤 오케스트레이터가 돈 적 없는 것(24시간 안)을 `installProjects`→`projectsReady` 때 "재시작으로 중단, resume_agent로 이어가세요"로 깨움(알림 자체가 대화의 런이라 다음 시작 때 반복 안 함) |
 | 일시정지·보관 | `projects.ts` `setState` | 진행 런 취소 + 작업자도 취소(`cancelWorkers`, O1까지 런과 함께 멈추던 것과 같음). 깨우지 않고 결과는 기록만 |

@@ -102,12 +102,14 @@ export function parseToolRuleText(text:string):{tool:string;pattern:string;exact
  * The confirmation card (apps/control/src/native-safety.ts confirmQuestion) is an ordinary one-choice ask_user question, so every
  * surface can answer it; the web console and Discord recognise it by its choices and draw the three buttons and the scope menu.
  */
-export const permissionChoice={once:'한 번 허용',refuse:'거절',alwaysPrefix:'항상 허용 · '} as const;
+export const permissionChoice={once:'한 번 허용',refuse:'거절',abort:'중단',alwaysPrefix:'항상 허용 · '} as const;
 export const alwaysChoiceLabel=(scope:ToolRuleScope)=>permissionChoice.alwaysPrefix+toolRuleScopeLabels[scope];
 export interface PermissionCardChoices{
  once:{label:string;description?:string|undefined};
  always:{label:string;scope:ToolRuleScope;description?:string|undefined}[];
  refuse:{label:string;description?:string|undefined};
+ /** 중단: the call does not run and the whole run is cancelled (absent on cards recorded before it existed). */
+ abort?:{label:string;description?:string|undefined};
  /** The suggested rule(s), as the "항상 허용" choices describe them. */
  rules:string;
 }
@@ -118,5 +120,6 @@ export function permissionCardChoices(question:{question:string;kind:string;opti
  const once=options.find(option=>option.label===permissionChoice.once),refuse=options.find(option=>option.label===permissionChoice.refuse);
  if(!once||!refuse)return null;
  const always=toolRuleScopes.flatMap(scope=>{const option=options.find(item=>item.label===alwaysChoiceLabel(scope));return option?[{label:option.label,scope,description:option.description}]:[];});
- return {once,always,refuse,rules:always[0]?.description??''};
+ const abort=options.find(option=>option.label===permissionChoice.abort);
+ return {once,always,refuse,...abort?{abort}:{},rules:always[0]?.description??''};
 }
