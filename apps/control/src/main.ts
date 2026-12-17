@@ -101,6 +101,7 @@ import {NativeStatusbarService} from './native-statusbar.ts';
 import {registerMetricsRoutes} from './metrics-export.ts';
 import {createMetricsHistory,registerMetricsHistoryRoutes} from './metrics-history.ts';
 import {PrometheusCollector,collectorHooks,registerPrometheusRoutes} from './prometheus-service.ts';
+import {migrateGeneration} from './generation-migrate.ts';
 import {DiscordMcpApprovals} from './discord-mcp-approvals.ts';
 import {DiscordRemoteApprovals} from './discord-remote-approvals.ts';
 import {DiscordVmHostKeys} from './discord-vm-hostkeys.ts';
@@ -165,6 +166,9 @@ export async function createControl(config:AppConfig,options:{webRoot?:string}={
   */
  const ownRoot=await realpath(fileURLToPath(new URL('../../../',import.meta.url)));
  const generationIdentity=generationFromEnv(process.env,{version:await readFile(join(ownRoot,'package.json'),'utf8').then(text=>String((JSON.parse(text) as {version?:unknown}).version??'0.0.0'),()=>'0.0.0'),root:ownRoot,port:config.controlPort});
+ // A zero-downtime switch does not restart through the supervisor (which migrates for a full start): the new generation applies its own
+ // pending migrations — additive only, after a database copy — before anything reads its tables (generation-migrate.ts).
+ if(generationIdentity){const migrated=await migrateGeneration(db,{databasePath:config.databasePath,privateDir:config.privateDir,version:generationIdentity.version});if(migrated.applied.length)app.log.info({migrations:migrated.applied,snapshot:migrated.snapshot},'Generation applied new database migrations');}
  const generation=generationIdentity?new ControlGeneration(db,generationIdentity,generationIdentity.role,new PrivateStore(config.privateDir),{onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Control generation reported a problem')}):undefined;
  const othersAlive=generation?[...await generation.registry.alive()].filter(id=>id!==generation.id).length:0;
  const effectors=new EffectorFence(othersAlive===0);effectors.alone=othersAlive===0;
