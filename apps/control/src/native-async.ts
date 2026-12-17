@@ -2,7 +2,8 @@ import {randomBytes} from 'node:crypto';
 import type {AgentTool,AgentToolResult} from '@earendil-works/pi-agent-core';
 import {Type} from '@earendil-works/pi-ai';
 import {z} from 'zod';
-import type {NativeQuestion,NativeRequester} from '@agent-os/contracts/native-agent';
+import type {NativeQuestion,NativeRequester,NativeRole} from '@agent-os/contracts/native-agent';
+import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 
 /*
  * Work that goes on while the agent does something else (NativeAgentService wires both into a run):
@@ -85,7 +86,24 @@ export interface AsyncAsk {
  requester:NativeRequester|null;askedAt:number;state:'waiting'|'answered'|'closed';answer?:string;
  /** Closed without an answer (its run ended, or nobody answered in time): why, as its cards now say. */closedNote?:string;
  /** ask_wait calls waiting for this one right now. */waiters:Set<(ask:AsyncAsk)=>void>;
+ /**
+  * A confirmation card: the run whose call waits for it (a sub-agent's card is asked for its conversation's run, `runId`). The card
+  * closes when this run ends, whoever's card it is, and an answer goes to that call or nowhere (never queued as a message).
+  */
+ askerRunId?:string;
+ /** Where the card is journaled (`run.question`), when that is not `runId` in `sessionId` (a project worker whose run ended, step O2). */
+ home?:{id:string;sessionId:string;parentId:string|null;role:NativeRole};
+ /** One line saying where the card comes from (conversation, sub-agent and run), shown on its cards. */source?:string;
+ /** Who answered, as the cards say ("소유자", a chat name), and the request key of that answer (a repeated request is the same answer). */
+ answeredBy?:string;answerKey?:string;
 }
+
+/** Whether a question is a tool confirmation card (native-safety.ts confirmQuestion): only its waiting call may take an answer. */
+export function isConfirmCard(question:Pick<NativeQuestion,'question'|'options'|'call'>):boolean{
+ return !!question.call||permissionCardChoices(question as NativeQuestion)!==null||confirmCardLine.test(question.question);
+}
+/** The question line a confirmation card starts with (native-safety.ts confirmQuestion). */
+export const confirmCardLine=/^\[안전 확인 [0-9a-f]{6}\]/;
 
 /** The question an answer message names: the line "질문: …" that the cards, typed answers and poll/survey results start with. */
 export function answeredQuestion(message:string):string|null{
@@ -150,6 +168,16 @@ export class AsyncQuestions {
  }
  /** Questions of a run still waiting (to close them when it ends). */
  waitingOf(runId:string):AsyncAsk[]{return [...this.#bySession.values()].flat().filter(ask=>ask.runId===runId&&ask.state==='waiting');}
+ /** Confirmation cards still waiting whose call belongs to `runId` (it asked them, for itself or for its conversation's run). */
+ waitingAsker(runId:string):AsyncAsk[]{return [...this.#bySession.values()].flat().filter(ask=>ask.askerRunId===runId&&ask.state==='waiting');}
+ /** The newest question `message` answers in any state (waiting, answered or closed), in one of `sessionIds`. */
+ matchAny(sessionIds:readonly string[],message:string):AsyncAsk|undefined{
+  const named=answeredQuestion(message);
+  if(!named)return undefined;
+  for(const id of sessionIds)this.open(id);
+  const all=sessionIds.flatMap(id=>this.#bySession.get(id)??[]).sort((a,b)=>a.askedAt-b.askedAt);
+  return all.reverse().find(ask=>ask.question.question.trim()===named||oneLine(ask.question.question)===oneLine(named));
+ }
  /** Records the answer and wakes ask_wait calls waiting for it; true when one took it (then nothing more is put into the run). */
  answer(ask:AsyncAsk,text:string):boolean{
   ask.state='answered';ask.answer=text;
@@ -180,7 +208,7 @@ export class AsyncQuestions {
   return ask;
  }
  /** A run ended: its ask_wait calls stop waiting (the questions stay open for the next message). */
- release(runId:string){for(const list of this.#bySession.values())for(const ask of list)if(ask.runId===runId)ask.waiters.clear();}
+ release(runId:string){for(const list of this.#bySession.values())for(const ask of list)if(ask.runId===runId&&(!ask.askerRunId||ask.askerRunId===runId))ask.waiters.clear();}
 }
 
 /** What the agent reads when an answer arrives while it works (or with the message that starts the next run). */

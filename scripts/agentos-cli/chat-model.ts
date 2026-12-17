@@ -1,5 +1,6 @@
 import {NativeQuestion,NativeTodoList,nativeTerminalStates,type NativeEvent,type NativeRun,type NativeRunState,type NativeSessionDetail,type NativeTodo} from '@agent-os/contracts/native-agent';
 import {handoffNotice,shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
+import {applyRunStatus,newRunStatus,runSummaryLine,type RunStatus} from '@agent-os/contracts/native-run-status';
 import {clip,painter,wrap,type Paint} from './text.ts';
 
 /*
@@ -16,12 +17,16 @@ export type ChatItem=
 export interface ChatRun {
  id:string;role:string;parentRunId:string|null;state:NativeRunState;prompt:string;sender:string|null;
  items:ChatItem[];streaming:string;finalText:string|null;errorMessage:string|null;
+ /** Model, effort, turns and tokens as its events tell (native-run-status.ts), and when it started and ended (ms), for a sub-agent's summary line. */
+ status:RunStatus;startedAt:number|null;endedAt:number|null;
 }
 export interface ChatModel {sessionId:string;title:string;runs:ChatRun[];lastSeq:number;truncated:boolean;context:{tokens:number;window:number}|null}
 
-const runFrom=(run:Pick<NativeRun,'id'|'role'|'parentRunId'|'state'|'prompt'|'finalText'|'errorMessage'>&{sender?:string|null|undefined}):ChatRun=>({
- id:run.id,role:run.role,parentRunId:run.parentRunId,state:run.state,prompt:run.prompt,sender:run.sender??null,items:[],streaming:'',finalText:run.finalText,errorMessage:run.errorMessage,
-});
+const runFrom=(run:Pick<NativeRun,'id'|'role'|'parentRunId'|'state'|'prompt'|'finalText'|'errorMessage'>&{sender?:string|null|undefined;model?:string|null|undefined;turns?:number|undefined;totalTokens?:number|undefined;startedAt?:string|null|undefined;finishedAt?:string|null|undefined}):ChatRun=>{
+ const status=newRunStatus(),at=(value:string|null|undefined)=>value?Date.parse(value):NaN;
+ status.model=run.model??null;status.turns=run.turns??0;status.tokens=run.totalTokens??0;
+ return {id:run.id,role:run.role,parentRunId:run.parentRunId,state:run.state,prompt:run.prompt,sender:run.sender??null,items:[],streaming:'',finalText:run.finalText,errorMessage:run.errorMessage,status,startedAt:Number.isFinite(at(run.startedAt))?at(run.startedAt):null,endedAt:Number.isFinite(at(run.finishedAt))?at(run.finishedAt):null};
+};
 export function emptyChat(sessionId:string,title=''):ChatModel{return {sessionId,title,runs:[],lastSeq:0,truncated:false,context:null};}
 /** The model of a snapshot: its runs (oldest first) and their recorded events. */
 export function chatFromDetail(detail:NativeSessionDetail):ChatModel{
@@ -45,6 +50,10 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
   model.runs.push(run);newRun=true;
  }
  const p=event.payload;
+ applyRunStatus(run.status,{type:event.type,payload:p});
+ const when=Date.parse(event.at);
+ if(event.type==='run.started'&&Number.isFinite(when))run.startedAt=when;
+ if(event.type==='run.finished'&&Number.isFinite(when))run.endedAt=when;
  switch(event.type){
   case 'run.queued':run.state='queued';break;
   case 'run.started':run.state='running';break;
@@ -155,7 +164,12 @@ export function toolLine(item:Extract<ChatItem,{kind:'tool'}>):string{
 const stateWords:Record<NativeRunState,string>={queued:'대기 중',running:'작업 중',succeeded:'완료',failed:'실패',cancelled:'취소됨',interrupted:'중단됨'};
 export const runStateText=(state:NativeRunState)=>stateWords[state];
 
-export interface RenderOptions {width:number;showThinking:boolean;paint?:Paint|undefined}
+export interface RenderOptions {width:number;showThinking:boolean;paint?:Paint|undefined;/** The time now (ms), for how long a working sub-agent has run. */now?:number|undefined}
+/** A sub-agent's one-line summary, the words the web card and Discord use: "Opus 5.5 · effort high · 턴 7 · 토큰 3.8M · 2분 3초". */
+export function runSummary(run:ChatRun,now=Date.now()):string{
+ const started=run.startedAt,end=run.endedAt??now;
+ return runSummaryLine(run.status,{elapsedMs:started!==null?Math.max(0,end-started):null});
+}
 /** The whole conversation as display lines (already wrapped to `width`). */
 export function renderChat(model:ChatModel,options:RenderOptions):string[]{
  const paint=options.paint??painter(false),width=Math.max(20,options.width),lines:string[]=[];
@@ -166,7 +180,11 @@ export function renderChat(model:ChatModel,options:RenderOptions):string[]{
   const main=run.parentRunId===null;
   if(main){
    if(run.prompt){lines.push('');push('🧑 '+(run.sender?run.sender+': ':'')+run.prompt,'bold',indent);}
-  }else push('🤖 하위 에이전트 ('+run.role+') · '+runStateText(run.state)+(run.prompt?' — '+clip(run.prompt.replace(/\s+/g,' '),Math.max(10,width-30-indent.length)):''),'accent',indent);
+  }else{
+   push('🤖 하위 에이전트 ('+run.role+') · '+runStateText(run.state)+(run.prompt?' — '+clip(run.prompt.replace(/\s+/g,' '),Math.max(10,width-30-indent.length)):''),'accent',indent);
+   const summary=runSummary(run,options.now);
+   if(summary)push('🧠 '+summary,'muted',indent+'│ ');
+  }
   const inner=main?indent:indent+'│ ';
   for(const item of run.items){
    switch(item.kind){

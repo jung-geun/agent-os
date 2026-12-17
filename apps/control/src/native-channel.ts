@@ -63,6 +63,11 @@ export interface NativeChannelGateway {
  /** A question that closed without an answer (its run ended, or nobody answered in time): its card shows `note` and takes no answer. */
  onAskClosed?(listener:(item:NativeAskClosed)=>void):()=>void;
  /**
+  * A question answered anywhere (the web console, the CLI, another chat channel or this one): its cards elsewhere show who chose what
+  * and lose their buttons, so the same card is not answered twice.
+  */
+ onAskAnswered?(listener:(item:NativeAskAnswered)=>void):()=>void;
+ /**
   * Queues a message in one main conversation by its id, for `requester` (NativeAgentService.submit). Optional: a report route's
   * question card (an automation's run shown in a Discord channel, report-routes.ts) answers into the run's own conversation with it.
   */
@@ -82,7 +87,9 @@ export interface NativeChildMessage {runId:string;mode:'steered'|'resumed';attac
 /** `askId`: a question asked with ask_user (waiting in its call or with wait:false) while the run goes on (native-async.ts): shown at once, and its answer goes into the run. */
 /** A question closed without an answer (NativeChannelGateway.onAskClosed). */
 export interface NativeAskClosed {askId:string;runId:string;sessionId:string;note:string}
-export interface NativeAskedRun {runId:string;sessionId:string;channel:string|null;externalRef:string|null;ask:NativeQuestion;question:string|null;askId?:string}
+/** A question answered (NativeChannelGateway.onAskAnswered): `answer` is what was chosen ("한 번 허용"), `by` who chose it. */
+export interface NativeAskAnswered {askId:string;runId:string;sessionId:string;answer:string;by:string}
+export interface NativeAskedRun {runId:string;sessionId:string;channel:string|null;externalRef:string|null;ask:NativeQuestion;question:string|null;askId?:string;/** Where a confirmation card comes from (conversation, sub-agent, run), shown small on its card. */source?:string}
 
 /** One entry of the `/resume` list: `here` = bound to (or detached from) this channel; `state` = how the newest run of the session ended. */
 export interface NativeResumeChoice {id:string;title:string;current:boolean;here:boolean;origin:string;updatedAt:number;state:string|null}

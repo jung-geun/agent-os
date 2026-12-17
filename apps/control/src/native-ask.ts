@@ -112,3 +112,19 @@ export function endedNote(reason?:unknown):string{
 }
 /** What a late answer to a closed card is told: nothing runs. */
 export const closedAnswerNote='이미 끝난 작업입니다. 이 확인 카드는 닫혔고, 답해도 실행되지 않습니다.';
+/** What a late answer to a card someone already answered is told. */
+export const answeredAnswerNote='이미 답한 확인 카드입니다. 같은 카드에 다시 답해도 실행되지 않습니다.';
+
+/** What an answer message chose, as a card shows it: the "답변:" line ("한 번 허용"), else the message's first line. */
+export function answerSummary(message:string):string{
+ const chosen=/^답변:[ \t]*(.*)$/m.exec(message)?.[1]?.trim();
+ const line=chosen||message.split('\n').map(item=>item.trim()).find(item=>item&&!/^(질문|답한 사람):/.test(item))||'';
+ return line.length>200?line.slice(0,199)+'…':line;
+}
+/** Who answered, as a card shows it: the name written under the answer (a chat user), else the owner or the chat user. */
+export function answererName(message:string,requester:{kind:string;userId?:string}|null,sender?:string|null):string{
+ const named=/^답한 사람:\s*(.+)$/m.exec(message)?.[1]?.trim()||sender?.trim();
+ if(named)return named.slice(0,100);
+ if(!requester||requester.kind==='owner')return '소유자';
+ return requester.kind==='automation'?'자동화':requester.kind==='orchestrator'?'프로젝트':requester.kind+(requester.userId?' '+requester.userId:'');
+}

@@ -2,21 +2,21 @@ import type {JobView,RunView} from './task-console-model.ts';
 import {formatElapsed} from './agent-chat-model.ts';
 import {isLiveState} from './agent-chat-model.ts';
 import {Avatar,StatePill} from './agent-chat-message.tsx';
-import {sortTasks,taskDuration,taskModel,taskResult,toolCount} from './agent-chat-tasks.ts';
+import {sortTasks,taskModel,taskStats,taskResult,toolCount} from './agent-chat-tasks.ts';
 import {ResumeControl} from './agent-chat-resume.tsx';
 import {resumableTask} from './agent-chat-resume-model.ts';
 import {WorktreeLine} from './agent-chat-worktree.tsx';
 
 /** One sub-agent: state, short title, what it works with, tool count, duration and the first line of its outcome; a click opens its sub-session. One that ended without finishing offers "이어서 진행" under its card. */
 function TaskItem({view,title,nowMs,onOpen}:{view:RunView;title:string;nowMs:number;onOpen:(sessionId:string)=>void}){
- const {run}=view,model=taskModel(view),result=taskResult(view),duration=taskDuration(run,nowMs);
+ const {run}=view,model=taskModel(view),result=taskResult(view),stats=taskStats(view,nowMs).replace(/^effort \S+( · )?/,'');
  return <li className="chat-task-item">
   <button type="button" className="chat-task" data-state={run.state} onClick={()=>onOpen(run.sessionId)}>
    <span className="chat-task-top"><Avatar who={run.role}/><strong title={title}>{title}</strong><StatePill state={run.state}/></span>
    <span className="chat-task-meta">
     {model&&<span className="chat-task-model" title={'모델 · 추론 강도 · 등급: '+model}>{model}</span>}
     <span>도구 {toolCount(view)}개</span>
-    {duration&&<span>{duration}</span>}
+    {stats&&<span className="chat-task-stats" title={taskStats(view,nowMs,true)}>{stats}</span>}
    </span>
    <span className="chat-task-result" data-tone={result.tone}>{result.text}</span>
    <span className="chat-task-open">하위 세션 열기 ›</span>

@@ -242,6 +242,7 @@ export class DiscordChannelService {
  /** Stops listening for the questions runs of Discord conversations end on (see #followAsk). */
  #unasked:(()=>void)|undefined;
  #unclosedAsks:(()=>void)|undefined;
+ #unansweredAsks:(()=>void)|undefined;
  /** Stops listening for conversation titles (see #titlePost). */
  #untitled:(()=>void)|undefined;
  /** A forum post's or thread's conversation title (the web's), the name AgentOS gave the post last, the posts that refused a rename, and who waits for a title. */
@@ -465,6 +466,8 @@ export class DiscordChannelService {
   // A question a run of a Discord conversation ends on is shown here with its choices, also when the run was started elsewhere.
   // A question that closed with its run (a confirmation card of a sub-agent that timed out, say) turns its card into the note.
   this.#unclosedAsks??=this.agent.onAskClosed?.(item=>void this.forms.closeAsk(item.askId,item.note).catch(()=>undefined));
+  // A question answered anywhere else (the web, the CLI, Telegram, Slack): its cards here (DM, channel, report route) show the answer.
+  this.#unansweredAsks??=this.agent.onAskAnswered?.(item=>void this.forms.answerAsk(item.askId,item.answer,item.by).catch(()=>undefined));
   // An automation's run shown on its report route (reportFollow): a question it asks while it goes on is posted in that channel (its
   // card answers into the run's own conversation, managers only); the question it ends on comes below its answer (#live).
   this.#unasked??=this.agent.onAsked?.(item=>{
@@ -491,7 +494,7 @@ export class DiscordChannelService {
   this.#unpaired?.();this.#unpaired=undefined;
   this.#unresumed?.();this.#unresumed=undefined;
   this.#unoutside?.();this.#unoutside=undefined;
-  this.#unasked?.();this.#unasked=undefined;this.#unclosedAsks?.();this.#unclosedAsks=undefined;
+  this.#unasked?.();this.#unasked=undefined;this.#unclosedAsks?.();this.#unclosedAsks=undefined;this.#unansweredAsks?.();this.#unansweredAsks=undefined;
   this.#untitled?.();this.#untitled=undefined;
   for(const stop of this.#projectWatch.values())stop();
   this.#projectWatch.clear();
@@ -1303,7 +1306,7 @@ export class DiscordChannelService {
  }
 
  /** Posts a question with its card (discord-forms.ts). If Discord refuses it, the question still goes out as numbered text. */
- async #postAsk(connection:Connection,poster:DiscordPoster,{channelId,guild,guildId,runId,question,fallback,key=runId,live}:{channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;fallback:string;/** Once per key: the run (the question it ended on) or a question asked while it goes on. */key?:string;live?:boolean}){
+ async #postAsk(connection:Connection,poster:DiscordPoster,{channelId,guild,guildId,runId,question,fallback,key=runId,live,source}:{channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;fallback:string;/** Once per key: the run (the question it ended on) or a question asked while it goes on. */key?:string;live?:boolean;/** Where a confirmation card comes from, shown small on it. */source?:string|undefined}){
   // Once per run: the live view, a slash command and #followAsk may all see the same question.
   if(this.#askPosted.has(key))return;
   this.#askPosted.add(key);
@@ -1314,7 +1317,7 @@ export class DiscordChannelService {
   const requester=who?.requester?.kind==='discord'&&who.requester.userId?{id:who.requester.userId,name:who.sender?.slice(0,100)??null}:null;
   try{
    const report=this.#reportRuns.get(runId);
-   await this.forms.post({channelId,guild,guildId,runId,question,requester,...live?{live:true,askId:key}:{},...report?{sessionId:report.sessionId}:{},send:body=>poster.send(channelId,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>)});
+   await this.forms.post({channelId,guild,guildId,runId,question,requester,...live?{live:true,askId:key}:{},...report?{sessionId:report.sessionId}:{},...source?{source}:{},send:body=>poster.send(channelId,JSON.parse(redact(JSON.stringify(body))) as Record<string,unknown>)});
   }catch{
    if(connection.controller.signal.aborted)return;
    this.#report('Discord에 선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');
@@ -2232,7 +2235,7 @@ export class DiscordChannelService {
   const info=response?.ok?ChannelInfo.safeParse(await response.json().catch(()=>undefined)):undefined;
   if(response&&!response.ok)await response.body?.cancel().catch(()=>undefined);
   const poster=this.#poster(connection);
-  await this.#lane(connection,channelId).run(()=>this.#postAsk(connection,poster,{channelId,guild:!!(info?.success&&info.data.guild_id),guildId:info?.success?info.data.guild_id:undefined,runId:item.runId,question:item.ask,fallback:item.question??item.ask.question,key,live:true}));
+  await this.#lane(connection,channelId).run(()=>this.#postAsk(connection,poster,{channelId,guild:!!(info?.success&&info.data.guild_id),guildId:info?.success?info.data.guild_id:undefined,runId:item.runId,question:item.ask,fallback:item.question??item.ask.question,key,live:true,source:item.source}));
  }
  async #followAsk(item:NativeAskedRun){
   // A conversation this channel no longer talks to (`/new` archived it) is left out: a click would answer the channel's current one.

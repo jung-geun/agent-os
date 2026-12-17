@@ -226,3 +226,12 @@ export function closedMessage(question:NativeQuestion,note:string,secret=false){
  const head=secret?{title:'🔒 비공개 질문',lead:''}:cardHead('❓',question.question);
  return {content:'',allowed_mentions:{parse:[]},embeds:[{title:head.title,description:joinDescription(head.lead,shown),color:colors.closed}],components:[]};
 }
+/**
+ * A card with the line saying where it comes from (a confirmation card's conversation, sub-agent and run id): small, at the top of its
+ * embed (the embed author). Cards without an embed, or without a source, stay as they are.
+ */
+export function withSource<T extends Record<string,unknown>>(body:T,source:string|undefined):T{
+ const embeds=body.embeds as Record<string,unknown>[]|undefined;
+ if(!source||!embeds?.length)return body;
+ return {...body,embeds:[{...embeds[0],author:{name:clipTo('📍 '+oneLine(source),256)}},...embeds.slice(1)]};
+}

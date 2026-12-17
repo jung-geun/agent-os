@@ -1,4 +1,5 @@
 import {nativeTerminalStates,type NativeRun,type NativeSessionSummary} from '@agent-os/contracts/native-agent';
+import {newRunStatus,runSummaryLine,type RunStatus} from '@agent-os/contracts/native-run-status';
 import {attemptLabel,formatElapsed,isLiveState,plainText,toolLabel} from './agent-chat-model.ts';
 import type {RunView} from './task-console-model.ts';
 
@@ -117,4 +118,21 @@ export function taskWorktree(view:RunView):{text:string;title:string;state:strin
  const commits=info.commits.length?info.commits.map(commit=>commit.sha.slice(0,8)+' '+commit.subject).join('\n')+'\n\n':'';
  const diff=info.stat!==undefined||info.patch!==undefined?commits+(info.stat?info.stat+'\n\n':'')+(info.patch??''):'';
  return {text,title:(info.mode==='git'?'브랜치 '+info.branch+' · ':'')+info.dir+' (원본 '+info.repo+')',state:info.state,diff,truncated:info.truncated===true};
+}
+
+/**
+ * A sub-agent's status folded from its run row and what its events said it works with (native-run-status.ts, the shape the main
+ * run's status line uses): the words every surface shares come from runSummaryLine.
+ */
+export function taskStatus(view:RunView):RunStatus{
+ const status=newRunStatus(),{run,attempt}=view;
+ status.model=attempt?.model??run.model??null;
+ status.effort=attempt?.effort??null;
+ status.turns=run.turns;status.tokens=run.totalTokens;
+ return status;
+}
+/** "effort high · 턴 7 · 토큰 3.8M · 2분 3초" (the model is printed beside it); '' while nothing is known. */
+export function taskStats(view:RunView,nowMs:number,model=false):string{
+ const {run}=view,start=Date.parse(run.startedAt??run.createdAt),end=run.finishedAt?Date.parse(run.finishedAt):nowMs;
+ return runSummaryLine(taskStatus(view),{model,elapsedMs:Number.isFinite(start)&&Number.isFinite(end)?Math.max(0,end-start):null});
 }

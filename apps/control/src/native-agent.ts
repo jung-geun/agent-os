@@ -15,7 +15,7 @@ import {compactAt,compactedView,compactRetryAfter,estimateContext,planCut,transc
 import {compactionEntries,compactionFailure,compactionRecord,compactionSkipped,compactionUsageLine,compactStored,failureReason,manualCut,ownerTime,requestSummary,summaryInput} from './native-compaction-log.ts';
 import {compactionLogText,compactionResultText,isCompactLog} from '@agent-os/contracts/native-compaction';
 import type {PrivateStore} from './config.ts';
-import type {NativeAskClosed,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
+import type {NativeAskAnswered,NativeAskClosed,NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeResumeChoice,NativeResumeSwitch,NativeTitled,NativeCompletion as Completion} from './native-channel.ts';
 import {nativeEnvironment} from './native-environment.ts';
 import {LoopGuard} from './native-loop-guard.ts';
 import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
@@ -61,7 +61,7 @@ import {readInterimSettings} from './interim-messages.ts';
 import {ChannelMirror,type NativeOutsideMessage} from './native-channel-mirror.ts';
 import {modeBlockedReason,modeCall,modeCommandText,modeConfirmText,modeHiddenTools,modeRefusedReason,readDefaultPermissionMode,storedPermissionMode} from './native-permission-mode.ts';
 import {renameTool} from './native-title-tool.ts';
-import {askUserText,askWaitLimits,readAskWaitMinutes,waitsInRun} from './native-ask.ts';
+import {answeredAnswerNote,answererName,answerSummary,askUserText,askWaitLimits,readAskWaitMinutes,waitsInRun} from './native-ask.ts';
 import {NativeResume,ResumeAgentInput,resumeAgentDescription,type ResumeHost} from './native-resume.ts';
 import {looksLikeSessionId,NativeResumeRequest} from '@agent-os/contracts/native-resume';
 import {ChildEngine,type CliAgentId} from '@agent-os/contracts/cli-agents';
@@ -74,7 +74,7 @@ import {permissionCardChoices,toolRuleText,type ToolRuleScope} from '@agent-os/c
 import {ProjectWake,type WorkerResult} from './project-wake.ts';
 import {archiveProjectUsage} from './project-usage.ts';
 import type {ForwardedSteer,NativeGenerationHooks} from './control-generation.ts';
-import {AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,interruptedNote,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
+import {AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,confirmCardLine,interruptedNote,isConfirmCard,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
 
 /** Budgets are per run: a main run and each child have their own, and a child never inherits spawn rights. */
 /**
@@ -591,10 +591,24 @@ export class NativeAgentService implements NativeChannelGateway {
   */
  private async restoreQuestions(runIds?:readonly string[],why='Control가 재시작되어 이 확인은 더 이상 쓰이지 않습니다'){
   const since=new Date(Date.now()-asyncLimits.questionTtlMs).toISOString();
-  // All of them at start; later only those of the runs named (a run another generation ended, a card a late answer names).
-  const rows=runIds?runIds.length?await this.db.sql`SELECT e.run_id,e.session_id,e.payload,e.created_at,r.state,r.role,r.parent_run_id FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.run_id IN ${this.db.sql([...new Set(runIds)])} AND e.type='run.question' AND e.created_at>=${since} ORDER BY e.seq`:[]
+  const select=async(askIds:readonly string[]|null)=>askIds
+   ?await this.db.sql`SELECT e.run_id,e.session_id,e.payload,e.created_at,r.state,r.role,r.parent_run_id FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.type='run.question' AND e.created_at>=${since} AND json_extract(e.payload,'$.askId') IN ${this.db.sql([...askIds])} ORDER BY e.seq`
    :await this.db.sql`SELECT e.run_id,e.session_id,e.payload,e.created_at,r.state,r.role,r.parent_run_id FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.type='run.question' AND e.created_at>=${since} ORDER BY e.seq`;
-  const open=new Map<string,{runId:string;sessionId:string;parentId:string|null;role:NativeRole;state:string;toolCallId:string;question:Question;askedAt:number}>(),closed=new Map<string,{runId:string;sessionId:string;toolCallId:string;question:Question;askedAt:number;note:string}>();
+  // All of them at start; later only the questions of the runs named (a run another generation ended, a card a late answer names):
+  // those journaled under them and the cards they asked. A sub-agent's confirmation card is journaled under its conversation's run
+  // (askerRunId names the sub-agent; older cards: the run of their `safety.taint_confirm` asked event), so a sub-agent that ended
+  // elsewhere used to leave its cards open.
+  let rows:Record<string,unknown>[];
+  if(runIds){
+   const ids=[...new Set(runIds)];
+   if(!ids.length)return;
+   const found=await this.db.sql`SELECT DISTINCT json_extract(payload,'$.askId') AS ask_id FROM native_events WHERE created_at>=${since} AND ((type='run.question' AND (run_id IN ${this.db.sql(ids)} OR json_extract(payload,'$.askerRunId') IN ${this.db.sql(ids)})) OR (type='safety.taint_confirm' AND run_id IN ${this.db.sql(ids)}))`;
+   const askIds=found.map(row=>row.ask_id).filter((id):id is string=>typeof id==='string'&&id.length>0);
+   if(!askIds.length)return;
+   rows=await select(askIds);
+  }else rows=await select(null);
+  type Item={runId:string;sessionId:string;parentId:string|null;role:NativeRole;state:string;toolCallId:string;question:Question;askedAt:number;asker:string|null;source?:string};
+  const open=new Map<string,Item>(),closed=new Map<string,Item&{note:string}>();
   for(const row of rows){
    let payload:Record<string,unknown>;
    try{payload=(typeof row.payload==='string'?JSON.parse(row.payload):row.payload) as Record<string,unknown>;}catch{continue;}
@@ -602,28 +616,44 @@ export class NativeAgentService implements NativeChannelGateway {
    if(!askId)continue;
    if(payload.state==='asked'){
     const question=NativeQuestion.safeParse(payload.ask);
-    if(question.success&&typeof payload.toolCallId==='string')open.set(askId,{runId:String(row.run_id),sessionId:String(row.session_id),parentId:nullable(row.parent_run_id),role:NativeRole.parse(row.role),state:String(row.state),toolCallId:payload.toolCallId,question:question.data,askedAt:Date.parse(iso(row.created_at))});
+    if(question.success&&typeof payload.toolCallId==='string')open.set(askId,{runId:String(row.run_id),sessionId:String(row.session_id),parentId:nullable(row.parent_run_id),role:NativeRole.parse(row.role),state:String(row.state),toolCallId:payload.toolCallId,question:question.data,askedAt:Date.parse(iso(row.created_at)),asker:typeof payload.askerRunId==='string'?payload.askerRunId:null,...typeof payload.source==='string'?{source:payload.source}:{}});
    }else if(payload.state==='answered'){open.delete(askId);closed.delete(askId);}
    else if(payload.state==='closed'){const item=open.get(askId);open.delete(askId);if(item)closed.set(askId,{...item,note:typeof payload.note==='string'&&payload.note?payload.note:'⏹ 작업이 끝나 더 이상 필요 없음'});}
   }
+  // The run whose call waits for each open confirmation card, and how it stands now.
+  const cards=[...open.entries()].filter(([,item])=>isConfirmCard(item.question));
+  const unnamed=cards.filter(([,item])=>!item.asker).map(([id])=>id);
+  if(unnamed.length)for(const row of await this.db.sql`SELECT run_id,json_extract(payload,'$.askId') AS ask_id FROM native_events WHERE type='safety.taint_confirm' AND json_extract(payload,'$.state')='asked' AND json_extract(payload,'$.askId') IN ${this.db.sql(unnamed)}`){const item=open.get(String(row.ask_id));if(item&&!item.asker)item.asker=String(row.run_id);}
+  const askers=[...new Set(cards.flatMap(([,item])=>item.asker?[item.asker]:[]))],askerState=new Map<string,string>();
+  if(askers.length)for(const row of await this.db.sql`SELECT id,state FROM native_runs WHERE id IN ${this.db.sql(askers)}`)askerState.set(String(row.id),String(row.state));
+  const ended=(state:string|undefined)=>state!==undefined&&nativeTerminalStates.includes(state as NativeRunState);
+  // A card is answered in its conversation (the main session), also one journaled in a sub-session (a worker whose run had ended).
+  const placed=async(item:Item)=>{
+   const conversation=await this.mainSession(item.sessionId).catch(()=>item.sessionId);
+   return {conversation,extra:{...conversation!==item.sessionId?{home:{id:item.runId,sessionId:item.sessionId,parentId:item.parentId,role:item.role}}:{},...item.asker?{askerRunId:item.asker}:{},...item.source?{source:item.source}:{}}};
+  };
   // Closed before this start (or in another generation): memory forgot them, so a late answer to such a card went into the
   // conversation as an ordinary message. Put back as closed, it is refused again (matchClosed, "이미 끝난 작업입니다"), and a chat
   // channel that still shows its buttons closes it when it connects (onAskClosed replays recent closings).
   for(const [id,item] of closed){
-   if(this.questions.get(item.sessionId,id))continue;
-   const ask=this.questions.restore({id,runId:item.runId,sessionId:item.sessionId,toolCallId:item.toolCallId,question:item.question,askedAt:item.askedAt,state:'waiting',requester:null});
+   const {conversation,extra}=await placed(item);
+   if(this.questions.get(conversation,id))continue;
+   const ask=this.questions.restore({id,runId:item.runId,sessionId:conversation,toolCallId:item.toolCallId,question:item.question,askedAt:item.askedAt,state:'waiting',requester:null,...extra});
    this.questions.close(ask,item.note);
-   this.rememberClosed({askId:id,runId:item.runId,sessionId:item.sessionId,note:item.note});
+   this.rememberClosed({askId:id,runId:item.runId,sessionId:conversation,note:item.note});
   }
   for(const [id,item] of open){
-   if(!nativeTerminalStates.includes(item.state as NativeRunState)||this.questions.get(item.sessionId,id))continue;
-   const base={id,runId:item.runId,sessionId:item.sessionId,toolCallId:item.toolCallId,question:item.question,askedAt:item.askedAt,state:'waiting' as const};
-   if(permissionCardChoices(item.question)||item.question.call){
+   const {conversation,extra}=await placed(item);
+   if(this.questions.get(conversation,id))continue;
+   const base={id,runId:item.runId,sessionId:conversation,toolCallId:item.toolCallId,question:item.question,askedAt:item.askedAt,state:'waiting' as const,...extra};
+   if(isConfirmCard(item.question)){
+    // Its call is gone once the run it is journaled under or the run that asked it has ended.
+    if(!ended(item.state)&&!ended(item.asker?askerState.get(item.asker):undefined))continue;
     const ask=this.questions.restore({...base,requester:null});
     await this.closeAsk({id:item.runId,sessionId:item.sessionId,parentId:item.parentId,role:item.role},ask,endedNote(why||undefined));
     continue;
    }
-   if(item.role!=='main')continue;
+   if(!ended(item.state)||item.role!=='main')continue;
    this.questions.restore({...base,requester:await this.continuedRequester(item.sessionId,item.runId).catch(()=>null)});
   }
  }
@@ -1078,6 +1108,9 @@ export class NativeAgentService implements NativeChannelGateway {
   // A guest's message is never a command (docs/guest-safety.md §2: they only talk).
   const command=held||pictures.length||requester&&'guest' in requester&&requester.guest?null:parseNativeCommand(message);
   if(command)return this.command(sessionId,message,key,command,who??null);
+  // An answer to a tool confirmation card goes to the call waiting for it, or is refused: never a message of the conversation.
+  const card=held?null:await this.routeCardAnswer(sessionId,message,key,who??null,sender);
+  if(card){await discard();return card;}
   // A late answer to a card that closed with its run (or ran out of time) starts nothing: the work it asked about is over.
   await this.refuseLateAnswer(sessionId,message);
   const blocker=await this.blocker(sessionId),binding=await this.binding(sessionId);
@@ -1127,12 +1160,12 @@ export class NativeAgentService implements NativeChannelGateway {
    if(!accepted.created){await discard();return NativeAccepted.parse({runId:accepted.runId,state:accepted.state,position:0,merged:true});}
    // Journaled like a steered message (the conversation shows it, a repeated key finds it); its pictures were bound to the run in mergeQueued.
    await this.emit({id:accepted.runId,sessionId,parentId:null,role:'main'},'run.merged',{text:message,key,hash,previousHash:accepted.previousHash,...pictures.length?{attachments:pictures}:{},...sender?{sender}:{},...origin?{origin}:{},...who?{requester:who}:{}});
-   const answer=await this.takeAnswer(sessionId,message,who??null,null);
+   const answer=await this.takeAnswer(sessionId,message,who??null,null,sender);
    if(answer.note)this.answerNotes.set(accepted.runId,(this.answerNotes.get(accepted.runId)??'')+answer.note);
    return NativeAccepted.parse({runId:accepted.runId,state:accepted.state,position:accepted.position,merged:true});
   }
   // A message that answers an open question starts the next run with a note saying which question it answers.
-  if(accepted.created){const answer=await this.takeAnswer(sessionId,message,who??null,null);const note=(answer.note??'')+(held?heldRunNote:'');if(note)this.answerNotes.set(accepted.runId,note);}
+  if(accepted.created){const answer=await this.takeAnswer(sessionId,message,who??null,null,sender);const note=(answer.note??'')+(held?heldRunNote:'');if(note)this.answerNotes.set(accepted.runId,note);}
   // The pictures are bound before the run can start, so it never starts without them; a repeated request keeps the first one's.
   if(accepted.created)await this.attachments.bindRun(accepted.runId,pictures);
   else await discard();
@@ -1232,7 +1265,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // A non-manager's words are now part of this run: from here on it may no longer change AgentOS settings (native-requester.ts).
   if(!wasManager(requester))live.tainted??={by:requester};
   // The answer to a question that did not wait: said as such, or handed to the ask_wait call waiting for it (native-async.ts).
-  const answer=await this.takeAnswer(sessionId,message,requester,live.id);
+  const answer=await this.takeAnswer(sessionId,message,requester,live.id,sender);
   if(live.agent){
    const seen=live.seesImages===true&&pictures.length>0;
    if(!answer.taken){live.agent.steer({role:'user',content:[{type:'text',text:answer.text+attachmentNote(this.attachments,pictures,seen)},...seen?await this.images(pictures):[]],timestamp:Date.now()});live.attention.fire();}
@@ -1249,16 +1282,18 @@ export class NativeAgentService implements NativeChannelGateway {
   * waiting for it (`taken`: then nothing more is put into the run); for the next run it gives the note that run reads with it. Someone who may
   * not answer the question (see mayAnswer) is told so, and the question keeps waiting. Messages answering nothing pass unchanged.
   */
- private async takeAnswer(sessionId:string,message:string,requester:NativeRequester|null,into:string|null):Promise<{text:string;taken:boolean;note:string}>{
+ private async takeAnswer(sessionId:string,message:string,requester:NativeRequester|null,into:string|null,sender?:string):Promise<{text:string;taken:boolean;note:string}>{
   const ask=this.questions.match(sessionId,message);
   if(!ask)return {text:message,taken:false,note:''};
-  const asker={id:ask.runId,sessionId:ask.sessionId,parentId:null,role:'main' as const};
+  const asker=ask.home??{id:ask.runId,sessionId:ask.sessionId,parentId:null,role:'main' as const};
   if(!mayAnswer(ask,requester)){
    await this.emit(asker,'run.question',{askId:ask.id,state:'refused',...requester?{by:requester}:{}}).catch(error=>this.options.onError?.(error));
    return {text:message+refusedNote(ask),taken:false,note:refusedNote(ask)};
   }
   const taken=this.questions.answer(ask,message);
-  await this.emit(asker,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{}}).catch(error=>this.options.onError?.(error));
+  const chosen=answerSummary(message),by=ask.answeredBy=answererName(message,requester,sender);
+  await this.emit(asker,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{},answer:chosen,answeredBy:by}).catch(error=>this.options.onError?.(error));
+  this.tellAskAnswered({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,answer:chosen,by});
   return {text:answerNote(ask,message,ask.runId===into),taken,note:'\n\n[AgentOS] 이 메시지는 질문 '+ask.id+'(이전 실행에서 보낸 질문: "'+preview(ask.question.question.replace(/\s+/g,' '),200)+'")에 대한 답입니다. 그 질문을 보낸 뒤 하던 일을 확인하고 이 답에 따라 이어서 진행하세요.'};
  }
 
@@ -1741,6 +1776,11 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** The owning side of forwardSteer: into this generation's working run only, never queued here (null when no run took it). */
  async steerForwarded(input:ForwardedSteer):Promise<NativeAccepted|null>{
+  // A confirmation card this generation holds: its waiting call takes the answer (a refusal goes back as the error it is).
+  if(answeredQuestion(input.message)&&this.questions.matchAny([input.sessionId],input.message)){
+   const card=await this.routeCardAnswer(input.sessionId,input.message,input.key,readRequester(input.requester),input.sender,true);
+   if(card)return card;
+  }
   const pictures=await Promise.all(input.attachmentIds.map(async id=>(await this.attachments.read(id)).item));
   const origin=input.origin===undefined?undefined:NativeOrigin.safeParse(input.origin);
   const steered=await this.steer(input.sessionId,input.message,input.key,createHash('sha256').update(input.message).digest('hex'),pictures,input.sender,origin?.success?origin.data:undefined,readRequester(input.requester));
@@ -1811,9 +1851,13 @@ export class NativeAgentService implements NativeChannelGateway {
    for(const id of parent?[event.sessionId,parent]:[event.sessionId])for(const listener of this.listeners.get(id)??[]){try{listener(event);}catch(error){this.options.onError?.(error);}}
    const payload=event.payload as Record<string,unknown>,run={id:event.runId,sessionId:event.sessionId};
    if(event.type==='run.question'&&payload.state==='closed'&&typeof payload.askId==='string')this.tellAskClosed({askId:payload.askId,runId:event.runId,sessionId:event.sessionId,note:typeof payload.note==='string'?payload.note:'⏹ 작업이 끝나 더 이상 필요 없음'});
+   // Answered there (its call took it): the cards here show who chose what and lose their buttons.
+   if(event.type==='run.question'&&payload.state==='answered'&&typeof payload.askId==='string')this.tellAskAnswered({askId:payload.askId,runId:event.runId,sessionId:event.sessionId,answer:typeof payload.answer==='string'?payload.answer:'',by:typeof payload.answeredBy==='string'?payload.answeredBy:'소유자'});
    if(event.type==='run.question'&&payload.state==='asked'&&typeof payload.askId==='string'&&this.askedListeners.size){
     const ask=NativeQuestion.safeParse(payload.ask);
-    if(ask.success)await this.announceAsk(run,ask.data,questionText(ask.data),payload.askId).catch(error=>this.options.onError?.(error));
+    // A confirmation card is shown where its conversation is (a worker's card may be journaled in its sub-session).
+    const where=ask.success&&isConfirmCard(ask.data)?{id:event.runId,sessionId:await this.mainSession(event.sessionId).catch(()=>event.sessionId)}:run;
+    if(ask.success)await this.announceAsk(where,ask.data,questionText(ask.data),payload.askId,typeof payload.source==='string'?payload.source:undefined).catch(error=>this.options.onError?.(error));
    }
    if(event.type==='run.finished'){
     await this.wakeForeign(event.runId).catch(error=>this.options.onError?.(error));
@@ -1973,9 +2017,9 @@ export class NativeAgentService implements NativeChannelGateway {
   if(lost.length)this.projectWake.lost(lost);
  }
  /** Tells the channels which conversation a run that ended on a question belongs to, so the one it is bound to can show the choices. */
- private async announceAsk(run:{id:string;sessionId:string},ask:Question,question:string|null,askId?:string){
+ private async announceAsk(run:{id:string;sessionId:string},ask:Question,question:string|null,askId?:string,source?:string){
   const [session]=await this.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${run.sessionId}`;
-  const item:NativeAskedRun={runId:run.id,sessionId:run.sessionId,channel:nullable(session?.channel)===null?null:String(session!.channel),externalRef:nullable(session?.external_ref)===null?null:String(session!.external_ref),ask,question,...askId?{askId}:{}};
+  const item:NativeAskedRun={runId:run.id,sessionId:run.sessionId,channel:nullable(session?.channel)===null?null:String(session!.channel),externalRef:nullable(session?.external_ref)===null?null:String(session!.external_ref),ask,question,...askId?{askId}:{},...source?{source}:{}};
   for(const listener of this.askedListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}
  }
  /** Who a run works for and the name they wrote under (see NativeChannelGateway.requesterOf). */
@@ -2016,6 +2060,8 @@ export class NativeAgentService implements NativeChannelGateway {
   const done=await this.db.sql`UPDATE native_runs SET state=${outcome.state},final_text=${outcome.finalText},error_code=${outcome.errorCode},error_message=${outcome.errorMessage},total_tokens=${outcome.tokens},turns=${outcome.turns},finished_at=${new Date().toISOString()} WHERE id=${run.id} AND state IN ('queued','running') RETURNING id`;
   if(!done.length)return;
   this.queuedRequesters.delete(run.id);this.answerNotes.delete(run.id);this.heldRuns.delete(run.id);
+  // Confirmation cards a call of this run still waits for (a sub-agent's are journaled under its conversation's run): the call is gone.
+  for(const ask of this.questions.waitingAsker(run.id))await this.closeAsk(run,ask,endedNote(outcome.state==='cancelled'?'취소됨':outcome.errorMessage??undefined));
   publishAutomationEvent('run.finished',{runId:run.id,sessionId:run.sessionId,parentRunId:run.parentId,role:run.role,channel:null,state:outcome.state,excerpt:preview(outcome.finalText??outcome.errorMessage??'',500)});
   await this.emit(run,'run.finished',{state:outcome.state,...outcome.errorCode?{errorCode:outcome.errorCode}:{},...outcome.errorMessage?{errorMessage:outcome.errorMessage,...providerErrorDetail(outcome.errorMessage)}:{},totalTokens:outcome.tokens,turns:outcome.turns,...outcome.question?{question:outcome.question}:{},...outcome.ask?{ask:outcome.ask}:{}}).catch(error=>this.options.onError?.(error));
   for(const wake of [...this.waiters.get(run.id)??[]])wake({state:outcome.state,finalText:outcome.finalText,errorMessage:outcome.errorMessage,question:outcome.question,ask:outcome.ask??null});
@@ -2629,16 +2675,24 @@ export class NativeAgentService implements NativeChannelGateway {
   // 한 번 허용 approves this call only; 항상 허용 adds a rule as well (guardCall); a typed answer refuses with its reason.
   // The card shows the call itself (tool and input, secrets hidden); the approval is still for the real call.
   const question=confirmQuestion(text,toolCallId,offer,call);
-  const added=this.questions.add({runId:root.id,sessionId:root.sessionId,toolCallId,question,requester:root.requester??null});
+  // The card is the conversation's (its answers come there), also when the run it is journaled under is a project's worker whose
+  // orchestrator run has ended (step O2: rootRun stops at the worker). It names the run whose call waits (askerRunId) and where it
+  // comes from (source); it closes with that run.
+  const conversation=root.role==='main'?root.sessionId:await this.mainSession(root.sessionId).catch(()=>root.sessionId);
+  const source=await this.cardSource(run,conversation).catch(()=>'');
+  const home={id:root.id,sessionId:root.sessionId,parentId:root.parentId,role:root.role};
+  const added=this.questions.add({runId:root.id,sessionId:conversation,toolCallId,question,requester:root.requester??null,askerRunId:run.id,home,...source?{source}:{}});
   if(!added)return {state:'timeout'};
   const {ask,created}=added;
   if(created){
-   await this.emit(root,'run.question',{askId:ask.id,state:'asked',toolCallId,ask:question});
-   void this.announceAsk(root,question,questionText(question),ask.id).catch(error=>this.options.onError?.(error));
+   await this.emit(root,'run.question',{askId:ask.id,state:'asked',toolCallId,ask:question,askerRunId:run.id,...source?{source}:{}});
+   void this.announceAsk({id:root.id,sessionId:conversation},question,questionText(question),ask.id,source||undefined).catch(error=>this.options.onError?.(error));
   }
   await this.emit(run,'safety.taint_confirm',{state:'asked',tool,askId:ask.id,...mode?{mode}:{},sources:[...new Set(run.taint?.untrustedSeen.map(item=>item.source)??[])].slice(0,5)}).catch(error=>this.options.onError?.(error));
-  // The wait ends with the run (cancelled, failed, out of time) as well as with the answer: a card must not outlive its call.
-  const ending=[run.controller.signal,root.controller.signal,...[run.asksDone?.signal,root.asksDone?.signal].filter((signal):signal is AbortSignal=>!!signal)];
+  // The wait ends with the run that asked (cancelled, failed, out of time) as well as with the answer: a card must not outlive its call.
+  // Not with the conversation's run finishing: a sub-agent ends with it anyway (cancelled), and a project's worker goes on after it
+  // (step O2), so its call still waits; /stop of the conversation's run still ends it.
+  const ending=[run.controller.signal,root.controller.signal,...[run.asksDone?.signal].filter((signal):signal is AbortSignal=>!!signal)];
   const answered=await this.questions.wait([ask],this.options.taintConfirmMs??asyncLimits.maxWaitMs,AbortSignal.any(ending));
   const choice=answered.length?confirmAnswer(ask.answer,offer?.scopes??[]):undefined;
   const state=!choice?'timeout':choice.choice==='refuse'?'refused':choice.choice==='abort'?'aborted':'approved';
@@ -2669,8 +2723,97 @@ export class NativeAgentService implements NativeChannelGateway {
   */
  private async closeAsk(asker:{id:string;sessionId:string;parentId:string|null;role:NativeRole},ask:AsyncAsk,note:string){
   if(!this.questions.close(ask,note))return;
-  await this.emit(asker,'run.question',{askId:ask.id,state:'closed',toolCallId:ask.toolCallId,note}).catch(error=>this.options.onError?.(error));
-  this.tellAskClosed({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,note});
+  // Journaled where the card is (a confirmation card under its conversation's run), whoever closes it.
+  const home=ask.home??asker;
+  await this.emit(home,'run.question',{askId:ask.id,state:'closed',toolCallId:ask.toolCallId,note}).catch(error=>this.options.onError?.(error));
+  this.tellAskClosed({askId:ask.id,runId:home.id,sessionId:ask.sessionId,note});
+ }
+ /** Channels told when a question is answered anywhere (see onAskAnswered). */
+ private readonly askAnsweredListeners=new Set<(item:NativeAskAnswered)=>void>();
+ private tellAskAnswered(item:NativeAskAnswered){for(const listener of this.askAnsweredListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}}
+ /**
+  * A chat channel turns its cards of a question answered anywhere else (the web console, the CLI, another chat channel) into the
+  * answer and drops their buttons (NativeChannelGateway.onAskAnswered); the card clicked in the channel itself is already shown so.
+  */
+ onAskAnswered(listener:(item:NativeAskAnswered)=>void){
+  this.askAnsweredListeners.add(listener);
+  return ()=>{this.askAnsweredListeners.delete(listener);};
+ }
+ /** One line saying where a confirmation card comes from: its conversation, and the sub-agent (title, run id) or the run that asked. */
+ private async cardSource(run:ActiveRun,conversation:string):Promise<string>{
+  const ids=[...new Set([conversation,run.sessionId])];
+  const rows=await this.db.sql`SELECT id,title FROM native_sessions WHERE id IN ${this.db.sql(ids)}`;
+  const title=(id:string)=>preview(String(rows.find(row=>String(row.id)===id)?.title??'').replace(/\s+/g,' ').trim(),60);
+  return ['대화 「'+(title(conversation)||'제목 없음')+'」',run.role==='main'?'실행 '+run.id.slice(0,8):'하위 에이전트 「'+(title(run.sessionId)||'하위 에이전트')+'」 '+run.id.slice(0,8)].join(' · ');
+ }
+ /**
+  * An answer to a tool confirmation card ("질문: [안전 확인 …] …") never becomes a message of the conversation (it used to fill the
+  * queue with "한 번 허용"s for calls long gone): it goes straight to the call waiting for it, whichever run of the conversation works
+  * now, or it is refused – 409 question_closed when the card closed or its call is gone (the run that asked ended), 409
+  * question_answered when it was answered already (the same request again is that answer). A card another live generation holds is
+  * forwarded there. Null for anything else.
+  */
+ private async routeCardAnswer(sessionId:string,message:string,key:string,requester:NativeRequester|null,sender?:string,forwarded=false):Promise<NativeAccepted|null>{
+  const named=answeredQuestion(message);
+  if(!named)return null;
+  let ask=this.questions.matchAny([sessionId],message);
+  if(ask&&!isConfirmCard(ask.question))return null;
+  if(!ask){
+   if(!confirmCardLine.test(named)||forwarded)return null;
+   const held=await this.cardInJournal(sessionId,named);
+   if(held.state==='elsewhere'){
+    const accepted=await this.options.generation!.forwardSteer(held.owner,{sessionId,message,key,attachmentIds:[],...sender?{sender}:{},...requester?{requester}:{}}).catch(error=>{this.options.onError?.(error);return null;});
+    if(accepted)return NativeAccepted.parse(accepted);
+    throw new AppError('question_closed',closedAnswerNote,409);
+   }
+   if(held.state==='answered')throw new AppError('question_answered',answeredAnswerNote,409);
+   // Put back closed by cardInJournal (or never known): refused like any closed card.
+   ask=this.questions.matchAny([sessionId],message);
+   if(!ask||ask.state==='waiting')throw new AppError('question_closed',closedAnswerNote,409);
+  }
+  const askerId=ask.askerRunId??ask.runId,home=ask.home??{id:ask.runId,sessionId:ask.sessionId,parentId:null,role:'main' as const};
+  if(ask.state==='answered'){
+   if(ask.answerKey===key){const [row]=await this.db.sql`SELECT state FROM native_runs WHERE id=${askerId}`;return NativeAccepted.parse({runId:askerId,state:row?NativeRun.shape.state.parse(row.state):'running',position:0,steered:true});}
+   throw new AppError('question_answered',answeredAnswerNote,409);
+  }
+  if(ask.state==='closed')throw new AppError('question_closed',closedAnswerNote,409);
+  // Waiting, but nothing waits for it any more here (the run that asked ended without closing it): closed now, so every card says so.
+  if(!ask.waiters.size&&!this.active.has(askerId)){
+   await this.closeAsk(home,ask,endedNote());
+   throw new AppError('question_closed',closedAnswerNote,409);
+  }
+  if(!mayAnswer(ask,requester)){
+   await this.emit(home,'run.question',{askId:ask.id,state:'refused',...requester?{by:requester}:{}}).catch(error=>this.options.onError?.(error));
+   throw new AppError('forbidden','이 확인 카드에는 이 작업을 요청한 사람(또는 소유자)만 답할 수 있습니다.',403);
+  }
+  this.questions.answer(ask,message);ask.answerKey=key;
+  const chosen=answerSummary(message),by=ask.answeredBy=answererName(message,requester,sender);
+  await this.emit(home,'run.question',{askId:ask.id,state:'answered',delivered:'run',intoRunId:askerId,answer:chosen,answeredBy:by}).catch(error=>this.options.onError?.(error));
+  this.tellAskAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:chosen,by});
+  return NativeAccepted.parse({runId:askerId,state:'running',position:0,steered:true});
+ }
+ /**
+  * A confirmation card this process does not hold, by its question line, as the journal tells (asked before a restart or by another
+  * generation, in the conversation or a sub-session of it): `elsewhere` while another live generation's run that asked it still works
+  * (its call may wait there), `answered` when it was answered, else `gone` – put back closed here (restoreQuestions), or unknown.
+  */
+ private async cardInJournal(sessionId:string,named:string):Promise<{state:'elsewhere';owner:string}|{state:'answered'|'gone'}>{
+  const since=new Date(Date.now()-asyncLimits.questionTtlMs).toISOString(),line=(text:string)=>text.replace(/\s+/g,' ').trim();
+  const asked=(await this.db.sql`SELECT e.run_id,json_extract(e.payload,'$.askId') AS ask_id,json_extract(e.payload,'$.ask.question') AS question,json_extract(e.payload,'$.askerRunId') AS asker FROM native_events e WHERE e.session_id IN (SELECT id FROM native_sessions WHERE id=${sessionId} OR parent_session_id=${sessionId}) AND e.type='run.question' AND json_extract(e.payload,'$.state')='asked' AND e.created_at>=${since}`)
+   .filter(row=>typeof row.question==='string'&&typeof row.ask_id==='string'&&(row.question.trim()===named.trim()||line(row.question)===line(named)));
+  if(!asked.length)return {state:'gone'};
+  const ids=asked.map(row=>String(row.ask_id));
+  const settled=new Map((await this.db.sql`SELECT json_extract(payload,'$.askId') AS ask_id,json_extract(payload,'$.state') AS state FROM native_events WHERE type='run.question' AND json_extract(payload,'$.askId') IN ${this.db.sql(ids)} AND json_extract(payload,'$.state') IN ('answered','closed')`).map(row=>[String(row.ask_id),String(row.state)]));
+  const open=asked.filter(row=>!settled.has(String(row.ask_id)));
+  const generation=this.options.generation;
+  if(generation&&open.length){
+   const runs=[...new Set(open.flatMap(row=>[String(row.run_id),...typeof row.asker==='string'?[row.asker]:[]]))],alive=await generation.alive();
+   const [live]=(await this.db.sql`SELECT owner_generation FROM native_runs WHERE id IN ${this.db.sql(runs)} AND state IN ('queued','running') AND owner_generation IS NOT NULL AND owner_generation<>${generation.id}`).filter(row=>alive.has(String(row.owner_generation)));
+   if(live)return {state:'elsewhere',owner:String(live.owner_generation)};
+  }
+  if(!open.length&&[...settled.values()].every(state=>state==='answered'))return {state:'answered'};
+  await this.restoreQuestions(asked.map(row=>String(row.run_id)),'').catch(error=>this.options.onError?.(error));
+  return {state:'gone'};
  }
  private tellAskClosed(item:NativeAskClosed){this.rememberClosed(item);for(const listener of this.askClosedListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}}
  /**
@@ -3619,7 +3762,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(asked&&run.role==='main'&&!failure&&!controller.signal.aborted)await this.saveTranscript(run.sessionId,kept());
   }
   catch(error){if(!controller.signal.aborted)failure??=error instanceof AppError?error:new AppError('internal_error','에이전트 실행 중 오류가 발생했습니다.',500);}
-  finally{run.closing=true;asksDone.abort(run.cancelled?'취소됨':failure?.message);cancelled.push(...jobs.close());this.questions.release(run.id);if(run.role!=='main')for(const ask of this.questions.waitingOf(run.id))await this.closeAsk(run,ask,endedNote(run.cancelled?'취소됨':failure?.message));clearTimeout(timer);clearInterval(digest);clearTimeout(deltaTimer);unsubscribe();await flush().catch(()=>undefined);if(failure)this.failover.keep(run,()=>({messages:kept(),queued:queuedOf(agent)}));}
+  finally{run.closing=true;asksDone.abort(run.cancelled?'취소됨':failure?.message);cancelled.push(...jobs.close());this.questions.release(run.id);if(run.role!=='main')for(const ask of this.questions.waitingOf(run.id))await this.closeAsk(run,ask,endedNote(run.cancelled?'취소됨':failure?.message));for(const ask of this.questions.waitingAsker(run.id))await this.closeAsk(run,ask,endedNote(run.cancelled?'취소됨':failure?.message));clearTimeout(timer);clearInterval(digest);clearTimeout(deltaTimer);unsubscribe();await flush().catch(()=>undefined);if(failure)this.failover.keep(run,()=>({messages:kept(),queued:queuedOf(agent)}));}
   const state:NativeRunState=run.cancelled?'cancelled':failure?'failed':controller.signal.aborted?'interrupted':'succeeded';
   // A finished answer says which questions still wait for an answer and which background jobs ended with the run.
   const waiting=state==='succeeded'&&run.role==='main'&&!asked?this.questions.open(run.sessionId):[];

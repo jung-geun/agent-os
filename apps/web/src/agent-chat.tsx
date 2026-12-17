@@ -15,6 +15,7 @@ import {subAgentTitle,subAgentViews,taskSummary,visibleSubsessions} from './agen
 import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
 import {ComposerControls} from './agent-chat-status.tsx';
 import {useRunUsage} from './agent-chat-run-status.tsx';
+import {modelLabel} from '@agent-os/contracts/native-run-status';
 import {ChatHeader} from './agent-chat-header.tsx';
 import {UsagesView} from './agent-chat-usages.tsx';
 import {AttachmentTray,useAttachments,useDropZone} from './agent-chat-attachments.tsx';
@@ -313,7 +314,7 @@ function SessionKindIcon({item}:{item:NativeSessionSummary}){
 /** One line per session: [state dot] title … type symbol. Everything else (origin, time, state words) is in the tooltip. */
 function SessionRow({item,sub,title,selectedId,nowMs,onPick}:{item:NativeSessionSummary;sub?:boolean;title?:string;selectedId:string|null;nowMs:number;onPick:(id:string|null)=>void}){
  const text=title??item.title,{label,tone}=threadState(item.lastState),dot=tone==='live'||tone==='bad'||tone==='warn';
- const tip=[text,item.channel==='discord'?originLabel(item.origin):'',label,relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
+ const tip=[text,item.channel==='discord'?originLabel(item.origin):'',item.parentSessionId!==null&&item.model?'모델 '+modelLabel(item.model):'',label,relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
  return <button type="button" className="chat-thread" data-sub={sub?'true':undefined} aria-current={item.id===selectedId} data-live={isLiveState(item.lastState)||undefined} title={tip} onClick={()=>onPick(item.id)}>
   {dot&&<i className="chat-state-dot" data-tone={tone} role="img" aria-label={label}/>}
   <span className="chat-thread-title">{text}</span>

@@ -464,6 +464,8 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 .chat-origin{flex:none;max-width:40%;padding:2px 8px;border-radius:999px;background:#eef0fb;color:#3c46b0;font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:help}
 /* what a sub-agent works with: model · effort · tier */
 .chat-thread-top .chat-thread-model{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#46596c}
+/* turns · tokens · time of a sub-agent: shortened on a narrow card */
+.chat-thread-top .chat-thread-stats,.chat-task-stats{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
 /* a side ("btw") answer above the composer: not part of the conversation */
 .chat-side{display:grid;gap:6px;max-height:min(320px,45vh);padding:8px 10px 10px 12px;border:1px solid #cfd8ea;border-left:3px solid #3c46b0;border-radius:10px;background:#f6f8fc;color:#1d2733}
 .chat-side>header{display:flex;align-items:center;gap:8px;min-width:0}

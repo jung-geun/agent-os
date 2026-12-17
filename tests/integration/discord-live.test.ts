@@ -301,6 +301,19 @@ describe('Discord thread names of child agents',()=>{
   agent.end('succeeded','끝');
  });
 
+ it('shows the child\'s effort, turns and tokens in the parent\'s child line and its own thread (the main run\'s 🧠 line)',async()=>{
+  await open(20);
+  const {as,thread}=await spawn('조사');
+  agent.emit('run.started',{model:'claude-opus-5-5',modelName:'Claude Opus 5.5',effort:'high'},as);
+  agent.emit('run.usage',{turns:7,totalTokens:3_800_000,contextTokens:10,contextWindow:100},as);
+  // The parent's view is redrawn on its own cadence (its next event or the tick); no extra edit is made for the child's usage.
+  agent.emit('tool.start',{toolCallId:'s2',name:'wait_agent',input:{}});
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('Claude Opus 5.5 · effort high · 턴 7 · 토큰 3.8M · ⚡ 진행 중')),'child line with the figures');
+  await until(()=>discord.in(thread.id).some(message=>message.content.includes('🧠 Claude Opus 5.5 · effort high · 턴 7 · 토큰 3.8M')),'🧠 line in the thread');
+  agent.emit('run.finished',{state:'succeeded'},as);
+  agent.end('succeeded','끝');
+ });
+
  it('reports a refused rename once and still answers',async()=>{
   await open(20);
   const {as,thread}=await spawn('정리');

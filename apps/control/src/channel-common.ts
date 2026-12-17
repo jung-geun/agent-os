@@ -12,7 +12,7 @@ import type {IncomingAttachment} from './native-attachments.ts';
 import {activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
 import {balanceFences,clipFenced,discordTables} from './discord-tables.ts';
 import {answerText,callFileName,escapeFence,newAskToken,typedAnswerText} from './discord-ask.ts';
-import {closedAnswerNote,singleAnswerQuestion} from './native-ask.ts';
+import {answeredAnswerNote,closedAnswerNote,singleAnswerQuestion} from './native-ask.ts';
 import {clipTitle,taskTitle} from './native-title.ts';
 import {parsePairingCommand,runPairingCommand,type ChannelPairing} from './channel-pairing.ts';
 import {parseRetryCommand,type ChatFailures} from './chat-retry.ts';
@@ -776,17 +776,34 @@ export class ChatCore {
  /** Cards whose question closed with its run (closeAsk): a late click is told the work is over. */
  #ended=new Map<string,string>();
  #unclosed:(()=>void)|undefined;
+ #unanswered:(()=>void)|undefined;
+ /**
+  * The question `askId` was answered somewhere else (the web console, the CLI, Discord, another chat): its cards here show the answer
+  * and who chose it, without buttons; a late click hears it was answered already.
+  */
+ answerAsk(askId:string,answer:string,by:string){
+  for(const ask of [...this.#asks.values()]){
+   if(ask.askId!==askId)continue;
+   this.#asks.delete(ask.token);
+   if(this.#askByRef.get(ask.target.ref)===ask.token)this.#askByRef.delete(ask.target.ref);
+   this.#ended.set(ask.token,answeredAnswerNote);
+   if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
+   const shown=by+': '+clip(oneLine(answer),200);
+   if(ask.messageId)void this.transport.lane(ask.target.chatId).run(()=>this.transport.updateAsk(ask,{answer:ask.live?shown+' · 작업에 전달됨':shown})).catch(()=>undefined);
+  }
+ }
  /** The question `askId` closed without an answer (its run ended or timed out): its card loses its buttons and shows `note`. */
  closeAsk(askId:string,note:string){
   for(const ask of [...this.#asks.values()]){
    if(ask.askId!==askId)continue;
-   this.#ended.set(ask.token,note);
+   this.#ended.set(ask.token,closedAnswerNote);
    if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
    this.#expire(ask.token,note);
   }
  }
  async postAsk(target:ChatTarget,runId:string,asked:NativeQuestion,fallback:string,live=false,askId?:string){
   if(askId)this.#unclosed??=this.agent.onAskClosed?.(item=>this.closeAsk(item.askId,item.note));
+  if(askId)this.#unanswered??=this.agent.onAskAnswered?.(item=>this.answerAsk(item.askId,item.answer,item.by));
   // A poll or survey is collected from several people only in Discord; here it takes one answer: a choice, or text for a survey.
   const question=singleAnswerQuestion(asked);
   // A question asked while the run goes on stays beside the others: typed messages keep going to the run, not to it.
@@ -820,7 +837,7 @@ export class ChatCore {
   */
   async askAction(token:string,chatId:string,user:{id:string;name?:string|undefined},action:AskAction,key:string):Promise<{note:string}|{open:PendingChatAsk}|{ticked:PendingChatAsk}|{answered:string}>{
   const ask=this.#asks.get(token);
-  if(!ask&&this.#ended.has(token))return {note:closedAnswerNote};
+  if(!ask&&this.#ended.has(token))return {note:this.#ended.get(token)!};
   if(!ask||ask.target.chatId!==chatId)return {note:'이 질문은 이미 답했거나 만료되었습니다(AgentOS가 다시 시작됐을 수 있습니다). 메시지로 답해 주세요.'};
   const options=ask.question.options??[];
   let chosen:string[]=[],other='';

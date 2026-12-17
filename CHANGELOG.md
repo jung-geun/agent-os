@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## [0.1.27] - 2026-12-18
+- **확인 카드 상태를 모든 표면에서 하나로.** 웹·CLI·다른 채널에서 답하면 같은 카드의 Discord(대화 채널·DM·보고 경로 채널)·Telegram·Slack 카드가 바로 "✅ <누가>: <고른 것>"으로 바뀌고 버튼이 사라진다(`run.question` answered에 `answer`·`answeredBy`, 게이트웨이 `onAskAnswered`, `DiscordForms.answerAsk`, `ChatCore.answerAsk`; 다른 세대가 받은 답도 전달). 늦게 누르면 "이미 답한 확인 카드입니다". 웹 카드는 답했거나 닫히면 버튼 없이 결과만("✅ 소유자: 한 번 허용 · 작업에 전달됨", "⏹ 작업이 끝나 더 이상 필요 없음").
+- **확인 카드의 답은 대화 메시지가 되지 않는다.** "질문: [안전 확인 …] … 답변: …"은 그 카드를 기다리는 호출로 바로 가거나(어느 실행이 돌든), 거절된다: 닫혔거나 띄운 실행이 끝났으면 409 `question_closed`(남아 있던 카드는 이때 닫고 모든 표면에 알림), 이미 답했으면 409 `question_answered`(같은 요청 키는 같은 답). 예전엔 끝난 하위 에이전트의 카드에 "한 번 허용"을 누르면 일반 메시지로 대기열을 채웠다. 닫힌 카드의 "항상 허용"은 규칙을 만들지 않는다.
+- **끝난 하위 에이전트의 카드가 닫히지 않던 결함.** 프로젝트 작업자(step O2, 오케스트레이터 실행이 끝나도 계속 돎)의 카드가 (1) 오케스트레이터 실행이 끝날 때 함께 닫혀 작업자의 호출이 시간 초과로 거절되거나(`root.asksDone`·`release`), (2) 오케스트레이터 실행이 끝난 뒤 물으면 작업자 하위 세션에 등록되어 대화에서 온 답이 매칭되지 않고 일반 메시지로 들어갔다. 이제 카드는 늘 대화의 것이고 카드를 띄운 실행(`askerRunId`)과 함께 닫힌다. 카드가 대화의 실행 아래 기록되어 세대 정리·다른 세대 실행 끝·재시작 복원이 하위 실행 id로 카드를 못 찾던 것도 `askerRunId`(예전 카드는 `safety.taint_confirm`)로 찾는다.
+- **카드 출처 표시.** 카드 머리에 작게 "📍 대화 「제목」 · 하위 에이전트 「이름」 0123abcd"(run id 앞 8자)(웹, Discord 임베드 author). `run.question` asked의 `source`.
+- 웹: 끝난 실행에 늦게 오는 이벤트(`run.worktree` 정리, 최종 제목, 카드 닫힘·답)가 모르는 하위 실행을 "작업 중"으로 만들지 않는다. 대화 화면은 오케스트레이터 메시지 아래 작업자 카드(대기 중)를 보여 준다.
+- 테스트: `confirm-card-sync`(새; fake Discord + 실제 NativeAgentService).
+- **하위 에이전트의 모델·effort·턴·토큰·경과를 모든 표면에.** 공통 `runSummaryLine`(메인 상태 줄과 같은 문구): 웹 하위 에이전트 카드 메타 줄 끝에 `턴 7 · 토큰 3.8M · 2분 5초`(좁으면 말줄임, title에 전체), 태스크 패널, 하위 세션 목록 title에 모델; Discord 하위 줄 `🧵 … · Claude Opus 5.5 · effort high · 턴 7 · 토큰 3.8M · ⚡ 진행 중`(60자 넘으면 둘째 줄); CLI `agentos chat` 하위 에이전트 헤더 아래 🧠 줄; Telegram·Slack은 같은 공통 줄. 토큰은 합계(입력/출력/캐시 구분·비용은 아직).
+
 ## [0.1.26] - 2026-12-17
 - **NPU · Apple Neural Engine 상태.** 메뉴바 GPU 팝오버("GPU · Neural Engine")와 작업 관리자 GPU 탭·모니터에 Neural Engine 전력 그래프와 상태(작동 중/유휴/전원 꺼짐, 코어 수·아키텍처)를 표시한다. macOS는 호스트 센서 도우미가 IOReport `PMP` 그룹의 ANE 누적 에너지를 sudo 없이 읽어(전원 관리 드라이버 하나에만 질의, 2~3 ms) 직전 표본과의 차이로 W를 계산한다(첫 표본·카운터 초기화는 "측정 중"). Apple은 ANE 사용률(%)을 공개하지 않아 %는 지어내지 않고 전력과 상태로 보여 준다. Linux는 Intel NPU의 사용 시간 카운터(커널 6.11+)로 %를, AMD XDNA·Rockchip은 존재만 표시하고, 없으면 "이 장치에는 NPU 없음". 기록 시리즈 `npuWatts`/`npuUsage`, Prometheus `agentos_npu_power_watts`·`agentos_npu_usage_ratio`·`agentos_npu_active{kind,device}`. M1 실측: 유휴 0 W, Vision 이미지 분류 중 0.5~1.1 W.
 

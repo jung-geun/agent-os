@@ -163,3 +163,38 @@ export function runModelBrief(status:RunStatus):string{
  const name=statusModelName(status);
  return name?name+(status.replaced?' (⚠️ '+status.replaced+' 대신)':''):'';
 }
+
+/** 3000 → "3초", 192000 → "3분 12초", 3900000 → "1시간 5분"; '' for a time that is not known. */
+export function shortDuration(ms:number):string{
+ if(!Number.isFinite(ms)||ms<0)return '';
+ const seconds=Math.round(ms/1000);
+ if(seconds<60)return seconds+'초';
+ const minutes=Math.floor(seconds/60);
+ return minutes<60?minutes+'분 '+String(seconds%60)+'초':Math.floor(minutes/60)+'시간 '+minutes%60+'분';
+}
+export interface RunSummaryOptions {
+ /** The checkpoint settings, when the surface knows them: "턴 7/∞". */
+ turnLimit?:{turns:number;unlimited:boolean}|null|undefined;
+ /** How long the run has worked. */
+ elapsedMs?:number|null|undefined;
+ /** Leave the model out (the surface prints it on its own) or the effort out. */
+ model?:boolean;effort?:boolean;
+ /** Only the model (false leaves effort, turns, tokens and time out). */
+ stats?:boolean;
+}
+/**
+ * What a child agent works with and has used, in one phrase every surface shares (web card, Discord line, CLI):
+ * "Opus 5.5 · effort high · 턴 7/∞ · 토큰 3.8M · 3분 12초". The same words and the same token format as runStatusLine, without the
+ * quota (a child's quota is its parent's); every part that is not known is left out.
+ */
+export function runSummaryLine(status:RunStatus,options:RunSummaryOptions={}):string{
+ const parts:string[]=[],name=statusModelName(status);
+ if(options.model!==false&&name)parts.push(name+(status.replaced?' (⚠️ '+status.replaced+' 대신)':''));
+ if(options.stats===false)return parts.join(' · ');
+ if(options.effort!==false&&status.effort)parts.push('effort '+status.effort);
+ if(status.turns>0)parts.push('턴 '+status.turns+(options.turnLimit?'/'+(options.turnLimit.unlimited?'∞':options.turnLimit.turns):''));
+ if(status.tokens>0)parts.push('토큰 '+compactTokens(status.tokens));
+ const took=options.elapsedMs!==undefined&&options.elapsedMs!==null?shortDuration(options.elapsedMs):'';
+ if(took)parts.push(took);
+ return parts.join(' · ');
+}

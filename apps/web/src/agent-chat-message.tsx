@@ -6,7 +6,7 @@ import type {AsyncAskView,RunView,ToolStep} from './task-console-model.ts';
 import {answerText,audienceNote,surveyAnswerText,attemptLabel,chatItems,collectSources,isLiveState,runStopped,runTodos,formatElapsed,sourceCount,threadState,todoStatus,toolLabel,workSummary,type Block,type Inline,type WorkStep} from './agent-chat-model.ts';
 import {thinkingTail,toolIcons,toolOutcome} from '@agent-os/contracts/native-activity';
 import {ThinkingBlock,useShowThinking} from './agent-chat-thinking.tsx';
-import {subAgentTitle,toolCount} from './agent-chat-tasks.ts';
+import {subAgentTitle,taskStats,toolCount} from './agent-chat-tasks.ts';
 import {parseMarkdown} from './agent-chat-model.ts';
 import {formatTime} from './agent-ui.tsx';
 import {CompactionNotice} from './agent-chat-compaction.tsx';
@@ -142,12 +142,12 @@ function latestActivity(view:RunView){
  * A child agent started from the message above, while it is queued or running: its state at a glance; its full record is its
  * own sub-session. Once it finishes it leaves the conversation for the task list (태스크).
  */
-function SubSessionCard({view,title,onOpen}:{view:RunView;title:string;onOpen:(sessionId:string)=>void}){
- const {run}=view,tools=toolCount(view),activity=latestActivity(view),works=attemptLabel(view.attempt);
+function SubSessionCard({view,title,nowMs,onOpen}:{view:RunView;title:string;nowMs:number;onOpen:(sessionId:string)=>void}){
+ const {run}=view,tools=toolCount(view),activity=latestActivity(view),works=attemptLabel(view.attempt),stats=taskStats(view,nowMs).replace(/^effort \S+( · )?/,'');
  return <button type="button" className="chat-thread-card" data-state={run.state} onClick={()=>onOpen(run.sessionId)}>
   <span className="chat-thread-rail" aria-hidden="true"/>
   <span className="chat-thread-main">
-   <span className="chat-thread-top"><Avatar who={run.role}/><strong>{roleNames[run.role]}</strong><StatePill state={run.state}/>{works&&<small className="chat-thread-model" title={'이 하위 에이전트의 모델 · 추론 강도 · 등급'}>{works}</small>}<small>도구 {tools}개</small></span>
+   <span className="chat-thread-top"><Avatar who={run.role}/><strong>{roleNames[run.role]}</strong><StatePill state={run.state}/>{works&&<small className="chat-thread-model" title={'이 하위 에이전트의 모델 · 추론 강도 · 등급'}>{works}</small>}<small>도구 {tools}개</small>{stats&&<small className="chat-thread-stats" title={'이 하위 에이전트의 '+taskStats(view,nowMs,true)}>{stats}</small>}</span>
    <span className="chat-thread-prompt" title={run.prompt||undefined}>{title}</span>
    {activity&&<span className="chat-thread-activity">{activity}</span>}
   </span>
@@ -207,11 +207,11 @@ const kindHints={text:'직접 입력',single:'하나 선택',multi:'여러 개 �
  * A poll is answered here as the owner's own vote (one choice, or several when it allows them), a survey with its small form;
  * the note says how chat channels collect them from several people.
  */
-function QuestionCard({question,onAnswer,sending,error,uncertain=false,status}:{question:NativeQuestion;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;/** A question asked while the run went on (ask_user, waiting in its call or with wait:false): where it stands ("작업은 계속됩니다", "답변함 · 작업에 전달됨"). */status?:string}){
+function QuestionCard({question,onAnswer,sending,error,uncertain=false,status,source}:{question:NativeQuestion;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;/** A question asked while the run went on (ask_user, waiting in its call or with wait:false): where it stands ("작업은 계속됩니다", "답변함 · 작업에 전달됨"). */status?:string;/** Where a confirmation card comes from (conversation, sub-agent, run). */source?:string}){
  const [chosen,setChosen]=useState<string[]>([]),[other,setOther]=useState(''),[fields,setFields]=useState<string[]>([]),base=useId();
  // A tool confirmation card (한 번 허용 / 항상 허용 ▾ / 거절) has its own layout (permission-card.tsx).
  const permission=permissionCardChoices(question);
- if(permission)return <PermissionCard question={question} choices={permission} sending={sending} error={error} uncertain={uncertain} {...onAnswer?{onAnswer}:{}} {...status!==undefined?{status}:{}}/>;
+ if(permission)return <PermissionCard question={question} choices={permission} sending={sending} error={error} uncertain={uncertain} {...onAnswer?{onAnswer}:{}} {...status!==undefined?{status}:{}} {...source?{source}:{}}/>;
  const kind=question.kind==='poll'?question.multiple?'multi':'single':question.kind;
  const options=question.options??[],open=onAnswer!==undefined&&!sending,typed=kind==='text'||question.allowOther===true;
  const survey=question.fields??[],note=audienceNote(question);
@@ -261,7 +261,8 @@ const promptTitle=(view:RunView)=>subAgentTitle(null,view.run.prompt);
 /** Sends the answer to a question asked without waiting; `answered` are the steps answered from this window (until the server says so). */
 export interface LiveAnswers {send:(stepId:string,text:string)=>void;answered:ReadonlySet<string>;sending:boolean;error:string;uncertain:boolean}
 function liveAskStatus(ask:AsyncAskView,terminal:boolean,sent:boolean):string{
- if(ask.state==='answered')return ask.delivered==='next'?'✅ 답변함 · 다음 작업으로 이어짐':'✅ 답변함 · 작업에 전달됨';
+ // Who chose what (any surface: here, another window, Discord, Telegram, Slack, the CLI), and where it went.
+ if(ask.state==='answered')return (ask.answer?'✅ '+(ask.by??'소유자')+': '+ask.answer:'✅ 답변함')+(ask.delivered==='next'?' · 다음 작업으로 이어짐':' · 작업에 전달됨');
  if(ask.state==='closed')return ask.note??'⏹ 작업이 끝나 더 이상 필요 없음';
  if(sent)return '답변을 보냈습니다 · 작업에 전달하는 중…';
  return (terminal?'⏳ 답을 기다립니다 · 답하면 이어서 진행합니다':'⏳ 답을 기다리는 동안 작업은 계속됩니다 · 답하면 진행 중인 작업에 전달됩니다')+(ask.refused?' (요청자가 아닌 사람의 답 '+ask.refused+'건은 받지 않았습니다)':'');
@@ -284,6 +285,14 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
  const latestThinking=view.timeline.findLast(step=>step.kind==='thinking')?.id;
  const askSteps=new Set(items.flatMap(item=>item.kind==='ask'?[item.step.id]:[]));
  const confirmCards=Object.entries(view.asks??{}).filter(([stepId,ask])=>ask.question&&!askSteps.has(stepId)&&permissionCardChoices(ask.question));
+ // A project's worker that asks after its orchestrator's run ended journals its card under itself: shown here while it waits (or was
+ // just answered from this window), since the conversation shows the worker only as its sub-session card.
+ const childCards=useMemo(()=>{
+  const found:[string,AsyncAskView][]=[];
+  const walk=(child:RunView)=>{for(const [stepId,ask] of Object.entries(child.asks??{}))if(ask.question&&permissionCardChoices(ask.question))found.push([child.run.id+':'+stepId,ask]);child.children.forEach(walk);};
+  view.children.forEach(walk);
+  return found;
+ },[view.children]).filter(([key,ask])=>ask.state==='waiting'||live?.answered.has(key));
  return <article className="chat-message chat-agent" data-state={run.state}>
   <Avatar who={run.role}/>
   <div className="chat-message-body">
@@ -310,7 +319,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
       :<QuestionCard key={item.step.id} question={item.question} {...index===items.length-1?{onAnswer,sending,error:answerError,uncertain:answerUncertain}:{sending:false,error:''}}/>
      :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking}/>)}
    {/* Confirmation cards (native-safety.ts confirmQuestion) have no ask_user step: drawn from the run's questions, with the call they ask about. */}
-   {confirmCards.map(([stepId,ask])=><QuestionCard key={'confirm-'+stepId} question={ask.question!} status={liveAskStatus(ask,terminal,live?.answered.has(stepId)??false)} {...ask.state==='waiting'&&live&&!live.answered.has(stepId)?{onAnswer:(text:string)=>live.send(stepId,text),sending:live.sending,error:live.error,uncertain:live.uncertain}:{sending:false,error:''}}/>)}
+   {[...confirmCards,...childCards].map(([stepId,ask])=><QuestionCard key={'confirm-'+stepId} question={ask.question!} {...ask.source?{source:ask.source}:{}} status={liveAskStatus(ask,terminal,live?.answered.has(stepId)??false)} {...ask.state==='waiting'&&live&&!live.answered.has(stepId)?{onAnswer:(text:string)=>live.send(stepId,text),sending:live.sending,error:live.error,uncertain:live.uncertain}:{sending:false,error:''}}/>)}
    {view.streaming&&<div className="chat-say chat-streaming" aria-live="polite"><Markdown text={view.streaming}/></div>}
    {run.role==='main'&&run.state==='succeeded'&&<SpokenAnswer runId={run.id} sessionId={run.sessionId} newest finishedAt={run.finishedAt}/>}
    {todos&&<TodoCard todos={todos} live={!terminal} stopped={runStopped(run.state)} inline/>}
@@ -326,7 +335,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
     출처 {total}개{searches>0&&<small>검색 {searches}회</small>}{sources.files.length>0&&<small>파일 {sources.files.length}개</small>}<span className="chat-sources-chip-open">보기 ›</span>
    </button>}
    {/* Only sub-agents still at work stay in the conversation; finished ones are listed in the task panel. */}
-   {view.children.filter(child=>isLiveState(child.run.state)).map(child=><Fragment key={child.run.id}><SubSessionCard view={child} title={titleOf(child)} onOpen={onOpenSession}/><WorktreeLine view={child}/></Fragment>)}
+   {view.children.filter(child=>isLiveState(child.run.state)).map(child=><Fragment key={child.run.id}><SubSessionCard view={child} title={titleOf(child)} nowMs={nowMs} onOpen={onOpenSession}/><WorktreeLine view={child}/></Fragment>)}
    {finished>0&&onOpenTasks&&<button type="button" className="chat-sources-chip chat-tasks-chip" onClick={onOpenTasks}>
     하위 에이전트 {finished}개 끝남{failed>0&&<small>실패 {failed}</small>}<span className="chat-sources-chip-open">태스크에서 보기 ›</span>
    </button>}

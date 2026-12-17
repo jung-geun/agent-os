@@ -10,9 +10,11 @@ import './permission-card.css';
  * and 거절, which can carry a reason for the agent, and 중단, which does not run the call and stops the whole run. The answer is the same
  * text a chat card sends ("답변: 항상 허용 · 전역").
  */
-export function PermissionCard({question,choices,onAnswer,sending,error,uncertain=false,status}:{question:NativeQuestion;choices:PermissionCardChoices;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;status?:string}){
+export function PermissionCard({question,choices,onAnswer,sending,error,uncertain=false,status,source}:{question:NativeQuestion;choices:PermissionCardChoices;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;status?:string;/** Where the card comes from (conversation, sub-agent, run), one small line on top. */source?:string}){
  const [menu,setMenu]=useState(false),[reasoning,setReasoning]=useState(false),[reason,setReason]=useState('');
  const open=onAnswer!==undefined&&!sending,base=useId(),menuRef=useRef<HTMLDivElement>(null);
+ // Answered or closed (status says which, onAnswer gone): no buttons any more, only what became of it.
+ const settled=onAnswer===undefined&&status!==undefined;
  const send=(label:string,other='')=>{if(open)onAnswer?.(answerText(question,label?[label]:[],other));};
  useEffect(()=>{
   if(!menu)return;
@@ -24,11 +26,12 @@ export function PermissionCard({question,choices,onAnswer,sending,error,uncertai
  const text=question.question.replace(/^\[안전 확인 [0-9a-f]{6}\]\s*/,'');
  return <form className="chat-ask perm-card" data-open={onAnswer!==undefined||undefined} onSubmit={refuseWithReason}>
   <fieldset disabled={!open}>
+   {source&&<p className="perm-card-source" title={source}>📍 {source}</p>}
    <legend><span className="chat-ask-kind">도구 실행 확인<span className="chat-sr">: </span></span>{text}</legend>
    {question.call&&<CallBlock call={question.call}/>}
    {status&&<p className="chat-ask-live" role="status">{status}</p>}
    {choices.rules&&<p className="perm-card-rule">항상 허용 규칙 <code>{choices.rules}</code></p>}
-   <div className="perm-card-actions">
+   {!settled&&<div className="perm-card-actions">
     <button type="button" className="perm-card-once" onClick={()=>send(choices.once.label)}>한 번 허용</button>
     {choices.always.length>0&&<div className="perm-card-always" ref={menuRef}>
      <button type="button" aria-haspopup="menu" aria-expanded={menu} aria-controls={base+'menu'} onClick={()=>setMenu(value=>!value)}>항상 허용 <span aria-hidden="true">▾</span></button>
@@ -41,7 +44,7 @@ export function PermissionCard({question,choices,onAnswer,sending,error,uncertai
     <button type="button" className="perm-card-refuse" onClick={()=>send(choices.refuse.label)}>거절</button>
     {question.allowOther&&<button type="button" className="perm-card-reason-toggle" aria-expanded={reasoning} onClick={()=>setReasoning(value=>!value)}>이유 적고 거절</button>}
     {choices.abort&&<button type="button" className="perm-card-abort" title={choices.abort.description} onClick={()=>send(choices.abort!.label)}>중단</button>}
-   </div>
+   </div>}
    {reasoning&&open&&<div className="chat-ask-answer">
     <input type="text" maxLength={500} value={reason} onChange={event=>setReason(event.target.value)} aria-label="거절 이유"
      onKeyDown={event=>{if(event.key==='Enter'&&event.nativeEvent.isComposing)event.preventDefault();}} placeholder={question.placeholder??'거절 이유 (에이전트에게 전달)'}/>

@@ -1,9 +1,9 @@
 import {z} from 'zod';
 import {NativeQuestion} from '@agent-os/contracts/native-agent';
 import type {PrivateStore} from './config.ts';
-import {answeredMessage,answerText,askMessage,askModal,closedMessage,formValues,interactionName,interactionUser,newAskToken,parseCustomId,privateAnsweredCard,privateCard,readAnswer,type AskAudience,type Interaction} from './discord-ask.ts';
+import {answeredMessage,answerText,askMessage,askModal,closedMessage,formValues,interactionName,interactionUser,newAskToken,parseCustomId,privateAnsweredCard,privateCard,readAnswer,withSource,type AskAudience,type Interaction} from './discord-ask.ts';
 import {pollMessage,surveyMessage,surveyModal,type CollectView} from './discord-poll.ts';
-import {closedAnswerNote,formAudience,formMinutes,pollResultText,surveyResultText} from './native-ask.ts';
+import {answeredAnswerNote,closedAnswerNote,formAudience,formMinutes,pollResultText,surveyResultText} from './native-ask.ts';
 
 /**
  * The questions waiting in Discord (ask_user): who may answer each, the votes and responses of polls and surveys, and when they
@@ -36,6 +36,8 @@ const Form=z.object({
   * this conversation, only managers may answer it, and typed messages in the channel never answer it.
   */
  sessionId:z.string().max(80).optional(),
+ /** Where a confirmation card comes from (its conversation, sub-agent and run id), shown small at the top of the card. */
+ source:z.string().max(300).optional(),
 });
 type Form=z.infer<typeof Form>;
 
@@ -98,7 +100,7 @@ export class DiscordForms {
    const view:CollectView={question:form.question,token:form.token,closesAt:form.closesAt,who:this.#who(form),votes:Object.values(form.votes),responses:Object.values(form.responses),closed:form.closed??undefined};
    return form.question.kind==='poll'?pollMessage(view):surveyMessage(view);
   }
-  return askMessage(form.question,form.token,this.#who(form));
+  return withSource(askMessage(form.question,form.token,this.#who(form)),form.source);
  }
  #edit(form:Form,body:Record<string,unknown>){
   if(!form.messageId)return;
@@ -111,7 +113,7 @@ export class DiscordForms {
   * closes the one waiting in the same channel (polls and surveys stay open). Throws when Discord refuses it, so the caller can
   * send it as text instead.
   */
- async post({channelId,guild,guildId,runId,question,requester,send,live,askId,sessionId}:{askId?:string|undefined;/** A report route's card: answers go to this conversation, managers only (see Form.sessionId). */sessionId?:string|undefined;channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
+ async post({channelId,guild,guildId,runId,question,requester,send,live,askId,sessionId,source}:{askId?:string|undefined;/** Where a confirmation card comes from (Form.source). */source?:string|undefined;/** A report route's card: answers go to this conversation, managers only (see Form.sessionId). */sessionId?:string|undefined;channelId:string;guild:boolean;guildId?:string|undefined;runId:string;question:NativeQuestion;requester:{id:string;name:string|null}|null;/** How the card is posted (default: the host's send). */send?:(body:Record<string,unknown>)=>Promise<string>;/** Asked while the run goes on (see Form.live). */live?:boolean}){
   await this.load();
   let audience=formAudience(question);
   if(audience!=='everyone'&&!requester)audience='everyone';
@@ -119,7 +121,7 @@ export class DiscordForms {
   const now=this.host.now(),kind=question.kind;
   const form:Form={token:newAskToken(),channelId,guild,guildId:guildId??null,runId,question,messageId:null,requester,audience,
    explicit:question.audience!==undefined&&(audience===question.audience||question.audience==='private'&&audience==='requester'),createdAt:now,
-   closesAt:kind==='poll'||kind==='survey'?now+formMinutes(question)*60_000:null,votes:{},responses:{},closed:null,...live?{live:true}:{},...askId?{askId}:{},...sessionId?{sessionId}:{}};
+   closesAt:kind==='poll'||kind==='survey'?now+formMinutes(question)*60_000:null,votes:{},responses:{},closed:null,...live?{live:true}:{},...askId?{askId}:{},...sessionId?{sessionId}:{},...source?{source:source.slice(0,300)}:{}};
   if(!collecting(form)&&!live)for(const item of this.#forms.values())if(item.channelId===channelId&&!collecting(item)&&!item.live&&item.sessionId===form.sessionId)this.expire(item.token,'새 질문이 아래에 있습니다.');
   const body=audience==='private'?privateCard(form.token,requester!.id):{...this.#view(form),allowed_mentions:{parse:[]}};
   form.messageId=await(send?send(body):this.host.send(channelId,body));
@@ -144,11 +146,18 @@ export class DiscordForms {
   if(!form||collecting(form))return;
   this.#forms.delete(token);
   void this.#save();
-  this.#edit(form,closedMessage(form.question,note,form.audience==='private'));
+  this.#edit(form,form.audience==='private'?closedMessage(form.question,note,true):withSource(closedMessage(form.question,note),form.source));
  }
 
- /** Cards whose question closed with its run (closeAsk), so a late click is told the work is over (in memory; a restart forgets them). */
+ /**
+  * Cards whose question closed with its run (closeAsk) or was answered elsewhere (answerAsk), with what a late click is told: the work
+  * is over, or someone answered already (in memory; a restart forgets them, and the agent refuses such an answer anyway).
+  */
  #ended=new Map<string,string>();
+ #remember(token:string,reply:string){
+  this.#ended.set(token,reply);
+  if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
+ }
  /**
   * The question `askId` closed without an answer (its run ended or timed out, native-agent.ts closeAsk): its card loses its buttons
   * and shows `note`, and a later click only hears that the work is over.
@@ -157,10 +166,26 @@ export class DiscordForms {
   await this.load();
   for(const form of [...this.#forms.values()]){
    if(form.askId!==askId)continue;
-   this.#ended.set(form.token,note);
-   if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
+   this.#remember(form.token,closedAnswerNote);
    this.expire(form.token,note);
   }
+ }
+ /**
+  * The question `askId` was answered somewhere else (the web console, the CLI, another channel or another card of it): every card of
+  * it here shows "✅ <who>: <answer>" and loses its buttons (a private one says only who answered), and a late click hears it was
+  * answered. The card clicked here was settled by the click itself and is no longer kept.
+  */
+ async answerAsk(askId:string,answer:string,by:string){
+  await this.load();
+  for(const form of [...this.#forms.values()]){
+   if(form.askId!==askId||collecting(form))continue;
+   this.#forms.delete(form.token);
+   this.#remember(form.token,answeredAnswerNote);
+   const body=form.audience==='private'?privateAnsweredCard(by):withSource(answeredMessage(form.question,{chosen:answer?[answer]:[],other:''},by),form.source);
+   if(form.live&&form.audience!=='private')for(const embed of body.embeds as Record<string,unknown>[])Object.assign(embed,{footer:{text:'↪ 작업에 전달됨'}});
+   this.#edit(form,body);
+  }
+  await this.#save();
  }
 
  handles(customId:string){return parseCustomId(customId)!==null;}
@@ -172,7 +197,7 @@ export class DiscordForms {
   const note=(content:string)=>this.host.respond(interaction,{type:4,data:{content,flags:64,allowed_mentions:{parse:[]}}});
   if(!user||!this.host.allowed(user)){await note('이 질문에는 허용된 사용자만 답할 수 있습니다.');return;}
   const form=this.#forms.get(id.token);
-  if(!form&&this.#ended.has(id.token)){await note(closedAnswerNote);return;}
+  if(!form&&this.#ended.has(id.token)){await note(this.#ended.get(id.token)!);return;}
   if(!form||form.channelId!==interaction.channel_id||form.closed){await note(expiredNote);return;}
   // A report route's card: the channel only gets the report, so only managers answer (or close) it.
   if(form.sessionId&&!this.host.manager(user)){await note('이 질문은 자동화 보고용이라 관리자만 답할 수 있습니다.');return;}
@@ -198,7 +223,7 @@ export class DiscordForms {
   // Taken before the reply to Discord, so a double click answers once.
   this.#drop(form.token);
   // The card the click came from shows the answer; a private question's public card says only who answered.
-  const answered=answeredMessage(form.question,answer,name);
+  const answered=withSource(answeredMessage(form.question,answer,name),form.source);
   // A question asked while the run goes on: the answer goes into that work (or starts the next run once it ended).
   if(form.live)for(const embed of answered.embeds)Object.assign(embed,{footer:{text:'↪ 작업에 전달됨'}});
   await this.host.respond(interaction,{type:7,data:answered});

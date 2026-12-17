@@ -3,7 +3,7 @@ import {NativeTodoList,type NativeEvent,type NativeRole,type NativeRunState,type
 import {compactionEntry,compactionFailureNotice,compactionLiveLine} from '@agent-os/contracts/native-compaction';
 import {clipFenced,discordTables} from './discord-tables.ts';
 import {subAgentName,taskTitle} from './native-title.ts';
-import {applyRunStatus,newRunStatus,runModelBrief,runStatusLine,type RunStatus,type RunStatusContext} from '@agent-os/contracts/native-run-status';
+import {applyRunStatus,newRunStatus,runStatusLine,runSummaryLine,type RunStatus,type RunStatusContext} from '@agent-os/contracts/native-run-status';
 import {handoffNotice,shortDuration,thinkingHidden,thinkingTail,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
 
 /**
@@ -343,10 +343,12 @@ export interface ChildLink {fold:RunFold;index:number;threadId:string|null;title
 export const activeChildren=(children:readonly ChildLink[])=>children.filter(child=>child.fold.state==='queued'||child.fold.state==='running');
 export function childLine(child:ChildLink){
  const state=stateIcons[child.fold.state]+' '+stateNames[child.fold.state];
- const brief=runModelBrief(child.fold.status);
- if(child.threadId)return activityIcons.thread+' <#'+child.threadId+'>'+(brief?' · '+plain(brief):'')+' · '+state;
+ // Model, effort, turns and tokens as the main run's status line words them (runSummaryLine); a long one goes on a second line.
+ const model=plain(runSummaryLine(child.fold.status,{stats:false})),stats=plain(runSummaryLine(child.fold.status,{model:false}));
+ const wide=model.length+stats.length>60,shown=wide?model:[model,stats].filter(Boolean).join(' · '),tail=wide&&stats?'\n-# '+stats:'';
+ if(child.threadId)return activityIcons.thread+' <#'+child.threadId+'>'+(shown?' · '+shown:'')+' · '+state+tail;
  const title=child.title?plain(clip(oneLine(child.title),60)):'';
- return activityIcons.thread+' #'+child.index+' '+(title&&title!==subAgentName?title:roleNames[child.fold.role])+(brief?' · '+plain(brief):'')+' · '+state;
+ return activityIcons.thread+' #'+child.index+' '+(title&&title!==subAgentName?title:roleNames[child.fold.role])+(shown?' · '+shown:'')+' · '+state+tail;
 }
 
 /** Words for a finished child in its thread's name; a running one is "⚡ 하위 에이전트". */
