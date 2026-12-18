@@ -4,6 +4,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {steeredAck} from '@agent-os/contracts/native-activity';
+import {answeredCardTail} from '@agent-os/contracts/tool-permissions';
 import {isSideCommand,parseNativeCommand,type NativeEvent,type NativeOrigin,NativeQuestion,type NativeQuestionCall,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {NativeChatPlatform,NativeChatSighting} from '@agent-os/contracts/native-chat-channels';
 import {RunStatusSource} from './run-status-source.ts';
@@ -538,12 +539,12 @@ export class ChatCore {
    const verdict=this.budget.take(target.chatId);
    if(verdict!=='ok'){mark('interrupted');if(verdict==='notice')await reply(loopNotice);return;}
   }
-  let runId:string,steered:boolean|undefined,merged:boolean|undefined,submitted:{state:string;position:number};
+  let runId:string,steered:boolean|undefined,merged:boolean|undefined,card:boolean|undefined,submitted:{state:string;position:number};
   try{
    const title=[...(text||(voices?'음성 메시지':'사진'))].slice(0,60).join('');
    // A guest gets a session of their own (channel-guest.ts guestSessionKey): never the conversation of the allowed users here.
    const result=await this.agent.submitExternal({channel:'discord',externalRef:guest?guestSessionKey(target.ref,input.userId):target.ref,title,message,idempotencyKey:input.key??t.platform+':'+target.chatId+':'+input.messageId+(input.retry?':retry:'+input.retry:''),...input.userName?{sender:input.userName}:{},...pictures.length?{attachments:pictures}:{},origin:this.origin(input)});
-   ({runId,steered,merged}=result);submitted=result;
+   ({runId,steered,merged,card}=result);submitted=result;
    input.submitted?.();
   }catch(error){
    if(!(error instanceof AppError))throw error;
@@ -569,8 +570,9 @@ export class ChatCore {
   }
   if(steered&&this.#followed.has(runId)){
    if(input.messageId)this.#latest.set(runId,input.messageId);
+   // An answer to a card (a confirmation card, a question the run waits for) gets no reply: the card shows the answer and what it did.
    const reacted=reacts&&await t.reacted(target,input.messageId);
-   if(!reacted||notice)await reply((notice?notice+'\n':'')+(reacted?'':steeredAck));
+   if(!reacted&&!card||notice)await reply((notice?notice+'\n':'')+(reacted||card?'':steeredAck));
    return;
   }
   const typing=new AbortController();
@@ -789,7 +791,7 @@ export class ChatCore {
    this.#ended.set(ask.token,answeredAnswerNote);
    if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
    const shown=by+': '+clip(oneLine(answer),200);
-   if(ask.messageId)void this.transport.lane(ask.target.chatId).run(()=>this.transport.updateAsk(ask,{answer:ask.live?shown+' · 작업에 전달됨':shown})).catch(()=>undefined);
+   if(ask.messageId)void this.transport.lane(ask.target.chatId).run(()=>this.transport.updateAsk(ask,{answer:ask.live?shown+' · '+answeredCardTail(ask.question,answer):shown})).catch(()=>undefined);
   }
  }
  /** The question `askId` closed without an answer (its run ended or timed out): its card loses its buttons and shows `note`. */
@@ -859,7 +861,7 @@ export class ChatCore {
   this.#asks.delete(token);
   if(this.#askByRef.get(ask.target.ref)===token)this.#askByRef.delete(ask.target.ref);
   const shown=[...chosen,...other?[other]:[]].map(item=>clip(oneLine(item),200)).join(', ');
-  void this.transport.lane(chatId).run(()=>this.transport.updateAsk(ask,{answer:ask.live?shown+' · 작업에 전달됨':shown})).catch(()=>undefined);
+  void this.transport.lane(chatId).run(()=>this.transport.updateAsk(ask,{answer:ask.live?shown+' · '+answeredCardTail(ask.question,chosen[0]??other):shown})).catch(()=>undefined);
   if(!this.admit(()=>this.deliver({target:ask.target,messageId:ask.messageId??'',userId:user.id,userName:user.name,text:answerText(ask.question,chosen,other),key})))
    void this.reply(ask.target,ChatCore.busyText).catch(()=>undefined);
   return {answered:shown};

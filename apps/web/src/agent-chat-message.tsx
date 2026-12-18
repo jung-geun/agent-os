@@ -15,7 +15,7 @@ import {CompactionNotice} from './agent-chat-compaction.tsx';
 import {ResumeControl} from './agent-chat-resume.tsx';
 import {WorktreeLine} from './agent-chat-worktree.tsx';
 import './agent-chat-failover.css';
-import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
+import {answeredCardTail,permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 import {PermissionCard,SettledCards,cardVerdict,type CardResult,type CardVerdict} from './permission-card.tsx';
 
 // A sub-agent may search, code, analyse or anything else: the web never names it after its internal role.
@@ -268,7 +268,8 @@ const promptTitle=(view:RunView)=>subAgentTitle(null,view.run.prompt);
 export interface LiveAnswers {send:(stepId:string,text:string)=>void;answered:ReadonlySet<string>;sending:boolean;error:string;uncertain:boolean}
 function liveAskStatus(ask:AsyncAskView,terminal:boolean,sent:boolean):string{
  // Who chose what (any surface: here, another window, Discord, Telegram, Slack, the CLI), and where it went.
- if(ask.state==='answered')return (ask.answer?'✅ '+(ask.by??'소유자')+': '+ask.answer:'✅ 답변함')+(ask.delivered==='next'?' · 다음 작업으로 이어짐':' · 작업에 전달됨');
+ // A confirmation card says what became of its call (▶ 실행됨, ⏹ 거절됨, ⏹ 중단됨), as the chat channels' cards do.
+ if(ask.state==='answered')return (ask.answer?'✅ '+(ask.by??'소유자')+': '+ask.answer:'✅ 답변함')+(ask.delivered==='next'?' · 다음 작업으로 이어짐':' · '+(ask.question?answeredCardTail(ask.question,ask.answer??''):'작업에 전달됨'));
  if(ask.state==='closed')return ask.note??'⏹ 작업이 끝나 더 이상 필요 없음';
  if(sent)return '답변을 보냈습니다 · 작업에 전달하는 중…';
  return (terminal?'⏳ 답을 기다립니다 · 답하면 이어서 진행합니다':'⏳ 답을 기다리는 동안 작업은 계속됩니다 · 답하면 진행 중인 작업에 전달됩니다')+(ask.refused?' (요청자가 아닌 사람의 답 '+ask.refused+'건은 받지 않았습니다)':'');

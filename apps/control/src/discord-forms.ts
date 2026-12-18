@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {NativeQuestion} from '@agent-os/contracts/native-agent';
+import {answeredCardTail} from '@agent-os/contracts/tool-permissions';
 import type {PrivateStore} from './config.ts';
 import {answeredMessage,answerText,askMessage,askModal,closedMessage,formValues,interactionName,interactionUser,newAskToken,parseCustomId,privateAnsweredCard,privateCard,readAnswer,withSource,type AskAudience,type Interaction} from './discord-ask.ts';
 import {pollMessage,surveyMessage,surveyModal,type CollectView} from './discord-poll.ts';
@@ -182,7 +183,7 @@ export class DiscordForms {
    this.#forms.delete(form.token);
    this.#remember(form.token,answeredAnswerNote);
    const body=form.audience==='private'?privateAnsweredCard(by):withSource(answeredMessage(form.question,{chosen:answer?[answer]:[],other:''},by),form.source);
-   if(form.live&&form.audience!=='private')for(const embed of body.embeds as Record<string,unknown>[])Object.assign(embed,{footer:{text:'↪ 작업에 전달됨'}});
+   if(form.live&&form.audience!=='private')for(const embed of body.embeds as Record<string,unknown>[])Object.assign(embed,{footer:{text:answeredCardTail(form.question,answer)}});
    this.#edit(form,body);
   }
   await this.#save();
@@ -224,8 +225,9 @@ export class DiscordForms {
   this.#drop(form.token);
   // The card the click came from shows the answer; a private question's public card says only who answered.
   const answered=withSource(answeredMessage(form.question,answer,name),form.source);
-  // A question asked while the run goes on: the answer goes into that work (or starts the next run once it ended).
-  if(form.live)for(const embed of answered.embeds)Object.assign(embed,{footer:{text:'↪ 작업에 전달됨'}});
+  // A question asked while the run goes on: the answer goes into that work (or starts the next run once it ended). A confirmation
+  // card says what became of its call instead: ▶ 실행됨, ⏹ 거절됨, ⏹ 중단됨 (answeredCardTail).
+  if(form.live)for(const embed of answered.embeds)Object.assign(embed,{footer:{text:answeredCardTail(form.question,answer.chosen[0]??answer.other)}});
   await this.host.respond(interaction,{type:7,data:answered});
   if(form.audience==='private')this.#edit(form,privateAnsweredCard(name));
   const everyone=form.audience==='everyone'&&form.explicit;

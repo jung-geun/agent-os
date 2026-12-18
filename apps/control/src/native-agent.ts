@@ -94,7 +94,7 @@ import {availability,billingKind,billingNote,effortNote,pickChildModel,readSubag
 import {readPresets,readModelRoles} from './native-model-roles.ts';
 import {NativeGoals,type AuxCandidate,type AuxReply} from './native-goals.ts';
 import {lightCandidates} from './light-model.ts';
-import {AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,confirmCardLine,interruptedNote,isConfirmCard,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
+import {AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,confirmCardLine,heldBeforeCardNote,heldCallNote,interruptedNote,isConfirmCard,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
 
 /** Budgets are per run: a main run and each child have their own, and a child never inherits spawn rights. */
 /**
@@ -210,7 +210,7 @@ interface Outcome {state:NativeRunState;finalText:string|null;question:string|nu
 /** The model a run uses: its conversation's own, or the default. */
 interface Binding {connectionId:string;model:string}
 interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** A main run's: the conversation's own model choice as the run last read it (native-model-switch.ts), and whether a change waiting for its next model request was announced. */chosen?:{key:string;binding:Binding|null};pendingNoted?:boolean;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;/** A child's: subscription or API fallback, as its model was chosen (native-subagent-models.ts billingNote). */billing?:string;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;/** Aborted when the current attempt ends (finished, failed, timed out): its open confirmation cards close. */asksDone?:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
- /** Messages the owner sent into this run, for the journal; the run no longer takes any once it has finished its last turn. */steers:string[];/** Fired by every message steered in (native-async.ts Attention): waits return at once, a long command moves to a background job. */attention:Attention;/** ask_user calls waiting for their answer in this attempt right now (`open`, since when), and the time spent so far (askInRun): the time checkpoint leaves it out. */userWait?:{open:number;since:number;totalMs:number};/** Sent before the agent existed; handed over as it starts. */early:string[];closing:boolean;/** Set once the model is known: whether it reads pictures. */seesImages?:boolean;/** The summary of the last compaction in this run, so the conversation is retitled from it. */compacted?:string;
+ /** Messages the owner sent into this run, for the journal; the run no longer takes any once it has finished its last turn. */steers:string[];/** Messages steered in (request key, the text put into the run) that the model has not read yet: marked read (`run.queue_changed` "read") as they enter its context, so the queue stops listing them. */unreadSteers?:{key:string;text:string}[];/** Confirmation cards whose call was put on hold because a user message came (confirmTaint), by the call they ask about: the same call again waits for that card, or takes the answer it got meanwhile. */heldCards?:Map<string,AsyncAsk>;/** Fired by every message steered in (native-async.ts Attention): waits return at once, a long command moves to a background job. */attention:Attention;/** ask_user calls waiting for their answer in this attempt right now (`open`, since when), and the time spent so far (askInRun): the time checkpoint leaves it out. */userWait?:{open:number;since:number;totalMs:number};/** Sent before the agent existed; handed over as it starts. */early:string[];closing:boolean;/** Set once the model is known: whether it reads pictures. */seesImages?:boolean;/** The summary of the last compaction in this run, so the conversation is retitled from it. */compacted?:string;
  /** A child's: the model connection its sub-session title is written with, and the title written as it started (awaited before the final one). */titleBinding?:Binding;titling?:Promise<void>;
  /** A main run's: who sent the message it started from (native-requester.ts), the first non-manager steered into it since, and jobs to run once it has finished. */requester?:NativeRequester|null;tainted?:{by:NativeRequester|null};after?:(()=>Promise<void>)[];
  /** Run policy (docs/guest-safety.md §3.2): requesters of every message steered into the run, and a child's parent role when last seen. */steered?:(NativeRequester|null)[];inheritedRole?:RunRole;/** A main run of a web console conversation: an unknown requester there is the owner (only the owner writes in one). */consoleSession?:boolean;
@@ -1562,22 +1562,26 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!answersCall&&mode==='followUp')return null;
   // A message of a lower role never goes into a higher role's run (docs/guest-safety.md §4.3): it waits as a run of its own.
   if(!answersCall&&routeIncoming({runningRunRole:routedRole(this.runRole(live)),incomingRole:routedRole(this.requesterRole(requester))})==='queue-separate')return null;
+  // An answer to an open question (ask_user) of this conversation from someone who may answer it: its card shows it, so it is no
+  // message of the queue (`answer`) and the channel adds no "입력이 전달되었습니다" reply (`card`).
+  const answering=!!awaited&&mayAnswer(awaited,requester);
   // Recorded before it is handed over, so a message the journal could not keep never reaches the agent.
-  await this.emit(live,'run.steered',{text:message,key,hash,...pictures.length?{attachments:pictures}:{},...sender?{sender}:{},...origin?{origin}:{},...requester?{requester}:{}});
+  await this.emit(live,'run.steered',{text:message,key,hash,...pictures.length?{attachments:pictures}:{},...sender?{sender}:{},...origin?{origin}:{},...requester?{requester}:{},...answering?{answer:true}:{}});
   live.steers.push(message);
   (live.steered??=[]).push(requester);
   // A non-manager's words are now part of this run: from here on it may no longer change AgentOS settings (native-requester.ts).
   if(!wasManager(requester))live.tainted??={by:requester};
   // The answer to a question that did not wait: said as such, or handed to the ask_wait call waiting for it (native-async.ts).
   const answer=await this.takeAnswer(sessionId,message,requester,live.id,sender);
+  // A message (not an answer) waits unread until the model's context takes it in: then the queue stops listing it (run.queue_changed "read").
   if(live.agent){
-   const seen=live.seesImages===true&&pictures.length>0;
-   if(!answer.taken){live.agent.steer({role:'user',content:[{type:'text',text:answer.text+attachmentNote(this.attachments,pictures,seen)},...seen?await this.images(pictures):[]],timestamp:Date.now()});live.attention.fire();}
-  }else{live.early.push(answer.text+attachmentNote(this.attachments,pictures,false));live.attention.fire();}
+   const seen=live.seesImages===true&&pictures.length>0,text=answer.text+attachmentNote(this.attachments,pictures,seen);
+   if(!answer.taken){const images=seen?await this.images(pictures):[];if(!answering)(live.unreadSteers??=[]).push({key,text});live.agent.steer({role:'user',content:[{type:'text',text},...images],timestamp:Date.now()});live.attention.fire();}
+  }else{const text=answer.text+attachmentNote(this.attachments,pictures,false);if(!answering)(live.unreadSteers??=[]).push({key,text});live.early.push(text);live.attention.fire();}
   // Human in the loop (native-async.ts Attention): the message is read at the next step, not after the call in progress. A call that
   // only waits returns at once, and a long foreground command moves to a background job (it goes on; its result arrives later).
   await this.db.sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
-  return {accepted:NativeAccepted.parse({runId:live.id,state:'running',position:0,steered:true}),created:true};
+  return {accepted:NativeAccepted.parse({runId:live.id,state:'running',position:0,steered:true,...answering?{card:true}:{}}),created:true};
  }
 
  /**
@@ -2139,12 +2143,14 @@ export class NativeAgentService implements NativeChannelGateway {
   // A confirmation card this generation holds: its waiting call takes the answer (a refusal goes back as the error it is).
   if(answeredQuestion(input.message)&&this.questions.matchAny([input.sessionId],input.message)){
    const card=await this.routeCardAnswer(input.sessionId,input.message,input.key,readRequester(input.requester),input.sender,true);
-   if(card)return card;
+   if(card){const {card:_card,...plain}=card;return plain;}
   }
   const pictures=await Promise.all(input.attachmentIds.map(async id=>(await this.attachments.read(id)).item));
   const origin=input.origin===undefined?undefined:NativeOrigin.safeParse(input.origin);
   const steered=await this.steer(input.sessionId,input.message,input.key,createHash('sha256').update(input.message).digest('hex'),pictures,input.sender,origin?.success?origin.data:undefined,readRequester(input.requester));
-  return steered?.accepted??null;
+  if(!steered)return null;
+  const {card:_card,...plain}=steered.accepted;
+  return plain;
  }
  /** Runs this generation works on and main runs queued for it (the supervisor retires a draining generation at zero). */
  async ownedWork(){
@@ -2283,7 +2289,10 @@ export class NativeAgentService implements NativeChannelGateway {
     (SELECT json_extract(q.payload,'$.resumedFrom') FROM native_events q WHERE q.run_id=r.id AND q.type='run.queued' ORDER BY q.seq LIMIT 1) AS resumed
    FROM native_runs r WHERE r.session_id=${sessionId} AND r.role='main' AND r.state='queued' ORDER BY r.created_at,r.rowid`).filter(row=>!this.heldRuns.has(String(row.id)));
   const [working]=(await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='running' ORDER BY started_at DESC,rowid DESC LIMIT 5`).filter(row=>!this.commandRuns.has(String(row.id)));
-  const steered=working?(await this.db.sql`SELECT seq,created_at,json_extract(payload,'$.text') AS text,json_extract(payload,'$.sender') AS sender FROM native_events WHERE run_id=${String(working.id)} AND type='run.steered' ORDER BY seq DESC LIMIT 20`).reverse():[];
+  // Steered messages are listed until the model has read them (run.queue_changed "read" names their keys); answers to questions never
+  // (their cards show them: `answer`, or the "질문: …" line of an answer recorded before that flag).
+  const read=new Set(working?(await this.db.sql`SELECT json_extract(payload,'$.keys') AS keys FROM native_events WHERE run_id=${String(working.id)} AND type='run.queue_changed' AND json_extract(payload,'$.action')='read'`).flatMap(row=>{try{const keys:unknown=JSON.parse(String(row.keys));return Array.isArray(keys)?keys.map(String):[];}catch{return [];}}):[]);
+  const steered=working?(await this.db.sql`SELECT seq,created_at,json_extract(payload,'$.text') AS text,json_extract(payload,'$.sender') AS sender,json_extract(payload,'$.key') AS key,json_extract(payload,'$.answer') AS answer FROM native_events WHERE run_id=${String(working.id)} AND type='run.steered' ORDER BY seq DESC LIMIT 20`).reverse().filter(row=>!read.has(String(row.key))&&!row.answer&&!answeredQuestion(String(row.text??''))):[];
   const items:NativeQueueItem[]=[
    ...steered.map(row=>({id:'steer:'+String(row.seq),runId:String(working!.id),kind:'steered' as const,delivered:true,text:String(row.text??''),sender:typeof row.sender==='string'?row.sender:null,at:iso(row.created_at),position:null,resumed:false})),
    ...waiting.map((row,index)=>({id:String(row.id),runId:String(row.id),kind:row.mode==='followUp'?'followUp' as const:'queued' as const,delivered:false,text:String(row.prompt),sender:typeof row.sender==='string'?row.sender:null,at:iso(row.created_at),position:index,resumed:nullable(row.resumed)!==null})),
@@ -3209,8 +3218,26 @@ export class NativeAgentService implements NativeChannelGateway {
   * the run read untrusted content (docs/guest-safety.md §4.2). Only the approve choice approves; no answer in time refuses; 중단
   * (aborted) refuses and the caller cancels the run.
   */
- private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null):Promise<{state:'approved'|'refused'|'aborted'|'timeout';always?:ToolRuleScope;reason?:string;by?:string}>{
+ private async confirmTaint(run:ActiveRun,text:string,tool:string,toolCallId:string,mode?:PermissionMode,offer?:ConfirmOffer|null,call?:NativeQuestionCall|null,args?:unknown):Promise<{state:'approved'|'refused'|'aborted'|'timeout'|'held';always?:ToolRuleScope;reason?:string;by?:string}>{
   const root=this.rootRun(run);
+  // A user message is read before a card is waited for (the owner: input goes in at once, not after a card someone may not be looking
+  // at). With the call's input (`args`), a message arriving while the card waits puts the call on hold: it ends unrun, telling the
+  // model to read the message and call again if still needed, and the card stays open. The same call again (same tool, input and
+  // card text) waits for that card, or takes the answer it got meanwhile; a message already waiting unread holds it before any card.
+  const same=args===undefined?null:tool+'\n'+createHash('sha256').update(JSON.stringify(args)??'').digest('hex')+'\n'+text;
+  const kept=same?run.heldCards?.get(same):undefined;
+  if(kept)run.heldCards!.delete(same!);
+  if(kept?.state==='answered'){
+   const choice=confirmAnswer(kept.answer,offer?.scopes??[]),state=choice.choice==='refuse'?'refused':choice.choice==='abort'?'aborted':'approved';
+   await this.emit(run,'safety.taint_confirm',{state,tool,askId:kept.id,held:true,...mode?{mode}:{},choice:choice.choice==='always'?'always:'+choice.scope:choice.choice}).catch(error=>this.options.onError?.(error));
+   return {state,...choice.choice==='always'?{always:choice.scope}:{},...choice.choice==='refuse'&&choice.reason?{reason:choice.reason}:{},...choice.by?{by:choice.by}:{}};
+  }
+  const reopened=kept?.state==='waiting'?kept:undefined;
+  if(!reopened&&same&&run.attention.pending){
+   await this.emit(run,'safety.taint_confirm',{state:'held',tool,...mode?{mode}:{}}).catch(error=>this.options.onError?.(error));
+   return {state:'held',reason:heldBeforeCardNote};
+  }
+  if(reopened)delete reopened.held;
   // 한 번 허용 approves this call only; 항상 허용 adds a rule as well (guardCall); a typed answer refuses with its reason.
   // The card shows the call itself (tool and input, secrets hidden); the approval is still for the real call.
   const question=confirmQuestion(text,toolCallId,offer,call);
@@ -3220,7 +3247,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const conversation=root.role==='main'?root.sessionId:await this.mainSession(root.sessionId).catch(()=>root.sessionId);
   const source=await this.cardSource(run,conversation).catch(()=>'');
   const home={id:root.id,sessionId:root.sessionId,parentId:root.parentId,role:root.role};
-  const added=this.questions.add({runId:root.id,sessionId:conversation,toolCallId,question,requester:root.requester??null,askerRunId:run.id,home,...source?{source}:{}});
+  const added=reopened?{ask:reopened,created:false}:this.questions.add({runId:root.id,sessionId:conversation,toolCallId,question,requester:root.requester??null,askerRunId:run.id,home,...source?{source}:{}});
   if(!added)return {state:'timeout'};
   const {ask,created}=added;
   if(created){
@@ -3233,7 +3260,15 @@ export class NativeAgentService implements NativeChannelGateway {
   // Not with the conversation's run finishing: a sub-agent ends with it anyway (cancelled), and a project's worker goes on after it
   // (step O2), so its call still waits; /stop of the conversation's run still ends it.
   const ending=[run.controller.signal,root.controller.signal,...[run.asksDone?.signal].filter((signal):signal is AbortSignal=>!!signal)];
-  const answered=await this.questions.wait([ask],this.options.taintConfirmMs??asyncLimits.maxWaitMs,AbortSignal.any(ending));
+  const answered=await this.questions.wait([ask],this.options.taintConfirmMs??asyncLimits.maxWaitMs,AbortSignal.any(ending),same?run.attention:undefined);
+  if(!answered.length&&same&&ask.state==='waiting'&&run.attention.pending&&!ending.some(signal=>signal.aborted)){
+   ask.held=true;
+   const held=run.heldCards??=new Map();
+   held.set(same,ask);
+   if(held.size>20)held.delete(held.keys().next().value!);
+   await this.emit(run,'safety.taint_confirm',{state:'held',tool,askId:ask.id,...mode?{mode}:{}}).catch(error=>this.options.onError?.(error));
+   return {state:'held',reason:heldCallNote};
+  }
   const choice=answered.length?confirmAnswer(ask.answer,offer?.scopes??[]):undefined;
   const state=!choice?'timeout':choice.choice==='refuse'?'refused':choice.choice==='abort'?'aborted':'approved';
   // Closed when nobody answered, so a late click is taken neither for this call nor as a new request: its cards say why.
@@ -3320,7 +3355,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const held=await this.cardInJournal(sessionId,named);
    if(held.state==='elsewhere'){
     const accepted=await this.options.generation!.forwardSteer(held.owner,{sessionId,message,key,attachmentIds:[],...sender?{sender}:{},...requester?{requester}:{}}).catch(error=>{this.options.onError?.(error);return null;});
-    if(accepted)return NativeAccepted.parse(accepted);
+    if(accepted)return NativeAccepted.parse({...accepted,card:true});
     throw new AppError('question_closed',closedAnswerNote,409);
    }
    if(held.state==='answered')throw new AppError('question_answered',answeredAnswerNote,409);
@@ -3330,7 +3365,7 @@ export class NativeAgentService implements NativeChannelGateway {
   }
   const askerId=ask.askerRunId??ask.runId,home=ask.home??{id:ask.runId,sessionId:ask.sessionId,parentId:null,role:'main' as const};
   if(ask.state==='answered'){
-   if(ask.answerKey===key){const [row]=await this.db.sql`SELECT state FROM native_runs WHERE id=${askerId}`;return NativeAccepted.parse({runId:askerId,state:row?NativeRun.shape.state.parse(row.state):'running',position:0,steered:true});}
+   if(ask.answerKey===key){const [row]=await this.db.sql`SELECT state FROM native_runs WHERE id=${askerId}`;return NativeAccepted.parse({runId:askerId,state:row?NativeRun.shape.state.parse(row.state):'running',position:0,steered:true,card:true});}
    throw new AppError('question_answered',answeredAnswerNote,409);
   }
   if(ask.state==='closed')throw new AppError('question_closed',closedAnswerNote,409);
@@ -3343,11 +3378,30 @@ export class NativeAgentService implements NativeChannelGateway {
    await this.emit(home,'run.question',{askId:ask.id,state:'refused',...requester?{by:requester}:{}}).catch(error=>this.options.onError?.(error));
    throw new AppError('forbidden','이 확인 카드에는 이 작업을 요청한 사람(또는 소유자)만 답할 수 있습니다.',403);
   }
-  this.questions.answer(ask,message);ask.answerKey=key;
+  const taken=this.questions.answer(ask,message);ask.answerKey=key;
   const chosen=answerSummary(message),by=ask.answeredBy=answererName(message,requester,sender);
   await this.emit(home,'run.question',{askId:ask.id,state:'answered',delivered:'run',intoRunId:askerId,answer:chosen,answeredBy:by}).catch(error=>this.options.onError?.(error));
   this.tellAskAnswered({askId:ask.id,runId:home.id,sessionId:ask.sessionId,answer:chosen,by});
-  return NativeAccepted.parse({runId:askerId,state:'running',position:0,steered:true});
+  // Its call was put on hold (a user message came first): nothing waits for it now, so the run is told.
+  if(!taken&&ask.held)this.lateCardAnswer(ask);
+  return NativeAccepted.parse({runId:askerId,state:'running',position:0,steered:true,card:true});
+ }
+ /**
+  * An answer to a confirmation card whose call was put on hold (a user message came while it waited, confirmTaint) reaches no waiting
+  * call: the run that asked is told at its next step. Approved: the same call again runs without another card (heldCards); refused:
+  * it stays undone; 중단 stops the run, as the card says.
+  */
+ private lateCardAnswer(ask:AsyncAsk){
+  const run=this.active.get(ask.askerRunId??ask.runId);
+  if(!run||run.closing||run.cancelled)return;
+  const choice=confirmAnswer(ask.answer,permissionCardChoices(ask.question)?.always.map(item=>item.scope)??[]);
+  if(choice.choice==='abort'){this.abortFromCard(run,choice.by);return;}
+  const label='[AgentOS] 보류했던 확인 카드 '+ask.id+'('+(ask.question.call?.tool??'도구')+' 호출)에 ';
+  const text=choice.choice==='refuse'
+   ?label+'거절 답이 왔습니다'+(choice.reason?' (이유: "'+preview(choice.reason,300)+'")':'')+'. 그 호출은 실행하지 말고 다른 방법으로도 하지 마세요.'
+   :label+'허용 답이 왔습니다. 그 호출이 아직 필요하면 같은 입력으로 다시 호출하세요: 다시 묻지 않고 바로 실행됩니다. 필요 없어졌으면 그냥 두세요.';
+  if(run.agent)run.agent.steer({role:'user',content:[{type:'text',text}],timestamp:Date.now()});else run.early.push(text);
+  run.attention.fire();
  }
  /**
   * A confirmation card this process does not hold, by its question line, as the journal tells (asked before a restart or by another
@@ -4149,12 +4203,14 @@ export class NativeAgentService implements NativeChannelGateway {
    const ruleCard=(moded.decision==='confirm'?modeConfirmText(moded,verdict==='allow'?undefined:verdict.confirm):verdict!=='allow'?verdict.confirm:'')||(projectCmd?'프로젝트 파일('+cmdLimit!.guardedFrom+')의 명령 템플릿이 요구한 명령입니다.':'');
    const cardText=hookAsk?hookAsk+(ruleCard?'\n'+ruleCard:''):ruleCard;
    if(secretLeaving)this.secretCards.add(toolCall.id);
-   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets())).finally(()=>this.secretCards.delete(toolCall.id));
+   const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets()),args).finally(()=>this.secretCards.delete(toolCall.id));
    if(answer.state==='approved'){
     approvedCalls.add(toolCall.id);
     if(answer.always&&suggestion)await this.addCardRules(run,suggestion,answer.always,answer.by);
     return undefined;
    }
+   // A user message came while the card waited (or before it): read first, the card stays open (confirmTaint).
+   if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
    // 중단 (Codex's Abort): the call does not run and the whole run is cancelled – the conversation's run, and with it its children.
    if(answer.state==='aborted'){
     this.abortFromCard(run,answer.by);
@@ -4382,8 +4438,9 @@ export class NativeAgentService implements NativeChannelGateway {
      const role=this.runRole(run);
      if(role!=='owner'&&role!=='manager'){await this.safetyBlocked(run,role,toolCall.name,'secret-send');return {block:true,reason:secretSendRefused};}
      this.secretCards.add(toolCall.id);
-     const answer=await this.confirmTaint(run,secretSendText(toolCall.name),toolCall.name,toolCall.id,undefined,null,callDetail(toolCall.name,args,safety.knownSecrets())).finally(()=>this.secretCards.delete(toolCall.id));
+     const answer=await this.confirmTaint(run,secretSendText(toolCall.name),toolCall.name,toolCall.id,undefined,null,callDetail(toolCall.name,args,safety.knownSecrets()),args).finally(()=>this.secretCards.delete(toolCall.id));
      if(answer.state==='aborted'){this.abortFromCard(run,answer.by);return {block:true,reason:'The requester chose 중단 (abort) on the confirmation card: this call was not run and the run is cancelled.'};}
+     if(answer.state==='held')return {block:true,reason:answer.reason??heldCallNote};
      if(answer.state!=='approved')return {block:true,reason:(answer.state==='refused'?'The requester did not approve sending the hidden secret values out, so the call was not run; do not send them another way.':'Nobody approved sending the hidden secret values out in time, so the call was not run.')+(answer.reason?' Their reason: "'+answer.reason+'"':'')};
      approvedCalls.add(toolCall.id);
     }
@@ -4483,6 +4540,12 @@ export class NativeAgentService implements NativeChannelGateway {
      const held=this.heldRuns.get(run.id),content=(event.message as {content?:unknown}).content;
      const text=typeof content==='string'?content:Array.isArray(content)?content.map(part=>part&&typeof part==='object'&&'text' in part?String((part as {text:unknown}).text):'').join(''):'';
      if(held?.marker&&text.includes(held.marker))this.heldRuns.delete(run.id);
+     // The steered messages in this request are read now: the queue stops listing them (every view reads it again on the event).
+     const read=run.unreadSteers?.filter(item=>text.includes(item.text))??[];
+     if(read.length){
+      run.unreadSteers=run.unreadSteers!.filter(item=>!read.includes(item));
+      await this.emit(run,'run.queue_changed',{action:'read',keys:read.map(item=>item.key)}).catch(error=>this.options.onError?.(error));
+     }
     }
     if(event.type==='message_update'&&event.assistantMessageEvent.type==='text_delta'){
      pending+=event.assistantMessageEvent.delta;

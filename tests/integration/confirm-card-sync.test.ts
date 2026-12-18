@@ -143,7 +143,7 @@ describe('confirmation cards in step on every surface',()=>{
   const root=view.roots().find(item=>item.run.id===run.runId)!;
   expect(Object.values(root.asks??{})[0]).toMatchObject({state:'answered',answer:'한 번 허용',by:'소유자',source:asked.payload.source});
   const html=render(root);
-  expect(html).toContain('✅ 소유자: 한 번 허용 · 작업에 전달됨');
+  expect(html).toContain('✅ 소유자: 한 번 허용 · ▶ 실행됨');
   expect(html).not.toContain('perm-card-once');
   expect(html).toContain('perm-card-source');
   view.stop();
@@ -315,7 +315,7 @@ describe('confirmation cards in step on every surface',()=>{
   answered!({askId:'q-tg0001',runId:randomUUID(),sessionId:randomUUID(),answer:'한 번 허용',by:'소유자'});
   closedListener!({askId:'q-tg0002',runId:randomUUID(),sessionId:randomUUID(),note:'⏹ 작업이 끝나 더 이상 필요 없음'});
   await new Promise(resolve=>setTimeout(resolve,10));
-  expect(updates.map(item=>item.change)).toEqual([{answer:'소유자: 한 번 허용 · 작업에 전달됨'},{note:'⏹ 작업이 끝나 더 이상 필요 없음'}]);
+  expect(updates.map(item=>item.change)).toEqual([{answer:'소유자: 한 번 허용 · ▶ 실행됨'},{note:'⏹ 작업이 끝나 더 이상 필요 없음'}]);
   expect(await core.askAction(updates[0]!.token,'chat-1',{id:'u1'},{kind:'option',index:0},'k1')).toEqual({note:answeredAnswerNote});
   expect(await core.askAction(updates[1]!.token,'chat-1',{id:'u1'},{kind:'option',index:0},'k2')).toEqual({note:closedAnswerNote});
  });

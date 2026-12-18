@@ -95,7 +95,7 @@ describe('message queue: steer or follow-up, and the waiting messages',()=>{
   queue=await service.reorderQueue(session.id,{order:[c.runId,b.runId]});
   expect(queue.items.filter(item=>!item.delivered).map(item=>item.text)).toEqual(['C','B 고침']);
   // `/queue` answers on the side with the numbered list.
-  expect((await service.sideCommand({message:'/queue',sessionId:session.id})).text).toMatch(/대기 중 2개[\s\S]*1\. \[끝난 뒤\] C[\s\S]*2\. \[끝난 뒤\] B 고침[\s\S]*전달됨 1개/);
+  expect((await service.sideCommand({message:'/queue',sessionId:session.id})).text).toMatch(/대기 중 2개[\s\S]*1\. \[끝난 뒤\] C[\s\S]*2\. \[끝난 뒤\] B 고침[\s\S]*전달 중 1개/);
   const cleared=await service.clearQueue(session.id);
   expect(cleared.cancelled).toBe(2);
   expect(cleared.queue.items.map(item=>item.kind)).toEqual(['steered']);
@@ -176,14 +176,14 @@ describe('the waiting messages above the web composer',()=>{
   const items=[item({id:'steer:9',kind:'steered',delivered:true,text:'방향 바꿔',position:null}),item({}),item({id:b,runId:b,kind:'queued',text:'다른 역할의 메시지',sender:'guest',position:1})];
   const folded=await render(items,false);
   expect(folded).toContain('대기 중 2개');
-  expect(folded).toContain('전달됨 1개');
+  expect(folded).toContain('전달 중 1개');
   expect(folded).toContain('aria-expanded="false"');
   expect(folded).not.toContain('끝나면 요약');
   const open=await render(items,true);
   expect(open).toContain('모두 비우기');
   expect(open.match(/>수정<\/button>/g)).toHaveLength(2);
   expect(open.match(/>취소<\/button>/g)).toHaveLength(2);
-  expect(open).toMatch(/>전달됨<\/span><span class="chat-queue-text">방향 바꿔/);
+  expect(open).toMatch(/>전달 중<\/span><span class="chat-queue-text">방향 바꿔/);
   expect(open).toMatch(/data-kind="followUp"[^>]*>끝난 뒤</);
   // The first cannot move up, the last cannot move down.
   expect(open.match(/aria-label="위로"[^>]*disabled=""/g)).toHaveLength(1);

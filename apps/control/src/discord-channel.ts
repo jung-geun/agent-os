@@ -1119,14 +1119,14 @@ export class DiscordChannelService {
   if(waiting){message=typedAnswerText(waiting.question,message);this.forms.expire(waiting.token,'메시지로 답했습니다.');}
   // Written in a post of the project's task forum: the orchestrator knows which work thread it came from (the answer goes there).
   if(project?.post&&message){const name=baseTitle(this.#facts.known(channelId)?.name??'');message='[AgentOS] 작업 포럼 게시물 "'+clip(oneLine(name||'게시물'),80)+'"(Discord <#'+channelId+'>)에 쓴 메시지입니다. 진행과 답은 그 게시물에 표시됩니다.\n'+message;}
-  let runId:string,steered:boolean|undefined,merged:boolean|undefined,submitted:{state:string;position:number}={state:'queued',position:0};
+  let runId:string,steered:boolean|undefined,merged:boolean|undefined,card:boolean|undefined,submitted:{state:string;position:number}={state:'queued',position:0};
   try{
    let title='',count=0;
    for(const cp of text||(voices.length?'음성 메시지':'사진')){title+=cp;if(++count===60)break;}
    const origin=await this.#origin(connection,channelId,options.from?.guildId,options.from?.userId,options.sender);
    // A guest gets a session of their own (channel-guest.ts guestSessionKey): never the conversation of the allowed users here.
    const result=await this.agent.submitExternal({channel:'discord',externalRef:guest?guestSessionKey(channelId,options.from?.userId??''):ref,title,...guest?{origin:{...origin,guest:true as const}}:{},message,idempotencyKey:options.key??(options.retry?`discord:${id}:retry:${options.retry}`:`discord:${id}`),...options.sender?{sender:options.sender}:{},...pictures.length?{attachments:pictures}:{},...guest?{}:{origin}});
-   ({runId,steered,merged}=result);submitted=result;
+   ({runId,steered,merged,card}=result);submitted=result;
    if(guest){this.#guestRuns.add(runId);if(this.#guestRuns.size>500)this.#guestRuns.delete(this.#guestRuns.values().next().value!);}
    options.submitted?.();
   }catch(error){
@@ -1151,9 +1151,10 @@ export class DiscordChannelService {
    this.#latest.set(runId,id);
    // The live status follows the conversation: it continues as a reply to this newest instruction.
    this.#relive.get(runId)?.(id);
-   // The reaction says the message reached the run; the text reply stays only when no reaction could be put on it.
+   // The reaction says the message reached the run; the text reply stays only when no reaction could be put on it. An answer to a
+   // card (a confirmation card, a question the run waits for) gets none: the card itself shows the answer and what it did.
    const reacted=reacts&&await this.#reactor(connection).settled(channelId,id);
-   if(!reacted||notice)await reply((notice?notice+'\n':'')+(reacted?'':steeredAck));
+   if(!reacted&&!card||notice)await reply((notice?notice+'\n':'')+(reacted||card?'':steeredAck));
    return;
   }
   const stopTyping=this.#typing(connection,runId,channelId);

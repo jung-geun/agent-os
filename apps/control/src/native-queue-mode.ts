@@ -53,7 +53,7 @@ export function queueText(queue:NativeQueue):string{
   pending.forEach((item,index)=>lines.push((index+1)+'. ['+(item.kind==='followUp'?'끝난 뒤':item.resumed?'이어서 진행':'대기')+'] '+(item.sender?item.sender+': ':'')+one(item.text)));
  }
  if(delivered.length){
-  lines.push('**진행 중인 작업에 전달됨 '+delivered.length+'개** (취소할 수 없음)');
+  lines.push('**진행 중인 작업에 전달 중 '+delivered.length+'개** (다음 단계에서 읽음 · 취소할 수 없음)');
   for(const item of delivered)lines.push('- '+(item.sender?item.sender+': ':'')+one(item.text));
  }
  return lines.join('\n');

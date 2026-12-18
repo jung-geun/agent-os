@@ -7,7 +7,9 @@ import './agent-chat-queue.css';
 
 /**
  * The conversation's message queue above the composer (native-queue-mode.ts): "대기 중 N개" folds open to every waiting message —
- * "끝난 뒤" (sent as a follow-up), "대기" (could not go into the run), "전달됨" (already steered into the working run, shown only).
+ * "끝난 뒤" (sent as a follow-up), "대기" (could not go into the run), "전달 중" (steered into the working run, not yet read by the
+ * model; shown only). Once the model has read a steered message it leaves the list (run.queue_changed "read"), so the strip goes
+ * away when nothing is left; answers to questions never show here (their cards show them).
  * A waiting one can be edited, cancelled and moved up or down until it starts; "모두 비우기" cancels all of them. Other windows and
  * channels change the queue too: the conversation's events (run.queued, run.started, run.finished, run.steered, run.queue_changed)
  * read it again (queueKey), and it is polled slowly while something waits.
@@ -23,8 +25,8 @@ export function useQueue(sessionId:string|null){
 }
 
 export const modeLabel=(mode:NativeQueueMode)=>mode==='followUp'?'끝난 뒤 보내기':'지금 끼어들기';
-const kindLabel=(item:NativeQueueItem)=>item.delivered?'전달됨':item.kind==='followUp'?'끝난 뒤':item.resumed?'이어서 진행':'대기';
-const kindTitle=(item:NativeQueueItem)=>item.delivered?'진행 중인 작업에 이미 전달되어 다음 단계에서 읽습니다. 취소할 수 없습니다.':item.kind==='followUp'?'지금 작업이 끝나면 새 턴으로 보냅니다.':'진행 중인 작업에 넣을 수 없어(권한·재시작·한도) 끝난 뒤 따로 처리합니다.';
+const kindLabel=(item:NativeQueueItem)=>item.delivered?'전달 중':item.kind==='followUp'?'끝난 뒤':item.resumed?'이어서 진행':'대기';
+const kindTitle=(item:NativeQueueItem)=>item.delivered?'진행 중인 작업에 전달되었고 다음 단계에서 읽습니다(읽으면 여기서 사라집니다). 취소할 수 없습니다.':item.kind==='followUp'?'지금 작업이 끝나면 새 턴으로 보냅니다.':'진행 중인 작업에 넣을 수 없어(권한·재시작·한도) 끝난 뒤 따로 처리합니다.';
 
 export function QueueStrip({sessionId,initialOpen=false}:{sessionId:string|null;/** Unfolded from the start (tests, a deep link). */initialOpen?:boolean}){
  const cache=useQueryClient(),queue=useQueue(sessionId);
@@ -46,11 +48,11 @@ export function QueueStrip({sessionId,initialOpen=false}:{sessionId:string|null;
   void act(()=>api(path(sessionId)+'/order',{order},'PUT'));
  };
  const clear=()=>act(async()=>(await api<{queue:unknown}>(path(sessionId),undefined,'DELETE')).queue);
- const summary=pending.length?'대기 중 '+pending.length+'개':'전달됨 '+delivered.length+'개';
+ const summary=pending.length?'대기 중 '+pending.length+'개':'전달 중 '+delivered.length+'개';
  return <section className="chat-queue" aria-label="대기 중인 메시지">
   <div className="chat-queue-bar">
    <button type="button" className="chat-queue-toggle" aria-expanded={open} aria-controls="chat-queue-list" onClick={()=>setOpen(value=>!value)}>
-    <span aria-hidden="true">{open?'▾':'▸'}</span> {summary}{pending.length>0&&delivered.length>0&&<span className="chat-queue-muted"> · 전달됨 {delivered.length}개</span>}
+    <span aria-hidden="true">{open?'▾':'▸'}</span> {summary}{pending.length>0&&delivered.length>0&&<span className="chat-queue-muted"> · 전달 중 {delivered.length}개</span>}
    </button>
    {open&&pending.length>1&&<button type="button" className="chat-link-button" disabled={busy} onClick={()=>void clear()}>모두 비우기</button>}
   </div>

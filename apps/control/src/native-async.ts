@@ -96,7 +96,16 @@ export interface AsyncAsk {
  /** One line saying where the card comes from (conversation, sub-agent and run), shown on its cards. */source?:string;
  /** Who answered, as the cards say ("소유자", a chat name), and the request key of that answer (a repeated request is the same answer). */
  answeredBy?:string;answerKey?:string;
+ /**
+  * A confirmation card whose call was put on hold: a user message came while it waited, so the call ended unrun and the run read the
+  * message first (NativeAgentService.confirmTaint). The card stays open; an answer that no call takes is told to the run instead.
+  */
+ held?:boolean;
 }
+/** The result of a call put on hold while its confirmation card waited (the card stays open; see AsyncAsk.held). */
+export const heldCallNote='[AgentOS] This call was not run yet: a user message arrived while it waited for its confirmation card, so read that message first (it comes in your next step). The card stays open for the user. If the call is still needed after the message, call it again with the same input: it then waits for that same card, or runs at once if the user approved it meanwhile. If the message changes the plan, leave it.';
+/** The result of a call that needed a card while a user message was already waiting unread: no card was shown. */
+export const heldBeforeCardNote='[AgentOS] This call was not run: a user message arrived before it could be confirmed, so read that message first (it comes in your next step). No confirmation card was shown. If the call is still needed after the message, call it again: the confirmation card is shown then.';
 
 /** Whether a question is a tool confirmation card (native-safety.ts confirmQuestion): only its waiting call may take an answer. */
 export function isConfirmCard(question:Pick<NativeQuestion,'question'|'options'|'call'>):boolean{

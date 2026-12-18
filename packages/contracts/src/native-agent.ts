@@ -489,7 +489,11 @@ export const nativeQueueLimits={min:1,max:50,default:20,maxPromptChars:32000} as
  * `origin`, `requester`). The caller can say "앞서 대기 중인 메시지에 합쳤습니다".
  */
 /** `followUp`: sent as "끝난 뒤 보내기" — it waits as a run of its own until the conversation's working run ends (never steered into it). */
-export const NativeAccepted=z.object({runId:z.uuid(),state:NativeRunState,position:z.number().int().nonnegative(),steered:z.boolean().optional(),merged:z.boolean().optional(),followUp:z.boolean().optional()}).strict();
+/**
+ * `card`: the message answered an open card (a tool confirmation card, or an ask_user question a call or the run waits for): the card
+ * itself shows the answer, so a channel adds no "입력이 전달되었습니다" reply. Never sent across generations (steerForwarded drops it).
+ */
+export const NativeAccepted=z.object({runId:z.uuid(),state:NativeRunState,position:z.number().int().nonnegative(),steered:z.boolean().optional(),merged:z.boolean().optional(),followUp:z.boolean().optional(),card:z.boolean().optional()}).strict();
 export type NativeAccepted=z.infer<typeof NativeAccepted>;
 /**
  * How a message sent while the conversation's run works is delivered (`agent.queueMode`, or chosen per message):
@@ -519,7 +523,11 @@ export const NativeQueueItem=z.object({id:z.string(),runId:z.uuid(),kind:z.enum(
 export type NativeQueueItem=z.infer<typeof NativeQueueItem>;
 export const NativeQueue=z.object({sessionId:z.uuid(),defaultMode:NativeQueueMode,running:z.boolean(),items:z.array(NativeQueueItem)}).strict();
 export type NativeQueue=z.infer<typeof NativeQueue>;
-/** `run.queue_changed`: a queued run was edited (payload action "edited", `text`, `hash`, `previousHash`) or the queue reordered (action "reordered", `order`: run ids). */
+/**
+ * `run.queue_changed`: a queued run was edited (payload action "edited", `text`, `hash`, `previousHash`), the queue reordered (action
+ * "reordered", `order`: run ids), or messages steered into the working run entered the model's context (action "read", `keys`: the
+ * request keys of their `run.steered` events): the queue no longer lists them.
+ */
 /** A main session's detail also carries its sub-sessions' runs and events, so the conversation shows what each child did. */
 export const NativeSessionDetail=z.object({session:NativeSession,runs:z.array(NativeRun),events:z.array(NativeEvent),lastSeq:z.number().int().nonnegative(),truncated:z.boolean()}).strict();
 export type NativeSessionDetail=z.infer<typeof NativeSessionDetail>;
