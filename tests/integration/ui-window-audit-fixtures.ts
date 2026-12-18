@@ -9,7 +9,7 @@ import {collectorStatus,prometheusInstant,prometheusRange} from './task-manager-
 import {taskEvents,taskLaunches,taskNetwork,taskProcessDetail,taskProcessList,taskResources} from './task-manager-ui-fixtures.ts';
 import {planDetail as remoteAgentPlan,remoteAgentsFixture} from './remote-agents-ui-fixtures.ts';
 import {activityStatus,activitySummary} from './activity-ui-fixtures.ts';
-import {projectDetail,projectList} from './projects-ui-fixtures.ts';
+import {projectDetail,projectList,projectTodoClosed,projectTodoDetail,projectTodoList,sessionTodoBoard} from './projects-ui-fixtures.ts';
 import {automationList,historyOf as automationHistoryOf} from './automation-ui-fixtures.ts';
 import {fakeVanishingVaultFolder,fakeVaultFolder,vaultGraph,vaultGraphUploadAnswer} from './agent-vault-ui-fixtures.ts';
 import {remoteAccessStatus,remoteSessions} from './remote-access-ui-fixtures.ts';
@@ -420,6 +420,20 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/model-providers$/,()=>modelProviders],
  [/^\/api\/models$/,()=>({items:[]})],
  [/^\/api\/native-agent\/sessions$/,()=>({items:nativeSessions})],
+ // 질문함: questions waiting in the first conversation (a choice, a text question with a very long line, a confirmation card of a sub-agent, a survey) and one in another.
+ [/^\/api\/native-agent\/questions$/,query=>{
+  const at=(minutes:number)=>new Date(now-minutes*60_000).toISOString(),mine=uuid(800),other=uuid(802);
+  const base=(index:number,sessionId:string,sessionTitle:string,minutes:number)=>({askId:'q-a0000'+index,sessionId,sessionTitle,subAgent:null as string|null,runId:uuid(900+index).slice(0,8),askedAt:at(minutes),batchable:true});
+  const all=[
+   {...base(1,mine,'2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토',3),kind:'question' as const,question:{question:'배포 대상은 어디로 할까요?',kind:'single' as const,options:[{label:'스테이징',description:'먼저 검증합니다'},{label:'운영'}],allowOther:true}},
+   {...base(2,mine,'2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토',12),kind:'question' as const,question:{question:'로그 보관 기간을 며칠로 할지 정해 주세요. 지금 설정은 7일이고, 감사 요구 사항에 따라 30일 또는 90일이 필요할 수 있습니다. 저장 공간 증가량도 함께 고려해 주세요.',kind:'text' as const}},
+   {...base(3,mine,'2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토',25),subAgent:'라이브러리 창 디자인 점검',kind:'card' as const,question:{question:'[안전 확인 a1b2c3] 웹에서 읽은 내용 뒤에 명령을 실행해도 될까요?',kind:'single' as const,options:[{label:'한 번 허용'},{label:'항상 허용 · 이 대화'},{label:'거절'}],call:{tool:'exec',input:'pnpm test --maxWorkers=2'}}},
+   {...base(4,mine,'2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토',40),kind:'form' as const,question:{question:'릴리스 회고 설문',kind:'survey' as const,fields:[{label:'잘된 점'},{label:'아쉬운 점'}]}},
+   {...base(5,other,'라이브러리 창 디자인 점검',55),kind:'question' as const,question:{question:'표 열 너비를 고정할까요?',kind:'multi' as const,options:[{label:'제목'},{label:'상태'},{label:'날짜'}]}},
+  ];
+  const scope=query.get('scope')??'all';
+  return {scope,questions:scope==='all'?all:all.filter(item=>'session:'+item.sessionId===scope)};
+ }],
  [new RegExp('^/api/native-agent/sessions/'+uuid(802)+'$'),()=>resumeDetail],
  [new RegExp('^/api/native-agent/sessions/'+uuid(801)+'$'),()=>longDetail],
  [/^\/api\/native-agent\/sessions\/[^/]+$/,()=>({session:(({role:_role,lastState:_state,preview:_preview,...rest})=>rest)(nativeSessions[0]!),runs:nativeRuns,events:nativeEvents,lastSeq:40,truncated:false})],
@@ -454,6 +468,10 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/native-agent\/stats$/,query=>usageStatsFixture(query)],
  [/^\/api\/activity\/status$/,()=>activityStatus],
  [/^\/api\/projects$/,()=>projectList],
+ // Project TODOs (project-todos.tsx): the board (open or finished items), one item's history, a chat conversation's board.
+ [/^\/api\/projects\/session\/[^/]+\/todos$/,()=>sessionTodoBoard],
+ [/^\/api\/projects\/[^/]+\/todos$/,query=>query.get('filter')==='closed'?projectTodoClosed:projectTodoList],
+ [/^\/api\/projects\/[^/]+\/todos\/[^/]+$/,()=>projectTodoDetail],
  [/^\/api\/projects\/[^/]+$/,()=>projectDetail],
  [/^\/api\/remote-agents$/,()=>({...remoteAgentsFixture,legacy:{items:[],error:null}})],
  [/^\/api\/remote-agents\/plans\/[^/]+$/,()=>remoteAgentPlan],
@@ -598,7 +616,10 @@ export const auditWindows:AuditWindow[]=[
  // The chat's side panel shows one view at a time; each view is its own state (opened at 420px, then remembered for the wider widths).
  {id:'task-console-subagents',path:'/task-console',prepare:async page=>{const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click({timeout:5000});await page.locator('.chat-tool .chat-thread-card').first().waitFor({timeout:5000});await page.waitForTimeout(200);}},
  {id:'task-console-tasks',path:'/task-console',prepare:clickTab(/^태스크/,'button')},
+ {id:'task-console-project-todo',path:'/task-console',prepare:async page=>{await clickTab(/^태스크/,'button')(page);await page.getByRole('tab',{name:/^프로젝트 TODO/}).click({timeout:5000});await page.waitForTimeout(700);}},
  {id:'task-console-sources',path:'/task-console',prepare:clickTab(/^출처/,'button')},
+ // 질문함: the chip of the composer's bottom row opens it; the first row's question and the card are unfolded.
+ {id:'task-console-questions',path:'/task-console',prepare:async page=>{await page.locator('.chat-questions-chip').click({timeout:5000});await page.locator('.chat-question-item').first().waitFor({timeout:5000});await page.locator('.chat-question-line').nth(1).click();await page.locator('.chat-question-line').nth(2).click();await page.waitForTimeout(400);}},
  {id:'task-console-context',path:'/task-console',prepare:async page=>{await page.locator('.chat-ring').click({timeout:5000});await page.waitForTimeout(700);}},
  {id:'task-console-session',path:'/task-console',prepare:clickTab('세션 정보','button')},
  {id:'task-console-browser',path:'/task-console',prepare:async page=>{await clickTab('세션 정보','button')(page);await page.locator('#chat-side-panel .chat-side-fold').filter({hasText:'도구·연결'}).getByRole('button',{name:'자세히'}).click({timeout:5000});await page.locator('#chat-side-panel .chat-side-row',{hasText:'브라우저'}).getByRole('button',{name:'보기'}).click({timeout:5000});await page.waitForTimeout(700);}},
@@ -612,6 +633,8 @@ export const auditWindows:AuditWindow[]=[
  // The composer's + menu (attach and the voice items) and the permission-mode popover open.
  {id:'task-console-plus-menu',path:'/task-console',prepare:async page=>{await page.getByRole('button',{name:'첨부·음성 메뉴'}).click({timeout:5000});await page.getByRole('menu',{name:'첨부·음성'}).waitFor({timeout:5000});await page.waitForTimeout(300);}},
  {id:'task-console-mode-menu',path:'/task-console',prepare:async page=>{await page.getByRole('button',{name:/^권한 모드/}).click({timeout:5000});await page.locator('.perm-mode-menu:popover-open').waitFor({timeout:5000});await page.waitForTimeout(300);}},
+ // 전체 권한 picked in that popover: its confirmation dialog (what it lets through, the durations).
+ {id:'task-console-full-dialog',path:'/task-console',prepare:async page=>{await page.getByRole('button',{name:/^권한 모드/}).click({timeout:5000});await page.locator('.perm-mode-list button[data-mode="full"]').click({timeout:5000});await page.locator('dialog.perm-full-dialog[open]').waitFor({timeout:5000});await page.waitForTimeout(300);}},
  {id:'model-connections',path:'/model-connections'},
  // 프로바이더 추가: Gemini opens on its API key tab with the terms-risk kinds disabled; then its CLI 실행 slot, and a Claude subscription login.
  {id:'model-connections-api',path:'/model-connections',prepare:clickTab('Gemini (Google)','button')},
@@ -694,6 +717,8 @@ export const auditWindows:AuditWindow[]=[
  {id:'usage-stats',path:'/stats'},
  {id:'projects',path:'/projects'},
  {id:'projects-create',path:'/projects',prepare:async page=>{await page.getByRole('button',{name:'새 프로젝트'}).click({timeout:5000});await page.waitForTimeout(300);}},
+ {id:'projects-todo',path:'/projects',prepare:async page=>{await page.getByText('프로젝트 TODO',{exact:true}).first().click({timeout:5000});await page.locator('.project-todo').first().waitFor({timeout:5000});await page.getByRole('button',{name:'기록'}).first().click({timeout:5000});await page.waitForTimeout(700);}},
+ {id:'projects-todo-closed',path:'/projects',prepare:async page=>{await page.getByText('프로젝트 TODO',{exact:true}).first().click({timeout:5000});await page.getByRole('button',{name:/^끝난 일/}).click({timeout:5000});await page.waitForTimeout(700);}},
  {id:'projects-detail',path:'/projects',prepare:async page=>{await page.getByRole('button',{name:'비용·점검'}).first().click({timeout:5000});await page.waitForTimeout(700);}},
  {id:'activity',path:'/activity'},{id:'activity-week',path:'/activity?tab=week'},{id:'activity-focus',path:'/activity?tab=focus'},{id:'activity-settings',path:'/activity?tab=settings'},
  {id:'usage-stats-tokens',path:'/stats',prepare:async page=>{await page.getByRole('group',{name:'차트 기준'}).getByRole('button',{name:'토큰'}).click({timeout:5000});await page.waitForTimeout(300);}},

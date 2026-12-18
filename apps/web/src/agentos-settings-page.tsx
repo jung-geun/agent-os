@@ -1,6 +1,7 @@
 import {useMemo,useState,type FormEvent} from 'react';
 import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,ApiError} from './api.ts';
+import {RestartCard} from './agentos-restart-card.tsx';
 import './agentos-settings-page.css';
 
 /*
@@ -135,6 +136,7 @@ export function AgentOSSettingsPage(){
     {errors[item.key]&&<p className="error" role="alert">{errors[item.key]}</p>}
    </li>)}</ul>
   </section>)}
+  <RestartCard/>
   {!groups.length&&<p className="muted" role="status">“{filter}”에 맞는 설정이 없습니다.</p>}
   {secrets.length>0&&<section className="aos-section" aria-label="비밀 값">
    <h3>비밀 값</h3>

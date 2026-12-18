@@ -59,6 +59,8 @@ export interface NativeRunContext {
  runId:string;
  sessionId:string;
  role:NativeRole;
+ /** A sub-agent's main conversation (its session's parent) when known at the start of the run; a main run's is its own session. */
+ mainSessionId?:string;
  /**
   * Who the run works for now: the requester it started with, and the first non-manager whose message was steered into it since
   * (`taintedBy` undefined: none; null: a message from someone unknown).

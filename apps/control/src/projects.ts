@@ -8,6 +8,7 @@ import type {Database} from '@agent-os/db';
 import {cachedProjectSettings,readProjectSettings,type ProjectSettings} from './project-setting-rows.ts';
 import {readRequester,requesterLabel} from './native-requester.ts';
 import {ProjectUsageService,type ProjectUsageSource} from './project-usage.ts';
+import {ProjectTodoService} from './project-todos.ts';
 
 /*
  * Projects (docs/orchestrators.md, step O1). A project is a long-lived unit of work led by its task orchestrator: a resident main
@@ -86,9 +87,14 @@ export class ProjectService {
  private closed=false;
  /** Project cost (step O3, project-usage.ts): the usage statistics' records plus the archive. */
  readonly usage:ProjectUsageService;
+ /** The project TODO board shared by a project's conversations (project-todos.ts, migration 0046). */
+ readonly todos:ProjectTodoService;
  constructor(readonly options:ProjectServiceOptions){
   const agent=options.agent;
   this.usage=new ProjectUsageService(options.db,()=>agent.sessionUsage?{sessionUsage:(sessions,bounds)=>agent.sessionUsage!(sessions,bounds)}:undefined);
+  this.todos=new ProjectTodoService({db:options.db,store:options.store,audit:(type,payload)=>options.audit(type,payload),
+   notifyConversation:(sessionId,text,notice)=>agent.notifyConversation(sessionId,text,notice),wakeable:sessionId=>this.wakeable(sessionId),runLimited:sessionId=>this.runLimited(sessionId),
+   ...options.onError?{onError:options.onError}:{}});
  }
  private get db(){return this.options.db;}
 
@@ -202,12 +208,13 @@ export class ProjectService {
   const [activity]=await this.db.sql`SELECT max(updated_at) AS at FROM native_sessions WHERE id=${sessionId} OR parent_session_id=${sessionId}`;
   const [last]=await this.db.sql`SELECT state FROM native_runs WHERE session_id=${sessionId} AND role='main' ORDER BY created_at DESC,rowid DESC LIMIT 1`;
   const [open]=await this.db.sql`SELECT count(*) AS n FROM project_assignments WHERE project_id=${project.id} AND state IN ('queued','working')`;
-  return ProjectSummary.parse({...project,lastActivityAt:iso(activity?.at),runState:nullable(last?.state),openAssignments:Number(open?.n??0),activeWorkers:this.options.agent.activeChildren(sessionId),cost:await this.cost(project.id),check:this.check(row)});
+  const [todos]=await this.db.sql`SELECT count(*) AS n FROM project_todos WHERE project_id=${project.id} AND state NOT IN ('done','cancelled')`;
+  return ProjectSummary.parse({...project,lastActivityAt:iso(activity?.at),runState:nullable(last?.state),openAssignments:Number(open?.n??0),openTodos:Number(todos?.n??0),activeWorkers:this.options.agent.activeChildren(sessionId),cost:await this.cost(project.id),check:this.check(row)});
  }
  async list():Promise<ProjectList>{
   const rows=await this.db.sql`SELECT p.*,s.connection_id,s.model FROM projects p JOIN native_sessions s ON s.id=p.session_id ORDER BY CASE p.state WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,p.updated_at DESC LIMIT ${projectLimits.listMax}`;
   const settings=await readProjectSettings(this.options.store);
-  return ProjectList.parse({items:await Promise.all(rows.map(row=>this.summary(row))),settings:{enabled:settings.enabled,maxWorkers:settings.maxWorkers,tier:settings.tier,mainTier:settings.mainTier,checkMinutes:settings.checkMinutes,costAlertUsd:settings.costAlertUsd}});
+  return ProjectList.parse({items:await Promise.all(rows.map(row=>this.summary(row))),settings:{enabled:settings.enabled,maxWorkers:settings.maxWorkers,tier:settings.tier,mainTier:settings.mainTier,checkMinutes:settings.checkMinutes,costAlertUsd:settings.costAlertUsd,todoWake:settings.todoWake}});
  }
  async detail(ref:string):Promise<ProjectDetail>{
   const row=await this.row(ref);
@@ -417,7 +424,8 @@ export class ProjectService {
     +'Delegate real work to child agents (spawn_agent; coding for code changes, tier '+String(row.worker_tier)+' by default) and verify their results with tests; change little yourself. '
     +'Work handed to you by a main conversation arrives as "[AgentOS] 메인 오케스트레이터 … 하달 #…": report progress, questions and the result with project_report (kind progress|question|escalation|done, its assignmentId) and keep the project status in its status field. '
     +'Your workers keep working after your run ends: when they finish you are started again with their results (wait_agent gets a full answer), so once the work is handed out, end the run instead of waiting. '
-    +'If there is nothing to do, end at once with a one-line status.'
+    +'If there is nothing to do, end at once with a one-line status. '
+    +'project_todo (enable_tools) is the TODO board this project\'s agents share: they propose, claim and finish items there; you are told of proposals, completions and blocks.'
     +(charter?'\nCharter:\n'+clip(charter,projectLimits.charterMax):'')+(status?'\nLast status:\n'+clip(status,1500):'');
   }
   const rows=await this.db.sql`SELECT slug,state FROM projects WHERE state<>'archived' ORDER BY updated_at DESC LIMIT ${projectLimits.promptProjects}`;

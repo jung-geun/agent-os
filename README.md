@@ -87,7 +87,8 @@ pnpm agent-os install-cli   # ~/.local/bin/agentos 링크 생성
 | `agentos logs --follow` | 로그 따라 보기 |
 | `agentos chat "메시지"` | 메시지를 보내고 답 출력 |
 | `agentos settings` | 설정 목록·조회·변경 |
-| `agentos up` / `down` / `restart` | 서비스 시작·중지·재시작 |
+| `agentos up` / `down` | 서비스 시작·중지 |
+| `agentos restart [--graceful] [--no-resume]` | 전체 강제 재시작: 진행 중 작업을 기다리지 않고 기록한 뒤 다시 올려 하위 에이전트까지 자동으로 이어서 실행 (`--graceful` 끝나길 기다림, [docs/restart.md](docs/restart.md)) |
 | `agentos upgrade status` | 업그레이드 기록 확인 |
 
 ## 자주 쓰는 운영 명령

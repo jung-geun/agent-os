@@ -56,6 +56,15 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.put('/api/native-agent/config',async request=>{await owner(request,true);return agent.updateConfig(request.body);});
  // The default model's failover chain as runs would use it now (native-failover.ts), for the settings preview.
  app.get('/api/native-agent/fallbacks',async request=>{await owner(request);return agent.fallbackChain();});
+ // The question queue (native-question-queue.ts): every question waiting for an answer, answered or closed in one go. The owner's alone.
+ const queueReply=(reply:{code:(status:number)=>unknown},results:{status:number;ok:boolean}[])=>{
+  // Every item refused as too late (409): the whole request says so; otherwise 200 with a result per item.
+  if(results.length&&results.every(item=>!item.ok&&item.status===409))reply.code(409);
+  return {results};
+ };
+ app.get('/api/native-agent/questions',async request=>{await owner(request);return agent.questionQueue.list((request.query as {scope?:string}|undefined)?.scope);});
+ app.post('/api/native-agent/questions/answer',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.answer(request.body));});
+ app.post('/api/native-agent/questions/dismiss',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.dismiss(request.body));});
  app.get('/api/native-agent/sessions',async request=>{await owner(request);return agent.listSessions();});
  app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
  app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id);});

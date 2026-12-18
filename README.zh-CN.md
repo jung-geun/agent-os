@@ -87,7 +87,8 @@ pnpm agent-os install-cli   # 创建 ~/.local/bin/agentos 链接
 | `agentos logs --follow` | 持续查看日志 |
 | `agentos chat "消息"` | 发送消息并输出回复 |
 | `agentos settings` | 列出、查看、修改设置 |
-| `agentos up` / `down` / `restart` | 启动、停止、重启服务 |
+| `agentos up` / `down` | 启动、停止服务 |
+| `agentos restart [--graceful] [--no-resume]` | 即使有任务在运行也立即重启全部服务,任务(含子代理)在重启后自动继续 (`--graceful` 等待完成,[docs/restart.md](docs/restart.md)) |
 | `agentos upgrade status` | 查看升级记录 |
 
 ## 常用运维命令

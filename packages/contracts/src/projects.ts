@@ -102,6 +102,8 @@ export const ProjectSummary=Project.extend({
  /** State of the newest run of its conversation (null: never ran). */
  runState:z.string().nullable(),
  openAssignments:z.number().int().nonnegative(),
+ /** Project TODO items not done or cancelled (project-todos.ts); 0 from an older Control. */
+ openTodos:z.number().int().nonnegative().default(0),
  activeWorkers:z.number().int().nonnegative(),
  cost:ProjectCost,
  /** Its periodic check (step O4); null from an older Control. */
@@ -110,7 +112,9 @@ export const ProjectSummary=Project.extend({
 export type ProjectSummary=z.infer<typeof ProjectSummary>;
 export const ProjectList=z.object({items:z.array(ProjectSummary),settings:z.object({enabled:z.boolean(),maxWorkers:z.number().int(),tier:NativeTier,mainTier:z.enum(['default','heavy']),
  /** Step O4/O3: the global check interval (0: off) and the daily cost the owner is told about (0: never). */
- checkMinutes:z.number().int().nonnegative().default(projectLimits.checkDefaultMinutes),costAlertUsd:z.number().nonnegative().default(0)})});
+ checkMinutes:z.number().int().nonnegative().default(projectLimits.checkDefaultMinutes),costAlertUsd:z.number().nonnegative().default(0),
+ /** projects.todoWake: when a project TODO change wakes a resting orchestrator. */
+ todoWake:z.enum(['off','blocked','all']).default('blocked')})});
 export type ProjectList=z.infer<typeof ProjectList>;
 
 export const ProjectAssignment=z.object({

@@ -1,0 +1,69 @@
+import {z} from 'zod';
+import {ProjectList} from '@agent-os/contracts/projects';
+import {ProjectTodo,ProjectTodoDetail,ProjectTodoList,projectTodoPriorityLabels,projectTodoStateLabels,type ProjectTodoActor} from '@agent-os/contracts/project-todos';
+import type {CliIo} from '../agentos.ts';
+import {ControlClient} from './client.ts';
+
+/*
+ * `agentos project`: the projects and their shared TODO boards (apps/control/src/project-todos.ts) from the terminal, through the CLI
+ * routes (/api/cli/projects*, owner CLI token on the loopback). The owner's changes are recorded as "소유자 (CLI)".
+ *   list · todo PROJECT [list] [--filter open|all|closed|blocked…] · todo PROJECT show N · todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]
+ *   todo PROJECT done N [결과] · todo PROJECT cancel N [이유] · todo PROJECT reopen N · todo PROJECT assign N none|orchestrator|owner|<대화 ID> · todo PROJECT comment N 내용
+ */
+const usage='사용법: agentos project list [--json] | project todo PROJECT [list] [--filter open|all|closed|blocked] [--json] | todo PROJECT show N | todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]'
+ +' | todo PROJECT done N [결과] | todo PROJECT cancel N [이유] | todo PROJECT reopen N | todo PROJECT assign N none|orchestrator|owner|<대화 ID> | todo PROJECT comment N 내용';
+const who=(actor:ProjectTodoActor|null)=>!actor?'-':actor.kind==='orchestrator'?'오케스트레이터':actor.kind==='owner'?actor.label:actor.label.slice(0,40);
+export function todoLines(items:readonly ProjectTodo[]):string[]{
+ if(!items.length)return ['항목이 없습니다.'];
+ return items.map(item=>['#'+item.number,'['+projectTodoStateLabels[item.state]+']',item.priority==='normal'?'':'('+projectTodoPriorityLabels[item.priority]+')',item.title,'담당 '+who(item.assignee),'발의 '+who(item.proposedBy)].filter(Boolean).join('  '));
+}
+
+export async function projectCommand(argv:readonly string[],{home,io}:{home:string;io:CliIo}):Promise<number>{
+ const args=[...argv];
+ const take=(name:string)=>{const index=args.indexOf(name);if(index<0)return undefined;const value=args[index+1];args.splice(index,2);if(value===undefined||value.startsWith('--'))throw new Error(name+' 뒤에 값이 필요합니다.');return value;};
+ const flag=(name:string)=>{const index=args.indexOf(name);if(index<0)return false;args.splice(index,1);return true;};
+ const homeIndex=args.indexOf('--home');if(homeIndex>=0)args.splice(homeIndex,2);
+ for(let index=args.length-1;index>=0;index--)if(args[index]!.startsWith('--home='))args.splice(index,1);
+ const json=flag('--json'),filter=take('--filter'),detail=take('--detail'),priority=take('--priority');
+ const [area='list',...rest]=args;
+ const {client}=await ControlClient.forHome(home);
+ const print=(value:unknown,lines:string[])=>io.out(json?JSON.stringify(value,null,2):lines.join('\n'));
+ if(area==='list'||area==='ls'){
+  if(rest.length){io.err(usage);return 2;}
+  const list=await client.call('GET','/api/cli/projects',ProjectList);
+  print(list.items,list.items.length?list.items.map(item=>[item.slug,item.name,'['+item.state+']','TODO '+item.openTodos+'건 열림'].join('  ')):['프로젝트가 없습니다.']);
+  return 0;
+ }
+ if(area!=='todo'&&area!=='todos'){io.err(usage);return 2;}
+ const [project,action='list',...more]=rest;
+ if(!project){io.err(usage);return 2;}
+ const base='/api/cli/projects/'+encodeURIComponent(project)+'/todos';
+ const one=(value:string|undefined)=>{if(!value||!/^#?\d+$/.test(value))throw new Error('항목 번호(N)가 필요합니다.');return value.replace('#','');};
+ if(action==='list'||action==='ls'){
+  const list=await client.call('GET',base+(filter?'?filter='+encodeURIComponent(filter):''),ProjectTodoList);
+  const c=list.counts;
+  print(list,['프로젝트 "'+list.project.name+'" TODO — 열림 '+c.open+' · 맡음 '+c.claimed+' · 진행 중 '+c.in_progress+' · 막힘 '+c.blocked+' · 완료 '+c.done+' · 취소 '+c.cancelled,...todoLines(list.items)]);
+  return 0;
+ }
+ if(action==='show'){
+  const found=await client.call('GET',base+'/'+one(more[0]),ProjectTodoDetail);
+  print(found,[...todoLines([found.todo]),...found.todo.detail?[found.todo.detail]:[],...found.todo.result?['결과: '+found.todo.result]:[],'기록:',...found.history.map(entry=>'- '+entry.at.slice(0,16).replace('T',' ')+'  '+who(entry.actor)+'  '+entry.action+(entry.note?': '+entry.note:''))]);
+  return 0;
+ }
+ if(action==='add'){
+  const title=more.join(' ').trim();
+  if(!title){io.err('사용법: agentos project todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]');return 2;}
+  const made=await client.call('POST',base,ProjectTodo,{title,...detail?{detail}:{},...priority?{priority}:{}});
+  print(made,['추가했습니다: '+todoLines([made])[0]]);
+  return 0;
+ }
+ const change:Record<string,unknown>|null=action==='done'?{state:'done',...more.slice(1).join(' ').trim()?{result:more.slice(1).join(' ').trim()}:{}}
+  :action==='cancel'?{state:'cancelled',...more.slice(1).join(' ').trim()?{result:more.slice(1).join(' ').trim()}:{}}
+  :action==='reopen'?{state:'open'}
+  :action==='assign'?(more[1]?{assignee:more[1]}:null)
+  :action==='comment'?(more.slice(1).join(' ').trim()?{comment:more.slice(1).join(' ').trim()}:null):null;
+ if(!change){io.err(usage);return 2;}
+ const changed=await client.call('POST',base+'/'+one(more[0]),z.object({todo:ProjectTodo}).loose(),change);
+ print(changed,['바꿨습니다: '+todoLines([changed.todo])[0]]);
+ return 0;
+}

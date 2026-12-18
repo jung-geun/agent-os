@@ -26,3 +26,31 @@ const line=(key:string,label:string,detail:string|null,monthUsd:number,apiKeyUsd
 export const projectDetail=ProjectDetail.parse({project:projectList.items[0],assignments:[],usage:{cost:projectList.items[0]!.cost,
  models:[line('anthropic/claude-opus-4-5','claude-opus-4-5','Anthropic',121.3,0,6_900_000),line('openai-codex/gpt-5.2-codex','gpt-5.2-codex','OpenAI (ChatGPT)',49.95,0,4_800_000),line('openai/gpt-5-mini','gpt-5-mini','OpenAI',11.15,11.05,700_000)],
  workers:[line(id(11),'오케스트레이터','프로젝트 대화',96.2,0,4_100_000),line(id(21),'영수증 PDF 생성기를 새 템플릿 엔진으로 옮기고 시간대별 합계 테스트를 고치는 작업','코딩 작업자',51.4,0,5_200_000),line(id(22),'환불 API 이전','코딩 작업자',23.75,11.05,2_400_000),line(id(23),'작업자 2300000','삭제된 작업자',11.05,0,700_000)]}});
+
+// Project TODOs (project-todos.tsx): a busy board of the first project — every state, a long title and detail, workers' labels, a
+// blocked item with its reason, finished ones with results — one item's history, and the board a chat conversation of it shows.
+const owner={kind:'owner' as const,sessionId:null,runId:null,label:'소유자'};
+const orchestrator={kind:'orchestrator' as const,sessionId:id(11),runId:null,label:'오케스트레이터'};
+const workerA={kind:'agent' as const,sessionId:id(21),runId:null,label:'영수증 PDF 생성기를 새 템플릿 엔진으로 옮기고 시간대별 합계 테스트를 고치는 작업'};
+const workerB={kind:'agent' as const,sessionId:id(22),runId:null,label:'환불 API 이전'};
+const todo=(n:number,state:string,title:string,extra:Record<string,unknown>={})=>({id:id(100+n),projectId:id(1),number:n,title,detail:'',state,priority:'normal',proposedBy:workerA,assignee:null,result:null,
+ createdAt:at(600-n*10),updatedAt:at(40-n),claimedAt:null,closedAt:null,...extra});
+const todoItems=[
+ todo(7,'blocked','스테이징 DB 접근 권한 받기',{priority:'high',assignee:workerB,proposedBy:workerB,claimedAt:at(30),detail:'통합 테스트 2개가 스테이징 DB를 읽어야 합니다.'}),
+ todo(3,'in_progress','시간대(Asia/Seoul) 합계 테스트 실패 원인 찾기 — 월말 경계에서 하루 어긋나는 문제와 서머타임 없는 지역 처리',{assignee:workerA,claimedAt:at(55),detail:'tests/receipts/totals.test.ts 의 37개 중 2개가 실패합니다. 월말 23시 이후 결제가 다음 달로 집계되는지 확인하고, 고친 뒤 전체 테스트를 다시 돌려 주세요.\n로그는 logs/receipts-2026-12.txt 에 있습니다.'}),
+ todo(5,'claimed','영수증 PDF 폰트 라이선스 확인',{assignee:orchestrator,proposedBy:owner,claimedAt:at(20)}),
+ todo(6,'open','환불 웹훅 재시도 정책 문서화',{priority:'low',proposedBy:orchestrator}),
+ todo(8,'open','결제 실패 알림 문구 검토',{proposedBy:owner,priority:'high'}),
+];
+const counts={open:2,claimed:1,in_progress:1,blocked:1,done:2,cancelled:1};
+const projectRef={id:id(1),slug:'payments-revamp',name:projectList.items[0]!.name,state:'active',sessionId:id(11)};
+export const projectTodoList={project:projectRef,items:todoItems,counts,openMax:500};
+export const projectTodoClosed={project:projectRef,items:[
+ todo(2,'done','환불 API 이전',{assignee:workerB,result:'POST /refunds를 새 API로 옮겼고 통합 테스트 12개가 통과합니다 (커밋 4f2a9c1).',closedAt:at(300)}),
+ todo(1,'done','기존 결제 API 사용처 목록 만들기',{proposedBy:orchestrator,assignee:workerA,result:'docs/payments-usage.md',closedAt:at(500)}),
+ todo(4,'cancelled','구 영수증 템플릿 유지',{proposedBy:workerA,result:'새 템플릿으로 대체되어 필요 없음',closedAt:at(200)}),
+],counts,openMax:500};
+const event=(n:number,actor:typeof owner|typeof workerA|typeof workerB|typeof orchestrator,action:string,from:string|null,to:string|null,note:string|null=null)=>({id:id(400+n),todoId:id(107),actor,action,fromState:from,toState:to,note,at:at(60-n*5)});
+export const projectTodoDetail={todo:todoItems[0],history:[event(1,workerB,'added',null,'open'),event(2,workerB,'claimed','open','claimed'),event(3,workerB,'state','claimed','in_progress'),
+ event(4,workerB,'state','in_progress','blocked','스테이징 DB 읽기 권한이 없어 통합 테스트 2개를 돌릴 수 없습니다. 관리자에게 읽기 전용 계정을 요청해야 합니다.'),event(5,owner,'comment','blocked','blocked','내일 오전에 계정을 만들어 줄게요.')]};
+export const sessionTodoBoard={project:projectRef,items:todoItems,counts};

@@ -52,8 +52,8 @@ const interval=(minutes:number)=>minutes%1440===0?(minutes/1440)+'일':minutes%6
 const usd=(value:number)=>'$'+(value<100?value.toFixed(2):Math.round(value).toLocaleString('en-US'));
 
 /** The message a check starts with: short (a run with nothing to do should end in one reply), the facts that made it due. */
-export function checkMessage(input:{minutes:number;openAssignments:number;lastRunState:string|null;activity:boolean}):string{
- const facts=[input.openAssignments?'열린 하달 '+input.openAssignments+'건':'',input.lastRunState==='failed'||input.lastRunState==='interrupted'?'최근 실행이 '+(input.lastRunState==='failed'?'실패':'중단')+'했습니다':'',input.activity?'지난 점검 뒤 활동이 있었습니다':''].filter(Boolean);
+export function checkMessage(input:{minutes:number;openAssignments:number;lastRunState:string|null;activity:boolean;openTodos?:number}):string{
+ const facts=[input.openAssignments?'열린 하달 '+input.openAssignments+'건':'',input.openTodos?'프로젝트 TODO '+input.openTodos+'건 열림(맡은 사람 없음·막힘, project_todo list)':'',input.lastRunState==='failed'||input.lastRunState==='interrupted'?'최근 실행이 '+(input.lastRunState==='failed'?'실패':'중단')+'했습니다':'',input.activity?'지난 점검 뒤 활동이 있었습니다':''].filter(Boolean);
  return '[AgentOS] 계기: 정기 점검 ('+interval(input.minutes)+'마다'+(facts.length?' · '+facts.join(' · '):'')+'). 프로젝트 상태, 열린 하달, 작업자 결과(list_agents), 실패한 실행·테스트를 확인하고 다음 할 일을 정하세요: 필요한 일은 작업자에게 맡기고, 상태가 바뀌었으면 project_report(status)로 남기세요. 할 일이 없으면 도구를 쓰지 말고 한 줄 상태로 바로 끝내세요.';
 }
 
@@ -101,14 +101,16 @@ export class ProjectChecks {
   const since=previous??isoText(row.created_at)??new Date(0).toISOString();
   // What the project's conversation is doing and what happened since the last check.
   const [busy]=await db.sql`SELECT 1 AS yes FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state IN ('queued','running') LIMIT 1`;
-  let outcome:ProjectCheckOutcome,facts={openAssignments:0,lastRunState:null as string|null,activity:false};
+  let outcome:ProjectCheckOutcome,facts={openAssignments:0,lastRunState:null as string|null,activity:false,openTodos:0};
   if(busy||this.options.agent.activeChildren(sessionId)>0)outcome='skipped-busy';
   else if(await this.options.projects.runsLastHour(sessionId,now)>=projectLimits.runsPerHour)outcome='skipped-hourly';
   else{
    const [open]=await db.sql`SELECT count(*) AS n FROM project_assignments WHERE project_id=${id} AND state IN ('queued','working')`;
    const [last]=await db.sql`SELECT state FROM native_runs WHERE session_id=${sessionId} AND role='main' AND (idempotency_key IS NULL OR idempotency_key NOT LIKE 'notice:%') ORDER BY created_at DESC,rowid DESC LIMIT 1`;
    const [moved]=await db.sql`SELECT 1 AS yes FROM native_runs WHERE session_id=${sessionId} AND role='main' AND created_at>${since} AND (idempotency_key IS NULL OR idempotency_key NOT LIKE 'project-check:%') LIMIT 1`;
-   facts={openAssignments:Number(open?.n??0),lastRunState:last?String(last.state):null,activity:!!moved};
+   // Project TODOs nobody holds or that are blocked (project-todos.ts) are named in the message; they do not make a check due.
+   const [todos]=await db.sql`SELECT count(*) AS n FROM project_todos WHERE project_id=${id} AND state IN ('open','blocked')`;
+   facts={openAssignments:Number(open?.n??0),lastRunState:last?String(last.state):null,activity:!!moved,openTodos:Number(todos?.n??0)};
    outcome=facts.openAssignments>0||facts.lastRunState==='failed'||facts.lastRunState==='interrupted'||facts.activity?'started':'skipped-idle';
   }
   const at=new Date(now).toISOString();

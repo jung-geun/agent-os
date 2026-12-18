@@ -87,7 +87,8 @@ pnpm agent-os install-cli   # creates the ~/.local/bin/agentos link
 | `agentos logs --follow` | Follow the logs |
 | `agentos chat "message"` | Send a message and print the reply |
 | `agentos settings` | List, read and change settings |
-| `agentos up` / `down` / `restart` | Start, stop and restart the service |
+| `agentos up` / `down` | Start and stop the service |
+| `agentos restart [--graceful] [--no-resume]` | Restart everything now, even while agents work: their work (sub-agents included) is recorded and continues automatically after the restart (`--graceful` waits for it to finish, [docs/restart.md](docs/restart.md)) |
 | `agentos upgrade status` | Show the upgrade history |
 
 ## Common operation commands

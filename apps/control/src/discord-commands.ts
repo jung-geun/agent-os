@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {NativeEffortSetting,nativeCommands} from '@agent-os/contracts/native-agent';
+import {fullAccessDefaultHours,fullAccessDurations} from '@agent-os/contracts/permission-mode';
 
 /**
  * The agent's commands (`/model`, `/btw` …) as Discord slash commands: the body registered for the bot, and the reading of an
@@ -45,9 +46,13 @@ const options:Partial<Record<typeof nativeCommands[number]['name'],CommandOption
  // Empty: a menu of earlier sessions to switch to (a failed one offers to continue); a note continues the channel's stopped work; a session id (/sessions) moves the channel back to that session.
  resume:[{type:3,name:'value',description:'비우면 이전 세션 목록에서 고르기 · 메모를 쓰면 멈춘 작업을 이어서 진행 · 또는 세션 id',required:false}],
  fast:[{type:3,name:'value',description:'켜기 또는 끄기',required:false,choices:choices(['on','off'])}],
- mode:[{type:3,name:'value',description:'권한 모드 (비우면 지금 모드 보기)',required:false,choices:choices(['auto','manual','edits','plan'])}],
+ // full (전체 권한, managers only) takes how long as a second option: "/mode full 8h".
+ mode:[{type:3,name:'value',description:'권한 모드 (비우면 지금 모드 보기 · full: 확인 없이 모두 실행)',required:false,choices:choices(['auto','manual','edits','plan','full'])},
+  {type:3,name:'duration',name_localizations:{ko:'기간'},description:'full(전체 권한)의 기간 (기본 '+fullAccessDefaultHours+'시간, 끝나면 auto)',required:false,choices:fullAccessDurations.map(item=>({name:item.label,value:item.value}))}],
  // Free text: "log" lists the compactions (answered only to the asker), anything else tells the summary what to keep.
  compact:[{type:3,name:'value',description:'log: 압축 기록 보기 · 또는 요약에 꼭 남길 내용',required:false}],
+ // Empty: what a restart would stop and how to confirm it; "confirm" restarts (owner/managers only, agentos-restart.ts).
+ restart:[{type:3,name:'value',description:'비우면 확인 안내 · confirm: 다시 시작 · confirm no-resume: 이어서 실행하지 않음',required:false,choices:choices(['confirm','confirm no-resume'])}],
 };
 
 /**
@@ -101,6 +106,8 @@ export function commandMessage(interaction:CommandInteraction):string{
  // A subcommand (/pairing approve 123456) is its name followed by its own option values.
  const sub=interaction.data.options?.find(option=>option.type===1);
  if(sub){const inner=((sub as {options?:{value?:unknown}[]}).options??[]).map(option=>option.value===undefined?'':String(option.value).trim()).filter(Boolean).join(' ');return ('/'+interaction.data.name+' '+sub.name+(inner?' '+inner:'')).trim();}
- const args=(interaction.data.options??[]).map(option=>option.value===undefined?'':String(option.value).trim()).filter(Boolean).join(' ');
+ // In the order the command defines them ("/mode full 8h" whichever option was filled first).
+ const order=(options[interaction.data.name as keyof typeof options]??[]).map(option=>option.name),rank=(name:string)=>{const at=order.indexOf(name);return at<0?order.length:at;};
+ const args=[...interaction.data.options??[]].sort((a,b)=>rank(a.name)-rank(b.name)).map(option=>option.value===undefined?'':String(option.value).trim()).filter(Boolean).join(' ');
  return ('/'+interaction.data.name+(args?' '+args:'')).trim();
 }

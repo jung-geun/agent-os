@@ -89,7 +89,9 @@ describe('native agent questions that do not wait',()=>{
   const first=await finish(service,(await send(service,session.id,'정리해줘')).runId);
   expect(first.state).toBe('succeeded');
   expect(first.finalText).toContain('답과 무관한 부분은 끝냈습니다.');
-  expect(first.finalText).toContain('⏳ 답을 기다리는 질문 1개: "로그 보관 기간은?"');
+  expect(first.finalText).toContain('⏳ 답을 기다리는 질문 1개 — 웹 질문함이나 위 카드에서 답하세요');
+  // One short line, never the questions' text.
+  expect(first.finalText).not.toContain('로그 보관 기간은?');
   expect(model.requests).toHaveLength(2);
   const [open]=service.questions.open(session.id);
   const next=await send(service,session.id,'질문: 로그 보관 기간은?\n답변: 30일');

@@ -87,7 +87,8 @@ pnpm agent-os install-cli   # ~/.local/bin/agentos のリンクを作成
 | `agentos logs --follow` | ログを追跡表示 |
 | `agentos chat "メッセージ"` | メッセージを送信して返答を表示 |
 | `agentos settings` | 設定の一覧・参照・変更 |
-| `agentos up` / `down` / `restart` | サービスの起動・停止・再起動 |
+| `agentos up` / `down` | サービスの起動・停止 |
+| `agentos restart [--graceful] [--no-resume]` | 実行中の作業があってもすぐ全体を再起動し、作業(サブエージェント含む)は再起動後に自動で続行 (`--graceful` は終了を待つ、[docs/restart.md](docs/restart.md)) |
 | `agentos upgrade status` | アップグレード履歴の確認 |
 
 ## よく使う運用コマンド

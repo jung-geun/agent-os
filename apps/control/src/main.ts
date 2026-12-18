@@ -119,6 +119,7 @@ import {AgentTerminals,registerAgentTerminalRoutes} from './agent-terminals.ts';
 import {installChatHistory} from './chat-history.ts';
 import {ActivityService,ActivitySpans} from './activity.ts';
 import {registerAgentOSSettingsRoutes} from './agentos-settings-routes.ts';
+import {RestartService,detachedRestartRunner,registerRestartRoutes} from './agentos-restart.ts';
 import {currentEdition,currentInstallMethod,describeEdition,ownInstallRoot} from './edition.ts';
 import {createActivityProbe} from './activity-probe.ts';
 import {registerActivityRoutes} from './activity-routes.ts';
@@ -331,9 +332,16 @@ const telegram=new TelegramChannelService(hostPrivate,nativeAgent,{pairing:chann
 const slack=new SlackChannelService(hostPrivate,nativeAgent,{pairing:channelPairing,startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Slack channel reported a problem')});registerSlackRoutes(app,{slack,pairing:channelPairing,auth:ownerAuth});if(!generation)await slack.start();
 // Upgrades tidy up the agent's work before the restart (drain) and continue it afterwards, once the upgrade has finished (or rolled back).
 upgrade.restartHooks={drain:async(info,progress)=>(await nativeAgent.drainForRestart(info,{progress})).text,cancel:()=>nativeAgent.cancelDrain()};
+// Forced restarts (agentos-restart.ts): `agentos restart` prepares through /api/operator/restart; the web button and `/restart confirm`
+// start that command detached. The work a restart stopped is continued below like an upgrade's, sub-agents included.
+const restart=new RestartService({agent:nativeAgent,db,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},spawnRunner:detachedRestartRunner(liveRoot,config.home,config.privateDir),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Restart reported a problem')});
+nativeAgent.restartCommand=input=>restart.command(input);
+registerRestartRoutes(app,{restart,auth,store:hostPrivate});
 {
  const stopped=nativeAgent.pendingUpgrade();
- if(stopped)void (async()=>{
+ // Once everything is installed (projects for their workers, plugins' tools), not before: Fastify's onReady, never awaited by listen.
+ if(stopped?.kind==='restart')app.addHook('onReady',async()=>{void nativeAgent.resumeAfterRestart('restart').then(resumed=>restart.resumed(stopped.upgradeId,resumed.length)).catch(error=>app.log.error({reason:error instanceof Error?error.message:'unknown'},'Could not continue the work stopped for the restart'));});
+ else if(stopped)void (async()=>{
   let state:string|null=null;
   for(let waited=0;waited<300_000;waited+=3_000){
    const item=(await upgrade.list().catch(()=>[])).find(entry=>entry.id===stopped.upgradeId);
@@ -401,7 +409,7 @@ registerAgentMigrationRoutes(app,{migration:new AgentMigrationService({store:hos
 const agentToolSettings=await installAgentTools(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Agent tool settings reported a problem')});
 // The installation owner's local terminal client (`agentos` CLI/TUI): loopback-only routes behind a private-dir token (cli-routes.ts).
 everywhere.useTools(agentToolSettings,()=>new Set(nativeAgent.toolCatalog().map(tool=>tool.name)));
-await registerCliRoutes(app,{sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,
+await registerCliRoutes(app,{sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
  packageUpdate:async()=>{const state=UpdateState.parse(JSON.parse(await readFile(join(config.home,'update','state.json'),'utf8')));return {current:state.current,last:state.last};}});
 registerRemoteAccessRoutes(app,{remote:remoteAccess,auth:ownerAuth,settings:agentosSettings});
 registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
@@ -451,7 +459,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
    releases:async()=>releases?await releases.status():null,
    upgrades:async()=>(await upgrade.list()).map(item=>({id:item.id,state:item.state,summary:item.summary,createdAt:item.createdAt,proposer:item.proposer,version:item.version})),
    channels:()=>({discord:discord.status(),telegram:telegram.status(),slack:slack.status()}),
-   agent:{liveRuns:()=>nativeAgent.liveRunCount(),openQuestions:()=>nativeAgent.questions.counts(),toolRules:async()=>(await nativeAgent.toolRules.list()).length},
+   agent:{liveRuns:()=>nativeAgent.liveRunCount(),openQuestions:()=>nativeAgent.questions.counts(),toolRules:async()=>(await nativeAgent.toolRules.list()).length,fullAccess:()=>nativeAgent.fullAccessCount()},
    collector:async()=>{const status=await collector.status();return {enabled:status.enabled,phase:status.phase,running:status.processes.some(item=>item.kind==='prometheus'&&item.running)};}});
   installAgentOSStatus(nativeAgent,agentosStatus);
   const tracker=new AgentOSVersionTracker({version:ownVersion,store:hostPrivate,readUpdateState:()=>readUpdateState(config.home),

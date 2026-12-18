@@ -64,7 +64,7 @@ export interface AgentOSStatusDeps {
  releases?:()=>Promise<ReleaseView|null>;
  upgrades?:()=>Promise<readonly UpgradeView[]>;
  channels?:()=>Partial<Record<'discord'|'telegram'|'slack',ChannelView>>;
- agent?:{liveRuns():number;openQuestions():{questions:number;confirmCards:number};toolRules():Promise<number>};
+ agent?:{liveRuns():number;openQuestions():{questions:number;confirmCards:number};toolRules():Promise<number>;/** Conversations in 전체 권한 now and whether the owner's default is full (NativeAgentService.fullAccessCount). */fullAccess?():Promise<{sessions:number;byDefault:boolean}>};
  collector?:()=>Promise<CollectorView>;
  now?:()=>number;
  /** Whether a pid is alive (tests). */
@@ -103,6 +103,7 @@ const ProcessRecord=z.object({pid:z.number().int().positive(),started:z.string()
 const SupervisorState=z.object({generations:z.unknown().optional(),paused:z.unknown().optional(),lastError:z.object({message:z.string(),at:z.string(),count:z.number()}).optional()}).loose();
 const GenerationsFile=z.object({active:z.object({id:z.string(),version:z.string()}).loose().nullable(),draining:z.array(z.object({id:z.string(),version:z.string(),drainStartedAt:z.string().optional()}).loose()).default([]),updatedAt:z.string().optional()}).loose();
 const SwitchResult=z.object({id:z.string(),outcome:z.string(),reason:z.string().nullable().optional(),active:z.string().nullable().optional(),draining:z.string().nullable().optional(),ownedByDraining:z.number().optional()}).loose();
+const LastRestart=z.object({state:z.string(),source:z.string(),reason:z.string(),by:z.string().nullable().optional(),mode:z.string().optional(),resume:z.boolean().optional(),requestedAt:z.string(),finishedAt:z.string().nullable().optional(),durationMs:z.number().nullable().optional(),suspended:z.number().optional(),children:z.number().optional(),queued:z.number().optional(),resumed:z.number().optional(),error:z.string().nullable().optional()}).loose();
 const UpdatedPayload=z.object({from:z.string().nullable(),to:z.string().nullable(),outcome:z.string(),mode:z.string().nullable().optional(),error:z.string().nullable().optional(),at:z.string().optional()}).loose();
 
 export async function readUpdateState(home:string):Promise<UpdateState|null>{
@@ -158,6 +159,7 @@ export class AgentOSStatus {
    this.item(async()=>d.collector?await d.collector():null),
    this.item(async()=>d.releases?await d.releases():null),
   ]);
+  const full=await this.item(async()=>d.agent?.fullAccess?await d.agent.fullAccess():null);
   const lines:string[]=[];
   const method=d.installMethod();
   lines.push('AgentOS (실행 중인 Control): '+this.s(d.version,40)+' · 설치 방식 '+this.s(method,20)+(d.edition?' · '+this.s(d.edition(),60):''));
@@ -205,6 +207,13 @@ export class AgentOSStatus {
    const lastError=supervisor.ok&&supervisor.value?.lastError?' · 최근 오류 '+when(supervisor.value.lastError.at)+(supervisor.value.lastError.count>1?' ('+supervisor.value.lastError.count+'회)':'')+': '+this.s(supervisor.value.lastError.message,140):'';
    lines.push('서비스: Control 실행 중 (가동 '+duration(uptime)+', 시작 '+when(new Date(d.startedAt).toISOString())+') · supervisor '+sv+lastError+' · host-bridge '+(bridge.ok?bridge.value:unknown(bridge.reason)));
   }
+  // The latest forced restart (agentos-restart.ts, private/last-restart.json): when, why, by whom, and what was continued.
+  {
+   const restart=await this.item(async()=>{const raw=await json(d.store,'last-restart.json');return raw===undefined?null:LastRestart.parse(raw);});
+   const r=restart.ok?restart.value:null,states:Record<string,string>={requested:'요청됨',prepared:'작업 저장됨',restarting:'재시작 중',done:'완료',failed:'실패',cancelled:'취소됨'};
+   lines.push('마지막 재시작(agentos restart): '+(!restart.ok?unknown(restart.reason):!r?'기록 없음':when(r.finishedAt??r.requestedAt)+' · '+(states[r.state]??this.s(r.state,20))+' · 사유 '+this.s(r.reason,100)+' ('+this.s(r.source,10)+(r.by?', '+this.s(r.by,60):'')+(r.mode==='graceful'?', 작업 끝나길 기다림':'')+')'
+    +(r.durationMs!=null?' · '+Math.round(r.durationMs/100)/10+'초':'')+(r.suspended!=null?' · 저장한 작업 '+r.suspended+'개(하위 '+(r.children??0)+'개) · 대기 메시지 '+(r.queued??0)+'개':'')+(r.resume?'':' · 자동 재개 끔')+(r.resumed!=null?' · 이어서 실행 '+r.resumed+'개':'')+(r.error?' · 오류: '+this.s(r.error,160):'')));
+  }
   lines.push('DB 마이그레이션: '+(migrations.ok?(migrations.value.last?this.s(migrations.value.last,80)+' (적용 '+migrations.value.count+'개)':'기록 없음'):unknown(migrations.reason)));
   // Channels.
   {
@@ -216,7 +225,7 @@ export class AgentOSStatus {
   }
   {
    const live=d.agent?.liveRuns()??null,questions=d.agent?.openQuestions()??null;
-   lines.push('실행: '+(runs.ok?'진행 중 '+runs.value.running+'개 · 대기열 '+runs.value.queued+'개':unknown(runs.reason))+(live!==null?' (이 프로세스 '+live+'개)':'')+(questions?' · 열린 질문 '+questions.questions+'개 · 열린 확인 카드 '+questions.confirmCards+'개':''));
+   lines.push('실행: '+(runs.ok?'진행 중 '+runs.value.running+'개 · 대기열 '+runs.value.queued+'개':unknown(runs.reason))+(live!==null?' (이 프로세스 '+live+'개)':'')+(questions?' · 열린 질문 '+questions.questions+'개 · 열린 확인 카드 '+questions.confirmCards+'개':'')+(full.ok&&full.value&&(full.value.sessions||full.value.byDefault)?' · ⚠ 전체 권한: '+[full.value.sessions?'대화 '+full.value.sessions+'개':'',full.value.byDefault?'새 대화 기본값':''].filter(Boolean).join(', '):''));
   }
   lines.push('허용 규칙(항상 허용/거절): '+(rules.ok?rules.value===null?'알 수 없음 (연결 안 됨)':rules.value+'개':unknown(rules.reason)));
   lines.push('수집기(Prometheus): '+(!collector.ok?unknown(collector.reason):!collector.value?'알 수 없음 (연결 안 됨)':(collector.value.enabled?'켜짐':'꺼짐')+' · 상태 '+this.s(collector.value.phase,30)+(collector.value.enabled?(collector.value.running?' · 실행 중':' · 프로세스 없음'):'')));

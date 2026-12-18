@@ -8,6 +8,8 @@ import {thinkingTail,toolIcons,toolOutcome} from '@agent-os/contracts/native-act
 import {ThinkingBlock,useShowThinking} from './agent-chat-thinking.tsx';
 import {spawnPlacement,subAgentTitle,taskStats} from './agent-chat-tasks.ts';
 import {parseMarkdown} from './agent-chat-model.ts';
+import {WaitingLine} from './agent-chat-questions.tsx';
+import {waitingCount} from './agent-chat-questions-model.ts';
 import {formatTime} from './agent-ui.tsx';
 import {CompactionNotice} from './agent-chat-compaction.tsx';
 import {ResumeControl} from './agent-chat-resume.tsx';
@@ -48,7 +50,11 @@ function BlockView({block}:{block:Block}){
 }
 /** Model output as formatted text. Only plain elements are produced; nothing from the model is ever HTML. */
 export function Markdown({text}:{text:string}){
- return <div className="chat-markdown">{parseMarkdown(text).map((block,index)=><BlockView key={index} block={block}/>)}</div>;
+ // The line a final answer ends with while questions wait is a link to the question queue (the channels show it as one plain line).
+ return <div className="chat-markdown">{parseMarkdown(text).map((block,index)=>{
+  const waiting=block.type==='paragraph'?waitingCount(block.inline.map(item=>item.type==='text'?item.text:'').join('')):null;
+  return waiting!==null?<WaitingLine key={index} count={waiting}/>:<BlockView key={index} block={block}/>;
+ })}</div>;
 }
 
 /** `name` (a Discord sender) puts its first letter in place of the default one. */
@@ -157,11 +163,11 @@ const todoMarks={pending:'대기',in_progress:'진행 중',completed:'완료',st
  * The agent's plan for this run, as it last wrote it, with a round mark per item: white waiting, orange in progress (it
  * turns while the run works), green done, red left open by a run that failed, was cancelled or was interrupted.
  */
-function TodoCard({todos,live,stopped,inline=false}:{todos:NativeTodo[];live:boolean;stopped:boolean;inline?:boolean}){
+export function TodoCard({todos,live,stopped,inline=false}:{todos:NativeTodo[];live:boolean;stopped:boolean;inline?:boolean}){
  const done=todos.filter(todo=>todo.status==='completed').length;
  // On a wide window the list lives in the corner (TodoDock); this one is for narrow windows.
- return <section className="chat-todos" data-inline={inline||undefined} aria-label="할 일 목록">
-  <header><strong>할 일</strong><small>{done}/{todos.length} 완료</small></header>
+ return <section className="chat-todos" data-inline={inline||undefined} aria-label="세션 TODO (이 실행의 할 일 목록)">
+  <header><strong>세션 TODO</strong><small>{done}/{todos.length} 완료</small></header>
   <ol>{todos.map((todo,index)=>{
    const status=todoStatus(todo,stopped);
    return <li key={index} data-status={status} data-live={live||undefined}>
@@ -181,15 +187,15 @@ export function TodoDock({todos,live,stopped}:{todos:NativeTodo[];live:boolean;s
  const running=shown.filter(status=>status==='in_progress').length,left=shown.filter(status=>status==='stopped').length;
  const lead=running?'in_progress':left?'stopped':done===todos.length?'completed':'pending';
  return <details className="chat-todo-dock" open={open} onToggle={event=>setOpen(event.currentTarget.open)} data-live={live&&running>0||undefined}>
-  <summary aria-label={`할 일 ${todos.length}개 중 ${done}개 완료${running?`, ${running}개 진행 중`:''}${left?`, ${left}개 끝내지 못함`:''}`}>
+  <summary aria-label={`세션 TODO ${todos.length}개 중 ${done}개 완료${running?`, ${running}개 진행 중`:''}${left?`, ${left}개 끝내지 못함`:''}`}>
    <i className="chat-todo-mark" data-status={lead} aria-hidden="true"/>
-   <strong>할 일</strong><span className="chat-todo-count">{done}/{todos.length}</span>
+   <strong>세션 TODO</strong><span className="chat-todo-count">{done}/{todos.length}</span>
    {running>0&&<span className="chat-todo-badge" data-status="in_progress">진행 중 {running}</span>}
    {left>0&&<span className="chat-todo-badge" data-status="stopped">끝내지 못함 {left}</span>}
    <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
   </summary>
   <div className="chat-todo-panel">
-   <span className="chat-todo-bar" role="meter" aria-label="할 일 진행" aria-valuemin={0} aria-valuemax={todos.length} aria-valuenow={done}><i style={{width:Math.round(done/todos.length*100)+'%'}}/></span>
+   <span className="chat-todo-bar" role="meter" aria-label="세션 TODO 진행" aria-valuemin={0} aria-valuemax={todos.length} aria-valuenow={done}><i style={{width:Math.round(done/todos.length*100)+'%'}}/></span>
    <ol>{todos.map((todo,index)=><li key={index} data-status={shown[index]}>
     <i className="chat-todo-mark" data-status={shown[index]} aria-hidden="true"/><span>{todo.content}</span><small>{todoMarks[shown[index]!]}</small>
    </li>)}</ol>

@@ -74,7 +74,7 @@ export const resumeAgentDescription='Continue a child agent of this conversation
 /** The words the continuation note uses for how a run ended, or null when it finished normally (nothing to continue). */
 export function endedAs(row:Record<string,unknown>,question:boolean):string|null{
  const state=String(row.state),code=nullable(row.error_code),message=nullable(row.error_message);
- if(state==='interrupted')return code==='upgrade_suspended'?'중단(AgentOS 업그레이드 재시작)':code==='restart_interrupted'?'중단(Control 재시작)':'중단';
+ if(state==='interrupted')return code==='upgrade_suspended'?(message?.startsWith('AgentOS 재시작으로')?'중단(AgentOS 재시작)':'중단(AgentOS 업그레이드 재시작)'):code==='restart_interrupted'?'중단(Control 재시작)':'중단';
  if(state==='failed')return '실패('+clip(line(message??code??'원인 미상'),200)+')';
  if(state==='cancelled')return '취소';
  if(state==='succeeded'&&question)return '확인 대기';
@@ -109,7 +109,7 @@ export class NativeResume {
   * Continues `sessionId` (a conversation or a sub-agent's sub-session). `attach` is the main run that resumes one of its own
   * sub-agents (resume_agent); `sender` names a chat-channel requester. 409 while the session works, or when its newest run finished.
   */
- async resume(sessionId:string,input:{note?:string|undefined;requester:NativeRequester|null;idempotencyKey?:string|undefined;sender?:string|undefined;attach?:ResumeRun|undefined;/** A sub-agent that finished normally continues too, with `note` as its new instruction (its chat thread, discord-forum.ts). */followUp?:boolean|undefined}):Promise<NativeResumeAccepted>{
+ async resume(sessionId:string,input:{note?:string|undefined;requester:NativeRequester|null;idempotencyKey?:string|undefined;sender?:string|undefined;attach?:ResumeRun|undefined;/** A sub-agent that finished normally continues too, with `note` as its new instruction (its chat thread, discord-forum.ts). */followUp?:boolean|undefined;/** A forced restart (NativeAgentService.resumeAfterRestart): the queued continuation of the stopped parent run becomes its parent, so that run's wait_agent and list_agents reach it. */adopt?:string|undefined}):Promise<NativeResumeAccepted>{
   const id=z.uuid().parse(sessionId);
   const before=this.serial.get(id)??Promise.resolve();
   const mine=before.catch(()=>undefined).then(()=>this.resumeNow(id,input));
@@ -190,7 +190,7 @@ export class NativeResume {
   const choice=await this.childChoice(String(latest.id),nullable(latest.model),mainSessionId);
   const context=await this.host.hasTranscript(sessionId)?'':await this.rebuilt(sessionId);
   const prompt=(followUp?followUpPrompt(input.note!):resumePrompt(status,input.note))+context;
-  const id=randomUUID(),role=String(latest.role) as NativeRole,parentId=parent?.id??String(latest.parent_run_id),now=new Date().toISOString();
+  const id=randomUUID(),role=String(latest.role) as NativeRole,parentId=parent?.id??input.adopt??String(latest.parent_run_id),now=new Date().toISOString();
   await db.tx(async sql=>{
    await sql`INSERT INTO native_runs(owner_generation,id,session_id,parent_run_id,role,prompt,prompt_hash,state,model,started_at) VALUES(${this.host.generationId??null},${id},${sessionId},${parentId},${role},${prompt},${createHash('sha256').update(prompt).digest('hex')},'running',${choice.binding?.model??null},${now})`;
    await sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${sessionId}`;
@@ -205,7 +205,8 @@ export class NativeResume {
   catch(error){parent?.children.delete(id);throw error;}
   if(parent&&!input.attach)parent.agent?.steer({role:'user',content:[{type:'text',text:`[AgentOS] 소유자가 하위 에이전트 "${title}"(${String(latest.id)}, ${status})을(를) 이어서 실행합니다. 새 runId: ${id}. 끝나면 알려 드리며, 결과는 wait_agent로 받으세요.`}],timestamp:Date.now()});
   // A project's worker reports through its conversation's wake instead (NativeAgentService.workerDone, step O2).
-  if(!parent&&!this.host.ownsReport?.(mainSessionId))void child.done.then(()=>this.report(identity,mainSessionId,title,input.requester)).catch(error=>this.host.onError(error));
+  // An adopted child reports to its new parent while that run works (its finish notice); otherwise to the conversation as usual.
+  if(!parent&&!this.host.ownsReport?.(mainSessionId))void child.done.then(()=>input.adopt&&this.host.active.has(input.adopt)?undefined:this.report(identity,mainSessionId,title,input.requester)).catch(error=>this.host.onError(error));
   return NativeResumeAccepted.parse({runId:id,sessionId,state:'running',created:true,kind:'child',attached:!!parent,text:'↩️ 하위 에이전트 "'+title+'"을(를) 이어서 실행합니다'+(parent?' (상위 실행에 다시 연결됨)':this.host.ownsReport?.(mainSessionId)?' (상위 실행이 끝나 따로 실행하고, 끝나면 프로젝트 오케스트레이터를 깨워 결과를 전합니다)':' (상위 실행이 끝나 따로 실행하고, 끝나면 대화에 결과를 남깁니다)')+'.'});
  }
 

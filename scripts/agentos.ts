@@ -82,6 +82,14 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   try{return await permissionsCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
+ // `agentos project list|todo …`: projects and their shared TODO boards (scripts/agentos-cli/project.ts).
+ if(argv[lead]==='project'||argv[lead]==='projects'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {projectCommand}=await import('./agentos-cli/project.ts');
+  try{return await projectCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
  // `agentos vault status|update|rollback`: the AgentOS-managed Agent Vault bundle (scripts/agentos-cli/vault.ts).
  if(argv[lead]==='vault'){
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
@@ -104,7 +112,7 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
  const paint=outputPaint(io),view={width:io.width,paint};
  try{
   switch(command.kind){
-   case 'help':io.out(usage);return 0;
+   case 'help':{if(command.topic==='restart'){const {restartUsage}=await import('./agentos-cli/restart.ts');io.out(restartUsage);return 0;}io.out(usage);return 0;}
    case 'version':{const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8')) as {version?:string};const {currentInstallMethod}=await import('../apps/control/src/edition.ts');io.out('agentos '+(pkg.version??'?')+' ('+root+(currentInstallMethod()==='npm'?', npm 패키지':currentInstallMethod()==='container'?', Docker 이미지':'')+')');return 0;}
    case 'tui':{await useDockerContext(home);const {runTui}=await import('./agentos-cli/tui.ts');await runTui({home,root,screen:command.screen});return 0;}
    case 'doctor':{
@@ -129,6 +137,11 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
    case 'edition':{const {editionCommand}=await import('./agentos-cli/edition.ts');return await editionCommand(command,io);}
    case 'logs':return await logs(command,home,io);
    case 'service':return await service(command,home,io);
+   case 'restart':{
+    await useDockerContext(home);await requireOwnInstall(home,root);
+    const {restartCommand}=await import('./agentos-cli/restart.ts');
+    return await restartCommand(command,{config:await loadConfig(home),root,io});
+   }
    case 'upgrade':{
     const {client}=await ControlClient.forHome(home);
     let items:unknown;
@@ -203,7 +216,6 @@ async function service(command:Extract<CliCommand,{kind:'service'}>,home:string,
  }
  io.out('AgentOS를 멈춥니다…');
  io.out(json(await services.down(config,stopActive)));
- if(command.action==='restart'){io.out('다시 시작합니다…');io.out(json(await services.up(config)));}
  return 0;
 }
 

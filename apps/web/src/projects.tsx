@@ -7,6 +7,7 @@ import {MacSearchField,MacSourceList,MacTable,MacWindow,MacEmptyState,type MacCo
 import {DesktopIcon} from './desktop-icons.tsx';
 import {requestChatSession} from './agent-chat-open.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
+import {ProjectTodoBoard} from './project-todos.tsx';
 import {ago,checkChoices,checkLabel,costLabel,intervalLabel,outcomeLabel,runLabel,stateLabel,statusLine,tokensLabel,usd} from './projects-model.ts';
 import './projects.css';
 
@@ -21,6 +22,8 @@ import './projects.css';
  * project's own check interval (POST /api/projects/:id/check).
  * Report routes: the detail also shows and sets the project's default report route (POST /api/projects/:id/report-route), where its
  * automations (unless they name their own) and its notices report instead of the managers' DM.
+ * Project TODOs: the sidebar's "프로젝트 TODO" shows the board every conversation of a project shares (project-todos.tsx); each card
+ * says how many items are open and its "TODO" button opens that project's board.
  */
 export const projectsKey=['projects'] as const;
 const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
@@ -32,36 +35,42 @@ export function discordLine(item:Pick<ProjectSummary,'discord'>):string{
  return '채널 '+link.channelId+' · '+(link.forumId?'작업 포럼 '+link.forumId:link.forumProblem?forumProblems[link.forumProblem]:'작업 포럼 확인 중');
 }
 
-type ProjectFilter='all'|'active'|'paused'|'archived';
-const filterLabels:Record<ProjectFilter,string>={all:'모든 프로젝트',active:'활성',paused:'일시정지',archived:'보관됨'};
-const filterIcons={all:'projects',active:'refresh',paused:'stop',archived:'folder'} as const;
+type ProjectFilter='all'|'active'|'paused'|'archived'|'todo';
+const filterLabels:Record<ProjectFilter,string>={all:'모든 프로젝트',active:'활성',paused:'일시정지',archived:'보관됨',todo:'프로젝트 TODO'};
+const filterIcons={all:'projects',active:'refresh',paused:'stop',archived:'folder',todo:'list'} as const;
+const listFilters:ProjectFilter[]=['all','active','paused','archived'];
 export function ProjectsPage(){
  const list=useQuery({queryKey:projectsKey,queryFn:async()=>ProjectList.parse(await api('/api/projects')),refetchInterval:15_000});
  const [creating,setCreating]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
- const [filter,setFilter]=useState<ProjectFilter>('all'),[search,setSearch]=useState('');
+ const [filter,setFilter]=useState<ProjectFilter>('all'),[search,setSearch]=useState(''),[todoProject,setTodoProject]=useState<string|null>(null);
+ const openTodos=(id:string)=>{setTodoProject(id);setFilter('todo');};
  const data=list.data,needle=search.trim().toLocaleLowerCase();
  const matches=(item:ProjectSummary)=>!needle||[item.name,item.slug,item.workDir].some(value=>value?.toLocaleLowerCase().includes(needle));
- const count=(state:ProjectFilter)=>data?state==='all'?data.items.length:data.items.filter(item=>item.state===state).length:undefined;
+ const count=(state:ProjectFilter)=>data?state==='todo'?data.items.reduce((sum,item)=>sum+item.openTodos,0):state==='all'?data.items.length:data.items.filter(item=>item.state===state).length:undefined;
  const shown=data?.items.filter(item=>(filter==='all'?item.state!=='archived':item.state===filter)&&matches(item))??[],archived=filter==='all'?data?.items.filter(item=>item.state==='archived'&&matches(item))??[]:[];
- const sidebar=<MacSourceList selected={filter} onSelect={key=>setFilter(key as ProjectFilter)} groups={[{id:'projects',title:'보기',items:(Object.keys(filterLabels) as ProjectFilter[]).map(key=>({id:key,label:filterLabels[key],icon:<DesktopIcon name={filterIcons[key]} size={16}/>,badge:count(key)}))}]}/>;
+ const sidebar=<MacSourceList selected={filter} onSelect={key=>setFilter(key as ProjectFilter)} groups={[{id:'projects',title:'보기',items:listFilters.map(key=>({id:key,label:filterLabels[key],icon:<DesktopIcon name={filterIcons[key]} size={16}/>,badge:count(key)}))},
+  {id:'todo',title:'할 일',items:[{id:'todo',label:filterLabels.todo,icon:<DesktopIcon name={filterIcons.todo} size={16}/>,badge:count('todo')}]}]}/>;
  const toolbar=<><MacSearchField label="프로젝트 검색" placeholder="이름·slug·폴더 검색" value={search} onChange={setSearch}/><button type="button" onClick={()=>setCreating(value=>!value)} aria-expanded={creating}>{creating?'만들기 닫기':'새 프로젝트'}</button></>;
  return <MacWindow title="프로젝트" subtitle={filter==='all'?undefined:filterLabels[filter]} toolbar={toolbar} sidebar={sidebar} sidebarLabel="프로젝트 보기"><div className="projects">
-  <p className="projects-intro">프로젝트마다 상주하는 태스크 오케스트레이터가 목표를 이끌고 작업자(하위 에이전트)에게 일을 나눠 줍니다. 메인 대화에서 "프로젝트에 맡겨줘"라고 하면 메인 에이전트가 하달하고, 결과는 그 대화로 돌아옵니다. 비용은 API 환산 금액으로 표시만 합니다.</p>
-  {data&&<p className="projects-settings muted">{data.settings.enabled?'새 일 받는 중':'꺼짐 (projects.enabled)'} · 작업자 최대 {data.settings.maxWorkers}개 · 오케스트레이터 {data.settings.tier} 등급 · 메인 대화 {data.settings.mainTier==='heavy'?'heavy 등급':'기본 모델'} · 정기 점검 {data.settings.checkMinutes>0?intervalLabel(data.settings.checkMinutes)+'마다':'꺼짐'}{data.settings.costAlertUsd>0?' · 하루 '+usd(data.settings.costAlertUsd)+' 넘으면 알림':''}</p>}
+  {filter!=='todo'&&<p className="projects-intro">프로젝트마다 상주하는 태스크 오케스트레이터가 목표를 이끌고 작업자(하위 에이전트)에게 일을 나눠 줍니다. 메인 대화에서 "프로젝트에 맡겨줘"라고 하면 메인 에이전트가 하달하고, 결과는 그 대화로 돌아옵니다. 비용은 API 환산 금액으로 표시만 합니다.</p>}
+  {data&&filter!=='todo'&&<p className="projects-settings muted">{data.settings.enabled?'새 일 받는 중':'꺼짐 (projects.enabled)'} · 작업자 최대 {data.settings.maxWorkers}개 · 오케스트레이터 {data.settings.tier} 등급 · 메인 대화 {data.settings.mainTier==='heavy'?'heavy 등급':'기본 모델'} · 정기 점검 {data.settings.checkMinutes>0?intervalLabel(data.settings.checkMinutes)+'마다':'꺼짐'}{data.settings.costAlertUsd>0?' · 하루 '+usd(data.settings.costAlertUsd)+' 넘으면 알림':''}</p>}
   {notice&&<p role="status" className="projects-notice">{notice}</p>}
   {error&&<p role="alert" className="error">{error}</p>}
+  {filter==='todo'?(data?<ProjectTodoBoard projects={data.items} projectId={todoProject} onProject={setTodoProject}/>:list.error?<p role="alert" className="error">{message(list.error)}</p>:<p role="status">불러오는 중…</p>)
+  :<>
   {creating&&<CreateForm onDone={name=>{setCreating(false);setError('');setNotice('프로젝트 "'+name+'"를 만들었습니다.');}} onError={value=>{setNotice('');setError(value);}}/>}
   {list.error?<p role="alert" className="error">{message(list.error)}</p>:!data?<p role="status">불러오는 중…</p>
    :!data.items.length?<p className="empty">아직 프로젝트가 없습니다. 오래 이어질 일을 "새 프로젝트"로 만들거나 메인 대화에서 에이전트에게 만들어 달라고 하세요.</p>
    :!shown.length&&!archived.length?<MacEmptyState icon="projects" title={needle?'"'+search.trim()+'"와 맞는 프로젝트가 없습니다':filterLabels[filter]+' 프로젝트가 없습니다'}>{needle?'검색어를 바꾸거나 지워 보세요.':'왼쪽에서 다른 보기를 고르세요.'}</MacEmptyState>
    :<>
-    {shown.length>0&&<ul className="projects-list" aria-label="프로젝트 목록">{shown.map(item=><ProjectCard key={item.id} item={item} onNotice={value=>{setError('');setNotice(value);}} onError={value=>{setNotice('');setError(value);}}/>)}</ul>}
-    {archived.length>0&&<details className="projects-archived"><summary>보관된 프로젝트 {archived.length}개</summary><ul className="projects-list">{archived.map(item=><ProjectCard key={item.id} item={item} onNotice={setNotice} onError={setError}/>)}</ul></details>}
+    {shown.length>0&&<ul className="projects-list" aria-label="프로젝트 목록">{shown.map(item=><ProjectCard key={item.id} item={item} onTodos={openTodos} onNotice={value=>{setError('');setNotice(value);}} onError={value=>{setNotice('');setError(value);}}/>)}</ul>}
+    {archived.length>0&&<details className="projects-archived"><summary>보관된 프로젝트 {archived.length}개</summary><ul className="projects-list">{archived.map(item=><ProjectCard key={item.id} item={item} onNotice={setNotice} onError={setError} onTodos={openTodos}/>)}</ul></details>}
    </>}
+  </>}
  </div></MacWindow>;
 }
 
-function ProjectCard({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text:string)=>void;onError:(text:string)=>void}){
+function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNotice:(text:string)=>void;onError:(text:string)=>void;onTodos:(id:string)=>void}){
  const cache=useQueryClient(),desktop=useWebDesktop(),navigate=useNavigate(),[busy,setBusy]=useState(false),[details,setDetails]=useState(false),title=useId(),panel=useId();
  const open=()=>{requestChatSession(item.sessionId);if(desktop)desktop.openApp('task-console');else void navigate('/task-console');};
  const change=async(state:'active'|'paused'|'archived',done:string)=>{
@@ -80,6 +89,7 @@ function ProjectCard({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text
   <dl className="projects-facts">
    <div><dt>최근 활동</dt><dd>{ago(item.lastActivityAt)} · {runLabel(item.runState)}</dd></div>
    <div><dt>하달·작업자</dt><dd>하달 {item.openAssignments}건 진행 · 작업자 {item.activeWorkers}/{item.maxWorkers}</dd></div>
+   <div><dt>프로젝트 TODO</dt><dd>{item.openTodos?'열린 항목 '+item.openTodos+'개':'열린 항목 없음'}</dd></div>
    <div><dt>비용 (API 환산)</dt><dd>{costLabel(item.cost)}</dd></div>
    <div><dt>정기 점검</dt><dd>{checkLabel(item)}</dd></div>
    <div><dt>Discord</dt><dd>{discordLine(item)}</dd></div>
@@ -88,6 +98,7 @@ function ProjectCard({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text
   <div className="projects-actions">
    <button type="button" onClick={open}>대화 열기</button>
    <button type="button" className="secondary" aria-expanded={details} aria-controls={panel} onClick={()=>setDetails(value=>!value)}>{details?'상세 닫기':'비용·점검'}</button>
+   <button type="button" className="secondary" onClick={()=>onTodos(item.id)}>TODO</button>
    {item.state==='active'&&<button type="button" className="secondary" disabled={busy} onClick={()=>void change('paused','"'+item.name+'"를 일시정지했습니다.')}>일시정지</button>}
    {item.state!=='active'&&<button type="button" className="secondary" disabled={busy} onClick={()=>void change('active','"'+item.name+'"를 다시 시작했습니다.')}>다시 시작</button>}
    {item.state!=='archived'&&<button type="button" className="danger" disabled={busy} onClick={()=>{if(window.confirm('"'+item.name+'" 프로젝트를 보관할까요? 대화 기록과 작업 폴더는 그대로 남고, 진행 중인 실행은 멈춥니다.'))void change('archived','"'+item.name+'"를 보관했습니다.');}}>보관</button>}

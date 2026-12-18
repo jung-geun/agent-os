@@ -17,6 +17,8 @@ import type {ReleaseWatcher} from './upgrade-releases.ts';
 import type {ModelConnectionService} from './model-connections.ts';
 import {agentVaultHandles} from './plugins/agent-vault/deps.ts';
 import {AgentVaultUpdateRequest} from '@agent-os/contracts/agent-vault-update';
+import {ProjectTodoFilter} from '@agent-os/contracts/project-todos';
+import type {ProjectService} from './projects.ts';
 
 /*
  * Routes of the local owner CLI (`agentos`, scripts/agentos.ts): the TUI's home screen, chat and settings.
@@ -58,6 +60,8 @@ export interface CliRouteDeps {
  models?:Pick<ModelConnectionService,'connections'>|undefined;
  store:{set(name:string,value:string):Promise<void>;get?(name:string):Promise<string|undefined>};
  controlPort:number;
+ /** `agentos project` (scripts/agentos-cli/project.ts): the projects and their TODO boards, as the owner. */
+ projects?:Pick<ProjectService,'list'|'todos'>|undefined;
 }
 
 /** Throws unless the request is the local owner CLI (see above). Exported for tests. */
@@ -161,6 +165,14 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  });
  // `agentos permissions list|add|rm`: the owner's tool permission rules (tool-permission-store.ts).
  const RuleId=z.object({id:z.string().regex(/^tr-[0-9a-f]{10}$/)});
+ // `agentos project list|todo …`: the same service calls as the web 프로젝트 app, as the owner (history: "소유자 (CLI)").
+ const projectsOf=()=>{if(!deps.projects)throw new AppError('service_unavailable','이 Control에는 프로젝트 기능이 없습니다.',503);return deps.projects;};
+ const ProjectRef=z.object({id:z.string().trim().min(1).max(80)}),TodoRef=z.object({id:z.string().trim().min(1).max(80),todo:z.string().trim().min(1).max(80)});
+ app.get('/api/cli/projects',async request=>{local(request);return projectsOf().list();});
+ app.get('/api/cli/projects/:id/todos',async request=>{local(request);return projectsOf().todos.list(ProjectRef.parse(request.params).id,z.object({filter:ProjectTodoFilter.optional()}).parse(request.query??{}).filter??'open');});
+ app.post('/api/cli/projects/:id/todos',async(request,reply)=>{local(request);return reply.code(201).send(await projectsOf().todos.ownerAdd(ProjectRef.parse(request.params).id,request.body,'소유자 (CLI)'));});
+ app.get('/api/cli/projects/:id/todos/:todo',async request=>{local(request);const {id,todo}=TodoRef.parse(request.params);return projectsOf().todos.detail(id,todo);});
+ app.post('/api/cli/projects/:id/todos/:todo',async request=>{local(request);const {id,todo}=TodoRef.parse(request.params);return projectsOf().todos.ownerChange(id,todo,request.body,'소유자 (CLI)');});
  app.get('/api/cli/tool-permissions',async request=>{local(request);return {rules:await deps.agent.toolRules.list()};});
  app.post('/api/cli/tool-permissions',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.toolRules.add(request.body,'소유자 (CLI)'));});
  app.put('/api/cli/tool-permissions/:id',async request=>{local(request);return deps.agent.toolRules.update(RuleId.parse(request.params).id,request.body);});

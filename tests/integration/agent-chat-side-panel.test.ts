@@ -341,7 +341,7 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   const status=await page.locator('.chat-composer-status').innerText();
   for(const gone of ['베어메탈','호스트 전체','Shift+Enter','이 컴퓨터에서 실행'])expect(status).not.toContain(gone);
   // Short: "Sonnet 4.5 높음" and the ring; the context share is in the ring's name and tooltip.
-  expect(status).toMatch(/^\s*🤖\s*하위 에이전트\s*2\s*Sonnet 4\.5\s*높음/);
+  expect(status).toMatch(/^\s*🤖\s*하위 에이전트\s*2\s*❓\s*질문\s*4\s*Sonnet 4\.5\s*높음/);
   expect(status).not.toMatch(/Claude|추론|컨텍스트/);
   expect(await page.locator('.chat-ring').getAttribute('aria-label')).toMatch(/^컨텍스트 24% 사용/);
   // Fast mode is off in the fixture, so its chip is absent.

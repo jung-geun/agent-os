@@ -3,11 +3,11 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {describe,expect,it} from 'vitest';
-import {PermissionModeChip,PermissionModeMenu} from '../../apps/web/src/permission-mode-chip.tsx';
+import {chipLabel,FullAccessConfirm,PermissionModeChip,PermissionModeMenu} from '../../apps/web/src/permission-mode-chip.tsx';
 import {WebDesktopContext,type WebDesktopAPI} from '../../apps/web/src/web-desktop-context.tsx';
 
 /* The permission mode chip under the composer (apps/web/src/permission-mode-chip.tsx), rendered to markup. */
-const chip=(sessionId:string|null,data?:{mode:string;own?:boolean},desktop:WebDesktopAPI|null=null)=>{
+const chip=(sessionId:string|null,data?:{mode:string;own?:boolean;until?:string|null},desktop:WebDesktopAPI|null=null)=>{
  const client=new QueryClient({defaultOptions:{queries:{retry:false,enabled:false}}});
  if(data)client.setQueryData(['native-agent','permission-mode',sessionId],data);
  return renderToStaticMarkup(createElement(QueryClientProvider,{client},createElement(WebDesktopContext.Provider,{value:desktop},createElement(PermissionModeChip,{sessionId}))));
@@ -39,22 +39,23 @@ describe('permission mode chip',()=>{
   expect(html).toContain('새 대화의 기본값</span>');
  });
 
- it('lists the four modes with description, a check on the one in use and the shortcut digits 1-4, then the safety settings link',()=>{
+ it('lists the five modes with description, a check on the one in use and the shortcut digits 1-5, then the safety settings link',()=>{
   const html=menu({current:'acceptEdits',own:true});
   expect(html).toContain('<strong>권한 모드</strong>');
-  const items=[...html.matchAll(/<button type="button" role="menuitemradio" aria-checked="(true|false)" data-mode="(\w+)">.*?class="perm-mode-check"[^>]*>(✓?)<\/span>.*?class="perm-mode-label">([^<]+)<\/span><small>([^<]+)<\/small>.*?<kbd[^>]*>(\d)<\/kbd>/g)].map(match=>match.slice(1));
+  const items=[...html.matchAll(/<button type="button" role="menuitemradio" aria-checked="(true|false)" data-mode="(\w+)">.*?class="perm-mode-check"[^>]*>(✓?)<\/span>.*?class="perm-mode-label">(.*?)<\/span><small>([^<]+)<\/small>.*?<kbd[^>]*>(\d)<\/kbd>/g)].map(match=>match.slice(1).map(part=>part.replace(/<[^>]+>/g,'')));
   expect(items).toEqual([
    ['false','auto','','자동','위험이 낮은 작업은 실행하고 나머지는 확인','1'],
    ['false','manual','','수동','편집과 대부분의 명령 전에 확인','2'],
    ['true','acceptEdits','✓','편집 수락','묻지 않고 작업 폴더 파일을 편집','3'],
    ['false','plan','','계획','편집하기 전에 탐색하고 계획을 제시','4'],
+   ['false','full','','⚠ 전체 권한','확인 없이 모든 명령·파일·인터넷 — 밤새 돌릴 때','5'],
   ]);
   expect(html).toMatch(/<footer><button type="button" class="chat-popover-action perm-mode-settings">안전 설정 열기<\/button>/);
   expect(html).toContain('<span>이 대화</span>');
   expect(menu({own:false})).toContain('기본값을 따르는 중');
   // Without the desktop (no control panel to open) the link is disabled; saving disables the choices; an error is shown.
   expect(menu({onOpenSettings:null})).toMatch(/class="chat-popover-action perm-mode-settings" disabled=""/);
-  expect(menu({saving:true}).match(/role="menuitemradio" aria-checked="(?:true|false)" data-mode="\w+" disabled=""/g)).toHaveLength(4);
+  expect(menu({saving:true}).match(/role="menuitemradio" aria-checked="(?:true|false)" data-mode="\w+" disabled=""/g)).toHaveLength(5);
   expect(menu({error:'권한 모드를 바꾸지 못했습니다.'})).toContain('<p role="alert" class="perm-mode-error">권한 모드를 바꾸지 못했습니다.</p>');
  });
 
@@ -65,5 +66,49 @@ describe('permission mode chip',()=>{
    expect(css).toContain(':where([data-color-scheme="dark"]) .perm-mode-chip[data-mode="'+mode+'"]{');
   }
   expect(css).toContain(':where([data-color-scheme="dark"]) .perm-mode-chip{');
+ });
+
+ it('전체 권한: an orange chip with what is left, a warning item in the menu, and a confirmation dialog with the durations',()=>{
+  const id='33333333-3333-4333-8333-333333333333',until=new Date(Date.now()+8*3600_000+30_000).toISOString();
+  const html=chip(id,{mode:'full',own:true,until});
+  expect(html).toMatch(/<button[^>]*class="perm-mode-chip"[^>]*data-mode="full"/);
+  expect(html).toContain('<span>⚠ 전체 권한 · 8시간 1분</span>');
+  expect(html).toContain('aria-label="권한 모드 전체 권한 · 8시간 1분 · 바꾸기"');
+  // The dialog is there, closed until full is picked, with the durations (12 hours checked) and the confirm button.
+  expect(html).toMatch(/<dialog class="perm-full-dialog" aria-label="전체 권한 켜기">/);
+  expect(html).not.toMatch(/<dialog[^>]* open/);
+  expect(chip(id,{mode:'full',own:true,until:null})).toContain('<span>⚠ 전체 권한 · 무기한</span>');
+  // The owner's default (no end of its own) is just "전체 권한".
+  expect(chip(null,{mode:'full',own:false})).toContain('<span>⚠ 전체 권한</span>');
+  expect([chipLabel('auto',undefined),chipLabel('full',undefined),chipLabel(null,undefined),chipLabel('full',new Date(Date.now()+23*60_000-1000).toISOString())]).toEqual(['자동','⚠ 전체 권한','권한','⚠ 전체 권한 · 23분']);
+  expect(chipLabel('full',null)).toBe('⚠ 전체 권한 · 무기한');
+  const confirm=(props:Partial<Parameters<typeof FullAccessConfirm>[0]>={})=>renderToStaticMarkup(createElement(FullAccessConfirm,{isDefault:false,duration:'12h',onDuration:()=>undefined,onConfirm:()=>undefined,onCancel:()=>undefined,...props}));
+  const dialog=confirm();
+  expect(dialog).toContain('전체 권한 켜기</h2>');
+  expect(dialog).toContain('확인 없이 모든 명령·파일·인터넷 작업');
+  expect(dialog).toContain('지금 열려 있는 확인 카드는 바로 승인됩니다.');
+  expect(dialog).toContain('게스트·멤버의 메시지가 섞인 작업에는 적용되지 않습니다');
+  const radios=[...dialog.matchAll(/<input type="radio" name="perm-full-duration"([^>]*)\/><span>([^<]+)<\/span>/g)].map(match=>[/value="(\w+)"/.exec(match[1]!)?.[1],match[1]!.includes('checked=""')?'checked':'',match[2]]);
+  expect(radios).toEqual([['4h','','4시간'],['8h','','8시간'],['12h','checked','12시간 (기본)'],['morning','','아침 9시까지'],['forever','','무기한']]);
+  expect(dialog).toMatch(/<button type="submit" class="perm-full-confirm">전체 권한 켜기<\/button>/);
+  // As the default of new conversations: no durations, a warning that it has no end.
+  const asDefault=confirm({isDefault:true});
+  expect(asDefault).not.toContain('perm-full-duration');
+  expect(asDefault).toContain('기본값으로 켜면 기한이 없습니다');
+  expect(confirm({saving:true})).toContain('켜는 중…');
+  // The menu marks the item with a warning sign and says until when, when it is the one in use.
+  const inUse=menu({current:'full',own:true,until:new Date(2030,0,11,9,0,0).toISOString()});
+  expect(inUse).toMatch(/aria-checked="true" data-mode="full"/);
+  expect(inUse).toContain('밤새 돌릴 때 · 1월 11일 09:00까지');
+ });
+
+ it('has the orange 전체 권한 styles in light and dark, and the session list mark',async()=>{
+  const css=await readFile(new URL('../../apps/web/src/permission-mode-chip.css',import.meta.url),'utf8');
+  expect(css).toContain('.perm-mode-chip[data-mode="full"]{');
+  expect(css).toContain(':where([data-color-scheme="dark"]) .perm-mode-chip[data-mode="full"]{');
+  expect(css).toContain('.perm-full-dialog{');
+  expect(css).toContain('.chat-full-access{');
+  const row=await readFile(new URL('../../apps/web/src/agent-chat.tsx',import.meta.url),'utf8');
+  expect(row).toContain('<i className="chat-full-access" role="img" aria-label="전체 권한">⚠</i>');
  });
 });

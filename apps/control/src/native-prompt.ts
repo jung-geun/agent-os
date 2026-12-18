@@ -95,6 +95,7 @@ export const optionalTools:Readonly<Record<string,string>>={
  remote_agent:'agents on the owner\'s SSH servers',
  activity:'the owner\'s computer activity summary',
  project:'projects: list, status, create, hand work to a project (assign), pause',
+ project_todo:'this project\'s shared TODO board: list, add, claim, update, done, comment',
 };
 /**
  * Optional tools a run starts with: the owner's eager ones, the ones its message names (a continuation note pointing to

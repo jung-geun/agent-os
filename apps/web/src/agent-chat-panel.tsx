@@ -12,6 +12,10 @@ import {VoicePanel} from './agent-chat-voice.tsx';
 import {UpgradePanel} from './agent-upgrade.tsx';
 import {SourcesPanel} from './agent-chat-sources.tsx';
 import {TasksPanel} from './agent-chat-task-panel.tsx';
+import {QuestionsPanel} from './agent-chat-questions.tsx';
+import {TodoCard} from './agent-chat-message.tsx';
+import {ProjectTodoPanel,useSessionProjectTodos} from './project-todos.tsx';
+import type {NativeTodo} from '@agent-os/contracts/native-agent';
 import {sourceCount,type SessionSources} from './agent-chat-model.ts';
 import type {ConsoleEvent,JobView,RunView} from './task-console-model.ts';
 import {setShowThinking,useShowThinking} from './agent-chat-thinking.tsx';
@@ -23,9 +27,9 @@ import './agent-chat-panel.css';
  * 출처 and 태스크 (header buttons), 컨텍스트 (the context indicator under the composer), 세션 정보 (the panel button: environment,
  * settings, tools and changes), 브라우저 (opened when the agent uses the browser) and 설정 (the thread list's settings button).
  */
-export type SideView='sources'|'tasks'|'context'|'session'|'browser'|'settings';
-export const sideViews:readonly SideView[]=['sources','tasks','context','session','browser','settings'];
-export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',context:'컨텍스트',session:'세션 정보',browser:'브라우저',settings:'설정'};
+export type SideView='sources'|'tasks'|'questions'|'context'|'session'|'browser'|'settings';
+export const sideViews:readonly SideView[]=['sources','tasks','questions','context','session','browser','settings'];
+export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',browser:'브라우저',settings:'설정'};
 /** Section colours of the context bar and list (not text: each is paired with its label). */
 const partColors:Record<NativeContextPartKey,string>={messages:'#3b6fd8',toolResults:'#2f9e63',images:'#c58a1a',summary:'#8a63d2',system:'#5b6b7c',tools:'#1f8a8a',memoryTools:'#d0568b',extraTools:'#7a8a2e',memory:'#b0602c'};
 const quotaLabels:Record<QuotaState,string>={ok:'여유',warn:'80% 이상',exhausted:'소진',unknown:'미확인'};
@@ -99,6 +103,35 @@ export interface ChatSidePanelProps {
  jobs?:readonly JobView[];
  /** Opens the composer's model picker; false when there is none (a sub-session). */
  onModelPicker:()=>boolean;
+ /** The newest run's own todo list (todo_write, the "세션 TODO"), for the 태스크 panel's tab in a project's conversation. */
+ sessionTodos?:{todos:NativeTodo[];live:boolean;stopped:boolean}|null;
+}
+type TaskTab='work'|'session'|'project';
+const taskTabLabels:Record<TaskTab,string>={work:'작업',session:'세션 TODO',project:'프로젝트 TODO'};
+/**
+ * The 태스크 view: sub-agents and background jobs; in a project's conversation (or one of its sub-agents) also tabs for the run's own
+ * todo list (세션 TODO) and the board the whole project shares (프로젝트 TODO, project-todos.tsx).
+ */
+function TaskViews(props:ChatSidePanelProps){
+ const [tab,setTab]=useState<TaskTab>('work'),base=useId().replace(/:/g,'');
+ const board=useSessionProjectTodos(props.sessionId,props.view==='tasks');
+ const work=<TasksPanel views={props.tasks} jobs={props.jobs??[]} titleOf={props.titleOf} nowMs={props.nowMs} onOpen={props.onOpenSession}/>;
+ if(!board.data?.project)return work;
+ const open=board.data.counts?board.data.counts.open+board.data.counts.claimed+board.data.counts.in_progress+board.data.counts.blocked:0;
+ const tabs:TaskTab[]=['work','session','project'];
+ return <>
+  <div className="chat-task-tabs" role="tablist" aria-label="태스크 보기">
+   {tabs.map(key=><button key={key} type="button" role="tab" id={base+key} aria-selected={tab===key} aria-controls={base+key+'-panel'} onClick={()=>setTab(key)}>
+    {taskTabLabels[key]}{key==='session'&&props.sessionTodos?' '+props.sessionTodos.todos.filter(todo=>todo.status==='completed').length+'/'+props.sessionTodos.todos.length:key==='project'&&open?' '+open:''}
+   </button>)}
+  </div>
+  <div role="tabpanel" id={base+tab+'-panel'} aria-labelledby={base+tab}>
+   {tab==='work'&&work}
+   {tab==='session'&&(props.sessionTodos?<TodoCard todos={props.sessionTodos.todos} live={props.sessionTodos.live} stopped={props.sessionTodos.stopped} inline/>
+    :<p className="chat-muted chat-tasks-empty">이 대화의 최근 실행이 남긴 세션 TODO(todo_write)가 없습니다. 세션 TODO는 실행 하나의 진행 목록이고, 프로젝트 TODO는 프로젝트의 모든 대화가 함께 씁니다.</p>)}
+   {tab==='project'&&<ProjectTodoPanel board={board.data}/>}
+  </div>
+ </>;
 }
 
 export function ChatSidePanel(props:ChatSidePanelProps){
@@ -280,7 +313,8 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    {error&&<p role="alert" className="chat-error chat-side-alert">{error}</p>}
    {needsContext&&context.error&&<p role="alert" className="chat-error chat-side-alert">컨텍스트 정보를 불러오지 못했습니다: {messageOf(context.error)}</p>}
    {view==='sources'&&<SourcesPanel key={props.sourcesKey} sources={props.sources} scoped={props.sourcesScoped} onShowAll={props.onShowAllSources}/>}
-   {view==='tasks'&&<TasksPanel views={props.tasks} jobs={props.jobs??[]} titleOf={props.titleOf} nowMs={nowMs} onOpen={props.onOpenSession}/>}
+   {view==='tasks'&&<TaskViews {...props}/>}
+   {view==='questions'&&<QuestionsPanel sessionId={subsession?null:sessionId} nowMs={nowMs} onOpenSession={props.onOpenSession}/>}
    {view==='context'&&contextView}
    {view==='session'&&sessionView}
    {view==='browser'&&<section className="agent-screen-monitor"><AgentBrowserSurface/></section>}

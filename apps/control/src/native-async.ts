@@ -135,6 +135,10 @@ export class AsyncQuestions {
   return kept.filter(ask=>ask.state==='waiting');
  }
  get(sessionId:string,id:string){return (this.#bySession.get(sessionId)??[]).find(ask=>ask.id===id);}
+ /** Every question still waiting, in all conversations, oldest first (the question queue). */
+ allOpen():AsyncAsk[]{return [...this.#bySession.keys()].flatMap(sessionId=>this.open(sessionId)).sort((a,b)=>a.askedAt-b.askedAt);}
+ /** A question of any conversation by id, in any state. */
+ find(id:string):AsyncAsk|undefined{for(const list of this.#bySession.values()){const ask=list.find(item=>item.id===id);if(ask)return ask;}return undefined;}
  /** Questions waiting for an answer in this process, every conversation (agentos_status); confirmation cards counted apart. */
  counts():{questions:number;confirmCards:number}{
   let questions=0,confirmCards=0;
@@ -226,8 +230,10 @@ export function refusedNote(ask:AsyncAsk):string{
 }
 /** The line a final answer ends with while questions of the run still wait. */
 export function waitingLine(asks:readonly AsyncAsk[]):string{
- return '⏳ 답을 기다리는 질문 '+asks.length+'개: '+asks.map(ask=>'"'+clip(oneLine(ask.question.question),80)+'"').join(', ')+'. 답하면 이어서 진행합니다.';
+ return '⏳ 답을 기다리는 질문 '+asks.length+'개 — 웹 질문함이나 위 카드에서 답하세요';
 }
+/** The line above as the web console shows it: it opens the question queue (agent-chat-questions.tsx). */
+export const waitingLinePattern=/^⏳ 답을 기다리는 질문 (\d+)개 — 웹 질문함이나 위 카드에서 답하세요$/gm;
 
 export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one); withdraw:true instead closes those questions (no longer needed: the card says so and a late answer is refused). Returns at the first answer, when the user sends a message, or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Use it only when nothing else can be done without the answer; answers also arrive by themselves between steps.';
 export const AskWaitInput=z.object({id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.openQuestions).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional(),withdraw:z.boolean().optional()}).strict();

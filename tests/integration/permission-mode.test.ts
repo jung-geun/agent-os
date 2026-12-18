@@ -119,7 +119,7 @@ describe('permission modes in the agent',()=>{
   expect((await a.completion(refused.runId,AbortSignal.timeout(10_000))).finalText).toContain('관리자만');
   expect((await a.getSession(session.id)).permissionMode).toBe('acceptEdits');
   const wrong=await a.submit(session.id,{message:'/mode bypass',idempotencyKey:'m3'});
-  expect((await a.completion(wrong.runId,AbortSignal.timeout(10_000))).finalText).toContain('`plan` 중 하나');
+  expect((await a.completion(wrong.runId,AbortSignal.timeout(10_000))).finalText).toContain('`plan`, `full` 중 하나');
  },60000);
 
  it('plan: only read tools are offered, the prompt says to plan, and a write called by name is refused and never runs',async()=>{

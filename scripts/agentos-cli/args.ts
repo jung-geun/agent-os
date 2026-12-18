@@ -12,7 +12,8 @@ export type CliCommand=
  |{kind:'status';json:boolean}
  |{kind:'edition';json:boolean}
  |{kind:'logs';name:LogName;follow:boolean;lines:number;errors:boolean}
- |{kind:'service';action:'up'|'down'|'restart';stopActive:boolean}
+ |{kind:'service';action:'up'|'down';stopActive:boolean}
+ |{kind:'restart';graceful:boolean;resume:boolean;yes:boolean;json:boolean;stopActive:boolean;source:'cli'|'web'|'chat';reason?:string;by?:string;id?:string;waitSeconds:number}
  |{kind:'upgrade';action:'status';json:boolean}
  |{kind:'auth';action:'status'|'reset'|'token';all:boolean;json:boolean}
  |{kind:'term';action:'list'|'attach'|'open';target?:string;json:boolean};
@@ -41,13 +42,20 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos permissions add RULE [--deny] [--scope global|session|project --id ID] [--note 메모]
                                   예: agentos permissions add 'exec(git log:*)'
   agentos permissions rm ID       규칙 삭제 · allow|deny ID 로 허용/거부 전환
+  agentos project [list] [--json]  프로젝트 목록 (열린 프로젝트 TODO 수)
+  agentos project todo PROJECT [list] [--filter open|all|closed|blocked]
+                                  프로젝트 TODO(프로젝트의 모든 대화가 함께 쓰는 할 일) 목록 · show N · add 제목 [--detail 설명] [--priority high]
+  agentos project todo PROJECT done|cancel N [결과] · reopen N · assign N none|orchestrator|owner|<대화 ID> · comment N 내용
   agentos vault [status] [--check] [--json]
                                   Agent Vault 스킬 번들(tools/agent-vault)의 설치·최신 버전·백업
   agentos vault update [--tag v1.5.0] [--from 폴더|--archive 파일]  최신(또는 지정) 릴리스로 설치·업데이트 · vault rollback 이전 번들로
   agentos status [--json]         서비스·에이전트·Discord·업그레이드 상태
   agentos edition [--json]        에디션(macOS 네이티브 / Linux 네이티브 / AgentOS OS)과 그 에디션의 능력
   agentos logs [control|host-bridge|supervisor|launchd] [--follow] [--lines N] [--errors]
-  agentos up | down [--stop-active] | restart
+  agentos up | down [--stop-active]
+  agentos restart [--graceful [--wait 초]] [--no-resume] [--yes] [--json]
+                                  전체 다시 시작. 기본은 진행 중 작업을 기다리지 않고 멈춰 기록한 뒤 재시작 후 자동으로 이어서 실행
+                                  (하위 에이전트 포함). --graceful: 작업이 끝나길 기다림 · --no-resume: 이어서 실행 안 함 (agentos restart --help)
   agentos upgrade status [--json]
   agentos update [--check|--rollback|status] [--channel stable|beta] [--version X] [--yes]
                                   npm 패키지 설치의 업데이트 (agentos update --help). 소스 설치는 upgrade
@@ -85,6 +93,7 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
    home:{type:'string'},help:{type:'boolean',short:'h'},version:{type:'boolean'},json:{type:'boolean'},fix:{type:'boolean'},
    session:{type:'string'},new:{type:'boolean'},follow:{type:'boolean',short:'f'},lines:{type:'string',short:'n'},errors:{type:'boolean'},
    confirm:{type:'boolean'},yes:{type:'boolean'},reason:{type:'string'},'stop-active':{type:'boolean'},all:{type:'boolean'},
+   graceful:{type:'boolean'},'no-resume':{type:'boolean'},wait:{type:'string'},source:{type:'string'},by:{type:'string'},id:{type:'string'},
   }});
  }catch(error){throw new UsageError(error instanceof Error?error.message:'잘못된 인수입니다.');}
  const {values,positionals}=parsed;
@@ -136,7 +145,19 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
    if(!Number.isInteger(lines)||lines<1||lines>5000)throw new UsageError('--lines는 1~5000 사이 정수입니다.');
    return {command:{kind:'logs',name:name as LogName,follow:Boolean(values.follow),lines,errors:Boolean(values.errors)},home};
   }
-  case 'up':case 'restart':only([],action);if(rest.length)throw new UsageError(action+'는 인수를 받지 않습니다.');return {command:{kind:'service',action,stopActive:false},home};
+  case 'up':only([],action);if(rest.length)throw new UsageError(action+'는 인수를 받지 않습니다.');return {command:{kind:'service',action,stopActive:false},home};
+  case 'restart':{
+   // --source/--by/--id: set by Control when the web button or /restart starts this command (apps/control/src/agentos-restart.ts).
+   only(['graceful','no-resume','wait','yes','json','reason','stop-active','source','by','id'],'restart');
+   if(rest.length)throw new UsageError('restart는 인수를 받지 않습니다. agentos restart --help');
+   const waitSeconds=values.wait===undefined?300:Number(values.wait);
+   if(!Number.isInteger(waitSeconds)||waitSeconds<0||waitSeconds>3600)throw new UsageError('--wait는 0~3600 사이 정수(초)입니다.');
+   if(values.wait!==undefined&&!values.graceful)throw new UsageError('--wait는 --graceful과 함께 씁니다.');
+   const source=values.source??'cli';
+   if(!['cli','web','chat'].includes(source))throw new UsageError('--source는 cli, web, chat 중 하나입니다.');
+   if(values.id!==undefined&&!/^[A-Za-z0-9-]{1,100}$/.test(values.id))throw new UsageError('--id 형식이 올바르지 않습니다.');
+   return {command:{kind:'restart',graceful:Boolean(values.graceful),resume:!values['no-resume'],yes:Boolean(values.yes||values.confirm),json,stopActive:Boolean(values['stop-active']),source:source as 'cli',...values.reason?{reason:values.reason.slice(0,200)}:{},...values.by?{by:values.by.slice(0,200)}:{},...values.id?{id:values.id}:{},waitSeconds},home};
+  }
   case 'down':only(['stop-active'],'down');if(rest.length)throw new UsageError('down은 인수를 받지 않습니다.');return {command:{kind:'service',action:'down',stopActive:Boolean(values['stop-active'])},home};
   case 'upgrade':
    only(['json'],'upgrade');

@@ -367,6 +367,9 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['PUT','/api/native-agent/config','deny'],
  ['GET','/api/native-agent/fallbacks','deny'],
  ['GET','/api/native-agent/sessions','deny'],
+ ['GET','/api/native-agent/questions','deny'],
+ ['POST','/api/native-agent/questions/answer','deny'],
+ ['POST','/api/native-agent/questions/dismiss','deny'],
  ['POST','/api/native-agent/sessions','deny'],
  ['GET','/api/native-agent/sessions/:id','deny'],
  ['GET','/api/native-agent/context','deny'],
@@ -418,6 +421,12 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/projects/:id/discord','deny'],
  ['POST','/api/projects/:id/check','deny'],
  ['POST','/api/projects/:id/report-route','deny'],
+ // Project TODOs (project-todos.ts): the owner's board in the web; agents use their project_todo tool.
+ ['GET','/api/projects/:id/todos','deny'],
+ ['POST','/api/projects/:id/todos','deny'],
+ ['GET','/api/projects/:id/todos/:todo','deny'],
+ ['POST','/api/projects/:id/todos/:todo','deny'],
+ ['GET','/api/projects/session/:sessionId/todos','deny'],
  ['GET','/api/native-agent/cli-agents/:id/job','deny'],
  ['POST','/api/native-agent/cli-agents/:id/job/cancel','deny'],
  ['POST','/api/native-agent/cli-agents/:id/latest','deny'],
@@ -489,6 +498,11 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/cli/tool-permissions','deny'],
  ['PUT','/api/cli/tool-permissions/:id','deny'],
  ['DELETE','/api/cli/tool-permissions/:id','deny'],
+ ['GET','/api/cli/projects','deny'],
+ ['GET','/api/cli/projects/:id/todos','deny'],
+ ['POST','/api/cli/projects/:id/todos','deny'],
+ ['GET','/api/cli/projects/:id/todos/:todo','deny'],
+ ['POST','/api/cli/projects/:id/todos/:todo','deny'],
  // MCP servers the owner connects (mcp-servers.ts): owner-only; agents get the servers' tools, never their configuration or secrets.
  ['GET','/api/mcp-servers','deny'],
  ['POST','/api/mcp-servers','deny'],
@@ -528,6 +542,10 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/secrets/resolve-test','deny'],
  // AgentOS 설정 화면 (agentos-settings-routes.ts): 소유자 전용 — 에이전트는 agentos_settings 도구를 씁니다.
  ['GET','/api/agentos-settings','deny'],
+ // AgentOS 다시 시작 (agentos-restart.ts): 소유자 전용 — 에이전트가 스스로 재시작하는 도구·경로는 없습니다.
+ ['GET','/api/agentos/restart','deny'],
+ ['POST','/api/agentos/restart','deny'],
+ ['POST','/api/operator/restart','deny'],
  ['PUT','/api/agentos-settings/:key','deny'],
  // 원격 에이전트 (remote-agents.ts): SSH 서버 위의 OpenClaw·Hermes·AgentOS 설치·관리·명령 — 소유자 전용. 에이전트는 remote_agent 도구(설치·업데이트·제거는 제안만).
  ['GET','/api/remote-agents','deny'],

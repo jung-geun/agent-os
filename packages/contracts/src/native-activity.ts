@@ -6,10 +6,10 @@
  */
 
 /** One icon per kind of step. */
-export const toolIcons:Record<string,string>={exec:'💻',read_file:'📖',write_file:'📝',edit_file:'✏️',list_dir:'📂',browser:'🌐',spawn_agent:'🤖',wait_agent:'⏳',list_agents:'📋',cancel_agent:'🛑',ask_user:'❓',todo_write:'📋',agentos_upgrade:'🛠️',memory_search:'🔍',memory_remember:'🧠',vault_read:'📚',context_compact:'🗜',run_retry:'🔁'};
+export const toolIcons:Record<string,string>={exec:'💻',read_file:'📖',write_file:'📝',edit_file:'✏️',list_dir:'📂',browser:'🌐',spawn_agent:'🤖',wait_agent:'⏳',list_agents:'📋',cancel_agent:'🛑',ask_user:'❓',todo_write:'📋',project_todo:'🗂️',agentos_upgrade:'🛠️',memory_search:'🔍',memory_remember:'🧠',vault_read:'📚',context_compact:'🗜',run_retry:'🔁'};
 /** Friendly names; a tool not listed here shows its own name. */
 export const toolNames:Record<string,string>={exec:'명령 실행',read_file:'파일 읽기',write_file:'파일 쓰기',edit_file:'파일 수정',list_dir:'폴더 보기',browser:'브라우저',
- spawn_agent:'하위 에이전트 시작',wait_agent:'하위 에이전트 대기',list_agents:'하위 에이전트 목록',cancel_agent:'하위 에이전트 취소',ask_user:'질문',todo_write:'할 일 갱신',
+ spawn_agent:'하위 에이전트 시작',wait_agent:'하위 에이전트 대기',list_agents:'하위 에이전트 목록',cancel_agent:'하위 에이전트 취소',ask_user:'질문',todo_write:'세션 TODO 갱신',project_todo:'프로젝트 TODO',
  agentos_upgrade:'AgentOS 업그레이드',memory_search:'기억 검색',memory_remember:'기억 저장',vault_read:'기억 읽기',context_compact:'컨텍스트 압축',run_retry:'재시도'};
 /** What a hidden reasoning shows: the provider returned it encrypted, redacted or without a summary. */
 export const thinkingHidden='생각 중 (내용 비공개)';

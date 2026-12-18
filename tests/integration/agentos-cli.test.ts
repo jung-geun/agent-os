@@ -34,7 +34,11 @@ describe('agentos: argument parsing',()=>{
   expect(parseCli(['logs']).command).toMatchObject({name:'control',lines:200});
   expect(parseCli(['up']).command).toEqual({kind:'service',action:'up',stopActive:false});
   expect(parseCli(['down','--stop-active']).command).toEqual({kind:'service',action:'down',stopActive:true});
-  expect(parseCli(['restart']).command).toEqual({kind:'service',action:'restart',stopActive:false});
+  expect(parseCli(['restart']).command).toEqual({kind:'restart',graceful:false,resume:true,yes:false,json:false,stopActive:false,source:'cli',waitSeconds:300});
+  expect(parseCli(['restart','--graceful','--wait','60','--no-resume','--yes','--json']).command).toEqual({kind:'restart',graceful:true,resume:false,yes:true,json:true,stopActive:false,source:'cli',waitSeconds:60});
+  expect(parseCli(['restart','--yes','--id','abc-1','--source','web','--reason','웹','--by','웹 콘솔 소유자']).command).toMatchObject({kind:'restart',source:'web',id:'abc-1',reason:'웹',by:'웹 콘솔 소유자'});
+  expect(parseCli(['restart','--help']).command).toEqual({kind:'help',topic:'restart'});
+  for(const argv of [['restart','now'],['restart','--wait','10'],['restart','--graceful','--wait','-1'],['restart','--source','agent'],['restart','--follow'],['up','--graceful']])expect(()=>parseCli(argv),argv.join(' ')).toThrow(UsageError);
   expect(parseCli(['upgrade','status','--json']).command).toEqual({kind:'upgrade',action:'status',json:true});
   expect(parseCli(['--home','/tmp/x','status'])).toEqual({command:{kind:'status',json:false},home:'/tmp/x'});
   expect(parseCli(['--help']).command).toEqual({kind:'help'});

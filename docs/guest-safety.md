@@ -141,6 +141,17 @@ interface RolePolicy {
 - 하위 에이전트: 부모가 taint면 `parent_run`으로 taint를 물려받고(비밀 경로 읽음도 물려받음), 읽기 전용 명령과 허용 규칙은 그대로 적용된다. 쓰기·명령·송신은 계속 부모 대화의 카드로 묻는다. "이 대화" 규칙은 부모(메인) 대화 기준.
 - 편집: 웹 설정 "도구 허용 규칙", `GET/POST/PUT/DELETE /api/tool-permissions`(소유자만), CLI `agentos permissions list|add|rm|allow|deny`, 채팅 `/permissions`(목록), `/permissions rm <id>`(관리자).
 
+### 4.2.1a 전체 권한 (권한 모드 `full`, 구현)
+
+밤새 무인 실행용(Codex의 "전체 권한"). `packages/contracts/src/permission-mode.ts`의 다섯째 모드이고, 서버 판정은 `native-agent.ts` guardCall.
+
+- **적용 대상**: 소유자·관리자만의 실행(`runRole`이 owner/manager). 게스트·멤버·자동화(system)의 메시지가 섞인 실행(steer 포함)은 auto로 판단하고, 거부 사유에 "전체 권한은 … 적용되지 않아 자동 모드로 판단했습니다"를 붙인다. 하위 에이전트는 메인 대화의 모드를 매 호출 읽으므로 그대로 상속.
+- **건너뛰는 것**: 권한 모드 카드, 출처(taint) 확인 카드(외부 내용 뒤 exec·쓰기·network·admin), 허용 규칙으로만 면제되던 카드. 건너뛴 카드는 `safety.taint_confirm {state:'auto',by:'full'}`로, 위험 등급 호출은 `tool.result`의 `permissionMode:'full'`로 일지에 남는다.
+- **남기는 것**(최소): 역할 정책(allowTool — 권한을 늘리지 않음), 소유자가 만든 거부 규칙, "말하는 도중 시작"의 읽기 전용 구간, exec의 OS 샌드박스(private/ 보호), 그리고 **외부 내용을 읽은(tainted) 실행에서 비밀이 나가는 호출**(비밀 경로 read→network, 가려진 비밀값 ⟪secret⟫ 외부 송신)의 카드(`fullKeepsCard`). 프롬프트 인젝션이 자격 증명을 빼내는 조합이고 유출은 되돌릴 수 없으며, 답이 없으면 그 호출만 거절되고 실행은 계속된다.
+- **저장**: `native_sessions.full_access_until`(0046, expand: ISO 만료 시각 또는 'forever'). 켜면 `permission_mode='auto'`를 함께 적어 끝나면 auto. 옛 세대는 이 칼럼을 모르므로 auto로 동작(카드가 뜰 뿐 깨지지 않음).
+- **기간**: 기본 12시간(`fullAccessDefaultHours`), 4h·8h·12h·아침 9시까지·무기한, `/mode full 90m`. 만료 타이머는 `start()`에서 다시 걸리고, 끝나면 대화에 "⏰ 전체 권한이 끝나 … 자동 모드로 돌아왔습니다" 한 줄(채널에도). 두 세대가 함께 있어도 행을 지운 쪽만 알린다.
+- **켜기**: 웹 모드 칩(주황, 확인 대화상자에서 기간 선택), `/mode full [기간]`(채널에선 관리자만), 기본값 `agent.permissionMode=full`(소유자만, 기한 없음 경고). 켜는 순간 그 대화(+하위)의 이 프로세스에 열린 확인 카드는 "✅ 전체 권한으로 승인됨"으로 승인된다(위 남기는 카드와 적용 대상이 아닌 실행의 카드는 제외).
+
 ### 4.2.2 신뢰 사이트 (taint 예외, 구현)
 
 - 소유자가 정한 신뢰 사이트(`safety-settings.json`의 `trustedSites`, 정확한 호스트 또는 `*.example.com`, 최대 100개, 기본 빈 목록)에서 **web_fetch**로 읽은 결과는 런을 오염시키지 않는다. 판정(`safety-runtime.ts trustedFetch`): web_fetch details의 `chain`(첫 URL → 모든 리다이렉트 → 최종 URL)이 **전부** https이고 목록과 맞을 때만. 하나라도 밖으로 나가면 기존처럼 taint.

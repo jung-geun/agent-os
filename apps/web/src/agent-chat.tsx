@@ -10,6 +10,7 @@ import {messageOf} from './agent-chat-settings.tsx';
 import {useNativeSession} from './agent-chat-session.ts';
 import {AgentMessage,Avatar,Markdown,OwnerMessage,roleNames,TodoDock,type LiveAnswers} from './agent-chat-message.tsx';
 import {collectSources,composerRoute,threadState,isLiveState,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount,turnPage,visibleTurns} from './agent-chat-model.ts';
+import {OpenQuestionsContext,QuestionsChip,useQuestionCount,useQuestionSessions} from './agent-chat-questions.tsx';
 import {ChatSidePanel,sideViews,type SideView} from './agent-chat-panel.tsx';
 import {subAgentTitle,subAgentViews,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
 import {SubAgentsChip} from './agent-chat-task-panel.tsx';
@@ -153,6 +154,8 @@ function AgentChat(){
   // The agent opening the browser shows it beside a wide conversation when the panel is closed (never over a narrow one).
   if(event.type==='tool.start'&&event.payload.name==='browser')showSide.current('browser',true);
   if(event.type==='run.queued'||event.type==='run.finished'||event.type==='session.titled')void cache.invalidateQueries({queryKey:['native-agent','sessions']});
+  // A question asked, answered or closed (here, in a channel, by the agent): the queue is read again.
+  if(event.type==='run.question')void cache.invalidateQueries({queryKey:['native-agent','questions']});
  },[cache]);
  const {history,session:loaded,live,error:loadError,reconnect}=useNativeSession(sessionId,onEvent);
  // The sidebar entry when listed; otherwise the session from its snapshot (a sub-session opened before the list refreshed, or one whose main session is not listed).
@@ -177,6 +180,9 @@ function AgentChat(){
  const promptCache=useRef(new Map<string,string>());
  const prompts=useMemo(()=>{for(const view of flatten(roots))if(view.run.prompt)promptCache.current.set(view.run.sessionId,view.run.prompt);return new Map(promptCache.current);},[roots]);
  const openTasks=()=>side.show('tasks');
+ const openQuestions=()=>side.show('questions');
+ // Questions of this conversation waiting for an answer (the queue is the side panel's 질문함).
+ const questionCount=useQuestionCount(sessionId,!subsession&&known);
  const open=(id:string|null)=>{setDashboard(false);setPicked(id);setSourceRun(null);side.dismiss();setListOpen(false);setNotice('');};
  // The menu bar's 에이전트 popover asks for one conversation or sub-agent (agent-chat-open.ts).
  const openRequested=useRef(open);openRequested.current=open;
@@ -221,8 +227,8 @@ function AgentChat(){
  // The permission mode chip, between the model and the context ring.
  const modeSlot:ReactNode=<PermissionModeChip sessionId={sessionId}/>;
  // Sub-agents still queued or running, as one chip at the left of the same row (details: the task panel).
- const subsSlot:ReactNode=<SubAgentsChip active={tally.live} open={side.view==='tasks'} onOpen={openTasks}/>;
- return <div className="agent-chat" ref={side.root} data-side={side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
+ const subsSlot:ReactNode=<><SubAgentsChip active={tally.live} open={side.view==='tasks'} onOpen={openTasks}/><QuestionsChip count={questionCount} open={side.view==='questions'} onOpen={openQuestions}/></>;
+ return <OpenQuestionsContext.Provider value={subsession?null:openQuestions}><div className="agent-chat" ref={side.root} data-side={side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
   <SessionSidebar items={items} prompts={prompts} loading={sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} onSettings={()=>side.show('settings')} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}/>
   {dashboard&&<section className="chat-main" aria-label="대시보드"><AgentDashboard onOpen={open} onClose={()=>setDashboard(false)}/></section>}
   <section className="chat-main" aria-label="에이전트 대화" hidden={dashboard||undefined}>
@@ -242,8 +248,9 @@ function AgentChat(){
   </section>
   <ChatSidePanel view={side.view} overlay={side.narrow} onClose={side.close} onShow={view=>side.show(view)} focusRequest={side.focusRequest} status={status.data} sessionId={sessionId} subsession={subsession} busy={busy} nowMs={now}
    events={history?.events??[]} sources={sourceView?collectSources([sourceView]):allSources} sourcesScoped={sourceView!==undefined} sourcesKey={sourceRun??'all'} onShowAllSources={()=>setSourceRun(null)}
-   tasks={tasks} jobs={jobs} titleOf={titleOf} onOpenSession={openSession} onModelPicker={()=>modelPicker.current?.()??false}/>
- </div>;
+   tasks={tasks} jobs={jobs} titleOf={titleOf} onOpenSession={openSession} onModelPicker={()=>modelPicker.current?.()??false}
+   sessionTodos={dockTodos&&todoView?{todos:dockTodos,live:isLiveState(todoView.run.state),stopped:runStopped(todoView.run.state)}:null}/>
+ </div></OpenQuestionsContext.Provider>;
 }
 
 /** The channel badge moved to the header module with the header; kept here for existing imports. */
@@ -328,11 +335,14 @@ export function SessionKindIcon({item}:{item:NativeSessionSummary}){
 
 /** One line per session: [state dot] title … type symbol. Everything else (origin, time, state words) is in the tooltip. */
 function SessionRow({item,sub,title,selectedId,nowMs,onPick}:{item:NativeSessionSummary;sub?:boolean;title?:string;selectedId:string|null;nowMs:number;onPick:(id:string|null)=>void}){
- const text=title??item.title,{label,tone}=threadState(item.lastState),dot=tone==='live'||tone==='bad'||tone==='warn';
- const tip=[text,item.channel==='discord'?originLabel(item.origin):'',item.parentSessionId!==null&&item.model?'모델 '+modelLabel(item.model):'',label,relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
+ const text=title??item.title,{label,tone}=threadState(item.lastState),dot=tone==='live'||tone==='bad'||tone==='warn',asking=useQuestionSessions().has(item.id);
+ const full=item.permissionMode==='full'&&item.parentSessionId===null;
+ const tip=[text,full?'⚠ 전체 권한':'',item.channel==='discord'?originLabel(item.origin):'',item.parentSessionId!==null&&item.model?'모델 '+modelLabel(item.model):'',label,relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
  return <button type="button" className="chat-thread" data-sub={sub?'true':undefined} aria-current={item.id===selectedId} data-live={isLiveState(item.lastState)||undefined} title={tip} onClick={()=>onPick(item.id)}>
   {dot&&<i className="chat-state-dot" data-tone={tone} role="img" aria-label={label}/>}
   <span className="chat-thread-title">{text}</span>
+  {asking&&<span className="chat-thread-ask" role="img" aria-label="답을 기다리는 질문 있음" title="답을 기다리는 질문 있음">❓</span>}
+  {full&&<i className="chat-full-access" role="img" aria-label="전체 권한">⚠</i>}
   <SessionKindIcon item={item}/>
  </button>;
 }

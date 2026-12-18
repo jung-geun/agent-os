@@ -33,7 +33,7 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
  {window:'task-console',kind:'inconsistent-title',reason:'The agent chat is a full-bleed messenger layout (thread list, conversation, composer): its 16px conversation title sits in a compact chat header, not a page header.'},
  {window:'task-console',kind:'inconsistent-heading',text:/^14px\/600$/,reason:'In a wide window the chat opens with the side panel view the owner left open (세션 정보 by default), titled in its compact 14px header.'},
  {window:'task-console',kind:'inconsistent-padding',reason:'The agent chat fills the whole window edge to edge; its panes carry their own inner padding.'},
- ...['subagents','tasks','sources','context','session','browser','settings','resume','resume-note','card-open','card-done','plus-menu','mode-menu','long'].flatMap(view=>[
+ ...['subagents','tasks','project-todo','sources','questions','context','session','browser','settings','resume','resume-note','card-open','card-done','plus-menu','mode-menu','full-dialog','long'].flatMap(view=>[
   {window:'task-console-'+view,kind:'inconsistent-title',reason:'The agent chat with one side panel view open: the same compact chat header as task-console.'},
   {window:'task-console-'+view,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel titles its one view (출처, 태스크, 컨텍스트, 세션 정보, 브라우저, 설정) in its compact 14px header, one step below the 16px conversation title.'},
   {window:'task-console-'+view,kind:'inconsistent-padding',reason:'The agent chat with a side panel view open fills the window edge to edge, like task-console.'},

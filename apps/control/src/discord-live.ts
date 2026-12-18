@@ -84,6 +84,8 @@ export class RunFold {
  readonly status:RunStatus=newRunStatus();
  /** Tool calls so far (the todo list's updates left out). */
  toolCalls=0;
+ /** The run works in 전체 권한 (its run.started or a call it let through without a card says so): its live view says "⚠ 전체 권한". */
+ fullAccess=false;
  /** Questions this run asked without waiting that still wait for an answer, and its background jobs still running (native-async.ts). */
  readonly asks=new Set<string>();
  readonly jobs=new Set<string>();
@@ -152,7 +154,7 @@ export class RunFold {
   this.lastActivityAt=Date.now();
   switch(event.type){
    case 'run.queued':this.position=typeof payload.position==='number'?payload.position:0;break;
-   case 'run.started':this.state='running';this.startedAt??=eventTime(event);break;
+   case 'run.started':this.state='running';this.startedAt??=eventTime(event);if(payload.permissionMode==='full')this.fullAccess=true;break;
    case 'message.delta':this.pending+=text;break;
    case 'message.final':this.lastText=text;this.pending='';break;
    // Posted as a message of its own (interim replies): not repeated in the live view.
@@ -166,6 +168,7 @@ export class RunFold {
     break;
    }
    case 'tool.result':{
+    if(payload.permissionMode==='full')this.fullAccess=true;
     if(typeof payload.toolCallId==='string'&&this.tools.has(payload.toolCallId)){this.tools.delete(payload.toolCallId);this.toolKinds.delete(payload.toolCallId);}
     // A result without a known id ends the oldest step, so nothing stays shown as running.
     else{const first=this.tools.keys().next();if(!first.done){this.tools.delete(first.value);this.toolKinds.delete(first.value);}}
@@ -444,6 +447,8 @@ export function agoText(ms:number){
  * children, thinking), how long it has run and how long ago it last did anything, so a quiet but healthy run is told from a stuck one.
  * `waiting`: the children still working, named when the agent waits for them.
  */
+/** Said in the live view of a run in 전체 권한 (every call runs without a card). */
+export const fullAccessMark='⚠ 전체 권한';
 export function liveState(fold:RunFold,now:number,waiting=0){
  if(fold.state!=='running')return stateLine(fold);
  const kinds=[...fold.toolKinds.values()];
@@ -451,7 +456,7 @@ export function liveState(fold:RunFold,now:number,waiting=0){
   :kinds.length>1?activityIcons.parallel+' 도구 '+kinds.length+'개 동시 실행 중'
   :kinds.length===1?kinds[0]==='wait_agent'&&waiting>0?'⏳ 하위 에이전트 '+waiting+'개 대기 중':'🔧 도구 실행 중('+(toolNames[kinds[0]!]??kinds[0])+')'
   :activityIcons.thinking+' 생각 중';
- return '⚡ 진행 중 · '+doing+(fold.startedAt!==null?' · 경과 '+shortDuration(Math.max(0,now-fold.startedAt)):'')+(fold.lastActivityAt!==null?' · 마지막 활동 '+agoText(now-fold.lastActivityAt):'')+(fold.toolCalls?' · 도구 '+fold.toolCalls+'회':'')+(fold.asyncLine?' · '+fold.asyncLine:'');
+ return '⚡ 진행 중 · '+(fold.fullAccess?fullAccessMark+' · ':'')+doing+(fold.startedAt!==null?' · 경과 '+shortDuration(Math.max(0,now-fold.startedAt)):'')+(fold.lastActivityAt!==null?' · 마지막 활동 '+agoText(now-fold.lastActivityAt):'')+(fold.toolCalls?' · 도구 '+fold.toolCalls+'회':'')+(fold.asyncLine?' · '+fold.asyncLine:'');
 }
 
 /**

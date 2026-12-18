@@ -1,0 +1,35 @@
+/* Project TODOs (project-todos.tsx): the 프로젝트 app's TODO view and the chat side panel's tab; 300px to 1600px, nothing scrolls sideways. */
+.project-todos{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;overflow-wrap:anywhere}
+.project-todos-intro{margin:0;max-width:80ch;font-size:14px}
+.project-todos-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}
+.project-todos-bar .mac-popup{width:min(320px,100%);min-width:0}
+.project-todos-counts{margin:0;font-size:14px}
+.project-todos-add{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:10px 12px;min-width:0}
+.project-todos-add label{display:grid;gap:4px;font-size:14px;min-width:0}
+.project-todos-add input,.project-todos-add select,.project-todos-add textarea{min-width:0;width:100%;box-sizing:border-box}
+.project-todos-wide{grid-column:1/-1}
+.project-todos-add .projects-actions{grid-column:1/-1;margin-top:0}
+.project-todos-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.project-todo{border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0}
+.project-todo[data-state="blocked"]{border-color:#e3a07d}
+.project-todo[data-state="done"],.project-todo[data-state="cancelled"]{opacity:.85}
+.project-todo-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 8px;min-width:0}
+.project-todo-head strong{flex:1 1 12em;min-width:0}
+.project-todo-number{color:var(--muted);font-variant-numeric:tabular-nums}
+.project-todo-state[data-state="open"]{border-color:#9fb7e0;color:#1d3f7a;background:#eef3fb}
+.project-todo-state[data-state="claimed"],.project-todo-state[data-state="in_progress"]{border-color:#e3c77d;color:#5c4400;background:#fff8e1}
+.project-todo-state[data-state="blocked"]{border-color:#e3a07d;color:#7a2d0c;background:#fdf0e9}
+.project-todo-state[data-state="done"]{border-color:#8cc6a0;color:#1f5f35;background:#eef8f1}
+.project-todo-priority[data-priority="high"]{border-color:#e39a9a;color:#7a1c1c;background:#fdeeee}
+.project-todo-meta,.project-todo-detail,.project-todo-result{margin:0;font-size:14px;min-width:0}
+.project-todo-detail{white-space:pre-wrap}
+.project-todo-assign{display:inline-flex;align-items:center;gap:6px;font-size:14px;min-width:0;max-width:100%}
+.project-todo-assign .mac-popup{width:200px;min-width:0;max-width:100%}
+.project-todo-note{display:grid;gap:4px;font-size:14px;min-width:0}
+.project-todo-note textarea{width:100%;box-sizing:border-box;min-width:0}
+.project-todo-history ol{margin:0;padding-left:18px;font-size:13px;display:grid;gap:2px}
+/* The chat side panel: compact cards, tabs above the views of the 태스크 panel. */
+.project-todos-side .project-todos-add{padding:8px 10px}
+.chat-task-tabs{display:flex;gap:4px;margin:0 0 10px;border-bottom:1px solid var(--border);min-width:0;overflow-x:auto}
+.chat-task-tabs button{border:0;border-bottom:2px solid transparent;background:none;padding:6px 8px;font-size:13px;white-space:nowrap;color:inherit;cursor:pointer;border-radius:0}
+.chat-task-tabs button[aria-selected="true"]{border-bottom-color:var(--accent,#3b6fd8);font-weight:600}

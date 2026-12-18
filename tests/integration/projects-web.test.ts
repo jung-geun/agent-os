@@ -7,7 +7,10 @@ import {ProjectDetails,ProjectsPage,projectsKey} from '../../apps/web/src/projec
 import {ago,checkLabel,costLabel,intervalLabel,outcomeLabel,runLabel,stateLabel,statusLine,tokensLabel,untilLabel,usd} from '../../apps/web/src/projects-model.ts';
 import {application,applicationForPath} from '../../apps/web/src/web-desktop-apps.ts';
 import {DEFAULT_SHARED_PATHS,SharedDesktopApp} from '@agent-os/contracts/shared-desktop';
-import {projectDetail,projectList} from './projects-ui-fixtures.ts';
+import {projectDetail,projectList,projectTodoList,sessionTodoBoard} from './projects-ui-fixtures.ts';
+import {ProjectTodoBoard,ProjectTodoPanel,projectTodosKey} from '../../apps/web/src/project-todos.tsx';
+import {actorLabel,historyLine,todoCountsLabel} from '../../apps/web/src/project-todos-model.ts';
+import {ProjectTodoForSession,ProjectTodoList} from '@agent-os/contracts/project-todos';
 
 // The 프로젝트 app (projects.tsx) rendered with a busy list: every card, its state, latest activity, cost and the button that opens its conversation.
 function markup(){
@@ -59,6 +62,28 @@ describe('프로젝트 app',()=>{
   const now=Date.parse('2026-12-09T09:30:00.000Z');
   expect(ago(new Date(now-5*60_000).toISOString(),now)).toBe('5분 전');expect(ago(null,now)).toBe('활동 없음');
   expect(statusLine('## 현재 상태\n본문')).toBe('본문');expect(statusLine('## 제목만')).toBe('제목만');expect(statusLine('')).toBe('');
+ });
+ it('shows the project TODO board: every open item with its state, priority, holder, proposer and the owner\'s actions',()=>{
+  const client=new QueryClient(),list=ProjectTodoList.parse(projectTodoList);
+  client.setQueryData([...projectTodosKey,list.project.id,'open'],list);
+  const html=renderToStaticMarkup(createElement(QueryClientProvider,{client},createElement(ProjectTodoBoard,{projects:projectList.items,projectId:null,onProject:()=>{}}))).replaceAll('<!-- -->','');
+  for(const text of ['프로젝트의 모든 대화','스테이징 DB 접근 권한 받기','막힘','진행 중','맡음','열림','높음','담당 오케스트레이터','발의 소유자','작업자 · 환불 API 이전','새 TODO','열린 일 5','막힘 1','끝난 일 3','최대 500개'])expect(html,text).toContain(text);
+  expect(html.match(/>완료</g)?.length).toBe(list.items.length);
+  // The menu of projects leaves archived ones out.
+  expect(html).not.toContain('예전 랜딩 페이지');
+ });
+ it('shows the board of a project conversation in the chat side panel, and nothing for another conversation',()=>{
+  const client=new QueryClient();
+  const html=renderToStaticMarkup(createElement(QueryClientProvider,{client},createElement(ProjectTodoPanel,{board:ProjectTodoForSession.parse(sessionTodoBoard)}))).replaceAll('<!-- -->','');
+  expect(html).toContain('모든 대화가 함께 쓰는 할 일');expect(html).toContain('스테이징 DB 접근 권한 받기');expect(html).not.toContain('>완료<');
+  expect(renderToStaticMarkup(createElement(QueryClientProvider,{client},createElement(ProjectTodoPanel,{board:{project:null,items:[],counts:null}})))).toBe('');
+ });
+ it('labels who did what on the board',()=>{
+  expect(actorLabel(null)).toBe('없음');expect(actorLabel({kind:'orchestrator',sessionId:null,runId:null,label:'x'})).toBe('오케스트레이터');
+  expect(actorLabel({kind:'agent',sessionId:null,runId:null,label:'로그 정리'})).toBe('작업자 · 로그 정리');
+  expect(historyLine({id:'00000000-0000-4000-8000-000000000001',todoId:'00000000-0000-4000-8000-000000000002',actor:{kind:'owner',sessionId:null,runId:null,label:'소유자'},action:'state',fromState:'claimed',toState:'blocked',note:'권한 필요',at:''})).toBe('소유자 · 상태 변경 → 막힘: 권한 필요');
+  expect(todoCountsLabel({open:2,claimed:0,in_progress:1,blocked:0,done:4,cancelled:0})).toBe('열림 2 · 진행 중 1 · 완료 4');
+  expect(todoCountsLabel({open:0,claimed:0,in_progress:0,blocked:0,done:0,cancelled:0})).toBe('항목 없음');
  });
  it('is a launcher app of the desktop and the shared desktop',()=>{
   expect(application('projects')).toMatchObject({path:'/projects',launcher:true,group:'작업'});

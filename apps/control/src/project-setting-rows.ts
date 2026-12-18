@@ -21,8 +21,14 @@ import {projectLimits} from '@agent-os/contracts/projects';
  *    a project may set its own (check_minutes).
  *  - projects.costAlertUsd: the owner is told once a day when a project's cost today (API-equivalent) passes this (step O3). 0
  *    (default): never. Only a notice: nothing is paused or refused for cost (owner decision D5).
+ *  - projects.todoWake: whether a change of the project TODO board (project-todos.ts) wakes an orchestrator that is resting. The notice
+ *    always reaches a working orchestrator run and is otherwise kept for its next run (a check or a worker's result); `blocked`
+ *    (default) also starts a run for an item marked blocked, `all` for every proposal, completion and block, `off` never.
  */
 type Store={get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
+/** When a project TODO change wakes a resting orchestrator (projects.todoWake): never, only for a blocked item (default), or always. */
+export const ProjectTodoWake=z.enum(['off','blocked','all']);
+export type ProjectTodoWake=z.infer<typeof ProjectTodoWake>;
 export const projectSettingsFile='projects-settings.json';
 /** The most orchestrator runs of projects that may go at once (orchestrator.maxProjectRuns). */
 export const projectRunsMax=8;
@@ -35,6 +41,7 @@ export const ProjectSettings=z.object({
  discordTaskForum:z.boolean().catch(true).default(true),
  checkMinutes:z.number().int().refine(value=>value===0||value>=projectLimits.checkMinMinutes&&value<=projectLimits.checkMaxMinutes).catch(projectLimits.checkDefaultMinutes).default(projectLimits.checkDefaultMinutes),
  costAlertUsd:z.number().min(0).max(100_000).catch(0).default(0),
+ todoWake:ProjectTodoWake.catch('blocked').default('blocked'),
 });
 export type ProjectSettings=z.infer<typeof ProjectSettings>;
 export const defaultProjectSettings:ProjectSettings=ProjectSettings.parse({});
@@ -104,6 +111,11 @@ export function projectSettingRows(store:Store){
    if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>100_000)throw invalid('0~100000 사이의 금액(달러)이어야 합니다.');
    return Math.round(value*100)/100;
   }),
+  row('projects.todoWake','todoWake','프로젝트·오케스트레이터','프로젝트 TODO(프로젝트의 모든 대화가 함께 쓰는 할 일 목록)에 새 항목 발의·완료·막힘이 생기면 오케스트레이터에게 알립니다. 오케스트레이터가 일하는 중이면 바로 전달하고, 쉬고 있으면 다음 실행(정기 점검·작업자 결과)이 읽도록 남깁니다. blocked(기본): 막힘은 쉬고 있어도 바로 깨웁니다. all: 발의·완료·막힘 모두 깨웁니다. off: 깨우지 않고 남기기만 합니다.','off | blocked | all',input=>{
+   const parsed=ProjectTodoWake.safeParse(typeof input==='string'?input.trim().toLowerCase():input);
+   if(!parsed.success)throw invalid('off, blocked, all 중 하나여야 합니다.');
+   return parsed.data;
+  },value=>value==='all'?'all이면 에이전트가 TODO를 발의·완료할 때마다 쉬고 있던 오케스트레이터 실행(heavy 모델)이 시작되어 구독 한도를 더 빨리 씁니다.':null),
   row('projects.discordTaskForum','discordTaskForum','프로젝트·오케스트레이터','Discord 채널에 연결된 프로젝트마다 같은 카테고리의 "<채널 이름>-task" 포럼을 작업 기록으로 씁니다: 있으면 그 포럼을, 없으면 봇이 채널과 같은 권한으로 만듭니다(채널 관리 권한 필요). 작업자·하달마다 게시물 하나. 끄면 채널만으로 동작합니다. 기본 켜짐.','true | false',bool),
  ];
 }

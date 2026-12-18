@@ -91,7 +91,16 @@ describe('agentos_status',()=>{
   expect(text).toContain('허용 규칙(항상 허용/거절): 3개');
   expect(text).toContain('수집기(Prometheus): 켜짐 · 상태 running · 실행 중');
   expect(text).toContain('최근 24시간 오류: 실패한 실행 1개 · 중단된 실행 0개');
+  expect(text).not.toContain('전체 권한');
   secretFree(text);
+  // Conversations in 전체 권한 (and a default of full) are said on the runs line, only when there are any.
+  const agent=deps().agent!;
+  const full=await new AgentOSStatus(deps({agent:{...agent,fullAccess:async()=>({sessions:2,byDefault:false})}})).summary();
+  expect(full).toContain('열린 확인 카드 1개 · ⚠ 전체 권한: 대화 2개');
+  const byDefault=await new AgentOSStatus(deps({agent:{...agent,fullAccess:async()=>({sessions:0,byDefault:true})}})).summary();
+  expect(byDefault).toContain('· ⚠ 전체 권한: 새 대화 기본값');
+  const none=await new AgentOSStatus(deps({agent:{...agent,fullAccess:async()=>({sessions:0,byDefault:false})}})).summary();
+  expect(none).not.toContain('전체 권한');
  });
 
  it('summary: an item that cannot be read says why, the others still show',async()=>{

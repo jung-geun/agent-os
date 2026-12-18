@@ -534,3 +534,16 @@ O5에서 뺀 것: Discord `/project` 슬래시 명령, 프로젝트 상태 태�
 
 O3·O4에서 뺀 것: 예산 상한·자동 일시정지(D5로 하지 않음), 역할별(서브/리뷰어) 막대(O6·O7 뒤), `/stats`의 프로젝트 필터, 하달 체인 깊이 2, 같은 이벤트 합치기(대기열이 가득 차면 `notifyConversation`이 기록만 함), 프로젝트 화면의 자동화 편집기 래퍼(W7). 알려진 한계: 30일 넘게 재시작 없이 돈 Control에서는 31일 지난 기록이 다음 재시작(보관) 때까지 누계에서 빠짐. 보관 행의 "이번 달" 판정은 UTC 날짜 기준(월말 하루 정도 오차 가능).
 
+
+## 16. 프로젝트 TODO와 세션 TODO (2026-12-18)
+
+소유자 요청: "TODO 기능을 프로젝트/세션 TODO로 나누어서 동작하게 해 줘. 프로젝트 TODO는 해당 프로젝트 하위에 소속된 모든 세션이 공유하는 TODO로
+다른 에이전트가 발의하고 다른 에이전트가 처리하거나 사용자가 확인하기 위함. 세션 TODO는 기존의 할 일 태스크 목록과 동일."
+
+- **세션 TODO** = 기존 `todo_write`(실행 하나의 진행 목록). 동작은 그대로이고 웹 표시 이름만 "세션 TODO"(TodoCard·TodoDock, 도구 이름 "세션 TODO 갱신"). Discord 진행 표시와 "Your todo list still has open items" 알림은 그대로.
+- **프로젝트 TODO** = 프로젝트의 모든 대화(오케스트레이터 대화 `native_sessions.project_id`와 그 하위 세션)가 함께 쓰는 게시판. 마이그레이션 `0046_project_todos.sql`(`-- aos:compat expand`, 새 테이블 두 개뿐): `project_todos`(프로젝트 안 번호 `number` #1·#2…, title·detail, state open|claimed|in_progress|blocked|done|cancelled, priority low|normal|high, proposed_by·assignee `{kind:orchestrator|agent|owner, sessionId, runId, label}`, assignee_session, result, 시각들)와 `project_todo_events`(기록). 열린 항목 프로젝트당 500개 상한.
+- **에이전트 도구 `project_todo`**(project-tools.ts, 서비스 project-todos.ts): 선택 도구(enable_tools)로, 프로젝트 대화와 그 하위 에이전트에게만 제공(`NativeRunContext.mainSessionId`로 판단; 메시지가 이름을 부르면 처음부터 로드). 프롬프트 예산(native-prompt-size: project 19,050/20,000) 때문에 기본 도구로 넣지 않았다. 동작: list(open|mine|all|closed)·show·add(발의)·claim(원자적: 한 트랜잭션 + 조건부 UPDATE, 누가 가졌으면 거절)·update(state in_progress|blocked|open(놓기)|cancelled, 내용·우선순위)·done(결과 필수, 맡은 사람이 없으면 맡고 바로 완료)·comment. 소속은 매 호출 DB에서 실행 자신의 세션으로 판단(인자 아님). 맡은 항목은 그 대화·오케스트레이터·소유자만 바꾸고, 취소는 발의자·오케스트레이터. 위험도 `write-own`(plan 모드에서는 숨김).
+- **알림**: 오케스트레이터 자신이 아닌 누군가의 발의·완료·막힘(그리고 소유자가 오케스트레이터에게 맡김)은 `notifyConversation`으로 오케스트레이터 대화에: 일하는 중이면 그 실행에 전달, 아니면 다음 실행이 읽도록 남김. 설정 `projects.todoWake`: `blocked`(기본, 막힘만 쉬는 오케스트레이터를 깨움) · `all` · `off`. 깨우기는 project-wake.ts와 같은 조건(활성 프로젝트, 대기 중 실행 없음, 시간당 실행 상한 아래, 요청자 확인). 작업자 실행은 requester가 없으므로 부모(오케스트레이터) 실행의 requester(가장 낮은 것)로 알린다 — 그렇지 않으면 낮은 역할로 판정되어 실행에 전달되지 않는다. 정기 점검 메시지에 맡은 사람 없는·막힌 TODO 수를 적는다(점검을 시작시키지는 않음).
+- **웹**: 프로젝트 앱 사이드바 "프로젝트 TODO"(프로젝트 선택, 열린 일·막힘·끝난 일·전체, 추가, 완료/취소/다시 열기, 담당 변경: 없음·오케스트레이터·소유자·보드에 나온 작업자 대화, 의견, 기록), 카드마다 열린 TODO 수와 "TODO" 버튼. 채팅 사이드 패널 "태스크"는 프로젝트 대화(또는 그 하위 세션)일 때 "작업 / 세션 TODO / 프로젝트 TODO" 탭.
+- **HTTP**(소유자 웹 전용, agent-route-policy `deny`): `GET|POST /api/projects/:id/todos`, `GET|POST /api/projects/:id/todos/:todo`, `GET /api/projects/session/:sessionId/todos`. **CLI**: `/api/cli/projects*` + `agentos project [list]`, `agentos project todo PROJECT [list|show N|add 제목|done N [결과]|cancel N|reopen N|assign N none|orchestrator|owner|<대화 ID>|comment N 내용]`.
+- 테스트: `project-todos`(실제 실행 두 작업자 A 발의 → B list·claim·done → 오케스트레이터 알림, 동시 claim, 밖 세션 거부, 상한, todoWake, 웹 경로, 마이그레이션), `projects-web`, `agentos-cli-control`.

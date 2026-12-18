@@ -5,6 +5,7 @@ import {requireOwner} from '@agent-os/contracts/security';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import {ProjectCreate,ProjectDiscordLink} from '@agent-os/contracts/projects';
+import {ProjectTodoFilter} from '@agent-os/contracts/project-todos';
 import type {ProjectService} from './projects.ts';
 import type {ProjectDiscordLinks} from './project-discord.ts';
 import {requestHeaders} from './settings.ts';
@@ -19,8 +20,15 @@ import {requestHeaders} from './settings.ts';
  * sets the project's own periodic check interval (0: off, null: projects.checkMinutes).
  * Report routes: POST /api/projects/:id/report-route {route} sets the default report route of its automations and notices
  * (discord:<guild>/<channel>[/<thread>], telegram:<chat>, slack:<channel>; null or "dm": the managers' DM), checked on Discord first.
+ * Project TODOs (project-todos.ts): GET /api/projects/:id/todos?filter= (the board), POST /api/projects/:id/todos {title, detail?,
+ * priority?} (the owner adds), GET /api/projects/:id/todos/:todo (one item and its history), POST /api/projects/:id/todos/:todo (change,
+ * close, reopen, reassign, comment: ProjectTodoChange); GET /api/projects/session/:sessionId/todos: the board of the project a chat
+ * conversation belongs to (the chat side panel's 프로젝트 TODO tab; project null for any other conversation).
  */
 const Id=z.object({id:z.string().trim().min(1).max(80)});
+const TodoId=z.object({id:z.string().trim().min(1).max(80),todo:z.string().trim().min(1).max(80)});
+const SessionId=z.object({sessionId:z.uuid()});
+const Filter=z.object({filter:ProjectTodoFilter.optional()});
 const owner={requester:{kind:'owner' as const},role:'owner' as const};
 
 export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord}:{projects:ProjectService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;discord?:ProjectDiscordLinks}){
@@ -47,6 +55,11 @@ export function registerProjectRoutes(app:FastifyInstance,{projects,auth,discord
  app.post('/api/projects/:id/state',async request=>{await only(request,true);return projects.setState(Id.parse(request.params).id,request.body,owner);});
  app.post('/api/projects/:id/check',async request=>{await only(request,true);const project=await projects.setCheck(Id.parse(request.params).id,request.body,owner);return {project,check:await projects.checkOf(project.id)};});
  app.post('/api/projects/:id/report-route',async request=>{await only(request,true);return {project:await projects.setReportRoute(Id.parse(request.params).id,request.body,owner)};});
+ app.get('/api/projects/:id/todos',async request=>{await only(request);return projects.todos.list(Id.parse(request.params).id,Filter.parse(request.query??{}).filter??'open');});
+ app.post('/api/projects/:id/todos',async(request,reply)=>{await only(request,true);return reply.code(201).send(await projects.todos.ownerAdd(Id.parse(request.params).id,request.body));});
+ app.get('/api/projects/:id/todos/:todo',async request=>{await only(request);const {id,todo}=TodoId.parse(request.params);return projects.todos.detail(id,todo);});
+ app.post('/api/projects/:id/todos/:todo',async request=>{await only(request,true);const {id,todo}=TodoId.parse(request.params);return projects.todos.ownerChange(id,todo,request.body);});
+ app.get('/api/projects/session/:sessionId/todos',async request=>{await only(request);return projects.todos.forSession(SessionId.parse(request.params).sessionId,Filter.parse(request.query??{}).filter??'open');});
  app.post('/api/projects/:id/discord',async request=>{
   await only(request,true);
   if(!discord)throw new AppError('service_unavailable','Discord 연동이 없습니다.',503);

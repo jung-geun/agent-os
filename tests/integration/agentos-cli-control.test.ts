@@ -14,6 +14,9 @@ import {LibraryService} from '../../apps/control/src/library.ts';
 import {agentRoutePolicies} from '../../apps/control/src/agent-route-policy.ts';
 import {authorizeCli} from '../../apps/control/src/cli-routes.ts';
 import {ControlClient,ControlError} from '../../scripts/agentos-cli/client.ts';
+import {todoLines} from '../../scripts/agentos-cli/project.ts';
+import {ProjectTodo,ProjectTodoDetail,ProjectTodoList} from '@agent-os/contracts/project-todos';
+import {z} from 'zod';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 
 /*
@@ -111,6 +114,20 @@ describe('agentos CLI routes on Control',()=>{
    expect(refused).toMatchObject({status:409,code:'confirmation_required'});
    await expect(client.setSetting('agent.restrictToWorkspace',true,{confirm:true,reason:'테스트'})).resolves.toMatchObject({changed:true,new:true});
   }
+ },60_000);
+ it('manages a project\'s TODO board as the owner (agentos project todo)',async()=>{
+  const session=randomUUID(),project=randomUUID();
+  await f.db.sql`INSERT INTO native_sessions(id,title,channel) VALUES(${session},'프로젝트 · CLI','console')`;
+  await f.db.sql`INSERT INTO projects(id,slug,name,work_dir,vault_project,session_id) VALUES(${project},'cli-board','CLI board','/tmp','proj-cli-board',${session})`;
+  await f.db.sql`UPDATE native_sessions SET project_id=${project} WHERE id=${session}`;
+  const made=await client.call('POST','/api/cli/projects/cli-board/todos',ProjectTodo,{title:'배포 체크리스트 정리',priority:'high'});
+  expect(made).toMatchObject({number:1,state:'open',proposedBy:{kind:'owner',label:'소유자 (CLI)'}});
+  expect(todoLines([made])[0]).toBe('#1  [열림]  (높음)  배포 체크리스트 정리  담당 -  발의 소유자 (CLI)');
+  const changed=await client.call('POST','/api/cli/projects/cli-board/todos/1',z.object({todo:ProjectTodo}).loose(),{state:'done',result:'끝'});
+  expect(changed.todo).toMatchObject({state:'done',result:'끝'});
+  expect((await client.call('GET','/api/cli/projects/cli-board/todos?filter=all',ProjectTodoList)).items).toHaveLength(1);
+  expect((await client.call('GET','/api/cli/projects/cli-board/todos/1',ProjectTodoDetail)).history.map(entry=>entry.action)).toEqual(['added','done']);
+  await expect(client.call('GET','/api/cli/projects/missing/todos',ProjectTodoList)).rejects.toMatchObject({status:404});
  },60_000);
  it('serves the overview, sessions, a snapshot and the event stream to the CLI',async()=>{
   const overview=await client.overview();

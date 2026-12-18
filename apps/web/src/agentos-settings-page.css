@@ -23,3 +23,6 @@
 .aos-toast-slot{min-height:0}
 .aos-toast{margin:0;padding:8px 12px;border:1px solid #9cc7ae;border-radius:8px;background:#eef8f1;color:#1f4d33;overflow-wrap:anywhere}
 @media(forced-colors:active){.aos-toast{border-color:CanvasText;background:Canvas;color:CanvasText}}
+
+/* AgentOS 다시 시작 (agentos-restart-card.tsx) */
+.aos-restart .aos-check{display:flex;gap:.4rem;align-items:center;margin:.25rem 0}

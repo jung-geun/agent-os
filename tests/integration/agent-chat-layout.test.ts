@@ -88,7 +88,7 @@ describe.skipIf(chrome===null)('todo list placement in a real browser',()=>{
   const look=(status:string)=>tab.locator(`.chat-todo-panel .chat-todo-mark[data-status="${status}"]`).first().evaluate(element=>{const style=getComputedStyle(element);return style.borderTopColor+'|'+style.backgroundColor;});
   const done=await look('completed'),running=await look('in_progress'),waiting=await look('pending');
   expect(new Set([done,running,waiting]).size).toBe(3);
-  expect(await tab.locator('.chat-todo-dock summary').innerText()).toMatch(/할 일\s*1\/3\s*진행 중 1/);
+  expect(await tab.locator('.chat-todo-dock summary').innerText()).toMatch(/세션 TODO\s*1\/3\s*진행 중 1/);
   await tab.close();
   const stopped=await open(1352,true);
   await stopped.locator('.chat-todo-dock summary').click();

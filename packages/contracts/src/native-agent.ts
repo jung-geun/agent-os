@@ -342,13 +342,14 @@ export const nativeCommands=[
  {name:'clear',args:'',description:'이 대화의 맥락을 비웁니다 (기록은 남습니다)'},
  {name:'effort',args:'[auto|off|minimal|low|medium|high|xhigh]',description:'추론 강도를 보거나 바꿉니다 (auto: 모델 기본값)'},
  {name:'fast',args:'[on|off]',description:'빠른 처리(우선 처리) 모드를 켜거나 끕니다'},
- {name:'mode',args:'[auto|manual|edits|plan]',description:'이 대화의 도구 실행 권한 모드를 보거나 바꿉니다 (plan: 계획만)'},
+ {name:'mode',args:'[auto|manual|edits|plan|full [8h|morning|forever]]',description:'이 대화의 도구 실행 권한 모드를 보거나 바꿉니다 (plan: 계획만, full: 확인 없이 모두 실행)'},
  {name:'permissions',args:'[rm <id>]',description:'도구 허용 규칙(항상 허용·거절)을 보거나 지웁니다'},
  {name:'compact',args:'[지시|log]',description:'이 대화의 컨텍스트를 지금 요약해 줄입니다 (log: 압축 기록)'},
  {name:'new',args:'[제목]',description:'채널(Discord)에 새 세션을 열어 맥락 없이 다시 시작합니다 (이전 세션은 남습니다)'},
  {name:'sessions',args:'',description:'이 채널의 최근 세션 목록을 봅니다'},
  {name:'resume',args:'[메모|세션 id]',description:'멈춘 작업(중단·실패·취소)을 이어서 진행합니다 · 채널에서 세션 id를 주면 이전 세션으로 되돌립니다'},
  {name:'settings',args:'',description:'AgentOS 설정 목록과 현재 값을 봅니다 (읽기 전용)'},
+ {name:'restart',args:'[confirm] [no-resume]',description:'AgentOS 전체를 다시 시작합니다 (소유자·관리자만, 확인 후 · 진행 중 작업은 재시작 뒤 이어서 실행)'},
 ] as const;
 export type NativeCommandName=typeof nativeCommands[number]['name'];
 /** The command a message asks for, or null when it is an ordinary message for the agent. */
@@ -499,3 +500,28 @@ export type NativeDiscordGuildOption=z.infer<typeof NativeDiscordGuildOption>;
 export type NativeDiscordChannelList=z.infer<typeof NativeDiscordChannelList>;
 export type NativeDiscordGreeting=z.infer<typeof NativeDiscordGreeting>;
 export type NativeDiscordStatus=z.infer<typeof NativeDiscordStatus>;
+
+// ---- question queue (질문함): the questions waiting for an answer, in one place ----
+/** `session:<id>`: one conversation (and what its sub-agents asked); `all`: every conversation. */
+export const NativeQuestionScope=z.union([z.literal('all'),z.string().regex(/^session:[0-9a-f-]{36}$/)]);
+export const NativeQueuedQuestion=z.object({
+ askId:z.string().min(3).max(20),sessionId:z.uuid(),
+ /** Title of the conversation, the sub-agent that asked (confirmation cards of a sub-agent) and the first 8 characters of the run id. */
+ sessionTitle:z.string(),subAgent:z.string().nullable(),runId:z.string().max(8),
+ /** question: ask_user text/choices; card: a tool confirmation card; form: a poll or survey. */
+ kind:z.enum(['question','card','form']),askedAt:z.iso.datetime(),
+ question:NativeQuestion,
+ /** A card the answer of which may be "항상 허용" only one at a time: the batch answers a card once or refuses. */
+ batchable:z.boolean(),
+}).strict();
+export const NativeQuestionQueue=z.object({scope:NativeQuestionScope,questions:z.array(NativeQueuedQuestion).max(500)}).strict();
+export const NativeQueueAnswer=z.object({askId:z.string().min(3).max(20),answer:z.string().trim().min(1).max(4000).optional(),values:z.array(z.string().max(1000)).max(5).optional()}).strict().refine(item=>item.answer!==undefined||item.values!==undefined,{message:'answer or values'});
+export const NativeQueueAnswerBody=z.object({items:z.array(NativeQueueAnswer).min(1).max(50)}).strict();
+export const NativeQueueDismissBody=z.object({items:z.array(z.object({askId:z.string().min(3).max(20)}).strict()).min(1).max(50)}).strict();
+export const NativeQueueResult=z.object({askId:z.string(),ok:z.boolean(),status:z.number().int(),code:z.string().optional(),message:z.string().optional()}).strict();
+export const NativeQueueResults=z.object({results:z.array(NativeQueueResult)}).strict();
+export type NativeQuestionScope=z.infer<typeof NativeQuestionScope>;
+export type NativeQueuedQuestion=z.infer<typeof NativeQueuedQuestion>;
+export type NativeQuestionQueue=z.infer<typeof NativeQuestionQueue>;
+export type NativeQueueResult=z.infer<typeof NativeQueueResult>;
+export const questionQueueDismissNote='⏹ 소유자가 질문함에서 닫았습니다';
