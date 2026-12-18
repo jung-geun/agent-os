@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
-import {Type} from '@earendil-works/pi-ai';
+import {Type} from 'typebox';
 import {AppError} from '@agent-os/contracts';
 import {worktreeLimits,worktreeReport,type NativeWorktrees,type WorktreeRecord} from './native-worktree.ts';
 

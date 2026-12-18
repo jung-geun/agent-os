@@ -1,6 +1,6 @@
 import {randomBytes} from 'node:crypto';
 import type {AgentTool,AgentToolResult} from '@earendil-works/pi-agent-core';
-import {Type} from '@earendil-works/pi-ai';
+import {Type} from 'typebox';
 import {z} from 'zod';
 import type {NativeQuestion,NativeRequester,NativeRole} from '@agent-os/contracts/native-agent';
 import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
@@ -235,7 +235,7 @@ export function waitingLine(asks:readonly AsyncAsk[]):string{
 /** The line above as the web console shows it: it opens the question queue (agent-chat-questions.tsx). */
 export const waitingLinePattern=/^⏳ 답을 기다리는 질문 (\d+)개 — 웹 질문함이나 위 카드에서 답하세요$/gm;
 
-export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one); withdraw:true instead closes those questions (no longer needed: the card says so and a late answer is refused). Returns at the first answer, when the user sends a message, or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Use it only when nothing else can be done without the answer; answers also arrive by themselves between steps.';
+export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one); withdraw:true closes those no longer needed. Returns at the first answer, when the user sends a message, or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Use it only when nothing else can be done without the answer; answers also arrive by themselves between steps.';
 export const AskWaitInput=z.object({id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.openQuestions).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional(),withdraw:z.boolean().optional()}).strict();
 
 // ---- background jobs ----

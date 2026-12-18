@@ -2,8 +2,9 @@ import {useCallback,useEffect,useLayoutEffect,useId,useMemo,useRef,useState,type
 import {keepPreviousData,useQuery,useQueryClient} from '@tanstack/react-query';
 import {Navigate} from 'react-router';
 import {z} from 'zod';
-import {nativeAttachmentLimits,NativeSession,NativeSessionSummary,NativeSideAnswer,NativeStatus,nativeCommands,parseNativeCommand,type NativeUsages} from '@agent-os/contracts/native-agent';
+import {nativeAttachmentLimits,NativeSession,NativeSessionSummary,NativeSideAnswer,NativeStatus,nativeCommands,parseNativeCommand,type NativeUsages,type NativeCommandName} from '@agent-os/contracts/native-agent';
 import {api,ApiError} from './api.ts';
+import {completionItems,typedCommand,type CustomCommandList} from './agent-chat-commands.ts';
 import {useWebDesktop,useWebWindow} from './web-desktop-context.tsx';
 import {ErrorNotice} from './agent-ui.tsx';
 import {messageOf} from './agent-chat-settings.tsx';
@@ -28,6 +29,8 @@ import {NextInputSuggestions} from './next-input-suggestions.tsx';
 import {PermissionModeChip} from './permission-mode-chip.tsx';
 import {resumableRunId} from './agent-chat-resume-model.ts';
 import {subscribeChatSessionRequests} from './agent-chat-open.ts';
+import {modeLabel,QueueStrip,queueEvents,useQueue} from './agent-chat-queue.tsx';
+import type {NativeQueueMode} from '@agent-os/contracts/native-agent';
 import {AgentDashboard} from './agent-dashboard.tsx';
 import {useAgentNotifications} from './notification-agent-hook.ts';
 import './agent-screen-monitor.css';
@@ -70,16 +73,19 @@ function useSender(sessionId:string|null,onSent:(sessionId:string)=>void){
  const attempt=useRef<{message:string;key:string;sessionId:string|null;ids:readonly string[]}|null>(null);
  // A different session is a different request: a retry key never carries over.
  useEffect(()=>{attempt.current=null;setError('');setUncertain(false);setNotice('');},[sessionId]);
- const send=async(message:string,ids:readonly string[]=[]):Promise<boolean>=>{
+ /** `mode`: how a message sent while a run works is delivered, when not the owner's default (Alt+Enter, the send menu). */
+ const send=async(message:string,ids:readonly string[]=[],mode?:NativeQueueMode):Promise<boolean>=>{
   const same=attempt.current?.message===message&&attempt.current.ids.length===ids.length&&attempt.current.ids.every((id,index)=>id===ids[index]);
   const next=same?attempt.current!:{message,key:crypto.randomUUID(),sessionId,ids};
   attempt.current=next;setSending(true);setError('');setUncertain(false);setNotice('');
   try{
    if(!next.sessionId)next.sessionId=NativeSession.parse(await api('/api/native-agent/sessions',{title:sessionTitle(message||'첨부')})).id;
    // Pictures and files were uploaded when they were added; the message carries their ids, so a retry sends the same ones.
-   const accepted=await api<{merged?:boolean}|null>('/api/native-agent/sessions/'+encodeURIComponent(next.sessionId)+'/messages',{message,idempotencyKey:next.key,...next.ids.length?{attachmentIds:next.ids}:{}});
+   const accepted=await api<{merged?:boolean;followUp?:boolean;state?:string}|null>('/api/native-agent/sessions/'+encodeURIComponent(next.sessionId)+'/messages',{message,idempotencyKey:next.key,...next.ids.length?{attachmentIds:next.ids}:{},...mode?{queueMode:mode}:{}});
    // The conversation's queue was full: the message was appended to the newest one still waiting (NativeAccepted.merged).
    if(accepted?.merged)setNotice('대기열이 가득 차서 앞서 대기 중인 메시지에 합쳤습니다. 그 메시지와 함께 한 번에 처리합니다.');
+   // "끝난 뒤 보내기": it waits above the composer, where it can still be edited or cancelled.
+   else if(accepted?.followUp&&accepted.state==='queued')setNotice('지금 작업이 끝나면 보냅니다. 입력창 위 대기 목록에서 고치거나 취소할 수 있습니다.');
    attempt.current=null;onSent(next.sessionId);
    return true;
   }catch(reason){
@@ -156,6 +162,8 @@ function AgentChat(){
   if(event.type==='run.queued'||event.type==='run.finished'||event.type==='session.titled')void cache.invalidateQueries({queryKey:['native-agent','sessions']});
   // A question asked, answered or closed (here, in a channel, by the agent): the queue is read again.
   if(event.type==='run.question')void cache.invalidateQueries({queryKey:['native-agent','questions']});
+  // The waiting messages changed (sent, started, ended, steered in, edited or reordered elsewhere): the queue above the composer is read again.
+  if(queueEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','queue']});
  },[cache]);
  const {history,session:loaded,live,error:loadError,reconnect}=useNativeSession(sessionId,onEvent);
  // The sidebar entry when listed; otherwise the session from its snapshot (a sub-session opened before the list refreshed, or one whose main session is not listed).
@@ -354,6 +362,15 @@ function Timeline({roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCanc
  const resumeId=useMemo(()=>resumableRunId(roots),[roots]);
  const onScroll=()=>{const el=ref.current;if(!el)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<96;stick.current=near;setAway(!near);};
  useLayoutEffect(()=>{const el=ref.current;if(el&&stick.current)el.scrollTop=el.scrollHeight;},[lastSeq,loaded]);
+ // The conversation gets shorter when something grows below it (the queue above the composer, attachments, a longer draft): a reader
+ // at the bottom stays there instead of being shown "새 활동 ↓".
+ useLayoutEffect(()=>{
+  const el=ref.current;
+  if(!el)return;
+  const observer=new ResizeObserver(()=>{if(stick.current)el.scrollTop=el.scrollHeight;});
+  observer.observe(el);
+  return ()=>observer.disconnect();
+ },[]);
  const toBottom=()=>{const el=ref.current;if(el){el.scrollTo({top:el.scrollHeight,behavior:'smooth'});stick.current=true;setAway(false);}};
  // A long conversation is drawn from its newest turns: older ones join when the reader reaches the top (or presses the button),
  // keeping what they were reading where it was. The view is keyed by session, so each conversation starts from its newest turns.
@@ -439,7 +456,8 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
  // One line when empty; it grows with what is typed up to `composerMaxHeight`, then scrolls inside.
  useLayoutEffect(()=>{const el=field.current;if(el){el.style.height='0px';el.style.height=Math.min(el.scrollHeight,composerMaxHeight)+'px';}},[draft]);
  // While the first word is being typed after "/", the matching commands are offered; Control answers them without the model.
- const typed=/^\/([a-z]*)$/.exec(draft)?.[1],suggestions=typed===undefined||dismissed===draft?[]:nativeCommands.filter(command=>command.name.startsWith(typed));
+ const customList=useQuery({queryKey:['native-agent','commands'],queryFn:()=>api<CustomCommandList>('/api/native-agent/commands'),staleTime:30_000,retry:false}).data;
+ const typed=typedCommand(draft),suggestions=dismissed===draft?[]:completionItems(typed,nativeCommands,customList?.commands);
  // Enter on a fully typed command sends it ("/usage" while "/usages" is also offered); on a partial one it completes the highlighted one.
  const current=Math.min(active,suggestions.length-1),exact=suggestions[current]?.name===typed;
  // A blocked agent still takes commands: `/model` is one way to unblock it.
@@ -447,12 +465,15 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
  const withPictures=pictures.items.length>0,pending=pictures.uploading||pictures.failed,route=withPictures?'chat':composerRoute(draft),command=route==='command'||route==='side'||route==='new',asking=side.card?.state==='asking';
  // An empty composer offers the voice call where the send button would be (Claude app style); typing brings the send button back.
  const empty=!draft.trim()&&!withPictures&&!sending;
+ // While a run works: Enter sends the owner's default (agent.queueMode), Alt+Enter or the small button beside send the other way.
+ const defaultMode:NativeQueueMode=useQueue(sessionId).data?.defaultMode??'steer',otherMode:NativeQueueMode=defaultMode==='steer'?'followUp':'steer';
+ const queueable=busy&&!!sessionId&&!command;
  async function askSide(message:string){
   // Beside the conversation: works while the agent is busy or blocked, and the chat send is never involved.
   if(await side.ask(message))onDraft(current=>current.trim()===message?'':current);
  }
- async function send(message:string){
-  if(!await sender.send(message,pictures.ids))return;
+ async function send(message:string,mode?:NativeQueueMode){
+  if(!await sender.send(message,pictures.ids,mode))return;
   onDraft('');pictures.clear();
   // Control has already answered a command when the send returns, so a changed model, effort or fast mode shows at once.
   if(parseNativeCommand(message))await cache.invalidateQueries({queryKey:['native-agent']});
@@ -460,10 +481,10 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
  function complete(name:string){
   // Picking /model from the list opens the model picker; `/model <name>` can still be typed.
   if(name==='model'&&onModelPicker?.()){onDraft('');setActive(0);return;}
-  const args=nativeCommands.find(item=>item.name===name)?.args;
+  const args=suggestions.find(item=>item.name===name)?.args;
   onDraft('/'+name+(args?' ':''));setActive(0);field.current?.focus();
  }
- function submit(event?:FormEvent){
+ function submit(event?:FormEvent,mode?:NativeQueueMode){
   event?.preventDefault();
   const message=draft.trim();
   // `/model` alone opens the model picker (a form) instead of answering with a list; `/model <name>` still sets it directly.
@@ -471,7 +492,7 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
   if(parsed?.name==='model'&&!parsed.args&&onModelPicker?.()){onDraft('');return;}
   if(route==='new'){onNew(parseNativeCommand(message)?.args??'');return;}
   if(route==='side'){if(!asking)void askSide(message);return;}
-  if((message||withPictures)&&!pending&&!sending&&(!blocked||command))void send(message);
+  if((message||withPictures)&&!pending&&!sending&&(!blocked||command))void send(message,queueable?mode:undefined);
  }
  function keys(event:KeyboardEvent<HTMLTextAreaElement>){
   if(suggestions.length&&!event.nativeEvent.isComposing){
@@ -481,7 +502,8 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
   }
   if(event.key==='Escape'&&side.card&&!event.nativeEvent.isComposing){event.preventDefault();side.close();return;}
   // Enter sends, Shift+Enter breaks the line; a key pressed to confirm an IME composition (Korean) is not a send.
-  if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent.isComposing){event.preventDefault();submit();}
+  // Alt+Enter while a run works: the other delivery (끝난 뒤 보내기 ↔ 지금 끼어들기).
+  if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent.isComposing){event.preventDefault();submit(undefined,event.altKey&&queueable?otherMode:undefined);}
  }
  const optionId=(name:string)=>list+'-'+name;
  return <form ref={formRef} className="chat-composer" onSubmit={submit}>
@@ -489,11 +511,12 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
   {side.card&&<SideAnswerCard card={side.card} onClose={()=>{side.close();field.current?.focus();}}/>}
   {error&&<p role="alert" className="chat-error">{error}{uncertain&&' 수락 여부를 확인하지 못했습니다. 위 기록에 이미 있는지 확인한 뒤, 없을 때만 다시 보내세요(같은 요청 키를 씁니다).'}</p>}
   {!error&&notice&&<p role="status" className="chat-call-note">{notice}</p>}
+  <QueueStrip sessionId={sessionId}/>
   <RecordingBar recorder={recorder}/>
   <AttachmentTray attach={pictures} disabled={sending} returnFocus={()=>field.current?.focus()}/>
   {suggestions.length>0&&<ul id={list} role="listbox" className="chat-commands" aria-label="명령어">
    {suggestions.map((item,index)=><li key={item.name} id={optionId(item.name)} role="option" aria-selected={index===current} onMouseDown={event=>event.preventDefault()} onClick={()=>complete(item.name)}>
-    <code>/{item.name}{item.args&&<span> {item.args}</span>}</code><span>{item.description}</span>{sideTag(item.name)&&<em className="chat-side-tag" title={sideTag(item.name)==='read'?'인자 없이 보기만 하면 곁가지로 답합니다: 대화 기록에 남지 않고 진행 중인 작업을 건드리지 않습니다':'곁가지로 답합니다: 대화 기록에 남지 않고 진행 중인 작업을 건드리지 않습니다'}>{sideTag(item.name)==='read'?'보기만 곁가지':'곁가지'}</em>}
+    <code>/{item.name}{item.args&&<span> {item.args}</span>}</code><span>{item.description}</span>{item.kind!=='builtin'&&<em className="chat-side-tag">{item.kind==='skill'?'스킬':'내 명령'}</em>}{(item.kind==='builtin'?sideTag(item.name as NativeCommandName):null)&&<em className="chat-side-tag" title={(item.kind==='builtin'?sideTag(item.name as NativeCommandName):null)==='read'?'인자 없이 보기만 하면 곁가지로 답합니다: 대화 기록에 남지 않고 진행 중인 작업을 건드리지 않습니다':'곁가지로 답합니다: 대화 기록에 남지 않고 진행 중인 작업을 건드리지 않습니다'}>{(item.kind==='builtin'?sideTag(item.name as NativeCommandName):null)==='read'?'보기만 곁가지':'곁가지'}</em>}
    </li>)}
   </ul>}
   {call.error&&<p role="alert" className="chat-error chat-call-error">{call.error} <button type="button" className="chat-link-button" onClick={call.clearError}>닫기</button></p>}
@@ -502,9 +525,9 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
    {/* Commands appear only once "/" is typed; "+" opens the menu of attachments and voice (pictures and files also by pasting, or dropping them anywhere on the chat). */}
    <ComposerPlusMenu sessionId={sessionId} recorder={recorder} attachDisabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} recordDisabled={sending||pictures.items.length>=nativeAttachmentLimits.perMessage} onAttach={()=>picker.current?.click()} onSession={id=>onLiveSession?.(id)}/>
    <input ref={picker} type="file" hidden multiple onChange={event=>{if(event.target.files)pictures.add(Array.from(event.target.files));event.target.value='';}}/>
-   <textarea ref={field} rows={1} maxLength={32000} value={draft} disabled={sending} aria-label="에이전트에게 보낼 지시" title="Enter 보내기 · Shift+Enter 줄바꿈"
+   <textarea ref={field} rows={1} maxLength={32000} value={draft} disabled={sending} aria-label="에이전트에게 보낼 지시" title={queueable?'Enter '+modeLabel(defaultMode)+' · Alt+Enter '+modeLabel(otherMode)+' · Shift+Enter 줄바꿈':'Enter 보내기 · Shift+Enter 줄바꿈'}
     role="combobox" aria-autocomplete="list" aria-expanded={suggestions.length>0} aria-controls={suggestions.length?list:undefined} aria-activedescendant={suggestions.length?optionId(suggestions[current]!.name):undefined}
-    placeholder={blocked?'에이전트를 켜면 지시할 수 있습니다 · /model 로 모델 선택':waiting?'위 질문에 답하거나 직접 적어 보내세요':sessionId?busy?'작업 중 · 보내면 다음 단계 사이에 바로 반영됩니다':'이어서 지시하기':'무엇이든 요청하세요'}
+    placeholder={blocked?'에이전트를 켜면 지시할 수 있습니다 · /model 로 모델 선택':waiting?'위 질문에 답하거나 직접 적어 보내세요':sessionId?busy?(defaultMode==='followUp'?'작업 중 · 보내면 끝난 뒤 새 턴으로 (Alt+Enter: 지금 끼어들기)':'작업 중 · 보내면 다음 단계 사이에 바로 반영됩니다 (Alt+Enter: 끝난 뒤 보내기)'):'이어서 지시하기':'무엇이든 요청하세요'}
     onChange={event=>{onDraft(event.target.value);setActive(0);}} onKeyDown={keys}
     onPaste={event=>{const files=Array.from(event.clipboardData.files);if(files.length){event.preventDefault();pictures.add(files);}}}/>
    <div className="chat-composer-actions">
@@ -512,9 +535,9 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
         press does now: send, add to the run in progress, run a command or retry the same request. */}
     {empty
      ?<VoiceCallButton call={call} disabled={blocked||recorder.state!=='idle'}/>
-     :<button type="submit" className="chat-send" disabled={route==='side'?asking:sending||pending||blocked&&!command||!draft.trim()&&!withPictures} aria-label={route==='side'?'곁가지로 묻기':sending?'보내는 중':uncertain?'다시 보내기':command?'명령 실행':busy?'진행 중인 작업에 지시 추가':'보내기'} title={route==='side'?'곁가지로 묻기 · 대화 기록에 남지 않습니다 (Enter)':sending?'보내는 중':uncertain?'다시 보내기':command?'명령 실행':busy?'진행 중인 작업에 바로 반영 (Enter)':'보내기 (Enter)'}>
+     :<>{queueable&&<button type="button" className="chat-send-alt" disabled={sending||pending||blocked||!draft.trim()&&!withPictures} title={modeLabel(otherMode)+' (Alt+Enter)'} onClick={()=>submit(undefined,otherMode)}>{otherMode==='followUp'?'끝난 뒤':'지금'}</button>}<button type="submit" className="chat-send" disabled={route==='side'?asking:sending||pending||blocked&&!command||!draft.trim()&&!withPictures} aria-label={route==='side'?'곁가지로 묻기':sending?'보내는 중':uncertain?'다시 보내기':command?'명령 실행':busy?(defaultMode==='followUp'?'끝난 뒤 보내기':'진행 중인 작업에 지시 추가'):'보내기'} title={route==='side'?'곁가지로 묻기 · 대화 기록에 남지 않습니다 (Enter)':sending?'보내는 중':uncertain?'다시 보내기':command?'명령 실행':busy?(defaultMode==='followUp'?'지금 작업이 끝난 뒤 보내기 (Enter)':'진행 중인 작업에 바로 반영 (Enter)'):'보내기 (Enter)'}>
       {sending||route==='side'&&asking?<span className="chat-send-spinner" aria-hidden="true"/>:<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M10 15.5V4.5M5 9.5l5-5 5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
-     </button>}
+     </button></>}
    </div>
   </div>}
   <div className="chat-composer-status" role="group" aria-label="모델·컨텍스트 상태">{controls}</div>

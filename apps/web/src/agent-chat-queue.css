@@ -1,0 +1,24 @@
+/* The conversation's waiting messages above the composer (agent-chat-queue.tsx). */
+.chat-queue{margin:0 0 6px;border:1px solid #dbe3ec;border-radius:8px;background:#f7f9fc;font-size:13px;color:#33475b}
+.chat-queue-bar{display:flex;align-items:center;gap:8px;padding:2px 8px}
+.chat-queue-toggle{min-height:28px;padding:0 2px;border:0;background:none;color:inherit;font:inherit;font-weight:600;cursor:pointer}
+.chat-queue-muted{font-weight:400;color:#5b6b7b}
+.chat-queue-bar .chat-link-button{margin-left:auto}
+.chat-queue-list{margin:0;padding:0 8px 6px;list-style:none;max-height:220px;overflow-y:auto}
+.chat-queue-item{display:flex;align-items:flex-start;gap:8px;padding:5px 0;border-top:1px solid #e6ecf2}
+.chat-queue-item[data-delivered="true"]{color:#5b6b7b}
+.chat-queue-kind{flex:none;min-width:52px;padding:1px 6px;border-radius:999px;background:#e8eef5;font-size:12px;text-align:center}
+.chat-queue-kind[data-kind="followUp"]{background:#e3edfb;color:#1d4f91}
+.chat-queue-text{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:4.5em;overflow:hidden}
+.chat-queue-actions{flex:none;display:flex;align-items:center;gap:4px}
+.chat-queue-actions .chat-icon-button{min-height:24px;padding:0 6px;font-size:12px}
+.chat-queue-edit{flex:1;display:flex;flex-direction:column;gap:4px;min-width:0}
+.chat-queue-edit textarea{width:100%;box-sizing:border-box;padding:4px 6px;border:1px solid #cdd8e3;border-radius:6px;font:inherit;resize:vertical}
+.chat-send-alt{min-height:32px;padding:0 10px;border:1px solid #cdd8e3;border-radius:16px;background:#fff;color:#33475b;font-size:12px;white-space:nowrap;cursor:pointer}
+.chat-send-alt:hover{background:#eaf1fb;border-color:#9fbbe0}
+[data-color-scheme="dark"] .chat-queue{border-color:#343a42;background:#22262b;color:#e6e9ed}
+[data-color-scheme="dark"] .chat-queue-item{border-top-color:#343a42}
+[data-color-scheme="dark"] .chat-queue-muted,[data-color-scheme="dark"] .chat-queue-item[data-delivered="true"]{color:#a9b2bc}
+[data-color-scheme="dark"] .chat-queue-kind{background:#2c3137}
+[data-color-scheme="dark"] .chat-queue-kind[data-kind="followUp"]{background:#1f3350;color:#bcd4f5}
+[data-color-scheme="dark"] .chat-send-alt{border-color:#343a42;background:#2c3137;color:#e6e9ed}

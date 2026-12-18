@@ -1,6 +1,6 @@
 import {hostname,homedir,platform} from 'node:os';
 import {z} from 'zod';
-import {Type} from '@earendil-works/pi-ai';
+import {Type} from 'typebox';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {AppError} from '@agent-os/contracts';
 import type {NativeEnvironment,NativeRole} from '@agent-os/contracts/native-agent';
@@ -75,26 +75,26 @@ export function slimTool(tool:AgentTool):AgentTool{return {...tool,parameters:Ty
  * agent.eagerTools (agentos_settings) names tools that are always loaded.
  */
 export const optionalTools:Readonly<Record<string,string>>={
- browser:'real Chrome: JavaScript or login pages, clicks, forms, screenshots',
+ browser:'real Chrome (JavaScript, logins, clicks, forms, screenshots)',
  read_pdf:'text of a PDF file',
  session_search:'search the owner\'s earlier conversations',
- chat_history:'earlier messages and files of this conversation\'s chat',
+ chat_history:'earlier chat messages and files',
  rename_conversation:'rename this conversation or its thread',
- resume_agent:'continue an interrupted or failed child agent',
- worktree:'review and merge child agents\' git worktrees',
+ resume_agent:'continue a stopped child agent',
+ worktree:'review and merge child agents\' work',
  automation_list:'list automations',
- automation_save:'create or change an automation (cron, hook, webhook)',
+ automation_save:'create or change automations',
  agentos_settings:'read or change AgentOS settings',
  agentos_upgrade:'change AgentOS itself via a working copy',
  agentos_update:'AgentOS version and updates',
- agentos_status:'AgentOS own version, generations, services, update history (read-only)',
+ agentos_status:'AgentOS version, services, update history',
  feeds:'follow RSS/Atom feeds (list, add, check, recent entries)',
  terminal:'long-lived terminals the owner can watch',
  screen_overlay:'draw circles, arrows, text bubbles on the screen the owner watches',
  remote_vm:'the owner\'s cloud VMs',
  remote_agent:'agents on the owner\'s SSH servers',
  activity:'the owner\'s computer activity summary',
- project:'projects: list, status, create, hand work to a project (assign), pause',
+ project:'list, create, assign work to, pause projects',
  project_todo:'this project\'s shared TODO board: list, add, claim, update, done, comment',
 };
 /**

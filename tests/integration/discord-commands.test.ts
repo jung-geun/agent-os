@@ -74,7 +74,7 @@ describe('Discord slash commands',()=>{
   expect(application).toBe(BOT);
   const list=body as {name:string;type:number;description:string;contexts:number[];integration_types:number[];options?:{name:string;required?:boolean;name_localizations?:Record<string,string>;choices?:{value:string}[]}[]}[];
   // `/voice on|off`, `/pairing` and `/retry` exist only in chat channels (discord-voice.ts, channel-pairing.ts, chat-retry.ts); every other command is the web's too.
-  expect(list.map(item=>item.name)).toEqual([...nativeCommands.map(item=>item.name),'voice','pairing','retry']);
+  expect(list.map(item=>item.name)).toEqual([...nativeCommands.map(item=>item.name),'voice','pairing','retry','run']);
   for(const item of list){
    expect(item).toMatchObject({type:1,contexts:[0,1],integration_types:[0]});
    expect(item.description.length).toBeLessThanOrEqual(100);
@@ -89,6 +89,9 @@ describe('Discord slash commands',()=>{
   expect(by('effort').options![0]!.choices!.map(item=>item.value)).toEqual(['auto','off','minimal','low','medium','high','xhigh']);
   expect(by('fast').options![0]!.choices!.map(item=>item.value)).toEqual(['on','off']);
   expect(by('help').options).toBeUndefined();
+  // The user's own commands and skills are ONE command (a name with ":" is not a valid Discord command name, and 100 is the ceiling).
+  expect(by('run').options).toEqual([expect.objectContaining({name:'name',required:true,type:3,name_localizations:{ko:'이름'}}),expect.objectContaining({name:'args',required:false,type:3})]);
+  expect(list.length).toBeLessThan(100);
   // A fresh identify (invalid session) brings a new READY: the same set is not sent again.
   const identifies=discord.identifies.length;
   discord.closeSocket(4009);
@@ -145,6 +148,17 @@ describe('Discord slash commands',()=>{
   discord.message('/model gpt-x');
   await until(()=>agent.submits.length===1,'submit');
   expect(agent.submits[0]!.message).toBe('/model gpt-x');
+ });
+
+ it('sends /run <name> <args> to the agent as the text "/<name> <args>" (the agent expands it), also for namespaces and skills',async()=>{
+  const id=discord.command('run',[{name:'name',value:'frontend:component'},{name:'args',value:'Button "primary"'}],{user:{id:OWNER,username:'alex',global_name:'소유자'}});
+  await until(()=>editsOf(id).length===1,'edit');
+  expect(agent.submits[0]).toMatchObject({channel:'discord',externalRef:CHANNEL,message:'/frontend:component Button "primary"',idempotencyKey:'discord:i:'+id});
+  expect(editsOf(id)[0]).toMatchObject({body:{content:'답: /frontend:component Button "primary"'}});
+  const skill=discord.command('run',[{name:'name',value:'/skill:pdf-tools'}],{user:{id:OWNER,username:'alex',global_name:'소유자'}});
+  await until(()=>editsOf(skill).length===1,'skill edit');
+  expect(agent.submits[1]).toMatchObject({message:'/skill:pdf-tools'});
+  expect(agent.sides).toHaveLength(0);
  });
 
  it('sends /model with a value to the conversation and puts the answer in the original response',async()=>{

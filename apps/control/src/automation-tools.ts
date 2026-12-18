@@ -1,5 +1,5 @@
 import type {AgentTool} from '@earendil-works/pi-agent-core';
-import {Type} from '@earendil-works/pi-ai';
+import {Type} from 'typebox';
 import {z} from 'zod';
 import {AutomationEventName,AutomationFilter,AutomationNotify,NotifyAction,ownerReviewedActions,ownerReviewedTriggers,triggerSummary,automationActionLabels,type Automation} from '@agent-os/contracts/automation';
 import {reportRouteText} from '@agent-os/contracts/report-route';

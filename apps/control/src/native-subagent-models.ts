@@ -149,7 +149,7 @@ export function entryMatches(groups:readonly Group[],entry:string,item:Candidate
 }
 
 /** The provider groups of each billing kind: a provider with a subscription and an API key is in both, each with its own models. */
-function groupsBy(connections:readonly RouterConnection[],kind:BillingOf,first:string|null){
+export function groupsBy(connections:readonly RouterConnection[],kind:BillingOf,first:string|null){
  const configured=connections.filter(item=>item.status==='configured');
  return {
   all:groupProviders(connections,{first}),

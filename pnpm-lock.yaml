@@ -213,14 +213,14 @@ importers:
         specifier: 2.16.0
         version: 2.16.0
       '@earendil-works/pi-agent-core':
-        specifier: 1.4.0
-        version: 1.4.0(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
       '@earendil-works/pi-ai':
-        specifier: 1.4.0
-        version: 1.4.0(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
       '@earendil-works/pi-coding-agent':
-        specifier: 1.4.0
-        version: 1.4.0(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(ws@8.23.2)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.2)(zod@4.6.7)
       '@fastify/rate-limit':
         specifier: 11.2.1
         version: 11.2.1
@@ -253,55 +253,55 @@ importers:
         version: 0.166.0
       '@openclaw/ai':
         specifier: 2026.10.9
-        version: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
+        version: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
       '@openclaw/amazon-bedrock-mantle-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/amazon-bedrock-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/anthropic-vertex-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/arcee-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/baseten-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/byteplus-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/cerebras-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/chutes-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/cloudflare-ai-gateway-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/cohere-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/comfy-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/deepinfra-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/deepseek-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/discord':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/featherless-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/fireworks-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/gateway-client':
         specifier: 2026.10.9
         version: 2026.10.9
@@ -310,88 +310,88 @@ importers:
         version: 2026.10.9
       '@openclaw/gmi-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/groq-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/kilocode-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/kimi-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/llama-cpp-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/longcat-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/meta-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/mistral-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/moonshot-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/novita-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/opencode-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/pixverse-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/qianfan-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/qwen-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/radius-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/slack':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/stepfun-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/synthetic-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/tencent-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/venice-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/vercel-ai-gateway-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/volcengine-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/voyage-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/vydra-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/xiaomi-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@openclaw/zai-provider':
         specifier: 2026.10.9
-        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@tanstack/react-query':
         specifier: 5.105.0
         version: 5.105.0(@types/react@19.3.0)(react@19.3.1)
       '@telnyx/openclaw-provider':
         specifier: 0.2.0
-        version: 0.2.0(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))
+        version: 0.2.0(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))
       '@xterm/addon-fit':
         specifier: 0.11.0
         version: 0.11.0
@@ -415,7 +415,7 @@ importers:
         version: 2.2.3
       openclaw:
         specifier: 2026.10.9
-        version: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+        version: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
       playwright:
         specifier: 1.64.1
         version: 1.64.1
@@ -437,6 +437,9 @@ importers:
       remark-parse:
         specifier: 11.0.0
         version: 11.0.0
+      typebox:
+        specifier: 1.3.27
+        version: 1.3.27
       unified:
         specifier: 11.0.5
         version: 11.0.5
@@ -596,8 +599,8 @@ packages:
     resolution: {integrity: sha512-e6cD5PUesauIYxV4IaOLNfEh0FnhUeIxnY4AZzmEH9PsPGpScROmrdzA0MaaCxiDVzGPtxcJW7Ku7vKU+w2p9Q==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-node@3.972.91':
-    resolution: {integrity: sha512-0j1oy7cFwsMaIpueqFGeQG0VpulcF61ucKKqZUha9rZXvRK91chmAxFfov6Q155TerBGgt1dvy9n9Y3O4HD/UQ==}
+  '@aws-sdk/credential-provider-node@3.972.82':
+    resolution: {integrity: sha512-znDkEOGXB8W3kG1LJUKP3foBZY/9qLM0eil/DxWXSp37XsdsRLQHE/d/OaCGGVgKpA6znR38h/+INk8do1FjiA==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/credential-provider-process@3.972.79':
@@ -819,38 +822,42 @@ packages:
     peerDependencies:
       '@bufbuild/protobuf': ^2.7.0
 
-  '@earendil-works/pi-agent-core@1.4.0':
-    resolution: {integrity: sha512-PoKY84SKUwnt7S5QBZaGUqfNO1kjP3KHpHUA9QpFTj4cOjaVWMYIcBPJ6FDRCdE8Zen9OSECQUd0uUfVgtSmgA==}
+  '@earendil-works/pi-agent-core@1.10.0':
+    resolution: {integrity: sha512-dxsOeeJIWmTJyWPFvQkfCZcQCLlmqcmRRNnxjzJ6RbgedqqPqs1XfxyXgKd1zllgk7oXAk54Iw6tFb+1F6GC5g==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-ai@1.4.0':
-    resolution: {integrity: sha512-hQM/C4+1w8rHYACzDDf+0vQMnEnpzIop1tptIERVgR3ZeT/hHSzBNG8PaWPgxWQjqSeKCyBZSyp8uTT6eKK1pQ==}
-    engines: {node: '>=22.19.0'}
-    hasBin: true
-
-  '@earendil-works/pi-codemode@1.4.0':
-    resolution: {integrity: sha512-23CNAXpS9DuLzPMyYuvrXVVio46x4YhffCgCqaWmF7F5H8PooqjrQvX4ucF6M0BhUd+x2tV6r1J0dv8cCME4Cg==}
-    engines: {node: '>=22.19.0'}
-
-  '@earendil-works/pi-coding-agent@1.4.0':
-    resolution: {integrity: sha512-Z41LpZ3yYHSC/UUps6Mr39UMFPwH8elhJBG9DY1P7kuzsE5qSK/6eMj2EHzO5evJRQWLbKSqUMw+4nCNtIyiQg==}
+  '@earendil-works/pi-ai@1.10.0':
+    resolution: {integrity: sha512-hLqgzg3X5kNHgNAHo38LX/er0U3nDpsoO/bWRpGu79LcHzXv95oN1kuGx3xJBBIOu4TdEWhbZ0os2Bz7DEon8g==}
     engines: {node: '>=22.19.0'}
     hasBin: true
 
-  '@earendil-works/pi-mcp@1.4.0':
-    resolution: {integrity: sha512-92aZmmGsUpHHknYuKXZHRINQfahntw5hU9If0I0ZM49GojOaFHpkl5/GF3/aatqpt7v7GjZbBfpfSygGKW+pnw==}
+  '@earendil-works/pi-codemode@1.10.0':
+    resolution: {integrity: sha512-IRnv8LrzH/6W7Eb84MZpOMZiMazBX6BrOvOeOGOoFVF09Aan7nAvv4RuFJ68PB33Jpt+GeZsdWKLqdA0ymXXBA==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-telemetry@1.4.0':
-    resolution: {integrity: sha512-MLIfowwUYIY65jSjMX82paZOrX/NTvLk6D08h+3Jq42a99RzUOewzuCR0zOlPul3D6UBfddat76VT6LvsHEs1w==}
+  '@earendil-works/pi-coding-agent@1.10.0':
+    resolution: {integrity: sha512-9300XHCA+1ZeRH8QeDhA2JVKhDhRAtyUZ5/goIzDMy0dfmNH+K4/wtLZczrSy10KyULW3c2a6E8XLmHqr6rArg==}
+    engines: {node: '>=22.19.0'}
+    hasBin: true
+
+  '@earendil-works/pi-mcp@1.10.0':
+    resolution: {integrity: sha512-GI0f3pUrA1i2wk3kVlMslHeRwc+euBygW2EiZTWrUxRdRxgVZUSy4Z8sq87YwDpzYnUd0y22Atmm9ZGvzQJyVA==}
+    engines: {node: '>=22.19.0'}
+
+  '@earendil-works/pi-schema@1.10.0':
+    resolution: {integrity: sha512-G3moKAoiX9rrv6OXdT4JFyOuzJB7rqbqWE2iYFS+gu0brg+vttdL3iitEoTqztcmPBVMHwtmCSt0fDE1f7WCBQ==}
+    engines: {node: '>=22.19.0'}
+
+  '@earendil-works/pi-telemetry@1.10.0':
+    resolution: {integrity: sha512-70R8gy/oSRns1e58w1JJQiQjOtWcUdd7+uw5JJmtwRXkPZRsQGsJsmrZVs2qzlzadUKv8eNS9H7E4odUTXIqHw==}
     engines: {node: '>=22.19.0'}
 
   '@earendil-works/pi-tui@1.0.0':
     resolution: {integrity: sha512-JsT7kXnpZA2YOtQu6RyriyxEO0eJIzPyfiH09bH+OLN5+s18HYkwaUD/tBkjhnSfMu6/50CQPRYJagzSP6HdPw==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-tui@1.4.0':
-    resolution: {integrity: sha512-4obPOjgOD7g4mGSlngIvxyujC1UPdmyI9zdVthbr8GufacFEX+Ce0+scPgHg++k2xj5+QjESM2d5TxvIuzCVmg==}
+  '@earendil-works/pi-tui@1.10.0':
+    resolution: {integrity: sha512-EGXnXCExtIJ8Zl0VjSyeFz64rJ7Zu4Myheknr53R2AsfcPOrnoKbC1NlrNFK5H92B8S9SInXbOQVCMOWcsPIdg==}
     engines: {node: '>=22.19.0'}
 
   '@esbuild/aix-ppc64@0.28.2':
@@ -1045,8 +1052,8 @@ packages:
   '@fastify/websocket@11.3.8':
     resolution: {integrity: sha512-S4FhzLUOl0RNz0/sk93TP1DX4vhObG4y9nG3RzTH2O/iyrVhJm1uSxvYbpj8EGI1pCfFOz0BUOBR9I1aOwqy3g==}
 
-  '@google/genai@2.21.0':
-    resolution: {integrity: sha512-+PDtco2/Z0ONdzCGekCoCT+O1VJS9xJQNN4XzQpXG/t3El/SWWMkCWlFRO1KmivOHPa4Q0VjUYu1HBKCZ/v33Q==}
+  '@google/genai@2.27.0':
+    resolution: {integrity: sha512-W6F9Y9d4h7cVQNa85IPCOVVP9PiUzve/ZQPBvQnBmnBJcLvxstEw+R2X/RyCH0SOe0HVDQzeKDpDUf6ZRtbmdQ==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       '@modelcontextprotocol/sdk': ^1.25.2
@@ -1054,9 +1061,9 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@google/genai@2.27.0':
-    resolution: {integrity: sha512-W6F9Y9d4h7cVQNa85IPCOVVP9PiUzve/ZQPBvQnBmnBJcLvxstEw+R2X/RyCH0SOe0HVDQzeKDpDUf6ZRtbmdQ==}
-    engines: {node: '>=20.0.0'}
+  '@google/genai@3.6.1':
+    resolution: {integrity: sha512-DQIkZkl+VoZc+RUSaJ41vRuywjQDpP0t/oUf5/ddQhNW6JsPjVULW2EgHmuJ1mrr6ACtrmUdPlqtNXF1yfKySg==}
+    engines: {node: '>=22.0.0'}
     peerDependencies:
       '@modelcontextprotocol/sdk': ^1.25.2
     peerDependenciesMeta:
@@ -2554,6 +2561,10 @@ packages:
     resolution: {integrity: sha512-5C1f5EJPk6MZcJQRmWrfv8T5Vo+9H/OIZTOJdrTAZlmQDeMdmZxMQD6IHJMkvmF253SajbDvJ8UHJy3xjj9tyA==}
     engines: {node: '>= 8'}
 
+  cross-spawn@7.1.2:
+    resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
+    engines: {node: '>= 8'}
+
   css-select@7.0.0:
     resolution: {integrity: sha512-snmjEVXy+1LnwXdxhYvTMj1d9tOh4HxkA1YmoayVBeeyR2C14Pum7fcxJIm4SswYspVy866eYNwlH6xC3/VH5g==}
     engines: {node: '>=20.19.0'}
@@ -2995,10 +3006,6 @@ packages:
     resolution: {integrity: sha512-/8Qw+iisrUdOMk+p2mjEHouMm/BBdBEN1DHh16wiTpRUZkxDG3PxexdjCvR+wvK3LWPdrEvnQbdrwpU954sPhg==}
     engines: {node: ^12.20.0 || >=14.13.1}
 
-  grok-mermaid@0.2.3:
-    resolution: {integrity: sha512-/4KopAbsjvuRP9MdPtlDjOHUmUVEohOX73JNcsWpzAtFxh+bq5+Dhb6gzvRieLDwIPQIR3/vy8V1NNTuz4Zsmg==}
-    engines: {node: '>=18'}
-
   has-symbols@1.1.0:
     resolution: {integrity: sha512-1cDNdwJ2Jaohmb3sg4OmKaMBwuC48sYni5HUw2DvsC8LjGTLK9h+eb1X6RyuOHe4hT0ULCW68iomhjUoKUqlPQ==}
     engines: {node: '>= 0.4'}
@@ -3272,6 +3279,10 @@ packages:
 
   long@5.3.2:
     resolution: {integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==}
+
+  lovely-mermaid@0.3.3:
+    resolution: {integrity: sha512-EMLJS934qwt2MLO/a5o+T/89HGbuXZPwmCpHIhHO+DVrm+y5tHlEHgpZzlC2o4yW/rFPHRFO9xSMafzqH4wH5A==}
+    engines: {node: '>=18'}
 
   lru-cache@11.5.3:
     resolution: {integrity: sha512-U4N8FgzmWxc8k1VH8Kr6lQg18U7Fjvby6wXHVRX/ZZ7IwWbRMgrRbP0Wrb5q5NVinryp4SQampHKdvtecItxUg==}
@@ -3549,8 +3560,8 @@ packages:
   once@1.4.0:
     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
 
-  openai@7.19.0:
-    resolution: {integrity: sha512-MX2s3u2L5racTO0CC/SWpCOasJQBCJrqLKXK+l82cAhdeF8mPMBEe/gxMm0ZFa2xpKpOFLRjxv5afYEZbBXmbQ==}
+  openai@7.27.0:
+    resolution: {integrity: sha512-QDo1FvnRDZn15YwGVOhT9vpyypDiLphkd/7a4mcURWf5upMoEetgA6o4DJeII+ZZkC6m6DvlilCwii3+ynDcTw==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
@@ -3573,13 +3584,14 @@ packages:
       zod:
         optional: true
 
-  openai@7.27.0:
-    resolution: {integrity: sha512-QDo1FvnRDZn15YwGVOhT9vpyypDiLphkd/7a4mcURWf5upMoEetgA6o4DJeII+ZZkC6m6DvlilCwii3+ynDcTw==}
+  openai@7.59.0:
+    resolution: {integrity: sha512-wPYKJkLPFEdNJ2tThSg4jE1Ptsv4X3u8g8LIvu0Qz/UIhsKeCzl73rl48PtQsDVrJL/ku0liXOsbyd2TsRsPJw==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
+      google-auth-library: '>=9.15.1 <12'
       undici: 8.12.2
       ws: 8.23.2
       zod: 4.6.7
@@ -3589,6 +3601,8 @@ packages:
       '@smithy/hash-node':
         optional: true
       '@smithy/signature-v4':
+        optional: true
+      google-auth-library:
         optional: true
       undici:
         optional: true
@@ -4096,6 +4110,10 @@ packages:
     resolution: {integrity: sha512-XtuDWVdqTLr3NAxm2ly9/hU6kUsJOgGh1RASzMBbsw6aWCOaQzHdW+QQDfdERjfJ2V5vL5pRPa4RetO9UfivDg==}
     engines: {node: '>=22.19.0'}
 
+  undici@8.12.4:
+    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+    engines: {node: '>=22.19.0'}
+
   unicorn-magic@0.3.0:
     resolution: {integrity: sha512-+QBBXBCvifc56fsbuxZQ6Sic3wqqc3WWaqxs58gvJrcOuN83HGTCwz3oS5phzU9LthRNE9VrJCFCLUgHeeFnfA==}
     engines: {node: '>=18'}
@@ -4386,7 +4404,7 @@ snapshots:
   '@aws-sdk/client-bedrock-runtime@3.1127.0':
     dependencies:
       '@aws-sdk/core': 3.979.0
-      '@aws-sdk/credential-provider-node': 3.972.91
+      '@aws-sdk/credential-provider-node': 3.972.82
       '@aws-sdk/eventstream-handler-node': 3.972.39
       '@aws-sdk/middleware-eventstream': 3.972.35
       '@aws-sdk/middleware-websocket': 3.972.61
@@ -4452,7 +4470,7 @@ snapshots:
       '@smithy/types': 4.19.0
       tslib: 2.8.1
 
-  '@aws-sdk/credential-provider-node@3.972.91':
+  '@aws-sdk/credential-provider-node@3.972.82':
     dependencies:
       '@aws-sdk/credential-provider-env': 3.972.79
       '@aws-sdk/credential-provider-http': 3.972.81
@@ -4717,16 +4735,16 @@ snapshots:
     dependencies:
       '@bufbuild/protobuf': 2.16.0
 
-  '@earendil-works/pi-agent-core@1.4.0(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)':
+  '@earendil-works/pi-agent-core@1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)':
     dependencies:
-      '@earendil-works/pi-ai': 1.4.0(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
-      typebox: 1.3.27
+      '@earendil-works/pi-ai': 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
+      '@earendil-works/pi-schema': 1.10.0
     transitivePeerDependencies:
-      - '@aws-sdk/credential-provider-node'
       - '@modelcontextprotocol/sdk'
       - '@smithy/hash-node'
       - '@smithy/signature-v4'
       - bufferutil
+      - google-auth-library
       - kerberos
       - supports-color
       - undici
@@ -4734,24 +4752,42 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-ai@1.4.0(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)':
+  '@earendil-works/pi-agent-core@1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.2)(zod@4.6.7)':
+    dependencies:
+      '@earendil-works/pi-ai': 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.2)(zod@4.6.7)
+      '@earendil-works/pi-schema': 1.10.0
+    transitivePeerDependencies:
+      - '@modelcontextprotocol/sdk'
+      - '@smithy/hash-node'
+      - '@smithy/signature-v4'
+      - bufferutil
+      - google-auth-library
+      - kerberos
+      - supports-color
+      - undici
+      - utf-8-validate
+      - ws
+      - zod
+
+  '@earendil-works/pi-ai@1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 0.129.0(zod@4.6.7)
       '@aws-sdk/client-bedrock-runtime': 3.1127.0
-      '@earendil-works/pi-telemetry': 1.4.0
-      '@google/genai': 2.21.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))
+      '@aws-sdk/credential-provider-node': 3.972.82
+      '@earendil-works/pi-schema': 1.10.0
+      '@earendil-works/pi-telemetry': 1.10.0
+      '@google/genai': 3.6.1(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))
       '@smithy/node-http-handler': 4.12.1
       http-proxy-agent: 9.1.0
       https-proxy-agent: 9.1.0
-      openai: 7.19.0(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
+      openai: 7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
       partial-json: 0.1.7
-      typebox: 1.3.27
     transitivePeerDependencies:
-      - '@aws-sdk/credential-provider-node'
       - '@modelcontextprotocol/sdk'
       - '@smithy/hash-node'
       - '@smithy/signature-v4'
       - bufferutil
+      - google-auth-library
       - kerberos
       - supports-color
       - undici
@@ -4759,58 +4795,88 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-codemode@1.4.0':
+  '@earendil-works/pi-ai@1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.2)(zod@4.6.7)':
+    dependencies:
+      '@anthropic-ai/sdk': 0.129.0(zod@4.6.7)
+      '@aws-sdk/client-bedrock-runtime': 3.1127.0
+      '@aws-sdk/credential-provider-node': 3.972.82
+      '@earendil-works/pi-schema': 1.10.0
+      '@earendil-works/pi-telemetry': 1.10.0
+      '@google/genai': 3.6.1(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))
+      '@smithy/node-http-handler': 4.12.1
+      http-proxy-agent: 9.1.0
+      https-proxy-agent: 9.1.0
+      openai: 7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.2)(zod@4.6.7)
+      partial-json: 0.1.7
+    transitivePeerDependencies:
+      - '@modelcontextprotocol/sdk'
+      - '@smithy/hash-node'
+      - '@smithy/signature-v4'
+      - bufferutil
+      - google-auth-library
+      - kerberos
+      - supports-color
+      - undici
+      - utf-8-validate
+      - ws
+      - zod
+
+  '@earendil-works/pi-codemode@1.10.0':
     dependencies:
       quickjs-wasi: 3.6.2
 
-  '@earendil-works/pi-coding-agent@1.4.0(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(ws@8.23.2)(zod@4.6.7)':
+  '@earendil-works/pi-coding-agent@1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.2)(zod@4.6.7)':
     dependencies:
-      '@earendil-works/pi-agent-core': 1.4.0(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
-      '@earendil-works/pi-ai': 1.4.0(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
-      '@earendil-works/pi-codemode': 1.4.0
-      '@earendil-works/pi-mcp': 1.4.0
-      '@earendil-works/pi-tui': 1.4.0
+      '@earendil-works/pi-agent-core': 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.2)(zod@4.6.7)
+      '@earendil-works/pi-ai': 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.2)(zod@4.6.7)
+      '@earendil-works/pi-codemode': 1.10.0
+      '@earendil-works/pi-mcp': 1.10.0
+      '@earendil-works/pi-schema': 1.10.0
+      '@earendil-works/pi-tui': 1.10.0
       '@silvia-odwyer/photon-node': 0.3.4
       brace-expansion: 5.0.12
       chalk: 6.0.0
-      cross-spawn: 7.1.1
+      cross-spawn: 7.1.2
       diff: 8.0.4
-      grok-mermaid: 0.2.3
       highlight.js: 10.7.3
       hosted-git-info: 9.0.3
       ignore: 7.0.8
       jiti: 2.7.0
+      lovely-mermaid: 0.3.3
       minimatch: 11.0.13
       proper-lockfile: 4.1.2
       quickjs-wasi: 3.6.2
       semver: 7.8.6
       typebox: 1.3.27
-      undici: 8.12.2
+      undici: 8.12.4
       yaml: 2.9.0
     transitivePeerDependencies:
-      - '@aws-sdk/credential-provider-node'
       - '@modelcontextprotocol/sdk'
       - '@smithy/hash-node'
       - '@smithy/signature-v4'
       - bufferutil
+      - google-auth-library
       - kerberos
       - supports-color
       - utf-8-validate
       - ws
       - zod
 
-  '@earendil-works/pi-mcp@1.4.0':
+  '@earendil-works/pi-mcp@1.10.0':
     dependencies:
-      cross-spawn: 7.1.1
+      '@earendil-works/pi-schema': 1.10.0
+      cross-spawn: 7.1.2
 
-  '@earendil-works/pi-telemetry@1.4.0': {}
+  '@earendil-works/pi-schema@1.10.0': {}
+
+  '@earendil-works/pi-telemetry@1.10.0': {}
 
   '@earendil-works/pi-tui@1.0.0':
     dependencies:
       get-east-asian-width: 1.6.0
       marked: 18.0.11
 
-  '@earendil-works/pi-tui@1.4.0':
+  '@earendil-works/pi-tui@1.10.0':
     dependencies:
       get-east-asian-width: 1.6.0
       marked: 18.0.11
@@ -4955,19 +5021,6 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@google/genai@2.21.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))':
-    dependencies:
-      google-auth-library: 10.9.1
-      p-retry: 4.6.2
-      protobufjs: 7.6.6
-      ws: 8.23.2
-    optionalDependencies:
-      '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
-    transitivePeerDependencies:
-      - bufferutil
-      - supports-color
-      - utf-8-validate
-
   '@google/genai@2.27.0(@modelcontextprotocol/sdk@1.32.0(zod@4.6.7))':
     dependencies:
       google-auth-library: 10.9.1
@@ -4982,6 +5035,19 @@ snapshots:
       - utf-8-validate
 
   '@google/genai@2.27.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))':
+    dependencies:
+      google-auth-library: 10.9.1
+      p-retry: 4.6.2
+      protobufjs: 7.6.6
+      ws: 8.23.2
+    optionalDependencies:
+      '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
+    transitivePeerDependencies:
+      - bufferutil
+      - supports-color
+      - utf-8-validate
+
+  '@google/genai@3.6.1(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))':
     dependencies:
       google-auth-library: 10.9.1
       p-retry: 4.6.2
@@ -5241,12 +5307,12 @@ snapshots:
   '@openai/codex@0.166.0-win32-x64':
     optional: true
 
-  '@openclaw/ai@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.0(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)':
+  '@openclaw/ai@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@modelcontextprotocol/sdk@1.32.0(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 0.131.0(zod@4.6.7)
       '@google/genai': 2.27.0(@modelcontextprotocol/sdk@1.32.0(zod@4.6.7))
       '@mistralai/mistralai': 2.7.0
-      openai: 7.27.0(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
+      openai: 7.27.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
       partial-json: 0.1.7
       typebox: 1.3.34
     transitivePeerDependencies:
@@ -5265,12 +5331,12 @@ snapshots:
       - ws
       - zod
 
-  '@openclaw/ai@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)':
+  '@openclaw/ai@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 0.131.0(zod@4.6.7)
       '@google/genai': 2.27.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))
       '@mistralai/mistralai': 2.7.0
-      openai: 7.27.0(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
+      openai: 7.27.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
       partial-json: 0.1.7
       typebox: 1.3.34
     transitivePeerDependencies:
@@ -5289,69 +5355,69 @@ snapshots:
       - ws
       - zod
 
-  '@openclaw/amazon-bedrock-mantle-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/amazon-bedrock-mantle-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/amazon-bedrock-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/amazon-bedrock-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/anthropic-vertex-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/anthropic-vertex-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/arcee-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/arcee-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/baseten-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/baseten-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/byteplus-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/byteplus-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/cerebras-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/cerebras-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/chutes-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/chutes-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/cloudflare-ai-gateway-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/cloudflare-ai-gateway-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/cohere-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/cohere-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/comfy-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/comfy-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/deepinfra-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/deepinfra-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/deepseek-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/deepseek-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/discord@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/discord@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/featherless-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/featherless-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/fireworks-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/fireworks-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
   '@openclaw/fs-safe-darwin-arm64@0.26.0':
     optional: true
@@ -5410,115 +5476,115 @@ snapshots:
     dependencies:
       typebox: 1.3.34
 
-  '@openclaw/gmi-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/gmi-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/groq-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/groq-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/kilocode-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/kilocode-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/kimi-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/kimi-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/llama-cpp-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/llama-cpp-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     dependencies:
       '@openclaw/fs-safe': 0.26.0
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/longcat-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/longcat-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/meta-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/meta-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/mistral-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/mistral-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/moonshot-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/moonshot-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/novita-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/novita-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/opencode-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/opencode-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/pixverse-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/pixverse-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
   '@openclaw/proxyline@0.4.0(undici@8.12.2)':
     dependencies:
       undici: 8.12.2
 
-  '@openclaw/qianfan-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/qianfan-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/qwen-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/qwen-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/radius-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/radius-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/slack@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/slack@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/stepfun-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/stepfun-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/synthetic-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/synthetic-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/tencent-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/tencent-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/venice-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/venice-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/vercel-ai-gateway-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/vercel-ai-gateway-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/volcengine-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/volcengine-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/voyage-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/voyage-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/vydra-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/vydra-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/xiaomi-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/xiaomi-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
-  '@openclaw/zai-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@openclaw/zai-provider@2026.10.9(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     optionalDependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
   '@opentelemetry/semantic-conventions@1.44.0': {}
 
@@ -5653,9 +5719,9 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
 
-  '@telnyx/openclaw-provider@0.2.0(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5))':
+  '@telnyx/openclaw-provider@0.2.0(openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5))':
     dependencies:
-      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)
+      openclaw: 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)
 
   '@tokenizer/inflate@0.4.1':
     dependencies:
@@ -6053,6 +6119,12 @@ snapshots:
   croner@10.0.1: {}
 
   cross-spawn@7.1.1:
+    dependencies:
+      path-key: 3.1.1
+      shebang-command: 2.0.0
+      which: 2.0.2
+
+  cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -6526,8 +6598,6 @@ snapshots:
       - encoding
       - supports-color
 
-  grok-mermaid@0.2.3: {}
-
   has-symbols@1.1.0: {}
 
   hasown@2.0.4:
@@ -6782,6 +6852,8 @@ snapshots:
       p-locate: 4.1.0
 
   long@5.3.2: {}
+
+  lovely-mermaid@0.3.3: {}
 
   lru-cache@11.5.3: {}
 
@@ -7041,23 +7113,33 @@ snapshots:
     dependencies:
       wrappy: 1.0.2
 
-  openai@7.19.0(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7):
+  openai@7.27.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7):
     optionalDependencies:
-      '@aws-sdk/credential-provider-node': 3.972.91
+      '@aws-sdk/credential-provider-node': 3.972.82
       '@smithy/signature-v4': 5.7.5
       undici: 8.12.2
       ws: 8.23.2
       zod: 4.6.7
 
-  openai@7.27.0(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7):
+  openai@7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7):
     optionalDependencies:
-      '@aws-sdk/credential-provider-node': 3.972.91
+      '@aws-sdk/credential-provider-node': 3.972.82
       '@smithy/signature-v4': 5.7.5
+      google-auth-library: 10.9.1
       undici: 8.12.2
       ws: 8.23.2
       zod: 4.6.7
 
-  openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5):
+  openai@7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.2)(zod@4.6.7):
+    optionalDependencies:
+      '@aws-sdk/credential-provider-node': 3.972.82
+      '@smithy/signature-v4': 5.7.5
+      google-auth-library: 10.9.1
+      undici: 8.12.4
+      ws: 8.23.2
+      zod: 4.6.7
+
+  openclaw@2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5):
     dependencies:
       '@agentclientprotocol/sdk': 1.7.0(zod@4.6.7)
       '@anthropic-ai/sdk': 0.131.0(zod@4.6.7)
@@ -7074,7 +7156,7 @@ snapshots:
       '@mistralai/mistralai': 2.7.0
       '@modelcontextprotocol/sdk': 1.32.0(zod@4.6.7)
       '@mozilla/readability': 0.6.0
-      '@openclaw/ai': 2026.10.9(@aws-sdk/credential-provider-node@3.972.91)(@modelcontextprotocol/sdk@1.32.0(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
+      '@openclaw/ai': 2026.10.9(@aws-sdk/credential-provider-node@3.972.82)(@modelcontextprotocol/sdk@1.32.0(zod@4.6.7))(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
       '@openclaw/fs-safe': 0.26.0
       '@openclaw/proxyline': 0.4.0(undici@8.12.2)
       '@silvia-odwyer/photon-node': 0.3.4
@@ -7107,7 +7189,7 @@ snapshots:
       minimatch: 11.0.13
       node-edge-tts: 1.2.10
       npm: 12.2.0
-      openai: 7.27.0(@aws-sdk/credential-provider-node@3.972.91)(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
+      openai: 7.27.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(undici@8.12.2)(ws@8.23.2)(zod@4.6.7)
       p-limit: 7.3.3
       p-map: 7.0.8
       partial-json: 0.1.7
@@ -7712,6 +7794,8 @@ snapshots:
   undici-types@8.9.0: {}
 
   undici@8.12.2: {}
+
+  undici@8.12.4: {}
 
   unicorn-magic@0.3.0: {}
 

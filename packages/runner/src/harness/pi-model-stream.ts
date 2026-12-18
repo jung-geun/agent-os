@@ -10,6 +10,15 @@ const inputContent=z.array(z.discriminatedUnion('type',[text,image]));
 const tool=z.object({type:z.literal('toolCall'),id:z.string(),name:z.string(),arguments:z.record(z.string(),z.json()),thoughtSignature:z.string().optional(),async:z.literal(true).optional(),executionMode:z.enum(['sequential','parallel']).optional()});
 const replay=z.object({v:z.literal(1),type:z.string(),id:z.string().optional(),data:z.string(),encryptedContent:z.string().max(8*1024*1024).nullable().optional(),compactedWindow:z.object({state:z.literal('ready'),output:z.string().max(8*1024*1024)}).strict().optional(),replayIndex:z.number().int().nonnegative().optional(),provider:z.string(),api:z.string(),model:z.string(),baseUrlHash:z.string().optional(),sessionHash:z.string().optional(),authProfileHash:z.string().optional()});
 export const HostAssistant=z.object({role:z.literal('assistant'),content:z.array(z.discriminatedUnion('type',[text,thinking,tool])),api:z.string(),provider:z.string(),model:z.string(),responseModel:z.string().optional(),responseId:z.string().optional(),providerReplay:replay.optional(),turnId:z.string().optional(),usage:z.object({input:count,output:count,cacheRead:count,cacheWrite:count,cacheWrite1h:count.optional(),totalTokens:count,cost:z.object({input:count,output:count,cacheRead:count,cacheWrite:count,total:count})}),stopReason:z.enum(['stop','length','toolUse','error','aborted']),endTurn:z.boolean().optional(),errorMessage:z.string().optional(),errorCode:z.string().optional(),timestamp:z.number().finite()});
+/**
+ * The text of a stream whose answer names another model than the one selected: the fixed English words (kept for logs and tests),
+ * both identities (model ids and api names, never content), and what the owner does about it.
+ */
+export function identityMismatchText(selected:{id:string;provider:string;api:string},supplied:{model:string;provider:string;api:string}):string{
+ const clip=(value:string)=>value.replace(/[^\w.:/@+-]/g,'').slice(0,80);
+ const differs=[selected.id!==supplied.model?'모델 '+clip(selected.id)+' → '+clip(supplied.model):'',selected.provider!==supplied.provider?'공급자 '+clip(selected.provider)+' → '+clip(supplied.provider):'',selected.api!==supplied.api?'API '+clip(selected.api)+' → '+clip(supplied.api):''].filter(Boolean).join(', ');
+ return 'Host stream differs from the selected model specification ('+differs+') — 선택한 모델과 공급자가 실제로 답한 모델이 다릅니다. AI 프로바이더(/model-connections)에서 그 연결의 "모델 목록 갱신"을 누르고, 채팅에서 모델을 다시 고른 뒤 새 대화로 시작하세요.';
+}
 const HostMessage=z.discriminatedUnion('role',[
  z.object({role:z.literal('user'),content:z.union([z.string(),inputContent]),timestamp:count}),
  HostAssistant,
@@ -41,7 +50,7 @@ export function createHostPiStream(model:Model<string>,transcript:TranscriptCont
     const event=hostEvent.parse(raw);
     if(event.type==='start'){if(started)throw new AppError('operation_uncertain','Provider restarted an active model stream',503);started=true;}else if(!started&&event.type!=='error')throw new AppError('operation_uncertain','Provider emitted an update before stream start',503);
     const supplied='partial'in event?event.partial:event.type==='done'?event.message:event.type==='error'?event.error:undefined;
-    if(supplied){if(supplied.model!==model.id||supplied.provider!==model.provider||supplied.api!==model.api)throw new AppError('runtime_identity_mismatch','Host stream differs from the selected model specification',409);latest=supplied;}
+    if(supplied){if(supplied.model!==model.id||supplied.provider!==model.provider||supplied.api!==model.api)throw new AppError('runtime_identity_mismatch',identityMismatchText(model,supplied),409);latest=supplied;}
     if(event.type==='done'||event.type==='error'){
      if(event.reason!==(event.type==='done'?event.message.stopReason:event.error.stopReason))throw new AppError('operation_uncertain','Provider terminal reason differs from its assistant message',503);
      if(event.type==='error'&&['PROVIDER_POST_DISPATCH_AMBIGUITY','PROVIDER_FAILURE_WITH_OUTPUT'].includes(event.error.errorCode??''))throw new AppError('operation_uncertain','Provider outcome is ambiguous; model request will not be replayed',503);

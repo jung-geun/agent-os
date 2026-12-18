@@ -60,10 +60,21 @@ describe('native agent owner routes',()=>{
  it('rejects an unauthenticated caller on every route without touching the agent',async()=>{
   signedIn=false;
   const session='3f1a7a52-0f3b-4f43-8f1d-6b2f0e6f9a11';
-  for(const [method,path,body] of [['GET','/api/native-agent'],['PUT','/api/native-agent/config',{}],['GET','/api/native-agent/sessions'],['POST','/api/native-agent/sessions',{}],['GET','/api/native-agent/sessions/'+session],['POST','/api/native-agent/sessions/'+session+'/messages',{}],['POST','/api/native-agent/runs/'+session+'/cancel',{}],['GET','/api/native-agent/sessions/'+session+'/events'],['GET','/api/native-agent/sessions/'+session+'/export?format=md']] as const){
+  for(const [method,path,body] of [['GET','/api/native-agent/sessions/'+session+'/queue'],['DELETE','/api/native-agent/sessions/'+session+'/queue',{}],['PUT','/api/native-agent/sessions/'+session+'/queue/order',{order:[]}],['PUT','/api/native-agent/sessions/'+session+'/queue/'+session,{message:'x'}],['DELETE','/api/native-agent/sessions/'+session+'/queue/'+session,{}],['GET','/api/native-agent'],['PUT','/api/native-agent/config',{}],['GET','/api/native-agent/sessions'],['POST','/api/native-agent/sessions',{}],['GET','/api/native-agent/sessions/'+session],['POST','/api/native-agent/sessions/'+session+'/messages',{}],['POST','/api/native-agent/runs/'+session+'/cancel',{}],['GET','/api/native-agent/sessions/'+session+'/events'],['GET','/api/native-agent/sessions/'+session+'/export?format=md']] as const){
    expect((await call(method,path,body)).status,method+' '+path).toBe(401);
   }
   expect((await service.listSessions()).items).toHaveLength(0);
+ });
+
+ it('serves the conversation queue: list, edit and cancel over HTTP; a delivered message is refused',async()=>{
+  await call('PUT','/api/native-agent/config',{enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
+  const id=String((await call('POST','/api/native-agent/sessions',{title:'큐'})).json.id);
+  const empty=await call('GET','/api/native-agent/sessions/'+id+'/queue');
+  expect(empty).toMatchObject({status:200,json:{sessionId:id,defaultMode:'steer',running:false,items:[]}});
+  expect((await call('DELETE','/api/native-agent/sessions/'+id+'/queue/steer:1',{})).json).toMatchObject({error:{code:'already_delivered'}});
+  expect((await call('PUT','/api/native-agent/sessions/'+id+'/queue/not-a-run',{message:'x'})).status).toBe(422);
+  expect((await call('DELETE','/api/native-agent/sessions/'+id+'/queue',{})).json).toMatchObject({cancelled:0,queue:{items:[]}});
+  expect((await call('PUT','/api/native-agent/sessions/'+id+'/queue/order',{order:['3f1a7a52-0f3b-4f43-8f1d-6b2f0e6f9a11']})).json).toMatchObject({error:{code:'queue_changed'}});
  });
 
  it('configures, runs a message and replays then resumes its event stream without gaps',async()=>{

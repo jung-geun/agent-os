@@ -1803,7 +1803,7 @@ export class DiscordChannelService {
   if(called!==null){await refuse(called);return;}
   const voiced=!parsed&&this.options.voice&&interaction.data.name==='voice'?await voiceCommand(this.options.voice,channelId,message):null;
   if(voiced!==null){const call=this.calls?.describe(guildId);await refuse(call?voiced+'\n'+call:voiced);return;}
-  if(!parsed){await refuse('알 수 없는 명령입니다: '+clip(message,100));return;}
+  if(!parsed&&interaction.data.name!=='run'){await refuse('알 수 없는 명령입니다: '+clip(message,100));return;}
   const applicationId=interaction.application_id??this.#applicationId??connection.session?.botId;
   const webhook=async(path:string,body:Record<string,unknown>,method?:'PATCH')=>{
    const response=await this.#rest(connection,`/webhooks/${applicationId}/${interaction.token}${path}`,body,signal,method);
@@ -1817,7 +1817,7 @@ export class DiscordChannelService {
    for(const content of chunks.slice(1))await webhook('',{content,allowed_mentions:{parse:[]},...ephemeral?{flags:64}:{}});
   };
   // `/resume` without a value: the earlier sessions as a select menu, shown only to the asker.
-  if(parsed.name==='resume'&&!parsed.args&&this.agent.resumeChoices&&this.agent.switchSession){
+  if(parsed?.name==='resume'&&!parsed.args&&this.agent.resumeChoices&&this.agent.switchSession){
    await callback({type:5,data:{flags:64}});
    try{
     const menu=resumeMenu(await this.agent.resumeChoices({channel:'discord',externalRef:ref}));
@@ -1829,7 +1829,7 @@ export class DiscordChannelService {
    }
    return;
   }
-  const side=isSideCommand(parsed)&&this.agent.side;
+  const side=parsed&&isSideCommand(parsed)&&this.agent.side;
   await callback({type:5,...side?{data:{flags:64}}:{}});
   if(side){
    try{
@@ -2669,7 +2669,8 @@ export class DiscordChannelService {
   if(!main.terminal||main.state!==result.state){main.state=result.state;main.tools.clear();main.pending='';}
   const failure=(state:string,error:string|null)=>{
    const prefix=`에이전트 실행 ${state==='cancelled'?'취소':state==='interrupted'?'중단':'실패'}`;
-   return (error?`${prefix}: ${redact(error)}`:`${prefix}.`).slice(0,500);
+   // 900: room for the line naming the failed connection and where to fix it (connection-failure-hint.ts).
+   return (error?`${prefix}: ${redact(error)}`:`${prefix}.`).slice(0,900);
   };
   const finish=async(message:LiveMessage,head:string,text:string,channel:string)=>{
    const chunks=[...replyChunks(redact(text))],first=chunks[0]??'',joined=head?head+'\n\n'+first:first;

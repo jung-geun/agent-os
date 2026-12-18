@@ -868,7 +868,8 @@ export class ChatCore {
 
 function failure(state:NativeRunState,error:string|null,redact:(value:string)=>string){
  const prefix='에이전트 실행 '+(state==='cancelled'?'취소':state==='interrupted'?'중단':'실패');
- return (error?prefix+': '+redact(error):prefix+'.').slice(0,500);
+ // 900: room for the line naming the failed connection and where to fix it (connection-failure-hint.ts).
+ return (error?prefix+': '+redact(error):prefix+'.').slice(0,900);
 }
 
 /** Reads a response body up to `max` bytes; null when it is bigger. */

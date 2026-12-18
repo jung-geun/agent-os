@@ -45,6 +45,8 @@ export const telegramCommands=[
  {command:'model',description:'이 대화의 모델을 보거나 바꿉니다'},
  {command:'usage',description:'컨텍스트와 남은 사용량을 봅니다'},
  {command:'settings',description:'AgentOS 설정을 봅니다 (읽기 전용)'},
+ {command:'later',description:'작업이 끝난 뒤 새 턴으로 보냅니다 (/later 내용 · 줄 앞 >> 도 같음)'},
+ {command:'queue',description:'대기 중인 메시지를 보거나 취소합니다 (clear · cancel 번호)'},
  {command:'stop',description:'진행 중인 작업을 멈춥니다'},
  {command:'retry',description:'처리하지 못한 메시지를 다시 처리합니다 (메시지 id: 그 메시지)'},
 ] as const;

@@ -1,5 +1,6 @@
 import type {AgentTool} from '@earendil-works/pi-agent-core';
-import {Type,type ImageContent,type TextContent} from '@earendil-works/pi-ai';
+import {Type} from 'typebox';
+import {type ImageContent,type TextContent} from '@earendil-works/pi-ai';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {isNativeImage,type NativeAttachment,type NativeOrigin,type NativeRole} from '@agent-os/contracts/native-agent';

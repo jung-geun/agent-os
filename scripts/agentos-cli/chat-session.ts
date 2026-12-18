@@ -1,5 +1,5 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {nativeTerminalStates,type NativeSessionSummary} from '@agent-os/contracts/native-agent';
+import {nativeTerminalStates,parseQueuePrefix,type NativeQueueMode,type NativeSessionSummary} from '@agent-os/contracts/native-agent';
 import {activeRun,applyEvent,chatFromDetail,emptyChat,needsSnapshot,notePrompt,type ChatModel} from './chat-model.ts';
 import {ControlError,type ControlClient} from './client.ts';
 
@@ -9,7 +9,7 @@ import {ControlError,type ControlClient} from './client.ts';
  * (/new, /resume [메모], /stop; other slash commands Control answers on the side, e.g. /help, /usage, /model).
  */
 
-export type ChatCommandResult={kind:'sent';runId:string;steered:boolean}|{kind:'info';text:string}|{kind:'new';sessionId:string}|{kind:'stopped';runId:string|null};
+export type ChatCommandResult={kind:'sent';runId:string;steered:boolean;followUp?:boolean}|{kind:'info';text:string}|{kind:'new';sessionId:string}|{kind:'stopped';runId:string|null};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The session `agentos chat` uses when none is named: the newest console conversation, else none (a new one is made). */
@@ -70,7 +70,7 @@ export class ChatSession {
  async close(){this.abort.abort();await this.streaming?.catch(()=>undefined);}
 
  /** Sends what the owner typed: a chat command or a message to the agent. */
- async input(text:string):Promise<ChatCommandResult>{
+ async input(text:string,mode?:NativeQueueMode):Promise<ChatCommandResult>{
   const trimmed=text.trim();
   if(!trimmed)return {kind:'info',text:''};
   const [name,...rest]=trimmed.split(/\s+/),args=rest.join(' ');
@@ -89,10 +89,16 @@ export class ChatSession {
    try{const answer=await this.client.side(trimmed,this.sessionId);return {kind:'info',text:answer.text};}
    catch(error){if(!(error instanceof ControlError)||error.status!==422)throw error;/* not a side command: it goes to the agent */}
   }
-  const accepted=await this.client.send(this.sessionId,trimmed);
-  notePrompt(this.model,accepted.runId,trimmed,Boolean(accepted.steered));
+  const accepted=await this.client.send(this.sessionId,trimmed,undefined,mode);
+  // A prefix (>>, /later, /now) chose the delivery; Control keeps the message without it.
+  const prefixed=parseQueuePrefix(trimmed),shown=prefixed.mode&&prefixed.text.trim()?prefixed.text.trim():trimmed;
+  notePrompt(this.model,accepted.runId,shown,Boolean(accepted.steered));
   this.onChange();
-  return {kind:'sent',runId:accepted.runId,steered:Boolean(accepted.steered)};
+  return {kind:'sent',runId:accepted.runId,steered:Boolean(accepted.steered),...accepted.followUp?{followUp:true}:{}};
+ }
+ /** The delivery a message sent now would get by default (agent.queueMode), for Alt+Enter's "the other way". */
+ async defaultQueueMode():Promise<NativeQueueMode>{
+  try{return (await this.client.queue(this.sessionId)).defaultMode;}catch{return 'steer';}
  }
  /** Resolves when `runId` (or, for a steered message, the run it joined) has finished. */
  async waitFor(runId:string,timeoutMs=60*60_000):Promise<string>{

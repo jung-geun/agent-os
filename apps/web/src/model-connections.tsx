@@ -6,8 +6,10 @@ import {api} from './api.ts';
 import {ErrorNotice,type AgentDetail} from './agent-ui.tsx';
 import {MacWindow} from './mac-app/index.ts';
 import {apiKeyRouteFor,resetIn,subscriptionKinds,windowName,type QuotaUsage,type QuotaWindow} from './subscription-plans.ts';
-import {ClaudeSignIn,ConnectionFlow,featuredRank,providerDisplayName,verificationLabel,type Provider} from './provider-connect-parts.tsx';
-import {AddProviderFlow} from './provider-add-flow.tsx';
+import {ClaudeSignIn,ConnectionFlow,SecureLink,featuredRank,providerDisplayName,verificationLabel,type Provider} from './provider-connect-parts.tsx';
+import {AddProviderFlow,type AddRequest} from './provider-add-flow.tsx';
+import {connectionBadge,connectionFix,connectionKindOf,providerGuide,type ConnectionCheckResult,type FixAction} from '@agent-os/contracts/model-connection-guide';
+import {CheckResultView,FixPanel,StateBadge,activityLine} from './connection-guide-parts.tsx';
 import {SecretInput,SecretStatus} from './secret-input.tsx';
 import './model-connections.css';
 
@@ -19,7 +21,7 @@ export type ModelSpec=NonNullable<AgentProfile['modelSpec']>;
 export interface ConnectionIssue {code:string;message:string;modelId?:string}
 /** Set while a recent request found the connection (or `models` on it) broken: runs use other accounts or models until `until`. */
 export interface ConnectionHealth {state:'quarantined';code:string;reason:string;since:string;until:string;models?:string[]}
-export interface ModelConnection {id:string;providerId:string;label:string;methodId:string;status:'configured'|'disconnected';verification:'unverified'|'discovered'|'inference_succeeded';createdAt:string;verifiedAt?:string;plan?:ConnectionPlan;account?:ConnectionAccount;/** The SecretRef kind the stored key points to (env/file/keychain/op); absent for a literal key. */secretRef?:string;models:ModelSpec[];health?:ConnectionHealth;issues?:ConnectionIssue[]}
+export interface ModelConnection {id:string;providerId:string;label:string;methodId:string;status:'configured'|'disconnected';verification:'unverified'|'discovered'|'inference_succeeded';createdAt:string;verifiedAt?:string;plan?:ConnectionPlan;account?:ConnectionAccount;/** The SecretRef kind the stored key points to (env/file/keychain/op); absent for a literal key. */secretRef?:string;models:ModelSpec[];health?:ConnectionHealth;issues?:ConnectionIssue[];/** The last request that worked and the last that failed (any failure, quota and billing too); in memory since Control started. */activity?:{lastOkAt?:string;lastFailure?:{at:string;code:string;reason:string}}}
 const clockKst=(iso:string)=>new Date(iso).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'});
 /** What is wrong with a connection, line by line, for its card: the quarantine and every isolated issue (at most 6). */
 export function connectionProblems(connection:Pick<ModelConnection,'health'|'issues'>):string[]{
@@ -62,10 +64,10 @@ function CredentialImportForm({providers,connections,disabled,onBusy}:{providers
 }
 /** A subscription connection draws on the account's plan limits; an API key is billed per use; a local endpoint (no-auth) is the owner's own server. */
 function connectionKind(connection:ModelConnection,providers:Provider[]|undefined):'subscription'|'api'|'local'|'other'{
- if(connection.plan)return 'subscription';
- if(connection.methodId==='no-auth')return 'local';
- const kind=connection.methodId.startsWith('import-')?connection.methodId.slice(7):providers?.find(item=>item.id===connection.providerId)?.authMethods.find(method=>method.id===connection.methodId)?.kind;
- return kind==='api_key'?'api':subscriptionKinds.includes(kind??'')?'subscription':'other';
+ const methodKind=connection.methodId.startsWith('import-')?undefined:providers?.find(item=>item.id===connection.providerId)?.authMethods.find(method=>method.id===connection.methodId)?.kind;
+ // Shared with chats, Discord and `agentos connect` (model-connection-guide.ts); a method kind outside the three is "other".
+ const kind=connectionKindOf({methodId:connection.methodId,methodKind,plan:connection.plan});
+ return methodKind&&!subscriptionKinds.includes(methodKind)&&methodKind!=='api_key'&&connection.methodId!=='no-auth'&&!connection.plan?'other':kind;
 }
 /** Who the provider says the credential belongs to, without guessing from the connection's own name. */
 function accountSummary(connection:ModelConnection,kind:string):{primary:string;secondary?:string}{
@@ -88,7 +90,7 @@ function QuotaBar({name,window,now}:{name:string;window:QuotaWindow;now:number})
  </div>;
 }
 function ConnectionQuota({connection,kind,busy,onCheck}:{connection:ModelConnection;kind:string;busy:boolean;onCheck:()=>void}){
- if(kind==='api')return <p className="muted provider-quota-note">사용한 만큼 과금됩니다. 잔액과 한도는 프로바이더 콘솔에서 확인하세요.</p>;
+ if(kind==='api'){const billing=providerGuide(connection.providerId)?.apiKey?.billingUrl;return <p className="muted provider-quota-note">사용한 만큼 과금됩니다(구독과 별개). 잔액과 한도는 프로바이더 콘솔에서 확인하세요.{billing&&<> <SecureLink url={billing} label="결제·크레딧 페이지"/></>}</p>;}
  if(kind==='local')return <p className="muted provider-quota-note">로컬 서버라 공급자 한도가 없습니다.</p>;
  // Claude and ChatGPT sign-ins report quota windows; other subscriptions have no quota endpoint AgentOS can read.
  if(kind!=='subscription'||!['anthropic','openai'].includes(connection.providerId))return <p className="muted provider-quota-note">이 프로바이더는 남은 한도 조회를 지원하지 않습니다.</p>;
@@ -99,18 +101,31 @@ function ConnectionQuota({connection,kind,busy,onCheck}:{connection:ModelConnect
   <div className="provider-quota-foot">{usage&&<small>{new Date(usage.checkedAt).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} 기준</small>}<button type="button" className="secondary" disabled={busy||connection.status!=='configured'} onClick={onCheck} title={connection.providerId==='anthropic'?'최소 요청 1회를 보내 현재 한도를 읽습니다':'프로바이더에서 현재 한도를 읽습니다'}>{usage?'새로고침':'사용량 확인'}</button></div>
  </div>;
 }
-function ConnectionCard({connection,providers,sameAccount,busy,onAction,onRename,onImport,onNotice}:{connection:ModelConnection;providers:Provider[]|undefined;sameAccount:number;busy:boolean;onAction:(connection:ModelConnection,action:'connect'|'discover'|'disconnect'|'inspect'|'usage')=>void;onRename:(name:string)=>Promise<void>;onImport:()=>void;onNotice:(text:string)=>void}){
- const [signingIn,setSigningIn]=useState(false),[renaming,setRenaming]=useState<string>();
+function ConnectionCard({connection,providers,sameAccount,busy,onAction,onRename,onImport,onNotice,onAddSubscription,onCheck}:{connection:ModelConnection;providers:Provider[]|undefined;sameAccount:number;busy:boolean;onAction:(connection:ModelConnection,action:'connect'|'discover'|'disconnect'|'inspect'|'usage')=>void;onRename:(name:string)=>Promise<void>;onImport:()=>void;onNotice:(text:string)=>void;onAddSubscription:(providerId:string)=>void;onCheck:(connection:ModelConnection,inference:boolean)=>Promise<ConnectionCheckResult|undefined>}){
+ const [signingIn,setSigningIn]=useState(false),[renaming,setRenaming]=useState<string>(),[check,setCheck]=useState<ConnectionCheckResult>();
  const kind=connectionKind(connection,providers),account=accountSummary(connection,kind),configured=connection.status==='configured';
  const catalogProvider=providers?.find(item=>item.id===connection.providerId),providerName=catalogProvider?providerDisplayName(catalogProvider):connection.providerId;
  const problems=connectionProblems(connection);
- const state=!configured?{label:connection.issues?.length?'읽을 수 없음':'연결 해제됨',tone:'off'}:connection.health&&!connection.health.models?{label:'문제 있음',tone:'warn'}:connection.account?.state==='rejected'?{label:'다시 로그인 필요',tone:'warn'}:{label:'연결됨',tone:'ok'};
+ const badge=connectionBadge(connection,kind);
+ const state={tone:badge==='ok'?'ok':badge==='off'||badge==='unknown'?'off':'warn'};
+ // The newest problem decides the fix shown on the card: the quarantine, else a failure newer than the last success, else a refused sign-in.
+ const failure=connection.activity?.lastFailure,okAt=connection.activity?.lastOkAt;
+ const fixCode=!configured?undefined:connection.health?.code??(failure&&(!okAt||Date.parse(failure.at)>Date.parse(okAt))&&connectionFix(failure.code,{kind}).badge!=='error'?failure.code:undefined)??(connection.account?.state==='rejected'||connection.account?.state==='expired'?'provider_reauthentication_required':undefined);
+ const last=activityLine(connection.activity,kind);
  // Only a Claude subscription can be signed in again here; signing in over an API key would move its agents onto subscription billing.
  const claude=connection.providerId==='anthropic'&&kind!=='api';
+ async function runCheck(inference:boolean){setCheck(undefined);const result=await onCheck(connection,inference);if(result)setCheck(result);}
+ /** A fix button: sign in again (Claude in place, others through the provider's flow), a new key, the model list, the check, or a subscription to add. */
+ function fix(action:FixAction){
+  if(action==='relogin'||action==='new_key'){if(claude&&action==='relogin')setSigningIn(true);else if(connection.methodId.startsWith('import-'))onImport();else onAction(connection,'connect');}
+  else if(action==='refresh_models')onAction(connection,'discover');
+  else if(action==='add_subscription')onAddSubscription(connection.providerId);
+  else if(action==='test'||action==='retry'||action==='check_server')void runCheck(true);
+ }
  return <li className="provider-card" data-state={state.tone}>
   <div className="provider-card-head">
    <div><h4>{providerName}</h4>{connection.label!==providerName&&<small>{connection.label}</small>}</div>
-   <div className="provider-badges"><span className="provider-badge">{kind==='api'?'API 키':kind==='subscription'?'구독':kind==='local'?'로컬':'기타 인증'}</span><span className="provider-state" data-tone={state.tone}>{state.label}</span></div>
+   <div className="provider-badges"><span className="provider-badge">{kind==='api'?'API 키':kind==='subscription'?'구독':kind==='local'?'로컬':'기타 인증'}</span><StateBadge badge={!configured&&connection.issues?.length?'error':badge}/></div>
   </div>
   <dl className="provider-facts">
    <div><dt>계정</dt><dd>{account.primary}{account.secondary&&<small>{account.secondary}</small>}</dd></div>
@@ -118,9 +133,13 @@ function ConnectionCard({connection,providers,sameAccount,busy,onAction,onRename
    <div><dt>남은 한도</dt><dd><ConnectionQuota connection={connection} kind={kind} busy={busy} onCheck={()=>onAction(connection,'usage')}/></dd></div>
   </dl>
   {sameAccount>1&&<p className="muted">같은 계정의 연결이 {sameAccount}개 있습니다.</p>}
+  {last&&<p className="muted provider-activity">{last}</p>}
   {Boolean(problems.length)&&<ul className="provider-problems" role="status" aria-label="연결 문제">{problems.map((line,index)=><li key={index}>{line}</li>)}</ul>}
+  {fixCode&&!check&&!signingIn&&<FixPanel code={fixCode} providerId={connection.providerId} kind={kind} busy={busy} onAction={fix}/>}
+  {check&&<CheckResultView result={check} providerId={connection.providerId} kind={kind} busy={busy} onAction={fix}/>}
   {signingIn?<ClaudeSignIn label="Claude 로그인" hint="" connectionId={connection.id} autoStart busy={busy} onCancel={()=>setSigningIn(false)} onConnected={label=>{setSigningIn(false);onNotice('Claude 구독을 연결했습니다: '+label);}}/>:<div className="agent-inline provider-actions">
    {claude?<button type="button" disabled={busy} onClick={()=>setSigningIn(true)}>{connection.plan?.known?'다시 로그인':'Claude 계정으로 로그인'}</button>:connection.methodId.startsWith('import-')?<button type="button" disabled={busy} onClick={onImport}>인증 파일로 다시 연결</button>:<button type="button" disabled={busy} onClick={()=>onAction(connection,'connect')}>다시 연결</button>}
+   <button type="button" className="secondary" disabled={busy||!configured} onClick={()=>void runCheck(true)} title="모델 목록을 묻고 짧은 질문 하나를 보내 실제로 답이 오는지 확인합니다">연결 시험</button>
    <button type="button" className="secondary" disabled={busy||!configured} onClick={()=>onAction(connection,'disconnect')}>연결 해제</button>
   </div>}
   <details className="provider-more"><summary>상세 · 모델 {connection.models.length}개</summary>
@@ -192,6 +211,7 @@ export function ModelConnectionsSettings() {
  const flowPanel=useRef<HTMLDivElement>(null),advancedPanel=useRef<HTMLDetailsElement>(null);
  const [flowSecret,setFlowSecret]=useState<string>(),[flowId,setFlowId]=useState(''),[flowPending,setFlowPending]=useState(false),[requestBusy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [params]=useSearchParams();
+ const [addRequest,setAddRequest]=useState<AddRequest>(),addPanel=useRef<HTMLHeadingElement>(null);
  useEffect(()=>{if(flowId)requestAnimationFrame(()=>flowPanel.current?.scrollIntoView({behavior:'smooth',block:'nearest'}));},[flowId]);
  const busy=requestBusy||flowPending;
  async function run(operation:()=>Promise<unknown>){setBusy(true);setError('');setNotice('');try{await operation();await cache.invalidateQueries({queryKey:['model-connections']});}catch(reason){setError(reason instanceof Error?reason.message:'프로바이더 연결 실패');}finally{setBusy(false);}}
@@ -201,18 +221,25 @@ export function ModelConnectionsSettings() {
  }
  async function connectionAction(connection:ModelConnection,action:'connect'|'discover'|'disconnect'|'inspect'|'usage'){if(busy)return;await run(async()=>{const result=await api<{flowId?:string}>('/api/model-connections/'+connection.id+'/'+action,action==='connect'?{providerId:connection.providerId,methodId:connection.methodId}:{});if(result.flowId){setFlowPending(true);setFlowId(result.flowId);}else if(action==='discover')setNotice('모델 목록을 갱신했습니다.');else if(action==='disconnect')setNotice('연결을 해제했습니다.');});}
  const flowDone=()=>{setFlowPending(false);setFlowSecret(undefined);void cache.invalidateQueries({queryKey:['model-connections']});};
+ async function checkConnection(connection:ModelConnection,inference:boolean):Promise<ConnectionCheckResult|undefined>{
+  if(busy)return undefined;
+  let result:ConnectionCheckResult|undefined;
+  await run(async()=>{result=await api<ConnectionCheckResult>('/api/model-connections/'+connection.id+'/check',{inference});});
+  return result;
+ }
+ const addSubscription=(providerId:string)=>{setAddRequest(current=>({providerId,kind:'subscription',nonce:(current?.nonce??0)+1}));requestAnimationFrame(()=>addPanel.current?.scrollIntoView({behavior:'smooth',block:'start'}));};
  const openAdvanced=()=>{if(advancedPanel.current){advancedPanel.current.open=true;requestAnimationFrame(()=>document.getElementById('credential-import')?.scrollIntoView({behavior:'smooth'}));}};
  const items=connections.data?.items??[],configured=items.filter(item=>item.status==='configured'),disconnected=items.filter(item=>item.status!=='configured');
- const card=(connection:ModelConnection)=>{const organization=connection.account?.organizationId;return <ConnectionCard key={connection.id} connection={connection} providers={catalog.data?.items} busy={busy} sameAccount={organization?configured.filter(item=>item.account?.organizationId===organization).length:0} onAction={(target,action)=>void connectionAction(target,action)} onRename={name=>run(()=>api('/api/model-connections/'+connection.id+'/rename',{name}))} onImport={openAdvanced} onNotice={setNotice}/>;};
+ const card=(connection:ModelConnection)=>{const organization=connection.account?.organizationId;return <ConnectionCard key={connection.id} connection={connection} providers={catalog.data?.items} busy={busy} sameAccount={organization?configured.filter(item=>item.account?.organizationId===organization).length:0} onAction={(target,action)=>void connectionAction(target,action)} onRename={name=>run(()=>api('/api/model-connections/'+connection.id+'/rename',{name}))} onImport={openAdvanced} onNotice={setNotice} onAddSubscription={addSubscription} onCheck={checkConnection}/>;};
  return <section id="model-connections" className="providers" aria-labelledby="connections-heading">
   <h2 id="connections-heading">AI 프로바이더</h2>
-  <p className="muted">구독 로그인, API 키, 로컬 모델 서버로 연결하세요. 프로바이더마다 계정을 여러 개 연결할 수 있고, 에이전트는 여기 연결된 계정의 모델을 사용합니다.</p>
+  <p className="muted">에이전트가 쓸 AI 모델 계정을 연결하는 곳입니다. 처음이라면 아래 <strong>프로바이더 추가</strong>에서 ① 연결 방식 → ② 프로바이더 → ③ 안내대로 로그인·키 입력 → ④ 연결 시험 → ⑤ 기본 모델 지정 순서로 따라 하세요. 프로바이더마다 계정을 여러 개 연결할 수 있습니다. 터미널에서는 <code>agentos connect</code>, 전체 점검은 <code>agentos connect --check</code>.</p>
   <ErrorNotice error={error||catalog.error||connections.error}/>{notice&&<p role="status" className="provider-notice">{notice}</p>}
   <h3>연결된 계정</h3>
-  {connections.isPending?<p role="status">연결 확인 중…</p>:!configured.length?<p className="muted provider-empty">연결된 프로바이더가 없습니다. 아래 프로바이더 추가에서 계정을 연결하세요.</p>:<ul className="provider-list">{configured.map(card)}</ul>}
+  {connections.isPending?<p role="status">연결 확인 중…</p>:!configured.length?<p className="muted provider-empty">아직 연결된 모델 계정이 없어 에이전트가 답할 수 없습니다. 아래 <strong>프로바이더 추가</strong>의 ① 연결 방식부터 고르세요. ChatGPT·Claude 구독이 있다면 "구독 로그인"이 추가 요금 없이 가장 간단합니다.</p>:<ul className="provider-list">{configured.map(card)}</ul>}
   {Boolean(disconnected.length)&&<details className="provider-disconnected"><summary>해제된 연결 {disconnected.length}개</summary><ul className="provider-list">{disconnected.map(card)}</ul></details>}
-  <h3>프로바이더 추가</h3>
-  <AddProviderFlow providers={catalog.data?.items} disabled={busy} initialProviderId={params.get('provider')??undefined} initialKind={params.get('mode')==='api'?'api_key':undefined} onNotice={setNotice}/>
+  <h3 ref={addPanel}>프로바이더 추가</h3>
+  <AddProviderFlow providers={catalog.data?.items} disabled={busy} initialProviderId={params.get('provider')??undefined} initialKind={params.get('mode')==='api'?'api_key':params.get('mode')==='subscription'?'subscription':params.get('mode')==='local'?'local':undefined} request={addRequest} onNotice={setNotice}/>
   {flowId&&<div ref={flowPanel}><ConnectionFlow key={flowId} id={flowId} initialSecret={flowSecret} onComplete={flowDone}/></div>}
   <details ref={advancedPanel} className="provider-advanced"><summary>고급: 클라우드·로컬 프로바이더, 인증 파일 가져오기</summary>
    <h3>클라우드 · 로컬 프로바이더</h3>

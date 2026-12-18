@@ -32,7 +32,12 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  // The conversation's tool permission mode (native-permission-mode.ts), and the owner's default for a conversation not created yet.
  app.put('/api/native-agent/sessions/:id/permission-mode',async request=>{await owner(request,true);return agent.setSessionPermissionMode(Id.parse(request.params).id,request.body);});
  app.get('/api/native-agent/sessions/:id/permission-mode',async request=>{await owner(request);const {id}=Id.parse(request.params);await agent.getSession(id);return agent.permissionMode(id);});
+ // User-defined commands, prompt templates and skills for the input box's "/" list (custom-commands.ts); read-only.
+ app.get('/api/native-agent/commands',async request=>{await owner(request);return agent.customCommands();});
  app.get('/api/native-agent/permission-mode',async request=>{await owner(request);return {mode:await agent.defaultPermissionMode(),own:false};});
+ // Saved presets (model + effort + permission mode; native-model-roles.ts), applied like /preset.
+ app.put('/api/native-agent/sessions/:id/preset',async request=>{await owner(request,true);return agent.applyPreset(Id.parse(request.params).id,z.object({name:z.string()}).parse(request.body).name);});
+ app.get('/api/native-agent/presets',async request=>{await owner(request);return agent.getPresets();});
  // Tool permission rules (tool-permission-store.ts): the owner's "항상 허용 / 항상 거절" list, edited in the console and by the CLI.
  const RuleId=z.object({id:z.string().regex(/^tr-[0-9a-f]{10}$/)});
  const rulesView=async()=>{await safety.ready();return {rules:await agent.toolRules.list(),readOnlyCommands:safety.state().readOnlyCommands};};
@@ -98,6 +103,13 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  // The agent chat's 대시보드: what each run is doing, today's endings, questions waiting, newest errors, per channel (native-dashboard.ts).
  const dashboard=new NativeDashboardService({db:agent.db});
  app.get('/api/native-agent/dashboard',async request=>{await owner(request);return dashboard.read(request.query??{});});
+ // The conversation's message queue (native-queue-mode.ts): waiting messages to cancel, edit or reorder before they start. The owner's alone.
+ const QueueItem=z.object({id:z.uuid(),item:z.string().min(1).max(80)});
+ app.get('/api/native-agent/sessions/:id/queue',async request=>{await owner(request);return agent.queue(Id.parse(request.params).id);});
+ app.put('/api/native-agent/sessions/:id/queue/order',async request=>{await owner(request,true);return agent.reorderQueue(Id.parse(request.params).id,request.body);});
+ app.put('/api/native-agent/sessions/:id/queue/:item',async request=>{await owner(request,true);const {id,item}=QueueItem.parse(request.params);return agent.editQueued(id,item,request.body);});
+ app.delete('/api/native-agent/sessions/:id/queue/:item',async request=>{await owner(request,true);const {id,item}=QueueItem.parse(request.params);return agent.cancelQueued(id,item);});
+ app.delete('/api/native-agent/sessions/:id/queue',async request=>{await owner(request,true);return agent.clearQueue(Id.parse(request.params).id);});
  app.post('/api/native-agent/runs/:id/cancel',async request=>{await owner(request,true);return agent.cancel(Id.parse(request.params).id);});
  // "이어서 진행": continues a conversation or a sub-agent (its sub-session) whose newest run ended without finishing (native-resume.ts).
  app.post('/api/native-agent/sessions/:id/resume',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});

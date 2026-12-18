@@ -43,7 +43,10 @@ agentos setup --vault "$HOME/agentos-vault"   # configure (vault = the folder us
 agentos up                                   # start → register the owner in the web console at http://127.0.0.1:4310
 agentos service install                      # (optional) start automatically at login
 agentos doctor                               # check
+agentos connect                              # connect a first model account (guided)
 ```
+
+Model accounts: see [docs/model-connections.md](docs/model-connections.md) (Korean) or the web console's **AI 프로바이더** screen.
 
 **Update**: run the install command again to fetch the new version, then `agentos update --version <version>` (or `install.sh --update`). With a bundle file you already downloaded:
 `agentos update --bundle agentos-<version>-<platform>.tar.gz`. Roll back with `agentos update --rollback`.
@@ -89,6 +92,7 @@ pnpm agent-os install-cli   # creates the ~/.local/bin/agentos link
 | `agentos settings` | List, read and change settings |
 | `agentos up` / `down` | Start and stop the service |
 | `agentos restart [--graceful] [--no-resume]` | Restart everything now, even while agents work: their work (sub-agents included) is recorded and continues automatically after the restart (`--graceful` waits for it to finish, [docs/restart.md](docs/restart.md)) |
+| `agentos connect` / `agentos connect --check` | Guided model account connection / diagnose every connection |
 | `agentos upgrade status` | Show the upgrade history |
 
 ## Common operation commands

@@ -43,7 +43,10 @@ agentos setup --vault "$HOME/agentos-vault"   # 設定(vault = ナレッジの�
 agentos up                                   # 起動 → Web コンソール http://127.0.0.1:4310 でオーナーを登録
 agentos service install                      # (任意) ログイン時に自動起動
 agentos doctor                               # 診断
+agentos connect                              # 最初のモデルアカウント接続(ガイド付き)
 ```
+
+モデルアカウントの接続手順とよくあるエラー: [docs/model-connections.md](docs/model-connections.md)(韓国語)
 
 **アップデート**: インストールコマンドをもう一度実行して新しいバージョンを取得し、`agentos update --version <version>`(または `install.sh --update`)を実行します。ダウンロード済みのバンドルファイルを使う場合は
 `agentos update --bundle agentos-<version>-<platform>.tar.gz`。元に戻すには `agentos update --rollback`。
@@ -89,6 +92,7 @@ pnpm agent-os install-cli   # ~/.local/bin/agentos のリンクを作成
 | `agentos settings` | 設定の一覧・参照・変更 |
 | `agentos up` / `down` | サービスの起動・停止 |
 | `agentos restart [--graceful] [--no-resume]` | 実行中の作業があってもすぐ全体を再起動し、作業(サブエージェント含む)は再起動後に自動で続行 (`--graceful` は終了を待つ、[docs/restart.md](docs/restart.md)) |
+| `agentos connect` / `agentos connect --check` | モデルアカウント接続ガイド / 全接続の診断 |
 | `agentos upgrade status` | アップグレード履歴の確認 |
 
 ## よく使う運用コマンド

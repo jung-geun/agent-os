@@ -54,6 +54,7 @@ export const helpText=[
  '점검: ↑↓ 항목 · Enter 또는 f 고치기(설명을 보고 확인한 뒤 실행) · a 안전한 고치기 모두 · p 문제만 보기 · r 다시 점검',
  '채팅: Enter 보내기 · Ctrl+J/Shift+Enter 줄바꿈 · PgUp/PgDn 기록 스크롤 · Ctrl+T 생각 보기 · Ctrl+O 대화 고르기',
  '      /new 새 대화 · /resume [메모] 이어서 · /stop 멈추기 · /help 명령 목록 · 질문이 오면 ↑↓ 선택, Space 표시, Enter 답하기',
+ '      작업 중: Enter 기본 방식(설정 agent.queueMode) · Alt+Enter 다른 방식 · 줄 앞 >> 또는 /later 끝난 뒤 · /now 지금 · /queue 대기 목록 (clear, cancel <번호>)',
  '설정: ↑↓ 항목 · Enter 값 바꾸기 (검증은 Control이 함, 위험한 값은 "확인" 입력 필요) · r 새로고침',
  '로그: ←→ 로그 고르기 · ↑↓/PgUp/PgDn 스크롤 · End 맨 아래(따라가기) · e 오류 요약 · f 따라가기 켜기/끄기',
 ];

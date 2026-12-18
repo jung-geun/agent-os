@@ -45,19 +45,19 @@ const loopbackPeers=['127.0.0.1','::1','::ffff:127.0.0.1'];
 const Id=z.object({id:z.uuid()});
 const Key=z.object({key:z.string().trim().min(1).max(120)});
 const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
-const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200)}).strict();
+const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200),queueMode:z.enum(['steer','followUp']).optional()}).strict();
 
 export interface CliRouteDeps {
  /** Generation mode: also accept the token another generation wrote to the file since this one started. */
  sharedToken?:boolean;
- agent:Pick<NativeAgentService,'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'>;
+ agent:Pick<NativeAgentService,'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'>;
  settings:Pick<AgentOSSettings,'entries'|'ownerSet'|'history'>;
  discord?:Pick<DiscordChannelService,'status'>|undefined;
  upgrade?:Pick<UpgradeService,'list'>|undefined;
  releases?:Pick<ReleaseWatcher,'status'>|undefined;
  /** Release-bundle installs: <home>/update/state.json (the version installed and the last `agentos update` result). */
  packageUpdate?:()=>Promise<{current:string|null;last:{at:string;from:string|null;to:string|null;outcome:string;error:string|null}|null}|null>;
- models?:Pick<ModelConnectionService,'connections'>|undefined;
+ models?:Pick<ModelConnectionService,'connections'|'catalog'|'check'>|undefined;
  store:{set(name:string,value:string):Promise<void>;get?(name:string):Promise<string|undefined>};
  controlPort:number;
  /** `agentos project` (scripts/agentos-cli/project.ts): the projects and their TODO boards, as the owner. */
@@ -116,6 +116,10 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  app.post('/api/cli/sessions/:id/messages',async(request,reply)=>{local(request);const body=Message.parse(request.body);return reply.code(202).send(await deps.agent.submit(Id.parse(request.params).id,body,{kind:'owner'}));});
  app.post('/api/cli/sessions/:id/resume',async(request,reply)=>{local(request);return reply.code(202).send(await deps.agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});
  app.post('/api/cli/side',async request=>{local(request);return deps.agent.sideCommand(request.body);});
+ // The conversation's waiting messages (agentos chat: /queue): listed, one or all cancelled before they start.
+ app.get('/api/cli/sessions/:id/queue',async request=>{local(request);return deps.agent.queue(Id.parse(request.params).id);});
+ app.delete('/api/cli/sessions/:id/queue/:item',async request=>{local(request);const {id,item}=z.object({id:z.uuid(),item:z.string().min(1).max(80)}).parse(request.params);return deps.agent.cancelQueued(id,item);});
+ app.delete('/api/cli/sessions/:id/queue',async request=>{local(request);return deps.agent.clearQueue(Id.parse(request.params).id);});
  app.post('/api/cli/runs/:id/cancel',async request=>{local(request);return deps.agent.cancel(Id.parse(request.params).id);});
  // The same replay-then-live stream as the web chat's /api/native-agent/sessions/:id/events (native-agent-routes.ts).
  app.get('/api/cli/sessions/:id/events',async(request,reply)=>{
@@ -168,6 +172,17 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  // `agentos project list|todo …`: the same service calls as the web 프로젝트 app, as the owner (history: "소유자 (CLI)").
  const projectsOf=()=>{if(!deps.projects)throw new AppError('service_unavailable','이 Control에는 프로젝트 기능이 없습니다.',503);return deps.projects;};
  const ProjectRef=z.object({id:z.string().trim().min(1).max(80)}),TodoRef=z.object({id:z.string().trim().min(1).max(80),todo:z.string().trim().min(1).max(80)});
+ // `agentos connect` (scripts/agentos-cli/connect-guide.ts): every connection with its kind (from the catalog's sign-in method), and the live check.
+ app.get('/api/cli/model-connections',async request=>{
+  local(request);if(!deps.models)throw new AppError('service_unavailable','모델 연결 서비스가 없습니다.',503);
+  const [list,catalog]=await Promise.all([deps.models.connections(),deps.models.catalog().catch(()=>({items:[]}))]);
+  const kinds=new Map(catalog.items.flatMap(provider=>provider.authMethods.map(method=>[provider.id+'\n'+method.id,method.kind] as const)));
+  return {items:list.items.map(item=>({...item,...kinds.get(item.providerId+'\n'+item.methodId)?{methodKind:kinds.get(item.providerId+'\n'+item.methodId)}:{}}))};
+ });
+ app.post('/api/cli/model-connections/:id/check',async request=>{
+  local(request);if(!deps.models)throw new AppError('service_unavailable','모델 연결 서비스가 없습니다.',503);
+  return deps.models.check(Id.parse(request.params).id,{assertCurrent:async()=>{}},request.body??{});
+ });
  app.get('/api/cli/projects',async request=>{local(request);return projectsOf().list();});
  app.get('/api/cli/projects/:id/todos',async request=>{local(request);return projectsOf().todos.list(ProjectRef.parse(request.params).id,z.object({filter:ProjectTodoFilter.optional()}).parse(request.query??{}).filter??'open');});
  app.post('/api/cli/projects/:id/todos',async(request,reply)=>{local(request);return reply.code(201).send(await projectsOf().todos.ownerAdd(ProjectRef.parse(request.params).id,request.body,'소유자 (CLI)'));});

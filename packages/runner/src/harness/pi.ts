@@ -1,5 +1,6 @@
 import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
-import { Type, createModels, createProvider, type ImageContent, type JsonValue, type Model, type ProviderAuth, type TextContent } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
+import { createModels, createProvider, type ImageContent, type JsonValue, type Model, type ProviderAuth, type TextContent } from '@earendil-works/pi-ai';
 import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
@@ -54,7 +55,9 @@ export class PiDriver implements HarnessDriver {
    if(endpoint.provider!==context.profile.provider||endpoint.model.id!==context.profile.model)throw new AppError('model_unavailable','Qualified endpoint does not contain the selected provider/model',422);
    const url=new URL(endpoint.baseUrl);
    if(url.protocol!=='https:'||url.username||url.password||url.hash)throw new AppError('model_unavailable','Custom model endpoint must be an owner-qualified HTTPS URL',422);
-   const model:Model<'openai-completions'>={id:endpoint.model.id,name:endpoint.model.name??endpoint.model.id,api:'openai-completions',provider:endpoint.provider,baseUrl:endpoint.baseUrl,input:['text'],reasoning:endpoint.model.reasoning,contextWindow:endpoint.model.contextWindow,maxTokens:endpoint.model.maxTokens,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
+   const model:Model<'openai-completions'>={id:endpoint.model.id,name:endpoint.model.name??endpoint.model.id,api:'openai-completions',provider:endpoint.provider,baseUrl:endpoint.baseUrl,input:['text'],reasoning:endpoint.model.reasoning,contextWindow:endpoint.model.contextWindow,maxTokens:endpoint.model.maxTokens,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},
+    // pi-ai 1.5.1 stopped sending `tools: []` once the history has tool calls; keep the 1.4.0 request shape for these owner endpoints.
+    compat:{requiresToolsWithToolHistory:true}};
    const auth:ProviderAuth={apiKey:{name:'OpenShell-mediated endpoint',resolve:async({credential})=>credential?.key?{auth:{apiKey:credential.key},source:'OpenShell placeholder'}:undefined}};
    models.setProvider(createProvider({id:endpoint.provider,baseUrl:endpoint.baseUrl,auth,models:[model],api:openAICompletionsApi()}));
   }

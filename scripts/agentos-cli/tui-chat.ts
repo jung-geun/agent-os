@@ -1,4 +1,4 @@
-import type {NativeQuestion} from '@agent-os/contracts/native-agent';
+import type {NativeQuestion,NativeQueueMode} from '@agent-os/contracts/native-agent';
 import {activeRun,answerText,pendingQuestion,renderChat} from './chat-model.ts';
 import {ChatSession,defaultSession} from './chat-session.ts';
 import {clip} from './text.ts';
@@ -80,14 +80,16 @@ export class ChatScreen implements Screen {
   if(key!==this.questionKey){this.questionKey=key;this.questionSelected=0;this.marked=new Set();}
   return question;
  }
- private async submit(text:string){
+ private async submit(text:string,other=false){
   const session=this.session;
   if(!session||this.sending||!text.trim())return;
   if(text.trim()==='/sessions'){this.editor=emptyEditor();await this.pick();return;}
   this.sending=true;this.editor=emptyEditor();this.scroll=0;this.ctx.notify('보내는 중…','accent');
   try{
-   const result=await session.input(text);
-   if(result.kind==='sent')this.ctx.notify(result.steered?'진행 중인 작업에 메시지를 더했습니다.':'');
+   // Alt+Enter while a run works: the other delivery than agent.queueMode (끝난 뒤 보내기 ↔ 지금 끼어들기).
+   const mode:NativeQueueMode|undefined=other?((await session.defaultQueueMode())==='steer'?'followUp':'steer'):undefined;
+   const result=await session.input(text,mode);
+   if(result.kind==='sent')this.ctx.notify(result.steered?'진행 중인 작업에 메시지를 더했습니다.':result.followUp?'지금 작업이 끝나면 보냅니다. /queue 로 대기 목록을 보고 /queue cancel <번호> 로 취소합니다.':'');
    else if(result.kind==='info'){this.ctx.notify('');if(result.text)await this.ctx.modal.message({title:'응답',body:result.text.split('\n')});}
    else if(result.kind==='new')await this.switchTo(result.sessionId);
    else this.ctx.notify(result.runId?'작업을 멈추도록 요청했습니다.':'진행 중인 작업이 없습니다.');
@@ -118,7 +120,7 @@ export class ChatScreen implements Screen {
     panel.push(index===this.questionSelected?paint('inverse',line):line);
    });
    panel.push(paint('muted',clip(question.options?.length?'↑↓ 고르기'+(question.kind==='multi'?' · Space 표시':'')+' · Enter 답하기 · 직접 입력해도 됩니다':'답을 입력하고 Enter',width)));
-  }else if(run)panel.push(paint('accent','⏳ '+(run.state==='queued'?'대기 중':'작업 중')+'… (/stop 으로 멈추기)'));
+  }else if(run)panel.push(paint('accent','⏳ '+(run.state==='queued'?'대기 중':'작업 중')+'… (/stop 멈추기 · Alt+Enter 다른 방식으로 보내기 · >> 끝난 뒤 · /queue 대기 목록)'));
   const conversationHeight=Math.max(1,height-1-panel.length-1-input.length);
   const conversation=renderChat(model,{width,showThinking:this.showThinking,paint});
   this.scroll=Math.max(0,Math.min(this.scroll,Math.max(0,conversation.length-conversationHeight)));
@@ -148,6 +150,8 @@ export class ChatScreen implements Screen {
    if(key.name==='char'&&/^[1-8]$/.test(key.text??'')&&Number(key.text)<=options.length){this.questionSelected=Number(key.text)-1;if(question.kind==='multi'){const label=options[this.questionSelected]!.label;if(this.marked.has(label))this.marked.delete(label);else this.marked.add(label);}return true;}
   }
   if(key.name==='char'&&key.text==='?'&&!this.editor.text){void this.ctx.modal.message({title:'도움말',body:helpText});return true;}
+  // Alt+Enter while the conversation works: send the other way (끝난 뒤 ↔ 지금); otherwise it adds a line, as before.
+  if(key.name==='newline'&&key.alt&&this.editor.text.trim()&&this.session&&activeRun(this.session.model)){void this.submit(this.editor.text,true);return true;}
   if(key.name==='enter'){
    if(question){const answer=questionAnswer(question,this.questionSelected,this.marked,this.editor.text);if(answer){void this.submit(answer);return true;}}
    void this.submit(this.editor.text);

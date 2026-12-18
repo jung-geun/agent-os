@@ -124,7 +124,9 @@ export function notePrompt(model:ChatModel,runId:string,prompt:string,steered:bo
 export const needsSnapshot=(model:ChatModel)=>model.runs.some(run=>run.role==='main'&&run.parentRunId===null&&run.prompt==='');
 /** The main run still working (queued or running), if any. */
 export function activeRun(model:ChatModel):ChatRun|null{
- return [...model.runs].reverse().find(run=>run.parentRunId===null&&!nativeTerminalStates.includes(run.state))??null;
+ // The working one first: follow-ups ("끝난 뒤 보내기") wait as queued runs after it, and /stop means the work in progress.
+ const open=[...model.runs].reverse().filter(run=>run.parentRunId===null&&!nativeTerminalStates.includes(run.state));
+ return open.find(run=>run.state==='running')??open[0]??null;
 }
 /** The newest todo list of the newest main run that wrote one. */
 export function latestTodos(model:ChatModel):{todos:NativeTodo[];stopped:boolean}|null{

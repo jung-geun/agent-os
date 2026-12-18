@@ -1,5 +1,6 @@
 import type {AgentTool} from '@earendil-works/pi-agent-core';
-import {Type,validateToolArguments,type TextContent} from '@earendil-works/pi-ai';
+import {Type} from 'typebox';
+import {validateToolArguments,type TextContent} from '@earendil-works/pi-ai';
 import type {CallToolResult,Tool} from '@modelcontextprotocol/sdk/types.js';
 import {mcpLimits,mcpToolAllowed,mcpToolName,mcpToolPolicy,type McpServerStored} from '@agent-os/contracts/mcp-servers';
 import {errorText,type CachedTools,type McpRuntime} from './mcp-runtime.ts';

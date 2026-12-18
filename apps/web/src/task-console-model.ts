@@ -38,6 +38,8 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  // A question asked without waiting, and a background tool call (native-async.ts): read leniently when the tree is built.
  z.object({type:z.literal('run.question'),payload:z.record(z.string(),z.unknown())}),
  z.object({type:z.literal('run.job'),payload:z.record(z.string(),z.unknown())}),
+ // A waiting message edited or the queue reordered (native-queue-mode.ts): an edit's `text` replaces the queued run's prompt.
+ z.object({type:z.literal('run.queue_changed'),payload:z.object({action:z.string(),text:z.string().optional().catch(undefined)})}),
  z.object({type:z.literal('run.finished'),payload:z.object({
   state:NativeRunState.refine(state=>nativeTerminalStates.includes(state)),
   errorCode:z.string().optional(),errorMessage:z.string().optional(),totalTokens:count,turns:count,
@@ -100,6 +102,8 @@ function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
   case 'run.started':return {...run,state:'running',model:event.payload.model??run.model,startedAt:event.at};
   case 'message.final':return {...run,finalText:event.payload.text};
   case 'run.usage':return {...run,totalTokens:event.payload.totalTokens,turns:event.payload.turns};
+  // A waiting message edited (here, in another window or the CLI) shows its new text.
+  case 'run.queue_changed':return event.payload.action==='edited'&&event.payload.text!==undefined&&run.state==='queued'?{...run,prompt:event.payload.text}:run;
   case 'run.finished':{
    const {state,errorCode=null,errorMessage=null,totalTokens,turns}=event.payload;
    return {...run,state,errorCode,errorMessage,totalTokens,turns,finishedAt:event.at};

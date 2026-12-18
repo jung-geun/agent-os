@@ -17,6 +17,7 @@ const Connections=z.object({items:z.array(z.looseObject({
 }))});
 type Connection=z.infer<typeof Connections>['items'][number];
 type Group=ProviderGroup<Connection>;
+type Presets=Record<string,{model?:string;effort?:NativeEffort;permissionMode?:string}>;
 
 /** 45200 → "45.2k", 1000000 → "1M". */
 export function formatTokens(value:number):string{
@@ -96,6 +97,8 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  // The picker's step: null lists the providers, a provider key lists that provider's models. `open` follows the popover.
  const [step,setStep]=useState<string|null>(null),[open,setOpen]=useState(false),cameFrom=useRef<string|null>(null);
  const connections=useQuery({queryKey:['native-agent','connections'],queryFn:async()=>Connections.parse(await api('/api/model-connections')),retry:false,refetchOnWindowFocus:false});
+ const presetsQuery=useQuery({queryKey:['native-agent','presets'],queryFn:async()=>await api('/api/native-agent/presets') as Presets,retry:false,refetchOnWindowFocus:false});
+ const presets=presetsQuery.data??{};
  const config=status?.config,all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
  const groups=groupProviders(ready,{first:providerOf(all,config?.connectionId)});
  const own=session?.connectionId&&session.model?{connectionId:session.connectionId,model:session.model}:null;
@@ -207,6 +210,11 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
       <span>{group.name}<small> · {accounts>1?'계정 '+accounts+'개 · ':''}모델 {group.models.length}개</small></span>
       {inUse?<b>사용 중</b>:group.key===defaultKey&&session?<small>기본</small>:null}
       <i aria-hidden="true">›</i>
+     </button></li>;
+    })}</ul>}
+    {session&&Object.keys(presets).length>0&&<ul className="chat-model-providers" aria-label="프리셋">{Object.entries(presets).map(([name,preset]:[string,any])=>{
+     return <li key={name}><button type="button" disabled={saving} onClick={()=>void save('/api/native-agent/sessions/'+encodeURIComponent(session.sessionId)+'/preset',{name})}>
+      <span>{name}<small> · {preset.model??'모델 유지'}{preset.effort?' · '+effortWords[preset.effort as NativeEffort]:''}{preset.permissionMode?' · '+preset.permissionMode:''}</small></span>
      </button></li>;
     })}</ul>}
    </>}

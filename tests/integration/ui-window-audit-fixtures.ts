@@ -438,6 +438,12 @@ const routes:[RegExp,Handler][]=[
  [new RegExp('^/api/native-agent/sessions/'+uuid(801)+'$'),()=>longDetail],
  [/^\/api\/native-agent\/sessions\/[^/]+$/,()=>({session:(({role:_role,lastState:_state,preview:_preview,...rest})=>rest)(nativeSessions[0]!),runs:nativeRuns,events:nativeEvents,lastSeq:40,truncated:false})],
  [/^\/api\/native-agent\/sessions\/[^/]+\/context$/,()=>nativeContext],
+ // The waiting messages above the composer (agent-chat-queue.tsx): one already steered in, two to send after the run ends.
+ [/^\/api\/native-agent\/sessions\/[^/]+\/queue$/,()=>({sessionId:uuid(800),defaultMode:'steer',running:true,items:[
+  {id:'steer:41',runId:uuid(820),kind:'steered',delivered:true,text:'롤백 스크립트는 dry-run으로만 확인해 줘',sender:null,at:new Date(Date.UTC(2026,11,10,9,5)).toISOString(),position:null,resumed:false},
+  {id:uuid(870),runId:uuid(870),kind:'followUp',delivered:false,text:'끝나면 릴리스 노트 초안을 팀 채널에 올릴 수 있게 짧게 요약해 줘',sender:null,at:new Date(Date.UTC(2026,11,10,9,6)).toISOString(),position:0,resumed:false},
+  {id:uuid(871),runId:uuid(871),kind:'queued',delivered:false,text:'통합 테스트 실패 로그도 같이 정리해 줘',sender:'release-bot',at:new Date(Date.UTC(2026,11,10,9,7)).toISOString(),position:1,resumed:false},
+ ]})],
  // The composer's voice menu ("음성으로 답하기") and the voice call (read when a call starts).
  [/^\/api\/native-agent\/sessions\/[^/]+\/voice$/,()=>({enabled:false,backend:'openai'})],
  [/^\/api\/native-agent\/voice\/live$/,()=>({settings:{engine:'pipeline',openaiModel:'gpt-realtime-2.1',openaiVoice:'marin',geminiModel:'gemini-2.5-flash-native-audio-latest',geminiVoice:'Kore',pipelineTts:'auto',pipelineVoice:'',vadSensitivity:'medium',pushToTalk:false,language:''},engines:{pipeline:{ok:true},'realtime-openai':{ok:false,reason:'OpenAI API 키 연결이 필요합니다.'},'realtime-gemini':{ok:false,reason:'Gemini API 키 연결이 필요합니다.'},'gpt-live':{ok:false,reason:'OpenAI API 키 연결이 필요합니다.'}},pipeline:{stt:['openai'],tts:'openai'},voices:{openai:['marin'],gemini:['Kore'],gptLive:['marin','noeul'],pipeline:['alloy']},mintsLeft:6})],
@@ -598,6 +604,43 @@ const vaultImportSkipped=async(page:Page)=>{
  await page.locator('.vault-upload-report').waitFor({timeout:15000});
  await page.waitForTimeout(300);
 };
+// ---- 처음 사용자 연결 안내 (connection-guide-parts.tsx): the wizard's steps and the connection cards with an error and its fix. ----
+const guideModels=[modelSpec('gpt-5.1-mini','GPT-5.1 mini','openai','openai-responses',400000),modelSpec('gpt-5.1','GPT-5.1','openai','openai-responses',400000)];
+const guideProviders={version:'2026.12.1',items:[...modelProviders.items,
+ {id:'openai',label:'OpenAI',chat:true,envVars:['OPENAI_API_KEY'],authMethods:[{id:'oauth',label:'ChatGPT',kind:'oauth'},{id:'device-code',label:'ChatGPT device code',kind:'device_code'},{id:'api-key',label:'OpenAI API key',kind:'api_key'}],models:[],source:'builtin'},
+ {id:'ollama',label:'Ollama',chat:true,envVars:[],authMethods:[{id:'no-auth',label:'Explicit local endpoint (no authentication)',kind:'custom'}],models:[],source:'builtin'},
+]};
+const guideNew=uuid(710);
+const guideConnections=[...modelConnections,
+ {id:uuid(703),providerId:'openai',label:'OpenAI API 키 (개인 결제 계정 · 이름이 긴 연결)',methodId:'api-key',status:'configured',verification:'discovered',createdAt:iso(9000),models:guideModels,
+  activity:{lastOkAt:iso(400),lastFailure:{at:iso(12),code:'provider_billing',reason:'모델 공급자 오류: OpenAI: 크레딧·쿼터가 부족합니다 (429 insufficient_quota)'}}},
+ {id:uuid(704),providerId:'ollama',label:'Ollama (로컬)',methodId:'no-auth',status:'configured',verification:'discovered',createdAt:iso(800),models:[],
+  activity:{lastFailure:{at:iso(3),code:'provider_network',reason:'모델 공급자 오류: Ollama 연결 문제(ECONNREFUSED)'}}},
+ {id:guideNew,providerId:'openai',label:'ChatGPT · OpenAI API 키',methodId:'api-key',status:'configured',verification:'discovered',createdAt:iso(1),models:guideModels},
+];
+const guideAnswer=(_method:string,pathname:string):Answer|null=>pathname==='/api/model-providers'?{body:guideProviders}:pathname==='/api/model-connections'?{body:{items:guideConnections}}:null;
+/** The wizard up to `stage`: ① kind, ② provider, ③ its steps, ④ a check that fails on insufficient_quota, ⑤ what next. */
+const connectWizard=(stage:'kind'|'api'|'local'|'test'|'next')=>async(page:Page)=>{
+ const fulfil=(body:unknown,status=200)=>({status,contentType:'application/json',body:JSON.stringify(body)});
+ await page.route(url=>url.pathname==='/api/model-connections'||url.pathname.startsWith('/api/model-auth/flows/')||url.pathname.endsWith('/check'),route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(path==='/api/model-connections'&&request.method()==='POST')return route.fulfill(fulfil({flowId:'flow-guide',connectionId:guideNew,state:'running',expiresAt:iso(-10)},202));
+  if(path.startsWith('/api/model-auth/flows/'))return route.fulfill(fulfil({id:'flow-guide',flowId:'flow-guide',connectionId:guideNew,state:'succeeded',expiresAt:iso(-10),connection:{id:guideNew,label:'ChatGPT · OpenAI API 키'}}));
+  if(path.endsWith('/check'))return route.fulfill(fulfil({ok:false,stage:'inference',models:2,model:'gpt-5.1-mini',code:'provider_billing',message:'모델 공급자 오류: OpenAI: 크레딧·쿼터가 부족합니다 (429 insufficient_quota) — 공급자 콘솔에서 결제·쿼터를 확인하세요.',checkedAt:iso(0)}));
+  return route.fallback();
+ });
+ const kinds=page.getByRole('radiogroup',{name:'무엇을 연결할까요'});
+ await kinds.getByRole('radio',{name:stage==='kind'?/^구독 로그인/:stage==='local'?/^내 컴퓨터/:/^API 키/}).click({timeout:5000});
+ if(stage==='kind'){await page.waitForTimeout(500);return;}
+ await page.getByRole('button',{name:stage==='local'?'Ollama':'ChatGPT · OpenAI'}).first().click({timeout:5000});
+ if(stage==='api'||stage==='local'){await page.waitForTimeout(600);return;}
+ await page.locator('#provider-kind-panel input[type=password]').fill('sk-proj-audit-fake-key',{timeout:5000});
+ await page.getByRole('button',{name:'API 키로 연결'}).click({timeout:5000});
+ await page.getByRole('group',{name:'연결 시험'}).getByRole('button',{name:'연결 시험',exact:true}).click({timeout:8000});
+ await page.getByRole('group',{name:/^해결 방법/}).first().waitFor({timeout:5000});
+ if(stage==='next'){await page.getByRole('button',{name:'시험 없이 다음'}).click({timeout:5000});await page.getByRole('group',{name:'다음 할 일'}).waitFor({timeout:5000});}
+ await page.waitForTimeout(500);
+};
 export const auditWindows:AuditWindow[]=[
  {id:'library',path:'/library'},
  {id:'library-marketplace',path:'/library',prepare:async page=>{await page.click('#library-tab-marketplace');await page.waitForTimeout(800);}},
@@ -640,6 +683,14 @@ export const auditWindows:AuditWindow[]=[
  {id:'model-connections-api',path:'/model-connections',prepare:clickTab('Gemini (Google)','button')},
  {id:'model-connections-cli',path:'/model-connections',prepare:async page=>{await clickTab('Gemini (Google)','button')(page);await clickTab(/^CLI 실행/)(page);}},
  {id:'model-connections-subscription',path:'/model-connections',prepare:clickTab('Claude (Anthropic)','button')},
+ // 처음 사용자 안내: cards with a billing error on an API key and a local server that is off (badges, last success/failure, the fix),
+ // then the wizard: ① kind chosen, ③ the API key steps of OpenAI, ③ Ollama's local steps, ④ a failed check with its fix, ⑤ what next.
+ {id:'model-connections-errors',path:'/model-connections',answer:guideAnswer},
+ {id:'model-connections-kind',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('kind')},
+ {id:'model-connections-guide-api',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('api')},
+ {id:'model-connections-guide-local',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('local')},
+ {id:'model-connections-check-failed',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('test')},
+ {id:'model-connections-next',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('next')},
  {id:'control-panel',path:'/agent-settings'},
  ...controlPanelPages.map(name=>({id:'control-panel-'+name,path:'/agent-settings/'+name})),
  ...mcpAuditWindows,

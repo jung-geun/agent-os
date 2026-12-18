@@ -1,5 +1,7 @@
 # 여러 구독 계정에 걸친 가중치 기반 로드밸런싱
 
+> 처음 연결하는 분은 [모델 계정 연결하기](model-connections.md)부터 보세요. 이 문서는 연결이 여러 개일 때 실행을 나누는 규칙입니다.
+
 코드: `apps/control/src/native-account-balancer.ts` (선택·가중치·설정), `native-failover.ts` (실행 중 429 처리),
 `native-agent.ts` `route()` (실행 시작 시 선택), `native-model-overview.ts` (`/usages` 분배 비율).
 테스트: `tests/integration/native-account-balancer.test.ts`.

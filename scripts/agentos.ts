@@ -98,6 +98,22 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   try{return await vaultCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
+ // `agentos connect [--check]`: the guided model connection and the diagnosis of every connection (scripts/agentos-cli/connect-guide.ts).
+ if(argv[lead]==='connect'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const home=resolve(homeArg??defaultHome());
+  const {connectCommand,Connections,CheckResult}=await import('./agentos-cli/connect-guide.ts');
+  try{
+   return await connectCommand(rest,{io,
+    list:async()=>{const {client}=await ControlClient.forHome(home);return (await client.call('GET','/api/cli/model-connections',Connections)).items;},
+    // A check waits for one model reply: up to the server's 60 s, plus the model listing.
+    check:async(id,inference)=>{const {endpoint}=await ControlClient.forHome(home);const client=new ControlClient(endpoint.port,endpoint.token,150_000,home);return client.call('POST','/api/cli/model-connections/'+encodeURIComponent(id)+'/check',CheckResult,{inference});},
+    webUrl:async()=>{try{return (await loadConfig(home)).origin+'/model-connections';}catch{return 'http://127.0.0.1:4310/model-connections';}},
+    addKey:async args=>{const {modelCommand}=await import('./agentos-cli/model-connect.ts');return modelCommand([...args,'--home',home],{home,io});},
+   });
+  }catch(error){io.err('agentos connect: '+redact(error instanceof Error?error.message:String(error))+(error instanceof ControlError&&error.code==='unreachable'?' — Control이 꺼져 있으면 agentos up 으로 켜세요.':''));return 1;}
+ }
  // `agentos model add|list`: model connections of this home from the terminal (scripts/agentos-cli/model-connect.ts; used by remote "모델 연결").
  if(argv[lead]==='model'){
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];

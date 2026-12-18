@@ -79,6 +79,8 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos owner bootstrap [--username ID --password-stdin]
                                   첫 소유자 계정 만들기 (private/bootstrap-secret 으로 확인, 이 컴퓨터·컨테이너 안에서만).
                                   Docker 이미지: docker exec -it agentos agentos owner bootstrap
+  agentos connect [--provider ID]   모델 계정 연결 안내 (구독·API 키·로컬 비교 → 프로바이더 → 할 일·링크 → 연결)
+  agentos connect --check [--json] 모든 모델 연결 진단: 모델 목록 + 짧은 실제 호출, 상태 배지, 고치는 법
   agentos model add --provider ID --key-file FILE [--label 이름] [--model ID] [--default]
                                   API 키 모델 연결 추가 (키는 0600 파일에서만 읽음) · agentos model list 로 목록
 

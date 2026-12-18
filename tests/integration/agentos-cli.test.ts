@@ -326,4 +326,26 @@ describe('agentos: chat session over a fake Control client',()=>{
   expect(calls).toEqual(expect.arrayContaining(['events:0','send:안녕','resume:계속','send:/unknown 해줘']));
   await session.close();
  });
+ it('while a run works: Alt+Enter sends the other way, a >> message shows without its prefix, /stop means the working run',async()=>{
+  const {ChatSession}=await import('../../scripts/agentos-cli/chat-session.ts');
+  const {activeRun}=await import('../../scripts/agentos-cli/chat-model.ts');
+  const id=randomUUID(),working=randomUUID(),waiting=randomUUID(),sent:unknown[][]=[];
+  const run=(runId:string,state:'running'|'queued',prompt:string)=>({id:runId,sessionId:id,parentRunId:null,role:'main',prompt,state,finalText:null,errorCode:null,errorMessage:null,model:null,totalTokens:0,turns:0,createdAt:'',startedAt:null,finishedAt:null,attachments:[]});
+  const client={
+   detail:async()=>({session:{id,title:'대화',channel:'console',externalRef:null,parentSessionId:null,connectionId:null,model:null,createdAt:'',updatedAt:''},runs:[run(working,'running','일')],events:[],lastSeq:0,truncated:false}),
+   events:(_session:string,_after:number,_on:unknown,signal:AbortSignal)=>new Promise<number>(resolve=>signal.addEventListener('abort',()=>resolve(0),{once:true})),
+   send:async(...args:unknown[])=>{sent.push(args.slice(1));return {runId:waiting,state:'queued' as const,position:1,followUp:true};},
+   queue:async()=>({sessionId:id,defaultMode:'steer',running:true,items:[]}),
+   side:async()=>{throw new (await import('../../scripts/agentos-cli/client.ts')).ControlError(422,'invalid_input','곁가지 아님');},
+  };
+  const session=new ChatSession(client as never,id);
+  await session.load();
+  expect(await session.defaultQueueMode()).toBe('steer');
+  expect(await session.input('>> 끝나면 정리','followUp')).toEqual({kind:'sent',runId:waiting,steered:false,followUp:true});
+  expect(sent[0]).toEqual(['>> 끝나면 정리',undefined,'followUp']);
+  expect(session.model.runs.find(item=>item.id===waiting)?.prompt).toBe('끝나면 정리');
+  // The follow-up waits after the working run: /stop still means the run at work.
+  expect(activeRun(session.model)?.id).toBe(working);
+  await session.close();
+ });
 });

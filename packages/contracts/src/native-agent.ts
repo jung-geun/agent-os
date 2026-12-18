@@ -193,7 +193,7 @@ export type NativeRun=z.infer<typeof NativeRun>;
  * current reasoning, `final` closes it, `redacted` (with empty text) means the provider kept it hidden (encrypted, redacted, no summary).
  * It is never part of a final answer and never goes back into the model's context.
  */
-export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged']);
+export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged','run.queue_changed']);
 /**
  * `run.question`: a question asked with ask_user (waiting in the call, or wait:false while the run goes on) or a confirmation card changed state: payload `askId`, `state` ("asked" with
  * `toolCallId` and `ask`; "answered" with `delivered` "run" (put into the working run) or "next" (started the next run); "refused"
@@ -349,6 +349,10 @@ export const nativeCommands=[
  {name:'sessions',args:'',description:'이 채널의 최근 세션 목록을 봅니다'},
  {name:'resume',args:'[메모|세션 id]',description:'멈춘 작업(중단·실패·취소)을 이어서 진행합니다 · 채널에서 세션 id를 주면 이전 세션으로 되돌립니다'},
  {name:'settings',args:'',description:'AgentOS 설정 목록과 현재 값을 봅니다 (읽기 전용)'},
+ {name:'later',args:'<내용>',description:'작업 중이면 지금 끼어들지 않고 끝난 뒤 새 턴으로 보냅니다 (줄 앞 >> 도 같음)'},
+ {name:'now',args:'<내용>',description:'작업 중이면 다음 단계 전에 바로 끼어들어 전달합니다 (기본 방식이 "끝난 뒤"일 때)'},
+ {name:'queue',args:'[clear|cancel <번호>]',description:'이 대화에서 대기 중인 메시지를 보거나 취소합니다'},
+ {name:'preset',args:'<이름>',description:'저장된 프리셋(모델+추론+권한 조합)을 이 대화에 적용합니다'},
  {name:'restart',args:'[confirm] [no-resume]',description:'AgentOS 전체를 다시 시작합니다 (소유자·관리자만, 확인 후 · 진행 중 작업은 재시작 뒤 이어서 실행)'},
 ] as const;
 export type NativeCommandName=typeof nativeCommands[number]['name'];
@@ -366,6 +370,8 @@ export function parseNativeCommand(message:string):{name:NativeCommandName;args:
  * a setting (`/model x`, `/effort x`, `/fast x`, `/clear`) stay in the conversation so the change is on record.
  */
 export function isSideCommand(command:{name:NativeCommandName;args:string}):boolean{
+ // `/queue` only lists; `/queue clear` and `/queue cancel <n>` change the queue, so they stay on record.
+ if(command.name==='queue')return !command.args;
  if(command.name==='help'||command.name==='usage'||command.name==='usages'||command.name==='settings')return true;
  // `/permissions` only lists; `/permissions rm <id>` changes the rules, so it stays on record.
  if(command.name==='permissions')return !command.args;
@@ -448,8 +454,38 @@ export const nativeQueueLimits={min:1,max:50,default:20,maxPromptChars:32000} as
  * queuing a run of its own (`run.merged` event: payload `text`, `key`, `hash`, `previousHash`, optional `attachments`, `sender`,
  * `origin`, `requester`). The caller can say "앞서 대기 중인 메시지에 합쳤습니다".
  */
-export const NativeAccepted=z.object({runId:z.uuid(),state:NativeRunState,position:z.number().int().nonnegative(),steered:z.boolean().optional(),merged:z.boolean().optional()}).strict();
+/** `followUp`: sent as "끝난 뒤 보내기" — it waits as a run of its own until the conversation's working run ends (never steered into it). */
+export const NativeAccepted=z.object({runId:z.uuid(),state:NativeRunState,position:z.number().int().nonnegative(),steered:z.boolean().optional(),merged:z.boolean().optional(),followUp:z.boolean().optional()}).strict();
 export type NativeAccepted=z.infer<typeof NativeAccepted>;
+/**
+ * How a message sent while the conversation's run works is delivered (`agent.queueMode`, or chosen per message):
+ * `steer` (지금 끼어들기) goes into the working run, read before its next model request; `followUp` (끝난 뒤 보내기) waits as a
+ * run of its own and starts once the working run ends, in the order sent. An answer to a question a call waits for always goes in.
+ */
+export const NativeQueueMode=z.enum(['steer','followUp']);
+export type NativeQueueMode=z.infer<typeof NativeQueueMode>;
+/**
+ * A message's delivery chosen by its first characters, on every surface (web, CLI, Discord, Telegram, Slack): `>>` or `/later` →
+ * followUp, `/now` → steer; `text` is the message without the prefix. `>>>` (a Discord block quote) is not a prefix. Null mode: none.
+ */
+export function parseQueuePrefix(message:string):{mode:NativeQueueMode|null;text:string}{
+ const trimmed=message.replace(/^\s+/,'');
+ const arrows=/^>>(?!>)[ \t]*/.exec(trimmed);
+ if(arrows)return {mode:'followUp',text:trimmed.slice(arrows[0].length)};
+ const word=/^\/(later|now)(?:@[A-Za-z0-9_]+)?(?:[ \t\n]+|$)/.exec(trimmed);
+ if(word)return {mode:word[1]==='later'?'followUp':'steer',text:trimmed.slice(word[0].length)};
+ return {mode:null,text:message};
+}
+/**
+ * One message of a conversation's queue (GET …/sessions/:id/queue). `followUp`/`queued`: a run of its own not started yet (`runId`;
+ * `followUp` when sent as "끝난 뒤 보내기", `queued` when it could not go into the working run — another role, a restart, the
+ * steering bound); it may be cancelled, edited and reordered. `steered`: put into the working run (`delivered`); only shown.
+ */
+export const NativeQueueItem=z.object({id:z.string(),runId:z.uuid(),kind:z.enum(['followUp','queued','steered']),delivered:z.boolean(),text:z.string(),sender:z.string().nullable(),at:z.string(),position:z.number().int().nonnegative().nullable(),resumed:z.boolean()}).strict();
+export type NativeQueueItem=z.infer<typeof NativeQueueItem>;
+export const NativeQueue=z.object({sessionId:z.uuid(),defaultMode:NativeQueueMode,running:z.boolean(),items:z.array(NativeQueueItem)}).strict();
+export type NativeQueue=z.infer<typeof NativeQueue>;
+/** `run.queue_changed`: a queued run was edited (payload action "edited", `text`, `hash`, `previousHash`) or the queue reordered (action "reordered", `order`: run ids). */
 /** A main session's detail also carries its sub-sessions' runs and events, so the conversation shows what each child did. */
 export const NativeSessionDetail=z.object({session:NativeSession,runs:z.array(NativeRun),events:z.array(NativeEvent),lastSeq:z.number().int().nonnegative(),truncated:z.boolean()}).strict();
 export type NativeSessionDetail=z.infer<typeof NativeSessionDetail>;

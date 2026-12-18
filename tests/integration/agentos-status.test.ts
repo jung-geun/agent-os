@@ -259,7 +259,7 @@ describe('agentos_status',()=>{
    const first=model.requests[0]!;
    const tools=((first.context as {tools?:{name:string;description:string}[]}).tools??[]);
    expect(tools.map(tool=>tool.name)).not.toContain('agentos_status');
-   expect(tools.find(tool=>tool.name==='enable_tools')?.description).toContain('agentos_status — AgentOS own version');
+   expect(tools.find(tool=>tool.name==='enable_tools')?.description).toContain('agentos_status — AgentOS version');
    expect(String((first.context as {systemPrompt?:string}).systemPrompt)).toContain('agentos_status (never exec into private/)');
   }finally{await agent.close();}
  },60000);

@@ -1,5 +1,6 @@
 import type {AgentTool} from '@earendil-works/pi-agent-core';
-import {Type,type JsonValue} from '@earendil-works/pi-ai';
+import {Type} from 'typebox';
+import {type JsonValue} from '@earendil-works/pi-ai';
 import {z} from 'zod';
 import type {NativeRole,NativeToolSources} from '@agent-os/contracts/native-agent';
 import type {Database} from '@agent-os/db';

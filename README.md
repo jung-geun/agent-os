@@ -43,7 +43,10 @@ agentos setup --vault "$HOME/agentos-vault"   # 설정 (볼트 = 지식 원본�
 agentos up                                   # 시작 → 웹 콘솔 http://127.0.0.1:4310 에서 소유자 등록
 agentos service install                      # (선택) 로그인 시 자동 시작
 agentos doctor                               # 점검
+agentos connect                              # 첫 모델 계정 연결 (구독·API 키·로컬 비교부터 안내)
 ```
+
+**모델 계정 연결**: 에이전트는 연결한 AI 모델 계정으로 일한다. 웹의 **AI 프로바이더** 화면(또는 `agentos connect`)이 연결 방식 고르기 → 프로바이더 → 할 일·링크 → 연결 시험 → 기본 모델 지정까지 단계별로 안내한다. 프로바이더별 절차와 자주 나는 오류(`insufficient_quota`, 로그인 만료, 모델 없음 등)는 [docs/model-connections.md](docs/model-connections.md).
 
 **업데이트**: 설치 명령을 다시 실행해 새 버전을 받고 `agentos update --version <버전>`(또는 `install.sh --update`). 받아 둔 번들 파일로는
 `agentos update --bundle agentos-<버전>-<플랫폼>.tar.gz`. 되돌리기 `agentos update --rollback`.
@@ -89,6 +92,7 @@ pnpm agent-os install-cli   # ~/.local/bin/agentos 링크 생성
 | `agentos settings` | 설정 목록·조회·변경 |
 | `agentos up` / `down` | 서비스 시작·중지 |
 | `agentos restart [--graceful] [--no-resume]` | 전체 강제 재시작: 진행 중 작업을 기다리지 않고 기록한 뒤 다시 올려 하위 에이전트까지 자동으로 이어서 실행 (`--graceful` 끝나길 기다림, [docs/restart.md](docs/restart.md)) |
+| `agentos connect` / `agentos connect --check` | 모델 계정 연결 안내 / 모든 연결 진단(상태·고치는 법), [docs/model-connections.md](docs/model-connections.md) |
 | `agentos upgrade status` | 업그레이드 기록 확인 |
 
 ## 자주 쓰는 운영 명령

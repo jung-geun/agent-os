@@ -15,6 +15,7 @@ import {boundedJson,parseModelRequest} from './model-auth-validation.ts';
 import {ModelAuthFlow,loginFailure,type LoginAuthority} from './model-auth-flows.ts';
 import {isSecretRef,resolveSecret} from './secret-ref.ts';
 import {ProviderHealth} from './provider-health.ts';
+import {checkModelOrder,type ConnectionCheckResult} from '@agent-os/contracts/model-connection-guide';
 
 type SafeModel=z.infer<typeof ModelSpec>;
 type StreamAuthority={signal:AbortSignal;assertCurrent:()=>Promise<void>};
@@ -72,6 +73,14 @@ export class ModelConnectionService {
  readonly health:ProviderHealth;
  /** The last failed quota read of a connection, shown with it until a reading succeeds; it never sets the connection aside. */
  private readonly quotaFailures=new Map<string,ConnectionIssue>();
+ /**
+  * The last request that worked and the last that failed, per connection (any failure, also quota and billing ones that never set a
+  * connection aside), so the connection screen and `agentos connect --check` can say "마지막 성공 10:42 · 마지막 실패 10:51 크레딧 부족".
+  * In memory only: a restart starts empty ("확인 전").
+  */
+ private readonly activity=new Map<string,{lastOkAt?:number;lastFailure?:{at:number;code:string;reason:string}}>();
+ private noteOk(id:string){const entry=this.activity.get(id)??{};entry.lastOkAt=Date.now();this.activity.set(id,entry);}
+ private activityOf(id:string){const entry=this.activity.get(id);if(!entry)return undefined;return {...entry.lastOkAt?{lastOkAt:new Date(entry.lastOkAt).toISOString()}:{},...entry.lastFailure?{lastFailure:{at:new Date(entry.lastFailure.at).toISOString(),code:entry.lastFailure.code,reason:entry.lastFailure.reason}}:{}};}
  /** API keys may be SecretRefs (secret-ref.ts): the provider worker asks this process to resolve them when a request needs the key. */
  private readonly privateRoot:string;
  private readonly secrets:(reference:string)=>Promise<string>;
@@ -116,7 +125,8 @@ export class ModelConnectionService {
    for(const connection of await this.runtime.connections()){
     this.inspectInBackground(connection);
     const health=this.health.get(connection.id),quota=this.quotaFailures.get(connection.id);
-    const base={...safeConnection(connection),...(this.unavailable.has(connection.id)?{status:'disconnected' as const}:{}),...(health?{health}:{})};
+    const activity=this.activityOf(connection.id);
+    const base={...safeConnection(connection),...(this.unavailable.has(connection.id)?{status:'disconnected' as const}:{}),...(health?{health}:{}),...(activity?{activity}:{})};
     const known=[...connection.issues??[],...quota?[quota]:[]];
     if(connection.status==='disconnected'&&connection.issues?.length){items.push({...base,models:[],issues:known});continue;}
     try{
@@ -139,7 +149,9 @@ export class ModelConnectionService {
    // with INVALID_ARGUMENT); the worker's classification decides (its type says auth or not found) and gives the code shown.
    const failure=isWorkerFailure(message)?parseProviderFailure(message):undefined;
    const reason=failure?describeProviderFailure(failure,providerLabel(providerId)):message;
-   const level=this.health.fail(connectionId,{code:failure?.code&&failure.code!=='provider_error'?failure.code:code,message,reason,modelId});
+   const shownCode=failure?.code&&failure.code!=='provider_error'?failure.code:code;
+   const entry=this.activity.get(connectionId)??{};entry.lastFailure={at:Date.now(),code:(shownCode||'provider_error').slice(0,100),reason:String(reason||message||shownCode||'연결 문제').replace(/\s+/g,' ').trim().slice(0,300)};this.activity.set(connectionId,entry);
+   const level=this.health.fail(connectionId,{code:shownCode,message,reason,modelId});
    if(level)console.error('Model connection '+connectionId+(level==='model'&&modelId?' model '+modelId:'')+' set aside: '+(code??'error'));
   }catch{/* health is advisory */}
  }
@@ -147,7 +159,7 @@ export class ModelConnectionService {
  private async *watched(connectionId:string,providerId:string|undefined,modelId:string,stream:AsyncIterable<ModelStreamEvent>,signal?:AbortSignal):AsyncIterable<ModelStreamEvent>{
   try{
    for await(const event of stream){
-    if(event.type==='done')this.health.ok(connectionId,modelId);
+    if(event.type==='done'){this.health.ok(connectionId,modelId);this.noteOk(connectionId);}
     else if(event.type==='error'&&event.reason==='error'){const failed=event.error as {errorCode?:string;errorMessage?:string};this.noteFailure(connectionId,providerId,modelId,failed.errorCode,failed.errorMessage);}
     yield event;
    }
@@ -174,7 +186,7 @@ export class ModelConnectionService {
   try{
    await scoped.authority.assertCurrent();const checked=safeConnection(await this.runtime.checkUsage(id,model?.id,scoped.authority));
    // A quota reading proves the token works now.
-   this.quotaFailures.delete(id);this.health.ok(id);
+   this.quotaFailures.delete(id);this.health.ok(id);this.noteOk(id);
    return checked;
   }catch(error){
    const failure=providerError(error);
@@ -244,7 +256,7 @@ export class ModelConnectionService {
   Id.parse(id);const known=await this.connection(id);const scoped=this.scoped(id,authority);
   try{
    await scoped.authority.assertCurrent();
-   const items=safeModels(await this.runtime.discover(id,scoped.authority)).models;this.health.ok(id);
+   const items=safeModels(await this.runtime.discover(id,scoped.authority)).models;this.health.ok(id);this.noteOk(id);
    const connection=await this.connection(id);await scoped.authority.assertCurrent();
    return {items,verification:connection.verification,...(connection.verifiedAt?{verifiedAt:connection.verifiedAt}:{})};
   }catch(error){
@@ -252,6 +264,70 @@ export class ModelConnectionService {
    if(!(error instanceof AppError)&&!authority.signal?.aborted)this.noteFailure(id,known.providerId,undefined,failure.code,failure.message);
    throw failure;
   }finally{scoped.release();}
+ }
+ /**
+  * The connection test of the add wizard, the connection card and `agentos connect --check`: the live model listing (discover), then,
+  * unless `inference` is false, one short real request ("OK" in at most a few tokens) on the connection's smallest model, so a key
+  * that lists models but has no credit (OpenAI insufficient_quota) fails here instead of in the first agent run. Subscriptions of
+  * Claude and ChatGPT also report their 5-hour and 7-day windows. Never throws for a provider failure: the result says where it stopped.
+  */
+ async check(id:string,authority:LoginAuthority,input?:unknown):Promise<ConnectionCheckResult>{
+  Id.parse(id);boundedJson(input??{},4096);
+  const body=z.object({inference:z.boolean().default(true),model:z.string().min(1).max(200).optional()}).strict().safeParse(input??{});
+  if(!body.success)throw new AppError('invalid_input','Check options are { inference?: boolean, model?: string }',422);
+  const checkedAt=()=>new Date().toISOString();
+  let items:SafeModel[];
+  try{items=(await this.discover(id,authority)).items;}
+  catch(error){const failure=providerError(error);return {ok:false,stage:'models',models:0,code:failure.code,message:failure.message.slice(0,400),checkedAt:checkedAt()};}
+  if(!items.length)return {ok:false,stage:'models',models:0,code:'model_unavailable',message:'공급자가 이 계정에서 쓸 수 있는 모델을 하나도 알려 주지 않았습니다 (로컬 서버라면 모델을 먼저 받으세요)',checkedAt:checkedAt()};
+  if(!body.data.inference)return {ok:true,stage:'models',models:items.length,checkedAt:checkedAt()};
+  // The smallest model first; a model the account does not have (not found) moves on to the next one, at most three.
+  const named=body.data.model?items.find(item=>item.id===body.data.model):undefined;
+  const candidates=named?[named]:checkModelOrder(items).slice(0,3);
+  const timeout=AbortSignal.timeout(90_000),signal=authority.signal?AbortSignal.any([timeout,authority.signal]):timeout;
+  let last:ConnectionCheckResult|undefined;
+  try{
+   const connection=await this.connection(id);
+   for(const spec of candidates){
+    last=await this.checkOnce(id,connection.providerId,spec,items.length,signal,authority);
+    if(last.ok||!['provider_not_found','model_unavailable','provider_api_unsupported'].includes(last.code??''))break;
+   }
+   const result=last!;
+   if(!result.ok)return result;
+   // A subscription that reports its windows (Claude, ChatGPT) says how much is left; a failed read leaves the result as it is.
+   if(['anthropic','openai','openai-codex'].includes(connection.providerId)&&(connection.plan||!/api[-_]?key/i.test(connection.methodId))){
+    try{
+     const read=await this.usage(id,authority) as {account?:{usage?:{fiveHour?:{usedPercent:number;resetsAt?:number};sevenDay?:{usedPercent:number;resetsAt?:number}}}};
+     const usage=read.account?.usage;
+     if(usage?.fiveHour||usage?.sevenDay)result.quota={...usage.fiveHour?{fiveHourLeft:100-usage.fiveHour.usedPercent}:{},...usage.sevenDay?{sevenDayLeft:100-usage.sevenDay.usedPercent}:{},...usage.fiveHour?.resetsAt?{resetsAt:usage.fiveHour.resetsAt}:{}};
+    }catch{/* the quota read is extra */}
+   }
+   return result;
+  }catch(error){
+   const failure=providerError(error);
+   return {ok:false,stage:'inference',models:items.length,...last?.model?{model:last.model}:{},code:timeout.aborted&&!authority.signal?.aborted?'provider_timeout':failure.code,message:(timeout.aborted&&!authority.signal?.aborted?'90초 안에 답이 오지 않았습니다':failure.message).slice(0,400),checkedAt:checkedAt()};
+  }
+ }
+ /** One short request ("OK", a few tokens) on one model of a connection, for check(). Never throws for a provider failure. */
+ private async checkOnce(id:string,providerId:string,spec:SafeModel,listed:number,signal:AbortSignal,authority:LoginAuthority):Promise<ConnectionCheckResult>{
+  const efforts=spec.efforts??[],lowest=spec.reasoning===false||efforts.includes('off')?undefined:efforts.find(level=>level!=='off');
+  const maxTokens=Math.max(1,Math.min(spec.maxTokens,lowest?1024:32));
+  const started=Date.now();
+  const fail=(code:string,message:string):ConnectionCheckResult=>({ok:false,stage:'inference',models:listed,model:spec.id,code,message:message.slice(0,400),checkedAt:new Date().toISOString()});
+  const parsed=parseModelRequest({context:{systemPrompt:'Connection test. Reply with the single word OK.',messages:[{role:'user',content:'ping',timestamp:Date.now()}],tools:[]},options:{maxTokens,...lowest?{reasoning:lowest}:{}}},maxTokens);
+  const scoped=this.scoped(id,{signal,assertCurrent:authority.assertCurrent});
+  try{
+   await scoped.authority.assertCurrent();
+   for await(const event of this.watched(id,providerId,spec.id,this.runtime.stream(id,spec.id,parsed.context,parsed.options,scoped.authority),signal)){
+    if(event.type==='error'){
+     const failed=(event as {error?:{errorCode?:string;errorMessage?:string}}).error??{};
+     const classified=isWorkerFailure(failed.errorMessage)?parseProviderFailure(failed.errorMessage):undefined;
+     return fail(classified?.code??failed.errorCode??'provider_error',classified?describeProviderFailure(classified,providerLabel(providerId)):String(failed.errorMessage??'모델 요청이 실패했습니다'));
+    }
+   }
+  }catch(error){if(signal.aborted)throw error;const failure=providerError(error);return fail(failure.code,failure.message);}
+  finally{scoped.release();}
+  return {ok:true,stage:'done',models:listed,model:spec.id,ms:Date.now()-started,checkedAt:new Date().toISOString()};
  }
  async disconnect(id:string,authority:LoginAuthority){Id.parse(id);await authority.assertCurrent();const flowId=this.connecting.get(id),flow=flowId?this.flows.get(flowId):undefined;if(flow&&(flow.state==='running'||flow.state==='waiting'||this.cancellations.has(flow.id))){flow.cancel();try{await this.cancellations.get(flow.id);return {disconnected:true};}catch(error){throw providerError(error);}}this.revoke(id);this.health.reset(id);this.quotaFailures.delete(id);try{await this.runtime.disconnect(id,{signal:authority.signal,assertCurrent:authority.assertCurrent});return {disconnected:true};}catch(error){throw providerError(error);}}
  async importCredential(input:unknown,authority:LoginAuthority){
@@ -375,6 +451,7 @@ export function registerModelConnectionRoutes(app:FastifyInstance,{models,auth}:
  app.post<{Params:{id:string}}>('/api/model-connections/:id/inspect',privateRoute,async request=>{const context=await owner(request,true);return models.inspect(request.params.id,context.authority);});
  app.post<{Params:{id:string}}>('/api/model-connections/:id/usage',privateRoute,async request=>{const context=await owner(request,true);return models.usage(request.params.id,context.authority);});
  app.post<{Params:{id:string}}>('/api/model-connections/:id/rename',privateRoute,async request=>{const context=await owner(request,true);return models.rename(request.params.id,request.body,context.authority);});
+ app.post<{Params:{id:string}}>('/api/model-connections/:id/check',privateRoute,async request=>{const context=await owner(request,true);return models.check(request.params.id,context.authority,request.body);});
  app.post<{Params:{id:string}}>('/api/model-connections/:id/discover',privateRoute,async request=>{const context=await owner(request,true);return models.discover(request.params.id,context.authority);});
  app.post<{Params:{id:string}}>('/api/model-connections/:id/disconnect',privateRoute,async request=>{const context=await owner(request,true);return models.disconnect(request.params.id,context.authority);});
  app.get<{Params:{id:string}}>('/api/model-auth/flows/:id',privateRoute,async request=>{const context=await owner(request);return models.flow(request.params.id,context.principal.id,context.sessionKey);});

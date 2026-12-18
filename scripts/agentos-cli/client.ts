@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {CliOverview,CliSettingResult,CliSettings,cliTokenFile} from '@agent-os/contracts/local-cli';
-import {NativeAccepted,NativeEvent,NativeSession,NativeSessionDetail,NativeSessionSummary,NativeSideAnswer} from '@agent-os/contracts/native-agent';
+import {NativeAccepted,NativeQueue,type NativeQueueMode,NativeEvent,NativeSession,NativeSessionDetail,NativeSessionSummary,NativeSideAnswer} from '@agent-os/contracts/native-agent';
 import {PrivateStore,readPrivateConfig} from '../../apps/control/src/config.ts';
 
 /*
@@ -81,7 +81,10 @@ export class ControlClient {
  sessions(){return this.call('GET','/api/cli/sessions',z.object({items:z.array(NativeSessionSummary)}));}
  createSession(title?:string){return this.call('POST','/api/cli/sessions',NativeSession,title?{title}:{});}
  detail(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id),NativeSessionDetail);}
- send(id:string,message:string,idempotencyKey='cli:'+randomUUID()){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/messages',NativeAccepted,{message,idempotencyKey});}
+ /** `queueMode`: how it is delivered while a run works (Alt+Enter: the other way than agent.queueMode); omitted, Control's default. */
+ send(id:string,message:string,idempotencyKey='cli:'+randomUUID(),queueMode?:NativeQueueMode){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/messages',NativeAccepted,{message,idempotencyKey,...queueMode?{queueMode}:{}});}
+ /** The conversation's waiting messages (and those already steered into its working run). */
+ queue(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id)+'/queue',NativeQueue);}
  cancel(runId:string){return this.call('POST','/api/cli/runs/'+encodeURIComponent(runId)+'/cancel',z.unknown());}
  resume(id:string,note?:string){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/resume',z.unknown(),note?{note}:{});}
  side(message:string,sessionId?:string){return this.call('POST','/api/cli/side',NativeSideAnswer,{message,...sessionId?{sessionId}:{}});}

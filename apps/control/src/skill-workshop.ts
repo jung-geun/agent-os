@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
-import {Type} from '@earendil-works/pi-ai';
+import {Type} from 'typebox';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {parse as parseYaml} from 'yaml';
 import {z} from 'zod';
@@ -442,8 +442,10 @@ export function workshopSettingRows(store:SkillWorkshopStore){
 }
 
 /** Lets every native run see the approved skills: skill_read and a guide line, added to what is already installed. Call after installAgentOSSettings. */
-export function installSkillWorkshop(agent:{runTools:(run:NativeRunContext)=>AgentTool[];extraGuide:(role:NativeRole)=>string},workshop:SkillWorkshop){
+export function installSkillWorkshop(agent:{runTools:(run:NativeRunContext)=>AgentTool[];extraGuide:(role:NativeRole)=>string;skillCatalog?:()=>{name:string;description:string}[]},workshop:SkillWorkshop){
  const tools=agent.runTools,guide=agent.extraGuide;
+ // `/skill:name` and its autocomplete list the same skills skill_read can open.
+ agent.skillCatalog=()=>[...builtinSkills('main'),...workshop.approved()].map(item=>({name:item.name,description:item.description}));
  agent.runTools=run=>[...tools(run),...workshop.tools(run)];
  agent.extraGuide=role=>guide(role)+workshop.guide(role);
 }

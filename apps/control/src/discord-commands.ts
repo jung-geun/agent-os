@@ -51,6 +51,11 @@ const options:Partial<Record<typeof nativeCommands[number]['name'],CommandOption
   {type:3,name:'duration',name_localizations:{ko:'기간'},description:'full(전체 권한)의 기간 (기본 '+fullAccessDefaultHours+'시간, 끝나면 auto)',required:false,choices:fullAccessDurations.map(item=>({name:item.label,value:item.value}))}],
  // Free text: "log" lists the compactions (answered only to the asker), anything else tells the summary what to keep.
  compact:[{type:3,name:'value',description:'log: 압축 기록 보기 · 또는 요약에 꼭 남길 내용',required:false}],
+ // Delivery of one message while a run works (NativeQueueMode): after it ends, or into it now.
+ later:[{type:3,name:'message',name_localizations:{ko:'내용'},description:'지금 작업이 끝난 뒤 보낼 메시지',required:true}],
+ now:[{type:3,name:'message',name_localizations:{ko:'내용'},description:'진행 중인 작업에 바로 끼어들 메시지',required:true}],
+ // Empty: the waiting messages; "clear" cancels every one not delivered yet, "cancel <번호>" one of them.
+ queue:[{type:3,name:'value',description:'비우면 대기 목록 보기 · clear: 모두 취소 · cancel <번호>: 하나 취소',required:false}],
  // Empty: what a restart would stop and how to confirm it; "confirm" restarts (owner/managers only, agentos-restart.ts).
  restart:[{type:3,name:'value',description:'비우면 확인 안내 · confirm: 다시 시작 · confirm no-resume: 이어서 실행하지 않음',required:false,choices:choices(['confirm','confirm no-resume'])}],
 };
@@ -90,19 +95,37 @@ const retryCommandBody={type:1,name:'retry',description:'처리하지 못한 메
  {type:3,name:'message',description:'다시 처리할 메시지 ID (비우면 마지막 실패 메시지)',required:false},
 ],contexts:[0,1],integration_types:[0]};
 
+/**
+ * `/run name [args]`: the user's own commands, prompt templates and skills (custom-commands.ts, docs/custom-commands.md) as ONE slash
+ * command. Discord allows 100 global commands, names of 1-32 lowercase letters/digits/-/_ (no ":" of `/frontend:component` or
+ * `/skill:name`), and a change of the set takes a while to spread; the files change all the time, so they are not registered one by one.
+ * Read back as "/<name> <args>", which the agent expands like a typed message.
+ */
+export const runCommandName='run';
+const runCommandBody={type:1,name:runCommandName,description:'내 명령·프롬프트 템플릿·스킬 실행 (예: 이름 review, skill:이름)',options:[
+ {type:3,name:'name',name_localizations:{ko:'이름'},description:'명령 이름 (폴더는 frontend:component, 스킬은 skill:이름)',required:true,max_length:100},
+ {type:3,name:'args',name_localizations:{ko:'인자'},description:'명령에 넘길 인자 ($ARGUMENTS, $1 …)',required:false},
+],contexts:[0,1],integration_types:[0]};
+
 /** The bot's global commands: one CHAT_INPUT command per agent command, usable in servers and in the bot's DM. */
 export function applicationCommands(){
  return [...nativeCommands.map(command=>({
   type:1,name:command.name,description:clipText(command.description,100),
   ...options[command.name]?{options:options[command.name]}:{},
   contexts:[0,1],integration_types:[0],
- })),voiceCommandBody,pairingCommandBody,retryCommandBody];
+ })),voiceCommandBody,pairingCommandBody,retryCommandBody,runCommandBody];
 }
 
 export const commandsHash=(body:unknown)=>createHash('sha256').update(JSON.stringify(body)).digest('hex');
 
 /** The text the agent reads for a slash command: "/name" followed by its option values. */
 export function commandMessage(interaction:CommandInteraction):string{
+ // `/run review the diff`: the user's command named in the first option, its arguments in the second.
+ if(interaction.data.name===runCommandName){
+  const value=(name:string)=>String(interaction.data.options?.find(option=>option.name===name)?.value??'').trim();
+  const target=value('name').replace(/^\/+/,'').replace(/\s+/g,'');
+  return target?('/'+target+' '+value('args')).trim():'/run';
+ }
  // A subcommand (/pairing approve 123456) is its name followed by its own option values.
  const sub=interaction.data.options?.find(option=>option.type===1);
  if(sub){const inner=((sub as {options?:{value?:unknown}[]}).options??[]).map(option=>option.value===undefined?'':String(option.value).trim()).filter(Boolean).join(' ');return ('/'+interaction.data.name+' '+sub.name+(inner?' '+inner:'')).trim();}

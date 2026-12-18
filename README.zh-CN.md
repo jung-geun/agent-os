@@ -43,7 +43,10 @@ agentos setup --vault "$HOME/agentos-vault"   # 配置(vault = 用作知识来�
 agentos up                                   # 启动 → 在 Web 控制台 http://127.0.0.1:4310 注册所有者
 agentos service install                      # (可选) 登录时自动启动
 agentos doctor                               # 检查
+agentos connect                              # 连接第一个模型账号(引导式)
 ```
+
+模型账号的连接步骤和常见错误: [docs/model-connections.md](docs/model-connections.md)(韩语)
 
 **更新**: 重新运行安装命令获取新版本,然后执行 `agentos update --version <版本>`(或 `install.sh --update`)。使用已下载的安装包文件时:
 `agentos update --bundle agentos-<版本>-<平台>.tar.gz`。回滚使用 `agentos update --rollback`。
@@ -89,6 +92,7 @@ pnpm agent-os install-cli   # 创建 ~/.local/bin/agentos 链接
 | `agentos settings` | 列出、查看、修改设置 |
 | `agentos up` / `down` | 启动、停止服务 |
 | `agentos restart [--graceful] [--no-resume]` | 即使有任务在运行也立即重启全部服务,任务(含子代理)在重启后自动继续 (`--graceful` 等待完成,[docs/restart.md](docs/restart.md)) |
+| `agentos connect` / `agentos connect --check` | 模型账号连接引导 / 诊断所有连接 |
 | `agentos upgrade status` | 查看升级记录 |
 
 ## 常用运维命令
