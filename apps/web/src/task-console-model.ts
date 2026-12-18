@@ -19,7 +19,7 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  // What the agent said before its tools in the same reply: its own bubble in the conversation (`web:false`: the owner switched it off).
  z.object({type:z.literal('message.interim'),payload:z.object({text:z.string(),web:extra})}),
  z.object({type:z.literal('tool.start'),payload:tool.extend({input:z.unknown()})}),
- z.object({type:z.literal('tool.result'),payload:tool.extend({isError:z.boolean(),durationMs:count.nullable(),summary:z.string(),sources:z.unknown().optional(),exitCode:extra})}),
+ z.object({type:z.literal('tool.result'),payload:tool.extend({isError:z.boolean(),durationMs:count.nullable(),summary:z.string(),sources:z.unknown().optional(),exitCode:extra,hook:extra})}),
  z.object({type:z.literal('run.usage'),payload:z.object({contextTokens:count,contextWindow:count,totalTokens:count,turns:count})}),
  z.object({type:z.literal('run.steered'),payload:z.object({text:z.string(),attachments:z.array(NativeAttachment).optional().catch(undefined),sender:z.string().max(100).optional().catch(undefined)})}),
  z.object({type:z.literal('session.titled'),payload:z.object({title:z.string()})}),
@@ -131,10 +131,12 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
    let runs:Map<string,NativeRun>|undefined;
    for(const row of action.detail.runs){
     const known=history.runs.get(row.id),ahead=known&&stateRank(row.state)>stateRank(known.state);
-    if(known&&known.prompt!==''&&!ahead)continue;
+    // A rewind or a branch switch (native-branch.ts) hides or brings back runs without an event: the snapshot says which.
+    const folded=(known?.rewoundAt??null)!==(row.rewoundAt??null);
+    if(known&&known.prompt!==''&&!ahead&&!folded)continue;
     runs??=new Map(history.runs);
     const base=known??row,progressed=ahead?{state:row.state,startedAt:row.startedAt??base.startedAt,finishedAt:row.finishedAt,finalText:row.finalText??base.finalText,errorCode:row.errorCode,errorMessage:row.errorMessage,totalTokens:Math.max(row.totalTokens,base.totalTokens),turns:Math.max(row.turns,base.turns),model:row.model??base.model}:{};
-    runs.set(row.id,{...base,...progressed,prompt:row.prompt,createdAt:row.createdAt,parentRunId:row.parentRunId,role:row.role,...row.sender?{sender:row.sender}:{},...row.attachments?.length?{attachments:row.attachments}:{}});
+    runs.set(row.id,{...base,...progressed,prompt:row.prompt,createdAt:row.createdAt,parentRunId:row.parentRunId,role:row.role,...row.sender?{sender:row.sender}:{},...row.attachments?.length?{attachments:row.attachments}:{},rewoundAt:row.rewoundAt??null,rewindId:row.rewindId??null});
    }
    return runs?{...history,runs}:history;
   }
@@ -165,7 +167,7 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
  return {...history,lastSeq:event.seq,runs:run===current?history.runs:new Map(history.runs).set(event.runId,run),events,truncated:history.truncated||overflow};
 }
 
-export interface ToolStep {kind:'tool';id:string;name:string;state:'running'|'done'|'failed';input?:unknown;summary?:string;durationMs?:number|null;sources?:NativeToolSources;/** When the call started, and a command's exit code. */startedAt?:string;exitCode?:number}
+export interface ToolStep {kind:'tool';id:string;name:string;state:'running'|'done'|'failed';input?:unknown;summary?:string;durationMs?:number|null;sources?:NativeToolSources;/** When the call started, and a command's exit code. */startedAt?:string;exitCode?:number;/** What lifecycle hooks said about the call (docs/hooks.md), one line. */hook?:string}
 export interface TextStep {kind:'text';id:string;text:string}
 /** Reasoning the model showed while it worked: `live` while more of it streams, `hidden` when the provider kept it hidden. */
 export interface ThinkingStep {kind:'thinking';id:string;text:string;live:boolean;hidden:boolean}
@@ -256,8 +258,8 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
    }
    case 'tool.result':{
     // Malformed web sources are dropped on their own; the step they came with is still shown.
-    const {toolCallId:id,name,isError,summary,durationMs}=event.payload,sources=NativeToolSources.safeParse(event.payload.sources),at=fold.tools.get(id),raw=event.payload.exitCode,exitCode=typeof raw==='number'&&Number.isInteger(raw)?raw:undefined;
-    const step:ToolStep={kind:'tool',id,name,summary,durationMs,state:isError?'failed':'done',...sources.success?{sources:sources.data}:{},...exitCode!==undefined?{exitCode}:{}};
+    const {toolCallId:id,name,isError,summary,durationMs}=event.payload,sources=NativeToolSources.safeParse(event.payload.sources),at=fold.tools.get(id),raw=event.payload.exitCode,hook=typeof event.payload.hook==='string'?event.payload.hook.slice(0,400):'',exitCode=typeof raw==='number'&&Number.isInteger(raw)?raw:undefined;
+    const step:ToolStep={kind:'tool',id,name,summary,durationMs,state:isError?'failed':'done',...hook?{hook}:{},...sources.success?{sources:sources.data}:{},...exitCode!==undefined?{exitCode}:{}};
     if(at===undefined){fold.tools.set(id,fold.timeline.length);fold.timeline.push(step);}
     else fold.timeline[at]={...fold.timeline[at]!,...step};
     break;

@@ -1,12 +1,14 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {nativeTerminalStates,parseQueuePrefix,type NativeQueueMode,type NativeSessionSummary} from '@agent-os/contracts/native-agent';
+import {branchNumber} from '@agent-os/contracts/native-branch';
 import {activeRun,applyEvent,chatFromDetail,emptyChat,needsSnapshot,notePrompt,type ChatModel} from './chat-model.ts';
 import {ControlError,type ControlClient} from './client.ts';
 
 /*
  * One conversation as the CLI drives it: the snapshot, the live event stream (reconnecting after a gap without losing events, since
  * the stream replays everything after the last seq seen), sending messages and the chat commands of the terminal
- * (/new, /resume [메모], /stop; other slash commands Control answers on the side, e.g. /help, /usage, /model).
+ * (/new, /resume [메모], /stop, /fork [n] · /clone (moves into the fork); other slash commands Control answers on the side, e.g. /help,
+ * /usage, /model, /tree, or records, e.g. /rewind).
  */
 
 export type ChatCommandResult={kind:'sent';runId:string;steered:boolean;followUp?:boolean}|{kind:'info';text:string}|{kind:'new';sessionId:string}|{kind:'stopped';runId:string|null};
@@ -80,6 +82,15 @@ export class ChatSession {
    if(!run)return {kind:'stopped',runId:null};
    await this.client.cancel(run.id);
    return {kind:'stopped',runId:run.id};
+  }
+  // `/fork [n]` and `/clone` (native-branch.ts): a new conversation with this one up to message n (all of it without); the terminal
+  // moves into it, the original stays as it is. `/tree` shows the numbers (a side command); `/rewind` goes to Control as a command.
+  if(name==='/fork'||name==='/clone'){
+   const number=name==='/fork'?branchNumber(args):null;
+   if(name==='/fork'&&args&&number===null)return {kind:'info',text:'`/fork <메시지 번호>`처럼 번호를 적으세요. 번호는 /tree 로 봅니다.'};
+   const runId=number===null?null:(await this.client.branches(this.sessionId)).turns.find(turn=>turn.number===number)?.runId??null;
+   if(number!==null&&!runId)return {kind:'info',text:number+'번 메시지가 없습니다. /tree 로 번호를 확인하세요.'};
+   return {kind:'new',sessionId:(await this.client.fork(this.sessionId,runId??void 0)).sessionId};
   }
   if(name==='/resume'&&!uuid.test(args)){
    await this.client.resume(this.sessionId,args||undefined);

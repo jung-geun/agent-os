@@ -61,6 +61,8 @@
 .perm-card-bundle-body{padding:6px}
 .perm-card-done-question{margin:0;overflow-wrap:anywhere}
 .chat-tool-card{min-width:0;margin:2px 0 6px 24px}
+/* What lifecycle hooks said about the call (docs/hooks.md): one line under the row. */
+.chat-tool-hook{min-width:0;margin:0 0 4px 24px;color:#5b6573;font-size:12px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-tool-confirm{flex:none;padding:0 6px;border-radius:999px;background:#e4f3ea;color:#17653d;font-size:11px;font-weight:700;white-space:nowrap}
 .chat-tool-confirm[data-tone="refuse"]{background:#fbe1e1;color:#8f1f1f}
 .chat-tool-confirm[data-tone="closed"],.chat-tool-confirm[data-tone="sending"]{background:#eceff3;color:#4c5865}

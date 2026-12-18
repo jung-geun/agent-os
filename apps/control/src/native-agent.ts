@@ -1,12 +1,12 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {access,copyFile,mkdir,open,readFile,rename,stat,unlink} from 'node:fs/promises';
 import {hostname,homedir,platform} from 'node:os';
-import {dirname,isAbsolute,join,relative,sep} from 'node:path';
+import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {Agent,type AgentMessage,type AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
-import {type ImageContent,type Model,type TextContent} from '@earendil-works/pi-ai';
+import {validateToolArguments,type ImageContent,type Model,type TextContent} from '@earendil-works/pi-ai';
 import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
 import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,effortText,type NativeEffortView,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,type NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {Database} from '@agent-os/db';
@@ -40,11 +40,13 @@ import {subTitleLength,taskTitle,tidyTitle} from './native-title.ts';
 import {modelUsage,NativeUsageStats,providerErrorDetail,providerName,streamTimer,timed} from './native-stats.ts';
 import {isWorkerFailure,parseProviderFailure,providerFailureText} from '@agent-os/providers/provider-errors';
 import {connectionHintFor} from './connection-failure-hint.ts';
-import {contextReport,conversationParts,gitInfo,instructionsIn,type ConversationParts} from './native-context.ts';
+import {contextReport,conversationParts,gitInfo,instructionsReport,type ConversationParts} from './native-context.ts';
+import {InstructionLoader,initPrompt,personalBlock,readInstructionFiles,readOutputStyle,readSessionStyle,readUserInstructions,styleCommand} from './native-instructions.ts';
 import type {NativeContextReport} from '@agent-os/contracts/native-context';
 import type {NativeModelUsage,NativeUsageSource} from '@agent-os/contracts/native-stats';
 import type {NativeQuestionCall,NativeRequester} from '@agent-os/contracts/native-agent';
 import {inherited,readRequester,wasManager,type NativeRunContext} from './native-requester.ts';
+import {LifecycleHooks} from './lifecycle-hooks.ts';
 /** agentos-settings.ts managerOnly (not imported: that module pulls in the whole settings catalogue). */
 const managerOnly='이 설정 변경은 관리자만 요청할 수 있습니다.';
 /** What a held run ("말하는 도중 시작") is told with its words (not shown in the chat). */
@@ -80,6 +82,8 @@ import {ProjectWake,type WorkerResult} from './project-wake.ts';
 import {archiveProjectUsage} from './project-usage.ts';
 import type {ForwardedSteer,NativeGenerationHooks} from './control-generation.ts';
 import {NativeQuestionQueueService} from './native-question-queue.ts';
+import {NativeBranches,branchCommand} from './native-branch.ts';
+import {NativeEditRequest,NativeEditResult} from '@agent-os/contracts/native-branch';
 import {availability,billingKind,billingNote,effortNote,pickChildModel,readSubagentModels,resolveModelName,groupsBy} from './native-subagent-models.ts';
 import {readPresets,readModelRoles} from './native-model-roles.ts';
 import {AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,confirmCardLine,interruptedNote,isConfirmCard,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
@@ -220,6 +224,8 @@ export interface NativeAgentOptions {
  environment:{kind:NativeEnvironment['kind'];evidence:string[]};
  models:NativeModels;
  store:PrivateStore;
+ /** The owner's home directory (~): ~/.agents/AGENTS.md and what counts as the owner's own project (native-instructions.ts); default os.homedir(). */
+ userHome?:string;
  audit:NativeToolContext['audit'];
  browser?:NativeToolContext['browser'];
  /**
@@ -549,7 +555,11 @@ export class NativeAgentService implements NativeChannelGateway {
  private readonly secretCards=new Set<string>();
  /** Tokens and API-equivalent cost per model, provider, account and source, from the `model.usage` records (사용량 통계). */
  private readonly usageStats:NativeUsageStats;
- constructor(readonly db:Database,readonly options:NativeAgentOptions){safety.privateDir=options.protectedRoots[0]??'';this.attachments=new NativeAttachmentStore(join(options.home,'native-agent','attachments'));this.channelMirror=new ChannelMirror({sql:db.sql,attachmentsOf:runId=>this.attachments.forRun(runId),store:options.store,onError:error=>options.onError?.(error)});this.usageStats=new NativeUsageStats(db,{connections:()=>options.models.connections(),retentionMs:eventRetentionMs});}
+ /** Lifecycle hooks (lifecycle-hooks.ts, docs/hooks.md): the owner's commands at PreToolUse, PostToolUse, Stop and the other events. */
+ readonly hooks:LifecycleHooks;
+ /** Conversations a run started in since AgentOS started: the next one is a SessionStart `resume` no more. */
+ private readonly hookSessions=new Set<string>();
+ constructor(readonly db:Database,readonly options:NativeAgentOptions){safety.privateDir=options.protectedRoots[0]??'';this.hooks=new LifecycleHooks({home:options.home,privateDir:options.protectedRoots[0]??join(options.home,'private'),workspaceRoot:options.workspaceRoot,onError:error=>options.onError?.(error)});this.attachments=new NativeAttachmentStore(join(options.home,'native-agent','attachments'));this.channelMirror=new ChannelMirror({sql:db.sql,attachmentsOf:runId=>this.attachments.forRun(runId),store:options.store,onError:error=>options.onError?.(error)});this.usageStats=new NativeUsageStats(db,{connections:()=>options.models.connections(),retentionMs:eventRetentionMs});}
  async stats(query:unknown){return this.usageStats.stats(query);}
  /** Cumulative model request counters for the /metrics export (metrics-export.ts). */
  async usageMeter(){return this.usageStats.usageMeter();}
@@ -961,15 +971,16 @@ export class NativeAgentService implements NativeChannelGateway {
   // A sub-session records one child agent, so every run.usage in it is that child's; a main session counts its own runs only.
   const [usage]=!session?[]:role==='main'?await this.db.sql`SELECT e.payload FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${session.id} AND r.parent_run_id IS NULL AND e.type='run.usage' ORDER BY e.seq DESC LIMIT 1`:await this.db.sql`SELECT payload FROM native_events WHERE session_id=${session.id} AND type='run.usage' ORDER BY seq DESC LIMIT 1`;
   const measured=z.object({contextTokens:z.number().int().nonnegative(),contextWindow:z.number().int().nonnegative()}).safeParse(usage?.payload);
-  const [git,instructions]=await Promise.all([gitInfo(this.options.workspaceRoot),instructionsIn(this.options.workspaceRoot)]);
+  // What the next run gets of the instruction files, the output style and the owner's standing instructions (native-instructions.ts).
+  const [git,blocks]=await Promise.all([gitInfo(this.options.workspaceRoot),this.instructionBlocks({sessionId:session?.id??null,cwd:this.options.workspaceRoot,nonce:sessionNonce(session?.id??randomUUID()),files:true,style:role==='main',user:true})]);
   return contextReport({
-   sessionId:session?.id??null,system:systemPrompt(role,environment,startTools)+this.extraGuide(role),memoryGuide:memory?memoryGuide:'',
+   sessionId:session?.id??null,system:systemPrompt(role,environment,startTools)+this.extraGuide(role)+blocks.text,memoryGuide:memory?memoryGuide:'',
    tools,browser:startTools.has('browser'),
    conversation,measured:measured.success?measured.data.contextTokens:undefined,
    contextWindow:spec?.contextWindow??(measured.success?measured.data.contextWindow:0),model:binding?{id:binding.model,name:spec?.name??null}:null,
    threshold:this.config.compactAt??compactAt,auto:this.config.compactAt===undefined,
    compactions:session?await compactionEntries(this.db,session.id):[],
-   workspace:{host:hostname(),platform:platform(),home:homedir(),root:this.options.workspaceRoot,git,instructions},
+   workspace:{host:hostname(),platform:platform(),home:homedir(),root:this.options.workspaceRoot,git,...instructionsReport(blocks.result,{outputStyle:blocks.styleName,userInstructions:blocks.user})},
   });
  }
  /**
@@ -1039,9 +1050,9 @@ export class NativeAgentService implements NativeChannelGateway {
  private session(row:Record<string,unknown>,fallbackMode?:PermissionMode){
   let origin:NativeOrigin|null=null;
   if(typeof row.origin==='string'){try{const parsed=NativeOrigin.safeParse(JSON.parse(row.origin));if(parsed.success)origin=parsed.data;}catch{/* an unreadable origin is shown as none */}}
-  return NativeSession.parse({...origin?{origin}:{},id:row.id,title:row.title,channel:row.channel,externalRef:nullable(row.external_ref),parentSessionId:nullable(row.parent_session_id),connectionId:nullable(row.connection_id),model:nullable(row.model),...fallbackMode?{permissionMode:activeFullAccess(row.full_now)?'full':storedPermissionMode(row.mode_now)??fallbackMode}:{},createdAt:iso(row.created_at),updatedAt:iso(row.updated_at)});
+  return NativeSession.parse({...origin?{origin}:{},id:row.id,title:row.title,channel:row.channel,externalRef:nullable(row.external_ref),parentSessionId:nullable(row.parent_session_id),connectionId:nullable(row.connection_id),model:nullable(row.model),...nullable(row.forked_from_session_id)!==null?{forkedFrom:{sessionId:String(row.forked_from_session_id),runId:nullable(row.forked_from_run_id),title:typeof row.forked_title==='string'?row.forked_title.slice(0,200):null}}:{},...fallbackMode?{permissionMode:activeFullAccess(row.full_now)?'full':storedPermissionMode(row.mode_now)??fallbackMode}:{},createdAt:iso(row.created_at),updatedAt:iso(row.updated_at)});
  }
- private run(row:Record<string,unknown>){return NativeRun.parse({id:row.id,sessionId:row.session_id,parentRunId:nullable(row.parent_run_id),role:row.role,prompt:row.prompt,state:row.state,finalText:nullable(row.final_text),errorCode:nullable(row.error_code),errorMessage:nullable(row.error_message),model:nullable(row.model),totalTokens:Number(row.total_tokens),turns:Number(row.turns),createdAt:iso(row.created_at),startedAt:nullable(row.started_at),finishedAt:nullable(row.finished_at),...typeof row.sender==='string'&&row.sender?{sender:row.sender}:{}});}
+ private run(row:Record<string,unknown>){return NativeRun.parse({id:row.id,sessionId:row.session_id,parentRunId:nullable(row.parent_run_id),role:row.role,prompt:row.prompt,state:row.state,finalText:nullable(row.final_text),errorCode:nullable(row.error_code),errorMessage:nullable(row.error_message),model:nullable(row.model),totalTokens:Number(row.total_tokens),turns:Number(row.turns),createdAt:iso(row.created_at),startedAt:nullable(row.started_at),finishedAt:nullable(row.finished_at),...typeof row.sender==='string'&&row.sender?{sender:row.sender}:{},...nullable(row.rewound_at)!==null?{rewoundAt:String(row.rewound_at),rewindId:nullable(row.rewind_id)}:{}});}
  private event(row:Record<string,unknown>){return NativeEvent.parse({seq:Number(row.seq),sessionId:row.session_id,runId:row.run_id,parentRunId:nullable(row.parent_run_id),role:row.role,type:row.type,payload:row.payload,at:iso(row.created_at)});}
  /** Main runs carry the pictures they were started with; children never have any. */
  private async withAttachments(runs:NativeRun[]){
@@ -1086,6 +1097,8 @@ export class NativeAgentService implements NativeChannelGateway {
  async getSession(id:string){
   const [row]=await this.db.sql`SELECT s.*,coalesce(s.permission_mode,(SELECT p.permission_mode FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,(CASE WHEN s.parent_session_id IS NULL THEN s.full_access_until ELSE (SELECT p.full_access_until FROM native_sessions p WHERE p.id=s.parent_session_id) END) AS full_now,(SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin FROM native_sessions s WHERE s.id=${z.uuid().parse(id)}`;
   if(!row)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
+  // A fork names the conversation it came from (native-branch.ts).
+  if(nullable(row.forked_from_session_id)!==null){const [from]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${String(row.forked_from_session_id)}`;row.forked_title=from?.title??null;}
   return this.session(row,await readDefaultPermissionMode(this.options.store));
  }
  async detail(id:string){
@@ -1293,7 +1306,9 @@ export class NativeAgentService implements NativeChannelGateway {
   const discard=async()=>{if(owned)await this.attachments.remove(pictures);};
   // A guest's message is never a command (docs/guest-safety.md §2: they only talk).
   const command=held||pictures.length||requester&&'guest' in requester&&requester.guest?null:parseNativeCommand(message);
-  if(command)return this.command(sessionId,message,key,command,who??null);
+  // `/init` (Claude Code, Codex) asks the agent itself: it goes on as the instruction to write the project's AGENTS.md.
+  if(command?.name==='init')message=initPrompt(command.args);
+  else if(command)return this.command(sessionId,message,key,command,who??null);
   // An answer to a tool confirmation card goes to the call waiting for it, or is refused: never a message of the conversation.
   const card=held?null:await this.routeCardAnswer(sessionId,message,key,who??null,sender);
   if(card){await discard();return card;}
@@ -1565,7 +1580,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** `requester` is given for a command sent as a message (undefined for side commands, which only read). */
  private async runCommand(run:{id:string;sessionId:string;parentId:null;role:'main'},{name,args}:{name:NativeCommandName;args:string},requester?:NativeRequester|null):Promise<string>{
-  if(name==='compact')return this.compactCommand(run,args);
+  if(name==='compact')return this.compactCommand(run,args,requester);
   if(name==='settings')return this.settingsText?await this.settingsText():'이 AgentOS에서는 설정 목록을 볼 수 없습니다.';
   if(name==='queue')return this.queueCommand(run.sessionId,args,requester??null);
   if(name==='later'||name==='now')return '`/'+name+' <내용>`처럼 보낼 메시지를 함께 적으세요. '+(name==='later'?'작업 중이면 끝난 뒤 새 턴으로 보냅니다 (줄 앞 `>>`도 같음).':'작업 중이면 다음 단계 전에 바로 끼어듭니다.');
@@ -1576,6 +1591,12 @@ export class NativeAgentService implements NativeChannelGateway {
   // Commands that change something wait out maintenance, like messages do; reading commands still answer.
   if(!this.accepting&&args&&name!=='help'&&name!=='usage')return '정비 중이라 지금은 설정을 바꿀 수 없습니다. 잠시 뒤 다시 시도하세요.';
   if(!this.accepting&&name==='clear')return '정비 중이라 지금은 맥락을 비울 수 없습니다. 잠시 뒤 다시 시도하세요.';
+  // Conversation branches (native-branch.ts): /tree reads; /fork, /clone and /rewind change the record, so in a chat channel only a
+  // manager may (the console owner always may; a side command has no requester and only reads).
+  if(name==='fork'||name==='clone'||name==='rewind'||name==='tree'){
+   if(!this.accepting&&name!=='tree')return '정비 중이라 지금은 분기·되감기할 수 없습니다. 잠시 뒤 다시 시도하세요.';
+   return branchCommand(this.branches,{sessionId:run.sessionId,command:run.id,name,args,manager:name==='tree'||requester!=null&&wasManager(requester)});
+  }
   const config=this.config,{all,groups,own,binding,fallback,find,describe,boundKey}=await this.modelView(run.sessionId);
   const label=(item:{id:string;name?:string})=>item.name&&item.name!==item.id?item.name+' (`'+item.id+'`)':'`'+item.id+'`';
   const {model}=find(binding),current=describe(binding)+(own?' (이 대화 전용)':' (기본 모델)');
@@ -1588,6 +1609,8 @@ export class NativeAgentService implements NativeChannelGateway {
     return this.resumer.answer(run.sessionId,{note:args||undefined,requester:requester??null});
    }
    case 'btw':return '`/btw <질문>`처럼 질문을 함께 적으세요. 하던 작업과 대화 기록을 건드리지 않고 답합니다.';
+   case 'init':return '`/init`은 에이전트에게 AGENTS.md 작성을 맡기는 요청이라 대화로 보냅니다.';
+   case 'style':return styleCommand(this.options.store,this.instructionLoader,run.sessionId,args);
    case 'help':return '**명령어**\n'+nativeCommands.map(item=>'- `/'+item.name+(item.args?' '+item.args:'')+'` — '+item.description).join('\n')+'\n\n명령어는 모델을 거치지 않고 바로 처리되며, 에이전트의 대화 맥락에도 들어가지 않습니다.\n\n내 명령·스킬: 입력창에서 `/`를 눌러 목록을 보거나 `/skill:이름 [요청]`을 쓰세요 (docs/custom-commands.md).';
    case 'model':{
     if(!args){
@@ -1640,8 +1663,15 @@ export class NativeAgentService implements NativeChannelGateway {
     const projectLine=await this.projects?.usageLine?.(run.sessionId).catch(()=>'')??'';
     return '모델: '+current+'\n'+contextLine+'\n'+compactionUsageLine(await compactionEntries(this.db,run.sessionId))+'\n이 대화에서 쓴 토큰: '+Number(total?.value??0).toLocaleString('ko-KR')+(projectLine?'\n'+projectLine:'')+'\n'+quotaLine+'\n추론 강도: '+effortLine(effortView(config.effort,await this.spec(binding)))+' · 빠른 모드: '+(config.fast?'켜짐':'꺼짐');
    }
+   case 'hooks':
+    // Read only (approving and switching off are the web settings' alone); the commands may say more than a member should read.
+    if(requester&&!wasManager(requester))return '`/hooks`는 관리자만 볼 수 있습니다.';
+    return this.hooks.commandText(this.toolContext().root);
    case 'clear':{
     const window=(await this.spec(binding))?.contextWindow??0;
+    // SessionEnd hooks (lifecycle-hooks.ts) read the transcript before it is emptied; what they say changes nothing.
+    {const role=this.requesterRole(requester??null),manager=requester==null||role==='owner'||role==='manager';
+     await this.hooks.sessionEnd({sessionId:run.sessionId,transcriptPath:this.sessionFile(run.sessionId),cwd:this.toolContext().root,projectHooks:manager,reason:'clear'}).catch(error=>this.options.onError?.(error));}
     // Held while the transcript is swapped, so no run of this conversation reads or writes it halfway.
     const cleared=await this.withSessionHeld(run.sessionId,run.id,async()=>{
      const path=this.sessionFile(run.sessionId);
@@ -1706,7 +1736,7 @@ export class NativeAgentService implements NativeChannelGateway {
   * run works (or waits) the request is handed to it and done before its next model request; an idle conversation is compacted here,
   * in its stored transcript, so the next run starts from the summary.
   */
- private async compactCommand(run:{id:string;sessionId:string;parentId:null;role:'main'},args:string):Promise<string>{
+ private async compactCommand(run:{id:string;sessionId:string;parentId:null;role:'main'},args:string,requester?:NativeRequester|null):Promise<string>{
   if(isCompactLog(args))return compactionLogText(await compactionEntries(this.db,run.sessionId),ownerTime);
   if(!this.accepting)return '정비 중이라 지금은 압축할 수 없습니다. 잠시 뒤 다시 시도하세요.';
   const request=args?{focus:preview(args,500)}:{};
@@ -1719,6 +1749,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const {binding,label}=await this.route(requested),spec=await this.spec(binding),model={id:binding.model,name:spec?.name};
    if(!spec)return '이 대화의 모델을 지금 쓸 수 없어 압축하지 못했습니다.';
    const signal=AbortSignal.timeout(180_000),redactor=await this.redactorFor(run.sessionId);
+   // PreCompact hooks (lifecycle-hooks.ts) of a conversation at rest; project hooks only for the owner's or a manager's command.
+   const manager=requester==null||['owner','manager'].includes(this.requesterRole(requester));
+   await this.hooks.forRun({sessionId:run.sessionId,transcriptPath:this.sessionFile(run.sessionId),cwd:this.toolContext().root,projectHooks:()=>manager,subagent:false,permissionMode:async()=>(await this.permissionMode(run.sessionId)).mode}).preCompact('manual',request.focus).catch(error=>this.options.onError?.(error));
    try{
     const {messages,record}=await compactStored({
      stream:request=>redactedStream(redactor,request,body=>this.options.models.streamApproved(binding.connectionId,binding.model,body,{signal,assertCurrent:async()=>{if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);}},outputLimit)),
@@ -3028,6 +3061,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const {ask,created}=added;
   if(created){
    await this.emit(root,'run.question',{askId:ask.id,state:'asked',toolCallId,ask:question,askerRunId:run.id,...source?{source}:{}});
+   this.hookNotify(run,'permission_prompt',text);
    void this.announceAsk({id:root.id,sessionId:conversation},question,questionText(question),ask.id,source||undefined).catch(error=>this.options.onError?.(error));
   }
   await this.emit(run,'safety.taint_confirm',{state:'asked',tool,askId:ask.id,...mode?{mode}:{},sources:[...new Set(run.taint?.untrustedSeen.map(item=>item.source)??[])].slice(0,5)}).catch(error=>this.options.onError?.(error));
@@ -3045,6 +3079,11 @@ export class NativeAgentService implements NativeChannelGateway {
   }
   await this.emit(run,'safety.taint_confirm',{state,tool,askId:ask.id,...mode?{mode}:{},...choice?{choice:choice.choice==='always'?'always:'+choice.scope:choice.choice}:{}}).catch(error=>this.options.onError?.(error));
   return {state,...choice?.choice==='always'?{always:choice.scope}:{},...choice?.choice==='refuse'&&choice.reason?{reason:choice.reason}:{},...choice?.by?{by:choice.by}:{}};
+ }
+ /** Notification hooks (lifecycle-hooks.ts): told that a card or a question waits; nothing waits for them. */
+ private hookNotify(run:ActiveRun,type:string,message:string){
+  const role=this.runRole(run);
+  void this.hooks.notify({sessionId:run.sessionId,transcriptPath:this.sessionFile(run.sessionId),cwd:this.toolContext(run).root,projectHooks:role==='owner'||role==='manager',message:preview(message,500),type}).catch(error=>this.options.onError?.(error));
  }
  /**
   * 중단 on a confirmation card: the run that asked and the run the card was asked for (its conversation's, rootRun) are cancelled
@@ -3235,10 +3274,91 @@ export class NativeAgentService implements NativeChannelGateway {
   // A child in a worktree starts its relative paths and commands there. A workspace-scoped one keeps the workspace as its
   // root: that is what its sandbox confines it to, and the worktree's git metadata lives in the repository's own .git.
   const root=run?.worktree&&environment.scope==='host'?run.worktree.cwd:this.options.workspaceRoot;
-  return {scope:environment.scope,root,protectedRoots:this.options.protectedRoots,audit:this.options.audit,...this.options.browser?{browser:this.options.browser}:{}};
+  // The global hook file (lifecycle-hooks.ts) runs commands without asking: the agent may neither read nor write it.
+  return {scope:environment.scope,root,protectedRoots:[...this.options.protectedRoots,...this.hooks.protectedPaths()],audit:this.options.audit,...this.options.browser?{browser:this.options.browser}:{}};
+ }
+ /** Fork, rewind, edit-and-resend and the file checkpoints of main conversations (native-branch.ts); made on first use. */
+ private branchesCache:NativeBranches|undefined;
+ get branches():NativeBranches{
+  return this.branchesCache??=new NativeBranches({
+   db:this.db,workspaceRoot:this.options.workspaceRoot,
+   loadTranscript:sessionId=>this.loadTranscript(sessionId),saveTranscript:(sessionId,messages)=>this.saveTranscript(sessionId,messages),sessionFile:sessionId=>this.sessionFile(sessionId),
+   held:<T,>(sessionId:string,except:string|null|void,change:()=>Promise<T>)=>this.withSessionHeld<T>(sessionId,except??void 0,change),
+   copyRedaction:(from,to)=>this.redaction().copy(from,to),
+   attachments:this.attachments,audit:(type,payload)=>this.options.audit(type,payload),onError:error=>this.options.onError?.(error),
+  });
+ }
+ /** Changes to a conversation's record wait out maintenance, like messages do. */
+ private branchesOpen(){if(!this.accepting||this.closed)throw new AppError('native_agent_blocked','정비 중이라 지금은 분기·되감기할 수 없습니다. 잠시 뒤 다시 시도하세요.',409);}
+ /** "여기서 분기": a new console conversation with this one up to `runId` (all of it without), model context included. */
+ async forkSession(sessionId:string,input:unknown){
+  this.branchesOpen();
+  const forked=await this.branches.fork(sessionId,input);
+  return {...forked,session:await this.getSession(forked.sessionId)};
+ }
+ /** Rewinds the conversation (and/or the files the agent changed) to before `runId`; refused while work is in flight. */
+ async rewindSession(sessionId:string,input:unknown){
+  const request=z.object({dryRun:z.boolean().optional()}).loose().safeParse(input);
+  if(!request.success||!request.data.dryRun)this.branchesOpen();
+  return this.branches.rewind(sessionId,input);
+ }
+ /** Brings back a branch a rewind set aside (`< 1/2 >`); what is shown after its branch point is set aside in turn. */
+ async switchBranch(sessionId:string,input:unknown){this.branchesOpen();return this.branches.switchBranch(sessionId,input);}
+ /** Messages with their numbers, folded branches, sibling branches and forks of a conversation. */
+ async branchTree(sessionId:string){return this.branches.tree(sessionId);}
+ /**
+  * Edit-and-resend: rewinds to `runId` (the conversation, with `code` the files too) and sends the corrected message in its place, as
+  * a new branch; the original branch stays as its sibling. Refused while work is in flight; a repeated request finds its run.
+  */
+ async editMessage(sessionId:string,input:unknown,requester?:NativeRequester):Promise<NativeEditResult>{
+  const value=NativeEditRequest.parse(input);
+  const [prior]=await this.db.sql`SELECT id,state FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${value.idempotencyKey}`;
+  if(prior)return NativeEditResult.parse({rewind:null,runId:String(prior.id),state:String(prior.state)});
+  this.branchesOpen();
+  const blocker=await this.blocker(sessionId);
+  if(blocker)throw new AppError('native_agent_blocked',blocker,409);
+  // Pictures and files of the original message go with the corrected one (a voice message's audio does not: its words were edited).
+  const kept=(await this.attachments.forRun(value.runId).catch(()=>[])).filter(item=>!item.mimeType.startsWith('audio/'));
+  const rewind=await this.branches.rewind(sessionId,{runId:value.runId,code:value.code,force:value.force},void 0,'edit');
+  if(!rewind.done)return NativeEditResult.parse({rewind,runId:null,state:null});
+  const accepted=await this.submit(sessionId,{message:value.message,idempotencyKey:value.idempotencyKey,attachmentIds:kept.map(item=>item.id)},requester);
+  return NativeEditResult.parse({rewind,runId:accepted.runId,state:accepted.state});
+ }
+ /**
+  * The file checkpoints of a run's write_file/edit_file (native-branch.ts): a main run keeps its own; a sub-agent working in the same
+  * workspace records under the main run that started it, so rewinding that message puts its changes back too. A sub-agent in an
+  * isolated worktree or on a CLI agent records none (its changes are not in the workspace, or not made by these tools).
+  */
+ private async checkpointOf(run:ActiveRun,root:string){
+  if(run.cli||run.worktree)return null;
+  let anchor=run.role==='main'?run.id:null;
+  for(let id=run.parentId,depth=0;!anchor&&id&&depth<20;depth++){
+   const [row]=await this.db.sql`SELECT id,role,parent_run_id FROM native_runs WHERE id=${id}`;
+   if(!row)break;
+   if(row.role==='main')anchor=String(row.id);else id=nullable(row.parent_run_id);
+  }
+  if(!anchor)return null;
+  return this.branches.checkpointer({sessionId:await this.mainSession(run.sessionId),runId:anchor},root);
  }
  /** Isolated worktrees of spawn_agent children (native-worktree.ts); made on first use. */
  private worktreesCache:NativeWorktrees|undefined;
+ private instructionLoaderCache?:InstructionLoader;
+ /** Reads the instruction files and output styles, again only when a file's mtime or size changed. */
+ get instructionLoader(){return this.instructionLoaderCache??=new InstructionLoader({userHome:this.options.userHome??homedir(),agentHome:this.options.home,protectedRoots:this.options.protectedRoots});}
+ /**
+  * The prompt blocks of a run working in `cwd` (docs/instructions.md): the project instruction files (`files`), the output style
+  * (`style`: the conversation's own `/style`, else agent.outputStyle) and the owner's standing instructions (`user`). Kept apart from
+  * the standing prompt, each with its own limit; nothing here ever holds a run back.
+  */
+ async instructionBlocks(input:{sessionId:string|null;cwd:string;nonce:string;files:boolean;style:boolean;user:boolean}){
+  const store=this.options.store,loader=this.instructionLoader;
+  const setting=input.files?await readInstructionFiles(store):'off' as const;
+  const result=await loader.load({cwd:input.cwd,setting,nonce:input.nonce}).catch(()=>loader.load({cwd:input.cwd,setting:'off',nonce:input.nonce}));
+  const styleName=(input.sessionId?await readSessionStyle(store,input.sessionId):null)??await readOutputStyle(store);
+  const style=input.style?await loader.style(styleName).catch(()=>null):null;
+  const user=input.user?await readUserInstructions(store):'';
+  return {result,styleName:style?.name??styleName,user:!!user.trim(),text:result.block+personalBlock({userInstructions:user,style})};
+ }
  get worktrees(){return this.worktreesCache??=new NativeWorktrees({home:this.options.home});}
  /** The owner's tool permission rules (tool-permission-store.ts, private store): "항상 허용 / 항상 거절" of the confirmation cards. */
  private toolRulesCache:ToolRules|undefined;
@@ -3550,6 +3670,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!added)throw new AppError('capacity_exceeded','Already '+asyncLimits.openQuestions+' questions of this conversation wait for an answer. Wait for one with ask_wait, or go on without asking more.',409);
   if(added.created){
    await this.emit(run,'run.question',{askId:added.ask.id,state:'asked',toolCallId,ask:question});
+   this.hookNotify(run,'elicitation_dialog',questionText(question));
    // The chat channel of the conversation shows the card now (it answers into this run); never fails the question.
    void this.announceAsk(run,question,questionText(question),added.ask.id).catch(error=>this.options.onError?.(error));
   }
@@ -3631,6 +3752,9 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!found)throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
   let spec=found;
   const limits=run.role==='main'?budgets.main:budgets.child,environment=this.environment(),context=this.toolContext(run);
+  // What write_file/edit_file change is checkpointed, so a rewind can put it back (native-branch.ts); exec changes are not seen.
+  const files=await this.checkpointOf(run,context.root).catch(error=>{this.options.onError?.(error);return null;});
+  if(files)context.checkpoint=files;
   // Tool outputs above agent.toolOutputLimitKb reach the model compacted (native-tool-output.ts); read once per run.
   context.toolOutputLimitBytes=await readToolOutputLimitKb(this.options.store)*1024;
   // How long an ask_user call waits for its answer in the run (agent.askWaitMinutes); read once per run.
@@ -3726,7 +3850,13 @@ export class NativeAgentService implements NativeChannelGateway {
   const remembered=memory&&!bare?memoryContext(await Promise.race([memory.search(prompt.slice(0,300),recallLimits.notes),delay(5000,[])]).catch(()=>[])):'';
   // A project's orchestrator reads its project block; other main conversations one line naming the projects (none without projects).
   const projectNote=run.role==='main'&&!bare&&this.projects?await this.projects.prompt(run.sessionId).catch(()=>''):'';
-  const {controller}=run,system=systemPrompt(run.role,environment,startTools)+(bare?'':this.extraGuide(run.role)+projectNote+(startTools.has('memory_search')?memoryGuide:'')+remembered+mcp.note+offNote)+safetyNote;
+  // Project instructions (AGENTS.md …) of the directory the run works in (a child's cwd), the output style of a main run and the
+  // owner's standing instructions (native-instructions.ts): blocks of their own outside the standing prompt. A guest's or a member's
+  // run gets the style only: the owner's files and words are theirs.
+  const runCwd=run.worktree?.cwd??(run.parentId?/^Working directory: ([^\n]+)\n/.exec(prompt)?.[1]:undefined);
+  const ownersRun=!bare&&!restrictedStart;
+  const instructions=(await this.instructionBlocks({sessionId:run.sessionId,cwd:resolve(this.options.workspaceRoot,runCwd??'.'),nonce,files:ownersRun,style:run.role==='main',user:ownersRun})).text;
+  const {controller}=run,system=systemPrompt(run.role,environment,startTools)+(bare?'':this.extraGuide(run.role)+projectNote+(startTools.has('memory_search')?memoryGuide:'')+remembered+mcp.note+offNote)+instructions+safetyNote;
   // Output guard (output-guard.ts, docs/guest-safety.md §5.2): guest and member runs are masked before anything is journaled.
   const outGuard=new RunOutputGuard({promptText:system+'\n'+[...tools,...optional].map(tool=>tool.description).join('\n'),canary,privateDir:this.options.protectedRoots[0]??''});
   const currentGuard=()=>{const role=this.runRole(run);return outGuard.for(role,safety.policies()[role],safety.state().outputGuard,!!redaction);};
@@ -3736,8 +3866,17 @@ export class NativeAgentService implements NativeChannelGateway {
    await this.emit(run,'safety.leak_blocked',{where,role,rules:blocked.map(item=>({rule:item.rule,count:item.count}))}).catch(error=>this.options.onError?.(error));
    if(blocked.some(item=>item.rule==='canary'||item.rule==='prompt-leak'||item.rule.startsWith('secret:')||item.rule==='exact-secret'))this.guestStrike(run,role);
   };
-  /** Checks one tool call against the run policy and the provenance rule; a refusal goes back to the model as the tool's error. */
-  const guardCall=async(toolCall:{id:string;name:string},args:unknown):Promise<{block:true;reason:string}|undefined>=>{
+  // Lifecycle hooks of this run (lifecycle-hooks.ts, docs/hooks.md). Project hooks only while the run is the owner's or a manager's (read
+  // at each event): one a guest's, member's or automation's words went into gets the owner's global hooks alone.
+  const hookRun=this.hooks.forRun({sessionId:run.sessionId,transcriptPath:this.sessionFile(run.sessionId),cwd:context.root,projectHooks:()=>{const role=this.runRole(run);return role==='owner'||role==='manager';},subagent:run.role!=='main',permissionMode:async()=>(await this.permissionMode(run.sessionId)).mode,signal:run.controller.signal});
+  // A hook said `continue: false` after a tool (PostToolUse): the run ends once this batch is done (finishTurn).
+  let hookStopped=null as string|null;
+  /**
+   * Checks one tool call against the run policy and the provenance rule; a refusal goes back to the model as the tool's error.
+   * `hookAsk`: a PreToolUse hook asked for a card (lifecycle-hooks.ts). It only adds a card: every refusal below still applies, and
+   * neither 전체 권한 nor the owner's allow rules spare it.
+   */
+  const guardCall=async(toolCall:{id:string;name:string},args:unknown,hookAsk?:string):Promise<{block:true;reason:string}|undefined>=>{
    await safety.ready();
    const role=this.runRole(run),policy=safety.policies()[role],state=safety.state(),name=toolCall.name;
    const input=(args&&typeof args==='object'?args:{}) as Record<string,unknown>;
@@ -3768,7 +3907,7 @@ export class NativeAgentService implements NativeChannelGateway {
    // terminals, and never for sending after a secret path was read (the exfiltration rule of run-taint.ts).
    const secretLeaving=risk.risk==='network'&&taint.readSecret,kept=full&&verdict!=='allow'&&fullKeepsCard({tainted:taint.tainted,secretLeaving});
    if(full&&moded.risk!=='read'&&moded.risk!=='write-own')fullCalls.add(toolCall.id);
-   const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=projectCmd||(full?kept:moded.decision==='confirm'||verdict!=='allow'),trusted=role==='owner'||role==='manager';
+   const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=projectCmd||!!hookAsk||(full?kept:moded.decision==='confirm'||verdict!=='allow'),trusted=role==='owner'||role==='manager';
    const ruleCall={tool:name,args:input,root:context.root},ruleIds=this.ruleScope(run);
    const exfil=taint.readSecret,locked=projectCmd||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
    const judged=await this.toolRules.judge(ruleCall,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil}).catch(error=>{this.options.onError?.(error);return {effect:'none'} as const;});
@@ -3781,13 +3920,14 @@ export class NativeAgentService implements NativeChannelGateway {
     if(full&&verdict!=='allow')await this.emit(run,'safety.taint_confirm',{state:'auto',tool:name,by:'full',mode:'full'}).catch(error=>this.options.onError?.(error));
     return undefined;
    }
-   if(trusted&&!locked&&judged.effect==='allow'){
+   if(trusted&&!locked&&judged.effect==='allow'&&!hookAsk){
     await this.emit(run,'safety.taint_confirm',{state:'auto',tool:name,by:judged.rules.length?'rule':'read-only',...judged.rules.length?{rules:judged.rules.map(rule=>toolRuleText(rule))}:{},...moded.decision==='confirm'?{mode:moded.mode}:{}}).catch(error=>this.options.onError?.(error));
     return undefined;
    }
-   const suggestion=trusted&&!locked?suggestRule(ruleCall,{rules:await this.toolRules.applicable(ruleIds).catch(()=>[]),readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil}):null;
+   const suggestion=trusted&&!locked&&!hookAsk?suggestRule(ruleCall,{rules:await this.toolRules.applicable(ruleIds).catch(()=>[]),readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil}):null;
    const offer=suggestion?{rules:suggestion.patterns.map(item=>toolRuleText({tool:suggestion.tool,...item})).join(', '),scopes:(['session',...ruleIds.projectId?['project' as const]:[],'global'] as ToolRuleScope[])}:null;
-   const cardText=(moded.decision==='confirm'?modeConfirmText(moded,verdict==='allow'?undefined:verdict.confirm):verdict!=='allow'?verdict.confirm:'')||(projectCmd?'프로젝트 파일('+cmdLimit!.guardedFrom+')의 명령 템플릿이 요구한 명령입니다.':'');
+   const ruleCard=(moded.decision==='confirm'?modeConfirmText(moded,verdict==='allow'?undefined:verdict.confirm):verdict!=='allow'?verdict.confirm:'')||(projectCmd?'프로젝트 파일('+cmdLimit!.guardedFrom+')의 명령 템플릿이 요구한 명령입니다.':'');
+   const cardText=hookAsk?hookAsk+(ruleCard?'\n'+ruleCard:''):ruleCard;
    if(secretLeaving)this.secretCards.add(toolCall.id);
    const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets())).finally(()=>this.secretCards.delete(toolCall.id));
    if(answer.state==='approved'){
@@ -3802,6 +3942,7 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    const why=answer.reason?' Their reason: "'+answer.reason+'"':'';
    if(moded.decision==='confirm')return {block:true,reason:modeRefusedReason(answer.state,moded)+why};
+   if(hookAsk&&verdict==='allow')return {block:true,reason:hookRun.askRefused(answer.state,answer.reason)};
    return {block:true,reason:answer.state==='refused'?'The requester did not approve this call after the run read untrusted content; do not run it another way. Tell them what you wanted to do and why.'+why:'Nobody approved this call in time after the run read untrusted content, so it was not run. Do not run it another way; tell the requester what you wanted to do and ask them to confirm.'};
   };
   // The standing part of every request, which compaction never touches: the system prompt and the tool definitions.
@@ -3879,6 +4020,8 @@ export class NativeAgentService implements NativeChannelGateway {
      return view();
     }
     const messagesBefore=sent(view());
+    // PreCompact hooks (lifecycle-hooks.ts) are told first; what they say does not hold the summary back.
+    await hookRun.preCompact(trigger,asked?.focus).catch(error=>this.options.onError?.(error));
     started=Date.now();
     const result=await requestSummary({
      stream:request=>redactedStream(redaction,request,body=>this.options.models.streamApproved(connectionId,modelId,body,{signal:controller.signal,assertCurrent:current},outputLimit)),
@@ -3985,11 +4128,24 @@ export class NativeAgentService implements NativeChannelGateway {
     // A page web_fetch read from the owner's trusted sites only (https, every redirect hop) does not taint the run; it stays wrapped as data.
     if(!(toolCall.name==='web_fetch'&&trustedFetch((result as {details?:unknown}).details,safety.state().trustedSites)))taint.record(toolCall.name,toolCall.id,args);
     const content=(compacted?.content??result.content??[]).map(block=>block.type==='text'?{...block,text:wrapToolResult(block.text,{source:toolCall.name,trust:trustOf(toolCall.name),id:toolCall.id,nonce})}:block);
-    return {...compacted??{},content};
+    // PostToolUse hooks (lifecycle-hooks.ts): their feedback and additionalContext follow the result, outside its data boundary (the
+    // owner's hooks say it, not the tool); `continue: false` ends the run after this batch (finishTurn).
+    const hooked=await hookRun.postToolUse(toolCall,args,result,isError).catch(error=>{this.options.onError?.(error);return {text:'',stop:null};});
+    if(hooked.stop)hookStopped??=hooked.stop;
+    return {...compacted??{},content:hooked.text?[...content,{type:'text' as const,text:'\n[AgentOS] 소유자의 훅이 이 도구 호출에 덧붙인 말:\n'+hooked.text}]:content};
    },
    beforeToolCall:async({toolCall,args})=>{
-    // The run policy first: nothing else runs for a call the run's role may not make.
-    const refused=await guardCall(toolCall,args);
+    // PreToolUse hooks (lifecycle-hooks.ts) first, as in Claude Code: they may refuse the call, change its input or ask for a card,
+    // but never allow more. Everything below judges the call as the hooks left it.
+    const hooked=await hookRun.preToolUse(toolCall,args).catch(error=>{this.options.onError?.(error);return {} as {block?:string;ask?:string;changed?:boolean};});
+    if(hooked.block){await this.safetyBlocked(run,this.runRole(run),toolCall.name,'hook');return {block:true,reason:hooked.block};}
+    if(hooked.changed){
+     const tool=agent.state.tools.find(item=>item.name===toolCall.name);
+     try{if(tool)validateToolArguments(tool,{...toolCall,arguments:args as typeof toolCall.arguments});}
+     catch(error){return {block:true,reason:'A PreToolUse hook changed the input into one the tool does not accept, so it was not run: '+(error instanceof Error?error.message:String(error))};}
+    }
+    // The run policy next: nothing else runs for a call the run's role may not make.
+    const refused=await guardCall(toolCall,args,hooked.ask);
     if(refused)return refused;
     const looped=loopGuard.before({id:toolCall.id,name:toolCall.name,args});
     if(looped)return looped;
@@ -4013,6 +4169,12 @@ export class NativeAgentService implements NativeChannelGateway {
    finishTurn:async({message},signal)=>{
     // A checkpoint question ends the run even when the provider marked the turn as not finished.
     if(asked)return;
+    // A PostToolUse hook said `continue: false`: the run ends after this batch, saying why.
+    if(hookStopped&&!controller.signal.aborted&&!failure){
+     const text='⛔ 훅이 실행을 멈췄습니다: '+hookStopped;hookStopped=null;finalText=text;
+     await this.emit(run,'message.final',{text});
+     return {action:'end' as const};
+    }
     // A checkpoint ends the run after a turn's tools have run (their results are kept) by asking whether to continue. It waits for
     // running children (the run's end would cancel them), except a forced one at the token budget: then the children still
     // running are cancelled and listed for the next run, so the owner is asked instead of the run failing.
@@ -4042,6 +4204,12 @@ export class NativeAgentService implements NativeChannelGateway {
      reminders++;
      agent.followUp({role:'user',content:[{type:'text',text:todoReminder(open,run.role==='main')}],timestamp:Date.now()});
      return;
+    }
+    // Stop / SubagentStop hooks (lifecycle-hooks.ts): a block sends the agent back with its reason (at most hookLimits.stopContinues
+    // times a run, with turns and tokens to spare: `stopping`).
+    if(stopping&&message.endTurn!==false&&!awaiting){
+     const again=await hookRun.stop(message).catch(error=>{this.options.onError?.(error);return null;});
+     if(again){agent.followUp({role:'user',content:[{type:'text',text:again}],timestamp:Date.now()});return;}
     }
     if(message.endTurn!==false||!['stop','toolUse'].includes(message.stopReason))return;
     signal?.throwIfAborted();controller.signal.throwIfAborted();
@@ -4152,7 +4320,7 @@ export class NativeAgentService implements NativeChannelGateway {
      // The journal shows what the tool said, without the data boundary the model reads it in; guarded for guests and members.
      const said=guardText(currentGuard(),textOf((result.success?result.data.content??[]:[]).map(block=>block.type==='text'&&typeof block.text==='string'?{...block,text:unwrapToolText(block.text,nonce)}:block))).text;
      // A command's exit code is kept apart: the summary is only the start of a long output, so its last line may be cut off.
-     await this.emit(run,'tool.result',{toolCallId:event.toolCallId,name:event.toolName,...fullCalls.has(event.toolCallId)?{permissionMode:'full'}:{},isError:event.isError,durationMs:event.durationMs??null,summary:preview(said,2000),...sources?{sources}:{},...exitCode!==undefined?{exitCode}:{}});
+     await this.emit(run,'tool.result',{toolCallId:event.toolCallId,name:event.toolName,...fullCalls.has(event.toolCallId)?{permissionMode:'full'}:{},isError:event.isError,durationMs:event.durationMs??null,summary:preview(said,2000),...hookRun.lines.has(event.toolCallId)?{hook:hookRun.lines.get(event.toolCallId)}:{},...sources?{sources}:{},...exitCode!==undefined?{exitCode}:{}});
     }
    }catch(error){fail(error instanceof Error?error:new Error('event persistence failed'));}
   });
@@ -4192,7 +4360,12 @@ export class NativeAgentService implements NativeChannelGateway {
    const resumedNote=run.role==='main'?this.resumer.takeNotes(run.sessionId)+this.takeConversationNotes(run.sessionId):'';
    // The message answers a question an earlier run asked without waiting (native-async.ts).
    const answeredNote=this.answerNotes.get(run.id)??'';this.answerNotes.delete(run.id);
-   await agent.prompt(prompt+(run.role==='main'?checkpointNote(prompt)+resumeNote+resumedNote+answeredNote:'')+attachmentNote(this.attachments,pictures,seen),seen?await this.images(pictures):undefined);await agent.waitForIdle();
+   // SessionStart and UserPromptSubmit hooks (lifecycle-hooks.ts), main runs only: a block answers instead of the model; what they add
+   // joins the message.
+   const said=run.role==='main'?await hookRun.beforePrompt(prompt,{fresh:!messages.length,seen:this.hookSessions.has(run.sessionId)}).catch(error=>{this.options.onError?.(error);return {text:''} as {block?:string;text:string};}):{text:''} as {block?:string;text:string};
+   if(run.role==='main')this.hookSessions.add(run.sessionId);
+   if(said.block){finalText=said.block;await this.emit(run,'message.final',{text:said.block});}
+   else{await agent.prompt(prompt+said.text+(run.role==='main'?checkpointNote(prompt)+resumeNote+resumedNote+answeredNote:'')+attachmentNote(this.attachments,pictures,seen),seen?await this.images(pictures):undefined);await agent.waitForIdle();}
    }
    // A message the owner sent as the last turn ended is run now, not lost; after this check the run takes no more and later messages queue.
    while(agent.hasQueuedMessages()&&!failure&&!controller.signal.aborted){await agent.continue();await agent.waitForIdle();}

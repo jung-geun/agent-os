@@ -50,7 +50,7 @@ const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.st
 export interface CliRouteDeps {
  /** Generation mode: also accept the token another generation wrote to the file since this one started. */
  sharedToken?:boolean;
- agent:Pick<NativeAgentService,'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'>;
+ agent:Pick<NativeAgentService,'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>;
  settings:Pick<AgentOSSettings,'entries'|'ownerSet'|'history'>;
  discord?:Pick<DiscordChannelService,'status'>|undefined;
  upgrade?:Pick<UpgradeService,'list'>|undefined;
@@ -116,6 +116,11 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  app.post('/api/cli/sessions/:id/messages',async(request,reply)=>{local(request);const body=Message.parse(request.body);return reply.code(202).send(await deps.agent.submit(Id.parse(request.params).id,body,{kind:'owner'}));});
  app.post('/api/cli/sessions/:id/resume',async(request,reply)=>{local(request);return reply.code(202).send(await deps.agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});
  app.post('/api/cli/side',async request=>{local(request);return deps.agent.sideCommand(request.body);});
+ // Conversation branches (native-branch.ts) for `/fork` in the terminal chat; `/rewind` is sent as a chat command (recorded).
+ app.get('/api/cli/sessions/:id/branches',async request=>{local(request);return deps.agent.branchTree(Id.parse(request.params).id);});
+ app.post('/api/cli/sessions/:id/fork',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.forkSession(Id.parse(request.params).id,request.body??{}));});
+ app.post('/api/cli/sessions/:id/rewind',async request=>{local(request);return deps.agent.rewindSession(Id.parse(request.params).id,request.body);});
+ app.post('/api/cli/sessions/:id/branch',async request=>{local(request);return deps.agent.switchBranch(Id.parse(request.params).id,request.body);});
  // The conversation's waiting messages (agentos chat: /queue): listed, one or all cancelled before they start.
  app.get('/api/cli/sessions/:id/queue',async request=>{local(request);return deps.agent.queue(Id.parse(request.params).id);});
  app.delete('/api/cli/sessions/:id/queue/:item',async request=>{local(request);const {id,item}=z.object({id:z.uuid(),item:z.string().min(1).max(80)}).parse(request.params);return deps.agent.cancelQueued(id,item);});

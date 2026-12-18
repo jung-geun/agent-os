@@ -28,6 +28,8 @@ import {ComposerPlusMenu} from './composer-plus-menu.tsx';
 import {NextInputSuggestions} from './next-input-suggestions.tsx';
 import {PermissionModeChip} from './permission-mode-chip.tsx';
 import {resumableRunId} from './agent-chat-resume-model.ts';
+import {MessageBranchMenu,RewoundFold,useBranchTree,type BranchActions} from './agent-chat-branch.tsx';
+import {branchKey,foldRewound} from './agent-chat-branch-model.ts';
 import {subscribeChatSessionRequests} from './agent-chat-open.ts';
 import {modeLabel,QueueStrip,queueEvents,useQueue} from './agent-chat-queue.tsx';
 import type {NativeQueueMode} from '@agent-os/contracts/native-agent';
@@ -165,7 +167,7 @@ function AgentChat(){
   // The waiting messages changed (sent, started, ended, steered in, edited or reordered elsewhere): the queue above the composer is read again.
   if(queueEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','queue']});
  },[cache]);
- const {history,session:loaded,live,error:loadError,reconnect}=useNativeSession(sessionId,onEvent);
+ const {history,session:loaded,live,error:loadError,reconnect,load:reload}=useNativeSession(sessionId,onEvent);
  // The sidebar entry when listed; otherwise the session from its snapshot (a sub-session opened before the list refreshed, or one whose main session is not listed).
  const parentSessionId=current?.parentSessionId??loaded?.parentSessionId??null;
  const roots=useMemo(()=>history?buildRunTree(history).sort((a,b)=>Date.parse(a.run.createdAt)-Date.parse(b.run.createdAt)):[],[history]),busy=isBusy(history);
@@ -223,7 +225,7 @@ function AgentChat(){
  // A question answered from this window stays closed until the run its answer started arrives, so it cannot be answered twice.
  const [answered,setAnswered]=useState<string|null>(null);
  // Only the newest run of a main session can be waiting for an answer, and only while nothing else is queued after it.
- const last=roots.at(-1),pending=!subsession&&!busy&&blocker===null&&last?pendingQuestion(last):null,waiting=pending&&pending.stepId!==answered?pending:null;
+ const last=roots.filter(view=>!view.run.rewoundAt).at(-1),pending=!subsession&&!busy&&blocker===null&&last?pendingQuestion(last):null,waiting=pending&&pending.stepId!==answered?pending:null;
  const answer=waiting&&last?{runId:last.run.id,send:(text:string)=>void answerSender.send(text).then(ok=>{if(ok)setAnswered(waiting.stepId);}),sending:answerSender.sending,error:answerSender.error,uncertain:answerSender.uncertain}:null;
  // Questions asked while a run goes on (ask_user, waiting in its call or with wait:false) are answered on their cards at any time; the answer goes into the working run.
  const liveSender=useSender(sessionId,sent),[liveAnswered,setLiveAnswered]=useState<ReadonlySet<string>>(()=>new Set());
@@ -235,6 +237,11 @@ function AgentChat(){
  // The permission mode chip, between the model and the context ring.
  const modeSlot:ReactNode=<PermissionModeChip sessionId={sessionId}/>;
  // Sub-agents still queued or running, as one chip at the left of the same row (details: the task panel).
+ // Conversation branches (agent-chat-branch.tsx): fork, rewind and edit-and-resend under the owner's messages, "< 1/2 >", folded rewinds.
+ const tree=useBranchTree(sessionId,!subsession&&known,branchKey(roots));
+ const branch:BranchActions|null=sessionId&&!subsession?{sessionId,busy,tree:tree.data,
+  changed:()=>{void reload(sessionId).catch(()=>undefined);void cache.invalidateQueries({queryKey:['native-agent']});},
+  forked:id=>{openSession(id);setNotice('분기한 새 대화를 열었습니다. 원래 대화는 그대로입니다.');},draft:setDraft}:null;
  const subsSlot:ReactNode=<><SubAgentsChip active={tally.live} open={side.view==='tasks'} onOpen={openTasks}/><QuestionsChip count={questionCount} open={side.view==='questions'} onOpen={openQuestions}/></>;
  return <OpenQuestionsContext.Provider value={subsession?null:openQuestions}><div className="agent-chat" ref={side.root} data-side={side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
   <SessionSidebar items={items} prompts={prompts} loading={sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} onSettings={()=>side.show('settings')} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}/>
@@ -248,7 +255,7 @@ function AgentChat(){
    {notice&&<p role="status" className="chat-banner">{notice}</p>}
    {blocker&&<p role="alert" className="chat-banner">에이전트를 지금 쓸 수 없습니다: {blocker} <button type="button" className="chat-link-button" onClick={()=>side.show('settings')}>설정 열기</button></p>}
    {dockTodos&&todoView&&<TodoDock key={todoView.run.id} todos={dockTodos} live={isLiveState(todoView.run.state)} stopped={runStopped(todoView.run.state)}/>}
-   <Timeline key={sessionId??'new'} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openSession} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft}/>
+   <Timeline key={sessionId??'new'} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openSession} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
    {!known?null:subsession
     ?<p className="chat-readonly">하위 세션은 상위 세션의 에이전트가 맡긴 작업 기록이라 직접 지시할 수 없습니다. <button type="button" className="chat-link-button" onClick={()=>open(parentSessionId)}>상위 세션에서 지시하기</button></p>
     :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer sessionId={sessionId} busy={busy} blocked={blocker!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent}
@@ -356,10 +363,10 @@ function SessionRow({item,sub,title,selectedId,nowMs,onPick}:{item:NativeSession
 }
 
 /** Messages in order. It follows new activity while the reader is at the bottom and says so, instead of jumping, when they have scrolled up. */
-function Timeline({roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf,onSuggest}:{roots:RunView[];answer:{runId:string;send:(text:string)=>void;sending:boolean;error:string;uncertain:boolean}|null;live?:LiveAnswers|undefined;lastSeq:number;truncated:boolean;loaded:boolean;empty:boolean;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks:()=>void;titleOf:(view:RunView)=>string;onSuggest:(text:string)=>void}){
+function Timeline({roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf,onSuggest,branch=null}:{branch?:BranchActions|null;roots:RunView[];answer:{runId:string;send:(text:string)=>void;sending:boolean;error:string;uncertain:boolean}|null;live?:LiveAnswers|undefined;lastSeq:number;truncated:boolean;loaded:boolean;empty:boolean;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks:()=>void;titleOf:(view:RunView)=>string;onSuggest:(text:string)=>void}){
  const ref=useRef<HTMLDivElement>(null),stick=useRef(true),[away,setAway]=useState(false);
  // The newest run of the conversation (or of the sub-agent being viewed) ended without finishing: it offers "이어서 진행".
- const resumeId=useMemo(()=>resumableRunId(roots),[roots]);
+ const resumeId=useMemo(()=>resumableRunId(roots.filter(view=>!view.run.rewoundAt)),[roots]);
  const onScroll=()=>{const el=ref.current;if(!el)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<96;stick.current=near;setAway(!near);};
  useLayoutEffect(()=>{const el=ref.current;if(el&&stick.current)el.scrollTop=el.scrollHeight;},[lastSeq,loaded]);
  // The conversation gets shorter when something grows below it (the queue above the composer, attachments, a longer draft): a reader
@@ -385,6 +392,11 @@ function Timeline({roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCanc
   observer.observe(node);
   return ()=>observer.disconnect();
  },[more]);
+ const turn=(view:RunView,folded:boolean)=><div className="chat-turn" key={view.run.id}>
+  <OwnerMessage run={view.run} from={view.run.parentRunId?'main':'owner'}/>
+  {branch&&!folded&&!view.run.parentRunId&&<MessageBranchMenu actions={branch} run={view.run}/>}
+  <AgentMessage view={view} nowMs={nowMs} onCancel={onCancel} onOpenSession={onOpenSession} onOpenSources={onOpenSources} onOpenTasks={onOpenTasks} titleOf={titleOf} resumable={!folded&&view.run.id===resumeId} {...live?{live}:{}} {...answer?.runId===view.run.id?{onAnswer:answer.send,sending:answer.sending,answerError:answer.error,answerUncertain:answer.uncertain}:{}}/>
+ </div>;
  return <div className="chat-timeline-wrap">
   <div className="chat-timeline" ref={ref} onScroll={onScroll} role="log" aria-live="off">
    {empty&&<div className="chat-welcome">
@@ -396,10 +408,8 @@ function Timeline({roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCanc
    {!empty&&!loaded&&<p className="chat-muted chat-notice" role="status">세션을 불러오는 중…</p>}
    {truncated&&!hidden&&<p className="chat-muted chat-notice">화면에는 최근 기록만 표시합니다.</p>}
    {hidden>0&&<div className="chat-muted chat-notice chat-more-turns" ref={top}><button type="button" className="chat-link-button" onClick={more}>이전 메시지 {Math.min(hidden,turnPage)}개 더 보기</button> · 위에 {hidden}개 더 있음</div>}
-   {visible.map(view=><div className="chat-turn" key={view.run.id}>
-    <OwnerMessage run={view.run} from={view.run.parentRunId?'main':'owner'}/>
-    <AgentMessage view={view} nowMs={nowMs} onCancel={onCancel} onOpenSession={onOpenSession} onOpenSources={onOpenSources} onOpenTasks={onOpenTasks} titleOf={titleOf} resumable={view.run.id===resumeId} {...live?{live}:{}} {...answer?.runId===view.run.id?{onAnswer:answer.send,sending:answer.sending,answerError:answer.error,answerUncertain:answer.uncertain}:{}}/>
-   </div>)}
+   {/* Messages a rewind hid are folded (agent-chat-branch.tsx); the owner's other messages carry the branch menu. */}
+   {foldRewound(visible).map(item=>item.kind==='turn'?turn(item.view,false):<RewoundFold key={'rewound-'+item.views[0]!.run.id} actions={branch} rewindId={item.rewindId} count={item.views.length}>{item.views.map(view=>turn(view,true))}</RewoundFold>)}
    {loaded&&!roots.length&&!empty&&<p className="chat-muted chat-notice">아직 메시지가 없습니다.</p>}
   </div>
   {away&&<button type="button" className="chat-to-bottom" onClick={toBottom}>새 활동 ↓</button>}

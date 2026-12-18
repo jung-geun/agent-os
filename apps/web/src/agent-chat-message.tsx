@@ -114,6 +114,7 @@ function ToolRow({step,nowMs,childTitle,below,card}:{step:ToolStep;nowMs:number;
    {card&&<span className="chat-tool-confirm" data-tone={card.tone}>{card.badge}</span>}
    <small>{time}{status&&' · '+status}</small>
   </button>
+  {step.hook&&<p className="chat-tool-hook" title={step.hook}>🪝 {step.hook}</p>}
   {below}
   {open&&<div className="chat-tool-more" id={more}>
    {step.input!==undefined&&<><span className="chat-tool-label">입력</span><pre tabIndex={0} aria-label={verb+' 입력'}>{inputText(step)}</pre></>}

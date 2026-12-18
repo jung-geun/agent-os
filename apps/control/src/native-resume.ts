@@ -133,7 +133,7 @@ export class NativeResume {
 
  private async resumeMain(session:Record<string,unknown>,input:Parameters<NativeResume['resume']>[1]):Promise<NativeResumeAccepted>{
   const sessionId=String(session.id),db=this.host.db;
-  const rows=await db.sql`SELECT id,state,prompt,error_code,error_message,idempotency_key FROM native_runs WHERE session_id=${sessionId} AND role='main' ORDER BY created_at DESC,rowid DESC LIMIT 50`;
+  const rows=await db.sql`SELECT id,state,prompt,error_code,error_message,idempotency_key FROM native_runs WHERE session_id=${sessionId} AND role='main' AND rewound_at IS NULL ORDER BY created_at DESC,rowid DESC LIMIT 50`;
   // Command answers and resume notices are recorded as runs too, but they are not the agent's work.
   const agentRuns=rows.filter(row=>!this.host.commandRun(String(row.id))&&!parseNativeCommand(String(row.prompt))&&!String(row.idempotency_key??'').startsWith('resume-notice:'));
   const reply=(row:Record<string,unknown>,created:boolean,text:string)=>NativeResumeAccepted.parse({runId:String(row.id),sessionId,state:row.state,created,kind:'main',attached:false,text});

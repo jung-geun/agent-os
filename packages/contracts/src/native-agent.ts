@@ -3,6 +3,7 @@ import {isCompactLog} from './native-compaction.ts';
 import {compactAtRange} from './native-context.ts';
 import {NativeFallbacks} from './native-failover.ts';
 import {PermissionMode} from './permission-mode.ts';
+import {NativeForkOrigin} from './native-branch.ts';
 
 /** Where Control itself runs. It decides how far the native agent may reach, never the agent or a channel. */
 export const NativeEnvironmentKind=z.enum(['container','vm','bare_metal']);
@@ -142,6 +143,8 @@ export const NativeSession=z.object({
  connectionId:z.uuid().nullable(),model:z.string().nullable(),
  /** The tool permission mode its runs use now (its own choice, else the owner's default agent.permissionMode); sub-sessions show their parent's. */
  permissionMode:PermissionMode.optional(),
+ /** The conversation this one was forked from (native-branch.ts); absent or null for one that was not. */
+ forkedFrom:NativeForkOrigin.nullable().optional(),
  createdAt:z.string(),updatedAt:z.string(),
 }).strict();
 export type NativeSession=z.infer<typeof NativeSession>;
@@ -175,6 +178,10 @@ export const NativeRun=z.object({
  sender:z.string().max(100).nullable().optional(),
  /** Pictures sent with the prompt. */
  attachments:z.array(NativeAttachment).max(nativeAttachmentLimits.perMessage).default([]),
+ /** When a rewind hid this message (native-branch.ts): it stays readable, folded, but is no longer in the model's context. */
+ rewoundAt:z.string().nullable().optional(),
+ /** The rewind that hid it, to bring its folded group back (POST …/branch). */
+ rewindId:z.uuid().nullable().optional(),
 }).strict();
 export type NativeRun=z.infer<typeof NativeRun>;
 
@@ -345,10 +352,17 @@ export const nativeCommands=[
  {name:'mode',args:'[auto|manual|edits|plan|full [8h|morning|forever]]',description:'이 대화의 도구 실행 권한 모드를 보거나 바꿉니다 (plan: 계획만, full: 확인 없이 모두 실행)'},
  {name:'permissions',args:'[rm <id>]',description:'도구 허용 규칙(항상 허용·거절)을 보거나 지웁니다'},
  {name:'compact',args:'[지시|log]',description:'이 대화의 컨텍스트를 지금 요약해 줄입니다 (log: 압축 기록)'},
+ {name:'fork',args:'[메시지 번호]',description:'이 대화를 그 메시지까지(번호 없으면 끝까지) 새 대화로 복사합니다 · 모델 맥락 포함, 원래 대화는 그대로'},
+ {name:'clone',args:'',description:'이 대화 전체를 새 대화로 복제합니다 (/fork 와 같음)'},
+ {name:'rewind',args:'<메시지 번호> [code] [force]',description:'그 메시지 앞으로 대화를 되돌립니다 (뒤 메시지는 접혀 남음) · code: 에이전트가 고친 파일도 되돌림'},
+ {name:'tree',args:'',description:'이 대화의 메시지 번호·되감긴 구간·분기를 봅니다'},
+ {name:'init',args:'[추가 지시]',description:'에이전트가 작업 폴더를 살펴 AGENTS.md(프로젝트 지침) 초안을 쓰게 합니다 (있으면 보완)'},
+ {name:'style',args:'[이름|reset]',description:'이 대화의 출력 스타일을 보거나 바꿉니다 (default·concise·explanatory·learning·사용자 정의)'},
  {name:'new',args:'[제목]',description:'채널(Discord)에 새 세션을 열어 맥락 없이 다시 시작합니다 (이전 세션은 남습니다)'},
  {name:'sessions',args:'',description:'이 채널의 최근 세션 목록을 봅니다'},
  {name:'resume',args:'[메모|세션 id]',description:'멈춘 작업(중단·실패·취소)을 이어서 진행합니다 · 채널에서 세션 id를 주면 이전 세션으로 되돌립니다'},
  {name:'settings',args:'',description:'AgentOS 설정 목록과 현재 값을 봅니다 (읽기 전용)'},
+ {name:'hooks',args:'',description:'수명주기 훅(도구 전후·메시지·종료) 목록과 승인 대기·최근 실행을 봅니다 (읽기 전용)'},
  {name:'later',args:'<내용>',description:'작업 중이면 지금 끼어들지 않고 끝난 뒤 새 턴으로 보냅니다 (줄 앞 >> 도 같음)'},
  {name:'now',args:'<내용>',description:'작업 중이면 다음 단계 전에 바로 끼어들어 전달합니다 (기본 방식이 "끝난 뒤"일 때)'},
  {name:'queue',args:'[clear|cancel <번호>]',description:'이 대화에서 대기 중인 메시지를 보거나 취소합니다'},
@@ -372,7 +386,7 @@ export function parseNativeCommand(message:string):{name:NativeCommandName;args:
 export function isSideCommand(command:{name:NativeCommandName;args:string}):boolean{
  // `/queue` only lists; `/queue clear` and `/queue cancel <n>` change the queue, so they stay on record.
  if(command.name==='queue')return !command.args;
- if(command.name==='help'||command.name==='usage'||command.name==='usages'||command.name==='settings')return true;
+ if(command.name==='help'||command.name==='usage'||command.name==='usages'||command.name==='settings'||command.name==='tree')return true;
  // `/permissions` only lists; `/permissions rm <id>` changes the rules, so it stays on record.
  if(command.name==='permissions')return !command.args;
  // Channel binding commands: answered beside the conversation (they act on the channel, not on a conversation's record).

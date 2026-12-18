@@ -276,6 +276,18 @@ export class LlmRedaction {
   while(this.#vaults.size>vaultLimit)this.#vaults.delete(this.#vaults.keys().next().value!);
   return vault;
  }
+ /**
+  * Gives conversation `to` the placeholders of `from` (a fork, native-branch.ts), so placeholders in the context it copied still stand for
+  * the same values. Only for a new conversation: what `to` had is replaced.
+  */
+ async copy(from:string,to:string):Promise<void>{
+  const source=await this.vault(from);
+  if(!source.size)return;
+  const target=new SecretVault(source.entries(),source.next);
+  target.dirty=true;
+  this.#vaults.set(to,Promise.resolve(target));
+  await this.save(to,target);
+ }
  /** Saves a vault that has new placeholders (one write at a time per conversation). */
  save(scope:string,vault:SecretVault):Promise<void>{
   if(!vault.dirty||!this.store)return this.#saving.get(scope)??Promise.resolve();

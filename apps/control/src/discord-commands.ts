@@ -51,6 +51,9 @@ const options:Partial<Record<typeof nativeCommands[number]['name'],CommandOption
   {type:3,name:'duration',name_localizations:{ko:'기간'},description:'full(전체 권한)의 기간 (기본 '+fullAccessDefaultHours+'시간, 끝나면 auto)',required:false,choices:fullAccessDurations.map(item=>({name:item.label,value:item.value}))}],
  // Free text: "log" lists the compactions (answered only to the asker), anything else tells the summary what to keep.
  compact:[{type:3,name:'value',description:'log: 압축 기록 보기 · 또는 요약에 꼭 남길 내용',required:false}],
+ // Conversation branches (native-branch.ts): the message number from /tree; rewind also takes "code" and "force".
+ fork:[{type:3,name:'value',description:'분기할 메시지 번호 (/tree로 확인, 비우면 끝까지)',required:false}],
+ rewind:[{type:3,name:'value',description:'되돌릴 메시지 번호 (/tree로 확인) · 뒤에 code: 파일도 되돌림 · force: 충돌 무시',required:true}],
  // Delivery of one message while a run works (NativeQueueMode): after it ends, or into it now.
  later:[{type:3,name:'message',name_localizations:{ko:'내용'},description:'지금 작업이 끝난 뒤 보낼 메시지',required:true}],
  now:[{type:3,name:'message',name_localizations:{ko:'내용'},description:'진행 중인 작업에 바로 끼어들 메시지',required:true}],

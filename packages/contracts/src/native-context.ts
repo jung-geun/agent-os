@@ -40,13 +40,26 @@ export const NativeContextCompaction=z.object({
  last:z.object({at:z.string(),trigger:z.string().max(20),contextBefore:count,contextAfter:count,savedPercent:z.number(),summarizedMessages:count}).strict().nullable(),
 }).strict();
 
-export const NativeContextInstructions=z.object({name:z.string().max(100),path:z.string().max(4096),bytes:count,preview:z.string().max(4100),truncated:z.boolean()}).strict();
+/**
+ * An instruction file (native-instructions.ts): `bytes` is its size on disk; the optional fields say what went into the system prompt
+ * (injectedBytes 0: nothing, the limit was reached), from where (scope; `import`: an @path import of `importedFrom`) and whether it
+ * was wrapped as untrusted.
+ */
+export const NativeContextInstructions=z.object({name:z.string().max(100),path:z.string().max(4096),bytes:count,preview:z.string().max(4100),truncated:z.boolean(),
+ injectedBytes:count.optional(),scope:z.enum(['user','home','project','local','import']).optional(),trust:z.enum(['trusted','untrusted']).optional(),importedFrom:z.string().max(4096).optional()}).strict();
+/** What the instruction files, the output style and the owner's standing instructions put into the prompt of the next run. */
+export const NativeContextInstructionState=z.object({
+ enabled:z.boolean(),bytes:count,limitBytes:count,truncated:z.boolean(),
+ skipped:z.array(z.object({path:z.string().max(4096),reason:z.enum(['outside','missing','cycle','depth','protected','limit'])}).strict()).max(40),
+ outputStyle:z.string().max(60),userInstructions:z.boolean(),
+}).strict();
 export const NativeContextWorkspace=z.object({
  host:z.string().max(255),platform:z.string().max(40),home:z.string().max(4096),root:z.string().max(4096),
  /** The git repository the workspace is in, and its checked-out branch (or short commit when detached). */
  git:z.object({root:z.string().max(4096),branch:z.string().max(255),detached:z.boolean()}).strict().nullable(),
- /** Project instruction files found in the workspace (AGENTS.md, CLAUDE.md). The agent does not read them on its own. */
- instructions:z.array(NativeContextInstructions).max(4),
+ /** Instruction files that go into the system prompt (AGENTS.md, CLAUDE.md …, docs/instructions.md), in prompt order. */
+ instructions:z.array(NativeContextInstructions).max(40),
+ instructionState:NativeContextInstructionState.optional(),
 }).strict();
 
 export const NativeContextReport=z.object({

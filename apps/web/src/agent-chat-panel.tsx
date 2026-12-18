@@ -57,6 +57,15 @@ function Icon({name}:{name:'host'|'folder'|'branch'|'model'|'file'|'memory'|'too
 }
 const Chevron=({open}:{open:boolean})=><svg className="chat-side-chevron" data-open={open} viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M4.5 3l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>;
 
+/** The 지침 row: which instruction files the next run gets, how many bytes of them, cut or not, and the style and owner's words. */
+function instructionsDetail(workspace:NativeContextReport['workspace']):string{
+ const state=workspace.instructionState,files=workspace.instructions;
+ const extra=state?(state.outputStyle!=='default'?' · 스타일 '+state.outputStyle:'')+(state.userInstructions?' · 사용자 지침':''):'';
+ if(state&&!state.enabled)return '지침 파일 끔 (agent.instructionFiles)'+extra;
+ if(!files.length)return 'AGENTS.md · CLAUDE.md 없음'+extra;
+ if(!state)return files.map(item=>item.name).join(' · ');
+ return files.map(item=>item.name).join(' · ')+' · 프롬프트에 '+koreanCount(state.bytes)+'/'+koreanCount(state.limitBytes)+'바이트'+(state.truncated?' (잘림)':'')+extra;
+}
 function Row({icon,label,detail,title,children}:{icon:Parameters<typeof Icon>[0]['name'];label:ReactNode;detail?:ReactNode;title?:string|undefined;children?:ReactNode}){
  return <li className="chat-side-row">
   <Icon name={icon}/>
@@ -243,13 +252,13 @@ export function ChatSidePanel(props:ChatSidePanelProps){
     <Row icon="model" label={report?.model?report.model.name??report.model.id:config?.model??'모델 선택 안 됨'} detail={effort||undefined}>
      <button type="button" className="chat-link-button" disabled={subsession||!status} onClick={()=>{if(!props.onModelPicker())setError('이 화면에서는 모델을 고를 수 없습니다.');}}>변경</button>
     </Row>
-    <Row icon="file" label="지침" detail={workspace?workspace.instructions.length?workspace.instructions.map(item=>item.name).join(' · ')+' · 에이전트가 자동으로 읽지 않음':'AGENTS.md · CLAUDE.md 없음':undefined}>
+    <Row icon="file" label="지침" detail={workspace?instructionsDetail(workspace):undefined} title={workspace?.instructionState?.skipped.length?'건너뜀: '+workspace.instructionState.skipped.map(item=>item.path+' ('+item.reason+')').join(', '):undefined}>
      {workspace?.instructions.length?<button type="button" className="chat-link-button" aria-expanded={preview!==null} onClick={()=>setPreview(current=>current===null?workspace.instructions[0]!.name:null)}>{preview===null?'열기':'닫기'}</button>:null}
     </Row>
     {preview&&workspace&&(()=>{const file=workspace.instructions.find(item=>item.name===preview)??workspace.instructions[0]!;return <li className="chat-side-preview">
      {workspace.instructions.length>1&&<div className="chat-side-tabs">{workspace.instructions.map(item=><button key={item.name} type="button" aria-pressed={item.name===file.name} onClick={()=>setPreview(item.name)}>{item.name}</button>)}</div>}
      <pre tabIndex={0} aria-label={file.name+' 내용'}>{file.preview}{file.truncated&&'\n… (앞부분만 표시)'}</pre>
-     <small title={file.path}>{shortPath(file.path,paths)} · {koreanCount(file.bytes)}바이트</small>
+     <small title={file.path}>{shortPath(file.path,paths)} · {typeof file.injectedBytes==='number'?'넣은 양 '+koreanCount(file.injectedBytes)+' / '+koreanCount(file.bytes)+'바이트'+(file.trust==='untrusted'?' · 신뢰 안 함(경계로 감쌈)':'')+(file.importedFrom?' · @import':''):koreanCount(file.bytes)+'바이트'}</small>
     </li>;})()}
     <Row icon="memory" label="메모리" detail={status?status.memory.state==='ready'?'Agent Vault 연결됨':status.memory.state==='off'?'꺼짐 · Agent Vault 미설치':'사용 불가 · '+status.memory.detail:undefined} title={status?.memory.detail}>
      <button type="button" className="chat-link-button" disabled={!desktop} onClick={()=>desktop?.openApp('agent-vault')}>열기</button>

@@ -1,0 +1,49 @@
+/* 설정 → 훅 (hooks-settings.tsx). */
+.hooks-settings{display:grid;gap:14px;min-width:0}
+.hooks-head{display:grid;gap:6px}
+.hooks-head h3{margin:0}
+.hooks-head p{margin:0;line-height:1.55;overflow-wrap:anywhere}
+.hooks-sources{color:var(--muted,#5f6b78);font-size:13px}
+.hooks-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+.hooks-toolbar p{margin:0}
+.hooks-files,.hooks-handlers,.hooks-runs{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.hooks-file{display:grid;gap:8px;min-width:0;padding:10px 12px;border:1px solid var(--border,#d3dde8);border-radius:10px}
+.hooks-file[data-status="pending"],.hooks-file[data-status="changed"]{border-color:#e0c27a}
+.hooks-file[data-status="refused"],.hooks-file[data-status="invalid"]{border-color:#e3b4b8}
+.hooks-file-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.hooks-kind,.hooks-event,.hooks-status,.hooks-run-outcome{flex:none;padding:2px 8px;border-radius:10px;background:#eceff3;color:#3e4a57;font-size:12px;font-weight:700}
+.hooks-status[data-status="active"]{background:#e7f3ea;color:#1d6b35}
+.hooks-status[data-status="pending"],.hooks-status[data-status="changed"]{background:#fdf2d8;color:#7a5200}
+.hooks-status[data-status="refused"],.hooks-status[data-status="invalid"]{background:#fbe9ea;color:#a1262f}
+.hooks-path,.hooks-command,.hooks-matcher{min-width:0;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;word-break:break-all}
+.hooks-path{flex:1 1 240px}
+.hooks-matcher{flex:none;padding:0 6px;border-radius:6px;background:#f1f4f8}
+.hooks-problem{margin:0;color:#a1262f;overflow-wrap:anywhere}
+.hooks-approve{display:grid;gap:8px;padding:8px 10px;border-radius:8px;background:#fffaf0}
+.hooks-approve p{margin:0;line-height:1.5}
+.hooks-approve button{justify-self:start}
+.hooks-actions{display:flex;flex-wrap:wrap;gap:6px}
+.hooks-handler{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0;padding:8px 10px;border-radius:8px;background:#f7f9fb}
+.hooks-handler[data-disabled]{opacity:.65}
+.hooks-handler-main{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;flex:1 1 260px;min-width:0}
+.hooks-handler-main .hooks-command{flex:1 1 200px}
+.hooks-handler-side{display:flex;align-items:center;gap:8px;flex:none}
+.hooks-handler-side small{color:var(--muted,#5f6b78)}
+.hooks-unsupported,.hooks-empty,.hooks-hint{margin:0;color:var(--muted,#5f6b78);overflow-wrap:anywhere}
+.hooks-recent{display:grid;gap:8px;min-width:0}
+.hooks-recent h4{margin:0}
+.hooks-runs li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;min-width:0;padding:8px 10px;border:1px solid var(--border,#d3dde8);border-radius:8px}
+.hooks-runs li .hooks-command{flex:1 1 200px}
+.hooks-runs small{flex-basis:100%;color:var(--muted,#5f6b78)}
+.hooks-run-outcome[data-outcome="deny"],.hooks-run-outcome[data-outcome="block"],.hooks-run-outcome[data-outcome="timeout"],.hooks-run-outcome[data-outcome="error"]{background:#fbe9ea;color:#a1262f}
+.hooks-run-outcome[data-outcome="ask"],.hooks-run-outcome[data-outcome="warning"],.hooks-run-outcome[data-outcome="stop"]{background:#fdf2d8;color:#7a5200}
+.hooks-run-outcome[data-outcome="ok"],.hooks-run-outcome[data-outcome="allow"]{background:#e7f3ea;color:#1d6b35}
+.hooks-run-message{flex-basis:100%;margin:0;font-size:13px;overflow-wrap:anywhere}
+/* 전역 훅 추가 (AddHook). */
+.hooks-add{display:grid;gap:8px;min-width:0;padding:10px 12px;border:1px dashed var(--border,#d3dde8);border-radius:10px}
+.hooks-add h4{margin:0}
+.hooks-add-row{display:grid;grid-template-columns:minmax(90px,max-content) minmax(0,1fr);align-items:center;gap:8px;min-width:0}
+.hooks-add-row input,.hooks-add-row select{min-width:0;width:100%;box-sizing:border-box}
+.hooks-add-note{margin:0;color:var(--muted,#5f6b78);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.hooks-add button[type="submit"]{justify-self:start}
+@media (max-width:520px){.hooks-add-row{grid-template-columns:minmax(0,1fr)}}

@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {CliOverview,CliSettingResult,CliSettings,cliTokenFile} from '@agent-os/contracts/local-cli';
 import {NativeAccepted,NativeQueue,type NativeQueueMode,NativeEvent,NativeSession,NativeSessionDetail,NativeSessionSummary,NativeSideAnswer} from '@agent-os/contracts/native-agent';
+import {NativeBranchTree} from '@agent-os/contracts/native-branch';
 import {PrivateStore,readPrivateConfig} from '../../apps/control/src/config.ts';
 
 /*
@@ -87,6 +88,9 @@ export class ControlClient {
  queue(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id)+'/queue',NativeQueue);}
  cancel(runId:string){return this.call('POST','/api/cli/runs/'+encodeURIComponent(runId)+'/cancel',z.unknown());}
  resume(id:string,note?:string){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/resume',z.unknown(),note?{note}:{});}
+ /** Conversation branches (native-branch.ts): the numbered messages, and a fork up to one of them (all without). */
+ branches(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id)+'/branches',NativeBranchTree);}
+ fork(id:string,runId?:string){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/fork',z.object({sessionId:z.uuid(),runs:z.number(),messages:z.number(),summaryOnly:z.boolean()}).loose(),runId?{runId}:{});}
  side(message:string,sessionId?:string){return this.call('POST','/api/cli/side',NativeSideAnswer,{message,...sessionId?{sessionId}:{}});}
  settings(){return this.call('GET','/api/cli/settings',CliSettings.extend({history:z.array(z.record(z.string(),z.unknown())).default([])}));}
  setSetting(key:string,value:unknown,options:{confirm?:boolean;reason?:string}={}){return this.call('PUT','/api/cli/settings/'+encodeURIComponent(key),CliSettingResult,{value,...options.reason?{reason:options.reason}:{},...options.confirm?{confirm:true}:{}});}

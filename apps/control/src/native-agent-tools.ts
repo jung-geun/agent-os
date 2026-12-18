@@ -31,6 +31,11 @@ export interface NativeToolContext {
  execIsolation?:ExecIsolation;
  /** Output size the model gets from exec (and, through afterToolCall, other tools) before the middle is cut; agent.toolOutputLimitKb. */
  toolOutputLimitBytes?:number;
+ /**
+  * File checkpoints of the run (native-branch.ts): `before` is called under the file's lock before write_file/edit_file change it,
+  * `after` with what was written. Never fails the tool. exec changes are not seen.
+  */
+ checkpoint?:{before(path:string):Promise<void>;after(path:string,content:string):Promise<void>};
 }
 /** `sandbox-exec`: macOS, both scopes. `landlock`: Linux, workspace scope only (native-exec-sandbox helper). `docker`, `lightvm`: a container or light VM per command (native-exec-docker.ts, native-exec-lightvm.ts). */
 export type ExecIsolation='sandbox-exec'|'landlock'|'docker'|'lightvm'|'none';
@@ -249,7 +254,9 @@ export function workspaceTools(context:NativeToolContext):AgentTool[]{
    const path=await resolveNativePath(context,input.path);
    await withFileLock(path,async()=>{
     await context.audit('native_agent.write_file',{scope:context.scope,path,bytes:Buffer.byteLength(input.content)});
+    await context.checkpoint?.before(path);
     await writeAtomic(path,input.content);
+    await context.checkpoint?.after(path,input.content);
    });
    return text('Wrote '+Buffer.byteLength(input.content)+' bytes to '+path,{path});
   }),
@@ -261,7 +268,10 @@ export function workspaceTools(context:NativeToolContext):AgentTool[]{
     if(count===0)throw new AppError('invalid_input','oldText was not found in '+path,422);
     if(count>1&&!input.replaceAll)throw new AppError('invalid_input','oldText matches '+count+' places; add context or set replaceAll',422);
     await context.audit('native_agent.edit_file',{scope:context.scope,path,replacements:input.replaceAll?count:1});
-    await writeAtomic(path,input.replaceAll?original.replaceAll(input.oldText,()=>input.newText):original.replace(input.oldText,()=>input.newText));
+    const changed=input.replaceAll?original.replaceAll(input.oldText,()=>input.newText):original.replace(input.oldText,()=>input.newText);
+    await context.checkpoint?.before(path);
+    await writeAtomic(path,changed);
+    await context.checkpoint?.after(path,changed);
     return count;
    });
    return text('Edited '+path+' ('+(input.replaceAll?count:1)+' replacement'+((input.replaceAll?count:1)===1?'':'s')+')',{path,replacements:input.replaceAll?count:1});

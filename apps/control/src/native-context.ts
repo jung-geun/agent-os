@@ -4,6 +4,7 @@ import type {AgentMessage} from '@earendil-works/pi-agent-core';
 import {compactionSaved,compactionTotals,type NativeCompactionEntry} from '@agent-os/contracts/native-compaction';
 import {NativeContextReport,type NativeContextPart,type NativeContextPartKey} from '@agent-os/contracts/native-context';
 import {summaryNote} from './native-compaction.ts';
+import type {InstructionsResult} from './native-instructions.ts';
 
 /**
  * The chat side panel's view of a conversation's context (GET /api/native-agent/sessions/:id/context): what the next model request
@@ -131,6 +132,17 @@ export async function gitInfo(directory:string):Promise<NativeContextReport['wor
   current=parent;
  }
  return null;
+}
+
+/**
+ * The instruction files a run's prompt gets (native-instructions.ts InstructionLoader.load), for the side panel: each with what of it
+ * went in and the start of that text; the state says the total, the limit, what was skipped, the output style and the owner's own.
+ */
+export function instructionsReport(result:InstructionsResult,personal:{outputStyle:string;userInstructions:boolean}):{instructions:NativeContextReport['workspace']['instructions'];instructionState:NonNullable<NativeContextReport['workspace']['instructionState']>}{
+ return {
+  instructions:result.files.slice(0,40).map(file=>({name:file.name.slice(0,100),path:file.path,bytes:file.bytes,preview:file.text.slice(0,previewChars),truncated:file.truncated||file.text.length>previewChars,injectedBytes:file.injectedBytes,scope:file.scope,trust:file.trust,...file.importedFrom?{importedFrom:file.importedFrom}:{}})),
+  instructionState:{enabled:result.enabled,bytes:result.bytes,limitBytes:result.limitBytes,truncated:result.truncated,skipped:result.skipped.slice(0,40),outputStyle:personal.outputStyle.slice(0,60),userInstructions:personal.userInstructions},
+ };
 }
 
 const instructionFiles=['AGENTS.md','CLAUDE.md'],previewChars=4000;

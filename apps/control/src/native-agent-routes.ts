@@ -7,6 +7,7 @@ import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import type {NativeAgentService} from './native-agent.ts';
 import {exportConversation,exportFormats} from './native-export.ts';
+import {hookEvents,hookLimits} from './lifecycle-hooks.ts';
 import {NativeDashboardService} from './native-dashboard.ts';
 import {NativeStatusbarService} from './native-statusbar.ts';
 import {requestHeaders} from './settings.ts';
@@ -45,6 +46,31 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.post('/api/tool-permissions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.toolRules.add(request.body,'소유자 (설정)'));});
  app.put('/api/tool-permissions/:id',async request=>{await owner(request,true);return agent.toolRules.update(RuleId.parse(request.params).id,request.body);});
  app.delete('/api/tool-permissions/:id',async request=>{await owner(request,true);return agent.toolRules.remove(RuleId.parse(request.params).id);});
+ // Lifecycle hooks (lifecycle-hooks.ts, docs/hooks.md): the list, approving a project file's exact content, switching hooks off. The
+ // owner's alone (agent-route-policy 'deny'): an agent must never approve a hook file it may have written itself.
+ const HookTrust=z.object({path:z.string().min(1).max(4096),hash:z.string().regex(/^[0-9a-f]{64}$/),trusted:z.boolean().default(true)});
+ app.get('/api/agent-hooks',async request=>{await owner(request);const {cwd}=z.object({cwd:z.string().min(1).max(4096).optional()}).parse(request.query??{});return agent.hooks.listing(cwd);});
+ app.put('/api/agent-hooks/trust',async request=>{
+  await owner(request,true);const body=HookTrust.parse(request.body);
+  try{return await agent.hooks.trust(body.path,body.hash,body.trusted);}
+  catch(error){if((error as {code?:unknown}).code==='hook_changed')throw new AppError('conflict',(error as Error).message,409);throw error;}
+ });
+ app.put('/api/agent-hooks/state',async request=>{await owner(request,true);const {off}=z.object({off:z.boolean()}).parse(request.body);await agent.hooks.setOff(off);return agent.hooks.listing();});
+ // Adding to and removing from the global file (<home>/hooks.json): the owner's own commands, applied without a further approval.
+ const HookAdd=z.object({event:z.enum(hookEvents),matcher:z.string().max(500).default(''),command:z.string().trim().min(1).max(4000),timeoutSec:z.number().int().min(1).max(hookLimits.maxTimeoutSec).optional()});
+ const hookFileError=(error:unknown)=>{const code=(error as {code?:unknown}).code;if(code==='hook_refused')return new AppError('conflict',(error as Error).message,409);if(code==='hook_missing')return new AppError('not_found',(error as Error).message,404);return error;};
+ app.post('/api/agent-hooks/hooks',async request=>{
+  await owner(request,true);const body=HookAdd.parse(request.body);
+  if(body.matcher.trim()&&body.matcher.trim()!=='*'){try{new RegExp(body.matcher);}catch{throw new AppError('invalid_input','matcher가 올바른 정규식이 아닙니다.',422);}}
+  try{await agent.hooks.addGlobal(body);}catch(error){throw hookFileError(error);}
+  return agent.hooks.listing();
+ });
+ app.delete('/api/agent-hooks/hooks/:id',async request=>{
+  await owner(request,true);const {id}=z.object({id:z.string().regex(/^hk-[0-9a-f]{12}$/)}).parse(request.params);
+  try{await agent.hooks.removeGlobal(id);}catch(error){throw hookFileError(error);}
+  return agent.hooks.listing();
+ });
+ app.put('/api/agent-hooks/hooks/:id',async request=>{await owner(request,true);const {id}=z.object({id:z.string().regex(/^hk-[0-9a-f]{12}$/)}).parse(request.params);const {disabled}=z.object({disabled:z.boolean()}).parse(request.body);await agent.hooks.setDisabled(id,disabled);return agent.hooks.listing();});
  // Trusted sites (safety-runtime.ts trustedSites): what web_fetch reads from them over https does not taint a run. The owner's alone, in
  // the web console: agent credentials and delegated principals are refused here (owner) and the agentos_settings row is read-only.
  const trustedView=async()=>{await safety.ready();return {sites:safety.state().trustedSites,max:trustedSiteLimits.max};};
@@ -113,6 +139,13 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.post('/api/native-agent/runs/:id/cancel',async request=>{await owner(request,true);return agent.cancel(Id.parse(request.params).id);});
  // "이어서 진행": continues a conversation or a sub-agent (its sub-session) whose newest run ended without finishing (native-resume.ts).
  app.post('/api/native-agent/sessions/:id/resume',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});
+ // Conversation branches (native-branch.ts): the tree, fork ("여기서 분기"), rewind (conversation / files / both), switching between
+ // edit-and-resend branches ("< 1/2 >") and edit-and-resend itself. Rewind, switch and edit are refused while work is in flight.
+ app.get('/api/native-agent/sessions/:id/branches',async request=>{await owner(request);return agent.branchTree(Id.parse(request.params).id);});
+ app.post('/api/native-agent/sessions/:id/fork',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.forkSession(Id.parse(request.params).id,request.body??{}));});
+ app.post('/api/native-agent/sessions/:id/rewind',async request=>{await owner(request,true);return agent.rewindSession(Id.parse(request.params).id,request.body);});
+ app.post('/api/native-agent/sessions/:id/branch',async request=>{await owner(request,true);return agent.switchBranch(Id.parse(request.params).id,request.body);});
+ app.post('/api/native-agent/sessions/:id/edit',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.editMessage(Id.parse(request.params).id,request.body));});
  app.get('/api/native-agent/sessions/:id/events',async(request,reply)=>{
   await owner(request);
   const {id}=Id.parse(request.params),{after}=After.parse(request.query);

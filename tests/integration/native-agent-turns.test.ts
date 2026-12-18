@@ -96,6 +96,8 @@ describe('turn checkpoints of a main run',()=>{
   const session=await service.createSession({});
   const run=await service.submit(session.id,{message:'캐시',idempotencyKey:'c'});
   await service.completion(run.runId);await service.whenIdle();
+  // The child runs on after the main run ended (it never waited); its first request may come after whenIdle.
+  for(let i=0;i<400&&!model.requests.some(request=>systemPromptOf(request).startsWith('You are a task agent'));i++)await new Promise(resolve=>setTimeout(resolve,25));
   const main=model.requests.filter(request=>systemPromptOf(request).startsWith('You are AgentOS Agent'));
   const child=model.requests.filter(request=>systemPromptOf(request).startsWith('You are a task agent'));
   expect(main.every(request=>request.options.cacheRetention==='long')).toBe(true);

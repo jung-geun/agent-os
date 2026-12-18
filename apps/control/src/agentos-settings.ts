@@ -22,6 +22,7 @@ import {nextInputSettingRows} from './next-input.ts';
 import {activitySettingRows} from './activity.ts';
 import {toolOutputSettingRows} from './native-tool-output.ts';
 import {askWaitSettingRows} from './native-ask.ts';
+import {instructionSettingRows} from './native-instructions.ts';
 import {queueModeSettingRows} from './native-queue-mode.ts';
 import {subagentModelSettingRows} from './native-subagent-models.ts';
 import {eagerToolsSettingRows} from './native-prompt.ts';
@@ -269,6 +270,7 @@ export class AgentOSSettings {
     write:async value=>writeConfig({fallbacks:value==='auto'?undefined:value as NativeFallbacks})},
    ...toolOutputSettingRows(this.deps.store),
    ...askWaitSettingRows(this.deps.store),
+   ...instructionSettingRows(this.deps.store),
    ...queueModeSettingRows(this.deps.store),
    ...subagentModelSettingRows(this.deps.store),
    ...eagerToolsSettingRows(this.deps.store),

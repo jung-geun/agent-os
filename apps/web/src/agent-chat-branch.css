@@ -1,0 +1,35 @@
+/* Conversation branches (agent-chat-branch.tsx): the menu under the owner's messages, "< 1/2 >", the rewind/edit panels and folded rewound messages. */
+.chat-branch{display:grid;gap:6px;min-width:0;margin:-4px 0 6px 44px}
+.chat-branch-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:24px}
+.chat-branch-menu-wrap{position:relative;display:inline-flex}
+.chat-branch-toggle{min-height:24px;padding:0 8px;border:1px solid transparent;border-radius:6px;background:transparent;color:#46596c;font-family:inherit;font-size:14px;line-height:1;cursor:pointer}
+.chat-turn:hover .chat-branch-toggle,.chat-branch-toggle:focus-visible,.chat-branch-toggle[aria-expanded="true"]{border-color:#c9d8ea;background:#f7fafd}
+.chat-branch-toggle:disabled{opacity:.4;cursor:default}
+.chat-branch-menu{position:absolute;z-index:20;top:calc(100% + 4px);left:0;display:grid;min-width:180px;padding:4px;border:1px solid #c9d8ea;border-radius:8px;background:#fff;box-shadow:0 6px 18px rgba(20,40,70,.14)}
+.chat-branch-menu button{padding:7px 10px;border:0;border-radius:6px;background:transparent;color:#1f2d3a;font-family:inherit;font-size:13px;text-align:left;cursor:pointer}
+.chat-branch-menu button:hover:not(:disabled),.chat-branch-menu button:focus-visible{background:#eef4fb}
+.chat-branch-menu button:disabled{color:#8a99a8;cursor:not-allowed}
+.chat-branch-switch{display:inline-flex;align-items:center;gap:2px;color:#46596c;font-size:12.5px;font-variant-numeric:tabular-nums}
+.chat-branch-switch button{min-width:24px;min-height:24px;border:1px solid #c9d8ea;border-radius:6px;background:#fff;color:#1d4f8f;font-size:14px;line-height:1;cursor:pointer}
+.chat-branch-switch button:disabled{opacity:.4;cursor:default}
+.chat-branch-panel{display:grid;gap:8px;max-width:640px;padding:10px 12px;border:1px solid #c9d8ea;border-radius:8px;background:#f7fafd;font-size:13px}
+.chat-branch-panel fieldset{display:grid;gap:4px;margin:0;padding:0;border:0}
+.chat-branch-panel legend{margin-bottom:4px;font-weight:600;color:#2b3a4a}
+.chat-branch-panel label small,.chat-branch-check small{color:#5f7083}
+.chat-branch-panel textarea{width:100%;min-width:0;box-sizing:border-box;padding:6px 8px;border:1px solid #adbdcb;border-radius:6px;background:#fff;color:#1f2d3a;font-family:inherit;font-size:13px;resize:vertical}
+.chat-branch-actions{display:flex;flex-wrap:wrap;gap:6px}
+.chat-branch-actions button{min-height:30px;padding:0 12px;border:1px solid #9fb6cf;border-radius:8px;background:#fff;color:#1d4f8f;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.chat-branch-actions .chat-branch-primary{border-color:#1266dc;background:#1266dc;color:#fff}
+.chat-branch-actions .chat-branch-danger{border-color:#b3261e;background:#fff;color:#b3261e}
+.chat-branch-actions button:disabled{opacity:.55;cursor:not-allowed}
+.chat-branch-plan{display:grid;gap:4px}
+.chat-branch-plan p{margin:0}
+.chat-branch-files{margin:0;padding-left:18px;overflow-wrap:anywhere}
+.chat-branch-files li[data-action="conflict"] b{color:#b3261e}
+.chat-branch-files li[data-action="skipped"] b{color:#7a5b00}
+.chat-branch-note{color:#5a4a00}
+.chat-branch-muted{margin:0;color:#5f7083;font-size:12.5px}
+.chat-branch button:focus-visible,.chat-rewound button:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
+.chat-rewound{display:grid;gap:6px;margin:4px 0 10px;padding:6px 10px;border-left:3px solid #c9d8ea;background:#fafbfd}
+.chat-rewound-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.chat-rewound-body{opacity:.72}
