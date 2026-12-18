@@ -910,6 +910,17 @@ export class NativeAgentService implements NativeChannelGateway {
   return this.getSession(id);
  }
  /** The session itself, without its runs or events; 404 when it does not exist. */
+ /**
+  * The newest main conversation an automation's run went into (its run.queued carries requester {kind:'automation',id}). The
+  * automation engine asks when its own record of the automation's conversation is missing, so a dedicated automation keeps one
+  * conversation and its earlier context even after that record was lost (null when it never ran).
+  */
+ async automationSession(automationId:string):Promise<string|null>{
+  const [row]=await this.db.sql`SELECT e.session_id AS id FROM native_events e JOIN native_sessions s ON s.id=e.session_id
+   WHERE e.type='run.queued' AND s.parent_session_id IS NULL AND json_extract(e.payload,'$.requester.kind')='automation' AND json_extract(e.payload,'$.requester.id')=${automationId}
+   ORDER BY e.seq DESC LIMIT 1`;
+  return row&&typeof row.id==='string'?row.id:null;
+ }
  async getSession(id:string){
   const [row]=await this.db.sql`SELECT s.*,coalesce(s.permission_mode,(SELECT p.permission_mode FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,(SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin FROM native_sessions s WHERE s.id=${z.uuid().parse(id)}`;
   if(!row)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
@@ -3226,6 +3237,12 @@ export class NativeAgentService implements NativeChannelGateway {
     const input=AskWaitInput.parse(args),ids=input.ids??(input.id?[input.id]:undefined);
     const asks:AsyncAsk[]=ids?ids.map(id=>{const ask=this.questions.get(run.sessionId,id);if(!ask)throw new AppError('not_found','No question '+id+' in this conversation.',404);return ask;}):this.questions.open(run.sessionId);
     if(!asks.length)return {content:[{type:'text',text:'No question of this conversation is waiting for an answer.'}],details:null};
+    if(input.withdraw){
+     // The agent takes back questions it no longer needs (the work went on another way): closed like an ended run's, card updated everywhere.
+     const closed:AsyncAsk[]=[];
+     for(const ask of asks)if(ask.state==='waiting'){await this.closeAsk(run,ask,'⏹ 더 이상 필요 없어 에이전트가 질문을 거둬들였습니다');closed.push(ask);}
+     return {content:[{type:'text',text:closed.length?'Withdrew '+closed.map(ask=>ask.id+' ("'+preview(ask.question.question,80)+'")').join(', ')+'.':'Nothing to withdraw: those questions are no longer waiting.'}],details:null};
+    }
     const answered=await this.questions.wait(asks,input.timeoutMs??asyncLimits.waitMs,AbortSignal.any([run.controller.signal,...signal?[signal]:[]]),run.attention);
     signal?.throwIfAborted();
     const open=asks.filter(ask=>ask.state==='waiting');

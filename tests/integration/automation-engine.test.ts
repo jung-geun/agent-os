@@ -106,6 +106,33 @@ describe('hooks',()=>{
 });
 
 describe('agent and skill actions',()=>{
+ it('a dedicated automation keeps its one conversation when its record is lost or the history file has an entry it cannot read',async()=>{
+  // Production: dedicated automations (OpenClaw 서울 청년주택 공고 모니터, arXiv …) opened a new conversation on every run.
+  const {agent,calls}=fakeAgent();
+  const store=memoryStore();
+  const {service}=await make({agent},store);
+  const item=await service.create({name:'monitor',trigger:{type:'event',event:'session.created'},action:{type:'agent',prompt:'check'}});
+  await service.runNow(item.id);await service.idle();
+  const first=service.historyOf(item.id).items[0]!.sessionId!;
+  // 1. The engine's record is gone (history file reset): the agent's journal still knows the conversation.
+  store.map.delete('automation-history.json');
+  const journal=new Map([[item.id,first]]);
+  const again=new AutomationService({store,liveRoot:dir,timers:false,agent:{...agent,automationSession:async id=>journal.get(id)??null}});services.push(again);await again.start();
+  await again.runNow(item.id);await again.idle();
+  expect(again.historyOf(item.id).items[0]!.sessionId).toBe(first);
+  expect(calls.sessions).toHaveLength(1);
+  // 2. One history entry this version cannot read (a newer version's, then rolled back) no longer wipes the conversation map.
+  const saved=JSON.parse(store.map.get('automation-history.json')!) as {history:Record<string,unknown[]>;sessions:Record<string,string>};
+  saved.history[item.id]!.push({id:'bad',status:'from-the-future'});
+  store.map.set('automation-history.json',JSON.stringify(saved));
+  const third=new AutomationService({store,liveRoot:dir,timers:false,agent});services.push(third);await third.start();
+  // The unreadable entry is dropped, the readable one stays.
+  expect(third.historyOf(item.id).items.map(entry=>entry.id)).not.toContain('bad');
+  expect(third.historyOf(item.id).items).toHaveLength(1);
+  await third.runNow(item.id);await third.idle();
+  expect(third.historyOf(item.id).items[0]!.sessionId).toBe(first);
+  expect(calls.sessions).toHaveLength(1);
+ });
  it('use a dedicated conversation, a new one per run, or a fixed one; skills get the skill prompt',async()=>{
   const {agent,calls}=fakeAgent();
   const {service}=await make({agent});

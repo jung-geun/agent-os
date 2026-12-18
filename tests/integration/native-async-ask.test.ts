@@ -147,6 +147,40 @@ describe('native agent questions that do not wait',()=>{
   expect(result.finalText).toContain('⏳ 답을 기다리는 질문 '+asyncLimits.openQuestions+'개');
  });
 
+ it('finds the conversation an automation ran in (its run.queued requester), for the automation engine to keep one conversation',async()=>{
+  const model=scriptedModel(():Turn=>({text:'확인함'}));
+  const service=await make(model);
+  const automationId=randomUUID(),other=randomUUID();
+  expect(await service.automationSession(automationId)).toBeNull();
+  const first=await service.createSession({title:'모니터'}),second=await service.createSession({title:'다른 자동화'});
+  await finish(service,(await service.submit(first.id,{message:'확인',idempotencyKey:'automation:'+randomUUID()},{kind:'automation',id:automationId})).runId);
+  await finish(service,(await service.submit(second.id,{message:'확인',idempotencyKey:'automation:'+randomUUID()},{kind:'automation',id:other})).runId);
+  await finish(service,(await send(service,first.id,'소유자 메시지')).runId);
+  expect(await service.automationSession(automationId)).toBe(first.id);
+  expect(await service.automationSession(other)).toBe(second.id);
+ });
+ it('withdraws questions the agent no longer needs: the card closes, the final answer no longer lists them, a late answer is refused',async()=>{
+  // Production: two questions asked without waiting stayed open for hours after the work went on another way, and every answer ended
+  // with "⏳ 답을 기다리는 질문 2개 …". The agent can now take them back with ask_wait withdraw.
+  let first='',second='';
+  const model=scriptedModel((request,call):Turn=>{
+   const results=toolResults(request);
+   if(call===0)return {tools:[{name:'ask_user',args:{question:'빌드를 확인할까요?',kind:'single',options:[{label:'예'},{label:'아니오'}],wait:false}},{name:'ask_user',args:{question:'업데이트하셨나요?',kind:'text',wait:false}}]};
+   if(call===1){first=askId(results[0]!.text)!;second=askId(results[1]!.text)!;return {tools:[{name:'ask_wait',args:{ids:[first,second],withdraw:true}}]};}
+   return {text:'정리: '+results.at(-1)!.text};
+  });
+  const service=await make(model),session=await service.createSession({});
+  const result=await finish(service,(await send(service,session.id,'정리해줘')).runId);
+  expect(result.finalText).toContain('Withdrew '+first);
+  expect(result.finalText).toContain(second);
+  expect(result.finalText).not.toContain('답을 기다리는 질문');
+  expect(service.questions.open(session.id)).toHaveLength(0);
+  const closed=(await service.detail(session.id)).events.filter(event=>event.type==='run.question'&&event.payload.state==='closed').map(event=>event.payload);
+  expect(closed.map(item=>item.askId).sort()).toEqual([first,second].sort());
+  expect(String(closed[0]!.note)).toContain('거둬들였습니다');
+  // A late click on a withdrawn card is refused, never taken as a new request.
+  await expect(send(service,session.id,'질문: 빌드를 확인할까요?\n답변: 예')).rejects.toMatchObject({code:'question_closed'});
+ });
  it('waits for the answer in ask_wait, which then takes it instead of a separate note',async()=>{
   let id='';
   const model=scriptedModel((request,call):Turn=>{

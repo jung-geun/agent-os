@@ -229,8 +229,8 @@ export function waitingLine(asks:readonly AsyncAsk[]):string{
  return '⏳ 답을 기다리는 질문 '+asks.length+'개: '+asks.map(ask=>'"'+clip(oneLine(ask.question.question),80)+'"').join(', ')+'. 답하면 이어서 진행합니다.';
 }
 
-export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one). Returns at the first answer, when the user sends a message, or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Use it only when nothing else can be done without the answer; answers also arrive by themselves between steps.';
-export const AskWaitInput=z.object({id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.openQuestions).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional()}).strict();
+export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one); withdraw:true instead closes those questions (no longer needed: the card says so and a late answer is refused). Returns at the first answer, when the user sends a message, or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Use it only when nothing else can be done without the answer; answers also arrive by themselves between steps.';
+export const AskWaitInput=z.object({id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.openQuestions).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional(),withdraw:z.boolean().optional()}).strict();
 
 // ---- background jobs ----
 

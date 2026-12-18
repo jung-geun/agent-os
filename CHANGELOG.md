@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.1.29] - 2026-12-18
+- **하나의 자동화는 하나의 대화에서 이어짐.** 전용 대화(dedicated, 기본) 자동화가 실행마다 새 대화를 열던 문제. 자동화→대화 연결은 `automation-history.json` 한 곳에만 있었고, 이 파일에 이 버전이 못 읽는 기록이 하나라도 있으면(새 버전이 쓴 뒤 되돌림 등) 기록과 연결이 통째로 비워져 다음 저장이 빈 연결을 덮어썼다. 이제 기록은 항목별로 읽어 못 읽는 항목만 버리고, 연결이 없으면 에이전트 일지(`run.queued`의 requester `{kind:'automation',id}`)에서 그 자동화가 마지막으로 쓴 대화를 찾아 이어 간다(`automationSession`). 이미 갈라진 옛 대화는 합치지 않고, 가장 최근 대화에서 이어진다.
+- **에이전트가 더 필요 없는 질문을 거둬들임.** `ask_wait`에 `withdraw:true`: 기다리지 않고 띄운 질문 중 더 이상 필요 없는 것을 닫는다(카드는 "⏹ 더 이상 필요 없어 에이전트가 질문을 거둬들였습니다"로 바뀌고 버튼이 사라짐, 늦은 답은 409 `question_closed`). 일이 다른 길로 진행된 뒤에도 질문이 몇 시간씩 열려 모든 답 끝에 "⏳ 답을 기다리는 질문 N개 …"가 붙던 문제.
+
 ## [0.1.28] - 2026-12-18
 - **하위 에이전트 모델: 구독 먼저, API 키는 대체로만 + 모델 등급표 갱신.** 자동 선택(tier·기본)은 구독(OAuth) 계정이 있는 프로바이더들끼리만 분산하고, API 키 연결은 구독 후보가 없거나 모두 한도 소진·대기·오류 격리일 때만 쓴다(같은 프로바이더 안 계정은 기존 밸런서: 구독 → API). 메인이 `model`을 지정하면 그 모델을 내는 구독 연결 먼저. `spawn_agent` 응답·`list_agents`에 `구독` / `API 대체 — 구독 후보 쿼터 소진 (Claude 한도 소진, Codex 한도 소진) → API`. 설정 `agent.subagentModels`에 `api`: `fallback`(기본)·`mix`·`never`. 등급은 이름 규칙 대신 명시적 표 `model-tiers.ts`(공식 문서·발표·모델 카드 기준, 2026-12-18 확인; 이름 규칙은 표에 없는 새 모델에만)로: light Haiku 5.5·GPT-6 Luna·Gemini 3.5 Flash-Lite, standard Sonnet 5.5·GPT-6.2 Sol·GPT-6.1 Terra·Gemini 4 Hydrogen, heavy Opus 5.5·Fable 5.2·GPT-6.3 Astra·Gemini 4 Carbon·Neon. **바뀐 등급**: Sol heavy→standard, Astra 신규 heavy, Neon standard→heavy, Hydrogen light→standard. 메인 모델 등급 매핑(`orchestrator.mainTier`·프로젝트 tier)·재시도의 상위 모델·제목용 light 모델도 같은 표를 쓴다(Codex 기본 모델이면 heavy가 Sol 대신 Astra). 음성·이미지·임베딩·Live·TTS 모델은 등급으로 고르지 않음. 평가표 docs/model-tiers.md.
 - **"예약 백업" 자동화가 `spawn /bin/bash ENOENT`로 실패하던 문제.** 내장 자동화(예약 백업, dev 브랜치 동기화)는 만들 때의 릴리스 폴더를 작업 폴더로 저장해 두었는데, 업데이트로 그 폴더(`releases/<버전>`, 지운 소스 설치)가 사라지면 Node가 작업 폴더가 없을 때 내는 엉뚱한 "spawn /bin/bash ENOENT"로 실패했다. 내장 자동화는 이제 지금 실행 중인 AgentOS 폴더에서 돌고, 사용자 자동화의 작업 폴더가 없으면 "작업 폴더가 없습니다: …"라고 그대로 알린다.

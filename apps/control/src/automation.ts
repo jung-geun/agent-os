@@ -27,6 +27,8 @@ import {dmReportLabel,type ReportRouteInEffect} from '@agent-os/contracts/report
 export interface AutomationAgent {
  createSession(input:{title:string}):Promise<{id:string}>;
  getSession(id:string):Promise<unknown>;
+ /** The newest conversation this automation's runs went into, from the agent's own journal (when the engine's record is missing). */
+ automationSession?(automationId:string):Promise<string|null>;
  /** `requester` marks the run as an automation's (never a manager: it cannot change AgentOS settings). */
  submit(sessionId:string,input:{message:string;idempotencyKey:string},requester?:{kind:'automation';id:string;untrusted?:true}):Promise<{runId:string}>;
  completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
@@ -200,7 +202,7 @@ export class AutomationService {
 
  async start(){
   this.items=await this.readItems();
-  const history=await this.read(files.history,HistoryFile,{history:{},sessions:{}});
+  const history=await this.readHistory();
   this.history=history.history;this.sessions=history.sessions;
   for(const [id,session] of Object.entries(this.sessions))this.automationSessions.set(session,{automationId:id,depth:1});
   this.secrets=await this.read(files.secrets,z.record(z.string(),z.string()),{});
@@ -233,7 +235,7 @@ export class AutomationService {
  async takeOver(){
   if(this.closed)return;
   this.items=await this.readItems();
-  const history=await this.read(files.history,HistoryFile,{history:{},sessions:{}});
+  const history=await this.readHistory();
   this.history=history.history;this.sessions=history.sessions;
   for(const [id,session] of Object.entries(this.sessions))this.automationSessions.set(session,{automationId:id,depth:1});
   this.secrets=await this.read(files.secrets,z.record(z.string(),z.string()),{});
@@ -269,6 +271,24 @@ export class AutomationService {
  async idle(){while(this.inflight.size)await Promise.allSettled([...this.inflight]);await this.writing.catch(()=>undefined);}
 
  // ---- storage ----
+ /**
+  * The history file, read part by part: an entry this version cannot read (written by a newer one, then rolled back) drops only that
+  * entry, never the whole file — before, one bad entry reset the history and the automations' conversations, and the next save
+  * wrote the empty map back, so dedicated automations started a new conversation each run.
+  */
+ private async readHistory():Promise<z.infer<typeof HistoryFile>>{
+  const text=await this.options.store.get(files.history).catch(()=>undefined);
+  if(!text)return {history:{},sessions:{}};
+  let raw:unknown;try{raw=JSON.parse(text);}catch(error){this.options.onError?.(error);return {history:{},sessions:{}};}
+  const value=(raw&&typeof raw==='object'?raw:{}) as {history?:unknown;sessions?:unknown};
+  const sessions=z.record(z.string(),z.string()).safeParse(value.sessions);
+  const history:Record<string,AutomationHistoryEntry[]>={};
+  if(value.history&&typeof value.history==='object')for(const [id,list] of Object.entries(value.history as Record<string,unknown>)){
+   if(!Array.isArray(list))continue;
+   history[id]=list.flatMap(entry=>{const parsed=AutomationHistoryEntry.safeParse(entry);return parsed.success?[parsed.data]:[];});
+  }
+  return {history,sessions:sessions.success?sessions.data:{}};
+ }
  private async read<T>(name:string,schema:z.ZodType<T>,fallback:T):Promise<T>{
   const text=await this.options.store.get(name).catch(()=>undefined);
   if(!text)return fallback;
@@ -760,12 +780,24 @@ export class AutomationService {
   }
  }
 
+ /**
+  * A dedicated automation whose conversation is not on record (the history file was reset or unreadable, or written over by another
+  * generation) goes on in the conversation its runs used before, found in the agent's journal, instead of a new one each run.
+  */
+ private async foundSession(agent:AutomationAgent,automationId:string):Promise<boolean>{
+  const id=await agent.automationSession?.(automationId).catch(()=>null);
+  if(!id||!await agent.getSession(id).then(()=>true,()=>false))return false;
+  this.sessions[automationId]=id;this.automationSessions.set(id,{automationId,depth:1});
+  void this.saveHistory().catch(()=>undefined);
+  return true;
+ }
  private async runAgent(action:Extract<AutomationAction,{type:'agent'|'skill'}>,item:Automation,entry:AutomationHistoryEntry,{event,depth}:Context):Promise<Outcome>{
   const agent=this.options.agent;
   if(!agent)return {status:'failed',detail:'unavailable',excerpt:'에이전트를 쓸 수 없습니다.'};
   let sessionId:string;
   if(action.sessionMode==='fixed'&&action.sessionId)sessionId=action.sessionId;
   else if(action.sessionMode==='dedicated'&&this.sessions[item.id]&&await agent.getSession(this.sessions[item.id]!).then(()=>true,()=>false))sessionId=this.sessions[item.id]!;
+  else if(action.sessionMode==='dedicated'&&await this.foundSession(agent,item.id))sessionId=this.sessions[item.id]!;
   else{
    sessionId=(await agent.createSession({title:automationSessionTitle(item.name)})).id;
    if(action.connectionId&&action.model&&agent.setSessionModel)await agent.setSessionModel(sessionId,{connectionId:action.connectionId,model:action.model}).catch(error=>this.options.onError?.(error));
