@@ -11,8 +11,10 @@ describe('the "/" list of the chat input: built-ins, user commands, skills',()=>
  });
  it('offers built-ins first, then user commands with their description and argument hint, then skills',()=>{
   const all=completionItems('',nativeCommands,custom);
-  expect(all.slice(0,nativeCommands.length).every(item=>item.kind==='builtin')).toBe(true);
-  expect(all.slice(nativeCommands.length).map(item=>[item.name,item.kind])).toEqual([['review','command'],['frontend:component','command'],['skill:pdf-tools','skill']]);
+  // The user's own /review gives way to no built-in of that name: it replaces the built-in /review in the list.
+  expect(all.slice(0,nativeCommands.length-1).every(item=>item.kind==='builtin')).toBe(true);
+  expect(all.filter(item=>item.name==='review').map(item=>item.kind)).toEqual(['command']);
+  expect(all.slice(nativeCommands.length-1).map(item=>[item.name,item.kind])).toEqual([['review','command'],['frontend:component','command'],['skill:pdf-tools','skill']]);
   expect(completionItems('rev',nativeCommands,custom)).toEqual([{name:'review',args:'[파일]',description:'코드 검토',kind:'command'}]);
   expect(completionItems('SKILL:p',nativeCommands,custom).map(item=>item.name)).toEqual(['skill:pdf-tools']);
   // No description: the file's place says where it is.

@@ -11,7 +11,7 @@ import { workerMessageSchema, type WorkerMessage, type WorkerRequest, type Worke
 import { parseCredentialImport } from './credential-import.ts';
 import { describePlan, fetchClaudeUsage, inspectClaudeAccount } from './anthropic-oauth.ts';
 import { fetchCodexUsage } from './openai-codex-usage.ts';
-import { manifestCatalogFor, mergeManifestModels, type ModelLifecycle } from './manifest-merge.ts';
+import { manifestCatalogFor, mergeManifestModels, type InheritedTransport, type ModelLifecycle } from './manifest-merge.ts';
 import { installedClaudeCodeVersion } from './claude-code-version.ts';
 import { sanitizeModels } from './model-sanitize.ts';
 import { diagnoseProviderError } from './provider-diagnosis.ts';
@@ -74,6 +74,22 @@ function publicModel(model: Model): Model {
     ...(status ? { status } : {}), ...(replacedBy ? { replacedBy } : {}),
     // The model's own default reasoning level (manifest metadata), used for the `auto` effort.
     ...(typeof defaultThinkingLevel === 'string' ? { defaultThinkingLevel } : {}) } as Model;
+}
+
+/**
+ * The route a model added to a stored list at read time rides. The connection's config route is only a hint: a subscription
+ * (ChatGPT account, `openai-chatgpt-responses` at chatgpt.com) can sit next to a config route for the API-key transport
+ * (`openai-responses`), and a manifest model the stored list lacks would then be listed with an api the provider stream
+ * never answers with ("Host stream differs"). The stored models are what discovery found on the real route, so when none of
+ * them uses the config route's api, the most common stored api (with its base URL and headers) is the route instead.
+ */
+export function storedTransport(stored: readonly Model[], route: { api?: string; baseUrl?: string } | undefined): InheritedTransport {
+  if (!stored.length || (route?.api && stored.some(model => model.api === route.api))) return { api: route?.api, baseUrl: route?.baseUrl };
+  const counts = new Map<string, number>();
+  for (const model of stored) counts.set(model.api, (counts.get(model.api) ?? 0) + 1);
+  const api = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]![0];
+  const sibling = stored.find(model => model.api === api)!;
+  return { api, baseUrl: sibling.baseUrl, ...(sibling.headers ? { headers: sibling.headers } : {}) };
 }
 
 export class ProviderCatalogRuntime {
@@ -190,7 +206,7 @@ export class ProviderCatalogRuntime {
     let models = stored;
     try {
       const catalog = stored.length ? await manifestCatalogFor(row.providerId) : undefined;
-      if (catalog) models = mergeManifestModels({ providerId: row.providerId, models: stored, catalog, transport: { api: route?.api, baseUrl: route?.baseUrl } });
+      if (catalog) models = mergeManifestModels({ providerId: row.providerId, models: stored, catalog, transport: storedTransport(stored, route) });
     } catch {
       // A first-party manifest that cannot be read leaves the stored list as it is.
       issues.push({ code: 'provider_manifest_unreadable', message: 'AgentOS 모델 매니페스트를 읽지 못해 저장된 모델 목록만 보여 줍니다' });

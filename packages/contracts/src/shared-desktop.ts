@@ -128,6 +128,7 @@ const controlPanelPaths = new Set([
   '/agent-settings/agentos-settings',
   '/agent-settings/tool-permissions',
   '/agent-settings/hooks',
+  '/agent-settings/subagents',
   '/agent-settings/source-dev',
 ]);
 

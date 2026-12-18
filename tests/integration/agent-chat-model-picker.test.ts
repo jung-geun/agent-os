@@ -150,12 +150,13 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
   await page.waitForFunction(()=>document.querySelector('.chat-model-picker')?.matches(':popover-open'));
   expect(await pickerOpen(page)).toBe(true);
   expect(await field.inputValue()).toBe('');
-  // "/model <name>" is still a command for the conversation, sent as a message.
+  // "/model <name>" sets it beside the conversation (a side command, never a chat message).
   await page.keyboard.press('Escape');
   await field.fill('/model sonnet');
   await field.press('Enter');
   await page.waitForTimeout(300);
-  expect(calls.some(call=>call.method==='POST'&&call.path.endsWith('/messages')&&(call.body as {message:string}).message==='/model sonnet')).toBe(true);
+  expect(calls.some(call=>call.method==='POST'&&call.path.endsWith('/side')&&(call.body as {message:string}).message==='/model sonnet')).toBe(true);
+  expect(calls.some(call=>call.method==='POST'&&call.path.endsWith('/messages')&&(call.body as {message:string}).message==='/model sonnet')).toBe(false);
   expect(errors).toEqual([]);
   await page.close();
  },90_000);

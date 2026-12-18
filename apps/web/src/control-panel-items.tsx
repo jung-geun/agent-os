@@ -25,6 +25,7 @@ import {PluginAppView,pluginListQuery} from './plugin-apps.tsx';
 import type {PluginListResponse} from '@agent-os/contracts/plugin';
 import {ToolPermissionsSettings} from './tool-permissions-settings.tsx';
 import {LifecycleHooksSettings} from './hooks-settings.tsx';
+import {AgentDefinitionsSettings} from './agent-definitions-settings.tsx';
 
 export const controlPanelGroups=['모델','실행','저장소·지식','계정·접근','표시'] as const;
 export type ControlPanelGroup=typeof controlPanelGroups[number];
@@ -61,6 +62,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'plugins',title:'플러그인',icon:'wrench',group:'실행',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
  {id:'tool-permissions',title:'도구 허용 규칙',icon:'wrench',group:'실행',summary:'확인 카드의 항상 허용·거절 규칙 · 범위·사용 횟수 · 검색·편집·삭제 · 신뢰 사이트',path:'/agent-settings/tool-permissions',component:ToolPermissionsSettings},
  {id:'hooks',title:'훅',icon:'wrench',group:'실행',summary:'도구 전후·메시지·종료 때 실행하는 명령(Claude Code hooks 형식) · 프로젝트 훅 승인 · 끄기 · 최근 실행',path:'/agent-settings/hooks',component:LifecycleHooksSettings},
+ {id:'subagents',title:'하위 에이전트',icon:'wrench',group:'실행',summary:'하위 에이전트 정의(Claude Code agents 형식) · 지시문·도구 제한·모델 · 프로젝트 정의 승인',path:'/agent-settings/subagents',component:AgentDefinitionsSettings},
  {id:'mcp-servers',title:'MCP 서버',icon:'wrench',group:'실행',summary:'MCP 서버 연결 · 에이전트 도구 제공 · 연결 테스트',path:'/agent-settings/mcp-servers',component:McpServersSettings,useStatus:useMcpServersStatus},
  {id:'tools-skills',title:'도구·스킬',icon:'tools-skills',group:'실행',summary:'도구·스킬 앱에서 MCP 서버·스킬·에이전트 도구를 한곳에서 관리',path:'/tools'},
  {id:'web-search',title:'웹 검색',icon:'link',group:'실행',summary:'검색 백엔드 선택 · 답변형(Gemini·Perplexity·OpenAI·Claude) · API 키 · 테스트 검색',path:'/agent-settings/web-search',component:WebSearchSettings,useStatus:useWebSearch},

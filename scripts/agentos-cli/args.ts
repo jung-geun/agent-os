@@ -1,5 +1,8 @@
 import {parseArgs} from 'node:util';
 import {defaultHomeLabel} from '../../apps/control/src/config.ts';
+import {NativeEffortSetting} from '@agent-os/contracts/native-agent';
+import {permissionModes,type PermissionMode} from '@agent-os/contracts/permission-mode';
+import {execLimits} from '@agent-os/contracts/native-exec';
 
 /** What one `agentos …` invocation asks for. Parsing is pure so it can be tested without a terminal. */
 export type CliCommand=
@@ -8,6 +11,7 @@ export type CliCommand=
  |{kind:'tui';screen:'home'|'doctor'|'chat'|'settings'|'logs'}
  |{kind:'doctor';fix:boolean;json:boolean}
  |{kind:'chat';message?:string;session?:string;newSession:boolean;json:boolean}
+ |{kind:'exec';prompt:string;session?:string;continue:boolean;json:boolean;quiet:boolean;stdin:boolean;model?:string;effort?:NativeEffortSetting;mode?:PermissionMode;maxTurns?:number;cwd?:string;outputSchema?:string}
  |{kind:'settings';action:'list'|'get'|'set'|'history';key?:string;value?:string;json:boolean;confirm:boolean;reason?:string}
  |{kind:'status';json:boolean}
  |{kind:'edition';json:boolean}
@@ -32,6 +36,10 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos doctor [--fix] [--json] 문제 점검. --fix: 안전한 수정만 자동 적용, 나머지는 목록으로
   agentos chat [메시지] [--session ID|--new] [--json]
                                   메시지 없이 터미널에서 실행하면 채팅 화면, 메시지가 있으면 보내고 답을 출력
+  agentos exec "지시" [--json] [--quiet] [--model M] [--effort E] [--mode auto|manual|acceptEdits|plan|full]
+               [--max-turns N] [--cwd DIR] [--session ID|--continue] [--output-schema FILE.json] [--no-stdin]
+                                  비대화형 실행 (agentos -p "지시" 도 같음): 파이프로 받은 stdin을 지시에 붙여 끝까지 실행하고 최종 답만
+                                  stdout에. --json: JSON Lines 이벤트 · 종료 코드 0 성공, 1 실패·중단, 3 확인 카드 필요, 4 턴 한도, 5 스키마
   agentos settings                설정 목록 (비밀 값은 설정됨/없음만)
   agentos settings get KEY
   agentos settings set KEY VALUE [--yes|--confirm] [--reason 이유]
@@ -42,6 +50,10 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos permissions add RULE [--deny] [--scope global|session|project --id ID] [--note 메모]
                                   예: agentos permissions add 'exec(git log:*)'
   agentos permissions rm ID       규칙 삭제 · allow|deny ID 로 허용/거부 전환
+  agentos session [list [--archived]] [--json]
+                                  대화 목록(고정 📌 먼저). pin|unpin ID · archive|unarchive ID · delete ID [--yes] · export ID [--format md|html] [--out 파일]
+  agentos session import 파일|폴더 [--again]
+                                  Claude Code(~/.claude/projects) · Codex(~/.codex/sessions) 세션 JSONL을 새 대화로 가져오기(원본은 읽기만)
   agentos project [list] [--json]  프로젝트 목록 (열린 프로젝트 TODO 수)
   agentos project todo PROJECT [list] [--filter open|all|closed|blocked]
                                   프로젝트 TODO(프로젝트의 모든 대화가 함께 쓰는 할 일) 목록 · show N · add 제목 [--detail 설명] [--priority high]
@@ -96,6 +108,8 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
    session:{type:'string'},new:{type:'boolean'},follow:{type:'boolean',short:'f'},lines:{type:'string',short:'n'},errors:{type:'boolean'},
    confirm:{type:'boolean'},yes:{type:'boolean'},reason:{type:'string'},'stop-active':{type:'boolean'},all:{type:'boolean'},
    graceful:{type:'boolean'},'no-resume':{type:'boolean'},wait:{type:'string'},source:{type:'string'},by:{type:'string'},id:{type:'string'},
+   print:{type:'boolean',short:'p'},model:{type:'string'},effort:{type:'string'},mode:{type:'string'},'max-turns':{type:'string'},cwd:{type:'string'},
+   continue:{type:'boolean',short:'c'},'output-schema':{type:'string'},quiet:{type:'boolean',short:'q'},'no-stdin':{type:'boolean'},
   }});
  }catch(error){throw new UsageError(error instanceof Error?error.message:'잘못된 인수입니다.');}
  const {values,positionals}=parsed;
@@ -107,6 +121,8 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
  const [action,...rest]=positionals;
  if(values.version)return {command:{kind:'version'},home};
  if(values.help)return {command:{kind:'help',...action?{topic:action}:{}},home};
+ // `agentos -p "지시"` (Claude Code's print mode) is `agentos exec "지시"`.
+ if(values.print)return {command:execCommand(values,action===undefined?[]:action==='exec'?rest:[action,...rest],only),home};
  if(!action){only([],'agentos');return {command:tty?{kind:'tui',screen:'home'}:{kind:'help'},home};}
  const json=Boolean(values.json);
  switch(action){
@@ -125,6 +141,7 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
    if(!message&&!tty)throw new UsageError('터미널이 아닐 때는 보낼 메시지를 주세요: agentos chat "메시지"');
    return {command:{kind:'chat',...message?{message}:{},...values.session?{session:values.session}:{},newSession:Boolean(values.new),json},home};
   }
+  case 'exec':return {command:execCommand(values,rest,only),home};
   case 'settings':{
    only(['json','confirm','yes','reason'],'settings');
    const sub=rest[0]??'list';
@@ -184,6 +201,27 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
   }
   default:throw new UsageError('알 수 없는 명령: '+action+'\n\n'+usage);
  }
+}
+
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** `agentos exec` / `-p` (scripts/agentos-cli/exec.ts): the instruction is the words after it; `-` (or none) reads it from stdin. */
+function execCommand(values:Record<string,string|boolean|undefined>,words:readonly string[],only:(allowed:readonly string[],name:string)=>void):Extract<CliCommand,{kind:'exec'}>{
+ only(['print','session','continue','json','quiet','model','effort','mode','max-turns','cwd','output-schema','no-stdin'],'exec');
+ const text=(key:string)=>typeof values[key]==='string'?(values[key] as string).trim():undefined;
+ const session=text('session');
+ if(session&&values.continue)throw new UsageError('--session과 --continue는 함께 쓸 수 없습니다.');
+ if(session&&!uuid.test(session))throw new UsageError('--session은 대화 ID(UUID)여야 합니다.');
+ const effort=text('effort'),mode=text('mode'),turns=text('max-turns');
+ if(effort!==undefined&&!NativeEffortSetting.safeParse(effort).success)throw new UsageError('--effort는 '+NativeEffortSetting.options.join(', ')+' 중 하나입니다.');
+ if(mode!==undefined&&!(permissionModes as readonly string[]).includes(mode))throw new UsageError('--mode는 '+permissionModes.join(', ')+' 중 하나입니다.');
+ const maxTurns=turns===undefined?undefined:Number(turns);
+ if(maxTurns!==undefined&&(!Number.isInteger(maxTurns)||maxTurns<1||maxTurns>execLimits.maxTurns))throw new UsageError('--max-turns는 1~'+execLimits.maxTurns+' 사이 정수입니다.');
+ if(values.json&&values.quiet)throw new UsageError('--json과 --quiet는 함께 쓸 수 없습니다 (--json은 stdout에 이벤트만 씁니다).');
+ const prompt=words.length===1&&words[0]==='-'?'':words.join(' ').trim();
+ if(values['no-stdin']&&!prompt)throw new UsageError('--no-stdin이면 지시를 인수로 주세요: agentos exec "지시"');
+ const model=text('model'),cwd=text('cwd'),schema=text('output-schema');
+ return {kind:'exec',prompt,continue:Boolean(values.continue),json:Boolean(values.json),quiet:Boolean(values.quiet),stdin:!values['no-stdin'],
+  ...session?{session}:{},...model?{model}:{},...effort?{effort:effort as NativeEffortSetting}:{},...mode?{mode:mode as PermissionMode}:{},...maxTurns!==undefined?{maxTurns}:{},...cwd?{cwd}:{},...schema?{outputSchema:schema}:{}};
 }
 
 /** A settings value typed on the command line: JSON when it parses (true, 150, null, ["1"], {"a":1}), otherwise the text itself. */

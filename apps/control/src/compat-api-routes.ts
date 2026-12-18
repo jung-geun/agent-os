@@ -15,6 +15,7 @@ import {
  hasImages,openAiCompletion,openAiUsage,openAiUsesTools,toModelRequest,upstreamFailure,usageFrom,type OutEvent,type RouterRequest,
 } from './llm-wire.ts';
 import type {NativeAgentService} from './native-agent.ts';
+import {serveExec,type NativeExecService} from './native-exec.ts';
 import {modelUsage,type streamTimer} from './native-stats.ts';
 
 /*
@@ -202,6 +203,8 @@ export interface OpenAiRouteDeps {
  models?:OpenAiModelSource|undefined;
  now?:()=>number;
  limits?:{perTokenConcurrent?:number;globalConcurrent?:number};
+ /** POST /v1/agentos/exec (native-exec.ts): non-interactive agent runs for the SDK and CI, scope agent|both. */
+ exec?:NativeExecService|undefined;
 }
 
 const scopeAllows=(scope:ApiTokenScope,need:'agent'|'models')=>scope==='both'||scope===need;
@@ -316,6 +319,17 @@ export function registerOpenAiCompatRoutes(app:FastifyInstance,deps:OpenAiRouteD
   if((agentModelIds as readonly string[]).includes(input.model))throw new RouteError(400,'에이전트 모델(agentos)은 OpenAI 형식(/v1/chat/completions)으로만 부를 수 있습니다.','invalid_request_error','unsupported_model','model');
   needModels(token);
   return runRouted(reply,fromAnthropic(input),token,'anthropic');
+ });
+
+ // The SDK's and the GitHub Action's way in (packages/sdk, .github/actions/agentos): `agentos exec` over the network with this token.
+ // The same conversation rule as X-AgentOS-Session (only conversations this token created), no `full` mode, the token's allowed models.
+ app.post('/v1/agentos/exec',{errorHandler:handler('openai')},async(request,reply)=>{
+  const token=await admit(request,reply);
+  if(!scopeAllows(token.scope,'agent'))throw new RouteError(403,'이 토큰의 범위(models)로는 에이전트를 실행할 수 없습니다.','permission_error','insufficient_scope');
+  if(!deps.exec)throw new RouteError(503,'AgentOS 네이티브 에이전트를 사용할 수 없습니다.','server_error','agent_unavailable');
+  const release=limiter.acquire(token.id,perToken,overall);
+  try{return await serveExec(request,reply,deps.exec,{kind:'token',id:token.id,name:token.name,allowedModels:token.allowedModels},text=>safety.apiGuard()(text).text);}
+  finally{release();}
  });
 
  // An estimate: AgentOS does not ask a provider to count (that would be one more paid request per call on some providers).

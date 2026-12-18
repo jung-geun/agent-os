@@ -97,7 +97,9 @@ async function execute(request: WorkerRequest): Promise<void> {
     const importCatalog = await manifestCatalogFor(connection.providerId);
     const importedRoute = connection.config.models?.providers?.[connection.providerId];
     const models = importCatalog
-      ? mergeManifestModels({ providerId: connection.providerId, models: [], catalog: importCatalog, transport: { api: importedRoute?.api, baseUrl: importedRoute?.baseUrl } })
+      ? mergeManifestModels({ providerId: connection.providerId, models: [], catalog: importCatalog, transport: importedRoute?.api || importedRoute?.baseUrl || !(connection.providerId === 'openai' && selected.type === 'oauth') ? { api: importedRoute?.api, baseUrl: importedRoute?.baseUrl }
+        // An imported ChatGPT-account login rides the Codex route, not the API-key transport the manifest names.
+        : { api: 'openai-chatgpt-responses', baseUrl: 'https://chatgpt.com/backend-api/codex' } })
       : (await providerInventory()).find(p => p.id === connection.providerId)?.models ?? [];
     await send({ type: 'result', result: { connection, models } });
     return;

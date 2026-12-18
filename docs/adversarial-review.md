@@ -46,3 +46,7 @@ Gemini: high 0 · medium 1 · low 1
 
 미해결 high: 0 · tsc 0 오류 · vitest 통과 → 진행 가능
 ```
+
+## `/review`와의 관계
+
+`/review`(docs/subagents.md)는 같은 일을 가볍게 하는 기본 흐름이다: Control이 diff를 `<작업 폴더>/.agentos/reviews/`에 모으고, 내장 하위 에이전트 정의 `reviewer`(읽기 도구만, 강제)가 검토해 심각도별로 보고한다. `/review --cross`는 이 스킬의 교차 계열 선택을 따르되 검토자마다 `agent:"reviewer"`를 줘서 읽기 전용을 강제한다. 수정·반박 라운드는 이 스킬의 몫이다.

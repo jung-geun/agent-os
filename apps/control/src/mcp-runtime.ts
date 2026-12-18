@@ -3,11 +3,12 @@ import {stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {UnauthorizedError,type OAuthClientProvider} from '@modelcontextprotocol/sdk/client/auth.js';
 import {SSEClientTransport} from '@modelcontextprotocol/sdk/client/sse.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {ReadBuffer,serializeMessage} from '@modelcontextprotocol/sdk/shared/stdio.js';
 import type {Transport} from '@modelcontextprotocol/sdk/shared/transport.js';
-import {ErrorCode,McpError,type CallToolResult,type JSONRPCMessage,type Tool} from '@modelcontextprotocol/sdk/types.js';
+import {ElicitRequestSchema,ErrorCode,McpError,type CallToolResult,type ElicitRequest,type ElicitResult,type GetPromptResult,type JSONRPCMessage,type Prompt,type ReadResourceResult,type Resource,type ResourceTemplate,type Tool} from '@modelcontextprotocol/sdk/types.js';
 import {mcpLimits,type McpServerState,type McpServerStatus,type McpServerStored} from '@agent-os/contracts/mcp-servers';
 import {resolveSecretRecord} from './secret-ref.ts';
 
@@ -33,6 +34,7 @@ const expandHome=(path:string)=>path==='~'?homedir():path.startsWith('~/')?join(
 const short=(text:string,max=300)=>{const clean=text.replace(/\s+/g,' ').trim();return clean.length>max?clean.slice(0,max-1)+'…':clean;};
 export const errorText=(error:unknown)=>{
  if(error instanceof McpError&&error.code===ErrorCode.RequestTimeout)return '시간 제한 안에 응답하지 않았습니다';
+ if(error instanceof UnauthorizedError||error instanceof Error&&error.name==='UnauthorizedError')return 'OAuth 로그인이 필요합니다 (설정 → MCP 서버에서 로그인)';
  return short(error instanceof Error?error.message:String(error));
 };
 
@@ -107,8 +109,18 @@ export class ProcessGroupStdioTransport implements Transport{
  }
 }
 
-export interface CachedTools {tools:Tool[];server:{name:string;version:string}|null;at:string}
+export interface CachedTools {
+ tools:Tool[];server:{name:string;version:string}|null;at:string;
+ /** The server offers resources (mcp_resources reads them). */
+ resources?:boolean;
+ /** Its prompts (null: it offers none or did not answer), shown as /mcp__<server>__<prompt> commands. */
+ prompts?:Pick<Prompt,'name'|'description'|'arguments'|'title'>[]|null;
+}
+/** Answers a server's elicitation (a question to the user in the middle of a call); the run that made the call asks its card. */
+export type Elicitor=(params:ElicitRequest['params'],signal:AbortSignal)=>Promise<ElicitResult>;
 export interface RuntimeHooks {
+ /** OAuth of a remote server (mcp-oauth.ts): the provider with its stored tokens, or undefined when the server does not use OAuth. */
+ authProvider?:(config:McpServerStored)=>OAuthClientProvider|undefined;
  /** Keeps a freshly listed tool list (persisted by mcp-servers.ts so the next start does not have to start the server). */
  saveTools(id:string,cache:CachedTools):void;
  loadTools(id:string):CachedTools|undefined;
@@ -128,6 +140,8 @@ export class McpConnection{
  private inflight=0;
  private checkedAt:string|null=null;
  private listing:Promise<CachedTools>|undefined;
+ /** Calls in flight that can answer an elicitation, latest last: the server's question goes to the run of the newest call. */
+ private readonly elicitors:{elicit:Elicitor|undefined;signal:AbortSignal;run:string}[]=[];
  constructor(readonly config:McpServerStored,private readonly hooks:RuntimeHooks){}
  private now(){return this.hooks.now?.()??Date.now();}
  get connected(){return !!this.opened&&!this.opened.closing;}
@@ -138,7 +152,7 @@ export class McpConnection{
  status():McpServerStatus{
   const cache=this.hooks.loadTools(this.config.id);
   const state:McpServerState=!this.config.enabled?'off':this.connected?'connected':this.live?'connecting':this.lastError?'error':'idle';
-  return {state,detail:state==='off'?null:this.lastError??(cache?.server?cache.server.name+' '+cache.server.version:null),toolCount:null,serverToolCount:cache?cache.tools.length:null,checkedAt:this.checkedAt??cache?.at??null,server:cache?.server??null};
+  return {state,detail:state==='off'?null:this.lastError??(cache?.server?cache.server.name+' '+cache.server.version:null),toolCount:null,serverToolCount:cache?cache.tools.length:null,checkedAt:this.checkedAt??cache?.at??null,server:cache?.server??null,...cache?{resources:cache.resources===true,prompts:cache.prompts?cache.prompts.length:null}:{}};
  }
 
  /** Opens the connection (starting a stdio server) unless it is open; fails fast while a backoff after a failure runs. */
@@ -165,9 +179,19 @@ export class McpConnection{
    transport=new ProcessGroupStdioTransport({command:expandHome(config.command),args:config.args,cwd,env:stdioEnvironment(await resolveSecretRecord(config.env,'환경 변수'))});
   }else{
    const init={headers:await resolveSecretRecord(config.headers,'헤더')};
-   transport=config.transport==='http'?new StreamableHTTPClientTransport(new URL(config.url),{requestInit:init}):new SSEClientTransport(new URL(config.url),{requestInit:init});
+   const authProvider=config.oauth?this.hooks.authProvider?.(config):undefined;
+   const options={requestInit:init,...authProvider?{authProvider}:{}};
+   transport=config.transport==='http'?new StreamableHTTPClientTransport(new URL(config.url),options):new SSEClientTransport(new URL(config.url),options);
   }
-  const client=new Client({name:'agentos-native-agent',version:'1'},{capabilities:{}});
+  // elicitation (form mode): a server may ask the user for input during a call; the newest call's run asks with its question card.
+  const client=new Client({name:'agentos-native-agent',version:'1'},{capabilities:{elicitation:{}}});
+  client.setRequestHandler(ElicitRequestSchema,async(request,extra)=>{
+   // The protocol does not say which call a question belongs to: with calls of several runs in flight it could reach the wrong
+   // person, so it is declined then (the server sees "decline" and may go on without the answer).
+   const current=this.elicitors.at(-1);
+   if(!current?.elicit||request.params.mode==='url'||new Set(this.elicitors.map(item=>item.run)).size>1)return {action:'decline'};
+   return current.elicit(request.params,AbortSignal.any([current.signal,extra.signal]));
+  });
   const live:Live={client,transport,closing:false};
   try{
    await client.connect(transport,{timeout:options.timeoutMs??Math.min(config.timeoutMs,30_000),...options.signal?{signal:options.signal}:{}});
@@ -203,8 +227,17 @@ export class McpConnection{
      tools.push(...result.tools);
      cursor=result.nextCursor;if(!cursor)break;
     }
-    const version=client.getServerVersion();
-    const cache={tools:tools.slice(0,mcpLimits.maxToolsPerServer),server:version?{name:String(version.name).slice(0,120),version:String(version.version).slice(0,60)}:null,at:new Date(this.now()).toISOString()};
+    const version=client.getServerVersion(),capabilities=client.getServerCapabilities();
+    // Prompts become slash commands: listed with the tools so the "/" list needs no running server.
+    let prompts:CachedTools['prompts']=null;
+    if(capabilities?.prompts){
+     try{
+      const found:Prompt[]=[];let next:string|undefined;
+      for(let page=0;page<5&&found.length<mcpLimits.maxPromptsPerServer;page++){const result=await client.listPrompts(next?{cursor:next}:undefined,{timeout:Math.max(options.timeoutMs,5000)});found.push(...result.prompts);next=result.nextCursor;if(!next)break;}
+      prompts=found.slice(0,mcpLimits.maxPromptsPerServer).map(prompt=>({name:prompt.name,...prompt.title?{title:String(prompt.title).slice(0,200)}:{},...prompt.description?{description:String(prompt.description).slice(0,500)}:{},...prompt.arguments?{arguments:prompt.arguments.slice(0,20).map(item=>({name:item.name,...item.description?{description:String(item.description).slice(0,200)}:{},...item.required?{required:true}:{}}))}:{}}));
+     }catch{prompts=null;}
+    }
+    const cache:CachedTools={tools:tools.slice(0,mcpLimits.maxToolsPerServer),server:version?{name:String(version.name).slice(0,120),version:String(version.version).slice(0,60)}:null,at:new Date(this.now()).toISOString(),resources:!!capabilities?.resources,prompts};
     this.checkedAt=cache.at;this.lastUsed=this.now();
     this.hooks.saveTools(this.config.id,cache);
     return cache;
@@ -213,9 +246,12 @@ export class McpConnection{
   return this.listing;
  }
 
- async call(name:string,args:Record<string,unknown>,signal?:AbortSignal):Promise<CallToolResult>{
+ async call(name:string,args:Record<string,unknown>,signal?:AbortSignal,options:{elicit?:Elicitor|undefined;run?:string}={}):Promise<CallToolResult>{
   this.inflight++;this.lastUsed=this.now();
   const limit=this.config.timeoutMs,started=this.now();
+  // Every call is listed (also those that cannot ask), so a question is never handed to another run's card.
+  const elicitor={elicit:options.elicit,signal:signal??new AbortController().signal,run:options.run??''};
+  this.elicitors.push(elicitor);
   try{
    const {client}=await this.connect({timeoutMs:Math.min(limit,30_000),...signal?{signal}:{}});
    // First use after a restart: the cached tool list is refreshed in the background once the server is up.
@@ -226,7 +262,33 @@ export class McpConnection{
   }catch(error){
    if(error instanceof McpError&&error.code===ErrorCode.RequestTimeout)throw new Error('MCP 도구 '+name+'이(가) '+Math.round(limit/1000)+'초 안에 응답하지 않아 중단했습니다.');
    throw error;
+  }finally{
+   this.inflight--;this.lastUsed=this.now();
+   const at=this.elicitors.indexOf(elicitor);if(at>=0)this.elicitors.splice(at,1);
+  }
+ }
+ /** One request of the server beside tools (resources, prompts), connecting first, within the server's time limit. */
+ private async request<T>(work:(client:Client,timeout:number)=>Promise<T>,signal?:AbortSignal):Promise<T>{
+  this.inflight++;this.lastUsed=this.now();
+  try{
+   const {client}=await this.connect({timeoutMs:Math.min(this.config.timeoutMs,30_000),...signal?{signal}:{}});
+   return await work(client,this.config.timeoutMs);
   }finally{this.inflight--;this.lastUsed=this.now();}
+ }
+ /** Resources and resource templates the server lists (a few pages at most). */
+ resources(signal?:AbortSignal):Promise<{resources:Resource[];templates:ResourceTemplate[]}>{
+  return this.request(async(client,timeout)=>{
+   const resources:Resource[]=[],templates:ResourceTemplate[]=[];let next:string|undefined;
+   for(let page=0;page<10&&resources.length<mcpLimits.maxResourcesListed;page++){const result=await client.listResources(next?{cursor:next}:undefined,{timeout,...signal?{signal}:{}});resources.push(...result.resources);next=result.nextCursor;if(!next)break;}
+   try{const result=await client.listResourceTemplates(undefined,{timeout,...signal?{signal}:{}});templates.push(...result.resourceTemplates);}catch{/* templates are optional */}
+   return {resources:resources.slice(0,mcpLimits.maxResourcesListed),templates:templates.slice(0,50)};
+  },signal);
+ }
+ readResource(uri:string,signal?:AbortSignal):Promise<ReadResourceResult>{
+  return this.request((client,timeout)=>client.readResource({uri},{timeout,...signal?{signal}:{}}),signal);
+ }
+ getPrompt(name:string,args:Record<string,string>,signal?:AbortSignal):Promise<GetPromptResult>{
+  return this.request((client,timeout)=>client.getPrompt({name,arguments:args},{timeout,...signal?{signal}:{}}),signal);
  }
 
  async close(){
@@ -249,6 +311,23 @@ export class McpRuntime{
   this.sweep=setInterval(()=>void this.stopIdle(),30_000);
   this.sweep.unref();
  }
+ /** Servers of approved project files (mcp-project.ts): kept beside the owner's, never touched by configure(). */
+ private readonly extra=new Map<string,McpConnection>();
+ /** The connection of a project server, made (or remade when its definition changed) on demand. */
+ project(config:McpServerStored):McpConnection{
+  const known=this.extra.get(config.id);
+  if(known&&JSON.stringify(known.config)===JSON.stringify(config))return known;
+  if(known)void known.close();
+  const connection=new McpConnection(config,this.hooks);
+  this.extra.set(config.id,connection);
+  return connection;
+ }
+ /** Stops the project servers whose ids are not in `keep` (their file changed or was no longer approved). */
+ async dropProjects(keep:(id:string)=>boolean){
+  const gone=[...this.extra].filter(([id])=>!keep(id));
+  for(const [id] of gone)this.extra.delete(id);
+  await Promise.all(gone.map(([,connection])=>connection.close()));
+ }
  /** Applies the configuration: a changed, removed or switched-off server is disconnected (its process stopped). */
  async configure(servers:readonly McpServerStored[]){
   const wanted=new Map(servers.map(server=>[server.id,server]));
@@ -260,8 +339,10 @@ export class McpRuntime{
   for(const server of servers)if(!this.connections.has(server.id))this.connections.set(server.id,new McpConnection(server,this.hooks));
   await Promise.all(stopping);
  }
- get(id:string){return this.connections.get(id);}
- all(){return [...this.connections.values()];}
+ get(id:string){return this.connections.get(id)??this.extra.get(id);}
+ all(){return [...this.connections.values(),...this.extra.values()];}
+ /** Closes a connection now (an OAuth login changed its tokens); the next use connects again. */
+ async reconnect(id:string){await this.connections.get(id)?.close();}
  /** Closes connections nobody used for the idle period (stdio servers stop; the next use starts them again). */
  async stopIdle(){
   const idle=this.hooks.idleStopMs??mcpLimits.idleStopMs;
@@ -277,5 +358,5 @@ export class McpRuntime{
    return result;
   }finally{await probe.close();}
  }
- async close(){clearInterval(this.sweep);const all=this.all();this.connections.clear();await Promise.all(all.map(connection=>connection.close()));}
+ async close(){clearInterval(this.sweep);const all=this.all();this.connections.clear();this.extra.clear();await Promise.all(all.map(connection=>connection.close()));}
 }

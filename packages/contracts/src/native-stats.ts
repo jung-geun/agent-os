@@ -11,9 +11,9 @@ import {z} from 'zod';
 const count=z.number().int().nonnegative();
 const money=z.number().finite().nonnegative();
 /** Where a request came from: the main agent, a child agent, or one of the agent's own small requests. */
-export const NativeUsageSource=z.enum(['main','coding','task','compaction','title','side','api']);
+export const NativeUsageSource=z.enum(['main','coding','task','compaction','title','side','api','goal','advisor']);
 export type NativeUsageSource=z.infer<typeof NativeUsageSource>;
-export const nativeUsageSourceLabels:Record<NativeUsageSource,string>={main:'메인 에이전트',coding:'코딩 하위 에이전트',task:'작업 하위 에이전트',compaction:'컨텍스트 요약',title:'제목 생성',side:'곁가지 답변 (/btw)',api:'API'};
+export const nativeUsageSourceLabels:Record<NativeUsageSource,string>={main:'메인 에이전트',coding:'코딩 하위 에이전트',task:'작업 하위 에이전트',compaction:'컨텍스트 요약',title:'제목 생성',side:'곁가지 답변 (/btw)',api:'API',goal:'목표 평가 (/goal)',advisor:'매 턴 검토 (advisor)'};
 /** How the cost of a request was found: reported with the reply, computed from the model catalog price, or not at all (no price known). */
 export const NativeCostSource=z.enum(['provider','catalog','none']);
 /** The payload of one `model.usage` journal record. `input` is the uncached input; cache reads and writes are counted apart. */

@@ -37,13 +37,13 @@ The same rules are implemented and tested in `apps/control/src/adversarial-revie
 
 ## 3. Collect inputs
 
-In the project directory: the diff (`git diff <base>` or a file-by-file comparison for non-git copies), the list of changed files, the original requirements, and the test/typecheck output with the commands used. Store them in one file, e.g. `/tmp/review-input-<id>.md`, so reviewers read the same facts.
+In the project directory: the diff (`git diff <base>` or a file-by-file comparison for non-git copies), the list of changed files, the original requirements, and the test/typecheck output with the commands used. Store them in one file, e.g. `/tmp/review-input-<id>.md`, so reviewers read the same facts. `/review --cross [scope]` does this step for you: it writes the diff and file list to `<work folder>/.agentos/reviews/review-*.md` and names that file (add the requirements and test output to the task text).
 
 Cost limits: reviewers get tier `standard` and effort `medium` (use `heavy`/`high` only for security- or data-critical changes). If the diff exceeds ~1500 changed lines or ~15 files, split by file group and start one reviewer per group and family (still max 2 families); each gets only its files plus the requirements.
 
 ## 4. Start reviewers in parallel
 
-One `spawn_agent` per reviewer in the same response: `role` "coding" (needs read access to the project in `cwd`) or "task", `model` = the picked model, `tier` standard, `effort` medium, and the prompt below. Then `wait_agent` for all.
+One `spawn_agent` per reviewer in the same response: `agent` "reviewer" (the built-in read-only reviewer definition: read tools only, enforced, so a reviewer cannot edit), `role` "task" with `cwd` = the project, `model` = the picked model, `effort` medium, and the prompt below as `task`. Then `wait_agent` for all.
 
 ### Reviewer prompt template
 

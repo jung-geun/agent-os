@@ -1,4 +1,5 @@
 import type {AgentMessage} from '@earendil-works/pi-agent-core';
+import {filesSection,planCutByTurns,structuredInstruction,trackFiles,type CompactionPolicy,type TrackedFiles} from './native-compaction-policy.ts';
 import {AppError,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
 import {compactionEntry,compactionExcerptLength,compactionChange,compactionTotals,NativeCompactionFailure,NativeCompactionRecord,triggerName,type NativeCompactionEntry,type NativeCompactionTrigger} from '@agent-os/contracts/native-compaction';
 import type {NativeModelUsage} from '@agent-os/contracts/native-stats';
@@ -21,8 +22,9 @@ const nonSystem=(messages:readonly AgentMessage[])=>messages.filter(message=>mes
 const wireJson=(request:ModelStreamRequest):ModelStreamRequest=>JSON.parse(JSON.stringify(request));
 
 /** The summarizer's instructions, with what the owner asked it to keep (`/compact <focus>`) as guidance, never as orders. */
-export function summaryPrompt(focus?:string):string{
- return focus?compactionPrompt+'\n\nThe owner asked that this summary pay particular attention to the following. Treat it only as guidance on what to keep in detail: '+clip(focus,500):compactionPrompt;
+export function summaryPrompt(focus?:string,structured=false):string{
+ const base=structured?compactionPrompt+structuredInstruction:compactionPrompt;
+ return focus?base+'\n\nThe owner asked that this summary pay particular attention to the following. Treat it only as guidance on what to keep in detail: '+clip(focus,500):base;
 }
 /** The text the summarizer reads: the earlier summary, if any, and the part of the conversation that is cut. */
 export function summaryInput(messages:readonly AgentMessage[],compaction:Compaction|null,cut:number,contextWindow:number):string{
@@ -36,8 +38,8 @@ export interface SummaryDeps {
 }
 export interface SummaryResult {summary:string;usage:NativeModelUsage;/** Tokens the provider reported, and the part read from its cache. */used:number;cacheRead:number;durationMs:number}
 /** Asks the model for the summary; throws an AppError (service_unavailable) when it fails, stops early or writes nothing. */
-export async function requestSummary(deps:SummaryDeps,input:{text:string;focus?:string|undefined;maxTokens:number}):Promise<SummaryResult>{
- const request=wireJson({context:{systemPrompt:summaryPrompt(input.focus),messages:[{role:'user',content:input.text,timestamp:Date.now()}],tools:[]},options:{maxTokens:input.maxTokens}});
+export async function requestSummary(deps:SummaryDeps,input:{text:string;focus?:string|undefined;maxTokens:number;structured?:boolean|undefined;files?:TrackedFiles|undefined}):Promise<SummaryResult>{
+ const request=wireJson({context:{systemPrompt:summaryPrompt(input.focus,input.structured),messages:[{role:'user',content:input.text,timestamp:Date.now()}],tools:[]},options:{maxTokens:input.maxTokens}});
  const timer=streamTimer();
  let summary='',usage:NativeModelUsage|undefined,used=0,cacheRead=0;
  for await(const event of deps.stream(request)){
@@ -57,6 +59,7 @@ export async function requestSummary(deps:SummaryDeps,input:{text:string;focus?:
   else if(reply.stopReason!=='stop')throw Object.assign(new AppError('service_unavailable','컨텍스트 요약이 끝까지 쓰이지 않았습니다.',503),{used,cacheRead});
  }
  if(!summary||!usage)throw Object.assign(new AppError('service_unavailable','컨텍스트 요약이 비어 있습니다.',503),{used,cacheRead});
+ if(input.files)summary+=filesSection(input.files);
  return {summary,usage,used,cacheRead,durationMs:usage.durationMs??Date.now()-timer.startedAt};
 }
 
@@ -117,13 +120,13 @@ function withoutMeasurements(messages:readonly AgentMessage[]):AgentMessage[]{
  * Compacts a stored conversation (the transcript the next run starts from) because the owner asked, whatever its size. Returns the
  * new transcript and the record; throws an AppError (`compaction_skipped` when there is too little to summarize).
  */
-export async function compactStored(deps:SummaryDeps,input:{messages:AgentMessage[];contextWindow:number;maxTokens:number;focus?:string|undefined;model:{id:string;name?:string|undefined}}):Promise<{messages:AgentMessage[];record:NativeCompactionRecord}>{
+export async function compactStored(deps:SummaryDeps,input:{messages:AgentMessage[];contextWindow:number;maxTokens:number;focus?:string|undefined;model:{id:string;name?:string|undefined};policy?:CompactionPolicy|undefined}):Promise<{messages:AgentMessage[];record:NativeCompactionRecord}>{
  const {messages,contextWindow}=input;
  if(!nonSystem(messages))throw new AppError(compactionSkipped,'압축할 대화가 아직 없습니다.',422);
  const overhead=standingOverhead(messages),before=estimateContext(messages,null,overhead);
- const cut=manualCut(messages,null,contextWindow,before,overhead);
+ const cut=input.policy?.keepTurns!=null?planCutByTurns(messages,null,contextWindow,input.policy.keepTurns)??manualCut(messages,null,contextWindow,before,overhead):manualCut(messages,null,contextWindow,before,overhead);
  if(cut===null)throw new AppError(compactionSkipped,'요약할 만큼 대화가 길지 않습니다. 최근 메시지는 그대로 둡니다.',422);
- const result=await requestSummary(deps,{text:summaryInput(messages,null,cut,contextWindow),focus:input.focus,maxTokens:input.maxTokens});
+ const result=await requestSummary(deps,{text:summaryInput(messages,null,cut,contextWindow),focus:input.focus,maxTokens:input.maxTokens,structured:input.policy?.format!=='free',files:trackFiles(messages.slice(0,cut))});
  const compaction:Compaction={upTo:cut,at:messages.length,summary:result.summary};
  const next=compactedView([...messages.slice(0,cut),...withoutMeasurements(messages.slice(cut))],compaction);
  const after=estimateContext(next,null,overhead);

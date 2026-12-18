@@ -3,6 +3,7 @@ import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {McpServerList,McpServerView,McpTestResult,McpToolPolicy,mcpLimits,mcpStateLabels,mcpToolPolicyLabels,mcpTransportLabels,type McpServerInput,type McpTransport} from '@agent-os/contracts/mcp-servers';
 import {api} from './api.ts';
 import {McpApprovalCards} from './mcp-approvals.tsx';
+import {McpImports,McpOAuthControls,McpProjectFiles} from './mcp-extras.tsx';
 import './mcp-servers.css';
 
 /*
@@ -17,22 +18,22 @@ const message=(error:unknown)=>error instanceof Error?error.message:'요청을 �
 interface SecretRow {key:string;name:string;value:string;stored:boolean}
 interface Draft {
  name:string;label:string;transport:McpTransport;command:string;args:string;cwd:string;url:string;
- secrets:SecretRow[];allow:string;deny:string;timeoutSeconds:string;requireApproval:boolean;mainOnly:boolean;enabled:boolean;toolPolicies:Record<string,McpToolPolicy>;
+ secrets:SecretRow[];allow:string;deny:string;timeoutSeconds:string;requireApproval:boolean;mainOnly:boolean;enabled:boolean;toolPolicies:Record<string,McpToolPolicy>;oauth:boolean;
 }
 let rowKey=0;
 const newRow=(name='',stored=false):SecretRow=>({key:'row-'+(++rowKey),name,value:'',stored});
-const emptyDraft=():Draft=>({name:'',label:'',transport:'stdio',command:'',args:'',cwd:'',url:'',secrets:[],allow:'',deny:'',timeoutSeconds:String(mcpLimits.defaultTimeoutMs/1000),requireApproval:false,mainOnly:false,enabled:true,toolPolicies:{}});
+const emptyDraft=():Draft=>({name:'',label:'',transport:'stdio',command:'',args:'',cwd:'',url:'',secrets:[],allow:'',deny:'',timeoutSeconds:String(mcpLimits.defaultTimeoutMs/1000),requireApproval:false,mainOnly:false,enabled:true,toolPolicies:{},oauth:false});
 function draftOf(server:McpServerView):Draft{
  return {name:server.name,label:server.label??'',transport:server.transport,command:server.transport==='stdio'?server.command:'',args:server.transport==='stdio'?server.args.join('\n'):'',cwd:server.transport==='stdio'?server.cwd??'':'',url:server.transport==='stdio'?'':server.url,
   secrets:(server.transport==='stdio'?server.env:server.headers).map(entry=>newRow(entry.name,true)),allow:server.tools.allow.join(', '),deny:server.tools.deny.join(', '),timeoutSeconds:String(Math.round(server.timeoutMs/1000)),
-  requireApproval:server.requireApproval,mainOnly:server.mainOnly,enabled:server.enabled,toolPolicies:server.toolPolicies};
+  requireApproval:server.requireApproval,mainOnly:server.mainOnly,enabled:server.enabled,toolPolicies:server.toolPolicies,oauth:server.transport!=='stdio'&&server.oauth===true};
 }
 const list=(text:string)=>text.split(/[\s,]+/).map(item=>item.trim()).filter(Boolean);
 function inputOf(draft:Draft):McpServerInput{
  const secrets=draft.secrets.filter(row=>row.name.trim()).map(row=>row.value?{name:row.name.trim(),value:row.value}:{name:row.name.trim()});
  const common={name:draft.name.trim(),...draft.label.trim()?{label:draft.label.trim()}:{},enabled:draft.enabled,tools:{allow:list(draft.allow),deny:list(draft.deny)},requireApproval:draft.requireApproval,toolPolicies:draft.toolPolicies,mainOnly:draft.mainOnly,timeoutMs:Math.round(Number(draft.timeoutSeconds||'60')*1000)};
  if(draft.transport==='stdio')return {...common,transport:'stdio',command:draft.command.trim(),args:draft.args.split('\n').map(line=>line.trim()).filter(Boolean),...draft.cwd.trim()?{cwd:draft.cwd.trim()}:{},env:secrets};
- return {...common,transport:draft.transport,url:draft.url.trim(),headers:secrets};
+ return {...common,transport:draft.transport,url:draft.url.trim(),headers:secrets,oauth:draft.oauth};
 }
 
 function StatusBadge({server}:{server:McpServerView}){
@@ -74,7 +75,8 @@ function ServerForm({server,onDone}:{server:McpServerView|null;onDone:(notice:st
     <label className="mcp-wide">명령<input value={draft.command} required disabled={busy} autoComplete="off" spellCheck={false} placeholder="npx" onChange={event=>field('command')(event.target.value)}/></label>
     <label className="mcp-wide">인자 (한 줄에 하나)<textarea rows={3} value={draft.args} disabled={busy} spellCheck={false} placeholder={'-y\n@modelcontextprotocol/server-filesystem\n/Users/me/Documents'} onChange={event=>field('args')(event.target.value)}/></label>
     <label className="mcp-wide">작업 디렉터리 (선택)<input value={draft.cwd} disabled={busy} autoComplete="off" spellCheck={false} placeholder="비워 두면 사용자 홈 폴더" onChange={event=>field('cwd')(event.target.value)}/></label>
-   </>:<label className="mcp-wide">서버 주소<input type="url" value={draft.url} required disabled={busy} autoComplete="off" spellCheck={false} placeholder={draft.transport==='http'?'https://mcp.example.com/mcp':'https://mcp.example.com/sse'} onChange={event=>field('url')(event.target.value)}/></label>}
+   </>:<><label className="mcp-wide">서버 주소<input type="url" value={draft.url} required disabled={busy} autoComplete="off" spellCheck={false} placeholder={draft.transport==='http'?'https://mcp.example.com/mcp':'https://mcp.example.com/sse'} onChange={event=>field('url')(event.target.value)}/></label>
+    <label className="mcp-check mcp-wide"><input type="checkbox" checked={draft.oauth} disabled={busy} onChange={event=>field('oauth')(event.target.checked)}/>OAuth 로그인 사용 (저장한 뒤 서버 카드의 “OAuth 로그인”으로 로그인합니다. 토큰은 비공개 저장소에만 저장됩니다)</label></>}
   </div>
   <SecretRows draft={draft} setDraft={setDraft} disabled={busy}/>
   <fieldset className="mcp-tool-filter"><legend>도구 범위</legend>
@@ -155,7 +157,10 @@ function ServerCard({server,onEdit,onNotice}:{server:McpServerView;onEdit:()=>vo
    {Object.keys(server.toolPolicies).length>0&&<li>도구별 정책 {Object.keys(server.toolPolicies).length}개</li>}
    {server.mainOnly&&<li>메인 에이전트 전용</li>}
    {(server.tools.allow.length>0||server.tools.deny.length>0)&&<li>도구 범위 제한</li>}
+   {server.status.resources&&<li>리소스 제공</li>}
+   {!!server.status.prompts&&<li>프롬프트 {server.status.prompts}개 (/mcp__{server.name}__…)</li>}
   </ul>
+  {server.transport!=='stdio'&&server.oauth&&<McpOAuthControls server={server} onNotice={onNotice}/>}
   {server.status.state==='error'&&server.status.detail&&<p className="mcp-notice is-error">{server.status.detail}</p>}
   <div className="mcp-actions">
    <label className="mcp-switch"><input type="checkbox" role="switch" checked={enabled} disabled={busy} aria-label={server.name+' 사용'} onChange={event=>{const next=event.target.checked;setSwitched(next);toggle.mutate(next,{onSettled:()=>setSwitched(null)});}}/><span aria-hidden="true">{enabled?'켜짐':'꺼짐'}</span></label>
@@ -179,12 +184,14 @@ export function McpServersSettings(){
   <p>연결한 MCP 서버의 도구를 AgentOS 에이전트가 <code>mcp__서버__도구</code> 이름으로 씁니다. 로컬 명령 서버는 처음 쓸 때 시작하고 10분 동안 쓰지 않으면 멈춥니다. 서버가 응답하지 않아도 에이전트 실행은 계속되며, 도구 결과는 신뢰하지 않는 데이터로 다룹니다.</p>
   {notice&&<p className="mcp-notice" role="status">{notice}</p>}
   <McpApprovalCards quiet showRecent/>
+  <McpProjectFiles/>
   {servers.isPending?<p role="status">MCP 서버 목록을 확인하는 중…</p>:servers.error?<p className="mcp-notice is-error" role="alert">MCP 서버 목록을 읽지 못했습니다. {message(servers.error)}</p>:<>
    {servers.data.items.length===0&&editing===null&&<p className="mcp-empty">등록된 MCP 서버가 없습니다.</p>}
    {servers.data.items.length>0&&<ul className="mcp-server-list">{servers.data.items.map(server=>editing===server.id?<li key={server.id} className="mcp-server is-editing"><ServerForm server={server} onDone={done}/></li>:<ServerCard key={server.id} server={server} onEdit={()=>{setNotice('');setEditing(server.id);}} onNotice={setNotice}/>)}</ul>}
    {editing==='new'?<ServerForm server={null} onDone={done}/>:editing===null&&<div className="mcp-actions"><button type="button" onClick={()=>{setNotice('');setEditing('new');}}>MCP 서버 추가</button></div>}
    {current===null&&editing!==null&&editing!=='new'&&<p className="mcp-notice is-error" role="alert">편집하던 서버를 찾을 수 없습니다.</p>}
   </>}
+  <McpImports onNotice={setNotice}/>
  </section>;
 }
 

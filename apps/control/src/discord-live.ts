@@ -155,6 +155,7 @@ export class RunFold {
   switch(event.type){
    case 'run.queued':this.position=typeof payload.position==='number'?payload.position:0;break;
    case 'run.started':this.state='running';this.startedAt??=eventTime(event);if(payload.permissionMode==='full')this.fullAccess=true;break;
+   case 'run.mode':this.fullAccess=payload.permissionMode==='full';break;
    case 'message.delta':this.pending+=text;break;
    case 'message.final':this.lastText=text;this.pending='';break;
    // Posted as a message of its own (interim replies): not repeated in the live view.

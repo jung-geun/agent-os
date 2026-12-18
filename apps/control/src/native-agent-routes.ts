@@ -55,6 +55,18 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   try{return await agent.hooks.trust(body.path,body.hash,body.trusted);}
   catch(error){if((error as {code?:unknown}).code==='hook_changed')throw new AppError('conflict',(error as Error).message,409);throw error;}
  });
+ // Sub-agent definitions (agent-definitions.ts, docs/subagents.md): the list, and approving a project file's exact content. The owner's
+ // alone (agent-route-policy 'deny'): an agent must never approve a definition it may have written itself.
+ const DefinitionTrust=z.object({path:z.string().min(1).max(4096),hash:z.string().regex(/^[0-9a-f]{64}$/),trusted:z.boolean().default(true)});
+ app.get('/api/agent-definitions',async request=>{await owner(request);const {cwd}=z.object({cwd:z.string().min(1).max(4096).optional()}).parse(request.query??{});return agent.agentDefinitions.listing(cwd);});
+ app.put('/api/agent-definitions/trust',async request=>{
+  await owner(request,true);const body=DefinitionTrust.parse(request.body);
+  try{await agent.agentDefinitions.trust(body.path,body.hash,body.trusted);}
+  catch(error){const code=(error as {code?:unknown}).code;if(code==='definition_changed')throw new AppError('conflict',(error as Error).message,409);if(code==='definition_missing')throw new AppError('not_found',(error as Error).message,404);throw error;}
+  return agent.agentDefinitions.listing();
+ });
+ // The conversation's changed files (write_file/edit_file, from the checkpoints) as diffs and the repository's git diff, for the changes panel.
+ app.get('/api/native-agent/sessions/:id/changes',async request=>{await owner(request);const {repo}=z.object({repo:z.string().min(1).max(4096).optional()}).parse(request.query??{});return agent.changes(Id.parse(request.params).id,repo);});
  app.put('/api/agent-hooks/state',async request=>{await owner(request,true);const {off}=z.object({off:z.boolean()}).parse(request.body);await agent.hooks.setOff(off);return agent.hooks.listing();});
  // Adding to and removing from the global file (<home>/hooks.json): the owner's own commands, applied without a further approval.
  const HookAdd=z.object({event:z.enum(hookEvents),matcher:z.string().max(500).default(''),command:z.string().trim().min(1).max(4000),timeoutSec:z.number().int().min(1).max(hookLimits.maxTimeoutSec).optional()});
@@ -96,12 +108,34 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.get('/api/native-agent/questions',async request=>{await owner(request);return agent.questionQueue.list((request.query as {scope?:string}|undefined)?.scope);});
  app.post('/api/native-agent/questions/answer',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.answer(request.body));});
  app.post('/api/native-agent/questions/dismiss',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.dismiss(request.body));});
- app.get('/api/native-agent/sessions',async request=>{await owner(request);return agent.listSessions();});
+ app.get('/api/native-agent/sessions',async request=>{await owner(request);return agent.listSessions(z.object({archived:z.enum(['hide','only']).default('hide')}).parse(request.query??{}).archived);});
  app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
  app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id);});
  // The chat's side panel: what the next request carries part by part (estimated), the compaction setting, tools and workspace.
  app.get('/api/native-agent/context',async request=>{await owner(request);return agent.context();});
  app.get('/api/native-agent/sessions/:id/context',async request=>{await owner(request);return agent.context(Id.parse(request.params).id);});
+ // Session management (native-session-admin.ts, migration 0054): pin, archive, delete (confirmed; refused while work is in flight) and
+ // import of Claude Code / Codex session files (read only; the web may import from their own session folders).
+ app.put('/api/native-agent/sessions/:id/pin',async request=>{await owner(request,true);return agent.sessionAdmin.setPinned(Id.parse(request.params).id,request.body);});
+ app.put('/api/native-agent/sessions/:id/archive',async request=>{await owner(request,true);return agent.sessionAdmin.setArchived(Id.parse(request.params).id,request.body);});
+ app.delete('/api/native-agent/sessions/:id',async request=>{await owner(request,true);const {confirm}=z.object({confirm:z.enum(['1','true']).optional()}).parse(request.query??{});return agent.sessionAdmin.delete(Id.parse(request.params).id,{confirm:confirm!==undefined});});
+ app.get('/api/native-agent/import/candidates',async request=>{await owner(request);return {items:await agent.sessionAdmin.candidates()};});
+ app.post('/api/native-agent/import',async request=>{await owner(request,true);return agent.sessionAdmin.importFrom(request.body);});
+ // Sharing (native-share.ts): a redacted Markdown/HTML export for the owner to save, and read-only links (off until agent.shareLinks is on).
+ app.get('/api/native-agent/sessions/:id/share/export',async(request,reply)=>{
+  await owner(request);
+  const {format}=z.object({format:z.enum(['md','html']).default('html')}).parse(request.query??{});
+  const {body,contentType,filename}=await agent.sharedExport(Id.parse(request.params).id,format);
+  return reply.header('content-type',contentType).header('content-disposition',`attachment; filename="chat.${format}"; filename*=UTF-8''${encodeURIComponent(filename)}`).send(body);
+ });
+ app.get('/api/native-agent/sessions/:id/share',async request=>{await owner(request);return agent.shares.status(Id.parse(request.params).id);});
+ app.post('/api/native-agent/sessions/:id/share',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.shares.create(Id.parse(request.params).id,request.body));});
+ app.delete('/api/native-agent/sessions/:id/share/:linkId',async request=>{await owner(request,true);const {id,linkId}=z.object({id:z.uuid(),linkId:z.uuid()}).parse(request.params);return agent.shares.revoke(id,linkId);});
+ // The link itself: no login (the unguessable token is the credential), read-only, never indexed or cached, no script runs in the page.
+ app.get('/api/native-agent/shared/:token',async(request,reply)=>{
+  const {token}=z.object({token:z.string().max(200)}).parse(request.params),page=await agent.shares.read(token,request.socket.remoteAddress??'');
+  return reply.header('content-type',page.contentType).header('content-security-policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'").header('x-robots-tag','noindex, nofollow').header('referrer-policy','no-referrer').header('x-content-type-options','nosniff').send(page.body);
+ });
  app.get('/api/native-agent/sessions/:id/export',async(request,reply)=>{
   await owner(request);
   const {format}=z.object({format:z.enum(exportFormats)}).parse(request.query??{});

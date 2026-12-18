@@ -144,10 +144,15 @@ describe('Discord slash commands',()=>{
   expect(reply.content).toBe('-# 💬 곁가지 답변 · 대화 기록에 남지 않습니다\n곁: /usage');
   expect(reply.body.message_reference).toEqual({message_id:id,fail_if_not_exists:false});
   expect(agent.submits).toHaveLength(0);
-  // A command that changes something is still a message for the conversation.
+  // A setting change is a side command too: answered beside, with the sender (checked as a manager on the server), no run.
   discord.message('/model gpt-x');
+  await until(()=>discord.in(CHANNEL).length===2,'setting reply');
+  expect(agent.sides.at(-1)).toMatchObject({message:'/model gpt-x',userId:OWNER});
+  expect(agent.submits).toHaveLength(0);
+  // A command that changes the conversation itself is still a message for it.
+  discord.message('/clear');
   await until(()=>agent.submits.length===1,'submit');
-  expect(agent.submits[0]!.message).toBe('/model gpt-x');
+  expect(agent.submits[0]!.message).toBe('/clear');
  });
 
  it('sends /run <name> <args> to the agent as the text "/<name> <args>" (the agent expands it), also for namespaces and skills',async()=>{
@@ -161,13 +166,13 @@ describe('Discord slash commands',()=>{
   expect(agent.sides).toHaveLength(0);
  });
 
- it('sends /model with a value to the conversation and puts the answer in the original response',async()=>{
+ it('changes /model with a value beside the conversation: answered only to the asker, no run, nothing kept in the chat',async()=>{
   const id=discord.command('model',[{name:'value',value:'gpt-x'}],{user:{id:OWNER,username:'alex',global_name:'소유자'}});
   await until(()=>editsOf(id).length===1,'edit');
-  expect(callbacksOf(id)[0]!.body).toEqual({type:5});
-  expect(agent.submits[0]).toMatchObject({channel:'discord',externalRef:CHANNEL,message:'/model gpt-x',idempotencyKey:'discord:i:'+id,sender:'소유자',origin:{kind:'dm',channelId:CHANNEL,userId:OWNER,userName:'소유자'}});
-  expect(editsOf(id)[0]).toMatchObject({method:'PATCH',original:true,body:{content:'답: /model gpt-x'}});
-  expect(agent.sides).toHaveLength(0);
+  expect(callbacksOf(id)[0]!.body).toEqual({type:5,data:{flags:64}});
+  expect(agent.sides).toEqual([{channel:'discord',externalRef:CHANNEL,message:'/model gpt-x',userId:OWNER,sender:'소유자'}]);
+  expect(editsOf(id)[0]).toMatchObject({method:'PATCH',original:true,body:{content:'곁: /model gpt-x'}});
+  expect(agent.submits).toHaveLength(0);
  });
 
  it('refuses a user who is not allowed, and a channel off the list, with a note only they see',async()=>{

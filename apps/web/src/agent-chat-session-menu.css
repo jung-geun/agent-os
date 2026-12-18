@@ -1,0 +1,35 @@
+/* session list row menu, share dialog and import dialog (agent-chat-session-menu.tsx) */
+.chat-row .session-menu{position:absolute;right:26px;top:50%;transform:translateY(-50%);z-index:5}
+.session-menu>summary{list-style:none;cursor:pointer;padding:0 6px;border-radius:6px;color:#5d6874;opacity:0;line-height:1.4}
+.session-menu>summary::-webkit-details-marker{display:none}
+.chat-row:hover .session-menu>summary,.chat-row:focus-within .session-menu>summary,.session-menu[open]>summary{opacity:1}
+@media (hover:none){.session-menu>summary{opacity:1}}
+.session-menu>summary:hover,.session-menu>summary:focus-visible{background:#e8edf3}
+.session-menu>ul{position:absolute;top:calc(100% + 4px);right:0;display:grid;gap:2px;min-width:220px;margin:0;padding:6px;border:1px solid #e3e7ec;border-radius:12px;background:#fff;box-shadow:0 12px 36px rgba(16,24,40,.14);list-style:none}
+.session-menu li{margin:0}
+.session-menu li>button,.session-menu li>a{display:flex;justify-content:space-between;gap:8px;width:100%;padding:7px 10px;border:0;border-radius:8px;background:none;color:#1d2733;font:inherit;font-size:13px;text-align:left;text-decoration:none;cursor:pointer;box-sizing:border-box}
+.session-menu li>button:hover,.session-menu li>a:hover,.session-menu li>button:focus-visible,.session-menu li>a:focus-visible{background:#f1f4f8}
+.session-menu li small{color:#5d6874;font-size:11.5px}
+.session-menu .danger{color:#a12c2c}
+.session-menu-confirm{display:grid;gap:6px;padding:6px 10px;font-size:12.5px;color:#5b2020}
+.session-menu-confirm button{padding:5px 10px;border-radius:8px;border:1px solid #d3dde8;background:#fff;cursor:pointer}
+.session-menu-confirm button.danger{border-color:#c75353;background:#fdecec}
+.session-menu-error{padding:4px 10px;color:#a12c2c;font-size:12.5px}
+.session-dialog{position:fixed;z-index:30;left:50%;top:14%;transform:translateX(-50%);display:grid;gap:10px;width:min(560px,calc(100vw - 32px));max-height:72vh;overflow:auto;padding:16px 18px;border:1px solid #d3dde8;border-radius:14px;background:#fff;box-shadow:0 24px 64px rgba(16,24,40,.28);font-size:13.5px}
+.session-dialog header{display:flex;justify-content:space-between;align-items:center}
+.session-dialog header button{border:0;background:none;font-size:20px;line-height:1;cursor:pointer}
+.session-dialog p{margin:0}
+.session-dialog-note{color:#5d6874;font-size:12.5px}
+.session-dialog-row{display:flex;gap:8px;align-items:center}
+.session-dialog-row input{flex:1;min-width:0;padding:6px 8px;border:1px solid #cfd8e2;border-radius:8px}
+.session-dialog-link{display:grid;gap:4px}
+.session-dialog-link input{padding:6px 8px;border:1px solid #cfd8e2;border-radius:8px;font:12px ui-monospace,Menlo,monospace}
+.session-dialog ul{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.session-dialog-list li,.session-dialog-links li{display:flex;gap:10px;align-items:center;padding:6px 8px;border:1px solid #e3e8ee;border-radius:8px}
+.session-import-source{flex:none;padding:1px 8px;border-radius:999px;background:#eef3fa;font-size:11.5px}
+.session-import-source[data-source="codex"]{background:#eaf6ee}
+.session-import-path{flex:1;min-width:0;display:grid;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.session-import-path small{color:#5d6874}
+.chat-archive-toggle,.chat-import-button{width:100%;margin-top:6px;padding:6px 10px;border:1px solid #d3dde8;border-radius:10px;background:#fff;font:inherit;font-size:13px;cursor:pointer;text-align:left}
+.chat-archive-toggle[aria-pressed="true"]{background:#eef3fa;font-weight:600}
+.chat-thread-pin{flex:none;font-size:11px;margin-right:2px}

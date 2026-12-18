@@ -92,7 +92,9 @@ describe('composer routing of side commands',()=>{
   for(const draft of ['/usage','/help','  /btw 지금 몇 시야?  ','/model','/effort','/fast'])expect(composerRoute(draft)).toBe('side');
  });
  it('keeps commands that change something, and ordinary messages, in the conversation',()=>{
-  for(const draft of ['/model gpt-6.1','/effort high','/fast on','/clear','/btw'])expect(composerRoute(draft)).toBe('command');
+  // A setting changed with a value is a side command too (owner, 2026-12-18): answered beside, never kept as a chat message.
+  for(const draft of ['/model gpt-6.1','/effort high','/fast on','/mode full 8h','/preset 계획','/style concise'])expect(composerRoute(draft)).toBe('side');
+  for(const draft of ['/clear','/btw','/compact'])expect(composerRoute(draft)).toBe('command');
   for(const draft of ['디스크 확인해줘','/etc/hosts 열어줘','/usage 많이 썼어?','/clear the npm cache'])expect(composerRoute(draft)).toBe('chat');
   expect(composerRoute('   ')).toBe('empty');
  });

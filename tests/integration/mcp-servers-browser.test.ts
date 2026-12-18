@@ -90,16 +90,18 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   expect(await item.locator('.mcp-status').innerText()).toBe('대기 (처음 쓸 때 연결)');
   expect(await item.innerText()).toContain('도구 확인 전');
 
-  // 연결 테스트: the real fixture server answers with its 7 tools, 6 of them offered (big is left out).
+  // 연결 테스트: the real fixture server answers with its 8 tools, 7 of them offered (big is left out); it also offers resources and 2 prompts.
   await item.getByRole('button',{name:'연결 테스트'}).click();
   await item.locator('.mcp-test').waitFor({timeout:20000});
   const tested=await item.locator('.mcp-test').innerText();
   expect(tested).toContain('연결 성공 · fixture-mcp 1.2.3');
-  expect(tested).toContain('도구 7개 중 6개를 에이전트에게 제공');
+  expect(tested).toContain('도구 8개 중 7개를 에이전트에게 제공');
   expect(tested).toContain('mcp__fixture__echo');
   expect(tested).toContain('mcp__fixture__weird_name_with_spaces');
   expect(await item.locator('.mcp-tool-list li',{hasText:'big'}).innerText()).toContain('제외됨');
-  await expect.poll(()=>item.locator('.mcp-count').innerText()).toBe('도구 6개');
+  await expect.poll(()=>item.locator('.mcp-count').innerText()).toBe('도구 7개');
+  await expect.poll(()=>item.locator('.mcp-flags').innerText()).toContain('프롬프트 2개 (/mcp__fixture__…)');
+  expect(await item.locator('.mcp-flags').innerText()).toContain('리소스 제공');
 
   // 도구별 정책: block `slow`, require approval for `picture`; the blocked tool leaves the agent's list.
   await item.locator('.mcp-policy-row',{hasText:'slow'}).getByRole('combobox').selectOption('block');
@@ -107,7 +109,7 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   await item.getByRole('button',{name:'정책 저장'}).click();
   await expect.poll(()=>JSON.stringify(service.configured()[0]!.toolPolicies)).toBe(JSON.stringify({slow:'block',picture:'approval'}));
   await expect.poll(()=>item.locator('.mcp-tool-list li',{hasText:'slow'}).innerText()).toContain('차단됨');
-  await expect.poll(()=>item.locator('.mcp-count').innerText()).toBe('도구 5개');
+  await expect.poll(()=>item.locator('.mcp-count').innerText()).toBe('도구 6개');
 
   // The switch turns it off; the badge says so.
   await item.getByRole('switch',{name:'fixture 사용'}).uncheck();

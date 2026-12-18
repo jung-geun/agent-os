@@ -59,6 +59,9 @@ const options:Partial<Record<typeof nativeCommands[number]['name'],CommandOption
  now:[{type:3,name:'message',name_localizations:{ko:'내용'},description:'진행 중인 작업에 바로 끼어들 메시지',required:true}],
  // Empty: the waiting messages; "clear" cancels every one not delivered yet, "cancel <번호>" one of them.
  queue:[{type:3,name:'value',description:'비우면 대기 목록 보기 · clear: 모두 취소 · cancel <번호>: 하나 취소',required:false}],
+ // Goals and loops (native-goals.ts): empty shows them; managers set and stop them.
+ goal:[{type:3,name:'value',description:'비우면 상태 · 목표 [--until 조건] [--max N] · stop · pause · resume',required:false}],
+ loop:[{type:3,name:'value',description:'비우면 목록 · 10m 지시(10분마다) · 5x 지시(5번) · stop [번호|all]',required:false}],
  // Empty: what a restart would stop and how to confirm it; "confirm" restarts (owner/managers only, agentos-restart.ts).
  restart:[{type:3,name:'value',description:'비우면 확인 안내 · confirm: 다시 시작 · confirm no-resume: 이어서 실행하지 않음',required:false,choices:choices(['confirm','confirm no-resume'])}],
 };

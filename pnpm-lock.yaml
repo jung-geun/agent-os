@@ -498,6 +498,8 @@ importers:
 
   packages/runtime: {}
 
+  packages/sdk: {}
+
 packages:
 
   '@agentclientprotocol/sdk@1.7.0':

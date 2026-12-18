@@ -13,6 +13,7 @@ import {isSecretPath} from './run-taint.ts';
  *   Codex        .codex/prompts/<name>.md          description, argument-hint; $1..$9, $ARGUMENTS, $NAME (NAME=value), $$   (also /prompts:<name>)
  *   pi           prompts/<name>.md                 description, argument-hint; $1, $@, $ARGUMENTS, ${@:N}, ${@:N:L}, ${1:-default}
  *   AgentOS      <home>/commands/ (all projects) and <work folder>/.agents/commands/
+ *   MCP          prompts of the owner's MCP servers as /mcp__<server>__<prompt> (mcp-commands.ts; Claude Code's naming)
  * A command is expanded into the text of an ordinary message before it reaches the agent (NativeAgentService.enqueue). It runs nothing
  * itself: `!` commands become an instruction to run them with the exec tool, so the permission mode, the taint rule and the owner's
  * rules judge them like any other call; `allowed-tools` can only narrow the run (commandLimitAllows), never widen it.
@@ -26,18 +27,31 @@ export interface CustomCommand{
  kind:'command'|'skill';
  /** `global`: <home>/commands, `project`: a folder of the work folder, `skill`: an approved or shipped skill. */
  scope:'global'|'project'|'skill';
- /** Which tool's convention the file is in. */
- origin:'agentos'|'claude'|'codex'|'skill';
+ /** Which tool's convention the file is in (`mcp`: a prompt of an MCP server). */
+ origin:'agentos'|'claude'|'codex'|'skill'|'mcp';
  /** Absolute path, or '' for a skill. */
  path:string;body:string;
  /** Other names that call the same command (`prompts:<name>` for Codex prompts). */
  aliases:string[];
 }
 export type CommandListing=Omit<CustomCommand,'body'|'path'|'aliases'>&{path:string;displayPath:string};
-export interface CommandSources{home:string;workspaceRoot:string;skills?:()=>{name:string;description:string}[]}
+/** Prompts of MCP servers as commands and `@server:uri` resources in messages (mcp-commands.ts). */
+export interface McpCommandSource{
+ list():{name:string;server:string;description:string;argumentHint:string}[];
+ /** The message for `/name args`, or null when `name` is no MCP prompt. */
+ expand(name:string,args:string):Promise<string|null>;
+ /** The message with the resources it mentions attached. */
+ mentions(message:string):Promise<{message:string;warnings:string[]}>;
+}
+export interface CommandSources{home:string;workspaceRoot:string;skills?:()=>{name:string;description:string}[];mcp?:McpCommandSource|undefined}
 export interface DiscoveredCommands{commands:CustomCommand[];warnings:string[]}
 
-const builtinNames=new Set<string>(nativeCommands.map(item=>item.name));
+/**
+ * Built-in commands added after many owners already had their own file of that name (`/review`, `/diff`, like Claude Code's own
+ * commands): a user's command of that name keeps working and wins over the built-in (docs/custom-commands.md). Every other built-in wins.
+ */
+export const overridableBuiltins:ReadonlySet<string>=new Set(['review','diff']);
+const builtinNames=new Set<string>(nativeCommands.map(item=>item.name).filter(name=>!overridableBuiltins.has(name)));
 const segment=/^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const projectDirs=[
  {dir:'.agents/commands',origin:'agentos' as const},
@@ -146,12 +160,19 @@ export async function discoverCommands(sources:CommandSources):Promise<Discovere
  return {commands,warnings};
 }
 
+/** Whether the owner defined a command of this name (an overridable built-in then gives way to it). */
+export async function hasCustomCommand(name:string,sources:CommandSources):Promise<boolean>{
+ return (await discoverCommands(sources)).commands.some(command=>command.name===name||command.aliases.includes(name));
+}
+
 /** What the commands list (web, Discord, other channels) shows: no body, the file's place shortened. */
 export async function listCommands(sources:CommandSources):Promise<{commands:CommandListing[];warnings:string[]}>{
  const {commands,warnings}=await discoverCommands(sources);
  const short=(path:string)=>path.startsWith(sources.workspaceRoot+sep)?relative(sources.workspaceRoot,path):path.startsWith(sources.home+sep)?'<home>/'+relative(sources.home,path):path;
  const listing:CommandListing[]=commands.map(({body:_body,aliases:_aliases,...rest})=>({...rest,displayPath:short(rest.path)}));
  for(const skill of sources.skills?.()??[])listing.push({name:'skill:'+skill.name,description:oneLine(skill.description,120),argumentHint:'[요청]',allowedTools:[],model:'',kind:'skill',scope:'skill',origin:'skill',path:'',displayPath:'스킬 '+skill.name});
+ const named=new Set(listing.map(item=>item.name));
+ for(const prompt of sources.mcp?.list()??[])if(!named.has(prompt.name))listing.push({name:prompt.name,description:prompt.description,argumentHint:prompt.argumentHint,allowedTools:[],model:'',kind:'command',scope:'global',origin:'mcp',path:'',displayPath:'MCP 서버 '+prompt.server});
  return {commands:listing,warnings};
 }
 
@@ -370,6 +391,10 @@ export async function expandMessage(message:string,sources:CommandSources):Promi
  if(builtinNames.has(call.name))return {message,limit:null,warnings:[]};
  const {commands}=await discoverCommands(sources);
  const command=commands.find(item=>item.name===call.name||item.aliases.includes(call.name));
+ if(!command&&call.name.startsWith('mcp__')&&sources.mcp){
+  const expanded=await sources.mcp.expand(call.name,call.args);
+  if(expanded!==null)return {message:expanded,limit:null,warnings:[],command:call.name};
+ }
  if(!command)return {message,limit:null,warnings:[]};
  const expansion=await expandCommand(command,call.args,sources);
  const note=expansion.warnings.length?'\n\n※ 명령 처리 중 알림:\n'+expansion.warnings.map(item=>'- '+item).join('\n'):'';

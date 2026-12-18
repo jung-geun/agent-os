@@ -96,6 +96,7 @@ export const optionalTools:Readonly<Record<string,string>>={
  activity:'the owner\'s computer activity summary',
  project:'list, create, assign work to, pause projects',
  project_todo:'this project\'s shared TODO board: list, add, claim, update, done, comment',
+ mcp_resources:'list and read resources of MCP servers',
 };
 /**
  * Optional tools a run starts with: the owner's eager ones, the ones its message names (a continuation note pointing to
@@ -111,6 +112,7 @@ export function startsLoaded(name:string,input:{role:NativeRole;chat:boolean;eag
 export const isOptional=(name:string)=>Object.hasOwn(optionalTools,name);
 
 const EnableInput=z.object({names:z.array(z.string().trim().min(1).max(80)).min(1).max(20)}).strict();
+const SearchInput=z.object({query:z.string().trim().max(200).optional(),names:z.array(z.string().trim().min(1).max(80)).max(20).optional(),limit:z.number().int().min(1).max(10).optional()}).strict();
 /** The one-line summary of an optional tool (its first sentence when it has no entry). */
 const summaryOf=(tool:AgentTool)=>optionalTools[tool.name]??(/^[^.]*\.?/.exec(tool.description)?.[0]??tool.name).slice(0,100);
 /** Pi's error for a call of a tool the run does not have. */
@@ -120,12 +122,21 @@ const notFound=/^Tool (\S+) not found$/;
  * run before its next model request). A direct call of an offered tool that is not loaded yet loads it too (`missed`), so the agent
  * can simply call it again. Only the tools offered here can be loaded: what the run's role, the permission mode or the owner hid
  * never is.
+ *
+ * `search`: offered tools too many to list (MCP tools past their prompt budget, mcp-tools.ts): enable_tools does not name them;
+ * mcp_tool_search finds them by words in their names and descriptions and loads the best matches (Claude Code's tool search).
  */
 export class OptionalTools {
  readonly #offered:Map<string,AgentTool>;
+ readonly #search:Set<string>;
  readonly #loaded=new Set<string>();
  #pending:AgentTool[]=[];
- constructor(offered:readonly AgentTool[]){this.#offered=new Map(offered.map(tool=>[tool.name,tool]));}
+ constructor(offered:readonly AgentTool[],options:{search?:ReadonlySet<string>}={}){
+  this.#offered=new Map(offered.map(tool=>[tool.name,tool]));
+  this.#search=new Set(offered.map(tool=>tool.name).filter(name=>options.search?.has(name)));
+ }
+ /** The loading tools this run needs: enable_tools for listed ones, mcp_tool_search for searchable ones. */
+ tools():AgentTool[]{return [...this.#offered.size>this.#search.size?[this.tool()]:[],...this.#search.size?[this.searchTool()]:[]];}
  get size(){return this.#offered.size;}
  /** Marks offered tools as loaded; returns the names that were new. */
  load(names:readonly string[]):string[]{
@@ -141,15 +152,38 @@ export class OptionalTools {
   return this.load(names);
  }
  tool():AgentTool{
-  const names=[...this.#offered.keys()];
+  const listed=[...this.#offered.values()].filter(tool=>!this.#search.has(tool.name)),names=listed.map(tool=>tool.name);
   return {
    name:'enable_tools',label:'enable_tools',executionMode:'parallel',replay:'never',
-   description:'Load optional tools for the rest of this run (usable from your next step): '+[...this.#offered.values()].map(tool=>tool.name+' — '+summaryOf(tool)).join('; ')+'.',
+   description:'Load optional tools for the rest of this run (usable from your next step): '+listed.map(tool=>tool.name+' — '+summaryOf(tool)).join('; ')+'.',
    parameters:Type.Unsafe<Record<string,unknown>>({type:'object',properties:{names:{type:'array',items:{type:'string',enum:names}}},required:['names'],additionalProperties:false}),
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
-    const fresh=this.load(EnableInput.parse(args).names);
+    const fresh=this.load(EnableInput.parse(args).names.filter(name=>!this.#search.has(name)));
     return {content:[{type:'text',text:fresh.length?'Loaded: '+fresh.join(', ')+'. Use them from your next step.':'Already loaded.'}],details:{loaded:fresh}};
+   },
+  };
+ }
+ searchTool():AgentTool{
+  const servers=[...new Set([...this.#search].map(name=>/^mcp__(.+?)__/.exec(name)?.[1]??'other'))];
+  return {
+   name:'mcp_tool_search',label:'mcp_tool_search',executionMode:'parallel',replay:'never',
+   description:'Find and load MCP tools not loaded yet ('+this.#search.size+', servers '+servers.join(', ').slice(0,300)+'): query words match names and descriptions, or names loads exact tools. Usable from your next step.',
+   parameters:Type.Unsafe<Record<string,unknown>>({type:'object',properties:{query:{type:'string'},names:{type:'array',items:{type:'string'}},limit:{type:'integer'}},additionalProperties:false}),
+   execute:async(_id,args,signal)=>{
+    signal?.throwIfAborted();
+    const input=SearchInput.parse(args??{});
+    const pool=[...this.#search].map(name=>this.#offered.get(name)!);
+    let found:AgentTool[];
+    if(input.names?.length)found=pool.filter(tool=>input.names!.includes(tool.name));
+    else{
+     const words=(input.query??'').toLowerCase().split(/[\s,_./-]+/).filter(word=>word.length>1);
+     const score=(tool:AgentTool)=>{const name=tool.name.toLowerCase(),text=tool.description.toLowerCase();return words.reduce((sum,word)=>sum+(name.includes(word)?3:0)+(text.includes(word)?1:0),0);};
+     found=pool.map(tool=>({tool,score:score(tool)})).filter(item=>item.score>0).sort((a,b)=>b.score-a.score).slice(0,input.limit??5).map(item=>item.tool);
+    }
+    if(!found.length)return {content:[{type:'text',text:'No MCP tool matched. Tool names: '+pool.map(tool=>tool.name).join(', ').slice(0,3000)}],details:{loaded:[]}};
+    const fresh=this.load(found.map(tool=>tool.name));
+    return {content:[{type:'text',text:found.map(tool=>tool.name+' — '+(/^[^.]*\.?/.exec(tool.description)?.[0]??'').slice(0,160)).join('\n')+'\n'+(fresh.length?'Loaded: '+fresh.join(', ')+'. Use them from your next step.':'Already loaded.')}],details:{loaded:fresh}};
    },
   };
  }

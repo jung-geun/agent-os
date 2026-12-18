@@ -1,0 +1,13 @@
+{
+  "name": "@agent-os/sdk",
+  "version": "0.1.0",
+  "description": "Thin TypeScript client for AgentOS non-interactive runs (POST /v1/agentos/exec): exec, event streams, sessions, structured output.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": ["src", "README.md", "examples"],
+  "engines": {"node": ">=18"}
+}

@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {sortModels} from '@agent-os/contracts/model-catalog';
 import {supportedEfforts} from '@agent-os/contracts/native-agent';
-import {ProviderCatalogRuntime,catalogsFromManifests,claudeModelsAboveRuntime,effectiveClaudeCodeVersion,manifestCatalogFor,mergeManifestModels,type ManifestProviderCatalog,type Model} from '@agent-os/providers';
+import {ProviderCatalogRuntime,catalogsFromManifests,claudeModelsAboveRuntime,effectiveClaudeCodeVersion,manifestCatalogFor,mergeManifestModels,storedTransport,type ManifestProviderCatalog,type Model} from '@agent-os/providers';
 
 type Row=Model&{status?:string;replacedBy?:string};
 const cost=(input:number,output:number,cacheRead=0,cacheWrite=0)=>({input,output,cacheRead,cacheWrite});
@@ -110,6 +110,23 @@ describe('first-party manifest models merged into plugin catalogs',()=>{
   // Providers outside the first-party manifests keep exactly their stored list.
   const other=await store(root,{providerId:'ollama',methodId:'no-auth',models:[{...pluginClaude[0]!,id:'fixture-local:latest',provider:'ollama'}]});
   expect(ids(await runtime.models(other))).toEqual(['fixture-local:latest']);
+ });
+ it('lists a manifest model missing from a stored ChatGPT-account list on the Codex route even when the config route names the API-key api',async()=>{
+  const {root,runtime}=await privateRoot();
+  const id=await store(root,{providerId:'openai',methodId:'oauth',models:pluginCodex,config:{models:{providers:{openai:{api:'openai-responses',baseUrl:'https://api.openai.com/v1',models:[]}}}}});
+  const models=await runtime.models(id) as Row[];
+  for(const added of ['gpt-6.2-astra','gpt-6.2-sol','gpt-6-luna'])expect(models.find(m=>m.id===added)).toMatchObject({api:'openai-chatgpt-responses',baseUrl:CODEX,provider:'openai'});
+  expect(models.every(m=>m.api==='openai-chatgpt-responses')).toBe(true);
+  expect(await runtime.resolveModel(id,'gpt-6.2-astra')).toMatchObject({api:'openai-chatgpt-responses'});
+  // An API-key connection (stored list on the API route) keeps the API-key api.
+  const key=await store(root,{providerId:'openai',methodId:'api-key',models:[{...pluginCodex[0]!,api:'openai-responses',baseUrl:'https://api.openai.com/v1'}],config:{models:{providers:{openai:{api:'openai-responses',baseUrl:'https://api.openai.com/v1',models:[]}}}}});
+  expect((await runtime.models(key) as Row[]).find(m=>m.id==='gpt-6.2-astra')).toMatchObject({api:'openai-responses'});
+ });
+ it('storedTransport follows the stored models only when the config route matches none of them',()=>{
+  const row=(api:string,baseUrl:string)=>({...pluginCodex[0]!,api,baseUrl});
+  expect(storedTransport([row('openai-chatgpt-responses',CODEX)],{api:'openai-responses',baseUrl:'x'})).toEqual({api:'openai-chatgpt-responses',baseUrl:CODEX});
+  expect(storedTransport([row('openai-chatgpt-responses',CODEX)],{api:'openai-chatgpt-responses',baseUrl:'y'})).toEqual({api:'openai-chatgpt-responses',baseUrl:'y'});
+  expect(storedTransport([],{api:'a',baseUrl:'b'})).toEqual({api:'a',baseUrl:'b'});
  });
  it('discovers through the pinned OpenAI plugin and merges the manifest into its catalog',async()=>{
   const {root,runtime,offline}=await privateRoot();

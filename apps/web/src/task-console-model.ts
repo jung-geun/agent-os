@@ -39,6 +39,9 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  z.object({type:z.literal('run.question'),payload:z.record(z.string(),z.unknown())}),
  z.object({type:z.literal('run.job'),payload:z.record(z.string(),z.unknown())}),
  // A waiting message edited or the queue reordered (native-queue-mode.ts): an edit's `text` replaces the queued run's prompt.
+ // A conversation's goal changed or was evaluated, and the advisor's note (native-goals.ts): read leniently, shown as notices.
+ z.object({type:z.literal('run.goal'),payload:z.record(z.string(),z.unknown())}),
+ z.object({type:z.literal('run.advice'),payload:z.record(z.string(),z.unknown())}),
  z.object({type:z.literal('run.queue_changed'),payload:z.object({action:z.string(),text:z.string().optional().catch(undefined)})}),
  z.object({type:z.literal('run.finished'),payload:z.object({
   state:NativeRunState.refine(state=>nativeTerminalStates.includes(state)),
@@ -176,7 +179,7 @@ export interface OwnerStep {kind:'owner';id:string;text:string;attachments?:Nati
 /** A context compaction at the point it happened (or an attempt that failed): shown as a notice in the conversation. */
 export interface CompactionStep {kind:'compaction';id:string;at:string;record?:NativeCompactionRecord;failure?:NativeCompactionFailure}
 /** A notice in the conversation where it happened: a switch to another model after errors ("⚠️ Opus 5.5 오류로 GPT-6.2 Sol로 전환"), with why. */
-export interface NoticeStep {kind:'notice';id:string;text:string;at:string;detail?:string}
+export interface NoticeStep {kind:'notice';id:string;text:string;at:string;detail?:string;/** Shown as a folded line whose detail opens on a click (the advisor's note). */fold?:boolean}
 export type TimelineStep=TextStep|ToolStep|OwnerStep|CompactionStep|ThinkingStep|NoticeStep;
 /** A question asked with ask_user (waiting in its call or with wait:false): waiting while nobody answered, then where its answer went ("run": into the working run, "next": it started the next run). */
 export interface AsyncAskView {askId:string;state:'waiting'|'answered'|'closed';delivered?:'run'|'next';refused?:number;
@@ -234,6 +237,23 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     const to=event.payload.to&&typeof event.payload.to==='object'?textOf((event.payload.to as {model?:unknown}).model,120):undefined;
     if(state==='applied'&&to)fold.attempt={...fold.attempt,model:to};
     if((state==='applied'||state==='failed')&&text)fold.timeline.push({kind:'notice',id:'model-'+event.seq,text,at:event.at,...reason?{detail:reason}:{}});
+    break;
+   }
+   case 'run.goal':{
+    // One line per evaluation round: "평가 중" is replaced by its result (same goal and round).
+    const text=textOf(event.payload.text,240),goal=textOf(event.payload.goalId,40);
+    if(!text)break;
+    // The evaluation of a round (its "평가 중" line, then its result) is one line: the server names the round it evaluated.
+    const round=countOf(event.payload.round),id='goal-'+(goal??'')+'-'+(round!==undefined?'round-'+round:'seq-'+event.seq);
+    const next=textOf(event.payload.next,600),detail=[textOf(event.payload.summary,600),next&&'다음: '+next].filter(Boolean).join('\n');
+    const step:NoticeStep={kind:'notice',id,text,at:event.at,...detail?{detail}:{}};
+    const at=fold.timeline.findIndex(item=>item.kind==='notice'&&item.id===id);
+    if(at>=0)fold.timeline[at]=step;else fold.timeline.push(step);
+    break;
+   }
+   case 'run.advice':{
+    const text=textOf(event.payload.text,200),advice=textOf(event.payload.advice,2000);
+    if(text)fold.timeline.push({kind:'notice',id:'advice-'+event.seq,text,at:event.at,fold:true,...advice?{detail:advice}:{}});
     break;
    }
    case 'message.delta':fold.pending+=event.payload.text;break;

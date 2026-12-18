@@ -1,5 +1,6 @@
 import type {NativeUsages,NativeUsageWindow} from './native-agent.ts';
 import {shortModelName} from './native-failover.ts';
+import {PermissionMode,permissionModeInfo} from './permission-mode.ts';
 
 /**
  * What a chat shows about the run it follows, in one short line (Discord, Telegram, Slack and the web share it):
@@ -20,8 +21,12 @@ export interface RunStatus {
  replaced:string|null;
  /** A model chosen while the run works, waiting for the run's next model request (run.model_changed "pending"): its readable name. */
  pending?:{model:string;name:string}|null;
+ /** The tool permission mode the run works in (run.started, then run.mode when it is switched during the run). */
+ mode?:string|null;
+ /** The conversation's context now: tokens in it and the model's window (run.usage contextTokens/contextWindow). */
+ context?:{tokens:number;window:number}|null;
 }
-export const newRunStatus=():RunStatus=>({model:null,name:null,effort:null,turns:0,tokens:0,connection:null,replaced:null,pending:null});
+export const newRunStatus=():RunStatus=>({model:null,name:null,effort:null,turns:0,tokens:0,connection:null,replaced:null,pending:null,mode:null,context:null});
 export interface RunStatusEvent {type:string;payload:Record<string,unknown>}
 const text=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim().slice(0,120):null;
 const count=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0?Math.floor(value):null;
@@ -36,9 +41,13 @@ export function applyRunStatus(status:RunStatus,event:RunStatusEvent):void{
    else if(text(payload.modelName))status.name=text(payload.modelName);
    status.effort=text(payload.effort)??status.effort;
    status.connection=text(payload.connectionLabel)??status.connection;
+   status.mode=text(payload.permissionMode)??status.mode??null;
    break;
   }
+  case 'run.mode':status.mode=text(payload.permissionMode)??status.mode??null;break;
   case 'run.usage':{
+   const used=count(payload.contextTokens),window=count(payload.contextWindow);
+   if(used!==null&&window!==null&&window>0)status.context={tokens:used,window};
    const turns=count(payload.turns),tokens=count(payload.totalTokens);
    if(turns!==null&&turns>0)status.turns=Math.max(status.turns,turns);
    if(tokens!==null&&tokens>0)status.tokens=Math.max(status.tokens,tokens);
@@ -141,6 +150,17 @@ export interface RunStatusContext {
  now?:number|undefined;
 }
 /** The one-line summary, or '' when nothing is known yet. */
+/** The permission mode as the status line words it: "모드 자동", "⚠ 전체 권한". */
+export function modeWord(mode:string|null|undefined):string{
+ const parsed=PermissionMode.safeParse(mode);
+ if(!parsed.success)return '';
+ return parsed.data==='full'?'⚠ 전체 권한':'모드 '+permissionModeInfo[parsed.data].label;
+}
+/** The context in use: "컨텍스트 61k/200k (31%)". */
+export function contextWord(context:RunStatus['context']):string{
+ if(!context||context.window<=0)return '';
+ return '컨텍스트 '+compactTokens(context.tokens)+'/'+compactTokens(context.window)+' ('+Math.min(100,Math.round(context.tokens/context.window*100))+'%)';
+}
 export function runStatusLine(status:RunStatus,context:RunStatusContext={},options:{besideComposer?:boolean}={}):string{
  const now=context.now??Date.now(),parts:string[]=[];
  const name=statusModelName(status);
@@ -149,6 +169,8 @@ export function runStatusLine(status:RunStatus,context:RunStatusContext={},optio
  else{
   if(name)parts.push('🧠 '+name+(status.replaced?' (⚠️ '+status.replaced+' 대신)':''));
   if(status.effort)parts.push('effort '+status.effort);
+  // The mode and the context in use (the web shows both beside the composer already).
+  const mode=modeWord(status.mode);if(mode)parts.push(mode);
  }
  // Shown beside the composer too: the model button names what the conversation chose, this line what the run still works with.
  if(status.pending&&status.pending.model!==status.model)parts.push('다음 턴: '+status.pending.name);
@@ -156,6 +178,7 @@ export function runStatusLine(status:RunStatus,context:RunStatusContext={},optio
  const quota=quotaText(accountWindows(context.usages,status.connection),now);
  if(quota)parts.push('쿼터 '+quota);
  else if(status.tokens>0)parts.push('토큰 '+compactTokens(status.tokens));
+ if(!options.besideComposer){const used=contextWord(status.context);if(used)parts.push(used);}
  return parts.length?(name||options.besideComposer?'':'🧠 ')+parts.join(' · '):'';
 }
 /** A child's own short mention: "Sonnet 5.5" (with the replaced model when one stands in). */
@@ -194,6 +217,7 @@ export function runSummaryLine(status:RunStatus,options:RunSummaryOptions={}):st
  if(options.effort!==false&&status.effort)parts.push('effort '+status.effort);
  if(status.turns>0)parts.push('턴 '+status.turns+(options.turnLimit?'/'+(options.turnLimit.unlimited?'∞':options.turnLimit.turns):''));
  if(status.tokens>0)parts.push('토큰 '+compactTokens(status.tokens));
+ const used=contextWord(status.context);if(used)parts.push(used);
  const took=options.elapsedMs!==undefined&&options.elapsedMs!==null?shortDuration(options.elapsedMs):'';
  if(took)parts.push(took);
  return parts.join(' · ');

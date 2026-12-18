@@ -70,4 +70,8 @@ export interface NativeRunContext {
  afterRun(job:()=>Promise<void>):void;
  /** The run's effective role now (run-policy.ts: the lowest of everyone involved); absent in older wiring and tests. */
  runRole?():RunRole;
+ /** The folder the run works in (its worktree, a child's working directory, else the workspace), for project files such as .mcp.json. */
+ cwd?:string;
+ /** Asks whoever the run works for with the conversation's question card (main runs; an MCP server's elicitation): the answer, or null. */
+ ask?(question:unknown,options:{toolCallId:string;signal?:AbortSignal|undefined}):Promise<string|null>;
 }

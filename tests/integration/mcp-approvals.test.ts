@@ -105,7 +105,8 @@ describe('approval of MCP tool calls',()=>{
   expect(created.toolPolicies).toEqual({environment:'allow',big:'block'});
   const names=(await service!.runTools({runId:'r',sessionId:'s',role:'main',requester:()=>({kind:'owner'})})).tools.map(tool=>tool.name);
   expect(names).toContain('mcp__guarded__echo');expect(names).toContain('mcp__guarded__environment');expect(names).not.toContain('mcp__guarded__big');
-  expect(service!.view(service!.configured()[0]!).status.toolCount).toBe(names.length);
+  // mcp_resources comes beside the server's tools (the fixture offers resources); it is no tool of the server.
+  expect(service!.view(service!.configured()[0]!).status.toolCount).toBe(names.filter(name=>name.startsWith('mcp__guarded__')).length);
   const free=await call(await toolOf(undefined,'mcp__guarded__environment'),{});
   expect(free.isError).toBeFalsy();expect((await approvals.list()).items).toHaveLength(0);
   const asking=call(await toolOf(),{text:'ask'});

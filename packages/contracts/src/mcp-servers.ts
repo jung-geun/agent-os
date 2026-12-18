@@ -13,7 +13,10 @@ export const McpTransport=z.enum(['stdio','http','sse']);
 export type McpTransport=z.infer<typeof McpTransport>;
 export const mcpTransportLabels:Record<McpTransport,string>={stdio:'로컬 명령 (stdio)',http:'Streamable HTTP',sse:'HTTP + SSE (이전 방식)'};
 
-export const mcpLimits={defaultTimeoutMs:60_000,minTimeoutMs:1_000,maxTimeoutMs:600_000,idleStopMs:10*60_000,maxServers:30,maxOutputChars:60_000,maxToolsPerServer:200} as const;
+export const mcpLimits={defaultTimeoutMs:60_000,minTimeoutMs:1_000,maxTimeoutMs:600_000,idleStopMs:10*60_000,maxServers:30,maxOutputChars:60_000,maxToolsPerServer:200,
+ /** Past these (all MCP tool definitions of a run together), MCP tools are deferred: only mcp_tool_search is offered and loads them by name. */
+ deferChars:8_000,deferTools:40,
+ maxPromptsPerServer:100,maxResourcesListed:200,maxProjectFileBytes:256*1024} as const;
 
 const EnvName=z.string().trim().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/,'환경 변수 이름은 영문·숫자·밑줄(_)만 쓸 수 있습니다.');
 const HeaderName=z.string().trim().regex(/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$/,'헤더 이름 형식이 올바르지 않습니다.');
@@ -64,7 +67,8 @@ const StdioFields={
  /** Working directory; the user's home when empty. */
  cwd:z.string().trim().max(4096).optional(),
 };
-const HttpFields={transport:z.enum(['http','sse']),url:HttpUrl};
+/** oauth: the server signs in with OAuth 2.1 (PKCE, dynamic client registration); the owner logs in from the MCP 서버 screen and the tokens stay in Control's private store. */
+const HttpFields={transport:z.enum(['http','sse']),url:HttpUrl,oauth:z.boolean().default(false)};
 
 export const McpServerInput=z.discriminatedUnion('transport',[
  z.object({name:McpServerName,...common,...StdioFields,env:z.array(McpEnvEntry).max(64).default([])}).strict(),
@@ -92,13 +96,28 @@ export const McpServerStatus=z.object({
  serverToolCount:z.number().int().nonnegative().nullable(),
  checkedAt:z.string().nullable(),
  server:z.object({name:z.string(),version:z.string()}).nullable(),
+ /** What the server offers beside tools, from its last listing: resources (mcp_resources) and prompts (as /mcp__<server>__<prompt> commands). */
+ resources:z.boolean().optional(),
+ prompts:z.number().int().nonnegative().nullable().optional(),
 }).strict();
 export type McpServerStatus=z.infer<typeof McpServerStatus>;
+
+/*
+ * OAuth of a remote (http/sse) server (apps/control/src/mcp-oauth.ts): POST /api/mcp-servers/:id/oauth/start returns the address the
+ * owner opens; the authorization server sends the browser back to GET /api/mcp/oauth/callback; DELETE /api/mcp-servers/:id/oauth logs out.
+ */
+export const McpOAuthState=z.enum(['none','needs-login','logged-in','expired']);
+export type McpOAuthState=z.infer<typeof McpOAuthState>;
+export const mcpOAuthStateLabels:Record<McpOAuthState,string>={none:'로그인 안 함','needs-login':'로그인 필요','logged-in':'로그인됨',expired:'만료 (다시 로그인)'};
+export const McpOAuthStatus=z.object({state:McpOAuthState,expiresAt:z.string().nullable(),loggedInAt:z.string().nullable(),detail:z.string().nullable()}).strict();
+export type McpOAuthStatus=z.infer<typeof McpOAuthStatus>;
+export const McpOAuthStart=z.object({authorizationUrl:z.string(),expiresAt:z.string()}).strict();
+export type McpOAuthStart=z.infer<typeof McpOAuthStart>;
 
 const viewCommon={id:z.uuid(),name:z.string(),label:z.string().nullable(),enabled:z.boolean(),tools:z.object({allow:z.array(z.string()),deny:z.array(z.string())}),requireApproval:z.boolean(),toolPolicies:z.record(z.string(),McpToolPolicy),mainOnly:z.boolean(),timeoutMs:z.number().int(),createdAt:z.string(),updatedAt:z.string(),status:McpServerStatus};
 export const McpServerView=z.discriminatedUnion('transport',[
  z.object({...viewCommon,transport:z.literal('stdio'),command:z.string(),args:z.array(z.string()),cwd:z.string().nullable(),env:z.array(McpSecretView)}).strict(),
- z.object({...viewCommon,transport:z.enum(['http','sse']),url:z.string(),headers:z.array(McpSecretView)}).strict(),
+ z.object({...viewCommon,transport:z.enum(['http','sse']),url:z.string(),headers:z.array(McpSecretView),oauth:z.boolean().optional(),auth:McpOAuthStatus.nullable().optional()}).strict(),
 ]);
 export type McpServerView=z.infer<typeof McpServerView>;
 export const McpServerList=z.object({items:z.array(McpServerView)}).strict();
@@ -158,3 +177,44 @@ export const McpApprovalView=z.object({
 export type McpApprovalView=z.infer<typeof McpApprovalView>;
 export const McpApprovalList=z.object({items:z.array(McpApprovalView),recent:z.array(McpApprovalView)});
 export type McpApprovalList=z.infer<typeof McpApprovalList>;
+
+/*
+ * Project servers: a `.mcp.json` (Claude Code's project scope) in the folder a run works in. Nothing in it starts before the owner
+ * approves that file's exact content (sha256); a changed file waits again. GET /api/mcp/project-servers, POST …/decision.
+ */
+export const McpProjectServerSummary=z.object({name:z.string(),transport:McpTransport,target:z.string(),env:z.array(z.string()),headers:z.array(z.string()),problem:z.string().nullable()}).strict();
+export type McpProjectServerSummary=z.infer<typeof McpProjectServerSummary>;
+export const McpProjectFileState=z.enum(['pending','approved','denied','changed','invalid']);
+export const mcpProjectStateLabels:Record<z.infer<typeof McpProjectFileState>,string>={pending:'승인 대기',approved:'승인됨',denied:'거절됨',changed:'내용 바뀜 (다시 승인 필요)',invalid:'읽을 수 없음'};
+export const McpProjectFile=z.object({
+ path:z.string(),hash:z.string(),state:McpProjectFileState,servers:z.array(McpProjectServerSummary),
+ seenAt:z.string(),decidedAt:z.string().nullable(),
+ /** Approved with "도구 호출마다 승인": every tool call of its servers waits for the owner (mcp-approvals.ts). */
+ requireApproval:z.boolean(),
+ problem:z.string().nullable(),
+}).strict();
+export type McpProjectFile=z.infer<typeof McpProjectFile>;
+export const McpProjectList=z.object({items:z.array(McpProjectFile)}).strict();
+export type McpProjectList=z.infer<typeof McpProjectList>;
+export const McpProjectDecision=z.object({path:z.string().min(1).max(4096),hash:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(['approve','deny','forget']),requireApproval:z.boolean().optional()}).strict();
+export type McpProjectDecision=z.infer<typeof McpProjectDecision>;
+
+/*
+ * Servers other tools configured, offered for import (GET /api/mcp-servers/imports, POST /api/mcp-servers/imports):
+ * Claude Code (~/.claude.json mcpServers, and projects[<folder>].mcpServers) and Codex (~/.codex/config.toml [mcp_servers.<name>]).
+ * Only names of environment variables and headers are shown; values are copied privately when the owner imports.
+ */
+export const McpImportSource=z.enum(['claude','claude-local','codex']);
+export const mcpImportSourceLabels:Record<z.infer<typeof McpImportSource>,string>={claude:'Claude Code (사용자)','claude-local':'Claude Code (프로젝트별)',codex:'Codex'};
+export const McpImportCandidate=z.object({
+ key:z.string(),source:McpImportSource,sourcePath:z.string(),scope:z.string().nullable(),name:z.string(),transport:McpTransport,target:z.string(),
+ env:z.array(z.string()),headers:z.array(z.string()),notes:z.array(z.string()),
+ /** A configured server has this name already. */
+ exists:z.boolean(),
+ problem:z.string().nullable(),
+}).strict();
+export type McpImportCandidate=z.infer<typeof McpImportCandidate>;
+export const McpImportList=z.object({items:z.array(McpImportCandidate),warnings:z.array(z.string())}).strict();
+export type McpImportList=z.infer<typeof McpImportList>;
+export const McpImportRequest=z.object({key:z.string().min(1).max(600),name:McpServerName.optional(),enabled:z.boolean().default(false),requireApproval:z.boolean().default(true)}).strict();
+export type McpImportRequest=z.input<typeof McpImportRequest>;

@@ -340,7 +340,10 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,ti
      :item.kind==='compaction'
      ?<CompactionNotice key={item.step.id} step={item.step}/>
      :item.kind==='notice'
-     ?<p key={item.step.id} className="chat-failover" role="status" title={item.step.detail}>{item.step.text}<time dateTime={item.step.at}>{formatTime(item.step.at)}</time></p>
+     ?item.step.fold&&item.step.detail
+      // The advisor's note (native-goals.ts): one folded line, the whole note on a click.
+      ?<details key={item.step.id} className="chat-failover chat-notice-fold"><summary>{item.step.text}<time dateTime={item.step.at}>{formatTime(item.step.at)}</time></summary><p>{item.step.detail}</p></details>
+      :<p key={item.step.id} className="chat-failover" role="status" title={item.step.detail}>{item.step.text}<time dateTime={item.step.at}>{formatTime(item.step.at)}</time></p>
      :item.kind==='ask'
      ?view.asks?.[item.step.id]
       ?<QuestionCard key={item.step.id} question={item.question} status={liveAskStatus(view.asks[item.step.id]!,terminal,live?.answered.has(item.step.id)??false)} {...view.asks[item.step.id]!.state==='waiting'&&live&&!live.answered.has(item.step.id)?{onAnswer:(text:string)=>live.send(item.step.id,text),sending:live.sending,error:live.error,uncertain:live.uncertain}:{sending:false,error:''}}/>

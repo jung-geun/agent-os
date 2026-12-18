@@ -1,0 +1,108 @@
+name: AgentOS
+description: >-
+  Run an instruction on a remote AgentOS agent (POST /v1/agentos/exec with an API token), or review a pull request's diff,
+  and post the answer as a pull request comment.
+author: AgentOS
+branding:
+  icon: cpu
+  color: blue
+
+inputs:
+  agentos-url:
+    description: AgentOS address reachable from the runner, e.g. https://agentos.example.ts.net (its /v1 API must allow this network).
+    required: true
+  agentos-token:
+    description: AgentOS API token with scope agent or both (store it as a repository secret).
+    required: true
+  task:
+    description: "review: review the pull request diff (default on pull_request events) · run: run the prompt as it is."
+    required: false
+    default: auto
+  prompt:
+    description: The instruction (task run), or extra review instructions (task review).
+    required: false
+    default: ''
+  model:
+    description: Model as AgentOS /model takes it (optional).
+    required: false
+    default: ''
+  effort:
+    description: Reasoning effort for this run (auto, low, medium, high, xhigh).
+    required: false
+    default: ''
+  permission-mode:
+    description: auto, manual, acceptEdits or plan (full is refused for API tokens). A confirmation card ends the run as blocked.
+    required: false
+    default: ''
+  max-turns:
+    description: Most model replies for the run.
+    required: false
+    default: '30'
+  output-schema:
+    description: Path (in the workspace) of a JSON Schema the final answer must match.
+    required: false
+    default: ''
+  session-id:
+    description: Continue this AgentOS conversation (one this token created).
+    required: false
+    default: ''
+  comment:
+    description: Post (or update) the answer as a pull request comment.
+    required: false
+    default: 'true'
+  max-diff-chars:
+    description: The longest diff sent for a review (longer diffs are cut, and the comment says so).
+    required: false
+    default: '24000'
+  fail-on-error:
+    description: Fail the step when the run does not succeed.
+    required: false
+    default: 'true'
+  github-token:
+    description: Token to read the pull request and write its comment.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  status:
+    description: succeeded, failed, cancelled, interrupted, blocked, max_turns or schema_failed.
+    value: ${{ steps.agentos.outputs.status }}
+  result:
+    description: The final answer text.
+    value: ${{ steps.agentos.outputs.result }}
+  output:
+    description: The validated JSON when output-schema was given.
+    value: ${{ steps.agentos.outputs.output }}
+  session-id:
+    description: The AgentOS conversation (pass it to session-id to continue).
+    value: ${{ steps.agentos.outputs.session-id }}
+  exit-code:
+    description: 0 succeeded, 1 failed, 3 blocked, 4 max turns, 5 schema.
+    value: ${{ steps.agentos.outputs.exit-code }}
+  comment-url:
+    description: The pull request comment it posted or updated.
+    value: ${{ steps.agentos.outputs.comment-url }}
+
+runs:
+  using: composite
+  steps:
+    - id: agentos
+      name: Run AgentOS
+      shell: bash
+      # Inputs reach the script only through the environment, never pasted into the shell text.
+      env:
+        AGENTOS_URL: ${{ inputs.agentos-url }}
+        AGENTOS_API_TOKEN: ${{ inputs.agentos-token }}
+        AGENTOS_TASK: ${{ inputs.task }}
+        AGENTOS_PROMPT: ${{ inputs.prompt }}
+        AGENTOS_MODEL: ${{ inputs.model }}
+        AGENTOS_EFFORT: ${{ inputs.effort }}
+        AGENTOS_MODE: ${{ inputs.permission-mode }}
+        AGENTOS_MAX_TURNS: ${{ inputs.max-turns }}
+        AGENTOS_OUTPUT_SCHEMA: ${{ inputs.output-schema }}
+        AGENTOS_SESSION_ID: ${{ inputs.session-id }}
+        AGENTOS_COMMENT: ${{ inputs.comment }}
+        AGENTOS_MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
+        AGENTOS_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: node "$GITHUB_ACTION_PATH/run.mjs"

@@ -32,6 +32,8 @@ export interface CliIo {
  width:number;
  /** Asks the owner one line (TTY only); null when not interactive. */
  ask?:((question:string)=>Promise<string>)|undefined;
+ /** Everything piped to stdin (`agentos exec`); null when stdin is a terminal. */
+ stdin?:(()=>Promise<string|null>)|undefined;
 }
 const root=resolve(repoRoot);
 
@@ -42,6 +44,12 @@ function terminalIo():CliIo{
   err:text=>{process.stderr.write(text+'\n');},
   tty,styled:Boolean(process.stdout.isTTY),colour:colourEnabled(process.stdout),width:process.stdout.columns||100,
   ask:tty?async question=>{const input=createInterface({input:process.stdin,output:process.stdout});try{return await input.question(question);}finally{input.close();}}:undefined,
+  stdin:async()=>{
+   if(process.stdin.isTTY)return null;
+   const chunks:Buffer[]=[];let size=0;
+   for await(const chunk of process.stdin as AsyncIterable<Buffer>){size+=chunk.length;if(size>4*1024*1024)throw new Error('stdin이 4 MB를 넘습니다.');chunks.push(chunk);}
+   return Buffer.concat(chunks).toString('utf8');
+  },
  };
 }
 async function useDockerContext(home:string){
@@ -80,6 +88,14 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
   const {permissionsCommand}=await import('./agentos-cli/permissions.ts');
   try{return await permissionsCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
+ // `agentos session list|pin|archive|delete|import|export`: conversation management (scripts/agentos-cli/session.ts).
+ if(argv[lead]==='session'||argv[lead]==='sessions'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {sessionCommand}=await import('./agentos-cli/session.ts');
+  try{return await sessionCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
  // `agentos project list|todo …`: projects and their shared TODO boards (scripts/agentos-cli/project.ts).
@@ -173,6 +189,14 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
    case 'settings':return await settings(command,home,io);
    case 'term':{const {termCommand}=await import('./agentos-cli/term.ts');return await termCommand(command,home,io);}
    case 'auth':{const {authCommand}=await import('./agentos-cli/auth-recovery.ts');return await authCommand(command,home,io);}
+   case 'exec':{
+    // Ctrl+C closes the request; Control cancels the run (native-exec.ts serveExec).
+    const abort=new AbortController(),stop=()=>abort.abort();
+    process.once('SIGINT',stop);process.once('SIGTERM',stop);
+    const {execCommand}=await import('./agentos-cli/exec.ts');
+    try{return await execCommand(command,home,{out:io.out,err:io.err,stdin:io.stdin,signal:abort.signal});}
+    finally{process.off('SIGINT',stop);process.off('SIGTERM',stop);}
+   }
    case 'chat':{
     if(!command.message){const {runTui}=await import('./agentos-cli/tui.ts');await runTui({home,root,screen:'chat',...command.session?{session:command.session}:{},newSession:command.newSession});return 0;}
     return await chatOnce(command,home,io);

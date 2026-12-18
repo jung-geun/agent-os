@@ -110,6 +110,7 @@ import {DiscordVmHostKeys} from './discord-vm-hostkeys.ts';
 import {TelegramMcpApprovals} from './telegram-mcp-approvals.ts';
 import {installCliAgents} from './cli-agents.ts';
 import {registerCliRoutes} from './cli-routes.ts';
+import {NativeExecService} from './native-exec.ts';
 import {RemoteAccessService,registerRemoteAccessRoutes} from './remote-access.ts';
 import {ApiTokenService,registerApiTokenRoutes} from './api-tokens.ts';
 import {configureSecretRefs,registerSecretRefRoutes} from './secret-ref.ts';
@@ -357,7 +358,7 @@ registerRestartRoutes(app,{restart,auth,store:hostPrivate});
 const automations=await startAutomations({app,auth:ownerAuth,store:hostPrivate,liveRoot,agent:nativeAgent,upgrade,approvals,publicUrl:config.publicUrl,channels:{discord,telegram,slack}});
 
 // MCP servers the owner connects (mcp-servers.ts): owner-only routes, and their tools in every native run.
-const mcpServers=await installMcpServers(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});
+const mcpServers=await installMcpServers(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,origin:config.origin,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});
 // 'Approval required' MCP calls: cards with buttons in the Discord/Telegram conversation the run came from (else the managers' DM).
 if(mcpServers.approvals){
  const mcpSessionRef=async(id:string)=>(await nativeAgent.getSession(id).catch(()=>null))?.externalRef??null;
@@ -409,14 +410,16 @@ registerAgentMigrationRoutes(app,{migration:new AgentMigrationService({store:hos
 const agentToolSettings=await installAgentTools(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Agent tool settings reported a problem')});
 // The installation owner's local terminal client (`agentos` CLI/TUI): loopback-only routes behind a private-dir token (cli-routes.ts).
 everywhere.useTools(agentToolSettings,()=>new Set(nativeAgent.toolCatalog().map(tool=>tool.name)));
-await registerCliRoutes(app,{sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
+// Non-interactive runs (`agentos exec`, POST /api/cli/exec and /v1/agentos/exec; native-exec.ts). A token's conversations are its own (apiTokens, made below; read on use).
+const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
+await registerCliRoutes(app,{exec:nativeExec,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
  packageUpdate:async()=>{const state=UpdateState.parse(JSON.parse(await readFile(join(config.home,'update','state.json'),'utf8')));return {current:state.current,last:state.last};}});
 registerRemoteAccessRoutes(app,{remote:remoteAccess,auth:ownerAuth,settings:agentosSettings});
 registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
 // Scoped API tokens and the OpenAI-compatible API (/v1/chat/completions, /v1/models): owner-issued bearer tokens only (api-tokens.ts, openai-compat-routes.ts).
 const apiTokens=new ApiTokenService({store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'API tokens reported a problem')});
 registerApiTokenRoutes(app,{tokens:apiTokens,auth:ownerAuth});
-registerOpenAiCompatRoutes(app,{tokens:apiTokens,agent:nativeAgent,models});
+registerOpenAiCompatRoutes(app,{tokens:apiTokens,agent:nativeAgent,models,exec:nativeExec});
 // OpenClaw-compatible inbound hooks (POST /hooks/wake, /hooks/agent, /hooks/<mapped>; hooks-gateway.ts) and their owner routes (/api/hooks-gateway*).
 // Results go to the owner or to destinations the owner listed (hooks.deliveryTargets); the network scope is the API tokens' exposure switches.
 const hooks=new HooksGateway({store:hostPrivate,agent:nativeAgent,exposure:()=>apiTokens.exposure(),notify:text=>automations.notifyOwner(text),

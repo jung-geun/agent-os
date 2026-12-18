@@ -4,3 +4,13 @@
 .chat-fallbacks{display:grid;gap:6px;margin:0;padding:8px 10px;border:1px solid #d5dde6;border-radius:8px}
 .chat-fallbacks legend{font-weight:600;padding:0 4px}
 .chat-fallback-row{display:grid;grid-template-columns:auto 1fr 1fr;gap:6px;align-items:center}
+/* The advisor's note (native-goals.ts): a folded notice; the goal strip above the composer. */
+.chat-notice-fold{display:block;border-color:#c9d6ea;background:#f4f7fc;color:#2d4466}
+.chat-notice-fold summary{cursor:pointer;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px}
+.chat-notice-fold p{margin:6px 0 2px;white-space:pre-wrap;overflow-wrap:anywhere;color:#33475b}
+.chat-goal{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0 0 6px;padding:5px 10px;border:1px solid #c9d6ea;border-radius:8px;background:#f4f7fc;color:#2d4466;font-size:13px}
+.chat-goal strong{font-weight:600}
+.chat-goal-summary{flex:1 1 220px;min-width:0;color:#4a5d73;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-goal .chat-link-button{font-size:12px}
+[data-color-scheme="dark"] .chat-notice-fold,[data-color-scheme="dark"] .chat-goal{border-color:#34445a;background:#1f2733;color:#d6e2f2}
+[data-color-scheme="dark"] .chat-notice-fold p,[data-color-scheme="dark"] .chat-goal-summary{color:#b8c6d8}

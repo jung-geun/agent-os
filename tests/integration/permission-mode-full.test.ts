@@ -12,6 +12,7 @@ import {fullApprovedAnswer,NativeAgentService,type NativeResumedRun} from '../..
 import {activeFullAccess,fullKeepsCard,storedPermissionMode} from '../../apps/control/src/native-permission-mode.ts';
 import {commandMessage,applicationCommands} from '../../apps/control/src/discord-commands.ts';
 import {liveState,RunFold} from '../../apps/control/src/discord-live.ts';
+import {applyRunStatus,newRunStatus,runStatusLine} from '@agent-os/contracts/native-run-status';
 import {classifyMigration} from '../../apps/control/src/migration-compat.ts';
 import {safety} from '../../apps/control/src/safety-runtime.ts';
 import {installAgentOSSettings} from '../../apps/control/src/agentos-settings-tool.ts';
@@ -136,9 +137,43 @@ describe('전체 권한 (full) in the agent',()=>{
   expect(done.finalText).toContain('전체 권한은 게스트·멤버·자동화의 메시지가 섞인 실행에는 적용되지 않아');
   expect(await exists(inside)).toBe(false);
   expect((await eventsOf(session.id,'safety.tool_blocked')).map(event=>event.payload.rule+':'+event.payload.role)).toEqual(['taint:member']);
-  expect((await eventsOf(session.id,'run.started'))[0]?.payload.permissionMode).toBeUndefined();
+  // The run says the mode it works in: auto, not full (a member's words went into it).
+  expect((await eventsOf(session.id,'run.started'))[0]?.payload.permissionMode).toBe('auto');
   expect(systemPromptOf(model.requests[0]!)).not.toContain('권한 모드: 전체 권한');
  },60000);
+
+ it('a setting changed beside the conversation leaves no chat record; a channel member is refused, the owner is not',async()=>{
+  // Owner, 2026-12-18: `/mode`, `/model` … are settings, like /btw answered to the asker only, never a message of the conversation.
+  const a=await makeAgent(),ref='side-settings-'+randomUUID();
+  const first=await a.submitExternal({channel:'discord',externalRef:ref,title:'DM',message:'안녕',idempotencyKey:'s0',origin:{kind:'dm',channelId:ref,userId:MEMBER.userId,userName:'member'}});
+  await a.completion(first.runId,AbortSignal.timeout(20_000));
+  const [row]=await f.db.sql`SELECT id FROM native_sessions WHERE external_ref=${ref}`;
+  const sessionId=String(row!.id);
+  const runsBefore=(await f.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId}`).length;
+  const refused=await a.side({channel:'discord',externalRef:ref,message:'/mode full 8h',userId:MEMBER.userId});
+  expect(refused?.text).toContain('관리자만');
+  expect((await a.permissionMode(sessionId)).mode).toBe('auto');
+  // The web console (the owner) changes it the same way, beside the conversation.
+  const changed=await a.sideCommand({message:'/mode full 8h',sessionId});
+  expect(changed.text).toContain('전체 권한');
+  expect((await a.permissionMode(sessionId)).mode).toBe('full');
+  const back=await a.sideCommand({message:'/mode manual',sessionId});
+  expect(back.text).toContain('**수동**');
+  // No run, no message: the conversation holds only what was said in it.
+  expect((await f.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId}`).length).toBe(runsBefore);
+  expect(JSON.stringify((await a.detail(sessionId)).events)).not.toContain('/mode');
+ },60000);
+
+ it('the chat status line shows the mode and the context in use; a switch during the run updates it',()=>{
+  const status=newRunStatus();
+  applyRunStatus(status,{type:'run.started',payload:{model:'m',modelName:'Opus 5.5',effort:'medium',permissionMode:'auto'}});
+  applyRunStatus(status,{type:'run.usage',payload:{turns:3,totalTokens:12_500_000,contextTokens:61_000,contextWindow:200_000}});
+  expect(runStatusLine(status)).toBe('🧠 Opus 5.5 · effort medium · 모드 자동 · 턴 3 · 토큰 12.5M · 컨텍스트 61k/200k (31%)');
+  applyRunStatus(status,{type:'run.mode',payload:{permissionMode:'full'}});
+  expect(runStatusLine(status)).toContain('· ⚠ 전체 권한 ·');
+  // Beside the web composer the chips already show both.
+  expect(runStatusLine(status,{},{besideComposer:true})).not.toMatch(/모드|컨텍스트|전체 권한/);
+ });
 
  it('/mode full [기간]: only a manager in a chat, the owner anywhere; the duration is kept and shown',async()=>{
   const a=await makeAgent();

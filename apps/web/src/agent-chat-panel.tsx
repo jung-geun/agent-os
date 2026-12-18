@@ -13,6 +13,7 @@ import {UpgradePanel} from './agent-upgrade.tsx';
 import {SourcesPanel} from './agent-chat-sources.tsx';
 import {TasksPanel} from './agent-chat-task-panel.tsx';
 import {QuestionsPanel} from './agent-chat-questions.tsx';
+import {ChangesPanel} from './agent-chat-changes.tsx';
 import {TodoCard} from './agent-chat-message.tsx';
 import {ProjectTodoPanel,useSessionProjectTodos} from './project-todos.tsx';
 import type {NativeTodo} from '@agent-os/contracts/native-agent';
@@ -25,11 +26,12 @@ import './agent-chat-panel.css';
 /**
  * The chat's right side panel shows one view at a time, titled in the panel header:
  * 출처 and 태스크 (header buttons), 컨텍스트 (the context indicator under the composer), 세션 정보 (the panel button: environment,
- * settings, tools and changes), 브라우저 (opened when the agent uses the browser) and 설정 (the thread list's settings button).
+ * settings, tools and changes), 변경 사항 (the diff of the files the conversation's agents changed and git; from 세션 정보 → 변경 사항),
+ * 브라우저 (opened when the agent uses the browser) and 설정 (the thread list's settings button).
  */
-export type SideView='sources'|'tasks'|'questions'|'context'|'session'|'browser'|'settings';
-export const sideViews:readonly SideView[]=['sources','tasks','questions','context','session','browser','settings'];
-export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',browser:'브라우저',settings:'설정'};
+export type SideView='sources'|'tasks'|'questions'|'context'|'session'|'changes'|'browser'|'settings';
+export const sideViews:readonly SideView[]=['sources','tasks','questions','context','session','changes','browser','settings'];
+export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',changes:'변경 사항',browser:'브라우저',settings:'설정'};
 /** Section colours of the context bar and list (not text: each is paired with its label). */
 const partColors:Record<NativeContextPartKey,string>={messages:'#3b6fd8',toolResults:'#2f9e63',images:'#c58a1a',summary:'#8a63d2',system:'#5b6b7c',tools:'#1f8a8a',memoryTools:'#d0568b',extraTools:'#7a8a2e',memory:'#b0602c'};
 const quotaLabels:Record<QuotaState,string>={ok:'여유',warn:'80% 이상',exhausted:'소진',unknown:'미확인'};
@@ -309,6 +311,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    </ul>
    <p className="chat-muted chat-side-note">명령(exec)으로 바꾼 파일은 나오지 않습니다.</p>
   </Fold>
+  <p className="chat-side-note"><button type="button" className="chat-link-button" disabled={!sessionId||subsession} onClick={()=>onShow('changes')}>diff 보기</button><span className="chat-muted"> · 바꾼 파일과 git 변경을 diff로 (채팅 <code>/review</code>로 검토)</span></p>
  </>;
 
  return <aside className="chat-panel-side" id="chat-side-panel" aria-labelledby={base+'title'} data-view={view??undefined} data-overlay={overlay||undefined} hidden={!view}
@@ -326,6 +329,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    {view==='questions'&&<QuestionsPanel sessionId={subsession?null:sessionId} nowMs={nowMs} onOpenSession={props.onOpenSession}/>}
    {view==='context'&&contextView}
    {view==='session'&&sessionView}
+   {view==='changes'&&<ChangesPanel sessionId={subsession?null:sessionId} version={version}/>}
    {view==='browser'&&<section className="agent-screen-monitor"><AgentBrowserSurface/></section>}
    {view==='settings'&&(status?<div className="chat-settings"><StatusStrip status={status}/><SettingsPanel status={status}/><p className="chat-muted chat-side-note">Discord·Telegram·Slack 연결은 <button type="button" className="chat-link-button" disabled={!desktop} onClick={()=>desktop?.openApp('control-panel','/agent-settings/messengers')}>설정 › 메신저 연결</button>에서 설정합니다.</p><VoicePanel/><UpgradePanel/></div>:<p className="chat-muted chat-side-note">불러오는 중…</p>)}
   </div>}

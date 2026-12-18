@@ -75,3 +75,14 @@
 .mcp-policy-list{list-style:none;margin:.5rem 0;padding:0;display:grid;gap:.4rem}
 .mcp-policy-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem}
 .mcp-policy-row select{min-width:12rem}
+
+/* OAuth, project .mcp.json files and imports (mcp-extras.tsx) */
+.mcp-oauth{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.5rem 0}
+.mcp-oauth-state{font-weight:600}
+.mcp-oauth-state.is-expired,.mcp-oauth-state.is-needs-login{color:var(--danger,#b42318)}
+.mcp-projects,.mcp-imports{margin-top:1.5rem}
+.mcp-project-list,.mcp-import-list,.mcp-project-servers{list-style:none;padding:0;margin:.5rem 0;display:grid;gap:.5rem}
+.mcp-project,.mcp-import{border:1px solid var(--border,#d0d5dd);border-radius:8px;padding:.75rem;overflow-wrap:anywhere}
+.mcp-project.is-pending,.mcp-project.is-changed{border-color:var(--warning,#dc6803)}
+.mcp-project-state{font-weight:600;margin-left:.25rem}
+.mcp-project code,.mcp-import code{word-break:break-all}

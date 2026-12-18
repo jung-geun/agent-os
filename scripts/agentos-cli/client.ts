@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {CliOverview,CliSettingResult,CliSettings,cliTokenFile} from '@agent-os/contracts/local-cli';
 import {NativeAccepted,NativeQueue,type NativeQueueMode,NativeEvent,NativeSession,NativeSessionDetail,NativeSessionSummary,NativeSideAnswer} from '@agent-os/contracts/native-agent';
 import {NativeBranchTree} from '@agent-os/contracts/native-branch';
+import {ExecEvent,type ExecResult} from '@agent-os/contracts/native-exec';
 import {PrivateStore,readPrivateConfig} from '../../apps/control/src/config.ts';
 
 /*
@@ -94,6 +95,47 @@ export class ControlClient {
  side(message:string,sessionId?:string){return this.call('POST','/api/cli/side',NativeSideAnswer,{message,...sessionId?{sessionId}:{}});}
  settings(){return this.call('GET','/api/cli/settings',CliSettings.extend({history:z.array(z.record(z.string(),z.unknown())).default([])}));}
  setSetting(key:string,value:unknown,options:{confirm?:boolean;reason?:string}={}){return this.call('PUT','/api/cli/settings/'+encodeURIComponent(key),CliSettingResult,{value,...options.reason?{reason:options.reason}:{},...options.confirm?{confirm:true}:{}});}
+
+ /**
+  * `agentos exec` (POST /api/cli/exec with stream:true): one non-interactive run, its JSON Lines handed to `onEvent` as they come.
+  * Resolves with the `result` line (null when the stream ended without one). An HTTP error before the run is a ControlError; `signal`
+  * (Ctrl+C) closes the connection, which makes Control cancel the run. No overall timeout: a run may work for hours (Control sends an
+  * empty line every 15 s, so only a silent connection of 2 minutes counts as lost).
+  */
+ async exec(body:Record<string,unknown>,onEvent:(event:ExecEvent)=>void,signal?:AbortSignal):Promise<ExecResult|null>{
+  if(!this.token&&!await this.renewToken())throw new ControlError(401,'no_token','CLI 토큰이 없습니다. Control이 실행 중인지 확인하세요 (agentos doctor).');
+  const payload=JSON.stringify({...body,stream:true});
+  const {promise,resolve,reject}=Promise.withResolvers<ExecResult|null>();
+  let result:ExecResult|null=null,buffer='';
+  const request=httpRequest({host:'127.0.0.1',port:this.port,method:'POST',path:'/api/cli/exec',headers:{host:'127.0.0.1:'+this.port,authorization:'Bearer '+this.token,accept:'application/x-ndjson','content-type':'application/json','content-length':String(Buffer.byteLength(payload))}},(response:IncomingMessage)=>{
+   if(response.statusCode!==200){
+    const chunks:Buffer[]=[];response.on('data',(chunk:Buffer)=>chunks.push(chunk));
+    response.on('end',()=>{
+     let code='http_'+response.statusCode,message='Control이 HTTP '+response.statusCode+'로 답했습니다.',details:unknown;
+     try{const error=(JSON.parse(Buffer.concat(chunks).toString('utf8')) as {error:{code:string;message:string;details?:unknown}}).error;code=error.code;message=error.message;details=error.details;}catch{if(response.statusCode===404)message='Control이 exec 경로를 모릅니다(이전 버전). 업그레이드 후 다시 시도하세요.';}
+     if(response.statusCode===401)void this.renewToken();
+     reject(new ControlError(response.statusCode??0,code,message,details));
+    });
+    return;
+   }
+   response.setEncoding('utf8');
+   const take=(line:string)=>{
+    if(!line.trim())return;
+    let event:ExecEvent;
+    try{event=ExecEvent.parse(JSON.parse(line));}catch{return;/* a line this CLI does not understand */}
+    if(event.type==='result'){const {type:_type,...rest}=event;result=rest;}
+    onEvent(event);
+   };
+   response.on('data',(chunk:string)=>{buffer+=chunk;for(let end=buffer.indexOf('\n');end>=0;end=buffer.indexOf('\n')){take(buffer.slice(0,end));buffer=buffer.slice(end+1);}});
+   response.on('end',()=>{take(buffer);resolve(result);});
+   response.on('error',()=>resolve(result));
+  });
+  request.setTimeout(120_000,()=>request.destroy(new Error('Control이 2분 동안 아무것도 보내지 않아 연결을 끊었습니다.')));
+  request.on('error',error=>{if(signal?.aborted)resolve(result);else reject(new ControlError(0,'unreachable','Control(127.0.0.1:'+this.port+')에 연결하지 못했습니다: '+error.message));});
+  signal?.addEventListener('abort',()=>{request.destroy();resolve(result);},{once:true});
+  request.end(payload);
+  return promise;
+ }
 
  /**
   * Streams a session's events (replay after `after`, then live) until `signal` aborts or the connection ends. Resolves with the last

@@ -145,6 +145,8 @@ export const NativeSession=z.object({
  permissionMode:PermissionMode.optional(),
  /** The conversation this one was forked from (native-branch.ts); absent or null for one that was not. */
  forkedFrom:NativeForkOrigin.nullable().optional(),
+ /** When the owner pinned (listed first) or archived (hidden from the list, shown in the archive) the conversation; absent or null when not. */
+ pinnedAt:z.string().nullable().optional(),archivedAt:z.string().nullable().optional(),
  createdAt:z.string(),updatedAt:z.string(),
 }).strict();
 export type NativeSession=z.infer<typeof NativeSession>;
@@ -200,7 +202,7 @@ export type NativeRun=z.infer<typeof NativeRun>;
  * current reasoning, `final` closes it, `redacted` (with empty text) means the provider kept it hidden (encrypted, redacted, no summary).
  * It is never part of a final answer and never goes back into the model's context.
  */
-export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged','run.queue_changed']);
+export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged','run.queue_changed','run.goal','run.mode','run.advice']);
 /**
  * `run.question`: a question asked with ask_user (waiting in the call, or wait:false while the run goes on) or a confirmation card changed state: payload `askId`, `state` ("asked" with
  * `toolCallId` and `ask`; "answered" with `delivered` "run" (put into the working run) or "next" (started the next run); "refused"
@@ -215,6 +217,11 @@ export const NativeEventType=z.enum(['run.queued','run.started','message.delta',
  * applied from the next model request). Payload `state`: "pending" (chosen, the request in progress and its tool calls finish on the
  * old model), "applied" (from this request on: `turn` is the model call that uses it), "cancelled" (the pending change was taken back);
  * `from`/`to` {connectionId, model, name}, `effort` {from,to} when it changed, and the one-line notice `text`.
+ */
+/**
+ * `run.goal`: the conversation's goal changed (native-goals.ts): payload `goalId`, `state` (active, evaluating, paused, done, stopped,
+ * limit), `objective`, `until`, `iteration`/`maxIterations`, `summary` (the evaluator's one line), `next`, `cost`, and the notice `text`.
+ * `run.advice`: the advisor's note put into the run's next turn: `text` (the notice), `advice`, `model`, `turn`, `cost` (USD, API-equivalent).
  */
 /** `model.usage` is one model request's tokens, cost and timing (native-stats NativeModelUsage); it is journaled for 사용량 통계 only and never shown in a conversation. */
 export type NativeEventType=z.infer<typeof NativeEventType>;
@@ -355,6 +362,8 @@ export const nativeCommands=[
  {name:'fork',args:'[메시지 번호]',description:'이 대화를 그 메시지까지(번호 없으면 끝까지) 새 대화로 복사합니다 · 모델 맥락 포함, 원래 대화는 그대로'},
  {name:'clone',args:'',description:'이 대화 전체를 새 대화로 복제합니다 (/fork 와 같음)'},
  {name:'rewind',args:'<메시지 번호> [code] [force]',description:'그 메시지 앞으로 대화를 되돌립니다 (뒤 메시지는 접혀 남음) · code: 에이전트가 고친 파일도 되돌림'},
+ {name:'pin',args:'[off]',description:'이 대화를 목록 맨 위에 고정합니다 (off: 고정 해제)'},
+ {name:'archive',args:'[off]',description:'이 대화를 목록에서 숨기고 보관함으로 옮깁니다 (off: 보관 해제) · 삭제는 웹·CLI에서'},
  {name:'tree',args:'',description:'이 대화의 메시지 번호·되감긴 구간·분기를 봅니다'},
  {name:'init',args:'[추가 지시]',description:'에이전트가 작업 폴더를 살펴 AGENTS.md(프로젝트 지침) 초안을 쓰게 합니다 (있으면 보완)'},
  {name:'style',args:'[이름|reset]',description:'이 대화의 출력 스타일을 보거나 바꿉니다 (default·concise·explanatory·learning·사용자 정의)'},
@@ -363,10 +372,15 @@ export const nativeCommands=[
  {name:'resume',args:'[메모|세션 id]',description:'멈춘 작업(중단·실패·취소)을 이어서 진행합니다 · 채널에서 세션 id를 주면 이전 세션으로 되돌립니다'},
  {name:'settings',args:'',description:'AgentOS 설정 목록과 현재 값을 봅니다 (읽기 전용)'},
  {name:'hooks',args:'',description:'수명주기 훅(도구 전후·메시지·종료) 목록과 승인 대기·최근 실행을 봅니다 (읽기 전용)'},
+ {name:'agents',args:'',description:'하위 에이전트 정의(.claude/agents·.agents/agents·전역) 목록과 승인 상태를 봅니다 (읽기 전용)'},
+ {name:'review',args:'[--base 브랜치|커밋..커밋|pr 번호|파일…] [--cross]',description:'작업 폴더의 변경(git diff)을 검토 전용 하위 에이전트가 읽고 심각도별로 보고합니다 (고치지 않음)'},
+ {name:'diff',args:'',description:'이 대화에서 에이전트가 바꾼 파일과 git 변경 요약을 봅니다 (웹은 변경 사항 패널)'},
  {name:'later',args:'<내용>',description:'작업 중이면 지금 끼어들지 않고 끝난 뒤 새 턴으로 보냅니다 (줄 앞 >> 도 같음)'},
  {name:'now',args:'<내용>',description:'작업 중이면 다음 단계 전에 바로 끼어들어 전달합니다 (기본 방식이 "끝난 뒤"일 때)'},
  {name:'queue',args:'[clear|cancel <번호>]',description:'이 대화에서 대기 중인 메시지를 보거나 취소합니다'},
  {name:'preset',args:'<이름>',description:'저장된 프리셋(모델+추론+권한 조합)을 이 대화에 적용합니다'},
+ {name:'goal',args:'[목표 [--until 조건] [--max N] [--time 2h] [--tokens 2m] | stop | pause | resume]',description:'목표를 주면 평가 모델이 완료라고 볼 때까지 실행마다 이어서 일합니다 (비우면 상태 · 소유자·관리자만)'},
+ {name:'loop',args:'[<간격|횟수> <지시> | stop [번호|all]]',description:'이 대화에서 같은 지시를 간격(10m)·횟수(5x)대로 반복합니다 (비우면 목록 · 소유자·관리자만)'},
  {name:'restart',args:'[confirm] [no-resume]',description:'AgentOS 전체를 다시 시작합니다 (소유자·관리자만, 확인 후 · 진행 중 작업은 재시작 뒤 이어서 실행)'},
 ] as const;
 export type NativeCommandName=typeof nativeCommands[number]['name'];
@@ -381,11 +395,17 @@ export function parseNativeCommand(message:string):{name:NativeCommandName;args:
 /**
  * A side command answers at once beside the conversation, like a "btw": it is not recorded in the conversation, does not wait for
  * or interrupt the run in progress, and only the asker sees the answer. Reading commands are side commands; commands that change
- * a setting (`/model x`, `/effort x`, `/fast x`, `/clear`) stay in the conversation so the change is on record.
+ * a setting (`/model x`, `/effort x`, `/fast x`, `/mode x`, `/preset x`, `/style x`) are side commands too (owner, 2026-12-18): a setting
+ * is not part of the conversation, so the change is answered to the asker only, never kept as a chat message; it is audited, the web
+ * chip and the channel's status line show the new value. Commands that change the conversation itself (`/clear`, `/compact`) stay on record.
  */
+/** Commands that read or change a setting, with or without arguments: answered beside the conversation (isSideCommand). */
+export const settingCommands:ReadonlySet<string>=new Set(['model','effort','fast','mode','preset','style']);
 export function isSideCommand(command:{name:NativeCommandName;args:string}):boolean{
  // `/queue` only lists; `/queue clear` and `/queue cancel <n>` change the queue, so they stay on record.
  if(command.name==='queue')return !command.args;
+ // `/goal` and `/loop` without arguments only show the conversation's goal and loops (native-goals.ts).
+ if(command.name==='goal'||command.name==='loop')return !command.args;
  if(command.name==='help'||command.name==='usage'||command.name==='usages'||command.name==='settings'||command.name==='tree')return true;
  // `/permissions` only lists; `/permissions rm <id>` changes the rules, so it stays on record.
  if(command.name==='permissions')return !command.args;
@@ -394,7 +414,7 @@ export function isSideCommand(command:{name:NativeCommandName;args:string}):bool
  if(command.name==='btw')return command.args!=='';
  // `/compact log` only reads; `/compact` itself changes the conversation's context, so it stays on record.
  if(command.name==='compact')return isCompactLog(command.args);
- return (command.name==='model'||command.name==='effort'||command.name==='fast'||command.name==='mode')&&command.args==='';
+ return settingCommands.has(command.name);
 }
 export const NativeSideRequest=z.object({message:z.string().trim().min(1).max(4000),sessionId:z.uuid().optional()}).strict();
 /**

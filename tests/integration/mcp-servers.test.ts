@@ -51,7 +51,7 @@ describe('MCP server configuration routes',()=>{
 
  it('are classified deny for agent credentials and refuse agents, delegated owners and anonymous callers',async()=>{
   const routes=agentRoutePolicies.filter(([,url])=>url.startsWith('/api/mcp-servers'));
-  expect(routes.map(([method,url])=>method+' '+url).sort()).toEqual(['DELETE /api/mcp-servers/:id','GET /api/mcp-servers','PATCH /api/mcp-servers/:id','POST /api/mcp-servers','POST /api/mcp-servers/:id/test','PUT /api/mcp-servers/:id']);
+  expect(routes.map(([method,url])=>method+' '+url).sort()).toEqual(['DELETE /api/mcp-servers/:id','DELETE /api/mcp-servers/:id/oauth','GET /api/mcp-servers','GET /api/mcp-servers/imports','PATCH /api/mcp-servers/:id','POST /api/mcp-servers','POST /api/mcp-servers/:id/oauth/start','POST /api/mcp-servers/:id/test','POST /api/mcp-servers/imports','PUT /api/mcp-servers/:id']);
   expect(routes.every(([,,policy])=>policy==='deny')).toBe(true);
   // Every route registered here is classified (Control refuses to start otherwise).
   const registered:string[]=[];
@@ -106,7 +106,7 @@ describe('MCP server configuration routes',()=>{
   expect(result.tools.find((tool:{name:string})=>tool.name==='big').agentName).toBeNull();
   expect(result.tools.find((tool:{name:string})=>tool.name==='weird.name/with spaces').agentName).toBe('mcp__fixture__weird_name_with_spaces');
   const listed=(await call('GET','/api/mcp-servers','owner')).json().items[0];
-  expect(listed.status).toMatchObject({toolCount:6,serverToolCount:7,server:{name:'fixture-mcp'}});
+  expect(listed.status).toMatchObject({toolCount:7,serverToolCount:8,server:{name:'fixture-mcp'},resources:true,prompts:2});
   const broken=(await call('POST','/api/mcp-servers','owner',{name:'broken',transport:'stdio',command:'/nonexistent/mcp-server-binary'})).json();
   const failed=(await call('POST','/api/mcp-servers/'+broken.id+'/test','owner')).json();
   expect(failed.ok).toBe(false);expect(failed.error).toMatch(/ENOENT/);

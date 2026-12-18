@@ -19,6 +19,7 @@ import {agentVaultHandles} from './plugins/agent-vault/deps.ts';
 import {AgentVaultUpdateRequest} from '@agent-os/contracts/agent-vault-update';
 import {ProjectTodoFilter} from '@agent-os/contracts/project-todos';
 import type {ProjectService} from './projects.ts';
+import {serveExec,type NativeExecService} from './native-exec.ts';
 
 /*
  * Routes of the local owner CLI (`agentos`, scripts/agentos.ts): the TUI's home screen, chat and settings.
@@ -50,7 +51,7 @@ const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.st
 export interface CliRouteDeps {
  /** Generation mode: also accept the token another generation wrote to the file since this one started. */
  sharedToken?:boolean;
- agent:Pick<NativeAgentService,'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>;
+ agent:Pick<NativeAgentService,'sessionAdmin'|'sharedExport'|'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>;
  settings:Pick<AgentOSSettings,'entries'|'ownerSet'|'history'>;
  discord?:Pick<DiscordChannelService,'status'>|undefined;
  upgrade?:Pick<UpgradeService,'list'>|undefined;
@@ -62,6 +63,8 @@ export interface CliRouteDeps {
  controlPort:number;
  /** `agentos project` (scripts/agentos-cli/project.ts): the projects and their TODO boards, as the owner. */
  projects?:Pick<ProjectService,'list'|'todos'>|undefined;
+ /** `agentos exec` (native-exec.ts): one non-interactive run as the owner. */
+ exec?:NativeExecService|undefined;
 }
 
 /** Throws unless the request is the local owner CLI (see above). Exported for tests. */
@@ -110,9 +113,15 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
   };
  });
 
- app.get('/api/cli/sessions',async request=>{local(request);const {items}=await deps.agent.listSessions();return {items:items.filter(item=>item.parentSessionId===null)};});
+ app.get('/api/cli/sessions',async request=>{local(request);const {items}=await deps.agent.listSessions(z.object({archived:z.enum(['hide','only']).default('hide')}).parse(request.query??{}).archived);return {items:items.filter(item=>item.parentSessionId===null)};});
  app.post('/api/cli/sessions',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.createSession(request.body??{}));});
  app.get('/api/cli/sessions/:id',async request=>{local(request);return deps.agent.detail(Id.parse(request.params).id);});
+ // Session management (native-session-admin.ts): the CLI may import from any path the owner's account can read.
+ app.put('/api/cli/sessions/:id/pin',async request=>{local(request);return deps.agent.sessionAdmin.setPinned(Id.parse(request.params).id,request.body);});
+ app.put('/api/cli/sessions/:id/archive',async request=>{local(request);return deps.agent.sessionAdmin.setArchived(Id.parse(request.params).id,request.body);});
+ app.delete('/api/cli/sessions/:id',async request=>{local(request);const {confirm}=z.object({confirm:z.enum(['1','true']).optional()}).parse(request.query??{});return deps.agent.sessionAdmin.delete(Id.parse(request.params).id,{confirm:confirm!==undefined});});
+ app.post('/api/cli/sessions/import',async request=>{local(request);return deps.agent.sessionAdmin.importFrom(request.body,{anywhere:true});});
+ app.get('/api/cli/sessions/:id/export',async request=>{local(request);const {format}=z.object({format:z.enum(['md','html']).default('md')}).parse(request.query??{});const page=await deps.agent.sharedExport(Id.parse(request.params).id,format);return {body:page.body,filename:page.filename};});
  app.post('/api/cli/sessions/:id/messages',async(request,reply)=>{local(request);const body=Message.parse(request.body);return reply.code(202).send(await deps.agent.submit(Id.parse(request.params).id,body,{kind:'owner'}));});
  app.post('/api/cli/sessions/:id/resume',async(request,reply)=>{local(request);return reply.code(202).send(await deps.agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});
  app.post('/api/cli/side',async request=>{local(request);return deps.agent.sideCommand(request.body);});
@@ -125,6 +134,8 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  app.get('/api/cli/sessions/:id/queue',async request=>{local(request);return deps.agent.queue(Id.parse(request.params).id);});
  app.delete('/api/cli/sessions/:id/queue/:item',async request=>{local(request);const {id,item}=z.object({id:z.uuid(),item:z.string().min(1).max(80)}).parse(request.params);return deps.agent.cancelQueued(id,item);});
  app.delete('/api/cli/sessions/:id/queue',async request=>{local(request);return deps.agent.clearQueue(Id.parse(request.params).id);});
+ // `agentos exec` / `-p`: one instruction run to its end, the result as JSON or (stream:true) JSON Lines (native-exec.ts serveExec).
+ app.post('/api/cli/exec',async(request,reply)=>{local(request);if(!deps.exec)throw new AppError('service_unavailable','이 Control에는 exec 기능이 없습니다.',503);return serveExec(request,reply,deps.exec,{kind:'owner'});});
  app.post('/api/cli/runs/:id/cancel',async request=>{local(request);return deps.agent.cancel(Id.parse(request.params).id);});
  // The same replay-then-live stream as the web chat's /api/native-agent/sessions/:id/events (native-agent-routes.ts).
  app.get('/api/cli/sessions/:id/events',async(request,reply)=>{
