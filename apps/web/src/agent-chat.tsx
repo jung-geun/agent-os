@@ -26,7 +26,7 @@ import {RecordingBar,useRecorder} from './agent-chat-voice.tsx';
 import {useVoiceCall,VoiceCallBar,VoiceCallButton} from './voice-call.tsx';
 import {ComposerPlusMenu} from './composer-plus-menu.tsx';
 import {NextInputSuggestions} from './next-input-suggestions.tsx';
-import {PermissionModeChip} from './permission-mode-chip.tsx';
+import {modeEvents,PermissionModeChip} from './permission-mode-chip.tsx';
 import {resumableRunId} from './agent-chat-resume-model.ts';
 import {MessageBranchMenu,RewoundFold,useBranchTree,type BranchActions} from './agent-chat-branch.tsx';
 import {branchKey,foldRewound} from './agent-chat-branch-model.ts';
@@ -166,6 +166,9 @@ function AgentChat(){
   if(event.type==='run.question')void cache.invalidateQueries({queryKey:['native-agent','questions']});
   // The waiting messages changed (sent, started, ended, steered in, edited or reordered elsewhere): the queue above the composer is read again.
   if(queueEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','queue']});
+  // The permission mode may have changed with that run: `/mode` or `/preset` typed here or in a channel, a plan approved (exit_plan_mode),
+  // full access switched on or expired. The chip under the composer reads it again (before, it kept "자동" after `/mode full`).
+  if(modeEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','permission-mode']});
  },[cache]);
  const {history,session:loaded,live,error:loadError,reconnect,load:reload}=useNativeSession(sessionId,onEvent);
  // The sidebar entry when listed; otherwise the session from its snapshot (a sub-session opened before the list refreshed, or one whose main session is not listed).

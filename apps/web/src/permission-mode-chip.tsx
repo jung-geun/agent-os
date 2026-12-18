@@ -7,6 +7,9 @@ import {useWebDesktop} from './web-desktop-context.tsx';
 import {opening,placeAbove} from './agent-chat-status.tsx';
 import './permission-mode-chip.css';
 
+/** Conversation events after which the mode is read again: a run that ran `/mode` or `/preset`, approved a plan, or met full access. */
+export const modeEvents:ReadonlySet<string>=new Set(['run.started','run.finished','run.question','safety.taint_confirm']);
+
 /*
  * The tool permission mode of a conversation (packages/contracts/src/permission-mode.ts) as a small chip under the composer ("자동");
  * a click opens a popover: "권한 모드", the four modes with their description, a check on the one in use and the digit (1-4) that
@@ -81,7 +84,9 @@ export function PermissionModeChip({sessionId}:{sessionId:string|null}){
  const cache=useQueryClient(),desktop=useWebDesktop(),base=useId(),menu=useRef<HTMLDivElement>(null);
  const dialog=useRef<HTMLDialogElement>(null);
  const [saving,setSaving]=useState(false),[error,setError]=useState(''),[open,setOpen]=useState(false),[duration,setDuration]=useState<string>(defaultDuration),[now,setNow]=useState(()=>Date.now());
- const view=useQuery({queryKey:['native-agent','permission-mode',sessionId],queryFn:async()=>ModeView.parse(await api(sessionId?'/api/native-agent/sessions/'+sessionId+'/permission-mode':'/api/native-agent/permission-mode')),retry:false,refetchOnWindowFocus:false});
+ const view=useQuery({queryKey:['native-agent','permission-mode',sessionId],queryFn:async()=>ModeView.parse(await api(sessionId?'/api/native-agent/sessions/'+sessionId+'/permission-mode':'/api/native-agent/permission-mode')),retry:false,refetchOnWindowFocus:false,
+  // A change made elsewhere with no event in this window (another window, the full-access expiry, a channel conversation not open here).
+  refetchInterval:30_000});
  const current=view.data?.mode??null,info=current?permissionModeInfo[current]:null,until=view.data?.until;
  // What is left of 전체 권한, a minute at a time; once it ended the server says the conversation is back in auto.
  const timed=current==='full'&&typeof until==='string';

@@ -3,7 +3,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {describe,expect,it} from 'vitest';
-import {chipLabel,FullAccessConfirm,PermissionModeChip,PermissionModeMenu} from '../../apps/web/src/permission-mode-chip.tsx';
+import {chipLabel,FullAccessConfirm,modeEvents,PermissionModeChip,PermissionModeMenu} from '../../apps/web/src/permission-mode-chip.tsx';
 import {WebDesktopContext,type WebDesktopAPI} from '../../apps/web/src/web-desktop-context.tsx';
 
 /* The permission mode chip under the composer (apps/web/src/permission-mode-chip.tsx), rendered to markup. */
@@ -15,6 +15,22 @@ const chip=(sessionId:string|null,data?:{mode:string;own?:boolean;until?:string|
 const menu=(props:Partial<Parameters<typeof PermissionModeMenu>[0]>={})=>renderToStaticMarkup(createElement(PermissionModeMenu,{current:'auto',isDefault:false,onPick:()=>undefined,onOpenSettings:()=>undefined,...props}));
 
 describe('permission mode chip',()=>{
+ it('is read again after a run ends, so `/mode full` typed in the chat shows on the chip (it kept 자동 before)',async()=>{
+  // The chat invalidates ['native-agent','permission-mode'] on these events (agent-chat.tsx onEvent); the chip's query sits under it.
+  for(const type of ['run.started','run.finished','run.question','safety.taint_confirm'])expect(modeEvents.has(type),type).toBe(true);
+  expect(modeEvents.has('tool.start')).toBe(false);
+  const client=new QueryClient({defaultOptions:{queries:{retry:false}}}),id='33333333-3333-4333-8333-333333333333';
+  let mode='auto';
+  const read=()=>client.fetchQuery({queryKey:['native-agent','permission-mode',id],queryFn:async()=>({mode,own:true}),staleTime:Infinity});
+  expect((await read()).mode).toBe('auto');
+  mode='full';
+  expect((await read()).mode).toBe('auto');
+  await client.invalidateQueries({queryKey:['native-agent','permission-mode']});
+  expect((await read()).mode).toBe('full');
+  const source=await readFile(new URL('../../apps/web/src/agent-chat.tsx',import.meta.url),'utf8');
+  expect(source).toMatch(/modeEvents\.has\(event\.type\)\)void cache\.invalidateQueries\(\{queryKey:\['native-agent','permission-mode'\]\}\)/);
+ });
+
  it('shows the conversation\'s mode as a small chip that opens the popover, disabled until it is known',()=>{
   const html=chip('11111111-1111-4111-8111-111111111111',{mode:'auto',own:false});
   expect(html).toMatch(/<button[^>]*class="perm-mode-chip"[^>]*data-mode="auto"[^>]*popovertarget="[^"]+menu"[^>]*aria-haspopup="menu"/i);
