@@ -2,7 +2,7 @@
 .chat-branch{display:grid;gap:6px;min-width:0;margin:-4px 0 6px 44px}
 .chat-branch-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:24px}
 .chat-branch-menu-wrap{position:relative;display:inline-flex}
-.chat-branch-toggle{min-height:24px;padding:0 8px;border:1px solid transparent;border-radius:6px;background:transparent;color:#46596c;font-family:inherit;font-size:14px;line-height:1;cursor:pointer}
+.chat-branch-toggle{min-height:var(--control-h-sm);padding:0 8px;border:1px solid transparent;border-radius:var(--control-r);background:transparent;color:#46596c;font-family:inherit;font-size:13px;line-height:1;cursor:pointer}
 .chat-turn:hover .chat-branch-toggle,.chat-branch-toggle:focus-visible,.chat-branch-toggle[aria-expanded="true"]{border-color:#c9d8ea;background:#f7fafd}
 .chat-branch-toggle:disabled{opacity:.4;cursor:default}
 .chat-branch-menu{position:absolute;z-index:20;top:calc(100% + 4px);left:0;display:grid;min-width:180px;padding:4px;border:1px solid #c9d8ea;border-radius:8px;background:#fff;box-shadow:0 6px 18px rgba(20,40,70,.14)}

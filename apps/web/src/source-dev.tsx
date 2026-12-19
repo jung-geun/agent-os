@@ -3,6 +3,7 @@ import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {SourcePatchDetail,SourcePatchList,SourceRootView,SourceVerification,type SourcePatchView} from '@agent-os/contracts/source-dev';
 import {api} from './api.ts';
 import './source-dev.css';
+import {when} from './format.ts';
 
 export const sourcePatchesQuery=queryOptions({queryKey:['source-dev-patches'],queryFn:async()=>SourcePatchList.parse(await api('/api/source-dev/patches'))});
 const rootQuery=queryOptions({queryKey:['source-dev-root'],queryFn:async()=>SourceRootView.parse(await api('/api/source-dev/root'))});
@@ -10,7 +11,6 @@ const messageOf=(reason:unknown)=>reason instanceof Error?reason.message:'요청
 export const sourcePatchStateLabels:Record<SourcePatchView['state'],string>={pending:'검토 대기',approved:'적용 중',rejected:'거절됨',applied:'적용됨',failed:'적용 안 됨',rolled_back:'되돌림',rolling_back:'되돌리는 중',expired:'만료됨',uncertain:'결과 미확인 · 직접 확인 필요'};
 const liveLabels={matches_base:'현재 파일이 검토 기준과 같음',changed:'현재 파일이 바뀜 · 적용 시 거부',missing:'현재 파일 없음 · 적용 시 거부',exists:'같은 경로에 파일이 이미 있음 · 적용 시 거부',applied:'현재 파일이 적용 결과와 같음',unreadable:'안전하게 읽을 수 없음 (심볼릭 링크 등)'} as const;
 export const formatBytes=(bytes:number)=>bytes<1024?bytes+' B':bytes<1024*1024?(bytes/1024).toFixed(1)+' KiB':(bytes/1024/1024).toFixed(1)+' MiB';
-const time=(value:string|null)=>value?new Date(value).toLocaleString('ko-KR'):'—';
 
 function RootSection(){
  const cache=useQueryClient(),root=useQuery({...rootQuery,retry:false});
@@ -25,7 +25,7 @@ function RootSection(){
    <div><dt>등록된 경로</dt><dd><code>{data.root.display}</code></dd></div>
    <div><dt>상태</dt><dd>{data.root.valid?'AgentOS 저장소 확인됨':<span className="error">{data.root.problem}</span>}</dd></div>
    <div><dt>적용 후 검증</dt><dd>{data.root.verification.available?'tsc --noEmit 실행 가능':<span className="error">tsc 실행 불가 · {data.root.verification.reason}</span>}</dd></div>
-   <div><dt>등록 시각</dt><dd>{time(data.root.registeredAt)}</dd></div>
+   <div><dt>등록 시각</dt><dd>{when(data.root.registeredAt,{keepRaw:false})}</dd></div>
   </dl>:<p className="muted">등록된 소스 루트가 없어 소스 개발이 꺼져 있습니다. 메인 에이전트 연결에 <code>source:develop</code> 권한도 따로 승인해야 합니다.</p>}
   <form className="source-dev-form" onSubmit={register} autoComplete="off">
    <label>AgentOS 저장소 절대 경로<input required value={path} maxLength={1024} placeholder="/Users/me/code/agent-os" spellCheck={false} disabled={busy||data?.applying} onChange={event=>setPath(event.target.value)}/></label>
@@ -65,7 +65,7 @@ function PatchDetail({id,onChanged}:{id:string;onChanged:()=>void}){
  const blocked=patch.diffs.some(diff=>['changed','missing','exists','unreadable'].includes(diff.live));
  return <article className="source-dev-detail" aria-labelledby={'source-patch-'+patch.id}>
   <h3 id={'source-patch-'+patch.id}>패치 <code>{patch.confirm}</code> · {sourcePatchStateLabels[patch.state]}</h3>
-  <p className="muted">제안 · 메인 에이전트 <code>{patch.proposer.id}</code> · 작업 <code>{patch.run_id.slice(0,8)}</code> · 기준 스냅샷 <code>{patch.base_manifest_hash.slice(0,12)}</code> · 대상 <code>{patch.root}</code> · 만료 {time(patch.expires_at)}</p>
+  <p className="muted">제안 · 메인 에이전트 <code>{patch.proposer.id}</code> · 작업 <code>{patch.run_id.slice(0,8)}</code> · 기준 스냅샷 <code>{patch.base_manifest_hash.slice(0,12)}</code> · 대상 <code>{patch.root}</code> · 만료 {when(patch.expires_at,{keepRaw:false})}</p>
   {patch.summary&&<><h4>에이전트가 작성한 설명 (신뢰하지 않는 텍스트)</h4><p className="source-dev-summary">{patch.summary}</p></>}
   <table className="source-dev-files table-stack"><thead><tr><th scope="col">경로</th><th scope="col">작업</th><th scope="col">크기</th><th scope="col">줄 변경</th><th scope="col">현재 파일</th></tr></thead>
    <tbody>{patch.files.map(file=>{const live=patch.diffs.find(diff=>diff.path===file.path)?.live;return <tr key={file.path}><td className="cell-wide"><code>{file.path}</code></td><td className="nowrap" data-label="작업">{file.op==='create'?'새 파일':'수정'}</td><td className="nowrap" data-label="크기">{formatBytes(file.after_bytes)}</td><td className="nowrap" data-label="줄 변경">{file.lines_added===null?'계산 불가':'+'+file.lines_added+' / -'+file.lines_removed}</td><td data-label="현재 파일">{live?liveLabels[live]:'—'}</td></tr>;})}</tbody></table>
@@ -106,7 +106,7 @@ export function SourceDevSettings(){
    <h2 id="source-patches-heading">제안된 패치</h2>
    {patches.error?<p className="error" role="alert">패치 목록을 불러오지 못했습니다: {messageOf(patches.error)}</p>:!patches.data?<p role="status">확인 중…</p>:!patches.data.items.length?<p className="muted">아직 제안된 패치가 없습니다.</p>:
    <table className="source-dev-files table-stack"><thead><tr><th scope="col">상태</th><th scope="col">파일</th><th scope="col">크기</th><th scope="col">해시</th><th scope="col">제안 시각</th><th scope="col"><span className="visually-hidden">열기</span></th></tr></thead>
-    <tbody>{patches.data.items.map(patch=><tr key={patch.id} aria-selected={selected===patch.id}><td className="nowrap" data-label="상태">{sourcePatchStateLabels[patch.state]}</td><td className="nowrap" data-label="파일">{patch.files.length}개</td><td className="nowrap" data-label="크기">{formatBytes(patch.total_bytes)}</td><td className="nowrap" data-label="해시"><code>{patch.confirm}</code></td><td data-label="제안 시각">{time(patch.created_at)}</td><td><button type="button" className="secondary" onClick={()=>setSelected(selected===patch.id?null:patch.id)}>{selected===patch.id?'닫기':'검토'}</button></td></tr>)}</tbody></table>}
+    <tbody>{patches.data.items.map(patch=><tr key={patch.id} aria-selected={selected===patch.id}><td className="nowrap" data-label="상태">{sourcePatchStateLabels[patch.state]}</td><td className="nowrap" data-label="파일">{patch.files.length}개</td><td className="nowrap" data-label="크기">{formatBytes(patch.total_bytes)}</td><td className="nowrap" data-label="해시"><code>{patch.confirm}</code></td><td data-label="제안 시각">{when(patch.created_at,{keepRaw:false})}</td><td><button type="button" className="secondary" onClick={()=>setSelected(selected===patch.id?null:patch.id)}>{selected===patch.id?'닫기':'검토'}</button></td></tr>)}</tbody></table>}
   </section>
   {selected&&<PatchDetail key={selected} id={selected} onChanged={refresh}/>}
  </div>;

@@ -7,6 +7,7 @@ import {MacPopup,MacSegmented} from './mac-app/index.ts';
 import {ago} from './projects-model.ts';
 import {actorLabel,historyLine,todoCountsLabel,todoFilters,type TodoView} from './project-todos-model.ts';
 import './project-todos.css';
+import {errorText} from './format.ts';
 
 /*
  * Project TODOs in the web (apps/control/src/project-todos.ts, routes in projects-routes.ts): the board every conversation of a
@@ -17,7 +18,6 @@ import './project-todos.css';
  *  - ProjectTodoPanel: the chat side panel's 프로젝트 TODO tab of a project's conversation (or one of its sub-agents).
  */
 export const projectTodosKey=['projects','todos'] as const;
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 
 /** The board of one project in the 프로젝트 app. */
 export function ProjectTodoBoard({projects,projectId,onProject}:{projects:readonly ProjectSummary[];projectId:string|null;onProject:(id:string)=>void}){
@@ -40,7 +40,7 @@ export function ProjectTodoBoard({projects,projectId,onProject}:{projects:readon
   {notice&&<p role="status" className="projects-notice">{notice}</p>}
   {error&&<p role="alert" className="error">{error}</p>}
   {current.state!=='archived'&&<AddTodo projectId={current.id} onDone={text=>{setError('');setNotice(text);}} onError={text=>{setNotice('');setError(text);}}/>}
-  {list.error?<p role="alert" className="error">{message(list.error)}</p>:!list.data?<p role="status">불러오는 중…</p>
+  {list.error?<p role="alert" className="error">{errorText(list.error)}</p>:!list.data?<p role="status">불러오는 중…</p>
    :!list.data.items.length?<p className="empty">{view==='open'?'열린 TODO가 없습니다.':'해당하는 TODO가 없습니다.'}</p>
    :<ul className="project-todos-list" aria-label={current.name+' TODO 목록'}>{list.data.items.map(item=><TodoItem key={item.id} item={item} project={current} others={list.data.items}
      onNotice={text=>{setError('');setNotice(text);}} onError={text=>{setNotice('');setError(text);}}/>)}</ul>}
@@ -56,7 +56,7 @@ function AddTodo({projectId,onDone,onError}:{projectId:string;onDone:(text:strin
    const made=await api<{number:number}>('/api/projects/'+encodeURIComponent(projectId)+'/todos',{title:title.trim(),...detail.trim()?{detail}:{},priority});
    setTitle('');setDetail('');setPriority('normal');onDone('TODO #'+made.number+'을(를) 추가했습니다.');
    await cache.invalidateQueries({queryKey:['projects']});
-  }catch(error){onError(message(error));}finally{setBusy(false);}
+  }catch(error){onError(errorText(error));}finally{setBusy(false);}
  };
  return <form className="project-todos-add" onSubmit={event=>void submit(event)} aria-label="TODO 추가">
   <label htmlFor={base+'title'}>새 TODO<input id={base+'title'} value={title} maxLength={projectTodoLimits.titleMax} onChange={event=>setTitle(event.target.value)} placeholder="무엇을 해야 하나요?"/></label>
@@ -76,7 +76,7 @@ function TodoItem({item,project,others,onNotice,onError,compact=false}:{item:Pro
  const change=async(body:Record<string,unknown>,done:string)=>{
   setBusy(true);
   try{await api('/api/projects/'+encodeURIComponent(project.id)+'/todos/'+item.number,body);onNotice(done);setMode(null);setText('');await cache.invalidateQueries({queryKey:['projects']});}
-  catch(error){onError(message(error));}finally{setBusy(false);}
+  catch(error){onError(errorText(error));}finally{setBusy(false);}
  };
  // Whom it can go to: nobody, the orchestrator, the owner, or an agent conversation already on the board.
  const agents=new Map<string,string>();
@@ -114,7 +114,7 @@ function TodoItem({item,project,others,onNotice,onError,compact=false}:{item:Pro
 function TodoHistory({id,projectId,number}:{id:string;projectId:string;number:number}){
  const detail=useQuery({queryKey:[...projectTodosKey,projectId,'item',number],queryFn:async()=>ProjectTodoDetail.parse(await api('/api/projects/'+encodeURIComponent(projectId)+'/todos/'+number))});
  return <div id={id} className="project-todo-history">
-  {detail.error?<p role="alert" className="error">{message(detail.error)}</p>:!detail.data?<p role="status">불러오는 중…</p>
+  {detail.error?<p role="alert" className="error">{errorText(detail.error)}</p>:!detail.data?<p role="status">불러오는 중…</p>
    :<ol>{detail.data.history.map(entry=><li key={entry.id}><span className="muted">{ago(entry.at)}</span> {historyLine(entry)}</li>)}</ol>}
  </div>;
 }

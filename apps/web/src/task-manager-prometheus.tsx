@@ -36,12 +36,12 @@ export function CollectorPanel({compact=false}:{compact?:boolean}){
  const progress=data?.progress;
  const footer=<>Prometheus(LTS)와 node_exporter 공식 바이너리를 <code>&lt;home&gt;/runtime/prometheus</code>에 두고 127.0.0.1에서만 실행합니다. 설정 <code>metrics.prometheus.*</code>(보관 기간·용량·간격·메모리 목표·포트)는 설정 앱·CLI·채팅에서 바꿉니다.</>;
  return <MacGroup title="백그라운드 수집기 (Prometheus)" footer={compact?undefined:footer} className="tmp-panel">
-  {status.error&&<MacGroupItem><p className="tm-error" role="alert">수집기 상태를 읽지 못했습니다: {status.error.message}</p></MacGroupItem>}
+  {status.error&&<MacGroupItem><p className="tmp-error" role="alert">수집기 상태를 읽지 못했습니다: {status.error.message}</p></MacGroupItem>}
   <MacToggleRow label="수집기 켜기" description={data?.enabled?'켜져 있습니다. 끄면 프로세스를 멈추고 쌓인 데이터는 남기며, 작업 관리자는 실시간 표본만 보여 줍니다.':'켜면 약 115 MB를 백그라운드로 내려받고 메모리 약 50~100 MB를 씁니다. 작업 관리자의 그래프와 기록이 Prometheus로 바뀝니다.'} checked={Boolean(data?.enabled)} onChange={value=>void toggle(value)} disabled={busy||!data}/>
-  {error&&<MacGroupItem><p className="tm-error" role="alert">{error}</p></MacGroupItem>}
+  {error&&<MacGroupItem><p className="tmp-error" role="alert">{error}</p></MacGroupItem>}
   {data&&<>
    <MacValueRow label="상태"><span className="tmp-phase" data-phase={data.phase}>{phaseLabel[data.phase]}</span>{data.message?' · '+data.message:''}{progress?' · '+metricBytes(progress.receivedBytes)+(progress.totalBytes?' / '+metricBytes(progress.totalBytes):''):''}</MacValueRow>
-   {data.lastError&&<MacGroupItem><p className="tm-error" role="alert">{data.lastError}</p></MacGroupItem>}
+   {data.lastError&&<MacGroupItem><p className="tmp-error" role="alert">{data.lastError}</p></MacGroupItem>}
    {data.enabled&&data.processes.map(item=><MacValueRow key={item.kind} label={kindName[item.kind]+' '+item.version}>
     {item.running?<>실행 중 · PID {item.pid} · 메모리 {item.rssBytes===null?'—':(item.rssApproximate?'약 ':'')+metricBytes(item.rssBytes)} · 127.0.0.1:{item.port}</>:item.installed?'멈춤':'설치 안 됨'}
    </MacValueRow>)}

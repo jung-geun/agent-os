@@ -5,6 +5,7 @@ import type {AgentProfile,RunState} from '@agent-os/contracts';
 import {MacSourceList} from './mac-app/index.ts';
 import {DesktopIcon} from './desktop-icons.tsx';
 import './agents.css';
+import {when} from './format.ts';
 /** The 서브 에이전트 window's sidebar (mac-app source list): the sub-agent list and the routines, each its own route. */
 export function SubagentSidebar({current}:{current:'agents'|'routines'}){
  return <MacSourceList label="서브 에이전트 보기" selected={current} groups={[{id:'subagents',items:[
@@ -33,7 +34,7 @@ export function Payload({value,label='기술 세부 정보'}:{value:unknown;labe
 export function Output({value,empty='아직 결과가 없습니다.'}:{value:unknown;empty?:string}) {const text=readable(value);return text?<div className="agent-prose">{text}</div>:value?<Payload value={value} label="결과 세부 정보"/>:<Empty>{empty}</Empty>;}
 export function IdLink({id,to}:{id:string;to:string}) {return <Link to={to}><code>{id}</code></Link>;}
 export function RunTable({runs,empty='접수한 작업이 없습니다.'}:{runs:RunRecord[];empty?:string}) {return runs.length?<div className="table-scroll"><table className="table-stack"><thead><tr><th>작업 / 접수 순서</th><th>상태</th><th>에이전트 / 세션</th><th>입력</th></tr></thead><tbody>{runs.map(run=><tr key={run.id}><td className="cell-wide"><IdLink id={run.id} to={'/tasks/'+run.id}/><br/><small>FIFO #{run.accepted_seq} · {formatTime(run.created_at)}</small>{run.parent_run_id&&<small className="agent-block">하위 작업 · <Link to={'/tasks/'+run.parent_run_id}>부모 보기</Link></small>}</td><td className="nowrap" data-label="상태"><StatusBadge state={run.state}/></td><td data-label="에이전트 / 세션"><Link to={'/agents/'+run.agent_id}>{run.agent_name??run.agent_id}</Link><br/><Link to={'/agents/'+run.agent_id+'?session='+run.session_id}><small>원 세션 {run.session_id}</small></Link></td><td className="agent-preview" data-label="입력">{readable(run.input)||'입력 세부 정보는 작업에서 확인'}</td></tr>)}</tbody></table></div>:<Empty>{empty}</Empty>;}
-export function formatTime(value?:string|null) {if(!value)return '—';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('ko-KR');}
+export function formatTime(value?:string|null) {return when(value);}
 export function EventLog({events}:{events:EventRecord[]}) {return events.length?<ol className="agent-events">{[...events].sort((a,b)=>compareSeq(a.seq,b.seq)).map(event=><li key={event.seq}><div className="agent-inline"><code>#{event.seq}</code><strong>{event.type==='native.helper'?'부모 sandbox 내부 보조 작업':event.type}</strong><small>{formatTime(event.created_at??event.timestamp)}</small>{event.run_id&&<Link to={'/tasks/'+event.run_id}>작업</Link>}</div>{readable(event.payload)&&<div className="agent-prose">{readable(event.payload)}</div>}{event.type==='native.helper'&&<p className="muted">독립 Agent OS 에이전트가 아닙니다. 부모의 권한·환경·취소 범위를 공유합니다.</p>}<Payload value={event.payload}/></li>)}</ol>:<Empty>아직 기록된 이벤트가 없습니다.</Empty>;}
 function compareSeq(a:string|number,b:string|number) {const left=BigInt(a),right=BigInt(b);return left<right?-1:left>right?1:0;}
 

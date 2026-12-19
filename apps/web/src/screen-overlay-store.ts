@@ -138,8 +138,3 @@ export function registerEscapeStop(agentActive:()=>boolean):()=>void{
  return()=>{probes.delete(agentActive);if(probes.size===0)window.removeEventListener('keydown',onKey,true);};
 }
 
-/** Test hook: forget everything. */
-export function resetScreenOverlay():void{
- draws.clear();acts.clear();runs.clear();for(const timer of timers)clearTimeout(timer);timers.clear();
- pausedUntil=0;stopping=false;stopNote='';escAt=0;lastHuman=0;changed();
-}

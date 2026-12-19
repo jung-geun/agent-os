@@ -30,6 +30,8 @@ export const webApplications:readonly WebApplication[]=[
  * desktop definition (icon, path, window size, saved windows), the plugin decides whether the app's server side is on.
  */
 export const pluginBackedApps:Readonly<Partial<Record<WebAppId,string>>>={docker:'docker','agent-vault':'agent-vault'};
+/** The apps listed in the launcher, Dock and search (retired ones keep their routes but are not offered). */
+export const launcherApplications=webApplications.filter(app=>app.launcher);
 export const application=(id:WebAppId)=>webApplications.find(app=>app.id===id)!;
 export function applicationForPath(path:string):WebAppId|null{
  const pathname=path.split('?')[0]!;

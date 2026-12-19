@@ -33,9 +33,9 @@
 .web-desktop[data-shell="mobile"] .desktop-account-trigger {position:relative}
 .web-desktop[data-shell="mobile"] .desktop-account-popover[popover] {inset:calc(var(--desktop-topbar-height) + 6px) max(8px,env(safe-area-inset-right,0px)) auto auto;width:min(440px,calc(100vw - 16px));max-width:none;max-height:calc(100dvh - var(--desktop-topbar-height) - var(--desktop-taskbar-height) - 12px);padding:16px}
 .web-desktop[data-shell="mobile"] .desktop-account-popover:focus-visible {outline:none}
-.desktop-account-popover .desktop-account-notifications {margin:14px 0 0;padding:14px 0 2px;border-top:1px solid #d7e0e9;font-size:13px;line-height:1.55}
+.desktop-account-popover .desktop-account-notifications {margin:14px 0 0;padding:14px 0 2px;border-top:1px solid #d7e0e9;border-top:1px solid light-dark(#d7e0e9,#353b41);font-size:13px;line-height:1.55}
 .desktop-account-popover .desktop-account-notifications .notification-group:last-child {padding-bottom:4px}
-.desktop-account-popover .desktop-account-notifications+.desktop-account-session {padding-top:14px;border-top:1px solid #d7e0e9}
+.desktop-account-popover .desktop-account-notifications+.desktop-account-session {padding-top:14px;border-top:1px solid #d7e0e9;border-top:1px solid light-dark(#d7e0e9,#353b41)}
 
 /* Launcher: the open apps (switch, close) above every app. */
 .dos-open-apps {margin:0 0 14px;padding:0 0 12px;border-bottom:1px solid #d4dfe9;border-bottom:1px solid light-dark(#d4dfe9,#353c42)}

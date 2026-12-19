@@ -59,8 +59,12 @@ describe('Discord question choices for runs started elsewhere',()=>{
   // The conversation belongs to the channel: it was started by a message there.
   discord.message('안녕');
   await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('받음: 안녕')),'first answer');
+  // The answer is posted a moment before its run ends; a web message sent in between would join that run ("진행 중인 작업에 추가").
+  // whenIdle waits only for background jobs, so wait for the run itself.
+  let session:Awaited<ReturnType<typeof agent.listSessions>>['items'][number]|undefined;
+  await until(async()=>{session=(await agent.listSessions()).items.find(item=>item.channel==='discord');return !!session&&session.lastState!=='running'&&session.lastState!=='queued';},'first run ended');
   await agent.whenIdle();
-  return (await agent.listSessions()).items.find(item=>item.channel==='discord')!;
+  return session!;
  };
  const title=(message:{body:Record<string,unknown>})=>(message.body.embeds as {title?:string}[]|undefined)?.[0]?.title??'';
  const forms=()=>[...discord.messages.entries()].filter(([,message])=>Array.isArray(message.body.components)&&(message.body.components as unknown[]).length>0&&title(message).startsWith('❓'));
@@ -78,7 +82,11 @@ describe('Discord question choices for runs started elsewhere',()=>{
   const [id,message]=formsFor(pick.question)[0]!;
   // The channel shows the web message and follows its run (native-channel-mirror.ts), so the card comes below that run's answer
   // and needs no "ended on a question" notice.
-  expect(discord.in(CHANNEL).some(item=>item.content.startsWith('🌐 웹에서 소유자: 질문해줘 (웹에서)'))).toBe(true);
+  // The mirror line and the card are posted by different paths: the line may land a moment after the card appears. Its place in the
+  // channel is what matters: above the card, so the card still reads below the web message that started the run.
+  await until(()=>discord.in(CHANNEL).some(item=>item.content.startsWith('🌐 웹에서 소유자: 질문해줘 (웹에서)')),'mirror line');
+  const ids=[...discord.messages.keys()],lineId=[...discord.messages.entries()].find(([,item])=>item.content.startsWith('🌐 웹에서 소유자: 질문해줘 (웹에서)'))![0];
+  expect(ids.indexOf(lineId)).toBeLessThan(ids.indexOf(id));
   expect(discord.in(CHANNEL).some(item=>item.content.includes('이 대화의 작업(웹·자동화·이어서 진행 등)이 질문으로 끝났습니다'))).toBe(false);
   const buttons=componentsOf(message);
   expect(buttons.map(button=>button.label??button.emoji?.name)).toEqual(['1️⃣','2️⃣','직접 입력']);

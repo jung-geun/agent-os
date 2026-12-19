@@ -10,6 +10,7 @@ import {useWebDesktop} from './web-desktop-context.tsx';
 import {ProjectTodoBoard} from './project-todos.tsx';
 import {ago,checkChoices,checkLabel,costLabel,intervalLabel,outcomeLabel,runLabel,stateLabel,statusLine,tokensLabel,usd} from './projects-model.ts';
 import './projects.css';
+import {errorText} from './format.ts';
 
 /*
  * 프로젝트 (docs/orchestrators.md §6.4, step O1): the projects with their state, latest activity and cost (API-equivalent, shown only:
@@ -26,7 +27,6 @@ import './projects.css';
  * says how many items are open and its "TODO" button opens that project's board.
  */
 export const projectsKey=['projects'] as const;
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 const forumProblems={denied:'봇에 채널 관리 권한이 없어 작업 포럼 없음',unsupported:'커뮤니티 서버가 아니라 작업 포럼 없음',deleted:'작업 포럼이 삭제됨'} as const;
 /** The Discord place of a project as one line: its channel, and its task forum or why there is none. */
 export function discordLine(item:Pick<ProjectSummary,'discord'>):string{
@@ -56,10 +56,10 @@ export function ProjectsPage(){
   {data&&filter!=='todo'&&<p className="projects-settings muted">{data.settings.enabled?'새 일 받는 중':'꺼짐 (projects.enabled)'} · 작업자 최대 {data.settings.maxWorkers}개 · 오케스트레이터 {data.settings.tier} 등급 · 메인 대화 {data.settings.mainTier==='heavy'?'heavy 등급':'기본 모델'} · 정기 점검 {data.settings.checkMinutes>0?intervalLabel(data.settings.checkMinutes)+'마다':'꺼짐'}{data.settings.costAlertUsd>0?' · 하루 '+usd(data.settings.costAlertUsd)+' 넘으면 알림':''}</p>}
   {notice&&<p role="status" className="projects-notice">{notice}</p>}
   {error&&<p role="alert" className="error">{error}</p>}
-  {filter==='todo'?(data?<ProjectTodoBoard projects={data.items} projectId={todoProject} onProject={setTodoProject}/>:list.error?<p role="alert" className="error">{message(list.error)}</p>:<p role="status">불러오는 중…</p>)
+  {filter==='todo'?(data?<ProjectTodoBoard projects={data.items} projectId={todoProject} onProject={setTodoProject}/>:list.error?<p role="alert" className="error">{errorText(list.error)}</p>:<p role="status">불러오는 중…</p>)
   :<>
   {creating&&<CreateForm onDone={name=>{setCreating(false);setError('');setNotice('프로젝트 "'+name+'"를 만들었습니다.');}} onError={value=>{setNotice('');setError(value);}}/>}
-  {list.error?<p role="alert" className="error">{message(list.error)}</p>:!data?<p role="status">불러오는 중…</p>
+  {list.error?<p role="alert" className="error">{errorText(list.error)}</p>:!data?<p role="status">불러오는 중…</p>
    :!data.items.length?<p className="empty">아직 프로젝트가 없습니다. 오래 이어질 일을 "새 프로젝트"로 만들거나 메인 대화에서 에이전트에게 만들어 달라고 하세요.</p>
    :!shown.length&&!archived.length?<MacEmptyState icon="projects" title={needle?'"'+search.trim()+'"와 맞는 프로젝트가 없습니다':filterLabels[filter]+' 프로젝트가 없습니다'}>{needle?'검색어를 바꾸거나 지워 보세요.':'왼쪽에서 다른 보기를 고르세요.'}</MacEmptyState>
    :<>
@@ -76,7 +76,7 @@ function ProjectCard({item,onNotice,onError,onTodos}:{item:ProjectSummary;onNoti
  const change=async(state:'active'|'paused'|'archived',done:string)=>{
   setBusy(true);
   try{await api('/api/projects/'+item.id+'/state',{state});onNotice(done);await cache.invalidateQueries({queryKey:projectsKey});}
-  catch(error){onError(message(error));}finally{setBusy(false);}
+  catch(error){onError(errorText(error));}finally{setBusy(false);}
  };
  const status=statusLine(item.statusMd);
  return <li className={'projects-card is-'+item.state+(details?' is-expanded':'')} aria-labelledby={title}>
@@ -113,7 +113,7 @@ function DiscordLink({item,onNotice,onError}:{item:ProjectSummary;onNotice:(text
  const send=async(value:string)=>{
   setBusy(true);
   try{const result=await api<{message:string}>('/api/projects/'+item.id+'/discord',{channel:value});onNotice(result.message);setChannel('');await cache.invalidateQueries({queryKey:projectsKey});}
-  catch(error){onError(message(error));}finally{setBusy(false);}
+  catch(error){onError(errorText(error));}finally{setBusy(false);}
  };
  return <details className="projects-discord">
   <summary>Discord 채널 {item.discord?'바꾸기':'연결'}</summary>
@@ -136,7 +136,7 @@ function CreateForm({onDone,onError}:{onDone:(name:string)=>void;onError:(text:s
    const made=await api<{discordError?:string}>('/api/projects',{name:name.trim(),workDir:workDir.trim(),...slug.trim()?{slug:slug.trim()}:{},...charter.trim()?{charter}:{},...discord.trim()?{discordChannel:discord.trim()}:{}});
    await cache.invalidateQueries({queryKey:projectsKey});onDone(name.trim());
    if(made?.discordError)onError('프로젝트는 만들었지만 Discord 채널은 연결하지 못했습니다: '+made.discordError);
-  }catch(error){onError(message(error));}finally{setBusy(false);}
+  }catch(error){onError(errorText(error));}finally{setBusy(false);}
  };
  return <form className="projects-create" onSubmit={event=>void submit(event)} aria-label="새 프로젝트">
   <div className="projects-create-grid">
@@ -163,14 +163,14 @@ export function ProjectDetails({id,item,onNotice,onError}:{id:string;item:Projec
  const setCheck=async(minutes:number|null)=>{
   setBusy(true);
   try{await api('/api/projects/'+item.id+'/check',{minutes});onNotice('"'+item.name+'"의 정기 점검을 '+(minutes===null?'기본값':minutes===0?'끄기':intervalLabel(minutes)+'마다')+'로 바꿨습니다.');await cache.invalidateQueries({queryKey:projectsKey});}
-  catch(error){onError(message(error));}finally{setBusy(false);}
+  catch(error){onError(errorText(error));}finally{setBusy(false);}
  };
  const reportRoute=detail.data?.project.reportRoute??item.reportRoute??null;
  // A route other than the DM is checked on Discord (or Telegram/Slack) by the server before it is kept; null: the managers' DM again.
  const setReportRoute=async(route:string|null)=>{
   setBusy(true);
   try{const saved=await api('/api/projects/'+item.id+'/report-route',{route}) as {project?:{reportRoute?:{label:string}|null}};onNotice('"'+item.name+'"의 보고 경로를 '+(saved.project?.reportRoute?.label??'관리자 DM (기본)')+'(으)로 바꿨습니다.');setRouteDraft(null);await cache.invalidateQueries({queryKey:projectsKey});}
-  catch(error){onError(message(error));}finally{setBusy(false);}
+  catch(error){onError(errorText(error));}finally{setBusy(false);}
  };
  const windows=[{key:'today',label:'오늘',usd:cost.todayUsd,key2:cost.apiKey.todayUsd,tokens:cost.todayTokens},{key:'month',label:'이번 달',usd:cost.monthUsd,key2:cost.apiKey.monthUsd,tokens:cost.monthTokens},{key:'total',label:'누계',usd:cost.totalUsd,key2:cost.apiKey.totalUsd,tokens:cost.tokens}];
  const windowColumns:MacColumn<typeof windows[number]>[]=[
@@ -190,7 +190,7 @@ export function ProjectDetails({id,item,onNotice,onError}:{id:string;item:Projec
   <h3>비용</h3>
   <p className="muted projects-details-note">구독 사용분은 API 가격으로 환산한 금액, API 키 사용분은 실제 청구 금액입니다. 표시만 하며 비용 때문에 실행을 멈추지 않습니다.{cost.since?' 누계는 '+new Date(cost.since).toLocaleDateString('ko-KR')+'부터.':''}</p>
   <MacTable caption="기간별 비용" columns={windowColumns} rows={windows} rowKey={row=>row.key}/>
-  {detail.error?<p role="alert" className="error">{message(detail.error)}</p>:!usage?<p role="status">내역을 불러오는 중…</p>:<>
+  {detail.error?<p role="alert" className="error">{errorText(detail.error)}</p>:!usage?<p role="status">내역을 불러오는 중…</p>:<>
    <h3>모델별</h3>
    <MacTable caption="모델별 비용" columns={lineColumns('모델')} rows={usage.models} rowKey={row=>row.key} empty={<p className="muted">아직 모델 사용 기록이 없습니다.</p>}/>
    <h3>대화별 (오케스트레이터·작업자)</h3>

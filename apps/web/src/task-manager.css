@@ -12,19 +12,6 @@
 .tm-name-cell{display:inline-flex;align-items:center;gap:2px;max-width:100%;vertical-align:middle}
 .mac-table td.tm-name{max-width:340px;overflow:hidden;text-overflow:ellipsis}
 [data-color-scheme="dark"] .tm{--tm-green:#6fd1a0;--tm-amber:#f0b84a}
-/* Dark: the shared chart styles (metric-charts.css, also used by the menu bar and the resource widget) are light only; inside the task manager they follow the tokens. */
-[data-color-scheme="dark"] .tm .metric-graph{background:var(--surface-2)}
-[data-color-scheme="dark"] .tm .metric-graph-grid{stroke:var(--border)}
-[data-color-scheme="dark"] .tm .metric-graph-axis{stroke:var(--border-strong)}
-[data-color-scheme="dark"] .tm :is(.metric-graph-scale,.metric-readout){color:var(--muted)}
-[data-color-scheme="dark"] .tm .metric-ring-track{stroke:var(--border)}
-/* Dark: the history chart (metrics-history.css, owned with the Prometheus work) hard-codes a light plot and legend; inside the
-   task manager they follow the tokens. The same rules sit in usage-stats.css for the usage app, which embeds the same chart. */
-[data-color-scheme="dark"] .tm .mh-legend{color:var(--text)}
-[data-color-scheme="dark"] .tm .mh-plot svg{background:var(--surface-2);border-bottom-color:var(--border-strong)}
-[data-color-scheme="dark"] .tm .mh-grid{stroke:var(--border)}
-[data-color-scheme="dark"] .tm :is(.mh-scale,.mh-hover){background:color-mix(in srgb,var(--surface-2) 85%,transparent)}
-[data-color-scheme="dark"] .tm .metric-ring text{fill:var(--text-strong)}
 .tm-process-name{min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis}
 .window-page button.tm-disclosure{min-height:0;width:18px;padding:0;border:0;background:transparent;color:inherit;font-size:11px;line-height:1}
 .tm-disclosure-space{display:inline-block;width:18px;flex:none}

@@ -3,6 +3,7 @@ import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {McpApprovalList,McpApprovalView,type McpApprovalDecision} from '@agent-os/contracts/mcp-servers';
 import {api} from './api.ts';
 import './mcp-servers.css';
+import {errorText} from './format.ts';
 
 /*
  * Pending approvals of MCP tool calls (apps/control/src/mcp-approvals.ts): a card per call with the server, the tool, the arguments
@@ -11,7 +12,6 @@ import './mcp-servers.css';
  */
 export const mcpApprovalsKey=['mcp-approvals'] as const;
 export const mcpApprovalsQuery={queryKey:mcpApprovalsKey,queryFn:async()=>McpApprovalList.parse(await api('/api/mcp/approvals')),refetchInterval:5_000,retry:false};
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 const statusText:Record<McpApprovalView['status'],string>={pending:'대기 중',approved:'승인됨',denied:'거부됨',expired:'만료됨',cancelled:'취소됨'};
 const originText=(origin:McpApprovalView['origin'])=>origin.kind==='owner'?'웹 콘솔':origin.kind==='unknown'?'알 수 없음':origin.kind+(origin.userId?' 사용자 '+origin.userId:'');
 
@@ -38,7 +38,7 @@ function ApprovalCard({item}:{item:McpApprovalView}){
    <button type="button" className="secondary" disabled={busy} title="이 대화(세션)가 끝날 때까지 같은 서버의 같은 도구는 묻지 않고 실행합니다" onClick={()=>decide.mutate('approve-always-this-tool')}>이 세션 동안 승인</button>
    <button type="button" className="secondary" disabled={busy} onClick={()=>decide.mutate('deny')}>거부</button>
   </div>
-  {decide.error&&<p className="mcp-notice is-error" role="alert">{message(decide.error)}</p>}
+  {decide.error&&<p className="mcp-notice is-error" role="alert">{errorText(decide.error)}</p>}
  </article>;
 }
 
@@ -49,7 +49,7 @@ export function McpApprovalCards({quiet=false,showRecent=false}:{quiet?:boolean;
  if(quiet&&!items.length&&!recent.length)return null;
  return <section className="notification-group mcp-approvals" aria-labelledby="mcp-approvals-heading">
   <h3 id="mcp-approvals-heading">MCP 도구 승인 대기 · {items.length}건</h3>
-  {query.error&&!query.data&&<p className="mcp-notice is-error" role="alert">승인 대기 목록을 읽지 못했습니다. {message(query.error)}</p>}
+  {query.error&&!query.data&&<p className="mcp-notice is-error" role="alert">승인 대기 목록을 읽지 못했습니다. {errorText(query.error)}</p>}
   {items.map(item=><ApprovalCard key={item.id} item={item}/>)}
   {!items.length&&!query.error&&<p className="notification-empty">승인을 기다리는 MCP 도구 호출이 없습니다.</p>}
   {recent.length>0&&<details><summary>최근 처리 {recent.length}건</summary><ul className="mcp-approval-recent">{recent.map(item=><li key={item.id}><code>{item.server}/{item.tool}</code> · {statusText[item.status]}{item.decision?.reason?' · '+item.decision.reason:''}</li>)}</ul></details>}

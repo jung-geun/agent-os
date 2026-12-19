@@ -1,8 +1,9 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
-import {api,ApiError} from './api.ts';
+import {api,ApiError,noAutoRetry} from './api.ts';
 import {Link,useSearchParams} from 'react-router';
 import './external-agents.css';
+import {errorText} from './format.ts';
 
 /*
  * "직접 주소 연결 (구형)": remote agents registered by Gateway/API URL + token (external-agents.ts). They stay readable and usable
@@ -31,10 +32,8 @@ const liveLabel:Record<LiveView['state'],string>={off:'꺼짐',connecting:'연�
 const root='/api/external-agents';
 const connectionKey=['external-agents'];
 const healthLabel:Record<Connection['health'],string>={unchecked:'미점검',ready:'연결 확인됨',degraded:'일부 기능 사용 불가',unavailable:'연결 불가',disconnected:'연결 해제됨'};
-const messageOf=(reason:unknown)=>reason instanceof Error?reason.message:'요청을 처리하지 못했습니다.';
 const dateLabel=(value:string|number|null|undefined)=>typeof value==='number'?'원본 시각: '+value:value?(Number.isNaN(Date.parse(value))?value:new Date(value).toLocaleString('ko-KR')):'확인 이력 없음';
 const pathOf=(id:string)=>root+'/'+encodeURIComponent(id);
-const queryOptions={retry:false as const,refetchOnWindowFocus:false as const,refetchOnReconnect:false as const};
 const outboundRequests=new Map<string,Promise<unknown>>();
 async function externalRequest<T>(id:string,request:()=>Promise<T>,isActive:()=>boolean=()=>true) {
  const previous=outboundRequests.get(id)??Promise.resolve();
@@ -58,7 +57,7 @@ function ConnectionForm({connection,onClose,onSaved}:{connection?:Connection;onC
   const body={name:name.trim(),type,endpoint:endpoint.trim(),allowInsecureLan,...(token?{token}:{})};
   setToken('');
   try{const saved=await api<Connection>(connection?pathOf(connection.id):root,body,connection?'PUT':'POST');await cache.invalidateQueries({queryKey:connectionKey});onSaved(saved);onClose();}
-  catch(reason){setError(messageOf(reason));}
+  catch(reason){setError(errorText(reason));}
   finally{lock.current=false;setBusy(false);}
  }
  return <form className="external-form" onSubmit={submit} autoComplete="off">
@@ -89,14 +88,14 @@ function SafeMonitor({monitor}:{monitor:Connection['monitor']}) {
 function RunObservation({connection,receipt,onRefreshHistory}:{connection:Connection;receipt:Receipt;onRefreshHistory:()=>void}) {
  const cache=useQueryClient();
  const [observing,setObserving]=useState(true);
- const run=useQuery({queryKey:['external-agent-run',connection.id,connection.type,connection.endpoint,receipt.runId],queryFn:({signal})=>externalRequest(connection.id,()=>api<RunStatus>(pathOf(connection.id)+'/runs/'+encodeURIComponent(receipt.runId)),()=>!signal.aborted),...queryOptions,enabled:connection.type==='hermes'&&connection.enabled&&observing,refetchInterval:query=>query.state.error||!query.state.data||['completed','failed','cancelled','interrupted'].includes(query.state.data.status)?false:10000});
+ const run=useQuery({queryKey:['external-agent-run',connection.id,connection.type,connection.endpoint,receipt.runId],queryFn:({signal})=>externalRequest(connection.id,()=>api<RunStatus>(pathOf(connection.id)+'/runs/'+encodeURIComponent(receipt.runId)),()=>!signal.aborted),...noAutoRetry,enabled:connection.type==='hermes'&&connection.enabled&&observing,refetchInterval:query=>query.state.error||!query.state.data||['completed','failed','cancelled','interrupted'].includes(query.state.data.status)?false:10000});
  useEffect(()=>{if(run.error)void cache.invalidateQueries({queryKey:connectionKey});},[run.error,cache]);
  // Hermes has no session event stream: every observed run status (10 s while active, then terminal) re-reads the bounded session history.
  const refreshHistory=useRef(onRefreshHistory);refreshHistory.current=onRefreshHistory;
  useEffect(()=>{if(connection.type==='hermes'&&run.dataUpdatedAt)refreshHistory.current();},[run.dataUpdatedAt,connection.type]);
  const status=run.data?.status??receipt.status;
  return <div className="external-receipt"><p role="status"><strong>외부 서버가 입력을 수락했습니다.</strong> 수락은 실행 완료나 추론 성공을 뜻하지 않습니다.</p><p>실행 ID <code>{receipt.runId}</code> · 관측 상태 <strong>{status}</strong></p>
-  {connection.type==='hermes'?<><p className="muted">Hermes /runs 상태를 10초마다 읽고, 상태를 읽을 때마다 세션 기록도 다시 읽습니다. 오류나 종료 상태에서는 자동 조회를 멈춥니다. 실행 요청을 다시 보내지 않습니다.</p>{run.error&&<p role="alert" className="error">실행 상태 조회 실패: {messageOf(run.error)} · 마지막 관측 상태입니다.</p>}<div className="external-actions"><button type="button" className="secondary" disabled={!connection.enabled||run.isFetching} onClick={()=>void run.refetch()}>실행 상태 다시 조회</button><button type="button" className="secondary" disabled={!connection.enabled} onClick={()=>setObserving(value=>!value)}>{observing?'실행 자동 조회 중지':'실행 자동 조회 시작'}</button></div></>:<p className="muted">실시간 보기가 연결되어 있으면 응답이 위 대화에 자동으로 표시됩니다. 실시간 보기를 쓸 수 없으면 대화 이력을 직접 새로 조회해 완료를 확인하세요.</p>}
+  {connection.type==='hermes'?<><p className="muted">Hermes /runs 상태를 10초마다 읽고, 상태를 읽을 때마다 세션 기록도 다시 읽습니다. 오류나 종료 상태에서는 자동 조회를 멈춥니다. 실행 요청을 다시 보내지 않습니다.</p>{run.error&&<p role="alert" className="error">실행 상태 조회 실패: {errorText(run.error)} · 마지막 관측 상태입니다.</p>}<div className="external-actions"><button type="button" className="secondary" disabled={!connection.enabled||run.isFetching} onClick={()=>void run.refetch()}>실행 상태 다시 조회</button><button type="button" className="secondary" disabled={!connection.enabled} onClick={()=>setObserving(value=>!value)}>{observing?'실행 자동 조회 중지':'실행 자동 조회 시작'}</button></div></>:<p className="muted">실시간 보기가 연결되어 있으면 응답이 위 대화에 자동으로 표시됩니다. 실시간 보기를 쓸 수 없으면 대화 이력을 직접 새로 조회해 완료를 확인하세요.</p>}
   <button type="button" className="secondary" disabled={!connection.enabled||!connection.capabilities.history} onClick={onRefreshHistory}>현재 선택한 세션 이력 새로 조회</button>
  </div>;
 }
@@ -113,8 +112,8 @@ function SessionBrowser({connection,open,requestedSession}:{connection:Connectio
  useEffect(()=>{setSelected(null);setDraft('');setOffset(0);},[target]);
  useEffect(()=>{setSelected(null);setDraft('');setOffset(0);},[requestedSession]);
  const available=open&&connection.enabled;
- const sessions=useQuery({queryKey:['external-agent-sessions',connection.id,target,offset],queryFn:({signal})=>externalRequest(connection.id,()=>api<SessionList>(pathOf(connection.id)+'/sessions?limit=50&offset='+offset),()=>!signal.aborted),...queryOptions,enabled:available&&connection.capabilities.sessions});
- const history=useQuery({queryKey:['external-agent-history',connection.id,target,selected?.key,selected?.id],queryFn:({signal})=>externalRequest(connection.id,()=>api<History>(pathOf(connection.id)+'/sessions/history?session='+encodeURIComponent(selected!.key)+'&limit=100'+(connection.type==='openclaw'?'&sessionId='+encodeURIComponent(selected!.id):'')),()=>!signal.aborted),...queryOptions,enabled:available&&selected?.target===target&&connection.capabilities.history});
+ const sessions=useQuery({queryKey:['external-agent-sessions',connection.id,target,offset],queryFn:({signal})=>externalRequest(connection.id,()=>api<SessionList>(pathOf(connection.id)+'/sessions?limit=50&offset='+offset),()=>!signal.aborted),...noAutoRetry,enabled:available&&connection.capabilities.sessions});
+ const history=useQuery({queryKey:['external-agent-history',connection.id,target,selected?.key,selected?.id],queryFn:({signal})=>externalRequest(connection.id,()=>api<History>(pathOf(connection.id)+'/sessions/history?session='+encodeURIComponent(selected!.key)+'&limit=100'+(connection.type==='openclaw'?'&sessionId='+encodeURIComponent(selected!.id):'')),()=>!signal.aborted),...noAutoRetry,enabled:available&&selected?.target===target&&connection.capabilities.history});
  useEffect(()=>{if(sessions.error||history.error)void cache.invalidateQueries({queryKey:connectionKey});},[sessions.error,history.error,cache]);
  useEffect(()=>{
   if(!requestedSession||selected||!open)return;
@@ -148,7 +147,7 @@ function SessionBrowser({connection,open,requestedSession}:{connection:Connectio
    const created=await externalRequest(connection.id,()=>api<CreatedSession>(pathOf(connection.id)+'/sessions',{idempotencyKey:crypto.randomUUID(),...title?{title}:{}}),()=>mounted.current);
    setNewTitle('');setCreateNotice('새 세션을 만들었습니다. 모델 입력은 보내지 않았습니다.');setOffset(0);await cache.invalidateQueries({queryKey:['external-agent-sessions',connection.id]});
    setSelected({id:created.id,key:created.key,title:title||created.key,source:null,status:null,updatedAt:null,canMessage:connection.capabilities.message,target});setDraft('');
-  }catch(reason){setCreateNotice((reason instanceof ApiError&&reason.status>=400&&reason.status<500?'세션을 만들지 못했습니다: ':'생성 여부를 확인하지 못했습니다. 세션 목록을 새로 조회해 확인한 뒤에만 다시 만드세요: ')+messageOf(reason));void cache.invalidateQueries({queryKey:connectionKey});}
+  }catch(reason){setCreateNotice((reason instanceof ApiError&&reason.status>=400&&reason.status<500?'세션을 만들지 못했습니다: ':'생성 여부를 확인하지 못했습니다. 세션 목록을 새로 조회해 확인한 뒤에만 다시 만드세요: ')+errorText(reason));void cache.invalidateQueries({queryKey:connectionKey});}
   finally{setCreating(false);}
  }
  async function send(pending:Submission) {
@@ -158,7 +157,7 @@ function SessionBrowser({connection,open,requestedSession}:{connection:Connectio
    setSubmission({...pending,state:'accepted',receipt});setDraft('');
   }catch(reason){
    const rejected=pending.state!=='uncertain'&&reason instanceof ApiError&&reason.status>=400&&reason.status<500;
-   setSubmission(rejected?null:{...pending,state:'uncertain'});setError(messageOf(reason));void cache.invalidateQueries({queryKey:connectionKey});
+   setSubmission(rejected?null:{...pending,state:'uncertain'});setError(errorText(reason));void cache.invalidateQueries({queryKey:connectionKey});
   }
   finally{sending.current=false;}
  }
@@ -174,7 +173,7 @@ function SessionBrowser({connection,open,requestedSession}:{connection:Connectio
  return <div className="external-sessions">
   {!connection.enabled?<p className="muted">연결 후 기존 세션과 대화 이력을 조회할 수 있습니다. 연결 해제는 원격 작업 중지가 아닙니다.</p>:!connection.capabilities.sessions?<p className="muted">이 서버는 세션 목록 기능을 제공하지 않습니다. 새 세션을 자동 생성하지 않습니다.</p>:<div className="external-session-column">
    <div className="external-section-heading"><h3>기존 세션</h3><button type="button" className="secondary" disabled={sessions.isFetching} onClick={()=>void sessions.refetch()}>세션 목록 새로 조회</button></div>
-   {sessions.error&&<p className="error" role="alert">세션 조회 실패: {messageOf(sessions.error)} {sessions.data&&'아래 목록은 마지막 조회 결과입니다.'}</p>}
+   {sessions.error&&<p className="error" role="alert">세션 조회 실패: {errorText(sessions.error)} {sessions.data&&'아래 목록은 마지막 조회 결과입니다.'}</p>}
    {sessions.isPending?<p role="status">세션 조회 중…</p>:sessions.data&&!sessions.data.items.length?<p className="muted">이 범위에 조회 가능한 기존 세션이 없습니다.</p>:<ul className="external-session-list">{sessions.data?.items.map(session=><li key={session.key+':'+session.id}><button type="button" className="secondary" aria-pressed={selected?.key===session.key&&selected?.id===session.id} onClick={()=>{setSelected({...session,target});setDraft('');}}><strong>{session.title||session.id}</strong><span>{session.source??'출처 미제공'} · {session.status??'상태 미제공'} · {session.canMessage?'입력 지원':'읽기 전용'}</span><small>{dateLabel(session.updatedAt)}</small><code>{session.key}</code></button></li>)}</ul>}
    <div className="external-actions"><button type="button" className="secondary" disabled={offset===0||sessions.isFetching} onClick={()=>setOffset(value=>Math.max(0,value-50))}>이전 50개</button><span>{offset/50+1}페이지 · {sessions.data?.items.length??0}개</span><button type="button" className="secondary" disabled={!sessions.data?.hasMore||sessions.isFetching} onClick={()=>setOffset(value=>value+50)}>다음 50개</button></div>
    {connection.capabilities.create&&<form className="external-create-session" onSubmit={event=>void createSession(event)}><label>새 세션 제목 (선택)<input maxLength={200} value={newTitle} disabled={creating} onChange={event=>setNewTitle(event.target.value)}/></label><button type="submit" disabled={creating}>{creating?'만드는 중…':'새 세션 만들기'}</button><p className="muted">Gateway의 공식 sessions.create로 빈 세션만 만듭니다. 메시지나 모델 입력은 보내지 않으며, 결과가 불확실하면 자동으로 다시 만들지 않습니다.</p>{createNotice&&<p role="status">{createNotice}</p>}</form>}
@@ -186,7 +185,7 @@ function SessionBrowser({connection,open,requestedSession}:{connection:Connectio
    {replaced&&<p role="alert" className="error">같은 키의 원본 세션이 교체되었습니다. 기존 선택에 메시지를 보내지 않습니다. 목록에서 현재 세션을 직접 다시 선택하세요.</p>}
    {!connection.capabilities.history?<p className="muted">이 서버는 대화 이력 조회를 지원하지 않습니다.</p>:!connection.enabled?<p className="muted">연결 해제됨 · 아래 이력은 마지막 조회 결과입니다.</p>:<button className="secondary" type="button" disabled={history.isFetching} onClick={()=>void history.refetch()}>대화 이력 새로 조회</button>}
    {connection.type==='openclaw'?connection.enabled&&connection.capabilities.history&&<p className="external-live" role="status" data-live={live.state}>실시간 보기: <strong>{liveLabel[live.state]}</strong>{live.message&&<> · {live.message}</>}{(live.state==='off'||live.state==='unavailable')&&<button type="button" className="secondary" onClick={()=>setLiveAttempt(value=>value+1)}>실시간 다시 연결</button>}</p>:<p className="muted">Hermes API는 세션 실시간 이벤트를 제공하지 않습니다. 메시지를 보내면 실행 상태와 함께 기록을 주기적으로 다시 읽습니다.</p>}
-   {history.error&&<p className="error" role="alert">이력 조회 실패: {messageOf(history.error)} · 이전 관측값은 최신 상태가 아닙니다.</p>}
+   {history.error&&<p className="error" role="alert">이력 조회 실패: {errorText(history.error)} · 이전 관측값은 최신 상태가 아닙니다.</p>}
    {connection.capabilities.history&&connection.enabled&&history.isPending&&<p role="status">대화 이력 조회 중…</p>}
    {history.data&&<>{history.data.truncated&&<p className="muted">서버가 반환한 최대 100개 메시지입니다. 전체 이력이 아닐 수 있습니다.</p>}{history.data.items.length||tail.length?<ol className="external-messages">{history.data.items.map((item,index)=><li key={item.id+':'+index}><div><strong>{item.role}</strong> <time>{dateLabel(item.timestamp)}</time></div><p>{item.text}</p></li>)}{tail.filter(item=>!history.data.items.some(entry=>entry.id===item.id)).map(item=><li key={'live:'+item.id} data-live="true"><div><strong>{item.role}</strong> <small>실시간 수신</small> <time>{dateLabel(item.timestamp)}</time></div><p>{item.text}</p></li>)}</ol>:<p className="muted">조회된 메시지가 없습니다.</p>}</>}
    {preview&&<div className="external-live-preview" aria-live="polite"><strong>응답 생성 중…</strong><p>{preview.text}</p></div>}
@@ -222,7 +221,7 @@ function ConnectionPanel({connection,onEdit,requestedSession,requestedConnection
    const result=await (kind==='disconnect'?api<Connection>(pathOf(connection.id)+'/disconnect',{}):externalRequest(connection.id,()=>api<Connection>(pathOf(connection.id)+'/'+kind,{}),()=>requestedGeneration===generation.current&&mounted.current));
    if(requestedGeneration!==generation.current)return;store(result);
    if(mounted.current){setMonitoring(result.enabled&&result.health!=='unavailable'&&result.health!=='disconnected'&&(kind==='connect'||monitoring));setNotice(kind==='connect'?'서버 연결을 점검했습니다. 모델 추론을 실행하지 않았습니다.':kind==='disconnect'?'등록된 연결만 해제했습니다. 원격 세션과 작업은 중지하지 않았습니다.':'서버 상태를 점검했습니다.');}
-  }catch(reason){if(mounted.current&&requestedGeneration===generation.current){setError(messageOf(reason));setMonitoring(false);}await cache.invalidateQueries({queryKey:connectionKey});}
+  }catch(reason){if(mounted.current&&requestedGeneration===generation.current){setError(errorText(reason));setMonitoring(false);}await cache.invalidateQueries({queryKey:connectionKey});}
   finally{if(requestedGeneration===generation.current){locked.current=false;if(kind==='disconnect'||kind==='remove'){lifecycle.current=false;if(mounted.current)setEnding(false);}if(mounted.current)setBusy(false);}}
  }
  useEffect(()=>{
@@ -235,7 +234,7 @@ function ConnectionPanel({connection,onEdit,requestedSession,requestedConnection
    try{const result=await externalRequest(connection.id,()=>api<Connection>(pathOf(connection.id)+'/check',{}),()=>!stopped);if(!stopped){store(result);setError('');if(!result.enabled||result.health==='unavailable'||result.health==='disconnected'){setMonitoring(false);return;}}}
    catch(reason){
     if(!stopped&&reason instanceof ApiError&&reason.status===409&&reason.code==='revision_conflict'){timer=window.setTimeout(()=>void check(),10000);return;}
-    if(!stopped){setError(messageOf(reason));setMonitoring(false);await cache.invalidateQueries({queryKey:connectionKey});}return;
+    if(!stopped){setError(errorText(reason));setMonitoring(false);await cache.invalidateQueries({queryKey:connectionKey});}return;
    }
    finally{locked.current=false;}
    if(!stopped)timer=window.setTimeout(()=>void check(),10000);
@@ -268,7 +267,7 @@ const proposalKey=['external-agents','proposals'];
 /** Agent-proposed connections: exact server-derived endpoint and fingerprint; approval runs the normal owner connect path, never automatically. */
 function AgentProposals(){
  const cache=useQueryClient();
- const proposals=useQuery({queryKey:proposalKey,queryFn:()=>api<{pending:Proposal[];recent:Proposal[]}>(root+'/proposals'),...queryOptions,refetchInterval:15000});
+ const proposals=useQuery({queryKey:proposalKey,queryFn:()=>api<{pending:Proposal[];recent:Proposal[]}>(root+'/proposals'),...noAutoRetry,refetchInterval:15000});
  const [busy,setBusy]=useState<string|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('');const lock=useRef(false);
  const [tokens,setTokens]=useState<Record<string,string>>({}),[insecure,setInsecure]=useState<Record<string,boolean>>({});
  async function decide(proposal:Proposal,decision:'approve'|'reject'){
@@ -277,7 +276,7 @@ function AgentProposals(){
   const credentials=decision==='approve'&&proposal.kind==='ssh-host'?{token:tokens[proposal.id]??'',allowInsecureLan:insecure[proposal.id]??false}:{};
   setTokens(previous=>({...previous,[proposal.id]:''}));
   try{const result=await api<{state:string;connection?:Connection}>(root+'/proposals/'+encodeURIComponent(proposal.id),{decision,fingerprint:proposal.fingerprint,...credentials});setNotice(result.state==='approved'?(result.connection?.health==='ready'?'연결을 승인하고 인증·상태를 확인했습니다.':'연결을 승인했지만 인증 또는 상태를 확인하지 못했습니다. 연결 카드에서 확인하세요.'):'제안을 거절했습니다. 연결하지 않았습니다.');}
-  catch(reason){setError(messageOf(reason));}
+  catch(reason){setError(errorText(reason));}
   finally{await Promise.all([cache.invalidateQueries({queryKey:proposalKey}),cache.invalidateQueries({queryKey:connectionKey})]);lock.current=false;setBusy(null);}
  }
  const pending=proposals.data?.pending??[];
@@ -285,7 +284,7 @@ function AgentProposals(){
  return <section className="external-existing" aria-labelledby="agent-proposals-heading">
   <h2 id="agent-proposals-heading">에이전트가 제안한 연결 {pending.length}개</h2>
   <p className="muted">메인 에이전트가 서버가 찾은 후보 중 하나를 골라 제안했습니다. 주소·토큰은 에이전트가 정하지 않습니다. 승인하면 표시된 주소로만 연결하며, 제안 이후 대상이 바뀌면 승인이 거부됩니다.</p>
-  {proposals.error&&<p className="error" role="alert">제안 목록을 불러오지 못했습니다: {messageOf(proposals.error)}</p>}
+  {proposals.error&&<p className="error" role="alert">제안 목록을 불러오지 못했습니다: {errorText(proposals.error)}</p>}
   {error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   <ul className="agent-mini-list">{pending.map(proposal=><li key={proposal.id}>
    <strong>{proposal.name}</strong><span>{proposal.type==='openclaw'?'OpenClaw Gateway':'Hermes API Server'} · {proposalSource[proposal.kind]}</span>
@@ -300,17 +299,17 @@ function AgentProposals(){
 /** Older direct-address registrations, listed under the remote agents tab. Adding new ones is not offered: remote agents live on SSH servers now. */
 export function LegacyConnections(){
  const [params]=useSearchParams(),requestedSession=params.get('session'),requestedConnection=params.get('connection');
- const connections=useQuery({queryKey:connectionKey,queryFn:()=>api<{items:Connection[]}>(root),...queryOptions});
+ const connections=useQuery({queryKey:connectionKey,queryFn:()=>api<{items:Connection[]}>(root),...noAutoRetry});
  const [editing,setEditing]=useState<Connection|null>(null);
  const items=connections.data?.items??[];
  return <section className="remote-legacy" aria-labelledby="remote-legacy-heading">
   <AgentProposals/>
   <h3 id="remote-legacy-heading">직접 주소 연결 (구형) {items.length}개</h3>
   <p className="muted">Gateway·API 주소와 토큰으로 등록했던 연결입니다. 그대로 점검·세션 조회·메시지 전송을 쓸 수 있습니다. 새 원격 에이전트는 SSH 서버에 설치하거나 감지해서 만듭니다(설치·관리·명령을 SSH로만 하고 포트를 열지 않음).</p>
-  {connections.error&&<p className="error" role="alert">등록 목록 조회 실패: {messageOf(connections.error)}</p>}
+  {connections.error&&<p className="error" role="alert">등록 목록 조회 실패: {errorText(connections.error)}</p>}
   {editing&&<ConnectionForm key={editing.id} connection={editing} onClose={()=>setEditing(null)} onSaved={()=>undefined}/>}
   {connections.isPending?<p role="status">구형 연결 확인 중…</p>:!items.length?<p className="muted">구형 연결이 없습니다.</p>:items.map(connection=><ConnectionPanel key={connection.id} connection={connection} requestedSession={requestedSession} requestedConnection={requestedConnection} onEdit={()=>setEditing(connection)}/>)}
  </section>;
 }
 /** How many older registrations exist (the remote agents tab hides the legacy fold when there are none). */
-export function useLegacyCount(){const connections=useQuery({queryKey:connectionKey,queryFn:()=>api<{items:Connection[]}>(root),...queryOptions});return connections.data?.items.length??0;}
+export function useLegacyCount(){const connections=useQuery({queryKey:connectionKey,queryFn:()=>api<{items:Connection[]}>(root),...noAutoRetry});return connections.data?.items.length??0;}

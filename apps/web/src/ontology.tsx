@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {OntologyCandidateInput,OntologyCollectionInput,OntologyEvidenceKind,OntologySourceInput,OntologyVocabularyInput,type OntologyClaim,type OntologyEvidenceRef} from '@agent-os/contracts';
-import {api,ApiError} from './api.ts';
+import {api,ApiError,isAuthError,noAutoRetry} from './api.ts';
 import type {ModelConnection} from './model-connections.tsx';
 import './ontology.css';
 
@@ -16,7 +16,6 @@ interface Vocabulary{version:number;manifest:{types:Definition[];relations:Defin
 interface Coverage{state:string;coverage:{status?:string;reason?:string;gaps?:unknown};last_seq?:string;high_water?:string|null;window?:unknown}
 interface Selection{id:string;name:string}
 const base='/api/ontology';
-const queryOptions={retry:false as const,refetchOnWindowFocus:false as const,refetchOnReconnect:false as const};
 const text=(data:FormData,name:string)=>String(data.get(name)??'').trim();
 const lines=(value:string)=>[...new Set(value.split(/[\n,]/).map(item=>item.trim()).filter(Boolean))];
 const json=(value:unknown)=>JSON.stringify(value,null,2)??'확인할 수 없음';
@@ -26,7 +25,7 @@ const label=(state:string)=>stateLabels[state]??state;
 function failure(reason:unknown){
  const message=reason instanceof ApiError?`${reason.code}: ${reason.message}`:reason instanceof Error?reason.message:'요청을 처리하지 못했습니다.';
  if(reason instanceof ApiError&&[409,412].includes(reason.status))return message+' 최신 revision이 달라졌습니다. 최신 상태를 다시 조회하고 변경 내용을 검토하세요. 자동 재시도하지 않습니다.';
- if(reason instanceof ApiError&&[401,403].includes(reason.status))return message+' 소유자 세션과 권한을 확인하세요. 자동 재시도하지 않습니다.';
+ if(isAuthError(reason))return message+' 소유자 세션과 권한을 확인하세요. 자동 재시도하지 않습니다.';
  return message;
 }
 function ErrorNotice({error}:{error:unknown}){return error?<p role="alert" className="error">{failure(error)}</p>:null;}
@@ -53,8 +52,8 @@ export function OntologyPanel({tab,openRecord}:{tab:'sources'|'candidates'|'onto
 }
 
 function SourcesPanel(){
- const sources=useQuery({queryKey:['ontology','sources'],queryFn:()=>api<{items:Source[]}>(base+'/sources'),...queryOptions});
- const status=useQuery({queryKey:['ontology','status'],queryFn:()=>api<{paused:boolean}>(base+'/status'),...queryOptions});
+ const sources=useQuery({queryKey:['ontology','sources'],queryFn:()=>api<{items:Source[]}>(base+'/sources'),...noAutoRetry});
+ const status=useQuery({queryKey:['ontology','status'],queryFn:()=>api<{paused:boolean}>(base+'/status'),...noAutoRetry});
  const [registering,setRegistering]=useState(false),[selected,setSelected]=useState(''),[receipts,setReceipts]=useState<Record<string,unknown>>({});
  const current=sources.data?.items.find(source=>source.id===selected);
  return <section aria-label="수집 소스와 동의"><div className="ontology-heading"><h2>소스 · 수집 동의</h2><Reload loading={sources.isFetching||status.isFetching} onClick={()=>{void sources.refetch();void status.refetch();}}/></div>
@@ -70,10 +69,10 @@ function SourcesPanel(){
 }
 function RegisterSource({onRegistered}:{onRegistered:(id:string)=>void}){
  const [kind,setKind]=useState<SourceKind>('pi'),[page,setPage]=useState(''),[previous,setPrevious]=useState<string[]>([]),[nativeId,setNativeId]=useState('');const action=useAction();
- const agents=useQuery({queryKey:['ontology','selection','pi','all',page],queryFn:()=>api<{items:Array<Selection&{harness:string;lifecycle?:string;workspace_state?:string}>;nextCursor?:string}>('/api/agents?limit=100&workspaceState=all'+(page?'&cursor='+encodeURIComponent(page):'')),enabled:kind==='pi',...queryOptions});
- const connections=useQuery({queryKey:['ontology','selection','connections'],queryFn:()=>api<{items:Array<Selection&{enabled:boolean;type:string}>}>('/api/external-agents'),enabled:kind==='external',...queryOptions});
- const controls=useQuery({queryKey:['ontology','selection','controls'],queryFn:()=>api<{items:Array<{id:string;label:string}>}>('/api/standalone-control'),enabled:kind==='control',...queryOptions});
- const vault=useQuery({queryKey:['ontology','selection','vault'],queryFn:()=>api<{vault:{id:string;state:string}|null}>('/api/knowledge/index-status'),enabled:kind==='knowledge',...queryOptions});
+ const agents=useQuery({queryKey:['ontology','selection','pi','all',page],queryFn:()=>api<{items:Array<Selection&{harness:string;lifecycle?:string;workspace_state?:string}>;nextCursor?:string}>('/api/agents?limit=100&workspaceState=all'+(page?'&cursor='+encodeURIComponent(page):'')),enabled:kind==='pi',...noAutoRetry});
+ const connections=useQuery({queryKey:['ontology','selection','connections'],queryFn:()=>api<{items:Array<Selection&{enabled:boolean;type:string}>}>('/api/external-agents'),enabled:kind==='external',...noAutoRetry});
+ const controls=useQuery({queryKey:['ontology','selection','controls'],queryFn:()=>api<{items:Array<{id:string;label:string}>}>('/api/standalone-control'),enabled:kind==='control',...noAutoRetry});
+ const vault=useQuery({queryKey:['ontology','selection','vault'],queryFn:()=>api<{vault:{id:string;state:string}|null}>('/api/knowledge/index-status'),enabled:kind==='knowledge',...noAutoRetry});
  const selection=kind==='pi'?agents:kind==='knowledge'?vault:kind==='control'?controls:connections;
  const options:Selection[]=kind==='pi'?(agents.data?.items.filter(item=>item.harness==='pi'&&item.lifecycle!=='deleting'&&item.workspace_state!=='deleting').map(item=>({id:item.id,name:item.name+(item.lifecycle==='archived'||item.workspace_state==='deleted'?' · 보존된 과거 기록':'')}))??[]):kind==='knowledge'?(vault.data?.vault?[{id:vault.data.vault.id,name:'등록된 Obsidian vault'}]:[]):kind==='control'?(controls.data?.items.map(item=>({id:item.id,name:item.label}))??[]):connections.data?.items??[];
  async function submit(event:FormEvent<HTMLFormElement>){event.preventDefault();const data=new FormData(event.currentTarget);void action.run(async()=>{const input=OntologySourceInput.parse({kind,native_id:nativeId,label:text(data,'label')});const result=await api<Source>(base+'/sources',input);onRegistered(result.id);});}
@@ -88,9 +87,9 @@ function RegisterSource({onRegistered}:{onRegistered:(id:string)=>void}){
 }
 function SourceEditor({source,unavailable,reload,onReceipt:setReceipt}:{source:Source;unavailable:boolean;reload:()=>Promise<unknown>;onReceipt:(value:unknown)=>void}){
  const action=useAction(),grant=source.grant;const [state,setState]=useState<Collection['state']>(grant?.state??'paused'),[consent,setConsent]=useState(false),[model,setModel]=useState(false),[binding,setBinding]=useState(''),[modelId,setModelId]=useState('');
- const coverage=useQuery({queryKey:['ontology','coverage',source.id,grant?.revision],queryFn:()=>api<Coverage>(`${base}/sources/${source.id}/coverage`),...queryOptions});
- const sessionList=useQuery({queryKey:['ontology','selection','sessions',source.native_id],queryFn:()=>api<{items:Array<{id:string;key:string;title:string}>;hasMore:boolean}>(`/api/external-agents/${encodeURIComponent(source.native_id)}/sessions?limit=50&offset=0`),enabled:source.kind==='external',...queryOptions});
- const models=useQuery({queryKey:['ontology','selection','models'],queryFn:()=>api<{items:ModelConnection[]}>('/api/model-connections'),enabled:model,...queryOptions});
+ const coverage=useQuery({queryKey:['ontology','coverage',source.id,grant?.revision],queryFn:()=>api<Coverage>(`${base}/sources/${source.id}/coverage`),...noAutoRetry});
+ const sessionList=useQuery({queryKey:['ontology','selection','sessions',source.native_id],queryFn:()=>api<{items:Array<{id:string;key:string;title:string}>;hasMore:boolean}>(`/api/external-agents/${encodeURIComponent(source.native_id)}/sessions?limit=50&offset=0`),enabled:source.kind==='external',...noAutoRetry});
+ const models=useQuery({queryKey:['ontology','selection','models'],queryFn:()=>api<{items:ModelConnection[]}>('/api/model-connections'),enabled:model,...noAutoRetry});
  const connection=models.data?.items.find(item=>item.id===binding&&item.status==='configured');
  const [sessionIds,setSessionIds]=useState(grant?.scope.session_ids.join('\n')??(source.kind==='control'?source.native_id:''));
  async function submit(event:FormEvent<HTMLFormElement>){event.preventDefault();if(!consent)return;const data=new FormData(event.currentTarget);void action.run(async()=>{const input=OntologyCollectionInput.parse({expected_revision:grant?.revision??0,state,scope:{agent_ids:source.kind==='pi'?lines(text(data,'agents')):[],session_ids:lines(sessionIds),evidence_kinds:data.getAll('kinds')},destination_prefix:text(data,'destination'),content_retention_days:Number(data.get('retention')),external_model_allowed:model,provider_binding_id:model?binding:null,model_id:model?modelId:null,audience:text(data,'audience')});setReceipt(await api(`${base}/sources/${source.id}/collection`,input,'PUT'));setConsent(false);});}
@@ -120,8 +119,8 @@ function SourceEditor({source,unavailable,reload,onReceipt:setReceipt}:{source:S
 
 function CandidatesPanel({openRecord}:{openRecord:(id:string,follow?:boolean)=>void}){
  const [state,setState]=useState('review_required'),[selected,setSelected]=useState(''),[composing,setComposing]=useState(false),[receipts,setReceipts]=useState<Record<string,unknown>>({});
- const list=useQuery({queryKey:['ontology','candidates',state],queryFn:()=>api<{items:Candidate[]}>(base+'/candidates?limit=100'+(state?'&state='+encodeURIComponent(state):'')),...queryOptions});
- const detail=useQuery({queryKey:['ontology','candidate',selected],queryFn:()=>api<Candidate>(`${base}/candidates/${selected}`),enabled:!!selected,...queryOptions});
+ const list=useQuery({queryKey:['ontology','candidates',state],queryFn:()=>api<{items:Candidate[]}>(base+'/candidates?limit=100'+(state?'&state='+encodeURIComponent(state):'')),...noAutoRetry});
+ const detail=useQuery({queryKey:['ontology','candidate',selected],queryFn:()=>api<Candidate>(`${base}/candidates/${selected}`),enabled:!!selected,...noAutoRetry});
  return <section aria-label="증거 기반 후보 검토"><div className="ontology-heading"><h2>후보 · 증거 검토</h2><Reload loading={list.isFetching||detail.isFetching} onClick={()=>{void list.refetch();if(selected)void detail.refetch();}}/></div><p>관측은 원본에 내용이 있었다는 뜻입니다. assistant의 서술, 도구 실행 시작, 실행 결과를 사실 승인과 구분해 검토하세요.</p>
   <label>후보 상태<select value={state} onChange={event=>{setState(event.target.value);setSelected('');}}><option value="">모든 상태</option>{['proposed','review_required','accepted','rejected','disputed','stale','retracted'].map(value=><option key={value} value={value}>{label(value)}</option>)}</select></label><ErrorNotice error={list.error}/>{list.isPending&&!list.error&&<p role="status">후보 불러오는 중…</p>}
   {list.data&&<>{!list.data.items.length?<p className="empty">이 상태의 후보가 없습니다. 수집이 비활성·부분 상태인지 소스 탭에서 별도로 확인하세요.</p>:<><p className="muted">최신 후보 최대 100개. 전체 수집 건수를 뜻하지 않습니다.</p><ul className="ontology-list">{list.data.items.map(item=><li key={item.id}><div><strong>{item.claim.title}</strong><p>{label(item.state)} · {item.claim.type} · revision {item.revision}</p><code>{item.id}</code></div><button type="button" className="secondary" aria-expanded={selected===item.id} onClick={()=>setSelected(item.id)}>근거 검토</button></li>)}</ul></>}</>}
@@ -149,8 +148,8 @@ function ProposeCandidate({onProposed}:{onProposed:(id:string)=>void}){
 }
 
 function VocabularyPanel({openRecord}:{openRecord:(id:string,follow?:boolean)=>void}){
- const versions=useQuery({queryKey:['ontology','vocabulary'],queryFn:()=>api<{items:Vocabulary[]}>(base+'/vocabulary'),...queryOptions});
- const status=useQuery({queryKey:['ontology','status'],queryFn:()=>api<unknown>(base+'/status'),...queryOptions});
+ const versions=useQuery({queryKey:['ontology','vocabulary'],queryFn:()=>api<{items:Vocabulary[]}>(base+'/vocabulary'),...noAutoRetry});
+ const status=useQuery({queryKey:['ontology','status'],queryFn:()=>api<unknown>(base+'/status'),...noAutoRetry});
  const action=useAction(),[editing,setEditing]=useState(false),[receipt,setReceipt]=useState<unknown>(null),[vocabularyReceipts,setVocabularyReceipts]=useState<Record<number,unknown>>({});
  const current=versions.data?.items.reduce<Vocabulary|null>((latest,item)=>!latest||item.version>latest.version?item:latest,null)??null;
  return <section aria-label="온톨로지 사전과 재구축"><div className="ontology-heading"><h2>온톨로지 · 버전 사전</h2><Reload loading={versions.isFetching||status.isFetching} onClick={()=>{void versions.refetch();void status.refetch();}}/></div><p>타입과 관계의 domain·range·inverse·cardinality를 하나의 bundle로 검토·발행합니다. 기존 주장은 승인 당시 version에 남으며 자동 재분류되지 않습니다.</p><ErrorNotice error={versions.error}/>{versions.isPending&&!versions.error&&<p role="status">사전 버전 확인 중…</p>}

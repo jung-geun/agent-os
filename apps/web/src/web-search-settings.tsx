@@ -3,6 +3,7 @@ import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
 import {SecretInput,SecretStatus} from './secret-input.tsx';
 import './web-search-settings.css';
+import {errorText} from './format.ts';
 
 /*
  * 설정 → 웹 검색 (apps/control/src/web-search-routes.ts): which backend the agent's web_search uses, the API keys (only 설정됨/없음 is
@@ -20,7 +21,6 @@ interface TestResult{ok:boolean;mode:string;backend?:string;label?:string;model?
 export const webSearchQuery=queryOptions({queryKey:['web-search'],queryFn:()=>api<WebSearchView>('/api/native-agent/web-search')});
 const providerLabels:Record<string,string>={auto:'자동',brave:'Brave Search',tavily:'Tavily',searxng:'SearXNG',duckduckgo:'DuckDuckGo(기본, 키 없음)',gemini:'Gemini 검색(답변형)',perplexity:'Perplexity Sonar(답변형)',openai:'OpenAI 웹 검색(답변형)',anthropic:'Claude 웹 검색(답변형)'};
 const names:Record<string,string>={gemini:'Gemini',perplexity:'Perplexity',openai:'OpenAI',anthropic:'Claude'};
-const failure=(error:unknown,fallback:string)=>error instanceof Error?error.message:fallback;
 
 /** One secret or address: shows 설정됨/없음 (and a reference's kind), saves a new value or reference, clears. */
 function SecretField({label,field,state,refKind,placeholder,type='password',help}:{label:string;field:string;state:string;refKind?:string|null;placeholder:string;type?:'password'|'url';help?:string}){
@@ -29,7 +29,7 @@ function SecretField({label,field,state,refKind,placeholder,type='password',help
  async function save(next:string|null){
   setBusy(true);setError('');
   try{await api('/api/native-agent/web-search',{[field]:next},'PUT');setValue('');await cache.invalidateQueries({queryKey:['web-search']});}
-  catch(caught){setError(failure(caught,'저장하지 못했습니다.'));}
+  catch(caught){setError(errorText(caught,'저장하지 못했습니다.'));}
   finally{setBusy(false);}
  }
  const submit=(event:FormEvent)=>{event.preventDefault();if(value.trim())void save(value.trim());};
@@ -51,7 +51,7 @@ function TestSearch(){
  async function run(event:FormEvent){
   event.preventDefault();setBusy(true);setError('');setResult(undefined);
   try{setResult(await api<TestResult>('/api/native-agent/web-search/test',{query,mode}));}
-  catch(caught){setError(failure(caught,'테스트하지 못했습니다.'));}
+  catch(caught){setError(errorText(caught,'테스트하지 못했습니다.'));}
   finally{setBusy(false);}
  }
  return <section className="web-search-section" aria-labelledby="ws-test-heading">
@@ -79,12 +79,12 @@ export function WebSearchSettings(){
  const cache=useQueryClient(),query=useQuery(webSearchQuery);
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  if(query.isPending)return <p>불러오는 중…</p>;
- if(query.error||!query.data)return <p className="error" role="alert">웹 검색 설정을 불러오지 못했습니다. {failure(query.error,'')}</p>;
+ if(query.error||!query.data)return <p className="error" role="alert">웹 검색 설정을 불러오지 못했습니다. {errorText(query.error,'')}</p>;
  const data=query.data;
  async function choose(provider:string){
   setBusy(true);setError('');
   try{await api('/api/native-agent/web-search',{provider},'PUT');await cache.invalidateQueries({queryKey:['web-search']});}
-  catch(caught){setError(failure(caught,'저장하지 못했습니다.'));}
+  catch(caught){setError(errorText(caught,'저장하지 못했습니다.'));}
   finally{setBusy(false);}
  }
  return <div className="web-search">

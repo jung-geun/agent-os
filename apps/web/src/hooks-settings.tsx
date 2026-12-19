@@ -2,6 +2,7 @@ import {useId,useState} from 'react';
 import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
 import './hooks-settings.css';
+import {errorText,when,shortDateSeconds} from './format.ts';
 
 /*
  * 설정 → 훅 (apps/control/src/lifecycle-hooks.ts, docs/hooks.md): the lifecycle hooks the agent runs (PreToolUse, PostToolUse,
@@ -19,8 +20,6 @@ interface Listing {off:boolean;globalPath:string;files:FileView[];recent:RunReco
 export const hooksQuery=queryOptions({queryKey:['agent-hooks'],queryFn:()=>api<Listing>('/api/agent-hooks')});
 const statusLabel:Record<Status,string>={active:'적용 중',pending:'승인 대기',changed:'바뀜 · 다시 승인 필요',refused:'거부됨',invalid:'읽을 수 없음',missing:'파일 없음'};
 const outcomeLabel:Record<string,string>={ok:'통과',allow:'허용(넓히지 않음)',deny:'거부',ask:'확인 요청',block:'차단',stop:'중지',warning:'경고',timeout:'시간 초과',error:'실행 실패'};
-const failure=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
-const when=(value:string)=>{const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('ko-KR',{dateStyle:'short',timeStyle:'medium'});};
 
 function HookFile({file,busy,act}:{file:FileView;busy:boolean;act:(run:()=>Promise<unknown>)=>Promise<void>}){
  const waiting=file.kind==='project'&&(file.status==='pending'||file.status==='changed')&&!!file.hash;
@@ -103,7 +102,7 @@ export function LifecycleHooksSettings(){
   if(busy)return;
   setBusy(true);setError('');
   try{await run();await cache.invalidateQueries({queryKey:['agent-hooks']});}
-  catch(caught){setError(failure(caught));}
+  catch(caught){setError(errorText(caught));}
   finally{setBusy(false);}
  }
  const data=list.data,pending=data?data.files.filter(file=>file.status==='pending'||file.status==='changed').length:0;
@@ -118,7 +117,7 @@ export function LifecycleHooksSettings(){
    <button type="button" className={data.off?undefined:'secondary'} disabled={busy} onClick={()=>void act(()=>api('/api/agent-hooks/state',{off:!data.off},'PUT'))}>{data.off?'훅 다시 켜기':'모든 훅 끄기'}</button>
   </div>}
   {list.isPending&&<p role="status">불러오는 중…</p>}
-  {list.error&&<p className="error" role="alert">{failure(list.error)}</p>}
+  {list.error&&<p className="error" role="alert">{errorText(list.error)}</p>}
   {error&&<p className="error" role="alert">{error}</p>}
   {data&&<ul className="hooks-files" aria-label="훅 파일">{data.files.map(file=><HookFile key={file.path} file={file} busy={busy} act={act}/>)}</ul>}
   {data&&<AddHook events={data.events.length?data.events:defaultEvents} busy={busy} act={act}/>}
@@ -129,7 +128,7 @@ export function LifecycleHooksSettings(){
      <span className="hooks-run-outcome" data-outcome={item.outcome}>{outcomeLabel[item.outcome]??item.outcome}</span>
      <strong>{item.event}{item.tool?' · '+item.tool:''}</strong>
      <code className="hooks-command">{item.command}</code>
-     <small>{when(item.at)} · {item.timedOut?'시간 초과':item.exitCode===null?'종료 코드 없음':'종료 코드 '+item.exitCode} · {(item.durationMs/1000).toFixed(1)}초{item.source==='project'?' · 프로젝트':' · 전역'}</small>
+     <small>{when(item.at,{empty:'',style:shortDateSeconds})} · {item.timedOut?'시간 초과':item.exitCode===null?'종료 코드 없음':'종료 코드 '+item.exitCode} · {(item.durationMs/1000).toFixed(1)}초{item.source==='project'?' · 프로젝트':' · 전역'}</small>
      {item.message&&<p className="hooks-run-message">{item.message}</p>}
     </li>)}</ol>
     :<p className="hooks-empty">아직 실행 기록이 없습니다 (AgentOS가 다시 시작하면 비워집니다).</p>}

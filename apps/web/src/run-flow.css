@@ -10,14 +10,14 @@
 .run-flow-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
 .run-flow-step{display:flex;gap:10px;align-items:flex-start;width:100%;text-align:left;border:1px solid transparent;border-radius:8px;background:transparent;color:inherit;padding:7px 8px;font:inherit;cursor:pointer}
 .run-flow-step:hover{background:#f3f6fa;background:light-dark(#f3f6fa,#1f2329)}
-.run-flow-step.is-picked{border-color:var(--lane);background:color-mix(in srgb,var(--lane) 8%,white)}
+.run-flow-step.is-picked{border-color:var(--lane);background:color-mix(in srgb,var(--lane) 8%,var(--surface))}
 .run-flow-step:focus-visible,.run-flow-node:focus-visible,.run-flow-scroll:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .run-flow-step-body{display:flex;flex-direction:column;gap:1px;min-width:0}
 .run-flow-step-body strong{font-size:14px}
 .run-flow-step-body small{color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
 i.run-flow-dot{flex:none;display:inline-block;width:10px;height:10px;margin-top:5px;border-radius:50%;border:2px solid var(--muted);background:transparent}
 i.run-flow-dot.run-flow-state-done{background:#2a744a;border-color:#2a744a}
-i.run-flow-dot.run-flow-state-active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 35%,white);animation:run-flow-pulse 1.4s ease-out infinite}
+i.run-flow-dot.run-flow-state-active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 35%,var(--surface));animation:run-flow-pulse 1.4s ease-out infinite}
 i.run-flow-dot.run-flow-state-waiting{border-style:dashed;border-color:#9c5d14}
 i.run-flow-dot.run-flow-state-failed{background:var(--error);border-color:var(--error)}
 .run-flow-live{display:flex;gap:10px;align-items:center;color:var(--muted);font-size:13px;margin:4px 8px;max-width:60ch}
@@ -39,11 +39,11 @@ i.run-flow-dot.run-flow-state-failed{background:var(--error);border-color:var(--
 .run-flow-edge.run-flow-state-active path{stroke:var(--accent-text);stroke-dasharray:5 4;animation:run-flow-dash 1s linear infinite}
 .run-flow-edge.run-flow-state-failed path{stroke:var(--error)}
 .run-flow-edge.run-flow-state-waiting path{stroke:#9c5d14;stroke:light-dark(#9c5d14,#e0a063);stroke-dasharray:2 4}
-.run-flow-edge rect{fill:#fbfcfe;stroke:var(--border)}
+.run-flow-edge rect{fill:#fbfcfe;fill:light-dark(#fbfcfe,#1b1e23);stroke:var(--border)}
 .run-flow-edge text{font-size:10.5px;fill:#455364;fill:light-dark(#455364,#b6bdc6)}
 .run-flow-node{cursor:pointer}
 .run-flow-node rect{fill:var(--surface);stroke:var(--lane);stroke-width:1.5}
-.run-flow-node:hover rect{fill:color-mix(in srgb,var(--lane) 7%,white)}
+.run-flow-node:hover rect{fill:color-mix(in srgb,var(--lane) 7%,var(--surface))}
 .run-flow-node.is-picked rect{stroke-width:3}
 .run-flow-node-dot{fill:var(--lane)}
 .run-flow-node-title{font-size:12.5px;font-weight:650;fill:#253447;fill:light-dark(#253447,#c5cdd8)}
@@ -51,11 +51,11 @@ i.run-flow-dot.run-flow-state-failed{background:var(--error);border-color:var(--
 .run-flow-node.run-flow-state-waiting rect{stroke-dasharray:5 3}
 .run-flow-node.run-flow-state-waiting .run-flow-node-dot{fill:transparent;stroke:var(--lane);stroke-width:1.5}
 .run-flow-node.run-flow-state-active rect{animation:run-flow-glow 1.6s ease-in-out infinite}
-.run-flow-node.run-flow-state-failed rect{stroke:var(--error);fill:#fbefed}
+.run-flow-node.run-flow-state-failed rect{stroke:var(--error);fill:#fbefed;fill:light-dark(#fbefed,#3a2125)}
 .run-flow-node.run-flow-state-failed .run-flow-node-dot{fill:var(--error)}
 .run-flow-selected{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;min-height:44px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px}.run-flow-selected>span{flex:1 1 14em;min-width:0}
 .run-flow-selected p{flex-basis:100%;margin:0;overflow-wrap:anywhere;white-space:pre-wrap;max-width:80ch}
-.run-flow-chip{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;color:var(--lane);background:color-mix(in srgb,var(--lane) 10%,white);border:1px solid color-mix(in srgb,var(--lane) 35%,white)}
+.run-flow-chip{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;color:var(--lane);background:color-mix(in srgb,var(--lane) 10%,var(--surface));border:1px solid color-mix(in srgb,var(--lane) 35%,var(--surface))}
 .run-flow-table td,.run-flow-table th{vertical-align:top}
 .run-flow-table tr.is-picked{background:#eef4fb;background:light-dark(#eef4fb,#1c252f)}
 .run-flow-cell{overflow-wrap:anywhere;max-width:48ch}

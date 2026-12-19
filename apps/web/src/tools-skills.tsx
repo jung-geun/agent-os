@@ -10,6 +10,7 @@ import {MacSourceList,MacWindow} from './mac-app/index.ts';
 import {McpServersSettings} from './mcp-servers.tsx';
 import {SkillWorkshopPanel} from './skill-workshop.tsx';
 import './tools-skills.css';
+import {errorText,when} from './format.ts';
 
 /*
  * 도구·스킬: one window for what the native agent can use.
@@ -21,8 +22,6 @@ import './tools-skills.css';
 type Tab='mcp'|'skills'|'tools';
 const tabs:{key:Tab;label:string}[]=[{key:'mcp',label:'MCP 서버'},{key:'skills',label:'스킬'},{key:'tools',label:'도구'}];
 const tabOf=(value:string|null):Tab=>value==='skills'||value==='tools'?value:'mcp';
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
-const when=(value:string|null)=>value?new Date(value).toLocaleString('ko-KR'):'—';
 const roleLabels:Record<NativeRole,string>={main:'메인',task:'작업 서브',coding:'코딩 서브'};
 const skillsKey=['skill-workshop'] as const;
 const toolsKey=['agent-tools'] as const;
@@ -48,7 +47,7 @@ function SkillsPanel(){
  const refresh=async()=>{await cache.invalidateQueries({queryKey:skillsKey});await cache.invalidateQueries({queryKey:['library-resources']});await cache.invalidateQueries({queryKey:toolsKey});};
  async function run(key:string,work:()=>Promise<string>){
   setBusy(key);setError('');setNotice('');
-  try{setNotice(await work());await refresh();return true;}catch(reason){setError(message(reason));return false;}finally{setBusy('');}
+  try{setNotice(await work());await refresh();return true;}catch(reason){setError(errorText(reason));return false;}finally{setBusy('');}
  }
  const skills=view.data?.items.filter(item=>item.state==='approved')??[];
  return <div className="tools-skills-skills">
@@ -86,7 +85,7 @@ function SkillCard({skill,busy,run}:{skill:SkillDraftView;busy:string;run:(key:s
    <label className="tools-switch"><input type="checkbox" role="switch" checked={enabled} disabled={disabled} aria-label={skill.name+' 사용'} onChange={event=>toggle(event.target.checked)}/><span aria-hidden="true">{enabled?'켜짐':'꺼짐'}</span></label>
   </div>
   <p className="skill-description">{skill.description}</p>
-  <small className="muted">추가 {when(skill.decidedAt??skill.createdAt)} · 사용 {skill.uses}회 · 마지막 사용 {when(skill.lastUsedAt)}{skill.library&&<> · 라이브러리 <code>{skill.library.name}</code> V{skill.library.version}</>}{skill.origin&&<> · 출처 <code>{skill.origin}</code></>}</small>
+  <small className="muted">추가 {when(skill.decidedAt??skill.createdAt,{keepRaw:false})} · 사용 {skill.uses}회 · 마지막 사용 {when(skill.lastUsedAt,{keepRaw:false})}{skill.library&&<> · 라이브러리 <code>{skill.library.name}</code> V{skill.library.version}</>}{skill.origin&&<> · 출처 <code>{skill.origin}</code></>}</small>
   <div className="cell-actions">
    <button type="button" className="secondary" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'접기':'SKILL.md 보기'}</button>
    <button type="button" className="secondary" disabled={disabled} aria-expanded={editing} onClick={()=>{setDescription(skill.description);setText(body);setEditing(!editing);}}>{editing?'편집 취소':'편집'}</button>
@@ -157,7 +156,7 @@ function UploadSkill({run,busy}:{run:(key:string,work:()=>Promise<string>)=>Prom
   for(const item of picked){
    if(item.problem){lines.push(item.file+': '+item.problem);continue;}
    try{const result=await api<{skill:{name:string};replaced:boolean}>('/api/skills',{content:item.content,...item.name?{name:item.name}:{},replace});added++;lines.push(item.file+': '+result.skill.name+(result.replaced?' (덮어씀)':' 추가'));}
-   catch(reason){lines.push(item.file+': '+message(reason));}
+   catch(reason){lines.push(item.file+': '+errorText(reason));}
   }
   setResults(lines);setPicked([]);
   return 'SKILL.md '+picked.length+'개 중 '+added+'개를 추가했습니다.';
@@ -229,7 +228,7 @@ function ToolsPanel(){
   setBusy(true);setError('');setNotice('');setSwitching({name:tool.name,on});
   const next=on?catalog.data.disabled.filter(name=>name!==tool.name):[...catalog.data.disabled,tool.name];
   try{cache.setQueryData(toolsKey,AgentToolCatalog.parse(await api('/api/tools/disabled',{disabled:next},'PUT')));setNotice(tool.name+(on?'을(를) 켰습니다.':'을(를) 껐습니다.')+' 새로 시작하는 실행(메인·서브 에이전트)부터 적용됩니다.');}
-  catch(reason){setError(message(reason));}finally{setBusy(false);setSwitching(null);}
+  catch(reason){setError(errorText(reason));}finally{setBusy(false);setSwitching(null);}
  };
  const counts=useMemo(()=>{const all=catalog.data?.items??[];return {builtin:all.filter(item=>item.source==='builtin').length,skill:all.filter(item=>item.source==='skill').length,mcp:all.filter(item=>item.source==='mcp').length};},[catalog.data]);
  return <section aria-labelledby="tools-heading" className="tools-panel">
@@ -253,6 +252,6 @@ function ToolsPanel(){
      :<label className="tools-switch"><input type="checkbox" role="switch" checked={switching?.name===tool.name?switching.on:!tool.disabled} disabled={busy} aria-label={tool.name+' 사용'} onChange={event=>void toggle(tool,event.target.checked)}/><span aria-hidden="true">{(switching?.name===tool.name?switching.on:!tool.disabled)?'켜짐':'꺼짐'}</span></label>}</td>
    </tr>)}</tbody>
   </table></div>:<p className="muted">조건에 맞는 도구가 없습니다.</p>}
-  {catalog.data&&catalog.data.disabled.some(name=>!catalog.data.items.some(item=>item.name===name))&&<p className="muted">지금 설치되지 않았지만 꺼 둔 도구: {catalog.data.disabled.filter(name=>!catalog.data.items.some(item=>item.name===name)).join(', ')} <button type="button" className="secondary" disabled={busy} onClick={()=>{const known=catalog.data.disabled.filter(name=>catalog.data.items.some(item=>item.name===name));setBusy(true);void api('/api/tools/disabled',{disabled:known},'PUT').then(value=>cache.setQueryData(toolsKey,AgentToolCatalog.parse(value))).catch(reason=>setError(message(reason))).finally(()=>setBusy(false));}}>목록에서 지우기</button></p>}
+  {catalog.data&&catalog.data.disabled.some(name=>!catalog.data.items.some(item=>item.name===name))&&<p className="muted">지금 설치되지 않았지만 꺼 둔 도구: {catalog.data.disabled.filter(name=>!catalog.data.items.some(item=>item.name===name)).join(', ')} <button type="button" className="secondary" disabled={busy} onClick={()=>{const known=catalog.data.disabled.filter(name=>catalog.data.items.some(item=>item.name===name));setBusy(true);void api('/api/tools/disabled',{disabled:known},'PUT').then(value=>cache.setQueryData(toolsKey,AgentToolCatalog.parse(value))).catch(reason=>setError(errorText(reason))).finally(()=>setBusy(false));}}>목록에서 지우기</button></p>}
  </section>;
 }

@@ -190,7 +190,8 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
   expect((await page.locator('.chat-sidebar .chat-fold').first().innerText()).trim()).toBe('1');
   // The list's secondary buttons: one height and radius, text that differs from its background (no white-on-white).
   const sideButtons=await page.locator('.chat-sidebar .chat-side-button').evaluateAll(nodes=>nodes.map(node=>{const style=getComputedStyle(node),box=node.getBoundingClientRect();return {text:node.textContent,height:Math.round(box.height),radius:style.borderRadius,color:style.color,background:style.backgroundColor,clipped:node.scrollWidth>node.clientWidth+1};}));
-  expect(sideButtons.map(item=>item.text)).toEqual(['대시보드','보관함','세션 가져오기','설정 · 메신저 연결']);
+  // The last one is a link to the 설정 app (AgentOS-wide settings left the chat), drawn like the buttons beside it.
+  expect(sideButtons.map(item=>item.text)).toEqual(['대시보드','보관함','세션 가져오기','설정 ↗']);
   expect(new Set(sideButtons.map(item=>item.height+' '+item.radius)).size).toBe(1);
   for(const item of sideButtons){expect(item.color).not.toBe(item.background);expect(item.clipped).toBe(false);}
   // Sidebar: the running sub-session only.

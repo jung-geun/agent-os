@@ -5,6 +5,8 @@ import {api,ApiError} from './api.ts';
 import {qrMatrix,qrSvgPath} from './qr-code.ts';
 import {createPasskey,getPasskey,passkeysInBrowser,type CreationOptionsJson,type RequestOptionsJson} from './webauthn-client.ts';
 import './login-security.css';
+import {errorText,whenShort} from './format.ts';
+import {Messages} from './ui-bits.tsx';
 
 /*
  * 설정 → 로그인 보안 (apps/control/src/login-security.ts, routes /api/owner/security*): login mode, OTP app (QR), passkeys,
@@ -19,8 +21,6 @@ const modeHelp:Record<LoginMode,string>={
  'token':'OpenClaw처럼 긴 랜덤 로그인 토큰 하나로만 로그인합니다. 토큰은 바꿀 때 한 번만 보여 줍니다.',
  'token+2fa':'로그인 토큰 다음에 2차 인증을 합니다.',
 };
-const when=(value:string|null)=>{if(!value)return '—';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('ko-KR',{dateStyle:'short',timeStyle:'short'});};
-const failure=(error:unknown,fallback:string)=>error instanceof Error?error.message:fallback;
 
 function useAction(onReauth:()=>void){
  const cache=useQueryClient();
@@ -28,12 +28,11 @@ function useAction(onReauth:()=>void){
  async function run<T>(work:()=>Promise<T>,message?:(value:T)=>string):Promise<T|undefined>{
   if(busy)return;setBusy(true);setError('');setNotice('');
   try{const value=await work();if(message)setNotice(message(value));return value;}
-  catch(caught){setError(failure(caught,'요청을 처리하지 못했습니다.'));if(caught instanceof ApiError&&caught.code==='reauth_required')onReauth();return;}
+  catch(caught){setError(errorText(caught,'요청을 처리하지 못했습니다.'));if(caught instanceof ApiError&&caught.code==='reauth_required')onReauth();return;}
   finally{setBusy(false);await cache.invalidateQueries({queryKey:['login-security']});}
  }
  return {busy,error,notice,run};
 }
-function Messages({error,notice}:{error:string;notice:string}){return <>{error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}</>;}
 function Copy({text,label}:{text:string;label:string}){
  const [state,setState]=useState('');
  return <span className="login-sec-copy"><button type="button" className="secondary" aria-label={label} onClick={()=>void navigator.clipboard.writeText(text).then(()=>setState('복사했습니다.'),()=>setState('직접 선택해서 복사하세요.'))}>복사</button>{state&&<small role="status">{state}</small>}</span>;
@@ -62,12 +61,12 @@ function Reauth({status,sectionRef}:{status:LoginSecurityStatus;sectionRef:RefOb
    if(needs.secondFactor&&factor!=='passkey')body[factor]=String(data.get('code')??'');
    if(needs.passkey||(needs.secondFactor&&factor==='passkey'))body.passkey=await getPasskey(await api<RequestOptionsJson>('/api/owner/security/passkeys/challenge',{purpose:'reauth'}));
    const result=await api<{reauthenticatedUntil:string}>('/api/owner/security/reauth',body);form.reset();return result;
-  },result=>'확인했습니다. '+when(result.reauthenticatedUntil)+'까지 로그인 보안을 바꿀 수 있습니다.');
+  },result=>'확인했습니다. '+whenShort(result.reauthenticatedUntil)+'까지 로그인 보안을 바꿀 수 있습니다.');
  }
  const fresh=status.reauthenticatedUntil&&Date.parse(status.reauthenticatedUntil)>Date.now();
  return <section ref={sectionRef} tabIndex={-1} className="login-sec-section login-sec-reauth" aria-labelledby="login-sec-reauth-heading" data-fresh={fresh?'true':'false'}>
   <h3 id="login-sec-reauth-heading">다시 확인</h3>
-  <p>{fresh?'확인됨 — '+when(status.reauthenticatedUntil)+'까지 바꿀 수 있습니다.':'로그인 보안을 바꾸려면 먼저 현재 로그인 수단으로 다시 확인하세요 (5분 동안 유효).'}</p>
+  <p>{fresh?'확인됨 — '+whenShort(status.reauthenticatedUntil)+'까지 바꿀 수 있습니다.':'로그인 보안을 바꾸려면 먼저 현재 로그인 수단으로 다시 확인하세요 (5분 동안 유효).'}</p>
   <form className="login-sec-form" onSubmit={event=>void submit(event)}>
    {needs.password&&<label>비밀번호<input name="password" type="password" autoComplete="current-password" required disabled={busy}/></label>}
    {needs.token&&<label>현재 로그인 토큰<input name="token" type="password" autoComplete="off" spellCheck={false} required disabled={busy} placeholder="aos_login_…"/></label>}
@@ -119,7 +118,7 @@ function TotpSection({status,onSecret,onReauth}:{status:LoginSecurityStatus;onSe
   if(result){setEnrollment(null);if(result.backupCodes)onSecret('백업 코드 10개',result.backupCodes);}
  }
  return <Section id="login-sec-totp-heading" title="OTP 앱 (TOTP)">
-  <p>{status.totp.enabled?'등록됨 · '+when(status.totp.confirmedAt):'등록된 OTP 앱이 없습니다.'} Google Authenticator, 1Password, Authy 등 30초·6자리 앱을 씁니다.</p>
+  <p>{status.totp.enabled?'등록됨 · '+whenShort(status.totp.confirmedAt):'등록된 OTP 앱이 없습니다.'} Google Authenticator, 1Password, Authy 등 30초·6자리 앱을 씁니다.</p>
   {!enrollment&&<div className="login-sec-actions">
    <button type="button" disabled={busy} onClick={()=>void run(()=>api<{secret:string;uri:string}>('/api/owner/security/totp/begin',{})).then(value=>{if(value)setEnrollment(value);})}>{status.totp.enabled?'다른 앱으로 다시 등록':'OTP 앱 등록'}</button>
    {status.totp.enabled&&<button type="button" className="danger" disabled={busy} onClick={()=>void run(()=>api('/api/owner/security/totp',undefined,'DELETE'),()=>'OTP 앱 등록을 해제했습니다.')}>해제</button>}
@@ -143,7 +142,7 @@ function TotpSection({status,onSecret,onReauth}:{status:LoginSecurityStatus;onSe
 function PasskeyRow({item,busy,run}:{item:PasskeyView;busy:boolean;run:ReturnType<typeof useAction>['run']}){
  const [name,setName]=useState(item.name);
  return <li className="login-sec-item">
-  <div className="login-sec-item-main"><strong>{item.name}</strong><small>{item.confirmed?'확인됨':'확인 안 됨 (로그인에 쓰지 않음)'}{item.userVerified?' · 사용자 확인':''} · 등록 {when(item.createdAt)} · 마지막 사용 {when(item.lastUsedAt)}</small></div>
+  <div className="login-sec-item-main"><strong>{item.name}</strong><small>{item.confirmed?'확인됨':'확인 안 됨 (로그인에 쓰지 않음)'}{item.userVerified?' · 사용자 확인':''} · 등록 {whenShort(item.createdAt)} · 마지막 사용 {whenShort(item.lastUsedAt)}</small></div>
   <form className="login-sec-inline" onSubmit={event=>{event.preventDefault();void run(()=>api('/api/owner/security/passkeys/'+item.id+'/rename',{name:name.trim()}),()=>'이름을 바꿨습니다.');}}>
    <input aria-label={item.name+' 이름'} value={name} maxLength={80} onChange={event=>setName(event.target.value)} disabled={busy}/>
    <button type="submit" className="secondary" disabled={busy||!name.trim()||name.trim()===item.name}>이름 저장</button>
@@ -186,7 +185,7 @@ export function LoginSecuritySettings(){
  const misc=useAction(focusReauth);
  const [revokeOnToken,setRevokeOnToken]=useState(true);
  if(status.isPending)return <section className="login-security"><h2>로그인 보안</h2><p role="status">확인 중…</p></section>;
- if(status.error||!status.data||!Array.isArray(status.data.modes))return <section className="login-security"><h2>로그인 보안</h2><p className="error" role="alert">{failure(status.error,'로그인 보안 상태를 불러오지 못했습니다.')}</p></section>;
+ if(status.error||!status.data||!Array.isArray(status.data.modes))return <section className="login-security"><h2>로그인 보안</h2><p className="error" role="alert">{errorText(status.error,'로그인 보안 상태를 불러오지 못했습니다.')}</p></section>;
  const data=status.data;
  return <section className="login-security" aria-labelledby="login-security-heading">
   <h2 id="login-security-heading">로그인 보안</h2>
@@ -203,22 +202,22 @@ export function LoginSecuritySettings(){
    <div className="login-sec-actions"><button type="button" disabled={misc.busy} onClick={()=>void misc.run(()=>api<{backupCodes:string[]}>('/api/owner/security/backup-codes',{})).then(value=>{if(value)showSecret('백업 코드 10개',value.backupCodes);})}>새 백업 코드 만들기 (이전 코드 무효)</button></div>
   </Section>
   <Section id="login-sec-token-heading" title="로그인 토큰">
-   <p>{data.token.issued?'발급됨 · '+when(data.token.createdAt):'발급된 토큰이 없습니다.'} 토큰은 해시로만 저장되며 다시 볼 수 없습니다. 새로 발급하면 이전 토큰은 즉시 무효입니다.</p>
+   <p>{data.token.issued?'발급됨 · '+whenShort(data.token.createdAt):'발급된 토큰이 없습니다.'} 토큰은 해시로만 저장되며 다시 볼 수 없습니다. 새로 발급하면 이전 토큰은 즉시 무효입니다.</p>
    <p className="login-sec-hint">다른 기기로 넘길 때는 <code>{window.location.origin}/sign-in#token=…</code> 형식만 쓰세요(#뒤는 서버로 가지 않고 바로 지워집니다). <code>?token=</code> 은 지원하지 않습니다.</p>
    <label className="login-sec-check"><input type="checkbox" checked={revokeOnToken} onChange={event=>setRevokeOnToken(event.target.checked)} disabled={misc.busy}/><span>다른 로그인 세션 모두 종료</span></label>
    <div className="login-sec-actions"><button type="button" disabled={misc.busy} onClick={()=>void misc.run(()=>api<{token:string}>('/api/owner/security/token',{revokeOtherSessions:revokeOnToken})).then(value=>{if(value)showSecret('새 로그인 토큰',[value.token]);})}>{data.token.issued?'토큰 다시 발급':'토큰 발급'}</button></div>
   </Section>
   <Section id="login-sec-devices-heading" title="신뢰 기기 (30일)">
-   {data.trustedDevices.length?<ul className="login-sec-list">{data.trustedDevices.map(item=><li key={item.id} className="login-sec-item"><div className="login-sec-item-main"><strong>{item.label}{item.current&&<em className="login-sec-badge">이 기기</em>}</strong><small>{when(item.createdAt)} · {when(item.expiresAt)}까지 · 마지막 사용 {when(item.lastUsedAt)}</small></div><button type="button" className="danger" disabled={misc.busy} onClick={()=>void misc.run(()=>api('/api/owner/security/trusted-devices/'+item.id,undefined,'DELETE'),()=>'신뢰를 해제했습니다.')}>해제</button></li>)}</ul>:<p className="empty">2차 인증을 건너뛰는 신뢰 기기가 없습니다.</p>}
+   {data.trustedDevices.length?<ul className="login-sec-list">{data.trustedDevices.map(item=><li key={item.id} className="login-sec-item"><div className="login-sec-item-main"><strong>{item.label}{item.current&&<em className="login-sec-badge">이 기기</em>}</strong><small>{whenShort(item.createdAt)} · {whenShort(item.expiresAt)}까지 · 마지막 사용 {whenShort(item.lastUsedAt)}</small></div><button type="button" className="danger" disabled={misc.busy} onClick={()=>void misc.run(()=>api('/api/owner/security/trusted-devices/'+item.id,undefined,'DELETE'),()=>'신뢰를 해제했습니다.')}>해제</button></li>)}</ul>:<p className="empty">2차 인증을 건너뛰는 신뢰 기기가 없습니다.</p>}
    {data.trustedDevices.length>1&&<button type="button" className="secondary" disabled={misc.busy} onClick={()=>void misc.run(()=>api('/api/owner/security/trusted-devices',undefined,'DELETE'),()=>'모든 신뢰 기기를 해제했습니다.')}>모두 해제</button>}
   </Section>
   <Section id="login-sec-sessions-heading" title="로그인 세션">
-   <ul className="login-sec-list">{data.sessions.map(item=><li key={item.id} className="login-sec-item"><div className="login-sec-item-main"><strong>{item.userAgent??'알 수 없는 브라우저'}{item.current&&<em className="login-sec-badge">현재</em>}</strong><small>{item.client??'주소 없음'} · 시작 {when(item.createdAt)} · 만료 {when(item.expiresAt)}</small></div>{!item.current&&<button type="button" className="danger" disabled={misc.busy} onClick={()=>void misc.run(()=>api('/api/owner/security/sessions/'+encodeURIComponent(item.id)+'/revoke',{}),()=>'세션을 끝냈습니다.')}>종료</button>}</li>)}</ul>
+   <ul className="login-sec-list">{data.sessions.map(item=><li key={item.id} className="login-sec-item"><div className="login-sec-item-main"><strong>{item.userAgent??'알 수 없는 브라우저'}{item.current&&<em className="login-sec-badge">현재</em>}</strong><small>{item.client??'주소 없음'} · 시작 {whenShort(item.createdAt)} · 만료 {whenShort(item.expiresAt)}</small></div>{!item.current&&<button type="button" className="danger" disabled={misc.busy} onClick={()=>void misc.run(()=>api('/api/owner/security/sessions/'+encodeURIComponent(item.id)+'/revoke',{}),()=>'세션을 끝냈습니다.')}>종료</button>}</li>)}</ul>
    {data.sessions.length>1&&<button type="button" className="secondary" disabled={misc.busy} onClick={()=>void misc.run(()=>api<{revoked:number}>('/api/owner/security/sessions/revoke-others',{}),value=>'다른 세션 '+value.revoked+'개를 끝냈습니다.')}>다른 세션 모두 종료</button>}
   </Section>
   <Messages error={misc.error} notice={misc.notice}/>
   <Section id="login-sec-audit-heading" title="최근 기록">
-   {data.audit.length?<ul className="login-sec-audit">{data.audit.map((item,index)=><li key={item.at+index}><time dateTime={item.at}>{when(item.at)}</time><span>{item.summary}</span></li>)}</ul>:<p className="empty">기록이 없습니다.</p>}
+   {data.audit.length?<ul className="login-sec-audit">{data.audit.map((item,index)=><li key={item.at+index}><time dateTime={item.at}>{whenShort(item.at)}</time><span>{item.summary}</span></li>)}</ul>:<p className="empty">기록이 없습니다.</p>}
   </Section>
   <Section id="login-sec-recovery-heading" title="잠겼을 때">
    <p>이 Mac의 터미널에서만 복구할 수 있습니다 (원격 불가): <code>agentos auth status</code> · <code>agentos auth reset</code> (비밀번호 로그인으로 되돌림, <code>--all</code>이면 OTP·패스키·백업 코드·토큰 삭제) · <code>agentos auth token</code> (새 로그인 토큰). 비밀번호를 잊었다면 <code>agent-os reset-password</code>.</p>

@@ -1,5 +1,9 @@
 import {noteWebBuild,webBuildHeader} from './web-version.ts';
 export class ApiError extends Error{constructor(public code:string,message:string,public status:number,public approvalId?:string,/** For 429: how long the server asked to wait (Retry-After), in ms. */public retryAfterMs?:number){super(message);}}
+/** A 401 or 403: the session or the owner's permission is missing, so pollers stop instead of retrying. */
+export const isAuthError=(error:unknown)=>error instanceof ApiError&&[401,403].includes(error.status);
+/** useQuery options for screens that refetch only when asked (no retry, no refetch on focus or reconnect). */
+export const noAutoRetry={retry:false,refetchOnWindowFocus:false,refetchOnReconnect:false} as const;
 /** Retry-After as milliseconds (delta-seconds or an HTTP date), or undefined. */
 function retryAfterOf(response:Response):number|undefined{const value=response.headers.get('retry-after');if(!value)return undefined;const seconds=Number(value);if(Number.isFinite(seconds)&&seconds>=0)return seconds*1000;const date=Date.parse(value);return Number.isFinite(date)?Math.max(0,date-Date.now()):undefined;}
 let csrfToken:string|null|undefined;

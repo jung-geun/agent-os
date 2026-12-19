@@ -3,6 +3,7 @@ import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {MarketplaceSourceList,MarketplaceItemList,MarketplaceInstallResult,MarketplaceDetachResult,type MarketplaceFacet,type MarketplaceHealth,type MarketplaceItem,type MarketplaceKind,type MarketplaceSource} from '@agent-os/contracts/library-marketplace';
 import {api} from './api.ts';
 import './library-marketplace.css';
+import {when} from './format.ts';
 
 export const MARKET_LABELS:Record<MarketplaceKind,string>={'claude-code':'Claude Code','codex':'Codex','pi':'Pi'};
 export const ITEM_KIND_LABELS:Record<string,string>={tool:'도구',skill:'스킬',prompt:'프롬프트',agent_template:'에이전트 템플릿',extension:'확장',plugin:'플러그인'};
@@ -12,7 +13,6 @@ export const HEALTH_RANK:Record<MarketplaceHealth,number>={unreachable:0,invalid
 export const NONE='__none__';
 export type SortKey='name'|'marketplace'|'category'|'kind'|'health'|'recent';
 export const SORT_LABELS:Record<SortKey,string>={name:'이름',marketplace:'마켓플레이스',category:'카테고리',kind:'종류',health:'상태',recent:'최근 동기화/갱신'};
-const dateTime=(value:string|null,missing:string)=>value?new Date(value).toLocaleString('ko-KR'):missing;
 
 export function HealthBadge({health,detail}:{health:MarketplaceHealth;detail?:string|null}){
  return <span className={'market-health market-health-'+health} title={detail??undefined}>{HEALTH_LABELS[health]}</span>;
@@ -77,7 +77,7 @@ export function LibraryMarketplace({onError,onNotice}:{onError:(message:string)=
      <div className="market-source-title"><strong>{source.label}</strong><HealthBadge health={source.health} detail={source.healthDetail}/>{source.marketplaceName&&<small>marketplace: {source.marketplaceName}</small>}</div>
      <code>{source.location.type==='local'?source.location.path:source.location.url}</code>
      {source.healthDetail&&<p className="market-detail">{source.healthDetail}</p>}
-     <dl><div><dt>항목</dt><dd>{source.itemCount===null?'동기화 전 (알 수 없음)':source.itemCount+'개'}</dd></div><div><dt>설치됨</dt><dd>{source.installedCount}개</dd></div><div><dt>마지막 동기화</dt><dd>{dateTime(source.lastSyncedAt,'기록 없음')}</dd></div><div><dt>마지막 점검</dt><dd>{dateTime(source.lastCheckedAt,'기록 없음')}</dd></div></dl>
+     <dl><div><dt>항목</dt><dd>{source.itemCount===null?'동기화 전 (알 수 없음)':source.itemCount+'개'}</dd></div><div><dt>설치됨</dt><dd>{source.installedCount}개</dd></div><div><dt>마지막 동기화</dt><dd>{when(source.lastSyncedAt,{empty:'기록 없음',keepRaw:false})}</dd></div><div><dt>마지막 점검</dt><dd>{when(source.lastCheckedAt,{empty:'기록 없음',keepRaw:false})}</dd></div></dl>
      <div className="market-actions"><button type="button" disabled={busy!==null} onClick={()=>sync(source)}>{busy==='sync:'+source.id?'동기화 중…':'동기화'}</button><button type="button" disabled={busy!==null} onClick={()=>check(source)}>{busy==='check:'+source.id?'점검 중…':'상태 점검'}</button><button type="button" disabled={busy!==null} aria-pressed={sourceFilter===source.id} onClick={()=>setSourceFilter(sourceFilter===source.id?'':source.id)}>항목 보기</button><button type="button" disabled={busy!==null} onClick={()=>remove(source)}>삭제</button></div>
     </li>)}</ul>:<p className="muted">등록된 {MARKET_LABELS[market]} 소스가 없습니다.</p>}
    </div>)}

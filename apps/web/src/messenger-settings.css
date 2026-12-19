@@ -1,7 +1,5 @@
-/* The messenger cards came from the agent chat's side panel (13px); in the control panel they follow its 14px controls. */
+/* The messenger and agent cards came from the agent chat's side panel (13px); in the control panel they follow its 14px controls (설정 › 에이전트 shares this sheet). */
 .messenger-settings .chat-panel button{font-size:14px}
-/* In the agent chat side panel the cards keep its own sizes (13px); only the gap between cards follows .chat-settings. */
-.messenger-settings-chat{display:contents}
 /* Dark: the messenger cards reuse the agent chat's panel styles (agent-chat.css, light only there); their colours, darkened, scoped to this page. Generated from those rules by the light-dark mapping used for the app stylesheets. */
 :where([data-color-scheme="dark"]) .messenger-settings .chat-env{border:1px solid #363c41;background:#1e2226}
 :where([data-color-scheme="dark"]) .messenger-settings .chat-env[data-ready="true"]{border-color:#365744;background:#19261e}

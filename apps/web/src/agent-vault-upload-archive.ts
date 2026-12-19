@@ -1,7 +1,6 @@
-import {agentVaultArchiveLimits,type AgentVaultConflictChoice} from '@agent-os/contracts/agent-vault';
-import {ApiError} from './api.ts';
+import {agentVaultArchiveLimits} from '@agent-os/contracts/agent-vault';
 
-const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
+export const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 const encoder=new TextEncoder();
 
 // ------------------------------------------------------------------ one archive instead of many files

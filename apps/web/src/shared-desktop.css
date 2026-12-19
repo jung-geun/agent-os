@@ -1,17 +1,17 @@
 /* One shared workspace in real pixels: each browser renders it at scale 1 inside its own measured stage. */
-.shared-desktop-status {display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 9px;border:1px solid #c9d6e2;border-radius:999px;background:#ffffffb8;color:#455c71;font-size:12px;white-space:nowrap}
-.shared-desktop-dot {width:8px;height:8px;border-radius:50%;background:#9aa9b8}
+.shared-desktop-status {display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 9px;border:1px solid #c9d6e2;border:1px solid light-dark(#c9d6e2,#374047);border-radius:999px;background:#ffffffb8;background:light-dark(#ffffffb8,#1b1e23b8);color:#455c71;color:light-dark(#455c71,#afbac5);font-size:12px;white-space:nowrap}
+.shared-desktop-dot {width:8px;height:8px;border-radius:50%;background:#9aa9b8;background:light-dark(#9aa9b8,#1f2b37)}
 .shared-desktop-status[data-state="connected"] .shared-desktop-dot {background:#1f9d55}
 .shared-desktop-status[data-state="reconnecting"] .shared-desktop-dot,.shared-desktop-status[data-state="connecting"] .shared-desktop-dot {background:#d99a1e}
-.shared-desktop-status[data-state="offline"] {border-color:#e3b3b8;color:#a22b38}
+.shared-desktop-status[data-state="offline"] {border-color:#e3b3b8;border-color:light-dark(#e3b3b8,#5c3c40);color:#a22b38;color:light-dark(#a22b38,#fa9798)}
 .shared-desktop-status[data-state="offline"] .shared-desktop-dot {background:#c93545}
-.shared-desktop-peers,.shared-desktop-pending {font-variant-numeric:tabular-nums;color:#617185}
+.shared-desktop-peers,.shared-desktop-pending {font-variant-numeric:tabular-nums;color:#617185;color:light-dark(#617185,#a8afb9)}
 .shared-cursors {position:absolute;inset:0;z-index:2000;overflow:hidden;pointer-events:none}
 .shared-cursor {position:absolute;left:0;top:0;display:flex;align-items:flex-start;gap:2px;color:var(--peer-color);transition:transform 90ms linear;will-change:transform}
 .shared-cursor svg {flex:none;fill:var(--peer-color);stroke:#fff;stroke-width:1.2;filter:drop-shadow(0 1px 2px #0003)}
 .shared-cursor span {margin-top:14px;padding:2px 7px;border-radius:6px;background:var(--peer-color);color:#fff;font-size:11px;line-height:1.5;white-space:nowrap;box-shadow:0 1px 4px #0003}
 .desktop-stage[data-shared-canvas] {overflow:clip}
-.desktop-stage[data-shared-canvas] .desktop-window {inset:auto;top:0;left:0;width:var(--window-w)!important;height:var(--window-h)!important;min-width:0;min-height:0;max-width:none;max-height:none;transform:translate(var(--window-x),var(--window-y))!important;border:1px solid #bdcbd8;border-radius:9px}
+.desktop-stage[data-shared-canvas] .desktop-window {inset:auto;top:0;left:0;width:var(--window-w)!important;height:var(--window-h)!important;min-width:0;min-height:0;max-width:none;max-height:none;transform:translate(var(--window-x),var(--window-y))!important;border:1px solid #bdcbd8;border:1px solid light-dark(#bdcbd8,#3b444d);border-radius:9px}
 .desktop-stage[data-shared-canvas] .desktop-window:not([hidden]) {display:flex}
 .desktop-stage[data-shared-canvas] .desktop-window[data-maximized="true"] {inset:0;width:100%!important;height:100%!important;transform:none!important;border-radius:0;border-inline:0}
 .desktop-stage[data-shared-canvas] .desktop-window-titlebar {grid-template-columns:84px minmax(0,1fr) 84px;border-radius:8px 8px 0 0;cursor:grab}

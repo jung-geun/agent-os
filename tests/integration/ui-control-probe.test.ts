@@ -4,6 +4,7 @@ import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {answer,auditWindows} from './ui-window-audit-fixtures.ts';
+import {colorSchemeStorageKey} from '../../apps/web/src/color-scheme.ts';
 
 /*
  * Opt-in companion of ui-window-audit.test.ts (runs only with UI_PROBE=1): what the audit does not look at in controls.
@@ -70,9 +71,11 @@ describe.skipIf(chrome===null)('control probe',()=>{
      if(!reply)return route.fulfill({status:method==='GET'?404:409,contentType:'application/json',body:'{"error":{"code":"audit_unmocked","message":"-"}}'});
      return route.fulfill({status:reply.status??200,contentType:'application/json',body:JSON.stringify(reply.body)});
     });
+    // The saved theme (color-scheme.ts) before the page loads, as the console applies it.
+    await page.addInitScript(([key,value])=>{try{localStorage.setItem(key!,value!);}catch{/* checked below */}},[colorSchemeStorageKey,dark?'dark':'light']);
     await page.goto(`${base}/audit.html?path=${encodeURIComponent(spec.path)}&width=${width}&height=860`);
     await page.waitForSelector('#audit-content > *',{timeout:20_000});
-    if(dark)await page.evaluate(()=>document.documentElement.setAttribute('data-color-scheme','dark'));
+    if(await page.evaluate(()=>document.documentElement.getAttribute('data-color-scheme'))!==(dark?'dark':'light'))throw new Error('theme not applied');
     await page.addStyleTag({content:'*,*::before,*::after{transition:none!important;animation-duration:0s!important}'});
     await page.waitForTimeout(1200);
     if(spec.prepare)await spec.prepare(page);

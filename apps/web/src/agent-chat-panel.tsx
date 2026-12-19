@@ -1,16 +1,12 @@
-import {useEffect,useId,useMemo,useRef,useState,type ReactNode} from 'react';
+import {useEffect,useId,useMemo,useRef,useState,type MouseEvent,type ReactNode} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
-import {z} from 'zod';
-import {NativeConfig,NativeDiscordStatus,type NativeStatus} from '@agent-os/contracts/native-agent';
-import {compactAtChoices,defaultCompactAt,NativeContextReport,type NativeContextPartKey} from '@agent-os/contracts/native-context';
-import {groupProviders,providerOf} from '@agent-os/contracts/model-catalog';
+import {Link} from 'react-router';
+import type {NativeStatus} from '@agent-os/contracts/native-agent';
+import {defaultCompactAt,NativeContextReport,type NativeContextPartKey} from '@agent-os/contracts/native-context';
 import {api} from './api.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {AgentBrowserSurface} from './agent-browser-surface.tsx';
-import {kindLabels,messageOf,SettingsPanel,StatusStrip} from './agent-chat-settings.tsx';
-import {VoicePanel} from './agent-chat-voice.tsx';
-import {UpgradePanel} from './agent-upgrade.tsx';
-import {MessengerSettings} from './messenger-settings.tsx';
+import {kindLabels,messageOf} from './agent-chat-settings.tsx';
 import {SourcesPanel} from './agent-chat-sources.tsx';
 import {TasksPanel} from './agent-chat-task-panel.tsx';
 import {QuestionsPanel} from './agent-chat-questions.tsx';
@@ -21,26 +17,22 @@ import type {NativeTodo} from '@agent-os/contracts/native-agent';
 import {sourceCount,type SessionSources} from './agent-chat-model.ts';
 import type {ConsoleEvent,JobView,RunView} from './task-console-model.ts';
 import {setShowThinking,useShowThinking} from './agent-chat-thinking.tsx';
-import {changedFiles,contextVersion,koreanAgo,koreanCount,quotaState,share,shortPath,type QuotaState} from './agent-chat-panel-model.ts';
+import {changedFiles,contextVersion,koreanAgo,koreanCount,share,shortPath} from './agent-chat-panel-model.ts';
 import './agent-chat-panel.css';
 
 /**
  * The chat's right side panel shows one view at a time, titled in the panel header:
- * 출처 and 태스크 (header buttons), 컨텍스트 (the context indicator under the composer), 세션 정보 (the panel button: environment,
- * settings, tools and changes), 변경 사항 (the diff of the files the conversation's agents changed and git; from 세션 정보 → 변경 사항),
- * 브라우저 (opened when the agent uses the browser) and 설정 (the thread list's settings button).
+ * 출처 and 태스크 (header buttons), 컨텍스트 (the context indicator under the composer), 세션 정보 (the panel button: where this
+ * conversation runs, how it is shown and what it changed), 변경 사항 (the diff of the files the conversation's agents changed and git; from
+ * 세션 정보 → 변경 사항) and 브라우저 (opened when the agent uses the browser). AgentOS-wide settings (the agent's model defaults, messenger
+ * bots, model accounts, tools) are not here: they are in 설정 (owner, 2026-12-19: the chat only chats and shows history), opened by
+ * `SettingsLink`. A stored "settings" view of an older version reads as 세션 정보 (agent-chat.tsx readView).
  */
-export type SideView='sources'|'tasks'|'questions'|'context'|'session'|'changes'|'browser'|'settings';
-export const sideViews:readonly SideView[]=['sources','tasks','questions','context','session','changes','browser','settings'];
-export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',changes:'변경 사항',browser:'브라우저',settings:'설정'};
+export type SideView='sources'|'tasks'|'questions'|'context'|'session'|'changes'|'browser';
+export const sideViews:readonly SideView[]=['sources','tasks','questions','context','session','changes','browser'];
+export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',changes:'변경 사항',browser:'브라우저'};
 /** Section colours of the context bar and list (not text: each is paired with its label). */
 const partColors:Record<NativeContextPartKey,string>={messages:'#3b6fd8',toolResults:'#2f9e63',images:'#c58a1a',summary:'#8a63d2',system:'#5b6b7c',tools:'#1f8a8a',memoryTools:'#d0568b',extraTools:'#7a8a2e',memory:'#b0602c'};
-const quotaLabels:Record<QuotaState,string>={ok:'여유',warn:'80% 이상',exhausted:'소진',unknown:'미확인'};
-const discordStates={off:'꺼짐',connecting:'연결 중',ready:'연결됨',error:'오류'} as const;
-const Connections=z.object({items:z.array(z.looseObject({id:z.string(),label:z.string(),providerId:z.string().optional(),status:z.string(),
- account:z.looseObject({usage:z.looseObject({fiveHour:z.looseObject({usedPercent:z.number()}).optional(),sevenDay:z.looseObject({usedPercent:z.number()}).optional()}).optional()}).optional().catch(undefined),
- models:z.array(z.looseObject({id:z.string(),name:z.string().optional()})).catch([])}))});
-const EngineStatus=z.looseObject({settings:z.looseObject({engine:z.enum(['chrome','sandbox'])}),chrome:z.looseObject({path:z.string().nullable(),running:z.boolean()}),agentBrowser:z.looseObject({path:z.string().nullable(),version:z.string().nullable()}),lastError:z.string().nullable().optional()});
 
 function Icon({name}:{name:'host'|'folder'|'branch'|'model'|'file'|'memory'|'tool'|'globe'|'chat'|'key'|'gear'}){
  const paths:Record<typeof name,ReactNode>={
@@ -100,14 +92,26 @@ function More<T>({items,limit,render,label}:{items:readonly T[];limit:number;ren
  return <>{shown.map(render)}{items.length>limit&&<li className="chat-side-more"><button type="button" className="chat-link-button" onClick={()=>setAll(value=>!value)}>{all?'접기':label+' '+(items.length-limit)+'개 더 보기'}</button></li>}</>;
 }
 
+/** Where the agent's AgentOS-wide settings live: 설정 › 에이전트 (model defaults, fast mode, compaction, permission and queue defaults, voice). */
+export const agentSettingsPath='/agent-settings/agent';
+/**
+ * A link that opens 설정 (the control panel app) at `path`: in the web desktop its own window (desktop.openApp), elsewhere (a standalone
+ * page, the mobile shell without a desktop) the route itself. The chat keeps no copy of those settings.
+ */
+export function SettingsLink({path=agentSettingsPath,className,title,children}:{path?:string;className?:string;title?:string;children:ReactNode}){
+ const desktop=useWebDesktop();
+ const open=(event:MouseEvent<HTMLAnchorElement>)=>{if(!desktop||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();desktop.openApp('control-panel',path);};
+ return <Link to={path} className={className} title={title} onClick={open}>{children}</Link>;
+}
+
 export interface ChatSidePanelProps {
  /** The one view shown; null closes the panel. */
  view:SideView|null;overlay:boolean;onClose:()=>void;
- /** Switches to another view from inside the panel (the gear, 브라우저 보기, Discord 설정). */
+ /** Switches to another view from inside the panel (브라우저 보기, diff 보기). */
  onShow:(view:SideView)=>void;
  /** Bumped when the keyboard should move to the panel's title (a narrow window's overlay opened on request). */
  focusRequest:number;
- status:NativeStatus|undefined;sessionId:string|null;subsession:boolean;busy:boolean;nowMs:number;
+ status:NativeStatus|undefined;sessionId:string|null;subsession:boolean;nowMs:number;
  events:readonly ConsoleEvent[];
  sources:SessionSources;sourcesScoped:boolean;sourcesKey:string;onShowAllSources:()=>void;
  tasks:readonly RunView[];titleOf:(view:RunView)=>string;onOpenSession:(sessionId:string)=>void;
@@ -147,30 +151,20 @@ function TaskViews(props:ChatSidePanelProps){
 }
 
 export function ChatSidePanel(props:ChatSidePanelProps){
- const {view,overlay,onClose,onShow,focusRequest,status,sessionId,subsession,busy,nowMs,events}=props;
- const base=useId().replace(/:/g,'')+'-',title=useRef<HTMLHeadingElement>(null),cache=useQueryClient(),desktop=useWebDesktop(),showThinking=useShowThinking();
+ const {view,overlay,onClose,onShow,focusRequest,status,sessionId,subsession,nowMs,events}=props;
+ const base=useId().replace(/:/g,'')+'-',title=useRef<HTMLHeadingElement>(null),cache=useQueryClient(),showThinking=useShowThinking();
  // Only a new request moves the keyboard; switching views with the header buttons leaves it on the button.
  const handled=useRef(0);
  useEffect(()=>{if(focusRequest!==handled.current&&view){handled.current=focusRequest;title.current?.focus({preventScroll:true});}},[focusRequest,view]);
- const needsContext=view==='context'||view==='session',session=view==='session';
+ const needsContext=view==='context'||view==='session';
  const version=contextVersion(events);
  const context=useQuery({queryKey:['native-agent','context',sessionId,version],queryFn:async()=>NativeContextReport.parse(await api(sessionId?'/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/context':'/api/native-agent/context')),enabled:needsContext,retry:false,refetchOnWindowFocus:false,placeholderData:previous=>previous?.sessionId===sessionId?previous:undefined});
- const discord=useQuery({queryKey:['native-agent','discord'],queryFn:async()=>NativeDiscordStatus.parse(await api('/api/native-agent/discord')),enabled:session,retry:false,refetchOnWindowFocus:false});
- const engine=useQuery({queryKey:['browser','engine'],queryFn:async()=>EngineStatus.parse(await api('/api/browser/engine')),enabled:session,retry:false,refetchOnWindowFocus:false,staleTime:60_000});
- const connections=useQuery({queryKey:['native-agent','connections'],queryFn:async()=>Connections.parse(await api('/api/model-connections')),enabled:session,retry:false,refetchOnWindowFocus:false});
  const files=useMemo(()=>changedFiles(events),[events]);
- const [saving,setSaving]=useState(false),[checking,setChecking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[preview,setPreview]=useState<string|null>(null),[expanded,setExpanded]=useState<string|null>(null);
- const [toolsOpen,setToolsOpen]=useState(false),[changesOpen,setChangesOpen]=useState(false);
+ const [saving,setSaving]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[preview,setPreview]=useState<string|null>(null),[expanded,setExpanded]=useState<string|null>(null);
+ const [changesOpen,setChangesOpen]=useState(false);
  useEffect(()=>{setNotice('');setError('');},[sessionId]);
  useEffect(()=>setError(''),[view]);
  const config=status?.config,report=context.data,workspace=report?.workspace;
- async function saveConfig(patch:Partial<NativeConfig>){
-  if(!config)return;
-  setSaving(true);setError('');
-  try{await api('/api/native-agent/config',NativeConfig.parse({...config,...patch}),'PUT');await cache.invalidateQueries({queryKey:['native-agent']});}
-  catch(reason){setError(messageOf(reason));}
-  finally{setSaving(false);}
- }
  async function compactNow(){
   if(!sessionId)return;
   setSaving(true);setError('');setNotice('');
@@ -182,24 +176,9 @@ export function ChatSidePanel(props:ChatSidePanelProps){
  const win=report?.contextWindow??0,used=report?.contextTokens??0,percent=win?Math.min(100,Math.round(used/win*100)):0;
  const conversationTokens=report?report.parts.filter(part=>part.group==='conversation').reduce((sum,part)=>sum+part.tokens,0):0;
  const shownParts=report?report.parts.filter(part=>part.tokens>0||part.key==='messages'):[];
- const toolParts=report?report.parts.filter(part=>part.items&&part.count>0):[];
- const toolTotal=toolParts.reduce((sum,part)=>sum+part.count,0);
- const container=status?.environment.kind==='container';
- const ready=(connections.data?.items??[]).filter(item=>item.status==='configured');
- const groups=groupProviders(ready,{first:providerOf(ready,config?.connectionId)});
  const threshold=report?.compaction.threshold??config?.compactAt??defaultCompactAt;
  const effort=config?(config.effort==='auto'?'추론 자동':'추론 '+config.effort):'';
- const thresholdOptions=[...new Set([...compactAtChoices,...config?.compactAt!==undefined?[config.compactAt]:[]])].sort((a,b)=>a-b);
  const failedFiles=files.filter(file=>file.failed).length;
- // The provider of the default model is listed first; its accounts' quota can be read again from here (it was in the composer's usage popover).
- const inUse=groups[0];
- async function checkQuota(){
-  if(!inUse)return;
-  setChecking(true);setError('');
-  try{await Promise.all(inUse.connections.map(item=>api('/api/model-connections/'+encodeURIComponent(item.id)+'/usage',{})));await cache.invalidateQueries({queryKey:['native-agent','connections']});}
-  catch(reason){setError(messageOf(reason));}
-  finally{setChecking(false);}
- }
  const count=view==='sources'?sourceCount(props.sources):view==='tasks'?props.tasks.length+(props.jobs?.length??0):0;
  const loading=needsContext&&context.isFetching;
 
@@ -228,13 +207,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
   </ul>
   </div>
   <p className="chat-side-note">{report.measured?'추정 · 공급자가 잰 전체 크기에 맞춰 나눴습니다.':'추정 · 메시지와 도구 정의의 크기로 계산했습니다.'}{report.parts.some(part=>part.key==='memory'&&part.tokens>0)?' 요청마다 Agent Vault에서 찾아 넣는 기억은 빠져 있습니다.':''}</p>
-  <label className="chat-side-select">
-   <span>자동 압축 기준</span>
-   <select aria-label="자동 압축 기준" value={config?.compactAt===undefined?'auto':String(config.compactAt)} disabled={saving||!config} onChange={event=>void saveConfig({compactAt:event.target.value==='auto'?undefined:Number(event.target.value)})}>
-    <option value="auto">자동 ({Math.round(defaultCompactAt*100)}%{win?' · '+koreanCount(win*defaultCompactAt):''})</option>
-    {thresholdOptions.map(value=><option key={value} value={String(value)}>{Math.round(value*100)}%{win?' · '+koreanCount(win*value):''}</option>)}
-   </select>
-  </label>
+  <p className="chat-side-threshold"><span>자동 압축 기준</span><strong>{Math.round(threshold*100)}%{win?' · '+koreanCount(win*threshold):''}</strong><SettingsLink className="chat-link-button" title="모든 대화에 같이 적용되는 설정입니다 (설정 › 에이전트)">설정에서 변경 ↗</SettingsLink></p>
   <p className="chat-side-note">기준을 넘으면 대화 앞부분을 요약해 줄입니다. 시스템 프롬프트와 도구는 요약하지 않습니다.</p>
   <div className="chat-side-compaction">
    <span>{report.compaction.last?<><strong>{koreanAgo(report.compaction.last.at,nowMs)} 압축됨</strong> · {report.compaction.last.trigger==='manual'?'수동':'자동'} · {koreanCount(report.compaction.last.contextBefore)} → {koreanCount(report.compaction.last.contextAfter)} (−{Math.round(report.compaction.last.savedPercent)}%)</>:'아직 압축하지 않았습니다'}{report.compaction.count>1?' · 모두 '+report.compaction.count+'회':''}{report.compaction.failed?' · 실패 '+report.compaction.failed+'회':''}</span>
@@ -247,9 +220,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
   <section className="chat-side-group" aria-labelledby={base+'env'}>
    <h3 id={base+'env'} className="chat-side-sub">환경</h3>
    <ul className="chat-side-rows">
-    <Row icon="host" label={workspace?.host??'이 컴퓨터'} detail={status?<><span className="chat-side-badge" data-ready={status.blocker===null}>{kindLabels[status.environment.kind]}</span> {status.environment.scope==='host'?'호스트 전체':'작업 폴더'}{status.environment.restrictedByOwner?' (소유자가 제한)':''}</>:undefined}>
-     <button type="button" className="chat-side-icon-button" aria-label="에이전트 설정 열기" title="설정" onClick={()=>onShow('settings')}><Icon name="gear"/></button>
-    </Row>
+    <Row icon="host" label={workspace?.host??'이 컴퓨터'} detail={status?<><span className="chat-side-badge" data-ready={status.blocker===null}>{kindLabels[status.environment.kind]}</span> {status.environment.scope==='host'?'호스트 전체':'작업 폴더'}{status.environment.restrictedByOwner?' (소유자가 제한)':''}</>:undefined}/>
     <Row icon="folder" label={workspace?shortPath(workspace.root,{home:workspace.home}):status?shortPath(status.environment.workspaceRoot):'작업 폴더'} detail="작업 폴더" title={workspace?.root??status?.environment.workspaceRoot}/>
     <Row icon="branch" label={workspace?.git?workspace.git.branch:'git 저장소 아님'} detail={workspace?.git?(workspace.git.detached?'분리된 HEAD · ':'')+shortPath(workspace.git.root,{home:workspace.home}):'작업 폴더 기준'} title={workspace?.git?.root}/>
     <Row icon="model" label={report?.model?report.model.name??report.model.id:config?.model??'모델 선택 안 됨'} detail={effort||undefined}>
@@ -263,44 +234,17 @@ export function ChatSidePanel(props:ChatSidePanelProps){
      <pre tabIndex={0} aria-label={file.name+' 내용'}>{file.preview}{file.truncated&&'\n… (앞부분만 표시)'}</pre>
      <small title={file.path}>{shortPath(file.path,paths)} · {typeof file.injectedBytes==='number'?'넣은 양 '+koreanCount(file.injectedBytes)+' / '+koreanCount(file.bytes)+'바이트'+(file.trust==='untrusted'?' · 신뢰 안 함(경계로 감쌈)':'')+(file.importedFrom?' · @import':''):koreanCount(file.bytes)+'바이트'}</small>
     </li>;})()}
-    <Row icon="memory" label="메모리" detail={status?status.memory.state==='ready'?'Agent Vault 연결됨':status.memory.state==='off'?'꺼짐 · Agent Vault 미설치':'사용 불가 · '+status.memory.detail:undefined} title={status?.memory.detail}>
-     <button type="button" className="chat-link-button" disabled={!desktop} onClick={()=>desktop?.openApp('agent-vault')}>열기</button>
+   </ul>
+  </section>
+  <section className="chat-side-group" aria-labelledby={base+'display'}>
+   <h3 id={base+'display'} className="chat-side-sub">표시</h3>
+   <ul className="chat-side-rows">
+    <Toggle label="생각 표시" detail="작업 내역에 에이전트의 중간 생각을 보여 줍니다 · 이 브라우저에 저장" checked={showThinking} onChange={setShowThinking}/>
+    <Row icon="globe" label="브라우저 화면" detail="에이전트가 쓰는 브라우저를 옆에서 봅니다">
+     <button type="button" className="chat-link-button" onClick={()=>onShow('browser')}>보기</button>
     </Row>
    </ul>
   </section>
-  {config&&<section className="chat-side-group" aria-labelledby={base+'settings'}>
-   <h3 id={base+'settings'} className="chat-side-sub">설정</h3>
-   <ul className="chat-side-rows">
-    <Toggle label="작업 폴더로 제한" detail={container?'컨테이너는 항상 작업 폴더로 제한됩니다':'켜면 진행 중인 작업이 취소됩니다'} checked={container||config.restrictToWorkspace} disabled={saving||container} onChange={next=>{if(next&&busy&&!confirm('진행 중인 작업이 취소됩니다. 작업 폴더로 제한할까요?'))return;void saveConfig({restrictToWorkspace:next});}}/>
-    <Toggle label="빠른 모드" detail="우선 처리 · OpenAI·ChatGPT 모델에서만 효과" checked={config.fast} disabled={saving} onChange={next=>void saveConfig({fast:next})}/>
-    <Toggle label="생각 표시" detail="작업 내역에 에이전트의 중간 생각을 보여 줍니다 · 이 브라우저에 저장" checked={showThinking} onChange={setShowThinking}/>
-   </ul>
-  </section>}
-  <Fold id={base+'tools'} title="도구·연결" open={toolsOpen} onToggle={()=>setToolsOpen(value=>!value)}
-   summary={[report?'도구 '+toolTotal+'개':null,discord.data?'Discord '+discordStates[discord.data.state]:null,connections.data?'계정 '+ready.length+'개':null].filter(Boolean).join(' · ')||'확인 중…'}>
-   <ul className="chat-side-rows">
-    {toolParts.map(part=>{const key=base+'tools-'+part.key,isOpen=expanded==='tools-'+part.key;return <li key={part.key} className="chat-side-tool">
-     <button type="button" className="chat-side-row chat-side-row-button" aria-expanded={isOpen} aria-controls={key} onClick={()=>setExpanded(isOpen?null:'tools-'+part.key)}>
-      <Icon name={part.key==='memoryTools'?'memory':'tool'}/><span className="chat-side-row-main"><span className="chat-side-row-label">{part.label}</span><small>{part.key==='tools'?'파일·명령·브라우저·하위 에이전트':part.key==='memoryTools'?'기억 검색·읽기·저장':'자동화 등 AgentOS가 더한 도구'}</small></span><span className="chat-side-head-count">{part.count}</span><Chevron open={isOpen}/>
-     </button>
-     {isOpen&&<ul id={key} className="chat-side-chips">{part.items!.map(item=><li key={item.name}><code>{item.name}</code></li>)}</ul>}
-    </li>;})}
-    {report&&report.tools.memory.length===0&&<Row icon="memory" label="메모리 도구" detail="Agent Vault가 없어 쓰지 않습니다"/>}
-    <Row icon="globe" label="브라우저" detail={engine.data?(engine.data.settings.engine==='chrome'?'실제 Chrome + agent-browser'+(engine.data.agentBrowser.version?' '+engine.data.agentBrowser.version:engine.data.agentBrowser.path?'':' (없음)')+' · '+(engine.data.chrome.running?'Chrome 실행 중':engine.data.chrome.path?'필요할 때 실행':'Chrome 없음'):'격리 Chromium (샌드박스)'):engine.error?'상태를 읽지 못했습니다':'확인 중…'} title={engine.data?.lastError??undefined}>
-     <button type="button" className="chat-link-button" onClick={()=>onShow('browser')}>보기</button>
-    </Row>
-    <Row icon="chat" label="Discord" detail={discord.data?discordStates[discord.data.state]+(discord.data.botName?' · '+discord.data.botName:'')+(discord.data.error?' · '+discord.data.error:''):discord.error?'상태를 읽지 못했습니다':'확인 중…'}>
-     <button type="button" className="chat-link-button" onClick={()=>onShow('settings')}>설정</button>
-    </Row>
-    {connections.isPending?<li className="chat-muted chat-side-note">모델 계정 불러오는 중…</li>:groups.length===0?<li className="chat-muted chat-side-note">로그인된 AI 프로바이더가 없습니다.</li>:groups.map(group=>{const state=quotaState(group.connections);return <Row key={group.key} icon="key" label={group.name} detail={'계정 '+group.connections.length+'개 · 모델 '+group.models.length+'개'} title={group.connections.map(item=>item.label).join('\n')}>
-     <span className="chat-side-quota" data-state={state} title="가장 여유 있는 계정의 5시간·7일 한도 기준">{quotaLabels[state]}</span>
-    </Row>;})}
-   </ul>
-   <p className="chat-side-links">
-    {inUse&&<button type="button" className="chat-link-button" disabled={checking} title={inUse.connections.some(item=>item.providerId==='anthropic')?'최소 요청 1회를 보내 현재 한도를 읽습니다':'프로바이더에서 현재 한도를 읽습니다'} onClick={()=>void checkQuota()}>{checking?'확인 중…':inUse.name+' 한도 확인'}</button>}
-    <button type="button" className="chat-link-button" disabled={!desktop} onClick={()=>desktop?.openApp('model-connections')}>AI 프로바이더 열기</button><span>· 모든 계정 한도는 /usages</span>
-   </p>
-  </Fold>
   <Fold id={base+'changes'} title="변경 사항" open={changesOpen&&files.length>0} onToggle={files.length?()=>setChangesOpen(value=>!value):undefined}
    summary={files.length?'파일 '+files.length+'개'+(failedFiles?' · 실패 '+failedFiles:''):<span title="write_file·edit_file로 바꾼 파일만 나옵니다. 명령(exec)으로 바꾼 파일은 나오지 않습니다.">아직 바꾼 파일이 없습니다</span>}>
    <ul className="chat-side-files">
@@ -313,6 +257,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    <p className="chat-muted chat-side-note">명령(exec)으로 바꾼 파일은 나오지 않습니다.</p>
   </Fold>
   <p className="chat-side-note"><button type="button" className="chat-link-button" disabled={!sessionId||subsession} onClick={()=>onShow('changes')}>diff 보기</button><span className="chat-muted"> · 바꾼 파일과 git 변경을 diff로 (채팅 <code>/review</code>로 검토)</span></p>
+  <p className="chat-side-note chat-side-settings-note">기본 모델·빠른 모드·자동 압축·메신저 연결처럼 모든 대화에 걸리는 설정은 설정 앱에 있습니다. <SettingsLink className="chat-link-button">설정 › 에이전트 ↗</SettingsLink></p>
  </>;
 
  return <aside className="chat-panel-side" id="chat-side-panel" aria-labelledby={base+'title'} data-view={view??undefined} data-overlay={overlay||undefined} hidden={!view}
@@ -332,7 +277,6 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    {view==='session'&&sessionView}
    {view==='changes'&&<ChangesPanel sessionId={subsession?null:sessionId} version={version}/>}
    {view==='browser'&&<section className="agent-screen-monitor"><AgentBrowserSurface/></section>}
-   {view==='settings'&&(status?<div className="chat-settings"><StatusStrip status={status}/><SettingsPanel status={status}/><MessengerSettings inChat/><VoicePanel/><UpgradePanel/></div>:<p className="chat-muted chat-side-note">불러오는 중…</p>)}
   </div>}
  </aside>;
 }

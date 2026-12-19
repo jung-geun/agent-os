@@ -19,7 +19,7 @@ export const settingsTitle='설정';
 const home='/agent-settings';
 /** Icon colour per item (System Settings style); an item without one is grey. */
 const tones:Readonly<Record<string,MacTone>>={
- 'model-connections':'purple',execution:'orange','agentos-settings':'graphite',environment:'gray',update:'blue',plugins:'indigo','mcp-servers':'teal',
+ 'model-connections':'purple',agent:'blue',upgrades:'green',execution:'orange','agentos-settings':'graphite',environment:'gray',update:'blue',plugins:'indigo','mcp-servers':'teal',
  'tools-skills':'orange','web-search':'blue',metrics:'green',messengers:'green','api-tokens':'graphite','mcp-agent':'teal',feeds:'orange',webhooks:'pink',
  'login-security':'red','macos-vm':'gray','remote-vm':'teal',vault:'purple',mcp:'indigo',account:'blue','remote-access':'blue','host-tools':'graphite',
  appearance:'graphite','source-dev':'brown',
@@ -32,6 +32,8 @@ const icons:Readonly<Partial<Record<string,ControlPanelItem['icon']>>>={
 /** Setting keys and other words an item answers to in the search field, besides its name and summary. */
 const keywords:Readonly<Record<string,string>>={
  'model-connections':'claude chatgpt codex anthropic openai gemini openrouter api key 구독 로그인 모델 연결 providers',
+ agent:'agent agent.enabled agent.defaultModel agent.effort agent.fast agent.compactAt agent.permissionMode agent.queueMode agent.subagentModels agent.fallbacks agent.restrictToWorkspace 기본 모델 추론 effort 빠른 모드 fast 압축 compact 권한 모드 대기열 큐 queue 하위 에이전트 서브 에이전트 모델 failover 작업 폴더 제한 음성 voice stt tts 에이전트 설정 채팅 설정',
+ upgrades:'upgrade upgrade.autoRelease 업그레이드 업데이트 릴리스 승인 되돌리기 롤백 제안',
  execution:'limits limits.maxRuns maxSandboxes cpu memory 메모리 동시 위임',
  'agentos-settings':'agentos_settings agentos 설정 turn 턴 작업 구간 agent channel browser 카탈로그 전체 키',
  environment:'env env.platform origin 데이터 루트 플랫폼',

@@ -12,21 +12,20 @@ import type {RunView} from '../../apps/web/src/task-console-model.ts';
 const task=(state:NativeRunState,patch:Partial<NativeRun>={}):RunView=>({run:{id:'r-'+state,sessionId:'s-'+state,parentRunId:'m',role:'task',prompt:'작업',state,finalText:'결과 첫 줄',errorCode:null,errorMessage:'실패 이유',model:'claude-sonnet-5',totalTokens:0,turns:0,createdAt:'2026-12-09T09:00:00.000Z',startedAt:'2026-12-09T09:00:00.000Z',finishedAt:state==='running'?null:'2026-12-09T09:03:00.000Z',attachments:[],...patch},timeline:[],streaming:'',children:[]});
 
 // The side answer card, the origin badges, the "곁가지" tag and the side panel views (태스크, 세션 정보, 컨텍스트) with the real stylesheets in Chrome: every text at least 4.5:1.
-/** The 세션 정보 and 컨텍스트 views' own pieces, as the panel renders them: group headings, rows, switches, folded groups and the compact legend. */
-function sessionView(){
+/** The 세션 정보 and 컨텍스트 views' own pieces, as the panel renders them: group headings, rows, the display switch, the folded changes, the link to 설정 and the compact legend. */
+function sessionView(thinking=false){
  const row=(label:string,detail:string,action='')=>`<li class="chat-side-row"><svg class="chat-side-icon" width="16" height="16"></svg><span class="chat-side-row-main"><span class="chat-side-row-label">${label}</span><small>${detail}</small></span>${action&&`<span class="chat-side-row-action"><button type="button" class="chat-link-button">${action}</button></span>`}</li>`;
  const toggle=(label:string,on:boolean)=>`<li class="chat-side-toggle"><span class="chat-side-row-main"><span class="chat-side-row-label">${label}</span><small>켜면 진행 중인 작업이 취소됩니다</small></span><button type="button" role="switch" aria-checked="${on}" class="chat-side-switch"><i></i></button></li>`;
  const part=(name:string,tokens:string,share:string)=>`<li><span class="chat-side-part"><i class="chat-side-dot"></i><span class="chat-side-part-name">${name}<small> 6</small></span><b>${tokens}</b><span class="chat-side-part-share">${share}</span></span></li>`;
  return `<aside class="chat-panel-side" data-view="session"><header class="chat-side-top"><h2 class="chat-side-title">세션 정보</h2></header><div class="chat-panel-body">
-  <section class="chat-side-group"><h3 class="chat-side-sub">환경</h3><ul class="chat-side-rows">${row('owner-mac.local','<span class="chat-side-badge" data-ready="true">베어메탈</span> 호스트 전체')}${row('Claude Sonnet 4.5','추론 high','변경')}${row('메모리','Agent Vault 연결됨','열기')}</ul></section>
-  <section class="chat-side-group"><h3 class="chat-side-sub">설정</h3><ul class="chat-side-rows">${toggle('작업 폴더로 제한',false)}${toggle('빠른 모드',true)}</ul></section>
-  <section class="chat-side-fold"><div class="chat-side-fold-head"><h3 class="chat-side-sub">도구·연결</h3><span class="chat-side-fold-summary">도구 18개 · Discord 연결됨 · 계정 2개</span><button type="button" class="chat-link-button">자세히</button></div>
-   <div class="chat-side-fold-body"><ul class="chat-side-rows">${row('Claude','계정 2개 · 모델 9개')}<li class="chat-side-row"><span class="chat-side-quota" data-state="warn">80% 이상</span><span class="chat-side-quota" data-state="ok">여유</span><span class="chat-side-quota" data-state="unknown">미확인</span></li></ul><p class="chat-side-links"><button type="button" class="chat-link-button">Claude 한도 확인</button><span>· 모든 계정 한도는 /usages</span></p></div></section>
+  <section class="chat-side-group"><h3 class="chat-side-sub">환경</h3><ul class="chat-side-rows">${row('owner-mac.local','<span class="chat-side-badge" data-ready="true">베어메탈</span> 호스트 전체')}${row('Claude Sonnet 4.5','추론 high','변경')}${row('지침','AGENTS.md · 프롬프트에 3.2천/32천바이트','열기')}</ul></section>
+  <section class="chat-side-group"><h3 class="chat-side-sub">표시</h3><ul class="chat-side-rows">${toggle('생각 표시',thinking)}${row('브라우저 화면','에이전트가 쓰는 브라우저를 옆에서 봅니다','보기')}</ul></section>
   <section class="chat-side-fold"><div class="chat-side-fold-head"><h3 class="chat-side-sub">변경 사항</h3><span class="chat-side-fold-summary">파일 3개 · 실패 1</span><button type="button" class="chat-link-button">자세히</button></div></section>
+  <p class="chat-side-note chat-side-settings-note">기본 모델·빠른 모드·자동 압축·메신저 연결처럼 모든 대화에 걸리는 설정은 설정 앱에 있습니다. <a class="chat-link-button" href="/agent-settings/agent">설정 › 에이전트 ↗</a></p>
  </div></aside>
  <aside class="chat-panel-side" data-view="context"><div class="chat-panel-body"><div class="chat-side-meter"><p class="chat-side-usage"><strong>24% 사용됨</strong><span>4.8만 / 20만</span></p>
   <ul class="chat-side-parts">${part('메시지','9.1천','5%')}${part('기본 도구','7.4천','4%')}</ul></div>
-  <p class="chat-side-note">추정 · 공급자가 잰 전체 크기에 맞춰 나눴습니다.</p><label class="chat-side-select"><span>자동 압축 기준</span></label>
+  <p class="chat-side-note">추정 · 공급자가 잰 전체 크기에 맞춰 나눴습니다.</p><p class="chat-side-threshold"><span>자동 압축 기준</span><strong>45% · 9만</strong><a class="chat-link-button" href="/agent-settings/agent">설정에서 변경 ↗</a></p>
   <div class="chat-side-compaction"><span><strong>그저께 압축됨</strong> · 자동 · 14만 → 3.8만 (−73%)</span><button type="button" class="chat-side-action">지금 압축</button></div></div></aside>
  <div class="chat-composer-status"><button type="button" class="chat-ring" aria-pressed="true"><span class="chat-ring-text">컨텍스트 24%<span class="chat-ring-detail"> · 48.2k/200k</span></span></button><button type="button" class="chat-ring" aria-pressed="false"><span class="chat-ring-text">컨텍스트 24%</span></button></div>`;
 }
@@ -91,7 +90,8 @@ describe.skipIf(chrome===null)('side answer and origin colours in a real browser
 
  it('draws the panel switches as small horizontal switches whose knob slides, with a visible off and on colour',async()=>{
   const tab=await browser.newPage({viewport:{width:900,height:1400}});
-  await tab.setContent(`<!doctype html><meta charset="utf-8"><style>${css}</style><div class="web-desktop"><div class="agent-chat">${sessionView()}</div></div>`);
+  await tab.setContent(`<!doctype html><meta charset="utf-8"><style>${css}</style><div class="web-desktop"><div class="agent-chat">${sessionView(false)}${sessionView(true)}</div></div>`);
+  // The one switch of 세션 정보 (생각 표시), off and on: the panel rendered twice.
   const switches=await tab.evaluate(()=>[...document.querySelectorAll('.chat-side-switch')].map(node=>{
    const box=node.getBoundingClientRect(),knob=node.querySelector('i')!.getBoundingClientRect();
    return {checked:node.getAttribute('aria-checked'),width:box.width,height:box.height,knob:Math.round(knob.left-box.left),knobInside:knob.top>=box.top&&knob.bottom<=box.bottom,background:getComputedStyle(node).backgroundColor};

@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type KeyboardEvent,type PointerEvent} from 'react';
 import {VzMonitor,type VzInputRequest,type VzSandboxStatus} from '@agent-os/contracts/vz-sandbox';
-import {api,ApiError} from './api.ts';
+import {api,isAuthError} from './api.ts';
 import {ScreenOverlayLayer} from './screen-overlay-layer.tsx';
 import {useWebWindow,useWindowCloseGuard} from './web-desktop-context.tsx';
 
@@ -20,7 +20,7 @@ export function GuestComputerViewer({computer,onRemoved}:{computer:VzSandboxStat
    if(disposed||loading||authFailed||pending.current||document.visibilityState!=='visible'){if(!disposed&&!authFailed)timer=setTimeout(()=>void poll(),1250);return;}
    loading=true;const version=revision.current;
    try{const value=VzMonitor.parse(await api(root+'/monitor'));if(!disposed&&version===revision.current){setMonitor(value);setFresh(true);setError('');}}
-   catch(reason){if(!disposed){setFresh(false);setError(message(reason));if(reason instanceof ApiError&&[401,403].includes(reason.status))authFailed=true;}}
+   catch(reason){if(!disposed){setFresh(false);setError(message(reason));if(isAuthError(reason))authFailed=true;}}
    finally{loading=false;if(!disposed&&!authFailed)timer=setTimeout(()=>void poll(),1250);}
   };
   const visibility=()=>{clearTimeout(timer);setFresh(false);if(document.visibilityState==='visible')void poll();};

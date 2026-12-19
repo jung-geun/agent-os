@@ -3,9 +3,9 @@ import {useQuery} from '@tanstack/react-query';
 import {NativeDiscordUser,NativeDiscordUserList} from '@agent-os/contracts/native-discord-users';
 import {api} from './api.ts';
 import {ErrorNotice} from './agent-ui.tsx';
+import {when,monthDayTime} from './format.ts';
 
 const snowflake=/^\d{5,25}$/;
-const when=(value:string|null)=>value?new Date(value).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):null;
 const unknown=(id:string):NativeDiscordUser=>({id,displayName:id,username:null,globalName:null,resolved:false,avatarUrl:null,bot:false,nicks:[],source:'lookup',firstSeen:null,lastSeen:null,messageCount:0,lastAddressed:null,lastPlace:null,allowed:false,manager:false});
 const initial=(user:NativeDiscordUser)=>(user.globalName??user.username??'?').trim().slice(0,1).toUpperCase()||'?';
 
@@ -20,7 +20,7 @@ function Avatar({user}:{user:NativeDiscordUser}){
 function Who({user}:{user:NativeDiscordUser}){
  const [copied,setCopied]=useState(false);
  const copy=()=>{void navigator.clipboard?.writeText(user.id).then(()=>{setCopied(true);setTimeout(()=>setCopied(false),1500);},()=>{});};
- const seen=when(user.lastSeen);
+ const seen=when(user.lastSeen,{empty:'',style:monthDayTime,keepRaw:false});
  return <>
   <Avatar user={user}/>
   <span className="chat-user-text">

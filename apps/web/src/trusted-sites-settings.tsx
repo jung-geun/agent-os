@@ -1,6 +1,7 @@
 import {useEffect,useId,useState,type FormEvent} from 'react';
 import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
+import {errorText} from './format.ts';
 
 /*
  * 설정 → 도구 허용 규칙 → 신뢰 사이트 (apps/control/src/safety-runtime.ts trustedSites): pages the agent reads with web_fetch from these
@@ -10,7 +11,6 @@ import {api} from './api.ts';
 interface TrustedSites {sites:string[];max:number}
 export const trustedSitesQuery=queryOptions({queryKey:['trusted-sites'],queryFn:()=>api<TrustedSites>('/api/safety/trusted-sites')});
 const lines=(text:string)=>text.split(/[\n,]/).map(item=>item.trim()).filter(Boolean);
-const failure=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 
 export function TrustedSitesSettings(){
  const list=useQuery(trustedSitesQuery),cache=useQueryClient(),base=useId();
@@ -26,7 +26,7 @@ export function TrustedSitesSettings(){
    const next=await api<TrustedSites>('/api/safety/trusted-sites',{sites:entries},'PUT');
    cache.setQueryData(trustedSitesQuery.queryKey,next);
    setSaved('저장했습니다 ('+next.sites.length+'개). 다음 도구 호출부터 적용됩니다.');
-  }catch(caught){setError(failure(caught));}
+  }catch(caught){setError(errorText(caught));}
   finally{setBusy(false);}
  }
  return <section className="tool-rules trusted-sites" aria-labelledby={base+'title'}>
@@ -36,7 +36,7 @@ export function TrustedSitesSettings(){
    <p><small>web_fetch로 읽은 페이지에만 적용됩니다(리다이렉트한 모든 주소가 목록 안의 https여야 함). 웹 검색 결과·브라우저·파일·다른 에이전트 메시지는 계속 확인합니다. 읽은 내용은 그대로 신뢰할 수 없는 데이터로 표시됩니다. 에이전트는 이 목록을 바꿀 수 없습니다.</small></p>
   </header>
   {list.isPending&&<p role="status">불러오는 중…</p>}
-  {list.error&&<p className="error" role="alert">{failure(list.error)}</p>}
+  {list.error&&<p className="error" role="alert">{errorText(list.error)}</p>}
   {list.data&&<form className="tool-rules-form" onSubmit={submit} aria-label="신뢰 사이트 편집">
    <label htmlFor={base+'sites'} className="tool-rules-wide">사이트 (한 줄에 하나, 최대 {list.data.max}개)
     <textarea id={base+'sites'} rows={Math.min(12,Math.max(4,entries.length+1))} value={text} onChange={event=>{setText(event.target.value);setSaved('');}}

@@ -2,14 +2,15 @@ import {useCallback,useEffect,useState} from 'react';
 import type {MouseEvent as ReactMouseEvent,ReactNode} from 'react';
 import {useIsMutating,useQueryClient} from '@tanstack/react-query';
 import {DockerHostOverview as HostOverview,DockerHostActionResult,DockerJob,DockerManageResult,type DockerHostContainer as HostContainer,type DockerHostImage,type DockerHostNetwork,type DockerHostVolume,type DockerHostAction} from '@agent-os/contracts/docker-host';
-import {api} from './api.ts';
-import {dockerAuthError,dockerError,useDockerQuery,useDockerVisibility} from './docker-query.ts';
+import {api,isAuthError} from './api.ts';
+import {dockerError,useDockerQuery,useDockerVisibility} from './docker-query.ts';
 import {DockerEndpointSettings,EndpointBadge,EngineBar,HealthDot,type EngineHealth} from './docker-host-endpoints.tsx';
 import {DockerPrunePanel} from './docker-host-prune.tsx';
 import {ConfirmSheet,ContainerSheet,ContextMenu,FieldSheet,Icon,IconButton,JobTray,NetworkSheet,Sheet,errorText,type ConfirmSpec,type MenuItem} from './docker-host-dialogs.tsx';
 import {ContainerInspector,ImageInspector,NetworkInspector,VolumeInspector,date,portText,size} from './docker-host-inspector.tsx';
 import {MacButton,MacIconButton,MacPopup,MacSearchField,MacSourceList,MacTable,MacWindow,type MacColumn,type MacSourceGroup} from './mac-app/index.ts';
 import './docker-host-mac.css';
+import {decimal1} from './format.ts';
 
 /*
  * Host engine console laid out like a macOS app: a toolbar (engine popup, +, search, refresh), a sidebar of sections with counts,
@@ -23,11 +24,10 @@ type SheetState={kind:'confirm';spec:ConfirmSpec}|{kind:'container';image?:strin
 const sections:{id:Section;label:string;group:'resources'|'manage'}[]=[{id:'containers',label:'컨테이너',group:'resources'},{id:'images',label:'이미지',group:'resources'},{id:'volumes',label:'볼륨',group:'resources'},{id:'networks',label:'네트워크',group:'resources'},{id:'prune',label:'정리',group:'manage'},{id:'system',label:'시스템',group:'manage'},{id:'engines',label:'엔진 연결',group:'manage'}];
 const creates:Partial<Record<Section,string>>={containers:'새 컨테이너',images:'새 이미지 받기',volumes:'새 볼륨',networks:'새 네트워크'};
 const actionLabels:Record<DockerHostAction,string>={start:'시작',stop:'중지',restart:'재시작',pause:'일시정지',unpause:'재개',kill:'강제 종료'};
-const number=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1});
 const matches=(needle:string,...values:(string|null|undefined)[])=>!needle||values.some(value=>value?.toLocaleLowerCase().includes(needle));
 
 function QueryIssue({error,cached}:{error:unknown;cached:boolean}){
- return <div className="docker-notice is-error" role="alert"><strong>{dockerAuthError(error)?'소유자 접근 권한을 확인하세요.':'Docker 상태를 읽지 못했습니다.'}</strong><p>{dockerError(error)}</p><p>{dockerAuthError(error)?'자동 조회를 중지했습니다. 소유자로 다시 로그인한 뒤 이 화면을 다시 여세요.':cached?'아래는 마지막 조회 결과이며 현재 상태가 아닐 수 있습니다. 연결을 확인하고 새로 고침하세요.':'엔진 연결을 확인한 뒤 새로 고침하세요.'}</p></div>;
+ return <div className="docker-notice is-error" role="alert"><strong>{isAuthError(error)?'소유자 접근 권한을 확인하세요.':'Docker 상태를 읽지 못했습니다.'}</strong><p>{dockerError(error)}</p><p>{isAuthError(error)?'자동 조회를 중지했습니다. 소유자로 다시 로그인한 뒤 이 화면을 다시 여세요.':cached?'아래는 마지막 조회 결과이며 현재 상태가 아닐 수 있습니다. 연결을 확인하고 새로 고침하세요.':'엔진 연결을 확인한 뒤 새로 고침하세요.'}</p></div>;
 }
 function RowButtons({label,items,onMenu,children}:{label:string;items:(MenuItem|'separator')[];onMenu:(event:ReactMouseEvent,label:string,items:(MenuItem|'separator')[])=>void;children?:ReactNode}){
  return <div className="mac-row-actions">{children}<IconButton icon="more" label={label+' 작업 메뉴'} onClick={event=>onMenu(event,label+' 작업',items)}/></div>;
@@ -149,7 +149,7 @@ export function DockerHostView({scope}:{scope?:ReactNode}){
  const unavailable=(what:string)=><div className="docker-notice is-error" role="alert"><strong>{what} 목록을 읽지 못했습니다.</strong><p>조회 실패나 지원되지 않는 엔진 응답은 빈 목록으로 표시하지 않습니다. 엔진 연결을 확인하고 새로 고침하세요.</p></div>;
  const empty=(total:number,what:string)=><p className="docker-empty">{total?`조건에 맞는 ${what}가 없습니다. 검색어를 바꾸세요.`:`이 엔진에 ${what}가 없습니다.`}</p>;
  const inspector=selection&&data&&(section==='containers'||section==='images'||section==='volumes'||section==='networks');
- const inspectorVisible=visible&&!dockerAuthError(overview.error);
+ const inspectorVisible=visible&&!isAuthError(overview.error);
 
  const selectedKey=(kind:Kind)=>selection?.kind===kind?selection.id:null;
  const menuKey=(label:string,items:(MenuItem|'separator')[])=>(_row:unknown,element:HTMLTableRowElement)=>{const rect=element.getBoundingClientRect();setMenu({x:rect.left+24,y:rect.bottom,label:label+' 작업',items});};
@@ -165,7 +165,7 @@ export function DockerHostView({scope}:{scope?:ReactNode}){
   {key:'name',label:'이름 / 이미지',sortValue:item=>item.name.toLocaleLowerCase(),render:item=><>{nameCell(item.name,item.protectedReason,<span className={'docker-dot is-'+item.state} aria-hidden="true"/>)}<code className="mac-cell-secondary">{item.image}</code></>},
   {key:'state',label:'상태',sortValue:item=>item.state,nowrap:true,render:item=><><span className={'docker-state is-'+item.state}>{item.state}</span>{secondary(item.status)}</>},
   {key:'project',label:'프로젝트',sortValue:item=>item.project,nowrap:true,render:item=><>{item.project??'—'}{secondary(item.service??'')}</>},
-  {key:'cpu',label:'CPU / RAM',sortValue:item=>item.stats?.cpuPercent??null,nowrap:true,render:item=><>{item.stats?.cpuPercent==null?'—':number.format(item.stats.cpuPercent)+'%'}{secondary(item.stats?`${size(item.stats.memoryBytes)} / ${size(item.stats.memoryLimitBytes)}`:'측정 안 됨')}</>},
+  {key:'cpu',label:'CPU / RAM',sortValue:item=>item.stats?.cpuPercent??null,nowrap:true,render:item=><>{item.stats?.cpuPercent==null?'—':decimal1.format(item.stats.cpuPercent)+'%'}{secondary(item.stats?`${size(item.stats.memoryBytes)} / ${size(item.stats.memoryLimitBytes)}`:'측정 안 됨')}</>},
   {key:'ports',label:'포트',nowrap:true,render:item=><>{item.ports.filter(port=>port.hostPort!=null).map((port,index)=><code key={index} className="mac-cell-secondary">{portText(port)}</code>)}{!item.ports.some(port=>port.hostPort!=null)&&'—'}</>},
   actionsColumn(containerButtons),
  ];
@@ -205,7 +205,7 @@ export function DockerHostView({scope}:{scope?:ReactNode}){
   <EngineBar visible={inspectorVisible} busy={pending||changingEngine} health={health} current={data?.endpoint??null} onChanged={engineChanged} onManage={()=>go('engines')}/>
   {creates[section]&&<MacIconButton icon="plus" label={creates[section]!} disabled={blocked||!data} onClick={()=>setSheet(section==='containers'?{kind:'container'}:section==='images'?{kind:'pull'}:section==='volumes'?{kind:'volume'}:{kind:'network'})}/>}
   {(section==='containers'||section==='images'||section==='volumes'||section==='networks')&&<MacSearchField label={label+' 검색'} value={search} onChange={setSearch}/>}
-  <MacIconButton icon="refresh" label={overview.isFetching?'새로 고치는 중':'새로 고침'} disabled={!visible||changingEngine||dockerAuthError(overview.error)} onClick={()=>{if(!overview.isFetching)void refresh();}}/>
+  <MacIconButton icon="refresh" label={overview.isFetching?'새로 고치는 중':'새로 고침'} disabled={!visible||changingEngine||isAuthError(overview.error)} onClick={()=>{if(!overview.isFetching)void refresh();}}/>
  </>;
  const sidebar=<><MacSourceList groups={sidebarGroups} selected={section} onSelect={id=>go(id as Section)} label="Docker 호스트 보기"/><JobTray visible={inspectorVisible} onFinished={changed}/></>;
 

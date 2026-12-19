@@ -2,6 +2,7 @@ import {useRef,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,ApiError} from './api.ts';
 import {AgentSshKeyCard,CopyField,SshKeyInstall} from './ssh-identity.tsx';
+import {errorText} from './format.ts';
 
 interface AgentStatus {state:'available'|'no_identities'|'no_socket'|'unavailable';identities:{bits:number;fingerprint:string;type:string}[];message:string|null;source?:'env'|'launchctl'|'launchd'|'openssh'|'known'|null;socket?:string|null;rejected?:string[]}
 export interface SshHost {id:string;alias:string;label:string;user:string;host:string;port:number;source:'config'|'manual';hostKey:{type:string;fingerprint:string};/** Agent runs: the host user's keys, or AgentOS's own key (remote VMs AgentOS created). */auth?:'host-user'|'agentos-key';revision:number;createdAt:string}
@@ -10,7 +11,6 @@ interface Scan {alias:string;user:string;host:string;port:number;source:'config'
 type TestResult={ok:true;exitCode:number|null;uname:string;alias:string;fingerprint:string;agent:string}|{ok:false;error:{code:string;message:string};alias:string;fingerprint:string;agent:string};
 interface Operations {bridge:{id:string;alias:string;argv:string[];state:string;exit_code:number|null;uncertain_effects:boolean;created_at:string}[];main:{seq:string;type:string;payload:Record<string,unknown>;created_at:string}[]}
 const key=['ssh-hosts'];
-const messageOf=(reason:unknown)=>reason instanceof Error?reason.message:'요청을 처리하지 못했습니다.';
 const agentLabel:Record<AgentStatus['state'],string>={available:'ssh-agent 사용 가능',no_identities:'ssh-agent에 키 없음',no_socket:'ssh-agent 없음 · 키 파일로 접속',unavailable:'ssh-agent 연결 실패'};
 const knownLabel:Record<Scan['knownHosts'],string>={match:'~/.ssh/known_hosts의 기존 키와 일치',mismatch:'~/.ssh/known_hosts의 기존 키와 다름 · 등록 불가',absent:'known_hosts에 기록 없음 · 처음 연결'};
 
@@ -23,12 +23,12 @@ export function FirstContact({choices,onDone}:{choices:{alias:string;registered:
  function reset(){setScan(null);setFingerprint('');setConfirmed(false);setError('');setNotice('');}
  async function check(event:FormEvent){
   event.preventDefault();if(lock.current)return;lock.current=true;setBusy(true);reset();
-  try{const value=await api<Scan>('/api/ssh/hosts/scan',request());setScan(value);const known=value.knownHosts==='match'?value.keys.find(item=>item.known):undefined;if(known)setFingerprint(known.fingerprint);}catch(reason){setError(messageOf(reason));}finally{lock.current=false;setBusy(false);}
+  try{const value=await api<Scan>('/api/ssh/hosts/scan',request());setScan(value);const known=value.knownHosts==='match'?value.keys.find(item=>item.known):undefined;if(known)setFingerprint(known.fingerprint);}catch(reason){setError(errorText(reason));}finally{lock.current=false;setBusy(false);}
  }
  async function register(){
   if(lock.current||!scan||!fingerprint||!confirmed)return;lock.current=true;setBusy(true);setError('');
   try{await api('/api/ssh/hosts',{...request(),...label.trim()?{label:label.trim()}:{},confirmFingerprint:fingerprint});const registered=alias;reset();setAlias('');setTarget('');setLabel('');setNotice(registered+' 서버를 등록했습니다. 위 목록에서 연결 확인을 눌러 접속을 확인하세요.');onDone(registered);}
-  catch(reason){setError(messageOf(reason));if(reason instanceof ApiError&&reason.code==='ssh_host_key_mismatch')setScan(null);}
+  catch(reason){setError(errorText(reason));if(reason instanceof ApiError&&reason.code==='ssh_host_key_mismatch')setScan(null);}
   finally{lock.current=false;setBusy(false);}
  }
  return <form className="external-removal" onSubmit={check} autoComplete="off">
@@ -64,7 +64,7 @@ export function FirstContact({choices,onDone}:{choices:{alias:string;registered:
 function HostCard({host,onChanged}:{host:SshHost;onChanged:()=>void}){
  const [busy,setBusy]=useState(false),[result,setResult]=useState<TestResult|null>(null),[error,setError]=useState(''),[removing,setRemoving]=useState(false),[confirm,setConfirm]=useState(''),[installing,setInstalling]=useState(false);
  const lock=useRef(false);
- async function run(work:()=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{await work();}catch(reason){setError(messageOf(reason));}finally{lock.current=false;setBusy(false);}}
+ async function run(work:()=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{await work();}catch(reason){setError(errorText(reason));}finally{lock.current=false;setBusy(false);}}
  return <article className="external-connection">
   <header className="external-section-heading"><div><h3>{host.label} <code>{host.alias}</code></h3><p className="muted"><code>{host.user}@{host.host}:{host.port}</code> · {host.source==='config'?'~/.ssh/config 별칭':'직접 입력'}{host.auth==='agentos-key'?' · AgentOS 키 인증':''}</p></div></header>
   <p>고정된 호스트 키 · {host.hostKey.type} <code>{host.hostKey.fingerprint}</code></p>
@@ -81,7 +81,7 @@ function HostCard({host,onChanged}:{host:SshHost;onChanged:()=>void}){
 function ArgvChips({argv}:{argv:readonly string[]}){return <span className="ssh-argv" aria-label={'인자 '+argv.length+'개'}>{argv.map((value,index)=><code key={index}>{JSON.stringify(value)}</code>)}</span>;}
 function OperationsLog(){
  const operations=useQuery({queryKey:['ssh-operations'],queryFn:()=>api<Operations>('/api/ssh/operations'),retry:false,refetchOnWindowFocus:false});
- if(operations.error)return <p className="error">실행 기록을 불러오지 못했습니다: {messageOf(operations.error)}</p>;
+ if(operations.error)return <p className="error">실행 기록을 불러오지 못했습니다: {errorText(operations.error)}</p>;
  if(!operations.data)return <p role="status">실행 기록 확인 중…</p>;
  const {bridge,main}=operations.data;
  return <>{!bridge.length&&!main.length&&<p className="muted">아직 SSH 실행 기록이 없습니다.</p>}
@@ -96,7 +96,7 @@ export function SshHostsPanel(){
  const [rechecking,setRechecking]=useState(false);
  async function recheck(){setRechecking(true);try{cache.setQueryData(key,await api<Overview>('/api/ssh/hosts?refresh=1'));}catch{await overview.refetch();}finally{setRechecking(false);}}
  const refresh=()=>void Promise.all([cache.invalidateQueries({queryKey:key}),cache.invalidateQueries({queryKey:['ssh-operations']})]);
- if(overview.error)return <div role="alert"><p className="error">SSH 서버 정보를 불러오지 못했습니다: {messageOf(overview.error)}</p><button type="button" className="secondary" onClick={()=>void overview.refetch()}>다시 조회</button></div>;
+ if(overview.error)return <div role="alert"><p className="error">SSH 서버 정보를 불러오지 못했습니다: {errorText(overview.error)}</p><button type="button" className="secondary" onClick={()=>void overview.refetch()}>다시 조회</button></div>;
  if(!overview.data)return <p role="status">SSH 서버 정보 확인 중…</p>;
  const {agent,config,hosts}=overview.data;
  return <div>

@@ -5,6 +5,7 @@ import {parseToolRuleText,toolRuleScopeLabels,toolRuleText,type ToolRule,type To
 import {api} from './api.ts';
 import {TrustedSitesSettings} from './trusted-sites-settings.tsx';
 import './tool-permissions-settings.css';
+import {errorText,whenShort} from './format.ts';
 
 /*
  * 설정 → 도구 허용 규칙 (apps/control/src/tool-permission-store.ts): the "항상 허용 / 항상 거절" rules the confirmation cards and the
@@ -14,8 +15,6 @@ import './tool-permissions-settings.css';
 export const toolPermissionsQuery=queryOptions({queryKey:['tool-permissions'],queryFn:()=>api<ToolRuleList>('/api/tool-permissions')});
 const sessionsQuery=queryOptions({queryKey:['native-agent','sessions','rule-scopes'],queryFn:()=>api<{items:{id:string;title:string;parentSessionId:string|null}[]}>('/api/native-agent/sessions')});
 const projectsQuery=queryOptions({queryKey:['projects','rule-scopes'],queryFn:async()=>ProjectList.parse(await api('/api/projects'))});
-const when=(value:string|null)=>{if(!value)return '—';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('ko-KR',{dateStyle:'short',timeStyle:'short'});};
-const failure=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 const effectLabel:Record<ToolRuleEffect,string>={allow:'허용',deny:'거부'};
 const examples='exec(git log:*) · edit(/Users/me/project/**) · web_fetch(domain:example.com) · mcp__server__tool';
 
@@ -57,7 +56,7 @@ function AddRule({onDone}:{onDone:()=>void}){
    await api('/api/tool-permissions',{method:'POST',body:JSON.stringify({rule:text.trim(),effect,scope,...scope==='global'?{}:{scopeId},...note.trim()?{note:note.trim()}:{}})});
    await cache.invalidateQueries({queryKey:['tool-permissions']});
    onDone();
-  }catch(caught){setError(failure(caught));}
+  }catch(caught){setError(errorText(caught));}
   finally{setBusy(false);}
  }
  return <form className="tool-rules-form" onSubmit={submit} aria-label="규칙 추가">
@@ -92,7 +91,7 @@ function EditRule({rule,onDone}:{rule:ToolRule;onDone:()=>void}){
    await api('/api/tool-permissions/'+encodeURIComponent(rule.id),{method:'PUT',body:JSON.stringify({rule:text.trim(),scope,scopeId:scope==='global'?null:scopeId,note:note.trim()})});
    await cache.invalidateQueries({queryKey:['tool-permissions']});
    onDone();
-  }catch(caught){setError(failure(caught));}
+  }catch(caught){setError(errorText(caught));}
   finally{setBusy(false);}
  }
  return <form className="tool-rules-form" onSubmit={submit} aria-label={'규칙 편집: '+toolRuleText(rule)}>
@@ -118,7 +117,7 @@ function RuleRow({rule}:{rule:ToolRule}){
   if(busy)return;
   setBusy(true);setError('');
   try{await work();await cache.invalidateQueries({queryKey:['tool-permissions']});}
-  catch(caught){setError(failure(caught));}
+  catch(caught){setError(errorText(caught));}
   finally{setBusy(false);setConfirming(false);}
  }
  const text=toolRuleText(rule);
@@ -131,8 +130,8 @@ function RuleRow({rule}:{rule:ToolRule}){
   <dl className="tool-rules-meta">
    <div><dt>범위</dt><dd>{scopeText(rule)}</dd></div>
    <div><dt>사용</dt><dd>{rule.uses.toLocaleString('ko-KR')}회</dd></div>
-   <div><dt>마지막 사용</dt><dd>{when(rule.lastUsedAt)}</dd></div>
-   <div><dt>만든 사람</dt><dd title={when(rule.createdAt)}>{rule.createdBy}</dd></div>
+   <div><dt>마지막 사용</dt><dd>{whenShort(rule.lastUsedAt)}</dd></div>
+   <div><dt>만든 사람</dt><dd title={whenShort(rule.createdAt)}>{rule.createdBy}</dd></div>
    {rule.note&&<div className="tool-rules-note"><dt>메모</dt><dd>{rule.note}</dd></div>}
   </dl>
   <div className="tool-rules-actions">
@@ -173,7 +172,7 @@ export function ToolPermissionsSettings(){
   </div>
   {adding&&<AddRule onDone={()=>setAdding(false)}/>}
   {list.isPending&&<p role="status">불러오는 중…</p>}
-  {list.error&&<p className="error" role="alert">{failure(list.error)}</p>}
+  {list.error&&<p className="error" role="alert">{errorText(list.error)}</p>}
   {list.data&&(rules.length
    ?<ul className="tool-rules-list" aria-label={'규칙 '+rules.length+'개'}>{rules.map(rule=><RuleRow key={rule.id} rule={rule}/>)}</ul>
    :<p className="tool-rules-empty">{list.data.rules.length?'검색에 맞는 규칙이 없습니다.':'아직 규칙이 없습니다. 확인 카드에서 항상 허용을 고르거나 규칙 추가로 만드세요.'}</p>)}

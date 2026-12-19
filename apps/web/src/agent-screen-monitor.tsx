@@ -5,7 +5,7 @@ import {GuestComputerViewer} from './guest-computer-viewer.tsx';
 import {AgentBrowserSurface} from './agent-browser-surface.tsx';
 import {BaseSetupPanel} from './computer-base-setup.tsx';
 import {ScreenMonitor} from '@agent-os/contracts/shell-screen';
-import {api,ApiError} from './api.ts';
+import {api,isAuthError} from './api.ts';
 import {useWebDesktop,useWebWindow,useWindowCloseGuard} from './web-desktop-context.tsx';
 import {ScreenOverlayLayer} from './screen-overlay-layer.tsx';
 import './agent-screen-monitor.css';
@@ -67,7 +67,7 @@ function AgentOsBrowserMonitor({onMode}:{onMode:(mode:ScreenMonitor['mode'])=>vo
    if(disposed||loading||pending.current||authFailed||document.visibilityState!=='visible')return;
    loading=true;const version=revision.current;
    try{const value=ScreenMonitor.parse(await api('/api/shell/screen'));if(!disposed&&version===revision.current){setMonitor(value);setFresh(true);setError('');report.current(value.mode);}}
-   catch(reason){if(!disposed&&version===revision.current){setError(reason instanceof Error?reason.message:'화면을 가져오지 못했습니다.');if(reason instanceof ApiError&&[401,403].includes(reason.status))authFailed=true;}}
+   catch(reason){if(!disposed&&version===revision.current){setError(reason instanceof Error?reason.message:'화면을 가져오지 못했습니다.');if(isAuthError(reason))authFailed=true;}}
    finally{loading=false;if(!disposed&&!authFailed)timer=window.setTimeout(()=>{void poll();},1250);}
   };
   const visible=()=>{clearTimeout(timer);setFresh(false);void poll();};

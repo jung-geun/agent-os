@@ -3,10 +3,10 @@ import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {SkillWorkshopView,type SkillDraftState,type SkillDraftView} from '@agent-os/contracts/skill-workshop';
 import {api} from './api.ts';
 import './skill-workshop.css';
+import {when} from './format.ts';
 
 const stateLabels:Record<SkillDraftState,string>={pending:'승인 대기',approved:'승인됨',rejected:'거절됨'};
 const outcomeLabels:Record<string,string>={drafted:'초안 생성',not_reusable:'재사용 절차 아님',duplicate:'중복이라 건너뜀',limit:'하루 상한',failed:'실패'};
-const when=(value:string|null)=>value?new Date(value).toLocaleString('ko-KR'):'—';
 
 /**
  * 스킬 워크숍 (Library tab): skill drafts the small model wrote from long successful runs. Pending drafts are invisible to the agent
@@ -50,7 +50,7 @@ export function SkillWorkshopPanel({onError,onNotice}:{onError:(message:string)=
    <div className="workshop-head">
     <strong>{item.name}</strong> <span className="badge">{stateLabels[item.state]}</span>{item.stale&&<span className="badge workshop-stale" title={data.settings.staleDays+'일 넘게 쓰이지 않았습니다'}>정리 후보</span>}
     <p>{item.description}</p>
-    <small className="muted">만든 때 {when(item.createdAt)} · 도구 호출 {item.toolCalls}회 · 모델 {item.model??'—'}{item.state==='approved'&&<> · 사용 {item.uses}회 · 마지막 사용 {when(item.lastUsedAt)}</>}{item.library&&<> · 라이브러리 <code>{item.library.name}</code> V{item.library.version}</>}</small>
+    <small className="muted">만든 때 {when(item.createdAt,{keepRaw:false})} · 도구 호출 {item.toolCalls}회 · 모델 {item.model??'—'}{item.state==='approved'&&<> · 사용 {item.uses}회 · 마지막 사용 {when(item.lastUsedAt,{keepRaw:false})}</>}{item.library&&<> · 라이브러리 <code>{item.library.name}</code> V{item.library.version}</>}</small>
    </div>
    <div className="cell-actions">
     <button type="button" className="secondary" aria-expanded={open===item.id} onClick={()=>setOpen(open===item.id?null:item.id)}>{open===item.id?'접기':'내용 보기'}</button>
@@ -60,6 +60,6 @@ export function SkillWorkshopPanel({onError,onNotice}:{onError:(message:string)=
    </div>
    {open===item.id&&<pre className="workshop-content">{item.content}</pre>}
   </li>)}</ul>:<p className="muted">아직 스킬 초안이 없습니다.{data.settings.enabled?'':' 위에서 ‘스킬 초안 만들기’를 켜면 다음 긴 작업부터 검토합니다.'}</p>}
-  {data.recent.length>0&&<details><summary>최근 검토한 작업 ({data.recent.length})</summary><ul>{data.recent.map(item=><li key={item.runId+item.at}>{when(item.at)} · 도구 {item.toolCalls}회 · {outcomeLabels[item.outcome]??item.outcome}{item.detail?' — '+item.detail:''}</li>)}</ul></details>}
+  {data.recent.length>0&&<details><summary>최근 검토한 작업 ({data.recent.length})</summary><ul>{data.recent.map(item=><li key={item.runId+item.at}>{when(item.at,{keepRaw:false})} · 도구 {item.toolCalls}회 · {outcomeLabels[item.outcome]??item.outcome}{item.detail?' — '+item.detail:''}</li>)}</ul></details>}
  </div>;
 }

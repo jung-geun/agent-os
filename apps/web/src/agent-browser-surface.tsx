@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useRef,useState,type ClipboardEvent,type KeyboardEvent,type MouseEvent} from 'react';
 import {BrowserFrameMeta,BrowserMonitor,BrowserStreamEvent,type BrowserOwnerInput,type BrowserStreamInput} from '@agent-os/contracts/browser';
-import {api,ApiError} from './api.ts';
+import {api,isAuthError} from './api.ts';
 import {useWebWindow} from './web-desktop-context.tsx';
 import {AgentBrowserEngineSettings} from './agent-browser-engine.tsx';
 
@@ -52,7 +52,7 @@ export function AgentBrowserSurface(){
    if(disposed||loading||authFailed||pending.current||document.visibilityState!=='visible'){if(!disposed&&!authFailed)timer=setTimeout(()=>void poll(),3000);return;}
    loading=true;
    try{const value=BrowserMonitor.parse(await api('/api/browser?image=false'));if(!disposed){setMonitor(value);setError('');}}
-   catch(reason){if(!disposed){setError(message(reason));if(reason instanceof ApiError&&[401,403].includes(reason.status))authFailed=true;}}
+   catch(reason){if(!disposed){setError(message(reason));if(isAuthError(reason))authFailed=true;}}
    finally{loading=false;if(!disposed&&!authFailed)timer=setTimeout(()=>void poll(),3000);}
   };
   void poll();

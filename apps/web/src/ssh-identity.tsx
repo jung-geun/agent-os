@@ -1,6 +1,7 @@
 import {useId,useRef,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
+import {errorText} from './format.ts';
 
 export interface SshIdentity {publicKey:string;fingerprint:string;type:string;comment:string;publicKeyPath:string;createdAt:string}
 export interface SshHostTarget {id:string;alias:string;user:string;host:string;port:number;hostKey?:{type:string;fingerprint:string}}
@@ -8,7 +9,6 @@ export type SshAuth='host-user'|'agentos-key';
 type TestResult={ok:true;uname:string;auth:SshAuth}|{ok:false;error:{code:string;message:string};auth:SshAuth};
 type InstallResult={alias:string;fingerprint:string;installed:boolean;verified:boolean};
 const key=['ssh-identity'];
-const messageOf=(reason:unknown)=>reason instanceof Error?reason.message:'요청을 처리하지 못했습니다.';
 const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 
 export function useSshIdentity(enabled=true){
@@ -38,12 +38,12 @@ export function AgentSshKeyCard({heading='h3',className=''}:{heading?:'h2'|'h3';
  async function run(path:string,body:unknown){
   setBusy(true);setError('');
   try{const result=await api<{identity:SshIdentity}>(path,body);cache.setQueryData(key,result.identity);setRegenerating(false);setConfirm('');}
-  catch(reason){setError(messageOf(reason));}finally{setBusy(false);}
+  catch(reason){setError(errorText(reason));}finally{setBusy(false);}
  }
  const Heading=heading,headingId=useId();
  return <section className={('ssh-identity '+className).trim()} aria-labelledby={headingId}>
   <Heading id={headingId}>AgentOS SSH 키</Heading>
-  {identity.error?<p className="error" role="alert">키 정보를 읽지 못했습니다: {messageOf(identity.error)}</p>
+  {identity.error?<p className="error" role="alert">키 정보를 읽지 못했습니다: {errorText(identity.error)}</p>
   :identity.isPending?<p role="status">키 정보를 확인하는 중…</p>
   :identity.data?<>
    <p className="muted">AgentOS 전용 ed25519 키입니다. 개인 키는 AgentOS 비공개 디렉터리(0600)에만 있으며 화면·API로 내보내지 않습니다. 아래 공개 키를 원격 서버의 <code>~/.ssh/authorized_keys</code>에 넣으면 이 키로 접속합니다.</p>
@@ -69,12 +69,12 @@ export function SshKeyInstall({host,onVerified}:{host:SshHostTarget;onVerified?:
  async function install(){
   setBusy('install');setError('');setResult('');
   try{const value=await api<InstallResult>('/api/ssh/hosts/'+host.id+'/install-key',{});setResult(value.verified?'공개 키를 설치했고 AgentOS 키만으로 접속되는 것을 확인했습니다.':'공개 키를 추가했지만 AgentOS 키 접속 확인은 실패했습니다. 원격 sshd의 AuthorizedKeysFile 설정을 확인하세요.');if(value.verified)onVerified?.();}
-  catch(reason){setError(messageOf(reason));}finally{setBusy(null);}
+  catch(reason){setError(errorText(reason));}finally{setBusy(null);}
  }
  async function verify(){
   setBusy('test');setError('');setResult('');
   try{const value=await api<TestResult>('/api/ssh/hosts/'+host.id+'/test',{auth:'agentos-key'});if(value.ok){setResult('AgentOS 키로 접속했습니다 · '+(value.uname||'출력 없음'));onVerified?.();}else setError(value.error.message);}
-  catch(reason){setError(messageOf(reason));}finally{setBusy(null);}
+  catch(reason){setError(errorText(reason));}finally{setBusy(null);}
  }
  if(identity.isPending)return <p role="status">AgentOS SSH 키를 확인하는 중…</p>;
  if(!identity.data)return <AgentSshKeyCard/>;

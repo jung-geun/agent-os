@@ -2,8 +2,8 @@ import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import type {FormEvent,ReactNode} from 'react';
 import {useQuery} from '@tanstack/react-query';
 import {DockerContainerCreateInput,DockerJob,DockerJobList,DockerManageResult,dockerCreateWarnings,type DockerHostOverview,type DockerMountInput,type DockerPortMapping} from '@agent-os/contracts/docker-host';
-import {ApiError,api} from './api.ts';
-import {dockerAuthError,dockerError} from './docker-query.ts';
+import {ApiError,api,isAuthError} from './api.ts';
+import {dockerError} from './docker-query.ts';
 import {MacButton,MacIconButton} from './mac-app/index.ts';
 import type {DesktopIconName} from './web-desktop-apps.ts';
 
@@ -195,7 +195,7 @@ export function ContextMenu({x,y,label,items,onClose}:{x:number;y:number;label:s
 const jobKinds:Record<DockerJob['kind'],string>={pull:'이미지 받기',create:'컨테이너 만들기',recreate:'컨테이너 갱신'};
 /** Recent pull/create/update jobs with live progress; finished jobs refresh the inventory once. */
 export function JobTray({visible,onFinished}:{visible:boolean;onFinished:()=>void}){
- const query=useQuery({queryKey:['docker-host','jobs'],queryFn:async()=>DockerJobList.parse(await api('/api/docker/host/jobs')),enabled:query=>visible&&!dockerAuthError(query.state.error),retry:false,refetchOnWindowFocus:false,
+ const query=useQuery({queryKey:['docker-host','jobs'],queryFn:async()=>DockerJobList.parse(await api('/api/docker/host/jobs')),enabled:query=>visible&&!isAuthError(query.state.error),retry:false,refetchOnWindowFocus:false,
   refetchInterval:query=>visible&&query.state.data?.jobs.some(job=>job.state==='running')?1000:visible?10_000:false});
  const seen=useRef(new Map<string,string>());
  useEffect(()=>{let finished=false;for(const job of query.data?.jobs??[]){const before=seen.current.get(job.id);if(before==='running'&&job.state!=='running')finished=true;seen.current.set(job.id,job.state);}if(finished)onFinished();},[query.data,onFinished]);

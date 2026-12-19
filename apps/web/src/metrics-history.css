@@ -1,4 +1,5 @@
-/* 사용량 통계 > 기록: chart cards on a responsive grid (one column in a narrow window). Colors come from usage-stats.css variables. */
+/* The long-range chart (metrics-history.tsx) of 작업 관리자 > 기록 and 사용량 통계 > 기록: chart cards on a responsive grid (one column in a
+ * narrow window). Every colour is a console token (style.css) or a --mh-series-* below, so the chart follows the theme in both apps. */
 .mh{display:grid;gap:16px;min-width:0}
 .mh-controls{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
 .mh-grid-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:16px;min-width:0}
@@ -6,20 +7,23 @@
 .mh-chart .usage-panel-head{margin-bottom:6px}
 .mh-chart h2{overflow-wrap:anywhere}
 .mh-tier{color:var(--muted);font-size:12px;white-space:nowrap}
-.mh-plot{position:relative;display:grid;gap:4px;min-width:0}
+.mh-plot{position:relative;display:grid;gap:4px;min-width:0;
+ --mh-series-1:#2368ad;--mh-series-2:#2f8a64;--mh-series-3:#d08a1e;--mh-series-4:#6b4fb0;--mh-series-5:#c24e68;--mh-series-6:#258c83;--mh-series-7:#8a6d3b;--mh-series-8:#5b6f82}
+/* Dark: the same hues lighter, each at least 5:1 on --surface-2. */
+[data-color-scheme="dark"] .mh-plot{--mh-series-1:#6aa9ec;--mh-series-2:#4fbf8a;--mh-series-3:#e0a246;--mh-series-4:#a68ae6;--mh-series-5:#e77f98;--mh-series-6:#3fbfb2;--mh-series-7:#c4a36b;--mh-series-8:#9aacbd}
 .mh-plot-body{position:relative}
-.mh-plot svg{display:block;width:100%;height:150px;border-bottom:1px solid #b9c6d3;background:#f7f9fb;border-radius:3px;touch-action:pan-y}
-.mh-grid{stroke:#e3e9ef;stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
+.mh-plot svg{display:block;width:100%;height:150px;border-bottom:1px solid var(--border-strong);background:var(--surface-2);border-radius:3px;touch-action:pan-y}
+.mh-grid{stroke:color-mix(in srgb,var(--border) 60%,var(--surface-2));stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
 .mh-line{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;vector-effect:non-scaling-stroke}
 .mh-dot{fill:currentColor}
-.mh-cursor{stroke:#5b6f82;stroke-width:1;stroke-dasharray:3 3;vector-effect:non-scaling-stroke}
-.mh-scale{position:absolute;top:2px;left:4px;font-size:11px;line-height:1;color:var(--muted);pointer-events:none;background:#f7f9facc;padding:1px 3px;border-radius:2px}
+.mh-cursor{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3;vector-effect:non-scaling-stroke}
+.mh-scale{position:absolute;top:2px;left:4px;font-size:11px;line-height:1;color:var(--muted);pointer-events:none;background:color-mix(in srgb,var(--surface-2) 80%,transparent);padding:1px 3px;border-radius:2px}
 .mh-axis{display:flex;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px}
-.mh-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:2px 0 0;padding:0;list-style:none;font-size:13px;color:#3d5468;min-width:0}
+.mh-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:2px 0 0;padding:0;list-style:none;font-size:13px;color:var(--text);min-width:0}
 .mh-legend li{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
 .mh-legend i{flex:none;width:10px;height:10px;border-radius:2px}
 .mh-legend-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .mh-legend b{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
-.mh-hover{position:absolute;top:2px;right:4px;margin:0;font-size:11px;color:var(--muted);background:#f7f9facc;padding:1px 3px;border-radius:2px}
+.mh-hover{position:absolute;top:2px;right:4px;margin:0;font-size:11px;color:var(--muted);background:color-mix(in srgb,var(--surface-2) 80%,transparent);padding:1px 3px;border-radius:2px}
 .mh-note{display:block;margin:0;color:var(--muted);font-size:12px}
 @media (max-width:560px){.mh-controls{display:grid;grid-template-columns:minmax(0,1fr)}.mh-controls .usage-segment{width:100%}.mh-controls .usage-segment button{flex:1 1 auto}.mh-grid-charts{grid-template-columns:minmax(0,1fr)}}

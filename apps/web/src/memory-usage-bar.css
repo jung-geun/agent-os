@@ -18,16 +18,16 @@
 .memory-part-wired {background:#3d4f91}
 .memory-part-compressed {background:#9670b1}
 .memory-part-cached {background:#258c83}
-.memory-part-free {background:#95d2bc}
-.memory-part-other {background:#b8c4ce}
+.memory-part-free {background:#95d2bc;background:light-dark(#95d2bc,#2d473e)}
+.memory-part-other {background:#b8c4ce;background:light-dark(#b8c4ce,#314352)}
 .memory-usage-legend {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 14px;list-style:none;padding:0;margin:10px 0 0}
 .memory-usage-legend li {display:flex;align-items:center;gap:5px;min-width:0;font-size:11px;line-height:1.4}
 .memory-usage-swatch {display:inline-block;width:8px;height:8px;flex-shrink:0;border-radius:1px}
 .memory-usage-legend-value {margin-left:auto;white-space:nowrap}
 .memory-usage-note {margin:10px 0 0;font-size:11px;color:var(--muted);line-height:1.6}
 .memory-usage--compact .memory-usage-summary {display:block;margin:0 0 5px}
-.memory-usage--compact .memory-usage-summary strong {display:block;font-size:17px;color:#243e55}
-.memory-usage--compact .memory-usage-summary>span {display:block;margin-top:2px;font-size:10px;color:#526b80}
+.memory-usage--compact .memory-usage-summary strong {display:block;font-size:17px;color:#243e55;color:light-dark(#243e55,#bccad6)}
+.memory-usage--compact .memory-usage-summary>span {display:block;margin-top:2px;font-size:10px;color:#526b80;color:light-dark(#526b80,#a8b4be)}
 .memory-usage--compact .memory-usage-track {height:10px}
 .memory-usage--compact .memory-usage-legend {gap:3px 8px;margin-top:5px}
 .memory-usage--compact .memory-usage-legend li {font-size:10px;gap:4px;white-space:nowrap}

@@ -14,8 +14,8 @@ import {historyOffNote,type MetricsSource} from './system-metrics-source.ts';
 import type {WebAppId} from './web-desktop-context.tsx';
 import type {DesktopIconName} from './web-desktop-apps.ts';
 import './system-metrics.css';
+import {decimal1} from './format.ts';
 
-const numbers=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1});
 const glyphPaths:Record<MenubarItemId,ReactNode>={
  cpu:<><rect x="4.5" y="4.5" width="7" height="7" rx="1.4"/><path d="M6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14"/></>,
  memory:<><rect x="1.8" y="4.5" width="12.4" height="6" rx="1.2"/><path d="M4.5 10.5v2M7 10.5v2M9.5 10.5v2M12 10.5v2M4.5 6.6v1.8M7 6.6v1.8M9.5 6.6v1.8M12 6.6v1.8"/></>,
@@ -87,7 +87,7 @@ export function MenubarPanel({item,titleId,view,connection,health,healthError,ac
     <Hero item="cpu" titleId={titleId} title="CPU" subtitle={cpu?cpu.logicalCores+'코어 전체 = 100%':missing}><HeroValue value={cpu?.usagePercent} unit="%" note={missing}/></Hero>
     <section className="menubar-card" aria-label="CPU 최근 기록">{history?<StackedPercentGraph history={view.history} gapMs={view.gapMs} kind="cpu" height={56}/>:<CollectorHistoryNote source={view.source}/>}<Legend items={[{id:'user',label:'유저',value:percent(cpu?.userPercent)},{id:'system',label:'시스템',value:percent(cpu?.systemPercent)},{id:'idle',label:'유휴',value:percent(idle)}]}/></section>
     <dl className="menubar-card menubar-rows">
-     <Row label="부하 평균">{cpu?cpu.loadAverage.map(value=>numbers.format(value)).join(' / '):missing}<small>1 · 5 · 15분</small></Row>
+     <Row label="부하 평균">{cpu?cpu.loadAverage.map(value=>decimal1.format(value)).join(' / '):missing}<small>1 · 5 · 15분</small></Row>
      <Row label="메모리">{host?.memory.breakdown?metricBytes(host.memory.breakdown.usedBytes)+' / '+metricBytes(host.memory.totalBytes):missing}</Row>
      <Row label="네트워크">{host?.network?<span className="metric-readout"><span data-direction="rx">{metricBytes(host.network.receivedBytesPerSecond)}/s</span><span data-direction="tx">{metricBytes(host.network.sentBytesPerSecond)}/s</span></span>:missing}</Row>
     </dl>

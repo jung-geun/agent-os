@@ -36,7 +36,7 @@
    list never draws white text on the white button), one line. ＋ 새 세션 above them is the primary one, same radius. */
 .chat-sidebar>header>.chat-sidebar-nav{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .chat-sidebar>footer{display:grid;gap:6px}
-.chat-sidebar .chat-side-button{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;min-width:0;min-height:32px;margin:0;padding:0 10px;box-sizing:border-box;border:1px solid #cdd8e3;border-radius:8px;background:#fff;color:#33475b;font:inherit;font-size:13px;font-weight:500;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.chat-sidebar .chat-side-button{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;min-width:0;min-height:var(--control-h-sm);margin:0;padding:0 10px;box-sizing:border-box;border:1px solid #cdd8e3;border-radius:var(--control-r);text-decoration:none;background:#fff;color:#33475b;font:inherit;font-size:13px;font-weight:500;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
 .chat-sidebar .chat-side-button:hover{background:#eaf1fb;border-color:#9fbbe0}
 .chat-sidebar .chat-side-button[aria-pressed="true"]{background:#e3edfb;border-color:#1266dc;color:#0d4fae;font-weight:600}
 .chat-sidebar .chat-new{min-height:36px;border-radius:8px}

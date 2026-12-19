@@ -6,6 +6,7 @@ import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {applySharedOperations,defaultSharedDesktopDocument,type SharedDesktopDocument,type SharedDesktopOperation} from '@agent-os/contracts/shared-desktop';
 import {answer,uuid} from './ui-window-audit-fixtures.ts';
+import {colorSchemeStorageKey} from '../../apps/web/src/color-scheme.ts';
 
 /*
  * The whole web console (apps/web/src/main.tsx, real stylesheets) in a real browser at phone, tablet and desktop widths, against
@@ -13,6 +14,8 @@ import {answer,uuid} from './ui-window-audit-fixtures.ts';
  * real contract code) and the UI audit's API fixtures. It checks the mobile shell (mobile-shell.ts: ≤1024px): no window frames, a
  * tab bar of the open apps instead of the Dock, notifications in the account button, no export in the chat, and the chat channel
  * (Discord · 서버 #채널) on the line under the conversation title; and that 1280px keeps the desktop.
+ * The dark theme (color-scheme.ts) on the whole shell: chosen in 설정 or by the system, applied before the first frame, and no shell
+ * surface (menu bar, Dock, tab bar, popovers) left light or with unreadable text.
  * MOBILE_SHELL_SHOTS=/tmp/agentos-mobile-shots writes screenshots (chat, control panel, launcher, account menu, session sheet).
  */
 const appRoot=fileURLToPath(new URL('../../apps/web',import.meta.url)),repoRoot=fileURLToPath(new URL('../..',import.meta.url));
@@ -89,10 +92,14 @@ describe.skipIf(chrome===null)('mobile shell (≤1024px) and desktop (1280px)',(
  },120_000);
  afterAll(async()=>{for(const live of streams)live.end();await browser?.close();await server?.close();});
 
- async function open(width:number):Promise<{page:Page;errors:string[]}>{
+ /** theme: 'dark' saves 다크 before the page loads; 'system-dark' leaves 시스템 따라가기 with the browser in dark. */
+ async function open(width:number,theme?:'dark'|'system-dark'):Promise<{page:Page;errors:string[]}>{
   reset();
-  const page=await browser.newPage({viewport:{width,height:sizes[width]??900},deviceScaleFactor:2,locale:'ko-KR',timezoneId:'Asia/Seoul',hasTouch:width<=1024});
+  const page=await browser.newPage({viewport:{width,height:sizes[width]??900},deviceScaleFactor:2,locale:'ko-KR',timezoneId:'Asia/Seoul',hasTouch:width<=1024,colorScheme:theme==='system-dark'?'dark':'light'});
   const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
+  if(theme==='dark')await page.addInitScript(key=>localStorage.setItem(key,'dark'),colorSchemeStorageKey);
+  // The scheme the first frame is drawn with (index.html's inline script runs while the head is parsed, before any frame).
+  await page.addInitScript(()=>requestAnimationFrame(()=>{(window as unknown as {firstFrameScheme:string|null}).firstFrameScheme=document.documentElement.getAttribute('data-color-scheme');}));
   await page.goto(base+'/');
   await page.waitForSelector('.desktop-window[data-app="task-console"][data-active="true"] .chat-main-head h1',{timeout:60_000});
   await page.waitForFunction(()=>document.querySelector('.chat-main-head h1')?.textContent?.includes('오케스트레이터'),undefined,{timeout:20_000});
@@ -223,6 +230,72 @@ describe.skipIf(chrome===null)('mobile shell (≤1024px) and desktop (1280px)',(
   expect(errors).toEqual([]);
   await page.close();
  },120_000);
+
+ /** Shell surfaces in dark: text below 4.5:1 on its (alpha-blended) background, and opaque light boxes (luminance > .5, > 1500px²). */
+ function darkScan(selectors:string[]){
+  const parse=(value:string)=>{const parts=value.match(/[\d.]+/g)?.map(Number)??[0,0,0,0];const scale=value.startsWith('color(')?255:1;return {r:parts[0]!*scale,g:parts[1]!*scale,b:parts[2]!*scale,a:parts[3]??1};};
+  const lum=(c:{r:number;g:number;b:number})=>{const f=(v:number)=>{v/=255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4;};return 0.2126*f(c.r)+0.7152*f(c.g)+0.0722*f(c.b);};
+  const background=(node:Element)=>{
+   const layers:{r:number;g:number;b:number;a:number}[]=[];
+   for(let at:Element|null=node;at;at=at.parentElement){const c=parse(getComputedStyle(at).backgroundColor);if(c.a>0)layers.push(c);if(c.a>=0.999)break;}
+   let base=parse(getComputedStyle(document.documentElement).backgroundColor);if(base.a<0.999)base={r:18,g:20,b:23,a:1};
+   for(const layer of layers.reverse())base={r:layer.r*layer.a+base.r*(1-layer.a),g:layer.g*layer.a+base.g*(1-layer.a),b:layer.b*layer.a+base.b*(1-layer.a),a:1};
+   return base;
+  };
+  const low:string[]=[],bright:string[]=[];
+  for(const root of selectors.flatMap(selector=>[...document.querySelectorAll(selector)])){
+   for(const node of [root,...root.querySelectorAll('*')]){
+    const style=getComputedStyle(node),rect=node.getBoundingClientRect();
+    if(!rect.width||!rect.height||style.visibility==='hidden'||node.closest('[hidden],svg'))continue;
+    const fill=parse(style.backgroundColor);
+    if(fill.a>=0.9&&rect.width*rect.height>1500&&lum(fill)>0.5)bright.push(node.className.toString().slice(0,60)+' '+style.backgroundColor);
+    const text=[...node.childNodes].some(child=>child.nodeType===3&&child.textContent!.trim());
+    if(!text||Number(style.opacity)<0.6)continue;
+    const fg=parse(style.color),bg=background(node),a=lum(fg)*fg.a+lum(bg)*(1-fg.a),b=lum(bg),ratio=(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+    if(ratio<4.5)low.push(`${node.className.toString().slice(0,50)} "${node.textContent!.trim().slice(0,24)}" ${ratio.toFixed(2)}`);
+   }
+  }
+  return {low,bright};
+ }
+ for(const [width,theme] of [[390,'dark'],[1280,'dark'],[768,'system-dark']] as const){
+  it(`${width}px, ${theme==='dark'?'다크 chosen':'system in dark'}: the whole shell is dark from the first frame and readable`,async()=>{
+   const {page,errors}=await open(width,theme);
+   expect(await page.evaluate(()=>(window as unknown as {firstFrameScheme:string|null}).firstFrameScheme)).toBe('dark');
+   expect(await page.evaluate(()=>document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content)).toBe('#121417');
+   const surfaces=width<=1024?['.desktop-topbar','.mobile-tabbar-area']:['.desktop-topbar','.dos-dock','.desktop-window-titlebar'];
+   const scans:Record<string,{low:string[];bright:string[]}>={bar:await page.evaluate(darkScan,surfaces)};
+   await shot(page,`${width}-dark-chat`);
+   await page.locator('.desktop-account-trigger').click();
+   await page.waitForSelector('.desktop-account-popover:popover-open');
+   await page.waitForTimeout(300);
+   scans.account=await page.evaluate(darkScan,['.desktop-account-popover']);
+   await shot(page,`${width}-dark-account-menu`);
+   await page.keyboard.press('Escape');
+   await page.locator('.dos-apps-trigger').click();
+   await page.waitForSelector('.dos-apps-panel:popover-open');
+   await page.waitForTimeout(300);
+   scans.launcher=await page.evaluate(darkScan,['.dos-apps-panel']);
+   await shot(page,`${width}-dark-launcher`);
+   await page.keyboard.press('Escape');
+   if(width>1024){
+    await page.locator('.notification-bell').click();
+    await page.waitForTimeout(400);
+    scans.notifications=await page.evaluate(darkScan,['.notification-center:popover-open','.notification-panel']);
+    await shot(page,`${width}-dark-notifications`);
+    await page.keyboard.press('Escape');
+    const item=page.locator('.desktop-topbar .menubar-item').first();
+    if(await item.count()){
+     await item.click();await page.waitForSelector('.menubar-popover:popover-open');await page.waitForTimeout(300);
+     scans.menubar=await page.evaluate(darkScan,['.menubar-popover']);
+     await shot(page,`${width}-dark-menubar`);
+     await page.keyboard.press('Escape');
+    }
+   }
+   expect(scans).toEqual(Object.fromEntries(Object.keys(scans).map(key=>[key,{low:[],bright:[]}])));
+   expect(errors).toEqual([]);
+   await page.close();
+  },120_000);
+ }
 
  it('1280px: the desktop keeps frames, the Dock and the bell',async()=>{
   const {page}=await open(1280);

@@ -45,7 +45,9 @@
  line-height:1.5;
  background:linear-gradient(180deg,var(--desktop-sky-top) 0%,var(--desktop-sky-bottom) 65%,var(--desktop-water) 65.2%,var(--desktop-water) 100%);
 }
-[data-color-scheme="dark"] .web-desktop.app-shell,.web-desktop.app-shell[data-color-scheme="dark"] {--desktop-chrome:#1f2329;--desktop-line:#363c44}
+[data-color-scheme="dark"] .web-desktop.app-shell,.web-desktop.app-shell[data-color-scheme="dark"] {--desktop-chrome:#1f2329;--desktop-line:#363c44;
+ /* icon tiles without a tone class (their light fallbacks sit in the var() of each rule) */
+ --tile-bg:#1d2b3b;--tile-ink:#7ab3f2}
 .web-desktop::before,
 .web-desktop::after,
 .appearance-preview::before,
@@ -89,9 +91,9 @@
  gap:14px;
  min-width:0;
  padding:0 16px 0 8px;
- color:#293a4b;
- background:#edf3f9eb;
- border-bottom:1px solid #bccbd8;
+ color:#293a4b;color:light-dark(#293a4b,#c1cbd4);
+ background:#edf3f9eb;background:light-dark(#edf3f9eb,#161f27eb);
+ border-bottom:1px solid #bccbd8;border-bottom:1px solid light-dark(#bccbd8,#3a444d);
  box-shadow:0 1px 7px #08213a12;
  backdrop-filter:blur(18px);
 }
@@ -111,8 +113,8 @@
  color:inherit;
  font-size:12px;
 }
-.desktop-topbar button:hover {background:#d4e0ec80}
-.desktop-topbar button:active,.desktop-topbar button[aria-expanded="true"] {background:#c5d5e6a6}
+.desktop-topbar button:hover {background:#d4e0ec80;background:light-dark(#d4e0ec80,#ffffff14)}
+.desktop-topbar button:active,.desktop-topbar button[aria-expanded="true"] {background:#c5d5e6a6;background:light-dark(#c5d5e6a6,#ffffff24)}
 .desktop-shortcut:focus-visible {outline-color:#d5edff;outline-color:light-dark(#d5edff,#293843);outline-offset:-3px}
 .desktop-topbar button:focus-visible,.desktop-taskbar button:focus-visible {outline-color:var(--focus);outline-offset:-3px}
 .desktop-launcher-button {flex-shrink:0}
@@ -181,6 +183,13 @@
 .tone-slate {--tile-bg:#e6ebf2;--tile-ink:#586b82}
 .tone-coral {--tile-bg:#fae6de;--tile-ink:#ac5949}
 .tone-violet {--tile-bg:#eee7fa;--tile-ink:#7a5ca8}
+/* Dark: the same hues as dark tinted tiles with light glyphs (Dock, launcher, desktop shortcuts, mobile tabs), ≥6:1. */
+[data-color-scheme="dark"] .tone-blue {--tile-bg:#1d2b3b;--tile-ink:#7ab3f2}
+[data-color-scheme="dark"] .tone-amber {--tile-bg:#33280f;--tile-ink:#e9bb6c}
+[data-color-scheme="dark"] .tone-teal {--tile-bg:#16302c;--tile-ink:#5fd0c2}
+[data-color-scheme="dark"] .tone-slate {--tile-bg:#262c34;--tile-ink:#a9b6c4}
+[data-color-scheme="dark"] .tone-coral {--tile-bg:#3a221c;--tile-ink:#f0a08c}
+[data-color-scheme="dark"] .tone-violet {--tile-bg:#2a2238;--tile-ink:#bfa6ec}
 .desktop-resource-widget {position:relative;z-index:1;align-self:start;min-width:0;max-height:calc(100% - 32px);margin:16px 16px 16px 8px;padding:12px 14px;border:1px solid #c9d9e7;border:1px solid light-dark(#c9d9e7,#343f48);border-radius:8px;color:#253e54;color:light-dark(#253e54,#bdcad6);background:#f5f9fd;background:light-dark(#f5f9fd,#1d2228);box-shadow:0 8px 24px #102c4624;font-size:12px;overflow:auto;scrollbar-color:#9cb5cb #edf3f8}
 .desktop-resource-heading {display:flex;align-items:center;justify-content:space-between;gap:8px}
 .desktop-resource-heading h2 {margin:0;color:#263e54;color:light-dark(#263e54,#bdc9d6);font-size:13px;font-weight:650}
@@ -418,6 +427,21 @@
 .appearance-preference-note {display:flex;align-items:flex-start;gap:12px;margin-top:28px;padding-top:18px;border-top:1px solid var(--border);color:var(--muted)}
 .appearance-preference-note svg {margin-top:3px;flex-shrink:0}
 .appearance-preference-note p {max-width:70ch;margin:0;font-size:12px;line-height:1.7}
+/* 테마 (color-scheme.ts): three choices; each preview is an island of its scheme (data-color-scheme), drawn from the tokens only. */
+.appearance-schemes {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:18px}
+.appearance-scheme {position:relative;display:flex;flex-direction:column;gap:8px;min-width:0;cursor:pointer}
+.appearance-scheme input {position:absolute;width:1px;height:1px;margin:0;padding:0;opacity:0;clip-path:inset(50%);overflow:hidden}
+.appearance-scheme-preview {display:flex;width:100%;aspect-ratio:2.2;overflow:hidden;border:2px solid transparent;border-radius:6px;box-shadow:0 0 0 1px var(--border);transition:box-shadow 140ms ease-out}
+.appearance-scheme:hover .appearance-scheme-preview {box-shadow:0 0 0 2px var(--border-strong)}
+.appearance-scheme:has(input:checked) .appearance-scheme-preview {border-color:var(--surface);box-shadow:0 0 0 2px var(--accent)}
+.appearance-scheme:has(input:focus-visible) .appearance-scheme-preview {outline:3px solid var(--focus);outline-offset:5px}
+.appearance-scheme:has(input:checked) .appearance-choice-marker {border:5px solid var(--accent)}
+.appearance-scheme-sample {flex:1 1 0;display:flex;flex-direction:column;gap:7%;min-width:0;padding:0 10% 8%;background:var(--surface);color:var(--text)}
+.appearance-scheme-bar {height:20%;margin:0 -12%;background:var(--surface-2);border-bottom:1px solid var(--border)}
+.appearance-scheme-line {height:7%;width:100%;border-radius:2px;background:var(--border-strong)}
+.appearance-scheme-line+.appearance-scheme-line {width:62%;background:var(--border)}
+.appearance-scheme-button {height:14%;width:42%;margin-top:auto;border-radius:3px;background:var(--accent)}
+.appearance-wallpapers {margin-top:30px}
 @media(max-width:983px),(max-height:760px) {
  .desktop-workarea {grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
  .desktop-stage {grid-row:2}

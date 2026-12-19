@@ -16,8 +16,6 @@ export function buildLoaders(files:Record<string,Loader>):Map<string,Loader>{
  return map;
 }
 const loaders=buildLoaders(globbed);
-export function hasPluginWebEntry(pluginId:string,table:Map<string,Loader>=loaders):boolean{return table.has(pluginId);}
-export function pluginWebEntryIds():string[]{return [...loaders.keys()].sort();}
 /** The app name inside the plugin for an app id like `plugin.notes.board` → `board`; `plugin.notes` → `default`. */
 export function appNameOf(pluginId:string,appId:string):string{
  const prefix='plugin.'+pluginId;

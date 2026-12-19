@@ -2,6 +2,7 @@ import {useId,useState} from 'react';
 import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
 import './hooks-settings.css';
+import {errorText} from './format.ts';
 
 /*
  * 설정 → 하위 에이전트 (apps/control/src/agent-definitions.ts, docs/subagents.md): the sub-agent definitions spawn_agent can name
@@ -15,7 +16,6 @@ export interface DefinitionListing {definitions:DefinitionView[];warnings:string
 export const definitionsQuery=queryOptions({queryKey:['agent-definitions'],queryFn:()=>api<DefinitionListing>('/api/agent-definitions')});
 const statusLabel:Record<Status,string>={active:'사용 가능',pending:'승인 대기',changed:'바뀜 · 다시 승인 필요',invalid:'쓸 수 없음'};
 const scopeLabel={builtin:'내장',global:'전역',project:'프로젝트'} as const;
-const failure=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 
 /** One definition: its source, state, limit and instructions; approve (or withdraw) a project file. */
 export function DefinitionItem({item,busy,act}:{item:DefinitionView;busy:boolean;act:(run:()=>Promise<unknown>)=>Promise<void>}){
@@ -54,7 +54,7 @@ export function AgentDefinitionsSettings(){
   if(busy)return;
   setBusy(true);setError('');
   try{await run();await cache.invalidateQueries({queryKey:['agent-definitions']});}
-  catch(caught){setError(failure(caught));}
+  catch(caught){setError(errorText(caught));}
   finally{setBusy(false);}
  }
  const data=list.data,pending=data?data.definitions.filter(item=>item.status==='pending'||item.status==='changed').length:0;
@@ -66,7 +66,7 @@ export function AgentDefinitionsSettings(){
   </header>
   {data&&<p role="status">{pending?'승인 대기 '+pending+'개.':'승인 대기 없음.'}</p>}
   {list.isPending&&<p role="status">불러오는 중…</p>}
-  {list.error&&<p className="error" role="alert">{failure(list.error)}</p>}
+  {list.error&&<p className="error" role="alert">{errorText(list.error)}</p>}
   {error&&<p className="error" role="alert">{error}</p>}
   {data&&<ul className="hooks-files" aria-label="하위 에이전트 정의">{data.definitions.map(item=><DefinitionItem key={item.path||'builtin:'+item.name} item={item} busy={busy} act={act}/>)}</ul>}
   {data&&data.warnings.length>0&&<ul className="hooks-sources">{data.warnings.map(item=><li key={item}>{item}</li>)}</ul>}

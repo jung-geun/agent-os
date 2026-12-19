@@ -8,6 +8,7 @@ import {bySummaryKey,latestByKey,liveRate,liveWindow,statusbarQuery} from './tas
 import {promInstantUrl,promRangeUrl,useCollectorStatus} from './metrics-collector.ts';
 import {collectorState,mergePrometheus,promStaleSec,type MetricsSource} from './system-metrics-source.ts';
 import {metricSampleFresh} from './system-metrics-state.ts';
+import {decimal1,binaryBytes} from './format.ts';
 
 /*
  * The desktop's one owner of system metrics (menu bar items and popovers, the 시스템 리소스 widget, the 작업 관리자's GPU tab and live
@@ -117,7 +118,6 @@ export function useMetricsDemand(kind:MetricsDemand,active=true){
  useEffect(()=>{if(!active||!register)return;return register(kind);},[active,kind,register]);
 }
 
-const numbers=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1});
-export function metricBytes(value:number){if(value<1024)return numbers.format(value)+' B';const units=['KiB','MiB','GiB','TiB'];let size=value/1024,index=0;while(size>=1024&&index<units.length-1){size/=1024;index++;}return numbers.format(size)+' '+units[index];}
-export function metricPercent(value:number){return numbers.format(value)+'%';}
-export function metricWatts(value:number){return numbers.format(value)+' W';}
+export function metricBytes(value:number){return binaryBytes(value);}
+export function metricPercent(value:number){return decimal1.format(value)+'%';}
+export function metricWatts(value:number){return decimal1.format(value)+' W';}

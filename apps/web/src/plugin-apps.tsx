@@ -29,8 +29,6 @@ export function pluginAppToDesktop(item:PluginListItem,app:PluginApp):PluginDesk
   launcher:app.launcher??true,summary:app.summary??(item.description??item.name),aliases:app.aliases??[],pluginId:item.id,pluginName:item.name};
  return builtin?{...base,title:builtin.title,path:builtin.path,icon:builtin.icon,tone:builtin.tone,group:builtin.group,width:builtin.width,height:builtin.height,launcher:builtin.launcher,summary:builtin.summary}:base;
 }
-/** Whether a plugin app is a migrated built-in one (shown by the built-in desktop entry, not as a second plugin app). */
-export function isBuiltinPluginApp(appId:string):boolean{return builtinAppFor(appId)!==null;}
 /** Apps of enabled, active plugins only; a duplicate app id keeps its first definition. */
 export function pluginDesktopApps(list:PluginListResponse|undefined):PluginDesktopApp[]{
  const seen=new Set<string>(),out:PluginDesktopApp[]=[];

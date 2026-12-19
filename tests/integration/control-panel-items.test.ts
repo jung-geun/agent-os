@@ -50,6 +50,21 @@ describe('control panel registry',()=>{
   }
   for(const item of controlPanelLinkedDetails)expect(controlPanelItems.some(tile=>tile.id===item.id||tile.path===item.path),item.id).toBe(false);
  });
+ it('gathers the settings that left the agent chat in 설정: 에이전트, 메신저 연결, AgentOS 업그레이드 (owner, 2026-12-19)',()=>{
+  // Each is a detail of its own inside the settings window, so the spotlight (desktop-applications.tsx settingsDestinations) lists it too.
+  for(const [id,path] of [['agent','/agent-settings/agent'],['messengers','/agent-settings/messengers'],['upgrades','/agent-settings/upgrades']] as const){
+   const item=controlPanelItems.find(entry=>entry.id===id);
+   expect(item?.path,id).toBe(path);expect(item?.component,id).toBeDefined();
+   expect(applicationForPath(path)).toBe('control-panel');
+   expect(controlPanelItemForPath(path)).toBe(item);
+  }
+  const agent=controlPanelItems.find(entry=>entry.id==='agent')!;
+  for(const word of ['기본 모델','추론 강도','작업 폴더 제한','빠른 모드','자동 압축','권한 모드','대기열','하위 에이전트 모델','음성'])expect(agent.summary,word).toContain(word);
+  // The chat keeps no copy: its side panel imports none of these screens and has no settings view.
+  const chat=['agent-chat-panel.tsx','agent-chat.tsx'].map(name=>readFileSync(new URL('../../apps/web/src/'+name,import.meta.url),'utf8')).join('\n');
+  for(const gone of ['MessengerSettings','SettingsPanel','StatusStrip','VoicePanel','UpgradePanel','DiscordPanel','TelegramPanel',"'settings'"])expect(chat,gone).not.toContain(gone);
+  expect(chat).toContain("agentSettingsPath='/agent-settings/agent'");
+ });
  it('has unique tiles in known, non-empty groups',()=>{
   expect(new Set(controlPanelItems.map(item=>item.id)).size).toBe(controlPanelItems.length);
   expect(new Set(controlPanelItems.map(item=>item.path)).size).toBe(controlPanelItems.length);

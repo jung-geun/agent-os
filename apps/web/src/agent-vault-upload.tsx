@@ -4,14 +4,14 @@ import {
  agentVaultDatabaseFiles,agentVaultUnreadableReason,agentVaultUploadLayout,agentVaultUploadLimits,agentVaultUploadSkip,
  type AgentVaultFolderScan,type AgentVaultUploadAction,type AgentVaultUploadOutcome,type AgentVaultUploadPlan,type AgentVaultUploadResult,type AgentVaultUploadSession,
 } from '@agent-os/contracts/agent-vault';
-import {agentVaultArchiveFormat,agentVaultArchiveLimits,type AgentVaultArchiveFormat,type AgentVaultConflictChoice,type AgentVaultUploadJob} from '@agent-os/contracts/agent-vault';
+import {agentVaultArchiveFormat,type AgentVaultArchiveFormat,type AgentVaultConflictChoice,type AgentVaultUploadJob} from '@agent-os/contracts/agent-vault';
 import {api,ApiError} from './api.ts';
 import {describeVaultError} from './agent-vault-browser.tsx';
-import {type PackFile} from './agent-vault-upload-archive.ts';
+import {sleep,type PackFile} from './agent-vault-upload-archive.ts';
 import {uploadArchiveFile as uploadArchiveFile_,uploadPacked,type UploadFlow} from './agent-vault-upload-flow.ts';
-import {ConflictStep,effectiveChoice} from './agent-vault-upload-conflicts.tsx';
+import {effectiveChoice} from './agent-vault-upload-conflicts.tsx';
 import {remember,useJobWatch} from './agent-vault-upload-job.ts';
-import {JobProgress,elapsed} from './agent-vault-upload-progress.tsx';
+import {JobProgress} from './agent-vault-upload-progress.tsx';
 import {ArchivePreview,ImportResult,PlanPreview,ScanPreview,SkippedReport,UploadProgress} from './agent-vault-upload-sections.tsx';
 export {archivePieces,gzipTar,sendArchive,tarEntryHeader,tarStream,type PackFile} from './agent-vault-upload-archive.ts';
 export {effectiveChoice} from './agent-vault-upload-conflicts.tsx';
@@ -70,7 +70,6 @@ export function base64(view:Uint8Array):string{
  return btoa(binary);
 }
 
-const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 /**
  * Reads a picked file completely. The browser refuses (NotReadableError, NotFoundError …) a file that changed or vanished after it was
  * picked: that is tried once more after a short delay and then reported as left out, so one such file never stops the upload.

@@ -54,7 +54,9 @@ const root=fileURLToPath(new URL('../..',import.meta.url));
 let server:ViteDevServer|undefined;
 const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
 /** The content of each view, by a selector only that view renders: no view may carry another view's content. */
-const marks={sources:'.chat-sources',tasks:'.chat-tasks,.chat-tasks-empty',context:'.chat-side-parts',session:'.chat-side-switch',browser:'.agent-screen-monitor',settings:'.chat-settings'} as const;
+const marks={sources:'.chat-sources',tasks:'.chat-tasks,.chat-tasks-empty',context:'.chat-side-parts',session:'.chat-side-switch',browser:'.agent-screen-monitor'} as const;
+/** What only 설정 shows (owner, 2026-12-19): none of it may be anywhere in the chat window. */
+const settingsOnly='.chat-settings,.messenger-settings,.chat-panel,.chat-env,[aria-label="메신저 연결"]';
 type View=keyof typeof marks;
 describe.skipIf(chrome===null)('the side panel in the real chat: one view at a time',()=>{
  let browser:Browser,base:string;
@@ -67,7 +69,7 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
  afterAll(async()=>{await browser?.close();await server?.close();});
 
  const requests:string[]=[],bodies:{path:string;method:string;body:Record<string,unknown>}[]=[];
- async function open(width:number,{stored,stream}:{stored?:Record<string,string>;stream?:string}={}):Promise<Page>{
+ async function open(width:number,{stored,stream,path='/task-console'}:{stored?:Record<string,string>;stream?:string;path?:string}={}):Promise<Page>{
   const page=await browser.newPage({viewport:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   // The fixtures are dated around 2026-12-09 18:30 KST; the page's clock is held there so "그저께" stays true on any day.
   await page.clock.setFixedTime(new Date('2026-12-09T09:30:00.000Z'));
@@ -82,8 +84,8 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
    const reply=request.method()==='GET'?answer('GET',url.pathname,url.searchParams):null;
    return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?reply.body:{error:{code:'unmocked',message:'없음'}})});
   });
-  await page.goto(`${base}/audit.html?path=%2Ftask-console&width=${width}&height=820`);
-  await page.waitForSelector('.chat-turn .chat-agent',{timeout:20_000});
+  await page.goto(`${base}/audit.html?path=${encodeURIComponent(path)}&width=${width}&height=820`);
+  if(path==='/task-console')await page.waitForSelector('.chat-turn .chat-agent',{timeout:20_000});
   await page.waitForTimeout(150);
   return page;
  }
@@ -114,7 +116,7 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
  }
  const shot=(page:Page,view:View)=>page.locator('#audit-window').screenshot({path:`/tmp/agentos-side-${view}.png`});
 
- it('opens 세션 정보 beside a wide conversation: environment, two real switches, tools and changes folded to one line',async()=>{
+ it('opens 세션 정보 beside a wide conversation: where it runs, one display switch, changes folded to one line, and no AgentOS-wide settings',async()=>{
   const page=await open(1200);
   await panel(page).waitFor();
   await only(page,'session');
@@ -125,44 +127,41 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   const main=(await page.locator('.chat-main').boundingBox())!,side=(await panel(page).boundingBox())!;
   expect(main.x+main.width).toBeLessThanOrEqual(side.x+0.5);
   expect(Math.round(side.width)).toBe(320);
-  expect(await panel(page).locator('.chat-side-sub').allInnerTexts()).toEqual(['환경','설정','도구·연결','변경 사항']);
+  // 환경 (read-only: host, folder, git, model, instructions), 표시 (this browser's own option and the browser screen), 변경 사항.
+  expect(await panel(page).locator('.chat-side-sub').allInnerTexts()).toEqual(['환경','표시','변경 사항']);
   await expect.poll(()=>panel(page).innerText()).toContain('owner-mac.local');
   const text=await panel(page).innerText();
+  // (the closing note names where those settings went; it is not one of them)
+  const own=text.replace(await panel(page).locator('.chat-side-settings-note').innerText(),'');
   expect(text).toContain('베어메탈');
   expect(text).toContain('~/Library/Application Support/AgentOS/native-workspace');
   expect(text).toContain('feature/claude-style-side-panel-with-a-long-branch-name');
   expect(text).toMatch(/Claude Sonnet 4\.5\s*추론 high/);
   expect(text).toMatch(/지침\s*AGENTS\.md/);
-  expect(text).toContain('Agent Vault 연결됨');
-  // The two switches: small and horizontal (wider than tall), the knob on the left while off and on the right while on.
-  const fast=panel(page).getByRole('switch',{name:'빠른 모드'}),restrict=panel(page).getByRole('switch',{name:'작업 폴더로 제한'});
-  expect(await restrict.getAttribute('aria-checked')).toBe('false');
-  expect(await fast.getAttribute('aria-checked')).toBe('false');
-  for(const item of [fast,restrict]){
-   const box=(await item.boundingBox())!;
-   expect(box.width).toBeGreaterThan(box.height);
-   expect(Math.round(box.width)).toBe(36);expect(Math.round(box.height)).toBe(20);
-  }
-  const knob=async()=>{const sw=(await fast.boundingBox())!,dot=(await fast.locator('i').boundingBox())!;return {left:dot.x-sw.x,top:dot.y-sw.y,size:dot.width,height:sw.height,color:await fast.evaluate(node=>getComputedStyle(node).backgroundColor)};};
+  // The AgentOS-wide settings moved to 설정 (owner, 2026-12-19): no global switches, no tool list, no Discord, no model accounts or quota.
+  for(const gone of ['작업 폴더로 제한','빠른 모드','도구·연결','Discord','한도 확인','AI 프로바이더 열기','Agent Vault 연결됨'])expect(own,gone).not.toContain(gone);
+  expect(await panel(page).getByRole('switch').count()).toBe(1);
+  expect(await page.getByRole('button',{name:'에이전트 설정 열기'}).count()).toBe(0);
+  expect(await page.locator(settingsOnly).count()).toBe(0);
+  // The one switch (생각 표시, kept in this browser): small and horizontal, the knob on the left while off and on the right while on.
+  const thinking=panel(page).getByRole('switch',{name:'생각 표시'});
+  const box=(await thinking.boundingBox())!;
+  expect(box.width).toBeGreaterThan(box.height);
+  expect(Math.round(box.width)).toBe(36);expect(Math.round(box.height)).toBe(20);
+  const knob=async()=>{const sw=(await thinking.boundingBox())!,dot=(await thinking.locator('i').boundingBox())!;return {left:dot.x-sw.x,top:dot.y-sw.y,size:dot.width,height:sw.height,color:await thinking.evaluate(node=>getComputedStyle(node).backgroundColor)};};
+  const before=await thinking.getAttribute('aria-checked');
+  await thinking.evaluate(node=>node.setAttribute('aria-checked','false'));await page.waitForTimeout(250);
   const off=await knob();
   expect(off.left).toBeLessThan(4);expect(off.top).toBeGreaterThan(0);expect(off.top+off.size).toBeLessThan(off.height);
   // The knob slides with a CSS transition: under load it can still be moving after a fixed pause, so wait until it has arrived.
-  await fast.evaluate(node=>node.setAttribute('aria-checked','true'));
+  await thinking.evaluate(node=>node.setAttribute('aria-checked','true'));
   await expect.poll(async()=>(await knob()).left-off.left,{timeout:3000}).toBeGreaterThanOrEqual(14);
-  const on=await knob();
-  expect(on.color).not.toBe(off.color);
-  await fast.evaluate(node=>node.setAttribute('aria-checked','false'));await page.waitForTimeout(250);
-  // Tools and changes are one line each until 자세히 opens them in place.
-  const tools=panel(page).locator('.chat-side-fold').filter({hasText:'도구·연결'}),changes=panel(page).locator('.chat-side-fold').filter({hasText:'변경 사항'});
-  await expect.poll(()=>tools.locator('.chat-side-fold-summary').innerText()).toMatch(/^도구 \d+개 · Discord 연결됨 · 계정 \d+개$/);
+  expect((await knob()).color).not.toBe(off.color);
+  await thinking.evaluate((node,value)=>node.setAttribute('aria-checked',value??'false'),before);await page.waitForTimeout(250);
+  // Changes are one line until 자세히 opens them in place.
+  const changes=panel(page).locator('.chat-side-fold').filter({hasText:'변경 사항'});
   expect(await changes.locator('.chat-side-fold-summary').innerText()).toBe('파일 3개 · 실패 1');
-  expect(await panel(page).locator('.chat-side-files>li,.chat-side-tool').count()).toBe(0);
-  await tools.getByRole('button',{name:'자세히'}).click();
-  const toolText=await tools.innerText();
-  expect(toolText).toMatch(/기본 도구[\s\S]*13/);
-  expect(toolText).toContain('실제 Chrome + agent-browser agent-browser 0.9.1 · Chrome 실행 중');
-  expect(toolText).toContain('연결됨 · AgentOS 릴리스 도우미 봇');
-  await tools.getByRole('button',{name:'접기'}).click();
+  expect(await panel(page).locator('.chat-side-files>li').count()).toBe(0);
   await changes.getByRole('button',{name:'자세히'}).click();
   const files=panel(page).locator('.chat-side-files>li');
   expect(await files.count()).toBe(3);
@@ -172,29 +171,46 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   await changes.getByRole('button',{name:'접기'}).click();
   await fits(page);
   await shot(page,'session');
-  // The switches are wired to the config update; instructions open in place.
+  // 생각 표시 is this browser's display option: switching it sends nothing to the server. Instructions open in place.
   bodies.length=0;
-  await fast.click();
-  await expect.poll(()=>bodies.filter(item=>item.path==='/api/native-agent/config').at(-1)?.body).toMatchObject({fast:true,effort:'high',enabled:true});
+  await thinking.click();
+  await page.waitForTimeout(200);
+  expect(bodies.filter(item=>item.path==='/api/native-agent/config')).toEqual([]);
+  await thinking.click();
   await panel(page).getByRole('button',{name:'열기',exact:true}).first().click();
   expect(await panel(page).locator('.chat-side-preview pre').innerText()).toContain('테스트는 vitest로 돌립니다.');
-  // The gear opens 설정 as its own view.
-  await panel(page).getByRole('button',{name:'에이전트 설정 열기'}).click();
-  await only(page,'settings');
-  expect(await title(page)).toBe('설정');
-  expect(await pressed(page)).toEqual(['false','false','false']);
-  // The messenger connections are in 설정 again (the same cards as 설정 › 메신저 연결), as the list's "설정 · 메신저 연결" button says.
-  const settings=panel(page).locator('.chat-settings');
-  await settings.locator('summary',{hasText:'Discord 연결'}).waitFor();
-  expect(await settings.locator('summary').allInnerTexts()).toEqual(expect.arrayContaining(['Discord 연결 · 연결됨',expect.stringMatching(/^Telegram 연결/),expect.stringMatching(/^Slack 연결/)]));
-  await settings.locator('summary',{hasText:'Discord 연결'}).click();
-  expect(await settings.getByRole('button',{name:'Discord 설정 저장'}).isVisible()).toBe(true);
-  expect(await settings.getByText('봇이 초대된 서버의 채널',{exact:true}).isVisible()).toBe(true);
-  expect(await page.getByRole('button',{name:'설정 · 메신저 연결'}).count()).toBeGreaterThan(0);
-  await settings.locator('summary',{hasText:'Discord 연결'}).click();
-  await shot(page,'settings');
+  // The panel points to where the global settings are; the link opens 설정 › 에이전트 in its own window, the chat stays.
+  const link=panel(page).getByRole('link',{name:'설정 › 에이전트 ↗'});
+  expect(await link.getAttribute('href')).toBe('/agent-settings/agent');
+  await link.click();
+  expect(await page.evaluate(()=>(window as unknown as {__openedApps:unknown[]}).__openedApps.at(-1))).toEqual(['control-panel','/agent-settings/agent']);
+  await only(page,'session');
   await page.close();
  },90_000);
+
+ it('the thread list keeps the conversations and history; its 설정 ↗ opens the settings app instead of a settings view in the chat',async()=>{
+  const page=await open(1200);
+  await panel(page).waitFor();
+  const sidebar=page.locator('.chat-sidebar');
+  expect(await sidebar.getByRole('button',{name:'설정 · 메신저 연결'}).count()).toBe(0);
+  const settings=sidebar.getByRole('link',{name:'설정 ↗'});
+  expect(await settings.count()).toBe(1);
+  expect(await settings.getAttribute('href')).toBe('/agent-settings/agent');
+  // 대시보드, 보관함, 세션 가져오기 stay: the chat is for conversations and their history.
+  for(const name of ['대시보드','보관함','세션 가져오기'])expect(await sidebar.getByRole('button',{name}).count(),name).toBe(1);
+  await settings.click();
+  expect(await page.evaluate(()=>(window as unknown as {__openedApps:unknown[]}).__openedApps)).toEqual([['control-panel','/agent-settings/agent']]);
+  // Nothing of 설정 opened inside the chat: no settings view, no messenger or agent cards anywhere in the window.
+  await only(page,'session');
+  expect(await page.locator(settingsOnly).count()).toBe(0);
+  expect(await page.locator('.chat-main').isVisible()).toBe(true);
+  // A view stored by an older version ("settings") opens 세션 정보.
+  await page.close();
+  const old=await open(1200,{stored:{'agentos.chat.side':'settings'}});
+  await only(old,'session');
+  expect(await old.locator(settingsOnly).count()).toBe(0);
+  await old.close();
+ },60_000);
 
  it('each header button opens only its own view, switches between views and closes on a second press',async()=>{
   const page=await open(1200);
@@ -240,7 +256,10 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   // No number twice: the notes no longer repeat the measured total or the threshold the select already shows.
   for(const note of await panel(page).locator('.chat-side-note').allInnerTexts()){expect(note).not.toContain('4.8만');expect(note).not.toContain('45%');}
   expect(await panel(page).innerText()).toMatch(/그저께 압축됨\s*·\s*자동\s*·\s*14만 → 3\.8만 \(−73%\)\s*·\s*모두 2회/);
-  expect(await panel(page).getByRole('combobox',{name:'자동 압축 기준'}).locator('option').allInnerTexts()).toEqual(['자동 (45% · 9만)','30% · 6만','45% · 9만','60% · 12만','75% · 15만','85% · 17만']);
+  // The threshold is an AgentOS-wide setting: shown here, changed in 설정 › 에이전트 (no select in the chat).
+  expect(await panel(page).getByRole('combobox').count()).toBe(0);
+  expect((await panel(page).locator('.chat-side-threshold').innerText()).replace(/\s+/g,' ')).toMatch(/^자동 압축 기준 45% · 9만 설정에서 변경 ↗$/);
+  expect(await panel(page).locator('.chat-side-threshold a').getAttribute('href')).toBe('/agent-settings/agent');
   await panel(page).locator('[data-part="tools"] button').click();
   expect(await panel(page).locator('[data-part="tools"] .chat-side-items li').count()).toBe(13);
   expect(requests.some(item=>/\/api\/native-agent\/sessions\/[^/]+\/context$/.test(item))).toBe(true);
@@ -248,8 +267,6 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   await fits(page);
   await shot(page,'context');
   bodies.length=0;
-  await panel(page).getByRole('combobox',{name:'자동 압축 기준'}).selectOption('0.6');
-  await expect.poll(()=>bodies.find(item=>item.path==='/api/native-agent/config')?.body).toMatchObject({compactAt:0.6,effort:'high',enabled:true});
   await panel(page).getByRole('button',{name:'지금 압축'}).click();
   await expect.poll(()=>bodies.find(item=>item.path.endsWith('/messages'))?.body).toMatchObject({message:'/compact'});
   // The panel button switches to 세션 정보 and the ring is no longer pressed; the ring pressed while its view shows closes the panel.
@@ -259,10 +276,9 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   await ring.click();await only(page,'context');
   await ring.click();
   expect(await panel(page).isVisible()).toBe(false);
-  // 브라우저 is a view of its own, reached from 세션 정보's tools.
+  // 브라우저 is a view of its own, reached from 세션 정보's 표시.
   await button(page,'세션 정보').click();
-  await panel(page).locator('.chat-side-fold').filter({hasText:'도구·연결'}).getByRole('button',{name:'자세히'}).click();
-  await panel(page).locator('.chat-side-row',{hasText:'브라우저'}).getByRole('button',{name:'보기'}).click();
+  await panel(page).locator('.chat-side-row',{hasText:'브라우저 화면'}).getByRole('button',{name:'보기'}).click();
   await only(page,'browser');
   expect(await title(page)).toBe('브라우저');
   await page.waitForTimeout(300);
@@ -282,8 +298,8 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
  it('reads old stored state: "open" of the single-column panel shows 세션 정보 and a stale sections list is ignored',async()=>{
   const page=await open(1200,{stored:{'agentos.chat.side':'open','agentos.chat.side.sections':'["environment","context","sources"]'}});
   await only(page,'session');
-  // 작업 폴더로 제한, 빠른 모드 and 생각 표시.
-  expect(await panel(page).locator('.chat-side-switch').count()).toBe(3);
+  // Only 생각 표시 (작업 폴더로 제한 and 빠른 모드 are in 설정 › 에이전트).
+  expect(await panel(page).locator('.chat-side-switch').count()).toBe(1);
   await page.close();
  },60_000);
 

@@ -4,7 +4,6 @@ import type {MenubarItemSummary} from './menubar-state.ts';
 
 /** What the agent items need from the one statusbar query (statusbar-agent-query.tsx). */
 export interface AgentBarView {data:NativeStatusbar|undefined;error:Error|null;authorized:boolean;fetching:boolean}
-export const emptyAgentBar:AgentBarView={data:undefined,error:null,authorized:true,fetching:false};
 
 /** "0", "950", "12.3K", "1.2M": token counts for the bar (decimal units, like the 사용량 통계 app). */
 export function formatTokens(value:number|null|undefined){

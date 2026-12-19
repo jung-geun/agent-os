@@ -29,7 +29,8 @@ export function StatusStrip({status}:{status:NativeStatus}){
  </div>;
 }
 
-export function SettingsPanel({status}:{status:NativeStatus}){
+/** The agent's settings form (설정 › 에이전트). `open`: shown unfolded; otherwise only while the agent cannot run (a blocker). */
+export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boolean}){
  const cache=useQueryClient(),[config,setConfig]=useState(status.config),[saving,setSaving]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false);
  const stored=JSON.stringify(status.config);
  // The form follows the saved configuration, but a confirmation stays visible across that refresh.
@@ -45,7 +46,7 @@ export function SettingsPanel({status}:{status:NativeStatus}){
   catch(reason){setError(messageOf(reason));}
   finally{setSaving(false);}
  }
- return <details className="chat-panel" open={status.blocker!==null}>
+ return <details className="chat-panel" open={open||status.blocker!==null}>
   <summary>에이전트 설정</summary>
   <form onSubmit={event=>void save(event)}>
    <label className="chat-check"><input type="checkbox" checked={config.enabled} onChange={event=>setConfig({...config,enabled:event.target.checked})}/> 에이전트 켜기</label>

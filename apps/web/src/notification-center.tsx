@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {ShellActor} from '@agent-os/contracts/shell';
 import {HostOperationPolicy,type HostOperationMode} from '@agent-os/contracts/host-approvals';
 import {SourcePatchList,type SourcePatchView} from '@agent-os/contracts/source-dev';
-import {api,ApiError} from './api.ts';
+import {api,isAuthError} from './api.ts';
 import {DesktopIcon} from './desktop-icons.tsx';
 import type {WebAppId} from './web-desktop-context.tsx';
 import {TOAST_MS,actorLabels,approvalArrivals,computerActions,decodeMemory,dismissNotifications,invalidationKeys,notificationFromEvent,parseOwnerEvent,pruneSelection,pushToast,rememberIds,relativeTime,replayCursor,safePreview,tickToasts,toggleSelected,unreadCount,upsertNotification,type CenterMemory,type CenterNotification,type OwnerEvent,type ToastEntry} from './notification-center.ts';
@@ -40,7 +40,6 @@ function upgradeNotification(item:UpgradeProposal):CenterNotification{
 const memoryKey=(ownerId:string)=>'agent-os.notifications.v1.'+encodeURIComponent(ownerId),cursorKey=(ownerId:string)=>'agent-os.notifications.cursor.v1.'+encodeURIComponent(ownerId);
 function readStorage(key:string){try{return typeof localStorage==='undefined'?null:localStorage.getItem(key);}catch{return null;}}
 function writeStorage(key:string,value:string){try{if(typeof localStorage!=='undefined')localStorage.setItem(key,value);}catch{/* Notification memory is optional; the server state stays authoritative. */}}
-function unauthorized(error:unknown){return error instanceof ApiError&&[401,403].includes(error.status);}
 const SshBinding=z.object({alias:z.string(),argv:z.array(z.string()),target:z.string(),fingerprint:z.string()});
 const kindLabels:Record<ShellApproval['executionKind'],string>={'owner-replay':'호스트 작업 요청','computer-retry':'컴퓨터 수명 주기','ssh-retry':'SSH 원격 명령'};
 const toastSources:Record<ShellApproval['executionKind'],string>={'owner-replay':'호스트 승인 요청','computer-retry':'컴퓨터 승인 요청','ssh-retry':'SSH 명령 승인 요청'};
@@ -116,7 +115,7 @@ export function NotificationCenterProvider({enabled,ownerId,seedCursor,openApp,c
      const notification=notificationFromEvent(event);if(notification)notify(notification,fresh);
      for(const listener of listeners.current)listener(event,fresh);
     };
-   }catch(error){if(stopped)return;if(unauthorized(error)){setFeed('reconnecting');return;}reconnect();}
+   }catch(error){if(stopped)return;if(isAuthError(error)){setFeed('reconnecting');return;}reconnect();}
   }
   void connect();
   const clock=window.setInterval(()=>setNow(Date.now()),30000);

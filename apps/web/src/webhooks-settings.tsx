@@ -2,6 +2,7 @@ import {useState,type FormEvent} from 'react';
 import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
 import './api-tokens.css';
+import {errorText,when,shortDateSeconds} from './format.ts';
 
 /*
  * 설정 → 웹훅 (apps/control/src/hooks-gateway.ts, docs/hooks-webhooks.md): the OpenClaw-compatible inbound hooks. The owner switches
@@ -16,8 +17,6 @@ export interface HooksStatus{
  mappings:HookMappingView[];recent:{at:string;path:string;status:number;kind:string;name?:string;runId?:string;note?:string}[];endpoints:string[];
 }
 export const hooksQuery=queryOptions({queryKey:['hooks-gateway'],queryFn:()=>api<HooksStatus>('/api/hooks-gateway'),refetchInterval:20_000});
-const when=(value:string|null)=>{if(!value)return '—';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('ko-KR',{dateStyle:'short',timeStyle:'medium'});};
-const failure=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 const lines=(text:string)=>[...new Set(text.split(/[\n,]+/).map(item=>item.trim()).filter(Boolean))];
 
 function useAction(){
@@ -27,7 +26,7 @@ function useAction(){
   if(busy)return;
   setBusy(true);setError('');setNotice('');
   try{const value=await work();if(message)setNotice(message);await cache.invalidateQueries({queryKey:['hooks-gateway']});return value;}
-  catch(caught){setError(failure(caught));return;}
+  catch(caught){setError(errorText(caught));return;}
   finally{setBusy(false);}
  }
  return {busy,error,notice,run};
@@ -47,7 +46,7 @@ export function HooksSettings(){
  const [draft,setDraft]=useState<{prefixes:string;targets:string;perMinute:string}|null>(null);
  const [form,setForm]=useState({id:'',path:'',action:'agent' as 'agent'|'wake',template:'',instruction:'',forEach:''});
  if(query.isPending)return <section className="api-tokens"><h2>웹훅</h2><p role="status">불러오는 중…</p></section>;
- if(!status)return <section className="api-tokens"><h2>웹훅</h2><p className="error" role="alert">{failure(query.error)}</p></section>;
+ if(!status)return <section className="api-tokens"><h2>웹훅</h2><p className="error" role="alert">{errorText(query.error)}</p></section>;
  const settings=status.settings;
  const text=draft??{prefixes:settings.allowedSessionKeyPrefixes.join('\n'),targets:settings.deliveryTargets.join('\n'),perMinute:String(settings.perMinute)};
  const change=(patch:Record<string,unknown>,message:string,risk?:string)=>{
@@ -83,7 +82,7 @@ export function HooksSettings(){
    <p><strong>지금 한 번만 보여 줍니다.</strong> 닫으면 다시 볼 수 없습니다. 이전 토큰은 더 이상 쓸 수 없습니다.</p>
    <div className="api-token-secret"><code>{issued}</code><button type="button" className="secondary" onClick={()=>void navigator.clipboard?.writeText(issued)}>복사</button></div>
    <button type="button" onClick={()=>setIssued('')}>복사했습니다, 닫기</button></div>}
-  <p>{status.token.exists?<>사용 중: <code>{status.token.hint}</code> · 만든 때 {when(status.token.createdAt)} · 마지막 사용 {when(status.token.lastUsedAt)}</>:'토큰이 없습니다. 만들기 전에는 모든 요청이 401입니다.'}</p>
+  <p>{status.token.exists?<>사용 중: <code>{status.token.hint}</code> · 만든 때 {when(status.token.createdAt,{style:shortDateSeconds})} · 마지막 사용 {when(status.token.lastUsedAt,{style:shortDateSeconds})}</>:'토큰이 없습니다. 만들기 전에는 모든 요청이 401입니다.'}</p>
   <div className="api-token-actions">
    <button type="button" disabled={busy} onClick={()=>{if(status.token.exists&&!window.confirm('새 토큰을 만들면 지금 토큰은 바로 쓸 수 없게 됩니다. 계속할까요?'))return;void run(()=>api<{token:string}>('/api/hooks-gateway/token',{}),undefined).then(created=>{if(created)setIssued(created.token);});}}>{status.token.exists?'토큰 다시 만들기':'토큰 만들기'}</button>
    {status.token.exists&&<button type="button" className="secondary" disabled={busy} onClick={()=>{if(window.confirm('토큰을 폐기할까요? 이 토큰을 쓰는 외부 시스템은 401을 받습니다.'))void run(()=>api('/api/hooks-gateway/token',undefined,'DELETE'),'토큰을 폐기했습니다.');}}>토큰 폐기</button>}
@@ -111,7 +110,7 @@ export function HooksSettings(){
 
   <h4>최근 요청</h4>
   {status.recent.length?<div className="table-scroll"><table className="table-stack table-stack-early"><caption>최근 웹훅 요청</caption><thead><tr><th>시각</th><th>경로</th><th>결과</th><th>메모</th></tr></thead><tbody>
-   {status.recent.slice(0,20).map((item,index)=><tr key={item.at+index}><td>{when(item.at)}</td><td><code>{item.path}</code></td><td>{item.status}{item.kind==='rejected'?' (거절)':''}</td><td>{item.name??item.note??''}{item.runId?' · '+item.runId:''}</td></tr>)}
+   {status.recent.slice(0,20).map((item,index)=><tr key={item.at+index}><td>{when(item.at,{style:shortDateSeconds})}</td><td><code>{item.path}</code></td><td>{item.status}{item.kind==='rejected'?' (거절)':''}</td><td>{item.name??item.note??''}{item.runId?' · '+item.runId:''}</td></tr>)}
   </tbody></table></div>:<p>아직 받은 요청이 없습니다.</p>}
  </section>;
 }

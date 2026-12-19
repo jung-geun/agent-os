@@ -8,11 +8,10 @@ import {openUpgradeWindow,upgradeBusyStates as busyStates,upgradeLabel,upgradePr
 import {UpgradeLiveProgress,UpgradeStepList,useNow} from './upgrade-progress.tsx';
 import {buildProgress,downtimeText,formatSeconds,isLiveUpgrade,isUnreachableError,reloadLabels,stepEstimates} from './upgrade-progress.ts';
 import './agent-upgrade.css';
+import {errorText,when} from './format.ts';
 
 const opLabels={create:'추가',modify:'수정',delete:'삭제'} as const;
 const resultLabels:Record<NonNullable<ReleaseWatchStatus['lastResult']>['state'],string>={up_to_date:'최신',applying:'적용 중',manual:'직접 설치 필요',deferred:'미룸',available:'새 릴리스 있음',failed:'확인 실패',no_tags:'태그 없음',skipped:'건너뜀'};
-const when=(value:string|null|undefined)=>value?new Date(value).toLocaleString('ko-KR'):'아직 없음';
-const messageOf=(reason:unknown)=>reason instanceof Error?reason.message:'요청을 처리하지 못했습니다.';
 const lines=(item:UpgradeProposal)=>({added:item.files.reduce((sum,file)=>sum+(file.lines_added??0),0),removed:item.files.reduce((sum,file)=>sum+(file.lines_removed??0),0)});
 
 /** The automatic release upgrades: switch, last check and "check now". */
@@ -21,19 +20,19 @@ function ReleaseSettings({releases}:{releases:ReleaseWatchStatus|undefined}){
  async function send(path:string,body:unknown,method:string){
   setBusy(true);setError('');
   try{await api(path,body,method);await cache.invalidateQueries({queryKey:['upgrade']});}
-  catch(reason){setError(messageOf(reason));}
+  catch(reason){setError(errorText(reason));}
   finally{setBusy(false);}
  }
  if(!releases)return <section className="upgrade-releases" aria-label="릴리스 자동 업그레이드"><p className="muted">이 AgentOS에서는 릴리스 자동 업그레이드 정보를 받을 수 없습니다.</p></section>;
  const result=releases.lastResult;
  return <section className="upgrade-releases" aria-label="릴리스 자동 업그레이드">
-  <p className="upgrade-releases-line"><strong>자동 업그레이드: {releases.auto?'켜짐':'꺼짐'}</strong> · 마지막 확인 {when(releases.lastCheckAt)} · 최신 태그 {releases.latestTag??'없음'} · 설치된 버전 {releases.installedVersion??'알 수 없음'}</p>
+  <p className="upgrade-releases-line"><strong>자동 업그레이드: {releases.auto?'켜짐':'꺼짐'}</strong> · 마지막 확인 {when(releases.lastCheckAt,{empty:'아직 없음',keepRaw:false})} · 최신 태그 {releases.latestTag??'없음'} · 설치된 버전 {releases.installedVersion??'알 수 없음'}</p>
   {result&&<p className="upgrade-releases-result" data-state={result.state}><span className="upgrade-state">{resultLabels[result.state]}</span> {result.message}</p>}
   <div className="chat-actions upgrade-releases-actions">
    <label className="chat-check"><input type="checkbox" role="switch" checked={releases.auto} disabled={busy} onChange={event=>void send('/api/upgrade/releases',{auto:event.target.checked},'PUT')}/> 안정 버전 태그(vX.Y.Z)를 승인 없이 자동으로 적용</label>
    <button type="button" className="secondary" disabled={busy||releases.checking} onClick={()=>void send('/api/upgrade/releases/check',{},'POST')}>{releases.checking?'확인하는 중…':'지금 확인'}</button>
   </div>
-  <p className="muted">{releases.remote?'원격 '+releases.remote+' · ':''}{releases.intervalHours}시간마다 확인{releases.nextCheckAt?' · 다음 확인 '+when(releases.nextCheckAt):''}. 의존성·잠금 파일·이미지·새 마이그레이션이 바뀐 릴리스는 자동으로 적용하지 않고 알림으로 알려 드립니다.</p>
+  <p className="muted">{releases.remote?'원격 '+releases.remote+' · ':''}{releases.intervalHours}시간마다 확인{releases.nextCheckAt?' · 다음 확인 '+when(releases.nextCheckAt,{empty:'아직 없음',keepRaw:false}):''}. 의존성·잠금 파일·이미지·새 마이그레이션이 바뀐 릴리스는 자동으로 적용하지 않고 알림으로 알려 드립니다.</p>
   {error&&<p role="alert" className="error">{error}</p>}
  </section>;
 }
@@ -108,7 +107,7 @@ function UpgradeItem({item,history,revertable,anyBusy,highlight=false,initiallyO
   try{
    await api('/api/upgrade/'+item.id+'/'+action,action==='reject'?{}:{confirm:item.confirm,...action==='approve'&&item.migrations.length?{acceptMigrations:true}:{}});
    setAsk(null);await cache.invalidateQueries({queryKey:['upgrade']});
-  }catch(reason){setError(messageOf(reason));}
+  }catch(reason){setError(errorText(reason));}
   finally{setBusy(false);}
  }
  const {added,removed}=lines(item),body=item.summary.split('\n').slice(1).join('\n').trim();

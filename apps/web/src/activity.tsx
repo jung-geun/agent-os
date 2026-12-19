@@ -7,6 +7,7 @@ import {MacSourceList,MacWindow} from './mac-app/index.ts';
 import {ActivitySettingsPanel} from './activity-settings.tsx';
 import {appColor,clock,countdown,dateLabel,duration,localDate,percent,shiftDate} from './activity-model.ts';
 import './activity.css';
+import {errorText} from './format.ts';
 
 /*
  * 활동: the owner's own activity on this Mac, recorded locally only after the owner switched it on item by item (설정 tab).
@@ -20,7 +21,6 @@ type Tab='day'|'week'|'focus'|'settings';
 const tabs:{key:Tab;label:string}[]=[{key:'day',label:'오늘'},{key:'week',label:'이번 주'},{key:'focus',label:'집중'},{key:'settings',label:'설정'}];
 const tabOf=(value:string|null):Tab=>value==='week'||value==='focus'||value==='settings'?value:'day';
 export const activityStatusKey=['activity','status'] as const;
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 
 export function ActivityPage(){
  const [params,setParams]=useSearchParams(),base=useId(),tab=tabOf(params.get('tab'));
@@ -134,7 +134,7 @@ function FocusPanel({status}:{status:ActivityStatus|undefined}){
  useEffect(()=>{if(!current)return;const timer=setInterval(()=>setNow(Date.now()),1000);return ()=>clearInterval(timer);},[current]);
  const left=current?current.endsAt-now:0;
  useEffect(()=>{if(current&&left<=0){setNotice('집중 시간이 끝났습니다: '+(current.label||current.plannedMinutes+'분'));void cache.invalidateQueries({queryKey:activityStatusKey});}},[current,left,cache]);
- const act=async(work:()=>Promise<unknown>,done:string)=>{setBusy(true);setError('');setNotice('');try{await work();setNotice(done);await cache.invalidateQueries({queryKey:['activity']});}catch(reason){setError(message(reason));}finally{setBusy(false);}};
+ const act=async(work:()=>Promise<unknown>,done:string)=>{setBusy(true);setError('');setNotice('');try{await work();setNotice(done);await cache.invalidateQueries({queryKey:['activity']});}catch(reason){setError(errorText(reason));}finally{setBusy(false);}};
  const start=(event:FormEvent)=>{event.preventDefault();void act(()=>api('/api/activity/focus',{minutes,...label.trim()?{label:label.trim()}:{}}),minutes+'분 집중을 시작했습니다.');};
  return <div className="activity-focus">
   {error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status" className="activity-notice">{notice}</p>}

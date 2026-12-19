@@ -10,7 +10,8 @@ export type Unit='percent'|'bytes'|'bytesPerSecond'|'count'|'perMinute'|'perHour
 export interface ChartDef {id:string;title:string;unit:Unit;fixedMax?:number;note?:string}
 export interface Line {key:string;label:string;points:[number,number][]}
 
-export const palette=['#2368ad','#2f8a64','#d08a1e','#6b4fb0','#c24e68','#258c83','#8a6d3b','#5b6f82'];
+/** Series colours: CSS variables of metrics-history.css (light and dark values), in this order. */
+export const palette=Array.from({length:8},(_,index)=>`var(--mh-series-${index+1})`);
 const numberFormat=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),smallFormat=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:3});
 export function formatValue(unit:Unit,value:number):string{
  switch(unit){

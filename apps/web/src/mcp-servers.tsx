@@ -5,6 +5,7 @@ import {api} from './api.ts';
 import {McpApprovalCards} from './mcp-approvals.tsx';
 import {McpImports,McpOAuthControls,McpProjectFiles} from './mcp-extras.tsx';
 import './mcp-servers.css';
+import {errorText,splitList} from './format.ts';
 
 /*
  * 설정 → MCP 서버: MCP servers whose tools the native agent gets (apps/control/src/mcp-servers.ts). Values of environment variables
@@ -13,7 +14,6 @@ import './mcp-servers.css';
 
 export const mcpServersKey=['mcp-servers'] as const;
 export const mcpServersQuery={queryKey:mcpServersKey,queryFn:async()=>McpServerList.parse(await api('/api/mcp-servers')),refetchInterval:15_000};
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 
 interface SecretRow {key:string;name:string;value:string;stored:boolean}
 interface Draft {
@@ -28,10 +28,9 @@ function draftOf(server:McpServerView):Draft{
   secrets:(server.transport==='stdio'?server.env:server.headers).map(entry=>newRow(entry.name,true)),allow:server.tools.allow.join(', '),deny:server.tools.deny.join(', '),timeoutSeconds:String(Math.round(server.timeoutMs/1000)),
   requireApproval:server.requireApproval,mainOnly:server.mainOnly,enabled:server.enabled,toolPolicies:server.toolPolicies,oauth:server.transport!=='stdio'&&server.oauth===true};
 }
-const list=(text:string)=>text.split(/[\s,]+/).map(item=>item.trim()).filter(Boolean);
 function inputOf(draft:Draft):McpServerInput{
  const secrets=draft.secrets.filter(row=>row.name.trim()).map(row=>row.value?{name:row.name.trim(),value:row.value}:{name:row.name.trim()});
- const common={name:draft.name.trim(),...draft.label.trim()?{label:draft.label.trim()}:{},enabled:draft.enabled,tools:{allow:list(draft.allow),deny:list(draft.deny)},requireApproval:draft.requireApproval,toolPolicies:draft.toolPolicies,mainOnly:draft.mainOnly,timeoutMs:Math.round(Number(draft.timeoutSeconds||'60')*1000)};
+ const common={name:draft.name.trim(),...draft.label.trim()?{label:draft.label.trim()}:{},enabled:draft.enabled,tools:{allow:splitList(draft.allow),deny:splitList(draft.deny)},requireApproval:draft.requireApproval,toolPolicies:draft.toolPolicies,mainOnly:draft.mainOnly,timeoutMs:Math.round(Number(draft.timeoutSeconds||'60')*1000)};
  if(draft.transport==='stdio')return {...common,transport:'stdio',command:draft.command.trim(),args:draft.args.split('\n').map(line=>line.trim()).filter(Boolean),...draft.cwd.trim()?{cwd:draft.cwd.trim()}:{},env:secrets};
  return {...common,transport:draft.transport,url:draft.url.trim(),headers:secrets,oauth:draft.oauth};
 }
@@ -91,7 +90,7 @@ function ServerForm({server,onDone}:{server:McpServerView|null;onDone:(notice:st
    <label className="mcp-check"><input type="checkbox" checked={draft.requireApproval} disabled={busy} onChange={event=>field('requireApproval')(event.target.checked)}/>승인 필요: 에이전트가 호출하면 소유자(또는 Discord·Telegram 관리자)가 승인할 때까지 기다리고, 거부·만료(10분)되면 실행하지 않습니다</label>
    <label className="mcp-check"><input type="checkbox" checked={draft.mainOnly} disabled={busy} onChange={event=>field('mainOnly')(event.target.checked)}/>메인 에이전트 전용 (서브 에이전트에는 주지 않음)</label>
   </div>
-  {save.error&&<p className="mcp-notice is-error" role="alert">{message(save.error)}</p>}
+  {save.error&&<p className="mcp-notice is-error" role="alert">{errorText(save.error)}</p>}
   <div className="mcp-actions"><button type="submit" disabled={busy}>{busy?'저장 중…':server?'저장':'추가'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>onDone('')}>취소</button></div>
  </form>;
 }
@@ -114,7 +113,7 @@ function ToolPolicies({server,result,onSaved}:{server:McpServerView;result:McpTe
      <option value="">서버 기본값 ({mcpToolPolicyLabels[defaultPolicyOf(server)]})</option>
      {McpToolPolicy.options.map(value=><option key={value} value={value}>{mcpToolPolicyLabels[value]}</option>)}
     </select></li>;})}</ul>
-  {save.error&&<p className="mcp-notice is-error" role="alert">{message(save.error)}</p>}
+  {save.error&&<p className="mcp-notice is-error" role="alert">{errorText(save.error)}</p>}
   <div className="mcp-actions"><button type="button" disabled={!changed||save.isPending} onClick={()=>save.mutate()}>{save.isPending?'저장 중…':'정책 저장'}</button></div>
  </fieldset>;
 }
@@ -169,7 +168,7 @@ function ServerCard({server,onEdit,onNotice}:{server:McpServerView;onEdit:()=>vo
    {confirming?<><button type="button" className="danger" disabled={busy} onClick={()=>remove.mutate()}>삭제 확인</button><button type="button" className="secondary" disabled={busy} onClick={()=>setConfirming(false)}>취소</button></>
     :<button type="button" className="secondary" disabled={busy} onClick={()=>setConfirming(true)}>삭제</button>}
   </div>
-  {(toggle.error||test.error||remove.error)&&<p className="mcp-notice is-error" role="alert">{message(toggle.error??test.error??remove.error)}</p>}
+  {(toggle.error||test.error||remove.error)&&<p className="mcp-notice is-error" role="alert">{errorText(toggle.error??test.error??remove.error)}</p>}
   {tested&&<TestResult result={tested} server={server} onSaved={text=>{onNotice(text);void test.mutateAsync().catch(()=>undefined);}}/>}
  </li>;
 }
@@ -185,7 +184,7 @@ export function McpServersSettings(){
   {notice&&<p className="mcp-notice" role="status">{notice}</p>}
   <McpApprovalCards quiet showRecent/>
   <McpProjectFiles/>
-  {servers.isPending?<p role="status">MCP 서버 목록을 확인하는 중…</p>:servers.error?<p className="mcp-notice is-error" role="alert">MCP 서버 목록을 읽지 못했습니다. {message(servers.error)}</p>:<>
+  {servers.isPending?<p role="status">MCP 서버 목록을 확인하는 중…</p>:servers.error?<p className="mcp-notice is-error" role="alert">MCP 서버 목록을 읽지 못했습니다. {errorText(servers.error)}</p>:<>
    {servers.data.items.length===0&&editing===null&&<p className="mcp-empty">등록된 MCP 서버가 없습니다.</p>}
    {servers.data.items.length>0&&<ul className="mcp-server-list">{servers.data.items.map(server=>editing===server.id?<li key={server.id} className="mcp-server is-editing"><ServerForm server={server} onDone={done}/></li>:<ServerCard key={server.id} server={server} onEdit={()=>{setNotice('');setEditing(server.id);}} onNotice={setNotice}/>)}</ul>}
    {editing==='new'?<ServerForm server={null} onDone={done}/>:editing===null&&<div className="mcp-actions"><button type="button" onClick={()=>{setNotice('');setEditing('new');}}>MCP 서버 추가</button></div>}

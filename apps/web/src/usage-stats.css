@@ -1,15 +1,10 @@
 /* 사용량 통계 (mac-app kit window: sections in the sidebar, range and live in the toolbar), KPI cards with sparklines, an SVG activity chart,
- * the token mix, share lists and the shared data tables (layout.css: .table-scroll, .table-stack-early). Light theme like the rest. */
+ * the token mix, share lists and the shared data tables (layout.css: .table-scroll, .table-stack-early). The 기록 section is the task
+ * manager's component (task-manager-prometheus.tsx, metrics-history.tsx), styled by its own sheets in both apps. */
 .usage-stats{--usage-input:#2368ad;--usage-read:#6fa8dc;--usage-write:#d08a1e;--usage-output:#2f8a64;--usage-cost:#6b4fb0;--usage-ok:#2368ad;--usage-failed:#b3323d;
- display:block;min-width:0;font-variant-numeric:tabular-nums;
- /* The Prometheus status rows (task-manager-prometheus.css) read the task manager's status colours; this window defines them too. */
- --tm-green:#1f6b49;--tm-amber:#8a5a00}
-[data-color-scheme="dark"] .usage-stats{--tm-green:#6fd1a0;--tm-amber:#f0b84a}
-/* Dark: the embedded history chart (metrics-history.css) hard-codes a light plot and legend; here it follows the tokens (as in the task manager). */
-[data-color-scheme="dark"] .usage-stats .mh-legend{color:var(--text)}
-[data-color-scheme="dark"] .usage-stats .mh-plot svg{background:var(--surface-2);border-bottom-color:var(--border-strong)}
-[data-color-scheme="dark"] .usage-stats .mh-grid{stroke:var(--border)}
-[data-color-scheme="dark"] .usage-stats :is(.mh-scale,.mh-hover){background:color-mix(in srgb,var(--surface-2) 85%,transparent)}
+ display:block;min-width:0;font-variant-numeric:tabular-nums}
+/* Dark: the same series, lighter so bars and lines keep 3:1 on the dark surfaces. */
+[data-color-scheme="dark"] .usage-stats{--usage-input:#5b9fe6;--usage-read:#a3cdf4;--usage-write:#e0a246;--usage-output:#4fbf8a;--usage-cost:#a68ae6;--usage-ok:#6aa9ec;--usage-failed:#f28b91}
 .usage-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
 .window-page .usage-live{display:inline-flex;align-items:center;gap:7px;min-height:38px;padding:5px 12px;font-size:13px;background:var(--surface);color:#3d5468;color:light-dark(#3d5468,#b3bec9);border-color:var(--border)}
 .usage-live i{width:8px;height:8px;border-radius:50%;background:#8796a5;background:light-dark(#8796a5,#283441)}
@@ -42,7 +37,7 @@
 .usage-chart{margin:0;position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px}
 .usage-chart-scale{grid-row:1;display:flex;flex-direction:column;justify-content:space-between;height:170px;color:var(--muted);font-size:12px;text-align:right;white-space:nowrap}
 .usage-chart-plot{grid-row:1;grid-column:2;display:block;width:100%;height:170px;border-bottom:1px solid #b9c6d3;border-bottom:1px solid light-dark(#b9c6d3,#3d464f)}
-.usage-chart-grid{stroke:#e3e9ef;stroke-width:1;vector-effect:non-scaling-stroke}
+.usage-chart-grid{stroke:color-mix(in srgb,var(--border) 60%,var(--surface));stroke-width:1;vector-effect:non-scaling-stroke}
 .usage-chart-hit{fill:transparent}
 .usage-chart-plot g:hover .usage-chart-hit{fill:#2368ad12;fill:light-dark(#2368ad12,#78b4f712)}
 .usage-bar.tone-ok{fill:var(--usage-ok)}.usage-bar.tone-failed{fill:var(--usage-failed)}.usage-bar.tone-input{fill:var(--usage-input)}.usage-bar.tone-read{fill:var(--usage-read)}.usage-bar.tone-write{fill:var(--usage-write)}.usage-bar.tone-output{fill:var(--usage-output)}.usage-bar.tone-cost{fill:var(--usage-cost)}

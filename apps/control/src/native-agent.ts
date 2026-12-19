@@ -51,11 +51,6 @@ import type {NativeModelUsage,NativeUsageSource} from '@agent-os/contracts/nativ
 import type {NativeQuestionCall,NativeRequester} from '@agent-os/contracts/native-agent';
 import {inherited,readRequester,wasManager,type NativeRunContext} from './native-requester.ts';
 import {LifecycleHooks} from './lifecycle-hooks.ts';
-/** agentos-settings.ts managerOnly (not imported: that module pulls in the whole settings catalogue). */
-const managerOnly='이 설정 변경은 관리자만 요청할 수 있습니다.';
-/** What a held run ("말하는 도중 시작") is told with its words (not shown in the chat). */
-const heldRunNote='\n\n[AgentOS] 사용자가 아직 말하는 중입니다. 위 말은 끝나지 않은 음성 요청의 앞부분이라 바뀔 수 있고, 최종 요청이 이 작업에 곧 이어서 들어옵니다. 그 전까지는 읽기 전용 도구로 필요한 정보만 미리 찾아 두세요. 파일 변경·명령 실행·외부 전송·하위 에이전트는 최종 요청이 올 때까지 막혀 있습니다. 답을 확정하거나 길게 말하지 말고, 준비가 끝나면 "준비됨"처럼 한두 마디로만 끝내세요.';
-const heldBlockedReason=(tool:string)=>'"'+tool+'" is held until the owner finishes speaking (말하는 도중 시작: only read tools before the final request). Do not run it another way; wait for the final request, which arrives in this conversation.';
 import type {RunRole} from '@agent-os/contracts/run-policy';
 import {allowTool,toolRisk,lowestRole,roleOf,rolePromptLine,visibleTools,type ChannelRoster,type ChannelRosters,type McpRoster,type ToolContext} from './run-policy.ts';
 import {listCommands,CommandLimits,commandLimitAllows,commandLimitHidden,expandMessage,hasCustomCommand,overridableBuiltins,type CommandLimit,type McpCommandSource} from './custom-commands.ts';
@@ -99,10 +94,14 @@ import {AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestio
 import {checkpointAnswers,checkpointChoice,checkpointNote,raiseAnswer} from './native-checkpoint.ts';
 import {defaultConfig,effortFile,effortLine,effortView,readStoredConfig,storedConfig} from './native-agent-config.ts';
 import {questionText} from './native-question-text.ts';
+import {NativeTitles} from './native-titles.ts';
+import {NativeRunRows,NativeSessionRows} from './native-rows.ts';
+import {managerOnly,heldRunNote,heldBlockedReason,interruptedMessage,suspendedMessage,todoReminder,restartSuspendedMessage,restartStoppedMessage,fullApprovedAnswer} from './native-agent-texts.ts';
 import {pathInside as within} from './path-inside.ts';
 export {checkpointAnswers,checkpointChoice,checkpointNote} from './native-checkpoint.ts';
 export {effortLine,effortView,readStoredConfig,storedConfig} from './native-agent-config.ts';
 export {questionText} from './native-question-text.ts';
+export {restartSuspendedMessage,restartStoppedMessage,fullApprovedAnswer} from './native-agent-texts.ts';
 
 /** Budgets are per run: a main run and each child have their own, and a child never inherits spawn rights. */
 /**
@@ -120,11 +119,8 @@ export const nativeLimits={maxConcurrentMainRuns:4,maxChildrenPerRun:8,maxQueued
 export const queueLimits=nativeQueueLimits;
 const queueFile='native-agent-queue.json';
 const QueueSettings=z.object({maxQueuedPerSession:z.number().int().min(queueLimits.min).max(queueLimits.max)});
-const outputLimit=32768,summaryOutput=8192,configFile='native-agent.json',eventRetentionMs=30*24*3600_000,interruptedMessage='Control가 재시작되어 실행이 중단되었습니다. 같은 요청을 자동으로 다시 실행하지 않았습니다. 이어서 하려면 "이어서 진행" 버튼이나 /resume 을 쓰세요.';
-/** A run stopped on purpose so AgentOS could restart for an upgrade; it continues after the restart (see drainForRestart). */
-const suspendedMessage='AgentOS 업그레이드로 잠시 멈췄습니다. 재시작 뒤 이어서 진행합니다.',resumeFile='native-agent-resume.json';
-/** A forced restart (agentos restart, agentos-restart.ts): stopped runs continue after it, or with --no-resume they end like a plain restart. */
-export const restartSuspendedMessage='AgentOS 재시작으로 잠시 멈췄습니다(사유: restart). 재시작 뒤 이어서 진행합니다.',restartStoppedMessage='AgentOS가 다시 시작되어 실행이 중단되었습니다(자동 재개 끔). 이어서 하려면 "이어서 진행" 버튼이나 /resume 을 쓰세요.';
+const outputLimit=32768,summaryOutput=8192,configFile='native-agent.json',eventRetentionMs=30*24*3600_000;
+const resumeFile='native-agent-resume.json';
 const ResumeCheckpoint=z.object({upgradeId:z.string(),kind:z.enum(['upgrade','revert','release','restart']),at:z.string(),
  /** kind restart (agentos-restart.ts): why AgentOS was restarted (agentos restart, the web button, /restart). */
  reason:z.string().max(200).optional(),runs:z.array(z.object({runId:z.string(),sessionId:z.string(),startedAt:z.string().nullable(),children:z.array(z.object({title:z.string(),state:z.string(),runId:z.string().optional()}))})),queued:z.array(z.string()),
@@ -132,8 +128,6 @@ const ResumeCheckpoint=z.object({upgradeId:z.string(),kind:z.enum(['upgrade','re
  workers:z.array(z.object({runId:z.string(),sessionId:z.string(),conversationId:z.string(),parentRunId:z.string().nullable(),title:z.string()})).optional()});
 type ResumeCheckpoint=z.infer<typeof ResumeCheckpoint>;
 /** A run started after a restart to continue one that the upgrade drain stopped, for a chat channel that follows it (Discord). */
-/** What the cards of a confirmation 전체 권한 approved show as its answer (NativeAgentService.approveCardsForFull). */
-export const fullApprovedAnswer='✅ 전체 권한으로 승인됨';
 export interface NativeResumedRun {runId:string;sessionId:string;fromRunId:string;channel:string|null;externalRef:string|null;at:number;/** What the channel says as it follows the run (a resume from the web or `/resume`, see native-resume.ts); absent: an upgrade restart. */notice?:string}
 /**
  * A main run stops at a checkpoint and asks the owner whether to continue: after `turns` model calls, `minutes` of work, or most of
@@ -254,20 +248,6 @@ const preview=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'
 const maxTodoReminders=2,maxSteersPerRun=50;
 /** Attempts per run (the first and two retries); how long an account rests after a quota error; how old a quota reading may be when choosing accounts. */
 const maxAttempts=3,coolingMs=15*60_000,usageMaxAge=10*60_000;
-/** Prompts for a sub-session's title. Both start like the conversation title's, so they are recognisably title requests. */
-const childTitleSystem='You write the title of a task that an AI agent handed to a sub-agent. Reply with the title only: at most 30 characters, in Korean, no quotes, no trailing period. Name what the task is about, like a short work item (for example "로그인 버그 수정" or "항공권 최저가 조사"). Ignore boilerplate such as the working directory, descriptions of the environment, roles and rules.';
-const childDoneTitleSystem='You write the title of a task that a sub-agent has finished. Reply with the title only: at most 30 characters, in Korean, no quotes, no trailing period. Say concretely what was done or found, like a short work item (for example "로그인 토큰 만료 버그 수정" or "서울-도쿄 최저가 항공권 5건"). Do not mention whether it succeeded or failed: that is shown separately. Ignore boilerplate such as the working directory, roles and rules.';
-const childProgressTitleSystem='You write the title of a task that a sub-agent is working on right now. Reply with the title only: at most 30 characters, in Korean, no quotes, no trailing period. Name the work as it stands now, from its todo list and latest message, like a short work item (for example "로그인 토큰 만료 검사 수정" or "항공권 가격 비교표 작성"). Ignore boilerplate such as the working directory, roles and rules.';
-const chatTitleSystem='You write the title of a chat. Reply with the title only: at most 30 characters, no quotes, no trailing period, in the language the user writes in. Name the topic or task, not the greeting.';
-const chatRetitleSystem='You write the title of a chat whose topic may have moved on. You get its current title and its latest exchanges. If the current title still names what the conversation is about now, reply with exactly KEEP. Otherwise reply with a new title only: at most 30 characters, no quotes, no trailing period, in the language the user writes in, naming the current topic or task.';
-/**
- * Title cost bounds. A child makes at most `maxChildTitleCalls` small-model calls while it works (start, first todo list, refreshes
- * every `titleRefreshMs` when its work changed); the title from its answer is one more. A conversation is titled from its first
- * message, then checked after its first answer and after every second run (and after a compaction).
- */
-const maxChildTitleCalls=5,titleRefreshMs=5*60_000,retitleEveryRuns=2,titleOutput=200,titleThinkingOutput=2048;
-/** Sent as the next message when the agent stops with todo items open: it goes on, or says why it cannot. */
-const todoReminder=(open:readonly NativeTodo[],canAsk:boolean)=>'[AgentOS] Your todo list still has open items:\n'+open.map(todo=>'- ['+todo.status+'] '+todo.content).join('\n')+'\nContinue with the next item. If an item cannot or should not be done, update the list with todo_write (remove it or mark it completed) and say why. Only your last message is delivered as your answer, so end with the complete final answer, not just a status line.'+(canAsk?' If you need the owner to decide, use ask_user.':'');
 
 /**
  * Turns whose provider-signed reasoning was not stored cannot be replayed together with their tool calls. A new run always
@@ -323,7 +303,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private async childSummaries(ids:readonly string[]):Promise<string>{
   const lines:string[]=[];
   for(const id of ids){
-   const [row]=await this.db.sql`SELECT r.prompt,s.title FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.id=${id}`;
+   const [row]=await this.runRows.promptAndTitle(id);
    if(row)lines.push('- '+preview(String(row.title??'하위 에이전트'),80)+' (runId '+id+'): '+preview(String(row.prompt??''),600));
   }
   return lines.join('\n');
@@ -398,9 +378,6 @@ export class NativeAgentService implements NativeChannelGateway {
  private pumping:Promise<void>=Promise.resolve();
  /** Journaling and retitling of finished runs. */
  private readonly background=new Set<Promise<void>>();
- /** Title models that failed (connection/model), each reported once; and per conversation, how many answered runs it had when its title was last checked. */
- private readonly titleFailures=new Set<string>();
- private readonly titleChecked=new Map<string,number>();
  private closed=false;
  private accepting=true;
  /** True while AgentOS drains for a restart and until the runs it stopped were resumed: queued work waits, nothing new starts. */
@@ -416,8 +393,6 @@ export class NativeAgentService implements NativeChannelGateway {
  private readonly channelMirror:ChannelMirror;
  /** Channels told about main runs that ended on a question (see onAsked). */
  private readonly askedListeners=new Set<(run:NativeAskedRun)=>void>();
- /** Channels told about each new conversation title (see onTitled). */
- private readonly titledListeners=new Set<(item:NativeTitled)=>void>();
  private recentResumed:NativeResumedRun[]=[];
  /** Pictures sent with messages (from Discord), so the conversation shows them and the agent can read them. */
  readonly attachments:NativeAttachmentStore;
@@ -432,12 +407,12 @@ export class NativeAgentService implements NativeChannelGateway {
  /** `allowed-tools` of user commands just accepted, read when their run starts (custom-commands.ts). */
  readonly commandLimits=new CommandLimits();
  private async commandLimitOf(run:ActiveRun):Promise<CommandLimit|null>{
-  const [row]=await this.db.sql`SELECT idempotency_key FROM native_runs WHERE id=${run.id}`;
+  const [row]=await this.runRows.idempotencyKey(run.id);
   return row?.idempotency_key?this.commandLimits.get(run.sessionId,String(row.idempotency_key)):null;
  }
  /** What a child got from its sub-agent definition (agent-definitions.ts), stored with its sub-session; null for an ordinary child. */
  private async agentProfileOf(sessionId:string):Promise<AgentProfile|null>{
-  const [row]=await this.db.sql`SELECT agent_profile FROM native_sessions WHERE id=${sessionId}`;
+  const [row]=await this.sessionRows.agentProfile(sessionId);
   return readProfile(row?.agent_profile);
  }
  /** The conversation's changed files as diffs and the repository's git diff (session-changes.ts): the web's changes panel and /diff. */
@@ -500,7 +475,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private get projectWake(){
   return this.wakeCache??=new ProjectWake({
    wakeable:sessionId=>this.projects?.wakeable?.(sessionId)??false,
-   queued:async sessionId=>(await this.db.sql`SELECT 1 FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='queued' LIMIT 1`).length>0,
+   queued:async sessionId=>(await this.runRows.hasQueuedMain(sessionId)).length>0,
    notify:(sessionId,text,options)=>this.notifyConversation(sessionId,text,options),
    requesterOf:(sessionId,runId)=>this.continuedRequester(sessionId,runId),
    working:sessionId=>this.activeChildren(sessionId),
@@ -587,6 +562,11 @@ export class NativeAgentService implements NativeChannelGateway {
   });
  }
  private get resumer(){return this.resumerCache??=new NativeResume(this.resumeHost());}
+ /** Named statements for native_sessions and native_runs (native-rows.ts). */
+ private sessionRowsCache:NativeSessionRows|undefined;
+ private runRowsCache:NativeRunRows|undefined;
+ private get sessionRows():NativeSessionRows{return this.sessionRowsCache??=new NativeSessionRows(this.db);}
+ private get runRows():NativeRunRows{return this.runRowsCache??=new NativeRunRows(this.db);}
  private resumeHost():ResumeHost{
   return {
    db:this.db,generationId:this.options.generation?.id??null,active:this.active,limits:{maxActiveAgents:nativeLimits.maxActiveAgents,maxChildrenPerRun:nativeLimits.maxChildrenPerRun},
@@ -655,17 +635,14 @@ export class NativeAgentService implements NativeChannelGateway {
   // Generation mode: runs another live generation owns are its own (an update in progress), and so are unowned ones while one lives.
   const others=this.options.generation?[...await this.options.generation.alive()].filter(id=>id!==this.options.generation!.id):[];
   const elsewhere=(owner:string|null)=>owner===null?others.length>0:owner!==this.options.generation?.id&&others.includes(owner);
-  const orphans=(await this.db.sql`SELECT id,session_id,parent_run_id,role,state,owner_generation FROM native_runs WHERE state IN ('queued','running')`).filter(row=>!(row.state==='queued'&&(kept.has(String(row.id))||this.pendingResume?.kind==='restart'&&row.role==='main'))&&!elsewhere(nullable(row.owner_generation)));
+  const orphans=(await this.runRows.open()).filter(row=>!(row.state==='queued'&&(kept.has(String(row.id))||this.pendingResume?.kind==='restart'&&row.role==='main'))&&!elsewhere(nullable(row.owner_generation)));
   for(const row of orphans)await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'interrupted',finalText:null,question:null,errorCode:'restart_interrupted',errorMessage:interruptedMessage,tokens:0,turns:0});
   // Questions still open when Control stopped (an ask_user waiting in its run, or one a finished run left open) wait again.
   await this.restoreQuestions().catch(error=>this.options.onError?.(error));
   // Workers of projects that a plain restart (or Control shutting down) cut off (step O2): not continued since, and their project's
   // orchestrator has not run since either (so it was never told). Told once projects are installed (projectsReady); the notice is
   // itself a run of the conversation, so a later start does not tell it again.
-  const lost=await this.db.sql`SELECT r.id,r.parent_run_id,s.title,s.parent_session_id AS conversation FROM native_runs r JOIN native_sessions s ON s.id=r.session_id JOIN native_sessions m ON m.id=s.parent_session_id
-   WHERE r.role<>'main' AND r.state='interrupted' AND r.error_code='restart_interrupted' AND m.project_id IS NOT NULL AND r.finished_at>=${new Date(Date.now()-24*3600_000).toISOString()}
-   AND NOT EXISTS(SELECT 1 FROM native_runs n WHERE n.session_id=r.session_id AND n.created_at>r.created_at)
-   AND NOT EXISTS(SELECT 1 FROM native_runs o WHERE o.session_id=m.id AND o.role='main' AND o.created_at>r.finished_at)`;
+  const lost=await this.runRows.interruptedProjectChildren(new Date(Date.now()-24*3600_000).toISOString());
   this.lostWorkers=lost.map(row=>({runId:String(row.id),conversationId:String(row.conversation),parentRunId:nullable(row.parent_run_id),title:String(row.title??'작업자'),state:'interrupted',finalText:null,errorMessage:null}));
   // Project usage the journal drops is summed into project_usage_archive first, in the same transaction (step O3: a project's total
   // outlives the 30-day journal; nothing counted twice, also when two generations start at once).
@@ -719,7 +696,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const unnamed=cards.filter(([,item])=>!item.asker).map(([id])=>id);
   if(unnamed.length)for(const row of await this.db.sql`SELECT run_id,json_extract(payload,'$.askId') AS ask_id FROM native_events WHERE type='safety.taint_confirm' AND json_extract(payload,'$.state')='asked' AND json_extract(payload,'$.askId') IN ${this.db.sql(unnamed)}`){const item=open.get(String(row.ask_id));if(item&&!item.asker)item.asker=String(row.run_id);}
   const askers=[...new Set(cards.flatMap(([,item])=>item.asker?[item.asker]:[]))],askerState=new Map<string,string>();
-  if(askers.length)for(const row of await this.db.sql`SELECT id,state FROM native_runs WHERE id IN ${this.db.sql(askers)}`)askerState.set(String(row.id),String(row.state));
+  if(askers.length)for(const row of await this.runRows.statesOf(askers))askerState.set(String(row.id),String(row.state));
   const ended=(state:string|undefined)=>state!==undefined&&nativeTerminalStates.includes(state as NativeRunState);
   // A card is answered in its conversation (the main session), also one journaled in a sub-session (a worker whose run had ended).
   const placed=async(item:Item)=>{
@@ -776,12 +753,12 @@ export class NativeAgentService implements NativeChannelGateway {
  /** The parent of a sub-session (null for a main session), cached: a session never changes its parent. */
  private async parentOf(sessionId:string):Promise<string|null>{
   let parent=this.parents.get(sessionId);
-  if(parent===undefined){const [row]=await this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${sessionId}`;parent=nullable(row?.parent_session_id);this.parents.set(sessionId,parent);}
+  if(parent===undefined){const [row]=await this.sessionRows.parentSession(sessionId);parent=nullable(row?.parent_session_id);this.parents.set(sessionId,parent);}
   return parent;
  }
  /** The model the main conversation chose for itself, or null when it follows the default. */
  private async ownBinding(sessionId:string):Promise<Binding|null>{
-  const [row]=await this.db.sql`SELECT connection_id,model FROM native_sessions WHERE id=${await this.mainSession(sessionId)}`;
+  const [row]=await this.sessionRows.model(await this.mainSession(sessionId));
   const connectionId=nullable(row?.connection_id),model=nullable(row?.model);
   return connectionId&&model?{connectionId,model}:null;
  }
@@ -793,7 +770,7 @@ export class NativeAgentService implements NativeChannelGateway {
   this.holding.add(sessionId);
   try{
    // Held first, then read: a run claimed meanwhile is already 'running' in the table, and none starts after this point.
-   const open=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state IN ('queued','running')`;
+   const open=await this.runRows.openMainIds(sessionId);
    // Commands finish on their own and never touch the transcript or a model, so only agent runs count as work in flight.
    if(open.some(row=>String(row.id)!==except&&!this.commandRuns.has(String(row.id))))return null;
    return await change();
@@ -813,7 +790,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!this.accepting||this.closed)throw new AppError('native_agent_blocked','정비 중이라 지금은 바꿀 수 없습니다.',409);
   const {connectionId,model}=value.data;
   if(connectionId&&model&&!(await this.options.models.models(connectionId)).items.some(item=>item.id===model))throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
-  await this.db.sql`UPDATE native_sessions SET connection_id=${connectionId},model=${model} WHERE id=${session.id}`;
+  await this.sessionRows.setModel(connectionId,model,session.id);
   await this.options.audit('native_agent.session_model',{sessionId:session.id,connectionId,model});
   const pending=await this.notePending(session.id).catch(error=>{this.options.onError?.(error);return null;});
   return {session:await this.getSession(session.id),pending};
@@ -846,7 +823,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const run=this.switchable(sessionId);
   if(!run?.chosen||!run.pendingNoted)return {cancelled:false,runName:null};
   const back=run.chosen.binding,current=run.binding??run.requested;
-  await this.db.sql`UPDATE native_sessions SET connection_id=${back?.connectionId??null},model=${back?.model??null} WHERE id=${sessionId}`;
+  await this.sessionRows.setModel(back?.connectionId??null,back?.model??null,sessionId);
   await this.options.audit('native_agent.session_model',{sessionId,connectionId:back?.connectionId??null,model:back?.model??null,cancelledPending:true});
   await this.notePending(sessionId);
   const list=current?(await this.options.models.connections()).items:[];
@@ -857,7 +834,7 @@ export class NativeAgentService implements NativeChannelGateway {
   * its end, null = none), else its own choice, else the owner's default.
   */
  async permissionMode(sessionId:string):Promise<{mode:PermissionMode;own:boolean;until?:string|null}>{
-  const [row]=await this.db.sql`SELECT permission_mode,full_access_until FROM native_sessions WHERE id=${await this.mainSession(sessionId)}`;
+  const [row]=await this.sessionRows.permission(await this.mainSession(sessionId));
   const full=activeFullAccess(row?.full_access_until);
   if(full)return {mode:'full',own:true,until:full.until};
   const own=storedPermissionMode(row?.permission_mode);
@@ -885,10 +862,10 @@ export class NativeAgentService implements NativeChannelGateway {
    const end=parseFullDuration(update.duration);
    if(!end)throw new AppError('invalid_input','전체 권한의 기간은 8h·90m·morning(아침 9시까지)·forever(무기한)처럼 줍니다.',422);
    until=end.until;
-   await this.db.sql`UPDATE native_sessions SET permission_mode='auto',full_access_until=${until??'forever'} WHERE id=${sessionId}`;
+   await this.sessionRows.setFullAccess(until??'forever',sessionId);
    this.scheduleFullExpiry(sessionId,until);
   }else{
-   await this.db.sql`UPDATE native_sessions SET permission_mode=${update.mode},full_access_until=NULL WHERE id=${sessionId}`;
+   await this.sessionRows.setPermissionMode(update.mode,sessionId);
    this.clearFullExpiry(sessionId);
   }
   // agent.modelRoles: entering plan mode takes the plan model, leaving it the default one; other switches keep the conversation's model.
@@ -898,7 +875,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const list=(await this.options.models.connections()).items;
    const groups=groupsBy(list,billingKind(),null);
    const resolved=resolveModelName(groups.subscription,roleModel).concat(resolveModelName(groups.api,roleModel));
-   if(resolved.length) await this.db.sql`UPDATE native_sessions SET connection_id=${resolved[0].connectionId}, model=${resolved[0].model} WHERE id=${sessionId}`;
+   if(resolved.length) await this.sessionRows.setModelSpaced(resolved[0].connectionId,resolved[0].model,sessionId);
   }
   await this.options.audit('native_agent.session_permission_mode',{sessionId,mode:update.mode,...update.mode==='full'?{until:until??'forever',by}:{}});
   if(update.mode==='full')approved=await this.approveCardsForFull(sessionId,by);
@@ -949,11 +926,11 @@ export class NativeAgentService implements NativeChannelGateway {
   * Only whoever clears the row says it (two generations may both hold a timer), and nothing when it was switched meanwhile.
   */
  private async expireFull(sessionId:string,until:string){
-  const cleared=await this.db.sql`UPDATE native_sessions SET full_access_until=NULL,permission_mode='auto' WHERE id=${sessionId} AND full_access_until=${until} RETURNING id,channel,external_ref`;
+  const cleared=await this.sessionRows.expireFullAccess(sessionId,until);
   if(!cleared.length)return;
   await this.options.audit('native_agent.session_permission_mode',{sessionId,mode:'auto',expired:until});
   const text=fullExpiredText(until),id=randomUUID(),now=new Date().toISOString();
-  try{await this.db.sql`INSERT INTO native_runs(owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,started_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},'main',${'notice:full-expired:'+until},'',${createHash('sha256').update('').digest('hex')},'running',${now})`;}
+  try{await this.runRows.insertRunningMain(this.options.generation?.id??null,id,sessionId,'notice:full-expired:'+until,createHash('sha256').update('').digest('hex'),now);}
   catch{return;}
   const notice={id,sessionId,parentId:null,role:'main' as const};
   this.commandRuns.add(id);
@@ -967,12 +944,12 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** Timers for the 전체 권한 of conversations that end later (start): one that ended while Control was down ends now. */
  private async loadFullExpiries(){
-  const rows=await this.db.sql`SELECT id,full_access_until FROM native_sessions WHERE full_access_until IS NOT NULL AND full_access_until<>'forever'`;
+  const rows=await this.sessionRows.fullAccessDeadlines();
   for(const row of rows)if(typeof row.full_access_until==='string')this.scheduleFullExpiry(String(row.id),row.full_access_until);
  }
  /** Conversations in 전체 권한 now, and whether the owner's default is full (agentos_status). */
  async fullAccessCount():Promise<{sessions:number;byDefault:boolean}>{
-  const rows=await this.db.sql`SELECT full_access_until FROM native_sessions WHERE parent_session_id IS NULL AND full_access_until IS NOT NULL`;
+  const rows=await this.sessionRows.mainFullAccess();
   return {sessions:rows.filter(row=>activeFullAccess(row.full_access_until)).length,byDefault:await readDefaultPermissionMode(this.options.store)==='full'};
  }
  /** With `sessionId`, the blocker is judged by the model that conversation uses. */
@@ -985,7 +962,7 @@ export class NativeAgentService implements NativeChannelGateway {
   */
  async context(sessionId?:string):Promise<NativeContextReport>{
   const session=sessionId?await this.getSession(sessionId):null;
-  const [first]=session?.parentSessionId?await this.db.sql`SELECT role FROM native_runs WHERE session_id=${session.id} ORDER BY created_at,rowid LIMIT 1`:[];
+  const [first]=session?.parentSessionId?await this.runRows.firstRole(session.id):[];
   const role:NativeRole=session?.parentSessionId?(first?.role==='coding'?'coding':'task'):'main';
   const environment=this.environment(),memory=this.memoryNow();
   // exit_plan_mode is offered only while the conversation is in plan mode (permission-mode.ts), as a run gets it.
@@ -1113,7 +1090,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  async createSession(input:unknown){
   const {title}=z.object({title:z.string().trim().min(1).max(200).optional()}).strict().parse(input??{}),id=randomUUID();
-  await this.db.sql`INSERT INTO native_sessions(id,title,channel) VALUES(${id},${title??'새 대화'},'console')`;
+  await this.sessionRows.insertConsole(id,title??'새 대화');
   publishAutomationEvent('session.created',{sessionId:id,title:title??'새 대화',channel:'console'});
   return this.getSession(id);
  }
@@ -1133,7 +1110,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const [row]=await this.db.sql`SELECT s.*,coalesce(s.permission_mode,(SELECT p.permission_mode FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,(CASE WHEN s.parent_session_id IS NULL THEN s.full_access_until ELSE (SELECT p.full_access_until FROM native_sessions p WHERE p.id=s.parent_session_id) END) AS full_now,(SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin FROM native_sessions s WHERE s.id=${z.uuid().parse(id)}`;
   if(!row)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
   // A fork names the conversation it came from (native-branch.ts).
-  if(nullable(row.forked_from_session_id)!==null){const [from]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${String(row.forked_from_session_id)}`;row.forked_title=from?.title??null;}
+  if(nullable(row.forked_from_session_id)!==null){const [from]=await this.sessionRows.title(String(row.forked_from_session_id));row.forked_title=from?.title??null;}
   return this.session(row,await readDefaultPermissionMode(this.options.store));
  }
  async detail(id:string){
@@ -1175,7 +1152,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** A run's steps and those of the child agents it started: the recorded ones, then live ones, in order and each once. */
  async watch(runId:string,listener:(event:NativeEvent)=>void){
   const id=z.uuid().parse(runId);
-  const [row]=await this.db.sql`SELECT session_id FROM native_runs WHERE id=${id}`;
+  const [row]=await this.runRows.sessionOf(id);
   if(!row)throw new AppError('not_found','실행을 찾을 수 없습니다.',404);
   const mine=(event:NativeEvent)=>event.runId===id||event.parentRunId===id;
   const buffered:NativeEvent[]=[];
@@ -1289,7 +1266,7 @@ export class NativeAgentService implements NativeChannelGateway {
   */
  async childMessage(input:Parameters<NonNullable<NativeChannelGateway['childMessage']>>[0]):Promise<NativeChildMessage>{
   const sessionId=z.uuid().parse(input.sessionId),text=preview(input.message.trim(),8000);
-  const [session]=await this.db.sql`SELECT title,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
+  const [session]=await this.sessionRows.titleAndParent(sessionId);
   if(!session||nullable(session.parent_session_id)===null)throw new AppError('not_found','하위 에이전트 세션을 찾을 수 없습니다.',404);
   const origin=input.origin?NativeOrigin.safeParse(input.origin):undefined,userId=origin?.success?origin.data.userId??'':'';
   const requester:NativeRequester={kind:'discord',userId,manager:userId!==''&&this.discordManager(userId)};
@@ -1319,7 +1296,7 @@ export class NativeAgentService implements NativeChannelGateway {
    return {runId:prior?String(prior.run_id):live.id,mode:'steered',attached:true,parentRunId:live.parentId,text:'✅ 진행 중인 하위 에이전트에 전달했습니다.'};
   }
   const accepted=await this.resumer.resume(sessionId,{note:text,requester,idempotencyKey:input.idempotencyKey,sender,followUp:true});
-  const [row]=await this.db.sql`SELECT parent_run_id FROM native_runs WHERE id=${accepted.runId}`;
+  const [row]=await this.runRows.parentRun(accepted.runId);
   const parentRunId=nullable(row?.parent_run_id);
   if(accepted.created&&accepted.attached)tell(accepted.runId,parentRunId);
   return {runId:accepted.runId,mode:'resumed',attached:accepted.attached,parentRunId,text:accepted.text};
@@ -1346,7 +1323,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(command?.name==='init')message=initPrompt(command.args);
   else if(command?.name==='review'){
    // `/review` becomes the review instructions (prepareReview); a repeated request key is the run it already started.
-   const [prior]=await this.db.sql`SELECT id,state FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${key}`;
+   const [prior]=await this.runRows.byKey(sessionId,key);
    if(prior)return NativeAccepted.parse({runId:String(prior.id),state:NativeRun.shape.state.parse(prior.state),position:0});
    // A member in a chat may not: -C reads any repository on this machine and gh uses the owner's GitHub login.
    const review=who&&!wasManager(who)?{text:'`/review`는 관리자만 쓸 수 있습니다 (다른 저장소·PR의 변경까지 읽을 수 있어서).'}:await this.prepareReview(sessionId,command.args);
@@ -1470,7 +1447,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** The requester a run of a conversation inherits from the run it continues (the newest one that worked, or `runId`); see native-requester.ts. */
  private async continuedRequester(sessionId:string,runId?:string):Promise<NativeRequester|null>{
-  const [row]=runId?[{id:runId}]:await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND turns>0 ORDER BY created_at DESC,rowid DESC LIMIT 1`;
+  const [row]=runId?[{id:runId}]:await this.runRows.lastAnsweredMain(sessionId);
   if(!row)return null;
   const events=await this.db.sql`SELECT type,json_extract(payload,'$.requester') AS requester FROM native_events WHERE run_id=${String(row.id)} AND type IN ('run.queued','run.steered','run.merged') ORDER BY seq`;
   const started=events.find(event=>event.type==='run.queued');
@@ -1498,7 +1475,7 @@ export class NativeAgentService implements NativeChannelGateway {
    return {accepted:NativeAccepted.parse({runId:String(prior.id),state:NativeRun.shape.state.parse(prior.state),position:0,steered:true}),created:false};
   }
   // A repeated request whose key started a run of its own, or was merged into a queued one, is that run (enqueue answers it), never a message steered into it.
-  const [own]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${key}`;
+  const [own]=await this.runRows.idByKey(sessionId,key);
   if(own)return null;
   const [merged]=await this.db.sql`SELECT run_id FROM native_events WHERE session_id=${sessionId} AND type='run.merged' AND json_extract(payload,'$.key')=${key} LIMIT 1`;
   if(merged)return null;
@@ -1535,7 +1512,7 @@ export class NativeAgentService implements NativeChannelGateway {
   }else{const text=answer.text+attachmentNote(this.attachments,pictures,false);if(!answering)(live.unreadSteers??=[]).push({key,text});live.early.push(text);live.attention.fire();}
   // Human in the loop (native-async.ts Attention): the message is read at the next step, not after the call in progress. A call that
   // only waits returns at once, and a long foreground command moves to a background job (it goes on; its result arrives later).
-  await this.db.sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
+  await this.sessionRows.touch(new Date().toISOString(),sessionId);
   return {accepted:NativeAccepted.parse({runId:live.id,state:'running',position:0,steered:true,...answering?{card:true}:{}}),created:true};
  }
 
@@ -1599,7 +1576,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** The models a conversation can choose from, grouped by provider, and what it uses now. */
  private async modelView(sessionId:string){
   const all=(await this.options.models.connections()).items as OverviewConnection[],ready=all.filter(item=>item.status==='configured');
-  const [row]=await this.db.sql`SELECT connection_id,model FROM native_sessions WHERE id=${sessionId}`;
+  const [row]=await this.sessionRows.model(sessionId);
   const own=nullable(row?.connection_id)!==null&&nullable(row?.model)!==null;
   const binding=await this.binding(sessionId),fallback=this.defaultBinding();
   const groups=groupProviders(ready,{first:providerOf(all,fallback?.connectionId)}),boundKey=providerOf(all,binding?.connectionId);
@@ -1719,7 +1696,7 @@ export class NativeAgentService implements NativeChannelGateway {
     const contextLine=window?'컨텍스트: '+used.toLocaleString('ko-KR')+' / '+window.toLocaleString('ko-KR')+' 토큰 ('+Math.min(100,Math.round(used/window*100))+'%)':'컨텍스트: 아직 기록 없음';
     const quota=find(binding).connection?.account?.usage,windows=[quota?.fiveHour&&'5시간 '+Math.round(quota.fiveHour.usedPercent)+'% 사용',quota?.sevenDay&&'7일 '+Math.round(quota.sevenDay.usedPercent)+'% 사용'].filter(Boolean);
     const quotaLine=(windows.length&&quota?'구독 한도: '+windows.join(' · ')+' ('+new Date(quota.checkedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' 기준)':'구독 한도: 아직 확인하지 않았습니다. 콘솔 입력창의 사용량 표시에서 "지금 확인"을 누르면 읽어옵니다.')+' 모든 프로바이더·계정은 `/usages`로 봅니다.';
-    const [total]=await this.db.sql`SELECT coalesce(sum(total_tokens),0) AS value FROM native_runs WHERE session_id=${run.sessionId}`;
+    const [total]=await this.runRows.sessionTokens(run.sessionId);
     // A project's conversation (its web chat or Discord channel) also shows the project's cost (step O3: shown only, D5).
     const projectLine=await this.projects?.usageLine?.(run.sessionId).catch(()=>'')??'';
     return '모델: '+current+'\n'+contextLine+'\n'+compactionUsageLine(await compactionEntries(this.db,run.sessionId))+'\n이 대화에서 쓴 토큰: '+Number(total?.value??0).toLocaleString('ko-KR')+(projectLine?'\n'+projectLine:'')+'\n'+quotaLine+'\n추론 강도: '+effortLine(effortView(config.effort,await this.spec(binding)))+' · 빠른 모드: '+(config.fast?'켜짐':'꺼짐');
@@ -1734,7 +1711,7 @@ export class NativeAgentService implements NativeChannelGateway {
     return this.agentDefinitions.commandText();
    case 'review':{
     // Reached only when /review had nothing to start (prepareReview's answer, kept by request key).
-    const [row]=await this.db.sql`SELECT idempotency_key FROM native_runs WHERE id=${run.id}`;
+    const [row]=await this.runRows.idempotencyKey(run.id);
     const answer=this.reviewAnswers.get(run.sessionId+'\n'+String(row?.idempotency_key??''));
     return answer??'`/review`는 작업 폴더의 변경을 검토 전용 하위 에이전트에게 맡기는 요청이라 대화로 보냅니다.';
    }
@@ -1892,7 +1869,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const spec=await this.spec(binding);
   if(!spec)throw new AppError('model_unavailable','선택한 모델을 지금 쓸 수 없습니다.',422);
   // A usage record belongs to a run, so a side answer's is kept with the latest run of its conversation (none without one).
-  const [latest]=sessionId?await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} ORDER BY created_at DESC,rowid DESC LIMIT 1`:[];
+  const [latest]=sessionId?await this.runRows.newest(sessionId):[];
   const owner=latest?{id:String(latest.id),sessionId:session}:null,timer=streamTimer();
   const raw=sessionId?await this.loadTranscript(sessionId).catch(()=>[] as AgentMessage[]):[];
   const context=raw.length?transcriptText(raw,Math.min(spec.contextWindow*2,400_000)):'(아직 대화가 없습니다)';
@@ -1916,14 +1893,14 @@ export class NativeAgentService implements NativeChannelGateway {
    if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);
    // `/resume [메모]` continues the channel's conversation for the user who asked (`/resume <session id>` rebinds the channel).
    if(command.name==='resume'&&!looksLikeSessionId(command.args)){
-    const [row]=await this.db.sql`SELECT id FROM native_sessions WHERE channel=${input.channel} AND external_ref=${input.externalRef}`;
+    const [row]=await this.sessionRows.idByChannelRef(input.channel,input.externalRef);
     if(!row)return {command:'resume',text:'이 채널에는 아직 이어서 진행할 세션이 없습니다.',channelBound:true};
     const requester:NativeRequester|null=!input.userId?null:input.platform?{kind:input.platform,userId:input.userId,manager:this.chatManager(input.platform,input.userId)}:{kind:'discord',userId:input.userId,manager:this.discordManager(input.userId)};
     return {command:'resume',text:await this.resumer.answer(String(row.id),{note:command.args||undefined,requester,sender:input.sender}),channelBound:true,sessionId:String(row.id)};
    }
    return this.channelCommand(command,{channel:input.channel,ref:input.externalRef});
   }
-  const [row]=await this.db.sql`SELECT id FROM native_sessions WHERE channel=${input.channel} AND external_ref=${input.externalRef}`;
+  const [row]=await this.sessionRows.idByChannelRef(input.channel,input.externalRef);
   // The sender, as submitExternal reads them: a setting changed from a channel is checked against the manager lists (an unknown
   // sender is no manager).
   const userId=input.userId??'',platform=input.platform;
@@ -1937,7 +1914,7 @@ export class NativeAgentService implements NativeChannelGateway {
   * usual), unless a title is given, which opens it at once. Runs of the old session keep going and report to the channel by their own message ids.
   */
  private async channelTarget(sessionId:string){
-  const [row]=await this.db.sql`SELECT channel,external_ref,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
+  const [row]=await this.sessionRows.channelRefAndParent(sessionId);
   return row&&nullable(row.parent_session_id)===null&&row.channel!=='console'&&typeof row.external_ref==='string'&&!row.external_ref.includes(archivedMark)?{channel:String(row.channel),ref:row.external_ref}:null;
  }
  private async channelCommand(command:{name:NativeCommandName;args:string},target:{channel:string;ref:string}|null):Promise<NativeSideAnswer>{
@@ -2044,7 +2021,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(signal?.aborted)return abort();
    signal?.addEventListener('abort',abort,{once:true});
    // Registered first, then read: a run that finished in between is still seen.
-   void this.db.sql`SELECT state,final_text,error_message FROM native_runs WHERE id=${runId}`.then(([row])=>{
+   void this.runRows.result(runId).then(([row])=>{
     if(!row){cleanup();reject(new AppError('not_found','실행을 찾을 수 없습니다.',404));return;}
     if(!nativeTerminalStates.includes(row.state))return;
     // The question a run ended on is kept with its finish event, not in the answer text the conversation shows.
@@ -2077,7 +2054,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private async foreignRunOf(sessionId:string):Promise<{runId:string;owner:string}|null>{
   const generation=this.options.generation;
   if(!generation)return null;
-  const [row]=await this.db.sql`SELECT id,owner_generation FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='running' AND owner_generation IS NOT NULL AND owner_generation<>${generation.id} ORDER BY started_at DESC LIMIT 1`;
+  const [row]=await this.runRows.runningMainElsewhere(sessionId,generation.id);
   if(!row)return null;
   const owner=String(row.owner_generation);
   return (await generation.alive()).has(owner)?{runId:String(row.id),owner}:null;
@@ -2110,7 +2087,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Runs this generation works on and main runs queued for it (the supervisor retires a draining generation at zero). */
  async ownedWork(){
   const id=this.options.generation?.id??null;
-  const [queued]=id?await this.db.sql`SELECT count(*)::int AS value FROM native_runs WHERE state='queued' AND owner_generation=${id}`:[{value:0}];
+  const [queued]=id?await this.runRows.queuedCountOf(id):[{value:0}];
   return {running:this.active.size,queued:Number(queued?.value??0)};
  }
  /**
@@ -2131,7 +2108,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Draining: main runs queued here (and unowned ones) are left to the active generation `to`. */
  async handOverQueued(to:string){
   const id=this.options.generation?.id??null;
-  const moved=await this.db.sql`UPDATE native_runs SET owner_generation=${to} WHERE state='queued' AND role='main' AND (owner_generation IS NULL OR owner_generation=${id}) RETURNING id`;
+  const moved=await this.runRows.adoptQueuedMain(to,id);
   return moved.length;
  }
  /** The longest drain is over: the runs still working here stop at a safe point and are recorded (as for a restart) for the active generation. */
@@ -2153,10 +2130,10 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!generation||this.closed)return;
   if(generation.isActive()){
    const alive=await generation.alive();
-   for(const row of await this.db.sql`SELECT id,session_id,parent_run_id,role,state,owner_generation FROM native_runs WHERE state IN ('queued','running') AND owner_generation IS NOT NULL AND owner_generation<>${generation.id}`){
+   for(const row of await this.runRows.openElsewhere(generation.id)){
     const owner=String(row.owner_generation);
     if(alive.has(owner))continue;
-    if(row.state==='queued'&&row.role==='main')await this.db.sql`UPDATE native_runs SET owner_generation=${generation.id} WHERE id=${row.id} AND state='queued' AND owner_generation=${owner}`;
+    if(row.state==='queued'&&row.role==='main')await this.runRows.handOverQueued(generation.id,row.id,owner);
     else{
      await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'interrupted',finalText:null,question:null,errorCode:'restart_interrupted',errorMessage:interruptedMessage,tokens:0,turns:0});
      // Its confirmation cards went with it: closed here (the generation that asked them is gone), as after a restart.
@@ -2209,7 +2186,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private async wakeForeign(runId:string){
   const set=this.waiters.get(runId);
   if(!set?.size)return;
-  const [row]=await this.db.sql`SELECT state,final_text,error_message FROM native_runs WHERE id=${runId}`;
+  const [row]=await this.runRows.result(runId);
   if(!row||!nativeTerminalStates.includes(row.state))return;
   const [event]=await this.db.sql`SELECT payload FROM native_events WHERE run_id=${runId} AND type='run.finished' ORDER BY seq DESC LIMIT 1`;
   const question=z.object({question:z.string()}).safeParse(event?.payload),ask=z.object({ask:NativeQuestion}).safeParse(event?.payload);
@@ -2223,7 +2200,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const generation=this.options.generation;
   if(!generation)return 0;
   const alive=await generation.alive();
-  const rows=await this.db.sql`SELECT r.id,r.session_id,r.owner_generation,s.channel,s.external_ref FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.role='main' AND r.state='running' AND r.owner_generation IS NOT NULL AND r.owner_generation<>${generation.id} AND s.channel<>'console' AND s.external_ref IS NOT NULL`;
+  const rows=await this.runRows.runningChannelMainsElsewhere(generation.id);
   const items:NativeResumedRun[]=rows.filter(row=>alive.has(String(row.owner_generation))).map(row=>({runId:String(row.id),sessionId:String(row.session_id),fromRunId:String(row.id),channel:String(row.channel),externalRef:String(row.external_ref),at:Date.now(),notice}));
   this.recentResumed=[...this.recentResumed.filter(item=>Date.now()-item.at<600_000),...items];
   for(const item of items)for(const listener of this.resumedListeners)listener(item);
@@ -2237,7 +2214,7 @@ export class NativeAgentService implements NativeChannelGateway {
   * process or generation that is gone (it ends interrupted shortly): nobody reads them any more, so nothing waits.
   */
  private async steeredStillPending(sessionId:string,runId:string,owner:string|null):Promise<boolean>{
-  const [continued]=await this.db.sql`SELECT 1 AS one FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${'upgrade-resume:'+runId} LIMIT 1`;
+  const [continued]=await this.runRows.hasKey(sessionId,'upgrade-resume:'+runId);
   if(continued)return false;
   if(this.active.has(runId))return true;
   const generation=this.options.generation;
@@ -2256,7 +2233,7 @@ export class NativeAgentService implements NativeChannelGateway {
     (SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=r.id AND q.type='run.queued' ORDER BY q.seq LIMIT 1) AS sender,
     (SELECT json_extract(q.payload,'$.resumedFrom') FROM native_events q WHERE q.run_id=r.id AND q.type='run.queued' ORDER BY q.seq LIMIT 1) AS resumed
    FROM native_runs r WHERE r.session_id=${sessionId} AND r.role='main' AND r.state='queued' ORDER BY r.created_at,r.rowid`).filter(row=>!this.heldRuns.has(String(row.id)));
-  const [working]=(await this.db.sql`SELECT id,owner_generation FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='running' ORDER BY started_at DESC,rowid DESC LIMIT 5`).filter(row=>!this.commandRuns.has(String(row.id)));
+  const [working]=(await this.runRows.runningMain(sessionId)).filter(row=>!this.commandRuns.has(String(row.id)));
   const steering=working?await this.steeredStillPending(sessionId,String(working.id),nullable(working.owner_generation)):false;
   // Steered messages are listed until the model has read them (run.queue_changed "read" names their keys); answers to questions never
   // (their cards show them: `answer`, or the "질문: …" line of an answer recorded before that flag).
@@ -2272,7 +2249,7 @@ export class NativeAgentService implements NativeChannelGateway {
  private async waitingRun(sessionId:string,itemId:string):Promise<{id:string;prompt:string;hash:string}>{
   if(itemId.startsWith('steer:'))throw new AppError('already_delivered','이미 진행 중인 작업에 전달된 메시지라 취소하거나 고칠 수 없습니다. 작업 자체를 멈추려면 중지를 쓰세요.',409);
   const id=z.uuid().parse(itemId);
-  const [row]=await this.db.sql`SELECT id,state,prompt,prompt_hash FROM native_runs WHERE id=${id} AND session_id=${sessionId} AND role='main'`;
+  const [row]=await this.runRows.mainPrompt(id,sessionId);
   if(!row)throw new AppError('not_found','대기 중인 메시지를 찾을 수 없습니다.',404);
   if(row.state!=='queued')throw new AppError('already_delivered',row.state==='running'?'이미 시작한 메시지라 취소하거나 고칠 수 없습니다. 작업을 멈추려면 중지를 쓰세요.':'이미 끝난 메시지입니다.',409);
   if(this.heldRuns.has(id))throw new AppError('conflict','말하는 도중 미리 시작한 실행은 대기열에서 다룰 수 없습니다.',409);
@@ -2292,9 +2269,9 @@ export class NativeAgentService implements NativeChannelGateway {
   const before=await this.waitingRun(sessionId,itemId);
   if(before.prompt===message)return this.queue(sessionId);
   const hash=createHash('sha256').update(message).digest('hex');
-  const [changed]=await this.db.sql`UPDATE native_runs SET prompt=${message},prompt_hash=${hash} WHERE id=${before.id} AND state='queued' RETURNING id`;
+  const [changed]=await this.runRows.editQueued(message,hash,before.id);
   if(!changed)throw new AppError('already_delivered','그새 시작한 메시지라 고칠 수 없습니다.',409);
-  await this.db.sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
+  await this.sessionRows.touch(new Date().toISOString(),sessionId);
   await this.emit({id:before.id,sessionId,parentId:null,role:'main'},'run.queue_changed',{action:'edited',text:message,hash,previousHash:before.hash});
   return this.queue(sessionId);
  }
@@ -2305,7 +2282,7 @@ export class NativeAgentService implements NativeChannelGateway {
  async reorderQueue(sessionId:string,input:unknown):Promise<NativeQueue>{
   await this.getSession(sessionId);
   const {order}=z.object({order:z.array(z.uuid()).min(1).max(nativeQueueLimits.max+5)}).strict().parse(input);
-  const rows=(await this.db.sql`SELECT id,created_at FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='queued' ORDER BY created_at,rowid`).filter(row=>!this.heldRuns.has(String(row.id)));
+  const rows=(await this.runRows.queuedMain(sessionId)).filter(row=>!this.heldRuns.has(String(row.id)));
   const known=new Set(rows.map(row=>String(row.id)));
   if(order.length!==known.size||new Set(order).size!==order.length||order.some(id=>!known.has(id)))throw new AppError('queue_changed','대기열이 그새 바뀌었습니다. 목록을 새로 읽은 뒤 다시 정하세요.',409);
   const times:number[]=[];
@@ -2319,7 +2296,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const before=await this.queue(sessionId);
   let cancelled=0;
   for(const item of before.items)if(!item.delivered){
-   const [row]=await this.db.sql`SELECT state FROM native_runs WHERE id=${item.runId}`;
+   const [row]=await this.runRows.state(item.runId);
    if(row?.state!=='queued')continue;
    await this.cancel(item.runId);cancelled++;
   }
@@ -2350,7 +2327,7 @@ export class NativeAgentService implements NativeChannelGateway {
    active.cancelled=true;active.controller.abort(new DOMException('Cancelled by the owner','AbortError'));
    await Promise.race([active.done,delay(10_000)]);
   }else{
-   const [row]=await this.db.sql`SELECT id,session_id,parent_run_id,role,state,owner_generation FROM native_runs WHERE id=${id}`;
+   const [row]=await this.runRows.stateRow(id);
    if(!row)throw new AppError('not_found','실행을 찾을 수 없습니다.',404);
    // Generation mode: a run working in another live generation is cancelled there.
    const owner=nullable(row.owner_generation),generation=this.options.generation;
@@ -2360,12 +2337,12 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    if(row.state==='queued')await this.settle({id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'cancelled',finalText:null,question:null,errorCode:null,errorMessage:null,tokens:0,turns:0});
   }
-  const [row]=await this.db.sql`SELECT state FROM native_runs WHERE id=${id}`;
+  const [row]=await this.runRows.state(id);
   return {runId:id,state:NativeRun.shape.state.parse(row?.state)};
  }
  private async cancelAll(){
   for(const run of this.active.values()){run.cancelled=true;run.controller.abort(new DOMException('Cancelled by the owner','AbortError'));}
-  for(const row of await this.db.sql`SELECT id,session_id,parent_run_id,role FROM native_runs WHERE state='queued'`)await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'cancelled',finalText:null,question:null,errorCode:null,errorMessage:null,tokens:0,turns:0});
+  for(const row of await this.runRows.queued())await this.settle({id:row.id,sessionId:row.session_id,parentId:row.parent_run_id,role:row.role},{state:'cancelled',finalText:null,question:null,errorCode:null,errorMessage:null,tokens:0,turns:0});
   await Promise.race([Promise.all([...this.active.values()].map(run=>run.done)),delay(10_000)]);
  }
  /** Maintenance fence: no new work is admitted; runs already in flight finish on their own. */
@@ -2389,7 +2366,7 @@ export class NativeAgentService implements NativeChannelGateway {
   await Promise.race([settled(),delay(options.settleMs??15_000)]);
   // Results of project workers gathered for a wake are delivered now, so the run they start is recorded with the queue below.
   if(this.wakeCache)await Promise.race([this.wakeCache.flush(),delay(5_000)]);
-  const queued=(await this.db.sql`SELECT id FROM native_runs WHERE state='queued' AND role='main'`).map(row=>String(row.id));
+  const queued=(await this.runRows.queuedMainIds()).map(row=>String(row.id));
   let checkpoint:ResumeCheckpoint={...info,at:new Date().toISOString(),runs:this.suspended,queued,...this.suspendedWorkers.length?{workers:this.suspendedWorkers}:{}};
   // A forced restart drains every generation in turn (agentos-restart.ts): the records of the same restart are kept together.
   if(info.kind==='restart'){
@@ -2435,8 +2412,8 @@ export class NativeAgentService implements NativeChannelGateway {
     // The continuation works for whoever the stopped run worked for.
     const accepted=await this.enqueue(point.sessionId,prompt,'upgrade-resume:'+point.runId,[],'AgentOS',undefined,true,await this.continuedRequester(point.sessionId,point.runId).catch(()=>null));
     // Before messages that queued during the drain: the stopped work comes first.
-    await this.db.sql`UPDATE native_runs SET created_at=(SELECT created_at FROM native_runs WHERE id=${point.runId}) WHERE id=${accepted.runId} AND EXISTS(SELECT 1 FROM native_runs WHERE id=${point.runId})`;
-    const [session]=await this.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${point.sessionId}`;
+    await this.runRows.takePlace(point.runId,accepted.runId);
+    const [session]=await this.sessionRows.channelRef(point.sessionId);
     resumed.push({runId:accepted.runId,sessionId:point.sessionId,fromRunId:point.runId,channel:nullable(session?.channel)===null?null:String(session!.channel),externalRef:nullable(session?.external_ref)===null?null:String(session!.external_ref),at:Date.now(),...restart?{notice:'🔄 AgentOS 재시작 후 이어서 진행 중입니다.'+(open.length?' 하위 에이전트 '+open.length+'개도 이어서 실행합니다.':'')}:{}});
     if(open.length)adopted.push({point,runId:accepted.runId,open});
    }catch(error){this.options.onError?.(error);}
@@ -2457,14 +2434,14 @@ export class NativeAgentService implements NativeChannelGateway {
   const requester=await this.continuedRequester(item.point.sessionId,item.point.runId).catch(()=>null),failed:string[]=[];let started=0;
   for(const child of item.open){
    try{
-    const [row]=await this.db.sql`SELECT session_id FROM native_runs WHERE id=${child.runId}`;
+    const [row]=await this.runRows.sessionOf(child.runId);
     if(!row)throw new Error('실행 기록이 없습니다');
     await this.resumer.resume(String(row.session_id),{requester,idempotencyKey:'restart-child:'+child.runId,note:'AgentOS 강제 재시작 뒤 자동으로 이어서 실행합니다.',adopt:item.runId});
     started++;
    }catch(error){this.options.onError?.(error);failed.push(child.title+': '+preview(error instanceof Error?error.message:String(error),160));}
   }
   const note=(started?'\n[AgentOS] 하위 에이전트 '+started+'개를 이어서 실행했습니다.':'')+(failed.length?'\n[AgentOS] 하위 에이전트를 이어서 실행하지 못했습니다 — '+failed.join(' / ')+'. 필요하면 resume_agent로 다시 시도하거나 새로 맡기세요.':'');
-  if(note)await this.db.sql`UPDATE native_runs SET prompt=prompt||${note} WHERE id=${item.runId} AND state='queued'`;
+  if(note)await this.runRows.appendPrompt(note,item.runId);
  }
  /**
   * Project workers the drain stopped after their run had ended (step O2) continue in their sub-sessions on their own, for whom their
@@ -2497,7 +2474,7 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** Tells the channels which conversation a run that ended on a question belongs to, so the one it is bound to can show the choices. */
  private async announceAsk(run:{id:string;sessionId:string},ask:Question,question:string|null,askId?:string,source?:string){
-  const [session]=await this.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${run.sessionId}`;
+  const [session]=await this.sessionRows.channelRef(run.sessionId);
   const item:NativeAskedRun={runId:run.id,sessionId:run.sessionId,channel:nullable(session?.channel)===null?null:String(session!.channel),externalRef:nullable(session?.external_ref)===null?null:String(session!.external_ref),ask,question,...askId?{askId}:{},...source?{source}:{}};
   for(const listener of this.askedListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}
  }
@@ -2540,7 +2517,7 @@ export class NativeAgentService implements NativeChannelGateway {
 
  /** Records the terminal state once (a run that is already terminal is left alone), tells listeners and waiters, and ends the run's children. */
  private async settle(run:{id:string;sessionId:string;parentId:string|null;role:NativeRole},outcome:Outcome){
-  const done=await this.db.sql`UPDATE native_runs SET state=${outcome.state},final_text=${outcome.finalText},error_code=${outcome.errorCode},error_message=${outcome.errorMessage},total_tokens=${outcome.tokens},turns=${outcome.turns},finished_at=${new Date().toISOString()} WHERE id=${run.id} AND state IN ('queued','running') RETURNING id`;
+  const done=await this.runRows.finish(outcome.state,outcome.finalText,outcome.errorCode,outcome.errorMessage,outcome.tokens,outcome.turns,new Date().toISOString(),run.id);
   if(!done.length)return;
   this.queuedRequesters.delete(run.id);this.answerNotes.delete(run.id);this.heldRuns.delete(run.id);
   // Confirmation cards a call of this run still waits for (a sub-agent's are journaled under its conversation's run): the call is gone.
@@ -2565,7 +2542,7 @@ export class NativeAgentService implements NativeChannelGateway {
    return;
   }
   if(parent.waitingFor?.has(run.id))return;
-  const [row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
+  const [row]=await this.sessionRows.title(run.sessionId);
   const title=preview(String(row?.title??'하위 에이전트'),80),state=outcome.state==='succeeded'?'끝났습니다':outcome.state==='failed'?'실패했습니다':outcome.state==='cancelled'?'취소되었습니다':'중단되었습니다';
   const open=[...parent.children].filter(id=>id!==run.id&&this.active.has(id)).length;
   parent.agent.steer({role:'user',content:[{type:'text',text:`[AgentOS] 하위 에이전트 "${title}"(${run.id})이(가) ${state}${outcome.finalText?' · '+preview(outcome.finalText.replace(/\s+/g,' '),300):outcome.errorMessage?' · '+preview(withoutProviderMessage(outcome.errorMessage),200):''}. 결과 전체는 wait_agent로 받으세요(바로 돌아옵니다). 아직 일하는 하위 에이전트 ${open}개.`}],timestamp:Date.now()});
@@ -2581,7 +2558,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(this.active.has(run.parentId)&&(outcome.state==='cancelled'||outcome.state==='interrupted'))return;
   const conversationId=await this.mainSession(run.sessionId);
   if(conversationId===run.sessionId||!this.isProject(conversationId))return;
-  const [row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
+  const [row]=await this.sessionRows.title(run.sessionId);
   const title=String(row?.title??'작업자');
   if(outcome.errorCode==='upgrade_suspended'){this.suspendedWorkers.push({runId:run.id,sessionId:run.sessionId,conversationId,parentRunId:run.parentId,title});return;}
   if(this.closed||outcome.errorCode==='restart_interrupted')return;
@@ -2642,13 +2619,13 @@ export class NativeAgentService implements NativeChannelGateway {
    const generation=this.options.generation;
    // Generation mode: a conversation whose run works in another generation waits for it (one run per conversation across generations),
    // and only this generation's queued runs (and unowned ones, when this is the active generation) are taken.
-   if(generation)for(const row of await this.db.sql`SELECT session_id FROM native_runs WHERE state='running' AND role='main' AND owner_generation IS NOT NULL AND owner_generation<>${generation.id}`)busy.add(String(row.session_id));
+   if(generation)for(const row of await this.runRows.runningMainSessionsElsewhere(generation.id))busy.add(String(row.session_id));
    const mine=(owner:string|null)=>!generation||owner===generation.id||owner===null&&generation.isActive();
-   const next=(await this.db.sql`SELECT * FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT ${generation?200:50}`).find(row=>mine(nullable(row.owner_generation))&&!busy.has(row.session_id)&&(this.isProject(String(row.session_id))?roomForProject:roomForMain));
+   const next=(await this.runRows.nextQueuedMain(generation?200:50)).find(row=>mine(nullable(row.owner_generation))&&!busy.has(row.session_id)&&(this.isProject(String(row.session_id))?roomForProject:roomForMain));
    if(!next)return;
    // The prompt as claimed: a message merged into the run (mergeQueued) after the SELECT above is part of it.
-   const claimed=generation?await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()},owner_generation=${generation.id} WHERE id=${next.id} AND state='queued' AND (owner_generation IS NULL OR owner_generation=${generation.id}) RETURNING id,prompt`
-    :await this.db.sql`UPDATE native_runs SET state='running',started_at=${new Date().toISOString()} WHERE id=${next.id} AND state='queued' RETURNING id,prompt`;
+   const claimed=generation?await this.runRows.claimFor(new Date().toISOString(),generation.id,next.id)
+    :await this.runRows.claim(new Date().toISOString(),next.id);
    if(!claimed.length)continue;
    const requester=await this.startingRequester(String(next.id)).catch(()=>null);
    // Control began to close while the run was claimed: it does not start now (the next start ends it as cut off, like any other).
@@ -2704,8 +2681,8 @@ export class NativeAgentService implements NativeChannelGateway {
   // A child's worktree: what it left is committed on its branch and recorded before wait_agent hears it finished.
   if(run.worktree){const record=await this.worktrees.finish(run.worktree.id,outcome.state).catch(error=>{this.options.onError?.(error);return null;});if(record)await this.worktreeChanged(record,true);}
   if(run.role==='main'&&outcome.errorCode==='upgrade_suspended'){
-   const children=await this.db.sql`SELECT r.id,s.title,r.state FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.parent_run_id=${run.id} ORDER BY r.created_at`;
-   const [row]=await this.db.sql`SELECT started_at FROM native_runs WHERE id=${run.id}`;
+   const children=await this.runRows.childTitles(run.id);
+   const [row]=await this.runRows.startedAt(run.id);
    this.suspended.push({runId:run.id,sessionId:run.sessionId,startedAt:row?.started_at?iso(row.started_at):null,children:children.map(child=>({title:String(child.title),state:String(child.state),runId:String(child.id)}))});
   }
   await this.settle(run,outcome);
@@ -2757,9 +2734,9 @@ export class NativeAgentService implements NativeChannelGateway {
    catch(error){if(!(error instanceof AppError))throw error;}
   }
   const id=randomUUID(),now=new Date().toISOString();
-  try{await this.db.sql`INSERT INTO native_runs(owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,started_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},'main',${'notice:'+options.key},'',${createHash('sha256').update('').digest('hex')},'running',${now})`;}
+  try{await this.runRows.insertRunningMain(this.options.generation?.id??null,id,sessionId,'notice:'+options.key,createHash('sha256').update('').digest('hex'),now);}
   catch(error){
-   const [posted]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${'notice:'+options.key}`;
+   const [posted]=await this.runRows.idByKey(sessionId,'notice:'+options.key);
    if(posted)return 'noted';
    throw error;
   }
@@ -2779,7 +2756,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const value=z.object({message:z.string().trim().min(1).max(32000),idempotencyKey:z.string().min(1).max(200)}).strict().parse(input);
   if(this.closed||!this.accepting||this.draining)return null;
   if([...this.active.values()].some(run=>run.sessionId===sessionId&&run.role==='main'))return null;
-  const [open]=await this.db.sql`SELECT count(*) AS value FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state IN ('queued','running')`;
+  const [open]=await this.runRows.openMainCount(sessionId);
   if(Number(open?.value??0)>0)return null;
   try{return await this.enqueue(sessionId,value.message,value.idempotencyKey,[],undefined,undefined,false,requester??{kind:'owner'},true);}
   catch(error){if(error instanceof AppError&&error.code==='conflict')return null;throw error;}
@@ -2812,13 +2789,13 @@ export class NativeAgentService implements NativeChannelGateway {
   */
  async recordNote(sessionId:string,text:string,options:{key:string;kind:string}):Promise<boolean>{
   const message=preview(text,8000);
-  const [session]=await this.db.sql`SELECT id,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
+  const [session]=await this.sessionRows.idAndParent(sessionId);
   if(!session)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
   if(nullable(session.parent_session_id)!==null)throw new AppError('subsession_read_only','하위 세션에는 기록할 수 없습니다.',409);
   const id=randomUUID(),now=new Date().toISOString(),key='note:'+options.key;
-  try{await this.db.sql`INSERT INTO native_runs(owner_generation,id,session_id,role,idempotency_key,prompt,prompt_hash,state,started_at) VALUES(${this.options.generation?.id??null},${id},${sessionId},'main',${key},'',${createHash('sha256').update('').digest('hex')},'running',${now})`;}
+  try{await this.runRows.insertRunningMain(this.options.generation?.id??null,id,sessionId,key,createHash('sha256').update('').digest('hex'),now);}
   catch(error){
-   const [posted]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${key}`;
+   const [posted]=await this.runRows.idByKey(sessionId,key);
    if(posted)return false;
    throw error;
   }
@@ -2826,7 +2803,7 @@ export class NativeAgentService implements NativeChannelGateway {
   await this.emit(note,'run.started',{model:null,notice:options.kind});
   await this.emit(note,'message.final',{text:message});
   await this.settle(note,{state:'succeeded',finalText:message,question:null,errorCode:null,errorMessage:null,tokens:0,turns:0});
-  await this.db.sql`UPDATE native_sessions SET updated_at=${now} WHERE id=${sessionId}`;
+  await this.sessionRows.touch(now,sessionId);
   return true;
  }
  /** Notices recorded for a conversation's next run (notifyConversation), as a note for its prompt; taken once. */
@@ -2900,7 +2877,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Journals a finished run in the agent's memory and, now and then, lets a small model retitle the conversation. Never fails the run. */
  private async afterRun(run:ActiveRun,prompt:string,outcome:Outcome){
   try{
-   const [session]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
+   const [session]=await this.sessionRows.title(run.sessionId);
    const memory=this.memoryNow();
    if(memory&&outcome.state==='succeeded')await memory.record({slug:'run-'+run.id.slice(0,8),title:preview(String(session?.title??prompt),120),content:preview('요청: '+prompt+(run.steers.length?'\n\n중간에 받은 지시:\n'+run.steers.map(text=>'- '+preview(text,500)).join('\n'):'')+'\n\n결과: '+(outcome.finalText??'(답변 없음)')+'\n\n(대화 '+run.sessionId+', 실행 '+run.id+', 토큰 '+outcome.tokens+')',6000)});
    if(memory&&outcome.state==='succeeded')publishAutomationEvent('memory.recorded',{kind:'log',title:preview(String(session?.title??prompt),120),ref:'run-'+run.id.slice(0,8),runId:run.id,sessionId:run.sessionId});
@@ -2909,122 +2886,39 @@ export class NativeAgentService implements NativeChannelGateway {
   await run.titling?.catch(()=>undefined);
   try{await this.retitle(run);}catch(error){this.options.onError?.(error);}
  }
- /** A conversation title as a model wrote it, made fit to show (first line, no quotes, markdown or trailing period). */
- private chatTitle(text:string){return preview((text.trim().split('\n')[0]??'').replace(/^(?:title|제목)\s*[:：]\s*/i,'').replace(/^["'“‘「#*\s]+|["'”’」*.\s]+$/g,''),60);}
- /** Sets a session's title when it differs and tells listeners with a `session.titled` event; true when it changed. */
- private async setTitle(run:ActiveRun,title:string):Promise<boolean>{
-  // A title a person or the agent chose on request is never replaced by a model's.
-  if(await this.userTitled(run.sessionId))return false;
-  // A task an external agent handed over MCP keeps its origin in front of the title (mcp-agent.ts), so every surface shows it.
-  const [current]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
-  const origin=/^🔌 MCP: [^·\n]{1,80} · /u.exec(String(current?.title??''))?.[0];
-  if(origin&&!title.startsWith(origin))title=(origin+title).slice(0,200);
-  const changed=await this.db.sql`UPDATE native_sessions SET title=${title} WHERE id=${run.sessionId} AND title<>${title} RETURNING id`;
-  if(changed.length){await this.emit(run,'session.titled',{title});await this.announceTitle(run.sessionId,title,false);}
-  return changed.length>0;
- }
- /** Whether the title was chosen by a person (web, chat thread) or by the agent for them: `session.titled` with `manual`. */
- private async userTitled(sessionId:string){
-  const [row]=await this.db.sql`SELECT seq FROM native_events WHERE session_id=${sessionId} AND type='session.titled' AND json_extract(payload,'$.manual')=1 LIMIT 1`;
-  return row!==undefined;
- }
- private async announceTitle(sessionId:string,title:string,manual:boolean){
-  const [session]=await this.db.sql`SELECT channel,external_ref FROM native_sessions WHERE id=${sessionId}`;
-  const item:NativeTitled={sessionId,channel:nullable(session?.channel)===null?null:String(session!.channel),externalRef:nullable(session?.external_ref)===null?null:String(session!.external_ref),title,manual};
-  for(const listener of this.titledListeners){try{listener(item);}catch(error){this.options.onError?.(error);}}
+ // ---- titles (native-titles.ts) ----
+ /** Conversation and sub-session titles (native-titles.ts); made on first use. */
+ private titlesCache:NativeTitles|undefined;
+ private get titles():NativeTitles{
+  return this.titlesCache??=new NativeTitles({
+   db:this.db,options:this.options,outputLimit,
+   isClosed:()=>this.closed,
+   emit:(run,type,payload)=>this.emit(run,type,payload),
+   track:job=>this.track(job),
+   binding:sessionId=>this.binding(sessionId),
+   redactorFor:sessionId=>this.redactorFor(sessionId),
+   noteUsage:(owner,source,connectionId,label,spec,timer,message)=>this.noteUsage(owner,source,connectionId,label,spec,timer,message),
+  });
  }
  /** A chat channel follows the titles of its conversations (see NativeChannelGateway.onTitled). */
- onTitled(listener:(item:NativeTitled)=>void){
-  this.titledListeners.add(listener);
-  return ()=>{this.titledListeners.delete(listener);};
- }
+ onTitled(listener:(item:NativeTitled)=>void){return this.titles.onTitled(listener);}
  /**
   * Gives a main conversation the title a person (or the agent, asked by one) chose. It is kept: no automatic title replaces it.
   * The title is recorded as a `session.titled` event (`manual`) of the newest run of the session; false when there is none to keep it.
   */
- async setSessionTitle(sessionId:string,raw:string):Promise<{title:string;changed:boolean;kept:boolean}>{
-  const title=preview(raw.replace(/\s+/g,' ').trim(),100);
-  if(!title)throw new AppError('invalid_input','제목이 비어 있습니다.',422);
-  const [session]=await this.db.sql`SELECT title,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
-  if(!session)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
-  if(nullable(session.parent_session_id)!==null)throw new AppError('invalid_input','하위 에이전트 대화의 제목은 바꿀 수 없습니다.',422);
-  const [last]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' ORDER BY created_at DESC,rowid DESC LIMIT 1`;
-  const changed=String(session.title)!==title;
-  if(changed)await this.db.sql`UPDATE native_sessions SET title=${title} WHERE id=${sessionId}`;
-  if(last)await this.emit({id:String(last.id),sessionId,parentId:null,role:'main'},'session.titled',{title,manual:true});
-  if(changed||last)await this.announceTitle(sessionId,title,true);
-  return {title,changed,kept:last!==undefined};
- }
+ setSessionTitle(sessionId:string,raw:string):Promise<{title:string;changed:boolean;kept:boolean}>{return this.titles.setSessionTitle(sessionId,raw);}
  /** The chat thread of a Discord conversation was renamed by a person (NativeChannelGateway.renameSession). */
- async renameSession(input:{channel:'discord';externalRef:string;title:string}):Promise<{found:boolean;changed:boolean}>{
-  const [row]=await this.db.sql`SELECT id FROM native_sessions WHERE channel=${input.channel} AND external_ref=${input.externalRef} AND parent_session_id IS NULL`;
-  if(!row)return {found:false,changed:false};
-  const result=await this.setSessionTitle(String(row.id),input.title);
-  return {found:true,changed:result.changed};
- }
- /** Whether a small model has titled this session before (each title it wrote is a `session.titled` event). */
- private async modelTitled(sessionId:string){
-  const [row]=await this.db.sql`SELECT seq FROM native_events WHERE session_id=${sessionId} AND type='session.titled' LIMIT 1`;
-  return row!==undefined;
- }
- /**
-  * A conversation is named by the small model from its first message as soon as its first run starts, so the name never waits for
-  * the answer; the first line the channel gave it as a title shows until then. Later titles come from `retitle`.
-  */
- private titleFirst(run:ActiveRun,prompt:string){
-  run.titling=this.track((async()=>{
-   const [session]=await this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${run.sessionId}`;
-   if(!session||nullable(session.parent_session_id)!==null)return;
-   const [answered]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${run.sessionId} AND role='main' AND turns>0 LIMIT 1`;
-   if(answered||await this.modelTitled(run.sessionId))return;
-   const binding=run.requested??await this.binding(run.sessionId);
-   if(!binding)return;
-   const title=this.chatTitle(await this.smallModelText(binding,chatTitleSystem,'대화의 첫 메시지:\n'+preview(prompt,2000),run));
-   if(title)await this.setTitle(run,title);
-  })());
- }
- /**
-  * The title follows where the conversation went: after its first answer, then after every `retitleEveryRuns` answered runs and after
-  * each compaction, the small model gets the current title with the latest exchanges and keeps it (KEEP) or writes a new one. A
-  * conversation no model has titled yet simply gets a title. The run count of the last check is kept in memory: after a restart
-  * the next finished run checks. Messages steered into a run are part of its exchange, so the check after the run sees them.
-  */
- private async retitle(run:ActiveRun){
-  const [session]=await this.db.sql`SELECT title,parent_session_id FROM native_sessions WHERE id=${run.sessionId}`;
-  if(!session||nullable(session.parent_session_id)!==null||!run.binding)return;
-  const rows=await this.db.sql`SELECT id,prompt,final_text FROM native_runs WHERE session_id=${run.sessionId} AND role='main' AND turns>0 ORDER BY created_at,rowid`;
-  const answered=rows.length,checked=this.titleChecked.get(run.sessionId);
-  const due=run.compacted!==undefined||answered<=1||checked===undefined||answered-checked>=retitleEveryRuns;
-  if(!due)return;
-  this.titleChecked.set(run.sessionId,answered);
-  const recent=rows.slice(-3).map(row=>'사용자: '+preview(String(row.prompt),400)+(String(row.id)===run.id&&run.steers.length?'\n사용자(작업 중 추가 지시): '+run.steers.map(text=>preview(text,200)).join(' / '):'')+'\n에이전트: '+preview(String(row.final_text??''),400)).join('\n\n');
-  const summary=run.compacted?'지금까지의 대화 요약:\n'+preview(run.compacted,3000)+'\n\n':'';
-  const current=String(session.title??'');
-  const titled=await this.modelTitled(run.sessionId);
-  const reply=this.chatTitle(titled
-   ?await this.smallModelText(run.binding,chatRetitleSystem,'현재 제목: '+current+'\n\n'+summary+'최근 대화:\n'+recent,run)
-   :await this.smallModelText(run.binding,chatTitleSystem,'대화:\n'+summary+recent,run));
-  if(!reply||/^(?:keep|same|유지)$/i.test(reply)||reply===current)return;
-  await this.setTitle(run,reply);
- }
- /**
-  * What a small model answers to one prompt (no tools, short output), or '' when it cannot. It asks the model of the connection that
-  * looks cheapest by name, then the given (the conversation's own) model when that fails or answers nothing. Reasoning is off where
-  * the model allows it (else its lowest level, with room to think), so a reasoning model does not spend the output on thinking.
-  * A model that gives no title is reported once through `onError`.
-  */
- private async smallModelText(binding:Binding,system:string,content:string,owner?:{id:string;sessionId:string}):Promise<string>{
-  const specs=(await this.options.models.models(binding.connectionId)).items,own=specs.find(item=>item.id===binding.model);
-  const small=specs.filter(item=>item.input.includes('text')&&/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(?=$|[-_.\s])/i.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0];
-  for(const spec of [...new Set([small,own])]){
-   if(!spec||this.closed)continue;
-   const result=await this.titleRequest(binding.connectionId,spec,system,content,owner).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
-   if(result.text)return result.text;
-   const key=binding.connectionId+'/'+spec.id;
-   if(!this.titleFailures.has(key)){this.titleFailures.add(key);this.options.onError?.(new Error('제목 모델 '+spec.id+'이(가) 제목을 쓰지 못했습니다: '+result.problem));}
-  }
-  return '';
- }
+ renameSession(input:{channel:'discord';externalRef:string;title:string}):Promise<{found:boolean;changed:boolean}>{return this.titles.renameSession(input);}
+ /** Names a conversation from its first message as its first run starts (native-titles.ts). */
+ private titleFirst(run:ActiveRun,prompt:string){this.titles.titleFirst(run,prompt);}
+ /** Keeps or rewrites a conversation's title after a finished run (native-titles.ts). */
+ private retitle(run:ActiveRun){return this.titles.retitle(run);}
+ /** Names a child's sub-session by its task and refreshes it while it works (native-titles.ts). */
+ private titleChild(run:ActiveRun,task:string){this.titles.titleChild(run,task);}
+ /** A child wrote its todo list (native-titles.ts). */
+ private todoWritten(run:ActiveRun,todos:NativeTodo[]){this.titles.todoWritten(run,todos);}
+ /** The title of a finished child (native-titles.ts). */
+ private retitleChild(run:ActiveRun,prompt:string,outcome:Outcome){return this.titles.retitleChild(run,prompt,outcome);}
  /**
   * One short request without tools for the goal evaluator and the advisor (native-goals.ts): the first of `candidates` that answers,
   * reasoning at its lowest, each attempt recorded as `source` usage of `owner`'s run (its cost is returned for the notice).
@@ -3057,95 +2951,6 @@ export class NativeAgentService implements NativeChannelGateway {
    }catch(error){problem=spec.id+': '+(error instanceof Error?error.message:String(error));}
   }
   return {text:'',model:null,cost,problem};
- }
- private async titleRequest(connectionId:string,spec:z.infer<typeof ModelSpec>,system:string,content:string,owner?:{id:string;sessionId:string}):Promise<{text:string;problem:string}>{
-  const efforts=effortsOf(spec),lowest=spec.reasoning===false||efforts.includes('off')?undefined:efforts.find(level=>level!=='off');
-  const request=wireJson({context:{systemPrompt:system,messages:[{role:'user',content,timestamp:Date.now()}],tools:[]},options:{maxTokens:Math.min(spec.maxTokens,lowest?titleThinkingOutput:titleOutput),...lowest?{reasoning:lowest}:{}}});
-  const signal=AbortSignal.timeout(30_000),timer=streamTimer();
-  let text='',problem='no reply';
-  const redactor=await this.redactorFor(owner?.sessionId);
-  for await(const event of redactedStream(redactor,request,body=>this.options.models.streamApproved(connectionId,spec.id,body,{signal,assertCurrent:async()=>{if(this.closed)throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);}},outputLimit))){
-   timer.see(event.type);
-   if(event.type==='error'){
-    await this.noteUsage(owner,'title',connectionId,undefined,spec,timer,event.error);
-    const failed=HostAssistant.safeParse(event.error);
-    return {text:'',problem:failed.success?(failed.data.errorCode?failed.data.errorCode+': ':'')+(failed.data.errorMessage??'error'):'error'};
-   }
-   if(event.type==='done'){
-    await this.noteUsage(owner,'title',connectionId,undefined,spec,timer,event.message);
-    const reply=HostAssistant.parse(event.message);
-    text=reply.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('').trim();
-    if(!text)problem=(reply.content.some(block=>block.type==='thinking')?'only reasoning, no text':'empty reply')+' (stop: '+reply.stopReason+')';
-   }
-  }
-  return {text,problem};
- }
- /**
-  * A child's sub-session is named by its task: a heuristic title at once (see taskTitle), then what the small model makes of the
-  * task as it starts, then of the work as it goes (its first todo list, and every `titleRefreshMs` when its todo list or latest
-  * message moved on), then (retitleChild) of the task and its answer once it finished. Each new title is a `session.titled` event,
-  * so the console list and Discord follow it. A title that cannot be written leaves the previous one; the run never fails for it.
-  */
- private titleChild(run:ActiveRun,task:string){
-  if(!run.titleBinding)return;
-  const titles:NonNullable<ActiveRun['childTitles']>={task,calls:0,todoTitled:false};
-  run.childTitles=titles;
-  this.childTitle(run,childTitleSystem,async()=>'작업:\n'+preview(task,3000));
-  titles.timer=setInterval(()=>{if(!run.closing&&!this.closed)this.childTitle(run,childProgressTitleSystem,()=>this.childProgress(run));},this.options.titleRefreshMs??titleRefreshMs);
-  titles.timer.unref();
- }
- /** A child wrote its todo list: the first one says what the work is, so it is titled from it at once. */
- private todoWritten(run:ActiveRun,todos:NativeTodo[]){
-  const titles=run.childTitles;
-  if(!titles)return;
-  titles.todos=todos;
-  if(titles.todoTitled)return;
-  titles.todoTitled=true;
-  this.childTitle(run,childProgressTitleSystem,()=>this.childProgress(run));
- }
- /**
-  * One small-model title for a working child, after the ones before it. `content` is read when its turn comes and is null when
-  * nothing changed; at most `maxChildTitleCalls` calls are made while it works, and a title is only emitted when it differs.
-  */
- private childTitle(run:ActiveRun,system:string,content:()=>Promise<string|null>){
-  const titles=run.childTitles,binding=run.titleBinding;
-  if(!titles||!binding||titles.calls>=maxChildTitleCalls)return;
-  const before=run.titling??Promise.resolve();
-  run.titling=this.track(before.catch(()=>undefined).then(async()=>{
-   if(titles.calls>=maxChildTitleCalls||system!==childTitleSystem&&run.closing)return;
-   const prompt=await content();
-   if(prompt===null)return;
-   titles.calls++;
-   const title=tidyTitle(await this.smallModelText(binding,system,prompt,run),subTitleLength);
-   if(title)await this.setTitle(run,title);
-  }));
- }
- /** What a working child is doing now, for its title: its task, newest todo list and latest message; null when that has not changed since the last title. */
- private async childProgress(run:ActiveRun):Promise<string|null>{
-  const titles=run.childTitles;
-  if(!titles)return null;
-  const [said]=await this.db.sql`SELECT payload FROM native_events WHERE run_id=${run.id} AND type IN ('message.final','message.interim') ORDER BY seq DESC LIMIT 1`;
-  const payload=said?.payload as {text?:unknown}|undefined,text=typeof payload?.text==='string'?payload.text.trim():'';
-  const todos=titles.todos??[],current=todos.find(todo=>todo.status==='in_progress')??todos.find(todo=>todo.status==='pending');
-  const basis=(current?.content??'')+'\n'+preview(text,300);
-  if(!todos.length&&!text||basis===titles.basis)return null;
-  titles.basis=basis;
-  return '작업:\n'+preview(titles.task,1500)+(todos.length?'\n\n할 일 목록:\n'+todos.map(todo=>'- ['+todo.status+'] '+todo.content).join('\n'):'')+(current?'\n\n지금 하는 일: '+current.content:'')+(text?'\n\n최근 메시지:\n'+preview(text,800):'');
- }
- /** The title of a finished child, from its task and answer; always ends with a `session.titled` event marked final (the title may be unchanged). */
- private async retitleChild(run:ActiveRun,prompt:string,outcome:Outcome){
-  clearInterval(run.childTitles?.timer);
-  await run.titling?.catch(()=>undefined);
-  let title='';
-  const answer=outcome.finalText?.trim();
-  if(answer&&run.titleBinding){
-   try{title=tidyTitle(await this.smallModelText(run.titleBinding,childDoneTitleSystem,'작업:\n'+preview(prompt,2500)+'\n\n결과:\n'+preview(answer,2500),run),subTitleLength);}
-   catch(error){this.options.onError?.(error);}
-  }
-  const [row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
-  if(!row)return;
-  if(title&&title!==String(row.title))await this.db.sql`UPDATE native_sessions SET title=${title} WHERE id=${run.sessionId}`;
-  await this.emit(run,'session.titled',{title:title||String(row.title),final:true});
  }
 
  // ---- the Pi agent ----
@@ -3278,7 +3083,7 @@ export class NativeAgentService implements NativeChannelGateway {
   mainSession:id=>this.mainSession(id),
   titles:async ids=>{
    if(!ids.length)return new Map<string,string>();
-   const rows=await this.db.sql`SELECT id,title FROM native_sessions WHERE id IN ${this.db.sql([...ids])}`;
+   const rows=await this.sessionRows.titlesOf([...ids]);
    return new Map(rows.map(row=>[String(row.id),String(row.title??'')]));
   },
   close:(ask,note)=>this.closeAsk(ask.home??{id:ask.runId,sessionId:ask.sessionId,parentId:null,role:'main' as const},ask,note),
@@ -3311,7 +3116,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** One line saying where a confirmation card comes from: its conversation, and the sub-agent (title, run id) or the run that asked. */
  private async cardSource(run:ActiveRun,conversation:string):Promise<string>{
   const ids=[...new Set([conversation,run.sessionId])];
-  const rows=await this.db.sql`SELECT id,title FROM native_sessions WHERE id IN ${this.db.sql(ids)}`;
+  const rows=await this.sessionRows.titlesOf(ids);
   const title=(id:string)=>preview(String(rows.find(row=>String(row.id)===id)?.title??'').replace(/\s+/g,' ').trim(),60);
   return ['대화 「'+(title(conversation)||'제목 없음')+'」',run.role==='main'?'실행 '+run.id.slice(0,8):'하위 에이전트 「'+(title(run.sessionId)||'하위 에이전트')+'」 '+run.id.slice(0,8)].join(' · ');
  }
@@ -3342,7 +3147,7 @@ export class NativeAgentService implements NativeChannelGateway {
   }
   const askerId=ask.askerRunId??ask.runId,home=ask.home??{id:ask.runId,sessionId:ask.sessionId,parentId:null,role:'main' as const};
   if(ask.state==='answered'){
-   if(ask.answerKey===key){const [row]=await this.db.sql`SELECT state FROM native_runs WHERE id=${askerId}`;return NativeAccepted.parse({runId:askerId,state:row?NativeRun.shape.state.parse(row.state):'running',position:0,steered:true,card:true});}
+   if(ask.answerKey===key){const [row]=await this.runRows.state(askerId);return NativeAccepted.parse({runId:askerId,state:row?NativeRun.shape.state.parse(row.state):'running',position:0,steered:true,card:true});}
    throw new AppError('question_answered',answeredAnswerNote,409);
   }
   if(ask.state==='closed')throw new AppError('question_closed',closedAnswerNote,409);
@@ -3396,7 +3201,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const generation=this.options.generation;
   if(generation&&open.length){
    const runs=[...new Set(open.flatMap(row=>[String(row.run_id),...typeof row.asker==='string'?[row.asker]:[]]))],alive=await generation.alive();
-   const [live]=(await this.db.sql`SELECT owner_generation FROM native_runs WHERE id IN ${this.db.sql(runs)} AND state IN ('queued','running') AND owner_generation IS NOT NULL AND owner_generation<>${generation.id}`).filter(row=>alive.has(String(row.owner_generation)));
+   const [live]=(await this.runRows.ownersElsewhere(runs,generation.id)).filter(row=>alive.has(String(row.owner_generation)));
    if(live)return {state:'elsewhere',owner:String(live.owner_generation)};
   }
   if(!open.length&&[...settled.values()].every(state=>state==='answered'))return {state:'answered'};
@@ -3446,7 +3251,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const ids=this.ruleScope(run),scopeId=scope==='global'?null:scope==='project'?ids.projectId:ids.sessionId;
   if(scope!=='global'&&!scopeId)return;
   let label:string|undefined;
-  if(scope==='session'){const [row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${scopeId}`.catch(()=>[] as Record<string,unknown>[]);label=typeof row?.title==='string'?row.title:undefined;}
+  if(scope==='session'){const [row]=await this.sessionRows.title(scopeId).catch(()=>[] as Record<string,unknown>[]);label=typeof row?.title==='string'?row.title:undefined;}
   else if(scope==='project')label=this.projects?.projectOf?.(ids.sessionId)?.name;
   for(const {pattern,exact} of offer.patterns){
    const rule=await this.toolRules.add({tool:offer.tool,pattern,...exact?{exact}:{},effect:'allow',scope,scopeId},this.ruleAuthor(run,by),label).catch(error=>{this.options.onError?.(error);return undefined;});
@@ -3525,7 +3330,7 @@ export class NativeAgentService implements NativeChannelGateway {
   */
  async editMessage(sessionId:string,input:unknown,requester?:NativeRequester):Promise<NativeEditResult>{
   const value=NativeEditRequest.parse(input);
-  const [prior]=await this.db.sql`SELECT id,state FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${value.idempotencyKey}`;
+  const [prior]=await this.runRows.byKey(sessionId,value.idempotencyKey);
   if(prior)return NativeEditResult.parse({rewind:null,runId:String(prior.id),state:String(prior.state)});
   this.branchesOpen();
   const blocker=await this.blocker(sessionId);
@@ -3546,7 +3351,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(run.cli||run.worktree)return null;
   let anchor=run.role==='main'?run.id:null;
   for(let id=run.parentId,depth=0;!anchor&&id&&depth<20;depth++){
-   const [row]=await this.db.sql`SELECT id,role,parent_run_id FROM native_runs WHERE id=${id}`;
+   const [row]=await this.runRows.roleRow(id);
    if(!row)break;
    if(row.role==='main')anchor=String(row.id);else id=nullable(row.parent_run_id);
   }
@@ -3599,7 +3404,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Tells the conversation's view about a child's worktree (`run.worktree`); never fails the caller. */
  private async worktreeChanged(record:WorktreeRecord,withDiff=false){
   const diff=withDiff?await this.worktrees.diff(record,true,48*1024).catch(()=>undefined):undefined;
-  const [row]=await this.db.sql`SELECT id,session_id,parent_run_id,role FROM native_runs WHERE id=${record.runIds.at(-1)??record.id}`;
+  const [row]=await this.runRows.identity(record.runIds.at(-1)??record.id);
   if(!row)return;
   await this.emit({id:String(row.id),sessionId:String(row.session_id),parentId:nullable(row.parent_run_id),role:row.role as NativeRole},'run.worktree',{...worktreeInfo(record,diff)}).catch(error=>this.options.onError?.(error));
  }
@@ -3630,7 +3435,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
    // A session that already answered once has a transcript; a missing file (restore without it, manual deletion) must not silently become amnesia.
    // Commands (`/model`) also finish as succeeded runs, but without a model turn and without a transcript.
-   const [answered]=await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='succeeded' AND turns>0 LIMIT 1`;
+   const [answered]=await this.runRows.hasAnsweredMain(sessionId);
    if(answered)throw new AppError('resume_state_missing','이 대화의 이어가기 기록 파일이 없어 이전 맥락을 이어갈 수 없습니다(복원이나 삭제 때문일 수 있습니다). 새 대화를 시작하세요.',409);
    return [];
   }
@@ -3660,8 +3465,8 @@ export class NativeAgentService implements NativeChannelGateway {
   const project=parent.role==='main'&&this.isProject(parent.sessionId);
   const own=async(id:string)=>{
    const [row]=project
-    ?await this.db.sql`SELECT r.* FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.id=${id} AND r.parent_run_id IS NOT NULL AND (r.parent_run_id=${parent.id} OR s.parent_session_id=${parent.sessionId})`
-    :await this.db.sql`SELECT * FROM native_runs WHERE id=${id} AND parent_run_id=${parent.id}`;
+    ?await this.runRows.childInTree(id,parent.id,parent.sessionId)
+    :await this.runRows.childOf(id,parent.id);
    if(!row)throw new AppError('not_found','이 실행이 만든 하위 에이전트가 아닙니다: '+id,404);
    return this.run(row);
   };
@@ -3736,8 +3541,8 @@ export class NativeAgentService implements NativeChannelGateway {
     // A project's orchestrator: also the workers of its earlier runs that still work.
     const earlier=project?this.workersOf(parent.sessionId).filter(worker=>worker.parentId!==parent.id).map(worker=>worker.id):[];
     const rows=earlier.length
-     ?await this.db.sql`SELECT * FROM native_runs WHERE parent_run_id=${parent.id} OR id IN (SELECT value FROM json_each(${JSON.stringify(earlier)})) ORDER BY created_at,rowid`
-     :await this.db.sql`SELECT * FROM native_runs WHERE parent_run_id=${parent.id} ORDER BY created_at,rowid`;
+     ?await this.runRows.childrenAnd(parent.id,JSON.stringify(earlier))
+     :await this.runRows.children(parent.id);
     return rows.length?rows.map(row=>this.run(row)).map(run=>{const live=this.active.get(run.id),how=[run.model,...live?.effort?['effort '+live.effort]:[],...live?.tier?[live.tier]:[],...live?.billing??this.childBilling.get(run.id)?[live?.billing??this.childBilling.get(run.id)!]:[]].filter(Boolean).join(' · ');return run.id+'  '+run.role+'  '+run.state+(how?'  ['+how+']':'')+'  '+preview(run.prompt.replace(/\s+/g,' '),80);}).join('\n'):'No child agents yet.';
    }),
    tool('cancel_agent','Cancel a running child agent.',RunIdInput,async input=>{
@@ -3986,7 +3791,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(routed.notice)await this.emit(run,'run.failover',{kind:'quota',change:'account',model:routed.binding.model,text:routed.notice,...run.tier?{tier:run.tier}:{}});
   // The model, its account and its settings may change between two model requests (a model chosen while the run works, switchModel).
   let {connectionId,model:modelId}=run.binding;
-  await this.db.sql`UPDATE native_runs SET model=${modelId} WHERE id=${run.id}`;
+  await this.runRows.setModel(modelId,run.id);
   const found=(await this.options.models.models(connectionId)).items.find(item=>item.id===modelId);
   if(!found)throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
   let spec=found;
@@ -4036,7 +3841,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // Run policy (docs/guest-safety.md §3): tools the run's role may not use are never shown (their definitions leak too); every call
   // is checked again in beforeToolCall, so a run demoted meanwhile is refused from its next call.
   await safety.ready();
-  if(run.role==='main'&&run.requester==null&&run.consoleSession===undefined){const [row]=await this.db.sql`SELECT channel FROM native_sessions WHERE id=${run.sessionId}`;run.consoleSession=row?.channel==='console';}
+  if(run.role==='main'&&run.requester==null&&run.consoleSession===undefined){const [row]=await this.sessionRows.channel(run.sessionId);run.consoleSession=row?.channel==='console';}
   const startRole=this.runRole(run),guestChatOnly=safety.state().guestChatOnly;
   const visible=new Set(visibleTools(safety.policies()[startRole],startRole,tools.map(tool=>tool.name),{guestChatOnly}));
   const hiddenByPolicy=new Set(tools.map(tool=>tool.name).filter(name=>!visible.has(name)));
@@ -4065,7 +3870,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(redaction)for(let index=0;index<tools.length;index++)tools[index]=redaction.tool(tools[index]!);
   const eager=await readEagerTools(this.options.store);
   let chat=false;
-  if(run.role==='main'){const [row]=await this.db.sql`SELECT channel FROM native_sessions WHERE id=${run.sessionId}`;chat=!!row&&row.channel!=='console';}
+  if(run.role==='main'){const [row]=await this.sessionRows.channel(run.sessionId);chat=!!row&&row.channel!=='console';}
   // MCP tools past their prompt budget wait behind mcp_tool_search (mcp-tools.ts), unless the message names one.
   const deferredMcp=new Set((mcp.deferred??[]).filter(name=>!prompt.includes(name)));
   const optional=tools.filter(tool=>deferredMcp.has(tool.name)||isOptional(tool.name)&&!startsLoaded(tool.name,{role:run.role,chat,eager,prompt})),later=new OptionalTools(optional,{search:deferredMcp});
@@ -4335,7 +4140,7 @@ export class NativeAgentService implements NativeChannelGateway {
       thinkingLevel=effectiveEffort(run.effort??this.config.effort,spec);serviceTier=this.config.fast&&fastApis.has(spec.api)?'priority':undefined;
       // The new window decides compaction from this request on, without waiting out the retry spacing of the old one.
       attempted=null;
-      await this.db.sql`UPDATE native_runs SET model=${modelId} WHERE id=${run.id}`;
+      await this.runRows.setModel(modelId,run.id);
       const toEffort=spec.reasoning?thinkingLevel:null,turn=turns+1;
       await this.emit(run,'run.model_changed',{state:'applied',from,to:{connectionId,model:modelId,name:spec.name??modelId,...run.connectionLabel?{connectionLabel:run.connectionLabel}:{}},...fromEffort!==toEffort?{effort:{from:fromEffort,to:toEffort}}:{},turn,text:appliedLine(fromName,switchName(spec.name,modelId),turn)});
       if(routed.notice)await this.emit(run,'run.failover',{kind:'quota',change:'account',model:modelId,text:routed.notice});
@@ -4628,7 +4433,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const working=(projectRun?this.workersOf(run.sessionId).map(worker=>worker.id):[...run.children].filter(id=>this.active.has(id))).filter(id=>!run.waitingFor?.has(id));
    if(!working.length)return;
    const lines=await Promise.all(working.map(async id=>{
-    const child=this.active.get(id)!,[row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${child.sessionId}`;
+    const child=this.active.get(id)!,[row]=await this.sessionRows.title(child.sessionId);
     return '- "'+preview(String(row?.title??'하위 에이전트'),60)+'" ('+id+'): '+await this.childNow(id).catch(()=>'unknown');
    }));
    const basis=lines.join('\n').replace(/\(\d+s ago\)/g,'');

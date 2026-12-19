@@ -2,6 +2,8 @@ import {useState,type FormEvent} from 'react';
 import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
 import './metrics-settings.css';
+import {errorText,when,shortDateSeconds} from './format.ts';
+import {Messages} from './ui-bits.tsx';
 
 /*
  * 설정 → 관측성 (apps/control/src/metrics-export.ts): the Prometheus address (GET /metrics), the scrape token (issued once, only its
@@ -12,8 +14,6 @@ export interface MetricsSettingsView{
  otlp:{endpoint:string|null;headerNames:string[];intervalSeconds:number;lastPush:{at:string|null;ok:boolean|null;status:number|null;error:string|null}};
 }
 export const metricsSettingsQuery=queryOptions({queryKey:['metrics-settings'],queryFn:()=>api<MetricsSettingsView>('/api/metrics/settings'),refetchInterval:30_000});
-const failure=(error:unknown,fallback:string)=>error instanceof Error?error.message:fallback;
-const when=(value:string|null)=>{if(!value)return '없음';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('ko-KR',{dateStyle:'short',timeStyle:'medium'});};
 
 /** Prometheus scrape job for this console; a remote scraper sends the token, a scraper on this Mac needs none. */
 export function scrapeExample(view:Pick<MetricsSettingsView,'url'>,token:string):string{
@@ -29,12 +29,11 @@ function useAction(){
   if(busy)return;
   setBusy(true);setError('');setNotice('');
   try{const value=await work();if(message)setNotice(message(value));await cache.invalidateQueries({queryKey:['metrics-settings']});return value;}
-  catch(caught){setError(failure(caught,'요청을 처리하지 못했습니다.'));return;}
+  catch(caught){setError(errorText(caught,'요청을 처리하지 못했습니다.'));return;}
   finally{setBusy(false);}
  }
  return {busy,error,notice,run};
 }
-function Messages({error,notice}:{error:string;notice:string}){return <>{error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}</>;}
 
 function Token({view}:{view:MetricsSettingsView}){
  const {busy,error,notice,run}=useAction();
@@ -53,7 +52,7 @@ function Token({view}:{view:MetricsSettingsView}){
   <p>수집 주소: <code>{view.url||view.path}</code> (텍스트 노출 형식, 15초 캐시)</p>
   <p className="muted">이 Mac에서(프록시를 거치지 않고) 읽을 때와 로그인한 소유자 브라우저는 토큰이 필요 없습니다. 다른 기기나 공개 주소로 읽으려면 토큰을 <code>Authorization: Bearer</code>로 보내야 합니다.
    지표에는 프롬프트·비밀·이메일·파일 경로가 들어가지 않으며, 계정은 연결 id의 해시로만 표시됩니다.</p>
-  <p>토큰: {view.token.set?<span className="metrics-ok">발급됨 ({when(view.token.createdAt)})</span>:'없음 (원격 수집 불가)'}</p>
+  <p>토큰: {view.token.set?<span className="metrics-ok">발급됨 ({when(view.token.createdAt,{empty:'없음',style:shortDateSeconds})})</span>:'없음 (원격 수집 불가)'}</p>
   <div className="metrics-actions">
    <button type="button" disabled={busy} onClick={()=>void issue()}>{view.token.set?'토큰 다시 발급':'토큰 발급'}</button>
    {view.token.set&&<button type="button" disabled={busy} onClick={()=>void revoke()}>토큰 폐기</button>}
@@ -94,7 +93,7 @@ function Otlp({view}:{view:MetricsSettingsView}){
    <div className="metrics-actions"><button type="submit" disabled={busy}>저장</button></div>
   </form>
   <Messages error={error} notice={notice}/>
-  {view.otlp.endpoint&&<p className="metrics-small">마지막 전송: {last.at?when(last.at)+' · '+(last.ok?'성공 (HTTP '+last.status+')':'실패 '+(last.error??'')):'아직 없음'}</p>}
+  {view.otlp.endpoint&&<p className="metrics-small">마지막 전송: {last.at?when(last.at,{empty:'없음',style:shortDateSeconds})+' · '+(last.ok?'성공 (HTTP '+last.status+')':'실패 '+(last.error??'')):'아직 없음'}</p>}
  </section>;
 }
 
@@ -106,9 +105,9 @@ function History(){
  const state=query.data;
  return <section className="metrics-section" aria-labelledby="metrics-history-heading">
   <h3 id="metrics-history-heading">지표 기록 (내장 시계열)</h3>
-  {query.isError&&<p className="error" role="alert">{failure(query.error,'기록 상태를 읽지 못했습니다.')}</p>}
+  {query.isError&&<p className="error" role="alert">{errorText(query.error,'기록 상태를 읽지 못했습니다.')}</p>}
   {state&&<>
-   <p>상태: {state.enabled?<span className="metrics-ok">기록 중 ({state.intervalSec}초 간격)</span>:'꺼짐'} · 마지막 기록: {state.lastRecordAt?when(new Date(state.lastRecordAt).toISOString()):'없음'}</p>
+   <p>상태: {state.enabled?<span className="metrics-ok">기록 중 ({state.intervalSec}초 간격)</span>:'꺼짐'} · 마지막 기록: {state.lastRecordAt?when(new Date(state.lastRecordAt).toISOString(),{empty:'없음',style:shortDateSeconds}):'없음'}</p>
    <p>파일 {sizeText(state.sizeBytes)} / 상한 {state.maxMB} MB · 시리즈 {state.series.toLocaleString('ko-KR')}개 · 표본 {state.samples.toLocaleString('ko-KR')}개</p>
    <p className="metrics-small">보관: 원본 {state.retention.rawHours}시간 → 1분 단위 {state.retention.minuteDays}일 → 1시간 단위 {state.retention.hourDays}일. 설정 <code>metrics.history.enabled</code>·<code>intervalSec</code>·<code>retention</code>·<code>maxMB</code>로 바꿉니다. 그래프는 사용량 통계 앱의 '기록' 구역에 있습니다.</p>
    {state.lastError&&<p className="error" role="alert">마지막 기록 실패: {state.lastError}</p>}
@@ -119,6 +118,6 @@ function History(){
 export function MetricsSettings(){
  const query=useQuery(metricsSettingsQuery);
  if(query.isPending)return <p role="status">불러오는 중…</p>;
- if(query.isError||!query.data)return <p className="error" role="alert">{failure(query.error,'관측성 설정을 읽지 못했습니다.')}</p>;
+ if(query.isError||!query.data)return <p className="error" role="alert">{errorText(query.error,'관측성 설정을 읽지 못했습니다.')}</p>;
  return <div className="metrics-settings"><Token view={query.data}/><Otlp key={query.data.otlp.endpoint??''} view={query.data}/><History/></div>;
 }

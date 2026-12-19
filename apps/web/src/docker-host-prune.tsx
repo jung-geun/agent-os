@@ -6,6 +6,7 @@ import {DockerPrunePreview,DockerPruneApplyResult,dockerPruneConfirmation,type D
 import {ApiError,api} from './api.ts';
 import {dockerError} from './docker-query.ts';
 import {EndpointBadge} from './docker-host-endpoints.tsx';
+import {size} from './docker-host-inspector.tsx';
 
 const scopes:{id:DockerPruneScope;label:string;help:string}[]=[
  {id:'system',label:'시스템',help:'중지된 컨테이너, 사용하지 않는 네트워크, 태그 없는 이미지를 한 번에 정리합니다. 볼륨과 빌드 캐시는 명시적으로 포함할 때만 대상입니다.'},
@@ -17,8 +18,6 @@ const scopes:{id:DockerPruneScope;label:string;help:string}[]=[
 ];
 const kinds:Record<DockerPruneKind,string>={container:'컨테이너',network:'네트워크',volume:'볼륨',image:'이미지','build-cache':'빌드 캐시'};
 const outcomes={applied:'삭제됨',skipped:'건너뜀',uncertain:'불확실'} as const;
-const format=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1});
-const bytes=(value:number)=>value>=1024**3?format.format(value/1024**3)+' GiB':value>=1024**2?format.format(value/1024**2)+' MiB':format.format(value/1024)+' KiB';
 const keyOf=(candidate:Pick<DockerPruneCandidate,'kind'|'id'>)=>candidate.kind+':'+candidate.id;
 
 /** Preview → explicit per-item selection → typed confirmation → per-item results. Nothing is deleted without all four. */
@@ -60,7 +59,7 @@ export function DockerPrunePanel({endpoint,blocked,onApplied}:{endpoint:DockerEn
   {error&&<p className="docker-notice is-error" role="alert">{error}</p>}
   {preview&&<>
    {preview.warnings.map(warning=><p key={warning} className="docker-notice" role="status">{warning}</p>)}
-   <dl className="docker-summary docker-prune-summary"><div><dt>후보 / 선택</dt><dd>{preview.candidates.length}개 / {selected.length}개</dd></div><div><dt>선택 항목 예상 회수량</dt><dd className={preview.sizeReport==='complete'&&!unknown?'':'is-warning'}>{preview.sizeReport==='unavailable'?'엔진이 보고하지 않음':bytes(selectedBytes)+(unknown?` 이상 · ${unknown}개 크기 미보고`:'')}</dd><dd className="docker-disk-detail">공유 레이어는 제외한 추정치입니다. 실제 회수량은 엔진 상태에 따라 다를 수 있습니다.</dd></div><div><dt>표본 시각</dt><dd>{new Date(preview.sampledAt).toLocaleString('ko-KR')}</dd><dd className="docker-disk-detail">미리보기는 {new Date(preview.expiresAt).toLocaleTimeString('ko-KR')}까지 유효하며 한 번만 적용할 수 있습니다.</dd></div></dl>
+   <dl className="docker-summary docker-prune-summary"><div><dt>후보 / 선택</dt><dd>{preview.candidates.length}개 / {selected.length}개</dd></div><div><dt>선택 항목 예상 회수량</dt><dd className={preview.sizeReport==='complete'&&!unknown?'':'is-warning'}>{preview.sizeReport==='unavailable'?'엔진이 보고하지 않음':size(selectedBytes)+(unknown?` 이상 · ${unknown}개 크기 미보고`:'')}</dd><dd className="docker-disk-detail">공유 레이어는 제외한 추정치입니다. 실제 회수량은 엔진 상태에 따라 다를 수 있습니다.</dd></div><div><dt>표본 시각</dt><dd>{new Date(preview.sampledAt).toLocaleString('ko-KR')}</dd><dd className="docker-disk-detail">미리보기는 {new Date(preview.expiresAt).toLocaleTimeString('ko-KR')}까지 유효하며 한 번만 적용할 수 있습니다.</dd></div></dl>
    {!preview.candidates.length?<p className="docker-empty">정리할 후보가 없습니다.</p>:<>
     <div className="docker-actions docker-prune-bulk"><MacButton role="secondary" disabled={busy} onClick={()=>setSelection(new Set(preview.candidates.filter(candidate=>candidate.defaultSelected).map(keyOf)))}>기본 선택으로</MacButton>{volumeCandidates.length>0&&<MacButton role="destructive" disabled={busy} onClick={()=>setSelection(current=>new Set([...current,...volumeCandidates.map(keyOf)]))}>볼륨 {volumeCandidates.length}개 모두 선택</MacButton>}<MacButton role="secondary" disabled={busy} onClick={()=>setSelection(new Set())}>모두 해제</MacButton></div>
     <div className="docker-table-scroll" tabIndex={0} role="region" aria-label="정리 후보"><table className="docker-host-table docker-prune-table"><thead><tr><th scope="col"><span className="visually-hidden">선택</span></th><th scope="col">종류</th><th scope="col">이름 / ID</th><th scope="col">예상 크기</th><th scope="col">사유 / 주의</th></tr></thead><tbody>
@@ -68,7 +67,7 @@ export function DockerPrunePanel({endpoint,blocked,onApplied}:{endpoint:DockerEn
       <td><input type="checkbox" checked={checked} disabled={busy} onChange={()=>toggle(candidate)} aria-label={`${kinds[candidate.kind]} ${candidate.name} 선택`}/></td>
       <td>{kinds[candidate.kind]}</td>
       <td><code>{candidate.name}</code><code className="docker-cell-secondary">{candidate.id}</code></td>
-      <td className="docker-numeric">{candidate.kind==='network'?'해당 없음':candidate.sizeBytes===null?'측정 불가':bytes(candidate.sizeBytes)}</td>
+      <td className="docker-numeric">{candidate.kind==='network'?'해당 없음':candidate.sizeBytes===null?'측정 불가':size(candidate.sizeBytes)}</td>
       <td>{candidate.reason}{candidate.foreign&&<span className="docker-cell-secondary docker-prune-warning">다른 프로젝트의 워크로드로 보여 기본 선택하지 않았습니다.</span>}{candidate.warning&&<span className="docker-cell-secondary docker-prune-warning">{candidate.warning}</span>}{checked&&missing.length>0&&<span className="docker-cell-secondary docker-prune-warning">이 항목을 쓰는 중지 컨테이너 {missing.length}개도 선택해야 삭제됩니다.</span>}</td>
      </tr>;})}
     </tbody></table></div>
@@ -85,7 +84,7 @@ export function DockerPrunePanel({endpoint,blocked,onApplied}:{endpoint:DockerEn
    <p>{(['applied','skipped','uncertain'] as const).map(outcome=>`${outcomes[outcome]} ${result.results.filter(item=>item.outcome===outcome).length}개`).join(' · ')}</p>
    {!result.auditRecorded&&<p className="docker-notice is-error">감사 기록 저장에 실패했습니다. 아래 결과를 따로 보관하세요.</p>}
    {result.results.some(item=>item.outcome==='uncertain')&&<p className="docker-notice is-error">불확실한 항목이 있습니다. 자동으로 재시도하지 않았습니다. 새 미리보기로 실제 상태를 확인하세요.</p>}
-   <ul>{result.results.map(item=><li key={item.kind+':'+item.id} className={'is-'+item.outcome}><strong>{outcomes[item.outcome]}</strong> {kinds[item.kind]} <code>{item.name}</code>{item.estimatedBytes!==null?' · 약 '+bytes(item.estimatedBytes):''}{item.reason?' · '+item.reason:''}</li>)}</ul>
+   <ul>{result.results.map(item=><li key={item.kind+':'+item.id} className={'is-'+item.outcome}><strong>{outcomes[item.outcome]}</strong> {kinds[item.kind]} <code>{item.name}</code>{item.estimatedBytes!==null?' · 약 '+size(item.estimatedBytes):''}{item.reason?' · '+item.reason:''}</li>)}</ul>
   </section>}
  </section>;
 }

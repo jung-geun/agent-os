@@ -3,6 +3,7 @@ import {useQueryClient} from '@tanstack/react-query';
 import {ActivityStatus,activityKindLabels,activityKinds,activityLimits,defaultActivityExclusions,type ActivityKind,type ActivityPermission,type ActivitySettingsPatch} from '@agent-os/contracts/personal-activity';
 import {api} from './api.ts';
 import {lines} from './activity-model.ts';
+import {errorText} from './format.ts';
 
 /*
  * 활동 → 설정: what is collected (each kind switched on by the owner, all off by default), the permissions macOS needs for window
@@ -17,7 +18,6 @@ const kindHelp:Record<ActivityKind,string>={
 };
 const permissionLabels:Record<ActivityPermission,string>={granted:'허용됨',needed:'권한 필요',unknown:'아직 확인 전',not_required:'필요 없음'};
 const browserNames:Record<string,string>={'com.google.Chrome':'Google Chrome','com.brave.Browser':'Brave','com.microsoft.edgemac':'Microsoft Edge','com.vivaldi.Vivaldi':'Vivaldi','org.chromium.Chromium':'Chromium'};
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 
 export function ActivitySettingsPanel({status}:{status:ActivityStatus}){
  const cache=useQueryClient(),id=useId(),settings=status.settings;
@@ -25,7 +25,7 @@ export function ActivitySettingsPanel({status}:{status:ActivityStatus}){
  const save=async(key:string,patch:ActivitySettingsPatch,done:string)=>{
   setBusy(key);setError('');setNotice('');
   try{cache.setQueryData(['activity','status'],ActivityStatus.parse(await api('/api/activity/settings',patch,'PUT')));setNotice(done);await cache.invalidateQueries({queryKey:['activity','summary']});return true;}
-  catch(reason){setError(message(reason));return false;}finally{setBusy('');}
+  catch(reason){setError(errorText(reason));return false;}finally{setBusy('');}
  };
  const collector=status.collector;
  return <div className="activity-settings">
@@ -140,13 +140,13 @@ function DataSection({status}:{status:ActivityStatus}){
    const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');
    link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),10_000);
    setNotice(name+' 파일로 내보냈습니다.');
-  }catch(reason){setError(message(reason));}finally{setBusy('');}
+  }catch(reason){setError(errorText(reason));}finally{setBusy('');}
  };
  const clear=async()=>{
   if(!window.confirm('저장된 활동 기록 '+status.storage.spans.toLocaleString('ko-KR')+'개를 모두 지울까요? 되돌릴 수 없습니다. (설정과 집중 기록은 남습니다)'))return;
   setBusy('clear');setError('');setNotice('');
   try{const result=await api<{deleted:number}>('/api/activity/data',undefined,'DELETE');setNotice('활동 기록 '+result.deleted.toLocaleString('ko-KR')+'개를 지웠습니다.');await cache.invalidateQueries({queryKey:['activity']});}
-  catch(reason){setError(message(reason));}finally{setBusy('');}
+  catch(reason){setError(errorText(reason));}finally{setBusy('');}
  };
  return <section aria-labelledby={id}>
   <h2 id={id}>저장된 기록</h2>

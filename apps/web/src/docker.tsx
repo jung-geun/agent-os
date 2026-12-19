@@ -1,11 +1,12 @@
 import {useRef,useState,type ReactNode} from 'react';
 import {useMutation,useQueryClient} from '@tanstack/react-query';
-import {api} from './api.ts';
+import {api,isAuthError} from './api.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {DockerHostView} from './docker-host.tsx';
 import {MacIconButton,MacSegmented,MacSourceList,MacWindow} from './mac-app/index.ts';
-import {dockerAuthError,useDockerQuery,useDockerVisibility} from './docker-query.ts';
+import {useDockerQuery,useDockerVisibility} from './docker-query.ts';
 import './docker.css';
+import {gib} from './format.ts';
 
 type Tenant={kind:'main'|'agent';id:string;generation:string|number};
 type Container={Id:string;Names?:string[];Image?:string;State?:string;Status?:string};
@@ -15,8 +16,7 @@ type Network={Id:string;Name:string;Driver?:string;Internal?:boolean};
 type Overview={version:string;disk:{freeBytes:number|null;vmBytes:number|null;hostBytes:number|null;reserveBytes:number;ready:boolean};tenants:{tenant:Tenant;containers:Container[];images:Image[];volumes:Volume[];networks:Network[]}[]};
 type Kind='containers'|'images'|'volumes'|'networks';
 const tabs:{id:Kind;label:string}[]=[{id:'containers',label:'컨테이너'},{id:'images',label:'이미지'},{id:'volumes',label:'볼륨'},{id:'networks',label:'네트워크'}];
-const bytes=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1});
-const size=(value:number|null|undefined)=>value==null?'측정 불가':bytes.format(value/1024**3)+' GiB';
+const size=(value:number|null|undefined)=>value==null?'측정 불가':gib(value);
 const display=(name?:string)=>(name??'').replace(/^\/?aos-[a-f0-9]{20}-/,'');
 
 export function DockerPage(){
@@ -33,11 +33,11 @@ function TenantDockerView({scope}:{scope:ReactNode}){
   onMutate:()=>setError(''),onSuccess:(result,input)=>{if(input.action==='logs')setLogs({title:input.title,text:result.logs??''});return client.refetchQueries({queryKey:['docker'],type:'active'},{cancelRefetch:false});},onError:value=>setError((value instanceof Error?value.message:'Docker 작업에 실패했습니다.')+' 자동 재시도하지 않았습니다. 상태를 새로 고쳐 확인하세요.'),onSettled:()=>{sending.current=false;}});
  const data=overview.data,count=(kind:Kind)=>data?.tenants.reduce((sum,entry)=>sum+entry[kind].length,0)??0;
  const run=(tenant:Tenant,kind:Kind,id:string,name:string,operation:'start'|'stop'|'restart'|'remove'|'logs')=>{if(sending.current||action.isPending||overview.isError||!visible)return;if(operation!=='logs'&&!window.confirm(operation==='remove'?`${name}을(를) 삭제합니다. 되돌릴 수 없습니다.`:`${name} 컨테이너를 ${operation==='start'?'시작':operation==='stop'?'중지':'재시작'}합니다. 실제 서비스에 영향을 줄 수 있습니다. 계속할까요?`))return;sending.current=true;action.mutate({tenant,kind,id,action:operation,title:name});};
- const toolbar=<>{scope}<MacIconButton icon="refresh" label={overview.isFetching?'새로 고치는 중':'새로 고침'} onClick={()=>void overview.refetch({cancelRefetch:false})} disabled={!visible||overview.isFetching||action.isPending||dockerAuthError(overview.error)}/></>;
+ const toolbar=<>{scope}<MacIconButton icon="refresh" label={overview.isFetching?'새로 고치는 중':'새로 고침'} onClick={()=>void overview.refetch({cancelRefetch:false})} disabled={!visible||overview.isFetching||action.isPending||isAuthError(overview.error)}/></>;
  const sidebar=<MacSourceList label="격리 Docker 객체" selected={tab} onSelect={id=>setTab(id as Kind)} groups={[{id:'objects',title:'격리 객체',items:tabs.map(entry=>({id:entry.id,label:entry.label,badge:count(entry.id)}))}]}/>;
  return <MacWindow className="docker-app" title="AgentOS 격리 객체" windowTitle="컨테이너 시스템" toolbar={toolbar} sidebar={sidebar} sidebarLabel="격리 Docker 객체" contentLabel="AgentOS 격리 객체"><div className="docker-pane docker-tenant-view">
   <p className="docker-help">AgentOS가 만든 격리 객체만 표시합니다. 이 범위에서는 다른 프로젝트와 호스트 Docker 객체를 조회하거나 변경하지 않습니다.</p>
-  {overview.isError&&<p className="docker-notice is-error" role="alert">Docker 상태를 읽지 못했습니다. {data?'아래는 지난 조회 결과입니다. ':''}{dockerAuthError(overview.error)?'소유자 로그인과 권한을 확인하고 화면을 다시 여세요. 자동 조회를 중지했습니다.':'엔진 연결을 확인한 뒤 새로 고침하세요. 자동 조회를 중지했습니다.'}</p>}
+  {overview.isError&&<p className="docker-notice is-error" role="alert">Docker 상태를 읽지 못했습니다. {data?'아래는 지난 조회 결과입니다. ':''}{isAuthError(overview.error)?'소유자 로그인과 권한을 확인하고 화면을 다시 여세요. 자동 조회를 중지했습니다.':'엔진 연결을 확인한 뒤 새로 고침하세요. 자동 조회를 중지했습니다.'}</p>}
   {data&&<dl className="docker-summary"><div><dt>엔진</dt><dd>Docker {data.version}</dd></div><div><dt>AgentOS 객체</dt><dd>컨테이너 {count('containers')} · 이미지 {count('images')} · 볼륨 {count('volumes')} · 네트워크 {count('networks')}</dd></div><div><dt>데이터 공간</dt><dd className={data.disk.ready?'':'is-warning'}>{size(data.disk.freeBytes)} 사용 가능 · 예약 {size(data.disk.reserveBytes)} · {data.disk.ready?'생성 가능':'pull·build·생성 차단'}</dd><dd className="docker-disk-detail">VM 데이터 {size(data.disk.vmBytes)} · Mac 볼륨 즉시 여유 {size(data.disk.hostBytes)} 중 작은 값</dd></div></dl>}
   {error&&<p className="docker-notice is-error" role="alert">{error}</p>}
   {overview.isPending&&<p className="docker-empty" role="status">실제 Docker 상태를 확인하는 중입니다.</p>}

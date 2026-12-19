@@ -1,16 +1,15 @@
 import {useCallback,useEffect,useId,useRef,useState,type CSSProperties,type KeyboardEvent} from 'react';
 import {createPortal} from 'react-dom';
 import {DesktopIcon} from './desktop-icons.tsx';
-import {application,applicationForPath,webApplications,type DesktopIconName} from './web-desktop-apps.ts';
+import {application,applicationForPath,launcherApplications,type DesktopIconName} from './web-desktop-apps.ts';
 import {controlPanelItems} from './control-panel-items.tsx';
 import type {WebAppId} from './web-desktop-context.tsx';
 import type {DesktopWindowState} from './web-desktop-state.ts';
 import './desktop-applications.css';
 
 type OpenApp=(id:WebAppId,path?:string)=>void;
-const launcherApps=webApplications.filter(app=>app.launcher);
-const pinnableIds=new Set<WebAppId>(launcherApps.map(app=>app.id));
-const maxPins=Math.min(12,launcherApps.length);
+const pinnableIds=new Set<WebAppId>(launcherApplications.map(app=>app.id));
+const maxPins=Math.min(12,launcherApplications.length);
 /** Shared Dock pins arrive from the server document; this only filters display to launcher apps. */
 function validPins(value:readonly WebAppId[]):WebAppId[]{
  const pins:WebAppId[]=[];
@@ -104,7 +103,7 @@ export function DesktopApplications({openApp,pins,togglePin,mobile}:{openApp:Ope
   window.addEventListener('pointermove',move,{capture:true,passive:false});window.addEventListener('pointerup',finish,true);window.addEventListener('pointercancel',cancel,true);window.addEventListener('blur',cancel);window.addEventListener('keydown',escape);
   return()=>{clearLongPress();window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerup',finish,true);window.removeEventListener('pointercancel',cancel,true);window.removeEventListener('blur',cancel);window.removeEventListener('keydown',escape);};
  },[]);
- const apps=launcherApps.filter(app=>matches(`${app.title} ${app.id} ${app.group}`,query));
+ const apps=launcherApplications.filter(app=>matches(`${app.title} ${app.id} ${app.group}`,query));
  useEffect(()=>{
   const node=panel.current;if(!node)return;
   const toggle=(event:Event)=>{const showing=(event as Event&{newState:string}).newState==='open';setOpen(showing);if(showing){setQuery('');input.current?.focus();}else if(node.contains(document.activeElement)||document.activeElement===document.body)restoreFocus(trigger.current);};
@@ -158,10 +157,10 @@ interface SearchDestination {key:string;app:WebAppId;title:string;detail:string;
  * Every control-panel tile is searchable; the registry is the single source, so new settings appear here automatically. A tile that
  * only opens a launcher app (AI 프로바이더, 도구·스킬) is that app's own result already and is not listed a second time.
  */
-const settingsDestinations:SearchDestination[]=controlPanelItems.filter(item=>{const app=applicationForPath(item.path);return !app||app==='control-panel'||!launcherApps.some(entry=>entry.id===app);}).map(item=>({key:'settings-'+item.id,app:applicationForPath(item.path)??'control-panel',title:item.title,detail:'설정 · '+item.group+' · '+item.summary,icon:item.icon,tone:'slate',path:item.path}));
+const settingsDestinations:SearchDestination[]=controlPanelItems.filter(item=>{const app=applicationForPath(item.path);return !app||app==='control-panel'||!launcherApplications.some(entry=>entry.id===app);}).map(item=>({key:'settings-'+item.id,app:applicationForPath(item.path)??'control-panel',title:item.title,detail:'설정 · '+item.group+' · '+item.summary,icon:item.icon,tone:'slate',path:item.path}));
 /** Agent Vault's two areas are searchable by the names of the windows it replaced (메모리, 지식). */
 const vaultDestinations:SearchDestination[]=([['memory','기억 · 메모리','Agent Vault · 메인 에이전트가 관리하는 공유 기억·위키'],['knowledge','지식','Agent Vault · Obsidian 지식 검색·기록·온톨로지·색인']] as const).map(([tab,title,detail])=>({key:'vault-'+tab,app:'agent-vault',title,detail,icon:'agent-vault',tone:application('agent-vault').tone,path:'/vault?tab='+tab}));
-const searchDestinations:SearchDestination[]=[...launcherApps.map(app=>({key:app.id,app:app.id,title:app.title,detail:app.group+' · 앱'+(app.id==='control-panel'?' · 시스템 설정 (예전 이름: 제어판)':''),icon:app.icon,tone:app.tone})),...vaultDestinations,...settingsDestinations];
+const searchDestinations:SearchDestination[]=[...launcherApplications.map(app=>({key:app.id,app:app.id,title:app.title,detail:app.group+' · 앱'+(app.id==='control-panel'?' · 시스템 설정 (예전 이름: 제어판)':''),icon:app.icon,tone:app.tone})),...vaultDestinations,...settingsDestinations];
 export function DesktopSpotlight({openApp}:{openApp:OpenApp}){
  const id=useId(),dialog=useRef<HTMLDialogElement>(null),input=useRef<HTMLInputElement>(null),previousFocus=useRef<HTMLElement|null>(null);
  const [query,setQuery]=useState(''),[selected,setSelected]=useState(0);

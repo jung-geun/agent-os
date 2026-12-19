@@ -1,19 +1,20 @@
 import {useEffect,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
 import {DockerHostInspect,DockerHostLogs,DockerImageDetail,DockerNetworkDetail,DockerRawInspect,DockerVolumeDetail,type DockerHostContainer} from '@agent-os/contracts/docker-host';
-import {dockerAuthError,dockerError,useDockerQuery} from './docker-query.ts';
+import {dockerError,useDockerQuery} from './docker-query.ts';
 import {Icon,IconButton} from './docker-host-dialogs.tsx';
 import {MacButton,MacSegmented} from './mac-app/index.ts';
+import {decimal1,when} from './format.ts';
+import {isAuthError} from './api.ts';
 
 /* Right-hand inspector: details of the selected object, its actions, logs and the engine JSON (folded). */
-const number=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1});
-export const size=(value:number|null|undefined)=>value==null?'측정 불가':value>=1024**3?number.format(value/1024**3)+' GiB':value>=1024**2?number.format(value/1024**2)+' MiB':number.format(value/1024)+' KiB';
-export const date=(value:string|number|null|undefined)=>value==null||value===''?'없음':new Date(value).toLocaleString('ko-KR');
+export const size=(value:number|null|undefined)=>value==null?'측정 불가':value>=1024**3?decimal1.format(value/1024**3)+' GiB':value>=1024**2?decimal1.format(value/1024**2)+' MiB':decimal1.format(value/1024)+' KiB';
+export const date=(value:string|number|null|undefined)=>when(value,{empty:'없음',keepRaw:false});
 export const portText=(port:DockerHostContainer['ports'][number])=>(port.hostPort==null?'미공개 · ':`${port.hostIp??'*'}:${port.hostPort} → `)+`${port.containerPort}/${port.protocol}`;
 
 export function Locked({reason}:{reason:string}){return <p className="docker-locked" role="note"><Icon name="lock"/><span><strong>보호됨</strong> · {reason}. 제거·갱신은 서버가 거부합니다.</span></p>;}
 function Facts({items}:{items:[string,ReactNode][]}){return <dl className="docker-inspector-facts">{items.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;}
-function Issue({error}:{error:unknown}){return <p className="docker-notice is-error" role="alert">{dockerAuthError(error)?'소유자 권한을 확인하세요. ':''}{dockerError(error)}</p>;}
+function Issue({error}:{error:unknown}){return <p className="docker-notice is-error" role="alert">{isAuthError(error)?'소유자 권한을 확인하세요. ':''}{dockerError(error)}</p>;}
 /** The engine's own JSON, folded; fetched only when opened. Secret-looking environment values arrive masked. */
 function RawJson({path,visible,label}:{path:string;visible:boolean;label:string}){
  const [open,setOpen]=useState(false),query=useDockerQuery<DockerRawInspect>(['docker-host','raw',path],path,visible&&open,false,DockerRawInspect);
@@ -46,7 +47,7 @@ export function ContainerInspector({id,visible,actions,onClose}:{id:string;visib
    {item.protectedReason&&<Locked reason={item.protectedReason}/>}
    <MacSegmented label="컨테이너 정보 보기" value={tab} onChange={setTab} options={[{value:'info',label:'정보'},{value:'logs',label:'로그'}]}/>
    {tab==='info'?<>
-    <Facts items={[['ID',<code key="id">{item.id.slice(0,12)}</code>],['상태',`${item.status}${item.health?'':' · 상태 검사 없음'}`],['프로젝트 / 서비스',`${item.project??'없음'} / ${item.service??'없음'}`],['생성',date(item.createdAt)],['시작',date(item.startedAt)],['재시작 정책',item.restartPolicy||'없음'],['네트워크',item.networkNames.join(', ')||'없음'],['포트',item.ports.map(portText).join(', ')||'없음'],['CPU / RAM',item.stats?`${item.stats.cpuPercent==null?'측정 불가':number.format(item.stats.cpuPercent)+'%'} / ${size(item.stats.memoryBytes)}`:'측정 불가'],['프로세스',String(item.stats?.pids??'측정 불가')]]}/>
+    <Facts items={[['ID',<code key="id">{item.id.slice(0,12)}</code>],['상태',`${item.status}${item.health?'':' · 상태 검사 없음'}`],['프로젝트 / 서비스',`${item.project??'없음'} / ${item.service??'없음'}`],['생성',date(item.createdAt)],['시작',date(item.startedAt)],['재시작 정책',item.restartPolicy||'없음'],['네트워크',item.networkNames.join(', ')||'없음'],['포트',item.ports.map(portText).join(', ')||'없음'],['CPU / RAM',item.stats?`${item.stats.cpuPercent==null?'측정 불가':decimal1.format(item.stats.cpuPercent)+'%'} / ${size(item.stats.memoryBytes)}`:'측정 불가'],['프로세스',String(item.stats?.pids??'측정 불가')]]}/>
     <h3>마운트</h3>{item.mounts.length?<ul className="docker-inspector-list">{item.mounts.map((mount,index)=><li key={index}><code>{mount.destination}</code><span>{mount.type} · {mount.source||'익명'}{mount.readOnly?' · 읽기 전용':''}</span></li>)}</ul>:<p className="docker-help">마운트가 없습니다.</p>}
     <RawJson path={`/api/docker/host/containers/${id}/inspect`} visible={visible} label={item.name}/>
    </>:<section className="docker-logs" aria-label="컨테이너 로그">

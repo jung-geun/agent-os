@@ -2,12 +2,12 @@ import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import type {ReleaseWatchStatus} from '@agent-os/contracts/upgrade';
 import {api} from '../../api.ts';
 import {MacButton,MacGroup,MacRow,MacValueRow} from '../../mac-app/index.ts';
+import {errorText} from '../../format.ts';
 
 /* 업데이트 패널: 현재 버전·채널·새 버전과 적용 방법. npm은 터미널의 agentos update, 소스(git)는 릴리스 태그 자동 적용(upgrade.autoRelease). */
 export interface UpdateCheck{at:string;channel:string;distTag:string;current:string|null;latest:string|null;available:boolean;downloaded:string|null;error:string|null}
 export interface UpdateStatus{installMethod:string;applies:boolean;guidance:string;settings:{channel:string;auto:string};last:UpdateCheck|null;checking:boolean;applyCommand:string;releases?:ReleaseWatchStatus|null}
 export const updateStatusKey=['plugin','agent-update','status'] as const;
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 
 export function updateSummary(status:UpdateStatus):string{
  if(status.installMethod==='source'&&status.releases){
@@ -32,8 +32,8 @@ export function AgentUpdatePanel(){
  return <section className="agent-update-panel mac-pane" aria-labelledby="agent-update-heading">
   <h2 id="agent-update-heading">AgentOS 업데이트</h2>
   {query.isPending&&<p role="status">불러오는 중…</p>}
-  {query.error&&<p role="alert">{message(query.error)}</p>}
-  {check.error&&<p role="alert">{message(check.error)}</p>}
+  {query.error&&<p role="alert">{errorText(query.error)}</p>}
+  {check.error&&<p role="alert">{errorText(check.error)}</p>}
   {status&&<>
    <MacGroup title="상태" footer={updateSummary(status)}>
     <MacValueRow label="설치 방식">{status.installMethod}</MacValueRow>

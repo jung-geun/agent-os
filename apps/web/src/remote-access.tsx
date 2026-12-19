@@ -3,6 +3,8 @@ import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {parsePublicOrigin,type RemoteAccessConfig,type RemoteAccessStatus,type RemoteCommand,type RemoteCommandResult,type RemoteHealth,type RemoteSession} from '@agent-os/contracts/remote-access';
 import {api,ApiError} from './api.ts';
 import './remote-access.css';
+import {errorText,when,shortDateTime,splitList} from './format.ts';
+import {Messages} from './ui-bits.tsx';
 
 /*
  * 설정 → 원격 접속 (apps/control/src/remote-access.ts): the console's public origin, Tailscale Serve and Cloudflare Tunnel detection
@@ -11,8 +13,6 @@ import './remote-access.css';
  */
 export const remoteAccessQuery=queryOptions({queryKey:['remote-access'],queryFn:()=>api<RemoteAccessStatus>('/api/remote-access')});
 export const remoteSessionsQuery=queryOptions({queryKey:['remote-access','sessions'],queryFn:()=>api<{items:RemoteSession[]}>('/api/remote-access/sessions')});
-const when=(value:string)=>{const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('ko-KR',{dateStyle:'short',timeStyle:'short'});};
-const failure=(error:unknown,fallback:string)=>error instanceof Error?error.message:fallback;
 const viaLabel={tailscale:'Tailscale',cloudflare:'Cloudflare Access',password:'비밀번호 로그인'} as const;
 
 function useAction(){
@@ -22,16 +22,13 @@ function useAction(){
   if(busy)return;
   setBusy(true);setError('');setNotice('');
   try{const value=await work();if(message)setNotice(message(value));await cache.invalidateQueries({queryKey:['remote-access']});return value;}
-  catch(caught){setError(failure(caught,'요청을 처리하지 못했습니다.'));return;}
+  catch(caught){setError(errorText(caught,'요청을 처리하지 못했습니다.'));return;}
   finally{setBusy(false);}
  }
  const fail=(message:string)=>{setNotice('');setError(message);};
  return {busy,error,notice,run,fail};
 }
 
-function Messages({error,notice}:{error:string;notice:string}){
- return <>{error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}</>;
-}
 
 /** The risks, in plain words, before anything else. */
 function Risks(){
@@ -62,7 +59,7 @@ function PublicOrigin({status}:{status:RemoteAccessStatus}){
  function save(event:FormEvent<HTMLFormElement>){
   event.preventDefault();
   let next:string;
-  try{next=parsePublicOrigin(value);}catch(caught){fail(failure(caught,'주소가 올바르지 않습니다.'));return;}
+  try{next=parsePublicOrigin(value);}catch(caught){fail(errorText(caught,'주소가 올바르지 않습니다.'));return;}
   void submit(next);
  }
  return <section className="remote-section" aria-labelledby="remote-origin-heading">
@@ -110,7 +107,7 @@ function Commands({commands}:{commands:RemoteCommand[]}){
  return <>
   <ul className="remote-commands">{commands.map(command=><CommandItem key={command.id} command={command} onResult={setResult}/>)}</ul>
   {result&&<div className="remote-result" role="status">
-   <p><strong>{result.ok?'완료':'실패'}</strong> · <code>{result.display}</code> · 종료 코드 {result.exitCode??'없음'} · {when(result.at)}</p>
+   <p><strong>{result.ok?'완료':'실패'}</strong> · <code>{result.display}</code> · 종료 코드 {result.exitCode??'없음'} · {when(result.at,{empty:'',style:shortDateTime})}</p>
    {result.output&&<pre className="remote-command-text"><code>{result.output}</code></pre>}
   </div>}
  </>;
@@ -162,7 +159,6 @@ function Cloudflare({status}:{status:RemoteAccessStatus}){
  </section>;
 }
 
-const lines=(text:string)=>text.split(/[\s,]+/).map(item=>item.trim()).filter(Boolean);
 function Trust({config,detectedHost}:{config:RemoteAccessConfig;detectedHost:string|null}){
  const {busy,error,notice,run}=useAction();
  const [tailscale,setTailscale]=useState(config.tailscale.trustIdentity),[cloudflare,setCloudflare]=useState(config.cloudflare.trustIdentity);
@@ -172,7 +168,7 @@ function Trust({config,detectedHost}:{config:RemoteAccessConfig;detectedHost:str
   event.preventDefault();
   const enabling=(tailscale&&!config.tailscale.trustIdentity)||(cloudflare&&!config.cloudflare.trustIdentity);
   if(enabling&&!window.confirm('허용 목록의 계정은 Tailscale·Cloudflare 로그인만으로, 비밀번호 없이 소유자로 로그인됩니다.\n\n그 계정에 2단계 인증이 켜져 있는지 확인하세요. 계속할까요?'))return;
-  const next={tailscale:{trustIdentity:tailscale,host:host.trim()||null},cloudflare:{trustIdentity:cloudflare,team:team.trim()||null,audience:audience.trim()||null},allowlist:lines(allowlist)};
+  const next={tailscale:{trustIdentity:tailscale,host:host.trim()||null},cloudflare:{trustIdentity:cloudflare,team:team.trim()||null,audience:audience.trim()||null},allowlist:splitList(allowlist)};
   await run(()=>api<{config:RemoteAccessConfig}>('/api/remote-access/settings',next,'PUT'),()=>'신원 설정을 저장했습니다. 더 이상 믿지 않는 계정의 원격 세션은 종료했습니다.');
  }
  return <section className="remote-section" aria-labelledby="remote-trust-heading">
@@ -204,14 +200,14 @@ function Sessions(){
   <h3 id="remote-sessions-heading">활성 세션</h3>
   <p>소유자로 로그인된 모든 세션입니다. 원격 신원으로 만든 세션에는 계정이 표시됩니다.</p>
   <Messages error={error} notice={notice}/>
-  {sessions.isPending?<p role="status">세션 확인 중…</p>:sessions.error?<p className="error" role="alert">{failure(sessions.error,'세션을 불러오지 못했습니다.')}</p>:!sessions.data?.items.length?<p className="empty">활성 세션이 없습니다.</p>:
+  {sessions.isPending?<p role="status">세션 확인 중…</p>:sessions.error?<p className="error" role="alert">{errorText(sessions.error,'세션을 불러오지 못했습니다.')}</p>:!sessions.data?.items.length?<p className="empty">활성 세션이 없습니다.</p>:
    <div className="table-scroll"><table className="table-stack table-stack-early"><caption>활성 소유자 세션</caption><thead><tr><th scope="col">방식 · 계정</th><th scope="col">접속 주소</th><th scope="col">브라우저</th><th scope="col">시작</th><th scope="col">만료</th><th scope="col">관리</th></tr></thead>
     <tbody>{sessions.data.items.map(session=><tr key={session.id}>
      <td className="cell-wide"><span className="cell-title">{viaLabel[session.via]}{session.current&&<span className="badge remote-badge">이 세션</span>}</span>{session.identity&&<small>{session.identity}</small>}</td>
      <td data-label="접속 주소">{session.client?<code>{session.client}</code>:'—'}</td>
      <td data-label="브라우저"><small>{session.userAgent??'—'}</small></td>
-     <td className="nowrap" data-label="시작">{when(session.createdAt)}</td>
-     <td className="nowrap" data-label="만료">{when(session.expiresAt)}</td>
+     <td className="nowrap" data-label="시작">{when(session.createdAt,{empty:'',style:shortDateTime})}</td>
+     <td className="nowrap" data-label="만료">{when(session.expiresAt,{empty:'',style:shortDateTime})}</td>
      <td data-label="관리"><button type="button" className="danger" disabled={busy} onClick={()=>void revoke(session)} aria-label={viaLabel[session.via]+' 세션 종료 '+session.id.slice(0,8)}>종료</button></td>
     </tr>)}</tbody></table></div>}
  </section>;
@@ -220,7 +216,7 @@ function Sessions(){
 function Audit({status}:{status:RemoteAccessStatus}){
  return <section className="remote-section" aria-labelledby="remote-audit-heading">
   <h3 id="remote-audit-heading">최근 기록</h3>
-  {status.audit.length?<ul className="remote-audit">{status.audit.slice(0,15).map((entry,index)=><li key={entry.at+index}><span className="remote-audit-time">{when(entry.at)}</span> {entry.summary}</li>)}</ul>:<p className="empty">아직 기록이 없습니다.</p>}
+  {status.audit.length?<ul className="remote-audit">{status.audit.slice(0,15).map((entry,index)=><li key={entry.at+index}><span className="remote-audit-time">{when(entry.at,{empty:'',style:shortDateTime})}</span> {entry.summary}</li>)}</ul>:<p className="empty">아직 기록이 없습니다.</p>}
  </section>;
 }
 
@@ -233,8 +229,8 @@ export function RemoteAccessSettings(){
   <h2 id="remote-access-heading">원격 접속</h2>
   <p>밖에서 이 Mac의 AgentOS 웹 콘솔을 안전하게 여는 방법입니다. Tailscale Serve(내 기기끼리만)나 Cloudflare Tunnel + Access(로그인 정책)를 쓰세요. 포트를 공유기에서 직접 여는 방법은 권하지 않습니다.</p>
   <Risks/>
-  {status.isPending?<p role="status">원격 접속 상태 확인 중…</p>:status.error||!status.data?<p className="error" role="alert">{failure(status.error,'원격 접속 상태를 불러오지 못했습니다.')}</p>:<>
-   <div className="remote-actions remote-refresh"><button type="button" className="secondary" disabled={refreshing} onClick={()=>void refresh()}>{refreshing?'확인 중…':'다시 감지'}</button><small>마지막 확인 {when(status.data.checkedAt)}</small></div>
+  {status.isPending?<p role="status">원격 접속 상태 확인 중…</p>:status.error||!status.data?<p className="error" role="alert">{errorText(status.error,'원격 접속 상태를 불러오지 못했습니다.')}</p>:<>
+   <div className="remote-actions remote-refresh"><button type="button" className="secondary" disabled={refreshing} onClick={()=>void refresh()}>{refreshing?'확인 중…':'다시 감지'}</button><small>마지막 확인 {when(status.data.checkedAt,{empty:'',style:shortDateTime})}</small></div>
    <PublicOrigin key={status.data.publicOrigin.stored??''} status={status.data}/>
    <Tailscale status={status.data}/>
    <Cloudflare status={status.data}/>

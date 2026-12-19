@@ -3,6 +3,7 @@ import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,ApiError} from './api.ts';
 import {RestartCard} from './agentos-restart-card.tsx';
 import './agentos-settings-page.css';
+import {errorText} from './format.ts';
 
 /*
  * 설정 → AgentOS 설정 (apps/control/src/agentos-settings-routes.ts): the catalogue the agent's agentos_settings tool also edits. The
@@ -13,7 +14,6 @@ export interface SettingItem{key:string;group:string;description:string;values:s
 export interface SettingsView{groups:{group:string;items:SettingItem[]}[];secrets:{key:string;state:string}[]}
 interface SaveResult{key:string;old:unknown;new:unknown;changed:boolean;message:string}
 export const agentosSettingsQuery=queryOptions({queryKey:['agentos-settings'],queryFn:()=>api<SettingsView>('/api/agentos-settings')});
-const failure=(error:unknown,fallback:string)=>error instanceof Error?error.message:fallback;
 const show=(value:unknown)=>{const text=value===undefined?'(없음)':JSON.stringify(value);return text.length>80?text.slice(0,79)+'…':text;};
 const turnsRange=/(\d+) ~ (\d+)/;
 
@@ -47,7 +47,7 @@ function useSave(onNotice:(message:string)=>void){
    onNotice(result.changed?key+': '+show(result.old)+' → '+show(result.new):key+'는 이미 '+show(result.new)+'입니다.');
    await cache.invalidateQueries({queryKey:['agentos-settings']});
    return true;
-  }catch(caught){setErrors(current=>({...current,[key]:failure(caught,'저장하지 못했습니다.')}));return false;}
+  }catch(caught){setErrors(current=>({...current,[key]:errorText(caught,'저장하지 못했습니다.')}));return false;}
   finally{setBusy(null);}
  };
  return {save,busy,errors};
@@ -112,6 +112,37 @@ function TurnsCard({turns,unlimited,save,busy,errors}:{turns?:SettingItem;unlimi
  </section>;
 }
 
+/** One catalogue entry: its key, what it does, the allowed values and its editor. */
+function SettingRow({item,busy,save,errors}:{item:SettingItem;busy:string|null;save:Save;errors:Record<string,string>}){
+ return <li className="aos-item" data-key={item.key}>
+  <div className="aos-item-head"><code>{item.key}</code>{item.needsConfirm&&<span className="badge" title="값에 따라 저장 전에 확인을 받습니다">확인 필요</span>}</div>
+  <p className="aos-desc">{item.description}</p>
+  <p className="muted aos-values">허용 값: {item.values}</p>
+  {item.appliesAt&&<p className="muted">적용 시점: {item.appliesAt}</p>}
+  <Editor key={item.key+':'+JSON.stringify(item.value)} item={item} busy={busy===item.key} save={save}/>
+  {errors[item.key]&&<p className="error" role="alert">{errors[item.key]}</p>}
+ </li>;
+}
+
+/**
+ * One group of the catalogue (the same rows and editors as this page), for a settings screen that gathers that group: 설정 › 에이전트
+ * shows the "에이전트" group without the keys its own form already covers (`exclude`).
+ */
+export function AgentOSSettingsGroup({group,exclude=[],title}:{group:string;exclude?:readonly string[];title?:string}){
+ const query=useQuery(agentosSettingsQuery),[notice,setNotice]=useState('');
+ const {save,busy,errors}=useSave(setNotice);
+ if(query.isPending)return <p role="status">불러오는 중…</p>;
+ if(query.isError||!query.data)return <p className="error" role="alert">{errorText(query.error,'AgentOS 설정을 읽지 못했습니다.')}</p>;
+ const items=query.data.groups.filter(entry=>entry.group===group).flatMap(entry=>entry.items).filter(item=>!exclude.includes(item.key));
+ return <div className="aos-settings">
+  <div aria-live="polite" className="aos-toast-slot">{notice&&<p className="aos-toast" role="status">{notice} <button type="button" className="secondary" onClick={()=>setNotice('')} aria-label="알림 닫기">닫기</button></p>}</div>
+  <section className="aos-section" aria-label={title??group}>
+   <h3>{title??group}</h3>
+   {items.length?<ul className="aos-list">{items.map(item=><SettingRow key={item.key} item={item} busy={busy} save={save} errors={errors}/>)}</ul>:<p className="muted">이 그룹에 바꿀 수 있는 설정이 없습니다.</p>}
+  </section>
+ </div>;
+}
+
 export function AgentOSSettingsPage(){
  const query=useQuery(agentosSettingsQuery),[filter,setFilter]=useState(''),[notice,setNotice]=useState('');
  const {save,busy,errors}=useSave(setNotice);
@@ -119,7 +150,7 @@ export function AgentOSSettingsPage(){
  const needle=filter.trim().toLowerCase();
  const groups=useMemo(()=>(query.data?.groups??[]).map(group=>({group:group.group,items:group.items.filter(item=>!needle||item.key.toLowerCase().includes(needle)||item.description.toLowerCase().includes(needle))})).filter(group=>group.items.length),[query.data,needle]);
  if(query.isPending)return <p role="status">불러오는 중…</p>;
- if(query.isError||!query.data)return <p className="error" role="alert">{failure(query.error,'AgentOS 설정을 읽지 못했습니다.')}</p>;
+ if(query.isError||!query.data)return <p className="error" role="alert">{errorText(query.error,'AgentOS 설정을 읽지 못했습니다.')}</p>;
  const secrets=query.data.secrets.filter(secret=>!needle||secret.key.toLowerCase().includes(needle));
  return <div className="aos-settings">
   <div aria-live="polite" className="aos-toast-slot">{notice&&<p className="aos-toast" role="status">{notice} <button type="button" className="secondary" onClick={()=>setNotice('')} aria-label="알림 닫기">닫기</button></p>}</div>
@@ -127,14 +158,7 @@ export function AgentOSSettingsPage(){
   <label className="aos-search"><span>설정 찾기</span><input type="search" value={filter} placeholder="키나 설명으로 찾기" onChange={event=>setFilter(event.target.value)}/></label>
   {groups.map(group=><section key={group.group} className="aos-section" aria-label={group.group}>
    <h3>{group.group}</h3>
-   <ul className="aos-list">{group.items.map(item=><li key={item.key} className="aos-item" data-key={item.key}>
-    <div className="aos-item-head"><code>{item.key}</code>{item.needsConfirm&&<span className="badge" title="값에 따라 저장 전에 확인을 받습니다">확인 필요</span>}</div>
-    <p className="aos-desc">{item.description}</p>
-    <p className="muted aos-values">허용 값: {item.values}</p>
-    {item.appliesAt&&<p className="muted">적용 시점: {item.appliesAt}</p>}
-    <Editor key={item.key+':'+JSON.stringify(item.value)} item={item} busy={busy===item.key} save={save}/>
-    {errors[item.key]&&<p className="error" role="alert">{errors[item.key]}</p>}
-   </li>)}</ul>
+   <ul className="aos-list">{group.items.map(item=><SettingRow key={item.key} item={item} busy={busy} save={save} errors={errors}/>)}</ul>
   </section>)}
   <RestartCard/>
   {!groups.length&&<p className="muted" role="status">“{filter}”에 맞는 설정이 없습니다.</p>}

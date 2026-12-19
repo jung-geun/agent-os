@@ -184,7 +184,8 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
   expect(await menu.isVisible()).toBe(false);
   await page.keyboard.press('Escape');
   await page.getByRole('dialog',{name:'라이브 음성 대화'}).waitFor({state:'detached'});
-  expect(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label'))).toBe('첨부·음성 메뉴');
+  // Focus goes back in the frame after the dialog is gone.
+  await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='첨부·음성 메뉴',undefined,{timeout:3_000});
   expect(await page.locator('.chat-call-bar').count()).toBe(0);
   expect(errors).toEqual([]);
   await page.close();
@@ -300,6 +301,8 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
  for(const width of [420,1200])for(const scheme of ['light','dark'] as const)it(`composer screenshot ${scheme} ${width}px`,async()=>{
   const {page,errors}=await open(width);
   if(scheme==='dark')await page.evaluate(()=>document.querySelector('.agent-chat-frame')?.setAttribute('data-color-scheme','dark'));
+  // Buttons fade their colors (.web-desktop button, 140ms): measure the dark colors once the switch has finished, not halfway.
+  await page.waitForFunction(()=>document.getAnimations().every(animation=>!(animation instanceof CSSTransition)||animation.playState!=='running'),undefined,{timeout:5_000});
   const composer=page.locator('.chat-composer');
   const shot=async(name:string)=>{const box=(await composer.boundingBox())!;await page.screenshot({path:`${shots}/${name}-${scheme}-${width}.png`,clip:{x:box.x,y:box.y-6,width:box.width,height:box.height+12}});};
   await shot('empty');

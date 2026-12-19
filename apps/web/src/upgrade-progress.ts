@@ -58,8 +58,6 @@ const sane=(seconds:number)=>Number.isFinite(seconds)&&seconds>=0&&seconds<=1800
 export const busyStates:readonly UpgradeState[]=['approved','running'];
 /** States an upgrade ends in. `pending`, `rejected` and `expired` never ran. */
 export const endedStates:readonly UpgradeState[]=['succeeded','rolled_back','failed','uncertain','reverted'];
-/** The new (or restored) version is live, so the page should load its assets again. */
-export const reloadStates:readonly UpgradeState[]=['succeeded','reverted'];
 
 export interface ProgressSource {id?:string;state:UpgradeState;decidedAt:string|null;steps:readonly UpgradeStep[];reload?:UpgradeReload|undefined}
 export interface StepView {name:StepName;label:string;state:StepViewState;/** Seconds taken (done/failed), elapsed (active) or null. */seconds:number|null;estimate:number;/** Guessed from the clock because Control cannot be asked. */estimated:boolean;detail:string}

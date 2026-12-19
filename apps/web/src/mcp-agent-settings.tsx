@@ -3,6 +3,8 @@ import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {mcpConnectExamples,mcpDefaultModes,mcpLimits,type McpClientCreated,type McpClientView,type McpMode,type McpStatus,type McpTrust} from '@agent-os/contracts/mcp-agent';
 import {api} from './api.ts';
 import './api-tokens.css';
+import {errorText,whenShort} from './format.ts';
+import {Messages,Copy} from './ui-bits.tsx';
 
 /*
  * 설정 → 외부 에이전트(MCP) (apps/control/src/mcp-agent.ts, docs/mcp-server.md): the owner turns AgentOS's MCP server for external
@@ -11,8 +13,6 @@ import './api-tokens.css';
  * A new token is shown exactly once.
  */
 export const mcpAgentQuery=queryOptions({queryKey:['mcp-agent'],queryFn:()=>api<McpStatus>('/api/mcp-agent'),refetchInterval:15_000});
-const when=(value:string|null)=>{if(!value)return '—';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('ko-KR',{dateStyle:'short',timeStyle:'short'});};
-const failure=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 const trustLabel:Record<McpTrust,string>={standard:'표준 (위험 작업은 소유자 확인)',trusted:'신뢰 (소유자처럼 — 관리 도구 제외)'};
 const modeLabel:Record<McpMode,string>={auto:'auto (확인 없이 실행)',acceptEdits:'acceptEdits (편집만 바로, 명령은 확인)',manual:'manual (편집·명령 모두 확인)',plan:'plan (읽기·계획만)'};
 const stateLabel:Record<McpClientView['state'],string>={active:'사용 중',expired:'만료',revoked:'폐기됨'};
@@ -25,16 +25,10 @@ function useAction(){
   if(busy)return;
   setBusy(true);setError('');setNotice('');
   try{const value=await work();if(message)setNotice(message(value));await cache.invalidateQueries({queryKey:['mcp-agent']});return value;}
-  catch(caught){setError(failure(caught));return;}
+  catch(caught){setError(errorText(caught));return;}
   finally{setBusy(false);}
  }
  return {busy,error,notice,run};
-}
-function Messages({error,notice}:{error:string;notice:string}){return <>{error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}</>;}
-function Copy({text,label}:{text:string;label:string}){
- const [state,setState]=useState('');
- const copy=async()=>{try{await navigator.clipboard.writeText(text);setState('복사했습니다.');}catch{setState('복사하지 못했습니다. 직접 선택해서 복사하세요.');}};
- return <span className="api-token-copy"><button type="button" className="secondary" onClick={()=>void copy()} aria-label={label}>복사</button>{state&&<small role="status">{state}</small>}</span>;
 }
 /** The three connection examples; with the new token right after issuing, with a placeholder otherwise. */
 function Connect({url,token}:{url:string;token?:string}){
@@ -100,12 +94,12 @@ function Clients({items}:{items:McpClientView[]}){
    <div className="table-scroll"><table className="table-stack table-stack-early"><caption>MCP 클라이언트</caption>
     <thead><tr><th scope="col">이름 · 토큰</th><th scope="col">범위</th><th scope="col">신뢰</th><th scope="col">모드 · 폴더</th><th scope="col">상태</th><th scope="col">마지막 사용</th><th scope="col">태스크</th><th scope="col">관리</th></tr></thead>
     <tbody>{items.map(item=><tr key={item.id} data-state={item.state}>
-     <td className="cell-wide"><span className="cell-title">{item.name}</span><small><code>{item.prefix}_…</code> · 발급 {when(item.createdAt)} · 만료 {item.expiresAt?when(item.expiresAt):'없음'}</small></td>
+     <td className="cell-wide"><span className="cell-title">{item.name}</span><small><code>{item.prefix}_…</code> · 발급 {whenShort(item.createdAt)} · 만료 {item.expiresAt?whenShort(item.expiresAt):'없음'}</small></td>
      <td data-label="범위"><code>{item.scope}</code></td>
      <td data-label="신뢰">{item.state==='active'?<select aria-label={item.name+' 신뢰 수준'} value={item.trust} disabled={busy} onChange={event=>void changeTrust(item,event.target.value as McpTrust)}><option value="standard">표준</option><option value="trusted">신뢰</option></select>:item.trust}</td>
      <td data-label="모드 · 폴더"><small>{item.allowedModes.join(', ')}<br/>{item.allowedRoots?.length?item.allowedRoots.join(', '):'폴더 제한 없음'}</small></td>
      <td data-label="상태"><span className="api-token-state" data-state={item.state}>{stateLabel[item.state]}</span></td>
-     <td className="nowrap" data-label="마지막 사용">{when(item.lastUsedAt)}</td>
+     <td className="nowrap" data-label="마지막 사용">{whenShort(item.lastUsedAt)}</td>
      <td data-label="태스크">{item.tasks}</td>
      <td data-label="관리">{item.state==='active'?<button type="button" className="danger" disabled={busy} onClick={()=>void revoke(item)} aria-label={item.name+' 토큰 폐기'}>폐기</button>:'—'}</td>
     </tr>)}</tbody></table></div>}
@@ -117,7 +111,7 @@ function Recent({recent}:{recent:McpStatus['recent']}){
  return <div className="table-scroll"><table className="table-stack"><caption>최근 요청 (최대 {mcpLimits.auditKept}개, 감사 기록에도 남습니다)</caption>
   <thead><tr><th scope="col">시각</th><th scope="col">클라이언트</th><th scope="col">도구</th><th scope="col">태스크</th><th scope="col">결과</th></tr></thead>
   <tbody>{recent.slice(0,50).map((entry,index)=><tr key={entry.at+index}>
-   <td className="nowrap" data-label="시각">{when(entry.at)}</td><td data-label="클라이언트">{entry.clientName||'—'}</td><td data-label="도구"><code>{entry.tool}</code></td>
+   <td className="nowrap" data-label="시각">{whenShort(entry.at)}</td><td data-label="클라이언트">{entry.clientName||'—'}</td><td data-label="도구"><code>{entry.tool}</code></td>
    <td data-label="태스크">{entry.taskId?<code>{entry.taskId.slice(0,8)}</code>:'—'}</td><td data-label="결과">{entry.ok?'성공':'실패 · '+(entry.code??'')}</td>
   </tr>)}</tbody></table></div>;
 }
@@ -128,7 +122,7 @@ export function McpAgentSettings(){
  const [created,setCreated]=useState<McpClientCreated|null>(null);
  const status=query.data;
  if(query.isPending)return <section className="api-tokens"><h2>외부 에이전트(MCP)</h2><p role="status">불러오는 중…</p></section>;
- if(!status)return <section className="api-tokens"><h2>외부 에이전트(MCP)</h2><p className="error" role="alert">{failure(query.error)}</p></section>;
+ if(!status)return <section className="api-tokens"><h2>외부 에이전트(MCP)</h2><p className="error" role="alert">{errorText(query.error)}</p></section>;
  const url=endpoint(status.path);
  const toggle=()=>run(()=>api<{enabled:boolean}>('/api/mcp-agent/settings',{enabled:!status.enabled},'PUT'),value=>value.enabled?'외부 에이전트(MCP) 연결을 켰습니다.':'외부 에이전트(MCP) 연결을 껐습니다. 이제 모든 요청이 404를 받습니다.');
  return <section aria-labelledby="mcp-agent-heading" className="api-tokens">

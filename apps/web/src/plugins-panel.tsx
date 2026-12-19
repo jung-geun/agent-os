@@ -5,12 +5,12 @@ import {api} from './api.ts';
 import {pluginListQuery,pluginsQueryKey} from './plugin-apps.tsx';
 import {MacAppIcon,MacGroup,MacToggle} from './mac-app/index.ts';
 import './plugins-panel.css';
+import {errorText} from './format.ts';
 
 /* 설정 앱의 "플러그인" 화면: GET /api/plugins 목록과 켜기/끄기(POST /api/plugins/:id/enable|disable). */
 export const pluginStateLabels:Record<PluginRuntimeState,string>={active:'켜짐',inactive:'꺼짐',failed:'실패',blocked:'차단됨'};
 export function pluginKindLabel(item:Pick<PluginListItem,'source'|'dev'>):string{return item.dev?'dev':item.source==='first-party'?'1st-party':'3rd-party';}
 export function pluginToggleAction(item:Pick<PluginListItem,'enabled'>):'enable'|'disable'{return item.enabled?'disable':'enable';}
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 
 export function PluginsPanel(){
  const client=useQueryClient();
@@ -26,8 +26,8 @@ export function PluginsPanel(){
   <p className="muted">플러그인은 앱·도구·설정을 더하는 확장입니다. 끄면 해당 앱과 도구가 바로 사라집니다.</p>
   {list.data?.devMode.active&&<p className="plugins-dev">개발 모드가 켜져 있습니다{list.data.devMode.reasons.length?': '+list.data.devMode.reasons.join(', '):''}.</p>}
   {notice&&<p className="plugins-notice" role="status">{notice}</p>}
-  {toggle.error&&<p className="error" role="alert">{message(toggle.error)}</p>}
-  {list.error&&<p className="error" role="alert">{message(list.error)}</p>}
+  {toggle.error&&<p className="error" role="alert">{errorText(toggle.error)}</p>}
+  {list.error&&<p className="error" role="alert">{errorText(list.error)}</p>}
   {list.isLoading&&<p className="muted">불러오는 중…</p>}
   {list.data&&!items.length&&<p className="muted">설치된 플러그인이 없습니다.</p>}
   {items.length>0&&<MacGroup title={'설치된 플러그인 '+items.length+'개'}>{items.map(item=><div key={item.id} className="mac-row plugin-card" data-state={item.state}>

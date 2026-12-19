@@ -4,6 +4,7 @@ import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {answer,auditWindows,type AuditWindow} from './ui-window-audit-fixtures.ts';
+import {colorSchemeStorageKey} from '../../apps/web/src/color-scheme.ts';
 
 /*
  * Design audit of every desktop window in a real browser. Each window is the real route tree with the real stylesheets inside a
@@ -24,6 +25,12 @@ const widths=(process.env.UI_AUDIT_WIDTHS??'420,760,1200,1600').split(',').map(N
 const mobileWidths=(process.env.UI_AUDIT_MOBILE_WIDTHS??'390,768').split(',').filter(Boolean).map(Number);
 const mobileHeight=(width:number)=>width<=430?844:1024;
 const only=process.env.UI_AUDIT_ONLY?.split(',');
+// Theme (color-scheme.ts), applied the way the console does: UI_AUDIT_SCHEME=dark saves 다크 before the page loads, system-dark leaves
+// the choice at 시스템 and has the browser report prefers-color-scheme: dark; light (default) and system-light likewise. UI_AUDIT_DARK=1
+// is the older spelling of dark. Each page checks that the root really carries the expected data-color-scheme.
+const scheme=(process.env.UI_AUDIT_SCHEME??(process.env.UI_AUDIT_DARK==='1'?'dark':'light')) as 'light'|'dark'|'system-dark'|'system-light';
+if(!['light','dark','system-dark','system-light'].includes(scheme))throw new Error('UI_AUDIT_SCHEME: light, dark, system-dark or system-light');
+const expectedScheme=scheme.endsWith('dark')?'dark':'light';
 // Screenshots when asked for (UI_AUDIT_SHOTS=1, or an explicit UI_AUDIT_DIR); a plain suite run only writes the report.
 const shots=process.env.UI_AUDIT_SHOTS?process.env.UI_AUDIT_SHOTS!=='0':!!process.env.UI_AUDIT_DIR;
 
@@ -33,9 +40,9 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
  {window:'task-console',kind:'inconsistent-title',reason:'The agent chat is a full-bleed messenger layout (thread list, conversation, composer): its 16px conversation title sits in a compact chat header, not a page header.'},
  {window:'task-console',kind:'inconsistent-heading',text:/^14px\/600$/,reason:'In a wide window the chat opens with the side panel view the owner left open (세션 정보 by default), titled in its compact 14px header.'},
  {window:'task-console',kind:'inconsistent-padding',reason:'The agent chat fills the whole window edge to edge; its panes carry their own inner padding.'},
- ...['subagents','tasks','project-todo','sources','questions','context','session','browser','settings','resume','resume-note','card-open','card-done','plus-menu','mode-menu','full-dialog','long'].flatMap(view=>[
+ ...['subagents','tasks','project-todo','sources','questions','context','session','browser','resume','resume-note','card-open','card-done','plus-menu','mode-menu','full-dialog','long'].flatMap(view=>[
   {window:'task-console-'+view,kind:'inconsistent-title',reason:'The agent chat with one side panel view open: the same compact chat header as task-console.'},
-  {window:'task-console-'+view,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel titles its one view (출처, 태스크, 컨텍스트, 세션 정보, 브라우저, 설정) in its compact 14px header, one step below the 16px conversation title.'},
+  {window:'task-console-'+view,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel titles its one view (출처, 태스크, 컨텍스트, 세션 정보, 브라우저) in its compact 14px header, one step below the 16px conversation title.'},
   {window:'task-console-'+view,kind:'inconsistent-padding',reason:'The agent chat with a side panel view open fills the window edge to edge, like task-console.'},
  ]),
  ...['task-console-resume','task-console-resume-note','task-console-card-open','task-console-card-done'].map(window=>({window,kind:'inconsistent-button',text:/^3\dpx 13px r8px$/,reason:'"이어서 진행" is a compact action inside a chat message (like the chat\'s own 30–36px controls), not a page action button; the messenger layout has no page buttons it could match.'})),
@@ -212,7 +219,8 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
  afterAll(async()=>{await browser?.close();await server?.close();});
 
  async function open(path:string,width:number,unmocked:Set<string>,errors:string[],mobile=false,override?:AuditWindow['answer']):Promise<Page>{
-  const page=await browser.newPage({viewport:mobile?{width,height:mobileHeight(width)}:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
+  const page=await browser.newPage({viewport:mobile?{width,height:mobileHeight(width)}:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul',colorScheme:scheme.startsWith('system-')?expectedScheme:'light'});
+  if(!scheme.startsWith('system-'))await page.addInitScript(([key,value])=>{try{localStorage.setItem(key!,value!);}catch{/* no storage: the audit fails on the scheme check below */}},[colorSchemeStorageKey,scheme]);
   page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
   await page.route(url=>url.pathname.startsWith('/api/')||url.pathname.startsWith('/health/'),async route=>{
@@ -225,7 +233,8 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   });
   await page.goto(`${base}/audit.html?path=${encodeURIComponent(path)}&width=${width}&height=860${mobile?'&mobile=1':''}`);
   await page.waitForSelector('#audit-content > *',{timeout:20_000});
-  if(process.env.UI_AUDIT_DARK==='1')await page.evaluate(()=>document.documentElement.setAttribute('data-color-scheme','dark'));
+  const applied=await page.evaluate(()=>document.documentElement.getAttribute('data-color-scheme'));
+  if(applied!==expectedScheme)throw new Error(`theme not applied: data-color-scheme=${applied}, expected ${expectedScheme} (${scheme})`);
   return page;
  }
  async function settle(page:Page){await page.waitForTimeout(150);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));}

@@ -3,12 +3,11 @@ import {AgentOSSettingsPage} from './agentos-settings-page.tsx';
 import {useQuery} from '@tanstack/react-query';
 import {api} from './api.ts';
 import type {DesktopIconName} from './web-desktop-apps.ts';
-import {useWebDesktop} from './web-desktop-context.tsx';
 import {AgentExecutionSettings} from './agent-settings.tsx';
 import {EnvironmentSettings,KnowledgeMcpSettings,VaultSettings,clientGrantsQuery,settingsQuery,vaultStatusQuery} from './settings.tsx';
 import {OwnerAccountSettings} from './owner-account.tsx';
 import {HostSettings} from './approvals.tsx';
-import {AppearanceSettings,desktopThemeTitle} from './web-desktop-appearance.tsx';
+import {AppearanceSettings,useAppearanceStatus} from './web-desktop-appearance.tsx';
 import {Link} from 'react-router';
 import {MacEmptyState} from './mac-app/index.ts';
 import {SourceDevSettings} from './source-dev.tsx';
@@ -28,6 +27,8 @@ import type {PluginListResponse} from '@agent-os/contracts/plugin';
 import {ToolPermissionsSettings} from './tool-permissions-settings.tsx';
 import {LifecycleHooksSettings} from './hooks-settings.tsx';
 import {AgentDefinitionsSettings} from './agent-definitions-settings.tsx';
+import {AgentGlobalSettings,AgentUpgradeSettings} from './agent-global-settings.tsx';
+import {NativeStatus} from '@agent-os/contracts/native-agent';
 
 export const controlPanelGroups=['모델','실행','저장소·지식','계정·접근','표시'] as const;
 export type ControlPanelGroup=typeof controlPanelGroups[number];
@@ -52,14 +53,17 @@ const useWebSearch:LiveStatus=()=>status(useQuery(webSearchQuery),data=>data.pro
 function FeedsSettings(){return <PluginAppView appId="plugin.feeds"/>;}
 function AgentUpdateSettings(){return <PluginAppView appId="plugin.agent-update"/>;}
 const useUpdate:LiveStatus=()=>status<PluginListResponse>(useQuery(pluginListQuery()),data=>{const item=data.items.find(entry=>entry.id==='agent-update');return !item?'플러그인 없음':item.state==='blocked'?'npm 설치 전용':item.enabled?pluginStateLabels[item.state]:'꺼짐';});
-const useTheme:LiveStatus=()=>{const theme=useWebDesktop()?.theme;return desktopThemeTitle(theme)??'데스크톱 밖에서는 확인 불가';};
+/** 설정 › 에이전트: on or off, the default model, or what blocks it (the same status read the agent chat uses). */
+const useAgent:LiveStatus=()=>status<NativeStatus>(useQuery({queryKey:['native-agent','status',null],queryFn:async()=>NativeStatus.parse(await api('/api/native-agent')),retry:false,refetchOnWindowFocus:false}),data=>!data.config.enabled?'꺼짐':data.blocker?'설정 필요':data.config.model??'모델 선택 안 됨');
 
 /** The single control-panel registry: a new setting is one entry here. Order is display order within each group. */
 export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'model-connections',title:'AI 프로바이더',icon:'provider',group:'모델',summary:'AI 프로바이더 앱에서 구독 로그인·API 키 연결, 계정과 남은 한도 확인',path:'/model-connections'},
+ {id:'agent',title:'에이전트',icon:'agents',group:'실행',summary:'켜기·기본 모델·추론 강도·모델 전환 순서·작업 폴더 제한 · 빠른 모드·자동 압축 · 권한 모드·대기열 기본값·하위 에이전트 모델 · 음성 · 실행 환경 상태',path:'/agent-settings/agent',component:AgentGlobalSettings,useStatus:useAgent},
  {id:'execution',title:'서브 실행 한도',icon:'gauge',group:'실행',summary:'동시 실행 · sandbox · CPU · 메모리 · 위임 한도',path:'/agent-settings/execution',component:AgentExecutionSettings,useStatus:useLimits},
  {id:'environment',title:'실행 환경',icon:'terminal',group:'실행',summary:'호스트 플랫폼 · 데이터 루트 · 서비스 origin',path:'/agent-settings/environment',component:EnvironmentSettings,useStatus:useEnvironment},
  {id:'update',title:'업데이트',icon:'refresh',group:'실행',summary:'npm 설치의 새 버전 확인·내려받기 · 채널 · 적용 방법(agentos update)',path:'/agent-settings/update',component:AgentUpdateSettings,useStatus:useUpdate},
+ {id:'upgrades',title:'AgentOS 업그레이드',icon:'refresh',group:'실행',summary:'에이전트가 제안한 업그레이드 승인·기록·되돌리기 · 안정 버전 릴리스 자동 적용',path:'/agent-settings/upgrades',component:AgentUpgradeSettings},
  {id:'plugins',title:'플러그인',icon:'wrench',group:'실행',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
  {id:'tool-permissions',title:'도구 허용 규칙',icon:'wrench',group:'실행',summary:'확인 카드의 항상 허용·거절 규칙 · 범위·사용 횟수 · 검색·편집·삭제 · 신뢰 사이트',path:'/agent-settings/tool-permissions',component:ToolPermissionsSettings},
  {id:'hooks',title:'실행 훅',icon:'wrench',group:'실행',summary:'도구 전후·메시지·종료 때 실행하는 명령(Claude Code hooks 형식) · 프로젝트 훅 승인 · 끄기 · 최근 실행 (사건·크론 자동화는 자동화 앱)',path:'/agent-settings/hooks',component:LifecycleHooksSettings},
@@ -81,7 +85,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'account',title:'소유자 계정',icon:'user',group:'계정·접근',summary:'로그인 비밀번호 변경 · 다른 세션 종료',path:'/agent-settings/account',component:OwnerAccountSettings},
  {id:'remote-access',title:'원격 접속',icon:'link',group:'계정·접근',summary:'Tailscale·Cloudflare로 밖에서 콘솔 열기 · 공개 주소 · 원격 세션',path:'/agent-settings/remote-access',component:RemoteAccessSettings,useStatus:useRemoteAccess},
  {id:'host-tools',title:'macOS 호스트 도구',icon:'wrench',group:'계정·접근',summary:'호스트 도구·리소스 등록과 사전 허용',path:'/agent-settings/host-tools',component:HostSettings,useStatus:useHostResources},
- {id:'appearance',title:'외형',icon:'appearance',group:'표시',summary:'공유 데스크톱 배경화면',path:'/appearance',component:AppearanceSettings,useStatus:useTheme},
+ {id:'appearance',title:'외형',icon:'appearance',group:'표시',summary:'테마(라이트·다크)와 공유 데스크톱 배경화면',path:'/appearance',component:AppearanceSettings,useStatus:useAppearanceStatus},
 ];
 /** Retired items: their routes stay reachable so saved windows, bookmarks and notification links redirect instead of breaking. Server APIs and data are untouched. */
 export const controlPanelRetiredPaths:Readonly<Record<string,string>>={

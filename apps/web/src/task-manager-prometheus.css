@@ -1,14 +1,15 @@
-/* 작업 관리자 ↔ background collector (task-manager-prometheus.tsx). Kit colours (--mac-*) and the task manager's own (--tm-*). */
+/* 작업 관리자 ↔ background collector (task-manager-prometheus.tsx), the 기록 view that 작업 관리자 and 사용량 통계 both embed. Only kit
+ * colours (--mac-*) and console tokens (--success, --warning): nothing here depends on the window that hosts it. */
 .tmp-monitor{margin-top:16px;min-width:0}
 .tmp-panel code{font-size:12px;overflow-wrap:anywhere}
 .tmp-phase{font-weight:600}
-.tmp-phase[data-phase=running]{color:var(--tm-green,#1f6b49)}
+.tmp-phase[data-phase=running]{color:var(--success)}
 .tmp-phase[data-phase=error]{color:var(--mac-destructive)}
-.tmp-phase[data-phase=installing],.tmp-phase[data-phase=starting],.tmp-phase[data-phase=standby]{color:var(--tm-amber,#8a5a00)}
+.tmp-phase[data-phase=installing],.tmp-phase[data-phase=starting],.tmp-phase[data-phase=standby]{color:var(--warning)}
 .tmp-phase[data-phase=disabled],.tmp-phase[data-phase=unsupported]{color:var(--mac-secondary)}
 .tmp-targets{display:inline-flex;flex-wrap:wrap;gap:4px 10px;justify-content:flex-end}
 .tmp-targets span{white-space:nowrap}
-.tmp-targets span[data-health=up]{color:var(--tm-green,#1f6b49)}
+.tmp-targets span[data-health=up]{color:var(--success)}
 .tmp-targets span[data-health=down]{color:var(--mac-destructive)}
 .tmp-history,.tmp-charts{display:grid;gap:12px;min-width:0}
 .tmp-source,.tmp-controls{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;min-width:0}
@@ -16,7 +17,7 @@
 .tmp-query{display:grid;gap:8px;min-width:0}
 .tmp-query-form{display:flex;gap:8px;align-items:center;min-width:0}
 .tmp-query-form label{font-size:13px;font-weight:600;flex:none}
-.tmp-query-input{flex:1 1 auto;min-width:0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:5px 8px;border:1px solid var(--mac-separator,#c8c8cc);border-radius:6px;background:transparent;color:inherit}
+.tmp-query-input{flex:1 1 auto;min-width:0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:5px 8px;border:1px solid var(--mac-separator);border-radius:6px;background:transparent;color:inherit}
 .tmp-query-input:focus-visible{outline:3px solid color-mix(in srgb,var(--mac-accent) 45%,transparent);outline-offset:1px}
 .tmp-help{margin:0;color:var(--mac-secondary);font-size:12px}
 @media (max-width:560px){
@@ -27,3 +28,5 @@
 }
 .tmp-notice{margin:0;padding:8px 12px;border:1px solid color-mix(in srgb,var(--mac-accent) 40%,transparent);border-radius:6px;background:color-mix(in srgb,var(--mac-accent) 8%,transparent);font-size:13px;line-height:1.55}
 .tmp-history>.tmp-source-status{margin:0}
+/* The collector's error rows: the task manager's notice box (.tm-error), defined here so 사용량 통계 shows the same box. */
+.tmp-error{margin:10px 0;padding:8px 12px;border:1px solid var(--mac-destructive);border-radius:6px;background:color-mix(in srgb,var(--mac-destructive) 12%,transparent);color:var(--mac-destructive);font-size:13px}

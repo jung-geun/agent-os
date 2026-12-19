@@ -13,23 +13,25 @@
  * mac-app windows use the same roles through <MacButton> (.mac-button: 14px text at --control-h; small = .mac-small at
  * --control-h-sm, 13px, for inspector, section-header and add-row actions).
  * Colours in app stylesheets that are not tokens are written light-dark(light, dark).
- * A dark host sets data-color-scheme="dark" on an ancestor (the document root in the console): the same names get dark values
- * and color-scheme:dark, which light-dark() and native form controls follow.
+ * The console's theme (설정 > 외형 > 테마: 시스템 / 라이트 / 다크, color-scheme.ts) is <html data-color-scheme="light|dark">, set by
+ * index.html before the first paint. Under "dark" the same names get dark values and color-scheme:dark, which light-dark() and native
+ * form controls follow. Any element may carry the attribute to be an island of the other scheme (the theme previews).
+ * Roles, sizes and the rules other stylesheets follow: docs/ui-tokens.md.
  */
-:root{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;font-size:14px;font-synthesis:none;
+:root{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;font-size:14px;font-synthesis:none;background:var(--bg)}
+:root,[data-color-scheme="light"]{
  --bg:#edf2f8;--surface:#fff;--surface-2:#f6f8fa;--surface-3:#eef2f6;--text:#253447;--text-strong:#1d2733;--muted:#5b6a7a;
  --border:#d5dde5;--border-strong:#b8c5d0;--accent:#2368ad;--accent-text:#2368ad;--accent-ink:#fff;--accent-soft:#eaf1f8;
  --error:#b3323d;--error-fill:#b3323d;--error-soft:#fdf0f1;--success:#25613c;--success-soft:#e8f4ec;--warning:#7a4a00;--warning-soft:#fff6e5;
  --focus:#1d71c2;--selection:#cfe4fa;--selection-ink:#173957;
  --control-h:42px;--control-h-sm:30px;--control-r:5px;--field-r:4px;--card-r:8px;
- color:var(--text);background:var(--bg);color-scheme:light}
+ color:var(--text);color-scheme:light}
 [data-color-scheme="dark"]{color-scheme:dark;
  --bg:#121417;--surface:#1b1e23;--surface-2:#22262c;--surface-3:#2a2f36;--text:#dde3ea;--text-strong:#f1f4f7;--muted:#a6b0bb;
  --border:#363c44;--border-strong:#4b545e;--accent:#2f6fb5;--accent-text:#7ab3f2;--accent-ink:#fff;--accent-soft:#1d2b3b;
  --error:#f28b91;--error-fill:#b8404b;--error-soft:#3a2125;--success:#8fd3a4;--success-soft:#1b2f22;--warning:#e9bb6c;--warning-soft:#33280f;
  --focus:#5aa2f0;--selection:#2c4a6b;--selection-ink:#f1f4f7;
  color:var(--text)}
-:root[data-color-scheme="dark"]{background:var(--bg)}
 *{box-sizing:border-box}
 body{margin:0}
 a{color:inherit;text-underline-offset:3px}

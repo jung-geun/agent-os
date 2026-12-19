@@ -1,6 +1,6 @@
 import {useEffect} from 'react';
 import type {ScreenViewerInput} from '@agent-os/contracts/shell-screen';
-import {api,ApiError} from './api.ts';
+import {api,isAuthError} from './api.ts';
 
 const viewerPath='/api/shell/screen/viewer';
 
@@ -39,7 +39,7 @@ export function AgentOSComputerViewport({owner}:{owner:boolean}){
      await send(visible()?'POST':'DELETE',visible()?report():{clientId});
     }while(dirty&&!authFailed);
    }catch(reason){
-    if(reason instanceof ApiError&&[401,403].includes(reason.status))authFailed=true;
+    if(isAuthError(reason))authFailed=true;
     // Reporting is advisory. A later heartbeat retries transport failures; the server lease expires in 30s.
    }finally{running=false;}
   }

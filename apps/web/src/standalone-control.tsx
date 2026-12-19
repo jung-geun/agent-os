@@ -1,11 +1,12 @@
 import {createContext,useCallback,useContext,useEffect,useRef,useState,type ReactNode} from 'react';
 import {useQuery,useQueryClient,type QueryClient} from '@tanstack/react-query';
 import {z} from 'zod';
-import {api,ApiError} from './api.ts';
+import {api,isAuthError} from './api.ts';
 import {useOwnerEventFeed,type FeedState} from './notification-center.tsx';
 import type {CenterNotification,NotificationTone} from './notification-center.ts';
 import {StandaloneActivityAction,StandaloneActivityPhase,StandaloneActivityTool} from '@agent-os/contracts/standalone-activity';
 import {settlesObservation,statusErrorText,statusQueryRetry,statusRetryLimits} from './standalone-control-model.ts';
+import {when} from './format.ts';
 
 const kinds=['open-app','focus','close','minimize','maximize','restore','move-resize','navigate','show-desktop','pin','unpin'] as const;
 // Tool, action and phase come from the contract Control records with: an unknown value would make the whole status snapshot unreadable.
@@ -31,8 +32,6 @@ export function summary(activity:Pick<Activity,'tool'|'action'|'kind'>){
  return activity.action==='state'?'바탕화면 상태 조회':activity.kind?commandLabels[activity.kind]:'바탕화면 제어';
 }
 function sourceLabel(value:string){return value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'').slice(0,80)||'등록된 연결';}
-function time(value:string|null){return value?new Date(value).toLocaleString('ko-KR'):'아직 없음';}
-function unauthorized(error:unknown){return error instanceof ApiError&&[401,403].includes(error.status);}
 const queryKey=['standalone-control'];
 const readStatus=async()=>Snapshot.parse(await api<unknown>('/api/standalone-control'));
 /** The server's current owner event cursor: the notification center seeds its single owner stream here so history is never a popup. */
@@ -47,7 +46,7 @@ function activityNotification(activity:Activity,label:string|undefined):CenterNo
 }
 export function StandaloneControlProvider({enabled,children}:{enabled:boolean;children:ReactNode}){
  // A read that fails for a moment (generation switch, restart, network blink) is retried quietly before it reads as "확인 실패".
- const query=useQuery({queryKey,queryFn:readStatus,enabled,refetchInterval:query=>unauthorized(query.state.error)?false:5000,...statusQueryRetry});
+ const query=useQuery({queryKey,queryFn:readStatus,enabled,refetchInterval:query=>isAuthError(query.state.error)?false:5000,...statusQueryRetry});
  const {feed,subscribe,notify}=useOwnerEventFeed(),[counts,setCounts]=useState({active:0,uncertain:0,earlierUncertain:false});
  const observations=useRef(new Map<string,{seenAt:number;windowMs:number;uncertain:boolean}>()),seen=useRef(new Set<string>()),earlierUncertain=useRef(false),labels=useRef(query.data);labels.current=query.data;
  const publishCounts=useCallback(()=>{
@@ -128,7 +127,7 @@ function StandaloneConnection({item,compact,disabled}:{item:Snapshot['items'][nu
   }catch(reason){setError(reason instanceof Error?reason.message:'제어 연결 기록을 제거하지 못했습니다. 다시 상태를 확인하세요.');}
   finally{lock.current=false;setBusy(false);}
  }
- return <li data-controller-status={item.status}><div><strong>{sourceLabel(item.label)}</strong><span>{item.status==='online'?'인증된 응답 확인됨':item.status==='unseen'?'아직 인증된 응답 없음':'최근 응답 없음'}</span></div><dl><div><dt>마지막 응답</dt><dd>{time(item.lastSeenAt)}</dd></div><div><dt>마지막 도구</dt><dd>{item.lastActivity?summary(item.lastActivity)+' · '+phaseLabels[item.lastActivity.phase]:'아직 없음'}{item.lastActivityAt&&<small>{time(item.lastActivityAt)}</small>}</dd></div></dl>
+ return <li data-controller-status={item.status}><div><strong>{sourceLabel(item.label)}</strong><span>{item.status==='online'?'인증된 응답 확인됨':item.status==='unseen'?'아직 인증된 응답 없음':'최근 응답 없음'}</span></div><dl><div><dt>마지막 응답</dt><dd>{when(item.lastSeenAt,{empty:'아직 없음',keepRaw:false})}</dd></div><div><dt>마지막 도구</dt><dd>{item.lastActivity?summary(item.lastActivity)+' · '+phaseLabels[item.lastActivity.phase]:'아직 없음'}{item.lastActivityAt&&<small>{when(item.lastActivityAt,{empty:'아직 없음',keepRaw:false})}</small>}</dd></div></dl>
   {!compact&&<><button type="button" className="secondary" disabled={disabled||busy} onClick={()=>{setRemoving(value=>!value);setConfirm('');}}>제어 연결 기록 제거…</button>
    {removing&&<div className="external-removal"><p><strong>{item.label}</strong>의 AgentOS 토큰·도구 권한을 철회하고 할당된 게스트 권한과 진행 효과를 회수한 뒤 기록을 제거합니다. 응답이 오래되었다는 이유로 자동 제거하지 않습니다. 호스트 daemon은 제거·재시작하지 않으며 외부 OpenClaw 설정과 기존 활동 이력은 그대로 유지합니다. 위 서버 접속 등록은 별도입니다.</p><label>제어 연결 이름을 정확히 입력하세요<input value={confirm} disabled={disabled||busy} onChange={event=>setConfirm(event.target.value)} autoComplete="off" spellCheck={false}/></label><div className="external-actions"><button type="button" disabled={disabled||busy||confirm!==item.label} onClick={()=>void remove()}>{busy?'권한 회수 중…':item.label+' 제어 연결 제거'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>{setRemoving(false);setConfirm('');}}>유지</button></div></div>}
    {error&&<p role="alert" className="error">{error}</p>}

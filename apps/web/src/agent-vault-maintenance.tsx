@@ -5,6 +5,7 @@ import {
  type AgentVaultAutoUpdate,type AgentVaultUpdateJob,
 } from '@agent-os/contracts/agent-vault-update';
 import {api} from './api.ts';
+import {when} from './format.ts';
 
 /*
  * Agent Vault 앱 › 상태 (apps/control/src/agent-vault-updater.ts, agent-vault-maintenance.ts, docs/agent-vault.md):
@@ -14,7 +15,6 @@ import {api} from './api.ts';
  *  - 위키 점검: the wiki lint of Agent Vault 1.4+ (report only).
  */
 const base='/api/agent-vault';
-const when=(value:string|null|undefined)=>value?new Date(value).toLocaleString('ko-KR'):'—';
 const jobStates:Record<AgentVaultUpdateJob['state'],string>={running:'진행 중',succeeded:'완료',failed:'실패','rolled-back':'되돌림'};
 const jobKinds:Record<AgentVaultUpdateJob['kind'],string>={install:'설치',update:'업데이트',rollback:'되돌리기'};
 const autoLabels:Record<AgentVaultAutoUpdate,string>={off:'확인 안 함',notify:'알림만 (기본)',apply:'자동 설치'};
@@ -57,13 +57,13 @@ export function VaultUpdatePanel(){
    {data.updateAvailable&&installed?.found&&<p role="status" className="vault-banner">새 버전 <strong>{data.latest?.version}</strong>이 있습니다(설치 {installed.version??'알 수 없음'}).</p>}
    {data.restartNeeded&&<p role="status" className="vault-banner">설치했습니다. Agent Vault 플러그인을 껐다 켜거나(설정 › 플러그인) Control을 다시 시작하면 기본 저장소로 연결됩니다.</p>}
    <dl className="facts">
-    <dt>설치 버전</dt><dd>{installed?.found?installed.version??'알 수 없음':'설치되어 있지 않음'}{installed?.managed?<> · AgentOS가 {when(installed.managed.installedAt)}에 설치{installed.managed.commit&&<> · 커밋 <code>{installed.managed.commit.slice(0,12)}</code></>}</>:installed?.found?' · 직접 복사한 번들':''}</dd>
+    <dt>설치 버전</dt><dd>{installed?.found?installed.version??'알 수 없음':'설치되어 있지 않음'}{installed?.managed?<> · AgentOS가 {when(installed.managed.installedAt,{keepRaw:false})}에 설치{installed.managed.commit&&<> · 커밋 <code>{installed.managed.commit.slice(0,12)}</code></>}</>:installed?.found?' · 직접 복사한 번들':''}</dd>
     <dt>사용 중</dt><dd>{data.active.path?<>{data.active.version??'다음 호출 때 연결'}{!data.active.managedFolder&&<> · 다른 위치 <code>{data.active.path}</code></>}</>:'연결된 Agent Vault 없음'}</dd>
-    <dt>최신 릴리스</dt><dd>{data.latest?<>{data.latest.url?<a href={data.latest.url} target="_blank" rel="noreferrer">{data.latest.tag}</a>:data.latest.tag}{data.latest.publishedAt&&' · '+data.latest.publishedAt.slice(0,10)}</>:'모름'} · 확인 {when(data.checkedAt)}{data.checkError&&<span className="error"> · 확인 실패: {data.checkError}</span>}</dd>
+    <dt>최신 릴리스</dt><dd>{data.latest?<>{data.latest.url?<a href={data.latest.url} target="_blank" rel="noreferrer">{data.latest.tag}</a>:data.latest.tag}{data.latest.publishedAt&&' · '+data.latest.publishedAt.slice(0,10)}</>:'모름'} · 확인 {when(data.checkedAt,{keepRaw:false})}{data.checkError&&<span className="error"> · 확인 실패: {data.checkError}</span>}</dd>
     <dt>자동 업데이트</dt><dd><label className="visually-hidden" htmlFor="vault-auto-update">자동 업데이트</label>
      <select id="vault-auto-update" value={data.settings.autoUpdate} disabled={busy} onChange={event=>void setAuto(event.target.value as AgentVaultAutoUpdate)}>
       {(Object.keys(autoLabels) as AgentVaultAutoUpdate[]).map(value=><option key={value} value={value}>{autoLabels[value]}</option>)}</select> (설정 <code>agentVault.autoUpdate</code>)</dd>
-    {data.job&&<><dt>마지막 작업</dt><dd>{jobKinds[data.job.kind]} {data.job.from??'없음'} → {data.job.to??'?'} · <span className="badge">{jobStates[data.job.state]}</span>{data.job.state==='running'?<> · {data.job.step}…</>:<> · {when(data.job.finishedAt)}</>}{data.job.detail&&<> — {data.job.detail}</>}
+    {data.job&&<><dt>마지막 작업</dt><dd>{jobKinds[data.job.kind]} {data.job.from??'없음'} → {data.job.to??'?'} · <span className="badge">{jobStates[data.job.state]}</span>{data.job.state==='running'?<> · {data.job.step}…</>:<> · {when(data.job.finishedAt,{keepRaw:false})}</>}{data.job.detail&&<> — {data.job.detail}</>}
      {data.job.archive&&<div className="muted">sha256 <code>{data.job.archive.sha256.slice(0,16)}…</code> · {Math.round(data.job.archive.bytes/1024)} KiB · {data.job.archive.source}</div>}</dd></>}
     {data.backups.length>0&&<><dt>보관한 이전 번들</dt><dd>{data.backups.map(item=>item.name+(item.version?' ('+item.version+')':'')).join(', ')}</dd></>}
    </dl>
@@ -91,7 +91,7 @@ export function VaultEmbeddingPanel(){
    {embedding?.model&&<><dt>모델</dt><dd><code>{embedding.model}</code>{embedding.endpoint&&<> · <code>{embedding.endpoint}</code></>}</dd></>}
    {embedding&&<><dt>벡터가 있는 기억</dt><dd>{embedding.coverage.embedded} / {embedding.coverage.total}{ratio!==null&&' ('+ratio+'%)'} <span className="muted">(기본 프로젝트와 전역의 활성 기억)</span></dd></>}
    {data.vectors&&<><dt>저장된 벡터</dt><dd>{data.vectors}</dd></>}
-   {job&&<><dt>다시 만들기</dt><dd><span className="badge">{job.state==='running'?'진행 중':job.state==='succeeded'?'완료':'실패'}</span> 범위 {job.scopes.done}/{job.scopes.total}{job.current&&<> · 지금 <code>{job.current}</code></>} · 만든 벡터 {job.embedded}{job.remaining?' · 남음 '+job.remaining:''}{job.finishedAt&&' · '+when(job.finishedAt)}{job.detail&&<> — {job.detail}</>}
+   {job&&<><dt>다시 만들기</dt><dd><span className="badge">{job.state==='running'?'진행 중':job.state==='succeeded'?'완료':'실패'}</span> 범위 {job.scopes.done}/{job.scopes.total}{job.current&&<> · 지금 <code>{job.current}</code></>} · 만든 벡터 {job.embedded}{job.remaining?' · 남음 '+job.remaining:''}{job.finishedAt&&' · '+when(job.finishedAt,{keepRaw:false})}{job.detail&&<> — {job.detail}</>}
     {running&&<progress max={job.scopes.total} value={job.scopes.done} aria-label="임베딩 진행"/>}</dd></>}
   </dl>}
   {data?.neuralEngine.hint&&<p role="note" className="vault-banner">{data.neuralEngine.hint}</p>}
@@ -111,7 +111,7 @@ export function VaultWikiLintPanel(){
   {status.error&&<p role="alert" className="error">{errorText(status.error)}</p>}{error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}
   {status.data&&!status.data.supported&&<p className="muted">Agent Vault 1.4.0 이상에서 쓸 수 있습니다. 위에서 업데이트하세요.</p>}
   {last&&<>
-   <p>{when(last.auditedAt)} · 노트 {last.scope.notes}개 · 오류 {last.counts.error} · 경고 {last.counts.warn} · 알림 {last.counts.info} · 깨진 링크 {last.links.broken}{last.links.fixable?' (고칠 수 있음 '+last.links.fixable+')':''}</p>
+   <p>{when(last.auditedAt,{keepRaw:false})} · 노트 {last.scope.notes}개 · 오류 {last.counts.error} · 경고 {last.counts.warn} · 알림 {last.counts.info} · 깨진 링크 {last.links.broken}{last.links.fixable?' (고칠 수 있음 '+last.links.fixable+')':''}</p>
    {last.checks.length>0?<ul className="vault-checks">{last.checks.map(check=><li key={check.id} data-status={check.severity}>
     <strong>{check.id}</strong> <span className="badge">{severity[check.severity]} {check.total}</span>
     {check.items.length>0&&<details><summary>노트 {check.items.length}개{check.total>check.items.length?' (전체 '+check.total+')':''}</summary><ul>{check.items.map((item,index)=><li key={item.note+index}><code>{item.note}{item.line?':'+item.line:''}</code> {item.detail}</li>)}</ul></details>}

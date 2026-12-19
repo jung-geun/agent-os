@@ -4,9 +4,10 @@ import {VzBaseScreen,type VzBaseSetup,type VzBaseStatus} from '@agent-os/contrac
 import {api,ApiError} from './api.ts';
 import {useWebWindow} from './web-desktop-context.tsx';
 import './computer-base-setup.css';
+import {errorText} from './format.ts';
 
 const phases:Record<VzBaseSetup['phase'],string>={downloading:'Apple 공식 복원 이미지 내려받는 중',installing:'macOS 설치 중',first_boot:'첫 부팅 · 자동 기본 설정 중',attesting:'게스트 SSH 호스트 키 안전 확인 중',bootstrapping:'제어 도구 설정 중',finalizing:'기본 컴퓨터 등록 중',ready:'준비 완료',failed:'준비 실패',cancelled:'준비 취소됨'};
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 완료하지 못했습니다.';
+const message=(error:unknown)=>errorText(error,'요청을 완료하지 못했습니다.');
 
 /** The only owner-facing entry to the host's one-time default macOS base preparation. */
 export function BaseSetupPanel({base}:{base:VzBaseStatus}){

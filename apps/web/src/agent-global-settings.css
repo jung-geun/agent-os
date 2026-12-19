@@ -1,0 +1,13 @@
+/* 설정 › 에이전트 and 설정 › AgentOS 업그레이드: the agent chat's settings cards (agent-chat.css .chat-panel, 13px there) at the control panel's sizes. */
+.agent-global-settings{display:grid;gap:12px;min-width:0}
+.agent-global-settings>p{margin:0}
+.agent-global-settings .chat-panel,.agent-global-settings .chat-env{font-size:14px}
+.agent-global-settings .chat-panel h3{margin:0 0 8px;font-size:14px;font-weight:600}
+.agent-global-compact label{max-width:420px}
+.agent-global-compact p{margin-top:8px}
+.agent-global-settings .aos-settings{min-width:0}
+.agent-upgrade-settings>p button{margin-left:6px}
+.agent-global-links{display:flex;flex-wrap:wrap;gap:8px 16px;margin:0;padding:0;list-style:none}
+.agent-global-links li{display:flex}
+/* The upgrade history came from the chat's 13px card; on its settings page its text follows the 14px body like the other items. */
+.agent-upgrade-settings :is(.upgrade-history,.upgrade-releases){font-size:14px}

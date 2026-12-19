@@ -1,46 +1,48 @@
-.metric-graph {display:block;width:100%;overflow:visible;border-radius:3px;background:#edf3f8}
-.metric-graph-grid {stroke:#d4e0ea;stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
-.metric-graph-axis {stroke:#b6c7d6;stroke-width:1;vector-effect:non-scaling-stroke}
+/* Charts shared by the menu bar, the resource widget and the task manager (metric-charts.tsx): light values with light-dark() for the
+ * dark theme, so every host shows them the same. */
+.metric-graph {display:block;width:100%;overflow:visible;border-radius:3px;background:#edf3f8;background:light-dark(#edf3f8,#1d262d)}
+.metric-graph-grid {stroke:#d4e0ea;stroke:light-dark(#d4e0ea,#363c44);stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
+.metric-graph-axis {stroke:#b6c7d6;stroke:light-dark(#b6c7d6,#4b545e);stroke-width:1;vector-effect:non-scaling-stroke}
 .metric-graph-line {fill:none;stroke-width:1.4;stroke-linejoin:round;vector-effect:non-scaling-stroke}
 .metric-graph-area {stroke:none;opacity:.28}
-.metric-graph[data-series="gpu"] path {stroke:#2f9a6a;fill:#2f9a6a}
-.metric-graph:is([data-series="npuWatts"],[data-series="npuUsage"]) path {stroke:#8a55c9;fill:#8a55c9}
-.metric-graph [data-series="rx"] path {stroke:#2b8fc4;fill:#2b8fc4}
-.metric-graph [data-series="tx"] path {stroke:#c0489a;fill:#c0489a}
+.metric-graph[data-series="gpu"] path {stroke:#2f9a6a;stroke:light-dark(#2f9a6a,#5cbb8c);fill:#2f9a6a;fill:light-dark(#2f9a6a,#5cbb8c)}
+.metric-graph:is([data-series="npuWatts"],[data-series="npuUsage"]) path {stroke:#8a55c9;stroke:light-dark(#8a55c9,#bf91ff);fill:#8a55c9;fill:light-dark(#8a55c9,#bf91ff)}
+.metric-graph [data-series="rx"] path {stroke:#2b8fc4;stroke:light-dark(#2b8fc4,#57afe3);fill:#2b8fc4;fill:light-dark(#2b8fc4,#57afe3)}
+.metric-graph [data-series="tx"] path {stroke:#c0489a;stroke:light-dark(#c0489a,#eb7cc4);fill:#c0489a;fill:light-dark(#c0489a,#eb7cc4)}
 .metric-network-graph {position:relative}
-.metric-graph-scale {position:absolute;top:2px;left:4px;font-size:9px;line-height:1;color:#7890a4;font-variant-numeric:tabular-nums;pointer-events:none}
-.metric-readout {display:flex;flex-wrap:wrap;gap:2px 10px;font-size:11px;font-variant-numeric:tabular-nums;color:#40596e}
+.metric-graph-scale {position:absolute;top:2px;left:4px;font-size:9px;line-height:1;color:#7890a4;color:light-dark(#7890a4,#98a3ac);font-variant-numeric:tabular-nums;pointer-events:none}
+.metric-readout {display:flex;flex-wrap:wrap;gap:2px 10px;font-size:11px;font-variant-numeric:tabular-nums;color:#40596e;color:light-dark(#40596e,#b0bcc7)}
 .metric-readout b {font-weight:600}
-.metric-readout [data-direction="rx"]::before {content:"▼ ";color:#2b8fc4}
-.metric-readout [data-direction="tx"]::before {content:"▲ ";color:#c0489a}
+.metric-readout [data-direction="rx"]::before {content:"▼ ";color:#2b8fc4;color:light-dark(#2b8fc4,#57afe3)}
+.metric-readout [data-direction="tx"]::before {content:"▲ ";color:#c0489a;color:light-dark(#c0489a,#eb7cc4)}
 .metric-ring {display:block;flex-shrink:0}
-.metric-ring-track {fill:none;stroke:#dae5ee}
-.metric-ring-value {fill:none;stroke:#347bb4;stroke-linecap:round;transition:stroke-dashoffset .4s ease}
-.metric-ring[data-level="high"] .metric-ring-value {stroke:#d08a1c}
-.metric-ring[data-level="critical"] .metric-ring-value {stroke:#c8453a}
-.metric-ring text {fill:#243e55;font-size:12px;font-weight:650;font-variant-numeric:tabular-nums}
+.metric-ring-track {fill:none;stroke:#dae5ee;stroke:light-dark(#dae5ee,#363c44)}
+.metric-ring-value {fill:none;stroke:#347bb4;stroke:light-dark(#347bb4,#70b2ec);stroke-linecap:round;transition:stroke-dashoffset .4s ease}
+.metric-ring[data-level="high"] .metric-ring-value {stroke:#d08a1c;stroke:light-dark(#d08a1c,#ce8c2b)}
+.metric-ring[data-level="critical"] .metric-ring-value {stroke:#c8453a;stroke:light-dark(#c8453a,#f88476)}
+.metric-ring text {fill:#243e55;fill:light-dark(#243e55,#bccad6);font-size:12px;font-weight:650;font-variant-numeric:tabular-nums}
 .metric-ring-row {display:flex;align-items:center;gap:10px;min-width:0}
 .metric-ring-row>div {display:grid;gap:2px;min-width:0}
 
 .resource-metric-row dd>.metric-graph,.resource-metric-row dd>.metric-network-graph {align-self:stretch;width:100%;max-width:none}
 .metric-stacked-graph {overflow:hidden}
 .metric-stack-band {stroke:none}
-.metric-stack-user,.metric-stack-anonymous {fill:#277bb4}
-.metric-stack-system {fill:#c24e68}
-.metric-stack-wired {fill:#3d4f91}
-.metric-stack-compressed {fill:#9670b1}
-.metric-stack-cached {fill:#258c83}
+.metric-stack-user,.metric-stack-anonymous {fill:#277bb4;fill:light-dark(#277bb4,#69b4ee)}
+.metric-stack-system {fill:#c24e68;fill:light-dark(#c24e68,#f48096)}
+.metric-stack-wired {fill:#3d4f91;fill:light-dark(#3d4f91,#a4b9f9)}
+.metric-stack-compressed {fill:#9670b1;fill:light-dark(#9670b1,#ba94d5)}
+.metric-stack-cached {fill:#258c83;fill:light-dark(#258c83,#63bcb2)}
 .metric-stack-free {fill:#95d2bc}
 .metric-stack-other {fill:#b8c4ce}
 .metric-cpu-readout>span::before {content:"";display:inline-block;width:8px;height:8px;margin-right:4px;border-radius:1px;background:#277bb4}
 .metric-cpu-readout>[data-cpu-part="system"]::before {background:#c24e68}
 /* Without the collector's history the graph place says how to get one (menu bar popovers, 시스템 리소스 widget). */
-.metric-history-off {display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0;padding:8px 10px;border:1px dashed #c3d3e1;border-radius:6px;background:#f3f7fb;color:#45617a;font-size:11px;line-height:1.5}
+.metric-history-off {display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0;padding:8px 10px;border:1px dashed #c3d3e1;border:1px dashed light-dark(#c3d3e1,#37414a);border-radius:6px;background:#f3f7fb;background:light-dark(#f3f7fb,#1e2329);color:#45617a;color:light-dark(#45617a,#abb9c5);font-size:11px;line-height:1.5}
 .metric-history-off p {flex:1 1 12em;min-width:0;margin:0;overflow-wrap:anywhere}
-.metric-history-enable {display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:4px 10px;border:1px solid #c5d5e3;border-radius:4px;background:#fff;color:#335d80;font:inherit;font-size:11px;white-space:nowrap;cursor:pointer}
-.metric-history-enable:hover {background:#e5eff9;border-color:#94b0c9}
+.metric-history-enable {display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:4px 10px;border:1px solid #c5d5e3;border:1px solid light-dark(#c5d5e3,#364049);border-radius:4px;background:#fff;background:light-dark(#fff,#1b1e23);color:#335d80;color:light-dark(#335d80,#94bee4);font:inherit;font-size:11px;white-space:nowrap;cursor:pointer}
+.metric-history-enable:hover {background:#e5eff9;background:light-dark(#e5eff9,#1a2938);border-color:#94b0c9;border-color:light-dark(#94b0c9,#3e5263)}
 .metric-history-enable:disabled {cursor:default;opacity:.65}
-.metric-history-off .metric-history-error {flex-basis:100%;color:#a22b38}
+.metric-history-off .metric-history-error {flex-basis:100%;color:#a22b38;color:light-dark(#a22b38,#fa9798)}
 .menubar-card .metric-history-off {margin-bottom:8px}
 .desktop-resource-widget .metric-history-off {margin:4px 0 2px}
 @media(max-width:983px),(max-height:760px) {

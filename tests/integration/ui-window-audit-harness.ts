@@ -13,6 +13,7 @@ import {applicationForPath} from '../../apps/web/src/web-desktop-apps.ts';
 import {MenubarStatusItems,MenubarStatusPopover,MenubarStatusProvider} from '../../apps/web/src/menubar.tsx';
 import {DesktopResourceWidget} from '../../apps/web/src/desktop-resource-widget.tsx';
 import {compactDesktopQuery} from '../../apps/web/src/menubar-state.ts';
+import {installColorSchemeSync} from '../../apps/web/src/color-scheme.ts';
 import '../../apps/web/src/style.css';
 import '../../apps/web/src/layout.css';
 import '../../apps/web/src/desktop.css';
@@ -24,9 +25,13 @@ const params=new URLSearchParams(window.location.search);
 const path=params.get('path')??'/library',width=Number(params.get('width')??1200),height=Number(params.get('height')??860),mobile=params.get('mobile')==='1';
 const app=(applicationForPath(path)??'library') as WebAppId;
 const client=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false,refetchInterval:false}}});
-const desktop:WebDesktopAPI={agent:false,openApp:()=>undefined,showDesktop:()=>undefined,theme:'harbor',setTheme:()=>undefined,mobile};
+// Apps the window asked the desktop to open (`window.__openedApps`), for tests of cross-app buttons (the chat's "설정 ↗").
+const opened:[string,string|null][]=[];(window as unknown as {__openedApps:typeof opened}).__openedApps=opened;
+const desktop:WebDesktopAPI={agent:false,openApp:(id,openPath)=>{opened.push([id,openPath??null]);},showDesktop:()=>undefined,theme:'harbor',setTheme:()=>undefined,mobile};
 const frame:WebWindowAPI={id:'audit-window',app,active:true,acceptingInput:true,setTitle:title=>{const node=document.getElementById('audit-title');if(node)node.textContent=title;},registerCloseGuard:()=>()=>undefined};
 document.documentElement.lang='ko';
+// The theme as the console applies it (index.html's boot script and main.tsx): the saved choice, else the system scheme.
+installColorSchemeSync();
 document.body.style.margin='0';
 
 /**

@@ -3,6 +3,7 @@ import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {migrationCategoryLabels,migrationOutcomeLabels,migrationStatusLabels,type MigrationApplyInput,type MigrationApplyResult,type MigrationCategory,type MigrationConflictMode,type MigrationItem,type MigrationScan,type MigrationSourceScan} from '@agent-os/contracts/agent-migration';
 import {api} from './api.ts';
 import './agent-migration.css';
+import {errorText,when} from './format.ts';
 
 /*
  * 마이그레이션 tab of the 에이전트 window (external-agents.tsx): copies the settings of OpenClaw (~/.openclaw) and Hermes Agent
@@ -12,8 +13,6 @@ import './agent-migration.css';
 
 const scanKey=['agent-migration-scan'] as const;
 const categoryOrder:MigrationCategory[]=['credential','channel','document','automation','skill','mcp','setting'];
-const messageOf=(reason:unknown)=>reason instanceof Error?reason.message:'요청을 처리하지 못했습니다.';
-const when=(value:string|null)=>value?new Date(value).toLocaleString('ko-KR'):'';
 const modeLabel=(mode:MigrationConflictMode,category:MigrationCategory)=>mode==='skip'?'건너뛰기 (AgentOS 것 유지)':mode==='overwrite'?'덮어쓰기':category==='channel'?'합치기 (허용 목록 합침)':'둘 다 유지';
 const selectable=(item:MigrationItem)=>item.status==='ready'||item.status==='conflict';
 /** Ready items start ticked, except skills (a Hermes install ships dozens of bundled ones): those are picked per folder. */
@@ -43,7 +42,7 @@ export function AgentMigrationPanel(){
    const done=await api<MigrationApplyResult>('/api/agent-migration/apply',body);
    setResult(done);setChoices({});setConfirming(false);
    await cache.invalidateQueries({queryKey:scanKey});
-  }catch(reason){setError(messageOf(reason));}
+  }catch(reason){setError(errorText(reason));}
   finally{setBusy(false);}
  };
 
@@ -56,9 +55,9 @@ export function AgentMigrationPanel(){
    <button type="button" className="secondary" disabled={scan.isFetching||busy} onClick={()=>{setResult(null);void scan.refetch();}}>{scan.isFetching?'스캔 중…':'다시 스캔'}</button>
   </div>
   {scan.isPending&&<p role="status">원본 폴더를 읽는 중…</p>}
-  {scan.error&&<p role="alert" className="migration-error">스캔하지 못했습니다: {messageOf(scan.error)}</p>}
+  {scan.error&&<p role="alert" className="migration-error">스캔하지 못했습니다: {errorText(scan.error)}</p>}
   {scan.data&&<>
-   <p className="migration-counts" role="status">가져올 수 있음 <strong>{scan.data.counts.ready}</strong> · 이미 가져옴 <strong>{scan.data.counts.imported}</strong> · 충돌 <strong>{scan.data.counts.conflict}</strong> · 지원 안 함 <strong>{scan.data.counts.unsupported}</strong> <small>({when(scan.data.generatedAt)} 기준)</small></p>
+   <p className="migration-counts" role="status">가져올 수 있음 <strong>{scan.data.counts.ready}</strong> · 이미 가져옴 <strong>{scan.data.counts.imported}</strong> · 충돌 <strong>{scan.data.counts.conflict}</strong> · 지원 안 함 <strong>{scan.data.counts.unsupported}</strong> <small>({when(scan.data.generatedAt,{empty:'',keepRaw:false})} 기준)</small></p>
    <div className="migration-sources">
     {scan.data.sources.map(source=><SourceCard key={source.source} source={source} choice={choice} update={update} disabled={busy}/>)}
    </div>
@@ -118,7 +117,7 @@ function ItemRow({item,choice,update,disabled}:{item:MigrationItem;choice:Choice
    <p className="muted">→ {item.target}</p>
    {item.reason&&<p className="migration-reason">{item.reason}</p>}
    {item.status==='conflict'&&<label className="migration-mode">충돌 처리<select value={choice.conflict} disabled={disabled||!choice.selected} onChange={event=>update([item.id],{conflict:event.target.value as MigrationConflictMode})}>{item.conflictModes.map(mode=><option key={mode} value={mode}>{modeLabel(mode,item.category)}</option>)}</select></label>}
-   {item.importedAt&&<p className="muted">가져온 때 {when(item.importedAt)}</p>}
+   {item.importedAt&&<p className="muted">가져온 때 {when(item.importedAt,{empty:'',keepRaw:false})}</p>}
    <p className="migration-path"><code>{item.sourcePath}</code></p>
   </div>
  </li>;

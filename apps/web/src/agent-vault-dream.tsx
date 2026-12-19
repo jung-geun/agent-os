@@ -2,9 +2,9 @@ import {useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {DreamStatus,type DreamResult} from '@agent-os/contracts/agent-vault-dream';
 import {api} from './api.ts';
+import {when} from './format.ts';
 
 const stateLabels:Record<DreamResult['state'],string>={running:'진행 중',succeeded:'완료',skipped:'정리할 것 없음',failed:'실패'};
-const when=(value:string|null)=>value?new Date(value).toLocaleString('ko-KR'):'—';
 
 /** 기억 정리 (Agent Vault 상태 탭): the last daily tidy-up of the memory, its result, the schedule and a "지금 실행" button. */
 export function VaultDreamPanel(){
@@ -26,8 +26,8 @@ export function VaultDreamPanel(){
     <label>시각<select value={data.settings.hour} onChange={event=>void save({hour:Number(event.target.value)})}>{Array.from({length:24},(_,hour)=><option key={hour} value={hour}>{String(hour).padStart(2,'0')}:00</option>)}</select></label>
    </fieldset>
    <dl className="facts">
-    <dt>다음 실행</dt><dd>{data.available?(data.nextRunAt?when(data.nextRunAt):'자동 정리 꺼짐'):'Agent Vault가 없어 쓸 수 없음'}</dd>
-    <dt>마지막 실행</dt><dd>{last?<>{when(last.startedAt)} · {last.trigger==='manual'?'수동':'예약'} · <span className="badge">{stateLabels[last.state]}</span>{last.detail?' — '+last.detail:''}</>:'아직 없음'}</dd>
+    <dt>다음 실행</dt><dd>{data.available?(data.nextRunAt?when(data.nextRunAt,{keepRaw:false}):'자동 정리 꺼짐'):'Agent Vault가 없어 쓸 수 없음'}</dd>
+    <dt>마지막 실행</dt><dd>{last?<>{when(last.startedAt,{keepRaw:false})} · {last.trigger==='manual'?'수동':'예약'} · <span className="badge">{stateLabels[last.state]}</span>{last.detail?' — '+last.detail:''}</>:'아직 없음'}</dd>
     {last&&last.state!=='running'&&<>
      <dt>검토한 항목</dt><dd>작업 기록 {last.counts.logs}건 · 기억 {last.counts.knowledge}건{last.model?' · 모델 '+last.model:''}</dd>
      {last.light.summary&&<><dt>요약</dt><dd>{last.light.summary}</dd></>}
@@ -36,7 +36,7 @@ export function VaultDreamPanel(){
      <dt>대체한 기억</dt><dd>{last.replacements.length?<ul>{last.replacements.map(item=><li key={item.ref}><code>{item.ref}</code> → <code>{item.replaces}</code> 대체 · {item.title}</li>)}</ul>:'없음'}</dd>
     </>}
    </dl>
-   {data.history.length>1&&<details><summary>이전 실행 ({data.history.length-1})</summary><ul>{data.history.slice(1).map(item=><li key={item.id}>{when(item.startedAt)} · {stateLabels[item.state]}{item.diary?' · '+item.diary:''}{item.replacements.length?' · 대체 '+item.replacements.length+'건':''}</li>)}</ul></details>}
+   {data.history.length>1&&<details><summary>이전 실행 ({data.history.length-1})</summary><ul>{data.history.slice(1).map(item=><li key={item.id}>{when(item.startedAt,{keepRaw:false})} · {stateLabels[item.state]}{item.diary?' · '+item.diary:''}{item.replacements.length?' · 대체 '+item.replacements.length+'건':''}</li>)}</ul></details>}
   </>}
  </section>;
 }

@@ -106,7 +106,7 @@
 .vault-graph{position:relative;min-width:0;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface)}
 .vault-graph-svg{display:block;max-width:100%;touch-action:none;cursor:grab;user-select:none}
 .vault-graph-svg:active{cursor:grabbing}
-.vault-graph-bg{fill:#fbfcfe}
+.vault-graph-bg{fill:#fbfcfe;fill:light-dark(#fbfcfe,#1b1e23)}
 .vault-graph-zoom{position:absolute;top:8px;right:8px;display:flex;gap:4px}
 .vault-graph-zoom button{min-width:36px;min-height:36px;padding:4px 10px;background:var(--surface)}
 .vault-node-shape{stroke:#fff;stroke-width:1.5px}
@@ -116,7 +116,7 @@
 .vault-graph-node{cursor:pointer}
 .vault-graph-node:hover .vault-node-shape,.vault-highlight .vault-node-shape{stroke:#14202e;stroke:light-dark(#14202e,#d1d8e1);stroke-width:2.5px}
 .vault-opened .vault-node-shape{stroke:#b3323d;stroke:light-dark(#b3323d,#ff8b8b);stroke-width:3px}
-.vault-graph-label{fill:#1b2a3a;fill:light-dark(#1b2a3a,#cad3dc);font-size:12px;paint-order:stroke;stroke:#fbfcfe;stroke-width:3px;stroke-linejoin:round;pointer-events:none}
+.vault-graph-label{fill:#1b2a3a;fill:light-dark(#1b2a3a,#cad3dc);font-size:12px;paint-order:stroke;stroke:#fbfcfe;stroke:light-dark(#fbfcfe,#1b1e23);stroke-width:3px;stroke-linejoin:round;pointer-events:none}
 .vault-edge{stroke:#5b6a7a;stroke:light-dark(#5b6a7a,#abb3bb);fill:none}
 .vault-edge-link{stroke:#41556b;stroke:light-dark(#41556b,#b3bdc9)}
 .vault-edge-replaces{stroke:#b3323d;stroke:light-dark(#b3323d,#ff8b8b);stroke-dasharray:6 3}

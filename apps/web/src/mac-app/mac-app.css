@@ -10,7 +10,7 @@
  * content (data-compact="stack") or becomes its own list screen (data-compact="navigate", iOS Settings), which the mobile shell
  * always uses for navigate apps.
  */
-:root{
+:root,[data-color-scheme="light"]{
  --mac-accent:var(--accent,#2368ad);--mac-accent-text:var(--accent-text,#2368ad);--mac-accent-ink:#fff;--mac-text:#1f2933;--mac-secondary:#4f5d6c;
  --mac-sidebar-bg:#eceff3e6;--mac-sidebar-hover:#00000010;--mac-separator:#0000001f;--mac-hairline:#00000014;
  --mac-pane-bg:#f5f6f8;--mac-group-bg:#fff;--mac-group-border:#00000017;--mac-control-bg:#fff;--mac-control-border:#00000026;

@@ -3,6 +3,8 @@ import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {apiTokenLimits,type ApiExposure,type ApiRouterStatus,type ApiTokenUsage,type ApiTokenCreated,type ApiTokenList,type ApiTokenScope,type ApiTokenView} from '@agent-os/contracts/api-tokens';
 import {api} from './api.ts';
 import './api-tokens.css';
+import {errorText,whenShort} from './format.ts';
+import {Messages,Copy} from './ui-bits.tsx';
 
 /*
  * 설정 → API 토큰 (apps/control/src/api-tokens.ts, openai-compat-routes.ts, llm-router.ts): the owner issues scoped tokens for the
@@ -17,8 +19,6 @@ export const apiRouterQuery=queryOptions({queryKey:['api-tokens','router'],query
 const modelList=(text:string)=>{const items=text.split(/[\s,]+/).map(item=>item.trim()).filter(Boolean);return items.length?[...new Set(items)]:null;};
 const blockLabel:Record<string,string>={cooling:'요청 한도 초과 → 쉼',quarantined:'연결 문제 → 잠시 제외',manual:'가중치 0',exhausted:'한도 소진',expired:'기간 끝남',reserve:'대기'};
 const count=(value:number)=>value.toLocaleString('ko-KR');
-const when=(value:string|null)=>{if(!value)return '—';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('ko-KR',{dateStyle:'short',timeStyle:'short'});};
-const failure=(error:unknown,fallback:string)=>error instanceof Error?error.message:fallback;
 export const scopeLabel:Record<ApiTokenScope,string>={agent:'에이전트 실행',models:'API 키 모델',both:'에이전트 + 모델'};
 /** Short labels for the narrow table column; the full label is the cell's title. */
 const scopeShort:Record<ApiTokenScope,string>={agent:'에이전트',models:'모델',both:'모두'};
@@ -33,18 +33,10 @@ function useAction(){
   if(busy)return;
   setBusy(true);setError('');setNotice('');
   try{const value=await work();if(message)setNotice(message(value));await cache.invalidateQueries({queryKey:['api-tokens']});return value;}
-  catch(caught){setError(failure(caught,'요청을 처리하지 못했습니다.'));return;}
+  catch(caught){setError(errorText(caught,'요청을 처리하지 못했습니다.'));return;}
   finally{setBusy(false);}
  }
  return {busy,error,notice,run};
-}
-function Messages({error,notice}:{error:string;notice:string}){
- return <>{error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}</>;
-}
-function Copy({text,label}:{text:string;label:string}){
- const [state,setState]=useState('');
- const copy=async()=>{try{await navigator.clipboard.writeText(text);setState('복사했습니다.');}catch{setState('복사하지 못했습니다. 직접 선택해서 복사하세요.');}};
- return <span className="api-token-copy"><button type="button" className="secondary" onClick={()=>void copy()} aria-label={label}>복사</button>{state&&<small role="status">{state}</small>}</span>;
 }
 
 /** The new token, once. Closing this box is the last chance to copy it. */
@@ -121,11 +113,11 @@ function Tokens({items}:{items:ApiTokenView[]}){
    <div className="table-scroll"><table className="table-stack table-stack-early"><caption>API 토큰</caption>
     <thead><tr><th scope="col">이름 · 토큰</th><th scope="col">범위</th><th scope="col">상태</th><th scope="col">만료</th><th scope="col">마지막 사용</th><th scope="col">최근 7일</th><th scope="col">한도 · 허용 모델</th><th scope="col">관리</th></tr></thead>
     <tbody>{items.map(item=><Fragment key={item.id}><tr data-state={item.state}>
-     <td className="cell-wide"><span className="cell-title">{item.name}</span><small><code>{item.prefix}_…</code> · 발급 {when(item.createdAt)}</small></td>
+     <td className="cell-wide"><span className="cell-title">{item.name}</span><small><code>{item.prefix}_…</code> · 발급 {whenShort(item.createdAt)}</small></td>
      <td data-label="범위" className="api-token-scope" title={scopeLabel[item.scope]}>{scopeShort[item.scope]}</td>
-     <td data-label="상태"><span className="api-token-state" data-state={item.state}>{stateLabel[item.state]}</span>{item.revokedAt&&<small> {when(item.revokedAt)}</small>}</td>
-     <td className="nowrap" data-label="만료">{item.expiresAt?when(item.expiresAt):'없음'}</td>
-     <td className="nowrap" data-label="마지막 사용">{when(item.lastUsedAt)}{item.lastUsedVia&&<small> · {viaLabel[item.lastUsedVia]}</small>}</td>
+     <td data-label="상태"><span className="api-token-state" data-state={item.state}>{stateLabel[item.state]}</span>{item.revokedAt&&<small> {whenShort(item.revokedAt)}</small>}</td>
+     <td className="nowrap" data-label="만료">{item.expiresAt?whenShort(item.expiresAt):'없음'}</td>
+     <td className="nowrap" data-label="마지막 사용">{whenShort(item.lastUsedAt)}{item.lastUsedVia&&<small> · {viaLabel[item.lastUsedVia]}</small>}</td>
      <td data-label="최근 7일"><span className="nowrap">{usage.isPending?'…':used.has(item.id)?<>요청 {count(used.get(item.id)!.requests)}회<small> · 토큰 {count(used.get(item.id)!.tokens)}</small></>:'—'}</span>
       {item.counters&&<small className="api-token-counters" title={Object.entries(item.counters.providers).map(([provider,value])=>provider+': 요청 '+count(value.requests)+' · 입력 '+count(value.input)+' · 출력 '+count(value.output)).join('\n')}>직접 호출 누적: 입력 {count(item.counters.input)} · 출력 {count(item.counters.output)} · 오늘 {count(item.counters.today.tokens)} 토큰 · 공급자 {Object.keys(item.counters.providers).join(', ')||'—'}</small>}</td>
      <td data-label="한도 · 허용 모델"><span className="nowrap">분당 {item.rateLimitPerMinute}{item.dailyTokenLimit?<> · 일 {count(item.dailyTokenLimit)} 토큰</>:null}</span>
@@ -175,7 +167,7 @@ function Router(){
   <p>같은 모델을 내주는 <strong>API 키 연결</strong> 여러 개(여러 계정·공급자)에 요청을 가중치대로 나눕니다. 첫 응답 전에 429·5xx·네트워크 오류가 나면 다음 연결로 넘어가고(최대 3번), 429를 받은 연결은 Retry-After 동안 쉽니다. 응답 헤더 <code>x-agentos-route</code>가 아래 경로 ID입니다.</p>
   <p className="api-token-warning">구독 로그인(Claude Max/Pro, ChatGPT/Codex 등)은 라우터에 절대 쓰지 않습니다 — 개인 구독을 다른 사용자에게 API로 내주는 것은 공급자 이용약관 위반입니다.{data?<> 제외된 구독 연결 {data.excluded.subscription}개{data.excluded.other?<>, 그 밖(로컬·무인증) {data.excluded.other}개</>:null}.</>:null}</p>
   <Messages error={error} notice={notice}/>
-  {status.isPending?<p role="status">라우터 상태 확인 중…</p>:status.error||!data?<p className="error" role="alert">{failure(status.error,'라우터 상태를 불러오지 못했습니다.')}</p>:<>
+  {status.isPending?<p role="status">라우터 상태 확인 중…</p>:status.error||!data?<p className="error" role="alert">{errorText(status.error,'라우터 상태를 불러오지 못했습니다.')}</p>:<>
    {!data.connections.length?<p className="empty">라우터가 쓸 API 키 연결이 없습니다. 설정 → 모델 연결에서 API 키로 연결하세요.</p>:
     <div className="table-scroll"><table className="table-stack table-stack-early"><caption>후보 연결</caption>
      <thead><tr><th scope="col">연결</th><th scope="col">경로 ID</th><th scope="col">모델</th><th scope="col">수동 가중치 (0~10)</th><th scope="col">상태</th><th scope="col">진행 중 · 최근 오류</th></tr></thead>
@@ -185,7 +177,7 @@ function Router(){
       <td data-label="모델">{count(item.models)}개</td>
       <td data-label="수동 가중치"><input key={item.manual+item.manualFrom} className="api-token-weight" type="number" min={0} max={10} step={0.5} disabled={busy} defaultValue={item.manualFrom==='router'?item.manual:''} placeholder={String(item.manual)} aria-label={item.label+' 라우터 가중치'} onBlur={event=>{const value=event.currentTarget.value;if(value!==(item.manualFrom==='router'?String(item.manual):''))void saveWeight(item.connectionId,value);}}/>
        <small> {item.manualFrom==='router'?'라우터 설정':item.manualFrom==='agent'?'에이전트 계정 가중치':'기본'}</small></td>
-      <td data-label="상태">{item.blocked?<span className="api-token-blocked">{blockLabel[item.blocked]??item.blocked}{item.recoverAt?<small> ({when(new Date(item.recoverAt).toISOString())}까지)</small>:null}</span>:'사용 중'}</td>
+      <td data-label="상태">{item.blocked?<span className="api-token-blocked">{blockLabel[item.blocked]??item.blocked}{item.recoverAt?<small> ({whenShort(new Date(item.recoverAt).toISOString())}까지)</small>:null}</span>:'사용 중'}</td>
       <td className="nowrap" data-label="진행 중 · 최근 오류">{item.inflight} · {item.errors}</td>
      </tr>)}</tbody></table></div>}
    {data.models.length>0&&<details className="api-token-router-models"><summary>여러 연결이 내주는 모델 {data.models.length}개 — 지금 몫</summary>
@@ -287,7 +279,7 @@ export function ApiTokensSettings(){
    <h3 id="api-token-create-heading">새 토큰</h3>
    {created?<Issued created={created} onClose={()=>setCreated(null)}/>:<Create onCreated={setCreated}/>}
   </section>
-  {list.isPending?<p role="status">토큰 목록 확인 중…</p>:list.error||!list.data?<p className="error" role="alert">{failure(list.error,'토큰 목록을 불러오지 못했습니다.')}</p>:<>
+  {list.isPending?<p role="status">토큰 목록 확인 중…</p>:list.error||!list.data?<p className="error" role="alert">{errorText(list.error,'토큰 목록을 불러오지 못했습니다.')}</p>:<>
    <section className="api-token-section" aria-labelledby="api-token-list-heading">
     <h3 id="api-token-list-heading">발급한 토큰</h3>
     <Tokens items={list.data.items}/>

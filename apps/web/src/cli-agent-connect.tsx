@@ -3,6 +3,7 @@ import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {CliAgentJobResponse,CliAgentList,CliAgentStatus,CliAgentTestResult,cliLoginLabels,type CliAgentId,type CliAgentJob} from '@agent-os/contracts/cli-agents';
 import {api} from './api.ts';
 import './cli-agent-connect.css';
+import {errorText,when,monthDayTime} from './format.ts';
 
 /*
  * "Antigravity CLI로 연결" / "Muse Code CLI로 연결": one CLI-run agent (apps/control/src/cli-agents.ts) step by step —
@@ -15,9 +16,7 @@ import './cli-agent-connect.css';
 
 export const cliAgentsKey=['cli-agents'] as const;
 export const cliAgentsQuery={queryKey:cliAgentsKey,queryFn:async()=>CliAgentList.parse(await api('/api/native-agent/cli-agents')),staleTime:20_000};
-const message=(error:unknown)=>error instanceof Error?error.message:'요청을 처리하지 못했습니다.';
 
-const stamp=(iso:string|null)=>iso?new Date(iso).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):null;
 const stateLabel:Record<CliAgentJob['state'],string>={running:'진행 중',succeeded:'완료',failed:'실패',cancelled:'취소됨',timeout:'시간 초과'};
 const maxLines=500;
 
@@ -45,14 +44,14 @@ function useCliJob(engine:CliAgentId,onStatus:(status:CliAgentStatus)=>void){
   if(!running)return;
   let live=true;
   const timer=setTimeout(()=>{
-   api<unknown>('/api/native-agent/cli-agents/'+engine+'/job?from='+next.current).then(value=>{if(live)apply(CliAgentJobResponse.parse(value).job,false);}).catch((reason:unknown)=>{if(live)setError(message(reason));});
+   api<unknown>('/api/native-agent/cli-agents/'+engine+'/job?from='+next.current).then(value=>{if(live)apply(CliAgentJobResponse.parse(value).job,false);}).catch((reason:unknown)=>{if(live)setError(errorText(reason));});
   },1000);
   return ()=>{live=false;clearTimeout(timer);};
  },[running,job?.next,job?.state,engine,apply]);
  const start=useMutation({retry:false,mutationFn:async(kind:'install'|'update')=>CliAgentJobResponse.parse(await api('/api/native-agent/cli-agents/'+engine+'/'+kind,{})),
-  onMutate:()=>setError(null),onSuccess:value=>{next.current=0;apply(value.job,true);},onError:reason=>setError(message(reason))});
+  onMutate:()=>setError(null),onSuccess:value=>{next.current=0;apply(value.job,true);},onError:reason=>setError(errorText(reason))});
  const cancel=useMutation({retry:false,mutationFn:async()=>CliAgentJobResponse.parse(await api('/api/native-agent/cli-agents/'+engine+'/job/cancel',{})),
-  onSuccess:value=>apply(value.job,false),onError:reason=>setError(message(reason))});
+  onSuccess:value=>apply(value.job,false),onError:reason=>setError(errorText(reason))});
  return {job,lines,error,running,start,cancel};
 }
 
@@ -78,11 +77,11 @@ function Steps({status,jobState,onUpdateSettings,settingsBusy}:{status:CliAgentS
       <div className="cli-agent-actions"><button type="button" className="secondary" disabled={cancel.isPending} onClick={()=>cancel.mutate()}>취소</button></div></>
     :installed
      ?<><p>설치됨{v.installed?' · v'+v.installed:status.version?' · '+status.version:''} <code>{status.binaryPath}</code></p>
-       <p className="cli-agent-detail">{v.latest===null?(v.latestDetail??'최신 버전 확인 전입니다.'):v.updateAvailable?'새 버전 v'+v.latest+' 이 있습니다.':v.updateAvailable===false?'최신 버전입니다 (v'+v.latest+').':'최신 버전: v'+v.latest}{v.latestCheckedAt?' · 확인 '+stamp(v.latestCheckedAt):''}</p>
+       <p className="cli-agent-detail">{v.latest===null?(v.latestDetail??'최신 버전 확인 전입니다.'):v.updateAvailable?'새 버전 v'+v.latest+' 이 있습니다.':v.updateAvailable===false?'최신 버전입니다 (v'+v.latest+').':'최신 버전: v'+v.latest}{v.latestCheckedAt?' · 확인 '+when(v.latestCheckedAt,{empty:'',style:monthDayTime,keepRaw:false}):''}</p>
        <div className="cli-agent-actions"><button type="button" disabled={busy||!status.usable} onClick={()=>start.mutate('update')}>업데이트</button></div>
        <p className="cli-agent-detail">{status.official.updateMethod==='command'?'공식 명령 ':'공식 설치 스크립트를 다시 실행합니다: '}<code>{status.official.updateCommand}</code></p>
        <label className="cli-agent-auto"><input type="checkbox" checked={status.autoUpdate.enabled} disabled={settingsBusy} onChange={event=>onUpdateSettings(event.target.checked)}/> 자동 업데이트 (24시간마다 확인, CLI를 쓰지 않을 때만)</label>
-       {(status.autoUpdate.lastCheckAt||status.autoUpdate.lastResult)&&<p className="cli-agent-detail">마지막 자동 확인 {stamp(status.autoUpdate.lastCheckAt)} · {status.autoUpdate.lastResult??'-'}</p>}</>
+       {(status.autoUpdate.lastCheckAt||status.autoUpdate.lastResult)&&<p className="cli-agent-detail">마지막 자동 확인 {when(status.autoUpdate.lastCheckAt,{empty:'',style:monthDayTime,keepRaw:false})} · {status.autoUpdate.lastResult??'-'}</p>}</>
      :<><p>이 컴퓨터에서 <code>{status.binary}</code> 를 찾지 못했습니다.</p>
        <div className="cli-agent-actions"><button type="button" disabled={busy||!status.usable} onClick={()=>start.mutate('install')}>설치</button></div>
        <p className="cli-agent-detail">누르면 이 컴퓨터가 공식 설치 스크립트(<code>{status.official.installerUrl}</code>)를 내려받아 실행합니다. 로그에 SHA-256이 표시됩니다.</p></>}
@@ -131,7 +130,7 @@ export function CliAgentConnect({engine}:{engine:CliAgentId}){
   api<unknown>('/api/native-agent/cli-agents/'+engine+'/latest',{}).then(value=>put(CliAgentStatus.parse(value))).catch(()=>undefined);
  },[installedNow,engine,put]);
  if(list.isPending)return <section className="cli-agent-connect" aria-busy="true"><p>CLI 상태를 확인하는 중…</p></section>;
- if(list.isError||!status)return <section className="cli-agent-connect"><p className="cli-agent-notice is-error" role="alert">{list.isError?message(list.error):'알 수 없는 CLI입니다.'}</p></section>;
+ if(list.isError||!status)return <section className="cli-agent-connect"><p className="cli-agent-notice is-error" role="alert">{list.isError?errorText(list.error):'알 수 없는 CLI입니다.'}</p></section>;
  const busy=refresh.isPending||test.isPending||jobState.running;
  const badge=jobState.running?{tone:'busy',text:jobState.job?.kind==='update'?'업데이트 중':'설치 중'}
   :!status.installed?{tone:'not-installed',text:'설치 안 됨'}
@@ -150,10 +149,10 @@ export function CliAgentConnect({engine}:{engine:CliAgentId}){
    <button type="button" className="secondary" disabled={busy} onClick={()=>refresh.mutate()}>{refresh.isPending?'확인 중…':'다시 확인'}</button>
    <button type="button" disabled={busy||!status.installed||!status.usable} onClick={()=>test.mutate()}>{test.isPending?'테스트 중…':'연결 테스트'}</button>
   </div>
-  <p className="cli-agent-detail">마지막 확인 {stamp(status.checkedAt)}</p>
-  {refresh.isError&&<p className="cli-agent-notice is-error" role="alert">{message(refresh.error)}</p>}
-  {settings.isError&&<p className="cli-agent-notice is-error" role="alert">{message(settings.error)}</p>}
-  {test.isError&&<p className="cli-agent-notice is-error" role="alert">{message(test.error)}</p>}
+  <p className="cli-agent-detail">마지막 확인 {when(status.checkedAt,{empty:'',style:monthDayTime,keepRaw:false})}</p>
+  {refresh.isError&&<p className="cli-agent-notice is-error" role="alert">{errorText(refresh.error)}</p>}
+  {settings.isError&&<p className="cli-agent-notice is-error" role="alert">{errorText(settings.error)}</p>}
+  {test.isError&&<p className="cli-agent-notice is-error" role="alert">{errorText(test.error)}</p>}
   {test.data&&<p className={'cli-agent-notice'+(test.data.ok?'':' is-error')} role="status">{test.data.message}{test.data.run?' ('+Math.round(test.data.run.durationMs/100)/10+'초)':''}</p>}
  </section>;
 }

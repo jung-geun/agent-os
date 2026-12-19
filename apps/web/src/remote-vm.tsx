@@ -3,6 +3,7 @@ import {queryOptions,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,ApiError} from './api.ts';
 import {SecretInput,SecretStatus} from './secret-input.tsx';
 import './remote-vm.css';
+import {errorText,when,monthDayTime} from './format.ts';
 
 /*
  * 설정 → 원격 VM (apps/control/src/remote-vm*.ts): cloud accounts (AWS / GCP / OpenStack) → 연결 테스트 → VM 목록 → 만들기 마법사 → 연결.
@@ -25,16 +26,14 @@ const settingLabels:Record<string,string>={region:'리전',zone:'zone',project:'
 const stateLabels:Record<string,string>={pending:'준비 중',running:'실행 중',stopping:'정지 중',stopped:'정지됨',rebooting:'재부팅 중',terminated:'삭제됨',error:'오류',unknown:'알 수 없음'};
 const accountsKey=['remote-vm-accounts'];
 export const remoteVmAccountsQuery=queryOptions({queryKey:accountsKey,queryFn:()=>api<Accounts>('/api/remote-vm/accounts'),retry:false,refetchOnWindowFocus:false});
-const messageOf=(reason:unknown)=>reason instanceof Error?reason.message:'요청을 처리하지 못했습니다.';
 const vmPath=(account:string,vm:string)=>'/api/remote-vm/accounts/'+account+'/vms/'+encodeURIComponent(vm);
 const agentDefaults:AgentManage={enabled:false,maxVms:3,allowedSizes:[],autoDeleteHours:null,allowFloatingIp:true};
-const when=(iso:string)=>{const date=new Date(iso);return Number.isNaN(date.getTime())?iso:date.toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});};
 const aliasFor=(name:string)=>name.toLowerCase().replace(/[^a-z0-9_.-]+/g,'-').replace(/^[^a-z0-9]+/,'').slice(0,63)||'vm';
 
 /** Runs one request at a time with busy/error state. */
 function useAction(){
  const [busy,setBusy]=useState(false),[error,setError]=useState('');const lock=useRef(false);
- async function run<T>(work:()=>Promise<T>):Promise<T|undefined>{if(lock.current)return undefined;lock.current=true;setBusy(true);setError('');try{return await work();}catch(reason){setError(messageOf(reason));return undefined;}finally{lock.current=false;setBusy(false);}}
+ async function run<T>(work:()=>Promise<T>):Promise<T|undefined>{if(lock.current)return undefined;lock.current=true;setBusy(true);setError('');try{return await work();}catch(reason){setError(errorText(reason));return undefined;}finally{lock.current=false;setBusy(false);}}
  return {busy,error,setError,run};
 }
 function Field({label,children,hint}:{label:string;children:ReactNode;hint?:string}){return <label className="rvm-field"><span>{label}</span>{children}{hint&&<small className="muted">{hint}</small>}</label>;}
@@ -175,7 +174,7 @@ function CreateWizard({account,onCreated,onClose}:{account:Account;onCreated:()=
  const set=(key:keyof typeof form)=>(value:string)=>{setForm(current=>({...current,[key]:value}));setAgreed(false);};
  const [done,setDone]=useState<string>('');
  useEffect(()=>{void api<{cidr:string|null;source:string}>('/api/remote-vm/public-ip').then(result=>{if(result.cidr)setForm(current=>current.sshCidr?current:{...current,sshCidr:result.cidr!});setIpNote(result.cidr?'제안: '+result.cidr+' · '+result.source:result.source);}).catch(()=>setIpNote('공인 IP를 확인하지 못했습니다. 직접 입력하세요.'));},[]);
- if(options.error)return <div className="rvm-card"><p className="error" role="alert">만들기 선택지를 불러오지 못했습니다: {messageOf(options.error)}</p><button type="button" className="secondary" onClick={onClose}>닫기</button></div>;
+ if(options.error)return <div className="rvm-card"><p className="error" role="alert">만들기 선택지를 불러오지 못했습니다: {errorText(options.error)}</p><button type="button" className="secondary" onClick={onClose}>닫기</button></div>;
  if(!options.data)return <div className="rvm-card"><p role="status">이미지·크기 목록을 불러오는 중…</p></div>;
  const data=options.data,image=data.images.find(item=>item.id===form.image),size=data.sizes.find(item=>item.id===form.size);
  const user=form.loginUser||(account.provider==='gcp'?'agentos':image?.defaultUser??'ubuntu');
@@ -302,7 +301,7 @@ function VmCard({account,vm,onChanged}:{account:Account;vm:Vm;onChanged:()=>void
   <header className="rvm-head"><div><h4>{vm.name} <span className={'rvm-state '+vm.state}>{stateLabels[vm.state]??vm.state}</span>{vm.createdBy==='agent'?<span className="rvm-badge agent">에이전트</span>:vm.managed&&<span className="rvm-badge">AgentOS</span>}{vm.connected&&<span className="rvm-badge on">SSH {vm.connected.alias}</span>}</h4>
    <p className="muted rvm-wrap"><code>{vm.id}</code> · {vm.size} · {vm.location}{vm.image?' · '+vm.image:''}</p>
    <p className="rvm-wrap">공인 {vm.publicIp??'-'} · 사설 {vm.privateIp??'-'}</p>
-   {vm.autoDeleteAt&&<p className="muted rvm-wrap">에이전트가 만든 VM · {when(vm.autoDeleteAt)} 이후 자동 삭제</p>}</div></header>
+   {vm.autoDeleteAt&&<p className="muted rvm-wrap">에이전트가 만든 VM · {when(vm.autoDeleteAt,{empty:'',style:monthDayTime})} 이후 자동 삭제</p>}</div></header>
   {!gone&&<div className="rvm-actions">
    {vm.state==='stopped'?<button type="button" disabled={action.busy} onClick={()=>power('start')}>시작</button>:<button type="button" className="secondary" disabled={action.busy||vm.state!=='running'} onClick={()=>power('stop')}>정지</button>}
    <button type="button" className="secondary" disabled={action.busy||vm.state!=='running'} onClick={()=>power('reboot')}>재부팅</button>
@@ -339,7 +338,7 @@ function VmPanel({account,onAccountsChanged}:{account:Account;onAccountsChanged:
   <header className="rvm-head"><h3 id={'rvm-vms-'+account.id}>{account.label}의 VM</h3>
    <div className="rvm-actions"><button type="button" className="secondary" disabled={vms.isFetching} onClick={()=>void vms.refetch()}>{vms.isFetching?'조회 중…':'새로 고침'}</button><button type="button" aria-expanded={creating} disabled={account.created>=account.maxCreated} title={account.created>=account.maxCreated?'만들기 상한에 도달했습니다':undefined} onClick={()=>setCreating(value=>!value)}>VM 만들기…</button></div></header>
   {creating&&<CreateWizard account={account} onCreated={refresh} onClose={()=>setCreating(false)}/>}
-  {vms.error?<div role="alert"><p className="error">VM 목록을 불러오지 못했습니다: {messageOf(vms.error)}</p>{vms.error instanceof ApiError&&vms.error.code==='remote_vm_auth_failed'&&<p className="muted">계정의 비밀값이나 권한을 확인하고 연결 테스트를 다시 하세요.</p>}</div>
+  {vms.error?<div role="alert"><p className="error">VM 목록을 불러오지 못했습니다: {errorText(vms.error)}</p>{vms.error instanceof ApiError&&vms.error.code==='remote_vm_auth_failed'&&<p className="muted">계정의 비밀값이나 권한을 확인하고 연결 테스트를 다시 하세요.</p>}</div>
    :!vms.data?<p role="status">VM 목록을 불러오는 중…</p>
    :vms.data.vms.length?<VmGroups account={account} vms={vms.data.vms} onChanged={refresh}/>
    :<p className="muted">이 계정{account.provider==='aws'?'의 '+account.settings.region+' 리전':''}에 VM이 없습니다.</p>}
@@ -350,7 +349,7 @@ function VmPanel({account,onAccountsChanged}:{account:Account;onAccountsChanged:
 export function RemoteVmSettings(){
  const cache=useQueryClient(),accounts=useQuery(remoteVmAccountsQuery),[selected,setSelected]=useState<string|null>(null),[adding,setAdding]=useState(false);
  const refresh=()=>void cache.invalidateQueries({queryKey:accountsKey});
- if(accounts.error)return <div role="alert"><p className="error">원격 VM 설정을 불러오지 못했습니다: {messageOf(accounts.error)}</p><button type="button" className="secondary" onClick={()=>void accounts.refetch()}>다시 조회</button></div>;
+ if(accounts.error)return <div role="alert"><p className="error">원격 VM 설정을 불러오지 못했습니다: {errorText(accounts.error)}</p><button type="button" className="secondary" onClick={()=>void accounts.refetch()}>다시 조회</button></div>;
  if(!accounts.data)return <p role="status">원격 VM 설정을 확인하는 중…</p>;
  const list=accounts.data.accounts,current=list.find(item=>item.id===selected)??(list.length===1?list[0]:undefined);
  return <div className="rvm">

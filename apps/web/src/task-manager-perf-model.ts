@@ -2,6 +2,7 @@ import type {TaskResources} from '@agent-os/contracts/task-manager';
 import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
 import type {PerfData} from './task-manager-live.tsx';
 import {adapterLabel,lastValue,percentOf,sumSeries,type Point} from './task-manager-promql.ts';
+import {decimal1} from './format.ts';
 
 /*
  * The resources of the 작업 관리자 as Windows 작업 관리자 > 성능 lists them (CPU, 메모리, 디스크 N, 이더넷/Wi-Fi per adapter, GPU, Neural
@@ -21,25 +22,25 @@ export interface ResourceItem {
  /** Device detail for the 모니터 (disk device, adapter name). */
  device?:string;
 }
-const one=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1}),whole=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:0});
-export function formatPercentValue(value:number|null){return value===null?'—':(value<10?one:whole).format(value)+'%';}
+const whole=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:0});
+export function formatPercentValue(value:number|null){return value===null?'—':(value<10?decimal1:whole).format(value)+'%';}
 export function formatGiB(value:number|null,digits=1){return value===null?'—':new Intl.NumberFormat('ko-KR',{maximumFractionDigits:digits}).format(value/1024**3)+' GB';}
 /** Windows-style bit rate: 59 Kbps, 1.2 Mbps. */
 export function formatBits(bytesPerSecond:number|null){
  if(bytesPerSecond===null)return '—';
  const bits=bytesPerSecond*8;
  if(bits<1000)return whole.format(bits)+' bps';
- if(bits<1e6)return one.format(bits/1e3)+' Kbps';
- if(bits<1e9)return one.format(bits/1e6)+' Mbps';
- return one.format(bits/1e9)+' Gbps';
+ if(bits<1e6)return decimal1.format(bits/1e3)+' Kbps';
+ if(bits<1e9)return decimal1.format(bits/1e6)+' Mbps';
+ return decimal1.format(bits/1e9)+' Gbps';
 }
 export function formatRateValue(bytesPerSecond:number|null){
  if(bytesPerSecond===null)return '—';
  if(bytesPerSecond<1024)return whole.format(bytesPerSecond)+' B/s';
  const units=['KB/s','MB/s','GB/s'];let size=bytesPerSecond/1024,index=0;while(size>=1024&&index<units.length-1){size/=1024;index++;}
- return one.format(size)+' '+units[index];
+ return decimal1.format(size)+' '+units[index];
 }
-export function formatWatts(value:number|null){return value===null?'—':(value<10?new Intl.NumberFormat('ko-KR',{maximumFractionDigits:2}):one).format(value)+' W';}
+export function formatWatts(value:number|null){return value===null?'—':(value<10?new Intl.NumberFormat('ko-KR',{maximumFractionDigits:2}):decimal1).format(value)+' W';}
 /** A graph value in its unit (axis labels, readouts). */
 export function formatUnit(unit:GraphUnit,value:number|null):string{
  switch(unit){
@@ -63,7 +64,7 @@ export function resourceItems(perf:PerfData,context:ItemContext={}):ResourceItem
  const s=perf.summary,items:ResourceItem[]=[],host=context.snapshot?.host;
  // CPU
  const cpu=s.cpu??[],hz=lastValue(s.cpuHz);
- items.push({id:'cpu',kind:'cpu',title:'CPU',readout:formatPercentValue(lastValue(cpu))+(hz?' '+one.format(hz/1e9)+'GHz':''),lines:[{key:'cpu',label:'사용률',points:cpu,tone:'cpu'}],max:100,unit:'percent'});
+ items.push({id:'cpu',kind:'cpu',title:'CPU',readout:formatPercentValue(lastValue(cpu))+(hz?' '+decimal1.format(hz/1e9)+'GHz':''),lines:[{key:'cpu',label:'사용률',points:cpu,tone:'cpu'}],max:100,unit:'percent'});
  // Memory: percent of total for the graph, GB in the readout
  const used=s.memUsed??[],total=lastValue(s.memTotal),usedNow=lastValue(used);
  const memPct=s.memTotal?.length&&s.memTotal.length>1?percentOf(used,s.memTotal):total?used.map(([at,value])=>[at,Math.min(100,value/total*100)] as Point):[];
