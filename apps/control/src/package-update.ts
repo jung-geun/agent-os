@@ -21,7 +21,7 @@ import {downloadBundle,fetchBundleRelease,isBundleRelease,releaseRepo} from './r
  *    `agentos update --bundle`) reads the latest GitHub release of AGENTOS_RELEASE_REPO (default jung-geun/agent-os; its bundle for
  *    this platform and SHA256SUMS, release-bundles.ts) — the package is not on an npm registry. Any other npm install reads the
  *    registry's dist-tag of the channel.
- *  - PackageUpdateWatcher: once shortly after start and then every intervalHours (default 24; 6 for release bundles, like release
+ *  - PackageUpdateWatcher: once shortly after start and then every intervalHours (default 24; 1 for release bundles, like release
  *    tags) when auto ≠ off. A newer version is announced once (automation event release.available → hooks, channels) and recorded
  *    in <home>/update/check.json for the upgrade window and `agentos update status`. auto=download also fetches and verifies it;
  *    auto=apply then starts `agentos update --bundle|--tarball <file> --yes --auto` detached (log: <home>/update/apply.log): that
@@ -116,7 +116,7 @@ export class PackageUpdateWatcher {
   if(!this.applies)return;
   const schedule=(delay:number)=>{
    if(this.stopped)return;
-   this.timer=setTimeout(()=>{void (isLeaderProcess()?this.check():Promise.resolve()).catch(error=>this.options.onError?.(error)).finally(()=>schedule((this.options.intervalHours??(this.sourceFor(this.lastVersion)==='github'?6:24))*3_600_000));},delay);
+   this.timer=setTimeout(()=>{void (isLeaderProcess()?this.check():Promise.resolve()).catch(error=>this.options.onError?.(error)).finally(()=>schedule((this.options.intervalHours??(this.sourceFor(this.lastVersion)==='github'?1:24))*3_600_000));},delay);
    this.timer.unref?.();
   };
   schedule(this.options.firstCheckDelayMs??5*60_000);

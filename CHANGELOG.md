@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.1.42] - 2026-12-20
+- **릴리스가 나와도 몇 시간 동안 자동 적용되지 않던 문제.** 릴리스 번들 설치는 새 릴리스를 6시간마다 확인해서, 확인 직후 나온 릴리스는 최대 6시간 기다렸다(0.1.41은 직전 확인 25분 뒤에 나와 그대로 머묾). 이제 1시간마다 확인한다(npm 패키지 설치는 하루 한 번 그대로).
+- **업데이트 화면이 무엇을 보는지 정확히.** 설치 방식을 "릴리스 번들 (GitHub 릴리스)"로, "레지스트리 최신"을 "최신 릴리스"로 표시하고, 마지막 확인 시각과 확인 주기를 보여 준다. 자동 적용(update.auto=apply)이 켜져 있으면 "지금 확인·적용" 버튼과 "새 버전을 찾으면 바로 적용" 안내.
+- **AgentOS 업그레이드 화면의 빨간 "업그레이드 기록은 소스(git) 설치에만 있습니다".** 릴리스 번들·npm 설치에서는 이 설치가 거쳐 온 버전(설치 시각, 지금 버전, 되돌린 버전)과 마지막 업데이트 결과를 보여 주고, 업데이트 창으로 가는 버튼을 둔다.
+
 ## [0.1.41] - 2026-12-20
 - **개발 컴퓨터(로컬 Mac mini·SSH 서버)를 에이전트 개발 환경으로.** 설정 › 실행 › 개발 컴퓨터에서 `~/.ssh/config`의 Host 별칭(와일드카드 제외, 점프 호스트 경유·node/storage 이름은 인프라로 접어 둠)을 연결 시험 → 호스트 키 지문 확인·고정 → 켜기. OS·아키텍처·코어·메모리·디스크·도구(git·node·python3·docker·rsync)·부하를 자동 탐지하고, 작업 루트는 그 사용자 홈 아래 `~/agentos-work`. 에이전트: `exec`의 `host` 인자(시스템 ssh·BatchMode·고정 호스트 키·셸 해석 없는 인자 배열, 시간 초과·취소 때 원격 프로세스 그룹까지 정리, 출력 상한·백그라운드 동일), 선택 도구 `dev_hosts`(목록·부하)·`dev_sync`(rsync push/pull, node_modules·dist·.git·키 파일 제외), `spawn_agent`의 `host`(하위 exec 기본 호스트). 프롬프트에는 "개발 컴퓨터 N대 — dev_hosts" 한 줄만. 원격 명령도 거부 규칙·확인 카드·권한 모드를 그대로 따르고, 작업 루트 밖 쓰기는 확인, 호스트 키가 바뀌면 그 컴퓨터를 끄고 소유자에게 알림, 소유자·관리자 실행만(게스트·멤버 불가). 새 API는 소유자 전용(에이전트 거절). 문서 docs/dev-hosts.md.
 - **하위 에이전트 모델: 최신 세대만, 낮은 등급부터, 실패하면 effort → 등급 순으로 점진 상향(`agent.modelEscalation`).** 등급이 4단(light Haiku·Luna·Flash-Lite < standard Sonnet·Sol·Terra·Hydrogen < heavy Opus·Carbon·Neon < frontier Fable·Mythos·Astra)이 됐다(Fable·Astra는 $8/$40이라 frontier; OpenAI는 heavy가 없어 하위 후보는 Astra로 채우고, Gemini는 frontier가 없다). 같은 계열의 이전 세대는 같은 과금 종류(구독/API 키)에 새 세대가 있으면 자동 후보에서 빠진다(입력+출력 단가가 20% 이상 싸면 유지; 예: GPT-6.2 Astra는 6.3과 같은 가격이라 제외). tier 없는 하위 에이전트는 light부터(`spawn_agent` tier = 시작 등급). 실패(오류·시간·도구 한도, 하위가 최종 답을 `FAILED:`로 시작해 보고)하면 같은 모델에서 effort를 high → 모델 최대(xhigh)까지 올린 뒤 다음 등급 모델(시작 effort)로, 기본 6회. 정확히 지정한 모델은 effort만 올리고, 쿼터·요청 한도는 예전처럼 다른 계정으로 옮긴다. 작업 종류(역할·정의 이름·tier)별로 성공한 단계를 기억해 다음엔 거기서 시작하고, 5회 연속 성공하거나 7일이 지나면 한 단계 내려 다시 시험한다(개인 저장소 `model-escalation-learned.json`). `run.retry`의 선택 필드 `ladder`로 채팅 하위 카드·재시도 줄·`list_agents`·Discord(🪜)에 "haiku·low → effort high → sonnet·medium"이 보인다(새 이벤트 없음). `"fixed"`는 예전 동작(standard 시작, effort 한 번 → 한 등급 위, 3회). 메인 모델·프로젝트 등급(계약은 3등급 `ProjectTier` 유지)·모델 오류 대체(failover)·/goal 등급은 예전 3등급 기준(heavy = heavy+frontier)을 그대로 쓴다. docs/model-tiers.md 갱신.

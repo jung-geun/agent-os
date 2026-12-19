@@ -4,6 +4,7 @@ import {PackageUpdateWatcher} from '../../package-update.ts';
 import {currentEdition,currentInstallMethod} from '../../edition.ts';
 import {downloadingOptions,updateGuidance,updateGuide,updateTool,type InstallMethod,type PackageUpdateBridge} from './tool.ts';
 import {installReleaseUpdates,optionalReleaseBridge} from './releases.ts';
+import {readUpdateState} from '../../agentos-status.ts';
 
 /*
  * agent-update plugin (docs/plugins.md §7.2, §8.2, docs/release.md). Updates of the install itself, on every install method and NOT
@@ -36,7 +37,10 @@ export default definePlugin({
    await ctx.owner(request);
    const status=await watcher.status();
    const release=releases?await releases.status():null;
-   return {installMethod:method,applies:method==='source'?Boolean(releases?.applies):status.applies,guidance:updateGuidance(method),settings:status.settings,last:status.last,checking:status.checking||Boolean(release?.checking),applyCommand:method==='source'?'upgrade.autoRelease':'agentos update',releases:release};
+   // Bundle and npm installs: the releases `agentos update` installed and its last result (the upgrade window shows them).
+   const state=method==='source'?null:await readUpdateState(bridge.home).catch(()=>null);
+   const installed=state?{releases:state.releases.slice(-30).reverse(),last:state.last,rolledBack:state.rolledBack}:null;
+   return {installed,installMethod:method,applies:method==='source'?Boolean(releases?.applies):status.applies,guidance:updateGuidance(method),settings:status.settings,last:status.last,checking:status.checking||Boolean(release?.checking),applyCommand:method==='source'?'upgrade.autoRelease':'agentos update',releases:release};
   });
   ctx.routes.post('/check',{bodyLimit:1024},async request=>{
    await ctx.owner(request,{mutation:true});

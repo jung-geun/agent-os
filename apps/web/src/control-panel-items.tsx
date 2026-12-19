@@ -66,7 +66,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'dev-hosts',title:'개발 컴퓨터',icon:'terminal',group:'실행',summary:'로컬 Mac mini·SSH 서버를 에이전트 개발 환경으로 · ~/.ssh/config 후보 · 연결 시험·호스트 키 고정·켜기 · OS·코어·메모리·도구·부하 · 작업 루트(~/agentos-work)',path:'/agent-settings/dev-hosts',component:DevHostsSettings,useStatus:useDevHosts},
  {id:'execution',title:'서브 실행 한도',icon:'gauge',group:'실행',summary:'동시 실행 · sandbox · CPU · 메모리 · 위임 한도',path:'/agent-settings/execution',component:AgentExecutionSettings,useStatus:useLimits},
  {id:'environment',title:'실행 환경',icon:'terminal',group:'실행',summary:'호스트 플랫폼 · 데이터 루트 · 서비스 origin',path:'/agent-settings/environment',component:EnvironmentSettings,useStatus:useEnvironment},
- {id:'update',title:'업데이트',icon:'refresh',group:'실행',summary:'npm 설치의 새 버전 확인·내려받기 · 채널 · 적용 방법(agentos update)',path:'/agent-settings/update',component:AgentUpdateSettings,useStatus:useUpdate},
+ {id:'update',title:'업데이트',icon:'refresh',group:'실행',summary:'새 버전 확인·자동 적용 · 채널 · 되돌리기(agentos update --rollback)',path:'/agent-settings/update',component:AgentUpdateSettings,useStatus:useUpdate},
  {id:'upgrades',title:'AgentOS 업그레이드',icon:'refresh',group:'실행',summary:'에이전트가 제안한 업그레이드 승인·기록·되돌리기 · 안정 버전 릴리스 자동 적용',path:'/agent-settings/upgrades',component:AgentUpgradeSettings},
  {id:'plugins',title:'플러그인',icon:'wrench',group:'실행',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
  {id:'tool-permissions',title:'도구 허용 규칙',icon:'wrench',group:'실행',summary:'확인 카드의 항상 허용·거절 규칙 · 범위·사용 횟수 · 검색·편집·삭제 · 신뢰 사이트',path:'/agent-settings/tool-permissions',component:ToolPermissionsSettings},

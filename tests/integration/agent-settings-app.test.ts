@@ -23,6 +23,8 @@ describe.skipIf(chrome===null)('설정 app: the agent and messenger settings mov
  afterAll(async()=>{await browser?.close();await server?.close();});
 
  const bodies:{path:string;method:string;body:Record<string,unknown>}[]=[];
+ /** Extra answers for one page (a release-bundle install: /api/upgrade is 404, the update plugin knows the versions). */
+ let override:((path:string)=>{status:number;body:unknown}|null)|null=null;
  async function open(path:string,ready:string):Promise<Page>{
   const page=await browser.newPage({viewport:{width:1400,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   await page.clock.setFixedTime(new Date('2026-12-09T09:30:00.000Z'));
@@ -36,6 +38,7 @@ describe.skipIf(chrome===null)('설정 app: the agent and messenger settings mov
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(saved)});
    }
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
+   const special=override?.(url.pathname);if(special)return route.fulfill({status:special.status,contentType:'application/json',body:JSON.stringify(special.body)});
    const reply=answer('GET',url.pathname,url.searchParams);
    return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?reply.body:{error:{code:'unmocked',message:'없음'}})});
   });
@@ -97,6 +100,33 @@ describe.skipIf(chrome===null)('설정 app: the agent and messenger settings mov
   await upgrades.getByRole('switch').click();
   await expect.poll(()=>last('/api/upgrade/releases')).toEqual({auto:false});
   await upgrades.close();
+ },90_000);
+
+ it('설정 › AgentOS 업그레이드 on a release-bundle install: the installed versions, no "source (git) only" error (owner, 2026-12-20)',async()=>{
+  override=path=>path==='/api/upgrade'?{status:404,body:{error:{code:'not_found',message:'업그레이드 기록은 소스(git) 설치에만 있습니다.'}}}
+   :path==='/api/plugins/agent-update/status'?{status:200,body:{installMethod:'npm',applies:true,guidance:'',settings:{channel:'stable',auto:'apply'},checking:false,applyCommand:'agentos update',
+     last:{at:'2026-12-19T15:59:52.367Z',channel:'stable',distTag:'latest',current:'0.1.40',latest:'0.1.41',available:true,downloaded:'0.1.41',error:null,source:'github'},
+     installed:{releases:[{version:'0.1.40',installedAt:'2026-12-19T15:55:00.000Z'},{version:'0.1.39',installedAt:'2026-12-19T09:49:00.000Z'}],last:{at:'2026-12-19T15:55:00.000Z',from:'0.1.39',to:'0.1.40',outcome:'succeeded',error:null},rolledBack:{'0.1.18':1}}}}
+   :null;
+  try{
+   const page=await open('/agent-settings/upgrades','.agent-upgrade-settings .upgrade-history');
+   const pane=page.locator('.agent-upgrade-settings');
+   await pane.getByRole('heading',{name:/버전별 업데이트 기록 · 2건/}).waitFor();
+   const text=await pane.innerText();
+   expect(text).not.toContain('소스(git) 설치에만');
+   expect(text).not.toContain('받을 수 없습니다');
+   expect(text).toContain('설치된 버전 0.1.40');
+   expect(text).toContain('최신 릴리스 0.1.41');
+   expect(await pane.locator('.installed-list li').allInnerTexts()).toEqual([expect.stringContaining('0.1.40'),expect.stringContaining('0.1.39')]);
+   expect(await pane.locator('[role="alert"]').count()).toBe(0);
+   await page.close();
+   // The update window names where "latest" comes from and what auto=apply does with "check now".
+   const update=await open('/agent-settings/update','.mac-group');
+   const body=await update.locator('#audit-content').innerText();
+   expect(body).toContain('릴리스 번들');expect(body).toContain('최신 릴리스');expect(body).not.toContain('레지스트리 최신');
+   expect(await update.getByRole('button',{name:'지금 확인·적용'}).count()).toBe(1);
+   await update.close();
+  }finally{override=null;}
  },90_000);
 
  it('lists 에이전트 and AgentOS 업그레이드 in the settings sidebar next to 메신저 연결',async()=>{

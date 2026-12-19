@@ -1,7 +1,9 @@
 import {useEffect,useRef,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {UpgradeDetail,type ReleaseWatchStatus,type UpgradeProposal} from '@agent-os/contracts/upgrade';
-import {api} from './api.ts';
+import {api,ApiError} from './api.ts';
+import {updateStatusKey,type UpdateStatus} from './plugins/agent-update/panel.tsx';
+import {useWebDesktop} from './web-desktop-context.tsx';
 import {ErrorNotice} from './agent-ui.tsx';
 import {Markdown} from './agent-chat-message.tsx';
 import {openUpgradeWindow,upgradeBusyStates as busyStates,upgradeLabel,upgradeProposerLabels,upgradeStateLabels as stateLabels,upgradeTitle,useUpgradeStatus} from './agent-upgrade-status.ts';
@@ -23,7 +25,7 @@ function ReleaseSettings({releases}:{releases:ReleaseWatchStatus|undefined}){
   catch(reason){setError(errorText(reason));}
   finally{setBusy(false);}
  }
- if(!releases)return <section className="upgrade-releases" aria-label="릴리스 자동 업그레이드"><p className="muted">이 AgentOS에서는 릴리스 자동 업그레이드 정보를 받을 수 없습니다.</p></section>;
+ if(!releases)return null;
  const result=releases.lastResult;
  return <section className="upgrade-releases" aria-label="릴리스 자동 업그레이드">
   <p className="upgrade-releases-line"><strong>자동 업그레이드: {releases.auto?'켜짐':'꺼짐'}</strong> · 마지막 확인 {when(releases.lastCheckAt,{empty:'아직 없음',keepRaw:false})} · 최신 태그 {releases.latestTag??'없음'} · 설치된 버전 {releases.installedVersion??'알 수 없음'}</p>
@@ -45,6 +47,9 @@ export function UpgradeHistory({focus=null}:{focus?:string|null}){
  const status=useUpgradeStatus(),items=status.data?.items??[],anyBusy=status.data?.busy===true;
  const waiting=items.find(item=>item.state==='pending'),newestSucceeded=items.find(item=>item.state==='succeeded');
  const rest=items.filter(item=>item.id!==waiting?.id);
+ // Release-bundle and npm installs have no source proposals (/api/upgrade answers 404 there): their versions come from the update
+ // plugin (<home>/update/state.json), and the update window does the checking and applying.
+ if(isNotSourceInstall(status.error))return <InstalledHistory/>;
  return <div className="upgrade-history">
   <ReleaseSettings releases={status.data?.releases}/>
   <UpgradeLiveProgress items={items} unreachable={isUnreachableError(status.error)}/>
@@ -143,4 +148,24 @@ function UpgradeItem({item,history,revertable,anyBusy,highlight=false,initiallyO
     :<div className="chat-actions"><button type="button" className="secondary" disabled={anyBusy} onClick={()=>setAsk('revert')}>이 업그레이드 되돌리기…</button></div>)}
   </div>}
  </li>;
+}
+
+const isNotSourceInstall=(error:unknown)=>error instanceof ApiError&&error.status===404;
+const outcomeLabels:Record<string,string>={succeeded:'성공',rolled_back:'되돌림',failed:'실패',up_to_date:'이미 최신',checked:'확인만'};
+/** Bundle and npm installs: the versions `agentos update` installed, newest first, and the last result. */
+function InstalledHistory(){
+ const status=useQuery({queryKey:updateStatusKey,queryFn:()=>api<UpdateStatus>('/api/plugins/agent-update/status'),staleTime:15_000});
+ const desktop=useWebDesktop(),installed=status.data?.installed,items=installed?.releases??[],last=installed?.last;
+ return <div className="upgrade-history">
+  <section className="upgrade-releases" aria-label="릴리스 업데이트">
+   <p className="upgrade-releases-line"><strong>설치된 버전 {status.data?.last?.current??items[0]?.version??'알 수 없음'}</strong>{status.data?.last?.latest?' · 최신 릴리스 '+status.data.last.latest:''} · 자동 업데이트 {status.data?.settings.auto??'—'}</p>
+   {last&&<p className="upgrade-releases-result" data-state={last.outcome==='succeeded'?'succeeded':last.outcome==='failed'||last.outcome==='rolled_back'?'failed':'idle'}><span className="upgrade-state">{outcomeLabels[last.outcome]??last.outcome}</span> {when(last.at,{empty:'',keepRaw:false})} {last.from??'?'} → {last.to??'?'}{last.error?' · '+last.error:''}</p>}
+   <div className="chat-actions upgrade-releases-actions"><button type="button" className="secondary" onClick={()=>desktop?desktop.openApp('control-panel','/agent-settings/update'):undefined}>업데이트 창에서 확인·적용</button></div>
+  </section>
+  {status.error&&<ErrorNotice error={status.error}/>}
+  <section aria-labelledby="upgrade-history-heading"><h3 id="upgrade-history-heading">버전별 업데이트 기록 · {items.length}건</h3>
+   {items.length===0&&!status.isPending&&<p className="muted">아직 이 설치에서 업데이트한 기록이 없습니다.</p>}
+   <ul className="upgrade-list installed-list">{items.map((item,index)=><li key={item.version+item.installedAt} className="upgrade-item"><strong>{item.version}</strong>{index===0?<span className="upgrade-state" data-state="succeeded">지금 버전</span>:null}{installed?.rolledBack[item.version]?<span className="upgrade-state" data-state="failed">되돌림 {installed.rolledBack[item.version]}회</span>:null} <span className="muted">{when(item.installedAt,{empty:'',keepRaw:false})}</span></li>)}</ul>
+  </section>
+ </div>;
 }
