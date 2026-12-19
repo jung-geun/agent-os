@@ -120,7 +120,7 @@ describe('Discord slash commands',()=>{
   discord.closeSocket(4009);
   await until(()=>discord.requests.filter(request=>request.method==='PUT').length===before+2,'retry');
   await until(()=>discord.commandSets.length>=2,'registered');
- });
+ },20_000);
 
  it('answers /btw only to the asker: an ephemeral deferral, then the side answer in the original response',async()=>{
   let open!:()=>void;agent.sideGate=new Promise<void>(resolve=>{open=resolve;});

@@ -185,7 +185,8 @@ export type TimelineStep=TextStep|ToolStep|OwnerStep|CompactionStep|ThinkingStep
 export interface AsyncAskView {askId:string;state:'waiting'|'answered'|'closed';delivered?:'run'|'next';refused?:number;
  /** The question as asked (a confirmation card has no ask_user step of its own, so the conversation draws it from here). */question?:NativeQuestion;
  /** Closed without an answer (its run ended, or nobody answered in time): what its card says now. */note?:string;
- /** Where a confirmation card comes from (conversation, sub-agent, run), and once answered what was chosen and by whom. */source?:string;answer?:string;by?:string}
+ /** Where a confirmation card comes from (conversation, sub-agent, run), and once answered what was chosen and by whom. */source?:string;answer?:string;by?:string;
+ /** Answered by a typed chat message, not on the card (native-chat-answer.ts). */via?:'chat'}
 /** A tool call made with background:true, as its newest `run.job` said. */
 export interface JobView {jobId:string;tool:string;label:string;state:'running'|'succeeded'|'failed'|'cancelled';startedAt:string;durationMs?:number;summary?:string;runId:string;/** A command that moved here from the foreground because a message arrived (native-async.ts). */handedOff?:boolean}
 export interface RunView {
@@ -307,6 +308,7 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
      entry.state='answered';const delivered=event.payload.delivered;if(delivered==='run'||delivered==='next')entry.delivered=delivered;
      const answer=textOf(event.payload.answer,200),by=textOf(event.payload.answeredBy,100);
      if(answer)entry.answer=answer;if(by)entry.by=by;
+     if(event.payload.via==='chat')entry.via='chat';
     }
     else if(state==='refused')entry.refused=(entry.refused??0)+1;
     else if(state==='closed'&&entry.state==='waiting'){entry.state='closed';entry.note=textOf(event.payload.note,300)||'⏹ 작업이 끝나 더 이상 필요 없음';}

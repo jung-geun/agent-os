@@ -162,7 +162,7 @@ export function chatItems(timeline:readonly TimelineStep[]):ChatItem[]{
    continue;
   }
   // The todo list is shown once, as its newest version, with the message (see runTodos), not as steps; a refused list stays a step.
-  if(step.name==='todo_write'&&step.state!=='failed')continue;
+  if((step.name==='todo_write'||step.name==='progress_card')&&step.state!=='failed')continue;
   const question=stepQuestion(step);
   if(question){items.push({kind:'ask',step,question});continue;}
   const last=items.at(-1);
@@ -196,11 +196,21 @@ export const todoStatus=(todo:NativeTodo,stopped:boolean):TodoStatus=>stopped&&t
 export function runTodos(timeline:readonly TimelineStep[]):NativeTodo[]|null{
  for(let index=timeline.length-1;index>=0;index--){
   const step=timeline[index]!;
-  if(step.kind!=='tool'||step.name!=='todo_write'||step.state!=='done')continue;
+  if(step.kind!=='tool'||step.name!=='todo_write'&&step.name!=='progress_card'||step.state!=='done')continue;
+  // progress_card (OpenClaw parity): its plan is shown as the same list; a card with only a note shows that note as one item.
+  if(step.name==='progress_card'){const card=progressCardTodos(step.input);if(card)return card;continue;}
   const parsed=NativeTodoList.safeParse(step.input);
   if(parsed.success)return parsed.data.todos;
  }
  return null;
+}
+/** A progress_card input as todo items (steps cut to the todo length), or null when it has neither plan nor note. */
+export function progressCardTodos(input:unknown):NativeTodo[]|null{
+ const value=(input&&typeof input==='object'?input:{}) as {plan?:unknown;markdown?:unknown};
+ const plan=Array.isArray(value.plan)?value.plan.flatMap(item=>{const step=item as {step?:unknown;status?:unknown};return typeof step.step==='string'&&step.step.trim()&&(step.status==='pending'||step.status==='in_progress'||step.status==='completed')?[{content:step.step.trim().slice(0,120),status:step.status as NativeTodo['status']}]:[];}):[];
+ if(plan.length)return plan.slice(0,50);
+ const note=typeof value.markdown==='string'?value.markdown.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim():'';
+ return note?[{content:note.slice(0,120),status:'in_progress'}]:null;
 }
 /** The owner's answer as the next message. It repeats the question, so the answer stands on its own in the agent's context. */
 export function answerText(question:NativeQuestion,chosen:readonly string[],other:string):string{

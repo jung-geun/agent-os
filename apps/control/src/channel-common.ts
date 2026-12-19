@@ -15,6 +15,7 @@ import {activeChildren,childLine,clip,InterimBatcher,InterimReplies,oneLine,rend
 import {balanceFences,clipFenced,discordTables} from './discord-tables.ts';
 import {answerText,callFileName,escapeFence,newAskToken,typedAnswerText} from './discord-ask.ts';
 import {answeredAnswerNote,closedAnswerNote,singleAnswerQuestion} from './native-ask.ts';
+import {chatAnswerShown} from './native-chat-answer.ts';
 import {clipTitle,taskTitle} from './native-title.ts';
 import {parsePairingCommand,runPairingCommand,type ChannelPairing} from './channel-pairing.ts';
 import {parseRetryCommand,type ChatFailures} from './chat-retry.ts';
@@ -803,14 +804,15 @@ export class ChatCore {
   * The question `askId` was answered somewhere else (the web console, the CLI, Discord, another chat): its cards here show the answer
   * and who chose it, without buttons; a late click hears it was answered already.
   */
- answerAsk(askId:string,answer:string,by:string){
+ answerAsk(askId:string,answer:string,by:string,via?:'chat'){
   for(const ask of [...this.#asks.values()]){
    if(ask.askId!==askId)continue;
    this.#asks.delete(ask.token);
    if(this.#askByRef.get(ask.target.ref)===ask.token)this.#askByRef.delete(ask.target.ref);
    this.#ended.set(ask.token,answeredAnswerNote);
    if(this.#ended.size>200)this.#ended.delete(this.#ended.keys().next().value!);
-   const shown=by+': '+clip(oneLine(answer),200);
+   // Answered by a typed message (native-chat-answer.ts): the card says so, with what was said.
+   const shown=via==='chat'?chatAnswerShown(clip(oneLine(answer),200))+' · '+by:by+': '+clip(oneLine(answer),200);
    if(ask.messageId)void this.transport.lane(ask.target.chatId).run(()=>this.transport.updateAsk(ask,{answer:ask.live?shown+' · '+answeredCardTail(ask.question,answer):shown})).catch(()=>undefined);
   }
  }
@@ -825,7 +827,7 @@ export class ChatCore {
  }
  async postAsk(target:ChatTarget,runId:string,asked:NativeQuestion,fallback:string,live=false,askId?:string){
   if(askId)this.#unclosed??=this.agent.onAskClosed?.(item=>this.closeAsk(item.askId,item.note));
-  if(askId)this.#unanswered??=this.agent.onAskAnswered?.(item=>this.answerAsk(item.askId,item.answer,item.by));
+  if(askId)this.#unanswered??=this.agent.onAskAnswered?.(item=>this.answerAsk(item.askId,item.answer,item.by,item.via));
   // A poll or survey is collected from several people only in Discord; here it takes one answer: a choice, or text for a survey.
   const question=singleAnswerQuestion(asked);
   // A question asked while the run goes on stays beside the others: typed messages keep going to the run, not to it.

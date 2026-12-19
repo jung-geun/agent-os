@@ -575,6 +575,13 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/mcp-servers/:id/oauth/start','deny'],
  ['DELETE','/api/mcp-servers/:id/oauth','deny'],
  ['GET','/api/mcp/oauth/callback','deny'],
+ // The MCP connector catalog (mcp-connectors.ts): adding servers, running requirement checks and the owner's Google OAuth client.
+ ['GET','/api/mcp-connectors','deny'],
+ ['POST','/api/mcp-connectors/:id/check','deny'],
+ ['POST','/api/mcp-connectors/:id/connect','deny'],
+ ['POST','/api/mcp-connectors/servers/:id/finish','deny'],
+ ['PUT','/api/mcp-connectors/google-client','deny'],
+ ['DELETE','/api/mcp-connectors/google-client','deny'],
  // Observability export (metrics-export.ts): owner, metrics token or direct loopback scrape only; never agents.
  ['GET','/metrics','deny'],
  ['GET','/api/metrics/settings','deny'],
@@ -697,6 +704,9 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/agent-migration/apply','deny'],
  ['GET','/api/tools','deny'],
  ['PUT','/api/tools/disabled','deny'],
+ // The tool profile and allow/deny rules (native-tools-openclaw/policy.ts): owner only, like the switches above.
+ ['GET','/api/tools/profile','deny'],
+ ['PUT','/api/tools/profile','deny'],
  // Remote access (remote-access.ts): detection, trusted-proxy identity, the public origin, predefined commands and owner sessions — owner only.
  ['GET','/api/remote-access','deny'],
  ['PUT','/api/remote-access/settings','deny'],

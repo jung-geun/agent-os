@@ -13,7 +13,7 @@ import {projectDetail,projectList,projectTodoClosed,projectTodoDetail,projectTod
 import {automationList,historyOf as automationHistoryOf} from './automation-ui-fixtures.ts';
 import {fakeVanishingVaultFolder,fakeVaultFolder,vaultGraph,vaultGraphUploadAnswer} from './agent-vault-ui-fixtures.ts';
 import {remoteAccessStatus,remoteSessions} from './remote-access-ui-fixtures.ts';
-import {mcpAuditWindows,mcpServerList} from './mcp-ui-fixtures.ts';
+import {mcpAuditWindows,mcpConnectorList,mcpServerList} from './mcp-ui-fixtures.ts';
 import {statusbarFixture} from './statusbar-fixtures.ts';
 const now=Date.parse('2026-12-09T09:30:00.000Z');
 export const iso=(minutesAgo=0)=>new Date(now-minutesAgo*60_000).toISOString();
@@ -504,6 +504,7 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/knowledge\/index-status$/,()=>vaultStatus],
  [/^\/api\/owner\/oauth\/grants$/,()=>({grants:clientGrants})],
  [/^\/api\/mcp-servers$/,()=>mcpServerList],
+ [/^\/api\/mcp-connectors$/,()=>mcpConnectorList],
  [/^\/api\/mcp\/approvals$/,()=>({items:[],recent:[]})],
  [/^\/api\/skill-workshop$/,()=>({settings:{enabled:true,minToolCalls:8,dailyLimit:5,staleDays:60},items:[{id:'7d0c6f1e-2a4b-4c8d-9e0f-1a2b3c4d5e6f',name:'release-check',description:'릴리스 전에 저장소 상태와 테스트를 점검하는 절차',content:'---\nname: release-check\ndescription: "릴리스 전에 저장소 상태와 테스트를 점검하는 절차"\n---\n\n# 릴리스 점검\n\n## 단계\n1. git status로 작업 트리를 확인한다.\n2. pnpm test를 실행한다.\n',hash:hex('release-check'),state:'pending',previousState:null,sourceRunId:'run-1',sourceSessionId:'session-1',toolCalls:12,model:'claude-haiku-4-5',createdAt:iso(60),decidedAt:null,library:null,lastUsedAt:null,uses:0,stale:false}],today:{created:1,limit:5},recent:[{runId:'run-1',sessionId:'session-1',at:iso(60),toolCalls:12,outcome:'drafted',detail:'release-check'}],library:true})],
  [/^\/api\/agent-vault\/update$/,()=>agentVaultUpdate],

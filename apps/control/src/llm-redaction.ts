@@ -186,7 +186,8 @@ export class SecretVault {
 // Tools
 
 /** Tools that run on this machine (or the owner's own hosts) and get the real values. */
-const restoreTools=new Set(['exec','write_file','edit_file','terminal','remote_agent','remote_vm','agentos_settings']);
+// apply_patch writes files like edit_file. code_execution is left out on purpose: its code may send data out where no parser sees it.
+const restoreTools=new Set(['exec','write_file','edit_file','apply_patch','terminal','remote_agent','remote_vm','agentos_settings']);
 export function restoresSecrets(tool:string):boolean{return restoreTools.has(tool)||tool.startsWith('mcp__');}
 const senderWords=/(?:^|[\s;&|(`'"])(?:curl|wget|nc|ncat|netcat|ssh|scp|sftp|rsync|ftp|telnet|socat|http|https|xh|aria2c)(?=$|[\s;&|)`'"])|\bgit\s+(?:push|send-email)\b/;
 /** Whether a command line sends data out (tool-permissions.ts sendsData); an unreadable one when it names a sender anywhere. */

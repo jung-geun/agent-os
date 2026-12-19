@@ -97,6 +97,19 @@ export const optionalTools:Readonly<Record<string,string>>={
  project:'list, create, assign work to, pause projects',
  project_todo:'this project\'s shared TODO board: list, add, claim, update, done, comment',
  mcp_resources:'list and read resources of MCP servers',
+ // OpenClaw parity (native-tools-openclaw/): off until the owner turns them on (agent.toolProfile / agent.toolsAllow), then loaded here.
+ apply_patch:'apply a multi-file patch (Begin Patch or unified diff)',
+ view_image:'look at a local image file',
+ code_execution:'run a python/node/bash snippet in a temporary folder',
+ message:'send a message to an allowed Discord/Telegram/Slack channel',
+ sessions_list:'the owner\'s other console conversations',
+ sessions_history:'recent turns of another owner conversation',
+ sessions_send:'send a message to another owner conversation',
+ progress_card:'a step plan and note shown as the progress card',
+ theme:'switch the console theme (light/dark/system)',
+ secrets:'ask the owner for a secret by reference (gets a ⟪secret:…⟫ placeholder)',
+ tts:'turn text into a speech audio file',
+ image_generate:'generate an image file from a prompt',
 };
 /**
  * Optional tools a run starts with: the owner's eager ones, the ones its message names (a continuation note pointing to

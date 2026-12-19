@@ -1,6 +1,7 @@
 import {useId,useMemo,useState,type ChangeEvent,type FormEvent} from 'react';
 import {useSearchParams} from 'react-router';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
+import {z} from 'zod';
 import {AgentToolCatalog,agentToolSourceLabels,type AgentToolInfo,type AgentToolSource} from '@agent-os/contracts/agent-tools';
 import {mcpToolPolicyLabels} from '@agent-os/contracts/mcp-servers';
 import type {NativeRole} from '@agent-os/contracts/native-agent';
@@ -25,6 +26,13 @@ const tabOf=(value:string|null):Tab=>value==='skills'||value==='tools'?value:'mc
 const roleLabels:Record<NativeRole,string>={main:'메인',task:'작업 서브',coding:'코딩 서브'};
 const skillsKey=['skill-workshop'] as const;
 const toolsKey=['agent-tools'] as const;
+const profileKey=['agent-tools-profile'] as const;
+/** GET /api/tools/profile (apps/control/src/native-tools-openclaw/policy.ts); an older Control without it answers 404 and the panel is left out. */
+const ToolProfileView=z.object({profile:z.string(),allow:z.array(z.string()),deny:z.array(z.string()),profiles:z.array(z.string()),tools:z.array(z.object({name:z.string(),hidden:z.string().nullable(),openclaw:z.array(z.string())}))});
+type ToolProfileView=z.infer<typeof ToolProfileView>;
+const profileLabels:Record<string,string>={agentos:'AgentOS 기본',minimal:'minimal (최소)',coding:'coding (코딩)',messaging:'messaging (메시지)',full:'full (전부, OpenClaw 호환 도구 포함)'};
+const listText=(items:readonly string[])=>items.join(', ');
+const textList=(value:string)=>[...new Set(value.split(/[\n,]+/).map(item=>item.trim()).filter(Boolean))];
 
 export function ToolsSkillsPage(){
  const [params,setParams]=useSearchParams(),base=useId(),tab=tabOf(params.get('tab'));
@@ -219,6 +227,14 @@ function ImportSkills({run,busy}:{run:(key:string,work:()=>Promise<string>)=>Pro
 function ToolsPanel(){
  const cache=useQueryClient();
  const catalog=useQuery({queryKey:toolsKey,queryFn:async()=>AgentToolCatalog.parse(await api('/api/tools'))});
+ const profile=useQuery({queryKey:profileKey,queryFn:async()=>{try{return ToolProfileView.parse(await api('/api/tools/profile'));}catch{return null;}}});
+ const rules=new Map((profile.data?.tools??[]).map(item=>[item.name,item]));
+ const [allowText,setAllowText]=useState<string|null>(null),[denyText,setDenyText]=useState<string|null>(null);
+ const saveProfile=async(patch:{profile?:string;allow?:string[];deny?:string[]},said:string)=>{
+  setBusy(true);setError('');setNotice('');
+  try{cache.setQueryData(profileKey,ToolProfileView.parse(await api('/api/tools/profile',patch,'PUT')));setAllowText(null);setDenyText(null);setNotice(said+' 새로 시작하는 실행부터 적용됩니다.');}
+  catch(reason){setError(errorText(reason));}finally{setBusy(false);}
+ };
  const [filter,setFilter]=useState<AgentToolSource|''>(''),[query,setQuery]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  // The tool being switched and where to: its switch follows the click while the change is saved.
  const [switching,setSwitching]=useState<{name:string;on:boolean}|null>(null);
@@ -226,8 +242,15 @@ function ToolsPanel(){
  const toggle=async(tool:AgentToolInfo,on:boolean)=>{
   if(!catalog.data)return;
   setBusy(true);setError('');setNotice('');setSwitching({name:tool.name,on});
-  const next=on?catalog.data.disabled.filter(name=>name!==tool.name):[...catalog.data.disabled,tool.name];
-  try{cache.setQueryData(toolsKey,AgentToolCatalog.parse(await api('/api/tools/disabled',{disabled:next},'PUT')));setNotice(tool.name+(on?'을(를) 켰습니다.':'을(를) 껐습니다.')+' 새로 시작하는 실행(메인·서브 에이전트)부터 적용됩니다.');}
+  try{
+   // A tool the profile or a rule leaves out is turned on with agent.toolsAllow (and an exact agent.toolsDeny entry goes); turning a
+   // tool off drops its exact allow entry and switches it off here as before.
+   const view=profile.data,rule=rules.get(tool.name);
+   if(view&&(on?rule?.hidden:view.allow.includes(tool.name)))cache.setQueryData(profileKey,ToolProfileView.parse(await api('/api/tools/profile',on?{allow:[...view.allow.filter(item=>item!==tool.name),tool.name],deny:view.deny.filter(item=>item!==tool.name)}:{allow:view.allow.filter(item=>item!==tool.name)},'PUT')));
+   if(on?tool.disabled:!tool.disabled)cache.setQueryData(toolsKey,AgentToolCatalog.parse(await api('/api/tools/disabled',{disabled:on?catalog.data.disabled.filter(name=>name!==tool.name):[...catalog.data.disabled,tool.name]},'PUT')));
+   await cache.invalidateQueries({queryKey:profileKey});
+   setNotice(tool.name+(on?'을(를) 켰습니다.':'을(를) 껐습니다.')+' 새로 시작하는 실행(메인·서브 에이전트)부터 적용됩니다.');
+  }
   catch(reason){setError(errorText(reason));}finally{setBusy(false);setSwitching(null);}
  };
  const counts=useMemo(()=>{const all=catalog.data?.items??[];return {builtin:all.filter(item=>item.source==='builtin').length,skill:all.filter(item=>item.source==='skill').length,mcp:all.filter(item=>item.source==='mcp').length};},[catalog.data]);
@@ -239,18 +262,30 @@ function ToolsPanel(){
    <label>검색<input type="search" value={query} maxLength={100} placeholder="이름·설명" onChange={event=>setQuery(event.target.value)}/></label>
    <label>출처<select value={filter} onChange={event=>setFilter(event.target.value as AgentToolSource|'')}><option value="">전체</option>{(Object.keys(agentToolSourceLabels) as AgentToolSource[]).map(key=><option key={key} value={key}>{agentToolSourceLabels[key]} ({counts[key]})</option>)}</select></label>
   </div>
+  {profile.data&&<details className="tools-profile">
+   <summary>도구 프로필 (OpenClaw 호환): <strong>{profileLabels[profile.data.profile]??profile.data.profile}</strong>{profile.data.allow.length?' · 켜기 '+profile.data.allow.length:''}{profile.data.deny.length?' · 끄기 '+profile.data.deny.length:''}</summary>
+   <p className="muted">OpenClaw의 <code>tools.profile</code>·<code>alsoAllow</code>·<code>deny</code>와 같은 규칙입니다. 이름은 AgentOS 이름이나 OpenClaw 이름(<code>read</code>, <code>bash</code>, <code>process</code>, <code>cron</code>…), 그룹(<code>group:fs</code>, <code>group:runtime</code>, <code>group:media</code>…), <code>bundle-mcp</code>, <code>*</code> 패턴을 씁니다. 끄기가 이깁니다. OpenClaw 호환으로 새로 만든 도구(apply_patch, view_image, code_execution, message, sessions_*, progress_card, theme, secrets, tts, image_generate)는 기본 꺼져 있고, 켜면 에이전트가 enable_tools로 불러 씁니다. 설정 키: <code>agent.toolProfile</code>, <code>agent.toolsAllow</code>, <code>agent.toolsDeny</code>.</p>
+   <div className="tools-toolbar">
+    <label>프로필<select value={profile.data.profile} disabled={busy} onChange={event=>void saveProfile({profile:event.target.value},'도구 프로필을 '+(profileLabels[event.target.value]??event.target.value)+'(으)로 바꿨습니다.')}>{profile.data.profiles.map(item=><option key={item} value={item}>{profileLabels[item]??item}</option>)}</select></label>
+   </div>
+   <form className="tools-profile-lists" onSubmit={event=>{event.preventDefault();void saveProfile({allow:textList(allowText??listText(profile.data!.allow)),deny:textList(denyText??listText(profile.data!.deny))},'켜기·끄기 목록을 저장했습니다.');}}>
+    <label>더 켜기 (agent.toolsAllow)<input value={allowText??listText(profile.data.allow)} maxLength={4000} placeholder="apply_patch, group:media" disabled={busy} onChange={event=>setAllowText(event.target.value)}/></label>
+    <label>끄기 (agent.toolsDeny)<input value={denyText??listText(profile.data.deny)} maxLength={4000} placeholder="group:runtime, browser" disabled={busy} onChange={event=>setDenyText(event.target.value)}/></label>
+    <div className="cell-actions"><button type="submit" className="secondary" disabled={busy||allowText===null&&denyText===null}>목록 저장</button></div>
+   </form>
+  </details>}
   {catalog.data&&catalog.data.unlistedMcpServers.length>0&&<p className="muted">도구 목록을 아직 모르는 MCP 서버: {catalog.data.unlistedMcpServers.join(', ')} — MCP 서버 탭에서 연결 테스트를 하면 여기에 나타납니다.</p>}
   {catalog.isPending?<p role="status">도구 목록을 읽는 중…</p>:catalog.error?<p role="alert" className="error">{catalog.error.message}</p>:items.length?<div className="table-scroll"><table className="tools-table">
    <thead><tr><th scope="col">이름</th><th scope="col">설명</th><th scope="col">출처</th><th scope="col">받는 실행</th><th scope="col">상태</th></tr></thead>
-   <tbody>{items.map(tool=><tr key={tool.source+tool.name} data-disabled={tool.disabled}>
-    <th scope="row" data-label="이름"><code>{tool.name}</code></th>
+   <tbody>{items.map(tool=>{const rule=tool.mcp?undefined:rules.get(tool.name),off=tool.disabled||!!rule?.hidden;return <tr key={tool.source+tool.name} data-disabled={off}>
+    <th scope="row" data-label="이름"><code>{tool.name}</code>{rule&&rule.openclaw.length>0&&<small className="muted tool-openclaw"> OpenClaw: {rule.openclaw.join(', ')}</small>}</th>
     <td data-label="설명">{tool.description||<span className="muted">설명 없음</span>}</td>
     <td data-label="출처" className="nowrap"><span className={'badge tool-source-'+tool.source}>{agentToolSourceLabels[tool.source]}</span>{tool.mcp&&<small className="muted"> {tool.mcp.server}</small>}</td>
     <td data-label="받는 실행" className="nowrap">{tool.roles.map(role=>roleLabels[role]).join(' · ')}</td>
     <td data-label="상태" className="nowrap">{tool.mcp?<span>{!tool.mcp.serverEnabled?'서버 꺼짐':tool.disabled?(tool.mcp.policy==='block'?'차단':'범위에서 제외'):mcpToolPolicyLabels[tool.mcp.policy]}</span>
      :tool.protected?<span className="muted">항상 켜짐</span>
-     :<label className="tools-switch"><input type="checkbox" role="switch" checked={switching?.name===tool.name?switching.on:!tool.disabled} disabled={busy} aria-label={tool.name+' 사용'} onChange={event=>void toggle(tool,event.target.checked)}/><span aria-hidden="true">{(switching?.name===tool.name?switching.on:!tool.disabled)?'켜짐':'꺼짐'}</span></label>}</td>
-   </tr>)}</tbody>
+     :<><label className="tools-switch"><input type="checkbox" role="switch" checked={switching?.name===tool.name?switching.on:!off} disabled={busy} aria-label={tool.name+' 사용'} onChange={event=>void toggle(tool,event.target.checked)}/><span aria-hidden="true">{(switching?.name===tool.name?switching.on:!off)?'켜짐':'꺼짐'}</span></label>{!tool.disabled&&rule?.hidden&&<small className="muted tool-hidden-reason">{rule.hidden}</small>}</>}</td>
+   </tr>;})}</tbody>
   </table></div>:<p className="muted">조건에 맞는 도구가 없습니다.</p>}
   {catalog.data&&catalog.data.disabled.some(name=>!catalog.data.items.some(item=>item.name===name))&&<p className="muted">지금 설치되지 않았지만 꺼 둔 도구: {catalog.data.disabled.filter(name=>!catalog.data.items.some(item=>item.name===name)).join(', ')} <button type="button" className="secondary" disabled={busy} onClick={()=>{const known=catalog.data.disabled.filter(name=>catalog.data.items.some(item=>item.name===name));setBusy(true);void api('/api/tools/disabled',{disabled:known},'PUT').then(value=>cache.setQueryData(toolsKey,AgentToolCatalog.parse(value))).catch(reason=>setError(errorText(reason))).finally(()=>setBusy(false));}}>목록에서 지우기</button></p>}
  </section>;

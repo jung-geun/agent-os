@@ -126,7 +126,8 @@ export function permissionModePromptLine(mode:PermissionMode):string{
  */
 const childControlTools=new Set(['spawn_agent','resume_agent','cancel_agent','wait_agent','list_agents']);
 /** Tools whose `write` risk is a file edit inside or outside the work folder (judged by `inWorkspace`). */
-export const fileEditTools:ReadonlySet<string>=new Set(['write_file','edit_file']);
+// apply_patch (OpenClaw parity) only ever changes files inside the work folder (the tool refuses others), so it counts as in the workspace.
+export const fileEditTools:ReadonlySet<string>=new Set(['write_file','edit_file','apply_patch']);
 
 export interface ModeToolInput{
  tool:string;

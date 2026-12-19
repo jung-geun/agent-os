@@ -96,6 +96,8 @@ export interface AsyncAsk {
  /** One line saying where the card comes from (conversation, sub-agent and run), shown on its cards. */source?:string;
  /** Who answered, as the cards say ("소유자", a chat name), and the request key of that answer (a repeated request is the same answer). */
  answeredBy?:string;answerKey?:string;
+ /** Answered by a plain chat message instead of its card (native-chat-answer.ts). */via?:'chat';
+ /** Answered on its card only, never by a chat message (an MCP server's elicitation: its answer goes to that server). */formOnly?:boolean;
  /**
   * A confirmation card whose call was put on hold: a user message came while it waited, so the call ended unrun and the run read the
   * message first (NativeAgentService.confirmTaint). The card stays open; an answer that no call takes is told to the run instead.
@@ -203,8 +205,8 @@ export class AsyncQuestions {
   return all.reverse().find(ask=>ask.question.question.trim()===named||oneLine(ask.question.question)===oneLine(named));
  }
  /** Records the answer and wakes ask_wait calls waiting for it; true when one took it (then nothing more is put into the run). */
- answer(ask:AsyncAsk,text:string):boolean{
-  ask.state='answered';ask.answer=text;
+ answer(ask:AsyncAsk,text:string,via?:'chat'):boolean{
+  ask.state='answered';ask.answer=text;if(via)ask.via=via;
   const waiters=[...ask.waiters];ask.waiters.clear();
   for(const wake of waiters)wake(ask);
   return waiters.length>0;

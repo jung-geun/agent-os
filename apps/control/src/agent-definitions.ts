@@ -5,6 +5,7 @@ import {basename,dirname,join,relative,resolve,sep} from 'node:path';
 import {AppError} from '@agent-os/contracts';
 import {NativeEffort,NativeTier} from '@agent-os/contracts/native-agent';
 import {parseFrontmatter} from './custom-commands.ts';
+import {aliasTargets} from './native-tools-openclaw/catalog.ts';
 
 /*
  * Custom sub-agent definitions (docs/subagents.md): Markdown files with a frontmatter, in the format of Claude Code's
@@ -88,7 +89,7 @@ function mapTools(entries:readonly string[]):{tools:Set<string>;bash:string[];an
  const tools=new Set<string>(),bash:string[]=[];let anyBash=false,all=false;
  for(const entry of entries){
   if(entry==='*'){all=true;continue;}
-  const match=/^([A-Za-z0-9_.*-]+)(?:\(([\s\S]*)\))?$/.exec(entry);
+  const match=/^([A-Za-z0-9_.*:-]+)(?:\(([\s\S]*)\))?$/.exec(entry);
   if(!match)continue;
   const key=match[1]!.toLowerCase();
   if(key==='bash'||key==='exec'){
@@ -97,7 +98,11 @@ function mapTools(entries:readonly string[]):{tools:Set<string>;bash:string[];an
    if(!pattern||pattern==='*'||pattern===':*')anyBash=true;else bash.push(pattern);
    continue;
   }
-  for(const name of toolNames[key]??[match[1]!])tools.add(name);
+  // Claude Code's names first, then OpenClaw's (`process`, `sessions_spawn`, `subagents`, `cron`, `group:fs` …, native-tools-openclaw/catalog.ts).
+  const openclaw=toolNames[key]?[]:aliasTargets(key);
+  // A group with exec in it (group:runtime) allows every command, as a bare Bash entry does.
+  if(openclaw.includes('exec'))anyBash=true;
+  for(const name of toolNames[key]??(openclaw.length?openclaw:[match[1]!]))tools.add(name);
  }
  return {tools,bash,anyBash,all};
 }

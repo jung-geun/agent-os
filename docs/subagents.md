@@ -27,6 +27,7 @@ tier: standard                    # (AgentOS 확장) 모델 등급
 - **도구 제한은 좁히기만 한다.** 역할 정책(게스트·멤버), 권한 모드, 소유자의 허용·거절 규칙, taint 규칙이 그대로 판단하고 그 위에서 정의가 더 줄인다. 허용 안 된 도구는 하위 에이전트에게 보이지도 않고(`enable_tools`로도 못 켬), 호출되면 `guardCall`이 거절한다. `todo_write`·`enable_tools`·`jobs`는 항상 남는다. 셸 패턴은 `/명령`의 `allowed-tools`와 같은 규칙(`&&`·`|`·`;`로 나눈 모든 부분이 맞아야, `$(`·`` ` ``·`>` 금지).
 - Claude Code 도구 이름 → AgentOS: Read→read_file·read_pdf, Grep→read_file·list_dir, Glob·LS→list_dir, Bash→exec, Edit·MultiEdit·NotebookEdit→edit_file, Write→write_file, WebFetch→web_fetch, WebSearch→web_search, TodoWrite→todo_write. AgentOS 이름과 `mcp__서버`(그 서버의 모든 도구)도 그대로 쓴다.
 - 모델: spawn 호출이 `model`·`tier`를 직접 주면 그것이, 아니면 정의의 것이 쓰인다. 정의의 모델을 낼 연결이 없으면 등급으로 고르고 결과에 그렇게 적는다.
+- `tools`·`disallowedTools`는 Claude Code 이름(`Read`, `Bash(…)`) 다음으로 OpenClaw 이름(`read`, `ls`, `process`, `sessions_spawn`, `subagents`, `cron` …)과 그룹(`group:fs`, `group:runtime` …)도 읽는다(`docs/openclaw-tool-parity.md`). exec가 든 그룹은 모든 명령 허용.
 - `permissionMode`·`hooks`·`skills`·`mcpServers` 같은 다른 키는 **적용하지 않고** 목록에 "적용 안 함"으로 보인다(권한을 넓힐 수 있는 키라서).
 - 하위 에이전트가 받은 것(이름·파일·해시·도구 제한·지시문)은 하위 세션에 저장된다(`native_sessions.agent_profile`, 마이그레이션 0052). 재개·재시작된 하위 에이전트는 파일이 그 뒤 바뀌어도 같은 제한으로 일한다.
 - 도구를 제한하는 정의는 CLI 엔진(`engine`)으로 실행할 수 없다(그 CLI의 도구를 제한할 수 없으므로).

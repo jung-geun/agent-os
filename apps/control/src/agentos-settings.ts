@@ -24,10 +24,13 @@ import {toolOutputSettingRows} from './native-tool-output.ts';
 import {compactionPolicySettingRows} from './native-compaction-policy.ts';
 import {shareSettingRows} from './native-share.ts';
 import {askWaitSettingRows} from './native-ask.ts';
+import {chatAnswerSettingRows} from './native-chat-answer.ts';
 import {instructionSettingRows} from './native-instructions.ts';
 import {queueModeSettingRows} from './native-queue-mode.ts';
 import {subagentModelSettingRows} from './native-subagent-models.ts';
 import {eagerToolsSettingRows} from './native-prompt.ts';
+import {openClawToolSettingRows} from './native-tools-openclaw/policy.ts';
+import {messageSettingRows} from './native-tools-openclaw/run-tools.ts';
 import {permissionModeSettingRows} from './native-permission-mode.ts';
 import {modelRolesSettingRows} from './native-model-roles.ts';
 import {goalSettingRows} from './native-goals.ts';
@@ -265,10 +268,13 @@ export class AgentOSSettings {
    ...compactionPolicySettingRows(this.deps.store),
    ...shareSettingRows(this.deps.store),
    ...askWaitSettingRows(this.deps.store),
+   ...chatAnswerSettingRows(this.deps.store),
    ...instructionSettingRows(this.deps.store),
    ...queueModeSettingRows(this.deps.store),
    ...subagentModelSettingRows(this.deps.store),
    ...eagerToolsSettingRows(this.deps.store),
+   ...openClawToolSettingRows(this.deps.store),
+   ...messageSettingRows(this.deps.store),
    ...permissionModeSettingRows(this.deps.store),
    ...modelRolesSettingRows(this.deps.store),
    ...goalSettingRows(this.deps.store),

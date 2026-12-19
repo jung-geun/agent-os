@@ -191,7 +191,9 @@ describe.skipIf(chrome===null)('mobile shell (≤1024px) and desktop (1280px)',(
    const client=await page.context().newCDPSession(page);
    const point={x:tabBox.x+tabBox.width/2,y:tabBox.y+tabBox.height/2};
    await client.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
-   await page.waitForTimeout(650);
+   // Held until the page's own long-press timer (tabLongPressMs, 500ms) has surely run: a timer queued behind it fires after it, so
+   // waiting for one queued in the page (not wall time in the test) holds long enough even when the browser is slow.
+   await page.evaluate(()=>new Promise<void>(resolve=>setTimeout(()=>requestAnimationFrame(()=>resolve()),650)));
    await client.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
    const menu=page.locator('.mobile-tab-menu');
    await expect.poll(()=>menu.evaluate(node=>node.matches(':popover-open'))).toBe(true);

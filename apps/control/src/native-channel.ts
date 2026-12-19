@@ -87,8 +87,8 @@ export interface NativeChildMessage {runId:string;mode:'steered'|'resumed';attac
 /** `askId`: a question asked with ask_user (waiting in its call or with wait:false) while the run goes on (native-async.ts): shown at once, and its answer goes into the run. */
 /** A question closed without an answer (NativeChannelGateway.onAskClosed). */
 export interface NativeAskClosed {askId:string;runId:string;sessionId:string;note:string}
-/** A question answered (NativeChannelGateway.onAskAnswered): `answer` is what was chosen ("한 번 허용"), `by` who chose it. */
-export interface NativeAskAnswered {askId:string;runId:string;sessionId:string;answer:string;by:string}
+/** A question answered (NativeChannelGateway.onAskAnswered): `answer` is what was chosen ("한 번 허용"), `by` who chose it; `via` "chat": by a typed message, not a card (native-chat-answer.ts). */
+export interface NativeAskAnswered {askId:string;runId:string;sessionId:string;answer:string;by:string;via?:'chat'}
 export interface NativeAskedRun {runId:string;sessionId:string;channel:string|null;externalRef:string|null;ask:NativeQuestion;question:string|null;askId?:string;/** Where a confirmation card comes from (conversation, sub-agent, run), shown small on its card. */source?:string}
 
 /** One entry of the `/resume` list: `here` = bound to (or detached from) this channel; `state` = how the newest run of the session ended. */

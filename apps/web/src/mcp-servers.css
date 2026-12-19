@@ -86,3 +86,60 @@
 .mcp-project.is-pending,.mcp-project.is-changed{border-color:var(--warning,#dc6803)}
 .mcp-project-state{font-weight:600;margin-left:.25rem}
 .mcp-project code,.mcp-import code{word-break:break-all}
+
+/* Connector catalog (mcp-connectors.tsx): cards of ready-made servers, the steps of one, and the owner's Google OAuth client. */
+.mcp-connectors{margin-top:18px;display:grid;gap:12px;min-width:0}
+.mcp-connectors h4{margin:0;font-size:14px;line-height:1.4;overflow-wrap:anywhere}
+.mcp-connector-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px}
+.mcp-connector{min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:1fr auto;gap:8px 12px;padding:12px 14px;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface)}
+.mcp-connector.is-open{border-color:var(--accent-text);box-shadow:0 0 0 1px var(--accent-text)}
+.mcp-connector>button{grid-column:2;justify-self:start}
+.mcp-connector-icon{grid-row:1/3;width:36px;height:36px;border-radius:8px;display:grid;place-items:center;font-size:13px;font-weight:700;background:var(--accent-soft);color:var(--accent-text);letter-spacing:-.02em}
+.mcp-connector-body{min-width:0;display:grid;gap:4px;align-content:start}
+.mcp-connector-body p{margin:0;font-size:13px;line-height:1.5;color:var(--muted)}
+.mcp-connector-state{justify-self:start;display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.6;border:1px solid var(--border);background:var(--surface-2);color:var(--text);white-space:nowrap}
+.mcp-connector-state.is-connected{background:var(--success-soft);color:var(--success);border-color:transparent}
+.mcp-connector-state.is-needs-login{background:var(--warning-soft);color:var(--warning);border-color:transparent}
+.mcp-connector-state.is-error{background:var(--error-soft);color:var(--error);border-color:transparent}
+.mcp-connector-state.is-missing{background:var(--surface-3);color:var(--text);border-color:var(--border)}
+.mcp-connector-servers{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px 10px;font-size:12px;color:var(--text)}
+.mcp-connector-setup{min-width:0;display:grid;gap:14px;padding:14px 16px;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface)}
+.mcp-setup-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.mcp-steps{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+.mcp-steps li{font-size:12px;line-height:1.6;padding:2px 10px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)}
+.mcp-steps li.is-current{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.mcp-steps li.is-done{background:var(--success-soft);border-color:transparent;color:var(--success)}
+.mcp-setup-form,.mcp-setup-after{display:grid;gap:14px;min-width:0}
+.mcp-setup-after p{margin:0}
+.mcp-connector-setup fieldset{border:1px solid var(--border);border-radius:var(--field-r);padding:12px 14px;display:grid;gap:10px;min-width:0;margin:0}
+.mcp-connector-setup legend{padding:0 6px;font-weight:600}
+.mcp-variant{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border-radius:var(--field-r);border:1px solid transparent;cursor:pointer;min-width:0}
+.mcp-variant.is-selected{border-color:var(--border-strong);background:var(--surface-2)}
+.mcp-variant input{flex:none;width:18px;height:18px;margin:3px 0 0}
+.mcp-variant>span{display:grid;gap:2px;min-width:0}
+.mcp-variant-meta{font-size:12px;color:var(--muted)}
+.mcp-variant-description{font-size:13px;line-height:1.5;color:var(--text)}
+.mcp-tag{margin-left:6px;font-size:11px;font-weight:600;padding:0 6px;border-radius:4px;background:var(--accent-soft);color:var(--accent-text)}
+.mcp-setup-notes{margin:0;padding-left:18px;display:grid;gap:4px;font-size:13px;line-height:1.6;color:var(--text);overflow-wrap:anywhere}
+.mcp-field small,.mcp-services small{font-size:12px;line-height:1.5;color:var(--muted)}
+.mcp-service-list{display:flex;flex-wrap:wrap;gap:6px 18px}
+.mcp-requirements{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.mcp-requirements li{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border-radius:var(--field-r);font-size:13px;line-height:1.5;overflow-wrap:anywhere;min-width:0}
+.mcp-requirements li>span:last-child{min-width:0}
+.mcp-requirements li.is-ok{background:var(--success-soft);color:var(--text)}
+.mcp-requirements li.is-missing{background:var(--warning-soft);color:var(--text)}
+.mcp-requirement-mark{flex:none;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:12px;background:var(--surface);color:var(--text)}
+.mcp-requirements li.is-ok .mcp-requirement-mark{color:var(--success)}
+.mcp-requirements li.is-missing .mcp-requirement-mark{color:var(--warning)}
+.mcp-requirement-help{display:block;margin-top:2px}
+.mcp-preview summary{cursor:pointer;font-weight:600}
+.mcp-preview{display:grid;gap:8px}
+.mcp-google{display:grid;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface-2);min-width:0}
+.mcp-google-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.mcp-google-head small{color:var(--muted)}
+.mcp-google-form{display:grid;gap:14px;min-width:0}
+.mcp-google-steps{margin:0;padding-left:20px;display:grid;gap:8px;font-size:13px;line-height:1.6;color:var(--text);overflow-wrap:anywhere}
+.mcp-copy{display:grid;gap:4px;margin-top:6px;min-width:0}
+.mcp-copy-row{display:flex;gap:8px;min-width:0}
+.mcp-copy-row input{flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+.mcp-copy small{color:var(--muted)}

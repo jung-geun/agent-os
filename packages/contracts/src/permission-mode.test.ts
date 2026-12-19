@@ -25,6 +25,11 @@ const table:Row[]=[
  ['browser','network','A','CC','CC','H'],['mcp__notion__search','network','A','CC','CC','H'],['mcp_resources','network','A','CC','CC','H'],
  ['agentos_settings','admin','A','CC','CC','H'],['agentos_upgrade','admin','A','CC','CC','H'],['remote_agent','admin','A','CC','CC','H'],
  ['remote_vm','admin','A','CC','CC','H'],['automation_save','admin','A','CC','CC','H'],
+ // OpenClaw parity (apps/control/src/native-tools-openclaw/): apply_patch edits like edit_file (only inside the work folder).
+ ['apply_patch','write','A','CC','AC','H'],['view_image','read','A','AA','AA','A'],['code_execution','exec','A','CC','CC','H'],
+ ['progress_card','read','A','AA','AA','A'],['theme','write-own','A','AA','AA','H'],['secrets','write-own','A','AA','AA','H'],
+ ['sessions_list','read','A','AA','AA','A'],['sessions_history','read','A','AA','AA','A'],['sessions_send','admin','A','CC','CC','H'],
+ ['message','network','A','CC','CC','H'],['tts','network','A','CC','CC','H'],['image_generate','network','A','CC','CC','H'],
  ['unclassified_plugin_tool',null,'A','CC','CC','H'],
 ];
 const letter:Record<ModeDecision,string>={allow:'A',confirm:'C',hide:'H'};

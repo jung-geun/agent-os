@@ -5,6 +5,7 @@ import type {PrivateStore} from './config.ts';
 import {answeredMessage,answerText,askMessage,askModal,closedMessage,formValues,interactionName,interactionUser,newAskToken,parseCustomId,privateAnsweredCard,privateCard,readAnswer,withSource,type AskAudience,type Interaction} from './discord-ask.ts';
 import {pollMessage,surveyMessage,surveyModal,type CollectView} from './discord-poll.ts';
 import {answeredAnswerNote,closedAnswerNote,formAudience,formMinutes,pollResultText,surveyResultText} from './native-ask.ts';
+import {chatAnswerShown} from './native-chat-answer.ts';
 
 /**
  * The questions waiting in Discord (ask_user): who may answer each, the votes and responses of polls and surveys, and when they
@@ -176,13 +177,16 @@ export class DiscordForms {
   * it here shows "✅ <who>: <answer>" and loses its buttons (a private one says only who answered), and a late click hears it was
   * answered. The card clicked here was settled by the click itself and is no longer kept.
   */
- async answerAsk(askId:string,answer:string,by:string){
+ async answerAsk(askId:string,answer:string,by:string,via?:'chat'){
   await this.load();
   for(const form of [...this.#forms.values()]){
-   if(form.askId!==askId||collecting(form))continue;
+   // A survey being collected here is settled by its own close, unless a chat message answered it (native-chat-answer.ts): then it
+   // closes too, or its result would later come in as an answer to a question already answered.
+   if(form.askId!==askId||collecting(form)&&via!=='chat')continue;
    this.#forms.delete(form.token);
    this.#remember(form.token,answeredAnswerNote);
-   const body=form.audience==='private'?privateAnsweredCard(by):withSource(answeredMessage(form.question,{chosen:answer?[answer]:[],other:''},by),form.source);
+   const shown=via==='chat'?chatAnswerShown(answer):answer;
+   const body=form.audience==='private'?privateAnsweredCard(by):withSource(answeredMessage(form.question,{chosen:shown?[shown]:[],other:''},by),form.source);
    if(form.live&&form.audience!=='private')for(const embed of body.embeds as Record<string,unknown>[])Object.assign(embed,{footer:{text:answeredCardTail(form.question,answer)}});
    this.#edit(form,body);
   }

@@ -10,6 +10,7 @@ import {asyncLimits,Attention,BackgroundJobs,interruptedNote} from '../../apps/c
 import {RunFold,renderActivity} from '../../apps/control/src/discord-live.ts';
 import {applyEvent,emptyChat} from '../../scripts/agentos-cli/chat-model.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
+import {chatAnswersFile} from '../../apps/control/src/native-chat-answer.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn} from './native-model.ts';
 
 /*
@@ -120,13 +121,15 @@ describe('a user message while a tool call is in progress',()=>{
   await finish(service,accepted.runId);
  },30_000);
 
- it('ends ask_wait at once for a message that is no answer',async()=>{
+ it('ends ask_wait at once for a message that is no answer (agent.chatAnswersQuestions off)',async()=>{
   const model=scriptedModel((request,call):Turn=>{
    if(call===0)return {tools:[{name:'ask_user',args:{question:'어느 서버?',kind:'text',wait:false}}]};
    if(call===1)return {tools:[{name:'ask_wait',args:{timeoutMs:60000}}]};
    return {text:'대기 결과: '+lastResult(request,'ask_wait')};
   });
   const service=await make(model),session=await service.createSession({}),live=watch(service,session.id);
+  // A plain message is no answer with agent.chatAnswersQuestions off (on, it answers the question: native-chat-answer.test.ts).
+  await f.store.set(chatAnswersFile,JSON.stringify({enabled:false}));
   const accepted=await send(service,session.id,'물어보고 해');
   await until(()=>started(live,'ask_wait'),'ask_wait to start');
   const sentAt=Date.now();

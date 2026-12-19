@@ -13,6 +13,7 @@ import {PrivateStore} from '../../apps/control/src/config.ts';
 import {McpServerService,registerMcpServerRoutes} from '../../apps/control/src/mcp-servers.ts';
 import {registerSkillRoutes} from '../../apps/control/src/skill-import.ts';
 import {SkillWorkshop,registerSkillWorkshopRoutes} from '../../apps/control/src/skill-workshop.ts';
+import {registerToolProfileRoutes,toolRulesFor} from '../../apps/control/src/native-tools-openclaw/policy.ts';
 
 /*
  * 도구·스킬 in a real browser against the real routes (answered in-process): the MCP tab shows the MCP server screen, a skill is
@@ -21,7 +22,8 @@ import {SkillWorkshop,registerSkillWorkshopRoutes} from '../../apps/control/src/
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const CSRF='csrf-tools-browser';
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+// Without Chrome (the dev server), UI_AUDIT_CHROMIUM=1 uses Playwright's bundled Chromium, as the UI audit does.
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):Promise.reject(new Error('no Chrome'))).then(browser=>browser,()=>null);
 
 describe.skipIf(chrome===null)('도구·스킬 app in a real browser',()=>{
  let server:ViteDevServer,browser:Browser,base:string,dir:string,store:PrivateStore,workshop:SkillWorkshop,mcp:McpServerService,app:FastifyInstance;
@@ -35,7 +37,7 @@ describe.skipIf(chrome===null)('도구·스킬 app in a real browser',()=>{
   workshop=new SkillWorkshop({db:{} as never,store,agent:{} as never});await workshop.start();
   mcp=new McpServerService(store);await mcp.start();
   const settings=new AgentToolSettings(store);await settings.start();
-  const agent={toolCatalog:()=>[{name:'exec',description:'Run a bash command. More.',roles:['main','coding','task'] as never},{name:'ask_user',description:'Ask the owner.',roles:['main'] as never},{name:'web_fetch',description:'Fetch a page.',roles:['main','task'] as never}]};
+  const agent={toolCatalog:()=>[{name:'exec',description:'Run a bash command. More.',roles:['main','coding','task'] as never},{name:'ask_user',description:'Ask the owner.',roles:['main'] as never},{name:'web_fetch',description:'Fetch a page.',roles:['main','task'] as never},{name:'apply_patch',description:'Apply a multi-file patch.',roles:['main','coding','task'] as never}]};
   const owner={kind:'owner',id:'owner',permissions:['*'],prefixes:[]} as never;
   const auth={ownerPrincipal:async()=>owner,requireOwnerMutation:async(headers:Headers)=>{if(headers.get('x-agent-os-csrf')!==CSRF)throw new AppError('forbidden','csrf',403);return owner;}} as never;
   app=Fastify();
@@ -47,6 +49,7 @@ describe.skipIf(chrome===null)('도구·스킬 app in a real browser',()=>{
   registerSkillWorkshopRoutes(app,{workshop,auth});
   registerSkillRoutes(app,{workshop,auth,protectedRoots:[join(dir,'private')]});
   registerAgentToolRoutes(app,{auth,agent,settings,mcp});
+  registerToolProfileRoutes(app,{auth,state:toolRulesFor(store),names:()=>agent.toolCatalog().map(tool=>tool.name)});
   registerMcpServerRoutes(app,{service:mcp,auth});
   app.get('/api/me',async()=>({id:'owner'}));
   await app.ready();
@@ -123,6 +126,18 @@ describe.skipIf(chrome===null)('도구·스킬 app in a real browser',()=>{
   expect(await page.getByRole('switch',{name:'ask_user 사용'}).count()).toBe(0);
   await page.getByText('항상 켜짐').waitFor();
   expect(JSON.parse((await app.inject({method:'GET',url:'/api/tools'})).body).disabled).toEqual(['exec']);
+  // OpenClaw parity: apply_patch starts off by default (with the reason and its OpenClaw group shown); its switch adds it to agent.toolsAllow.
+  await page.getByText('기본 꺼짐 (OpenClaw 호환 도구)').waitFor();
+  expect(await page.getByRole('switch',{name:'apply_patch 사용'}).isChecked()).toBe(false);
+  await page.getByText('OpenClaw: bash',{exact:false}).waitFor();
+  await page.getByRole('switch',{name:'apply_patch 사용'}).check();
+  await page.getByText('apply_patch을(를) 켰습니다.',{exact:false}).waitFor();
+  expect(JSON.parse((await app.inject({method:'GET',url:'/api/tools/profile'})).body)).toMatchObject({profile:'agentos',allow:['apply_patch']});
+  // The profile panel: choosing a profile saves it.
+  await page.getByText('도구 프로필 (OpenClaw 호환)',{exact:false}).click();
+  await page.getByLabel('프로필').selectOption('coding');
+  await page.getByText('도구 프로필을 coding (코딩)(으)로 바꿨습니다.',{exact:false}).waitFor();
+  expect(JSON.parse((await app.inject({method:'GET',url:'/api/tools/profile'})).body).profile).toBe('coding');
  },60_000);
 
  it('fits a narrow window on every tab',async()=>{

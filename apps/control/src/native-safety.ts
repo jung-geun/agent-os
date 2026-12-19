@@ -61,6 +61,12 @@ export function taintRiskOf(tool:string,args:unknown,context:{root:string;readSe
  if(tool==='exec')return {risk:'exec',summary:short(input.command)};
  if(tool==='terminal')return readOnlyActions.has(action(args)??'')?{risk:'none'}:{risk:'exec',summary:short(input.input??input.command??input.action)};
  if(tool==='write_file'||tool==='edit_file')return {risk:'write',summary:short(input.path),outsideWorkspace:pathInWorkspace(context.root,input.path)!==true};
+ // OpenClaw parity tools (native-tools-openclaw/): a patch writes files, a snippet runs code, a message or another conversation's run goes out.
+ if(tool==='apply_patch')return {risk:'write',summary:short((typeof input.input==='string'?input.input:'').split('\n').filter(line=>/^\*\*\* (Add|Update|Delete) File: |^\+\+\+ /.test(line)).join(', ')),outsideWorkspace:false};
+ if(tool==='code_execution')return {risk:'exec',summary:short(String(input.language??'')+': '+String(input.code??''))};
+ if(tool==='message')return {risk:'network',summary:short(String(input.target??'')+': '+String(input.text??''))};
+ if(tool==='sessions_send')return {risk:'admin',summary:short(String(input.sessionId??input.newTitle??'')+': '+String(input.message??''))};
+ if(tool==='image_generate'||tool==='tts')return context.readSecret?{risk:'network',summary:tool}:{risk:'none'};
  if(tool==='agentos_settings')return action(args)==='set'?{risk:'admin',summary:short(input.key)+' = '+short(input.value,80)}:{risk:'none'};
  if(tool==='remote_vm'||tool==='remote_agent')return readOnlyActions.has(action(args)??'')?{risk:'none'}:{risk:'admin',summary:tool+' '+(action(args)??'')};
  if(tool==='automation_save'||tool==='agentos_upgrade')return {risk:'admin',summary:tool+(action(args)?' '+action(args):'')};

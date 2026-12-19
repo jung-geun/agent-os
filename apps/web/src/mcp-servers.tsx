@@ -4,6 +4,7 @@ import {McpServerList,McpServerView,McpTestResult,McpToolPolicy,mcpLimits,mcpSta
 import {api} from './api.ts';
 import {McpApprovalCards} from './mcp-approvals.tsx';
 import {McpImports,McpOAuthControls,McpProjectFiles} from './mcp-extras.tsx';
+import {McpConnectorsPanel} from './mcp-connectors.tsx';
 import './mcp-servers.css';
 import {errorText,splitList} from './format.ts';
 
@@ -131,7 +132,8 @@ function TestResult({result,server,onSaved}:{result:McpTestResult;server:McpServ
 function ServerCard({server,onEdit,onNotice}:{server:McpServerView;onEdit:()=>void;onNotice:(text:string)=>void}){
  const client=useQueryClient(),titleId=useId();
  const [tested,setTested]=useState<McpTestResult|null>(null),[confirming,setConfirming]=useState(false);
- const refresh=()=>client.invalidateQueries({queryKey:mcpServersKey});
+ // The connector cards (mcp-connectors.tsx) show these servers' state too.
+ const refresh=()=>Promise.all([client.invalidateQueries({queryKey:mcpServersKey}),client.invalidateQueries({queryKey:['mcp-connectors']})]);
  const toggle=useMutation({retry:false,mutationFn:async(enabled:boolean)=>McpServerView.parse(await api('/api/mcp-servers/'+server.id,{enabled},'PATCH')),onSuccess:refresh});
  const test=useMutation({retry:false,mutationFn:async()=>McpTestResult.parse(await api('/api/mcp-servers/'+server.id+'/test',{})),onSuccess:async result=>{setTested(result);await refresh();}});
  const remove=useMutation({retry:false,mutationFn:async()=>api('/api/mcp-servers/'+server.id,undefined,'DELETE'),onSuccess:async()=>{onNotice(server.name+' 서버를 삭제했습니다.');await refresh();}});
@@ -182,6 +184,7 @@ export function McpServersSettings(){
   <h2 id="mcp-servers-heading">MCP 서버</h2>
   <p>연결한 MCP 서버의 도구를 AgentOS 에이전트가 <code>mcp__서버__도구</code> 이름으로 씁니다. 로컬 명령 서버는 처음 쓸 때 시작하고 10분 동안 쓰지 않으면 멈춥니다. 서버가 응답하지 않아도 에이전트 실행은 계속되며, 도구 결과는 신뢰하지 않는 데이터로 다룹니다.</p>
   {notice&&<p className="mcp-notice" role="status">{notice}</p>}
+  <McpConnectorsPanel onNotice={setNotice}/>
   <McpApprovalCards quiet showRecent/>
   <McpProjectFiles/>
   {servers.isPending?<p role="status">MCP 서버 목록을 확인하는 중…</p>:servers.error?<p className="mcp-notice is-error" role="alert">MCP 서버 목록을 읽지 못했습니다. {errorText(servers.error)}</p>:<>

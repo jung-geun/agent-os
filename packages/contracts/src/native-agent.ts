@@ -216,7 +216,7 @@ export type NativeRun=z.infer<typeof NativeRun>;
 export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged','run.queue_changed','run.goal','run.mode','run.advice','run.repaired']);
 /**
  * `run.question`: a question asked with ask_user (waiting in the call, or wait:false while the run goes on) or a confirmation card changed state: payload `askId`, `state` ("asked" with
- * `toolCallId` and `ask`; "answered" with `delivered` "run" (put into the working run) or "next" (started the next run); "refused"
+ * `toolCallId` and `ask`; "answered" with `delivered` "run" (put into the working run) or "next" (started the next run), and `via` "chat" when a typed chat message answered it instead of its card (native-chat-answer.ts; optional, absent in older records); "refused"
  * when someone who may not answer it sent the answer). `run.job`: a background tool call (background:true) changed state: payload
  * `jobId`, `tool`, `label`, `toolCallId`, `state` (running, succeeded, failed, cancelled), `durationMs` once it ended; `handedOff`
  * when it is a foreground command that moved to the background because a user message arrived (native-async.ts Attention).

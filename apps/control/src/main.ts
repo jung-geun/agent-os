@@ -151,6 +151,9 @@ import {ControlGeneration,EffectorFence,effectorsPreparingMessage,generationFrom
 import {AgentOSStatus,AgentOSVersionTracker,drainNote,readUpdateState} from './agentos-status.ts';
 import {installAgentOSStatus} from './agentos-status-tool.ts';
 import {publish as publishAutomationEvent} from './automation-events.ts';
+import {installToolRules} from './native-tools-openclaw/policy.ts';
+import {installOpenClawRunTools} from './native-tools-openclaw/run-tools.ts';
+import {reportRoutes} from './report-routes.ts';
 export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;/** Generation mode only (AGENTOS_GENERATION_ID): this Control's generation; it listens on generation.identity.port. */generation?:ControlGeneration;close():Promise<void> }
 export async function createControl(config:AppConfig,options:{webRoot?:string}={}):Promise<Control>{
  requireSupportedNodeRuntime();
@@ -423,6 +426,13 @@ registerSkillRoutes(app,{workshop:skillWorkshop,auth:ownerAuth,protectedRoots:[a
 // OpenClaw · Hermes settings migration (agent-migration.ts): owner-only scan/apply through the services above; source folders are only read.
 registerAgentMigrationRoutes(app,{migration:new AgentMigrationService({store:hostPrivate,protectedRoots:[await realpath(config.privateDir)],home:homedir(),models,discord,telegram,slack,automations,skills:skillWorkshop,get vault(){return agentVaultHandles()?.vault;},mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}}),auth:ownerAuth});
 const agentToolSettings=await installAgentTools(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Agent tool settings reported a problem')});
+// OpenClaw's built-in tools as AgentOS tools (native-tools-openclaw/): the tool profile and allow/deny rules (agent.toolProfile, agent.toolsAllow,
+// agent.toolsDeny, GET/PUT /api/tools/profile) and the run tools added for parity (message, sessions_*, progress_card, theme, secrets, tts, image_generate), off until allowed.
+const openClawRules=await installToolRules(nativeAgent,{app,auth:ownerAuth,store:hostPrivate});
+installOpenClawRunTools(nativeAgent,{store:hostPrivate,rules:openClawRules,workspaceRoot:agentWorkspace,reports:reportRoutes({discord,telegram,slack}),
+ sessions:{list:async()=>(await nativeAgent.listSessions()).items,get:id=>nativeAgent.getSession(id),create:async title=>nativeAgent.createSession({title}),submit:(id,input,requester)=>nativeAgent.submit(id,input,requester),completion:(runId,signal)=>nativeAgent.completion(runId,signal),
+  turns:async(id,limit)=>(await db.sql`SELECT prompt,final_text,state,created_at FROM native_runs WHERE session_id=${id} AND parent_run_id IS NULL ORDER BY created_at DESC,rowid DESC LIMIT ${limit}`).map(row=>({prompt:String(row.prompt??''),answer:typeof row.final_text==='string'?row.final_text:null,state:String(row.state),at:String(row.created_at)}))},
+ placeholder:(sessionId,value)=>nativeAgent.secretPlaceholder(sessionId,value),voice:nativeVoice,openaiKey:()=>nativeVoice.options.keys.openai()});
 // The installation owner's local terminal client (`agentos` CLI/TUI): loopback-only routes behind a private-dir token (cli-routes.ts).
 everywhere.useTools(agentToolSettings,()=>new Set(nativeAgent.toolCatalog().map(tool=>tool.name)));
 // External agents through MCP (mcp-agent.ts, docs/mcp-server.md): owner-issued client tokens (private/mcp-clients.json); the endpoint

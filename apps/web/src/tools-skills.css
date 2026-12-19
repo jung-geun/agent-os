@@ -44,3 +44,10 @@
 .tool-source-builtin{background:#f1f3f5;background:light-dark(#f1f3f5,#21252a);color:#3d4955;color:light-dark(#3d4955,#bcc2c9)}
 .tool-source-skill{background:#e1eee1;background:light-dark(#e1eee1,#1e2e1f);color:#205332;color:light-dark(#205332,#9ed0ab);border-color:#9cbea2;border-color:light-dark(#9cbea2,#3b5340)}
 .tool-source-mcp{background:#efe9f8;background:light-dark(#efe9f8,#2c2436);color:#52337f;color:light-dark(#52337f,#ccb3fd);border-color:#c5b4de;border-color:light-dark(#c5b4de,#4d415e)}
+/* 도구 프로필 (OpenClaw 호환, native-tools-openclaw/policy.ts) */
+.tools-profile{border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:10px 14px;margin:0 0 14px;min-width:0}
+.tools-profile summary{cursor:pointer;font-weight:600;min-height:32px;display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.tools-profile p{max-width:90ch}
+.tools-profile-lists{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));align-items:end}
+.tools-profile-lists label{display:grid;gap:4px;font-weight:600;min-width:0}
+.tool-openclaw,.tool-hidden-reason{display:block;font-weight:400;white-space:normal}

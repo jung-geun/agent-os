@@ -67,7 +67,14 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  exec:'exec',terminal:'exec',
  browser:'network',mcp_resources:'network',
  agentos_settings:'admin',agentos_upgrade:'admin',remote_agent:'admin',remote_vm:'admin',automation_save:'admin',
+ // OpenClaw parity (native-tools-openclaw/, off until the owner turns them on). Who may use the owner-data ones: ownerTools below.
+ apply_patch:'write',view_image:'read',code_execution:'exec',progress_card:'read',theme:'write-own',secrets:'write-own',
+ sessions_list:'read',sessions_history:'read',sessions_send:'admin',message:'network',tts:'network',image_generate:'network',
 };
+/** The owner's own data or channels (other conversations, the console theme, secrets, messages out): owner and managers only. */
+const ownerTools=new Set(['sessions_list','sessions_history','sessions_send','theme','secrets','message']);
+/** Paid provider calls: not for members and guests. */
+const paidTools=new Set(['tts','image_generate']);
 const subAgentTools=new Set(['spawn_agent','resume_agent','cancel_agent','wait_agent','list_agents','worktree']);
 const memoryTools=new Set(['memory_search','session_search','chat_history','vault_read','memory_remember']);
 const memoryWriteTools=new Set(['memory_remember']);
@@ -119,6 +126,8 @@ export function allowTool(policy:RolePolicy,role:RunRole,tool:string,ctx:ToolCon
   return deny('"'+tool+'" 도구는 분류되지 않아 '+who+'에서는 쓸 수 없습니다.');
  }
  const call=(ctx.phase??'call')==='call';
+ if(ownerTools.has(tool)&&role!=='owner'&&role!=='manager')return deny('"'+tool+'" 도구는 소유자의 대화·채널·비밀값을 다뤄 '+who+'에서 쓸 수 없습니다.');
+ if(paidTools.has(tool)&&role!=='owner'&&role!=='manager'&&role!=='system')return deny('"'+tool+'" 도구는 비용이 드는 공급자 호출이라 '+who+'에서 쓸 수 없습니다.');
  // Per-capability flags come first: an extraAllow entry never lifts them.
  if(subAgentTools.has(tool)&&!policy.subAgents)return deny('하위 에이전트는 '+who+'에서 쓸 수 없습니다.');
  if(tool==='remote_agent'&&!policy.remote)return deny('원격 에이전트는 '+who+'에서 쓸 수 없습니다.');

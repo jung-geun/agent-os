@@ -413,6 +413,13 @@ export function judgeCall(rules:readonly ToolRule[],call:RuleCall,options:{readO
   }
   return {effect:'allow',rules:used,readOnly};
  }
+ // code_execution (native-tools-openclaw/fs-tools.ts) runs code the shell parser cannot read: an exec deny rule whose command appears in
+ // it at a command boundary refuses it as well.
+ if(call.tool==='code_execution'){
+  const code=typeof call.args.code==='string'?call.args.code:'';
+  const hits=deny.filter(rule=>ruleCovers(rule,'exec')&&rawCommandHas(code,rule.pattern));
+  if(hits.length)return {effect:'deny',rules:hits};
+ }
  const denied=deny.filter(rule=>matchesCall(rule,call));
  if(denied.length)return {effect:'deny',rules:denied};
  if(neverAllowedByRule(call.tool))return {effect:'none'};

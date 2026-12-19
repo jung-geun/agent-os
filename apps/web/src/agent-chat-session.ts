@@ -3,11 +3,22 @@ import type {NativeSession} from '@agent-os/contracts/native-agent';
 import {api} from './api.ts';
 import {consoleHistoryReducer,ConsoleEvent,parseSessionDetail,unreadRunsKey} from './task-console-model.ts';
 import {messageOf} from './agent-chat-settings.tsx';
+import {parseColorSchemePreference,setColorSchemePreference,type ColorSchemePreference} from './color-scheme.ts';
 
 /** The session with the title a `session.titled` event of its own conversation carries; any other event leaves it as it is. */
 export function withTitle(session:NativeSession|null,event:ConsoleEvent):NativeSession|null{
  return session&&event.type==='session.titled'&&event.sessionId===session.id&&event.payload.title!==session.title?{...session,title:event.payload.title}:session;
 }
+
+/** A theme tool result seen live (apps/control/src/native-tools-openclaw/run-tools.ts themeResultLine): this browser's console theme follows it. */
+export function themeFromEvent(event:ConsoleEvent):ColorSchemePreference|null{
+ if(event.type!=='tool.result')return null;
+ const payload=event.payload as {name?:unknown;isError?:unknown;summary?:unknown};
+ if(payload.name!=='theme'||payload.isError===true||typeof payload.summary!=='string')return null;
+ const mode=/^Console theme: (light|dark|system)\./.exec(payload.summary)?.[1];
+ return mode?parseColorSchemePreference(mode):null;
+}
+function applyThemeResult(event:ConsoleEvent){const mode=themeFromEvent(event);if(mode)setColorSchemePreference(mode);}
 
 export const liveLabels={off:'세션 없음',connecting:'연결 중',live:'실시간',lost:'연결 끊김'} as const;
 /** How long a lost stream waits before it connects again by itself: 2 s, then longer, at most 30 s (the reader can still press 다시 연결). */
@@ -50,6 +61,8 @@ export function useNativeSession(sessionId:string|null,onEvent:(event:ConsoleEve
      // The header shows the new title at once; the sidebar follows when its list is read again.
      setSession(current=>withTitle(current,parsed.data));
      handler.current(parsed.data);
+     // The theme tool (OpenClaw parity): a live result switches this browser's console theme, like 설정 › 외형 › 테마.
+     applyThemeResult(parsed.data);
     }catch{/* An unreadable frame is skipped; the next snapshot restores anything it carried. */}
    });
    source.onerror=()=>{

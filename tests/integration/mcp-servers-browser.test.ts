@@ -1,4 +1,4 @@
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {chmod,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -10,6 +10,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {AppError} from '@agent-os/contracts';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {McpServerService,registerMcpServerRoutes} from '../../apps/control/src/mcp-servers.ts';
+import {McpConnectors,registerMcpConnectorRoutes} from '../../apps/control/src/mcp-connectors.ts';
 
 /*
  * 설정 → MCP 서버 in a real browser against the real routes (mcp-servers.ts, answered in-process) and a real stdio MCP server
@@ -20,6 +21,8 @@ const root=fileURLToPath(new URL('../..',import.meta.url));
 const fixtureServer=fileURLToPath(new URL('./mcp-fixture-server.mjs',import.meta.url));
 const SECRET='sk-browser-secret-value-9876';
 const CSRF='csrf-mcp-browser';
+const GOG_ACCOUNT='fake.owner@example.invalid';
+const GOOGLE_SECRET='fake-browser-google-secret-31f0';
 const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
 
 describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
@@ -38,7 +41,16 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
    if(error instanceof ZodError)return reply.code(422).send({error:{code:'invalid_input',message:error.issues.map(issue=>issue.message).join(' ')}});
    return reply.code(500).send({error:{code:'internal',message:String(error)}});
   });
-  registerMcpServerRoutes(app,{service,auth:{ownerPrincipal:async()=>owner,requireOwnerMutation:async headers=>{if(headers.get('x-agent-os-csrf')!==CSRF)throw new AppError('forbidden','csrf',403);return owner;}}});
+  const ownerAuth={ownerPrincipal:async()=>owner,requireOwnerMutation:async(headers:Headers)=>{if(headers.get('x-agent-os-csrf')!==CSRF)throw new AppError('forbidden','csrf',403);return owner;}};
+  registerMcpServerRoutes(app,{service,auth:ownerAuth});
+  // The connector catalog with a fake gog: one account, and `gog mcp` runs the fixture MCP server (fake values only).
+  const gog=join(dir,'gog');
+  await writeFile(gog,['#!/bin/sh','case "$1" in',' --version) echo "v0.47.1-fake";;',` auth) echo '{"accounts":[{"email":"${GOG_ACCOUNT}","services":["calendar","gmail"],"auth":"oauth"}]}';;`,
+   ' mcp) for a in "$@"; do case "$a" in --help) echo "Usage: gog mcp"; exit 0;; --list-tools) echo \'{"tools":[{"name":"calendar_events","service":"calendar","risk":"read","description":"List events."}]}\'; exit 0;; esac; done',
+   `  exec "${process.execPath}" "${fixtureServer}";;`,' *) exit 2;;','esac',''].join('\n'));
+  await chmod(gog,0o755);
+  const connectors=new McpConnectors(store,service,{platform:'darwin',commands:{gog,npx:'/fake/bin/npx',gcloud:null}});await connectors.start();
+  registerMcpConnectorRoutes(app,{connectors,auth:ownerAuth});
   await app.ready();
   server=await createServer({root,configFile:false,logLevel:'silent',appType:'custom',server:{host:'127.0.0.1',port:0,hmr:false},
    plugins:[{name:'mcp-page',configureServer(vite){vite.middlewares.use(async(request,response,next)=>{
@@ -145,6 +157,49 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   expect(bodies.length).toBeGreaterThan(5);
   for(const body of bodies)expect(body).not.toContain(SECRET);
   expect(await page.content()).not.toContain(SECRET);
+ },60000);
+
+ it('connects gog from the catalog: account from the check, read-only by default, then a connection test',async()=>{
+  const page=await open(1000);
+  const gogCard=page.locator('.mcp-connector',{has:page.getByRole('heading',{name:'gog (Google Workspace)',exact:true})});
+  expect(await gogCard.locator('.mcp-connector-state').innerText()).toBe('연결 안 함');
+  await gogCard.getByRole('button',{name:'연결'}).click();
+  const setup=page.locator('.mcp-connector-setup');
+  // The check runs on its own and fills the account list.
+  await setup.locator('.mcp-requirements').waitFor({timeout:20000});
+  await setup.getByLabel('gog 계정').selectOption(GOG_ACCOUNT);
+  await setup.getByRole('checkbox',{name:'Gmail',exact:true}).uncheck();
+  expect(await setup.getByRole('checkbox',{name:'쓰기 도구도 허용'}).isChecked()).toBe(false);
+  await setup.getByRole('button',{name:'필요 조건 확인'}).click();
+  await expect.poll(()=>setup.locator('.mcp-preview summary').innerText().catch(()=>'')).toContain('노출될 도구 미리 보기 (1개)');
+  expect(await setup.locator('.mcp-preview code').first().innerText()).not.toContain('gmail');
+  await setup.getByRole('button',{name:'저장',exact:true}).click();
+  await page.getByText('gog 서버를 추가했습니다.').waitFor();
+  const stored=service.configured().find(item=>item.name==='gog')!;
+  expect(stored).toMatchObject({transport:'stdio',requireApproval:true,args:['mcp','--account',GOG_ACCOUNT,'--no-input','--wrap-untrusted','--allow-tool=calendar,drive,docs,sheets','--readonly','--gmail-no-send']});
+  await setup.getByRole('button',{name:'연결 시험'}).click();
+  await setup.locator('.mcp-test').waitFor({timeout:20000});
+  expect(await setup.locator('.mcp-test').innerText()).toContain('연결 성공 · fixture-mcp 1.2.3');
+  // No annotations on the fixture's tools: every tool waits for approval.
+  expect(Object.values(service.configured().find(item=>item.name==='gog')!.toolPolicies).every(policy=>policy==='approval')).toBe(true);
+  await expect.poll(()=>gogCard.locator('.mcp-connector-state').innerText()).toBe('연결됨');
+  // It is an ordinary server in the list below; removing it there also clears the card.
+  await card(page,'gog').waitFor();
+  await page.getByRole('button',{name:'닫기',exact:true}).click();
+  await card(page,'gog').getByRole('button',{name:'삭제',exact:true}).click();
+  await card(page,'gog').getByRole('button',{name:'삭제 확인'}).click();
+  await page.getByText('gog 서버를 삭제했습니다.').waitFor();
+  await expect.poll(()=>gogCard.locator('.mcp-connector-state').innerText(),{timeout:5000}).toBe('연결 안 함');
+
+  // The Google OAuth client: the redirect URI to copy, the secret sent once and never shown.
+  await page.locator('.mcp-google').getByRole('button',{name:'설정'}).click();
+  expect(await page.getByLabel('리디렉션 URI').inputValue()).toBe(base+'/api/mcp/oauth/callback');
+  await page.getByLabel('클라이언트 ID').fill('fake-browser-client.apps.googleusercontent.com');
+  await page.getByLabel('클라이언트 보안 비밀번호').fill(GOOGLE_SECRET);
+  await page.locator('.mcp-google').getByRole('button',{name:'저장',exact:true}).click();
+  await expect.poll(()=>page.locator('.mcp-google .mcp-connector-state').innerText()).toBe('설정됨');
+  for(const body of bodies)expect(body).not.toContain(GOOGLE_SECRET);
+  expect(await page.content()).not.toContain(GOOGLE_SECRET);
  },60000);
 
  it('fits a 420px window with readable colours',async()=>{

@@ -6,6 +6,7 @@ import type {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {appendEvent} from '@agent-os/db';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {askUserText,askWaitLimits,askWaitSettingRows,readAskWaitMinutes,waitsInRun} from '../../apps/control/src/native-ask.ts';
+import {chatAnswersFile} from '../../apps/control/src/native-chat-answer.ts';
 import {confirmAnswer,confirmQuestion} from '../../apps/control/src/native-safety.ts';
 import {safety} from '../../apps/control/src/safety-runtime.ts';
 import {installAgentOSSettings} from '../../apps/control/src/agentos-settings-tool.ts';
@@ -144,9 +145,11 @@ describe('ask_user waits in the run',()=>{
   expect(toolResults(model.requests[1]!).some(item=>item.name==='list_dir')).toBe(true);
  });
 
- it('a user message that is no answer ends the wait at once; the question stays open and the message is read next',async()=>{
+ it('a user message that is no answer ends the wait at once; the question stays open and the message is read next (agent.chatAnswersQuestions off)',async()=>{
   const model=scriptedModel((request,call):Turn=>call===0?{tools:[{name:'ask_user',args:{question:'어느 서버?',kind:'text'}}]}:{text:'결과: '+toolResults(request).at(-1)!.text+' / 마지막 메시지: '+userTexts(request).at(-1)});
   const service=await make(model),session=await service.createSession({});
+  // A plain message is no answer with agent.chatAnswersQuestions off (on, it answers the question: native-chat-answer.test.ts).
+  await f.store.set(chatAnswersFile,JSON.stringify({enabled:false}));
   const accepted=await send(service,session.id,'물어보고 해');
   await until(()=>service.questions.open(session.id).length===1,'the question');
   expect((await send(service,session.id,'질문은 됐고 다른 거 먼저')).steered).toBe(true);

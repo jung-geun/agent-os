@@ -266,9 +266,10 @@ function cardBadge(verdict:CardVerdict):string{return verdict.tone==='allow'?'�
 const promptTitle=(view:RunView)=>subAgentTitle(null,view.run.prompt);
 /** Sends the answer to a question asked without waiting; `answered` are the steps answered from this window (until the server says so). */
 export interface LiveAnswers {send:(stepId:string,text:string)=>void;answered:ReadonlySet<string>;sending:boolean;error:string;uncertain:boolean}
-function liveAskStatus(ask:AsyncAskView,terminal:boolean,sent:boolean):string{
+export function liveAskStatus(ask:AsyncAskView,terminal:boolean,sent:boolean):string{
  // Who chose what (any surface: here, another window, Discord, Telegram, Slack, the CLI), and where it went.
  // A confirmation card says what became of its call (▶ 실행됨, ⏹ 거절됨, ⏹ 중단됨), as the chat channels' cards do.
+ if(ask.state==='answered'&&ask.via==='chat')return '💬 채팅으로 답함'+(ask.answer?': '+ask.answer:'')+' · '+(ask.by??'소유자')+(ask.delivered==='next'?' · 다음 작업으로 이어짐':' · 작업에 전달됨');
  if(ask.state==='answered')return (ask.answer?'✅ '+(ask.by??'소유자')+': '+ask.answer:'✅ 답변함')+(ask.delivered==='next'?' · 다음 작업으로 이어짐':' · '+(ask.question?answeredCardTail(ask.question,ask.answer??''):'작업에 전달됨'));
  if(ask.state==='closed')return ask.note??'⏹ 작업이 끝나 더 이상 필요 없음';
  if(sent)return '답변을 보냈습니다 · 작업에 전달하는 중…';

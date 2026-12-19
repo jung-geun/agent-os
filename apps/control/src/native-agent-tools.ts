@@ -18,6 +18,7 @@ import {pdfLimits,pdfReport,readPdf} from './native-pdf.ts';
 import {batchText,imageHash,maxBatchActions,observeScreen,runActionBatch,speedProfile} from './computer-batch.ts';
 import {containerLauncher,execSandboxHint,execSandboxSentence,resolveExecIsolation,resolveExecSandboxHelper} from './native-exec-sandbox.ts';
 import {pathInside as inside} from './path-inside.ts';
+import {openClawWorkspaceTools} from './native-tools-openclaw/fs-tools.ts';
 
 export interface NativeToolContext {
  scope:NativeEnvironment['scope'];
@@ -294,6 +295,8 @@ export function workspaceTools(context:NativeToolContext):AgentTool[]{
    signal?.throwIfAborted();
    return text(pdfReport(result),{path,pages:result.pages,engine:result.engine,from:result.read[0]?.page??null,to:result.read.at(-1)?.page??null,truncated:result.truncated,nextPage:result.nextPage});
   }),
+  // apply_patch, view_image, code_execution (OpenClaw parity; off until the owner turns them on, native-tools-openclaw/policy.ts).
+  ...openClawWorkspaceTools(context,{resolve:path=>resolveNativePath(context,path),lock:withFileLock,write:writeAtomic,exec:(input,signal)=>execCommand(context,input,signal)}),
  ];
 }
 

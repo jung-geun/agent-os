@@ -25,6 +25,7 @@ import {LoopGuard} from './native-loop-guard.ts';
 import {compactToolResult,readToolOutputLimitKb,toolOutputLimits} from './native-tool-output.ts';
 import {webToolSet,type WebToolDeps} from './native-web-tools.ts';
 import {basePrompt,OptionalTools,isOptional,memoryGuide,readEagerTools,slimTool,startsLoaded} from './native-prompt.ts';
+import {openClawNewTools} from './native-tools-openclaw/catalog.ts';
 import {pruneScreenImages} from './computer-batch.ts';
 import {browserTool,detectExecIsolation,memoryTools,resolveNativePath,toolOutputSaver,workspaceTools,type NativeToolContext} from './native-agent-tools.ts';
 import {publish as publishAutomationEvent} from './automation-events.ts';
@@ -91,6 +92,7 @@ import {readPresets,readModelRoles} from './native-model-roles.ts';
 import {NativeGoals,type AuxCandidate,type AuxReply} from './native-goals.ts';
 import {lightCandidates} from './light-model.ts';
 import {AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,confirmCardLine,heldBeforeCardNote,heldCallNote,interruptedNote,isConfirmCard,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
+import {chatAnswerable,chatAnsweredTail,chatAnswerNote,chatNextNote,chatRefusedNote,chatSender,chatTarget,readChatAnswersQuestions,type AnswerTarget} from './native-chat-answer.ts';
 import {checkpointAnswers,checkpointChoice,checkpointNote,raiseAnswer} from './native-checkpoint.ts';
 import {defaultConfig,effortFile,effortLine,effortView,readStoredConfig,storedConfig} from './native-agent-config.ts';
 import {questionText} from './native-question-text.ts';
@@ -495,6 +497,8 @@ export class NativeAgentService implements NativeChannelGateway {
  private memoryNow(){const memory=this.options.memory;return memory&&memory.available!==false?memory:undefined;}
  /** Tool names the owner switched off (agent-tools.ts): left out of every new run, main and sub-agents, MCP tools included. */
  disabledTools:()=>ReadonlySet<string>=()=>new Set();
+ /** Tools left out without a note: the tool profile, agent.toolsAllow/agent.toolsDeny and the OpenClaw tools that start off (native-tools-openclaw/policy.ts). */
+ toolHidden:(name:string)=>boolean=name=>openClawNewTools.includes(name);
  /** Whether a Discord user is a manager right now (DiscordChannelService.isManager); without it nobody from a channel is. */
  discordManager:(userId:string)=>boolean=()=>false;
  /** Whether a Telegram or Slack user is a manager right now (TelegramChannelService/SlackChannelService.isManager). */
@@ -997,7 +1001,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const standIn={id:randomUUID(),sessionId:sessionId??randomUUID(),parentId:null,role,children:new Set<string>()} as unknown as ActiveRun;
   // As a run gets them: the tools that take background:true with it, and the jobs tool (native-async.ts).
   const jobs=new BackgroundJobs({signal:new AbortController().signal,deliver:()=>false,changed:()=>undefined});
-  const on=(tools:AgentTool[])=>(off.size?tools.filter(tool=>!off.has(tool.name)):tools).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool):tool);
+  const on=(tools:AgentTool[])=>tools.filter(tool=>!off.has(tool.name)&&(keepDisabled||!this.toolHidden(tool.name))).map(tool=>backgroundTools.has(tool.name)?jobs.wrap(tool):tool);
   return {
    builtin:on([...workspaceTools(context),this.todoTool(()=>undefined),...this.options.browser&&role!=='coding'?[browserTool(context)]:[],...role==='main'?[...this.childTools(standIn),...planMode?[this.exitPlanModeTool(standIn,askWaitLimits.defaultMinutes)]:[],this.askTool(standIn,askWaitLimits.defaultMinutes),this.askWaitTool(standIn)]:[],jobs.tool()]),
    memory:on(memory?memoryTools(memory):[]),
@@ -1307,6 +1311,9 @@ export class NativeAgentService implements NativeChannelGateway {
   const prefixed=held?null:parseQueuePrefix(message);
   if(prefixed?.mode&&prefixed.text.trim()){message=prefixed.text.trim();chosen=prefixed.mode;}
   const mode:NativeQueueMode=chosen??'steer';
+  // A typed message may answer the conversation's open question by itself (native-chat-answer.ts): judged on what was typed, before a
+  // command expands it. Held words, "끝난 뒤 보내기" (followUp) and pictures alone never do.
+  const chat=!held&&mode!=='followUp'&&chatAnswerable(message,pictures.length);
   // The owner chose at a checkpoint to raise the stretch for good: kept for every later run. It is a setting for every run, so only a manager's answer changes it.
   const raise=raiseAnswer.exec(checkpointChoice(message)),manager=wasManager(requester);
   if(raise&&manager){this.turnSettings={...this.turnSettings,turns:Math.min(turnCheckpoints.maxTurns,Math.max(10,Number(raise[1]))),checkpoints:[]};await this.saveTurnSettings();}
@@ -1353,7 +1360,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // A held run is never words steered into another run: that run would act on them unheld.
   // Generation mode: the conversation's run may work in another generation (an update in progress); the message is steered there.
   // "끝난 뒤 보내기" (followUp) skips both and waits as a run of its own; only the answer to a question a call waits for still goes in.
-  const steered=held?null:await this.steer(sessionId,message,key,hash,pictures,sender,origin,who??null,mode)??(mode==='followUp'&&!this.questions.match(sessionId,message)?null:await this.forwardSteer(sessionId,message,key,pictures,sender,origin,who??null));
+  const steered=held?null:await this.steer(sessionId,message,key,hash,pictures,sender,origin,who??null,mode,chat)??(mode==='followUp'&&!this.questions.match(sessionId,message)?null:await this.forwardSteer(sessionId,message,key,pictures,sender,origin,who??null));
   if(steered){if(!steered.created)await discard();return steered.accepted;}
   const queuedOwner=await this.queuedOwner();
   const accepted=await this.db.tx(async sql=>{
@@ -1392,12 +1399,12 @@ export class NativeAgentService implements NativeChannelGateway {
    if(!accepted.created){await discard();return NativeAccepted.parse({runId:accepted.runId,state:accepted.state,position:0,merged:true});}
    // Journaled like a steered message (the conversation shows it, a repeated key finds it); its pictures were bound to the run in mergeQueued.
    await this.emit({id:accepted.runId,sessionId,parentId:null,role:'main'},'run.merged',{text:message,key,hash,previousHash:accepted.previousHash,...pictures.length?{attachments:pictures}:{},...sender?{sender}:{},...origin?{origin}:{},...who?{requester:who}:{}});
-   const answer=await this.takeAnswer(sessionId,message,who??null,null,sender);
+   const answer=await this.takeAnswer(sessionId,message,who??null,null,sender,chat);
    if(answer.note)this.answerNotes.set(accepted.runId,(this.answerNotes.get(accepted.runId)??'')+answer.note);
    return NativeAccepted.parse({runId:accepted.runId,state:accepted.state,position:accepted.position,merged:true});
   }
   // A message that answers an open question starts the next run with a note saying which question it answers.
-  if(accepted.created){const answer=await this.takeAnswer(sessionId,message,who??null,null,sender);const note=(answer.note??'')+(held?heldRunNote:'');if(note)this.answerNotes.set(accepted.runId,note);}
+  if(accepted.created){const answer=await this.takeAnswer(sessionId,message,who??null,null,sender,chat);const note=(answer.note??'')+(held?heldRunNote:'');if(note)this.answerNotes.set(accepted.runId,note);}
   // The pictures are bound before the run can start, so it never starts without them; a repeated request keeps the first one's.
   if(accepted.created)await this.attachments.bindRun(accepted.runId,pictures);
   else await discard();
@@ -1468,7 +1475,7 @@ export class NativeAgentService implements NativeChannelGateway {
   * A message sent while the conversation's run is working goes into that run: the agent reads it before its next model request
   * (after the tool call in progress finishes) instead of waiting for the run to end. Null when no run can take it, so it is queued.
   */
- private async steer(sessionId:string,message:string,key:string,hash:string,pictures:readonly NativeAttachment[]=[],sender?:string,origin?:NativeOrigin,requester:NativeRequester|null=null,mode:NativeQueueMode='steer'):Promise<{accepted:NativeAccepted;created:boolean}|null>{
+ private async steer(sessionId:string,message:string,key:string,hash:string,pictures:readonly NativeAttachment[]=[],sender?:string,origin?:NativeOrigin,requester:NativeRequester|null=null,mode:NativeQueueMode='steer',chat=false):Promise<{accepted:NativeAccepted;created:boolean}|null>{
   const [prior]=await this.db.sql`SELECT r.id,r.state,json_extract(e.payload,'$.hash') AS hash FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id=${sessionId} AND e.type='run.steered' AND json_extract(e.payload,'$.key')=${key}`;
   if(prior){
    if(prior.hash!==hash)throw new AppError('idempotency_conflict','같은 요청 키로 다른 내용을 보낼 수 없습니다.',409);
@@ -1487,8 +1494,10 @@ export class NativeAgentService implements NativeChannelGateway {
   // answer it (mayAnswer), goes to that call whatever the sender's role: the run asked for it. Queued as a run of its own it would
   // reach the waiting call as well (takeAnswer), so it would be taken twice. Below it counts like any steered message: the run's
   // role becomes the lowest of its requesters and a non-manager's answer taints it (docs/guest-safety.md §3.2, §4.3).
-  const awaited=this.questions.match(sessionId,message);
-  const answersCall=!!awaited&&awaited.runId===live.id&&awaited.waiters.size>0&&mayAnswer(awaited,requester);
+  // A plain message (`chat`) may answer the conversation's newest open question by itself (native-chat-answer.ts): the same then.
+  const target=await this.answerTarget(sessionId,message,requester,chat)??null,awaited=target?.ask;
+  const allowed=!!target&&(target.chat?!target.refused:mayAnswer(target.ask,requester));
+  const answersCall=!!awaited&&awaited.runId===live.id&&awaited.waiters.size>0&&allowed;
   if(!answersCall&&live.steers.length>=maxSteersPerRun)return null;
   // "끝난 뒤 보내기": waits for the run to end (a run of its own), unless it is the answer the run waits for right now.
   if(!answersCall&&mode==='followUp')return null;
@@ -1496,7 +1505,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!answersCall&&routeIncoming({runningRunRole:routedRole(this.runRole(live)),incomingRole:routedRole(this.requesterRole(requester))})==='queue-separate')return null;
   // An answer to an open question (ask_user) of this conversation from someone who may answer it: its card shows it, so it is no
   // message of the queue (`answer`) and the channel adds no "입력이 전달되었습니다" reply (`card`).
-  const answering=!!awaited&&mayAnswer(awaited,requester);
+  const answering=allowed;
   // Recorded before it is handed over, so a message the journal could not keep never reaches the agent.
   await this.emit(live,'run.steered',{text:message,key,hash,...pictures.length?{attachments:pictures}:{},...sender?{sender}:{},...origin?{origin}:{},...requester?{requester}:{},...answering?{answer:true}:{}});
   live.steers.push(message);
@@ -1504,7 +1513,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // A non-manager's words are now part of this run: from here on it may no longer change AgentOS settings (native-requester.ts).
   if(!wasManager(requester))live.tainted??={by:requester};
   // The answer to a question that did not wait: said as such, or handed to the ask_wait call waiting for it (native-async.ts).
-  const answer=await this.takeAnswer(sessionId,message,requester,live.id,sender);
+  const answer=await this.takeAnswer(sessionId,message,requester,live.id,sender,chat,target);
   // A message (not an answer) waits unread until the model's context takes it in: then the queue stops listing it (run.queue_changed "read").
   if(live.agent){
    const seen=live.seesImages===true&&pictures.length>0,text=answer.text+attachmentNote(this.attachments,pictures,seen);
@@ -1522,19 +1531,39 @@ export class NativeAgentService implements NativeChannelGateway {
   * waiting for it (`taken`: then nothing more is put into the run); for the next run it gives the note that run reads with it. Someone who may
   * not answer the question (see mayAnswer) is told so, and the question keeps waiting. Messages answering nothing pass unchanged.
   */
- private async takeAnswer(sessionId:string,message:string,requester:NativeRequester|null,into:string|null,sender?:string):Promise<{text:string;taken:boolean;note:string}>{
-  const ask=this.questions.match(sessionId,message);
-  if(!ask)return {text:message,taken:false,note:''};
+ private async takeAnswer(sessionId:string,message:string,requester:NativeRequester|null,into:string|null,sender?:string,chat=false,found?:AnswerTarget|null):Promise<{text:string;taken:boolean;note:string}>{
+  // `found`: what steer judged a moment ago (no other question is picked if that one was answered meanwhile).
+  const target=found===undefined?await this.answerTarget(sessionId,message,requester,chat):found?.ask.state==='waiting'?found:undefined;
+  if(!target)return {text:message,taken:false,note:''};
+  const {ask}=target,via=target.chat?'chat' as const:undefined;
   const asker=ask.home??{id:ask.runId,sessionId:ask.sessionId,parentId:null,role:'main' as const};
-  if(!mayAnswer(ask,requester)){
+  // A chat message from someone who may not answer the question stays an ordinary message, saying so (no answer form: nothing journaled).
+  if(target.refused)return {text:message+chatRefusedNote(ask),taken:false,note:chatRefusedNote(ask)};
+  if(!via&&!mayAnswer(ask,requester)){
    await this.emit(asker,'run.question',{askId:ask.id,state:'refused',...requester?{by:requester}:{}}).catch(error=>this.options.onError?.(error));
    return {text:message+refusedNote(ask),taken:false,note:refusedNote(ask)};
   }
-  const taken=this.questions.answer(ask,message);
-  const chosen=answerSummary(message),by=ask.answeredBy=answererName(message,requester,sender);
-  await this.emit(asker,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{},answer:chosen,answeredBy:by}).catch(error=>this.options.onError?.(error));
-  this.tellAskAnswered({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,answer:chosen,by});
+  const taken=this.questions.answer(ask,message,via);
+  // A typed message names no one in it: who answered is who sent it.
+  const chosen=answerSummary(message),by=ask.answeredBy=answererName(via?'':message,requester,sender);
+  await this.emit(asker,'run.question',{askId:ask.id,state:'answered',delivered:into?'run':'next',...into?{intoRunId:into}:{},answer:chosen,answeredBy:by,...via?{via}:{}}).catch(error=>this.options.onError?.(error));
+  this.tellAskAnswered({askId:ask.id,runId:asker.id,sessionId:ask.sessionId,answer:chosen,by,...via?{via}:{}});
+  if(via)return {text:chatAnswerNote(ask,message,ask.runId===into),taken,note:chatNextNote(ask)};
   return {text:answerNote(ask,message,ask.runId===into),taken,note:'\n\n[AgentOS] 이 메시지는 질문 '+ask.id+'(이전 실행에서 보낸 질문: "'+preview(ask.question.question.replace(/\s+/g,' '),200)+'")에 대한 답입니다. 그 질문을 보낸 뒤 하던 일을 확인하고 이 답에 따라 이어서 진행하세요.'};
+ }
+ /**
+  * The question a message answers: by its "질문: …" line (a card, a form, a typed answer of a channel), or – a plain message (`chat`)
+  * while agent.chatAnswersQuestions is on – the newest open question a chat message may answer (native-chat-answer.ts), `refused` when
+  * its sender may not answer it. Undefined when the message answers nothing.
+  */
+ private async answerTarget(sessionId:string,message:string,requester:NativeRequester|null,chat:boolean):Promise<AnswerTarget|undefined>{
+  const named=this.questions.match(sessionId,message);
+  if(named)return {ask:named,chat:false};
+  const ask=chat?chatTarget(this.questions.open(sessionId)):undefined;
+  if(!ask)return undefined;
+  const sender=chatSender(ask,requester);
+  if(sender==='none'||!await readChatAnswersQuestions(this.options.store))return undefined;
+  return {ask,chat:true,...sender==='refused'?{refused:true}:{}};
  }
 
  /**
@@ -2079,7 +2108,7 @@ export class NativeAgentService implements NativeChannelGateway {
   }
   const pictures=await Promise.all(input.attachmentIds.map(async id=>(await this.attachments.read(id)).item));
   const origin=input.origin===undefined?undefined:NativeOrigin.safeParse(input.origin);
-  const steered=await this.steer(input.sessionId,input.message,input.key,createHash('sha256').update(input.message).digest('hex'),pictures,input.sender,origin?.success?origin.data:undefined,readRequester(input.requester));
+  const steered=await this.steer(input.sessionId,input.message,input.key,createHash('sha256').update(input.message).digest('hex'),pictures,input.sender,origin?.success?origin.data:undefined,readRequester(input.requester),'steer',chatAnswerable(input.message,pictures.length));
   if(!steered)return null;
   const {card:_card,...plain}=steered.accepted;
   return plain;
@@ -2165,7 +2194,7 @@ export class NativeAgentService implements NativeChannelGateway {
    const payload=event.payload as Record<string,unknown>,run={id:event.runId,sessionId:event.sessionId};
    if(event.type==='run.question'&&payload.state==='closed'&&typeof payload.askId==='string')this.tellAskClosed({askId:payload.askId,runId:event.runId,sessionId:event.sessionId,note:typeof payload.note==='string'?payload.note:'⏹ 작업이 끝나 더 이상 필요 없음'});
    // Answered there (its call took it): the cards here show who chose what and lose their buttons.
-   if(event.type==='run.question'&&payload.state==='answered'&&typeof payload.askId==='string')this.tellAskAnswered({askId:payload.askId,runId:event.runId,sessionId:event.sessionId,answer:typeof payload.answer==='string'?payload.answer:'',by:typeof payload.answeredBy==='string'?payload.answeredBy:'소유자'});
+   if(event.type==='run.question'&&payload.state==='answered'&&typeof payload.askId==='string')this.tellAskAnswered({askId:payload.askId,runId:event.runId,sessionId:event.sessionId,answer:typeof payload.answer==='string'?payload.answer:'',by:typeof payload.answeredBy==='string'?payload.answeredBy:'소유자',...payload.via==='chat'?{via:'chat' as const}:{}});
    if(event.type==='run.question'&&payload.state==='asked'&&typeof payload.askId==='string'&&this.askedListeners.size){
     const ask=NativeQuestion.safeParse(payload.ask);
     // A confirmation card is shown where its conversation is (a worker's card may be journaled in its sub-session).
@@ -3389,6 +3418,14 @@ export class NativeAgentService implements NativeChannelGateway {
  private async redactorFor(sessionId:string|null|undefined):Promise<Redactor|null>{
   return this.redaction().forScope(sessionId?await this.mainSession(sessionId).catch(()=>sessionId):null);
  }
+ /** The hidden-secret placeholder of `value` in a conversation (the secrets tool, native-tools-openclaw/secrets-tool.ts); null while agent.redactLlm is off. */
+ async secretPlaceholder(sessionId:string,value:string,kind='secret'):Promise<string|null>{
+  const scope=await this.mainSession(sessionId).catch(()=>sessionId),redactor=await this.redaction().forScope(scope);
+  if(!redactor)return null;
+  const placeholder=redactor.vault.placeholderOf(value,kind);
+  await this.redaction().save(scope,redactor.vault);
+  return placeholder;
+ }
  private rootRun(run:ActiveRun):ActiveRun{
   let root=run;
   for(let parent=run.parentId?this.active.get(run.parentId):undefined;parent;parent=parent.parentId?this.active.get(parent.parentId):undefined)root=parent;
@@ -3728,7 +3765,7 @@ export class NativeAgentService implements NativeChannelGateway {
   finally{if(--waited.open===0)waited.totalMs+=Date.now()-waited.since;}
   signal?.throwIfAborted();run.controller.signal.throwIfAborted();
   const quoted='"'+preview(ask.question.question.replace(/\s+/g,' '),120)+'"';
-  if(answered.length)return 'Question '+ask.id+' ('+quoted+') was answered:\n'+(ask.answer??'');
+  if(answered.length)return 'Question '+ask.id+' ('+quoted+') was answered'+(ask.via==='chat'?chatAnsweredTail:'')+':\n'+(ask.answer??'');
   if(ask.state==='closed')return 'Question '+ask.id+' ('+quoted+') was closed without an answer'+(ask.closedNote?': '+ask.closedNote:'')+'.';
   const same=created?'':' (the same question was already open, so it was not asked again)';
   if(run.attention.pending)return 'No answer yet to question '+ask.id+' ('+quoted+')'+same+'; it stays open and its answer is put into your run when it comes.\n'+interruptedNote;
@@ -3740,6 +3777,8 @@ export class NativeAgentService implements NativeChannelGateway {
   */
  private async askForMcp(run:ActiveRun,question:Question,toolCallId:string,signal?:AbortSignal):Promise<string|null>{
   const {ask}=await this.showAsk(run,question,toolCallId);
+  // Its answer goes to the server: only the card answers it, never a chat message (native-chat-answer.ts).
+  ask.formOnly=true;
   const waited=run.userWait??={open:0,since:0,totalMs:0};
   if(waited.open++===0)waited.since=Date.now();
   let answered:AsyncAsk[];
@@ -3774,7 +3813,7 @@ export class NativeAgentService implements NativeChannelGateway {
     signal?.throwIfAborted();
     const open=asks.filter(ask=>ask.state==='waiting');
     // A user message that is no answer ends the wait too: it is read at the next step (run.attention, native-async.ts).
-    const text=[...answered.map(ask=>'Question '+ask.id+' ("'+preview(ask.question.question,120)+'") was answered:\n'+(ask.answer??'')),...open.length?['No answer yet to '+open.map(ask=>ask.id+' ("'+preview(ask.question.question,80)+'")').join(', ')+'. Its answer is put into your run when it comes; you may also finish and continue when it arrives.'+(!answered.length&&run.attention?.pending?'\n'+interruptedNote:'')]:[]].join('\n\n');
+    const text=[...answered.map(ask=>'Question '+ask.id+' ("'+preview(ask.question.question,120)+'") was answered'+(ask.via==='chat'?chatAnsweredTail:'')+':\n'+(ask.answer??'')),...open.length?['No answer yet to '+open.map(ask=>ask.id+' ("'+preview(ask.question.question,80)+'")').join(', ')+'. Its answer is put into your run when it comes; you may also finish and continue when it arrives.'+(!answered.length&&run.attention?.pending?'\n'+interruptedNote:'')]:[]].join('\n\n');
     return {content:[{type:'text',text}],details:null};
    },
   };
@@ -3838,6 +3877,8 @@ export class NativeAgentService implements NativeChannelGateway {
   const off=this.disabledTools(),removed=off.size?tools.filter(tool=>off.has(tool.name)).map(tool=>tool.name):[];
   for(let index=tools.length-1;removed.length&&index>=0;index--)if(off.has(tools[index]!.name))tools.splice(index,1);
   const offNote=removed.length?'\nThe owner switched these tools off for now; they are not available, so do not try to use them or work around them: '+removed.join(', ')+'.\n':'';
+  // The tool profile and the OpenClaw-style allow/deny rules (native-tools-openclaw/policy.ts) leave tools out without a note.
+  for(let index=tools.length-1;index>=0;index--)if(this.toolHidden(tools[index]!.name))tools.splice(index,1);
   // Run policy (docs/guest-safety.md §3): tools the run's role may not use are never shown (their definitions leak too); every call
   // is checked again in beforeToolCall, so a run demoted meanwhile is refused from its next call.
   await safety.ready();

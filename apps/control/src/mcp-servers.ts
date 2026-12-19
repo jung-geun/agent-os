@@ -15,6 +15,7 @@ import {findImports} from './mcp-config-files.ts';
 import {mcpCommandSource} from './mcp-commands.ts';
 import {McpOAuth} from './mcp-oauth.ts';
 import {McpProjects} from './mcp-project.ts';
+import {McpConnectors,registerMcpConnectorRoutes} from './mcp-connectors.ts';
 import type {McpCommandSource} from './custom-commands.ts';
 import type {NativeRunContext} from './native-requester.ts';
 import {requestHeaders} from './settings.ts';
@@ -91,6 +92,18 @@ export class McpServerService{
  }
  private find(id:string){const server=this.servers.find(item=>item.id===id);if(!server)throw new AppError('not_found','MCP 서버를 찾을 수 없습니다.',404);return server;}
  configured():readonly McpServerStored[]{return this.servers;}
+ /** The tools a server offered when last listed, as the server described them (annotations included); null when never listed. */
+ cachedTools(id:string):CachedTools['tools']|null{return this.cache[id]?.tools??null;}
+ /** Sets policies of tools that have none yet (the connector catalog's defaults); returns how many were set. */
+ async addToolPolicies(id:string,policies:Record<string,McpToolPolicy>):Promise<number>{
+  const previous=this.find(id);
+  const added=Object.entries(policies).filter(([tool])=>!Object.hasOwn(previous.toolPolicies,tool));
+  if(!added.length)return 0;
+  const server=McpServerStored.parse({...previous,toolPolicies:{...previous.toolPolicies,...Object.fromEntries(added)},updatedAt:new Date().toISOString()});
+  await this.save(this.servers.map(item=>item.id===id?server:item));
+  await this.options.audit?.('mcp_server.updated',{id,name:server.name,toolPolicies:added.length});
+  return added.length;
+ }
 
  view(server:McpServerStored):McpServerView{
   const status=this.runtime.get(server.id)?.status()??{state:server.enabled?'idle' as const:'off' as const,detail:null,toolCount:null,serverToolCount:null,checkedAt:null,server:null};
@@ -224,15 +237,19 @@ const Enabled=z.object({enabled:z.boolean()}).strict();
 const OAuthStartBody=z.object({origin:z.string().max(300).optional()}).strict();
 const OAuthCallback=z.object({code:z.string().max(4096).optional(),state:z.string().max(200).optional(),error:z.string().max(200).optional(),error_description:z.string().max(500).optional()}).passthrough();
 const escapeHtml=(text:string)=>text.replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]!);
-export function registerMcpServerRoutes(app:FastifyInstance,{service,auth,...options}:{service:McpServerService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;/** Control's origin, for the OAuth callback address when the browser's is unknown. */origin?:string}){
- const owner=async(request:FastifyRequest,mutation=false)=>{
+/** The owner check of every MCP route (also the connector catalog's, mcp-connectors.ts): no agent, no delegated owner. */
+export function mcpOwnerGuard(auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>){
+ return async(request:FastifyRequest,mutation=false)=>{
   const denied=()=>new AppError('forbidden','소유자만 MCP 서버를 관리할 수 있습니다.',403);
   if(currentAgentAuthority())throw denied();
   const principal=await(mutation?auth.requireOwnerMutation(requestHeaders(request)):auth.ownerPrincipal(requestHeaders(request)));
   requireOwner(principal);
   if(principal.delegated||currentAgentAuthority())throw denied();
  };
- app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/mcp-servers')||request.url.startsWith('/api/mcp/'))reply.header('cache-control','no-store');return payload;});
+}
+export function registerMcpServerRoutes(app:FastifyInstance,{service,auth,...options}:{service:McpServerService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;/** Control's origin, for the OAuth callback address when the browser's is unknown. */origin?:string}){
+ const owner=mcpOwnerGuard(auth);
+ app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/mcp-servers')||request.url.startsWith('/api/mcp/')||request.url.startsWith('/api/mcp-connectors'))reply.header('cache-control','no-store');return payload;});
  app.get('/api/mcp-servers',async request=>{await owner(request);return service.list();});
  app.post('/api/mcp-servers',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await service.create(request.body));});
  app.put('/api/mcp-servers/:id',async request=>{await owner(request,true);return service.update(Id.parse(request.params).id,request.body);});
@@ -290,6 +307,10 @@ export async function installMcpServers(agent:{mcpTools:(run:NativeRunContext)=>
  agent.mcpTools=run=>service.runTools({runId:run.runId,sessionId:run.sessionId,role:run.role,requester:requester(run),cwd:run.cwd,...run.ask?{ask:(question,options)=>run.ask!(question,options)}:{}});
  agent.mcpCommands=service.commands();
  registerMcpServerRoutes(app,{service,auth,...origin?{origin}:{}});
+ // The connector catalog (Notion, gog, Google, Afterglow, Apple Home): ready-made servers and the owner's Google OAuth client.
+ const connectors=new McpConnectors(store,service,{...audit?{audit}:{},...onError?{onError}:{}});
+ await connectors.start();
+ registerMcpConnectorRoutes(app,{connectors,auth});
  app.addHook('preClose',async()=>{await service.close();});
  return service;
 }

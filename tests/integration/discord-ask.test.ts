@@ -8,6 +8,7 @@ import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
 import {askMessage} from '../../apps/control/src/discord-ask.ts';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
+import {chatAnswersFile} from '../../apps/control/src/native-chat-answer.ts';
 import {connectionId,nativeSpec,scriptedModel,toolResults,userTexts,type Turn} from './native-model.ts';
 import {CHANNEL,FakeDiscord,OWNER,TOKEN} from './fake-discord.ts';
 
@@ -109,8 +110,10 @@ describe('Discord question choices',()=>{
   expect(result().text).toContain('질문: 어떤 방식으로 할까요?\n답변: 내일 오전에 천천히');
  },30000);
 
- it('a typed message while the question waits reaches the agent at once; the card stays open for its buttons',async()=>{
+ it('a typed message while the question waits reaches the agent at once; the card stays open for its buttons (agent.chatAnswersQuestions off)',async()=>{
   await start(cleanup);
+  // A plain message is no answer with agent.chatAnswersQuestions off (on, it answers the question: native-chat-answer.test.ts).
+  await f.store.set(chatAnswersFile,JSON.stringify({enabled:false}));
   discord.message('정리해줘');
   const {id,components}=await questionMessage();
   discord.message('1, 3 지워');

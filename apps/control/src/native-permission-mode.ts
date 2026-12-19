@@ -89,9 +89,9 @@ export function modeCall(mode:PermissionMode,tool:string,args:unknown,context:{r
  const risk=externalChild?'exec':toolRisk(tool,context.pluginRisks);
  const action=actionOf(input);
  const readOnlyAction=action!==undefined&&readOnlyActions[tool]?.has(action)===true;
- const inWorkspace=tool==='write_file'||tool==='edit_file'?pathInWorkspace(context.root,input.path)===true:undefined;
+ const inWorkspace=tool==='write_file'||tool==='edit_file'?pathInWorkspace(context.root,input.path)===true:tool==='apply_patch'?true:undefined;
  const decision=modeDecision(mode,{tool:externalChild?'spawn_agent:cli':tool,risk,inWorkspace,readOnlyAction});
- const summary=tool==='browser'&&action==='batch'?browserCallSummary(input):tool==='exec'?short(input.command):tool==='write_file'||tool==='edit_file'?short(input.path)+(inWorkspace?'':' (작업 폴더 밖)'):tool==='terminal'?short(input.input??input.command??action):externalChild?short(input.engine)+' CLI 하위 에이전트':action?tool+' '+action:tool;
+ const summary=tool==='browser'&&action==='batch'?browserCallSummary(input):tool==='exec'?short(input.command):tool==='write_file'||tool==='edit_file'?short(input.path)+(inWorkspace?'':' (작업 폴더 밖)'):tool==='terminal'?short(input.input??input.command??action):tool==='apply_patch'?short((typeof input.input==='string'?input.input:'').split('\n').filter(line=>/^\*\*\* (Add|Update|Delete) File: |^\+\+\+ /.test(line)).map(line=>line.replace(/^\*\*\* |^\+\+\+ /,'')).join(', ')):externalChild?short(input.engine)+' CLI 하위 에이전트':action?tool+' '+action:tool;
  return {decision,mode,tool,risk,summary};
 }
 /** Hidden tools of a mode, judged by name alone (choosing the tools a run is offered). */
@@ -99,7 +99,7 @@ export function modeHiddenTools(mode:PermissionMode,names:readonly string[],plug
  return new Set(names.filter(name=>modeDecision(mode,{tool:name,risk:toolRisk(name,pluginRisks)})==='hide'));
 }
 
-const what=(call:ModeCall)=>call.tool==='write_file'||call.tool==='edit_file'?'파일 편집':call.risk==='exec'?'명령 실행':call.risk==='network'?'외부 송신':call.risk==='admin'?'설정·원격 작업':'작업';
+const what=(call:ModeCall)=>call.tool==='write_file'||call.tool==='edit_file'||call.tool==='apply_patch'?'파일 편집':call.risk==='exec'?'명령 실행':call.risk==='network'?'외부 송신':call.risk==='admin'?'설정·원격 작업':'작업';
 /** The text of the confirmation card (fits the 300-character question with its tag). */
 export function modeConfirmText(call:ModeCall,taintText?:string):string{
  const head='권한 모드 "'+permissionModeLabel(call.mode)+'": '+what(call)+' 전에 확인합니다 — '+call.tool+(call.summary&&call.summary!==call.tool?': '+call.summary:'');

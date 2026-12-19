@@ -33,7 +33,8 @@ describe('permission modes: the decision with a call\'s arguments',()=>{
    expect(table,tool+' in the contract table').toContain(`['${tool}','${risk}'`);
    for(const mode of permissionModes){
     const call=modeCall(mode,tool,{},{root});
-    expect(call.decision,mode+' '+tool).toBe(modeDecision(mode,{tool,risk,inWorkspace:tool==='write_file'||tool==='edit_file'?false:undefined}));
+    // apply_patch only changes files inside the work folder (native-tools-openclaw/fs-tools.ts), so it is always in it.
+    expect(call.decision,mode+' '+tool).toBe(modeDecision(mode,{tool,risk,inWorkspace:tool==='write_file'||tool==='edit_file'?false:tool==='apply_patch'?true:undefined}));
    }
   }
   const names=Object.keys(builtinToolRisk);

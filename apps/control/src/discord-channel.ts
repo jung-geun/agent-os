@@ -497,7 +497,7 @@ export class DiscordChannelService {
   // A question that closed with its run (a confirmation card of a sub-agent that timed out, say) turns its card into the note.
   this.#unclosedAsks??=this.agent.onAskClosed?.(item=>void this.forms.closeAsk(item.askId,item.note).catch(()=>undefined));
   // A question answered anywhere else (the web, the CLI, Telegram, Slack): its cards here (DM, channel, report route) show the answer.
-  this.#unansweredAsks??=this.agent.onAskAnswered?.(item=>void this.forms.answerAsk(item.askId,item.answer,item.by).catch(()=>undefined));
+  this.#unansweredAsks??=this.agent.onAskAnswered?.(item=>void this.forms.answerAsk(item.askId,item.answer,item.by,item.via).catch(()=>undefined));
   // An automation's run shown on its report route (reportFollow): a question it asks while it goes on is posted in that channel (its
   // card answers into the run's own conversation, managers only); the question it ends on comes below its answer (#live).
   this.#unasked??=this.agent.onAsked?.(item=>{
