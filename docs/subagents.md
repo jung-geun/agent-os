@@ -24,7 +24,7 @@ tier: standard                    # (AgentOS 확장) 모델 등급
 | 내장 `reviewer` | 내장 | 읽기 도구만(`read_file`, `list_dir`, `read_pdf`), `/review`가 씀. 같은 이름 파일은 무시(경고) |
 
 - 이름이 겹치면 가까운 것이 이긴다: spawn `cwd`의 프로젝트 → 작업 폴더 프로젝트(`.agents` → `.claude`) → 전역 → 내장. 심볼릭 링크는 따라가지 않는다.
-- **도구 제한은 좁히기만 한다.** 역할 정책(게스트·멤버), 권한 모드, 소유자의 허용·거절 규칙, taint 규칙이 그대로 판단하고 그 위에서 정의가 더 줄인다. 허용 안 된 도구는 하위 에이전트에게 보이지도 않고(`enable_tools`로도 못 켬), 호출되면 `guardCall`이 거절한다. `todo_write`·`enable_tools`·`jobs`는 항상 남는다. 셸 패턴은 `/명령`의 `allowed-tools`와 같은 규칙(`&&`·`|`·`;`로 나눈 모든 부분이 맞아야, `$(`·`` ` ``·`>` 금지).
+- **도구 제한은 좁히기만 한다.** 역할 정책(게스트·멤버), 권한 모드, 소유자의 허용·거절 규칙, taint 규칙이 그대로 판단하고 그 위에서 정의가 더 줄인다. 허용 안 된 도구는 하위 에이전트에게 보이지도 않고(`tool_search`로도 못 찾고 못 켬), 호출되면 `guardCall`이 거절한다. `todo_write`·`tool_search`(옛 이름 `enable_tools`·`mcp_tool_search`)·`jobs`는 항상 남는다. 정의의 `tools`에 이름이 적힌 선택 도구·MCP 도구는 처음부터 들어간다. 셸 패턴은 `/명령`의 `allowed-tools`와 같은 규칙(`&&`·`|`·`;`로 나눈 모든 부분이 맞아야, `$(`·`` ` ``·`>` 금지).
 - Claude Code 도구 이름 → AgentOS: Read→read_file·read_pdf, Grep→read_file·list_dir, Glob·LS→list_dir, Bash→exec, Edit·MultiEdit·NotebookEdit→edit_file, Write→write_file, WebFetch→web_fetch, WebSearch→web_search, TodoWrite→todo_write. AgentOS 이름과 `mcp__서버`(그 서버의 모든 도구)도 그대로 쓴다.
 - 모델: spawn 호출이 `model`·`tier`를 직접 주면 그것이, 아니면 정의의 것이 쓰인다. 정의의 모델을 낼 연결이 없으면 등급으로 고르고 결과에 그렇게 적는다.
 - `tools`·`disallowedTools`는 Claude Code 이름(`Read`, `Bash(…)`) 다음으로 OpenClaw 이름(`read`, `ls`, `process`, `sessions_spawn`, `subagents`, `cron` …)과 그룹(`group:fs`, `group:runtime` …)도 읽는다(`docs/openclaw-tool-parity.md`). exec가 든 그룹은 모든 명령 허용.

@@ -15,6 +15,7 @@ import type {PrivateStore} from './config.ts';
 import type {NativeChannelGateway} from './native-channel.ts';
 import {requestHeaders} from './settings.ts';
 import {sniffImage,type IncomingAttachment} from './native-attachments.ts';
+import {documentBytesMatch,documentFormatOf,unsupportedFileNotice,type DocumentFormat} from './native-documents.ts';
 import type {TelegramApprovalBridge,TelegramMcpApprovals} from './telegram-mcp-approvals.ts';
 import {askText,automatedSender,ChatCore,ChatLane,ChatSightings,type ChatTarget,type ChatTransport,connectionStateLabels,managerProblem,savedManagers,type PendingChatAsk,type ReactionState,readLimited,redactor,SerialQueue,settingsProblem,StateReactions,telegramHtml} from './channel-common.ts';
 import {clip,oneLine} from './discord-live.ts';
@@ -407,8 +408,8 @@ export class TelegramChannelService implements ChatTransport {
   const prompt=first.reply_to_message?this.core.askByPrompt(chatId,String(first.reply_to_message.message_id)):undefined;
   if(prompt&&text&&!retry&&!guest){void this.core.askAction(prompt.token,chatId,user,{kind:'text',value:text},'telegram:fr:'+key).then(result=>'note' in result?this.core.reply(target,result.note,String(first.message_id)):undefined).catch(()=>undefined);return true;}
   const admitted=this.core.admit(async()=>{
-   const {pictures,voices,skipped}=await this.#files(connection,messages);
-   await this.core.deliver({target,messageId:String(first.message_id),userId,userName:user.name,text,pictures,voices,skipped,...retry?{retry}:{},...guest?{guest:true}:{}});
+   const {pictures,voices,documents,skipped}=await this.#files(connection,messages);
+   await this.core.deliver({target,messageId:String(first.message_id),userId,userName:user.name,text,pictures,voices,documents,skipped,...retry?{retry}:{},...guest?{guest:true}:{}});
   });
   if(!admitted){this.reactions.set(target,String(first.message_id),'failed');void this.core.reply(target,ChatCore.busyText,String(first.message_id)).catch(()=>undefined);}
   return admitted;
@@ -445,27 +446,30 @@ export class TelegramChannelService implements ChatTransport {
   return readLimited(response,limit);
  }
 
- /** Pictures (and voice notes) of the messages, fetched through getFile within the limits; what could not be taken is said. */
+ /** Pictures, voice notes and documents of the messages, fetched through getFile within the limits; what could not be taken is said. */
  async #files(connection:Connection,messages:readonly Message[]){
-  const pictures:IncomingAttachment[]=[],skipped:string[]=[];let voices=0;
-  const wanted:{id:string;name:string;size?:number|undefined;type:string;audio:boolean}[]=[];
+  const pictures:IncomingAttachment[]=[],skipped:string[]=[];let voices=0,documents=0;
+  const wanted:{id:string;name:string;size?:number|undefined;type:string;audio:boolean;document?:DocumentFormat}[]=[];
   for(const message of messages){
    const photo=message.photo?.length?[...message.photo].sort((a,b)=>(b.file_size??b.width??0)-(a.file_size??a.width??0)).find(size=>(size.file_size??0)<=nativeAttachmentLimits.bytes)??message.photo[message.photo.length-1]!:undefined;
    if(photo)wanted.push({id:photo.file_id,name:'photo-'+message.message_id+'.jpg',size:photo.file_size,type:'image/jpeg',audio:false});
    const document=message.document;
    if(document){
     const type=(document.mime_type??'').toLowerCase(),name=document.file_name??'file';
+    const format=documentFormatOf(name,type);
     if((nativeImageTypes as readonly string[]).includes(type))wanted.push({id:document.file_id,name,size:document.file_size,type,audio:false});
-    else skipped.push(clip(oneLine(name),80)+': 사진(PNG·JPEG·GIF·WEBP)이 아니라서 읽지 않았습니다.');
+    // Documents (PDF, HWP, DOCX…) are kept for read_document.
+    else if(format)wanted.push({id:document.file_id,name,size:document.file_size,type,audio:false,document:format});
+    else skipped.push(unsupportedFileNotice(clip(oneLine(name),80)));
    }
    const audio=message.voice??message.audio;
    if(audio)wanted.push({id:audio.file_id,name:message.voice?'voice-'+message.message_id+'.ogg':message.audio?.file_name??'audio',size:audio.file_size,type:audio.mime_type??'audio/ogg',audio:true});
   }
   const base=(this.options.apiBase??'https://api.telegram.org').replace(/\/+$/,''),fetcher=this.options.fetch??fetch;
   for(const file of wanted){
-   const name=clip(oneLine(file.name),80),limit=file.audio?20*1024*1024:nativeAttachmentLimits.bytes;
+   const name=clip(oneLine(file.name),80),limit=file.audio?20*1024*1024:file.document?nativeAttachmentLimits.fileBytes:nativeAttachmentLimits.bytes;
    if(pictures.length>=nativeAttachmentLimits.perMessage){skipped.push(name+': 한 번에 '+nativeAttachmentLimits.perMessage+'개까지 받습니다.');continue;}
-   if(file.size!==undefined&&file.size>limit){skipped.push(name+': '+(file.audio?'20MB':'5MB')+'가 넘어서 받지 않았습니다.');continue;}
+   if(file.size!==undefined&&file.size>limit){skipped.push(name+': '+(file.audio||file.document?Math.round(limit/1024/1024)+'MB':'5MB')+'가 넘어서 받지 않았습니다.');continue;}
    try{
     const info=z.object({file_path:z.string().max(500)}).loose().parse(await this.#call(connection,'getFile',{file_id:file.id}));
     if(info.file_path.includes('..'))throw new Error('bad path');
@@ -474,6 +478,10 @@ export class TelegramChannelService implements ChatTransport {
     const data=await readLimited(response,limit);
     if(!data){skipped.push(name+': 너무 커서 받지 않았습니다.');continue;}
     if(file.audio){pictures.push({name:file.name,mimeType:file.type,data});voices++;continue;}
+    if(file.document){
+     if(!documentBytesMatch(data,file.document)){skipped.push(name+': 문서 파일로 읽을 수 없었습니다(내용이 이름의 형식과 다릅니다).');continue;}
+     pictures.push({name:file.name,mimeType:file.type,data});documents++;continue;
+    }
     const sniffed=sniffImage(data);
     if(!sniffed){skipped.push(name+': 사진 파일로 읽을 수 없었습니다.');continue;}
     pictures.push({name:file.name,mimeType:sniffed,data});
@@ -483,7 +491,7 @@ export class TelegramChannelService implements ChatTransport {
    }
   }
   // Voices go last, so the count of pictures is what comes first.
-  return {pictures:[...pictures.filter(item=>!item.mimeType.startsWith('audio/')),...pictures.filter(item=>item.mimeType.startsWith('audio/'))],voices,skipped};
+  return {pictures:[...pictures.filter(item=>!item.mimeType.startsWith('audio/')),...pictures.filter(item=>item.mimeType.startsWith('audio/'))],voices,documents,skipped};
  }
 
  /** Approval cards of MCP tool calls (telegram-mcp-approvals.ts): same bot; their buttons are forwarded from #callback. */

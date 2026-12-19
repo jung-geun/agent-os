@@ -57,6 +57,7 @@
  .chat-questions input[type="checkbox"]{width:20px;height:20px}
  .chat-questions-chip{height:32px}
 }
+.chat-questions-close-all{justify-self:start}
 .chat-waiting-line{margin:0}
 [data-color-scheme="dark"] .chat-questions-chip{background:#3a2d12;border-color:#8a6a24;color:#ffd990}
 [data-color-scheme="dark"] .chat-questions-chip:hover{background:#4a3a18}
@@ -77,5 +78,19 @@
 [data-color-scheme="dark"] .chat-questions .chat-q-btn:disabled{background:#1b1f23;color:#8a96a3}
 [data-color-scheme="dark"] .chat-questions .chat-question-choice[data-on]{background:#2f6fd0;border-color:#2f6fd0;color:#fff}
 [data-color-scheme="dark"] .chat-questions-notice{color:#8fd5a2}
+/* The panel around the 질문함 (its background, header and close button) on a dark host: no white shell around the dark rows. */
+[data-color-scheme="dark"] .chat-panel-side[data-view="questions"]{background:#181b1f;border-left-color:#2c3137;color:#e6e9ed}
+[data-color-scheme="dark"] .chat-panel-side[data-view="questions"] .chat-side-top{border-bottom-color:#2c3137}
+[data-color-scheme="dark"] .chat-panel-side[data-view="questions"] .chat-side-title{color:#eef1f4}
+[data-color-scheme="dark"] .chat-panel-side[data-view="questions"] .chat-side-close{color:#b4bec9}
+[data-color-scheme="dark"] .chat-panel-side[data-view="questions"] .chat-side-close:hover{background:#2c3137;color:#f1f3f5}
+[data-color-scheme="dark"] .chat-panel-side[data-view="questions"] .chat-side-head-count{background:#2c3137;color:#c9d2db}
+[data-color-scheme="dark"] .chat-panel-side[data-view="questions"] .chat-side-loading,[data-color-scheme="dark"] .chat-questions .chat-muted{color:#a6b0bb}
+[data-color-scheme="dark"] .chat-panel-side[data-view="questions"] .chat-error{background:#3a2125;color:#f6b8bc}
+[data-color-scheme="dark"] .chat-questions .chat-link-button{color:#8ab8f5}
+[data-color-scheme="dark"] .chat-questions input[type="text"]::placeholder{color:#8d96a0}
+[data-color-scheme="dark"] .chat-questions input[type="checkbox"]{accent-color:#5a9bf0;color-scheme:dark}
+[data-color-scheme="dark"] .chat-question-call pre{background:#111418;color:#e8eef4}
+[data-color-scheme="dark"] .chat-questions button:focus-visible,[data-color-scheme="dark"] .chat-questions input:focus-visible{outline-color:#5aa2f0}
 
 .chat-thread-ask{flex:none;font-size:11px;line-height:1}

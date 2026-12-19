@@ -1,5 +1,5 @@
 import {AppError} from '@agent-os/contracts';
-import {NativeQueueAnswerBody,NativeQueueDismissBody,NativeQuestionScope,questionQueueDismissNote,type NativeQueuedQuestion,type NativeQuestionQueue,type NativeQueueResult} from '@agent-os/contracts/native-agent';
+import {NativeQuestionCloseBody,NativeQueueAnswerBody,NativeQueueDismissBody,NativeQuestionScope,questionCardCloseNote,questionQueueDismissNote,type NativeQueuedQuestion,type NativeQuestionQueue,type NativeQueueResult} from '@agent-os/contracts/native-agent';
 import {alwaysChoiceLabel,permissionChoice,permissionCardChoices,toolRuleScopes} from '@agent-os/contracts/tool-permissions';
 import type {NativeAccepted} from '@agent-os/contracts/native-agent';
 import {isConfirmCard,type AsyncAsk,type AsyncQuestions} from './native-async.ts';
@@ -8,7 +8,9 @@ import {isConfirmCard,type AsyncAsk,type AsyncQuestions} from './native-async.ts
  * The question queue (질문함): every question waiting for an answer in one list, for the web console to answer or close in one go.
  * It reads the open questions of AsyncQuestions (conversations and what their sub-agents asked, confirmation cards included) and
  * acts through the same paths as a single answer or a withdrawn question: an answer is a message of the owner to the question's
- * conversation (so a late answer is refused with 409 as ever), closing is NativeAgentService.closeAsk (every card is updated).
+ * conversation (so a late answer is refused with 409 as ever), closing is NativeAgentService.dismissAsks (every card is updated, the
+ * agent is told the owner declined or ignored it). The 닫기 of a card in the conversation (closeIn) is the same close for that
+ * conversation's questions. A confirmation card (a tool call, the plan approval) is closed by refusing it: "거절", as its own button.
  */
 
 export interface QuestionQueueHost {
@@ -16,7 +18,11 @@ export interface QuestionQueueHost {
  titles:(sessionIds:readonly string[])=>Promise<Map<string,string>>;
  /** The conversation (main session) a session belongs to. */
  mainSession:(sessionId:string)=>Promise<string>;
- close:(ask:AsyncAsk,note:string)=>Promise<void>;
+ /**
+  * Closes questions the owner dismissed without an answer (NativeAgentService.dismissAsks): every card says `note`, a call waiting for
+  * one returns at once, and the run that asked (or the conversation's next run) is told once that they were declined or ignored.
+  */
+ close:(asks:AsyncAsk[],note:string)=>Promise<void>;
  /** Sends `message` as the owner's message to the conversation of `ask` (idempotent by `key`). */
  send:(ask:AsyncAsk,message:string,key:string)=>Promise<NativeAccepted>;
 }
@@ -85,18 +91,35 @@ export class NativeQuestionQueueService {
   }
   return results;
  }
- /** The owner closes many questions: like the agent's withdraw (closed, every card updated, a late answer 409). */
- async dismiss(body:unknown):Promise<NativeQueueResult[]>{
-  const {items}=NativeQueueDismissBody.parse(body),results:NativeQueueResult[]=[];
+ /**
+  * The owner closes many questions without an answer (declined or ignored): closed, every card updated, a late answer 409. A
+  * confirmation card is refused instead ("거절", the same as its button). `sessionId`: only questions of that conversation.
+  */
+ async dismiss(body:unknown,note=questionQueueDismissNote,sessionId?:string):Promise<NativeQueueResult[]>{
+  const {items}=NativeQueueDismissBody.parse(body),results:NativeQueueResult[]=[],closing:AsyncAsk[]=[];
   for(const item of items){
    const ask=this.host.questions().find(item.askId);
    try{
-    if(!ask)throw new AppError('not_found','질문을 찾을 수 없습니다. 이미 사라졌을 수 있습니다.',404);
+    if(!ask||sessionId!==undefined&&await this.host.mainSession(ask.sessionId).catch(()=>ask.sessionId)!==sessionId)throw new AppError('not_found','질문을 찾을 수 없습니다. 이미 사라졌을 수 있습니다.',404);
     if(ask.state!=='waiting')throw this.closedError(ask);
-    await this.host.close(ask,questionQueueDismissNote);
+    if(isConfirmCard(ask.question)){await this.host.send(ask,queueAnswerMessage(ask,{answer:permissionChoice.refuse}),'question-close:'+ask.id);results.push({askId:ask.id,ok:true,status:200});continue;}
+    if(!closing.includes(ask))closing.push(ask);
     results.push({askId:ask.id,ok:true,status:200});
    }catch(error){results.push(this.fail(item.askId,error));}
   }
+  if(closing.length)await this.host.close(closing,note);
   return results;
+ }
+ /** The 닫기 of cards in one conversation: the given questions of it, or every open one (none open: an empty list). */
+ async closeIn(sessionId:string,body:unknown):Promise<NativeQueueResult[]>{
+  const {askIds}=NativeQuestionCloseBody.parse(body??{});
+  let ids=askIds;
+  if(!ids){
+   const open=this.host.questions().allOpen(),mine:string[]=[];
+   for(const ask of open)if(await this.host.mainSession(ask.sessionId).catch(()=>ask.sessionId)===sessionId)mine.push(ask.id);
+   ids=mine.slice(0,50);
+  }
+  if(!ids.length)return [];
+  return this.dismiss({items:[...new Set(ids)].map(askId=>({askId}))},questionCardCloseNote,sessionId);
  }
 }

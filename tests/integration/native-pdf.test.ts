@@ -111,11 +111,11 @@ describe('read_pdf',()=>{
   await expect(readPdf(pdf,{from:3,to:2})).rejects.toThrow(/from/);
  });
 
- it('tells the agent to read an attached PDF with read_pdf',()=>{
+ it('tells the agent to read an attached PDF with read_document',()=>{
   const store=new NativeAttachmentStore(join(base,'attachments'));
   const item={id:'7c0b2a52-8b8f-4f5e-9d0b-6a3f3c2b1a00',name:'report.pdf',mimeType:'application/pdf',bytes:2048};
   const note=attachmentNote(store,[item],false);
-  expect(note).toContain(store.path(item));expect(note).toContain('read_pdf');
-  expect(attachmentNote(store,[{...item,name:'a.txt',mimeType:'text/plain'}],false)).not.toContain('read_pdf');
+  expect(note).toContain(store.path(item));expect(note).toContain('read_document');
+  expect(attachmentNote(store,[{...item,name:'a.py',mimeType:'text/plain'}],false)).not.toContain('read_document');
  });
 });

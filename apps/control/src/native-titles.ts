@@ -32,6 +32,8 @@ const maxChildTitleCalls=5,titleRefreshMs=5*60_000,retitleEveryRuns=2,titleOutpu
 const preview=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;
 const nullable=(value:unknown)=>value===null||value===undefined?null:String(value);
 
+/** A short request of the small model besides a title (NativeTitles.sideText): what it is for (said in an error), its bounds. */
+interface SideRequest {what:string;signal:AbortSignal;output:number;thinkingOutput:number}
 /** The model connection a title is written with (NativeAgentService's Binding). */
 export interface TitleBinding {connectionId:string;model:string}
 /** A child's titles while it works: its task, the small-model calls made (capped), the timer that refreshes them, its newest todo list, whether that was titled yet, and what the last title was written from. */
@@ -161,35 +163,44 @@ export class NativeTitles {
   * What a small model answers to one prompt (no tools, short output), or '' when it cannot. It asks the model of the connection that
   * looks cheapest by name, then the given (the conversation's own) model when that fails or answers nothing. Reasoning is off where
   * the model allows it (else its lowest level, with room to think), so a reasoning model does not spend the output on thinking.
-  * A model that gives no title is reported once through `onError`.
+  * A model that gives no title is reported once through `onError`. `side`: another short request than a title (sideText).
   */
- private async smallModelText(binding:TitleBinding,system:string,content:string,owner?:{id:string;sessionId:string}):Promise<string>{
+ private async smallModelText(binding:TitleBinding,system:string,content:string,owner?:{id:string;sessionId:string},side?:SideRequest):Promise<string>{
   const specs=(await this.host.options.models.models(binding.connectionId)).items,own=specs.find(item=>item.id===binding.model);
   const small=specs.filter(item=>item.input.includes('text')&&/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(?=$|[-_.\s])/i.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0];
   for(const spec of [...new Set([small,own])]){
-   if(!spec||this.host.isClosed())continue;
-   const result=await this.titleRequest(binding.connectionId,spec,system,content,owner).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
+   if(!spec||this.host.isClosed()||side?.signal.aborted)continue;
+   const result=await this.titleRequest(binding.connectionId,spec,system,content,owner,side).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
    if(result.text)return result.text;
-   const key=binding.connectionId+'/'+spec.id;
-   if(!this.titleFailures.has(key)){this.titleFailures.add(key);this.host.options.onError?.(new Error('제목 모델 '+spec.id+'이(가) 제목을 쓰지 못했습니다: '+result.problem));}
+   const key=(side?'side:':'')+binding.connectionId+'/'+spec.id;
+   if(!this.titleFailures.has(key)){this.titleFailures.add(key);this.host.options.onError?.(new Error((side?'보조 모델 '+spec.id+'이(가) '+side.what+'을(를) 하지 못했습니다: ':'제목 모델 '+spec.id+'이(가) 제목을 쓰지 못했습니다: ')+result.problem));}
   }
   return '';
  }
- private async titleRequest(connectionId:string,spec:z.infer<typeof ModelSpec>,system:string,content:string,owner?:{id:string;sessionId:string}):Promise<{text:string;problem:string}>{
+ /**
+  * One short request to the small model (the same choice as a title's: the cheapest-looking model of the conversation's connection,
+  * then its own) for something besides a title – the judgement of a chat answer (native-chat-answer.ts). '' when no model answered
+  * within `timeoutMs` (every model tried counts against it). Counted as a side request ('side') in the usage statistics.
+  */
+ async sideText(binding:TitleBinding,system:string,content:string,owner:{id:string;sessionId:string}|undefined,limits:{what:string;timeoutMs:number;output:number;thinkingOutput:number}):Promise<string>{
+  const side:SideRequest={...limits,signal:AbortSignal.timeout(limits.timeoutMs)};
+  return this.smallModelText(binding,system,content,owner,side).catch(()=>'');
+ }
+ private async titleRequest(connectionId:string,spec:z.infer<typeof ModelSpec>,system:string,content:string,owner?:{id:string;sessionId:string},side?:SideRequest):Promise<{text:string;problem:string}>{
   const efforts=effortsOf(spec),lowest=spec.reasoning===false||efforts.includes('off')?undefined:efforts.find(level=>level!=='off');
-  const request=wireJson({context:{systemPrompt:system,messages:[{role:'user',content,timestamp:Date.now()}],tools:[]},options:{maxTokens:Math.min(spec.maxTokens,lowest?titleThinkingOutput:titleOutput),...lowest?{reasoning:lowest}:{}}});
-  const signal=AbortSignal.timeout(30_000),timer=streamTimer();
+  const request=wireJson({context:{systemPrompt:system,messages:[{role:'user',content,timestamp:Date.now()}],tools:[]},options:{maxTokens:Math.min(spec.maxTokens,lowest?side?.thinkingOutput??titleThinkingOutput:side?.output??titleOutput),...lowest?{reasoning:lowest}:{}}});
+  const signal=side?AbortSignal.any([side.signal,AbortSignal.timeout(30_000)]):AbortSignal.timeout(30_000),timer=streamTimer();
   let text='',problem='no reply';
   const redactor=await this.host.redactorFor(owner?.sessionId);
   for await(const event of redactedStream(redactor,request,body=>this.host.options.models.streamApproved(connectionId,spec.id,body,{signal,assertCurrent:async()=>{if(this.host.isClosed())throw new AppError('native_agent_blocked','Control가 종료되는 중입니다.',409);}},this.host.outputLimit))){
    timer.see(event.type);
    if(event.type==='error'){
-    await this.host.noteUsage(owner,'title',connectionId,undefined,spec,timer,event.error);
+    await this.host.noteUsage(owner,side?'side':'title',connectionId,undefined,spec,timer,event.error);
     const failed=HostAssistant.safeParse(event.error);
     return {text:'',problem:failed.success?(failed.data.errorCode?failed.data.errorCode+': ':'')+(failed.data.errorMessage??'error'):'error'};
    }
    if(event.type==='done'){
-    await this.host.noteUsage(owner,'title',connectionId,undefined,spec,timer,event.message);
+    await this.host.noteUsage(owner,side?'side':'title',connectionId,undefined,spec,timer,event.message);
     const reply=HostAssistant.parse(event.message);
     text=reply.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('').trim();
     if(!text)problem=(reply.content.some(block=>block.type==='thinking')?'only reasoning, no text':'empty reply')+' (stop: '+reply.stopReason+')';

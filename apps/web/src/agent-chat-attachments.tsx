@@ -163,11 +163,15 @@ export function useDropZone(anchor:RefObject<HTMLElement|null>,add:(files:File[]
 
 const codeTypes=new Set(['js','jsx','ts','tsx','mjs','cjs','py','rb','go','rs','java','kt','c','h','cpp','hpp','cs','php','swift','sh','zsh','bash','sql','html','css','scss','vue','svelte','yaml','yml','toml','xml','lua','pl','r']);
 const archiveTypes=new Set(['zip','gz','tgz','tar','7z','rar','bz2','xz']);
+const officeColors:Record<string,string>={hwp:'#1a6aa8',hwpx:'#1a6aa8',docx:'#2b579a',odt:'#2b579a',pptx:'#c43e1c',odp:'#c43e1c',xlsx:'#1d6f42',ods:'#1d6f42'};
 /** Colour and short label of a file's type icon (white text on each: contrast above 4.5). */
 export function fileKind(name:string,mimeType=''){
  const ext=(/\.([a-z0-9]{1,10})$/i.exec(name)?.[1]??'').toLowerCase();
  const label=(ext||'파일').slice(0,4).toUpperCase();
  if(ext==='pdf'||mimeType==='application/pdf')return {label:'PDF',color:'#b3261e'};
+ // Documents the agent reads with read_document: 한글, Word, PowerPoint, Excel (and their OpenDocument kin) in their usual colours.
+ const office=officeColors[ext];
+ if(office)return {label,color:office};
  if(archiveTypes.has(ext)||/zip|gzip/.test(mimeType))return {label,color:'#8a4b00'};
  if(codeTypes.has(ext))return {label,color:'#1b5fa8'};
  if(['csv','tsv','json','log','txt','md','markdown'].includes(ext)||mimeType.startsWith('text/'))return {label,color:'#2f6b3a'};

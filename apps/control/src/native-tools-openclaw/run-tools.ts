@@ -16,7 +16,7 @@ import type {ToolRuleState} from './policy.ts';
 
 /*
  * The run tools added for OpenClaw parity (docs/openclaw-tool-parity.md). Each one is off until the owner turns it on (policy.ts) and
- * then an optional tool behind enable_tools. Main runs only (sub-agents report to their parent, as in OpenClaw). The run policy
+ * then an optional tool behind tool_search. Main runs only (sub-agents report to their parent, as in OpenClaw). The run policy
  * (run-policy.ts) lets only the owner and managers use message, sessions_*, theme and secrets, and the owner, managers and
  * automations tts and image_generate; each tool checks the run's role again when it runs.
  *  - message: a line to a Discord channel/thread, Telegram chat or Slack channel the owner listed in agent.messageTargets (report

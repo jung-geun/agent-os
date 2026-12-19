@@ -11,14 +11,14 @@
 .project-todos-add .projects-actions{grid-column:1/-1;margin-top:0}
 .project-todos-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
 .project-todo{border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0}
-.project-todo[data-state="blocked"]{border-color:#e3a07d}
+.project-todo[data-state="blocked"]{border-color:#e3a07d;border-color:light-dark(#e3a07d,#68432f)}
 .project-todo[data-state="done"],.project-todo[data-state="cancelled"]{opacity:.85}
 .project-todo-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 8px;min-width:0}
 .project-todo-head strong{flex:1 1 12em;min-width:0}
 .project-todo-number{color:var(--muted);font-variant-numeric:tabular-nums}
 .project-todo-state[data-state="open"]{border-color:#9fb7e0;border-color:light-dark(#9fb7e0,#3c4b66);color:#1d3f7a;color:light-dark(#1d3f7a,#a6c6fb);background:#eef3fb;background:light-dark(#eef3fb,#1e2531)}
-.project-todo-state[data-state="claimed"],.project-todo-state[data-state="in_progress"]{border-color:#e3c77d;color:#5c4400;color:light-dark(#5c4400,#d8be87);background:#fff8e1;background:light-dark(#fff8e1,#28210d)}
-.project-todo-state[data-state="blocked"]{border-color:#e3a07d;color:#7a2d0c;color:light-dark(#7a2d0c,#fea98a);background:#fdf0e9;background:light-dark(#fdf0e9,#322015)}
+.project-todo-state[data-state="claimed"],.project-todo-state[data-state="in_progress"]{border-color:#e3c77d;border-color:light-dark(#e3c77d,#4f4119);color:#5c4400;color:light-dark(#5c4400,#d8be87);background:#fff8e1;background:light-dark(#fff8e1,#28210d)}
+.project-todo-state[data-state="blocked"]{border-color:#e3a07d;border-color:light-dark(#e3a07d,#68432f);color:#7a2d0c;color:light-dark(#7a2d0c,#fea98a);background:#fdf0e9;background:light-dark(#fdf0e9,#322015)}
 .project-todo-state[data-state="done"]{border-color:#8cc6a0;border-color:light-dark(#8cc6a0,#34533f);color:#1f5f35;color:light-dark(#1f5f35,#91cea0);background:#eef8f1;background:light-dark(#eef8f1,#18281e)}
 .project-todo-priority[data-priority="high"]{border-color:#e39a9a;border-color:light-dark(#e39a9a,#664242);color:#7a1c1c;color:light-dark(#7a1c1c,#fdaba2);background:#fdeeee;background:light-dark(#fdeeee,#331f1f)}
 .project-todo-meta,.project-todo-detail,.project-todo-result{margin:0;font-size:14px;min-width:0}

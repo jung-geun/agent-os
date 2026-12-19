@@ -107,10 +107,12 @@ describe('skill workshop over real runs of the native agent',()=>{
   // Pending: the agent sees nothing of it. A task run sees no skills at all; a main run sees only the built-in AgentOS skills.
   const taskRun=():NativeRunContext=>({...run(),role:'task'});
   expect(workshop.tools(taskRun())).toEqual([]);
-  expect(workshop.guide('task')).toBe('');
+  expect(workshop.skills('task')).toEqual([]);
   expect(service.runTools(taskRun()).map(tool=>tool.name)).not.toContain('skill_read');
-  expect(workshop.guide('main')).toMatch(/^\nSkills \(read one with skill_read.*adversarial-review/);
-  expect(workshop.guide('main')).not.toContain('Owner-approved');
+  // No list in the prompt any more (tool_search finds them): the guide line is empty, the index has the built-in skills.
+  expect(workshop.guide('main')).toBe('');
+  expect(workshop.skills('main').map(item=>item.name)).toContain('adversarial-review');
+  expect(JSON.stringify(workshop.skills('main'))).not.toContain('Owner-approved');
 
   // Only the owner decides; a delegated agent credential is refused.
   await expect(workshop.approve(delegated(),draft.id)).rejects.toMatchObject({status:403});
@@ -119,8 +121,9 @@ describe('skill workshop over real runs of the native agent',()=>{
   const published=await library.get(f.owner,approved.library!.id);
   expect(published.resource).toMatchObject({kind:'skill',name:'release-check'});
   expect(published.versions[0]!.content).toBe(draft.content);
-  // Approved: the agent gets skill_read and a guide line; reading counts as use.
-  expect(service.extraGuide('main')).toContain('release-check — 릴리스 전에');
+  // Approved: the agent gets skill_read and finds the skill with tool_search (not in the prompt); reading counts as use.
+  expect(service.extraGuide('main')).not.toContain('release-check');
+  expect(service.skillIndex('main')).toContainEqual(expect.objectContaining({name:'release-check',description:expect.stringContaining('릴리스 전에')}));
   const tool=service.runTools(run()).find(item=>item.name==='skill_read')!;
   expect(tool).toBeDefined();
   const listed=await tool.execute('1',{} as never);
@@ -143,7 +146,7 @@ describe('skill workshop over real runs of the native agent',()=>{
   // Revert: pending again, hidden again (the Library version stays, immutable).
   expect(await workshop.revert(f.owner,draft.id)).toMatchObject({state:'pending',previousState:'approved'});
   expect(workshop.tools({...run(),role:'task'})).toEqual([]);
-  expect(workshop.guide('main')).not.toContain('Owner-approved');
+  expect(JSON.stringify(workshop.skills('main'))).not.toContain('Owner-approved');
   expect(await workshop.reject(f.owner,draft.id)).toMatchObject({state:'rejected'});
   await expect(workshop.reject(f.owner,draft.id)).rejects.toMatchObject({status:409});
 

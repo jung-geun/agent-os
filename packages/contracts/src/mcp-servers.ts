@@ -15,7 +15,7 @@ export type McpTransport=z.infer<typeof McpTransport>;
 export const mcpTransportLabels:Record<McpTransport,string>={stdio:'로컬 명령 (stdio)',http:'Streamable HTTP',sse:'HTTP + SSE (이전 방식)'};
 
 export const mcpLimits={defaultTimeoutMs:60_000,minTimeoutMs:1_000,maxTimeoutMs:600_000,idleStopMs:10*60_000,maxServers:30,maxOutputChars:60_000,maxToolsPerServer:200,
- /** Past these (all MCP tool definitions of a run together), MCP tools are deferred: only mcp_tool_search is offered and loads them by name. */
+ /** No longer used (2026-12-19: every MCP tool waits behind tool_search unless its server is marked "항상 불러오기"); kept for older readers. */
  deferChars:8_000,deferTools:40,
  maxPromptsPerServer:100,maxResourcesListed:200,maxProjectFileBytes:256*1024} as const;
 
@@ -122,6 +122,11 @@ export const McpServerView=z.discriminatedUnion('transport',[
 ]);
 export type McpServerView=z.infer<typeof McpServerView>;
 export const McpServerList=z.object({items:z.array(McpServerView)}).strict();
+/** GET /api/mcp-servers/always-load and the answer of PUT /api/mcp-servers/:id/always-load ({alwaysLoad}): ids of the servers whose
+ *  tools every run starts with ("항상 불러오기"); the tools of the others are found with tool_search. Kept apart from the server view so older
+ *  readers of the (strict) view are not affected. */
+export const McpAlwaysLoad=z.object({servers:z.array(z.string())}).strict();
+export type McpAlwaysLoad=z.infer<typeof McpAlwaysLoad>;
 export type McpServerList=z.infer<typeof McpServerList>;
 
 export const McpToolInfo=z.object({

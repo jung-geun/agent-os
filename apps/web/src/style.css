@@ -32,6 +32,11 @@
  --error:#f28b91;--error-fill:#b8404b;--error-soft:#3a2125;--success:#8fd3a4;--success-soft:#1b2f22;--warning:#e9bb6c;--warning-soft:#33280f;
  --focus:#5aa2f0;--selection:#2c4a6b;--selection-ink:#f1f4f7;
  color:var(--text)}
+/* Dark: a card on a window (a kit group box, a settings section) is one step up (--surface-2, the kit's --mac-group-bg). What lies
+   on it and is white like the card in light (fields, table rows, inner panels: --surface, or light-dark(#fff,var(--surface,#1b1e23))) takes
+   the card's colour, and the quiet and hover fills move one step up with it, so nothing on a card reads darker than the card. */
+[data-color-scheme="dark"] :is(.mac-group-box,.mac-table-scroll,.settings-overview-account,.settings-detail>section:not(.mac-group):not(.mac-pane),.settings-detail>form,.settings-detail>article,.settings-detail>div:not(.settings-overview):not([class*="mac-"])>section:not(.mac-group):not(.mac-pane)){
+ --surface:#22262c;--surface-2:#2a2f36;--surface-3:#323840}
 *{box-sizing:border-box}
 body{margin:0}
 a{color:inherit;text-underline-offset:3px}

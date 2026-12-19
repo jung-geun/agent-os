@@ -8,7 +8,7 @@
 .hooks-toolbar p{margin:0}
 .hooks-files,.hooks-handlers,.hooks-runs{display:grid;gap:8px;margin:0;padding:0;list-style:none}
 .hooks-file{display:grid;gap:8px;min-width:0;padding:10px 12px;border:1px solid var(--border,#d3dde8);border-radius:10px}
-.hooks-file[data-status="pending"],.hooks-file[data-status="changed"]{border-color:#e0c27a}
+.hooks-file[data-status="pending"],.hooks-file[data-status="changed"]{border-color:#e0c27a;border-color:light-dark(#e0c27a,#52421b)}
 .hooks-file[data-status="refused"],.hooks-file[data-status="invalid"]{border-color:#e3b4b8;border-color:light-dark(#e3b4b8,#5b3c3f)}
 .hooks-file-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .hooks-kind,.hooks-event,.hooks-status,.hooks-run-outcome{flex:none;padding:2px 8px;border-radius:10px;background:#eceff3;background:light-dark(#eceff3,#23272d);color:#3e4a57;color:light-dark(#3e4a57,#bbc2c9);font-size:12px;font-weight:700}

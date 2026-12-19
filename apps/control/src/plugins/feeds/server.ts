@@ -9,7 +9,7 @@ import {feedsTool} from './tool.ts';
 /*
  * feeds plugin (the 피드 app): RSS/Atom tracking, see feeds.ts. Control hands in `host-bridge:feeds`: the native agent (for summaries)
  * and the owner notification path (Discord channel/DMs, the same one automations use). Routes are owner-only; the optional chat tool
- * `feeds` (loaded with enable_tools) lets the agent add announce-only feeds.
+ * `feeds` (loaded with tool_search) lets the agent add announce-only feeds.
  */
 export const bridgeCapability='host-bridge:feeds';
 export interface FeedsBridge {

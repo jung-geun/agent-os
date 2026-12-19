@@ -20,8 +20,8 @@ export function scriptedModel(decide:(request:ModelStreamRequest,call:number)=>T
   async *streamApproved(_connection:string,modelId:string,request:ModelStreamRequest,authority:{signal:AbortSignal}):AsyncIterable<ModelStreamEvent>{
    // The real central validator: the production path rejects what it cannot accept, so the fake must too.
    parseModelRequest(request,nativeSpec.maxTokens);
-   const spec=specs.find(item=>item.id===modelId)??nativeSpec,call=requests.length,titling=systemPromptOf(request).startsWith('You write the title');
-   // The small model that names a conversation is not part of the conversation's requests.
+   const spec=specs.find(item=>item.id===modelId)??nativeSpec,call=requests.length,titling=systemPromptOf(request).startsWith('You write the title')||systemPromptOf(request).startsWith('You match a chat message');
+   // The small model that names a conversation (or judges a chat answer, native-chat-answer.ts) is not part of the conversation's requests.
    (titling?titleRequests:requests).push(request);
    if(titling)titleModels.push(modelId);
    const turn:Turn=titling?title(request,modelId):decide(request,call),content:Record<string,unknown>[]=[];

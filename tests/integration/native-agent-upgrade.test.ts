@@ -35,12 +35,15 @@ describe('native agent: agentos_upgrade tool',()=>{
 
  it('offers the tool and the workflow to the main agent, validates every call and hands the result back',async()=>{
   const calls:UpgradeAction[]=[];
-  // An optional tool (native-prompt.ts): the prompt names it, enable_tools loads it, and its description carries the workflow.
+  // An optional tool (native-prompt.ts): the prompt names it, the older loader name enable_tools still loads it (tool_search is the
+  // one offered; no tool definition lists the optional tools), and its description carries the workflow.
   const model=scriptedModel((request,call)=>call===0?{tools:[{name:'enable_tools',args:{names:['agentos_upgrade']}}]}:call===1?{tools:[{name:'agentos_upgrade',args:{action:'prepare'}}]}:call===2?{tools:[{name:'agentos_upgrade',args:{action:'propose'}}]}:{text:'끝'});
   const service=await make(model,async input=>{calls.push(input);return {path:'/work/agentos-next',files:3};});
   expect((await ask(service,'AgentOS에 기능을 추가해줘')).state).toBe('succeeded');
   expect(toolNamesOf(model.requests[0]!)).not.toContain('agentos_upgrade');
-  expect(JSON.stringify((model.requests[0]!.context as {tools:unknown[]}).tools)).toContain('agentos_upgrade');
+  expect(toolNamesOf(model.requests[0]!)).toContain('tool_search');
+  expect(toolNamesOf(model.requests[0]!)).not.toContain('enable_tools');
+  expect(JSON.stringify((model.requests[0]!.context as {tools:unknown[]}).tools)).not.toContain('agentos_upgrade');
   expect(systemPromptOf(model.requests[0]!)).toMatch(/never edit the running install[\s\S]*agentos_upgrade/);
   expect(toolNamesOf(model.requests[1]!)).toContain('agentos_upgrade');
   const described=(model.requests[1]!.context as {tools:{name:string;description:string}[]}).tools.find(tool=>tool.name==='agentos_upgrade')!.description;

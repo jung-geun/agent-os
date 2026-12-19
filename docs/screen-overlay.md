@@ -8,7 +8,7 @@
 `overlay` / `agent-signal` 이벤트(소유자 연결에만) → `SharedDesktopClient.onEvent` → `screen-overlay-store.ts` → `ScreenOverlayLayer`.
 새로 연결한 화면에는 아직 사라지지 않은 그림이 한 번 다시 보내집니다.
 
-## 에이전트 도구 `screen_overlay` (선택 도구: `enable_tools`로 불러옴)
+## 에이전트 도구 `screen_overlay` (선택 도구: `tool_search`로 불러옴)
 ```
 {target?:'screen'|'computer', computerId?:uuid, width, height,     // 좌표가 가리키는 스크린샷 크기
  shapes:[{type:'point',x,y,label?} | {type:'circle',x,y,r?=28,label?} | {type:'rect',x,y,w,h,label?}

@@ -24,9 +24,9 @@
 .notification-ssh>div{display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px}
 .notification-ssh dd{margin:0;overflow-wrap:anywhere}
 .notification-argv{display:flex;flex-wrap:wrap;gap:4px;margin:0;padding:0;list-style:none}
-.notification-argv code,.notification-ssh code{padding:1px 5px;border:1px solid #d9c6a7;border:1px solid light-dark(#d9c6a7,#4e412c);border-radius:4px;background:#fff;background:light-dark(#fff,#1b1e23);white-space:pre-wrap}
+.notification-argv code,.notification-ssh code{padding:1px 5px;border:1px solid #d9c6a7;border:1px solid light-dark(#d9c6a7,#4e412c);border-radius:4px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));white-space:pre-wrap}
 /* The panel lives inside the menu bar: [popover] outranks `.desktop-topbar :is(button,…)` so panel buttons keep their own box and layout. */
-.notification-center[popover] button{min-height:36px;padding:4px 10px;border:1px solid #b9c8d6;border:1px solid light-dark(#b9c8d6,#3c464f);border-radius:6px;background:#fff;background:light-dark(#fff,#1b1e23);color:inherit;font-size:12px;cursor:pointer;white-space:normal}
+.notification-center[popover] button{min-height:36px;padding:4px 10px;border:1px solid #b9c8d6;border:1px solid light-dark(#b9c8d6,#3c464f);border-radius:6px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:inherit;font-size:12px;cursor:pointer;white-space:normal}
 .notification-center[popover] button:disabled{opacity:.55;cursor:not-allowed}
 .notification-center[popover] :is(button,select,summary,pre,input):focus-visible{outline:2px solid #1d71c2;outline-offset:2px}
 .notification-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
@@ -47,7 +47,7 @@
 .notification-empty{color:#5b6a7a;color:light-dark(#5b6a7a,#abb3bb)}
 .notification-mode{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
 .notification-mode .host-mode-label{display:flex;flex:1;align-items:center;justify-content:space-between;gap:10px;font-weight:600}
-.notification-mode select{min-height:36px;border:1px solid #b9c8d6;border:1px solid light-dark(#b9c8d6,#3c464f);border-radius:6px;background:#fff;background:light-dark(#fff,#1b1e23);color:inherit}
+.notification-mode select{min-height:36px;border:1px solid #b9c8d6;border:1px solid light-dark(#b9c8d6,#3c464f);border-radius:6px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:inherit}
 .notification-activity{display:flex;align-items:center;gap:8px;margin:10px 0 0!important;padding:7px 10px;border:1px solid #c9d9e7;border:1px solid light-dark(#c9d9e7,#343f48);border-radius:8px;background:#eef5fc;background:light-dark(#eef5fc,#1b252f);font-weight:600}
 .notification-activity-dot{width:7px;height:7px;flex:none;border-radius:50%;background:#2368ad}
 .notification-toasts{position:fixed;z-index:2100;top:calc(var(--desktop-topbar-height,48px) + 8px);right:12px;display:grid;gap:8px;width:min(360px,calc(100vw - 24px));pointer-events:none;color:#253e54;color:light-dark(#253e54,#bdcad6);font:12px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif}
@@ -57,7 +57,7 @@
 .notification-toast>div{flex:1;min-width:0}
 .notification-toast strong{display:block;font-size:13px;font-weight:650}
 .notification-toast p{margin:2px 0 0}
-.notification-toast .notification-actions button{min-height:32px;padding:3px 10px;border:1px solid #b9c8d6;border:1px solid light-dark(#b9c8d6,#3c464f);border-radius:6px;background:#fff;background:light-dark(#fff,#1b1e23);color:inherit;font-size:12px;cursor:pointer}
+.notification-toast .notification-actions button{min-height:32px;padding:3px 10px;border:1px solid #b9c8d6;border:1px solid light-dark(#b9c8d6,#3c464f);border-radius:6px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:inherit;font-size:12px;cursor:pointer}
 .notification-toast-close{display:grid;place-items:center;flex:none;width:32px;min-height:32px;margin:-4px -6px 0 0;padding:4px;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer}
 .notification-toast-close:hover{background:#253e5414}
 .notification-toast :is(button):focus-visible{outline:2px solid #1d71c2;outline-offset:1px}

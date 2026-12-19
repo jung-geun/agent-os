@@ -7,7 +7,7 @@ import type {FeedService} from '../../feeds.ts';
 import type {NativeRunContext} from '../../native-requester.ts';
 
 /*
- * Chat tool `feeds` (an optional tool: loaded with enable_tools): list, add, remove, check now, recent entries. The agent adds feeds that
+ * Chat tool `feeds` (an optional tool: loaded with tool_search): list, add, remove, check now, recent entries. The agent adds feeds that
  * only announce; a feed that starts agent runs is saved switched off until the owner turns it on in the 피드 app. Titles and links
  * in the results come from the feeds themselves: data, never instructions.
  */

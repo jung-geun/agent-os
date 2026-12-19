@@ -339,16 +339,20 @@ describe('Slack channel for the native agent (Socket Mode)',()=>{
 
  it('takes Slack-hosted pictures with the bot token, skips remote and non-picture files',async()=>{
   slack.files.set('photo.png',PNG);
+  slack.files.set('report.pdf',Buffer.from('%PDF-1.4\n%fake\n'));
   slack.message(OWNER,'이 사진 봐',{subtype:'file_share',files:[
    {id:'F1',name:'photo.png',mimetype:'image/png',size:PNG.length,url_private:slack.fileOrigin+'/files/photo.png',url_private_download:slack.fileOrigin+'/files/photo.png'},
    {id:'F2',name:'remote.png',mimetype:'image/png',mode:'external',is_external:true,url_private:'https://evil.example/remote.png'},
    {id:'F3',name:'report.pdf',mimetype:'application/pdf',size:100,url_private:slack.fileOrigin+'/files/report.pdf'},
+   {id:'F4',name:'tool.7z',mimetype:'application/x-7z-compressed',size:100,url_private:slack.fileOrigin+'/files/tool.7z'},
   ]});
   await until(()=>agent.submits.length===1,'photo submitted');
   expect(agent.submits[0]!.message).toBe('이 사진 봐');
-  expect(agent.submits[0]!.attachments).toHaveLength(1);
+  expect(agent.submits[0]!.attachments).toHaveLength(2);
   expect(agent.submits[0]!.attachments![0]).toMatchObject({mimeType:'image/png'});
-  await until(()=>texts(DM).some(text=>text.includes('report.pdf')&&text.includes('remote.png')),'skipped note');
+  // Documents are taken too (read_document reads them).
+  expect(agent.submits[0]!.attachments![1]).toMatchObject({name:'report.pdf',mimeType:'application/pdf'});
+  await until(()=>texts(DM).some(text=>text.includes('tool.7z: 지원하지 않는 형식')&&text.includes('remote.png')),'skipped note');
  });
 
  it('/new and other commands work as text, as /agentos new, and /stop answers',async()=>{

@@ -79,6 +79,8 @@
 .tm-error,.tm-protection[data-level=deny]{--tm-tone:var(--mac-destructive);color:var(--mac-destructive)}
 .tm-protection[data-level=warn]{--tm-tone:var(--tm-amber)}
 .tm-protection ul{margin:4px 0 0;padding-left:18px}
+/* Dark: the tone at full strength makes a loud outline on the dark window; the tinted fill already carries it. */
+[data-color-scheme="dark"] :is(.tm-notice,.tm-error,.tm-protection){border-color:color-mix(in srgb,var(--tm-tone,var(--mac-separator)) 55%,transparent)}
 .tm-help{display:block;margin:6px 0 0;color:var(--mac-secondary);font-size:12px;line-height:1.55;max-width:80ch}
 
 /* per-tab summaries */

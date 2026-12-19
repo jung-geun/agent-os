@@ -53,6 +53,36 @@ export function providerSafeView(messages:AgentMessage[]):AgentMessage[]{
  return list.map(message=>risky(message)?{...message,isError:false,content:[{type:'text',text:errorResultNote},...message.content as Block[]]}:message) as unknown as AgentMessage[];
 }
 
+/**
+ * The images a request may carry: the newest ones up to a total size and count, older ones become a short text placeholder in the
+ * request only (the transcript keeps them). A long conversation collects screenshots and attachments (browser, view_image, pasted
+ * pictures) that are sent again with every request; past AgentOS's request cap (model-auth-validation.ts, 16 MB of JSON) or the
+ * provider's own limits every request then fails the same way ("JSON input is too large"). Sizes are of the base64 data.
+ */
+export const imageBudget={bytes:8*1024*1024,count:40} as const;
+export const prunedImageText='[이전 이미지: 요청 크기 한도 때문에 이 요청에서는 생략됨 — 다시 봐야 하면 파일을 다시 여세요]';
+export function imageBudgetView(messages:AgentMessage[],budget:{bytes:number;count:number}=imageBudget):AgentMessage[]{
+ const list=messages as unknown as Loose[];
+ let bytes=0,count=0,dropped=false;
+ const keep=new Set<Block>();
+ for(let i=list.length-1;i>=0;i--){
+  const content=list[i]!.content;
+  if(!Array.isArray(content))continue;
+  for(let j=content.length-1;j>=0;j--){
+   const block=(content as Block[])[j]!;
+   if(block?.type!=='image')continue;
+   const size=typeof block.data==='string'?block.data.length:0;
+   if(count<budget.count&&bytes+size<=budget.bytes){keep.add(block);bytes+=size;count++;}else dropped=true;
+  }
+ }
+ if(!dropped)return messages;
+ return list.map(message=>{
+  const content=message.content;
+  if(!Array.isArray(content)||!(content as Block[]).some(block=>block?.type==='image'&&!keep.has(block)))return message;
+  return {...message,content:(content as Block[]).map(block=>block?.type==='image'&&!keep.has(block)?{type:'text',text:prunedImageText}:block)};
+ }) as unknown as AgentMessage[];
+}
+
 // ---- 3. the one-time repair ----
 /** Whether a failed reply is a refused request a repair may fix: 400 invalid_request_error that is not a context overflow. */
 export function refusedRequest(errorMessage:unknown):boolean{

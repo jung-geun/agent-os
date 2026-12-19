@@ -4,7 +4,7 @@
 :where([data-color-scheme="dark"]) .messenger-settings .chat-env{border:1px solid #363c41;background:#1e2226}
 :where([data-color-scheme="dark"]) .messenger-settings .chat-env[data-ready="true"]{border-color:#365744;background:#19261e}
 :where([data-color-scheme="dark"]) .messenger-settings .chat-env[data-ready="false"]{background:#28210e}
-:where([data-color-scheme="dark"]) .messenger-settings .chat-panel{border:1px solid #363c41;background:#1b1e23}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-panel{border:1px solid #363c41;background:var(--surface)}
 :where([data-color-scheme="dark"]) .messenger-settings .chat-panel :is(input[type="password"],textarea,select){border:1px solid #404a54}
 :where([data-color-scheme="dark"]) .messenger-settings .chat-discord-channels{border:1px solid #363c43}
 :where([data-color-scheme="dark"]) .messenger-settings .chat-discord-channels li{border:1px solid #34373b;background:#1d2025}

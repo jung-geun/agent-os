@@ -211,7 +211,8 @@ const kindHints={text:'직접 입력',single:'하나 선택',multi:'여러 개 �
  * A poll is answered here as the owner's own vote (one choice, or several when it allows them), a survey with its small form;
  * the note says how chat channels collect them from several people.
  */
-function QuestionCard({question,onAnswer,sending,error,uncertain=false,status,source,result}:{result?:CardResult;question:NativeQuestion;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;/** A question asked while the run went on (ask_user, waiting in its call or with wait:false): where it stands ("작업은 계속됩니다", "답변함 · 작업에 전달됨"). */status?:string;/** Where a confirmation card comes from (conversation, sub-agent, run). */source?:string}){
+function QuestionCard({question,onAnswer,sending,error,uncertain=false,status,source,result,onClose,closing=false,closeError=''}:{result?:CardResult;question:NativeQuestion;onAnswer?:(text:string)=>void;sending:boolean;error:string;uncertain?:boolean;
+ /** Closes the question without an answer (declined or ignored; the agent is told so): an open ask_user question of the conversation. */onClose?:()=>void;closing?:boolean;closeError?:string;/** A question asked while the run went on (ask_user, waiting in its call or with wait:false): where it stands ("작업은 계속됩니다", "답변함 · 작업에 전달됨"). */status?:string;/** Where a confirmation card comes from (conversation, sub-agent, run). */source?:string}){
  const [chosen,setChosen]=useState<string[]>([]),[other,setOther]=useState(''),[fields,setFields]=useState<string[]>([]),base=useId();
  // A tool confirmation card (한 번 허용 / 항상 허용 ▾ / 거절) has its own layout (permission-card.tsx).
  const permission=permissionCardChoices(question);
@@ -258,14 +259,25 @@ function QuestionCard({question,onAnswer,sending,error,uncertain=false,status,so
    {sending&&<p className="chat-muted chat-ask-note" role="status">답변을 보내는 중…</p>}
    {error&&<p className="chat-error" role="alert">{error}{uncertain&&' 전달 여부를 확인하지 못했습니다. 같은 답을 다시 보내면 같은 요청으로 처리되어 두 번 전달되지 않습니다.'}</p>}
   </fieldset>
+  {/* 닫기: no answer at all (declined or ignored). Small and apart from the answer buttons, so it is not taken for one of them. */}
+  {onClose&&<div className="chat-ask-dismiss">
+   <button type="button" className="chat-ask-close" disabled={closing||sending} title="답하지 않고 이 질문을 닫습니다(거절·무시). 에이전트에게 그렇게 알립니다." onClick={onClose}>{closing?'닫는 중…':'답하지 않고 닫기'}</button>
+   {closeError&&<span className="chat-error" role="alert">{closeError}</span>}
+  </div>}
  </form>;
 }
 
+/** The 닫기 of an open question card: closes it by its ask id through the conversation's close route. */
+function closeProps(live:LiveAnswers,askId:string){
+ return {onClose:()=>live.close?.(askId),closing:live.closing?.has(askId)??false,closeError:live.closeErrors?.get(askId)??''};
+}
 /** The small mark on the tool row of a call a card asked about. */
 function cardBadge(verdict:CardVerdict):string{return verdict.tone==='allow'?'✅ 허용됨':verdict.tone==='refuse'?'⛔ 거절됨':verdict.tone==='closed'?'⏹ 닫힘':'⏳ 전달 중';}
 const promptTitle=(view:RunView)=>subAgentTitle(null,view.run.prompt);
 /** Sends the answer to a question asked without waiting; `answered` are the steps answered from this window (until the server says so). */
-export interface LiveAnswers {send:(stepId:string,text:string)=>void;answered:ReadonlySet<string>;sending:boolean;error:string;uncertain:boolean}
+export interface LiveAnswers {send:(stepId:string,text:string)=>void;answered:ReadonlySet<string>;sending:boolean;error:string;uncertain:boolean;
+ /** Closes an open question without an answer (POST …/questions/close); `closing`: asks being closed from this window; `closeErrors` by ask id. */
+ close?:(askId:string)=>void;closing?:ReadonlySet<string>;closeErrors?:ReadonlyMap<string,string>}
 export function liveAskStatus(ask:AsyncAskView,terminal:boolean,sent:boolean):string{
  // Who chose what (any surface: here, another window, Discord, Telegram, Slack, the CLI), and where it went.
  // A confirmation card says what became of its call (▶ 실행됨, ⏹ 거절됨, ⏹ 중단됨), as the chat channels' cards do.
@@ -348,7 +360,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,ti
       :<p key={item.step.id} className="chat-failover" role="status" title={item.step.detail}>{item.step.text}<time dateTime={item.step.at}>{formatTime(item.step.at)}</time></p>
      :item.kind==='ask'
      ?view.asks?.[item.step.id]
-      ?<QuestionCard key={item.step.id} question={item.question} status={liveAskStatus(view.asks[item.step.id]!,terminal,live?.answered.has(item.step.id)??false)} {...view.asks[item.step.id]!.state==='waiting'&&live&&!live.answered.has(item.step.id)?{onAnswer:(text:string)=>live.send(item.step.id,text),sending:live.sending,error:live.error,uncertain:live.uncertain}:{sending:false,error:''}}/>
+      ?<QuestionCard key={item.step.id} question={item.question} status={liveAskStatus(view.asks[item.step.id]!,terminal,live?.answered.has(item.step.id)??false)} {...view.asks[item.step.id]!.state==='waiting'&&live&&!live.answered.has(item.step.id)?{onAnswer:(text:string)=>live.send(item.step.id,text),sending:live.sending,error:live.error,uncertain:live.uncertain,...live.close?closeProps(live,view.asks[item.step.id]!.askId):{}}:{sending:false,error:''}}/>
       :<QuestionCard key={item.step.id} question={item.question} {...index===items.length-1?{onAnswer,sending,error:answerError,uncertain:answerUncertain}:{sending:false,error:''}}/>
      :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking} cards={rowCards} childCard={stepId=>{const child=placement.bySpawn.get(stepId);return child?childBlock(child):null;}}/>)}
    {/* Confirmation cards (native-safety.ts confirmQuestion) have no ask_user step: drawn from the run's questions, with the call they ask about.

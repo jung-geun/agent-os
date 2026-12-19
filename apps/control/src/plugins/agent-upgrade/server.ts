@@ -35,7 +35,7 @@ const Id=z.object({id:z.uuid()});
  * The one line the main agent's system prompt gets: the development flow itself (docs/release.md: working copy → staging Mac →
  * dev branch → release tag) is in the agentos_upgrade description, which the agent reads when it loads the tool.
  */
-export const upgradeGuide='To change AgentOS itself never edit the running install or restart its service: load agentos_upgrade (enable_tools) and follow its flow.';
+export const upgradeGuide='To change AgentOS itself never edit the running install or restart its service: load agentos_upgrade (tool_search) and follow its flow.';
 
 export default definePlugin({
  activate(ctx:PluginContext){

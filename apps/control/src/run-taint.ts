@@ -12,7 +12,7 @@ export type TaintMode='always'|'outside-workspace'|'off';
 export type TaintRole='owner'|'manager'|'member'|'guest'|'system';
 export type TaintDecision='allow'|{confirm:string}|{deny:string};
 
-const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','exec','chat_history','remote_agent','session_search','list_dir','memory_search','vault_read']);
+const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','remote_agent','session_search','list_dir','memory_search','vault_read']);
 const trustedExact=new Set(['todo_write','agentos_settings','jobs','ask_user','remote_vm','memory_remember','write_file','edit_file','spawn_agent','wait_agent','cancel_agent','worktree']);
 /** Tools whose results come from outside the core are untrusted; MCP/plugin tools (`mcp__*`, `plugin_*`, `plugin:*`) and unknown names too. */
 export function trustOf(toolName:string):Trust{
@@ -52,7 +52,7 @@ export class TaintTracker{
  /** Call from afterToolCall with the tool, its input and the call id. */
  record(tool:string,toolCallId:string,input?:unknown,now:number=Date.now()):void{
   if(this.counts(tool))this.untrustedSeen.push({source:tool,at:now,toolCallId});
-  if(this.secretRead===undefined&&(tool==='read_file'||tool==='read_pdf'||tool==='exec'||tool==='list_dir')){
+  if(this.secretRead===undefined&&(tool==='read_file'||tool==='read_pdf'||tool==='read_document'||tool==='exec'||tool==='list_dir')){
    const text=typeof input==='string'?input:JSON.stringify(input??'');
    if(isSecretPath(text))this.secretRead=tool;
   }

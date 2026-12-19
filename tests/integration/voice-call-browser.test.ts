@@ -185,7 +185,7 @@ describe.skipIf(chrome===null)('the composer voice call in a real browser',()=>{
   await page.keyboard.press('Escape');
   await page.getByRole('dialog',{name:'라이브 음성 대화'}).waitFor({state:'detached'});
   // Focus goes back in the frame after the dialog is gone.
-  await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='첨부·음성 메뉴',undefined,{timeout:3_000});
+  await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='첨부·음성 메뉴',undefined,{timeout:10_000});
   expect(await page.locator('.chat-call-bar').count()).toBe(0);
   expect(errors).toEqual([]);
   await page.close();

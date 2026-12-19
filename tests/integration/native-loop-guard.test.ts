@@ -74,9 +74,9 @@ describe('loop guard in the agent loop',()=>{
   const done=await service.completion(accepted.runId);
   expect(done.finalText).toContain('다른 방법');
   const requests=model.requests;
-  // web_search and web_fetch from the start; session_search is optional (enable_tools, native-prompt.ts).
-  expect(toolNamesOf(requests[0]!)).toEqual(expect.arrayContaining(['web_search','web_fetch','enable_tools']));
-  expect(JSON.stringify((requests[0]!.context as {tools:unknown[]}).tools)).toContain('session_search');
+  // web_search and web_fetch from the start; session_search is optional (found with tool_search, native-prompt.ts) and not listed.
+  expect(toolNamesOf(requests[0]!)).toEqual(expect.arrayContaining(['web_search','web_fetch','tool_search']));
+  expect(JSON.stringify((requests[0]!.context as {tools:unknown[]}).tools)).not.toContain('session_search');
   // The note reaches the model right after the third result, once.
   const notes=userTexts(requests.at(-1)!).filter(text=>text.startsWith('[AgentOS]')&&text.includes('3번 연속'));
   expect(notes).toHaveLength(1);

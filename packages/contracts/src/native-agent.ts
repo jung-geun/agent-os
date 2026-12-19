@@ -620,3 +620,7 @@ export type NativeQueuedQuestion=z.infer<typeof NativeQueuedQuestion>;
 export type NativeQuestionQueue=z.infer<typeof NativeQuestionQueue>;
 export type NativeQueueResult=z.infer<typeof NativeQueueResult>;
 export const questionQueueDismissNote='⏹ 소유자가 질문함에서 닫았습니다';
+/** Closing questions of one conversation from its cards (POST /api/native-agent/sessions/:id/questions/close): `askIds` omitted = every open one. */
+export const NativeQuestionCloseBody=z.object({askIds:z.array(z.string().min(3).max(20)).min(1).max(50).optional()}).strict();
+/** What a card closed by the owner in the conversation says (web, Discord, Telegram, Slack). */
+export const questionCardCloseNote='⏹ 소유자가 닫음';

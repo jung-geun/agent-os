@@ -425,7 +425,7 @@ export class ProjectService {
     +'Work handed to you by a main conversation arrives as "[AgentOS] 메인 오케스트레이터 … 하달 #…": report progress, questions and the result with project_report (kind progress|question|escalation|done, its assignmentId) and keep the project status in its status field. '
     +'Your workers keep working after your run ends: when they finish you are started again with their results (wait_agent gets a full answer), so once the work is handed out, end the run instead of waiting. '
     +'If there is nothing to do, end at once with a one-line status. '
-    +'project_todo (enable_tools) is the TODO board this project\'s agents share: they propose, claim and finish items there; you are told of proposals, completions and blocks.'
+    +'project_todo (tool_search) is the TODO board this project\'s agents share: they propose, claim and finish items there; you are told of proposals, completions and blocks.'
     +(charter?'\nCharter:\n'+clip(charter,projectLimits.charterMax):'')+(status?'\nLast status:\n'+clip(status,1500):'');
   }
   const rows=await this.db.sql`SELECT slug,state FROM projects WHERE state<>'archived' ORDER BY updated_at DESC LIMIT ${projectLimits.promptProjects}`;

@@ -5,6 +5,7 @@ import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {answer,auditWindows,type AuditWindow} from './ui-window-audit-fixtures.ts';
 import {colorSchemeStorageKey} from '../../apps/web/src/color-scheme.ts';
+import {visualScan,type VisualEntry} from './ui-visual-scan.ts';
 
 /*
  * Design audit of every desktop window in a real browser. Each window is the real route tree with the real stylesheets inside a
@@ -25,6 +26,10 @@ const widths=(process.env.UI_AUDIT_WIDTHS??'420,760,1200,1600').split(',').map(N
 const mobileWidths=(process.env.UI_AUDIT_MOBILE_WIDTHS??'390,768').split(',').filter(Boolean).map(Number);
 const mobileHeight=(width:number)=>width<=430?844:1024;
 const only=process.env.UI_AUDIT_ONLY?.split(',');
+// UI_AUDIT_SKIP=a,b leaves windows out; UI_AUDIT_PART=2/4 audits the second quarter of the (remaining) list, for runs split in parts.
+const skip=process.env.UI_AUDIT_SKIP?.split(',')??[];
+const [part,parts]=(process.env.UI_AUDIT_PART??'1/1').split('/').map(Number) as [number,number];
+const selected=auditWindows.filter(spec=>(!only||only.includes(spec.id))&&!skip.includes(spec.id)).filter((_,index,list)=>Math.floor(index*parts/list.length)===part-1);
 // Theme (color-scheme.ts), applied the way the console does: UI_AUDIT_SCHEME=dark saves 다크 before the page loads, system-dark leaves
 // the choice at 시스템 and has the browser report prefers-color-scheme: dark; light (default) and system-light likewise. UI_AUDIT_DARK=1
 // is the older spelling of dark. Each page checks that the root really carries the expected data-color-scheme.
@@ -201,7 +206,7 @@ function signature():Record<string,string>{
  return out;
 }
 
-interface Result {window:string;width:number;mobile?:boolean;findings:Finding[];accepted:(Finding&{reason:string})[];unmocked:string[];alerts:string[];shot?:string;signature?:Record<string,string>}
+interface Result {window:string;width:number;mobile?:boolean;findings:Finding[];accepted:(Finding&{reason:string})[];unmocked:string[];alerts:string[];shot?:string;signature?:Record<string,string>;visual?:VisualEntry[]}
 let server:ViteDevServer|undefined;
 // Installed Chrome first; Playwright's own Chromium where there is none (a build server); skipped when neither starts.
 // The full audit (every window × every width, tens of minutes) runs in a plain suite only where Google Chrome is installed (the owner's
@@ -249,6 +254,8 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
    if(rule)result.accepted.push({...finding,reason:rule.reason});else result.findings.push(finding);
   }
   if(shots){
+   // With the screenshot, what the eye should check in it (light boxes, borders, shadows, SVG paint: ui-visual-scan.ts), not findings.
+   result.visual=await page.evaluate(visualScan,['#audit-window']);
    result.shot=`${outDir}/${id}-${width}${mobile?'m':''}.png`;
    if(mobile)await page.screenshot({path:result.shot,animations:'disabled',fullPage:false});
    else{
@@ -264,7 +271,7 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
 
  it('finds no design defects',async()=>{
   const results:Result[]=[];
-  for(const spec of auditWindows.filter(spec=>!only||only.includes(spec.id))){
+  for(const spec of selected){
    const unmocked=new Set<string>(),errors:string[]=[];
    let page:Page|undefined;
    try{

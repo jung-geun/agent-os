@@ -99,10 +99,11 @@ export function QuestionsPanel({sessionId,nowMs,onOpenSession}:{sessionId:string
  const selected=useMemo(()=>items.filter(item=>picked.has(item.askId)),[items,picked]);
  const cards=selected.filter(item=>item.kind==='card'),fits=selected.filter(item=>sameAnswerFits(item,same));
  const draftOf=(id:string)=>drafts.get(id)??emptyDraft;
- async function send(path:'answer'|'dismiss',body:unknown,verb:string,skipped=0){
+ async function send(path:'answer'|'dismiss'|'close-all',body:unknown,verb:string,skipped=0){
   setBusy(true);setError('');setNotice('');
   try{
-   const {results}=NativeQueueResults.parse(await api('/api/native-agent/questions/'+path,body));
+   const url=path==='close-all'?'/api/native-agent/sessions/'+encodeURIComponent(sessionId??'')+'/questions/close':'/api/native-agent/questions/'+path;
+   const {results}=NativeQueueResults.parse(await api(url,body));
    const summary:NativeQueueResult[]=results;
    setNotice(resultSummary(verb,summary,skipped));
   }catch(reason){setError(errorText(reason));}
@@ -115,12 +116,14 @@ export function QuestionsPanel({sessionId,nowMs,onOpenSession}:{sessionId:string
    <button type="button" aria-pressed={!all&&sessionId!==null} disabled={sessionId===null} onClick={()=>setAll(false)}>이 대화</button>
    <button type="button" aria-pressed={all||sessionId===null} onClick={()=>setAll(true)}>모든 대화</button>
   </div>
+  {/* Every open question of this conversation at once, without an answer: declined or ignored (a confirmation card is refused). */}
+  {!all&&sessionId!==null&&items.length>0&&<button type="button" className="chat-q-btn chat-questions-close-all" disabled={busy} title="이 대화에서 답을 기다리는 질문을 모두 답 없이 닫습니다(거절·무시). 확인 카드는 거절로 답합니다. 에이전트에게 알립니다." onClick={()=>void send('close-all',{},'닫음')}>이 대화의 열린 질문 {items.length}개 모두 닫기</button>}
   {items.length>0&&<div className="chat-questions-bar" role="toolbar" aria-label="선택한 질문 처리">
    <label className="chat-questions-all"><input type="checkbox" checked={allChecked} onChange={event=>setPicked(event.target.checked?new Set(items.map(item=>item.askId)):new Set())}/><span>전체 선택</span><b aria-live="polite">{selected.length}/{items.length}</b></label>
    <div className="chat-questions-actions">
     <button type="button" className="chat-q-btn" disabled={busy||!cards.length} title="선택한 확인 카드를 한 번만 허용합니다" onClick={()=>void send('answer',{items:cards.map(item=>({askId:item.askId,answer:cardAnswers.once}))},'허용')}>한 번 허용{cards.length>0&&` ${cards.length}`}</button>
     <button type="button" className="chat-q-btn" disabled={busy||!cards.length} title="선택한 확인 카드를 거절합니다" onClick={()=>void send('answer',{items:cards.map(item=>({askId:item.askId,answer:cardAnswers.refuse}))},'거절')}>거절{cards.length>0&&` ${cards.length}`}</button>
-    <button type="button" className="chat-q-btn" disabled={busy||!selected.length} title="선택한 질문을 답 없이 닫습니다(에이전트가 알게 됩니다)" onClick={()=>void send('dismiss',{items:selected.map(item=>({askId:item.askId}))},'닫음')}>닫기{selected.length>0&&` ${selected.length}`}</button>
+    <button type="button" className="chat-q-btn" disabled={busy||!selected.length} title="선택한 질문을 답 없이 닫습니다(거절·무시, 확인 카드는 거절). 에이전트에게 알립니다." onClick={()=>void send('dismiss',{items:selected.map(item=>({askId:item.askId}))},'닫음')}>닫기{selected.length>0&&` ${selected.length}`}</button>
    </div>
    <form className="chat-questions-same" onSubmit={event=>{event.preventDefault();if(fits.length)void send('answer',{items:fits.map(item=>({askId:item.askId,answer:same.trim()}))},'답함',selected.length-fits.length);}}>
     <input type="text" aria-label="선택한 질문에 보낼 같은 답" placeholder="같은 답" value={same} maxLength={1000} onChange={event=>setSame(event.target.value)}/>

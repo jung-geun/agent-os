@@ -25,7 +25,7 @@ import {installPluginAgent} from '../../apps/control/src/plugin-wiring.ts';
 import {upgradeTool} from '../../apps/control/src/native-agent-tools.ts';
 import {upgradeGuide} from '../../apps/control/src/plugins/agent-upgrade/server.ts';
 import {updateGuide,updateTool} from '../../apps/control/src/plugins/agent-update/tool.ts';
-import {memoryGuide} from '../../apps/control/src/native-prompt.ts';
+import {memoryGuide,optionalTools} from '../../apps/control/src/native-prompt.ts';
 import type {NativeRunContext} from '../../apps/control/src/native-requester.ts';
 import type {NativeRole} from '@agent-os/contracts/native-agent';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
@@ -54,8 +54,13 @@ async function piBaseline(){
  return {system,tools:defs.map(def=>({name:def.name,description:def.description,parameters:def.parameters}))};
 }
 
-/** The tools enable_tools offers in a request (its enum). */
-const enableNames=(request:ModelStreamRequest)=>((toolsOf(request).find(tool=>tool.name==='enable_tools')?.parameters as {properties?:{names?:{items?:{enum?:string[]}}}}|undefined)?.properties?.names?.items?.enum??[]);
+/** Every optional tool there is: a run asks tool_search for all of them, and what it loaded is what it offered. */
+const allOptional=Object.keys(optionalTools);
+const loadAll={name:'tool_search',args:{names:allOptional}};
+/** The optional tools tool_search loaded in a request's last result (the ones the run offered). */
+const loadedBy=(request:ModelStreamRequest)=>(/^Loaded: ([^\n]*)\. Use them/.exec(toolResults(request).at(-1)?.text??'')?.[1]??'').split(', ').filter(Boolean);
+/** Runs that ask for every optional tool once, after their first (measured) request. */
+const probed=new Set(['channel-member','automation','project','mention']);
 const longNote=(index:number):MemoryNote=>({title:'메모 '+index+' 제목이 꽤 긴 편인 기억',content:('이전 대화에서 정한 내용입니다. '.repeat(40)).trim(),kind:index%2?'knowledge':'log',date:'2026-12-1'+index,ref:'memory:'+(6400+index)});
 class Memory implements NativeMemory {
  status(){return {state:'ready' as const,detail:'Agent Vault'};}
@@ -79,6 +84,7 @@ describe('native agent prompt size',()=>{
    const user=JSON.stringify((request.context as {messages:unknown[]}).messages[0]??'');
    const key=user.includes('PROJECTRUN')?'project':user.includes('SPAWN')?'main':user.includes('AUTOMATION')?'automation':user.includes('MANAGER')?'channel-manager':user.includes('MEMBER')?'channel-member':user.includes('GUEST')?'channel-guest':user.includes('MISSED')?'missed':user.includes('MENTION')?'mention':'other';
    if(!captured.has(key))captured.set(key,request);
+   if(probed.has(key)){if(!toolResults(request).length)return {tools:[loadAll]};captured.set(key+'-offered',request);return {text:'ok'};}
    // A direct call of an optional tool that is not loaded yet loads it for the next step.
    if(key==='missed'){const results=toolResults(request);if(results.length<2)return {tools:[{name:'read_pdf',args:{path:'missing.pdf'}}]};captured.set('missed-after',request);return {text:'ok'};}
    if(key!=='main')return {text:'ok'};
@@ -87,8 +93,7 @@ describe('native agent prompt size',()=>{
    const ids=results.flatMap(result=>[.../Started \w+ agent ([0-9a-f-]{36})/.exec(result.text)?.slice(1)??[]]);
    if(results.length===2&&ids.length)return {tools:[{name:'wait_agent',args:{runIds:ids,timeoutMs:60000}}]};
    // Then every optional tool is loaded, and one of them is used from the next step.
-   const offered=enableNames(request);
-   if(results.length===3)return {tools:[{name:'enable_tools',args:{names:offered}}]};
+   if(results.length===3)return {tools:[loadAll]};
    if(results.length===4){captured.set('main-loaded',request);return {tools:[{name:'browser',args:{action:'read',url:'https://example.com'}}]};}
    if(results.length===5)captured.set('main-used',request);
    return {text:'done'};
@@ -150,8 +155,8 @@ describe('native agent prompt size',()=>{
   let rest=system.length;
   for(const [name,text] of sections){const found=text&&system.includes(text.trim());sectionLines.push('| '+name+' | '+(found?text.trim().length:0)+' |');if(found)rest-=text.trim().length;}
   const recall=/\n\nMaybe relevant from Agent Vault[^\n]*(?:\n- [^\n]*)*/.exec(system)?.[0]??'';
-  const skills=/\nSkills \(read one[^\n]*/.exec(system)?.[0]??'';
-  sectionLines.push('| skills | '+skills.length+' |');rest-=skills.length;
+  const search=/\nMore tools, tools of connected services[^\n]*/.exec(system)?.[0]??'';
+  sectionLines.push('| tool_search line | '+search.length+' |');rest-=search.length;
   sectionLines.push('| memory recall | '+recall.length+' |');rest-=recall.length;
   sectionLines.push('| base + other | '+rest+' |');
   const toolLines=['| 도구 (main) | description (자) | parameters (자) |','|---|---:|---:|'];
@@ -165,10 +170,15 @@ describe('native agent prompt size',()=>{
   console.log(report.split('## 메인 시스템 프롬프트 원문')[0]);
  });
 
- /** Characters of system prompt + tool definitions per role (2026-12-15: main 66,537 before slimming → ~16,600). Raise only on purpose. */
- const budgets:Record<(typeof roles)[number],number>={main:19_000,coding:12_000,task:14_000,'channel-manager':20_000,'channel-member':20_000,'channel-guest':1_000,automation:19_000,project:20_000};
+ /**
+  * Characters of system prompt + tool definitions per role (2026-12-15: main 66,537 before slimming → ~16,600). Raise only on purpose.
+  * 2026-12-19 (tool_search: no skill list, no optional-tool catalog, no MCP definitions): lowered by what that saved — main 17,333 →
+  * ~16,350, channel-manager 18,212 → ~17,300, project 19,049 → ~18,030; task (no skills before) stays.
+  */
+ const budgets:Record<(typeof roles)[number],number>={main:18_000,coding:11_800,task:14_000,'channel-manager':19_100,'channel-member':19_400,'channel-guest':1_000,automation:18_300,project:19_000};
  it('stays within the budget of every role, at most three times Pi\'s own harness for a main run',()=>{
   for(const role of roles)expect(measure(captured.get(role)!).total,role).toBeLessThanOrEqual(budgets[role]);
+  // 2026-12-19: 3.2 → 3.22 for the read_document line of enable_tools (documents: PDF, HWP, DOCX… in one optional tool).
   expect(measure(captured.get('main')!).total).toBeLessThanOrEqual(3.2*(pi.system.length+toolChars(pi.tools)));
   // Memory recall: a few short lines, never the notes themselves.
   const recall=/\n\nMaybe relevant from Agent Vault[^\n]*((?:\n- [^\n]*)*)/.exec(systemPromptOf(captured.get('main')!));
@@ -181,35 +191,48 @@ describe('native agent prompt size',()=>{
   const all=toolsOf(captured.get('main-loaded')!);
   expect(all.map(tool=>tool.name)).toEqual(expect.arrayContaining(['browser','remote_vm','remote_agent','terminal','agentos_settings','automation_save','agentos_upgrade','project']));
   for(const tool of all){
-   expect(tool.description.length,tool.name).toBeLessThanOrEqual(tool.name==='enable_tools'?1_100:1_300);
+   expect(tool.description.length,tool.name).toBeLessThanOrEqual(1_300);
    // automation_save carries the whole automation event enum (2026-12-18: + agentos.updated took it to ~2,007).
    expect(JSON.stringify(tool.parameters).length,tool.name).toBeLessThanOrEqual(tool.name==='automation_save'?2_100:2_000);
    // Validator-only schema noise never reaches the model.
    expect(JSON.stringify(tool.parameters),tool.name).not.toMatch(/"\$schema"|"~standard"|"maxLength"/);
   }
-  for(const tool of toolsOf(captured.get('main')!))if(tool.name!=='enable_tools')expect(tool.description.length,tool.name).toBeLessThanOrEqual(900);
+  for(const tool of toolsOf(captured.get('main')!))expect(tool.description.length,tool.name).toBeLessThanOrEqual(900);
+  // tool_search carries no catalog: neither optional tools nor skills are named in it.
+  const search=toolsOf(captured.get('main')!).find(tool=>tool.name==='tool_search')!;
+  expect(search.description.length).toBeLessThanOrEqual(400);
+  for(const name of [...allOptional,'adversarial-review'])expect(search.description,name).not.toContain(name);
  });
 
  it('starts a run with the core tools only and loads the optional ones on request',()=>{
   const start=toolsOf(captured.get('main')!).map(tool=>tool.name);
-  expect(start).toEqual(expect.arrayContaining(['exec','read_file','write_file','edit_file','list_dir','todo_write','spawn_agent','wait_agent','ask_user','memory_search','memory_remember','web_search','web_fetch','enable_tools']));
+  expect(start).toEqual(expect.arrayContaining(['exec','read_file','write_file','edit_file','list_dir','todo_write','spawn_agent','wait_agent','ask_user','memory_search','memory_remember','web_search','web_fetch','tool_search']));
+  // The older loaders run but are never declared to the model.
+  for(const role of roles)for(const name of ['enable_tools','mcp_tool_search'])expect(toolsOf(captured.get(role)!).map(tool=>tool.name),role+' '+name).not.toContain(name);
+  // No list in the system prompt: no skill names, no optional tool summaries; one line points to tool_search.
+  const system=systemPromptOf(captured.get('main')!);
+  expect(system).not.toMatch(/Skills \(read one|adversarial-review|agentos-plugin-dev/);
+  for(const summary of Object.values(optionalTools))expect(system).not.toContain(summary);
+  expect(system).toContain('find it with tool_search');
   for(const name of ['browser','remote_vm','remote_agent','terminal','agentos_settings','automation_save','agentos_upgrade','session_search','read_pdf'])expect(start,name).not.toContain(name);
   // Loaded from the next step on, and usable: the browser call ran.
   const loaded=captured.get('main-loaded')!;
-  expect(toolResults(loaded).at(-1)!.text).toMatch(/^Loaded: .*browser.*Use them from your next step\.$/);
+  expect(toolResults(loaded).at(-1)!.text).toMatch(/^Loaded: .*browser.*Use them from your next step\./);
   expect(toolResults(captured.get('main-used')!).at(-1)).toMatchObject({name:'browser',text:'page'});
   // A task agent starts with the browser; a chat conversation with its history.
   expect(toolsOf(captured.get('task')!).map(tool=>tool.name)).toContain('browser');
   expect(toolsOf(captured.get('channel-manager')!).map(tool=>tool.name)).toContain('chat_history');
   // What a role may not use is never offered for loading either.
-  const member=enableNames(captured.get('channel-member')!);
+  const member=loadedBy(captured.get('channel-member-offered')!);
+  expect(member.length).toBeGreaterThan(0);
   for(const name of ['agentos_upgrade','remote_vm','remote_agent','automation_save','agentos_status'])expect(member,name).not.toContain(name);
-  expect(enableNames(captured.get('automation')!)).toContain('agentos_status');
-  expect(enableNames(captured.get('main')!)).toEqual(expect.arrayContaining(['agentos_upgrade','remote_vm','project','agentos_status']));
+  expect(toolResults(captured.get('channel-member-offered')!).at(-1)!.text).toMatch(/Not available in this run: .*agentos_upgrade/);
+  expect(loadedBy(captured.get('automation-offered')!)).toContain('agentos_status');
+  expect(loadedBy(captured.get('main-loaded')!)).toEqual(expect.arrayContaining(['agentos_upgrade','remote_vm','project','agentos_status']));
   // A project's orchestrator starts with project_report (not the project tool), its block and the hand-over.
   const project=captured.get('project')!;
   expect(toolsOf(project).map(tool=>tool.name)).toContain('project_report');
-  expect(enableNames(project)).not.toContain('project');
+  expect(loadedBy(captured.get('project-offered')!)).not.toContain('project');
   expect(systemPromptOf(project)).toMatch(/task orchestrator of project "Prompt size project"/);
   // Calling an optional tool before loading it loads it: the next request has it, with a note to call it again.
   const missed=captured.get('missed-after')!;
@@ -218,7 +241,7 @@ describe('native agent prompt size',()=>{
   expect(toolResults(missed)[1]!.text).toMatch(/Not a regular file|not found/i);
   // A message that names an optional tool starts with it.
   expect(toolsOf(captured.get('mention')!).map(tool=>tool.name)).toContain('session_search');
-  expect(enableNames(captured.get('mention')!)).not.toContain('session_search');
+  expect(loadedBy(captured.get('mention-offered')!)).not.toContain('session_search');
   // A guest who may only chat gets no tools and nothing about the machine or the owner's memory.
   const guest=systemPromptOf(captured.get('channel-guest')!);
   expect(guest).not.toMatch(/Agent Vault|workspace|whole machine|memory:/);

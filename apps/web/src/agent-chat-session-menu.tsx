@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
+import type React from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {z} from 'zod';
 import type {NativeSessionSummary} from '@agent-os/contracts/native-agent';
@@ -38,6 +39,22 @@ export function SessionMenu({item,archived,onChanged,onDeleted}:{item:NativeSess
 }
 
 const hours=[{value:1,label:'1시간'},{value:24,label:'24시간'},{value:168,label:'7일'},{value:720,label:'30일'}];
+/**
+ * The frame of a session dialog: a dimmed backdrop (a click on it closes), Esc closes, the title row with × stays at the top while
+ * the body scrolls (a long list never pushes the close button out of view).
+ */
+function DialogFrame({label,title,onClose,busy=false,className='',children,closeRef}:{label:string;title:string;onClose:()=>void;busy?:boolean;className?:string;children:React.ReactNode;closeRef?:React.Ref<HTMLButtonElement>}){
+ useEffect(()=>{
+  const key=(event:KeyboardEvent)=>{if(event.key==='Escape'&&!busy){event.preventDefault();onClose();}};
+  window.addEventListener('keydown',key);return ()=>window.removeEventListener('keydown',key);
+ },[onClose,busy]);
+ return <div className="session-dialog-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!busy)onClose();}}>
+  <div className={'session-dialog '+className} role="dialog" aria-modal="true" aria-label={label}>
+   <header><strong>{title}</strong><button type="button" ref={closeRef} onClick={onClose} aria-label="닫기" title={busy?'가져오는 중에도 닫을 수 있습니다(진행 중인 가져오기는 서버에서 끝까지 진행)':'닫기 (Esc)'}>×</button></header>
+   <div className="session-dialog-body">{children}</div>
+  </div>
+ </div>;
+}
 function ShareDialog({item,onClose}:{item:NativeSessionSummary;onClose:()=>void}){
  const cache=useQueryClient(),[ttl,setTtl]=useState(24),[fresh,setFresh]=useState<{path:string;expiresAt:string}|null>(null),[error,setError]=useState('');
  const status=useQuery({queryKey:['native-agent','share',item.id],queryFn:async()=>Share.parse(await api(base(item.id)+'/share')),retry:false});
@@ -45,15 +62,14 @@ function ShareDialog({item,onClose}:{item:NativeSessionSummary;onClose:()=>void}
  const create=async()=>{setError('');try{const made=z.object({path:z.string(),expiresAt:z.string()}).parse(await api(base(item.id)+'/share',{hours:ttl}));setFresh(made);reload();}catch(reason){setError(messageOf(reason));}};
  const revoke=async(id:string)=>{setError('');try{await api(base(item.id)+'/share/'+encodeURIComponent(id),undefined,'DELETE');setFresh(null);reload();}catch(reason){setError(messageOf(reason));}};
  const url=fresh?location.origin+fresh.path:'';
- return <div className="session-dialog" role="dialog" aria-label="공유 링크" aria-modal="false">
-  <header><strong>읽기 전용 공유 링크</strong><button type="button" onClick={onClose} aria-label="닫기">×</button></header>
+ return <DialogFrame label="공유 링크" title="읽기 전용 공유 링크" onClose={onClose}>
   <p className="session-dialog-note">링크를 아는 사람은 로그인 없이 이 대화(비밀값은 가림, 추론 과정 제외)를 읽을 수 있습니다. 만료되면 열리지 않고, 폐기할 수 있습니다.</p>
   {status.data&&!status.data.enabled&&<p role="status">공유 링크가 꺼져 있습니다. 설정 <code>agent.shareLinks</code>를 켜면 만들 수 있습니다(에이전트에게 부탁하거나 <code>agentos settings set agent.shareLinks true</code>).</p>}
   {status.data?.enabled&&<div className="session-dialog-row"><label>유효 기간 <select value={ttl} onChange={event=>setTtl(Number(event.target.value))}>{hours.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label><button type="button" onClick={()=>void create()}>링크 만들기</button></div>}
   {fresh&&<p className="session-dialog-link"><input readOnly value={url} aria-label="공유 링크 주소" onFocus={event=>event.currentTarget.select()}/><small>이 주소는 지금만 보입니다. 만료: {new Date(fresh.expiresAt).toLocaleString('ko-KR')}</small></p>}
   {status.data&&status.data.links.length>0&&<ul className="session-dialog-links" aria-label="만든 링크">{status.data.links.map(link=><li key={link.id}><span>{new Date(link.createdAt).toLocaleString('ko-KR')} → {new Date(link.expiresAt).toLocaleString('ko-KR')}</span> <em>{link.revokedAt?'폐기됨':link.active?'사용 중':'만료됨'}</em>{link.active&&<button type="button" onClick={()=>void revoke(link.id)}>폐기</button>}</li>)}</ul>}
   {error&&<p role="alert" className="session-menu-error">{error}</p>}
- </div>;
+ </DialogFrame>;
 }
 
 /** "가져오기": the other tools' session files on this computer, one click each; nothing is written to the originals. */
@@ -73,8 +89,7 @@ export function ImportDialog({onClose,onImported}:{onClose:()=>void;onImported:(
   }catch(reason){setMessage(messageOf(reason));}
   finally{setBusy(null);}
  };
- return <div className="session-dialog import" role="dialog" aria-label="세션 가져오기">
-  <header><strong>세션 가져오기</strong><button type="button" ref={first} onClick={onClose} aria-label="닫기">×</button></header>
+ return <DialogFrame label="세션 가져오기" title="세션 가져오기" className="import" onClose={onClose} closeRef={first}>
   <p className="session-dialog-note">Claude Code(<code>~/.claude/projects</code>)와 Codex(<code>~/.codex/sessions</code>)의 세션 파일을 새 대화로 가져옵니다. 메시지와 도구 호출 요약만 옮기며 원본은 읽기만 합니다.</p>
   {list.isPending&&<p className="chat-muted">찾는 중…</p>}
   {list.error&&<p role="alert" className="session-menu-error">{messageOf(list.error)}</p>}
@@ -90,5 +105,6 @@ export function ImportDialog({onClose,onImported}:{onClose:()=>void;onImported:(
    <input value={path} onChange={event=>setPath(event.target.value)} placeholder="파일이나 폴더의 전체 경로" aria-label="가져올 파일 또는 폴더 경로"/><button type="submit" disabled={busy!==null||!path.trim()}>가져오기</button>
   </form>
   {message&&<p role="status">{message}</p>}
- </div>;
+  <footer className="session-dialog-actions"><button type="button" className="secondary" onClick={onClose}>{busy?'닫기':'취소'}</button></footer>
+ </DialogFrame>;
 }

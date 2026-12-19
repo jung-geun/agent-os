@@ -64,7 +64,7 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
  afterAll(async()=>{await browser?.close();await server?.close();});
 
  const posts:{path:string;body:{items:{askId:string;answer?:string}[]}}[]=[];
- async function open(width:number,mode:'light'|'dark'='light'):Promise<Page>{
+ async function open(width:number,mode:'light'|'dark'='light',withAsk=false):Promise<Page>{
   const page=await browser.newPage({viewport:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   await page.clock.setFixedTime(new Date('2026-12-09T09:30:00.000Z'));
   await page.addInitScript(()=>localStorage.setItem('agentos.chat.side','closed'));
@@ -78,9 +78,21 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
     for(const item of body.items)gone.add(item.askId);
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({results:body.items.map(item=>({askId:item.askId,ok:true,status:200}))})});
    }
+   if(request.method()==='POST'&&url.pathname.endsWith('/questions/close')){
+    const body=JSON.parse(request.postData()??'{}') as {askIds?:string[]};
+    posts.push({path:url.pathname,body:{items:(body.askIds??[]).map(askId=>({askId}))}});
+    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({results:(body.askIds??[]).map(askId=>({askId,ok:true,status:200}))})});
+   }
    if(request.method()!=='GET')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({runId:'3f1a7a52-0f3b-4f43-8f1d-6b2f0e6f9a11',state:'running',position:0})});
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
    const reply=answer('GET',url.pathname,url.searchParams);
+   // The open conversation's run also asked an ask_user question that still waits (its card has 닫기).
+   const detail=reply?.body as {events?:{seq:number;runId:string;sessionId:string;payload:Record<string,unknown>}[];lastSeq?:number}|undefined;
+   if(withAsk&&detail?.events?.some(event=>event.payload.toolCallId==='t1')){
+    const first=detail.events.find(event=>event.payload.toolCallId==='t1')!,question={question:'배포 대상은 어디로 할까요?',kind:'single',options:[{label:'스테이징'},{label:'운영'}]};
+    const at='2026-12-09T09:29:00.000Z',event=(seq:number,type:string,payload:Record<string,unknown>)=>({...first,seq,type,payload,at});
+    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({...detail,lastSeq:Math.max(detail.lastSeq??0,63),events:[...detail.events,event(60,'tool.start',{toolCallId:'qa1',name:'ask_user',input:question}),event(61,'run.question',{askId:'q-live01',state:'asked',toolCallId:'qa1',ask:question}),event(62,'tool.result',{toolCallId:'qa1',name:'ask_user',isError:false,durationMs:5,summary:'Question q-live01 is shown to the owner; your run goes on.'})]})});
+   }
    if(reply&&url.pathname==='/api/native-agent/questions'){const body=reply.body as {questions:{askId:string}[]};return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({...body,questions:body.questions.filter(item=>!gone.has(item.askId))})});}
    return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?reply.body:{error:{code:'unmocked',message:'없음'}})});
   });
@@ -91,6 +103,62 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
   return page;
  }
  const panel=(page:Page)=>page.locator('#chat-side-panel');
+ const lum=(css:string)=>{const [r,g,b]=(css.match(/[\d.]+/g)??['0','0','0']).slice(0,3).map(Number).map(v=>{const c=v/255;return c<=0.03928?c/12.92:((c+0.055)/1.055)**2.4;});return 0.2126*r!+0.7152*g!+0.0722*b!;};
+ const contrast=(fg:string,bg:string)=>(Math.max(lum(fg),lum(bg))+0.05)/(Math.min(lum(fg),lum(bg))+0.05);
+ /** The background a node shows: its own, or the nearest ancestor's that is not transparent. */
+ const shownBackground=(page:Page,selector:string)=>page.locator(selector).first().evaluate(node=>{let at:Element|null=node;while(at){const bg=getComputedStyle(at).backgroundColor;if(bg&&bg!=='transparent'&&!/rgba\(0, 0, 0, 0\)/.test(bg))return bg;at=at.parentElement;}return 'rgb(255, 255, 255)';});
+ const shots=process.env.QC_SHOTS??'/tmp/qc-shots';
+
+ it.each(['light','dark'] as const)('a waiting question card in the conversation has a small 닫기 that closes it by its id (%s)',async mode=>{
+  posts.length=0;
+  const page=await open(1200,mode,true);
+  const card=page.locator('form.chat-ask',{hasText:'배포 대상은 어디로 할까요?'});
+  await card.waitFor({timeout:8000});
+  const button=card.getByRole('button',{name:'답하지 않고 닫기'});
+  expect(await button.isVisible()).toBe(true);
+  // Apart from the options: below them, smaller than an option button.
+  const [option,close]=[(await card.locator('.chat-ask-option').first().boundingBox())!,(await button.boundingBox())!];
+  expect(close.y).toBeGreaterThan(option.y);
+  expect(close.height).toBeLessThan(option.height);
+  const [fg,bg]=[await button.evaluate(node=>getComputedStyle(node).color),await shownBackground(page,'form.chat-ask:has(.chat-ask-close)')];
+  expect(contrast(fg,bg),mode).toBeGreaterThanOrEqual(4.5);
+  const [cardFg,cardBg]=await card.evaluate(node=>[getComputedStyle(node.querySelector('legend')!).color,getComputedStyle(node).backgroundColor]);
+  expect(contrast(cardFg!,cardBg!),mode+' card').toBeGreaterThanOrEqual(4.5);
+  if(mode==='dark')expect(lum(cardBg!)).toBeLessThan(0.05);
+  await card.scrollIntoViewIfNeeded();
+  await page.screenshot({path:shots+'/card-close-'+mode+'-1200.png'});
+  await button.click();
+  await expect.poll(()=>posts.length).toBe(1);
+  expect(posts[0]!.path).toMatch(/^\/api\/native-agent\/sessions\/[0-9a-f-]+\/questions\/close$/);
+  expect(posts[0]!.body.items).toEqual([{askId:'q-live01'}]);
+  await page.close();
+ },30_000);
+
+ it.each([1200,420])('the whole 질문함 is dark on a dark host, the panel around the rows too (%ipx), with this conversation’s 모두 닫기',async width=>{
+  for(const mode of ['light','dark'] as const){
+   posts.length=0;
+   const page=await open(width,mode);
+   await page.locator('.chat-questions-chip').click();
+   await page.locator('.chat-question-item').first().waitFor();
+   await page.waitForTimeout(150);
+   await page.screenshot({path:shots+'/questions-'+mode+'-'+width+'.png'});
+   if(mode==='dark'){
+    for(const selector of ['#chat-side-panel','#chat-side-panel .chat-side-top','.chat-questions-scope button:not([aria-pressed="true"])','.chat-questions-bar','.chat-question-item','.chat-questions .chat-q-btn','.chat-questions input[type="text"]'])
+     expect(lum(await shownBackground(page,selector)),selector).toBeLessThan(0.05);
+    const [titleFg,panelBg]=await panel(page).evaluate(node=>[getComputedStyle(node.querySelector('.chat-side-title')!).color,getComputedStyle(node).backgroundColor]);
+    expect(contrast(titleFg!,panelBg!)).toBeGreaterThanOrEqual(4.5);
+   }
+   const all=panel(page).getByRole('button',{name:/^이 대화의 열린 질문 \d+개 모두 닫기$/});
+   expect(await all.isVisible()).toBe(true);
+   const [fg,bg]=[await all.evaluate(node=>getComputedStyle(node).color),await shownBackground(page,'.chat-questions-close-all')];
+   expect(contrast(fg,bg),mode).toBeGreaterThanOrEqual(4.5);
+   await all.click();
+   await expect.poll(()=>posts.length).toBe(1);
+   expect(posts[0]!.path).toMatch(/\/questions\/close$/);
+   expect(posts[0]!.body.items).toEqual([]);
+   await page.close();
+  }
+ },40_000);
 
  it('chip with the count opens the panel; selecting rows and pressing 닫기 closes them in one request',async()=>{
   posts.length=0;

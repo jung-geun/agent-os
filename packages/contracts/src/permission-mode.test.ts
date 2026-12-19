@@ -9,12 +9,12 @@ import type {PluginRisk} from './plugin.ts';
  */
 type Row=[tool:string,risk:PluginRisk|null,auto:string,manual:string,acceptEdits:string,plan:string];
 const table:Row[]=[
- ['read_file','read','A','AA','AA','A'],['list_dir','read','A','AA','AA','A'],['read_pdf','read','A','AA','AA','A'],
+ ['read_file','read','A','AA','AA','A'],['list_dir','read','A','AA','AA','A'],['read_pdf','read','A','AA','AA','A'],['read_document','read','A','AA','AA','A'],
  ['web_search','read','A','AA','AA','A'],['web_fetch','read','A','AA','AA','A'],['memory_search','read','A','AA','AA','A'],
  ['session_search','read','A','AA','AA','A'],['vault_read','read','A','AA','AA','A'],['skill_read','read','A','AA','AA','A'],
  ['chat_history','read','A','AA','AA','A'],['activity','read','A','AA','AA','A'],['todo_write','read','A','AA','AA','A'],
  ['ask_user','read','A','AA','AA','A'],['ask_wait','read','A','AA','AA','A'],['exit_plan_mode','read','A','AA','AA','A'],['context_compact','read','A','AA','AA','A'],
- ['jobs','read','A','AA','AA','A'],['enable_tools','read','A','AA','AA','A'],['mcp_tool_search','read','A','AA','AA','A'],['list_agents','read','A','AA','AA','A'],['wait_agent','read','A','AA','AA','A'],
+ ['jobs','read','A','AA','AA','A'],['tool_search','read','A','AA','AA','A'],['enable_tools','read','A','AA','AA','A'],['mcp_tool_search','read','A','AA','AA','A'],['list_agents','read','A','AA','AA','A'],['wait_agent','read','A','AA','AA','A'],
  ['automation_list','read','A','AA','AA','A'],['agentos_status','read','A','AA','AA','A'],['screen_overlay','read','A','AA','AA','A'],
  ['memory_remember','write-own','A','AA','AA','H'],['rename_conversation','write-own','A','AA','AA','H'],
  ['project','write-own','A','AA','AA','H'],['project_report','write-own','A','AA','AA','H'],['project_todo','write-own','A','AA','AA','H'],

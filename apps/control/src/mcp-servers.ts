@@ -5,7 +5,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
-import {McpImportRequest,McpServerInput,McpServerStored,mcpLimits,mcpToolPolicy,type McpImportList,type McpOAuthStart,type McpToolPolicy,type McpServerList,type McpServerView,type McpTestResult} from '@agent-os/contracts/mcp-servers';
+import {McpAlwaysLoad,McpImportRequest,McpServerInput,McpServerStored,mcpLimits,mcpToolPolicy,type McpImportList,type McpOAuthStart,type McpToolPolicy,type McpServerList,type McpServerView,type McpTestResult} from '@agent-os/contracts/mcp-servers';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import {McpApprovals,McpApprovalDecisionBody,type McpApprovalOptions,type McpApprovalWho} from './mcp-approvals.ts';
@@ -28,10 +28,14 @@ import {requestHeaders} from './settings.ts';
  *
  * Also here: OAuth logins of remote servers (mcp-oauth.ts), project `.mcp.json` files waiting for the owner's approval
  * (mcp-project.ts) and servers other tools configured, offered for import (mcp-config-files.ts: ~/.claude.json, ~/.codex/config.toml).
+ *
+ * "항상 불러오기" (`mcp-always-load.json`, ids of servers): every run starts with those servers' tools instead of finding them with
+ * tool_search. Kept beside the configuration, not in it: McpServerStored is strict, so an older generation would refuse the file.
  */
 
 interface Store {get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}
-const configKey='mcp-servers.json',cacheKey='mcp-tool-cache.json';
+const configKey='mcp-servers.json',cacheKey='mcp-tool-cache.json',alwaysKey='mcp-always-load.json';
+const AlwaysFile=z.object({servers:z.array(z.string())});
 const Stored=z.object({servers:z.array(McpServerStored)});
 const CacheFile=z.record(z.string(),z.object({tools:z.array(z.any()),server:z.object({name:z.string(),version:z.string()}).nullable(),at:z.string()}));
 
@@ -52,6 +56,7 @@ function mergeSecrets(entries:readonly {name:string;value?:string|undefined}[],s
 export class McpServerService{
  private servers:McpServerStored[]=[];
  private cache:Record<string,CachedTools>={};
+ private always=new Set<string>();
  private writes:Promise<unknown>=Promise.resolve();
  readonly runtime:McpRuntime;
  /** Where calls of a server marked "승인 필요" wait for the owner; without it such calls are refused. */
@@ -74,6 +79,7 @@ export class McpServerService{
   };
   this.servers=(await read(configKey,Stored,{servers:[]})).servers;
   this.cache=await read(cacheKey,CacheFile,{}) as Record<string,CachedTools>;
+  this.always=new Set((await read(alwaysKey,AlwaysFile,{servers:[]})).servers.filter(id=>this.servers.some(server=>server.id===id)));
   await this.approvals?.start();
   await this.oauth.start();await this.projects.start();
   await this.runtime.configure(this.servers);
@@ -151,10 +157,20 @@ export class McpServerService{
   const server=this.find(id);
   delete this.cache[id];
   this.oauth.forget(id);
+  if(this.always.delete(id))void this.persist(alwaysKey,()=>({servers:[...this.always]}));
   await this.save(this.servers.filter(item=>item.id!==id));
   void this.persist(cacheKey,()=>this.cache);
   await this.options.audit?.('mcp_server.removed',{id,name:server.name});
   return {deleted:true};
+ }
+ /** Servers whose tools every run starts with ("항상 불러오기"); the others wait behind tool_search. */
+ alwaysLoaded():ReadonlySet<string>{return this.always;}
+ async setAlwaysLoad(id:string,on:boolean):Promise<z.infer<typeof McpAlwaysLoad>>{
+  const server=this.find(id);
+  if(on)this.always.add(id);else this.always.delete(id);
+  await this.persist(alwaysKey,()=>({servers:[...this.always]}));
+  await this.options.audit?.('mcp_server.always_load',{id,name:server.name,alwaysLoad:on});
+  return {servers:[...this.always]};
  }
  /** Connects afresh (even when switched off), lists the tools and disconnects; the list becomes the server's cached one. */
  async test(id:string):Promise<McpTestResult>{
@@ -180,7 +196,7 @@ export class McpServerService{
   return {tools,unlisted};
  }
  runTools(run:McpRunInfo,options:{deadlineMs?:number}={}){
-  return mcpRunTools({runtime:this.runtime,servers:()=>this.servers,audit:async(type,payload)=>{await this.options.audit?.(type,payload);},approvals:this.approvals,projects:this.projects},run,options);
+  return mcpRunTools({runtime:this.runtime,servers:()=>this.servers,alwaysLoad:()=>this.always,audit:async(type,payload)=>{await this.options.audit?.(type,payload);},approvals:this.approvals,projects:this.projects},run,options);
  }
  /** Prompts of the servers as commands and @server:uri resources (custom-commands.ts uses it). */
  commands():McpCommandSource{return mcpCommandSource({servers:()=>this.servers,runtime:this.runtime,audit:async(type,payload)=>{await this.options.audit?.(type,payload);}});}
@@ -233,6 +249,7 @@ export class McpServerService{
 
 const Id=z.object({id:z.uuid()});
 const Enabled=z.object({enabled:z.boolean()}).strict();
+const AlwaysBody=z.object({alwaysLoad:z.boolean()}).strict();
 /** Owner-only routes (agent-route-policy: 'deny'); an agent credential, a delegated owner credential and an agent-run request are refused. */
 const OAuthStartBody=z.object({origin:z.string().max(300).optional()}).strict();
 const OAuthCallback=z.object({code:z.string().max(4096).optional(),state:z.string().max(200).optional(),error:z.string().max(200).optional(),error_description:z.string().max(500).optional()}).passthrough();
@@ -256,6 +273,9 @@ export function registerMcpServerRoutes(app:FastifyInstance,{service,auth,...opt
  app.patch('/api/mcp-servers/:id',async request=>{await owner(request,true);return service.setEnabled(Id.parse(request.params).id,Enabled.parse(request.body).enabled);});
  app.delete('/api/mcp-servers/:id',async request=>{await owner(request,true);return service.remove(Id.parse(request.params).id);});
  app.post('/api/mcp-servers/:id/test',async request=>{await owner(request,true);return service.test(Id.parse(request.params).id);});
+ // "항상 불러오기": the servers whose tools every run starts with (the others are found with tool_search).
+ app.get('/api/mcp-servers/always-load',async request=>{await owner(request);return {servers:[...service.alwaysLoaded()]};});
+ app.put('/api/mcp-servers/:id/always-load',async request=>{await owner(request,true);return service.setAlwaysLoad(Id.parse(request.params).id,AlwaysBody.parse(request.body).alwaysLoad);});
  // Servers Claude Code / Codex know, offered for import.
  app.get('/api/mcp-servers/imports',async request=>{await owner(request);return service.imports();});
  app.post('/api/mcp-servers/imports',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await service.importOne(request.body));});
@@ -295,7 +315,7 @@ export function registerMcpServerRoutes(app:FastifyInstance,{service,auth,...opt
 }
 
 /** Wires MCP servers into Control (main.ts): routes, and the MCP tools of every native run (NativeAgentService.mcpTools). */
-export async function installMcpServers(agent:{mcpTools:(run:NativeRunContext)=>Promise<{tools:AgentTool[];note:string;deferred?:string[]}>;mcpCommands?:McpCommandSource|undefined},{app,auth,store,audit,onError,approval:approvalOptions,origin,home,codexHome}:{app:FastifyInstance;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;store:Store;audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;onError?:(error:unknown)=>void;approval?:Pick<McpApprovalOptions,'expiryMs'|'now'|'isManager'>;origin?:string;home?:string;codexHome?:string}):Promise<McpServerService>{
+export async function installMcpServers(agent:{mcpTools:(run:NativeRunContext)=>Promise<{tools:AgentTool[];note:string;deferred?:string[];direct?:string[];labels?:Record<string,string>}>;mcpCommands?:McpCommandSource|undefined},{app,auth,store,audit,onError,approval:approvalOptions,origin,home,codexHome}:{app:FastifyInstance;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;store:Store;audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;onError?:(error:unknown)=>void;approval?:Pick<McpApprovalOptions,'expiryMs'|'now'|'isManager'>;origin?:string;home?:string;codexHome?:string}):Promise<McpServerService>{
  const approvals=new McpApprovals(store,{...audit?{audit}:{},...onError?{onError}:{},...approvalOptions});
  const service=new McpServerService(store,{...audit?{audit}:{},...onError?{onError}:{},approvals,...home?{home}:{},...codexHome?{codexHome}:{}});
  await service.start();

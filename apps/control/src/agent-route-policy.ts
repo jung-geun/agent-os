@@ -371,6 +371,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['GET','/api/native-agent/questions','deny'],
  ['POST','/api/native-agent/questions/answer','deny'],
  ['POST','/api/native-agent/questions/dismiss','deny'],
+ ['POST','/api/native-agent/sessions/:id/questions/close','deny'],
  ['POST','/api/native-agent/sessions','deny'],
  ['GET','/api/native-agent/sessions/:id','deny'],
  ['GET','/api/native-agent/context','deny'],
@@ -565,6 +566,8 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['PATCH','/api/mcp-servers/:id','deny'],
  ['DELETE','/api/mcp-servers/:id','deny'],
  ['POST','/api/mcp-servers/:id/test','deny'],
+ ['GET','/api/mcp-servers/always-load','deny'],
+ ['PUT','/api/mcp-servers/:id/always-load','deny'],
  ['GET','/api/mcp/approvals','deny'],
  ['POST','/api/mcp/approvals/:id/decision','deny'],
  // Imports from Claude Code / Codex, project .mcp.json approval and OAuth logins of MCP servers: owner-only like the rest.

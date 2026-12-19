@@ -57,7 +57,7 @@ describe('skills the owner adds',()=>{
   const library=new LibraryService(f.db,f.config,{ensure:async()=>{},appendSnapshot:async()=>''} as never);
   workshop=new SkillWorkshop({db:f.db,store:f.store,agent:{} as never,library});
   await workshop.start();
-  const agent={runTools:(_run:NativeRunContext)=>[] as never[],extraGuide:(_role:string)=>''};
+  const agent:{runTools:(run:NativeRunContext)=>never[];extraGuide:(role:string)=>string;skillIndex?:(role:'main'|'coding'|'task')=>{name:string;description:string}[]}={runTools:(_run:NativeRunContext)=>[] as never[],extraGuide:(_role:string)=>''};
   installSkillWorkshop(agent,workshop);
 
   await expect(workshop.add(delegated(),{content:skillMd('deploy-check','배포 점검')})).rejects.toMatchObject({status:403});
@@ -71,8 +71,9 @@ describe('skills the owner adds',()=>{
   expect(skill).toMatchObject({name:'deploy-check',state:'approved',source:'manual',enabled:true,library:{name:'deploy-check',version:1}});
   expect(skill.content).toMatch(/^---\nname: deploy-check\ndescription: "배포 전에/);
   expect((await library.get(f.owner,skill.library!.id)).versions[0]!.content).toBe(skill.content);
-  // The agent is offered it like an approved workshop skill.
-  expect(agent.extraGuide('main')).toContain('deploy-check — 배포 전에');
+  // The agent is offered it like an approved workshop skill: tool_search finds it (no list in the system prompt).
+  expect(agent.skillIndex!('main')).toContainEqual({name:'deploy-check',description:expect.stringMatching(/^배포 전에/)});
+  expect(agent.extraGuide('main')).not.toContain('deploy-check');
   const read=workshop.tools(run()).find(tool=>tool.name==='skill_read')!;
   expect(((await read.execute('1',{name:'deploy-check'} as never)).content[0] as {text:string}).text).toContain('## 단계');
 
@@ -84,7 +85,7 @@ describe('skills the owner adds',()=>{
   // Off: kept but not offered; on again.
   await workshop.setEnabled(f.owner,skill.id,false);
   expect(workshop.tools({...run(),role:'task'})).toEqual([]);
-  expect(workshop.guide('task')).toBe('');
+  expect(workshop.skills('task')).toEqual([]);
   await workshop.setEnabled(f.owner,skill.id,true);
   expect(workshop.tools(run())).toHaveLength(1);
 

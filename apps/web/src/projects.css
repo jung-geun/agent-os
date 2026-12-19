@@ -5,12 +5,12 @@
 .projects-notice{color:#1f5f35;color:light-dark(#1f5f35,#91cea0)}
 .projects-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:12px}
 .projects-card{border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:14px 16px;display:grid;gap:8px;min-width:0;align-content:start}
-.projects-card.is-paused{border-color:#e3c77d}
+.projects-card.is-paused{border-color:#e3c77d;border-color:light-dark(#e3c77d,#4f4119)}
 .projects-card.is-archived{opacity:.8}
 .projects-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;min-width:0}
 .projects-card h2{font-size:16px;margin:0;min-width:0}
 .projects-state.is-active{border-color:#8cc6a0;border-color:light-dark(#8cc6a0,#34533f);color:#1f5f35;color:light-dark(#1f5f35,#91cea0);background:#eef8f1;background:light-dark(#eef8f1,#18281e)}
-.projects-state.is-paused{border-color:#e3c77d;color:#5c4400;color:light-dark(#5c4400,#d8be87);background:#fff8e1;background:light-dark(#fff8e1,#28210d)}
+.projects-state.is-paused{border-color:#e3c77d;border-color:light-dark(#e3c77d,#4f4119);color:#5c4400;color:light-dark(#5c4400,#d8be87);background:#fff8e1;background:light-dark(#fff8e1,#28210d)}
 .projects-slug{margin:0;font-size:13px;min-width:0}
 .projects-path{word-break:break-all}
 .projects-status{margin:0}

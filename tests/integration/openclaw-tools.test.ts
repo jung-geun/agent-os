@@ -334,12 +334,14 @@ describe('a native run under the tool rules',()=>{
  beforeEach(async()=>{f=await integrationFixture();await mkdir(join(f.config.home,'native-workspace'),{recursive:true});},60_000);
  afterEach(async()=>{await service?.close();service=undefined;await f.close();},60_000);
  const fakeAuth=(owner:Principal)=>{const pick=async(headers:Headers)=>headers.get('x-test-agent')?{...owner,delegated:true}:owner;return {ownerPrincipal:pick,requireOwnerMutation:pick} as unknown as AuthService;};
- const enableEnum=(request:Parameters<typeof toolNamesOf>[0])=>((request.context as {tools?:{name:string;parameters:{properties?:{names?:{items?:{enum?:string[]}}}}}[]}).tools??[]).find(tool=>tool.name==='enable_tools')?.parameters.properties?.names?.items?.enum??[];
+ /** The tools tool_search loaded in the run's first step (what the run offered for loading). */
+ const loadedIn=(request:Parameters<typeof toolNamesOf>[0])=>(/^Loaded: ([^\n]*)\. Use them/.exec(toolResults(request).find(result=>result.name==='tool_search')?.text??'')?.[1]??'').split(', ').filter(Boolean);
 
- it('keeps the added tools out by default, applies profile, allow and deny, and loads allowed ones with enable_tools',async()=>{
+ it('keeps the added tools out by default, applies profile, allow and deny, and loads allowed ones with tool_search',async()=>{
   const model=scriptedModel(request=>{
    const results=toolResults(request);
-   if(!results.length&&enableEnum(request).includes('apply_patch'))return {tools:[{name:'enable_tools',args:{names:['apply_patch']}}]};
+   // Every run asks tool_search for the added tools first: what it may load is what the rules left (the older enable_tools still works too).
+   if(!results.length)return {tools:[{name:'tool_search',args:{names:[...openClawNewTools]}}]};
    return {text:'done'};
   });
   service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:join(f.config.home,'native-workspace'),protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{}});
@@ -348,7 +350,8 @@ describe('a native run under the tool rules',()=>{
   const ask=async(text:string)=>{const session=await service!.createSession({});const accepted=await service!.submit(session.id,{message:text,idempotencyKey:'k-'+text});expect((await service!.completion(accepted.runId,AbortSignal.timeout(60_000))).state).toBe('succeeded');};
   await ask('first');
   const first=model.requests.at(-1)!;
-  for(const name of openClawNewTools){expect(toolNamesOf(first),name).not.toContain(name);expect(enableEnum(first),name).not.toContain(name);}
+  for(const name of openClawNewTools){expect(toolNamesOf(first),name).not.toContain(name);expect(loadedIn(first),name).not.toContain(name);}
+  expect(toolResults(first).at(-1)!.text).toMatch(/Not available in this run: .*apply_patch/);
   expect(toolNamesOf(first)).toEqual(expect.arrayContaining(['exec','read_file','web_search']));
 
   const app=Fastify();
@@ -368,8 +371,8 @@ describe('a native run under the tool rules',()=>{
   const second=model.requests[0]!,after=model.requests.at(-1)!;
   expect(toolNamesOf(second)).not.toContain('exec');
   expect(toolNamesOf(second)).not.toContain('web_search');
-  expect(toolNamesOf(second)).toEqual(expect.arrayContaining(['read_file','todo_write','ask_user','enable_tools']));
-  expect(enableEnum(second)).toContain('apply_patch');
+  expect(toolNamesOf(second)).toEqual(expect.arrayContaining(['read_file','todo_write','ask_user','tool_search']));
+  expect(loadedIn(after)).toEqual(['apply_patch']);
   // Loaded on request: the next model request carries it.
   expect(toolNamesOf(after)).toContain('apply_patch');
   // Not mentioned as switched off (only the 도구·스킬 app's switch is).

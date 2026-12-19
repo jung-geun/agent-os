@@ -62,11 +62,11 @@ describe('rules of a chat answer',()=>{
   expect(chatSender(byOwner,{kind:'automation',id:'a'})).toBe('none');
   expect(chatSender(byOwner,null)).toBe('none');
  });
- it('(f) agent.chatAnswersQuestions is on by default and can be switched off',async()=>{
+ it('(f) agent.chatAnswersQuestions is on (match) by default and can be switched off',async()=>{
   const files=new Map<string,string>(),store={get:async(name:string)=>files.get(name),set:async(name:string,value:string)=>{files.set(name,value);}};
   const [row]=chatAnswerSettingRows(store);
   expect(row!.key).toBe('agent.chatAnswersQuestions');
-  expect(await row!.read()).toBe(true);
+  expect(await row!.read()).toBe('match');
   await row!.write(row!.parse('false'));
   expect(await readChatAnswersQuestions(store)).toBe(false);
   expect(()=>row!.parse('maybe')).toThrow();

@@ -147,6 +147,7 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
   await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
    const request=route.request(),url=new URL(request.url());
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
+   if(url.pathname==='/api/native-agent/import/candidates')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({items:Array.from({length:40},(_,index)=>({path:'/Users/owner/.claude/projects/-Users-owner--very-long-workspace-name-that-goes-on-and-on-'+index+'/'+'0123456789abcdef'.repeat(3)+'.jsonl',source:index%3?'claude-code':'codex',bytes:300_000+index*1000,modifiedAt:'2026-12-14T00:00:00Z',imported:false}))})});
    const reply=request.method()==='GET'?answer('GET',url.pathname,url.searchParams):null;
    return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?reply.body:{error:{code:'unmocked',message:'없음'}})});
   });
@@ -233,6 +234,28 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
   await page.close();
  },60_000);
 
+ for(const width of [1200,420])it(`세션 가져오기 can always be closed: the × stays in view over a long list, Esc and a click outside close it, nothing scrolls sideways (${width}px)`,async()=>{
+  const page=await open(width);
+  const dialog=page.getByRole('dialog',{name:'세션 가져오기'});
+  // A narrow window hides the session list behind ☰ (the dialog closes it, so it is opened again each time).
+  const openIt=async()=>{if(width<700&&await page.locator('.agent-chat[data-list="closed"]').count())await page.getByRole('button',{name:'세션 목록',exact:true}).first().click();await page.locator('.chat-sidebar .chat-import-button').click();await dialog.waitFor();await dialog.locator('.session-dialog-list li').nth(39).waitFor();};
+  await openIt();
+  // Scroll the list to its end: the title row and its × stay visible, the dialog fits the window, no sideways scroll.
+  await dialog.locator('.session-dialog-body').evaluate(node=>{node.scrollTop=node.scrollHeight;});
+  const close=dialog.getByRole('button',{name:'닫기'}).first();
+  const box=(await close.boundingBox())!,frame=(await dialog.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(frame.y-0.5);expect(box.x+box.width).toBeLessThanOrEqual(frame.x+frame.width+0.5);
+  expect(frame.x).toBeGreaterThanOrEqual(0);expect(frame.x+frame.width).toBeLessThanOrEqual(width+0.5);
+  expect(await dialog.locator('.session-dialog-body').evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
+  // Every row's 가져오기 button is inside the dialog (a long path is cut, not pushing it out).
+  const outside=await dialog.locator('.session-dialog-list li>button').evaluateAll((nodes,right)=>nodes.filter(node=>node.getBoundingClientRect().right>right+0.5).length,frame.x+frame.width);
+  expect(outside).toBe(0);
+  await close.click();await expect.poll(()=>dialog.count()).toBe(0);
+  await openIt();await page.keyboard.press('Escape');await expect.poll(()=>dialog.count()).toBe(0);
+  await openIt();await page.mouse.click(5,5);await expect.poll(()=>dialog.count()).toBe(0);
+  await openIt();await dialog.getByRole('button',{name:'취소'}).click();await expect.poll(()=>dialog.count()).toBe(0);
+  await page.close();
+ },60_000);
  it('fits a narrow window: the header keeps its buttons on screen and the panel covers the conversation without sideways scrolling',async()=>{
   const page=await open(420);
   const frame=(await page.locator('#audit-content').boundingBox())!;

@@ -97,7 +97,7 @@
 .vault-graph-focus code{overflow-wrap:anywhere}
 .vault-graph-summary{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin-bottom:8px}
 .vault-graph-counts{margin:0}
-.vault-graph-warning{margin:0 0 8px;padding:8px 12px;border:1px solid #d9b86c;border-radius:6px;background:#fff8e6;background:light-dark(#fff8e6,#28210d);color:#5c4100;color:light-dark(#5c4100,#dcbe89)}
+.vault-graph-warning{margin:0 0 8px;padding:8px 12px;border:1px solid #d9b86c;border:1px solid light-dark(#d9b86c,#56461f);border-radius:6px;background:#fff8e6;background:light-dark(#fff8e6,#28210d);color:#5c4100;color:light-dark(#5c4100,#dcbe89)}
 .vault-graph-legend{display:flex;flex-wrap:wrap;gap:6px 24px;margin:4px 0 12px;font-size:13px}
 .vault-graph-legend ul{display:flex;flex-wrap:wrap;gap:6px 14px;list-style:none;margin:0;padding:0}
 .vault-graph-legend li{display:flex;align-items:center;gap:6px}
@@ -109,7 +109,7 @@
 .vault-graph-bg{fill:#fbfcfe;fill:light-dark(#fbfcfe,#1b1e23)}
 .vault-graph-zoom{position:absolute;top:8px;right:8px;display:flex;gap:4px}
 .vault-graph-zoom button{min-width:36px;min-height:36px;padding:4px 10px;background:var(--surface)}
-.vault-node-shape{stroke:#fff;stroke-width:1.5px}
+.vault-node-shape{stroke:#fff;stroke:light-dark(#fff,var(--surface,#1b1e23));stroke-width:1.5px}
 .vault-node-knowledge{fill:#2368ad;fill:light-dark(#2368ad,#77b7fe)}
 .vault-node-note{fill:#1f7a4d;fill:light-dark(#1f7a4d,#77c697)}
 .vault-node-log{fill:#8a5a00;fill:light-dark(#8a5a00,#dba966)}
@@ -141,11 +141,11 @@
 .vault-graph-more-body{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:8px}
 .vault-graph-summary-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .vault-graph-notices{position:relative;font-size:13px}
-.vault-graph-notices>summary{cursor:pointer;color:#5c4100;color:light-dark(#5c4100,#dcbe89);padding:6px 10px;border:1px solid #d9b86c;border-radius:6px;background:#fff8e6;background:light-dark(#fff8e6,#28210d)}
-.vault-graph-notices ul{position:absolute;right:0;z-index:5;width:min(440px,80vw);margin:6px 0 0;padding:10px 14px 10px 28px;border:1px solid #d9b86c;border-radius:6px;background:#fffdf6;background:light-dark(#fffdf6,#221f15);color:#3d2c00;color:light-dark(#3d2c00,#e0cca3);display:grid;gap:6px;box-shadow:0 4px 14px rgba(20,32,46,.12)}
+.vault-graph-notices>summary{cursor:pointer;color:#5c4100;color:light-dark(#5c4100,#dcbe89);padding:6px 10px;border:1px solid #d9b86c;border:1px solid light-dark(#d9b86c,#56461f);border-radius:6px;background:#fff8e6;background:light-dark(#fff8e6,#28210d)}
+.vault-graph-notices ul{position:absolute;right:0;z-index:5;width:min(440px,80vw);margin:6px 0 0;padding:10px 14px 10px 28px;border:1px solid #d9b86c;border:1px solid light-dark(#d9b86c,#56461f);border-radius:6px;background:#fffdf6;background:light-dark(#fffdf6,#221f15);color:#3d2c00;color:light-dark(#3d2c00,#e0cca3);display:grid;gap:6px;box-shadow:0 4px 14px rgba(20,32,46,.12)}
 .vault-node-hit{fill:transparent;stroke:none}
 .vault-node-hollow{fill:#fff;stroke-width:2.2px}
-.vault-node-legend{fill:#6b7a8c;fill:light-dark(#6b7a8c,#a4abb4);stroke:#fff}
+.vault-node-legend{fill:#6b7a8c;fill:light-dark(#6b7a8c,#a4abb4);stroke:#fff;stroke:light-dark(#fff,var(--surface,#1b1e23))}
 .vault-node-legend.vault-node-hollow{fill:#fff;stroke:#6b7a8c;stroke:light-dark(#6b7a8c,#a4abb4)}
 .vault-graph-label-area{font-weight:600}
 .vault-edge-area{stroke:#5b7896;stroke:light-dark(#5b7896,#a0aebc)}
@@ -199,7 +199,7 @@
 .vault-upload-next{margin:14px 0}
 .vault-upload-next p{margin:0 0 8px}
 .vault-conflicts{display:grid;gap:10px;margin:12px 0;min-width:0}
-.vault-conflict-box{display:grid;gap:10px;border:1px solid #d9b86c;border-radius:8px;padding:12px 16px;margin:0;background:#fffdf6;background:light-dark(#fffdf6,#221f15);min-width:0}
+.vault-conflict-box{display:grid;gap:10px;border:1px solid #d9b86c;border:1px solid light-dark(#d9b86c,#56461f);border-radius:8px;padding:12px 16px;margin:0;background:#fffdf6;background:light-dark(#fffdf6,#221f15);min-width:0}
 .vault-conflict-box legend{font-weight:600;padding:0 4px;overflow-wrap:anywhere}
 .vault-conflict-all{display:grid;gap:6px}
 .vault-conflict-all .vault-check{align-items:flex-start}

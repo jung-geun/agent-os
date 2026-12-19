@@ -30,6 +30,10 @@ export const mcpConnectorRequirementLabels:Record<McpConnectorRequirement,string
  'google-client':'Google OAuth 클라이언트',builtin:'이 컴퓨터에서 실행 가능 (macOS)',endpoint:'서버 주소 응답',
 };
 
+/** Group of the catalog's cards on the 찾아보기 tab. */
+export type McpConnectorCategory='productivity'|'cloud'|'home';
+export const mcpConnectorCategoryLabels:Record<McpConnectorCategory,string>={productivity:'생산성',cloud:'클라우드·인프라',home:'스마트홈'};
+
 export interface McpConnectorField {
  /** Key in the `values` the web sends. */
  key:string;
@@ -64,13 +68,21 @@ export interface McpConnectorVariant {
  /** Preparation and what happens, shown on the form. */
  setup:readonly string[];
  recommended?:boolean;
+ /** Not offered for new connections (another variant covers it); kept so servers made with it still resolve. */
+ hidden?:boolean;
 }
 export interface McpConnectorDefinition {
  id:McpConnectorId;
  title:string;
  description:string;
- /** One to three letters drawn as the card's icon. */
+ /** One to three letters, the icon's fallback (the web draws an SVG per id, mcp-connector-icons.tsx). */
  icon:string;
+ category:McpConnectorCategory;
+ /**
+  * A service that belongs to another entry's card (Google 캘린더 is part of Google Workspace): the web lists its variants and servers
+  * under that entry. The entry and its id stay so the API and the servers made with it keep working.
+  */
+ partOf?:McpConnectorId;
  variants:readonly McpConnectorVariant[];
 }
 
@@ -87,28 +99,29 @@ const afterglowUrl:McpConnectorField={key:'url',label:'Afterglow 주소',kind:'u
 const googleLogin='저장한 뒤 “로그인”을 누르면 Google 로그인 창이 열립니다. 위의 Google OAuth 클라이언트를 같이 씁니다.';
 
 export const mcpConnectors:readonly McpConnectorDefinition[]=[
- {id:'notion',title:'Notion',description:'페이지·데이터베이스 검색, 읽기, 쓰기.',icon:'N',variants:[
+ {id:'notion',title:'Notion',description:'페이지·데이터베이스 검색, 읽기, 쓰기.',icon:'N',category:'productivity',variants:[
   {id:'remote',title:'공식 원격 서버 (OAuth)',description:'Notion이 운영하는 MCP 서버에 Notion 계정으로 로그인합니다.',kind:'remote',auth:'oauth-dcr',url:'https://mcp.notion.com/mcp',fields:[],requirements:[],defaultName:'notion',recommended:true,
    setup:['저장한 뒤 “로그인”을 누르면 Notion 창에서 워크스페이스와 접근할 페이지를 고릅니다.','토큰은 AgentOS 비공개 저장소에만 저장되고 자동으로 갱신됩니다.']},
   {id:'token',title:'통합 토큰 (로컬 서버)',description:'Notion 내부 통합 토큰으로 공식 로컬 서버(@notionhq/notion-mcp-server)를 실행합니다. 원격 서버를 쓸 수 없을 때의 대체 방식입니다.',kind:'stdio',auth:'token-env',
    fields:[{key:'token',label:'Notion 통합 토큰 (NOTION_TOKEN)',kind:'secret',required:true,placeholder:'ntn_… 또는 file:/절대/경로',help:'Notion › 설정 › 연결 › 통합 개발에서 내부 통합을 만들고, 쓸 페이지에서 그 통합을 연결하세요. 값 대신 file:·keychain:·op:// 참조도 됩니다.'}],
    requirements:['npx'],defaultName:'notion',setup:['AgentOS에 들어 있는 Node의 npx로 실행하며, 처음 연결할 때 패키지를 내려받습니다.','토큰은 비공개 저장소에만 저장되고 화면·에이전트에 다시 보이지 않습니다.']},
  ]},
- {id:'gog',title:'gog (Google Workspace)',description:'gog CLI로 로그인한 계정의 Gmail·캘린더·드라이브·문서·시트.',icon:'G',variants:[
-  {id:'stdio',title:'gog mcp (로컬)',description:'gog에 이미 로그인한 계정을 그대로 씁니다. 기본은 읽기 도구만입니다.',kind:'stdio',auth:'none',defaultName:'gog',recommended:true,
+ {id:'gog',title:'Google Workspace',description:'Gmail·캘린더·드라이브·문서·시트.',icon:'GW',category:'productivity',variants:[
+  {id:'stdio',title:'gog CLI — 이 Mac에 로그인한 계정',description:'gog(Google Workspace CLI)에 이미 로그인한 계정을 그대로 씁니다. 기본은 읽기 도구만입니다.',kind:'stdio',auth:'none',defaultName:'gog',recommended:true,
    fields:[accountField,{key:'services',label:'쓸 서비스',kind:'services',default:gogServiceIds,help:'고른 서비스의 도구만 에이전트에게 보입니다 (--allow-tool).'},
     allowWriteField('메일 정리·문서 쓰기 같은 변경 도구를 노출합니다 (--allow-write). 끄면 gog가 변경 요청 자체를 막습니다 (--readonly). 켜도 변경 도구는 호출마다 승인이 필요합니다.'),
     {key:'allowGmailSend',label:'Gmail 보내기 허용',kind:'check',default:false,help:'쓰기 도구를 켠 경우에만 의미가 있습니다 (--allow-gmail-send). 끄면 보내기를 막습니다 (--gmail-no-send).'}],
    requirements:['gog','gog-account'],setup:['gog(Google Workspace CLI)가 설치되어 있고 계정에 로그인되어 있어야 합니다. 없으면 gog를 설치한 뒤 터미널에서 gog auth add <이메일>.','가져온 메일·문서 내용은 “신뢰하지 않는 데이터” 표식으로 감쌉니다 (--wrap-untrusted).']},
  ]},
- {id:'google-calendar',title:'Google 캘린더',description:'일정 보기, 만들기(공식 서버).',icon:'31',variants:[
-  {id:'gog',title:'gog로 (간단)',description:'gog에 로그인한 계정의 캘린더 도구(일정 목록 읽기)만 켠 gog 서버입니다.',kind:'stdio',auth:'none',services:['calendar'],fields:[accountField],requirements:['gog','gog-account'],defaultName:'gog-calendar',recommended:true,
+ {id:'google-calendar',title:'Google 캘린더',description:'일정 보기, 만들기(공식 서버).',icon:'31',category:'productivity',partOf:'gog',variants:[
+  // Google Workspace's gog variant with only 캘린더 checked does the same; kept for servers made with it before.
+  {id:'gog',title:'gog CLI — 캘린더만',hidden:true,description:'gog에 로그인한 계정의 캘린더 도구(일정 목록 읽기)만 켠 gog 서버입니다.',kind:'stdio',auth:'none',services:['calendar'],fields:[accountField],requirements:['gog','gog-account'],defaultName:'gog-calendar',recommended:true,
    setup:['추가 로그인이 필요 없습니다. gog의 캘린더 도구는 일정 읽기(calendar_events)입니다. 일정을 만들려면 공식 원격 서버를 쓰세요.']},
-  {id:'remote',title:'Google 공식 원격 서버',description:'Google이 운영하는 Calendar MCP 서버(calendarmcp.googleapis.com)에 Google 계정으로 로그인합니다.',kind:'remote',auth:'oauth-google',url:'https://calendarmcp.googleapis.com/mcp/v1',
+  {id:'remote',title:'공식 원격 서버 (Google)',description:'Google이 운영하는 Calendar MCP 서버(calendarmcp.googleapis.com)에 Google 계정으로 로그인합니다.',kind:'remote',auth:'oauth-google',url:'https://calendarmcp.googleapis.com/mcp/v1',
    scopes:[googleScope('calendar.readonly')],writeScopes:[googleScope('calendar')],fields:[allowWriteField('일정 만들기·수정 권한(calendar)을 요청합니다. 끄면 읽기 권한(calendar.readonly)만 요청합니다.')],requirements:['google-client'],
    googleApis:['Google Calendar API','Calendar MCP (콘솔에 따로 있으면)'],defaultName:'google-calendar',setup:[googleLogin]},
  ]},
- {id:'google-cloud',title:'Google Cloud',description:'gcloud 명령, BigQuery, Compute Engine.',icon:'GC',variants:[
+ {id:'google-cloud',title:'Google Cloud',description:'gcloud 명령, BigQuery, Compute Engine.',icon:'GC',category:'cloud',variants:[
   {id:'gcloud',title:'gcloud MCP (로컬)',description:'공식 gcloud MCP 서버(@google-cloud/gcloud-mcp)가 이 컴퓨터의 gcloud CLI로 명령을 실행합니다.',kind:'stdio',auth:'none',fields:[],requirements:['npx','gcloud'],defaultName:'gcloud',recommended:true,
    setup:['Google Cloud CLI(gcloud)를 설치하고 터미널에서 gcloud auth login으로 로그인하세요 (설치 안내: https://cloud.google.com/sdk/docs/install).','gcloud 권한 그대로 실행되므로 변경 도구는 호출마다 승인이 필요합니다.']},
   {id:'bigquery',title:'BigQuery (Google 원격)',description:'Google이 운영하는 BigQuery MCP 서버에 Google 계정으로 로그인합니다.',kind:'remote',auth:'oauth-google',url:'https://bigquery.googleapis.com/mcp',scopes:[googleScope('bigquery')],
@@ -116,19 +129,19 @@ export const mcpConnectors:readonly McpConnectorDefinition[]=[
   {id:'compute',title:'Compute Engine (Google 원격)',description:'Google이 운영하는 Compute Engine MCP 서버에 Google 계정으로 로그인합니다.',kind:'remote',auth:'oauth-google',url:'https://compute.googleapis.com/mcp',scopes:[googleScope('compute')],
    fields:[],requirements:['google-client'],googleApis:['Compute Engine API'],defaultName:'compute-engine',setup:[googleLogin]},
  ]},
- {id:'google-home',title:'Google Home',description:'집 구조, 기기 상태와 제어.',icon:'GH',variants:[
+ {id:'google-home',title:'Google Home',description:'집 구조, 기기 상태와 제어.',icon:'GH',category:'home',variants:[
   {id:'remote',title:'Google 공식 원격 서버',description:'Google Home MCP 서버(home.googleapis.com)에 Google 계정으로 로그인합니다.',kind:'remote',auth:'oauth-google',url:'https://home.googleapis.com/mcp',scopes:[googleScope('home.platform.v2')],
    fields:[],requirements:['google-client'],googleApis:['Home API'],defaultName:'google-home',recommended:true,
    setup:[googleLogin,'Google Home Developers 조기 접근(Early Access)이 필요할 수 있습니다. 로그인이나 연결 시험이 거절되면 이 때문일 수 있습니다.']},
  ]},
- {id:'afterglow',title:'OpenStack (Afterglow)',description:'Afterglow의 MCP 서버로 VM·스토리지·네트워크 관리.',icon:'AG',variants:[
-  {id:'oauth',title:'OAuth 로그인',description:'Afterglow 계정으로 로그인합니다 (Afterglow가 OAuth를 켠 경우).',kind:'remote',auth:'oauth-dcr',fields:[afterglowUrl],requirements:['endpoint'],defaultName:'afterglow',recommended:true,
+ {id:'afterglow',title:'OpenStack',description:'가상 머신·볼륨·네트워크 보기와 관리.',icon:'OS',category:'cloud',variants:[
+  {id:'oauth',title:'Afterglow MCP — OAuth 로그인',description:'Afterglow 계정으로 로그인합니다 (Afterglow가 OAuth를 켠 경우).',kind:'remote',auth:'oauth-dcr',fields:[afterglowUrl],requirements:['endpoint'],defaultName:'afterglow',recommended:true,
    setup:['Afterglow 관리자 설정에서 MCP 서비스가 켜져 있어야 합니다 (꺼져 있으면 주소가 404를 돌려줍니다).','저장한 뒤 “로그인”을 누르면 Afterglow 로그인 창이 열립니다.']},
-  {id:'token',title:'개인 액세스 토큰',description:'Afterglow에서 만든 개인 액세스 토큰을 Authorization 헤더로 보냅니다.',kind:'remote',auth:'token-header',
+  {id:'token',title:'Afterglow MCP — 개인 액세스 토큰',description:'Afterglow에서 만든 개인 액세스 토큰을 Authorization 헤더로 보냅니다.',kind:'remote',auth:'token-header',
    fields:[afterglowUrl,{key:'token',label:'개인 액세스 토큰',kind:'secret',required:true,placeholder:'Afterglow에서 한 번만 보여 주는 토큰',help:'Afterglow › MCP › 토큰에서 만드세요. 값은 비공개 저장소에만 저장됩니다.'}],requirements:['endpoint'],defaultName:'afterglow',
    setup:['Afterglow 관리자 설정에서 MCP 서비스가 켜져 있어야 합니다 (꺼져 있으면 주소가 404를 돌려줍니다).']},
  ]},
- {id:'apple-home',title:'Apple Home',description:'단축어로 홈 앱 장면·기기 실행 (macOS).',icon:'AH',variants:[
+ {id:'apple-home',title:'Apple Home',description:'단축어로 홈 앱 장면·기기 실행 (macOS).',icon:'AH',category:'home',variants:[
   {id:'builtin',title:'AgentOS 내장 (단축어)',description:'Apple 공식 MCP 서버가 없어 AgentOS가 macOS 단축어로 홈 동작을 실행하는 서버를 제공합니다.',kind:'builtin',auth:'none',fields:[],requirements:['builtin'],defaultName:'apple-home',recommended:true,
    setup:['단축어 앱에서 홈 동작(조명 켜기, 장면 실행 등)을 단축어로 만들어 두면 에이전트가 목록을 보고 실행합니다.','단축어 실행은 호출마다 승인이 필요합니다.']},
  ]},

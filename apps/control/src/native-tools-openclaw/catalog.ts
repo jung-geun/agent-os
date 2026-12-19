@@ -37,7 +37,7 @@ export const openClawTools:readonly OpenClawTool[]=[
  t('secrets','runtime','new',['secrets'],'비밀값 요청: 소유자가 값 대신 SecretRef(keychain:/file:/op://)를 답하고, 에이전트는 ⟪secret:…⟫ 표식만 받음.'),
  // group:fs
  t('ls','fs','renamed',['list_dir'],'디렉터리 목록.'),
- t('read','fs','renamed',['read_file'],'텍스트 파일 읽기(PDF는 read_pdf).'),
+ t('read','fs','renamed',['read_file'],'텍스트 파일 읽기(PDF·HWP·DOCX 등 문서는 read_document).'),
  t('write','fs','renamed',['write_file'],'파일 만들기·덮어쓰기. OpenClaw처럼 allow에 write를 넣으면 apply_patch도 켜짐.'),
  t('edit','fs','renamed',['edit_file'],'정확한 문자열 바꾸기.'),
  t('apply_patch','fs','new',['apply_patch'],'통합 diff(여러 파일·hunk) 적용, 작업 폴더 안만, 실패하면 어느 파일·hunk인지 알려 줌.'),
@@ -109,7 +109,7 @@ export const openClawTools:readonly OpenClawTool[]=[
  t('music_generate','media','skipped',[],'AgentOS가 연결하는 공급자(OpenAI·Anthropic·Google 구독/키)에 쓸 만한 음악 생성 API가 없음. 공급자가 생기면 같은 틀로.'),
  t('video_generate','media','skipped',[],'영상 생성은 몇 분 걸리는 유료 비동기 작업이고 연결 공급자별 API가 아직 고정되지 않음. 다음 작업.'),
  t('tts','media','new',['tts'],'음성 답변 백엔드(OpenAI 키 또는 macOS say/Linux espeak·piper)가 있을 때만 보임: 글을 음성 파일로.'),
- t('pdf','media','renamed',['read_pdf'],'PDF 텍스트 읽기.'),
+ t('pdf','media','renamed',['read_document','read_pdf'],'PDF와 문서(HWP·HWPX·DOCX·PPTX·XLSX·ODF·텍스트) 읽기. read_pdf는 예전 이름.'),
 ];
 
 /** The AgentOS tools added for OpenClaw parity. They start switched off: the tool profile `full`, agent.toolsAllow or the 도구·스킬 app turns them on. */
@@ -132,9 +132,9 @@ export const knownGroups=new Set([...openClawGroups,'openclaw','plugins'].map(gr
  */
 export const agentosToolGroups:Readonly<Record<string,OpenClawGroup|'plugins'|'core'>>={
  // The run itself depends on these: no profile takes them away (the 도구·스킬 app keeps ask_user and todo_write on as well).
- todo_write:'core',enable_tools:'core',mcp_tool_search:'core',jobs:'core',ask_wait:'core',exit_plan_mode:'core',context_compact:'core',
+ todo_write:'core',tool_search:'core',enable_tools:'core',mcp_tool_search:'core',jobs:'core',ask_wait:'core',exit_plan_mode:'core',context_compact:'core',
  memory_remember:'memory',chat_history:'sessions',rename_conversation:'sessions',worktree:'sessions',project_todo:'sessions',project_report:'sessions',
- read_pdf:'media',feeds:'web',mcp_resources:'plugins',
+ read_pdf:'media',read_document:'media',feeds:'web',mcp_resources:'plugins',
 };
 
 /** OpenClaw's profiles (oc-profiles.md) in OpenClaw names and groups; `bundle-mcp` = the MCP servers' tools. */

@@ -14,7 +14,7 @@ import {UpgradeAction} from '@agent-os/contracts/upgrade';
 import type {NativeMemory} from './native-memory.ts';
 import {searchSessions,type SessionHit} from './native-session-search.ts';
 import {compactOutput,saveToolOutput,toolOutputLimits} from './native-tool-output.ts';
-import {pdfLimits,pdfReport,readPdf} from './native-pdf.ts';
+import {documentLimits,documentReport,readDocument} from './native-documents.ts';
 import {batchText,imageHash,maxBatchActions,observeScreen,runActionBatch,speedProfile} from './computer-batch.ts';
 import {containerLauncher,execSandboxHint,execSandboxSentence,resolveExecIsolation,resolveExecSandboxHelper} from './native-exec-sandbox.ts';
 import {pathInside as inside} from './path-inside.ts';
@@ -220,7 +220,7 @@ const ReadInput=z.object({path:z.string().min(1).max(4096),offset:z.number().int
 const WriteInput=z.object({path:z.string().min(1).max(4096),content:z.string().max(fileWriteBytes)}).strict();
 const EditInput=z.object({path:z.string().min(1).max(4096),oldText:z.string().min(1).max(200_000),newText:z.string().max(200_000),replaceAll:z.boolean().optional()}).strict();
 const ListInput=z.object({path:z.string().min(1).max(4096).optional(),depth:z.number().int().min(1).max(3).optional()}).strict();
-const PdfInput=z.object({path:z.string().min(1).max(4096),from:z.number().int().min(1).max(100_000).optional(),to:z.number().int().min(1).max(100_000).optional(),maxChars:z.number().int().min(pdfLimits.minChars).max(pdfLimits.maxChars).optional()}).strict();
+const DocumentInput=z.object({path:z.string().min(1).max(4096),from:z.number().int().min(1).max(100_000).optional(),to:z.number().int().min(1).max(100_000).optional(),maxChars:z.number().int().min(documentLimits.minChars).max(documentLimits.maxChars).optional(),offset:z.number().int().min(0).max(documentLimits.bodyChars).optional()}).strict();
 
 async function readText(path:string):Promise<string>{
  const info=await lstat(path).catch(()=>undefined);
@@ -228,7 +228,7 @@ async function readText(path:string):Promise<string>{
  const handle=await open(path,'r');
  try{
   const buffer=Buffer.alloc(Math.min(info.size,fileReadBytes+1)),{bytesRead}=await handle.read(buffer,0,buffer.length,0);
-  if(buffer.subarray(0,bytesRead).includes(0))throw new AppError('invalid_input','Binary file; use exec to inspect it',422);
+  if(buffer.subarray(0,bytesRead).includes(0))throw new AppError('invalid_input','Binary file; documents (pdf, hwp, hwpx, docx, pptx, xlsx, odt…) are read with read_document, anything else with exec',422);
   return buffer.subarray(0,bytesRead).toString('utf8');
  }finally{await handle.close();}
 }
@@ -240,6 +240,16 @@ async function writeAtomic(path:string,content:string){
  try{await rename(temporary,path);}catch(error){await unlink(temporary).catch(()=>undefined);throw error;}
 }
 function tree(entries:string[],limit:number){return entries.length>limit?entries.slice(0,limit).join('\n')+'\n[... '+(entries.length-limit)+' more entries ...]':entries.join('\n');}
+
+const documentToolDescription='Read a document as text: PDF, HWP, HWPX, DOCX, PPTX, XLSX, ODT/ODP/ODS, TXT/MD/CSV/JSON/HTML. Headings, lists and tables (as Markdown tables) are kept; from..to picks pages, slides, sheets or sections; up to maxChars (default '+documentLimits.defaultChars+'); go on with the offset or from the result names.';
+async function readDocumentTool(context:NativeToolContext,input:z.infer<typeof DocumentInput>,signal?:AbortSignal){
+ const path=await resolveNativePath(context,input.path);
+ const result=await readDocument(path,{from:input.from,to:input.to,maxChars:input.maxChars,offset:input.offset});
+ signal?.throwIfAborted();
+ return text(documentReport(result),{path,format:result.format,parts:result.parts,...result.format==='pdf'?{pages:result.parts}:{},...result.engine?{engine:result.engine}:{},from:result.from,to:result.to,offset:result.offset,truncated:result.truncated,nextOffset:result.nextOffset,nextFrom:result.nextFrom,
+  // The earlier read_pdf result field.
+  nextPage:result.format==='pdf'?result.nextFrom:null});
+}
 
 /** exec + file tools. Reach is decided by `context.scope`, never by the model: host scope = whole machine minus protected state, workspace scope = the workspace tree. */
 export function workspaceTools(context:NativeToolContext):AgentTool[]{
@@ -289,12 +299,9 @@ export function workspaceTools(context:NativeToolContext):AgentTool[]{
    await walk(base,1);
    return text(tree(entries,listLimit)||'(empty)',{path:base,entries:entries.length});
   }),
-  nativeTool('read_pdf','Read a PDF: page count, metadata and the text of pages from..to (default from page 1 up to maxChars, default '+pdfLimits.defaultChars+'); continue from the page the result names. Scanned PDFs without a text layer give no text.',PdfInput,async (input,signal)=>{
-   const path=await resolveNativePath(context,input.path);
-   const result=await readPdf(path,{from:input.from,to:input.to,maxChars:input.maxChars});
-   signal?.throwIfAborted();
-   return text(pdfReport(result),{path,pages:result.pages,engine:result.engine,from:result.read[0]?.page??null,to:result.read.at(-1)?.page??null,truncated:result.truncated,nextPage:result.nextPage});
-  }),
+  nativeTool('read_document',documentToolDescription,DocumentInput,(input,signal)=>readDocumentTool(context,input,signal)),
+  // The earlier name (conversations before read_document call it): the same tool.
+  nativeTool('read_pdf','Same as read_document (PDF and the other document formats).',DocumentInput,(input,signal)=>readDocumentTool(context,input,signal)),
   // apply_patch, view_image, code_execution (OpenClaw parity; off until the owner turns them on, native-tools-openclaw/policy.ts).
   ...openClawWorkspaceTools(context,{resolve:path=>resolveNativePath(context,path),lock:withFileLock,write:writeAtomic,exec:(input,signal)=>execCommand(context,input,signal)}),
  ];

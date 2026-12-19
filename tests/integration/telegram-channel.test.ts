@@ -176,16 +176,21 @@ describe('Telegram channel for the native agent',()=>{
   expect(telegram.sent(STRANGER)).toHaveLength(0);
  });
 
- it('takes photos through getFile and reports what it could not read',async()=>{
+ it('takes photos and documents through getFile and reports what it could not read',async()=>{
   telegram.files.set('photos/ph-big.jpg',PNG);
+  // The fake names every file .jpg; the document's own name and bytes decide.
+  telegram.files.set('photos/doc1.jpg',Buffer.from('%PDF-1.4\n%fake\n'));
   telegram.message(OWNER,undefined,{caption:'이 사진 봐',photo:[{file_id:'ph-small',file_size:10,width:90,height:90},{file_id:'ph-big',file_size:PNG.length,width:800,height:800}],document:{file_id:'doc1',file_name:'report.pdf',mime_type:'application/pdf',file_size:100}});
   await until(()=>agent.submits.length===1,'photo submitted');
   const submitted=agent.submits[0]!;
   expect(submitted.message).toBe('이 사진 봐');
-  expect(submitted.attachments).toHaveLength(1);
+  expect(submitted.attachments).toHaveLength(2);
   expect(submitted.attachments![0]).toMatchObject({mimeType:'image/png'});
-  expect(telegram.of('getFile').map(call=>call.body.file_id)).toEqual(['ph-big']);
-  await until(()=>texts(OWNER).some(text=>text.includes('report.pdf')),'skipped note');
+  expect(submitted.attachments![1]).toMatchObject({name:'report.pdf',mimeType:'application/pdf'});
+  expect(telegram.of('getFile').map(call=>call.body.file_id)).toEqual(['ph-big','doc1']);
+  // A file that is neither a picture, audio nor a document is named with the formats that are taken.
+  telegram.message(OWNER,undefined,{caption:'압축 파일',document:{file_id:'doc2',file_name:'tool.7z',mime_type:'application/x-7z-compressed',file_size:100}});
+  await until(()=>texts(OWNER).some(text=>text.includes('tool.7z: 지원하지 않는 형식이라 읽지 않았습니다(받는 형식: 사진 PNG·JPEG·GIF·WEBP, 음성, 문서 PDF·HWP')),'skipped note');
  });
 
  it('shows a question asked while the run goes on at once, keeps typed messages for the run, and marks the click as passed to the work',async()=>{

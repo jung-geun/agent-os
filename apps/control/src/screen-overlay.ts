@@ -275,7 +275,7 @@ const shapeSchema = {
   additionalProperties: false,
 };
 
-/** The optional `screen_overlay` tool (loaded with enable_tools). */
+/** The optional `screen_overlay` tool (loaded with tool_search). */
 export function screenOverlayTools(overlay: ScreenOverlay, run: NativeRunContext): AgentTool[] {
   return [
     {

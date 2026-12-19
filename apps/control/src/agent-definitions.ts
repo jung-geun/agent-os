@@ -65,12 +65,12 @@ const oneLine=(text:string,max:number)=>{const line=text.replace(/\s+/g,' ').tri
 const isRecord=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const projectDirs=[{dir:join('.agents','agents'),origin:'agentos' as const},{dir:join('.claude','agents'),origin:'claude' as const}];
 const known=new Set(['name','description','tools','disallowedTools','disallowed-tools','model','tier','effort','color']);
-/** Tools a limited child always keeps: its todo list, the loader of optional tools (which loads only what is left) and its background jobs. */
-const alwaysKept=new Set(['todo_write','enable_tools','jobs']);
+/** Tools a limited child always keeps: its todo list, the loader of what it does not start with (tool_search, and its older names; it loads only what is left) and its background jobs. */
+const alwaysKept=new Set(['todo_write','tool_search','enable_tools','mcp_tool_search','jobs']);
 
 /** Claude Code's tool names as AgentOS tools (an AgentOS name or `mcp__server__tool` is taken as written). */
 const toolNames:Record<string,string[]>={
- read:['read_file','read_pdf'],grep:['read_file','list_dir'],glob:['list_dir'],ls:['list_dir'],bash:['exec'],
+ read:['read_file','read_pdf','read_document'],grep:['read_file','list_dir'],glob:['list_dir'],ls:['list_dir'],bash:['exec'],
  edit:['edit_file'],multiedit:['edit_file'],write:['write_file'],notebookedit:['edit_file'],webfetch:['web_fetch'],websearch:['web_search'],
  todowrite:['todo_write'],task:[],agent:[],
 };
@@ -119,6 +119,8 @@ export function agentLimitOf(definition:Pick<AgentDefinition,'name'|'tools'|'dis
 }
 const listed=(list:readonly string[],name:string)=>list.includes(name)||list.some(item=>item.startsWith('mcp__')&&!item.slice(5).includes('__')&&name.startsWith(item+'__'));
 const permitted=(limit:AgentLimit,name:string)=>!listed(limit.deny,name)&&(alwaysKept.has(name)||limit.allow===null||listed(limit.allow,name));
+/** The definition names the tool itself (exactly, or as `mcp__server` for a server's tools): such a tool starts loaded in the child instead of waiting behind tool_search. */
+export function agentLimitNames(limit:AgentLimit,name:string):boolean{return limit.allow!==null&&!alwaysKept.has(name)&&listed(limit.allow,name)&&!listed(limit.deny,name);}
 /** Tools to take out of a child limited by its definition (the rest still passes the role policy and the permission mode). */
 export function agentLimitHidden(limit:AgentLimit,names:readonly string[]):Set<string>{return new Set(names.filter(name=>!permitted(limit,name)));}
 const commandPart=/&&|\|\||;|\||\n/;
@@ -164,7 +166,7 @@ export const reviewerInstructions=[
 ].join('\n');
 export const builtinDefinitions:readonly AgentDefinition[]=[{
  name:'reviewer',description:'코드 변경 검토 전용(읽기 도구만, 고치지 않음): diff와 주변 코드를 읽고 문제를 심각도별로 보고 · /review가 씀',
- scope:'builtin',origin:'builtin',path:'',hash:'',status:'active',tools:['read_file','list_dir','read_pdf'],disallowedTools:[],
+ scope:'builtin',origin:'builtin',path:'',hash:'',status:'active',tools:['read_file','list_dir','read_pdf','read_document'],disallowedTools:[],
  model:'',tier:'standard',effort:'medium',role:'task',body:reviewerInstructions,unsupported:[],
 }];
 

@@ -1,44 +1,56 @@
 /* session list row menu, share dialog and import dialog (agent-chat-session-menu.tsx) */
 /* ⋯ sits in the row's flow after the sub-agent count (agent-chat.css .chat-row): a fixed 24px slot, so it never covers a symbol. */
 .chat-row .session-menu{position:relative;flex:none;z-index:5}
-.session-menu>summary{display:grid;place-items:center;width:24px;height:24px;box-sizing:border-box;list-style:none;cursor:pointer;padding:0;border-radius:6px;color:#46596c;opacity:0;font-size:15px;line-height:1}
+.session-menu>summary{display:grid;place-items:center;width:24px;height:24px;box-sizing:border-box;list-style:none;cursor:pointer;padding:0;border-radius:6px;color:#46596c;color:light-dark(#46596c,#b2bbc5);opacity:0;font-size:15px;line-height:1}
 .session-menu>summary::-webkit-details-marker{display:none}
 .chat-row:hover .session-menu>summary,.chat-row:focus-within .session-menu>summary,.session-menu[open]>summary{opacity:1}
 @media (hover:none){.session-menu>summary{opacity:1}}
-.session-menu>summary:hover,.session-menu>summary:focus-visible{background:#e3ebf5}
+.session-menu>summary:hover,.session-menu>summary:focus-visible{background:#e3ebf5;background:light-dark(#e3ebf5,#1e2a39)}
 /* One line per item, one height: the list is as wide as its longest item (and never narrower than 200px). */
-.chat-row .session-menu>ul{position:absolute;top:calc(100% + 4px);right:0;display:grid;gap:2px;width:max-content;min-width:200px;max-width:min(300px,80vw);margin:0;padding:6px;border:1px solid #e3e7ec;border-radius:12px;background:#fff;color:#1d2733;box-shadow:0 12px 36px rgba(16,24,40,.14);list-style:none;overflow:visible}
+.chat-row .session-menu>ul{position:absolute;top:calc(100% + 4px);right:0;display:grid;gap:2px;width:max-content;min-width:200px;max-width:min(300px,80vw);margin:0;padding:6px;border:1px solid #e3e7ec;border:1px solid light-dark(#e3e7ec,#35373a);border-radius:12px;background:#fff;background:light-dark(#fff,#1b1e23);color:#1d2733;color:light-dark(#1d2733,#ced4db);box-shadow:0 12px 36px rgba(16,24,40,.14);list-style:none;overflow:visible}
 .session-menu li{margin:0}
-.session-menu li>button,.session-menu li>a{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:0 10px;border:0;border-radius:8px;background:none;color:#1d2733;font:inherit;font-size:13px;line-height:1.3;text-align:left;text-decoration:none;white-space:nowrap;cursor:pointer;box-sizing:border-box}
-.session-menu li>button:hover,.session-menu li>a:hover,.session-menu li>button:focus-visible,.session-menu li>a:focus-visible{background:#f1f4f8}
-.session-menu .danger{color:#a12c2c}
-.session-menu-confirm{display:grid;grid-template-columns:1fr 1fr;gap:6px;max-width:260px;padding:6px 8px;font-size:12.5px;line-height:1.45;color:#5b2020;white-space:normal}
+.session-menu li>button,.session-menu li>a{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:0 10px;border:0;border-radius:8px;background:none;color:#1d2733;color:light-dark(#1d2733,#ced4db);font:inherit;font-size:13px;line-height:1.3;text-align:left;text-decoration:none;white-space:nowrap;cursor:pointer;box-sizing:border-box}
+.session-menu li>button:hover,.session-menu li>a:hover,.session-menu li>button:focus-visible,.session-menu li>a:focus-visible{background:#f1f4f8;background:light-dark(#f1f4f8,#20252a)}
+.session-menu .danger{color:#a12c2c;color:light-dark(#a12c2c,#fa9991)}
+.session-menu-confirm{display:grid;grid-template-columns:1fr 1fr;gap:6px;max-width:260px;padding:6px 8px;font-size:12.5px;line-height:1.45;color:#5b2020;color:light-dark(#5b2020,#fcb6b1);white-space:normal}
 .session-menu-confirm>span{grid-column:1/-1}
-.session-menu-confirm button{min-height:30px;padding:0 10px;border-radius:8px;border:1px solid #d3dde8;background:#fff;color:#1d2733;font-size:12.5px;cursor:pointer}
-.session-menu-confirm button.danger{border-color:#c75353;background:#fdecec}
-.session-menu-error{padding:4px 10px;color:#a12c2c;font-size:12.5px}
-.session-dialog{position:fixed;z-index:30;left:50%;top:14%;transform:translateX(-50%);display:grid;gap:10px;width:min(560px,calc(100vw - 32px));max-height:72vh;overflow:auto;padding:16px 18px;border:1px solid #d3dde8;border-radius:14px;background:#fff;box-shadow:0 24px 64px rgba(16,24,40,.28);font-size:13.5px}
+.session-menu-confirm button{min-height:30px;padding:0 10px;border-radius:8px;border:1px solid #d3dde8;border:1px solid light-dark(#d3dde8,#363c43);background:#fff;background:light-dark(#fff,#1b1e23);color:#1d2733;color:light-dark(#1d2733,#ced4db);font-size:12.5px;cursor:pointer}
+.session-menu-confirm button.danger{border-color:#c75353;background:#fdecec;background:light-dark(#fdecec,#351f1f)}
+.session-menu-error{padding:4px 10px;color:#a12c2c;color:light-dark(#a12c2c,#fa9991);font-size:12.5px}
+.session-dialog-backdrop{position:fixed;inset:0;z-index:30;display:grid;place-items:start center;padding:10vh 16px 16px;background:rgb(15 20 28 / .45)}
+.session-dialog{position:relative;display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr);width:min(560px,100%);max-height:78vh;min-width:0;overflow:hidden;border:1px solid #d3dde8;border:1px solid light-dark(#d3dde8,#363c43);border-radius:14px;background:#fff;background:light-dark(#fff,#1b1e23);box-shadow:0 18px 50px rgb(0 0 0 / .22)}
+.session-dialog>header{position:sticky;top:0;z-index:1;padding:12px 14px 10px 18px;border-bottom:1px solid #e3e8ee;border-bottom:1px solid light-dark(#e3e8ee,#34373b);background:inherit}
+.session-dialog-body{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;overflow:auto;overscroll-behavior:contain;padding:12px 18px 16px}
+.session-dialog-actions{display:flex;justify-content:flex-end}
+[data-color-scheme="dark"] .session-dialog{border-color:var(--border);background:var(--surface);color:var(--text)}
+[data-color-scheme="dark"] .session-dialog>header{border-bottom-color:var(--border)}
+[data-color-scheme="dark"] .session-dialog-list li,[data-color-scheme="dark"] .session-dialog-links li{border-color:var(--border)}
+[data-color-scheme="dark"] .session-dialog-note,[data-color-scheme="dark"] .session-import-path small{color:var(--muted)}
+[data-color-scheme="dark"] .session-import-source{background:var(--surface-3);color:var(--text)}
 .session-dialog header{display:flex;justify-content:space-between;align-items:center}
-.session-dialog header button{border:0;background:none;font-size:20px;line-height:1;cursor:pointer}
+.session-dialog header button{flex:none;display:grid;place-items:center;width:30px;height:30px;padding:0;border:0;border-radius:var(--control-r);background:none;color:inherit;font-size:20px;line-height:1;cursor:pointer}
+.session-dialog header button:hover{background:rgb(127 127 127 / .14)}
 .session-dialog p{margin:0}
-.session-dialog-note{color:#5d6874;font-size:12.5px}
+.session-dialog-note{color:#5d6874;color:light-dark(#5d6874,#aeb3b9);font-size:12.5px}
 .session-dialog-row{display:flex;gap:8px;align-items:center}
-.session-dialog-row input{flex:1;min-width:0;padding:6px 8px;border:1px solid #cfd8e2;border-radius:8px}
+.session-dialog-row input{flex:1;min-width:0;padding:6px 8px;border:1px solid #cfd8e2;border:1px solid light-dark(#cfd8e2,#383e44);border-radius:8px}
 .session-dialog-link{display:grid;gap:4px}
-.session-dialog-link input{padding:6px 8px;border:1px solid #cfd8e2;border-radius:8px;font:12px ui-monospace,Menlo,monospace}
-.session-dialog ul{display:grid;gap:6px;margin:0;padding:0;list-style:none}
-.session-dialog-list li,.session-dialog-links li{display:flex;gap:10px;align-items:center;padding:6px 8px;border:1px solid #e3e8ee;border-radius:8px}
-.session-import-source{flex:none;padding:1px 8px;border-radius:999px;background:#eef3fa;font-size:11.5px}
-.session-import-source[data-source="codex"]{background:#eaf6ee}
-.session-import-path{flex:1;min-width:0;display:grid;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.session-import-path small{color:#5d6874}
+.session-dialog-link input{padding:6px 8px;border:1px solid #cfd8e2;border:1px solid light-dark(#cfd8e2,#383e44);border-radius:8px;font:12px ui-monospace,Menlo,monospace}
+.session-dialog ul{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:6px;margin:0;padding:0;list-style:none}
+.session-dialog-list li,.session-dialog-links li{display:flex;gap:10px;align-items:center;padding:6px 8px;border:1px solid #e3e8ee;border:1px solid light-dark(#e3e8ee,#34373b);border-radius:8px}
+.session-import-source{flex:none;padding:1px 8px;border-radius:999px;background:#eef3fa;background:light-dark(#eef3fa,#1e252f);font-size:11.5px}
+.session-import-source[data-source="codex"]{background:#eaf6ee;background:light-dark(#eaf6ee,#172a1e)}
+.session-import-path{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);overflow:hidden}
+.session-import-path>*,.session-import-path{text-overflow:ellipsis;white-space:nowrap}
+.session-dialog-list li>button{flex:none}
+.session-import-path small{color:#5d6874;color:light-dark(#5d6874,#aeb3b9)}
 /* The sidebar's secondary buttons (대시보드, 보관함, 세션 가져오기, 설정): one size and shape, text colour set (not inherited, so a dark
    list never draws white text on the white button), one line. ＋ 새 세션 above them is the primary one, same radius. */
 .chat-sidebar>header>.chat-sidebar-nav{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .chat-sidebar>footer{display:grid;gap:6px}
-.chat-sidebar .chat-side-button{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;min-width:0;min-height:var(--control-h-sm);margin:0;padding:0 10px;box-sizing:border-box;border:1px solid #cdd8e3;border-radius:var(--control-r);text-decoration:none;background:#fff;color:#33475b;font:inherit;font-size:13px;font-weight:500;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
-.chat-sidebar .chat-side-button:hover{background:#eaf1fb;border-color:#9fbbe0}
-.chat-sidebar .chat-side-button[aria-pressed="true"]{background:#e3edfb;border-color:#1266dc;color:#0d4fae;font-weight:600}
+.chat-sidebar .chat-side-button{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;min-width:0;min-height:var(--control-h-sm);margin:0;padding:0 10px;box-sizing:border-box;border:1px solid #cdd8e3;border:1px solid light-dark(#cdd8e3,#373e45);border-radius:var(--control-r);text-decoration:none;background:#fff;background:light-dark(#fff,#1b1e23);color:#33475b;color:light-dark(#33475b,#bac4cf);font:inherit;font-size:13px;font-weight:500;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.chat-sidebar .chat-side-button:hover{background:#eaf1fb;background:light-dark(#eaf1fb,#1c2735);border-color:#9fbbe0;border-color:light-dark(#9fbbe0,#384b64)}
+.chat-sidebar .chat-side-button[aria-pressed="true"]{background:#e3edfb;background:light-dark(#e3edfb,#1d293a);border-color:#1266dc;color:#0d4fae;color:light-dark(#0d4fae,#93bcfd);font-weight:600}
 .chat-sidebar .chat-new{min-height:36px;border-radius:8px}
 :where([data-color-scheme="dark"]) .chat-sidebar .chat-side-button{border-color:#3f4750;background:#22262b;color:#e6e9ed}
 :where([data-color-scheme="dark"]) .chat-sidebar .chat-side-button:hover{background:#2c3137;border-color:#55606c}

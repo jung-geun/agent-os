@@ -11,7 +11,7 @@
 
 ## 도구
 
-선택 도구(`enable_tools`로 로드; 기본 도구 수·프롬프트 예산 유지). 메인 프롬프트에 한 줄:
+선택 도구(`tool_search`로 로드; 기본 도구 수·프롬프트 예산 유지). 메인 프롬프트에 한 줄:
 "AgentOS's own version, state and whether an update was applied: agentos_status (never exec into private/)."
 
 | action | 내용 |

@@ -77,8 +77,13 @@ macOS 스타일 앱 키트(`mac-app/`)의 `--mac-*`는 다크에서 위 토큰�
 
 `--surface`(창 바탕이 `--surface`이면 `--surface-2`) 바탕, `--border` 1px 테두리, `--card-r` 모서리. 키트의 그룹(`<MacGroup>`)은 `--mac-group-bg`/`--mac-group-border`를 쓰고, 이 값은 다크에서 토큰을 따릅니다.
 
+- 다크에서 카드(키트 그룹 상자 `.mac-group-box`, 표 상자 `.mac-table-scroll`, 설정 구역 `.settings-detail>section` 등)는 창보다 한 단계 밝은 `--surface-2`입니다. 그 안에서는 `--surface`·`--surface-2`·`--surface-3`이 한 단계씩 올라갑니다(`style.css`). 라이트에서 흰 카드 위의 흰 입력·표 행·안쪽 패널이 다크에서 카드보다 어둡게 가라앉지 않게 하기 위해서입니다(명도 역전).
+- 그래서 라이트에서 흰색인 면은 다크 값을 숫자로 박지 않고 `light-dark(#fff,var(--surface))`로 씁니다. 그러면 카드 안에서도 카드 색을 따릅니다.
+- 라이트에서 옅은 회색 위에 놓인 흰 카드는 다크에서 바깥보다 살짝 어두워집니다(밝은 면일수록 어두운 쪽으로 뒤집기 때문). 이런 카드가 눈에 띄게 가라앉으면 바깥을 `--surface`로, 카드를 `--surface-2`로 맞춥니다.
+
 ## 확인 방법
 
 - `tests/integration/ui-window-audit.test.ts`: 모든 창을 데스크톱 420/760/1200/1600, 모바일 390/768 폭에서 잽니다. `UI_AUDIT_SCHEME=light|dark|system-dark|system-light`(콘솔과 같은 방식으로 적용하고 루트 속성까지 확인), Chrome이 없는 개발 서버에서는 `UI_AUDIT_CHROMIUM=1`을 씁니다.
 - `tests/integration/mobile-shell-browser.test.ts`: 셸 전체(상단바, Dock, 탭바, 계정·알림·런처·메뉴바 팝오버)를 다크로 열어 첫 프레임 속성, 글자 대비 4.5:1, 밝게 남은 상자를 확인합니다.
 - `tests/integration/color-scheme.test.ts`: 저장·해석 규칙, index.html 부트 스크립트, 외형 화면(창 사이 동기화, 시스템 변경 따라가기)을 확인합니다.
+- 눈으로 확인: `scripts/ui-shots.sh <폴더> [dark,light]`(개발 서버에서 약 15–20분)이 모든 창을 420·1200px로, 데스크톱 셸 장면(여러 창 겹침, 메뉴바·Dock·리소스 위젯, 팝오버, 스포트라이트, 420px 모바일 셸)을 테마마다 찍습니다. 폴더마다 접촉 인쇄 `sheet-NN.png`, 밝은 칸 목록 `bright.md`(다크에서 16px 칸 90% 이상이 밝으면 밝은 상자), 명도 문자 지도 `*.map.txt`(`' '`=`--bg`, `.`=`--surface`, `:`=`--surface-2`, …, `@`=밝음)가 생기고, 창의 `report.json`에는 화면 스캔(`visual`: 밝은 상자·밝은 테두리·밝은 그림자·SVG 색·명도 역전·큰 면 목록, `tests/integration/ui-visual-scan.ts`)이 붙습니다. 숫자 감사가 0건이어도 흰 패널 안 어두운 카드, 밝게 남은 테두리·구분선, 라이트용 그래프·아이콘 색, 그림자 안의 흰 줄은 이것으로 찾습니다. `UI_SHOTS_COMPARE=<전 폴더>:<후 폴더>`로 같은 테마 두 묶음의 픽셀 차이를 냅니다(라이트 회귀 확인).

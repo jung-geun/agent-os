@@ -3,7 +3,7 @@
 .activity-intro{max-width:80ch;margin-top:0}
 .activity-tabs{margin:14px 0 18px}
 .activity-panel{min-width:0}
-.activity-banner{border:1px solid #e3c77d;background:#fff8e1;background:light-dark(#fff8e1,#28210d);color:#5c4400;color:light-dark(#5c4400,#d8be87);border-radius:8px;padding:10px 14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:10px 0}
+.activity-banner{border:1px solid #e3c77d;border:1px solid light-dark(#e3c77d,#4f4119);background:#fff8e1;background:light-dark(#fff8e1,#28210d);color:#5c4400;color:light-dark(#5c4400,#d8be87);border-radius:8px;padding:10px 14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:10px 0}
 .activity-notice{color:#1f5f35;color:light-dark(#1f5f35,#91cea0)}
 .activity h2{font-size:16px;margin:22px 0 10px}
 .activity section+section,.activity form+section,.activity section+form,.activity form+form{margin-top:24px}

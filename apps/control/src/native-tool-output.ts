@@ -151,7 +151,7 @@ async function prune(dir:string){
 
 /** Tools whose output size the model already chose (or that hand back a file's own lines): never cut a second time here. */
 // agentos_settings: its catalogue is bounded and must reach the agent whole (a cut middle would hide settings, e.g. once the safety.* rows were added).
-const ownLimits:ReadonlySet<string>=new Set(['exec','read_file','read_pdf','web_fetch','browser','vault_read','agentos_settings']);
+const ownLimits:ReadonlySet<string>=new Set(['exec','read_file','read_pdf','read_document','web_fetch','browser','vault_read','agentos_settings']);
 type Block=TextContent|ImageContent;
 /**
  * For afterToolCall: a text result of any other tool (MCP tools, web search, sub-agent results…) above the limit, compacted.

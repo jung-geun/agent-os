@@ -1,30 +1,30 @@
 /* The tool confirmation card in a conversation (permission-card.tsx); its frame is .chat-ask (agent-chat.css). */
-.perm-card-rule{margin:0;color:#4c5865;font-size:12.5px;overflow-wrap:anywhere}
+.perm-card-rule{margin:0;color:#4c5865;color:light-dark(#4c5865,#b5bbc2);font-size:12.5px;overflow-wrap:anywhere}
 /* Where the card comes from: one small line above the question (conversation · sub-agent and run id). */
-.perm-card-source{margin:0 0 2px;overflow:hidden;color:#5f6b78;font-size:11.5px;white-space:nowrap;text-overflow:ellipsis}
-.perm-card-rule code{padding:1px 5px;border-radius:5px;background:#eef2f6;font-size:12px}
+.perm-card-source{margin:0 0 2px;overflow:hidden;color:#5f6b78;color:light-dark(#5f6b78,#acb2b8);font-size:11.5px;white-space:nowrap;text-overflow:ellipsis}
+.perm-card-rule code{padding:1px 5px;border-radius:5px;background:#eef2f6;background:light-dark(#eef2f6,#20262c);font-size:12px}
 .perm-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.perm-card-actions>button,.perm-card-always>button{min-height:34px;margin:0;padding:0 14px;border:1px solid #b8c7d8;border-radius:8px;background:#fff;color:#1f2933;font:inherit;font-size:13.5px;font-weight:600;cursor:pointer}
+.perm-card-actions>button,.perm-card-always>button{min-height:34px;margin:0;padding:0 14px;border:1px solid #b8c7d8;border:1px solid light-dark(#b8c7d8,#3c4651);border-radius:8px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#1f2933;color:light-dark(#1f2933,#cdd3d9);font:inherit;font-size:13.5px;font-weight:600;cursor:pointer}
 .perm-card-actions .perm-card-once{border-color:#1266dc;background:#1266dc;color:#fff}
-.perm-card-actions .perm-card-refuse{color:#a32630}
+.perm-card-actions .perm-card-refuse{color:#a32630;color:light-dark(#a32630,#fd9794)}
 .perm-card-actions .perm-card-abort{border-color:#a32630;background:#a32630;color:#fff}
-.perm-card-actions .perm-card-reason-toggle{border-color:transparent;background:none;color:#4c5865;font-weight:500}
+.perm-card-actions .perm-card-reason-toggle{border-color:transparent;background:none;color:#4c5865;color:light-dark(#4c5865,#b5bbc2);font-weight:500}
 .perm-card fieldset:enabled .perm-card-actions>button:hover,.perm-card fieldset:enabled .perm-card-always>button:hover{filter:brightness(.96)}
 .perm-card button:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
 .perm-card fieldset:disabled .perm-card-actions>button,.perm-card fieldset:disabled .perm-card-always>button{opacity:.55;cursor:default}
 .perm-card-always{position:relative}
-.perm-card-menu{position:absolute;z-index:20;top:calc(100% + 4px);left:0;display:grid;gap:2px;min-width:200px;margin:0;padding:4px;border:1px solid #d3dbe4;border-radius:10px;background:#fff;box-shadow:0 8px 24px #0f1b2a24;list-style:none}
+.perm-card-menu{position:absolute;z-index:20;top:calc(100% + 4px);left:0;display:grid;gap:2px;min-width:200px;margin:0;padding:4px;border:1px solid #d3dbe4;border:1px solid light-dark(#d3dbe4,#383d42);border-radius:10px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));box-shadow:0 8px 24px #0f1b2a24;list-style:none}
 .perm-card-menu button{display:grid;gap:1px;width:100%;margin:0;padding:7px 10px;border:0;border-radius:7px;background:none;color:inherit;font:inherit;font-size:13px;text-align:left;cursor:pointer}
-.perm-card-menu button:hover,.perm-card-menu button:focus-visible{background:#eef4fb}
-.perm-card-menu small{color:#5f6b78;font-size:11.5px}
+.perm-card-menu button:hover,.perm-card-menu button:focus-visible{background:#eef4fb;background:light-dark(#eef4fb,#1c252f)}
+.perm-card-menu small{color:#5f6b78;color:light-dark(#5f6b78,#acb2b8);font-size:11.5px}
 
 .perm-card-call{display:grid;gap:4px;min-width:0}
-.perm-card-tool{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0;color:#4c5865;font-size:12.5px}
-.perm-card-tool code{padding:1px 5px;border-radius:5px;background:#eef2f6;color:#1f2933;font-size:12px;font-weight:600}
-.perm-card-copy{min-height:26px;margin:0;padding:0 10px;border:1px solid #c9d3de;border-radius:6px;background:#fff;color:#1f2933;font:inherit;font-size:12px;cursor:pointer}
-.perm-card-input{max-height:min(420px,50vh);margin:0;padding:9px 11px;overflow:auto;border:1px solid #dde3ea;border-radius:8px;background:#f6f8fa;color:#1f2933;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;tab-size:4}
+.perm-card-tool{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0;color:#4c5865;color:light-dark(#4c5865,#b5bbc2);font-size:12.5px}
+.perm-card-tool code{padding:1px 5px;border-radius:5px;background:#eef2f6;background:light-dark(#eef2f6,#20262c);color:#1f2933;color:light-dark(#1f2933,#cdd3d9);font-size:12px;font-weight:600}
+.perm-card-copy{min-height:26px;margin:0;padding:0 10px;border:1px solid #c9d3de;border:1px solid light-dark(#c9d3de,#3a4047);border-radius:6px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#1f2933;color:light-dark(#1f2933,#cdd3d9);font:inherit;font-size:12px;cursor:pointer}
+.perm-card-input{max-height:min(420px,50vh);margin:0;padding:9px 11px;overflow:auto;border:1px solid #dde3ea;border:1px solid light-dark(#dde3ea,#35393e);border-radius:8px;background:#f6f8fa;background:light-dark(#f6f8fa,#1f2227);color:#1f2933;color:light-dark(#1f2933,#cdd3d9);font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;tab-size:4}
 .perm-card-input:focus-visible{outline:2px solid #1266dc;outline-offset:1px}
-.perm-card-note{margin:0;color:#5f6b78;font-size:12px}
+.perm-card-note{margin:0;color:#5f6b78;color:light-dark(#5f6b78,#acb2b8);font-size:12px}
 
 :where([data-color-scheme="dark"]) .perm-card-rule{color:#b6c0ca}
 :where([data-color-scheme="dark"]) .perm-card-source{color:#9aa5b1}
@@ -44,17 +44,17 @@
 :where([data-color-scheme="dark"]) .perm-card-menu small{color:#9aa4ae}
 
 /* A settled card (answered or closed): one line, read only behind 펼치기 (permission-card.tsx cardVerdict). */
-.perm-card-done,.perm-card-bundle{min-width:0;margin:0;border:1px solid #dde3ea;border-radius:8px;background:#f7f9fb;color:#33475b;font-size:12.5px}
+.perm-card-done,.perm-card-bundle{min-width:0;margin:0;border:1px solid #dde3ea;border:1px solid light-dark(#dde3ea,#35393e);border-radius:8px;background:#f7f9fb;background:light-dark(#f7f9fb,#1e2226);color:#33475b;color:light-dark(#33475b,#bac4cf);font-size:12.5px}
 .perm-card-done>summary,.perm-card-bundle>summary{display:flex;align-items:center;gap:8px;min-width:0;min-height:30px;padding:3px 10px;cursor:pointer;list-style:none}
 .perm-card-done>summary::-webkit-details-marker,.perm-card-bundle>summary::-webkit-details-marker{display:none}
-.perm-card-done>summary:hover,.perm-card-bundle>summary:hover{background:#eef2f6;border-radius:8px}
+.perm-card-done>summary:hover,.perm-card-bundle>summary:hover{background:#eef2f6;background:light-dark(#eef2f6,#20262c);border-radius:8px}
 .perm-card-done>summary:focus-visible,.perm-card-bundle>summary:focus-visible{outline:2px solid #1266dc;outline-offset:1px;border-radius:8px}
 .perm-card-done-tool{flex:none;font-weight:600}
 .perm-card-done-verdict{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.perm-card-done[data-tone="allow"] .perm-card-done-verdict{color:#17653d}
-.perm-card-done[data-tone="refuse"] .perm-card-done-verdict{color:#a32630}
-.perm-card-done-more{flex:none;margin-left:auto;color:#4c5865;font-size:12px;white-space:nowrap}
-.perm-card-bundle small{color:#5f6b78;font-size:12px}
+.perm-card-done[data-tone="allow"] .perm-card-done-verdict{color:#17653d;color:light-dark(#17653d,#88cda1)}
+.perm-card-done[data-tone="refuse"] .perm-card-done-verdict{color:#a32630;color:light-dark(#a32630,#fd9794)}
+.perm-card-done-more{flex:none;margin-left:auto;color:#4c5865;color:light-dark(#4c5865,#b5bbc2);font-size:12px;white-space:nowrap}
+.perm-card-bundle small{color:#5f6b78;color:light-dark(#5f6b78,#acb2b8);font-size:12px}
 .perm-card-when-open,.perm-card-done[open]>summary .perm-card-when-closed,.perm-card-bundle[open]>summary .perm-card-when-closed{display:none}
 .perm-card-done[open]>summary .perm-card-when-open,.perm-card-bundle[open]>summary .perm-card-when-open{display:inline}
 .perm-card-done-body,.perm-card-bundle-body{display:grid;gap:8px;min-width:0;padding:6px 10px 10px}
@@ -62,11 +62,11 @@
 .perm-card-done-question{margin:0;overflow-wrap:anywhere}
 .chat-tool-card{min-width:0;margin:2px 0 6px 24px}
 /* What lifecycle hooks said about the call (docs/hooks.md): one line under the row. */
-.chat-tool-hook{min-width:0;margin:0 0 4px 24px;color:#5b6573;font-size:12px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chat-tool-confirm{flex:none;padding:0 6px;border-radius:999px;background:#e4f3ea;color:#17653d;font-size:11px;font-weight:700;white-space:nowrap}
-.chat-tool-confirm[data-tone="refuse"]{background:#fbe1e1;color:#8f1f1f}
-.chat-tool-confirm[data-tone="closed"],.chat-tool-confirm[data-tone="sending"]{background:#eceff3;color:#4c5865}
-.chat-tool-confirm[data-tone="waiting"]{background:#e4eefb;color:#0d4fae}
+.chat-tool-hook{min-width:0;margin:0 0 4px 24px;color:#5b6573;color:light-dark(#5b6573,#afb4bb);font-size:12px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-tool-confirm{flex:none;padding:0 6px;border-radius:999px;background:#e4f3ea;background:light-dark(#e4f3ea,#172c21);color:#17653d;color:light-dark(#17653d,#88cda1);font-size:11px;font-weight:700;white-space:nowrap}
+.chat-tool-confirm[data-tone="refuse"]{background:#fbe1e1;background:light-dark(#fbe1e1,#3a2324);color:#8f1f1f;color:light-dark(#8f1f1f,#ffa197)}
+.chat-tool-confirm[data-tone="closed"],.chat-tool-confirm[data-tone="sending"]{background:#eceff3;background:light-dark(#eceff3,#23272d);color:#4c5865;color:light-dark(#4c5865,#b5bbc2)}
+.chat-tool-confirm[data-tone="waiting"]{background:#e4eefb;background:light-dark(#e4eefb,#1c2939);color:#0d4fae;color:light-dark(#0d4fae,#93bcfd)}
 @media (max-width:1024px){
  .perm-card-done>summary{flex-wrap:wrap;row-gap:0}
  .perm-card-done-verdict{flex-basis:100%;order:3;white-space:normal}
@@ -81,7 +81,7 @@
 :where([data-color-scheme="dark"]) .chat-tool-confirm[data-tone="refuse"]{background:#4a2326;color:#ff8a8f}
 :where([data-color-scheme="dark"]) .chat-tool-confirm[data-tone="closed"],:where([data-color-scheme="dark"]) .chat-tool-confirm[data-tone="sending"]{background:#2a3038;color:#b6c0ca}
 :where([data-color-scheme="dark"]) .chat-tool-confirm[data-tone="waiting"]{background:#1d3252;color:#9cc4ff}
-.chat-work-cards{color:#0d4fae}
+.chat-work-cards{color:#0d4fae;color:light-dark(#0d4fae,#93bcfd)}
 :where([data-color-scheme="dark"]) .chat-work-cards{color:#9cc4ff}
 :where([data-color-scheme="dark"]) .perm-card.chat-ask{border-color:#3a434d;background:#1f242a;color:#e3e8ed}
 :where([data-color-scheme="dark"]) .perm-card.chat-ask[data-open]{border-color:#3d6fb0;background:#1b2530;box-shadow:0 0 0 3px #3d8bfd22}

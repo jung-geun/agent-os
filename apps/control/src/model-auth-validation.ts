@@ -42,7 +42,12 @@ const Message=z.discriminatedUnion('role',[
 const ContextInput=z.object({systemPrompt:text.optional(),messages:z.array(Message).max(20000),tools:z.array(z.object({name:id,description:z.string().max(100000),parameters:z.record(z.string(),z.unknown()),async:z.literal(false).optional()}).strict()).max(1000).optional()}).strict();
 const Options=z.object({maxTokens:z.number().int().positive().max(2000000).optional(),temperature:z.number().finite().min(0).max(2).optional(),reasoning:z.enum(['minimal','low','medium','high','xhigh','max']).optional(),sessionId:z.string().min(1).max(256).optional(),serviceTier:z.literal('priority').optional(),cacheRetention:z.enum(['short','long']).optional()}).strict();
 export function parseModelRequest(request:unknown,maxTokens:number):{context:Context;options:StreamRequestOptions}{
- boundedJson(request);
+ try{boundedJson(request);}
+ catch(error){
+  // A conversation grown past the cap (long history, many images): say so plainly and what helps, instead of "JSON input is too large".
+  if(error instanceof AppError&&error.status===413)throw new AppError('request_too_large','대화가 모델 요청 한도(16MB)를 넘었습니다. /compact로 대화를 압축하거나 새 세션에서 이어 가세요(이미지가 많은 대화에서 자주 생김).',413);
+  throw error;
+ }
  const parsed=z.object({context:ContextInput,options:Options}).strict().safeParse(request);
  if(!parsed.success)throw new AppError('invalid_input','Invalid model context or stream options',422);
  if(parsed.data.options.maxTokens!==undefined&&parsed.data.options.maxTokens>maxTokens)throw new AppError('budget_exceeded','Requested output exceeds the selected model or run token limit',422);

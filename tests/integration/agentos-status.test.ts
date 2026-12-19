@@ -255,11 +255,12 @@ describe('agentos_status',()=>{
    expect(done.state).toBe('succeeded');
    const second=model.requests.at(-1)!;
    expect(JSON.stringify((second.context as {messages:unknown[]}).messages)).toContain('0.1.1 → 0.1.2(으)로 업데이트되었습니다');
-   // Not loaded at the start: offered by enable_tools, with the guide line in the main prompt.
+   // Not loaded at the start: found with tool_search (not listed anywhere), with the guide line in the main prompt.
    const first=model.requests[0]!;
    const tools=((first.context as {tools?:{name:string;description:string}[]}).tools??[]);
    expect(tools.map(tool=>tool.name)).not.toContain('agentos_status');
-   expect(tools.find(tool=>tool.name==='enable_tools')?.description).toContain('agentos_status — AgentOS version');
+   expect(tools.map(tool=>tool.name)).toContain('tool_search');
+   expect(tools.find(tool=>tool.name==='tool_search')?.description).not.toContain('agentos_status');
    expect(String((first.context as {systemPrompt?:string}).systemPrompt)).toContain('agentos_status (never exec into private/)');
   }finally{await agent.close();}
  },60000);

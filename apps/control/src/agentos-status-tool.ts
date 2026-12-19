@@ -8,7 +8,7 @@ import type {AgentOSStatus} from './agentos-status.ts';
 
 /*
  * The read-only tool `agentos_status` (docs/agentos-status.md): AgentOS's own version, generations, services, channels, counts,
- * update history and changelog, as Control sees them (the agent cannot read <home>/private itself). Optional (enable_tools), for runs
+ * update history and changelog, as Control sees them (the agent cannot read <home>/private itself). Optional (tool_search), for runs
  * of the owner, a manager or an automation; run-policy.ts hides it from members and guests and the tool refuses them again.
  */
 export const StatusInput=z.object({

@@ -81,11 +81,15 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
  }
  const overflow=(page:Page)=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
  const card=(page:Page,name:string)=>page.locator('.mcp-server',{has:page.getByRole('heading',{name,exact:true})});
+ const manageTab=(page:Page)=>page.getByRole('tablist',{name:'연결 보기'}).getByRole('tab',{name:'관리',exact:true}).click();
 
  it('adds a stdio server with a secret, tests it, switches it off, edits it without retyping the secret and deletes it',async()=>{
   const page=await open(1000);
+  // The server cards are on the 관리 tab; "MCP 서버 추가" opens the 로컬 명령 dialog (mcp-connector-modal.tsx AddServerModal).
+  await manageTab(page);
   await page.getByText('등록된 MCP 서버가 없습니다.').waitFor();
   await page.getByRole('button',{name:'MCP 서버 추가'}).click();
+  await page.getByRole('dialog').waitFor();
   await page.getByLabel('이름',{exact:true}).fill('fixture');
   await page.getByLabel('명령',{exact:true}).fill(process.execPath);
   await page.getByLabel('인자 (한 줄에 하나)').fill(fixtureServer);
@@ -159,39 +163,56 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   expect(await page.content()).not.toContain(SECRET);
  },60000);
 
- it('connects gog from the catalog: account from the check, read-only by default, then a connection test',async()=>{
+ it('connects Google Workspace (gog) from its dialog: account from the check, read-only by default, then a connection test',async()=>{
   const page=await open(1000);
-  const gogCard=page.locator('.mcp-connector',{has:page.getByRole('heading',{name:'gog (Google Workspace)',exact:true})});
-  expect(await gogCard.locator('.mcp-connector-state').innerText()).toBe('연결 안 함');
-  await gogCard.getByRole('button',{name:'연결'}).click();
-  const setup=page.locator('.mcp-connector-setup');
+  // The card is named for the service; gog is only the connection type inside the dialog.
+  const workspace=page.locator('.conn-cards').getByRole('button',{name:'Google Workspace 연결'});
+  await workspace.click();
+  const dialog=page.getByRole('dialog',{name:'Google Workspace'});
+  await dialog.getByRole('tab',{name:/gog CLI/}).waitFor();
+  expect(await dialog.getByRole('tab',{selected:true}).innerText()).toContain('gog CLI — 이 Mac에 로그인한 계정');
+  await dialog.locator('.conn-pane-footer').getByRole('button',{name:'연결',exact:true}).click();
+  const setup=dialog.locator('.mcp-connector-setup');
   // The check runs on its own and fills the account list.
   await setup.locator('.mcp-requirements').waitFor({timeout:20000});
   await setup.getByLabel('gog 계정').selectOption(GOG_ACCOUNT);
   await setup.getByRole('checkbox',{name:'Gmail',exact:true}).uncheck();
   expect(await setup.getByRole('checkbox',{name:'쓰기 도구도 허용'}).isChecked()).toBe(false);
-  await setup.getByRole('button',{name:'필요 조건 확인'}).click();
+  await dialog.getByRole('button',{name:'필요 조건 확인'}).click();
   await expect.poll(()=>setup.locator('.mcp-preview summary').innerText().catch(()=>'')).toContain('노출될 도구 미리 보기 (1개)');
   expect(await setup.locator('.mcp-preview code').first().innerText()).not.toContain('gmail');
-  await setup.getByRole('button',{name:'저장',exact:true}).click();
-  await page.getByText('gog 서버를 추가했습니다.').waitFor();
+  await dialog.getByRole('button',{name:'저장',exact:true}).click();
+  await dialog.getByText('gog 서버를 추가했습니다.').waitFor();
+  // The stored server keeps the name gog (its tools stay mcp__gog__…).
   const stored=service.configured().find(item=>item.name==='gog')!;
   expect(stored).toMatchObject({transport:'stdio',requireApproval:true,args:['mcp','--account',GOG_ACCOUNT,'--no-input','--wrap-untrusted','--allow-tool=calendar,drive,docs,sheets','--readonly','--gmail-no-send']});
-  await setup.getByRole('button',{name:'연결 시험'}).click();
-  await setup.locator('.mcp-test').waitFor({timeout:20000});
-  expect(await setup.locator('.mcp-test').innerText()).toContain('연결 성공 · fixture-mcp 1.2.3');
+  await dialog.getByRole('button',{name:'연결 시험',exact:true}).click();
+  await dialog.locator('.mcp-test').waitFor({timeout:20000});
+  expect(await dialog.locator('.mcp-test').innerText()).toContain('연결 성공 · fixture-mcp 1.2.3');
   // No annotations on the fixture's tools: every tool waits for approval.
   expect(Object.values(service.configured().find(item=>item.name==='gog')!.toolPolicies).every(policy=>policy==='approval')).toBe(true);
-  await expect.poll(()=>gogCard.locator('.mcp-connector-state').innerText()).toBe('연결됨');
-  // It is an ordinary server in the list below; removing it there also clears the card.
-  await card(page,'gog').waitFor();
-  await page.getByRole('button',{name:'닫기',exact:true}).click();
-  await card(page,'gog').getByRole('button',{name:'삭제',exact:true}).click();
-  await card(page,'gog').getByRole('button',{name:'삭제 확인'}).click();
-  await page.getByText('gog 서버를 삭제했습니다.').waitFor();
-  await expect.poll(()=>gogCard.locator('.mcp-connector-state').innerText(),{timeout:5000}).toBe('연결 안 함');
+  await dialog.getByRole('button',{name:'완료',exact:true}).click();
+  // 완료 shows the server in the dialog; the card now says 관리 with the connected badge.
+  await dialog.locator('.conn-status-line').waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'detached'});
+  await expect.poll(()=>page.locator('.conn-cards').getByRole('button',{name:'Google Workspace 관리'}).count()).toBe(1);
+  // 연결됨 lists it under the service name, and its 관리 opens the same dialog where 연결 끊기 removes it.
+  await page.getByRole('tab',{name:'연결됨 (1)'}).click();
+  const row=page.locator('.conn-row',{hasText:'Google Workspace'});
+  expect(await row.innerText()).not.toMatch(/\bgog\b/);
+  expect(await row.innerText()).toContain('AgentOS 제공');
+  await row.getByRole('button',{name:'Google Workspace 관리'}).click();
+  await dialog.getByRole('button',{name:'연결 끊기'}).click();
+  await dialog.getByRole('button',{name:'끊기 확인'}).click();
+  await expect.poll(()=>service.configured().some(item=>item.name==='gog'),{timeout:5000}).toBe(false);
+  await page.keyboard.press('Escape');
+  await page.getByRole('tab',{name:'연결됨 (0)'}).waitFor();
+  await page.getByRole('tab',{name:'연결 찾아보기'}).click();
+  await page.locator('.conn-cards').getByRole('button',{name:'Google Workspace 연결'}).waitFor();
 
-  // The Google OAuth client: the redirect URI to copy, the secret sent once and never shown.
+  // The Google OAuth client (관리 tab): the redirect URI to copy, the secret sent once and never shown.
+  await manageTab(page);
   await page.locator('.mcp-google').getByRole('button',{name:'설정'}).click();
   expect(await page.getByLabel('리디렉션 URI').inputValue()).toBe(base+'/api/mcp/oauth/callback');
   await page.getByLabel('클라이언트 ID').fill('fake-browser-client.apps.googleusercontent.com');
@@ -208,6 +229,7 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
    {name:'remote',transport:'http',url:'https://mcp.example.invalid/mcp?with=a-long-query-string-that-must-wrap-somewhere',headers:[{name:'Authorization',value:'Bearer y'}],enabled:false},
   ])await service.create(input);
   const page=await open(420);
+  await manageTab(page);
   await card(page,'remote').waitFor();
   expect(await overflow(page)).toBeLessThanOrEqual(0);
   await card(page,'narrow-stdio-server-name').getByRole('button',{name:'연결 테스트'}).click();

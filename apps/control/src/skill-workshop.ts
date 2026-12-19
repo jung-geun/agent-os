@@ -24,7 +24,7 @@ import {rowBool as bool,rowInt} from './settings-rows-common.ts';
  * summarised (secrets and personal paths removed) and the small (light tier) model decides whether the procedure is reusable. If
  * it is, it writes a SKILL.md draft (YAML name/description, when to use it, numbered steps). Drafts wait as "pending": the agent
  * never sees them. The owner approves, rejects or reverts each one in the web Library (스킬 워크숍 tab); an approved draft is
- * published as a Library skill (immutable version) and offered to every native run through `skill_read` and a guide line.
+ * published as a Library skill (immutable version) and offered to every native run through `skill_read` (found with tool_search).
  * At most `dailyLimit` drafts a day; the same procedure (same or nearly the same steps, or one the owner deleted) is never drafted
  * again. An approved skill the agent has not read for `staleDays` days is marked as a clean-up candidate; only the owner deletes.
  * Off by default (`workshop.enabled`).
@@ -366,13 +366,15 @@ export class SkillWorkshop {
  // ---- agent -------------------------------------------------------------------------------------------------------------
  /** Approved skills, newest first (what the agent may see). */
  approved(){return (this.registry?.drafts??[]).filter(item=>item.state==='approved'&&item.enabled).sort((a,b)=>(b.decidedAt??'').localeCompare(a.decidedAt??''));}
- /** A system-prompt line naming the approved skills; '' when there are none. */
- guide(role:NativeRole):string{
-  // Names and one short line only (Pi's way): the body is read with skill_read when a skill fits.
-  const skills=[...builtinSkills(role),...this.approved().slice(0,20)];
-  if(!skills.length)return '';
-  return '\nSkills (read one with skill_read before following it): '+skills.map(item=>item.name+' — '+oneLine(item.description,80)).join('; ')+'.';
+ /**
+  * The skills a run of `role` can find with tool_search (name and one short line; the body is read with skill_read). No list goes into
+  * the system prompt any more: the base prompt says once that skills are found with tool_search.
+  */
+ skills(role:NativeRole):{name:string;description:string}[]{
+  return [...builtinSkills(role),...this.approved()].map(item=>({name:item.name,description:oneLine(item.description,200)}));
  }
+ /** The system-prompt line of the skills: none (2026-12-19, tool_search finds them). Kept for callers that still chain it. */
+ guide(_role:NativeRole):string{return '';}
  /** skill_read for a run, when there is an approved skill. Reading one counts as using it. */
  tools(run:NativeRunContext):AgentTool[]{
   const shipped=builtinSkills(run.role);
@@ -430,13 +432,13 @@ export function workshopSettingRows(store:SkillWorkshopStore){
  ];
 }
 
-/** Lets every native run see the approved skills: skill_read and a guide line, added to what is already installed. Call after installAgentOSSettings. */
-export function installSkillWorkshop(agent:{runTools:(run:NativeRunContext)=>AgentTool[];extraGuide:(role:NativeRole)=>string;skillCatalog?:()=>{name:string;description:string}[]},workshop:SkillWorkshop){
- const tools=agent.runTools,guide=agent.extraGuide;
+/** Lets every native run use the approved skills: skill_read, and the index tool_search finds them in, added to what is already installed. Call after installAgentOSSettings. */
+export function installSkillWorkshop(agent:{runTools:(run:NativeRunContext)=>AgentTool[];extraGuide:(role:NativeRole)=>string;skillCatalog?:()=>{name:string;description:string}[];skillIndex?:(role:NativeRole)=>{name:string;description:string}[]},workshop:SkillWorkshop){
+ const tools=agent.runTools;
  // `/skill:name` and its autocomplete list the same skills skill_read can open.
  agent.skillCatalog=()=>[...builtinSkills('main'),...workshop.approved()].map(item=>({name:item.name,description:item.description}));
+ agent.skillIndex=role=>workshop.skills(role);
  agent.runTools=run=>[...tools(run),...workshop.tools(run)];
- agent.extraGuide=role=>guide(role)+workshop.guide(role);
 }
 
 /** Owner-only routes (agent-route-policy: 'deny'). Reads need the owner session; every change also needs the owner CSRF token. */

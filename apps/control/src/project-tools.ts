@@ -14,7 +14,7 @@ import type {ProjectDiscordLinks} from './project-discord.ts';
 
 /*
  * The agent's project tools (docs/orchestrators.md §6.1-6.2, step O1).
- *  - project (main conversations; an optional tool loaded with enable_tools): list, status, create (D1: directly, for an owner's or
+ *  - project (main conversations; an optional tool loaded with tool_search): list, status, create (D1: directly, for an owner's or
  *    manager's run), assign (one message into the project's conversation, for whom this run works: never more), pause / resume.
  *  - project_report (a project's own conversation only): progress, questions, escalations and the result back to the main
  *    conversation that handed the work, with the project's status summary.

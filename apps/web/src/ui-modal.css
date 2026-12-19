@@ -1,0 +1,38 @@
+/* Modal dialog of an app window (ui-modal.tsx). Tokens only (docs/ui-tokens.md); the dimmed background is the same in both themes. */
+.ui-modal-layer{z-index:200;display:grid;place-items:center;padding:24px;box-sizing:border-box;background:rgba(15,22,30,.42);overscroll-behavior:contain}
+.ui-modal-layer.is-in-window{position:absolute}
+.ui-modal-layer.is-in-page{position:fixed;inset:0}
+.ui-modal{position:relative;box-sizing:border-box;display:flex;flex-direction:column;min-width:0;max-width:100%;max-height:100%;overflow:hidden;
+ border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text);box-shadow:0 22px 60px rgba(10,16,24,.32),0 2px 8px rgba(10,16,24,.16);
+ font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.ui-modal.is-lg{width:min(960px,100%);height:min(680px,100%)}
+.ui-modal.is-md{width:min(600px,100%);max-height:min(760px,100%)}
+.ui-modal:focus{outline:none}
+.ui-modal:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.ui-modal code{overflow-wrap:anywhere;word-break:break-word}
+.ui-modal-close{position:absolute;top:10px;right:10px;z-index:3;display:grid;place-items:center;width:32px;height:32px;min-height:32px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted)}
+.ui-modal-close:hover:not(:disabled){background:var(--surface-3);color:var(--text-strong);filter:none}
+.ui-modal-close:disabled{opacity:.5}
+/* The question before closing with unsaved input. */
+.ui-modal-confirm{position:absolute;inset:0 0 auto;z-index:4;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;padding:14px 18px;
+ border-bottom:1px solid var(--border);background:var(--warning-soft);color:var(--text)}
+.ui-modal-confirm p{margin:0;font-weight:600;color:var(--text)}
+.ui-modal-confirm-actions{display:flex;flex-wrap:wrap;gap:8px}
+.ui-modal-confirm-actions button{min-height:var(--control-h-sm);padding:4px 12px;font-size:13px}
+/* Outside .window-page the console's disabled-button rule (layout.css) does not reach: the same look here. */
+.ui-modal :is(button:not([class]),button.secondary,button.danger):disabled{opacity:1;background:var(--surface-3);border-color:var(--border);color:var(--muted);box-shadow:none;filter:none}
+.ui-modal button.danger{background:var(--surface);border:1px solid var(--error);color:var(--error)}
+.ui-modal button.danger:hover:not(:disabled){background:var(--error-soft);filter:none}
+/* A narrow window or a phone: a full-screen sheet. */
+@container app-window (max-width:640px){
+ .ui-modal-layer{padding:0}
+ .ui-modal.is-lg,.ui-modal.is-md{width:100%;height:100%;max-height:none;border:0;border-radius:0;box-shadow:none}
+}
+@media(max-width:640px){
+ .ui-modal-layer.is-in-page{padding:0}
+ .ui-modal-layer.is-in-page .ui-modal{width:100%;height:100%;max-height:none;border:0;border-radius:0;box-shadow:none}
+}
+@media(prefers-reduced-motion:no-preference){
+ .ui-modal{animation:ui-modal-in .14s ease-out}
+ @keyframes ui-modal-in{from{opacity:0;transform:translateY(6px) scale(.985)}to{opacity:1;transform:none}}
+}

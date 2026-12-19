@@ -3,8 +3,7 @@ import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {McpImportList,McpOAuthStart,McpProjectFile,McpProjectList,McpServerView,mcpImportSourceLabels,mcpOAuthStateLabels,mcpProjectStateLabels,mcpTransportLabels,type McpImportCandidate} from '@agent-os/contracts/mcp-servers';
 import {api} from './api.ts';
 import {errorText,when,shortDateTime} from './format.ts';
-/** The server list's query key (mcp-servers.tsx), repeated here so the two files do not import each other. */
-const mcpServersKey=['mcp-servers'] as const;
+import {refreshMcp} from './mcp-queries.ts';
 
 /*
  * The parts of 설정 → MCP 서버 beside the server list (apps/control/src/mcp-servers.ts routes):
@@ -14,18 +13,24 @@ const mcpServersKey=['mcp-servers'] as const;
  */
 
 
-export function McpOAuthControls({server,onNotice}:{server:Extract<McpServerView,{transport:'http'|'sse'}>;onNotice:(text:string)=>void}){
+type RemoteServer=Extract<McpServerView,{transport:'http'|'sse'}>;
+/** Starts the OAuth login of a remote server: opens the authorization page in a new window (the connector modal's main button uses it too). */
+export function useMcpOAuthLogin(server:RemoteServer|null,onNotice:(text:string)=>void){
+ return useMutation({retry:false,mutationFn:async()=>{if(!server)throw new Error('로그인할 서버가 없습니다.');return McpOAuthStart.parse(await api('/api/mcp-servers/'+server.id+'/oauth/start',{origin:window.location.origin}));},
+  onSuccess:started=>{window.open(started.authorizationUrl,'_blank','noopener');onNotice((server?.name??'')+': 새 창에서 로그인을 마치면 이 화면에 반영됩니다 (10분 안에).');}});
+}
+/** `showLogin` false: only the state and 로그아웃 (the login button is the dialog's main button). */
+export function McpOAuthControls({server,onNotice,showLogin=true}:{server:RemoteServer;onNotice:(text:string)=>void;showLogin?:boolean}){
  const client=useQueryClient();
  const status=server.auth??{state:'needs-login' as const,expiresAt:null,loggedInAt:null,detail:null};
- const start=useMutation({retry:false,mutationFn:async()=>McpOAuthStart.parse(await api('/api/mcp-servers/'+server.id+'/oauth/start',{origin:window.location.origin})),
-  onSuccess:started=>{window.open(started.authorizationUrl,'_blank','noopener');onNotice(server.name+': 새 창에서 로그인을 마치면 이 화면에 반영됩니다 (10분 안에).');}});
- const logout=useMutation({retry:false,mutationFn:async()=>McpServerView.parse(await api('/api/mcp-servers/'+server.id+'/oauth',undefined,'DELETE')),onSuccess:async()=>{onNotice(server.name+'에서 로그아웃했습니다.');await client.invalidateQueries({queryKey:mcpServersKey});}});
+ const start=useMcpOAuthLogin(server,onNotice);
+ const logout=useMutation({retry:false,mutationFn:async()=>McpServerView.parse(await api('/api/mcp-servers/'+server.id+'/oauth',undefined,'DELETE')),onSuccess:async()=>{onNotice(server.name+'에서 로그아웃했습니다.');await refreshMcp(client);}});
  const busy=start.isPending||logout.isPending;
  return <div className="mcp-oauth" role="group" aria-label={server.name+' OAuth'}>
   <span className={'mcp-oauth-state is-'+status.state}>OAuth: {mcpOAuthStateLabels[status.state]}</span>
   {status.expiresAt&&<small> · 만료 {when(status.expiresAt,{empty:'',style:shortDateTime,keepRaw:false})}</small>}
   {status.detail&&<small> · {status.detail}</small>}
-  <button type="button" disabled={busy} onClick={()=>start.mutate()}>{start.isPending?'여는 중…':status.state==='logged-in'?'다시 로그인':'OAuth 로그인'}</button>
+  {showLogin&&<button type="button" disabled={busy} onClick={()=>start.mutate()}>{start.isPending?'여는 중…':status.state==='logged-in'?'다시 로그인':'OAuth 로그인'}</button>}
   {status.state!=='needs-login'&&<button type="button" className="secondary" disabled={busy} onClick={()=>logout.mutate()}>로그아웃</button>}
   {(start.error||logout.error)&&<p className="mcp-notice is-error" role="alert">{errorText(start.error??logout.error)}</p>}
  </div>;
@@ -68,7 +73,7 @@ const importsKey=['mcp-imports'] as const;
 function ImportRow({item,onNotice}:{item:McpImportCandidate;onNotice:(text:string)=>void}){
  const client=useQueryClient();
  const run=useMutation({retry:false,mutationFn:async()=>McpServerView.parse(await api('/api/mcp-servers/imports',{key:item.key,enabled:false,requireApproval:true})),
-  onSuccess:async saved=>{onNotice(saved.name+' 서버를 꺼진 상태(승인 필요)로 가져왔습니다. 연결 테스트 후 켜세요.');await client.invalidateQueries({queryKey:mcpServersKey});await client.invalidateQueries({queryKey:importsKey});}});
+  onSuccess:async saved=>{onNotice(saved.name+' 서버를 꺼진 상태(승인 필요)로 가져왔습니다. 연결 테스트 후 켜세요.');await refreshMcp(client);await client.invalidateQueries({queryKey:importsKey});}});
  return <li className="mcp-import">
   <p><strong>{item.name}</strong> <span>{mcpImportSourceLabels[item.source]}{item.scope?' · '+item.scope:''}</span> <span>{mcpTransportLabels[item.transport]}</span> <code>{item.target}</code></p>
   {(item.env.length>0||item.headers.length>0)&&<small>{item.env.length?'환경 변수 '+item.env.join(', '):''}{item.headers.length?' 헤더 '+item.headers.join(', '):''} (값은 화면에 보이지 않고 비공개로 옮깁니다)</small>}
@@ -78,11 +83,12 @@ function ImportRow({item,onNotice}:{item:McpImportCandidate;onNotice:(text:strin
   {run.error&&<p className="mcp-notice is-error" role="alert">{errorText(run.error)}</p>}
  </li>;
 }
-export function McpImports({onNotice}:{onNotice:(text:string)=>void}){
- const [open,setOpen]=useState(false);
+/** `startOpen`: look at once (the 설정 파일에서 가져오기 dialog) instead of behind a 찾아보기 button. */
+export function McpImports({onNotice,startOpen=false,headingId='mcp-imports-heading'}:{onNotice:(text:string)=>void;startOpen?:boolean;headingId?:string}){
+ const [open,setOpen]=useState(startOpen);
  const found=useQuery({queryKey:importsKey,queryFn:async()=>McpImportList.parse(await api('/api/mcp-servers/imports')),enabled:open});
- return <section className="mcp-imports" aria-labelledby="mcp-imports-heading">
-  <h3 id="mcp-imports-heading">다른 도구에서 가져오기</h3>
+ return <section className="mcp-imports" aria-labelledby={headingId}>
+  <h3 id={headingId}>다른 도구에서 가져오기</h3>
   <p className="mcp-help">Claude Code(<code>~/.claude.json</code>)와 Codex(<code>~/.codex/config.toml</code>)에 등록된 MCP 서버를 찾습니다. 가져온 서버는 꺼진 상태·승인 필요로 등록됩니다.</p>
   {!open?<div className="mcp-actions"><button type="button" className="secondary" onClick={()=>setOpen(true)}>찾아보기</button></div>
    :found.isPending?<p role="status">찾는 중…</p>:found.error?<p className="mcp-notice is-error" role="alert">{errorText(found.error)}</p>:<>

@@ -70,7 +70,7 @@ export function handedOffText(job:Pick<BackgroundJob,'id'|'label'|'startedAt'>):
  * agent's own state (todo_write, ask_user, spawn_agent, which is already in the background), settings, upgrades, worktrees and MCP
  * tools (unknown side effects).
  */
-export const backgroundTools:ReadonlySet<string>=new Set(['exec','web_search','web_fetch','browser','session_search','memory_search','read_pdf']);
+export const backgroundTools:ReadonlySet<string>=new Set(['exec','web_search','web_fetch','browser','session_search','memory_search','read_pdf','read_document']);
 
 const shortId=(prefix:string)=>prefix+randomBytes(3).toString('hex');
 const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;
@@ -97,6 +97,14 @@ export interface AsyncAsk {
  /** Who answered, as the cards say ("소유자", a chat name), and the request key of that answer (a repeated request is the same answer). */
  answeredBy?:string;answerKey?:string;
  /** Answered by a plain chat message instead of its card (native-chat-answer.ts). */via?:'chat';
+ /** Closed by the owner without an answer (a card's 닫기, the question queue): declined or ignored, see ownerClosedResult. */dismissed?:boolean;
+ /**
+  * A chat message judged to answer several questions at once (native-chat-answer.ts match): what became of each, said once – by the
+  * call that takes this question's answer, so nothing more goes into the run.
+  */
+ chatNote?:string;
+ /** Answered only in part by a chat message: what it said and what is still missing (the agent asks again for that part only). */
+ partial?:{got:string;missing:string};
  /** Answered on its card only, never by a chat message (an MCP server's elicitation: its answer goes to that server). */formOnly?:boolean;
  /**
   * A confirmation card whose call was put on hold: a user message came while it waited, so the call ended unrun and the run read the
@@ -120,6 +128,20 @@ export const confirmCardLine=/^\[안전 확인 [0-9a-f]{6}\]/;
 export function answeredQuestion(message:string):string|null{
  const line=/^(?:\[(?:투표|설문) 결과\] )?질문: (.+)$/m.exec(message.slice(0,2000))?.[1];
  return line?line.replace(/^(?:📊|📝)\s*/u,'').trim():null;
+}
+/**
+ * Whether an answer message names `question`: its "질문: …" line is the question. A question of several lines is on that line with its
+ * first line and in full after it (the cards write the whole question, then "답변: …"): the first line and the whole text must match.
+ * Before, only the first line was compared with the whole question, so an answer to a question of several lines answered nothing.
+ */
+export function namesQuestion(question:string,message:string):boolean{
+ const named=answeredQuestion(message);
+ if(named===null)return false;
+ const text=question.trim();
+ if(text===named||oneLine(text)===oneLine(named))return true;
+ if(!text.includes('\n'))return false;
+ const first=text.split('\n')[0]!.replace(/^(?:📊|📝)\s*/u,'').trim();
+ return oneLine(first)===oneLine(named)&&oneLine(message.slice(0,20000)).includes(oneLine(text));
 }
 
 /**
@@ -175,14 +197,14 @@ export class AsyncQuestions {
   const named=answeredQuestion(message);
   if(!named)return undefined;
   // Newest first: a question asked again later is the one being answered.
-  return [...this.open(sessionId)].reverse().find(ask=>ask.question.question.trim()===named||oneLine(ask.question.question)===oneLine(named));
+  return [...this.open(sessionId)].reverse().find(ask=>namesQuestion(ask.question.question,message));
  }
  /** A question closed without an answer that `message` answers (a late click on its card): refused, never taken as a new request. */
  matchClosed(sessionId:string,message:string):AsyncAsk|undefined{
   const named=answeredQuestion(message);
   if(!named)return undefined;
   this.open(sessionId);
-  return [...this.#bySession.get(sessionId)??[]].reverse().find(ask=>ask.state==='closed'&&(ask.question.question.trim()===named||oneLine(ask.question.question)===oneLine(named)));
+  return [...this.#bySession.get(sessionId)??[]].reverse().find(ask=>ask.state==='closed'&&namesQuestion(ask.question.question,message));
  }
  /** Closes a question nobody answered (its run ended, or the time is up): waiters wake, later answers are refused (matchClosed). */
  close(ask:AsyncAsk,note:string):boolean{
@@ -202,7 +224,7 @@ export class AsyncQuestions {
   if(!named)return undefined;
   for(const id of sessionIds)this.open(id);
   const all=sessionIds.flatMap(id=>this.#bySession.get(id)??[]).sort((a,b)=>a.askedAt-b.askedAt);
-  return all.reverse().find(ask=>ask.question.question.trim()===named||oneLine(ask.question.question)===oneLine(named));
+  return all.reverse().find(ask=>namesQuestion(ask.question.question,message));
  }
  /** Records the answer and wakes ask_wait calls waiting for it; true when one took it (then nothing more is put into the run). */
  answer(ask:AsyncAsk,text:string,via?:'chat'):boolean{
@@ -214,7 +236,8 @@ export class AsyncQuestions {
  /** Waits until one of `asks` is answered, the time is up, `signal` aborts or a user message arrives (`attention`); resolves with the answered ones. */
  async wait(asks:readonly AsyncAsk[],timeoutMs:number,signal?:AbortSignal,attention?:Attention):Promise<AsyncAsk[]>{
   const answered=()=>asks.filter(ask=>ask.state==='answered');
-  if(answered().length||!asks.length||attention?.pending)return answered();
+  // Nothing left to wait for (each answered or closed already): at once.
+  if(answered().length||!asks.some(ask=>ask.state==='waiting')||attention?.pending)return answered();
   await new Promise<void>(resolve=>{
    let timer:NodeJS.Timeout|undefined,unlisten=()=>{};
    const done=()=>{clearTimeout(timer);unlisten();for(const ask of asks)ask.waiters.delete(wake);signal?.removeEventListener('abort',done);resolve();};
@@ -240,6 +263,17 @@ export class AsyncQuestions {
 /** What the agent reads when an answer arrives while it works (or with the message that starts the next run). */
 export function answerNote(ask:AsyncAsk,message:string,current:boolean):string{
  return '[AgentOS] 질문 '+ask.id+'에 답이 왔습니다'+(current?'':' (이전 실행에서 보낸 질문: "'+clip(oneLine(ask.question.question),200)+'")')+':\n'+message;
+}
+/** What the owner closing a question without an answer means (the result of a call waiting for it, and the notes below). */
+const ownerClosedAdvice='Take it as declined or to be ignored: do not ask the same again. If you really cannot go on without it, find another way or explain why you need it.';
+/** The result of an ask_user / ask_wait call whose question the owner closed without an answer. */
+export function ownerClosedResult(ask:AsyncAsk):string{
+ return 'Question '+ask.id+' ("'+clip(oneLine(ask.question.question),120)+'") was closed by the owner without an answer ('+(ask.closedNote??'closed')+'). '+ownerClosedAdvice;
+}
+/** What a run reads (once) when the owner closed questions no call waited for; for the next run when the run that asked ended. */
+export function ownerClosedNote(asks:readonly AsyncAsk[],current:boolean):string{
+ const list=asks.map(ask=>ask.id+'("'+clip(oneLine(ask.question.question),120)+'")').join(', ');
+ return '[AgentOS] 소유자가 질문 '+list+(current?'':'(이전 실행에서 보낸 질문)')+'을 답 없이 닫았습니다. 거절 또는 무시로 보고 같은 것을 다시 묻지 마세요. 꼭 필요하면 다른 방법을 찾거나 왜 필요한지 설명하세요.';
 }
 export function refusedNote(ask:AsyncAsk):string{
  return '\n\n[AgentOS] 위 메시지는 질문 '+ask.id+'의 답 형식이지만, 보낸 사람은 이 질문에 답할 수 있는 사람(요청자)이 아니어서 답으로 받지 않았습니다. 질문은 계속 답을 기다립니다.';

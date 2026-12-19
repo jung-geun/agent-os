@@ -108,6 +108,8 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.get('/api/native-agent/questions',async request=>{await owner(request);return agent.questionQueue.list((request.query as {scope?:string}|undefined)?.scope);});
  app.post('/api/native-agent/questions/answer',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.answer(request.body));});
  app.post('/api/native-agent/questions/dismiss',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.dismiss(request.body));});
+ // The 닫기 of question cards in one conversation (the given ones, or every open one): closed without an answer, the agent told so.
+ app.post('/api/native-agent/sessions/:id/questions/close',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.closeIn(Id.parse(request.params).id,request.body));});
  app.get('/api/native-agent/sessions',async request=>{await owner(request);return agent.listSessions(z.object({archived:z.enum(['hide','only']).default('hide')}).parse(request.query??{}).archived);});
  app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
  app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id);});

@@ -11,7 +11,7 @@ import {allowCovers,entryCovers,openClawNewTools,openClawTools,profileIncludes,t
 
 /*
  * Which tools a new run is offered, OpenClaw style (docs/openclaw-tool-parity.md §설정): one rule over every tool of the run, applied
- * by NativeAgentService.toolHidden before the role policy, the permission mode and enable_tools.
+ * by NativeAgentService.toolHidden before the role policy, the permission mode and tool_search.
  *
  *   hidden(name) = 도구·스킬 app's switch (tools.disabled, said to the model as "switched off")
  *               ∨ agent.toolsDeny covers it                      (deny wins, as in OpenClaw)
@@ -20,7 +20,7 @@ import {allowCovers,entryCovers,openClawNewTools,openClawTools,profileIncludes,t
  *
  * The default profile `agentos` is the behaviour before this file: every AgentOS tool, and the tools added for OpenClaw parity
  * (catalog.ts openClawNewTools) off until allowed. A tool that is on and optional (native-prompt.ts optionalTools) still waits behind
- * enable_tools; agent.eagerTools loads it from the start. ask_user and todo_write are never hidden. Entries take OpenClaw names
+ * tool_search; agent.eagerTools loads it from the start. ask_user and todo_write are never hidden. Entries take OpenClaw names
  * (`read`, `bash`, `process`, `cron`), groups (`group:runtime`, `group:plugins`), `bundle-mcp` and `*` patterns as well as AgentOS names.
  */
 
@@ -96,21 +96,21 @@ export function openClawToolSettingRows(store:Store):SettingRow[]{
  };
  return [
   {key:'agent.toolProfile',group:'에이전트',
-   description:'에이전트가 받는 도구 묶음(OpenClaw tools.profile과 같은 뜻). agent.toolsAllow로 더하고 agent.toolsDeny로 빼며(빼기가 이김), 도구·스킬 앱의 끄기도 그대로 적용됩니다. ask_user·todo_write와 실행에 필요한 도구(enable_tools·jobs 등)는 어느 프로필에서도 남습니다. 새 작업부터 적용.',
+   description:'에이전트가 받는 도구 묶음(OpenClaw tools.profile과 같은 뜻). agent.toolsAllow로 더하고 agent.toolsDeny로 빼며(빼기가 이김), 도구·스킬 앱의 끄기도 그대로 적용됩니다. ask_user·todo_write와 실행에 필요한 도구(tool_search·jobs 등)는 어느 프로필에서도 남습니다. 새 작업부터 적용.',
    values:profileText,who:'manager',
    read:async()=>{await state.load();return state.rules.profile;},
    parse:(input:unknown)=>{const value=typeof input==='string'?input.trim().toLowerCase():input;if(!toolProfiles.includes(value as ToolProfile))throw rowInvalid('도구 프로필은 '+toolProfiles.join(', ')+' 중 하나입니다.');return value;},
    risk:(value:unknown)=>wider(state.rules,{...state.rules,profile:value as ToolProfile}),
    write:async(value:unknown)=>{await state.update({profile:value as ToolProfile});}},
   {key:'agent.toolsAllow',group:'에이전트',
-   description:'프로필에 더해 켤 도구(OpenClaw tools.alsoAllow). 도구 이름(apply_patch), OpenClaw 이름(read·bash·process·cron·sessions_spawn…), 그룹(group:fs, group:runtime, group:sessions, group:media …), bundle-mcp, * 패턴. 켠 도구가 선택 도구면 enable_tools로 불러옵니다. OpenClaw처럼 write는 apply_patch도 켭니다.',
+   description:'프로필에 더해 켤 도구(OpenClaw tools.alsoAllow). 도구 이름(apply_patch), OpenClaw 이름(read·bash·process·cron·sessions_spawn…), 그룹(group:fs, group:runtime, group:sessions, group:media …), bundle-mcp, * 패턴. 켠 도구가 선택 도구면 tool_search로 찾아 불러옵니다. OpenClaw처럼 write는 apply_patch도 켭니다.',
    values:'배열 또는 쉼표로 구분 (기본 []), 예: ["apply_patch","view_image"] 또는 group:media',who:'manager',
    read:async()=>{await state.load();return state.rules.allow;},
    parse:(input:unknown)=>entryList(input,'agent.toolsAllow'),
    risk:(value:unknown)=>wider(state.rules,{...state.rules,allow:value as string[]}),
    write:async(value:unknown)=>{await state.update({allow:value as string[]});}},
   {key:'agent.toolsDeny',group:'에이전트',
-   description:'끌 도구(OpenClaw tools.deny, 항상 이김). 이름·OpenClaw 이름·그룹·* 패턴. 예: group:runtime은 exec·jobs·code_execution·secrets를 끕니다. 꺼진 도구는 모델에 보이지 않고 enable_tools로도 못 불러옵니다.',
+   description:'끌 도구(OpenClaw tools.deny, 항상 이김). 이름·OpenClaw 이름·그룹·* 패턴. 예: group:runtime은 exec·jobs·code_execution·secrets를 끕니다. 꺼진 도구는 모델에 보이지 않고 tool_search로도 찾거나 불러올 수 없습니다.',
    values:'배열 또는 쉼표로 구분 (기본 [])',who:'manager',
    read:async()=>{await state.load();return state.rules.deny;},
    parse:(input:unknown)=>entryList(input,'agent.toolsDeny'),

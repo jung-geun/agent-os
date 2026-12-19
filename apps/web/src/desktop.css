@@ -173,7 +173,7 @@
  border-radius:13px;
  background:var(--tile-bg,#e8f0f8);
  color:var(--tile-ink,#346ba0);
- box-shadow:0 3px 5px #06254222,inset 0 1px #ffffffaa;
+ box-shadow:0 3px 5px #06254222,inset 0 1px #ffffffaa;box-shadow:0 3px 5px light-dark(#06254222,#00000059),inset 0 1px light-dark(#ffffffaa,#ffffff1f);
  text-shadow:none;
 }
 .desktop-icon.tile>svg {width:36px;height:36px}
@@ -193,7 +193,7 @@
 .desktop-resource-widget {position:relative;z-index:1;align-self:start;min-width:0;max-height:calc(100% - 32px);margin:16px 16px 16px 8px;padding:12px 14px;border:1px solid #c9d9e7;border:1px solid light-dark(#c9d9e7,#343f48);border-radius:8px;color:#253e54;color:light-dark(#253e54,#bdcad6);background:#f5f9fd;background:light-dark(#f5f9fd,#1d2228);box-shadow:0 8px 24px #102c4624;font-size:12px;overflow:auto;scrollbar-color:#9cb5cb #edf3f8}
 .desktop-resource-heading {display:flex;align-items:center;justify-content:space-between;gap:8px}
 .desktop-resource-heading h2 {margin:0;color:#263e54;color:light-dark(#263e54,#bdc9d6);font-size:13px;font-weight:650}
-.web-desktop .desktop-monitor-button {display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:36px;padding:5px 7px;border:1px solid #c5d5e3;border:1px solid light-dark(#c5d5e3,#364049);border-radius:4px;background:#fff;background:light-dark(#fff,#1b1e23);color:#335d80;color:light-dark(#335d80,#94bee4);font-size:11px}
+.web-desktop .desktop-monitor-button {display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:36px;padding:5px 7px;border:1px solid #c5d5e3;border:1px solid light-dark(#c5d5e3,#364049);border-radius:4px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#335d80;color:light-dark(#335d80,#94bee4);font-size:11px}
 .web-desktop .desktop-monitor-button:hover {background:#e5eff9;background:light-dark(#e5eff9,#1a2938);border-color:#94b0c9;border-color:light-dark(#94b0c9,#3e5263)}
 .desktop-resource-sampling {margin:5px 0 3px;color:#426a56;color:light-dark(#426a56,#a8bbb1);font-size:11px;line-height:1.5;overflow-wrap:anywhere}
 .desktop-resource-widget[data-stale="true"] .desktop-resource-sampling,.desktop-resource-widget[data-authenticated="false"] .desktop-resource-sampling {color:#81551c;color:light-dark(#81551c,#dbac78)}
@@ -215,7 +215,7 @@
 .desktop-resource-pressure[data-pressure="detected"] {color:#a22b38;color:light-dark(#a22b38,#fa9798);font-weight:650}
 .desktop-resource-scope {margin:4px 0 0;color:#526b80;color:light-dark(#526b80,#a8b4be);font-size:10px;line-height:1.5}
 .desktop-resource-error {margin:6px 0 0;color:#a22b38;color:light-dark(#a22b38,#fa9798);font-size:11px;line-height:1.5;overflow-wrap:anywhere}
-.web-desktop .desktop-memory-operation {display:block;width:100%;margin:8px 0 0;padding:8px;border:1px solid #b9cddb;border:1px solid light-dark(#b9cddb,#37454e);border-radius:4px;background:#fff;background:light-dark(#fff,#1b1e23);color:#335d80;color:light-dark(#335d80,#94bee4);text-align:left;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+.web-desktop .desktop-memory-operation {display:block;width:100%;margin:8px 0 0;padding:8px;border:1px solid #b9cddb;border:1px solid light-dark(#b9cddb,#37454e);border-radius:4px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#335d80;color:light-dark(#335d80,#94bee4);text-align:left;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
 .web-desktop .desktop-memory-operation:hover {background:#e5eff9;background:light-dark(#e5eff9,#1a2938)}
 .desktop-memory-operation small {display:block;color:#81551c;color:light-dark(#81551c,#dbac78)}
 .desktop-taskbar {
@@ -236,7 +236,7 @@
  background:#e4edf6db;background:light-dark(#e4edf6db,#121f2cdb);
  color:#2f4b64;color:light-dark(#2f4b64,#b5c3d1);
  backdrop-filter:blur(20px);
- box-shadow:0 5px 18px #061f3c38,inset 0 1px #ffffff80;
+ box-shadow:0 5px 18px #061f3c38,inset 0 1px #ffffff80;box-shadow:0 5px 18px light-dark(#061f3c38,#0000006b),inset 0 1px light-dark(#ffffff80,#ffffff1a);
  overflow-x:auto;
  overflow-y:hidden;
  overscroll-behavior-x:contain;
@@ -289,7 +289,7 @@
 .desktop-launcher::backdrop {background:transparent}
 .desktop-launcher h2 {margin:0 0 16px;font-size:15px}
 .desktop-launcher-search {display:flex;align-items:center;gap:9px;margin:0 0 18px;color:#63788e;color:light-dark(#63788e,#a3adb8)}
-.desktop-launcher-search input {width:100%;min-height:44px;border-color:#cedae6;border-color:light-dark(#cedae6,#363e45);background:#fff;background:light-dark(#fff,#1b1e23);font-size:13px}
+.desktop-launcher-search input {width:100%;min-height:44px;border-color:#cedae6;border-color:light-dark(#cedae6,#363e45);background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));font-size:13px}
 .desktop-launcher-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .web-desktop .desktop-launcher-item {
  display:flex;
@@ -419,7 +419,7 @@
 .appearance-preview-window>span:last-child {width:65%}
 .appearance-preview-dock {position:absolute;inset:auto 0 0;height:12%;background:#132e49cf;border-top:1px solid #e4f0ff40;border-top:1px solid light-dark(#e4f0ff40,#2c354040)}
 .appearance-preset-heading {display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;font-size:13px;font-weight:600}
-.appearance-choice-marker {width:16px;height:16px;flex-shrink:0;border:1px solid #9aabbb;border:1px solid light-dark(#9aabbb,#46525d);border-radius:50%;background:#fff;background:light-dark(#fff,#1b1e23)}
+.appearance-choice-marker {width:16px;height:16px;flex-shrink:0;border:1px solid #9aabbb;border:1px solid light-dark(#9aabbb,#46525d);border-radius:50%;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23))}
 .appearance-preset:has(input:checked) .appearance-choice-marker {border:5px solid var(--accent)}
 .appearance-preset-description {font-size:12px;font-weight:400;color:var(--muted);line-height:1.6}
 .appearance-options:disabled .appearance-preset {cursor:not-allowed;opacity:.6}
@@ -533,7 +533,7 @@ body {overscroll-behavior:none}
  .desktop-shortcuts {max-height:100%;overflow-y:auto;overscroll-behavior:contain}
  .desktop-window-titlebar {min-height:44px}
  .desktop-window-controls button {min-width:44px;min-height:44px}
- .desktop-resource-toggle {display:inline-flex;align-items:center;justify-content:center;float:right;min-height:36px;margin-left:8px;padding:4px 10px;border:1px solid #c5d5e3;border:1px solid light-dark(#c5d5e3,#364049);border-radius:4px;background:#fff;background:light-dark(#fff,#1b1e23);color:#335d80;color:light-dark(#335d80,#94bee4);font-size:11px}
+ .desktop-resource-toggle {display:inline-flex;align-items:center;justify-content:center;float:right;min-height:36px;margin-left:8px;padding:4px 10px;border:1px solid #c5d5e3;border:1px solid light-dark(#c5d5e3,#364049);border-radius:4px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#335d80;color:light-dark(#335d80,#94bee4);font-size:11px}
  .desktop-resource-widget[data-expanded="false"] :is([data-metric="gpu"],[data-metric="disk"],[data-metric="network"],[data-metric="power"],.desktop-resource-pressure,.desktop-resource-scope,.resource-memory-pressure,.desktop-memory-operation) {display:none}
  .desktop-resource-widget[data-expanded="false"] .desktop-resource-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
  .desktop-resource-widget[data-expanded="false"] .desktop-resource-sampling {clear:none}

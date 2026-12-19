@@ -2,7 +2,7 @@
 .cli-agent-connect{min-width:0;display:grid;gap:10px}
 .cli-agent-connect code{overflow-wrap:anywhere;word-break:break-word}
 .cli-agent-connect p{margin:0}
-.cli-agent-connect button.secondary{background:#fff;background:light-dark(#fff,#1b1e23);border:1px solid #b8c6d4;border:1px solid light-dark(#b8c6d4,#3d464f);color:#253447;color:light-dark(#253447,#c5cdd8)}
+.cli-agent-connect button.secondary{background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));border:1px solid #b8c6d4;border:1px solid light-dark(#b8c6d4,#3d464f);color:#253447;color:light-dark(#253447,#c5cdd8)}
 .cli-agent-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}
 .cli-agent-head h3{margin:0;font-size:14px;line-height:1.4}
 .cli-agent-intro{color:#3b4a5a;color:light-dark(#3b4a5a,#bac2cb);font-size:13px}

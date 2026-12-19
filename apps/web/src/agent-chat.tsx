@@ -238,7 +238,16 @@ function AgentChat(){
  const answer=waiting&&last?{runId:last.run.id,send:(text:string)=>void answerSender.send(text).then(ok=>{if(ok)setAnswered(waiting.stepId);}),sending:answerSender.sending,error:answerSender.error,uncertain:answerSender.uncertain}:null;
  // Questions asked while a run goes on (ask_user, waiting in its call or with wait:false) are answered on their cards at any time; the answer goes into the working run.
  const liveSender=useSender(sessionId,sent),[liveAnswered,setLiveAnswered]=useState<ReadonlySet<string>>(()=>new Set());
- const liveAnswers:LiveAnswers|undefined=subsession?undefined:{send:(stepId,text)=>void liveSender.send(text).then(ok=>{if(ok)setLiveAnswered(before=>new Set([...before,stepId]));}),answered:liveAnswered,sending:liveSender.sending,error:liveSender.error,uncertain:liveSender.uncertain};
+ // 닫기 on a question card: closed without an answer (declined or ignored); the card turns closed when the journal says so.
+ const [closingAsks,setClosingAsks]=useState<ReadonlySet<string>>(()=>new Set()),[closeErrors,setCloseErrors]=useState<ReadonlyMap<string,string>>(()=>new Map());
+ const closeAsk=(askId:string)=>{
+  if(!sessionId)return;
+  setClosingAsks(before=>new Set([...before,askId]));setCloseErrors(before=>{const next=new Map(before);next.delete(askId);return next;});
+  void api('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/questions/close',{askIds:[askId]})
+   .catch(reason=>{setCloseErrors(before=>new Map(before).set(askId,reason instanceof ApiError&&reason.status===409?'이미 답했거나 닫힌 질문입니다.':messageOf(reason)));})
+   .finally(()=>{setClosingAsks(before=>{const next=new Set(before);next.delete(askId);return next;});void cache.invalidateQueries({queryKey:['native-agent']});});
+ };
+ const liveAnswers:LiveAnswers|undefined=subsession?undefined:{send:(stepId,text)=>void liveSender.send(text).then(ok=>{if(ok)setLiveAnswered(before=>new Set([...before,stepId]));}),answered:liveAnswered,sending:liveSender.sending,error:liveSender.error,uncertain:liveSender.uncertain,close:closeAsk,closing:closingAsks,closeErrors};
  // Background jobs of this conversation's runs, newest first, for the task panel.
  const jobs=useMemo(()=>roots.flatMap(view=>view.jobs??[]).reverse().slice(0,30),[roots]);
  // Turns, tokens and a stand-in model of the newest run, shown in the composer's bottom row beside the context ring.

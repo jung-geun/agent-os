@@ -25,9 +25,9 @@ OpenClaw(v2026.12.15)의 기본 도구 70개(`docs/gateway/config-tools/tool-pol
 3. `agent.toolProfile`이 포함하거나 `agent.toolsAllow`에 걸리면 켜짐, 아니면 꺼짐.
 4. 공급자가 필요한 도구(tts, image_generate)는 그 공급자가 없으면 꺼짐(도구·스킬 앱에 이유 표시).
 
-켜진 도구가 선택 도구(`native-prompt.ts` `optionalTools`)면 처음엔 빠져 있고 `enable_tools`로 불러온다(`agent.eagerTools`에 넣으면 처음부터).
-꺼진 도구는 모델에 보이지 않고 `enable_tools`로도 불러올 수 없다. 그다음 역할 정책(run-policy)·권한 모드·서브 에이전트 정의의 제한이 지금처럼 더 좁힌다.
-`ask_user`·`todo_write`와 실행에 필요한 도구(`enable_tools`, `mcp_tool_search`, `jobs`, `ask_wait`, `exit_plan_mode`)는 어느 프로필에서도 남는다.
+켜진 도구가 선택 도구(`native-prompt.ts` `optionalTools`)면 처음엔 빠져 있고 `tool_search`로 찾아 불러온다(`agent.eagerTools`에 넣으면 처음부터).
+꺼진 도구는 모델에 보이지 않고 `tool_search`로도 찾거나 불러올 수 없다. 그다음 역할 정책(run-policy)·권한 모드·서브 에이전트 정의의 제한이 지금처럼 더 좁힌다.
+`ask_user`·`todo_write`와 실행에 필요한 도구(`tool_search`와 옛 이름 `enable_tools`·`mcp_tool_search`, `jobs`, `ask_wait`, `exit_plan_mode`)는 어느 프로필에서도 남는다.
 
 ### 설정 (설정 › 에이전트, `agentos_settings`, 도구·스킬 앱 › 도구 › "도구 프로필")
 
@@ -64,7 +64,7 @@ OpenClaw(v2026.12.15)의 기본 도구 70개(`docs/gateway/config-tools/tool-pol
 ## 새로 만든 도구
 
 모두 기본 꺼짐. 켜는 법: 설정 `agent.toolsAllow`에 이름(예: `["apply_patch","view_image"]`, `group:media`)을 넣거나, 도구·스킬 앱 › 도구에서 스위치를 켜거나, `agent.toolProfile=full`.
-켜면 선택 도구로 `enable_tools` 목록에 나온다. message·sessions_*·progress_card·theme·secrets·tts·image_generate는 메인 실행에만 있다(OpenClaw처럼 하위 에이전트는 부모에게 결과로 보고).
+켜면 선택 도구로 `tool_search`에서 찾을 수 있다. message·sessions_*·progress_card·theme·secrets·tts·image_generate는 메인 실행에만 있다(OpenClaw처럼 하위 에이전트는 부모에게 결과로 보고).
 
 | 도구 | 하는 일 | 위험도(run-policy) | 누가 | 확인 카드 |
 |---|---|---|---|---|

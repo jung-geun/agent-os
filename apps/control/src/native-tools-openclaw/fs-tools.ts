@@ -14,7 +14,7 @@ import {applyHunks,parsePatch,PatchError,type PatchOp} from './patch.ts';
 /*
  * Workspace tools added for OpenClaw parity (docs/openclaw-tool-parity.md), built with the run's file context like read_file and exec
  * (native-agent-tools.ts workspaceTools passes its helpers in, so the path checks, file locks, checkpoints and exec sandbox are the
- * same ones). They start switched off (policy.ts) and are optional tools behind enable_tools when on.
+ * same ones). They start switched off (policy.ts) and are optional tools behind tool_search when on.
  *  - apply_patch: a multi-file patch (OpenClaw/Codex "*** Begin Patch" or a unified diff), only inside the work folder, protected
  *    AgentOS state refused; every hunk is checked before any file changes, and a hunk that does not fit is named.
  *  - view_image: a local PNG/JPEG/GIF/WebP file (5 MB at most) shown to the model as an image.

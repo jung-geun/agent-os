@@ -10,6 +10,7 @@ import {NativeSlackChannel,NativeSlackStatus,NativeSlackTestRequest,NativeSlackU
 import type {PrivateStore} from './config.ts';
 import type {NativeChannelGateway} from './native-channel.ts';
 import {sniffImage,type IncomingAttachment} from './native-attachments.ts';
+import {documentBytesMatch,documentFormatOf,unsupportedFileNotice} from './native-documents.ts';
 import {type AskAction,askText,automatedSender,ChatCore,ChatLane,ChatSightings,type ChatTarget,type ChatTransport,chunkMarkdown,connectionStateLabels,managerProblem,savedManagers,type PendingChatAsk,type ReactionState,readLimited,redactor,SerialQueue,settingsProblem,slackMrkdwn,StateReactions} from './channel-common.ts';
 import {pairedMessage,pairingFullMessage,pairingMessage,type ChannelPairing} from './channel-pairing.ts';
 import {clip,oneLine} from './discord-live.ts';
@@ -572,9 +573,9 @@ export class SlackChannelService implements ChatTransport {
   return person;
  }
 
- /** Pictures (and audio clips) of a message within the limits; what could not be taken is said. */
+ /** Pictures, audio clips and documents of a message within the limits; what could not be taken is said. */
  async #files(connection:Connection,files:readonly SlackFile[]){
-  const pictures:IncomingAttachment[]=[],skipped:string[]=[];let voices=0;
+  const pictures:IncomingAttachment[]=[],skipped:string[]=[];let voices=0,documents=0;
   for(const listed of files){
    let file=listed;
    const name=clip(oneLine(file.name??file.title??'file'),80);
@@ -585,16 +586,22 @@ export class SlackChannelService implements ChatTransport {
     if(info?.success)file=info.data.file;
    }
    const type=(file.mimetype??'').toLowerCase(),audio=type.startsWith('audio/')||file.subtype==='slack_audio';
-   if(!audio&&!(nativeImageTypes as readonly string[]).includes(type)){skipped.push(name+': 사진(PNG·JPEG·GIF·WEBP)이 아니라서 읽지 않았습니다.');continue;}
-   const limit=audio?20*1024*1024:nativeAttachmentLimits.bytes;
+   // Documents (PDF, HWP, DOCX…) are kept for read_document.
+   const document=audio||(nativeImageTypes as readonly string[]).includes(type)?null:documentFormatOf(file.name??file.title??'',type);
+   if(!audio&&!document&&!(nativeImageTypes as readonly string[]).includes(type)){skipped.push(unsupportedFileNotice(name));continue;}
+   const limit=audio?20*1024*1024:document?nativeAttachmentLimits.fileBytes:nativeAttachmentLimits.bytes;
    if(pictures.length>=nativeAttachmentLimits.perMessage){skipped.push(name+': 한 번에 '+nativeAttachmentLimits.perMessage+'개까지 받습니다.');continue;}
-   if(file.size!==undefined&&file.size>limit){skipped.push(name+': '+(audio?'20MB':'5MB')+'가 넘어서 받지 않았습니다.');continue;}
+   if(file.size!==undefined&&file.size>limit){skipped.push(name+': '+(audio||document?Math.round(limit/1024/1024)+'MB':'5MB')+'가 넘어서 받지 않았습니다.');continue;}
    const url=file.url_private_download??file.url_private;
    if(!url){skipped.push(name+': 내려받을 주소가 없습니다.');continue;}
    try{
     const data=await this.#download(connection,url,limit);
     if(!data){skipped.push(name+': 너무 커서 받지 않았습니다.');continue;}
     if(audio){pictures.push({name:file.name??'audio',mimeType:type||'audio/mp4',data});voices++;continue;}
+    if(document){
+     if(!documentBytesMatch(data,document)){skipped.push(name+': 문서 파일로 읽을 수 없었습니다(내용이 이름의 형식과 다르거나 files:read 권한이 없습니다).');continue;}
+     pictures.push({name:file.name??file.title??'document',mimeType:type,data});documents++;continue;
+    }
     const sniffed=sniffImage(data);
     if(!sniffed){skipped.push(name+': 사진 파일로 읽을 수 없었습니다 (files:read 권한을 확인하세요).');continue;}
     pictures.push({name:file.name??'image',mimeType:sniffed,data});
@@ -603,7 +610,7 @@ export class SlackChannelService implements ChatTransport {
     skipped.push(name+': Slack에서 내려받지 못했습니다.');
    }
   }
-  return {pictures:[...pictures.filter(item=>!item.mimeType.startsWith('audio/')),...pictures.filter(item=>item.mimeType.startsWith('audio/'))],voices,skipped};
+  return {pictures:[...pictures.filter(item=>!item.mimeType.startsWith('audio/')),...pictures.filter(item=>item.mimeType.startsWith('audio/'))],voices,documents,skipped};
  }
  /** GETs a Slack-hosted file: the bot token only goes to the Slack file host; redirects are followed by hand (at most three). */
  async #download(connection:Connection,url:string,limit:number):Promise<Buffer|null>{

@@ -35,7 +35,7 @@
 .login-sec-codes{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px}
 .login-sec-copy{display:inline-flex;gap:6px;align-items:center}
 .login-sec-enroll{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;min-width:0}
-.login-sec-qr{flex:none;width:200px;max-width:100%;height:auto;border:1px solid var(--border);border-radius:6px;background:#fff;background:light-dark(#fff,#1b1e23)}
+.login-sec-qr{flex:none;width:200px;max-width:100%;height:auto;border:1px solid var(--border);border-radius:6px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23))}
 .login-sec-enroll-text{display:grid;gap:8px;flex:1 1 240px;min-width:0}
 .login-sec-enroll-text p{margin:0}
 .login-sec-uri{display:block;margin-top:6px}

@@ -31,7 +31,8 @@ const sonnet=spec('claude-sonnet-4-5','Claude Sonnet 4.5'),opus=spec('claude-opu
 const isProjectRun=(request:ModelStreamRequest)=>systemPromptOf(request).includes('task orchestrator of project');
 const isChild=(request:ModelStreamRequest)=>/(coding|task) agent started by AgentOS/.test(systemPromptOf(request));
 const owner:NativeDirectRequester={kind:'owner'};
-const enableNames=(request:ModelStreamRequest)=>((((request.context as {tools?:{name:string;parameters:unknown}[]}).tools??[]).find(tool=>tool.name==='enable_tools')?.parameters as {properties?:{names?:{items?:{enum?:string[]}}}}|undefined)?.properties?.names?.items?.enum??[]);
+/** A request whose tool_search result says this (what a run could load). */
+const searched=(requests:readonly ModelStreamRequest[],pattern:RegExp)=>requests.find(request=>toolResults(request).some(result=>result.name==='tool_search'&&pattern.test(result.text)));
 
 describe('project TODO migration (0046_project_todos.sql)',()=>{
  it('is additive: an older database keeps its projects, gets the board, and the older code\'s queries still work',async()=>{
@@ -116,11 +117,11 @@ describe('project TODOs',()=>{
   // A notice steered into the orchestrator ends its wait_agent early, so a worker may still be finishing (workers outlive the run).
   await until(async()=>(await f.db.sql`SELECT r.state FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE s.parent_session_id=${project.sessionId}`).every(row=>row.state!=='running'&&row.state!=='queued'));
   await service.whenIdle();
-  // The workers had the board from their first step (their task names the tool); the orchestrator has it behind enable_tools.
+  // The workers had the board from their first step (their task names the tool); the orchestrator has it behind tool_search.
   expect(toolNamesOf(workerRequests.get('A')![0]!)).toContain('project_todo');
   expect(toolNamesOf(workerRequests.get('B')![0]!)).toEqual(expect.arrayContaining(['project_todo','todo_write']));
   expect(toolNamesOf(orchestrator[0]!)).toContain('todo_write');
-  expect(enableNames(orchestrator[0]!)).toContain('project_todo');
+  expect(toolNamesOf(orchestrator[0]!)).not.toContain('project_todo');
   // B saw A's item, took it and finished it with its result.
   const b=workerRequests.get('B')!,said=toolResults(b.at(-1)!).map(result=>result.text);
   // The worker's label is its conversation's title (here the scripted title model's).
@@ -204,12 +205,18 @@ describe('project TODOs',()=>{
   expect(text.text).toMatch(/둘째 프로젝트 일/);
   await expect(call(inFirst,{action:'claim',id:2})).rejects.toThrow(/TODO #2이\(가\) 없습니다/);
   // The tool is offered to a project's conversations only: a plain conversation's run never gets it, even when its message names it.
-  handler=()=>({text:'ok'});
+  handler=request=>toolResults(request).length?{text:'ok'}:{tools:[{name:'tool_search',args:{names:['project_todo']}}]};
   const accepted=await service.submit(plain,{message:'project_todo list 해 줘',idempotencyKey:'k-plain'});
   await service.completion(accepted.runId,AbortSignal.timeout(30_000));
-  const request=model.requests.at(-1)!;
+  const request=searched(model.requests,/project_todo/)!;
   expect(toolNamesOf(request)).not.toContain('project_todo');
-  expect(enableNames(request)).not.toContain('project_todo');
+  expect(toolResults(request).at(-1)!.text).toMatch(/Not available in this run: project_todo/);
+  // A project's orchestrator finds and loads it.
+  const handed=await hand('first-board','보드를 확인해');
+  await service.completion(handed.runId,AbortSignal.timeout(30_000));
+  const loaded=searched(model.requests,/^Loaded: project_todo\./)!;
+  expect(loaded).toBeDefined();
+  expect(toolNamesOf(loaded)).toContain('project_todo');
  },60000);
 
  it('caps a project at its most open items',async()=>{

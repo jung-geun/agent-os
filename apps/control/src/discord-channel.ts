@@ -16,6 +16,7 @@ import type {NativeAskedRun,NativeChannelGateway,NativeChildMessage,NativeComple
 import type {NativeOutsideMessage} from './native-channel-mirror.ts';
 import {requestHeaders} from './settings.ts';
 import {sniffImage,type IncomingAttachment} from './native-attachments.ts';
+import {documentBytesMatch,documentFormatOf,documentsOnlyMessage,unsupportedFileNotice} from './native-documents.ts';
 import {audioLimits,sniffAudio,type NativeVoice} from './native-voice.ts';
 import {discordVoiceKey,uploadVoice,voiceCommand} from './discord-voice.ts';
 import {DiscordVoiceCalls,type VoiceCallOptions} from './discord-voice-call.ts';
@@ -1135,14 +1136,14 @@ export class DiscordChannelService {
    if(menu){await post('messages',{content:sideHeader+menu.content,components:menu.components,allowed_mentions:{parse:[]},message_reference:{message_id:id,fail_if_not_exists:false}});mark(reactionIcons.succeeded);return;}
    if(answer){await reply((answer.channelBound===undefined?sideHeader:'')+(answer.text.trim()||'(빈 답변)'));mark(reactionIcons.succeeded);return;}
   }
-  const {pictures,voices,skipped}=await this.#pictures(connection,files);
+  const {pictures,voices,documents,skipped}=await this.#pictures(connection,files);
   // What could not be taken is said plainly, so the owner knows exactly what the agent got.
   if(!text&&!pictures.length){mark(reactionIcons.interrupted);await reply('받을 수 있는 내용이 없습니다.'+(skipped.length?'\n'+skipped.map(line=>'⚠️ '+line).join('\n'):''));return;}
   const photos=pictures.filter(item=>!voices.includes(item));
   // Received pictures/voice are not announced (owner: just keep answering in place); only problems are.
   let notice=skipped.map(line=>'⚠️ '+line).join('\n');
   // An audio-only message stays empty here: its transcript becomes the text (NativeAgentService.submitExternal).
-  let message=text||(photos.length?'(사진만 보냈습니다. 사진을 보고 무엇을 원하는지 판단하거나 물어보세요.)':'');
+  let message=text||(photos.length?photos.every(item=>documents.includes(item))?documentsOnlyMessage:'(사진만 보냈습니다. 사진을 보고 무엇을 원하는지 판단하거나 물어보세요.)':'');
   // A message typed while a question waits here carries the question and its numbered choices, and closes its buttons.
   const waiting=options.key||guest?undefined:this.forms.waiting(channelId,options.from?.userId);
   if(waiting){message=typedAnswerText(waiting.question,message);this.forms.expire(waiting.token,'메시지로 답했습니다.');}
@@ -1151,7 +1152,7 @@ export class DiscordChannelService {
   let runId:string,steered:boolean|undefined,merged:boolean|undefined,card:boolean|undefined,submitted:{state:string;position:number}={state:'queued',position:0};
   try{
    let title='',count=0;
-   for(const cp of text||(voices.length?'음성 메시지':'사진')){title+=cp;if(++count===60)break;}
+   for(const cp of text||(voices.length?'음성 메시지':photos.length&&photos.every(item=>documents.includes(item))?'문서':'사진')){title+=cp;if(++count===60)break;}
    const origin=await this.#origin(connection,channelId,options.from?.guildId,options.from?.userId,options.sender);
    // A guest gets a session of their own (channel-guest.ts guestSessionKey): never the conversation of the allowed users here.
    const result=await this.agent.submitExternal({channel:'discord',externalRef:guest?guestSessionKey(channelId,options.from?.userId??''):ref,title,...guest?{origin:{...origin,guest:true as const}}:{},message,idempotencyKey:options.key??(options.retry?`discord:${id}:retry:${options.retry}`:`discord:${id}`),...options.sender?{sender:options.sender}:{},...pictures.length?{attachments:pictures}:{},...guest?{}:{origin}});
@@ -1215,11 +1216,11 @@ export class DiscordChannelService {
  }
 
  /**
-  * Fetches the pictures of a message from Discord's CDN. Only supported pictures within the limits are taken; everything else is
-  * listed with the reason so the reply can say so. The CDN gets no bot token.
+  * Fetches the pictures, voice messages and documents of a message from Discord's CDN. Only supported files within the limits are
+  * taken; everything else is listed with the reason so the reply can say so. The CDN gets no bot token.
   */
  async #pictures(connection:Connection,files:readonly z.infer<typeof Attachment>[]){
-  const pictures:IncomingAttachment[]=[],voices:IncomingAttachment[]=[],skipped:string[]=[];
+  const pictures:IncomingAttachment[]=[],voices:IncomingAttachment[]=[],documents:IncomingAttachment[]=[],skipped:string[]=[];
   const fetcher=this.options.fetch??fetch;
   const local=!!this.options.apiBase;
   for(const file of files){
@@ -1228,10 +1229,12 @@ export class DiscordChannelService {
    const looksImage=(nativeImageTypes as readonly string[]).includes(type)||(!type&&/\.(png|jpe?g|gif|webp)$/i.test(file.filename));
    // Audio (a voice message is audio/ogg) is kept and transcribed; the bytes decide what it is.
    const looksAudio=!looksImage&&(type.startsWith('audio/')||(!type||type==='application/octet-stream')&&/\.(ogg|oga|opus|mp3|m4a|wav|webm|flac)$/i.test(file.filename));
-   const limit=looksAudio?audioLimits.bytes:nativeAttachmentLimits.bytes;
-   if(!looksImage&&!looksAudio){skipped.push(name+': 사진(PNG·JPEG·GIF·WEBP)이 아니라서 읽지 않았습니다.');continue;}
-   if(pictures.length>=nativeAttachmentLimits.perMessage){skipped.push(name+': 사진은 한 번에 '+nativeAttachmentLimits.perMessage+'장까지 받습니다.');continue;}
-   if(file.size>limit){skipped.push(name+': '+(looksAudio?'20MB':'5MB')+'가 넘어서 받지 않았습니다.');continue;}
+   // Documents (PDF, HWP, DOCX…) are kept for read_document; the bytes must be what the name says.
+   const document=looksImage||looksAudio?null:documentFormatOf(file.filename,type);
+   const limit=looksAudio?audioLimits.bytes:document?nativeAttachmentLimits.fileBytes:nativeAttachmentLimits.bytes;
+   if(!looksImage&&!looksAudio&&!document){skipped.push(unsupportedFileNotice(name));continue;}
+   if(pictures.length>=nativeAttachmentLimits.perMessage){skipped.push(name+': 첨부는 한 번에 '+nativeAttachmentLimits.perMessage+'개까지 받습니다.');continue;}
+   if(file.size>limit){skipped.push(name+': '+(looksAudio||document?Math.round(limit/1024/1024)+'MB':'5MB')+'가 넘어서 받지 않았습니다.');continue;}
    try{
     const url=new URL(file.url);
     const trusted=url.protocol==='https:'&&['cdn.discordapp.com','media.discordapp.net'].includes(url.hostname)||local&&url.protocol==='http:'&&['127.0.0.1','localhost'].includes(url.hostname);
@@ -1250,6 +1253,11 @@ export class DiscordChannelService {
      const voice={name:file.filename,mimeType:type,data};
      pictures.push(voice);voices.push(voice);continue;
     }
+    if(document){
+     if(!documentBytesMatch(data,document)){skipped.push(name+': 문서 파일로 읽을 수 없었습니다(내용이 이름의 형식과 다릅니다).');continue;}
+     const item={name:file.filename,mimeType:type,data};
+     pictures.push(item);documents.push(item);continue;
+    }
     if(!sniffImage(data)){skipped.push(name+': 사진 파일로 읽을 수 없었습니다.');continue;}
     pictures.push({name:file.filename,mimeType:type,data});
    }catch{
@@ -1257,7 +1265,7 @@ export class DiscordChannelService {
     skipped.push(name+': Discord에서 내려받지 못했습니다.');
    }
   }
-  return {pictures,voices,skipped};
+  return {pictures,voices,documents,skipped};
  }
 
  /** Speaks the answer of a run into the channel when voice is on for it: after the text, never instead of it; a failure is a small note. */

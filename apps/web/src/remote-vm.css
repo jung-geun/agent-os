@@ -18,7 +18,7 @@
 .rvm-ok{color:#1d5a2b;color:light-dark(#1d5a2b,#96d09d);overflow-wrap:anywhere}
 .rvm .error{color:var(--error);overflow-wrap:anywhere}
 .rvm .muted{color:var(--muted)}
-.rvm-warning{padding:8px 12px;border-radius:8px;border:1px solid #e8c27a;background:#fff8e6;background:light-dark(#fff8e6,#28210d);color:#5b4200;color:light-dark(#5b4200,#dabf88);overflow-wrap:anywhere}
+.rvm-warning{padding:8px 12px;border-radius:8px;border:1px solid #e8c27a;border:1px solid light-dark(#e8c27a,#53401a);background:#fff8e6;background:light-dark(#fff8e6,#28210d);color:#5b4200;color:light-dark(#5b4200,#dabf88);overflow-wrap:anywhere}
 .rvm-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--border)}
 .rvm-tabs button{border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;background:transparent;color:inherit;padding:6px 12px;margin-bottom:-1px}
 .rvm-tabs button[aria-selected=true]{border-color:var(--border);background:var(--surface);color:var(--accent-text);font-weight:600}

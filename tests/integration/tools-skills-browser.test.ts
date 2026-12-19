@@ -85,12 +85,15 @@ describe.skipIf(chrome===null)('도구·스킬 app in a real browser',()=>{
  it('shows the MCP server screen first, then manages skills and tools',async()=>{
   const page=await open(1100);
   await page.getByRole('heading',{name:'MCP 서버',exact:true}).waitFor();
+  // The server list is on the 연결 panel's 관리 tab; adding opens a dialog (mcp-connectors.tsx, mcp-connector-modal.tsx).
+  await page.getByRole('tablist',{name:'연결 보기'}).getByRole('tab',{name:'관리',exact:true}).click();
   await page.getByText('등록된 MCP 서버가 없습니다.').waitFor();
   expect(await page.getByText('file:/절대/경로').count()).toBe(0);
   await page.getByRole('button',{name:'MCP 서버 추가'}).click();
   await page.getByRole('button',{name:'환경 변수 추가'}).click();
   await page.getByText('file:/절대/경로').waitFor();
-  await page.getByRole('button',{name:'취소'}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'취소'}).click();
+  await page.getByRole('dialog').waitFor({state:'detached'});
 
   // 스킬: write one, switch it off, delete it.
   await page.getByRole('tab',{name:'스킬'}).click();

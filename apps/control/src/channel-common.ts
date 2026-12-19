@@ -11,6 +11,7 @@ import type {NativeChatPlatform,NativeChatSighting} from '@agent-os/contracts/na
 import {RunStatusSource} from './run-status-source.ts';
 import type {NativeChannelGateway,NativeCompletion} from './native-channel.ts';
 import type {IncomingAttachment} from './native-attachments.ts';
+import {documentsOnlyMessage} from './native-documents.ts';
 import {activeChildren,childLine,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
 import {balanceFences,clipFenced,discordTables} from './discord-tables.ts';
 import {answerText,callFileName,escapeFence,newAskToken,typedAnswerText} from './discord-ask.ts';
@@ -412,7 +413,7 @@ export interface ChatTransport {
 /** A message (or a button answer) for the agent. `key` is set for button answers: no reactions, no side commands. */
 export interface ChatIncoming {
  target:ChatTarget;messageId:string;userId:string;userName?:string|undefined;text:string;
- pictures?:IncomingAttachment[];voices?:number;skipped?:string[];key?:string|undefined;
+ pictures?:IncomingAttachment[];voices?:number;/** How many of `pictures` are documents (PDF, HWP, DOCX…). */documents?:number;skipped?:string[];key?:string|undefined;
  /** Handled again (the retry button, /retry): a new idempotency key, so the agent starts a new run. */
  retry?:string|undefined;
  /** Told once the agent took the message (or it was answered without a run). */
@@ -512,7 +513,7 @@ export class ChatCore {
  }
  async #deliver(input:ChatIncoming){
   const t=this.transport,signal=t.signal(),{target}=input;
-  const text=input.text.trim(),pictures=input.pictures??[],skipped=input.skipped??[],voices=input.voices??0;
+  const text=input.text.trim(),pictures=input.pictures??[],skipped=input.skipped??[],voices=input.voices??0,documents=input.documents??0;
   const reacts=!input.key&&!!input.messageId,guest=input.guest===true;
   const mark=(state:ReactionState)=>{if(reacts)t.react(target,input.messageId,state);};
   const reply=(value:string)=>this.reply(target,value,input.messageId||undefined,undefined,guest);
@@ -551,7 +552,7 @@ export class ChatCore {
   // Received pictures/voice are not announced; only problems are.
   let notice=skipped.map(line=>'⚠️ '+line).join('\n');
   // An audio-only message stays empty: its transcript becomes the text (NativeAgentService.submitExternal).
-  let message=text||(voices&&!photos?'':'(사진만 보냈습니다. 사진을 보고 무엇을 원하는지 판단하거나 물어보세요.)');
+  let message=text||(voices&&!photos?'':documents&&documents===photos?documentsOnlyMessage:'(사진만 보냈습니다. 사진을 보고 무엇을 원하는지 판단하거나 물어보세요.)');
   // A message typed while a question waits carries the question and its numbered choices, and closes its buttons.
   const waiting=input.key||guest?undefined:this.#asks.get(this.#askByRef.get(target.ref)??'');
   if(waiting){message=typedAnswerText(waiting.question,message).replace('[Discord에서','[채팅에서');this.#expire(waiting.token,'메시지로 답했습니다.');}
@@ -562,7 +563,7 @@ export class ChatCore {
   }
   let runId:string,steered:boolean|undefined,merged:boolean|undefined,card:boolean|undefined,submitted:{state:string;position:number};
   try{
-   const title=[...(text||(voices?'음성 메시지':'사진'))].slice(0,60).join('');
+   const title=[...(text||(voices?'음성 메시지':documents&&documents===photos?'문서':'사진'))].slice(0,60).join('');
    // A guest gets a session of their own (channel-guest.ts guestSessionKey): never the conversation of the allowed users here.
    const result=await this.agent.submitExternal({channel:'discord',externalRef:guest?guestSessionKey(target.ref,input.userId):target.ref,title,message,idempotencyKey:input.key??t.platform+':'+target.chatId+':'+input.messageId+(input.retry?':retry:'+input.retry:''),...input.userName?{sender:input.userName}:{},...pictures.length?{attachments:pictures}:{},origin:this.origin(input)});
    ({runId,steered,merged,card}=result);submitted=result;

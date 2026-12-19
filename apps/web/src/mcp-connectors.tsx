@@ -1,211 +1,163 @@
-import {useEffect,useId,useState,type FormEvent} from 'react';
-import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
-import {McpConnectorCheck,McpConnectorConnected,McpConnectorFinish,McpConnectorList,gogServices,mcpConnectorAuthLabels,mcpConnectorById,mcpConnectorKindLabels,mcpConnectorRequirementLabels,
- mcpConnectorStateLabels,mcpConnectors,mcpOAuthCallbackPath,type McpConnectorDefinition,type McpConnectorField,type McpConnectorRequirement,type McpConnectorValues,type McpConnectorVariant,type McpConnectorView} from '@agent-os/contracts/mcp-connectors';
-import {McpServerList,mcpOAuthStateLabels} from '@agent-os/contracts/mcp-servers';
-import {api} from './api.ts';
-import {errorText,when,shortDateTime} from './format.ts';
-import {McpOAuthControls} from './mcp-extras.tsx';
+import {useEffect,useId,useMemo,useRef,useState,type KeyboardEvent,type ReactNode} from 'react';
+import {useQuery} from '@tanstack/react-query';
+import {mcpConnectorAuthLabels,mcpConnectorCategoryLabels,mcpConnectorKindLabels,mcpConnectorStateLabels,type McpConnectorCategory,type McpConnectorId} from '@agent-os/contracts/mcp-connectors';
+import {mcpTransportLabels,type McpServerView,type McpTransport} from '@agent-os/contracts/mcp-servers';
+import {errorText} from './format.ts';
+import {mcpConnectorsQuery,mcpServersQuery} from './mcp-queries.ts';
+import {connectionKindLabels,connectorEntries,serverOrigin,serverOriginLabels,variantConnectionKind,type ConnectionKind,type ConnectorEntry,type ConnectorServerRef,type ServerOrigin} from './mcp-connector-meta.ts';
+import {ConnectorIcon,type ConnectorIconId} from './mcp-connector-icons.tsx';
+import {AddServerModal,ConnectorModal,ImportModal,ServerModal} from './mcp-connector-modal.tsx';
+import {ConnStateChip,serverCheckedText,serverToolsText} from './mcp-server-parts.tsx';
+import './connections.css';
 
 /*
- * 설정 › 도구·스킬 › MCP 서버, top: the connector catalog (apps/control/src/mcp-connectors.ts). A card per service with its state;
- * "연결" opens the steps: 방식 → 입력·필요 조건 → 저장 → (OAuth) 로그인 → 연결 시험. What it saves is an ordinary MCP server
- * (listed and edited below like any other). The Google OAuth client box takes the owner's own client for Google's servers;
- * its secret is sent once and never shown again.
+ * 도구·스킬 › MCP 서버, laid out like Notion's 연결 settings (owner, 2026-12-19): tabs 찾아보기 · 연결됨 N · 관리, a search field,
+ * category and connection-type filters, and "+ 연결 추가하기" (원격 URL, 로컬 명령, 설정 파일에서 가져오기).
+ *  - 찾아보기: the connector catalog (apps/control/src/mcp-connectors.ts) as cards per category, plus 직접 추가. A card opens its dialog
+ *    (mcp-connector-modal.tsx), where the setup steps run; nothing unfolds on the page any more.
+ *  - 연결됨: every configured server, from the catalog or not: state, service, origin, tools, last test, 관리 (the same dialog).
+ *  - 관리: the existing server cards, approvals, project files and imports (mcp-servers.tsx passes them in).
  */
 
-const connectorsKey=['mcp-connectors'] as const;
-/** The server list's query (mcp-servers.tsx), repeated here so the two files do not import each other. */
-const serversKey=['mcp-servers'] as const;
-const serversQuery={queryKey:serversKey,queryFn:async()=>McpServerList.parse(await api('/api/mcp-servers')),refetchInterval:15_000};
-export const mcpConnectorsQuery={queryKey:connectorsKey,queryFn:async()=>McpConnectorList.parse(await api('/api/mcp-connectors')),refetchInterval:15_000};
+export {mcpConnectorsQuery};
+type Tab='browse'|'connected'|'manage';
+type Category=McpConnectorCategory|'custom';
+const categoryOrder:Category[]=['productivity','cloud','home','custom'];
+const categoryLabels:Record<Category,string>={...mcpConnectorCategoryLabels,custom:'직접 추가'};
+export type McpDialog={kind:'connector';entry:McpConnectorId;server?:string|null}|{kind:'server';server:string}|{kind:'add';transport:McpTransport}|{kind:'import'};
 
-const googleVariants=mcpConnectors.flatMap(item=>item.variants.filter(variant=>variant.auth==='oauth-google').map(variant=>({connector:item,variant})));
-const googleApis=[...new Set(googleVariants.flatMap(item=>item.variant.googleApis??[]))];
+/** The 직접 추가 cards and menu items. */
+const customItems:{key:string;title:string;description:string;icon:ConnectorIconId;kinds:ConnectionKind[];dialog:McpDialog}[]=[
+ {key:'remote',title:'원격 MCP 서버 (URL)',description:'주소로 연결하는 MCP 서버. 토큰 헤더나 OAuth 로그인.',icon:'custom-remote',kinds:['oauth','token'],dialog:{kind:'add',transport:'http'}},
+ {key:'stdio',title:'로컬 명령 (stdio)',description:'이 Mac에서 명령으로 실행하는 MCP 서버.',icon:'custom-stdio',kinds:['local'],dialog:{kind:'add',transport:'stdio'}},
+ {key:'import',title:'설정 파일에서 가져오기',description:'.mcp.json, Claude Code, Codex에 등록한 서버.',icon:'custom-import',kinds:['oauth','token','local'],dialog:{kind:'import'}},
+];
 
-function CopyField({label,value}:{label:string;value:string}){
- const id=useId(),[copied,setCopied]=useState('');
- const copy=async()=>{try{await navigator.clipboard.writeText(value);setCopied('복사했습니다.');}catch{setCopied('복사하지 못했습니다. 직접 선택해 복사하세요.');}};
- return <div className="mcp-copy">
-  <label htmlFor={id}>{label}</label>
-  <div className="mcp-copy-row"><input id={id} readOnly value={value} spellCheck={false} onFocus={event=>event.target.select()}/><button type="button" className="secondary" onClick={()=>void copy()}>복사</button></div>
-  {copied&&<small role="status">{copied}</small>}
- </div>;
-}
+const normal=(text:string)=>text.toLocaleLowerCase('ko-KR');
+const entryMatches=(entry:ConnectorEntry,query:string)=>!query||[entry.definition.title,entry.definition.description,...entry.types.map(type=>type.title)].some(text=>normal(text).includes(query));
+const entryKinds=(entry:ConnectorEntry)=>new Set(entry.types.map(type=>variantConnectionKind(type.variant)));
+const serverKind=(server:McpServerView,ref:ConnectorServerRef|undefined):ConnectionKind=>ref?.variant?variantConnectionKind(ref.variant):server.transport==='stdio'?'local':server.oauth?'oauth':'token';
 
-function GoogleClientBox({google}:{google:McpConnectorList['google']}){
- const client=useQueryClient(),id=useId();
- const [open,setOpen]=useState(false),[clientId,setClientId]=useState(''),[secret,setSecret]=useState('');
- const save=useMutation({retry:false,mutationFn:async()=>api('/api/mcp-connectors/google-client',{clientId:clientId.trim(),...secret.trim()?{clientSecret:secret.trim()}:{}},'PUT'),
-  onSuccess:async()=>{setSecret('');setClientId('');setOpen(false);await client.invalidateQueries({queryKey:connectorsKey});}});
- const remove=useMutation({retry:false,mutationFn:async()=>api('/api/mcp-connectors/google-client',undefined,'DELETE'),onSuccess:async()=>{await client.invalidateQueries({queryKey:connectorsKey});}});
- const ready=google.configured&&google.hasSecret,busy=save.isPending||remove.isPending;
- const submit=(event:FormEvent)=>{event.preventDefault();if(!busy)save.mutate();};
- return <section className="mcp-google" aria-labelledby={id+'-title'}>
-  <div className="mcp-google-head">
-   <h4 id={id+'-title'}>Google OAuth 클라이언트</h4>
-   <span className={'mcp-connector-state is-'+(ready?'connected':'not-connected')}>{ready?'설정됨':'없음'}</span>
-   {google.updatedAt&&<small>{when(google.updatedAt,{empty:'',style:shortDateTime,keepRaw:false})}</small>}
-   <button type="button" className="secondary" aria-expanded={open} onClick={()=>setOpen(value=>!value)}>{open?'닫기':ready?'바꾸기':'설정'}</button>
-   {ready&&!open&&<button type="button" className="secondary" disabled={busy} onClick={()=>remove.mutate()}>삭제</button>}
-  </div>
-  <p className="mcp-help">Google 캘린더(공식)·BigQuery·Compute Engine·Google Home 서버는 Google 로그인에 소유자의 OAuth 클라이언트가 필요합니다(Google은 자동 등록을 지원하지 않습니다). 한 번 넣으면 이 서버들이 같이 씁니다.</p>
-  {open&&<form className="mcp-google-form" onSubmit={submit}>
-   <ol className="mcp-google-steps">
-    <li>Google Cloud 콘솔 › API 및 서비스 › 사용자 인증 정보에서 <strong>OAuth 클라이언트 ID</strong>(애플리케이션 유형: 웹 애플리케이션)를 만듭니다.</li>
-    <li>승인된 리디렉션 URI에 아래 주소를 넣습니다. AgentOS를 여는 주소가 여러 개면 각각 넣으세요.<CopyField label="리디렉션 URI" value={window.location.origin+mcpOAuthCallbackPath}/></li>
-    <li>같은 프로젝트에서 쓸 API를 사용 설정합니다: {googleApis.join(', ')}. OAuth 동의 화면이 “테스트”이면 본인 계정을 테스트 사용자로 추가하세요.</li>
-    <li>만든 클라이언트의 ID와 보안 비밀번호를 넣습니다. 보안 비밀번호는 비공개 저장소에만 저장되고 다시 보이지 않습니다.</li>
-   </ol>
-   <div className="mcp-fields">
-    <label>클라이언트 ID<input value={clientId} required disabled={busy} autoComplete="off" spellCheck={false} placeholder="123456789-abc.apps.googleusercontent.com" onChange={event=>setClientId(event.target.value)}/></label>
-    <label>클라이언트 보안 비밀번호<input type="password" value={secret} required={!google.hasSecret} disabled={busy} autoComplete="new-password" spellCheck={false} placeholder={google.hasSecret?'같은 클라이언트면 비워 두면 유지':'GOCSPX-…'} onChange={event=>setSecret(event.target.value)}/></label>
-   </div>
-   {(save.error||remove.error)&&<p className="mcp-notice is-error" role="alert">{errorText(save.error??remove.error)}</p>}
-   <div className="mcp-actions"><button type="submit" disabled={busy}>{save.isPending?'저장 중…':'저장'}</button></div>
-  </form>}
-  {remove.error&&!open&&<p className="mcp-notice is-error" role="alert">{errorText(remove.error)}</p>}
- </section>;
-}
-
-const initialValues=(variant:McpConnectorVariant):McpConnectorValues=>{
- const values:McpConnectorValues={};
- for(const field of variant.fields)if(field.default!==undefined)values[field.key]=Array.isArray(field.default)?[...field.default]:field.default as string|boolean;
- return values;
-};
-
-function FieldInput({field,value,onChange,accounts,disabled}:{field:McpConnectorField;value:McpConnectorValues[string]|undefined;onChange:(value:McpConnectorValues[string])=>void;accounts:McpConnectorCheck['accounts'];disabled:boolean}){
- const id=useId(),help=field.help?<small id={id+'-help'}>{field.help}</small>:null,described=field.help?id+'-help':undefined;
- if(field.kind==='check')return <div className="mcp-field mcp-wide"><label className="mcp-check"><input type="checkbox" checked={value===true} disabled={disabled} aria-describedby={described} onChange={event=>onChange(event.target.checked)}/>{field.label}</label>{help}</div>;
- if(field.kind==='services'){
-  const chosen=Array.isArray(value)?value:[];
-  return <fieldset className="mcp-services mcp-wide" aria-describedby={described}><legend>{field.label}</legend>
-   <div className="mcp-service-list">{gogServices.map(service=><label key={service.id} className="mcp-check"><input type="checkbox" checked={chosen.includes(service.id)} disabled={disabled} onChange={event=>onChange(event.target.checked?[...chosen,service.id]:chosen.filter(item=>item!==service.id))}/>{service.label}</label>)}</div>
-   {help}
-  </fieldset>;
- }
- if(field.kind==='account'&&accounts?.length)return <div className="mcp-field"><label htmlFor={id}>{field.label}</label>
-  <select id={id} value={typeof value==='string'?value:''} required={field.required} disabled={disabled} aria-describedby={described} onChange={event=>onChange(event.target.value)}>
-   <option value="">계정 고르기</option>
-   {accounts.map(account=><option key={account.email} value={account.email}>{account.email}{account.services.length?' ('+account.services.join(', ')+')':''}</option>)}
-  </select>{help}</div>;
- return <div className={'mcp-field'+(field.kind==='url'?' mcp-wide':'')}><label htmlFor={id}>{field.label}</label>
-  <input id={id} type={field.kind==='secret'?'password':field.kind==='url'?'url':field.kind==='account'?'email':'text'} value={typeof value==='string'?value:''} required={field.required} disabled={disabled}
-   autoComplete={field.kind==='secret'?'new-password':'off'} spellCheck={false} placeholder={field.kind==='account'?'필요 조건 확인을 누르면 목록이 나옵니다':field.placeholder} aria-describedby={described} onChange={event=>onChange(event.target.value)}/>{help}</div>;
-}
-
-const steps=['방식','입력·확인','저장','로그인','연결 시험'] as const;
-function Steps({current,login}:{current:number;login:boolean}){
- const shown=steps.filter(step=>login||step!=='로그인');
- const at=login||current<3?current:current-1;
- return <ol className="mcp-steps" aria-label="연결 단계">{shown.map((step,index)=><li key={step} className={index<at?'is-done':index===at?'is-current':''} aria-current={index===at?'step':undefined}>{index+1}. {step}</li>)}</ol>;
-}
-
-function Requirements({check}:{check:McpConnectorCheck}){
- return <ul className="mcp-requirements" aria-label="필요 조건">{check.requirements.map(item=><li key={item.id} className={item.ok?'is-ok':'is-missing'}>
-  <span className="mcp-requirement-mark" aria-hidden="true">{item.ok?'✓':'!'}</span>
-  <span><strong>{item.label}</strong> {item.ok?'준비됨':'없음'}{item.detail&&<small> · {item.detail}</small>}{item.help&&<span className="mcp-requirement-help">{item.help}</span>}</span>
- </li>)}</ul>;
-}
-
-/** The steps of one connector: choose a variant, fill and check, save, log in (OAuth), test. */
-function ConnectorSetup({definition,view,google,onClose,onNotice}:{definition:McpConnectorDefinition;view:McpConnectorView;google:McpConnectorList['google'];onClose:()=>void;onNotice:(text:string)=>void}){
- const client=useQueryClient(),id=useId();
- const firstVariant=definition.variants.find(item=>item.recommended)??definition.variants[0]!;
- const [variantId,setVariantId]=useState(firstVariant.id);
- const variant=definition.variants.find(item=>item.id===variantId)??firstVariant;
- const [values,setValues]=useState<McpConnectorValues>(()=>initialValues(variant));
- const [name,setName]=useState(variant.defaultName);
- const [savedId,setSavedId]=useState<string|null>(null);
- const servers=useQuery({...serversQuery,enabled:savedId!==null});
- const saved=savedId?servers.data?.items.find(item=>item.id===savedId)??null:null;
- const check=useMutation({retry:false,mutationFn:async()=>McpConnectorCheck.parse(await api('/api/mcp-connectors/'+definition.id+'/check',{variant:variant.id,values}))});
- const connect=useMutation({retry:false,mutationFn:async()=>McpConnectorConnected.parse(await api('/api/mcp-connectors/'+definition.id+'/connect',{variant:variant.id,values,...name.trim()?{name:name.trim()}:{}})),
-  onSuccess:async result=>{setSavedId(result.server.id);onNotice(result.server.name+' 서버를 추가했습니다.'+(result.login?' 로그인한 뒤 연결 시험을 누르세요.':' 연결 시험을 누르세요.'));await client.invalidateQueries({queryKey:serversKey});await client.invalidateQueries({queryKey:connectorsKey});}});
- const finish=useMutation({retry:false,mutationFn:async(serverId:string)=>McpConnectorFinish.parse(await api('/api/mcp-connectors/servers/'+serverId+'/finish',{})),
-  onSuccess:async()=>{await client.invalidateQueries({queryKey:serversKey});await client.invalidateQueries({queryKey:connectorsKey});}});
- const pick=(next:McpConnectorVariant)=>{setVariantId(next.id);setValues(initialValues(next));setName(next.defaultName);check.reset();connect.reset();};
- // The check runs once when a variant is picked (it fills the gog account list), and again on demand.
- useEffect(()=>{if(!savedId)check.mutate();},[variant.id]);
- const login=variant.auth==='oauth-dcr'||variant.auth==='oauth-google';
- const loggedIn=saved&&saved.transport!=='stdio'&&saved.auth?.state==='logged-in';
- const current=!savedId?(check.data?1:0):login&&!loggedIn?3:4;
- const busy=check.isPending||connect.isPending;
- const missingGoogle=variant.auth==='oauth-google'&&!(google.configured&&google.hasSecret);
- const submit=(event:FormEvent)=>{event.preventDefault();if(!busy&&!savedId)connect.mutate();};
- const set=(key:string)=>(value:McpConnectorValues[string])=>setValues(current=>({...current,[key]:value}));
- return <div className="mcp-connector-setup" role="region" aria-labelledby={id+'-title'}>
-  <div className="mcp-setup-head"><h4 id={id+'-title'}>{definition.title} 연결</h4><button type="button" className="secondary" onClick={onClose}>{savedId?'닫기':'취소'}</button></div>
-  <Steps current={current} login={login}/>
-  {!savedId&&<form className="mcp-setup-form" onSubmit={submit}>
-   {definition.variants.length>1&&<fieldset className="mcp-variants"><legend>연결 방식</legend>
-    {definition.variants.map(item=>{const missing=view.variants.find(entry=>entry.id===item.id)?.missing??[];
-     return <label key={item.id} className={'mcp-variant'+(item.id===variant.id?' is-selected':'')}>
-      <input type="radio" name={id+'-variant'} checked={item.id===variant.id} disabled={busy} onChange={()=>pick(item)}/>
-      <span><strong>{item.title}</strong>{item.recommended&&<span className="mcp-tag">권장</span>}<span className="mcp-variant-meta">{mcpConnectorKindLabels[item.kind]} · {mcpConnectorAuthLabels[item.auth]}{missing.length?' · 필요: '+missing.map(need=>mcpConnectorRequirementLabels[need as McpConnectorRequirement]??need).join(', '):''}</span>
-       <span className="mcp-variant-description">{item.description}</span></span>
-     </label>;})}
-   </fieldset>}
-   {definition.variants.length===1&&<p className="mcp-help">{variant.description} ({mcpConnectorKindLabels[variant.kind]} · {mcpConnectorAuthLabels[variant.auth]})</p>}
-   <ul className="mcp-setup-notes">{variant.setup.map(line=><li key={line}>{line}</li>)}{variant.url&&<li>서버 주소: <code>{variant.url}</code></li>}{variant.scopes&&<li>요청 권한: <code>{(values.allowWrite===true&&variant.writeScopes?variant.writeScopes:variant.scopes).map(scope=>scope.replace('https://www.googleapis.com/auth/','')).join(', ')}</code></li>}</ul>
-   {missingGoogle&&<p className="mcp-notice is-error" role="alert">먼저 위의 “Google OAuth 클라이언트”를 설정하세요.</p>}
-   <div className="mcp-fields">
-    <div className="mcp-field"><label htmlFor={id+'-name'}>서버 이름</label><input id={id+'-name'} value={name} required disabled={busy} pattern="[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,23}" autoComplete="off" spellCheck={false} aria-describedby={id+'-name-help'} onChange={event=>setName(event.target.value)}/><small id={id+'-name-help'}>도구 이름: mcp__{name||'이름'}__도구</small></div>
-    {variant.fields.map(field=><FieldInput key={variant.id+field.key} field={field} value={values[field.key]} onChange={set(field.key)} accounts={check.data?.accounts??null} disabled={busy}/>)}
-   </div>
-   {check.data&&<Requirements check={check.data}/>}
-   {check.data?.preview&&<details className="mcp-preview"><summary>노출될 도구 미리 보기 ({check.data.preview.tools.length}개)</summary>
-    <p className="mcp-help"><code>{check.data.preview.command}</code></p>
-    {check.data.preview.error?<p className="mcp-notice is-error">{check.data.preview.error}</p>:<ul className="mcp-tool-list">{check.data.preview.tools.map(tool=><li key={tool.name}><code>{tool.name}</code>{tool.risk&&<span className="mcp-tool-off">{tool.risk==='read'?'읽기':'쓰기 · 승인 필요'}</span>}{tool.description&&<span className="mcp-tool-description">{tool.description}</span>}</li>)}</ul>}
-   </details>}
-   {(check.error||connect.error)&&<p className="mcp-notice is-error" role="alert">{errorText(check.error??connect.error)}</p>}
-   <div className="mcp-actions">
-    <button type="button" className="secondary" disabled={busy} onClick={()=>check.mutate()}>{check.isPending?'확인 중…':'필요 조건 확인'}</button>
-    <button type="submit" disabled={busy||missingGoogle}>{connect.isPending?'저장 중…':'저장'}</button>
-   </div>
-   <small className="mcp-help">저장하면 일반 MCP 서버로 추가되고(아래 목록에서 편집·삭제), 도구 호출은 기본으로 승인이 필요합니다. 연결 시험 뒤 서버가 읽기 전용이라고 표시한 도구만 자동 허용으로 바뀝니다.</small>
-  </form>}
-  {savedId&&<div className="mcp-setup-after">
-   {!saved?<p role="status">저장한 서버를 불러오는 중…</p>:<>
-    <p>서버 <strong>{saved.name}</strong>을(를) 저장했습니다.</p>
-    {saved.transport!=='stdio'&&saved.oauth&&<McpOAuthControls server={saved} onNotice={onNotice}/>}
-    {login&&!loggedIn&&<p className="mcp-help">새 창에서 로그인을 마치면 이 화면이 15초 안에 바뀝니다. 그다음 연결 시험을 누르세요.</p>}
-    <div className="mcp-actions"><button type="button" disabled={finish.isPending} onClick={()=>finish.mutate(saved.id)}>{finish.isPending?'연결 시험 중…':'연결 시험'}</button></div>
-    {finish.error&&<p className="mcp-notice is-error" role="alert">{errorText(finish.error)}</p>}
-    {finish.data&&(finish.data.test.ok
-     ?<div className="mcp-test" role="status"><p>연결 성공 · {finish.data.test.server?finish.data.test.server.name+' '+finish.data.test.server.version+' · ':''}도구 {finish.data.test.tools.length}개 · 읽기 전용 {finish.data.test.tools.filter(tool=>tool.policy==='allow').length}개는 자동 허용, 나머지는 승인 필요</p></div>
-     :<p className="mcp-notice is-error" role="alert">연결 실패: {finish.data.test.error}</p>)}
-   </>}
+/** "+ 연결 추가하기": a menu button (Esc and a click outside close it, the arrow keys move). */
+function AddMenu({onPick}:{onPick:(dialog:McpDialog)=>void}){
+ const id=useId(),[open,setOpen]=useState(false),root=useRef<HTMLDivElement>(null),button=useRef<HTMLButtonElement>(null);
+ useEffect(()=>{
+  if(!open)return;
+  const outside=(event:PointerEvent)=>{if(!root.current?.contains(event.target as Node))setOpen(false);};
+  document.addEventListener('pointerdown',outside);
+  root.current?.querySelector<HTMLButtonElement>('[role=menuitem]')?.focus();
+  return()=>document.removeEventListener('pointerdown',outside);
+ },[open]);
+ const keydown=(event:KeyboardEvent<HTMLDivElement>)=>{
+  if(event.key==='Escape'){event.preventDefault();setOpen(false);button.current?.focus();return;}
+  if(event.key!=='ArrowDown'&&event.key!=='ArrowUp')return;
+  const items=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=menuitem]')],at=items.indexOf(document.activeElement as HTMLButtonElement);
+  event.preventDefault();items[(at+(event.key==='ArrowDown'?1:-1)+items.length)%items.length]?.focus();
+ };
+ return <div className="conn-add" ref={root}>
+  <button ref={button} type="button" aria-haspopup="menu" aria-expanded={open} aria-controls={id} onClick={()=>setOpen(value=>!value)}>+ 연결 추가하기</button>
+  {open&&<div className="conn-menu" role="menu" id={id} aria-label="연결 추가하기" onKeyDown={keydown}>
+   {customItems.map(item=><button key={item.key} type="button" role="menuitem" className="conn-menu-item" onClick={()=>{setOpen(false);onPick(item.dialog);}}>
+    <ConnectorIcon id={item.icon} size={28}/><span><strong>{item.title}</strong><small>{item.description}</small></span>
+   </button>)}
   </div>}
  </div>;
 }
 
-function ConnectorCard({definition,view,onOpen,open}:{definition:McpConnectorDefinition;view:McpConnectorView;onOpen:()=>void;open:boolean}){
- const titleId=useId();
- return <li className={'mcp-connector is-'+view.state+(open?' is-open':'')} aria-labelledby={titleId}>
-  <span className="mcp-connector-icon" aria-hidden="true">{definition.icon}</span>
-  <div className="mcp-connector-body">
-   <h4 id={titleId}>{definition.title}</h4>
-   <p>{definition.description}</p>
-   <span className={'mcp-connector-state is-'+view.state}>{mcpConnectorStateLabels[view.state]}</span>
-   {view.servers.length>0&&<ul className="mcp-connector-servers" aria-label="만든 서버">{view.servers.map(server=><li key={server.id}><code>{server.name}</code>{server.auth&&server.auth!=='logged-in'?' · '+mcpOAuthStateLabels[server.auth]:''}{!server.enabled?' · 꺼짐':''}</li>)}</ul>}
-  </div>
-  <button type="button" className={view.servers.length?'secondary':''} aria-expanded={open} onClick={onOpen}>{view.servers.length?'하나 더 연결':'연결'}</button>
+function ConnectorCard({icon,title,source,description,action,connected,state,onOpen}:{icon:ConnectorIconId;title:string;source:string;description:string;action:string;connected:boolean;state?:string|undefined;onOpen:()=>void}){
+ const id=useId();
+ return <li className="conn-card-item">
+  <button type="button" className={'conn-card'+(connected?' is-connected':'')} aria-label={title+' '+action} aria-describedby={id} onClick={onOpen}>
+   <ConnectorIcon id={icon} connected={connected}/>
+   <span className="conn-card-body">
+    <span className="conn-card-title"><strong>{title}</strong><small>{source}</small></span>
+    <span className="conn-card-description" id={id}>{description}{state&&<span className="conn-card-state"> · {state}</span>}</span>
+   </span>
+   <span className={'conn-card-action'+(connected?' is-manage':'')} aria-hidden="true">{action}</span>
+  </button>
  </li>;
 }
 
-export function McpConnectorsPanel({onNotice}:{onNotice:(text:string)=>void}){
- const connectors=useQuery(mcpConnectorsQuery);
- const [open,setOpen]=useState<string|null>(null);
- if(connectors.isPending)return <section className="mcp-connectors" aria-label="커넥터"><p role="status">커넥터 목록을 확인하는 중…</p></section>;
- if(connectors.error)return <section className="mcp-connectors" aria-label="커넥터"><p className="mcp-notice is-error" role="alert">커넥터 목록을 읽지 못했습니다. {errorText(connectors.error)}</p></section>;
- const items=connectors.data.items.flatMap(view=>{const definition=mcpConnectorById(view.id);return definition?[{definition,view}]:[];});
- const current=items.find(item=>item.definition.id===open);
- return <section className="mcp-connectors" aria-labelledby="mcp-connectors-heading">
-  <h3 id="mcp-connectors-heading">커넥터</h3>
-  <p className="mcp-help">자주 쓰는 서비스를 몇 번 눌러 연결합니다. 만든 서버는 아래 목록에 일반 MCP 서버로 나타납니다. 토큰·비밀번호는 AgentOS 비공개 저장소에만 저장되고 에이전트에게 보이지 않습니다.</p>
-  <ul className="mcp-connector-list">{items.map(({definition,view})=><ConnectorCard key={definition.id} definition={definition} view={view} open={open===definition.id} onOpen={()=>setOpen(value=>value===definition.id?null:definition.id)}/>)}</ul>
-  {current&&<ConnectorSetup key={current.definition.id} definition={current.definition} view={current.view} google={connectors.data.google} onClose={()=>setOpen(null)} onNotice={onNotice}/>}
-  <GoogleClientBox google={connectors.data.google}/>
+export function McpConnectorsPanel({manage,onNotice}:{manage:(open:(dialog:McpDialog)=>void)=>ReactNode;onNotice:(text:string)=>void}){
+ const base=useId();
+ const connectors=useQuery(mcpConnectorsQuery),servers=useQuery(mcpServersQuery);
+ const [tab,setTab]=useState<Tab>('browse'),[query,setQuery]=useState(''),[category,setCategory]=useState<Category|''>(''),[kind,setKind]=useState<ConnectionKind|''>('');
+ const [dialog,setDialog]=useState<McpDialog|null>(null);
+ const entries=useMemo(()=>connectors.data?connectorEntries(connectors.data):[],[connectors.data]);
+ const refs=useMemo(()=>new Map(entries.flatMap(entry=>entry.servers.map(ref=>[ref.server.id,{entry,ref}] as const))),[entries]);
+ const search=normal(query.trim());
+ // 연결됨: every configured server, the catalog's first in catalog order, then the rest by name.
+ const connected=useMemo(()=>(servers.data?.items??[]).map(server=>{const found=refs.get(server.id);const origin:ServerOrigin=serverOrigin(server,!!found);
+  return {server,found,origin,title:found?found.entry.definition.title:server.label||server.name,
+   // The service's rows say how they connect (원격 서버 · OAuth 로그인), not the tool behind it (owner: the card is Google Workspace, gog is only a type).
+   detail:found?(found.ref.variant?mcpConnectorKindLabels[found.ref.variant.kind]+' · '+mcpConnectorAuthLabels[found.ref.variant.auth]:found.ref.title):mcpTransportLabels[server.transport]+' · '+(server.transport==='stdio'?[server.command,...server.args].join(' '):server.url),
+   category:(found?found.entry.definition.category:'custom') as Category,kind:serverKind(server,found?.ref)};})
+  .sort((a,b)=>(a.found?entries.indexOf(a.found.entry):99)-(b.found?entries.indexOf(b.found.entry):99)||a.title.localeCompare(b.title,'ko')),[servers.data,refs,entries]);
+ // Two servers of one service are numbered (Google Workspace, Google Workspace 2), in list order.
+ const ordinal=new Map<string,number>(),seen=new Map<string,number>();
+ for(const row of connected){const n=(seen.get(row.title)??0)+1;seen.set(row.title,n);ordinal.set(row.server.id,n);}
+ const shownConnected=connected.filter(row=>(!search||normal(row.title+' '+row.detail+' '+row.server.name).includes(search))&&(!category||row.category===category)&&(!kind||row.kind===kind));
+ const open=(next:McpDialog)=>setDialog(next);
+ const tabs:{key:Tab;label:string}[]=[{key:'browse',label:'연결 찾아보기'},{key:'connected',label:'연결됨 ('+connected.length+')'},{key:'manage',label:'관리'}];
+ const tabKey=(event:KeyboardEvent<HTMLDivElement>)=>{
+  if(event.key!=='ArrowRight'&&event.key!=='ArrowLeft')return;
+  const at=tabs.findIndex(item=>item.key===tab),next=tabs[(at+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length]!;
+  event.preventDefault();setTab(next.key);document.getElementById(base+'-tab-'+next.key)?.focus();
+ };
+ const dialogEntry=dialog?.kind==='connector'?entries.find(entry=>entry.definition.id===dialog.entry):undefined;
+ const dialogServer=dialog?.kind==='server'?connected.find(row=>row.server.id===dialog.server):undefined;
+ const loading=connectors.isPending?<p role="status">커넥터 목록을 확인하는 중…</p>:connectors.error?<p className="mcp-notice is-error" role="alert">커넥터 목록을 읽지 못했습니다. {errorText(connectors.error)}</p>:null;
+
+ const browse=()=>{
+  const sections=categoryOrder.filter(item=>!category||item===category).map(item=>{
+   if(item==='custom'){
+    const cards=customItems.filter(card=>(!search||normal(card.title+' '+card.description).includes(search))&&(!kind||card.kinds.includes(kind)));
+    return {item,cards:cards.map(card=><ConnectorCard key={card.key} icon={card.icon} title={card.title} source="직접 추가" description={card.description} action="추가" connected={false} onOpen={()=>open(card.dialog)}/>)};
+   }
+   const cards=entries.filter(entry=>entry.definition.category===item&&entryMatches(entry,search)&&(!kind||entryKinds(entry).has(kind)));
+   return {item,cards:cards.map(entry=>{const used=entry.servers.length>0,state=entry.state;
+    return <ConnectorCard key={entry.definition.id} icon={entry.definition.id as ConnectorIconId} title={entry.definition.title} source={entry.types.every(type=>type.variant.kind==='builtin')?'AgentOS 내장':'AgentOS 제공'}
+     description={entry.definition.description} action={used?'관리':'연결'} connected={state==='connected'}
+     state={state==='needs-login'||state==='error'||state==='missing'?mcpConnectorStateLabels[state]:undefined} onOpen={()=>open({kind:'connector',entry:entry.definition.id})}/>;})};
+  }).filter(section=>section.cards.length);
+  return <>
+   {loading}
+   {!loading&&sections.length===0&&<p className="mcp-empty">찾는 연결이 없습니다. 검색어나 필터를 바꾸거나 “+ 연결 추가하기”로 직접 추가하세요.</p>}
+   {sections.map(section=><section key={section.item} className="conn-category" aria-labelledby={base+'-cat-'+section.item}>
+    <h3 id={base+'-cat-'+section.item}>{categoryLabels[section.item]}</h3>
+    <ul className="conn-cards">{section.cards}</ul>
+   </section>)}
+  </>;
+ };
+ const connectedList=()=>servers.isPending?<p role="status">MCP 서버 목록을 확인하는 중…</p>:servers.error?<p className="mcp-notice is-error" role="alert">MCP 서버 목록을 읽지 못했습니다. {errorText(servers.error)}</p>
+  :connected.length===0?<p className="mcp-empty">아직 연결된 서버가 없습니다. 찾아보기에서 서비스를 골라 연결하세요.</p>
+  :shownConnected.length===0?<p className="mcp-empty">조건에 맞는 연결이 없습니다.</p>
+  :<ul className="conn-rows" aria-label="연결된 서버">{shownConnected.map(row=>{const at=ordinal.get(row.server.id)??1,name=row.title+(at>1?' '+at:'');
+   return <li key={row.server.id} className="conn-row">
+    <ConnStateChip server={row.server}/>
+    <ConnectorIcon id={row.found?row.found.entry.definition.id as ConnectorIconId:row.origin==='imported'?'custom-import':row.server.transport==='stdio'?'custom-stdio':'custom-remote'} size={32}/>
+    <span className="conn-row-name"><strong>{name}</strong><small>{serverOriginLabels[row.origin]}</small></span>
+    <span className="conn-row-detail">{row.detail}{row.server.status.state==='error'&&row.server.status.detail&&<small className="conn-row-error">{row.server.status.detail}</small>}</span>
+    <span className="conn-row-meta"><span>{serverToolsText(row.server)}</span><small>{serverCheckedText(row.server)}</small></span>
+    <button type="button" className="secondary mac-small" aria-label={name+' 관리'} onClick={()=>open(row.found?{kind:'connector',entry:row.found.entry.definition.id,server:row.server.id}:{kind:'server',server:row.server.id})}>관리</button>
+   </li>;})}</ul>;
+
+ return <section className="mcp-connectors conn-panel" aria-label="연결">
+  <div className="conn-tabs" role="tablist" aria-label="연결 보기" onKeyDown={tabKey}>
+   {tabs.map(item=><button key={item.key} type="button" role="tab" id={base+'-tab-'+item.key} aria-selected={tab===item.key} aria-controls={base+'-panel'} tabIndex={tab===item.key?0:-1} className="conn-tab" onClick={()=>setTab(item.key)}>{item.label}</button>)}
+  </div>
+  {tab!=='manage'&&<div className="conn-toolbar">
+   <input type="search" className="conn-search" value={query} aria-label="연결 검색" placeholder="이름·설명 검색" autoComplete="off" onChange={event=>setQuery(event.target.value)}/>
+   <select value={category} aria-label="카테고리" onChange={event=>setCategory(event.target.value as Category|'')}><option value="">모든 카테고리</option>{categoryOrder.map(item=><option key={item} value={item}>{categoryLabels[item]}</option>)}</select>
+   <select value={kind} aria-label="연결 방식" onChange={event=>setKind(event.target.value as ConnectionKind|'')}><option value="">모든 연결 방식</option>{(Object.keys(connectionKindLabels) as ConnectionKind[]).map(item=><option key={item} value={item}>{connectionKindLabels[item]}</option>)}</select>
+   <AddMenu onPick={open}/>
+  </div>}
+  <div role="tabpanel" id={base+'-panel'} aria-labelledby={base+'-tab-'+tab} className="conn-tabpanel">
+   {tab==='browse'?browse():tab==='connected'?connectedList():manage(open)}
+  </div>
+  {dialog?.kind==='connector'&&dialogEntry&&connectors.data&&<ConnectorModal key={dialog.entry+(dialog.server??'')} entry={dialogEntry} google={connectors.data.google} initialServerId={dialog.server??null} onClose={()=>setDialog(null)}/>}
+  {dialog?.kind==='server'&&dialogServer&&<ServerModal key={dialog.server} server={dialogServer.server} origin={dialogServer.origin} onClose={()=>setDialog(null)}/>}
+  {dialog?.kind==='add'&&<AddServerModal transport={dialog.transport} onClose={text=>{setDialog(null);if(text)onNotice(text);}}/>}
+  {dialog?.kind==='import'&&<ImportModal onClose={text=>{setDialog(null);if(text)onNotice(text);}}/>}
  </section>;
 }

@@ -51,7 +51,7 @@ describe('MCP server configuration routes',()=>{
 
  it('are classified deny for agent credentials and refuse agents, delegated owners and anonymous callers',async()=>{
   const routes=agentRoutePolicies.filter(([,url])=>url.startsWith('/api/mcp-servers'));
-  expect(routes.map(([method,url])=>method+' '+url).sort()).toEqual(['DELETE /api/mcp-servers/:id','DELETE /api/mcp-servers/:id/oauth','GET /api/mcp-servers','GET /api/mcp-servers/imports','PATCH /api/mcp-servers/:id','POST /api/mcp-servers','POST /api/mcp-servers/:id/oauth/start','POST /api/mcp-servers/:id/test','POST /api/mcp-servers/imports','PUT /api/mcp-servers/:id']);
+  expect(routes.map(([method,url])=>method+' '+url).sort()).toEqual(['DELETE /api/mcp-servers/:id','DELETE /api/mcp-servers/:id/oauth','GET /api/mcp-servers','GET /api/mcp-servers/always-load','GET /api/mcp-servers/imports','PATCH /api/mcp-servers/:id','POST /api/mcp-servers','POST /api/mcp-servers/:id/oauth/start','POST /api/mcp-servers/:id/test','POST /api/mcp-servers/imports','PUT /api/mcp-servers/:id','PUT /api/mcp-servers/:id/always-load']);
   expect(routes.every(([,,policy])=>policy==='deny')).toBe(true);
   // Every route registered here is classified (Control refuses to start otherwise).
   const registered:string[]=[];
@@ -59,7 +59,7 @@ describe('MCP server configuration routes',()=>{
   registerMcpServerRoutes(probe,{service:service!,auth});await probe.ready();await probe.close();
   for(const route of registered){const [method,url]=route.split(' ');expect(agentRoutePolicy(method!,url!),route).toBe('deny');}
   const id='00000000-0000-4000-8000-0000000000aa';
-  const requests:['GET'|'POST'|'PUT'|'PATCH'|'DELETE',string,unknown?][]=[['GET','/api/mcp-servers'],['POST','/api/mcp-servers',stdio()],['PUT','/api/mcp-servers/'+id,stdio()],['PATCH','/api/mcp-servers/'+id,{enabled:false}],['DELETE','/api/mcp-servers/'+id],['POST','/api/mcp-servers/'+id+'/test']];
+  const requests:['GET'|'POST'|'PUT'|'PATCH'|'DELETE',string,unknown?][]=[['GET','/api/mcp-servers'],['GET','/api/mcp-servers/always-load'],['PUT','/api/mcp-servers/'+id+'/always-load',{alwaysLoad:true}],['POST','/api/mcp-servers',stdio()],['PUT','/api/mcp-servers/'+id,stdio()],['PATCH','/api/mcp-servers/'+id,{enabled:false}],['DELETE','/api/mcp-servers/'+id],['POST','/api/mcp-servers/'+id+'/test']];
   for(const [method,url,body] of requests){
    expect((await call(method,url,'agent',body)).statusCode,'agent '+method+' '+url).toBe(403);
    expect((await call(method,url,'delegated',body)).statusCode,'delegated '+method+' '+url).toBe(403);
@@ -151,7 +151,9 @@ describe('MCP runtime: lazy start, minimal environment, timeouts, process-tree s
    expect(connection.connected).toBe(false);
    const first=await service.runTools({runId:'r1',sessionId:'s1',role:'main'});
    expect(first.tools.map(tool=>tool.name)).toContain('mcp__fixture__echo');
-   expect(first.note).toContain('mcp__<server>__<tool>');
+   // Every tool waits behind tool_search; the prompt names the service only.
+   expect(first.note).toContain('Connected services (MCP; find their tools with tool_search): fixture.');
+   expect(first.deferred).toContain('mcp__fixture__echo');expect(first.direct).toEqual([]);
    const env=first.tools.find(tool=>tool.name==='mcp__fixture__environment')!;
    const out=await env.execute('t1',{},undefined) as {content:{text:string}[]};
    const seen=JSON.parse(out.content[0]!.text) as {names:string[];cwd:string};
@@ -291,10 +293,12 @@ describe('MCP tools in a native run',()=>{
   expect(done.state).toBe('succeeded');
   expect(done.finalText).toBe('결과: echo: 안녕');
   const first=model.requests[0]!;
-  expect(toolNamesOf(first)).toEqual(expect.arrayContaining(['mcp__fixture__echo','mcp__fixture__slow','exec']));
+  // The message names echo, so the run starts with it; the server's other tools wait behind tool_search.
+  expect(toolNamesOf(first)).toEqual(expect.arrayContaining(['mcp__fixture__echo','exec','tool_search']));
+  expect(toolNamesOf(first)).not.toContain('mcp__fixture__slow');
   const echo=((first.context as {tools:{name:string;parameters:unknown}[]}).tools).find(tool=>tool.name==='mcp__fixture__echo')!;
   expect(echo.parameters).toMatchObject({type:'object',properties:{text:{type:'string'}},required:['text']});
-  expect(systemPromptOf(first)).toContain('MCP tools: tools named mcp__<server>__<tool>');
+  expect(systemPromptOf(first)).toContain('Connected services (MCP; find their tools with tool_search): fixture.');
   expect(systemPromptOf(first)).toMatch(/MCP servers not available in this run.*down/);
   // Control's own route for it is owner-only through the installer too.
   expect((await routes.inject({method:'GET',url:'/api/mcp-servers',headers:{'x-who':'agent'}})).statusCode).toBe(403);

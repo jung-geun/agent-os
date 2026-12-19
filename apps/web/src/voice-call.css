@@ -1,43 +1,43 @@
 /* The composer's voice call (voice-call.tsx): the round button of an empty composer and the bar shown during a call. The voice menu is in the + menu (composer-plus-menu.css). */
 .chat-call{position:relative;display:grid;place-items:center;flex:none;width:32px;height:32px;min-width:32px;min-height:32px;margin:0;padding:0;box-sizing:border-box;border:0;border-radius:50%;background:#1d2733;color:#fff;cursor:pointer;transition:background .15s;touch-action:manipulation;user-select:none}
 .chat-call:hover:enabled{background:#000}
-.chat-call:disabled{background:#eceff2;color:#8b96a2;cursor:not-allowed}
+.chat-call:disabled{background:#eceff2;background:light-dark(#eceff2,#24272c);color:#8b96a2;color:light-dark(#8b96a2,#9a9fa4);cursor:not-allowed}
 .chat-call:focus-visible,.chat-call-bar button:focus-visible{outline:2px solid #1266dc;outline-offset:1px}
 @container app-window (max-width:519px){
  .chat-call{width:30px;height:30px;min-width:30px;min-height:30px}
 }
 
 /* During a call the composer box becomes one pill: state, level, the newest words, mute and end. */
-.chat-call-bar{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:7px 7px 7px 14px;box-sizing:border-box;border:1px solid #cfd8e3;border-radius:26px;background:#fff;color:#1d2733;box-shadow:0 1px 2px rgba(16,24,40,.04),0 4px 16px rgba(16,24,40,.06)}
+.chat-call-bar{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:7px 7px 7px 14px;box-sizing:border-box;border:1px solid #cfd8e3;border:1px solid light-dark(#cfd8e3,#383e45);border-radius:26px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#1d2733;color:light-dark(#1d2733,#ced4db);box-shadow:0 1px 2px rgba(16,24,40,.04),0 4px 16px rgba(16,24,40,.06)}
 .chat-call-state{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:13px;font-weight:600;white-space:nowrap}
-.chat-call-state i{width:8px;height:8px;border-radius:50%;background:#9aa5b1;flex:none}
+.chat-call-state i{width:8px;height:8px;border-radius:50%;background:#9aa5b1;background:light-dark(#9aa5b1,#232c36);flex:none}
 .chat-call-bar[data-state="listening"] .chat-call-state i,.chat-call-bar[data-state="hearing"] .chat-call-state i{background:#1f9d55}
 .chat-call-bar[data-state="thinking"] .chat-call-state i,.chat-call-bar[data-state="connecting"] .chat-call-state i{background:#d69e2e}
 .chat-call-bar[data-state="speaking"] .chat-call-state i{background:#2563eb}
 .chat-call-bar[data-state="working"] .chat-call-state i{background:#7c3aed}
 .chat-call-bar[data-muted] .chat-call-state i{background:#b42318}
 .chat-call-bar:not([data-state="listening"]) .chat-call-state i{animation:chat-call-pulse 1s ease-in-out infinite}
-.chat-call-agent{max-width:14em;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:#4a5664}
+.chat-call-agent{max-width:14em;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:#4a5664;color:light-dark(#4a5664,#b6bcc3)}
 @keyframes chat-call-pulse{50%{opacity:.35}}
-.chat-call-wave{display:inline-flex;align-items:center;gap:2px;flex:none;height:24px;color:#1f9d55}
+.chat-call-wave{display:inline-flex;align-items:center;gap:2px;flex:none;height:24px;color:#1f9d55;color:light-dark(#1f9d55,#53be78)}
 .chat-call-wave i{display:block;width:3px;min-height:3px;border-radius:2px;background:currentColor;transition:height .09s linear}
-.chat-call-wave[data-state="speaking"]{color:#2563eb}
+.chat-call-wave[data-state="speaking"]{color:#2563eb;color:light-dark(#2563eb,#87adf8)}
 .chat-call-wave[data-state="speaking"] i{animation:chat-call-bars .9s ease-in-out infinite}
 .chat-call-wave[data-state="speaking"] i:nth-child(3n){animation-delay:-.3s}
 .chat-call-wave[data-state="speaking"] i:nth-child(3n+1){animation-delay:-.6s}
-.chat-call-wave[data-state="thinking"],.chat-call-wave[data-state="working"],.chat-call-wave[data-state="connecting"]{color:#9aa5b1}
+.chat-call-wave[data-state="thinking"],.chat-call-wave[data-state="working"],.chat-call-wave[data-state="connecting"]{color:#9aa5b1;color:light-dark(#9aa5b1,#94989e)}
 @keyframes chat-call-bars{0%,100%{height:4px}50%{height:18px}}
 @media (prefers-reduced-motion:reduce){.chat-call-state i,.chat-call-wave i{animation:none!important;transition:none}}
-.chat-call-caption{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#4a5664;font-size:13px}
+.chat-call-caption{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#4a5664;color:light-dark(#4a5664,#b6bcc3);font-size:13px}
 .chat-call-bar button{display:grid;place-items:center;flex:none;width:32px;height:32px;min-width:32px;min-height:32px;margin:0;padding:0;box-sizing:border-box;border:0;border-radius:50%;cursor:pointer}
-.chat-call-mute{background:#f1f3f5;color:#1d2733}
-.chat-call-mute:hover{background:#e4e8ec}
-.chat-call-mute[aria-pressed="true"]{background:#fdecea;color:#b42318}
+.chat-call-mute{background:#f1f3f5;background:light-dark(#f1f3f5,#21252a);color:#1d2733;color:light-dark(#1d2733,#ced4db)}
+.chat-call-mute:hover{background:#e4e8ec;background:light-dark(#e4e8ec,#262c32)}
+.chat-call-mute[aria-pressed="true"]{background:#fdecea;background:light-dark(#fdecea,#351f1d);color:#b42318;color:light-dark(#b42318,#fc9383)}
 .chat-call-end{background:#d92d20;color:#fff}
 .chat-call-end:hover{background:#b42318}
-.chat-call-bar button.chat-call-talk{width:auto;padding:0 12px;border-radius:16px;background:#eef4fb;color:#1d4f8f;font-size:12.5px;font-weight:600;white-space:nowrap}
+.chat-call-bar button.chat-call-talk{width:auto;padding:0 12px;border-radius:16px;background:#eef4fb;background:light-dark(#eef4fb,#1c252f);color:#1d4f8f;color:light-dark(#1d4f8f,#93c0fe);font-size:12.5px;font-weight:600;white-space:nowrap}
 .chat-call-bar button.chat-call-talk[aria-pressed="true"]{background:#1d4ed8;color:#fff}
-.chat-call-note{margin:0 8px;color:#4a5664;font-size:12px}
+.chat-call-note{margin:0 8px;color:#4a5664;color:light-dark(#4a5664,#b6bcc3);font-size:12px}
 .chat-call-error{margin:0 8px}
 @container app-window (max-width:519px){
  .chat-call-bar{gap:6px;padding:5px 5px 5px 10px}

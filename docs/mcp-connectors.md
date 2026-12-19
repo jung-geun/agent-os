@@ -1,16 +1,46 @@
 # MCP 커넥터 카탈로그
 
-설정 › 도구·스킬 › **MCP 서버** 맨 위의 "커넥터"에서 자주 쓰는 서비스를 몇 번 눌러 MCP 서버로 연결합니다.
-커넥터가 만드는 것은 **일반 MCP 서버**입니다. 아래 서버 목록에 같이 나타나고, 편집·끄기·삭제·도구별 정책도 같은 화면에서 합니다
+설정 › 도구·스킬 › **MCP 서버**는 Notion의 "연결" 설정처럼 생겼습니다(2026-12-19 소유자 요청: "설정을 진행할때 팝업으로 … 연결되는 목록을 확인할 수 있게").
+커넥터가 만드는 것은 **일반 MCP 서버**입니다. 관리 탭의 서버 목록에 같이 나타나고, 편집·끄기·삭제·도구별 정책도 같습니다
 (어느 커넥터로 만들었는지는 Control 비공개 저장소 `mcp-connectors.json`에 서버 ID별로만 적어 둡니다).
 
-- 구현: `apps/control/src/mcp-connectors.ts`, 카탈로그 정의 `packages/contracts/src/mcp-connectors.ts`, 화면 `apps/web/src/mcp-connectors.tsx`
+- 구현: `apps/control/src/mcp-connectors.ts`, 카탈로그 정의 `packages/contracts/src/mcp-connectors.ts`
+- 화면: `apps/web/src/mcp-connectors.tsx`(탭·검색·필터·카드·연결됨 목록·"+ 연결 추가하기"), `mcp-connector-modal.tsx`(팝업들),
+  `mcp-connector-meta.ts`(카드 묶기·할 수 있는 것·상태), `mcp-connector-icons.tsx`(단순 SVG 아이콘), `mcp-server-parts.tsx`(서버 폼·관리),
+  `ui-modal.tsx`(일반 모달: 앱 창 안 가운데, 좁은 창·휴대폰은 전체 화면 시트, Esc·×·배경 클릭, 포커스 가둠, 입력 중 닫기 확인), `connections.css`
 - Google OAuth 미리 등록 클라이언트: `apps/control/src/mcp-oauth.ts`(`setPreset`)
-- 테스트: `tests/integration/mcp-connectors.test.ts`, `tests/integration/mcp-servers-browser.test.ts`(gog 연결 흐름), UI 감사 `tools-skills-mcp-connector-*`
+- 테스트: `tests/integration/mcp-connectors.test.ts`, `mcp-servers-browser.test.ts`(실제 경로로 Google Workspace(gog) 연결 흐름),
+  `mcp-connections-browser.test.ts`(가짜 API로 탭·검색·필터·모달·단계·연결됨·추가 메뉴), UI 감사 `tools-skills-mcp-*`
+
+## 화면
+
+- **탭** "연결 찾아보기 | 연결됨 (N) | 관리", 검색(이름·설명·연결 방식), 필터(카테고리: 생산성·클라우드·인프라·스마트홈·직접 추가 /
+  연결 방식: OAuth 로그인·토큰·로컬 명령·내장), 오른쪽 **+ 연결 추가하기**(원격 MCP 서버(URL) · 로컬 명령(stdio) · 설정 파일에서 가져오기).
+- **찾아보기**: 카테고리별 2열 카드(아이콘, 이름 + 출처, 한 줄 설명, "연결"/"관리"). 연결된 서비스는 아이콘에 초록 체크.
+- **카드 → 팝업**: 왼쪽 = 서비스, "N개 유형 중 M개 연결됨", **연결 방식(유형) 목록**(카탈로그 variant). 오른쪽 = 서버가 없는 유형은 개요
+  (설명, 할 수 있는 것, 준비물 상태) → "연결"이 아래 단계를 팝업 안에서 진행. 서버가 있는 유형은 연결 상태·도구와 정책·로그인/로그아웃·
+  연결 시험·편집·연결 끊기(확인 한 번 더).
+- **연결됨**: 모든 서버(카탈로그로 만든 것, 직접 추가, 가져옴) 한 줄씩: 상태(연결됨/로그인 필요/오류/꺼짐/시험 전), 아이콘, 서비스 이름 + 출처,
+  연결 방식, 도구 수, 마지막 연결 시험, "관리"(같은 팝업). 같은 서비스의 서버가 둘 이상이면 "Google Workspace 2"처럼 번호.
+  가져온 서버는 라벨("Claude Code · …"/"Codex · …", `importOne`)로 알아봅니다. 서버 API는 바꾸지 않았습니다.
+- **관리**: 승인 대기, 프로젝트 `.mcp.json`, 서버 카드(편집·연결 테스트·켜기/끄기·도구별 정책), 다른 도구에서 가져오기, Google OAuth 클라이언트.
+
+### 이름 (소유자 2026-12-19: "notion을 ntn으로 한다고 ntn이라는 명칭으로 부르지 않는 것처럼")
+
+카드·연결됨 목록·팝업 제목은 **서비스 이름**만 씁니다. 그 서비스에 닿는 도구는 연결 방식(유형) 이름에만 나옵니다.
+
+| 카탈로그 id (바꾸지 않음) | 보이는 이름 | 연결 방식 |
+|---|---|---|
+| `gog` | Google Workspace | gog CLI — 이 Mac에 로그인한 계정 · Google 캘린더 · 공식 원격 서버 (Google) |
+| `google-calendar` | (카드 없음, `partOf: 'gog'`) | Google Workspace 팝업의 유형. 예전 "gog로 (간단)"은 `hidden` — 그것으로 만든 서버가 있을 때만 보임 |
+| `afterglow` | OpenStack | Afterglow MCP — OAuth 로그인 · Afterglow MCP — 개인 액세스 토큰 |
+
+저장된 서버 이름(`gog`, `notion`, `afterglow`, `apple-home`)과 도구 이름(`mcp__gog__…`)은 그대로입니다. 새로 만드는 서버의 라벨은
+"<서비스> · <유형>"(예: "Google Workspace · gog CLI — 이 Mac에 로그인한 계정")이고, 이미 있는 서버의 라벨은 저장된 그대로입니다.
 
 ## 연결 단계
 
-1. **방식 고르기** — 커넥터마다 연결 방식이 하나 이상 있습니다(권장 표시).
+1. **방식 고르기** — 팝업 왼쪽 유형 목록에서 고릅니다(권장 표시). 아래 단계는 모두 팝업 안에서 진행합니다.
 2. **입력·필요 조건 확인** — 서버 이름과 필요한 값(계정, 주소, 토큰)을 넣고 "필요 조건 확인". Control이 명령 존재·버전(gog, gcloud, npx),
    gog 계정 목록(`gog auth list`), Google OAuth 클라이언트, 서버 주소 응답을 확인하고 모자란 것과 할 일을 보여 줍니다.
    gog는 `gog mcp … --list-tools`로 노출될 도구를 미리 보여 줍니다.
@@ -25,14 +55,14 @@
 |---|---|---|---|---|
 | Notion | 공식 원격 서버 (권장) | `https://mcp.notion.com/mcp` (Streamable HTTP) | OAuth(동적 클라이언트 등록) | Notion 계정. 로그인 창에서 워크스페이스·페이지 선택 |
 | | 통합 토큰 | `npx -y @notionhq/notion-mcp-server` (AgentOS에 들어 있는 Node의 npx) | 환경 변수 `NOTION_TOKEN` | Notion 내부 통합 토큰, 쓸 페이지에 통합 연결 |
-| gog (Google Workspace) | 로컬 | `gog mcp --account <계정> --no-input --wrap-untrusted --allow-tool=<서비스> …` | gog에 로그인한 계정 | gog 설치, `gog auth add <이메일>` |
-| Google 캘린더 | gog로 (권장) | gog 서버에서 `--allow-tool=calendar`, 읽기 전용 | gog 계정 | 위와 같음. 도구는 일정 읽기(`calendar_events`) |
+| Google Workspace | gog CLI (권장) | `gog mcp --account <계정> --no-input --wrap-untrusted --allow-tool=<서비스> …` | gog에 로그인한 계정 | gog 설치, `gog auth add <이메일>` |
+| Google Workspace › Google 캘린더 | gog로 (숨김, 예전 서버만) | gog 서버에서 `--allow-tool=calendar`, 읽기 전용 | gog 계정 | 위와 같음. 도구는 일정 읽기(`calendar_events`) |
 | | Google 공식 원격 | `https://calendarmcp.googleapis.com/mcp/v1` | Google OAuth (`calendar.readonly`, 쓰기 허용 시 `calendar`) | Google OAuth 클라이언트, Calendar API 사용 설정 |
 | Google Cloud | gcloud MCP (권장) | `npx -y @google-cloud/gcloud-mcp` | 이 컴퓨터의 gcloud 로그인 | Google Cloud CLI 설치 + `gcloud auth login` |
 | | BigQuery (원격) | `https://bigquery.googleapis.com/mcp` | Google OAuth (`bigquery`) | Google OAuth 클라이언트, BigQuery API |
 | | Compute Engine (원격) | `https://compute.googleapis.com/mcp` | Google OAuth (`compute`) | Google OAuth 클라이언트, Compute Engine API |
 | Google Home | 공식 원격 | `https://home.googleapis.com/mcp` | Google OAuth (`home.platform.v2`) | Google OAuth 클라이언트, Home API. Google Home Developers 조기 접근이 필요할 수 있음 |
-| OpenStack (Afterglow) | OAuth (권장) | `<Afterglow 주소>/api/v1/mcp` | OAuth(동적 등록 시도) | Afterglow에서 MCP 서비스 켜기(`service_mcp_enabled`) |
+| OpenStack | Afterglow MCP — OAuth (권장) | `<Afterglow 주소>/api/v1/mcp` | OAuth(동적 등록 시도) | Afterglow에서 MCP 서비스 켜기(`service_mcp_enabled`) |
 | | 개인 액세스 토큰 | 같은 주소 | 헤더 `Authorization: Bearer <토큰>` | Afterglow에서 만든 개인 액세스 토큰 |
 | Apple Home | AgentOS 내장 (macOS만) | `apps/control/src/mcp-builtin/apple-home.ts`(stdio, AgentOS의 Node) | 없음 | 홈 동작을 단축어로 만들어 두기 |
 
@@ -57,7 +87,7 @@ Google 캘린더(공식)·BigQuery·Compute Engine·Google Home 서버가 같이
 2. **승인된 리디렉션 URI**: 화면에 보이는 주소(복사 버튼) — `<AgentOS를 여는 주소>/api/mcp/oauth/callback`. 여러 주소로 연다면 각각 넣습니다.
 3. 같은 프로젝트에서 쓸 API를 사용 설정합니다: Google Calendar API, BigQuery API, Compute Engine API, Home API(해당하는 것만).
    OAuth 동의 화면이 "테스트" 상태면 본인 계정을 테스트 사용자로 추가합니다.
-4. MCP 서버 › 커넥터 › **Google OAuth 클라이언트**에 클라이언트 ID와 보안 비밀번호를 넣습니다.
+4. MCP 서버 › **관리** 탭 › **Google OAuth 클라이언트**(또는 Google 원격 유형의 연결 단계 안)에 클라이언트 ID와 보안 비밀번호를 넣습니다.
 
 동작: Google 서버의 로그인은 이 클라이언트를 MCP SDK의 `clientInformation`(미리 등록된 클라이언트)으로 주고 PKCE + `access_type=offline`,
 `prompt=consent`로 갱신 토큰을 받습니다. 토큰 교환은 `client_secret_basic`. 다른 OAuth 서버(Notion, Afterglow 등)는 예전처럼 동적 등록을 씁니다.
