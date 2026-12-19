@@ -16,7 +16,7 @@ import type {NativeChannelGateway} from './native-channel.ts';
 import {requestHeaders} from './settings.ts';
 import {sniffImage,type IncomingAttachment} from './native-attachments.ts';
 import type {TelegramApprovalBridge,TelegramMcpApprovals} from './telegram-mcp-approvals.ts';
-import {askText,automatedSender,ChatCore,ChatLane,ChatSightings,managerProblem,readLimited,redactor,StateReactions,telegramHtml,type ChatTarget,type ChatTransport,type PendingChatAsk,type ReactionState} from './channel-common.ts';
+import {askText,automatedSender,ChatCore,ChatLane,ChatSightings,type ChatTarget,type ChatTransport,connectionStateLabels,managerProblem,savedManagers,type PendingChatAsk,type ReactionState,readLimited,redactor,SerialQueue,settingsProblem,StateReactions,telegramHtml} from './channel-common.ts';
 import {clip,oneLine} from './discord-live.ts';
 import {pairedMessage,pairingFullMessage,pairingMessage,type ChannelPairing} from './channel-pairing.ts';
 import {ChatFailures,readChatHistorySettings,retryLabel,retryStamp} from './chat-retry.ts';
@@ -88,7 +88,7 @@ export class TelegramChannelService implements ChatTransport {
  #error:string|null=null;
  #warning:string|null=null;
  #connection:Connection|undefined;
- #serial:Promise<unknown>=Promise.resolve();
+ readonly #serial=new SerialQueue();
  #loaded=false;
  #closed=false;
  #recent=new Set<string>();
@@ -148,14 +148,14 @@ export class TelegramChannelService implements ChatTransport {
  isManager(userId:string){return this.#config.allowedUserIds.includes(userId)&&this.#managers.includes(userId);}
  check(input:unknown):string|null{
   const parsed=NativeTelegramUpdate.safeParse(input);
-  if(!parsed.success)return 'Telegram 연결 설정을 확인하세요: '+parsed.error.issues.slice(0,3).map(issue=>(issue.path.join('.')||'값')+' '+issue.message).join('; ');
+  if(!parsed.success)return settingsProblem('Telegram',parsed.error);
   if(parsed.data.enabled&&!(parsed.data.clearToken?undefined:parsed.data.token??this.#token))return 'Telegram 연결을 켜려면 봇 토큰이 필요합니다.';
   return managerProblem(parsed.data.allowedUserIds,parsed.data.managerUserIds??this.#managers.filter(id=>parsed.data.allowedUserIds.includes(id)));
  }
  idle(timeoutMs=30_000){return this.core.idle(timeoutMs);}
 
  update(input:unknown):Promise<z.infer<typeof NativeTelegramStatus>>{
-  const operation=this.#serial.then(async()=>{
+  return this.#serial.run(async()=>{
    const parsed=NativeTelegramUpdate.safeParse(input);
    if(!parsed.success)throw new AppError('invalid_input','Telegram 연결 설정을 확인하세요: '+parsed.error.issues.slice(0,2).map(issue=>issue.message).join('; '),422);
    // A stopped service (another generation leads, or Control is closing) saves the settings without connecting; start() reads them.
@@ -179,13 +179,11 @@ export class TelegramChannelService implements ChatTransport {
    this.#restart();
    return this.status();
   });
-  this.#serial=operation.catch(()=>{});
-  return operation;
  }
 
  /** Pairing: adds an allowed user without reconnecting (at most 20). */
  allowUser(userId:string):Promise<void>{
-  const operation=this.#serial.then(async()=>{
+  return this.#serial.run(async()=>{
    await this.#load();
    if(this.#config.allowedUserIds.includes(userId))return;
    if(this.#config.allowedUserIds.length>=20)throw new AppError('invalid_input','Telegram 허용 사용자는 20명까지입니다. 설정에서 한 명을 뺀 뒤 승인하세요.',422);
@@ -193,8 +191,6 @@ export class TelegramChannelService implements ChatTransport {
    await this.store.set(configFile,JSON.stringify(config));
    this.#config=config;
   });
-  this.#serial=operation.catch(()=>{});
-  return operation;
  }
 
  /** Group titles from Telegram for groups added without one (best effort while connected; a group the bot is not in keeps none). */
@@ -213,7 +209,7 @@ export class TelegramChannelService implements ChatTransport {
  async test(input:unknown):Promise<NativeChatTest>{
   const parsed=NativeTelegramTestRequest.safeParse(input??{});
   if(!parsed.success)return {ok:false,detail:'토큰 형식이 올바르지 않습니다 (123456:ABC… 형식).'};
-  await this.#serial;
+  await this.#serial.idle();
   try{await this.#load();}catch{/* the saved token stays unknown */}
   const token=parsed.data.token??this.#token;
   if(!token)return {ok:false,detail:'봇 토큰이 없습니다. BotFather에서 받은 토큰을 넣으세요.'};
@@ -224,7 +220,7 @@ export class TelegramChannelService implements ChatTransport {
    const notes=['@'+me.username+' 봇을 확인했습니다.'];
    if(hook.success&&hook.data.url)notes.push('⚠️ 이 봇에 웹훅이 설정되어 있어 getUpdates를 쓸 수 없습니다. BotFather나 deleteWebhook으로 웹훅을 지우세요.');
    if(me.can_read_all_group_messages===false)notes.push('그룹에서는 프라이버시 모드가 켜져 있어 봇을 멘션하거나 답장한 메시지와 명령만 받습니다(이 연결은 그래도 동작합니다).');
-   if(this.#connection&&this.#connection.token===token)notes.push('지금 상태: '+({off:'꺼짐',connecting:'연결 중',ready:'연결됨',error:'오류'} as const)[this.#state]+(this.#error?' — '+this.#error:''));
+   if(this.#connection&&this.#connection.token===token)notes.push('지금 상태: '+connectionStateLabels[this.#state]+(this.#error?' — '+this.#error:''));
    return {ok:!(hook.success&&hook.data.url),detail:notes.join('\n')};
   }catch(error){
    return {ok:false,detail:error instanceof TelegramError&&error.code===401?'Telegram 봇 토큰이 올바르지 않습니다.':'Telegram에 연결하지 못했습니다: '+connection.redact(error instanceof Error?error.message:String(error)).slice(0,300)};
@@ -246,14 +242,12 @@ export class TelegramChannelService implements ChatTransport {
    const target=this.#targetOf(item.externalRef);
    if(target)void this.#whenReady().then(ready=>ready?this.core.outside(target,item):undefined).catch(()=>{if(!this.#closed)this.#report('웹에서 보낸 메시지를 Telegram에 표시하지 못했습니다.');});
   });
-  const operation=this.#serial.then(async()=>{
+  return this.#serial.run(async()=>{
    if(this.#closed||this.#connection)return;
    try{await this.#load();}catch{this.#fail('Telegram 연결 설정을 읽지 못했습니다.');return;}
    if(this.#config.enabled&&!this.#token){this.#fail('Telegram 봇 토큰이 설정되지 않았습니다.');return;}
    this.#restart();
   });
-  this.#serial=operation.catch(()=>{});
-  return operation;
  }
  async close(){
   this.#closed=true;
@@ -262,7 +256,7 @@ export class TelegramChannelService implements ChatTransport {
   this.#unpaired?.();this.#unpaired=undefined;
   this.#stop();
   this.#state='off';
-  await this.#serial;
+  await this.#serial.idle();
   await Promise.all([this.sightings.flush(),this.failures.flush(),this.received.flush()]);
  }
  async #whenReady(){for(let waited=0;waited<120_000&&!this.#closed&&this.#state!=='ready';waited+=1_000)await delay(1_000,undefined,{ref:false});return this.#state==='ready'&&!this.#closed;}
@@ -272,7 +266,7 @@ export class TelegramChannelService implements ChatTransport {
   const [config,token]=await Promise.all([this.store.get(configFile),this.store.get(tokenFile)]);
   if(config!==undefined)this.#config=Config.parse(JSON.parse(config));
   this.#token=token?.trim()||undefined;
-  const managers=z.array(z.string()).max(20).catch([]).parse(await this.store.get(managersFile).then(text=>text===undefined?[]:JSON.parse(text) as unknown,()=>[]));
+  const managers=await savedManagers(this.store,managersFile);
   this.#managers=managers.filter(id=>this.#config.allowedUserIds.includes(id));
   await this.sightings.load();
   this.#loaded=true;

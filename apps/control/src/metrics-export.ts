@@ -180,6 +180,8 @@ export async function collectFamilies(sources:MetricsSources,version:string,now:
   if(breakdown)families.push({name:'agentos_memory_breakdown_bytes',help:'Host memory by kind (Darwin: wired and compressed overlap used; cached overlaps available).',type:'gauge',samples:(['wired','compressed','cached','free'] as const).map(kind=>({labels:{kind},value:breakdown[(kind+'Bytes') as 'wiredBytes']}))});
   sys('agentos_memory_pressure_level','Host memory pressure: 0 normal, 1 warning, 2 critical.',host.memoryPressure?{normal:0,warning:1,critical:2}[host.memoryPressure]:null);
   sys('agentos_disk_used_ratio','Share (0..1) of the disk holding the AgentOS home that is used.',host.disk&&host.disk.totalBytes>0?1-host.disk.availableBytes/host.disk.totalBytes:null);
+  // macOS "important" availability: free space plus what APFS can reclaim (purgeable), the menu bar's 디스크 사용 추정.
+  sys('agentos_disk_available_important_bytes','Space available on the disk holding the AgentOS home including what the OS can reclaim (macOS purgeable).',host.disk?.availableImportantBytes);
   sys('agentos_network_receive_bytes_per_second','Host network receive rate.',host.network?.receivedBytesPerSecond);
   sys('agentos_network_transmit_bytes_per_second','Host network send rate.',host.network?.sentBytesPerSecond);
   sys('agentos_gpu_usage_ratio','Host GPU usage (0..1).',host.gpu?host.gpu.usagePercent/100:null);

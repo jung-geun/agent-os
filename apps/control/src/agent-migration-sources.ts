@@ -1,11 +1,12 @@
 import {constants} from 'node:fs';
 import {copyFile,lstat,mkdtemp,open,readdir,realpath,rm,stat} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
-import {basename,isAbsolute,join,relative,resolve,sep} from 'node:path';
+import {basename,join,resolve} from 'node:path';
 import JSON5 from 'json5';
 import {parse as parseYaml} from 'yaml';
 import type {MigrationCategory,MigrationSource} from '@agent-os/contracts/agent-migration';
 import {expandCron,parseCron,validTimezone,type AutomationInput} from '@agent-os/contracts/automation';
+import {pathInside as inside} from './path-inside.ts';
 
 /*
  * Readers of an OpenClaw (~/.openclaw) and a Hermes Agent (~/.hermes) installation for the settings migration (agent-migration.ts).
@@ -60,7 +61,6 @@ const maxConfigBytes=4*1024*1024,maxDocBytes=256*1024,maxDocs=200;
 const record=(value:unknown):Row|undefined=>value&&typeof value==='object'&&!Array.isArray(value)?value as Row:undefined;
 const list=(value:unknown):unknown[]=>Array.isArray(value)?value:[];
 const text=(value:unknown):string|undefined=>typeof value==='string'&&value.trim()?value.trim():undefined;
-const inside=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
 const unique=<T>(values:T[])=>[...new Set(values)];
 const message=(error:unknown)=>(error instanceof Error?error.message:String(error)).replace(/\s+/g,' ').slice(0,200);
 

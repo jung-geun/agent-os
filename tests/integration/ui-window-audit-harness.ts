@@ -10,6 +10,9 @@ import {WebDesktopContext,WebWindowContext,type WebAppId,type WebDesktopAPI,type
 import {SystemMetricsProvider} from '../../apps/web/src/system-metrics-query.tsx';
 import {SystemMemoryProvider} from '../../apps/web/src/system-memory-query.tsx';
 import {applicationForPath} from '../../apps/web/src/web-desktop-apps.ts';
+import {MenubarStatusItems,MenubarStatusPopover,MenubarStatusProvider} from '../../apps/web/src/menubar.tsx';
+import {DesktopResourceWidget} from '../../apps/web/src/desktop-resource-widget.tsx';
+import {compactDesktopQuery} from '../../apps/web/src/menubar-state.ts';
 import '../../apps/web/src/style.css';
 import '../../apps/web/src/layout.css';
 import '../../apps/web/src/desktop.css';
@@ -26,6 +29,18 @@ const frame:WebWindowAPI={id:'audit-window',app,active:true,acceptingInput:true,
 document.documentElement.lang='ko';
 document.body.style.margin='0';
 
+/**
+ * /__status/bar and /__status/widget: not an app window but the desktop's status surfaces (menubar.tsx, desktop-resource-widget.tsx)
+ * inside the frame, so the audit measures the menu bar items with their popover (opened by the window's prepare step) and the
+ * 시스템 리소스 widget with the same checks, reading the same shared metrics as on the desktop.
+ */
+function StatusSurfaces(){
+ return h(MenubarStatusProvider,{health:{ready:true},healthError:false,openApp:()=>undefined,mobile,children:h('div',{className:'desktop-status-audit'},
+  h('header',{className:'desktop-topbar'},h(MenubarStatusItems)),
+  // The widget's layer as web-desktop.tsx picks it: the band on a compact screen, the corner card otherwise.
+  h('main',{className:'desktop-workarea','data-widget-layer':matchMedia(compactDesktopQuery).matches?'band':'desktop',style:{position:'relative',minHeight:'760px'}},path==='/__status/widget'?h(DesktopResourceWidget,{openDetails:()=>undefined}):null),
+  h(MenubarStatusPopover))});
+}
 function Window(){
  return h('div',{className:'web-desktop app-shell','data-theme':'harbor','data-input-mode':'pointer','data-shell':mobile?'mobile':'desktop',style:{display:'block',height:'auto',minHeight:'100vh',padding:'0'}},
   h('div',{className:'desktop-stage','data-shared-canvas':'true',style:{position:'relative',width:'100%',height:'100vh'}},
@@ -33,7 +48,7 @@ function Window(){
     style:{'--window-x':'0px','--window-y':'0px','--window-w':width+'px','--window-h':height+'px','--window-z':1} as Record<string,string|number>},
     mobile?null:h('header',{className:'desktop-window-titlebar'},h('div',{className:'desktop-window-title'},h('span',{id:'audit-title'},app))),
     h('div',{className:'desktop-window-content',id:'audit-content'},
-     h(MemoryRouter,{initialEntries:[path]},h(AppRoutes))))));
+     path.startsWith('/__status/')?h(StatusSurfaces):h(MemoryRouter,{initialEntries:[path]},h(AppRoutes))))));
 }
 createRoot(document.getElementById('root')!).render(h(StrictMode,null,h(QueryClientProvider,{client},
  h(WebDesktopContext.Provider,{value:desktop},h(WebWindowContext.Provider,{value:frame},

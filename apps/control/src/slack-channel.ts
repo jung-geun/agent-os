@@ -10,7 +10,7 @@ import {NativeSlackChannel,NativeSlackStatus,NativeSlackTestRequest,NativeSlackU
 import type {PrivateStore} from './config.ts';
 import type {NativeChannelGateway} from './native-channel.ts';
 import {sniffImage,type IncomingAttachment} from './native-attachments.ts';
-import {askText,automatedSender,ChatCore,ChatLane,ChatSightings,chunkMarkdown,managerProblem,readLimited,redactor,slackMrkdwn,StateReactions,type AskAction,type ChatTarget,type ChatTransport,type PendingChatAsk,type ReactionState} from './channel-common.ts';
+import {type AskAction,askText,automatedSender,ChatCore,ChatLane,ChatSightings,type ChatTarget,type ChatTransport,chunkMarkdown,connectionStateLabels,managerProblem,savedManagers,type PendingChatAsk,type ReactionState,readLimited,redactor,SerialQueue,settingsProblem,slackMrkdwn,StateReactions} from './channel-common.ts';
 import {pairedMessage,pairingFullMessage,pairingMessage,type ChannelPairing} from './channel-pairing.ts';
 import {clip,oneLine} from './discord-live.ts';
 import {ChatCatchUpLog,ChatFailures,readChatHistorySettings,retryLabel,retryStamp} from './chat-retry.ts';
@@ -123,7 +123,7 @@ export class SlackChannelService implements ChatTransport {
  #warning:string|null=null;
  #connection:Connection|undefined;
  #socket:WebSocket|undefined;
- #serial:Promise<unknown>=Promise.resolve();
+ readonly #serial=new SerialQueue();
  #loaded=false;
  #closed=false;
  #recent=new Set<string>();
@@ -196,7 +196,7 @@ export class SlackChannelService implements ChatTransport {
  isManager(userId:string){return this.#config.allowedUserIds.includes(userId)&&this.#managers.includes(userId);}
  check(input:unknown):string|null{
   const parsed=NativeSlackUpdate.safeParse(input);
-  if(!parsed.success)return 'Slack 연결 설정을 확인하세요: '+parsed.error.issues.slice(0,3).map(issue=>(issue.path.join('.')||'값')+' '+issue.message).join('; ');
+  if(!parsed.success)return settingsProblem('Slack',parsed.error);
   const {botToken,appToken}=this.#nextTokens(parsed.data);
   if(parsed.data.enabled&&(!botToken||!appToken))return 'Slack 연결을 켜려면 봇 토큰(xoxb-)과 앱 토큰(xapp-)이 모두 필요합니다.';
   return managerProblem(parsed.data.allowedUserIds,parsed.data.managerUserIds??this.#managers.filter(id=>parsed.data.allowedUserIds.includes(id)));
@@ -207,7 +207,7 @@ export class SlackChannelService implements ChatTransport {
  }
 
  update(input:unknown):Promise<NativeSlackStatus>{
-  const operation=this.#serial.then(async()=>{
+  return this.#serial.run(async()=>{
    const parsed=NativeSlackUpdate.safeParse(input);
    if(!parsed.success)throw new AppError('invalid_input','Slack 연결 설정을 확인하세요: '+parsed.error.issues.slice(0,2).map(issue=>issue.message).join('; '),422);
    // A stopped service (another generation leads, or Control is closing) saves the settings without connecting; start() reads them.
@@ -233,13 +233,11 @@ export class SlackChannelService implements ChatTransport {
    if(reconnect)this.#restart();
    return this.status();
   });
-  this.#serial=operation.catch(()=>{});
-  return operation;
  }
 
  /** Pairing: adds an allowed user without reconnecting (at most 20). */
  allowUser(userId:string):Promise<void>{
-  const operation=this.#serial.then(async()=>{
+  return this.#serial.run(async()=>{
    if(!SlackUserId.safeParse(userId).success)throw new AppError('invalid_input','Slack 사용자 ID가 아닙니다.',422);
    await this.#load();
    if(this.#config.allowedUserIds.includes(userId))return;
@@ -248,15 +246,13 @@ export class SlackChannelService implements ChatTransport {
    await this.store.set(configFile,JSON.stringify(config));
    this.#config=config;
   });
-  this.#serial=operation.catch(()=>{});
-  return operation;
  }
 
  /** "연결 테스트": the bot token with auth.test (and its scopes), the app token with apps.connections.open; nothing is saved. */
  async test(input:unknown):Promise<NativeChatTest>{
   const parsed=NativeSlackTestRequest.safeParse(input??{});
   if(!parsed.success)return {ok:false,detail:'토큰 형식이 올바르지 않습니다 (봇 토큰 xoxb-…, 앱 토큰 xapp-…).'};
-  await this.#serial;
+  await this.#serial.idle();
   try{await this.#load();}catch{/* the saved tokens stay unknown */}
   const botToken=parsed.data.botToken??this.#botToken,appToken=parsed.data.appToken??this.#appToken;
   if(!botToken||!appToken)return {ok:false,detail:'봇 토큰(xoxb-)과 앱 토큰(xapp-)이 모두 필요합니다. Slack 앱 설정의 OAuth & Permissions와 Basic Information → App-Level Tokens에서 받으세요.'};
@@ -278,7 +274,7 @@ export class SlackChannelService implements ChatTransport {
    ok=false;
    notes.push(error instanceof SlackError?'⚠️ 앱 토큰으로 Socket Mode에 연결할 수 없습니다 ('+error.code+'). Socket Mode를 켜고 connections:write 권한의 앱 토큰(xapp-)을 넣으세요.':'⚠️ Socket Mode 주소를 받지 못했습니다: '+connection.redact(error instanceof Error?error.message:String(error)).slice(0,200));
   }finally{connection.controller.abort();}
-  if(this.#connection&&this.#connection.botToken===botToken)notes.push('지금 상태: '+({off:'꺼짐',connecting:'연결 중',ready:'연결됨',error:'오류'} as const)[this.#state]+(this.#error?' — '+this.#error:''));
+  if(this.#connection&&this.#connection.botToken===botToken)notes.push('지금 상태: '+connectionStateLabels[this.#state]+(this.#error?' — '+this.#error:''));
   return {ok,detail:notes.join('\n')};
  }
 
@@ -297,14 +293,12 @@ export class SlackChannelService implements ChatTransport {
    const target=this.#targetOf(item.externalRef);
    if(target)void this.#whenReady().then(ready=>ready?this.core.outside(target,item):undefined).catch(()=>{if(!this.#closed)this.#report('웹에서 보낸 메시지를 Slack에 표시하지 못했습니다.');});
   });
-  const operation=this.#serial.then(async()=>{
+  return this.#serial.run(async()=>{
    if(this.#closed||this.#connection)return;
    try{await this.#load();}catch{this.#fail('Slack 연결 설정을 읽지 못했습니다.');return;}
    if(this.#config.enabled&&(!this.#botToken||!this.#appToken)){this.#fail('Slack 토큰이 설정되지 않았습니다.');return;}
    this.#restart();
   });
-  this.#serial=operation.catch(()=>{});
-  return operation;
  }
  async close(){
   this.#closed=true;
@@ -313,7 +307,7 @@ export class SlackChannelService implements ChatTransport {
   this.#unpaired?.();this.#unpaired=undefined;
   this.#stop();
   this.#state='off';
-  await this.#serial;
+  await this.#serial.idle();
   await Promise.all([this.sightings.flush(),this.failures.flush(),this.#seen.flush()]);
  }
  async #whenReady(){for(let waited=0;waited<120_000&&!this.#closed&&this.#state!=='ready';waited+=1_000)await delay(1_000,undefined,{ref:false});return this.#state==='ready'&&!this.#closed;}
@@ -323,7 +317,7 @@ export class SlackChannelService implements ChatTransport {
   const [config,bot,app]=await Promise.all([this.store.get(configFile),this.store.get(botTokenFile),this.store.get(appTokenFile)]);
   if(config!==undefined)this.#config=Config.parse(JSON.parse(config));
   this.#botToken=bot?.trim()||undefined;this.#appToken=app?.trim()||undefined;
-  const managers=z.array(z.string()).max(20).catch([]).parse(await this.store.get(managersFile).then(text=>text===undefined?[]:JSON.parse(text) as unknown,()=>[]));
+  const managers=await savedManagers(this.store,managersFile);
   this.#managers=managers.filter(id=>this.#config.allowedUserIds.includes(id));
   await this.sightings.load();
   this.#loaded=true;

@@ -3,7 +3,7 @@ import type {PromQueryResult} from '@agent-os/contracts/metrics-collector';
 import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
 import {
  adapterLabel,bySummaryKey,coresQuery,disksQuery,filesystemsQuery,liveRate,liveWindow,memoryUsedExpr,networksQuery,parseCores,parseDisks,parseFilesystems,parseNetworks,percentOf,
- summaryExpressions,summaryQuery,sumSeries,
+ summaryExpressions,summaryQuery,sumSeries,statusbarExpressions,statusbarQuery,latestByKey,nicFilter,
 } from '../../apps/web/src/task-manager-promql.ts';
 import {appendRing,fallbackPerf,fallbackReason,ringSample,type PerfData} from '../../apps/web/src/task-manager-live.tsx';
 import {formatBits,graphMax,itemForMetricTab,niceMax,resourceItems,stripItems} from '../../apps/web/src/task-manager-perf-model.ts';
@@ -43,6 +43,19 @@ describe('PromQL builders',()=>{
   const e=summaryExpressions(live);
   expect(e.gpu).toBe('100 * max(agentos_gpu_usage_ratio)');expect(e.npuPower).toBe('sum(agentos_npu_power_watts)');expect(e.npuActive).toBe('max(agentos_npu_active)');
   expect(e.power).toBe('max(agentos_power_watts)');expect(e.memPressure).toBe('max(agentos_memory_pressure_level)');
+ });
+ it('the menu bar, its popovers and the widget share one query that reuses the task manager\'s expressions',()=>{
+  const e=statusbarExpressions(live),s=summaryExpressions(live);
+  for(const key of ['cpu','cpuUser','cpuSystem','cpuCount','load1','load5','load15','uptime','memPressure','gpu','npuPower','power'])expect(e[key],key).toBe(s[key]);
+  expect(e.memUsed).toBe('max(agentos_memory_used_bytes) or '+memoryUsedExpr);
+  expect(e.memWired).toBe('max(agentos_memory_breakdown_bytes{kind="wired"})');expect(e.memFree).toBe('max(agentos_memory_breakdown_bytes{kind="free"})');
+  expect(e.rx).toBe('sum(irate(node_network_receive_bytes_total{'+nicFilter+'}[20s])) or max(agentos_network_receive_bytes_per_second)');
+  expect(e.diskImportant).toBe('max(agentos_disk_available_important_bytes)');
+  const query=statusbarQuery(live);
+  expect(query.split(' or label_replace(').length).toBe(Object.keys(e).length);
+  // Control's proxy takes PromQL of at most 4000 characters (prometheus-service.ts).
+  expect(query.length).toBeLessThan(4000);expect(statusbarQuery(liveRate(60)).length).toBeLessThan(4000);
+  expect(latestByKey({cpu:[[1000,5],[6000,7]],gpu:[[1000,2]],empty:[]})).toEqual({values:{cpu:7,gpu:2},at:6000});
  });
  it('the summary is one query: every number labelled k="<key>" and joined with or',()=>{
   const query=summaryQuery(live);

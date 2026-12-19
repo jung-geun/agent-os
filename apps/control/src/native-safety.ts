@@ -1,6 +1,6 @@
 import {createHash,createHmac,randomBytes} from 'node:crypto';
 import {homedir} from 'node:os';
-import {isAbsolute,join,relative,resolve,sep} from 'node:path';
+import {join,resolve} from 'node:path';
 import {nativeCallLimits,type NativeQuestion,type NativeQuestionCall} from '@agent-os/contracts/native-agent';
 import {redactSecretPatterns} from './secret-patterns.ts';
 export {closedAnswerNote,endedNote} from './native-ask.ts';
@@ -9,9 +9,10 @@ import type {RolePolicy,RunRole,SafetyOutputGuard} from '@agent-os/contracts/run
 import {builtinToolRisk} from './run-policy.ts';
 import {TaintTracker,type TaintRisk} from './run-taint.ts';
 import type {RoutedRole} from './channel-guest.ts';
-import {createOutputGuard,type BlockedRule,type GuardResult,type OutputGuard,type StreamGuard} from './output-guard.ts';
+import {createOutputGuard,type GuardResult,type OutputGuard,type StreamGuard} from './output-guard.ts';
 import {guardModeOf,guardRoleOf,safety} from './safety-runtime.ts';
 import {alwaysChoiceLabel,permissionChoice,type ToolRuleScope} from '@agent-os/contracts/tool-permissions';
+import {pathInside as inside} from './path-inside.ts';
 
 /*
  * The run-side glue of guest safety (docs/guest-safety.md §3-§5) for NativeAgentService: which tool results taint a run, what a tool
@@ -32,7 +33,6 @@ export function taintsRun(tool:string):boolean{
 }
 export function newTaintTracker(){return new TaintTracker(taintsRun);}
 
-const inside=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
 /** Whether a write tool's path stays inside the work folder (textually; the file tools resolve symlinks again when they run). */
 export function pathInWorkspace(root:string,path:unknown):boolean|undefined{
  if(typeof path!=='string'||!path)return undefined;
@@ -161,11 +161,6 @@ export function confirmAnswer(answer:string|undefined,offered:readonly ToolRuleS
  if(chosen===permissionChoice.refuse||!chosen)return {choice:'refuse',...who};
  return {choice:'refuse',reason:chosen.slice(0,500),...who};
 }
-/** Whether an answer approves the call (once or always). */
-export function confirmApproved(answer:string|undefined,offered:readonly ToolRuleScope[]=[]):boolean{
- const choice=confirmAnswer(answer,offered).choice;
- return choice==='once'||choice==='always';
-}
 
 const nonceKey=randomBytes(32);
 /**
@@ -213,7 +208,4 @@ export class RunOutputGuard {
  stream(guard:OutputGuard):StreamGuard{return this.#stream??=guard.streamGuard();}
  endStream(){this.#stream=null;}
 }
-/** Merges rule counts. */
-export function addBlocked(into:Map<string,number>,list:readonly BlockedRule[]){for(const item of list)into.set(item.rule,(into.get(item.rule)??0)+item.count);}
-export const blockedList=(map:ReadonlyMap<string,number>)=>[...map].map(([rule,count])=>({rule,count}));
 export const guardText=(guard:OutputGuard|null,text:string):GuardResult=>guard?guard(text):{text,blocked:[]};

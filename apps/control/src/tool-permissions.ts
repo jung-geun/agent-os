@@ -1,8 +1,9 @@
 import {homedir} from 'node:os';
-import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
-import {ruleTool,type ToolRule,type ToolRuleScope} from '@agent-os/contracts/tool-permissions';
+import {dirname,isAbsolute,join,relative,resolve} from 'node:path';
+import {ruleTool,type ToolRule} from '@agent-os/contracts/tool-permissions';
 import {isSecretPath} from './run-taint.ts';
 import {toolRisk} from './run-policy.ts';
+import {pathInside as inside} from './path-inside.ts';
 
 /*
  * Tool permission rules (packages/contracts/src/tool-permissions.ts): the pure part. A shell parser strict enough that a command
@@ -331,7 +332,6 @@ export interface RuleCall {
 export interface RuleScopeIds {sessionId:string;projectId:string|null}
 
 const expandHome=(path:string)=>path==='~'||path.startsWith('~/')?join(homedir(),path.slice(1)):path;
-const inside=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
 /** The absolute target of a file tool call, or null. */
 export function editTarget(call:RuleCall):string|null{
  const path=call.args.path;
@@ -470,4 +470,3 @@ export function suggestRule(call:RuleCall,options:{rules:readonly ToolRule[];rea
  return {tool:call.tool,patterns:[{pattern:main??'*'}]};
 }
 
-export const scopeOrder:readonly ToolRuleScope[]=['session','project','global'];

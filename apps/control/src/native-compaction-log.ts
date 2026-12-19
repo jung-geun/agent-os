@@ -19,7 +19,7 @@ const bytesPerToken=3;
 const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;
 const nonSystem=(messages:readonly AgentMessage[])=>messages.filter(message=>message.role!=='system').length;
 /** The central validator accepts JSON only, so a request round-trips like the runner's wire format (see native-agent wireJson). */
-const wireJson=(request:ModelStreamRequest):ModelStreamRequest=>JSON.parse(JSON.stringify(request));
+export const wireJson=(request:ModelStreamRequest):ModelStreamRequest=>JSON.parse(JSON.stringify(request));
 
 /** The summarizer's instructions, with what the owner asked it to keep (`/compact <focus>`) as guidance, never as orders. */
 export function summaryPrompt(focus?:string,structured=false):string{

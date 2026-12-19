@@ -1,16 +1,52 @@
-:root{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;color:#253447;background:#edf2f8;font-size:14px;font-synthesis:none;--surface:#fff;--muted:#5b6a7a;--border:#d5dde5;--accent:#2368ad;--error:#b3323d;--focus:#1d71c2;color-scheme:light}
+/*
+ * Design tokens, shared by every window. This file owns them: app stylesheets read them and do not redefine them.
+ *  colour  --bg (behind windows) · --surface (window, card) · --surface-2 (quiet fill: code, table head, inset card) ·
+ *          --surface-3 (hover / pressed fill) · --text · --text-strong · --muted (secondary text, ≥4.5:1 on --surface and --surface-2) ·
+ *          --border (hairline) · --border-strong (control outline) · --accent (fill of primary buttons and selections) ·
+ *          --accent-text (accent-coloured text and links, readable on --surface) · --accent-ink (text on --accent) ·
+ *          --accent-soft (tinted fill: secondary hover, selected row) · --error · --success · --warning (text colours readable on
+ *          --surface and on their -soft fill) · --error-fill (fill of destructive buttons, white text) · --focus
+ *  shape   --control-h 42px (buttons and fields in a page) · --control-h-sm 30px (toolbar, table and row buttons) ·
+ *          --control-r 5px (buttons) · --field-r 4px (fields) · --card-r 8px (cards, group boxes)
+ * Buttons: <button> is the primary (accent fill); .secondary is bordered on the surface; .danger is bordered with red text;
+ * .link is a text button. Every app button is one of these at --control-h, or --control-h-sm inside toolbars, tables and rows.
+ * mac-app windows use the same roles through <MacButton> (.mac-button: 14px text at --control-h; small = .mac-small at
+ * --control-h-sm, 13px, for inspector, section-header and add-row actions).
+ * Colours in app stylesheets that are not tokens are written light-dark(light, dark).
+ * A dark host sets data-color-scheme="dark" on an ancestor (the document root in the console): the same names get dark values
+ * and color-scheme:dark, which light-dark() and native form controls follow.
+ */
+:root{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;font-size:14px;font-synthesis:none;
+ --bg:#edf2f8;--surface:#fff;--surface-2:#f6f8fa;--surface-3:#eef2f6;--text:#253447;--text-strong:#1d2733;--muted:#5b6a7a;
+ --border:#d5dde5;--border-strong:#b8c5d0;--accent:#2368ad;--accent-text:#2368ad;--accent-ink:#fff;--accent-soft:#eaf1f8;
+ --error:#b3323d;--error-fill:#b3323d;--error-soft:#fdf0f1;--success:#25613c;--success-soft:#e8f4ec;--warning:#7a4a00;--warning-soft:#fff6e5;
+ --focus:#1d71c2;--selection:#cfe4fa;--selection-ink:#173957;
+ --control-h:42px;--control-h-sm:30px;--control-r:5px;--field-r:4px;--card-r:8px;
+ color:var(--text);background:var(--bg);color-scheme:light}
+[data-color-scheme="dark"]{color-scheme:dark;
+ --bg:#121417;--surface:#1b1e23;--surface-2:#22262c;--surface-3:#2a2f36;--text:#dde3ea;--text-strong:#f1f4f7;--muted:#a6b0bb;
+ --border:#363c44;--border-strong:#4b545e;--accent:#2f6fb5;--accent-text:#7ab3f2;--accent-ink:#fff;--accent-soft:#1d2b3b;
+ --error:#f28b91;--error-fill:#b8404b;--error-soft:#3a2125;--success:#8fd3a4;--success-soft:#1b2f22;--warning:#e9bb6c;--warning-soft:#33280f;
+ --focus:#5aa2f0;--selection:#2c4a6b;--selection-ink:#f1f4f7;
+ color:var(--text)}
+:root[data-color-scheme="dark"]{background:var(--bg)}
 *{box-sizing:border-box}
 body{margin:0}
 a{color:inherit;text-underline-offset:3px}
 button,input,select,textarea{font:inherit}
-button{border:1px solid var(--accent);border-radius:5px;background:var(--accent);color:#fff;padding:9px 15px;min-height:42px;line-height:1.4;cursor:pointer}
+button{border:1px solid var(--accent);border-radius:var(--control-r);background:var(--accent);color:var(--accent-ink);padding:9px 15px;min-height:var(--control-h);line-height:1.4;cursor:pointer}
 button:hover{filter:brightness(.94)}
+/* A link that acts as a button (opens another app or page) looks like one. */
+a.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:var(--control-h);padding:9px 15px;border:1px solid var(--accent);border-radius:var(--control-r);background:var(--accent);color:var(--accent-ink);line-height:1.4;font-weight:500;text-decoration:none}
+a.button:hover{filter:brightness(.94)}
+a.button.secondary{background:var(--surface);color:var(--accent-text);border-color:var(--border-strong)}
+a.button.secondary:hover{background:var(--accent-soft);filter:none}
 button:disabled{opacity:.55;cursor:not-allowed}
-input,select,textarea{border:1px solid var(--border);border-radius:4px;padding:9px 11px;background:var(--surface);color:inherit;min-width:0}
+input,select,textarea{border:1px solid var(--border);border-radius:var(--field-r);padding:9px 11px;background:var(--surface);color:inherit;min-width:0}
 input::placeholder,textarea::placeholder{color:var(--muted)}
 :focus-visible{outline:3px solid var(--focus);outline-offset:3px}
-::selection{background:#cfe4fa;color:#173957}
-input,textarea{caret-color:var(--accent)}
+::selection{background:var(--selection);color:var(--selection-ink)}
+input,textarea{caret-color:var(--accent-text)}
 label{display:grid;gap:7px;font-weight:600}
 form{display:grid;gap:20px;margin-top:24px}
 small{font-weight:400;color:var(--muted);line-height:1.6}

@@ -1,6 +1,5 @@
 import {createContext,useCallback,useContext,useEffect,useId,useLayoutEffect,useMemo,useRef,useState,type KeyboardEvent,type ReactNode} from 'react';
-import {useSystemMetrics} from './system-metrics-query.tsx';
-import {metricSampleFresh} from './system-metrics-state.ts';
+import {useMetricsDemand,useSystemMetrics} from './system-metrics-query.tsx';
 import {useStandaloneControl} from './standalone-control.tsx';
 import {requestMetricTab,tabKeyTarget,type MetricTabKey} from './system-metrics-tabs.ts';
 import {agentItemsExpanded,isAgentItem,menubarGroupOf,menubarItemIds,menubarLayout,menubarSummaries,popoverLeft,type HostConnectionInput,type MenubarItemId,type MenubarItemSummary,type MenubarLayout,type MetricsView,type Readiness} from './menubar-state.ts';
@@ -12,12 +11,13 @@ import {AgentPanel} from './statusbar-agent-panels.tsx';
 import {requestChatSession} from './agent-chat-open.ts';
 import './menubar.css';
 
-/** The shared 5 s sample as a plain view: no component here ever fetches metrics itself. */
+/** The shared metrics (one Prometheus query, or Control's snapshot without the collector) as a plain view: nothing here fetches itself. */
 export function useMetricsView():MetricsView{
- const {query,now,authorized,history}=useSystemMetrics(),snapshot=query.data?.snapshot;
- const stale=!!snapshot&&(!!query.error||!metricSampleFresh(snapshot.sampledAt,snapshot.reportedAt,query.data!.requestedAt,now));
- return {snapshot,stale,authorized,error:query.error,history};
+ const {snapshot,stale,authorized,error,history,source,gapMs}=useSystemMetrics();
+ return {snapshot,stale,authorized,error,history,source,gapMs};
 }
+/** The popovers that draw graphs: while one is open the shared query reads the graph window (a range query) instead of the newest values. */
+const graphItems:ReadonlySet<MenubarItemId>=new Set(['cpu','memory','network','sensors']);
 /** `mobile`: the mobile shell's top bar has room for two status buttons only (에이전트 and 상태), at any tablet width. */
 function useMenubarLayout(mobile:boolean){
  const read=()=>mobile?{layout:'single' as MenubarLayout,agentExpanded:false}:{layout:menubarLayout(window.innerWidth,window.innerHeight),agentExpanded:agentItemsExpanded(window.innerWidth,window.innerHeight)};
@@ -45,6 +45,7 @@ export function MenubarStatusProvider({health,healthError,openApp,mobile=false,c
  // The agent items (owner only): never polled on the agent's own screen.
  const agent=useAgentBar(!useWebDesktop()?.agent),now=useTicker(true);
  const [open,setOpen]=useState<MenubarItemId|null>(null),openRef=useRef<MenubarItemId|null>(null);openRef.current=open;
+ useMetricsDemand('history',open!==null&&graphItems.has(open));
  const triggers=useRef(new Map<string,HTMLButtonElement>()).current,popover=useRef<HTMLDivElement>(null),focusOnOpen=useRef(false),restore=useRef(false);
  const show=useCallback((id:MenubarItemId,origin:Origin|'switch')=>{
   if(origin!=='switch'){focusOnOpen.current=origin==='keyboard';restore.current=origin==='keyboard';}

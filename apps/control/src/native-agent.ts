@@ -1,19 +1,19 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {access,copyFile,mkdir,open,readFile,rename,stat,unlink} from 'node:fs/promises';
 import {hostname,homedir,platform} from 'node:os';
-import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
+import {dirname,join,relative,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {Agent,type AgentMessage,type AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
 import {validateToolArguments,type ImageContent,type Model,type TextContent} from '@earendil-works/pi-ai';
 import {AppError,type ModelSpec,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
-import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,effortText,type NativeEffortView,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
+import {nativeQueueLimits,NativeQueueMode,NativeQueue,parseQueuePrefix,type NativeQueueItem,NativeAccepted,NativeConfig,NativeEffort,NativeEffortSetting,effectiveEffort,effortsOf,nativeCommands,parseNativeCommand,type NativeCommandName,NativeEvent,NativeAskUserInput,NativeQuestion,NativeRun,NativeTodoList,NativeSession,NativeSessionModel,NativeSessionDetail,NativeSessionSummary,type NativeSessionTrait,NativeStatus,NativeToolSources,nativeTerminalStates,isSideCommand,NativeSideRequest,NativeTier,NativeOrigin,nativeAttachmentLimits,isNativeImage,type NativeSideAnswer,type NativeAttachment,type NativeEnvironment,NativeEventType,type NativeQuestion as Question,type NativeTodo,NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
 import type {Database} from '@agent-os/db';
 import {durableMessages} from '../../../packages/runner/src/harness/pi-state.ts';
 import {createHostPiStream,HostAssistant} from '../../../packages/runner/src/harness/pi-model-stream.ts';
-import {compactAt,compactedView,compactRetryAfter,estimateContext,planCut,transcriptText,type Compaction} from './native-compaction.ts';
-import {compactionEntries,compactionFailure,compactionRecord,compactionSkipped,compactionUsageLine,compactStored,failureReason,manualCut,ownerTime,requestSummary,summaryInput} from './native-compaction-log.ts';
+import {compactAt,compactedView,compactRetryAfter,estimateContext,transcriptText,type Compaction} from './native-compaction.ts';
+import {compactionEntries,compactionFailure,compactionRecord,compactionSkipped,compactionUsageLine,compactStored,failureReason,manualCut,ownerTime,requestSummary,summaryInput,wireJson} from './native-compaction-log.ts';
 import {compactionLogText,compactionResultText,isCompactLog} from '@agent-os/contracts/native-compaction';
 import {isContextOverflow,policyCut,readCompactionPolicy,trackFiles} from './native-compaction-policy.ts';
 import {NativeSessionAdmin} from './native-session-admin.ts';
@@ -30,10 +30,10 @@ import {browserTool,detectExecIsolation,memoryTools,resolveNativePath,toolOutput
 import {publish as publishAutomationEvent} from './automation-events.ts';
 import {thinkingCutNote,thinkingLimits} from '@agent-os/contracts/native-activity';
 import {memoryContext,recallLimits,type NativeMemory} from './native-memory.ts';
-import {attachmentNote,NativeAttachmentStore,type IncomingAttachment} from './native-attachments.ts';
+import {attachmentNote,NativeAttachmentStore} from './native-attachments.ts';
 import type {NativeVoice} from './native-voice.ts';
 import {groupProviders,providerKey,providerOf,representativeConnection} from '@agent-os/contracts/model-catalog';
-import {findModel,nextTier,pickTierModel,quotaFailure,raisedEffort,rankAccounts,tierEffort,tierOf,type RouterConnection} from './native-model-router.ts';
+import {nextTier,pickTierModel,quotaFailure,raisedEffort,rankAccounts,tierEffort,tierOf,type RouterConnection} from './native-model-router.ts';
 
 import {classifyFailure,NativeFailover,queuedOf,type FailoverHost,type FailoverOptions} from './native-failover.ts';
 import {appliedLine,choiceKey,pendingReply,switchName,switchedView} from './native-model-switch.ts';
@@ -41,6 +41,7 @@ import {AccountBalancer,allBlockedNotice} from './native-account-balancer.ts';
 import {choiceScope,modelChoices,modelProviders,usageOverview,usagesText,type OverviewConnection} from './native-model-overview.ts';
 import {subTitleLength,taskTitle,tidyTitle} from './native-title.ts';
 import {modelUsage,NativeUsageStats,providerErrorDetail,providerName,streamTimer,timed} from './native-stats.ts';
+import {hostProviderMessage,providerMessageOf,providerSafeView,refusedRequest,repairForProvider,withProviderMessage,withoutProviderMessage,type RepairStats} from './native-request-repair.ts';
 import {isWorkerFailure,parseProviderFailure,providerFailureText} from '@agent-os/providers/provider-errors';
 import {connectionHintFor} from './connection-failure-hint.ts';
 import {contextReport,conversationParts,gitInfo,instructionsReport,type ConversationParts} from './native-context.ts';
@@ -56,7 +57,7 @@ const managerOnly='이 설정 변경은 관리자만 요청할 수 있습니다.
 const heldRunNote='\n\n[AgentOS] 사용자가 아직 말하는 중입니다. 위 말은 끝나지 않은 음성 요청의 앞부분이라 바뀔 수 있고, 최종 요청이 이 작업에 곧 이어서 들어옵니다. 그 전까지는 읽기 전용 도구로 필요한 정보만 미리 찾아 두세요. 파일 변경·명령 실행·외부 전송·하위 에이전트는 최종 요청이 올 때까지 막혀 있습니다. 답을 확정하거나 길게 말하지 말고, 준비가 끝나면 "준비됨"처럼 한두 마디로만 끝내세요.';
 const heldBlockedReason=(tool:string)=>'"'+tool+'" is held until the owner finishes speaking (말하는 도중 시작: only read tools before the final request). Do not run it another way; wait for the final request, which arrives in this conversation.';
 import type {RunRole} from '@agent-os/contracts/run-policy';
-import {allowTool,toolRisk,lowestRole,roleOf,rolePromptLine,visibleTools,type ChannelRoster,type ChannelRosters,type ToolContext} from './run-policy.ts';
+import {allowTool,toolRisk,lowestRole,roleOf,rolePromptLine,visibleTools,type ChannelRoster,type ChannelRosters,type McpRoster,type ToolContext} from './run-policy.ts';
 import {listCommands,CommandLimits,commandLimitAllows,commandLimitHidden,expandMessage,hasCustomCommand,overridableBuiltins,type CommandLimit,type McpCommandSource} from './custom-commands.ts';
 import {AgentDefinitions,agentLimitAllows,agentLimitHidden,definitionModel,definitionsHint,profilePrompt,readProfile,type AgentProfile} from './agent-definitions.ts';
 import {collectDiff,parseReviewArgs,repoTop,reviewPrompt,writeReviewInput} from './review-diff.ts';
@@ -95,6 +96,13 @@ import {readPresets,readModelRoles} from './native-model-roles.ts';
 import {NativeGoals,type AuxCandidate,type AuxReply} from './native-goals.ts';
 import {lightCandidates} from './light-model.ts';
 import {AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,confirmCardLine,heldBeforeCardNote,heldCallNote,interruptedNote,isConfirmCard,mayAnswer,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
+import {checkpointAnswers,checkpointChoice,checkpointNote,raiseAnswer} from './native-checkpoint.ts';
+import {defaultConfig,effortFile,effortLine,effortView,readStoredConfig,storedConfig} from './native-agent-config.ts';
+import {questionText} from './native-question-text.ts';
+import {pathInside as within} from './path-inside.ts';
+export {checkpointAnswers,checkpointChoice,checkpointNote} from './native-checkpoint.ts';
+export {effortLine,effortView,readStoredConfig,storedConfig} from './native-agent-config.ts';
+export {questionText} from './native-question-text.ts';
 
 /** Budgets are per run: a main run and each child have their own, and a child never inherits spawn rights. */
 /**
@@ -139,58 +147,6 @@ const turnsFile='native-agent-turns.json';
  * `unlimited` turns the turn and time checkpoints off: a run then asks only near its hard limits (token budget, maxTurns, timeout).
  */
 const TurnSettings=z.object({turns:z.number().int().min(10).max(turnCheckpoints.maxTurns).catch(turnCheckpoints.defaultTurns).transform(value=>value===50?turnCheckpoints.defaultTurns:value),unlimited:z.boolean().catch(false).default(false),checkpoints:z.array(z.number()).max(50).catch([])}).catch({turns:turnCheckpoints.defaultTurns,unlimited:false,checkpoints:[]});
-/** The answers a checkpoint offers; the next run recognises them and tells the agent what the owner chose. */
-export const checkpointAnswers={
- go:(turns:number)=>`계속 진행 (${turns}턴 더)`,
- stop:'여기서 멈추기',
- raise:(turns:number)=>`턴 한도를 ${turns}턴으로 늘리고 계속`,
- unlimited:'턴 제한 없이 계속',
-};
-const goAnswer=/^계속 진행 \((\d+)턴 더\)$/,raiseAnswer=/^턴 한도를 (\d+)턴으로 늘리고 계속$/;
-/**
- * The checkpoint choice in an answer. The web panel and Discord's buttons answer a question as "질문: …\n답변: <choice>" (their
- * answerText), so a checkpoint choice is read from that last line too, not only from a message that is the choice alone.
- */
-export function checkpointChoice(answer:string):string{
- const text=answer.trim(),chosen=/^질문: [\s\S]*\n답변: ([^\n]+)$/.exec(text)?.[1]?.trim();
- return chosen&&(goAnswer.test(chosen)||raiseAnswer.test(chosen)||chosen===checkpointAnswers.unlimited||chosen===checkpointAnswers.stop)?chosen:text;
-}
-/** What the agent reads with the owner's answer to a checkpoint. */
-export function checkpointNote(answer:string):string{
- const text=checkpointChoice(answer);
- if(goAnswer.test(text)||raiseAnswer.test(text)||text===checkpointAnswers.unlimited)return '\n\n[AgentOS] 작업 구간 한도에 도달해 잠시 멈췄고, 소유자가 계속하라고 답했습니다. 할 일 목록과 마지막 도구 결과를 확인하고 중단된 지점부터 이어서 진행하세요.';
- if(text===checkpointAnswers.stop)return '\n\n[AgentOS] 작업 구간 한도에 도달해 잠시 멈췄고, 소유자가 여기서 멈추라고 했습니다. 도구는 더 쓰지 말고 지금까지 한 일과 남은 일을 짧게 정리해 답하세요.';
- return '';
-}
-const defaultConfig:NativeConfig={enabled:false,connectionId:null,model:null,restrictToWorkspace:false,effort:'auto',fast:false};
-/**
- * The reasoning effort setting lives beside the config: `native-agent.json` keeps the shape older versions read (a level, `off` for
- * `auto`), so a rollback still starts, and this file holds the setting itself. Its absence marks a config written before `auto`
- * existed, whose `off` was the untouched default: such a config reads as `auto` (an explicitly chosen other level is kept).
- */
-const effortFile='native-agent-effort.json';
-export function readStoredConfig(stored:string|undefined,effort:string|undefined):NativeConfig{
- const raw=stored===undefined?{...defaultConfig}:JSON.parse(stored) as Record<string,unknown>;
- let chosen:NativeEffortSetting|undefined,compactAt:number|undefined;
- try{chosen=effort===undefined?undefined:NativeEffortSetting.parse((JSON.parse(effort) as {effort?:unknown}).effort);}catch{chosen=undefined;}
- // The compaction threshold also lives in the effort file (older versions read only its `effort`); a damaged value means the default.
- try{compactAt=effort===undefined?undefined:NativeConfig.shape.compactAt.parse((JSON.parse(effort) as {compactAt?:unknown}).compactAt);}catch{compactAt=undefined;}
- // So does the failover chain (native-failover.ts); a missing or damaged one means automatic.
- let fallbacks:NativeConfig['fallbacks'];
- try{fallbacks=effort===undefined?undefined:NativeConfig.shape.fallbacks.parse((JSON.parse(effort) as {fallbacks?:unknown}).fallbacks);}catch{fallbacks=undefined;}
- return NativeConfig.parse({...raw,effort:chosen??(raw.effort===undefined||raw.effort==='off'?'auto':raw.effort),...compactAt!==undefined?{compactAt}:{},...fallbacks!==undefined?{fallbacks}:{}});
-}
-/** How a config is stored: `native-agent.json` in the shape older versions read, and the effort setting (with the compaction threshold, which older versions do not know) in its own file. */
-export function storedConfig(config:NativeConfig):{config:string;effort:string}{
- const {compactAt,fallbacks,...older}=config;
- return {config:JSON.stringify({...older,effort:config.effort==='auto'?'off':config.effort}),effort:JSON.stringify({effort:config.effort,...compactAt!==undefined?{compactAt}:{},...fallbacks!==undefined?{fallbacks}:{}})};
-}
-/** The effort a conversation's model gets from the setting: the level, and what the model supports. */
-export function effortView(setting:NativeEffortSetting,model:{reasoning?:boolean;efforts?:readonly string[]|undefined;defaultEffort?:string|undefined}|undefined):NativeEffortView{
- return {setting,effective:effectiveEffort(setting,model),supported:[...effortsOf(model)],reasoning:model?.reasoning!==false};
-}
-/** "자동·medium", "high", "xhigh→high": the setting and the level the model really gets. */
-export const effortLine=(view:NativeEffortView)=>effortText(view.setting,view.effective);
 /** APIs whose requests carry a service tier (OpenAI Responses and the ChatGPT subscription), so fast mode has an effect there. */
 const fastApis=new Set(['openai-responses','openai-chatgpt-responses']);
 const StoredMessage=z.looseObject({role:z.enum(['user','assistant','toolResult']),requiresProviderReasoning:z.boolean().optional(),toolCallId:z.string().optional(),content:z.union([z.string(),z.array(z.looseObject({type:z.string(),id:z.string().optional()}))]).optional()});
@@ -199,8 +155,6 @@ const SpawnInput=z.object({role:z.enum(['coding','task']),task:z.string().trim()
 const WaitInput=z.object({runId:z.uuid().optional(),runIds:z.array(z.uuid()).min(1).max(24).optional(),timeoutMs:z.number().int().min(1000).max(600000).optional(),any:z.boolean().optional()}).strict().refine(input=>(input.runId===undefined)!==(input.runIds===undefined),{message:'Give runId or runIds, not both.'});
 const RunIdInput=z.object({runId:z.uuid()}).strict();
 const NoInput=z.object({}).strict();
-/** Pi leaves `undefined` option and message fields in place; the central validator accepts JSON only. The runner path gets this for free from its wire format, so the in-process path round-trips the same way. */
-const wireJson=(request:ModelStreamRequest):ModelStreamRequest=>JSON.parse(JSON.stringify(request));
 const iso=(value:unknown)=>String(value);
 /** A stored timestamp (ISO text, or SQLite's `YYYY-MM-DD HH:MM:SS` in UTC) as epoch milliseconds; NaN when unreadable. */
 const stamp=(value:unknown)=>{if(value instanceof Date)return value.getTime();const text=String(value);return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(text)?text:text.replace(' ','T')+'Z');};
@@ -296,7 +250,6 @@ const keyFields=(args:unknown)=>Object.fromEntries(typeof args==='object'&&args!
 const aboutFields=(args:unknown)=>Object.fromEntries(typeof args==='object'&&args!==null?Object.entries(args).flatMap(([key,value])=>['command','task','query','question','title','tier','runId'].includes(key)&&typeof value==='string'?[[key,value.length>600?value.slice(0,599)+'…':value]]:[]):[]);
 /** Appended to a channel ref when its session leaves the channel (`/new`): `<ref>#archived:<ms>`. */
 const archivedMark='#archived:';
-const within=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
 const preview=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;
 const maxTodoReminders=2,maxSteersPerRun=50;
 /** Attempts per run (the first and two retries); how long an account rests after a quota error; how old a quota reading may be when choosing accounts. */
@@ -315,15 +268,6 @@ const chatRetitleSystem='You write the title of a chat whose topic may have move
 const maxChildTitleCalls=5,titleRefreshMs=5*60_000,retitleEveryRuns=2,titleOutput=200,titleThinkingOutput=2048;
 /** Sent as the next message when the agent stops with todo items open: it goes on, or says why it cannot. */
 const todoReminder=(open:readonly NativeTodo[],canAsk:boolean)=>'[AgentOS] Your todo list still has open items:\n'+open.map(todo=>'- ['+todo.status+'] '+todo.content).join('\n')+'\nContinue with the next item. If an item cannot or should not be done, update the list with todo_write (remove it or mark it completed) and say why. Only your last message is delivered as your answer, so end with the complete final answer, not just a status line.'+(canAsk?' If you need the owner to decide, use ask_user.':'');
-/** A question as plain text, for channels that cannot show choices (Discord) and the session preview. */
-export function questionText(question:Question):string{
- const options=(question.options??[]).map((option,index)=>(index+1)+'. '+option.label+(option.description?' — '+option.description:''));
- const fields=(question.fields??[]).map((field,index)=>(index+1)+'. '+field.label+(field.hint?' ('+field.hint+')':''));
- const hint=question.kind==='multi'||question.kind==='poll'&&question.multiple?'(여러 개를 고를 수 있습니다)':question.kind==='single'||question.kind==='poll'?'(하나를 고르세요)':question.kind==='survey'?'(각 항목에 답해 주세요)':'';
- // A confirmation card's text form (when its buttons cannot be posted) shows the call too: the tool and its input whole.
- const call=question.call?['도구: '+question.call.tool,'```',question.call.input.replace(/```/g,'`\u200b`\u200b`'),'```']:[];
- return [question.question,...call,...options,...fields,[hint,question.allowOther&&question.kind!=='text'?'직접 입력해도 됩니다.':''].filter(Boolean).join(' ')].filter(Boolean).join('\n');
-}
 
 /**
  * Turns whose provider-signed reasoning was not stored cannot be replayed together with their tool calls. A new run always
@@ -341,6 +285,11 @@ export function withoutSignedReasoning(messages:z.infer<typeof StoredMessage>[])
 }
 
 export class NativeAgentService implements NativeChannelGateway {
+ /**
+  * Current channel, category and server names by id (chat-place-names.ts, set by main.ts): a session's origin is recorded once with
+  * its message, so a channel renamed since is shown by its id's name now. Applied only to what is returned, never to stored events.
+  */
+ public placeNames:{resolve(origin:NativeOrigin):NativeOrigin}|undefined;
  public async getPresets() { return readPresets(this.options.store); }
  /** Applies a saved preset to a conversation from the web (owner): the same commands /preset runs, so the same checks hold. */
  public async applyPreset(sessionId:string,name:string){
@@ -433,6 +382,8 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Sub-session → its main session (null for a main session). A session's parent never changes, so entries never go stale. */
  private readonly parents=new Map<string,string|null>();
  private readonly waiters=new Map<string,Set<(outcome:Completion)=>void>>();
+ /** Conversations whose request the provider refused until it was repaired (native-request-repair.ts): their runs send the repaired view from the start. */
+ private readonly repairedSessions=new Set<string>();
  /** `agentos exec --effort` (native-exec.ts): reasoning effort for the main run queued with this idempotency key, in place of agent.effort (that run only; kept in memory). */
  readonly execEfforts=new Map<string,NativeEffort>();
  private emitting:Promise<unknown>=Promise.resolve();
@@ -820,9 +771,13 @@ export class NativeAgentService implements NativeChannelGateway {
  private defaultBinding():Binding|null{return this.config.connectionId&&this.config.model?{connectionId:this.config.connectionId,model:this.config.model}:null;}
  /** The main session a session belongs to: itself, or the parent of a sub-session. */
  private async mainSession(sessionId:string){
+  return (await this.parentOf(sessionId))??sessionId;
+ }
+ /** The parent of a sub-session (null for a main session), cached: a session never changes its parent. */
+ private async parentOf(sessionId:string):Promise<string|null>{
   let parent=this.parents.get(sessionId);
   if(parent===undefined){const [row]=await this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${sessionId}`;parent=nullable(row?.parent_session_id);this.parents.set(sessionId,parent);}
-  return parent??sessionId;
+  return parent;
  }
  /** The model the main conversation chose for itself, or null when it follows the default. */
  private async ownBinding(sessionId:string):Promise<Binding|null>{
@@ -911,12 +866,12 @@ export class NativeAgentService implements NativeChannelGateway {
  /** The owner's default mode (agent.permissionMode), for a conversation not created yet. */
  defaultPermissionMode(){return readDefaultPermissionMode(this.options.store);}
  /** Sets a conversation's permission mode; runs at work take it from their next tool call. */
- async setSessionPermissionMode(sessionId:string,input:unknown){
+ async setSessionPermissionMode(sessionId:string,input:unknown,by='소유자'){
   const value=PermissionModeUpdate.safeParse(input);
   if(!value.success)throw new AppError('invalid_input','권한 모드는 auto, manual, acceptEdits, plan, full 중 하나입니다 (기간은 full에만: 8h·90m·morning·forever).',422);
   const session=await this.getSession(sessionId);
   if(session.parentSessionId!==null)throw new AppError('subsession_read_only','하위 세션은 상위 대화의 권한 모드를 따릅니다.',409);
-  return (await this.switchPermissionMode(session.id,value.data,'소유자')).session;
+  return (await this.switchPermissionMode(session.id,value.data,by)).session;
  }
  /**
   * Switches a main conversation's mode. 전체 권한 is kept apart (full_access_until, migration 0047) with auto stored beside it, so the
@@ -1122,7 +1077,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** `fallbackMode`: the owner's default permission mode, for a row read with its `mode_now` (its own, else its parent's). */
  private session(row:Record<string,unknown>,fallbackMode?:PermissionMode){
   let origin:NativeOrigin|null=null;
-  if(typeof row.origin==='string'){try{const parsed=NativeOrigin.safeParse(JSON.parse(row.origin));if(parsed.success)origin=parsed.data;}catch{/* an unreadable origin is shown as none */}}
+  if(typeof row.origin==='string'){try{const parsed=NativeOrigin.safeParse(JSON.parse(row.origin));if(parsed.success)origin=this.placeNames?.resolve(parsed.data)??parsed.data;}catch{/* an unreadable origin is shown as none */}}
   return NativeSession.parse({...origin?{origin}:{},id:row.id,title:row.title,channel:row.channel,externalRef:nullable(row.external_ref),parentSessionId:nullable(row.parent_session_id),connectionId:nullable(row.connection_id),model:nullable(row.model),...nullable(row.forked_from_session_id)!==null?{forkedFrom:{sessionId:String(row.forked_from_session_id),runId:nullable(row.forked_from_run_id),title:typeof row.forked_title==='string'?row.forked_title.slice(0,200):null}}:{},...fallbackMode?{permissionMode:activeFullAccess(row.full_now)?'full':storedPermissionMode(row.mode_now)??fallbackMode}:{},pinnedAt:nullable(row.pinned_at),archivedAt:nullable(row.archived_at),createdAt:iso(row.created_at),updatedAt:iso(row.updated_at)});
  }
  private run(row:Record<string,unknown>){return NativeRun.parse({id:row.id,sessionId:row.session_id,parentRunId:nullable(row.parent_run_id),role:row.role,prompt:row.prompt,state:row.state,finalText:nullable(row.final_text),errorCode:nullable(row.error_code),errorMessage:nullable(row.error_message),model:nullable(row.model),totalTokens:Number(row.total_tokens),turns:Number(row.turns),createdAt:iso(row.created_at),startedAt:nullable(row.started_at),finishedAt:nullable(row.finished_at),...typeof row.sender==='string'&&row.sender?{sender:row.sender}:{},...nullable(row.rewound_at)!==null?{rewoundAt:String(row.rewound_at),rewindId:nullable(row.rewind_id)}:{}});}
@@ -1147,12 +1102,13 @@ export class NativeAgentService implements NativeChannelGateway {
    (SELECT r.role FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at,r.rowid LIMIT 1) AS run_role,
    coalesce((SELECT r.state FROM native_runs r WHERE r.session_id=s.id AND r.state IN ('running','queued') ORDER BY r.state='running' DESC LIMIT 1),(SELECT r.state FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1)) AS last_state,
    (SELECT substr(coalesce(r.final_text,r.prompt),1,200) FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS preview,
-   (SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.idempotency_key LIKE 'automation:%' LIMIT 1) AS from_automation
+   (SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.idempotency_key LIKE 'automation:%' LIMIT 1) AS from_automation,
+   (SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.idempotency_key LIKE 'mcp:%' LIMIT 1) AS from_mcp
    FROM native_sessions s WHERE s.id IN (SELECT id FROM mains) OR s.id IN (SELECT id FROM subs) ORDER BY (s.pinned_at IS NULL),s.updated_at DESC`;
   // Sub-agents that worked in an isolated worktree (native-worktree.ts records, read from their small JSON file).
   const isolated=new Set((await this.worktrees.all().catch(()=>[])).map(record=>record.sessionId));
   const fallbackMode=await readDefaultPermissionMode(this.options.store);
-  const traitsOf=(row:Record<string,unknown>)=>{const traits:NativeSessionTrait[]=[];if(nullable(row.project_id)!==null)traits.push('project');if(nullable(row.from_automation)!==null)traits.push('automation');if(isolated.has(String(row.id)))traits.push('worktree');return traits;};
+  const traitsOf=(row:Record<string,unknown>)=>{const traits:NativeSessionTrait[]=[];if(nullable(row.project_id)!==null)traits.push('project');if(nullable(row.from_automation)!==null)traits.push('automation');if(nullable(row.from_mcp)!==null)traits.push('mcp');if(isolated.has(String(row.id)))traits.push('worktree');return traits;};
   return {items:rows.map(row=>NativeSessionSummary.parse({...this.session(row,fallbackMode),role:nullable(row.parent_session_id)===null?'main':row.run_role??'task',lastState:nullable(row.last_state),preview:typeof row.preview==='string'?row.preview:'',traits:traitsOf(row)}))};
  }
  async createSession(input:unknown){
@@ -1243,8 +1199,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Serialised, so the global sequence matches the order in which a run produced its steps. */
  private emit(run:{id:string;sessionId:string;parentId:string|null;role:NativeRole},type:NativeEventType,payload:Record<string,unknown>){
   const next=this.emitting.then(async()=>{
-   let parent=this.parents.get(run.sessionId);
-   if(parent===undefined){const [owner]=await this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${run.sessionId}`;parent=nullable(owner?.parent_session_id);this.parents.set(run.sessionId,parent);}
+   const parent=await this.parentOf(run.sessionId);
    const [row]=await this.db.sql`INSERT INTO native_events(session_id,run_id,type,payload) VALUES(${run.sessionId},${run.id},${type},${this.db.sql.json(payload)}) RETURNING seq,created_at`;
    const event=NativeEvent.parse({seq:Number(row!.seq),sessionId:run.sessionId,runId:run.id,parentRunId:run.parentId,role:run.role,type,payload,at:iso(row!.created_at)});
    // A sub-session's steps are also part of its main session's live view.
@@ -2047,7 +2002,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const here=(row:Record<string,unknown>)=>row.channel===channel&&typeof row.external_ref==='string'&&(row.external_ref===ref||row.external_ref.startsWith(mine));
   const items=rows.filter(row=>row.external_ref===ref&&row.channel===channel||Number(row.runs)>0).map(row=>{
    let origin:NativeOrigin|null=null;
-   if(typeof row.origin==='string'){try{const parsed=NativeOrigin.safeParse(JSON.parse(row.origin));if(parsed.success)origin=parsed.data;}catch{/* none */}}
+   if(typeof row.origin==='string'){try{const parsed=NativeOrigin.safeParse(JSON.parse(row.origin));if(parsed.success)origin=this.placeNames?.resolve(parsed.data)??parsed.data;}catch{/* none */}}
    const label=row.channel==='console'?'웹':origin?.kind==='guild'?'Discord '+(origin.channelName?'#'+origin.channelName:'서버 채널'):origin?.kind==='dm'?'Discord DM':'Discord';
    return {id:String(row.id),title:String(row.title),current:row.external_ref===ref&&row.channel===channel,here:here(row),origin:label,updatedAt:stamp(row.updated_at),state:nullable(row.last_state)};
   });
@@ -2228,8 +2183,7 @@ export class NativeAgentService implements NativeChannelGateway {
   for(const row of rows){
    if(!NativeEventType.safeParse(row.type).success)continue;
    const event=this.event(row);
-   let parent=this.parents.get(event.sessionId);
-   if(parent===undefined){const [owner]=await this.db.sql`SELECT parent_session_id FROM native_sessions WHERE id=${event.sessionId}`;parent=nullable(owner?.parent_session_id);this.parents.set(event.sessionId,parent);}
+   const parent=await this.parentOf(event.sessionId);
    for(const id of parent?[event.sessionId,parent]:[event.sessionId])for(const listener of this.listeners.get(id)??[]){try{listener(event);}catch(error){this.options.onError?.(error);}}
    const payload=event.payload as Record<string,unknown>,run={id:event.runId,sessionId:event.sessionId};
    if(event.type==='run.question'&&payload.state==='closed'&&typeof payload.askId==='string')this.tellAskClosed({askId:payload.askId,runId:event.runId,sessionId:event.sessionId,note:typeof payload.note==='string'?payload.note:'⏹ 작업이 끝나 더 이상 필요 없음'});
@@ -2277,6 +2231,20 @@ export class NativeAgentService implements NativeChannelGateway {
  }
 
  /**
+  * Whether the messages steered into a conversation's working run can still be read by it, so the queue lists them as "전달 중": the
+  * run works in this process, or in another live generation (an update in progress). Not when a continuation took it over after a
+  * restart or a generation handover (upgrade-resume: its history already holds them), nor when the row was left 'running' by a
+  * process or generation that is gone (it ends interrupted shortly): nobody reads them any more, so nothing waits.
+  */
+ private async steeredStillPending(sessionId:string,runId:string,owner:string|null):Promise<boolean>{
+  const [continued]=await this.db.sql`SELECT 1 AS one FROM native_runs WHERE session_id=${sessionId} AND idempotency_key=${'upgrade-resume:'+runId} LIMIT 1`;
+  if(continued)return false;
+  if(this.active.has(runId))return true;
+  const generation=this.options.generation;
+  return !!generation&&owner!==null&&owner!==generation.id&&(await generation.alive()).has(owner);
+ }
+
+ /**
   * The conversation's message queue (native-queue-mode.ts): its runs not started yet, in the order they will start (cancel, edit and
   * reorder them until then), and the messages already steered into its working run (delivered: shown only). Read from the journal,
   * so it is the same in every generation and after a restart. A held run (voice "말하는 도중 시작") is not a waiting message.
@@ -2288,11 +2256,12 @@ export class NativeAgentService implements NativeChannelGateway {
     (SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=r.id AND q.type='run.queued' ORDER BY q.seq LIMIT 1) AS sender,
     (SELECT json_extract(q.payload,'$.resumedFrom') FROM native_events q WHERE q.run_id=r.id AND q.type='run.queued' ORDER BY q.seq LIMIT 1) AS resumed
    FROM native_runs r WHERE r.session_id=${sessionId} AND r.role='main' AND r.state='queued' ORDER BY r.created_at,r.rowid`).filter(row=>!this.heldRuns.has(String(row.id)));
-  const [working]=(await this.db.sql`SELECT id FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='running' ORDER BY started_at DESC,rowid DESC LIMIT 5`).filter(row=>!this.commandRuns.has(String(row.id)));
+  const [working]=(await this.db.sql`SELECT id,owner_generation FROM native_runs WHERE session_id=${sessionId} AND role='main' AND state='running' ORDER BY started_at DESC,rowid DESC LIMIT 5`).filter(row=>!this.commandRuns.has(String(row.id)));
+  const steering=working?await this.steeredStillPending(sessionId,String(working.id),nullable(working.owner_generation)):false;
   // Steered messages are listed until the model has read them (run.queue_changed "read" names their keys); answers to questions never
   // (their cards show them: `answer`, or the "질문: …" line of an answer recorded before that flag).
-  const read=new Set(working?(await this.db.sql`SELECT json_extract(payload,'$.keys') AS keys FROM native_events WHERE run_id=${String(working.id)} AND type='run.queue_changed' AND json_extract(payload,'$.action')='read'`).flatMap(row=>{try{const keys:unknown=JSON.parse(String(row.keys));return Array.isArray(keys)?keys.map(String):[];}catch{return [];}}):[]);
-  const steered=working?(await this.db.sql`SELECT seq,created_at,json_extract(payload,'$.text') AS text,json_extract(payload,'$.sender') AS sender,json_extract(payload,'$.key') AS key,json_extract(payload,'$.answer') AS answer FROM native_events WHERE run_id=${String(working.id)} AND type='run.steered' ORDER BY seq DESC LIMIT 20`).reverse().filter(row=>!read.has(String(row.key))&&!row.answer&&!answeredQuestion(String(row.text??''))):[];
+  const read=new Set(working&&steering?(await this.db.sql`SELECT json_extract(payload,'$.keys') AS keys FROM native_events WHERE run_id=${String(working.id)} AND type='run.queue_changed' AND json_extract(payload,'$.action')='read'`).flatMap(row=>{try{const keys:unknown=JSON.parse(String(row.keys));return Array.isArray(keys)?keys.map(String):[];}catch{return [];}}):[]);
+  const steered=working&&steering?(await this.db.sql`SELECT seq,created_at,json_extract(payload,'$.text') AS text,json_extract(payload,'$.sender') AS sender,json_extract(payload,'$.key') AS key,json_extract(payload,'$.answer') AS answer FROM native_events WHERE run_id=${String(working.id)} AND type='run.steered' ORDER BY seq DESC LIMIT 20`).reverse().filter(row=>!read.has(String(row.key))&&!row.answer&&!answeredQuestion(String(row.text??''))):[];
   const items:NativeQueueItem[]=[
    ...steered.map(row=>({id:'steer:'+String(row.seq),runId:String(working!.id),kind:'steered' as const,delivered:true,text:String(row.text??''),sender:typeof row.sender==='string'?row.sender:null,at:iso(row.created_at),position:null,resumed:false})),
    ...waiting.map((row,index)=>({id:String(row.id),runId:String(row.id),kind:row.mode==='followUp'?'followUp' as const:'queued' as const,delivered:false,text:String(row.prompt),sender:typeof row.sender==='string'?row.sender:null,at:iso(row.created_at),position:index,resumed:nullable(row.resumed)!==null})),
@@ -2566,6 +2535,8 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** Resolves when the journaling and retitling of finished runs is done. */
  async whenIdle(){await Promise.allSettled([...this.background]);}
+ /** Remembers a conversation whose request needed a repair (bounded: the oldest is forgotten first). */
+ private rememberRepaired(sessionId:string){this.repairedSessions.delete(sessionId);this.repairedSessions.add(sessionId);if(this.repairedSessions.size>500)this.repairedSessions.delete(this.repairedSessions.values().next().value!);}
 
  /** Records the terminal state once (a run that is already terminal is left alone), tells listeners and waiters, and ends the run's children. */
  private async settle(run:{id:string;sessionId:string;parentId:string|null;role:NativeRole},outcome:Outcome){
@@ -2575,7 +2546,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // Confirmation cards a call of this run still waits for (a sub-agent's are journaled under its conversation's run): the call is gone.
   for(const ask of this.questions.waitingAsker(run.id))await this.closeAsk(run,ask,endedNote(outcome.state==='cancelled'?'취소됨':outcome.errorMessage??undefined));
   publishAutomationEvent('run.finished',{runId:run.id,sessionId:run.sessionId,parentRunId:run.parentId,role:run.role,channel:null,state:outcome.state,excerpt:preview(outcome.finalText??outcome.errorMessage??'',500)});
-  await this.emit(run,'run.finished',{state:outcome.state,...outcome.errorCode?{errorCode:outcome.errorCode}:{},...outcome.errorMessage?{errorMessage:outcome.errorMessage,...providerErrorDetail(outcome.errorMessage)}:{},totalTokens:outcome.tokens,turns:outcome.turns,...outcome.question?{question:outcome.question}:{},...outcome.ask?{ask:outcome.ask}:{}}).catch(error=>this.options.onError?.(error));
+  await this.emit(run,'run.finished',{state:outcome.state,...outcome.errorCode?{errorCode:outcome.errorCode}:{},...outcome.errorMessage?{errorMessage:outcome.errorMessage,...providerErrorDetail(outcome.errorMessage),...providerMessageOf(outcome.errorMessage)?{providerMessage:providerMessageOf(outcome.errorMessage)}:{}}:{},totalTokens:outcome.tokens,turns:outcome.turns,...outcome.question?{question:outcome.question}:{},...outcome.ask?{ask:outcome.ask}:{}}).catch(error=>this.options.onError?.(error));
   for(const wake of [...this.waiters.get(run.id)??[]])wake({state:outcome.state,finalText:outcome.finalText,errorMessage:outcome.errorMessage,question:outcome.question,ask:outcome.ask??null});
   if(outcome.state==='succeeded'&&outcome.ask&&run.role==='main'&&this.askedListeners.size)await this.announceAsk(run,outcome.ask,outcome.question).catch(error=>this.options.onError?.(error));
   if(run.parentId)await this.noticeChildDone(run,outcome).catch(error=>this.options.onError?.(error));
@@ -2597,7 +2568,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const [row]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
   const title=preview(String(row?.title??'하위 에이전트'),80),state=outcome.state==='succeeded'?'끝났습니다':outcome.state==='failed'?'실패했습니다':outcome.state==='cancelled'?'취소되었습니다':'중단되었습니다';
   const open=[...parent.children].filter(id=>id!==run.id&&this.active.has(id)).length;
-  parent.agent.steer({role:'user',content:[{type:'text',text:`[AgentOS] 하위 에이전트 "${title}"(${run.id})이(가) ${state}${outcome.finalText?' · '+preview(outcome.finalText.replace(/\s+/g,' '),300):outcome.errorMessage?' · '+preview(outcome.errorMessage,200):''}. 결과 전체는 wait_agent로 받으세요(바로 돌아옵니다). 아직 일하는 하위 에이전트 ${open}개.`}],timestamp:Date.now()});
+  parent.agent.steer({role:'user',content:[{type:'text',text:`[AgentOS] 하위 에이전트 "${title}"(${run.id})이(가) ${state}${outcome.finalText?' · '+preview(outcome.finalText.replace(/\s+/g,' '),300):outcome.errorMessage?' · '+preview(withoutProviderMessage(outcome.errorMessage),200):''}. 결과 전체는 wait_agent로 받으세요(바로 돌아옵니다). 아직 일하는 하위 에이전트 ${open}개.`}],timestamp:Date.now()});
  }
  /**
   * A project's worker that ended with no run of its own listening (step O2). Stopped by the upgrade drain: recorded so it continues
@@ -2616,7 +2587,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(this.closed||outcome.errorCode==='restart_interrupted')return;
   const listening=[...this.active.values()].some(other=>other.sessionId===conversationId&&other.role==='main'&&other.waitingFor?.has(run.id));
   if(listening)return;
-  this.projectWake.workerDone({runId:run.id,conversationId,parentRunId:run.parentId,title,state:outcome.state,finalText:outcome.finalText,errorMessage:outcome.errorMessage});
+  this.projectWake.workerDone({runId:run.id,conversationId,parentRunId:run.parentId,title,state:outcome.state,finalText:outcome.finalText,errorMessage:withoutProviderMessage(outcome.errorMessage)});
  }
  /** Working sub-agents of a conversation (its sub-sessions), whichever run started them. */
  private workersOf(sessionId:string):ActiveRun[]{
@@ -2717,7 +2688,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(!next)break;
    attempt++;
    await this.emit(run,'run.retry',{attempt,of:maxAttempts,reason:preview(outcome.errorMessage??outcome.errorCode??'실패',300),model:next.model,effort:next.effort,...run.tier?{tier:run.tier}:{},change:next.change}).catch(error=>this.options.onError?.(error));
-   note='\n\n[AgentOS] 이 작업의 이전 시도가 실패했습니다: '+preview(outcome.errorMessage??outcome.errorCode??'원인 미상',600)+(outcome.finalText?'\n이전 시도의 마지막 메시지: '+preview(outcome.finalText,1500):'')+'\n이전 시도가 이미 바꾼 파일이나 상태가 있을 수 있으니 먼저 현재 상태를 확인한 뒤 작업을 끝내세요.';
+   note='\n\n[AgentOS] 이 작업의 이전 시도가 실패했습니다: '+preview(withoutProviderMessage(outcome.errorMessage)??outcome.errorCode??'원인 미상',600)+(outcome.finalText?'\n이전 시도의 마지막 메시지: '+preview(outcome.finalText,1500):'')+'\n이전 시도가 이미 바꾼 파일이나 상태가 있을 수 있으니 먼저 현재 상태를 확인한 뒤 작업을 끝내세요.';
   }
   outcome={...outcome,tokens,turns};
   if(run.suspending&&outcome.state==='interrupted')outcome={...outcome,...this.drainMode==='restart-no-resume'?{errorCode:'restart_interrupted',errorMessage:restartStoppedMessage}:{errorCode:'upgrade_suspended',errorMessage:this.drainMode==='restart'?restartSuspendedMessage:suspendedMessage}};
@@ -2944,6 +2915,10 @@ export class NativeAgentService implements NativeChannelGateway {
  private async setTitle(run:ActiveRun,title:string):Promise<boolean>{
   // A title a person or the agent chose on request is never replaced by a model's.
   if(await this.userTitled(run.sessionId))return false;
+  // A task an external agent handed over MCP keeps its origin in front of the title (mcp-agent.ts), so every surface shows it.
+  const [current]=await this.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
+  const origin=/^🔌 MCP: [^·\n]{1,80} · /u.exec(String(current?.title??''))?.[0];
+  if(origin&&!title.startsWith(origin))title=(origin+title).slice(0,200);
   const changed=await this.db.sql`UPDATE native_sessions SET title=${title} WHERE id=${run.sessionId} AND title<>${title} RETURNING id`;
   if(changed.length){await this.emit(run,'session.titled',{title});await this.announceTitle(run.sessionId,title,false);}
   return changed.length>0;
@@ -3177,8 +3152,10 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Allow and manager lists of every chat platform as the run policy reads them (see chatRoster). */
  private rosters():ChannelRosters{
   const of=(platform:'discord'|'telegram'|'slack'):ChannelRoster=>this.chatRoster(platform)??{isAllowed:()=>true,isManager:userId=>platform==='discord'?this.discordManager(userId):this.chatManager(platform,userId)};
-  return {discord:of('discord'),telegram:of('telegram'),slack:of('slack')};
+  return {discord:of('discord'),telegram:of('telegram'),slack:of('slack'),...this.mcpRoster?{mcp:this.mcpRoster}:{}};
  }
+ /** The live trust of MCP clients (mcp-agent.ts McpClientService), set by main.ts; without it a recorded MCP requester counts as system. */
+ mcpRoster:McpRoster|undefined;
  /** The role of one requester now (run-policy.ts roleOf). */
  requesterRole(requester:NativeRequester|null|undefined):RunRole{return roleOf(requester,this.rosters());}
  /**
@@ -3461,7 +3438,7 @@ export class NativeAgentService implements NativeChannelGateway {
  /** Who chose "항상 허용" on a card, as the rule records it. */
  private ruleAuthor(run:ActiveRun,by?:string):string{
   const who=this.rootRun(run).requester;
-  const base=!who||who.kind==='owner'?'소유자':who.kind==='automation'?'자동화 '+who.id:who.kind==='orchestrator'?'프로젝트 하달':who.kind+' '+who.userId;
+  const base=!who||who.kind==='owner'?'소유자':who.kind==='automation'?'자동화 '+who.id:who.kind==='mcp'?'MCP '+who.name:who.kind==='orchestrator'?'프로젝트 하달':who.kind+' '+who.userId;
   return (by?by+' ('+base+')':base)+' · 확인 카드';
  }
  /** Adds the rules a card's "항상 허용" chose; a rule that cannot be stored only costs the next card (the call itself was approved). */
@@ -3688,7 +3665,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(!row)throw new AppError('not_found','이 실행이 만든 하위 에이전트가 아닙니다: '+id,404);
    return this.run(row);
   };
-  const report=(run:NativeRun)=>run.role+' agent '+run.id+': '+run.state+(run.finalText?'\n'+preview(run.finalText,8000):'')+(run.errorMessage?'\nerror: '+run.errorMessage:'');
+  const report=(run:NativeRun)=>run.role+' agent '+run.id+': '+run.state+(run.finalText?'\n'+preview(run.finalText,8000):'')+(run.errorMessage?'\nerror: '+withoutProviderMessage(run.errorMessage):'');
   return [
    tool('spawn_agent','Start a background child agent; returns its runId at once (collect with wait_agent). role coding: software changes (cwd = the project directory); task: research and other chores. The task must be complete and self-contained. tier picks a model across providers, subscriptions first: light (Haiku, Luna, Flash-Lite) for small or many simple tasks, standard (default) for research, review; heavy for hard coding or risky work. model: an id or provider:family (claude:haiku, openai:luna, gemini:flash); effort minimal..xhigh, fit to the model. Coding children in a git repository another child or you already work in get an isolated worktree (isolation "worktree"|"none" decides). engine runs the task on a vendor CLI agent (antigravity, muse-code) instead: only when the owner asked for it. A failed child is retried stronger.'+agentHint,SpawnInput,async input=>{
     // Several spawns of one response run together: a slot is taken before the first await, so the limits hold for all of them.
@@ -4274,6 +4251,10 @@ export class NativeAgentService implements NativeChannelGateway {
   };
   // Owner's compaction policy (native-compaction-policy.ts): turns kept, summary format, and a retry after a context-overflow error.
   const policy=await readCompactionPolicy(this.options.store),overflow={pending:false,tried:false,force:false};
+  // A request the provider refused (400 invalid_request_error) is sent once more repaired (native-request-repair.ts); `said` is what the
+  // provider said about it (data for the failure text and the records, never the model's context).
+  const repair={pending:false,tried:false,active:this.repairedSessions.has(run.sessionId),reported:false,said:undefined as string|undefined,stats:null as RepairStats|null};
+  let providerSaid:string|undefined;
   // Replaces the older part of the conversation with a summary once the next request would pass `compactAt` of the window. Pi requires
   // this never to throw: a failed summary leaves the conversation as it is and is tried again after a few more messages.
   const compact=async(raw:AgentMessage[]):Promise<AgentMessage[]>=>{
@@ -4380,7 +4361,14 @@ export class NativeAgentService implements NativeChannelGateway {
   agent=new Agent({
    // Older screen images give way to newer ones before the size check (computer-batch.ts pruneScreenImages); the transcript keeps them.
    // After a model change, what only another model can read back is left out of the request (native-model-switch.ts switchedView).
-   transformContext:async raw=>switchedView(await compact(pruneScreenImages(raw)),model,thinkingLevel!=='off'),
+   // Error results with images go as normal results that say they failed (the provider refused them, native-request-repair.ts), and
+   // after a refused request the repaired view is sent (repairForProvider).
+   transformContext:async raw=>{
+    const view=providerSafeView(switchedView(await compact(pruneScreenImages(raw)),model,thinkingLevel!=='off'));
+    if(!repair.active)return view;
+    const repaired=repairForProvider(view,repair.said);repair.stats??=repaired.stats;
+    return repaired.messages;
+   },
    // A model or effort chosen while the run works applies from this request on (switchModel); the request carries the model it goes to.
    // (Also kept in the agent's state, so a continuation started after this loop, for a message sent as it ended, starts on it too.)
    prepareRequest:async request=>{
@@ -4504,7 +4492,7 @@ export class NativeAgentService implements NativeChannelGateway {
     controller.signal.throwIfAborted();
     budget();
     if(turns>=limits.maxTurns){const error=new AppError('budget_exceeded','이 실행의 모델 호출 횟수 한도를 모두 썼습니다.',422);failure??=error;throw error;}
-    turns++;
+    turns++;providerSaid=undefined;
     if(run.role==='main'&&checkpoint&&!forced&&fresh>=limits.maxTokens)forced=true;
     if(run.role==='main'&&!checkpoint){
      const minutes=Math.round(worked()/60_000);
@@ -4526,7 +4514,7 @@ export class NativeAgentService implements NativeChannelGateway {
     // now, after a model change or a failover alike, never the one it started on.
     const actual=model,via=connectionId,viaModel=modelId;
     if(selected.id!==actual.id||selected.provider!==actual.provider||selected.api!==actual.api)this.options.onError?.(new Error('native agent: the loop asked for '+selected.provider+'/'+selected.id+' while the run serves '+actual.provider+'/'+actual.id));
-    return createHostPiStream(actual,transcript,{...options,serviceTier,...run.role==='main'?{cacheRetention:'long' as const}:{},maxTokens:Math.min(actual.maxTokens,outputLimit,hardTokens-fresh),timeoutMs:limits.timeoutMs},{signal:controller.signal,streamModel:(request,signal)=>timed(requestTimer=streamTimer(),redactedStream(redaction,wireJson(request),body=>this.options.models.streamApproved(via,viaModel,body,{signal:signal?AbortSignal.any([signal,controller.signal]):controller.signal,assertCurrent:current},outputLimit)))},error=>{if(!controller.signal.aborted)failure??=error instanceof AppError?error:new AppError('operation_uncertain','모델 요청 결과를 확인하지 못했습니다. 요청은 자동으로 다시 보내지 않았습니다.',503);});
+    return createHostPiStream(actual,transcript,{...options,serviceTier,...run.role==='main'?{cacheRetention:'long' as const}:{},maxTokens:Math.min(actual.maxTokens,outputLimit,hardTokens-fresh),timeoutMs:limits.timeoutMs},{signal:controller.signal,onProviderMessage:text=>{providerSaid=hostProviderMessage(text,safety.knownSecrets());},streamModel:(request,signal)=>timed(requestTimer=streamTimer(),redactedStream(redaction,wireJson(request),body=>this.options.models.streamApproved(via,viaModel,body,{signal:signal?AbortSignal.any([signal,controller.signal]):controller.signal,assertCurrent:current},outputLimit)))},error=>{if(!controller.signal.aborted)failure??=error instanceof AppError?error:new AppError('operation_uncertain','모델 요청 결과를 확인하지 못했습니다. 요청은 자동으로 다시 보내지 않았습니다.',503);});
    },
   });
   run.agent=agent;
@@ -4569,7 +4557,14 @@ export class NativeAgentService implements NativeChannelGateway {
      await this.recordUsage(run,modelUsage({source:run.role,connectionId,connectionLabel:run.connectionLabel,model:modelId,provider:spec.provider,price:spec.cost,message,startedAt:requestTimer?.startedAt,firstAt:requestTimer?.firstAt,endedAt:Date.now()}));
      requestTimer=undefined;
      // What the provider read and wrote for this reply is the conversation as the next request will carry it.
-     await this.emit(run,'run.usage',{contextTokens:usage.input+usage.cacheRead+usage.cacheWrite+usage.output,contextWindow:spec.contextWindow,totalTokens:tokens,turns});
+     // A failed request read nothing (usage 0): the context shown stays the last measured one.
+     const contextNow=usage.input+usage.cacheRead+usage.cacheWrite+usage.output;
+     if(message.stopReason!=='error'||contextNow>0)await this.emit(run,'run.usage',{contextTokens:contextNow,contextWindow:spec.contextWindow,totalTokens:tokens,turns});
+     // The first reply after a repair: the conversation goes on, and its later runs send the repaired view from the start.
+     if(repair.active&&repair.tried&&!repair.reported&&message.stopReason!=='error'){
+      repair.reported=true;this.rememberRepaired(run.sessionId);
+      await this.emit(run,'run.repaired',{state:'succeeded',...repair.said?{providerMessage:repair.said}:{},...repair.stats??{}});
+     }
      const raw=message.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('');
      // What leaves the run (the journal, the channels, the API) is guarded for guests and members; the model keeps its own words.
      const guarded=guardText(currentGuard(),raw),text=guarded.text;
@@ -4581,12 +4576,17 @@ export class NativeAgentService implements NativeChannelGateway {
      if(message.stopReason!=='error')progressed=true;
      // A provider's "context too long" error is answered once with a compaction and a retry (after the turn ends; see overflow).
      if(message.stopReason==='error'&&policy.retryOnOverflow&&!overflow.tried&&!failure&&isContextOverflow(message.errorMessage)){overflow.pending=true;}
+     // A refused request (not a context overflow): sent once more repaired, after the turn ends (see repair).
+     else if(message.stopReason==='error'&&!repair.tried&&!repair.active&&!failure&&!controller.signal.aborted&&refusedRequest(message.errorMessage)){repair.pending=true;repair.said=providerSaid;}
      else if(message.stopReason==='error'){const host=HostAssistant.safeParse(message);errorCode=host.success?host.data.errorCode??null:null;
       // The worker classified the failure (status, type, allowlisted reason; packages/providers/src/provider-errors.ts): shown in Korean with its code.
       if(!failure&&isWorkerFailure(message.errorMessage)){const classified=parseProviderFailure(message.errorMessage);
        // Which connection failed and where it is fixed (connection-failure-hint.ts), after the bracket so a cut never loses the code.
        const hint=await connectionHintFor(this.options.models,classified.code,{providerId:spec.provider,connectionId:run.binding?.connectionId,label:run.connectionLabel});
-       failure=new AppError('service_unavailable',preview(providerFailureText(classified,providerName(spec.provider)),600)+(hint?'\n'+preview(hint,400):''),503,true,{providerError:classified});}
+       // What the provider said (cleaned, masked, 300 characters) on its own line, for the owner (native-request-repair.ts).
+       const said=providerSaid??(repair.tried?repair.said:undefined);
+       failure=new AppError('service_unavailable',withProviderMessage(preview(providerFailureText(classified,providerName(spec.provider)),600)+(hint?'\n'+preview(hint,400):''),said),503,true,{providerError:classified});
+       if(repair.tried&&!repair.reported){repair.reported=true;await this.emit(run,'run.repaired',{state:'failed',...said?{providerMessage:said}:{},...repair.stats??{}});}}
       failure??=new AppError('service_unavailable',preview(message.errorMessage??'모델 요청이 실패했습니다.',600),503,true);}
      if(message.stopReason==='length')fail(new AppError('budget_exceeded','모델 출력이 길이 한도에 도달했습니다.',422));
      // A main run that went past its budget in this reply still stops with the question after this turn's tools (forced checkpoint);
@@ -4661,6 +4661,13 @@ export class NativeAgentService implements NativeChannelGateway {
    // Context overflow: drop the failed reply, compact before the next request and send the same context once more.
    if(overflow.pending&&!controller.signal.aborted){
     overflow.pending=false;overflow.tried=true;overflow.force=true;
+    const last=agent.state.messages.at(-1);
+    if(last?.role==='assistant'&&last.stopReason==='error')agent.state.messages=agent.state.messages.slice(0,-1);
+    await agent.continue();await agent.waitForIdle();
+   }
+   // A refused request: drop the failed reply and send the same context once more, repaired (native-request-repair.ts).
+   if(repair.pending&&!controller.signal.aborted&&!failure){
+    repair.pending=false;repair.tried=true;repair.active=true;
     const last=agent.state.messages.at(-1);
     if(last?.role==='assistant'&&last.stopReason==='error')agent.state.messages=agent.state.messages.slice(0,-1);
     await agent.continue();await agent.waitForIdle();

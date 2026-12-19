@@ -48,6 +48,8 @@ agentos connect                              # 连接第一个模型账号(引�
 
 模型账号的连接步骤和常见错误: [docs/model-connections.md](docs/model-connections.md)(韩语)
 
+外部代理(MCP): Claude Code、Codex 等通过 MCP 把任务交给 AgentOS,并立即或稍后查看结果(`agentos mcp`): [docs/mcp-server.md](docs/mcp-server.md)(韩语)
+
 **更新**: 重新运行安装命令获取新版本,然后执行 `agentos update --version <版本>`(或 `install.sh --update`)。使用已下载的安装包文件时:
 `agentos update --bundle agentos-<版本>-<平台>.tar.gz`。回滚使用 `agentos update --rollback`。
 

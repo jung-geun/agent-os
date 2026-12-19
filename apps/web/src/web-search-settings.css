@@ -6,8 +6,8 @@
 .web-search-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .web-search-row input{flex:1 1 220px;min-width:0}
 .web-search-state{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600}
-.web-search-state.on{background:#e3f3e6;color:#1d5a2b}
-.web-search-state.off{background:#eef0f2;color:#555}
+.web-search-state.on{background:#e3f3e6;background:light-dark(#e3f3e6,#1a2c1e);color:#1d5a2b;color:light-dark(#1d5a2b,#96d09d)}
+.web-search-state.off{background:#eef0f2;background:light-dark(#eef0f2,#23272b);color:#555;color:light-dark(#555,#bbbbbb)}
 .web-search-backends{margin:0;padding:0;list-style:none;display:grid;gap:8px}
 .web-search-backends li{display:grid;gap:2px;padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
 .web-search-result{padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);overflow-wrap:anywhere}

@@ -10,7 +10,9 @@ const authority={assertCurrent:async()=>{}};
 const owner='owner-1',session='session-1';
 interface Account {uuid:string;email:string;organization_type?:string;rate_limit_tier?:string;profileStatus?:number}
 let accounts:Account[]=[];
-const requests:{url:string;body?:Record<string,string>;authorization?:string}[]=[];
+const requests:{url:string;body?:Record<string,string>;authorization?:string;userAgent?:string}[]=[];
+// The Claude quota endpoint (GET /api/oauth/usage) and how the one-token reading answers ('timeout': no answer in time).
+let oauthUsage:{status:number;body?:unknown;wait?:Promise<void>}={status:404},messagesFail:'timeout'|undefined;
 let issued=0;
 let usageHeaders:Record<string,string>|undefined={'anthropic-ratelimit-unified-5h-utilization':'0.06','anthropic-ratelimit-unified-5h-reset':'1796576400','anthropic-ratelimit-unified-7d-utilization':'0.21','anthropic-ratelimit-unified-7d-reset':'1796698800','anthropic-ratelimit-unified-status':'allowed'};
 let codexUsage:{status:number;body:unknown}={status:200,body:{}},codexAccountHeader:string|null|undefined;
@@ -19,17 +21,18 @@ const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{statu
 const nativeFetch=globalThis.fetch;
 // Anthropic's token and profile endpoints, answering for whichever account is next in line.
 beforeEach(()=>{
- accounts=[];requests.length=0;issued=0;modelsAnswer={status:200,organization:'04d084f2-0000-4000-8000-000000000000'};
+ accounts=[];requests.length=0;issued=0;oauthUsage={status:404};messagesFail=undefined;modelsAnswer={status:200,organization:'04d084f2-0000-4000-8000-000000000000'};
  globalThis.fetch=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
   const url=String(input instanceof Request?input.url:input),body=typeof init?.body==='string'?JSON.parse(init.body) as Record<string,string>:undefined;
-  const authorization=new Headers(init?.headers).get('authorization')??undefined;requests.push({url,body,authorization});
+  const authorization=new Headers(init?.headers).get('authorization')??undefined,userAgent=new Headers(init?.headers).get('user-agent')??undefined;requests.push({url,body,authorization,...userAgent?{userAgent}:{}});
+  if(url==='https://api.anthropic.com/api/oauth/usage'){await oauthUsage.wait;return json(oauthUsage.body??{},oauthUsage.status);}
   if(url.endsWith('/v1/oauth/token')){
    if(body?.code==='revoked'||body?.refresh_token==='revoked-refresh')return json({error:'invalid_grant',error_description:'secret-detail-from-anthropic'},400);
    const account=accounts[Math.min(issued,accounts.length-1)]!;issued++;
    return json({access_token:`test-oauth-access-${issued}`,refresh_token:`test-oauth-refresh-${issued}`,expires_in:28800,scope:'user:profile user:inference',account:{uuid:account.uuid,email_address:account.email},organization:{uuid:'org-uuid',name:'Acme Team'}});
   }
   if(url==='https://chatgpt.com/backend-api/wham/usage'){codexAccountHeader=new Headers(init?.headers).get('chatgpt-account-id');return json(codexUsage.body,codexUsage.status);}
-  if(url.endsWith('/v1/messages'))return new Response('{}',{status:200,headers:usageHeaders});
+  if(url.endsWith('/v1/messages')){if(messagesFail==='timeout')throw new DOMException('The operation was aborted due to timeout','TimeoutError');return new Response('{}',{status:200,headers:usageHeaders});}
   if(url.includes('/v1/models'))return new Response('{}',{status:modelsAnswer.status,headers:modelsAnswer.organization?{'anthropic-organization-id':modelsAnswer.organization}:{}});
   if(url.endsWith('/api/oauth/profile')){
    const account=accounts[Math.max(0,issued-1)]!;if(account.profileStatus)return json({},account.profileStatus);
@@ -246,6 +249,64 @@ describe('quota windows',()=>{
   usageHeaders={};
   await expect(models.usage(id,authority)).rejects.toMatchObject({code:'provider_quota_unavailable'});
   expect((await models.connections()).items[0]!.account?.usage).toBeUndefined();
+ });
+ const maxAccount={uuid:'acct-max',email:'max@example.test',organization_type:'claude_max',rate_limit_tier:'default_claude_max_20x'};
+ it('reads a Claude sign-in from its quota endpoint (no inference), with a short window list and reset times',async()=>{
+  const {models}=await service();
+  const {result}=await login(models,maxAccount);
+  requests.length=0;
+  oauthUsage={status:200,body:{five_hour:{utilization:12.5,resets_at:'2026-12-19T05:00:00.000Z'},seven_day:{utilization:27,resets_at:'2026-12-25T18:00:00+00:00'},seven_day_opus:null,extra_usage:{is_enabled:false}}};
+  const read=await models.usage(result.id,authority);
+  expect(read.account?.usage).toMatchObject({fiveHour:{usedPercent:12.5,resetsAt:Date.parse('2026-12-19T05:00:00.000Z')/1000},sevenDay:{usedPercent:27,resetsAt:Date.parse('2026-12-25T18:00:00Z')/1000},status:'allowed'});
+  const call=requests.find(item=>item.url.endsWith('/api/oauth/usage'))!;
+  expect(call.authorization).toMatch(/^Bearer test-oauth-access-/);
+  expect(requests.some(item=>item.url.endsWith('/v1/messages'))).toBe(false);
+  expect((await models.connections()).items[0]!.account?.usage?.sevenDay?.usedPercent).toBe(27);
+ });
+ it('falls back to the one-token reading, as Claude Code, when the quota endpoint cannot answer',async()=>{
+  const {models}=await service();
+  const {result}=await login(models,maxAccount);
+  requests.length=0;oauthUsage={status:403,body:{error:{message:'scope requirement user:profile'}}};
+  const read=await models.usage(result.id,authority);
+  expect(read.account?.usage?.sevenDay?.usedPercent).toBe(21);
+  expect(requests.find(item=>item.url.endsWith('/v1/messages'))?.userAgent).toMatch(/^claude-cli\/\d+\.\d+\.\d+$/);
+ });
+ it('does not wait for the connection lock that a model stream holds, and shares one reading between callers',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential(setupToken(),authority);
+  // A stream holds this lock until its reply ends; a reading used to queue behind every stream of the account.
+  const release=await (models.runtime as unknown as {acquire(id:string):Promise<()=>void>}).acquire(id);
+  try{
+   requests.length=0;
+   const [first,second]=await Promise.all([models.usage(id,authority),models.usage(id,authority)]);
+   expect(first.account?.usage?.fiveHour?.usedPercent).toBe(6);expect(second.account?.usage?.fiveHour?.usedPercent).toBe(6);
+   expect(requests.filter(item=>item.url.endsWith('/v1/messages'))).toHaveLength(1);
+  }finally{release();}
+ });
+ it('keeps the last reading and says quietly that it is late when the provider does not answer in time; a reply clears it',async()=>{
+  const {models}=await service();
+  const {id}=await models.importCredential(setupToken(),authority);
+  await models.usage(id,authority);
+  messagesFail='timeout';
+  const late=await models.usage(id,authority) as {quotaDelay?:{reason:string};account?:{usage?:{sevenDay?:{usedPercent:number}}}};
+  expect(late.quotaDelay?.reason).toBe('공급자가 제때 답하지 않음');expect(late.account?.usage?.sevenDay?.usedPercent).toBe(21);
+  let item=(await models.connections()).items[0]! as {quotaDelay?:unknown;issues?:{message:string}[];account?:{usage?:unknown}};
+  expect(item.quotaDelay).toBeDefined();expect(item.account?.usage).toBeDefined();
+  expect((item.issues??[]).some(issue=>issue.message.includes('한도 조회 실패'))).toBe(false);
+  // A model reply that worked (watched stream "done") clears the note.
+  (models as unknown as {noteOk(id:string):void}).noteOk(id);
+  item=(await models.connections()).items[0]! as typeof item;
+  expect(item.quotaDelay).toBeUndefined();
+ });
+ it('shows a refused sign-in as a problem until a reading or a reply works',async()=>{
+  const {models}=await service();
+  const {result}=await login(models,maxAccount);
+  oauthUsage={status:401,body:{}};
+  await expect(models.usage(result.id,authority)).rejects.toMatchObject({code:'provider_reauthentication_required'});
+  const issues=()=>models.connections().then(list=>(list.items[0] as {issues?:{message:string}[]}).issues??[]);
+  expect((await issues()).some(issue=>issue.message.startsWith('한도 조회 실패'))).toBe(true);
+  (models as unknown as {noteOk(id:string):void}).noteOk(result.id);
+  expect((await issues()).some(issue=>issue.message.startsWith('한도 조회 실패'))).toBe(false);
  });
  const codexLogin=(expires=Date.now()+3600_000)=>({format:'openclaw-auth-profiles',providerId:'openai',profileId:'openai:me',record:{type:'oauth',provider:'openai',access:'codex-access',refresh:'codex-refresh',expires,email:'me@example.test',accountId:'acct-o'}});
  it('reads Codex quota windows of a ChatGPT sign-in from its quota endpoint without inference',async()=>{

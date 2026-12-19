@@ -7,14 +7,14 @@ import {constantTimeEqual,payloadHash,requireOwner,requirePermission} from '@age
 import {Database,currentAgentPrincipal,appendEvent,type Sql} from '@agent-os/db';
 import type {AuthService} from './auth.ts';
 import {BridgeClient,Invocation,BridgeRecordSchema,type Authorization,type BridgeRecord} from '../../host-bridge/src/protocol.ts';
-import {Tools,ToolIdSchema,parseInput,resourceId,validateResource,httpOrigin,risk,workflowArgs,type ToolId} from '../../host-bridge/src/registry.ts';
+import {Tools,ToolIdSchema,parseInput,resourceId,validateResource,httpOrigin,risk,workflowArgs} from '../../host-bridge/src/registry.ts';
 import {hostPolicy,hostScopeAllowed} from './host-approval-policy.ts';
 import {currentAgentAuthority} from './agent-principal.ts';
+import {requestHeaders} from './request-headers.ts';
 
 export interface HostServiceOptions {socketPath:string;credential:string;authorizeUrl?:string}
 const HostInvoke=z.object({tool_id:ToolIdSchema,input:z.unknown(),idempotency_key:z.string().min(1).max(190)}).strict();
 const terminal=['succeeded','failed','cancelled','interrupted','uncertain'];
-function headers(request:FastifyRequest){const result=new Headers();for(const [key,value] of Object.entries(request.headers)){if(Array.isArray(value))for(const item of value)result.append(key,item);else if(value!==undefined)result.set(key,value);}return result;}
 export class HostService {
  readonly client:BridgeClient;
  constructor(readonly db:Database,readonly options:HostServiceOptions){this.client=new BridgeClient(options.socketPath,options.credential);}
@@ -82,7 +82,7 @@ export class HostService {
  const [updated]=await sql`UPDATE approvals SET state=${input.decision==='deny'?'denied':'approved'},decision=${input.decision},approved_by=${p.id.replace(/^owner:/,'')},resolved_at=now() WHERE id=${id} RETURNING *`;await appendEvent(sql,{agentId:approval.agent_id,runId:approval.run_id,type:'host.approval_resolved',payload:{approval_id:id,decision:input.decision}});return updated;});}
 }
 export function registerHostRoutes(app:FastifyInstance,{auth,host}:{auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;host:HostService}){
- const owner=async(request:FastifyRequest,mutation=false)=>{if(currentAgentAuthority())throw new AppError('agent_forbidden_account_scope','Only the real owner can inspect or change host authority',403);const principal=await(mutation?auth.requireOwnerMutation(headers(request)):auth.ownerPrincipal(headers(request)));if(principal.delegated)throw new AppError('forbidden','Delegated owner projections cannot change host authority',403);return principal;};const id=(request:FastifyRequest)=>z.object({id:z.uuid()}).parse(request.params).id;
+ const owner=async(request:FastifyRequest,mutation=false)=>{if(currentAgentAuthority())throw new AppError('agent_forbidden_account_scope','Only the real owner can inspect or change host authority',403);const principal=await(mutation?auth.requireOwnerMutation(requestHeaders(request)):auth.ownerPrincipal(requestHeaders(request)));if(principal.delegated)throw new AppError('forbidden','Delegated owner projections cannot change host authority',403);return principal;};const id=(request:FastifyRequest)=>z.object({id:z.uuid()}).parse(request.params).id;
  // Raw socket peer, not request.ip: the trusted proxy hop resolves request.ip from X-Forwarded-For. Proxied requests always carry forwarding headers.
  app.post('/api/internal/bridge/authorize',async request=>{if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(request.raw.socket.remoteAddress??'')||Object.keys(request.headers).some(key=>key==='forwarded'||key==='x-real-ip'||key.startsWith('x-forwarded-'))||!constantTimeEqual(request.headers.authorization??'','Bearer '+host.options.credential))throw new AppError('unauthorized','Private local bridge credential required',401);return host.authorize(request.body);});
  app.get('/api/host/resources',async request=>host.resources(await owner(request)));

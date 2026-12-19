@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {randomBytes} from 'node:crypto';
 import {z} from 'zod';
 import {Database} from '@agent-os/db';
-import {createSandboxRuntime,prepareGateway,startGateway,stopGateway,inspectGateway,gatewayPaths,type GatewayConfig} from '@agent-os/runtime';
+import {createSandboxRuntime,prepareGateway,startGateway,stopGateway,inspectGateway,type GatewayConfig} from '@agent-os/runtime';
 import {PrivateStore,assertPortAvailable,readPrivateConfig,xdgDir,type AppConfig} from '../apps/control/src/config.ts';
 import {prepareMem0Secrets,setupMem0} from '../apps/control/src/mem0-setup.ts';
 import {command,hostEnvironment,userManagerEnvironment,type CommandResult} from './doctor.ts';
@@ -387,7 +387,6 @@ export const systemdExecArg=(value:string)=>'"'+noControl(value).replaceAll('\\'
 const systemdEnvArg=(name:string,value:string)=>'"'+name+'='+noControl(value).replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%')+'"';
 /** The supervisor command of the install at `root` (default: this one) for `home`: the LaunchAgent's ProgramArguments and the unit's ExecStart. */
 export const supervisorArgumentsFor=(root:string,home:string,node=process.execPath)=>[node,...entryNodeFlags(root),'--import',join(root,'node_modules/tsx/dist/loader.mjs'),join(root,'scripts/agent-os.ts'),'up','--foreground','--home',home];
-export const supervisorArguments=(config:AppConfig)=>supervisorArgumentsFor(repoRoot,config.home);
 /**
  * Optional parts of a unit written for another install than this module's (scripts/agentos-cli/switch-install.ts): `root` is that
  * install, `environment` the unit's Environment= lines kept from the unit it replaces (systemd) instead of PATH and HOME of this process.

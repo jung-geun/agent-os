@@ -7,7 +7,7 @@ import {acceleratorRates,linuxAccelerators,parseHostSensors,type LinuxSensorRead
 import {SystemMetricsService} from '../../apps/control/src/system-metrics.ts';
 import {collectFamilies,renderPrometheus,type MetricsSources} from '../../apps/control/src/metrics-export.ts';
 import {acceleratorMissing,acceleratorReadout,acceleratorWatts} from '../../apps/web/src/accelerator-state.ts';
-import {metricPoint,parseHistory} from '../../apps/web/src/metric-history.ts';
+import {historyFromPrometheus,metricPoint} from '../../apps/web/src/metric-history.ts';
 import {menubarSummaries,type MetricsView} from '../../apps/web/src/menubar-state.ts';
 import {MenubarPanel} from '../../apps/web/src/menubar-panels.tsx';
 
@@ -120,7 +120,7 @@ const sample=(accelerators:unknown)=>SystemMetrics.parse({sampledAt:Date.now(),r
  cpu:{logicalCores:8,usagePercent:5,userPercent:3,systemPercent:2,loadAverage:[1,1,1]},memory:{totalBytes:8*GiB,freeBytes:GiB,breakdown:null},memoryPressure:null,
  disk:null,gpu:{usagePercent:3},accelerators,network:null,power:{totalWatts:3.5,scope:'system'}},control:{rssBytes:1,uptimeSeconds:1},compute:null,issues:[]});
 const anePublic={kind:'ane',name:'Apple Neural Engine',model:'h13g',driver:null,cores:16,powerWatts:0.96,usagePercent:null,state:'active',source:'ioreport-pmp',unavailable:null};
-const view=(snapshot:SystemMetrics|undefined):MetricsView=>({snapshot,stale:false,authorized:true,error:null,history:snapshot?[metricPoint(snapshot)]:[]});
+const view=(snapshot:SystemMetrics|undefined):MetricsView=>({snapshot,stale:false,authorized:true,error:null,history:snapshot?[metricPoint(snapshot)]:[],source:{kind:'prometheus',scrapeSec:5},gapMs:16_000});
 function popover(snapshot:SystemMetrics|undefined){
  const cache=new QueryClient();
  try{return renderToStaticMarkup(createElement(QueryClientProvider,{client:cache},createElement(MenubarPanel,{item:'sensors',titleId:'t',view:view(snapshot),connection:{items:[],error:null,active:0,uncertain:0,earlierUncertain:false},health:{ready:true},healthError:false,actions:{monitor:()=>{},app:()=>{}}}))).replace(/<[^>]+>/g,' ');}
@@ -145,11 +145,10 @@ describe('Neural Engine on the menu bar',()=>{
   expect(acceleratorReadout({...anePublic,powerWatts:null,usagePercent:42,kind:'intel-npu',source:'sysfs-busy-time'} as never)).toBe('42%');
   expect(acceleratorMissing(undefined,false)).toBe('측정 대기');expect(acceleratorMissing([],true)).toBe('이 장치에는 NPU 없음');
  });
- it('records the series and restores histories saved before it existed',()=>{
+ it('records the series from Control\'s sample and from the collector (agentos_npu_* series)',()=>{
   expect(metricPoint(sample([anePublic]))).toMatchObject({npuWatts:0.96,npuUsage:null});
   expect(metricPoint(sample(null))).toMatchObject({npuWatts:null,npuUsage:null});
-  const old=JSON.stringify([{at:1,cpu:1,cpuUser:null,cpuSystem:null,gpu:null,memory:null,memoryParts:null,rx:null,tx:null}]);
-  expect(parseHistory(old)).toMatchObject([{at:1,npuWatts:null,npuUsage:null}]);
-  expect(parseHistory(JSON.stringify([{at:1,cpu:1,cpuUser:null,cpuSystem:null,gpu:null,memory:null,memoryParts:null,rx:null,tx:null,npuWatts:-1}]))).toEqual([]);
+  expect(historyFromPrometheus({npuPower:[[1000,0.5],[6000,0]],npuUsage:[[6000,42]]})).toMatchObject([{at:1000,npuWatts:0.5,npuUsage:null},{at:6000,npuWatts:0,npuUsage:42}]);
+  expect(historyFromPrometheus({npuPower:[[1000,-1]]})[0]).toMatchObject({npuWatts:0});
  });
 });

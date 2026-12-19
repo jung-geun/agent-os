@@ -122,6 +122,73 @@ describe('first-party manifest models merged into plugin catalogs',()=>{
   const key=await store(root,{providerId:'openai',methodId:'api-key',models:[{...pluginCodex[0]!,api:'openai-responses',baseUrl:'https://api.openai.com/v1'}],config:{models:{providers:{openai:{api:'openai-responses',baseUrl:'https://api.openai.com/v1',models:[]}}}}});
   expect((await runtime.models(key) as Row[]).find(m=>m.id==='gpt-6.2-astra')).toMatchObject({api:'openai-responses'});
  });
+ it('puts every OpenAI model of a ChatGPT-account connection on the Codex route, with or without a config route',async()=>{
+  const {root,runtime}=await privateRoot();
+  const manifest=ids(mergeManifestModels({providerId:'openai',models:[],catalog:await manifestCatalogFor('openai')}));
+  for(const id of ['gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra','gpt-6-luna','gpt-6-astra','gpt-6.1-sol','gpt-6-sol','gpt-5.6-luna'])expect(manifest).toContain(id);
+  // A sign-in as connect stores it (no config route), and one whose config names the API-key route.
+  for(const config of [{},{models:{providers:{openai:{api:'openai-responses',baseUrl:'https://api.openai.com/v1',models:[]}}}}]){
+   const id=await store(root,{providerId:'openai',methodId:'oauth',models:pluginCodex,config});
+   const models=await runtime.models(id) as Row[];
+   for(const model of models)expect(model,model.id).toMatchObject({api:'openai-chatgpt-responses',baseUrl:CODEX,provider:'openai'});
+   for(const wanted of ['gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra','gpt-6-luna'])expect(await runtime.resolveModel(id,wanted)).toMatchObject({api:'openai-chatgpt-responses',baseUrl:CODEX});
+   // gpt-6.3-astra is not on this route: only an API key lists it.
+   await expect(runtime.resolveModel(id,'gpt-6.3-astra')).rejects.toMatchObject({code:'model_unavailable'});
+  }
+ });
+ it('streams a manifest-only GPT model of a ChatGPT sign-in through the pinned plugin to the Codex responses endpoint, to the end',async()=>{
+  const {zstdDecompressSync}=await import('node:zlib');
+  const seen:{url:string;headers:IncomingHttpHeaders;body:Record<string,unknown>}[]=[];
+  const server=createServer(async(request,response)=>{
+   const chunks:Buffer[]=[];for await(const chunk of request)chunks.push(chunk as Buffer);
+   const raw=Buffer.concat(chunks),text=(request.headers['content-encoding']==='zstd'?zstdDecompressSync(raw):raw).toString('utf8');
+   const body=text?JSON.parse(text) as Record<string,unknown>:{};
+   seen.push({url:request.url??'',headers:request.headers,body});
+   if(request.url!=='/backend-api/codex/responses'){response.statusCode=404;response.end('{}');return;}
+   response.setHeader('content-type','text/event-stream');
+   const event=(type:string,data:Record<string,unknown>)=>response.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
+   const item={id:'msg_fixture',type:'message',role:'assistant',status:'in_progress',content:[] as unknown[]};
+   event('response.created',{sequence_number:0,response:{id:'resp_fixture',object:'response',status:'in_progress',model:body.model,output:[]}});
+   event('response.output_item.added',{sequence_number:1,output_index:0,item});
+   event('response.content_part.added',{sequence_number:2,item_id:'msg_fixture',output_index:0,content_index:0,part:{type:'output_text',text:'',annotations:[]}});
+   event('response.output_text.delta',{sequence_number:3,item_id:'msg_fixture',output_index:0,content_index:0,delta:'Fixture answer'});
+   event('response.output_text.done',{sequence_number:4,item_id:'msg_fixture',output_index:0,content_index:0,text:'Fixture answer'});
+   const done={...item,status:'completed',content:[{type:'output_text',text:'Fixture answer',annotations:[]}]};
+   event('response.output_item.done',{sequence_number:5,output_index:0,item:done});
+   event('response.completed',{sequence_number:6,response:{id:'resp_fixture',object:'response',status:'completed',model:body.model,output:[done],usage:{input_tokens:7,output_tokens:2,total_tokens:9,input_tokens_details:{cached_tokens:0},output_tokens_details:{reasoning_tokens:0}}}});
+   response.end();
+  });
+  // A WebSocket upgrade is refused, so the transport takes its SSE fallback (what it does when chatgpt.com refuses one).
+  server.on('upgrade',(_request,socket)=>socket.destroy());
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  cleanup.push(async()=>{server.closeAllConnections();const closed=Promise.withResolvers<void>();server.close(()=>closed.resolve());await closed.promise;});
+  const address=server.address();if(!address||typeof address==='string')throw new Error('Fixture address missing');
+  const origin=`http://127.0.0.1:${address.port}`,codexUrl=`${origin}/backend-api/codex`;
+  const {root,runtime,offline}=await privateRoot();
+  // A fake ChatGPT access token: the transport reads the account id from its claims; the signature is not checked by anyone here.
+  const part=(value:unknown)=>Buffer.from(JSON.stringify(value)).toString('base64url');
+  const access=[part({alg:'none',typ:'JWT'}),part({'https://api.openai.com/auth':{chatgpt_account_id:'acct-fake-fixture'},exp:Math.floor(Date.now()/1000)+3600,note:'fake'}),'fake-signature'].join('.');
+  const id=await store(root,{providerId:'openai',methodId:'oauth',environment:{NODE_OPTIONS:`--import ${offline}`},
+   profiles:[{profileId:'openai:fixture',credential:{type:'oauth',provider:'openai',access,refresh:'fake-refresh-not-real',expires:Date.now()+3600_000,accountId:'acct-fake-fixture'}}],
+   config:{models:{providers:{openai:{baseUrl:codexUrl,api:'openai-chatgpt-responses',models:[]}}}},privateOrigins:[origin],routeIdentity:{providerId:'openai',methodId:'oauth',baseUrl:codexUrl,api:'openai-chatgpt-responses'},
+   models:pluginCodex.map(m=>({...m,baseUrl:codexUrl}))});
+  // gpt-6.2-sol is in the manifest only: it rides the stored (Codex) route, not the API-key one.
+  expect(await runtime.resolveModel(id,'gpt-6.2-sol')).toMatchObject({api:'openai-chatgpt-responses',baseUrl:codexUrl});
+  const events:{type:string;message?:{api?:string;model?:string;provider?:string;content?:unknown[]};error?:{errorMessage?:string}}[]=[];
+  for await(const event of runtime.stream(id,'gpt-6.2-sol',{messages:[{role:'user',content:'Fixture prompt',timestamp:Date.now()}]},{maxTokens:16},{signal:new AbortController().signal,assertCurrent:async()=>{}}))events.push(event as typeof events[number]);
+  const last=events.at(-1)!;
+  expect(last.type,JSON.stringify(last.error??{})).toBe('done');
+  // The identity the agent's stream check compares (pi-model-stream): the selected model, provider and api, so no "Host stream differs".
+  expect(last.message).toMatchObject({api:'openai-chatgpt-responses',provider:'openai',model:'gpt-6.2-sol'});
+  expect(JSON.stringify(last.message?.content)).toContain('Fixture answer');
+  const call=seen.find(item=>item.url==='/backend-api/codex/responses');
+  expect(call).toBeDefined();
+  expect(call!.body.model).toBe('gpt-6.2-sol');
+  expect(call!.headers.authorization).toBe('Bearer '+access);
+  expect(call!.headers['chatgpt-account-id']).toBe('acct-fake-fixture');
+  expect(seen.some(item=>item.url.includes('/v1/'))).toBe(false);
+  const stored=JSON.parse(await readFile(join(root,id,'connection.json'),'utf8'));expect(stored.verification).toBe('inference_succeeded');
+ },60000);
  it('storedTransport follows the stored models only when the config route matches none of them',()=>{
   const row=(api:string,baseUrl:string)=>({...pluginCodex[0]!,api,baseUrl});
   expect(storedTransport([row('openai-chatgpt-responses',CODEX)],{api:'openai-responses',baseUrl:'x'})).toEqual({api:'openai-chatgpt-responses',baseUrl:CODEX});

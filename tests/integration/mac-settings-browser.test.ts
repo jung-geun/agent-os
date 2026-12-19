@@ -73,18 +73,19 @@ describe.skipIf(chrome===null)('설정 app (macOS System Settings layout)',()=>{
   expect(await forward.isDisabled()).toBe(false);
   await forward.click();
   await expect.poll(()=>title(page)).toBe('실행 환경');
-  // Search filters by name, summary and setting keys and highlights the name; Enter opens the first result.
+  // Search filters by name, summary and setting keys and highlights the name; Enter opens the first result. The OpenClaw webhook
+  // item is named for what it is, apart from the per-automation webhooks of the Automation app.
   const search=page.getByRole('searchbox',{name:'설정 검색'});
   await search.fill('웹훅');
-  await expect.poll(()=>sidebar.locator('.mac-source-item').allTextContents()).toEqual(['웹훅']);
+  await expect.poll(()=>sidebar.locator('.mac-source-item').allTextContents()).toEqual(['OpenClaw 웹훅']);
   expect(await sidebar.locator('.mac-source-item mark').textContent()).toBe('웹훅');
   await search.fill('tailscale');
   await expect.poll(()=>sidebar.locator('.mac-source-item').allTextContents()).toContain('원격 접속');
   await search.fill('hooks.enabled');
-  await expect.poll(()=>sidebar.locator('.mac-source-item').allTextContents()).toEqual(['웹훅']);
+  await expect.poll(()=>sidebar.locator('.mac-source-item').allTextContents()).toEqual(['OpenClaw 웹훅']);
   await shot(page,'settings-1200-search');
   await search.press('Enter');
-  await expect.poll(()=>title(page)).toBe('웹훅');
+  await expect.poll(()=>title(page)).toBe('OpenClaw 웹훅');
   await search.press('Escape');
   expect(await search.inputValue()).toBe('');
   await page.close();

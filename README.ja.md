@@ -48,6 +48,8 @@ agentos connect                              # 最初のモデルアカウント
 
 モデルアカウントの接続手順とよくあるエラー: [docs/model-connections.md](docs/model-connections.md)(韓国語)
 
+外部エージェント(MCP): Claude Code・Codex などが MCP で AgentOS にタスクを任せ、結果をすぐ/後で確認(`agentos mcp`): [docs/mcp-server.md](docs/mcp-server.md)(韓国語)
+
 **アップデート**: インストールコマンドをもう一度実行して新しいバージョンを取得し、`agentos update --version <version>`(または `install.sh --update`)を実行します。ダウンロード済みのバンドルファイルを使う場合は
 `agentos update --bundle agentos-<version>-<platform>.tar.gz`。元に戻すには `agentos update --rollback`。
 

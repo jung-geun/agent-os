@@ -3,6 +3,8 @@ import {AppError} from '@agent-os/contracts';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import {jsonOf,lightText,redactSecrets,type LightModelHost,type LightResult} from './light-model.ts';
+import {requestHeaders} from './request-headers.ts';
+import {rowBool} from './settings-rows-common.ts';
 
 /*
  * "Next input" suggestions: after a conversation turn, the small (light) model proposes three short things the owner might send
@@ -105,15 +107,8 @@ export class NextInputService {
 /** The agent.suggestions row of the agentos_settings catalogue (owner only). */
 export function nextInputSettingRows(store:NextInputStore){
  const service=new NextInputService({agent:{} as NextInputHost,store});
- const parse=(input:unknown)=>{
-  if(typeof input==='boolean')return input;
-  const text=typeof input==='string'?input.trim().toLowerCase():'';
-  if(['true','on','yes','켜기','켬','1'].includes(text))return true;
-  if(['false','off','no','끄기','끔','0'].includes(text))return false;
-  throw new AppError('invalid_input','true 또는 false여야 합니다.',422);
- };
  return [{key:'agent.suggestions',group:'에이전트',description:'답이 끝난 뒤 소형 모델이 대화 기록을 토대로 다음에 보낼 만한 짧은 요청 3개를 입력창 위에 추천합니다(소유자 웹 대화만, 도구 출력은 보내지 않고 비밀은 가립니다). 기본 켜짐.',values:'true | false',who:'owner' as const,
-  read:()=>service.enabled(),parse,write:(value:unknown)=>service.setEnabled(value as boolean)}];
+  read:()=>service.enabled(),parse:rowBool,write:(value:unknown)=>service.setEnabled(value as boolean)}];
 }
 
 /** GET /api/native-agent/sessions/:id/suggestions — owner session only (agent-route-policy: deny). */
@@ -121,9 +116,7 @@ export function registerNextInputRoutes(app:FastifyInstance,{service,auth}:{serv
  app.get('/api/native-agent/sessions/:id/suggestions',async(request:FastifyRequest,reply)=>{
   const denied=()=>new AppError('forbidden','소유자만 추천을 볼 수 있습니다.',403);
   if(currentAgentAuthority())throw denied();
-  const headers=new Headers();
-  for(const [name,value] of Object.entries(request.headers)){if(Array.isArray(value))for(const item of value)headers.append(name,item);else if(value!==undefined)headers.set(name,value);}
-  const principal=await auth.ownerPrincipal(headers);
+  const principal=await auth.ownerPrincipal(requestHeaders(request));
   if(principal.kind!=='owner'||principal.delegated)throw denied();
   reply.header('cache-control','no-store');
   const id=(request.params as {id?:string}).id;

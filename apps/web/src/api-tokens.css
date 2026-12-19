@@ -1,7 +1,7 @@
 /* 설정 → API 토큰 (api-tokens.tsx). */
 .api-token-section{margin-top:22px;padding-top:14px;border-top:1px solid var(--border)}
 .api-token-section>h3{margin:0 0 8px}
-.api-token-risk{margin:10px 0;padding:10px 14px;border:1px solid #e2c98f;border-radius:8px;background:#fdf8ec;color:#3f3418;line-height:1.55}
+.api-token-risk{margin:10px 0;padding:10px 14px;border:1px solid #e2c98f;border:1px solid light-dark(#e2c98f,#4d4021);border-radius:8px;background:#fdf8ec;background:light-dark(#fdf8ec,#28210e);color:#3f3418;color:light-dark(#3f3418,#d0cbbc);line-height:1.55}
 .api-token-form{display:grid;gap:10px;max-width:640px}
 .api-token-fieldset{display:grid;gap:6px;margin:0;min-width:0;padding:8px 12px;border:1px solid var(--border);border-radius:6px}
 .api-token-fieldset legend{padding:0 4px;font-weight:600}
@@ -11,20 +11,20 @@
 .api-token-check code{white-space:nowrap}
 .api-token-row{display:flex;flex-wrap:wrap;gap:12px}
 .api-token-row label{display:grid;gap:4px;min-width:160px}
-.api-token-issued{display:grid;gap:8px;max-width:720px;padding:12px 14px;border:1px solid #2368ad;border-radius:8px;background:#eef4fa}
+.api-token-issued{display:grid;gap:8px;max-width:720px;padding:12px 14px;border:1px solid #2368ad;border-radius:8px;background:#eef4fa;background:light-dark(#eef4fa,#1d252e)}
 .api-token-issued h4{margin:0}
 .api-token-issued p{margin:0}
 .api-token-secret{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .api-token-secret code{padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;user-select:all}
 .api-token-copy{display:inline-flex;gap:6px;align-items:center}
-.api-token-state[data-state=active]{color:#1f6a44}
+.api-token-state[data-state=active]{color:#1f6a44;color:light-dark(#1f6a44,#86caa1)}
 .api-token-state[data-state=revoked],.api-token-state[data-state=expired]{color:var(--muted)}
 tr[data-state=revoked] .cell-title,tr[data-state=expired] .cell-title{text-decoration:line-through;color:var(--muted)}
-.api-token-warning{margin:8px 0;padding:8px 12px;border-left:3px solid #b3323d;background:#fbeeee;color:#5a1a1f}
+.api-token-warning{margin:8px 0;padding:8px 12px;border-left:3px solid #b3323d;background:#fbeeee;background:light-dark(#fbeeee,#322020);color:#5a1a1f;color:light-dark(#5a1a1f,#fcb8b7)}
 .api-token-example{display:grid;gap:6px;margin-top:12px}
 .api-token-example-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
 .api-token-example-head h4{margin:0}
-.api-token-code{margin:0;padding:8px 10px;border-radius:6px;background:#f4f7fa;border:1px solid var(--border);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto}
+.api-token-code{margin:0;padding:8px 10px;border-radius:6px;background:#f4f7fa;background:light-dark(#f4f7fa,#1f2327);border:1px solid var(--border);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto}
 .api-token-notes{margin:12px 0 0;padding-left:20px;display:grid;gap:6px;line-height:1.55}
 @container app-window (max-width:900px){.api-token-section .table-stack-early caption,.api-tokens .table-stack-early caption{display:block;text-align:left}}
 @media(forced-colors:active){.api-token-risk,.api-token-issued,.api-token-warning,.api-token-code{border-color:CanvasText;background:Canvas;color:CanvasText}}
@@ -34,7 +34,7 @@ tr[data-state=revoked] .cell-title,tr[data-state=expired] .cell-title{text-decor
 .api-token-edit{padding:8px 0}
 .api-token-edit textarea,.api-token-form textarea{width:100%;min-width:0;font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
 .api-token-weight{width:5.5em!important;min-width:0}
-.api-token-blocked{color:#8a4b00}
+.api-token-blocked{color:#8a4b00;color:light-dark(#8a4b00,#e9a66f)}
 .api-token-router-models{margin:10px 0}
 .api-token-router-models ul{margin:6px 0 0;padding-left:20px;display:grid;gap:4px;overflow-wrap:anywhere}
 .api-token-target{overflow-wrap:anywhere}

@@ -5,15 +5,8 @@ import type { VzSandboxAccess } from './vz-sandbox-service.ts';
 import type { ComputerService } from './computer-service.ts';
 import type { AuthService } from './auth.ts';
 import { currentAgentAuthority, type AgentPrincipalService } from './agent-principal.ts';
+import { requestHeaders } from './request-headers.ts';
 
-function requestHeaders(request: FastifyRequest): Headers {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(request.headers)) {
-    if (typeof value === 'string') headers.set(name, value);
-    else if (Array.isArray(value)) headers.set(name, value.join(', '));
-  }
-  return headers;
-}
 const Id = z.object({id: z.string().uuid()});
 
 /** auth MUST be the original cookie-backed AuthService, never the delegated owner projection. */

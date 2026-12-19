@@ -5,14 +5,15 @@ import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
 import type {Principal} from '@agent-os/contracts';
 import type {Database} from '@agent-os/db';
-import type {FastifyInstance,FastifyRequest} from 'fastify';
+import type {FastifyInstance} from 'fastify';
 import type {AuthService} from './auth.ts';
 import {PrivateStore,type AppConfig} from './config.ts';
+import {requestHeaders} from './request-headers.ts';
+export {requestHeaders};
 
 const ProviderInput=z.object({provider:z.enum(['openai','anthropic']),apiKey:z.string().min(12).max(4096)}).strict();
 const LimitInput=z.object({maxRuns:z.number().int().min(1).max(32),maxSandboxes:z.number().int().min(1).max(32),cpu:z.number().int().min(1).max(32),memoryMiB:z.number().int().min(512).max(65536),maxDepth:z.number().int().min(1).max(10),maxChildren:z.number().int().min(1).max(100)}).strict();
 export type SchedulerLimits=z.infer<typeof LimitInput>;
-export function requestHeaders(request:FastifyRequest):Headers{const headers=new Headers();for(const [key,value]of Object.entries(request.headers)){if(Array.isArray(value))value.forEach(part=>headers.append(key,part));else if(value!==undefined)headers.set(key,value);}return headers;}
 export class SettingsService {
  readonly store:PrivateStore;
  constructor(readonly db:Database,readonly config:AppConfig){this.store=new PrivateStore(config.privateDir);}

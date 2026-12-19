@@ -12,7 +12,7 @@ interface ModelDraft{key:string;id:string;name:string;contextWindow:string;maxTo
 const newModel=():ModelDraft=>({key:crypto.randomUUID(),id:'',name:'',contextWindow:'',maxTokens:'',reasoning:false});
 const limitFields=[['maxRuns','동시 제품 run',1,32],['maxSandboxes','활성 / provisioning sandbox',1,32],['cpu','agent CPU',1,32],['memoryMiB','agent 메모리 MiB',512,65536],['maxDepth','위임 깊이',1,10],['maxChildren','root당 child 생성',1,100]] as const;
 export function AgentSubscriptionSettings(){
- return <section aria-labelledby="subscription-settings-heading"><h2 id="subscription-settings-heading">Pi 중앙 인증 · 구독과 모델</h2><p>서브 에이전트는 메인 에이전트가 필요할 때 만들고 Pi로 실행하며, 지원 공급자의 중앙 구독 OAuth 또는 API 인증을 재사용합니다. ChatGPT Plus는 OpenAI API 키가 아니며 Claude 구독도 Anthropic API 요금을 대신하지 않습니다. 공급자와 인증 방식의 지원 여부를 확인하세요.</p><p><Link to="/agent-settings/model-connections">모델 연결</Link>에서 "구독 로그인" 탭을 선택해 인증하면 메인 에이전트가 만드는 서브 에이전트가 그 연결과 모델을 사용할 수 있습니다. 원본 파일과 비밀값은 각 sandbox로 복사하지 않습니다.</p><p>기존 Claude / Codex 에이전트·프로필·대화·workspace는 그대로 보존합니다. native 실행을 새로 시작하거나 기존 세션을 Pi로 이어 실행하지 않습니다. 기존 기록은 <Link to="/agents">서브 에이전트 목록</Link>에서 확인할 수 있습니다.</p><p className="muted">지원되지 않는 구독 인증은 명시적으로 실패하며 유료 API로 자동 전환하지 않습니다. 화면 열기는 로그인·sandbox·추론을 시작하지 않고, 모델 목록 확인은 실제 추론 성공을 뜻하지 않습니다.</p></section>;
+ return <section aria-labelledby="subscription-settings-heading"><h2 id="subscription-settings-heading">Pi 중앙 인증 · 구독과 모델</h2><p>서브 에이전트는 메인 에이전트가 필요할 때 만들고 Pi로 실행하며, 지원 공급자의 중앙 구독 OAuth 또는 API 인증을 재사용합니다. ChatGPT Plus는 OpenAI API 키가 아니며 Claude 구독도 Anthropic API 요금을 대신하지 않습니다. 공급자와 인증 방식의 지원 여부를 확인하세요.</p><p><Link to="/model-connections">모델 연결</Link>에서 "구독 로그인" 탭을 선택해 인증하면 메인 에이전트가 만드는 서브 에이전트가 그 연결과 모델을 사용할 수 있습니다. 원본 파일과 비밀값은 각 sandbox로 복사하지 않습니다.</p><p>기존 Claude / Codex 에이전트·프로필·대화·workspace는 그대로 보존합니다. native 실행을 새로 시작하거나 기존 세션을 Pi로 이어 실행하지 않습니다. 기존 기록은 <Link to="/agents">서브 에이전트 목록</Link>에서 확인할 수 있습니다.</p><p className="muted">지원되지 않는 구독 인증은 명시적으로 실패하며 유료 API로 자동 전환하지 않습니다. 화면 열기는 로그인·sandbox·추론을 시작하지 않고, 모델 목록 확인은 실제 추론 성공을 뜻하지 않습니다.</p></section>;
 }
 
 export function AgentProviderSettings(){
@@ -36,7 +36,7 @@ export function AgentProviderSettings(){
   {error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}
   {settings.isPending?<p role="status">설정 확인 중…</p>:settings.error?<p role="alert" className="error">{settings.error.message}</p>:settings.data&&<>
    <section aria-labelledby="providers-heading"><h2 id="providers-heading">지식 · 메모리 공급자 API 키 (에이전트 모델 연결 아님)</h2>
-    <p>지식 검색과 공유 메모리 서비스용 API 키입니다. 이 키는 서브 에이전트의 중앙 모델 연결로 등록되지 않습니다. 에이전트 모델은 <Link to="/agent-settings/model-connections">모델 연결</Link> 화면에서 API 키 또는 구독 로그인으로 연결하세요. 키는 이 Mac의 private 저장소에 보관하고 다시 표시하지 않습니다. 구독 로그인 파일은 가져오지 않습니다.</p>
+    <p>지식 검색과 공유 메모리 서비스용 API 키입니다. 이 키는 서브 에이전트의 중앙 모델 연결로 등록되지 않습니다. 에이전트 모델은 <Link to="/model-connections">모델 연결</Link> 화면에서 API 키 또는 구독 로그인으로 연결하세요. 키는 이 Mac의 private 저장소에 보관하고 다시 표시하지 않습니다. 구독 로그인 파일은 가져오지 않습니다.</p>
     <dl className="facts"><dt>OpenAI 키</dt><dd>{settings.data.credentials.openai?'저장됨 (비공개)':'미설정'}</dd><dt>Anthropic 키</dt><dd>{settings.data.credentials.anthropic?'저장됨 (비공개)':'미설정'}</dd><dt>Mem0 인증</dt><dd>{settings.data.credentials.mem0?'설정됨 (비공개)':'미설정'}</dd></dl>
     <h3>지식 · 메모리 키 저장</h3>
     <form onSubmit={providerSubmit} className="settings-form">

@@ -3,10 +3,11 @@ import {randomUUID} from 'node:crypto';
 import {constants} from 'node:fs';
 import {access,lstat,realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {dirname,isAbsolute,join,relative,sep} from 'node:path';
+import {dirname,isAbsolute,join} from 'node:path';
 import {AppError} from '@agent-os/contracts';
 import {resolveLocalDockerEndpoint} from '@agent-os/runtime/docker-context';
 import {ownedSocket} from './docker-endpoints.ts';
+import {pathInside as inside} from './path-inside.ts';
 
 /*
  * exec in a short-lived Docker container (agent.execSandbox = docker; docs/exec-sandbox.md).
@@ -24,7 +25,6 @@ import {ownedSocket} from './docker-endpoints.ts';
  */
 
 /** Same-path containment as native-agent-tools.ts `inside`. */
-export const inside=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
 const overlaps=(a:string,b:string)=>inside(a,b)||inside(b,a);
 const unavailable=(message:string)=>new AppError('service_unavailable',message,503);
 

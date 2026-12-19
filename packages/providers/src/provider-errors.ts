@@ -150,6 +150,66 @@ function reasonOf(type: ProviderErrorType, all: string, providerCode?: string): 
   return defaultReasons[type];
 }
 
+/**
+ * The provider's own explanation of a refused request (Anthropic `{"type":"error","error":{"type":…,"message":…}}`, OpenAI and Gemini
+ * `{"error":{"message":…}}`), for the owner to read: "messages.12.content.1: …" says which part of the request it refused, which the
+ * fixed reason ("invalid request") cannot. Only for requests the owner or AgentOS can fix (an invalid or too large request, a missing
+ * model, permission or billing); never for refused keys, whose bodies echo key fragments.
+ * Cleaned before it leaves the worker: control and direction characters removed, secret shapes masked (sanitizeProviderMessage),
+ * at most `providerMessageLimit` characters. It is data for the run's failure text and records, never part of a model's context.
+ */
+export const providerMessageLimit = 300;
+const messageTypes = new Set<ProviderErrorType>(['invalid_request_error', 'request_too_large', 'not_found_error', 'permission_error', 'billing_error']);
+/** Secret shapes masked in a provider's message (the host masks its own patterns and known secrets again, apps/control provider-message.ts). */
+const secretShapes: readonly RegExp[] = [
+  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /([?&](?:key|api[_-]?key|token|access_token|refresh_token|sig|signature|client_secret)=)[^&\s"'<>]+/gi,
+  // A URL's query may carry credentials under any name: kept up to the "?".
+  /(https?:\/\/[^\s?#"'<>]+\?)[^\s"'<>)]+/gi,
+  /\bsk-[A-Za-z0-9_*.-]{8,}/g, /\bAIza[0-9A-Za-z_-]{20,}/g, /\bya29\.[0-9A-Za-z_.-]{10,}/g, /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g, /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g,
+  // Any other long opaque token (keys, signatures, base64 data): nothing a person reads.
+  /(?<![A-Za-z0-9_=-])[A-Za-z0-9_-]{40,}={0,2}(?![A-Za-z0-9_=-])/g,
+];
+/** One line of plain text: control, zero-width and bidirectional characters removed, secret shapes and `secrets` masked, cut to `limit`. */
+export function sanitizeProviderMessage(value: string, secrets: readonly string[] = [], limit = providerMessageLimit): string {
+  // eslint-disable-next-line no-control-regex
+  let out = value.slice(0, 16_384).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]+/g, ' ');
+  for (const secret of [...secrets].filter(item => item.length >= 6).sort((a, b) => b.length - a.length)) out = out.split(secret).join('[가림]');
+  for (const shape of secretShapes) out = out.replace(shape, (_match, prefix?: unknown) => (typeof prefix === 'string' && /[=?]$/.test(prefix) ? prefix : '') + '[가림]');
+  out = out.replace(/\s+/g, ' ').trim();
+  const chars = Array.from(out);
+  return chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : out;
+}
+/** `error.message` (or a top-level `message`) of a JSON error body inside `text`, whole or cut short. */
+function bodyMessage(text: string): string | undefined {
+  const start = text.indexOf('{'), bracket = text.indexOf('[');
+  const from = bracket >= 0 && (start < 0 || bracket < start) ? bracket : start;
+  if (from >= 0) {
+    try {
+      let parsed: unknown = JSON.parse(text.slice(from));
+      if (Array.isArray(parsed)) parsed = parsed[0];
+      const record = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : undefined;
+      const nested = record?.error && typeof record.error === 'object' ? record.error as Record<string, unknown> : undefined;
+      const found = typeof nested?.message === 'string' ? nested.message : typeof record?.message === 'string' ? record.message : undefined;
+      if (found?.trim()) return found;
+    } catch { /* cut short or not JSON: read the field below */ }
+  }
+  const match = /"message"\s*:\s*"((?:[^"\\]|\\.){1,4000})"/.exec(text);
+  if (!match) return undefined;
+  try { return JSON.parse(`"${match[1]}"`) as string; } catch { return match[1]!.replace(/\\(.)/g, '$1'); }
+}
+/** The provider's cleaned message for a failure whose type the owner can act on (messageTypes), or undefined. */
+export function providerErrorMessage(input: { errorMessage?: unknown; errorBody?: unknown }, failure: Pick<ProviderFailure, 'type'>, secrets: readonly string[] = []): string | undefined {
+  if (!messageTypes.has(failure.type)) return undefined;
+  for (const source of [text(input.errorBody), text(input.errorMessage)]) {
+    const found = source ? bodyMessage(source) : undefined;
+    const clean = found ? sanitizeProviderMessage(found, secrets) : '';
+    if (clean) return clean;
+  }
+  return undefined;
+}
+
 /** What the worker puts in `errorMessage`: `<type> (<status>): <reason>`, e.g. `overloaded_error (529): overloaded`. */
 export function formatProviderFailure(failure: ProviderFailure): string {
   return `${failure.type}${failure.status !== undefined ? ` (${failure.status})` : ''}: ${failure.reason}`;

@@ -26,6 +26,8 @@ export interface RouterConnection {
  plan?:{name?:string;detail?:string;known?:boolean};
  /** Set aside after a request found it broken (provider-health.ts): used only when no healthy account can serve. */
  health?:ConnectionHealth|undefined;
+ /** The last request that worked and the last that failed (model-connections.ts, in memory since Control started). */
+ activity?:{lastOkAt?:string|undefined;lastFailure?:{at:string;code:string}|undefined}|undefined;
 }
 export interface Choice {connectionId:string;model:string}
 
@@ -65,6 +67,18 @@ export {versionOf};
 const byModel=(a:{model:string;name?:string},b:{model:string;name?:string})=>compareModels({id:a.model,...a.name?{name:a.name}:{}},{id:b.model,...b.name?{name:b.name}:{}});
 
 const usable=(connection:RouterConnection)=>connection.status==='configured';
+/** Pay per use by its login method (an API key): the account balancer's first rule (native-account-balancer `accountTier`). */
+export const payPerUse=(connection:RouterConnection)=>/api[-_]?key|apikey|(^|[-_])key($|[-_])|token-api/.test((connection.methodId??'').toLowerCase());
+const billingCodes=new Set(['provider_billing','insufficient_quota','billing_error','credit_balance']);
+/**
+ * An API-key connection whose last failure was a billing one (no credit: OpenAI `insufficient_quota`, 402) and that has not
+ * worked since: it needs payment. Automatic choices (sub-agent models, stronger-model retries, failover) skip it until a request
+ * on it works again, e.g. the card's "연결 시험" after topping up. A subscription out of quota is not this (it resets by itself).
+ */
+export function needsPayment(connection:RouterConnection):boolean{
+ const failure=connection.activity?.lastFailure,ok=connection.activity?.lastOkAt;
+ return payPerUse(connection)&&!!failure&&billingCodes.has(failure.code)&&(!ok||Date.parse(failure.at)>Date.parse(ok));
+}
 /** Connections of the same provider as `providerId`; a connection without a provider id is only its own family. */
 export function family(connections:readonly RouterConnection[],of:RouterConnection):RouterConnection[]{
  return connections.filter(item=>usable(item)&&(of.providerId?item.providerId===of.providerId:item.id===of.id));
@@ -72,13 +86,16 @@ export function family(connections:readonly RouterConnection[],of:RouterConnecti
 
 /**
  * The best model of `tier` the provider family offers, or null: the tier table's pick order (capability for the price,
- * model-tiers.ts), a newer model the table does not list first.
+ * model-tiers.ts), a newer model the table does not list first. Models on connections billed like `of` come first (a run on a
+ * subscription moves to the subscription's heavy model, gpt-6.2-astra, not to gpt-6.3-astra that only an API key lists), and a
+ * connection that needs payment is never picked.
  */
 export function pickTierModel(connections:readonly RouterConnection[],of:RouterConnection,tier:NativeTier):{model:string;name?:string;connectionId:string}|null{
- const options=family(connections,of).flatMap(connection=>connection.models.filter(model=>tierOf(model)===tier).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id})));
+ const kind=payPerUse(of);
+ const options=family(connections,of).filter(connection=>!needsPayment(connection)).flatMap(connection=>connection.models.filter(model=>tierOf(model)===tier).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id,same:payPerUse(connection)===kind})));
  // Ties (the same model on several accounts) keep the conversation's own connection.
  const ranked=rankTierModels(options),at=(item:{id:string})=>ranked.findIndex(other=>other.id===item.id);
- options.sort((a,b)=>at(a)-at(b)||Number(b.connectionId===of.id)-Number(a.connectionId===of.id));
+ options.sort((a,b)=>Number(b.same)-Number(a.same)||at(a)-at(b)||Number(b.connectionId===of.id)-Number(a.connectionId===of.id));
  const best=options[0];
  return best?{model:best.model,...best.name?{name:best.name}:{},connectionId:best.connectionId}:null;
 }
@@ -134,7 +151,6 @@ export function quotaFailure(message:string|null|undefined,code?:string|null){
 const efforts:readonly NativeEffort[]=['off','minimal','low','medium','high','xhigh'];
 /** The reasoning effort a child starts with for its tier. */
 export const tierEffort:Record<NativeTier,NativeEffort>={light:'low',standard:'medium',heavy:'high'};
-export const effortRank=(effort:NativeEffort)=>efforts.indexOf(effort);
 /** One retry's worth of more thinking: at least `high`, or one step above it. */
 export function raisedEffort(effort:NativeEffort):NativeEffort|null{
  const index=efforts.indexOf(effort);

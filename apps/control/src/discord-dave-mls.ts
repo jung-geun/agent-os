@@ -261,7 +261,6 @@ export function readMlsMessage(r:TlsReader):MlsMessage{
 }
 export const encodeMlsMessage=(m:MlsMessage)=>encode(w=>writeMlsMessage(w,m));
 export const decodeMlsMessage=(bytes:Uint8Array)=>decode(bytes,readMlsMessage);
-export const encodeWith=<T>(write:(w:TlsWriter,value:T)=>void,value:T)=>encode(w=>write(w,value));
 
 /** A credential as DAVE uses it: basic, the user's 64-bit snowflake big-endian (protocol.md "Validation"). */
 export function userCredential(userId:string):Credential{const identity=Buffer.alloc(8);identity.writeBigUInt64BE(BigInt(userId));return {type:CredentialType.basic,identity};}

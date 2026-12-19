@@ -10,6 +10,7 @@ import {currentEditionInfo,describeEdition} from './edition.ts';
 import {detectExecIsolation} from './native-agent-tools.ts';
 import {execSandboxStatus,sandboxHint} from './native-exec-sandbox.ts';
 import type {AgentOSSettings} from './agentos-settings.ts';
+import type {McpClientService} from './mcp-agent.ts';
 import type {NativeAgentService} from './native-agent.ts';
 import type {DiscordChannelService} from './discord-channel.ts';
 import type {UpgradeService} from './upgrade.ts';
@@ -65,6 +66,8 @@ export interface CliRouteDeps {
  projects?:Pick<ProjectService,'list'|'todos'>|undefined;
  /** `agentos exec` (native-exec.ts): one non-interactive run as the owner. */
  exec?:NativeExecService|undefined;
+ /** `agentos mcp` (mcp-agent.ts): external agents' MCP clients. */
+ mcp?:Pick<McpClientService,'status'|'setEnabled'|'create'|'revoke'>|undefined;
 }
 
 /** Throws unless the request is the local owner CLI (see above). Exported for tests. */
@@ -205,6 +208,13 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  app.get('/api/cli/projects/:id/todos/:todo',async request=>{local(request);const {id,todo}=TodoRef.parse(request.params);return projectsOf().todos.detail(id,todo);});
  app.post('/api/cli/projects/:id/todos/:todo',async request=>{local(request);const {id,todo}=TodoRef.parse(request.params);return projectsOf().todos.ownerChange(id,todo,request.body,'소유자 (CLI)');});
  app.get('/api/cli/tool-permissions',async request=>{local(request);return {rules:await deps.agent.toolRules.list()};});
+ // `agentos mcp` (scripts/agentos-cli/mcp.ts): external agents' MCP access (mcp-agent.ts), as the owner.
+ const mcpOf=()=>{if(!deps.mcp)throw new AppError('not_found','외부 에이전트(MCP) 기능이 없는 Control입니다.',404);return deps.mcp;};
+ const McpId=z.object({id:z.string().regex(/^[A-Za-z0-9_-]{12}$/)});
+ app.get('/api/cli/mcp',async request=>{local(request);return mcpOf().status();});
+ app.put('/api/cli/mcp/settings',async request=>{local(request);return mcpOf().setEnabled(request.body);});
+ app.post('/api/cli/mcp/clients',async(request,reply)=>{local(request);return reply.code(201).send(await mcpOf().create(request.body??{}));});
+ app.delete('/api/cli/mcp/clients/:id',async request=>{local(request);return {revoked:true,item:await mcpOf().revoke(McpId.parse(request.params).id)};});
  app.post('/api/cli/tool-permissions',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.toolRules.add(request.body,'소유자 (CLI)'));});
  app.put('/api/cli/tool-permissions/:id',async request=>{local(request);return deps.agent.toolRules.update(RuleId.parse(request.params).id,request.body);});
  app.delete('/api/cli/tool-permissions/:id',async request=>{local(request);return deps.agent.toolRules.remove(RuleId.parse(request.params).id);});

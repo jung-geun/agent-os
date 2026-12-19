@@ -274,8 +274,6 @@ export const secretRefs=()=>shared;
 /** The single entry point of every secret consumer: plain values pass through unchanged. */
 export const resolveSecret=(value:string)=>shared.resolve(value);
 export const resolveSecretRecord=(record:Record<string,string>,label?:string)=>shared.resolveRecord(record,label);
-/** Resolves an optional secret; undefined stays undefined. */
-export async function resolveOptionalSecret(value:string|undefined):Promise<string|undefined>{return value===undefined?undefined:shared.resolve(value);}
 
 /**
  * POST /api/secrets/resolve-test {ref} → {ok, kind, error?}: tries a reference once (no cache) and reports only whether it

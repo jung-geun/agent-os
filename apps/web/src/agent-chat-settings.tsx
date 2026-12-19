@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {NativeConfig,NativeEffort,effectiveEffort,effortsOf,type NativeEffortSetting,NativeDiscordChannelList,NativeDiscordStatus,NativeStatus,type NativeDiscordChannel,type NativeEnvironment} from '@agent-os/contracts/native-agent';
 import {groupProviders,providerOf,representativeConnection} from '@agent-os/contracts/model-catalog';
 import {api} from './api.ts';
+import {modelBlockedReason} from './subscription-plans.ts';
 import {ErrorNotice} from './agent-ui.tsx';
 import {DiscordUserPicker} from './discord-user-picker.tsx';
 import {FallbacksField} from './agent-chat-fallbacks.tsx';
@@ -56,7 +57,7 @@ export function SettingsPanel({status}:{status:NativeStatus}){
    <label>모델
     <select value={config.model??''} disabled={!group} onChange={event=>{const model=event.target.value||null;setConfig({...config,model,connectionId:group&&model?representativeConnection(group,model,config.connectionId)??config.connectionId:config.connectionId});}}>
      <option value="">모델을 고르세요</option>
-     {group?.models.map(model=><option key={model.id} value={model.id}>{model.name??model.id}</option>)}
+     {group?.models.map(model=>{const blocked=modelBlockedReason(group,model);return <option key={model.id} value={model.id} disabled={Boolean(blocked)&&model.id!==config.model} title={blocked}>{model.name??model.id}{blocked?' — 결제 필요':''}</option>;})}
     </select></label>
    {(()=>{
     // One setting for every conversation; named here with what the chosen model gets from it.
@@ -97,6 +98,12 @@ function DiscordForm({status,onSaved}:{status:NativeDiscordStatus;onSaved:()=>Pr
  const [channels,setChannels]=useState<NativeDiscordChannel[]>(status.allowedChannels),[guildId,setGuildId]=useState(''),[channelId,setChannelId]=useState(''),[mentionOnly,setMentionOnly]=useState(false);
  const stored=JSON.stringify([status.enabled,status.allowedUserIds,status.allowedChannels,status.managerUserIds]);
  useEffect(()=>{const [savedEnabled,savedIds,savedChannels,savedManagers]=z.tuple([z.boolean(),z.array(z.string()),z.array(z.unknown()),z.array(z.string())]).parse(JSON.parse(stored));setEnabled(savedEnabled);setIds(savedIds.join('\n'));setChannels(savedChannels as NativeDiscordChannel[]);setManagers(savedManagers);},[stored]);
+ // Names as Discord has them now (the picker's live list, by channel id); the saved labels only while that list is not loaded.
+ const live=useQuery({...channelListQuery,enabled:status.state==='ready'});
+ const placeOf=(item:NativeDiscordChannel)=>{
+  const guild=live.data?.guilds.find(entry=>entry.id===item.guildId),channel=guild?.channels.find(entry=>entry.id===item.channelId);
+  return {guild:guild?.name??item.guildName,category:channel?.category??null,channel:channel?.name??item.name};
+ };
  const draftValid=snowflake.test(guildId)&&snowflake.test(channelId)&&!channels.some(item=>item.channelId===channelId);
  const addChannel=()=>{if(!draftValid)return;setChannels([...channels,{guildId,channelId,name:null,guildName:null,requireMention:mentionOnly}]);setGuildId('');setChannelId('');setMentionOnly(false);};
  async function save(clearToken:boolean){
@@ -131,12 +138,12 @@ function DiscordForm({status,onSaved}:{status:NativeDiscordStatus;onSaved:()=>Pr
   <fieldset className="chat-discord-channels">
    <legend>허용할 서버 채널</legend>
    <p className="muted">{channels.length?'목록의 채널에서만 응답합니다. 허용한 사용자의 메시지는 멘션 없이도 읽고 대화하며, 채널마다 세션이 따로 만들어집니다. 목록에 없는 서버 채널은 멘션해도 무시합니다.':'비어 있으면 서버에서는 아무 채널에서나 봇을 멘션한 메시지에만 응답합니다. 채널을 추가하면 그 채널들에서만 응답합니다.'} 아래 목록에서 봇이 초대된 서버의 채널을 골라 추가하세요.</p>
-   {channels.length>0&&<ul aria-label="허용한 서버 채널">{channels.map(item=><li key={item.channelId}>
-    <span><strong>{item.guildName??'서버 '+item.guildId}</strong> · {item.name?'#'+item.name:'채널 '+item.channelId}{item.name===null&&' (저장하면 확인합니다)'}</span>
+   {channels.length>0&&<ul aria-label="허용한 서버 채널">{channels.map(item=>{const named=placeOf(item);return <li key={item.channelId}>
+    <span><strong>{named.guild??'서버 '+item.guildId}</strong> · {named.category&&<>{named.category} / </>}{named.channel?'#'+named.channel:'채널 '+item.channelId}{named.channel===null&&' (저장하면 확인합니다)'}</span>
     <small>서버 {item.guildId} · 채널 {item.channelId}</small>
     <label className="chat-check"><input type="checkbox" checked={item.requireMention} onChange={event=>setChannels(channels.map(entry=>entry.channelId===item.channelId?{...entry,requireMention:event.target.checked}:entry))}/> 멘션한 메시지에만 응답</label>
     <button type="button" className="secondary" onClick={()=>setChannels(channels.filter(entry=>entry.channelId!==item.channelId))}>빼기</button>
-   </li>)}</ul>}
+   </li>;})}</ul>}
    <DiscordChannelPicker ready={status.state==='ready'} channels={channels} onChange={setChannels}/>
    <details className="chat-discord-manual"><summary>ID로 직접 추가</summary>
    <div className="chat-discord-add">
@@ -157,12 +164,13 @@ function DiscordForm({status,onSaved}:{status:NativeDiscordStatus;onSaved:()=>Pr
  </form>;
 }
 
+const channelListQuery={queryKey:['native-agent','discord','channels'],queryFn:async()=>NativeDiscordChannelList.parse(await api('/api/native-agent/discord/channels')),retry:false,refetchOnWindowFocus:false} as const;
 /**
  * The text channels of every server the bot was invited to, read live from Discord, to tick into the allowed list instead of
  * typing IDs. Ticking adds the channel with its server and names; unticking removes it. Saving still applies the change.
  */
 function DiscordChannelPicker({ready,channels,onChange}:{ready:boolean;channels:NativeDiscordChannel[];onChange:(next:NativeDiscordChannel[])=>void}){
- const list=useQuery({queryKey:['native-agent','discord','channels'],queryFn:async()=>NativeDiscordChannelList.parse(await api('/api/native-agent/discord/channels')),enabled:ready,retry:false,refetchOnWindowFocus:false});
+ const list=useQuery({...channelListQuery,enabled:ready});
  const chosen=new Set(channels.map(item=>item.channelId));
  const toggle=(guild:{id:string;name:string},channel:{id:string;name:string},on:boolean)=>onChange(on
   ?[...channels.filter(item=>item.channelId!==channel.id),{guildId:guild.id,channelId:channel.id,name:channel.name,guildName:guild.name,requireMention:false}]

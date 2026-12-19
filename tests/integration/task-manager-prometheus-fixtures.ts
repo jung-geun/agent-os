@@ -2,7 +2,7 @@
 // screenshots: the collector's status and plausible series for every query the 작업 관리자 sends (task-manager-promql.ts), shaped by
 // what the query asks for (k="…" labels, by cpu/device/mountpoint). Not a PromQL engine — it recognises the task manager's queries.
 import type {CollectorStatus,PromQueryResult,PromSeries} from '@agent-os/contracts/metrics-collector';
-import {summaryExpressions} from '../../apps/web/src/task-manager-promql.ts';
+import {statusbarExpressions,summaryExpressions} from '../../apps/web/src/task-manager-promql.ts';
 
 const gib=1024**3;
 export function collectorStatus(state:'running'|'disabled'|'installing'='running'):CollectorStatus{
@@ -27,6 +27,16 @@ const summaryValues:Record<string,(t:number)=>number>={
  memUsed:wave(3,22.4*gib,0.6*gib),memTotal:()=>32*gib,memAvailable:wave(3,9.1*gib,0.5*gib),memCompressed:()=>3.1*gib,memWired:()=>4.2*gib,memCached:()=>7.8*gib,swapUsed:()=>2.9*gib,swapTotal:()=>4*gib,memPressure:()=>0,
  gpu:wave(4,18,14),npuPower:t=>Math.max(0,Math.sin(t/23)*0.9),npuActive:()=>1,power:wave(5,11.4,4),temperature:wave(6,52,4),processes:()=>612,
 };
+/** The desktop status surfaces' query (statusbarExpressions): the shared numbers plus AgentOS's memory composition, disk and network. */
+const statusbarValues:Record<string,(t:number)=>number>={
+ ...summaryValues,memWired:()=>4.2*gib,memCompressed:()=>3.1*gib,memCached:()=>7.8*gib,memFree:()=>1.0*gib,
+ rx:wave(50,160_000,120_000),tx:wave(60,42_000,30_000),diskTotal:()=>994*gib,diskFree:()=>212*gib,diskImportant:()=>261*gib,age:()=>2,
+ // The Neural Engine draw of Control's sample (ui-window-audit-fixtures.ts), so its description and the collector's value agree.
+ npuPower:()=>0.96,
+};
+const statusbarKeys=Object.keys(statusbarExpressions({fn:'irate',window:'20s'}));
+/** Whether a query is the status surfaces' (it alone carries the `age` key). */
+export const isStatusbarQuery=(expr:string)=>expr.includes('"k", "age"');
 function series(labels:Record<string,string>,start:number,end:number,step:number,value:(t:number)=>number):PromSeries{return {labels,points:points(start,end,step,value)};}
 function result(list:PromSeries[]):PromQueryResult{return {resultType:'matrix',series:list,truncated:false,warnings:[]};}
 
@@ -34,6 +44,7 @@ function result(list:PromSeries[]):PromQueryResult{return {resultType:'matrix',s
 export function prometheusRange(query:URLSearchParams):PromQueryResult{
  const expr=query.get('query')??'',end=Number(query.get('end')??Date.now()/1000),start=Number(query.get('start')??end-3600),step=Math.max(1,Number(query.get('step')??15));
  const keys=[...expr.matchAll(/"k", "([a-zA-Z0-9]+)"/g)].map(match=>match[1]!);
+ if(isStatusbarQuery(expr))return result(keys.filter(key=>statusbarKeys.includes(key)&&statusbarValues[key]).map(key=>series({k:key},start,end,step,statusbarValues[key]!)));
  // the summary query (k= one per summary key)
  if(keys.length&&keys.every(key=>key in summaryExpressions({fn:'irate',window:'20s'})))
   return result(keys.filter(key=>summaryValues[key]).map(key=>series({k:key},start,end,step,summaryValues[key]!)));
@@ -56,6 +67,7 @@ export function prometheusRange(query:URLSearchParams):PromQueryResult{
 /** Instant queries: the volumes of the 모니터's disk view. */
 export function prometheusInstant(query:URLSearchParams):PromQueryResult{
  const expr=query.get('query')??'',at=Date.now();
+ if(isStatusbarQuery(expr)){const t=Math.floor(at/1000);return {resultType:'vector',truncated:false,warnings:[],series:statusbarKeys.filter(key=>statusbarValues[key]).map(key=>({labels:{k:key},points:[[at,statusbarValues[key]!(t)] as [number,number]]}))};}
  if(expr.includes('node_filesystem_size_bytes'))return {resultType:'vector',truncated:false,warnings:[],series:[
   {labels:{device:'/dev/disk3s1s1',mountpoint:'/',fstype:'apfs',k:'size'},points:[[at,994*gib]]},{labels:{device:'/dev/disk3s1s1',mountpoint:'/',fstype:'apfs',k:'avail'},points:[[at,212*gib]]},
   {labels:{device:'/dev/disk3s5',mountpoint:'/System/Volumes/Data',fstype:'apfs',k:'size'},points:[[at,994*gib]]},{labels:{device:'/dev/disk3s5',mountpoint:'/System/Volumes/Data',fstype:'apfs',k:'avail'},points:[[at,212*gib]]},

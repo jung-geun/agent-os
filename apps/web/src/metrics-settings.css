@@ -4,7 +4,7 @@
 .metrics-form{display:grid;gap:10px;max-width:640px;margin-top:10px}
 .metrics-form label{display:grid;gap:4px}
 .metrics-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.metrics-code{margin:6px 0;padding:8px 10px;border-radius:6px;background:#f4f7fa;border:1px solid var(--border);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
-.metrics-token{border-color:#e2c98f;background:#fdf8ec;color:#3f3418}
+.metrics-code{margin:6px 0;padding:8px 10px;border-radius:6px;background:#f4f7fa;background:light-dark(#f4f7fa,#1f2327);border:1px solid var(--border);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.metrics-token{border-color:#e2c98f;border-color:light-dark(#e2c98f,#4d4021);background:#fdf8ec;background:light-dark(#fdf8ec,#28210e);color:#3f3418;color:light-dark(#3f3418,#d0cbbc)}
 .metrics-small{margin:4px 0;font-size:12px}
-.metrics-ok{color:#1f6a44}
+.metrics-ok{color:#1f6a44;color:light-dark(#1f6a44,#86caa1)}

@@ -11,18 +11,19 @@
  * always uses for navigate apps.
  */
 :root{
- --mac-accent:var(--accent,#2368ad);--mac-accent-ink:#fff;--mac-text:#1f2933;--mac-secondary:#4f5d6c;
+ --mac-accent:var(--accent,#2368ad);--mac-accent-text:var(--accent-text,#2368ad);--mac-accent-ink:#fff;--mac-text:#1f2933;--mac-secondary:#4f5d6c;
  --mac-sidebar-bg:#eceff3e6;--mac-sidebar-hover:#00000010;--mac-separator:#0000001f;--mac-hairline:#00000014;
  --mac-pane-bg:#f5f6f8;--mac-group-bg:#fff;--mac-group-border:#00000017;--mac-control-bg:#fff;--mac-control-border:#00000026;
  --mac-switch-off:#c9ced6;--mac-toolbar-bg:#fbfbfcf0;--mac-badge-bg:#00000014;--mac-mark:#ffe06a;--mac-row-hover:#0000000a;
  --mac-destructive:var(--error,#b3323d);
 }
+/* Dark: the kit's surfaces sit on the console's dark tokens (style.css) so a kit window and a plain window read as one family. */
 [data-color-scheme="dark"]{
- --mac-accent:#3d8bfd;--mac-accent-ink:#fff;--mac-text:#e8eaed;--mac-secondary:#aab2bc;
- --mac-sidebar-bg:#26282ce6;--mac-sidebar-hover:#ffffff14;--mac-separator:#ffffff24;--mac-hairline:#ffffff17;
- --mac-pane-bg:#1c1d20;--mac-group-bg:#25272b;--mac-group-border:#ffffff17;--mac-control-bg:#2e3035;--mac-control-border:#ffffff26;
- --mac-switch-off:#4a4e55;--mac-toolbar-bg:#202225f0;--mac-badge-bg:#ffffff1f;--mac-mark:#8a6d00;--mac-row-hover:#ffffff0d;
- --mac-destructive:#ff6b6b;
+ --mac-accent:var(--accent);--mac-accent-text:var(--accent-text);--mac-accent-ink:#fff;--mac-text:var(--text-strong);--mac-secondary:var(--muted);
+ --mac-sidebar-bg:#202328;--mac-sidebar-hover:#ffffff14;--mac-separator:#ffffff24;--mac-hairline:#ffffff17;
+ --mac-pane-bg:#16191d;--mac-group-bg:var(--surface-2);--mac-group-border:#ffffff17;--mac-control-bg:#2c3138;--mac-control-border:#ffffff2e;
+ --mac-switch-off:#4a4e55;--mac-toolbar-bg:#1e2126;--mac-badge-bg:#ffffff1f;--mac-mark:#8a6d00;--mac-row-hover:#ffffff0d;
+ --mac-destructive:var(--error);
 }
 
 /* ---- window: sidebar | toolbar over content (+ inspector) ---- */
@@ -54,7 +55,7 @@
 .window-page .mac-icon-button:disabled{opacity:.4;cursor:default}
 .window-page .mac-icon-button[aria-pressed="true"]{background:var(--mac-badge-bg);color:var(--mac-text)}
 .mac-icon-button svg{display:block}
-.mac-back-link{display:inline-flex;align-items:center;gap:2px;min-height:34px;padding:4px 8px 4px 2px;border-radius:7px;color:var(--mac-accent);font-size:15px;font-weight:500;text-decoration:none;flex:none}
+.mac-back-link{display:inline-flex;align-items:center;gap:2px;min-height:34px;padding:4px 8px 4px 2px;border-radius:7px;color:var(--mac-accent-text);font-size:15px;font-weight:500;text-decoration:none;flex:none}
 .mac-back-link:hover{background:var(--mac-sidebar-hover)}
 .mac-back-link svg{transform:scaleX(-1)}
 
@@ -84,7 +85,7 @@
 .window-page .mac-source-item:is([aria-current]:not([aria-current="false"]),[aria-selected="true"]){background:var(--mac-accent);color:var(--mac-accent-ink)}
 .window-page .mac-source-item:is([aria-current]:not([aria-current="false"]),[aria-selected="true"]) :is(.mac-source-badge,.mac-source-detail){color:var(--mac-accent-ink);background:#ffffff33}
 .window-page .mac-source-item:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
-.mac-source-icon{display:grid;place-items:center;flex:none;color:var(--mac-accent)}
+.mac-source-icon{display:grid;place-items:center;flex:none;color:var(--mac-accent-text)}
 .mac-source-item:is([aria-current]:not([aria-current="false"]),[aria-selected="true"]) .mac-source-icon{color:inherit}
 .mac-source-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mac-source-badge{flex:none;min-width:20px;padding:1px 6px;border-radius:9px;background:var(--mac-badge-bg);color:var(--mac-secondary);font-size:11px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
@@ -135,13 +136,20 @@ a.mac-row,button.mac-row{width:100%;border:0;border-radius:0;background:transpar
 /* Pop-up button: a native select with the macOS double chevron. */
 .window-page select.mac-popup{appearance:none;-webkit-appearance:none;width:auto;min-height:30px;max-width:100%;padding:4px 28px 4px 10px;border:1px solid var(--mac-control-border);border-radius:7px;font-size:13px;color:var(--mac-text);
  background:var(--mac-control-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='14' viewBox='0 0 10 14' fill='none' stroke='%23505c6a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 5 3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E") no-repeat right 9px center;box-shadow:0 1px 1px #0000000f}
+[data-color-scheme="dark"] .window-page select.mac-popup{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='14' viewBox='0 0 10 14' fill='none' stroke='%23b4bec9' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 5 3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E")}
 .window-page select.mac-popup:focus-visible{outline:3px solid color-mix(in srgb,var(--mac-accent) 45%,transparent);outline-offset:0}
 
-/* Button roles: the console's own button tokens (42px, 14px, 5px corners — the UI audit compares them across windows); primary = accent, secondary = bordered, destructive = red text. */
+/* Button roles: the console's own button tokens (42px, 14px, 5px corners — the UI audit compares them across windows); primary = accent, secondary = bordered, destructive = red text.
+   The 14px is set here, not inherited: a 13px sheet or inspector would otherwise shrink its push buttons (Docker 만들기 sheet).
+   Table-cell and toolbar buttons (more specific rules below) and .mac-small stay at the compact 13px. */
+.window-page .mac-button{font-size:14px}
 .window-page .mac-button.secondary{background:var(--mac-control-bg);color:var(--mac-text);border-color:var(--mac-control-border);box-shadow:0 1px 1px #0000000f}
-.window-page .mac-button.secondary:hover:enabled{background:color-mix(in srgb,var(--mac-control-bg) 92%,#000)}
+.window-page .mac-button.secondary:hover:enabled{background:color-mix(in srgb,var(--mac-control-bg) 92%,var(--mac-text));filter:none}
+.window-page .mac-button.danger:hover:enabled{background:color-mix(in srgb,var(--mac-control-bg) 90%,var(--mac-destructive));filter:none}
 .window-page .mac-button.danger{background:var(--mac-control-bg);color:var(--mac-destructive);border-color:var(--mac-control-border)}
-.window-page .mac-button.mac-small{min-height:30px;padding:3px 11px;font-size:13px}
+.window-page .mac-button.mac-small{min-height:var(--control-h-sm,30px);padding:3px 11px;font-size:13px}
+/* Every text button in a window toolbar is the compact size (macOS toolbar controls), whichever app put it there. */
+.window-page .mac-toolbar-items :is(button,a.button):not(.mac-icon-button,.mac-segmented>button){min-height:var(--control-h-sm,30px);padding:3px 11px;font-size:13px;line-height:1.3;white-space:nowrap}
 
 /* Empty state */
 .mac-empty{display:grid;justify-items:center;gap:8px;max-width:420px;margin:40px auto;padding:0 16px;text-align:center;color:var(--mac-secondary)}
@@ -249,7 +257,7 @@ a.mac-row,button.mac-row{width:100%;border:0;border-radius:0;background:transpar
  .mac-app[data-sidebar] .table-stack-early caption{display:block;text-align:left}
  .mac-app[data-sidebar] :is(.table-stack-early,.table-stack-early tbody,.table-stack-early tr,.table-stack-early td){display:block;width:100%}
  .mac-app[data-sidebar] .table-stack-early tr{border:1px solid var(--border);border-radius:8px;padding:4px 14px;margin-bottom:12px;background:var(--surface)}
- .mac-app[data-sidebar] .table-stack-early td{position:relative;min-width:0;max-width:none;padding:9px 0 9px 8.5em;border-bottom:1px solid #e8edf2;white-space:normal}
+ .mac-app[data-sidebar] .table-stack-early td{position:relative;min-width:0;max-width:none;padding:9px 0 9px 8.5em;border-bottom:1px solid light-dark(#e8edf2,#2c3138);white-space:normal}
  .mac-app[data-sidebar] .table-stack-early td.cell-wide{min-width:0;padding-left:0}
  .mac-app[data-sidebar] .table-stack-early td:last-child{border-bottom:0}
  .mac-app[data-sidebar] .table-stack-early td::before{content:attr(data-label);position:absolute;left:0;top:9px;width:7.5em;color:var(--muted);font-size:12px;font-weight:600;line-height:1.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -258,8 +266,8 @@ a.mac-row,button.mac-row{width:100%;border:0;border-radius:0;background:transpar
 }
 .mac-source-tabs{display:grid;gap:1px;min-width:0}
 @container app-window (max-width:700px){.mac-app[data-compact="stack"] .mac-source-tabs{display:flex;flex-wrap:wrap;gap:4px}}
-/* Push buttons in the toolbar and in rows keep the console's 14px button text (rows and toolbar text are 13px). */
-.mac-toolbar-items>:is(button:not(.mac-icon-button),select),.mac-row-control>:is(button:not(.mac-icon-button),a.button){font-size:14px}
+/* Push buttons in rows keep the console's 14px button text (row text is 13px); toolbar buttons are the compact size (above). */
+.mac-row-control>:is(button:not(.mac-icon-button,.mac-small),a.button){font-size:14px}
 
 /* Visually hidden, still read (a column header whose cells are icon buttons; a search field's name). */
 .mac-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -268,6 +276,9 @@ a.mac-row,button.mac-row{width:100%;border:0;border-radius:0;background:transpar
 .mac-row-actions{display:flex;justify-content:flex-end;gap:2px}
 .mac-cell-secondary{display:block;color:var(--mac-secondary);font-size:12px}
 .mac-table tbody tr[aria-selected="true"] :is(.mac-cell-secondary,code){color:inherit}
+/* Icon buttons in a selected (accent) row keep the row's white ink; hover is a white tint, not the grey hover with dark ink (2.6:1 on the accent). */
+.mac-table tbody tr[aria-selected="true"] .mac-icon-button{color:inherit}
+.window-page .mac-table tbody tr[aria-selected="true"] .mac-icon-button:hover:enabled{background:#ffffff2e;color:inherit}
 @container app-window (max-width:600px){.mac-table td.mac-actions-cell{width:100%}.mac-row-actions{justify-content:flex-start}}
 .window-page .mac-icon-button.is-danger{color:var(--mac-destructive)}
 

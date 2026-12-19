@@ -2,6 +2,7 @@ import {safety} from './safety-runtime.ts';
 import {guestSessionKey} from './channel-guest.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
+import type {PrivateStore} from './config.ts';
 import {AppError} from '@agent-os/contracts';
 import {steeredAck} from '@agent-os/contracts/native-activity';
 import {answeredCardTail} from '@agent-os/contracts/tool-permissions';
@@ -10,7 +11,7 @@ import type {NativeChatPlatform,NativeChatSighting} from '@agent-os/contracts/na
 import {RunStatusSource} from './run-status-source.ts';
 import type {NativeChannelGateway,NativeCompletion} from './native-channel.ts';
 import type {IncomingAttachment} from './native-attachments.ts';
-import {activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
+import {activeChildren,childLine,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
 import {balanceFences,clipFenced,discordTables} from './discord-tables.ts';
 import {answerText,callFileName,escapeFence,newAskToken,typedAnswerText} from './discord-ask.ts';
 import {answeredAnswerNote,closedAnswerNote,singleAnswerQuestion} from './native-ask.ts';
@@ -30,6 +31,25 @@ import {parseRetryCommand,type ChatFailures} from './chat-retry.ts';
  * `platform` says which one it is; the requester of their runs is a 'telegram'/'slack' user with that platform's manager flag.
  */
 
+/**
+ * One settings operation at a time (save, start, pairing): each waits for the one before, and a failed one does not stop the next.
+ * `idle()` resolves when everything queued so far has finished.
+ */
+export class SerialQueue {
+ #tail:Promise<unknown>=Promise.resolve();
+ run<T>(work:()=>Promise<T>):Promise<T>{const operation=this.#tail.then(work);this.#tail=operation.catch(()=>{});return operation;}
+ idle():Promise<unknown>{return this.#tail;}
+}
+/** The connection state as the settings test shows it ("지금 상태: 연결됨"). */
+export const connectionStateLabels={off:'꺼짐',connecting:'연결 중',ready:'연결됨',error:'오류'} as const;
+/** "<Platform> 연결 설정을 확인하세요: …" with the first three problems of a settings check. */
+export function settingsProblem(platform:string,error:z.ZodError):string{
+ return platform+' 연결 설정을 확인하세요: '+error.issues.slice(0,3).map(issue=>(issue.path.join('.')||'값')+' '+issue.message).join('; ');
+}
+/** The saved manager ids of a channel (`native-<platform>-managers.json`): none when the file is missing, cannot be read or is not a list of ids. */
+export async function savedManagers(store:Pick<PrivateStore,'get'>,file:string):Promise<string[]>{
+ return z.array(z.string()).max(20).catch([]).parse(await store.get(file).then(text=>text===undefined?[]:JSON.parse(text) as unknown,()=>[]));
+}
 /** Allowed users who are also managers must be allowed; a stray manager is refused with the ids. */
 export function managerProblem(allowed:readonly string[],managers:readonly string[]):string|null{
  const stray=managers.filter(id=>!allowed.includes(id));

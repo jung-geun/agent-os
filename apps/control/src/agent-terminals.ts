@@ -46,7 +46,6 @@ export function terminalArgv(kind:'shell'|'agent'|'agentos',command:string|undef
  return [shell,...interactive,'-c',prefix+(command??'')];
 }
 export const hcCandidates=(home=homedir())=>[process.env.AGENTOS_HC??'',join(home,'.local','bin','hc'),'/opt/homebrew/bin/hc','/usr/local/bin/hc'].filter(Boolean);
-export const ghosttyApp='/Applications/Ghostty.app';
 const defaultLaunch=(plan:OpenPlan)=>plan.detached?launchDetached(plan):new Promise<void>((done,fail)=>execFile(plan.command,plan.args,{timeout:15_000},error=>error?fail(error):done()));
 const exists=(path:string)=>access(path).then(()=>true,()=>false);
 /** An executable on PATH (and the usual system folders), or null. */

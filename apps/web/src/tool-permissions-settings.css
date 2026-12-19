@@ -16,10 +16,10 @@
 .tool-rules-form-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 .tool-rules-list{display:grid;gap:8px;margin:0;padding:0;list-style:none}
 .tool-rules-item{display:grid;gap:8px;min-width:0;padding:10px 12px;border:1px solid var(--border,#d3dde8);border-radius:10px}
-.tool-rules-item[data-effect="deny"]{border-color:#e3b4b8}
+.tool-rules-item[data-effect="deny"]{border-color:#e3b4b8;border-color:light-dark(#e3b4b8,#5b3c3f)}
 .tool-rules-main{display:flex;align-items:flex-start;gap:8px;min-width:0}
-.tool-rules-effect{flex:none;padding:2px 8px;border-radius:10px;background:#e7f3ea;color:#1d6b35;font-size:12px;font-weight:700}
-.tool-rules-effect[data-effect="deny"]{background:#fbe9ea;color:#a1262f}
+.tool-rules-effect{flex:none;padding:2px 8px;border-radius:10px;background:#e7f3ea;background:light-dark(#e7f3ea,#192c1f);color:#1d6b35;color:light-dark(#1d6b35,#85cc93);font-size:12px;font-weight:700}
+.tool-rules-effect[data-effect="deny"]{background:#fbe9ea;background:light-dark(#fbe9ea,#372022);color:#a1262f;color:light-dark(#a1262f,#fd9894)}
 .tool-rules-text{min-width:0;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;word-break:break-all}
 .tool-rules-meta{display:flex;flex-wrap:wrap;gap:4px 18px;margin:0;font-size:12.5px}
 .tool-rules-meta div{display:flex;gap:5px;min-width:0}

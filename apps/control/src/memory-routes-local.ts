@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AppError, MemoryLocalWrite, type Principal } from '@agent-os/contracts';
 import type { AuthService } from './auth.ts';
+import {requestHeaders} from './request-headers.ts';
 
 const AgentId = z.object({ id: z.uuid() }).strict();
 const MemoryPath = z.string().regex(/^(MEMORY|[0-9]{4}-[0-9]{2}-[0-9]{2})\.md$/).refine(path => {
@@ -30,14 +31,6 @@ export interface LocalMemoryAgents {
   writeLocalMemory(owner: Principal, agentId: string, input: { path: string; expected_revision: string | null; content: string }): Promise<{ path: string; revision: string; bytes: number }>;
 }
 
-function headers(request: FastifyRequest): Headers {
-  const result = new Headers();
-  for (const [name, value] of Object.entries(request.headers)) {
-    if (Array.isArray(value)) for (const item of value) result.append(name, item);
-    else if (value !== undefined) result.set(name, value);
-  }
-  return result;
-}
 
 export function registerLocalMemoryRoutes(app: FastifyInstance, services: {
   auth: Pick<AuthService, 'ownerPrincipal' | 'requireOwnerMutation'>;
@@ -45,7 +38,7 @@ export function registerLocalMemoryRoutes(app: FastifyInstance, services: {
 }): void {
   const { auth, agents } = services;
   async function owner(request: FastifyRequest, mutation = false): Promise<Principal> {
-    const principal = await (mutation ? auth.requireOwnerMutation(headers(request)) : auth.ownerPrincipal(headers(request)));
+    const principal = await (mutation ? auth.requireOwnerMutation(requestHeaders(request)) : auth.ownerPrincipal(requestHeaders(request)));
     if (principal.kind !== 'owner' || principal.delegated) throw new AppError('forbidden', 'Private memory management requires the owner', 403);
     return principal;
   }

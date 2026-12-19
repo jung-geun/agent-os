@@ -40,6 +40,16 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
  ]),
  ...['task-console-resume','task-console-resume-note','task-console-card-open','task-console-card-done'].map(window=>({window,kind:'inconsistent-button',text:/^3\dpx 13px r8px$/,reason:'"이어서 진행" is a compact action inside a chat message (like the chat\'s own 30–36px controls), not a page action button; the messenger layout has no page buttons it could match.'})),
  {window:'vault-search',kind:'inconsistent-secondary',text:/^36px 14px r5px$/,reason:'The search tab\'s first secondary button is the note reader\'s compact action strip (편집 · 덧붙이기 · 연결 보기, 36px); the window\'s own 42px 새로고침 moved into the mac-app toolbar as an icon button, so it no longer stands in for the window.'},
+ // The desktop's status surfaces (ui-window-audit-fixtures.ts, /__status/…): the menu bar is laid out for the screen (the 1680px
+ // viewport of the desktop runs), not for the window frame the audit narrows, and its popover is placed under its item on that screen.
+ // The phone runs (390m, 768m) measure the bar and popovers at a real narrow screen.
+ ...['statusbar-cpu','statusbar-memory','statusbar-network','statusbar-sensors','resource-widget'].flatMap(id=>['','-collector-off'].map(suffix=>({window:id+suffix,kind:'window-scrolls-x',element:/menubar-item|menubar-popover/,
+  reason:'The menu bar and its popover follow the screen width (1680px in the desktop runs), not the narrowed window frame; the phone runs measure them at a narrow screen.'}))),
+ // Not app windows but the desktop's own status surfaces, with the menu bar's compact design (menubar.css, desktop.css: 13px popover
+ // headings, 44px popover actions, the widget's 36px 상세 button, no window padding): the cross-window token comparison does not apply.
+ ...['statusbar-cpu','statusbar-memory','statusbar-network','statusbar-sensors','resource-widget'].flatMap(id=>['','-collector-off'].flatMap(suffix=>
+  ['title','heading','text','button','secondary','padding'].map(key=>({window:id+suffix,kind:'inconsistent-'+key,
+   reason:'A menu bar popover or the 시스템 리소스 widget, not an app window: it follows the menu bar\'s compact design, not the windows\' type and button scale.'})))),
  ...['resource-monitor-overview','task-manager-monitor-memory','task-manager-monitor-disk','task-manager-monitor-network','task-manager-monitor-gpu','task-manager-monitor-npu','task-manager-monitor-compute','task-manager-monitor-cores','task-manager-fallback-monitor'].map(window=>({window,kind:'inconsistent-heading',text:/^22px\/600$/,reason:'The 모니터 is laid out like Windows 작업 관리자 > 성능: the selected resource (CPU, 메모리, 디스크 0 …) is the large 22px title of the detail pane, the way Windows names the graph it shows.'})),
 ];
 
@@ -92,7 +102,8 @@ function measure():Finding[]{
   }
   // 4. Contrast below 4.5:1 against the nearest opaque background.
   if(!element.closest(':disabled,[aria-disabled="true"]')&&Number(style.opacity)>0){
-   const rgba=(value:string)=>{const parts=value.match(/[\d.]+/g)?.map(Number)??[0,0,0,0];return {r:parts[0]!,g:parts[1]!,b:parts[2]!,a:parts[3]??1};};
+   // color-mix() and relative colours compute to color(srgb r g b / a) with channels in 0–1, not rgb() in 0–255.
+   const rgba=(value:string)=>{const parts=value.match(/[\d.]+/g)?.map(Number)??[0,0,0,0];const scale=value.startsWith('color(')?255:1;return {r:parts[0]!*scale,g:parts[1]!*scale,b:parts[2]!*scale,a:parts[3]??1};};
    const lum=({r,g,b}:{r:number;g:number;b:number})=>{const f=(c:number)=>{c/=255;return c<=0.03928?c/12.92:((c+0.055)/1.055)**2.4;};return 0.2126*f(r)+0.7152*f(g)+0.0722*f(b);};
    let bg={r:255,g:255,b:255,a:1};for(let up:Element|null=element;up;up=up.parentElement){const color=rgba(getComputedStyle(up).backgroundColor);if(color.a>0.5){bg=color;break;}}
    const fg=rgba(style.color),mix={r:fg.r*fg.a+bg.r*(1-fg.a),g:fg.g*fg.a+bg.g*(1-fg.a),b:fg.b*fg.a+bg.b*(1-fg.a)};
@@ -161,15 +172,23 @@ function signature():Record<string,string>{
  const out:Record<string,string>={};
  out.title=font(first('h1'));
  out.heading=font(first('h2'));
+ out.headingAt=(first('h2')?.className||'h2')+' '+(first('h2')?.textContent??'').trim().slice(0,24);
  const body=[...content.querySelectorAll('p')].find(element=>shown(element)&&!element.closest('header,nav,button,small,.muted,[role=alert],[role=status]')&&(element.textContent??'').trim().length>30);
  out.text=body?getComputedStyle(body).fontSize:'';
+ // Where each token was read (not compared): names the element when a window differs.
+ out.textAt=body?[body.parentElement?.className,body.className].filter(Boolean).join(' > ').slice(0,80):'';
  // A plain action button: not a tab, not an icon-only button, not inside a table row, list chip or a segmented control.
  // Ghost buttons (transparent, borderless: segmented controls, inline links) are a different component and are not compared,
  // nor are cards (a whole list entry that opens something, e.g. a sub-agent card in the chat).
- const button=[...content.querySelectorAll('button')].find(element=>shown(element)&&!element.matches('[role=tab],[aria-pressed],.secondary,.danger,.link,[class*="icon"],[class*="chip"],[class*="card"]')&&!element.closest('[role=tablist],nav,table,menu,ul,ol,summary,.chat-sidebar,.chat-composer')&&(element.textContent??'').trim().length>1&&!/rgba\(0, 0, 0, 0\)|transparent/.test(getComputedStyle(element).backgroundColor));
- if(button){const style=getComputedStyle(button);out.button=`${Math.round(button.getBoundingClientRect().height)}px ${style.fontSize} r${style.borderTopLeftRadius}`;}
- const secondary=[...content.querySelectorAll('button.secondary')].find(element=>shown(element)&&!element.closest('table,[role=tablist],nav,.cell-actions'));
- if(secondary){const style=getComputedStyle(secondary);out.secondary=`${Math.round(secondary.getBoundingClientRect().height)}px ${style.fontSize} r${style.borderTopLeftRadius}`;}
+ const button=[...content.querySelectorAll('button')].find(element=>shown(element)&&!element.matches('[role=tab],[aria-pressed],.secondary,.danger,.link,[class*="icon"],[class*="chip"],[class*="card"]')&&!element.closest('[role=tablist],nav,table,menu,ul,ol,summary,.chat-sidebar,.chat-composer,.mac-toolbar')&&(element.textContent??'').trim().length>1&&!/rgba\(0, 0, 0, 0\)|transparent/.test(getComputedStyle(element).backgroundColor));
+ if(button){const style=getComputedStyle(button);out.button=`${Math.round(button.getBoundingClientRect().height)}px ${style.fontSize} r${style.borderTopLeftRadius}`;out.buttonAt=(button.className||'button')+' '+(button.textContent??'').trim().slice(0,24);}
+ // Toolbar controls (the mac-app window toolbar: compact 30px buttons beside the title, like macOS) are their own component.
+ // So is the declared compact size (.mac-small = --control-h-sm: inspector, section-header and add-row actions): it is
+ // compared with the other compact buttons ("small"), not with page buttons, so either size drifting is still caught.
+ const secondary=[...content.querySelectorAll('button.secondary')].find(element=>shown(element)&&!element.matches('.mac-small')&&!element.closest('table,[role=tablist],nav,.cell-actions,.mac-toolbar'));
+ if(secondary){const style=getComputedStyle(secondary);out.secondary=`${Math.round(secondary.getBoundingClientRect().height)}px ${style.fontSize} r${style.borderTopLeftRadius}`;out.secondaryAt=secondary.className+' '+(secondary.textContent??'').trim().slice(0,24);}
+ const small=[...content.querySelectorAll('button.mac-small')].find(element=>shown(element)&&!element.closest('table,[role=tablist],nav,.mac-toolbar'));
+ if(small){const style=getComputedStyle(small);out.small=`${Math.round(small.getBoundingClientRect().height)}px ${style.fontSize} r${style.borderTopLeftRadius}`;out.smallAt=small.className+' '+(small.textContent??'').trim().slice(0,24);}
  const page=content.firstElementChild;
  if(page){const inner=page.querySelector(':scope>.workspace')??page;const style=getComputedStyle(inner);out.padding=`${style.paddingTop} ${style.paddingLeft}`;}
  return out;
@@ -177,7 +196,10 @@ function signature():Record<string,string>{
 
 interface Result {window:string;width:number;mobile?:boolean;findings:Finding[];accepted:(Finding&{reason:string})[];unmocked:string[];alerts:string[];shot?:string;signature?:Record<string,string>}
 let server:ViteDevServer|undefined;
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+// Installed Chrome first; Playwright's own Chromium where there is none (a build server); skipped when neither starts.
+// The full audit (every window × every width, tens of minutes) runs in a plain suite only where Google Chrome is installed (the owner's
+// Mac); elsewhere (the dev server) it is skipped unless asked for with UI_AUDIT_CHROMIUM=1, which uses Playwright's bundled Chromium.
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):Promise.reject(new Error('no Chrome'))).then(browser=>browser,()=>null);
 describe.skipIf(chrome===null)('every desktop window at every width',()=>{
  let browser:Browser,base:string;
  beforeAll(async()=>{
@@ -265,7 +287,7 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
    await page?.close();
   }
   // Cross-window consistency: at each width, every design token a window renders is compared with what most windows render.
-  const keys=['title','heading','text','button','secondary','padding'];
+  const keys=['title','heading','text','button','secondary','small','padding'];
   for(const [width,mobile] of [...widths.map(width=>[width,false] as const),...mobileWidths.map(width=>[width,true] as const)]){
    const states=results.filter(result=>result.width===width&&!!result.mobile===mobile&&result.signature);
    for(const key of keys){

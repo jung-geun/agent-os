@@ -5,7 +5,6 @@
 .chat-questions-chip:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
 .chat-questions-chip[aria-pressed="true"]{border-color:#b9810c}
 .chat-questions-chip b{font-variant-numeric:tabular-nums}
-.chat-subs-chip:has(+.chat-questions-chip){margin-right:6px}
 .chat-questions{display:grid;gap:10px;min-width:0}
 .chat-questions-scope{display:inline-flex;justify-self:start;border:1px solid #cfd8e2;border-radius:8px;overflow:hidden}
 .chat-questions-scope button{min-height:0;height:28px;padding:0 12px;border:0;background:#fff;color:#33475b;font-size:12.5px;cursor:pointer}

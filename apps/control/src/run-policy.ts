@@ -9,7 +9,9 @@ import type {RolePolicy,RunRole} from '@agent-os/contracts/run-policy';
 
 /** What roleOf needs from a chat platform (the same shape as discord/telegram/slack channel status). */
 export interface ChannelRoster{isAllowed(userId:string):boolean;isManager(userId:string):boolean}
-export type ChannelRosters=Partial<Record<'discord'|'telegram'|'slack',ChannelRoster>>;
+/** The live trust of an MCP client (mcp-agent.ts): null when its token is revoked, expired or unknown. */
+export interface McpRoster{trust(clientId:string):'standard'|'trusted'|null}
+export type ChannelRosters=Partial<Record<'discord'|'telegram'|'slack',ChannelRoster>>&{mcp?:McpRoster};
 
 /** Highest first. system ranks below manager (it never changes settings) and above member (automations keep memory/sub-agents). */
 const roleOrder:readonly RunRole[]=['owner','manager','system','member','guest'];
@@ -25,6 +27,8 @@ export function roleOf(requester:NativeRequester|null|undefined,channels:Channel
  if(requester.kind==='orchestrator')return roleOf(requester.on,channels);
  if(requester.kind==='owner')return 'owner';
  if(requester.kind==='automation')return requester.untrusted===true?'guest':'system';
+ // An external agent through MCP (docs/mcp-server.md): system at most (never owner-only tools), guest once its token stops working.
+ if(requester.kind==='mcp')return channels.mcp&&channels.mcp.trust(requester.clientId)===null?'guest':'system';
  // A guest let in by <channel>.guestAccess stays a guest whatever the lists say (they are not on them).
  if(requester.guest===true)return 'guest';
  const channel=channels[requester.kind];

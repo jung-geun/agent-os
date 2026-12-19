@@ -21,7 +21,7 @@
 .aos-edit small{flex:1 1 100%}
 .aos-item select{max-width:100%}
 .aos-toast-slot{min-height:0}
-.aos-toast{margin:0;padding:8px 12px;border:1px solid #9cc7ae;border-radius:8px;background:#eef8f1;color:#1f4d33;overflow-wrap:anywhere}
+.aos-toast{margin:0;padding:8px 12px;border:1px solid #9cc7ae;border:1px solid light-dark(#9cc7ae,#325140);border-radius:8px;background:#eef8f1;background:light-dark(#eef8f1,#18281e);color:#1f4d33;color:light-dark(#1f4d33,#a3d1b3);overflow-wrap:anywhere}
 @media(forced-colors:active){.aos-toast{border-color:CanvasText;background:Canvas;color:CanvasText}}
 
 /* AgentOS 다시 시작 (agentos-restart-card.tsx) */

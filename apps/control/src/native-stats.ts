@@ -27,9 +27,12 @@ export const priceOf=(usage:{input:number;output:number;cacheRead:number;cacheWr
 /** A timestamp column as milliseconds: the database layer returns Date objects for timestamptz, strings elsewhere. */
 const msOf=(value:unknown)=>value instanceof Date?value.getTime():Date.parse(String(value));
 const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;
-/** The provider code a run's error text carries in its closing bracket ("… [provider_overloaded · overloaded]"), as `errorDetail`. */
+/**
+ * The provider code a run's error text carries in its closing bracket ("… [provider_overloaded · overloaded]"), as `errorDetail`. The
+ * bracket ends its line: lines after it (the provider's message, the connection hint) do not hide it.
+ */
 export function providerErrorDetail(message:string|null|undefined):{errorDetail?:string}{
- const code=/\[(provider_[a-z_]{1,40}) · [^\]]{1,200}\]$/.exec(message??'')?.[1];
+ const code=/\[(provider_[a-z_]{1,40}) · [^\]\n]{1,200}\]$/m.exec(message??'')?.[1];
  return code?{errorDetail:code}:{};
 }
 /**

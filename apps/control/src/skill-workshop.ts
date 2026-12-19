@@ -13,6 +13,8 @@ import {subscribe as subscribeAutomationEvents} from './automation-events.ts';
 import type {AuthService} from './auth.ts';
 import {lightText,redactSecrets,type LightModelHost} from './light-model.ts';
 import type {NativeRunContext} from './native-requester.ts';
+import {requestHeaders} from './request-headers.ts';
+import {rowBool as bool,rowInt} from './settings-rows-common.ts';
 
 /*
  * Skill workshop (OpenClaw-style): AgentOS learns reusable procedures from its own work.
@@ -412,19 +414,6 @@ export function runSummary(prompt:string,answer:string,events:{type:string;paylo
 }
 
 // ---- settings rows (agentos-settings.ts) --------------------------------------------------------------------------------------
-const invalid=(message:string)=>new AppError('invalid_input',message,422);
-function bool(input:unknown):boolean{
- if(typeof input==='boolean')return input;
- const text=typeof input==='string'?input.trim().toLowerCase():'';
- if(['true','on','yes','켜기','켬','1'].includes(text))return true;
- if(['false','off','no','끄기','끔','0'].includes(text))return false;
- throw invalid('true 또는 false여야 합니다.');
-}
-export function intIn(input:unknown,min:number,max:number):number{
- const value=typeof input==='string'&&input.trim()!==''?Number(input):input;
- if(typeof value!=='number'||!Number.isInteger(value)||value<min||value>max)throw invalid(min+'~'+max+' 사이의 정수여야 합니다.');
- return value;
-}
 /** The workshop.* rows of the agentos_settings catalogue; they write the same file the workshop reads. */
 export function workshopSettingRows(store:SkillWorkshopStore){
  const workshop=new SkillWorkshop({db:{} as Pick<Database,'sql'>,store,agent:{} as LightModelHost});
@@ -435,9 +424,9 @@ export function workshopSettingRows(store:SkillWorkshopStore){
  });
  return [
   row('enabled','성공한 메인 작업 중 도구 호출이 많았던 것을 소형 모델이 재사용 가능한 스킬 초안으로 만듭니다. 초안은 소유자가 라이브러리(스킬 워크숍)에서 승인해야 에이전트가 씁니다. 기본 꺼짐.','true | false',bool),
-  row('minToolCalls','스킬 초안을 검토할 최소 도구 호출 수 (메인 작업 자신의 호출).','3 ~ 200 (기본 8)',input=>intIn(input,3,200)),
-  row('dailyLimit','하루에 만드는 스킬 초안 수 상한.','1 ~ 50 (기본 5)',input=>intIn(input,1,50)),
-  row('staleDays','승인된 워크숍 스킬을 이 기간 동안 읽지 않으면 정리 후보로 표시합니다(삭제는 소유자만).','7 ~ 3650일 (기본 60)',input=>intIn(input,7,3650)),
+  row('minToolCalls','스킬 초안을 검토할 최소 도구 호출 수 (메인 작업 자신의 호출).','3 ~ 200 (기본 8)',input=>rowInt(input,3,200)),
+  row('dailyLimit','하루에 만드는 스킬 초안 수 상한.','1 ~ 50 (기본 5)',input=>rowInt(input,1,50)),
+  row('staleDays','승인된 워크숍 스킬을 이 기간 동안 읽지 않으면 정리 후보로 표시합니다(삭제는 소유자만).','7 ~ 3650일 (기본 60)',input=>rowInt(input,7,3650)),
  ];
 }
 
@@ -450,11 +439,10 @@ export function installSkillWorkshop(agent:{runTools:(run:NativeRunContext)=>Age
  agent.extraGuide=role=>guide(role)+workshop.guide(role);
 }
 
-function headers(request:FastifyRequest):Headers{const result=new Headers();for(const [name,value] of Object.entries(request.headers)){if(Array.isArray(value))for(const item of value)result.append(name,item);else if(value!==undefined)result.set(name,value);}return result;}
 /** Owner-only routes (agent-route-policy: 'deny'). Reads need the owner session; every change also needs the owner CSRF token. */
 export function registerSkillWorkshopRoutes(app:FastifyInstance,{workshop,auth}:{workshop:SkillWorkshop;auth:AuthService}):void{
- const read=async(request:FastifyRequest)=>auth.ownerPrincipal(headers(request));
- const change=async(request:FastifyRequest)=>auth.requireOwnerMutation(headers(request));
+ const read=async(request:FastifyRequest)=>auth.ownerPrincipal(requestHeaders(request));
+ const change=async(request:FastifyRequest)=>auth.requireOwnerMutation(requestHeaders(request));
  const id=(request:FastifyRequest)=>z.uuid().parse((request.params as {id?:unknown}).id);
  app.get('/api/skill-workshop',async(request,reply)=>{reply.header('cache-control','no-store');return workshop.view(await read(request));});
  app.put('/api/skill-workshop/settings',{bodyLimit:4096},async request=>{const principal=await change(request);if(principal.kind!=='owner'||principal.delegated)throw new AppError('forbidden','스킬 워크숍은 소유자만 관리할 수 있습니다.',403);return workshop.updateSettings(request.body);});

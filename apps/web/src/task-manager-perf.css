@@ -60,7 +60,7 @@
 .tm-perf-head{display:flex;align-items:baseline;gap:6px 14px;flex-wrap:wrap;margin:0 0 8px}
 .tm-perf-head h2{margin:0;font-size:22px;font-weight:600;line-height:1.25}
 .tm-perf-model{margin-left:auto;color:var(--mac-secondary);font-size:14px;min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.window-page button.tm-perf-back,.tm-perf-back{display:none;min-height:0;padding:2px 0;border:0;background:transparent;color:var(--mac-accent);font:inherit;font-size:14px;cursor:pointer}
+.window-page button.tm-perf-back,.tm-perf-back{display:none;min-height:0;padding:2px 0;border:0;background:transparent;color:var(--mac-accent-text);font:inherit;font-size:14px;cursor:pointer}
 .tm-perf-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 10px}
 .tm-legend-line{display:flex;flex-wrap:wrap;gap:4px 16px;margin:6px 0 0;color:var(--mac-secondary);font-size:12px}
 .tm-legend-line span::before{content:"";display:inline-block;width:14px;height:0;margin-right:6px;vertical-align:middle;border-top:2px solid var(--tone)}

@@ -3,6 +3,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {AgentVaultUpdateStatus,type AgentVaultUpdateJob} from '@agent-os/contracts/agent-vault-update';
 import type {CliIo} from '../agentos.ts';
 import {ControlClient,ControlError} from './client.ts';
+import {commandArgs} from './argv.ts';
 
 /*
  * `agentos vault status|update|rollback`: the AgentOS-managed Agent Vault bundle (apps/control/src/agent-vault-updater.ts,
@@ -53,10 +54,7 @@ async function direct(home:string):Promise<Backend>{
 }
 
 export async function vaultCommand(argv:readonly string[],{home,io}:{home:string;io:CliIo}):Promise<number>{
- const args=[...argv];
- const take=(name:string)=>{const index=args.indexOf(name);if(index<0)return undefined;const value=args[index+1];args.splice(index,2);if(value===undefined||value.startsWith('--'))throw new Error(name+' 뒤에 값이 필요합니다.');return value;};
- const flag=(name:string)=>{const index=args.indexOf(name);if(index<0)return false;args.splice(index,1);return true;};
- const homeIndex=args.indexOf('--home');if(homeIndex>=0)args.splice(homeIndex,2);
+ const {args,take,flag}=commandArgs(argv);
  for(let index=args.length-1;index>=0;index--)if(args[index]!.startsWith('--home='))args.splice(index,1);
  const json=flag('--json'),check=flag('--check'),reinstall=flag('--reinstall'),allowDowngrade=flag('--allow-downgrade');
  const tag=take('--tag'),from=take('--from'),archive=take('--archive');

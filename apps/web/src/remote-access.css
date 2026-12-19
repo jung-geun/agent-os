@@ -1,7 +1,7 @@
 /* 설정 → 원격 접속 (remote-access.tsx). */
 .remote-section{margin-top:22px;padding-top:14px;border-top:1px solid var(--border)}
 .remote-section>h3{margin:0 0 8px}
-.remote-risks{padding:12px 16px;border:1px solid #e2c98f;border-radius:8px;background:#fdf8ec;color:#3f3418}
+.remote-risks{padding:12px 16px;border:1px solid #e2c98f;border:1px solid light-dark(#e2c98f,#4d4021);border-radius:8px;background:#fdf8ec;background:light-dark(#fdf8ec,#28210e);color:#3f3418;color:light-dark(#3f3418,#d0cbbc)}
 .remote-risks ul{margin:0;padding-left:20px;display:grid;gap:6px;line-height:1.55}
 .remote-facts{display:grid;gap:6px;margin:8px 0}
 .remote-facts>div{display:grid;grid-template-columns:minmax(110px,150px) minmax(0,1fr);gap:8px}
@@ -15,18 +15,18 @@
 .remote-check input{margin:0}
 .remote-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .remote-refresh{margin:14px 0 0}
-.remote-note{margin:8px 0;padding:8px 12px;border-left:3px solid #2368ad;background:#eef4fa}
-.remote-warning{border-left-color:#b3323d;background:#fbeeee;color:#5a1a1f}
+.remote-note{margin:8px 0;padding:8px 12px;border-left:3px solid #2368ad;background:#eef4fa;background:light-dark(#eef4fa,#1d252e)}
+.remote-warning{border-left-color:#b3323d;background:#fbeeee;background:light-dark(#fbeeee,#322020);color:#5a1a1f;color:light-dark(#5a1a1f,#fcb8b7)}
 .remote-commands{display:grid;gap:12px;margin:12px 0 0;padding:0;list-style:none}
 .remote-command{display:grid;gap:6px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
 .remote-command-head{display:grid;gap:2px}
-.remote-command-text{margin:0;padding:8px 10px;border-radius:6px;background:#f4f7fa;border:1px solid var(--border);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}
+.remote-command-text{margin:0;padding:8px 10px;border-radius:6px;background:#f4f7fa;background:light-dark(#f4f7fa,#1f2327);border:1px solid var(--border);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}
 .remote-small{margin:0;font-size:12px}
 .remote-result{margin-top:10px;padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
 .remote-result p{margin:0 0 6px;overflow-wrap:anywhere}
 .remote-health{display:grid;gap:8px;margin:8px 0 0;padding:0;list-style:none}
 .remote-health li{display:flex;flex-wrap:wrap;gap:8px;align-items:center;overflow-wrap:anywhere}
-.remote-ok{color:#1f6a44}
+.remote-ok{color:#1f6a44;color:light-dark(#1f6a44,#86caa1)}
 .remote-badge{margin-left:8px;font-weight:400}
 .remote-audit{margin:0;padding-left:18px;display:grid;gap:4px;line-height:1.5;overflow-wrap:anywhere}
 .remote-audit-time{color:var(--muted);font-variant-numeric:tabular-nums}

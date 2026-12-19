@@ -1,7 +1,8 @@
 import {readdir,readFile,realpath,stat} from 'node:fs/promises';
-import {basename,dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
+import {basename,dirname,isAbsolute,join,relative,resolve} from 'node:path';
 import {AppError} from '@agent-os/contracts';
 import {escapeBoundary,isSecretPath} from './run-taint.ts';
+import {pathInside as inside} from './path-inside.ts';
 
 /*
  * Project instruction files (AGENTS.md, CLAUDE.md …), output styles and the owner's standing instructions, as blocks of the system
@@ -65,7 +66,6 @@ export interface InstructionLoaderOptions {
  protectedRoots:readonly string[];
 }
 
-const inside=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
 const real=(path:string)=>realpath(path).catch(()=>resolve(path));
 const utf8Cut=(text:string,bytes:number)=>{
  const buffer=Buffer.from(text,'utf8');

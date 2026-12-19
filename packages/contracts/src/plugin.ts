@@ -34,7 +34,8 @@ export const semverPattern=new RegExp('^'+semverCore+semverTail+'$');
 export const PluginVersion=z.string().max(64).regex(semverPattern,'버전은 semver(예: 1.4.0)여야 합니다.');
 
 type Sv=[number,number,number];
-function parseSv(v:string):Sv|null{const m=new RegExp('^v?'+semverCore+semverTail+'$').exec(v.trim());return m?[Number(m[1]),Number(m[2]),Number(m[3])]:null;}
+const looseSemverPattern=new RegExp('^v?'+semverCore+semverTail+'$');
+function parseSv(v:string):Sv|null{const m=looseSemverPattern.exec(v.trim());return m?[Number(m[1]),Number(m[2]),Number(m[3])]:null;}
 function cmpSv(a:Sv,b:Sv):number{for(let i=0;i<3;i+=1)if(a[i]!==b[i])return a[i]!<b[i]!?-1:1;return 0;}
 /** A semver range as the manifests use it: comparators (>=,>,<=,<,=) joined by spaces (AND) and `||` (OR); also `*`, `x`-less partials are not supported. */
 const comparator=/^(>=|<=|>|<|=)?\s*v?(\d+(?:\.\d+){0,2})(?:[-+][0-9A-Za-z.+-]+)?$/;
@@ -198,7 +199,6 @@ export type PluginMethod=z.infer<typeof PluginMethod>;
 export const PluginRoutePolicy=z.enum(['allow','deny','owner-approval']);
 export type PluginRoutePolicy=z.infer<typeof PluginRoutePolicy>;
 
-const Text=(max:number)=>z.string().trim().min(1).max(max);
 const NoControl=(max:number)=>z.string().trim().min(1).max(max).refine(v=>!/[\u0000-\u001f\u007f]/.test(v),'제어 문자는 쓸 수 없습니다.');
 
 export const PluginAppPath=z.string().max(pluginLimits.pathChars).refine(v=>v.startsWith('/')&&!v.startsWith('//')&&!/[\\\u0000-\u0020\u007f?#]/.test(v)&&!v.split('/').some(p=>p==='..'||p==='.'),'앱 경로 형식이 올바르지 않습니다.')

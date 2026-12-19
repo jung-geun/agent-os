@@ -14,7 +14,6 @@ import {collectSources,composerRoute,threadState,isLiveState,originLabel,pending
 import {OpenQuestionsContext,QuestionsChip,useQuestionCount,useQuestionSessions} from './agent-chat-questions.tsx';
 import {ChatSidePanel,sideViews,type SideView} from './agent-chat-panel.tsx';
 import {subAgentTitle,subAgentViews,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
-import {SubAgentsChip} from './agent-chat-task-panel.tsx';
 import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
 import {ComposerControls} from './agent-chat-status.tsx';
 import {useRunUsage} from './agent-chat-run-status.tsx';
@@ -246,13 +245,14 @@ function AgentChat(){
  const runUsage=useRunUsage(history,busy);
  // The permission mode chip, between the model and the context ring.
  const modeSlot:ReactNode=<PermissionModeChip sessionId={sessionId}/>;
- // Sub-agents still queued or running, as one chip at the left of the same row (details: the task panel).
  // Conversation branches (agent-chat-branch.tsx): fork, rewind and edit-and-resend under the owner's messages, "< 1/2 >", folded rewinds.
  const tree=useBranchTree(sessionId,!subsession&&known,branchKey(roots));
  const branch:BranchActions|null=sessionId&&!subsession?{sessionId,busy,tree:tree.data,
   changed:()=>{void reload(sessionId).catch(()=>undefined);void cache.invalidateQueries({queryKey:['native-agent']});},
   forked:id=>{openSession(id);setNotice('분기한 새 대화를 열었습니다. 원래 대화는 그대로입니다.');},draft:setDraft}:null;
- const subsSlot:ReactNode=<><SubAgentsChip active={tally.live} open={side.view==='tasks'} onOpen={openTasks}/><QuestionsChip count={questionCount} open={side.view==='questions'} onOpen={openQuestions}/></>;
+ // Sub-agents at work are shown once, by the header's 태스크 button (its live dot and count) and their cards in the conversation; the
+ // composer's row keeps the questions waiting for an answer (a different thing) at its left end.
+ const subsSlot:ReactNode=<><QuestionsChip count={questionCount} open={side.view==='questions'} onOpen={openQuestions}/></>;
  return <OpenQuestionsContext.Provider value={subsession?null:openQuestions}><div className="agent-chat" ref={side.root} data-side={side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
   <SessionSidebar items={archiveView?archived.data?.items??[]:items} archiveView={archiveView} onArchiveView={()=>setArchiveView(value=>!value)} onImport={()=>setImporting(true)} onChanged={()=>{void cache.invalidateQueries({queryKey:['native-agent','sessions']});}} onDeleted={id=>{if(id===sessionId)open(null);void cache.invalidateQueries({queryKey:['native-agent']});}} prompts={prompts} loading={archiveView?archived.isPending:sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} onSettings={()=>side.show('settings')} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}/>
   {importing&&<ImportDialog onClose={()=>setImporting(false)} onImported={id=>{setImporting(false);setArchiveView(false);if(id)openSession(id);}}/>}
@@ -296,8 +296,11 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
   <header>
    <div><strong>AgentOS 에이전트</strong><span className="chat-ready" data-ready={status?status.blocker===null:undefined}>{status?status.blocker===null?'준비됨':'설정 필요':'확인 중'}</span>{/* Shown only where the list is a sheet over the conversation (mobile shell, agent-chat-header.css). */}<button type="button" className="chat-sidebar-close" aria-label="세션 목록 닫기" onClick={onClose}>✕</button></div>
    <button type="button" className="chat-new" onClick={()=>onPick(null)} aria-current={selectedId===null&&!dashboard}>＋ 새 세션</button>
-   <button type="button" className="chat-dashboard-button" aria-pressed={dashboard} onClick={onDashboard}>대시보드</button>
-   <button type="button" className="chat-archive-toggle" aria-pressed={archiveView} onClick={onArchiveView}>{archiveView?'← 대화 목록으로':'🗄 보관함'}</button>
+   {/* The list's two views beside each other, one size and shape (agent-chat-session-menu.css .chat-side-button). */}
+   <div className="chat-sidebar-nav" role="group" aria-label="목록 보기">
+    <button type="button" className="chat-side-button chat-dashboard-button" aria-pressed={dashboard} onClick={onDashboard}>대시보드</button>
+    <button type="button" className="chat-side-button chat-archive-toggle" aria-pressed={archiveView} title={archiveView?'보관함을 닫고 대화 목록으로 돌아갑니다':'보관한 대화 보기'} onClick={onArchiveView}>{archiveView?'← 대화 목록':'보관함'}</button>
+   </div>
   </header>
   <ul>
    {loading&&<li className="chat-muted chat-list-note">불러오는 중…</li>}
@@ -308,8 +311,9 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
     return <li key={item.id}>
      <div className="chat-row">
       <SessionRow item={item} selectedId={selectedId} nowMs={nowMs} onPick={onPick}/>
+      {/* One line, left to right, nothing overlapping: the row (state · title · ❓ · ⚠ · kind), the sub-agent count that folds them, ⋯. */}
+      {children.length>0&&<button type="button" className="chat-fold" aria-expanded={open} aria-label={`${item.title}의 하위 에이전트 ${children.length}개 ${open?'접기':'펼치기'}`} title={`작업 중인 하위 에이전트 ${children.length}개 · ${open?'접기':'펼치기'}`} onClick={()=>setFolded(before=>{const next=new Set(before);if(next.has(item.id))next.delete(item.id);else next.add(item.id);return next;})}><b>{children.length}</b><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="m3 4.5 3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg></button>}
       <SessionMenu item={item} archived={archiveView} onChanged={onChanged} onDeleted={onDeleted}/>
-      {children.length>0&&<button type="button" className="chat-fold" aria-expanded={open} aria-label={`${item.title}의 하위 에이전트 ${children.length}개 ${open?'접기':'펼치기'}`} title={`하위 에이전트 ${children.length}개`} onClick={()=>setFolded(before=>{const next=new Set(before);if(next.has(item.id))next.delete(item.id);else next.add(item.id);return next;})}><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="m3 4.5 3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg></button>}
      </div>
      {open&&children.length>0&&<ul className="chat-subsessions" aria-label={item.title+'의 하위 세션'}>
       {children.map(child=><li key={child.id}><SessionRow item={child} sub title={subAgentTitle(child.title,prompts.get(child.id))} selectedId={selectedId} nowMs={nowMs} onPick={onPick}/></li>)}
@@ -317,7 +321,7 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
     </li>;
    })}
   </ul>
-  <footer><button type="button" className="chat-import-button" onClick={onImport}>⬇ 세션 가져오기 (Claude Code · Codex)</button><button type="button" className="chat-settings-button" onClick={onSettings}>설정 · Discord 연결</button></footer>
+  <footer><button type="button" className="chat-side-button chat-import-button" title="Claude Code · Codex 세션 파일을 새 대화로 가져옵니다" onClick={onImport}>세션 가져오기</button><button type="button" className="chat-side-button chat-settings-button" title="에이전트 설정 · Discord·Telegram·Slack 연결" onClick={onSettings}>설정 · 메신저 연결</button></footer>
  </nav>;
 }
 
@@ -326,10 +330,11 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
  * one an automation started, a chat platform, or this computer (console). Derived from the listed fields (traits: native-agent.ts
  * listSessions) only.
  */
-export function sessionKind(item:NativeSessionSummary):{kind:'discord'|'telegram'|'slack'|'local'|'sub'|'worktree'|'project'|'automation';label:string}{
+export function sessionKind(item:NativeSessionSummary):{kind:'discord'|'telegram'|'slack'|'local'|'sub'|'worktree'|'project'|'automation'|'mcp';label:string}{
  const traits=item.traits??[];
  if(item.parentSessionId!==null)return traits.includes('worktree')?{kind:'worktree',label:'하위 에이전트 · 워크트리 작업'}:{kind:'sub',label:'하위 에이전트'};
  if(traits.includes('project'))return {kind:'project',label:'프로젝트 (오케스트레이터)'};
+ if(traits.includes('mcp'))return {kind:'mcp',label:'🔌 외부 에이전트(MCP)가 맡긴 작업'};
  if(traits.includes('automation'))return {kind:'automation',label:'자동화로 시작된 대화'};
  if(item.channel==='discord'){const platform=item.origin?.platform??'discord';return {kind:platform,label:platform==='telegram'?'Telegram':platform==='slack'?'Slack':'Discord'};}
  return {kind:'local',label:'로컬 세션 (웹 콘솔)'};
@@ -356,6 +361,8 @@ export const kindPaths:Record<ReturnType<typeof sessionKind>['kind'],ReactNode>=
  project:<path {...solid} d="M1.500 4.500a1.500 1.500 0 0 1 1.500-1.500h3l1.500 1.700H13a1.500 1.500 0 0 1 1.500 1.500v6A1.500 1.500 0 0 1 13 13.700H3a1.500 1.500 0 0 1-1.500-1.500z"/>,
  // An alarm clock.
  automation:<><circle cx="8" cy="9" r="5" strokeWidth="1.500"/><path strokeWidth="1.500" d="M8 6.300V9l1.900 1.200M2 3.800l2.200-1.800M14 3.800 11.800 2"/></>,
+ // A plug: an external agent handed this task over MCP (mcp-agent.ts).
+ mcp:<path strokeWidth="1.500" d="M5.500 1.500v3.500M10.500 1.500v3.500M3.500 5h9v2.500a4.500 4.500 0 0 1-9 0zM8 12v2.500"/>,
 };
 export function SessionKindIcon({item}:{item:NativeSessionSummary}){
  const {kind,label}=sessionKind(item);
@@ -538,7 +545,7 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
   {side.card&&<SideAnswerCard card={side.card} onClose={()=>{side.close();field.current?.focus();}}/>}
   {error&&<p role="alert" className="chat-error">{error}{uncertain&&' 수락 여부를 확인하지 못했습니다. 위 기록에 이미 있는지 확인한 뒤, 없을 때만 다시 보내세요(같은 요청 키를 씁니다).'}</p>}
   {!error&&notice&&<p role="status" className="chat-call-note">{notice}</p>}
-  <QueueStrip sessionId={sessionId}/>
+  <QueueStrip sessionId={sessionId} working={busy}/>
   <RecordingBar recorder={recorder}/>
   <AttachmentTray attach={pictures} disabled={sending} returnFocus={()=>field.current?.focus()}/>
   {suggestions.length>0&&<ul id={list} role="listbox" className="chat-commands" aria-label="명령어">

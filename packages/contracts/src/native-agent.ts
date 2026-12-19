@@ -110,6 +110,11 @@ export const NativeOrigin=z.object({
  platform:z.enum(['telegram','slack']).optional(),
  /** The sender is a guest: not on the allow list, let in by `<channel>.guestAccess` (docs/guest-safety.md §2). Their own session, chat only. */
  guest:z.literal(true).optional(),
+ /**
+  * The category the channel sits in, as Discord names it now. Only in responses (chat-place-names.ts fills it in, with the current
+  * channel and server names, when a session is read); never written into an event, which older versions read with this strict shape.
+  */
+ categoryName:z.string().max(100).optional(),
 }).strict();
 export type NativeOrigin=z.infer<typeof NativeOrigin>;
 /**
@@ -123,11 +128,17 @@ const requesterTelegram=z.object({kind:z.literal('telegram'),userId:z.string().m
 const requesterSlack=z.object({kind:z.literal('slack'),userId:z.string().max(40),manager:z.boolean(),guest:z.literal(true).optional()}).strict();
 /** `untrusted`: the run works on text from outside (a webhook, a feed) and is a guest (docs/hooks-webhooks.md): chat only unless the owner allowed more. */
 const requesterAutomation=z.object({kind:z.literal('automation'),id:z.string().max(100),untrusted:z.literal(true).optional()}).strict();
+/**
+ * An external agent connected through AgentOS's MCP server (apps/control/src/mcp-agent.ts, docs/mcp-server.md): the client the owner
+ * issued a token to, and the trust level the token had when the instruction arrived (the run policy reads the live one). Never the
+ * owner and never a manager: no settings changes, and a `standard` client cannot approve a confirmation card.
+ */
+const requesterMcp=z.object({kind:z.literal('mcp'),clientId:z.string().max(40),name:z.string().max(80),trust:z.enum(['standard','trusted'])}).strict();
 /** A person or automation: every requester except an orchestrator's hand-over. */
-export const NativeDirectRequester=z.discriminatedUnion('kind',[requesterOwner,requesterDiscord,requesterTelegram,requesterSlack,requesterAutomation]);
+export const NativeDirectRequester=z.discriminatedUnion('kind',[requesterOwner,requesterDiscord,requesterTelegram,requesterSlack,requesterAutomation,requesterMcp]);
 export type NativeDirectRequester=z.infer<typeof NativeDirectRequester>;
 export const NativeRequester=z.discriminatedUnion('kind',[
- requesterOwner,requesterDiscord,requesterTelegram,requesterSlack,requesterAutomation,
+ requesterOwner,requesterDiscord,requesterTelegram,requesterSlack,requesterAutomation,requesterMcp,
  /**
   * Work a main conversation handed to a project (docs/orchestrators.md §5.2, `project assign`): it counts with the role of `on`, the
   * requester the handing run worked for (never more), and never as a manager (no settings changes through a hand-over).
@@ -155,10 +166,10 @@ export const NativeSessionModel=z.object({connectionId:z.uuid().nullable(),model
  .refine(value=>(value.connectionId===null)===(value.model===null),{message:'connectionId and model are set together'});
 /** A session as listed in the sidebar: who works in it, the state of its newest run and the start of its last message. */
 /** What a listed session is besides its channel, for the small type symbol of the session list: an orchestrator project's
- * conversation, one an automation started, a sub-agent working in an isolated worktree. Taken from the session row only. */
-export const NativeSessionTrait=z.enum(['project','automation','worktree']);
+ * conversation, one an automation started, a sub-agent working in an isolated worktree, one an external agent started through MCP. Taken from the session row only. */
+export const NativeSessionTrait=z.enum(['project','automation','worktree','mcp']);
 export type NativeSessionTrait=z.infer<typeof NativeSessionTrait>;
-export const NativeSessionSummary=NativeSession.extend({role:NativeRole,lastState:NativeRunState.nullable(),preview:z.string().max(200),traits:z.array(NativeSessionTrait).max(3).optional()}).strict();
+export const NativeSessionSummary=NativeSession.extend({role:NativeRole,lastState:NativeRunState.nullable(),preview:z.string().max(200),traits:z.array(NativeSessionTrait).max(4).optional()}).strict();
 export type NativeSessionSummary=z.infer<typeof NativeSessionSummary>;
 
 /** Pictures the agent can be given with a message: what the model providers accept. */
@@ -202,7 +213,7 @@ export type NativeRun=z.infer<typeof NativeRun>;
  * current reasoning, `final` closes it, `redacted` (with empty text) means the provider kept it hidden (encrypted, redacted, no summary).
  * It is never part of a final answer and never goes back into the model's context.
  */
-export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged','run.queue_changed','run.goal','run.mode','run.advice']);
+export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged','run.queue_changed','run.goal','run.mode','run.advice','run.repaired']);
 /**
  * `run.question`: a question asked with ask_user (waiting in the call, or wait:false while the run goes on) or a confirmation card changed state: payload `askId`, `state` ("asked" with
  * `toolCallId` and `ask`; "answered" with `delivered` "run" (put into the working run) or "next" (started the next run); "refused"
@@ -211,6 +222,12 @@ export const NativeEventType=z.enum(['run.queued','run.started','message.delta',
  * when it is a foreground command that moved to the background because a user message arrived (native-async.ts Attention).
  */
 /** `safety.*` (docs/guest-safety.md §5.3): a tool refused by the run policy, a confirmation asked after untrusted input, output the guard masked, a message that looks like an injection. Rule ids and counts only, never the original text. */
+/**
+ * `run.repaired`: the provider refused a request (400 invalid_request_error) and the run sent the same context once more repaired
+ * (apps/control native-request-repair.ts): payload `state` (succeeded: the conversation went on; failed: the run ended with the
+ * provider's message), `providerMessage` (what the provider said, cleaned and masked), and what changed (`placeholders`,
+ * `emptyBlocks`, `orphanCalls`, `orphanResults`, `moved`, `images`, `pointed`, `pointedFound`). Older generations skip it.
+ */
 /** `run.failover`: a run moved to the next model of its fallback chain (payload from/to model, kind, reason and the notice `text`). */
 /**
  * `run.model_changed`: the conversation's model (or the effort) was changed while the run works (owner decision 2026-12-15: never refused,

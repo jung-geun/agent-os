@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {starGlob} from './glob.ts';
 
 /*
  * MCP servers the owner connects so the native agent can use their tools (apps/control/src/mcp-servers.ts keeps the configuration,
@@ -154,7 +155,7 @@ export function mcpToolName(server:string,tool:string):string{
 }
 /** Whether a tool passes the server's allow/deny lists (`*` matches any run of characters). */
 export function mcpToolAllowed(filter:{allow:readonly string[];deny:readonly string[]},tool:string):boolean{
- const match=(pattern:string)=>new RegExp('^'+pattern.split('*').map(part=>part.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('.*')+'$').test(tool);
+ const match=(pattern:string)=>starGlob(pattern).test(tool);
  if(filter.deny.some(match))return false;
  return !filter.allow.length||filter.allow.some(match);
 }

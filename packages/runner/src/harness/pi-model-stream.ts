@@ -33,8 +33,13 @@ const hostEvent=z.discriminatedUnion('type',[
  z.object({type:z.literal('done'),reason:z.enum(['stop','length','toolUse']),message:HostAssistant}),z.object({type:z.literal('error'),reason:z.enum(['error','aborted']),error:HostAssistant}),
 ]);
 
-/** Keep the SDK's concrete stream identity while pull iteration drives the bounded RPC. */
-export function createHostPiStream(model:Model<string>,transcript:TranscriptContext,options:SimpleStreamOptions&{serviceTier?:'priority'},context:Pick<RunContext,'streamModel'|'signal'>,onFailure:(error:Error)=>void){
+/**
+ * Keep the SDK's concrete stream identity while pull iteration drives the bounded RPC.
+ * `onProviderMessage` receives the provider's own words for a refused request (the worker's `providerMessage`, already cleaned and
+ * cut short): data for the run's failure text and its records. It is taken off the assistant error before anything else sees it, so
+ * it never enters the transcript or a later model request.
+ */
+export function createHostPiStream(model:Model<string>,transcript:TranscriptContext,options:SimpleStreamOptions&{serviceTier?:'priority'},context:Pick<RunContext,'streamModel'|'signal'>&{onProviderMessage?:(text:string)=>void},onFailure:(error:Error)=>void){
  const stream=createAssistantMessageEventStream(),final=Promise.withResolvers<AssistantMessage>();
  void final.promise.catch(()=>{});
  stream.result=()=>final.promise;
@@ -47,6 +52,8 @@ export function createHostPiStream(model:Model<string>,transcript:TranscriptCont
    if(!context.streamModel)throw new AppError('provider_not_configured','Host model stream is unavailable',503);
    for await(const raw of context.streamModel(request,options.signal)){
     if(terminal)throw new AppError('operation_uncertain','Provider emitted events after its terminal result',503);
+    const said=(raw as {type?:unknown;error?:{providerMessage?:unknown}}|null)?.type==='error'?(raw as {error?:{providerMessage?:unknown}}).error?.providerMessage:undefined;
+    if(typeof said==='string'&&said.trim())context.onProviderMessage?.(said.slice(0,1000));
     const event=hostEvent.parse(raw);
     if(event.type==='start'){if(started)throw new AppError('operation_uncertain','Provider restarted an active model stream',503);started=true;}else if(!started&&event.type!=='error')throw new AppError('operation_uncertain','Provider emitted an update before stream start',503);
     const supplied='partial'in event?event.partial:event.type==='done'?event.message:event.type==='error'?event.error:undefined;

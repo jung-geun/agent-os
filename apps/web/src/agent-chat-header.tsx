@@ -66,7 +66,7 @@ export function ChatHeader({title,state,channel,crumb,sessionId,subsession,live,
    <div className="chat-main-tools">
     {sessionId&&<span className="chat-sr" role="status">{live==='lost'?liveLabels.lost:''}</span>}
     {reconnectButton}
-    <button type="button" className="chat-tool-icon" aria-controls="chat-side-panel" aria-pressed={sideView==='sources'} aria-label={'출처'+(sources?` ${sources}개`:'')} title="출처" onClick={onSources}><SourcesIcon/>{sources>0&&<span className="chat-tool-count" aria-hidden="true">{sources>999?'999+':sources}</span>}</button>
+    <button type="button" className="chat-tool-icon" aria-controls="chat-side-panel" aria-pressed={sideView==='sources'} aria-label={'출처'+(sources?` ${sources}개`:'')} title="이 대화의 모든 출처 (답변마다의 출처는 각 답변 아래 「출처 N개 보기」)" onClick={onSources}><SourcesIcon/>{sources>0&&<span className="chat-tool-count" aria-hidden="true">{sources>999?'999+':sources}</span>}</button>
     <button type="button" className="chat-tool-icon chat-tasks-button" aria-controls="chat-side-panel" aria-pressed={sideView==='tasks'} data-live={tasks.live>0||undefined} aria-label={'태스크 · '+tasksTitle} title={tasksTitle} onClick={onTasks}>{tasks.live>0&&<i className="chat-dot" aria-hidden="true"/>}<TasksIcon/>{tasks.total>0&&<span className="chat-tool-count" aria-hidden="true">{tasks.total>999?'999+':tasks.total}</span>}</button>
     <button type="button" className="chat-tool-icon chat-side-toggle-button" aria-label="세션 정보" aria-pressed={sideView==='session'} aria-controls="chat-side-panel" title="세션 정보 (환경·설정·도구·변경 사항)" onClick={onSession}><PanelIcon open={sideView==='session'}/></button>
    </div>
@@ -85,7 +85,7 @@ export function ChatHeader({title,state,channel,crumb,sessionId,subsession,live,
    {reconnectButton}
    {sessionId&&!subsession&&<ExportMenu sessionId={sessionId}/>}
    {/* Each button shows its own view in the side panel, pressed while it is shown; pressed again it closes the panel. */}
-   <button type="button" className="chat-icon-button" aria-controls="chat-side-panel" aria-pressed={sideView==='sources'} title="출처" onClick={onSources}>출처{sources>0&&<span className="chat-count">{sources}</span>}</button>
+   <button type="button" className="chat-icon-button" aria-controls="chat-side-panel" aria-pressed={sideView==='sources'} title="이 대화의 모든 출처 (답변마다의 출처는 각 답변 아래 「출처 N개 보기」)" onClick={onSources}>출처{sources>0&&<span className="chat-count">{sources}</span>}</button>
    <button type="button" className="chat-icon-button chat-tasks-button" aria-controls="chat-side-panel" aria-pressed={sideView==='tasks'} data-live={tasks.live>0||undefined} title={tasksTitle} onClick={onTasks}>
     {tasks.live>0&&<i className="chat-dot" aria-hidden="true"/>}태스크{tasks.total>0&&<span className="chat-count">{tasks.total}</span>}{tasks.live>0&&<span className="chat-sr"> ({tasks.live}개 작업 중)</span>}
    </button>

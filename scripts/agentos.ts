@@ -90,6 +90,14 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   try{return await permissionsCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
+ // `agentos mcp status|enable|disable|token|connect`: external agents' MCP access (scripts/agentos-cli/mcp.ts, docs/mcp-server.md).
+ if(argv[lead]==='mcp'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {mcpCommand}=await import('./agentos-cli/mcp.ts');
+  try{return await mcpCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
  // `agentos session list|pin|archive|delete|import|export`: conversation management (scripts/agentos-cli/session.ts).
  if(argv[lead]==='session'||argv[lead]==='sessions'){
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];

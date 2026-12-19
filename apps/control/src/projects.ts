@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {isAbsolute,relative,resolve,sep} from 'node:path';
+import {resolve} from 'node:path';
 import {AppError} from '@agent-os/contracts';
 import type {NativeAccepted,NativeDirectRequester,NativeRequester,NativeTier} from '@agent-os/contracts/native-agent';
 import type {RunRole} from '@agent-os/contracts/run-policy';
@@ -9,6 +9,7 @@ import {cachedProjectSettings,readProjectSettings,type ProjectSettings} from './
 import {readRequester,requesterLabel} from './native-requester.ts';
 import {ProjectUsageService,type ProjectUsageSource} from './project-usage.ts';
 import {ProjectTodoService} from './project-todos.ts';
+import {pathInside as within} from './path-inside.ts';
 
 /*
  * Projects (docs/orchestrators.md, step O1). A project is a long-lived unit of work led by its task orchestrator: a resident main
@@ -60,7 +61,6 @@ const nullable=(value:unknown)=>value===null||value===undefined?null:String(valu
 const iso=(value:unknown)=>value===null||value===undefined?null:String(value);
 const clip=(text:string,max:number)=>text.length>max?text.slice(0,max-1)+'…':text;
 const oneLine=(text:string,max:number)=>clip(text.replace(/\s+/g,' ').trim(),max);
-const within=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
 const forbidden=(message:string)=>new AppError('forbidden',message,403);
 const roleWords:Record<RunRole,string>={owner:'소유자',manager:'관리자',system:'자동화',member:'일반 사용자',guest:'guest'};
 /** Who may hand a project work or talk to it directly (docs/orchestrators.md §5.5); guests never. */

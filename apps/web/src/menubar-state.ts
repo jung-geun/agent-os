@@ -2,6 +2,7 @@ import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
 import type {MetricPoint} from './metric-history.ts';
 import {acceleratorHeading,acceleratorReadout,acceleratorStateLabel} from './accelerator-state.ts';
 import type {MetricTabKey} from './system-metrics-tabs.ts';
+import {sourceLabel,type MetricsSource} from './system-metrics-source.ts';
 
 /** The system items (one shared metrics sample) and the agent items (GET /api/native-agent/statusbar, statusbar-agent-*.tsx). */
 export type SystemItemId='cpu'|'memory'|'network'|'disk'|'sensors'|'host';
@@ -47,11 +48,19 @@ export function menubarRate(bytesPerSecond:number|null|undefined){
  return (size<10?Math.round(size*10)/10:Math.round(size))+rateUnits[index]!+'/s';
 }
 
-/** What every status surface needs from the one shared metrics query. */
-export interface MetricsView {snapshot:SystemMetrics|undefined;stale:boolean;authorized:boolean;error:Error|null;history:readonly MetricPoint[]}
-export function metricsSampling(view:Pick<MetricsView,'snapshot'|'stale'|'authorized'|'error'>){
- return !view.authorized?'인증 만료 · 갱신 중지':view.error?view.snapshot?'연결 오류 · 마지막 표본':'연결 오류 · 측정 불가':!view.snapshot?'표본 대기':view.stale?'오래된 표본 · 현재 값 아님':'최신 표본 · 5초 갱신';
+/**
+ * What every status surface needs from the one shared metrics query (system-metrics-query.tsx): the current values, where they come
+ * from (Prometheus, or Control's snapshot without the collector) and the graph history (Prometheus only; `gapMs` breaks its lines).
+ */
+export interface MetricsView {snapshot:SystemMetrics|undefined;stale:boolean;authorized:boolean;error:Error|null;history:readonly MetricPoint[];source:MetricsSource;gapMs:number}
+/** The source line: "Prometheus · 5초 수집", "수집기 꺼짐 · 현재 값만", or why the values are not current. */
+export function metricsSampling(view:Pick<MetricsView,'snapshot'|'stale'|'authorized'|'error'|'source'>){
+ return !view.authorized?'인증 만료 · 갱신 중지':view.error?view.snapshot?'연결 오류 · 마지막 표본':'연결 오류 · 측정 불가':!view.snapshot?'표본 대기':view.stale?'오래된 표본 · 현재 값 아님':sourceLabel(view.source);
 }
+/** Whether the graphs have a history to draw (the collector); otherwise their place says how to get one. */
+export const hasHistory=(view:Pick<MetricsView,'source'>)=>view.source.kind==='prometheus';
+/** How often the values refresh, for the "다시 시도" hint: the scrape interval with the collector, Control's 5 s sample without. */
+export const refreshSeconds=(view:Pick<MetricsView,'source'>)=>view.source.kind==='prometheus'?Math.max(5,view.source.scrapeSec):5;
 type Host=SystemMetrics['host'];
 export function memoryUsedPercent(memory:Host['memory']|undefined){return memory?.breakdown&&memory.totalBytes>0?memory.breakdown.usedBytes/memory.totalBytes*100:null;}
 /** APFS-aware use estimate: "important" availability includes purgeable space macOS can reclaim. */

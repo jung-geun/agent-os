@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {exhaustedAt,family,rankAccounts,type Choice,type RouterConnection,type RouterWindow} from './native-model-router.ts';
+import {exhaustedAt,family,needsPayment,rankAccounts,type Choice,type RouterConnection,type RouterWindow} from './native-model-router.ts';
 import {quarantined} from './provider-health.ts';
 
 /*
@@ -75,7 +75,7 @@ export const maxCoolingMs=6*3600_000,minCoolingMs=30_000;
 /** A conversation stays on its last account while that account's weight is at least this share of the best one's. */
 export const affinityRatio=0.5;
 
-export type BlockReason='exhausted'|'cooling'|'manual'|'quarantined'|'expired'|'reserve';
+export type BlockReason='exhausted'|'cooling'|'manual'|'quarantined'|'expired'|'reserve'|'billing';
 export type AccountTier='subscription'|'api';
 export interface AccountWeight {
  connectionId:string;label?:string|undefined;
@@ -161,7 +161,9 @@ export function urgency(connection:RouterConnection,now:number,endsAt?:number):n
  return 1+elapsed*(100-longest.usedPercent)/100;
 }
 /** Why the account cannot serve now (and until when), or null. */
-function block(connection:RouterConnection,now:number,cooling:ReadonlyMap<string,number>,model?:string):{reason:'exhausted'|'cooling'|'quarantined';recoverAt:number|null}|null{
+function block(connection:RouterConnection,now:number,cooling:ReadonlyMap<string,number>,model?:string):{reason:'exhausted'|'cooling'|'quarantined'|'billing';recoverAt:number|null}|null{
+ // An API key without credit fails every request until the owner pays; resting 15 minutes and trying again only repeats it.
+ if(needsPayment(connection))return {reason:'billing',recoverAt:null};
  const usage=connection.account?.usage;
  let reason:'exhausted'|'cooling'|'quarantined'|null=null,recoverAt:number|null=0;
  // A broken connection (or this model on it) is set aside until its quarantine ends or a request on it succeeds.
@@ -246,6 +248,7 @@ export function whyOf(row:Omit<AccountWeight,'why'>,now:number):string{
   case 'cooling':return '요청 한도 초과 → 잠시 쉼'+until;
   case 'quarantined':return '연결 문제 → 잠시 제외'+until;
   case 'manual':return '수동 가중치 0 → 사용 안 함';
+  case 'billing':return '결제 필요 → 크레딧 충전 후 연결 시험 전까지 제외';
   default:break;
  }
  const f=row.factors,parts:string[]=[];
@@ -263,7 +266,7 @@ export function whyOf(row:Omit<AccountWeight,'why'>,now:number):string{
  * accounts that are only out of quota or cooling (those work again by themselves), manual 0 only as a last resort.
  */
 function soonest(rows:readonly AccountWeight[]):AccountWeight|undefined{
- const order=(row:AccountWeight)=>row.blocked==='manual'?3:row.blocked==='quarantined'?2:row.recoverAt===null?1:0;
+ const order=(row:AccountWeight)=>row.blocked==='manual'||row.blocked==='billing'?3:row.blocked==='quarantined'?2:row.recoverAt===null?1:0;
  return [...rows].sort((a,b)=>order(a)-order(b)||(a.recoverAt??0)-(b.recoverAt??0))[0];
 }
 

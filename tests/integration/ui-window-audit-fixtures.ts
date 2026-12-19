@@ -578,6 +578,19 @@ const clickTab=(name:string|RegExp,role:'tab'|'button'='tab')=>async(page:Page)=
 const monitorItem=(title:string)=>async(page:Page)=>{await clickTab(/^모니터$/)(page);await page.getByRole('tablist',{name:'성능 항목'}).getByRole('tab',{name:new RegExp(title.replace(/[()]/g,'\\$&'))}).first().click({timeout:5000});await page.waitForTimeout(700);};
 /** The collector switched off: the 작업 관리자 draws Control's live samples and explains how to turn Prometheus on. */
 const collectorOff=(_method:string,pathname:string):Answer|null=>pathname==='/api/system/task-manager/prometheus'?{body:collectorStatus('disabled')}:pathname.startsWith('/api/system/task-manager/prometheus/')?{status:503,body:{error:{code:'service_unavailable',message:'Prometheus가 꺼져 있습니다.'}}}:null;
+/** The status surfaces' answers: the shared ones, and for the "-collector-off" windows the collector off. */
+const statusSurfaces=(off:typeof collectorOff|null)=>off?collectorOff:undefined;
+/** Opens one system item's popover: its own menu bar item on a desktop, the single 상태 button (then its segment) on a phone. */
+const openStatusItem=(item:string)=>async(page:Page)=>{
+ const own=page.locator(`.menubar-item[data-item="${item}"]`);
+ if(await own.count())await own.click({timeout:5000});
+ else{await page.getByRole('button',{name:/시스템 상태/}).first().click({timeout:5000});await page.locator(`.menubar-segments [role=tab]`).nth(['cpu','memory','network','disk','sensors','host'].indexOf(item)).click({timeout:5000});}
+ await page.locator('.menubar-popover:popover-open').waitFor({timeout:5000});
+ // Park the pointer off the bar: the audit then resizes the window, the bar moves under a still pointer, and hovering another item
+ // while a popover is open switches to it (menubar.tsx), so the popover measured would no longer be this item's.
+ const size=page.viewportSize();await page.mouse.move(1,(size?.height??800)-2);
+ await page.waitForTimeout(700);
+};
 const controlPanelPages=['messengers','plugins','update','model-connections','execution','environment','vault','mcp','account','host-tools','remote-access','web-search','metrics','api-tokens','webhooks','feeds','remote-vm','login-security','agentos-settings','tool-permissions','hooks'];
 /** A view of an old store inside Agent Vault's 이전 저장소: its own tabs, never the vault browser's tabs of the same name. */
 const legacyTab=(name:string)=>async(page:Page)=>{await page.locator('.vault-legacy[open]').getByRole('tab',{name,exact:true}).first().click({timeout:5000});await page.waitForTimeout(700);};
@@ -762,6 +775,12 @@ export const auditWindows:AuditWindow[]=[
  {id:'task-manager-fallback',path:'/system/metrics',answer:collectorOff},
  {id:'task-manager-fallback-monitor',path:'/system/metrics',prepare:clickTab(/^모니터$/),answer:collectorOff},
  {id:'task-manager-fallback-history',path:'/system/metrics',prepare:clickTab(/^기록$/),answer:collectorOff},
+ // The desktop's status surfaces (ui-window-audit-harness.ts draws them for /__status/…): the menu bar popovers with graphs and the
+ // 시스템 리소스 widget (expanded), from the collector's shared query and with the collector off (current values, one line instead of graphs).
+ ...([['',null],['-collector-off',collectorOff]] as const).flatMap(([suffix,off])=>[
+  ...(['cpu','memory','network','sensors'] as const).map(item=>({id:'statusbar-'+item+suffix,path:'/__status/bar',answer:statusSurfaces(off),prepare:openStatusItem(item)})),
+  {id:'resource-widget'+suffix,path:'/__status/widget',answer:statusSurfaces(off),prepare:async(page:Page)=>{const toggle=page.locator('.desktop-resource-toggle');if(await toggle.isVisible())await toggle.click({timeout:5000});await page.waitForTimeout(600);}},
+ ]),
  {id:'docker',path:'/docker'},
  ...(['이미지','볼륨','네트워크','정리','시스템','엔진 연결'] as const).map((tab,index)=>({id:'docker-'+['images','volumes','networks','prune','system','engines'][index],path:'/docker',prepare:clickTab(new RegExp('^'+tab),'button')})),
  {id:'docker-tenant',path:'/docker',prepare:clickTab('AgentOS 격리 객체','button')},

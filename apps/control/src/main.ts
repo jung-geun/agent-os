@@ -113,6 +113,7 @@ import {registerCliRoutes} from './cli-routes.ts';
 import {NativeExecService} from './native-exec.ts';
 import {RemoteAccessService,registerRemoteAccessRoutes} from './remote-access.ts';
 import {ApiTokenService,registerApiTokenRoutes} from './api-tokens.ts';
+import {McpAgentTasks,McpClientService,mcpTaskChanged,registerMcpAgentRoutes} from './mcp-agent.ts';
 import {configureSecretRefs,registerSecretRefRoutes} from './secret-ref.ts';
 import {VoiceLive} from './native-voice-live.ts';
 import {RemoteVmService} from './remote-vm.ts';
@@ -132,6 +133,7 @@ import {ProjectService} from './projects.ts';
 import {installProjects} from './project-tools.ts';
 import {registerProjectRoutes} from './projects-routes.ts';
 import {ProjectDiscordLinks} from './project-discord.ts';
+import {DiscordPlaceNames} from './chat-place-names.ts';
 import {ProjectChecks} from './project-check.ts';
 import {RemoteAgentService,registerRemoteAgentRoutes} from './remote-agents.ts';
 import {PluginHost,currentPluginEnvironment} from './plugin-host.ts';
@@ -222,7 +224,9 @@ const remoteAccess=await new RemoteAccessService({db,auth:ownerAuth,store:hostPr
  const externalEvidence=externalAgents.ontologyReader();
  const controlEvidence={describe:(id:string)=>standaloneControlDescriptor(hostPrivate,id)};
  registerOwnerEventRoutes(app,{auth,db});
- const shell=new ShellService(db);registerShellRoutes(app,{shell,auth,origin:config.origin});
+ const shell=new ShellService(db);registerShellRoutes(app,{shell,auth,origin:config.origin,draining:()=>generation?.draining()??false});
+ // Draining: shell streams reconnect to the active generation (otherwise reports there answer 409 until this one exits).
+ if(generation)generation.releaseOnDrain.push(()=>{shell.releaseTransports();});
  const sharedDesktop=new SharedDesktopService(db);
  registerSharedDesktopRoutes(app,{shared:sharedDesktop,auth});
  const screenOverlay=new ScreenOverlay(sharedDesktop,hostPrivate);
@@ -325,7 +329,9 @@ await plugins.start();installPluginAgent(nativeAgent,plugins);
 await nativeAgent.start();registerNativeAgentRoutes(app,{agent:nativeAgent,auth:ownerAuth});const nativeVoice=new NativeVoice({store:settings.store,root:join(config.home,'native-agent','voice'),keys:connectionKeys(join(config.privateDir,'model-providers'),()=>settings.store.get('openai-api-key')),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Voice backend reported a problem')});nativeAgent.voice=nativeVoice;registerNativeVoiceRoutes(app,{voice:nativeVoice,db,auth:ownerAuth});const voiceLive=new VoiceLive({voice:nativeVoice,store:settings.store,privateRoot:join(config.privateDir,'model-providers')});registerVoiceLiveRoutes(app,{live:voiceLive,agent:nativeAgent,auth:ownerAuth});setAnswerKeys(connectionAnswerKeys(join(config.privateDir,'model-providers')));registerWebSearchRoutes(app,{auth:ownerAuth,store:hostPrivate});configureSecretRefs({protectedRoots:[config.privateDir]});registerSecretRefRoutes(app,{auth:ownerAuth});operator.add(nativeAgent);
 const channelPairing=new ChannelPairing(hostPrivate,{onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Channel pairing reported a problem')});
 // Generation mode: the chat channels connect on the leader generation only (started and stopped with the lease, below).
-const discord=new DiscordChannelService(hostPrivate,nativeAgent,{voice:nativeVoice,pairing:channelPairing,startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord channel reported a problem')});registerDiscordChannelRoutes(app,{discord,auth:ownerAuth});if(!generation)await discord.start();
+// Channel, category and server names as Discord has them now (chat-place-names.ts): sessions show them, the web reads again on a rename.
+const discordPlaces=new DiscordPlaceNames(hostPrivate);await discordPlaces.load();nativeAgent.placeNames=discordPlaces;
+const discord=new DiscordChannelService(hostPrivate,nativeAgent,{voice:nativeVoice,pairing:channelPairing,places:discordPlaces,onNamesChanged:()=>{void appendEvent(db.sql,{type:'messenger.names_changed',payload:{platform:'discord'}}).catch(()=>undefined);},startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord channel reported a problem')});registerDiscordChannelRoutes(app,{discord,auth:ownerAuth});if(!generation)await discord.start();
 // Telegram as a second chat channel (telegram-channel.ts): long polling, no public URL needed.
 // Pairing codes for people who are not allowed yet (Telegram and Slack, channel-pairing.ts).
 const telegram=new TelegramChannelService(hostPrivate,nativeAgent,{pairing:channelPairing,startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Telegram channel reported a problem')});registerTelegramChannelRoutes(app,{telegram,auth:ownerAuth});if(!generation)await telegram.start();
@@ -410,9 +416,14 @@ registerAgentMigrationRoutes(app,{migration:new AgentMigrationService({store:hos
 const agentToolSettings=await installAgentTools(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Agent tool settings reported a problem')});
 // The installation owner's local terminal client (`agentos` CLI/TUI): loopback-only routes behind a private-dir token (cli-routes.ts).
 everywhere.useTools(agentToolSettings,()=>new Set(nativeAgent.toolCatalog().map(tool=>tool.name)));
+// External agents through MCP (mcp-agent.ts, docs/mcp-server.md): owner-issued client tokens (private/mcp-clients.json); the endpoint
+// /mcp/agent is registered below with the API tokens (its network scope is theirs). Loaded now so the run policy knows each client's trust.
+const mcpClients=new McpClientService({store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP clients reported a problem')});
+await mcpClients.load().catch(error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP clients could not be read'));
+nativeAgent.mcpRoster=mcpClients.roster();
 // Non-interactive runs (`agentos exec`, POST /api/cli/exec and /v1/agentos/exec; native-exec.ts). A token's conversations are its own (apiTokens, made below; read on use).
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
-await registerCliRoutes(app,{exec:nativeExec,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
+await registerCliRoutes(app,{exec:nativeExec,mcp:mcpClients,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
  packageUpdate:async()=>{const state=UpdateState.parse(JSON.parse(await readFile(join(config.home,'update','state.json'),'utf8')));return {current:state.current,last:state.last};}});
 registerRemoteAccessRoutes(app,{remote:remoteAccess,auth:ownerAuth,settings:agentosSettings});
 registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
@@ -420,6 +431,9 @@ registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
 const apiTokens=new ApiTokenService({store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'API tokens reported a problem')});
 registerApiTokenRoutes(app,{tokens:apiTokens,auth:ownerAuth});
 registerOpenAiCompatRoutes(app,{tokens:apiTokens,agent:nativeAgent,models,exec:nativeExec});
+let mcpTasks:McpAgentTasks|undefined;
+mcpTasks=new McpAgentTasks({agent:nativeAgent,clients:mcpClients,projects,changed:mcpTaskChanged(()=>mcpTasks),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP agent tools reported a problem')});
+registerMcpAgentRoutes(app,{clients:mcpClients,tasks:mcpTasks,exposure:()=>apiTokens.exposure(),auth:ownerAuth,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP agent endpoint reported a problem')});
 // OpenClaw-compatible inbound hooks (POST /hooks/wake, /hooks/agent, /hooks/<mapped>; hooks-gateway.ts) and their owner routes (/api/hooks-gateway*).
 // Results go to the owner or to destinations the owner listed (hooks.deliveryTargets); the network scope is the API tokens' exposure switches.
 const hooks=new HooksGateway({store:hostPrivate,agent:nativeAgent,exposure:()=>apiTokens.exposure(),notify:text=>automations.notifyOwner(text),

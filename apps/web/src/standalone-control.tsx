@@ -5,6 +5,7 @@ import {api,ApiError} from './api.ts';
 import {useOwnerEventFeed,type FeedState} from './notification-center.tsx';
 import type {CenterNotification,NotificationTone} from './notification-center.ts';
 import {StandaloneActivityAction,StandaloneActivityPhase,StandaloneActivityTool} from '@agent-os/contracts/standalone-activity';
+import {settlesObservation,statusErrorText,statusQueryRetry,statusRetryLimits} from './standalone-control-model.ts';
 
 const kinds=['open-app','focus','close','minimize','maximize','restore','move-resize','navigate','show-desktop','pin','unpin'] as const;
 // Tool, action and phase come from the contract Control records with: an unknown value would make the whole status snapshot unreadable.
@@ -35,7 +36,7 @@ function unauthorized(error:unknown){return error instanceof ApiError&&[401,403]
 const queryKey=['standalone-control'];
 const readStatus=async()=>Snapshot.parse(await api<unknown>('/api/standalone-control'));
 /** The server's current owner event cursor: the notification center seeds its single owner stream here so history is never a popup. */
-export async function readStandaloneCursor(cache:QueryClient){return (await cache.fetchQuery({queryKey,queryFn:readStatus,staleTime:0})).eventCursor;}
+export async function readStandaloneCursor(cache:QueryClient){return (await cache.fetchQuery({queryKey,queryFn:readStatus,staleTime:0,...statusQueryRetry})).eventCursor;}
 interface ControlState {data:Snapshot|undefined;error:unknown;feed:FeedState;active:number;uncertain:number;earlierUncertain:boolean}
 const Context=createContext<ControlState>({data:undefined,error:null,feed:'connecting',active:0,uncertain:0,earlierUncertain:false});
 export function useStandaloneControl(){return useContext(Context);}
@@ -45,7 +46,8 @@ function activityNotification(activity:Activity,label:string|undefined):CenterNo
  return {id:'activity:'+activity.activityId,source:label?sourceLabel(label):'에이전트',title:summary(activity),body:phaseLabels[activity.phase],...activity.phase==='uncertain'?{note:'완료나 중단이 확인되지 않았습니다.'}:{},tone:phaseTones[activity.phase],at:activity.at,target:{app:'external-agents'}};
 }
 export function StandaloneControlProvider({enabled,children}:{enabled:boolean;children:ReactNode}){
- const query=useQuery({queryKey,queryFn:readStatus,enabled,refetchInterval:query=>unauthorized(query.state.error)?false:5000,retry:false});
+ // A read that fails for a moment (generation switch, restart, network blink) is retried quietly before it reads as "확인 실패".
+ const query=useQuery({queryKey,queryFn:readStatus,enabled,refetchInterval:query=>unauthorized(query.state.error)?false:5000,...statusQueryRetry});
  const {feed,subscribe,notify}=useOwnerEventFeed(),[counts,setCounts]=useState({active:0,uncertain:0,earlierUncertain:false});
  const observations=useRef(new Map<string,{seenAt:number;windowMs:number;uncertain:boolean}>()),seen=useRef(new Set<string>()),earlierUncertain=useRef(false),labels=useRef(query.data);labels.current=query.data;
  const publishCounts=useCallback(()=>{
@@ -64,16 +66,27 @@ export function StandaloneControlProvider({enabled,children}:{enabled:boolean;ch
   }
   publishCounts();
  },[enabled,query.data,query.isError,publishCounts]);
- // Events missed while the owner stream was disconnected are unknown: nothing in flight may read as completed.
- useEffect(()=>{if(!enabled||feed!=='reconnecting')return;for(const observation of observations.current.values())observation.uncertain=true;publishCounts();},[enabled,feed,publishCounts]);
+ // A short reconnect replays the events it missed (notification-center replayCursor), so in-flight tools keep their state. Events
+ // missed in a lasting outage are unknown: nothing in flight may read as completed, and the observation window still applies.
+ useEffect(()=>{
+  if(!enabled||feed!=='reconnecting')return;
+  const timer=window.setTimeout(()=>{for(const observation of observations.current.values())observation.uncertain=true;publishCounts();},statusRetryLimits.feedGraceMs);
+  return()=>window.clearTimeout(timer);
+ },[enabled,feed,publishCounts]);
  useEffect(()=>{
   if(!enabled)return;
   const unsubscribe=subscribe((event,live)=>{
    if(event.type!=='standalone.control_activity')return;
    const result=Activity.safeParse(event.payload);if(!result.success)return;
    const activity=result.data,label=labels.current?.items.find(item=>item.id===activity.connectionId)?.label;
-   // Replayed history is listed in the center without a toast and never becomes a live observation.
-   if(!live){notify(activityNotification(activity,label),false);return;}
+   // Replayed history is listed in the center without a toast and never becomes a live observation; a replayed end (missed during a
+   // reconnect) still settles the observation it ends, and a replayed "uncertain" marks it.
+   if(!live){
+    notify(activityNotification(activity,label),false);
+    const observation=observations.current.get(activity.activityId);
+    if(observation){if(settlesObservation(activity.phase))observations.current.delete(activity.activityId);else if(activity.phase==='uncertain')observation.uncertain=true;publishCounts();}
+    return;
+   }
    const key=activity.activityId+':'+activity.phase;if(seen.current.has(key))return;
    seen.current.add(key);if(seen.current.size>512)seen.current.delete(seen.current.values().next().value!);
    const observation=observations.current.get(activity.activityId);
@@ -127,7 +140,7 @@ export function StandaloneStatus({compact=false,ids}:{compact?:boolean;ids?:read
  const items=ids?data?.items.filter(item=>ids.includes(item.id)):data?.items;
  return <section className={'standalone-status'+(compact?' is-compact':'')} aria-label="로컬 에이전트 제어 연결 상태">
   <h2>로컬 에이전트 · AgentOS 제어 연결</h2>
-  {error?<p role="status">에이전트 제어 연결 상태를 읽지 못했습니다. 인증과 연결을 확인하세요. 이전 응답을 현재 온라인 상태로 표시하지 않으며 변경은 잠깁니다.</p>:!items?<p role="status">등록된 연결의 실제 응답 확인 중…</p>:!items.length?<p>승인된 로컬 에이전트 제어 연결이 없습니다. AgentOS가 운영하는 호스트 에이전트 목록과는 별도입니다.</p>:<ul>{items.map(item=><StandaloneConnection key={item.id} item={item} compact={compact} disabled={!!error}/>)}</ul>}
+  {error?<p role="status">{statusErrorText(error)} 이전 응답을 현재 온라인 상태로 표시하지 않으며 변경은 잠깁니다.</p>:!items?<p role="status">등록된 연결의 실제 응답 확인 중…</p>:!items.length?<p>승인된 로컬 에이전트 제어 연결이 없습니다. AgentOS가 운영하는 호스트 에이전트 목록과는 별도입니다.</p>:<ul>{items.map(item=><StandaloneConnection key={item.id} item={item} compact={compact} disabled={!!error}/>)}</ul>}
   {!compact&&<p className="muted">소유자가 승인한 로컬(루프백) OpenClaw·Hermes 등이 AgentOS 도구를 사용하는 연결입니다. AgentOS UI/API에서는 외부(원격) 에이전트에 이 연결을 부여할 수 없습니다(호스트 CLI로 직접 발급한 연결은 별도입니다). 온라인은 최근 45초 이내 인증된 heartbeat 또는 도구 요청을 뜻하며, 해당 에이전트의 대화·모델·채널 준비를 보장하지 않습니다. 서버 접속 권한과 도구 접근 권한은 별도이며 저장소와 권한을 합치지 않습니다. 알림은 AgentOS 도구 활동만 표시합니다.</p>}
   {feed!=='connected'&&<p className="muted">활동 알림 {feed==='connecting'?'연결 중':'재연결 중'} · 이전 활동은 다시 알리지 않습니다.</p>}
  </section>;

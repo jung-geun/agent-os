@@ -169,3 +169,21 @@ export function quotaLabel(usage:QuotaUsage|undefined,nowMs:number):string{
  return [part('5h',usage.fiveHour),part('7d',usage.sevenDay),usage.status&&usage.status!=='allowed'?'상태 '+usage.status:''].filter(Boolean).join(' · ');
 }
 
+type Activity={lastOkAt?:string;lastFailure?:{at:string;code:string}};
+/**
+ * An API-key connection whose last request failed for lack of credit (OpenAI insufficient_quota, 402) and that has not worked
+ * since: it needs payment, and Control leaves it out of automatic choices until a request on it works (native-model-router
+ * `needsPayment`, the same rule).
+ */
+export function needsPayment(connection:object):boolean{
+ const {methodId,activity}=connection as {methodId?:unknown;activity?:Activity};
+ const failure=activity?.lastFailure,ok=activity?.lastOkAt;
+ return typeof methodId==='string'&&/api[-_]?key|apikey|(^|[-_])key($|[-_])|token-api/.test(methodId.toLowerCase())&&!!failure
+  &&['provider_billing','insufficient_quota','billing_error','credit_balance'].includes(failure.code)&&(!ok||Date.parse(failure.at)>Date.parse(ok));
+}
+export const paymentReason='결제 필요: 이 모델을 내는 API 키 연결의 크레딧이 없습니다';
+/** Why a model of a provider group cannot run now (every connection offering it needs payment), else undefined. */
+export function modelBlockedReason(group:{connections:readonly ({id:string}&object)[]},model:{connectionIds:readonly string[]}):string|undefined{
+ const offering=group.connections.filter(item=>model.connectionIds.includes(item.id));
+ return offering.length&&offering.every(needsPayment)?paymentReason:undefined;
+}

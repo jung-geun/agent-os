@@ -13,6 +13,7 @@ import {AgentVaultHubQuery,type AgentVaultHub} from '@agent-os/contracts/agent-v
 import {AgentVaultGraphIndex,latestReplacement} from './agent-vault-graph.ts';
 import {AgentVaultLinker} from './agent-vault-linker.ts';
 import {AgentVaultUploads} from './agent-vault-upload.ts';
+import {requestHeaders} from './request-headers.ts';
 
 type Row=Record<string,unknown>;
 /** The parts of the Agent Vault MCP client this service uses (an `AgentVault`, or a stand-in in tests). */
@@ -319,12 +320,11 @@ export class AgentVaultService {
  async uploadJobs(principal:Principal){return this.upload(principal).jobList();}
 }
 
-function headers(request:FastifyRequest):Headers{const result=new Headers();for(const [name,value] of Object.entries(request.headers)){if(Array.isArray(value))for(const item of value)result.append(name,item);else if(value!==undefined)result.set(name,value);}return result;}
 
 /** Owner-only routes (agent-route-policy: 'deny'). Reads need the owner session; every change also needs the owner CSRF token. */
 export function registerAgentVaultRoutes(app:FastifyInstance,{service,auth}:{service:AgentVaultService;auth:AuthService}):void{
- const read=async(request:FastifyRequest)=>auth.ownerPrincipal(headers(request));
- const change=async(request:FastifyRequest)=>auth.requireOwnerMutation(headers(request));
+ const read=async(request:FastifyRequest)=>auth.ownerPrincipal(requestHeaders(request));
+ const change=async(request:FastifyRequest)=>auth.requireOwnerMutation(requestHeaders(request));
  app.get('/api/agent-vault/status',async(request,reply)=>{reply.header('cache-control','no-store');return service.status(await read(request));});
  app.get('/api/agent-vault/notes',async(request,reply)=>{reply.header('cache-control','no-store');return service.list(await read(request),request.query);});
  app.get('/api/agent-vault/journal',async(request,reply)=>{reply.header('cache-control','no-store');return service.journal(await read(request),request.query);});

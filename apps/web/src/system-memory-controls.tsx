@@ -52,7 +52,7 @@ export function SystemMemoryControls() {
     {error != null && <p role="status">응답 오류만으로 실행 취소를 판단할 수 없습니다. 호스트 작업 상태를 확인한 뒤 다시 시도하세요.</p>}
     <div className="system-memory-actions">
       <button type="button" disabled={disabled || !status.data?.actions.find(item => item.action === 'sync')?.available} onClick={() => choose('sync')}>디스크 쓰기 동기화…</button>
-      <button type="button" className="system-memory-purge" disabled={disabled || !status.data?.actions.find(item => item.action === 'purge')?.available} onClick={() => choose('purge')}>호스트 캐시 비우기…</button>
+      <button type="button" className="danger system-memory-purge" disabled={disabled || !status.data?.actions.find(item => item.action === 'purge')?.available} onClick={() => choose('purge')}>호스트 캐시 비우기…</button>
       <button type="button" disabled={disabled || !status.data?.actions.find(item=>item.action==='cleanup')?.available} onClick={()=>{void previewCleanup();}}>삭제 가능한 디스크 캐시 미리보기…</button>
     </div>
     {status.data?.actions.filter(item => !item.available).map(item => <p className="muted" key={item.action}>{item.action}: {item.unavailableReason}</p>)}

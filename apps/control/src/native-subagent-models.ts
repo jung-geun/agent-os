@@ -4,7 +4,7 @@ import {NativeTier,type NativeEffort} from '@agent-os/contracts/native-agent';
 import {compareModels,groupProviders,providerKey,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {accountTier,type AccountOptions,type AccountTier} from './native-account-balancer.ts';
 import {rankTierModels} from './model-tiers.ts';
-import {findModel,tierOf,type Choice,type RouterConnection} from './native-model-router.ts';
+import {findModel,needsPayment,tierOf,type Choice,type RouterConnection} from './native-model-router.ts';
 
 /*
  * Which model a child agent (spawn_agent) runs on, across every signed-in provider (2026-12-18, owner request: "gpt·gemini 계열도
@@ -41,7 +41,6 @@ import {findModel,tierOf,type Choice,type RouterConnection} from './native-model
 
 const entry=z.string().trim().min(1).max(160);
 export const apiModes=['fallback','mix','never'] as const;
-export type ApiMode=(typeof apiModes)[number];
 export const SubagentModels=z.object({
  mode:z.enum(['spread','ordered','parent']).default('spread'),
  /** API-key connections: only when no subscription can serve (fallback), as ordinary candidates (mix), or never. */
@@ -92,6 +91,21 @@ export interface Candidate extends Choice {name?:string|undefined;provider:strin
 const candidate=(group:Group,model:Group['models'][number],prefer:string|undefined,billing:Billing):Candidate=>({
  connectionId:prefer&&model.connectionIds.includes(prefer)?prefer:model.connectionIds[0]!,model:model.id,...model.name?{name:model.name}:{},provider:group.key,providerName:group.name,billing,
 });
+/** A model's family without its version: gpt-6.3-astra and gpt-6.2-astra are both "gpt-#-astra", claude-opus-5-5 "claude-opus-#". */
+export const familyKey=(id:string)=>id.toLowerCase().replace(/\d+(?:[.-]\d+)*/g,'#');
+/**
+ * The models of the same family as `asked` (other versions) that `groups` offer, newest first: what a subscription offers in place
+ * of a model only an API key lists (ChatGPT Prolite has gpt-6.2-astra, not gpt-6.3-astra).
+ */
+export function sameFamily(groups:readonly Group[],asked:readonly Candidate[],prefer:string|undefined,billing:Billing):Candidate[]{
+ const out:Candidate[]=[];
+ for(const item of asked){
+  const key=familyKey(item.model);
+  for(const group of groups)if(group.key===item.provider)for(const model of group.models)
+   if(familyKey(model.id)===key&&tierOf(model)&&!out.some(seen=>seen.provider===group.key&&seen.model===model.id))out.push(candidate(group,model,prefer,billing));
+ }
+ return out.sort((a,b)=>compareModels({id:a.model,name:a.name},{id:b.model,name:b.name}));
+}
 /** The best model of `tier` a provider offers (the tier table's pick order), or null. */
 function tierModel(group:Group,tier:NativeTier,prefer:string|undefined,billing:Billing):Candidate|null{
  const model=rankTierModels(group.models.filter(item=>tierOf(item)===tier))[0];
@@ -154,7 +168,8 @@ export function groupsBy(connections:readonly RouterConnection[],kind:BillingOf,
  return {
   all:groupProviders(connections,{first}),
   subscription:groupProviders(configured.filter(item=>kind(item)==='subscription'),{first}),
-  api:groupProviders(configured.filter(item=>kind(item)==='api'),{first}),
+  // An API key that needs payment (a billing failure and no success since) is no candidate until a request on it works again.
+  api:groupProviders(configured.filter(item=>kind(item)==='api'&&!needsPayment(item)),{first}),
  };
 }
 export interface Layers {
@@ -169,7 +184,12 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
  const layer=(billing:Billing):Candidate[]=>{
   const scope=groups[billing];
   let out:Candidate[]=[];
-  if(list?.length){list.forEach((item,index)=>{for(const found of resolveModelName(scope,item,own,billing).slice(0,1))if(!out.some(seen=>seen.provider===found.provider&&seen.model===found.model)){out.push(found);entryOf.set(found,index);}});}
+  if(list?.length){list.forEach((item,index)=>{
+   let resolved=resolveModelName(scope,item,own,billing).slice(0,1);
+   // A model the subscriptions do not offer stands for their newest model of the same family (gpt-6.3-astra → gpt-6.2-astra).
+   if(!resolved.length&&billing==='subscription')resolved=sameFamily(scope,resolveModelName(groups.all,item,own,billing).slice(0,1),own?.id,billing).slice(0,1);
+   for(const found of resolved)if(!out.some(seen=>seen.provider===found.provider&&seen.model===found.model)){out.push(found);entryOf.set(found,index);}
+  });}
   else out=scope.map(group=>tierModel(group,tier,own?.id,billing)).filter((item):item is Candidate=>!!item);
   out=out.filter(item=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item)));
   if(setting.mode==='parent')out=out.filter(item=>item.provider===ownKey);
@@ -208,9 +228,10 @@ export interface ChildPick {
  /** Every candidate of the layer it was picked from, for the reply ("또는 …"). */candidates:Candidate[];named:boolean;
  billing:Billing;
  /** Set when an API key was picked although subscriptions come first: why no subscription candidate could serve. */fallback?:string|undefined;
+ /** The model asked for when a subscription's model of the same family was picked in its place (only an API key offered it). */replaced?:string|undefined;
 }
 
-const blockedWords:Record<string,string>={exhausted:'한도 소진',cooling:'요청 한도 대기',quarantined:'오류 격리',manual:'가중치 0',expired:'구독 만료',reserve:'구독 우선 대기'};
+const blockedWords:Record<string,string>={exhausted:'한도 소진',cooling:'요청 한도 대기',quarantined:'오류 격리',manual:'가중치 0',expired:'구독 만료',reserve:'구독 우선 대기',billing:'결제 필요'};
 /**
  * `open` and `why` from the balancer's account rows of a choice: a subscription candidate can serve when one of its provider's
  * subscription accounts is unblocked; an API candidate when one of the API accounts is (or is only held back for the
@@ -231,8 +252,8 @@ function fallbackReason(subscriptions:readonly Candidate[],why:ChildPickOptions[
  return (spent?'구독 후보 쿼터 소진':'구독 후보 모두 사용 불가')+' ('+parts.join(', ')+')';
 }
 /** "구독", "API" (api mix) or "API 대체 — 구독 후보 쿼터 소진 (Claude 한도 소진, Codex 한도 소진) → API" for the reply and list_agents. */
-export function billingNote(pick:Pick<ChildPick,'billing'|'fallback'>):string{
- if(pick.billing==='subscription')return '구독';
+export function billingNote(pick:Pick<ChildPick,'billing'|'fallback'|'replaced'>):string{
+ if(pick.billing==='subscription')return pick.replaced?'구독 — 구독에 없는 '+pick.replaced+' 대신 같은 계열':'구독';
  return pick.fallback?'API 대체 — '+pick.fallback+' → API':'API';
 }
 
@@ -240,9 +261,9 @@ export function billingNote(pick:Pick<ChildPick,'billing'|'fallback'>):string{
 export function pickChildModel(connections:readonly RouterConnection[],options:ChildPickOptions):ChildPick|null{
  const {own,setting,open,why,load,rotation}=options,kind=options.kind??billingKind();
  const ownKey=own?providerKey(own):null,groups=groupsBy(connections,kind,ownKey);
- const pickOf=(chosen:Candidate,candidates:Candidate[],named:boolean,tier:NativeTier|null,fallback?:string):ChildPick=>({
+ const pickOf=(chosen:Candidate,candidates:Candidate[],named:boolean,tier:NativeTier|null,fallback?:string,replaced?:string):ChildPick=>({
   binding:{connectionId:chosen.connectionId,model:chosen.model},tier,provider:chosen.provider,providerName:chosen.providerName,...chosen.name?{name:chosen.name}:{},
-  candidates,named,billing:chosen.billing,...fallback&&chosen.billing==='api'?{fallback}:{},
+  candidates,named,billing:chosen.billing,...fallback&&chosen.billing==='api'?{fallback}:{},...replaced&&chosen.billing==='subscription'&&chosen.model!==replaced?{replaced}:{},
  });
  if(options.model){
   const all=resolveModelName(groups.all,options.model,own),found=all.filter(item=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item)));
@@ -256,14 +277,24 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
    const group=groups[billing].find(other=>other.key===item.provider),model=group?.models.find(other=>other.id===item.model);
    return group&&model?[candidate(group,model,own?.id,billing)]:[];
   });
-  const subscriptions=on('subscription'),apis=setting.api==='never'?[]:on('api');
-  if(!subscriptions.length&&!apis.length)throw new AppError('invalid_input','"'+options.model+'" is offered only by an API key, and agent.subagentModels says api "never". Use tier or a model a subscription offers.',422);
+  let subscriptions=on('subscription'),replaced:string|undefined;
+  const apis=setting.api==='never'?[]:on('api');
+  // Only an API key lists it (ChatGPT Prolite has no gpt-6.3-astra): the subscription's newest model of the same family goes first.
+  if(!subscriptions.length&&setting.api!=='mix'){
+   const same=sameFamily(groups.subscription,found,own?.id,'subscription').filter(item=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item)));
+   if(same.length){subscriptions=same;replaced=found[0]!.model;}
+  }
+  if(!subscriptions.length&&!apis.length){
+   const unpaid=connections.some(item=>item.status==='configured'&&kind(item)==='api'&&needsPayment(item)&&item.models.some(model=>found.some(other=>other.model===model.id)));
+   if(unpaid)throw new AppError('invalid_input','"'+options.model+'" is offered only by an API key that needs payment (its last request failed for lack of credit: 결제 필요). Use tier or a model a subscription offers, or top up the key and run its connection test.',422);
+   throw new AppError('invalid_input','"'+options.model+'" is offered only by an API key, and agent.subagentModels says api "never". Use tier or a model a subscription offers.',422);
+  }
   const ordered=setting.api==='mix'?found.flatMap(item=>[...subscriptions,...apis].filter(other=>other.provider===item.provider&&other.model===item.model)):[...subscriptions,...apis];
   const best=setting.api==='mix'
    ?ordered.find(open)??ordered[0]!
    :subscriptions.find(open)??apis.find(open)??subscriptions[0]??apis[0]!;
   const fallback=best.billing==='api'&&setting.api!=='mix'?(subscriptions.length?fallbackReason(subscriptions,why):'이 모델을 내는 구독 연결 없음'):undefined;
-  return pickOf(best,ordered,true,tierOf({id:best.model,...best.name?{name:best.name}:{}}),fallback);
+  return pickOf(best,ordered,true,tierOf({id:best.model,...best.name?{name:best.name}:{}}),fallback,replaced);
  }
  const layers=tierLayers(connections,options.tier,setting,own,kind);
  let candidates:Candidate[],pool:Candidate[],fallback:string|undefined;

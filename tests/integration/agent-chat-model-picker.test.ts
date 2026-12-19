@@ -207,8 +207,9 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
    await page.locator('.chat-composer textarea').fill('x');
    await page.locator('.chat-composer-icon').focus();
    for(let i=0;i<6;i++){order.push(await page.evaluate(()=>{const e=document.activeElement!;return e.classList[0]??e.tagName;}));await page.keyboard.press('Tab');}
-   // The fixture's two running sub-agents and four waiting questions put their chips (left end of the row) before the model button.
-   expect(order.slice(0,6)).toEqual(['chat-composer-icon','TEXTAREA','chat-send','chat-subs-chip','chat-questions-chip','chat-model-button']);
+   // The fixture's four waiting questions put their chip (left end of the row) before the model button. Its two running sub-agents
+   // have no chip here any more: the header's 태스크 button shows them (one place for them, not three).
+   expect(order.slice(0,5)).toEqual(['chat-composer-icon','TEXTAREA','chat-send','chat-questions-chip','chat-model-button']);
    // Emptied again, the composer offers the voice call (no ⌃ beside it any more) instead of the send button.
    await page.locator('.chat-composer textarea').fill('');
    expect(await page.locator('.chat-composer-box .chat-send').count()).toBe(0);

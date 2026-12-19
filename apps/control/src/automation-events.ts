@@ -17,8 +17,6 @@ export function publish(event:string,data:Record<string,unknown>={},origin?:Auto
  }
 }
 export function subscribe(listener:Listener):()=>void{listeners.add(listener);return ()=>{listeners.delete(listener);};}
-/** Whether anything listens: a publisher may skip work (a lookup for the event data) when nothing does. */
-export const hasSubscribers=()=>listeners.size>0;
 /** The first line of a text, for one-line summaries (commit messages, notices). */
 export const firstLine=(text:string,max=200)=>{const line=(text.split('\n').find(item=>item.trim())??'').trim();return line.length>max?line.slice(0,max-1)+'…':line;};
 

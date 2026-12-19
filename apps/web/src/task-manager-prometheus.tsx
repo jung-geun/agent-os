@@ -1,7 +1,8 @@
 import {useEffect,useId,useMemo,useState,type FormEvent} from 'react';
-import {useQueries,useQuery,useQueryClient} from '@tanstack/react-query';
+import {useQueries,useQueryClient} from '@tanstack/react-query';
 import type {CollectorPhase,CollectorStatus,PromQueryResult} from '@agent-os/contracts/metrics-collector';
-import {api,ApiError} from './api.ts';
+import {api} from './api.ts';
+import {collectorStatusKey,promRangeUrl,setCollectorEnabled,useCollectorStatus} from './metrics-collector.ts';
 import {metricBytes} from './system-metrics-query.tsx';
 import {ChartPlot,type Line,type Unit} from './metrics-history.tsx';
 import {MacButton,MacGroup,MacGroupItem,MacSegmented,MacToggleRow,MacValueRow} from './mac-app/index.ts';
@@ -15,28 +16,12 @@ import './task-manager-prometheus.css';
  * 토큰·비용. There is no other history: the built-in SQLite history was retired (0.1.28) — without Prometheus the tab explains how to
  * turn the collector on.
  */
-const statusPath='/api/system/task-manager/prometheus';
-export const collectorStatusKey=['task-manager','prometheus','status'] as const;
-export function useCollectorStatus(enabled=true){
- return useQuery({queryKey:collectorStatusKey,queryFn:()=>api<CollectorStatus>(statusPath),enabled,retry:false,refetchOnWindowFocus:false,
-  refetchInterval:query=>!enabled?false:query.state.data?.phase==='installing'||query.state.data?.phase==='starting'?3000:15_000});
-}
+export {collectorStatusKey,setCollectorEnabled,useCollectorStatus};
 const phaseLabel:Record<CollectorPhase,string>={disabled:'꺼짐',unsupported:'지원하지 않는 플랫폼',installing:'설치 중',starting:'시작 중',running:'수집 중',error:'오류',standby:'다른 세대가 관리 중'};
 const numberFormat=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1});
 const kindName={prometheus:'Prometheus',node_exporter:'node_exporter'} as const;
 const jobName:Record<string,string>={node:'OS(node_exporter)',agentos:'AgentOS',prometheus:'Prometheus'};
 const when=(ms:number|null)=>ms?new Date(ms).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
-
-/** Turns the collector on or off through the settings catalogue (metrics.prometheus.enabled, the owner only; turning on asks first). */
-export async function setCollectorEnabled(value:boolean):Promise<boolean>{
- const path='/api/agentos-settings/'+encodeURIComponent('metrics.prometheus.enabled');
- try{await api(path,{value},'PUT');return true;}
- catch(caught){
-  if(!(caught instanceof ApiError&&caught.code==='confirmation_required'))throw caught;
-  if(!window.confirm(caught.message+'\n\n계속할까요?'))return false;
-  await api(path,{value,confirm:true},'PUT');return true;
- }
-}
 
 /** The collector's state and switch (기록 tab, 사용량 통계 > 기록). */
 export function CollectorPanel({compact=false}:{compact?:boolean}){
@@ -137,7 +122,7 @@ function useWindow(range:{seconds:number},scrape:number,live:boolean){
  const end=Math.ceil(anchor/1000/step)*step,start=end-range.seconds;
  return {step,start,end,ctx:{w:Math.max(4*scrape,2*step)+'s',range:range.seconds+'s'}};
 }
-const rangeUrl=(query:string,start:number,end:number,step:number)=>statusPath+'/query_range?query='+encodeURIComponent(query)+'&start='+start+'&end='+end+'&step='+step;
+const rangeUrl=promRangeUrl;
 function toLines(line:PromLine,result:PromQueryResult|undefined,index:number):Line[]{
  if(!result)return [];
  let lines=result.series.filter(series=>series.points.length).map((series,position)=>{

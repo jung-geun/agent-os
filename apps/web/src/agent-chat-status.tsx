@@ -6,6 +6,7 @@ import {shortModelName} from '@agent-os/contracts/native-failover';
 import {modelLabel} from '@agent-os/contracts/native-run-status';
 import {groupProviders,providerKey,providerOf,representativeConnection,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {api} from './api.ts';
+import {modelBlockedReason} from './subscription-plans.ts';
 import {messageOf} from './agent-chat-settings.tsx';
 import type {RunUsage} from './agent-chat-run-status.tsx';
 
@@ -195,9 +196,9 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
      <h3 title={shown.connections.map(item=>item.label).join('\n')}>{shown.label}{providerDetail(shown)&&<small>{providerDetail(shown)}</small>}</h3>
     </div>
     <ul>{shown.models.map(option=>{
-     const current=pickedKey===shown.key&&picked?.model===option.id;
-     return <li key={option.id}><button type="button" aria-current={current||undefined} disabled={saving||current} onClick={()=>void choose(shown,option.id)}>
-      <span>{option.name??option.id}</span>{option.contextWindow&&<small>{formatTokens(option.contextWindow)}</small>}{current&&<b>사용 중</b>}
+     const current=pickedKey===shown.key&&picked?.model===option.id,blocked=modelBlockedReason(shown,option);
+     return <li key={option.id}><button type="button" aria-current={current||undefined} disabled={saving||current||Boolean(blocked)} title={blocked} onClick={()=>void choose(shown,option.id)}>
+      <span>{option.name??option.id}</span>{blocked&&<small>결제 필요</small>}{option.contextWindow&&<small>{formatTokens(option.contextWindow)}</small>}{current&&<b>사용 중</b>}
      </button></li>;
     })}</ul>
    </section>:<>

@@ -1,5 +1,5 @@
-.ontology-workspace{min-width:0;overflow-wrap:anywhere;line-height:1.55;accent-color:var(--accent);caret-color:var(--accent);scrollbar-color:var(--border) var(--surface)}
-.ontology-workspace ::selection{background:var(--accent);color:var(--surface)}
+.ontology-workspace{min-width:0;overflow-wrap:anywhere;line-height:1.55;accent-color:var(--accent);caret-color:var(--accent-text);scrollbar-color:var(--border) var(--surface)}
+.ontology-workspace ::selection{background:var(--accent);color:var(--accent-ink)}
 .ontology-workspace :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .ontology-workspace h3[tabindex]:focus{outline:2px solid var(--accent);outline-offset:5px}
 .ontology-workspace section{min-width:0}

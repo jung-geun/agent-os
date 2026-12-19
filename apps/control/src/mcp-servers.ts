@@ -285,7 +285,7 @@ export async function installMcpServers(agent:{mcpTools:(run:NativeRunContext)=>
  // Who the run works for, read when a call asks for approval (shown on the card and used to pick the Discord/Telegram conversation).
  const requester=(run:NativeRunContext)=>():McpApprovalWho=>{
   const raw=run.authority().requester,who=raw?.kind==='orchestrator'?raw.on:raw;
-  return !who?{kind:'unknown'}:who.kind==='owner'?{kind:'owner'}:who.kind==='automation'?{kind:'automation'}:{kind:who.kind,userId:who.userId};
+  return !who?{kind:'unknown'}:who.kind==='owner'?{kind:'owner'}:who.kind==='automation'||who.kind==='mcp'?{kind:'automation'}:{kind:who.kind,userId:who.userId};
  };
  agent.mcpTools=run=>service.runTools({runId:run.runId,sessionId:run.sessionId,role:run.role,requester:requester(run),cwd:run.cwd,...run.ask?{ask:(question,options)=>run.ask!(question,options)}:{}});
  agent.mcpCommands=service.commands();

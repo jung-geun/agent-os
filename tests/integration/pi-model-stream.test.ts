@@ -8,7 +8,7 @@ import {AgentProfile,type RunContext,type ModelStreamRequest,type AgentEvent} fr
 import {PiDriver} from '../../packages/runner/src/harness/pi.ts';
 import {parseModelRequest} from '../../apps/control/src/model-auth-validation.ts';
 import {PiSession} from '../../packages/runner/src/harness/pi-state.ts';
-import {HostAssistant} from '../../packages/runner/src/harness/pi-model-stream.ts';
+import {HostAssistant,createHostPiStream} from '../../packages/runner/src/harness/pi-model-stream.ts';
 
 const roots:string[]=[];
 afterEach(async()=>{for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
@@ -85,5 +85,22 @@ describe('Pi to strict host model protocol',()=>{
   const saved=await local.save([assistant]);
   const persisted=await readFile(saved.nativeStatePath,'utf8');expect(persisted).not.toContain('Private original signed reasoning.');expect(persisted).not.toContain('private-signature');
   await expect(PiSession.load({...input,nativeSessionId:input.sessionId,checkpoint:saved.checkpoint},context)).rejects.toMatchObject({code:'resume_state_missing'});
+ });
+});
+
+describe('the provider\'s message of a refused request',()=>{
+ it('is handed to the run and taken off the assistant error, so the transcript and later requests never carry it',async()=>{
+  const model={id:'fixture-model',name:'Fixture',api:'anthropic-messages',provider:'anthropic',baseUrl:'http://127.0.0.1:1',reasoning:false,input:['text'],contextWindow:4096,maxTokens:100,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}} as never;
+  const usage={input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
+  const error={role:'assistant',content:[],api:'anthropic-messages',provider:'anthropic',model:'fixture-model',usage,stopReason:'error',errorMessage:'invalid_request_error (400): invalid request',errorCode:'invalid_request',timestamp:1};
+  const said:string[]=[];
+  const stream=createHostPiStream(model,{messages:[{role:'user',content:'hi',timestamp:1}]} as never,{} as never,{signal:new AbortController().signal,onProviderMessage:text=>said.push(text),
+   streamModel:async function*(){yield {type:'error',reason:'error',error:{...error,providerMessage:'messages.0.content.0: fixture refusal'}};} as never},()=>undefined);
+  const seen:unknown[]=[];for await(const event of stream)seen.push(event);
+  expect(said).toEqual(['messages.0.content.0: fixture refusal']);
+  const final=await stream.result();
+  expect(final).toMatchObject({stopReason:'error',errorMessage:'invalid_request_error (400): invalid request'});
+  expect(final).not.toHaveProperty('providerMessage');
+  expect(JSON.stringify(seen)).not.toContain('fixture refusal');
  });
 });

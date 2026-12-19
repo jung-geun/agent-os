@@ -225,7 +225,8 @@ describe('native agent routing',()=>{
   expect(after.runs).toHaveLength(before.runs.length);
   expect(after.events.slice(before.events.length).map(event=>event.type+':'+JSON.stringify(event.payload).slice(0,80))).toEqual([]);
   expect(after.lastSeq).toBe(before.lastSeq);
-  await expect(service.sideCommand({message:'/model sonnet',sessionId:session.id})).rejects.toMatchObject({status:422});
+  // A setting is answered beside the conversation too (0.1.34); a command that changes the conversation itself is not a side command.
+  await expect(service.sideCommand({message:'/clear',sessionId:session.id})).rejects.toMatchObject({status:422});
   await expect(service.sideCommand({message:'그냥 질문',sessionId:session.id})).rejects.toMatchObject({status:422});
  });
 

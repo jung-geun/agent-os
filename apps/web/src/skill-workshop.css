@@ -9,5 +9,5 @@
 .workshop-item[data-state=pending]{border-color:var(--accent)}
 .workshop-item[data-state=rejected]{opacity:.75}
 .workshop-head p{margin:4px 0;overflow-wrap:anywhere}
-.workshop-stale{margin-left:4px;border-color:#b76e00;color:#7a4a00}
-.workshop-content{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;margin:0;padding:10px;border-radius:6px;background:#f6f8fa;font-size:13px}
+.workshop-stale{margin-left:4px;border-color:#b76e00;color:#7a4a00;color:light-dark(#7a4a00,#e3af77)}
+.workshop-content{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;margin:0;padding:10px;border-radius:6px;background:#f6f8fa;background:light-dark(#f6f8fa,#1f2227);font-size:13px}

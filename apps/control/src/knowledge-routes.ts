@@ -6,6 +6,7 @@ import { appendEvent, type Database } from '@agent-os/db';
 import type { KnowledgeService } from '@agent-os/knowledge';
 import type { AuthService } from './auth.ts';
 import { currentAgentAuthority } from './agent-principal.ts';
+import {requestHeaders} from './request-headers.ts';
 
 /**
  * Standalone `agent_os_memory` for a local connection holding memory:manage. It acts as delegated Main
@@ -36,9 +37,6 @@ export async function mainMemoryAction(knowledge:KnowledgeService,db:Database,au
  }catch(error){await audit({outcome:'failed',code:error instanceof AppError?error.code:'internal_error'});throw error;}
 }
 
-function headers(request:FastifyRequest):Headers {
- const result=new Headers();for(const [name,value]of Object.entries(request.headers)){if(Array.isArray(value))for(const item of value)result.append(name,item);else if(value!==undefined)result.set(name,value);}return result;
-}
 const Identity=z.object({id:z.string().min(1)}).strict();
 const SearchQuery=z.object({query:z.string(),mode:z.enum(['hybrid','keyword','semantic']).optional(),limit:z.coerce.number().int().min(1).max(100).optional()}).strict();
 const FetchQuery=z.object({follow_supersedes:z.enum(['true','false']).transform(value=>value==='true').optional()}).strict();
@@ -50,7 +48,7 @@ export function registerKnowledgeRoutes(app:FastifyInstance,services:{knowledge:
  const {knowledge,auth}=services;
  /** Main = owner session or delegated Main tools credential. Delegated sub-agent credentials consume only Main-linked memory; a screen-purpose credential (the AgentOS browser) never manages or changes knowledge. */
  async function principal(request:FastifyRequest,mutation=false,mainOnly=false):Promise<Principal> {
-  const resolved=await (mutation?auth.requireOwnerMutation(headers(request)):auth.ownerPrincipal(headers(request))),authority=currentAgentAuthority(),actor=authority?.actor;
+  const resolved=await (mutation?auth.requireOwnerMutation(requestHeaders(request)):auth.ownerPrincipal(requestHeaders(request))),authority=currentAgentAuthority(),actor=authority?.actor;
   if(resolved.delegated&&authority?.purpose==='screen'&&(mutation||mainOnly))throw new AppError('forbidden','Screen credentials cannot manage or change knowledge',403);
   return resolved.delegated&&actor?.kind==='subagent'?{id:'agent:'+actor.id,kind:'agent',delegated:true,agentId:actor.id,permissions:['knowledge:read','knowledge:write'],prefixes:[]}:resolved;
  }
@@ -81,7 +79,7 @@ export function registerKnowledgeRoutes(app:FastifyInstance,services:{knowledge:
  app.post('/api/knowledge/proposals/:id/reject',async request=>knowledge.reject({...Body.parse(request.body??{}),proposal_id:Identity.parse(request.params).id},await principal(request,true)));
  // Owner-only memory window. Delegated credentials (Main included) never receive this owner projection.
  app.get('/api/memory/wiki',async(request,reply)=>{
-  const owner=await auth.ownerPrincipal(headers(request));if(owner.kind!=='owner'||owner.delegated)throw new AppError('forbidden','The memory window requires the owner',403);
+  const owner=await auth.ownerPrincipal(requestHeaders(request));if(owner.kind!=='owner'||owner.delegated)throw new AppError('forbidden','The memory window requires the owner',403);
   reply.header('cache-control','no-store');return knowledge.ownerWiki(owner);
  });
 }

@@ -2,7 +2,7 @@ import {useEffect,useId,useMemo,useRef,useState,type ReactNode} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import type {TaskNetwork,TaskProcess,TaskProcessDetail,TaskProcessList,TaskResources} from '@agent-os/contracts/task-manager';
 import {api} from './api.ts';
-import {useSystemMetrics} from './system-metrics-query.tsx';
+import {useMetricsDemand,useSystemMetrics} from './system-metrics-query.tsx';
 import {TaskManagerHistory,useCollectorStatus} from './task-manager-prometheus.tsx';
 import {usePerfData} from './task-manager-live.tsx';
 import {PerformanceView,PerfSourceNote,ResourceStrip} from './task-manager-perf.tsx';
@@ -137,10 +137,12 @@ const gpuColumns:MacColumn<TaskResources['gpus'][number]>[]=[
 ];
 /** GPU tab below the graph strip: usage graph, the Neural Engine / NPU card and the device table. */
 function GpuSummary({resources}:{resources:TaskResources|undefined}){
- const {query,history}=useSystemMetrics(),host=query.data?.snapshot.host;
+ // The usage and Neural Engine graphs: the collector's history (the shared range query), Control's samples in memory without it.
+ useMetricsDemand('history');
+ const {snapshot,history,gapMs}=useSystemMetrics(),host=snapshot?.host;
  return <section className="tm-summary tm-summary-wide" aria-label="GPU">
-  <MacGroup title={<>GPU 사용률 {host?.gpu?formatPercent(host.gpu.usagePercent):''}</>}><MacGroupItem><PercentGraph history={history} series="gpu" label="GPU 사용률 추이" height={96}/></MacGroupItem></MacGroup>
-  <AcceleratorGroup host={host} history={history} sampled={!!host}/>
+  <MacGroup title={<>GPU 사용률 {host?.gpu?formatPercent(host.gpu.usagePercent):''}</>}><MacGroupItem><PercentGraph history={history} gapMs={gapMs} series="gpu" label="GPU 사용률 추이" height={96}/></MacGroupItem></MacGroup>
+  <AcceleratorGroup host={host} history={history} gapMs={gapMs} sampled={!!host}/>
   <MacGroup title="장치" footer={<>{resources?.gpuNote&&<span className="tm-help">{resources.gpuNote}</span>}<span className="tm-help">프로세스별 GPU 사용량은 운영체제가 공개 인터페이스로 제공하지 않아 표시하지 않습니다.</span></>}>
    {resources?.gpus.length?<MacTable caption="GPU 장치 표" columns={gpuColumns} rows={resources.gpus} rowKey={gpu=>gpu.name+gpu.source}/>:<MacGroupItem><p className="tm-muted">{resources?'GPU 정보: 알 수 없음':'불러오는 중…'}</p></MacGroupItem>}
   </MacGroup>
@@ -148,13 +150,13 @@ function GpuSummary({resources}:{resources:TaskResources|undefined}){
 }
 
 /** Neural Engine / NPU card of the GPU tab: power (and usage when the device reports it) with its 6-minute history. */
-function AcceleratorGroup({host,history,sampled}:{host:SystemMetrics['host']|undefined;history:readonly MetricPoint[];sampled:boolean}){
+function AcceleratorGroup({host,history,gapMs,sampled}:{host:SystemMetrics['host']|undefined;history:readonly MetricPoint[];gapMs:number;sampled:boolean}){
  const accelerators=host?.accelerators,heading=acceleratorHeading(accelerators),missing=acceleratorMissing(accelerators,sampled);
  const watts=acceleratorTotalWatts(accelerators),usage=acceleratorPeakUsage(accelerators),graphed=accelerators?.some(item=>item.source!=='presence'&&item.source!=='power-state');
  return <MacGroup title={<>{heading} {watts!==null?acceleratorWatts(watts):usage!==null?formatPercent(usage):''}</>}
   footer={<span className="tm-help">{accelerators?.some(item=>item.kind==='ane')?'Apple Neural Engine 전력은 IOReport 에너지 카운터(관리자 권한 불필요)의 5초 간격 변화량입니다. Apple은 ANE 사용률(%)을 공개하지 않아 전력과 작동 여부로 표시합니다. 프로세스별 사용량은 알 수 없습니다.':'NPU 사용률은 드라이버가 사용 시간 카운터를 공개할 때만 표시합니다(Intel NPU). 다른 NPU는 존재만 확인합니다.'}</span>}>
   {missing?<MacGroupItem><p className="tm-muted">{missing}</p></MacGroupItem>:<>
-   {graphed&&<MacGroupItem>{usage!==null&&watts===null?<PercentGraph history={history} series="npuUsage" label={heading+' 사용률 추이'} height={72}/>:<WattsGraph history={history} label={heading+' 전력 추이'} height={72}/>}</MacGroupItem>}
+   {graphed&&<MacGroupItem>{usage!==null&&watts===null?<PercentGraph history={history} gapMs={gapMs} series="npuUsage" label={heading+' 사용률 추이'} height={72}/>:<WattsGraph history={history} gapMs={gapMs} label={heading+' 전력 추이'} height={72}/>}</MacGroupItem>}
    {accelerators!.map((item,index)=><MacValueRow key={index} label={acceleratorLabel(item)} description={acceleratorDetail(item)}>{acceleratorReadout(item)}{item.state&&<> · <span className="tm-npu-state" data-state={item.state}>{acceleratorStateLabel[item.state]}</span></>}</MacValueRow>)}
   </>}
  </MacGroup>;
@@ -176,12 +178,14 @@ export function TaskManagerPage(){
  const live=documentVisible&&!paused;
  const graphTab=processTab||tab==='gpu'||tab==='monitor';
  const collector=useCollectorStatus(live&&graphTab||tab==='history');
+ // The live fallback and the monitor's details read Control's snapshot every 5 s while the graphs are on screen.
+ useMetricsDemand('live',live&&graphTab);
  const metrics=useSystemMetrics(),snapshot=metrics.query.data?.snapshot;
  const processes=useTaskQuery<TaskProcessList>('processes','/api/system/task-manager/processes',2000,live&&(processTab||inspector));
  // Resources: the live fallback's 2 s samples while Prometheus is not answering; with Prometheus only static details (model, GPUs, addresses).
  const resources=useTaskQuery<TaskResources>('resources','/api/system/task-manager/resources',collector.data?.queryable?10_000:2000,live&&graphTab);
  const network=useTaskQuery<TaskNetwork>('network','/api/system/task-manager/network',5000,live&&tab==='connections');
- const perf=usePerfData({rangeSec,live:live&&graphTab,status:collector.data,statusError:collector.error,resources:resources.data,history:metrics.history,snapshot});
+ const perf=usePerfData({rangeSec,live:live&&graphTab,status:collector.data,statusError:collector.error,resources:resources.data,history:metrics.sampleHistory,snapshot});
  const context=useMemo(()=>({resources:resources.data,snapshot}),[resources.data,snapshot]);
  useEffect(()=>{const data=processes.data;if(data)setHistory(current=>appendProcessHistory(current,data.rows,data.sampledAt));},[processes.data]);
  const rows=processes.data?.rows??[];

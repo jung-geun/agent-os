@@ -54,11 +54,36 @@ export function summaryExpressions(win:RateWindow):Record<string,string>{
   processes:'max(agentos_host_processes)',
  };
 }
-/** One range query for every summary number; the series come back labelled k="<key>". */
-export function summaryQuery(win:RateWindow,keys?:readonly string[]):string{
- const all=summaryExpressions(win);
- return (keys??Object.keys(all)).map(key=>`label_replace(${all[key]!}, "k", "${key}", "", "")`).join(' or ');
+/** Single-valued expressions joined into one query; each series comes back labelled k="<key>". */
+export function keyedQuery(expressions:Record<string,string>,keys?:readonly string[]):string{
+ return (keys??Object.keys(expressions)).map(key=>`label_replace(${expressions[key]!}, "k", "${key}", "", "")`).join(' or ');
 }
+/** One range query for every summary number; the series come back labelled k="<key>". */
+export function summaryQuery(win:RateWindow,keys?:readonly string[]):string{return keyedQuery(summaryExpressions(win),keys);}
+
+/**
+ * The desktop's status surfaces (menu bar items and popovers, the 시스템 리소스 widget; system-metrics-query.tsx) read every number
+ * they show from this one query: an instant query while only the menu bar items are shown, a range query over the graph window while
+ * a popover or the widget draws graphs. The task manager's summary expressions where they mean the same (CPU, load, uptime, GPU, Neural
+ * Engine, power, memory pressure); AgentOS's own series (GET /metrics) for the memory composition and the home disk, so the bar and its
+ * segments add up exactly as /api/system/metrics reports them (node_exporter as the fallback for the memory total and use); the
+ * physical interfaces of node_exporter for the network rates (AgentOS's own rate as the fallback). `age`: seconds since the newest
+ * scrape, so a collector that stopped scraping reads as stale instead of current.
+ */
+export function statusbarExpressions(win:RateWindow):Record<string,string>{
+ const s=summaryExpressions(win),kind=(name:string)=>`max(agentos_memory_breakdown_bytes{kind="${name}"})`;
+ const nic=(metric:string,own:string)=>`sum(${rate(win,metric+'{'+nicFilter+'}')}) or max(${own})`;
+ return {
+  cpu:s.cpu!,cpuUser:s.cpuUser!,cpuSystem:s.cpuSystem!,cpuCount:s.cpuCount!,load1:s.load1!,load5:s.load5!,load15:s.load15!,uptime:s.uptime!,
+  memUsed:`max(agentos_memory_used_bytes) or ${memoryUsedExpr}`,memTotal:`max(agentos_memory_total_bytes) or ${memoryTotalExpr}`,
+  memWired:kind('wired'),memCompressed:kind('compressed'),memCached:kind('cached'),memFree:kind('free'),memPressure:s.memPressure!,
+  rx:nic('node_network_receive_bytes_total','agentos_network_receive_bytes_per_second'),tx:nic('node_network_transmit_bytes_total','agentos_network_transmit_bytes_per_second'),
+  diskTotal:'max(agentos_disk_total_bytes)',diskFree:'max(agentos_disk_free_bytes)',diskImportant:'max(agentos_disk_available_important_bytes)',
+  gpu:s.gpu!,npuPower:s.npuPower!,npuUsage:'100 * max(agentos_npu_usage_ratio)',power:s.power!,
+  age:'time() - max(timestamp(node_load1) or timestamp(agentos_cpu_usage_ratio))',
+ };
+}
+export const statusbarQuery=(win:RateWindow)=>keyedQuery(statusbarExpressions(win));
 /** Usage of each logical processor (label cpu), 0–100. */
 export const coresQuery=(win:RateWindow)=>`100 * (1 - avg by (cpu) (${rate(win,'node_cpu_seconds_total{mode="idle"}')}))`;
 /**
@@ -137,6 +162,12 @@ export function parseFilesystems(result:PromQueryResult|undefined):VolumeInfo[]{
 
 // ---- Helpers shared by the views -------------------------------------------------------------------------------------------------
 export const lastValue=(points:readonly Point[]|undefined):number|null=>points?.length?points.at(-1)![1]:null;
+/** The newest value of every key (k label) and the newest timestamp among them (ms), from an instant or a range result. */
+export function latestByKey(byKey:Record<string,Point[]>):{values:Record<string,number>;at:number|null}{
+ const values:Record<string,number>={};let at:number|null=null;
+ for(const [key,points] of Object.entries(byKey)){const last=points.at(-1);if(!last||!Number.isFinite(last[1]))continue;values[key]=last[1];if(at===null||last[0]>at)at=last[0];}
+ return {values,at};
+}
 /** a/b at the same timestamps (the same range query gives the same steps), as a percentage. */
 export function percentOf(part:readonly Point[]|undefined,whole:readonly Point[]|undefined):Point[]{
  const total=new Map(whole??[]);const out:Point[]=[];

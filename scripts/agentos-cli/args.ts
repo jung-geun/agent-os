@@ -50,6 +50,11 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos permissions add RULE [--deny] [--scope global|session|project --id ID] [--note 메모]
                                   예: agentos permissions add 'exec(git log:*)'
   agentos permissions rm ID       규칙 삭제 · allow|deny ID 로 허용/거부 전환
+  agentos mcp [status] [--json]   외부 에이전트(MCP) 연결 상태 · 클라이언트 · 최근 요청. enable|disable 로 켜고 끔
+  agentos mcp token create 이름 [--read] [--trusted] [--root 폴더] [--mode acceptEdits] [--days N|--no-expiry]
+                                  외부 에이전트용 MCP 토큰 발급(한 번만 표시) · token list · token revoke ID
+  agentos mcp connect [--token 토큰]
+                                  Claude Code·Codex·일반 MCP 클라이언트 연결 예시 출력
   agentos session [list [--archived]] [--json]
                                   대화 목록(고정 📌 먼저). pin|unpin ID · archive|unarchive ID · delete ID [--yes] · export ID [--format md|html] [--out 파일]
   agentos session import 파일|폴더 [--again]

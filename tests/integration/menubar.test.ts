@@ -20,7 +20,8 @@ const live=SystemMetrics.parse({
 });
 const unavailable=SystemMetrics.parse({...live,host:{...live.host,publicIp:null,cpu:{...live.host.cpu,usagePercent:null,userPercent:null,systemPercent:null},memory:{...live.host.memory,breakdown:null},memoryPressure:null,disk:null,gpu:null,network:null,power:null},
  issues:['host_disk_unavailable','host_gpu_unavailable','host_network_unavailable','host_power_unavailable','host_memory_breakdown_unavailable']});
-const view=(snapshot:SystemMetrics|undefined,extra:Partial<MetricsView>={}):MetricsView=>({snapshot,stale:false,authorized:true,error:null,history:[],...extra});
+const view=(snapshot:SystemMetrics|undefined,extra:Partial<MetricsView>={}):MetricsView=>({snapshot,stale:false,authorized:true,error:null,history:[],source:{kind:'prometheus',scrapeSec:5},gapMs:16_000,...extra});
+const collectorOff:Partial<MetricsView>={source:{kind:'snapshot',collector:'off'},gapMs:16_000};
 const noConnection={items:[],error:null,active:0,uncertain:0,earlierUncertain:false};
 /** A literal zero reading rendered for a missing sensor, in any unit the popovers use. */
 const zeroReading=/(^|[^\d.,])0(\.0)? ?(%|B\/s|KiB|MiB|GiB|W\b)/;
@@ -57,7 +58,10 @@ describe('menu bar status helpers',()=>{
   for(const id of menubarItemIds.filter(id=>id!=='host'))expect(keys.has(menubarMonitorTab[id as Exclude<SystemItemId,'host'>])).toBe(true);
  });
  it('reports sampling state with errors, stale and expired auth distinct from fresh',()=>{
-  expect(metricsSampling(view(live))).toBe('최신 표본 · 5초 갱신');
+  expect(metricsSampling(view(live))).toBe('Prometheus · 5초 수집');
+  expect(metricsSampling(view(live,{source:{kind:'prometheus',scrapeSec:15}}))).toBe('Prometheus · 15초 수집');
+  expect(metricsSampling(view(live,collectorOff))).toBe('수집기 꺼짐 · 현재 값만');
+  expect(metricsSampling(view(live,{source:{kind:'snapshot',collector:'installing'}}))).toBe('수집기 설치 중 · 현재 값만');
   expect(metricsSampling(view(live,{stale:true}))).toBe('오래된 표본 · 현재 값 아님');
   expect(metricsSampling(view(live,{error:Error('x'),stale:true}))).toBe('연결 오류 · 마지막 표본');
   expect(metricsSampling(view(undefined,{error:Error('x')}))).toBe('연결 오류 · 측정 불가');
@@ -115,10 +119,22 @@ describe('menu bar popover contents',()=>{
   expect(text(panel('network',view(unavailable)))).toContain('확인 불가');
   expect(text(panel('cpu',view(undefined)))).toContain('측정 대기');
  });
+ it('draws the collector history, or says in the graph\'s place how to get one (current values stay)',()=>{
+  const history=[{at:now-10_000,cpu:20,cpuUser:15,cpuSystem:5,gpu:3,memory:60,memoryParts:[40,10,10,20,10,10],rx:1000,tx:500,npuWatts:null,npuUsage:null},{at:now-5000,cpu:30,cpuUser:20,cpuSystem:10,gpu:4,memory:61,memoryParts:[41,10,10,19,10,10],rx:2000,tx:600,npuWatts:null,npuUsage:null}];
+  for(const item of ['cpu','memory','network','sensors'] as const){
+   const withCollector=panel(item,view(live,{history})),without=panel(item,view(live,{...collectorOff,history}));
+   expect(withCollector,item).toContain('class="metric-graph');expect(text(withCollector),item).toContain('Prometheus · 5초 수집');
+   expect(without,item).not.toContain('class="metric-graph');
+   expect(text(without),item).toContain('수집기를 켜면 기록이 보입니다.');expect(text(without),item).toContain('수집기 켜기');expect(text(without),item).toContain('수집기 꺼짐 · 현재 값만');
+  }
+  expect(text(panel('cpu',view(live,collectorOff)))).toContain('18');
+  const installing=text(panel('cpu',view(live,{source:{kind:'snapshot',collector:'installing'}})));
+  expect(installing).toContain('수집기 설치가 끝나면 기록이 보입니다.');expect(installing).not.toContain('수집기 켜기');
+ });
  it('discloses stale and failed sampling inside the popover',()=>{
   expect(text(panel('memory',view(live,{stale:true})))).toContain('오래된 표본 · 현재 값 아님');
   expect(text(panel('memory',view(live,{stale:true})))).toContain('확인 불가 · 최신 표본 필요');
-  expect(text(panel('cpu',view(live,{error:Error('down'),stale:true})))).toContain('연결 오류 · 마지막 표본 · 5초마다 재시도');
+  expect(text(panel('cpu',view(live,{...collectorOff,error:Error('down'),stale:true})))).toContain('연결 오류 · 마지막 표본 · 5초마다 재시도');
  });
  it('keeps the former system status content in the host popover',()=>{
   const html=text(panel('host',view(live)));

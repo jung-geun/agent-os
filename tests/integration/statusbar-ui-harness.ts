@@ -11,6 +11,7 @@ import {StandaloneActivityStatus,StandaloneControlProvider} from '../../apps/web
 import {MenubarStatusItems,MenubarStatusPopover,MenubarStatusProvider} from '../../apps/web/src/menubar.tsx';
 import {DesktopApplications,DesktopSpotlight} from '../../apps/web/src/desktop-applications.tsx';
 import {DesktopAccountMenu} from '../../apps/web/src/desktop-account-menu.tsx';
+import {DesktopResourceWidget} from '../../apps/web/src/desktop-resource-widget.tsx';
 import {SharedDesktopStatusChip} from '../../apps/web/src/shared-desktop-presence.tsx';
 import '../../apps/web/src/style.css';
 import '../../apps/web/src/layout.css';
@@ -24,6 +25,7 @@ window.addEventListener('agent-os:agent-chat-open',event=>{if(event instanceof C
 const client=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}});
 const openApp=(app:WebAppId,path?:string)=>{window.__opened.push(app+(path??''));};
 const desktop:WebDesktopAPI={agent:false,openApp,showDesktop:()=>undefined,theme:'harbor',setTheme:()=>undefined};
+const widget=new URLSearchParams(window.location.search).get('widget')==='1';
 document.documentElement.lang='ko';
 document.body.style.margin='0';
 
@@ -38,7 +40,8 @@ function Desktop(){
    h(SharedDesktopStatusChip,{status:'connected',pending:0,peers:1}),
    h('time',{className:'desktop-clock'},'18:30'),
    h(DesktopAccountMenu,{openSettings:()=>undefined,openSystem:()=>undefined,beginLogout:async()=>()=>undefined})),
-  h('main',{className:'desktop-workarea',style:{position:'relative'}}),
+  // ?widget=1: the desktop's 시스템 리소스 widget too, reading the same shared metrics as the menu bar.
+  h('main',{className:'desktop-workarea','data-widget-layer':'desktop',style:{position:'relative',minHeight:'720px'}},widget?h(DesktopResourceWidget,{openDetails:()=>openApp('resource-monitor')}):null),
   h(MenubarStatusPopover));
 }
 createRoot(document.getElementById('root')!).render(h(StrictMode,null,h(QueryClientProvider,{client},

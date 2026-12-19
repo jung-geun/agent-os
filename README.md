@@ -48,6 +48,8 @@ agentos connect                              # 첫 모델 계정 연결 (구독�
 
 **모델 계정 연결**: 에이전트는 연결한 AI 모델 계정으로 일한다. 웹의 **AI 프로바이더** 화면(또는 `agentos connect`)이 연결 방식 고르기 → 프로바이더 → 할 일·링크 → 연결 시험 → 기본 모델 지정까지 단계별로 안내한다. 프로바이더별 절차와 자주 나는 오류(`insufficient_quota`, 로그인 만료, 모델 없음 등)는 [docs/model-connections.md](docs/model-connections.md).
 
+**외부 에이전트(MCP)**: Claude Code·Codex 같은 다른 에이전트가 MCP로 이 AgentOS에 작업을 맡기고 결과를 바로·나중에 확인한다(`agentos mcp`, 설정 → 외부 에이전트(MCP)) — [docs/mcp-server.md](docs/mcp-server.md).
+
 **업데이트**: 설치 명령을 다시 실행해 새 버전을 받고 `agentos update --version <버전>`(또는 `install.sh --update`). 받아 둔 번들 파일로는
 `agentos update --bundle agentos-<버전>-<플랫폼>.tar.gz`. 되돌리기 `agentos update --rollback`.
 

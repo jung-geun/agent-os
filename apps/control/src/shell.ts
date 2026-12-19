@@ -17,7 +17,8 @@ import {hostPolicy,updateHostPolicy,shellScopeAllowed} from './host-approval-pol
 
 const CommandRequest=ShellCommandInput.extend({targetId:z.uuid().optional()});
 
-export interface ShellTarget {id:string;kind:'owner'|'screen';identity?:string;send(command:ShellCommand):void;cancel?(id:string):void}
+/** `close` ends the target's transport (its stream); the client then registers again on the Control that serves new connections. */
+export interface ShellTarget {id:string;kind:'owner'|'screen';identity?:string;send(command:ShellCommand):void;cancel?(id:string):void;close?():void}
 interface ConnectedTarget extends ShellTarget {connection:string;identity:string;focused:boolean;focusOrder:number}
 export class ShellTargetRegistry {
  readonly targets=new Map<string,ConnectedTarget>();
@@ -75,19 +76,32 @@ export class ShellService {
   for(const row of rows){const target=this.targets.targets.get(row.target_id);if(target&&target.connection===row.target_connection)target.cancel?.(row.id);await appendEvent(this.db.sql,{type:'shell.command_settled',payload:{id:row.id,actor:row.actor,state:'rejected',reason:'main_execution_cancelled',targetId:row.target_id}});}
  }
  async state(){const target=this.targets.selected();if(!target)return {targetId:null,state:null};const [row]=await this.db.sql`SELECT snapshot,updated_at FROM shell_states WHERE target_id=${target.id} AND identity=${target.identity}`;return {targetId:target.id,state:row?.snapshot??null,updatedAt:row?.updated_at??null};}
+ /**
+  * A draining Control generation (control-generation.ts) ends every shell stream it holds: the browsers reconnect through the router
+  * to the active generation and register there, so its reports and agent shell commands find this desktop again (no 409
+  * `stale_shell_target` for minutes while old runs finish). Registrations go away with the streams.
+  */
+ releaseTransports(){let released=0;for(const target of [...this.targets.targets.values()]){try{target.close?.();released++;}catch{/* A transport that is already gone unregisters on its own close. */}}return released;}
  close(){for(const timer of this.timers)clearTimeout(timer);this.timers.clear();this.targets.targets.clear();}
 }
-export function registerShellRoutes(app:FastifyInstance,{shell,auth,origin}:{shell:ShellService;auth:AuthService;origin:string}){
+/** `draining`: this Control generation is being replaced (control-generation.ts); new shell streams must register on the active one. */
+export function registerShellRoutes(app:FastifyInstance,{shell,auth,origin,draining}:{shell:ShellService;auth:AuthService;origin:string;draining?:()=>boolean}){
  const streams=new Set<ServerResponse>();
  async function identity(request:FastifyRequest,mutation=false){const agent=currentAgentAuthority();if(agent)return {kind:'screen' as const,id:'agent:'+agent.actor.kind+':'+agent.actor.id};const principal=await(mutation?auth.requireOwnerMutation(requestHeaders(request)):auth.ownerPrincipal(requestHeaders(request)));return {kind:'owner' as const,id:principal.id};}
  app.get('/api/shell/session',async(request,reply)=>{const agent=currentAgentAuthority();reply.header('cache-control','no-store');if(agent)return {principal:await auth.ownerPrincipal(requestHeaders(request)),csrfToken:null,agent:{actor:agent.actor,purpose:agent.purpose}};const response=await auth.handler(new Request(origin+'/api/owner/session',{headers:requestHeaders(request)}));reply.code(response.status);return response.json();});
  app.get('/api/shell/events',async(request,reply)=>{
   const who=await identity(request),{clientId}=z.object({clientId:z.uuid()}).strict().parse(request.query);
   if(currentAgentAuthority()?.purpose==='tools')throw new AppError('forbidden','Only screen principals can register a rendered desktop',403);
+  // A draining generation registers nothing new: this answer closes the connection (Connection: close), and the browser's next
+  // attempt goes through the router to the active generation (web-shell-link.ts reopens quietly).
+  if(draining?.())throw new AppError('generation_draining','Control is switching to a new version; reconnect',503);
   let unregister=()=>{},closed=false;reply.raw.once('close',()=>{closed=true;unregister();streams.delete(reply.raw);});
-  unregister=await shell.connect({id:clientId,kind:who.kind,identity:who.id,send:command=>{if(closed||reply.raw.writableLength>1024*1024)throw new Error('Shell transport unavailable');reply.raw.write('event: command\ndata: '+JSON.stringify(command)+'\n\n');},cancel:id=>{if(!closed)reply.raw.write('event: command-cancel\ndata: '+JSON.stringify({id})+'\n\n');}});
+  // close: end the stream and its TCP connection too. The router is layer 4, so a kept-alive connection would carry the browser's
+  // automatic reconnect straight back to this (draining) generation.
+  const release=()=>{if(closed)return;const socket=reply.raw.socket;reply.raw.end(()=>socket?.destroy());setTimeout(()=>{if(!closed)socket?.destroy();},1000).unref();};
+  unregister=await shell.connect({id:clientId,kind:who.kind,identity:who.id,send:command=>{if(closed||reply.raw.writableLength>1024*1024)throw new Error('Shell transport unavailable');reply.raw.write('event: command\ndata: '+JSON.stringify(command)+'\n\n');},cancel:id=>{if(!closed)reply.raw.write('event: command-cancel\ndata: '+JSON.stringify({id})+'\n\n');},close:release});
   if(closed){unregister();return;}
-  reply.hijack();reply.raw.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store','connection':'keep-alive','x-accel-buffering':'no'});streams.add(reply.raw);reply.raw.write('event: connected\ndata: '+JSON.stringify({targetId:clientId})+'\n\n');
+  reply.hijack();reply.raw.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store','connection':'keep-alive','x-accel-buffering':'no'});streams.add(reply.raw);reply.raw.write('retry: 1000\nevent: connected\ndata: '+JSON.stringify({targetId:clientId})+'\n\n');
   const heartbeat=setInterval(()=>{if(!closed)reply.raw.write(': keepalive\n\n');},10_000);heartbeat.unref();reply.raw.once('close',()=>clearInterval(heartbeat));
  });
  app.get('/api/shell/state',async request=>{await identity(request);return shell.state();});

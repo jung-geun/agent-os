@@ -3,6 +3,7 @@ import {defaultRolePolicies,resolveRolePolicies,RolePolicyOverride,SafetyOutputG
 import {homedir} from 'node:os';
 import {GuestCooldown,guestDecision,guestSettingRows,type GuestAccess} from './channel-guest.ts';
 import {createOutputGuard,type BlockedRule,type GuardMode,type GuardRole,type OutputGuard} from './output-guard.ts';
+import {rowBool as bool,rowJson as json} from './settings-rows-common.ts';
 
 /*
  * The live state of the guest-safety features (docs/guest-safety.md §3-§6) that the agent, the chat channels and the API share:
@@ -248,14 +249,6 @@ export function guardModeOf(role:RunRole,guardRole:GuardRole,setting:SafetyOutpu
 // switching a guest door open needs confirm:true (A등급: new people reach the agent).
 
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
-const json=(input:unknown)=>{if(typeof input==='string'&&/^\s*[[{]/.test(input)){try{return JSON.parse(input) as unknown;}catch{throw invalid('JSON 값을 읽지 못했습니다.');}}return input;};
-function bool(input:unknown):boolean{
- if(typeof input==='boolean')return input;
- const text=typeof input==='string'?input.trim().toLowerCase():'';
- if(['true','on','yes','켜기','켬','1'].includes(text))return true;
- if(['false','off','no','끄기','끔','0'].includes(text))return false;
- throw invalid('true 또는 false여야 합니다.');
-}
 const word=(input:unknown)=>typeof input==='string'?input.trim().toLowerCase():input;
 
 /** The rows, in the shape of agentos-settings.ts `Setting` (structural; that file adds them to its catalogue). */

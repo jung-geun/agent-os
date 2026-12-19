@@ -183,6 +183,15 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   await only(page,'settings');
   expect(await title(page)).toBe('설정');
   expect(await pressed(page)).toEqual(['false','false','false']);
+  // The messenger connections are in 설정 again (the same cards as 설정 › 메신저 연결), as the list's "설정 · 메신저 연결" button says.
+  const settings=panel(page).locator('.chat-settings');
+  await settings.locator('summary',{hasText:'Discord 연결'}).waitFor();
+  expect(await settings.locator('summary').allInnerTexts()).toEqual(expect.arrayContaining(['Discord 연결 · 연결됨',expect.stringMatching(/^Telegram 연결/),expect.stringMatching(/^Slack 연결/)]));
+  await settings.locator('summary',{hasText:'Discord 연결'}).click();
+  expect(await settings.getByRole('button',{name:'Discord 설정 저장'}).isVisible()).toBe(true);
+  expect(await settings.getByText('봇이 초대된 서버의 채널',{exact:true}).isVisible()).toBe(true);
+  expect(await page.getByRole('button',{name:'설정 · 메신저 연결'}).count()).toBeGreaterThan(0);
+  await settings.locator('summary',{hasText:'Discord 연결'}).click();
   await shot(page,'settings');
   await page.close();
  },90_000);
@@ -341,7 +350,9 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   const status=await page.locator('.chat-composer-status').innerText();
   for(const gone of ['베어메탈','호스트 전체','Shift+Enter','이 컴퓨터에서 실행'])expect(status).not.toContain(gone);
   // Short: "Sonnet 4.5 높음" and the ring; the context share is in the ring's name and tooltip.
-  expect(status).toMatch(/^\s*🤖\s*하위 에이전트\s*2\s*❓\s*질문\s*4\s*Sonnet 4\.5\s*높음/);
+  // The sub-agents at work are counted by the header's 태스크 button, not by a chip here as well.
+  expect(status).toMatch(/^\s*❓\s*질문\s*4\s*Sonnet 4\.5\s*높음/);
+  expect(status).not.toContain('하위 에이전트');
   expect(status).not.toMatch(/Claude|추론|컨텍스트/);
   expect(await page.locator('.chat-ring').getAttribute('aria-label')).toMatch(/^컨텍스트 24% 사용/);
   // Fast mode is off in the fixture, so its chip is absent.

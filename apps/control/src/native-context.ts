@@ -1,4 +1,4 @@
-import {open,readFile,stat} from 'node:fs/promises';
+import {readFile,stat} from 'node:fs/promises';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 import type {AgentMessage} from '@earendil-works/pi-agent-core';
 import {compactionSaved,compactionTotals,type NativeCompactionEntry} from '@agent-os/contracts/native-compaction';
@@ -134,6 +134,7 @@ export async function gitInfo(directory:string):Promise<NativeContextReport['wor
  return null;
 }
 
+const previewChars=4000;
 /**
  * The instruction files a run's prompt gets (native-instructions.ts InstructionLoader.load), for the side panel: each with what of it
  * went in and the start of that text; the state says the total, the limit, what was skipped, the output style and the owner's own.
@@ -145,21 +146,3 @@ export function instructionsReport(result:InstructionsResult,personal:{outputSty
  };
 }
 
-const instructionFiles=['AGENTS.md','CLAUDE.md'],previewChars=4000;
-/** Project instruction files at the top of the workspace, each with the start of its text. */
-export async function instructionsIn(directory:string):Promise<NativeContextReport['workspace']['instructions']>{
- const found=await Promise.all(instructionFiles.map(async name=>{
-  const path=join(directory,name);
-  const info=await stat(path).catch(()=>null);
-  if(!info?.isFile())return null;
-  const file=await open(path,'r').catch(()=>null);
-  if(!file)return null;
-  try{
-   const buffer=Buffer.alloc(Math.min(info.size,previewChars*4));
-   const {bytesRead}=await file.read(buffer,0,buffer.length,0);
-   const text=buffer.subarray(0,bytesRead).toString('utf8').replace(/\uFFFD+$/,'');
-   return {name,path,bytes:info.size,preview:text.slice(0,previewChars),truncated:info.size>bytesRead||text.length>previewChars};
-  }finally{await file.close();}
- }));
- return found.filter(item=>item!==null);
-}

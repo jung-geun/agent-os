@@ -34,3 +34,17 @@
 .metric-stack-other {fill:#b8c4ce}
 .metric-cpu-readout>span::before {content:"";display:inline-block;width:8px;height:8px;margin-right:4px;border-radius:1px;background:#277bb4}
 .metric-cpu-readout>[data-cpu-part="system"]::before {background:#c24e68}
+/* Without the collector's history the graph place says how to get one (menu bar popovers, 시스템 리소스 widget). */
+.metric-history-off {display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0;padding:8px 10px;border:1px dashed #c3d3e1;border-radius:6px;background:#f3f7fb;color:#45617a;font-size:11px;line-height:1.5}
+.metric-history-off p {flex:1 1 12em;min-width:0;margin:0;overflow-wrap:anywhere}
+.metric-history-enable {display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:4px 10px;border:1px solid #c5d5e3;border-radius:4px;background:#fff;color:#335d80;font:inherit;font-size:11px;white-space:nowrap;cursor:pointer}
+.metric-history-enable:hover {background:#e5eff9;border-color:#94b0c9}
+.metric-history-enable:disabled {cursor:default;opacity:.65}
+.metric-history-off .metric-history-error {flex-basis:100%;color:#a22b38}
+.menubar-card .metric-history-off {margin-bottom:8px}
+.desktop-resource-widget .metric-history-off {margin:4px 0 2px}
+@media(max-width:983px),(max-height:760px) {
+ /* The compact band has no graphs, so no place for the note either. */
+ .desktop-resource-widget .metric-history-off {display:none}
+}
+@media(forced-colors:active) {.metric-history-off {border-color:CanvasText}}

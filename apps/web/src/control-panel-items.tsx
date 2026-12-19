@@ -9,15 +9,17 @@ import {EnvironmentSettings,KnowledgeMcpSettings,VaultSettings,clientGrantsQuery
 import {OwnerAccountSettings} from './owner-account.tsx';
 import {HostSettings} from './approvals.tsx';
 import {AppearanceSettings,desktopThemeTitle} from './web-desktop-appearance.tsx';
-import {ModelConnectionsSettings} from './model-connections.tsx';
+import {Link} from 'react-router';
+import {MacEmptyState} from './mac-app/index.ts';
 import {SourceDevSettings} from './source-dev.tsx';
-import {McpServersSettings,useMcpServersStatus} from './mcp-servers.tsx';
+import {useMcpServersStatus} from './mcp-servers.tsx';
 import {RemoteAccessSettings,remoteAccessQuery} from './remote-access.tsx';
 import {WebSearchSettings,webSearchQuery} from './web-search-settings.tsx';
 import {MetricsSettings} from './metrics-settings.tsx';
 import {RemoteVmSettings} from './remote-vm.tsx';
 import {LoginSecuritySettings} from './login-security.tsx';
 import {ApiTokensSettings} from './api-tokens.tsx';
+import {McpAgentSettings} from './mcp-agent-settings.tsx';
 import {HooksSettings} from './webhooks-settings.tsx';
 import {MessengerSettings} from './messenger-settings.tsx';
 import {PluginsPanel,pluginStateLabels} from './plugins-panel.tsx';
@@ -54,25 +56,25 @@ const useTheme:LiveStatus=()=>{const theme=useWebDesktop()?.theme;return desktop
 
 /** The single control-panel registry: a new setting is one entry here. Order is display order within each group. */
 export const controlPanelItems:readonly ControlPanelItem[]=[
- {id:'model-connections',title:'AI 프로바이더',icon:'provider',group:'모델',summary:'구독 로그인·API 키 연결, 계정과 남은 한도 확인',path:'/agent-settings/model-connections',component:ModelConnectionsSettings},
+ {id:'model-connections',title:'AI 프로바이더',icon:'provider',group:'모델',summary:'AI 프로바이더 앱에서 구독 로그인·API 키 연결, 계정과 남은 한도 확인',path:'/model-connections'},
  {id:'execution',title:'서브 실행 한도',icon:'gauge',group:'실행',summary:'동시 실행 · sandbox · CPU · 메모리 · 위임 한도',path:'/agent-settings/execution',component:AgentExecutionSettings,useStatus:useLimits},
- {id:'agentos-settings',title:'AgentOS 설정',icon:'gauge',group:'실행',summary:'턴 제한(작업 구간) · 에이전트·채널·브라우저 등 전체 설정 · 검색',path:'/agent-settings/agentos-settings',component:AgentOSSettingsPage},
  {id:'environment',title:'실행 환경',icon:'terminal',group:'실행',summary:'호스트 플랫폼 · 데이터 루트 · 서비스 origin',path:'/agent-settings/environment',component:EnvironmentSettings,useStatus:useEnvironment},
  {id:'update',title:'업데이트',icon:'refresh',group:'실행',summary:'npm 설치의 새 버전 확인·내려받기 · 채널 · 적용 방법(agentos update)',path:'/agent-settings/update',component:AgentUpdateSettings,useStatus:useUpdate},
  {id:'plugins',title:'플러그인',icon:'wrench',group:'실행',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
  {id:'tool-permissions',title:'도구 허용 규칙',icon:'wrench',group:'실행',summary:'확인 카드의 항상 허용·거절 규칙 · 범위·사용 횟수 · 검색·편집·삭제 · 신뢰 사이트',path:'/agent-settings/tool-permissions',component:ToolPermissionsSettings},
- {id:'hooks',title:'훅',icon:'wrench',group:'실행',summary:'도구 전후·메시지·종료 때 실행하는 명령(Claude Code hooks 형식) · 프로젝트 훅 승인 · 끄기 · 최근 실행',path:'/agent-settings/hooks',component:LifecycleHooksSettings},
- {id:'subagents',title:'하위 에이전트',icon:'wrench',group:'실행',summary:'하위 에이전트 정의(Claude Code agents 형식) · 지시문·도구 제한·모델 · 프로젝트 정의 승인',path:'/agent-settings/subagents',component:AgentDefinitionsSettings},
- {id:'mcp-servers',title:'MCP 서버',icon:'wrench',group:'실행',summary:'MCP 서버 연결 · 에이전트 도구 제공 · 연결 테스트',path:'/agent-settings/mcp-servers',component:McpServersSettings,useStatus:useMcpServersStatus},
- {id:'tools-skills',title:'도구·스킬',icon:'tools-skills',group:'실행',summary:'도구·스킬 앱에서 MCP 서버·스킬·에이전트 도구를 한곳에서 관리',path:'/tools'},
+ {id:'hooks',title:'실행 훅',icon:'wrench',group:'실행',summary:'도구 전후·메시지·종료 때 실행하는 명령(Claude Code hooks 형식) · 프로젝트 훅 승인 · 끄기 · 최근 실행 (사건·크론 자동화는 자동화 앱)',path:'/agent-settings/hooks',component:LifecycleHooksSettings},
+ {id:'subagents',title:'서브 에이전트 정의',icon:'wrench',group:'실행',summary:'서브 에이전트 정의(Claude Code agents 형식) · 지시문·도구 제한·모델 · 프로젝트 정의 승인 (실행 중인 서브 에이전트는 서브 에이전트 앱)',path:'/agent-settings/subagents',component:AgentDefinitionsSettings},
+ {id:'tools-skills',title:'도구·스킬·MCP 서버',icon:'tools-skills',group:'실행',summary:'도구·스킬 앱에서 MCP 서버 연결·테스트, 스킬 작성·가져오기, 에이전트 도구 켜기·끄기',path:'/tools',useStatus:useMcpServersStatus},
  {id:'web-search',title:'웹 검색',icon:'link',group:'실행',summary:'검색 백엔드 선택 · 답변형(Gemini·Perplexity·OpenAI·Claude) · API 키 · 테스트 검색',path:'/agent-settings/web-search',component:WebSearchSettings,useStatus:useWebSearch},
+ {id:'agentos-settings',title:'고급 설정',icon:'gauge',group:'실행',summary:'모든 설정 키를 한 목록에서 검색·편집(턴 제한 포함) · 전용 화면이 있는 항목은 그 화면을 권장',path:'/agent-settings/agentos-settings',component:AgentOSSettingsPage},
  {id:'metrics',title:'관측성',icon:'gauge',group:'실행',summary:'Prometheus /metrics · 스크래핑 토큰 · OTLP 내보내기',path:'/agent-settings/metrics',component:MetricsSettings},
  {id:'messengers',title:'메신저 연결',icon:'link',group:'계정·접근',summary:'Discord·Telegram·Slack 봇 연결 · 허용 사용자·관리자 · 서버 채널·포럼 · 페어링 요청',path:'/agent-settings/messengers',component:MessengerSettings},
+ {id:'mcp-agent',title:'외부 에이전트(MCP)',icon:'link',group:'계정·접근',summary:'다른 에이전트(Claude Code·Codex 등)가 MCP로 작업을 맡기기 · 클라이언트 토큰 · 신뢰 수준 · 최근 요청',path:'/agent-settings/mcp-agent',component:McpAgentSettings},
  {id:'api-tokens',title:'API 토큰',icon:'link',group:'계정·접근',summary:'OpenAI 호환 API(/v1) · 범위 지정 토큰 발급·폐기 · 접속 허용 범위',path:'/agent-settings/api-tokens',component:ApiTokensSettings},
  {id:'feeds',title:'피드',icon:'link',group:'실행',summary:'RSS·Atom 피드의 새 글을 알림으로 받거나 에이전트에게 요약시킵니다 · 키워드 필터 · 확인 주기',path:'/agent-settings/feeds',component:FeedsSettings},
- {id:'webhooks',title:'웹훅',icon:'link',group:'계정·접근',summary:'OpenClaw 호환 웹훅(/hooks/wake · /hooks/agent · 매핑) · 토큰 · 접속·실행 권한',path:'/agent-settings/webhooks',component:HooksSettings},
+ {id:'webhooks',title:'OpenClaw 웹훅',icon:'link',group:'계정·접근',summary:'OpenClaw 호환 웹훅(/hooks/wake · /hooks/agent · 매핑) · 토큰 · 접속·실행 권한 (자동화별 웹훅 주소는 자동화 앱)',path:'/agent-settings/webhooks',component:HooksSettings},
  {id:'login-security',title:'로그인 보안',icon:'user',group:'계정·접근',summary:'2차 인증(OTP·패스키) · 패스키 전용 · 로그인 토큰 · 신뢰 기기·세션',path:'/agent-settings/login-security',component:LoginSecuritySettings},
- {id:'macos-vm',title:'에이전트 컴퓨터',icon:'macos-vm',group:'실행',summary:'컴퓨터 관리 앱에서 VM 이미지·상태·할당 열기',path:'/macos-vm'},
+ {id:'macos-vm',title:'컴퓨터 관리',icon:'macos-vm',group:'실행',summary:'컴퓨터 관리 앱에서 에이전트 VM 이미지·상태·할당 열기',path:'/macos-vm'},
  {id:'remote-vm',title:'원격 VM',icon:'macos-vm',group:'실행',summary:'AWS·GCP·OpenStack 계정 연결 · VM 목록·만들기 · SSH 서버로 연결',path:'/agent-settings/remote-vm',component:RemoteVmSettings},
  {id:'vault',title:'Obsidian vault',icon:'vault',group:'저장소·지식',summary:'vault 등록·색인 상태 · 관리 폴더 소유',path:'/agent-settings/vault',component:VaultSettings,useStatus:useVault},
  {id:'mcp',title:'외부 지식 MCP',icon:'link',group:'저장소·지식',summary:'MCP 주소와 외부 클라이언트 경로·권한 승인',path:'/agent-settings/mcp',component:KnowledgeMcpSettings,useStatus:useClientGrants},
@@ -92,7 +94,18 @@ export const controlPanelHomePaths=['/agent-settings','/settings'] as const;
  * Details that are not tiles but stay reachable from links elsewhere: the notification center's "AgentOS 소스 개발 열기" on a pending
  * source patch opens this review (diff, approve/reject, rollback). Without it the button landed on the tile grid and the patch could not be decided.
  */
+/**
+ * A setting that moved to its own app (AI 프로바이더, 도구·스킬): old links and saved windows on the settings route say where it
+ * lives now and open it there, instead of a second copy of the same screen inside 설정.
+ */
+function MovedToApp({title,path,what}:{title:string;path:string;what:string}){
+ return <MacEmptyState icon="link" title={title+' 앱에서 관리합니다'} action={<Link className="button" to={path}>{title} 열기</Link>}>{what}은(는) 이제 {title} 앱 한 곳에서 관리합니다. 설정 목록의 항목도 같은 앱을 엽니다.</MacEmptyState>;
+}
+function ModelConnectionsMoved(){return <MovedToApp title="AI 프로바이더" path="/model-connections" what="구독 로그인·API 키 연결과 남은 한도"/>;}
+function McpServersMoved(){return <MovedToApp title="도구·스킬" path="/tools" what="MCP 서버 연결·테스트"/>;}
 export const controlPanelLinkedDetails:readonly ControlPanelDetail[]=[
+ {id:'model-connections-moved',title:'AI 프로바이더',icon:'provider',group:'모델',summary:'AI 프로바이더 앱으로 옮김',path:'/agent-settings/model-connections',component:ModelConnectionsMoved},
+ {id:'mcp-servers-moved',title:'MCP 서버',icon:'tools-skills',group:'실행',summary:'도구·스킬 앱으로 옮김',path:'/agent-settings/mcp-servers',component:McpServersMoved},
  {id:'source-dev',title:'AgentOS 소스 개발',icon:'wrench',group:'계정·접근',summary:'에이전트가 제안한 소스 패치 검토·승인·되돌리기',path:'/agent-settings/source-dev',component:SourceDevSettings},
 ];
 export const controlPanelDetails:readonly ControlPanelDetail[]=[...controlPanelItems.filter((item):item is ControlPanelDetail=>item.component!==undefined),...controlPanelLinkedDetails];

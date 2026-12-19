@@ -10,6 +10,7 @@ import {AgentBrowserSurface} from './agent-browser-surface.tsx';
 import {kindLabels,messageOf,SettingsPanel,StatusStrip} from './agent-chat-settings.tsx';
 import {VoicePanel} from './agent-chat-voice.tsx';
 import {UpgradePanel} from './agent-upgrade.tsx';
+import {MessengerSettings} from './messenger-settings.tsx';
 import {SourcesPanel} from './agent-chat-sources.tsx';
 import {TasksPanel} from './agent-chat-task-panel.tsx';
 import {QuestionsPanel} from './agent-chat-questions.tsx';
@@ -331,7 +332,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    {view==='session'&&sessionView}
    {view==='changes'&&<ChangesPanel sessionId={subsession?null:sessionId} version={version}/>}
    {view==='browser'&&<section className="agent-screen-monitor"><AgentBrowserSurface/></section>}
-   {view==='settings'&&(status?<div className="chat-settings"><StatusStrip status={status}/><SettingsPanel status={status}/><p className="chat-muted chat-side-note">Discord·Telegram·Slack 연결은 <button type="button" className="chat-link-button" disabled={!desktop} onClick={()=>desktop?.openApp('control-panel','/agent-settings/messengers')}>설정 › 메신저 연결</button>에서 설정합니다.</p><VoicePanel/><UpgradePanel/></div>:<p className="chat-muted chat-side-note">불러오는 중…</p>)}
+   {view==='settings'&&(status?<div className="chat-settings"><StatusStrip status={status}/><SettingsPanel status={status}/><MessengerSettings inChat/><VoicePanel/><UpgradePanel/></div>:<p className="chat-muted chat-side-note">불러오는 중…</p>)}
   </div>}
  </aside>;
 }

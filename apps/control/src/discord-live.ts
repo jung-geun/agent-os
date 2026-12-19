@@ -4,7 +4,7 @@ import {compactionEntry,compactionFailureNotice,compactionLiveLine} from '@agent
 import {clipFenced,discordTables} from './discord-tables.ts';
 import {subAgentName,taskTitle} from './native-title.ts';
 import {applyRunStatus,newRunStatus,runStatusLine,runSummaryLine,type RunStatus,type RunStatusContext} from '@agent-os/contracts/native-run-status';
-import {handoffNotice,shortDuration,thinkingHidden,thinkingTail,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
+import {clipText,handoffNotice,shortDuration,thinkingHidden,thinkingTail,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
 
 /**
  * Live rendering of a native run in Discord: one message per agent that is edited as the run streams, showing its todo list,
@@ -30,12 +30,7 @@ export const roleNames:Record<NativeRole,string>={main:'메인 에이전트',cod
 const toolNames:Record<string,string>={memory_search:'기억 검색',memory_remember:'기억 저장',exec:'명령 실행',read_file:'파일 읽기',write_file:'파일 쓰기',edit_file:'파일 수정',list_dir:'폴더 보기',browser:'브라우저',spawn_agent:'하위 에이전트 시작',wait_agent:'하위 에이전트 대기',list_agents:'하위 에이전트 목록',cancel_agent:'하위 에이전트 취소',ask_user:'질문',todo_write:'할 일 갱신',agentos_upgrade:'AgentOS 업그레이드'};
 
 /** Cuts to `max` UTF-16 units (what Discord's length limit counts), never inside a surrogate pair. */
-export function clip(value:string,max:number){
- if(value.length<=max)return value;
- let out='';
- for(const point of value){if(out.length+point.length>max-1)break;out+=point;}
- return out+'…';
-}
+export const clip=clipText;
 export const oneLine=(value:string)=>value.replace(/\s+/g,' ').trim();
 /** Neutralises markdown that would break the line it is put in (a tool argument, a task title). */
 const plain=(value:string)=>value.replace(/[`*_~|>#\\[\]]/g,match=>'\\'+match);

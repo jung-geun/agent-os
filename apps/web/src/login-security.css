@@ -7,7 +7,7 @@
 .login-sec-section:focus{outline:none}
 .login-sec-section:focus-visible{outline:2px solid #2368ad;outline-offset:4px}
 .login-sec-reauth{padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
-.login-sec-reauth[data-fresh=true]{border-color:#7fb79a;background:#eef8f2}
+.login-sec-reauth[data-fresh=true]{border-color:#7fb79a;border-color:light-dark(#7fb79a,#375a48);background:#eef8f2;background:light-dark(#eef8f2,#18271f)}
 .login-sec-form{display:grid;gap:10px;max-width:560px;min-width:0}
 .login-sec-form label{display:grid;gap:4px;min-width:0}
 .login-sec-form input:not([type=checkbox]):not([type=radio]){width:100%;max-width:360px;min-width:0;box-sizing:border-box}
@@ -18,24 +18,24 @@
 .login-sec-check>span{display:grid;gap:2px;flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
 .login-sec-check[data-disabled=true]{color:var(--muted)}
 .login-sec-check small{color:var(--muted)}
-.login-sec-why{color:#8a5a00!important}
+.login-sec-why{color:#8a5a00!important;color:light-dark(#8a5a00,#dba966)!important}
 .login-sec-choice{display:flex;flex-wrap:wrap;gap:6px 16px}
-.login-sec-badge{display:inline-block;margin-left:8px;padding:0 6px;border-radius:999px;background:#e3eef9;color:#1c4f7f;font-size:11px;font-style:normal;font-weight:600;vertical-align:1px}
+.login-sec-badge{display:inline-block;margin-left:8px;padding:0 6px;border-radius:999px;background:#e3eef9;background:light-dark(#e3eef9,#1a2a39);color:#1c4f7f;color:light-dark(#1c4f7f,#92c4f8);font-size:11px;font-style:normal;font-weight:600;vertical-align:1px}
 .login-sec-hint{margin:6px 0;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
 .login-sec-hint code,.login-sec-section code{overflow-wrap:anywhere}
-.login-sec-warning{margin:8px 0;padding:10px 14px;border:1px solid #e2c98f;border-radius:8px;background:#fdf8ec;color:#3f3418;line-height:1.55}
+.login-sec-warning{margin:8px 0;padding:10px 14px;border:1px solid #e2c98f;border:1px solid light-dark(#e2c98f,#4d4021);border-radius:8px;background:#fdf8ec;background:light-dark(#fdf8ec,#28210e);color:#3f3418;color:light-dark(#3f3418,#d0cbbc);line-height:1.55}
 .login-sec-warning ul{margin:6px 0 0;padding-left:18px}
-.login-sec-risk{padding:8px 10px;border-left:3px solid #b3323d;background:#fbeeee;color:#5a1a1f}
+.login-sec-risk{padding:8px 10px;border-left:3px solid #b3323d;background:#fbeeee;background:light-dark(#fbeeee,#322020);color:#5a1a1f;color:light-dark(#5a1a1f,#fcb8b7)}
 .login-sec-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .login-sec-actions button,.login-sec-inline button{white-space:normal}
-.login-sec-once{display:grid;gap:8px;max-width:720px;margin:12px 0;padding:12px 14px;border:1px solid #2368ad;border-radius:8px;background:#eef4fa}
+.login-sec-once{display:grid;gap:8px;max-width:720px;margin:12px 0;padding:12px 14px;border:1px solid #2368ad;border-radius:8px;background:#eef4fa;background:light-dark(#eef4fa,#1d252e)}
 .login-sec-once h4,.login-sec-once p{margin:0}
 .login-sec-secret{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-width:0}
 .login-sec-secret code,.login-sec-codes code,.login-sec-uri{padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;word-break:break-all;user-select:all;min-width:0}
 .login-sec-codes{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px}
 .login-sec-copy{display:inline-flex;gap:6px;align-items:center}
 .login-sec-enroll{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;min-width:0}
-.login-sec-qr{flex:none;width:200px;max-width:100%;height:auto;border:1px solid var(--border);border-radius:6px;background:#fff}
+.login-sec-qr{flex:none;width:200px;max-width:100%;height:auto;border:1px solid var(--border);border-radius:6px;background:#fff;background:light-dark(#fff,#1b1e23)}
 .login-sec-enroll-text{display:grid;gap:8px;flex:1 1 240px;min-width:0}
 .login-sec-enroll-text p{margin:0}
 .login-sec-uri{display:block;margin-top:6px}

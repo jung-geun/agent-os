@@ -4,6 +4,7 @@ import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {answer} from './ui-window-audit-fixtures.ts';
 import {statusbarFixture} from './statusbar-fixtures.ts';
+import {collectorStatus} from './task-manager-prometheus-fixtures.ts';
 
 /*
  * The desktop's top bar in a real Chrome. From 1440px (full layout) the agent items (에이전트, 구독 한도, 토큰) have their own
@@ -178,6 +179,131 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
     if(!single)expect(await page.locator('.menubar-item[data-item="sensors"]').getAttribute('aria-label')).toContain('Neural Engine 0.96 W');
     await page.screenshot({path:`/tmp/agentos-statusbar-${width}-sensors.png`});
    }
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
+
+ // ---- System items from the collector (system-metrics-query.tsx) ----------------------------------------------------------------
+ type Logged={path:string;mode:'instant'|'range'|null;statusbar:boolean;at:number};
+ /** The bar (and with `widget` the 시스템 리소스 widget) with every metrics request logged; `collector:'disabled'` answers like an install without it. */
+ async function openMetrics(width:number,{widget=false,collector='running' as 'running'|'disabled'}={}){
+  const page=await browser.newPage({viewport:{width,height:900},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
+  const errors:string[]=[],requests:Logged[]=[];
+  page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
+  // A history left by an earlier version in this tab: removed once, never written again.
+  await page.addInitScript(()=>{try{sessionStorage.setItem('agent-os.system-metrics.history.v1','[]');}catch{/* */}});
+  await page.route(base+'/bar.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/statusbar-ui-harness.ts"></script></body></html>'}));
+  await page.route(url=>url.pathname.startsWith('/api/')||url.pathname.startsWith('/health/'),async route=>{
+   const request=route.request(),url=new URL(request.url());
+   if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
+   if(url.pathname==='/api/native-agent/statusbar')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(statusbarFixture(now))});
+   if(url.pathname==='/api/system/metrics'||url.pathname.startsWith('/api/system/task-manager/prometheus'))
+    requests.push({path:url.pathname,mode:url.pathname.endsWith('/query_range')?'range':url.pathname.endsWith('/query')?'instant':null,statusbar:(url.searchParams.get('query')??'').includes('"k", "age"'),at:Date.now()});
+   if(collector==='disabled'&&url.pathname==='/api/system/task-manager/prometheus')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(collectorStatus('disabled'))});
+   if(collector==='disabled'&&url.pathname.startsWith('/api/system/task-manager/prometheus/'))return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'service_unavailable',message:'Prometheus가 꺼져 있습니다.'}})});
+   const reply=request.method()==='GET'?answer('GET',url.pathname,url.searchParams):null;
+   return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?reply.body:{error:{code:'unmocked',message:'없음'}})});
+  });
+  await page.goto(base+'/bar.html'+(widget?'?widget=1':''));
+  await page.waitForSelector('.menubar-item[data-item="cpu"]',{timeout:20_000});
+  const prom=()=>requests.filter(entry=>entry.mode!==null);
+  if(collector==='running')await expect.poll(()=>prom().length,{timeout:10_000}).toBeGreaterThan(0);
+  await expect.poll(()=>page.locator('.menubar-item[data-item="cpu"]').getAttribute('data-state'),{timeout:10_000}).toBe('ok');
+  return {page,errors,requests,prom};
+ }
+ const chipValue=(page:Page,item:string)=>page.locator(`.menubar-item[data-item="${item}"] .menubar-item-text strong`).innerText();
+ async function openSystemPopover(page:Page,item:string){
+  const node=page.locator('.menubar-popover');
+  await page.locator(`.menubar-item[data-item="${item}"]`).click();
+  await expect.poll(()=>node.evaluate(element=>element.matches(':popover-open'))).toBe(true);
+  return node;
+ }
+ const text=async(locator:import('playwright').Locator)=>(await locator.innerText()).replace(/\s+/g,' ');
+
+ it('items, popover and widget read one shared collector query per scrape, a range only while graphs are on screen',async()=>{
+  const {page,errors,requests,prom}=await openMetrics(1600,{widget:true});
+  try{
+   // The widget's graphs are on screen: the one query is the range over the graph window, and it is the status-bar query.
+   await expect.poll(()=>prom().some(entry=>entry.mode==='range')).toBe(true);
+   const widget=page.locator('.desktop-resource-widget');
+   await expect.poll(()=>text(widget.locator('.desktop-resource-sampling'))).toBe('Prometheus · 5초 수집');
+   await expect.poll(()=>widget.locator('.metric-graph path').count()).toBeGreaterThan(0);
+   const popover=await openSystemPopover(page,'cpu');
+   await expect.poll(()=>text(popover.locator('.menubar-sampling'))).toBe('Prometheus · 5초 수집');
+   await expect.poll(()=>popover.locator('.metric-stacked-graph path').count()).toBeGreaterThan(0);
+   // The same numbers everywhere, from the same answer.
+   const chip=await chipValue(page,'cpu'),hero=(await popover.locator('.menubar-hero-value').innerText()).replace(/\D/g,''),widgetValue=await widget.locator('[data-metric="cpu"] .desktop-resource-value').innerText();
+   expect(chip.replace('%','')).toBe(hero);expect(Math.round(Number(widgetValue.replace(/[^\d.]/g,'')))+'').toBe(hero);
+   const start=Date.now();await page.waitForTimeout(11_000);
+   const window=prom().filter(entry=>entry.at>=start);
+   // One request per 5 s scrape (two or three in 11 s), all of them the shared status-bar query.
+   expect(window.length).toBeGreaterThanOrEqual(2);expect(window.length).toBeLessThanOrEqual(3);
+   expect(prom().every(entry=>entry.statusbar)).toBe(true);
+   // Control's snapshot only fills what Prometheus has no series for: every 30 s, so at most one more in that window.
+   expect(requests.filter(entry=>entry.path==='/api/system/metrics'&&entry.at>=start).length).toBeLessThanOrEqual(1);
+   await page.screenshot({path:'/tmp/agentos-statusbar-1600-prometheus.png'});
+   expect(await page.evaluate(()=>Object.keys(sessionStorage))).toEqual([]);
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
+ it('the items alone send the instant query; a graph popover switches to the range and back',async()=>{
+  const {page,errors,prom}=await openMetrics(1600);
+  try{
+   await page.waitForTimeout(500);
+   expect(prom().map(entry=>entry.mode)).toEqual(['instant']);
+   expect(await page.locator('.menubar-item[data-item="cpu"]').getAttribute('aria-label')).toMatch(/^CPU \d+%$/);
+   await openSystemPopover(page,'network');
+   await expect.poll(()=>prom().at(-1)?.mode).toBe('range');
+   await page.keyboard.press('Escape');
+   const closed=prom().length;
+   await expect.poll(()=>prom().slice(closed).some(entry=>entry.mode==='instant'),{timeout:8000}).toBe(true);
+   expect(prom().slice(closed).every(entry=>entry.mode==='instant')).toBe(true);
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
+ it('stops every metrics request while the tab is hidden and resumes when it is shown',async()=>{
+  const {page,errors,requests}=await openMetrics(1600,{widget:true});
+  try{
+   const setHidden=(hidden:boolean)=>page.evaluate(value=>{Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>value?'hidden':'visible'});document.dispatchEvent(new Event('visibilitychange'));},hidden);
+   await setHidden(true);await page.waitForTimeout(300);
+   const hiddenAt=requests.length;
+   await page.waitForTimeout(11_000);
+   expect(requests.slice(hiddenAt)).toEqual([]);
+   await setHidden(false);
+   await expect.poll(()=>requests.slice(hiddenAt).some(entry=>entry.mode==='range'),{timeout:8000}).toBe(true);
+   expect(errors).toEqual([]);
+  }finally{await page.close();}
+ },60_000);
+
+ it('without the collector: Control\'s snapshot as current values, one line with the switch where the graphs were, nothing stored',async()=>{
+  const {page,errors,requests}=await openMetrics(1600,{widget:true,collector:'disabled'});
+  try{
+   // The snapshot's own numbers (ui-window-audit-fixtures: CPU 42.5%, GPU 18%).
+   await expect.poll(()=>chipValue(page,'cpu')).toBe('43%');
+   expect(await chipValue(page,'sensors')).toBe('18%');
+   const widget=page.locator('.desktop-resource-widget');
+   expect(await text(widget.locator('.desktop-resource-sampling'))).toBe('수집기 꺼짐 · 현재 값만');
+   expect(await text(widget.locator('.metric-history-off'))).toContain('수집기를 켜면 기록이 보입니다.');
+   expect(await widget.getByRole('button',{name:'수집기 켜기'}).count()).toBe(1);
+   expect(await widget.locator('.metric-graph').count()).toBe(0);
+   for(const item of ['cpu','memory','network','sensors']){
+    if(await page.locator('.menubar-popover').evaluate(element=>element.matches(':popover-open')))await page.keyboard.press('Escape');
+    const popover=await openSystemPopover(page,item);
+    await expect.poll(()=>popover.getAttribute('data-item')).toBe(item);
+    expect(await text(popover.locator('.menubar-sampling')),item).toBe('수집기 꺼짐 · 현재 값만');
+    expect(await text(popover.locator('.metric-history-off')),item).toContain('수집기를 켜면 기록이 보입니다.');
+    expect(await popover.locator('.metric-graph').count(),item).toBe(0);
+    if(item==='cpu')await page.screenshot({path:'/tmp/agentos-statusbar-1600-collector-off.png'});
+   }
+   // Never a PromQL query against a collector that is off; Control's snapshot every 5 s.
+   const start=Date.now();await page.waitForTimeout(11_000);
+   expect(requests.filter(entry=>entry.mode!==null)).toEqual([]);
+   const snapshots=requests.filter(entry=>entry.path==='/api/system/metrics'&&entry.at>=start).length;
+   expect(snapshots).toBeGreaterThanOrEqual(2);expect(snapshots).toBeLessThanOrEqual(3);
+   expect(await page.evaluate(()=>Object.keys(sessionStorage))).toEqual([]);
    expect(errors).toEqual([]);
   }finally{await page.close();}
  },60_000);

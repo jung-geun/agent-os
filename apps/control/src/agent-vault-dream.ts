@@ -1,13 +1,15 @@
 import {isLeaderProcess} from './control-generation.ts';
 import {createHash,randomUUID} from 'node:crypto';
-import type {FastifyInstance,FastifyRequest} from 'fastify';
+import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import {AppError,type Principal} from '@agent-os/contracts';
 import {DreamResult,DreamSettings,DreamSettingsPatch,dreamDefaults,type DreamStatus} from '@agent-os/contracts/agent-vault-dream';
 import type {AuthService} from './auth.ts';
 import {jsonOf,lightText,redactSecrets,type LightModelHost} from './light-model.ts';
 import {agentProject,memoryId,stripKindLine,type AgentVault} from './native-memory.ts';
-import {intIn,localDay} from './skill-workshop.ts';
+import {localDay} from './skill-workshop.ts';
+import {rowBool as bool,rowInt} from './settings-rows-common.ts';
+import {requestHeaders} from './request-headers.ts';
 
 /*
  * Memory tidying ("dreaming", OpenClaw-style) for Agent Vault. Once a day at `dream.hour` (local time; off by default) or when the
@@ -244,19 +246,17 @@ function noteOf(row:Row,scope:'project'|'global'):Note|null{
 /** The dream.* rows of the agentos_settings catalogue; they write the same file the service reads. */
 export function dreamSettingRows(store:DreamStore){
  const dream=new AgentVaultDream({vault:undefined,agent:{} as LightModelHost,store});
- const bool=(input:unknown)=>{if(typeof input==='boolean')return input;const text=typeof input==='string'?input.trim().toLowerCase():'';if(['true','on','yes','켜기','켬','1'].includes(text))return true;if(['false','off','no','끄기','끔','0'].includes(text))return false;throw new AppError('invalid_input','true 또는 false여야 합니다.',422);};
  return [
   {key:'dream.enabled',group:'기억 정리',description:'매일 정해진 시각에 그날의 작업 기록과 최근 기억을 정리합니다(중복·모순 찾기, 일기 문서, 바뀐 사실은 새 기억으로 대체). 기존 기억은 고치거나 지우지 않습니다. 기본 꺼짐.',values:'true | false',who:'manager' as const,
    read:async()=>(await dream.settings()).enabled,parse:bool,write:async(value:unknown)=>{await dream.updateSettings({enabled:value});}},
   {key:'dream.hour',group:'기억 정리',description:'기억 정리를 시작하는 시각(이 컴퓨터의 현지 시간).',values:'0 ~ 23 (기본 4)',who:'manager' as const,
-   read:async()=>(await dream.settings()).hour,parse:(input:unknown)=>intIn(input,0,23),write:async(value:unknown)=>{await dream.updateSettings({hour:value});}},
+   read:async()=>(await dream.settings()).hour,parse:(input:unknown)=>rowInt(input,0,23),write:async(value:unknown)=>{await dream.updateSettings({hour:value});}},
  ];
 }
 
-function headers(request:FastifyRequest):Headers{const result=new Headers();for(const [name,value] of Object.entries(request.headers)){if(Array.isArray(value))for(const item of value)result.append(name,item);else if(value!==undefined)result.set(name,value);}return result;}
 /** Owner-only routes (agent-route-policy: 'deny'). */
 export function registerAgentVaultDreamRoutes(app:FastifyInstance,{dream,auth}:{dream:AgentVaultDream;auth:AuthService}):void{
- app.get('/api/agent-vault/dream',async(request,reply)=>{reply.header('cache-control','no-store');return dream.status(await auth.ownerPrincipal(headers(request)));});
- app.post('/api/agent-vault/dream/run',async request=>dream.runNow(await auth.requireOwnerMutation(headers(request))));
- app.put('/api/agent-vault/dream/settings',{bodyLimit:4096},async request=>{const principal=await auth.requireOwnerMutation(headers(request));if(principal.kind!=='owner'||principal.delegated)throw new AppError('forbidden','기억 정리는 소유자만 실행하고 볼 수 있습니다.',403);return dream.updateSettings(request.body);});
+ app.get('/api/agent-vault/dream',async(request,reply)=>{reply.header('cache-control','no-store');return dream.status(await auth.ownerPrincipal(requestHeaders(request)));});
+ app.post('/api/agent-vault/dream/run',async request=>dream.runNow(await auth.requireOwnerMutation(requestHeaders(request))));
+ app.put('/api/agent-vault/dream/settings',{bodyLimit:4096},async request=>{const principal=await auth.requireOwnerMutation(requestHeaders(request));if(principal.kind!=='owner'||principal.delegated)throw new AppError('forbidden','기억 정리는 소유자만 실행하고 볼 수 있습니다.',403);return dream.updateSettings(request.body);});
 }

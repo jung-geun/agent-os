@@ -4,6 +4,7 @@ import type {CollectorStatus,PromQueryResult} from '@agent-os/contracts/metrics-
 import type {TaskResources} from '@agent-os/contracts/task-manager';
 import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
 import {api} from './api.ts';
+import {promInstantUrl,promRangeUrl} from './metrics-collector.ts';
 import type {MetricPoint} from './metric-history.ts';
 import {
  bySummaryKey,coresQuery,disksQuery,filesystemsQuery,liveRate,liveWindow,networksQuery,parseCores,parseDisks,parseFilesystems,parseNetworks,summaryQuery,
@@ -28,9 +29,7 @@ export interface PerfData {
  cores:CoreSeries[];disks:DiskSeries[];networks:NetworkSeries[];volumes:VolumeInfo[];
  loading:boolean;
 }
-const statusPath='/api/system/task-manager/prometheus';
-const rangeUrl=(query:string,start:number,end:number,step:number)=>statusPath+'/query_range?query='+encodeURIComponent(query)+'&start='+start+'&end='+end+'&step='+step;
-const instantUrl=(query:string)=>statusPath+'/query?query='+encodeURIComponent(query);
+const rangeUrl=promRangeUrl,instantUrl=promInstantUrl;
 /** Interfaces the fallback leaves out (the same families as the PromQL filter). */
 const virtualNic=/^(lo|utun|awdl|llw|bridge|veth|docker|br-|gif|stf|anpi|ap\d|nan\d|virbr|tailscale|wg|tun|tap)/;
 

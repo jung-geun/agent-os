@@ -15,7 +15,6 @@ import {AppError} from '@agent-os/contracts';
  */
 export type ImportSource='claude-code'|'codex';
 export interface ImportedTool {name:string;detail:string;summary:string;isError:boolean}
-export interface ImportedStep {kind:'say';text:string}
 export interface ImportedTurn {prompt:string;at:number;texts:string[];tools:ImportedTool[]}
 export interface ImportedConversation {source:ImportSource;sourceId:string;title:string;cwd:string|null;startedAt:number;turns:ImportedTurn[];skippedLines:number}
 

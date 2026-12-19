@@ -195,6 +195,8 @@ export class ControlGeneration implements NativeGenerationHooks {
  agent:GenerationAgent|undefined;
  /** Called once this generation drains for `activeId` (main.ts tells its working runs: agentos-status.ts drainNote); never awaited. */
  onDrain:((activeId:string)=>Promise<void>|void)|undefined;
+ /** Long-lived connections that must move to the active generation when this one drains (shell streams: shell.ts releaseTransports). */
+ readonly releaseOnDrain:Array<()=>void>=[];
  constructor(readonly db:Database,readonly identity:GenerationIdentity,readonly role:'active'|'standby',readonly store:PrivateStore,private readonly options:{now?:()=>number;onError?:(error:unknown)=>void;fetch?:typeof fetch}={}){
   const now=options.now??Date.now;
   this.registry=new GenerationRegistry(db,identity,now);this.leases=new LeaseStore(db,now);
@@ -239,6 +241,7 @@ export class ControlGeneration implements NativeGenerationHooks {
   await this.gate.release();
   const moved=await this.agent?.handOverQueued(activeId)??0;
   this.server?.closeIdleConnections?.();
+  for(const release of this.releaseOnDrain){try{release();}catch(error){this.options.onError?.(error);}}
   return {...await this.status(),moved};
  }
  /** Rollback: a draining generation becomes active again (the new one failed). */
@@ -264,9 +267,14 @@ export const leadership:{isLeader:()=>boolean}={isLeader:()=>true};
 export function isLeaderProcess(){try{return leadership.isLeader();}catch{return false;}}
 
 export const effectorsPreparingMessage='AgentOS 새 버전이 준비 중입니다: 이전 버전이 진행 중인 작업을 마칠 때까지(최대 30분) 브라우저·컴퓨터·VM·화면 기능은 잠시 쓸 수 없습니다. 잠시 뒤 다시 시도하세요.';
-/** Route prefixes of host effectors (browser, computers, VMs, the AgentOS screen, host memory clean-up, old Docker agents). */
+/**
+ * Route prefixes of host effectors (browser, computers, VMs, the AgentOS screen, host memory clean-up, old Docker agents).
+ * `/api/standalone-control` is fenced for writes only: its GET is the owner's status read (database and private store, no host effect)
+ * that the menubar polls and the notification center seeds its event stream from, so fencing it showed "호스트 연결 확인 실패" and cut
+ * the owner feed for the whole handover. Revoking a connection (DELETE) and the agents' control requests stay fenced.
+ */
 export const effectorRoutes:readonly {prefix:string;writesOnly?:boolean}[]=[
- {prefix:'/api/browser'},{prefix:'/api/vm'},{prefix:'/api/shell/screen'},{prefix:'/api/system/memory/cleanup'},{prefix:'/api/standalone-control'},{prefix:'/internal/external'},
+ {prefix:'/api/browser'},{prefix:'/api/vm'},{prefix:'/api/shell/screen'},{prefix:'/api/system/memory/cleanup'},{prefix:'/api/standalone-control',writesOnly:true},{prefix:'/internal/external'},
  {prefix:'/api/agents',writesOnly:true},{prefix:'/api/runs',writesOnly:true},{prefix:'/api/terminals',writesOnly:true},{prefix:'/terminals/',writesOnly:true},{prefix:'/api/agent-routines',writesOnly:true},
 ];
 /**

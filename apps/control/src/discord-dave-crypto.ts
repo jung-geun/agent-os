@@ -1,5 +1,5 @@
 import {createCipheriv,createDecipheriv,createECDH,createHash,createHmac,createPrivateKey,createPublicKey,randomBytes,sign as signRaw,verify as verifyRaw,type KeyObject} from 'node:crypto';
-import {encode,TlsWriter} from './discord-dave-tls.ts';
+import {encode} from './discord-dave-tls.ts';
 
 /*
  * MLS cipher suite 2, MLS_128_DHKEMP256_AES128GCM_SHA256_P256, the only suite DAVE protocol version 1 uses
@@ -80,7 +80,6 @@ function publicKeyObject(pub:Uint8Array){
  if(!key){key=createPublicKey({key:jwk(pub),format:'jwk'});if(keyCache.size>256)keyCache.clear();keyCache.set(id,key);}
  return key;
 }
-export const signaturePublicKey=(priv:Uint8Array)=>publicKeyOf(priv);
 export function signData(priv:Uint8Array,data:Uint8Array):Buffer{
  return signRaw('sha256',data,{key:createPrivateKey({key:jwk(publicKeyOf(priv),priv),format:'jwk'}),dsaEncoding:'der'});
 }
@@ -148,6 +147,5 @@ export function encryptWithLabel(pub:Uint8Array,label:string,context:Uint8Array,
 export function decryptWithLabel(priv:Uint8Array,label:string,context:Uint8Array,kemOutput:Uint8Array,ciphertext:Uint8Array):Buffer|null{
  try{return hpkeOpen(setupBaseR(kemOutput,priv,encryptContext(label,context)),empty,ciphertext);}catch{return null;}
 }
-export const writeHpkeCiphertext=(w:TlsWriter,value:HpkeCiphertext)=>w.opaque(value.kemOutput).opaque(value.ciphertext);
 
 export const random=(length:number)=>randomBytes(length);

@@ -48,6 +48,8 @@ agentos connect                              # connect a first model account (gu
 
 Model accounts: see [docs/model-connections.md](docs/model-connections.md) (Korean) or the web console's **AI 프로바이더** screen.
 
+External agents over MCP (Claude Code, Codex, any MCP client delegating tasks to AgentOS and checking results now or later; `agentos mcp`): [docs/mcp-server.md](docs/mcp-server.md) (Korean).
+
 **Update**: run the install command again to fetch the new version, then `agentos update --version <version>` (or `install.sh --update`). With a bundle file you already downloaded:
 `agentos update --bundle agentos-<version>-<platform>.tar.gz`. Roll back with `agentos update --rollback`.
 

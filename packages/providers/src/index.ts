@@ -6,13 +6,13 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { chatInput, providerInventory } from './catalog.ts';
-import { assertAuthority, connectionIdSchema, ProviderServiceError, providerIdSchema, type AssistantMessageEvent, type Authority, type ConnectionInfo, type ConnectionIssue, type ConnectionInput, type Context, type Model, type OwnerInteraction, type OwnerNotice, type ProviderInventoryEntry, type SecretResolver, type StoredConnection, type StreamRequestOptions, secretReferenceKind } from './contracts.ts';
+import { assertAuthority, connectionIdSchema, ProviderServiceError, providerIdSchema, type AssistantMessageEvent, type Authority, type ConnectionInfo, type ConnectionIssue, type ConnectionInput, type ConnectionUsage, type Context, type Model, type OwnerInteraction, type OwnerNotice, type ProviderInventoryEntry, type SecretResolver, type StoredConnection, type StreamRequestOptions, secretReferenceKind } from './contracts.ts';
 import { workerMessageSchema, type WorkerMessage, type WorkerRequest, type WorkerResult } from './protocol.ts';
 import { parseCredentialImport } from './credential-import.ts';
-import { describePlan, fetchClaudeUsage, inspectClaudeAccount } from './anthropic-oauth.ts';
+import { describePlan, fetchClaudeOAuthUsage, fetchClaudeUsage, inspectClaudeAccount } from './anthropic-oauth.ts';
 import { fetchCodexUsage } from './openai-codex-usage.ts';
 import { manifestCatalogFor, mergeManifestModels, type InheritedTransport, type ModelLifecycle } from './manifest-merge.ts';
-import { installedClaudeCodeVersion } from './claude-code-version.ts';
+import { effectiveClaudeCodeVersion, installedClaudeCodeVersion } from './claude-code-version.ts';
 import { sanitizeModels } from './model-sanitize.ts';
 import { diagnoseProviderError } from './provider-diagnosis.ts';
 export { catalogsFromManifests, firstPartyCatalogs, manifestCatalogFor, mergeManifestModels, type ManifestProviderCatalog, type ModelLifecycle } from './manifest-merge.ts';
@@ -22,9 +22,11 @@ export * from './contracts.ts';
 export { OPENCLAW_VERSION } from './catalog.ts';
 export { diagnoseProviderError, providerLabel, type ProviderDiagnosis } from './provider-diagnosis.ts';
 export { sanitizeModels, type SanitizedModels } from './model-sanitize.ts';
-export { ANTHROPIC_OAUTH_SCOPE, describePlan, fetchClaudeUsage, inspectClaudeAccount, exchangeAnthropicCode, fetchAnthropicProfile, parseAnthropicCode, readAnthropicProfile, refreshAnthropicCredential, startAnthropicLogin, type AnthropicLoginStart, type AnthropicProfile, type AnthropicTokens } from './anthropic-oauth.ts';
+export { ANTHROPIC_OAUTH_SCOPE, describePlan, fetchClaudeOAuthUsage, fetchClaudeUsage, inspectClaudeAccount, exchangeAnthropicCode, fetchAnthropicProfile, parseAnthropicCode, readAnthropicProfile, refreshAnthropicCredential, startAnthropicLogin, type AnthropicLoginStart, type AnthropicProfile, type AnthropicTokens } from './anthropic-oauth.ts';
 
 const require = createRequire(import.meta.url);
+/** The latest quota reading of a connection, next to its connection.json (see checkUsage). */
+const USAGE_FILE = 'usage.json';
 const storedSchema = z.custom<StoredConnection>((value: unknown): value is StoredConnection => {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
@@ -144,7 +146,18 @@ export class ProviderCatalogRuntime {
     try { raw = JSON.parse(text); } catch { throw new ProviderServiceError('provider_connection_unreadable', '연결 파일(connection.json)의 JSON 형식이 깨져 이 연결을 읽을 수 없습니다'); }
     const parsed = storedSchema.safeParse(raw);
     if (!parsed.success) throw new ProviderServiceError('provider_connection_unreadable', `연결 파일(connection.json)의 형식이 맞지 않아 이 연결을 읽을 수 없습니다${unreadableFields(raw)}`);
-    return parsed.data;
+    const row = parsed.data;
+    // The latest quota reading lives in its own file (checkUsage writes it without the connection lock); a newer one wins.
+    try {
+      const saved: unknown = JSON.parse(await readFile(join(this.directory(id), USAGE_FILE), 'utf8'));
+      const usage = saved && typeof saved === 'object' ? (saved as { usage?: unknown }).usage as ConnectionUsage | undefined : undefined;
+      const at = usage && typeof usage.checkedAt === 'string' ? Date.parse(usage.checkedAt) : NaN;
+      if (row.status === 'configured' && usage && Number.isFinite(at) && !(Date.parse(row.account?.usage?.checkedAt ?? '') >= at)) {
+        const newer = !(Date.parse(row.account?.checkedAt ?? '') > at);
+        row.account = { ...(row.account ?? { state: 'ok' as const, checkedAt: usage.checkedAt }), ...(newer ? { state: 'ok' as const, checkedAt: usage.checkedAt } : {}), usage };
+      }
+    } catch { /* no reading yet, or an unreadable one: the stored account stays */ }
+    return row;
   }
   /** What can still be told about a connection whose file cannot be read: its id, and the provider and label when they parse. */
   private async unreadable(id: string, error: unknown): Promise<ConnectionInfo> {
@@ -373,6 +386,7 @@ export class ProviderCatalogRuntime {
         await assertAuthority(authority); await writeFile(join(dir, 'service-account.json'), JSON.stringify(account), { mode: 0o600 });
       }
       if (input.methodId === 'service-account' && !input.serviceAccount) throw new ProviderServiceError('provider_credentials_required', 'Explicit Google service-account or ADC credentials are required');
+      await rm(join(dir, USAGE_FILE), { force: true });
       const connected = await this.result('connect', row, authority, interaction);
       connected.connection.models = sanitizeModels(connected.models, provider.id).models.map(publicModel);
       await this.persist(connected.connection, authority, generation);
@@ -403,6 +417,7 @@ export class ProviderCatalogRuntime {
         environment: {}, profiles: [{ profileId: value.profileId, credential: value.credential }],
         config: endpoint ? { models: { providers: { [provider.id]: { baseUrl: endpoint, models: [] } } } } : {}, routeIdentity,
         privateOrigins: value.allowPrivateNetwork === undefined ? previous?.privateOrigins ?? [] : value.allowPrivateNetwork && endpoint ? [new URL(endpoint).origin] : [] };
+      await rm(join(this.directory(id), USAGE_FILE), { force: true });
       const result = await this.result('connect', row, authority);
       result.connection.models = sanitizeModels(result.models, provider.id).models.map(publicModel);
       await this.persist(result.connection, authority, generation);
@@ -421,24 +436,55 @@ export class ProviderCatalogRuntime {
       return publicInfo(row);
     } finally { release(); }
   }
-  /** Reads the subscription quota windows of a stored Claude token (one-token request) or ChatGPT sign-in (no inference) and records them on the connection. */
+  /**
+   * Reads the subscription quota windows of a stored Claude sign-in (its quota endpoint, else a one-token request) or ChatGPT
+   * sign-in (no inference) and records them next to the connection.
+   *
+   * It never takes the connection lock: a model stream holds that lock until its reply ends, so a reading queued behind the
+   * streams of busy sub-agents waited minutes and then ran with its caller's 20 s deadline already spent ("응답 대기 시간 초과").
+   * A reading only reads the stored credential and writes `usage.json` (merged by `read`), which no stream rewrites. Callers that
+   * ask while a reading runs share it; each stops waiting at its own signal while the reading finishes and is kept.
+   */
   async checkUsage(id: string, modelId: string | undefined, authority: Authority): Promise<ConnectionInfo> {
-    const release = await this.acquire(id);
+    await assertAuthority(authority);
+    connectionIdSchema.parse(id);
+    let pending = this.usageReads.get(id);
+    if (!pending) {
+      pending = this.readUsage(id, modelId).finally(() => this.usageReads.delete(id));
+      pending.catch(() => undefined);
+      this.usageReads.set(id, pending);
+    }
+    const signal = authority.signal;
+    if (!signal) return pending;
+    signal.throwIfAborted();
+    const stopped = Promise.withResolvers<never>();
+    const onAbort = () => stopped.reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    try { return await Promise.race([pending, stopped.promise]); } finally { signal.removeEventListener('abort', onAbort); }
+  }
+  private readonly usageReads = new Map<string, Promise<ConnectionInfo>>();
+  private async readUsage(id: string, modelId: string | undefined): Promise<ConnectionInfo> {
     const generation = this.generations.get(id) ?? 0;
-    authority = this.connectionAuthority(id, generation, authority);
+    const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+    const credential = row.profiles[0]?.credential;
+    let usage;
+    if (row.providerId === 'anthropic' && credential && (credential.type === 'oauth' || modelId)) {
+      usage = await fetchClaudeOAuthUsage(credential).catch(error => { if (error instanceof ProviderServiceError) throw error; return undefined; });
+      if (!usage && modelId) usage = await fetchClaudeUsage(credential, modelId, undefined, { timeoutMs: 15_000, userAgent: `claude-cli/${effectiveClaudeCodeVersion(await this.claudeCodeVersion().catch(() => undefined))}` });
+    }
+    else if (row.providerId === 'openai' && credential?.type === 'oauth') usage = await fetchCodexUsage(credential);
+    else throw new ProviderServiceError('provider_quota_unavailable', 'Quota can only be read from a stored Claude sign-in or token, or a ChatGPT sign-in');
+    if (!usage) throw new ProviderServiceError('provider_quota_unavailable', 'The provider did not report quota windows for this connection');
+    if (this.closed || (this.generations.get(id) ?? 0) !== generation) throw new ProviderServiceError('provider_connection_changed', 'Provider connection changed during this operation');
+    const dir = this.directory(id), temp = join(dir, `usage.${randomUUID()}.tmp`);
     try {
-      const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
-      const credential = row.profiles[0]?.credential;
-      let usage;
-      if (row.providerId === 'anthropic' && credential && modelId) usage = await fetchClaudeUsage(credential, modelId, authority.signal);
-      else if (row.providerId === 'openai' && credential?.type === 'oauth') usage = await fetchCodexUsage(credential, authority.signal);
-      else throw new ProviderServiceError('provider_quota_unavailable', 'Quota can only be read from a stored Claude sign-in or token, or a ChatGPT sign-in');
-      if (!usage) throw new ProviderServiceError('provider_quota_unavailable', 'The provider did not report quota windows for this connection');
-      // A successful reading proves the token works now, so it replaces an older rejected or expired state.
-      row.account = { ...row.account, state: 'ok', checkedAt: usage.checkedAt, usage };
-      await this.persist(row, authority, generation);
-      return publicInfo(row);
-    } finally { release(); }
+      await writeFile(temp, JSON.stringify({ checkedAt: usage.checkedAt, usage }), { mode: 0o600, flag: 'wx' });
+      if (this.closed || (this.generations.get(id) ?? 0) !== generation) throw new ProviderServiceError('provider_connection_changed', 'Provider connection changed during this operation');
+      await rename(temp, join(dir, USAGE_FILE));
+    } finally { await rm(temp, { force: true }); }
+    // A successful reading proves the token works now, so it replaces an older rejected or expired state.
+    row.account = { ...row.account, state: 'ok', checkedAt: usage.checkedAt, usage };
+    return publicInfo(row);
   }
   async renameConnection(id: string, label: string, authority: Authority): Promise<ConnectionInfo> {
     const release = await this.acquire(id);
@@ -501,5 +547,6 @@ export class ProviderCatalogRuntime {
     for (const id of this.generations.keys()) this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
     await Promise.all([...this.workers.keys()].map(id => this.stopWorker(id)));
     await Promise.all([...this.locks.values()]);
+    await Promise.allSettled([...this.usageReads.values()]);
   }
 }

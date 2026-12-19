@@ -1,7 +1,7 @@
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
-import {AppError} from '@agent-os/contracts';
 import type {InstallMethod} from '@agent-os/contracts/edition';
+import {rowBool as parseBool} from './settings-rows-common.ts';
 
 /*
  * Development mode (docs/plugins.md §7.1): agent upgrade proposals (agentos_upgrade, approving/rejecting proposals, the source-dev skill)
@@ -45,13 +45,6 @@ export function devMode(input:DevModeInput):DevModeResult{
  return {active:reasons.length===0,reasons:reasons.length?reasons:['소스 설치 + 개발자 표식('+(marker==='file'?devMarkerFile+' 파일':devEnv+'=1')+')'+(input.settings?.enabled===true?' + 설정 '+devSettingName+' 켜짐':'')],marker};
 }
 
-const parseBool=(input:unknown)=>{
- if(typeof input==='boolean')return input;
- const text=typeof input==='string'?input.trim().toLowerCase():'';
- if(['true','on','yes','켜기','켬','1'].includes(text))return true;
- if(['false','off','no','끄기','끔','0'].includes(text))return false;
- throw new AppError('invalid_input','true 또는 false여야 합니다.',422);
-};
 
 /** The stored dev.enabled, or undefined when never set. */
 export async function readDevEnabled(store:{get(name:string):Promise<string|undefined>}):Promise<boolean|undefined>{

@@ -32,6 +32,7 @@ export function requesterRank(requester:NativeRequester|null|undefined):number{
  if(requester.kind==='orchestrator')return Math.min(requesterRank(requester.on),2);
  if(requester.kind==='owner')return 4;
  if(requester.kind==='automation')return requester.untrusted===true?0:2;
+ if(requester.kind==='mcp')return requester.trust==='trusted'?2:1;
  if(requester.guest===true)return 0;
  return requester.manager?3:1;
 }
@@ -50,6 +51,7 @@ export function requesterLabel(requester:NativeRequester|null|undefined):string{
  if(requester.kind==='owner')return '웹 콘솔 소유자';
  if(requester.kind==='orchestrator')return '메인 오케스트레이터의 하달 ('+requesterLabel(requester.on)+')';
  if(requester.kind==='discord')return 'Discord 사용자 '+(requester.userId||'(ID 없음)')+(requester.manager?' (관리자)':'');
+ if(requester.kind==='mcp')return '🔌 MCP 클라이언트 '+requester.name+(requester.trust==='trusted'?' (신뢰)':'');
  if(requester.kind==='telegram'||requester.kind==='slack')return (requester.kind==='telegram'?'Telegram':'Slack')+' 사용자 '+(requester.userId||'(ID 없음)')+(requester.manager?' (관리자)':'');
  return '자동화 '+requester.id;
 }

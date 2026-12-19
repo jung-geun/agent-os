@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {packageUpdateSettingRows} from './package-update.ts';
 import {AppError} from '@agent-os/contracts';
-import {nativeQueueLimits,NativeConfig,NativeDiscordChannel,NativeEffortSetting,type NativeDiscordStatus,type NativeRequester,type NativeStatus} from '@agent-os/contracts/native-agent';
+import {nativeQueueLimits,NativeConfig,NativeDiscordChannel,NativeEffortSetting,type NativeDiscordStatus,type NativeStatus} from '@agent-os/contracts/native-agent';
 import {compactAtRange} from '@agent-os/contracts/native-context';
 import {maxFallbacks,type NativeFallbacks} from '@agent-os/contracts/native-failover';
 import {ownerReviewedActions,type AutomationAction} from '@agent-os/contracts/automation';
@@ -44,6 +44,7 @@ import {remoteVmSettingRows,type RemoteVmSettingsSource} from './remote-vm-setti
 import {safety,safetySettingRows} from './safety-runtime.ts';
 import {everywhereSettingRows,type EverywhereDeps} from './settings-everywhere.ts';
 import {projectSettingRows} from './project-setting-rows.ts';
+import {rowBool as bool,rowInt as int,rowJson as json} from './settings-rows-common.ts';
 
 /*
  * AgentOS settings the native agent can read and, for a manager, change (the agentos_settings tool, agentos-settings-tool.ts).
@@ -133,19 +134,6 @@ interface Setting {
 
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
 const show=(value:unknown)=>{const text=value===undefined?'(없음)':JSON.stringify(value);return text.length>300?text.slice(0,299)+'…':text;};
-function bool(input:unknown):boolean{
- if(typeof input==='boolean')return input;
- const text=typeof input==='string'?input.trim().toLowerCase():'';
- if(['true','on','yes','켜기','켬','1'].includes(text))return true;
- if(['false','off','no','끄기','끔','0'].includes(text))return false;
- throw invalid('true 또는 false여야 합니다.');
-}
-function int(input:unknown,min:number,max:number):number{
- const value=typeof input==='string'&&input.trim()!==''?Number(input):input;
- if(typeof value!=='number'||!Number.isInteger(value)||value<min||value>max)throw invalid(min+'~'+max+' 사이의 정수여야 합니다.');
- return value;
-}
-const json=(input:unknown)=>{if(typeof input==='string'&&/^\s*[[{]/.test(input)){try{return JSON.parse(input) as unknown;}catch{throw invalid('JSON 값을 읽지 못했습니다.');}}return input;};
 function ids(input:unknown):string[]{
  const raw=json(input),list=typeof raw==='string'?raw.split(/[\s,]+/).filter(Boolean):raw;
  const parsed=z.array(z.string().regex(/^\d{5,25}$/)).max(20).safeParse(list);
@@ -207,6 +195,8 @@ export class AgentOSSettings {
   if(!requester)return {refusal:managerOnly+' 이 작업을 요청한 사람을 확인할 수 없습니다.'};
   if(requester.kind==='owner')return {actor:{kind:'owner'}};
   if(requester.kind==='automation')return {refusal:managerOnly+' 자동화가 시작한 작업은 설정을 바꿀 수 없습니다.'};
+  // An external agent through MCP never changes AgentOS settings, trusted or not (docs/mcp-server.md).
+  if(requester.kind==='mcp')return {refusal:managerOnly+' 외부 에이전트(MCP 클라이언트 '+requester.name+')가 시작한 작업은 설정을 바꿀 수 없습니다. 소유자가 직접 요청해야 합니다.'};
   // Work a main conversation handed to a project never changes settings (docs/orchestrators.md §5.2).
   if(requester.kind==='orchestrator')return {refusal:managerOnly+' 메인 오케스트레이터가 하달한 작업은 설정을 바꿀 수 없습니다. 관리자가 직접 요청해야 합니다.'};
   // A manager both when the message arrived and now: a role taken away meanwhile counts at once.

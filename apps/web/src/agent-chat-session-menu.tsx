@@ -7,8 +7,9 @@ import {messageOf} from './agent-chat-settings.tsx';
 import './agent-chat-session-menu.css';
 
 /*
- * Session management in the web chat's list: a row menu (pin, archive, redacted export, read-only share link, delete), the archive
- * view and the import dialog for Claude Code / Codex session files (control: native-session-admin.ts, native-share.ts).
+ * Session management in the web chat's list: a row menu (pin, archive, read-only share link, delete), the archive view and the import
+ * dialog for Claude Code / Codex session files (control: native-session-admin.ts, native-share.ts). Files (also the redacted ones for
+ * sharing) are exported from the conversation header's 내보내기 menu only (agent-chat-export.tsx), so there is one place for it.
  */
 const Share=z.object({enabled:z.boolean(),links:z.array(z.object({id:z.string(),createdAt:z.string(),expiresAt:z.string(),revokedAt:z.string().nullable(),active:z.boolean()}))});
 const Candidates=z.object({items:z.array(z.object({path:z.string(),source:z.enum(['claude-code','codex']),bytes:z.number(),modifiedAt:z.string(),imported:z.boolean()}))});
@@ -22,13 +23,11 @@ export function SessionMenu({item,archived,onChanged,onDeleted}:{item:NativeSess
  return <details ref={menu} className="session-menu" onToggle={()=>{if(!menu.current?.open){setConfirming(false);setError('');}}} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget)&&!sharing)close();}}>
   <summary aria-label={item.title+' 메뉴'} title="대화 관리">⋯</summary>
   <ul role="menu" aria-label="대화 관리">
-   {!archived&&<li role="none"><button type="button" role="menuitem" onClick={()=>void run(()=>api(base(item.id)+'/pin',{value:!item.pinnedAt},'PUT'))}>{item.pinnedAt?'고정 해제':'📌 맨 위에 고정'}</button></li>}
-   <li role="none"><button type="button" role="menuitem" onClick={()=>void run(()=>api(base(item.id)+'/archive',{value:!archived},'PUT'))}>{archived?'보관 해제':'🗄 보관함으로 옮기기'}</button></li>
-   <li role="none"><a role="menuitem" href={base(item.id)+'/share/export?format=md'} download onClick={close}>Markdown으로 내보내기 <small>비밀값 가림</small></a></li>
-   <li role="none"><a role="menuitem" href={base(item.id)+'/share/export?format=html'} download onClick={close}>HTML로 내보내기 <small>비밀값 가림</small></a></li>
+   {!archived&&<li role="none"><button type="button" role="menuitem" onClick={()=>void run(()=>api(base(item.id)+'/pin',{value:!item.pinnedAt},'PUT'))}>{item.pinnedAt?'고정 해제':'맨 위에 고정'}</button></li>}
+   <li role="none"><button type="button" role="menuitem" onClick={()=>void run(()=>api(base(item.id)+'/archive',{value:!archived},'PUT'))}>{archived?'보관 해제':'보관함으로 옮기기'}</button></li>
    <li role="none"><button type="button" role="menuitem" onClick={()=>{setSharing(true);close();}}>읽기 전용 공유 링크…</button></li>
    <li role="none">{confirming
-    ?<span className="session-menu-confirm" role="alertdialog" aria-label="삭제 확인">하위 세션·첨부·기록 파일까지 지우며 되돌릴 수 없습니다.
+    ?<span className="session-menu-confirm" role="alertdialog" aria-label="삭제 확인"><span>하위 세션·첨부·기록 파일까지 지우며 되돌릴 수 없습니다.</span>
       <button type="button" className="danger" onClick={()=>void run(()=>api(base(item.id)+'?confirm=1',undefined,'DELETE'),()=>onDeleted(item.id))}>삭제</button>
       <button type="button" onClick={()=>setConfirming(false)}>취소</button></span>
     :<button type="button" role="menuitem" className="danger" onClick={()=>setConfirming(true)}>삭제…</button>}</li>

@@ -21,8 +21,11 @@
 :where(.window-page) :is(code,small){overflow-wrap:anywhere}
 :where(.window-page) :is(p,li,dd){overflow-wrap:break-word}
 :where(.window-page) fieldset{min-width:0}
-.secondary{color:var(--accent);background:transparent;border-color:var(--border)}
-.secondary:hover{background:#eaf1f8}
+/* Button roles on top of the primary <button> (style.css): bordered secondary, red-text danger, text-only link. */
+.secondary{color:var(--accent-text);background:var(--surface);border-color:var(--border-strong)}
+.secondary:hover{background:var(--accent-soft);filter:none}
+.link{min-height:0;padding:0;border:0;background:none;color:var(--accent-text);text-decoration:underline;text-underline-offset:3px}
+.link:hover{filter:none;text-decoration-thickness:2px}
 /* Data tables, shared by every window. Headers and short values stay on one line and words are never split per character, so a
  * long column cannot squeeze the others into slivers; long free text opts in with .cell-wide, codes break inside their own column.
  * .table-stack turns rows into labelled cards in a narrow window (each td carries data-label). */
@@ -35,7 +38,7 @@
 .nowrap,.table-scroll td.nowrap,.table-scroll .nowrap{white-space:nowrap}
 .table-scroll td.cell-wide{min-width:16em}
 .table-scroll td :is(button,.badge,.market-state,.market-health){white-space:nowrap;word-break:keep-all}
-.table-scroll td button{min-height:34px;padding:5px 12px;font-size:13px}
+.table-scroll td button{min-height:var(--control-h-sm);padding:4px 12px;font-size:13px}
 .table-scroll td>button+button,.table-scroll td>button+label,.table-scroll td>label+button{margin-left:6px}
 .cell-title{display:block;font-weight:600;overflow-wrap:anywhere;word-break:normal}
 .cell-source{display:block}
@@ -43,7 +46,7 @@
 .cell-check{display:inline-flex;align-items:center;gap:6px;font-weight:400;white-space:nowrap}
 .cell-check input{margin:0}
 .cell-tags{display:flex;flex-wrap:wrap;gap:4px;margin:0;padding:0;list-style:none;min-width:10em}
-.cell-tags code{display:inline-block;padding:1px 6px;border:1px solid var(--border);border-radius:4px;background:#f6f8fa;white-space:nowrap;overflow-wrap:normal}
+.cell-tags code{display:inline-block;padding:1px 6px;border:1px solid var(--border);border-radius:4px;background:var(--surface-2);white-space:nowrap;overflow-wrap:normal}
 /* A table with .table-stack becomes one labelled card per row when the window is narrow (600px; .table-stack-early: 900px for
  * tables with many columns, which a tablet-wide window (768–900px, often beside a sidebar) would squeeze into slivers). Each td
  * carries data-label; the row's title cell (.cell-wide) spans the card without a label. */
@@ -52,7 +55,7 @@
  .table-stack-early thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
  .table-stack-early,.table-stack-early tbody,.table-stack-early tr,.table-stack-early td{display:block;width:100%}
  .table-stack-early tr{border:1px solid var(--border);border-radius:8px;padding:4px 14px;margin-bottom:12px;background:var(--surface)}
- .table-stack-early td{position:relative;min-width:0;max-width:none;padding:9px 0 9px 8.5em;border-bottom:1px solid #e8edf2;white-space:normal}
+ .table-stack-early td{position:relative;min-width:0;max-width:none;padding:9px 0 9px 8.5em;border-bottom:1px solid light-dark(#e8edf2,#2c3138);white-space:normal}
  .table-stack-early td.cell-wide{min-width:0;padding-left:0}
  .table-stack-early td:last-child{border-bottom:0}
  .table-stack-early td::before{content:attr(data-label);position:absolute;left:0;top:9px;width:7.5em;color:var(--muted);font-size:12px;font-weight:600;line-height:1.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -65,7 +68,7 @@
  .table-stack caption{display:block;text-align:left}
  .table-stack,.table-stack tbody,.table-stack tr,.table-stack td{display:block;width:100%}
  .table-stack tr{border:1px solid var(--border);border-radius:8px;padding:4px 14px;margin-bottom:12px;background:var(--surface)}
- .table-stack td{position:relative;min-width:0;max-width:none;padding:9px 0 9px 8.5em;border-bottom:1px solid #e8edf2;white-space:normal}
+ .table-stack td{position:relative;min-width:0;max-width:none;padding:9px 0 9px 8.5em;border-bottom:1px solid light-dark(#e8edf2,#2c3138);white-space:normal}
  .table-stack td.cell-wide{min-width:0;padding-left:0}
  .table-stack td:last-child{border-bottom:0}
  .table-stack td::before{content:attr(data-label);position:absolute;left:0;top:9px;width:7.5em;color:var(--muted);font-size:12px;font-weight:600;line-height:1.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -81,10 +84,14 @@ textarea{min-height:120px;resize:vertical}
 .stack{display:grid;gap:20px}
 .tabs{display:flex;gap:4px;overflow:auto;border-bottom:1px solid var(--border)}
 .tabs button{border:0;border-radius:0;background:transparent;color:var(--muted);white-space:nowrap}
-.tabs button[aria-selected=true]{color:var(--accent);box-shadow:inset 0 -2px var(--accent)}
+.tabs button[aria-selected=true]{color:var(--accent-text);box-shadow:inset 0 -2px var(--accent-text)}
 .mono{font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px}
 .badge{display:inline-block;padding:3px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;white-space:nowrap}
-.danger{color:var(--error);border-color:var(--error);background:transparent}
+.danger{color:var(--error);border-color:var(--error);background:var(--surface)}
+.danger:hover{background:var(--error-soft);filter:none}
+/* Disabled push buttons in app windows: a grey fill and a muted label that stays readable (≥4.5:1 in light and dark) — not a faded
+ * accent the white label disappears into. Opacity stays 1 so the label is not dimmed a second time. */
+:root .window-page :is(button:not([class]),button.secondary,button.danger,button.mac-button):disabled{opacity:1;background:var(--surface-3);border-color:var(--border);color:var(--muted);box-shadow:none;filter:none}
 .split{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,.55fr);gap:28px}
 .log-stream{white-space:pre-wrap;overflow-wrap:anywhere;max-height:65dvh;overflow:auto}
 .terminal-host{min-height:420px;background:#141b17;padding:8px}

@@ -7,17 +7,31 @@ const formats=[
  {format:'json',label:'JSON',hint:'.json · 모든 기록 원본'},
  {format:'trajectory',label:'Trajectory',hint:'.jsonl · 단계별 도구 호출 기록'},
 ] as const;
+/** The redacted copies for handing to someone else (native-share.ts): secrets masked, no reasoning. */
+const redacted=[
+ {format:'md',label:'Markdown',hint:'.md · 비밀값 가림'},
+ {format:'html',label:'HTML',hint:'.html · 비밀값 가림'},
+] as const;
 
-/** Downloads the conversation as a file. The server builds it, so the file holds the whole conversation, not just what is on screen. */
+/**
+ * Downloads the conversation as a file. The server builds it, so the file holds the whole conversation, not just what is on screen.
+ * The one export place of the chat: the full record in five formats, and the redacted copies for sharing (these used to be in the
+ * session list's ⋯ menu as well).
+ */
 export function ExportMenu({sessionId}:{sessionId:string}){
- const menu=useRef<HTMLDetailsElement>(null);
+ const menu=useRef<HTMLDetailsElement>(null),base='/api/native-agent/sessions/'+encodeURIComponent(sessionId);
+ const close=()=>{if(menu.current)menu.current.open=false;};
  return <details ref={menu} className="chat-export" onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))event.currentTarget.open=false;}}>
   <summary className="chat-icon-button" title="이 대화를 파일로 내보냅니다">내보내기</summary>
   <ul role="menu" aria-label="내보내기 형식">
+   <li role="presentation" className="chat-export-group">전체 기록</li>
    {formats.map(({format,label,hint})=><li key={format} role="none">
-    <a role="menuitem" href={'/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/export?format='+format} download onClick={()=>{if(menu.current)menu.current.open=false;}}>
-     <strong>{label}</strong><small>{hint}</small>
-    </a>
+    <a role="menuitem" href={base+'/export?format='+format} download onClick={close}><strong>{label}</strong><small>{hint}</small></a>
+   </li>)}
+   <li role="separator" className="chat-export-separator"/>
+   <li role="presentation" className="chat-export-group">공유용 · 비밀값 가림</li>
+   {redacted.map(({format,label,hint})=><li key={'share-'+format} role="none">
+    <a role="menuitem" href={base+'/share/export?format='+format} download onClick={close}><strong>{label}</strong><small>{hint}</small></a>
    </li>)}
   </ul>
  </details>;

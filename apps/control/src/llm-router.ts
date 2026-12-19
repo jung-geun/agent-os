@@ -8,6 +8,7 @@ import type {RouterConnection} from './native-model-router.ts';
 import type {ConnectionHealth} from './provider-health.ts';
 import {RouteError,upstreamFailure} from './llm-wire.ts';
 import {streamTimer} from './native-stats.ts';
+import {starGlob} from '@agent-os/contracts/glob';
 
 /*
  * LLM router: the load balancer behind /v1/chat/completions and /v1/messages (openai-compat-routes.ts).
@@ -66,7 +67,7 @@ export const builtInAliases:Readonly<Record<string,string>>={
 export const maxFailovers=3;
 const uuidPrefixed=/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(.+)$/i;
 const errorWindowMs=10*60_000,rateLimitCoolingMs=60_000;
-const glob=(pattern:string)=>new RegExp('^'+pattern.split('*').map(part=>part.replace(/[.+?^${}()|[\]\\]/g,'\\$&')).join('.*')+'$','i');
+const glob=(pattern:string)=>starGlob(pattern,true);
 /** Whether a model name matches one of `patterns` (exact, case-insensitive, or a glob with `*`). */
 export const matchesAny=(patterns:readonly string[],names:readonly string[])=>patterns.some(pattern=>{const test=glob(pattern);return names.some(name=>test.test(name));});
 

@@ -412,7 +412,9 @@ export function originLabel(origin:NativeOrigin|null|undefined):string{
   const who=origin.userName?.trim()||shortId(origin.userId);
   return platform+' DM'+(who?' · '+who:'');
  }
- const server=origin.guildName?.trim()||shortId(origin.guildId),channel=origin.channelName?.trim()||shortId(origin.channelId);
+ // "Discord · 서버 · 카테고리 / #채널", the way the channel picker names a channel (the category only when Control knows it).
+ const server=origin.guildName?.trim()||shortId(origin.guildId),channel=origin.channelName?.trim()||shortId(origin.channelId),category=origin.categoryName?.trim();
+ if(category&&channel)return platform+' · '+[server,category+' / #'+channel].filter(Boolean).join(' · ');
  return platform+(server||channel?' · '+[server,channel&&'#'+channel].filter(Boolean).join(' '):'');
 }
 /** Every detail of the origin, one per line, for a tooltip: server, channel, user and their ids. */
@@ -423,6 +425,7 @@ export function originDetails(origin:NativeOrigin|null|undefined):string{
  return [
   origin.kind==='dm'?platform+' DM':platform+(platform==='Discord'?' 서버 채널':' 채널'),
   origin.kind==='guild'&&(origin.guildName||origin.guildId)?(platform==='Slack'?'워크스페이스: ':'서버: ')+named(origin.guildName,origin.guildId):'',
+  origin.categoryName?'카테고리: '+origin.categoryName:'',
   '채널: '+named(origin.channelName&&'#'+origin.channelName,origin.channelId),
   origin.userName||origin.userId?(origin.kind==='dm'?'상대: ':'마지막 작성자: ')+named(origin.userName,origin.userId):'',
  ].filter(Boolean).join('\n');

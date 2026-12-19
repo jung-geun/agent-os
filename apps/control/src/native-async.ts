@@ -127,9 +127,14 @@ export function answeredQuestion(message:string):string|null{
 export function mayAnswer(ask:Pick<AsyncAsk,'question'|'requester'>,by:NativeRequester|null):boolean{
  // The audience default of native-ask.ts formAudience (not imported: native-ask.ts reads asyncLimits from here).
  const audience=ask.question.audience??(ask.question.kind==='poll'||ask.question.kind==='survey'?'everyone':'requester');
- if(by?.kind==='owner'||audience==='everyone')return true;
+ if(by?.kind==='owner')return true;
+ // An MCP client the owner did not mark trusted never approves a confirmation card, whoever's run it is (docs/mcp-server.md).
+ if(by?.kind==='mcp'&&by.trust!=='trusted'&&isConfirmCard(ask.question))return false;
+ if(audience==='everyone')return true;
  const owner=ask.requester?.kind==='orchestrator'?ask.requester.on:ask.requester;
  if(!owner||owner.kind==='owner'||owner.kind==='automation')return true;
+ // An MCP client's task: the client itself, or a manager on a chat channel (the owner answered above).
+ if(owner.kind==='mcp')return by?.kind==='mcp'?by.clientId===owner.clientId:!!by&&(by.kind==='discord'||by.kind==='telegram'||by.kind==='slack')&&by.manager&&by.guest!==true;
  return !!by&&by.kind===owner.kind&&'userId' in by&&by.userId===owner.userId;
 }
 
@@ -241,8 +246,6 @@ export function refusedNote(ask:AsyncAsk):string{
 export function waitingLine(asks:readonly AsyncAsk[]):string{
  return '⏳ 답을 기다리는 질문 '+asks.length+'개 — 웹 질문함이나 위 카드에서 답하세요';
 }
-/** The line above as the web console shows it: it opens the question queue (agent-chat-questions.tsx). */
-export const waitingLinePattern=/^⏳ 답을 기다리는 질문 (\d+)개 — 웹 질문함이나 위 카드에서 답하세요$/gm;
 
 export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one); withdraw:true closes those no longer needed. Returns at the first answer, when the user sends a message, or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Use it only when nothing else can be done without the answer; answers also arrive by themselves between steps.';
 export const AskWaitInput=z.object({id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.openQuestions).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional(),withdraw:z.boolean().optional()}).strict();

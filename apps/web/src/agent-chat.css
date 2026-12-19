@@ -160,15 +160,7 @@
 [data-color-scheme="dark"] .chat-thread-meta{color:#b4bec9}
 [data-color-scheme="dark"] .chat-thread-open{color:#8ab8f5}
 [data-color-scheme="dark"] .chat-thread-slot .chat-worktree-line{color:#aab5c0}
-/* The composer's "🤖 하위 에이전트 N": left end of the row under the input */
-.chat-subs-chip{display:inline-flex;align-items:center;gap:5px;margin-right:auto;height:28px;padding:0 10px;border:1px solid #cfd8e2;border-radius:14px;background:#f4f7fa;color:#33475b;font-size:12.5px;font-weight:600;white-space:nowrap;cursor:pointer}
-.chat-subs-chip:hover{background:#e9eff6;border-color:#a9c4e6}
-.chat-subs-chip i{width:7px;height:7px;border-radius:50%;background:#1266dc;animation:chat-pulse 1.1s ease-in-out infinite}
-.chat-subs-chip:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
-.chat-subs-chip b{font-variant-numeric:tabular-nums}
-[data-color-scheme="dark"] .chat-subs-chip{background:#262a30;border-color:#3f4750;color:#e0e5ea}
-[data-color-scheme="dark"] .chat-subs-chip:hover{background:#2f343b}
-@media(prefers-reduced-motion:reduce){.chat-thread-card[data-tone="live"] .chat-thread-dot,.chat-subs-chip i{animation:none}}
+@media(prefers-reduced-motion:reduce){.chat-thread-card[data-tone="live"] .chat-thread-dot{animation:none}}
 
 /* composer: one line while empty, growing with the text up to a limit, then scrolling inside */
 .chat-composer{display:grid;gap:4px;width:100%;max-width:860px;margin:0 auto;padding:4px 20px 8px;background:#fff}
@@ -443,6 +435,14 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 .chat-export a{display:grid;gap:1px;padding:7px 10px;border-radius:8px;color:#1d2733;font-size:13px;text-decoration:none}
 .chat-export a:hover,.chat-export a:focus-visible{background:#f1f4f8}
 .chat-export a small{color:#5d6874;font-size:11.5px}
+.chat-export ul{max-height:min(70vh,460px);overflow-y:auto}
+.chat-export-group{padding:6px 10px 2px;color:#5d6874;font-size:11.5px;font-weight:600;white-space:nowrap}
+.chat-export-separator{height:1px;margin:4px 6px;background:#e3e7ec}
+:where([data-color-scheme="dark"]) .chat-export ul{border-color:#343a42;background:#22262b;box-shadow:0 12px 36px rgba(0,0,0,.45)}
+:where([data-color-scheme="dark"]) .chat-export a{color:#e6e9ed}
+:where([data-color-scheme="dark"]) .chat-export a:hover{background:#2c3137}
+:where([data-color-scheme="dark"]) .chat-export a small,:where([data-color-scheme="dark"]) .chat-export-group{color:#a9b2bc}
+:where([data-color-scheme="dark"]) .chat-export-separator{background:#343a42}
 /* the input row stays attach | text | send at every width; model, effort, context and modes live in the status line below it */
 /* server channels the Discord bot answers in */
 .chat-discord-channels{display:grid;gap:8px;margin:0;padding:10px 12px;border:1px solid #d3dde8;border-radius:8px}
@@ -509,6 +509,9 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 .chat-tasks-group h3{display:flex;align-items:center;gap:6px;margin:0;color:#33475b;font-size:12.5px;font-weight:700}
 .chat-tasks-group h3 span{padding:0 6px;border-radius:999px;background:#e8edf2;color:#46596c;font-size:11px;line-height:18px}
 .chat-task-list{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.chat-tasks-more{justify-self:start;min-height:30px;padding:0 12px;border:1px solid #cdd8e3;border-radius:8px;background:#fff;color:#33475b;font-size:12.5px;font-weight:600;cursor:pointer}
+.chat-tasks-more:hover{background:#eaf1fb;border-color:#9fbbe0}
+:where([data-color-scheme="dark"]) .chat-tasks-more{border-color:#3f4750;background:#22262b;color:#e6e9ed}
 .chat-task{display:grid;gap:4px;width:100%;min-width:0;padding:9px 12px 9px 14px;border:1px solid #dde5ed;border-left:3px solid #1266dc;border-radius:8px;background:#fff;color:inherit;text-align:left;cursor:pointer}
 .chat-task:hover{background:#f3f8fe;border-color:#a9c4e6}
 .chat-task[data-state="succeeded"]{border-left-color:#2f9e63}
@@ -624,15 +627,15 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 [data-color-scheme="dark"] .chat-plus-menu button[aria-checked="true"]{background:#24364d}
 
 /* Session list: one line per session (Codex / Claude Code style). */
-.chat-row{position:relative;display:flex;align-items:center}
-.chat-row .chat-thread{padding-right:26px}
-.chat-fold{position:absolute;right:26px;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:5px;background:none;color:#6b7b8c;cursor:pointer}
-.chat-fold:hover{background:#d9e2ec}
+/* Left to right on one line, each symbol in its own place (nothing absolutely positioned over another): the row button holds the state
+   dot, 📌, the title, ❓, ⚠ (full access) and the kind symbol; after it the sub-agent count that folds them ("2 ▾") and the ⋯ menu. */
+.chat-row{position:relative;display:flex;align-items:center;gap:2px}
+.chat-row .chat-thread{flex:1;min-width:0}
+.chat-thread>:is(.chat-thread-pin,.chat-thread-ask,.chat-full-access,.chat-kind){flex:none}
+.chat-fold{flex:none;display:inline-flex;align-items:center;gap:2px;height:22px;padding:0 5px 0 6px;border:1px solid #d3dde8;border-radius:999px;background:#fff;color:#46596c;font-size:11px;line-height:1;cursor:pointer}
+.chat-fold b{font-weight:700;font-variant-numeric:tabular-nums}
+.chat-fold:hover{background:#e3ebf5}
 .chat-fold[aria-expanded="false"] svg{transform:rotate(-90deg)}
-.chat-row .chat-thread-title{padding-right:22px}
-.chat-row:not(:has(.chat-fold)) .chat-thread-title{padding-right:0}
-.chat-row .chat-kind{position:absolute;right:8px;top:50%;transform:translateY(-50%);pointer-events:none}
-.chat-subsessions .chat-thread .chat-kind{flex:none}
 /* Type symbol: 15px, dark enough to read (>= 4.5:1 on the list's backgrounds); the chat platforms carry a muted brand colour. */
 .chat-kind{flex:none;color:#475569}
 .chat-kind[data-kind="discord"]{color:#4752c4}
@@ -652,8 +655,8 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 [data-color-scheme="dark"] .chat-kind[data-kind="discord"]{color:#929cff}
 [data-color-scheme="dark"] .chat-kind[data-kind="telegram"]{color:#5fc0ee}
 [data-color-scheme="dark"] .chat-kind[data-kind="slack"]{color:#d28ee0}
-[data-color-scheme="dark"] .chat-fold{color:#8d96a0}
+[data-color-scheme="dark"] .chat-fold{border-color:#3f4750;background:#22262b;color:#c9d0d7}
 [data-color-scheme="dark"] .chat-fold:hover{background:#343a42}
 [data-color-scheme="dark"] .chat-sidebar ul.chat-subsessions{border-color:#343a42}
 .web-desktop[data-shell="mobile"] .agent-chat .chat-thread{min-height:40px}
-.web-desktop[data-shell="mobile"] .agent-chat .chat-fold{width:32px;height:32px}
+.web-desktop[data-shell="mobile"] .agent-chat .chat-fold{height:32px;padding:0 8px}

@@ -21,7 +21,6 @@ import {z} from 'zod';
 
 export const RemoteAgentKind=z.enum(['openclaw','hermes','agentos']);
 export type RemoteAgentKind=z.infer<typeof RemoteAgentKind>;
-export const remoteAgentKinds=RemoteAgentKind.options;
 export const kindLabels:Record<RemoteAgentKind,string>={openclaw:'OpenClaw',hermes:'Hermes Agent',agentos:'AgentOS'};
 export const kindDocs:Record<RemoteAgentKind,string[]>={
  openclaw:['https://docs.openclaw.ai/install','https://docs.openclaw.ai/install/installer','https://docs.openclaw.ai/cli/agent','https://docs.openclaw.ai/cli/gateway','https://docs.openclaw.ai/install/uninstall'],

@@ -593,11 +593,12 @@ interface RollbackReport {ok:boolean;done:string[];problems:string[]}
 async function rollback(deps:SwitchDeps,host:SwitchHost,plan:SwitchPlan,state:{unitUnloaded:boolean;unitMoved:boolean;newUnitWritten:boolean;newUnitLoaded:boolean;snapshot:{dir:string;hash:string|null}|null},
  context:{unit:{kind:'launchd'|'systemd';path:string}|null;backupPath:string|null;healthMs:number;say:(text:string)=>void}):Promise<RollbackReport>{
  const {home}=deps,privateDir=join(home,'private'),source=plan.source!,done:string[]=[],problems:string[]=[];
+ const succeeded=async(result:Promise<CommandOutput>)=>{const out=await result;if(out.code!==0)throw new Error(tail(out.stderr||out.stdout));};
  const attempt=async(what:string,work:()=>Promise<string|void>)=>{context.say('· 되돌리기: '+what+' …');try{const detail=await work();done.push(what+(detail?' ('+detail+')':''));}catch(error){problems.push(what+': '+tail(describe(error),4));}};
  // 1. Stop whatever the bundle started.
  const bundleAlive=async()=>{for(const name of serviceNames){const item=await serviceState(privateDir,name,plan.bundle.current);if(item.record&&item.alive&&item.own)return true;}return false;};
- if(await bundleAlive())await attempt('번들 정지 (agentos down --stop-active)',async()=>{const out=await host.bundle(['down','--stop-active'],600_000);if(out.code!==0)throw new Error(tail(out.stderr||out.stdout));});
- if(context.unit&&state.newUnitLoaded)await attempt('번들 서비스 정의 내리기',async()=>{const out=await host.unit('unload',context.unit!);if(out.code!==0)throw new Error(tail(out.stderr||out.stdout));});
+ if(await bundleAlive())await attempt('번들 정지 (agentos down --stop-active)',()=>succeeded(host.bundle(['down','--stop-active'],600_000)));
+ if(context.unit&&state.newUnitLoaded)await attempt('번들 서비스 정의 내리기',()=>succeeded(host.unit('unload',context.unit!)));
  await attempt('번들 프로세스 종료 확인',async()=>{const removed=await settleRecords(privateDir,plan.bundle.current,host,'bundle');return removed?'끝난 기록 '+removed+'개 정리':'';});
  // 2. The source unit back in place.
  if(context.unit&&state.unitMoved&&context.backupPath){
@@ -607,10 +608,10 @@ async function rollback(deps:SwitchDeps,host:SwitchHost,plan:SwitchPlan,state:{u
  if(state.snapshot)await attempt('DB',async()=>(await restoreDatabase(home,state.snapshot!))?'바뀌어 있어 스냅샷으로 복원, 바뀐 파일은 '+join(state.snapshot!.dir,'after-failed-update'):'바뀌지 않아 그대로');
  // 4. The source started again, as it was run before.
  if(context.unit&&state.unitUnloaded){
-  await attempt('소스 서비스 정의 올리기',async()=>{const out=await host.unit('load',context.unit!);if(out.code!==0)throw new Error(tail(out.stderr||out.stdout));});
+  await attempt('소스 서비스 정의 올리기',()=>succeeded(host.unit('load',context.unit!)));
   await attempt('소스 감독 프로세스 시작 확인',()=>waitSupervisor(privateDir,plan.bundle.current,host,60_000,false));
  }
- await attempt('소스로 시작 (agent-os up)',async()=>{const out=await host.source(source.root,'agent-os.ts',['up'],600_000);if(out.code!==0)throw new Error(tail(out.stderr||out.stdout));});
+ await attempt('소스로 시작 (agent-os up)',()=>succeeded(host.source(source.root,'agent-os.ts',['up'],600_000)));
  const health=await host.healthy(context.healthMs).catch(error=>({ok:false,detail:describe(error)}));
  (health.ok?done:problems).push('소스 설치 헬스 확인: '+health.detail);
  return {ok:!problems.length,done,problems};

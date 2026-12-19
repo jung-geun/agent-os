@@ -6,7 +6,8 @@ import {controlPanelRetiredPaths,controlPanelDetails,controlPanelGroups,controlP
 import {applicationForPath} from '../../apps/web/src/web-desktop-apps.ts';
 import {metricTabIssues,metricTabs,tabKeyTarget} from '../../apps/web/src/system-metrics-tabs.ts';
 
-// Prior settings routes and the dedicated model-connection route remain reachable from the tile registry.
+// Prior settings routes and the dedicated model-connection route remain reachable from the tile registry. A setting that moved to its
+// own app (AI 프로바이더 → /model-connections) keeps its old route as a detail that points to the app.
 const previouslyReachable:Record<string,string>={
  '/agent-settings/model-connections':'model-connections','/agent-settings/execution':'execution','/macos-vm':'macos-vm',
  '/settings#environment-heading':'environment','/settings#vault-heading':'vault','/settings#mcp-heading':'mcp','/settings#owner-account-heading':'account','/settings#host-settings-title':'host-tools',
@@ -14,11 +15,19 @@ const previouslyReachable:Record<string,string>={
 };
 
 describe('control panel registry',()=>{
+ it('lists a setting that has its own app once, as a link to that app (no second copy inside 설정)',()=>{
+  for(const [id,path] of [['model-connections','/model-connections'],['tools-skills','/tools']] as const){
+   const item=controlPanelItems.find(entry=>entry.id===id)!;
+   expect(item.path).toBe(path);expect(item.component).toBeUndefined();
+  }
+  expect(controlPanelItems.some(item=>item.id==='mcp-servers')).toBe(false);
+  for(const path of ['/agent-settings/model-connections','/agent-settings/mcp-servers'])expect(controlPanelLinkedDetails.some(item=>item.path===path),path).toBe(true);
+ });
  it('keeps every previously reachable setting on a tile and keeps old routes stable',()=>{
   for(const [legacy,id] of Object.entries(previouslyReachable)){
    const item=controlPanelItems.find(entry=>entry.id===id);
    expect(item,legacy).toBeDefined();
-   if(!legacy.includes('#'))expect(item!.path,legacy).toBe(legacy);
+   if(!legacy.includes('#'))expect(item!.path===legacy||controlPanelItemForPath(legacy)!==undefined&&applicationForPath(item!.path)!==null,legacy).toBe(true);
   }
  });
  it('redirects retired items to the home or their replacement and never lists them',()=>{
@@ -26,7 +35,7 @@ describe('control panel registry',()=>{
    expect(controlPanelItems.some(item=>item.path===path),path).toBe(false);
    expect(controlPanelItemForPath(path)).toBeUndefined();
    expect(applicationForPath(path)).toBe('control-panel');
-   expect(controlPanelItems.some(item=>item.path===to)||controlPanelHomePaths.includes(to as never),to).toBe(true);
+   expect(controlPanelDetails.some(item=>item.path===to)||controlPanelHomePaths.includes(to as never),to).toBe(true);
   }
   expect(Object.keys(controlPanelRetiredPaths).sort()).toEqual(['/agent-settings/channels','/agent-settings/openclaw','/agent-settings/providers','/agent-settings/subscriptions']);
  });

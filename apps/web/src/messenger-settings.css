@@ -1,2 +1,19 @@
 /* The messenger cards came from the agent chat's side panel (13px); in the control panel they follow its 14px controls. */
 .messenger-settings .chat-panel button{font-size:14px}
+/* In the agent chat side panel the cards keep its own sizes (13px); only the gap between cards follows .chat-settings. */
+.messenger-settings-chat{display:contents}
+/* Dark: the messenger cards reuse the agent chat's panel styles (agent-chat.css, light only there); their colours, darkened, scoped to this page. Generated from those rules by the light-dark mapping used for the app stylesheets. */
+:where([data-color-scheme="dark"]) .messenger-settings .chat-env{border:1px solid #363c41;background:#1e2226}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-env[data-ready="true"]{border-color:#365744;background:#19261e}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-env[data-ready="false"]{background:#28210e}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-panel{border:1px solid #363c41;background:#1b1e23}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-panel :is(input[type="password"],textarea,select){border:1px solid #404a54}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-discord-channels{border:1px solid #363c43}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-discord-channels li{border:1px solid #34373b;background:#1d2025}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-discord-channels li small{color:#acb4bd}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-discord-manual>summary{color:#aab3bb}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-discord-channels .chat-user-list>li{border:1px solid #34373b;background:#1d2025}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-user-avatar{background:#1e2e3d;color:#c4cfda}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-user-text small{color:#acb4bd}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-users button.chat-user-copy{border-color:#3d464f;background:#1b1e23;color:#92c3f9}
+:where([data-color-scheme="dark"]) .messenger-settings .chat-fallbacks{border:1px solid #373c42}

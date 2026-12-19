@@ -2,7 +2,7 @@ import {execFile,spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {lstat,mkdir,open,readdir,realpath,rename,unlink} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
-import {basename,dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
+import {basename,dirname,join,relative,resolve} from 'node:path';
 import {z} from 'zod';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
@@ -17,6 +17,7 @@ import {compactOutput,saveToolOutput,toolOutputLimits} from './native-tool-outpu
 import {pdfLimits,pdfReport,readPdf} from './native-pdf.ts';
 import {batchText,imageHash,maxBatchActions,observeScreen,runActionBatch,speedProfile} from './computer-batch.ts';
 import {containerLauncher,execSandboxHint,execSandboxSentence,resolveExecIsolation,resolveExecSandboxHelper} from './native-exec-sandbox.ts';
+import {pathInside as inside} from './path-inside.ts';
 
 export interface NativeToolContext {
  scope:NativeEnvironment['scope'];
@@ -44,7 +45,6 @@ interface ToolOutput {content:(TextContent|ImageContent)[];details:JsonValue;isE
 export const execLimits={host:{defaultMs:120_000,maxMs:900_000},workspace:{defaultMs:120_000,maxMs:300_000}} as const;
 /** Raw exec output kept in memory: this much of the start and of the end (compaction for the model happens afterwards). */
 const outputBytes=2*1024*1024,fileReadBytes=256*1024,fileWriteBytes=1024*1024,listLimit=500;
-const inside=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||rel!==''&&!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
 
 /** Canonical path of `target` even when its tail does not exist yet: the deepest existing ancestor is resolved through symlinks. */
 async function canonical(target:string):Promise<string>{

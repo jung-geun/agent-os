@@ -17,7 +17,7 @@ import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { configOnlyPlugin } from './config-only.ts';
 import { manifestCatalogFor, mergeManifestModels } from './manifest-merge.ts';
 import { providerErrorCategory } from './error-category.ts';
-import { classifyProviderError, formatProviderFailure } from './provider-errors.ts';
+import { classifyProviderError, formatProviderFailure, providerErrorMessage } from './provider-errors.ts';
 
 const abort = new AbortController();
 const answers = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
@@ -287,7 +287,11 @@ async function execute(request: WorkerRequest): Promise<void> {
       // Provider diagnostic bodies may include raw request details. Never cross the host boundary.
       // Only a category (error-category.ts) says what kind of failure it was, so the host can retry, fail over or stop.
       // The message becomes a classification from fixed words (provider-errors.ts): status, error type and an allowlisted reason.
-      const clean = event.type === 'error' ? { ...event, error: { ...event.error, errorMessage: formatProviderFailure(classifyProviderError({ ...event.error, errorMessage: [event.error.errorMessage, takeProviderTimeout()].filter(Boolean).join('\n') })), errorBody: undefined, diagnostics: undefined, errorCode: (event.error as { errorCode?: string }).errorCode ?? providerErrorCategory(event.error) } } : event;
+      // The provider's own words for a refused request (providerErrorMessage: cleaned, masked, 300 characters) travel beside it as
+      // `providerMessage`, for the owner to read; the host takes it off the message before the transcript keeps it.
+      const failed = event.type === 'error' ? { ...event.error, errorMessage: [event.error.errorMessage, takeProviderTimeout()].filter(Boolean).join('\n') } : undefined;
+      const failure = failed ? classifyProviderError(failed) : undefined, providerMessage = failed && failure ? providerErrorMessage(failed, failure, apiKey ? [apiKey] : []) : undefined;
+      const clean = event.type === 'error' ? { ...event, error: { ...event.error, errorMessage: formatProviderFailure(failure!), errorBody: undefined, diagnostics: undefined, errorCode: (event.error as { errorCode?: string }).errorCode ?? providerErrorCategory(event.error), ...providerMessage ? { providerMessage } : {} } } : event;
       const gate = Promise.withResolvers<void>();
       nextEvent = gate.resolve;
       await send({ type: 'event', event: clean });

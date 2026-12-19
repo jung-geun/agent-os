@@ -1,12 +1,11 @@
 import {randomUUID} from 'node:crypto';
 import {AppError} from '@agent-os/contracts';
 import {z} from 'zod';
-import {ProviderServiceError,diagnoseProviderError,type OwnerInteraction,type OwnerPrompt,type OwnerNotice} from '@agent-os/providers';
+import {ProviderServiceError,diagnoseProviderError,type OwnerInteraction,type OwnerPrompt} from '@agent-os/providers';
 import {boundedJson} from './model-auth-validation.ts';
 
 export type LoginAuthority={signal?:AbortSignal;assertCurrent:()=>Promise<void>};
 export type LoginPrompt=OwnerPrompt;
-export type LoginNotification=OwnerNotice;
 export type LoginInteraction=OwnerInteraction;
 const Prompt=z.object({id:z.string().min(1).max(256),type:z.enum(['text','password','select','multiselect','confirm']),label:z.string().max(4096),options:z.array(z.object({value:z.number().int(),label:z.string().max(2048),hint:z.string().max(2048).optional()}).strict()).max(1000).optional(),initialValue:z.unknown().optional(),placeholder:z.string().max(2048).optional()}).strict();
 function display(value:unknown):string{return typeof value==='string'?value.slice(0,4096).replace(/https?:\/\/[^\s]+/g,'[link available separately]').replace(/(?:Bearer\s+\S+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:sk-|ghp_|github_pat_)[A-Za-z0-9_-]{12,})/g,'[redacted]'):'';}

@@ -17,8 +17,8 @@ function areaPath(run:Run,latest:number,y:(value:number)=>number,base:number){
 function latestAt(history:readonly MetricPoint[]){return history.at(-1)?.at??0;}
 
 /** 0–100% history, fixed scale so graphs are comparable. */
-export function PercentGraph({history,series,label,height=34}:{history:readonly MetricPoint[];series:SeriesKey;label:string;height?:number}){
- const runs=seriesRuns(history,series),latest=latestAt(history),peak=seriesPeak(history,series);
+export function PercentGraph({history,series,label,height=34,gapMs}:{history:readonly MetricPoint[];series:SeriesKey;label:string;height?:number;gapMs?:number}){
+ const runs=seriesRuns(history,series,gapMs),latest=latestAt(history),peak=seriesPeak(history,series);
  const y=(value:number)=>height-1-value/100*(height-2);
  const summary=runs.length?label+' 최근 '+windowLabel+' 기록, 최고 '+metricPercent(peak??0):label+' 기록 없음';
  return <svg className="metric-graph" data-series={series} viewBox={'0 0 '+width+' '+height} preserveAspectRatio="none" role="img" aria-label={summary} style={{height}}>
@@ -28,8 +28,8 @@ export function PercentGraph({history,series,label,height=34}:{history:readonly 
 }
 
 /** Accelerator power history on an auto scale (window peak, at least `floor` W) with the scale shown in the corner. */
-export function WattsGraph({history,series='npuWatts',label,height=34,floor=1}:{history:readonly MetricPoint[];series?:SeriesKey;label:string;height?:number;floor?:number}){
- const runs=seriesRuns(history,series),latest=latestAt(history),peak=seriesPeak(history,series),scale=Math.max(peak??0,floor);
+export function WattsGraph({history,series='npuWatts',label,height=34,floor=1,gapMs}:{history:readonly MetricPoint[];series?:SeriesKey;label:string;height?:number;floor?:number;gapMs?:number}){
+ const runs=seriesRuns(history,series,gapMs),latest=latestAt(history),peak=seriesPeak(history,series),scale=Math.max(peak??0,floor);
  const y=(value:number)=>height-1-value/scale*(height-2);
  const summary=runs.length?label+' 최근 '+windowLabel+' 기록, 최고 '+acceleratorWatts(peak??0):label+' 기록 없음';
  return <div className="metric-network-graph">
@@ -49,8 +49,8 @@ function bandPath(run:readonly StackedPoint[],index:number,latest:number,height:
  return top.map((p,i)=>(i?'L':'M')+p.x.toFixed(2)+' '+p.y.toFixed(2)).join('')+bottom.reverse().map(p=>'L'+p.x.toFixed(2)+' '+p.y.toFixed(2)).join('')+'Z';
 }
 /** Disjoint areas share a 0–100% axis; never stack the aggregate over its components. */
-export function StackedPercentGraph({history,kind,height=34}:{history:readonly MetricPoint[];kind:'cpu'|'memory';height?:number}){
- const runs=stackedRuns(history,kind),parts=stackParts[kind],latest=latestAt(history),last=runs.at(-1)?.at(-1);
+export function StackedPercentGraph({history,kind,height=34,gapMs}:{history:readonly MetricPoint[];kind:'cpu'|'memory';height?:number;gapMs?:number}){
+ const runs=stackedRuns(history,kind,gapMs),parts=stackParts[kind],latest=latestAt(history),last=runs.at(-1)?.at(-1);
  const label=(kind==='cpu'?'CPU':'메모리')+' 최근 '+windowLabel+' 구성 기록 · '+(last?parts.map((part,i)=>part.label+' '+metricPercent(last.values[i]!)).join(', '):'측정 대기');
  return <svg className="metric-graph metric-stacked-graph" data-stack={kind} viewBox={'0 0 '+width+' '+height} preserveAspectRatio="none" role="img" aria-label={label} style={{height}}>
   {runs.map((run,i)=><g key={i}>{parts.map((part,index)=><path key={part.id} className={'metric-stack-band metric-stack-'+part.id} data-stack-part={part.id} d={bandPath(run,index,latest,height)}><title>{part.label}</title></path>)}</g>)}
@@ -61,9 +61,9 @@ export function CpuReadout({user,system}:{user:number|null|undefined;system:numb
 }
 
 /** Download above the centre line, upload mirrored below, like btop; shared auto scale from the window peak. */
-export function NetworkGraph({history,height=52}:{history:readonly MetricPoint[];height?:number}){
+export function NetworkGraph({history,height=52,gapMs}:{history:readonly MetricPoint[];height?:number;gapMs?:number}){
  const clip=useId();
- const rx=seriesRuns(history,'rx'),tx=seriesRuns(history,'tx'),latest=latestAt(history);
+ const rx=seriesRuns(history,'rx',gapMs),tx=seriesRuns(history,'tx',gapMs),latest=latestAt(history);
  const rxPeak=seriesPeak(history,'rx'),txPeak=seriesPeak(history,'tx'),scale=Math.max(rxPeak??0,txPeak??0,1024);
  const mid=height/2,half=mid-1;
  const up=(value:number)=>mid-value/scale*half,down=(value:number)=>mid+value/scale*half;

@@ -1,4 +1,3 @@
-import {randomBytes} from 'node:crypto';
 
 /*
  * Provenance tracking (docs/guest-safety.md §4.1-4.2): every tool result is wrapped in a boundary the content cannot imitate, and a run
@@ -23,7 +22,6 @@ export function trustOf(toolName:string):Trust{
 }
 
 const open='⟦',close='⟧';
-export function newNonce():string{return randomBytes(6).toString('hex');}
 /** The boundary marks inside content are replaced, so text can neither close nor fake a wrapper. */
 export function escapeBoundary(text:string):string{return text.replaceAll(open,'⟪').replaceAll(close,'⟫');}
 export function wrapToolResult(text:string,meta:{source:string;trust:Trust;id:string;nonce:string}):string{

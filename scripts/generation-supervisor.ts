@@ -228,6 +228,4 @@ export class GenerationSupervisor {
  async close(){const closing=this.router.close();await Promise.race([closing,delay(2_000)]);await this.router.close(true);await closing;this.#listening=false;}
 }
 
-/** Generations in private/generations.json that still run (for `down`, which runs in another process than the supervisor). */
-export async function recordedGenerations(privateDir:string){return readGenerationsFile(privateDir);}
 export {generationDefaults};

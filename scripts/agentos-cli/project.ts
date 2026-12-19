@@ -3,6 +3,7 @@ import {ProjectList} from '@agent-os/contracts/projects';
 import {ProjectTodo,ProjectTodoDetail,ProjectTodoList,projectTodoPriorityLabels,projectTodoStateLabels,type ProjectTodoActor} from '@agent-os/contracts/project-todos';
 import type {CliIo} from '../agentos.ts';
 import {ControlClient} from './client.ts';
+import {commandArgs} from './argv.ts';
 
 /*
  * `agentos project`: the projects and their shared TODO boards (apps/control/src/project-todos.ts) from the terminal, through the CLI
@@ -19,10 +20,7 @@ export function todoLines(items:readonly ProjectTodo[]):string[]{
 }
 
 export async function projectCommand(argv:readonly string[],{home,io}:{home:string;io:CliIo}):Promise<number>{
- const args=[...argv];
- const take=(name:string)=>{const index=args.indexOf(name);if(index<0)return undefined;const value=args[index+1];args.splice(index,2);if(value===undefined||value.startsWith('--'))throw new Error(name+' 뒤에 값이 필요합니다.');return value;};
- const flag=(name:string)=>{const index=args.indexOf(name);if(index<0)return false;args.splice(index,1);return true;};
- const homeIndex=args.indexOf('--home');if(homeIndex>=0)args.splice(homeIndex,2);
+ const {args,take,flag}=commandArgs(argv);
  for(let index=args.length-1;index>=0;index--)if(args[index]!.startsWith('--home='))args.splice(index,1);
  const json=flag('--json'),filter=take('--filter'),detail=take('--detail'),priority=take('--priority');
  const [area='list',...rest]=args;

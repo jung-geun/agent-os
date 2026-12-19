@@ -175,6 +175,54 @@ describe('sub-agent model choice',()=>{
  });
 });
 
+describe('a ChatGPT subscription next to an OpenAI API key without credit',()=>{
+ const SUB='55555555-5555-4555-8555-555555555555',KEY='66666666-6666-4666-8666-666666666666';
+ const model=(id:string,name:string)=>({id,name});
+ const subModels=[model('gpt-6-luna','GPT-6 Luna'),model('gpt-6.1-terra','GPT-6.1 Terra'),model('gpt-6.2-sol','GPT-6.2 Sol'),model('gpt-6.2-astra','GPT-6.2 Astra')];
+ const at=(minutes:number)=>new Date(now+minutes*60_000).toISOString();
+ const unpaid={activity:{lastFailure:{at:at(-1),code:'provider_billing'}}};
+ const list=(key:Partial<RouterConnection>={})=>[
+  {id:SUB,label:'ChatGPT Prolite',providerId:'openai',status:'configured',methodId:'oauth',models:subModels},
+  {id:KEY,label:'OpenAI API',providerId:'openai',status:'configured',methodId:'api-key',models:[...subModels,model('gpt-6.3-astra','GPT-6.3 Astra')],...key},
+ ] as RouterConnection[];
+ const pick=(connections:RouterConnection[],options:{model?:string;tier?:'light'|'standard'|'heavy';setting?:Setting;blocked?:Record<string,'spent'>}={})=>{
+  const {open,why}=balancerRows(connections,options.blocked);
+  return pickChildModel(connections,{tier:options.tier??'heavy',...options.model?{model:options.model}:{},setting:options.setting??parse({}),open,why,load:new Map(),rotation:new Map()});
+ };
+ it('runs a model only the API key lists on the subscription\'s model of the same family, and says so',()=>{
+  const picked=pick(list(),{model:'gpt-6.3-astra'})!;
+  expect(picked).toMatchObject({binding:{connectionId:SUB,model:'gpt-6.2-astra'},billing:'subscription',replaced:'gpt-6.3-astra'});
+  expect(billingNote(picked)).toBe('구독 — 구독에 없는 gpt-6.3-astra 대신 같은 계열');
+  // The owner's heavy list naming it: the subscription layer offers gpt-6.2-astra in its place.
+  expect(tierCandidates(list(),'heavy',parse({heavy:['gpt-6.3-astra']})).map(item=>[item.connectionId,item.model])).toEqual([[SUB,'gpt-6.2-astra'],[KEY,'gpt-6.3-astra']]);
+  // The heavy tier by itself stays on the subscription.
+  expect(pick(list())!.binding).toEqual({connectionId:SUB,model:'gpt-6.2-astra'});
+ });
+ it('leaves an API key that failed for lack of credit out of automatic choices until a request on it works, and says 결제 필요',()=>{
+  const broken=list(unpaid);
+  // Spent subscription: before, the key took the child and failed with insufficient_quota; now the key is no candidate.
+  expect(pick(list(),{tier:'standard',blocked:{[SUB]:'spent'}})).toMatchObject({binding:{connectionId:KEY},billing:'api'});
+  expect(pick(broken,{tier:'standard',blocked:{[SUB]:'spent'}})).toMatchObject({binding:{connectionId:SUB},billing:'subscription'});
+  expect(tierCandidates(broken,'heavy',parse({})).map(item=>item.connectionId)).toEqual([SUB]);
+  const rows=accountWeights(candidatesOf(broken,{connectionId:KEY,model:'gpt-6.3-astra'}),{now});
+  expect(rows.find(row=>row.connectionId===KEY)).toMatchObject({blocked:'billing',weight:0,why:'결제 필요 → 크레딧 충전 후 연결 시험 전까지 제외'});
+  // Only that key offers the model: refused with the reason instead of a request that cannot work.
+  const keyOnly=[broken[1]!];
+  expect(()=>pick(keyOnly,{model:'gpt-6.3-astra'})).toThrow(/needs payment/);
+  // A request on the key worked again (after topping up, the connection test): it is a candidate again.
+  const paid=list({activity:{lastFailure:{at:at(-2),code:'provider_billing'},lastOkAt:at(-1)}});
+  expect(tierCandidates(paid,'heavy',parse({})).map(item=>item.connectionId)).toEqual([SUB,KEY]);
+  // A subscription's quota error is not a payment problem.
+  expect(accountWeights([{...broken[0]!,...unpaid}],{now})[0]!.blocked).not.toBe('billing');
+ });
+ it('moves a retry to a stronger model on the same billing kind and never onto a key that needs payment',()=>{
+  const sub=list()[0]!;
+  expect(pickTierModel(list(),sub,'heavy')).toMatchObject({connectionId:SUB,model:'gpt-6.2-astra'});
+  expect(pickTierModel(list(),list()[1]!,'heavy')).toMatchObject({connectionId:KEY,model:'gpt-6.3-astra'});
+  expect(pickTierModel(list(unpaid),list(unpaid)[1]!,'heavy')).toMatchObject({connectionId:SUB,model:'gpt-6.2-astra'});
+ });
+});
+
 describe('the model tier table',()=>{
  it('decides the tier of the models it lists, the name rule only the others',()=>{
   const tier=(id:string)=>tierOf({id});

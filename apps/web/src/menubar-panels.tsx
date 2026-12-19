@@ -1,4 +1,5 @@
-import type {ReactNode} from 'react';
+import {useState,type ReactNode} from 'react';
+import {useQueryClient} from '@tanstack/react-query';
 import {DesktopIcon} from './desktop-icons.tsx';
 import {metricBytes,metricPercent,metricWatts} from './system-metrics-query.tsx';
 import {memoryPressureLabel} from './system-metrics-state.ts';
@@ -6,8 +7,10 @@ import {MemoryUsageBar} from './memory-usage-bar.tsx';
 import {NetworkGraph,PercentGraph,StackedPercentGraph,UsageRing,WattsGraph} from './metric-charts.tsx';
 import {acceleratorDetail,acceleratorHeading,acceleratorLabel,acceleratorMissing,acceleratorPeakUsage,acceleratorReadout,acceleratorStateLabel,acceleratorTotalWatts,acceleratorWatts} from './accelerator-state.ts';
 import {StandaloneStatus} from './standalone-control.tsx';
-import {diskUsedPercent,hostConnectionSummary,memoryUsedPercent,menubarMonitorTab,metricsSampling,readinessLabel,type HostConnectionInput,type MenubarItemId,type MetricsView,type SystemItemId,type Readiness} from './menubar-state.ts';
+import {diskUsedPercent,hasHistory,hostConnectionSummary,memoryUsedPercent,menubarMonitorTab,metricsSampling,readinessLabel,refreshSeconds,type HostConnectionInput,type MenubarItemId,type MetricsView,type SystemItemId,type Readiness} from './menubar-state.ts';
 import type {MetricTabKey} from './system-metrics-tabs.ts';
+import {collectorStatusKey,setCollectorEnabled} from './metrics-collector.ts';
+import {historyOffNote,type MetricsSource} from './system-metrics-source.ts';
 import type {WebAppId} from './web-desktop-context.tsx';
 import type {DesktopIconName} from './web-desktop-apps.ts';
 import './system-metrics.css';
@@ -50,20 +53,39 @@ export function Footer({label,icon,onOpen,onSettings}:{label:string;icon:Desktop
 }
 function Sampling({view}:{view:MetricsView}){
  const fresh=!!view.snapshot&&!view.stale&&view.authorized&&!view.error;
- return <p className="menubar-sampling" data-fresh={fresh}>{metricsSampling(view)}{view.error&&<> · {view.authorized?'5초마다 재시도':'다시 로그인하세요'}</>}</p>;
+ return <p className="menubar-sampling" data-fresh={fresh} data-source={view.source.kind}>{metricsSampling(view)}{view.error&&<> · {view.authorized?refreshSeconds(view)+'초마다 재시도':'다시 로그인하세요'}</>}</p>;
+}
+/**
+ * Where a graph would be without the collector's history: one line, and while the collector is off the 작업 관리자's switch to turn it
+ * on (the settings catalogue asks for confirmation first). Nothing is kept in the browser meanwhile.
+ */
+export function CollectorHistoryNote({source}:{source:MetricsSource}){
+ const cache=useQueryClient(),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ if(source.kind==='prometheus')return null;
+ async function turnOn(){
+  setBusy(true);setError('');
+  try{if(await setCollectorEnabled(true))await cache.invalidateQueries({queryKey:collectorStatusKey});}
+  catch(caught){setError(caught instanceof Error?caught.message:'수집기를 켜지 못했습니다.');}
+  finally{setBusy(false);}
+ }
+ return <div className="metric-history-off" data-collector={source.collector}>
+  <p>{historyOffNote(source.collector)}</p>
+  {source.collector==='off'&&<button type="button" className="metric-history-enable" onClick={()=>void turnOn()} disabled={busy}>{busy?'켜는 중…':'수집기 켜기'}</button>}
+  {error&&<p className="metric-history-error" role="alert">{error}</p>}
+ </div>;
 }
 
-/** One popover body per status item. Every value comes from the shared sample; unavailable stays explicit. */
+/** One popover body per status item. Every value comes from the shared metrics (system-metrics-query.tsx); unavailable stays explicit. */
 export function MenubarPanel({item,titleId,view,connection,health,healthError,actions}:MenubarPanelProps){
  const host=view.snapshot?.host,missing=view.snapshot?'측정 불가':'측정 대기',settings=()=>actions.app('control-panel','/settings');
  const monitorFooter=item==='host'?null:<><Sampling view={view}/><Footer label="작업 관리자 열기" icon="resource-monitor" onOpen={()=>actions.monitor(menubarMonitorTab[item])} onSettings={settings}/></>;
- const percent=(value:number|null|undefined)=>value==null?'—':metricPercent(value);
+ const percent=(value:number|null|undefined)=>value==null?'—':metricPercent(value),history=hasHistory(view);
  switch(item){
   case 'cpu':{
    const cpu=host?.cpu,idle=cpu?.usagePercent==null?null:Math.max(0,100-cpu.usagePercent);
    return <>
     <Hero item="cpu" titleId={titleId} title="CPU" subtitle={cpu?cpu.logicalCores+'코어 전체 = 100%':missing}><HeroValue value={cpu?.usagePercent} unit="%" note={missing}/></Hero>
-    <section className="menubar-card" aria-label="CPU 최근 기록"><StackedPercentGraph history={view.history} kind="cpu" height={56}/><Legend items={[{id:'user',label:'유저',value:percent(cpu?.userPercent)},{id:'system',label:'시스템',value:percent(cpu?.systemPercent)},{id:'idle',label:'유휴',value:percent(idle)}]}/></section>
+    <section className="menubar-card" aria-label="CPU 최근 기록">{history?<StackedPercentGraph history={view.history} gapMs={view.gapMs} kind="cpu" height={56}/>:<CollectorHistoryNote source={view.source}/>}<Legend items={[{id:'user',label:'유저',value:percent(cpu?.userPercent)},{id:'system',label:'시스템',value:percent(cpu?.systemPercent)},{id:'idle',label:'유휴',value:percent(idle)}]}/></section>
     <dl className="menubar-card menubar-rows">
      <Row label="부하 평균">{cpu?cpu.loadAverage.map(value=>numbers.format(value)).join(' / '):missing}<small>1 · 5 · 15분</small></Row>
      <Row label="메모리">{host?.memory.breakdown?metricBytes(host.memory.breakdown.usedBytes)+' / '+metricBytes(host.memory.totalBytes):missing}</Row>
@@ -76,7 +98,7 @@ export function MenubarPanel({item,titleId,view,connection,health,healthError,ac
    const memory=host?.memory,fresh=!!view.snapshot&&!view.stale;
    return <>
     <Hero item="memory" titleId={titleId} title="메모리" subtitle={memory?'전체 '+metricBytes(memory.totalBytes):missing}><HeroValue value={memoryUsedPercent(memory)} unit="%" note={missing}/></Hero>
-    <section className="menubar-card" aria-label="메모리 구성"><StackedPercentGraph history={view.history} kind="memory" height={44}/><MemoryUsageBar memory={memory} compact/></section>
+    <section className="menubar-card" aria-label="메모리 구성">{history?<StackedPercentGraph history={view.history} gapMs={view.gapMs} kind="memory" height={44}/>:<CollectorHistoryNote source={view.source}/>}<MemoryUsageBar memory={memory} compact/></section>
     <dl className="menubar-card menubar-rows">
      <Row label="메모리 압력"><span className="resource-memory-pressure" data-pressure={fresh?host?.memoryPressure??'unknown':'unknown'}>{memoryPressureLabel(host?.memoryPressure,fresh)}</span></Row>
      <Row label="가용 추정">{memory?.breakdown?metricBytes(memory.breakdown.availableBytes):missing}<small>캐시 + 여유 · 즉시 확보 보장 아님</small></Row>
@@ -88,7 +110,7 @@ export function MenubarPanel({item,titleId,view,connection,health,healthError,ac
    const network=host?.network;
    return <>
     <Hero item="network" titleId={titleId} title="네트워크" subtitle={network?'물리 en* · 인터페이스 '+network.interfaceCount+'개':'물리 en*'}>{network?<strong className="menubar-hero-value menubar-hero-rates"><span data-direction="rx">↓ {metricBytes(network.receivedBytesPerSecond)}/s</span><span data-direction="tx">↑ {metricBytes(network.sentBytesPerSecond)}/s</span></strong>:<strong className="menubar-hero-value" data-unavailable="true">{missing}</strong>}</Hero>
-    <section className="menubar-card" aria-label="네트워크 최근 기록"><NetworkGraph history={view.history} height={56}/><Legend items={[{id:'rx',label:'수신',value:network?metricBytes(network.receivedBytesPerSecond)+'/s':'—'},{id:'tx',label:'송신',value:network?metricBytes(network.sentBytesPerSecond)+'/s':'—'}]}/></section>
+    <section className="menubar-card" aria-label="네트워크 최근 기록">{history?<NetworkGraph history={view.history} gapMs={view.gapMs} height={56}/>:<CollectorHistoryNote source={view.source}/>}<Legend items={[{id:'rx',label:'수신',value:network?metricBytes(network.receivedBytesPerSecond)+'/s':'—'},{id:'tx',label:'송신',value:network?metricBytes(network.sentBytesPerSecond)+'/s':'—'}]}/></section>
     <dl className="menubar-card menubar-rows">
      <Row label="공인 IP"><bdi className="resource-public-ip">{host?host.publicIp??'확인 불가':missing}</bdi>{host&&view.stale&&<small>마지막 표본의 주소</small>}</Row>
      <Row label="측정 범위">물리 en*<small>루프백·VM·VPN 제외</small></Row>
@@ -114,9 +136,9 @@ export function MenubarPanel({item,titleId,view,connection,health,healthError,ac
    const npuWatts=acceleratorTotalWatts(accelerators),npuUsage=acceleratorPeakUsage(accelerators),graphed=accelerators?.some(item=>item.source!=='presence'&&item.source!=='power-state');
    return <>
     <Hero item="sensors" titleId={titleId} title={'GPU · '+heading} subtitle="실제 호스트 센서"><HeroValue value={gpu?.usagePercent} unit="%" note={missing}/></Hero>
-    <section className="menubar-card" aria-label="GPU 최근 기록"><PercentGraph history={view.history} series="gpu" label="호스트 GPU 사용률" height={48}/></section>
+    <section className="menubar-card" aria-label="GPU 최근 기록">{history?<PercentGraph history={view.history} gapMs={view.gapMs} series="gpu" label="호스트 GPU 사용률" height={48}/>:<CollectorHistoryNote source={view.source}/>}</section>
     {graphed&&<section className="menubar-card" aria-label={heading+' 최근 기록'}>
-     {npuUsage!==null&&npuWatts===null?<PercentGraph history={view.history} series="npuUsage" label={heading+' 사용률'} height={28}/>:<WattsGraph history={view.history} label={heading+' 전력'} height={28}/>}
+     {!history?null:npuUsage!==null&&npuWatts===null?<PercentGraph history={view.history} gapMs={view.gapMs} series="npuUsage" label={heading+' 사용률'} height={28}/>:<WattsGraph history={view.history} gapMs={view.gapMs} label={heading+' 전력'} height={28}/>}
      <Legend items={[{id:'npu',label:heading,value:npuWatts!==null?acceleratorWatts(npuWatts):npuUsage!==null?metricPercent(npuUsage):'—'}]}/>
     </section>}
     <dl className="menubar-card menubar-rows">

@@ -1,7 +1,7 @@
 import {constants} from 'node:fs';
 import {lstat,open,readdir,realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {isAbsolute,join,relative,resolve,sep} from 'node:path';
+import {isAbsolute,join,relative,resolve} from 'node:path';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError,type Principal} from '@agent-os/contracts';
@@ -11,6 +11,7 @@ import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import {requestHeaders} from './settings.ts';
 import {parseSkillMarkdown,skillSlug,type SkillWorkshop} from './skill-workshop.ts';
+import {pathInside as inside} from './path-inside.ts';
 
 /*
  * Skills the owner adds in the 도구·스킬 app: written or uploaded SKILL.md files (POST /api/skills) and skills imported from a folder
@@ -30,7 +31,6 @@ export interface SkillImportOptions {
  home?:string|undefined;
 }
 const skillFile=/^skill\.md$/i;
-const inside=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
 const refused=(message:string)=>new AppError('forbidden',message,403);
 
 /** The canonical folder `input` names (~ allowed), refused when it is not an existing directory or lies in protected AgentOS state. */

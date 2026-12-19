@@ -1,7 +1,7 @@
-import {execFile,spawn} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {access,constants,readdir,stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {delimiter,join} from 'node:path';
+import {join} from 'node:path';
 
 /*
  * The "system voice" of the voice features (the setting value stays `macos`: it is a stored choice and part of the contracts).
@@ -73,5 +73,3 @@ export async function linuxSynthesizeWav(engine:Exclude<LocalTtsEngine,{kind:'ma
 /** WAV → Ogg/Opus (small, plays in browsers and Discord). */
 export const opusArgs=(input:string,output:string)=>['-hide_banner','-loglevel','error','-y','-i',input,'-vn','-c:a','libopus','-b:a','32k','-f','ogg',output];
 
-export const defaultVoicePath=()=>[process.env.PATH??'','/opt/homebrew/bin','/usr/local/bin','/usr/bin'].filter(Boolean).join(delimiter);
-export const execOk=(file:string,args:string[])=>new Promise<boolean>(resolve=>execFile(file,args,{timeout:5000},error=>resolve(!error)));

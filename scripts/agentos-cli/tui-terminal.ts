@@ -37,7 +37,6 @@ export function frameDiff(previous:readonly string[]|null,next:readonly string[]
  return out;
 }
 
-export interface TerminalStreams {input:NodeJS.ReadStream;output:NodeJS.WriteStream}
 export class Terminal {
  private previous:string[]|null=null;
  private active=false;

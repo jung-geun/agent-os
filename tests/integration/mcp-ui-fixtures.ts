@@ -41,8 +41,11 @@ export const testMcpServer=async(page:Page)=>{
 };
 /** Every MCP-server view the audit opens. */
 export const mcpAuditWindows=[
- {id:'control-panel-mcp-servers',path:'/agent-settings/mcp-servers'},
- {id:'control-panel-mcp-servers-test',path:'/agent-settings/mcp-servers',prepare:testMcpServer},
- {id:'control-panel-mcp-servers-new',path:'/agent-settings/mcp-servers',prepare:openMcpForm(null)},
- {id:'control-panel-mcp-servers-edit-http',path:'/agent-settings/mcp-servers',prepare:openMcpForm('linear')},
+ // MCP servers live in the 도구·스킬 app (its first tab); 설정's old route only points there (control-panel-mcp-servers-moved).
+ {id:'tools-skills-mcp',path:'/tools'},
+ {id:'tools-skills-mcp-test',path:'/tools',prepare:testMcpServer},
+ {id:'tools-skills-mcp-new',path:'/tools',prepare:openMcpForm(null)},
+ {id:'tools-skills-mcp-edit-http',path:'/tools',prepare:openMcpForm('linear')},
+ {id:'tools-skills-skills',path:'/tools?tab=skills'},
+ {id:'control-panel-mcp-servers-moved',path:'/agent-settings/mcp-servers'},
 ];

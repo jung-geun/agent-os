@@ -122,11 +122,11 @@ export async function resolveChat(run:Pick<NativeRunContext,'sessionId'|'role'|'
  }
  // Another chat: named by a main run for its requester only.
  const {requester,taintedBy}=run.authority();
- const requesterPlatform=requester&&requester.kind!=='owner'&&requester.kind!=='automation'&&requester.kind!=='orchestrator'?requester.kind:undefined;
+ const requesterPlatform=requester&&requester.kind!=='owner'&&requester.kind!=='automation'&&requester.kind!=='orchestrator'&&requester.kind!=='mcp'?requester.kind:undefined;
  const fallback=own?.platform??requesterPlatform;
  if(channelArg.toLowerCase()==='dm'){
   if(run.role!=='main')throw fail('하위 에이전트는 상위 대화의 채팅만 읽을 수 있습니다.');
-  if(!requesterPlatform||!requester||requester.kind==='owner'||requester.kind==='automation'||requester.kind==='orchestrator')throw fail('DM은 그 DM의 사용자가 요청한 작업에서만 읽을 수 있습니다. 웹 콘솔 소유자에게는 DM이 없습니다.');
+  if(!requesterPlatform||!requester||requester.kind==='owner'||requester.kind==='automation'||requester.kind==='orchestrator'||requester.kind==='mcp')throw fail('DM은 그 DM의 사용자가 요청한 작업에서만 읽을 수 있습니다. 웹 콘솔 소유자에게는 DM이 없습니다.');
   if(taintedBy!==undefined)throw fail('이 작업에 다른 사용자의 메시지가 들어와서 DM을 읽을 수 없습니다.');
   const source=sourceOf(requesterPlatform);
   const chatId=await source.dmOf(requester.userId);

@@ -105,6 +105,30 @@ describe('message queue: steer or follow-up, and the waiting messages',()=>{
   await expect(service.editQueued(session.id,b.runId,{message:'late'})).rejects.toMatchObject({code:'already_delivered'});
  },60000);
 
+ it('lists a steered message only while its run can still read it: not once a continuation took the run over, nor for a run nobody runs',async()=>{
+  const {service,model}=await make();
+  const {session,work}=await busy(service,model);
+  await send(service,session.id,'steered in');
+  const kinds=async()=>(await service.queue(session.id)).items.map(item=>[item.kind,item.text]);
+  expect(await kinds()).toEqual([['steered','steered in']]);
+  // A restart or a generation handover recorded a continuation of the run (upgrade-resume): its history holds the message already.
+  const next=randomUUID();
+  await f.db.sql`INSERT INTO native_runs(id,session_id,role,idempotency_key,prompt,prompt_hash,state) VALUES(${next},${session.id},'main',${'upgrade-resume:'+work.runId},'continue',${'0'.repeat(64)},'cancelled')`;
+  const taken=await service.queue(session.id);
+  expect(taken.running).toBe(true);
+  expect(taken.items).toEqual([]);
+  await f.db.sql`DELETE FROM native_runs WHERE id=${next}`;
+  expect(await kinds()).toEqual([['steered','steered in']]);
+  // The run stopped, and its row is left 'running' (a process or generation that is gone wrote no end): nobody reads the message now.
+  await service.cancel(work.runId);
+  expect((await service.completion(work.runId,AbortSignal.timeout(20_000))).state).toBe('cancelled');
+  await f.db.sql`UPDATE native_runs SET state='running',finished_at=NULL WHERE id=${work.runId}`;
+  const orphan=await service.queue(session.id);
+  expect(orphan.running).toBe(true);
+  expect(orphan.items).toEqual([]);
+  await f.db.sql`UPDATE native_runs SET state='cancelled' WHERE id=${work.runId}`;
+ },60000);
+
  it('agent.queueMode switches the default (manager setting); /now still steers; a resent key stays the same request',async()=>{
   const {service,model}=await make();
   const settings=installAgentOSSettings(service,{agent:service,store:f.store,audit:async()=>{}});
@@ -161,14 +185,14 @@ describe('message queue: steer or follow-up, and the waiting messages',()=>{
 
 describe('the waiting messages above the web composer',()=>{
  const id='5b0c7c55-1f6b-4b8e-9a43-2f0f6d1c9e01',a='5b0c7c55-1f6b-4b8e-9a43-2f0f6d1c9e02',b='5b0c7c55-1f6b-4b8e-9a43-2f0f6d1c9e03';
- const render=async(items:NativeQueue['items'],initialOpen:boolean)=>{
+ const render=async(items:NativeQueue['items'],initialOpen:boolean,working=true,running=true)=>{
   const {createElement}=await import('react');
   const {renderToStaticMarkup}=await import('react-dom/server');
   const {QueryClient,QueryClientProvider}=await import('@tanstack/react-query');
   const {QueueStrip,queueKey}=await import('../../apps/web/src/agent-chat-queue.tsx');
   const client=new QueryClient();
-  client.setQueryData(queueKey(id),{sessionId:id,defaultMode:'steer',running:true,items});
-  return renderToStaticMarkup(createElement(QueryClientProvider,{client},createElement(QueueStrip,{sessionId:id,initialOpen})));
+  client.setQueryData(queueKey(id),{sessionId:id,defaultMode:'steer',running,items});
+  return renderToStaticMarkup(createElement(QueryClientProvider,{client},createElement(QueueStrip,{sessionId:id,initialOpen,working})));
  };
  const item=(patch:Partial<NativeQueue['items'][number]>):NativeQueue['items'][number]=>({id:a,runId:a,kind:'followUp',delivered:false,text:'끝나면 요약',sender:null,at:'2026-12-18T00:00:00.000Z',position:0,resumed:false,...patch});
  it('folds to "대기 중 N개"; open, each waiting one can move, be edited or cancelled, a delivered one only shows',async()=>{
@@ -188,5 +212,17 @@ describe('the waiting messages above the web composer',()=>{
   // The first cannot move up, the last cannot move down.
   expect(open.match(/aria-label="위로"[^>]*disabled=""/g)).toHaveLength(1);
   expect(open.match(/aria-label="아래로"[^>]*disabled=""/g)).toHaveLength(1);
+ });
+ it('drops the "전달 중" ones once the conversation stopped working (its run ended or was taken over); waiting ones stay',async()=>{
+  const steered=item({id:'steer:9',kind:'steered',delivered:true,text:'방향 바꿔',position:null});
+  // The run ended: nothing can still be in delivery, whatever an older poll said.
+  expect(await render([steered],false,false)).toBe('');
+  const ended=await render([steered,item({})],true,false);
+  expect(ended).not.toContain('전달 중');
+  expect(ended).not.toContain('방향 바꿔');
+  expect(ended).toContain('대기 중 1개');
+  // The server says no run works any more: the same, even while the page still thinks it is busy.
+  expect(await render([steered],false,true,false)).toBe('');
+  expect(await render([steered],false,true,true)).toContain('전달 중 1개');
  });
 });

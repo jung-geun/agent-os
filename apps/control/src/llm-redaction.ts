@@ -1,9 +1,10 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {createCipheriv,createDecipheriv,createHash,createHmac,randomBytes} from 'node:crypto';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
-import {AppError,type ModelStreamRequest} from '@agent-os/contracts';
+import {type ModelStreamRequest} from '@agent-os/contracts';
 import {mapSecretPatterns,secretKind,secretSpan} from './secret-patterns.ts';
 import {parseShell,sendsData} from './tool-permissions.ts';
+import {rowBool as bool} from './settings-rows-common.ts';
 
 /*
  * Secrets never go to a model (docs/guest-safety.md §5.4): every model request (the agent's and its sub-agents', compaction
@@ -39,13 +40,6 @@ export const llmRedactionSettingsFile='native-llm-redaction.json';
 /** On unless switched off; an unreadable file means on. */
 export async function readRedactLlm(store:Store|undefined):Promise<boolean>{
  try{const text=await store?.get(llmRedactionSettingsFile);if(text===undefined)return true;const value=JSON.parse(text) as {enabled?:unknown};return value.enabled!==false;}catch{return true;}
-}
-function bool(input:unknown):boolean{
- if(typeof input==='boolean')return input;
- const text=typeof input==='string'?input.trim().toLowerCase():'';
- if(['true','on','yes','켜기','켬','1'].includes(text))return true;
- if(['false','off','no','끄기','끔','0'].includes(text))return false;
- throw new AppError('invalid_input','true 또는 false여야 합니다.',422);
 }
 export function llmRedactionSettingRows(store:Store){
  return [
@@ -194,11 +188,6 @@ export class SecretVault {
 /** Tools that run on this machine (or the owner's own hosts) and get the real values. */
 const restoreTools=new Set(['exec','write_file','edit_file','terminal','remote_agent','remote_vm','agentos_settings']);
 export function restoresSecrets(tool:string):boolean{return restoreTools.has(tool)||tool.startsWith('mcp__');}
-export function hasPlaceholder(value:Json):boolean{
- let found=false;
- deepStrings(value,text=>{if(!found&&anyPlaceholder.test(text))found=true;return text;});
- return found;
-}
 const senderWords=/(?:^|[\s;&|(`'"])(?:curl|wget|nc|ncat|netcat|ssh|scp|sftp|rsync|ftp|telnet|socat|http|https|xh|aria2c)(?=$|[\s;&|)`'"])|\bgit\s+(?:push|send-email)\b/;
 /** Whether a command line sends data out (tool-permissions.ts sendsData); an unreadable one when it names a sender anywhere. */
 export function commandSendsData(command:string):boolean{

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError, MemoryAdd, MemorySearch, MemoryUpdate, MemoryDelete, SourceRef, type Principal } from '@agent-os/contracts';
 import { payloadHash, requirePermission } from '@agent-os/contracts/security';
@@ -8,6 +8,7 @@ import { currentAgentPrincipal, type Database, type Sql } from '@agent-os/db';
 import type { AppConfig, PrivateStore } from './config.ts';
 import type { AuthService } from './auth.ts';
 import { mem0ProviderSecret, Mem0Configuration } from './mem0-setup.ts';
+import {requestHeaders} from './request-headers.ts';
 
 const namespace='agent-os:shared';
 const Metadata=z.object({aos_operation_id:z.uuid(),aos_created_by:z.string().min(1),aos_revision_operation_id:z.uuid().optional(),aos_session_id:z.uuid().optional(),aos_run_id:z.uuid().optional()}).passthrough();
@@ -266,15 +267,14 @@ export class MemoryService {
   switch(name){case 'memory_add':return this.add(principal,input);case 'memory_search':return this.search(principal,input);case 'memory_update':return this.update(principal,input);case 'memory_delete':return this.delete(principal,input);default:throw new AppError('not_found','Unknown memory tool',404);}
  }
 }
-function headers(request:FastifyRequest):Headers{const result=new Headers();for(const [name,value] of Object.entries(request.headers)){if(Array.isArray(value))for(const item of value)result.append(name,item);else if(value!==undefined)result.set(name,value);}return result;}
 export function registerMemoryRoutes(app:FastifyInstance,services:{memory:MemoryService;auth:AuthService}):void{
  const {memory,auth}=services;
- app.get('/api/memory/status',async request=>{await auth.ownerPrincipal(headers(request));return memory.status();});
- app.get('/api/memory/overview',async(request,reply)=>{reply.header('cache-control','no-store');return memory.ownerOverview(await auth.ownerPrincipal(headers(request)));});
- app.post('/api/memory/search',async request=>memory.search(await auth.requireOwnerMutation(headers(request)),request.body));
- app.post('/api/memory',async request=>memory.add(await auth.requireOwnerMutation(headers(request)),request.body));
- app.get('/api/memory/operations/:id',async request=>memory.operation(await auth.ownerPrincipal(headers(request)),OperationId.parse(request.params).id));
- app.get('/api/memory/:id',async request=>memory.fetch(await auth.ownerPrincipal(headers(request)),Id.parse(request.params).id));
- app.put('/api/memory/:id',async request=>{const {id}=Id.parse(request.params),body=MemoryUpdate.omit({memory_id:true}).parse(request.body);return memory.update(await auth.requireOwnerMutation(headers(request)),{...body,memory_id:id});});
- app.delete('/api/memory/:id',async request=>{const {id}=Id.parse(request.params),body=MemoryDelete.omit({memory_id:true}).parse(request.body);return memory.delete(await auth.requireOwnerMutation(headers(request)),{...body,memory_id:id});});
+ app.get('/api/memory/status',async request=>{await auth.ownerPrincipal(requestHeaders(request));return memory.status();});
+ app.get('/api/memory/overview',async(request,reply)=>{reply.header('cache-control','no-store');return memory.ownerOverview(await auth.ownerPrincipal(requestHeaders(request)));});
+ app.post('/api/memory/search',async request=>memory.search(await auth.requireOwnerMutation(requestHeaders(request)),request.body));
+ app.post('/api/memory',async request=>memory.add(await auth.requireOwnerMutation(requestHeaders(request)),request.body));
+ app.get('/api/memory/operations/:id',async request=>memory.operation(await auth.ownerPrincipal(requestHeaders(request)),OperationId.parse(request.params).id));
+ app.get('/api/memory/:id',async request=>memory.fetch(await auth.ownerPrincipal(requestHeaders(request)),Id.parse(request.params).id));
+ app.put('/api/memory/:id',async request=>{const {id}=Id.parse(request.params),body=MemoryUpdate.omit({memory_id:true}).parse(request.body);return memory.update(await auth.requireOwnerMutation(requestHeaders(request)),{...body,memory_id:id});});
+ app.delete('/api/memory/:id',async request=>{const {id}=Id.parse(request.params),body=MemoryDelete.omit({memory_id:true}).parse(request.body);return memory.delete(await auth.requireOwnerMutation(requestHeaders(request)),{...body,memory_id:id});});
 }

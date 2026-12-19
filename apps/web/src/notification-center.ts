@@ -87,6 +87,8 @@ export function invalidationKeys(event:Pick<OwnerEvent,'type'>):string[]{
   case 'remote.connection_proposed':case 'remote.connection_proposal_resolved':return ['external-agents'];
   // A live upgrade (no restart) finished or was reverted: the upgrade status is read again at once, which shows the reload banner.
   case 'upgrade.live_applied':return ['upgrade'];
+  // A Discord channel, category or server was renamed (chat-place-names.ts): conversation origins and the allowed channels are read again.
+  case 'messenger.names_changed':return ['native-agent'];
   default:return [];
  }
 }

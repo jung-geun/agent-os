@@ -29,12 +29,12 @@ export function systemMemoryLabel(operation:NonNullable<SystemMemoryStatus['oper
 interface SharedMemory {
   status:UseQueryResult<SystemMemoryStatus,Error>;
   authorized:boolean;
-  refetchMetrics:ReturnType<typeof useSystemMetrics>['query']['refetch'];
+  refetchMetrics:()=>Promise<unknown>;
 }
 const MemoryContext = createContext<SharedMemory|null>(null);
 /** The desktop, not a detail window, owns settlement polling. No command is retried. */
 export function SystemMemoryProvider({children,enabled=true}:{children:ReactNode;enabled?:boolean}) {
-  const {query:metrics,documentVisible,authorized} = useSystemMetrics();
+  const {refetch:refetchAll,documentVisible,authorized} = useSystemMetrics();
   const status = useQuery({
     queryKey:systemMemoryQueryKey,queryFn:()=>api<SystemMemoryStatus>('/api/system/memory'),
     enabled:query=>enabled&&documentVisible&&authorized&&!(query.state.error instanceof ApiError&&query.state.error.status===401),
@@ -42,7 +42,7 @@ export function SystemMemoryProvider({children,enabled=true}:{children:ReactNode
     refetchInterval:query=>enabled&&documentVisible&&authorized&&!(query.state.error instanceof ApiError&&query.state.error.status===401)&&query.state.data?.operation?.state==='running'?1000:false,
     refetchIntervalInBackground:false,
   });
-  const operation=status.data?.operation,previousRunning=useRef<string|null>(null),refetchMetrics=metrics.refetch;
+  const operation=status.data?.operation,previousRunning=useRef<string|null>(null),refetchMetrics=refetchAll;
   useEffect(()=>{
     if(operation?.state==='running')previousRunning.current=operation.id;
     else if(operation&&previousRunning.current===operation.id){previousRunning.current=null;void refetchMetrics();}

@@ -2,10 +2,11 @@ import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {copyFile,lstat,mkdir,open,readFile,readdir,readlink,realpath,rename,rm,rmdir,stat,symlink,unlink,writeFile} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
-import {basename,dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
+import {basename,dirname,isAbsolute,join,relative,resolve} from 'node:path';
 import {AppError} from '@agent-os/contracts';
 import type {NativeRole,NativeWorktreeInfo} from '@agent-os/contracts/native-agent';
 import {resolveNativePath,type NativeToolContext} from './native-agent-tools.ts';
+import {pathInside as inside} from './path-inside.ts';
 
 /**
  * Worktree isolation for spawn_agent children (`isolation:"worktree"`, or chosen automatically when two coding children – or a
@@ -34,7 +35,6 @@ import {resolveNativePath,type NativeToolContext} from './native-agent-tools.ts'
  */
 
 export const worktreeLimits={staleDays:7,copyMaxEntries:100_000,patchBytes:48*1024,toolPatchBytes:60*1024,gitTimeoutMs:120_000,records:500} as const;
-export type WorktreeIsolation='none'|'worktree';
 export type WorktreeState='active'|'finished'|'merged'|'removed';
 export interface WorktreeRecord {
  /** The child's first runId; a resumed child keeps its record (runIds lists every run). */
@@ -62,7 +62,6 @@ export interface WorktreeRecord {
 }
 export interface WorktreeScope {scope:NativeToolContext['scope'];root:string;protectedRoots:readonly string[]}
 
-const inside=(base:string,path:string)=>{const rel=relative(base,path);return rel===''||!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel);};
 const exists=(path:string)=>lstat(path).then(()=>true,()=>false);
 const short=(sha:string|null)=>sha?sha.slice(0,8):'';
 const cut=(text:string,max:number)=>text.length>max?text.slice(0,max)+'\n[... '+(text.length-max)+' more characters ...]':text;

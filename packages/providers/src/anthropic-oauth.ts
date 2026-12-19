@@ -133,16 +133,52 @@ const quotaWindow = (headers: Headers, name: '5h' | '7d'): UsageWindow | undefin
   return { usedPercent: Math.round(used * 1000) / 10, ...(headers.get(`anthropic-ratelimit-unified-${name}-reset`) !== null && Number.isFinite(reset) ? { resetsAt: reset } : {}) };
 };
 /**
- * Reads the subscription quota windows a Claude token reports. No endpoint answers this for a setup-token, but every inference
- * response carries the 5-hour and 7-day utilization, so this sends the smallest possible request (one output token).
+ * The quota endpoint a Claude sign-in reads its windows from without inference: `GET /api/oauth/usage`, the one Claude Code calls
+ * for `/usage` (its 2.1.x binary names `/api/oauth/usage`) and the pinned OpenClaw reads (dist/provider-usage.fetch.claude:
+ * `five_hour` / `seven_day` with `utilization` in percent and `resets_at` as an ISO time). It needs the `user:profile` scope, which a
+ * setup-token lacks, so only a full sign-in (`oauth`) asks it.
  */
-export async function fetchClaudeUsage(credential: Credential, modelId: string, signal?: AbortSignal): Promise<ConnectionUsage | undefined> {
+const OAUTH_USAGE_URL = `${API_URL}/api/oauth/usage`;
+const oauthWindow = (value: unknown): UsageWindow | undefined => {
+  if (!value || typeof value !== 'object') return undefined;
+  const { utilization, resets_at: resetsAt } = value as { utilization?: unknown; resets_at?: unknown };
+  if (typeof utilization !== 'number' || !Number.isFinite(utilization)) return undefined;
+  const reset = typeof resetsAt === 'string' ? Date.parse(resetsAt) : typeof resetsAt === 'number' ? resetsAt * 1000 : NaN;
+  return { usedPercent: Math.round(Math.min(100, Math.max(0, utilization)) * 10) / 10, ...(Number.isFinite(reset) ? { resetsAt: Math.floor(reset / 1000) } : {}) };
+};
+/** Reads the 5-hour and 7-day windows of a Claude sign-in from its quota endpoint; `undefined` when it cannot answer (then use `fetchClaudeUsage`). */
+export async function fetchClaudeOAuthUsage(credential: Credential, signal?: AbortSignal, timeoutMs = 10_000): Promise<ConnectionUsage | undefined> {
+  if (credential.type !== 'oauth' || credential.expires <= Date.now()) return undefined;
+  const response = await fetch(OAUTH_USAGE_URL, {
+    headers: { authorization: `Bearer ${credential.access}`, accept: 'application/json', 'anthropic-version': '2023-06-01', 'anthropic-beta': 'oauth-2025-04-20' },
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+  });
+  if (response.status === 401) throw reauthentication();
+  // 403 is a missing scope (an older sign-in without user:profile), not a refused token: the one-token reading still works then.
+  if (!response.ok) return undefined;
+  const body: unknown = await response.json().catch(() => undefined);
+  if (!body || typeof body !== 'object') return undefined;
+  const record = body as Record<string, unknown>;
+  const fiveHour = oauthWindow(record.five_hour), sevenDay = oauthWindow(record.seven_day);
+  if (!fiveHour && !sevenDay) return undefined;
+  const status = (fiveHour?.usedPercent ?? 0) >= 100 || (sevenDay?.usedPercent ?? 0) >= 100 ? 'rejected' : 'allowed';
+  return { checkedAt: new Date().toISOString(), ...(fiveHour ? { fiveHour } : {}), ...(sevenDay ? { sevenDay } : {}), status };
+}
+
+/**
+ * Reads the subscription quota windows a Claude token reports. No endpoint answers this for a setup-token, but every inference
+ * response carries the 5-hour and 7-day utilization, so this sends the smallest possible request (one output token). It is bounded
+ * by `timeoutMs` (a quota reading is worth little after 15 s) and says it is Claude Code (`userAgent`) like the model stream does,
+ * since newer Claude models require a minimum Claude Code version.
+ */
+export async function fetchClaudeUsage(credential: Credential, modelId: string, signal?: AbortSignal, options: { timeoutMs?: number; userAgent?: string } = {}): Promise<ConnectionUsage | undefined> {
   if (credential.type === 'api_key' || credential.type === 'oauth' && credential.expires <= Date.now()) return undefined;
+  const timeoutMs = options.timeoutMs ?? 15_000;
   const response = await fetch(`${API_URL}/v1/messages`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${credential.type === 'token' ? credential.token : credential.access}`, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'oauth-2025-04-20,claude-code-20250219', 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${credential.type === 'token' ? credential.token : credential.access}`, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'oauth-2025-04-20,claude-code-20250219', 'content-type': 'application/json', ...(options.userAgent ? { 'user-agent': options.userAgent } : {}) },
     body: JSON.stringify({ model: modelId, max_tokens: 1, system: [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." }], messages: [{ role: 'user', content: '.' }] }),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
   });
   if (response.status === 401 || response.status === 403) throw reauthentication();
   const fiveHour = quotaWindow(response.headers, '5h'), sevenDay = quotaWindow(response.headers, '7d');

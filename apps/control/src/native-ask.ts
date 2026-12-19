@@ -23,7 +23,6 @@ export function askUserText(minutes:number=askWaitLimits.defaultMinutes):string{
   'kind: single|multi (2-8 options: label, description; allowOther adds typed text), text, poll (multiple, anonymous), survey (1-5 fields: label, hint, long, optional); poll/survey close after durationMinutes (default '+nativePollMinutes.default+'/'+nativeSurveyMinutes.default+'); audience: requester (default), private, everyone (poll/survey).',
  ].join(' ');
 }
-export const askUserDescription=askUserText();
 
 /** Whether an ask_user call waits for its answer in the run: unless wait:false, and for poll and survey only with wait:true. */
 export function waitsInRun(question:Pick<NativeQuestion,'kind'|'wait'>):boolean{

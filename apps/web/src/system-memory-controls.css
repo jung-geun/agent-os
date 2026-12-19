@@ -4,8 +4,7 @@
 .system-memory-controls p {max-width:85ch}
 .system-memory-warning {padding:12px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface)}
 .system-memory-actions {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
-.system-memory-controls .system-memory-purge {color:#a22b38;background:#fff5f5;border:1px solid #bd7780}
-.system-memory-controls .system-memory-purge:hover {background:#fce5e8;border-color:#a22b38}
+/* The purge button is the shared .danger role (layout.css): red text and border on the surface, tokens for light and dark. */
 .system-memory-confirm,.system-memory-result {margin-top:16px;padding:14px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
 .system-memory-confirm label {display:block;margin-bottom:8px}
 .system-memory-confirm input {display:block;box-sizing:border-box;width:min(100%,360px);font:inherit;padding:7px 9px;border:1px solid var(--border);border-radius:5px;color:inherit;background:var(--surface)}

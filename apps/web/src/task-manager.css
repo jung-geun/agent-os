@@ -12,6 +12,19 @@
 .tm-name-cell{display:inline-flex;align-items:center;gap:2px;max-width:100%;vertical-align:middle}
 .mac-table td.tm-name{max-width:340px;overflow:hidden;text-overflow:ellipsis}
 [data-color-scheme="dark"] .tm{--tm-green:#6fd1a0;--tm-amber:#f0b84a}
+/* Dark: the shared chart styles (metric-charts.css, also used by the menu bar and the resource widget) are light only; inside the task manager they follow the tokens. */
+[data-color-scheme="dark"] .tm .metric-graph{background:var(--surface-2)}
+[data-color-scheme="dark"] .tm .metric-graph-grid{stroke:var(--border)}
+[data-color-scheme="dark"] .tm .metric-graph-axis{stroke:var(--border-strong)}
+[data-color-scheme="dark"] .tm :is(.metric-graph-scale,.metric-readout){color:var(--muted)}
+[data-color-scheme="dark"] .tm .metric-ring-track{stroke:var(--border)}
+/* Dark: the history chart (metrics-history.css, owned with the Prometheus work) hard-codes a light plot and legend; inside the
+   task manager they follow the tokens. The same rules sit in usage-stats.css for the usage app, which embeds the same chart. */
+[data-color-scheme="dark"] .tm .mh-legend{color:var(--text)}
+[data-color-scheme="dark"] .tm .mh-plot svg{background:var(--surface-2);border-bottom-color:var(--border-strong)}
+[data-color-scheme="dark"] .tm .mh-grid{stroke:var(--border)}
+[data-color-scheme="dark"] .tm :is(.mh-scale,.mh-hover){background:color-mix(in srgb,var(--surface-2) 85%,transparent)}
+[data-color-scheme="dark"] .tm .metric-ring text{fill:var(--text-strong)}
 .tm-process-name{min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis}
 .window-page button.tm-disclosure{min-height:0;width:18px;padding:0;border:0;background:transparent;color:inherit;font-size:11px;line-height:1}
 .tm-disclosure-space{display:inline-block;width:18px;flex:none}
@@ -28,7 +41,7 @@
 @container app-window (max-width:600px){.tm-network :is([data-col=first],[data-col=peak]){display:block}}
 .tm-mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .mac-table tbody tr[aria-selected="true"] :is(.tm-command,.tm-badge,.tm-disclosure){color:inherit}
-.window-page button.tm-link{min-height:0;padding:0;border:0;background:transparent;color:var(--mac-accent);font:inherit;text-align:left;text-decoration:underline;text-underline-offset:2px}
+.window-page button.tm-link{min-height:0;padding:0;border:0;background:transparent;color:var(--mac-accent-text);font:inherit;text-align:left;text-decoration:underline;text-underline-offset:2px}
 .tm-link small,.tm-muted{color:var(--mac-secondary)}
 .tm-muted{font-size:14px}
 /* A narrow table area drops the columns the inspector repeats; the table then scrolls sideways. */
@@ -98,7 +111,7 @@
 .tm-cores+.tm-legend{margin-top:20px}
 .tm-pressure{font-size:12px;font-weight:600;color:var(--mac-secondary)}
 .tm-pressure[data-pressure=normal]{color:var(--tm-green)}.tm-pressure[data-pressure=warning]{color:var(--tm-amber)}.tm-pressure[data-pressure=critical]{color:var(--mac-destructive)}
-.tm-details summary{cursor:pointer;color:var(--mac-accent)}
+.tm-details summary{cursor:pointer;color:var(--mac-accent-text)}
 .tm-volumes{display:grid;gap:8px;margin:0;padding:0;list-style:none}
 .tm-volumes li div{display:flex;justify-content:space-between;flex-wrap:wrap;gap:2px 10px;font-size:13px}
 .tm-volumes small{color:var(--mac-secondary);font-variant-numeric:tabular-nums}

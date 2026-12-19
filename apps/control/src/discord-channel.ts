@@ -28,7 +28,7 @@ import {balanceFences,discordTables} from './discord-tables.ts';
 import {readInterimSettings} from './interim-messages.ts';
 import {activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,isInterimReply,Lane,LiveMessage,oneLine,renderHead,renderLive,roleNames,RunFold,stateLine,statusSubtext,threadName,type ChildLink,type DiscordPoster,type InterimReply} from './discord-live.ts';
 import {clipTitle,taskTitle} from './native-title.ts';
-import {automatedSender,loopNotice,mergedNotice,ReplyBudget} from './channel-common.ts';
+import {automatedSender,loopNotice,managerProblem,savedManagers,mergedNotice,ReplyBudget,SerialQueue,settingsProblem} from './channel-common.ts';
 import {pairedMessage,pairingFullMessage,pairingMessage,parsePairingCommand,runPairingCommand,type ChannelPairing} from './channel-pairing.ts';
 import {applyBotProfile,botPresence} from './discord-profile.ts';
 import {DiscordUsers,sightingOf,type UserRest} from './discord-users.ts';
@@ -40,6 +40,7 @@ import {DiscordHistory,discordCatchUp,readRetryButton,retryRow} from './discord-
 import {ChatCatchUpLog,ChatFailures,parseRetryCommand,readChatHistorySettings,retryStamp} from './chat-retry.ts';
 import {looksLikeSessionId} from '@agent-os/contracts/native-resume';
 import {createProjectChannel,DiscordTaskForums,handoverIntro,lookUpProjectChannel,type DiscordProjectHost,type DiscordRest,type ProjectChannelLink,type ProjectChannelSpec} from './discord-projects.ts';
+import {DiscordPlaceNames} from './chat-place-names.ts';
 import {appliedTags,baseTitle,boardNote,ChannelFactsCache,ChannelFacts,childIntro,DiscordBoards,forumTypes,isStop,knownPostOf,missingTags,placeOf,postName,readForumSettings,RenameBudget,sameTags,statusTag,worktreeKey,worktreeLine,WorktreeNote,boardTagNames,type BoardPost,type BoardTag,type Place,type PostState} from './discord-forum.ts';
 
 const configFile='native-discord.json',tokenFile='native-discord-token',greetedFile='native-discord-greeted.json';
@@ -55,11 +56,6 @@ const greetFailures:Readonly<Record<number,string>>={
 };
 /** Messages handled at the same time, each following its own run; enough for several conversations working in parallel. */
 const maxConcurrentDeliveries=32;
-/** Why a manager list is refused (a manager must also be an allowed user), or null. */
-export function managerProblem(allowed:readonly string[],managers:readonly string[]):string|null{
- const stray=managers.filter(id=>!allowed.includes(id));
- return stray.length?'관리자는 허용된 사용자여야 합니다. 허용 목록에 없는 관리자: '+[...new Set(stray)].join(', '):null;
-}
 const DiscordConfig=NativeDiscordUpdate.pick({enabled:true,allowedUserIds:true,botProfile:true,pairing:true}).extend({allowedChannels:z.array(NativeDiscordChannel).max(50).default([])});
 /** The privileged intent that lets the bot read the text of server messages that do not mention it. */
 const messageContentIntent=1<<15;
@@ -212,7 +208,7 @@ export class DiscordChannelService {
  #botId:string|null=null;
  #error:string|null=null;
  #connection:Connection|undefined;
- #serial:Promise<unknown>=Promise.resolve();
+ readonly #serial=new SerialQueue();
  #loaded=false;
  #closed=false;
  #recent=new Set<string>();
@@ -290,7 +286,7 @@ export class DiscordChannelService {
   * `threadTitleWaitMs`: how long a child's thread waits for the model's first title before it is created (default 4 s).
   * `renameWindowMs`: the sliding window in which a thread is renamed at most twice (Discord's limit; default ten minutes).
   */
- constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions}={}){
+ constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;/** Channel, category and server names as Discord has them now (chat-place-names.ts), shared with the session list; one of its own when left out. */places?:DiscordPlaceNames;/** After a channel, category or server was renamed and the allowed channels' labels follow (main.ts tells the web). */onNamesChanged?:(ids:ReadonlySet<string>)=>void;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions}={}){
   this.#budget=new ReplyBudget(options.replyLimit?.limit,options.replyLimit?.ms);
   this.failures=new ChatFailures(store,'native-discord-failures.json',options.now);this.#seen=new ChatCatchUpLog(store,'native-discord-seen.json',options.now);
   this.calls=options.voice&&options.voiceCalls!==false?this.#voiceCalls(options.voice,options.voiceCalls||{}):undefined;
@@ -303,8 +299,46 @@ export class DiscordChannelService {
    if(!response.ok){await response.body?.cancel();throw new Error('HTTP '+response.status);}
    return response.json() as Promise<unknown>;
   });
+  this.places=options.places??new DiscordPlaceNames(store);
+  this.places.subscribe(ids=>void this.#relabel(ids));
   this.#closed=options.startStopped===true;
   if(!this.#closed)this.#pair();
+ }
+ /** Names by id (chat-place-names.ts): what the gateway says now, over the labels saved with a channel or a conversation. */
+ readonly places:DiscordPlaceNames;
+ /**
+  * The gateway's word on servers and channels: every connect lists each server's channels and active threads (GUILD_CREATE), and
+  * renames follow (GUILD_UPDATE, CHANNEL_*, THREAD_*). A renamed one's name looked up for message origins is looked up again.
+  */
+ #placeEvent(type:string|null|undefined,raw:unknown){
+  if(typeof raw!=='object'||raw===null)return;
+  const data=raw as {id?:unknown;channels?:unknown;threads?:unknown};
+  if(type==='GUILD_CREATE'||type==='GUILD_UPDATE'){
+   if(this.places.guild(raw))this.#names.clear();
+   if(type==='GUILD_CREATE'&&typeof data.id==='string')for(const list of [data.channels,data.threads])if(Array.isArray(list))for(const item of list.slice(0,2000))if(this.places.channel(item,data.id))this.#names.clear();
+   // Labels saved before the names were known here (or renamed while Control was down) are brought in step on connect.
+   if(this.#loaded&&this.#config.allowedChannels.some(rule=>(this.places.channelName(rule.channelId)??rule.name)!==rule.name||(this.places.guildName(rule.guildId)??rule.guildName)!==rule.guildName))void this.#relabel(new Set());
+  }else if((type==='CHANNEL_CREATE'||type==='CHANNEL_UPDATE'||type==='THREAD_CREATE'||type==='THREAD_UPDATE')&&this.places.channel(raw)&&typeof data.id==='string')this.#names.delete(data.id);
+ }
+ /** Renamed channels and servers: the allowed channels keep their labels in step (saved), then the web is told to read again. */
+ async #relabel(ids:ReadonlySet<string>){
+  let touched=false;
+  const operation=this.#serial.run(async()=>{
+   if(this.#closed||!this.#loaded)return;
+   const allowedChannels=this.#config.allowedChannels.map(rule=>{
+    const name=this.places.channelName(rule.channelId)??rule.name,guildName=this.places.guildName(rule.guildId)??rule.guildName;
+    if(name===rule.name&&guildName===rule.guildName)return rule;
+    touched=true;
+    return {...rule,name,guildName};
+   });
+   if(touched){
+    const config={...this.#config,allowedChannels};
+    await this.store.set(configFile,JSON.stringify(config));
+    this.#config=config;
+   }
+  });
+  try{await operation;}catch(error){this.options.onError?.(error);}
+  if(ids.size||touched)this.options.onNamesChanged?.(ids);
  }
  /** Pairing codes approved with /pairing add users here (registered while the service runs: one leader generation at a time). */
  #pair(){this.#unpaired??=this.options.pairing?.register('discord',{allow:userId=>this.allowUser(userId),isAllowed:userId=>this.#config.allowedUserIds.includes(userId),notify:request=>this.#tell(request.userId,pairedMessage)});}
@@ -347,7 +381,7 @@ export class DiscordChannelService {
 
  /** Pairing: adds an allowed user without reconnecting (at most 20). */
  allowUser(userId:string):Promise<void>{
-  const operation=this.#serial.then(async()=>{
+  return this.#serial.run(async()=>{
    try{await this.#load();}catch{throw new AppError('service_unavailable','Discord 연결 설정을 읽지 못했습니다.',503);}
    if(this.#config.allowedUserIds.includes(userId))return;
    if(this.#config.allowedUserIds.length>=20)throw new AppError('invalid_input','Discord 허용 사용자는 20명까지입니다. 설정에서 한 명을 뺀 뒤 승인하세요.',422);
@@ -355,8 +389,6 @@ export class DiscordChannelService {
    await this.store.set(configFile,JSON.stringify(config));
    this.#config=config;
   });
-  this.#serial=operation.catch(()=>{});
-  return operation;
  }
  /** A direct message to a user (opens the DM first); a refusal by Discord is an error for the caller to report. */
  async #tell(userId:string,content:string){
@@ -371,11 +403,11 @@ export class DiscordChannelService {
 
 
  status():NativeDiscordStatus {
-  return {...this.#config,allowedUserIds:[...this.#config.allowedUserIds],managerUserIds:[...this.#managers],allowedChannels:this.#config.allowedChannels.map(rule=>({...rule})),warning:this.#warning,tokenSet:!!this.#token,state:this.#state,botName:this.#botName,error:this.#error,greetings:this.#greetings.map(item=>({...item})),inviteUrl:this.#botId?inviteUrl(this.#botId):null};
+  return {...this.#config,allowedUserIds:[...this.#config.allowedUserIds],managerUserIds:[...this.#managers],allowedChannels:this.#config.allowedChannels.map(rule=>({...rule,name:this.places.channelName(rule.channelId)??rule.name,guildName:this.places.guildName(rule.guildId)??rule.guildName})),warning:this.#warning,tokenSet:!!this.#token,state:this.#state,botName:this.#botName,error:this.#error,greetings:this.#greetings.map(item=>({...item})),inviteUrl:this.#botId?inviteUrl(this.#botId):null};
  }
 
  update(input:unknown):Promise<NativeDiscordStatus> {
-  const operation=this.#serial.then(async()=>{
+  return this.#serial.run(async()=>{
    const parsed=NativeDiscordUpdate.safeParse(input);
    if(!parsed.success)throw new AppError('invalid_input','Discord 연결 설정을 확인하세요.',422);
    const {enabled,allowedUserIds,token,clearToken}=parsed.data;
@@ -404,8 +436,6 @@ export class DiscordChannelService {
    this.#restart(true);
    return this.status();
   });
-  this.#serial=operation.catch(()=>{});
-  return operation;
  }
 
  /** Whether a Discord user is a manager now: on the allowed list and on the manager list. */
@@ -413,7 +443,7 @@ export class DiscordChannelService {
  /** Why `update(input)` would be refused before it reaches Discord (schema, managers, token), or null. Channels are checked on Discord only when saved. */
  check(input:unknown):string|null{
   const parsed=NativeDiscordUpdate.safeParse(input);
-  if(!parsed.success)return 'Discord 연결 설정을 확인하세요: '+parsed.error.issues.slice(0,3).map(issue=>(issue.path.join('.')||'값')+' '+issue.message).join('; ');
+  if(!parsed.success)return settingsProblem('Discord',parsed.error);
   if(parsed.data.enabled&&!(parsed.data.clearToken?undefined:parsed.data.token??this.#token))return 'Discord 연결을 켜려면 봇 토큰이 필요합니다.';
   return managerProblem(parsed.data.allowedUserIds,parsed.data.managerUserIds??this.#managers.filter(id=>parsed.data.allowedUserIds.includes(id)));
  }
@@ -479,14 +509,12 @@ export class DiscordChannelService {
   this.#untitled??=this.agent.onTitled?.(item=>{if(item.channel==='discord'&&item.externalRef&&/^\d{5,25}$/.test(item.externalRef))this.#titlePost(item.externalRef,item.title);});
   // Polls and surveys left open by the last run of Control keep counting, and close once connected when their time ran out.
   void this.forms.load();
-  const operation=this.#serial.then(async()=>{
+  return this.#serial.run(async()=>{
    if(this.#closed||this.#connection)return;
    try{await this.#load();}catch{this.#fail('Discord 연결 설정을 읽지 못했습니다.');return;}
    if(this.#config.enabled&&!this.#token){this.#fail('Discord 봇 토큰이 설정되지 않았습니다.');return;}
    this.#restart();
   });
-  this.#serial=operation.catch(()=>{});
-  return operation;
  }
 
  async close():Promise<void> {
@@ -504,7 +532,7 @@ export class DiscordChannelService {
   this.#stop();
   this.#state='off';
   this.#botName=this.#error=null;
-  await this.#serial;
+  await this.#serial.idle();
   await this.users.flush();
   await Promise.all([this.failures.flush(),this.#seen.flush(),this.#boards.flush()]);
  }
@@ -543,14 +571,14 @@ export class DiscordChannelService {
 
  /** Known users, the allowed and manager users by name, and (with a query) members of the bot's servers. */
  async userList(query?:string):Promise<NativeDiscordUserList>{
-  await this.#serial;
+  await this.#serial.idle();
   return this.users.view({...query?{query}:{},allowed:this.#config.allowedUserIds,managers:this.#managers,rest:this.#userRest()});
  }
 
  /** One user by id, resolved on Discord when connected. */
  async userInfo(id:string):Promise<NativeDiscordUser>{
   if(!/^\d{5,25}$/.test(id))throw new AppError('invalid_input','사용자 ID는 5~25자리 숫자여야 합니다.',422);
-  await this.#serial;
+  await this.#serial.idle();
   return this.users.one(id,{allowed:this.#config.allowedUserIds,managers:this.#managers,rest:this.#userRest()});
  }
 
@@ -560,7 +588,7 @@ export class DiscordChannelService {
   if(config!==undefined)this.#config=DiscordConfig.parse(JSON.parse(config));
   this.#token=token?.trim()||undefined;
   // A damaged manager file means no managers (nobody gains rights by it); managers no longer allowed are dropped.
-  const managers=z.array(z.string()).max(20).catch([]).parse(await this.store.get(managersFile).then(text=>text===undefined?[]:JSON.parse(text) as unknown,()=>[]));
+  const managers=await savedManagers(this.store,managersFile);
   this.#managers=managers.filter(id=>this.#config.allowedUserIds.includes(id));
   // The record is only a courtesy: an unreadable one means greeting again, never a failed start.
   this.#greeted=new Set(z.array(z.string()).max(200).catch([]).parse(await this.store.get(greetedFile).then(text=>text===undefined?[]:JSON.parse(text) as unknown,()=>[])));
@@ -683,6 +711,7 @@ export class DiscordChannelService {
       if(t==='CHANNEL_DELETE'){this.#facts.drop(changed.id);void this.#taskForums.deleted(changed.id).catch(()=>undefined);}
       else if(typeof changed.name==='string')void this.#taskForums.renamed(changed.id,changed.name).catch(()=>undefined);
      }
+     if(op===0)this.#placeEvent(t,d);
      if(op===0&&(t==='THREAD_CREATE'||t==='THREAD_UPDATE'||t==='CHANNEL_UPDATE'))this.#facts.put(d);
      else if(op===0&&t==='THREAD_DELETE'&&typeof d==='object'&&d!==null&&typeof (d as {id?:unknown}).id==='string')this.#facts.drop((d as {id:string}).id);
      if(op===10&&interval===undefined){
@@ -1743,7 +1772,10 @@ export class DiscordChannelService {
   if(!guildId)return {kind:'dm',channelId,...who};
   const rule=this.#config.allowedChannels.find(item=>item.channelId===channelId&&item.guildId===guildId);
   let names:{channelName?:string;guildName?:string}={};
-  if(rule?.name&&rule.guildName)names={channelName:rule.name,guildName:rule.guildName};
+  // What the gateway says now first: an allowed channel's label is only what it was called when it was added (or last renamed).
+  const nowChannel=this.places.channelName(channelId),nowGuild=this.places.guildName(guildId);
+  if(nowChannel&&nowGuild)names={channelName:nowChannel,guildName:nowGuild};
+  else if(rule?.name&&rule.guildName)names={channelName:rule.name,guildName:rule.guildName};
   else{
    const now=Date.now();
    let entry=this.#names.get(channelId);
@@ -1755,7 +1787,7 @@ export class DiscordChannelService {
     };
     const fresh:{until:number;value:Promise<{channelName?:string;guildName?:string}>}={until:Infinity,value:Promise.resolve({})};
     fresh.value=(async()=>{
-     const [channel,guild]=await Promise.all([look('/channels/'+channelId).then(value=>ChannelInfo.parse(value)),look('/guilds/'+guildId).then(value=>GuildInfo.parse(value))]);
+     const [channel,guild]=await Promise.all([look('/channels/'+channelId).then(value=>{this.places.channel(value);return ChannelInfo.parse(value);}),look('/guilds/'+guildId).then(value=>{const parsed=GuildInfo.parse(value);this.places.guild({id:guildId,name:parsed.name});return parsed;})]);
      return {...channel.name?{channelName:channel.name.slice(0,100)}:{},guildName:guild.name.slice(0,100)};
     })().catch(()=>{fresh.until=Date.now()+60_000;return {};});
     entry=fresh;

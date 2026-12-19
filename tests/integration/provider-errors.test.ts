@@ -57,8 +57,20 @@ async function collect(runtime:ProviderCatalogRuntime,id:string){
 const secret='sk-ant-api03-LEAKCHECK0123456789abcdef';
 const leaky=(type:string,message:string)=>JSON.stringify({type:'error',error:{type,message:`${message} (key ${secret}; request: Fixture prompt; url https://api.example/v1?key=${secret})`},request_id:'req_LEAKCHECK'});
 const failWith=(status:number,type:string,message:string)=>async(_request:IncomingMessage,response:ServerResponse)=>{response.statusCode=status;response.setHeader('content-type','application/json');response.setHeader('x-should-retry','false');response.end(leaky(type,message));};
-function noLeak(result:Awaited<ReturnType<typeof collect>>){
- const all=JSON.stringify(result.events)+String(result.thrown)+JSON.stringify(result.thrown??null);
+/**
+ * Nothing of the provider's body crosses except `providerMessage`: the provider's own message for a request the owner can fix
+ * (invalid or too large, provider-errors.ts providerErrorMessage), masked (keys, URL queries, long tokens) and cut short. It may
+ * quote the request (here "Fixture prompt"); it never carries a secret.
+ */
+function noLeak(result:Awaited<ReturnType<typeof collect>>,type?:string){
+ const said=result.error?.providerMessage;
+ if(type==='invalid_request_error'||type==='request_too_large'){
+  expect(said).toEqual(expect.any(String));
+  expect(said).not.toMatch(/LEAKCHECK|sk-ant|[\u0000-\u001f]/);expect(said).toContain('url https://api.example/v1?[가림]');
+  expect(Array.from(String(said)).length).toBeLessThanOrEqual(300);
+ }else expect(said).toBeUndefined();
+ const events=result.events.map(event=>event.error?{...event,error:{...event.error,providerMessage:undefined}}:event);
+ const all=JSON.stringify(events)+String(result.thrown)+JSON.stringify(result.thrown??null);
  expect(all).not.toContain('LEAKCHECK');expect(all).not.toContain('Fixture prompt');expect(all).not.toContain('api.example');
 }
 
@@ -82,7 +94,7 @@ describe('provider error classification (worker → host)',()=>{
   expect(result.error?.errorCode).toBe(String(status));
   expect(result.error?.errorBody).toBeUndefined();expect(result.error?.diagnostics).toBeUndefined();
   expect(requests).toBeGreaterThanOrEqual(1);
-  noLeak(result);
+  noLeak(result,type);
  },60_000);
 
  it('an SSE error event in the middle of a reply (overloaded during a long output)',async()=>{

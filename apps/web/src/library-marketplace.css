@@ -29,8 +29,8 @@
 .market-detail{margin:4px 0;font-size:13px;color:var(--muted)}
 .market-blocker{margin:0;font-size:12px;color:var(--muted);max-width:42ch}
 .market-categories{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 14px}
-.market-categories button{border-radius:999px;padding:4px 12px;min-height:32px;font-size:13px;background:var(--surface);border-color:var(--border);color:var(--accent);white-space:nowrap}
-.market-categories button:hover{background:#eaf1f8;filter:none}
+.market-categories button{border-radius:999px;padding:4px 12px;min-height:32px;font-size:13px;background:var(--surface);border-color:var(--border);color:var(--accent-text);white-space:nowrap}
+.market-categories button:hover{background:#eaf1f8;background:light-dark(#eaf1f8,#1d2731);filter:none}
 .market-categories button[aria-pressed=true]{border-color:var(--accent);background:var(--accent);color:#fff}
 .market-categories small{color:inherit;font-variant-numeric:tabular-nums}
 .market-items td{vertical-align:top}

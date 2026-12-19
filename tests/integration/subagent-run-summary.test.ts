@@ -78,7 +78,8 @@ describe('CLI chat sub-agent line',()=>{
   applyEvent(model,event(child,'run.started',{model:'claude-opus-5-5',effort:'high',modelName:'Claude Opus 5.5'}));
   applyEvent(model,event(child,'run.usage',{turns:7,totalTokens:3_800_000,contextTokens:1,contextWindow:2}));
   const text=renderChat(model,{width:100,showThinking:false,now:T0+60_000}).join('\n');
-  expect(text).toContain('🧠 Claude Opus 5.5 · effort high · 턴 7 · 토큰 3.8M · 1분 0초');
+  // The context in use follows the tokens (0.1.34), then the elapsed time.
+  expect(text).toMatch(/🧠 Claude Opus 5\.5 · effort high · 턴 7 · 토큰 3\.8M · 컨텍스트 [^·]+ · 1분 0초/);
   expect(chatFromDetail).toBeTypeOf('function');
  });
 });

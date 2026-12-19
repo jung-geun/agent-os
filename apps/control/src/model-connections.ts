@@ -58,6 +58,21 @@ function providerError(error:unknown):AppError{
  return new AppError(notConfigured?'provider_not_configured':safe.code,notConfigured?'The selected provider connection is not configured':messages[safe.code]??safe.message,notConfigured||safe.code==='provider_aborted'||safe.code.endsWith('_busy')?409:safe.code==='provider_rate_limited'?429:ownerFix||safe.code==='model_unavailable'||safe.code.endsWith('_invalid')||safe.code.endsWith('_required')||safe.code.endsWith('_unavailable')||safe.code==='provider_auth_identity_mismatch'?422:503);
 }
 
+/** A failed quota reading the owner has to act on (sign in again, a refused key); anything else passes and is read again later. */
+function quotaNeedsOwner(code:string){return ['provider_reauthentication_required','provider_auth','provider_billing','provider_auth_identity_mismatch'].includes(code);}
+/** Short Korean words for a late quota reading, without the model-stream wording of provider_timeout. */
+function quotaDelayReason(failure:AppError){
+ if(failure.code==='provider_timeout')return '공급자가 제때 답하지 않음';
+ if(failure.code==='provider_rate_limited')return '공급자가 잠시 요청을 제한함';
+ if(failure.code==='provider_network')return '공급자에 연결하지 못함';
+ return failure.message.replace(/\s+/g,' ').trim().slice(0,160)||'일시적인 오류';
+}
+/** `promise`, or the signal's reason as soon as it aborts (the promise keeps running). */
+function untilAborted<T>(promise:Promise<T>,signal:AbortSignal):Promise<T>{
+ if(signal.aborted)return Promise.reject(signal.reason);
+ return new Promise<T>((resolve,reject)=>{const stop=()=>reject(signal.reason);signal.addEventListener('abort',stop,{once:true});promise.then(value=>{signal.removeEventListener('abort',stop);resolve(value);},error=>{signal.removeEventListener('abort',stop);reject(error);});});
+}
+
 export class ModelConnectionService {
  readonly runtime:ProviderCatalogRuntime;
  private readonly flows=new Map<string,ModelAuthFlow>();
@@ -71,15 +86,31 @@ export class ModelConnectionService {
  private closed=false;
  /** Connections and models set aside after a failed request (provider-health.ts): the router and failover skip them while others can serve. */
  readonly health:ProviderHealth;
- /** The last failed quota read of a connection, shown with it until a reading succeeds; it never sets the connection aside. */
+ /**
+  * The last quota read that needs the owner (a refused sign-in), shown with the connection as a problem until a reading or a model
+  * reply succeeds; it never sets the connection aside.
+  */
  private readonly quotaFailures=new Map<string,ConnectionIssue>();
+ /**
+  * A quota read that failed for a passing reason (no answer in time, network, provider busy): the last good reading stays shown and
+  * the card says quietly that it is late and will be read again (agents read again after 10 minutes). Cleared like quotaFailures.
+  */
+ private readonly quotaDelays=new Map<string,{at:number;reason:string}>();
+ /** Records a failed quota reading: the owner's problem (sign in again) as a problem, anything passing as a quiet delay. */
+ private noteQuotaFailure(id:string,error:unknown){
+  if(error instanceof AppError)return;
+  const failure=providerError(error);
+  if(['provider_quota_unavailable','provider_aborted','provider_connection_changed','provider_not_configured','provider_runtime_closed'].includes(failure.code))return;
+  if(quotaNeedsOwner(failure.code)){this.quotaDelays.delete(id);this.quotaFailures.set(id,{code:'quota_read_failed',message:('한도 조회 실패: '+failure.message).slice(0,300)});return;}
+  this.quotaDelays.set(id,{at:Date.now(),reason:quotaDelayReason(failure)});
+ }
  /**
   * The last request that worked and the last that failed, per connection (any failure, also quota and billing ones that never set a
   * connection aside), so the connection screen and `agentos connect --check` can say "마지막 성공 10:42 · 마지막 실패 10:51 크레딧 부족".
   * In memory only: a restart starts empty ("확인 전").
   */
  private readonly activity=new Map<string,{lastOkAt?:number;lastFailure?:{at:number;code:string;reason:string}}>();
- private noteOk(id:string){const entry=this.activity.get(id)??{};entry.lastOkAt=Date.now();this.activity.set(id,entry);}
+ private noteOk(id:string){const entry=this.activity.get(id)??{};entry.lastOkAt=Date.now();this.activity.set(id,entry);this.quotaFailures.delete(id);this.quotaDelays.delete(id);}
  private activityOf(id:string){const entry=this.activity.get(id);if(!entry)return undefined;return {...entry.lastOkAt?{lastOkAt:new Date(entry.lastOkAt).toISOString()}:{},...entry.lastFailure?{lastFailure:{at:new Date(entry.lastFailure.at).toISOString(),code:entry.lastFailure.code,reason:entry.lastFailure.reason}}:{}};}
  /** API keys may be SecretRefs (secret-ref.ts): the provider worker asks this process to resolve them when a request needs the key. */
  private readonly privateRoot:string;
@@ -124,9 +155,9 @@ export class ModelConnectionService {
    const items=[];
    for(const connection of await this.runtime.connections()){
     this.inspectInBackground(connection);
-    const health=this.health.get(connection.id),quota=this.quotaFailures.get(connection.id);
+    const health=this.health.get(connection.id),quota=this.quotaFailures.get(connection.id),delay=this.quotaDelays.get(connection.id);
     const activity=this.activityOf(connection.id);
-    const base={...safeConnection(connection),...(this.unavailable.has(connection.id)?{status:'disconnected' as const}:{}),...(health?{health}:{}),...(activity?{activity}:{})};
+    const base={...safeConnection(connection),...(this.unavailable.has(connection.id)?{status:'disconnected' as const}:{}),...(health?{health}:{}),...(activity?{activity}:{}),...(delay?{quotaDelay:{at:new Date(delay.at).toISOString(),reason:delay.reason}}:{})};
     const known=[...connection.issues??[],...quota?[quota]:[]];
     if(connection.status==='disconnected'&&connection.issues?.length){items.push({...base,models:[],issues:known});continue;}
     try{
@@ -177,21 +208,29 @@ export class ModelConnectionService {
   void this.runtime.inspectAccount(connection.id,scoped.authority).catch(()=>undefined).finally(()=>scoped.release());
  }
  async inspect(id:string,authority:LoginAuthority){Id.parse(id);await this.connection(id);const scoped=this.scoped(id,authority);try{await scoped.authority.assertCurrent();return safeConnection(await this.runtime.inspectAccount(id,scoped.authority));}catch(error){throw providerError(error);}finally{scoped.release();}}
- /** Reads the subscription quota a connection reports. Claude needs a one-token request on the cheapest listed model; ChatGPT has a quota endpoint. */
+ /**
+  * Reads the subscription quota a connection reports: a Claude sign-in from its quota endpoint (else a one-token request on the
+  * cheapest listed model), a ChatGPT sign-in from its quota endpoint. The reading is bounded by its own short timeouts and finishes
+  * even when the caller stops waiting (the agents' 20 s); its outcome is recorded when it ends. A passing failure returns the last
+  * reading with `quotaDelay` instead of an error; a refused sign-in is an error the owner has to fix.
+  */
  async usage(id:string,authority:LoginAuthority){
   Id.parse(id);const connection=await this.connection(id);
   let model:Model|undefined;
-  if(connection.providerId==='anthropic'){const models=await this.runtime.models(id);model=models.find(item=>/haiku/i.test(item.id))??models[0];if(!model)throw new AppError('model_unavailable','This connection lists no model to measure quota with',422);}
+  if(connection.providerId==='anthropic'){const models=await this.runtime.models(id);model=models.find(item=>/haiku/i.test(item.id))??models[0];if(!model&&connection.methodId!=='import-oauth')throw new AppError('model_unavailable','This connection lists no model to measure quota with',422);}
   const scoped=this.scoped(id,authority);
   try{
-   await scoped.authority.assertCurrent();const checked=safeConnection(await this.runtime.checkUsage(id,model?.id,scoped.authority));
-   // A quota reading proves the token works now.
-   this.quotaFailures.delete(id);this.health.ok(id);this.noteOk(id);
-   return checked;
+   await scoped.authority.assertCurrent();
+   const reading=this.runtime.checkUsage(id,model?.id,{assertCurrent:async()=>{if(this.closed)throw new AppError('service_unavailable','Model connection service is closed',503);}}).then(info=>{
+    // A quota reading proves the token works now.
+    this.health.ok(id);this.noteOk(id);return safeConnection(info);
+   },error=>{if(!this.closed&&this.epoch(id)===scoped.epoch)this.noteQuotaFailure(id,error);throw error;});
+   reading.catch(()=>undefined);
+   return await untilAborted(reading,scoped.authority.signal);
   }catch(error){
    const failure=providerError(error);
-   // A quota read that fails is shown with the connection, but never sets it aside: the quota endpoint can refuse what inference accepts.
-   if(!(error instanceof AppError)&&failure.code!=='provider_quota_unavailable'&&failure.code!=='provider_aborted')this.quotaFailures.set(id,{code:'quota_read_failed',message:('한도 조회 실패: '+failure.message).slice(0,300)});
+   const delay=this.quotaDelays.get(id);
+   if(!(error instanceof AppError)&&delay&&!quotaNeedsOwner(failure.code))return {...safeConnection(connection),quotaDelay:{at:new Date(delay.at).toISOString(),reason:delay.reason}};
    throw failure;
   }finally{scoped.release();}
  }
@@ -206,7 +245,7 @@ export class ModelConnectionService {
  private epoch(id:string){return this.epochs.get(id)??0;}
  private revoke(id:string){this.inspected.delete(id);this.epochs.set(id,this.epoch(id)+1);this.unavailable.add(id);for(const controller of this.active.get(id)??[])controller.abort(new AppError('provider_not_configured','Provider connection was disconnected or replaced',409));}
  private async revokeLogin(id:string){this.revoke(id);const epoch=this.epoch(id);try{await this.runtime.disconnect(id,{assertCurrent:async()=>{if(this.epoch(id)!==epoch)throw new AppError('provider_aborted','Connection revocation was superseded',409);}});}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
- private scoped(id:string,authority:LoginAuthority){const epoch=this.epoch(id),controller=new AbortController();const set=this.active.get(id)??new Set<AbortController>();set.add(controller);this.active.set(id,set);const signal=authority.signal?AbortSignal.any([controller.signal,authority.signal]):controller.signal;return {authority:{signal,assertCurrent:async()=>{signal.throwIfAborted();await authority.assertCurrent();if(this.closed||this.epoch(id)!==epoch||this.unavailable.has(id))throw new AppError('provider_not_configured','Provider connection authority has changed',409);signal.throwIfAborted();}},release:()=>{set.delete(controller);if(!set.size)this.active.delete(id);}};}
+ private scoped(id:string,authority:LoginAuthority){const epoch=this.epoch(id),controller=new AbortController();const set=this.active.get(id)??new Set<AbortController>();set.add(controller);this.active.set(id,set);const signal=authority.signal?AbortSignal.any([controller.signal,authority.signal]):controller.signal;return {epoch,authority:{signal,assertCurrent:async()=>{signal.throwIfAborted();await authority.assertCurrent();if(this.closed||this.epoch(id)!==epoch||this.unavailable.has(id))throw new AppError('provider_not_configured','Provider connection authority has changed',409);signal.throwIfAborted();}},release:()=>{set.delete(controller);if(!set.size)this.active.delete(id);}};}
  async resolveProfile(profile:AgentProfile):Promise<AgentProfile['modelSpec']>{
   try{
    if(profile.harness!=='pi'||profile.authMode!=='connection'||!profile.modelConnectionId||!profile.model||profile.modelEndpoint)throw new AppError('invalid_input','A Pi connection profile must pin exactly one connection and model',422);
@@ -297,8 +336,8 @@ export class ModelConnectionService {
    // A subscription that reports its windows (Claude, ChatGPT) says how much is left; a failed read leaves the result as it is.
    if(['anthropic','openai','openai-codex'].includes(connection.providerId)&&(connection.plan||!/api[-_]?key/i.test(connection.methodId))){
     try{
-     const read=await this.usage(id,authority) as {account?:{usage?:{fiveHour?:{usedPercent:number;resetsAt?:number};sevenDay?:{usedPercent:number;resetsAt?:number}}}};
-     const usage=read.account?.usage;
+     const read=await this.usage(id,authority) as {quotaDelay?:unknown;account?:{usage?:{fiveHour?:{usedPercent:number;resetsAt?:number};sevenDay?:{usedPercent:number;resetsAt?:number}}}};
+     const usage=read.quotaDelay?undefined:read.account?.usage;
      if(usage?.fiveHour||usage?.sevenDay)result.quota={...usage.fiveHour?{fiveHourLeft:100-usage.fiveHour.usedPercent}:{},...usage.sevenDay?{sevenDayLeft:100-usage.sevenDay.usedPercent}:{},...usage.fiveHour?.resetsAt?{resetsAt:usage.fiveHour.resetsAt}:{}};
     }catch{/* the quota read is extra */}
    }
@@ -329,7 +368,7 @@ export class ModelConnectionService {
   finally{scoped.release();}
   return {ok:true,stage:'done',models:listed,model:spec.id,ms:Date.now()-started,checkedAt:new Date().toISOString()};
  }
- async disconnect(id:string,authority:LoginAuthority){Id.parse(id);await authority.assertCurrent();const flowId=this.connecting.get(id),flow=flowId?this.flows.get(flowId):undefined;if(flow&&(flow.state==='running'||flow.state==='waiting'||this.cancellations.has(flow.id))){flow.cancel();try{await this.cancellations.get(flow.id);return {disconnected:true};}catch(error){throw providerError(error);}}this.revoke(id);this.health.reset(id);this.quotaFailures.delete(id);try{await this.runtime.disconnect(id,{signal:authority.signal,assertCurrent:authority.assertCurrent});return {disconnected:true};}catch(error){throw providerError(error);}}
+ async disconnect(id:string,authority:LoginAuthority){Id.parse(id);await authority.assertCurrent();const flowId=this.connecting.get(id),flow=flowId?this.flows.get(flowId):undefined;if(flow&&(flow.state==='running'||flow.state==='waiting'||this.cancellations.has(flow.id))){flow.cancel();try{await this.cancellations.get(flow.id);return {disconnected:true};}catch(error){throw providerError(error);}}this.revoke(id);this.health.reset(id);this.quotaFailures.delete(id);this.quotaDelays.delete(id);try{await this.runtime.disconnect(id,{signal:authority.signal,assertCurrent:authority.assertCurrent});return {disconnected:true};}catch(error){throw providerError(error);}}
  async importCredential(input:unknown,authority:LoginAuthority){
   if(this.closed)throw new AppError('service_unavailable','Model connection service is closed',503);
   await authority.assertCurrent();boundedJson(input,256*1024);
@@ -348,7 +387,7 @@ export class ModelConnectionService {
     if(previous)await this.runtime.disconnect(id,current);
     const connection=await this.runtime.importCredential({...input as object,connectionId:id},current);committed=true;
     const models=safeModels(await this.runtime.models(id)).models;
-    await current.assertCurrent();this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);
+    await current.assertCurrent();this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);this.quotaDelays.delete(id);
     return {...safeConnection(connection),models};
    }catch(error){
     if(committed&&this.epoch(id)===epoch)await this.revokeLogin(id);
@@ -419,7 +458,7 @@ export class ModelConnectionService {
    const connection=await this.runtime.connect(runtimeInput,flow.interaction,{signal:flow.controller.signal,assertCurrent:async()=>{await flow.assertCurrent();if(this.epoch(id)!==epoch)throw new AppError('provider_aborted','Connection login has been superseded',409);}});committed=true;
    const connectionDto={...safeConnection(connection),models:safeModels(await this.runtime.models(id)).models};
    await flow.assertCurrent();if(this.epoch(id)!==epoch)throw new AppError('provider_aborted','Connection login has been superseded',409);
-   this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);flow.finish(connectionDto,id);
+   this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);this.quotaDelays.delete(id);flow.finish(connectionDto,id);
   }catch(error){const cancelled=flow.controller.signal.aborted;if(committed&&!cancelled)flow.cancel('Authentication failed before activation');if(flow.controller.signal.aborted){try{await this.cancellations.get(flow.id);}catch(revocationError){flow.error=loginFailure(revocationError);}if(!cancelled){flow.state='failed';flow.error=loginFailure(error);}}else flow.fail(error);}finally{if(this.connecting.get(id)===flow.id)this.connecting.delete(id);}})();
   return flow.snapshot();
  }
