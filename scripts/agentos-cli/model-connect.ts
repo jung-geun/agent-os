@@ -76,6 +76,22 @@ async function defaultSetDefault(home:string,value:{connectionId:string;model:st
  const enabled=await client.setSetting('agent.enabled',true,{reason:'agentos model add --default: 첫 모델 연결 후 에이전트 켜기'}).then(result=>result.message,(error:unknown)=>'에이전트를 켜지 못했습니다: '+failure(error));
  return set+' · '+enabled;
 }
+/**
+ * The TUI setup wizard's API key (tui-setup.ts): stored exactly as `add` stores one (same provider and label → same connection, key
+ * replaced), then its models listed. The key comes from the owner's keyboard instead of a file and is never printed.
+ */
+export async function connectKey(home:string,provider:string,key:string,runtime?:RuntimeLike):Promise<{connectionId:string;label:string;models:string[]}>{
+ if(!ProviderId.test(provider))throw new ModelCliError('공급자 id가 올바르지 않습니다');
+ if(!key||/[\s\u0000-\u001f\u007f]/.test(key))throw new ModelCliError('키에 공백이나 제어 문자가 있습니다');
+ const store=runtime??await defaultRuntime(join(home,'private','model-providers'));
+ try{
+  const label=provider;
+  const existing=(await store.connections()).find(item=>item.providerId===provider&&item.label===label&&item.methodId==='import-api_key');
+  const connection=await store.importCredential({format:'openclaw-auth-profiles',providerId:provider,profileId:provider+':agentos-tui',label,record:{type:'api_key',provider,key},...existing?{connectionId:existing.id}:{}},{assertCurrent:async()=>{}});
+  return {connectionId:connection.id,label:connection.label,models:(await store.models(connection.id)).map(item=>item.id)};
+ }catch(error){throw new ModelCliError(failure(error,key));}
+ finally{if(!runtime)await store.close().catch(()=>{});}
+}
 /** Fixed words of an error; a provider error is already sanitized by the worker. The key is never part of any of them. */
 const failure=(error:unknown,key?:string)=>{let text=error instanceof Error?error.message:String(error);if(key)text=text.split(key).join('[가림]');return text.slice(0,600);};
 

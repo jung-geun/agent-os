@@ -8,9 +8,10 @@ import {editKey,emptyEditor,layoutEditor,type Editor,type Key} from './tui-input
  * shell runs in tests with fake screens and no TTY.
  */
 
-export type ScreenId='home'|'doctor'|'chat'|'settings'|'logs';
+/** `setup`: the setup wizard (tui-setup.ts), opened by the agent TUI or /setup; not a tab. */
+export type ScreenId='home'|'doctor'|'chat'|'settings'|'logs'|'setup';
 export const screenOrder:readonly ScreenId[]=['home','doctor','chat','settings','logs'];
-export const screenLabels:Record<ScreenId,string>={home:'홈',doctor:'점검',chat:'채팅',settings:'설정',logs:'로그'};
+export const screenLabels:Record<ScreenId,string>={home:'홈',doctor:'점검',chat:'채팅',settings:'설정',logs:'로그',setup:'설정 마법사'};
 export interface Cursor {row:number;col:number}
 export interface Rendered {lines:string[];cursor?:Cursor|null|undefined}
 export interface Screen {
@@ -39,6 +40,10 @@ export interface AppContext {
  /** The screen being shown (timers refresh only their own screen). */
  current():ScreenId;
  modal:Modals;
+ /** The shell's notice (a full-screen screen draws it in its own dock). */
+ notice():{text:string;tone?:Tone|undefined}|null;
+ /** Ends the TUI. */
+ quit():void;
 }
 
 type Modal=
@@ -65,7 +70,13 @@ export class App implements Modals {
  private modalState:Modal|null=null;
  private readonly finished=Promise.withResolvers<void>();
  done=false;
- constructor(readonly screens:Map<ScreenId,Screen>,start:ScreenId,readonly paint:Paint,private readonly invalidate:()=>void=()=>{}){this.current=start;}
+ /**
+  * `focus`: screens drawn on the whole terminal with their own header, dock and hints (the agent TUI and the setup wizard). On them
+  * the screen gets every key first, Ctrl+C included (it asks for a second press); Esc and q on the other screens come back to `home`
+  * of the focus layout (the agent screen) instead of the admin home.
+  */
+ constructor(readonly screens:Map<ScreenId,Screen>,start:ScreenId,readonly paint:Paint,private readonly invalidate:()=>void=()=>{},private readonly focus:{screens:ReadonlySet<ScreenId>;home:ScreenId}|null=null){this.current=start;}
+ get focused(){return Boolean(this.focus?.screens.has(this.current));}
  get exited(){return this.finished.promise;}
  get modalOpen(){return this.modalState!==null;}
  quit(){if(this.done)return;this.done=true;this.finished.resolve();}
@@ -107,10 +118,13 @@ export class App implements Modals {
 
  /** One key. Ctrl+C always quits; a dialog gets keys before the screen, the screen before the shell. */
  async handle(key:Key):Promise<void>{
-  if(key.name==='ctrl'&&key.letter==='c'){this.quit();return;}
+  if(key.name==='ctrl'&&key.letter==='c'&&(!this.focused||this.modalState)){if(this.modalState&&this.focused){this.closeModal();this.invalidate();return;}this.quit();return;}
   if(this.modalState){this.modalKey(this.modalState,key);this.invalidate();return;}
   const screen=this.screens.get(this.current);
   if(screen&&await screen.key(key)){this.invalidate();return;}
+  if(key.name==='ctrl'&&key.letter==='c'){this.quit();return;}
+  if(this.focus&&!this.focused&&(key.name==='escape'||(key.name==='char'&&key.text==='q'&&!(screen?.capturesText?.()??false)))){this.go(this.focus.home);return;}
+  if(this.focused)return;
   const typing=screen?.capturesText?.()??false;
   const index=screenOrder.indexOf(this.current);
   if(key.name==='tab'){this.go(screenOrder[(index+1)%screenOrder.length]!);return;}
@@ -162,6 +176,15 @@ export class App implements Modals {
 
  /** The rows to draw for a terminal of `columns`×`rows`, and where the cursor goes (null: hidden). */
  frame(columns:number,rows:number):{lines:string[];cursor:Cursor|null}{
+  if(this.focused){
+   // The whole terminal is the screen's; a dialog is drawn over it.
+   const width=Math.max(20,columns),height=Math.max(4,rows),rendered=this.screens.get(this.current)!.render(width,height);
+   const body=rendered.lines.slice(0,height);
+   while(body.length<height)body.push('');
+   let cursor:Cursor|null=rendered.cursor??null;
+   if(this.modalState){const overlay=this.renderModal(this.modalState,width,height);for(const [index,line] of overlay.lines.entries())body[overlay.top+index]=line;cursor=overlay.cursor;}
+   return {lines:body,cursor};
+  }
   const paint=this.paint,width=Math.max(20,columns),bodyHeight=Math.max(1,rows-4);
   const tabs=screenOrder.map((id,index)=>{const label=' '+(index+1)+' '+screenLabels[id]+' ';return id===this.current?paint('inverse',label):label;}).join('│');
   const top=paint('bold',' AgentOS ')+'│'+tabs;
@@ -172,7 +195,7 @@ export class App implements Modals {
   let cursor:Cursor|null=rendered.cursor?{row:rendered.cursor.row+2,col:rendered.cursor.col}:null;
   if(this.modalState){const overlay=this.renderModal(this.modalState,width,bodyHeight);for(const [index,line] of overlay.lines.entries())body[overlay.top+index]=line;cursor=overlay.cursor?{row:overlay.cursor.row+2,col:overlay.cursor.col}:null;}
   const notice=this.notice?(this.notice.tone?paint(this.notice.tone,clip(this.notice.text,width)):clip(this.notice.text,width)):'';
-  const hints=this.modalState?this.modalHints(this.modalState):(screen?.hints()??'')+' · ? 도움말 · q 끝내기';
+  const hints=this.modalState?this.modalHints(this.modalState):(screen?.hints()??'')+(this.focus?' · Esc/q 대화로 돌아가기':' · ? 도움말 · q 끝내기');
   return {lines:[top,paint('muted','─'.repeat(width)),...body,notice,paint('muted',clip(hints,width))],cursor};
  }
  private modalHints(modal:Modal){

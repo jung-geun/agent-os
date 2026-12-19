@@ -4,6 +4,7 @@ import {NativeTier,type NativeEffort} from '@agent-os/contracts/native-agent';
 import {compareModels,groupProviders,providerKey,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {accountTier,type AccountOptions,type AccountTier} from './native-account-balancer.ts';
 import {latestGeneration,rankTierModels} from './model-tiers.ts';
+import {autoTierOf} from './model-allowlist.ts';
 import {findModel,needsPayment,tierOf,tierOrder,type Choice,type RouterConnection} from './native-model-router.ts';
 
 /*
@@ -91,7 +92,7 @@ export function groupsNamed(groups:readonly Group[],word:string):Group[]{
  const text=word.trim().toLowerCase(),ids=providerWords[text]??[text];
  return groups.filter(group=>ids.includes(group.providerId??'')||group.key.toLowerCase()===text||group.name.toLowerCase()===text);
 }
-export interface Candidate extends Choice {name?:string|undefined;provider:string;providerName:string;/** The kind of the connections it was found on. */billing:Billing}
+export interface Candidate extends Choice {name?:string|undefined;provider:string;providerName:string;/** The kind of the connections it was found on. */billing:Billing;/** Set when the provider has no model of the tier asked and this is its model of the nearest tier above. */filled?:NativeTier|undefined}
 const candidate=(group:Group,model:Group['models'][number],prefer:string|undefined,billing:Billing):Candidate=>({
  connectionId:prefer&&model.connectionIds.includes(prefer)?prefer:model.connectionIds[0]!,model:model.id,...model.name?{name:model.name}:{},provider:group.key,providerName:group.name,billing,
 });
@@ -114,10 +115,12 @@ export function sameFamily(groups:readonly Group[],asked:readonly Candidate[],pr
  * The best model of `tier` a provider offers (the tier table's pick order, older generations of a family it offers newer left out),
  * else its best of the nearest tier above (OpenAI has no heavy model: Astra stands in), or null.
  */
-function tierModel(group:Group,tier:NativeTier,prefer:string|undefined,billing:Billing):Candidate|null{
+function tierModel(group:Group,tier:NativeTier,prefer:string|undefined,billing:Billing,auto=true):Candidate|null{
+ // An automatic pick only sees the models of the owner's slots (model-allowlist.ts); a tier named for one provider ("gemini:light") falls back to the name rule.
+ const tierFor=auto?autoTierOf:tierOf;
  for(const level of tierOrder.slice(tierOrder.indexOf(tier))){
-  const model=rankTierModels(latestGeneration(group.models.filter(item=>tierOf(item)===level)))[0];
-  if(model)return candidate(group,model,prefer,billing);
+  const model=rankTierModels(latestGeneration(group.models.filter(item=>tierFor(item)===level)))[0];
+  if(model)return {...candidate(group,model,prefer,billing),...level!==tier?{filled:level}:{}};
  }
  return null;
 }
@@ -134,7 +137,7 @@ export function resolveModelName(groups:readonly Group[],wanted:string,own?:Rout
  const named=colon?groupsNamed(groups,colon[1]!):[];
  if(colon&&named.length){
   const family=colon[2]!.trim().toLowerCase(),tier=tierWords[family];
-  if(tier)return named.map(group=>tierModel(group,tier,prefer,billing)).filter((item):item is Candidate=>!!item);
+  if(tier)return named.map(group=>tierModel(group,tier,prefer,billing)??tierModel(group,tier,prefer,billing,false)).filter((item):item is Candidate=>!!item);
   const found=named.flatMap(group=>group.models.filter(model=>familyOf(family,model)).map(model=>candidate(group,model,prefer,billing)));
   return found.sort((a,b)=>compareModels({id:a.model,name:a.name},{id:b.model,name:b.name}));
  }
@@ -200,7 +203,11 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
    if(!resolved.length&&billing==='subscription')resolved=sameFamily(scope,resolveModelName(groups.all,item,own,billing).slice(0,1),own?.id,billing).slice(0,1);
    for(const found of resolved)if(!out.some(seen=>seen.provider===found.provider&&seen.model===found.model)){out.push(found);entryOf.set(found,index);}
   });}
-  else out=scope.map(group=>tierModel(group,tier,own?.id,billing)).filter((item):item is Candidate=>!!item);
+  else{
+   out=scope.map(group=>tierModel(group,tier,own?.id,billing)).filter((item):item is Candidate=>!!item);
+   // A provider with no model of the tier (OpenAI has no heavy one) only fills in while no provider has its own: Astra costs twice Opus.
+   if(out.some(item=>!item.filled))out=out.filter(item=>!item.filled);
+  }
   out=out.filter(item=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item)));
   if(setting.mode==='parent')out=out.filter(item=>item.provider===ownKey);
   return out;

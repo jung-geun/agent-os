@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {CliOverview,CliSettingResult,CliSettings,cliTokenFile} from '@agent-os/contracts/local-cli';
-import {NativeAccepted,NativeQueue,type NativeQueueMode,NativeEvent,NativeSession,NativeSessionDetail,NativeSessionSummary,NativeSideAnswer} from '@agent-os/contracts/native-agent';
+import {NativeAccepted,NativeQueue,type NativeQueueMode,NativeEvent,NativeQueueResult,NativeSession,NativeSessionDetail,NativeSessionSummary,NativeSideAnswer} from '@agent-os/contracts/native-agent';
 import {NativeBranchTree} from '@agent-os/contracts/native-branch';
 import {ExecEvent,type ExecResult} from '@agent-os/contracts/native-exec';
 import {PrivateStore,readPrivateConfig} from '../../apps/control/src/config.ts';
@@ -92,6 +92,8 @@ export class ControlClient {
  /** Conversation branches (native-branch.ts): the numbered messages, and a fork up to one of them (all without). */
  branches(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id)+'/branches',NativeBranchTree);}
  fork(id:string,runId?:string){return this.call('POST','/api/cli/sessions/'+encodeURIComponent(id)+'/fork',z.object({sessionId:z.uuid(),runs:z.number(),messages:z.number(),summaryOnly:z.boolean()}).loose(),runId?{runId}:{});}
+ /** Answers questions and confirmation cards by askId (apps/control/src/cli-question-routes.ts → the question queue, as the web cards do). */
+ answerQuestions(items:{askId:string;answer?:string;values?:string[]}[]){return this.call('POST','/api/cli/questions/answer',z.object({results:z.array(NativeQueueResult)}),{items});}
  side(message:string,sessionId?:string){return this.call('POST','/api/cli/side',NativeSideAnswer,{message,...sessionId?{sessionId}:{}});}
  settings(){return this.call('GET','/api/cli/settings',CliSettings.extend({history:z.array(z.record(z.string(),z.unknown())).default([])}));}
  setSetting(key:string,value:unknown,options:{confirm?:boolean;reason?:string}={}){return this.call('PUT','/api/cli/settings/'+encodeURIComponent(key),CliSettingResult,{value,...options.reason?{reason:options.reason}:{},...options.confirm?{confirm:true}:{}});}

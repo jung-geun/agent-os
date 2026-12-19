@@ -35,6 +35,7 @@ import {GoalStrip} from './agent-chat-goal.tsx';
 import type {NativeQueueMode} from '@agent-os/contracts/native-agent';
 import {AgentDashboard} from './agent-dashboard.tsx';
 import {ImportDialog,SessionMenu} from './agent-chat-session-menu.tsx';
+import {FoldChevron,SubAgentsIcon} from './agent-chat-sidebar-icons.tsx';
 import {useAgentNotifications} from './notification-agent-hook.ts';
 import './agent-screen-monitor.css';
 import './agent-chat.css';
@@ -300,7 +301,9 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
   for(const list of map.values())list.sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));
   return map;
  },[items]);
- const mains=items.filter(item=>item.parentSessionId===null),[folded,setFolded]=useState<ReadonlySet<string>>(new Set());
+ const mains=items.filter(item=>item.parentSessionId===null),[folded,setFolded]=useState<ReadonlySet<string>>(new Set()),listBase=useId();
+ // Open (true), fold (false) or flip (undefined) the sub-agents listed under a main session.
+ const fold=(id:string,open?:boolean)=>setFolded(before=>{const next=new Set(before),want=open??next.has(id);if(want)next.delete(id);else next.add(id);return next;});
  return <nav className="chat-sidebar" aria-label="세션 목록">
   <header>
    <div><strong>AgentOS 에이전트</strong><span className="chat-ready" data-ready={status?status.blocker===null:undefined}>{status?status.blocker===null?'준비됨':'설정 필요':'확인 중'}</span>{/* Shown only where the list is a sheet over the conversation (mobile shell, agent-chat-header.css). */}<button type="button" className="chat-sidebar-close" aria-label="세션 목록 닫기" onClick={onClose}>✕</button></div>
@@ -316,15 +319,14 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
    {!loading&&!mains.length&&<li className="chat-muted chat-list-note">{archiveView?'보관한 대화가 없습니다.':'아직 세션이 없습니다. 아래에 지시를 보내면 세션이 만들어집니다.'}</li>}
    {mains.map(item=>{
     // Only sub-sessions still at work are listed; finished ones are in the conversation's task panel.
-    const all=subsessions.get(item.id)??[],children=visibleSubsessions(all,selectedId),open=!folded.has(item.id);
+    const all=subsessions.get(item.id)??[],children=visibleSubsessions(all,selectedId),open=!folded.has(item.id),listId=listBase+'-subs-'+item.id;
+    const live=children.filter(child=>isLiveState(child.lastState)).length;
     return <li key={item.id}>
-     <div className="chat-row">
-      <SessionRow item={item} selectedId={selectedId} nowMs={nowMs} onPick={onPick}/>
-      {/* One line, left to right, nothing overlapping: the row (state · title · ❓ · ⚠ · kind), the sub-agent count that folds them, ⋯. */}
-      {children.length>0&&<button type="button" className="chat-fold" aria-expanded={open} aria-label={`${item.title}의 하위 에이전트 ${children.length}개 ${open?'접기':'펼치기'}`} title={`작업 중인 하위 에이전트 ${children.length}개 · ${open?'접기':'펼치기'}`} onClick={()=>setFolded(before=>{const next=new Set(before);if(next.has(item.id))next.delete(item.id);else next.add(item.id);return next;})}><b>{children.length}</b><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="m3 4.5 3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg></button>}
-      <SessionMenu item={item} archived={archiveView} onChanged={onChanged} onDeleted={onDeleted}/>
-     </div>
-     {open&&children.length>0&&<ul className="chat-subsessions" aria-label={item.title+'의 하위 세션'}>
+     <SessionRow item={item} selectedId={selectedId} nowMs={nowMs} onPick={onPick}
+      fold={children.length>0?{open,controls:listId,onToggle:want=>fold(item.id,want)}:undefined}
+      subs={children.length>0?{live,listed:children.length}:undefined}
+      menu={<SessionMenu item={item} archived={archiveView} onChanged={onChanged} onDeleted={onDeleted}/>}/>
+     {open&&children.length>0&&<ul id={listId} className="chat-subsessions" aria-label={item.title+'의 하위 세션'}>
       {children.map(child=><li key={child.id}><SessionRow item={child} sub title={subAgentTitle(child.title,prompts.get(child.id))} selectedId={selectedId} nowMs={nowMs} onPick={onPick}/></li>)}
      </ul>}
     </li>;
@@ -379,18 +381,40 @@ export function SessionKindIcon({item}:{item:NativeSessionSummary}){
 }
 
 /** One line per session: [state dot] title … type symbol. Everything else (origin, time, state words) is in the tooltip. */
-function SessionRow({item,sub,title,selectedId,nowMs,onPick}:{item:NativeSessionSummary;sub?:boolean;title?:string;selectedId:string|null;nowMs:number;onPick:(id:string|null)=>void}){
+/**
+ * One session in the list, one line (agent-chat.css "Session list"): the left slot (the chevron that folds the sub-agents, or the state
+ * dot), the title taking the rest, and the symbols at the right end — 📌, the sub-agent count, ❓, ⚠ full access, the kind — in the same
+ * column on every row whatever the title's length. Pointing at the row or focusing inside it shows ⋯ (the row menu) in the symbols' place
+ * instead of a button beside the row; a touch screen without hover keeps ⋯ shown after the symbols. ←/→ fold and open the sub-agents.
+ */
+function SessionRow({item,sub,title,selectedId,nowMs,onPick,fold,subs,menu}:{item:NativeSessionSummary;sub?:boolean;title?:string;selectedId:string|null;nowMs:number;onPick:(id:string|null)=>void;fold?:{open:boolean;controls:string;onToggle:(open?:boolean)=>void}|undefined;subs?:{live:number;listed:number}|undefined;menu?:ReactNode}){
  const text=title??item.title,{label,tone}=threadState(item.lastState),dot=tone==='live'||tone==='bad'||tone==='warn',asking=useQuestionSessions().has(item.id);
  const full=item.permissionMode==='full'&&item.parentSessionId===null;
- const tip=[text,full?'⚠ 전체 권한':'',item.channel==='discord'?originLabel(item.origin):'',item.parentSessionId!==null&&item.model?'모델 '+modelLabel(item.model):'',label,relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
- return <button type="button" className="chat-thread" data-sub={sub?'true':undefined} aria-current={item.id===selectedId} data-live={isLiveState(item.lastState)||undefined} title={tip} onClick={()=>onPick(item.id)}>
-  {dot&&<i className="chat-state-dot" data-tone={tone} role="img" aria-label={label}/>}
-  {item.pinnedAt&&<span className="chat-thread-pin" role="img" aria-label="고정됨" title="고정됨">📌</span>}
-  <span className="chat-thread-title">{text}</span>
-  {asking&&<span className="chat-thread-ask" role="img" aria-label="답을 기다리는 질문 있음" title="답을 기다리는 질문 있음">❓</span>}
-  {full&&<i className="chat-full-access" role="img" aria-label="전체 권한">⚠</i>}
-  <SessionKindIcon item={item}/>
- </button>;
+ // The sub-agents at work; when none is (only a finished one being read is listed) the listed count, drawn muted.
+ const count=subs?subs.live||subs.listed:0,subsLabel=subs?subs.live?`실행 중인 하위 에이전트 ${subs.live}개`:`하위 에이전트 ${count}개 (작업 끝남)`:'';
+ const tip=[text,full?'⚠ 전체 권한':'',asking?'❓ 답을 기다리는 질문':'',subsLabel,item.channel==='discord'?originLabel(item.origin):'',item.parentSessionId!==null&&item.model?'모델 '+modelLabel(item.model):'',label,relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
+ const keys=(event:KeyboardEvent<HTMLDivElement>)=>{
+  if(!fold||(event.target as HTMLElement).closest('.session-menu'))return;
+  if(event.key==='ArrowRight'&&!fold.open){event.preventDefault();fold.onToggle(true);}
+  else if(event.key==='ArrowLeft'&&fold.open){event.preventDefault();fold.onToggle(false);}
+ };
+ return <div className="chat-row" data-sub={sub?'true':undefined} data-menu={menu?'true':undefined} data-fold={fold?'true':undefined} onKeyDown={fold?keys:undefined}>
+  {/* First in focus order, drawn over the row's left slot (it is where the state dot of a row without sub-agents is). */}
+  {fold&&<button type="button" className="chat-fold" aria-expanded={fold.open} aria-controls={fold.open?fold.controls:undefined} data-tone={dot?tone:undefined}
+   aria-label={`${text}의 하위 에이전트 ${count}개 ${fold.open?'접기':'펼치기'}`} title={`하위 에이전트 ${fold.open?'접기':'펼치기'} (←/→)`} onClick={()=>fold.onToggle()}><FoldChevron/></button>}
+  <button type="button" className="chat-thread" data-sub={sub?'true':undefined} aria-current={item.id===selectedId} data-live={isLiveState(item.lastState)||undefined} title={tip} onClick={()=>onPick(item.id)}>
+   <span className="chat-row-lead">{dot&&(fold?<span className="chat-sr">{label}</span>:<i className="chat-state-dot" data-tone={tone} role="img" aria-label={label}/>)}</span>
+   <span className="chat-thread-title">{text}</span>
+   <span className="chat-row-symbols">
+    {item.pinnedAt&&<span className="chat-thread-pin" role="img" aria-label="고정됨" title="고정됨">📌</span>}
+    {count>0&&<span className="chat-subagents" data-live={subs?.live?'true':undefined} role="img" aria-label={subsLabel}><SubAgentsIcon/><b aria-hidden="true">{count}</b></span>}
+    {asking&&<span className="chat-thread-ask" role="img" aria-label="답을 기다리는 질문 있음" title="답을 기다리는 질문 있음">❓</span>}
+    {full&&<i className="chat-full-access" role="img" aria-label="전체 권한">⚠</i>}
+    <SessionKindIcon item={item}/>
+   </span>
+  </button>
+  {menu}
+ </div>;
 }
 
 /** Messages in order. It follows new activity while the reader is at the bottom and says so, instead of jumping, when they have scrolled up. */

@@ -71,7 +71,8 @@ const pictureOnly=new Set(['사진을 보냈습니다.','(사진만 보냈습니
  */
 export function chatAnswerable(message:string,pictures=0,sender?:string):boolean{
  const text=message.trim();
- if(!text||sender==='AgentOS'||text.startsWith('[AgentOS]')||text.startsWith('/')||answeredQuestion(text)!==null)return false;
+ // Words another agent put in (pane send, native-panes.ts: sender "🤖 <agent>") never answer a question: answers are the requester's.
+ if(!text||sender==='AgentOS'||sender?.startsWith('🤖')||text.startsWith('🤖')||text.startsWith('[AgentOS]')||text.startsWith('/')||answeredQuestion(text)!==null)return false;
  return !(pictures>0&&pictureOnly.has(text));
 }
 /** The open questions of a conversation (oldest first) a chat message may answer: never a confirmation card, an MCP elicitation or a poll. */

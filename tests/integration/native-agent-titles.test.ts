@@ -132,8 +132,12 @@ describe('sub-session titles from the small model',()=>{
   expect((await service.getSession(session.id)).title).toBe('자동 제목');
   // Every title went to the small model first, then to the conversation's own.
   expect(model.titleModels.filter(id=>id==='fixture-luna').length).toBe(model.titleModels.filter(id=>id===own.id).length);
-  expect(problems.filter(problem=>problem.includes('fixture-luna'))).toHaveLength(1);
-  expect(problems[0]).toContain('only reasoning');
+  // A title model that fails is reported once; the difficulty classifier of the spawn (native-task-class.ts) asks the same small
+  // model as a side request, which has its own once-only report ("보조 모델 …").
+  const titleProblems=problems.filter(problem=>problem.includes('fixture-luna')&&problem.includes('제목 모델'));
+  expect(titleProblems).toHaveLength(1);
+  expect(problems.filter(problem=>problem.includes('fixture-luna')&&problem.includes('보조 모델')).length).toBeLessThanOrEqual(1);
+  expect(titleProblems[0]).toContain('only reasoning');
  });
 
  it('retitles a working sub-session from its first todo list, while it still works',async()=>{

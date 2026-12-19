@@ -48,10 +48,12 @@ describe('older generations',()=>{
   const sub:RouterConnection={id:SUB,providerId:'openai',status:'configured',methodId:'oauth',models:[{id:'gpt-6.2-astra'},{id:'gpt-6-astra'},{id:'gpt-6.2-sol'}]};
   const key:RouterConnection={...both,models:[{id:'gpt-6.3-astra'}]};
   expect(pickTierModel([sub,key],sub,'frontier')).toMatchObject({connectionId:SUB,model:'gpt-6.2-astra'});
-  // Child candidates: each provider's newest of the tier; OpenAI's heavy is filled from its frontier model.
+  // Child candidates: each provider's newest of the tier. OpenAI has no heavy model: its frontier Astra fills in only when no other
+  // provider offers a heavy one (Astra costs twice Opus), as the only provider it is the heavy candidate.
   const claude:RouterConnection={id:A,providerId:'anthropic',status:'configured',methodId:'oauth',models:[{id:'claude-opus-5'},{id:'claude-opus-5-5'},{id:'claude-fable-5-2'}]};
-  const picked=pickChildModel([claude,sub],{own:claude,tier:'heavy',setting:{...defaultSubagentModels,mode:'ordered'},open:()=>true,load:new Map(),rotation:new Map()});
-  expect(picked?.candidates.map(item=>item.model)).toEqual(['claude-opus-5-5','gpt-6.2-astra']);
+  const options={tier:'heavy' as const,setting:{...defaultSubagentModels,mode:'ordered' as const},open:()=>true,load:new Map(),rotation:new Map()};
+  expect(pickChildModel([claude,sub],{own:claude,...options})?.candidates.map(item=>item.model)).toEqual(['claude-opus-5-5']);
+  expect(pickChildModel([sub],{own:sub,...options})?.candidates.map(item=>item.model)).toEqual(['gpt-6.2-astra']);
  });
 });
 
@@ -132,6 +134,13 @@ describe('showing the ladder',()=>{
   expect(fold.failover).toBe('🪜 '+ladder);
   expect(childLine({fold,index:1,threadId:null,title:'로그인 버그'})).toContain('\n-# 🪜 '+ladder);
   expect(buildRunTree).toBeTypeOf('function');
+ });
+
+ it('shows how the start model was chosen from the task on the chat card (optional field auto of run.started)',()=>{
+  const auto='자동: 난이도 moderate · 중요도 high → sonnet·high';
+  expect(attemptLabel({model:'claude-sonnet-5-5',effort:'high',tier:'standard',auto})).toBe('claude-sonnet-5-5 · high · standard · '+auto);
+  // An older event without it reads as before.
+  expect(attemptLabel({model:'claude-sonnet-5-5',effort:'high',tier:'standard'})).toBe('claude-sonnet-5-5 · high · standard');
  });
 });
 
@@ -219,6 +228,41 @@ describe('child agents climbing the ladder',()=>{
   expect(retries.length).toBeGreaterThan(0);
   expect(retries.every(item=>item.change==='account')).toBe(true);
   expect(children[0]!.state).toBe('succeeded');
+ });
+
+ it('picks the start from the task when no model or tier is named, and says why (tier "auto" is the same)',async()=>{
+  const none=await make(()=>({text:'ok'}),[{}]);
+  expect(none.served.map(item=>item.model)).toEqual(['claude-haiku-5-5']);
+  expect(none.spawned[0]).toMatch(/자동: 난이도 trivial · 중요도 normal → haiku·low/);
+  const auto=await make(()=>({text:'ok'}),[{tier:'auto'}]);
+  expect(auto.spawned[0]).toMatch(/자동: 난이도 trivial · 중요도 normal → haiku·low/);
+  // A hard, critical task starts higher: opus at its highest effort (stage 2), without climbing through haiku and sonnet.
+  const hard=await make(()=>({text:'ok'}),[{role:'coding',task:'인증 모듈 보안 감사를 해서 취약점을 찾아줘'}]);
+  expect(hard.served.map(item=>item.model)).toEqual(['claude-opus-5-5']);
+  expect(hard.spawned[0]).toMatch(/자동: 난이도 hard · 중요도 critical → opus·xhigh/);
+  const started=hard.children.length;expect(started).toBe(1);
+ });
+
+ it('keeps a named model or tier but advises when the task needs far less; respectExplicit false uses the judgement instead',async()=>{
+  const named=await make(()=>({text:'ok'}),[{model:'claude-opus-5-5'},{tier:'heavy'},{model:'claude-sonnet-5-5'}]);
+  expect(named.served.map(item=>item.model)).toEqual(['claude-opus-5-5','claude-opus-5-5','claude-sonnet-5-5']);
+  expect(named.spawned[0]).toMatch(/이 작업은 trivial\/normal로 판정됨 — haiku부터 시작을 권장\(지정 유지\)/);
+  expect(named.spawned[1]).toMatch(/이 작업은 trivial\/normal로 판정됨 — haiku부터 시작을 권장\(지정 유지\)/);
+  // One step above the judged tier is no advice.
+  expect(named.spawned[2]).not.toMatch(/판정됨/);
+  const ignored=await make(()=>({text:'ok'}),[{model:'claude-opus-5-5'},{tier:'frontier'}],{escalation:{respectExplicit:false}});
+  expect(ignored.served.map(item=>item.model)).toEqual(['claude-haiku-5-5','claude-haiku-5-5']);
+  expect(ignored.spawned[0]).toMatch(/자동: 난이도 trivial · 중요도 normal → haiku·low \(지정 claude-opus-5-5 대신 판정 사용\)/);
+ });
+
+ it('merges a learned rung with the judged one by taking the higher',async()=>{
+  // The first task needs Sonnet (Haiku reports FAILED); the second of the same kind and difficulty starts there, not at the judged Haiku.
+  const {served}=await make((item,request)=>{
+   if(JSON.stringify(request.context).includes('일 1'))return item.model==='claude-haiku-5-5'?{text:'FAILED: 어렵습니다.'}:{text:'done'};
+   return {text:'second'};
+  },[{},{}]);
+  expect(served.slice(-1)[0]!.model).toBe('claude-sonnet-5-5');
+  expect(served.length).toBe(5);
  });
 
  it('behaves as before with agent.modelEscalation "fixed": standard by default, effort once, then one tier, three attempts',async()=>{

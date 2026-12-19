@@ -5,7 +5,7 @@ import {z} from 'zod';
 import {api,ApiError,setApiSession} from './api.ts';
 import {AppRoutes} from './app-routes.tsx';
 import {DesktopIcon} from './desktop-icons.tsx';
-import {application,applicationForPath,launcherApplications} from './web-desktop-apps.ts';
+import {application,applicationForPath,desktopShortcutApplications} from './web-desktop-apps.ts';
 import {WebDesktopContext,WebWindowContext,type DesktopTheme,type WebAppId,type WebDesktopAPI,type WebWindowAPI} from './web-desktop-context.tsx';
 import {desktopReducer,emptyDesktop,initialRectangle,projectRectangle,screenLayoutOperation,windowFrame,type DesktopAction,type DesktopBounds,type DesktopWindowState,type WindowRectangle} from './web-desktop-state.ts';
 import {SystemMetricsProvider} from './system-metrics-query.tsx';
@@ -32,7 +32,7 @@ import {SharedDesktopStatusChip,SharedPeerCursors} from './shared-desktop-presen
 import './web-shell.css';
 
 const singleWindowQuery='(max-width:1099px)';
-const desktopLaunchers=launcherApplications.filter(app=>app.id!=='resource-monitor'),monitor=application('resource-monitor');
+const desktopLaunchers=desktopShortcutApplications.filter(app=>app.id!=='resource-monitor'),monitor=application('resource-monitor');
 const themes:readonly DesktopTheme[]=['harbor','slate','mist'];
 const Health=z.object({ready:z.boolean()});
 function windowPath(path:string){const url=new URL(path,window.location.origin);return (url.pathname==='/workspace'||url.pathname==='/openclaw'?'/external-agents':url.pathname)+url.search;}

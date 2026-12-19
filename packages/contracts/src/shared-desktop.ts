@@ -60,6 +60,8 @@ export const SharedDesktopApp = z.enum([
   'automations',
   'tools-skills',
   'projects',
+  'file-explorer',
+  'disk-explorer',
 ]);
 export type SharedDesktopApp = z.infer<typeof SharedDesktopApp>;
 
@@ -71,11 +73,11 @@ const pinnable = new Set<SharedDesktopApp>(SHARED_DESKTOP_PINNABLE_APPS);
  * Apps whose backing APIs are owner-only for agent principals. Agent screen
  * principals see them as placeholders and cannot change them.
  */
-export const SHARED_DESKTOP_OWNER_ONLY_APPS: readonly SharedDesktopApp[] = ['external-agents', 'agent-screen', 'task-console', 'model-connections', 'docker', 'macos-vm', 'activity', 'usage-stats', 'automations', 'tools-skills', 'projects'];
+export const SHARED_DESKTOP_OWNER_ONLY_APPS: readonly SharedDesktopApp[] = ['external-agents', 'agent-screen', 'task-console', 'model-connections', 'docker', 'macos-vm', 'activity', 'usage-stats', 'automations', 'tools-skills', 'projects', 'file-explorer', 'disk-explorer'];
 const ownerOnly = new Set<SharedDesktopApp>(SHARED_DESKTOP_OWNER_ONLY_APPS);
 
 /** Default dock pins (visible launcher apps only); reused by the web client and the seed converter. */
-export const SHARED_DESKTOP_DEFAULT_PINS: readonly SharedDesktopApp[] = ['external-agents', 'agents', 'control-panel', 'library'];
+export const SHARED_DESKTOP_DEFAULT_PINS: readonly SharedDesktopApp[] = ['task-console', 'control-panel'];
 
 /** Default route per app, mirrored from the web desktop registry. Task details have no launcher default. */
 export const DEFAULT_SHARED_PATHS: Readonly<Record<SharedDesktopApp, string>> = {
@@ -96,6 +98,8 @@ export const DEFAULT_SHARED_PATHS: Readonly<Record<SharedDesktopApp, string>> = 
   automations: '/automations',
   'tools-skills': '/tools',
   projects: '/projects',
+  'file-explorer': '/files',
+  'disk-explorer': '/disk',
 };
 
 const controlPanelPaths = new Set([
@@ -152,6 +156,8 @@ function routeSharedApp(pathname: string): SharedDesktopApp | null {
   if (pathname === '/projects') return 'projects';
   if (pathname === '/automations') return 'automations';
   if (pathname === '/tools') return 'tools-skills';
+  if (pathname === '/files') return 'file-explorer';
+  if (pathname === '/disk') return 'disk-explorer';
   if (pathname === '/library') return 'library';
   // Agent Vault merged the retired 지식 (/knowledge) and 메모리 (/memory) windows; their routes open the matching vault tab.
   if (pathname === '/vault' || pathname === '/knowledge' || pathname === '/memory') return 'agent-vault';

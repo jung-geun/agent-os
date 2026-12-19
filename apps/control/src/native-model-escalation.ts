@@ -40,6 +40,11 @@ export const ModelEscalation=z.object({
  deloadDays:z.number().min(1).max(90).default(7),
  /** Successes in a row at a learned rung after which the next child tests one lower. */
  deloadAfter:z.number().int().min(1).max(100).default(5),
+ /**
+  * A model or tier the main agent names in spawn_agent is kept (default). false: the automatic choice by the task's difficulty and
+  * importance (native-task-class.ts) is used instead, whatever was named; the reply says so (2026-12-20).
+  */
+ respectExplicit:z.boolean().default(true),
 }).strict();
 export type ModelEscalation=z.infer<typeof ModelEscalation>;
 export const defaultModelEscalation:ModelEscalation=ModelEscalation.parse({});
@@ -110,6 +115,8 @@ export interface EscalationState {
  kind?:string|undefined;base?:Rung|undefined;
  /** It started one rung below the learned one, to test it (deload). */
  deload?:boolean|undefined;
+ /** How the start was chosen from the task: "자동: 난이도 moderate · 중요도 high → sonnet·high" (native-task-class.ts); for the reply, list_agents and the chat cards. */
+ auto?:string|undefined;
 }
 
 /** The task kind learning keys on: role, defined agent and the tier asked ("coding|-|auto", "task|agent:reviewer|heavy"). */
@@ -178,7 +185,7 @@ export class EscalationMemory {
 
 // ---- the setting row (agentos_settings: agent.modelEscalation) ----
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
-const format='"progressive" | "fixed" | {"mode":"progressive|fixed","maxAttempts":1~12,"learn":true|false,"deloadDays":1~90,"deloadAfter":1~100}';
+const format='"progressive" | "fixed" | {"mode":"progressive|fixed","maxAttempts":1~12,"learn":true|false,"deloadDays":1~90,"deloadAfter":1~100,"respectExplicit":true|false}';
 function parseSetting(input:unknown):ModelEscalation{
  let raw=input;
  if(typeof raw==='string'){
@@ -192,12 +199,12 @@ function parseSetting(input:unknown):ModelEscalation{
  if(!parsed.success)throw invalid('형식: '+format+' — '+parsed.error.issues.map(issue=>issue.path.join('.')+': '+issue.message).join('; '));
  return parsed.data;
 }
-const plain=(value:ModelEscalation)=>value.maxAttempts===undefined&&value.learn&&value.deloadDays===7&&value.deloadAfter===5;
+const plain=(value:ModelEscalation)=>value.maxAttempts===undefined&&value.learn&&value.deloadDays===7&&value.deloadAfter===5&&value.respectExplicit;
 const isDefault=(value:ModelEscalation)=>value.mode==='progressive'&&plain(value);
 export function modelEscalationSettingRows(store:Store){
  return [{
   key:'agent.modelEscalation',group:'에이전트',
-  description:'하위 에이전트 모델의 점진적 상향. progressive(기본): 등급을 지정하지 않은 하위 에이전트는 light(Haiku·Luna·Flash-Lite)부터 시작하고(spawn_agent의 tier는 시작 등급), 실패하면(실행 오류·시간 초과·도구 한도·하위가 "FAILED:"로 보고) 같은 모델에서 effort를 high → 모델 최대(xhigh)까지 먼저 올린 뒤 다음 등급(light < standard < heavy < frontier) 모델로 올립니다. maxAttempts(기본 6)회까지. 쿼터·요청 한도는 상향하지 않고 다른 계정으로 옮깁니다. 정확히 지정한 모델은 바꾸지 않고 effort만 올립니다. learn(기본 켜짐): 작업 종류(역할·정의 이름·tier)마다 성공한 단계를 기억해 다음엔 그 단계부터 시작하고, deloadAfter(기본 5)회 연속 성공하거나 deloadDays(기본 7)일이 지나면 한 단계 내려 다시 시험합니다. fixed: 이전 동작(기본 standard, effort 한 번 올린 뒤 한 등급 위, 3회). 메인 에이전트의 모델은 바꾸지 않습니다. 다음 spawn부터 적용.',
+  description:'하위 에이전트 모델의 점진적 상향. progressive(기본): model·tier를 지정하지 않은(또는 tier auto) 하위 에이전트는 작업의 난이도·중요도로 시작 등급을 자동으로 고르고(docs/model-tiers.md의 표; 판정이 애매하면 가장 싼 모델에 한 번 묻습니다), 지정한 model·tier는 respectExplicit(기본 true)이면 그대로 두되 판정이 두 단계 이상 낮으면 응답에서 권고하고(false면 판정을 씁니다), 실패하면(실행 오류·시간 초과·도구 한도·하위가 "FAILED:"로 보고) 같은 모델에서 effort를 high → 모델 최대(xhigh)까지 먼저 올린 뒤 다음 등급(light < standard < heavy < frontier) 모델로 올립니다. maxAttempts(기본 6)회까지. 쿼터·요청 한도는 상향하지 않고 다른 계정으로 옮깁니다. 정확히 지정한 모델은 바꾸지 않고 effort만 올립니다. learn(기본 켜짐): 작업 종류(역할·정의 이름·tier)마다 성공한 단계를 기억해 다음엔 그 단계부터 시작하고, deloadAfter(기본 5)회 연속 성공하거나 deloadDays(기본 7)일이 지나면 한 단계 내려 다시 시험합니다. fixed: 이전 동작(기본 standard, effort 한 번 올린 뒤 한 등급 위, 3회). 메인 에이전트의 모델은 바꾸지 않습니다. 다음 spawn부터 적용.',
   values:format,
   who:'manager' as const,
   read:async()=>{const value=await readModelEscalation(store);return plain(value)?value.mode:value;},

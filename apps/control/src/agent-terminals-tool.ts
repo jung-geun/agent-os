@@ -6,6 +6,7 @@ import type {AgentTerminal} from '@agent-os/contracts/agent-terminals';
 import type {AgentTerminals} from './agent-terminals.ts';
 import type {NativeRunContext} from './native-requester.ts';
 import {isViewerChoice,viewerLabels,type ViewerChoice} from './terminal-viewer.ts';
+import type {PaneTerminalSource} from './native-panes.ts';
 
 /*
  * The `terminal` tool: agents create, watch and drive herdr-core terminals (agent-terminals.ts) — run a CLI agent such as
@@ -127,8 +128,10 @@ export function terminalTools(terminals:AgentTerminals,store:Store,run:NativeRun
 }
 
 /** Wires the tool into every run (like installSkillWorkshop): the policy is read per run, so a change applies to the next run. */
-export function installAgentTerminals(agent:{runTools:(run:NativeRunContext)=>AgentTool[]},terminals:AgentTerminals,store:Store){
+export function installAgentTerminals(agent:{runTools:(run:NativeRunContext)=>AgentTool[];paneTerminals?:PaneTerminalSource},terminals:AgentTerminals,store:Store){
  let policy:TerminalAgents='main';
+ // The same terminals are panes of the pane tool (native-panes.ts), under the same terminal.agents policy.
+ agent.paneTerminals={terminals,policy:()=>policy};
  terminals.setViewerSource(()=>readTerminalViewer(store));
  const refresh=()=>{void readTerminalAgents(store).then(value=>{policy=value;},()=>undefined);};
  refresh();setInterval(refresh,30_000).unref();

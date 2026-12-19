@@ -9,7 +9,7 @@ import type {PluginRisk} from './plugin.ts';
  */
 type Row=[tool:string,risk:PluginRisk|null,auto:string,manual:string,acceptEdits:string,plan:string];
 const table:Row[]=[
- ['read_file','read','A','AA','AA','A'],['list_dir','read','A','AA','AA','A'],['read_pdf','read','A','AA','AA','A'],['read_document','read','A','AA','AA','A'],
+ ['read_file','read','A','AA','AA','A'],['list_dir','read','A','AA','AA','A'],['read_pdf','read','A','AA','AA','A'],['read_document','read','A','AA','AA','A'],['pane','write','A','CC','CC','H'],
  ['web_search','read','A','AA','AA','A'],['web_fetch','read','A','AA','AA','A'],['memory_search','read','A','AA','AA','A'],
  ['session_search','read','A','AA','AA','A'],['vault_read','read','A','AA','AA','A'],['skill_read','read','A','AA','AA','A'],
  ['chat_history','read','A','AA','AA','A'],['activity','read','A','AA','AA','A'],['todo_write','read','A','AA','AA','A'],

@@ -125,7 +125,7 @@ export class ProjectService {
  }
  /**
   * The model tier a main run of `sessionId` gets when its conversation chose no model: a project's orchestrator `orchestrator.tier`,
-  * any other main conversation heavy unless `orchestrator.mainTier` is default (D2). Null: the default model as it is.
+  * any other main conversation the default model itself unless `orchestrator.mainTier` was set to heavy (D2, default changed 2026-12-20). Null: the default model as it is.
   */
  tierFor(sessionId:string):{tier:NativeTier;project:boolean}|null{
   const settings=this.settings();

@@ -20,7 +20,13 @@ export interface ChatRun {
  /** Model, effort, turns and tokens as its events tell (native-run-status.ts), and when it started and ended (ms), for a sub-agent's summary line. */
  status:RunStatus;startedAt:number|null;endedAt:number|null;
 }
-export interface ChatModel {sessionId:string;title:string;runs:ChatRun[];lastSeq:number;truncated:boolean;context:{tokens:number;window:number}|null}
+/** A question waiting for the owner (run.question "asked"): ask_user or a confirmation card (`question.call`), answered by its askId. */
+export interface ChatAsk {askId:string;runId:string;question:NativeQuestion;state:'waiting'|'answered'|'closed'}
+export interface ChatModel {sessionId:string;title:string;runs:ChatRun[];lastSeq:number;truncated:boolean;context:{tokens:number;window:number}|null;
+ /** The conversation's permission mode (the snapshot's session, then what this terminal switched it to). */
+ mode?:string|null|undefined;
+ /** Questions of its runs by askId, in the order asked (the agent TUI draws the open ones as cards). */
+ asks?:ChatAsk[]|undefined}
 
 const runFrom=(run:Pick<NativeRun,'id'|'role'|'parentRunId'|'state'|'prompt'|'finalText'|'errorMessage'>&{sender?:string|null|undefined;model?:string|null|undefined;turns?:number|undefined;totalTokens?:number|undefined;startedAt?:string|null|undefined;finishedAt?:string|null|undefined}):ChatRun=>{
  const status=newRunStatus(),at=(value:string|null|undefined)=>value?Date.parse(value):NaN;
@@ -30,7 +36,7 @@ const runFrom=(run:Pick<NativeRun,'id'|'role'|'parentRunId'|'state'|'prompt'|'fi
 export function emptyChat(sessionId:string,title=''):ChatModel{return {sessionId,title,runs:[],lastSeq:0,truncated:false,context:null};}
 /** The model of a snapshot: its runs (oldest first) and their recorded events. */
 export function chatFromDetail(detail:NativeSessionDetail):ChatModel{
- const model:ChatModel={sessionId:detail.session.id,title:detail.session.title,runs:detail.runs.map(runFrom),lastSeq:0,truncated:detail.truncated,context:null};
+ const model:ChatModel={sessionId:detail.session.id,title:detail.session.title,runs:detail.runs.map(runFrom),lastSeq:0,truncated:detail.truncated,context:null,mode:detail.session.permissionMode??null};
  for(const event of detail.events)applyEvent(model,event);
  model.lastSeq=Math.max(model.lastSeq,detail.lastSeq);
  // A final answer whose event was trimmed away still shows (the run row carries it).
@@ -85,6 +91,9 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
   case 'run.usage':if(run.role==='main'&&typeof p.contextTokens==='number'&&typeof p.contextWindow==='number')model.context={tokens:p.contextTokens,window:p.contextWindow};break;
   // A confirmation card (native-safety.ts confirmQuestion): its question, the tool and its input whole; closed when its run ended.
   case 'run.question':{
+   const askId=str(p.askId).slice(0,40),asks=model.asks??=[];
+   if(askId&&p.state==='asked'){const asked=NativeQuestion.safeParse(p.ask);if(asked.success&&!asks.some(item=>item.askId===askId))asks.push({askId,runId:run.id,question:asked.data,state:'waiting'});}
+   else if(askId&&(p.state==='answered'||p.state==='closed')){const known=asks.find(item=>item.askId===askId);if(known)known.state=p.state;}
    if(p.state==='asked'){
     const asked=NativeQuestion.safeParse(p.ask);
     if(asked.success&&asked.data.call){
@@ -104,6 +113,7 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
   case 'run.job':if(p.handedOff===true&&p.state==='running'&&str(p.jobId))run.items.push({kind:'notice',text:handoffNotice(str(p.label)||'명령',str(p.jobId)),tone:'muted'});break;
   case 'run.finished':{
    closeThinking(run);run.streaming='';
+   for(const ask of model.asks??[])if(ask.runId===run.id&&ask.state==='waiting'&&ask.question.call)ask.state='closed';
    const state=str(p.state) as NativeRunState;
    if(nativeTerminalStates.includes(state))run.state=state;
    if(str(p.errorMessage))run.errorMessage=str(p.errorMessage);
@@ -140,6 +150,8 @@ export function latestTodos(model:ChatModel):{todos:NativeTodo[];stopped:boolean
  }
  return null;
 }
+/** The questions still waiting for an answer (newest last). */
+export const openAsks=(model:ChatModel):ChatAsk[]=>(model.asks??[]).filter(ask=>ask.state==='waiting');
 /** The question the newest main run ended by asking (ask_user as its last step), waiting for the owner's answer. */
 export function pendingQuestion(model:ChatModel):NativeQuestion|null{
  const run=[...model.runs].reverse().find(item=>item.parentRunId===null);

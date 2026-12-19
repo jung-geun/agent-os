@@ -16,6 +16,7 @@ import {subTitleLength,tidyTitle} from './native-title.ts';
 import type {NativeTitled} from './native-channel.ts';
 import type {NativeUsageSource} from '@agent-os/contracts/native-stats';
 import type {NativeModels} from './native-agent.ts';
+import {autoEligible} from './model-allowlist.ts';
 
 /** Prompts for a sub-session's title. Both start like the conversation title's, so they are recognisably title requests. */
 const childTitleSystem='You write the title of a task that an AI agent handed to a sub-agent. Reply with the title only: at most 30 characters, in Korean, no quotes, no trailing period. Name what the task is about, like a short work item (for example "로그인 버그 수정" or "항공권 최저가 조사"). Ignore boilerplate such as the working directory, descriptions of the environment, roles and rules.';
@@ -167,7 +168,7 @@ export class NativeTitles {
   */
  private async smallModelText(binding:TitleBinding,system:string,content:string,owner?:{id:string;sessionId:string},side?:SideRequest):Promise<string>{
   const specs=(await this.host.options.models.models(binding.connectionId)).items,own=specs.find(item=>item.id===binding.model);
-  const small=specs.filter(item=>item.input.includes('text')&&/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(?=$|[-_.\s])/i.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0];
+  const small=specs.filter(item=>item.input.includes('text')&&autoEligible(item)&&/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(?=$|[-_.\s])/i.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0];
   for(const spec of [...new Set([small,own])]){
    if(!spec||this.host.isClosed()||side?.signal.aborted)continue;
    const result=await this.titleRequest(binding.connectionId,spec,system,content,owner,side).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));

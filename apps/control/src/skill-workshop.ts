@@ -455,12 +455,14 @@ export function registerSkillWorkshopRoutes(app:FastifyInstance,{workshop,auth}:
 }
 
 /**
- * Skills shipped with AgentOS (always available, not drafts): the cross-family adversarial review for coding work and the plugin
- * guide. Read once from their SKILL.md next to this file; a missing file is skipped. Main and coding runs see them; task runs do not.
+ * Skills shipped with AgentOS (always available, not drafts): the cross-family adversarial review for coding work, the plugin
+ * guide and the agent panes guide (agentos-panes). Read once from their SKILL.md next to this file; a missing file is skipped. Main and coding runs see them; task runs do not.
  */
 const shippedSkillFiles=[
  {dir:'./adversarial-review-skill/',roles:['main','coding']},
  {dir:'./plugin-dev-skill/',roles:['main','coding']},
+ // Agent sessions as panes (native-panes.ts): every role, since sub-agents read and wait for their siblings too.
+ {dir:'./agentos-panes-skill/',roles:['main','coding','task']},
 ] as const;
 let shippedCache:{name:string;description:string;content:string;roles:readonly string[]}[]|undefined;
 export function builtinSkills(role:NativeRole){

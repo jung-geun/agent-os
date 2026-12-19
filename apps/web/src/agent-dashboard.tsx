@@ -9,6 +9,7 @@ import {useUpgradeStatus,upgradeTitle,openUpgradeWindow} from './agent-upgrade-s
 import {notifyPermission,notifyScope,notifySupported,setNotifyEnabled} from './notification-agent.ts';
 import {useNotifySetting} from './notification-agent-hook.ts';
 import {DashboardTerminals} from './agent-dashboard-terminals.tsx';
+import {DashboardPanes} from './agent-dashboard-panes.tsx';
 import './agent-dashboard.css';
 
 const channelOrder:NativeStatusbarChannel[]=['web','discord','telegram','slack'];
@@ -76,6 +77,7 @@ export function AgentDashboard({onOpen,onClose}:{onOpen:(sessionId:string)=>void
     <table className="dash-table"><thead><tr><th scope="col">채널</th><th scope="col">진행</th><th scope="col">오늘 끝남</th><th scope="col">실패</th><th scope="col">마지막</th></tr></thead>
      <tbody>{channelOrder.map(key=>{const row=data?.channels[key];return <tr key={key}><th scope="row">{nativeStatusbarChannelLabels[key]}</th><td>{row?.active??'—'}</td><td>{row?.finished??'—'}</td><td data-bad={(row?.failed??0)>0||undefined}>{row?.failed??'—'}</td><td>{row?.lastAt?clock(row.lastAt):'—'}</td></tr>;})}</tbody></table>
    </article>
+   <DashboardPanes onOpen={onOpen}/>
    <DashboardTerminals/>
    <NotifyCard/>
   </div>

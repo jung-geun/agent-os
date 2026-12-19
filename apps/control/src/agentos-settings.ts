@@ -24,11 +24,14 @@ import {toolOutputSettingRows} from './native-tool-output.ts';
 import {compactionPolicySettingRows} from './native-compaction-policy.ts';
 import {shareSettingRows} from './native-share.ts';
 import {askWaitSettingRows} from './native-ask.ts';
+import {agentLimitSettingRows} from './native-limits.ts';
 import {chatAnswerSettingRows} from './native-chat-answer.ts';
+import {backgroundModelSettingRows} from './background-model.ts';
 import {instructionSettingRows} from './native-instructions.ts';
 import {queueModeSettingRows} from './native-queue-mode.ts';
 import {subagentModelSettingRows} from './native-subagent-models.ts';
 import {modelEscalationSettingRows} from './native-model-escalation.ts';
+import {modelTierSettingRows} from './model-allowlist.ts';
 import {eagerToolsSettingRows} from './native-prompt.ts';
 import {openClawToolSettingRows} from './native-tools-openclaw/policy.ts';
 import {messageSettingRows} from './native-tools-openclaw/run-tools.ts';
@@ -269,11 +272,14 @@ export class AgentOSSettings {
    ...compactionPolicySettingRows(this.deps.store),
    ...shareSettingRows(this.deps.store),
    ...askWaitSettingRows(this.deps.store),
+   ...agentLimitSettingRows(this.deps.store),
    ...chatAnswerSettingRows(this.deps.store),
+   ...backgroundModelSettingRows(this.deps.store),
    ...instructionSettingRows(this.deps.store),
    ...queueModeSettingRows(this.deps.store),
    ...subagentModelSettingRows(this.deps.store),
    ...modelEscalationSettingRows(this.deps.store),
+   ...modelTierSettingRows(this.deps.store),
    ...eagerToolsSettingRows(this.deps.store),
    ...openClawToolSettingRows(this.deps.store),
    ...messageSettingRows(this.deps.store),

@@ -1,4 +1,5 @@
 import {existsSync} from 'node:fs';
+import {pinBackgroundModel} from './background-model.ts';
 import {isLeaderProcess} from './control-generation.ts';
 import {execFile,spawn} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -34,6 +35,8 @@ export interface AutomationAgent {
  completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
  /** Pins a conversation to a model (the action's connectionId + model). */
  setSessionModel?(sessionId:string,input:{connectionId:string;model:string}):Promise<unknown>;
+ /** The light-tier model of the default model's family (background-model.ts): where an action without a model of its own runs. */
+ lightSessionModel?():Promise<{connectionId:string;model:string}|null>;
 }
 export type AutomationUpgradeItem=UpgradeEventSource&{createdAt?:string;decidedAt?:string|null};
 export interface MonitorSample {cpu:number;memory:number;/** Percent of the root disk that is free. */diskFree:number;memoryUsedGb?:number;memoryTotalGb?:number;diskFreeGb?:number;diskTotalGb?:number}
@@ -801,6 +804,7 @@ export class AutomationService {
   else{
    sessionId=(await agent.createSession({title:automationSessionTitle(item.name)})).id;
    if(action.connectionId&&action.model&&agent.setSessionModel)await agent.setSessionModel(sessionId,{connectionId:action.connectionId,model:action.model}).catch(error=>this.options.onError?.(error));
+   else await pinBackgroundModel(agent,this.options.store,sessionId);
    if(action.sessionMode==='dedicated'){this.sessions[item.id]=sessionId;void this.saveHistory().catch(()=>undefined);}
   }
   // Tagged before the run exists, so the events of its very first moment already carry this automation as their origin.

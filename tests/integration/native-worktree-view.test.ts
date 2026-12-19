@@ -23,12 +23,16 @@ function tree(payloads:NativeWorktreeInfo[]):RunView{
 describe('worktree line of a child agent',()=>{
  it('folds run.worktree events: the newest state, keeping the diff the child ended with after a merge',()=>{
   const commits=[{sha:'0123456789ab',subject:'AgentOS sub-agent: fix login'}];
-  const child=tree([info({}),info({state:'finished',files:2,insertions:3,deletions:1,commits,stat:' a.ts | 2 +-',patch:'diff --git a/a.ts b/a.ts\n-old\n+new\n'}),info({state:'merged',files:2,commits})]);
+  const child=tree([info({}),info({state:'finished',files:2,insertions:3,deletions:1,commits,stat:' a.ts | 2 +-',patch:'diff --git a/a.ts b/a.ts\n-old\n+new\n'}),info({state:'merged',files:2,insertions:3,deletions:1,commits})]);
   expect(child.worktree).toMatchObject({state:'merged',files:2,patch:expect.stringContaining('+new')});
   const line=taskWorktree(child)!;
   expect(line.text).toBe('워크트리 · agentos/fix-login-44444444 · 변경 2파일 · 병합됨');
   expect(line.diff).toContain('01234567 AgentOS sub-agent: fix login');
   expect(line.diff).toContain('+new');
+  // The chips the card shows: branch, commits ahead of the base, files with the lines added and removed, the base, the state.
+  expect(line.chips.map(chip=>chip.kind)).toEqual(['branch','commits','files','base','state']);
+  expect(line.chips.find(chip=>chip.kind==='commits')!.label).toBe('↑1 커밋');
+  expect(line.chips.find(chip=>chip.kind==='files')).toMatchObject({label:'2파일',plus:3,minus:1});
  });
  it('ignores a malformed payload and shows nothing for a child without a worktree',()=>{
   const child=tree([{mode:'svn'} as unknown as NativeWorktreeInfo]);
@@ -38,6 +42,7 @@ describe('worktree line of a child agent',()=>{
  it('says "복사본" for a non-git copy, and shows the line with a diff button under the task card',()=>{
   const copy=tree([info({mode:'copy',branch:null,dir:'/h/worktrees/notes/44444444',state:'finished',files:1,stat:' x.md | 1 +',patch:'+x\n'})]);
   expect(taskWorktree(copy)!.text).toBe('복사본 · notes/44444444 · 변경 1파일');
+  expect(taskWorktree(copy)!.chips.map(chip=>chip.kind)).toEqual(['branch','files']);
   const html=renderToStaticMarkup(createElement(TasksPanel,{views:[copy],titleOf:()=>'메모 정리',nowMs:Date.parse(at(10)),onOpen:()=>undefined}));
   expect(html).toContain('복사본 · notes/44444444 · 변경 1파일');
   expect(html).toContain('diff 보기');

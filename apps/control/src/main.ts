@@ -125,6 +125,9 @@ import {RestartService,detachedRestartRunner,registerRestartRoutes} from './agen
 import {currentEdition,currentInstallMethod,describeEdition,ownInstallRoot} from './edition.ts';
 import {createActivityProbe} from './activity-probe.ts';
 import {registerActivityRoutes} from './activity-routes.ts';
+import {DiskExplorer} from './disk-explorer.ts';
+import {registerDiskExplorerRoutes} from './disk-explorer-routes.ts';
+import {DiskScans} from './disk-scan.ts';
 import {installActivity} from './activity-tool.ts';
 import {installAgentTerminals} from './agent-terminals-tool.ts';
 import {registerRemoteVmRoutes} from './remote-vm-routes.ts';
@@ -421,6 +424,8 @@ projectChecks.start();
 app.addHook('preClose',async()=>{projectChecks.close();projects.close();});
 // 활동 (activity*.ts): 로컬 전용·옵트인 수집기, 소유자 전용 라우트, 에이전트 요약 도구(activity.agentAccess).
 const activity=new ActivityService({spans:new ActivitySpans(db.sql),store:hostPrivate,probe:createActivityProbe(),get journal(){return memoryFacade.available?(entry:{slug:string;title:string;content:string})=>memoryFacade.record(entry):undefined;},audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Activity tracking reported a problem')});registerActivityRoutes(app,{activity,auth:ownerAuth});everywhere.activity=activity;installActivity(nativeAgent,activity);if(remoteVms)installRemoteVm(nativeAgent,remoteVms);if(remoteAgents)installRemoteAgents(nativeAgent,remoteAgents);await activity.start();app.addHook('preClose',async()=>{activity.close();});
+// 파일·디스크 탐색기 (disk-explorer*.ts, disk-scan*.ts): 소유자 전용 목록·미리보기·크기 스캔(작업 스레드, 메모리 캐시)·휴지통 이동.
+const privateReal=await realpath(config.privateDir).catch(()=>config.privateDir),diskScans=new DiskScans({protectedRoots:[...new Set([config.privateDir,privateReal])]});registerDiskExplorerRoutes(app,{explorer:new DiskExplorer({home:homedir(),privateRoots:[config.privateDir],keepRoots:[join(config.home,'current'),join(config.home,'releases'),join(config.home,'runtime')],workspace:agentWorkspace,scans:diskScans}),auth:ownerAuth});app.addHook('preClose',async()=>{diskScans.close();});
 // 개발 컴퓨터 (dev-hosts*.ts, docs/dev-hosts.md): Mac minis and SSH servers the owner switched on; agents use exec host, dev_hosts and dev_sync.
 const devHosts=await new DevHostService({store:hostPrivate,privateDir:config.privateDir,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Development computers reported a problem')}).load();
 registerDevHostRoutes(app,{devHosts,auth:ownerAuth});installDevHosts(nativeAgent,devHosts);
@@ -448,7 +453,7 @@ await mcpClients.load().catch(error=>app.log.warn({reason:error instanceof Error
 nativeAgent.mcpRoster=mcpClients.roster();
 // Non-interactive runs (`agentos exec`, POST /api/cli/exec and /v1/agentos/exec; native-exec.ts). A token's conversations are its own (apiTokens, made below; read on use).
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
-await registerCliRoutes(app,{exec:nativeExec,mcp:mcpClients,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
+await registerCliRoutes(app,{exec:nativeExec,mcp:mcpClients,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
  packageUpdate:async()=>{const state=UpdateState.parse(JSON.parse(await readFile(join(config.home,'update','state.json'),'utf8')));return {current:state.current,last:state.last};}});
 registerRemoteAccessRoutes(app,{remote:remoteAccess,auth:ownerAuth,settings:agentosSettings});
 registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});

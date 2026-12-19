@@ -14,12 +14,48 @@
 | frontier | Fable 5.2 · Mythos 5.2 | GPT-6.3 Astra (구독은 6.2 Astra) | (없음 — 사다리가 heavy에서 끝남) | medium |
 
 - **이전 세대 배제**: 같은 프로바이더·같은 계열(표의 family: opus, sonnet, astra, flash-lite …)에서 새 버전을 같은 과금 종류(구독/API 키) 연결이 내주면 옛 버전은 자동 선택 후보에서 빠집니다. 옛 버전의 입력+출력 단가 합이 새 버전보다 **20% 이상 낮을 때만** 남깁니다. 가격이 같거나 표에 없으면 최신만. 지금 표에서는 모든 이전 세대가 같은 가격이거나 더 비싸서 빠집니다(예: GPT-6.2 Astra = 6.3과 같은 $8/$40 → 6.3만; Haiku 4.5 $1/$5 → Haiku 5.5만). 표에 없는 새 모델은 기존 규칙(표의 최신보다 버전이 높으면 먼저)을 따르고, 소유자·메인 에이전트가 정확히 지정한 모델(`/model`, `spawn_agent` `model`, 정의 파일 `model`)은 그대로 씁니다. 다른 계열(예: Gemini 3.8 Flash와 4 Hydrogen)은 같은 계열로 보지 않습니다.
-- **시작 등급**: 하위 에이전트는 `tier`가 없으면 **light**부터, `tier`는 시작 등급입니다. 메인 에이전트의 모델(기본 모델·`/model`·프로젝트 `orchestrator.mainTier`)은 바꾸지 않습니다(heavy 설정은 예전처럼 heavy 또는 frontier 모델을 그대로 둠).
+- **시작 등급**: 하위 에이전트는 `model`·`tier`가 없으면 작업의 난이도·중요도로 시작 등급을 고르고(아래 "작업의 난이도·중요도"), `tier`는 시작 등급입니다. 메인 에이전트의 모델(기본 모델·`/model`·프로젝트 `orchestrator.mainTier`)은 바꾸지 않습니다(heavy 설정은 예전처럼 heavy 또는 frontier 모델을 그대로 둠).
 - **실패 시 상향**(실행 오류·시간 한도·도구/턴 한도, 하위가 최종 답을 `FAILED:`로 시작해 스스로 실패를 보고한 경우): ① 같은 모델에서 effort를 high로(이미 high 이상이면 한 단계씩) 모델 최대(xhigh)까지 → ② 같은 프로바이더의 다음 등급 모델(그 등급 시작 effort) → ③ 다시 effort … 최대 `maxAttempts`회(기본 6, 첫 시도 포함). 정확히 지정한 모델은 effort만 올립니다. 쿼터·요청 한도는 상향하지 않고 계정 밸런서가 다른 계정으로 옮깁니다(예전과 같음).
 - **학습**: 작업 종류(역할 · 정의 이름 · 지정한 tier)마다 마지막 성공이 필요했던 단계(등급×effort 단계)를 개인 저장소 `model-escalation-learned.json`에 기억해 다음엔 그 단계부터 시작합니다. 그 단계에서 **5회 연속 성공**하거나 **7일**이 지나면 다음 하나는 **한 단계 낮춰 시험**(디로드)하고, 성공하면 기록이 내려가고 실패하면 다시 올라갑니다.
 - **표시**: `run.retry` 이벤트의 선택 필드 `ladder`("haiku·low → effort high → sonnet·medium")가 채팅 하위 카드·재시도 줄, `list_agents`(`ladder …`), Discord 하위 스레드와 부모의 하위 줄(🪜)에 보입니다. `spawn_agent` 응답에 시작 단계(학습·디로드 여부)와 시도 횟수가 붙습니다.
 - **설정** `agent.modelEscalation`: `"progressive"`(기본, 위 규칙) · `"fixed"`(예전: 기본 standard, effort 한 번 → 한 등급 위, heavy·frontier는 한 등급으로 봄, 3회, 학습 없음) · `{"mode":"progressive","maxAttempts":1~12,"learn":true,"deloadDays":7,"deloadAfter":5}`.
 - 모델 오류 대체(`agent.fallbacks`, native-failover)는 상향이 아니라 장애 대응이라 예전 3등급 기준(heavy = heavy+frontier)을 그대로 씁니다.
+
+## 자동 선택 허용 목록과 작업 난이도·중요도 (2026-12-20)
+
+### 어떤 모델을 자동으로 고르는가 (`model-allowlist.ts`, 설정 `agent.modelTiers`)
+소유자 지시: "OpenAI GPT-6.3 Astra · 6.2 Sol · 6.1 Terra · 6 Luna, Claude Fable 5.2 · Opus 5.5 · Sonnet 5.5 · Haiku 5.5만 쓰고, 더 새 모델이 나오면 그 자리에 바뀌기만 하면 된다. gpt-5.5-pro 같은 예전·고가 모델은 자동으로는 쓸 필요가 없다. 직접 지정하면 쓴다."
+
+| 등급 | Claude | OpenAI | Gemini |
+|---|---|---|---|
+| frontier | Fable | Astra | (칸 없음) |
+| heavy | Opus | (칸 없음 — 다른 프로바이더에 heavy가 없을 때만 Astra가 채움) | (칸 없음) |
+| standard | Sonnet | Sol, Terra(Sol이 없을 때) | (칸 없음) |
+| light | Haiku | Luna | (칸 없음) |
+
+- 칸은 **계열 이름**입니다(버전 없음): 같은 계열의 더 새 버전이 카탈로그에 나타나면 그 버전이 자동으로 자리를 잇습니다(Sonnet 5.6, GPT-6.4 Astra). 계열 이름이 정확히 같아야 합니다: `gpt-5.5-pro`(pro), `gpt-6.3-astra-mini`, `…-preview`, `claude-opus-5-5-fast`, `gpt-5.4-nano`는 자동 선택에서 빠지고, Gemini는 칸이 없어 기본으로 빠집니다.
+- 이 목록은 **모든 자동 경로**가 씁니다: 하위 에이전트 자동 선택, 점진적 상향의 다음 등급, 오류 대체 모델(failover), /goal 판정, 제목·요약용 소형 모델(light-model·native-titles). 사용자가 `spawn_agent`의 `model`, `/model`, 정의 파일의 model, `agent.subagentModels`의 등급별 목록에 **직접 적은 모델은 목록 밖이어도 그대로** 씁니다.
+- **원인(gpt-5.5-pro가 heavy로 골라진 일)**: 표에 OpenAI heavy가 없는데 `gpt-5.5-pro`는 표에도 없어서 이름 규칙(`pro` → heavy)이 heavy로 분류했고, "표에 없는 새 모델은 같은 등급의 표 모델보다 버전이 높으면 먼저"라는 규칙이 이를 OpenAI의 유일한 heavy 후보로 올렸습니다. 이름 규칙에는 표 밖 모델을 거르는 관문이 없었습니다. 이제 자동 경로는 이름 규칙이 아니라 위 칸만 봅니다.
+- **조정**: 설정 › 에이전트 `agent.modelTiers`(omp의 등급별 모델 설정처럼). `"auto"`(기본) 또는 `{"anthropic":{"light":["haiku"],…},"openai":{…},"google":{"standard":["hydrogen"],"heavy":["carbon"]}}`. 칸에는 계열 이름(자동 승계) 또는 모델 id(그 모델만)를 적고, Gemini를 쓰려면 `google`에 칸을 추가합니다. 프로바이더 키를 빼면 그 프로바이더는 자동 선택에서 빠집니다.
+
+### 작업의 난이도·중요도로 시작 등급 고르기 (`native-task-class.ts`)
+`spawn_agent`에 `model`·`tier`를 주지 않거나 `tier:"auto"`면 작업 설명으로 **난이도**(trivial < simple < moderate < hard < expert)와 **중요도**(low < normal < high < critical: 운영 영향·되돌리기 어려움·보안·릴리스)를 판정해 시작 (등급, effort 단계)를 고릅니다. 단계: 0 = 등급의 시작 effort, 1 = high, 2 = 모델의 최대(xhigh). 실패하면 기존 사다리대로 effort → 다음 등급으로 오릅니다.
+
+| 난이도 \ 중요도 | low | normal | high | critical |
+|---|---|---|---|---|
+| trivial | light·0 | light·0 | light·0 | light·1 |
+| simple | light·0 | light·0 | light·1 | standard·0 |
+| moderate | standard·0 | standard·0 | standard·1 | heavy·0 |
+| hard | standard·1 | heavy·0 | heavy·1 | heavy·2 |
+| expert | heavy·0 | heavy·1 | frontier·0 | frontier·1 |
+
+- **판정**: (a) 규칙 — 키워드(리팩터·마이그레이션·보안·릴리스·운영·배포·롤백·결제·force-push·오타·목록 …, 한글·영어), 길이, 역할(coding은 한 단계 위에서 시작), 범위(여러 경로·"모든 파일"), 정의 에이전트 이름(review·audit·security). expert는 결정적인 단어나 매우 긴 작업에서만 나옵니다. (b) 규칙이 확신하지 못할 때(신호가 하나도 없는 보통 길이의 작업, 서로 충돌하는 신호)만 가장 싼 모델에 구조화 JSON 한 번(5초 제한, `NativeTitles.sideText` 경로). 오류·시간 초과·잘못된 JSON이면 규칙 결과를 그대로 쓰고, 모델은 중요도를 규칙보다 낮추지 못합니다.
+- **학습과 합침**: 학습 기록은 (역할·정의·난이도) 종류마다 있고, 학습한 단계가 판정한 시작 단계보다 높으면 그것을, 아니면 판정을 씁니다(더 높은 쪽). 디로드(한 단계 낮춰 시험)는 그대로입니다.
+- **지정한 model·tier**: `agent.modelEscalation.respectExplicit`(기본 true)이면 지정을 유지하고, 판정한 등급보다 **두 단계 이상** 높게 지정했으면 응답에 "이 작업은 simple/normal로 판정됨 — haiku부터 시작을 권장(지정 유지)"을 덧붙입니다. false면 지정을 무시하고 판정을 쓰며 "자동: … (지정 X 대신 판정 사용)"이라고 알립니다.
+- **표시**: `spawn_agent` 응답, `list_agents`, `run.started`의 선택 필드 `auto`("자동: 난이도 moderate · 중요도 high → sonnet·high"), 채팅 하위 카드의 모델 줄.
+
+### 메인 대화의 모델과 메신저 (2026-12-20)
+기본 모델(`agent.defaultModel`)을 바꾸면 **대화가 따로 모델을 고르지 않은 모든 대화**(웹·Discord·텔레그램 …)의 다음 메시지부터 새 기본 모델로 실행됩니다. 이전에는 `orchestrator.mainTier`의 기본값이 heavy여서 그런 대화가 기본 모델이 아니라 그 프로바이더의 heavy 모델(Opus)로 실행되었고, 기본을 Sonnet으로 바꿔도 메신저에는 반영되지 않았습니다(웹 입력창 칩은 그 대화의 지정 모델이라 그대로 반영). 이제 `mainTier`의 기본은 `default`이며, 소유자가 직접 `heavy`를 고른 경우에만 heavy 모델로 실행하고(옛 설정 파일의 heavy는 직접 고른 것이 아니라 옛 기본값이므로 default로 읽음), `/model`이 "이 대화의 모델: X — 이 대화만 (기본 Y)", "… — 기본 모델을 따름", "… — 메인 대화 등급 heavy (기본 Y)"로 어느 경우인지 보여 줍니다. 입력창 칩·`/model`로 고른 모델은 그 대화만 바꿉니다. 프로젝트 오케스트레이터 대화는 `orchestrator.tier`(기본 heavy)를 그대로 따릅니다.
 
 ## 구독 먼저, API 키는 대체
 

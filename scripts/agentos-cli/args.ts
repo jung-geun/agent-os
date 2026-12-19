@@ -8,7 +8,7 @@ import {execLimits} from '@agent-os/contracts/native-exec';
 export type CliCommand=
  |{kind:'help';topic?:string}
  |{kind:'version'}
- |{kind:'tui';screen:'home'|'doctor'|'chat'|'settings'|'logs'}
+ |{kind:'tui';screen:'home'|'doctor'|'chat'|'settings'|'logs'|'setup'}
  |{kind:'doctor';fix:boolean;json:boolean}
  |{kind:'chat';message?:string;session?:string;newSession:boolean;json:boolean}
  |{kind:'exec';prompt:string;session?:string;continue:boolean;json:boolean;quiet:boolean;stdin:boolean;model?:string;effort?:NativeEffortSetting;mode?:PermissionMode;maxTurns?:number;cwd?:string;outputSchema?:string}
@@ -32,7 +32,9 @@ const thisMachine=process.platform==='darwin'?'이 Mac':'이 컴퓨터';
 export const usage=`agentos — AgentOS 터미널 도구
 
 사용법:
-  agentos                         TUI 홈 화면 (터미널에서만)
+  agentos                         에이전트 TUI: 터미널에서 대화·설정 (터미널에서만; 파이프·한 번 실행은 agentos exec / -p)
+  agentos tui [chat|setup|home|doctor|settings|logs]
+                                  TUI를 그 화면으로 엽니다 (setup: 설정 마법사 — AI 프로바이더·기본 모델·권한·메신저·웹 콘솔 주소)
   agentos doctor [--fix] [--json] 문제 점검. --fix: 안전한 수정만 자동 적용, 나머지는 목록으로
   agentos chat [메시지] [--session ID|--new] [--json]
                                   메시지 없이 터미널에서 실행하면 채팅 화면, 메시지가 있으면 보내고 답을 출력
@@ -128,13 +130,14 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
  if(values.help)return {command:{kind:'help',...action?{topic:action}:{}},home};
  // `agentos -p "지시"` (Claude Code's print mode) is `agentos exec "지시"`.
  if(values.print)return {command:execCommand(values,action===undefined?[]:action==='exec'?rest:[action,...rest],only),home};
- if(!action){only([],'agentos');return {command:tty?{kind:'tui',screen:'home'}:{kind:'help'},home};}
+ if(!action){only([],'agentos');return {command:tty?{kind:'tui',screen:'chat'}:{kind:'help'},home};}
  const json=Boolean(values.json);
  switch(action){
   case 'help':return {command:{kind:'help',...rest[0]?{topic:rest[0]}:{}},home};
   case 'tui':{
-   only([],'tui');const screen=rest[0]??'home';
-   if(!['home','doctor','chat','settings','logs'].includes(screen))throw new UsageError('알 수 없는 화면: '+screen);
+   only([],'tui');const screen=rest[0]??'chat';
+   if(!['home','doctor','chat','settings','logs','setup'].includes(screen))throw new UsageError('알 수 없는 화면: '+screen+' (chat, setup, home, doctor, settings, logs)');
+   if(!tty)throw new UsageError('TUI는 터미널에서만 열 수 있습니다. 파이프 입력이나 한 번 묻고 끝내기는 agentos exec "지시" (또는 agentos -p "지시")를 쓰세요.');
    return {command:{kind:'tui',screen:screen as 'home'},home};
   }
   case 'doctor':only(['fix','json'],'doctor');if(rest.length)throw new UsageError('doctor는 인수를 받지 않습니다.');return {command:{kind:'doctor',fix:Boolean(values.fix),json},home};

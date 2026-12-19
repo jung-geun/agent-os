@@ -2,6 +2,7 @@ import type {NativeEffort,NativeTier} from '@agent-os/contracts/native-agent';
 import {compareModels,versionOf} from '@agent-os/contracts/model-catalog';
 import {quarantined,type ConnectionHealth} from './provider-health.ts';
 import {latestGeneration,rankTierModels,tierEntry} from './model-tiers.ts';
+import {autoManaged,autoTierOf} from './model-allowlist.ts';
 
 /**
  * Picks models and accounts for the native agent.
@@ -63,6 +64,11 @@ export function tierOf(model:{id:string;name?:string|undefined}):NativeTier|null
  for(const tier of ['light','frontier','heavy','standard'] as const)if(tierPatterns[tier].test(text))return tier;
  return null;
 }
+/**
+ * The tier an AUTOMATIC choice sees a model in (model-allowlist.ts): the owner's slot for a provider the slots manage (so gpt-5.5-pro,
+ * a preview or a suffixed variant has none), the table / name rule for a provider they do not.
+ */
+export const autoTierFor=(model:{id:string;name?:string|undefined}):NativeTier|null=>autoManaged(model)?autoTierOf(model):tierOf(model);
 export const nextTier=(tier:NativeTier):NativeTier|null=>tierOrder[tierOrder.indexOf(tier)+1]??null;
 /** The tier as the three-tier table before 2026-12-19 saw it: frontier was part of heavy (agent.modelEscalation "fixed", projects' mainTier). */
 export const legacyTier=(tier:NativeTier|null):NativeTier|null=>tier==='frontier'?'heavy':tier;
@@ -98,7 +104,7 @@ export function family(connections:readonly RouterConnection[],of:RouterConnecti
  */
 export function pickTierModel(connections:readonly RouterConnection[],of:RouterConnection,tier:NativeTier):{model:string;name?:string;connectionId:string}|null{
  const kind=payPerUse(of);
- const all=family(connections,of).filter(connection=>!needsPayment(connection)).flatMap(connection=>connection.models.filter(model=>tierOf(model)===tier).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id,same:payPerUse(connection)===kind})));
+ const all=family(connections,of).filter(connection=>!needsPayment(connection)).flatMap(connection=>connection.models.filter(model=>autoTierFor(model)===tier).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id,same:payPerUse(connection)===kind})));
  const options=[...latestGeneration(all.filter(item=>item.same)),...latestGeneration(all.filter(item=>!item.same))];
  // Ties (the same model on several accounts) keep the conversation's own connection.
  const ranked=rankTierModels(options),at=(item:{id:string})=>ranked.findIndex(other=>other.id===item.id);

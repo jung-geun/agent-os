@@ -10,6 +10,7 @@ import {pickTierModel,tierOf,type Choice,type RouterConnection} from '../../apps
 import {accountWeights,candidatesOf} from '../../apps/control/src/native-account-balancer.ts';
 import {modelTiers,rankTierModels,tierEntry} from '../../apps/control/src/model-tiers.ts';
 import {SubagentModels,availability,billingNote,pickChildModel,resolveModelName,subagentModelSettingRows,tierCandidates,type Candidate,type SubagentModels as Setting} from '../../apps/control/src/native-subagent-models.ts';
+import {defaultAutoSlots,modelTiersFile,useAutoSlots} from '../../apps/control/src/model-allowlist.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {nativeSpec,scriptedModel,systemPromptOf,toolResults,type Turn} from './native-model.ts';
 
@@ -43,14 +44,20 @@ const balancerRows=(list:RouterConnection[],blocked:Record<string,'spent'|'quara
  return availability((choice:Choice)=>accountWeights(candidatesOf(live,choice),{now,model:choice.model}));
 };
 
+// Gemini has no slots by default (model-allowlist.ts: automatic choices use only Claude and OpenAI's listed families); these tests are about
+// the spread over all providers, so the owner's slots (agent.modelTiers) add Gemini's.
+const withGemini={...defaultAutoSlots,google:{light:['flash-lite'],standard:['hydrogen','flash'],heavy:['carbon','neon','pro']}};
+beforeEach(()=>{useAutoSlots(withGemini);});
+afterEach(()=>{useAutoSlots();});
+
 describe('sub-agent model choice',()=>{
  it('groups every provider\'s models by size, subscriptions first',()=>{
   const list=three(),own=list[0]!;
   const models=(tier:'light'|'standard'|'heavy')=>tierCandidates(list,tier,parse({}),own).map(item=>item.model);
   expect(models('light')).toEqual(['claude-haiku-5-5','gpt-6-luna','gemini-3.5-flash-lite']);
-  // The tier table: GPT-6.2 Sol is standard (before Terra), GPT-6.3 Astra heavy; Gemini 3.1 Pro stays heavy for its generation.
+  // The tier table: GPT-6.2 Sol is standard (before Terra); OpenAI has no heavy model (Astra fills in only without another heavy one); Gemini 3.1 Pro stays heavy for its generation.
   expect(models('standard')).toEqual(['claude-sonnet-5-5','gpt-6.2-sol','gemini-3.8-flash']);
-  expect(models('heavy')).toEqual(['claude-opus-5-5','gpt-6.3-astra','gemini-3.1-pro-preview']);
+  expect(models('heavy')).toEqual(['claude-opus-5-5','gemini-3.1-pro-preview']);
   expect(tierCandidates(list,'light',parse({}),own).map(item=>item.billing)).toEqual(['subscription','subscription','api']);
  });
 
@@ -271,7 +278,7 @@ describe('the model tier table',()=>{
 describe('sub-agents on other providers',()=>{
  let f:IntegrationFixture,workspace:string;
  const services:NativeAgentService[]=[];
- beforeEach(async()=>{f=await integrationFixture();workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});},60000);
+ beforeEach(async()=>{f=await integrationFixture();workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});await f.store.set(modelTiersFile,JSON.stringify(withGemini));},60000);
  afterEach(async()=>{for(const service of services.splice(0))await service.close();await f?.close();},60000);
  const isChild=(request:ModelStreamRequest)=>systemPromptOf(request).includes('agent started by AgentOS Agent');
 

@@ -165,6 +165,9 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  // The agent chat's 대시보드: what each run is doing, today's endings, questions waiting, newest errors, per channel (native-dashboard.ts).
  const dashboard=new NativeDashboardService({db:agent.db});
  app.get('/api/native-agent/dashboard',async request=>{await owner(request);return dashboard.read(request.query??{});});
+ // Agent sessions as panes (native-panes.ts): the tree the pane tool shows, for the owner's dashboard (guests' conversations marked).
+ const PanesQuery=z.object({state:z.enum(['working','queued','blocked','idle','done','failed']).optional(),offset:z.coerce.number().int().min(0).max(10_000).optional(),limit:z.coerce.number().int().min(1).max(200).optional()});
+ app.get('/api/native-agent/panes',async(request,reply)=>{await owner(request);reply.header('cache-control','no-store');const query=PanesQuery.parse(request.query??{});return agent.panes({state:query.state,offset:query.offset,limit:query.limit});});
  // The conversation's message queue (native-queue-mode.ts): waiting messages to cancel, edit or reorder before they start. The owner's alone.
  const QueueItem=z.object({id:z.uuid(),item:z.string().min(1).max(80)});
  app.get('/api/native-agent/sessions/:id/queue',async request=>{await owner(request);return agent.queue(Id.parse(request.params).id);});

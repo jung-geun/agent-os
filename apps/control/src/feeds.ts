@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {pinBackgroundModel} from './background-model.ts';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import type {AutomationAgent} from './automation.ts';
@@ -216,6 +217,7 @@ export class FeedService {
   const data={feed:{title:feed.siteTitle||feed.title,url:feed.url},items:items.map(item=>({title:item.title,link:item.link,published:item.published,summary:item.summary}))};
   const message='[피드 "'+oneLine(feed.title,80)+'" · 새 글 '+items.length+'건]\n'+instruction+'\n\n'+externalBlock('feed:'+feed.id,data);
   const session=await agent.createSession({title:('피드: '+feed.title).slice(0,200)});
+  await pinBackgroundModel(agent,this.deps.store,session.id);
   const accepted=await agent.submit(session.id,{message,idempotencyKey:'automation:feed:'+randomUUID()},{kind:'automation',id:'feed:'+feed.id,untrusted:true});
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30*60_000);timer.unref();
   try{

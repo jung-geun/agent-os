@@ -11,7 +11,7 @@ const extra=z.unknown().optional();
 /** The envelope is the shared contract; each type's payload is checked on top of it so a malformed step is dropped, not rendered. */
 export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  z.object({type:z.literal('run.queued'),payload:z.object({position:count})}),
- z.object({type:z.literal('run.started'),payload:z.object({model:z.string().nullable(),effort:extra,tier:extra,connectionLabel:extra})}),
+ z.object({type:z.literal('run.started'),payload:z.object({model:z.string().nullable(),effort:extra,tier:extra,connectionLabel:extra,auto:extra})}),
  z.object({type:z.literal('message.delta'),payload:text}),
  // Reasoning the model showed: `final` closes it, `redacted` says the provider kept it hidden.
  z.object({type:z.literal('message.thinking'),payload:z.object({text:z.string(),final:extra,redacted:extra})}),
@@ -67,9 +67,9 @@ export function parseSessionDetail(raw:unknown):z.infer<typeof NativeSessionDeta
 const textOf=(value:unknown,max=200)=>typeof value==='string'&&value.trim()?(value.trim().length>max?value.trim().slice(0,max-1)+'…':value.trim()):undefined;
 const countOf=(value:unknown)=>typeof value==='number'&&Number.isInteger(value)&&value>=0?value:undefined;
 /** The model, reasoning effort, tier and account a run (or its latest retry) works with, as far as its events said. */
-export interface RunAttempt {model?:string;effort?:string;tier?:string;connectionLabel?:string;/** Set after a retry: this attempt's number of how many. */attempt?:number;of?:number;/** A child's model ladder so far (agent.modelEscalation): "haiku·low → effort high → sonnet·medium". */ladder?:string}
+export interface RunAttempt {model?:string;effort?:string;tier?:string;connectionLabel?:string;/** Set after a retry: this attempt's number of how many. */attempt?:number;of?:number;/** A child's model ladder so far (agent.modelEscalation): "haiku·low → effort high → sonnet·medium". */ladder?:string;/** Why the start model was picked from the task: "자동: 난이도 moderate · 중요도 high → sonnet·high" (optional, native-task-class.ts). */auto?:string}
 function attemptOf(payload:Record<string,unknown>):RunAttempt{
- const fields:RunAttempt={model:textOf(payload.model,120),effort:textOf(payload.effort,40),tier:textOf(payload.tier,40),connectionLabel:textOf(payload.connectionLabel,120),attempt:countOf(payload.attempt),of:countOf(payload.of),ladder:textOf(payload.ladder,240)};
+ const fields:RunAttempt={model:textOf(payload.model,120),effort:textOf(payload.effort,40),tier:textOf(payload.tier,40),connectionLabel:textOf(payload.connectionLabel,120),attempt:countOf(payload.attempt),of:countOf(payload.of),ladder:textOf(payload.ladder,240),auto:textOf(payload.auto,240)};
  return Object.fromEntries(Object.entries(fields).filter(([,value])=>value!==undefined)) as RunAttempt;
 }
 /** The step a retry shows in its run: which attempt, with what, and why the one before failed. */
@@ -221,7 +221,7 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
    case 'run.started':{const attempt=attemptOf(event.payload);if(Object.keys(attempt).length)fold.attempt=attempt;break;}
    case 'run.retry':{
     // What the first attempt said streaming is dropped: the new attempt starts its reply again.
-    fold.attempt=attemptOf(event.payload);fold.pending='';
+    fold.attempt={...attemptOf(event.payload),...fold.attempt?.auto?{auto:fold.attempt.auto}:{}};fold.pending='';
     fold.timeline.push({kind:'tool',id:'retry-'+event.seq,name:'run_retry',state:'done',summary:retrySummary(event.payload),durationMs:null});
     break;
    }

@@ -104,7 +104,7 @@ test('shared desktop is owner/screen only, seeds once, applies absolute per-app 
   assert.equal(agentRoutePolicy('POST','/api/shared-desktop/presence'),'deny');
 
   const empty=await h.app.inject({url:'/api/shared-desktop',headers:{cookie:h.cookie}});assert.equal(empty.statusCode,200);assert.equal(empty.headers['cache-control'],'no-store');
-  assert.deepEqual(SharedDesktopSnapshot.parse(empty.json()),{revision:0,document:{version:1,canvas:{width:1600,height:900},windows:[],order:[],activeApp:null,showingDesktop:true,pins:['external-agents','agents','control-panel','library'],theme:'harbor'}});
+  assert.deepEqual(SharedDesktopSnapshot.parse(empty.json()),{revision:0,document:{version:1,canvas:{width:1600,height:900},windows:[],order:[],activeApp:null,showingDesktop:true,pins:['task-console','control-panel'],theme:'harbor'}});
 
   const seeded=await applied(h,[{op:'seed-once-if-absent',snapshot:legacy,pins:['docker','knowledge','memory','tasks','unknown','docker','approvals'],theme:'mist'}]);
   assert.equal(seeded.revision,1);

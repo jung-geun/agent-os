@@ -1,5 +1,6 @@
 /* session list row menu, share dialog and import dialog (agent-chat-session-menu.tsx) */
-/* ⋯ sits in the row's flow after the sub-agent count (agent-chat.css .chat-row): a fixed 24px slot, so it never covers a symbol. */
+/* ⋯ sits at the row's right end in the place of its symbols and shows only while the row is pointed at or holds focus (agent-chat.css
+   "Session list": the symbols fade out then); without hover it stays shown, after the symbols. */
 .chat-row .session-menu{position:relative;flex:none;z-index:5}
 .session-menu>summary{display:grid;place-items:center;width:24px;height:24px;box-sizing:border-box;list-style:none;cursor:pointer;padding:0;border-radius:6px;color:#46596c;color:light-dark(#46596c,#b2bbc5);opacity:0;font-size:15px;line-height:1}
 .session-menu>summary::-webkit-details-marker{display:none}
@@ -62,4 +63,4 @@
 :where([data-color-scheme="dark"]) .session-menu li>:is(button,a):hover{background:#2c3137}
 :where([data-color-scheme="dark"]) .session-menu .danger{color:#ff8f8f}
 :where([data-color-scheme="dark"]) .session-menu-confirm{color:#ffc9c9}
-.chat-thread-pin{flex:none;font-size:11px;margin-right:2px}
+.chat-thread-pin{flex:none;font-size:11px;line-height:1}

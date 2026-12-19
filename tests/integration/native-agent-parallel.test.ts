@@ -3,8 +3,9 @@ import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import type {NativeEvent} from '@agent-os/contracts/native-agent';
 import {appendEvent} from '@agent-os/db';
-import {NativeAgentService,nativeLimits,sequentialTools,withExecutionModes} from '../../apps/control/src/native-agent.ts';
+import {NativeAgentService,sequentialTools,withExecutionModes} from '../../apps/control/src/native-agent.ts';
 import {withFileLock} from '../../apps/control/src/native-agent-tools.ts';
+import {agentLimitsFile} from '../../apps/control/src/native-limits.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,type Turn} from './native-model.ts';
 
@@ -72,8 +73,10 @@ describe('native agent parallel tool calls',()=>{
  });
 
  it('waits for several child agents at the same time, and keeps the child limit when spawns run together',async()=>{
+  // agent.limits.childrenPerRun set low here (default 64), so the journal of the run stays small enough to read back whole.
+  const max=8;await f.store.set(agentLimitsFile,JSON.stringify({childrenPerRun:max}));
   let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
-  const extra=nativeLimits.maxChildrenPerRun+1;
+  const extra=max+1;
   const {service}=await make((request):Turn=>{
    if(isChild(request))return {hold,text:'child finished'};
    const results=toolResults(request);
@@ -82,14 +85,15 @@ describe('native agent parallel tool calls',()=>{
    if(!results.some(item=>item.name==='wait_agent'))return {tools:ids.map(runId=>({name:'wait_agent',args:{runId,timeoutMs:20000}}))};
    return {text:'all collected'};
   });
+  expect((await service.reloadLimits()).childrenPerRun).toBe(max);
   const session=await service.createSession({});
   const live:NativeEvent[]=[];
   const unsubscribe=service.subscribe(session.id,event=>live.push(event));
   const accepted=await service.submit(session.id,{message:'나눠서 해줘',idempotencyKey:'k2'});
   // Every wait has started before any child is let go: they wait together, not one after another.
   const waits=()=>live.filter(event=>event.runId===accepted.runId&&event.type==='tool.start'&&event.payload.name==='wait_agent');
-  for(let attempt=0;attempt<400&&waits().length<nativeLimits.maxChildrenPerRun;attempt++)await new Promise(resolve=>setTimeout(resolve,25));
-  expect(waits()).toHaveLength(nativeLimits.maxChildrenPerRun);
+  for(let attempt=0;attempt<400&&waits().length<max;attempt++)await new Promise(resolve=>setTimeout(resolve,25));
+  expect(waits()).toHaveLength(max);
   expect(live.some(event=>event.runId===accepted.runId&&event.type==='tool.result'&&event.payload.name==='wait_agent')).toBe(false);
   release();
   const result=await service.completion(accepted.runId,AbortSignal.timeout(20_000));
@@ -97,10 +101,10 @@ describe('native agent parallel tool calls',()=>{
   expect(result).toMatchObject({state:'succeeded',finalText:'all collected'});
   const detail=await service.detail(session.id);
   const children=detail.runs.filter(run=>run.parentRunId===accepted.runId);
-  expect(children).toHaveLength(nativeLimits.maxChildrenPerRun);
+  expect(children).toHaveLength(max);
   expect(children.every(run=>run.state==='succeeded')).toBe(true);
   const spawnErrors=detail.events.filter(event=>event.runId===accepted.runId&&event.type==='tool.result'&&event.payload.name==='spawn_agent'&&event.payload.isError);
-  expect(spawnErrors).toHaveLength(extra-nativeLimits.maxChildrenPerRun);
+  expect(spawnErrors).toHaveLength(extra-max);
  },40_000);
 
  it('collects several children with one wait_agent call that returns when all of them have finished',async()=>{

@@ -3,6 +3,7 @@ import type {AgentMessage} from '@earendil-works/pi-agent-core';
 import {compareModels,groupProviders,providerKey} from '@agent-os/contracts/model-catalog';
 import {failoverLine,maxFallbacks,type NativeChainModel,type NativeFailoverChain,type NativeFailureKind,type NativeFallbacks} from '@agent-os/contracts/native-failover';
 import type {NativeEventType,NativeRole,NativeTier} from '@agent-os/contracts/native-agent';
+import {autoEligible} from './model-allowlist.ts';
 import {family,legacyTier,pickLegacyTierModel,rankAccounts,tierOf,type RouterConnection} from './native-model-router.ts';
 import {faultOf,quarantined,type FaultLevel} from './provider-health.ts';
 
@@ -178,7 +179,7 @@ export function fallbackChain(list:readonly RouterConnection[],start:Binding,{se
  if(!own)return [];
  const level=tier??tierOf(own.models.find(model=>model.id===start.model)??{id:start.model})??'heavy';
  // The same provider's next best: another model of the tier (an older version), else the best of the tier below.
- const same=family(list,own).flatMap(connection=>connection.models.filter(model=>model.id!==start.model&&legacyTier(tierOf(model))===legacyTier(level)).map(model=>({...model,connectionId:connection.id})));
+ const same=family(list,own).flatMap(connection=>connection.models.filter(model=>model.id!==start.model&&autoEligible(model)&&legacyTier(tierOf(model))===legacyTier(level)).map(model=>({...model,connectionId:connection.id})));
  same.sort((a,b)=>compareModels(a,b)||Number(b.connectionId===own.id)-Number(a.connectionId===own.id));
  if(same[0])push({connectionId:same[0].connectionId,model:same[0].id});
  else{const below=legacyOrder[legacyOrder.indexOf(legacyTier(level)!)-1];const picked=below?pickLegacyTierModel(list,own,below):null;if(picked)push({connectionId:picked.connectionId,model:picked.model});}

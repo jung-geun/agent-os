@@ -1,4 +1,5 @@
 import {randomBytes} from 'node:crypto';
+import {registerCliQuestionRoutes,type CliQuestionDeps} from './cli-question-routes.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -68,6 +69,8 @@ export interface CliRouteDeps {
  exec?:NativeExecService|undefined;
  /** `agentos mcp` (mcp-agent.ts): external agents' MCP clients. */
  mcp?:Pick<McpClientService,'status'|'setEnabled'|'create'|'revoke'>|undefined;
+ /** The agent TUI's question and confirmation cards (cli-question-routes.ts): the question queue of the native agent. */
+ questions?:CliQuestionDeps['questions']|undefined;
 }
 
 /** Throws unless the request is the local owner CLI (see above). Exported for tests. */
@@ -92,6 +95,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  const read=deps.store.get?.bind(deps.store);
  if(deps.sharedToken&&read){const timer=setInterval(()=>{void read(cliTokenFile).then(value=>{const next=value?.trim();if(next&&next.startsWith(cliTokenPrefix))latest=next;},()=>undefined);},2_000);timer.unref();app.addHook('onClose',async()=>{clearInterval(timer);});}
  const local=(request:FastifyRequest)=>authorizeCli(request,latest===token?token:[token,latest],deps.controlPort);
+ if(deps.questions)registerCliQuestionRoutes(app,{local,questions:deps.questions});
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/cli/'))reply.header('cache-control','no-store');return payload;});
 
  app.get('/api/cli/overview',async(request):Promise<CliOverview>=>{

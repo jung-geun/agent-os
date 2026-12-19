@@ -33,7 +33,7 @@ describe('web desktop window transitions',()=>{
   for(const path of ['/openclaw','/workspace','/external-agents'])expect(applicationForPath(path)).toBe('external-agents');
   expect(applicationForPath('/')).toBeNull();
   expect(applicationForPath('/linux-computer')).toBeNull();
-  expect(applicationForPath('/files')).toBeNull();
+  expect(applicationForPath('/files')).toBe('file-explorer');expect(applicationForPath('/disk')).toBe('disk-explorer');
   expect(applicationForPath('/agent-settings/openclaw')).toBe('control-panel');
  });
  it('unmounts a closed host window instead of leaving a hidden native UI connected',()=>{

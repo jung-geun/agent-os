@@ -69,6 +69,7 @@ export function permissionModeSettingRows(store:Store){
 
 const readOnlyActions:Readonly<Record<string,ReadonlySet<string>>>={
  terminal:new Set(['list','read','wait']),
+ pane:new Set(['list','read','wait']),
  agentos_settings:new Set(['list','get','history']),
  remote_vm:new Set(['list','status','options']),
  remote_agent:new Set(['list','status','read','logs','log','show']),

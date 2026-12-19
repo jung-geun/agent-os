@@ -18,6 +18,8 @@ const icons:Record<DesktopIconName,ReactNode>={
  automations:<><circle cx="13" cy="16" r="9" fill="currentColor" fillOpacity=".12"/><path d="M13 11v5l3 2"/><path d="m22 5-3 7h5l-4 8" strokeLinejoin="round"/><path d="M26 22a6 6 0 0 1-3 5"/></>,
  'tools-skills':<><path d="M19 4a6 6 0 0 0-5 8.5L5 21.5a2.5 2.5 0 0 0 3.5 3.5l9-9A6 6 0 0 0 26 11l-3.5 3.5-3.5-1-1-3.5L21.5 6.5A6 6 0 0 0 19 4Z" fill="currentColor" fillOpacity=".12"/><path d="M20 22l3 3 5-6"/></>,
  docker:<><path d="M4 16h24c-1 7-6 11-14 11-6 0-9-4-10-11Z" fill="currentColor" fillOpacity=".12"/><path d="M8 12h4v4H8Zm5 0h4v4h-4Zm5 0h4v4h-4Zm-5-5h4v5h-4Zm9 4c2-2 4-1 5 0-1 2-2 3-4 3"/></>,
+ 'file-explorer':<><path d="M3 10V7a2 2 0 0 1 2-2h7l3 4h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" fill="currentColor" fillOpacity=".12"/><path d="M3 13h26M8 18h7m-7 4h11"/><circle cx="23" cy="20.5" r="2.5"/></>,
+ 'disk-explorer':<><rect x="3" y="5" width="26" height="22" rx="3"/><path d="M15 5v22M15 17h14M22 17v10" /><rect x="3" y="5" width="12" height="22" rx="3" fill="currentColor" fillOpacity=".12"/></>,
  folder:<><path d="M3 10V7a2 2 0 0 1 2-2h7l3 4h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" fill="currentColor" fillOpacity=".18"/><path d="M3 12h26"/></>,
  document:<><path d="M7 3h12l7 7v19H7Z"/><path d="M19 3v7h7M11 15h11m-11 5h11m-11 5h7"/></>,
  download:<><path d="M16 3v18m-7-7 7 7 7-7M5 22v6h22v-6"/></>,

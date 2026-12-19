@@ -17,6 +17,8 @@ import {ActivityPage} from './activity.tsx';
 import {ProjectsPage} from './projects.tsx';
 import {AutomationsPage} from './automation.tsx';
 import {ToolsSkillsPage} from './tools-skills.tsx';
+import {FileExplorerPage} from './file-explorer.tsx';
+import {DiskExplorerPage} from './disk-explorer.tsx';
 import {DockerPage} from './docker.tsx';
 import {ExternalAgentsPage} from './external-agents.tsx';
 import {AgentScreenMonitor} from './agent-screen-monitor.tsx';
@@ -55,6 +57,8 @@ export function AppRoutes(){return <Routes>
  <Route path="/projects" element={<ProjectsPage/>}/>
  <Route path="/automations" element={<AutomationsPage/>}/>
  <Route path="/tools" element={<ToolsSkillsPage/>}/>
+ <Route path="/files" element={<FileExplorerPage/>}/>
+ <Route path="/disk" element={<DiskExplorerPage/>}/>
  <Route element={<ControlPanelLayout/>}>
   {controlPanelHomePaths.map(path=><Route key={path} path={path} element={<ControlPanelHome/>}/>)}
   {Object.entries(controlPanelRetiredPaths).map(([path,to])=><Route key={path} path={path} element={<Navigate to={to} replace/>}/>)}

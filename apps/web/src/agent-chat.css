@@ -268,8 +268,8 @@ ol.chat-source-results>li::before{content:counter(result);padding-top:5px;color:
 }
 @media(prefers-reduced-motion:reduce){.chat-sidebar{transition:none}}
 /* sessions: main sessions with nested sub-sessions, read-only sub-session footer, file sources */
-.chat-sidebar ul.chat-subsessions{flex:none;margin:0 0 4px 14px;padding:0 0 0 6px;border-left:1px solid #dde5ed;border-left:1px solid light-dark(#dde5ed,#34393e);overflow:visible}
-.chat-thread[data-sub]{min-height:28px;padding:4px 8px}
+.chat-sidebar ul.chat-subsessions{flex:none;margin:0 0 4px 12px;padding:0 0 0 6px;border-left:1px solid #dde5ed;border-left:1px solid light-dark(#dde5ed,#34393e);overflow:visible}
+.chat-thread[data-sub]{min-height:28px}
 .chat-main-title:has(.chat-crumb){flex-wrap:wrap;row-gap:0}
 .chat-crumb{flex-basis:100%;width:fit-content;max-width:100%;padding:0;border:0;background:none;color:#1266dc;color:light-dark(#1266dc,#82b1f9);font-size:12px;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-crumb:hover{text-decoration:underline}
@@ -651,15 +651,42 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 [data-color-scheme="dark"] .chat-plus-menu button[aria-checked="true"]{background:#24364d}
 
 /* Session list: one line per session (Codex / Claude Code style). */
-/* Left to right on one line, each symbol in its own place (nothing absolutely positioned over another): the row button holds the state
-   dot, 📌, the title, ❓, ⚠ (full access) and the kind symbol; after it the sub-agent count that folds them ("2 ▾") and the ⋯ menu. */
-.chat-row{position:relative;display:flex;align-items:center;gap:2px}
-.chat-row .chat-thread{flex:1;min-width:0}
-.chat-thread>:is(.chat-thread-pin,.chat-thread-ask,.chat-full-access,.chat-kind){flex:none}
-.chat-fold{flex:none;display:inline-flex;align-items:center;gap:2px;height:22px;padding:0 5px 0 6px;border:1px solid #d3dde8;border:1px solid light-dark(#d3dde8,#363c43);border-radius:999px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#46596c;color:light-dark(#46596c,#b2bbc5);font-size:11px;line-height:1;cursor:pointer}
-.chat-fold b{font-weight:700;font-variant-numeric:tabular-nums}
-.chat-fold:hover{background:#e3ebf5;background:light-dark(#e3ebf5,#1e2a39)}
-.chat-fold[aria-expanded="false"] svg{transform:rotate(-90deg)}
+/* A row (SessionRow) is a grid: the left slot (the chevron that folds the sub-agents, or the state dot), the title taking the rest, and
+   the right end. The row's button spans the whole row (one click target whose name includes the symbols); the chevron and ⋯ sit over
+   its two ends. Inside the button the symbols (📌, sub-agent count, ❓, ⚠ full access, kind) are pushed to the right end, so they stand in
+   one column on every row whatever the title's length. ⋯ takes their place while the row is pointed at or holds focus: no button
+   appears beside the row. Without hover (touch) ⋯ stays shown and the symbols sit just before it; rows without a menu (sub-agents) keep
+   that place empty so the symbols stay in one column. */
+.chat-row{--row-lead:24px;--row-menu:24px;position:relative;display:grid;grid-template-columns:var(--row-lead) minmax(0,1fr) auto;align-items:center;min-width:0}
+.chat-row>.chat-thread{grid-area:1/1/2/-1;min-width:0;gap:6px;padding:4px 8px 4px 0}
+.chat-row:hover>.chat-thread{background:#e9eff6;background:light-dark(#e9eff6,#1f2832)}
+.chat-row>.chat-thread[aria-current="true"]{background:#e3e9f0;background:light-dark(#e3e9f0,#222b36)}
+.chat-row-lead{flex:none;display:grid;place-items:center;align-self:stretch;width:var(--row-lead);margin-right:-2px}
+.chat-row-symbols{flex:none;display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;min-width:var(--row-menu);margin-left:2px;transition:opacity .1s}
+.chat-row-symbols>*{flex:none}
+.chat-row[data-menu]:is(:hover,:focus-within)>.chat-thread .chat-row-symbols{opacity:0}
+.chat-row>.session-menu{grid-area:1/3;justify-self:end;margin-right:4px}
+.chat-row .session-menu>summary{width:var(--row-menu);height:var(--row-menu)}
+@media (hover:none){
+ .chat-row>.chat-thread{padding-right:calc(var(--row-menu) + 10px)}
+ .chat-row[data-menu]:is(:hover,:focus-within)>.chat-thread .chat-row-symbols{opacity:1}
+}
+/* The fold control in the left slot: a chevron pointing right (folded) that turns down (listed). A running main session colours it
+   blue and lets it pulse, like the dot it replaces; failed and stopped ones colour it red and amber. */
+.chat-fold{grid-area:1/1;justify-self:center;z-index:1;display:grid;place-items:center;width:22px;height:22px;margin:0;padding:0;border:0;border-radius:5px;background:none;color:#46596c;color:light-dark(#46596c,#b2bbc5);cursor:pointer}
+.chat-fold:hover{background:#d9e3ee;background:light-dark(#d9e3ee,#2b3745)}
+.chat-fold-chevron{display:block;transition:transform .12s}
+.chat-fold[aria-expanded="true"] .chat-fold-chevron{transform:rotate(90deg)}
+.chat-fold[data-tone="live"]{color:#1266dc;color:light-dark(#1266dc,#82b1f9)}
+.chat-fold[data-tone="live"] .chat-fold-chevron{animation:chat-fold-pulse 1.4s ease-in-out infinite}
+.chat-fold[data-tone="bad"]{color:#c24141;color:light-dark(#c24141,#ff8f8f)}
+.chat-fold[data-tone="warn"]{color:#9a6508;color:light-dark(#9a6508,#e7b14f)}
+@keyframes chat-fold-pulse{50%{opacity:.5}}
+/* "⧉ 2": the sub-agents at work, in the accent colour; muted when none is (a finished one being read). */
+.chat-subagents{display:inline-flex;align-items:center;gap:3px;color:#1d5fbf;color:light-dark(#1d5fbf,#8db7f5);font-size:11.5px;line-height:1;font-variant-numeric:tabular-nums}
+.chat-subagents b{font-weight:600}
+.chat-subagents:not([data-live]){color:#5b6b7b;color:light-dark(#5b6b7b,#a3adb8)}
+.chat-subagents-icon{display:block}
 /* Type symbol: 15px, dark enough to read (>= 4.5:1 on the list's backgrounds); the chat platforms carry a muted brand colour. */
 .chat-kind{flex:none;color:#475569;color:light-dark(#475569,#b5bcc6)}
 .chat-kind[data-kind="discord"]{color:#4752c4;color:light-dark(#4752c4,#a0b0f8)}
@@ -670,17 +697,19 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 .chat-state-dot[data-tone="bad"]{background:#c24141}
 .chat-state-dot[data-tone="warn"]{background:#c58a1a}
 @keyframes chat-dot-pulse{50%{opacity:.35}}
-@media(prefers-reduced-motion:reduce){.chat-state-dot[data-tone="live"]{animation:none}}
+@media(prefers-reduced-motion:reduce){.chat-state-dot[data-tone="live"],.chat-fold[data-tone="live"] .chat-fold-chevron{animation:none}.chat-fold-chevron,.chat-row-symbols{transition:none}}
 .chat-thread:focus-visible,.chat-fold:focus-visible{outline:2px solid #1266dc;outline-offset:-2px}
 [data-color-scheme="dark"] .chat-sidebar{background:#16191d;border-color:#2c3137;color:#e6e9ed}
-[data-color-scheme="dark"] .chat-thread:hover{background:#262a30}
-[data-color-scheme="dark"] .chat-thread[aria-current="true"]{background:#2f343b}
+[data-color-scheme="dark"] .chat-thread:hover,[data-color-scheme="dark"] .chat-row:hover>.chat-thread{background:#262a30}
+[data-color-scheme="dark"] .chat-thread[aria-current="true"],[data-color-scheme="dark"] .chat-row>.chat-thread[aria-current="true"]{background:#2f343b}
+[data-color-scheme="dark"] .chat-fold:hover{background:#343a42}
 [data-color-scheme="dark"] .chat-kind{color:#b4bec9}
 [data-color-scheme="dark"] .chat-kind[data-kind="discord"]{color:#929cff}
 [data-color-scheme="dark"] .chat-kind[data-kind="telegram"]{color:#5fc0ee}
 [data-color-scheme="dark"] .chat-kind[data-kind="slack"]{color:#d28ee0}
-[data-color-scheme="dark"] .chat-fold{border-color:#3f4750;background:#22262b;color:#c9d0d7}
-[data-color-scheme="dark"] .chat-fold:hover{background:#343a42}
 [data-color-scheme="dark"] .chat-sidebar ul.chat-subsessions{border-color:#343a42}
+/* Mobile shell: finger-sized rows, chevron and ⋯. */
 .web-desktop[data-shell="mobile"] .agent-chat .chat-thread{min-height:40px}
-.web-desktop[data-shell="mobile"] .agent-chat .chat-fold{height:32px;padding:0 8px}
+.web-desktop[data-shell="mobile"] .agent-chat .chat-row{--row-lead:34px;--row-menu:32px}
+.web-desktop[data-shell="mobile"] .agent-chat .chat-fold{width:32px;height:32px}
+.web-desktop[data-shell="mobile"] .agent-chat .chat-sidebar ul.chat-subsessions{margin-left:17px}

@@ -4,6 +4,7 @@ import {effortsOf} from '@agent-os/contracts/native-agent';
 import type {z} from 'zod';
 import {HostAssistant} from '../../../packages/runner/src/harness/pi-model-stream.ts';
 import type {NativeModels} from './native-agent.ts';
+import {autoEligible} from './model-allowlist.ts';
 import {pickTierModel,type RouterConnection} from './native-model-router.ts';
 import {LlmRedaction,redactedStream} from './llm-redaction.ts';
 import {safety} from './safety-runtime.ts';
@@ -39,7 +40,7 @@ export async function lightCandidates(host:LightModelHost):Promise<{connectionId
   if(spec&&spec.input.includes('text')&&!out.some(item=>item.connectionId===connection&&item.spec.id===spec.id))out.push({connectionId:connection,spec});
  };
  if(tier)await add(tier.connectionId,tier.model);
- await add(connectionId,undefined,items=>items.filter(item=>item.input.includes('text')&&smallName.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0]);
+ await add(connectionId,undefined,items=>items.filter(item=>item.input.includes('text')&&autoEligible(item)&&smallName.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0]);
  await add(connectionId,config.model);
  return out;
 }

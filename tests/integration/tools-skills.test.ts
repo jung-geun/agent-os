@@ -84,8 +84,8 @@ describe('skills the owner adds',()=>{
 
   // Off: kept but not offered; on again.
   await workshop.setEnabled(f.owner,skill.id,false);
-  expect(workshop.tools({...run(),role:'task'})).toEqual([]);
-  expect(workshop.skills('task')).toEqual([]);
+  expect(workshop.tools({...run(),role:'task'}).map(tool=>tool.name)).toEqual(['skill_read']); // only the shipped agentos-panes skill: every role reads it
+  expect(workshop.skills('task').map(item=>item.name)).toEqual(['agentos-panes']); // shipped for every role; no approved or pending skill
   await workshop.setEnabled(f.owner,skill.id,true);
   expect(workshop.tools(run())).toHaveLength(1);
 
@@ -98,7 +98,7 @@ describe('skills the owner adds',()=>{
   // Delete, then add again: allowed (the owner's explicit add lifts the tombstone). Library versions are immutable and the old
   // resource keeps its name, so the new one is published beside it, as a workshop approval would be.
   await workshop.remove(f.owner,skill.id);
-  expect(workshop.tools({...run(),role:'task'})).toEqual([]);
+  expect(workshop.tools({...run(),role:'task'}).map(tool=>tool.name)).toEqual(['skill_read']); // only the shipped agentos-panes skill: every role reads it
   expect((await workshop.add(f.owner,{name:'deploy-check',description:'다시',body:'1. 고친 절차를 따른다.\n2. 확인한다.'})).skill).toMatchObject({name:'deploy-check',library:{name:'deploy-check-ws2',version:1}});
 
   // Stored and loaded again.

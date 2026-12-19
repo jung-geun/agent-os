@@ -179,16 +179,19 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
   await expect.poll(()=>page.locator('.chat-tool .chat-thread-card').count()).toBe(4);
   expect(await page.locator('.chat-thread-card .chat-thread-prompt').allInnerTexts()).toContain('통합 테스트 결과 분석');
   expect(await page.locator('.chat-tasks-chip').count()).toBe(0);
-  // Sidebar rows: every symbol on one line in its own place (none over another), the sub-agent count readable as a number.
+  // Sidebar rows: every symbol on one line in its own place (none over another), the sub-agent count readable as a number. ⋯ is left
+  // out: it takes the symbols' place on hover/focus by design (agent-chat-sidebar-rows.test.ts checks that swap).
   const clash=await page.locator('.chat-sidebar .chat-row').evaluateAll(rows=>rows.flatMap(row=>{
-   const parts=[...row.querySelectorAll('.chat-thread-title,.chat-thread-pin,.chat-thread-ask,.chat-full-access,.chat-kind,.chat-fold,.session-menu>summary')].map(node=>({name:node.className.toString()||node.tagName,box:node.getBoundingClientRect()}));
+   const parts=[...row.querySelectorAll('.chat-fold,.chat-state-dot,.chat-thread-title,.chat-thread-pin,.chat-subagents,.chat-thread-ask,.chat-full-access,.chat-kind')].map(node=>({name:node.className.toString()||node.tagName,box:node.getBoundingClientRect()}));
    const out:string[]=[];
    for(const [i,a] of parts.entries())for(const b of parts.slice(i+1))if(a.box.width&&b.box.width&&Math.min(a.box.right,b.box.right)-Math.max(a.box.left,b.box.left)>0.5&&Math.min(a.box.bottom,b.box.bottom)-Math.max(a.box.top,b.box.top)>0.5)out.push(a.name+' × '+b.name);
    const middles=parts.map(part=>part.box.top+part.box.height/2);if(Math.max(...middles)-Math.min(...middles)>6)out.push('two lines');
    return out;
   }));
   expect(clash).toEqual([]);
-  expect((await page.locator('.chat-sidebar .chat-fold').first().innerText()).trim()).toBe('1');
+  // "⧉ 1" at the row's right end (the one running sub-agent); the fold control in the left slot is a chevron only.
+  expect((await page.locator('.chat-sidebar .chat-row-symbols .chat-subagents').first().innerText()).trim()).toBe('1');
+  expect(await page.locator('.chat-sidebar .chat-fold').first().innerText()).toBe('');
   // The list's secondary buttons: one height and radius, text that differs from its background (no white-on-white).
   const sideButtons=await page.locator('.chat-sidebar .chat-side-button').evaluateAll(nodes=>nodes.map(node=>{const style=getComputedStyle(node),box=node.getBoundingClientRect();return {text:node.textContent,height:Math.round(box.height),radius:style.borderRadius,color:style.color,background:style.backgroundColor,clipped:node.scrollWidth>node.clientWidth+1};}));
   // The last one is a link to the 설정 app (AgentOS-wide settings left the chat), drawn like the buttons beside it.

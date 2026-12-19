@@ -95,6 +95,7 @@ export const optionalTools:Readonly<Record<string,string>>={
  agentos_status:'AgentOS version, services, update history',
  feeds:'follow RSS/Atom feeds (list, add, check, recent entries)',
  terminal:'long-lived terminals the owner can watch',
+ pane:'agent sessions as panes (herdr-style): list, read, wait for, instruct, stop other agents and conversations',
  screen_overlay:'draw circles, arrows, text bubbles on the screen the owner watches',
  remote_vm:'the owner\'s cloud VMs',
  remote_agent:'agents on the owner\'s SSH servers',

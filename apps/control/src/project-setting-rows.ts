@@ -35,7 +35,13 @@ export const ProjectSettings=z.object({
  enabled:z.boolean().catch(true).default(true),
  maxWorkers:z.number().int().min(1).max(projectLimits.maxWorkers).catch(projectLimits.maxWorkers).default(projectLimits.maxWorkers),
  tier:ProjectTier.catch('heavy').default('heavy'),
- mainTier:z.enum(['default','heavy']).catch('heavy').default('heavy'),
+ /**
+  * Main conversations that follow the default model: 'default' runs them on that model itself (2026-12-20, owner: changing the default
+  * model must reach every conversation that chose none, Discord included), 'heavy' on its provider's heavy model (D2, before). Only an
+  * explicit choice counts as 'heavy' (`mainTierChosen`): a file written before it, whose 'heavy' was merely the old default, reads as 'default'.
+  */
+ mainTier:z.enum(['default','heavy']).catch('default').default('default'),
+ mainTierChosen:z.boolean().catch(false).default(false),
  maxProjectRuns:z.number().int().min(1).max(projectRunsMax).catch(2).default(2),
  discordTaskForum:z.boolean().catch(true).default(true),
  checkMinutes:z.number().int().refine(value=>value===0||value>=projectLimits.checkMinMinutes&&value<=projectLimits.checkMaxMinutes).catch(projectLimits.checkDefaultMinutes).default(projectLimits.checkDefaultMinutes),
@@ -49,12 +55,12 @@ const cached=new WeakMap<object,ProjectSettings>();
 export function cachedProjectSettings(store:object):ProjectSettings{return cached.get(store)??defaultProjectSettings;}
 export async function readProjectSettings(store:Pick<Store,'get'>):Promise<ProjectSettings>{
  let value=defaultProjectSettings;
- try{const text=await store.get(projectSettingsFile);if(text!==undefined)value=ProjectSettings.parse(JSON.parse(text));}catch{value=defaultProjectSettings;}
+ try{const text=await store.get(projectSettingsFile);if(text!==undefined){value=ProjectSettings.parse(JSON.parse(text));if(!value.mainTierChosen)value={...value,mainTier:'default'};}}catch{value=defaultProjectSettings;}
  cached.set(store,value);
  return value;
 }
 export async function writeProjectSettings(store:Store,change:Partial<ProjectSettings>):Promise<ProjectSettings>{
- const next=ProjectSettings.parse({...await readProjectSettings(store),...change});
+ const next=ProjectSettings.parse({...await readProjectSettings(store),...change,...'mainTier' in change?{mainTierChosen:true}:{}});
  await store.set(projectSettingsFile,JSON.stringify(next));
  cached.set(store,next);
  return next;
@@ -90,7 +96,7 @@ export function projectSettingRows(store:Store){
    if(!parsed.success)throw invalid('light, standard, heavy 중 하나여야 합니다.');
    return parsed.data;
   }),
-  row('orchestrator.mainTier','mainTier','프로젝트·오케스트레이터','메인 대화(메인 오케스트레이터)의 모델 등급. heavy: 기본 모델을 따르는 대화는 그 프로바이더의 heavy 모델로 실행합니다. default: 기본 모델 그대로. 대화에서 /model로 고른 모델은 어느 쪽이든 그대로 씁니다. 기본 heavy.','default | heavy',input=>{
+  row('orchestrator.mainTier','mainTier','프로젝트·오케스트레이터','메인 대화의 모델 등급. default(기본): 대화가 따로 고르지 않았으면 기본 모델(agent.defaultModel) 그대로 실행하므로 기본 모델을 바꾸면 Discord 같은 메신저 대화도 바로 따라갑니다. heavy: 기본 모델을 따르는 대화를 그 프로바이더의 heavy 모델(Claude면 Opus)로 실행합니다. 대화에서 /model·입력창 칩으로 고른 모델은 어느 쪽이든 그대로 씁니다. 프로젝트 대화는 orchestrator.tier를 따릅니다.','default | heavy',input=>{
    const parsed=z.enum(['default','heavy']).safeParse(typeof input==='string'?input.trim().toLowerCase():input);
    if(!parsed.success)throw invalid('default 또는 heavy여야 합니다.');
    return parsed.data;

@@ -19,7 +19,7 @@ import type {DoctorReport} from '../../scripts/agentos-cli/doctor.ts';
 
 describe('agentos: argument parsing',()=>{
  it('parses every subcommand and its options',()=>{
-  expect(parseCli([],true).command).toEqual({kind:'tui',screen:'home'});
+  expect(parseCli([],true).command).toEqual({kind:'tui',screen:'chat'});
   expect(parseCli([],false).command).toEqual({kind:'help'});
   expect(parseCli(['doctor','--fix','--json']).command).toEqual({kind:'doctor',fix:true,json:true});
   expect(parseCli(['doctor']).command).toEqual({kind:'doctor',fix:false,json:false});

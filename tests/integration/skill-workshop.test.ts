@@ -106,9 +106,9 @@ describe('skill workshop over real runs of the native agent',()=>{
   expect(sent).toContain('list_dir');expect(sent).toContain('릴리스 점검해줘 2');
   // Pending: the agent sees nothing of it. A task run sees no skills at all; a main run sees only the built-in AgentOS skills.
   const taskRun=():NativeRunContext=>({...run(),role:'task'});
-  expect(workshop.tools(taskRun())).toEqual([]);
-  expect(workshop.skills('task')).toEqual([]);
-  expect(service.runTools(taskRun()).map(tool=>tool.name)).not.toContain('skill_read');
+  expect(workshop.tools(taskRun()).map(tool=>tool.name)).toEqual(['skill_read']); // only the shipped agentos-panes skill: every role reads it
+  expect(workshop.skills('task').map(item=>item.name)).toEqual(['agentos-panes']); // shipped for every role; no approved or pending skill
+  expect(service.runTools(taskRun()).map(tool=>tool.name)).toContain('skill_read'); // the shipped agentos-panes skill
   // No list in the prompt any more (tool_search finds them): the guide line is empty, the index has the built-in skills.
   expect(workshop.guide('main')).toBe('');
   expect(workshop.skills('main').map(item=>item.name)).toContain('adversarial-review');
@@ -145,7 +145,7 @@ describe('skill workshop over real runs of the native agent',()=>{
 
   // Revert: pending again, hidden again (the Library version stays, immutable).
   expect(await workshop.revert(f.owner,draft.id)).toMatchObject({state:'pending',previousState:'approved'});
-  expect(workshop.tools({...run(),role:'task'})).toEqual([]);
+  expect(workshop.tools({...run(),role:'task'}).map(tool=>tool.name)).toEqual(['skill_read']); // only the shipped agentos-panes skill: every role reads it
   expect(JSON.stringify(workshop.skills('main'))).not.toContain('Owner-approved');
   expect(await workshop.reject(f.owner,draft.id)).toMatchObject({state:'rejected'});
   await expect(workshop.reject(f.owner,draft.id)).rejects.toMatchObject({status:409});

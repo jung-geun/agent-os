@@ -9,6 +9,7 @@ import {collectorStatus,prometheusInstant,prometheusRange} from './task-manager-
 import {taskEvents,taskLaunches,taskNetwork,taskProcessDetail,taskProcessList,taskResources} from './task-manager-ui-fixtures.ts';
 import {planDetail as remoteAgentPlan,remoteAgentsFixture} from './remote-agents-ui-fixtures.ts';
 import {activityStatus,activitySummary} from './activity-ui-fixtures.ts';
+import {fakeFsAnswer} from './disk-explorer-ui-fixtures.ts';
 import {projectDetail,projectList,projectTodoClosed,projectTodoDetail,projectTodoList,sessionTodoBoard} from './projects-ui-fixtures.ts';
 import {automationList,historyOf as automationHistoryOf} from './automation-ui-fixtures.ts';
 import {fakeVanishingVaultFolder,fakeVaultFolder,vaultGraph,vaultGraphUploadAnswer} from './agent-vault-ui-fixtures.ts';
@@ -483,6 +484,8 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/native-agent$/,()=>nativeStatus],
  [/^\/api\/native-agent\/stats$/,query=>usageStatsFixture(query)],
  [/^\/api\/activity\/status$/,()=>activityStatus],
+ // 파일 탐색기 · 디스크 탐색기 (disk-explorer-ui-fixtures.ts): a fake home, a scan still counting, big files, a protected folder.
+ [/^\/api\/fs\//,(query,method,pathname)=>pathname==='/api/fs/raw'?null:fakeFsAnswer(method,pathname??'',query,{})],
  [/^\/api\/projects$/,()=>projectList],
  // Project TODOs (project-todos.tsx): the board (open or finished items), one item's history, a chat conversation's board.
  [/^\/api\/projects\/session\/[^/]+\/todos$/,()=>sessionTodoBoard],
@@ -597,6 +600,11 @@ const openStatusItem=(item:string)=>async(page:Page)=>{
  // while a popover is open switches to it (menubar.tsx), so the popover measured would no longer be this item's.
  const size=page.viewportSize();await page.mouse.move(1,(size?.height??800)-2);
  await page.waitForTimeout(700);
+};
+/** 디스크 탐색기 · 파일 탐색기: the audit answers GETs only, so the scan start (POST /api/fs/scan) is answered here, then counted again. */
+const fsScanStart=async(page:Page,button='다시 계산')=>{
+ await page.route(url=>url.pathname==='/api/fs/scan',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({id:'scan-fake',path:'/Users/owner',reused:true})}));
+ await page.getByRole('button',{name:button}).first().click({timeout:5000});await page.waitForTimeout(800);
 };
 const controlPanelPages=['agent','upgrades','messengers','plugins','update','model-connections','execution','environment','vault','mcp','account','host-tools','remote-access','web-search','metrics','api-tokens','webhooks','feeds','remote-vm','dev-hosts','login-security','agentos-settings','tool-permissions','hooks'];
 /** A view of an old store inside Agent Vault's 이전 저장소: its own tabs, never the vault browser's tabs of the same name. */
@@ -806,6 +814,13 @@ export const auditWindows:AuditWindow[]=[
  {id:'projects-todo',path:'/projects',prepare:async page=>{await page.getByText('프로젝트 TODO',{exact:true}).first().click({timeout:5000});await page.locator('.project-todo').first().waitFor({timeout:5000});await page.getByRole('button',{name:'기록'}).first().click({timeout:5000});await page.waitForTimeout(700);}},
  {id:'projects-todo-closed',path:'/projects',prepare:async page=>{await page.getByText('프로젝트 TODO',{exact:true}).first().click({timeout:5000});await page.getByRole('button',{name:/^끝난 일/}).click({timeout:5000});await page.waitForTimeout(700);}},
  {id:'projects-detail',path:'/projects',prepare:async page=>{await page.getByRole('button',{name:'비용·점검'}).first().click({timeout:5000});await page.waitForTimeout(700);}},
+ {id:'file-explorer',path:'/files'},
+ {id:'file-explorer-preview',path:'/files',prepare:async page=>{await page.getByRole('row',{name:/notes\.md/}).click({timeout:5000});await page.waitForTimeout(600);}},
+ {id:'disk-explorer',path:'/disk',prepare:fsScanStart},
+ {id:'disk-explorer-big',path:'/disk',prepare:async page=>{await fsScanStart(page);await page.getByRole('tab',{name:'큰 파일'}).click({timeout:5000});await page.waitForTimeout(500);}},
+ {id:'disk-explorer-menu',path:'/disk',prepare:async page=>{await fsScanStart(page);await page.getByRole('button',{name:'Downloads 메뉴'}).click({timeout:5000});await page.waitForTimeout(400);}},
+ {id:'disk-explorer-trash',path:'/disk',prepare:async page=>{await fsScanStart(page);await page.getByRole('button',{name:'Downloads 메뉴'}).click({timeout:5000});await page.getByRole('menuitem',{name:'휴지통으로 이동…'}).click({timeout:5000});await page.waitForTimeout(400);}},
+ {id:'file-explorer-sizes',path:'/files',prepare:async page=>{await fsScanStart(page,'폴더 크기 계산');}},
  {id:'activity',path:'/activity'},{id:'activity-week',path:'/activity?tab=week'},{id:'activity-focus',path:'/activity?tab=focus'},{id:'activity-settings',path:'/activity?tab=settings'},
  {id:'usage-stats-tokens',path:'/stats',prepare:async page=>{await page.getByRole('group',{name:'차트 기준'}).getByRole('button',{name:'토큰'}).click({timeout:5000});await page.waitForTimeout(300);}},
  ...(['모델','프로바이더','비용','요청','오류'] as const).map((section,index)=>({id:'usage-stats-'+['models','providers','costs','requests','errors'][index],path:'/stats',prepare:async(page:Page)=>{await page.getByRole('navigation',{name:'통계 구역'}).getByRole('button',{name:new RegExp('^'+section)}).click({timeout:5000});await page.waitForTimeout(300);}})),

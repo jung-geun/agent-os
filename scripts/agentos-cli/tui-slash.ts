@@ -1,0 +1,96 @@
+import {readdirSync,type Dirent} from 'node:fs';
+import {join} from 'node:path';
+import {nativeCommands} from '@agent-os/contracts/native-agent';
+import type {Editor} from './tui-input.ts';
+
+/*
+ * The agent TUI's completion (docs/tui.md), as Claude Code's and omp's composers do it: `/` at the start of the input lists the slash
+ * commands (the TUI's own first, then Control's chat commands from contracts nativeCommands, so a new server command appears here by
+ * itself), `@` before a word lists files and folders of the agent's work folder. Pure functions: the folder reader is injectable.
+ */
+
+export interface SlashCommand {name:string;args:string;description:string;
+ /** Handled by the TUI itself; the others go to Control as a message (side commands are answered beside the conversation). */
+ local:boolean}
+
+/** The TUI's own commands. `/new`, `/resume`, `/sessions` and `/help` replace Control's channel versions in the terminal. */
+export const tuiCommands:readonly SlashCommand[]=[
+ {name:'new',args:'[제목]',description:'새 대화를 엽니다 (웹 콘솔에도 같은 대화가 보입니다)',local:true},
+ {name:'resume',args:'[세션 id|메모]',description:'대화 목록에서 골라 엽니다 · 멈춘 작업은 이어서 진행 · 메모를 주면 그 메모로 이어서',local:true},
+ {name:'sessions',args:'',description:'대화 목록 (Ctrl+R)',local:true},
+ {name:'stop',args:'',description:'진행 중인 작업을 멈춥니다 (Esc)',local:true},
+ {name:'status',args:'',description:'Control·모델·메신저·업데이트 상태',local:true},
+ {name:'setup',args:'',description:'설정 마법사: AI 프로바이더·기본 모델·작업 폴더·메신저·웹 콘솔 주소',local:true},
+ {name:'doctor',args:'',description:'점검 화면 (Esc로 돌아옴)',local:true},
+ {name:'settings',args:'',description:'AgentOS 설정 화면 (Esc로 돌아옴)',local:true},
+ {name:'logs',args:'',description:'로그 화면 (Esc로 돌아옴)',local:true},
+ {name:'home',args:'',description:'관리 홈 화면 (Esc로 돌아옴)',local:true},
+ {name:'thinking',args:'',description:'생각 보기 켜기/끄기 (Ctrl+T)',local:true},
+ {name:'expand',args:'',description:'도구 호출 펼치기/접기 (Ctrl+O)',local:true},
+ {name:'web',args:'',description:'웹 콘솔 주소',local:true},
+ {name:'help',args:'',description:'단축키와 명령 목록 (?)',local:true},
+ {name:'exit',args:'',description:'TUI를 끝냅니다 (Ctrl+C 두 번 · Ctrl+D)',local:true},
+ {name:'quit',args:'',description:'TUI를 끝냅니다',local:true},
+];
+
+/** Every command the input offers: the TUI's, then Control's (those the TUI does not replace). */
+export const slashCatalog:readonly SlashCommand[]=[
+ ...tuiCommands,
+ ...nativeCommands.filter(command=>!tuiCommands.some(own=>own.name===command.name)).map(command=>({name:command.name,args:command.args,description:command.description,local:false})),
+];
+
+/** The commands for what is typed: only while the input is one `/word` (no space yet). Prefix matches first, then the rest containing it. */
+export function slashMatches(text:string,catalog:readonly SlashCommand[]=slashCatalog,limit=8):SlashCommand[]{
+ const match=/^\/([a-z]*)$/i.exec(text);
+ if(!match)return [];
+ const typed=match[1]!.toLowerCase();
+ const starts=catalog.filter(command=>command.name.startsWith(typed));
+ const contains=typed?catalog.filter(command=>!command.name.startsWith(typed)&&command.name.includes(typed)):[];
+ const found=[...starts,...contains];
+ // A command typed out in full is still listed (Enter runs it), but nothing else when it is the only one starting so.
+ return found.slice(0,limit);
+}
+/** The input after choosing `command`: `/name ` when it takes arguments, else `/name`. */
+export function applySlash(command:SlashCommand):Editor{
+ const text='/'+command.name+(command.args?' ':'');
+ return {text,cursor:text.length};
+}
+/** The local command a submitted line names, with its argument text, or null. */
+export function localCommand(text:string):{name:string;args:string}|null{
+ const match=/^\/([a-z]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+ if(!match||!tuiCommands.some(command=>command.name===match[1]))return null;
+ return {name:match[1]!,args:(match[2]??'').trim()};
+}
+
+/** The `@word` just before the cursor, if any: where it starts (the @) and what follows it. */
+export function atToken(editor:Editor):{start:number;query:string}|null{
+ const before=editor.text.slice(0,editor.cursor);
+ const match=/(^|\s)@([^\s@]*)$/.exec(before);
+ if(!match)return null;
+ return {start:before.length-match[2]!.length-1,query:match[2]!};
+}
+export type ReadDir=(path:string)=>{name:string;directory:boolean}[];
+const readDir:ReadDir=path=>(readdirSync(path,{withFileTypes:true}) as Dirent[]).map(entry=>({name:entry.name,directory:entry.isDirectory()}));
+const skipped=new Set(['node_modules','.git','dist','.build','target','.next','.cache']);
+
+/**
+ * Files and folders under `root` matching `query` (a relative path: the folder part is listed, the last part filters by prefix, then
+ * by substring). Folders end with `/` and come first; dot files only when the last part starts with a dot; at most `limit`.
+ */
+export function pathMatches(root:string,query:string,read:ReadDir=readDir,limit=8):string[]{
+ if(query.startsWith('/')||query.split('/').includes('..'))return [];
+ const slash=query.lastIndexOf('/'),folder=slash>=0?query.slice(0,slash+1):'',part=(slash>=0?query.slice(slash+1):query).toLowerCase();
+ let entries:{name:string;directory:boolean}[];
+ try{entries=read(join(root,folder));}catch{return [];}
+ const visible=entries.filter(entry=>(part.startsWith('.')||!entry.name.startsWith('.'))&&!skipped.has(entry.name));
+ const lower=(entry:{name:string})=>entry.name.toLowerCase();
+ const ranked=[...visible.filter(entry=>lower(entry).startsWith(part)),...part?visible.filter(entry=>!lower(entry).startsWith(part)&&lower(entry).includes(part)):[]];
+ const sorted=ranked.sort((a,b)=>Number(b.directory)-Number(a.directory)||0);
+ return sorted.slice(0,limit).map(entry=>folder+entry.name+(entry.directory?'/':''));
+}
+/** The input with the `@word` at the cursor replaced by `@path` (a space after a file, none after a folder so it can go deeper). */
+export function applyPath(editor:Editor,token:{start:number;query:string},path:string):Editor{
+ const end=token.start+1+token.query.length,insert='@'+path+(path.endsWith('/')?'':' ');
+ const text=editor.text.slice(0,token.start)+insert+editor.text.slice(end);
+ return {text,cursor:token.start+insert.length};
+}

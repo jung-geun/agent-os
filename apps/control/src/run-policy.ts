@@ -61,7 +61,7 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  read_file:'read',list_dir:'read',read_pdf:'read',read_document:'read',web_search:'read',web_fetch:'read',
  memory_search:'read',session_search:'read',vault_read:'read',skill_read:'read',chat_history:'read',activity:'read',
  todo_write:'read',ask_user:'read',ask_wait:'read',exit_plan_mode:'read',context_compact:'read',jobs:'read',tool_search:'read',enable_tools:'read',mcp_tool_search:'read',screen_overlay:'read',
- list_agents:'read',wait_agent:'read',automation_list:'read',agentos_status:'read',dev_hosts:'read',
+ list_agents:'read',wait_agent:'read',pane:'write',automation_list:'read',agentos_status:'read',dev_hosts:'read',
  memory_remember:'write-own',rename_conversation:'write-own',project:'write-own',project_report:'write-own',project_todo:'write-own',
  write_file:'write',edit_file:'write',spawn_agent:'write',resume_agent:'write',cancel_agent:'write',worktree:'write',dev_sync:'write',
  exec:'exec',terminal:'exec',
@@ -75,7 +75,7 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
 const ownerTools=new Set(['sessions_list','sessions_history','sessions_send','theme','secrets','message','dev_hosts','dev_sync']);
 /** Paid provider calls: not for members and guests. */
 const paidTools=new Set(['tts','image_generate']);
-const subAgentTools=new Set(['spawn_agent','resume_agent','cancel_agent','wait_agent','list_agents','worktree']);
+const subAgentTools=new Set(['spawn_agent','resume_agent','cancel_agent','wait_agent','list_agents','worktree','pane']);
 const memoryTools=new Set(['memory_search','session_search','chat_history','vault_read','memory_remember']);
 const memoryWriteTools=new Set(['memory_remember']);
 

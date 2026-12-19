@@ -132,6 +132,8 @@ describe('projects (task orchestrators)',()=>{
  it('hands work to a project: a message into its conversation that starts a heavy run, for the same requester, and reports back',async()=>{
   const project=await create('결제 모듈 개편',{slug:'payments'});
   const main=await console0();
+  // The owner chose heavy main conversations (orchestrator.mainTier); without that choice the default model runs them (below).
+  await writeProjectSettings(f.store,{mainTier:'heavy'});
   let mainPrompt='',projectPrompt='',projectTools:string[]=[];
   handler=request=>{
    if(isProjectRun(request)){
@@ -145,7 +147,7 @@ describe('projects (task orchestrators)',()=>{
   };
   const run=await service.submit(main,{message:'payments project에 환불 작업 맡겨줘',idempotencyKey:'k-assign'});
   expect((await finish(run.runId)).state).toBe('succeeded');
-  // The main conversation runs heavy (D2) and names the projects in one line.
+  // The main conversation runs heavy (D2, chosen) and names the projects in one line.
   expect((await f.db.sql`SELECT model FROM native_runs WHERE id=${run.runId}`)[0]!.model).toBe(opus.id);
   expect(mainPrompt).toMatch(/Projects: payments\(active\) — hand their work to them with project assign\./);
   const [assignment]=await f.db.sql`SELECT * FROM project_assignments WHERE project_id=${project.id}`;
@@ -185,6 +187,51 @@ describe('projects (task orchestrators)',()=>{
   const plain=await service.submit(main,{message:'안녕',idempotencyKey:'k-plain'});
   await finish(plain.runId);
   expect((await f.db.sql`SELECT model FROM native_runs WHERE id=${plain.runId}`)[0]!.model).toBe(sonnet.id);
+ },60000);
+
+ it('main conversations follow the default model unless the owner chose heavy (mainTier default, 2026-12-20: Discord did not follow a changed default)',async()=>{
+  // No explicit choice: the default model itself, and the chosen-marker keeps an old file's "heavy" from counting.
+  expect((await readProjectSettings(f.store)).mainTier).toBe('default');
+  await f.store.set('projects-settings.json',JSON.stringify({mainTier:'heavy'}));
+  expect((await readProjectSettings(f.store)).mainTier).toBe('default');
+  handler=()=>({text:'ok'});
+  const first=await service.submit(await console0(),{message:'안녕',idempotencyKey:'k-follow-1'});
+  await finish(first.runId);
+  expect((await f.db.sql`SELECT model FROM native_runs WHERE id=${first.runId}`)[0]!.model).toBe(sonnet.id);
+  // The owner changes the default model: the next run of a conversation that chose none follows it at once.
+  await service.updateConfig({enabled:true,connectionId,model:haiku.id,restrictToWorkspace:false});
+  const second=await service.submit(await console0(),{message:'다시',idempotencyKey:'k-follow-2'});
+  await finish(second.runId);
+  expect((await f.db.sql`SELECT model FROM native_runs WHERE id=${second.runId}`)[0]!.model).toBe(haiku.id);
+  // Chosen heavy counts: the provider's heavy model, and /model says why.
+  await writeProjectSettings(f.store,{mainTier:'heavy'});
+  expect((await readProjectSettings(f.store)).mainTier).toBe('heavy');
+ },60000);
+
+ it('a Discord conversation follows a changed default model; its own choice stays, and /model says which it is',async()=>{
+  const send=async(ref:string,message:string,key:string)=>{const accepted=await service.submitExternal({channel:'discord',externalRef:ref,title:'t',message,idempotencyKey:key});await finish(accepted.runId);return accepted.runId;};
+  const modelOf=async(runId:string)=>String((await f.db.sql`SELECT model FROM native_runs WHERE id=${runId}`)[0]!.model);
+  const view=async(ref:string)=>(await service.side({channel:'discord',externalRef:ref,message:'/model'}))!.text;
+  const config={enabled:true,connectionId,restrictToWorkspace:false};
+  expect(await modelOf(await send('chan-a','안녕','d-a1'))).toBe(sonnet.id);
+  expect(await view('chan-a')).toMatch(/이 대화의 모델: .*Sonnet.*기본 모델을 따름/);
+  // The owner changes the default model: the next message of a conversation that chose none runs on it, and the status line says so.
+  await service.updateConfig({...config,model:haiku.id});
+  const next=await send('chan-a','다시','d-a2');
+  expect(await modelOf(next)).toBe(haiku.id);
+  expect(await view('chan-a')).toMatch(/이 대화의 모델: .*Haiku.*기본 모델을 따름/);
+  const [started]=await f.db.sql`SELECT payload FROM native_events WHERE run_id=${next} AND type='run.started'`;
+  expect((started!.payload as {model:string}).model).toBe(haiku.id);
+  // A conversation that chose its own model (/model) keeps it when the default changes again, and says "이 대화만 … (기본 …)".
+  await send('chan-b','/model claude-opus-4-5','d-b1');
+  await service.updateConfig({...config,model:sonnet.id});
+  expect(await modelOf(await send('chan-b','질문','d-b2'))).toBe(opus.id);
+  expect(await view('chan-b')).toMatch(/이 대화의 모델: .*Opus.*이 대화만 \(기본 .*Sonnet.*\)/);
+  expect(await modelOf(await send('chan-a','또','d-a3'))).toBe(sonnet.id);
+  // Only an explicit orchestrator.mainTier "heavy" puts a conversation that chose none on the heavy model, and /model names the tier.
+  await writeProjectSettings(f.store,{mainTier:'heavy'});
+  expect(await modelOf(await send('chan-c','안녕','d-c1'))).toBe(opus.id);
+  expect(await view('chan-c')).toMatch(/이 대화의 모델: .*Opus.*메인 대화 등급 heavy \(기본 .*Sonnet/);
  },60000);
 
  it('runs one orchestrator run per project at a time: a lower role waits, the same role steers in',async()=>{
