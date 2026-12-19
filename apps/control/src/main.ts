@@ -186,6 +186,15 @@ export async function createControl(config:AppConfig,options:{webRoot?:string}={
  app.addHook('onRequest',async request=>{if(effectors.blocks(request.method,request.url))throw new AppError('service_unavailable',effectorsPreparingMessage,503,true);});
  await app.register(websocket,{options:{maxPayload:2*1024*1024}});
  const webDir=options.webRoot??fileURLToPath(new URL('../../web/dist/',import.meta.url));
+ // The web build served (its entry script, read once from index.html) goes with every API answer, so a page left open across an update
+ // notices it runs an older build and reloads (apps/web/src/web-version.ts). The page itself is never cached, so a reload brings the new build.
+ let webEntry:Promise<string|null>|undefined;
+ const servedWebEntry=()=>webEntry??=readFile(join(webDir,'index.html'),'utf8').then(text=>/assets\/index-[A-Za-z0-9_-]+\.js/.exec(text)?.[0]??null,()=>null);
+ app.addHook('onSend',async(request,reply,payload)=>{
+  if(request.url.startsWith('/api/')){const entry=await servedWebEntry();if(entry)reply.header('x-agentos-web',entry);}
+  else if(String(reply.getHeader('content-type')??'').startsWith('text/html'))reply.header('cache-control','no-cache');
+  return payload;
+ });
  const agentPrincipals=new AgentPrincipalService(db,config.origin);agentPrincipals.install(app,{webRoot:webDir});
  const ownerAuth=await createAuth(config,db),auth=agentPrincipals.wrapAuth(ownerAuth);
 const hostPrivate=new PrivateStore(config.privateDir);
