@@ -70,7 +70,7 @@ export function handedOffText(job:Pick<BackgroundJob,'id'|'label'|'startedAt'>):
  * agent's own state (todo_write, ask_user, spawn_agent, which is already in the background), settings, upgrades, worktrees and MCP
  * tools (unknown side effects).
  */
-export const backgroundTools:ReadonlySet<string>=new Set(['exec','web_search','web_fetch','browser','session_search','memory_search','read_pdf','read_document']);
+export const backgroundTools:ReadonlySet<string>=new Set(['exec','dev_sync','web_search','web_fetch','browser','session_search','memory_search','read_pdf','read_document']);
 
 const shortId=(prefix:string)=>prefix+randomBytes(3).toString('hex');
 const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;

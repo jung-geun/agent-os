@@ -3,8 +3,8 @@ import {AppError} from '@agent-os/contracts';
 import {NativeTier,type NativeEffort} from '@agent-os/contracts/native-agent';
 import {compareModels,groupProviders,providerKey,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {accountTier,type AccountOptions,type AccountTier} from './native-account-balancer.ts';
-import {rankTierModels} from './model-tiers.ts';
-import {findModel,needsPayment,tierOf,type Choice,type RouterConnection} from './native-model-router.ts';
+import {latestGeneration,rankTierModels} from './model-tiers.ts';
+import {findModel,needsPayment,tierOf,tierOrder,type Choice,type RouterConnection} from './native-model-router.ts';
 
 /*
  * Which model a child agent (spawn_agent) runs on, across every signed-in provider (2026-12-18, owner request: "gpt·gemini 계열도
@@ -14,8 +14,11 @@ import {findModel,needsPayment,tierOf,type Choice,type RouterConnection} from '.
  * models the table does not list):
  *   light    Claude Haiku · OpenAI Luna/mini/nano · Gemini Flash-Lite · Muse Ember
  *   standard Claude Sonnet · OpenAI Sol/Terra · Gemini Hydrogen/Flash · Muse Spark
- *   heavy    Claude Opus/Fable · OpenAI Astra · Gemini Carbon/Neon/Pro · Muse Wonder
- * Each connected provider offers its best model of the tier (the table's pick order); a spawn picks one of them.
+ *   heavy    Claude Opus · Gemini Carbon/Neon/Pro · Muse Wonder (OpenAI has none: its frontier model stands in)
+ *   frontier Claude Fable/Mythos · OpenAI Astra (Gemini has none)
+ * Each connected provider offers its best model of the tier (the table's pick order, the newest generation of a family unless an
+ * older one is meaningfully cheaper: model-tiers `latestGeneration`); a provider without a model of the tier offers its model of
+ * the nearest tier above. A spawn picks one of them.
  *
  * Subscriptions first, API keys as the fallback (2026-12-18, owner request: "모델을 자동으로 선택할 때에는 구독 계정들만 먼저 LB로
  * 거치고 api들은 fallback으로만 동작하게 해"). The candidates come in two layers, across providers:
@@ -48,6 +51,7 @@ export const SubagentModels=z.object({
  light:z.array(entry).max(12).optional(),
  standard:z.array(entry).max(12).optional(),
  heavy:z.array(entry).max(12).optional(),
+ frontier:z.array(entry).max(12).optional(),
  exclude:z.array(entry).max(24).default([]),
 }).strict();
 export type SubagentModels=z.infer<typeof SubagentModels>;
@@ -66,7 +70,7 @@ const providerWords:Record<string,readonly string[]>={
  gemini:['google','google-gemini-cli','google-vertex'],google:['google','google-gemini-cli','google-vertex'],
  meta:['meta'],muse:['meta'],grok:['xai'],xai:['xai'],
 };
-const tierWords:Record<string,NativeTier>={light:'light',small:'light',standard:'standard',medium:'standard',heavy:'heavy',large:'heavy'};
+const tierWords:Record<string,NativeTier>={light:'light',small:'light',standard:'standard',medium:'standard',heavy:'heavy',large:'heavy',frontier:'frontier',top:'frontier'};
 const escape=(text:string)=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 /** "flash" matches gemini-3.8-flash but not gemini-3.5-flash-lite; "mini" never matches inside "gemini". */
 function familyPattern(family:string):RegExp{
@@ -106,10 +110,16 @@ export function sameFamily(groups:readonly Group[],asked:readonly Candidate[],pr
  }
  return out.sort((a,b)=>compareModels({id:a.model,name:a.name},{id:b.model,name:b.name}));
 }
-/** The best model of `tier` a provider offers (the tier table's pick order), or null. */
+/**
+ * The best model of `tier` a provider offers (the tier table's pick order, older generations of a family it offers newer left out),
+ * else its best of the nearest tier above (OpenAI has no heavy model: Astra stands in), or null.
+ */
 function tierModel(group:Group,tier:NativeTier,prefer:string|undefined,billing:Billing):Candidate|null{
- const model=rankTierModels(group.models.filter(item=>tierOf(item)===tier))[0];
- return model?candidate(group,model,prefer,billing):null;
+ for(const level of tierOrder.slice(tierOrder.indexOf(tier))){
+  const model=rankTierModels(latestGeneration(group.models.filter(item=>tierOf(item)===level)))[0];
+  if(model)return candidate(group,model,prefer,billing);
+ }
+ return null;
 }
 
 /**
@@ -341,15 +351,15 @@ function parseSetting(input:unknown):SubagentModels{
  }
  if(raw===null)return defaultSubagentModels;
  const parsed=SubagentModels.safeParse(raw);
- if(!parsed.success)throw invalid('형식: {"mode":"spread|ordered|parent","api":"fallback|mix|never","light":["claude:haiku","openai:luna","gemini:flash-lite"],"standard":[…],"heavy":[…],"exclude":["google","gpt-5.4-nano"]} — '+parsed.error.issues.map(issue=>issue.path.join('.')+': '+issue.message).join('; '));
+ if(!parsed.success)throw invalid('형식: {"mode":"spread|ordered|parent","api":"fallback|mix|never","light":["claude:haiku","openai:luna","gemini:flash-lite"],"standard":[…],"heavy":[…],"frontier":[…],"exclude":["google","gpt-5.4-nano"]} — '+parsed.error.issues.map(issue=>issue.path.join('.')+': '+issue.message).join('; '));
  return parsed.data;
 }
-const isDefault=(value:SubagentModels)=>value.mode==='spread'&&value.api==='fallback'&&!value.light&&!value.standard&&!value.heavy&&!value.exclude.length;
+const isDefault=(value:SubagentModels)=>value.mode==='spread'&&value.api==='fallback'&&!value.light&&!value.standard&&!value.heavy&&!value.frontier&&!value.exclude.length;
 export function subagentModelSettingRows(store:Store){
  return [{
   key:'agent.subagentModels',group:'에이전트',
-  description:'하위 에이전트(spawn_agent)의 모델 선택. auto(기본): 구독(OAuth) 계정이 있는 프로바이더(Claude·OpenAI/Codex·Gemini 등)에서 등급별 모델(등급표 docs/model-tiers.md — light: Haiku·Luna·Flash-Lite, standard: Sonnet·Sol·Terra·Hydrogen, heavy: Opus·Astra·Carbon·Neon)을 후보로 두고, 지금 일하는 하위 에이전트가 적은 프로바이더부터 번갈아 고릅니다(구독끼리 분산). API 키 연결은 대체로만: 구독 후보가 없거나 모두 한도 소진·대기·오류 격리일 때만 쓰고, 응답에 "API 대체"와 이유를 적습니다. api: "fallback"(기본) | "mix"(API도 일반 후보, 구독 다음 순서) | "never"(하위 에이전트에 API 키를 쓰지 않음). ordered: 후보 순서대로 첫 번째(쓸 수 있는 것). parent: 메인 에이전트와 같은 프로바이더만(이전 동작). 등급별 후보·순서(light/standard/heavy 배열, "provider:family" 또는 모델 id)와 제외(exclude: 프로바이더·모델·계열)를 JSON으로 정할 수 있습니다. 메인 에이전트가 model을 직접 지정하면 그 모델을 내는 구독 연결을 먼저, 없으면 API 키를 씁니다(제외한 것은 빼고). 다음 spawn부터 적용.',
-  values:'"auto" | "ordered" | "parent" | {"mode":"spread|ordered|parent","api":"fallback|mix|never","light":["claude:haiku","openai:luna","gemini:flash-lite"],"standard":[…],"heavy":[…],"exclude":["google","gpt-5.4-nano"]}',
+  description:'하위 에이전트(spawn_agent)의 모델 선택. auto(기본): 구독(OAuth) 계정이 있는 프로바이더(Claude·OpenAI/Codex·Gemini 등)에서 등급별 모델(등급표 docs/model-tiers.md — light: Haiku·Luna·Flash-Lite, standard: Sonnet·Sol·Terra·Hydrogen, heavy: Opus·Carbon·Neon, frontier: Fable·Astra; 같은 계열은 최신 세대만)을 후보로 두고, 지금 일하는 하위 에이전트가 적은 프로바이더부터 번갈아 고릅니다(구독끼리 분산). API 키 연결은 대체로만: 구독 후보가 없거나 모두 한도 소진·대기·오류 격리일 때만 쓰고, 응답에 "API 대체"와 이유를 적습니다. api: "fallback"(기본) | "mix"(API도 일반 후보, 구독 다음 순서) | "never"(하위 에이전트에 API 키를 쓰지 않음). ordered: 후보 순서대로 첫 번째(쓸 수 있는 것). parent: 메인 에이전트와 같은 프로바이더만(이전 동작). 등급별 후보·순서(light/standard/heavy/frontier 배열, "provider:family" 또는 모델 id)와 제외(exclude: 프로바이더·모델·계열)를 JSON으로 정할 수 있습니다. 메인 에이전트가 model을 직접 지정하면 그 모델을 내는 구독 연결을 먼저, 없으면 API 키를 씁니다(제외한 것은 빼고). 다음 spawn부터 적용.',
+  values:'"auto" | "ordered" | "parent" | {"mode":"spread|ordered|parent","api":"fallback|mix|never","light":["claude:haiku","openai:luna","gemini:flash-lite"],"standard":[…],"heavy":[…],"frontier":[…],"exclude":["google","gpt-5.4-nano"]}',
   who:'manager' as const,
   read:async()=>{const value=await readSubagentModels(store);return isDefault(value)?'auto':value;},
   parse:(input:unknown)=>parseSetting(input),

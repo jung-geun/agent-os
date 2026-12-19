@@ -91,7 +91,7 @@ export function modeCall(mode:PermissionMode,tool:string,args:unknown,context:{r
  const readOnlyAction=action!==undefined&&readOnlyActions[tool]?.has(action)===true;
  const inWorkspace=tool==='write_file'||tool==='edit_file'?pathInWorkspace(context.root,input.path)===true:tool==='apply_patch'?true:undefined;
  const decision=modeDecision(mode,{tool:externalChild?'spawn_agent:cli':tool,risk,inWorkspace,readOnlyAction});
- const summary=tool==='browser'&&action==='batch'?browserCallSummary(input):tool==='exec'?short(input.command):tool==='write_file'||tool==='edit_file'?short(input.path)+(inWorkspace?'':' (작업 폴더 밖)'):tool==='terminal'?short(input.input??input.command??action):tool==='apply_patch'?short((typeof input.input==='string'?input.input:'').split('\n').filter(line=>/^\*\*\* (Add|Update|Delete) File: |^\+\+\+ /.test(line)).map(line=>line.replace(/^\*\*\* |^\+\+\+ /,'')).join(', ')):externalChild?short(input.engine)+' CLI 하위 에이전트':action?tool+' '+action:tool;
+ const summary=tool==='browser'&&action==='batch'?browserCallSummary(input):tool==='exec'?(typeof input.host==='string'&&input.host!=='local'?'['+input.host+'] ':'')+short(input.command):tool==='write_file'||tool==='edit_file'?short(input.path)+(inWorkspace?'':' (작업 폴더 밖)'):tool==='terminal'?short(input.input??input.command??action):tool==='apply_patch'?short((typeof input.input==='string'?input.input:'').split('\n').filter(line=>/^\*\*\* (Add|Update|Delete) File: |^\+\+\+ /.test(line)).map(line=>line.replace(/^\*\*\* |^\+\+\+ /,'')).join(', ')):externalChild?short(input.engine)+' CLI 하위 에이전트':action?tool+' '+action:tool;
  return {decision,mode,tool,risk,summary};
 }
 /** Hidden tools of a mode, judged by name alone (choosing the tools a run is offered). */

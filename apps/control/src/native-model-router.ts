@@ -1,7 +1,7 @@
 import type {NativeEffort,NativeTier} from '@agent-os/contracts/native-agent';
 import {compareModels,versionOf} from '@agent-os/contracts/model-catalog';
 import {quarantined,type ConnectionHealth} from './provider-health.ts';
-import {rankTierModels,tierEntry} from './model-tiers.ts';
+import {latestGeneration,rankTierModels,tierEntry} from './model-tiers.ts';
 
 /**
  * Picks models and accounts for the native agent.
@@ -9,9 +9,10 @@ import {rankTierModels,tierEntry} from './model-tiers.ts';
  *   asks for, native-account-balancer.ts spreads runs over them by weight (quota left, reset time, plan size, the owner's weights,
  *   errors, runs in progress). `rankAccounts` below is the older priority order (the account whose quota period ends soonest takes
  *   every run), still used by the "priority" setting and for checks. Accounts out of quota, refused or cooling down are skipped.
- * - Models: a tier picks the family member by the tier table (model-tiers.ts, docs/model-tiers.md, 2026-12-18): light (Haiku,
- *   Luna, Gemini Flash-Lite), standard (Sonnet, Sol, Terra, Gemini Hydrogen / Flash), heavy (Opus, Fable, Astra, Gemini Carbon /
- *   Neon / Pro), in the table's pick order (capability for the price); a model the table does not list gets the tier of its
+ * - Models: a tier picks the family member by the tier table (model-tiers.ts, docs/model-tiers.md, 2026-12-18/19): light (Haiku,
+ *   Luna, Gemini Flash-Lite), standard (Sonnet, Sol, Terra, Gemini Hydrogen / Flash), heavy (Opus, Gemini Carbon / Neon / Pro),
+ *   frontier (Fable, Mythos, Astra), in the table's pick order (capability for the price), older generations of a family left out
+ *   while a newer one is offered (model-tiers `latestGeneration`); a model the table does not list gets the tier of its
  *   family word. Meta Muse: light Ember, standard Spark, heavy Wonder; Contributor-mode variants (Meta may train on their
  *   traffic), deprecated models (Gemini 4 Argon) and speech/image/embedding models are never picked by tier, only when named.
  */
@@ -34,12 +35,13 @@ export interface Choice {connectionId:string;model:string}
 /*
  * Tiers come from the explicit table in model-tiers.ts (docs/model-tiers.md, checked 2026-12-18). These name patterns are only
  * the fallback for a model the table does not list (a release after it), in step with the table: OpenAI Sol and Terra are
- * standard and Astra heavy; Gemini 4 Neon heavy and Hydrogen standard; Claude Fable and Mythos heavy.
+ * standard and Astra frontier; Gemini 4 Neon heavy and Hydrogen standard; Claude Fable and Mythos frontier.
  */
 const tierPatterns:Record<NativeTier,RegExp>={
  // A Gemini Flash that is not Flash-Lite is Gemini's standard tier; Flash of other providers stays light.
  light:/haiku|luna|\bmini\b|-mini\b|nano|(?<!gemini[- ][\d.]{1,6}[- ])flash|lite|ember/i,
- heavy:/opus|fable|mythos|astra|(^|[-_ ])pro($|[-_ ])|carbon|neon|wonder/i,
+ frontier:/fable|mythos|astra/i,
+ heavy:/opus|(^|[-_ ])pro($|[-_ ])|carbon|neon|wonder/i,
  standard:/sonnet|(^|[-_ ])sol($|[-_ ])|terra|hydrogen|spark|gemini[- ][\d.]{1,6}[- ]flash/i,
 };
 /**
@@ -47,7 +49,8 @@ const tierPatterns:Record<NativeTier,RegExp>={
  * chat models (speech, live audio, images, embeddings, restricted cyber models …) whose names share a family word.
  */
 const untiered=/contributor|gemini-4-argon|(^|[-_ ])(tts|live|image|images|embedding|transcribe|realtime|audio|whisper|banana|imagen|veo|lyria|genie|omni|decision|robotics|cyber|deep-research|computer-use)($|[-_ ])/i;
-export const tierOrder:readonly NativeTier[]=['light','standard','heavy'];
+/** The ladder, weakest first (owner's order 2026-12-19: haiku < sonnet < opus < fable). */
+export const tierOrder:readonly NativeTier[]=['light','standard','heavy','frontier'];
 /**
  * The tier of a model: the tier table's (model-tiers.ts; null there for deprecated or restricted models), else by its name, or
  * null for a family the router does not know (it is then never picked by tier).
@@ -57,10 +60,12 @@ export function tierOf(model:{id:string;name?:string|undefined}):NativeTier|null
  if(listed)return listed.tier;
  const text=model.id+' '+(model.name??'');
  if(untiered.test(model.id)||untiered.test(text))return null;
- for(const tier of ['light','heavy','standard'] as const)if(tierPatterns[tier].test(text))return tier;
+ for(const tier of ['light','frontier','heavy','standard'] as const)if(tierPatterns[tier].test(text))return tier;
  return null;
 }
 export const nextTier=(tier:NativeTier):NativeTier|null=>tierOrder[tierOrder.indexOf(tier)+1]??null;
+/** The tier as the three-tier table before 2026-12-19 saw it: frontier was part of heavy (agent.modelEscalation "fixed", projects' mainTier). */
+export const legacyTier=(tier:NativeTier|null):NativeTier|null=>tier==='frontier'?'heavy':tier;
 
 export {versionOf};
 /** Best first: the model-catalog order (newest version, then the more capable family). */
@@ -87,17 +92,30 @@ export function family(connections:readonly RouterConnection[],of:RouterConnecti
 /**
  * The best model of `tier` the provider family offers, or null: the tier table's pick order (capability for the price,
  * model-tiers.ts), a newer model the table does not list first. Models on connections billed like `of` come first (a run on a
- * subscription moves to the subscription's heavy model, gpt-6.2-astra, not to gpt-6.3-astra that only an API key lists), and a
- * connection that needs payment is never picked.
+ * subscription moves to the subscription's frontier model, gpt-6.2-astra, not to gpt-6.3-astra that only an API key lists), and a
+ * connection that needs payment is never picked. Within each billing kind an older generation of a family the kind also offers a
+ * newer one of is left out (model-tiers `latestGeneration`).
  */
 export function pickTierModel(connections:readonly RouterConnection[],of:RouterConnection,tier:NativeTier):{model:string;name?:string;connectionId:string}|null{
  const kind=payPerUse(of);
- const options=family(connections,of).filter(connection=>!needsPayment(connection)).flatMap(connection=>connection.models.filter(model=>tierOf(model)===tier).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id,same:payPerUse(connection)===kind})));
+ const all=family(connections,of).filter(connection=>!needsPayment(connection)).flatMap(connection=>connection.models.filter(model=>tierOf(model)===tier).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id,same:payPerUse(connection)===kind})));
+ const options=[...latestGeneration(all.filter(item=>item.same)),...latestGeneration(all.filter(item=>!item.same))];
  // Ties (the same model on several accounts) keep the conversation's own connection.
  const ranked=rankTierModels(options),at=(item:{id:string})=>ranked.findIndex(other=>other.id===item.id);
  options.sort((a,b)=>Number(b.same)-Number(a.same)||at(a)-at(b)||Number(b.connectionId===of.id)-Number(a.connectionId===of.id));
  const best=options[0];
  return best?{model:best.model,...best.name?{name:best.name}:{},connectionId:best.connectionId}:null;
+}
+
+/**
+ * `pickTierModel` with heavy read as before 2026-12-19 (heavy or frontier: the provider's heavy model, else its frontier one, as
+ * OpenAI has Astra only; frontier the other way round), for choices that must not change with the fourth tier (a project's
+ * orchestrator tier, failover stand-ins, /goal evaluator tiers).
+ */
+export function pickLegacyTierModel(connections:readonly RouterConnection[],of:RouterConnection,tier:NativeTier){
+ if(tier==='heavy')return pickTierModel(connections,of,'heavy')??pickTierModel(connections,of,'frontier');
+ if(tier==='frontier')return pickTierModel(connections,of,'frontier')??pickTierModel(connections,of,'heavy');
+ return pickTierModel(connections,of,tier);
 }
 
 /** A model named by the orchestrator ("sonnet", "claude-opus-5-5", "Claude Haiku 5.5") within the family, newest first. */
@@ -149,8 +167,8 @@ export function quotaFailure(message:string|null|undefined,code?:string|null){
 }
 
 const efforts:readonly NativeEffort[]=['off','minimal','low','medium','high','xhigh'];
-/** The reasoning effort a child starts with for its tier. */
-export const tierEffort:Record<NativeTier,NativeEffort>={light:'low',standard:'medium',heavy:'high'};
+/** The reasoning effort a child starts with for its tier (agent.modelEscalation "fixed"; "progressive" uses native-model-escalation `ladderEffort`). */
+export const tierEffort:Record<NativeTier,NativeEffort>={light:'low',standard:'medium',heavy:'high',frontier:'high'};
 /** One retry's worth of more thinking: at least `high`, or one step above it. */
 export function raisedEffort(effort:NativeEffort):NativeEffort|null{
  const index=efforts.indexOf(effort);

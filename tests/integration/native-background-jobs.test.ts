@@ -162,7 +162,7 @@ describe('native agent background jobs',()=>{
   }
   expect(toolNamesOf(main)).toContain('ask_wait');
   expect(toolNamesOf(child)).not.toContain('ask_wait');
-  expect([...backgroundTools].sort()).toEqual(['browser','exec','memory_search','read_document','read_pdf','session_search','web_fetch','web_search']);
+  expect([...backgroundTools].sort()).toEqual(['browser','dev_sync','exec','memory_search','read_document','read_pdf','session_search','web_fetch','web_search']);
   // The difference to calls of one response is spelled out for the model.
   expect(systemPromptOf(main)).toContain('a slow call whose result you do not need next can take background:true');
  });

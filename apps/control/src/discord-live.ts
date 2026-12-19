@@ -23,6 +23,8 @@ export const todoIcons={pending:'⏳',in_progress:'🔥',completed:'✅',failed:
 const stateIcons:Record<NativeRunState,string>={queued:'⏰',running:'⚡',succeeded:'✅',failed:'❌',cancelled:'🚫',interrupted:'⚠️'};
 /** What a running agent is doing right now, one icon per kind of step. */
 const toolIcons:Record<string,string>={exec:'💻',read_file:'📖',read_document:'📄',read_pdf:'📄',write_file:'📝',edit_file:'✏️',list_dir:'📂',browser:'🌐',spawn_agent:'🤖',wait_agent:'⏳',list_agents:'📋',cancel_agent:'🛑',ask_user:'❓',todo_write:'📋',agentos_upgrade:'🛠️',memory_search:'🔍',memory_remember:'🧠'};
+/** The mark of a child's model ladder line (agent.modelEscalation). */
+const ladderIcon='🪜';
 export const activityIcons={thinking:'💭',say:'💬',writing:'✍️',parallel:'⚡',thread:'🧵',child:'🤖',pictures:'🖼️',warning:'⚠️',question:'❓',answered:'✅',todo:'📋'} as const;
 export const stateNames:Record<NativeRunState,string>={queued:'대기 중',running:'진행 중',succeeded:'완료',failed:'실패',cancelled:'취소됨',interrupted:'중단됨'};
 /** Children are named by what they do (their title), not by role: whatever the role, the owner sees a "하위 에이전트". */
@@ -69,7 +71,7 @@ export class RunFold {
  notice='';
  /** The run's latest context compaction (or failed attempt), as one line: "🗜 컨텍스트 압축 · 142k→38k (−73%)". */
  compaction='';
- /** The run's latest model switch (native-failover.ts), as one line: "⚠️ Opus 5.5 오류로 GPT-6.2 Sol로 전환". */
+ /** The run's latest model switch (native-failover.ts), as one line: "⚠️ Opus 5.5 오류로 GPT-6.2 Sol로 전환", or a child's ladder ("🪜 haiku·low → effort high"). */
  failover='';
  /** The activity log, oldest first: the newest `keptSteps` steps; `dropped` counts the older ones. `startedAt`: when the run started (ms). */
  readonly steps:ActivityStep[]=[];
@@ -171,6 +173,8 @@ export class RunFold {
     break;
    }
    case 'run.failover':if(text)this.failover=clip(oneLine(text),200);break;
+   // A child's model ladder after a failed attempt (agent.modelEscalation): "🪜 haiku·low → effort high → sonnet·medium".
+   case 'run.retry':if(typeof payload.ladder==='string'&&payload.ladder.includes('→'))this.failover=ladderIcon+' '+clip(oneLine(payload.ladder),200);break;
    case 'run.question':{
     const id=typeof payload.askId==='string'?payload.askId:'';
     if(id&&payload.state==='asked')this.asks.add(id);else if(id&&(payload.state==='answered'||payload.state==='closed'))this.asks.delete(id);
@@ -344,7 +348,9 @@ export function childLine(child:ChildLink){
  const state=stateIcons[child.fold.state]+' '+stateNames[child.fold.state];
  // Model, effort, turns and tokens as the main run's status line words them (runSummaryLine); a long one goes on a second line.
  const model=plain(runSummaryLine(child.fold.status,{stats:false})),stats=plain(runSummaryLine(child.fold.status,{model:false}));
- const wide=model.length+stats.length>60,shown=wide?model:[model,stats].filter(Boolean).join(' · '),tail=wide&&stats?'\n-# '+stats:'';
+ const wide=model.length+stats.length>60,shown=wide?model:[model,stats].filter(Boolean).join(' · ');
+ // A child that climbed its model ladder shows the climb under its line.
+ const ladder=child.fold.failover.startsWith(ladderIcon)?plain(child.fold.failover):'',tail=[wide&&stats?'\n-# '+stats:'',ladder?'\n-# '+ladder:''].join('');
  if(child.threadId)return activityIcons.thread+' <#'+child.threadId+'>'+(shown?' · '+shown:'')+' · '+state+tail;
  const title=child.title?plain(clip(oneLine(child.title),60)):'';
  return activityIcons.thread+' #'+child.index+' '+(title&&title!==subAgentName?title:roleNames[child.fold.role])+(shown?' · '+shown:'')+' · '+state+tail;

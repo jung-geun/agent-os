@@ -98,6 +98,8 @@ export const optionalTools:Readonly<Record<string,string>>={
  screen_overlay:'draw circles, arrows, text bubbles on the screen the owner watches',
  remote_vm:'the owner\'s cloud VMs',
  remote_agent:'agents on the owner\'s SSH servers',
+ dev_hosts:'development computers (Mac minis, SSH servers): OS, size, tools, load',
+ dev_sync:'copy a working tree to or from a development computer (rsync)',
  activity:'the owner\'s computer activity summary',
  project:'list, create, assign work to, pause projects',
  project_todo:'this project\'s shared TODO board: list, add, claim, update, done, comment',

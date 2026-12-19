@@ -1,6 +1,13 @@
 import {z} from 'zod';
-import {NativeRequester,NativeTier} from './native-agent.ts';
+import {NativeRequester} from './native-agent.ts';
 import {ReportRoute} from './report-route.ts';
+
+/**
+ * A project's tiers (workers, orchestrator): the three tiers before `frontier` (2026-12-19). Project rows and settings are read by
+ * older generations and web bundles with strict schemas, so `frontier` stays out of them.
+ */
+export const ProjectTier=z.enum(['light','standard','heavy']);
+export type ProjectTier=z.infer<typeof ProjectTier>;
 
 /*
  * Projects (docs/orchestrators.md §3): a long-lived unit of work led by its task orchestrator, a resident conversation (a main native
@@ -85,7 +92,7 @@ export const Project=z.object({
  sessionId:z.uuid(),
  /** The model its conversation chose (null: `orchestrator.tier`, heavy by default, from the default model's provider). */
  connectionId:z.uuid().nullable(),model:z.string().nullable(),
- workerTier:NativeTier,maxWorkers:z.number().int().min(1).max(projectLimits.maxWorkers),access:ProjectAccess,
+ workerTier:ProjectTier,maxWorkers:z.number().int().min(1).max(projectLimits.maxWorkers),access:ProjectAccess,
  state:ProjectState,pausedReason:ProjectPauseReason.nullable(),
  /** The orchestrator's latest status summary (project_report). */
  statusMd:z.string(),
@@ -110,7 +117,7 @@ export const ProjectSummary=Project.extend({
  check:ProjectCheck.nullable().default(null),
 });
 export type ProjectSummary=z.infer<typeof ProjectSummary>;
-export const ProjectList=z.object({items:z.array(ProjectSummary),settings:z.object({enabled:z.boolean(),maxWorkers:z.number().int(),tier:NativeTier,mainTier:z.enum(['default','heavy']),
+export const ProjectList=z.object({items:z.array(ProjectSummary),settings:z.object({enabled:z.boolean(),maxWorkers:z.number().int(),tier:ProjectTier,mainTier:z.enum(['default','heavy']),
  /** Step O4/O3: the global check interval (0: off) and the daily cost the owner is told about (0: never). */
  checkMinutes:z.number().int().nonnegative().default(projectLimits.checkDefaultMinutes),costAlertUsd:z.number().nonnegative().default(0),
  /** projects.todoWake: when a project TODO change wakes a resting orchestrator. */
@@ -136,7 +143,7 @@ export const ProjectCreate=z.object({
  workDir:ProjectWorkDir,
  repo:z.string().trim().min(1).max(500).optional(),
  access:ProjectAccess.optional(),
- workerTier:NativeTier.optional(),
+ workerTier:ProjectTier.optional(),
  maxWorkers:z.number().int().min(1).max(projectLimits.maxWorkers).optional(),
  /** Links a Discord text channel right after creation (step O5; see ProjectDiscordChannelInput). */
  discordChannel:ProjectDiscordChannelInput.optional(),

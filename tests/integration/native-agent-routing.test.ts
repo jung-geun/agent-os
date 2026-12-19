@@ -21,8 +21,8 @@ const usage=(sevenDayResetDays:number,sevenDayUsed=10,fiveHourUsed=10,checkedAgo
 
 describe('model router',()=>{
  it('knows the tiers and versions of both providers',()=>{
-  // The tier table (model-tiers.ts, 2026-12-18): Sol is OpenAI's everyday (standard) model, Fable a heavy Claude model.
-  expect(['claude-haiku-5-5','gpt-6-luna','claude-sonnet-5-5','gpt-5.6-terra','claude-opus-5-5','gpt-6.1-sol','claude-fable-5-1','gpt-6.3-astra'].map(id=>tierOf({id}))).toEqual(['light','light','standard','standard','heavy','standard','heavy','heavy']);
+  // The tier table (model-tiers.ts, 2026-12-18): Sol is OpenAI's everyday (standard) model; since 2026-12-19 Fable and Astra are frontier.
+  expect(['claude-haiku-5-5','gpt-6-luna','claude-sonnet-5-5','gpt-5.6-terra','claude-opus-5-5','gpt-6.1-sol','claude-fable-5-1','gpt-6.3-astra'].map(id=>tierOf({id}))).toEqual(['light','light','standard','standard','heavy','standard','frontier','frontier']);
   expect(versionOf('claude-opus-4-20250514')).toEqual([4]);
   expect(versionOf('gpt-6.1-sol')).toEqual([6,1]);
   const own=connection(A,'A');
@@ -113,11 +113,16 @@ describe('native agent routing',()=>{
   const result=await service.completion(accepted.runId,AbortSignal.timeout(20_000));
   expect(result.finalText).toContain('succeeded');
   expect(result.finalText).toContain('done on sonnet');
-  // light → Haiku; retry 1 keeps Haiku with more effort; retry 2 moves up to the standard model, which succeeds.
-  expect(served.filter(item=>item.model!=='claude-opus-5-5').map(item=>item.model)).toEqual(['claude-haiku-5-5','claude-haiku-5-5','claude-sonnet-5-5']);
+  // agent.modelEscalation progressive (default since 2026-12-19): light → Haiku at low; the effort rises to high, then to the model's
+  // highest (xhigh), and only then the standard model (at medium), which succeeds. Six attempts at most.
+  expect(served.filter(item=>item.model!=='claude-opus-5-5').map(item=>item.model)).toEqual(['claude-haiku-5-5','claude-haiku-5-5','claude-haiku-5-5','claude-sonnet-5-5']);
   const detail=await service.detail(session.id);
   const retries=detail.events.filter(event=>event.type==='run.retry').map(event=>event.payload);
-  expect(retries).toMatchObject([{attempt:2,of:3,change:'effort',effort:'high',model:'claude-haiku-5-5'},{attempt:3,of:3,change:'model',model:'claude-sonnet-5-5'}]);
+  expect(retries).toMatchObject([
+   {attempt:2,of:6,change:'effort',effort:'high',model:'claude-haiku-5-5',ladder:'haiku·low → effort high'},
+   {attempt:3,of:6,change:'effort',effort:'xhigh',model:'claude-haiku-5-5',ladder:'haiku·low → effort high → effort xhigh'},
+   {attempt:4,of:6,change:'model',effort:'medium',model:'claude-sonnet-5-5',tier:'standard',ladder:'haiku·low → effort high → effort xhigh → sonnet·medium'},
+  ]);
   const child=detail.runs.find(run=>run.parentRunId===accepted.runId)!;
   expect(child.state).toBe('succeeded');
  });

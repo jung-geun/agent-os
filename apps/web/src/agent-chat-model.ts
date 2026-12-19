@@ -443,5 +443,5 @@ export function originDetails(origin:NativeOrigin|null|undefined):string{
 /** What a sub-agent works with, in one line: "claude-sonnet-5.5 · high · standard". Empty when its events did not say. */
 export function attemptLabel(attempt:RunView['attempt']):string{
  if(!attempt)return '';
- return [attempt.model,attempt.effort,attempt.tier,attempt.connectionLabel,attempt.attempt!==undefined&&attempt.attempt>1?'시도 '+attempt.attempt+(attempt.of!==undefined?'/'+attempt.of:''):''].filter(Boolean).join(' · ');
+ return [attempt.model,attempt.effort,attempt.tier,attempt.connectionLabel,attempt.ladder&&'사다리 '+attempt.ladder,attempt.attempt!==undefined&&attempt.attempt>1?'시도 '+attempt.attempt+(attempt.of!==undefined?'/'+attempt.of:''):''].filter(Boolean).join(' · ');
 }

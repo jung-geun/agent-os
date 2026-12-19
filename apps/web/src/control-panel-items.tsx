@@ -16,6 +16,7 @@ import {RemoteAccessSettings,remoteAccessQuery} from './remote-access.tsx';
 import {WebSearchSettings,webSearchQuery} from './web-search-settings.tsx';
 import {MetricsSettings} from './metrics-settings.tsx';
 import {RemoteVmSettings} from './remote-vm.tsx';
+import {DevHostsSettings,devHostsQuery} from './dev-hosts.tsx';
 import {LoginSecuritySettings} from './login-security.tsx';
 import {ApiTokensSettings} from './api-tokens.tsx';
 import {McpAgentSettings} from './mcp-agent-settings.tsx';
@@ -54,12 +55,15 @@ function FeedsSettings(){return <PluginAppView appId="plugin.feeds"/>;}
 function AgentUpdateSettings(){return <PluginAppView appId="plugin.agent-update"/>;}
 const useUpdate:LiveStatus=()=>status<PluginListResponse>(useQuery(pluginListQuery()),data=>{const item=data.items.find(entry=>entry.id==='agent-update');return !item?'플러그인 없음':item.state==='blocked'?'npm 설치 전용':item.enabled?pluginStateLabels[item.state]:'꺼짐';});
 /** 설정 › 에이전트: on or off, the default model, or what blocks it (the same status read the agent chat uses). */
+/** 설정 › 개발 컴퓨터: how many of the connected computers agents may use. */
+const useDevHosts:LiveStatus=()=>status(useQuery(devHostsQuery),data=>{const on=data.hosts.filter(host=>host.usable).length;return on?'켜짐 '+on+'대':'켜진 컴퓨터 없음';});
 const useAgent:LiveStatus=()=>status<NativeStatus>(useQuery({queryKey:['native-agent','status',null],queryFn:async()=>NativeStatus.parse(await api('/api/native-agent')),retry:false,refetchOnWindowFocus:false}),data=>!data.config.enabled?'꺼짐':data.blocker?'설정 필요':data.config.model??'모델 선택 안 됨');
 
 /** The single control-panel registry: a new setting is one entry here. Order is display order within each group. */
 export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'model-connections',title:'AI 프로바이더',icon:'provider',group:'모델',summary:'AI 프로바이더 앱에서 구독 로그인·API 키 연결, 계정과 남은 한도 확인',path:'/model-connections'},
  {id:'agent',title:'에이전트',icon:'agents',group:'실행',summary:'켜기·기본 모델·추론 강도·모델 전환 순서·작업 폴더 제한 · 빠른 모드·자동 압축 · 권한 모드·대기열 기본값·하위 에이전트 모델 · 음성 · 실행 환경 상태',path:'/agent-settings/agent',component:AgentGlobalSettings,useStatus:useAgent},
+ {id:'dev-hosts',title:'개발 컴퓨터',icon:'terminal',group:'실행',summary:'로컬 Mac mini·SSH 서버를 에이전트 개발 환경으로 · ~/.ssh/config 후보 · 연결 시험·호스트 키 고정·켜기 · OS·코어·메모리·도구·부하 · 작업 루트(~/agentos-work)',path:'/agent-settings/dev-hosts',component:DevHostsSettings,useStatus:useDevHosts},
  {id:'execution',title:'서브 실행 한도',icon:'gauge',group:'실행',summary:'동시 실행 · sandbox · CPU · 메모리 · 위임 한도',path:'/agent-settings/execution',component:AgentExecutionSettings,useStatus:useLimits},
  {id:'environment',title:'실행 환경',icon:'terminal',group:'실행',summary:'호스트 플랫폼 · 데이터 루트 · 서비스 origin',path:'/agent-settings/environment',component:EnvironmentSettings,useStatus:useEnvironment},
  {id:'update',title:'업데이트',icon:'refresh',group:'실행',summary:'npm 설치의 새 버전 확인·내려받기 · 채널 · 적용 방법(agentos update)',path:'/agent-settings/update',component:AgentUpdateSettings,useStatus:useUpdate},

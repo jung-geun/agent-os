@@ -1,7 +1,6 @@
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {NativeTier} from '@agent-os/contracts/native-agent';
-import {projectLimits} from '@agent-os/contracts/projects';
+import {ProjectTier,projectLimits} from '@agent-os/contracts/projects';
 
 /*
  * Settings of projects and orchestrators (docs/orchestrators.md §6.6, owner decisions §11): one file in the private store, read by
@@ -35,7 +34,7 @@ export const projectRunsMax=8;
 export const ProjectSettings=z.object({
  enabled:z.boolean().catch(true).default(true),
  maxWorkers:z.number().int().min(1).max(projectLimits.maxWorkers).catch(projectLimits.maxWorkers).default(projectLimits.maxWorkers),
- tier:NativeTier.catch('heavy').default('heavy'),
+ tier:ProjectTier.catch('heavy').default('heavy'),
  mainTier:z.enum(['default','heavy']).catch('heavy').default('heavy'),
  maxProjectRuns:z.number().int().min(1).max(projectRunsMax).catch(2).default(2),
  discordTaskForum:z.boolean().catch(true).default(true),
@@ -86,8 +85,8 @@ export function projectSettingRows(store:Store){
    if(typeof value!=='number'||!Number.isInteger(value)||value<1||value>projectLimits.maxWorkers)throw invalid('1~'+projectLimits.maxWorkers+' 사이의 정수여야 합니다.');
    return value;
   }),
-  row('orchestrator.tier','tier','프로젝트·오케스트레이터','프로젝트 오케스트레이터의 모델 등급. 프로젝트 대화가 모델을 따로 고르지 않았으면 기본 모델의 프로바이더에서 이 등급의 최신 모델을 씁니다. 기본 heavy.','light | standard | heavy',input=>{
-   const parsed=NativeTier.safeParse(typeof input==='string'?input.trim().toLowerCase():input);
+  row('orchestrator.tier','tier','프로젝트·오케스트레이터','프로젝트 오케스트레이터의 모델 등급. 프로젝트 대화가 모델을 따로 고르지 않았으면 기본 모델의 프로바이더에서 이 등급의 최신 모델을 씁니다(heavy는 그 프로바이더의 heavy 모델, 없으면 frontier 모델: OpenAI는 Astra). 기본 heavy.','light | standard | heavy',input=>{
+   const parsed=ProjectTier.safeParse(typeof input==='string'?input.trim().toLowerCase():input);
    if(!parsed.success)throw invalid('light, standard, heavy 중 하나여야 합니다.');
    return parsed.data;
   }),

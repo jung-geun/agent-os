@@ -58,7 +58,7 @@ export function browserCallSummary(input:Record<string,unknown>,max=220):string{
 /** What a tool call risks after untrusted input (§4.2), with a short summary for the question; `none` is never checked. */
 export function taintRiskOf(tool:string,args:unknown,context:{root:string;readSecret:boolean}):{risk:TaintRisk;summary?:string;outsideWorkspace?:boolean}{
  const input=(args&&typeof args==='object'?args:{}) as Record<string,unknown>;
- if(tool==='exec')return {risk:'exec',summary:short(input.command)};
+ if(tool==='exec')return {risk:'exec',summary:(typeof input.host==='string'&&input.host!=='local'?'['+input.host+'] ':'')+short(input.command)};
  if(tool==='terminal')return readOnlyActions.has(action(args)??'')?{risk:'none'}:{risk:'exec',summary:short(input.input??input.command??input.action)};
  if(tool==='write_file'||tool==='edit_file')return {risk:'write',summary:short(input.path),outsideWorkspace:pathInWorkspace(context.root,input.path)!==true};
  // OpenClaw parity tools (native-tools-openclaw/): a patch writes files, a snippet runs code, a message or another conversation's run goes out.

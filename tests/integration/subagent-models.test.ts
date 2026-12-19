@@ -217,16 +217,19 @@ describe('a ChatGPT subscription next to an OpenAI API key without credit',()=>{
  });
  it('moves a retry to a stronger model on the same billing kind and never onto a key that needs payment',()=>{
   const sub=list()[0]!;
-  expect(pickTierModel(list(),sub,'heavy')).toMatchObject({connectionId:SUB,model:'gpt-6.2-astra'});
-  expect(pickTierModel(list(),list()[1]!,'heavy')).toMatchObject({connectionId:KEY,model:'gpt-6.3-astra'});
-  expect(pickTierModel(list(unpaid),list(unpaid)[1]!,'heavy')).toMatchObject({connectionId:SUB,model:'gpt-6.2-astra'});
+  // Astra is OpenAI's frontier model since the four-tier ladder (2026-12-19: Fable's price class); OpenAI has no heavy model.
+  expect(pickTierModel(list(),sub,'frontier')).toMatchObject({connectionId:SUB,model:'gpt-6.2-astra'});
+  expect(pickTierModel(list(),list()[1]!,'frontier')).toMatchObject({connectionId:KEY,model:'gpt-6.3-astra'});
+  expect(pickTierModel(list(unpaid),list(unpaid)[1]!,'frontier')).toMatchObject({connectionId:SUB,model:'gpt-6.2-astra'});
+  expect(pickTierModel(list(),sub,'heavy')).toBeNull();
  });
 });
 
 describe('the model tier table',()=>{
  it('decides the tier of the models it lists, the name rule only the others',()=>{
   const tier=(id:string)=>tierOf({id});
-  expect(['gpt-6.3-astra','claude-opus-5-5','claude-fable-5-2','gemini-4-carbon','gemini-4-neon'].map(tier)).toEqual(['heavy','heavy','heavy','heavy','heavy']);
+  // Four tiers since 2026-12-19 (haiku < sonnet < opus < fable): Fable and Astra ($8/$40) are frontier, Opus and Gemini Carbon/Neon heavy.
+  expect(['gpt-6.3-astra','claude-opus-5-5','claude-fable-5-2','gemini-4-carbon','gemini-4-neon'].map(tier)).toEqual(['frontier','heavy','frontier','heavy','heavy']);
   expect(['gpt-6.2-sol','gpt-6.1-terra','claude-sonnet-5-5','gemini-4-hydrogen','gemini-3.8-flash'].map(tier)).toEqual(['standard','standard','standard','standard','standard']);
   expect(['gpt-6-luna','claude-haiku-5-5','gemini-3.5-flash-lite'].map(tier)).toEqual(['light','light','light']);
   // Ids as providers report them: dated snapshots, "models/" prefixes, Bedrock ids.
@@ -239,7 +242,7 @@ describe('the model tier table',()=>{
   expect(tier('gemini-3.8-flash-lite-tts')).toBeNull();
   // Not in the table: the name rule (in step with the table).
   expect(tierEntry({id:'gpt-7-sol'})).toBeUndefined();
-  expect(['gpt-7-sol','gpt-7-astra','claude-haiku-6','gemini-5-neon','gemini-5-hydrogen'].map(tier)).toEqual(['standard','heavy','light','heavy','standard']);
+  expect(['gpt-7-sol','gpt-7-astra','claude-haiku-6','gemini-5-neon','gemini-5-hydrogen','claude-fable-6'].map(tier)).toEqual(['standard','frontier','light','heavy','standard','frontier']);
  });
 
  it('orders a tier by the table (capability for the price), a newer unlisted model first',()=>{
@@ -249,7 +252,7 @@ describe('the model tier table',()=>{
   expect(ids(['claude-opus-3','claude-opus-5-5'])).toEqual(['claude-opus-5-5','claude-opus-3']);
   // The main model's tier mapping (/model, orchestrator.mainTier) and retries use the same order.
   const codex=conn(O,'openai-codex','Codex b',{methodId:'oauth'});
-  expect(pickTierModel([codex],codex,'heavy')?.model).toBe('gpt-6.3-astra');
+  expect(pickTierModel([codex],codex,'frontier')?.model).toBe('gpt-6.3-astra');
   expect(pickTierModel([codex],codex,'standard')?.model).toBe('gpt-6.2-sol');
   expect(pickTierModel([codex],codex,'light')?.model).toBe('gpt-6-luna');
  });

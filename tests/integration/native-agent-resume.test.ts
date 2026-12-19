@@ -8,6 +8,7 @@ import {NativeResumeAccepted} from '@agent-os/contracts/native-resume';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {endedAs,resumePrompt} from '../../apps/control/src/native-resume.ts';
 import {registerNativeAgentRoutes} from '../../apps/control/src/native-agent-routes.ts';
+import {failureHint} from '../../apps/control/src/native-model-escalation.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolNamesOf,toolResults,userTexts,type Turn} from './native-model.ts';
 import {writeEagerTools} from '../../apps/control/src/native-prompt.ts';
@@ -114,7 +115,8 @@ describe('resuming sessions and sub-agents',()=>{
   expect(await finish(agent,main.runId)).toMatchObject({state:'succeeded',finalText:'최종: 하위 결과: 42개 통과'});
   // The resumed sub-agent started from its own saved transcript: its task, its tool call, then the note.
   const childRequest=model.requests.find(request=>!isMain(request)&&resumedRequest(request))!;
-  expect(userTexts(childRequest)[0]).toBe('테스트 결과를 모아 줘');
+  // A progressive child's task ends with the one-line "FAILED:" hint (agent.modelEscalation, 2026-12-19).
+  expect(userTexts(childRequest)[0]).toBe('테스트 결과를 모아 줘'+failureHint);
   expect(userTexts(childRequest).at(-1)).toContain('소유자 메모: 남은 것만');
   expect(toolResults(childRequest).map(item=>item.name)).toContain('list_dir');
   expect(toolNamesOf(childRequest)).not.toContain('resume_agent');
@@ -176,7 +178,7 @@ describe('resuming sessions and sub-agents',()=>{
   expect(resumed).toMatchObject({kind:'child',attached:false});
   expect(await finish(second,resumed.runId)).toMatchObject({state:'succeeded',finalText:'상태를 다시 확인하고 끝냈습니다'});
   const request=after.requests.find(item=>!isMain(item))!;
-  expect(userTexts(request)[0]).toBe('오래 걸리는 점검');
+  expect(userTexts(request)[0]).toBe('오래 걸리는 점검'+failureHint);
   expect(userTexts(request).at(-1)).toMatch(/^\[AgentOS\] 이전 실행이 (중단|취소)/);
   expect(toolResults(request).map(item=>item.name)).toContain('list_dir');
  },60000);

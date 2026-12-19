@@ -3,7 +3,7 @@ import type {AgentMessage} from '@earendil-works/pi-agent-core';
 import {compareModels,groupProviders,providerKey} from '@agent-os/contracts/model-catalog';
 import {failoverLine,maxFallbacks,type NativeChainModel,type NativeFailoverChain,type NativeFailureKind,type NativeFallbacks} from '@agent-os/contracts/native-failover';
 import type {NativeEventType,NativeRole,NativeTier} from '@agent-os/contracts/native-agent';
-import {family,pickTierModel,rankAccounts,tierOf,tierOrder,type RouterConnection} from './native-model-router.ts';
+import {family,legacyTier,pickLegacyTierModel,rankAccounts,tierOf,type RouterConnection} from './native-model-router.ts';
 import {faultOf,quarantined,type FaultLevel} from './provider-health.ts';
 
 /*
@@ -133,14 +133,20 @@ export function classifyFailure(code:string|null|undefined,message:string|null|u
 }
 
 // ---- the chain ----
+/*
+ * Failover keeps the three tiers it had before the fourth (2026-12-19): heavy here is heavy or frontier (`legacyTier`), picked with
+ * the provider's heavy model first (`pickLegacyTierModel`), so a stand-in for Opus or Astra is what it was. The ladder of
+ * agent.modelEscalation is native-model-escalation.ts; this is only what serves when a model's requests fail.
+ */
+const legacyOrder:readonly NativeTier[]=['light','standard','heavy'];
+/** Tiers to look for in another provider, nearest first: the tier itself, then weaker ones, then stronger ones. */
+const nearTiers=(tier:NativeTier)=>{const level=legacyTier(tier)!,index=legacyOrder.indexOf(level);return [level,...legacyOrder.slice(0,index).reverse(),...legacyOrder.slice(index+1)];};
 const usable=(connection:RouterConnection)=>connection.status==='configured';
 /** Identifies a model across the accounts of its provider: breaker and "already tried" go by it. */
 export function modelKey(list:readonly RouterConnection[],binding:Binding):string{
  const connection=list.find(item=>item.id===binding.connectionId);
  return (connection?providerKey(connection):'connection:'+binding.connectionId)+'/'+binding.model;
 }
-/** Tiers to look for in another provider, nearest first: the tier itself, then weaker ones, then stronger ones. */
-const nearTiers=(tier:NativeTier)=>{const index=tierOrder.indexOf(tier);return [tier,...tierOrder.slice(0,index).reverse(),...tierOrder.slice(index+1)];};
 /** A connection of `of`'s provider that offers `model` (the given one first), or null. */
 function offering(list:readonly RouterConnection[],of:RouterConnection,model:string):RouterConnection|null{
  const options=family(list,of).filter(item=>item.models.some(entry=>entry.id===model));
@@ -161,7 +167,7 @@ export function fallbackChain(list:readonly RouterConnection[],start:Binding,{se
    const named=list.find(item=>item.id===entry.connectionId);
    if(!named)continue;
    if(tier){
-    for(const level of nearTiers(tier)){const picked=pickTierModel(list,named,level);if(picked){push({connectionId:picked.connectionId,model:picked.model});break;}}
+    for(const level of nearTiers(tier)){const picked=pickLegacyTierModel(list,named,level);if(picked){push({connectionId:picked.connectionId,model:picked.model});break;}}
    }else{
     const account=offering(list,named,entry.model);
     if(account&&usable(account))push({connectionId:account.id,model:entry.model});
@@ -172,15 +178,15 @@ export function fallbackChain(list:readonly RouterConnection[],start:Binding,{se
  if(!own)return [];
  const level=tier??tierOf(own.models.find(model=>model.id===start.model)??{id:start.model})??'heavy';
  // The same provider's next best: another model of the tier (an older version), else the best of the tier below.
- const same=family(list,own).flatMap(connection=>connection.models.filter(model=>model.id!==start.model&&tierOf(model)===level).map(model=>({...model,connectionId:connection.id})));
+ const same=family(list,own).flatMap(connection=>connection.models.filter(model=>model.id!==start.model&&legacyTier(tierOf(model))===legacyTier(level)).map(model=>({...model,connectionId:connection.id})));
  same.sort((a,b)=>compareModels(a,b)||Number(b.connectionId===own.id)-Number(a.connectionId===own.id));
  if(same[0])push({connectionId:same[0].connectionId,model:same[0].id});
- else{const below=tierOrder[tierOrder.indexOf(level)-1];const picked=below?pickTierModel(list,own,below):null;if(picked)push({connectionId:picked.connectionId,model:picked.model});}
+ else{const below=legacyOrder[legacyOrder.indexOf(legacyTier(level)!)-1];const picked=below?pickLegacyTierModel(list,own,below):null;if(picked)push({connectionId:picked.connectionId,model:picked.model});}
  // Then every other signed-in provider, with its model of the same tier (or the nearest it has).
  for(const group of groupProviders(list.filter(usable)).filter(group=>group.key!==providerKey(own))){
   const representative=group.connections[0];
   if(!representative)continue;
-  for(const near of nearTiers(level)){const picked=pickTierModel(list,representative,near);if(picked){push({connectionId:picked.connectionId,model:picked.model});break;}}
+  for(const near of nearTiers(level)){const picked=pickLegacyTierModel(list,representative,near);if(picked){push({connectionId:picked.connectionId,model:picked.model});break;}}
  }
  return out.slice(0,maxFallbacks);
 }
@@ -360,8 +366,8 @@ export class NativeFailover {
   // The automatic chain starts from the binding's provider; with no such connection, every healthy provider is a candidate.
   const level=run.tier??tierOf({id:binding.model})??'heavy';
   for(const group of groupProviders(list.filter(usable))){
-   for(const near of [level,...tierOrder.filter(tier=>tier!==level)]){
-    const picked=pickTierModel(list,group.connections[0]!,near);
+   for(const near of [legacyTier(level)!,...legacyOrder.filter(tier=>tier!==legacyTier(level))]){
+    const picked=pickLegacyTierModel(list,group.connections[0]!,near);
     if(picked&&!unservable(list,{connectionId:picked.connectionId,model:picked.model}))return {connectionId:picked.connectionId,model:picked.model};
    }
   }

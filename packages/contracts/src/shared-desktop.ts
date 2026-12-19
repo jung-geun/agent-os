@@ -127,6 +127,7 @@ const controlPanelPaths = new Set([
   '/agent-settings/webhooks',
   '/agent-settings/feeds',
   '/agent-settings/remote-vm',
+  '/agent-settings/dev-hosts',
   '/agent-settings/login-security',
   '/agent-settings/agentos-settings',
   '/agent-settings/tool-permissions',

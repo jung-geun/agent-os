@@ -195,7 +195,7 @@ export function projectTodoTool(service:ProjectTodoService,run:NativeRunContext,
 export function installProjects(agent:{
  runTools:(run:NativeRunContext)=>AgentTool[];
  requesterRole(requester:NativeRequester|null|undefined):RunRole;
- projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:'light'|'standard'|'heavy';project:boolean}|null;workerLimit(sessionId:string):number|null;isProject?(sessionId:string):boolean;wakeable?(sessionId:string):boolean;maxRuns?():number;
+ projects:{prompt(sessionId:string):Promise<string>;tier(sessionId:string):{tier:'light'|'standard'|'heavy'|'frontier';project:boolean}|null;workerLimit(sessionId:string):number|null;isProject?(sessionId:string):boolean;wakeable?(sessionId:string):boolean;maxRuns?():number;
   maxQueued?(sessionId:string):number|null;runLimited?(sessionId:string):Promise<boolean>;usageLine?(sessionId:string):Promise<string>}|undefined;
  /** Step O2: tells the orchestrators about workers a restart cut off, once projects are known. */
  projectsReady?():void;

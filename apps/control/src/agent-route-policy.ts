@@ -122,6 +122,11 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/ssh/identity/regenerate','deny'],
  ['DELETE','/api/ssh/hosts/:id','deny'],
  ['GET','/api/ssh/operations','deny'],
+ // Development computers (dev-hosts-routes.ts): the owner switches them on; agents use exec host / dev_hosts / dev_sync.
+ ['GET','/api/dev-hosts','deny'],
+ ['POST','/api/dev-hosts/:alias/probe','deny'],
+ ['POST','/api/dev-hosts/:alias','deny'],
+ ['DELETE','/api/dev-hosts/:alias','deny'],
  // Remote VMs (remote-vm-routes.ts): cloud accounts and VMs are the owner's; agents use the remote_vm tool (list/status/start/stop).
  ['GET','/api/remote-vm/accounts','deny'],
  ['POST','/api/remote-vm/accounts','deny'],

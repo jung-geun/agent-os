@@ -1,6 +1,25 @@
 # 모델 등급표·평가표 (Claude · OpenAI · Gemini)
 
-확인 날짜: **2026-12-18**. 코드의 등급표는 `apps/control/src/model-tiers.ts`(이 문서와 같은 내용)이고, 하위 에이전트 모델 선택(`spawn_agent`의 `tier`, `agent.subagentModels`), 메인 모델의 등급 매핑(`orchestrator.mainTier`·`orchestrator.tier`), 실패 재시도의 "한 등급 위 모델", 제목·요약용 소형 모델(`light`)이 모두 이 표를 씁니다. 표에 없는 새 모델은 이름 규칙(Haiku/Luna/Flash-Lite → light, Sonnet/Sol/Terra/Hydrogen/Flash → standard, Opus/Fable/Astra/Carbon/Neon/Pro → heavy)으로 등급을 정하고, 같은 등급의 표에 있는 모델보다 버전이 새로우면 먼저 고릅니다.
+확인 날짜: **2026-12-18** (4단 사다리·이전 세대 배제·점진적 상향: 2026-12-19, 가격·성능 수치는 그대로). 코드의 등급표는 `apps/control/src/model-tiers.ts`(이 문서와 같은 내용)이고, 하위 에이전트 모델 선택(`spawn_agent`의 `tier`, `agent.subagentModels`), 메인 모델의 등급 매핑(`orchestrator.mainTier`·`orchestrator.tier`), 실패 재시도의 "한 등급 위 모델", 제목·요약용 소형 모델(`light`)이 모두 이 표를 씁니다. 표에 없는 새 모델은 이름 규칙(Haiku/Luna/Flash-Lite → light, Sonnet/Sol/Terra/Hydrogen/Flash → standard, Opus/Carbon/Neon/Pro → heavy, Fable/Mythos/Astra → frontier)으로 등급을 정하고, 같은 등급의 표에 있는 모델보다 버전이 새로우면 먼저 고릅니다.
+
+## 4단 사다리와 점진적 상향 (2026-12-19)
+
+소유자 방침: "같은 계열은 최신 세대만, 기본은 낮은 등급부터, 실패하면 effort를 먼저 올리고 그다음 등급을 올린다(haiku < sonnet < opus < fable)".
+
+| 등급 | Claude | OpenAI | Gemini | 시작 effort |
+|---|---|---|---|---|
+| light | Haiku 5.5 | GPT-6 Luna | 3.5 Flash-Lite | low |
+| standard | Sonnet 5.5 | GPT-6.2 Sol · 6.1 Terra | 4 Hydrogen | medium |
+| heavy | Opus 5.5 | (없음 → 하위 후보는 Astra로 채움) | 4 Carbon · 4 Neon | medium |
+| frontier | Fable 5.2 · Mythos 5.2 | GPT-6.3 Astra (구독은 6.2 Astra) | (없음 — 사다리가 heavy에서 끝남) | medium |
+
+- **이전 세대 배제**: 같은 프로바이더·같은 계열(표의 family: opus, sonnet, astra, flash-lite …)에서 새 버전을 같은 과금 종류(구독/API 키) 연결이 내주면 옛 버전은 자동 선택 후보에서 빠집니다. 옛 버전의 입력+출력 단가 합이 새 버전보다 **20% 이상 낮을 때만** 남깁니다. 가격이 같거나 표에 없으면 최신만. 지금 표에서는 모든 이전 세대가 같은 가격이거나 더 비싸서 빠집니다(예: GPT-6.2 Astra = 6.3과 같은 $8/$40 → 6.3만; Haiku 4.5 $1/$5 → Haiku 5.5만). 표에 없는 새 모델은 기존 규칙(표의 최신보다 버전이 높으면 먼저)을 따르고, 소유자·메인 에이전트가 정확히 지정한 모델(`/model`, `spawn_agent` `model`, 정의 파일 `model`)은 그대로 씁니다. 다른 계열(예: Gemini 3.8 Flash와 4 Hydrogen)은 같은 계열로 보지 않습니다.
+- **시작 등급**: 하위 에이전트는 `tier`가 없으면 **light**부터, `tier`는 시작 등급입니다. 메인 에이전트의 모델(기본 모델·`/model`·프로젝트 `orchestrator.mainTier`)은 바꾸지 않습니다(heavy 설정은 예전처럼 heavy 또는 frontier 모델을 그대로 둠).
+- **실패 시 상향**(실행 오류·시간 한도·도구/턴 한도, 하위가 최종 답을 `FAILED:`로 시작해 스스로 실패를 보고한 경우): ① 같은 모델에서 effort를 high로(이미 high 이상이면 한 단계씩) 모델 최대(xhigh)까지 → ② 같은 프로바이더의 다음 등급 모델(그 등급 시작 effort) → ③ 다시 effort … 최대 `maxAttempts`회(기본 6, 첫 시도 포함). 정확히 지정한 모델은 effort만 올립니다. 쿼터·요청 한도는 상향하지 않고 계정 밸런서가 다른 계정으로 옮깁니다(예전과 같음).
+- **학습**: 작업 종류(역할 · 정의 이름 · 지정한 tier)마다 마지막 성공이 필요했던 단계(등급×effort 단계)를 개인 저장소 `model-escalation-learned.json`에 기억해 다음엔 그 단계부터 시작합니다. 그 단계에서 **5회 연속 성공**하거나 **7일**이 지나면 다음 하나는 **한 단계 낮춰 시험**(디로드)하고, 성공하면 기록이 내려가고 실패하면 다시 올라갑니다.
+- **표시**: `run.retry` 이벤트의 선택 필드 `ladder`("haiku·low → effort high → sonnet·medium")가 채팅 하위 카드·재시도 줄, `list_agents`(`ladder …`), Discord 하위 스레드와 부모의 하위 줄(🪜)에 보입니다. `spawn_agent` 응답에 시작 단계(학습·디로드 여부)와 시도 횟수가 붙습니다.
+- **설정** `agent.modelEscalation`: `"progressive"`(기본, 위 규칙) · `"fixed"`(예전: 기본 standard, effort 한 번 → 한 등급 위, heavy·frontier는 한 등급으로 봄, 3회, 학습 없음) · `{"mode":"progressive","maxAttempts":1~12,"learn":true,"deloadDays":7,"deloadAfter":5}`.
+- 모델 오류 대체(`agent.fallbacks`, native-failover)는 상향이 아니라 장애 대응이라 예전 3등급 기준(heavy = heavy+frontier)을 그대로 씁니다.
 
 ## 구독 먼저, API 키는 대체
 
@@ -15,12 +34,12 @@
 
 ## 등급 기준
 
-- **light**: 소형·저가(고빈도, 간단한 작업). **standard**: 일상 작업용 중형. **heavy**: 프런티어급.
+- **light**: 소형·저가(고빈도, 간단한 작업). **standard**: 일상 작업용 중형. **heavy**: 대형(Opus급). **frontier**: 최상위 가격대(Fable급, Opus의 약 두 배).
 - 등급은 각 사가 그 모델을 무엇에 쓰라고 하는지, 어느 모델과 비교하는지, 가격, 공식 벤치마크로 정했습니다.
 - **성능 점수(0~100)**: 상대 추정치입니다. 프로바이더가 Artificial Analysis Intelligence Index(v5.0 / v5.0.2)를 공개한 모델은 그 값 + 30, 나머지는 공식 비교표(Terminal-Bench 4.x, GDPval-AA, FrontierCode, OSWorld 2.1, HLE 등)에서 지수가 있는 모델 옆에 놓았습니다. 벤치마크 수치 자체가 아닙니다.
 - **상대 비용**: 출력 $/MTok ÷ 10 (Claude Sonnet 5.5·GPT-6.2 Sol = 1.0). 구독은 토큰당 요금이 없지만 쿼터를 대략 같은 비율로 씁니다.
-- **등급 안 순서 = 자동 선택 순서**: 성능 대비 비용. 예) Claude heavy는 Opus 5.5가 Fable 5.2보다 먼저(Anthropic 권장 시작 모델, Fable은 두 배 가격에 몇 점 높음), Gemini heavy는 Carbon이 Neon보다 먼저(Google이 어려운 작업에 올려 보내라는 모델).
-- 이전 이름 규칙에서 바뀐 것: **GPT Sol heavy → standard**(OpenAI의 "일상 작업" 모델, Sonnet과 같은 가격), **GPT Astra 새로 heavy**, **Gemini 4 Neon standard → heavy**, **Gemini 4 Hydrogen light → standard**(Google이 Sonnet 5.5·GPT-6.1 Terra와 비교), Claude Fable·Mythos heavy 명시. 음성·이미지·임베딩·Live·TTS 모델과 폐지된 모델(Gemini 4 Argon 등)은 등급으로 고르지 않습니다.
+- **등급 안 순서 = 자동 선택 순서**: 성능 대비 비용. 예) Claude Fable 5.2는 두 배 가격이라 2026-12-19부터 heavy 위 frontier 등급, Gemini heavy는 Carbon이 Neon보다 먼저(Google이 어려운 작업에 올려 보내라는 모델).
+- 이전 이름 규칙에서 바뀐 것: **GPT Sol heavy → standard**(OpenAI의 "일상 작업" 모델, Sonnet과 같은 가격), **GPT Astra 새로 heavy**, **Gemini 4 Neon standard → heavy**, **Gemini 4 Hydrogen light → standard**(Google이 Sonnet 5.5·GPT-6.1 Terra와 비교), Claude Fable·Mythos와 GPT Astra는 2026-12-19부터 frontier(Fable과 Astra는 같은 $8/$40). 음성·이미지·임베딩·Live·TTS 모델과 폐지된 모델(Gemini 4 Argon 등)은 등급으로 고르지 않습니다.
 - "—"는 공식 문서에서 확인하지 못한 값입니다(추측하지 않음).
 
 ## Claude (Anthropic)
@@ -28,21 +47,21 @@
 | 모델 | 등급 | 점수 | 성능 근거(공식) | 가격 입력/출력 $/MTok | 컨텍스트 | 기본 effort | 확인 | 출처 |
 |---|---|---|---|---|---|---|---|---|
 | claude-opus-5-5 | heavy ① | 89 | AA Index v5.0.2 59.1; Terminal-Bench 4.0 66.4%, GDPval-AA 1846, OSWorld 2.1 81.8% | 4 / 20 | 1M | medium | 2026-12-18 | [overview](https://platform.claude.com/docs/en/models/overview), [발표](https://www.anthropic.com/claude-opus-5-5) |
-| claude-fable-5-2 | heavy ② | 95 | AA Index v5.0.2 64.8; Terminal-Bench 4.1 65.8% (OpenAI 비교표) | 8 / 40 | 1M | high | 2026-12-18 | [overview](https://platform.claude.com/docs/en/models/overview), [OpenAI 비교표](https://openai.com/index/introducing-gpt-6-3-astra/) |
-| claude-mythos-5-2 | heavy ③ | 95 | Fable 5.2와 같은 능력(검증 조직 전용) | 8 / 40 | 1M | — | 2026-12-18 | [choosing a model](https://platform.claude.com/docs/en/about-claude/models/choosing-a-model) |
+| claude-fable-5-2 | frontier ① | 95 | AA Index v5.0.2 64.8; Terminal-Bench 4.1 65.8% (OpenAI 비교표) | 8 / 40 | 1M | high | 2026-12-18 | [overview](https://platform.claude.com/docs/en/models/overview), [OpenAI 비교표](https://openai.com/index/introducing-gpt-6-3-astra/) |
+| claude-mythos-5-2 | frontier ② | 95 | Fable 5.2와 같은 능력(검증 조직 전용) | 8 / 40 | 1M | — | 2026-12-18 | [choosing a model](https://platform.claude.com/docs/en/about-claude/models/choosing-a-model) |
 | claude-sonnet-5-5 | standard ① | 85 | Terminal-Bench 4.0 70.6%, GDPval-AA 1844, OSWorld 2.1 80.1%, HLE(도구) 64.5% | 2 / 10 | 1M | high | 2026-12-18 | [발표](https://www.anthropic.com/claude-sonnet-5-5) |
 | claude-haiku-5-5 | light ① | 72 | GDPval-AA 1620, Terminal-Bench 4.0 39.2%, FrontierCode 1.1 46.4%, OSWorld 2.1 72.4% | 0.10~ / 0.50~ | 1M | medium | 2026-12-18 | [발표](https://www.anthropic.com/claude-haiku-5-5) |
-| 이전 세대 | | | Opus 5(84)·Fable 5.1(86)·Opus 4.8~4(78~64) heavy, Sonnet 5(70)·4.6~4 standard, Haiku 4.5(45) light | overview 표 | | | 2026-12-18 | [overview](https://platform.claude.com/docs/en/models/overview) |
+| 이전 세대 | | | Opus 5(84)·Opus 4.8~4(78~64) heavy, Fable 5.1(86)·5 frontier, Sonnet 5(70)·4.6~4 standard, Haiku 4.5(45) light | overview 표 | | | 2026-12-18 | [overview](https://platform.claude.com/docs/en/models/overview) |
 
 ## OpenAI (API 키 · ChatGPT/Codex 구독)
 
 | 모델 | 등급 | 점수 | 성능 근거(공식) | 가격 입력/출력 $/MTok | 컨텍스트 | 기본 effort | 확인 | 출처 |
 |---|---|---|---|---|---|---|---|---|
-| gpt-6.3-astra | heavy ① | 94 | AA Index v5.0.2 64.0; Terminal-Bench 4.1 67.3%, Vals Index 71.7% | 8 / 40 | 1.05M (Codex 기본 272K) | — (low~max) | 2026-12-18 | [models](https://developers.openai.com/api/docs/models), [발표](https://openai.com/index/introducing-gpt-6-3-astra/) |
+| gpt-6.3-astra | frontier ① | 94 | AA Index v5.0.2 64.0; Terminal-Bench 4.1 67.3%, Vals Index 71.7% | 8 / 40 | 1.05M (Codex 기본 272K) | — (low~max) | 2026-12-18 | [models](https://developers.openai.com/api/docs/models), [발표](https://openai.com/index/introducing-gpt-6-3-astra/) |
 | gpt-6.2-sol | standard ① | 82 | 6.2 수치 없음; GPT-6 Sol이 Sonnet 5.5 비교표에서 FrontierCode 49.3%, GDPval-AA 1487 | 2 / 10 | 1.05M (Codex 기본 500K) | medium(권장) | 2026-12-18 | [model selection](https://developers.openai.com/api/docs/guides/model-selection) |
 | gpt-6.1-terra | standard ② | 78 | Hydrogen 카드 비교: AutomationBench-AA 60.2%, OSWorld 2.1 74.2%, HLE-Diamond 47.3% | 1 / 5 | 1.05M | medium(권장) | 2026-12-18 | [models](https://developers.openai.com/api/docs/models), [Hydrogen 카드](https://deepmind.google/models/model-cards/gemini-4-hydrogen/) |
 | gpt-6-luna | light ① | 62 | GDPval-AA 1437, Terminal-Bench 4.0 16.4%, FrontierCode 1.1 42.4% (Haiku 5.5 비교표) | 0.1 / 0.5 | 1.05M | high(Codex 권장) | 2026-12-18 | [models](https://developers.openai.com/api/docs/models), [Codex models](https://learn.chatgpt.com/docs/models) |
-| 이전 세대 | | | 6.2 Astra(88)·6 Astra(87) heavy; 6.1 Sol(78)·6 Sol(76)·5.6 Sol(68, Codex 2026-12-02 퇴역)·5.6 Terra standard; 5.6 Luna·5.4 mini/nano light | — | | | 2026-12-18 | [Codex models](https://learn.chatgpt.com/docs/models) |
+| 이전 세대 | | | 6.2 Astra(88)·6 Astra(87) frontier; 6.1 Sol(78)·6 Sol(76)·5.6 Sol(68, Codex 2026-12-02 퇴역)·5.6 Terra standard; 5.6 Luna·5.4 mini/nano light | — | | | 2026-12-18 | [Codex models](https://learn.chatgpt.com/docs/models) |
 
 ## Gemini (Google)
 
@@ -60,9 +79,10 @@ Gemini 4 Neon 모델 카드는 내려받은 페이지가 깨져 읽지 못했습
 
 | 작업 | 등급 | 자동 선택 후보(구독이 있을 때 이 순서로 분산) | 메모 |
 |---|---|---|---|
-| 간단한 수정, 파일 검색·정리, 요약, 추출·분류, 대량 반복 | light | Claude Haiku 5.5 · GPT-6 Luna · Gemini 3.5 Flash-Lite | effort low. 여러 개를 한꺼번에 돌릴 때 |
-| 조사, 코드 리뷰, 문서 작성, 범위가 정해진 버그 수정·기능 추가 | standard (기본) | Claude Sonnet 5.5 · GPT-6.2 Sol · Gemini 4 Hydrogen | effort medium. 화면·차트 해석은 GPT-6.1 Terra(`openai:terra`) |
-| 어려운 코딩, 설계, 여러 서비스에 걸친 디버깅, 위험한 변경, 긴 자율 작업 | heavy | Claude Opus 5.5 · GPT-6.3 Astra · Gemini 4 Carbon | effort high. 그래도 막히면 `claude:fable`(Fable 5.2) 또는 `gemini:neon` |
+| 간단한 수정, 파일 검색·정리, 요약, 추출·분류, 대량 반복 (그리고 tier를 정하지 않은 모든 작업의 시작) | light (기본) | Claude Haiku 5.5 · GPT-6 Luna · Gemini 3.5 Flash-Lite | effort low → 실패 시 high → xhigh → standard |
+| 조사, 코드 리뷰, 문서 작성, 범위가 정해진 버그 수정·기능 추가 | standard | Claude Sonnet 5.5 · GPT-6.2 Sol · Gemini 4 Hydrogen | effort medium. 화면·차트 해석은 GPT-6.1 Terra(`openai:terra`) |
+| 어려운 코딩, 설계, 여러 서비스에 걸친 디버깅, 위험한 변경, 긴 자율 작업 | heavy | Claude Opus 5.5 · GPT-6.3 Astra(OpenAI는 heavy 없음) · Gemini 4 Carbon | effort medium부터 |
+| heavy로도 막히는 가장 어려운 작업 | frontier | Claude Fable 5.2 · GPT-6.3 Astra | effort medium부터. Gemini는 frontier 없음 |
 
 ## 갱신 방법
 

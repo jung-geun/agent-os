@@ -5,7 +5,7 @@ import {AppError} from '@agent-os/contracts';
 import {parseNativeCommand,type NativeAccepted,type NativeEventType,type NativeRequester,type NativeRole,type NativeTier} from '@agent-os/contracts/native-agent';
 import type {Database} from '@agent-os/db';
 import {jsonOf} from './light-model.ts';
-import {pickTierModel,type RouterConnection} from './native-model-router.ts';
+import {pickLegacyTierModel,type RouterConnection} from './native-model-router.ts';
 import {readRequester,wasManager} from './native-requester.ts';
 import {billingKind,groupsBy,resolveModelName} from './native-subagent-models.ts';
 
@@ -129,8 +129,8 @@ export async function auxCandidates(host:Pick<GoalHost,'connections'|'defaultBin
  if(!text||text==='light'||text==='small')for(const item of await host.lightCandidates().catch(()=>[]))add(item);
  else{
   const list=await host.connections().catch(()=>[] as RouterConnection[]),own=list.find(item=>item.id===base?.connectionId);
-  const tier=({standard:'standard',medium:'standard',heavy:'heavy',large:'heavy'} as Record<string,NativeTier>)[text];
-  if(tier){const picked=own?pickTierModel(list,own,tier):null;if(picked)add({connectionId:picked.connectionId,model:picked.model});}
+  const tier=({standard:'standard',medium:'standard',heavy:'heavy',large:'heavy',frontier:'frontier'} as Record<string,NativeTier>)[text];
+  if(tier){const picked=own?pickLegacyTierModel(list,own,tier):null;if(picked)add({connectionId:picked.connectionId,model:picked.model});}
   else{
    const groups=groupsBy(list,billingKind(),null);
    for(const item of [...resolveModelName(groups.subscription,want,own),...resolveModelName(groups.api,want,own,'api')])add({connectionId:item.connectionId,model:item.model});

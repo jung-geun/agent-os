@@ -24,7 +24,7 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  z.object({type:z.literal('run.steered'),payload:z.object({text:z.string(),attachments:z.array(NativeAttachment).optional().catch(undefined),sender:z.string().max(100).optional().catch(undefined)})}),
  z.object({type:z.literal('session.titled'),payload:z.object({title:z.string()})}),
  // A child agent's failed attempt starting again: every field is optional, a malformed one is left out of what is shown.
- z.object({type:z.literal('run.retry'),payload:z.object({attempt:extra,of:extra,reason:extra,model:extra,effort:extra,tier:extra,connectionLabel:extra})}),
+ z.object({type:z.literal('run.retry'),payload:z.object({attempt:extra,of:extra,reason:extra,model:extra,effort:extra,tier:extra,connectionLabel:extra,ladder:extra})}),
  // A run moving to the next model of its fallback chain (native-failover.ts): `text` is the one-line notice shown in the conversation.
  z.object({type:z.literal('run.failover'),payload:z.object({text:extra,model:extra,reason:extra,from:extra,to:extra,kind:extra,tier:extra})}),
  // The conversation's model (or the effort) changed while the run works (native-model-switch.ts): pending, applied from a turn, cancelled, failed.
@@ -67,15 +67,15 @@ export function parseSessionDetail(raw:unknown):z.infer<typeof NativeSessionDeta
 const textOf=(value:unknown,max=200)=>typeof value==='string'&&value.trim()?(value.trim().length>max?value.trim().slice(0,max-1)+'…':value.trim()):undefined;
 const countOf=(value:unknown)=>typeof value==='number'&&Number.isInteger(value)&&value>=0?value:undefined;
 /** The model, reasoning effort, tier and account a run (or its latest retry) works with, as far as its events said. */
-export interface RunAttempt {model?:string;effort?:string;tier?:string;connectionLabel?:string;/** Set after a retry: this attempt's number of how many. */attempt?:number;of?:number}
+export interface RunAttempt {model?:string;effort?:string;tier?:string;connectionLabel?:string;/** Set after a retry: this attempt's number of how many. */attempt?:number;of?:number;/** A child's model ladder so far (agent.modelEscalation): "haiku·low → effort high → sonnet·medium". */ladder?:string}
 function attemptOf(payload:Record<string,unknown>):RunAttempt{
- const fields:RunAttempt={model:textOf(payload.model,120),effort:textOf(payload.effort,40),tier:textOf(payload.tier,40),connectionLabel:textOf(payload.connectionLabel,120),attempt:countOf(payload.attempt),of:countOf(payload.of)};
+ const fields:RunAttempt={model:textOf(payload.model,120),effort:textOf(payload.effort,40),tier:textOf(payload.tier,40),connectionLabel:textOf(payload.connectionLabel,120),attempt:countOf(payload.attempt),of:countOf(payload.of),ladder:textOf(payload.ladder,240)};
  return Object.fromEntries(Object.entries(fields).filter(([,value])=>value!==undefined)) as RunAttempt;
 }
 /** The step a retry shows in its run: which attempt, with what, and why the one before failed. */
 export function retrySummary(payload:Record<string,unknown>):string{
- const {attempt,of,model,effort,tier,connectionLabel}=attemptOf(payload),reason=textOf(payload.reason,200);
- return ['🔁 재시도'+(attempt!==undefined?' '+attempt+(of!==undefined?'/'+of:''):''),model,effort&&'effort '+effort,tier,connectionLabel,reason&&'이전 시도 실패: '+reason].filter(Boolean).join(' · ');
+ const {attempt,of,model,effort,tier,connectionLabel,ladder}=attemptOf(payload),reason=textOf(payload.reason,200);
+ return ['🔁 재시도'+(attempt!==undefined?' '+attempt+(of!==undefined?'/'+of:''):''),model,effort&&'effort '+effort,tier,connectionLabel,ladder&&'사다리 '+ladder,reason&&'이전 시도 실패: '+reason].filter(Boolean).join(' · ');
 }
 export interface ConsoleHistory {
  sessionId:string;

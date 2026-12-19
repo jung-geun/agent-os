@@ -491,8 +491,12 @@ export const usageRemaining=(window:NativeUsageWindow,now:number)=>window.resets
  */
 export const NativeSideAnswer=z.object({command:z.string(),text:z.string(),choices:z.array(NativeModelChoice).max(25).optional(),providers:z.array(NativeModelProvider).max(24).optional(),effort:NativeEffortView.optional(),usages:NativeUsages.optional(),/** `/new`, `/resume`: the conversation is bound to a chat channel, and this is the session the channel now uses (absent: the next message opens one). */channelBound:z.boolean().optional(),sessionId:z.uuid().optional()}).strict();
 export type NativeSideAnswer=z.infer<typeof NativeSideAnswer>;
-/** How heavy a child agent's task is, which picks its model family member: light (Haiku, Luna), standard (Sonnet, Terra), heavy (Opus, Sol). */
-export const NativeTier=z.enum(['light','standard','heavy']);
+/**
+ * How heavy a child agent's task is, which picks its model family member (apps/control model-tiers.ts): light (Haiku, Luna),
+ * standard (Sonnet, Sol, Terra), heavy (Opus, Carbon), frontier (Fable, Astra). `frontier` is newer (2026-12-19): an older
+ * generation that meets it in stored data reads it with safeParse/catch and falls back.
+ */
+export const NativeTier=z.enum(['light','standard','heavy','frontier']);
 export type NativeTier=z.infer<typeof NativeTier>;
 
 export const NativeSessionCreate=z.object({title:z.string().trim().min(1).max(200).optional()}).strict();

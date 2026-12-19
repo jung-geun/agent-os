@@ -28,6 +28,7 @@ import {chatAnswerSettingRows} from './native-chat-answer.ts';
 import {instructionSettingRows} from './native-instructions.ts';
 import {queueModeSettingRows} from './native-queue-mode.ts';
 import {subagentModelSettingRows} from './native-subagent-models.ts';
+import {modelEscalationSettingRows} from './native-model-escalation.ts';
 import {eagerToolsSettingRows} from './native-prompt.ts';
 import {openClawToolSettingRows} from './native-tools-openclaw/policy.ts';
 import {messageSettingRows} from './native-tools-openclaw/run-tools.ts';
@@ -272,6 +273,7 @@ export class AgentOSSettings {
    ...instructionSettingRows(this.deps.store),
    ...queueModeSettingRows(this.deps.store),
    ...subagentModelSettingRows(this.deps.store),
+   ...modelEscalationSettingRows(this.deps.store),
    ...eagerToolsSettingRows(this.deps.store),
    ...openClawToolSettingRows(this.deps.store),
    ...messageSettingRows(this.deps.store),

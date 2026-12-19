@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import type {ModelStreamRequest} from '@agent-os/contracts';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
+import {failureHint} from '../../apps/control/src/native-model-escalation.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts} from './native-model.ts';
 
@@ -75,7 +76,8 @@ describe('messages for a sub-agent from its post',()=>{
   expect(await agent.completion(resumed.runId,AbortSignal.timeout(20_000))).toMatchObject({state:'succeeded',finalText:'테스트 추가함'});
   // The continuation started from the child's own transcript: its task, then the new instruction.
   const request=model.requests.filter(item=>!isMain(item)).at(-1)!;
-  expect(userTexts(request)[0]).toBe('기능 구현');
+  // A progressive child's task ends with the one-line "FAILED:" hint (agent.modelEscalation, 2026-12-19).
+  expect(userTexts(request)[0]).toBe('기능 구현'+failureHint);
   expect(userTexts(request).at(-1)).toContain('사용자 지시: 테스트도 추가해');
   // The same message again finds the same run.
   expect(await agent.childMessage({sessionId:sub,message:'테스트도 추가해',idempotencyKey:'discord:2',origin})).toMatchObject({runId:resumed.runId});

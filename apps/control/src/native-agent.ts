@@ -34,8 +34,10 @@ import {memoryContext,recallLimits,type NativeMemory} from './native-memory.ts';
 import {attachmentNote,NativeAttachmentStore} from './native-attachments.ts';
 import {isDocumentAttachment} from './native-documents.ts';
 import type {NativeVoice} from './native-voice.ts';
+import type {DevHostsHook} from './dev-hosts-tool.ts';
 import {groupProviders,providerKey,providerOf,representativeConnection} from '@agent-os/contracts/model-catalog';
-import {nextTier,pickTierModel,quotaFailure,raisedEffort,rankAccounts,tierEffort,tierOf,type RouterConnection} from './native-model-router.ts';
+import {legacyTier,nextTier,pickLegacyTierModel,pickTierModel,quotaFailure,raisedEffort,rankAccounts,tierEffort,tierOf,tierOrder,type RouterConnection} from './native-model-router.ts';
+import {EscalationMemory,attemptsOf,failureHint,ladderLine,raiseEffort,readModelEscalation,reportsFailure,rungEffort,rungLabel,rungText,stageOf,startTier,taskKind,type EscalationState} from './native-model-escalation.ts';
 
 import {classifyFailure,NativeFailover,queuedOf,type FailoverHost,type FailoverOptions} from './native-failover.ts';
 import {appliedLine,choiceKey,pendingReply,switchName,switchedView} from './native-model-switch.ts';
@@ -148,7 +150,7 @@ const TurnSettings=z.object({turns:z.number().int().min(10).max(turnCheckpoints.
 const fastApis=new Set(['openai-responses','openai-chatgpt-responses']);
 const StoredMessage=z.looseObject({role:z.enum(['user','assistant','toolResult']),requiresProviderReasoning:z.boolean().optional(),toolCallId:z.string().optional(),content:z.union([z.string(),z.array(z.looseObject({type:z.string(),id:z.string().optional()}))]).optional()});
 const StoredMessages=z.array(StoredMessage);
-const SpawnInput=z.object({role:z.enum(['coding','task']),task:z.string().trim().min(1).max(12000),cwd:z.string().min(1).max(4096).optional(),tier:NativeTier.optional(),model:z.string().trim().min(1).max(120).optional(),effort:NativeEffort.optional(),engine:ChildEngine.optional(),isolation:z.enum(['none','worktree']).optional(),agent:z.string().trim().min(1).max(64).optional()}).strict();
+const SpawnInput=z.object({role:z.enum(['coding','task']),task:z.string().trim().min(1).max(12000),cwd:z.string().min(1).max(4096).optional(),tier:NativeTier.optional(),model:z.string().trim().min(1).max(120).optional(),effort:NativeEffort.optional(),engine:ChildEngine.optional(),isolation:z.enum(['none','worktree']).optional(),agent:z.string().trim().min(1).max(64).optional(),host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional()}).strict();
 const WaitInput=z.object({runId:z.uuid().optional(),runIds:z.array(z.uuid()).min(1).max(24).optional(),timeoutMs:z.number().int().min(1000).max(600000).optional(),any:z.boolean().optional()}).strict().refine(input=>(input.runId===undefined)!==(input.runIds===undefined),{message:'Give runId or runIds, not both.'});
 const RunIdInput=z.object({runId:z.uuid()}).strict();
 const NoInput=z.object({}).strict();
@@ -160,7 +162,7 @@ const nullable=(value:unknown)=>value===null||value===undefined?null:String(valu
 interface Outcome {state:NativeRunState;finalText:string|null;question:string|null;/** The same question with its choices, for a channel that shows them as buttons. */ask?:Question|null;errorCode:string|null;errorMessage:string|null;tokens:number;turns:number;/** False when the run failed before any reply or tool call, so nothing was done that a retry would repeat. */progressed?:boolean}
 /** The model a run uses: its conversation's own, or the default. */
 interface Binding {connectionId:string;model:string}
-interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** A main run's: the conversation's own model choice as the run last read it (native-model-switch.ts), and whether a change waiting for its next model request was announced. */chosen?:{key:string;binding:Binding|null};pendingNoted?:boolean;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;/** A child's: subscription or API fallback, as its model was chosen (native-subagent-models.ts billingNote). */billing?:string;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;/** Aborted when the current attempt ends (finished, failed, timed out): its open confirmation cards close. */asksDone?:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
+interface ActiveRun {/** A spawn_agent child that runs on a CLI agent (cli-agents.ts) instead of the Pi agent, in this directory. */cli?:{engine:CliAgentId;cwd:string};/** A child in an isolated worktree (native-worktree.ts): its record and working directory there. */worktree?:{id:string;cwd:string};/** The account that serves this attempt (chosen among accounts of the same provider). */binding?:Binding;/** The model the run asked for: its conversation's, or the one picked for a child; `binding` serves it. */requested?:Binding;/** A main run's: the conversation's own model choice as the run last read it (native-model-switch.ts), and whether a change waiting for its next model request was announced. */chosen?:{key:string;binding:Binding|null};pendingNoted?:boolean;/** Reasoning effort for this run in place of the agent's setting (children by tier, raised on retry). */effort?:NativeEffort;tier?:NativeTier;/** A child's model ladder: what it ran on and each step up after a failure (native-model-escalation.ts). */escalation?:EscalationState;/** A child's: subscription or API fallback, as its model was chosen (native-subagent-models.ts billingNote). */billing?:string;connectionLabel?:string;id:string;sessionId:string;parentId:string|null;role:NativeRole;controller:AbortController;/** Aborted when the current attempt ends (finished, failed, timed out): its open confirmation cards close. */asksDone?:AbortController;children:Set<string>;cancelled:boolean;shuttingDown:boolean;/** Set while AgentOS drains for a restart: the run stops before its next model request. */suspending?:boolean;/** A child that continues its sub-session (native-resume.ts): it starts from the sub-session's saved transcript. */resumed?:boolean;/** Children this run is waiting for in wait_agent right now (they are not announced separately). */waitingFor?:Set<string>|undefined;done:Promise<void>;agent?:Agent;
  /** Messages the owner sent into this run, for the journal; the run no longer takes any once it has finished its last turn. */steers:string[];/** Messages steered in (request key, the text put into the run) that the model has not read yet: marked read (`run.queue_changed` "read") as they enter its context, so the queue stops listing them. */unreadSteers?:{key:string;text:string}[];/** Confirmation cards whose call was put on hold because a user message came (confirmTaint), by the call they ask about: the same call again waits for that card, or takes the answer it got meanwhile. */heldCards?:Map<string,AsyncAsk>;/** Fired by every message steered in (native-async.ts Attention): waits return at once, a long command moves to a background job. */attention:Attention;/** ask_user calls waiting for their answer in this attempt right now (`open`, since when), and the time spent so far (askInRun): the time checkpoint leaves it out. */userWait?:{open:number;since:number;totalMs:number};/** Sent before the agent existed; handed over as it starts. */early:string[];closing:boolean;/** Set once the model is known: whether it reads pictures. */seesImages?:boolean;/** The summary of the last compaction in this run, so the conversation is retitled from it. */compacted?:string;
  /** A child's: the model connection its sub-session title is written with, and the title written as it started (awaited before the final one). */titleBinding?:Binding;titling?:Promise<void>;
  /** A main run's: who sent the message it started from (native-requester.ts), the first non-manager steered into it since, and jobs to run once it has finished. */requester?:NativeRequester|null;tainted?:{by:NativeRequester|null};after?:(()=>Promise<void>)[];
@@ -357,6 +359,11 @@ export class NativeAgentService implements NativeChannelGateway {
  private readonly childRotation=new Map<string,number>();
  /** Child run id → how its model was chosen (구독 / API 대체 …), for list_agents after the child finished; newest last, bounded. */
  private readonly childBilling=new Map<string,string>();
+ /** The ladder a child climbed ("haiku·low → effort high → sonnet·medium"), for list_agents once it ended. */
+ private readonly childLadder=new Map<string,string>();
+ /** Learned start rungs per task kind (native-model-escalation.ts); made on first use. */
+ private escalationMemoryCache:EscalationMemory|undefined;
+ private get escalationMemory():EscalationMemory{return this.escalationMemoryCache??=new EscalationMemory(this.options.store);}
  /** When the quota of each account was last asked for, so a failing reading is not retried on every run. */
  private readonly usageTried=new Map<string,number>();
  /** Child agents being started right now, counted against the limit before they are active. */
@@ -405,6 +412,8 @@ export class NativeAgentService implements NativeChannelGateway {
  extraMainTools:()=>AgentTool[]=()=>[];
  /** Tools every run gets with what it may know about itself (agentos_settings from agentos-settings-tool.ts); main and child runs alike. */
  runTools:(run:NativeRunContext)=>AgentTool[]=()=>[];
+ /** Development computers (dev-hosts-tool.ts installDevHosts): exec host, dev_hosts, dev_sync and spawn_agent host; undefined = none wired. */
+ devHosts:DevHostsHook|undefined=undefined;
  /** Skills a user can call with `/skill:name` (set by installSkillWorkshop). */
  skillCatalog:()=>{name:string;description:string}[]=()=>[];
  /** Skills tool_search finds for a run of the role (set by installSkillWorkshop); only runs with skill_read get them. */
@@ -2775,7 +2784,7 @@ export class NativeAgentService implements NativeChannelGateway {
    this.launch({id:next.id,sessionId:next.session_id,parentId:null,role:'main'},claimed[0]!.prompt,undefined,{requester,...execEffort?{effort:execEffort}:{}});
   }
  }
- private launch(identity:{id:string;sessionId:string;parentId:string|null;role:NativeRole},prompt:string,binding?:Binding,options:{effort?:NativeEffort;tier?:NativeTier;billing?:string;requester?:NativeRequester|null;resumed?:boolean;cli?:ActiveRun['cli'];worktree?:ActiveRun['worktree']}={}):ActiveRun{
+ private launch(identity:{id:string;sessionId:string;parentId:string|null;role:NativeRole},prompt:string,binding?:Binding,options:{effort?:NativeEffort;tier?:NativeTier;escalation?:EscalationState;billing?:string;requester?:NativeRequester|null;resumed?:boolean;cli?:ActiveRun['cli'];worktree?:ActiveRun['worktree']}={}):ActiveRun{
   const run:ActiveRun={...identity,...binding?{requested:binding}:{},...options,controller:new AbortController(),children:new Set(),cancelled:false,shuttingDown:false,done:Promise.resolve(),steers:[],early:[],attention:new Attention(),closing:false};
   this.active.set(run.id,run);
   run.done=this.execute(run,prompt).finally(()=>{this.active.delete(run.id);this.pump();});
@@ -2798,17 +2807,22 @@ export class NativeAgentService implements NativeChannelGateway {
    try{outcome=run.cli?await runCliChild(this.cliAgents,{...run.cli,prompt,scope:this.toolContext().scope,signal:run.controller.signal,emit:(type,payload)=>this.emit(run,type,payload)}):await this.runAgent(run,prompt+note);}
    catch(error){outcome={state:run.cancelled?'cancelled':run.shuttingDown?'interrupted':'failed',finalText:null,question:null,errorCode:error instanceof AppError?error.code:'internal_error',errorMessage:error instanceof AppError?error.message:'에이전트 실행 중 알 수 없는 오류가 발생했습니다.',tokens:0,turns:0};}
    tokens+=outcome.tokens;turns+=outcome.turns;
-   if(outcome.state!=='failed'||run.cli||run.cancelled||run.shuttingDown||this.closed)break;
+   // A progressive child that says it could not do the task ("FAILED:") climbs its ladder like a failed one (native-model-escalation.ts).
+   const reported=outcome.state==='succeeded'&&!run.cli&&!run.cancelled&&!run.shuttingDown&&!this.closed&&run.escalation?.mode==='progressive'&&reportsFailure(outcome.finalText);
+   if(!reported&&(outcome.state!=='failed'||run.cli||run.cancelled||run.shuttingDown||this.closed))break;
    // A model request that failed: the same model again after a backoff, another account, or the next model of the fallback chain,
    // continuing from the transcript the attempt ended with (native-failover.ts). Otherwise the retries below (sub-agents) or the end.
-   if(await this.failover.recover(run,outcome).catch(error=>{this.options.onError?.(error);return false;}))continue;
-   const next=await this.nextAttempt(run,outcome,attempt).catch(()=>null);
+   if(!reported&&await this.failover.recover(run,outcome).catch(error=>{this.options.onError?.(error);return false;}))continue;
+   const failed:Outcome=reported?{...outcome,state:'failed',errorCode:'self_reported_failure',errorMessage:'하위 에이전트가 작업을 끝내지 못했다고 보고했습니다: '+preview(outcome.finalText??'',300)}:outcome;
+   const next=await this.nextAttempt(run,failed,attempt).catch(()=>null);
    if(!next)break;
    attempt++;
-   await this.emit(run,'run.retry',{attempt,of:maxAttempts,reason:preview(outcome.errorMessage??outcome.errorCode??'실패',300),model:next.model,effort:next.effort,...run.tier?{tier:run.tier}:{},change:next.change}).catch(error=>this.options.onError?.(error));
-   note='\n\n[AgentOS] 이 작업의 이전 시도가 실패했습니다: '+preview(withoutProviderMessage(outcome.errorMessage)??outcome.errorCode??'원인 미상',600)+(outcome.finalText?'\n이전 시도의 마지막 메시지: '+preview(outcome.finalText,1500):'')+'\n이전 시도가 이미 바꾼 파일이나 상태가 있을 수 있으니 먼저 현재 상태를 확인한 뒤 작업을 끝내세요.';
+   await this.emit(run,'run.retry',{attempt,of:run.escalation?.max??maxAttempts,reason:preview(failed.errorMessage??failed.errorCode??'실패',300),model:next.model,effort:next.effort,...run.tier?{tier:run.tier}:{},change:next.change,...run.escalation?{ladder:ladderLine(run.escalation.steps)}:{}}).catch(error=>this.options.onError?.(error));
+   note='\n\n[AgentOS] 이 작업의 이전 시도가 실패했습니다: '+preview(withoutProviderMessage(failed.errorMessage)??failed.errorCode??'원인 미상',600)+(failed.finalText&&!reported?'\n이전 시도의 마지막 메시지: '+preview(failed.finalText,1500):'')+'\n이전 시도가 이미 바꾼 파일이나 상태가 있을 수 있으니 먼저 현재 상태를 확인한 뒤 작업을 끝내세요.';
   }
   outcome={...outcome,tokens,turns};
+  // A child's ladder: the rung its success needed is learned for its task kind (native-model-escalation.ts).
+  if(run.escalation&&run.role!=='main'&&!run.cli)await this.escalationDone(run,outcome);
   if(run.suspending&&outcome.state==='interrupted')outcome={...outcome,...this.drainMode==='restart-no-resume'?{errorCode:'restart_interrupted',errorMessage:restartStoppedMessage}:{errorCode:'upgrade_suspended',errorMessage:this.drainMode==='restart'?restartSuspendedMessage:suspendedMessage}};
   // Children live only as long as the run that started them, except a project's workers (step O2): they go on after its
   // orchestrator run ended (unless it was stopped, or stopped for an upgrade: then they are listed for its continuation) and their
@@ -2855,9 +2869,10 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!base)return;
   const list=(await this.options.models.connections()).items as RouterConnection[];
   const own=list.find(item=>item.id===base.connectionId);
-  const current=tierOf({id:base.model});
-  const picked=current===wanted.tier||!own?null:pickTierModel(list,own,wanted.tier);
-  if(!picked&&current!==wanted.tier)return;
+  // Heavy is read as before the fourth tier (heavy or frontier: Fable and Astra count), so a main conversation keeps its model.
+  const current=tierOf({id:base.model}),same=wanted.tier==='frontier'?current==='frontier':legacyTier(current)===legacyTier(wanted.tier);
+  const picked=same||!own?null:pickLegacyTierModel(list,own,wanted.tier);
+  if(!picked&&!same)return;
   run.requested=picked?{connectionId:picked.connectionId,model:picked.model}:base;
   run.tier=wanted.tier;
   if(wanted.project&&this.config.effort==='auto')run.effort=tierEffort[wanted.tier];
@@ -2966,15 +2981,18 @@ export class NativeAgentService implements NativeChannelGateway {
  /**
   * What a failed run tries next, or null to stop. Any run whose account ran out of quota or was rate limited moves to another
   * account of the same provider (a conversation's run only when it had not finished a turn yet, so nothing is done twice).
-  * A child agent then gets more reasoning effort, then the next stronger model of its provider: up to `maxAttempts` attempts.
+  * A child agent then climbs its ladder (agent.modelEscalation, native-model-escalation.ts): progressive raises the effort on the
+  * same model up to its highest level, then moves to the next tier's model of its provider; fixed raises the effort once, then
+  * moves one tier up. Up to the child's attempts (`escalation.max`, else `maxAttempts`).
   */
  private async nextAttempt(run:ActiveRun,outcome:Outcome,attempt:number):Promise<{model:string;effort:string;change:'account'|'effort'|'model'}|null>{
-  if(attempt>=maxAttempts||!run.requested||!run.binding)return null;
+  if(attempt>=(run.escalation?.max??maxAttempts)||!run.requested||!run.binding)return null;
   if(['provider_not_configured','native_agent_blocked','resume_state_missing','idempotency_conflict','subsession_read_only'].includes(outcome.errorCode??''))return null;
   const list=(await this.options.models.connections()).items as RouterConnection[];
   const spec=await this.spec(run.requested);
   const effortNow=effectiveEffort(run.effort??this.config.effort,spec);
-  if(quotaFailure(outcome.errorMessage,outcome.errorCode)){
+  // A child's own failure report names no account problem, whatever words it uses.
+  if(outcome.errorCode!=='self_reported_failure'&&quotaFailure(outcome.errorMessage,outcome.errorCode)){
    // The account rests for the error's Retry-After (native-account-balancer.ts); another account, or nothing: more effort or a
    // stronger model of the same provider would only meet the same spent accounts.
    this.balancer.cool(run.binding.connectionId,outcome.errorMessage,coolingMs);
@@ -2983,16 +3001,55 @@ export class NativeAgentService implements NativeChannelGateway {
    if(classifyFailure(outcome.errorCode,outcome.errorMessage)==='quota')return null;
   }
   if(run.role==='main')return null;
+  if(run.escalation?.mode==='progressive')return this.climb(run,list,spec,effortNow);
   const raised=spec?.reasoning?raisedEffort(effortNow):null;
   // First more thinking on the same model; once that has been tried (or cannot be), the next stronger model.
-  if(raised&&attempt===1){run.effort=raised;return {model:run.requested.model,effort:raised,change:'effort'};}
+  if(raised&&attempt===1){run.effort=raised;run.escalation?.steps.push('effort '+raised);return {model:run.requested.model,effort:raised,change:'effort'};}
+  if(run.escalation?.pinned)return raised?(run.effort=raised,run.escalation.steps.push('effort '+raised),{model:run.requested.model,effort:raised,change:'effort'}):null;
   const own=list.find(item=>item.id===run.requested!.connectionId);
-  const tier=run.tier??tierOf({id:run.requested.model});
+  // Fixed is the ladder before the fourth tier: heavy and frontier are one rung (a heavy child does not move to Fable).
+  const tier=legacyTier(run.tier??tierOf({id:run.requested.model}));
   const up=own&&tier?nextTier(tier):null;
-  const stronger=own&&up?pickTierModel(list,own,up):null;
-  if(stronger&&up){run.requested={connectionId:stronger.connectionId,model:stronger.model};run.tier=up;run.effort=raised??effortNow;return {model:stronger.model,effort:run.effort,change:'model'};}
-  if(raised){run.effort=raised;return {model:run.requested.model,effort:raised,change:'effort'};}
+  const stronger=own&&up&&up!=='frontier'?pickLegacyTierModel(list,own,up):null;
+  if(stronger&&up){run.requested={connectionId:stronger.connectionId,model:stronger.model};run.tier=up;run.effort=raised??effortNow;run.escalation?.steps.push(rungLabel(stronger.model,run.effort));return {model:stronger.model,effort:run.effort,change:'model'};}
+  if(raised){run.effort=raised;run.escalation?.steps.push('effort '+raised);return {model:run.requested.model,effort:raised,change:'effort'};}
   return null;
+ }
+ /**
+  * One rung up a progressive child's ladder (native-model-escalation.ts): more effort on the same model while it has a higher
+  * level (below high straight to high, then up to its highest), else – unless its model was named exactly – its provider's model
+  * of the next tier that has one, at that tier's start effort. Null at the top.
+  */
+ private async climb(run:ActiveRun,list:readonly RouterConnection[],spec:Parameters<typeof effortsOf>[0],effortNow:NativeEffort):Promise<{model:string;effort:string;change:'effort'|'model'}|null>{
+  const ladder=run.escalation!,requested=run.requested!;
+  const raised=spec?.reasoning?raiseEffort(effortNow,effortsOf(spec)):null;
+  if(raised){run.effort=raised;ladder.steps.push('effort '+raised);return {model:requested.model,effort:raised,change:'effort'};}
+  if(ladder.pinned)return null;
+  const own=list.find(item=>item.id===requested.connectionId),tier=run.tier??tierOf({id:requested.model});
+  if(!own||!tier)return null;
+  for(const up of tierOrder.slice(tierOrder.indexOf(tier)+1)){
+   const next=pickTierModel(list,own,up);
+   if(!next||next.model===requested.model)continue;
+   const binding={connectionId:next.connectionId,model:next.model},nextSpec=await this.spec(binding);
+   const effort=rungEffort({tier:up,stage:0},nextSpec?.reasoning===false?['off']:effortsOf(nextSpec));
+   run.requested=binding;run.tier=up;run.effort=effort;ladder.steps.push(rungLabel(next.model,effort));
+   return {model:next.model,effort,change:'model'};
+  }
+  return null;
+ }
+ /** A child with a ladder ended: its success teaches its task kind the rung it needed (never fails the run). */
+ private async escalationDone(run:ActiveRun,outcome:Outcome){
+  const ladder=run.escalation;
+  if(!ladder)return;
+  if(ladder.steps.length>1){this.childLadder.set(run.id,ladderLine(ladder.steps));if(this.childLadder.size>500)this.childLadder.delete(this.childLadder.keys().next().value!);}
+  if(ladder.mode!=='progressive'||ladder.pinned||!ladder.kind||!ladder.base||!run.tier||!run.requested)return;
+  try{
+   const [setting,spec]=await Promise.all([readModelEscalation(this.options.store),this.spec(run.requested)]);
+   const effort=run.effort?effectiveEffort(run.effort,spec):undefined;
+   const rung={tier:run.tier,stage:stageOf(effort,spec?.reasoning===false?['off']:effortsOf(spec))};
+   const succeeded=outcome.state==='succeeded'&&!reportsFailure(outcome.finalText);
+   await this.escalationMemory.finished(ladder.kind,ladder.base,rung,succeeded,!!ladder.deload,setting);
+  }catch(error){this.options.onError?.(error);}
  }
  /**
   * The account that serves `requested`: among the connections of its provider that offer the model, the one whose quota period
@@ -3650,7 +3707,7 @@ export class NativeAgentService implements NativeChannelGateway {
   };
   const report=(run:NativeRun)=>run.role+' agent '+run.id+': '+run.state+(run.finalText?'\n'+preview(run.finalText,8000):'')+(run.errorMessage?'\nerror: '+withoutProviderMessage(run.errorMessage):'');
   return [
-   tool('spawn_agent','Start a background child agent; returns its runId at once (collect with wait_agent). role coding: software changes (cwd = the project directory); task: research and other chores. The task must be complete and self-contained. tier picks a model across providers, subscriptions first: light (Haiku, Luna, Flash-Lite) for small or many simple tasks, standard (default) for research, review; heavy for hard coding or risky work. model: an id or provider:family (claude:haiku, openai:luna, gemini:flash); effort minimal..xhigh, fit to the model. Coding children in a git repository another child or you already work in get an isolated worktree (isolation "worktree"|"none" decides). engine runs the task on a vendor CLI agent (antigravity, muse-code) instead: only when the owner asked for it. A failed child is retried stronger.'+agentHint,SpawnInput,async input=>{
+   tool('spawn_agent','Start a background child agent; returns its runId at once (collect with wait_agent). role coding: software changes (cwd = the project directory); task: research and other chores. The task must be complete and self-contained. tier: the start rung across providers, subscriptions first: light (Haiku, Luna, Flash-Lite; default) < standard (Sonnet, Sol) < heavy (Opus) < frontier (Fable, Astra). model: an id or provider:family (claude:haiku, openai:luna, gemini:flash); effort minimal..xhigh, fit to the model. Coding children in a git repository another child or you already work in get an isolated worktree (isolation "worktree"|"none" decides). engine runs the task on a vendor CLI agent (antigravity, muse-code) instead: only when the owner asked for it. A failed child retries with more effort, then a higher tier.'+agentHint,SpawnInput,async input=>{
     // Several spawns of one response run together: a slot is taken before the first await, so the limits hold for all of them.
     if(parent.children.size>=nativeLimits.maxChildrenPerRun)throw new AppError('capacity_exceeded','이 실행은 하위 에이전트를 최대 '+nativeLimits.maxChildrenPerRun+'개까지 만들 수 있습니다.',409);
     if(this.active.size+this.spawning>=nativeLimits.maxActiveAgents)throw new AppError('capacity_exceeded','동시에 실행 중인 에이전트가 너무 많습니다. 끝나는 것을 기다린 뒤 다시 시도하세요.',409);
@@ -3670,14 +3727,22 @@ export class NativeAgentService implements NativeChannelGateway {
     try{
     // A child in a worktree works (and its CLI runs) in the worktree's copy of the directory it was given.
     const cwd=placed.record?.cwd??input.cwd;
+    // spawn_agent host (dev-hosts.ts): the child's exec runs on that development computer by default; checked now so a wrong alias fails here.
+    if(input.host&&input.host!=='local'){
+     if(input.engine&&input.engine!=='native')throw new AppError('invalid_input','CLI 엔진(engine) 하위 에이전트는 개발 컴퓨터(host)에서 실행할 수 없습니다. engine 없이 spawn 하세요.',422);
+     if(!this.devHosts)throw new AppError('invalid_input','개발 컴퓨터가 연결되어 있지 않습니다 (host '+input.host+').',422);
+     const role=this.runRole(parent);if(role!=='owner'&&role!=='manager')throw new AppError('forbidden','개발 컴퓨터는 소유자·관리자의 실행에서만 쓸 수 있습니다.',403);
+     this.devHosts.check(input.host);
+    }
     const cli=input.engine&&input.engine!=='native'?await prepareCliChild(this.cliAgents,this.toolContext(),input.engine,cwd):undefined;
-    const choice:{binding?:Binding;tier?:NativeTier;effort?:NativeEffort;note?:string;billing?:string}=cli?{}:await this.childModel(parent,input).catch(async(error:unknown)=>{
+    const choice:{binding?:Binding;tier?:NativeTier;effort?:NativeEffort;note?:string;billing?:string;escalation?:EscalationState}=cli?{}:await this.childModel(parent,input).catch(async(error:unknown)=>{
      // A definition's model that no connection offers falls back to its tier (the call's own model still fails loudly).
      if(!wanted.model)throw error;
      const {model:_model,...rest}=input,fallback=await this.childModel(parent,rest);
      return {...fallback,note:(fallback.note?fallback.note+'; ':'')+'definition model '+wanted.model+' not connected, picked by tier'};
     });
-    const prompt=(cwd?'Working directory: '+cwd+'\n\n'+input.task:input.task)+(placed.record?worktreePrompt(placed.record,input.cwd!):''),now=new Date().toISOString();
+    const hostLine=input.host&&input.host!=='local'?'Development computer: '+input.host+' — exec runs there by default (cwd relative to its work root); read_file/write_file act on this machine, so copy trees with dev_sync and check the host with dev_hosts.\n':'';
+    const prompt=(cwd?'Working directory: '+cwd+'\n'+hostLine+'\n'+input.task:hostLine?hostLine+'\n'+input.task:input.task)+(placed.record?worktreePrompt(placed.record,input.cwd!):'')+(choice.escalation?.mode==='progressive'?failureHint:''),now=new Date().toISOString();
     // The child is recorded in a sub-session of its own, created with its run so neither exists without the other.
     await this.db.tx(async sql=>{
      await sql`INSERT INTO native_sessions(id,title,channel,parent_session_id,agent_profile) VALUES(${sessionId},${taskTitle(input.task)},'console',${parent.sessionId},${profile?JSON.stringify(profile):null})`;
@@ -3686,7 +3751,7 @@ export class NativeAgentService implements NativeChannelGateway {
     });
     this.parents.set(sessionId,parent.sessionId);
     if(placed.record)await this.worktreeChanged(placed.record);
-    const child=this.launch({id,sessionId,parentId:parent.id,role:input.role},prompt,choice.binding,{...choice.effort?{effort:choice.effort}:{},...choice.tier?{tier:choice.tier}:{},...choice.billing?{billing:choice.billing}:{},...cli?{cli:{engine:cli.engine,cwd:cli.cwd}}:{},...placed.record?{worktree:{id:placed.record.id,cwd:placed.record.cwd}}:{}});
+    const child=this.launch({id,sessionId,parentId:parent.id,role:input.role},prompt,choice.binding,{...choice.effort?{effort:choice.effort}:{},...choice.tier?{tier:choice.tier}:{},...choice.escalation?{escalation:choice.escalation}:{},...choice.billing?{billing:choice.billing}:{},...cli?{cli:{engine:cli.engine,cwd:cli.cwd}}:{},...placed.record?{worktree:{id:placed.record.id,cwd:placed.record.cwd}}:{}});
     // Titled with the small model of the parent's connection, which is known now (the child's own is routed as it starts).
     if(choice.billing){this.childBilling.set(id,choice.billing);if(this.childBilling.size>500)this.childBilling.delete(this.childBilling.keys().next().value!);}
     child.titleBinding=parent.binding??choice.binding;
@@ -3721,7 +3786,7 @@ export class NativeAgentService implements NativeChannelGateway {
     const rows=earlier.length
      ?await this.runRows.childrenAnd(parent.id,JSON.stringify(earlier))
      :await this.runRows.children(parent.id);
-    return rows.length?rows.map(row=>this.run(row)).map(run=>{const live=this.active.get(run.id),how=[run.model,...live?.effort?['effort '+live.effort]:[],...live?.tier?[live.tier]:[],...live?.billing??this.childBilling.get(run.id)?[live?.billing??this.childBilling.get(run.id)!]:[]].filter(Boolean).join(' · ');return run.id+'  '+run.role+'  '+run.state+(how?'  ['+how+']':'')+'  '+preview(run.prompt.replace(/\s+/g,' '),80);}).join('\n'):'No child agents yet.';
+    return rows.length?rows.map(row=>this.run(row)).map(run=>{const live=this.active.get(run.id),ladder=live?.escalation&&live.escalation.steps.length>1?ladderLine(live.escalation.steps):this.childLadder.get(run.id),how=[run.model,...live?.effort?['effort '+live.effort]:[],...live?.tier?[live.tier]:[],...live?.billing??this.childBilling.get(run.id)?[live?.billing??this.childBilling.get(run.id)!]:[],...ladder?['ladder '+ladder]:[]].filter(Boolean).join(' · ');return run.id+'  '+run.role+'  '+run.state+(how?'  ['+how+']':'')+'  '+preview(run.prompt.replace(/\s+/g,' '),80);}).join('\n'):'No child agents yet.';
    }),
    tool('cancel_agent','Cancel a running child agent.',RunIdInput,async input=>{
     await own(input.runId);
@@ -3772,14 +3837,21 @@ export class NativeAgentService implements NativeChannelGateway {
   * best model of its tier (model-tiers.ts) across the signed-in providers. Subscriptions first: the providers with a subscription
   * account share the children (fewest children working first, then in turn), and API keys are used only when no subscription
   * candidate can serve (agent.subagentModels `api` changes it); the reply and list_agents say which and why. Else the parent's
-  * model. Effort follows the tier unless given, fit to the levels the chosen model supports.
+  * model. The tier and effort it starts with come from its ladder (agent.modelEscalation, native-model-escalation.ts): progressive
+  * starts a child without a tier at light (spawn_agent `tier` is the start rung), or at the rung its task kind learned (one lower
+  * now and then to test it); fixed starts it at standard with the tier's effort. A given effort is kept, fit to the model.
   */
- private async childModel(parent:ActiveRun,input:z.infer<typeof SpawnInput>):Promise<{binding?:Binding;tier?:NativeTier;effort?:NativeEffort;note?:string;billing?:string}>{
+ private async childModel(parent:ActiveRun,input:z.infer<typeof SpawnInput>):Promise<{binding?:Binding;tier?:NativeTier;effort?:NativeEffort;note?:string;billing?:string;escalation?:EscalationState}>{
   const base=parent.requested??parent.binding;
   const list=(await this.options.models.connections().catch(()=>({items:[]}))).items as RouterConnection[];
   const own=base?list.find(item=>item.id===base.connectionId):undefined;
-  if(base&&!own)return {binding:base,...input.effort?{effort:input.effort}:{}};
-  const [setting,weights]=await Promise.all([readSubagentModels(this.options.store),this.balancer.settings()]);
+  const [setting,weights,escalation]=await Promise.all([readSubagentModels(this.options.store),this.balancer.settings(),readModelEscalation(this.options.store)]);
+  const progressive=escalation.mode==='progressive',pinned=progressive&&!!input.model;
+  const ladder=(steps:string[],extra:Partial<EscalationState>={}):EscalationState=>({mode:escalation.mode,max:attemptsOf(escalation),steps,pinned,...extra});
+  if(base&&!own)return {binding:base,...input.effort?{effort:input.effort}:{},escalation:ladder([rungLabel(base.model,input.effort)],{pinned:progressive})};
+  // Where the ladder starts: the tier asked (light without one), or the rung this kind of task learned.
+  const asked=input.tier??startTier(escalation),kind=taskKind({role:input.role,agent:input.agent,tier:input.tier});
+  const start=progressive&&!pinned?await this.escalationMemory.start(kind,{tier:asked,stage:0},escalation).catch(()=>({rung:{tier:asked,stage:0},deload:false,learned:undefined})):{rung:{tier:asked,stage:0},deload:false,learned:undefined};
   // Children working now per provider, so a new one goes where fewer work.
   const load=new Map<string,number>();
   for(const run of this.active.values()){
@@ -3788,15 +3860,19 @@ export class NativeAgentService implements NativeChannelGateway {
   }
   // Per candidate: can an account of its kind (subscription / API key) serve it now, and if not why (the balancer's rows).
   const {open,why}=availability(choice=>this.balancer.weighWith(weights,list,choice,{alive:id=>this.active.has(id)}).accounts);
-  const picked=pickChildModel(list,{own,tier:input.tier??'standard',...input.model?{model:input.model}:{},setting,open,why,kind:billingKind(weights.accounts),load,rotation:this.childRotation});
-  if(!picked)return base?{binding:base,...input.effort?{effort:input.effort}:{}}:{};
-  const tier=picked.tier??undefined,asked=input.effort??(tier?tierEffort[tier]:undefined);
-  const spec=asked?await this.spec(picked.binding):undefined;
-  const effort=asked&&spec?effectiveEffort(asked,spec):asked;
+  const picked=pickChildModel(list,{own,tier:start.rung.tier,...input.model?{model:input.model}:{},setting,open,why,kind:billingKind(weights.accounts),load,rotation:this.childRotation});
+  if(!picked)return base?{binding:base,...input.effort?{effort:input.effort}:{},escalation:ladder([rungLabel(base.model,input.effort)])}:{};
+  const tier=picked.tier??undefined,spec=await this.spec(picked.binding);
+  const wanted=input.effort??(tier?progressive?rungEffort({tier,stage:tier===start.rung.tier?start.rung.stage:0},spec?.reasoning===false?['off']:effortsOf(spec)):tierEffort[tier]:undefined);
+  const effort=wanted&&spec?effectiveEffort(wanted,spec):wanted;
   const others=picked.named?[]:picked.candidates.filter(item=>item.model!==picked.binding.model).map(item=>item.model);
   const billing=billingNote(picked);
-  const note=[picked.providerName,billing,...tier?[tier]:[],...effort?[effortNote(asked,effort)]:[]].join(', ')+(others.length?'; other '+tier+' models: '+others.slice(0,4).join(', '):'');
-  return {binding:picked.binding,...tier?{tier}:{},...effort?{effort}:{},note,billing:picked.billing==='subscription'?'구독':picked.fallback?'API 대체: '+picked.fallback:'API'};
+  const climb=progressive
+   ?'ladder '+(start.learned?(start.deload?'starts one rung below the learned '+rungText(start.learned)+' (test)':'starts at the learned '+rungText(start.learned)):'starts at '+(tier??asked))+(pinned?', named model: effort only':', effort then tier')+' on failure, '+attemptsOf(escalation)+' attempts'
+   :'';
+  const note=[picked.providerName,billing,...tier?[tier]:[],...effort?[effortNote(wanted,effort)]:[],...climb?[climb]:[]].join(', ')+(others.length?'; other '+tier+' models: '+others.slice(0,4).join(', '):'');
+  return {binding:picked.binding,...tier?{tier}:{},...effort?{effort}:{},note,billing:picked.billing==='subscription'?'구독':picked.fallback?'API 대체: '+picked.fallback:'API',
+   escalation:ladder([rungLabel(picked.binding.model,effort)],progressive&&!pinned?{kind,base:{tier:asked,stage:0},...start.deload?{deload:true}:{}}:{})};
  }
  /** Replaces the run's todo list; the console shows the newest list with the agent's message. */
  private todoTool(onWrite:(todos:NativeTodo[])=>void):AgentTool{
@@ -3984,6 +4060,8 @@ export class NativeAgentService implements NativeChannelGateway {
   if(files)context.checkpoint=files;
   // Tool outputs above agent.toolOutputLimitKb reach the model compacted (native-tool-output.ts); read once per run.
   context.toolOutputLimitBytes=await readToolOutputLimitKb(this.options.store)*1024;
+  // Development computers (dev-hosts.ts): a child started with spawn_agent host runs exec there by default (its prompt's line names it).
+  if(this.devHosts)context.devHosts=this.devHosts.forRun(this.runContext(run),run.parentId?/^(?:Working directory: [^\n]+\n)?Development computer: ([A-Za-z0-9][A-Za-z0-9_.-]{0,62})\b/.exec(prompt)?.[1]:undefined);
   // How long an ask_user call waits for its answer in the run (agent.askWaitMinutes); read once per run.
   const askMinutes=run.role==='main'?await readAskWaitMinutes(this.options.store):askWaitLimits.defaultMinutes;
   // Effort and fast mode are read once, so a run keeps the settings it started with.
@@ -4144,6 +4222,9 @@ export class NativeAgentService implements NativeChannelGateway {
    const agentCheck=agentProfile?agentLimitAllows(agentProfile.limit,name,args):null;
    if(agentCheck&&!agentCheck.allow){await this.safetyBlocked(run,role,name,'agent-limit');return {block:true,reason:agentCheck.reason};}
    if(!decision.allow){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:name==='agentos_settings'?managerOnly+' '+decision.reason.replace('AgentOS 설정은 ','설정은 '):decision.reason};}
+   // A call aimed at a development computer (dev-hosts.ts): the owner's or a manager's run alone; outside its work root it asks (needsCard below).
+   const remote=context.devHosts?.judge(name,input);
+   if(remote&&role!=='owner'&&role!=='manager'){await this.safetyBlocked(run,role,name,'policy');return {block:true,reason:'개발 컴퓨터('+remote.host+')는 소유자·관리자의 실행에서만 쓸 수 있습니다. 이 컴퓨터에서 하거나 요청자에게 알리세요.'};}
    // A held run ("말하는 도중 시작") reads only until the model has read the owner's final words, whatever the mode.
    if(this.heldRuns.has(run.id)&&modeCall('plan',name,args,{root:context.root}).decision!=='allow'){await this.safetyBlocked(run,role,name,'held');return {block:true,reason:heldBlockedReason(name)};}
    // Permission mode after the role policy, so it never allows what the role may not do; read each call, so a switch applies at once.
@@ -4162,9 +4243,9 @@ export class NativeAgentService implements NativeChannelGateway {
    // terminals, and never for sending after a secret path was read (the exfiltration rule of run-taint.ts).
    const secretLeaving=risk.risk==='network'&&taint.readSecret,kept=full&&verdict!=='allow'&&fullKeepsCard({tainted:taint.tainted,secretLeaving});
    if(full&&moded.risk!=='read'&&moded.risk!=='write-own')fullCalls.add(toolCall.id);
-   const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=projectCmd||!!hookAsk||(full?kept:moded.decision==='confirm'||verdict!=='allow'),trusted=role==='owner'||role==='manager';
+   const projectCmd=name==='exec'&&!!cmdLimit?.guarded.includes(String(input.command??'').trim()),needsCard=projectCmd||!!hookAsk||(full?kept:moded.decision==='confirm'||verdict!=='allow'||!!remote?.outside),trusted=role==='owner'||role==='manager';
    const ruleCall={tool:name,args:input,root:context.root},ruleIds=this.ruleScope(run);
-   const exfil=taint.readSecret,locked=projectCmd||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
+   const exfil=taint.readSecret,locked=projectCmd||!!remote?.outside||risk.risk==='admin'||neverAllowedByRule(name)||risk.risk==='network'&&taint.readSecret;
    const judged=await this.toolRules.judge(ruleCall,ruleIds,{trusted:trusted&&needsCard&&!locked,readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil}).catch(error=>{this.options.onError?.(error);return {effect:'none'} as const;});
    if(judged.effect==='deny'){
     await this.safetyBlocked(run,role,name,'rule');
@@ -4181,7 +4262,7 @@ export class NativeAgentService implements NativeChannelGateway {
    }
    const suggestion=trusted&&!locked&&!hookAsk?suggestRule(ruleCall,{rules:await this.toolRules.applicable(ruleIds).catch(()=>[]),readOnly:state.readOnlyCommands&&moded.decision!=='confirm',exfil}):null;
    const offer=suggestion?{rules:suggestion.patterns.map(item=>toolRuleText({tool:suggestion.tool,...item})).join(', '),scopes:(['session',...ruleIds.projectId?['project' as const]:[],'global'] as ToolRuleScope[])}:null;
-   const ruleCard=(moded.decision==='confirm'?modeConfirmText(moded,verdict==='allow'?undefined:verdict.confirm):verdict!=='allow'?verdict.confirm:'')||(projectCmd?'프로젝트 파일('+cmdLimit!.guardedFrom+')의 명령 템플릿이 요구한 명령입니다.':'');
+   const ruleCard=(moded.decision==='confirm'?modeConfirmText(moded,verdict==='allow'?undefined:verdict.confirm):verdict!=='allow'?verdict.confirm:'')||(projectCmd?'프로젝트 파일('+cmdLimit!.guardedFrom+')의 명령 템플릿이 요구한 명령입니다.':'')||(remote?.outside?'개발 컴퓨터 '+remote.host+': '+remote.outside:'');
    const cardText=hookAsk?hookAsk+(ruleCard?'\n'+ruleCard:''):ruleCard;
    if(secretLeaving)this.secretCards.add(toolCall.id);
    const answer=await this.confirmTaint(run,cardText,name,toolCall.id,moded.decision==='confirm'?moded.mode:undefined,offer,callDetail(name,args,safety.knownSecrets()),args).finally(()=>this.secretCards.delete(toolCall.id));
