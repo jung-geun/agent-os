@@ -112,6 +112,7 @@ import {DiscordRemoteApprovals} from './discord-remote-approvals.ts';
 import {DiscordVmHostKeys} from './discord-vm-hostkeys.ts';
 import {TelegramMcpApprovals} from './telegram-mcp-approvals.ts';
 import {installCliAgents} from './cli-agents.ts';
+import {readStoredConfig} from './native-agent-config.ts';
 import {registerCliRoutes} from './cli-routes.ts';
 import {NativeExecService} from './native-exec.ts';
 import {RemoteAccessService,registerRemoteAccessRoutes} from './remote-access.ts';
@@ -130,6 +131,7 @@ import {createActivityProbe} from './activity-probe.ts';
 import {registerActivityRoutes} from './activity-routes.ts';
 import {DiskExplorer} from './disk-explorer.ts';
 import {registerDiskExplorerRoutes} from './disk-explorer-routes.ts';
+import {readDiskScanImpl} from './disk-scan-setting.ts';
 import {DiskScans} from './disk-scan.ts';
 import {installActivity} from './activity-tool.ts';
 import {installAgentTerminals} from './agent-terminals-tool.ts';
@@ -189,7 +191,8 @@ export async function createControl(config:AppConfig,options:{webRoot?:string}={
   * Outside generation mode `generation` is undefined and everything below behaves as before.
   */
  const ownRoot=await realpath(fileURLToPath(new URL('../../../',import.meta.url)));
- const generationIdentity=generationFromEnv(process.env,{version:await readFile(join(ownRoot,'package.json'),'utf8').then(text=>String((JSON.parse(text) as {version?:unknown}).version??'0.0.0'),()=>'0.0.0'),root:ownRoot,port:config.controlPort});
+ const sourceVersion=await readFile(join(ownRoot,'package.json'),'utf8').then(text=>String((JSON.parse(text) as {version?:unknown}).version??'0.0.0'),()=>'0.0.0');
+ const generationIdentity=generationFromEnv(process.env,{version:sourceVersion,root:ownRoot,port:config.controlPort});
  // A zero-downtime switch does not restart through the supervisor (which migrates for a full start): the new generation applies its own
  // pending migrations — additive only, after a database copy — before anything reads its tables (generation-migrate.ts).
  if(generationIdentity){const migrated=await migrateGeneration(db,{databasePath:config.databasePath,privateDir:config.privateDir,version:generationIdentity.version});if(migrated.applied.length)app.log.info({migrations:migrated.applied,snapshot:migrated.snapshot},'Generation applied new database migrations');}
@@ -431,7 +434,10 @@ app.addHook('preClose',async()=>{projectChecks.close();projects.close();});
 // 활동 (activity*.ts): 로컬 전용·옵트인 수집기, 소유자 전용 라우트, 에이전트 요약 도구(activity.agentAccess).
 const activity=new ActivityService({spans:new ActivitySpans(db.sql),store:hostPrivate,probe:createActivityProbe(),get journal(){return memoryFacade.available?(entry:{slug:string;title:string;content:string})=>memoryFacade.record(entry):undefined;},audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Activity tracking reported a problem')});registerActivityRoutes(app,{activity,auth:ownerAuth});everywhere.activity=activity;installActivity(nativeAgent,activity);if(remoteVms)installRemoteVm(nativeAgent,remoteVms);if(remoteAgents)installRemoteAgents(nativeAgent,remoteAgents);await activity.start();app.addHook('preClose',async()=>{activity.close();});
 // 파일·디스크 탐색기 (disk-explorer*.ts, disk-scan*.ts): 소유자 전용 목록·미리보기·크기 스캔(작업 스레드, 메모리 캐시)·휴지통 이동.
-const privateReal=await realpath(config.privateDir).catch(()=>config.privateDir),diskScans=new DiskScans({protectedRoots:[...new Set([config.privateDir,privateReal])]});registerDiskExplorerRoutes(app,{explorer:new DiskExplorer({home:homedir(),privateRoots:[config.privateDir],keepRoots:[join(config.home,'current'),join(config.home,'releases'),join(config.home,'runtime')],workspace:agentWorkspace,scans:diskScans}),auth:ownerAuth});app.addHook('preClose',async()=>{diskScans.close();});
+const privateReal=await realpath(config.privateDir).catch(()=>config.privateDir),protectedRoots=[...new Set([config.privateDir,privateReal])];
+const diskScans=new DiskScans({onFallback:message=>app.log.warn(message),protectedRoots});
+const explorer=new DiskExplorer({home:homedir(),privateRoots:[config.privateDir],keepRoots:[join(config.home,'current'),join(config.home,'releases'),join(config.home,'runtime')],workspace:agentWorkspace,scans:diskScans});
+registerDiskExplorerRoutes(app,{implementation:()=>readDiskScanImpl(hostPrivate),explorer,auth:ownerAuth});app.addHook('preClose',async()=>{diskScans.close();});
 // 개발 컴퓨터 (dev-hosts*.ts, docs/sandboxes.md): Mac minis and SSH servers the owner switched on; agents use exec host, dev_hosts and dev_sync.
 const devHosts=await new DevHostService({store:hostPrivate,privateDir:config.privateDir,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Development computers reported a problem')}).load();
 registerDevHostRoutes(app,{devHosts,auth:ownerAuth});installDevHosts(nativeAgent,devHosts);
@@ -470,7 +476,13 @@ await mcpClients.load().catch(error=>app.log.warn({reason:error instanceof Error
 nativeAgent.mcpRoster=mcpClients.roster();
 // Non-interactive runs (`agentos exec`, POST /api/cli/exec and /v1/agentos/exec; native-exec.ts). A token's conversations are its own (apiTokens, made below; read on use).
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
+const ownVersion=generationIdentity?.version??sourceVersion;
 await registerCliRoutes(app,{exec:nativeExec,mcp:mcpClients,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
+ fast:{explorer,protectedRoots,metrics:()=>metrics.status(),status:async()=>{
+  const [state,release,stored,runs]=await Promise.all([readUpdateState(config.home),releases?.status(),hostPrivate.get('native-agent.json'),db.sql`SELECT count(*) AS n FROM native_runs WHERE state='running'`]);
+  const agent=readStoredConfig(stored,undefined);
+  return {version:ownVersion,model:agent.model,memory:memoryFacade.available?memoryFacade.status().state:'off',edition:currentEdition(),latest:state?.latest?.version??release?.latestTag??null,lastUpdate:state?.last?.outcome??null,...nativeAgent.questions.counts(),running:Number(runs[0]?.n??0),agent:agent.enabled,discord:discord.status().state};
+ }},
  packageUpdate:async()=>{const state=UpdateState.parse(JSON.parse(await readFile(join(config.home,'update','state.json'),'utf8')));return {current:state.current,last:state.last};}});
 registerRemoteAccessRoutes(app,{remote:remoteAccess,auth:ownerAuth,settings:agentosSettings});
 registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
@@ -515,7 +527,6 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  // AgentOS's own state for the agent (agentos-status.ts, the optional tool agentos_status) and the tracking of its updates: the leader
  // journals and publishes `agentos.updated` and tells the working main runs; a draining generation tells its runs which version took over.
  {
-  const ownVersion=generationIdentity?.version??await readFile(join(ownRoot,'package.json'),'utf8').then(text=>String((JSON.parse(text) as {version?:unknown}).version??'0.0.0'),()=>'0.0.0');
   const warnStatus=(error:unknown)=>app.log.warn({reason:error instanceof Error?error.message.slice(0,200):'unknown'},'AgentOS status tracking reported a problem');
   const agentosStatus=new AgentOSStatus({version:ownVersion,root:ownRoot,home:config.home,store:hostPrivate,db,startedAt:Date.now()-process.uptime()*1000,
    installMethod:()=>currentEdition()==='os'?'os':currentInstallMethod(),edition:()=>describeEdition(),

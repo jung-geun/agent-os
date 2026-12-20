@@ -713,3 +713,9 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 .web-desktop[data-shell="mobile"] .agent-chat .chat-sidebar ul.chat-subsessions{margin-left:17px}
 @container app-window (max-width:480px){.agent-chat[data-narrow] .chat-panel-side[data-view="changes"]{width:100%}}
 @media(max-width:480px){.agent-chat[data-narrow] .chat-panel-side[data-view="changes"]{width:100%}}
+
+/* The one small chip that stands for the finished sub-agents of a run (their cards live in the 태스크 side panel). */
+.chat-children-chip{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;min-height:26px;margin:4px 0 2px;padding:0 10px;border:1px solid #cfd8e3;border:1px solid light-dark(#cfd8e3,#363c42);border-radius:999px;background:#f7fafd;background:light-dark(#f7fafd,var(--surface-2,#22262c));color:#46596c;color:light-dark(#46596c,#b2bbc5);font-size:12px;cursor:pointer}
+.chat-children-chip:hover{background:#eef4fb;background:light-dark(#eef4fb,#262c33)}
+.chat-children-chip:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
+.chat-children-chip b{font-weight:600;color:#b3261e;color:light-dark(#b3261e,#f2a29b)}

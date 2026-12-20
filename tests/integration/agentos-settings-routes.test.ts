@@ -78,6 +78,12 @@ describe('설정 → AgentOS 설정 routes',()=>{
   // The local CLI's catalogue (entries without detail) is as before.
   expect((await settings.entries()).items.some(item=>'detail' in item)).toBe(false);
  });
+ it('lists the optional disk scanner and applies only ts or rust',async()=>{
+  expect((await view()).groups.flatMap(g=>g.items).find(i=>i.key==='impl.diskScan')).toMatchObject({value:'ts',canChange:true});
+  expect((await put('impl.diskScan',{value:'rust'})).json()).toMatchObject({old:'ts',new:'rust'});
+  expect((await put('impl.diskScan',{value:'/tmp/fake-scanner'})).statusCode).toBe(422);
+  expect((await put('impl.diskScan',{value:'ts'})).json()).toMatchObject({old:'rust',new:'ts'});
+ });
  it('refuses values out of range or of the wrong type, unknown keys and secrets',async()=>{
   for(const value of [9,281,'abc',1.5,null]){const refused=await put('turns.turns',{value});expect(refused.statusCode,String(value)).toBe(422);}
   expect(agent.turnLimit().turns).toBe(100);

@@ -38,11 +38,12 @@ const sha256=(bytes:Buffer|string)=>createHash('sha256').update(bytes).digest('h
 /** scripts/ that only build, test or release AgentOS; they are not needed where it runs. */
 export const devOnlyScripts=new Set(['build-npm-package.ts','build-host-bridge.ts','build-host-pty.ts','build-metrics.ts','build-vz.ts','build-exec-sandbox.ts','build-cargo.ts','build-os-image.ts',
  'images-smoke.ts','desktop-mac-build.sh','make-bot-assets.sh','linux-test.Containerfile','linux-test.sh','linux-remote-test.sh','linux-install-check.sh',
- 'sync-dev-branch.sh','sync-dev-branch.allow','install-linux.sh','npm-package','build-release-bundle.ts','install.sh']);
+ 'sync-dev-branch.sh','sync-dev-branch.allow','install-linux.sh','npm-package','build-release-bundle.ts','install.sh',
+ 'build-agentos-go.sh','build-disk-scan.sh','disk-scan-bench.ts']);
 /** infra/ sources of native helpers (shipped built, in the platform packages), of the OS image (its own edition), of the Docker image
  * (infra/docker: built from this package, not part of it) and the GitHub workflow sources (infra/github, copied to .github by
  * scripts/sync-dev-branch.sh). */
-export const devOnlyInfra=new Set(['host-tools','native-exec-sandbox','os','vz','docker-bake.hcl','docker','github']);
+export const devOnlyInfra=new Set(['host-tools','native-exec-sandbox','os','vz','docker-bake.hcl','docker','github','agentos-go','disk-scan']);
 /** Root files that go in. */
 export const rootFiles=['README.md','CHANGELOG.md','DEPLOYMENT.md','tsconfig.json'] as const;
 /** Front-end libraries: compiled into apps/web/dist, never imported at run time. */

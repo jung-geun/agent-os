@@ -12,11 +12,13 @@
 import {parentPort,workerData} from 'node:worker_threads';
 import {lstatSync,readdirSync} from 'node:fs';
 
-interface Setup{devs:number[];skip:string[];bigMin:number;bigKeep:number;folderFiles:number}
+interface Setup{protectedRoots:readonly string[];devs:number[];skip:string[];bigMin:number;bigKeep:number;folderFiles:number}
 const setup=workerData as Setup;
 const devs=new Set(setup.devs),skip=new Set(setup.skip);
 type Big=[path:string,bytes:number,modified:number];
 type Hard=[key:string,bytes:number];
+// Same ordering as Rust's UTF-8 path tie-breaker; arrival order depends on scheduling.
+const bigOrder=(a:Big,b:Big)=>b[1]-a[1]||Buffer.compare(Buffer.from(a[0]),Buffer.from(b[0]));
 
 const join=(dir:string,name:string)=>dir==='/'?'/'+name:dir+'/'+name;
 const port=parentPort!;
@@ -43,7 +45,7 @@ function list(node:number,path:string){
  files.sort((a,b)=>b.bytes-a.bytes);
  const shown=files.slice(0,setup.folderFiles),rest=files.slice(setup.folderFiles);
  port.postMessage({type:'listed',node,denied:false,dirs,files:shown,others:others.slice(0,setup.folderFiles),mounts,bytes,fileCount,
-  otherFiles:{count:rest.length,bytes:rest.reduce((sum,file)=>sum+file.bytes,0)},hard,big:big.sort((a,b)=>b[1]-a[1]).slice(0,setup.bigKeep),entries:names.length});
+  otherFiles:{count:rest.length,bytes:rest.reduce((sum,file)=>sum+file.bytes,0)},hard,big:big.sort(bigOrder).slice(0,setup.bigKeep),entries:names.length});
 }
 
 function walk(node:number,root:string,quiet:boolean){
@@ -55,7 +57,7 @@ function walk(node:number,root:string,quiet:boolean){
  };
  let local:Big[]=[];
  while(stack.length){
-  const dir=stack.pop()!;
+  const dir=stack.pop()!,hide=quiet||setup.protectedRoots.some(base=>dir===base||dir.startsWith(base.endsWith('/')?base:base+'/'));
   let names:string[];
   try{names=readdirSync(dir);}catch{denied.push(dir);continue;}
   for(const name of names){
@@ -70,10 +72,10 @@ function walk(node:number,root:string,quiet:boolean){
    }
    files++;
    if(st.isFile()&&st.nlink>1)hard.push([st.dev+':'+st.ino,alloc]);else bytes+=alloc;
-   if(!quiet&&alloc>=threshold&&st.isFile()){
+   if(!hide&&alloc>=threshold&&st.isFile()){
     const item:Big=[full,alloc,st.mtimeMs];big.push(item);local.push(item);
     // Keep only this thread's top files: past twice the limit, the smallest are dropped and the bar for new ones rises.
-    if(local.length>setup.bigKeep*2){local.sort((a,b)=>b[1]-a[1]);local=local.slice(0,setup.bigKeep);threshold=Math.max(threshold,local.at(-1)![1]);}
+    if(local.length>setup.bigKeep*2){local.sort(bigOrder);local=local.slice(0,setup.bigKeep);threshold=Math.max(threshold,local.at(-1)![1]);}
    }
   }
   if(entries>=4000||Date.now()-last>=200)flush('progress');

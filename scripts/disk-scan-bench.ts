@@ -1,6 +1,6 @@
 /*
  * Measures the 디스크 탐색기 scan (apps/control/src/disk-scan.ts) against `du -sk` and an async fs walk on one folder.
- *   node --import ./node_modules/tsx/dist/loader.mjs scripts/disk-scan-bench.ts <folder> [threads,…] [--no-du] [--no-async]
+ *   node --import ./node_modules/tsx/dist/loader.mjs scripts/disk-scan-bench.ts <folder> [threads,…] [--no-du] [--no-async] [--rust] [--details]
  * Prints elapsed time, bytes and entries per method. Run it twice: the first run reads from disk, later ones from the OS cache.
  */
 import {execFile} from 'node:child_process';
@@ -50,9 +50,14 @@ async function asyncWalk(limit=64){
  results.push({method:'async opendir+lstat (64)',ms:Date.now()-start,bytes,entries});
 }
 async function scan(threads:number){
- const start=Date.now(),run=new DiskScan(folder,{protectedRoots:[],threads});
- await run.finished;
- results.push({method:'DiskScan threads='+threads+' ('+run.state+')',ms:Date.now()-start,bytes:run.totals.bytes,entries:run.totals.entries});
+ const impl=flags.includes('--rust')?'rust':'ts',baseline=process.memoryUsage.rss();let peak=baseline;
+ const sample=setInterval(()=>{peak=Math.max(peak,process.memoryUsage.rss());},50);
+ const start=Date.now(),run=new DiskScan(folder,{protectedRoots:[],threads,impl,...impl==='rust'?{workerUrl:new URL('./missing-bench-worker.ts',import.meta.url)}:{}});
+ await run.finished;clearInterval(sample);
+ if(run.state!=='done')throw Error(`Scan did not complete (${run.state})`);
+ if(flags.includes('--details'))console.log(JSON.stringify({impl,threads,ms:Date.now()-start,bytes:run.totals.bytes,entries:run.totals.entries,
+  parentPeakRss:Math.max(peak,process.memoryUsage.rss()),baseline,top:run.snapshot().items.filter(i=>i.kind==='dir').slice(0,8).map(i=>[i.name,i.bytes])}));
+ results.push({method:'DiskScan '+impl+' threads='+threads+' ('+run.state+')',ms:Date.now()-start,bytes:run.totals.bytes,entries:run.totals.entries});
 }
 
 if(!flags.includes('--no-du'))await du();

@@ -53,6 +53,7 @@ import {InstructionLoader,initPrompt,personalBlock,readInstructionFiles,readOutp
 import type {NativeContextReport} from '@agent-os/contracts/native-context';
 import type {NativeModelUsage,NativeUsageSource} from '@agent-os/contracts/native-stats';
 import {redactSecretPatterns} from './secret-patterns.ts';
+import {delayRefusal,foregroundPolicy,interactiveRun,shortWait} from './native-foreground.ts';
 import {DetachedJobs} from './native-detached-jobs.ts';
 import {NativeRequester,type NativeQuestionCall} from '@agent-os/contracts/native-agent';
 import {inherited,readRequester,wasManager,type NativeRunContext} from './native-requester.ts';
@@ -4040,7 +4041,7 @@ export class NativeAgentService implements NativeChannelGateway {
      const worktree=await this.worktrees.get(run.id).catch(()=>null),where=worktree?'\n'+worktreeReport(worktree):'';
      return nativeTerminalStates.includes(run.state)?report(run)+where:report(run)+where+'\nnow: '+await this.childNow(run.id).catch(()=>'unknown');
     }));
-    return (ids.length>1?runs.length-open+'/'+runs.length+' finished'+(open?'; '+open+' still running':'')+'\n\n':'')+lines.join('\n\n---\n\n')+(open&&parent.attention.pending?'\n\n'+interruptedNote+' 아직 일하는 하위 에이전트는 끝나면 알려 드립니다.':'');
+    return (ids.length>1?runs.length-open+'/'+runs.length+' finished'+(open?'; '+open+' still running':'')+'\n\n':'')+lines.join('\n\n---\n\n')+(open&&parent.attention.pending?'\n\n'+interruptedNote+' 아직 일하는 하위 에이전트는 끝나면 알려 드립니다.':open&&parent.jobs?.host.foreground?'\n아직 진행 중 — 끝나면 알려 드립니다.':'');
    }),
    tool('list_agents','List your child agents and their states.',NoInput,async ()=>{
     // A project's orchestrator: also the workers of its earlier runs that still work.
@@ -4308,7 +4309,7 @@ export class NativeAgentService implements NativeChannelGateway {
      for(const ask of asks)if(ask.state==='waiting'){await this.closeAsk(run,ask,'⏹ 더 이상 필요 없어 에이전트가 질문을 거둬들였습니다');closed.push(ask);}
      return {content:[{type:'text',text:closed.length?'Withdrew '+closed.map(ask=>ask.id+' ("'+preview(ask.question.question,80)+'")').join(', ')+'.':'Nothing to withdraw: those questions are no longer waiting.'}],details:null};
     }
-    const answered=await this.questions.wait(asks,input.timeoutMs??asyncLimits.waitMs,AbortSignal.any([run.controller.signal,...signal?[signal]:[]]),run.attention);
+    const answered=await this.questions.wait(asks,shortWait(input.timeoutMs??asyncLimits.waitMs,run.jobs?.host.foreground),AbortSignal.any([run.controller.signal,...signal?[signal]:[]]),run.attention);
     signal?.throwIfAborted();
     const open=asks.filter(ask=>ask.state==='waiting');
     // A user message that is no answer ends the wait too: it is read at the next step (run.attention, native-async.ts).
@@ -4366,6 +4367,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // Tool calls made with background:true (native-async.ts): their results are put into the run between its steps when they finish.
   // The background wrapper goes around the execution modes, so a background browser call still takes the browser's own lock.
   const jobs=new BackgroundJobs({
+   ...interactiveRun(run.role,run.requester)?{foreground:await foregroundPolicy(this.options.store)}:{},
    signal:run.controller.signal,
    readPeer:job=>(run.taint??=newTaintTracker()).record('worker_result',job.id),
    peers:()=>this.detachedJobs.visible(run.sessionId,this.detachRequester(run)),cancelPeer:job=>this.detachedJobs.cancel(job),
@@ -4547,6 +4549,8 @@ export class NativeAgentService implements NativeChannelGateway {
     await this.safetyBlocked(run,role,name,'rule');
     return {block:true,reason:'The owner\'s tool permission rules refuse this call ('+judged.rules.map(rule=>toolRuleText(rule)).join(', ')+'). Do not run it another way; tell the requester what you wanted to do if it matters.'};
    }
+   const delayBlocked=delayRefusal(jobs.host.foreground,name,input);
+   if(delayBlocked)return {block:true,reason:delayBlocked};
    if(!needsCard){
     // A card 전체 권한 spared is journaled, so what ran without asking can be looked up later.
     if(full&&verdict!=='allow')await this.emit(run,'safety.taint_confirm',{state:'auto',tool:name,by:'full',mode:'full'}).catch(error=>this.options.onError?.(error));

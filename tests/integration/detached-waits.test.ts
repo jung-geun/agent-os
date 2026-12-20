@@ -50,6 +50,45 @@ describe('conversation completion hooks',()=>{
   expect(read).toContain('fake child result');const [event]=await f.db.sql`SELECT payload FROM native_events WHERE run_id=${String((await mains())[1]!.id)} AND type='run.queued'`;
   expect(event!.payload).toMatchObject({sender:'AgentOS',requester:{kind:'owner'}});
  },30000);
+ it('HTTP fake model: rejects foreground sleep, starts it once in background, steers out of jobs wait and wakes on exit',async()=>{
+  const waiting=gate();let phase=0,guard='',replyAt=0;
+  await build(r=>{
+   const last=toolResults(r).at(-1)?.text??'';
+   switch(phase++){
+    case 0:return {tools:[{name:'exec',args:{command:'sleep 30'}}]};
+    case 1:guard=last;return {tools:[{name:'exec',args:{command:'sleep 30',background:true}}]};
+    case 2:return {tools:[{name:'jobs',args:{action:'wait',id:/j-[a-f0-9]+/.exec(last)?.[0]}}]};
+    case 3:replyAt=Date.now();return {text:userTexts(r).some(t=>t.includes('fake urgent'))?'responded':'missed steer'};
+    default:return {text:'wake received'};
+   }
+  },{http:true});
+  await service.setSessionPermissionMode(session,{mode:'full'}); // Scheduling applies even with full owner authority.
+  service.subscribe(session,e=>{if(e.type==='tool.start'&&e.payload.name==='jobs')waiting.open();});
+  const run=await send();await waiting.wait;expect(guard).toContain('automation_save');const sent=Date.now();expect((await send('fake urgent')).steered).toBe(true);
+  expect((await end(run.runId)).finalText).toMatch(/^responded\b/);expect(replyAt-sent).toBeLessThan(1000);
+  await vi.waitFor(async()=>expect((await mains()).map(r=>r.state)).toEqual(['succeeded','succeeded']),{timeout:40_000,interval:200});
+  const rows=await mains();expect(String(rows[1]!.prompt)).toContain('sleep 30');const events=(await service.detail(session)).events.filter(e=>e.type==='run.job');expect(new Set(events.map(e=>e.payload.jobId)).size).toBe(1);expect(events.at(-1)?.payload.state).toBe('succeeded');
+ },55_000);
+ it('returns a budget handoff, then the continuation collects the complete command output',async()=>{
+  await f.store.set('native-foreground-budget.txt','1');let id='',collected='';
+  await build(r=>{
+   const last=userTexts(r).at(-1)??'',out=toolResults(r).at(-1);
+   if(last.includes('분리 실행한')){if(out?.name==='jobs'){collected=out.text;return {text:'collected'};}return {tools:[{name:'jobs',args:{action:'wait',id}}]};}
+   if(!out)return {tools:[{name:'exec',args:{command:'echo fake-before; sleep 3; echo fake-after'}}]};
+   id=/작업 (j-[a-f0-9]+)/.exec(out.text)?.[1]??'';return {text:'handed off'};
+  });expect((await end((await send()).runId)).finalText).toContain('분리 실행 중');expect(id).toMatch(/^j-/);
+  await vi.waitFor(()=>expect(collected).toContain('fake-before\nfake-after'),{timeout:6000});
+ },12000);
+ it('caps synchronous wait_agent; the child itself wakes the conversation once',async()=>{
+  await f.store.set('native-foreground-budget.txt','1');const slow=gate();let waited='';
+  await build(r=>{if(kid(r))return {hold:slow.wait,text:'fake child finished'};
+   if(userTexts(r).at(-1)?.includes('분리 실행한'))return {text:'resumed'};
+   const out=toolResults(r).at(-1);if(!out)return spawn(1);
+   if(out.name==='spawn_agent')return {tools:[{name:'wait_agent',args:{runId:/agent ([0-9a-f-]{36})/.exec(out.text)?.[1],timeoutMs:60000}}]};
+   waited=out.text;return {text:'free to reply'};
+  });await end((await send()).runId);expect(waited).toContain('아직 진행 중');slow.open();
+  await vi.waitFor(async()=>expect((await mains()).map(r=>r.state)).toEqual(['succeeded','succeeded']),{timeout:5000});
+ },10000);
  it('wait_agent background returns before completion, delivers through jobs without a second child announcement',async()=>{
   const slow=gate(),step=gate();let job='';const model=await build(r=>{
    if(kid(r))return {hold:slow.wait,text:'waited result'};

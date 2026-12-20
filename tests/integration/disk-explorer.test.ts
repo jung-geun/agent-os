@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {lstatSync} from 'node:fs';
+import {existsSync,lstatSync} from 'node:fs';
 import {chmod,link,mkdir,mkdtemp,realpath,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -9,6 +9,7 @@ import {ZodError} from 'zod';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {AppError} from '@agent-os/contracts';
 import {fsCategoryOf} from '@agent-os/contracts/disk-explorer';
+import {diskScanBinary} from '../../apps/control/src/disk-scan-native.ts';
 import {DiskScan,DiskScans} from '../../apps/control/src/disk-scan.ts';
 import {DiskExplorer} from '../../apps/control/src/disk-explorer.ts';
 import {diskExplorerRoutes,registerDiskExplorerRoutes} from '../../apps/control/src/disk-explorer-routes.ts';
@@ -105,11 +106,14 @@ describe('disk scan',()=>{
    try{execFileSync('hdiutil',['create','-size','8m','-fs','HFS+','-volname','fakevol','-ov','-quiet',image]);execFileSync('hdiutil',['attach',image,'-mountpoint',mount,'-nobrowse','-quiet']);}
    catch{return context.skip();}
    await write(join(mount,'far.bin'),3*1024*KB);
-   const scan=await finished(new DiskScan(join(work,'tree'),{protectedRoots:[],threads:2}));
-   const top=scan.snapshot();
-   expect(top.items.find(item=>item.name==='mnt')).toMatchObject({mount:true,bytes:0});
-   expect(scan.totals.mounts).toBe(1);
-   expect(scan.totals.bytes).toBeLessThan(1024*KB);
+   for(const impl of (['ts','rust'] as const)){
+    if(impl==='rust'&&!existsSync(diskScanBinary))continue;
+    const scan=await finished(new DiskScan(join(work,'tree'),{protectedRoots:[],threads:2,impl,...impl==='rust'?{workerUrl:new URL('./missing-fake-worker.ts',import.meta.url)}:{}}));
+    expect(scan.state).toBe('done');const top=scan.snapshot();
+    expect(top.items.find(item=>item.name==='mnt')).toMatchObject({mount:true,bytes:0});
+    expect(scan.totals.mounts).toBe(1);
+    expect(scan.totals.bytes).toBeLessThan(1024*KB);
+   }
   }finally{
    try{execFileSync('hdiutil',['detach',mount,'-force','-quiet']);}catch{/* not attached */}
    await rm(work,{recursive:true,force:true});

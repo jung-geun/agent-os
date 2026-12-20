@@ -176,8 +176,13 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
   expect(await page.locator('.chat-thread-card').count()).toBe(0);
   const folded=page.locator('.chat-work-head[aria-expanded="false"]');
   while(await folded.count())await folded.first().click();
-  await expect.poll(()=>page.locator('.chat-tool .chat-thread-card').count()).toBe(4);
+  // Only the sub-agents at work keep a card (2026-12-20: the finished ones covered half of the conversation); the rest is one small chip
+  // with their count that opens the 태스크 side panel.
+  await expect.poll(()=>page.locator('.chat-tool .chat-thread-card').count()).toBe(2);
   expect(await page.locator('.chat-thread-card .chat-thread-prompt').allInnerTexts()).toContain('통합 테스트 결과 분석');
+  const chip=page.locator('.chat-children-chip');
+  expect(await chip.count()).toBeGreaterThan(0);
+  expect(await chip.first().innerText()).toMatch(/하위 에이전트 2개 끝남/);
   expect(await page.locator('.chat-tasks-chip').count()).toBe(0);
   // Sidebar rows: every symbol on one line in its own place (none over another), the sub-agent count readable as a number. ⋯ is left
   // out: it takes the symbols' place on hover/focus by design (agent-chat-sidebar-rows.test.ts checks that swap).

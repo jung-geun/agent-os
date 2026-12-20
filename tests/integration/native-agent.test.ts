@@ -317,6 +317,7 @@ describe('native Pi agent service',()=>{
  });
 
  it('cancels a running command and its process, and a queued run without starting it',async()=>{
+  await f.store.set('native-blocking-guard.txt','off'); // The cancellation fixture needs an actual sleeping process.
   const marker='61.'+Math.floor(Math.random()*900000+100000);
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   const model=scriptedModel((request)=>userTexts(request).at(-1)==='sleep'?{tools:[{name:'exec',args:{command:'sleep '+marker}}]}:userTexts(request).at(-1)==='hold'?{hold:gate,text:'held'}:finalAnswer('never'));
@@ -520,6 +521,7 @@ describe('native Pi agent service',()=>{
  });
 
  it('stops active work at once when the owner switches the agent off or lowers its reach',async()=>{
+  await f.store.set('native-blocking-guard.txt','off'); // Exercise interruption of a running command, not the delay guard.
   const model=scriptedModel(()=>({tools:[{name:'exec',args:{command:'sleep 60'}}]})),service=await make(model),session=await service.createSession({});
   const first=await send(service,session.id,'오래 걸리는 일');
   for(let attempt=0;attempt<100&&!(await events(service,session.id)).some(event=>event.type==='tool.start');attempt++)await new Promise(resolve=>setTimeout(resolve,50));

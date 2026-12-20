@@ -70,7 +70,8 @@ describe('a user message while a tool call is in progress',()=>{
   expect(result.finalText).toContain(job+'  succeeded');
  },40_000);
 
- it('hands off exec sleep 30 the same way, and the job keeps running until the run ends',async()=>{
+ it('with the delay guard disabled, still hands off exec sleep 30 on steer and keeps the job',async()=>{
+  await f.store.set('native-blocking-guard.txt','off');
   const model=scriptedModel((request,call):Turn=>call===0?{tools:[{name:'exec',args:{command:'sleep 30'}}]}:call===1?{tools:[{name:'jobs',args:{action:'list'}}]}:{text:'목록: '+lastResult(request,'jobs')});
   const service=await make(model),session=await service.createSession({}),live=watch(service,session.id);
   const accepted=await send(service,session.id,'오래 기다려');
@@ -169,6 +170,7 @@ describe('a user message while a tool call is in progress',()=>{
  },30_000);
 
  it('still cancels on stop: nothing moves to the background',async()=>{
+  await f.store.set('native-blocking-guard.txt','off'); // this test needs the real sleep (the guard refuses a bare `sleep 30`)
   const model=scriptedModel((_request,call):Turn=>call===0?{tools:[{name:'exec',args:{command:'sleep 30'}}]}:{text:'안 와야 함'});
   const service=await make(model),session=await service.createSession({}),live=watch(service,session.id);
   const accepted=await send(service,session.id,'오래 돌려');

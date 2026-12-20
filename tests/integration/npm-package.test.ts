@@ -28,7 +28,7 @@ describe('package contents',()=>{
   expect(files.filter(file=>/\.test\.(ts|tsx)$/.test(file))).toEqual([]);
   expect(files.filter(file=>file.startsWith('apps/web/src/')||file.startsWith('apps/desktop-mac/'))).toEqual([]);
   expect(files.filter(file=>/^scripts\/(build-|images-smoke|linux-test|install-linux|npm-package\/)/.test(file))).toEqual([]);
-  expect(files.filter(file=>/^infra\/(host-tools|native-exec-sandbox|os|vz)\//.test(file))).toEqual([]);
+  expect(files.filter(file=>/^infra\/(host-tools|native-exec-sandbox|os|vz|agentos-go|disk-scan)\//.test(file)||file==='scripts/disk-scan-bench.ts')).toEqual([]);
   expect(files.filter(secretLike)).toEqual([]);
   expect(files.filter(file=>/\.(orig|rej|swp)$/.test(file)||file.split('/').some(part=>part.startsWith('.')))).toEqual([]);
  });

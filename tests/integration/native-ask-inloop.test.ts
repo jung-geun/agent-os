@@ -97,6 +97,15 @@ describe('ask_user waits in the run',()=>{
   expect(service.questions.open(session.id)).toHaveLength(0);
  });
 
+ it('caps ask_wait, leaves the question open, and delivers a later answer in the next run',async()=>{
+  await f.store.set('native-foreground-budget.txt','1');const model=scriptedModel((r,call):Turn=>{
+   if(!call)return {tools:[{name:'ask_user',args:{question:'fake question?',kind:'text',wait:false}}]};
+   if(call===1)return {tools:[{name:'ask_wait',args:{timeoutMs:60000}}]};
+   return {text:call===2?toolResults(r).at(-1)!.text:userTexts(r).at(-1)!};
+  });const service=await make(model),s=await service.createSession({});
+  expect((await finish(service,(await send(service,s.id,'fake ask')).runId)).finalText).toContain('No answer yet');expect(service.questions.open(s.id)).toHaveLength(1);
+  const next=await send(service,s.id,'질문: fake question?\n답변: fake reply');expect((await finish(service,next.runId)).finalText).toContain('fake reply');expect(service.questions.open(s.id)).toHaveLength(0);
+ },10000);
  it('(c) asks while a child works: nothing is refused and the child is not cancelled',async()=>{
   let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
   let childId='';

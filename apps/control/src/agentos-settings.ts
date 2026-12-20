@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {diskScanSetting} from './disk-scan-setting.ts';
 import {packageUpdateSettingRows} from './package-update.ts';
 import {AppError} from '@agent-os/contracts';
 import {nativeQueueLimits,NativeConfig,NativeDiscordChannel,NativeEffortSetting,type NativeDiscordStatus,type NativeStatus} from '@agent-os/contracts/native-agent';
@@ -305,7 +306,7 @@ export class AgentOSSettings {
    ...forumSettingRows(this.deps.store),
    ...execSandboxSettingRows(this.deps.store),
    ...computerSpeedSettingRows(this.deps.store),
-   ...packageUpdateSettingRows(this.deps.store),
+   ...packageUpdateSettingRows(this.deps.store),diskScanSetting(this.deps.store),
    {key:'turns.turns',group:'작업 구간(체크포인트)',description:'메인 작업이 계속할지 묻기 전까지의 모델 호출 수.',values:'10 ~ 280',who:'manager',read:async()=>agent.turnLimit().turns,parse:input=>int(input,10,280),write:async value=>{await agent.setTurnLimit({turns:value as number});}},
    {key:'turns.unlimited',group:'작업 구간(체크포인트)',description:'턴·시간 체크포인트 끄기 (토큰 한도 가까이에서만 묻습니다).',values:'true | false',who:'manager',read:async()=>agent.turnLimit().unlimited,parse:bool,write:async value=>{await agent.setTurnLimit({unlimited:value as boolean});}},
   ];

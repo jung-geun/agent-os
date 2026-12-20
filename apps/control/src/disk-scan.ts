@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {lstatSync} from 'node:fs';
 import {availableParallelism} from 'node:os';
 import {basename} from 'node:path';
+import {diskScanBinary,startDiskScanChild} from './disk-scan-native.ts';
 import {Worker} from 'node:worker_threads';
 import {AppError} from '@agent-os/contracts';
 import {fsCategoryOf,fsLimits,type FsEntryKind,type FsScanItem,type FsScanResponse,type FsScanState} from '@agent-os/contracts/disk-explorer';
@@ -25,6 +26,7 @@ interface Node{
 }
 type Big=[path:string,bytes:number,modified:number];
 type Hard=[key:string,bytes:number];
+const bigOrder=(a:Big,b:Big)=>b[1]-a[1]||Buffer.compare(Buffer.from(a[0]),Buffer.from(b[0]));
 type Listed={type:'listed';node:number;denied:boolean;dirs:{name:string;bytes:number;modified:number;skip:boolean}[];files:{name:string;bytes:number;modified:number}[];
  others:{name:string;kind:'symlink'|'other';bytes:number;modified:number}[];mounts:string[];bytes:number;fileCount:number;otherFiles:{count:number;bytes:number};hard:Hard[];big:Big[];entries:number};
 type Walked={type:'progress'|'walked';node:number;bytes:number;files:number;dirs:number;entries:number;mounts:number;hard:Hard[];big:Big[];denied:string[]};
@@ -37,17 +39,21 @@ export interface DiskScanOptions{
  platform?:NodeJS.Platform;
  /** Test hook: the worker module. */
  workerUrl?:URL;
+ impl?:'ts'|'rust';
+ /** Trusted host/test wiring; never taken from a request or a setting. */
+ binary?:string;onFallback?:(message:string)=>void;
 }
 
 const inside=(base:string,path:string)=>path===base||path.startsWith(base.endsWith('/')?base:base+'/');
 
+let fallbackLogged=false;
 export class DiskScan{
  readonly id=randomUUID();
  readonly startedAt=Date.now();
  state:FsScanState='running';
  reason:string|undefined;
  finishedAt:number|null=null;
- readonly root:Node;
+ get root():Node{return this.byId[0]!;}
  private readonly nodes=new Map<string,Node>();
  private readonly byId:Node[]=[];
  private readonly lists:Node[]=[];
@@ -59,6 +65,7 @@ export class DiskScan{
  private bigFloor=0;
  private readonly deniedPaths:string[]=[];
  totals={bytes:0,files:0,dirs:0,denied:0,mounts:0,entries:0};
+ private closeChild:(()=>void)|undefined;
  private timer:NodeJS.Timeout|undefined;
  private readonly listDepth:number;private readonly maxNodes:number;private readonly maxEntries:number;
  readonly finished:Promise<void>;
@@ -69,17 +76,47 @@ export class DiskScan{
   const st=lstatSync(rootPath,{throwIfNoEntry:false});
   if(!st)throw new AppError('not_found','폴더가 없습니다: '+rootPath,404);
   if(!st.isDirectory())throw new AppError('invalid_input','폴더가 아닙니다: '+rootPath,422);
-  const devs=[st.dev],skip:string[]=[];
+  this.node(null,basename(rootPath)||rootPath,rootPath,st.mtimeMs);
+  this.add(this.root,st.blocks*512,0);
+  const threads=Math.max(1,Math.min(options.threads??Math.min(6,Math.max(2,availableParallelism()-2)),8));
+  this.timer=setTimeout(()=>this.stop('limited','시간 상한('+Math.round((options.timeMs??fsLimits.scanTimeMs)/60000)+'분)에 닿아 멈췄습니다.'),options.timeMs??fsLimits.scanTimeMs);
+  this.timer.unref();
+  const startTs=()=>this.startTs(rootPath,st.dev,threads);
+  if(options.impl!=='rust'){startTs();return;}
+  const fallback=()=>{
+   if(this.state!=='running')return;
+   this.closeChild=undefined;
+   if(!fallbackLogged){fallbackLogged=true;(options.onFallback??console.warn)('Rust 디스크 스캐너를 사용할 수 없어 TS 워커로 전환합니다.');}
+   // Discard even a well-formed prefix of a bad stream. Keep the id, original deadline and finished promise.
+   this.nodes.clear();this.byId.length=0;this.seen.clear();this.big=[];this.bigFloor=0;this.deniedPaths.length=0;
+   this.totals={bytes:0,files:0,dirs:0,denied:0,mounts:0,entries:0};
+   this.node(null,basename(rootPath)||rootPath,rootPath,st.mtimeMs);
+   this.add(this.root,st.blocks*512,0);startTs();
+  };
+  this.root.mode=this.listDepth>0&&!this.root.protected?'list':'walk';
+  try{this.closeChild=startDiskScanChild(options.binary??diskScanBinary,['--root',rootPath,'--threads',String(threads),'--max-items',String(this.maxEntries),
+   '--max-seconds',String((options.timeMs??fsLimits.scanTimeMs)/1000),'--depth',String(this.listDepth),'--max-nodes',String(this.maxNodes),
+   '--big-min',String(options.bigMin??1024*1024),'--big-keep',String(fsLimits.bigFiles),'--folder-files',String(fsLimits.folderFiles),...options.protectedRoots.flatMap(p=>['--quiet',p])],msg=>{
+    const node=this.nodes.get(msg.node);
+    if(!node||node.done||node.listed||msg.big.some(([path])=>!inside(msg.node,path))||
+     (msg.type==='listed'?(node.protected||node.depth>=this.listDepth||new Set(msg.dirs.map(d=>d.name)).size!==msg.dirs.length):msg.denied.some(p=>!inside(msg.node,p))))throw Error();
+    node.mode=msg.type==='listed'?'list':'walk';this.receive(null,{...msg,node:node.id});
+   },state=>{
+    if(state==='done'&&!this.root.done)throw Error();
+    this.closeChild=undefined;
+    if(state==='done'||state==='cancelled')this.stop(state);else this.stop('limited',state==='items'?'항목 상한에 닿아 멈췄습니다.':'시간 상한에 닿아 멈췄습니다.');
+   },fallback);}catch{fallback();}
+ }
+ private startTs(rootPath:string,dev:number,threads:number){
+  const options=this.options;
+  const devs=[dev],skip:string[]=[];
   // macOS: "/" is the sealed system volume and the user's data a second APFS volume joined to it by firmlinks (/Users, /Applications,
   // /private/var…). Count both as one disk, and leave out /System/Volumes, where the data volume is mounted a second time.
   if((options.platform??process.platform)==='darwin'&&rootPath==='/'){
    const data=lstatSync('/System/Volumes/Data',{throwIfNoEntry:false});if(data)devs.push(data.dev);skip.push('/System/Volumes');
   }
-  this.root=this.node(null,basename(rootPath)||rootPath,rootPath,st.mtimeMs);
-  this.add(this.root,st.blocks*512,0);
-  const threads=Math.max(1,Math.min(options.threads??Math.min(6,Math.max(2,availableParallelism()-2)),8));
   for(let index=0;index<threads;index++){
-   const worker=new Worker(options.workerUrl??new URL('./disk-scan-worker.ts',import.meta.url),{workerData:{devs,skip,bigMin:options.bigMin??1024*1024,bigKeep:fsLimits.bigFiles,folderFiles:fsLimits.folderFiles}});
+   const worker=new Worker(options.workerUrl??new URL('./disk-scan-worker.ts',import.meta.url),{workerData:{devs,skip,protectedRoots:options.protectedRoots,bigMin:options.bigMin??1024*1024,bigKeep:fsLimits.bigFiles,folderFiles:fsLimits.folderFiles}});
    const slot={worker,busy:null as Node|null};
    worker.on('message',(message:Message)=>this.receive(slot,message));
    worker.on('error',(error:unknown)=>this.stop('failed','스캔 스레드 오류: '+(error instanceof Error?error.message:String(error))));
@@ -87,8 +124,6 @@ export class DiskScan{
    this.workers.push(slot);
   }
   this.enqueue(this.root);
-  this.timer=setTimeout(()=>this.stop('limited','시간 상한('+Math.round((options.timeMs??fsLimits.scanTimeMs)/60000)+'분)에 닿아 멈췄습니다.'),options.timeMs??fsLimits.scanTimeMs);
-  this.timer.unref();
   this.pump();
  }
 
@@ -124,8 +159,8 @@ export class DiskScan{
  }
  private bigFiles(list:Big[],node:Node){
   if(node.protected)return;
-  for(const item of list)if(item[1]>=this.bigFloor)this.big.push(item);
-  if(this.big.length>fsLimits.bigFiles*2){this.big.sort((a,b)=>b[1]-a[1]);this.big=this.big.slice(0,fsLimits.bigFiles);this.bigFloor=this.big.at(-1)![1];}
+  for(const item of list)if(item[1]>=this.bigFloor&&!this.options.protectedRoots.some(base=>inside(base,item[0])))this.big.push(item);
+  if(this.big.length>fsLimits.bigFiles*2){this.big.sort(bigOrder);this.big=this.big.slice(0,fsLimits.bigFiles);this.bigFloor=this.big.at(-1)![1];}
  }
  private complete(node:Node){
   for(let at:Node|null=node;at;at=at.parent){
@@ -134,13 +169,13 @@ export class DiskScan{
    at.done=true;
   }
  }
- private receive(slot:{worker:Worker;busy:Node|null},message:Message){
+ private receive(slot:{busy:Node|null}|null,message:Message){
   if(this.state!=='running')return;
   const node=this.byId[message.node];
   if(!node)return;
-  if(message.type==='failed'){slot.busy=null;this.complete(node);this.pump();return;}
+  if(message.type==='failed'){if(slot)slot.busy=null;this.complete(node);this.pump();return;}
   if(message.type==='listed'){
-   slot.busy=null;
+   if(slot)slot.busy=null;
    this.totals.entries+=message.entries;
    if(message.denied){this.add(node,0,0,1);this.remember(node.path);}
    node.listed=!message.denied;
@@ -156,7 +191,7 @@ export class DiskScan{
     node.children.push(child);node.pending++;
     this.totals.dirs++;
     this.add(child,dir.bytes,0);
-    this.enqueue(child);
+    if(slot)this.enqueue(child);else child.mode=!child.protected&&child.depth<this.listDepth&&this.byId.length<this.maxNodes?'list':'walk';
    }
    this.complete(node);
   }else{
@@ -165,10 +200,10 @@ export class DiskScan{
    for(const path of message.denied)this.remember(path);
    this.hard(node,message.hard);
    this.bigFiles(message.big,node);
-   if(message.type==='walked'){slot.busy=null;this.complete(node);}
+   if(message.type==='walked'){if(slot)slot.busy=null;this.complete(node);}
   }
   if(this.totals.entries>this.maxEntries){this.stop('limited','항목 상한('+this.maxEntries.toLocaleString('en-US')+'개)에 닿아 멈췄습니다.');return;}
-  if(message.type!=='progress')this.pump();
+  if(slot&&message.type!=='progress')this.pump();
  }
  private remember(path:string){
   if(this.deniedPaths.length<100&&!this.options.protectedRoots.some(base=>inside(base,path)))this.deniedPaths.push(path);
@@ -177,7 +212,7 @@ export class DiskScan{
  stop(state:FsScanState,reason?:string){
   if(this.state!=='running')return;
   this.state=state;this.reason=reason;this.finishedAt=Date.now();
-  clearTimeout(this.timer);
+  clearTimeout(this.timer);this.closeChild?.();this.closeChild=undefined;
   for(const slot of this.workers)void slot.worker.terminate();
   this.workers.length=0;this.lists.length=0;this.walks=[];this.walkAt=0;
   this.resolveFinished();
@@ -221,7 +256,7 @@ export class DiskScan{
    ...node.mounts.map(name=>({name,path:node.path==='/'?'/'+name:node.path+'/'+name,kind:'dir' as const,category:'system' as const,bytes:0,done:true,files:0,modified:null,mount:true})),
   ].sort((a,b)=>b.bytes-a.bytes||a.name.localeCompare(b.name));
   const scope=node===this.root?null:node.path;
-  const big=[...this.big].sort((a,b)=>b[1]-a[1]).filter(item=>!scope||inside(scope,item[0])).slice(0,bigCount);
+  const big=[...this.big].sort(bigOrder).filter(item=>!scope||inside(scope,item[0])).slice(0,bigCount);
   return {id:this.id,root:this.root.path,path:node.path,state:this.state,startedAt:this.startedAt,elapsedMs:(this.finishedAt??Date.now())-this.startedAt,
    totals:{...this.totals},folder:{path:node.path,bytes:node.bytes,done:node.done,files:node.files,items:items.length+node.otherFiles.count},
    items,otherFiles:node.otherFiles,
@@ -235,7 +270,7 @@ export class DiskScan{
 export class DiskScans{
  private readonly scans=new Map<string,DiskScan>();
  constructor(private readonly options:DiskScanOptions){}
- start(path:string,force=false):{id:string;path:string;reused:boolean}{
+ start(path:string,force=false,impl=this.options.impl):{id:string;path:string;reused:boolean}{
   if(this.options.protectedRoots.some(base=>inside(base,path)))throw new AppError('forbidden','AgentOS 보호 경로라 스캔할 수 없습니다.',403);
   this.prune();
   if(!force){
@@ -244,7 +279,7 @@ export class DiskScans{
   }else for(const scan of this.scans.values())if(scan.root.path===path){scan.stop('cancelled','다시 스캔');this.scans.delete(scan.id);}
   const running=[...this.scans.values()].filter(scan=>scan.state==='running').sort((a,b)=>a.startedAt-b.startedAt);
   while(running.length>=fsLimits.scanMaxRunning)running.shift()!.stop('cancelled','다른 폴더 스캔을 시작해 멈췄습니다.');
-  const scan=new DiskScan(path,this.options);
+  const scan=new DiskScan(path,{...this.options,impl});
   this.scans.set(scan.id,scan);
   return {id:scan.id,path,reused:false};
  }

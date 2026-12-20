@@ -1,3 +1,4 @@
+import {delayRefusal,shortWait,type ForegroundPolicy} from './native-foreground.ts';
 import {randomBytes} from 'node:crypto';
 import type {AgentTool,AgentToolResult} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
@@ -308,6 +309,7 @@ export interface JobsHost {
  signal:AbortSignal;
  /** User messages arriving while the run works: `jobs wait` returns, a long foreground call of `handoffTools` becomes a job. */
  attention?:Attention;
+ foreground?:ForegroundPolicy;
 }
 const JobsInput=z.object({action:z.enum(['list','wait','cancel']),id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.jobsPerRun).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional(),any:z.boolean().optional()}).strict();
 export const jobsDescription='Background jobs (calls made with background:true): action list; wait (id or ids, any:true for the first, timeoutMs, default '+asyncLimits.waitMs+'; a user message ends it) returns finished results; cancel. Results also arrive by themselves between steps; keep working instead of waiting.';
@@ -324,6 +326,8 @@ export class BackgroundJobs {
  readonly #jobs=new Map<string,BackgroundJob>();
  /** Jobs a `jobs wait` call waits for right now: their result is returned there instead of being put into the run. */
  readonly #waiting=new Set<string>();
+ // Reserve capacity before an interactive call starts; it must never be stranded in the foreground.
+ #reserved=0;
  #closed=false;
  constructor(readonly host:JobsHost){}
  list():BackgroundJob[]{return [...this.#jobs.values()];}
@@ -335,7 +339,14 @@ export class BackgroundJobs {
   return {...tool,parameters:Type.Unsafe<Record<string,unknown>>(parameters),
    execute:async(toolCallId,args,signal,onUpdate)=>{
     const {background,...rest}=(args??{}) as Record<string,unknown>;
-    if(background!==true)return handoffTools.has(tool.name)&&this.host.attention?this.#foreground(tool,toolCallId,rest,signal,onUpdate):tool.execute(toolCallId,rest as never,signal,onUpdate);
+    if(background!==true){
+     const policy=this.host.foreground;
+     const refusal=delayRefusal(policy,tool.name,rest);
+     if(refusal)return {content:[{type:'text',text:refusal}],details:null};
+     if(policy?.budgetMs&&tool.name==='wait_agent')rest.timeoutMs=shortWait(typeof rest.timeoutMs==='number'?rest.timeoutMs:60000,policy);
+     // Browser batches can contain waits; even a snapshot may be queued behind a waiting tab.
+     return (handoffTools.has(tool.name)||policy&&tool.name==='browser')&&this.host.attention?this.#foreground(tool,toolCallId,rest,signal,onUpdate):tool.execute(toolCallId,rest as never,signal,onUpdate);
+    }
     signal?.throwIfAborted();
     const job=this.start(tool,toolCallId,rest);
     return {content:[{type:'text',text:'Started background job '+job.id+' ('+job.label+'). Its result is put into your run between your steps when it finishes; meanwhile continue with work that does not need it. jobs action "wait" with id "'+job.id+'" waits for it, "cancel" stops it.'}],details:{job:job.id}};
@@ -344,8 +355,8 @@ export class BackgroundJobs {
  /** Why no job can start now, or null. */
  #refusal():string|null{
   if(this.#closed)return 'This run is ending; no background job can start now.';
-  if(this.running().length>=asyncLimits.runningJobs)return 'Too many background jobs are running ('+asyncLimits.runningJobs+'). Wait for one with jobs action "wait" (any:true) or cancel one first.';
-  if(this.#jobs.size>=asyncLimits.jobsPerRun)return 'This run already started '+asyncLimits.jobsPerRun+' background jobs; run further calls normally.';
+  if(this.#reserved+this.running().length>=asyncLimits.runningJobs)return 'Too many background jobs are running ('+asyncLimits.runningJobs+'). Wait for one with jobs action "wait" (any:true) or cancel one first.';
+  if(this.#reserved+this.#jobs.size>=asyncLimits.jobsPerRun)return 'This run already started '+asyncLimits.jobsPerRun+' background jobs; finish this run before starting more.';
   return null;
  }
  start(tool:AgentTool,toolCallId:string,args:Record<string,unknown>):BackgroundJob{
@@ -381,28 +392,34 @@ export class BackgroundJobs {
   * A foreground call of a `handoffTools` tool. It runs on a signal of its own that the turn's signal stops while the call is still
   * the turn's; when a user message arrives (or is waiting already) and the call is still running `handoffGraceMs` later, it becomes a
   * background job – the same running call, so nothing is started twice and its output is kept – and the call returns now. When no job
-  * may start (the job limits, the run ending) it simply goes on in the foreground.
+  * may start, legacy worker calls stay in the foreground. Interactive calls reserve their slot before starting instead.
   */
  async #foreground(tool:AgentTool,toolCallId:string,args:Record<string,unknown>,signal:AbortSignal|undefined,onUpdate:Parameters<AgentTool['execute']>[3]):Promise<AgentToolResult<unknown>>{
   signal?.throwIfAborted();
-  const attention=this.host.attention!,startedAt=Date.now();
+  const attention=this.host.attention!,policy=this.host.foreground,startedAt=Date.now();
   const controller=new AbortController(),own=AbortSignal.any([controller.signal,this.host.signal]);
   const stop=()=>controller.abort(signal?.reason);
-  signal?.addEventListener('abort',stop,{once:true});
-  let attached=true,timer:NodeJS.Timeout|undefined;
-  const running=tool.execute(toolCallId,args as never,own,onUpdate?partial=>{if(attached)onUpdate(partial);}:undefined);
-  const settled=running.then(()=>'done' as const,()=>'done' as const);
+  let reserved=false,attached=true,grace:NodeJS.Timeout|undefined,budget:NodeJS.Timeout|undefined;
+  if(policy){const reason=this.#refusal();if(reason)throw new Error(reason);this.#reserved++;reserved=true;}
   const message=attention.next();
-  const due=message.arrived.then(()=>new Promise<'handoff'>(resolve=>{timer=setTimeout(()=>resolve('handoff'),asyncLimits.handoffGraceMs);timer.unref?.();}));
+  signal?.addEventListener('abort',stop,{once:true});
   try{
-   if(await Promise.race([settled,due])==='done'||this.#refusal()!==null)return await running;
+   const running=tool.execute(toolCallId,args as never,own,onUpdate?partial=>{if(attached)onUpdate(partial);}:undefined);
+   const settled=running.then(()=>'done' as const,()=>'done' as const);
+   const steered=message.arrived.then(()=>new Promise<'message'>(resolve=>{grace=setTimeout(()=>resolve('message'),asyncLimits.handoffGraceMs);grace.unref?.();}));
+   const due=new Promise<'budget'>(resolve=>{if(policy?.budgetMs){budget=setTimeout(()=>resolve('budget'),policy.budgetMs);budget.unref?.();}});
+   const why=await Promise.race([settled,steered,due]);
+   if(why==='done'||own.aborted||this.#closed||!reserved&&this.#refusal()!==null)return await running;
    attached=false;
    signal?.removeEventListener('abort',stop);
-   const job=this.#open(tool.name,toolCallId,args,controller,startedAt,true);
+   // handedOff is the legacy user-message notice on all surfaces. A budget handoff is an ordinary job there.
+   const job=this.#open(tool.name,toolCallId,args,controller,startedAt,why==='message');
    this.#follow(job,()=>running,own);
-   return {content:[{type:'text',text:handedOffText(job)}],details:{job:job.id,handedOff:true}};
+   const text=why==='message'?handedOffText(job):'아직 진행 중 — 백그라운드 작업 '+job.id+'로 넘겼습니다. 끝나면 알려 드립니다. 결과 조회: jobs wait '+job.id+'.';
+   return {content:[{type:'text',text}],details:{job:job.id,handedOff:true}};
   }finally{
-   message.off();clearTimeout(timer);
+   if(reserved)this.#reserved--;
+   message.off();clearTimeout(grace);clearTimeout(budget);
    if(attached)signal?.removeEventListener('abort',stop);
   }
  }
@@ -427,13 +444,14 @@ export class BackgroundJobs {
   const message=this.host.attention?.next();
   let interrupted=false;
   try{
+   signal?.throwIfAborted();
    if(open.length){
     const all=input.any?Promise.race(open.map(job=>job.done)):Promise.all(open.map(job=>job.done));
     let timer:NodeJS.Timeout|undefined;
-    const aborted=new Promise<void>(resolve=>{signal?.addEventListener('abort',()=>resolve(),{once:true});});
+    let stop=()=>{};const aborted=new Promise<void>(resolve=>{stop=resolve;signal?.addEventListener('abort',stop,{once:true});});
     const arrived=message?message.arrived.then(()=>{interrupted=true;}):new Promise<void>(()=>undefined);
-    await Promise.race([all,new Promise<void>(resolve=>{timer=setTimeout(resolve,input.timeoutMs??asyncLimits.waitMs);timer.unref?.();}),aborted,arrived]);
-    clearTimeout(timer);
+    await Promise.race([all,new Promise<void>(resolve=>{timer=setTimeout(resolve,shortWait(input.timeoutMs??asyncLimits.waitMs,this.host.foreground));timer.unref?.();}),aborted,arrived]);
+    clearTimeout(timer);signal?.removeEventListener('abort',stop);
    }
   }finally{message?.off();for(const job of open){this.#waiting.delete(job.id);job.waits=Math.max(0,(job.waits??1)-1);}}
   signal?.throwIfAborted();
@@ -441,7 +459,7 @@ export class BackgroundJobs {
   // Finished while waited for: the result is here, so nothing more is put into the run for it.
   for(const job of finished){job.delivered=true;if(job.detached)this.host.readPeer?.(job);}
   // Jobs still running when a user message ended the wait put their result into the run by themselves when they finish.
-  return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n')+(interrupted&&running?'\n\n'+interruptedNote+' 아직 실행 중인 작업은 끝나면 결과가 자동으로 들어옵니다.':'');
+  return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n')+(interrupted&&running?'\n\n'+interruptedNote+' 아직 실행 중인 작업은 끝나면 결과가 자동으로 들어옵니다.':running&&this.host.foreground?'\n아직 진행 중 — 끝나면 알려 드립니다.':'');
  }
  cancel(input:{id?:string|undefined;ids?:string[]|undefined}):string{
   const jobs=this.#pick(input,()=>this.#visible().filter(job=>job.state==='running')),stopped=jobs.filter(job=>this.#jobs.has(job.id)?this.#stop(job):this.host.cancelPeer?.(job));

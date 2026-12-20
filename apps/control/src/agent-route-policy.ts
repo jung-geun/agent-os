@@ -557,6 +557,9 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['DELETE','/api/hooks-gateway/mappings/:id','deny'],
  // The installation owner's local terminal client (agentos CLI/TUI, cli-routes.ts): loopback + private-dir token only, never agents.
  ['GET','/api/cli/overview','deny'],
+ ['GET','/api/cli/status','deny'],
+ ['GET','/api/cli/metrics','deny'],
+ ['GET','/api/cli/disk','deny'],
  ['GET','/api/cli/sessions','deny'],
  ['POST','/api/cli/sessions','deny'],
  ['GET','/api/cli/sessions/:id','deny'],

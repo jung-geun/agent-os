@@ -1,0 +1,3 @@
+[env]
+# Same floor the C helpers were built with (-mmacosx-version-min=14.0).
+MACOSX_DEPLOYMENT_TARGET = { value = "14.0", force = true }

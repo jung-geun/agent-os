@@ -1,3 +1,4 @@
+import {budgetSeconds,foregroundFiles,foregroundPolicy} from './native-foreground.ts';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 
@@ -80,6 +81,16 @@ export function agentLimitSettingRows(store:Store,changed?:()=>void){
   read:async()=>readAgentLimits(store),
   parse:async(input:unknown)=>parseAgentLimits(input,await readAgentLimits(store)),
   write:async(value:unknown)=>{await store.set(agentLimitsFile,JSON.stringify(value));changed?.();},
+ },{
+  key:'agent.foregroundBudgetSeconds',group:'에이전트',who:'owner' as const,
+  description:'대화형 실행의 전경 예산(초). 긴 명령은 jobs로 넘기고 대기는 짧게 반환합니다. 다음 실행부터 적용.',values:'0~900 (기본 10, 0=자동 예산 끄기)',
+  read:async()=>(await foregroundPolicy(store)).budgetMs/1000,parse:(value:unknown)=>budgetSeconds.parse(value),
+  write:async(value:unknown)=>{await store.set(foregroundFiles.budget,String(budgetSeconds.parse(value)));},
+ },{
+  key:'agent.blockingGuard',group:'에이전트',who:'owner' as const,
+  description:'대화형 전경 exec의 순수 지연·폴링을 막습니다. background:true는 허용합니다. 다음 실행부터 적용.',values:'on | off (기본 on)',
+  read:async()=>(await foregroundPolicy(store)).guard?'on':'off',parse:(value:unknown)=>z.enum(['on','off']).parse(value),
+  write:async(value:unknown)=>{await store.set(foregroundFiles.guard,z.enum(['on','off']).parse(value));},
  },{
   key:'agent.detachedChildren',group:'에이전트',who:'owner' as const,
   description:'부모 응답이 끝난 뒤에도 하위와 안전한 백그라운드 작업을 계속하고 완료하면 대화를 깨웁니다.',values:'on | off (기본 on)',

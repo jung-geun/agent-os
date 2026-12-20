@@ -1,3 +1,4 @@
+import {registerCliFastRoutes,type FastViews} from './cli-fast-routes.ts';
 import {randomBytes} from 'node:crypto';
 import {registerCliQuestionRoutes,type CliQuestionDeps} from './cli-question-routes.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
@@ -51,6 +52,7 @@ const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
 const Message=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200),queueMode:z.enum(['steer','followUp']).optional()}).strict();
 
 export interface CliRouteDeps {
+ fast?:FastViews;
  /** Generation mode: also accept the token another generation wrote to the file since this one started. */
  sharedToken?:boolean;
  agent:Pick<NativeAgentService,'sessionAdmin'|'sharedExport'|'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>;
@@ -95,6 +97,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  const read=deps.store.get?.bind(deps.store);
  if(deps.sharedToken&&read){const timer=setInterval(()=>{void read(cliTokenFile).then(value=>{const next=value?.trim();if(next&&next.startsWith(cliTokenPrefix))latest=next;},()=>undefined);},2_000);timer.unref();app.addHook('onClose',async()=>{clearInterval(timer);});}
  const local=(request:FastifyRequest)=>authorizeCli(request,latest===token?token:[token,latest],deps.controlPort);
+ if(deps.fast)registerCliFastRoutes(app,local,deps.fast);
  if(deps.questions)registerCliQuestionRoutes(app,{local,questions:deps.questions});
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/cli/'))reply.header('cache-control','no-store');return payload;});
 

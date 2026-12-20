@@ -19,7 +19,7 @@ export const diskExplorerRoutes=[
 
 type OwnerAuth=Parameters<typeof registerActivityRoutes>[1]['auth'];
 
-export function registerDiskExplorerRoutes(app:FastifyInstance,{explorer,auth}:{explorer:DiskExplorer;auth:OwnerAuth}){
+export function registerDiskExplorerRoutes(app:FastifyInstance,{explorer,auth,implementation}:{explorer:DiskExplorer;implementation?:()=>Promise<'ts'|'rust'>;auth:OwnerAuth}){
  const owner=async(request:FastifyRequest,mutation=false):Promise<Principal>=>{
   const denied=()=>new AppError('forbidden','파일·디스크 탐색기는 소유자만 쓸 수 있습니다.',403);
   if(currentAgentAuthority())throw denied();
@@ -48,7 +48,7 @@ export function registerDiskExplorerRoutes(app:FastifyInstance,{explorer,auth}:{
   await owner(request,true);
   const input=FsScanInput.parse(request.body);
   const {real}=await explorer.readable(input.path);
-  return explorer.scans.start(real,input.force??false);
+  return explorer.scans.start(real,input.force??false,await implementation?.());
  });
  app.get<{Params:{id:string}}>('/api/fs/scan/:id',async request=>{
   await owner(request);
