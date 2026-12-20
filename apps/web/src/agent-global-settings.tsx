@@ -24,6 +24,8 @@ import './agent-global-settings.css';
 export const agentStatusQueryKey=['native-agent','status',null] as const;
 /** Catalogue keys the 에이전트 설정 form (SettingsPanel) and the 자동 압축 기준 select already edit. */
 export const agentFormKeys=['agent.enabled','agent.defaultModel','agent.effort','agent.restrictToWorkspace','agent.fallbacks','agent.compactAt'] as const;
+/** Catalogue keys the 모델 등급 table (설정 › 모델 등급, model-tier-settings.tsx) edits: linked from here instead of repeated as JSON rows. */
+export const agentTierKeys=['agent.modelTiers','agent.modelTierEfforts','agent.modelEscalation','agent.backgroundModel'] as const;
 
 /** The automatic compaction threshold: a share of each model's context window, the same for every conversation. */
 function CompactAtField({config}:{config:NativeConfig}){
@@ -53,10 +55,11 @@ function CompactAtField({config}:{config:NativeConfig}){
 export function AgentGlobalSettings(){
  const status=useQuery({queryKey:agentStatusQueryKey,queryFn:async()=>NativeStatus.parse(await api('/api/native-agent')),retry:false,refetchOnWindowFocus:false});
  return <section className="chat-settings messenger-settings agent-global-settings" aria-label="에이전트 설정">
-  <p className="muted">모든 대화에 같이 적용되는 에이전트 설정입니다. 한 대화에만 쓰는 모델·권한 모드는 채팅 입력창 아래 칩에서 바꿉니다. 메신저 봇, 모델 로그인과 계정 한도, 도구·MCP 서버는 각자의 화면에서 관리합니다.</p>
+  <p className="muted">모든 대화에 같이 적용되는 에이전트 설정입니다. 한 대화에만 쓰는 모델·권한 모드는 채팅 입력창 아래 칩에서 바꿉니다. 메신저 봇, 모델 로그인과 계정 한도, 등급별 자동 선택 모델, 도구·MCP 서버는 각자의 화면에서 관리합니다.</p>
   <ul className="agent-global-links" aria-label="관련 설정">
    <li><Link to="/agent-settings/messengers">메신저 연결</Link></li>
    <li><Link to="/model-connections">AI 프로바이더</Link></li>
+   <li><Link to="/agent-settings/model-tiers">모델 등급</Link></li>
    <li><Link to="/tools">도구·스킬</Link></li>
   </ul>
   <ErrorNotice error={status.error}/>
@@ -67,7 +70,7 @@ export function AgentGlobalSettings(){
    <CompactAtField config={status.data.config}/>
   </>}
   <VoicePanel/>
-  <AgentOSSettingsGroup group="에이전트" title="그 밖의 에이전트 설정" exclude={agentFormKeys}/>
+  <AgentOSSettingsGroup group="에이전트" title="그 밖의 에이전트 설정" exclude={[...agentFormKeys,...agentTierKeys]}/>
  </section>;
 }
 

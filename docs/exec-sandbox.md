@@ -1,6 +1,6 @@
 # exec 격리 백엔드 (agent.execSandbox)
 
-에이전트의 `exec` 도구(명령 실행)가 어떤 격리 안에서 도는지 고르는 설정과 그 보안 정책. 파일 도구(read_file, write_file, edit_file,
+대화 위치가 **로컬일 때** `exec`가 어떤 격리 안에서 도는지 고르는 설정과 그 보안 정책. 원격 컴퓨터를 대화의 실행 위치로 선택하는 [샌드박스 세션](sandboxes.md)은 별도다. 파일 도구(read_file, write_file, edit_file,
 list_dir, read_pdf)는 바뀌지 않는다: 언제나 호스트에서 `resolveNativePath`의 경로 정책(작업공간 제한, 보호 경로 거부)으로 동작한다.
 
 코드: `apps/control/src/native-exec-sandbox.ts`(선택·설정·상태), `native-exec-docker.ts`(Docker, 마운트 정책),

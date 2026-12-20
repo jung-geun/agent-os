@@ -130,7 +130,7 @@ describe('sub-agents as background tasks',()=>{
 // The whole chat (real routes and stylesheets) in Chrome, fed the audit fixtures: one running and two finished sub-agents.
 const root=fileURLToPath(new URL('../..',import.meta.url));
 let server:ViteDevServer|undefined;
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>chromium.launch({headless:true})).catch(()=>null);
 describe.skipIf(chrome===null)('task panel in the real chat',()=>{
  let browser:Browser,base:string;
  beforeAll(async()=>{
@@ -203,11 +203,11 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
   expect(await subs.count()).toBe(1);
   expect(await subs.first().innerText()).toContain('통합 테스트 결과 분석');
   expect(await page.locator('.chat-sidebar').innerText()).not.toContain('Working directory');
-  // Header button: count and running mark, right after 출처, then the 세션 정보 panel button.
+  // Header button: count and running mark, right after 출처, then the session changes and information buttons.
   const button=page.locator('.chat-tasks-button');
   expect(await button.innerText()).toMatch(/^태스크\s*4/);
   expect(await button.getAttribute('data-live')).toBe('true');
-  expect(await page.locator('.chat-main-tools > button.chat-icon-button').evaluateAll(nodes=>nodes.map(node=>node.textContent?.trim().match(/^[^\d\s(]+/)?.[0]??node.getAttribute('aria-label')))).toEqual(['출처','태스크','세션 정보']);
+  expect(await page.locator('.chat-main-tools > button.chat-icon-button').evaluateAll(nodes=>nodes.map(node=>node.textContent?.trim().match(/^[^\d\s(]+/)?.[0]??node.getAttribute('aria-label')))).toEqual(['출처','태스크','변경','세션 정보']);
   // The header button opens the task panel.
   await button.click();
   await page.locator('#chat-side-panel[data-view="tasks"]').waitFor();

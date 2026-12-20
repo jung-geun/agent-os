@@ -9,7 +9,7 @@ import {FsContextMenu,FsGlyph,FsTrashDialog,baseName,formatBytes,fsErrorText,fsG
 
 /*
  * 디스크 탐색기: the size of every folder, laid out like mole's 분석 screen — breadcrumb and a summary line on top; on the left a
- * planet (the folder's share by item), the item count, 현재 폴더 | 큰 파일 and the list; on the right a squarified treemap. Sizes
+ * the item count, 현재 폴더 | 큰 파일 and the list; on the right a squarified treemap. Sizes
  * grow while the scan runs ("계산 중", "≥"). A click on a folder opens it, Backspace or the breadcrumb goes back up, a right click
  * (or …) offers Finder, 파일 탐색기 and the Trash (with a confirmation).
  */
@@ -35,21 +35,6 @@ function itemsOf(data:FsScanResponse|undefined,tab:Tab):Item[]{
 function volumeOf(volumes:readonly FsVolume[]|undefined,path:string|null){
  if(!volumes||!path)return null;
  return [...volumes].sort((a,b)=>b.path.length-a.path.length).find(volume=>volume.path==='/'||path===volume.path||path.startsWith(volume.path+'/'))??null;
-}
-
-function Planet({cells,total}:{cells:readonly Cell[];total:number}){
- const radius=58,circumference=2*Math.PI*radius;let offset=0;
- return <svg className="dx-planet" viewBox="0 0 160 160" width="160" height="160" aria-hidden="true" focusable="false">
-  <defs><radialGradient id="dx-planet-fill" cx="38%" cy="34%" r="70%"><stop offset="0%" className="dx-planet-light"/><stop offset="100%" className="dx-planet-dark"/></radialGradient></defs>
-  <circle cx="80" cy="80" r={radius} className="dx-planet-track"/>
-  {total>0&&cells.map(cell=>{
-   const length=cell.bytes/total*circumference;if(length<0.5)return null;
-   const arc=<circle key={cell.key} cx="80" cy="80" r={radius} className="dx-planet-arc" data-category={cell.category} strokeDasharray={Math.max(0,length-1.2)+' '+circumference} strokeDashoffset={-offset} transform="rotate(-90 80 80)"/>;
-   offset+=length;return arc;
-  })}
-  <circle cx="80" cy="80" r="44" fill="url(#dx-planet-fill)" className="dx-planet-core"/>
-  <path d="M42 74c22 8 54 8 76 0M40 88c24 9 56 9 80 0" className="dx-planet-band"/>
- </svg>;
 }
 
 function Treemap({cells,selected,onCell,onMenu,label}:{cells:readonly Cell[];selected:string|null;onCell:(cell:Cell)=>void;onMenu:(cell:Cell,x:number,y:number)=>void;label:string}){
@@ -161,7 +146,6 @@ export function DiskExplorerPage(){
    <div className="dx-body">
     <section className="dx-side" aria-label="항목">
      <div className="dx-planet-box">
-      <Planet cells={cells} total={cells.reduce((sum,cell)=>sum+cell.bytes,0)}/>
       <p className="dx-count">{data?<>{(data.folder.items).toLocaleString('ko-KR')}개 항목 · <span className="dx-mono">{ge}{formatBytes(data.folder.bytes)}</span></>:'계산 중…'}</p>
      </div>
      <div className="dx-tabs" role="tablist" aria-label="보기">

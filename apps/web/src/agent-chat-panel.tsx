@@ -11,6 +11,7 @@ import {SourcesPanel} from './agent-chat-sources.tsx';
 import {TasksPanel} from './agent-chat-task-panel.tsx';
 import {QuestionsPanel} from './agent-chat-questions.tsx';
 import {ChangesPanel} from './agent-chat-changes.tsx';
+import {RepoPanel} from './agent-chat-repos.tsx';
 import {TodoCard} from './agent-chat-message.tsx';
 import {ProjectTodoPanel,useSessionProjectTodos} from './project-todos.tsx';
 import type {NativeTodo} from '@agent-os/contracts/native-agent';
@@ -26,11 +27,12 @@ import './agent-chat-panel.css';
  * conversation runs, how it is shown and what it changed), 변경 사항 (the diff of the files the conversation's agents changed and git; from
  * 세션 정보 → 변경 사항) and 브라우저 (opened when the agent uses the browser). AgentOS-wide settings (the agent's model defaults, messenger
  * bots, model accounts, tools) are not here: they are in 설정 (owner, 2026-12-19: the chat only chats and shows history), opened by
- * `SettingsLink`. A stored "settings" view of an older version reads as 세션 정보 (agent-chat.tsx readView).
+ * `SettingsLink`. A stored "settings" view of an older version reads as 세션 정보 (agent-chat.tsx readView). 저장소 is the row pressed in
+ * the session list's 저장소 section (agent-chat-repos.tsx): a repository's or worktree's changed files, diff and commits, read only.
  */
-export type SideView='sources'|'tasks'|'questions'|'context'|'session'|'changes'|'browser';
-export const sideViews:readonly SideView[]=['sources','tasks','questions','context','session','changes','browser'];
-export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',changes:'변경 사항',browser:'브라우저'};
+export type SideView='sources'|'tasks'|'questions'|'context'|'session'|'changes'|'browser'|'repo';
+export const sideViews:readonly SideView[]=['sources','tasks','questions','context','session','changes','browser','repo'];
+export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',changes:'변경 사항',browser:'브라우저',repo:'저장소'};
 /** Section colours of the context bar and list (not text: each is paired with its label). */
 const partColors:Record<NativeContextPartKey,string>={messages:'#3b6fd8',toolResults:'#2f9e63',images:'#c58a1a',summary:'#8a63d2',system:'#5b6b7c',tools:'#1f8a8a',memoryTools:'#d0568b',extraTools:'#7a8a2e',memory:'#b0602c'};
 
@@ -111,7 +113,7 @@ export interface ChatSidePanelProps {
  onShow:(view:SideView)=>void;
  /** Bumped when the keyboard should move to the panel's title (a narrow window's overlay opened on request). */
  focusRequest:number;
- status:NativeStatus|undefined;sessionId:string|null;subsession:boolean;nowMs:number;
+ onOpenTask?:(id:string)=>void;working?:boolean;status:NativeStatus|undefined;sessionId:string|null;subsession:boolean;nowMs:number;
  events:readonly ConsoleEvent[];
  sources:SessionSources;sourcesScoped:boolean;sourcesKey:string;onShowAllSources:()=>void;
  tasks:readonly RunView[];titleOf:(view:RunView)=>string;onOpenSession:(sessionId:string)=>void;
@@ -121,6 +123,8 @@ export interface ChatSidePanelProps {
  onModelPicker:()=>boolean;
  /** The newest run's own todo list (todo_write, the "세션 TODO"), for the 태스크 panel's tab in a project's conversation. */
  sessionTodos?:{todos:NativeTodo[];live:boolean;stopped:boolean}|null;
+ /** The repository or worktree the 저장소 view shows (a row of the sidebar's 저장소 section), and how to show another one. */
+ repoId?:string|null;onPickRepo?:(id:string)=>void;
 }
 type TaskTab='work'|'session'|'project';
 const taskTabLabels:Record<TaskTab,string>={work:'작업',session:'세션 TODO',project:'프로젝트 TODO'};
@@ -131,7 +135,7 @@ const taskTabLabels:Record<TaskTab,string>={work:'작업',session:'세션 TODO',
 function TaskViews(props:ChatSidePanelProps){
  const [tab,setTab]=useState<TaskTab>('work'),base=useId().replace(/:/g,'');
  const board=useSessionProjectTodos(props.sessionId,props.view==='tasks');
- const work=<TasksPanel views={props.tasks} jobs={props.jobs??[]} titleOf={props.titleOf} nowMs={props.nowMs} onOpen={props.onOpenSession}/>;
+ const work=<TasksPanel views={props.tasks} jobs={props.jobs??[]} titleOf={props.titleOf} nowMs={props.nowMs} onOpen={props.onOpenTask??props.onOpenSession}/>;
  if(!board.data?.project)return work;
  const open=board.data.counts?board.data.counts.open+board.data.counts.claimed+board.data.counts.in_progress+board.data.counts.blocked:0;
  const tabs:TaskTab[]=['work','session','project'];
@@ -256,7 +260,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    </ul>
    <p className="chat-muted chat-side-note">명령(exec)으로 바꾼 파일은 나오지 않습니다.</p>
   </Fold>
-  <p className="chat-side-note"><button type="button" className="chat-link-button" disabled={!sessionId||subsession} onClick={()=>onShow('changes')}>diff 보기</button><span className="chat-muted"> · 바꾼 파일과 git 변경을 diff로 (채팅 <code>/review</code>로 검토)</span></p>
+  <p className="chat-side-note"><button type="button" className="chat-link-button" disabled={!sessionId} onClick={()=>onShow('changes')}>작업 폴더 변경 사항</button><span className="chat-muted"> · 바꾼 파일과 git 변경을 diff로 (채팅 <code>/review</code>로 검토)</span></p>
   <p className="chat-side-note chat-side-settings-note">기본 모델·빠른 모드·자동 압축·메신저 연결처럼 모든 대화에 걸리는 설정은 설정 앱에 있습니다. <SettingsLink className="chat-link-button">설정 › 에이전트 ↗</SettingsLink></p>
  </>;
 
@@ -275,8 +279,9 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    {view==='questions'&&<QuestionsPanel sessionId={subsession?null:sessionId} nowMs={nowMs} onOpenSession={props.onOpenSession}/>}
    {view==='context'&&contextView}
    {view==='session'&&sessionView}
-   {view==='changes'&&<ChangesPanel sessionId={subsession?null:sessionId} version={version}/>}
+   {view==='changes'&&<ChangesPanel key={sessionId} sessionId={sessionId} working={!!props.working}/>}
    {view==='browser'&&<section className="agent-screen-monitor"><AgentBrowserSurface/></section>}
+   {view==='repo'&&<RepoPanel targetId={props.repoId??null} nowMs={nowMs} onPick={id=>props.onPickRepo?.(id)} onOpenSession={props.onOpenSession}/>}
   </div>}
  </aside>;
 }

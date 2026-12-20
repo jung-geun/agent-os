@@ -1,0 +1,108 @@
+/*
+ * 저장소 (agent-chat-repos.tsx): the session list's foldable git section and the side panel's 저장소 view.
+ * The section's rows follow the session rows (agent-chat.css "Session list"): a fixed left slot with the chevron that folds a
+ * repository's worktrees, the name taking the rest, the marks (↑ ahead, ↓ behind, a dot for uncommitted work) at the right end in one
+ * column. Colours are the sidebar's own in light and dark (light-dark pairs, docs/ui-tokens.md); every text keeps 4.5:1 on the sidebar
+ * (#f4f7fa / #16191d), on a selected row and on the panel (#f8fafc / #1e2126).
+ */
+.chat-repos{flex:none;display:flex;flex-direction:column;min-height:0;max-height:44%;border-top:1px solid #dde5ed;border-top:1px solid light-dark(#dde5ed,#2c3137)}
+.chat-repos[data-open="false"]{max-height:none}
+.chat-repos-head{flex:none;display:flex;align-items:center;gap:2px;padding:4px 8px 2px}
+.chat-repos-toggle,.chat-repos-refresh,.chat-repo-fold,.chat-repo-main,.chat-repo-agent,.chat-repo-tree-item,.chat-repo-modes button{margin:0;border:0;background:none;color:inherit;font:inherit;line-height:1.3;cursor:pointer;filter:none}
+.chat-repos-toggle{flex:1;display:flex;align-items:center;gap:6px;min-width:0;min-height:28px;padding:0 6px 0 5px;border-radius:6px;color:#46596c;color:light-dark(#46596c,#b2bbc5);font-size:12px;font-weight:600;letter-spacing:.01em;text-align:left}
+.chat-repos-toggle:hover,.chat-repos-refresh:hover:enabled{background:#e9eff6;background:light-dark(#e9eff6,#262a30)}
+.chat-repos-toggle .chat-fold-chevron{flex:none;margin:0 2px}
+.chat-repos-toggle[aria-expanded="true"] .chat-fold-chevron,.chat-repo-fold[aria-expanded="true"] .chat-fold-chevron{transform:rotate(90deg)}
+.chat-repos-count{padding:0 6px;border-radius:999px;background:#e3e9f0;background:light-dark(#e3e9f0,#2a3037);color:#46596c;color:light-dark(#46596c,#b2bbc5);font-size:11px;font-weight:600;line-height:17px;font-variant-numeric:tabular-nums}
+.chat-repos-refresh{flex:none;display:grid;place-items:center;width:26px;height:26px;min-height:0;padding:0;border-radius:6px;color:#46596c;color:light-dark(#46596c,#b2bbc5)}
+.chat-repos-refresh:disabled{opacity:1;cursor:default}
+.chat-repos-refresh[data-busy] svg{animation:chat-repo-spin .9s linear infinite}
+@keyframes chat-repo-spin{to{transform:rotate(360deg)}}
+.chat-repos-body{min-height:0;padding:0 8px 6px;overflow-y:auto;overscroll-behavior:contain}
+/* The session list's `ul` rule (it scrolls and takes the column's height) is not for these lists. */
+.chat-sidebar .chat-repos ul{flex:none;min-height:auto;margin:0;padding:0;list-style:none;overflow:visible}
+.chat-repo-group{min-width:0}
+.chat-repo-host{display:flex;align-items:baseline;gap:6px;min-width:0;margin:0;padding:6px 6px 2px;color:#4f5f70;color:light-dark(#4f5f70,#b0b8c1);font-size:11.5px;font-weight:600;line-height:1.4}
+.chat-repo-host>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-repo-host small{flex:none;font-size:11px;font-weight:400}
+.chat-repo-more{margin:0;padding:2px 8px 4px 30px;color:#4f5f70;color:light-dark(#4f5f70,#b0b8c1);font-size:11.5px}
+
+/* One row: [chevron slot] avatar · name · branch … marks. The chevron is its own button drawn over the row button's left slot. */
+.chat-repo-row{--row-lead:24px;position:relative;display:grid;grid-template-columns:var(--row-lead) minmax(0,1fr) auto;align-items:center;min-width:0}
+.chat-repo-main{grid-area:1/1/2/-1;display:flex;align-items:center;gap:6px;width:100%;min-width:0;min-height:30px;padding:4px 8px 4px 0;border-radius:6px;text-align:left}
+.chat-repo-row[data-tree]>.chat-repo-main{min-height:28px;padding-left:8px}
+.chat-repo-row[data-agent]>.chat-repo-main{padding-right:32px}
+.chat-repo-row:hover>.chat-repo-main{background:#e9eff6;background:light-dark(#e9eff6,#262a30)}
+.chat-repo-main[aria-current="true"],.chat-repo-row:hover>.chat-repo-main[aria-current="true"]{background:#e3e9f0;background:light-dark(#e3e9f0,#2f343b)}
+.chat-repo-lead{flex:none;align-self:stretch;width:var(--row-lead);margin-right:-2px}
+.chat-repo-fold{grid-area:1/1;justify-self:center;z-index:1;display:grid;place-items:center;width:22px;height:22px;min-height:0;padding:0;border-radius:5px;color:#46596c;color:light-dark(#46596c,#b2bbc5)}
+.chat-repo-fold:hover{background:#d9e3ee;background:light-dark(#d9e3ee,#343a42)}
+.chat-repo-avatar{flex:none;display:grid;place-items:center;width:18px;height:18px;border-radius:5px;background:#1d5fbf;color:#fff;font-size:11px;font-weight:700;line-height:1;font-family:ui-sans-serif,system-ui,sans-serif}
+.chat-repo-avatar[data-tone="0"]{background:#b4472b}
+.chat-repo-avatar[data-tone="1"]{background:#8a5a00}
+.chat-repo-avatar[data-tone="2"]{background:#2f7a3f}
+.chat-repo-avatar[data-tone="3"]{background:#0f766e}
+.chat-repo-avatar[data-tone="4"]{background:#1d5fbf}
+.chat-repo-avatar[data-tone="5"]{background:#5b4bc4}
+.chat-repo-avatar[data-tone="6"]{background:#9333a8}
+.chat-repo-avatar[data-tone="7"]{background:#b0306b}
+.chat-repo-name{flex:0 1 auto;min-width:2.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.chat-repo-branch{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#4f5f70;color:light-dark(#4f5f70,#b0b8c1);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}
+.chat-repo-branch-icon{flex:none;color:#46596c;color:light-dark(#46596c,#b2bbc5)}
+.chat-repo-marks{flex:none;display:inline-flex;align-items:center;justify-content:flex-end;gap:5px;margin-left:2px;font-size:11.5px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+.chat-repo-marks:empty{display:none}
+.chat-repo-ahead{color:#1f6a3f;color:light-dark(#1f6a3f,#87cb9d)}
+.chat-repo-behind{color:#b3261e;color:light-dark(#b3261e,#f2a29b)}
+.chat-repo-warn{color:#8a5a00;color:light-dark(#8a5a00,#e7b14f)}
+.chat-repo-dirty{flex:none;display:inline-block;width:7px;height:7px;border-radius:50%;background:#b07a12;background:light-dark(#b07a12,#e7b14f)}
+.chat-sidebar ul.chat-repo-trees{margin:0 0 3px 12px;padding:0 0 0 6px;border-left:1px solid #dde5ed;border-left:1px solid light-dark(#dde5ed,#343a42)}
+.chat-repo-agent{position:absolute;top:50%;right:4px;z-index:1;display:grid;place-items:center;width:24px;height:24px;min-height:0;padding:0;border-radius:6px;color:#1d5fbf;color:light-dark(#1d5fbf,#8db7f5);transform:translateY(-50%)}
+.chat-repo-agent:hover{background:#d9e3ee;background:light-dark(#d9e3ee,#343a42)}
+:is(.chat-repos-toggle,.chat-repos-refresh,.chat-repo-fold,.chat-repo-main,.chat-repo-agent,.chat-repo-tree-item,.chat-repo-modes button):focus-visible{outline:2px solid #1266dc;outline-offset:-2px}
+@media(prefers-reduced-motion:reduce){.chat-repos-refresh[data-busy] svg{animation:none}}
+/* Mobile shell: finger-sized rows and controls, like the session rows. */
+.web-desktop[data-shell="mobile"] .agent-chat .chat-repo-main{min-height:40px}
+.web-desktop[data-shell="mobile"] .agent-chat .chat-repo-row{--row-lead:34px}
+.web-desktop[data-shell="mobile"] .agent-chat :is(.chat-repo-fold,.chat-repo-agent,.chat-repos-refresh){width:32px;height:32px}
+.web-desktop[data-shell="mobile"] .agent-chat .chat-repo-row[data-agent]>.chat-repo-main{padding-right:40px}
+.web-desktop[data-shell="mobile"] .agent-chat .chat-repos-toggle{min-height:36px}
+.web-desktop[data-shell="mobile"] .agent-chat .chat-sidebar ul.chat-repo-trees{margin-left:17px}
+
+/* The side panel's 저장소 view. */
+.chat-repo-panel{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0}
+.chat-repo-empty{margin:0;font-size:12.5px;line-height:1.5}
+.chat-repo-card{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0}
+.chat-repo-card-head{display:flex;align-items:center;gap:9px;min-width:0}
+.chat-repo-card-head .chat-repo-avatar{width:26px;height:26px;border-radius:7px;font-size:14px}
+.chat-repo-card-icon{flex:none;display:grid;place-items:center;width:26px;height:26px;border-radius:7px;background:#e6ebf1;background:light-dark(#e6ebf1,#262c33)}
+.chat-repo-card-title{display:grid;min-width:0}
+.chat-repo-card-title strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1d2a38;color:light-dark(#1d2a38,#cbd3db);font-size:13.5px;font-weight:600}
+.chat-repo-card-title small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#56677a;color:light-dark(#56677a,#acb4be);font-size:11.5px}
+.chat-repo-chips{display:flex;flex-wrap:wrap;gap:4px 6px;margin:0}
+.chat-repo-chip{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:1px 8px;border:1px solid #d5dee8;border:1px solid light-dark(#d5dee8,#363c42);border-radius:999px;background:#fff;background:light-dark(#fff,var(--surface-2,#22262c));color:#33475b;color:light-dark(#33475b,#bac4cf);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-repo-chip[data-kind="branch"]{color:#1d4f8f;color:light-dark(#1d4f8f,#9cc4f0)}
+.chat-repo-chip[data-kind="branch"] .chat-repo-branch-icon{color:inherit}
+.chat-repo-chip[data-kind="ahead"]{color:#1f6a3f;color:light-dark(#1f6a3f,#87cb9d)}
+.chat-repo-chip[data-kind="behind"]{color:#b3261e;color:light-dark(#b3261e,#f2a29b)}
+.chat-repo-chip[data-kind="dirty"]{color:#7a5000;color:light-dark(#7a5000,#e0cc85)}
+.chat-repo-note{margin:0;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.chat-repo-note code{font-size:11.5px}
+.chat-repo-error{margin:0;color:#b3261e;color:light-dark(#b3261e,#fc9384);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.chat-repo-block{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.chat-repo-block-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.chat-repo-block-head .chat-side-sub{display:flex;align-items:center;gap:6px;min-width:0;margin:0}
+.chat-repo-total{padding:0 6px;border-radius:999px;background:#e6ebf1;background:light-dark(#e6ebf1,#222a33);color:#3f5062;color:light-dark(#3f5062,#b7bfc9);font-size:11px;font-weight:600;line-height:18px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.chat-repo-sum{display:inline-flex;gap:5px;font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.chat-repo-plus{color:#1f6a3f;color:light-dark(#1f6a3f,#87cb9d)}
+.chat-repo-minus{color:#b3261e;color:light-dark(#b3261e,#f2a29b)}
+.chat-repo-modes{display:flex;flex-wrap:wrap;gap:6px}
+.chat-panel-side .chat-repo-modes button{min-height:28px;max-width:100%;padding:0 10px;border:1px solid #c9d5e2;border:1px solid light-dark(#c9d5e2,#384048);border-radius:6px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#33475b;color:light-dark(#33475b,#bac4cf);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-panel-side .chat-repo-modes button[aria-pressed="true"]{border-color:#1266dc;background:#eef5ff;background:light-dark(#eef5ff,#1a2433);color:#0f4fa8;color:light-dark(#0f4fa8,#95bdfa);font-weight:600}
+.chat-repo-commits,.chat-repo-tree-list{display:grid;grid-template-columns:minmax(0,1fr);gap:1px;margin:0;padding:0;list-style:none;border:1px solid #e1e8ef;border:1px solid light-dark(#e1e8ef,#33373c);border-radius:6px;overflow:hidden}
+.chat-repo-commits li{display:flex;align-items:baseline;gap:8px;min-width:0;min-height:26px;padding:3px 8px;box-sizing:border-box;font-size:12px}
+.chat-repo-commits code{flex:none;color:#3b5b85;color:light-dark(#3b5b85,#99bbe8);font-size:11.5px}
+.chat-repo-commit-subject{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#1f2d3a;color:light-dark(#1f2d3a,#c9d1d9)}
+.chat-repo-commits time{flex:none;color:#56677a;color:light-dark(#56677a,#acb4be);font-size:11.5px;white-space:nowrap}
+.chat-repo-commits .chat-repo-ahead{flex:none;font-weight:700}
+.chat-panel-side .chat-repo-tree-item{display:flex;align-items:center;gap:6px;width:100%;min-width:0;box-sizing:border-box;min-height:28px;padding:2px 8px;border-radius:0;text-align:left}
+.chat-panel-side .chat-repo-tree-item:hover{background:#f3f7fb;background:light-dark(#f3f7fb,#1e2329)}

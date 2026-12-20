@@ -169,7 +169,7 @@ export const NativeSessionModel=z.object({connectionId:z.uuid().nullable(),model
  * conversation, one an automation started, a sub-agent working in an isolated worktree, one an external agent started through MCP. Taken from the session row only. */
 export const NativeSessionTrait=z.enum(['project','automation','worktree','mcp']);
 export type NativeSessionTrait=z.infer<typeof NativeSessionTrait>;
-export const NativeSessionSummary=NativeSession.extend({role:NativeRole,lastState:NativeRunState.nullable(),preview:z.string().max(200),traits:z.array(NativeSessionTrait).max(4).optional()}).strict();
+export const NativeSessionSummary=NativeSession.extend({detached:z.boolean().optional(),role:NativeRole,lastState:NativeRunState.nullable(),preview:z.string().max(200),traits:z.array(NativeSessionTrait).max(4).optional()}).strict();
 export type NativeSessionSummary=z.infer<typeof NativeSessionSummary>;
 
 /** Pictures the agent can be given with a message: what the model providers accept. */
@@ -370,9 +370,11 @@ export const nativeCommands=[
  {name:'model',args:'[모델|default|cancel]',description:'이 대화의 모델을 보거나 바꿉니다 (작업 중이면 다음 턴부터)'},
  {name:'usage',args:'',description:'이 대화의 컨텍스트와 남은 사용량을 봅니다'},
  {name:'usages',args:'',description:'연결된 모든 프로바이더·계정의 구독 한도를 한눈에 봅니다'},
+ {name:'stop',args:'',description:'이 대화에서 실행 중인 작업과 분리된 하위를 멈춥니다'},
  {name:'clear',args:'',description:'이 대화의 맥락을 비웁니다 (기록은 남습니다)'},
  {name:'effort',args:'[auto|off|minimal|low|medium|high|xhigh]',description:'추론 강도를 보거나 바꿉니다 (auto: 모델 기본값)'},
  {name:'fast',args:'[on|off]',description:'빠른 처리(우선 처리) 모드를 켜거나 끕니다'},
+ {name:'sandbox',args:'[별칭|local]',description:'이 대화의 실행 컴퓨터를 보거나 다음 작업부터 바꿉니다'},
  {name:'mode',args:'[auto|manual|edits|plan|full [8h|morning|forever]]',description:'이 대화의 도구 실행 권한 모드를 보거나 바꿉니다 (plan: 계획만, full: 확인 없이 모두 실행)'},
  {name:'permissions',args:'[rm <id>]',description:'도구 허용 규칙(항상 허용·거절)을 보거나 지웁니다'},
  {name:'compact',args:'[지시|log]',description:'이 대화의 컨텍스트를 지금 요약해 줄입니다 (log: 압축 기록)'},

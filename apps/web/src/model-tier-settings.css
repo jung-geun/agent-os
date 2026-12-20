@@ -1,0 +1,101 @@
+/* 설정 › 모델 등급 (model-tier-settings.tsx): the tier × provider table, the ladder preview and what is picked now. The page is its own
+ * size container: the table turns into one labelled card per row when the pane (not the window) is narrow. */
+.model-tier-settings{display:grid;gap:0;min-width:0;container-type:inline-size;container-name:tier-pane}
+.model-tier-settings h3{margin:0 0 8px;font-size:15px;font-weight:600}
+.model-tier-settings section>p{margin:0 0 12px;line-height:1.6}
+.model-tier-settings code{overflow-wrap:anywhere}
+.tier-providers{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;margin:0 0 12px;padding:0;list-style:none}
+.tier-providers li{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;min-width:0}
+.tier-table{table-layout:fixed;width:100%}
+.tier-table :is(th,td){padding:10px 8px;min-width:0;font-weight:400}
+.tier-table thead th{font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tier-table thead th:first-child{width:150px}
+.tier-table thead th:last-child{width:150px}
+.tier-table thead th small{font-weight:400}
+.tier-name{display:table-cell}
+.tier-name>strong,.tier-name>small{display:block}
+.tier-name>strong{font-weight:600;overflow-wrap:anywhere}
+.tier-name>small{font-size:12px;overflow-wrap:anywhere}
+.tier-table button{min-height:var(--control-h-sm);padding:4px 10px;font-size:13px;white-space:nowrap}
+.tier-reset{margin-top:8px}
+/* One column no wider than the cell: a long badge or id never pushes the select into the next column. */
+.tier-cell{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;min-width:0;justify-items:start}
+.tier-cell[aria-busy=true] :is(.tier-resolved,.tier-facts){opacity:.55}
+.tier-cell>select{width:100%;max-width:100%;min-width:0;padding:7px 9px}
+.tier-cell>small,.tier-facts{font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.tier-resolved{font-size:13px;line-height:1.6;overflow-wrap:anywhere;min-width:0}
+.tier-badges{display:flex;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%}
+.tier-badges .badge{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.tier-table .badge,.tier-status .badge{padding:1px 6px;white-space:nowrap}
+.tier-warn{border-color:var(--warning);background:var(--warning-soft);color:var(--warning)}
+.tier-billing+.tier-billing{margin-left:4px}
+.tier-billing[data-billing=subscription]{border-color:var(--success);background:var(--success-soft);color:var(--success)}
+.tier-error{margin:0;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.tier-roles tr:first-child :is(th,td){border-top:2px solid var(--border-strong)}
+.tier-wide{padding-top:0}
+.tier-note{margin:0;line-height:1.7;overflow-wrap:anywhere}
+.tier-foot{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:14px 0 0}
+.tier-foot small{flex:1 1 260px;min-width:0}
+/* The ladder: one line per provider, steps past the attempt limit dimmed. */
+.tier-ladders{display:grid;gap:8px;margin:0 0 14px;padding:0;list-style:none}
+.tier-ladders li{display:grid;gap:2px;min-width:0;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.tier-steps{font:13px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+.tier-step[data-beyond]{color:var(--muted)}
+.tier-controls{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:end;margin:0 0 8px}
+.tier-controls>label{flex:0 1 auto;min-width:0;max-width:100%}
+.tier-controls select{max-width:100%}
+.tier-learn{min-height:var(--control-h)}
+#tier-start-heading{margin-top:18px}
+.tier-scroll{overflow-x:auto;max-width:100%}
+.tier-start{min-width:440px}
+.tier-start :is(th,td){padding:8px;white-space:nowrap;font-weight:400}
+.tier-start thead th,.tier-start tbody th{font-size:12px;font-weight:600}
+.tier-start :is(th,td)>small{display:block;font-size:12px}
+.tier-start td>strong{display:block;font-weight:600}
+.tier-start td[data-tier=light]{background:var(--surface)}
+.tier-start td[data-tier=standard]{background:var(--surface-2)}
+.tier-start td[data-tier=heavy]{background:var(--accent-soft)}
+.tier-start td[data-tier=frontier]{background:var(--warning-soft)}
+/* What is picked now and what is left out. */
+.tier-fold{padding:8px 0;border-top:1px solid var(--border)}
+.tier-fold>summary{cursor:pointer;font-weight:600;min-height:32px;display:list-item;line-height:32px}
+.tier-fold>p{margin:8px 0}
+.tier-picked,.tier-excluded{display:grid;gap:6px;margin:8px 0 0;padding:0;list-style:none}
+.tier-picked li{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;min-width:0}
+.tier-picked-name{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
+.tier-accounts{display:flex;flex-wrap:wrap;gap:4px 12px;min-width:0;font-size:13px}
+.tier-account{overflow-wrap:anywhere}
+.tier-excluded li{line-height:1.6;overflow-wrap:anywhere}
+/* A narrow pane: every row is a card — its name across the top, then the cells side by side as far as they fit, each under the
+ * name of its column. A provider cell needs about 185px (the select, a warning badge, the model id) beside the 150px name and effort
+ * columns, so the table of three or more providers (data-wide) stacks earlier than that of one or two (a table still in the
+ * settings window's default 990px). */
+@container tier-pane (max-width:700px){
+ .tier-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .tier-table,.tier-table tbody{display:block;width:100%}
+ .tier-table tr{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0 16px;margin:0 0 12px;padding:4px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+ .tier-table tbody :is(th,td){display:block;width:auto;padding:9px 0;border-bottom:0}
+ .tier-table tbody :is(th,td.tier-wide){grid-column:1/-1}
+ .tier-table tbody th{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;border-bottom:1px solid var(--border)}
+ .tier-table .tier-name>:is(strong,small){display:inline}
+ .tier-table .tier-reset{margin:0 0 0 auto}
+ .tier-table .tier-name>.tier-error{flex:1 1 100%}
+ .tier-table td[data-label]::before{content:attr(data-label);display:block;margin-bottom:4px;color:var(--muted);font-size:12px;font-weight:600}
+ .tier-table .tier-roles tr:first-child :is(th,td){border-top:0}
+ .tier-table .tier-roles tr:first-child{margin-top:20px}
+}
+@container tier-pane (max-width:890px){
+ .tier-table[data-wide] thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .tier-table[data-wide],.tier-table[data-wide] tbody{display:block;width:100%}
+ .tier-table[data-wide] tr{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0 16px;margin:0 0 12px;padding:4px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+ .tier-table[data-wide] tbody :is(th,td){display:block;width:auto;padding:9px 0;border-bottom:0}
+ .tier-table[data-wide] tbody :is(th,td.tier-wide){grid-column:1/-1}
+ .tier-table[data-wide] tbody th{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;border-bottom:1px solid var(--border)}
+ .tier-table[data-wide] .tier-name>:is(strong,small){display:inline}
+ .tier-table[data-wide] .tier-reset{margin:0 0 0 auto}
+ .tier-table[data-wide] .tier-name>.tier-error{flex:1 1 100%}
+ .tier-table[data-wide] td[data-label]::before{content:attr(data-label);display:block;margin-bottom:4px;color:var(--muted);font-size:12px;font-weight:600}
+ .tier-table[data-wide] .tier-roles tr:first-child :is(th,td){border-top:0}
+ .tier-table[data-wide] .tier-roles tr:first-child{margin-top:20px}
+}
+@media(forced-colors:active){.tier-warn,.tier-billing[data-billing=subscription]{border-color:CanvasText;background:Canvas;color:CanvasText}}

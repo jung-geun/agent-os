@@ -192,8 +192,8 @@ describe('agent TUI: one turn against a fake Control',()=>{
   expect(fake.calls).toContain('cancel:'+run);
   fake.emit(run,'run.finished',{state:'cancelled'});
 
-  // Shift+Tab: the next permission mode through /mode; ↑ brings back the last message.
-  await app.handle({name:'backtab'});
+  // Ctrl+P: the next permission mode through /mode; ↑ brings back the last message.
+  await app.handle({name:'ctrl',letter:'p'});
   expect(fake.calls).toContain('side:/mode manual');
   expect(strip(app.frame(90,30).lines.join('\n'))).toContain('수동');
   await app.handle({name:'up'});

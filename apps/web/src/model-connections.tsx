@@ -11,6 +11,7 @@ import {AddProviderFlow,type AddRequest} from './provider-add-flow.tsx';
 import {connectionBadge,connectionFix,connectionKindOf,providerGuide,type ConnectionCheckResult,type FixAction} from '@agent-os/contracts/model-connection-guide';
 import {CheckResultView,FixPanel,StateBadge,activityLine} from './connection-guide-parts.tsx';
 import {SecretInput,SecretStatus} from './secret-input.tsx';
+import {ResetPassDefaults,ResetPassRow} from './reset-passes.tsx';
 import './model-connections.css';
 
 export interface ConnectionPlan {name:string;known:boolean;detail?:string;accountId?:string;email?:string;organization?:string}
@@ -132,6 +133,7 @@ function ConnectionCard({connection,providers,sameAccount,busy,onAction,onRename
    <div><dt>계정</dt><dd>{account.primary}{account.secondary&&<small>{account.secondary}</small>}</dd></div>
    {configured&&connection.secretRef&&<div><dt>인증 키</dt><dd><SecretStatus set refKind={connection.secretRef}/><small>키 대신 참조를 저장했습니다. 값은 쓸 때마다 서버가 읽습니다.</small></dd></div>}
    <div><dt>남은 한도</dt><dd><ConnectionQuota connection={connection} kind={kind} busy={busy} onCheck={()=>onAction(connection,'usage')}/></dd></div>
+   {configured&&kind==='subscription'&&<ResetPassRow connectionId={connection.id} checkedAt={connection.account?.usage?.checkedAt} disabled={busy}/>}
   </dl>
   {sameAccount>1&&<p className="muted">같은 계정의 연결이 {sameAccount}개 있습니다.</p>}
   {last&&<p className="muted provider-activity">{last}</p>}
@@ -240,6 +242,7 @@ export function ModelConnectionsSettings() {
   <h3>연결된 계정</h3>
   {connections.isPending?<p role="status">연결 확인 중…</p>:!configured.length?<p className="muted provider-empty">아직 연결된 모델 계정이 없어 에이전트가 답할 수 없습니다. 아래 <strong>프로바이더 추가</strong>의 ① 연결 방식부터 고르세요. ChatGPT·Claude 구독이 있다면 "구독 로그인"이 추가 요금 없이 가장 간단합니다.</p>:<ul className="provider-list">{configured.map(card)}</ul>}
   {Boolean(disconnected.length)&&<details className="provider-disconnected"><summary>해제된 연결 {disconnected.length}개</summary><ul className="provider-list">{disconnected.map(card)}</ul></details>}
+  <ResetPassDefaults disabled={busy}/>
   <h3 ref={addPanel}>프로바이더 추가</h3>
   <AddProviderFlow providers={catalog.data?.items} disabled={busy} initialProviderId={params.get('provider')??undefined} initialKind={params.get('mode')==='api'?'api_key':params.get('mode')==='subscription'?'subscription':params.get('mode')==='local'?'local':undefined} request={addRequest} onNotice={setNotice}/>
   {flowId&&<div ref={flowPanel}><ConnectionFlow key={flowId} id={flowId} initialSecret={flowSecret} onComplete={flowDone}/></div>}

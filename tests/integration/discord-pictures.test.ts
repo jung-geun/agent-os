@@ -57,7 +57,9 @@ describe('pictures sent through Discord',()=>{
   expect(Buffer.from(images[0]!.data!,'base64').equals(png)).toBe(true);
   expect(userTexts(model.requests[0]!).at(-1)).toMatch(/이 화면 봐줘[\s\S]*첨부 사진 2장[\s\S]*screen\.png/);
   // Discord says what it received and what it did not, then the answer.
-  const reply=discord.in(CHANNEL).find(message=>message.content.includes('사진 두 장 확인했습니다.'))!;
+  // The notice is added to the reply a moment after it is posted (an edit), so wait for it instead of reading the first copy.
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('사진 두 장 확인했습니다.')&&message.content.includes('archive.7z')),'the reply with the unsupported-file notice');
+  const reply=discord.in(CHANNEL).find(message=>message.content.includes('사진 두 장 확인했습니다.')&&message.content.includes('archive.7z'))!;
   expect(reply.content).not.toContain('받음');
   expect(reply.content).toContain('⚠️ '+unsupportedFileNotice('archive.7z'));
   // The CDN is fetched without the bot token, and the transcript carries no picture bytes.

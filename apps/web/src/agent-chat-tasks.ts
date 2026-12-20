@@ -109,24 +109,31 @@ export function taskResult(view:RunView):{text:string;tone:'ok'|'bad'|'warn'|'li
  * The one line a child in an isolated worktree shows ("워크트리 · agentos/fix-login-1a2b3c4d · 변경 3파일"), with what the diff
  * view needs; null for a child that works in its directory as given.
  */
-export interface WorktreeChip {kind:'branch'|'commits'|'files'|'base'|'state';label:string;title:string;/** Only for `files`: the lines added and removed. */plus?:number;minus?:number}
-export function taskWorktree(view:RunView):{text:string;title:string;state:string;diff:string;truncated:boolean;chips:WorktreeChip[]}|null{
+export interface WorktreeChip {kind:'branch'|'commits'|'files'|'base'|'state'|'behind'|'dirty';label:string;title:string;/** Only for `files`: the lines added and removed. */plus?:number;minus?:number}
+/** What the repository list (GET /api/native-agent/git/repos) says about the worktree right now: how far its original went on, and what is not committed. */
+export interface WorktreeLive {behind:number|null;dirty:number|null;untracked:number|null;against?:string|null|undefined;compareLabel?:string|undefined}
+export function taskWorktree(view:RunView,live?:WorktreeLive|null):{text:string;title:string;state:string;chips:WorktreeChip[]}|null{
  const info=view.worktree;
  if(!info)return null;
  const kind=info.mode==='git'?'워크트리':'복사본',name=info.mode==='git'?info.branch??'':info.dir.split('/').filter(Boolean).slice(-2).join('/');
  const state={active:'',finished:'',merged:'병합됨',removed:'제거됨'}[info.state];
  const text=[kind,name,'변경 '+info.files+'파일',state].filter(Boolean).join(' · ');
- const commits=info.commits.length?info.commits.map(commit=>commit.sha.slice(0,8)+' '+commit.subject).join('\n')+'\n\n':'';
- const diff=info.stat!==undefined||info.patch!==undefined?commits+(info.stat?info.stat+'\n\n':'')+(info.patch??''):'';
  // What the card shows (owner, 2026-12-20: the original's commits and files changed, like the Spaces list's ↑ marks): the branch it
  // works on, commits it is ahead of its base, files changed with the lines added and removed, the base it started from.
  const chips:WorktreeChip[]=[];
  chips.push({kind:'branch',label:info.mode==='git'?(info.branch??'브랜치 없음'):'복사본',title:info.mode==='git'?'브랜치':'git 저장소가 아니라 폴더 복사본에서 일합니다'});
  if(info.mode==='git')chips.push({kind:'commits',label:'↑'+info.commits.length+(info.commits.length>=20?'+':'')+' 커밋',title:'원본('+info.base.slice(0,8)+')보다 앞선 커밋 '+info.commits.length+'개'+(info.commits.length>=20?' 이상':'')});
  chips.push({kind:'files',label:info.files+'파일',title:'원본 대비 바뀐 파일 '+info.files+'개 · 추가 '+info.insertions+'줄 · 삭제 '+info.deletions+'줄',plus:info.insertions,minus:info.deletions});
+ // Live, while the worktree still exists: ↓ commits its original made since it branched off (merging may need them first), and
+ // work not committed yet. Not part of the `run.worktree` event (an older console would refuse new fields); read from the repository list.
+ if(live&&(info.state==='active'||info.state==='finished')){
+  if(live.behind)chips.push({kind:'behind',label:'↓'+live.behind+' 뒤처짐',title:'원본'+(live.compareLabel?'('+live.compareLabel+')':'')+'이 갈라진 뒤 '+live.behind+'커밋 앞서 나갔습니다. 병합할 때 충돌할 수 있습니다.'});
+  const dirty=(live.dirty??0)+(live.untracked??0);
+  if(dirty)chips.push({kind:'dirty',label:'미커밋 '+dirty,title:'아직 커밋하지 않은 변경 '+dirty+'개 (수정 '+(live.dirty??0)+' · 새 파일 '+(live.untracked??0)+'). 하위 에이전트가 끝나면 자동으로 커밋됩니다.'});
+ }
  if(info.mode==='git'&&info.base)chips.push({kind:'base',label:'기준 '+info.base.slice(0,7),title:'이 커밋에서 갈라져 나왔습니다 · '+info.repo});
  if(state)chips.push({kind:'state',label:state,title:'워크트리 상태'});
- return {text,title:(info.mode==='git'?'브랜치 '+info.branch+' · ':'')+info.dir+' (원본 '+info.repo+')',state:info.state,diff,truncated:info.truncated===true,chips};
+ return {text,title:(info.mode==='git'?'브랜치 '+info.branch+' · ':'')+info.dir+' (원본 '+info.repo+')',state:info.state,chips};
 }
 
 /**

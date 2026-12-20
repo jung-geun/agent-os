@@ -126,6 +126,12 @@ export class LibraryService {
   const rows=await this.db.sql<ResourceRow[]>`SELECT r.id,r.name,r.kind,v.content_hash,v.version,v.location,v.required_permissions,v.metadata FROM resources r JOIN LATERAL (SELECT * FROM resource_versions WHERE resource_id=r.id ORDER BY version DESC LIMIT 1) v ON true WHERE (${query.cursor??null}::uuid IS NULL OR r.id>${query.cursor??null}::uuid) ORDER BY r.id LIMIT ${query.limit+1}`;
   return {items:rows.slice(0,query.limit),nextCursor:rows.length>query.limit?rows[query.limit-1]!.id:null};
  }
+ /** One current skill version for housekeeping: never materialize all historical skill bodies during an inspection. */
+ async latestSkill(principal:Principal,id:string){
+  requireOwner(principal);
+  const [row]=await this.db.sql<Pick<ResourceRow,'version'|'content_hash'|'content'>[]>`SELECT version,content_hash,content FROM resource_versions WHERE resource_id=${z.uuid().parse(id)} AND kind='skill' ORDER BY version DESC LIMIT 1`;
+  return row??null;
+ }
  async get(principal:Principal,id:string){requireOwner(principal);const rows=await this.db.sql<ResourceRow[]>`SELECT r.id,r.name,r.kind,v.* FROM resources r JOIN resource_versions v ON v.resource_id=r.id WHERE r.id=${z.uuid().parse(id)} ORDER BY v.version DESC`;if(!rows.length)throw new AppError('not_found','Library resource not found',404);return {resource:{id:rows[0]!.id,name:rows[0]!.name,kind:rows[0]!.kind},versions:rows};}
  async publish(principal:Principal,input:unknown){
   requireOwner(principal);

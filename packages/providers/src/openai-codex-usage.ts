@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ProviderServiceError, type ConnectionUsage, type Credential, type UsageWindow } from './contracts.ts';
+import { readCodexResetSummary } from './reset-passes.ts';
 
 // The endpoint the pinned OpenClaw runtime reads Codex quota from (dist/provider-usage.fetch.codex): a ChatGPT sign-in token and its account id.
 const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
@@ -28,9 +29,13 @@ export async function fetchCodexUsage(credential: Credential, signal?: AbortSign
   });
   if (response.status === 401 || response.status === 403) throw new ProviderServiceError('provider_reauthentication_required', 'The ChatGPT sign-in expired or was revoked; sign in again');
   if (!response.ok) return undefined;
-  const parsed = usageResponse.safeParse(await response.json().catch(() => undefined));
+  const body: unknown = await response.json().catch(() => undefined);
+  const parsed = usageResponse.safeParse(body);
   if (!parsed.success) return undefined;
+  // The usage answer also counts the reset credits (`rate_limit_reset_credits.available_count`): kept when the credit list cannot be read.
+  const resets = readCodexResetSummary(body);
   const fiveHour = usageWindow(parsed.data.rate_limit?.primary_window), sevenDay = usageWindow(parsed.data.rate_limit?.secondary_window);
   if (!fiveHour && !sevenDay) return undefined;
-  return { checkedAt: new Date().toISOString(), ...(fiveHour ? { fiveHour } : {}), ...(sevenDay ? { sevenDay } : {}), ...(parsed.data.plan_type ? { plan: parsed.data.plan_type } : {}) };
+  return { checkedAt: new Date().toISOString(), ...(fiveHour ? { fiveHour } : {}), ...(sevenDay ? { sevenDay } : {}), ...(parsed.data.plan_type ? { plan: parsed.data.plan_type } : {}),
+    ...(resets !== undefined ? { resetPasses: { checkedAt: new Date().toISOString(), support: 'ok' as const, passes: [], total: resets } } : {}) };
 }

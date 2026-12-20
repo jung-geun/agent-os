@@ -79,6 +79,11 @@ export interface FailoverHost {
  accounts?:FailoverAccounts|undefined;
  /** Asks for a compaction before the run's next model request; false when the run cannot compact (a sub-agent). */
  compact(run:FailoverRun):boolean;
+ /**
+  * Reset passes (reset-passes.ts): asked when `connectionId` ran out of quota and `otherId` is where the run would move (null: no
+  * account left). True when a pass reset the limit, so the same account can go on. Absent: no reset passes.
+  */
+ resetPass?(connectionId:string,otherId:string|null):Promise<boolean>;
 }
 /** The slice of a run failover reads and changes (NativeAgentService's ActiveRun). */
 export interface FailoverRun {
@@ -288,6 +293,7 @@ interface RunState {
  /** The model the run started on (before any switch): the conversation's own choice is compared with it. */origin?:Binding;
  /** Retries on the current model so far. */retries:number;recoveries:number;compacted:boolean;
  /** Moves to another account after quota errors. */accountSwitches:number;
+ /** Times the reset-pass service was asked for this run (at most three; a reset that worked is not asked for again). */passAsks?:number;
  /** Models already left behind. */tried:Set<string>;
  /** The transcript the last attempt ended with, and the one promoted for the next attempt. */
  last?:{messages:AgentMessage[];queued:AgentMessage[];binding?:Binding|undefined}|undefined;
@@ -446,6 +452,18 @@ export class NativeFailover {
     const spent=run.binding?.connectionId,accounts=this.host.accounts;
     if(spent){if(accounts)accounts.cool(spent,outcome.errorMessage,this.host.coolingMs);else this.host.cooling.set(spent,Date.now()+this.host.coolingMs);}
     const other=state.accountSwitches>=maxAccountSwitches?null:accounts?await accounts.other(list,from,spent):rankAccounts(list,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!((this.host.cooling.get(item.id)??0)>Date.now()))??null;
+    // A reset pass (mode auto-on-exhausted) comes after another subscription and before a pay-per-use key, another model or
+    // giving up: the service refuses while `other` is a subscription. Reset: this account continues the run's transcript.
+    if(spent&&(state.passAsks??0)<3&&this.host.resetPass){
+     state.passAsks=(state.passAsks??0)+1;
+     if(await this.host.resetPass(spent,other?.id??null).catch(()=>false)){
+      state.passAsks=3;
+      this.host.cooling.delete(spent);
+      await this.host.emit(run,'run.retry',{attempt:state.recoveries+state.accountSwitches+2,reason:reason+' · 초기화권 사용',model:from.model,change:'account',kind,connectionLabel:list.find(item=>item.id===spent)?.label??spent.slice(0,8),...run.tier?{tier:run.tier}:{}});
+      run.closing=false;delete run.agent;state.carry=last;
+      return true;
+     }
+    }
     if(other){
      state.accountSwitches++;
      // The next attempt keeps this account (the router's sticky choice) and continues the transcript in the same run.

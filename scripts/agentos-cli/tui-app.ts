@@ -1,3 +1,6 @@
+import metadata from '../../package.json' with {type:'json'};
+import {fitLine} from './tui-terminal.ts';
+import {ui} from './tui-style.ts';
 import type {ControlClient} from './client.ts';
 import {clip,pad,textWidth,wrap,type Paint,type Tone} from './text.ts';
 import {editKey,emptyEditor,layoutEditor,type Editor,type Key} from './tui-input.ts';
@@ -53,25 +56,27 @@ type Modal=
  |{kind:'message';title:string;body:string[];offset:number;resolve:()=>void};
 
 export const helpText=[
- '전체: Tab/Shift+Tab 또는 1~5 화면 전환 · Esc 홈으로 · ? 도움말 · q 끝내기 · Ctrl+C 바로 끝내기 · Ctrl+L 다시 그리기',
- '목록: ↑↓ 이동 · PgUp/PgDn 페이지 · Enter 실행/열기',
- '홈: ←→ 빠른 작업 고르기 · Enter 실행 · r 새로고침',
- '점검: ↑↓ 항목 · Enter 또는 f 고치기(설명을 보고 확인한 뒤 실행) · a 안전한 고치기 모두 · p 문제만 보기 · r 다시 점검',
- '채팅: Enter 보내기 · Ctrl+J/Shift+Enter 줄바꿈 · PgUp/PgDn 기록 스크롤 · Ctrl+T 생각 보기 · Ctrl+O 대화 고르기',
- '      /new 새 대화 · /resume [메모] 이어서 · /stop 멈추기 · /help 명령 목록 · 질문이 오면 ↑↓ 선택, Space 표시, Enter 답하기',
- '      작업 중: Enter 기본 방식(설정 agent.queueMode) · Alt+Enter 다른 방식 · 줄 앞 >> 또는 /later 끝난 뒤 · /now 지금 · /queue 대기 목록 (clear, cancel <번호>)',
- '설정: ↑↓ 항목 · Enter 값 바꾸기 (검증은 Control이 함, 위험한 값은 "확인" 입력 필요) · r 새로고침',
- '로그: ←→ 로그 고르기 · ↑↓/PgUp/PgDn 스크롤 · End 맨 아래(따라가기) · e 오류 요약 · f 따라가기 켜기/끄기',
+ ui('전체: Tab/Shift+Tab 또는 1~5 화면 전환 · Esc/q 대화로 · ? 도움말 · Ctrl+C 바로 끝내기 · Ctrl+L 다시 그리기'),
+ ui('목록: ↑↓ 이동 · PgUp/PgDn 페이지 · Enter 실행/열기'),
+ ui('홈: ←→ 빠른 작업 고르기 · Enter 실행 · r 새로고침'),
+ ui('점검: ↑↓ 항목 · Enter 접기/고치기(설명을 보고 확인한 뒤 실행) · a 안전한 고치기 모두 · f 문제만 보기 · r 다시 점검'),
+ ui('채팅: Enter 보내기 · Ctrl+J/Shift+Enter 줄바꿈 · PgUp/PgDn 기록 스크롤 · Ctrl+T 생각 보기 · Ctrl+O 도구 상세 · Ctrl+R 대화 고르기'),
+ ui('      /new 새 대화 · /resume [메모] 이어서 · /stop 멈추기 · /help 명령 목록 · 질문이 오면 ↑↓ 선택, Space 표시, Enter 답하기'),
+ ui('      작업 중: Enter 기본 방식(설정 agent.queueMode) · Alt+Enter 다른 방식 · 줄 앞 >> 또는 /later 끝난 뒤 · /now 지금 · /queue 대기 목록 (clear, cancel <번호>)'),
+ ui('설정: / 검색 · Space 토글 · ←→ 선택 · Enter 값 바꾸기 (검증은 Control이 함, 위험한 값은 "확인" 입력 필요) · r 새로고침'),
+ ui('로그: ←→ 로그 고르기 · ↑↓/PgUp/PgDn 스크롤 · End 맨 아래(따라가기) · e 오류 요약 · f 따라가기 · / 레벨'),
 ];
 
 export class App implements Modals {
+ connection:boolean|null=null;
+ issues:number|null=null;
  current:ScreenId;
  notice:{text:string;tone?:Tone|undefined}|null=null;
  private modalState:Modal|null=null;
  private readonly finished=Promise.withResolvers<void>();
  done=false;
  /**
-  * `focus`: screens drawn on the whole terminal with their own header, dock and hints (the agent TUI and the setup wizard). On them
+  * `focus`: screens with their own text/key handling (the conversation and setup wizard). On them
   * the screen gets every key first, Ctrl+C included (it asks for a second press); Esc and q on the other screens come back to `home`
   * of the focus layout (the agent screen) instead of the admin home.
   */
@@ -81,7 +86,7 @@ export class App implements Modals {
  get modalOpen(){return this.modalState!==null;}
  quit(){if(this.done)return;this.done=true;this.finished.resolve();}
  notify(text:string,tone?:Tone){this.notice=text?{text,tone}:null;this.invalidate();}
- go(id:ScreenId,options?:Record<string,unknown>){this.current=id;this.screens.get(id)?.enter?.(options);this.invalidate();}
+ go(id:ScreenId,options?:Record<string,unknown>){if(this.current!==id)this.notice=null;this.current=id;this.screens.get(id)?.enter?.(options);this.invalidate();}
 
  confirm(options:{title:string;body:string[];word?:string|undefined;action?:string}){
   const {promise,resolve}=Promise.withResolvers<boolean>();
@@ -124,7 +129,7 @@ export class App implements Modals {
   if(screen&&await screen.key(key)){this.invalidate();return;}
   if(key.name==='ctrl'&&key.letter==='c'){this.quit();return;}
   if(this.focus&&!this.focused&&(key.name==='escape'||(key.name==='char'&&key.text==='q'&&!(screen?.capturesText?.()??false)))){this.go(this.focus.home);return;}
-  if(this.focused)return;
+  if(this.current==='setup')return;
   const typing=screen?.capturesText?.()??false;
   const index=screenOrder.indexOf(this.current);
   if(key.name==='tab'){this.go(screenOrder[(index+1)%screenOrder.length]!);return;}
@@ -176,34 +181,30 @@ export class App implements Modals {
 
  /** The rows to draw for a terminal of `columns`×`rows`, and where the cursor goes (null: hidden). */
  frame(columns:number,rows:number):{lines:string[];cursor:Cursor|null}{
-  if(this.focused){
-   // The whole terminal is the screen's; a dialog is drawn over it.
-   const width=Math.max(20,columns),height=Math.max(4,rows),rendered=this.screens.get(this.current)!.render(width,height);
-   const body=rendered.lines.slice(0,height);
-   while(body.length<height)body.push('');
-   let cursor:Cursor|null=rendered.cursor??null;
-   if(this.modalState){const overlay=this.renderModal(this.modalState,width,height);for(const [index,line] of overlay.lines.entries())body[overlay.top+index]=line;cursor=overlay.cursor;}
-   return {lines:body,cursor};
-  }
-  const paint=this.paint,width=Math.max(20,columns),bodyHeight=Math.max(1,rows-4);
-  const tabs=screenOrder.map((id,index)=>{const label=' '+(index+1)+' '+screenLabels[id]+' ';return id===this.current?paint('inverse',label):label;}).join('│');
-  const top=paint('bold',' AgentOS ')+'│'+tabs;
+  const paint=this.paint,width=Math.max(20,columns),bodyHeight=Math.max(1,rows-3-(this.notice&&!this.modalState?1:0));
+  const connect=this.connection===null?'확인 중':this.connection?'연결됨':'오프라인';
+  const header=paint('bold','AgentOS')+paint('muted','  v'+metadata.version+'  /  ')+paint('accent',screenLabels[this.current])+'  '+paint(this.connection===null?'muted':this.connection?'ok':'warn',ui('● ')+'Control '+connect);
+  const tabs=screenOrder.map((id,index)=>{
+   const label=(index+1)+(width<70?'':' '+screenLabels[id])+(id==='doctor'&&this.issues?paint('error',' !'+this.issues):'');
+   return id===this.current?paint('selected',ui('›')+label):' '+label;
+  }).join('   ');
+  const top=tabs+'  '+paint('muted',ui('─').repeat(Math.max(0,width-textWidth(tabs)-2)));
   const screen=this.screens.get(this.current);
   const rendered=screen?.render(width,bodyHeight)??{lines:[]};
   const body=rendered.lines.slice(0,bodyHeight);
   while(body.length<bodyHeight)body.push('');
   let cursor:Cursor|null=rendered.cursor?{row:rendered.cursor.row+2,col:rendered.cursor.col}:null;
   if(this.modalState){const overlay=this.renderModal(this.modalState,width,bodyHeight);for(const [index,line] of overlay.lines.entries())body[overlay.top+index]=line;cursor=overlay.cursor?{row:overlay.cursor.row+2,col:overlay.cursor.col}:null;}
-  const notice=this.notice?(this.notice.tone?paint(this.notice.tone,clip(this.notice.text,width)):clip(this.notice.text,width)):'';
-  const hints=this.modalState?this.modalHints(this.modalState):(screen?.hints()??'')+(this.focus?' · Esc/q 대화로 돌아가기':' · ? 도움말 · q 끝내기');
-  return {lines:[top,paint('muted','─'.repeat(width)),...body,notice,paint('muted',clip(hints,width))],cursor};
+  const hint=this.modalState?this.modalHints(this.modalState):(screen?.hints()??'')+(this.focus?'':ui(' · ? 도움말 · q 끝내기'));
+  const notices=this.notice&&!this.modalState?[paint(this.notice.tone??'muted',clip(this.notice.text,width))]:[];
+  return {lines:[header,top,...body,...notices,paint('muted',clip(ui(hint),width))].map(line=>fitLine(line,width)),cursor:cursor&&cursor.row<rows-1?cursor:null};
  }
  private modalHints(modal:Modal){
   switch(modal.kind){
-   case 'message':return 'Enter/Esc 닫기 · ↑↓ 스크롤';
-   case 'choose':return '↑↓ 고르기 · Enter 선택 · Esc 취소';
-   case 'prompt':return 'Enter 확인 · Esc 취소';
-   case 'confirm':return modal.word?'"'+modal.word+'" 입력 후 Enter · Esc 취소':'y/Enter '+modal.action+' · n/Esc 취소';
+   case 'message':return ui('Enter/Esc 닫기 · ↑↓ 스크롤');
+   case 'choose':return ui('↑↓ 고르기 · Enter 선택 · Esc 취소');
+   case 'prompt':return ui('Enter 확인 · Esc 취소');
+   case 'confirm':return modal.word?'"'+modal.word+ui('" 입력 후 Enter · Esc 취소'):'y/Enter '+modal.action+ui(' · n/Esc 취소');
   }
  }
  private renderModal(modal:Modal,width:number,height:number):{lines:string[];top:number;cursor:Cursor|null}{
@@ -217,7 +218,7 @@ export class App implements Modals {
    if(modal.selected<modal.offset)modal.offset=modal.selected;
    if(modal.selected>=modal.offset+room)modal.offset=modal.selected-room+1;
    modal.items.slice(modal.offset,modal.offset+room).forEach((item,index)=>{
-    const text=clip((modal.offset+index===modal.selected?'▶ ':'  ')+item.label+(item.detail?' — '+item.detail:''),inner);
+    const text=clip((modal.offset+index===modal.selected?ui('▶ '):'  ')+item.label+(item.detail?ui(' — ')+item.detail:''),inner);
     content.push(modal.offset+index===modal.selected?paint('inverse',pad(text,inner)):text);
    });
   }
@@ -226,7 +227,7 @@ export class App implements Modals {
    if(modal.kind==='confirm'){content.push('확인하려면 "'+modal.word+'"를 입력하세요:');if(modal.error)content.push(paint('error',clip(modal.error,inner)));}
    const layout=layoutEditor(modal.editor,inner-2);
    const shown=layout.rows.slice(-5),first=layout.rows.length-shown.length;
-   shown.forEach((row,index)=>content.push((index===0&&first===0?'› ':'  ')+row));
+   shown.forEach((row,index)=>content.push((index===0&&first===0?ui('› '):'  ')+row));
    cursorLine={index:content.length-shown.length+(layout.cursorRow-first),col:2+layout.cursorCol};
   }
   if(modal.kind==='confirm'&&!modal.word){content.push('');content.push(paint('bold','[y] '+modal.action+'   [n] 취소'));}
@@ -240,9 +241,9 @@ export class App implements Modals {
   }
   const title=' '+clip(modal.title,inner-2)+' ';
   const border=(text:string)=>' '.repeat(left)+paint('accent',text);
-  const out=[border('┌'+title+'─'.repeat(Math.max(0,boxWidth-2-textWidth(title)))+'┐')];
-  for(const line of lines)out.push(' '.repeat(left)+paint('accent','│')+' '+pad(line,inner)+' '+paint('accent','│'));
-  out.push(border('└'+'─'.repeat(boxWidth-2)+'┘'));
+  const out=[border(ui('┌')+title+ui('─').repeat(Math.max(0,boxWidth-2-textWidth(title)))+ui('┐'))];
+  for(const line of lines)out.push(' '.repeat(left)+paint('accent',ui('│'))+' '+pad(line,inner)+' '+paint('accent',ui('│')));
+  out.push(border(ui('└')+ui('─').repeat(boxWidth-2)+ui('┘')));
   const top=Math.max(0,Math.floor((height-out.length)/2));
   return {lines:out,top,cursor:cursorLine?{row:top+1+cursorLine.index,col:left+2+cursorLine.col}:null};
  }

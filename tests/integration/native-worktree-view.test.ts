@@ -2,6 +2,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {describe,expect,it} from 'vitest';
 import type {NativeRun,NativeWorktreeInfo} from '@agent-os/contracts/native-agent';
+import {recordedFiles} from '../../apps/web/src/agent-chat-changes.tsx';
 import {taskWorktree} from '../../apps/web/src/agent-chat-tasks.ts';
 import {TasksPanel} from '../../apps/web/src/agent-chat-task-panel.tsx';
 import {buildRunTree,consoleHistoryReducer,type RunView} from '../../apps/web/src/task-console-model.ts';
@@ -27,25 +28,29 @@ describe('worktree line of a child agent',()=>{
   expect(child.worktree).toMatchObject({state:'merged',files:2,patch:expect.stringContaining('+new')});
   const line=taskWorktree(child)!;
   expect(line.text).toBe('워크트리 · agentos/fix-login-44444444 · 변경 2파일 · 병합됨');
-  expect(line.diff).toContain('01234567 AgentOS sub-agent: fix login');
-  expect(line.diff).toContain('+new');
   // The chips the card shows: branch, commits ahead of the base, files with the lines added and removed, the base, the state.
   expect(line.chips.map(chip=>chip.kind)).toEqual(['branch','commits','files','base','state']);
   expect(line.chips.find(chip=>chip.kind==='commits')!.label).toBe('↑1 커밋');
   expect(line.chips.find(chip=>chip.kind==='files')).toMatchObject({label:'2파일',plus:3,minus:1});
+ });
+ it('preserves quoted UTF-8 filenames and stat-only rows of a saved, cut patch',()=>{
+  const quoted=String.raw`\355\225\234.txt`,snapshot=info({stat:` "${quoted}" | 1 +\n second.txt | 4 ++--`,patch:`diff --git "a/${quoted}" "b/${quoted}"\n--- "a/${quoted}"\n+++ "b/${quoted}"\n@@ -1 +1 @@\n+new`,truncated:true});
+  expect(recordedFiles(snapshot).files.map(file=>[file.path,file.added])).toEqual([['한.txt',null],['second.txt',null]]);
  });
  it('ignores a malformed payload and shows nothing for a child without a worktree',()=>{
   const child=tree([{mode:'svn'} as unknown as NativeWorktreeInfo]);
   expect(child.worktree).toBeUndefined();
   expect(taskWorktree(child)).toBeNull();
  });
- it('says "복사본" for a non-git copy, and shows the line with a diff button under the task card',()=>{
+ it('says "복사본" for a non-git copy, and shows the line as a changes-panel link under the task card',()=>{
   const copy=tree([info({mode:'copy',branch:null,dir:'/h/worktrees/notes/44444444',state:'finished',files:1,stat:' x.md | 1 +',patch:'+x\n'})]);
   expect(taskWorktree(copy)!.text).toBe('복사본 · notes/44444444 · 변경 1파일');
   expect(taskWorktree(copy)!.chips.map(chip=>chip.kind)).toEqual(['branch','files']);
   const html=renderToStaticMarkup(createElement(TasksPanel,{views:[copy],titleOf:()=>'메모 정리',nowMs:Date.parse(at(10)),onOpen:()=>undefined}));
   expect(html).toContain('복사본 · notes/44444444 · 변경 1파일');
-  expect(html).toContain('diff 보기');
+  expect(html).not.toContain('diff 보기');
+  expect(html).toContain('변경 사항 열기');
+  expect(html).not.toContain('+x');
   // A running child shows the line without the button: its diff comes when it ends.
   const live=tree([info({files:0})]);
   const liveHtml=renderToStaticMarkup(createElement(TasksPanel,{views:[live],titleOf:()=>'로그인 수정',nowMs:Date.parse(at(10)),onOpen:()=>undefined}));

@@ -11,6 +11,7 @@ import {PermissionMode,permissionModeInfo} from './permission-mode.ts';
  * that is not known is left out. Account names (mostly e-mail addresses) are only used to find the quota and are never printed.
  */
 export interface RunStatus {
+ sandbox?:{alias:string;state:string};
  /** The model id now serving the run, its readable name when an event carried one, and the effort applied to it. */
  model:string|null;name:string|null;effort:string|null;
  /** Model calls so far and the tokens they used. */
@@ -34,6 +35,9 @@ const count=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&va
 /** Folds one event into the status. */
 export function applyRunStatus(status:RunStatus,event:RunStatusEvent):void{
  const payload=event.payload;
+ if((event.type==='run.started'||event.type==='run.usage')&&typeof payload.sandbox==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/.test(payload.sandbox)){
+  const state=payload.sandboxState==='connected'?'연결됨':payload.sandboxState==='reconnecting'?'재연결 중':'끊김';status.sandbox={alias:payload.sandbox,state};
+ }else if(event.type==='run.started'){delete status.sandbox;}
  switch(event.type){
   case 'run.started':{
    const model=text(payload.model);
@@ -172,6 +176,7 @@ export function runStatusLine(status:RunStatus,context:RunStatusContext={},optio
   // The mode and the context in use (the web shows both beside the composer already).
   const mode=modeWord(status.mode);if(mode)parts.push(mode);
  }
+ if(status.sandbox)parts.push('🖥 '+status.sandbox.alias+' ('+status.sandbox.state+')');
  // Shown beside the composer too: the model button names what the conversation chose, this line what the run still works with.
  if(status.pending&&status.pending.model!==status.model)parts.push('다음 턴: '+status.pending.name);
  if(status.turns>0||(name&&context.turnLimit))parts.push('턴 '+status.turns+(context.turnLimit?'/'+(context.turnLimit.unlimited?'∞':context.turnLimit.turns):''));

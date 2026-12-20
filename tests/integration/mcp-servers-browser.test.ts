@@ -23,7 +23,7 @@ const SECRET='sk-browser-secret-value-9876';
 const CSRF='csrf-mcp-browser';
 const GOG_ACCOUNT='fake.owner@example.invalid';
 const GOOGLE_SECRET='fake-browser-google-secret-31f0';
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 
 describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
  let server:ViteDevServer,browser:Browser,base:string,dir:string,store:PrivateStore,service:McpServerService,app:FastifyInstance;

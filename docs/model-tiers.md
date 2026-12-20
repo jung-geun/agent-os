@@ -18,6 +18,7 @@
 - **실패 시 상향**(실행 오류·시간 한도·도구/턴 한도, 하위가 최종 답을 `FAILED:`로 시작해 스스로 실패를 보고한 경우): ① 같은 모델에서 effort를 high로(이미 high 이상이면 한 단계씩) 모델 최대(xhigh)까지 → ② 같은 프로바이더의 다음 등급 모델(그 등급 시작 effort) → ③ 다시 effort … 최대 `maxAttempts`회(기본 6, 첫 시도 포함). 정확히 지정한 모델은 effort만 올립니다. 쿼터·요청 한도는 상향하지 않고 계정 밸런서가 다른 계정으로 옮깁니다(예전과 같음).
 - **학습**: 작업 종류(역할 · 정의 이름 · 지정한 tier)마다 마지막 성공이 필요했던 단계(등급×effort 단계)를 개인 저장소 `model-escalation-learned.json`에 기억해 다음엔 그 단계부터 시작합니다. 그 단계에서 **5회 연속 성공**하거나 **7일**이 지나면 다음 하나는 **한 단계 낮춰 시험**(디로드)하고, 성공하면 기록이 내려가고 실패하면 다시 올라갑니다.
 - **표시**: `run.retry` 이벤트의 선택 필드 `ladder`("haiku·low → effort high → sonnet·medium")가 채팅 하위 카드·재시도 줄, `list_agents`(`ladder …`), Discord 하위 스레드와 부모의 하위 줄(🪜)에 보입니다. `spawn_agent` 응답에 시작 단계(학습·디로드 여부)와 시도 횟수가 붙습니다.
+- **등급별 시작 effort** `agent.modelTierEfforts`: `"auto"`(light low, 나머지 medium) 또는 `{"light":"medium","heavy":"high"}`(low/medium/high). 설정 › 모델 등급 표의 "시작 effort" 열.
 - **설정** `agent.modelEscalation`: `"progressive"`(기본, 위 규칙) · `"fixed"`(예전: 기본 standard, effort 한 번 → 한 등급 위, heavy·frontier는 한 등급으로 봄, 3회, 학습 없음) · `{"mode":"progressive","maxAttempts":1~12,"learn":true,"deloadDays":7,"deloadAfter":5}`.
 - 모델 오류 대체(`agent.fallbacks`, native-failover)는 상향이 아니라 장애 대응이라 예전 3등급 기준(heavy = heavy+frontier)을 그대로 씁니다.
 
@@ -36,7 +37,20 @@
 - 칸은 **계열 이름**입니다(버전 없음): 같은 계열의 더 새 버전이 카탈로그에 나타나면 그 버전이 자동으로 자리를 잇습니다(Sonnet 5.6, GPT-6.4 Astra). 계열 이름이 정확히 같아야 합니다: `gpt-5.5-pro`(pro), `gpt-6.3-astra-mini`, `…-preview`, `claude-opus-5-5-fast`, `gpt-5.4-nano`는 자동 선택에서 빠지고, Gemini는 칸이 없어 기본으로 빠집니다.
 - 이 목록은 **모든 자동 경로**가 씁니다: 하위 에이전트 자동 선택, 점진적 상향의 다음 등급, 오류 대체 모델(failover), /goal 판정, 제목·요약용 소형 모델(light-model·native-titles). 사용자가 `spawn_agent`의 `model`, `/model`, 정의 파일의 model, `agent.subagentModels`의 등급별 목록에 **직접 적은 모델은 목록 밖이어도 그대로** 씁니다.
 - **원인(gpt-5.5-pro가 heavy로 골라진 일)**: 표에 OpenAI heavy가 없는데 `gpt-5.5-pro`는 표에도 없어서 이름 규칙(`pro` → heavy)이 heavy로 분류했고, "표에 없는 새 모델은 같은 등급의 표 모델보다 버전이 높으면 먼저"라는 규칙이 이를 OpenAI의 유일한 heavy 후보로 올렸습니다. 이름 규칙에는 표 밖 모델을 거르는 관문이 없었습니다. 이제 자동 경로는 이름 규칙이 아니라 위 칸만 봅니다.
-- **조정**: 설정 › 에이전트 `agent.modelTiers`(omp의 등급별 모델 설정처럼). `"auto"`(기본) 또는 `{"anthropic":{"light":["haiku"],…},"openai":{…},"google":{"standard":["hydrogen"],"heavy":["carbon"]}}`. 칸에는 계열 이름(자동 승계) 또는 모델 id(그 모델만)를 적고, Gemini를 쓰려면 `google`에 칸을 추가합니다. 프로바이더 키를 빼면 그 프로바이더는 자동 선택에서 빠집니다.
+- **조정**: 설정 › 모델 등급의 표(아래 "설정 화면"), 또는 설정 `agent.modelTiers`(omp의 등급별 모델 설정처럼). `"auto"`(기본) 또는 `{"anthropic":{"light":["haiku"],…},"openai":{…},"google":{"standard":["hydrogen"],"heavy":["carbon"]}}`. 칸에는 계열 이름(자동 승계) 또는 모델 id(그 모델만)를 적고, Gemini를 쓰려면 `google`에 칸을 추가합니다. 프로바이더 키를 빼면 그 프로바이더는 자동 선택에서 빠집니다.
+
+### 설정 화면: 설정 › 모델 등급 (2026-12-20)
+설정 앱의 "모델" 묶음에 **모델 등급** 항목이 있습니다(`/agent-settings/model-tiers`, 소유자 전용; 설정 › 에이전트에서도 링크). omp의 모델 등급별 설정처럼 표 하나로 고칩니다.
+
+- **표**: 행은 등급(light · standard · heavy · frontier)과 역할(메인 대화 기본 · 하위 에이전트 기본 · 백그라운드 자동화 · 제목·곁가지 소형 모델), 열은 **연결된 계정이 모델을 내주는 프로바이더**(Claude · OpenAI; Gemini는 계정이 연결돼 있으면 "기본 제외 — 추가" 스위치와 함께 열로 나옵니다)와 "시작 effort · 설정".
+- **등급 칸**: 드롭다운 — **자동 — 최신 승계 (현재: sonnet-5-5)**(기본: 계열 이름으로 저장되어 새 버전이 나오면 그 자리를 이음), **사용 안 함**, 또는 그 프로바이더의 연결된 모델 하나(그 모델만, 자동 승계 없음). 허용 목록 밖 모델을 고르면 **"자동 선택 목록 밖(직접 지정)"** 경고 배지가 붙고 그대로 쓰입니다. 칸 아래에 지금 실제로 선택되는 모델(구독/API 구분, 구독과 API 키가 다른 버전을 내면 둘 다), 등급표의 가격(입력/출력 $/MTok)·컨텍스트·기본 effort가 보입니다.
+- **시작 effort**(등급 행마다 low/medium/high)와 행·전체 **기본값으로 되돌리기**.
+- **역할 행**: 메인 대화 기본 모델과 effort(`agent.defaultModel`, `agent.effort`), 하위 에이전트의 프로바이더 분산·API 키 사용(`agent.subagentModels`의 mode·api; 등급별 후보 목록이 있으면 "표보다 먼저 쓰인다"는 안내와 지우기 버튼), 백그라운드 자동화(`agent.backgroundModel`), 제목·곁가지 소형 모델(읽기 전용: 기본 모델 프로바이더의 light 칸을 따름).
+- **점진 상향 사다리 미리보기**: 프로바이더마다 한 줄(`light haiku·low → effort high → effort xhigh → standard sonnet·medium → … → frontier fable·medium → …`; 최대 시도 수를 넘는 단계는 흐리게), 상향 방식(progressive/fixed)·최대 시도 수·학습 켜기(`agent.modelEscalation`), 그리고 아래 난이도·중요도 → 시작 등급 표(읽기 전용).
+- **지금 상태**(접이식): 지금 선택되는 모델과 그 모델을 내는 계정(구독/API), 자동 선택에서 제외된 모델과 이유(예: `gpt-5.5-pro — 이전 세대·표 밖 (pro 계열)`, `claude-haiku-4-5 — 이전 세대 — 같은 계열의 claude-haiku-5-5가 대신함`, `gemini-4-carbon — Gemini는 기본 제외`).
+- **저장**: 칸을 바꾸면 바로 저장합니다(화면에 먼저 반영하고, 서버가 거절하면 되돌리고 그 칸에 오류를 표시). 새 API는 없고 기존 설정 API(`PUT /api/agentos-settings/<키>`)에 기존 모양 그대로 보냅니다: `agent.modelTiers`는 `"auto"` 또는 전체 객체(자동 = 기본 계열 이름, 모델 고정 = `["모델 id"]`, 사용 안 함 = 그 등급 키 없음, Gemini 추가 = `"google":{"heavy":["carbon","neon"],"standard":["hydrogen"],"light":["flash-lite"]}`), `agent.modelEscalation`은 `"progressive"`/`"fixed"` 또는 객체, `agent.backgroundModel`은 `light`/`default`. **새로 시작하는 실행부터 적용**되고 실행 중인 작업은 시작할 때의 모델을 그대로 씁니다.
+- **새 설정 `agent.modelTierEfforts`**: 등급별 시작 effort. `"auto"`(기본: light low, 나머지 medium) 또는 `{"light":"low|medium|high",…}`. progressive 사다리의 각 등급 첫 단계가 씁니다(모델이 그 강도를 지원하지 않으면 가장 가까운 강도; fixed 모드와 직접 지정한 effort에는 쓰이지 않음). `agent.modelEscalation`과 다른 파일(`model-tier-efforts.json`)에 저장해 이전 버전이 읽어도 깨지지 않습니다.
+- 화면이 보여 주는 "지금 선택되는 모델"·제외 이유·사다리는 서버가 계산합니다(`apps/control/src/model-tier-view.ts`: 설정 목록 응답의 `agent.modelTiers` 항목에 붙는 읽기 전용 선택 필드 `detail`). 선택 규칙은 `model-allowlist.ts`·`model-tiers.ts`·`native-model-escalation.ts`의 함수를 그대로 부르므로 화면과 실제 선택이 어긋나지 않습니다.
 
 ### 작업의 난이도·중요도로 시작 등급 고르기 (`native-task-class.ts`)
 `spawn_agent`에 `model`·`tier`를 주지 않거나 `tier:"auto"`면 작업 설명으로 **난이도**(trivial < simple < moderate < hard < expert)와 **중요도**(low < normal < high < critical: 운영 영향·되돌리기 어려움·보안·릴리스)를 판정해 시작 (등급, effort 단계)를 고릅니다. 단계: 0 = 등급의 시작 effort, 1 = high, 2 = 모델의 최대(xhigh). 실패하면 기존 사다리대로 effort → 다음 등급으로 오릅니다.

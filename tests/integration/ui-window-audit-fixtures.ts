@@ -1,3 +1,4 @@
+import {exampleHousekeeping} from './housekeeping-fixtures.ts';
 // Realistic API answers for ui-window-audit.test.ts: full-size lists, long names, long paths and every state a row can be in,
 // so the audit measures windows the way an owner with a busy install sees them.
 import {loginSecurityStatus} from './login-security-ui-fixtures.ts';
@@ -16,6 +17,7 @@ import {fakeVanishingVaultFolder,fakeVaultFolder,vaultGraph,vaultGraphUploadAnsw
 import {remoteAccessStatus,remoteSessions} from './remote-access-ui-fixtures.ts';
 import {mcpAuditWindows,mcpConnectorList,mcpServerList} from './mcp-ui-fixtures.ts';
 import {statusbarFixture} from './statusbar-fixtures.ts';
+import {tierSettingsCustom,tierSettingsDefault} from './model-tier-fixtures.ts';
 const now=Date.parse('2026-12-09T09:30:00.000Z');
 export const iso=(minutesAgo=0)=>new Date(now-minutesAgo*60_000).toISOString();
 export const hex=(seed:string,length=64)=>{let out='';for(let index=0;out.length<length;index++)out+=((seed.charCodeAt(index%seed.length)*31+index*17)%256).toString(16).padStart(2,'0');return out.slice(0,length);};
@@ -103,6 +105,19 @@ const modelConnections=[
  {id:uuid(701),providerId:'openai-codex',label:'ChatGPT Pro',methodId:'oauth',status:'configured',verification:'discovered',createdAt:iso(10000),plan:{name:'ChatGPT Pro',known:true},account:{state:'expired',checkedAt:iso(600)},models:openaiModels},
  {id:uuid(702),providerId:'openrouter',label:'OpenRouter API 키 (팀 공용 결제 계정)',methodId:'api_key',status:'disconnected',verification:'unverified',createdAt:iso(5000),models:[]},
 ];
+// 초기화권 (reset-passes.tsx): the Claude account holds a 5-hour pass that needs a limit and a full one; ChatGPT's could not be read.
+// Expiry is counted from the real clock (the audit installs none), so the passes are still live whenever the audit runs.
+const passExpiry=(days:number)=>new Date(Date.now()+days*86400_000).toISOString();
+const claudeResetPasses={checkedAt:iso(5),support:'ok',next:'fake-grant-session',passes:[
+ {id:'fake-grant-session',kind:'five_hour',label:'5-hour reset',count:1,expiresAt:passExpiry(3),usableNow:false,requiresLimit:true,clears:['five_hour'],blockedBy:'needs_limit'},
+ {id:'fake-grant-full',kind:'full',label:'Full reset',count:2,expiresAt:passExpiry(20),usableNow:true,requiresLimit:false,clears:['five_hour','seven_day']}]};
+const resetPassOverview={settings:{mode:'notify-only',expiryHours:24,accounts:{[uuid(700)]:'auto-on-exhausted'}},accounts:[
+ {connectionId:uuid(700),label:'Claude owner@example.invalid',providerId:'anthropic',mode:'auto-on-exhausted',own:'auto-on-exhausted',held:false,reading:claudeResetPasses,summary:'3장 (가장 빠른 만료 3일 뒤)'},
+ {connectionId:uuid(701),label:'ChatGPT Pro',providerId:'openai-codex',mode:'notify-only',own:null,held:false,reading:{checkedAt:iso(600),support:'unknown',passes:[],reason:'token_expired'},summary:'알 수 없음 (token_expired)'}],
+ notices:[{at:iso(200),text:'🎟 Claude owner@example.invalid: 초기화권 3장 (가장 빠른 만료 3일 뒤) — 모드: 한도 소진 시 자동 사용. 한도가 다 닳으면 자동으로 씁니다.'}],
+ audit:[
+  {at:iso(90),connectionId:uuid(700),label:'Claude owner@example.invalid',passId:'fake-grant-full',kind:'full',trigger:'auto-on-exhausted',by:'run',outcome:'reset',consumed:'yes',detail:'초기화: five_hour, seven_day · 남은 횟수 2',requestId:'aos-fake-request-id'},
+  {at:iso(3000),connectionId:uuid(700),label:'계정 모드',passId:'',kind:'',trigger:'mode',by:'owner',outcome:'auto-on-exhausted'}]};
 const modelProviders={version:'2026.12.1',items:[
  {id:'anthropic',label:'Anthropic',chat:true,envVars:['ANTHROPIC_API_KEY'],authMethods:[{id:'oauth',label:'Claude 구독 로그인',kind:'oauth'},{id:'api_key',label:'API 키',kind:'api_key'}],models:claudeModels,source:'builtin'},
  {id:'openai-codex',label:'OpenAI (ChatGPT/Codex)',chat:true,envVars:['OPENAI_API_KEY'],authMethods:[{id:'oauth',label:'ChatGPT 구독 로그인',kind:'oauth'}],models:openaiModels,source:'builtin'},
@@ -375,6 +390,44 @@ const dockerTenant={version:'28.5.1',disk:{freeBytes:48*gib,vmBytes:64*gib,hostB
 
 type Answer={status?:number;body:unknown};
 type Handler=(query:URLSearchParams,method:string,pathname?:string)=>unknown;
+// ---- 저장소: repositories by computer, worktrees (one a running sub-agent's, one a folder copy), a diff and a log ----
+const gitId=(n:number)=>n.toString(16).padStart(2,'0').repeat(8);
+const gitTree=(n:number,path:string,patch:Record<string,unknown>={})=>({id:gitId(n),path,name:path.split('/').at(-1)!,branch:'main',detached:false,head:'3f2a1b9c',upstream:null,ahead:null,behind:null,against:null,dirty:0,untracked:0,compare:null,...patch});
+const gitRepo=(n:number,host:string,path:string,patch:Record<string,unknown>={})=>({...gitTree(n,path),host,git:true,lastCommit:{sha:'3f2a1b9c0d1e',subject:'docs: 배포 증거 정리와 체크리스트 갱신',at:iso(95)},sources:['workspace'],worktrees:[],worktreesTruncated:false,...patch});
+const gitWorktree=(n:number,path:string,patch:Record<string,unknown>={})=>({...gitTree(n,path),copy:false,missing:false,behindOriginal:null,agent:null,...patch});
+const gitRepos={generatedAt:iso(0),truncated:false,
+ hosts:[{id:'local',label:'이 컴퓨터',kind:'local',online:true,loading:false},{id:'mac-mini-builder',label:'mac-mini-builder',kind:'dev',online:true,loading:false},{id:'build-server',label:'개발 서버',kind:'dev',online:false,loading:false,error:'연결하지 못했습니다.'}],
+ repos:[
+  gitRepo(1,'local','/Users/owner/code/palimpsest',{branch:'docs/0329-deploy-evidence-and-release-checklist-with-a-long-branch-name',upstream:'origin/docs/0329-deploy-evidence-and-release-checklist-with-a-long-branch-name',ahead:0,behind:0,against:'upstream',compare:{ref:'origin/docs/0329-deploy-evidence-and-release-checklist-with-a-long-branch-name',label:'origin/docs/0329-deploy-evidence-and-release-checklist-with-a-long-branch-name',kind:'upstream'},sources:['project']}),
+  gitRepo(2,'local','/Users/owner/code/afterglow',{branch:'dev',upstream:'origin/dev',ahead:9,behind:0,against:'upstream',dirty:3,untracked:1,compare:{ref:'origin/dev',label:'origin/dev',kind:'upstream'},sources:['workspace','worktree'],lastCommit:{sha:'9a8b7c6d5e4f',subject:'feat: 독자 멤버십 가격표와 결제 흐름',at:iso(12)},worktrees:[
+   gitWorktree(3,'/Users/owner/code/afterglow-reader-membership',{name:'reader-membership',branch:'feat/reader-membership-pricing',ahead:1,behind:8,against:'main',compare:{ref:'dev',label:'dev',kind:'main'}}),
+   gitWorktree(4,'/Users/owner/Library/Application Support/AgentOS/worktrees/afterglow/00000824',{name:'00000824',branch:'agentos/slow-tests-00000824',ahead:2,behind:3,behindOriginal:3,against:'base',dirty:2,untracked:1,compare:{ref:'3f2a1b9c0d1e',label:'기준 3f2a1b9',kind:'base'},agent:{sessionId:uuid(804),parentSessionId:uuid(800),title:'통합 테스트 결과 분석',state:'active'}}),
+   gitWorktree(5,'/Users/owner/code/afterglow-old',{name:'afterglow-old',branch:'spike/old',missing:true,dirty:null,untracked:null}),
+  ]}),
+  gitRepo(6,'local','/Users/owner/Library/Application Support/AgentOS/native-workspace/agentos-next',{git:false,branch:null,head:null,dirty:null,untracked:null,lastCommit:null,sources:['worktree'],worktrees:[
+   gitWorktree(7,'/Users/owner/Library/Application Support/AgentOS/worktrees/agentos-next/00000823',{name:'00000823',branch:null,copy:true,ahead:4,against:'base',compare:{ref:'5d4c3b2a1f0e',label:'복사 시점',kind:'base'},agent:{sessionId:uuid(803),parentSessionId:uuid(800),title:'통합 테스트 전체 실행',state:'finished'}}),
+  ]}),
+  gitRepo(8,'mac-mini-builder','/Users/builder/agentos-work/openstack-afterglow',{branch:'7c1d2e3f',detached:true,dirty:1,sources:['devhost'],lastCommit:{sha:'7c1d2e3f4a5b',subject:'fix: 포트 목록 새로 고침',at:iso(4000)}}),
+  gitRepo(9,'mac-mini-builder','/Users/builder/agentos-work/infra-notes',{upstream:'origin/main',ahead:0,behind:2,against:'upstream',compare:{ref:'origin/main',label:'origin/main',kind:'upstream'},sources:['devhost']}),
+ ]};
+const gitFiles=[
+ {path:'apps/web/src/reader/membership-pricing-table-with-a-long-file-name.tsx',status:'modified',added:42,removed:7,binary:false},
+ {path:'apps/api/src/billing/checkout.ts',status:'modified',added:18,removed:3,binary:false},
+ {path:'docs/pricing.md',status:'added',added:31,removed:0,binary:false},
+ {path:'public/plans.png',status:'modified',added:null,removed:null,binary:true},
+ {path:'notes/todo.txt',status:'untracked',added:5,removed:0,binary:false},
+ {path:'legacy/old-plans.ts',status:'deleted',added:0,removed:64,binary:false},
+];
+const gitPatch=(path:string)=>['diff --git a/'+path+' b/'+path,'index 3f2a1b9..9a8b7c6 100644','--- a/'+path,'+++ b/'+path,'@@ -12,9 +12,14 @@ export function PricingTable({plans}:{plans:Plan[]}){',' const sorted=[...plans].sort((a,b)=>a.price-b.price);','-const featured=sorted[0];','+// 가장 많이 고르는 요금제를 가운데에 둔다 (디자인 검토 2026-12-18): 한 줄이 아주 길어도 가로로 넘치지 않고 diff 상자 안에서만 스크롤되어야 합니다.','+const featured=sorted.find(plan=>plan.popular)??sorted[0];',' return <table className="pricing">','+  <caption>독자 멤버십 요금제</caption>','   <tbody>{sorted.map(plan=><Row key={plan.id} plan={plan} featured={plan===featured}/>)}</tbody>',' </table>;','\\ No newline at end of file'].join('\n');
+const gitDiff=(id:string,query:URLSearchParams)=>{
+ const base=query.get('base'),path=query.get('path'),files=base?gitFiles:gitFiles.slice(0,2).concat(gitFiles[4]!);
+ return {id,path:'/Users/owner/code/afterglow',base:base?{ref:base,sha:'3f2a1b9c0d1e'.padEnd(40,'0'),mergeBase:'3f2a1b9c0d1e'.padEnd(40,'0')}:null,files,added:files.reduce((sum,file)=>sum+(file.added??0),0),removed:files.reduce((sum,file)=>sum+(file.removed??0),0),truncated:false,
+  ...path?{patch:{path,text:path.endsWith('.png')?'':gitPatch(path),truncated:path.endsWith('checkout.ts')}}:{}};
+};
+const gitLog=(id:string,query:URLSearchParams)=>({id,path:'/Users/owner/code/afterglow',base:query.get('base')?{ref:query.get('base'),sha:'3f2a1b9c0d1e'.padEnd(40,'0')}:null,
+ commits:['feat: 독자 멤버십 가격표와 결제 흐름','fix: 결제 실패 시 다시 시도 버튼이 두 번 눌리는 문제','test: 가격표 정렬과 추천 요금제 표시 — 제목이 아주 길어도 한 줄로 말줄임되어야 하는 커밋 메시지입니다','chore: 의존성 갱신','docs: 요금제 설명 추가','refactor: checkout 흐름을 단계별 함수로 분리'].slice(0,query.get('base')?3:6)
+  .map((subject,index)=>({sha:(index+10).toString(16).repeat(20).slice(0,40),subject,author:index%2?'owner':'AgentOS sub-agent',at:iso(12+index*340),unpushed:index<3}))});
+
 const routes:[RegExp,Handler][]=[
  [/^\/api\/me$/,()=>({id:'owner:'+uuid(1),name:'소유자',email:'owner@example.invalid'})],
  [/^\/api\/owner\/profile$/,()=>({user:{id:'owner:'+uuid(1),name:'소유자',email:'owner@example.invalid',username:'owner'},session:{expiresAt:'2027-01-15T12:00:00.000Z'}})],
@@ -419,6 +472,7 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/system\/memory$/,()=>memoryStatus],
  [/^\/api\/model-connections$/,()=>({items:modelConnections})],
  [/^\/api\/model-providers$/,()=>modelProviders],
+ [/^\/api\/reset-passes$/,()=>resetPassOverview],
  [/^\/api\/models$/,()=>({items:[]})],
  [/^\/api\/native-agent\/sessions$/,()=>({items:nativeSessions})],
  // 질문함: questions waiting in the first conversation (a choice, a text question with a very long line, a confirmation card of a sub-agent, a survey) and one in another.
@@ -437,6 +491,7 @@ const routes:[RegExp,Handler][]=[
  }],
  [new RegExp('^/api/native-agent/sessions/'+uuid(802)+'$'),()=>resumeDetail],
  [new RegExp('^/api/native-agent/sessions/'+uuid(801)+'$'),()=>longDetail],
+ ...[3,4].map((n):[RegExp,Handler]=>[new RegExp('^/api/native-agent/sessions/'+uuid(800+n)+'$'),()=>({session:(({role:_role,lastState:_state,preview:_preview,...session})=>session)(nativeSessions[n]!),runs:nativeRuns.filter(run=>run.sessionId===uuid(800+n)),events:nativeEvents.filter(event=>event.sessionId===uuid(800+n)),lastSeq:40,truncated:false})]),
  [/^\/api\/native-agent\/sessions\/[^/]+$/,()=>({session:(({role:_role,lastState:_state,preview:_preview,...rest})=>rest)(nativeSessions[0]!),runs:nativeRuns,events:nativeEvents,lastSeq:40,truncated:false})],
  [/^\/api\/native-agent\/sessions\/[^/]+\/context$/,()=>nativeContext],
  // The waiting messages above the composer (agent-chat-queue.tsx): one already steered in, two to send after the run ends.
@@ -450,6 +505,15 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/native-agent\/voice\/live$/,()=>({settings:{engine:'pipeline',openaiModel:'gpt-realtime-2.1',openaiVoice:'marin',geminiModel:'gemini-2.5-flash-native-audio-latest',geminiVoice:'Kore',pipelineTts:'auto',pipelineVoice:'',vadSensitivity:'medium',pushToTalk:false,language:''},engines:{pipeline:{ok:true},'realtime-openai':{ok:false,reason:'OpenAI API 키 연결이 필요합니다.'},'realtime-gemini':{ok:false,reason:'Gemini API 키 연결이 필요합니다.'},'gpt-live':{ok:false,reason:'OpenAI API 키 연결이 필요합니다.'}},pipeline:{stt:['openai'],tts:'openai'},voices:{openai:['marin'],gemini:['Kore'],gptLive:['marin','noeul'],pipeline:['alloy']},mintsLeft:6})],
  [/^\/api\/native-agent\/sessions\/[^/]+\/permission-mode$/,()=>({mode:'auto'})],
  [/^\/api\/native-agent\/permission-mode$/,()=>({mode:'auto'})],
+ // 저장소 (agent-chat-repos.tsx): the sidebar's git section and the side panel's 저장소 view.
+ [/^\/api\/native-agent\/sessions\/[^/]+\/git$/,(query,_method,pathname='')=>{
+  const id=pathname.split('/')[4],child=id===uuid(804),tree=gitTree(2,child?'/work/fake-tests':'/work/fake-app');
+  if(id===uuid(803))return {kind:'recorded',removed:true,cwd:'/work/fake-copy',snapshot:{mode:'copy',state:'finished',branch:null,dir:'/work/fake-copy',repo:'/work/original',base:'00',snapshot:false,files:1,insertions:1,deletions:0,commits:[],stat:' guide.md | 1 +',patch:'diff --git a/guide.md b/guide.md\nnew file mode 100644\n@@ -0,0 +1 @@\n+guide'}};
+  return {kind:'git',cwd:tree.path,tree:{...tree,branch:child?'fix/tests':'main'},diff:gitDiff(tree.id,query),commits:gitLog(tree.id,query).commits,worktrees:[{path:tree.path,branch:'main'}]};
+ }],
+ [/^\/api\/native-agent\/git\/repos$/,()=>gitRepos],
+ [/^\/api\/native-agent\/git\/repos\/[^/]+\/diff$/,(query,_method,pathname='')=>gitDiff(pathname.split('/')[5]!,query)],
+ [/^\/api\/native-agent\/git\/repos\/[^/]+\/log$/,(query,_method,pathname='')=>gitLog(pathname.split('/')[5]!,query)],
  [/^\/api\/agent-hooks$/,()=>({off:false,globalPath:'/Users/owner/Library/Application Support/AgentOS/hooks.json',events:['PreToolUse','PostToolUse','UserPromptSubmit','Stop','SubagentStop','SessionStart','SessionEnd','PreCompact','Notification'],files:[
   {path:'/Users/owner/Library/Application Support/AgentOS/hooks.json',kind:'global',status:'active',hash:'a'.repeat(64),unsupported:[],handlers:[
    {id:'hk-0a1b2c3d4e5f',event:'PreToolUse',matcher:'Bash|exec',command:'/Users/owner/.agentos/hooks/block-dangerous-commands.sh --mode strict --log /Users/owner/Library/Logs/agentos-hooks.log',timeoutSec:10,source:'global',file:'/Users/owner/Library/Application Support/AgentOS/hooks.json',disabled:false},
@@ -518,7 +582,8 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/agent-vault\/dream$/,()=>({settings:{enabled:true,hour:4},available:true,running:false,last:{id:'dream-1',trigger:'schedule',day:'2026-12-12',startedAt:iso(300),finishedAt:iso(299),state:'succeeded',detail:null,counts:{logs:6,knowledge:24},light:{summary:'백업 디스크를 교체했고 배포 서버 기록 두 개가 중복입니다.',duplicates:[{refs:['memory:12','memory:31'],note:'내용이 거의 같습니다'}],contradictions:[]},diary:'projects/agentos-agent/wiki/dream/2026-12-12.md',replacements:[{ref:'memory:58',replaces:'memory:21',title:'백업 위치'}],model:'claude-haiku-4-5'},history:[],nextRunAt:iso(-1140)})],
  [/^\/api\/owner\/security$/,()=>loginSecurityStatus],
  [/^\/api\/agent-terminals$/,()=>({available:true,reason:null,version:'0.1.21',ghostty:true,terminals:[{address:'t1',name:'reviewer-for-the-long-release-branch',program:'claude',cwd:'/Users/owner/code/agent-os/apps/control/src/very/long/path/for/wrapping',state:'blocked',status:'blocked',statusAt:null,turn:1,exitCode:null,createdAt:iso(5),finishedAt:null,agentos:true,kind:'agent',createdBy:'owner',title:null,attach:'hc attach t1'},{address:'t2',name:'codex',program:'codex',cwd:'/Users/owner/code/agent-os',state:'working',status:'working',statusAt:null,turn:2,exitCode:null,createdAt:iso(10),finishedAt:null,agentos:true,kind:'agent',createdBy:'owner',title:null,attach:'hc attach t2'},{address:'t3',name:null,program:'agentos',cwd:'/Users/owner',state:'idle',status:'idle',statusAt:null,turn:3,exitCode:null,createdAt:iso(15),finishedAt:null,agentos:true,kind:'agentos',createdBy:'owner',title:null,attach:'hc attach t3'},{address:'t4',name:'build',program:'bash',cwd:'/tmp',state:'exited',status:null,statusAt:null,turn:4,exitCode:1,createdAt:iso(20),finishedAt:null,agentos:true,kind:'shell',createdBy:'owner',title:null,attach:'hc attach t4'}]})],
- [/^\/api\/dev-hosts$/,()=>({local:{alias:'local',facts:{os:'Darwin',osVersion:'macOS 27.3',arch:'arm64',cpus:8,memoryMb:8192,home:'/Users/builder',user:'builder',shell:'/bin/zsh',diskFreeMb:20000,tools:{bash:'GNU bash, version 3.2.57',git:'git version 2.50.1',rsync:'openrsync: protocol version 29'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:'2026-01-01T00:00:00.000Z',error:null}},hosts:[{alias:'build-server',label:'Build server with a rather long display name',enabled:true,usable:true,workRoot:'~/agentos-work',workRootPath:'/home/builder/agentos-work',fingerprint:'SHA256:fakefakefakefakefakefakefakefakefakefakefak',facts:{os:'Linux',osVersion:'Ubuntu 24.04 LTS',arch:'x86_64',cpus:32,memoryMb:128000,home:'/home/builder',user:'builder',shell:'/usr/bin/zsh',diskFreeMb:400000,tools:{bash:'GNU bash, version 5.2.21',git:'git version 2.43.0',node:'v22.3.0',python3:'Python 3.12.3',docker:'Docker version 27.1.1',rsync:'rsync version 3.2.7'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:'2026-01-01T00:00:00.000Z',error:null},blocked:null,updatedAt:'2026-01-01T00:00:00.000Z'},{alias:'old-mac',label:'old-mac',enabled:false,usable:false,workRoot:'~/agentos-work',workRootPath:null,fingerprint:'SHA256:fakefakefakefakefakefakefakefakefakefakefa2',facts:null,status:{online:false,load:null,memAvailableMb:null,checkedAt:'2026-01-01T00:00:00.000Z',error:'SSH 서버에 연결하지 못했습니다.'},blocked:'호스트 키가 고정한 키와 다릅니다 (fake).',updatedAt:'2026-01-01T00:00:00.000Z'}],candidates:[{alias:'build-server',registered:true,infra:false,proxied:false,user:'builder',hostname:'192.0.2.20',port:2222,},{alias:'lab-mini',registered:false,infra:false,proxied:false,user:'builder',hostname:'192.0.2.30',port:22},{alias:'node12',registered:false,infra:true,proxied:true,user:'builder',hostname:'198.51.100.12',port:22}],warnings:[],truncated:false,defaultWorkRoot:'~/agentos-work'})],
+ [/^\/api\/dev-hosts\/connections$/,()=>({'build-server':{state:'connected',openMs:150}})],
+ [/^\/api\/dev-hosts$/,()=>({local:{alias:'local',facts:{os:'Darwin',osVersion:'macOS 27.3',arch:'arm64',cpus:8,memoryMb:8192,home:'/Users/builder',user:'builder',shell:'/bin/zsh',diskFreeMb:20000,tools:{bash:'GNU bash, version 3.2.57',git:'git version 2.50.1',rsync:'openrsync: protocol version 29'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:'2026-01-01T00:00:00.000Z',error:null}},hosts:[{alias:'build-server',label:'Build server with a rather long display name',enabled:true,usable:true,sandboxFull:false,connection:{state:'connected',openMs:150},workRoot:'~/agentos-work',workRootPath:'/home/builder/agentos-work',fingerprint:'SHA256:fakefakefakefakefakefakefakefakefakefakefak',facts:{os:'Linux',osVersion:'Ubuntu 24.04 LTS',arch:'x86_64',cpus:32,memoryMb:128000,home:'/home/builder',user:'builder',shell:'/usr/bin/zsh',diskFreeMb:400000,tools:{bash:'GNU bash, version 5.2.21',git:'git version 2.43.0',node:'v22.3.0',python3:'Python 3.12.3',docker:'Docker version 27.1.1',rsync:'rsync version 3.2.7'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:'2026-01-01T00:00:00.000Z',error:null},blocked:null,updatedAt:'2026-01-01T00:00:00.000Z'},{alias:'old-mac',label:'old-mac',enabled:false,usable:false,workRoot:'~/agentos-work',workRootPath:null,fingerprint:'SHA256:fakefakefakefakefakefakefakefakefakefakefa2',facts:null,status:{online:false,load:null,memAvailableMb:null,checkedAt:'2026-01-01T00:00:00.000Z',error:'SSH 서버에 연결하지 못했습니다.'},blocked:'호스트 키가 고정한 키와 다릅니다 (fake).',updatedAt:'2026-01-01T00:00:00.000Z'}],candidates:[{alias:'build-server',registered:true,infra:false,proxied:false,user:'builder',hostname:'192.0.2.20',port:2222,},{alias:'lab-mini',registered:false,infra:false,proxied:false,user:'builder',hostname:'192.0.2.30',port:22},{alias:'node12',registered:false,infra:true,proxied:true,user:'builder',hostname:'198.51.100.12',port:22}],warnings:[],truncated:false,defaultWorkRoot:'~/agentos-work'})],
  [/^\/api\/remote-vm\/accounts$/,()=>({accounts:[],providers:[],defaultMaxCreated:5,billingWarning:'클라우드 VM은 과금됩니다.'})],
  [/^\/api\/api-tokens\/usage$/,()=>({days:7,items:[{id:'Ab3dEf6hIj9k',requests:128,tokens:2480000}]})],
  [/^\/api\/native-agent\/dashboard$/,()=>({generatedAt:new Date(now).toISOString(),since:new Date(now-6*3600_000).toISOString(),running:{sessions:[],subagents:[]},today:{finished:0,failed:0},questions:[],errors:[],recent:[],channels:{web:{active:0,finished:0,failed:0,lastAt:null},discord:{active:0,finished:0,failed:0,lastAt:null},telegram:{active:0,finished:0,failed:0,lastAt:null},slack:{active:0,finished:0,failed:0,lastAt:null}}})],
@@ -606,7 +671,7 @@ const fsScanStart=async(page:Page,button='다시 계산')=>{
  await page.route(url=>url.pathname==='/api/fs/scan',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({id:'scan-fake',path:'/Users/owner',reused:true})}));
  await page.getByRole('button',{name:button}).first().click({timeout:5000});await page.waitForTimeout(800);
 };
-const controlPanelPages=['agent','upgrades','messengers','plugins','update','model-connections','execution','environment','vault','mcp','account','host-tools','remote-access','web-search','metrics','api-tokens','webhooks','feeds','remote-vm','dev-hosts','login-security','agentos-settings','tool-permissions','hooks'];
+const controlPanelPages=['agent','upgrades','messengers','plugins','update','model-connections','execution','environment','vault','mcp','account','host-tools','remote-access','web-search','metrics','api-tokens','webhooks','feeds','remote-vm','dev-hosts','login-security','agentos-settings','tool-permissions','hooks','housekeeping'];
 /** A view of an old store inside Agent Vault's 이전 저장소: its own tabs, never the vault browser's tabs of the same name. */
 const legacyTab=(name:string)=>async(page:Page)=>{await page.locator('.vault-legacy[open]').getByRole('tab',{name,exact:true}).first().click({timeout:5000});await page.waitForTimeout(700);};
 const openFirstCard=async(page:Page)=>{await page.locator('.vault-card').first().click({timeout:5000});await page.waitForTimeout(700);};
@@ -692,6 +757,12 @@ export const auditWindows:AuditWindow[]=[
  {id:'agent-screen',path:'/agent-screen'},
  {id:'task-console',path:'/task-console'},
  {id:'task-console-long',path:'/task-console',prepare:pickLongSession},
+ // The sidebar's 저장소 section with a repository's row pressed: the side panel's 저장소 view (changed files, one diff, commits, worktrees).
+ {id:'task-console-repos',path:'/task-console',prepare:async page=>{
+  const toggle=page.locator('.chat-list-toggle:visible');if(await toggle.count())await toggle.first().click({timeout:5000});
+  await page.locator('.chat-repos .chat-repo-main',{hasText:'afterglow'}).first().click({timeout:8000});
+  await page.locator('#chat-side-panel .chat-repo-panel .chat-changes-pre').waitFor({timeout:8000});await page.waitForTimeout(300);
+ }},
  // The next-input suggestion chips above the composer (the first session is idle, so the mocked suggestions show).
  {id:'task-console-suggestions',path:'/task-console',prepare:async page=>{await page.locator('.next-input-chip').first().waitFor({timeout:8000});await page.waitForTimeout(300);}},
  // The chat's side panel shows one view at a time; each view is its own state (opened at 420px, then remembered for the wider widths).
@@ -730,6 +801,9 @@ export const auditWindows:AuditWindow[]=[
  {id:'model-connections-next',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('next')},
  {id:'control-panel',path:'/agent-settings'},
  ...controlPanelPages.map(name=>({id:'control-panel-'+name,path:'/agent-settings/'+name})),
+ // 설정 › 모델 등급: the default table (Gemini connected but left out), and one with pinned, off-list and added cells, a start effort and the sub-agent lists note.
+ {id:'control-panel-model-tiers',path:'/agent-settings/model-tiers',answer:(_method:string,pathname:string)=>pathname==='/api/agentos-settings'?{body:tierSettingsDefault}:null},
+ {id:'control-panel-model-tiers-custom',path:'/agent-settings/model-tiers',answer:(_method:string,pathname:string)=>pathname==='/api/agentos-settings'?{body:tierSettingsCustom}:null},
  ...mcpAuditWindows,
  {id:'control-panel-appearance',path:'/appearance'},
  {id:'macos-vm',path:'/macos-vm'},
@@ -833,6 +907,8 @@ export const auditWindows:AuditWindow[]=[
 ];
 
 export function answer(method:string,pathname:string,query:URLSearchParams):Answer|null{
+ if(method==='GET'&&pathname==='/api/housekeeping/notice')return {body:{notice:null}};
+ if(method==='GET'&&pathname==='/api/housekeeping')return {body:exampleHousekeeping()};
  for(const [pattern,handler] of routes)if(pattern.test(pathname)){const body=handler(query,method,pathname);return body===undefined?null:{body};}
  return null;
 }

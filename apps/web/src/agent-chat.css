@@ -153,8 +153,6 @@
 .chat-thread-open{flex:none;color:#1266dc;color:light-dark(#1266dc,#82b1f9);font-size:12px;font-weight:600;white-space:nowrap}
 .chat-thread-slot .chat-worktree{padding-left:6px;flex-wrap:nowrap}
 .chat-thread-slot .chat-worktree-line{flex:1 1 auto;font-size:11px;color:#5a6b7b;color:light-dark(#5a6b7b,#aab3bb)}
-.chat-thread-slot .chat-worktree-toggle{flex:none;min-height:22px}
-.chat-thread-slot .chat-worktree-diff{flex-basis:100%}
 [data-color-scheme="dark"] .chat-thread-card{background:#1f2328;border-color:#3a424b;color:#e6eaee}
 [data-color-scheme="dark"] .chat-thread-card:hover{background:#262c33;border-color:#55606c}
 [data-color-scheme="dark"] .chat-thread-meta{color:#b4bec9}
@@ -713,3 +711,5 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 .web-desktop[data-shell="mobile"] .agent-chat .chat-row{--row-lead:34px;--row-menu:32px}
 .web-desktop[data-shell="mobile"] .agent-chat .chat-fold{width:32px;height:32px}
 .web-desktop[data-shell="mobile"] .agent-chat .chat-sidebar ul.chat-subsessions{margin-left:17px}
+@container app-window (max-width:480px){.agent-chat[data-narrow] .chat-panel-side[data-view="changes"]{width:100%}}
+@media(max-width:480px){.agent-chat[data-narrow] .chat-panel-side[data-view="changes"]{width:100%}}

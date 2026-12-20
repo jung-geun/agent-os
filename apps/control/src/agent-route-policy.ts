@@ -123,10 +123,23 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['DELETE','/api/ssh/hosts/:id','deny'],
  ['GET','/api/ssh/operations','deny'],
  // Development computers (dev-hosts-routes.ts): the owner switches them on; agents use exec host / dev_hosts / dev_sync.
+ ['GET','/api/housekeeping','deny'],
+ ['GET','/api/housekeeping/notice','deny'],
+ ['POST','/api/housekeeping/run','deny'],
+ ['PUT','/api/housekeeping/settings','deny'],
+ ['POST','/api/housekeeping/apply','deny'],
+ ['POST','/api/housekeeping/restore','deny'],
  ['GET','/api/dev-hosts','deny'],
+ ['GET','/api/dev-hosts/connections','deny'],
+ ['POST','/api/dev-hosts/:alias/connection','deny'],
  ['POST','/api/dev-hosts/:alias/probe','deny'],
  ['POST','/api/dev-hosts/:alias','deny'],
  ['DELETE','/api/dev-hosts/:alias','deny'],
+ // Reset passes (reset-pass-routes.ts): the owner's passes and modes; spending one is never an agent's call.
+ ['GET','/api/reset-passes','deny'],
+ ['POST','/api/reset-passes/settings','deny'],
+ ['POST','/api/reset-passes/:id/mode','deny'],
+ ['POST','/api/reset-passes/:id/use','deny'],
  // Remote VMs (remote-vm-routes.ts): cloud accounts and VMs are the owner's; agents use the remote_vm tool (list/status/start/stop).
  ['GET','/api/remote-vm/accounts','deny'],
  ['POST','/api/remote-vm/accounts','deny'],
@@ -407,7 +420,12 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['GET','/api/agent-definitions','deny'],
  ['PUT','/api/agent-definitions/trust','deny'],
  // A conversation's changed files and git diff (session-changes.ts): the web changes panel.
+ ['GET','/api/native-agent/sessions/:id/git','deny'],
  ['GET','/api/native-agent/sessions/:id/changes','deny'],
+ // The owner's repositories for the chat sidebar (git-repos.ts): folders, branches and diffs on this computer and development computers.
+ ['GET','/api/native-agent/git/repos','deny'],
+ ['GET','/api/native-agent/git/repos/:id/diff','deny'],
+ ['GET','/api/native-agent/git/repos/:id/log','deny'],
  // Trusted sites lift the taint check: the owner's console only, never an agent.
  ['GET','/api/safety/trusted-sites','deny'],
  ['PUT','/api/safety/trusted-sites','deny'],

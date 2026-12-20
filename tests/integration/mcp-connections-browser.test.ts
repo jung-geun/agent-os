@@ -13,7 +13,7 @@ import {mcpConnectorCloudCheck,mcpConnectorList,mcpImportAnswer,mcpServers} from
  * setup steps inside the dialog, the 연결됨 list with each server's state, and "+ 연결 추가하기".
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 const at='2026-12-19T10:00:00.000Z';
 const newId='7c0a0099-1f2e-4a3b-8c4d-5e6f7a8b9c0d';
 

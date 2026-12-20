@@ -210,10 +210,10 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
    try{result=await connection.call(tool.name,(args??{}) as Record<string,unknown>,signal,{elicit:elicitorFor(host,server,run,toolCallId),run:run.runId});}
    catch(error){
     signal?.throwIfAborted();
-    return {content:[{type:'text',text:'MCP tool call failed ('+server.name+'/'+tool.name+'): '+errorText(error)}],details:{...details,failed:true},isError:true} as never;
+    return {content:[{type:'text',text:'MCP tool call failed ('+server.name+'/'+tool.name+'): '+errorText(error)}],details:{...details,serverId:server.id,failed:true},isError:true} as never;
    }
    const out=resultText(result);
-   return {content:[{type:'text',text:out.text}],details:{...details,truncated:out.truncated,media:out.media,isError:result.isError===true},isError:result.isError===true} as never;
+   return {content:[{type:'text',text:out.text}],details:{...details,serverId:server.id,truncated:out.truncated,media:out.media,isError:result.isError===true},isError:result.isError===true} as never;
   },
  } as AgentTool;
 }
@@ -250,7 +250,7 @@ function resourcesTool(host:McpToolHost,ready:readonly Ready[],run:McpRunInfo):A
      if(!outcome.approved)return fail(refusalText(server.name,'resources/read',outcome));
     }
     await host.audit('native_agent.mcp_resource',{runId:run.runId,sessionId:run.sessionId,server:server.name,uri:input.uri.slice(0,500)});
-    try{return {content:[{type:'text',text:resourceText(await connection.readResource(input.uri,signal))} satisfies TextContent],details:{server:server.name,uri:input.uri}} as never;}
+    try{return {content:[{type:'text',text:resourceText(await connection.readResource(input.uri,signal))} satisfies TextContent],details:{server:server.name,serverId:server.id,uri:input.uri}} as never;}
     catch(error){signal?.throwIfAborted();return fail('Reading '+input.uri+' from '+server.name+' failed: '+errorText(error));}
    }
    const lines:string[]=[];

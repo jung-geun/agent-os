@@ -1,4 +1,4 @@
-import { chmod, mkdir, open, realpath, lstat } from 'node:fs/promises';
+import { chmod, mkdir, open, realpath, lstat, rename, unlink } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -27,6 +27,12 @@ export class PrivateStore {
  private path(name:string){if(!/^[a-z0-9][a-z0-9_.-]{0,100}$/.test(name))throw new AppError('invalid_input','Invalid secret name');return join(this.dir,name);}
  async get(name:string):Promise<string|undefined>{try{const file=await open(this.path(name),constants.O_RDONLY|constants.O_NOFOLLOW);try{const stat=await file.stat();if(!stat.isFile()||stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)throw new AppError('forbidden','Secret file permissions must be 0600',403);return await file.readFile('utf8');}finally{await file.close();}}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}}
  async create(name:string,value:string):Promise<string>{await this.initialize();try{const file=await open(this.path(name),'wx',0o600);try{await file.writeFile(value);await file.sync();}finally{await file.close();}return value;}catch(error){if((error as NodeJS.ErrnoException).code==='EEXIST'){const existing=await this.get(name);if(existing!==undefined)return existing;}throw error;}}
+ /** Replace a durable JSON snapshot without truncating its last complete copy on a crash. */
+ async setAtomic(name:string,value:string){
+  await this.initialize();const path=this.path(name),temp=path+'.'+randomBytes(12).toString('hex')+'.tmp';
+  const file=await open(temp,'wx',0o600);
+  try{try{await file.writeFile(value);await file.sync();}finally{await file.close();}await rename(temp,path);}finally{await unlink(temp).catch(()=>undefined);}
+ }
  async set(name:string,value:string){await this.initialize();const file=await open(this.path(name),constants.O_WRONLY|constants.O_CREAT|constants.O_TRUNC|constants.O_NOFOLLOW,0o600);try{const stat=await file.stat();if(!stat.isFile()||stat.uid!==process.getuid?.())throw new AppError('forbidden','Secret must be an owner file',403);await file.chmod(0o600);await file.writeFile(value);await file.sync();}finally{await file.close();}}
 }
 /** What decides the default AgentOS home; every field defaults to this process (tests inject another platform). */

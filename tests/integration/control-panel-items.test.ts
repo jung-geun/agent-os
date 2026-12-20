@@ -65,6 +65,17 @@ describe('control panel registry',()=>{
   for(const gone of ['MessengerSettings','SettingsPanel','StatusStrip','VoicePanel','UpgradePanel','DiscordPanel','TelegramPanel',"'settings'"])expect(chat,gone).not.toContain(gone);
   expect(chat).toContain("agentSettingsPath='/agent-settings/agent'");
  });
+ it('has the 모델 등급 table as an item of its own next to AI 프로바이더 (owner, 2026-12-20)',()=>{
+  const item=controlPanelItems.find(entry=>entry.id==='model-tiers');
+  expect(item).toMatchObject({title:'모델 등급',group:'모델',path:'/agent-settings/model-tiers'});
+  expect(item?.component).toBeDefined();
+  expect(controlPanelItems.findIndex(entry=>entry.id==='model-tiers')).toBe(controlPanelItems.findIndex(entry=>entry.id==='model-connections')+1);
+  for(const word of ['light','frontier','프로바이더','시작 effort','사다리','난이도'])expect(item!.summary,word).toContain(word);
+  // 설정 › 에이전트 links to it instead of repeating its rows as JSON editors.
+  const agent=readFileSync(new URL('../../apps/web/src/agent-global-settings.tsx',import.meta.url),'utf8');
+  expect(agent).toContain('to="/agent-settings/model-tiers"');
+  for(const key of ['agent.modelTiers','agent.modelTierEfforts','agent.modelEscalation','agent.backgroundModel'])expect(agent,key).toContain("'"+key+"'");
+ });
  it('has unique tiles in known, non-empty groups',()=>{
   expect(new Set(controlPanelItems.map(item=>item.id)).size).toBe(controlPanelItems.length);
   expect(new Set(controlPanelItems.map(item=>item.path)).size).toBe(controlPanelItems.length);

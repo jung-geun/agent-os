@@ -18,7 +18,7 @@ import {documentLimits,documentReport,readDocument} from './native-documents.ts'
 import {batchText,imageHash,maxBatchActions,observeScreen,runActionBatch,speedProfile} from './computer-batch.ts';
 import {containerLauncher,execSandboxHint,execSandboxSentence,resolveExecIsolation,resolveExecSandboxHelper} from './native-exec-sandbox.ts';
 import {pathInside as inside} from './path-inside.ts';
-import {openClawWorkspaceTools} from './native-tools-openclaw/fs-tools.ts';
+import {applyPatch,openClawFileLimits,openClawWorkspaceTools,PatchInput,sniffImage} from './native-tools-openclaw/fs-tools.ts';
 
 export interface NativeToolContext {
  scope:NativeEnvironment['scope'];
@@ -38,17 +38,18 @@ export interface NativeToolContext {
   * `after` with what was written. Never fails the tool. exec changes are not seen.
   */
  checkpoint?:{before(path:string):Promise<void>;after(path:string,content:string):Promise<void>};
- /** Development computers of this run (dev-hosts.ts, docs/dev-hosts.md): exec's `host` argument, dev_hosts and dev_sync. Absent: none wired. */
+ /** Development computers of this run (dev-hosts.ts, docs/sandboxes.md): exec's `host` argument, dev_hosts and dev_sync. Absent: none wired. */
  devHosts?:DevHostExec;
 }
 /** What a run gets of the development computers (dev-hosts-tool.ts devHostsForRun). */
 export interface DevHostExec {
+ sandbox?:{alias:string;root:string;readonly full?:boolean;bytes(path:string,limit:number,signal?:AbortSignal):Promise<Buffer|null>;guide:string;exec(command:string,cwd:string|undefined,ms:number,signal?:AbortSignal):Promise<{output:string;code:number;truncated:boolean}>;file(op:import('./sandbox-files.ts').SandboxFileOp,path:string,args:object,signal?:AbortSignal):Promise<string>};
  /** Some development computer is switched on: exec offers its `host` argument and the run gets dev_hosts / dev_sync. */
  available:boolean;
  /** Where exec runs when the call names no host (a child started with spawn_agent host); undefined: this machine. */
  defaultHost?:string;
  /** Launch plan of one remote command (refuses a run that is not the owner's or a manager's, or a host that is off). */
- prepare(host:string,input:{command:string;cwd?:string}):Promise<{file:string;args:string[];env:Record<string,string>;cwd:string;label:string}>;
+ prepare(host:string,input:{command:string;cwd?:string}):Promise<{file:string;args:string[];env:Record<string,string>;localCwd?:string;cwd:string;label:string}>;
  /** After the remote command ended: an error text when the ssh result means the pinned host key changed (the host is then stopped). */
  settle(host:string,code:number|null,output:string):Promise<string|null>;
  /** For the call guard: the remote host an exec / dev_sync call goes to and why it should ask first (outside the work root); undefined: this machine. */
@@ -115,7 +116,8 @@ function bounded(chunks:Buffer[],total:number){
  * Where a cut tool output is kept for read_file: `<root>/.agentos/tool-output` (reachable in both scopes), or in host scope a folder
  * of the system temp directory. Both pass the same path policy as the file tools, so protected state is never written.
  */
-export function toolOutputSaver(context:Pick<NativeToolContext,'scope'|'root'|'protectedRoots'>):(text:string)=>Promise<string|null>{
+export function toolOutputSaver(context:Pick<NativeToolContext,'scope'|'root'|'protectedRoots'|'devHosts'>):(text:string)=>Promise<string|null>{
+ if(context.devHosts?.sandbox)return async()=>null;
  return async text=>{
   for(const dir of [join(context.root,'.agentos','tool-output'),...context.scope==='host'?[join(tmpdir(),'agentos-tool-output')]:[]]){
    try{return await saveToolOutput(await resolveNativePath(context,dir),text);}catch{}
@@ -200,7 +202,7 @@ async function remoteExec(context:NativeToolContext,host:string,input:{command:s
  signal?.throwIfAborted();
  await context.audit('native_agent.exec',{scope:context.scope,host,cwd:plan.cwd,command:input.command.slice(0,500)});
  // stdin stays an open pipe that is never written: the remote wrapper stops the command when it closes (ssh ended).
- const child=spawn(plan.file,plan.args,{env:plan.env,detached:true,stdio:['pipe','pipe','pipe']});
+ const child=spawn(plan.file,plan.args,{env:plan.env,cwd:plan.localCwd,detached:true,stdio:['pipe','pipe','pipe']});
  const head:Buffer[]=[],tail:Buffer[]=[];let headBytes=0,tailBytes=0,total=0,timedOut=false;
  const keep=(chunk:Buffer)=>{
   total+=chunk.length;
@@ -308,6 +310,34 @@ async function readDocumentTool(context:NativeToolContext,input:z.infer<typeof D
 
 /** exec + file tools. Reach is decided by `context.scope`, never by the model: host scope = whole machine minus protected state, workspace scope = the workspace tree. */
 export function workspaceTools(context:NativeToolContext):AgentTool[]{
+ const box=context.devHosts?.sandbox;
+ if(box){
+  const file=(op:import('./sandbox-files.ts').SandboxFileOp)=>(input:{path?:string},signal?:AbortSignal)=>withFileLock(box.alias+':'+(input.path??'.'),async()=>{
+   if(op==='write_file'||op==='edit_file')await context.audit('native_agent.'+op,{host:box.alias,path:input.path});
+   return text(await box.file(op,input.path??'.',input,signal),{host:box.alias,path:input.path??'.'});
+  });
+  const bytes=async(path:string,limit:number,signal?:AbortSignal)=>{const b=await box.bytes(path,limit,signal);if(!b)throw new AppError('not_found','원격 파일을 찾지 못했습니다: '+path,404);return b;};
+  const doc=async(input:z.infer<typeof DocumentInput>,signal?:AbortSignal)=>{
+   const path=input.path,data=await bytes(path,documentLimits.fileBytes,signal);
+   const result=await readDocument(path,{...input,source:{data,pdf:async range=>{
+    const raw=await box.file('pdf',path,range,signal),pages=raw.split('\f');if(pages.at(-1)==='')pages.pop();
+    return {path,engine:'pdftotext',pages:range.from+pages.length-1,read:pages.map((text,i)=>({text,page:range.from+i})),metadata:{},truncated:false,nextPage:null,cutPage:null};
+   }}});return text(documentReport(result),{host:box.alias,path,format:result.format,nextFrom:result.nextFrom,nextOffset:result.nextOffset});
+  };
+  return [nativeTool('exec','Run a command in the conversation’s remote persistent bash PTY.',ExecInput,async(input,signal)=>{
+   if(input.host&&input.host!==box.alias)throw new AppError('forbidden','샌드박스 대화에서는 실행 위치를 바꿀 수 없습니다.',403);
+   await context.audit('native_agent.exec',{host:box.alias,command:input.command.slice(0,500)});
+   const r=await box.exec(input.command,input.cwd,input.timeoutMs??120000,signal);const out=await compactOutput(r.output,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024});
+   return {...text(out.text+'\n[exit code '+r.code+(r.truncated?'; output capped':'')+']',{host:box.alias,exitCode:r.code,truncated:r.truncated||out.cut}),isError:r.code!==0};
+  },z.toJSONSchema(ExecShown)),nativeTool('read_file','Read a remote UTF-8 file with line numbers.',ReadInput,file('read_file')),nativeTool('write_file','Write a remote UTF-8 file.',WriteInput,file('write_file')),nativeTool('edit_file','Replace exact text in a remote file.',EditInput,file('edit_file')),nativeTool('list_dir','List a remote directory.',ListInput,file('list_dir')),
+   nativeTool('read_document',documentToolDescription,DocumentInput,doc),nativeTool('read_pdf','Read a document from the sandbox.',DocumentInput,doc),
+   nativeTool('view_image','View a PNG, JPEG, GIF or WebP in the sandbox.',z.object({path:z.string().min(1).max(4096)}).strict(),async({path},signal)=>{
+    const data=await bytes(path,openClawFileLimits.imageBytes,signal),mimeType=sniffImage(data);if(!mimeType)throw new AppError('invalid_input','Unsupported image format',422);
+    return {content:[{type:'image',data:data.toString('base64'),mimeType}],details:{host:box.alias,path,mimeType}};
+   }),nativeTool('apply_patch','Apply a Codex patch or unified diff on the remote filesystem.',PatchInput,async({input},signal)=>applyPatch({...context,root:box.root,checkpoint:undefined},{
+    resolve:p=>box.file('realpath',p,{},signal),lock:(p,work)=>withFileLock(box.alias+':'+p,work),write:async(p,content)=>{await box.file('write_file',p,{content},signal);}
+   },input,{remote:true,read:async p=>{const b=await box.bytes(p,openClawFileLimits.fileBytes,signal);if(b?.includes(0))throw new AppError('invalid_input','Binary file: '+p,422);return b?.toString()??null;},remove:async p=>{await box.file('unlink',p,{},signal);}}))];
+ }
  // Where paths may point is said once, in the system prompt (native-prompt.ts whereLine); resolveNativePath enforces it.
  return [
   nativeTool('exec','Run a bash command; returns its output and exit status. '+(context.scope==='host'?'Protected AgentOS state is out of reach. ':'Only the workspace is reachable. ')+execSandboxSentence(context.scope,context.execIsolation,detectExecIsolation)+'. Minimal environment, no stdin, time limit 120 s unless timeoutMs. Prefer the file tools for files.'+(context.devHosts?.available?' host: run it on a development computer over SSH'+(context.devHosts.defaultHost?' (default here: '+context.devHosts.defaultHost+')':'')+'.':''),ExecInput,(input,signal)=>execCommand(context,input,signal),z.toJSONSchema(context.devHosts?.available||context.devHosts?.defaultHost?ExecHostShown:ExecShown,{io:'input'})),

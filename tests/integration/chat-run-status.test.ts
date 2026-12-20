@@ -15,6 +15,12 @@ const fold=(...events:[string,Record<string,unknown>][])=>{
 const line=(run:RunFold,context={})=>runStatusLine(run.status,{now:at,...context});
 
 describe('chat run status line',()=>{
+ it('shows the remote location in both status lines and clears it on a local run',()=>{
+  const status=newRunStatus();applyRunStatus(status,{type:'run.started',payload:{model:'fake',sandbox:'fake-box',sandboxState:'connected'}});
+  for(const besideComposer of [true,false])expect(runStatusLine(status,{},{besideComposer})).toContain('🖥 fake-box (연결됨)');
+  applyRunStatus(status,{type:'run.usage',payload:{sandbox:'fake-box',sandboxState:'reconnecting'}});expect(runStatusLine(status)).toContain('재연결 중');
+  applyRunStatus(status,{type:'run.started',payload:{model:'fake'}});expect(runStatusLine(status)).not.toContain('🖥');
+ });
  it('reads model names from ids',()=>{
   expect(modelLabel('claude-opus-4-5-20251101')).toBe('Opus 4.5');
   expect(modelLabel('claude-3-5-sonnet-latest')).toBe('Sonnet 3.5');

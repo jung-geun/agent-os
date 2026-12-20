@@ -307,6 +307,8 @@ async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervis
   try{release=await lockfile.lock(config.privateDir,{lockfilePath:join(config.privateDir,'supervisor.lock'),stale:30000,update:10000,retries:0,onCompromised:()=>{withdrawn=true;stopping=true;}});}catch(error){if((error as NodeJS.ErrnoException).code!=='ELOCKED')throw error;await delay(500);}
  }
  if(!release)throw new Error('Dead supervisor lease has not become recoverable; no live owner was replaced');
+ // proper-lockfile makes the lock folder with the process umask (755): inside private/ only the owner may read it (doctor: "private 폴더 권한").
+ await chmod(join(config.privateDir,'supervisor.lock'),0o700).catch(()=>undefined);
  const stop=()=>{stopping=true;};process.once('SIGTERM',stop);process.once('SIGINT',stop);const store=new PrivateStore(config.privateDir);let owned:ProcessRecord|undefined;
  // Generation mode (generation-supervisor.ts): decided whenever the services are (re)started, so `down` + `up` applies a changed setting.
  let generations:GenerationSupervisor|undefined;

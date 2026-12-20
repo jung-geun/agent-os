@@ -174,7 +174,7 @@ export async function generationToken(store:PrivateStore){return (await store.cr
 
 /** What the internal routes drive in this process (native-agent.ts and the generation runtime). */
 export interface GenerationAgent {
- cancel(runId:string):Promise<{runId:string;state:string}>;
+ cancel(runId:string,localOnly?:boolean):Promise<{runId:string;state:string}>;
  steerForwarded(input:ForwardedSteer):Promise<NativeAccepted|null>;
  ownedWork():Promise<{running:number;queued:number}>;
  /** The runs still owned are stopped at a safe point and recorded (drainForRestart); the active generation continues them. */
@@ -320,7 +320,7 @@ export async function registerGenerationRoutes(app:FastifyInstance,{generation,s
  app.post('/api/generation/promote',async request=>{authorize(request);return generation.promote();});
  app.post('/api/generation/drain',async request=>{authorize(request);const {activeId}=z.object({activeId:GenerationId}).strict().parse(request.body);return generation.drain(activeId);});
  app.post('/api/generation/reactivate',async request=>{authorize(request);return generation.reactivate();});
- app.post('/api/generation/cancel',async request=>{authorize(request);const {runId}=z.object({runId:z.uuid()}).strict().parse(request.body);return agent().cancel(runId);});
+ app.post('/api/generation/cancel',async request=>{authorize(request);const {runId}=z.object({runId:z.uuid()}).strict().parse(request.body);return agent().cancel(runId,true);});
  app.post('/api/generation/steer',async request=>{authorize(request);return {accepted:await agent().steerForwarded(ForwardedSteer.parse(request.body))};});
  app.post('/api/generation/suspend',async request=>{authorize(request);const input=z.object({upgradeId:z.string().min(1).max(100),graceMs:z.number().int().min(0).max(600_000).optional()}).strict().parse(request.body);return agent().suspendForHandover(input);});
  app.post('/api/generation/adopt',async request=>{authorize(request);const {result}=z.object({result:z.string().max(40).default('succeeded')}).strict().parse(request.body??{});return {resumed:await agent().adoptSuspended(result)};});

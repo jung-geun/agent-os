@@ -12,6 +12,7 @@ import {useNativeSession} from './agent-chat-session.ts';
 import {AgentMessage,Avatar,Markdown,OwnerMessage,roleNames,TodoDock,type LiveAnswers} from './agent-chat-message.tsx';
 import {collectSources,composerRoute,threadState,isLiveState,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount,turnPage,visibleTurns} from './agent-chat-model.ts';
 import {OpenQuestionsContext,QuestionsChip,useQuestionCount,useQuestionSessions} from './agent-chat-questions.tsx';
+import {useSessionGit} from './agent-chat-changes.tsx';
 import {ChatSidePanel,SettingsLink,sideViews,type SideView} from './agent-chat-panel.tsx';
 import {subAgentTitle,subAgentViews,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
 import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
@@ -36,6 +37,7 @@ import type {NativeQueueMode} from '@agent-os/contracts/native-agent';
 import {AgentDashboard} from './agent-dashboard.tsx';
 import {ImportDialog,SessionMenu} from './agent-chat-session-menu.tsx';
 import {FoldChevron,SubAgentsIcon} from './agent-chat-sidebar-icons.tsx';
+import {RepoSection} from './agent-chat-repos.tsx';
 import {useAgentNotifications} from './notification-agent-hook.ts';
 import './agent-screen-monitor.css';
 import './agent-chat.css';
@@ -44,13 +46,16 @@ const SessionList=z.object({items:z.array(NativeSessionSummary)});
 const suggestions=['이 컴퓨터의 디스크 사용량을 확인하고 큰 폴더 5개를 알려줘','현재 AgentOS가 정상 동작하는지 점검하고 문제를 요약해줘','~/code 아래 프로젝트들의 git 상태를 표로 정리해줘'];
 const composerMaxHeight=200;
 /**
- * The side panel's view in a wide window (one of `sideViews`, or "closed"), remembered per browser. Nothing stored, or the old
+ * The side panel's view in a wide window (one of `sideViews`, or "closed"), remembered per session. With nothing stored it shows 변경 사항. The old
  * "open" of the single-column panel or the retired "settings" view (settings moved to the 설정 app), opens 세션 정보. A narrow window (under `overlayBelow`) opens it over the conversation, only on request.
  */
 const sideKey='agentos.chat.side',overlayBelow=900;
-const readView=():SideView|null=>{
- try{const value=localStorage.getItem(sideKey);return value==='closed'?null:sideViews.includes(value as SideView)?value as SideView:'session';}
- catch{return 'session';}
+/** The repository or worktree the side panel's 저장소 view shows (its id in the list), remembered per browser. */
+const repoKey='agentos.chat.repo';
+const readRepo=():string|null=>{try{const value=localStorage.getItem(repoKey);return value&&/^[0-9a-f]{16}$/.test(value)?value:null;}catch{return null;}};
+const readView=(id:string|null,fallback:SideView|null='changes'):SideView|null=>{
+ try{const value=localStorage.getItem(id?sideKey+'.'+id:sideKey);if(value===null)return fallback;return value==='closed'?null:sideViews.includes(value as SideView)?value as SideView:'session';}
+ catch{return fallback;}
 };
 
 export function AgentChatPage(){
@@ -106,9 +111,11 @@ type Sender=ReturnType<typeof useSender>;
  * The side panel shows one view at a time. In a wide window it is a column beside the conversation showing the view the owner
  * last picked, or closed (remembered per browser); in a narrow one (under `overlayBelow`) it covers the conversation and opens only when asked.
  */
-function useSidePanel(){
+function useSidePanel(id:string|null){
  const root=useRef<HTMLDivElement>(null),opener=useRef<HTMLElement|null>(null);
- const [pinned,setPinned]=useState(readView),[overlay,setOverlay]=useState<SideView|null>(null),[narrow,setNarrow]=useState(false),[focusRequest,setFocusRequest]=useState(0);
+ const first=useRef(id);first.current??=id;
+ const [legacy]=useState(()=>readView(null)),restored=()=>readView(id,id===first.current?legacy:'changes');
+ const [selection,setSelection]=useState(()=>({id,value:restored()})),[overlay,setOverlay]=useState<SideView|null>(null),[narrow,setNarrow]=useState(false),[focusRequest,setFocusRequest]=useState(0);
  useLayoutEffect(()=>{
   const el=root.current;
   if(!el)return;
@@ -117,13 +124,13 @@ function useSidePanel(){
   const observer=new ResizeObserver(measure);observer.observe(el);
   return ()=>observer.disconnect();
  },[]);
- const remember=(value:SideView|null)=>{setPinned(value);try{localStorage.setItem(sideKey,value??'closed');}catch{/* private mode: kept for this view */}};
- const view=narrow?overlay:pinned;
+ const remember=(value:SideView|null,target=id)=>{setSelection({id:target,value});try{if(target)localStorage.setItem(sideKey+'.'+target,value??'closed');localStorage.setItem(sideKey,value??'closed');}catch{/* private mode: kept for this view */}};
+ const view=narrow?overlay:selection.id===id?selection.value:restored();
  /** Opens a view. A button press is the owner's choice and is remembered; an automatic opening (`auto`) is not, and never covers a narrow window or replaces an open view. */
- const show=(next:SideView,auto=false)=>{
+ const show=(next:SideView,auto=false,target=id)=>{
   if(auto&&(narrow||view))return;
-  if(auto){setPinned(next);return;}
-  remember(next);
+  if(auto){setSelection({id:target,value:next});return;}
+  remember(next,target);
   if(narrow){
    // The overlay takes the keyboard; closing it gives the keyboard back to whatever opened it.
    const active=document.activeElement;
@@ -163,13 +170,15 @@ function AgentChat(){
  // A sub-session a child agent just started is never followed on its own: the reader stays in the conversation they are in.
  const items=sessions.data?.items??[],sessionId=picked===undefined?items.find(item=>item.parentSessionId===null)?.id??null:picked,current=items.find(item=>item.id===sessionId);
  // Whether the agent can take a message depends on the model this conversation uses, so the status is read for it.
- const side=useSidePanel(),showSide=useRef(side.show);showSide.current=side.show;
+ const windowActive=useWebWindow()?.active!==false;
+ const side=useSidePanel(sessionId),showSide=useRef(side.show);showSide.current=side.show;
  const status=useQuery({queryKey:['native-agent','status',sessionId],queryFn:async()=>NativeStatus.parse(await api('/api/native-agent'+(sessionId?'?sessionId='+encodeURIComponent(sessionId):''))),retry:false,refetchOnWindowFocus:false,placeholderData:keepPreviousData});
  const onEvent=useCallback((event:ConsoleEvent)=>{
   // The agent opening the browser shows it beside a wide conversation when the panel is closed (never over a narrow one).
   if(event.type==='tool.start'&&event.payload.name==='browser')showSide.current('browser',true);
   if(event.type==='run.queued'||event.type==='run.finished'||event.type==='session.titled')void cache.invalidateQueries({queryKey:['native-agent','sessions']});
   // A question asked, answered or closed (here, in a channel, by the agent): the queue is read again.
+  if(event.type==='run.finished'||event.type==='run.worktree')void cache.invalidateQueries({queryKey:['native-agent','session-git',event.sessionId]});
   if(event.type==='run.question')void cache.invalidateQueries({queryKey:['native-agent','questions']});
   // The waiting messages changed (sent, started, ended, steered in, edited or reordered elsewhere): the queue above the composer is read again.
   if(queueEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','queue']});
@@ -181,6 +190,7 @@ function AgentChat(){
  // The sidebar entry when listed; otherwise the session from its snapshot (a sub-session opened before the list refreshed, or one whose main session is not listed).
  const parentSessionId=current?.parentSessionId??loaded?.parentSessionId??null;
  const roots=useMemo(()=>history?buildRunTree(history).sort((a,b)=>Date.parse(a.run.createdAt)-Date.parse(b.run.createdAt)):[],[history]),busy=isBusy(history);
+ const git=useSessionGit(sessionId),changeCount=git.data?.snapshot?.files??git.data?.diff?.files.length??0;
  const parent=parentSessionId?items.find(item=>item.id===parentSessionId):undefined;
  // A sub-session records a child agent; only its main session takes instructions. Until a picked session is known, neither the composer nor the notice shows.
  const known=sessionId===null||current!==undefined||loaded!==null,subsession=parentSessionId!==null,title=loaded?.title??current?.title;
@@ -200,6 +210,9 @@ function AgentChat(){
  const promptCache=useRef(new Map<string,string>());
  const prompts=useMemo(()=>{for(const view of flatten(roots))if(view.run.prompt)promptCache.current.set(view.run.sessionId,view.run.prompt);return new Map(promptCache.current);},[roots]);
  const openTasks=()=>side.show('tasks');
+ // A row of the sidebar's 저장소 section: its changes and commits open in the side panel (over a narrow window, with the list sheet closed).
+ const [repoId,setRepoId]=useState<string|null>(readRepo);
+ const pickRepo=(id:string)=>{setRepoId(id);try{localStorage.setItem(repoKey,id);}catch{/* private mode: kept for this view */}setListOpen(false);side.show('repo');};
  const openQuestions=()=>side.show('questions');
  // Questions of this conversation waiting for an answer (the queue is the side panel's 질문함).
  const questionCount=useQuestionCount(sessionId,!subsession&&known);
@@ -220,6 +233,7 @@ function AgentChat(){
   }
   open(next);setDraft('');setNotice(text);
  }
+ const openChanges=(id:string)=>{open(id);side.show('changes',false,id);};
  const openSession=(id:string)=>{open(id);void cache.invalidateQueries({queryKey:['native-agent','sessions']});};
  async function cancel(runId:string){
   setActionError('');
@@ -264,28 +278,29 @@ function AgentChat(){
  // composer's row keeps the questions waiting for an answer (a different thing) at its left end.
  const subsSlot:ReactNode=<><QuestionsChip count={questionCount} open={side.view==='questions'} onOpen={openQuestions}/></>;
  return <OpenQuestionsContext.Provider value={subsession?null:openQuestions}><div className="agent-chat" ref={side.root} data-side={side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
-  <SessionSidebar items={archiveView?archived.data?.items??[]:items} archiveView={archiveView} onArchiveView={()=>setArchiveView(value=>!value)} onImport={()=>setImporting(true)} onChanged={()=>{void cache.invalidateQueries({queryKey:['native-agent','sessions']});}} onDeleted={id=>{if(id===sessionId)open(null);void cache.invalidateQueries({queryKey:['native-agent']});}} prompts={prompts} loading={archiveView?archived.isPending:sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}/>
+  <SessionSidebar items={archiveView?archived.data?.items??[]:items} archiveView={archiveView} onArchiveView={()=>setArchiveView(value=>!value)} onImport={()=>setImporting(true)} onChanged={()=>{void cache.invalidateQueries({queryKey:['native-agent','sessions']});}} onDeleted={id=>{if(id===sessionId)open(null);void cache.invalidateQueries({queryKey:['native-agent']});}} prompts={prompts} loading={archiveView?archived.isPending:sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}
+   repoId={side.view==='repo'?repoId:null} onPickRepo={pickRepo} onOpenSession={openSession}/>
   {importing&&<ImportDialog onClose={()=>setImporting(false)} onImported={id=>{setImporting(false);setArchiveView(false);if(id)openSession(id);}}/>}
   {dashboard&&<section className="chat-main" aria-label="대시보드"><AgentDashboard onOpen={open} onClose={()=>setDashboard(false)}/></section>}
   <section className="chat-main" aria-label="에이전트 대화" hidden={dashboard||undefined}>
    <ChatHeader title={title?(subsession&&subRole&&subRole!=='main'?roleNames[subRole]+' · '+subAgentTitle(title,roots[0]?.run.prompt):title):sessionId?'세션':'새 세션'} state={current?.lastState} channel={(current??loaded)?.channel==='discord'?{origin:(current??loaded)?.origin}:null}
     crumb={parentSessionId?{title:parent?.title??'상위 세션',open:()=>open(parentSessionId)}:null} sessionId={sessionId} subsession={subsession} live={live} reconnect={reconnect}
-    sideView={side.view} sources={sourceCount(allSources)} tasks={tally} onSources={toggleSources} onTasks={()=>side.toggle('tasks')} onSession={()=>side.toggle('session')} listOpen={listOpen} setListOpen={setListOpen}/>
+    sideView={side.view} changes={changeCount} onChanges={()=>side.toggle('changes')} sources={sourceCount(allSources)} tasks={tally} onSources={toggleSources} onTasks={()=>side.toggle('tasks')} onSession={()=>side.toggle('session')} listOpen={listOpen} setListOpen={setListOpen}/>
    <ErrorNotice error={status.error??(loadError?new Error(loadError):null)}/>
    {actionError&&<p role="alert" className="chat-banner">{actionError}</p>}
    {notice&&<p role="status" className="chat-banner">{notice}</p>}
    {blocker&&<p role="alert" className="chat-banner">에이전트를 지금 쓸 수 없습니다: {blocker} <SettingsLink className="chat-link-button">설정 › 에이전트 열기 ↗</SettingsLink></p>}
    {dockTodos&&todoView&&<TodoDock key={todoView.run.id} todos={dockTodos} live={isLiveState(todoView.run.state)} stopped={runStopped(todoView.run.state)}/>}
-   <Timeline key={sessionId??'new'} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openSession} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
+   <Timeline key={sessionId??'new'} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
    {sessionId&&known&&!subsession&&<GoalStrip sessionId={sessionId} events={history?.events??[]}/>}
    {!known?null:subsession
     ?<p className="chat-readonly">하위 세션은 상위 세션의 에이전트가 맡긴 작업 기록이라 직접 지시할 수 없습니다. <button type="button" className="chat-link-button" onClick={()=>open(parentSessionId)}>상위 세션에서 지시하기</button></p>
     :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer sessionId={sessionId} busy={busy} blocked={blocker!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent}
       controls={<ComposerControls status={status.data} session={sessionId?{sessionId,connectionId:(current??loaded)?.connectionId??null,model:(current??loaded)?.model??null}:null} usage={contextUsage(history)} run={runUsage} working={busy} opener={modelPicker} contextOpen={side.view==='context'} onContext={()=>side.toggle('context')} modeSlot={modeSlot} subsSlot={subsSlot}/>}/></>}
   </section>
-  <ChatSidePanel view={side.view} overlay={side.narrow} onClose={side.close} onShow={view=>side.show(view)} focusRequest={side.focusRequest} status={status.data} sessionId={sessionId} subsession={subsession} nowMs={now}
+  <ChatSidePanel working={windowActive&&(busy||isLiveState(current?.lastState??null)||roots.some(view=>view.run.sessionId===sessionId&&isLiveState(view.run.state)))} onOpenTask={openChanges} view={side.view} overlay={side.narrow} onClose={side.close} onShow={view=>side.show(view)} focusRequest={side.focusRequest} status={status.data} sessionId={sessionId} subsession={subsession} nowMs={now}
    events={history?.events??[]} sources={sourceView?collectSources([sourceView]):allSources} sourcesScoped={sourceView!==undefined} sourcesKey={sourceRun??'all'} onShowAllSources={()=>setSourceRun(null)}
-   tasks={tasks} jobs={jobs} titleOf={titleOf} onOpenSession={openSession} onModelPicker={()=>modelPicker.current?.()??false}
+   tasks={tasks} jobs={jobs} titleOf={titleOf} onOpenSession={openSession} onModelPicker={()=>modelPicker.current?.()??false} repoId={repoId} onPickRepo={pickRepo}
    sessionTodos={dockTodos&&todoView?{todos:dockTodos,live:isLiveState(todoView.run.state),stopped:runStopped(todoView.run.state)}:null}/>
  </div></OpenQuestionsContext.Provider>;
 }
@@ -294,7 +309,7 @@ function AgentChat(){
 export {OriginBadge} from './agent-chat-header.tsx';
 
 /** Main sessions, newest first, each with the sub-sessions its agent started (oldest first) nested under it. */
-function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,items,prompts,loading,selectedId,nowMs,status,onPick,dashboard,onDashboard,onClose}:{archiveView:boolean;onArchiveView:()=>void;onImport:()=>void;onChanged:()=>void;onDeleted:(id:string)=>void;items:NativeSessionSummary[];prompts:ReadonlyMap<string,string>;loading:boolean;selectedId:string|null;nowMs:number;status:NativeStatus|undefined;onPick:(id:string|null)=>void;dashboard:boolean;onDashboard:()=>void;onClose:()=>void}){
+function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,items,prompts,loading,selectedId,nowMs,status,onPick,dashboard,onDashboard,onClose,repoId,onPickRepo,onOpenSession}:{/** The row of the 저장소 section the side panel shows now. */repoId:string|null;onPickRepo:(id:string)=>void;onOpenSession:(sessionId:string)=>void;archiveView:boolean;onArchiveView:()=>void;onImport:()=>void;onChanged:()=>void;onDeleted:(id:string)=>void;items:NativeSessionSummary[];prompts:ReadonlyMap<string,string>;loading:boolean;selectedId:string|null;nowMs:number;status:NativeStatus|undefined;onPick:(id:string|null)=>void;dashboard:boolean;onDashboard:()=>void;onClose:()=>void}){
  const subsessions=useMemo(()=>{
   const map=new Map<string,NativeSessionSummary[]>();
   for(const item of items)if(item.parentSessionId)map.set(item.parentSessionId,[...map.get(item.parentSessionId)??[],item]);
@@ -324,14 +339,16 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
     return <li key={item.id}>
      <SessionRow item={item} selectedId={selectedId} nowMs={nowMs} onPick={onPick}
       fold={children.length>0?{open,controls:listId,onToggle:want=>fold(item.id,want)}:undefined}
-      subs={children.length>0?{live,listed:children.length}:undefined}
+      subs={children.length>0?{live,listed:children.length,detached:children.filter(child=>child.detached).length}:undefined}
       menu={<SessionMenu item={item} archived={archiveView} onChanged={onChanged} onDeleted={onDeleted}/>}/>
      {open&&children.length>0&&<ul id={listId} className="chat-subsessions" aria-label={item.title+'의 하위 세션'}>
-      {children.map(child=><li key={child.id}><SessionRow item={child} sub title={subAgentTitle(child.title,prompts.get(child.id))} selectedId={selectedId} nowMs={nowMs} onPick={onPick}/></li>)}
+      {children.map(child=><li key={child.id}><SessionRow item={child} sub title={subAgentTitle(child.title,prompts.get(child.id))+(child.detached?' · 분리 실행 중':'')} selectedId={selectedId} nowMs={nowMs} onPick={onPick}/></li>)}
      </ul>}
     </li>;
    })}
   </ul>
+  {/* git under the conversations: repositories by computer, their worktrees (agent-chat-repos.tsx); hidden while there is none. */}
+  <RepoSection selectedId={repoId} onPick={onPickRepo} onOpenSession={onOpenSession}/>
   <footer><button type="button" className="chat-side-button chat-import-button" title="Claude Code · Codex 세션 파일을 새 대화로 가져옵니다" onClick={onImport}>세션 가져오기</button>{/* AgentOS-wide settings (the agent's defaults, Discord·Telegram·Slack bots, model accounts) are the 설정 app's, not the chat's: this opens it. */}<SettingsLink className="chat-side-button chat-settings-button" title="에이전트·메신저 설정을 설정 앱에서 엽니다">설정 ↗</SettingsLink></footer>
  </nav>;
 }
@@ -387,11 +404,11 @@ export function SessionKindIcon({item}:{item:NativeSessionSummary}){
  * column on every row whatever the title's length. Pointing at the row or focusing inside it shows ⋯ (the row menu) in the symbols' place
  * instead of a button beside the row; a touch screen without hover keeps ⋯ shown after the symbols. ←/→ fold and open the sub-agents.
  */
-function SessionRow({item,sub,title,selectedId,nowMs,onPick,fold,subs,menu}:{item:NativeSessionSummary;sub?:boolean;title?:string;selectedId:string|null;nowMs:number;onPick:(id:string|null)=>void;fold?:{open:boolean;controls:string;onToggle:(open?:boolean)=>void}|undefined;subs?:{live:number;listed:number}|undefined;menu?:ReactNode}){
+function SessionRow({item,sub,title,selectedId,nowMs,onPick,fold,subs,menu}:{item:NativeSessionSummary;sub?:boolean;title?:string;selectedId:string|null;nowMs:number;onPick:(id:string|null)=>void;fold?:{open:boolean;controls:string;onToggle:(open?:boolean)=>void}|undefined;subs?:{live:number;listed:number;detached:number}|undefined;menu?:ReactNode}){
  const text=title??item.title,{label,tone}=threadState(item.lastState),dot=tone==='live'||tone==='bad'||tone==='warn',asking=useQuestionSessions().has(item.id);
  const full=item.permissionMode==='full'&&item.parentSessionId===null;
  // The sub-agents at work; when none is (only a finished one being read is listed) the listed count, drawn muted.
- const count=subs?subs.live||subs.listed:0,subsLabel=subs?subs.live?`실행 중인 하위 에이전트 ${subs.live}개`:`하위 에이전트 ${count}개 (작업 끝남)`:'';
+ const count=subs?subs.live||subs.listed:0,subsLabel=subs?subs.detached?`분리 실행 중 ${subs.detached}개`:subs.live?`실행 중인 하위 에이전트 ${subs.live}개`:`하위 에이전트 ${count}개 (작업 끝남)`:'';
  const tip=[text,full?'⚠ 전체 권한':'',asking?'❓ 답을 기다리는 질문':'',subsLabel,item.channel==='discord'?originLabel(item.origin):'',item.parentSessionId!==null&&item.model?'모델 '+modelLabel(item.model):'',label,relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
  const keys=(event:KeyboardEvent<HTMLDivElement>)=>{
   if(!fold||(event.target as HTMLElement).closest('.session-menu'))return;

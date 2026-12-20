@@ -70,6 +70,8 @@ export function documentMimeType(data:Uint8Array,name:string):string|null{
 }
 
 export interface DocumentReadOptions {
+ /** Bytes already received from a sandbox; its name is display-only, never a local file or cache key. */
+ source?:{data:Buffer;pdf:(range:{from:number;to:number|undefined})=>ReturnType<typeof readPdf>};
  /** First part (page, slide, sheet, section; 1-based). */from?:number|undefined;
  /** Last part (default: as far as maxChars reaches). */to?:number|undefined;
  maxChars?:number|undefined;
@@ -166,7 +168,7 @@ async function extract(path:string,data:Buffer,name:string,range:{from:number;to
  const officeOptions={want,check:deadline.check};
  switch(format){
   case 'pdf':{
-   const result=await readPdf(path,{from:range.from,to:range.to,maxChars:Math.min(pdfLimits.maxChars,Math.max(pdfLimits.minChars,room)),timeoutMs:options.timeoutMs,...options.pdf});
+   const result=options.source?await options.source.pdf(range):await readPdf(path,{from:range.from,to:range.to,maxChars:Math.min(pdfLimits.maxChars,Math.max(pdfLimits.minChars,room)),timeoutMs:options.timeoutMs,...options.pdf});
    const parts=result.read.map(page=>({index:page.page,text:page.text.trim()}));
    const notes=parts.length&&parts.every(part=>!part.text)?['텍스트 층이 없는 PDF로 보입니다(스캔 이미지). 글자를 읽으려면 OCR이 필요합니다.']:[];
    return {format,parts,total:result.pages,metadata:result.metadata,notes,engine:result.engine,more:result.truncated,nextFrom:result.nextPage};
@@ -205,7 +207,7 @@ const cache=new Map<string,{format:DocumentFormat}&Extracted&{body:string}>();
 
 /** The text of parts from..to of a document, at most maxChars characters from offset, with what it is and how to go on. */
 export async function readDocument(path:string,options:DocumentReadOptions={}):Promise<DocumentText>{
- const info=await lstat(path).catch(()=>undefined);
+ const info=options.source?{size:options.source.data.length,mtimeMs:0,isFile:()=>true}:await lstat(path).catch(()=>undefined);
  if(!info?.isFile())throw new AppError('not_found','Not a regular file: '+path,404);
  if(info.size>documentLimits.fileBytes)throw new AppError('invalid_input','문서가 너무 큽니다('+Math.ceil(info.size/1024/1024)+'MB, 최대 '+documentLimits.fileBytes/1024/1024+'MB): '+path,422);
  if(!info.size)throw new AppError('invalid_input','비어 있는 파일입니다: '+path,422);
@@ -215,15 +217,15 @@ export async function readDocument(path:string,options:DocumentReadOptions={}):P
  const offset=Math.max(0,Math.floor(options.offset??0));
  const deadline=new Deadline(options.timeoutMs??documentLimits.timeoutMs);
  const key=[path,info.size,info.mtimeMs,from,to??''].join('\0');
- let read=cache.get(key);
+ let read=options.source?undefined:cache.get(key);
  // A PDF is read page by page up to what is asked; the others are parsed whole (within their limits) and kept for a while.
  if(!read||read.format==='pdf'&&read.more&&read.body.length<offset+maxChars){
-  const data=await readFile(path);
+  const data=options.source?options.source.data:await readFile(path);
   const extracted=await extract(path,data,path,{from,to},offset+maxChars+1,deadline,options);
   let body=joinParts(extracted.format,extracted.parts,extracted.total);
   if(body.length>documentLimits.bodyChars){extracted.notes.push('문서가 길어 앞 '+documentLimits.bodyChars.toLocaleString('en-US')+'자까지만 다룹니다. 나머지는 from/to로 범위를 정해 읽으세요.');body=body.slice(0,documentLimits.bodyChars);}
   read={...extracted,body};
-  if(extracted.format!=='pdf'){cache.delete(key);cache.set(key,read);while(cache.size>4)cache.delete(cache.keys().next().value!);}
+  if(!options.source&&extracted.format!=='pdf'){cache.delete(key);cache.set(key,read);while(cache.size>4)cache.delete(cache.keys().next().value!);}
  }
  const {format,body}=read;
  if(offset>0&&offset>=body.length)throw new AppError('invalid_input','offset('+offset+')이 읽은 범위의 끝('+body.length+'자) 밖입니다.',422);

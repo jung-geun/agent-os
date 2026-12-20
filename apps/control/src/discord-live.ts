@@ -86,6 +86,7 @@ export class RunFold {
  /** Questions this run asked without waiting that still wait for an answer, and its background jobs still running (native-async.ts). */
  readonly asks=new Set<string>();
  readonly jobs=new Set<string>();
+ readonly detachedJobs=new Set<string>();
  #groups=0;
  constructor(readonly runId:string,readonly role:NativeRole){}
  #push(step:ActivityStep){
@@ -142,7 +143,7 @@ export class RunFold {
  }
  get terminal(){return !['queued','running'].includes(this.state);}
  /** "질문 대기 1 · 백그라운드 작업 2" while any wait or run; '' otherwise. */
- get asyncLine():string{return [this.asks.size?'❓ 질문 대기 '+this.asks.size:'',this.jobs.size&&!this.terminal?'⏳ 백그라운드 작업 '+this.jobs.size:''].filter(Boolean).join(' · ');}
+ get asyncLine():string{return [this.asks.size?'❓ 질문 대기 '+this.asks.size:'',(this.terminal?this.detachedJobs:this.jobs).size?'⏳ 백그라운드 작업 '+(this.terminal?this.detachedJobs:this.jobs).size:''].filter(Boolean).join(' · ');}
  apply(event:NativeEvent){
   const payload=event.payload;
   const text=typeof payload.text==='string'?payload.text:'';
@@ -182,6 +183,7 @@ export class RunFold {
    }
    case 'run.job':{
     const id=typeof payload.jobId==='string'?payload.jobId:'';
+    if(id&&payload.detached===true&&payload.state==='running')this.detachedJobs.add(id);else if(id&&payload.state!=='running')this.detachedJobs.delete(id);
     if(id&&payload.state==='running')this.jobs.add(id);else if(id)this.jobs.delete(id);
     break;
    }
@@ -479,7 +481,7 @@ export function renderLive(fold:RunFold,children:readonly ChildLink[]=[],options
 
 /** The header of a finished agent's message: its todo list and children, before the answer itself. */
 export function renderHead(fold:RunFold,children:readonly ChildLink[]=[]){
- return [fold.notice,fold.compaction&&'-# '+plain(fold.compaction),fold.failover&&'-# '+plain(fold.failover),renderTodos(fold.todos,fold.state),activeChildren(children).map(childLine).join('\n')].filter(Boolean).join('\n\n');
+ return [fold.terminal&&activeChildren(children).length?'⚡ 분리 실행 중 · 하위 '+activeChildren(children).length+'개':'',fold.terminal&&fold.jobs.size?fold.asyncLine:'',fold.notice,fold.compaction&&'-# '+plain(fold.compaction),fold.failover&&'-# '+plain(fold.failover),renderTodos(fold.todos,fold.state),activeChildren(children).map(childLine).join('\n')].filter(Boolean).join('\n\n');
 }
 
 export interface DiscordPoster {

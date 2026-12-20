@@ -22,7 +22,7 @@ function TaskItem({view,title,nowMs,onOpen}:{view:RunView;title:string;nowMs:num
    <span className="chat-task-result" data-tone={result.tone}>{result.text}</span>
    <span className="chat-task-open">하위 세션 열기 ›</span>
   </button>
-  <WorktreeLine view={view}/>
+  <WorktreeLine view={view} onOpen={onOpen}/>
   {resumableTask(view)&&<ResumeControl sessionId={run.sessionId} runId={run.id} subject={'하위 에이전트 '+title}/>}
  </li>;
 }

@@ -30,7 +30,7 @@ describe('native agent background jobs',()=>{
    }};
  }
  async function make(model:ReturnType<typeof scriptedModel>,memory?:NativeMemory){
-  const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});},...memory?{memory}:{}});
+  const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,projectWakeMs:60,store:f.store,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});},...memory?{memory}:{}});
   services.push(service);await service.start();
   await service.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
   return service;
@@ -105,7 +105,8 @@ describe('native agent background jobs',()=>{
   expect(jobEvents((await service.detail(session.id)).events).map(item=>item.state)).toEqual(['running','cancelled']);
  });
 
- it('reminds once when the agent stops with jobs running, then cancels them with the run and says so',async()=>{
+ it('reminds and cancels with the run when detachedChildren is off',async()=>{
+  await f.store.set('native-detached-children.json','off');
   const model=scriptedModel((request,call):Turn=>call===0?{tools:[{name:'memory_search',args:{query:'never',background:true}}]}:{text:'끝냈습니다 ('+call+')'});
   const service=await make(model,vault(Promise.resolve())),session=await service.createSession({});
   const result=await finish(service,(await send(service,session.id,'찾다가 끝내')).runId);
@@ -114,6 +115,19 @@ describe('native agent background jobs',()=>{
   expect(result.state).toBe('succeeded');
   expect(result.finalText).toBe('끝냈습니다 (2)\n\n(끝나지 않은 백그라운드 작업 1개는 실행이 끝나 취소했습니다: memory_search "never")');
   expect(jobEvents((await service.detail(session.id)).events).map(item=>item.state)).toEqual(['running','cancelled']);
+ });
+
+ it('keeps a bounded search after the parent ends and wakes its conversation; the next run reads the job',async()=>{
+  const search=gate();let id='',waited='';const model=scriptedModel((request,call):Turn=>{
+   const results=toolResults(request),last=userTexts(request).at(-1)??'';
+   if(last.includes('분리 실행한')){if(results.at(-1)?.name==='jobs'){waited=results.at(-1)!.text;return {text:'continued'};}return {tools:[{name:'jobs',args:{action:'wait',id}}]};}
+   if(!call)return {tools:[{name:'memory_search',args:{query:'slow fake',background:true}}]};
+   id=jobId(results.at(-1)!.text)!;return {text:'delegated'};
+  });
+  const service=await make(model,vault(search.hold)),session=await service.createSession({});
+  const result=await finish(service,(await send(service,session.id,'찾아줘')).runId);expect(result.finalText).toContain('분리 실행 중 · 백그라운드 1개');
+  search.release();await until(()=>!!waited,'wake reads search result');expect(waited).toContain('결과 본문 slow fake');
+  expect(jobEvents((await service.detail(session.id)).events)).toEqual(expect.arrayContaining([expect.objectContaining({jobId:id,state:'succeeded',detached:true})]));
  });
 
  it('keeps the browser\'s own lock for background browser calls, and refuses new jobs once the run is ending',async()=>{
@@ -162,7 +176,7 @@ describe('native agent background jobs',()=>{
   }
   expect(toolNamesOf(main)).toContain('ask_wait');
   expect(toolNamesOf(child)).not.toContain('ask_wait');
-  expect([...backgroundTools].sort()).toEqual(['browser','dev_sync','exec','memory_search','read_document','read_pdf','session_search','web_fetch','web_search']);
+  expect([...backgroundTools].sort()).toEqual(['browser','dev_sync','exec','memory_search','read_document','read_pdf','session_search','wait_agent','web_fetch','web_search']);
   // The difference to calls of one response is spelled out for the model.
   expect(systemPromptOf(main)).toContain('a slow call whose result you do not need next can take background:true');
  });

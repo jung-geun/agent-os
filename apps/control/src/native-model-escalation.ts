@@ -10,7 +10,7 @@ import {tierOrder} from './native-model-router.ts';
  * 다음에 모델을 다음 등급으로 올리는식으로 점진적 과부하를 하듯이 컨트롤하게 해. ai 성능이 좋아서 작은 모델을 써도 괜찮아.").
  *
  * The ladder has four tiers (light < standard < heavy < frontier, native-model-router `tierOrder`) of three stages each:
- *   stage 0  the tier's start effort (`ladderEffort`: light low, the others medium), clamped to what the model supports
+ *   stage 0  the tier's start effort (`ladderEffort`: light low, the others medium; the owner's `agent.modelTierEfforts`), clamped to what the model supports
  *   stage 1  high
  *   stage 2  the model's highest level (xhigh where it has it; a model whose highest is high skips it)
  * A child without a tier starts at light (spawn_agent `tier` is the start rung). A failed attempt (the run failed: an error, the time
@@ -53,6 +53,8 @@ export const learnedFile='model-escalation-learned.json';
 type Store={get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
 
 export async function readModelEscalation(store:Pick<Store,'get'>|undefined):Promise<ModelEscalation>{
+ // The per-tier start efforts (agent.modelTierEfforts) are read with it: every spawn and ladder step reads this first.
+ await readStartEfforts(store);
  try{const text=await store?.get(escalationFile);return text?ModelEscalation.parse(JSON.parse(text)):defaultModelEscalation;}catch{return defaultModelEscalation;}
 }
 /** Attempts a child gets, the first included. */
@@ -63,8 +65,29 @@ export const startTier=(setting:ModelEscalation):NativeTier=>setting.mode==='fix
 // ---- the ladder ----
 export const stagesPerTier=3;
 export interface Rung {tier:NativeTier;stage:number}
-/** The effort stage 0 of each tier asks for. */
+/** The effort stage 0 of each tier asks for by default. */
 export const ladderEffort:Record<NativeTier,NativeEffort>={light:'low',standard:'medium',heavy:'medium',frontier:'medium'};
+/*
+ * The owner's start effort per tier (2026-12-20, the 모델 등급 table of the settings app: "행마다 시작 effort"), `agent.modelTierEfforts`.
+ * Kept in a file of its own: `ModelEscalation` is strict, so a new key in its file would make a generation from before this setting
+ * read the whole file as the default. A generation that does not know this file keeps the defaults above.
+ */
+export const startEffortLevels=['low','medium','high'] as const;
+export type StartEfforts=Record<NativeTier,NativeEffort>;
+export const startEffortsFile='model-tier-efforts.json';
+const StartEffortsSetting=z.object({light:z.enum(startEffortLevels).optional(),standard:z.enum(startEffortLevels).optional(),heavy:z.enum(startEffortLevels).optional(),frontier:z.enum(startEffortLevels).optional()}).strict();
+let startEffortsNow:StartEfforts=ladderEffort;
+/** The start efforts in force (the default, or the owner's once read). */
+export const startEfforts=():StartEfforts=>startEffortsNow;
+/** Puts the owner's start efforts in force (undefined: the default); tiers it leaves out keep the default. */
+export function useStartEfforts(next?:Partial<StartEfforts>):void{startEffortsNow=next&&Object.keys(next).length?{...ladderEffort,...next}:ladderEffort;}
+/** The owner's start efforts from the private store; the default when none or unreadable. Also puts them in force. */
+export async function readStartEfforts(store:Pick<Store,'get'>|undefined):Promise<StartEfforts>{
+ let value:Partial<StartEfforts>|undefined;
+ try{const text=await store?.get(startEffortsFile);if(text)value=StartEffortsSetting.parse(JSON.parse(text)) as Partial<StartEfforts>;}catch{value=undefined;}
+ useStartEfforts(value);
+ return startEffortsNow;
+}
 const levels=NativeEffort.options;
 const level=(effort:NativeEffort)=>levels.indexOf(effort);
 export const rungIndex=(rung:Rung)=>tierOrder.indexOf(rung.tier)*stagesPerTier+Math.max(0,Math.min(stagesPerTier-1,rung.stage));
@@ -77,7 +100,7 @@ export const maxEffort=(allowed:readonly NativeEffort[]):NativeEffort=>[...allow
 /** The effort a rung asks of a model supporting `allowed` (contracts `effortsOf`). */
 export function rungEffort(rung:Rung,allowed:readonly NativeEffort[]):NativeEffort{
  if(!allowed.length)return 'off';
- if(rung.stage<=0)return clampEffort(ladderEffort[rung.tier],allowed);
+ if(rung.stage<=0)return clampEffort(startEffortsNow[rung.tier],allowed);
  if(rung.stage===1)return clampEffort('high',allowed);
  return maxEffort(allowed);
 }
@@ -210,5 +233,34 @@ export function modelEscalationSettingRows(store:Store){
   read:async()=>{const value=await readModelEscalation(store);return plain(value)?value.mode:value;},
   parse:(input:unknown)=>parseSetting(input),
   write:async(value:unknown)=>{const item=value as ModelEscalation;await store.set(escalationFile,JSON.stringify(isDefault(item)?{}:item));},
+ }];
+}
+
+// ---- the setting row (agentos_settings: agent.modelTierEfforts) ----
+const effortsFormat='"auto" | {"light":"low|medium|high","standard":"low|medium|high","heavy":"low|medium|high","frontier":"low|medium|high"}';
+const sameEfforts=(a:StartEfforts,b:StartEfforts)=>tierOrder.every(tier=>a[tier]===b[tier]);
+export function startEffortSettingRows(store:Store){
+ return [{
+  key:'agent.modelTierEfforts',group:'에이전트',
+  description:'등급별 시작 effort: 점진적 상향(agent.modelEscalation progressive)의 각 등급이 처음 쓰는 추론 강도. 기본(auto): light low, standard·heavy·frontier medium. 모델이 그 강도를 지원하지 않으면 가장 가까운 강도를 씁니다. 실패하면 여기서 high → 모델 최대로 올린 뒤 다음 등급으로 갑니다. fixed 모드와 직접 지정한 effort에는 쓰이지 않습니다. 설정 › 모델 등급 표의 "시작 effort" 열. 다음 spawn부터 적용.',
+  values:effortsFormat,
+  who:'manager' as const,
+  read:async()=>{const value=await readStartEfforts(store);return sameEfforts(value,ladderEffort)?'auto':{...value};},
+  parse:(input:unknown):StartEfforts=>{
+   let raw=input;
+   if(typeof raw==='string'){
+    const word=raw.trim().toLowerCase();
+    if(['auto','자동','default','기본','null',''].includes(word))return {...ladderEffort};
+    try{raw=JSON.parse(raw);}catch{throw invalid('형식: '+effortsFormat);}
+   }
+   if(raw===null)return {...ladderEffort};
+   const parsed=StartEffortsSetting.safeParse(raw);
+   if(!parsed.success)throw invalid('형식: '+effortsFormat+' — '+parsed.error.issues.map(issue=>issue.path.join('.')+': '+issue.message).join('; '));
+   return {...ladderEffort,...parsed.data as Partial<StartEfforts>};
+  },
+  write:async(value:unknown)=>{
+   const item=value as StartEfforts,changed=Object.fromEntries(tierOrder.filter(tier=>item[tier]!==ladderEffort[tier]).map(tier=>[tier,item[tier]]));
+   await store.set(startEffortsFile,JSON.stringify(changed));useStartEfforts(changed as Partial<StartEfforts>);
+  },
  }];
 }

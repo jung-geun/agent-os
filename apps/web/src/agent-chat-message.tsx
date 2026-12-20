@@ -147,9 +147,9 @@ function WorkGroup({steps:all,live,nowMs,childTitle,latestThinking,childCard,car
  * elapsed and "열기 ›". Finished ones stay at their call (folded with 작업 내역); the full record is its sub-session, and the task
  * panel lists them all.
  */
-function SubSessionCard({view,title,nowMs,onOpen}:{view:RunView;title:string;nowMs:number;onOpen:(sessionId:string)=>void}){
+function SubSessionCard({view,title,nowMs,onOpen,detached}:{detached:boolean;view:RunView;title:string;nowMs:number;onOpen:(sessionId:string)=>void}){
  const {run}=view,{label,tone}=threadState(run.state),works=attemptLabel(view.attempt),stats=taskStats(view,nowMs).replace(/^effort \S+( · )?/,'');
- const meta=[works,stats].filter(Boolean).join(' · ');
+ const meta=[detached?'분리 실행 중':'',works,stats].filter(Boolean).join(' · ');
  return <button type="button" className="chat-thread-card" data-state={run.state} data-tone={tone} title={title+' · '+label+(meta?' · '+meta:'')} onClick={()=>onOpen(run.sessionId)}>
   <i className="chat-thread-dot" aria-hidden="true"/>
   <span className="chat-sr">{label}: </span>
@@ -295,7 +295,7 @@ export function askResult(ask:AsyncAskView,sent:boolean):CardResult{
 }
 /** "질문 대기 1 · 백그라운드 작업 2": what goes on beside the run (native-async.ts); '' when nothing does. */
 export function asyncSummary(view:RunView,terminal:boolean):string{
- const asks=Object.values(view.asks??{}).filter(ask=>ask.state==='waiting').length,jobs=terminal?0:(view.jobs??[]).filter(job=>job.state==='running').length;
+ const asks=Object.values(view.asks??{}).filter(ask=>ask.state==='waiting').length,jobs=(view.jobs??[]).filter(job=>job.state==='running'&&(!terminal||job.detached)).length;
  return [asks?'질문 대기 '+asks:'',jobs?'백그라운드 작업 '+jobs:''].filter(Boolean).join(' · ');
 }
 export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,titleOf=promptTitle,onAnswer,sending=false,answerError='',answerUncertain=false,resumable=false,live}:{view:RunView;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks?:()=>void;titleOf?:(view:RunView)=>string;onAnswer?:(text:string)=>void;sending?:boolean;answerError?:string;answerUncertain?:boolean;/** The newest run of its session ended without finishing: offer "이어서 진행" (agent-chat-resume.tsx). */resumable?:boolean;
@@ -305,7 +305,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,ti
  const startedAt=Date.parse(run.startedAt??run.createdAt),endedAt=run.finishedAt?Date.parse(run.finishedAt):nowMs;
  // Each sub-agent is drawn at the spawn_agent call that started it, small; the composer's chip counts the active ones.
  const placement=useMemo(()=>spawnPlacement(view.timeline,view.children),[view.timeline,view.children]);
- const childBlock=(child:RunView)=><div key={child.run.id} className="chat-thread-slot"><SubSessionCard view={child} title={titleOf(child)} nowMs={nowMs} onOpen={onOpenSession}/><WorktreeLine view={child}/></div>;
+ const childBlock=(child:RunView)=><div key={child.run.id} className="chat-thread-slot"><SubSessionCard detached={terminal&&isLiveState(child.run.state)} view={child} title={titleOf(child)} nowMs={nowMs} onOpen={onOpenSession}/><WorktreeLine view={child} onOpen={onOpenSession}/></div>;
  const asyncLine=asyncSummary(view,terminal);
  const showThinking=useShowThinking(),lastTool=view.timeline.at(-1),waiting=!terminal&&!view.streaming&&!(lastTool?.kind==='tool'&&lastTool.state==='running')&&!(showThinking&&lastTool?.kind==='thinking'&&lastTool.live);
  // wait_agent and cancel_agent name the children they act on by title; the newest reasoning stays open while the run works.

@@ -10,7 +10,7 @@ import {errorText} from './format.ts';
  * "작업 구간(턴 제한)" card is first; every other setting follows by group (switch for true/false, select for a fixed list, number for
  * a range, text or JSON otherwise). Secrets only show 설정됨/없음. A change the server marks risky asks first (its 409 text is the dialog).
  */
-export interface SettingItem{key:string;group:string;description:string;values:string;value:unknown;readable:boolean;canChange:boolean;reason:string|null;needsConfirm:boolean;appliesAt:string|null}
+export interface SettingItem{key:string;group:string;description:string;values:string;value:unknown;readable:boolean;canChange:boolean;reason:string|null;needsConfirm:boolean;appliesAt:string|null;/** Read-only facts of a row with a screen of its own (agent.modelTiers: model-tier-settings.tsx). */detail?:unknown}
 export interface SettingsView{groups:{group:string;items:SettingItem[]}[];secrets:{key:string;state:string}[]}
 interface SaveResult{key:string;old:unknown;new:unknown;changed:boolean;message:string}
 export const agentosSettingsQuery=queryOptions({queryKey:['agentos-settings'],queryFn:()=>api<SettingsView>('/api/agentos-settings')});

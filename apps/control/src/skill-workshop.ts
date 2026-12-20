@@ -336,6 +336,15 @@ export class SkillWorkshop {
   await this.save();
   return draft;
  }
+ async restoreDefinition(value:unknown){const skill=SkillDraft.parse(value),registry=await this.load();
+  if(registry.drafts.some(s=>s.id===skill.id||s.name===skill.name)||registry.drafts.length>=maxDrafts)throw new AppError('revision_conflict','같은 스킬이 있거나 스킬 수가 한도에 도달했습니다.',409);
+  registry.drafts.push(skill);await this.save();
+ }
+ async useLibraryVersion(id:string,version:{version:number;content:string;content_hash:string}){
+  const {draft}=await this.find(id);if(!draft.library||version.version<=draft.library.version)throw new AppError('revision_conflict','더 새 버전이 없습니다.',409);
+  const parsed=parseSkillMarkdown(version.content),description=oneLine(parsed.description??draft.description,skillLimits.maxDescriptionChars),content=this.checked(draft.name,description,parsed.body);
+  Object.assign(draft,{content,description,hash:sha(words(parsed.body)),library:{...draft.library,hash:version.content_hash,version:version.version}});await this.save();
+ }
  async reject(principal:Principal,id:string):Promise<SkillDraft>{
   this.owner(principal);
   const {draft}=await this.find(id);

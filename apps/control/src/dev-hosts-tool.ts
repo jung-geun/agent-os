@@ -1,3 +1,6 @@
+import {SandboxShell} from './sandbox-shell.ts';
+import {sandboxBytes,sandboxFile} from './sandbox-files.ts';
+import {SshAlias} from '@agent-os/contracts/remote-hosts';
 import {lstat,mkdir} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {basename} from 'node:path';
@@ -12,7 +15,7 @@ import {pathInside} from './path-inside.ts';
 import {DEFAULT_EXCLUDES,DevHostService,LOCAL_HOST,outsideWorkRoot,resolveRemoteCwd,type DevHostEntry,type DevHostFacts,type DevHostStatus} from './dev-hosts.ts';
 
 /*
- * The agent side of 개발 컴퓨터 (dev-hosts.ts, docs/dev-hosts.md):
+ * The agent side of 개발 컴퓨터 (dev-hosts.ts, docs/sandboxes.md):
  *  - exec `host` (native-agent-tools.ts remoteExec) through `prepare`/`settle` below; guardCall (native-agent.ts) asks `judge` first, so
  *    the role rule, deny rules, cards and the permission mode apply to a remote command exactly as to a local one, and a command that
  *    may write outside the host's work root asks.
@@ -80,9 +83,20 @@ export function devHostsForRun(service:DevHostService,run:NativeRunContext,defau
     return outside?{host,outside}:{host};
    }catch{return {host};}
   },
-  tools:local=>[devHostsTool(service,run,defaultHost),devSyncTool(service,run,local)],
+  tools:local=>[sandboxTool(service,run),devHostsTool(service,run,defaultHost),devSyncTool(service,run,local)],
  };
  return exec;
+}
+
+const Action=z.object({action:z.enum(['list','status','open','close']),host:SshAlias.optional()}).strict();
+function sandboxTool(service:DevHostService,run:NativeRunContext):AgentTool{
+ return {name:'sandbox',label:'sandbox',description:'Open, close or inspect the persistent SSH connection of an enabled development computer. This does not change the conversation location; the requester uses /sandbox for that.',parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(Action)),executionMode:'sequential',replay:'never',execute:async(_id,args)=>{
+  if(!trustedRole(run))throw refuse();const {action,host}=Action.parse(args);
+  if(action==='list')return text(service.usable().map(([alias])=>alias+': '+service.connections.status(alias).state).join('\n')||'(none)');
+  if(!host)throw new AppError('invalid_input','host 별칭이 필요합니다.',422);service.require(host);
+  if(action==='open')await service.connections.open(host);else if(action==='close')service.connections.pause(host);
+  return text(host+': '+JSON.stringify(service.connections.status(host)));
+ }};
 }
 
 function devHostsTool(service:DevHostService,run:NativeRunContext,defaultHost?:string):AgentTool{
@@ -138,10 +152,36 @@ export function devHostsPromptLine(count:number):string{
 }
 
 /** What NativeAgentService.devHosts holds (native-agent.ts reads it when a run starts and when spawn_agent names a host). */
-export interface DevHostsHook {forRun(run:NativeRunContext,defaultHost?:string):DevHostExec;check(alias:string):void}
+export interface DevHostsHook {legacyHost?(alias:string):boolean;available?():boolean;forRun(run:NativeRunContext,defaultHost?:string):DevHostExec;check(alias:string):void;selected(sessionId:string):Promise<string|undefined>;select(sessionId:string,alias:string):Promise<void>;sandbox(run:NativeRunContext,alias:string):NonNullable<DevHostExec['sandbox']>;status(alias:string):string}
 /** Wiring (main.ts, after installAgentOSSettings, which replaces extraGuide): exec host, dev_hosts, dev_sync, spawn_agent host, the prompt line. */
 export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuide:(role:NativeRole)=>string},service:DevHostService){
- agent.devHosts={forRun:(run,defaultHost)=>devHostsForRun(service,run,defaultHost),check:alias=>{service.require(alias);}};
+ const shells=new Map<string,{alias:string;root:string;fingerprint:string;shell:SandboxShell}>();
+ const key=(id:string)=>'sandbox-'+z.uuid().parse(id)+'.json';
+ agent.devHosts={
+  available:()=>service.usableCount()>0,
+  selected:async id=>{
+   const raw=await service.options.store.get(key(id));if(raw===undefined)return undefined;
+   const binding=z.object({alias:SshAlias,fingerprint:z.string()}).nullable().parse(JSON.parse(raw));if(!binding)return undefined;
+   if(service.requireSandbox(binding.alias).entry.hostKey?.fingerprint!==binding.fingerprint)throw new AppError('ssh_host_key_mismatch','지정 당시와 다른 호스트입니다. 소유자가 키를 확인한 뒤 /sandbox 로 다시 지정하세요.',409);
+   return binding.alias;
+  },
+  select:async(id,alias)=>{
+   const binding=alias==='local'?null:{alias,fingerprint:service.requireSandbox(alias).entry.hostKey!.fingerprint};
+   if(binding){await service.connections.open(alias);if(service.requireSandbox(alias).entry.hostKey?.fingerprint!==binding.fingerprint)throw new AppError('ssh_host_key_mismatch','지정 중 호스트가 변경되었습니다.',409);}
+   await service.options.store.set(key(id),JSON.stringify(binding));const old=shells.get(id);if(old){old.shell.close();shells.delete(id);}
+  },
+  status:alias=>service.connections.status(alias).state,
+  sandbox:(run,alias)=>{
+   if(!trustedRole(run))throw refuse();const fingerprint=service.requireSandbox(alias).entry.hostKey!.fingerprint;
+   const check=()=>{if(!trustedRole(run))throw refuse();service.connections.checkChannel(alias);if(service.requireSandbox(alias).entry.hostKey?.fingerprint!==fingerprint)throw new AppError('ssh_host_key_mismatch','실행 중 호스트가 변경되었습니다.',409);};
+   const {entry,root,home}=service.requireSandbox(alias),channel=(argv:string[],pty:boolean)=>{check();return service.connections.channel(alias,argv,pty);};
+   let slot=shells.get(run.sessionId);if(!slot||slot.alias!==alias||slot.root!==root||slot.fingerprint!==fingerprint){slot?.shell.close();slot={alias,root,fingerprint,shell:new SandboxShell(root,(argv,pty)=>service.connections.channel(alias,argv,pty))};shells.set(run.sessionId,slot);}
+   const shell=slot.shell;
+   return {alias,root,get full(){return service.requireSandbox(alias).entry.sandboxFull===true;},guide:'작업 위치: sandbox '+alias+' ('+entry.facts?.os+' '+entry.facts?.arch+', 홈 '+home+', 작업 루트 '+root+') — 셸·파일 도구는 이 컴퓨터에서만 전체 권한으로 실행됩니다.',
+    exec:(command,cwd,ms,signal)=>shell.exec(command,cwd===undefined?undefined:resolveRemoteCwd(root,home,cwd),ms,signal,check),
+    bytes:(path,limit,signal)=>sandboxBytes(channel,root,resolveRemoteCwd(root,home,path),limit,signal,check),
+    file:(op,path,args,signal)=>sandboxFile(channel,root,resolveRemoteCwd(root,home,path),op,args,signal,check)};
+  },forRun:(run,defaultHost)=>devHostsForRun(service,run,defaultHost),legacyHost:alias=>service.require(alias).entry.sandboxFull!==true,check:alias=>{service.require(alias);}};
  const guide=agent.extraGuide;
  agent.extraGuide=role=>guide(role)+devHostsPromptLine(service.usableCount());
 }

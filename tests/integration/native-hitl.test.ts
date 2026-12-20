@@ -81,10 +81,12 @@ describe('a user message while a tool call is in progress',()=>{
   await until(()=>!!resultOf(live,'exec'),'the exec call to return');
   expect(resultOf(live,'exec')!.seen-sentAt).toBeLessThan(1000);
   const result=await finish(service,accepted.runId);
-  // Still running when the agent listed its jobs; cancelled with the run, as any job still running then.
+  // Still running when the agent listed its jobs. Since 0.1.44 (detached waits) a job still running when the run ends is not cancelled
+  // with it: it goes on and reports to the conversation when it ends (docs/detached-waits.md).
   expect(result.finalText).toMatch(/j-[0-9a-f]{6} {2}running {2}exec "sleep 30"/);
   const states=(await service.detail(session.id)).events.filter(event=>event.type==='run.job').map(event=>event.payload.state);
-  expect(states).toEqual(['running','cancelled']);
+  expect(states[0]).toBe('running');
+  expect(states).not.toContain('cancelled');
  },40_000);
 
  it('lets a quick command finish as it is',async()=>{

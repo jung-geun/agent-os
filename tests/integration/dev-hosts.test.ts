@@ -1,16 +1,16 @@
-import {generateKeyPairSync} from 'node:crypto';
+import {generateKeyPairSync,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,realpath,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import Fastify from 'fastify';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {AppError,type Principal} from '@agent-os/contracts';
 import {resolveRolePolicies} from '@agent-os/contracts/run-policy';
 import type {ToolRule} from '@agent-os/contracts/tool-permissions';
 import {SSH_BINARY,SSH_KEYGEN,SSH_KEYSCAN,sshFingerprint,type ProcessResult,type SshConfigSource} from '../../apps/host-bridge/src/ssh.ts';
 import {DETECT_SCRIPT,DevHostService,devRsyncArgs,devRsyncShell,devSshArgv,looksInfra,outsideWorkRoot,parseDetect,remoteExecArgv,resolveRemoteCwd} from '../../apps/control/src/dev-hosts.ts';
-import {devHostsForRun,devHostsPromptLine,installDevHosts} from '../../apps/control/src/dev-hosts-tool.ts';
+import {devHostsForRun,devHostsPromptLine,installDevHosts,type DevHostsHook} from '../../apps/control/src/dev-hosts-tool.ts';
 import {registerDevHostRoutes} from '../../apps/control/src/dev-hosts-routes.ts';
 import {agentRoutePolicy} from '../../apps/control/src/agent-route-policy.ts';
 import {allowTool,visibleTools} from '../../apps/control/src/run-policy.ts';
@@ -161,6 +161,20 @@ describe('registry, pinning and key changes',()=>{
   expect(()=>service.require('devmac')).toThrow(/없습니다/);
   await service.remove(owner,'bigbox');expect(service.entry('bigbox')).toBeUndefined();
  });
+ it('only binds a sandbox explicitly granted by the owner and fails closed after revocation',async()=>{
+  const keys={bigbox:hostKey()},store=memoryStore(),fake=fakeSsh({keys});
+  const service=new DevHostService({store,privateDir:dir,home,env:{HOME:home},run:fake.run,config:source({[home+'/.ssh/config']:config}),agent});
+  await service.save(owner,'bigbox',{enabled:true,confirmFingerprint:keys.bigbox.fingerprint});
+  const target:{devHosts:DevHostsHook|undefined;extraGuide:()=>string}={devHosts:undefined,extraGuide:()=>''};installDevHosts(target,service);
+  const hook=target.devHosts!,id=randomUUID(),open=vi.spyOn(service.connections,'open').mockResolvedValue({state:'connected',openMs:10});
+  expect(hook.legacyHost?.('bigbox')).toBe(true);
+  await expect(hook.select(id,'bigbox')).rejects.toThrow(/소유자/);expect(open).not.toHaveBeenCalled();
+  await service.save(owner,'bigbox',{sandboxFull:true});await hook.select(id,'bigbox');expect(await hook.selected(id)).toBe('bigbox');
+  expect(hook.legacyHost?.('bigbox')).toBe(false);expect(()=>hook.sandbox(runOf('guest'),'bigbox')).toThrow(/소유자·관리자/);
+  const box=hook.sandbox({...runOf('manager'),sessionId:id},'bigbox');expect(box.full).toBe(true);
+  await service.save(owner,'bigbox',{sandboxFull:false});await expect(box.exec('true',undefined,2000)).rejects.toThrow(/소유자/);
+  await expect(hook.selected(id)).rejects.toThrow(/소유자/);await hook.select(id,'local');expect(await hook.selected(id)).toBeUndefined();
+ });
  it('refuses a host whose known_hosts key differs from what it presents now',async()=>{
   const known=hostKey(),now=hostKey();
   const fake=fakeSsh({keys:{bigbox:known}}),run=async(program:string,args:readonly string[])=>program===SSH_KEYSCAN?result(0,'192.0.2.20 ssh-ed25519 '+now.key+'\n'):fake.run(program,args);
@@ -173,8 +187,8 @@ describe('registry, pinning and key changes',()=>{
 
 describe('who may use development computers',()=>{
  it('guests and members get neither dev_hosts nor dev_sync; owner and manager do',()=>{
-  for(const role of ['guest','member'] as const)for(const tool of ['dev_hosts','dev_sync'])expect(allowTool(policies[role],role,tool,{guestChatOnly:false}).allow).toBe(false);
-  for(const role of ['owner','manager'] as const)for(const tool of ['dev_hosts','dev_sync'])expect(allowTool(policies[role],role,tool).allow).toBe(true);
+  for(const role of ['guest','member'] as const)for(const tool of ['dev_hosts','dev_sync','sandbox'])expect(allowTool(policies[role],role,tool,{guestChatOnly:false}).allow).toBe(false);
+  for(const role of ['owner','manager'] as const)for(const tool of ['dev_hosts','dev_sync','sandbox'])expect(allowTool(policies[role],role,tool).allow).toBe(true);
   expect(visibleTools(policies.member,'member',['dev_hosts','dev_sync','read_file'])).toEqual(['read_file']);
  });
  it('a member run cannot start a remote command even when the tool is reached',async()=>{
@@ -183,7 +197,7 @@ describe('who may use development computers',()=>{
   await expect(devHostsForRun(service,runOf('guest')).prepare('bigbox',{command:'true'})).rejects.toBeInstanceOf(AppError);
  });
  it('the routes are the real owner\'s: agents are refused by the route policy, other principals by the owner check',async()=>{
-  for(const [method,path] of [['GET','/api/dev-hosts'],['POST','/api/dev-hosts/:alias/probe'],['POST','/api/dev-hosts/:alias'],['DELETE','/api/dev-hosts/:alias']] as const)expect(agentRoutePolicy(method,path)).toBe('deny');
+  for(const [method,path] of [['GET','/api/dev-hosts'],['GET','/api/dev-hosts/connections'],['POST','/api/dev-hosts/:alias/probe'],['POST','/api/dev-hosts/:alias/connection'],['POST','/api/dev-hosts/:alias'],['DELETE','/api/dev-hosts/:alias']] as const)expect(agentRoutePolicy(method,path)).toBe('deny');
   const app=Fastify();app.setErrorHandler((error,_request,reply)=>reply.code(error instanceof AppError?error.status:500).send({code:error instanceof AppError?error.code:'error'}));
   const guest:Principal={id:'guest:x',kind:'channel',permissions:[],prefixes:[]};
   const service=new DevHostService({store:memoryStore(),privateDir:'/tmp/unused',home,env:{HOME:home},run:fakeSsh({keys:{}}).run,config:source({}),agent});

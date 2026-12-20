@@ -22,6 +22,13 @@ export function registerDevHostRoutes(app:FastifyInstance,{devHosts,auth}:{devHo
  const alias=(request:FastifyRequest)=>DevHostAliasInput.parse(z.object({alias:z.string()}).parse(request.params).alias);
  app.addHook('onRequest',async(request,reply)=>{if(request.url.split('?')[0]?.startsWith('/api/dev-hosts'))reply.header('cache-control','no-store');});
  app.get('/api/dev-hosts',async request=>devHosts.overview(await owner(request)));
+ app.get('/api/dev-hosts/connections',async request=>{await owner(request);return Object.fromEntries(devHosts.usable().map(([alias])=>[alias,devHosts.connections.status(alias)]));});
+ app.addHook('onClose',async()=>devHosts.connections.closeAll());
+ app.post('/api/dev-hosts/:alias/connection',{bodyLimit:1024},async request=>{
+  await owner(request,true);const host=alias(request),{action}=z.object({action:z.enum(['open','close'])}).strict().parse(request.body);
+  devHosts.require(host);if(action==='open')return devHosts.connections.open(host);
+  devHosts.connections.pause(host);return devHosts.connections.status(host);
+ });
  app.post('/api/dev-hosts/:alias/probe',{bodyLimit:1024},async request=>devHosts.probe(await owner(request,true),alias(request)));
  app.post('/api/dev-hosts/:alias',{bodyLimit:4096},async request=>devHosts.save(await owner(request,true),alias(request),request.body));
  app.delete('/api/dev-hosts/:alias',async request=>devHosts.remove(await owner(request,true),alias(request)));

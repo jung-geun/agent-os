@@ -41,6 +41,15 @@ const fileSource:SshConfigSource={
  read:async path=>{try{const file=await open(path,constants.O_RDONLY|constants.O_NONBLOCK);try{if(!(await file.stat()).isFile())return undefined;const buffer=Buffer.alloc(SSH_CONFIG_LIMITS.bytes+1),{bytesRead}=await file.read(buffer,0,buffer.length,0);return buffer.toString('utf8',0,bytesRead);}finally{await file.close();}}catch{return undefined;}},
  list:async directory=>{try{return await readdir(directory);}catch{return [];}},
 };
+/** Read-only comparison against concrete registered aliases. An incomplete scan proves nothing. No ssh, key scan, or process spawn. */
+export async function configuredHostAliases(home=homedir(),source:SshConfigSource=fileSource):Promise<ReadonlySet<string>|null>{
+ let complete=true;
+ try{
+  const listing=await parseSshConfig({read:async path=>{const text=await source.read(path);if(text===undefined)complete=false;return text;},
+   list:async path=>{const names=await source.list(path);if(!names.length)complete=false;return names;}},home);
+  return complete&&!listing.truncated&&!listing.warnings.length?new Set(listing.aliases.map(item=>item.alias)):null;
+ }catch{return null;}
+}
 const publicHost=(row:Record<string,unknown>)=>{const config=SshHostConfiguration.parse(row.configuration);return {id:String(row.id),alias:config.alias,label:config.label,user:config.user,host:config.host,port:config.port,source:config.source,hostKey:{type:config.hostKey.type,fingerprint:config.hostKey.fingerprint},auth:config.auth??'host-user',revision:Number(row.revision),createdAt:row.created_at};};
 
 /**

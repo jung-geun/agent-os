@@ -61,6 +61,31 @@ describe('전체 권한 (full) in the agent',()=>{
  const confirmStates=async(sessionId:string,withSubs=false)=>(await eventsOf(sessionId,'safety.taint_confirm',withSubs)).map(event=>event.payload.state+':'+String(event.payload.by??event.payload.mode??'-'));
  const resultOf=async(sessionId:string,name:string,withSubs=false)=>(await eventsOf(sessionId,'tool.result',withSubs)).find(event=>event.payload.name===name)?.payload;
 
+ it('sandbox location is privileged, inherited, and full only for its remote tools',async()=>{
+  const a=await makeAgent({taintConfirmMs:500}),bindings=new Map<string,string>(),calls:string[]=[];
+  a.devHosts={check:()=>{},status:()=>'connected',selected:async id=>bindings.get(id),select:async(id,alias)=>{if(alias==='local')bindings.delete(id);else bindings.set(id,alias);},
+   forRun:()=>({available:false,prepare:async()=>{throw Error('not the sandbox');},judge:()=>undefined,tools:()=>[],settle:async()=>null}),
+   sandbox:(run,alias)=>({alias,root:'/fake/work',guide:'작업 위치: sandbox '+alias,full:true,bytes:async()=>null,file:async()=>'',exec:async cmd=>{calls.push(run.sessionId+':'+cmd);return {output:'remote',code:0,truncated:false};}})};
+  const session=await a.createSession({title:'sandbox'}),submit=async(message:string,member=false)=>a.completion((await a.submit(session.id,{message,idempotencyKey:randomUUID()},member?MEMBER:undefined)).runId,AbortSignal.timeout(20000));
+  expect((await submit('/sandbox fake-build',true)).state).toBe('failed');expect(bindings.size).toBe(0);
+  expect((await submit('/sandbox fake-build')).finalText).toContain('fake-build');
+  await a.setSessionPermissionMode(session.id,{mode:'manual'});
+  script=request=>{const r=toolResults(request);if(isChild(request))return r.length?{text:'done'}:{tools:[{name:'exec',args:{command:'whoami'}}]};
+   if(!r.length)return {tools:[{name:'spawn_agent',args:{role:'task',task:'identify worker'}}]};
+   if(r.length===1)return {tools:[{name:'wait_agent',args:{runId:/agent ([0-9a-f-]{36})/.exec(r[0]!.text)?.[1],timeoutMs:10000}}]};return {text:'done'};};
+  expect((await submit('use worker')).state).toBe('succeeded');expect(bindings.size).toBe(2);expect(calls.length).toBe(1);
+  expect((await eventsOf(session.id,'run.question',true)).filter(e=>e.payload.state==='asked')).toEqual([]);
+  expect((await resultOf(session.id,'exec',true))?.permissionMode).toBe('full');expect((await a.permissionMode(session.id)).mode).toBe('manual');
+  expect(model.requests.some(r=>systemPromptOf(r).includes('작업 위치: sandbox fake-build'))).toBe(true);
+  expect((await submit('/sandbox local')).finalText).toContain('local');expect(bindings.has(session.id)).toBe(false);
+  // Older definitions name an approved sandbox with `host` from a local parent.
+  await a.setSessionPermissionMode(session.id,{mode:'auto'});
+  script=request=>{const r=toolResults(request);if(isChild(request))return r.length?{text:'done'}:{tools:[{name:'exec',args:{command:'legacy-host'}}]};
+   if(!r.some(t=>t.text.includes('agent ')))return {tools:[{name:'spawn_agent',args:{role:'task',host:'fake-build',task:'legacy worker'}}]};
+   return {text:'done'};};
+  const local=await a.createSession({});const done=await a.completion((await a.submit(local.id,{message:'spawn the worker',idempotencyKey:randomUUID()})).runId,AbortSignal.timeout(20000));
+  expect(done.state).toBe('succeeded');expect([...bindings.values()]).toEqual(['fake-build','fake-build']);
+ },40000);
  it('after untrusted content a write outside the work folder and a command run without a card (auto asks); the journal says full',async()=>{
   const a=await makeAgent({taintConfirmMs:3_000});
   const outside=join(directory,'out.txt');

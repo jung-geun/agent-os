@@ -20,6 +20,7 @@ import {DevHostsSettings,devHostsQuery} from './dev-hosts.tsx';
 import {LoginSecuritySettings} from './login-security.tsx';
 import {ApiTokensSettings} from './api-tokens.tsx';
 import {McpAgentSettings} from './mcp-agent-settings.tsx';
+import {HousekeepingSettings} from './housekeeping-settings.tsx';
 import {HooksSettings} from './webhooks-settings.tsx';
 import {MessengerSettings} from './messenger-settings.tsx';
 import {PluginsPanel,pluginStateLabels} from './plugins-panel.tsx';
@@ -29,6 +30,7 @@ import {ToolPermissionsSettings} from './tool-permissions-settings.tsx';
 import {LifecycleHooksSettings} from './hooks-settings.tsx';
 import {AgentDefinitionsSettings} from './agent-definitions-settings.tsx';
 import {AgentGlobalSettings,AgentUpgradeSettings} from './agent-global-settings.tsx';
+import {ModelTierSettings} from './model-tier-settings.tsx';
 import {NativeStatus} from '@agent-os/contracts/native-agent';
 
 export const controlPanelGroups=['모델','실행','저장소·지식','계정·접근','표시'] as const;
@@ -62,6 +64,7 @@ const useAgent:LiveStatus=()=>status<NativeStatus>(useQuery({queryKey:['native-a
 /** The single control-panel registry: a new setting is one entry here. Order is display order within each group. */
 export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'model-connections',title:'AI 프로바이더',icon:'provider',group:'모델',summary:'AI 프로바이더 앱에서 구독 로그인·API 키 연결, 계정과 남은 한도 확인',path:'/model-connections'},
+ {id:'model-tiers',title:'모델 등급',icon:'gauge',group:'모델',summary:'등급(light·standard·heavy·frontier) × 프로바이더 표로 자동 선택 모델 고르기 · 시작 effort · 점진 상향 사다리 · 난이도·중요도별 시작 등급 · 지금 선택되는 모델과 제외된 모델',path:'/agent-settings/model-tiers',component:ModelTierSettings},
  {id:'agent',title:'에이전트',icon:'agents',group:'실행',summary:'켜기·기본 모델·추론 강도·모델 전환 순서·작업 폴더 제한 · 빠른 모드·자동 압축 · 권한 모드·대기열 기본값·하위 에이전트 모델 · 음성 · 실행 환경 상태',path:'/agent-settings/agent',component:AgentGlobalSettings,useStatus:useAgent},
  {id:'dev-hosts',title:'개발 컴퓨터',icon:'terminal',group:'실행',summary:'로컬 Mac mini·SSH 서버를 에이전트 개발 환경으로 · ~/.ssh/config 후보 · 연결 시험·호스트 키 고정·켜기 · OS·코어·메모리·도구·부하 · 작업 루트(~/agentos-work)',path:'/agent-settings/dev-hosts',component:DevHostsSettings,useStatus:useDevHosts},
  {id:'execution',title:'서브 실행 한도',icon:'gauge',group:'실행',summary:'동시 실행 · sandbox · CPU · 메모리 · 위임 한도',path:'/agent-settings/execution',component:AgentExecutionSettings,useStatus:useLimits},
@@ -70,6 +73,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'upgrades',title:'AgentOS 업그레이드',icon:'refresh',group:'실행',summary:'에이전트가 제안한 업그레이드 승인·기록·되돌리기 · 안정 버전 릴리스 자동 적용',path:'/agent-settings/upgrades',component:AgentUpgradeSettings},
  {id:'plugins',title:'플러그인',icon:'wrench',group:'실행',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
  {id:'tool-permissions',title:'도구 허용 규칙',icon:'wrench',group:'실행',summary:'확인 카드의 항상 허용·거절 규칙 · 범위·사용 횟수 · 검색·편집·삭제 · 신뢰 사이트',path:'/agent-settings/tool-permissions',component:ToolPermissionsSettings},
+ {id:'housekeeping',title:'정리',icon:'refresh',group:'실행',summary:'미사용 자동화·스킬·도구 점검, 일괄 정리와 30일 보관함',path:'/agent-settings/housekeeping',component:HousekeepingSettings},
  {id:'hooks',title:'실행 훅',icon:'wrench',group:'실행',summary:'도구 전후·메시지·종료 때 실행하는 명령(Claude Code hooks 형식) · 프로젝트 훅 승인 · 끄기 · 최근 실행 (사건·크론 자동화는 자동화 앱)',path:'/agent-settings/hooks',component:LifecycleHooksSettings},
  {id:'subagents',title:'서브 에이전트 정의',icon:'wrench',group:'실행',summary:'서브 에이전트 정의(Claude Code agents 형식) · 지시문·도구 제한·모델 · 프로젝트 정의 승인 (실행 중인 서브 에이전트는 서브 에이전트 앱)',path:'/agent-settings/subagents',component:AgentDefinitionsSettings},
  {id:'tools-skills',title:'도구·스킬·MCP 서버',icon:'tools-skills',group:'실행',summary:'도구·스킬 앱에서 MCP 서버 연결·테스트, 스킬 작성·가져오기, 에이전트 도구 켜기·끄기',path:'/tools',useStatus:useMcpServersStatus},

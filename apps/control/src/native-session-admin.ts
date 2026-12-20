@@ -17,6 +17,7 @@ import {findSessionFiles,importLimits,insideRoots,readSessionFile,type ImportCan
  */
 export interface SessionAdminHost {
  db:Database;
+ stopDetached?(id:string):Promise<number>;
  attachments:{root:string;forRun(runId:string):Promise<NativeAttachment[]>;remove(items:readonly NativeAttachment[]):Promise<void>;bindRun?(runId:string,items:readonly NativeAttachment[]):Promise<void>};
  sessionFile(sessionId:string):string;
  saveTranscript(sessionId:string,messages:AgentMessage[]):Promise<void>;
@@ -54,6 +55,7 @@ export class NativeSessionAdmin {
   // Archiving also unpins: the archive is a place to put conversations away.
   if(value)await this.sql`UPDATE native_sessions SET archived_at=${now()},pinned_at=NULL WHERE id=${id}`;
   else await this.sql`UPDATE native_sessions SET archived_at=NULL WHERE id=${id}`;
+  if(value)await this.host.stopDetached?.(id);
   await this.host.audit('native_agent.session_archive',{sessionId:id,archived:value});
   return {id,archived:value};
  }
@@ -68,10 +70,11 @@ export class NativeSessionAdmin {
   await this.main(id);
   const done=await this.host.held(id,undefined,async()=>{
    const ids=await this.tree(id);
-   const open=await this.sql`SELECT 1 AS x FROM native_runs WHERE session_id IN ${this.sql(ids)} AND state IN ('queued','running') LIMIT 1`;
-   if(open.length)throw new AppError('native_run_active','진행 중이거나 대기 중인 작업이 있어 삭제할 수 없습니다. 끝난 뒤(또는 취소한 뒤) 다시 시도하세요.',409);
    const [project]=await this.sql`SELECT name FROM projects WHERE session_id IN ${this.sql(ids)} LIMIT 1`;
    if(project)throw new AppError('conflict','프로젝트 "'+String(project.name)+'"의 대화라서 삭제할 수 없습니다. 프로젝트를 먼저 정리하세요.',409);
+   await this.host.stopDetached?.(id);
+   const open=await this.sql`SELECT 1 AS x FROM native_runs WHERE session_id IN ${this.sql(ids)} AND state IN ('queued','running') LIMIT 1`;
+   if(open.length)throw new AppError('native_run_active','진행 중이거나 대기 중인 작업이 있어 삭제할 수 없습니다. 끝난 뒤(또는 취소한 뒤) 다시 시도하세요.',409);
    const runRows=await this.sql`SELECT id FROM native_runs WHERE session_id IN ${this.sql(ids)}`,runIds=runRows.map(row=>String(row.id));
    // Attachments a surviving run (a fork) still lists stay on disk.
    const attached:NativeAttachment[]=[];

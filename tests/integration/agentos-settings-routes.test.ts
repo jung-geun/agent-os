@@ -61,6 +61,23 @@ describe('설정 → AgentOS 설정 routes',()=>{
   expect((await settings.history())[1]).toMatchObject({key:'turns.turns',reason:'웹 콘솔 소유자가 설정 화면에서 변경'});
   expect((await view()).groups.flatMap(group=>group.items).find(item=>item.key==='turns.turns')?.value).toBe(150);
  });
+ it('sends the read-only detail of agent.modelTiers (the 모델 등급 table) only on that row, and saves its start efforts',async()=>{
+  const items=(await view()).groups.flatMap(group=>group.items);
+  expect(items.filter(item=>item.detail!==undefined).map(item=>item.key)).toEqual(['agent.modelTiers']);
+  const tiers=items.find(item=>item.key==='agent.modelTiers')!;
+  expect(tiers).toMatchObject({value:'auto',canChange:true,detail:{version:1,tiers:['light','standard','heavy','frontier'],escalation:{mode:'progressive',attempts:6,learn:true},startEffort:{light:'low',heavy:'medium'},
+   roles:{main:{connectionId,model:nativeSpec.id},background:{mode:'light'}}}});
+  // The fixture's connection names no provider of the slots: no columns, and nothing of it leaks besides ids and labels.
+  expect((tiers.detail as {providers:unknown[]}).providers).toEqual([]);
+  expect(items.find(item=>item.key==='agent.modelTierEfforts')).toMatchObject({value:'auto',group:'에이전트'});
+  const saved=await put('agent.modelTierEfforts',{value:{light:'medium'}});
+  expect(saved.json()).toMatchObject({old:'auto',new:{light:'medium',standard:'medium',heavy:'medium',frontier:'medium'},changed:true});
+  expect(((await view()).groups.flatMap(group=>group.items).find(item=>item.key==='agent.modelTiers')!.detail as {startEffort:unknown}).startEffort).toMatchObject({light:'medium'});
+  expect((await put('agent.modelTierEfforts',{value:{light:'xhigh'}})).statusCode).toBe(422);
+  expect((await put('agent.modelTierEfforts',{value:'auto'})).json()).toMatchObject({new:'auto'});
+  // The local CLI's catalogue (entries without detail) is as before.
+  expect((await settings.entries()).items.some(item=>'detail' in item)).toBe(false);
+ });
  it('refuses values out of range or of the wrong type, unknown keys and secrets',async()=>{
   for(const value of [9,281,'abc',1.5,null]){const refused=await put('turns.turns',{value});expect(refused.statusCode,String(value)).toBe(422);}
   expect(agent.turnLimit().turns).toBe(100);

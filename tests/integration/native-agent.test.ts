@@ -485,7 +485,8 @@ describe('native Pi agent service',()=>{
   expect(results).toEqual(expect.arrayContaining([expect.objectContaining({name:'exec'}),expect.objectContaining({name:'ask_user',isError:false,summary:expect.stringContaining('답변: 네')})]));
  });
 
- it('ends a child when the run that started it ends, and caps children per run',async()=>{
+ it('with detachment off, ends a child with its parent and caps children per run',async()=>{
+  await f.store.set('native-detached-children.json','off');
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   const model=scriptedModel((request)=>{
    if(systemPromptOf(request).includes('task agent started by AgentOS Agent'))return {hold:gate,text:'late'};

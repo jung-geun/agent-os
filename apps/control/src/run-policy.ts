@@ -61,9 +61,9 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  read_file:'read',list_dir:'read',read_pdf:'read',read_document:'read',web_search:'read',web_fetch:'read',
  memory_search:'read',session_search:'read',vault_read:'read',skill_read:'read',chat_history:'read',activity:'read',
  todo_write:'read',ask_user:'read',ask_wait:'read',exit_plan_mode:'read',context_compact:'read',jobs:'read',tool_search:'read',enable_tools:'read',mcp_tool_search:'read',screen_overlay:'read',
- list_agents:'read',wait_agent:'read',pane:'write',automation_list:'read',agentos_status:'read',dev_hosts:'read',
+ list_agents:'read',wait_agent:'read',pane:'write',housekeeping:'read',automation_list:'read',agentos_status:'read',dev_hosts:'read',
  memory_remember:'write-own',rename_conversation:'write-own',project:'write-own',project_report:'write-own',project_todo:'write-own',
- write_file:'write',edit_file:'write',spawn_agent:'write',resume_agent:'write',cancel_agent:'write',worktree:'write',dev_sync:'write',
+ write_file:'write',edit_file:'write',spawn_agent:'write',resume_agent:'write',cancel_agent:'write',worktree:'write',sandbox:'write',dev_sync:'write',
  exec:'exec',terminal:'exec',
  browser:'network',mcp_resources:'network',
  agentos_settings:'admin',agentos_upgrade:'admin',remote_agent:'admin',remote_vm:'admin',automation_save:'admin',
@@ -72,7 +72,7 @@ export const builtinToolRisk:Readonly<Record<string,PluginRisk>>={
  sessions_list:'read',sessions_history:'read',sessions_send:'admin',message:'network',tts:'network',image_generate:'network',
 };
 /** The owner's own data or channels (other conversations, the console theme, secrets, messages out) and the owner's other computers (dev_hosts, dev_sync; exec host is refused in guardCall): owner and managers only. */
-const ownerTools=new Set(['sessions_list','sessions_history','sessions_send','theme','secrets','message','dev_hosts','dev_sync']);
+const ownerTools=new Set(['housekeeping','sessions_list','sessions_history','sessions_send','theme','secrets','message','dev_hosts','dev_sync','sandbox']);
 /** Paid provider calls: not for members and guests. */
 const paidTools=new Set(['tts','image_generate']);
 const subAgentTools=new Set(['spawn_agent','resume_agent','cancel_agent','wait_agent','list_agents','worktree','pane']);

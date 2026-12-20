@@ -66,6 +66,7 @@ describe('turn checkpoints of a main run',()=>{
 
  it('asks at the token budget even while a child still works (instead of failing), and tells the next run which children stopped',async()=>{
   const never=new Promise<void>(()=>{});
+  await f.store.set('native-detached-children.json','off'); // Legacy checkpoint stops children with the parent.
   let spawned='';
   const model=scriptedModel((request,call)=>{
    if(!systemPromptOf(request).startsWith('You are AgentOS Agent'))return {hold:never};

@@ -32,3 +32,6 @@
 [data-color-scheme="dark"] .chat-diff-line[data-kind="hunk"]{background:#1b2738;color:#9cc0ec}
 [data-color-scheme="dark"] .chat-changes-tabs [role="tab"],[data-color-scheme="dark"] .chat-changes-files{background:transparent;border-color:#30363d;color:#d6dde6}
 [data-color-scheme="dark"] .chat-changes-files button[aria-current="true"]{background:#1b2738}
+.chat-file-folder>summary,.chat-repo-block>summary{cursor:pointer;overflow-wrap:anywhere;font-size:13px;font-weight:600;padding:5px 0}
+.chat-file-folder{min-width:0}.chat-file-letter{display:inline-block;min-width:2.2ch;margin-right:5px;font:600 11px ui-monospace,monospace;color:var(--text-muted,currentColor)}
+.chat-session-changes code,.chat-session-changes li{overflow-wrap:anywhere}

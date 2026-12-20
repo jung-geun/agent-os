@@ -56,7 +56,7 @@ export interface HookOutcome {
 }
 interface Store {trusted:Record<string,string>;disabled:string[];off:boolean}
 /** Who and where an event happens; `mode` is read only when a hook is about to run (no cost for a run without hooks). */
-export interface HookContext {sessionId:string;transcriptPath:string;cwd:string;projectHooks:boolean;permissionMode?:string;mode?:()=>Promise<string>}
+export interface HookContext {sandbox?:boolean;sessionId:string;transcriptPath:string;cwd:string;projectHooks:boolean;permissionMode?:string;mode?:()=>Promise<string>}
 
 const sha256=(text:string)=>createHash('sha256').update(text).digest('hex');
 const clip=(text:string,max:number)=>text.length>max?text.slice(0,max-1)+'…':text;
@@ -215,6 +215,8 @@ export function foldHookResults(event:HookEvent,results:readonly HookExecution[]
 
 /** The hooks of this AgentOS: where they are read from, which may run, and what they did lately. */
 export class LifecycleHooks {
+ /** Optional metadata-only observer; hook execution never waits for housekeeping disk I/O. */
+ usageObserver?: (id:string,at:string,failed:boolean)=>void;
  readonly globalPath:string;
  private readonly storePath:string;
  private readonly recentRuns:HookRunRecord[]=[];
@@ -368,6 +370,8 @@ export class LifecycleHooks {
  async run(event:HookEvent,context:HookContext,extra:Record<string,unknown>,options:{match?:readonly string[]|null;tool?:string;signal?:AbortSignal}={}):Promise<HookOutcome>{
   const handlers=await this.select(event,context,options.match??null).catch(error=>{this.options.onError?.(error);return [] as HookHandler[];});
   if(!handlers.length)return foldHookResults(event,[]);
+  // A local hook may interpret a remote path as local. Do not invoke it, and do not silently skip a required PreToolUse check.
+  if(context.sandbox){const reason='로컬 수명주기 훅은 원격 샌드박스 도구에 적용할 수 없습니다.';return {...foldHookResults(event,[]),ran:handlers.length,block:reason,decision:'deny',stop:reason,line:reason};}
   const mode=context.permissionMode??(context.mode?await context.mode().catch(()=>''):'');
   const input=JSON.stringify({session_id:context.sessionId,transcript_path:context.transcriptPath,cwd:context.cwd,...mode?{permission_mode:ccPermissionMode(mode),agentos_permission_mode:mode}:{},hook_event_name:event,...extra});
   const results=await Promise.all(handlers.map(handler=>runHookCommand(handler,input,context.cwd,options.signal)));
@@ -380,6 +384,7 @@ export class LifecycleHooks {
   const outcome=result.timedOut?'timeout':result.exitCode===null?'error':result.exitCode===2?'block':result.exitCode!==0?'warning':one.decision??(one.block?'block':one.stop?'stop':'ok');
   const message=clip(oneLine(result.timedOut?'시간 초과':result.error??(result.exitCode===0?one.block||one.reason||one.context||one.stop||one.messages[0]||'':result.stderr)),hookLimits.messagePreview);
   this.recentRuns.push({at:new Date().toISOString(),event,source:result.handler.source,file:result.handler.file,hookId:result.handler.id,command:clip(result.handler.command,hookLimits.commandPreview),matcher:result.handler.matcher,...tool?{tool}:{},sessionId:context.sessionId,exitCode:result.exitCode,timedOut:result.timedOut,durationMs:result.durationMs,outcome,message});
+  this.usageObserver?.(result.handler.id,this.recentRuns.at(-1)!.at,result.timedOut||result.exitCode===null||(result.exitCode!==0&&result.exitCode!==2));
   if(this.recentRuns.length>hookLimits.recent)this.recentRuns.splice(0,this.recentRuns.length-hookLimits.recent);
  }
  /** Fire-and-forget events (Notification, SessionEnd): nothing they say steers the agent. */
@@ -392,7 +397,7 @@ export class LifecycleHooks {
   await this.run('SessionEnd',rest,{reason},{match:[reason]});
  }
  /** The hooks of one run (native-agent.ts runAgent). */
- forRun(init:{sessionId:string;transcriptPath:string;cwd:string;projectHooks:()=>boolean;subagent:boolean;permissionMode:()=>Promise<string>;signal?:AbortSignal}){return new HookRun(this,init);}
+ forRun(init:{sandbox?:boolean;sessionId:string;transcriptPath:string;cwd:string;projectHooks:()=>boolean;subagent:boolean;permissionMode:()=>Promise<string>;signal?:AbortSignal}){return new HookRun(this,init);}
  /** `/hooks`: read only, the same as the settings screen. */
  async commandText(cwd:string):Promise<string>{
   const view=await this.listing(cwd),lines:string[]=['**수명주기 훅**'+(view.off?' — 지금 모두 꺼져 있습니다':'')];
@@ -416,9 +421,9 @@ export class HookRun {
  private stopActive=false;
  private continues=0;
  private started=false;
- constructor(private readonly hooks:LifecycleHooks,private readonly init:{sessionId:string;transcriptPath:string;cwd:string;projectHooks:()=>boolean;subagent:boolean;permissionMode:()=>Promise<string>;signal?:AbortSignal}){}
+ constructor(private readonly hooks:LifecycleHooks,private readonly init:{sandbox?:boolean;sessionId:string;transcriptPath:string;cwd:string;projectHooks:()=>boolean;subagent:boolean;permissionMode:()=>Promise<string>;signal?:AbortSignal}){}
  private async context():Promise<HookContext>{
-  return {sessionId:this.init.sessionId,transcriptPath:this.init.transcriptPath,cwd:this.init.cwd,projectHooks:this.init.projectHooks(),mode:this.init.permissionMode};
+  return {sandbox:this.init.sandbox,sessionId:this.init.sessionId,transcriptPath:this.init.transcriptPath,cwd:this.init.cwd,projectHooks:this.init.projectHooks(),mode:this.init.permissionMode};
  }
  private options(tool?:string,match?:readonly string[]|null){return {...match!==undefined?{match}:{},...tool?{tool}:{},...this.init.signal?{signal:this.init.signal}:{}};}
  private note(id:string,line:string){if(!line)return;const before=this.lines.get(id);this.lines.set(id,before?before+' · '+line:line);}

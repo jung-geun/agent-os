@@ -491,8 +491,7 @@ export class ChatCore {
   // `everyThread`: also the conversations under this ref (the threads of a Slack channel).
   const runs=[...this.#byRef].filter(([ref])=>ref===target.ref||everyThread&&ref.startsWith(target.ref+':')).flatMap(([,ids])=>[...ids]);
   if(!this.agent.cancel)return '이 채널에서는 작업을 멈출 수 없습니다. 웹 콘솔에서 멈추세요.';
-  if(!runs.length)return '멈출 작업이 없습니다.';
-  let stopped=0;
+  let stopped=await this.agent.stopChannelWorkers?.(target.ref,everyThread)??0;
   for(const runId of runs){try{await this.agent.cancel(runId);stopped++;}catch{/* already finished */}}
   return stopped?'⏹ 진행 중인 작업 '+stopped+'개를 멈췄습니다.':'멈출 작업이 없습니다.';
  }

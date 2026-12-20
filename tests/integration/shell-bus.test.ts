@@ -42,6 +42,8 @@ test('all production registrars are classified, including dynamic and inline rou
    const module=await import(new URL(declaration[2]!,mainUrl).href);
    for(const name of names){const register=module[name] as (...args:any[])=>unknown;assert.equal(typeof register,'function',name);await(name==='registerArtifactRoutes'?register(app,unused,unused):register(app,services));registrarCount++;}
   }
+  assert.ok(found.has('GET /api/dev-hosts/connections'));
+  assert.ok(found.has('POST /api/dev-hosts/:alias/connection'),'development sandbox connections must use the registered owner route');
   assert.ok(registrarCount>0,'The production registration import scan must not silently become empty');
   // Registrars that main.ts calls through an installer (startAutomations, installMcpServers) rather than importing them directly.
   for(const [path,name] of [['../../apps/control/src/automation-routes.ts','registerAutomationRoutes'],['../../apps/control/src/mcp-servers.ts','registerMcpServerRoutes'],['../../apps/control/src/mcp-connectors.ts','registerMcpConnectorRoutes'],['../../apps/control/src/native-tools-openclaw/policy.ts','registerToolProfileRoutes'],['../../apps/control/src/automation-hooks.ts','registerWebhookInbox'],['../../apps/control/src/cli-agents.ts','registerCliAgentRoutes'],['../../apps/control/src/agent-tools.ts','registerAgentToolRoutes']] as const){
@@ -75,13 +77,14 @@ test('agent credential denies account/external-control scope, intercepts purge, 
   let purgeExecuted=0,accountExecuted=0;
   app.get('/api/owner/*',async()=>{accountExecuted++;return {};});app.get('/api/standalone-control',async()=>{accountExecuted++;return {};});app.post('/internal/external/control',async()=>{accountExecuted++;return {};});
   app.post('/api/system/memory',async()=>{purgeExecuted++;return {};});
+  app.post('/api/housekeeping/apply',async()=>{accountExecuted++;return {};});
   app.post('/api/vm/base-setup',async()=>{accountExecuted++;return {};});
   app.get('/api/shell/screen',async request=>({nativeBearer:request.headers.authorization==='Bearer fixture-device-proof'}));
   app.get('/api/system/metrics',async request=>({principal:await auth.ownerPrincipal(new Headers(request.headers as Record<string,string>)),actor:currentAgentAuthority()?.actor}));
   app.post('/api/knowledge/reindex',async request=>({principal:await auth.requireOwnerMutation(new Headers(request.headers as Record<string,string>))}));
   const actor={kind:'main' as const,id:randomUUID()},credential=await principals.mint({actor,purpose:'tools'}),headers={authorization:'Bearer '+credential.token};
   const [stored]=await f.db.sql`SELECT token_hash FROM agent_principals`;assert.notEqual(stored!.token_hash,credential.token);assert.match(stored!.token_hash,/^[0-9a-f]{64}$/);
-  for(const [method,url]of [['GET','/api/owner/profile'],['GET','/api/standalone-control'],['POST','/internal/external/control'],['POST','/api/vm/base-setup']]as const){const response=await app.inject({method,url,headers});assert.equal(response.statusCode,403);assert.equal(response.json().error.code,'agent_forbidden_account_scope');}assert.equal(accountExecuted,0);
+  for(const [method,url]of [['POST','/api/housekeeping/apply'],['GET','/api/owner/profile'],['GET','/api/standalone-control'],['POST','/internal/external/control'],['POST','/api/vm/base-setup']]as const){const response=await app.inject({method,url,headers});assert.equal(response.statusCode,403);assert.equal(response.json().error.code,'agent_forbidden_account_scope');}assert.equal(accountExecuted,0);
   const blocked=await app.inject({method:'POST',url:'/api/system/memory',headers,payload:{action:'purge',confirmation:'PURGE_MAC_HOST'}});assert.equal(blocked.statusCode,202);assert.equal(blocked.json().error.code,'agent_requires_owner_approval');assert.equal(purgeExecuted,0);
   const allowed=await app.inject({url:'/api/system/metrics',headers});assert.equal(allowed.statusCode,200);assert.deepEqual(allowed.json().actor,actor);
   assert.equal((await app.inject({method:'POST',url:'/api/knowledge/reindex',headers,payload:{}})).statusCode,200);

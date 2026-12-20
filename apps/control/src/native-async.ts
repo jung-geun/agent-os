@@ -15,8 +15,8 @@ import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
  *   ended gets it as its next message. `ask_wait` blocks on open questions when the agent cannot go on without.
  *   Kept in memory per conversation (AsyncQuestions); NativeAgentService.start restores the open ones from the journal after a restart.
  * - Background tool calls (`background:true` on the tools in `backgroundTools`): the call returns a job id at once and its result is
- *   put into the run between its steps when done; `jobs` lists, waits for and cancels them (BackgroundJobs, one per run). Jobs still
- *   running when the run ends are cancelled: nobody would read their result, and a command would outlive the run that owns it.
+ *   put into the run between its steps when done; `jobs` lists, waits for and cancels them (BackgroundJobs, one per run). Eligible calls
+ *   transfer to the conversation on normal completion; the rest stop with the run.
  * - A user message while the run works (Attention, human in the loop like Codex, Claude Code and pi): Pi reads a steered message only
  *   at the next turn boundary, after every tool call of the turn has returned. So calls that only wait (jobs wait, ask_wait,
  *   wait_agent) return at once, and a foreground command still running `handoffGraceMs` after the message (the tools in
@@ -70,7 +70,7 @@ export function handedOffText(job:Pick<BackgroundJob,'id'|'label'|'startedAt'>):
  * agent's own state (todo_write, ask_user, spawn_agent, which is already in the background), settings, upgrades, worktrees and MCP
  * tools (unknown side effects).
  */
-export const backgroundTools:ReadonlySet<string>=new Set(['exec','dev_sync','web_search','web_fetch','browser','session_search','memory_search','read_pdf','read_document']);
+export const backgroundTools:ReadonlySet<string>=new Set(['wait_agent','exec','dev_sync','web_search','web_fetch','browser','session_search','memory_search','read_pdf','read_document']);
 
 const shortId=(prefix:string)=>prefix+randomBytes(3).toString('hex');
 const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;
@@ -283,14 +283,14 @@ export function waitingLine(asks:readonly AsyncAsk[]):string{
  return '⏳ 답을 기다리는 질문 '+asks.length+'개 — 웹 질문함이나 위 카드에서 답하세요';
 }
 
-export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one); withdraw:true closes those no longer needed. Returns at the first answer, when the user sends a message, or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Use it only when nothing else can be done without the answer; answers also arrive by themselves between steps.';
+export const askWaitDescription='Wait for answers to your ask_user questions (id or ids; default every open one); withdraw:true closes those no longer needed. Returns at the first answer, when the user sends a message, or after timeoutMs (default '+asyncLimits.waitMs+') with "no answer yet". Answers arrive by themselves; keep working unless the answer is required for your next step.';
 export const AskWaitInput=z.object({id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.openQuestions).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional(),withdraw:z.boolean().optional()}).strict();
 
 // ---- background jobs ----
 
 export type JobState='running'|'succeeded'|'failed'|'cancelled';
 export interface BackgroundJob {
- id:string;tool:string;toolCallId:string;label:string;state:JobState;startedAt:number;finishedAt?:number;
+ detached?:boolean;waits?:number;id:string;tool:string;toolCallId:string;label:string;state:JobState;startedAt:number;finishedAt?:number;
  /** The whole result text, once finished. */text?:string;
  /** Whether the agent has its result (injected, or returned by jobs wait). */delivered:boolean;
  /** A foreground call that moved here when a user message arrived (handoffTools), not one started with background:true. */handedOff?:boolean;
@@ -298,6 +298,9 @@ export interface BackgroundJob {
 }
 export interface JobsHost {
  /** Puts a finished job's result into the run between its steps; false when the run takes no more (it is ending). */
+ peers?():BackgroundJob[];
+ readPeer?(job:BackgroundJob):void;
+ cancelPeer?(job:BackgroundJob):boolean;
  deliver(job:BackgroundJob,text:string):boolean;
  /** Journals the job's state (`run.job`). */
  changed(job:BackgroundJob):void;
@@ -307,7 +310,7 @@ export interface JobsHost {
  attention?:Attention;
 }
 const JobsInput=z.object({action:z.enum(['list','wait','cancel']),id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.jobsPerRun).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional(),any:z.boolean().optional()}).strict();
-export const jobsDescription='Background jobs (calls made with background:true): action list; wait (id or ids, any:true for the first, timeoutMs, default '+asyncLimits.waitMs+'; a user message ends it) returns finished results; cancel. Results also arrive by themselves between steps; jobs still running when the run ends are cancelled.';
+export const jobsDescription='Background jobs (calls made with background:true): action list; wait (id or ids, any:true for the first, timeoutMs, default '+asyncLimits.waitMs+'; a user message ends it) returns finished results; cancel. Results also arrive by themselves between steps; keep working instead of waiting.';
 
 /** What a job is about, for lists and the injected result: the tool and its query, url, command or action. */
 export function jobLabel(tool:string,args:unknown):string{
@@ -408,17 +411,18 @@ export class BackgroundJobs {
   const text=job.text??'',cut=text.length>asyncLimits.jobResultChars;
   return '[AgentOS] 백그라운드 작업 '+job.id+'('+job.label+') '+(job.state==='succeeded'?'완료':'실패')+' ('+seconds((job.finishedAt??Date.now())-job.startedAt)+'):\n'+(cut?text.slice(0,asyncLimits.jobResultChars)+'\n… (결과 '+text.length+'자 중 앞부분입니다. 전체는 jobs action "wait" id "'+job.id+'"로 받으세요.)':text);
  }
+ #visible(){return [...this.list(),...this.host.peers?.()??[]].filter((job,i,all)=>all.indexOf(job)===i);}
  #line(job:BackgroundJob){return job.id+'  '+job.state+'  '+job.label+'  ('+seconds((job.finishedAt??Date.now())-job.startedAt)+(job.state==='running'?' so far':'')+')';}
  #pick(input:{id?:string|undefined;ids?:string[]|undefined},fallback:()=>BackgroundJob[]):BackgroundJob[]{
   const ids=input.ids??(input.id?[input.id]:undefined);
   if(!ids)return fallback();
-  return ids.map(id=>{const job=this.#jobs.get(id);if(!job)throw new Error('No background job '+id+' in this run. jobs action "list" shows them.');return job;});
+  return ids.map(id=>{const job=this.#jobs.get(id)??this.host.peers?.().find(peer=>peer.id===id);if(!job)throw new Error('No background job '+id+' in this run. jobs action "list" shows them.');return job;});
  }
  async wait(input:{id?:string|undefined;ids?:string[]|undefined;timeoutMs?:number|undefined;any?:boolean|undefined},signal?:AbortSignal):Promise<string>{
-  const jobs=this.#pick(input,()=>this.running());
+  const jobs=this.#pick(input,()=>this.#visible().filter(job=>job.state==='running'));
   if(!jobs.length)return 'No background jobs are running.';
   const open=jobs.filter(job=>job.state==='running');
-  for(const job of open)this.#waiting.add(job.id);
+  for(const job of open){this.#waiting.add(job.id);job.waits=(job.waits??0)+1;}
   // A user message ends the wait (at once when one already waits to be read): the jobs go on and report by themselves.
   const message=this.host.attention?.next();
   let interrupted=false;
@@ -431,16 +435,16 @@ export class BackgroundJobs {
     await Promise.race([all,new Promise<void>(resolve=>{timer=setTimeout(resolve,input.timeoutMs??asyncLimits.waitMs);timer.unref?.();}),aborted,arrived]);
     clearTimeout(timer);
    }
-  }finally{message?.off();for(const job of open)this.#waiting.delete(job.id);}
+  }finally{message?.off();for(const job of open){this.#waiting.delete(job.id);job.waits=Math.max(0,(job.waits??1)-1);}}
   signal?.throwIfAborted();
   const finished=jobs.filter(job=>job.state!=='running'),running=jobs.length-finished.length;
   // Finished while waited for: the result is here, so nothing more is put into the run for it.
-  for(const job of finished)job.delivered=true;
+  for(const job of finished){job.delivered=true;if(job.detached)this.host.readPeer?.(job);}
   // Jobs still running when a user message ended the wait put their result into the run by themselves when they finish.
   return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n')+(interrupted&&running?'\n\n'+interruptedNote+' 아직 실행 중인 작업은 끝나면 결과가 자동으로 들어옵니다.':'');
  }
  cancel(input:{id?:string|undefined;ids?:string[]|undefined}):string{
-  const jobs=this.#pick(input,()=>this.running()),stopped=jobs.filter(job=>this.#stop(job));
+  const jobs=this.#pick(input,()=>this.#visible().filter(job=>job.state==='running')),stopped=jobs.filter(job=>this.#jobs.has(job.id)?this.#stop(job):this.host.cancelPeer?.(job));
   return stopped.length?'Cancelled '+stopped.map(job=>job.id+' ('+job.label+')').join(', ')+'.':'Nothing to cancel: '+(jobs.length?'those jobs had already finished.':'no job is running.');
  }
  #stop(job:BackgroundJob):boolean{
@@ -451,9 +455,9 @@ export class BackgroundJobs {
   return true;
  }
  /** The run is ending: nothing new starts, and jobs still running are cancelled. Returns them. */
- close():BackgroundJob[]{
-  this.#closed=true;
-  return this.running().filter(job=>this.#stop(job));
+ close(keep?:(job:BackgroundJob)=>boolean):BackgroundJob[]{
+  if(this.#closed)return [];this.#closed=true;
+  return this.running().filter(job=>!keep?.(job)&&this.#stop(job));
  }
  /** The `jobs` tool of the run. */
  tool():AgentTool{
@@ -461,7 +465,7 @@ export class BackgroundJobs {
    execute:async(_id,args,signal)=>{
     signal?.throwIfAborted();
     const input=JobsInput.parse(args);
-    const text=input.action==='list'?(this.#jobs.size?this.list().map(job=>this.#line(job)).join('\n'):'No background jobs in this run yet.'):input.action==='wait'?await this.wait(input,signal):this.cancel(input);
+    const text=input.action==='list'?(this.#visible().length?this.#visible().map(job=>this.#line(job)).join('\n'):'No background jobs in this run yet.'):input.action==='wait'?await this.wait(input,signal):this.cancel(input);
     return {content:[{type:'text',text}],details:null};
    }};
  }

@@ -1,4 +1,4 @@
-import {charWidth,textWidth} from './text.ts';
+import {cellWidth,graphemes,textWidth} from './text.ts';
 import {parseKeys,type Key} from './tui-input.ts';
 
 /*
@@ -13,15 +13,13 @@ const leave='\x1b[?2004l\x1b[?25h\x1b[0m\x1b[?1049l';
 /** Cuts a line that may contain ANSI colour codes to `width` columns (colour codes kept, a reset appended when any were used). */
 export function fitLine(line:string,width:number):string{
  if(textWidth(line)<=width)return line;
- let out='',used=0,index=0,styled=false;
- while(index<line.length){
-  const ansi=/^\x1b\[[0-9;?]*[ -/]*[@-~]/.exec(line.slice(index));
-  if(ansi){out+=ansi[0];styled=true;index+=ansi[0].length;continue;}
-  const point=String.fromCodePoint(line.codePointAt(index)!);
-  let w=charWidth(point.codePointAt(0)!);
-  if(line[index+point.length]==='\ufe0f'&&w===1)w=2;
-  if(used+w>width)break;
-  out+=point;used+=w;index+=point.length;
+ let out='',used=0,styled=false;
+ for(const chunk of line.split(/(\x1b\[[\d;]*m)/g)){
+  if(chunk.startsWith('\x1b[')){out+=chunk;styled=true;continue;}
+  for(const cluster of graphemes(chunk)){
+   const w=cellWidth(cluster);if(used+w>width)return styled?out+'\x1b[0m':out;
+   out+=cluster;used+=w;
+  }
  }
  return styled?out+'\x1b[0m':out;
 }
@@ -41,7 +39,7 @@ export class Terminal {
  private previous:string[]|null=null;
  private active=false;
  private readonly onData=(data:Buffer)=>{this.keys?.(parseKeys(data.toString('utf8')));};
- private readonly onResize=()=>{this.previous=null;this.output.write('\x1b[2J');this.resize?.();};
+ private readonly onResize=()=>{this.previous=null;this.resize?.();};
  private readonly onExit=()=>this.stop();
  private readonly onSignal=()=>{this.stop();process.exit(130);};
  private keys:((keys:Key[])=>void)|undefined;

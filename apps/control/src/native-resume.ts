@@ -41,7 +41,7 @@ export interface ResumeHost {
  /** Hands a message to the conversation's working run (recorded as `run.steered`); false when no run can take it. */
  steer(sessionId:string,message:string,key:string,sender:string,requester:NativeRequester|null):Promise<boolean>;
  /** `requester`: who resumes it; the run policy counts them besides the parent (docs/guest-safety.md §3.2). */
- launchChild(identity:Identity,prompt:string,binding:ResumeBinding|undefined,options:{effort?:NativeEffort;tier?:NativeTier;requester?:NativeRequester|null}):ResumeRun;
+ launchChild(identity:Identity,prompt:string,binding:ResumeBinding|undefined,options:{detachedUntil?:number;effort?:NativeEffort;tier?:NativeTier;requester?:NativeRequester|null}):ResumeRun;
  emit(run:Identity,type:NativeEventType,payload:Record<string,unknown>):Promise<unknown>;
  /** Records a run as succeeded with `text` (tells listeners and waiters). */
  finish(run:Identity,text:string):Promise<void>;
@@ -109,7 +109,7 @@ export class NativeResume {
   * Continues `sessionId` (a conversation or a sub-agent's sub-session). `attach` is the main run that resumes one of its own
   * sub-agents (resume_agent); `sender` names a chat-channel requester. 409 while the session works, or when its newest run finished.
   */
- async resume(sessionId:string,input:{note?:string|undefined;requester:NativeRequester|null;idempotencyKey?:string|undefined;sender?:string|undefined;attach?:ResumeRun|undefined;/** A sub-agent that finished normally continues too, with `note` as its new instruction (its chat thread, discord-forum.ts). */followUp?:boolean|undefined;/** A forced restart (NativeAgentService.resumeAfterRestart): the queued continuation of the stopped parent run becomes its parent, so that run's wait_agent and list_agents reach it. */adopt?:string|undefined}):Promise<NativeResumeAccepted>{
+ async resume(sessionId:string,input:{note?:string|undefined;requester:NativeRequester|null;idempotencyKey?:string|undefined;sender?:string|undefined;attach?:ResumeRun|undefined;/** A sub-agent that finished normally continues too, with `note` as its new instruction (its chat thread, discord-forum.ts). */followUp?:boolean|undefined;/** A forced restart (NativeAgentService.resumeAfterRestart): the queued continuation of the stopped parent run becomes its parent, so that run's wait_agent and list_agents reach it. */adopt?:string|undefined;detachedUntil?:number}):Promise<NativeResumeAccepted>{
   const id=z.uuid().parse(sessionId);
   const before=this.serial.get(id)??Promise.resolve();
   const mine=before.catch(()=>undefined).then(()=>this.resumeNow(id,input));
@@ -201,12 +201,12 @@ export class NativeResume {
   await this.host.emit(identity,'run.queued',{position:0,resumeKey:asked??'run:'+String(latest.id),resumedFrom:String(latest.id),...input.requester?{requester:input.requester}:{}});
   if(parent)parent.children.add(id);
   let child:ResumeRun;
-  try{child=this.host.launchChild(identity,prompt,choice.binding,{...choice.effort?{effort:choice.effort}:{},...choice.tier?{tier:choice.tier}:{},...input.requester?{requester:input.requester}:{}});}
+  try{child=this.host.launchChild(identity,prompt,choice.binding,{...input.detachedUntil?{detachedUntil:input.detachedUntil}:{},...choice.effort?{effort:choice.effort}:{},...choice.tier?{tier:choice.tier}:{},...input.requester?{requester:input.requester}:{}});}
   catch(error){parent?.children.delete(id);throw error;}
   if(parent&&!input.attach)parent.agent?.steer({role:'user',content:[{type:'text',text:`[AgentOS] 소유자가 하위 에이전트 "${title}"(${String(latest.id)}, ${status})을(를) 이어서 실행합니다. 새 runId: ${id}. 끝나면 알려 드리며, 결과는 wait_agent로 받으세요.`}],timestamp:Date.now()});
   // A project's worker reports through its conversation's wake instead (NativeAgentService.workerDone, step O2).
   // An adopted child reports to its new parent while that run works (its finish notice); otherwise to the conversation as usual.
-  if(!parent&&!this.host.ownsReport?.(mainSessionId))void child.done.then(()=>input.adopt&&this.host.active.has(input.adopt)?undefined:this.report(identity,mainSessionId,title,input.requester)).catch(error=>this.host.onError(error));
+  if(!parent&&!input.detachedUntil&&!this.host.ownsReport?.(mainSessionId))void child.done.then(()=>input.adopt&&this.host.active.has(input.adopt)?undefined:this.report(identity,mainSessionId,title,input.requester)).catch(error=>this.host.onError(error));
   return NativeResumeAccepted.parse({runId:id,sessionId,state:'running',created:true,kind:'child',attached:!!parent,text:'↩️ 하위 에이전트 "'+title+'"을(를) 이어서 실행합니다'+(parent?' (상위 실행에 다시 연결됨)':this.host.ownsReport?.(mainSessionId)?' (상위 실행이 끝나 따로 실행하고, 끝나면 프로젝트 오케스트레이터를 깨워 결과를 전합니다)':' (상위 실행이 끝나 따로 실행하고, 끝나면 대화에 결과를 남깁니다)')+'.'});
  }
 

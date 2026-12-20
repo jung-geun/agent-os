@@ -37,7 +37,7 @@ interface Store {get(name:string):Promise<string|undefined>;set(name:string,valu
 const configKey='mcp-servers.json',cacheKey='mcp-tool-cache.json',alwaysKey='mcp-always-load.json';
 const AlwaysFile=z.object({servers:z.array(z.string())});
 const Stored=z.object({servers:z.array(McpServerStored)});
-const CacheFile=z.record(z.string(),z.object({tools:z.array(z.any()),server:z.object({name:z.string(),version:z.string()}).nullable(),at:z.string()}));
+const CacheFile=z.record(z.string(),z.object({tools:z.array(z.any()),server:z.object({name:z.string(),version:z.string()}).nullable(),at:z.string(),review:z.boolean().optional()}));
 
 /** Secret entries from the owner over the stored values: a value sets it, none keeps the stored one, a missing name removes it. */
 function mergeSecrets(entries:readonly {name:string;value?:string|undefined}[],stored:Record<string,string>,kind:'env'|'header'):Record<string,string>{
@@ -55,7 +55,7 @@ function mergeSecrets(entries:readonly {name:string;value?:string|undefined}[],s
 
 export class McpServerService{
  private servers:McpServerStored[]=[];
- private cache:Record<string,CachedTools>={};
+ private cache:Record<string,CachedTools & {review?:boolean}>={};
  private always=new Set<string>();
  private writes:Promise<unknown>=Promise.resolve();
  readonly runtime:McpRuntime;
@@ -70,7 +70,7 @@ export class McpServerService{
   this.approvals=options.approvals;
   this.oauth=new McpOAuth(store,{...options.onError?{onError:options.onError}:{},onChange:id=>{void this.runtime.reconnect(id);}});
   this.projects=new McpProjects(store,{...options.audit?{audit:options.audit}:{},...options.onError?{onError:options.onError}:{}});
-  this.runtime=new McpRuntime({saveTools:(id,cache)=>{this.cache[id]=cache;this.persist(cacheKey,()=>this.cache);},loadTools:id=>this.cache[id],authProvider:config=>this.oauth.provider(config),...options.idleStopMs?{idleStopMs:options.idleStopMs}:{}});
+  this.runtime=new McpRuntime({saveTools:(id,cache)=>{const previous=this.cache[id],names=(v:CachedTools)=>JSON.stringify(v.tools.map(t=>t.name).sort());this.cache[id]={...cache,review:!!previous&&(previous.review||names(previous)!==names(cache))};this.persist(cacheKey,()=>this.cache);},loadTools:id=>this.cache[id],authProvider:config=>this.oauth.provider(config),...options.idleStopMs?{idleStopMs:options.idleStopMs}:{}});
  }
  async start(){
   const read=async<T>(key:string,schema:z.ZodType<T>,fallback:T)=>{
@@ -99,6 +99,7 @@ export class McpServerService{
  private find(id:string){const server=this.servers.find(item=>item.id===id);if(!server)throw new AppError('not_found','MCP 서버를 찾을 수 없습니다.',404);return server;}
  configured():readonly McpServerStored[]{return this.servers;}
  /** The tools a server offered when last listed, as the server described them (annotations included); null when never listed. */
+ reviewNeeded(id:string){return !this.cache[id]||!!this.cache[id].review;}
  cachedTools(id:string):CachedTools['tools']|null{return this.cache[id]?.tools??null;}
  /** Sets policies of tools that have none yet (the connector catalog's defaults); returns how many were set. */
  async addToolPolicies(id:string,policies:Record<string,McpToolPolicy>):Promise<number>{
@@ -153,6 +154,13 @@ export class McpServerService{
   await this.options.audit?.('mcp_server.updated',{id,name:server.name,enabled});
   return this.view(server);
  }
+ async restoreDefinition(value:unknown){const server=McpServerStored.parse(value);
+  if(this.servers.some(s=>s.id===server.id||s.name===server.name)||this.servers.length>=mcpLimits.maxServers)throw new AppError('revision_conflict','같은 MCP 서버가 있거나 등록 한도에 도달했습니다.',409);
+  await this.save([...this.servers,server]);
+ }
+ async toolPolicy(id:string,name:string,policy:McpToolPolicy|null){const s=this.find(id),toolPolicies={...s.toolPolicies};if(policy===null)delete toolPolicies[name];else toolPolicies[name]=policy;
+  await this.save(this.servers.map(item=>item.id===id?{...s,toolPolicies,updatedAt:new Date().toISOString()}:item));
+ }
  async remove(id:string){
   const server=this.find(id);
   delete this.cache[id];
@@ -177,6 +185,7 @@ export class McpServerService{
   const server=this.find(id),started=Date.now();
   try{
    const result=await this.runtime.test(server);
+   if(this.cache[id]?.review){delete this.cache[id]!.review;await this.persist(cacheKey,()=>this.cache);}
    const names=agentToolNames(server,result.tools);
    return {ok:true,error:null,server:result.server,elapsedMs:Date.now()-started,tools:result.tools.map(tool=>({name:tool.name,policy:mcpToolPolicy(server,tool.name),policySet:Object.hasOwn(server.toolPolicies,tool.name),agentName:names.get(tool.name)??null,description:(tool.description??tool.title??'').slice(0,500)}))};
   }catch(error){return {ok:false,error:errorText(error),server:null,elapsedMs:Date.now()-started,tools:[]};}

@@ -1,3 +1,4 @@
+import {ui} from './tui-style.ts';
 import {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
 import {modeWord,newRunStatus,runStatusLine,type RunStatus} from '@agent-os/contracts/native-run-status';
@@ -26,13 +27,13 @@ const bulletTone=(state:Tool['state']):Tone=>state==='failed'?'error':state==='r
 export function toolHead(item:Tool,width:number,paint:Paint,indent=''):string{
  const brief=toolBrief(item.name,item.input,{max:Math.max(20,width)});
  const duration=item.durationMs!==null&&item.durationMs!==undefined&&item.state!=='running'?shortDuration(item.durationMs):'';
- const outcome=item.state==='running'?'…':toolOutcome(item.name,item.summary,item.state==='failed',item.exitCode,60);
+ const outcome=item.state==='running'?ui('…'):toolOutcome(item.name,item.summary,item.state==='failed',item.exitCode,60);
  const room=Math.max(10,width-textWidth(indent)-2);
  const name=clip(brief.name,Math.min(30,room));
- const tail=[duration,outcome?'→ '+outcome:''].filter(Boolean).join(' ');
+ const tail=[duration,outcome?ui('→ ')+outcome:''].filter(Boolean).join(' ');
  const argRoom=Math.max(0,room-textWidth(name)-1-(tail?textWidth(tail)+3:0));
  const arg=brief.arg&&argRoom>4?' '+clip(brief.arg,argRoom):'';
- return indent+paint(bulletTone(item.state),'● ')+paint('bold',name)+paint('muted',arg+(tail?' · '+tail:''));
+ return indent+paint(bulletTone(item.state),ui('● '))+paint('bold',name)+paint('muted',arg+(tail?ui(' · ')+tail:''));
 }
 /** The unfolded part of a call (Ctrl+O): its input and its result summary under ⎿, at most `limit` rows each. */
 function toolBody(item:Tool,width:number,paint:Paint,indent:string,limit=12):string[]{
@@ -42,8 +43,8 @@ function toolBody(item:Tool,width:number,paint:Paint,indent:string,limit=12):str
  const shown=(command??input).split('\n');
  const rows=(text:string[],tone:Tone)=>{
   const taken=text.slice(0,limit);
-  taken.forEach((line,index)=>out.push(lead+paint('muted',index===0?'⎿ ':'  ')+paint(tone,clip(line,Math.max(8,width-textWidth(lead)-2)))));
-  if(text.length>limit)out.push(lead+paint('muted','  … '+(text.length-limit)+'줄 더'));
+  taken.forEach((line,index)=>out.push(lead+paint('muted',index===0?ui('⎿ '):'  ')+paint(tone,clip(line,Math.max(8,width-textWidth(lead)-2)))));
+  if(text.length>limit)out.push(lead+paint('muted',ui('  … ')+(text.length-limit)+'줄 더'));
  };
  if(shown.join('').trim())rows(shown,'muted');
  const summary=(item.summary??'').trim();
@@ -64,18 +65,18 @@ export function renderTranscript(model:ChatModel,options:TranscriptOptions):stri
  };
  const prompt=(value:string,sender:string|null|undefined,indent:string,note='')=>{
   const lines=value.split('\n');
-  lines.forEach((line,index)=>out.push(...wrapSpans([{text:(index===0&&sender?sender+': ':'')+line,tones:['bold']},...index===lines.length-1&&note?[{text:note,tones:['muted'] as Tone[]}]:[]],width,paint,{first:indent+(index===0?paint('accent','› '):'  '),rest:indent+'  '})));
+  lines.forEach((line,index)=>out.push(...wrapSpans([{text:(index===0&&sender?sender+': ':'')+line,tones:['bold']},...index===lines.length-1&&note?[{text:note,tones:['muted'] as Tone[]}]:[]],width,paint,{first:indent+(index===0?paint('accent',ui('› ')):'  '),rest:indent+'  '})));
  };
  const child=(run:ChatRun,indent:string)=>{
   shownChildren.add(run.id);
   const state=runStateText(run.state),working=run.state==='running'||run.state==='queued';
-  const head='⎇ 하위 에이전트 '+run.role+' · '+state;
-  out.push(indent+paint(working?'accent':run.state==='succeeded'?'ok':run.state==='failed'?'error':'muted','● ')+paint('bold',clip(head,width-indent.length-4))+paint('muted',run.prompt?' — '+clip(run.prompt.replace(/\s+/g,' '),Math.max(4,width-textWidth(indent)-textWidth(head)-6)):''));
+  const head=ui('⎇ 하위 에이전트 ')+run.role+ui(' · ')+state;
+  out.push(indent+paint(working?'accent':run.state==='succeeded'?'ok':run.state==='failed'?'error':'muted',ui('● '))+paint('bold',clip(head,width-indent.length-4))+paint('muted',run.prompt?ui(' — ')+clip(run.prompt.replace(/\s+/g,' '),Math.max(4,width-textWidth(indent)-textWidth(head)-6)):''));
   const summary=runSummary(run,options.now);
   const last=[...run.items].reverse().find((item):item is Tool=>item.kind==='tool');
-  const detail=[summary,last&&working?'지금: '+toolBrief(last.name,last.input,{max:40}).name+' '+toolBrief(last.name,last.input,{max:40}).arg:''].filter(Boolean).join(' · ');
-  if(detail)out.push(indent+'  '+paint('muted','⎿ '+clip(detail,Math.max(8,width-textWidth(indent)-4))));
-  if(options.expandTools)items(run,indent+'  │ ',false);
+  const detail=[summary,last&&working?'지금: '+toolBrief(last.name,last.input,{max:40}).name+' '+toolBrief(last.name,last.input,{max:40}).arg:''].filter(Boolean).join(ui(' · '));
+  if(detail)out.push(indent+'  '+paint('muted',ui('⎿ ')+clip(detail,Math.max(8,width-textWidth(indent)-4))));
+  if(options.expandTools)items(run,indent+ui('  │ '),false);
   for(const grand of children(run.id))if(!shownChildren.has(grand.id))child(grand,indent+'  ');
  };
  const items=(run:ChatRun,indent:string,main:boolean)=>{
@@ -85,14 +86,14 @@ export function renderTranscript(model:ChatModel,options:TranscriptOptions):stri
    switch(item.kind){
     case 'owner':gap();prompt(item.text,item.sender,indent,' (작업 중 전달)');break;
     case 'text':
-     if(main){gap();text(item.text,undefined,indent,paint('muted','● '));}
-     else out.push(indent+paint('muted','↳ '+clip(item.text.replace(/\s+/g,' '),Math.max(8,width-textWidth(indent)-2))));
+     if(main){gap();text(item.text,undefined,indent,paint('muted',ui('● ')));}
+     else out.push(indent+paint('muted',ui('↳ ')+clip(item.text.replace(/\s+/g,' '),Math.max(8,width-textWidth(indent)-2))));
      break;
     case 'thinking':
-     if(item.hidden){if(options.showThinking)out.push(indent+paint('muted','∴ '+thinkingHidden));break;}
+     if(item.hidden){if(options.showThinking)out.push(indent+paint('muted',ui('∴ ')+thinkingHidden));break;}
      if(!item.text.trim())break;
-     if(options.showThinking){gap();out.push(...renderMarkdown(item.text.trim(),width,paint,indent+'┊ ').map(row=>paint('muted',row)));}
-     else if(item.live&&main)out.push(indent+paint('muted','∴ 생각 중… (Ctrl+T 생각 보기)'));
+     if(options.showThinking){gap();out.push(...renderMarkdown(item.text.trim(),width,paint,indent+ui('┊ ')).map(row=>paint('muted',row)));}
+     else if(item.live&&main)out.push(indent+paint('muted',ui('∴ 생각 중… (Ctrl+T 생각 보기)')));
      break;
     case 'tool':{
      if(item.name==='todo_write'&&item.state!=='failed')break;
@@ -104,8 +105,8 @@ export function renderTranscript(model:ChatModel,options:TranscriptOptions):stri
       if(end-index>=3){
        const group=list.slice(index,end) as Tool[],brief=toolBrief(item.name,item.input,{max:40});
        const args=group.map(call=>toolBrief(call.name,call.input,{max:40}).arg).filter(Boolean).join(', ');
-       const head=brief.name+' ×'+group.length;
-       out.push(indent+paint('ok','● ')+paint('bold',head)+paint('muted',args?' · '+clip(args,Math.max(4,width-textWidth(indent)-textWidth(head)-5)):''));
+       const head=brief.name+ui(' ×')+group.length;
+       out.push(indent+paint('ok',ui('● '))+paint('bold',head)+paint('muted',args?ui(' · ')+clip(args,Math.max(4,width-textWidth(indent)-textWidth(head)-5)):''));
        index=end-1;
        break;
       }
@@ -119,14 +120,14 @@ export function renderTranscript(model:ChatModel,options:TranscriptOptions):stri
    }
   }
   for(const sub of children(run.id))if(!shownChildren.has(sub.id))child(sub,indent+'  ');
-  if(run.streaming.trim()){gap();text(run.streaming,undefined,indent,paint('muted','● '));}
-  if(main&&(run.state==='failed'||run.state==='interrupted'||run.state==='cancelled'))out.push(indent+paint('warn','⚠ '+runStateText(run.state)+(run.errorMessage?': '+clip(run.errorMessage,Math.max(8,width-20)):'')+' — /resume 으로 이어서 진행'));
+  if(run.streaming.trim()){gap();text(run.streaming,undefined,indent,paint('muted',ui('● ')));}
+  if(main&&(run.state==='failed'||run.state==='interrupted'||run.state==='cancelled'))out.push(indent+paint('warn',ui('⚠ ')+runStateText(run.state)+(run.errorMessage?': '+clip(run.errorMessage,Math.max(8,width-20)):'')+ui(' — /resume 으로 이어서 진행')));
  };
  if(model.truncated)out.push(paint('muted','(앞부분 기록은 생략되었습니다)'));
  const mains=model.runs.filter(run=>run.parentRunId===null||!model.runs.some(other=>other.id===run.parentRunId));
  const asides=[...options.asides??[]];
  const flushAsides=(count:number)=>{
-  while(asides.length&&asides[0]!.afterRuns<=count){const aside=asides.shift()!;gap();const rows=aside.rows?aside.rows.map(row=>'  '+clip(row,width-2)):renderMarkdown(aside.text,width,paint,'  ');out.push(...rows.map((row,index)=>paint(aside.tone??'muted',index===0?'⎿ '+row.slice(2):row)));}
+  while(asides.length&&asides[0]!.afterRuns<=count){const aside=asides.shift()!;gap();const rows=aside.rows?aside.rows.map(row=>'  '+clip(row,width-2)):renderMarkdown(aside.text,width,paint,'  ');out.push(...rows.map((row,index)=>paint(aside.tone??'muted',index===0?ui('⎿ ')+row.slice(2):row)));}
  };
  flushAsides(0);
  mains.forEach((run,index)=>{
@@ -144,7 +145,7 @@ export function todoRows(model:ChatModel,width:number,paint:Paint,limit=6):strin
  const todos=latestTodos(model);
  if(!todos||!todos.todos.length||todos.todos.every(todo=>todo.status==='completed'))return [];
  const rows=todos.todos.map(todo=>{
-  const mark=todo.status==='completed'?'☑ ':todo.status==='in_progress'?'▸ ':'☐ ';
+  const mark=todo.status==='completed'?ui('☑ '):todo.status==='in_progress'?ui('▸ '):ui('☐ ');
   const line=clip(mark+todo.content,width-2);
   return '  '+(todo.status==='completed'?paint('muted',line):todo.status==='in_progress'?paint('bold',line):line);
  });
@@ -168,17 +169,17 @@ export interface StatusFacts {
 export function statusLine(facts:StatusFacts,width:number,paint:Paint):string{
  const status:RunStatus={...newRunStatus(),...facts.run??{}};
  if(!status.model&&facts.defaultModel)status.model=facts.defaultModel;
- // The conversation's own mode is what the next run uses (Shift+Tab changes it); a running run keeps the one it started with.
+ // The conversation's own mode is what the next run uses (Ctrl+P changes it); a running run keeps the one it started with.
  if(facts.mode&&!(facts.working&&facts.run?.mode))status.mode=facts.mode;
  status.context=facts.context??status.context??null;
- let line=runStatusLine(status,{});
+ let line=ui(runStatusLine(status,{}));
  if(!line){const mode=modeWord(status.mode);line=mode;}
  // Narrow terminals give up the folder's path (its last part stays) and the connection's word before the run's facts.
- const fits=(folder:string,word:boolean)=>textWidth(line)+textWidth(' · '+folder+' · ')+(word?(facts.connected?5:9):1)+1<=width;
+ const fits=(folder:string,word:boolean)=>textWidth(line)+textWidth(ui(' · ')+folder+ui(' · '))+(word?(facts.connected?5:9):1)+1<=width;
  const base=facts.folder.split('/').filter(Boolean).at(-1)??facts.folder;
  const [folder,word]=fits(facts.folder,true)?[facts.folder,true]:fits(base,true)?[base,true]:[base,false];
- const connection=facts.connected?paint('ok','●')+(word?' 연결됨':''):paint('warn','○')+(word?' 재연결 중…':'');
- const tail=' · '+folder+' · ';
+ const connection=facts.connected?paint('ok',ui('●'))+(word?' 연결됨':''):paint('warn',ui('○'))+(word?ui(' 재연결 중…'):'');
+ const tail=ui(' · ')+folder+ui(' · ');
  const room=width-textWidth(tail)-(word?(facts.connected?5:9):1)-1;
  return ' '+paint('muted',clip(line,Math.max(4,room))+tail)+connection;
 }

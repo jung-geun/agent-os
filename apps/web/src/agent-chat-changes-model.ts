@@ -33,8 +33,20 @@ export function diffLines(text:string,limit=diffLineLimit):{lines:DiffLine[];hid
  });
  return {lines,hidden:Math.max(0,all.length-limit)};
 }
-/** A git patch split per file (`diff --git a/x b/y` sections), so the git tab can show one file at a time. */
+/** Git quotes non-ASCII path bytes as octal and escapes tabs, quotes and backslashes. */
+export function gitPath(value:string){
+ if(!value.startsWith('"')||!value.endsWith('"'))return value;
+ return value.slice(1,-1).replace(/(?:\\[0-7]{3})+|\\(.)/g,(raw,escaped:string|undefined)=>escaped===undefined
+  ?new TextDecoder().decode(Uint8Array.from(raw.match(/[0-7]{3}/g)!,byte=>parseInt(byte,8)))
+  :({n:'\n',t:'\t',r:'\r',b:'\b',f:'\f',v:'\v',a:'\x07'}[escaped]??escaped));
+}
+/** Prefer the destination file header: unlike a split on spaces, it also works for paths containing " b/". */
 export function splitPatch(patch:string):{path:string;text:string}[]{
  if(!patch.trim())return [];
- return patch.split(/(?=^diff --git )/m).filter(part=>part.startsWith('diff --git ')).map(part=>({path:/^diff --git a\/.+? b\/(.+)$/m.exec(part)?.[1]??'?',text:part.replace(/\n$/,'')}));
+ return patch.split(/(?=^diff --git )/m).filter(part=>part.startsWith('diff --git ')).map(part=>{
+  const header=part.split(/^@@/m,1)[0]!,to=/^\+\+\+ (.+?)(?:\t.*)?$/m.exec(header)?.[1],from=/^--- (.+?)(?:\t.*)?$/m.exec(header)?.[1];
+  const rename=/^rename to (.+)$/m.exec(header)?.[1];
+  const path=rename?gitPath(rename):gitPath((to&&to!=='/dev/null'?to:from)??/^diff --git .+? ("?b\/.+)$/m.exec(header)?.[1]??'?').replace(/^[ab]\//,'');
+  return {path,text:part.replace(/\n$/,'')};
+ });
 }

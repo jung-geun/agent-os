@@ -33,7 +33,7 @@ export interface ProjectAgent {
  /** Sub-agents of a conversation working right now. */
  activeChildren(sessionId:string):number;
  /** Stops the sub-agents of a conversation that work on after their run ended (step O2: a paused or archived project's workers). */
- cancelWorkers?(sessionId:string):Promise<number>;
+ cancelWorkers?(sessionId:string,detachedOnly?:boolean,recordPaused?:boolean):Promise<number>;
  /** Model usage of sessions from the usage statistics (step O3, native-stats.ts sessionUsage); without it only the archive counts. */
  sessionUsage?:ProjectUsageSource['sessionUsage'];
 }
@@ -319,7 +319,7 @@ export class ProjectService {
   if(state!=='active'){
    for(const run of await this.db.sql`SELECT id FROM native_runs WHERE session_id=${String(row.session_id)} AND role='main' AND state IN ('queued','running')`)await this.options.agent.cancel(String(run.id)).catch(error=>this.options.onError?.(error));
    // Workers that went on after their run ended (step O2) stop with it, as they did with their run before.
-   await this.options.agent.cancelWorkers?.(String(row.session_id)).catch(error=>this.options.onError?.(error));
+   await this.options.agent.cancelWorkers?.(String(row.session_id),false,true).catch(error=>this.options.onError?.(error));
   }
   await this.options.audit('project.state',{projectId:id,slug:row.slug,from:row.state,to:state,reason:reason??null,by:actor.requester,viaTool:actor.tool??null});
   return this.get(id);

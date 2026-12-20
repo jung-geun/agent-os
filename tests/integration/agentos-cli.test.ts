@@ -148,7 +148,7 @@ describe('agentos: TUI shell',()=>{
   const frame=app.frame(80,24);
   expect(frame.lines).toHaveLength(24);
   for(const line of frame.lines)expect(textWidth(fitLine(line,80))).toBeLessThanOrEqual(80);
-  expect(stripAnsi(frame.lines[0]!)).toContain('1 홈');expect(stripAnsi(frame.lines[23]!)).toContain('q 끝내기');
+  expect(stripAnsi(frame.lines[1]!)).toContain('1 홈');expect(stripAnsi(frame.lines[23]!)).toContain('q 끝내기');
  });
  it('switches screens with Tab, digits and Esc, and quits with q or Ctrl+C',async()=>{
   const app=make();

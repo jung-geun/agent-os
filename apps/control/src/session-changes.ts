@@ -86,6 +86,6 @@ export function changesText(changes:SessionChanges):string{
  if(!changes.agent.files.length)lines.push('- (없음)');
  lines.push('','**git** '+(changes.git.repo?'`'+changes.git.repo+'` · '+changes.git.label:'')+(changes.git.error?' — '+changes.git.error:' · 파일 '+changes.git.files.length+'개 (+'+changes.git.added+' −'+changes.git.removed+')'));
  for(const file of changes.git.files.slice(0,30))lines.push('- `'+file.path+'`'+(file.binary?' (바이너리)':' (+'+file.added+' −'+file.removed+')'));
- lines.push('','※ '+changes.agent.note,'웹에서는 세션 정보 → 변경 사항 → **diff 보기**로 내용을 봅니다. 검토는 `/review`.');
+ lines.push('','※ '+changes.agent.note,'웹에서는 대화 헤더의 **변경 사항**으로 작업 폴더의 diff를 봅니다. 검토는 `/review`.');
  return lines.join('\n');
 }

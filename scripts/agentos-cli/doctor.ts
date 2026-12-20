@@ -156,11 +156,11 @@ export async function runDoctor(options:DoctorOptions):Promise<DoctorReport>{
    // edition: the first line already; bootc: its own check in the upgrade group.
    if(item.name==='edition'||item.name==='bootc')continue;
    if(item.name==='node'||item.name.startsWith('port:')||item.name==='configuration'||item.name.startsWith('database:'))continue;
-   const optional=item.name==='existing-openshell'||/credential:(openai|anthropic|mem0)-api-key|credential:bootstrap-secret/.test(item.name)||linuxOptional.includes(item.name);
+   const optional=item.name==='existing-openshell'||item.name.startsWith('image:')||(item.name==='xcodebuild'&&item.state!=='ready')||/credential:(openai|anthropic|mem0)-api-key|credential:bootstrap-secret/.test(item.name)||linuxOptional.includes(item.name);
    // Only the host itself is a hard failure here; Docker, Xcode (the VZ runner build) and images matter for some features only.
    // not_applicable: a macOS-only item on Linux (launchctl, VZ, sandbox-exec, PDFKit, Xcode).
    const state:CheckState=item.state==='ready'?'ok':item.state==='not_applicable'?'info':item.name==='host'||(item.name.startsWith('credential:')&&item.state==='error')||(item.name==='xdg-paths'&&item.state==='error')?'error':optional?'info':'warn';
-   const note=optional&&item.state==='missing'?' (선택 사항)':item.name==='xcodebuild'&&item.state!=='ready'?' (VZ 실행기 빌드에만 필요)':'';
+   const note=item.name.startsWith('image:')&&item.state!=='ready'?' (예전 Docker 에이전트용 — 기본 네이티브 에이전트에는 필요 없음)':optional&&item.state==='missing'?' (선택 사항)':item.name==='xcodebuild'&&item.state!=='ready'?' (VZ 실행기 빌드에만 필요)':'';
    const detail=redact(item.detail.replace(/\s+/g,' ')).slice(0,200);
    add({id:'host:'+item.name,group:'기본',title:hostTitle(item.name),state,detail:item.state==='not_applicable'?'해당 없음 ('+edition.name+'): '+detail.replace(/^(macOS only — not applicable on Linux|Not applicable on AgentOS OS): /,''):detail+note});
   }
@@ -300,8 +300,10 @@ export async function runDoctor(options:DoctorOptions):Promise<DoctorReport>{
   if(busy)add({id:'upgrade:busy',group:'업그레이드',title:'진행 중인 업그레이드',state:'info',detail:busy.proposal.id.slice(0,8)+' '+busy.proposal.state+' — '+clipLine(busy.proposal.summary)});
   const last=items.find(item=>!upgradeBusyStates.includes(item.proposal.state)&&!['pending','expired','rejected'].includes(item.proposal.state)&&!stuck.includes(item));
   if(last){
-   const bad=['failed','rolled_back','manual'].includes(last.proposal.state);
-   add({id:'upgrade:last',group:'업그레이드',title:'마지막 업그레이드',state:bad?'warn':'ok',detail:last.proposal.createdAt.slice(0,16).replace('T',' ')+' '+last.proposal.state+' — '+clipLine(last.proposal.result?.message??last.proposal.summary)});
+   // Records of the source-upgrade pipeline (this proposal list) are history on a release or npm install: updates there are `agentos update`.
+   const historical=installMethod!=='source';
+   const bad=!historical&&['failed','rolled_back','manual'].includes(last.proposal.state);
+   add({id:'upgrade:last',group:'업그레이드',title:historical?'소스 업그레이드 기록 (과거)':'마지막 업그레이드',state:bad?'warn':historical?'info':'ok',detail:last.proposal.createdAt.slice(0,16).replace('T',' ')+' '+last.proposal.state+' — '+clipLine(last.proposal.result?.message??last.proposal.summary)});
   }else if(!stuck.length&&!busy)add({id:'upgrade:last',group:'업그레이드',title:'마지막 업그레이드',state:'info',detail:imageEdition?'해당 없음 ('+edition.name+'): 소스 업그레이드 대신 이미지로 업데이트합니다':'기록 없음'});
   const lock=await lstat(join(privateDir,'upgrades.lock')).catch(()=>undefined);
   if(lock){

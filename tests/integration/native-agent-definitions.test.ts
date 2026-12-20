@@ -11,7 +11,7 @@ import {agentRoutePolicies} from '../../apps/control/src/agent-route-policy.ts';
 import {agentLimitAllows,agentLimitHidden,agentLimitOf,definitionModel,definitionsHint} from '../../apps/control/src/agent-definitions.ts';
 import {collectDiff,parseReviewArgs,writeReviewInput} from '../../apps/control/src/review-diff.ts';
 import {safety} from '../../apps/control/src/safety-runtime.ts';
-import {ChangesView} from '../../apps/web/src/agent-chat-changes.tsx';
+import {DiffBlock} from '../../apps/web/src/agent-chat-changes.tsx';
 import {diffLines,SessionChanges,splitPatch} from '../../apps/web/src/agent-chat-changes-model.ts';
 import {DefinitionItem,type DefinitionView} from '../../apps/web/src/agent-definitions-settings.tsx';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
@@ -257,14 +257,11 @@ describe('custom sub-agent definitions, /review and the changes panel',()=>{
   const done=await a.completion(diffRun.runId,AbortSignal.timeout(20_000));
   expect(done.finalText).toContain('`notes.txt` · 새 파일 (+1 −0)');
   expect(done.finalText).toContain('`a.txt` · 수정 (+1 −1)');
-  // The web panel renders it: a file list and the chosen file's coloured diff; the git tab per file.
-  const data=SessionChanges.parse(JSON.parse(JSON.stringify(changes)));
-  const html=renderToStaticMarkup(createElement(ChangesView,{data,initialFile:byName['a.txt']!.path}));
-  expect(html).toContain('에이전트가 바꾼 파일');expect(html).toContain('notes.txt');
+  // The old /changes response remains compatible; the shared renderer still colours its patch.
+  const data=SessionChanges.parse(changes);
+  const html=renderToStaticMarkup(createElement(DiffBlock,{text:data.git.patch}));
   expect(html).toContain('<span class="chat-diff-line" data-kind="add">+zwei');
   expect(html).toContain('<span class="chat-diff-line" data-kind="del">-two');
-  const gitHtml=renderToStaticMarkup(createElement(ChangesView,{data,initialTab:'git'}));
-  expect(gitHtml).toContain('aria-selected="true">git diff');expect(gitHtml).toContain(workspace);
   expect(splitPatch(changes.git.patch).map(part=>part.path).sort()).toEqual(['a.txt','notes.txt']);
   expect(diffLines('@@ -1 +1 @@\n-a\n+b\n c',2)).toEqual({lines:[{kind:'hunk',text:'@@ -1 +1 @@'},{kind:'del',text:'-a'}],hidden:2});
  });

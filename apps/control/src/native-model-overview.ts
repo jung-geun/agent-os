@@ -3,6 +3,7 @@ import {groupProviders,providerKey,type ProviderGroup} from '@agent-os/contracts
 import {exhaustedAt,rankAccounts,type RouterConnection} from './native-model-router.ts';
 import type {AccountWeight,BalancerMode} from './native-account-balancer.ts';
 import {healthText,quarantined} from './provider-health.ts';
+import {readResetPasses,resetPassSummary} from '@agent-os/contracts/reset-passes';
 
 /**
  * What `/model` offers as a form and what `/usages` shows, from the central model connections: pure functions over the same
@@ -158,8 +159,20 @@ export const stateMarks:Record<NativeUsageState,string>={ok:'✓',warn:'!',exhau
 /** Ten cells for what is left of a window: "███████░░░". */
 export const textBar=(remaining:number)=>{const filled=Math.max(0,Math.min(10,Math.round(remaining/10)));return '█'.repeat(filled)+'░'.repeat(10-filled);};
 
-/** The overview as text for a chat channel: one code block with a text bar per window. */
-export function usagesText(usages:NativeUsages,now=Date.parse(usages.checkedAt)):string{
+/**
+ * One line per account that holds reset passes ("초기화권 2장 (가장 빠른 만료 3일 뒤)", reset-passes.ts), by connection id. Text only:
+ * the `/usages` data keeps its shape, so an older console reading a newer answer is not affected.
+ */
+export function resetPassNotes(connections:readonly OverviewConnection[],now=Date.now()):Map<string,string>{
+ const notes=new Map<string,string>();
+ for(const connection of connections){
+  const line=resetPassSummary(readResetPasses((connection.account?.usage as {resetPasses?:unknown}|undefined)?.resetPasses),now);
+  if(line)notes.set(connection.id,line);
+ }
+ return notes;
+}
+/** The overview as text for a chat channel: one code block with a text bar per window; `notes` adds a line under an account (reset passes). */
+export function usagesText(usages:NativeUsages,now=Date.parse(usages.checkedAt),notes?:ReadonlyMap<string,string>):string{
  if(!usages.providers.length)return '로그인된 AI 프로바이더가 없습니다. AI 프로바이더 앱에서 연결하세요.';
  const lines:string[]=[];
  for(const provider of usages.providers){
@@ -173,6 +186,8 @@ export function usagesText(usages:NativeUsages,now=Date.parse(usages.checkedAt))
     const passed=window.resetsAt!==null&&window.resetsAt*1000<=now,remaining=usageRemaining(window,now),reset=resetIn(window.resetsAt,now);
     lines.push('  '+window.label.padEnd(width)+' '+textBar(remaining)+' '+String(remaining).padStart(3)+'% 남음'+(passed?' · 초기화됨':reset?' · '+reset:''));
    }
+   const note=notes?.get(account.connectionId);
+   if(note)lines.push('  '+note);
   }
  }
  const checked=usages.providers.flatMap(provider=>provider.accounts.map(account=>account.checkedAt)).filter((value):value is string=>!!value).sort()[0];

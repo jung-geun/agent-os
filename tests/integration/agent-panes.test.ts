@@ -28,7 +28,8 @@ describe('agent.limits (native-limits.ts)',()=>{
   expect(parseAgentLimits({childrenPerRun:'128',perAccount:null},defaultAgentLimits)).toEqual({...defaultAgentLimits,childrenPerRun:128});
   expect(()=>parseAgentLimits({activeAgents:agentLimitRanges.activeAgents.max+1},defaultAgentLimits)).toThrow(/안전 상한/);
   expect(()=>parseAgentLimits({nope:1},defaultAgentLimits)).toThrow(/없는 항목/);
-  const [limits,confirm]=agentLimitSettingRows(store);
+  // By key, not by position: other rows (agent.detachedChildren, 0.1.44) sit in the same list.
+  const rows=agentLimitSettingRows(store),limits=rows.find(row=>row.key==='agent.limits'),confirm=rows.find(row=>row.key==='agent.paneConfirm');
   expect(limits).toMatchObject({key:'agent.limits',who:'owner'});
   expect(confirm).toMatchObject({key:'agent.paneConfirm',who:'owner'});
   await limits!.write(await limits!.parse({concurrentMainRuns:12}));

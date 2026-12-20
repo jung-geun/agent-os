@@ -9,7 +9,7 @@ import type {PluginRisk} from './plugin.ts';
  */
 type Row=[tool:string,risk:PluginRisk|null,auto:string,manual:string,acceptEdits:string,plan:string];
 const table:Row[]=[
- ['read_file','read','A','AA','AA','A'],['list_dir','read','A','AA','AA','A'],['read_pdf','read','A','AA','AA','A'],['read_document','read','A','AA','AA','A'],['pane','write','A','CC','CC','H'],
+ ['read_file','read','A','AA','AA','A'],['list_dir','read','A','AA','AA','A'],['read_pdf','read','A','AA','AA','A'],['read_document','read','A','AA','AA','A'],['housekeeping','read','A','AA','AA','A'],['pane','write','A','CC','CC','H'],
  ['web_search','read','A','AA','AA','A'],['web_fetch','read','A','AA','AA','A'],['memory_search','read','A','AA','AA','A'],
  ['session_search','read','A','AA','AA','A'],['vault_read','read','A','AA','AA','A'],['skill_read','read','A','AA','AA','A'],
  ['chat_history','read','A','AA','AA','A'],['activity','read','A','AA','AA','A'],['todo_write','read','A','AA','AA','A'],
@@ -20,7 +20,7 @@ const table:Row[]=[
  ['project','write-own','A','AA','AA','H'],['project_report','write-own','A','AA','AA','H'],['project_todo','write-own','A','AA','AA','H'],
  ['write_file','write','A','CC','AC','H'],['edit_file','write','A','CC','AC','H'],
  ['spawn_agent','write','A','AA','AA','H'],['resume_agent','write','A','AA','AA','H'],['cancel_agent','write','A','AA','AA','H'],
- ['worktree','write','A','CC','CC','H'],['dev_sync','write','A','CC','CC','H'],
+ ['worktree','write','A','CC','CC','H'],['dev_sync','write','A','CC','CC','H'],['sandbox','write','A','CC','CC','H'],
  ['exec','exec','A','CC','CC','H'],['terminal','exec','A','CC','CC','H'],
  ['browser','network','A','CC','CC','H'],['mcp__notion__search','network','A','CC','CC','H'],['mcp_resources','network','A','CC','CC','H'],
  ['agentos_settings','admin','A','CC','CC','H'],['agentos_upgrade','admin','A','CC','CC','H'],['remote_agent','admin','A','CC','CC','H'],

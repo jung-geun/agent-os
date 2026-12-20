@@ -55,6 +55,16 @@ describe('agentos_settings: the agent reads and, for a manager, changes AgentOS 
   expect(history.finalText).toContain('turns.turns  100 → 150');
  },60000);
 
+ it('the generic settings tool cannot enable automatic cleanup even for a web-owner run',async()=>{
+  const service=await make(scriptedModel(settingsScript));
+  const {Housekeeping}=await import('../../apps/control/src/housekeeping.ts');
+  const cleanup=new Housekeeping({store:f.store,entries:async()=>[],restore:async()=>{}});settings.deps.housekeeping=cleanup;
+  const session=await service.createSession({});
+  expect((await ask(service,session.id,'SET housekeeping.autoDisable true')).finalText).toContain('직접 변경');
+  expect((await cleanup.list()).settings.autoDisable).toBe(false);
+  await settings.ownerSet({key:'housekeeping.interval',value:0,reason:'fake owner pauses schedule'});
+  expect((await cleanup.list()).next).toBeNull();
+ });
  it('a Discord manager can change a setting; an allowed user who is not a manager is refused',async()=>{
   const service=await make(scriptedModel(settingsScript));
   const managed=await fromDiscord(service,MANAGER,'SET agent.effort "high"');

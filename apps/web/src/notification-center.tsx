@@ -1,6 +1,7 @@
 import {Suspense,createContext,lazy,useCallback,useContext,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {useQuery,useQueryClient,type QueryClient} from '@tanstack/react-query';
 import {z} from 'zod';
+import type {HousekeepingNotice} from '@agent-os/contracts/housekeeping';
 import {ShellActor} from '@agent-os/contracts/shell';
 import {HostOperationPolicy,type HostOperationMode} from '@agent-os/contracts/host-approvals';
 import {SourcePatchList,type SourcePatchView} from '@agent-os/contracts/source-dev';
@@ -85,6 +86,8 @@ export function NotificationCenterProvider({enabled,ownerId,seedCursor,openApp,c
  const grants=useQuery({queryKey:['notification-host-grants'],queryFn:async()=>Grants.parse(await api('/api/host/grants')),...options});
  const sourcePatches=useQuery({queryKey:['notification-source-patches'],queryFn:async()=>SourcePatchList.parse(await api('/api/source-dev/patches?state=pending')),...options});
  const upgrades=useUpgradeStatus(enabled);
+ const cleanup=useQuery({queryKey:['housekeeping-notice'],queryFn:()=>api<{notice:HousekeepingNotice|null}>('/api/housekeeping/notice'),...options,refetchInterval:60_000});
+ const seenCleanup=useRef<string|null|undefined>(undefined);
  const [feed,setFeed]=useState<FeedState>('connecting'),[now,setNow]=useState(()=>Date.now()),[toasts,setToasts]=useState<readonly ToastEntry[]>([]);
  const [store,setStore]=useState(()=>({items:[] as readonly CenterNotification[],memory:enabled?decodeMemory(readStorage(memoryKey(ownerId))):{read:[],dismissed:[]}}));
  const listeners=useRef(new Set<FeedListener>()),paused=useRef(false),storeRef=useRef(store),seed=useRef(seedCursor),known=useRef<{shell:Set<string>|null;bridge:Set<string>|null;source:Set<string>|null;upgrade:Set<string>|null;upgradeOutcome:Set<string>|null}>({shell:null,bridge:null,source:null,upgrade:null,upgradeOutcome:null});
@@ -95,6 +98,11 @@ export function NotificationCenterProvider({enabled,ownerId,seedCursor,openApp,c
   setStore(previous=>{const items=upsertNotification(previous.items,notification);return items===previous.items&&!toast?previous:{items,memory:toast?{...previous.memory,read:previous.memory.read.filter(id=>id!==notification.id)}:previous.memory};});
   if(toast)setToasts(previous=>pushToast(previous,notification.id,TOAST_MS));
  },[]);
+ useEffect(()=>{
+  if(!enabled||!cleanup.data)return;
+  const item=cleanup.data.notice,prev=seenCleanup.current;seenCleanup.current=item?.id??null;
+  if(item&&prev!==item.id)notify({id:'housekeeping:'+item.id,source:'설정 › 정리',title:item.title,body:item.body,tone:'info',at:item.at,target:{app:'control-panel',path:'/agent-settings/housekeeping'}},prev!==undefined);
+ },[enabled,cleanup.data,notify]);
  const subscribe=useCallback((listener:FeedListener)=>{listeners.current.add(listener);return()=>{listeners.current.delete(listener);};},[]);
  useEffect(()=>{if(enabled)writeStorage(memoryKey(ownerId),JSON.stringify(store.memory));},[enabled,ownerId,store.memory]);
  useEffect(()=>{

@@ -1,4 +1,4 @@
-import {charWidth} from './text.ts';
+import {graphemes,cellWidth} from './text.ts';
 
 /*
  * Keyboard input of the TUI as pure functions: raw terminal bytes → keys, and a small multi-line text editor (the chat box and the
@@ -112,11 +112,11 @@ function deleteWord(editor:Editor):Editor{const from=wordLeft(editor.text,editor
 export function layoutEditor(editor:Editor,width:number):{rows:string[];cursorRow:number;cursorCol:number}{
  const limit=Math.max(4,width),rows:string[]=[];
  let line='',col=0,cursorRow=0,cursorCol=0,index=0;
- for(const char of editor.text){
-  if(index===editor.cursor){cursorRow=rows.length;cursorCol=col;}
+ for(const char of graphemes(editor.text)){
+  if(index<=editor.cursor&&editor.cursor<index+char.length){cursorRow=rows.length;cursorCol=col;}
   index+=char.length;
   if(char==='\n'){rows.push(line);line='';col=0;continue;}
-  const w=charWidth(char.codePointAt(0)!);
+  const w=cellWidth(char);
   if(col+w>limit){rows.push(line);line='';col=0;if(index-char.length===editor.cursor){cursorRow=rows.length;cursorCol=0;}}
   line+=char;col+=w;
  }

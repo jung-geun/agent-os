@@ -223,7 +223,8 @@ describe('projects step O2 (workers outlive their run, waking, run slots)',()=>{
   expect(await agentRuns(project.sessionId)).toHaveLength(2);
  },60000);
 
- it('leaves ordinary conversations as they were: children stop with their run, nothing is woken',async()=>{
+ it('keeps the previous ordinary conversation lifetime with detachedChildren off',async()=>{
+  await f.store.set('native-detached-children.json','off');
   const {held}=gate();
   handler=request=>{
    if(isChild(request))return child(request,held);

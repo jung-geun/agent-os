@@ -39,6 +39,7 @@ export interface NativeChannelGateway {
  /** The turn checkpoint settings (turns per stretch, or unlimited), shown in the live status line; optional (NativeAgentService.turnLimit has this shape). */
  turnLimit?():{turns:number;unlimited:boolean};
  /** Stops a run (the `/stop` of Telegram and Slack); optional. */
+ stopChannelWorkers?(ref:string,threads?:boolean):Promise<number>;
  cancel?(runId:string):Promise<unknown>;
  /**
   * A message for one sub-agent from its own chat thread (a Discord forum post of the child, discord-forum.ts): into the child's run

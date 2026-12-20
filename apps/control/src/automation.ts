@@ -494,6 +494,13 @@ export class AutomationService {
   await this.saveItems();
   return this.view(merged);
  }
+ /** Restores the stored definition, not its run history or inbound credentials. */
+ definition(id:string){return structuredClone(this.find(id));}
+ async restoreDefinition(value:unknown){
+  const item=Automation.parse(value);
+  if(this.items.some(i=>i.id===item.id||i.name===item.name)||item.builtin||item.createdBy==='builtin'||this.items.length>=automationLimits.maxAutomations)throw new AppError('revision_conflict','자동화를 복원할 수 없습니다.',409);
+  this.validate(item);this.items.push(item);this.schedule(item);await this.saveItems();
+ }
  async remove(id:string){
   const gone=this.find(id);this.items=this.items.filter(item=>item.id!==id);this.next.delete(id);
   delete this.history[id];delete this.sessions[id];

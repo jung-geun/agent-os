@@ -4,9 +4,13 @@
  * off when NO_COLOR is set, TERM is dumb or output is not a terminal.
  */
 
-const ansiPattern=/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)/g;
-export const stripAnsi=(text:string)=>text.replace(ansiPattern,'');
-
+import {stripVTControlCharacters} from 'node:util';
+export const stripAnsi=stripVTControlCharacters;
+const segmenter=new Intl.Segmenter(undefined,{granularity:'grapheme'});
+export function* graphemes(text:string):Generator<string>{
+ if(/^[\x20-\x7e]*$/.test(text)){yield* text;return;}
+ for(const part of segmenter.segment(text))yield part.segment;
+}
 /** Columns one code point takes: 0 for combining marks and joiners, 2 for wide East Asian characters and emoji, else 1. */
 export function charWidth(code:number):number{
  if(code===0||code===0x200b||code===0x200c||code===0x200d||code===0xfe0e||code===0xfe0f)return 0;
@@ -18,17 +22,16 @@ export function charWidth(code:number):number{
  if((code>=0x1f300&&code<=0x1f64f)||(code>=0x1f680&&code<=0x1f6ff)||(code>=0x1f900&&code<=0x1f9ff)||(code>=0x1fa70&&code<=0x1faff)||(code>=0x1f1e6&&code<=0x1f1ff)||(code>=0x20000&&code<=0x3fffd))return 2;
  return 1;
 }
-/** Display width of a string in terminal columns (ANSI sequences count 0). */
+/** Width of one grapheme, not the sum of the pictographs in a ZWJ family or a flag. */
+export function cellWidth(cluster:string):number{
+ if(/[\ufe0f\u20e3]|\p{Emoji_Presentation}/u.test(cluster))return 2;
+ if(/^\p{Mark}+$/u.test(cluster))return 0;
+ return charWidth(cluster.codePointAt(0)??0);
+}
 export function textWidth(text:string):number{
- let width=0;
- for(const char of stripAnsi(text)){
-  const code=char.codePointAt(0)!;
-  width+=charWidth(code);
- }
- // An emoji followed by VS16 is already counted as wide; a narrow symbol made emoji by VS16 (⚠️, ✏️) takes two columns.
- const vs16=stripAnsi(text).match(/[\u2000-\u2bff]\ufe0f/g);
- if(vs16)for(const pair of vs16)if(charWidth(pair.codePointAt(0)!)===1)width+=1;
- return width;
+ const plain=stripAnsi(text);
+ if(/^[\x20-\x7e]*$/.test(plain))return plain.length;
+ let width=0;for(const cluster of graphemes(plain))width+=cellWidth(cluster);return width;
 }
 /** Cuts plain text to at most `width` columns, ending with … when cut. */
 export function clip(text:string,width:number):string{
@@ -36,14 +39,12 @@ export function clip(text:string,width:number):string{
  const plain=stripAnsi(text).replace(/[\r\n\t]+/g,' ');
  if(textWidth(plain)<=width)return plain;
  let out='',used=0;
- const chars=[...plain];
- for(let index=0;index<chars.length;index++){
-  const char=chars[index]!;let w=charWidth(char.codePointAt(0)!);
-  if(chars[index+1]==='\ufe0f'&&w===1)w=2;
+ for(const char of graphemes(plain)){
+  const w=cellWidth(char);
   if(used+w>width-1)break;
   out+=char;used+=w;
  }
- return out+'…';
+ return out+(process.env.AGENTOS_TUI_ASCII==='1'?'~':'…');
 }
 /** Pads (or clips) to exactly `width` columns. */
 export function pad(text:string,width:number):string{
@@ -62,7 +63,7 @@ export function wrap(text:string,width:number):string[]{
    const w=textWidth(word);
    if(used+w<=limit){line+=word;used+=w;continue;}
    if(w>limit){
-    for(const char of word){const cw=charWidth(char.codePointAt(0)!);if(used+cw>limit){lines.push(line);line='';used=0;}line+=char;used+=cw;}
+    for(const char of graphemes(word)){const cw=cellWidth(char);if(used+cw>limit){lines.push(line);line='';used=0;}line+=char;used+=cw;}
     continue;
    }
    lines.push(line.trimEnd());
@@ -73,18 +74,24 @@ export function wrap(text:string,width:number):string[]{
  return lines;
 }
 
-export type Tone='ok'|'warn'|'error'|'muted'|'accent'|'bold'|'inverse';
-const codes:Record<Tone,[string,string]>={ok:['32','39'],warn:['33','39'],error:['31','39'],muted:['2','22'],accent:['36','39'],bold:['1','22'],inverse:['7','27']};
+export type Tone='ok'|'warn'|'error'|'muted'|'accent'|'bold'|'inverse'|'selected'|'info';
+const codes:Record<Tone,[string,string]>={selected:['1;4','0'],info:['34','39'],ok:['32','39'],warn:['33','39'],error:['31','39'],muted:['2','22'],accent:['36','39'],bold:['1','22'],inverse:['7','27']};
 /** Whether colour may be used on a stream: a terminal, NO_COLOR unset, TERM not dumb. */
 export function colourEnabled(stream:{isTTY?:boolean}=process.stdout,env:NodeJS.ProcessEnv=process.env):boolean{
  return Boolean(stream.isTTY)&&env.NO_COLOR===undefined&&env.TERM!=='dumb';
 }
 export interface Paint {(tone:Tone,text:string):string;enabled:boolean}
-export function painter(enabled:boolean):Paint{
+export function painter(enabled:boolean,env:NodeJS.ProcessEnv=process.env):Paint{
+ enabled=enabled&&env.NO_COLOR===undefined&&env.TERM!=='dumb';
+ const rich=/truecolor|24bit/i.test(env.COLORTERM??''),indexed=/256color/i.test(env.TERM??'');
+ const light=Number(env.COLORFGBG?.split(';').at(-1)??0)>=7;
+ const colors:Partial<Record<Tone,[number,string]>>=light?
+  {ok:[28,'0;112;56'],warn:[130,'150;86;0'],error:[124,'164;47;44'],info:[25,'36;92;151'],accent:[24,'20;99;124'],muted:[241,'94;94;94']}:
+  {ok:[71,'65;154;102'],warn:[172,'181;130;45'],error:[167,'210;87;83'],info:[68,'77;141;190'],accent:[73,'71;151;162'],muted:[245,'130;130;130']};
  const paint=((tone:Tone,text:string)=>{
   // Inverse stays even without colour: it is how the selected row is shown, and it is not a colour.
-  if(!enabled&&tone!=='inverse'&&tone!=='bold')return text;
-  const [on,off]=codes[tone];return '\x1b['+on+'m'+text+'\x1b['+off+'m';
+  if(!enabled&&tone!=='inverse'&&tone!=='bold'&&tone!=='selected')return text;
+  const color=colors[tone];const [on,off]=color&&(rich||indexed)?[rich?'38;2;'+color[1]:'38;5;'+color[0],'39']:codes[tone];return '\x1b['+on+'m'+text+'\x1b['+off+'m';
  }) as Paint;
  paint.enabled=enabled;
  return paint;

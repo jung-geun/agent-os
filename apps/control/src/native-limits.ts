@@ -49,6 +49,9 @@ export async function readPaneSettings(store:{get(name:string):Promise<string|un
  try{const text=await store?.get(paneSettingsFile);return PaneSettings.parse(text?JSON.parse(text):{});}catch{return PaneSettings.parse({});}
 }
 
+export const detachedChildrenFile='native-detached-children.json';
+export async function readDetachedChildren(store:Pick<Store,'get'>){try{return (await store.get(detachedChildrenFile))!=='off';}catch{return false;}}
+
 /** Parses a change of agent.limits: a JSON object (or its text) of some of the numbers; null for a key puts it back to its default. */
 export function parseAgentLimits(input:unknown,current:AgentLimits):AgentLimits{
  let value=input;
@@ -77,6 +80,12 @@ export function agentLimitSettingRows(store:Store,changed?:()=>void){
   read:async()=>readAgentLimits(store),
   parse:async(input:unknown)=>parseAgentLimits(input,await readAgentLimits(store)),
   write:async(value:unknown)=>{await store.set(agentLimitsFile,JSON.stringify(value));changed?.();},
+ },{
+  key:'agent.detachedChildren',group:'에이전트',who:'owner' as const,
+  description:'부모 응답이 끝난 뒤에도 하위와 안전한 백그라운드 작업을 계속하고 완료하면 대화를 깨웁니다.',values:'on | off (기본 on)',
+  read:async()=>await readDetachedChildren(store)?'on':'off',
+  parse:(input:unknown)=>z.enum(['on','off']).parse(input),
+  write:async(value:unknown)=>{await store.set(detachedChildrenFile,z.enum(['on','off']).parse(value));changed?.();},
  },{
   key:'agent.paneConfirm',group:'에이전트',
   description:'에이전트가 자기 대화 트리(자기·상위·하위) 밖의 다른 대화에 지시를 넣거나(pane send) 멈출 때 확인 카드를 띄웁니다. 끄면 소유자 대화끼리는 카드 없이 됩니다(게스트·멤버 대화는 늘 불가). 읽기·기다리기는 늘 허용.',

@@ -1,3 +1,6 @@
+import {configuredHostAliases} from './ssh-hosts.ts';
+import {createHousekeeping} from './housekeeping-inventory.ts';
+import {housekeepingTool,registerHousekeepingRoutes} from './housekeeping-routes.ts';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import staticFiles from '@fastify/static';
@@ -158,8 +161,11 @@ import {installToolRules} from './native-tools-openclaw/policy.ts';
 import {installOpenClawRunTools} from './native-tools-openclaw/run-tools.ts';
 import {reportRoutes} from './report-routes.ts';
 import {DevHostService} from './dev-hosts.ts';
+import {registerGitRepoRoutes} from './git-repos-routes.ts';
 import {registerDevHostRoutes} from './dev-hosts-routes.ts';
 import {installDevHosts} from './dev-hosts-tool.ts';
+import {ResetPassService,installResetPasses} from './reset-passes.ts';
+import {registerResetPassRoutes} from './reset-pass-routes.ts';
 export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;/** Generation mode only (AGENTOS_GENERATION_ID): this Control's generation; it listens on generation.identity.port. */generation?:ControlGeneration;close():Promise<void> }
 export async function createControl(config:AppConfig,options:{webRoot?:string}={}):Promise<Control>{
  requireSupportedNodeRuntime();
@@ -426,9 +432,14 @@ app.addHook('preClose',async()=>{projectChecks.close();projects.close();});
 const activity=new ActivityService({spans:new ActivitySpans(db.sql),store:hostPrivate,probe:createActivityProbe(),get journal(){return memoryFacade.available?(entry:{slug:string;title:string;content:string})=>memoryFacade.record(entry):undefined;},audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Activity tracking reported a problem')});registerActivityRoutes(app,{activity,auth:ownerAuth});everywhere.activity=activity;installActivity(nativeAgent,activity);if(remoteVms)installRemoteVm(nativeAgent,remoteVms);if(remoteAgents)installRemoteAgents(nativeAgent,remoteAgents);await activity.start();app.addHook('preClose',async()=>{activity.close();});
 // 파일·디스크 탐색기 (disk-explorer*.ts, disk-scan*.ts): 소유자 전용 목록·미리보기·크기 스캔(작업 스레드, 메모리 캐시)·휴지통 이동.
 const privateReal=await realpath(config.privateDir).catch(()=>config.privateDir),diskScans=new DiskScans({protectedRoots:[...new Set([config.privateDir,privateReal])]});registerDiskExplorerRoutes(app,{explorer:new DiskExplorer({home:homedir(),privateRoots:[config.privateDir],keepRoots:[join(config.home,'current'),join(config.home,'releases'),join(config.home,'runtime')],workspace:agentWorkspace,scans:diskScans}),auth:ownerAuth});app.addHook('preClose',async()=>{diskScans.close();});
-// 개발 컴퓨터 (dev-hosts*.ts, docs/dev-hosts.md): Mac minis and SSH servers the owner switched on; agents use exec host, dev_hosts and dev_sync.
+// 개발 컴퓨터 (dev-hosts*.ts, docs/sandboxes.md): Mac minis and SSH servers the owner switched on; agents use exec host, dev_hosts and dev_sync.
 const devHosts=await new DevHostService({store:hostPrivate,privateDir:config.privateDir,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Development computers reported a problem')}).load();
 registerDevHostRoutes(app,{devHosts,auth:ownerAuth});installDevHosts(nativeAgent,devHosts);
+// 초기화권 (reset-passes.ts, docs/reset-passes.md): the subscriptions' limit reset passes — shown, told about, and used by the owner's mode.
+const resetPasses=new ResetPassService({store:hostPrivate,models,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Reset passes reported a problem')}).start();
+registerResetPassRoutes(app,{resetPasses,auth:ownerAuth});installResetPasses(nativeAgent,resetPasses);app.addHook('preClose',async()=>{resetPasses.close();});
+// 저장소 (git-repos*.ts): the chat sidebar's read-only git status of the folders AgentOS works in, on this computer and on development computers.
+registerGitRepoRoutes(app,{agent:nativeAgent,auth:ownerAuth,devHosts});
 // Memory tidying (agent-vault-dream.ts) runs inside the Agent Vault plugin (its timer and routes stop with it).
 app.addHook('preClose',async()=>{await settleShutdown(()=>skillWorkshop.close());});
 // 도구·스킬 app: skills the owner writes, uploads or imports from a folder (skill-import.ts, kept by the workshop registry), and the
@@ -437,6 +448,12 @@ registerSkillRoutes(app,{workshop:skillWorkshop,auth:ownerAuth,protectedRoots:[a
 // OpenClaw · Hermes settings migration (agent-migration.ts): owner-only scan/apply through the services above; source folders are only read.
 registerAgentMigrationRoutes(app,{migration:new AgentMigrationService({store:hostPrivate,protectedRoots:[await realpath(config.privateDir)],home:homedir(),models,discord,telegram,slack,automations,skills:skillWorkshop,get vault(){return agentVaultHandles()?.vault;},mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}}),auth:ownerAuth});
 const agentToolSettings=await installAgentTools(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,mcp:mcpServers,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Agent tool settings reported a problem')});
+const housekeeping=createHousekeeping({store:hostPrivate,db,automations,skills:skillWorkshop,mcp:mcpServers,hooks:nativeAgent.hooks,hostAliases:configuredHostAliases,catalog:()=>nativeAgent.toolCatalog(),library:workshopLibrary,accounts:async()=>(await models.connections()).items.map(c=>c.id),onError:error=>app.log.warn({err:error},'Housekeeping inspection failed')});
+agentosSettings.deps.housekeeping=housekeeping;
+registerHousekeepingRoutes(app,{service:housekeeping,auth:ownerAuth});
+const beforeHousekeeping=nativeAgent.runTools;nativeAgent.runTools=run=>[...beforeHousekeeping(run),...run.role==='main'?[housekeepingTool(housekeeping)]:[]];
+housekeeping.start();app.addHook('preClose',()=>housekeeping.close());
+
 // OpenClaw's built-in tools as AgentOS tools (native-tools-openclaw/): the tool profile and allow/deny rules (agent.toolProfile, agent.toolsAllow,
 // agent.toolsDeny, GET/PUT /api/tools/profile) and the run tools added for parity (message, sessions_*, progress_card, theme, secrets, tts, image_generate), off until allowed.
 const openClawRules=await installToolRules(nativeAgent,{app,auth:ownerAuth,store:hostPrivate});

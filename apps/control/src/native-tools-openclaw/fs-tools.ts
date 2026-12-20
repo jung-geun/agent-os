@@ -48,27 +48,27 @@ async function readSmall(path:string):Promise<string|null>{
  try{const data=await handle.readFile();if(data.includes(0))throw new PatchError(path+' is a binary file.');return data.toString('utf8');}finally{await handle.close();}
 }
 
-const PatchInput=z.object({input:z.string().min(1).max(openClawFileLimits.patchChars)}).strict();
+export const PatchInput=z.object({input:z.string().min(1).max(openClawFileLimits.patchChars)}).strict();
 interface Planned {op:PatchOp;path:string;target:string;before:string|null;after:string|null}
-async function applyPatch(context:NativeToolContext,helpers:WorkspaceHelpers,input:string):Promise<ToolOutput>{
+export async function applyPatch(context:NativeToolContext,helpers:Pick<WorkspaceHelpers,'resolve'|'write'|'lock'>,input:string,io:{read:typeof readSmall;remove:(p:string)=>Promise<void>;remote:boolean}={read:readSmall,remove:unlink,remote:false}):Promise<ToolOutput>{
  let ops:PatchOp[];
  try{ops=parsePatch(input);}catch(error){if(error instanceof PatchError)throw new AppError('invalid_input',error.message,422);throw error;}
  if(ops.length>openClawFileLimits.files)throw new AppError('invalid_input','A patch changes at most '+openClawFileLimits.files+' files.',422);
  // Resolve every path (scope, protected state, symlinks) and keep it inside the work folder.
  const where=async(path:string)=>{
   const resolved=await helpers.resolve(path);
-  if(!pathInside(context.root,resolved))throw new AppError('forbidden','apply_patch only changes files inside the work folder ('+context.root+'): '+path,403);
+  if(!io.remote&&!pathInside(context.root,resolved))throw new AppError('forbidden','apply_patch only changes files inside the work folder ('+context.root+'): '+path,403);
   return resolved;
  };
  const plan:Planned[]=[];
  try{
   for(const op of ops){
    const path=await where(op.path),target=op.kind==='update'&&op.moveTo?await where(op.moveTo):path;
-   const before=await readSmall(path);
+   const before=await io.read(path);
    if(op.kind==='add'){if(before!==null)throw new PatchError('Add File '+op.path+': the file already exists; use Update File.');plan.push({op,path,target,before,after:op.content});continue;}
    if(before===null)throw new PatchError((op.kind==='delete'?'Delete File ':'Update File ')+op.path+': the file does not exist.');
    if(op.kind==='delete'){plan.push({op,path,target,before,after:null});continue;}
-   if(target!==path&&await readSmall(target)!==null)throw new PatchError('Move to '+op.moveTo+': that file already exists.');
+   if(target!==path&&await io.read(target)!==null)throw new PatchError('Move to '+op.moveTo+': that file already exists.');
    plan.push({op,path,target,before,after:applyHunks(op.path,before,op.hunks)});
   }
  }catch(error){if(error instanceof PatchError)throw new AppError('invalid_input',error.message+' Nothing was changed.',422);throw error;}
@@ -77,12 +77,12 @@ async function applyPatch(context:NativeToolContext,helpers:WorkspaceHelpers,inp
  for(const item of plan){
   // A file changed since it was read (another call of the same response) is not overwritten.
   await helpers.lock(item.path,async()=>{
-   if(await readSmall(item.path)!==item.before)throw new AppError('conflict',item.op.path+' changed while the patch was prepared; nothing more was changed'+(done.length?' (already applied: '+done.join(', ')+')':'')+'. Read it again and resend.',409);
+   if(await io.read(item.path)!==item.before)throw new AppError('conflict',item.op.path+' changed while the patch was prepared; nothing more was changed'+(done.length?' (already applied: '+done.join(', ')+')':'')+'. Read it again and resend.',409);
    await context.checkpoint?.before(item.path);
-   if(item.after===null){await unlink(item.path);await context.checkpoint?.after(item.path,'');}
+   if(item.after===null){await io.remove(item.path);await context.checkpoint?.after(item.path,'');}
    else if(item.target!==item.path){
     await context.checkpoint?.before(item.target);
-    await helpers.write(item.target,item.after);await unlink(item.path);
+    await helpers.write(item.target,item.after);await io.remove(item.path);
     await context.checkpoint?.after(item.target,item.after);await context.checkpoint?.after(item.path,'');
    }else{await helpers.write(item.path,item.after);await context.checkpoint?.after(item.path,item.after);}
   });

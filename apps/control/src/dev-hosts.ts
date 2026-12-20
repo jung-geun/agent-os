@@ -8,10 +8,11 @@ import {AppError,type Principal} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
 import {SshAlias,SshHostKeyType} from '@agent-os/contracts/remote-hosts';
 import {SSH_BINARY,SSH_CONFIG_LIMITS,SSH_KEYGEN,SSH_KEYSCAN,knownHostsName,parseHostKeys,parseSshConfig,parseSshG,remoteCommand,runProcess,sshEnvironment,sshFailure,type SshConfigSource} from '../../host-bridge/src/ssh.ts';
+import {SandboxConnections,type ConnectionStatus,type LaunchMaster} from './sandbox-connection.ts';
 import {SshAgentLocator} from './ssh-agent-socket.ts';
 
 /*
- * 개발 컴퓨터 (docs/dev-hosts.md): other computers the owner connected — Mac minis on the LAN, SSH servers — that agents use as
+ * 개발 컴퓨터 (docs/sandboxes.md): other computers the owner connected — Mac minis on the LAN, SSH servers — that agents use as
  * development environments. The registry lives in private state (`dev-hosts.json`); candidates are the concrete Host aliases of the
  * host user's ~/.ssh/config. Nothing is used until the owner switches a host on, which pins its SSH host key (from known_hosts or a
  * scan the owner confirmed). Every connection is the system ssh with the owner's own config and ssh-agent (AgentOS never reads key
@@ -40,6 +41,7 @@ export type DevHostFacts=z.infer<typeof DevHostFacts>;
 export const DevHostStatus=z.object({online:z.boolean(),load:z.array(z.number()).max(3).nullable(),memAvailableMb:z.number().int().nullable(),checkedAt:z.string(),error:z.string().max(400).nullable()});
 export type DevHostStatus=z.infer<typeof DevHostStatus>;
 const Entry=z.object({
+ sandboxFull:z.boolean().optional(),
  label:z.string().trim().min(1).max(100),enabled:z.boolean(),workRoot:WorkRoot,hostKey:HostKey.nullable(),
  facts:DevHostFacts.nullable(),status:DevHostStatus.nullable(),
  /** Why the host was switched off by AgentOS itself (a changed host key); the owner clears it by switching the host on again. */
@@ -48,7 +50,7 @@ const Entry=z.object({
 export type DevHostEntry=z.infer<typeof Entry>;
 const RegistryFile=z.object({version:z.literal(1),hosts:z.record(z.string(),Entry)});
 type Registry=z.infer<typeof RegistryFile>;
-export const DevHostSaveInput=z.object({enabled:z.boolean().optional(),label:z.string().trim().min(1).max(100).optional(),workRoot:WorkRoot.optional(),confirmFingerprint:z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/).optional()}).strict();
+export const DevHostSaveInput=z.object({sandboxFull:z.boolean().optional(),enabled:z.boolean().optional(),label:z.string().trim().min(1).max(100).optional(),workRoot:WorkRoot.optional(),confirmFingerprint:z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/).optional()}).strict();
 export const DevHostAliasInput=z.union([SshAlias,z.literal(LOCAL_HOST)]);
 
 /** Reads only regular files, bounded, never key files (same rule as ssh-hosts.ts). */
@@ -184,7 +186,7 @@ const scratch=['/tmp','/var/tmp','/private/tmp','/dev'];
 const writeLike=/(^|[\s;&|(`])(rm|mv|cp|tee|mkdir|rmdir|touch|chmod|chown|chgrp|ln|dd|truncate|install|rsync|scp|unzip|tar|curl\s[^;|&]*-o|wget|git\s+(clone|init|worktree)|sed\s+-i|perl\s+-p?i|npm\s+(i|install)\s+-g|pip3?\s+install|brew|apt(-get)?|systemctl|launchctl|crontab|docker\s+(run|rm|rmi|volume|system))\b|>>?|\bsudo\b/;
 /**
  * Why a remote command may write outside the host's work root, or null: a working directory outside it, or a write-like command that
- * names a path outside it. A heuristic that only decides whether to ask (the remote computer has no sandbox); docs/dev-hosts.md says so.
+ * names a path outside it. A heuristic that only decides whether to ask (the remote computer has no sandbox); docs/sandboxes.md says so.
  */
 export function outsideWorkRoot(command:string,cwd:string,root:string,home:string):string|null{
  if(!insidePosix(root,cwd))return '작업 루트('+root+') 밖의 폴더에서 실행: '+cwd;
@@ -207,6 +209,7 @@ export interface DevHostServiceOptions {
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
  /** Private directory for the pinned known_hosts files (never reachable by agents). */
  privateDir:string;
+ launchMaster?:LaunchMaster;
  home?:string;env?:NodeJS.ProcessEnv;run?:Run;config?:SshConfigSource;
  agent?:Pick<SshAgentLocator,'locate'|'invalidate'>;
  /** The owner notification path (a changed host key). */
@@ -216,7 +219,7 @@ export interface DevHostServiceOptions {
 }
 export interface DevHostCandidate {alias:string;registered:boolean;infra:boolean;proxied:boolean;user:string|null;hostname:string|null;port:number|null}
 export interface DevHostKeyView {type:string;fingerprint:string;known:boolean;scanned:boolean}
-export interface DevHostView {alias:string;label:string;enabled:boolean;usable:boolean;workRoot:string;workRootPath:string|null;fingerprint:string|null;facts:DevHostFacts|null;status:DevHostStatus|null;blocked:string|null;updatedAt:string}
+export interface DevHostView {sandboxFull?:boolean;connection?:ConnectionStatus;alias:string;label:string;enabled:boolean;usable:boolean;workRoot:string;workRootPath:string|null;fingerprint:string|null;facts:DevHostFacts|null;status:DevHostStatus|null;blocked:string|null;updatedAt:string}
 type Effective={user:string;hostname:string;port:number;proxied:boolean;hostKeyAlias:string|null};
 
 export class DevHostService{
@@ -226,8 +229,14 @@ export class DevHostService{
  private refreshing=new Map<string,Promise<void>>();
  private syncLocks=new Map<string,Promise<unknown>>();
  private local:{facts:DevHostFacts;status:DevHostStatus}|null=null;
+ readonly connections:SandboxConnections;
  constructor(readonly options:DevHostServiceOptions){
   this.home=options.home??homedir();this.env=options.env??process.env;this.run=options.run??runProcess;this.source=options.config??fileSource;
+  this.connections=new SandboxConnections(join(options.privateDir,'sandbox-sockets'),async alias=>{
+   const key=this.require(alias).entry.hostKey!,pin=await this.pinnedFile(alias,key),env=await this.sshEnv();
+   if(this.require(alias).entry.hostKey!==key)throw new AppError('forbidden','접속 중 호스트 구성이 바뀌었습니다.',403);
+   return {alias,options:devSshOptions(key.type,pin,alias),env};
+  },DevHostService.keyChanged,alias=>this.blockForKeyChange(alias),options.launchMaster);
   this.agent=options.agent??new SshAgentLocator({home:this.home,env:this.env,run:this.run});
  }
  private now(){return this.options.now?.()??new Date();}
@@ -249,7 +258,7 @@ export class DevHostService{
  usable():[string,DevHostEntry][]{return Object.entries(this.registry.hosts).filter(([,entry])=>entry.enabled&&!!entry.hostKey&&!entry.blocked);}
  usableCount(){return this.usable().length;}
  private view(alias:string,entry:DevHostEntry):DevHostView{
-  return {alias,label:entry.label,enabled:entry.enabled,usable:entry.enabled&&!!entry.hostKey&&!entry.blocked,workRoot:entry.workRoot,workRootPath:entry.facts?.home?resolveWorkRoot(entry.workRoot,entry.facts.home):null,
+  return {alias,sandboxFull:entry.sandboxFull===true,connection:this.connections.status(alias),label:entry.label,enabled:entry.enabled,usable:entry.enabled&&!!entry.hostKey&&!entry.blocked,workRoot:entry.workRoot,workRootPath:entry.facts?.home?resolveWorkRoot(entry.workRoot,entry.facts.home):null,
    fingerprint:entry.hostKey?.fingerprint??null,facts:entry.facts,status:entry.status,blocked:entry.blocked,updatedAt:entry.updatedAt};
  }
 
@@ -312,7 +321,7 @@ export class DevHostService{
  /** A changed host key: the host is switched off at once and the owner is told (notification path), never silently re-pinned. */
  async blockForKeyChange(alias:string){
   const entry=this.entry(alias);if(!entry||entry.blocked)return;
-  const at=this.now().toISOString();entry.enabled=false;entry.blocked='호스트 키가 고정한 키('+(entry.hostKey?.fingerprint??'?')+')와 다릅니다 ('+at+'). 서버 재설치가 확실하면 연결 시험 후 새 지문을 확인하고 다시 켜세요.';entry.updatedAt=at;
+  const at=this.now().toISOString();entry.enabled=false;this.connections.close(alias);entry.blocked='호스트 키가 고정한 키('+(entry.hostKey?.fingerprint??'?')+')와 다릅니다 ('+at+'). 서버 재설치가 확실하면 연결 시험 후 새 지문을 확인하고 다시 켜세요.';entry.updatedAt=at;
   await this.persist();
   await this.options.notifyOwner?.('⚠ 개발 컴퓨터 "'+entry.label+'"('+alias+')의 SSH 호스트 키가 AgentOS가 고정한 키와 다릅니다. 중간자 공격일 수 있어 이 컴퓨터를 끄고 에이전트 작업을 멈췄습니다. 서버가 재설치된 것이 확실하면 설정 › 개발 컴퓨터에서 연결 시험으로 새 지문을 확인한 뒤 다시 켜세요.').catch(error=>this.options.onError?.(error));
  }
@@ -356,7 +365,8 @@ export class DevHostService{
   const target=await this.effective(alias,0);if(!target)throw new AppError('invalid_input','ssh -G로 별칭의 설정을 읽지 못했습니다',422);
   const keys=await this.hostKeys(alias,target),entry=this.entry(alias),pinned=entry?.hostKey??null;
   const pinStill=pinned?(keys.raw.has(pinned.fingerprint)||target.proxied&&keys.keys.length===0):false;
-  const state=pinned?(pinStill?'pinned':'changed'):keys.mismatch?'mismatch':keys.trusted?(keys.keys.some(key=>key.scanned)?'known':'known-only'):keys.keys.length?'unknown':'unreachable';
+  if(pinned&&keys.keys.some(k=>k.scanned)&&!keys.keys.some(k=>k.scanned&&k.fingerprint===pinned.fingerprint))await this.blockForKeyChange(alias);
+  const state=entry?.blocked?'changed':pinned?(pinStill?'pinned':'changed'):keys.mismatch?'mismatch':keys.trusted?(keys.keys.some(key=>key.scanned)?'known':'known-only'):keys.keys.length?'unknown':'unreachable';
   const use=state==='pinned'?pinned:state==='known'||state==='known-only'?keys.trusted:null;
   let detected:{facts:DevHostFacts;status:DevHostStatus}|null=null,error:string|null=null;
   if(use){try{detected=await this.detect(alias,use);}catch(failure){error=failure instanceof Error?failure.message:'연결 실패';}}
@@ -387,9 +397,12 @@ export class DevHostService{
    const detected=await this.detect(alias,pinned);
    if(!detected.facts.tools.bash)throw new AppError('invalid_input','이 컴퓨터에 bash가 없어 명령을 실행할 수 없습니다',422);
    if(!detected.facts.home.startsWith('/'))throw new AppError('invalid_input','원격 사용자의 홈 디렉터리를 알 수 없습니다',422);
+   if(entry.hostKey?.fingerprint!==pinned.fingerprint)entry.sandboxFull=false;
    entry.hostKey=pinned;entry.facts=detected.facts;entry.status=detected.status;entry.blocked=null;entry.enabled=true;
    await this.pinnedFile(alias,pinned);
   }else if(input.enabled===false)entry.enabled=false;
+  if(input.enabled!==undefined||input.workRoot)this.connections.close(alias);
+  if(typeof input.sandboxFull==='boolean'){entry.sandboxFull=input.sandboxFull;this.connections.close(alias);}
   entry.updatedAt=now;this.registry.hosts[alias]=entry;await this.persist();
   return this.view(alias,entry);
  }
@@ -397,7 +410,7 @@ export class DevHostService{
  async remove(owner:Principal,alias:string){
   requireOwner(owner);await this.ready();
   if(!this.entry(alias))throw new AppError('not_found','등록된 개발 컴퓨터가 아닙니다',404);
-  delete this.registry.hosts[alias];await this.persist();
+  this.connections.close(alias);delete this.registry.hosts[alias];await this.persist();
   await unlink(join(this.knownDir,SshAlias.parse(alias)+'.known_hosts')).catch(()=>{});
   return {removed:true};
  }
@@ -412,9 +425,16 @@ export class DevHostService{
   const home=entry.facts?.home;if(!home)throw new AppError('invalid_input','개발 컴퓨터 "'+alias+'"의 홈 디렉터리를 아직 모릅니다. 소유자가 연결 시험을 다시 해야 합니다.',409);
   return {entry,root:resolveWorkRoot(entry.workRoot,home),home};
  }
+ /** A registered build host does not become an unrestricted sandbox as a side effect of an upgrade. */
+ requireSandbox(alias:string){
+  const target=this.require(alias);
+  if(target.entry.sandboxFull!==true)throw new AppError('forbidden','소유자가 설정 › 개발 컴퓨터에서 이 호스트를 전체 권한 샌드박스로 허용해야 합니다.',403);
+  return target;
+ }
  /** Launch plan of one remote exec: ssh argv (stdin kept open for the remote watcher), env, and the remote cwd. */
  async execPlan(alias:string,input:{command:string;cwd?:string}){
   const {entry,root,home}=this.require(alias),cwd=resolveRemoteCwd(root,home,input.cwd);
+  if(this.connections.status(alias).state!=='disconnected')return {...await this.connections.channel(alias,remoteExecArgv(root,cwd,input.command)),cwd,root,label:entry.label+' ('+alias+')'};
   const file=await this.pinnedFile(alias,entry.hostKey!);
   return {file:SSH_BINARY,args:devSshArgv(alias,entry.hostKey!.type,file,remoteExecArgv(root,cwd,input.command),{stdin:true}),env:await this.sshEnv(),cwd,root,label:entry.label+' ('+alias+', '+(entry.facts?.os??'?')+')'};
  }

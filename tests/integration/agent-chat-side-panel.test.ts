@@ -69,7 +69,7 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
  afterAll(async()=>{await browser?.close();await server?.close();});
 
  const requests:string[]=[],bodies:{path:string;method:string;body:Record<string,unknown>}[]=[];
- async function open(width:number,{stored,stream,path='/task-console'}:{stored?:Record<string,string>;stream?:string;path?:string}={}):Promise<Page>{
+ async function open(width:number,{stored={'agentos.chat.side':'session'},stream,path='/task-console'}:{stored?:Record<string,string>;stream?:string;path?:string}={}):Promise<Page>{
   const page=await browser.newPage({viewport:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   // The fixtures are dated around 2026-12-09 18:30 KST; the page's clock is held there so "그저께" stays true on any day.
   await page.clock.setFixedTime(new Date('2026-12-09T09:30:00.000Z'));

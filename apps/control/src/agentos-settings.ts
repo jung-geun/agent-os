@@ -26,12 +26,15 @@ import {shareSettingRows} from './native-share.ts';
 import {askWaitSettingRows} from './native-ask.ts';
 import {agentLimitSettingRows} from './native-limits.ts';
 import {chatAnswerSettingRows} from './native-chat-answer.ts';
-import {backgroundModelSettingRows} from './background-model.ts';
+import {resetPassSettingRows} from './reset-passes.ts';
+import {backgroundModelSettingRows,readBackgroundModelMode} from './background-model.ts';
 import {instructionSettingRows} from './native-instructions.ts';
 import {queueModeSettingRows} from './native-queue-mode.ts';
-import {subagentModelSettingRows} from './native-subagent-models.ts';
-import {modelEscalationSettingRows} from './native-model-escalation.ts';
-import {modelTierSettingRows} from './model-allowlist.ts';
+import {readSubagentModels,subagentModelSettingRows} from './native-subagent-models.ts';
+import {modelEscalationSettingRows,readModelEscalation,startEffortSettingRows} from './native-model-escalation.ts';
+import {modelTierSettingRows,readAutoSlots} from './model-allowlist.ts';
+import {modelTierView,type ModelTierView} from './model-tier-view.ts';
+import type {RouterConnection} from './native-model-router.ts';
 import {eagerToolsSettingRows} from './native-prompt.ts';
 import {openClawToolSettingRows} from './native-tools-openclaw/policy.ts';
 import {messageSettingRows} from './native-tools-openclaw/run-tools.ts';
@@ -79,6 +82,7 @@ const LastFailure=z.object({at:z.string(),key:z.string(),error:z.string(),reques
 type LastFailure=z.infer<typeof LastFailure>;
 
 export interface AgentOSSettingsDeps {
+ housekeeping?:Pick<import('./housekeeping.ts').Housekeeping,'settings'|'list'>;
  agent:{
   status():Promise<NativeStatus>;
   updateConfig(input:unknown):Promise<unknown>;
@@ -123,6 +127,8 @@ interface Setting {
  /** The allowed values, in words. */
  values:string;
  who:'manager'|'owner';
+ /** Never writable by an agent run, even one started from the owner console. */
+ ownerClientOnly?:boolean;
  read():Promise<unknown>;
  /** The input as the value to write; throws invalid_input with what is allowed. */
  parse(input:unknown):Promise<unknown>|unknown;
@@ -137,6 +143,8 @@ interface Setting {
  write(value:unknown):Promise<void>;
  /** After a deferred change, what to wait for before applying it. */
  settle?():Promise<void>;
+ /** Read-only facts a settings screen shows beside the value (what it resolves to now); only `entries({detail:true})` asks for them. */
+ detail?():Promise<unknown>;
 }
 
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
@@ -275,11 +283,13 @@ export class AgentOSSettings {
    ...agentLimitSettingRows(this.deps.store),
    ...chatAnswerSettingRows(this.deps.store),
    ...backgroundModelSettingRows(this.deps.store),
+   ...resetPassSettingRows(this.deps.store),
    ...instructionSettingRows(this.deps.store),
    ...queueModeSettingRows(this.deps.store),
    ...subagentModelSettingRows(this.deps.store),
    ...modelEscalationSettingRows(this.deps.store),
-   ...modelTierSettingRows(this.deps.store),
+   ...modelTierSettingRows(this.deps.store).map(row=>({...row,detail:()=>this.modelTierDetail()})),
+   ...startEffortSettingRows(this.deps.store),
    ...eagerToolsSettingRows(this.deps.store),
    ...openClawToolSettingRows(this.deps.store),
    ...messageSettingRows(this.deps.store),
@@ -345,6 +355,13 @@ export class AgentOSSettings {
   list.push(...metricsHistorySettingRows(this.deps.store));
   list.push(...prometheusSettingRows(this.deps.store,()=>collectorHooks.poke()));
   list.push(...workshopSettingRows(this.deps.store));
+  const cleanup=this.deps.housekeeping;
+  if(cleanup)for(const [field,description,values] of [
+   ['interval','정리 제안 점검 간격(일). 0이면 예약을 끕니다.','0 ~ 365 (기본 7)'],
+   ['autoDisable','미사용·실패 항목을 보관 후 자동으로 끕니다. 삭제는 자동화하지 않습니다.','true | false'],
+  ] as const)list.push({key:'housekeeping.'+field,group:'정리',description,values,who:'owner',ownerClientOnly:true,
+   read:async()=>(await cleanup.list()).settings[field],parse:value=>field==='autoDisable'?bool(value):int(value,0,365),
+   write:async value=>{await cleanup.settings({[field]:value});}});
   list.push(...dreamSettingRows(this.deps.store));
   list.push(...agentVaultUpdateSettingRows(this.deps.store));
   list.push(...nextInputSettingRows(this.deps.store));
@@ -441,13 +458,25 @@ export class AgentOSSettings {
   return parsed.slice(-limit).reverse();
  }
  /** The catalogue as data for the installation owner's own clients (the `agentos` CLI/TUI, cli-routes.ts); secrets only as set or not. */
- async entries():Promise<{items:{key:string;group:string;description:string;values:string;who:'manager'|'owner';guarded:boolean;value:unknown;readable:boolean}[];secrets:{key:string;state:string}[]}>{
+ async entries(options:{detail?:boolean}={}):Promise<{items:{key:string;group:string;description:string;values:string;who:'manager'|'owner';guarded:boolean;value:unknown;readable:boolean;detail?:unknown}[];secrets:{key:string;state:string}[]}>{
   const items=[];
   for(const setting of await this.catalogue()){
    const read=await setting.read().then(value=>({value,readable:true}),()=>({value:null,readable:false}));
-   items.push({key:setting.key,group:setting.group,description:setting.description,values:setting.values,who:setting.who,guarded:Boolean(setting.risk),...read});
+   // A row's read-only detail (the 모델 등급 table's resolved models) only for the web settings screen; a failure leaves it out.
+   const detail=options.detail&&setting.detail?await setting.detail().catch(error=>{this.deps.onError?.(error);return undefined;}):undefined;
+   items.push({key:setting.key,group:setting.group,description:setting.description,values:setting.values,who:setting.who,guarded:Boolean(setting.risk),...read,...detail!==undefined?{detail}:{}});
   }
   return {items,secrets:await this.secrets()};
+ }
+ /** What the 모델 등급 table shows beside agent.modelTiers: the models the slots resolve to now, per provider and tier (model-tier-view.ts). */
+ private async modelTierDetail():Promise<ModelTierView>{
+  const {agent,store}=this.deps;
+  await readAutoSlots(store);
+  const [connections,escalation,subagents,background,status,balancer]=await Promise.all([
+   agent.options.models.connections().then(value=>value.items as RouterConnection[],()=>[] as RouterConnection[]),
+   readModelEscalation(store),readSubagentModels(store),readBackgroundModelMode(store),agent.status(),agent.balancer?.settings().catch(()=>undefined),
+  ]);
+  return modelTierView({connections,accounts:balancer?.accounts,escalation,subagents,background,config:status.config});
  }
  /**
   * A change the installation owner makes directly from the local `agentos` CLI (cli-routes.ts authenticates it): the owner is a manager
@@ -455,7 +484,7 @@ export class AgentOSSettings {
   * owner first). There is no asking run to protect, so nothing is deferred. Audited like every other change.
   */
  async ownerSet(input:{key:string;value:unknown;reason:string;confirm?:boolean|undefined},via='agentos CLI'):Promise<{key:string;old:unknown;new:unknown;changed:boolean;message:string}>{
-  const actor:SettingsActor={kind:'owner'},{setting,value,old}=await this.prepare(actor,input);
+  const actor:SettingsActor={kind:'owner'},{setting,value,old}=await this.prepare(actor,input,true);
   if(JSON.stringify(old)===JSON.stringify(value))return {key:setting.key,old,new:old,changed:false,message:'바뀐 것이 없습니다: '+setting.key+'는 이미 '+show(value)+'입니다.'};
   const risk=setting.risk?.(value,actor,old);
   if(risk&&input.confirm!==true)throw new AppError('confirmation_required','이 변경은 확인이 필요합니다: '+risk,409,false,{risk});
@@ -471,8 +500,9 @@ export class AgentOSSettings {
  }
 
  /** The checks every change passes first (who, value, permit) and the current value. */
- private async prepare(actor:SettingsActor,input:{key:string;value:unknown}){
+ private async prepare(actor:SettingsActor,input:{key:string;value:unknown},ownerClient=false){
   const setting=await this.find(input.key);
+  if(setting.ownerClientOnly&&!ownerClient)throw new AppError('forbidden','이 설정은 소유자가 설정 화면 또는 CLI에서 직접 변경해야 합니다.',403);
   if(setting.who==='owner'&&actor.kind!=='owner')throw new AppError('forbidden','"'+setting.key+'"는 웹 콘솔 소유자만 바꿀 수 있습니다. Discord 관리자는 다른 사람을 관리자로 지정하거나 해제할 수 없습니다.',403);
   if(input.value===undefined)throw invalid('바꿀 값(value)을 주세요. 허용 값: '+setting.values);
   const value=await setting.parse(input.value);

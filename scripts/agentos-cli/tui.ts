@@ -9,8 +9,8 @@ import {Terminal} from './tui-terminal.ts';
 
 /*
  * `agentos` with no arguments in a terminal, `agentos tui [screen]`, `agentos chat`: the agent TUI (docs/tui.md). The conversation
- * (tui-agent.ts) and the setup wizard (tui-setup.ts) fill the whole terminal like Claude Code and omp; the admin screens (home, doctor,
- * settings, logs: tui-screens.ts) open from /home /doctor /settings /logs with their tab bar, and Esc brings the conversation back.
+ * (tui-agent.ts), wizard (tui-setup.ts) and management screens share the shell's header, navigation and footer; Esc brings the
+ * conversation back from a management screen. Tab cycles tabs unless the composer is completing a command or path.
  * The App shell (tui-app.ts) is drawn on the terminal (tui-terminal.ts: line-diffing frames, synchronized output) at most every 30 ms.
  * Whatever happens, the terminal is restored on the way out.
  */
@@ -63,15 +63,16 @@ export function buildApp(options:TuiOptions&{invalidate:()=>void;colour:boolean;
   notice:()=>app.notice,
   quit:()=>app.quit(),
  };
+ const health=async()=>{try{app.connection=(await (await ctx.client()).health()).ok;}catch{app.connection=false;}ctx.invalidate();};
  const workspace=join(options.home,'native-workspace');
  screens.set('chat',new AgentScreen(ctx,{session:options.session,newSession:options.newSession,workspace,webUrl:()=>webUrl(options.home),setup:true,focus:true,...options.agent}));
  screens.set('setup',new SetupScreen(ctx,options.setup??setupDeps(options.home,options.root,ctx.client)));
- screens.set('home',new HomeScreen(ctx));
- screens.set('doctor',new DoctorScreen(ctx));
+ screens.set('home',new HomeScreen(ctx,()=>app.issues));
+ screens.set('doctor',new DoctorScreen(ctx,count=>{app.issues=count;}));
  screens.set('settings',new SettingsScreen(ctx));
  screens.set('logs',new LogsScreen(ctx));
  app=new App(screens,options.screen,paint,options.invalidate,{screens:new Set<ScreenId>(['chat','setup']),home:'chat'});
- return {app,screens,ctx};
+ return {app,screens,ctx,health};
 }
 
 export async function runTui(options:TuiOptions):Promise<void>{
@@ -81,17 +82,19 @@ export async function runTui(options:TuiOptions):Promise<void>{
  const invalidate=()=>{if(!scheduled)scheduled=setTimeout(draw,30);};
  const built=buildApp({...options,invalidate,colour:colourEnabled(process.stdout)});
  const {app,screens}=built;
+ const healthTimer=setInterval(()=>void built.health(),15000);healthTimer.unref();
  let failure:unknown=null;
  const fail=(error:unknown)=>{failure=error;app.quit();};
  process.on('uncaughtException',fail);process.on('unhandledRejection',fail);
  try{
   terminal.start(keys=>{void (async()=>{for(const key of keys){if(key.name==='ctrl'&&key.letter==='l')terminal.redraw();await app.handle(key);}invalidate();})().catch(fail);},()=>invalidate());
+  void built.health();
   app.go(options.screen);
   draw();
   await app.exited;
  }finally{
   if(scheduled)clearTimeout(scheduled);
-  terminal.stop();
+  clearInterval(healthTimer);terminal.stop();
   process.off('uncaughtException',fail);process.off('unhandledRejection',fail);
   await Promise.all([...screens.values()].map(screen=>Promise.resolve(screen.close?.()).catch(()=>undefined)));
  }

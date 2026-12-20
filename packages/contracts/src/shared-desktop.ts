@@ -112,6 +112,8 @@ const controlPanelPaths = new Set([
   '/agent-settings/subscriptions',
   '/agent-settings/channels',
   '/agent-settings/agent',
+  '/agent-settings/model-tiers',
+  '/agent-settings/housekeeping',
   '/agent-settings/execution',
   '/agent-settings/environment',
   '/agent-settings/vault',

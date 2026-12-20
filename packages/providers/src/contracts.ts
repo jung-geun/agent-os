@@ -86,6 +86,8 @@ export interface ConnectionUsage {
   status?: string;
   /** Plan the quota answer names, e.g. ChatGPT `plus` or `pro`. */
   plan?: string;
+  /** The reset passes ("초기화권") the subscription holds, read with the quota (reset-passes.ts); absent when never asked. */
+  resetPasses?: import('./reset-passes.ts').ResetPassReading;
 }
 export type ConnectionInfo = {
   id: string; providerId: string; label: string; methodId: string;

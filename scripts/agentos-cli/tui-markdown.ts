@@ -1,4 +1,5 @@
-import {charWidth,textWidth,type Paint,type Tone} from './text.ts';
+import {ui} from './tui-style.ts';
+import {graphemes,cellWidth,textWidth,type Paint,type Tone} from './text.ts';
 
 /*
  * Markdown → terminal rows for the agent TUI (docs/tui.md): what the assistant writes, as Claude Code and omp show it — headings and
@@ -41,8 +42,8 @@ export function wrapSpans(spans:readonly Span[],width:number,paint:Paint,prefix:
    if(w<=room()){flush();row.push({text:part,tones,space});used=w;continue;}
    // A word wider than a whole row (a URL, a long path, Korean without spaces): cut by characters.
    let piece='',pieceWidth=0;
-   for(const char of part){
-    const cw=charWidth(char.codePointAt(0)!);
+   for(const char of graphemes(part)){
+    const cw=cellWidth(char);
     if(used+pieceWidth+cw>room()){if(piece)row.push({text:piece,tones,space:false});flush();piece='';pieceWidth=0;}
     piece+=char;pieceWidth+=cw;
    }
@@ -73,8 +74,8 @@ export function inlineSpans(text:string,base:readonly Tone[]=[]):Span[]{
 /** Cuts a code line into rows of `width` columns (code is never re-wrapped at words). */
 function hardWrap(line:string,width:number):string[]{
  const rows:string[]=[];let row='',used=0;
- for(const char of line.replace(/\t/g,'    ')){
-  const w=charWidth(char.codePointAt(0)!);
+ for(const char of graphemes(line.replace(/\t/g,'    '))){
+  const w=cellWidth(char);
   if(used+w>width){rows.push(row);row='';used=0;}
   row+=char;used+=w;
  }
@@ -90,31 +91,31 @@ export function renderMarkdown(text:string,width:number,paint:Paint,indent=''):s
  for(const raw of lines){
   const opener=/^\s*(`{3,}|~{3,})\s*([^\s`]*)/.exec(raw);
   if(fence){
-   if(opener&&opener[1]!.startsWith(fence.marker[0]!)&&opener[1]!.length>=fence.marker.length&&!opener[2]){out.push(indent+paint('muted','╰'+'─'.repeat(Math.min(inner-1,40))));fence=null;continue;}
-   for(const row of hardWrap(raw,inner-2))out.push(indent+paint('muted','│ ')+row);
+   if(opener&&opener[1]!.startsWith(fence.marker[0]!)&&opener[1]!.length>=fence.marker.length&&!opener[2]){out.push(indent+paint('muted',ui('╰')+ui('─').repeat(Math.min(inner-1,40))));fence=null;continue;}
+   for(const row of hardWrap(raw,inner-2))out.push(indent+paint('muted',ui('│ '))+row);
    continue;
   }
-  if(opener){fence={marker:opener[1]!};const label=opener[2]?'─ '+opener[2]+' ':'';out.push(indent+paint('muted','╭'+label+'─'.repeat(Math.max(1,Math.min(inner-1,40)-textWidth(label)))));continue;}
+  if(opener){fence={marker:opener[1]!};const label=opener[2]?ui('─ ')+opener[2]+' ':'';out.push(indent+paint('muted',ui('╭')+label+ui('─').repeat(Math.max(1,Math.min(inner-1,40)-textWidth(label)))));continue;}
   if(!raw.trim()){if(out.length&&out.at(-1)!==indent)out.push(indent);continue;}
   const heading=/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(raw);
   if(heading){out.push(...wrapSpans(inlineSpans(heading[2]!,['bold']),width,paint,{first:indent,rest:indent}));continue;}
-  if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(raw)){out.push(indent+paint('muted','─'.repeat(Math.min(inner,40))));continue;}
+  if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(raw)){out.push(indent+paint('muted',ui('─').repeat(Math.min(inner,40))));continue;}
   const quote=/^\s*>\s?(.*)$/.exec(raw);
-  if(quote){out.push(...wrapSpans(inlineSpans(quote[1]!,['muted']),width,paint,{first:indent+paint('muted','▎ '),rest:indent+paint('muted','▎ ')}));continue;}
+  if(quote){out.push(...wrapSpans(inlineSpans(quote[1]!,['muted']),width,paint,{first:indent+paint('muted',ui('▎ ')),rest:indent+paint('muted',ui('▎ '))}));continue;}
   const item=/^(\s*)([-*+]|\d{1,3}[.)])\s+(?:\[([ xX])\]\s+)?(.*)$/.exec(raw);
   if(item){
    const depth=Math.min(6,Math.floor(item[1]!.replace(/\t/g,'  ').length/2)),lead=indent+'  '.repeat(depth);
-   const bullet=/\d/.test(item[2]!)?item[2]!:'•',box=item[3]===undefined?'':item[3]===' '?'☐ ':'☑ ';
+   const bullet=/\d/.test(item[2]!)?item[2]!:ui('•'),box=item[3]===undefined?'':item[3]===' '?ui('☐ '):ui('☑ ');
    const head=bullet+' '+box;
    out.push(...wrapSpans(inlineSpans(item[4]!),width,paint,{first:lead+(item[3]===undefined?head:paint(item[3]===' '?'muted':'ok',head)),rest:lead+' '.repeat(textWidth(head))}));
    continue;
   }
   if(/^\s*\|.*\|\s*$/.test(raw)){
    // A table row stays one row (cut at the width); the |---| separator becomes a thin rule.
-   if(/^\s*\|?\s*:?-{2,}/.test(raw)&&/^[\s|:-]+$/.test(raw)){out.push(indent+paint('muted','─'.repeat(Math.min(inner,60))));continue;}
+   if(/^\s*\|?\s*:?-{2,}/.test(raw)&&/^[\s|:-]+$/.test(raw)){out.push(indent+paint('muted',ui('─').repeat(Math.min(inner,60))));continue;}
    const cells=raw.trim().replace(/^\||\|$/g,'').split('|').map(cell=>cell.trim());
-   const line=cells.join(' │ ');
-   out.push(indent+(textWidth(line)>inner?hardWrap(line,inner-1)[0]+'…':line));
+   const line=cells.join(ui(' │ '));
+   out.push(indent+(textWidth(line)>inner?hardWrap(line,inner-1)[0]+ui('…'):line));
    continue;
   }
   out.push(...wrapSpans(inlineSpans(raw.trim()),width,paint,{first:indent,rest:indent}));

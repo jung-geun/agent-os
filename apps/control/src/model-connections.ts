@@ -234,6 +234,14 @@ export class ModelConnectionService {
    throw failure;
   }finally{scoped.release();}
  }
+ /**
+  * Spends one reset pass of a subscription connection (packages/providers reset-passes.ts): one request to the provider, never
+  * retried. Only reset-passes.ts calls this, after its own checks (mode, a fresh reading, one use per pass, the audit).
+  */
+ async useResetPass(id:string,input:{passId:string;requestId:string},authority:LoginAuthority){
+  Id.parse(id);await this.connection(id);const scoped=this.scoped(id,authority);
+  try{await scoped.authority.assertCurrent();return await this.runtime.useResetPass(id,input,scoped.authority);}catch(error){throw providerError(error);}finally{scoped.release();}
+ }
  async rename(id:string,input:unknown,authority:LoginAuthority){
   Id.parse(id);boundedJson(input,4096);const body=z.object({name:z.string().trim().min(1).max(200)}).strict().safeParse(input);
   if(!body.success)throw new AppError('invalid_input','Enter a connection name of 1 to 200 characters',422);

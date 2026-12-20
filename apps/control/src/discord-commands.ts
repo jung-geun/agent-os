@@ -40,6 +40,7 @@ const choices=(values:readonly string[])=>values.map(value=>({name:value,value})
 type CommandOption={type:3;name:string;description:string;required?:boolean;name_localizations?:Record<string,string>;choices?:{name:string;value:string}[]};
 const options:Partial<Record<typeof nativeCommands[number]['name'],CommandOption[]>>={
  btw:[{type:3,name:'question',name_localizations:{ko:'질문'},description:'물어볼 내용',required:true}],
+ sandbox:[{type:3,name:'value',description:'개발 컴퓨터 별칭 또는 local',required:false}],
  model:[{type:3,name:'value',description:'모델 이름 또는 default',required:false}],
  effort:[{type:3,name:'value',description:'추론 강도 (auto: 모델 기본값)',required:false,choices:choices(NativeEffortSetting.options)}],
  new:[{type:3,name:'title',name_localizations:{ko:'제목'},description:'새 세션의 제목 (생략하면 첫 메시지로 정해집니다)',required:false}],

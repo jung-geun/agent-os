@@ -11,6 +11,7 @@ import { workerMessageSchema, type WorkerMessage, type WorkerRequest, type Worke
 import { parseCredentialImport } from './credential-import.ts';
 import { describePlan, fetchClaudeOAuthUsage, fetchClaudeUsage, inspectClaudeAccount } from './anthropic-oauth.ts';
 import { fetchCodexUsage } from './openai-codex-usage.ts';
+import { fetchClaudeResetPasses, fetchCodexResetPasses, redeemClaudeResetPass, redeemCodexResetPass, type ResetPassUse } from './reset-passes.ts';
 import { manifestCatalogFor, mergeManifestModels, type InheritedTransport, type ModelLifecycle } from './manifest-merge.ts';
 import { effectiveClaudeCodeVersion, installedClaudeCodeVersion } from './claude-code-version.ts';
 import { sanitizeModels } from './model-sanitize.ts';
@@ -23,6 +24,7 @@ export { OPENCLAW_VERSION } from './catalog.ts';
 export { diagnoseProviderError, providerLabel, type ProviderDiagnosis } from './provider-diagnosis.ts';
 export { sanitizeModels, type SanitizedModels } from './model-sanitize.ts';
 export { ANTHROPIC_OAUTH_SCOPE, describePlan, fetchClaudeOAuthUsage, fetchClaudeUsage, inspectClaudeAccount, exchangeAnthropicCode, fetchAnthropicProfile, parseAnthropicCode, readAnthropicProfile, refreshAnthropicCredential, startAnthropicLogin, type AnthropicLoginStart, type AnthropicProfile, type AnthropicTokens } from './anthropic-oauth.ts';
+export { claudeGrantId, fetchClaudeResetPasses, fetchCodexResetPasses, readClaudeResetPasses, readCodexResetPasses, readCodexResetSummary, redeemClaudeResetPass, redeemCodexResetPass, resetPassTime, resetRequestId, type ResetPass, type ResetPassEndpoint, type ResetPassKind, type ResetPassOutcome, type ResetPassReading, type ResetPassSupport, type ResetPassUse } from './reset-passes.ts';
 
 const require = createRequire(import.meta.url);
 /** The latest quota reading of a connection, next to its connection.json (see checkUsage). */
@@ -475,6 +477,9 @@ export class ProviderCatalogRuntime {
     else if (row.providerId === 'openai' && credential?.type === 'oauth') usage = await fetchCodexUsage(credential);
     else throw new ProviderServiceError('provider_quota_unavailable', 'Quota can only be read from a stored Claude sign-in or token, or a ChatGPT sign-in');
     if (!usage) throw new ProviderServiceError('provider_quota_unavailable', 'The provider did not report quota windows for this connection');
+    // Reset passes ride along with the quota reading (reset-passes.ts): one more GET that changes nothing and never fails the reading.
+    if (credential && row.providerId === 'anthropic') usage.resetPasses = await fetchClaudeResetPasses(credential);
+    else if (credential && row.providerId === 'openai') usage.resetPasses = await fetchCodexResetPasses(credential, undefined, { ...(usage.resetPasses?.total !== undefined ? { summary: usage.resetPasses.total } : {}) });
     if (this.closed || (this.generations.get(id) ?? 0) !== generation) throw new ProviderServiceError('provider_connection_changed', 'Provider connection changed during this operation');
     const dir = this.directory(id), temp = join(dir, `usage.${randomUUID()}.tmp`);
     try {
@@ -485,6 +490,24 @@ export class ProviderCatalogRuntime {
     // A successful reading proves the token works now, so it replaces an older rejected or expired state.
     row.account = { ...row.account, state: 'ok', checkedAt: usage.checkedAt, usage };
     return publicInfo(row);
+  }
+  /**
+   * Spends one reset pass of a stored Claude or ChatGPT sign-in (reset-passes.ts): one POST, never retried here. `requestId` is the
+   * provider's idempotency key; the caller (Control's reset-passes.ts) keeps it per pass and records the attempt before calling.
+   * Like a quota reading it takes no connection lock: it only reads the stored sign-in.
+   */
+  async useResetPass(id: string, input: { passId: string; requestId: string }, authority: Authority): Promise<ResetPassUse> {
+    await assertAuthority(authority);
+    connectionIdSchema.parse(id);
+    const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+    const credential = row.profiles[0]?.credential;
+    if (!credential || credential.type !== 'oauth' || (row.providerId !== 'anthropic' && row.providerId !== 'openai')) throw new ProviderServiceError('provider_quota_unavailable', 'Reset passes can only be used on a stored Claude or ChatGPT sign-in');
+    await assertAuthority(authority);
+    if (row.providerId === 'openai') return redeemCodexResetPass(credential, input, authority.signal);
+    // Claude's call names the organization of the sign-in: the one the model list answered with, asked now when never recorded.
+    const organizationId = row.account?.organizationId ?? (await inspectClaudeAccount(credential, authority.signal))?.organizationId;
+    if (!organizationId) return { outcome: 'unavailable', consumed: 'no', reason: 'no_organization' };
+    return redeemClaudeResetPass(credential, { organizationId, ...input }, authority.signal);
   }
   async renameConnection(id: string, label: string, authority: Authority): Promise<ConnectionInfo> {
     const release = await this.acquire(id);

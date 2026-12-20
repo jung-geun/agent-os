@@ -47,6 +47,17 @@ describe('LLM requests carry placeholders for secrets',()=>{
  const message='배포 준비: API 키는 '+KEY+' 이고 DB_PASSWORD='+PASSWORD+' 입니다. 봇 토큰 '+DISCORD+' 도 같이 씁니다. 서버 10.20.30.40, 담당 ops@example.com. 다시 한 번 키: '+KEY;
  const secretsFile='[client.admin]\n\tkey = '+CEPH+'\n\n'+PEM+'\n\nANTHROPIC_API_KEY='+KEY+'\nDB_PASSWORD='+PASSWORD+'\nhost 10.20.30.40\n';
 
+ it('keeps a local vault placeholder masked in the arguments sent to a sandbox',async()=>{
+  let payload='';const model=scriptedModel((request):Turn=>{
+   const user=userTexts(request).at(-1)??'',arg=first(user,'api-key');
+   return !toolResults(request).length&&arg?{tools:[{name:'write_file',args:{path:'sample.txt',content:arg}}]}:{text:'done'};
+  });const service=await make(model);
+  service.devHosts={selected:async()=>'fake-box',select:async()=>{},check:()=>{},status:()=>'connected',
+   forRun:()=>({available:false,prepare:async()=>{throw Error('not the remote transport');},judge:()=>undefined,tools:()=>[],settle:async()=>null}),
+   sandbox:()=>({alias:'fake-box',full:true,root:'/fake/work',guide:'sandbox fake-box',file:async(_op,_path,args)=>{payload=String((args as {content:string}).content);return 'ok';},bytes:async()=>null,exec:async()=>({code:0,truncated:false,output:''})})};
+  const session=await service.createSession({});expect((await finish(service,(await send(service,session.id,'Use the placeholder: '+KEY)).runId)).state).toBe('succeeded');
+  expect(first(payload,'api-key')).toBe(payload);expect(payload.length).toBeGreaterThan(0);expect(payload).not.toContain(KEY);
+ });
  it('(a)(b) user messages and tool results carry placeholders; the same value keeps its placeholder, also after a restart',async()=>{
   await writeFile(join(workspace,'secrets.txt'),secretsFile);
   const model=scriptedModel((request):Turn=>toolResults(request).length?{text:'읽었습니다.'}:{tools:[{name:'read_file',args:{path:'secrets.txt'}}]});
