@@ -2,7 +2,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
-import {ResetPassModeSchema,resetPassExpiryHours} from '@agent-os/contracts/reset-passes';
+import {ResetPassModeSchema,resetPassExpiryHours,resetPassExpiryMinutes} from '@agent-os/contracts/reset-passes';
 import type {AuthService} from './auth.ts';
 import {currentAgentAuthority} from './agent-principal.ts';
 import {requestHeaders} from './settings.ts';
@@ -26,8 +26,9 @@ export function registerResetPassRoutes(app:FastifyInstance,{resetPasses,auth}:{
  app.get('/api/reset-passes',async request=>{await owner(request);return resetPasses.overview();});
  app.post('/api/reset-passes/settings',{bodyLimit:1024},async request=>{
   await owner(request,true);
-  const input=body(z.object({mode:ResetPassModeSchema.optional(),expiryHours:z.number().int().min(resetPassExpiryHours.min).max(resetPassExpiryHours.max).optional()}).strict(),request);
-  if(input.expiryHours!==undefined)await resetPasses.setExpiryHours(input.expiryHours);
+  const input=body(z.object({mode:ResetPassModeSchema.optional(),expiryMinutes:z.number().int().min(resetPassExpiryMinutes.min).max(resetPassExpiryMinutes.max).optional(),expiryHours:z.number().int().min(resetPassExpiryHours.min).max(resetPassExpiryHours.max).optional()}).strict(),request);
+  if(input.expiryMinutes!==undefined)await resetPasses.setExpiryMinutes(input.expiryMinutes);
+  else if(input.expiryHours!==undefined)await resetPasses.setExpiryHours(input.expiryHours);
   if(input.mode)await resetPasses.setMode(null,input.mode);
   return resetPasses.overview();
  });

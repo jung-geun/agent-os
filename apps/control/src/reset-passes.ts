@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {ResetPassModeSchema,liveResetPasses,readResetPasses,resetPassAutoModes,resetPassCount,resetPassDefaultMode,resetPassExpiryHours,resetPassIn,resetPassKindLabels,resetPassModeLabels,resetPassModes,resetPassOutcomeLabels,resetPassState,type ResetPass,type ResetPassAuditEntry,type ResetPassMode,type ResetPassOverview,type ResetPassReading} from '@agent-os/contracts/reset-passes';
+import {ResetPassModeSchema,liveResetPasses,readResetPasses,resetPassAutoModes,resetPassCount,resetPassDefaultMode,resetPassExpiryHours,resetPassExpiryMinutes,resetPassLeadLabel,resetPassIn,resetPassKindLabels,resetPassModeLabels,resetPassModes,resetPassOutcomeLabels,resetPassState,type ResetPass,type ResetPassAuditEntry,type ResetPassMode,type ResetPassOverview,type ResetPassReading} from '@agent-os/contracts/reset-passes';
 import {exhaustedAt,payPerUse} from './native-model-router.ts';
 import {isLeaderProcess} from './control-generation.ts';
 
@@ -15,7 +15,7 @@ import {isLeaderProcess} from './control-generation.ts';
  *                      is at a limit) and no other subscription of the provider can take runs → use a pass that refills that limit.
  *                      Another subscription comes first (its quota costs nothing and resets by itself; a pass is scarce), a
  *                      pay-per-use API key comes after the pass (it costs money).
- *   before-expiry      a pass expires within agent.resetPassExpiryHours (24) → use it whatever quota is left, unless the provider
+ *   before-expiry      a pass expires within agent.resetPassExpiryMinutes (30) → use it whatever quota is left, unless the provider
  *                      says it cannot be used now (Claude: only at a limit); then the owner is only told.
  *   notify-only        never used automatically; the owner is told once per set of passes, and once when one is about to expire.
  *   ignore             never used automatically, never told; shown only.
@@ -49,12 +49,15 @@ export interface ResetPassModels {
 export type PassTrigger='auto-on-exhausted'|'before-expiry'|'manual';
 
 export const resetPassFile='native-reset-pass.json',resetPassStateFile='native-reset-pass-state.json';
-export interface ResetPassSettings {mode:ResetPassMode;/** When the owner chose `mode` (ISO); an automatic default covers the accounts connected by then. */modeSetAt:string|null;expiryHours:number;accounts:Record<string,ResetPassMode>}
+export interface ResetPassSettings {mode:ResetPassMode;/** When the owner chose `mode` (ISO); an automatic default covers the accounts connected by then. */modeSetAt:string|null;/** Minutes before a pass expires that it counts as expiring (before-expiry uses it then). */expiryMinutes:number;/** The same in whole hours, rounded up: what generations that only know the hour setting read. */expiryHours:number;accounts:Record<string,ResetPassMode>}
 const Settings=z.object({mode:ResetPassModeSchema.catch(resetPassDefaultMode),modeSetAt:z.string().nullable().catch(null),
  expiryHours:z.number().min(resetPassExpiryHours.min).max(resetPassExpiryHours.max).catch(resetPassExpiryHours.default),
+ expiryMinutes:z.number().min(resetPassExpiryMinutes.min).max(resetPassExpiryMinutes.max).catch(resetPassExpiryMinutes.default),
  accounts:z.record(z.string(),z.unknown()).catch({})}).partial();
+/** Whole hours, rounded up (30 minutes is still "1" for a generation that only reads hours: it then acts earlier, never later). */
+const hoursOf=(minutes:number)=>Math.max(1,Math.ceil(minutes/60));
 export async function readResetPassSettings(store:Pick<Store,'get'>|undefined):Promise<ResetPassSettings>{
- const fallback:ResetPassSettings={mode:resetPassDefaultMode,modeSetAt:null,expiryHours:resetPassExpiryHours.default,accounts:{}};
+ const fallback:ResetPassSettings={mode:resetPassDefaultMode,modeSetAt:null,expiryMinutes:resetPassExpiryMinutes.default,expiryHours:hoursOf(resetPassExpiryMinutes.default),accounts:{}};
  try{
   const text=await store?.get(resetPassFile);
   if(!text)return fallback;
@@ -62,14 +65,18 @@ export async function readResetPassSettings(store:Pick<Store,'get'>|undefined):P
   if(!parsed.success)return fallback;
   const accounts:Record<string,ResetPassMode>={};
   for(const [id,value] of Object.entries(parsed.data.accounts??{})){const mode=ResetPassModeSchema.safeParse(value);if(mode.success&&id.length<=100)accounts[id]=mode.data;}
-  return {mode:parsed.data.mode??fallback.mode,modeSetAt:parsed.data.modeSetAt??null,expiryHours:parsed.data.expiryHours??fallback.expiryHours,accounts};
+  // A file written before the minute setting has hours only: a lead the owner chose (not the old default 24) is kept as it was; the old
+  // default becomes the new 30 minutes (owner, 2026-12-21).
+  const minutes=parsed.data.expiryMinutes??(parsed.data.expiryHours!==undefined&&parsed.data.expiryHours!==resetPassExpiryHours.default?parsed.data.expiryHours*60:fallback.expiryMinutes);
+  return {mode:parsed.data.mode??fallback.mode,modeSetAt:parsed.data.modeSetAt??null,expiryMinutes:minutes,expiryHours:hoursOf(minutes),accounts};
  }catch{return fallback;}
 }
-/** Applies a change: `mode` (stamped with `now`, so an automatic default covers today's accounts only), `expiryHours`, per-account modes (null clears one). */
-export async function writeResetPassSettings(store:Store,patch:{mode?:ResetPassMode;expiryHours?:number;accounts?:Record<string,ResetPassMode|null>},now=Date.now()):Promise<ResetPassSettings>{
+/** Applies a change: `mode` (stamped with `now`, so an automatic default covers today's accounts only), `expiryMinutes` (or `expiryHours`), per-account modes (null clears one). */
+export async function writeResetPassSettings(store:Store,patch:{mode?:ResetPassMode;expiryMinutes?:number;expiryHours?:number;accounts?:Record<string,ResetPassMode|null>},now=Date.now()):Promise<ResetPassSettings>{
  const current=await readResetPassSettings(store),accounts={...current.accounts};
+ const expiryMinutes=patch.expiryMinutes??(patch.expiryHours!==undefined?patch.expiryHours*60:current.expiryMinutes);
  for(const [id,mode] of Object.entries(patch.accounts??{})){if(mode===null)delete accounts[id];else accounts[id]=mode;}
- const next:ResetPassSettings={mode:patch.mode??current.mode,modeSetAt:patch.mode?new Date(now).toISOString():current.modeSetAt,expiryHours:patch.expiryHours??current.expiryHours,accounts};
+ const next:ResetPassSettings={mode:patch.mode??current.mode,modeSetAt:patch.mode?new Date(now).toISOString():current.modeSetAt,expiryMinutes,expiryHours:hoursOf(expiryMinutes),accounts};
  await store.set(resetPassFile,JSON.stringify(next));
  return next;
 }
@@ -123,9 +130,9 @@ export function planResetPasses({connection,connections,settings,now}:{connectio
  if(mode==='ignore'||!reading||reading.support!=='ok'||!resetPassCount(reading,now))return plan;
  const label=passLabel(connection),live=liveResetPasses(reading,now),where='설정 › AI 프로바이더의 "초기화권"';
  plan.notices.push({key:'have:'+connection.id+':'+signature(reading,now),text:'🎟 '+label+': 초기화권 '+resetPassState(reading,now)+' — 모드: '+resetPassModeLabels[mode]+'. '
-  +(mode==='notify-only'?where+'에서 "지금 사용"을 누르거나 자동 사용 모드를 고를 수 있습니다.':mode==='auto-on-exhausted'?'한도가 다 닳으면 자동으로 씁니다.':'만료 '+settings.expiryHours+'시간 전이면 자동으로 씁니다.')});
+  +(mode==='notify-only'?where+'에서 "지금 사용"을 누르거나 자동 사용 모드를 고를 수 있습니다.':mode==='auto-on-exhausted'?'한도가 다 닳으면 자동으로 씁니다.':'만료 '+resetPassLeadLabel(settings.expiryMinutes)+' 전이면 자동으로 씁니다.')});
  if(held)plan.notices.push({key:'held:'+connection.id+':'+(settings.modeSetAt??''),text:'ℹ️ '+label+': 초기화권 기본 모드는 "'+resetPassModeLabels[settings.mode]+'"이지만, 이 계정은 그 모드를 정한 뒤에 연결되어 알림만 합니다. 자동 사용을 원하면 '+where+'에서 이 계정의 모드를 직접 고르세요.'});
- const soon=live.filter(pass=>pass.expiresAt&&Date.parse(pass.expiresAt)-now<=settings.expiryHours*3600_000).sort((a,b)=>expiry(a)-expiry(b));
+ const soon=live.filter(pass=>pass.expiresAt&&Date.parse(pass.expiresAt)-now<=settings.expiryMinutes*60_000).sort((a,b)=>expiry(a)-expiry(b));
  for(const pass of soon){
   const usable=pass.usableNow!==false;
   if(mode==='before-expiry'&&usable){plan.use??={pass,trigger:'before-expiry'};continue;}
@@ -142,7 +149,7 @@ export function planResetPasses({connection,connections,settings,now}:{connectio
 interface UseRecord {at:string;requestId:string;trigger:PassTrigger;state:'pending'|'done';outcome?:string;consumed?:'yes'|'no'|'unknown'}
 interface State {notified:Record<string,string>;uses:Record<string,UseRecord>;autoAt:Record<string,string>;audit:ResetPassAuditEntry[];/** What the owner was told, newest first: shown on the web screen, whether or not a chat channel delivered it. */notices:{at:string;key:string;text:string}[]}
 const emptyState=():State=>({notified:{},uses:{},autoAt:{},audit:[],notices:[]});
-export const resetPassLimits={/** A refusal that spent nothing is not repeated automatically for this long. */refusedHoldMs:6*3600_000,autoGapMs:10*60_000,autoPerDay:3,manualGapMs:60_000,freshMs:2*60_000,auditKeep:200,refreshMs:60*60_000,noticeKeep:30} as const;
+export const resetPassLimits={/** A refusal that spent nothing is not repeated automatically for this long. */refusedHoldMs:6*3600_000,autoGapMs:10*60_000,autoPerDay:3,manualGapMs:60_000,freshMs:2*60_000,auditKeep:200,refreshMs:60*60_000,/** How often the service looks (a 30-minute lead is met by six rounds). */tickMs:5*60_000,/** An account with a pass this close to the lead time is read again every round, not once an hour. */nearMs:20*60_000,noticeKeep:30} as const;
 export const passUseKey=(connectionId:string,pass:Pick<ResetPass,'id'|'count'|'expiresAt'>)=>connectionId+'|'+pass.id+'|'+pass.count+'|'+(pass.expiresAt??'');
 /** The provider's idempotency id for one pass: the same pass always sends the same id, so a repeated request cannot spend twice. */
 export const passRequestId=(key:string)=>'aos-'+createHash('sha256').update(key).digest('hex').slice(0,40);
@@ -176,11 +183,11 @@ export class ResetPassService {
  private now(){return (this.options.now??Date.now)();}
  private leader(){try{return (this.options.leader??isLeaderProcess)();}catch{return false;}}
  private authority(ms=20_000):Authority{return {signal:AbortSignal.timeout(ms),assertCurrent:async()=>{if(this.closed)throw new AppError('service_unavailable','Control is closing',503);}};}
- /** Checks every 15 minutes on the leader generation (two generations during an update must not both act). */
+ /** Checks every 5 minutes on the leader generation (two generations during an update must not both act). */
  start(){
   const run=()=>{if(!this.closed&&this.leader())void this.tick().catch(error=>this.options.onError?.(error));};
   this.first=setTimeout(run,90_000);this.first.unref?.();
-  this.timer=setInterval(run,this.options.tickMs??15*60_000);this.timer.unref?.();
+  this.timer=setInterval(run,this.options.tickMs??resetPassLimits.tickMs);this.timer.unref?.();
   return this;
  }
  close(){this.closed=true;clearInterval(this.timer);clearTimeout(this.first);}
@@ -221,7 +228,7 @@ export class ResetPassService {
  /** The settings, each subscription account's passes and mode, and the latest audit entries (설정 › AI 프로바이더, GET /api/reset-passes). */
  async overview():Promise<ResetPassOverview>{
   const [settings,list,state]=await Promise.all([this.settings(),this.options.models.connections(),this.state()]),now=this.now();
-  return {settings:{mode:settings.mode,expiryHours:settings.expiryHours,accounts:settings.accounts},
+  return {settings:{mode:settings.mode,expiryMinutes:settings.expiryMinutes,expiryHours:settings.expiryHours,accounts:settings.accounts},
    accounts:list.items.filter(passAccount).map(connection=>{const reading=readResetPasses(connection.account?.usage?.resetPasses),mode=effectiveMode(settings,connection);
     return {connectionId:connection.id,label:passLabel(connection),providerId:connection.providerId??'',mode:mode.mode,own:mode.own,held:mode.held,reading,summary:resetPassState(reading,now)};}),
    audit:state.audit.slice(0,30),notices:state.notices.slice(0,10).map(({at,text})=>({at,text}))};
@@ -240,6 +247,7 @@ export class ResetPassService {
   return this.overview();
  }
  async setExpiryHours(hours:number){await writeResetPassSettings(this.options.store,{expiryHours:hours},this.now());return this.overview();}
+ async setExpiryMinutes(minutes:number){await writeResetPassSettings(this.options.store,{expiryMinutes:minutes},this.now());return this.overview();}
 
  /** One round: reads stale quota again, then tells and uses per account. Failures of one account never stop the others. */
  async tick():Promise<void>{
@@ -247,7 +255,9 @@ export class ResetPassService {
   let list=(await this.options.models.connections()).items.filter(passAccount);
   const active=list.filter(connection=>effectiveMode(settings,connection).mode!=='ignore');
   if(!active.length)return;
-  const stale=active.filter(connection=>{const at=Date.parse(connection.account?.usage?.checkedAt??'');return !(this.now()-at<resetPassLimits.refreshMs);});
+  // A pass about to enter its lead time is read again every round (the provider's "usable now" may have changed); otherwise once an hour.
+  const nearLead=(connection:PassConnection)=>{const reading=readResetPasses(connection.account?.usage?.resetPasses);return !!reading&&liveResetPasses(reading,this.now()).some(pass=>pass.expiresAt&&Date.parse(pass.expiresAt)-this.now()<=settings.expiryMinutes*60_000+resetPassLimits.nearMs);};
+  const stale=active.filter(connection=>{const at=Date.parse(connection.account?.usage?.checkedAt??'');return !(this.now()-at<(nearLead(connection)?resetPassLimits.freshMs:resetPassLimits.refreshMs));});
   for(const connection of stale){if(this.closed)return;await this.options.models.usage(connection.id,this.authority()).catch(()=>undefined);}
   const all=(await this.options.models.connections()).items;
   list=all.filter(passAccount);
@@ -372,17 +382,24 @@ const parseMode=(input:unknown):ResetPassMode=>{const mode=modeWords[String(inpu
 export function resetPassSettingRows(store:Store){
  return [{
   key:'agent.resetPassMode',group:'에이전트',
-  description:'구독(Claude·ChatGPT)의 한도 초기화권을 어떻게 다룰지의 기본값. auto-on-exhausted: 계정 한도가 다 닳고 같은 프로바이더의 다른 구독으로 넘길 수 없으면 자동 사용. before-expiry: 만료가 가까우면(agent.resetPassExpiryHours) 남은 한도와 관계없이 자동 사용. notify-only(기본): 쓰지 않고 한 번씩 알림. ignore: 알리지도 않음. 자동 모드 기본값은 그때 이미 연결돼 있던 계정에만 적용되고, 나중에 연결한 계정은 계정별 설정(agent.resetPassAccounts)에서 직접 켜야 합니다.',
+  description:'구독(Claude·ChatGPT)의 한도 초기화권을 어떻게 다룰지의 기본값. auto-on-exhausted: 계정 한도가 다 닳고 같은 프로바이더의 다른 구독으로 넘길 수 없으면 자동 사용. before-expiry: 만료가 가까우면(agent.resetPassExpiryMinutes, 기본 30분 전) 남은 한도와 관계없이 자동 사용. notify-only(기본): 쓰지 않고 한 번씩 알림. ignore: 알리지도 않음. 자동 모드 기본값은 그때 이미 연결돼 있던 계정에만 적용되고, 나중에 연결한 계정은 계정별 설정(agent.resetPassAccounts)에서 직접 켜야 합니다.',
   values:resetPassModes.join(' | '),who:'owner' as const,
   read:async()=>(await readResetPassSettings(store)).mode,parse:parseMode,
   write:async(value:unknown)=>{await writeResetPassSettings(store,{mode:parseMode(value)});},
  },{
   key:'agent.resetPassExpiryHours',group:'에이전트',
-  description:'초기화권 만료가 이 시간 안으로 다가오면 "만료 임박"으로 봅니다(알림, before-expiry 모드의 자동 사용).',
+  description:'시간 단위 설정(옛 호환). agent.resetPassExpiryMinutes(분 단위)와 같은 값을 시간으로 보고 바꿉니다. 30분처럼 1시간 미만은 분 단위 설정으로 정하세요.',
   values:resetPassExpiryHours.min+' ~ '+resetPassExpiryHours.max+' (시간, 기본 '+resetPassExpiryHours.default+')',who:'owner' as const,
   read:async()=>(await readResetPassSettings(store)).expiryHours,
   parse:(input:unknown)=>{const hours=typeof input==='number'?input:Number(String(input).trim());if(!Number.isFinite(hours)||hours<resetPassExpiryHours.min||hours>resetPassExpiryHours.max)throw invalid(resetPassExpiryHours.min+'~'+resetPassExpiryHours.max+' 사이 숫자(시간)여야 합니다.');return Math.round(hours);},
   write:async(value:unknown)=>{await writeResetPassSettings(store,{expiryHours:Number(value)});},
+ },{
+  key:'agent.resetPassExpiryMinutes',group:'에이전트',
+  description:'초기화권 만료가 이 시간(분) 안으로 다가오면 "만료 임박"으로 봅니다(알림, before-expiry 모드의 자동 사용). 기본 30분: 만료 30분 전에 자동으로 씁니다.',
+  values:resetPassExpiryMinutes.min+' ~ '+resetPassExpiryMinutes.max+' (분, 기본 '+resetPassExpiryMinutes.default+')',who:'owner' as const,
+  read:async()=>(await readResetPassSettings(store)).expiryMinutes,
+  parse:(input:unknown)=>{const minutes=typeof input==='number'?input:Number(String(input).trim());if(!Number.isFinite(minutes)||minutes<resetPassExpiryMinutes.min||minutes>resetPassExpiryMinutes.max)throw invalid(resetPassExpiryMinutes.min+'~'+resetPassExpiryMinutes.max+' 사이 숫자(분)여야 합니다.');return Math.round(minutes);},
+  write:async(value:unknown)=>{await writeResetPassSettings(store,{expiryMinutes:Number(value)});},
  },{
   key:'agent.resetPassAccounts',group:'에이전트',
   description:'계정(구독 연결)별 초기화권 모드. 기본값(agent.resetPassMode)을 덮어씁니다. null이면 그 계정은 다시 기본값을 따릅니다.',

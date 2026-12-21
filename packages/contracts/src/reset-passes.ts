@@ -9,7 +9,7 @@ import {z} from 'zod';
 /**
  * What AgentOS does with the reset passes of an account (agent.resetPassMode, docs/reset-passes.md):
  *  - `auto-on-exhausted`  uses one when the account is out of quota and no other subscription of the provider can take the run.
- *  - `before-expiry`      uses one when it expires within agent.resetPassExpiryHours, whatever quota is left (if the provider allows).
+ *  - `before-expiry`      uses one when it expires within agent.resetPassExpiryMinutes (30), whatever quota is left (if the provider allows).
  *  - `notify-only`        never uses one; tells the owner once (default).
  *  - `ignore`             never uses one and never tells; the passes are only shown.
  */
@@ -18,11 +18,16 @@ export type ResetPassMode=typeof resetPassModes[number];
 export const ResetPassModeSchema=z.enum(resetPassModes);
 export const resetPassDefaultMode:ResetPassMode='notify-only';
 export const resetPassAutoModes:readonly ResetPassMode[]=['auto-on-exhausted','before-expiry'];
+/** Kept for the hour-based setting and files older generations read (agent.resetPassExpiryHours); the lead time is kept in minutes. */
 export const resetPassExpiryHours={min:1,max:336,default:24} as const;
+/** How long before a pass expires it counts as "about to expire" (owner, 2026-12-21: use it 30 minutes before it expires). */
+export const resetPassExpiryMinutes={min:1,max:20160,default:30} as const;
+/** "30분", "2시간", "1시간 30분": the lead time in words. */
+export const resetPassLeadLabel=(minutes:number)=>{const total=Math.max(0,Math.round(minutes)),h=Math.floor(total/60),m=total%60;return h&&m?h+'시간 '+m+'분':h?h+'시간':total+'분';};
 export const resetPassModeLabels:Record<ResetPassMode,string>={'auto-on-exhausted':'한도 소진 시 자동 사용','before-expiry':'만료 임박 시 자동 사용','notify-only':'알림만','ignore':'무시'};
 export const resetPassModeHelp:Record<ResetPassMode,string>={
  'auto-on-exhausted':'이 계정의 한도가 다 닳고 같은 프로바이더의 다른 구독 계정으로도 넘길 수 없을 때 초기화권을 자동으로 쓰고 실행을 이어 갑니다.',
- 'before-expiry':'초기화권이 곧 만료되면(기본 24시간 전) 남은 한도와 관계없이 자동으로 씁니다. 서비스가 지금은 쓸 수 없다고 하면 알리기만 합니다.',
+ 'before-expiry':'초기화권이 곧 만료되면(기본 만료 30분 전) 남은 한도와 관계없이 자동으로 씁니다. 서비스가 지금은 쓸 수 없다고 하면 알리기만 합니다.',
  'notify-only':'자동으로 쓰지 않습니다. 초기화권이 생기거나 만료가 가까워지면 한 번씩 알립니다.',
  'ignore':'자동으로 쓰지 않고 알리지도 않습니다. 이 화면에만 표시합니다.',
 };
@@ -98,7 +103,7 @@ export const ResetPassAccountView=z.looseObject({connectionId:z.string(),label:z
 export type ResetPassAccountView=z.infer<typeof ResetPassAccountView>;
 export const ResetPassAuditEntry=z.looseObject({at:z.string(),connectionId:z.string(),label:z.string(),passId:z.string(),kind:z.string(),trigger:z.string(),by:z.string(),outcome:z.string(),consumed:z.string().optional(),detail:z.string().optional(),requestId:z.string().optional()});
 export type ResetPassAuditEntry=z.infer<typeof ResetPassAuditEntry>;
-export const ResetPassOverview=z.looseObject({settings:z.looseObject({mode:ResetPassModeSchema,expiryHours:z.number(),accounts:z.record(z.string(),ResetPassModeSchema)}),accounts:z.array(ResetPassAccountView),audit:z.array(ResetPassAuditEntry),
+export const ResetPassOverview=z.looseObject({settings:z.looseObject({mode:ResetPassModeSchema,expiryHours:z.number(),expiryMinutes:z.number().optional(),accounts:z.record(z.string(),ResetPassModeSchema)}),accounts:z.array(ResetPassAccountView),audit:z.array(ResetPassAuditEntry),
  /** What the owner was told lately (also sent to the owner's chat channel), newest first. */
  notices:z.array(z.looseObject({at:z.string(),text:z.string()})).optional().catch(undefined)});
 export type ResetPassOverview=z.infer<typeof ResetPassOverview>;

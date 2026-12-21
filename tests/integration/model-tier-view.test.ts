@@ -58,7 +58,10 @@ describe('what the tier slots resolve to (model-tier-view)',()=>{
   expect(fixed.escalation).toMatchObject({mode:'fixed',startTier:'standard'});
   expect(view({escalation:ModelEscalation.parse({maxAttempts:4,learn:false})}).escalation).toMatchObject({attempts:4,learn:false});
   // The difficulty × importance table is the classifier's own.
-  expect(data.startTable.hard!.critical).toEqual({tier:'heavy',stage:2});
+  expect(data.startTable.hard!.critical).toEqual({tier:'heavy',stage:0});
+  // Start low, climb one step at a time (owner, 2026-12-21): an ordinary development task starts on standard, nothing starts on frontier.
+  expect(data.startTable.moderate!.normal).toEqual({tier:'standard',stage:0});
+  expect(Object.values(data.startTable).flatMap(row=>Object.values(row)).some(rung=>rung.tier==='frontier')).toBe(false);
   expect(data.difficulties).toEqual(['trivial','simple','moderate','hard','expert']);expect(data.importances).toEqual(['low','normal','high','critical']);
  });
 
