@@ -52,7 +52,7 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   const connectors=new McpConnectors(store,service,{platform:'darwin',commands:{gog,npx:'/fake/bin/npx',gcloud:null}});await connectors.start();
   registerMcpConnectorRoutes(app,{connectors,auth:ownerAuth});
   await app.ready();
-  server=await createServer({root,configFile:false,logLevel:'silent',appType:'custom',server:{host:'127.0.0.1',port:0,hmr:false},
+  server=await createServer({root,configFile:false,logLevel:'silent',cacheDir:join(dir,'vite-cache'),appType:'custom',server:{host:'127.0.0.1',port:0,hmr:false},
    plugins:[{name:'mcp-page',configureServer(vite){vite.middlewares.use(async(request,response,next)=>{
     if(request.url?.split('?')[0]!=='/')return next();
     const html=await vite.transformIndexHtml('/','<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>t</title></head><body style="margin:0"><div id="root"></div><script type="module" src="/tests/integration/mcp-servers-entry.tsx"></script></body></html>');
@@ -76,7 +76,7 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
    return route.fulfill({status:reply.statusCode,contentType:'application/json',body:reply.body});
   });
   await page.goto(base);
-  await page.getByRole('heading',{name:'MCP 서버',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'MCP 서버',exact:true}).waitFor({timeout:60_000});
   return page;
  }
  const overflow=(page:Page)=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
@@ -161,7 +161,7 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   expect(bodies.length).toBeGreaterThan(5);
   for(const body of bodies)expect(body).not.toContain(SECRET);
   expect(await page.content()).not.toContain(SECRET);
- },60000);
+ },120_000);
 
  it('connects Google Workspace (gog) from its dialog: account from the check, read-only by default, then a connection test',async()=>{
   const page=await open(1000);

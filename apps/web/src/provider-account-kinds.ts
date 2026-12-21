@@ -113,7 +113,7 @@ export const localEndpointPresets:Record<string,{baseUrl:string;hint:string}>={
 export const localProviderIds=Object.keys(localEndpointPresets);
 
 /** How a provider is named in the picker. */
-export const providerTitles:Record<string,string>={anthropic:'Claude (Anthropic)',openai:'ChatGPT · OpenAI',google:'Gemini (Google)',meta:'Meta Muse',ollama:'Ollama',lmstudio:'LM Studio'};
+export const providerTitles:Record<string,string>={anthropic:'Claude (Anthropic)',openai:'ChatGPT · OpenAI',google:'Gemini (Google)','antigravity-cli':'Gemini (Antigravity CLI)',meta:'Meta Muse',ollama:'Ollama',lmstudio:'LM Studio'};
 /** Shown first in the picker, in this order. */
 export const featuredProviderIds:readonly string[]=['anthropic','openai','google','meta','ollama','lmstudio'];
 

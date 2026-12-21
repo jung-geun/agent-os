@@ -23,8 +23,13 @@ remote=${AGENTOS_SYNC_REMOTE:-origin}
 message=${AGENTOS_SYNC_MESSAGE:-AgentOS: sync running install}
 allow_file=${AGENTOS_SYNC_ALLOW:-$here/sync-dev-branch.allow}
 deny_file=${AGENTOS_PUBLISH_DENY:-$HOME/.config/agentos/publish-deny.txt}
-branch=dev
-syncref=refs/agentos-sync/dev
+branch=${AGENTOS_SYNC_BRANCH:-dev}
+case "$branch" in
+  dev) ;;
+  ci/*) git check-ref-format --branch "$branch" >/dev/null || fail 1 "invalid CI branch" ;;
+  *) fail 1 "target must be dev or ci/*" ;;
+esac
+syncref="refs/agentos-sync/$branch"
 export GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-'ssh -o BatchMode=yes'}
 export GIT_TERMINAL_PROMPT=0
 

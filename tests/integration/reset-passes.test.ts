@@ -8,7 +8,7 @@ import {fetchClaudeResetPasses,fetchCodexResetPasses,readClaudeResetPasses,readC
 import {agentRoutePolicy} from '../../apps/control/src/agent-route-policy.ts';
 import {resetPassNotes,usagesText} from '../../apps/control/src/native-model-overview.ts';
 import {registerResetPassRoutes} from '../../apps/control/src/reset-pass-routes.ts';
-import {ResetPassService,effectiveMode,passRequestId,passUseKey,planResetPasses,readResetPassSettings,resetPassFile,resetPassSettingRows,resetPassStateFile,useBlocked,writeResetPassSettings,type PassConnection,type ResetPassModels} from '../../apps/control/src/reset-passes.ts';
+import {ResetPassService,effectiveMode,passRequestId,passUseKey,planResetPasses,readResetPassSettings,resetPassFile,resetPassLimits,resetPassSettingRows,resetPassStateFile,useBlocked,writeResetPassSettings,type PassConnection,type ResetPassModels} from '../../apps/control/src/reset-passes.ts';
 
 /*
  * Reset passes (owner, 2026-12-20; docs/reset-passes.md). Nothing here talks to a real provider: a local HTTP server plays
@@ -18,6 +18,7 @@ const hour=3600_000,day=24*hour;
 const org='11111111-2222-4333-8444-555555555555';
 const signIn=(access:string,extra:Record<string,unknown>={})=>({type:'oauth',access,refresh:'fake-refresh',expires:Date.now()+hour,grantedScope:'user:profile user:inference',...extra}) as unknown as Credential;
 const inDays=(days:number,from=Date.now())=>new Date(from+days*day).toISOString();
+const minute=60_000,inMinutes=(minutes:number,from=Date.now())=>new Date(from+minutes*minute).toISOString();
 
 interface Grant {id:string;label?:string;resets_total?:number;resets_left:number;ends_at?:string|null;clears?:string[];type?:string;paused?:boolean;usable_now?:boolean;use_requires_limit?:boolean;unavailable_reason?:string|null}
 interface Account {five:number;week:number;grants:Grant[];credits:{id:string;status:string;reset_type:string;granted_at:string;expires_at:string}[];scope:boolean}
@@ -262,8 +263,9 @@ describe('the four modes',()=>{
   expect((await service.overview()).notices).toHaveLength(1);
  });
  it('tells once when a pass is about to expire, whatever the mode above ignore',async()=>{
-  const w=world();await w.add('anthropic',{grants:[sessionGrant({ends_at:inDays(0.4)})]});
-  await w.service.tick();w.clock.now+=2*hour;await w.service.tick();
+  // Expires in 20 minutes: inside the default lead of 30 minutes.
+  const w=world();await w.add('anthropic',{grants:[sessionGrant({ends_at:inMinutes(20)})]});
+  await w.service.tick();w.clock.now+=5*minute;await w.service.tick();
   expect(w.told).toHaveLength(2);
   expect(w.told.filter(text=>text.startsWith('⏰'))).toHaveLength(1);
   expect(w.told.find(text=>text.startsWith('⏰'))).toMatch(/5시간 한도 초기화권 2장이 .*만료됩니다.*"지금 사용"/);
@@ -330,8 +332,10 @@ describe('the four modes',()=>{
   await w.service.setMode(a.id,'before-expiry');
   await w.service.tick();
   expect(fake.posts).toEqual([]);
-  // 2.5 days later it expires in 12 hours: inside the default 24.
-  w.clock.now+=2.5*day;await w.service.tick();
+  // The lead is 30 minutes (owner, 2026-12-21): 31 minutes before it expires nothing is spent, 29 minutes before it is.
+  w.clock.now+=3*day-31*minute;await w.service.tick();
+  expect(fake.posts).toEqual([]);
+  w.clock.now+=2*minute;await w.service.tick();
   expect(fake.posts).toHaveLength(1);
   expect(w.told.at(-1)).toMatch(/초기화권을 자동으로 사용했습니다 \(만료 임박\)/);
   expect((await w.audit())[0]).toMatchObject({trigger:'before-expiry',outcome:'reset'});
@@ -339,6 +343,14 @@ describe('the four modes',()=>{
   a.state.five=100;w.clock.now+=-2*day;await w.models.usage(a.id,{assertCurrent:async()=>undefined});
   expect(await w.service.exhausted(a.id)).toBe(false);
   expect(fake.posts).toHaveLength(1);
+ });
+ it('before-expiry follows agent.resetPassExpiryMinutes (default 30), and the hour setting still works',async()=>{
+  const w=world(),a=await w.add('anthropic',{grants:[sessionGrant({ends_at:inMinutes(80),use_requires_limit:false})]});
+  await w.service.setMode(a.id,'before-expiry');
+  await w.service.tick();expect(fake.posts).toEqual([]);
+  expect((await w.service.setExpiryMinutes(90)).settings).toMatchObject({expiryMinutes:90,expiryHours:2});
+  await w.service.tick();expect(fake.posts).toHaveLength(1);
+  expect(resetPassLimits.tickMs).toBe(5*minute);
  });
  it('before-expiry follows agent.resetPassExpiryHours',async()=>{
   const w=world(),a=await w.add('anthropic',{grants:[sessionGrant({ends_at:inDays(3),use_requires_limit:false})]});
@@ -348,9 +360,9 @@ describe('the four modes',()=>{
   await w.service.tick();expect(fake.posts).toHaveLength(1);
  });
  it('before-expiry only tells when the provider says the pass cannot be used now',async()=>{
-  const w=world(),a=await w.add('anthropic',{grants:[sessionGrant({ends_at:inDays(0.3),usable_now:false,unavailable_reason:'needs_limit'})]});
+  const w=world(),a=await w.add('anthropic',{grants:[sessionGrant({ends_at:inMinutes(25),usable_now:false,unavailable_reason:'needs_limit'})]});
   await w.service.setMode(a.id,'before-expiry');
-  await w.service.tick();w.clock.now+=hour;await w.service.tick();
+  await w.service.tick();w.clock.now+=5*minute;await w.service.tick();
   expect(fake.posts).toEqual([]);
   const notices=w.told.filter(text=>text.startsWith('⏰'));
   expect(notices).toHaveLength(1);
@@ -501,20 +513,26 @@ describe('safety of a use',()=>{
 describe('settings, text and routes',()=>{
  const memory=()=>{const files=new Map<string,string>();return {files,get:async(name:string)=>files.get(name),set:async(name:string,value:string)=>{files.set(name,value);}};};
  it('reads missing, older and damaged settings as the safe default',async()=>{
-  const fallback={mode:'notify-only',modeSetAt:null,expiryHours:24,accounts:{}};
+  const fallback={mode:'notify-only',modeSetAt:null,expiryMinutes:30,expiryHours:1,accounts:{}};
   const store=memory();
   expect(await readResetPassSettings(undefined)).toEqual(fallback);
   expect(await readResetPassSettings(store)).toEqual(fallback);
   for(const text of ['not json','[]','null','{"mode":"use-everything","expiryHours":-3,"accounts":"all"}']){store.files.set(resetPassFile,text);expect(await readResetPassSettings(store)).toEqual(fallback);}
   store.files.set(resetPassFile,JSON.stringify({mode:'before-expiry',expiryHours:48,future:true,accounts:{'00000000-0000-4000-8000-000000000001':'ignore','00000000-0000-4000-8000-000000000002':'new-mode'}}));
-  expect(await readResetPassSettings(store)).toEqual({mode:'before-expiry',modeSetAt:null,expiryHours:48,accounts:{'00000000-0000-4000-8000-000000000001':'ignore'}});
+  expect(await readResetPassSettings(store)).toEqual({mode:'before-expiry',modeSetAt:null,expiryMinutes:48*60,expiryHours:48,accounts:{'00000000-0000-4000-8000-000000000001':'ignore'}});
+  // The old default (24 hours, what a file without a choice carries) becomes the new 30 minutes; a lead in minutes is read as it is.
+  store.files.set(resetPassFile,JSON.stringify({mode:'notify-only',expiryHours:24,accounts:{}}));
+  expect(await readResetPassSettings(store)).toMatchObject({expiryMinutes:30,expiryHours:1});
+  store.files.set(resetPassFile,JSON.stringify({mode:'notify-only',expiryHours:2,expiryMinutes:45,accounts:{}}));
+  expect(await readResetPassSettings(store)).toMatchObject({expiryMinutes:45,expiryHours:1});
+  store.files.set(resetPassFile,JSON.stringify({mode:'before-expiry',expiryHours:48,future:true,accounts:{'00000000-0000-4000-8000-000000000001':'ignore','00000000-0000-4000-8000-000000000002':'new-mode'}}));
   // An automatic default without the time it was chosen (a hand-edited file) covers no account.
   expect(effectiveMode(await readResetPassSettings(store),{id:'x',createdAt:'2026-01-01T00:00:00Z'})).toEqual({mode:'notify-only',own:null,held:true});
  });
  it('offers the settings as owner-only rows: the default mode, the hours and the per-account modes',async()=>{
   const store=memory(),rows=Object.fromEntries(resetPassSettingRows(store).map(row=>[row.key,row]));
-  expect(Object.keys(rows)).toEqual(['agent.resetPassMode','agent.resetPassExpiryHours','agent.resetPassAccounts']);
-  expect(Object.values(rows).map(row=>row.who)).toEqual(['owner','owner','owner']);
+  expect(Object.keys(rows)).toEqual(['agent.resetPassMode','agent.resetPassExpiryHours','agent.resetPassExpiryMinutes','agent.resetPassAccounts']);
+  expect(Object.values(rows).map(row=>row.who)).toEqual(['owner','owner','owner','owner']);
   const mode=rows['agent.resetPassMode']!,hours=rows['agent.resetPassExpiryHours']!,accounts=rows['agent.resetPassAccounts']!;
   expect(await mode.read()).toBe('notify-only');
   expect([mode.parse('auto-on-exhausted'),mode.parse(' Ignore '),mode.parse('알림만'),mode.parse('만료')]).toEqual(['auto-on-exhausted','ignore','notify-only','before-expiry']);
@@ -523,6 +541,13 @@ describe('settings, text and routes',()=>{
   expect(await readResetPassSettings(store)).toMatchObject({mode:'before-expiry',modeSetAt:expect.stringMatching(/^20/)});
   expect([hours.parse('48'),hours.parse(12.4)]).toEqual([48,12]);
   for(const bad of ['0','9999','soon'])expect(()=>hours.parse(bad)).toThrow(AppError);
+  await hours.write(48);
+  const minutes=rows['agent.resetPassExpiryMinutes']!;
+  expect(await minutes.read()).toBe(48*60);
+  expect([minutes.parse('30'),minutes.parse(12.4)]).toEqual([30,12]);
+  for(const bad of ['0','99999','soon'])expect(()=>minutes.parse(bad)).toThrow(AppError);
+  await minutes.write(30);
+  expect(await readResetPassSettings(store)).toMatchObject({expiryMinutes:30,expiryHours:1});
   await hours.write(48);
   const id='00000000-0000-4000-8000-000000000001';
   const parsed=accounts.parse(JSON.stringify({[id]:'auto',['00000000-0000-4000-8000-000000000002']:null}));
@@ -553,10 +578,11 @@ describe('settings, text and routes',()=>{
    const list=await app.inject({url:'/api/reset-passes'});
    expect(list.statusCode).toBe(200);
    expect(list.headers['cache-control']).toBe('no-store');
-   expect(list.json()).toMatchObject({settings:{mode:'notify-only',expiryHours:24,accounts:{}},accounts:[{connectionId:a.id,mode:'notify-only',own:null,held:false,summary:'2장 (가장 빠른 만료 3일 뒤)'}],audit:[]});
+   expect(list.json()).toMatchObject({settings:{mode:'notify-only',expiryMinutes:30,accounts:{}},accounts:[{connectionId:a.id,mode:'notify-only',own:null,held:false,summary:'2장 (가장 빠른 만료 3일 뒤)'}],audit:[]});
    expect((await app.inject({method:'POST',url:`/api/reset-passes/${a.id}/mode`,payload:{mode:'before-expiry'}})).json().accounts[0]).toMatchObject({mode:'before-expiry',own:'before-expiry'});
-   expect((await app.inject({method:'POST',url:'/api/reset-passes/settings',payload:{mode:'ignore',expiryHours:72}})).json().settings).toMatchObject({mode:'ignore',expiryHours:72});
-   for(const payload of [{mode:'everything'},{expiryHours:0},{surprise:1}])expect((await app.inject({method:'POST',url:'/api/reset-passes/settings',payload})).statusCode).toBe(422);
+   expect((await app.inject({method:'POST',url:'/api/reset-passes/settings',payload:{mode:'ignore',expiryHours:72}})).json().settings).toMatchObject({mode:'ignore',expiryHours:72,expiryMinutes:4320});
+   expect((await app.inject({method:'POST',url:'/api/reset-passes/settings',payload:{expiryMinutes:30}})).json().settings).toMatchObject({expiryMinutes:30,expiryHours:1});
+   for(const payload of [{mode:'everything'},{expiryHours:0},{expiryMinutes:0},{expiryMinutes:30.5},{surprise:1}])expect((await app.inject({method:'POST',url:'/api/reset-passes/settings',payload})).statusCode).toBe(422);
    // Without `confirm: true` (the screen's confirmation dialog) nothing is spent.
    for(const payload of [{passId:'fake-session'},{passId:'fake-session',confirm:false},{confirm:true}])expect((await app.inject({method:'POST',url:`/api/reset-passes/${a.id}/use`,payload})).statusCode).toBe(422);
    expect(fake.posts).toEqual([]);
