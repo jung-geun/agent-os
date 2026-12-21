@@ -1,3 +1,6 @@
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type BrowserContext,type Page} from 'playwright';
@@ -5,7 +8,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 
 /* The Discord settings in a real browser: allowed users listed by name, the search, the users who spoke to the bot without being allowed, and what is saved. */
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 const OWNER='123456789012345671',STRANGER='777000777111',MEMBER='999000999222',TYPED='555123456789';
 const NOTE='Discord는 봇에게 이메일을 알려주지 않습니다. 이름(표시 이름·@사용자명·서버 별명)과 ID로 구분하세요.';
 const user=(id:string,name:string,username:string,extra:Record<string,unknown>={})=>({nicks:[] as {nick:string}[],id,displayName:name+' (@'+username+')',username,globalName:name,resolved:true,avatarUrl:null,bot:false,source:'seen',firstSeen:'2026-12-01T00:00:00.000Z',lastSeen:'2026-12-10T08:30:00.000Z',messageCount:3,lastAddressed:'2026-12-10T08:30:00.000Z',lastPlace:'DM',allowed:false,manager:false,...extra});
@@ -18,12 +21,13 @@ const people:Record<string,ReturnType<typeof user>>={
 const status={enabled:true,tokenSet:true,allowedUserIds:[OWNER],managerUserIds:[],allowedChannels:[],state:'ready',botName:'봇',error:null,warning:null,greetings:[],inviteUrl:null};
 
 describe.skipIf(chrome===null)('Discord user picker in a real browser',()=>{
- let server:ViteDevServer,browser:Browser,base:string;
+ let server:ViteDevServer,browser:Browser,base:string,cacheDir:string|undefined;
  const contexts:BrowserContext[]=[];
  const saves:Record<string,unknown>[]=[];
  beforeAll(async()=>{
   browser=chrome!;
-  server=await createServer({root,configFile:false,logLevel:'silent',appType:'custom',server:{host:'127.0.0.1',port:0,hmr:false},
+  cacheDir=await mkdtemp(join(tmpdir(),'discord-users-vite-'));
+  server=await createServer({root,cacheDir,configFile:false,logLevel:'silent',appType:'custom',server:{host:'127.0.0.1',port:0,hmr:false},
    plugins:[{name:'users-page',configureServer(vite){vite.middlewares.use(async(request,response,next)=>{
     if(request.url?.split('?')[0]!=='/')return next();
     const html=await vite.transformIndexHtml('/','<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>t</title></head><body style="margin:0"><div id="root"></div><script type="module" src="/tests/integration/discord-users-entry.tsx"></script></body></html>');
@@ -32,7 +36,7 @@ describe.skipIf(chrome===null)('Discord user picker in a real browser',()=>{
   await server.listen();
   base='http://127.0.0.1:'+server.config.server.port;
  },60000);
- afterAll(async()=>{for(const context of contexts)await context.close();await server?.close();await browser?.close();});
+ afterAll(async()=>{for(const context of contexts)await context.close();await server?.close();await browser?.close();if(cacheDir)await rm(cacheDir,{recursive:true,force:true,maxRetries:3});});
  const json=(value:unknown,statusCode=200)=>({status:statusCode,contentType:'application/json',body:JSON.stringify(value)});
  async function open(width:number){
   const context=await browser.newContext({viewport:{width,height:900}});

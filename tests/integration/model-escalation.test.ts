@@ -236,10 +236,11 @@ describe('child agents climbing the ladder',()=>{
   expect(none.spawned[0]).toMatch(/자동: 난이도 trivial · 중요도 normal → haiku·low/);
   const auto=await make(()=>({text:'ok'}),[{tier:'auto'}]);
   expect(auto.spawned[0]).toMatch(/자동: 난이도 trivial · 중요도 normal → haiku·low/);
-  // A hard, critical task starts higher: opus at its highest effort (stage 2), without climbing through haiku and sonnet.
+  // A hard, critical task starts higher: opus at its start effort (never at once on its highest effort or on frontier), without climbing
+  // through haiku and sonnet.
   const hard=await make(()=>({text:'ok'}),[{role:'coding',task:'인증 모듈 보안 감사를 해서 취약점을 찾아줘'}]);
   expect(hard.served.map(item=>item.model)).toEqual(['claude-opus-5-5']);
-  expect(hard.spawned[0]).toMatch(/자동: 난이도 hard · 중요도 critical → opus·xhigh/);
+  expect(hard.spawned[0]).toMatch(/자동: 난이도 hard · 중요도 critical → opus·/);
   const started=hard.children.length;expect(started).toBe(1);
  });
 

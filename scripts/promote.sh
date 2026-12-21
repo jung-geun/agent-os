@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#   scripts/promote.sh ci [--source DIR] [--base DIR|none] [--remote NAME|URL] [--dry-run]
+#       Exports the same source sent to neo and pushes a CI-only branch, without staging evidence.
 # promote.sh — moves a source tree that the staging Mac (dev-mac) has verified towards production (docs/release.md).
 #
 #   scripts/promote.sh push --staging-result FILE [--source DIR] [--base DIR|none] [--remote NAME|URL] [--repo DIR]
@@ -32,12 +34,12 @@ export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeou
 
 say(){ printf 'promote: %s\n' "$*" >&2; }
 die(){ local code=$1; shift; printf 'promote: %s\n' "$*" >&2; exit "$code"; }
-usage(){ sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; }
+usage(){ sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; }
 json_str(){ local s="${1-}"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="$(printf '%s' "$s" | tr '\n\r\t' '   ' | tr -d '\000-\037')"; printf '"%s"' "$s"; }
 agent_git(){ git -c user.name="AgentOS Agent" -c user.email=agentos@localhost -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
-case "$cmd" in push|tag) ;; -h|--help|help) usage; exit 0;; *) usage >&2; exit 1;; esac
+case "$cmd" in push|tag|ci) ;; -h|--help|help) usage; exit 0;; *) usage >&2; exit 1;; esac
 
 source_dir="$(cd -P "$here/.." && pwd)"; base="$HOME/code/agent-os"; repo="$HOME/code/agent-os"; remote="origin"
 staging_result=""; dry=0; allow_deletions=0; allow_unverified=0; from="dev"; commit=""; version=""
@@ -239,4 +241,28 @@ promote_tag(){
   printf '{"ok":true,"command":"tag","tag":%s,"commit":%s,"remote":%s}\n' "$(json_str "$version")" "$(json_str "$target")" "$(json_str "$url")"
 }
 
-if [ "$cmd" = push ]; then promote_push; else promote_tag; fi
+promote_ci(){
+  local tree="$tmp/tree" url hash branch head
+  [ -s "${AGENTOS_PUBLISH_DENY:-$HOME/.config/agentos/publish-deny.txt}" ] || die 2 "CI push requires a publish deny list"
+  url="$(resolve_remote)"
+  bash "$deploy" --export "$tree" --source "$source_dir" --base "$base" > "$tmp/export.json" || die 4 "could not export source"
+  hash="$(grep -oE '"sourceHash":"[0-9a-f]{64}"' "$tmp/export.json" | cut -d '"' -f4)"
+  [ -n "$hash" ] || die 2 "missing source hash"
+  branch="ci/$(date -u +%Y%m%dT%H%M%SZ)-${hash:0:12}"
+  if [ "$dry" = 1 ]; then
+    printf '{"ok":true,"dryRun":true,"branch":%s,"sourceHash":%s}\n' "$(json_str "$branch")" "$(json_str "$hash")"
+    return
+  fi
+  git -C "$tree" init -q -b ci-base
+  git -C "$tree" config gc.auto 0
+  git -C "$tree" config maintenance.auto false
+  agent_git -C "$tree" fetch -q --update-head-ok "$url" "refs/heads/dev:refs/heads/ci-base" || die 4 "could not fetch dev"
+  AGENTOS_SYNC_BRANCH="$branch" AGENTOS_SYNC_REMOTE="$url" AGENTOS_SYNC_MESSAGE="CI candidate $hash" bash "$sync" "$tree" "$tmp/worktree" >&2
+  head="$(git -C "$tmp/worktree" rev-parse HEAD)"
+  if [ "$(git ls-remote --heads "$url" "refs/heads/$branch" | awk '{print $1}')" != "$head" ]; then
+    git -C "$tmp/worktree" push -q "$url" "HEAD:refs/heads/$branch" || die 4 "could not push candidate branch"
+  fi
+  printf '{"ok":true,"command":"ci","branch":%s,"commit":%s,"sourceHash":%s}\n' "$(json_str "$branch")" "$(json_str "$head")" "$(json_str "$hash")"
+}
+
+case "$cmd" in push) promote_push;; ci) promote_ci;; tag) promote_tag;; esac

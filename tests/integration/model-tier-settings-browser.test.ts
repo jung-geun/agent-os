@@ -176,8 +176,11 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
   expect(await start.locator('thead th').allInnerTexts()).toEqual(expect.arrayContaining([expect.stringContaining('critical')]));
   const row=(name:string)=>start.locator('tbody tr',{has:page.locator('th',{hasText:name})}).locator('td').evaluateAll(cells=>cells.map(node=>(node.textContent??'').trim()));
   expect(await row('trivial')).toEqual(['lightlow','lightlow','lightlow','lighthigh']);
-  expect(await row('hard')).toEqual(['standardhigh','heavymedium','heavyhigh','heavy최대']);
-  expect(await row('expert')).toEqual(['heavymedium','heavyhigh','frontiermedium','frontierhigh']);
+  // Start low, climb one step (owner, 2026-12-21): hard work starts on standard with more effort, heavy only when hard and critical,
+  // and no cell starts on frontier.
+  expect(await row('moderate')).toEqual(['standardmedium','standardmedium','standardhigh','standard최대']);
+  expect(await row('hard')).toEqual(['standardmedium','standardhigh','standard최대','heavymedium']);
+  expect(await row('expert')).toEqual(['standardhigh','standard최대','heavymedium','heavyhigh']);
   expect(await start.locator('select,input,button').count()).toBe(0);
   // agent.modelEscalation: attempts and learning as the object the row takes, the mode alone as its word.
   await page.getByRole('combobox',{name:'최대 시도 수'}).selectOption('8');

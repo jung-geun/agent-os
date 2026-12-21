@@ -53,7 +53,7 @@ describe.skipIf(chrome===null)('도구·스킬 app in a real browser',()=>{
   registerMcpServerRoutes(app,{service:mcp,auth});
   app.get('/api/me',async()=>({id:'owner'}));
   await app.ready();
-  server=await createServer({root,configFile:false,logLevel:'silent',appType:'custom',server:{host:'127.0.0.1',port:0,hmr:false},
+  server=await createServer({root,cacheDir:join(dir,'vite-cache'),configFile:false,logLevel:'silent',appType:'custom',server:{host:'127.0.0.1',port:0,hmr:false},
    plugins:[{name:'tools-page',configureServer(vite){vite.middlewares.use(async(request,response,next)=>{
     if(request.url?.split('?')[0]!=='/')return next();
     const html=await vite.transformIndexHtml('/','<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>t</title></head><body style="margin:0"><div id="root"></div><script type="module" src="/tests/integration/tools-skills-entry.tsx"></script></body></html>');

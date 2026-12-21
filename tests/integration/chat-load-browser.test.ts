@@ -4,7 +4,7 @@ import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {answer} from './ui-window-audit-fixtures.ts';
-import {chatLoadServer,type ChatLoadServer} from './chat-load-fixture.ts';
+import {chatLoadServer,ownerSizedChat,type ChatLoadServer} from './chat-load-fixture.ts';
 
 /**
  * The long conversation in the real agent chat in Chrome (the UI audit's window harness, Vite dev mode), with the agent API answered
@@ -12,12 +12,13 @@ import {chatLoadServer,type ChatLoadServer} from './chat-load-fixture.ts';
  * With CHAT_LOAD_BENCH=<label>, also the time until the newest message is on screen, appended to /tmp/chat-load-bench-<label>.md.
  */
 const label=process.env.CHAT_LOAD_BENCH;
+const shape=label?ownerSizedChat:{runs:120,tools:120,deltas:4,children:4,childEvents:30,others:2,otherEvents:200,transcript:20};
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 describe.skipIf(chrome===null)('chat load in a real browser',()=>{
  let server:ChatLoadServer,vite:ViteDevServer,browser:Browser,base:string;
  beforeAll(async()=>{
-  server=await chatLoadServer(label?undefined:{runs:120,tools:120,deltas:4,children:4,childEvents:30,others:2,otherEvents:200,transcript:20});
+  server=await chatLoadServer(shape);
   vite=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-ui-audit-vite',
    server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
   await vite.listen();
@@ -59,22 +60,36 @@ describe.skipIf(chrome===null)('chat load in a real browser',()=>{
   const {page,url}=await open({width:1680,height:1000});
   await page.goto(url);
   await page.locator('.chat-turn').first().waitFor({timeout:120_000});
-  // The newest run's reply is on screen at the bottom; only a page of turns is drawn.
-  expect(await page.locator('.chat-turn').count()).toBe(30);
-  await expect.poll(()=>page.locator('.chat-timeline').evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight)).toBeLessThan(100);
-  await expect.poll(()=>page.locator('.chat-more-turns').textContent()).toContain('이전 메시지 30개 더 보기');
-  // Scrolled to the top: the next page joins above, and the turn that was first stays where the reader saw it.
-  const id=await page.locator('.chat-turn').first().evaluate(el=>el.textContent?.slice(0,60));
-  await page.locator('.chat-timeline').evaluate(el=>{el.scrollTop=0;});
-  await expect.poll(()=>page.locator('.chat-turn').count()).toBe(60);
-  // It is still near the top of the conversation view, where it was when the reader got there, not pushed down by the new page.
-  const top=await page.locator('.chat-timeline').evaluate(el=>el.getBoundingClientRect().top);
-  const after=await page.locator('.chat-turn').filter({hasText:id!}).first().evaluate(el=>el.getBoundingClientRect().top);
+  const timeline=page.getByRole('log');
+  const turns=timeline.locator('.chat-turn');
+  const older=timeline.getByRole('button',{name:'이전 메시지 30개 더 보기'});
+  // Only the newest page is drawn, with the latest turn at the bottom.
+  expect(await turns.count()).toBe(30);
+  await expect.poll(()=>timeline.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight)).toBeLessThan(96);
+  const prompt=(index:number)=>turns.nth(index).locator('.chat-owner-text').innerText();
+  const anchor=await prompt(0);
+  const newest=`질문 ${shape.runs-1}:`;
+  expect(await prompt(29)).toContain(newest);
+  await older.waitFor();
+  // Scroll away from the bottom first. Wait for the app to stop following the newest turn
+  // before reaching the top, so its initial layout cannot undo the simulated reader's scroll.
+  await timeline.hover({position:{x:30,y:30}});
+  await page.mouse.wheel(0,-500);
+  await page.getByRole('button',{name:'새 활동 ↓'}).waitFor();
+  expect(await turns.count()).toBe(30);
+  await page.mouse.wheel(0,-await timeline.evaluate(el=>el.scrollHeight));
+  await expect.poll(()=>turns.count(),{timeout:20_000}).toBe(60);
+  expect(await prompt(59)).toContain(newest);
+  // The turn that used to be first stays near the top of the viewport, not below all 30 prepended turns.
+  const top=await timeline.evaluate(el=>el.getBoundingClientRect().top);
+  const after=await turns.nth(30).evaluate(el=>el.getBoundingClientRect().top);
+  expect(await prompt(30)).toBe(anchor);
   expect(after-top).toBeGreaterThanOrEqual(-5);expect(after-top).toBeLessThan(300);
-  expect(await page.locator('.chat-timeline').evaluate(el=>el.scrollTop)).toBeGreaterThan(200);
-  // The button does the same.
-  await page.locator('.chat-more-turns button').click();
-  await expect.poll(()=>page.locator('.chat-turn').count()).toBeGreaterThanOrEqual(90);
+  expect(await timeline.evaluate(el=>el.scrollTop)).toBeGreaterThan(200);
+  // Activate the button without auto-scrolling it into view, which would trigger the observer instead.
+  await older.evaluate(el=>el.focus({preventScroll:true}));
+  await page.keyboard.press('Enter');
+  await expect.poll(()=>turns.count()).toBe(90);
   await page.close();
  },300_000);
 

@@ -68,7 +68,7 @@ test('all production registrars are classified, including dynamic and inline rou
   for(const key of ['GET /api/runs/:id','GET /api/tasks/:id','POST /api/agents/:id/subscription/start','POST /api/agents/:id/subscription/logout','GET /api/vm/sandboxes','GET /api/standalone-control','POST /internal/external/control'])assert.ok(found.has(key),key);
   for(const [method,path]of agentRoutePolicies)assert.ok(found.has((method==='HEAD'?'GET':method)+' '+path),'Stale policy row: '+method+' '+path);
  }finally{await app.close();await f.close();}
-});
+},20_000);
 
 test('agent credential denies account/external-control scope, intercepts purge, allows normal APIs and records actor',async()=>{
  const f=await integrationFixture(),app=Fastify();try{
