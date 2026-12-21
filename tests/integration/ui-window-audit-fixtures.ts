@@ -111,7 +111,7 @@ const passExpiry=(days:number)=>new Date(Date.now()+days*86400_000).toISOString(
 const claudeResetPasses={checkedAt:iso(5),support:'ok',next:'fake-grant-session',passes:[
  {id:'fake-grant-session',kind:'five_hour',label:'5-hour reset',count:1,expiresAt:passExpiry(3),usableNow:false,requiresLimit:true,clears:['five_hour'],blockedBy:'needs_limit'},
  {id:'fake-grant-full',kind:'full',label:'Full reset',count:2,expiresAt:passExpiry(20),usableNow:true,requiresLimit:false,clears:['five_hour','seven_day']}]};
-const resetPassOverview={settings:{mode:'notify-only',expiryHours:24,accounts:{[uuid(700)]:'auto-on-exhausted'}},accounts:[
+const resetPassOverview={settings:{mode:'notify-only',expiryMinutes:30,expiryHours:1,accounts:{[uuid(700)]:'auto-on-exhausted'}},accounts:[
  {connectionId:uuid(700),label:'Claude owner@example.invalid',providerId:'anthropic',mode:'auto-on-exhausted',own:'auto-on-exhausted',held:false,reading:claudeResetPasses,summary:'3장 (가장 빠른 만료 3일 뒤)'},
  {connectionId:uuid(701),label:'ChatGPT Pro',providerId:'openai-codex',mode:'notify-only',own:null,held:false,reading:{checkedAt:iso(600),support:'unknown',passes:[],reason:'token_expired'},summary:'알 수 없음 (token_expired)'}],
  notices:[{at:iso(200),text:'🎟 Claude owner@example.invalid: 초기화권 3장 (가장 빠른 만료 3일 뒤) — 모드: 한도 소진 시 자동 사용. 한도가 다 닳으면 자동으로 씁니다.'}],
