@@ -50,11 +50,14 @@ export interface RuleClass extends TaskClass {
 
 /** Difficulty × importance → the start rung (tier and stage 0 start / 1 high / 2 the model's highest effort). */
 export const startTable:Record<Difficulty,Record<Importance,{tier:NativeTier;stage:number}>>={
+ // Owner, 2026-12-21: "대부분의 태스크는 사소하고 낮은 등급으로 처리할 수 있고, 개발도 보통(moderate)의 normal로 충분해. 거기서 힘들면
+ // hard의 normal이나 moderate의 high로 올라가게." So everything starts on light or standard: hard work first asks standard for more
+ // effort, heavy only when it is hard and important, and frontier is never a start rung (the ladder reaches it only after failures).
  trivial:{low:{tier:'light',stage:0},normal:{tier:'light',stage:0},high:{tier:'light',stage:0},critical:{tier:'light',stage:1}},
  simple:{low:{tier:'light',stage:0},normal:{tier:'light',stage:0},high:{tier:'light',stage:1},critical:{tier:'standard',stage:0}},
- moderate:{low:{tier:'standard',stage:0},normal:{tier:'standard',stage:0},high:{tier:'standard',stage:1},critical:{tier:'heavy',stage:0}},
- hard:{low:{tier:'standard',stage:1},normal:{tier:'heavy',stage:0},high:{tier:'heavy',stage:1},critical:{tier:'heavy',stage:2}},
- expert:{low:{tier:'heavy',stage:0},normal:{tier:'heavy',stage:1},high:{tier:'frontier',stage:0},critical:{tier:'frontier',stage:1}},
+ moderate:{low:{tier:'standard',stage:0},normal:{tier:'standard',stage:0},high:{tier:'standard',stage:1},critical:{tier:'standard',stage:2}},
+ hard:{low:{tier:'standard',stage:0},normal:{tier:'standard',stage:1},high:{tier:'standard',stage:2},critical:{tier:'heavy',stage:0}},
+ expert:{low:{tier:'standard',stage:1},normal:{tier:'standard',stage:2},high:{tier:'heavy',stage:0},critical:{tier:'heavy',stage:1}},
 };
 export const startRung=(cls:Pick<TaskClass,'difficulty'|'importance'>):Rung=>({...startTable[cls.difficulty][cls.importance]});
 
@@ -74,22 +77,36 @@ const clampIndex=(value:number,size:number)=>Math.max(0,Math.min(size-1,value));
 /** Both scales from the task by rules, and whether they are sure (`classifyTask` asks a model only when they are not). */
 export function classifyByRules(input:TaskInput):RuleClass{
  const text=input.task.trim(),length=text.length,signals:string[]=[];
+ // A coding task starts at moderate (2); a single hint no longer lifts it: it takes two together (below) to reach hard, and a decisive
+ // word plus a long task to reach expert.
  let score=input.role==='coding'?2:1;
  if(input.role==='coding')signals.push('코딩');
  if(length<100){score-=1;signals.push('짧음');}
  else if(length>2500){score+=2;signals.push('매우 김');}
  else if(length>800){score+=1;signals.push('김');}
- const trivial=has(trivialWords,text),hard=has(hardWords,text),expert=has(expertWords,text),sweep=has(sweepWords,text);
+ // "목록"·"list" in a task that builds something ("모델 목록을 읽어 주세요") is not a trivial lookup.
+ const builds=/(?:추가|구현|만들|작성|개발|연결해|적용|바꿔|고쳐|수정|통합|implement|add |build|create|write |fix |integrate)/i.test(text);
+ const trivial=has(trivialWords,text)&&!(input.role==='coding'&&builds&&length>=60),hard=has(hardWords,text),expert=has(expertWords,text),sweep=has(sweepWords,text);
  const paths=new Set(text.match(pathMention)??[]).size;
  if(trivial&&length<400){score-=1;signals.push('단순 요청');}
- if(hard){score+=1;signals.push('난이도 키워드');}
- if(expert){score+=2;signals.push('고난도 키워드');}
- if((sweep||paths>=3)&&input.role==='coding'){score+=1;signals.push(sweep?'넓은 범위':'여러 경로');}
- if((input.attachments??0)>=3){score+=1;signals.push('첨부 많음');}
+ const widespread=(sweep||paths>=3)&&input.role==='coding',manyFiles=(input.attachments??0)>=3;
+ // Hints: a hard word, a wide scope, many attachments. One alone changes nothing; two or more lift the task by one.
+ const hints=[hard,widespread,manyFiles,expert].filter(Boolean).length;
+ if(hard)signals.push('난이도 키워드');
+ if(expert)signals.push('고난도 키워드');
+ if(widespread)signals.push(sweep?'넓은 범위':'여러 경로');
+ if(manyFiles)signals.push('첨부 많음');
+ if(hints>=2){score+=1;signals.push('신호 겹침');}
+ // A decisive word (security audit, zero-downtime, from scratch, compiler …) is a hard task by itself; the rest of the hints need company.
+ if(expert)score=Math.max(score,3);
  const agent=(input.agent??'').toLowerCase();
  if(/review|audit|security|리뷰|감사|보안/.test(agent)){score=Math.max(score,2);signals.push('정의 '+agent);}
- // Expert (a frontier model at its start) needs a decisive word or a very long task: other signals alone stop at hard.
- if(!expert&&length<=2500&&score>3)score=3;
+ // Expert needs a decisive word and a long task (or a very long one): other signals alone stop at moderate/hard.
+ if(score>=4&&!(expert&&length>800)&&length<=2500)score=3;
+ if(score>=3&&hints<2&&!expert&&length<=800)score=2;
+ // A coding task that is not plainly trivial (a typo, a lookup) is at least moderate: a short prompt for a real change ("add Ollama")
+ // still touches several files, and a start on Haiku there only costs a failed attempt.
+ if(input.role==='coding'&&!(trivial&&length<400))score=Math.max(score,2);
  const difficulty=difficulties[clampIndex(score,difficulties.length)]!;
 
  let importance:Importance='normal';

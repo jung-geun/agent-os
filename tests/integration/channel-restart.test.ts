@@ -32,7 +32,7 @@ class Agent implements NativeChannelGateway {
 describe('chat channels start again after close (generation mode)',()=>{
  let directory:string,store:PrivateStore,pairing:ChannelPairing,agent:Agent;
  beforeEach(async()=>{directory=await mkdtemp(join(tmpdir(),'channel-restart-'));store=new PrivateStore(directory);await store.initialize();pairing=new ChannelPairing(store);agent=new Agent();});
- afterEach(async()=>{await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
 
  it('Discord: stays stopped until start, closes, starts again with one gateway, one listener and the settings saved meanwhile',async()=>{
   const discord=new FakeDiscord();await discord.listen();

@@ -11,6 +11,7 @@ import {useEffect,useMemo,useState,type ComponentType,type FormEvent} from 'reac
 import {useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
 import {ErrorNotice} from './agent-ui.tsx';
+import {AntigravityGeminiConnect} from "./antigravity-gemini-connect.tsx";
 import {CliAgentConnect} from './cli-agent-connect.tsx';
 import {ClaudeSignIn,ConnectionFlow,SecureLink,withCode,type Flow,type Provider} from './provider-connect-parts.tsx';
 import {apiKeyRouteFor,planAccountNote,planAvailability,subscriptionPlans} from './subscription-plans.ts';
@@ -34,7 +35,7 @@ export function CliRunSlot({engine}:CliConnectProps){
  </div>;
 }
 /** The one place the CLI connect component is plugged in (props: {engine}). */
-export const CliConnect:ComponentType<CliConnectProps>=({engine})=><div className="provider-cli-slot is-live" data-cli-engine={engine} role="group" aria-label={cliEngines[engine].connectLabel}><CliAgentConnect engine={engine}/></div>;
+export const CliConnect:ComponentType<CliConnectProps>=({engine})=><div className="provider-cli-slot is-live" data-cli-engine={engine} role="group" aria-label={cliEngines[engine].connectLabel}><CliAgentConnect engine={engine}/>{engine==="antigravity"&&<AntigravityGeminiConnect/>}</div>;
 
 interface ConnectRequest {providerId:string;methodId:string;name?:string;config:Record<string,unknown>;secret?:string}
 type Phase='form'|'auth'|'test'|'done';

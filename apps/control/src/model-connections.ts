@@ -187,7 +187,7 @@ export class ModelConnectionService {
   }catch{/* health is advisory */}
  }
  /** A provider stream with its outcome recorded in `health`: a finished reply clears the connection, a failure that is its fault sets it aside. */
- private async *watched(connectionId:string,providerId:string|undefined,modelId:string,stream:AsyncIterable<ModelStreamEvent>,signal?:AbortSignal):AsyncIterable<ModelStreamEvent>{
+ protected async *watched(connectionId:string,providerId:string|undefined,modelId:string,stream:AsyncIterable<ModelStreamEvent>,signal?:AbortSignal):AsyncIterable<ModelStreamEvent>{
   try{
    for await(const event of stream){
     if(event.type==='done'){this.health.ok(connectionId,modelId);this.noteOk(connectionId);}

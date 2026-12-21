@@ -10,7 +10,8 @@ import {browserTool,detectExecIsolation,resolveNativePath,snapshotSources,worksp
 const isolation=await detectExecIsolation(),sandboxed=isolation!=='none';
 const listen=async(path:string)=>{const server=createServer(socket=>socket.end('hello\n'));await new Promise<void>((done,fail)=>{server.once('error',fail);server.listen(path,done);});return server;};
 /** Connects and prints the reply, or the OS error, so a denial is told apart from a missing tool. */
-const connect=(path:string)=>'/usr/bin/python3 -c \'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect(sys.argv[1]);print(s.recv(64).decode())\nexcept OSError as e:print(e.strerror)\' '+path;
+// The macOS system Python can be an Xcode launcher, which cannot run inside the workspace sandbox.
+const connect=(path:string)=>process.platform==='darwin'?'/usr/bin/nc -U -w 2 '+"'"+path.replaceAll("'","'\\''")+"'" : '/usr/bin/python3 -c \'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect(sys.argv[1]);print(s.recv(64).decode())\nexcept OSError as e:print(e.strerror)\' '+path;
 const close=(server:Server)=>new Promise<void>(done=>server.close(()=>done()));
 
 describe('native agent file and exec tools',()=>{
@@ -87,6 +88,9 @@ describe('native agent file and exec tools',()=>{
   });
   it('keeps the protected AgentOS state out of reach of exec in both scopes, files and sockets alike',async()=>{
    const privateSocket=await listen(join(protectedDir,'bridge.sock')),openSocket=await listen(join(outside,'open.sock'));
+   let privateConnections=0,openConnections=0;
+   privateSocket.on('connection',()=>privateConnections++);
+   openSocket.on('connection',()=>openConnections++);
    try{
     for(const scope of ['workspace','host'] as const){
      for(const command of ['cat '+join(protectedDir,'auth-secret'),'cd / && cat '+join(protectedDir,'auth-secret'),'ls '+protectedDir,'echo x > '+join(protectedDir,'new'),'rm '+join(protectedDir,'auth-secret')]){
@@ -96,7 +100,8 @@ describe('native agent file and exec tools',()=>{
      }
      const socket=await run(scope,'exec',{command:connect(join(protectedDir,'bridge.sock'))});
      expect(socket,scope).not.toContain('hello');
-     expect(socket,scope).toContain('Operation not permitted');
+     expect(socket,scope).toContain('[exit code 1]');
+     expect(privateConnections,scope).toBe(0);
      // A hard link would give the protected file a second, unprotected name.
      expect(await run(scope,'exec',{command:'ln '+join(protectedDir,'auth-secret')+' '+join(scope==='workspace'?root:outside,'linked-'+scope)}),scope).toContain('Operation not permitted');
      // Renaming an ancestor would move the protected tree to a path no rule names.
@@ -107,8 +112,11 @@ describe('native agent file and exec tools',()=>{
     // A workspace-scoped command reaches no unix socket at all; a host-scoped one still manages the rest of the machine.
     const workspaceSocket=await run('workspace','exec',{command:connect(join(outside,'open.sock'))});
     expect(workspaceSocket).not.toContain('hello');
-    expect(workspaceSocket).toContain('Operation not permitted');
-    expect(await run('host','exec',{command:connect(join(outside,'open.sock'))})).toContain('hello');
+    expect(workspaceSocket).toContain('[exit code 1]');
+    expect(openConnections).toBe(0);
+    expect(await run('host','exec',{command:connect(join(outside,'open.sock'))})).toMatch(/\nhello\n/);
+    expect(openConnections).toBe(1);
+    expect(privateConnections).toBe(0);
     expect(await run('host','exec',{command:'cat '+join(outside,'note.txt')+' && echo y > '+join(outside,'host.txt')})).toContain('outside secret');
     expect(await readFile(join(outside,'host.txt'),'utf8')).toBe('y\n');
    }finally{await close(privateSocket);await close(openSocket);}
@@ -118,6 +126,9 @@ describe('native agent file and exec tools',()=>{
   const denied=/Permission denied|Operation not permitted|Invalid cross-device link|No such file/;
   it('stops a workspace-scoped command from reaching anything outside the workspace, protected state and unix sockets included',async()=>{
    const privateSocket=await listen(join(protectedDir,'bridge.sock')),openSocket=await listen(join(outside,'open.sock'));
+   let privateConnections=0,openConnections=0;
+   privateSocket.on('connection',()=>privateConnections++);
+   openSocket.on('connection',()=>openConnections++);
    try{
     await symlink(outside,join(root,'link'));
     for(const command of ['cat '+join(outside,'note.txt'),'cd / && cat '+join(outside,'note.txt'),'cat ../outside/note.txt','cat link/note.txt','ls '+outside,'ls /home','cat '+join(protectedDir,'auth-secret'),'cd / && cat '+join(protectedDir,'auth-secret'),'ls '+protectedDir]){

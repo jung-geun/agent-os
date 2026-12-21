@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import Fastify,{type FastifyInstance} from 'fastify';
 import {ZodError} from 'zod';
-import {createServer,type ViteDevServer} from 'vite';
+import {build,preview,type PreviewServer} from 'vite';
 import {chromium,type Browser,type BrowserContext,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {AppError} from '@agent-os/contracts';
@@ -26,7 +26,7 @@ const GOOGLE_SECRET='fake-browser-google-secret-31f0';
 const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 
 describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
- let server:ViteDevServer,browser:Browser,base:string,dir:string,store:PrivateStore,service:McpServerService,app:FastifyInstance;
+ let server:PreviewServer,browser:Browser,pageUrl:URL,dir:string,store:PrivateStore,service:McpServerService,app:FastifyInstance;
  const contexts:BrowserContext[]=[];
  const bodies:string[]=[];
  beforeAll(async()=>{
@@ -52,21 +52,24 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   const connectors=new McpConnectors(store,service,{platform:'darwin',commands:{gog,npx:'/fake/bin/npx',gcloud:null}});await connectors.start();
   registerMcpConnectorRoutes(app,{connectors,auth:ownerAuth});
   await app.ready();
-  server=await createServer({root,configFile:false,logLevel:'silent',appType:'custom',server:{host:'127.0.0.1',port:0,hmr:false},
-   plugins:[{name:'mcp-page',configureServer(vite){vite.middlewares.use(async(request,response,next)=>{
-    if(request.url?.split('?')[0]!=='/')return next();
-    const html=await vite.transformIndexHtml('/','<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>t</title></head><body style="margin:0"><div id="root"></div><script type="module" src="/tests/integration/mcp-servers-entry.tsx"></script></body></html>');
-    response.setHeader('content-type','text/html').end(html);
-   });}}]});
-  await server.listen();
-  base='http://127.0.0.1:'+server.config.server.port;
- },60000);
+  // Build the real settings entry once before opening Chrome. The first browser must not race
+  // Vite's dev dependency discovery or receive module URLs invalidated by re-optimization.
+  const entry='tests/integration/mcp-servers-browser.html';
+  const config={root,configFile:false as const,logLevel:'error' as const,build:{outDir:join(dir,'web'),emptyOutDir:true,rolldownOptions:{input:join(root,entry)}}};
+  await build(config);
+  server=await preview({...config,preview:{host:'127.0.0.1',port:0}});
+  pageUrl=new URL(entry,server.resolvedUrls!.local[0]!);
+ },60_000);
  afterAll(async()=>{for(const context of contexts)await context.close();await server?.close();await browser?.close();await app?.close();await service?.close();if(dir)await rm(dir,{recursive:true,force:true});});
 
  async function open(width:number):Promise<Page>{
   const context=await browser.newContext({viewport:{width,height:900},locale:'ko-KR'});
   contexts.push(context);
   const page=await context.newPage();
+  const failures:string[]=[];
+  page.on('pageerror',error=>failures.push('pageerror: '+error.message));
+  page.on('requestfailed',request=>failures.push('requestfailed: '+request.url()+' '+request.failure()?.errorText));
+  page.on('response',response=>{if(response.status()>=400)failures.push('HTTP '+response.status()+': '+response.url());});
   await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
    const request=route.request(),url=new URL(request.url());
    if(url.pathname==='/api/owner/session')return route.fulfill({contentType:'application/json',body:JSON.stringify({csrfToken:CSRF})});
@@ -75,8 +78,11 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
    bodies.push(reply.body);
    return route.fulfill({status:reply.statusCode,contentType:'application/json',body:reply.body});
   });
-  await page.goto(base);
-  await page.getByRole('heading',{name:'MCP 서버',exact:true}).waitFor();
+  try{
+   expect((await page.goto(pageUrl.href))?.status()).toBe(200);
+   await page.getByRole('heading',{name:'MCP 서버',exact:true}).waitFor();
+   await page.getByRole('tab',{name:'관리',exact:true}).waitFor();
+  }catch(error){throw new Error('MCP page did not render; browser failures: '+JSON.stringify(failures),{cause:error});}
   return page;
  }
  const overflow=(page:Page)=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
@@ -161,7 +167,7 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   expect(bodies.length).toBeGreaterThan(5);
   for(const body of bodies)expect(body).not.toContain(SECRET);
   expect(await page.content()).not.toContain(SECRET);
- },60000);
+ },60_000);
 
  it('connects Google Workspace (gog) from its dialog: account from the check, read-only by default, then a connection test',async()=>{
   const page=await open(1000);
@@ -214,14 +220,14 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   // The Google OAuth client (관리 tab): the redirect URI to copy, the secret sent once and never shown.
   await manageTab(page);
   await page.locator('.mcp-google').getByRole('button',{name:'설정'}).click();
-  expect(await page.getByLabel('리디렉션 URI').inputValue()).toBe(base+'/api/mcp/oauth/callback');
+  expect(await page.getByLabel('리디렉션 URI').inputValue()).toBe(pageUrl.origin+'/api/mcp/oauth/callback');
   await page.getByLabel('클라이언트 ID').fill('fake-browser-client.apps.googleusercontent.com');
   await page.getByLabel('클라이언트 보안 비밀번호').fill(GOOGLE_SECRET);
   await page.locator('.mcp-google').getByRole('button',{name:'저장',exact:true}).click();
   await expect.poll(()=>page.locator('.mcp-google .mcp-connector-state').innerText()).toBe('설정됨');
   for(const body of bodies)expect(body).not.toContain(GOOGLE_SECRET);
   expect(await page.content()).not.toContain(GOOGLE_SECRET);
- },60000);
+ },60_000);
 
  it('fits a 420px window with readable colours',async()=>{
   for(const input of [
@@ -258,5 +264,5 @@ describe.skipIf(chrome===null)('MCP 서버 settings in a real browser',()=>{
   // The edit form keeps its controls inside the window: no field or button wider than the page.
   const wide=await page.evaluate(()=>[...document.querySelectorAll('.mcp-form input,.mcp-form select,.mcp-form textarea,.mcp-form button')].filter(node=>node.getBoundingClientRect().right>document.documentElement.clientWidth+1).map(node=>node.outerHTML.slice(0,80)));
   expect(wide).toEqual([]);
- },60000);
+ },60_000);
 });
