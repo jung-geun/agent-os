@@ -95,6 +95,7 @@ function Steps({status,jobState,onUpdateSettings,settingsBusy}:{status:CliAgentS
    <p>로그인은 터미널에서 직접: <code>{status.loginGuide.command}</code> — {status.loginGuide.hint}</p>
    {installed&&<p>상태: <span className={'cli-agent-login is-'+status.login}>{cliLoginLabels[status.login]}</span>{!status.statusConfirmed&&status.login!=='not-installed'?' (공식 상태 명령이 없어 추정한 결과입니다)':''}</p>}
    {installed&&status.loginDetail&&status.login!=='logged-in'&&<p className="cli-agent-detail">{status.loginDetail}</p>}
+   {status.id==='antigravity'&&installed&&status.statusConfirmed&&status.login!=='logged-in'&&<p className="cli-agent-detail">이 상태는 AgentOS 서비스가 실행한 <code>agy login --status</code>의 결과입니다. 같은 실행 파일이 터미널에서 로그인됨을 표시하더라도, 서비스에서 그 로그인에 접근할 수 있는지는 별도로 확인해야 합니다.</p>}
    <p><a href={status.loginGuide.url} target="_blank" rel="noreferrer">공식 로그인 안내</a> · AgentOS는 CLI의 로그인 정보(토큰·자격 증명 파일)를 읽거나 쓰지 않습니다.</p>
   </li>
   <li className={installed?'is-current':'is-pending'}>

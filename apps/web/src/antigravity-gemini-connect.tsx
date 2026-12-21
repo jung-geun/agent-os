@@ -39,7 +39,7 @@ export function AntigravityGeminiConnect(){
   </header>
   <p className="cli-agent-intro">이 Mac의 <code>agy</code>에 로그인된 Google 계정의 Gemini 구독을 모델 프로바이더로 씁니다. 답을 받을 때마다 CLI를 한 번 실행하는 <strong>CLI 위임</strong> 방식이라 아래 한계가 있습니다.</p>
   <p>{probe.installed?<>설치됨{probe.version?' · '+probe.version:''} <code>{probe.binaryPath}</code></>:<>설치되어 있지 않습니다. 설치: <code>{status.data.install.command}</code></>}</p>
-  {probe.installed&&probe.login!=='ok'&&<p className="cli-agent-notice" role="status">{probe.detail??status.data.blocked} 로그인한 뒤 “다시 확인”을 누르세요. 로그인 정보는 AgentOS가 읽지 않습니다.</p>}
+  {probe.installed&&probe.login!=='ok'&&<p className="cli-agent-notice" role="status">{probe.detail??status.data.blocked} 이 결과는 AgentOS 서비스에서 확인한 상태입니다. 터미널에서는 이미 로그인됐다면 다시 로그인하기 전에 서비스와 터미널의 실행 환경 차이를 확인하세요.</p>}
   {connection&&<>
    <p>연결: <strong>{connection.label}</strong> · 모델 {connection.models.length}개 ({connection.modelSource==='cli'?'CLI가 알려 준 목록':connection.modelSource==='catalog'?'기본 목록':'CLI 기본 모델만'})</p>
    <ul className="cli-agent-detail">{connection.models.map(model=><li key={model.id}>{model.name} <code>{model.id}</code></li>)}</ul>

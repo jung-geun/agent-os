@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 기존 Antigravity CLI 패널도 `agy login --status`로 로그인 여부를 확인한다. 사용량 조회 실패를 로그인 상태로 추정하지 않는다.
+
 ## [0.1.46] - 2026-12-21
 
 - GitHub 후보 CI에서 웹 산출물을 먼저 빌드하고, macOS 소켓 보호와 스테이징·Discord 테스트를 검증한다.
