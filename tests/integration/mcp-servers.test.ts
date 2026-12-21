@@ -216,6 +216,8 @@ describe('MCP runtime: lazy start, minimal environment, timeouts, process-tree s
   expect(Date.now()-startedAt).toBeLessThan(3000);
   const connection=service.runtime.get(server.id)!,pid=connection.pid!;
   expect(connection.connected).toBe(true);
+  // A sweep in the same clock tick must leave the connection alone.
+  await expect.poll(()=>connection.idleFor).toBeGreaterThanOrEqual(1);
   await service.runtime.stopIdle();
   expect(connection.connected).toBe(false);
   expect(await until(()=>!alive(pid))).toBe(true);

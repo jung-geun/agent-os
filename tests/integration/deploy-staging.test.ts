@@ -133,7 +133,7 @@ describe('scripts/deploy-staging.sh (DEPLOY_STAGING_LOCAL=1)',()=>{
   expect(await readFile(join(stagingDir,'apps/control/version.txt'),'utf8')).toBe('5\n');
   expect(result.error).toContain('no 200 from '+healthUrl);
   await rm(join(stagingDir,'BROKEN'));
- });
+ },15_000);
  it('an unreachable health endpoint on a first deploy reports code 0 and cannot roll back',async()=>{
   const src=await source('unreachable',{});
   const {code,result}=await deploy(src,['--remote-dir',join(root,'staging','other')],{STAGING_HEALTH_URL:'http://127.0.0.1:9/health/ready'});

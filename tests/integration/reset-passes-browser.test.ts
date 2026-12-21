@@ -16,8 +16,8 @@ const claude=uuid(700),chatgpt=uuid(701);
 const inDays=(days:number)=>new Date(Date.now()+days*86400_000).toISOString();
 type Mode='auto-on-exhausted'|'before-expiry'|'notify-only'|'ignore';
 function overviewState(){
- const state={mode:'notify-only' as Mode,expiryHours:24,own:{} as Record<string,Mode>,full:2,audit:[] as Record<string,unknown>[]};
- const body=()=>({settings:{mode:state.mode,expiryHours:state.expiryHours,accounts:state.own},accounts:[
+ const state={mode:'notify-only' as Mode,expiryMinutes:30,own:{} as Record<string,Mode>,full:2,audit:[] as Record<string,unknown>[]};
+ const body=()=>({settings:{mode:state.mode,expiryMinutes:state.expiryMinutes,expiryHours:Math.max(1,Math.ceil(state.expiryMinutes/60)),accounts:state.own},accounts:[
   {connectionId:claude,label:'Claude owner@example.invalid',providerId:'anthropic',mode:state.own[claude]??state.mode,own:state.own[claude]??null,held:false,summary:(1+state.full)+'장 (가장 빠른 만료 3일 뒤)',
    reading:{checkedAt:new Date().toISOString(),support:'ok',next:'fake-grant-session',passes:[
     {id:'fake-grant-session',kind:'five_hour',count:1,expiresAt:inDays(3),usableNow:false,requiresLimit:true,blockedBy:'needs_limit'},
@@ -54,7 +54,7 @@ describe.skipIf(chrome===null)('초기화권 row of AI 프로바이더 in a real
    if(url.pathname==='/api/reset-passes'&&method==='GET')return json(view.body());
    if(url.pathname.startsWith('/api/reset-passes/')&&method==='POST'){
     const body=request.postDataJSON() as Record<string,unknown>;posts.push({path:url.pathname,body});
-    if(url.pathname.endsWith('/settings')){if(typeof body.mode==='string')view.state.mode=body.mode as Mode;if(typeof body.expiryHours==='number')view.state.expiryHours=body.expiryHours;return json(view.body());}
+    if(url.pathname.endsWith('/settings')){if(typeof body.mode==='string')view.state.mode=body.mode as Mode;if(typeof body.expiryMinutes==='number')view.state.expiryMinutes=body.expiryMinutes;return json(view.body());}
     const id=url.pathname.split('/')[3]!;
     if(url.pathname.endsWith('/mode')){if(body.mode===null)delete view.state.own[id];else view.state.own[id]=body.mode as Mode;return json(view.body());}
     if(body.passId==='fake-grant-full'&&body.confirm===true){view.state.full--;view.state.audit.unshift({at:new Date().toISOString(),connectionId:id,label:'Claude owner@example.invalid',passId:'fake-grant-full',kind:'full',trigger:'manual',by:'owner',outcome:'reset',consumed:'yes',detail:'남은 횟수 '+view.state.full});return json({outcome:'reset',consumed:'yes',passId:'fake-grant-full',detail:'남은 횟수 '+view.state.full,overview:view.body()});}
@@ -93,7 +93,7 @@ describe.skipIf(chrome===null)('초기화권 row of AI 프로바이더 in a real
    const defaults=page.locator('.reset-pass-defaults');
    expect(await defaults.getByRole('heading',{name:'초기화권'}).count()).toBe(1);
    expect(await defaults.getByRole('combobox',{name:'기본 모드'}).inputValue()).toBe('notify-only');
-   expect(await defaults.getByRole('spinbutton',{name:'만료 임박 기준 (시간)'}).inputValue()).toBe('24');
+   expect(await defaults.getByRole('spinbutton',{name:'만료 임박 기준 (분 전)'}).inputValue()).toBe('30');
    // What the owner was told is also on the screen.
    const notices=defaults.locator('[data-reset-pass-notices]');
    await notices.locator('summary').click();
@@ -152,11 +152,11 @@ describe.skipIf(chrome===null)('초기화권 row of AI 프로바이더 in a real
    expect(dialogs[2]).toMatch(/지금 연결된 모든 구독 계정[^]*새로 연결하는 계정에는 적용되지 않습니다/);
    await expect.poll(()=>posts.at(-1)).toEqual({path:'/api/reset-passes/settings',body:{mode:'before-expiry'}});
    await expect.poll(()=>select.locator('option').first().textContent()).toBe('기본값 따르기 (만료 임박 시 자동 사용)');
-   const hours=defaults.getByRole('spinbutton',{name:'만료 임박 기준 (시간)'});
-   await hours.fill('48');await hours.blur();
-   await expect.poll(()=>posts.at(-1)).toEqual({path:'/api/reset-passes/settings',body:{expiryHours:48}});
-   await hours.fill('0');await hours.blur();
-   await expect.poll(()=>defaults.getByRole('alert').textContent()).toMatch(/1~336/);
+   const lead=defaults.getByRole('spinbutton',{name:'만료 임박 기준 (분 전)'});
+   await lead.fill('45');await lead.blur();
+   await expect.poll(()=>posts.at(-1)).toEqual({path:'/api/reset-passes/settings',body:{expiryMinutes:45}});
+   await lead.fill('0');await lead.blur();
+   await expect.poll(()=>defaults.getByRole('alert').textContent()).toMatch(/1~20160/);
    expect(posts.filter(post=>post.path.endsWith('/settings'))).toHaveLength(2);
    expect(errors).toEqual([]);
   }finally{await page.close();}

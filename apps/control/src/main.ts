@@ -39,7 +39,8 @@ import { bridgeConfiguration } from '../../host-bridge/src/config.ts';
 import { AgentService, registerAgentRoutes } from './agents.ts';
 import { ArtifactService, registerArtifactRoutes } from './artifacts.ts';
 import { registerLocalMemoryRoutes } from './memory-routes-local.ts';
-import {ModelConnectionService,registerModelConnectionRoutes} from './model-connections.ts';
+import {registerModelConnectionRoutes} from './model-connections.ts';
+import {AntigravityModelConnectionService,registerAntigravityRoutes} from './antigravity-model-connections.ts';
 import {registerNativeSubscriptionRoutes} from './native-subscription-routes.ts';
 import {requireSupportedNodeRuntime} from '@agent-os/contracts/node-runtime';
 import {createComputerService,assertComputerBackendUnoccupied} from './computer-service.ts';
@@ -264,7 +265,7 @@ const remoteAccess=await new RemoteAccessService({db,auth:ownerAuth,store:hostPr
  const docker=new DockerProxyService({db,context:config.dockerContext});
  pluginServices.docker={proxy:docker,createHost:()=>new DockerHostService(docker,{endpoints:new DockerEndpointRegistry(config.privateDir,{sshHosts}),protectedImages:()=>recordedProtectedImages(db),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}})};
  const settings=new SettingsService(db,config);registerSettingsRoutes(app,{settings,auth});
- const models=new ModelConnectionService(join(config.privateDir,'model-providers'));registerModelConnectionRoutes(app,{models,auth});
+ const models=new AntigravityModelConnectionService(join(config.privateDir,'model-providers'));registerModelConnectionRoutes(app,{models,auth});registerAntigravityRoutes(app,{models,auth});
  // Remote agents may receive one of these API-key connections (remote-agents-models.ts); the key is read only when an approved plan runs.
  remoteAgents?.useModels(models);
 const operator=new OperatorService(db);operator.effectorsOwned=()=>effectors.ready;operator.sharedAdmission=()=>effectors.alone;await registerOperatorRoutes(app,{operator,store:settings.store});

@@ -278,7 +278,9 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
   const side=(await panel.boundingBox())!;
   expect(side.x).toBeGreaterThanOrEqual(frame.x-0.5);expect(side.x+side.width).toBeLessThanOrEqual(frame.x+frame.width+0.5);
   expect(await panel.locator('.chat-panel-body').evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
-  for(const item of await panel.locator('.chat-task').all()){const rect=(await item.boundingBox())!;expect(rect.x+rect.width).toBeLessThanOrEqual(side.x+side.width+0.5);}
+  const visibleCards=await panel.locator('.chat-task:visible').evaluateAll(cards=>cards.map(card=>card.getBoundingClientRect().right));
+  expect(visibleCards.length).toBeGreaterThan(0);
+  for(const right of visibleCards)expect(right).toBeLessThanOrEqual(side.x+side.width+0.5);
   await page.locator('#audit-window').screenshot({path:'/tmp/agentos-task-panel-narrow.png'});
   await page.close();
  },60_000);

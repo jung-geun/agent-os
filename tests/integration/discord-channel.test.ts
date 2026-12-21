@@ -101,7 +101,7 @@ describe('Discord channel for the native agent',()=>{
   agent=new FakeAgent();problems=[];
   service=new DiscordChannelService(store,agent,{apiBase:discord.apiBase,onError:error=>problems.push(error instanceof Error?error.message:String(error))});
  });
- afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const until=async(check:()=>boolean|Promise<boolean>,what:string)=>{for(let attempt=0;attempt<200;attempt++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,25));}throw new Error('timed out waiting for '+what);};
  const connect=async(allowed:string[]=[OWNER])=>{await service.update({enabled:true,token:TOKEN,allowedUserIds:allowed});await until(()=>service.status().state==='ready','ready');};
 

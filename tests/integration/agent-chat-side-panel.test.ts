@@ -52,7 +52,7 @@ describe('side panel numbers, times, paths and changed files',()=>{
 // The whole chat (real routes and stylesheets) in Chrome, fed the audit fixtures: the side panel with a measured context of 48,210 / 200,000.
 const root=fileURLToPath(new URL('../..',import.meta.url));
 let server:ViteDevServer|undefined;
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 /** The content of each view, by a selector only that view renders: no view may carry another view's content. */
 const marks={sources:'.chat-sources',tasks:'.chat-tasks,.chat-tasks-empty',context:'.chat-side-parts',session:'.chat-side-switch',browser:'.agent-screen-monitor'} as const;
 /** What only 설정 shows (owner, 2026-12-19): none of it may be anywhere in the chat window. */
@@ -150,14 +150,17 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   expect(Math.round(box.width)).toBe(36);expect(Math.round(box.height)).toBe(20);
   const knob=async()=>{const sw=(await thinking.boundingBox())!,dot=(await thinking.locator('i').boundingBox())!;return {left:dot.x-sw.x,top:dot.y-sw.y,size:dot.width,height:sw.height,color:await thinking.evaluate(node=>getComputedStyle(node).backgroundColor)};};
   const before=await thinking.getAttribute('aria-checked');
-  await thinking.evaluate(node=>node.setAttribute('aria-checked','false'));await page.waitForTimeout(250);
+  if(before==='true')await thinking.click();
+  await expect.poll(()=>thinking.getAttribute('aria-checked')).toBe('false');
+  await expect.poll(async()=>(await knob()).left,{timeout:10_000}).toBeLessThan(4);
   const off=await knob();
-  expect(off.left).toBeLessThan(4);expect(off.top).toBeGreaterThan(0);expect(off.top+off.size).toBeLessThan(off.height);
-  // The knob slides with a CSS transition: under load it can still be moving after a fixed pause, so wait until it has arrived.
-  await thinking.evaluate(node=>node.setAttribute('aria-checked','true'));
-  await expect.poll(async()=>(await knob()).left-off.left,{timeout:3000}).toBeGreaterThanOrEqual(14);
-  expect((await knob()).color).not.toBe(off.color);
-  await thinking.evaluate((node,value)=>node.setAttribute('aria-checked',value??'false'),before);await page.waitForTimeout(250);
+  expect(off.top).toBeGreaterThan(0);expect(off.top+off.size).toBeLessThan(off.height);
+  // Exercise the real switch; wait for the CSS transition rather than assuming a frame was painted within 250ms.
+  await thinking.click();
+  await expect.poll(()=>thinking.getAttribute('aria-checked')).toBe('true');
+  await expect.poll(async()=>(await knob()).left-off.left,{timeout:10_000}).toBeGreaterThanOrEqual(14);
+  await expect.poll(async()=>(await knob()).color,{timeout:10_000}).not.toBe(off.color);
+  if(before==='false')await thinking.click();
   // Changes are one line until 자세히 opens them in place.
   const changes=panel(page).locator('.chat-side-fold').filter({hasText:'변경 사항'});
   expect(await changes.locator('.chat-side-fold-summary').innerText()).toBe('파일 3개 · 실패 1');
@@ -174,7 +177,8 @@ describe.skipIf(chrome===null)('the side panel in the real chat: one view at a t
   // 생각 표시 is this browser's display option: switching it sends nothing to the server. Instructions open in place.
   bodies.length=0;
   await thinking.click();
-  await page.waitForTimeout(200);
+  await expect.poll(()=>thinking.getAttribute('aria-checked')).toBe(before==='true'?'false':'true');
+  expect(await page.evaluate(()=>localStorage.getItem('agentos.chat.showThinking'))).toBe(before==='true'?'off':'on');
   expect(bodies.filter(item=>item.path==='/api/native-agent/config')).toEqual([]);
   await thinking.click();
   await panel(page).getByRole('button',{name:'열기',exact:true}).first().click();

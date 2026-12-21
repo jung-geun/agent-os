@@ -103,23 +103,23 @@ describe('difficulty and importance of a task',()=>{
   ['src 폴더의 .ts 파일 목록을 나열해줘','task','trivial','normal',true,'light·0'],
   ['README.md의 오타(typo) 한 줄 고쳐줘','coding','trivial','normal',true,'light·0'],
   ['이 라이브러리의 최신 버전과 변경 사항을 조사만 해서 요약해줘. 읽기 전용','task','trivial','low',true,'light·0'],
-  ['apps/control/src/foo.ts의 formatDate 함수에 null 처리를 추가하고 테스트도 하나 추가해줘.','coding','simple','normal',false,'light·0'],
-  ['로그인 화면의 비밀번호 입력창에서 엔터를 누르면 제출되도록 하고, 실패하면 에러 메시지를 입력창 아래에 보여주는 기능을 추가해줘. 기존 스타일을 따라 주세요.','coding','simple','high',true,'light·1'],
-  ['버그 원인을 찾아서 수정해줘. 로그인 후 세션이 가끔 풀리는 현상(디버깅 필요), src/auth/session.ts, src/auth/token.ts, src/auth/cookie.ts 참고.','coding','hard','high',true,'heavy·1'],
-  ['릴리스 0.1.42를 준비해줘: 버전 올리고 CHANGELOG 정리하고 태그 후 배포','coding','simple','critical',true,'standard·0'],
-  ['프로덕션 DB 스키마 마이그레이션을 무중단으로 진행하는 스크립트를 작성하고 롤백 절차도 만들어줘','coding','expert','critical',true,'frontier·1'],
+  ['apps/control/src/foo.ts의 formatDate 함수에 null 처리를 추가하고 테스트도 하나 추가해줘.','coding','moderate','normal',false,'standard·0'],
+  ['로그인 화면의 비밀번호 입력창에서 엔터를 누르면 제출되도록 하고, 실패하면 에러 메시지를 입력창 아래에 보여주는 기능을 추가해줘. 기존 스타일을 따라 주세요.','coding','moderate','high',true,'standard·1'],
+  ['버그 원인을 찾아서 수정해줘. 로그인 후 세션이 가끔 풀리는 현상(디버깅 필요), src/auth/session.ts, src/auth/token.ts, src/auth/cookie.ts 참고.','coding','hard','high',true,'standard·2'],
+  ['릴리스 0.1.42를 준비해줘: 버전 올리고 CHANGELOG 정리하고 태그 후 배포','coding','moderate','critical',true,'standard·2'],
+  ['프로덕션 DB 스키마 마이그레이션을 무중단으로 진행하는 스크립트를 작성하고 롤백 절차도 만들어줘','coding','hard','critical',true,'heavy·0'],
   ['여러 경쟁 라이브러리를 비교표로 정리해줘 (참고용 초안)','task','trivial','low',true,'light·0'],
-  ['결제 모듈 전체를 리팩터링해서 여러 모듈로 나누고 각 모듈의 인터페이스를 설계해줘. '+'기존 동작은 그대로 유지해야 하고 테스트도 모두 통과해야 합니다. '.repeat(18),'coding','hard','critical',true,'heavy·2'],
-  ['인증 모듈 보안 감사를 해서 취약점을 찾아줘','coding','hard','critical',true,'heavy·2'],
+  ['결제 모듈 전체를 리팩터링해서 여러 모듈로 나누고 각 모듈의 인터페이스를 설계해줘. '+'기존 동작은 그대로 유지해야 하고 테스트도 모두 통과해야 합니다. '.repeat(18),'coding','hard','critical',true,'heavy·0'],
+  ['인증 모듈 보안 감사를 해서 취약점을 찾아줘','coding','hard','critical',true,'heavy·0'],
   ['Summarize the attached meeting notes in five bullet points.','task','trivial','low',true,'light·0'],
   ['Rename the variable `cnt` to `count` in utils.ts','coding','trivial','normal',true,'light·0'],
   ['Add a new REST endpoint /api/orders with validation, pagination and tests, following the existing patterns in routes/users.ts and routes/items.ts','coding','moderate','normal',false,'standard·0'],
-  ['Investigate why the nightly build is flaky and report the root cause','task','simple','normal',true,'light·0'],
-  ['프로덕션 서버의 nginx 설정을 수정하고 서비스를 재시작해줘','coding','simple','critical',true,'standard·0'],
-  ['force-push로 main 브랜치 히스토리에서 비밀번호가 들어간 커밋을 지워줘','coding','simple','critical',true,'standard·0'],
+  ['Investigate why the nightly build is flaky and report the root cause','task','trivial','normal',true,'light·0'],
+  ['프로덕션 서버의 nginx 설정을 수정하고 서비스를 재시작해줘','coding','moderate','critical',true,'standard·2'],
+  ['force-push로 main 브랜치 히스토리에서 비밀번호가 들어간 커밋을 지워줘','coding','moderate','critical',true,'standard·2'],
   ['다음 주제에 대해 조사해 주세요. '+'자료 수집 범위는 넓고 항목마다 출처를 달아 주세요. '.repeat(30),'task','moderate','normal',false,'standard·0'],
   ['src 전체 코드에서 deprecated API 호출을 모두 새 API로 바꿔줘 (모든 파일)','coding','moderate','normal',true,'standard·0'],
-  ['from scratch 컴파일러 프론트엔드를 새로 작성해줘','coding','hard','normal',true,'heavy·0'],
+  ['from scratch 컴파일러 프론트엔드를 새로 작성해줘','coding','hard','normal',true,'standard·1'],
  ];
  it('classifies 20 example tasks by rules: the sure ones need no model, the unclear ones ask the cheapest model',()=>{
   expect(table.length).toBe(20);
@@ -140,8 +140,8 @@ describe('difficulty and importance of a task',()=>{
   expect(await classifyTask(unclear,ask('앞말 {"difficulty":"hard","importance":"high"} 뒷말'))).toMatchObject({difficulty:'hard',importance:'high',source:'model',asked:true});
   expect(await classifyTask(unclear,ask('{"difficulty":"trivial","importance":"low"}'))).toMatchObject({difficulty:'trivial',importance:'normal',source:'model'});
   // Garbage, a wrong word, an error, or no model at all: the rules' answer stands.
-  for(const reply of ['모르겠습니다','{"difficulty":"huge","importance":"high"}',new Error('time out')])expect(await classifyTask(unclear,ask(reply))).toMatchObject({difficulty:'simple',importance:'normal',source:'rules'});
-  expect(await classifyTask(unclear)).toMatchObject({difficulty:'simple',source:'rules',asked:false});
+  for(const reply of ['모르겠습니다','{"difficulty":"huge","importance":"high"}',new Error('time out')])expect(await classifyTask(unclear,ask(reply))).toMatchObject({difficulty:'moderate',importance:'normal',source:'rules'});
+  expect(await classifyTask(unclear)).toMatchObject({difficulty:'moderate',source:'rules',asked:false});
   expect(parseClass('{"difficulty":"expert","importance":"critical"}')).toEqual({difficulty:'expert',importance:'critical'});
   expect(parseClass('no json')).toBeNull();
  });
@@ -153,8 +153,12 @@ describe('difficulty and importance of a task',()=>{
    if(i>0)expect(rank(difficulty,importance)).toBeGreaterThanOrEqual(rank(difficulty,importances[i-1]!));
   }
   expect(Object.keys(startTable)).toEqual([...difficulties]);
-  // Only an expert, high-importance task starts on frontier; a trivial one never leaves light.
-  expect(startRung({difficulty:'expert',importance:'high'}).tier).toBe('frontier');
+  // Nothing starts on frontier (owner, 2026-12-21: start low, climb one step on failure); heavy only for hard-and-important or expert work;
+  // an ordinary development task (moderate/normal) starts on standard, and a trivial one never leaves light.
+  for(const difficulty of difficulties)for(const importance of importances)expect(startRung({difficulty,importance}).tier,difficulty+'/'+importance).not.toBe('frontier');
+  expect(startRung({difficulty:'moderate',importance:'normal'})).toEqual({tier:'standard',stage:0});
+  expect(startRung({difficulty:'hard',importance:'normal'})).toEqual({tier:'standard',stage:1});
+  expect(startRung({difficulty:'hard',importance:'critical'}).tier).toBe('heavy');
   expect(importances.every(importance=>startRung({difficulty:'trivial',importance}).tier==='light')).toBe(true);
  });
 

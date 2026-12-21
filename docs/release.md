@@ -1,5 +1,17 @@
 # AgentOS 릴리스
 
+
+### GitHub CI와 neo를 병렬로 검증하기
+
+후보 소스를 확정한 뒤 같은 사본에 대해 아래 두 명령을 별도 작업으로 동시에 시작한다. 두 결과의 `sourceHash`를 대조한다. 중간에 사본이 바뀌면 새 후보로 검증한다.
+
+```sh
+bash scripts/promote.sh ci --source "$W" --base none --remote origin
+bash scripts/deploy-staging.sh neo "$W" --base none --tests "<릴리스 검증 테스트 목록>"
+```
+
+`ci`는 공개 검사 후 `ci/*` 브랜치만 push한다. `candidate-ci` 워크플로가 타입 검사, 기능 테스트 8조각, 별도 전체 Chrome UI 감사를 실행하며, 배포·릴리스나 이미지 게시를 하지 않는다. 두 검증이 모두 통과하면 기존 `promote.sh push` 및 `promote.sh tag`로 승격한다. 확인 전에는 릴리스 태그를 붙이지 않는다.
+
 이 문서는 두 부분입니다. **A. 소스 배포 흐름** — 작업 사본 → 스테이징 Mac(dev-mac) → `dev` 브랜치 → 태그 → 운영 Mac(소스 체크아웃)이 태그로 스스로 갱신.
 **B. npm 패키지** — 패키지를 만드는 법, 버전·dist-tag, 게시 절차.
 **C. GitHub 릴리스 번들** — 태그마다 플랫폼별 자기완결 압축 파일을 GitHub Release 자산으로 올리고, `scripts/install.sh`가 clone 없이 설치.

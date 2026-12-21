@@ -458,8 +458,8 @@ describe('OAuth of a remote MCP server',()=>{
   const failed=await tools.find(tool=>tool.name==='mcp__remote__whoami')!.execute('t3',{},undefined) as Result;
   expect(failed.isError).toBe(true);expect(failed.content[0]!.text).toMatch(/OAuth 로그인이 필요/);
   expect((await inject('GET','/api/mcp-servers','owner')).json().items[0].auth.state).toMatch(/expired|needs-login/);
-  const stored=await readFile(join(dir,'private','mcp-oauth.json'),'utf8');
-  expect(stored).toContain('client_id');
+  const oauthFile=join(dir,'private','mcp-oauth.json');
+  await expect.poll(()=>readFile(oauthFile,'utf8'),{timeout:5000}).toContain('client_id');
   expect((await inject('DELETE','/api/mcp-servers/'+created.id+'/oauth','owner')).json()).toMatchObject({auth:{state:'needs-login'}});
   expect(JSON.parse(await readFile(join(dir,'private','mcp-oauth.json'),'utf8')).servers[created.id]).toBeUndefined();
  },60000);

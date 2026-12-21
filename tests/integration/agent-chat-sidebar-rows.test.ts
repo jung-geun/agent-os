@@ -14,7 +14,7 @@ const root=fileURLToPath(new URL('../..',import.meta.url));
 const shots='/tmp/agentos-sidebar-rows';
 mkdirSync(shots,{recursive:true});
 let server:ViteDevServer|undefined;
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 
 /** The fixture list plus a second running sub-agent of the first conversation, full access on #release-planning, a pinned row and two more rows. */
 function sessions(body:unknown){
@@ -140,7 +140,8 @@ describe.skipIf(chrome===null)('session list rows',()=>{
 
   // Keyboard focus on a row shows ⋯ too, and Tab reaches it.
   const third=sidebar.locator('.chat-row:not([data-sub])').nth(2);
-  await third.locator('.chat-thread').focus();await settle(page);
+  await third.locator('.chat-thread').focus();
+  await expect.poll(async()=>{const row=(await measure(page)).filter(item=>!item.sub)[2];return [row?.summaryOpacity,row?.symbolsOpacity];},{timeout:5000}).toEqual([1,0]);
   now=await measure(page);
   const focused=now.filter(row=>!row.sub)[2]!;
   expect(focused.summaryOpacity).toBe(1);expect(focused.symbolsOpacity).toBe(0);

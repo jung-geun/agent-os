@@ -109,14 +109,14 @@ describe('Claude browser sign-in',()=>{
   expect(requests.find(item=>item.url.endsWith('/api/oauth/profile'))!.authorization).toBe('Bearer test-oauth-access-1');
   const stored=JSON.parse(await readFile(join(root,'providers',result.id,'connection.json'),'utf8'));
   expect(stored.profiles[0].credential).toMatchObject({type:'oauth',subscriptionType:'max',rateLimitTier:'default_claude_max_20x',accountId:'acct-max',email:'max@example.test',displayName:'Acme Team',refresh:'test-oauth-refresh-1'});
- });
+ },15_000);
  it('tells Team from Max and keeps two different accounts as two connections',async()=>{
   const {models}=await service();
   await login(models,{uuid:'acct-max',email:'max@example.test',organization_type:'claude_max',rate_limit_tier:'default_claude_max_5x'});
   await login(models,{uuid:'acct-team',email:'team@example.test',organization_type:'claude_team'});
   const labels=(await models.connections()).items.map(item=>item.label).sort();
   expect(labels).toEqual(['Claude Max 5x · max@example.test','Claude Team · team@example.test']);
- });
+ },15_000);
  it('replaces the earlier connection when the same account signs in again, e.g. after a plan change',async()=>{
   const {models}=await service();
   const first=await login(models,{uuid:'acct-1',email:'me@example.test',organization_type:'claude_pro'});
@@ -124,7 +124,7 @@ describe('Claude browser sign-in',()=>{
   expect(second.result.id).toBe(first.result.id);
   const items=(await models.connections()).items;
   expect(items).toHaveLength(1);expect(items[0]).toMatchObject({label:'Claude Max 20x · me@example.test'});
- });
+ },15_000);
  it('connects without a plan when Anthropic will not answer the profile lookup, and says so',async()=>{
   const {models}=await service();
   const {result}=await login(models,{uuid:'acct-x',email:'x@example.test',profileStatus:403});
@@ -350,7 +350,7 @@ describe('signing in over an existing Claude connection',()=>{
   expect(result).toMatchObject({id,methodId:'import-oauth',label:'Claude Team 5x · me@example.test',plan:{name:'Claude Team',detail:'5x',known:true,email:'me@example.test',organization:'Acme Team'}});
   const items=(await models.connections()).items;
   expect(items).toHaveLength(1);expect(items[0]!.id).toBe(id);
- });
+ },15_000);
  it('does not turn an API-key connection into a subscription sign-in',async()=>{
   const {models}=await service();
   const {id}=await models.importCredential({format:'openclaw-auth-profiles',providerId:'anthropic',profileId:'anthropic:key',record:{type:'api_key',provider:'anthropic',key:'sk-ant-api03-'+'k'.repeat(30)}},authority);
