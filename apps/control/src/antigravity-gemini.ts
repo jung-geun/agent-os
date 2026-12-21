@@ -140,6 +140,29 @@ export function readAgyUsage(stdout:string):string[]{
  let parsed:unknown;
  try{parsed=JSON.parse(stdout);}catch{parsed=jsonLines(stdout).at(-1);}
  const lines:string[]=[];
+ // The CLI wraps quota in command.data; the envelope's usage is request token counts, not account quota.
+ const root=record(parsed),body=record(root.result),command=record(root.command??body.command);
+ if(root.command!==undefined||body.command!==undefined){
+  const groups=record(command.data).groups;
+  if(!Array.isArray(groups))return [];
+  // Only read the documented bucket fields. Do not display account metadata or free-form errors/descriptions.
+  const label=(value:unknown)=>{const text=str(value).trim();return /^[\p{L}\p{N} ._+()/-]{1,64}$/u.test(text)?text:'';};
+  for(const group of groups){
+   const entry=record(group);
+   if(!Array.isArray(entry.buckets))continue;
+   for(const item of entry.buckets){
+    const bucket=record(item),fraction=bucket.remaining_fraction;
+    if(typeof fraction!=='number'||!Number.isFinite(fraction)||fraction<0||fraction>1)continue;
+    const window=label(bucket.window),name=label(bucket.name)||label(bucket.id)||'한도';
+    const reset=str(bucket.reset_time);
+    const at=/^\d{4}-\d{2}-\d{2}T/.test(reset)&&Number.isFinite(Date.parse(reset))?new Date(reset).toISOString():'';
+    const title=[label(entry.name),name].filter(Boolean).join(' › ');
+    lines.push(excerpt(title,80)+(window?' ('+excerpt(window,24)+')':'')+': '+Math.round(fraction*1000)/10+'% 남음'+(at?' · 초기화 '+at:''));
+    if(lines.length===12)return lines;
+   }
+  }
+  return lines;
+ }
  const walk=(value:unknown,path:string,depth:number)=>{
   if(lines.length>=10||depth>5)return;
   if(Array.isArray(value)){value.slice(0,8).forEach((item,index)=>{const row=record(item),name=str(row.name)||str(row.model)||str(row.id)||str(row.label)||String(index+1);walk(item,path?path+' › '+name:name,depth+1);});return;}
@@ -219,24 +242,19 @@ export class AntigravityGemini {
  }
  connection():Promise<AntigravityConnection|null>{return this.load();}
 
- /** The models to list: the CLI's own Gemini list after its default model; the bundled Gemini list when the CLI's cannot be read. */
- private async readModels(binary:string,cwd:string,fallback:()=>Promise<AgyModel[]>):Promise<Pick<AntigravityConnection,'models'|'modelSource'>>{
+ /** Only list advertised models, plus the option to use the CLI's own default. */
+ private async readModels(binary:string,cwd:string):Promise<Pick<AntigravityConnection,'models'|'modelSource'>>{
   const first:AgyModel={id:spec.defaultModelId,name:spec.defaultModelName};
   const listed=await this.exec(binary,['models'],cwd,this.probeTimeout,{maxBytes:256*1024}).catch(()=>null);
-  const fromCli=listed&&listed.exitCode===0&&!listed.timedOut?parseAgyModels(listed.stdout):[];
-  if(fromCli.length)return {models:[first,...fromCli],modelSource:'cli'};
-  const bundled=(await fallback().catch(()=>[])).filter(model=>/^gemini-/i.test(model.id)&&model.id!==spec.defaultModelId).slice(0,20);
-  return bundled.length?{models:[first,...bundled],modelSource:'catalog'}:{models:[first],modelSource:'default'};
+  const fromCli=listed&&listed.exitCode===0&&!listed.timedOut?parseAgyModels(listed.stdout).filter(model=>model.id!==spec.defaultModelId):[];
+  return {models:[first,...fromCli],modelSource:fromCli.length?'cli':'default'};
  }
- /**
-  * Makes the connection (or refreshes the one there is): needs the CLI installed and signed in. `fallback` is the bundled Gemini
-  * list, used only when `agy models` cannot be read.
-  */
- async connect(input:{name?:string|undefined;fallback:()=>Promise<AgyModel[]>}):Promise<{created:boolean;connection:AntigravityConnection;probe:AntigravityProbe}>{
+ /** Makes or refreshes a connection: needs the CLI installed and signed in. */
+ async connect(input:{name?:string|undefined}):Promise<{created:boolean;connection:AntigravityConnection;probe:AntigravityProbe}>{
   const probe=await this.probe();
   if(!probe.installed||!probe.binaryPath)throw new AppError('provider_not_configured','Antigravity CLI(agy)가 이 컴퓨터에 설치되어 있지 않습니다. 설치: '+spec.installCommand,409);
   if(probe.login!=='ok')throw new AppError('provider_reauthentication_required',probe.login==='required'?loginHelp:'Antigravity CLI의 로그인 상태를 확인하지 못했습니다: '+(probe.detail??'알 수 없음'),409);
-  const binary=probe.binaryPath,models=await this.scratch(cwd=>this.readModels(binary,cwd,input.fallback));
+  const binary=probe.binaryPath,models=await this.scratch(cwd=>this.readModels(binary,cwd));
   const existing=await this.load();
   const connection:AntigravityConnection={id:existing?.id??randomUUID(),label:input.name?.trim()||existing?.label||spec.label,createdAt:existing?.createdAt??new Date(this.now()).toISOString(),...models,...existing?.usage?{usage:existing.usage}:{}};
   await this.save(connection);
@@ -276,7 +294,7 @@ export class AntigravityGemini {
   * health rules, the retry and the failover policies read it like any provider's failure, and `providerMessage` the Korean sentence
   * the owner reads.
   */
- async *stream(input:{modelId:string;context:PromptContext;signal?:AbortSignal|undefined}):AsyncGenerator<ModelStreamEvent>{
+ async *stream(input:{modelId:string;cliModelId?:string;context:PromptContext;signal?:AbortSignal|undefined}):AsyncGenerator<ModelStreamEvent>{
   const message=(content:{type:'text';text:string}[],extra:Record<string,unknown>={})=>({role:'assistant' as const,content,api:spec.api,provider:spec.providerId,model:input.modelId,usage:zeroUsage(),stopReason:'stop',timestamp:this.now(),...extra});
   const failed=(failure:AgyFailure):ModelStreamEvent=>{
    const aborted=failure.type==='aborted',code=providerErrorCodes[failure.type];
@@ -298,7 +316,8 @@ export class AntigravityGemini {
    const blocked=await this.blocked(binary,cwd);
    if(blocked){yield failed(blocked);return;}
    const timeoutMs=this.options.runTimeoutMs??spec.runTimeoutMs;
-   const args=['-p',buildAgyPrompt(input.context),'--output-format','stream-json',...input.modelId===spec.defaultModelId?[]:['--model',input.modelId]];
+   const cliModelId=input.cliModelId??input.modelId;
+   const args=['-p',buildAgyPrompt(input.context),'--output-format','stream-json',...cliModelId===spec.defaultModelId?[]:['--model',cliModelId]];
    const queue:string[]=[];let wake:(()=>void)|undefined,finished=false;
    running=this.exec(binary,args,cwd,timeoutMs,{signal,maxBytes:this.options.maxOutputBytes??spec.maxOutputBytes,onStdoutLine:line=>{const {deltas}=readAgyOutput(line);if(deltas){queue.push(deltas);wake?.();}}});
    void running.catch(()=>undefined).finally(()=>{finished=true;wake?.();});

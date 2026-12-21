@@ -33,7 +33,7 @@ const usages:NativeUsages={checkedAt:new Date().toISOString(),providers:[
 ]};
 
 let server:ViteDevServer|undefined;
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>chromium.launch({headless:true})).catch(()=>null);
 describe.skipIf(chrome===null)('the composer model picker and /usages in a real browser',()=>{
  let browser:Browser,base:string;
  beforeAll(async()=>{
@@ -44,7 +44,7 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(viewport={width:1400,height:900}){
+ async function open(viewport={width:1400,height:900},fixture:unknown=connections,path='/task-console'){
   const calls:{method:string;path:string;body:unknown}[]=[],errors:string[]=[];
   const page=await browser.newPage({viewport,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   page.on('pageerror',error=>errors.push(error.message));
@@ -55,7 +55,7 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
    const body=request.postData()?JSON.parse(request.postData()!) as unknown:undefined;
    if(method!=='GET')calls.push({method,path:url.pathname,body});
    const json=(value:unknown)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(value)});
-   if(url.pathname==='/api/model-connections')return json(connections);
+   if(url.pathname==='/api/model-connections')return json(fixture);
    if(url.pathname==='/api/owner/session')return json({csrfToken:'csrf-test'});
    if(url.pathname==='/api/native-agent/config'&&method==='PUT')return json(body);
    if(url.pathname==='/api/native-agent/side'&&method==='POST')return json((body as {message:string}).message==='/usages'?{command:'usages',text:'(텍스트)',usages}:{command:'model',text:'목록'});
@@ -64,9 +64,11 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
    const reply=method==='GET'?answer(method,url.pathname,url.searchParams):null;
    return reply?json(reply.body):route.fulfill({status:404,contentType:'application/json',body:'{"error":{"code":"unmocked","message":"없음"}}'});
   });
-  await page.goto(`${base}/audit.html?path=${encodeURIComponent('/task-console')}&width=${viewport.width-100}&height=${viewport.height-40}`);
-  await page.waitForSelector('.chat-composer textarea',{timeout:20_000});
-  await page.waitForFunction(()=>!(document.querySelector('.chat-model-button') as HTMLButtonElement|null)?.disabled);
+  await page.goto(`${base}/audit.html?path=${encodeURIComponent(path)}&width=${viewport.width-100}&height=${viewport.height-40}`);
+  if(path==='/task-console'){
+   await page.waitForSelector('.chat-composer textarea',{timeout:20_000});
+   await page.waitForFunction(()=>!(document.querySelector('.chat-model-button') as HTMLButtonElement|null)?.disabled);
+  }
   return {page,calls,errors};
  }
  const pickerOpen=(page:Page)=>page.evaluate(()=>document.querySelector('.chat-model-picker')?.matches(':popover-open')??false);
@@ -91,6 +93,35 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
  },selector);
  const providerRows=(page:Page)=>page.$$eval('.chat-model-providers li button',buttons=>buttons.map(button=>({name:button.querySelector('span')!.childNodes[0]!.textContent,detail:button.querySelector('span small')!.textContent,current:button.hasAttribute('aria-current')})));
  const modelNames=(page:Page)=>page.$$eval('.chat-model-step li button > span',spans=>spans.map(span=>span.textContent));
+
+ it('shows one Gemini family, pins the chosen transport, and displays CLI quota on its standard card',async()=>{
+  const cli=uuid(705),google=uuid(706),id='gemini-3.1-pro',name='Gemini 3.1 Pro';
+  const baseConnection={status:'configured',verification:'discovered',createdAt:new Date().toISOString()};
+  const quota='Gemini › Pro (5h): 71% 남음';
+  const fixture={items:[...connections.items,
+   {...baseConnection,id:google,label:'API 계정',providerId:'google',methodId:'api-key',models:[{...spec(id,name,'google'),api:'google-generative-ai'}]},
+   {...baseConnection,id:cli,label:'CLI 계정',providerId:'antigravity-cli',methodId:'cli-login',plan:{name:'Antigravity 구독 (CLI)',known:true},models:[{...spec(id,name,'antigravity-cli'),api:'antigravity-cli',input:['text'],efforts:['low','high'],antigravityEffortAliases:{low:id+'-low',high:id+'-high'}}],antigravityUsage:{available:true,lines:[quota],checkedAt:new Date().toISOString()}},
+  ]};
+  const {page,calls}=await open(undefined,fixture);
+  try{
+   await page.locator('.chat-model-button').click();
+   const family=page.locator('.chat-model-providers button',{hasText:'Gemini'});
+   await family.waitFor();
+   expect(await family.count()).toBe(1);
+   await family.click();
+   expect(await modelNames(page)).toEqual([name+' · Gemini API',name+' · Antigravity CLI']);
+   await page.locator('.chat-model-step li button',{hasText:'Antigravity CLI'}).click();
+   await page.waitForFunction(()=>!document.querySelector('.chat-model-picker')?.matches(':popover-open'));
+   expect(calls.find(call=>call.method==='PUT'&&call.path.endsWith('/model'))?.body).toEqual({connectionId:cli,model:id});
+  }finally{await page.close();}
+  const cardPage=(await open(undefined,fixture,'/model-connections')).page;
+  try{
+   const card=cardPage.locator('.provider-card',{hasText:'CLI 계정'});
+   await card.getByText(quota,{exact:true}).waitFor();
+   expect(await card.getByRole('button',{name:'새로고침',exact:true}).count()).toBe(1);
+   expect(await card.locator('.provider-badge').allTextContents()).toContain('Antigravity CLI');
+  }finally{await cardPage.close();}
+ });
 
  it('opens the model picker for /model at the providers, lists only the chosen provider\'s models, goes back, and stores a choice',async()=>{
   const {page,calls,errors}=await open();

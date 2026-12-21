@@ -2,6 +2,12 @@ import {chmod,mkdir,mkdtemp,readFile,rm,stat,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {AgentProfile,type ModelStreamRequest} from '@agent-os/contracts';
+import {findCatalogModel,groupProviders,selectorModelOptions} from '@agent-os/contracts/model-catalog';
+import {modelProviders} from '../../apps/control/src/native-model-overview.ts';
+import {NativeFailover,fallbackChain} from '../../apps/control/src/native-failover.ts';
+import {defaultSubagentModels,pickChildModel} from '../../apps/control/src/native-subagent-models.ts';
+import {candidatesOf} from '../../apps/control/src/native-account-balancer.ts';
 import {agentRoutePolicy} from '../../apps/control/src/agent-route-policy.ts';
 import {AntigravityModelConnectionService} from '../../apps/control/src/antigravity-model-connections.ts';
 import {buildAgyPrompt,classifyAgyFailure,parseAgyModels,readAgyOutput,readAgyUsage} from '../../apps/control/src/antigravity-gemini.ts';
@@ -14,8 +20,8 @@ echo "$1" >> "$d/calls.txt"
 case "$1" in
  --version) echo "1.6.1"; exit 0;;
  login) if [ -f "$d/signed-out" ]; then echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1; fi; exit 0;;
- models) printf '%s\\n' 'gemini-3.5-flash' 'gemini-3.5-pro' 'claude-other'; exit 0;;
- usage) echo '{"plan":"Pro","quota":{"remaining_percent":71,"email":"a@b.c"}}'; exit 0;;
+ models) if [ -f "$d/models" ]; then /bin/cat "$d/models"; exit 0; fi; printf '%s\\n' 'gemini-3.5-flash' 'gemini-3.5-pro' 'claude-other'; exit 0;;
+ usage) echo '{"status":"SUCCESS","usage":{"total_tokens":99},"command":{"name":"usage","data":{"groups":[{"name":"Gemini","buckets":[{"name":"Standard","window":"5h","remaining_fraction":0.71}]}]}}}'; exit 0;;
 esac
 /usr/bin/env > "$d/env.txt"; pwd > "$d/cwd.txt"; printf '%s\\n' "$@" > "$d/args.txt"
 mode=ok; [ -f "$d/mode" ] && mode=$(/bin/cat "$d/mode")
@@ -51,6 +57,16 @@ describe('agy output readers',()=>{
   expect(classifyAgyFailure('weird',3).message).toContain('종료 코드 3');
   expect(readAgyOutput('{"event":"result","result":{"status":"SUCCESS","response":"x","usage":{"total_tokens":3}}}\n')).toMatchObject({seen:true,response:'x',totalTokens:3});
   expect(readAgyUsage('{"quota":{"remaining_percent":71,"email":"a@b.c"}}')).toEqual(['quota › remaining_percent: 71']);
+ });
+ it('reads real CLI quota buckets, not the command envelope token counts',()=>{
+  const reply={status:'SUCCESS',usage:{total_tokens:99},command:{name:'usage',data:{groups:[{name:'Gemini',buckets:[
+   {name:'Standard',window:'5h',remaining_fraction:0.713,reset_time:'2026-01-01T12:00:00Z',email:'hidden@example.invalid'},
+   {id:'weekly',remaining_fraction:0},{name:'Invalid',remaining_fraction:2},{name:'Missing'},
+  ]}]}}};
+  const lines=['Gemini › Standard (5h): 71.3% 남음 · 초기화 2026-01-01T12:00:00.000Z','Gemini › weekly: 0% 남음'];
+  expect(readAgyUsage(JSON.stringify(reply))).toEqual(lines);
+  expect(readAgyUsage(JSON.stringify({event:'result',result:reply}))).toEqual(lines);
+  expect(readAgyUsage(JSON.stringify({...reply,command:{data:{groups:[]}}}))).toEqual([]);
  });
  it('builds one prompt: system, newest turns, a flag-looking question kept safe',()=>{
   expect(buildAgyPrompt({messages:[{role:'user',content:'-rf'}]})).toBe('질문: -rf');
@@ -90,12 +106,49 @@ describe('Gemini (Antigravity CLI) connection',()=>{
    expect(service.health.get(mine.id)).toBeUndefined();
   }finally{delete process.env.GEMINI_API_KEY;}
  });
+ it('collapses only advertised effort variants, pins old identifiers and dispatches exact aliases',async()=>{
+  const id='gemini-3.1-pro-preview',low=id+'-low',high=id+'-high',xhigh='gemini-4-carbon-xhigh',special='gemini-3.1-flash-image-high',medium='gemini-3.5-flash-medium';
+  await writeFile(join(dir,'models'),[high,low,xhigh,special,medium].join('\n'));
+  const {status}=await service.connectAntigravity({});
+  const connectionId=status.connection!.id,models=(await service.models(connectionId)).items;
+  expect(models.map(model=>model.id)).toEqual(['gemini-antigravity-default',id,'gemini-4-carbon',special,'gemini-3.5-flash']);
+  const pro=models.find(model=>model.id===id)!;
+  expect(pro).toMatchObject({reasoning:true,efforts:['low','high'],input:['text'],antigravityEffortAliases:{low,high}});
+  expect(models.find(model=>model.id===special)).toMatchObject({reasoning:false,efforts:['off'],input:['text']});
+  expect(findCatalogModel(models,low)).toMatchObject({id:low,defaultEffort:'low'});
+  expect(findCatalogModel(models,id+'-medium')).toBeUndefined();
+  const options=(reasoning:unknown)=>({...requestBody,options:{reasoning}}) as ModelStreamRequest;
+  const requestBody={context:{messages:[{role:'user',content:'hi',timestamp:1}],tools:[]}};
+  const args=async()=> (await readFile(join(dir,'args.txt'),'utf8')).trimEnd().split('\n');
+  const events=await drain(service.streamApproved(connectionId,id,options('high'),authority()));
+  expect(events.at(-1)).toMatchObject({type:'done',message:{model:id,provider:'antigravity-cli'}});
+  expect((await args()).slice(-2)).toEqual(['--model',high]);
+  await drain(service.streamApproved(connectionId,'gemini-4-carbon',options('xhigh'),authority()));
+  expect((await args()).slice(-2)).toEqual(['--model',xhigh]);
+  await drain(service.streamApproved(connectionId,'gemini-3.5-flash',options('medium'),authority()));
+  expect((await args()).slice(-2)).toEqual(['--model',medium]);
+  const profile=AgentProfile.parse({harness:'pi',authMode:'connection',model:low,provider:'antigravity-cli',modelConnectionId:connectionId,systemPrompt:'',imageDigest:'test@sha256:'+'a'.repeat(64),modelSpec:{...pro,id:low,reasoning:false,efforts:['off'],antigravityEffortAliases:undefined}});
+  expect(await service.resolveProfile(profile)).toMatchObject({id:low,defaultEffort:'low'});
+  await drain(service.stream(profile,request('hi'),authority()));
+  expect((await args()).slice(-2)).toEqual(['--model',low]);
+  const prior=await calls();
+  await expect(drain(service.streamApproved(connectionId,id,options('medium'),authority()))).rejects.toMatchObject({code:'model_unavailable'});
+  await expect(drain(service.streamApproved(connectionId,id+'-xhigh',request('hi'),authority()))).rejects.toMatchObject({code:'model_unavailable'});
+  expect(await calls()).toEqual(prior);
+  expect(await service.check(connectionId,authority(),{model:id+'-xhigh'})).toMatchObject({ok:false,code:'model_unavailable'});
+  await drain(service.streamApproved(connectionId,special,request('hi'),authority()));
+  expect((await args()).slice(-2)).toEqual(['--model',special]);
+  await drain(service.streamApproved(connectionId,'gemini-antigravity-default',request('hi'),authority()));
+  expect(await args()).not.toContain('--model');
+  expect((await service.connectAntigravity({})).status.connection?.id).toBe(connectionId);
+ });
  it('says what a quota failure was and sets the connection aside; check and usage and disconnect work by id',async()=>{
   await service.connectAntigravity({});
   const id=(await service.antigravity.connection())!.id;
   const check=await service.check(id,authority());
   expect(check).toMatchObject({ok:true,stage:'done',models:3});
-  expect(await service.usage(id,authority())).toMatchObject({antigravityUsage:{available:true,lines:['plan: Pro','quota › remaining_percent: 71']}});
+  expect(await service.usage(id,authority())).toMatchObject({antigravityUsage:{available:true,lines:['Gemini › Standard (5h): 71% 남음']}});
+  expect((await service.connections()).items.find(item=>item.id===id)).toMatchObject({antigravityUsage:{available:true,lines:['Gemini › Standard (5h): 71% 남음']}});
   await writeFile(join(dir,'mode'),'quota');
   const failed=await service.check(id,authority());
   expect(failed).toMatchObject({ok:false,stage:'inference',code:'provider_rate_limited'});
@@ -107,5 +160,40 @@ describe('Gemini (Antigravity CLI) connection',()=>{
  it('keeps the new routes owner-only for agents',()=>{
   expect(agentRoutePolicy('GET','/api/model-cli/antigravity')).toBe('deny');
   expect(agentRoutePolicy('POST','/api/model-cli/antigravity/connect')).toBe('deny');
+ });
+});
+
+
+describe('Gemini family vs. routing transport',()=>{
+ const model='gemini-3.1-pro',binding={connectionId:'cli',model:model+'-low'};
+ const cli={id:'cli',providerId:'antigravity-cli',status:'configured',methodId:'cli-login',models:[{id:model,antigravityEffortAliases:{low:binding.model}}]};
+ const api={id:'api',providerId:'google',status:'configured',methodId:'api-key',models:[{id:model},{id:binding.model}]};
+ it('has one selector family with transport-specific model choices and no cross-transport account balancing',()=>{
+  const accounts=[api,cli],groups=groupProviders(accounts,{geminiFamily:true});
+  expect(groups).toHaveLength(1);
+  expect(groups[0]!.name).toBe('Gemini');
+  expect(selectorModelOptions(groups[0]!).filter(option=>option.model.id===model)).toMatchObject([
+   {connectionId:'api',transport:'Gemini API',value:'google/'+model},
+   {connectionId:'cli',transport:'Antigravity CLI',value:'antigravity-cli/'+model},
+  ]);
+  const menu=modelProviders(groups,{current:{provider:'google',model,scope:'antigravity-cli'},own:true});
+  expect(menu[0]!.models.filter(option=>option.current)).toMatchObject([{value:'antigravity-cli/'+model}]);
+  expect(candidatesOf(accounts,binding).map(account=>account.id)).toEqual(['cli']);
+  expect(candidatesOf(accounts,{...binding,model}).map(account=>account.id)).toEqual(['cli']);
+ });
+ it('keeps named child models on CLI unless the API transport is explicitly selected',()=>{
+  const options={own:cli,tier:'heavy' as const,setting:defaultSubagentModels,open:({connectionId}:{connectionId:string})=>connectionId===api.id,load:new Map(),rotation:new Map()};
+  expect(pickChildModel([api,cli],{...options,model})).toMatchObject({binding:{connectionId:cli.id,model}});
+  expect(pickChildModel([api,cli],{...options,model:'antigravity-cli/'+binding.model})).toMatchObject({binding});
+  expect(pickChildModel([api,cli],{...options,model:'google/'+model})).toMatchObject({binding:{connectionId:api.id,model}});
+ });
+ it('never stands in with the API by default, even if it is the configured default or the CLI was removed',async()=>{
+  expect(fallbackChain([api,cli],binding)).toEqual([]);
+  expect(fallbackChain([api,cli],binding,{setting:[{connectionId:api.id,model}]})).toEqual([{connectionId:api.id,model}]);
+  let connections=[api,{...cli,status:'disconnected'}];
+  const failover=new NativeFailover({connections:async()=>connections,binding:async()=>binding,defaultBinding:()=>({connectionId:api.id,model}),fallbacks:()=>undefined,cooling:new Map(),coolingMs:1000,compact:()=>false,emit:async()=>{}});
+  expect(await failover.standIn(binding)).toBeNull();
+  connections=[api];
+  expect(await failover.standIn(binding)).toBeNull();
  });
 });
