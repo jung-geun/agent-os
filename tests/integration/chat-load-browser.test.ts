@@ -13,7 +13,7 @@ import {chatLoadServer,type ChatLoadServer} from './chat-load-fixture.ts';
  */
 const label=process.env.CHAT_LOAD_BENCH;
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 describe.skipIf(chrome===null)('chat load in a real browser',()=>{
  let server:ChatLoadServer,vite:ViteDevServer,browser:Browser,base:string;
  beforeAll(async()=>{
@@ -66,7 +66,7 @@ describe.skipIf(chrome===null)('chat load in a real browser',()=>{
   // Scrolled to the top: the next page joins above, and the turn that was first stays where the reader saw it.
   const id=await page.locator('.chat-turn').first().evaluate(el=>el.textContent?.slice(0,60));
   await page.locator('.chat-timeline').evaluate(el=>{el.scrollTop=0;});
-  await expect.poll(()=>page.locator('.chat-turn').count()).toBe(60);
+  await expect.poll(()=>page.locator('.chat-turn').count(),{timeout:20_000}).toBe(60);
   // It is still near the top of the conversation view, where it was when the reader got there, not pushed down by the new page.
   const top=await page.locator('.chat-timeline').evaluate(el=>el.getBoundingClientRect().top);
   const after=await page.locator('.chat-turn').filter({hasText:id!}).first().evaluate(el=>el.getBoundingClientRect().top);

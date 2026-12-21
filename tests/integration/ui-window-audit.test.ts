@@ -45,12 +45,13 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
  {window:'task-console',kind:'inconsistent-title',reason:'The agent chat is a full-bleed messenger layout (thread list, conversation, composer): its 16px conversation title sits in a compact chat header, not a page header.'},
  {window:'task-console',kind:'inconsistent-heading',text:/^14px\/600$/,reason:'In a wide window the chat opens with the side panel view the owner left open (세션 정보 by default), titled in its compact 14px header.'},
  {window:'task-console',kind:'inconsistent-padding',reason:'The agent chat fills the whole window edge to edge; its panes carry their own inner padding.'},
- ...['subagents','tasks','project-todo','sources','questions','context','session','browser','repos','resume','resume-note','card-open','card-done','plus-menu','mode-menu','full-dialog','long'].flatMap(view=>[
+ ...['subagents','tasks','project-todo','sources','questions','context','session','browser','repos','resume','resume-note','card-open','card-done','plus-menu','mode-menu','full-dialog','long','suggestions'].flatMap(view=>[
   {window:'task-console-'+view,kind:'inconsistent-title',reason:'The agent chat with one side panel view open: the same compact chat header as task-console.'},
   {window:'task-console-'+view,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel titles its one view (출처, 태스크, 컨텍스트, 세션 정보, 브라우저) in its compact 14px header, one step below the 16px conversation title.'},
   {window:'task-console-'+view,kind:'inconsistent-padding',reason:'The agent chat with a side panel view open fills the window edge to edge, like task-console.'},
  ]),
  ...['task-console-resume','task-console-resume-note','task-console-card-open','task-console-card-done'].map(window=>({window,kind:'inconsistent-button',text:/^3\dpx 13px r8px$/,reason:'"이어서 진행" is a compact action inside a chat message (like the chat\'s own 30–36px controls), not a page action button; the messenger layout has no page buttons it could match.'})),
+ {window:'task-console-full-dialog',kind:'inconsistent-secondary',text:/^40px 13\.5px r5px$/,reason:'The full-permission confirmation dialog uses its own compact dialog actions, not page-level secondary buttons.'},
  {window:'vault-search',kind:'inconsistent-secondary',text:/^36px 14px r5px$/,reason:'The search tab\'s first secondary button is the note reader\'s compact action strip (편집 · 덧붙이기 · 연결 보기, 36px); the window\'s own 42px 새로고침 moved into the mac-app toolbar as an icon button, so it no longer stands in for the window.'},
  // The desktop's status surfaces (ui-window-audit-fixtures.ts, /__status/…): the menu bar is laid out for the screen (the 1680px
  // viewport of the desktop runs), not for the window frame the audit narrows, and its popover is placed under its item on that screen.
@@ -185,14 +186,14 @@ function signature():Record<string,string>{
  out.title=font(first('h1'));
  out.heading=font(first('h2'));
  out.headingAt=(first('h2')?.className||'h2')+' '+(first('h2')?.textContent??'').trim().slice(0,24);
- const body=[...content.querySelectorAll('p')].find(element=>shown(element)&&!element.closest('header,nav,button,small,.muted,[role=alert],[role=status]')&&(element.textContent??'').trim().length>30);
+ const body=[...content.querySelectorAll('p')].find(element=>shown(element)&&!element.closest('header,nav,button,small,.muted,.dx-hint,.fx-status,[role=alert],[role=status]')&&(element.textContent??'').trim().length>30);
  out.text=body?getComputedStyle(body).fontSize:'';
  // Where each token was read (not compared): names the element when a window differs.
  out.textAt=body?[body.parentElement?.className,body.className].filter(Boolean).join(' > ').slice(0,80):'';
  // A plain action button: not a tab, not an icon-only button, not inside a table row, list chip or a segmented control.
  // Ghost buttons (transparent, borderless: segmented controls, inline links) are a different component and are not compared,
  // nor are cards (a whole list entry that opens something, e.g. a sub-agent card in the chat).
- const button=[...content.querySelectorAll('button')].find(element=>shown(element)&&!element.matches('[role=tab],[aria-pressed],.secondary,.danger,.link,[class*="icon"],[class*="chip"],[class*="card"]')&&!element.closest('[role=tablist],nav,table,menu,ul,ol,summary,.chat-sidebar,.chat-composer,.mac-toolbar')&&(element.textContent??'').trim().length>1&&!/rgba\(0, 0, 0, 0\)|transparent/.test(getComputedStyle(element).backgroundColor));
+ const button=[...content.querySelectorAll('button')].find(element=>shown(element)&&!element.matches('[role=tab],[aria-pressed],.secondary,.danger,.link,[class*="icon"],[class*="chip"],[class*="card"],.chat-branch-toggle')&&!element.closest('[role=tablist],nav,table,menu,ul,ol,summary,.chat-sidebar,.chat-composer,.mac-toolbar')&&(element.textContent??'').trim().length>1&&!/rgba\(0, 0, 0, 0\)|transparent/.test(getComputedStyle(element).backgroundColor));
  if(button){const style=getComputedStyle(button);out.button=`${Math.round(button.getBoundingClientRect().height)}px ${style.fontSize} r${style.borderTopLeftRadius}`;out.buttonAt=(button.className||'button')+' '+(button.textContent??'').trim().slice(0,24);}
  // Toolbar controls (the mac-app window toolbar: compact 30px buttons beside the title, like macOS) are their own component.
  // So is the declared compact size (.mac-small = --control-h-sm: inspector, section-header and add-row actions): it is

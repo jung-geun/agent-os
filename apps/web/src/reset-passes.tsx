@@ -1,6 +1,6 @@
 import {useEffect,useId,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
-import {ResetPassOverview,liveResetPasses,resetPassAutoModes,resetPassExpiryHours,resetPassIn,resetPassKindLabels,resetPassModeHelp,resetPassModeLabels,resetPassModes,resetPassOutcomeLabels,type ResetPass,type ResetPassAccountView,type ResetPassMode} from '@agent-os/contracts/reset-passes';
+import {ResetPassOverview,liveResetPasses,resetPassAutoModes,resetPassExpiryMinutes,resetPassIn,resetPassKindLabels,resetPassModeHelp,resetPassModeLabels,resetPassModes,resetPassOutcomeLabels,type ResetPass,type ResetPassAccountView,type ResetPassMode} from '@agent-os/contracts/reset-passes';
 import {api} from './api.ts';
 
 /*
@@ -63,21 +63,21 @@ export function ResetPassRow({connectionId,checkedAt,disabled=false}:{connection
 const triggerWords:Record<string,string>={'auto-on-exhausted':'자동 · 한도 소진','before-expiry':'자동 · 만료 임박',manual:'직접 사용',mode:'모드 변경'};
 /** The default mode, the "about to expire" window and the latest uses, once below the account cards; hidden without a subscription. */
 export function ResetPassDefaults({disabled=false}:{disabled?:boolean}){
- const cache=useQueryClient(),overview=useOverview(),modeId=useId(),hoursId=useId();
- const [busy,setBusy]=useState(false),[error,setError]=useState(''),[hours,setHours]=useState('');
+ const cache=useQueryClient(),overview=useOverview(),modeId=useId(),minutesId=useId();
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[minutes,setMinutes]=useState('');
  const settings=overview.data?.settings;
- useEffect(()=>{if(settings)setHours(String(settings.expiryHours));},[settings?.expiryHours]);
+ useEffect(()=>{if(settings)setMinutes(String(settings.expiryMinutes??settings.expiryHours*60));},[settings?.expiryMinutes,settings?.expiryHours]);
  if(!overview.data||!settings||!overview.data.accounts.length)return null;
- const save=async(body:{mode?:ResetPassMode;expiryHours?:number})=>{if(busy)return;setBusy(true);setError('');try{await api('/api/reset-passes/settings',body);}catch(reason){setError(message(reason));}finally{setBusy(false);await cache.invalidateQueries({queryKey});}};
+ const save=async(body:{mode?:ResetPassMode;expiryMinutes?:number})=>{if(busy)return;setBusy(true);setError('');try{await api('/api/reset-passes/settings',body);}catch(reason){setError(message(reason));}finally{setBusy(false);await cache.invalidateQueries({queryKey});}};
  const setMode=(mode:ResetPassMode)=>{if(resetPassAutoModes.includes(mode)&&!window.confirm(autoQuestion(mode,'지금 연결된 모든 구독 계정')+'\n\n나중에 새로 연결하는 계정에는 적용되지 않습니다(계정 카드에서 직접 켜야 합니다).'))return;void save({mode});};
- const saveHours=()=>{const value=Number(hours);if(!Number.isInteger(value)||value<resetPassExpiryHours.min||value>resetPassExpiryHours.max){setError(resetPassExpiryHours.min+'~'+resetPassExpiryHours.max+' 사이의 정수(시간)를 넣으세요.');return;}if(value!==settings.expiryHours)void save({expiryHours:value});};
+ const saveMinutes=()=>{const value=Number(minutes);if(!Number.isInteger(value)||value<resetPassExpiryMinutes.min||value>resetPassExpiryMinutes.max){setError(resetPassExpiryMinutes.min+'~'+resetPassExpiryMinutes.max+' 사이의 정수(분)를 넣으세요.');return;}if(value!==(settings.expiryMinutes??settings.expiryHours*60))void save({expiryMinutes:value});};
  const uses=overview.data.audit,notices=overview.data.notices??[];
  return <section className="reset-pass-defaults" aria-labelledby="reset-pass-heading">
   <h3 id="reset-pass-heading">초기화권</h3>
   <p className="muted">구독(Claude·ChatGPT)이 주는 한도 초기화권을 계정 카드의 "초기화권" 줄에서 확인하고, 대신 사용하는 방식을 고릅니다. 여기서는 계정에 따로 정하지 않았을 때의 기본값을 정합니다.</p>
   <div className="reset-pass-fields">
    <label htmlFor={modeId}><span>기본 모드</span><select id={modeId} value={settings.mode} disabled={busy||disabled} onChange={event=>setMode(event.target.value as ResetPassMode)}>{resetPassModes.map(mode=><option key={mode} value={mode}>{resetPassModeLabels[mode]}</option>)}</select></label>
-   <label htmlFor={hoursId}><span>만료 임박 기준 (시간)</span><input id={hoursId} type="number" inputMode="numeric" min={resetPassExpiryHours.min} max={resetPassExpiryHours.max} value={hours} disabled={busy||disabled} onChange={event=>setHours(event.target.value)} onBlur={saveHours}/></label>
+   <label htmlFor={minutesId}><span>만료 임박 기준 (분 전)</span><input id={minutesId} type="number" inputMode="numeric" min={resetPassExpiryMinutes.min} max={resetPassExpiryMinutes.max} value={minutes} disabled={busy||disabled} onChange={event=>setMinutes(event.target.value)} onBlur={saveMinutes}/></label>
   </div>
   <small className="muted">{resetPassModeHelp[settings.mode]}</small>
   {error&&<p className="error" role="alert">{error}</p>}
