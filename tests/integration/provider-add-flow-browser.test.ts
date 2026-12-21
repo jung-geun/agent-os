@@ -10,7 +10,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
  * second account of the same provider. A local server connects through the explicit no-auth endpoint; the CLI tab is a placeholder.
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 const KEY='AIza-browser-test-key-123456';
 const model=(id:string,provider:string)=>({id,name:id,api:'openai-completions',provider,contextWindow:128000,maxTokens:8192,reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},efforts:[]});
 const catalog={version:'test',items:[
@@ -87,7 +87,7 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
  }
  const overflow=(page:Page)=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
  // The key field (its label 'API 키' is also the name of the tab panel around it).
- const keyField=(page:Page)=>page.locator('#provider-kind-panel input[type=password]');
+ const keyField=(page:Page)=>page.locator('.provider-kind-panel:visible input[type=password]');
  const tab=(page:Page,name:RegExp)=>page.getByRole('tablist',{name:'계정 종류'}).getByRole('tab',{name});
 
  it('connects a Gemini API key through select → kind → key → test → save, and adds a second account of the same provider',async()=>{
@@ -170,7 +170,7 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
   const tested:unknown[]=[];
   await page.route(url=>url.pathname==='/api/secrets/resolve-test',route=>{tested.push(JSON.parse(route.request().postData()!));return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,kind:'keychain'})});});
   await page.getByRole('button',{name:'Gemini (Google)'}).click();
-  const panel=page.locator('#provider-kind-panel');
+  const panel=page.locator('.provider-kind-panel:visible');
   await panel.getByRole('radio',{name:/^참조/}).check();
   await panel.getByRole('combobox',{name:'API 키 참조 종류'}).selectOption('keychain');
   await panel.getByRole('textbox',{name:'API 키 참조'}).fill('agentos-gemini/me');

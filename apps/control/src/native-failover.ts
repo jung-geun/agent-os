@@ -1,10 +1,11 @@
+import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {AgentMessage} from '@earendil-works/pi-agent-core';
-import {compareModels,groupProviders,providerKey} from '@agent-os/contracts/model-catalog';
+import {canonicalCatalogModelId,findCatalogModel,compareModels,groupProviders,providerKey} from '@agent-os/contracts/model-catalog';
 import {failoverLine,maxFallbacks,type NativeChainModel,type NativeFailoverChain,type NativeFailureKind,type NativeFallbacks} from '@agent-os/contracts/native-failover';
 import type {NativeEventType,NativeRole,NativeTier} from '@agent-os/contracts/native-agent';
 import {autoEligible} from './model-allowlist.ts';
-import {family,legacyTier,pickLegacyTierModel,rankAccounts,tierOf,type RouterConnection} from './native-model-router.ts';
+import {family,legacyTier,payPerUse,pickLegacyTierModel,rankAccounts,tierOf,type RouterConnection} from './native-model-router.ts';
 import {faultOf,quarantined,type FaultLevel} from './provider-health.ts';
 
 /*
@@ -151,11 +152,17 @@ const usable=(connection:RouterConnection)=>connection.status==='configured';
 /** Identifies a model across the accounts of its provider: breaker and "already tried" go by it. */
 export function modelKey(list:readonly RouterConnection[],binding:Binding):string{
  const connection=list.find(item=>item.id===binding.connectionId);
- return (connection?providerKey(connection):'connection:'+binding.connectionId)+'/'+binding.model;
+ return (connection?providerKey(connection):'connection:'+binding.connectionId)+'/'+canonicalCatalogModelId(connection?.models??[],binding.model);
+}
+/** A CLI selection never opts in to paid API routing. An explicit custom fallback is a separate choice. */
+function implicitFallbackAllowed(list:readonly RouterConnection[],from:Binding,to:RouterConnection):boolean{
+ const origin=list.find(item=>item.id===from.connectionId);
+ const fromCli=origin?.providerId===antigravityGemini.providerId||(!origin&&/^gemini-/i.test(from.model));
+ return !fromCli||(to.providerId!=='google'&&!payPerUse(to));
 }
 /** A connection of `of`'s provider that offers `model` (the given one first), or null. */
 function offering(list:readonly RouterConnection[],of:RouterConnection,model:string):RouterConnection|null{
- const options=family(list,of).filter(item=>item.models.some(entry=>entry.id===model));
+ const options=family(list,of).filter(item=>findCatalogModel(item.models,model));
  return options.find(item=>item.id===of.id)??options[0]??null;
 }
 /**
@@ -182,17 +189,18 @@ export function fallbackChain(list:readonly RouterConnection[],start:Binding,{se
   return out.slice(0,maxFallbacks);
  }
  if(!own)return [];
- const level=tier??tierOf(own.models.find(model=>model.id===start.model)??{id:start.model})??'heavy';
+ const canonical=canonicalCatalogModelId(own.models,start.model);
+ const level=tier??tierOf(findCatalogModel(own.models,start.model)??{id:start.model})??'heavy';
  // The same provider's next best: another model of the tier (an older version), else the best of the tier below.
- const same=family(list,own).flatMap(connection=>connection.models.filter(model=>model.id!==start.model&&autoEligible(model)&&legacyTier(tierOf(model))===legacyTier(level)).map(model=>({...model,connectionId:connection.id})));
+ const same=family(list,own).flatMap(connection=>connection.models.filter(model=>model.id!==canonical&&autoEligible(model)&&legacyTier(tierOf(model))===legacyTier(level)).map(model=>({...model,connectionId:connection.id})));
  same.sort((a,b)=>compareModels(a,b)||Number(b.connectionId===own.id)-Number(a.connectionId===own.id));
  if(same[0])push({connectionId:same[0].connectionId,model:same[0].id});
  else{const below=legacyOrder[legacyOrder.indexOf(legacyTier(level)!)-1];const picked=below?pickLegacyTierModel(list,own,below):null;if(picked)push({connectionId:picked.connectionId,model:picked.model});}
  // Then every other signed-in provider, with its model of the same tier (or the nearest it has).
- for(const group of groupProviders(list.filter(usable)).filter(group=>group.key!==providerKey(own))){
+ for(const group of groupProviders(list.filter(item=>usable(item)&&implicitFallbackAllowed(list,start,item))).filter(group=>group.key!==providerKey(own))){
   const representative=group.connections[0];
   if(!representative)continue;
-  for(const near of nearTiers(level)){const picked=pickLegacyTierModel(list,representative,near);if(picked){push({connectionId:picked.connectionId,model:picked.model});break;}}
+  for(const near of nearTiers(level)){const picked=pickLegacyTierModel(list.filter(item=>implicitFallbackAllowed(list,start,item)),representative,near);if(picked){push({connectionId:picked.connectionId,model:picked.model});break;}}
  }
  return out.slice(0,maxFallbacks);
 }
@@ -343,7 +351,7 @@ export class NativeFailover {
  }
  private names(list:readonly RouterConnection[],binding:Binding){
   const connection=list.find(item=>item.id===binding.connectionId);
-  return connection?.models.find(model=>model.id===binding.model)?.name??binding.model;
+  return findCatalogModel(connection?.models??[],binding.model)?.name??binding.model;
  }
  /** The next model of the run's chain that was not tried yet and is not skipped by the breaker, or null. `servable` also skips models no account can serve now. */
  private async next(list:readonly RouterConnection[],run:FailoverRun,state:RunState,current:Binding,servable?:(binding:Binding)=>Promise<boolean>):Promise<Binding|null>{
@@ -365,16 +373,18 @@ export class NativeFailover {
   */
  private async standInFor(list:readonly RouterConnection[],run:FailoverRun,state:RunState,binding:Binding):Promise<Binding|null>{
   const fallback=this.host.defaultBinding();
-  if(fallback&&(fallback.connectionId!==binding.connectionId||fallback.model!==binding.model)&&!unservable(list,fallback))return fallback;
+  const fallbackAccount=list.find(item=>item.id===fallback?.connectionId);
+  if(fallback&&fallbackAccount&&(fallback.connectionId!==binding.connectionId||fallback.model!==binding.model)&&implicitFallbackAllowed(list,state.origin??binding,fallbackAccount)&&!unservable(list,fallback))return fallback;
   const setting=this.host.fallbacks();
   const chained=await this.next(list,run,state,binding);
   if(chained&&!unservable(list,chained))return chained;
   if(setting!==undefined||list.some(item=>item.id===binding.connectionId&&item.status==='configured'))return null;
   // The automatic chain starts from the binding's provider; with no such connection, every healthy provider is a candidate.
   const level=run.tier??tierOf({id:binding.model})??'heavy';
-  for(const group of groupProviders(list.filter(usable))){
+  const candidates=list.filter(item=>usable(item)&&implicitFallbackAllowed(list,state.origin??binding,item));
+  for(const group of groupProviders(candidates)){
    for(const near of [legacyTier(level)!,...legacyOrder.filter(tier=>tier!==legacyTier(level))]){
-    const picked=pickLegacyTierModel(list,group.connections[0]!,near);
+    const picked=pickLegacyTierModel(candidates,group.connections[0]!,near);
     if(picked&&!unservable(list,{connectionId:picked.connectionId,model:picked.model}))return {connectionId:picked.connectionId,model:picked.model};
    }
   }

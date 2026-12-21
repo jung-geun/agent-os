@@ -157,6 +157,10 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/remote-vm/accounts/:id/vms/:vmId/floating-ip','deny'],
  ['POST','/api/remote-vm/accounts/:id/vms/:vmId/ssh-access','deny'],
  ['GET','/api/remote-vm/public-ip','deny'],
+ // CLI account registry: actual owner only; no agent or terminal-tool surface.
+ ['GET','/api/cli-accounts','deny'],
+ ['POST','/api/cli-accounts','deny'],
+ ['DELETE','/api/cli-accounts/:id','deny'],
  // Agent terminals (agent-terminals.ts): the owner's web app; agents use the terminal tool.
  ['GET','/api/agent-terminals','deny'],
  ['POST','/api/agent-terminals','deny'],
@@ -385,6 +389,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['PUT','/api/agent-routines/:id','deny'],
  ['DELETE','/api/agent-routines/:id','deny'],
  ['GET','/api/native-agent','deny'],
+ ['POST','/api/native-agent/neon-advisory','deny'],
  ['PUT','/api/native-agent/config','deny'],
  ['GET','/api/native-agent/fallbacks','deny'],
  ['GET','/api/native-agent/sessions','deny'],
