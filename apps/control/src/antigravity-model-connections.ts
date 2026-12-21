@@ -2,7 +2,9 @@ import {dirname,join} from 'node:path';
 import {z} from 'zod';
 import {AppError,ModelSpec,type AgentProfile,type ModelStreamEvent,type ModelStreamRequest} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
-import {antigravityGemini as spec,type AntigravityConnection,type AntigravityStatus} from '@agent-os/contracts/antigravity-gemini';
+import {antigravityGemini as spec,neonModelId,AntigravityEffort,antigravityEffortVariant,type AntigravityEffortAliases,type AntigravityConnection,type AntigravityStatus} from '@agent-os/contracts/antigravity-gemini';
+import {findCatalogModel} from '@agent-os/contracts/model-catalog';
+import {defaultEffort} from '@agent-os/contracts/native-agent';
 import {checkModelOrder,type ConnectionCheckResult} from '@agent-os/contracts/model-connection-guide';
 import {isWorkerFailure,parseProviderFailure,describeProviderFailure} from '@agent-os/providers/provider-errors';
 import type {FastifyInstance} from 'fastify';
@@ -10,7 +12,7 @@ import type {AuthService} from './auth.ts';
 import {requestHeaders} from './settings.ts';
 import {parseModelRequest} from './model-auth-validation.ts';
 import {ModelConnectionService} from './model-connections.ts';
-import {AntigravityGemini,type AntigravityOptions} from './antigravity-gemini.ts';
+import {AntigravityGemini,agyModelName,type AntigravityOptions} from './antigravity-gemini.ts';
 import type {LoginAuthority} from './model-auth-flows.ts';
 
 /*
@@ -24,8 +26,23 @@ import type {LoginAuthority} from './model-auth-flows.ts';
 type StreamAuthority={signal:AbortSignal;assertCurrent:()=>Promise<void>};
 const Rename=z.object({name:z.string().trim().min(1).max(200)}).strict();
 
-/** The model row of the connection: text in, text out, no reasoning levels the CLI could take, no per-token price (the plan is flat). */
-export const antigravityModelSpec=(model:{id:string;name:string}) => ModelSpec.parse({id:model.id,name:model.name,api:spec.api,provider:spec.providerId,contextWindow:1_000_000,maxTokens:65_536,reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},efforts:['off']});
+/** Keep the raw advertised IDs on disk. Canonicalize only the public model catalog. */
+function catalog(connection:AntigravityConnection):z.infer<typeof ModelSpec>[] {
+ const models=new Map<string,{id:string;name:string;aliases:AntigravityEffortAliases}>();
+ for(const row of connection.models){
+  // Old catalog fallbacks were not advertised and must not be sent to agy.
+  if(connection.modelSource!=='cli'&&row.id!==spec.defaultModelId)continue;
+  const variant=antigravityEffortVariant(row.id),id=variant?.id??row.id;
+  const model=models.get(id)??{id,name:variant?agyModelName(id):row.name,aliases:{}};
+  if(variant)model.aliases[variant.effort]=row.id;
+  else model.name=row.name;
+  models.set(id,model);
+ }
+ return [...models.values()].map(({id,name,aliases})=>{
+  const efforts=AntigravityEffort.options.filter(effort=>aliases[effort]);
+  return ModelSpec.parse({id,name,api:spec.api,provider:spec.providerId,contextWindow:1_000_000,maxTokens:65_536,reasoning:efforts.length>0,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},efforts:efforts.length?efforts:['off'],...efforts.length?{antigravityEffortAliases:aliases}:{}});
+ });
+}
 
 export class AntigravityModelConnectionService extends ModelConnectionService {
  readonly antigravity:AntigravityGemini;
@@ -43,7 +60,8 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   return {id:connection.id,providerId:spec.providerId,label:connection.label,methodId:spec.methodId,status:installed?'configured' as const:'disconnected' as const,
    verification:'unverified' as const,createdAt:connection.createdAt,plan:{name:'Antigravity 구독 (CLI)',known:true},
    ...health?{health}:{},
-   models:connection.models.map(antigravityModelSpec),
+   models:catalog(connection),
+   ...connection.usage?{antigravityUsage:connection.usage}:{},
    ...installed?{}:{issues:[{code:'provider_not_configured',message:'Antigravity CLI(agy)를 이 컴퓨터에서 찾지 못했습니다. 설치: '+spec.installCommand}]},
   };
  }
@@ -62,32 +80,40 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
  async connectAntigravity(input:unknown):Promise<{created:boolean;status:AntigravityStatus}>{
   const body=z.object({name:z.string().trim().min(1).max(200).optional()}).strict().safeParse(input??{});
   if(!body.success)throw new AppError('invalid_input','Enter a connection name of 1 to 200 characters',422);
-  const result=await this.antigravity.connect({name:body.data.name,fallback:async()=>[]});
+  const result=await this.antigravity.connect({name:body.data.name});
   return {created:result.created,status:await this.status()};
  }
 
  override async models(id:string){
   const mine=await this.mine(id);if(!mine)return super.models(id);
-  return {items:mine.models.map(antigravityModelSpec),verification:'unverified' as const};
+  return {items:catalog(mine),verification:'unverified' as const};
  }
  override async resolveProfile(profile:AgentProfile):Promise<AgentProfile['modelSpec']>{
   const mine=profile.modelConnectionId?await this.mine(profile.modelConnectionId):null;
   if(!mine)return super.resolveProfile(profile);
   if(profile.harness!=='pi'||profile.authMode!=='connection'||!profile.model||profile.modelEndpoint)throw new AppError('invalid_input','A Pi connection profile must pin exactly one connection and model',422);
   if(profile.provider!==spec.providerId)throw new AppError('model_unavailable','The profile provider does not match its pinned connection',422);
-  const model=mine.models.find(item=>item.id===profile.model);
-  if(!model)throw new AppError('model_unavailable','The selected model is absent from this connection catalog; discover models or select another model',422);
+  const resolved=findCatalogModel(catalog(mine),profile.model);
+  if(!resolved)throw new AppError('model_unavailable','The selected model is absent from this connection catalog; discover models or select another model',422);
   if(!await this.antigravity.installed())throw new AppError('provider_not_configured','The selected provider connection is not configured',409);
-  const resolved=antigravityModelSpec(model);
   if(profile.modelSpec&&(profile.modelSpec.id!==resolved.id||profile.modelSpec.provider!==resolved.provider||profile.modelSpec.api!==resolved.api))throw new AppError('model_unavailable','The pinned model routing identity has changed',409);
   return resolved;
  }
- private async *run(connectionId:string,modelId:string,request:ModelStreamRequest,authority:StreamAuthority,maxTokens:number):AsyncIterable<ModelStreamEvent>{
+ private async *run(connectionId:string,model:z.infer<typeof ModelSpec>,request:ModelStreamRequest,authority:StreamAuthority,maxTokens:number,exactAlias?:string):AsyncIterable<ModelStreamEvent>{
   const parsed=parseModelRequest(request,maxTokens);
+  const aliases=model.antigravityEffortAliases;
+  let cliModelId=exactAlias??model.id;
+  if(!exactAlias&&aliases){
+   const effort=AntigravityEffort.safeParse(parsed.options.reasoning??defaultEffort(model));
+   const alias=effort.success?aliases[effort.data]:undefined;
+   if(!alias)throw new AppError('model_unavailable','The selected effort is not advertised for this Antigravity model',422);
+   cliModelId=alias;
+  }
   await authority.assertCurrent();
-  const events=this.antigravity.stream({modelId,context:parsed.context as never,signal:authority.signal});
+  authority.signal.throwIfAborted();
+  const events=this.antigravity.stream({modelId:model.id,cliModelId,context:parsed.context as never,signal:authority.signal});
   try{
-   for await(const event of this.watched(connectionId,spec.providerId,modelId,events,authority.signal)){await authority.assertCurrent();yield event;}
+   for await(const event of this.watched(connectionId,spec.providerId,model.id,events,authority.signal)){await authority.assertCurrent();yield event;}
   }finally{await events.return(undefined);}
  }
  override async *stream(profile:AgentProfile,request:ModelStreamRequest,authority:StreamAuthority):AsyncIterable<ModelStreamEvent>{
@@ -95,22 +121,31 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   if(!mine){yield* super.stream(profile,request,authority);return;}
   await authority.assertCurrent();
   const resolved=await this.resolveProfile(profile);if(!resolved)throw new AppError('model_unavailable','Selected model is unavailable',422);
-  yield* this.run(mine.id,resolved.id,request,authority,Math.min(resolved.maxTokens,profile.limits.maxTokens));
+  yield* this.run(mine.id,resolved,request,authority,Math.min(resolved.maxTokens,profile.limits.maxTokens));
+ }
+ /** Advisory use only: require the exact CLI-advertised alias, with no catalog normalization or provider fallback. */
+ async *streamNeonAdvisory(connectionId:string,request:ModelStreamRequest,authority:StreamAuthority):AsyncIterable<ModelStreamEvent>{
+  authority.signal.throwIfAborted();
+  const mine=await this.mine(connectionId);
+  const model=mine?.modelSource==='cli'&&mine.models.some(row=>row.id===neonModelId)?catalog(mine).find(row=>row.id===neonModelId):undefined;
+  if(!mine||!model)throw new AppError('model_unavailable','The pinned Antigravity connection does not advertise Gemini Neon.',422);
+  yield* this.run(mine.id,model,request,authority,1024,neonModelId);
  }
  override async *streamApproved(connectionId:string,modelId:string,request:ModelStreamRequest,authority:StreamAuthority,outputLimit=8192):AsyncIterable<ModelStreamEvent>{
   const mine=await this.mine(connectionId);
   if(!mine){yield* super.streamApproved(connectionId,modelId,request,authority,outputLimit);return;}
-  if(!mine.models.some(item=>item.id===modelId))throw new AppError('model_unavailable','The approved model is absent from this connection',422);
-  yield* this.run(mine.id,modelId,request,authority,outputLimit);
+  const model=findCatalogModel(catalog(mine),modelId);
+  if(!model)throw new AppError('model_unavailable','The approved model is absent from this connection',422);
+  yield* this.run(mine.id,model,request,authority,outputLimit);
  }
 
  /** "모델 목록 갱신": the CLI's list again (needs the CLI installed and signed in). */
  override async discover(id:string,authority:LoginAuthority){
   const mine=await this.mine(id);if(!mine)return super.discover(id,authority);
   await authority.assertCurrent();
-  await this.antigravity.connect({fallback:async()=>[]});
+  await this.antigravity.connect({});
   const next=await this.antigravity.connection();
-  return {items:(next?.models??mine.models).map(antigravityModelSpec),verification:'discovered' as const};
+  return {items:catalog(next??mine),verification:'discovered' as const};
  }
  override async check(id:string,authority:LoginAuthority,input?:unknown):Promise<ConnectionCheckResult>{
   const mine=await this.mine(id);if(!mine)return super.check(id,authority,input);
@@ -120,13 +155,14 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   const probe=await this.antigravity.probe();
   if(!probe.installed)return {ok:false,stage:'models',models:0,code:'provider_not_configured',message:'Antigravity CLI(agy)가 설치되어 있지 않습니다. 설치: '+spec.installCommand,checkedAt:checkedAt()};
   if(probe.login!=='ok')return {ok:false,stage:'models',models:0,code:'provider_reauthentication_required',message:probe.login==='required'?'Antigravity CLI에 로그인되어 있지 않습니다. 터미널에서 '+spec.loginCommand+' 을 실행하세요.':'Antigravity CLI의 로그인 상태를 확인하지 못했습니다: '+(probe.detail??'알 수 없음'),checkedAt:checkedAt()};
-  const items=mine.models.map(antigravityModelSpec);
+  const items=catalog(mine);
   if(!body.data.inference)return {ok:true,stage:'models',models:items.length,checkedAt:checkedAt()};
-  const model=(body.data.model?items.find(item=>item.id===body.data.model):undefined)??checkModelOrder(items)[0]??items[0]!;
+  const model=body.data.model?findCatalogModel(items,body.data.model):checkModelOrder(items)[0]??items[0];
+  if(!model)return {ok:false,stage:'models',models:items.length,model:body.data.model??'',code:'model_unavailable',message:'The model is not advertised by Antigravity CLI',checkedAt:checkedAt()};
   const timeout=AbortSignal.timeout(90_000),signal=authority.signal?AbortSignal.any([timeout,authority.signal]):timeout;
   const request:ModelStreamRequest={context:{systemPrompt:'Connection test. Reply with the single word OK.',messages:[{role:'user',content:'ping',timestamp:Date.now()}],tools:[]},options:{maxTokens:32}} as never;
   try{
-   for await(const event of this.run(id,model.id,request,{signal,assertCurrent:authority.assertCurrent},32)){
+   for await(const event of this.run(id,model,request,{signal,assertCurrent:authority.assertCurrent},32)){
     if(event.type==='error'){
      const failed=(event as {error?:{errorMessage?:string;errorCode?:string;providerMessage?:string}}).error??{};
      const classified=isWorkerFailure(failed.errorMessage)?parseProviderFailure(failed.errorMessage):undefined;

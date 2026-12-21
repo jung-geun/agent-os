@@ -1,10 +1,11 @@
+import {AntigravityEffortAliases} from '@agent-os/contracts/antigravity-gemini';
 import {useEffect,useId,useRef,useState,type MutableRefObject,type ReactNode,type ToggleEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {z} from 'zod';
 import {NativeConfig,NativeEffort,effectiveEffort,effortText,effortsOf,type NativeEffortSetting,type NativeStatus} from '@agent-os/contracts/native-agent';
 import {shortModelName} from '@agent-os/contracts/native-failover';
 import {modelLabel} from '@agent-os/contracts/native-run-status';
-import {groupProviders,providerKey,providerOf,representativeConnection,type ProviderGroup} from '@agent-os/contracts/model-catalog';
+import {canonicalCatalogModelId,findCatalogModel,geminiTransportName,groupProviders,providerKey,providerOf,selectorProviderOf,selectorModelOptions,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {api} from './api.ts';
 import {modelBlockedReason} from './subscription-plans.ts';
 import {messageOf} from './agent-chat-settings.tsx';
@@ -14,7 +15,7 @@ const Window=z.looseObject({usedPercent:z.number(),resetsAt:z.number().optional(
 const Connections=z.object({items:z.array(z.looseObject({
  id:z.uuid(),label:z.string(),providerId:z.string(),status:z.string(),plan:z.looseObject({primary:z.string().optional()}).optional().catch(undefined),
  account:z.looseObject({usage:z.looseObject({checkedAt:z.string(),fiveHour:Window.optional(),sevenDay:Window.optional(),status:z.string().optional()}).optional()}).optional().catch(undefined),
- models:z.array(z.looseObject({id:z.string(),name:z.string().optional(),contextWindow:z.number().optional(),reasoning:z.boolean().optional(),efforts:z.array(z.string()).optional().catch(undefined),defaultEffort:z.string().optional().catch(undefined)})),
+ models:z.array(z.looseObject({id:z.string(),name:z.string().optional(),contextWindow:z.number().optional(),reasoning:z.boolean().optional(),efforts:z.array(z.string()).optional().catch(undefined),defaultEffort:z.string().optional().catch(undefined),antigravityEffortAliases:AntigravityEffortAliases.optional()})),
 }))});
 type Connection=z.infer<typeof Connections>['items'][number];
 type Group=ProviderGroup<Connection>;
@@ -78,7 +79,7 @@ export function placeAbove(event:ToggleEvent<HTMLElement>,buttonId:string,align:
 /** What tells a provider's accounts apart: "계정 자동 분산" for several, else the account's own label or plan. */
 function providerDetail(group:Group):string|undefined{
  const alone=group.connections.length===1?group.connections[0]!:undefined;
- return alone?alone.label!==group.name?alone.label:alone.plan?.primary:'계정 자동 분산';
+ return group.key==='google'?[...new Set(group.connections.map(item=>geminiTransportName(item.providerId)))].filter(Boolean).join(' · '):alone?alone.label!==group.name?alone.label:alone.plan?.primary:'계정 자동 분산';
 }
 
 /** A conversation and the model it chose for itself (both null: it follows the default). */
@@ -101,16 +102,16 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  const presetsQuery=useQuery({queryKey:['native-agent','presets'],queryFn:async()=>await api('/api/native-agent/presets') as Presets,retry:false,refetchOnWindowFocus:false});
  const presets=presetsQuery.data??{};
  const config=status?.config,all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
- const groups=groupProviders(ready,{first:providerOf(all,config?.connectionId)});
+ const groups=groupProviders(ready,{geminiFamily:true,first:selectorProviderOf(all,config?.connectionId)});
  const own=session?.connectionId&&session.model?{connectionId:session.connectionId,model:session.model}:null;
  const active=own??(config?{connectionId:config.connectionId,model:config.model}:null);
  /** The stored connection when it offers the model, else another signed-in account of its provider that does. */
  const find=(connectionId:string|null|undefined,modelId:string|null|undefined)=>{
-  const key=providerOf(all,connectionId),offers=(entry:Connection)=>entry.models.some(option=>option.id===modelId);
+  const key=providerOf(all,connectionId),offers=(entry:Connection)=>findCatalogModel(entry.models,modelId);
   const item=ready.find(entry=>entry.id===connectionId&&offers(entry))??ready.find(entry=>key!==null&&providerKey(entry)===key&&offers(entry))??ready.find(entry=>entry.id===connectionId);
-  return {connection:item,model:item?.models.find(entry=>entry.id===modelId),group:groups.find(group=>group.key===key)};
+  return {connection:item,model:findCatalogModel(item?.models??[],modelId),group:groups.find(group=>group.key===selectorProviderOf(all,connectionId))};
  };
- const {model,group:activeGroup}=find(active?.connectionId,active?.model),fallback=find(config?.connectionId,config?.model);
+ const {model,connection:activeConnection,group:activeGroup}=find(active?.connectionId,active?.model),fallback=find(config?.connectionId,config?.model);
  // The window of the model in use now: after a switch the next request is measured against it, not the old one.
  const limit=model?.contextWindow||usage?.contextWindow||0,used=usage?.contextTokens??0,filled=percent(used,limit);
  const label=(item:{id:string;name?:string}|undefined,id:string|null|undefined)=>item?item.name??item.id:id??'모델 선택';
@@ -132,8 +133,7 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  }
  // In a conversation the choice is that conversation's own; before the first message it is the default for new conversations.
  // A choice is stored with one account of its provider (the one already stored when it offers the model).
- const choose=(group:Group|null,modelId:string|null)=>{
-  const connectionId=group&&modelId?representativeConnection(group,modelId,active?.connectionId):null;
+ const choose=(connectionId:string|null,modelId:string|null)=>{
   return session
    ?save('/api/native-agent/sessions/'+encodeURIComponent(session.sessionId)+'/model',{connectionId,model:connectionId?modelId:null})
    :config&&connectionId&&modelId?save('/api/native-agent/config',NativeConfig.parse({...config,connectionId,model:modelId})):undefined;
@@ -144,8 +144,8 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  // Shown once the model is known, so it names the level that model really gets.
  const effort=config?effortWord(config.effort,model):null,effortDetail=config?effortBadge(config.effort,model):null;
  const ring=2*Math.PI*7;
- const picked=session?own:active,pickedKey=providerOf(all,picked?.connectionId);
- const defaultKey=providerOf(all,config?.connectionId),shown=step===null?undefined:groups.find(group=>group.key===step);
+ const picked=session?own:active,pickedKey=selectorProviderOf(all,picked?.connectionId);
+ const defaultKey=selectorProviderOf(all,config?.connectionId),shown=step===null?undefined:groups.find(group=>group.key===step);
  // Opening shows the models of the provider in use (the back button lists every provider); without one, the providers.
  const onPickerToggle=(event:ToggleEvent<HTMLElement>)=>{
   placeAbove(event,base+'model');
@@ -161,12 +161,13 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
   const back=cameFrom.current?panel.querySelector<HTMLButtonElement>(`[data-provider="${CSS.escape(cameFrom.current)}"]`):null;
   (back??panel.querySelector<HTMLButtonElement>('.chat-model-step li button:not(:disabled)')??panel.querySelector<HTMLButtonElement>('.chat-model-back')??panel.querySelector<HTMLButtonElement>('li button:not(:disabled)'))?.focus();
  },[open,step,connections.isPending]);
- const effortModel=model,effortLevels=effortsOf(effortModel),autoLevel=effectiveEffort('auto',effortModel);
+ const effortModel=model,cliDefault=geminiTransportName(activeConnection?.providerId)==='Antigravity CLI'&&effortModel?.reasoning===false;
+ const effortLevels=cliDefault?[]:effortsOf(effortModel),autoLevel=effectiveEffort('auto',effortModel);
  return <>
   {subsSlot}
   {error&&<span role="alert" className="chat-controls-error" title={error}>{error}</span>}
   <button type="button" id={base+'model'} className="chat-model-button" popoverTarget={base+'picker'} aria-haspopup="dialog" disabled={!status} aria-label={'모델 '+label(model,active?.model)+(effortDetail?' · '+effortDetail:'')+(run?.standIn?' · 지금은 '+run.standIn.name+'이(가) 대신 답합니다':'')+(run?.pending?' · 다음 턴: '+run.pending.name:'')+' · 모델·추론 강도 선택'}
-   title={open?undefined:label(model,active?.model)+' · '+(activeGroup?.label??'')+(own?' · 이 대화 전용 모델':' · 기본 모델')+(effortDetail?'\n'+effortDetail+' (모든 대화 공통)':'')+(run?.standIn?'\n⚠️ '+run.standIn.name+' 사용 중 ('+run.standIn.replaced+' 대신)':'')}>
+   title={open?undefined:label(model,active?.model)+' · '+(geminiTransportName(activeConnection?.providerId)??activeGroup?.label??'')+(own?' · 이 대화 전용 모델':' · 기본 모델')+(effortDetail?'\n'+effortDetail+' (모든 대화 공통)':'')+(run?.standIn?'\n⚠️ '+run.standIn.name+' 사용 중 ('+run.standIn.replaced+' 대신)':'')}>
    {status?.blocker&&<span className="chat-model-warn" aria-hidden="true">!</span>}
    {run?.standIn&&<span className="chat-model-standin" aria-hidden="true">⚠️</span>}
    <span className="chat-model-name">{shortModel(model,active?.model)}</span>
@@ -195,10 +196,12 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
      <button type="button" className="chat-model-back" onClick={()=>goTo(null)} aria-label="프로바이더 목록으로 돌아가기">‹ 프로바이더</button>
      <h3 title={shown.connections.map(item=>item.label).join('\n')}>{shown.label}{providerDetail(shown)&&<small>{providerDetail(shown)}</small>}</h3>
     </div>
-    <ul>{shown.models.map(option=>{
-     const current=pickedKey===shown.key&&picked?.model===option.id,blocked=modelBlockedReason(shown,option);
-     return <li key={option.id}><button type="button" aria-current={current||undefined} disabled={saving||current||Boolean(blocked)} title={blocked} onClick={()=>void choose(shown,option.id)}>
-      <span>{option.name??option.id}</span>{blocked&&<small>결제 필요</small>}{option.contextWindow&&<small>{formatTokens(option.contextWindow)}</small>}{current&&<b>사용 중</b>}
+    <ul>{selectorModelOptions(shown,active?.connectionId).map(({model:option,connectionId,value,transport,accounts})=>{
+     const pinned=all.find(item=>item.id===picked?.connectionId);
+     const current=pickedKey===shown.key&&canonicalCatalogModelId(pinned?.models??[],picked?.model)===option.id&&(!transport||transport===geminiTransportName(pinned?.providerId));
+     const blocked=modelBlockedReason({connections:accounts},{connectionIds:accounts.map(item=>item.id)});
+     return <li key={value}><button type="button" aria-current={current||undefined} disabled={saving||current||Boolean(blocked)} title={blocked} onClick={()=>void choose(connectionId,option.id)}>
+      <span>{option.name??option.id}{transport&&<small> · {transport}</small>}</span>{blocked&&<small>결제 필요</small>}{option.contextWindow&&<small>{formatTokens(option.contextWindow)}</small>}{current&&<b>사용 중</b>}
      </button></li>;
     })}</ul>
    </section>:<>
@@ -223,7 +226,7 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
     {config&&<label className="chat-model-effort-control" title="모든 대화에 공통입니다. 자동이면 모델마다 기본 강도를 씁니다.">
      <span>추론 강도</span>
      <select value={config.effort} disabled={saving} onChange={event=>void chooseEffort(event.target.value as NativeEffortSetting)}>
-      <option value="auto">{effortModel?.reasoning===false?'자동 (이 모델은 추론 없음)':'자동 ('+autoLevel+')'}</option>
+      <option value="auto">{cliDefault?'자동 (CLI 기본값)':effortModel?.reasoning===false?'자동 (이 모델은 추론 없음)':'자동 ('+autoLevel+')'}</option>
       {NativeEffort.options.map(level=><option key={level} value={level} disabled={!effortLevels.includes(level)&&level!==config.effort}>{level}{effortLevels.includes(level)?'':' (이 모델 미지원)'}</option>)}
      </select>
     </label>}

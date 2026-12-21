@@ -168,6 +168,7 @@ import {registerGitRepoRoutes} from './git-repos-routes.ts';
 import {registerDevHostRoutes} from './dev-hosts-routes.ts';
 import {installDevHosts} from './dev-hosts-tool.ts';
 import {ResetPassService,installResetPasses} from './reset-passes.ts';
+import {CliAccountRegistry,registerCliAccountRoutes} from './cli-accounts.ts';
 import {registerResetPassRoutes} from './reset-pass-routes.ts';
 export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;/** Generation mode only (AGENTOS_GENERATION_ID): this Control's generation; it listens on generation.identity.port. */generation?:ControlGeneration;close():Promise<void> }
 export async function createControl(config:AppConfig,options:{webRoot?:string}={}):Promise<Control>{
@@ -444,6 +445,7 @@ const devHosts=await new DevHostService({store:hostPrivate,privateDir:config.pri
 registerDevHostRoutes(app,{devHosts,auth:ownerAuth});installDevHosts(nativeAgent,devHosts);
 // 초기화권 (reset-passes.ts, docs/reset-passes.md): the subscriptions' limit reset passes — shown, told about, and used by the owner's mode.
 const resetPasses=new ResetPassService({store:hostPrivate,models,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Reset passes reported a problem')}).start();
+registerCliAccountRoutes(app,{registry:new CliAccountRegistry(hostPrivate),auth:ownerAuth});
 registerResetPassRoutes(app,{resetPasses,auth:ownerAuth});installResetPasses(nativeAgent,resetPasses);app.addHook('preClose',async()=>{resetPasses.close();});
 // 저장소 (git-repos*.ts): the chat sidebar's read-only git status of the folders AgentOS works in, on this computer and on development computers.
 registerGitRepoRoutes(app,{agent:nativeAgent,auth:ownerAuth,devHosts});
