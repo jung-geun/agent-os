@@ -127,9 +127,10 @@ export async function inspectClaudeAccount(credential: Credential, signal?: Abor
 }
 
 const quotaWindow = (headers: Headers, name: '5h' | '7d'): UsageWindow | undefined => {
-  const used = Number(headers.get(`anthropic-ratelimit-unified-${name}-utilization`));
+  const raw = headers.get(`anthropic-ratelimit-unified-${name}-utilization`);
+  const used = raw === null || raw.trim() === '' ? NaN : Number(raw);
   const reset = Number(headers.get(`anthropic-ratelimit-unified-${name}-reset`));
-  if (headers.get(`anthropic-ratelimit-unified-${name}-utilization`) === null || !Number.isFinite(used)) return undefined;
+  if (!Number.isFinite(used) || used < 0 || used > 1) return undefined;
   return { usedPercent: Math.round(used * 1000) / 10, ...(headers.get(`anthropic-ratelimit-unified-${name}-reset`) !== null && Number.isFinite(reset) ? { resetsAt: reset } : {}) };
 };
 /**
@@ -142,9 +143,10 @@ const OAUTH_USAGE_URL = `${API_URL}/api/oauth/usage`;
 const oauthWindow = (value: unknown): UsageWindow | undefined => {
   if (!value || typeof value !== 'object') return undefined;
   const { utilization, resets_at: resetsAt } = value as { utilization?: unknown; resets_at?: unknown };
-  if (typeof utilization !== 'number' || !Number.isFinite(utilization)) return undefined;
+  const used = typeof utilization === 'number' ? utilization : typeof utilization === 'string' && utilization.trim() !== '' ? Number(utilization) : NaN;
+  if (!Number.isFinite(used) || used < 0 || used > 100) return undefined;
   const reset = typeof resetsAt === 'string' ? Date.parse(resetsAt) : typeof resetsAt === 'number' ? resetsAt * 1000 : NaN;
-  return { usedPercent: Math.round(Math.min(100, Math.max(0, utilization)) * 10) / 10, ...(Number.isFinite(reset) ? { resetsAt: Math.floor(reset / 1000) } : {}) };
+  return { usedPercent: Math.round(used * 10) / 10, ...(Number.isFinite(reset) ? { resetsAt: Math.floor(reset / 1000) } : {}) };
 };
 /** Reads the 5-hour and 7-day windows of a Claude sign-in from its quota endpoint; `undefined` when it cannot answer (then use `fetchClaudeUsage`). */
 export async function fetchClaudeOAuthUsage(credential: Credential, signal?: AbortSignal, timeoutMs = 10_000): Promise<ConnectionUsage | undefined> {

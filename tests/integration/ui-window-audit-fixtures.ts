@@ -1,3 +1,4 @@
+import {CliAgentStatus,cliAgentDefinitions} from '@agent-os/contracts/cli-agents';
 import {exampleHousekeeping} from './housekeeping-fixtures.ts';
 // Realistic API answers for ui-window-audit.test.ts: full-size lists, long names, long paths and every state a row can be in,
 // so the audit measures windows the way an owner with a busy install sees them.
@@ -124,6 +125,16 @@ const modelProviders={version:'2026.12.1',items:[
  {id:'openrouter',label:'OpenRouter',chat:true,envVars:['OPENROUTER_API_KEY'],authMethods:[{id:'api_key',label:'API 키',kind:'api_key'}],models:[],source:'builtin'},
  {id:'google',label:'Google Gemini',chat:true,envVars:['GEMINI_API_KEY','GOOGLE_API_KEY'],authMethods:[{id:'api_key',label:'API 키',kind:'api_key'}],models:[],source:'builtin'},
 ]};
+const agy=cliAgentDefinitions.antigravity;
+const antigravityAgent=CliAgentStatus.parse({
+ id:agy.id,label:agy.label,binary:agy.binary,installed:true,binaryPath:'/Users/owner/.local/bin/agy',version:'1.6.1',
+ login:'logged-in',loginDetail:null,statusConfirmed:agy.statusConfirmed,usable:true,usableDetail:null,checkedAt:iso(1),
+ install:agy.install,loginGuide:agy.login,docsUrl:agy.docsUrl,headlessDocsUrl:agy.headlessDocsUrl,
+ versions:{installed:'1.6.1',latest:'1.6.1',updateAvailable:false,latestCheckedAt:iso(1),latestDetail:null},
+ official:{installerUrl:agy.installer.url,updateMethod:'command',updateCommand:'agy update'},
+ autoUpdate:{enabled:false,lastCheckAt:null,lastResult:null,lastUpdateAt:null},settings:{},
+ defaults:{runArgs:agy.runArgs,modelArgs:agy.modelArgs,statusArgs:agy.statusArgs},
+});
 // Sub-sessions of the first conversation: 3 finished (one with an old raw-prompt title), 4 still running, 5 failed.
 const nativeSessions=[0,1,2,3,4,5].map(index=>({id:uuid(800+index),title:['2026.12 릴리스 준비와 마이그레이션 롤백 경로 검토','#release-planning','라이브러리 창 디자인 점검','Working directory: /Users/owner/Library/Application Supp…','통합 테스트 결과 분석','마이그레이션 롤백 경로 조사'][index]!,channel:index===1?'discord':'console',externalRef:index===1?'1234567890':null,parentSessionId:index>=3?uuid(800):null,
  origin:index===1?{kind:'guild',channelId:'1234567890',channelName:'release-planning',guildId:'31313131',guildName:'AgentOS 팀',userId:'123456789',userName:'owner'}:null,connectionId:index===2?uuid(701):null,model:index===2?'gpt-5.1-codex':null,createdAt:iso(600-index*100),updatedAt:iso(index*10),
@@ -472,6 +483,10 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/system\/memory$/,()=>memoryStatus],
  [/^\/api\/model-connections$/,()=>({items:modelConnections})],
  [/^\/api\/model-providers$/,()=>modelProviders],
+ [/^\/api\/provider-billing\/gemini\/settings$/,()=>({config:null,maximumBytesBilled:1024**3})],
+ [/^\/api\/provider-billing\/(?:anthropic|openai|ollama)\/settings$/,()=>({configured:false,secretRefKind:null})],
+ [/^\/api\/native-agent\/cli-agents$/,()=>({items:[antigravityAgent]})],
+ [/^\/api\/native-agent\/cli-agents\/antigravity\/job$/,()=>({job:null})],
  [/^\/api\/model-cli\/antigravity$/,()=>({probe:{installed:true,binaryPath:'/Users/owner/.local/bin/agy',version:'1.6.1',login:'ok',detail:null,checkedAt:iso(1)},connection:{id:uuid(731),label:'Gemini (Antigravity CLI)',createdAt:iso(60),models:[{id:'gemini-antigravity-default',name:'Gemini (Antigravity CLI 기본 모델)'},{id:'gemini-3.5-flash',name:'Gemini 3.5 Flash'}],modelSource:'cli',usage:{available:true,lines:['quota › remaining_percent: 71'],checkedAt:iso(5)}},mode:'cli-delegation',canConnect:true,blocked:null,login:{command:'agy login',hint:'터미널에서 agy login 을 실행하세요.'},install:{command:'curl -fsSL https://antigravity.google/cli/install.sh | bash'}})],
  [/^\/api\/reset-passes$/,()=>resetPassOverview],
  [/^\/api\/models$/,()=>({items:[]})],
@@ -714,35 +729,55 @@ const guideProviders={version:'2026.12.1',items:[...modelProviders.items,
  {id:'openai',label:'OpenAI',chat:true,envVars:['OPENAI_API_KEY'],authMethods:[{id:'oauth',label:'ChatGPT',kind:'oauth'},{id:'device-code',label:'ChatGPT device code',kind:'device_code'},{id:'api-key',label:'OpenAI API key',kind:'api_key'}],models:[],source:'builtin'},
  {id:'ollama',label:'Ollama',chat:true,envVars:[],authMethods:[{id:'no-auth',label:'Explicit local endpoint (no authentication)',kind:'custom'}],models:[],source:'builtin'},
 ]};
-const guideNew=uuid(710);
+const guideNew={id:uuid(710),providerId:'openai',label:'ChatGPT · OpenAI API 키',methodId:'api-key',status:'configured',verification:'discovered',createdAt:iso(1),models:guideModels};
+const guideOllamaId=uuid(704);
 const guideConnections=[...modelConnections,
  {id:uuid(703),providerId:'openai',label:'OpenAI API 키 (개인 결제 계정 · 이름이 긴 연결)',methodId:'api-key',status:'configured',verification:'discovered',createdAt:iso(9000),models:guideModels,
   activity:{lastOkAt:iso(400),lastFailure:{at:iso(12),code:'provider_billing',reason:'모델 공급자 오류: OpenAI: 크레딧·쿼터가 부족합니다 (429 insufficient_quota)'}}},
- {id:uuid(704),providerId:'ollama',label:'Ollama (로컬)',methodId:'no-auth',status:'configured',verification:'discovered',createdAt:iso(800),models:[],
+ {id:guideOllamaId,providerId:'ollama',label:'Ollama (로컬)',methodId:'no-auth',status:'configured',verification:'discovered',createdAt:iso(800),models:[],
   activity:{lastFailure:{at:iso(3),code:'provider_network',reason:'모델 공급자 오류: Ollama 연결 문제(ECONNREFUSED)'}}},
- {id:guideNew,providerId:'openai',label:'ChatGPT · OpenAI API 키',methodId:'api-key',status:'configured',verification:'discovered',createdAt:iso(1),models:guideModels},
 ];
 const guideAnswer=(_method:string,pathname:string):Answer|null=>pathname==='/api/model-providers'?{body:guideProviders}:pathname==='/api/model-connections'?{body:{items:guideConnections}}:null;
+const firstTimeGuideAnswer:NonNullable<AuditWindow['answer']>=(method,path)=>path==='/api/model-connections'?{body:{items:[]}}:guideAnswer(method,path);
+const selectConnectionFamily=(name:RegExp)=>async(page:Page)=>{
+ const tab=page.getByRole('tablist',{name:'AI 프로바이더 계열'}).getByRole('tab',{name});
+ await tab.click({timeout:5000});
+ return page.getByRole('tabpanel',{name});
+};
+const familyAdd=(name:RegExp,kind:RegExp)=>async(page:Page)=>{
+ const family=await selectConnectionFamily(name)(page);
+ await family.getByRole('tablist',{name:'계정 종류'}).getByRole('tab',{name:kind}).click({timeout:5000});
+ await family.getByRole('tabpanel',{name:kind}).waitFor({timeout:5000});
+};
 /** The wizard up to `stage`: ① kind, ② provider, ③ its steps, ④ a check that fails on insufficient_quota, ⑤ what next. */
 const connectWizard=(stage:'kind'|'api'|'local'|'test'|'next')=>async(page:Page)=>{
  const fulfil=(body:unknown,status=200)=>({status,contentType:'application/json',body:JSON.stringify(body)});
- await page.route(url=>url.pathname==='/api/model-connections'||url.pathname.startsWith('/api/model-auth/flows/')||url.pathname.endsWith('/check'),route=>{
+ // This is the first account: it only appears in the list after authorization succeeds.
+ let connected=false;
+ await page.route(url=>url.pathname==='/api/model-connections'||url.pathname==='/api/model-auth/flows/flow-guide'||url.pathname===`/api/model-connections/${guideNew.id}/check`,route=>{
   const request=route.request(),path=new URL(request.url()).pathname;
-  if(path==='/api/model-connections'&&request.method()==='POST')return route.fulfill(fulfil({flowId:'flow-guide',connectionId:guideNew,state:'running',expiresAt:iso(-10)},202));
-  if(path.startsWith('/api/model-auth/flows/'))return route.fulfill(fulfil({id:'flow-guide',flowId:'flow-guide',connectionId:guideNew,state:'succeeded',expiresAt:iso(-10),connection:{id:guideNew,label:'ChatGPT · OpenAI API 키'}}));
-  if(path.endsWith('/check'))return route.fulfill(fulfil({ok:false,stage:'inference',models:2,model:'gpt-5.1-mini',code:'provider_billing',message:'모델 공급자 오류: OpenAI: 크레딧·쿼터가 부족합니다 (429 insufficient_quota) — 공급자 콘솔에서 결제·쿼터를 확인하세요.',checkedAt:iso(0)}));
+  if(path==='/api/model-connections'&&request.method()==='POST')return route.fulfill(fulfil({flowId:'flow-guide',connectionId:guideNew.id,state:'running',expiresAt:iso(-10)},202));
+  if(path==='/api/model-connections'&&connected&&request.method()==='GET')return route.fulfill(fulfil({items:[guideNew]}));
+  if(path==='/api/model-auth/flows/flow-guide'&&request.method()==='GET'){
+   connected=true;
+   return route.fulfill(fulfil({id:'flow-guide',flowId:'flow-guide',connectionId:guideNew.id,state:'succeeded',expiresAt:iso(-10),connection:guideNew}));
+  }
+  if(path.endsWith('/check')&&request.method()==='POST')return route.fulfill(fulfil({ok:false,stage:'inference',models:2,model:'gpt-5.1-mini',code:'provider_billing',message:'모델 공급자 오류: OpenAI: 크레딧·쿼터가 부족합니다 (429 insufficient_quota) — 공급자 콘솔에서 결제·쿼터를 확인하세요.',checkedAt:iso(0)}));
   return route.fallback();
  });
  const kinds=page.getByRole('radiogroup',{name:'무엇을 연결할까요'});
  await kinds.getByRole('radio',{name:stage==='kind'?/^구독 로그인/:stage==='local'?/^내 컴퓨터/:/^API 키/}).click({timeout:5000});
  if(stage==='kind'){await page.waitForTimeout(500);return;}
- await page.getByRole('button',{name:stage==='local'?'Ollama':'ChatGPT · OpenAI'}).first().click({timeout:5000});
- if(stage==='api'||stage==='local'){await page.waitForTimeout(600);return;}
- await page.locator('#provider-kind-panel input[type=password]').fill('sk-proj-audit-fake-key',{timeout:5000});
- await page.getByRole('button',{name:'API 키로 연결'}).click({timeout:5000});
- await page.getByRole('group',{name:'연결 시험'}).getByRole('button',{name:'연결 시험',exact:true}).click({timeout:8000});
- await page.getByRole('group',{name:/^해결 방법/}).first().waitFor({timeout:5000});
- if(stage==='next'){await page.getByRole('button',{name:'시험 없이 다음'}).click({timeout:5000});await page.getByRole('group',{name:'다음 할 일'}).waitFor({timeout:5000});}
+ await page.getByRole('group',{name:'자주 쓰는 프로바이더'}).getByRole('button',{name:stage==='local'?'Ollama':'ChatGPT · OpenAI',exact:true}).click({timeout:5000});
+ const form=page.getByRole('region',{name:'③ 안내·로그인'}).getByRole('tabpanel',{name:stage==='local'?/^로컬/:/^API 키/});
+ await form.waitFor({timeout:5000});
+ if(stage==='api'||stage==='local')return;
+ await form.getByLabel('API 키',{exact:true}).fill('sk-proj-audit-fake-key',{timeout:5000});
+ await form.getByRole('button',{name:'API 키로 연결'}).click({timeout:5000});
+ const test=page.getByRole('group',{name:'연결 시험'});
+ await test.getByRole('button',{name:'연결 시험',exact:true}).click({timeout:8000});
+ await test.getByRole('group',{name:/^해결 방법/}).waitFor({timeout:5000});
+ if(stage==='next'){await test.getByRole('button',{name:'시험 없이 다음'}).click({timeout:5000});await page.getByRole('group',{name:'다음 할 일'}).waitFor({timeout:5000});}
  await page.waitForTimeout(500);
 };
 export const auditWindows:AuditWindow[]=[
@@ -789,17 +824,32 @@ export const auditWindows:AuditWindow[]=[
  {id:'task-console-full-dialog',path:'/task-console',prepare:async page=>{await page.getByRole('button',{name:/^권한 모드/}).click({timeout:5000});await page.locator('.perm-mode-list button[data-mode="full"]').click({timeout:5000});await page.locator('dialog.perm-full-dialog[open]').waitFor({timeout:5000});await page.waitForTimeout(300);}},
  {id:'model-connections',path:'/model-connections'},
  // 프로바이더 추가: Gemini opens on its API key tab with the terms-risk kinds disabled; then its CLI 실행 slot, and a Claude subscription login.
- {id:'model-connections-api',path:'/model-connections',prepare:clickTab('Gemini (Google)','button')},
- {id:'model-connections-cli',path:'/model-connections',prepare:async page=>{await clickTab('Gemini (Google)','button')(page);await clickTab(/^CLI 실행/)(page);}},
- {id:'model-connections-subscription',path:'/model-connections',prepare:clickTab('Claude (Anthropic)','button')},
+ {id:'model-connections-api',path:'/model-connections',prepare:familyAdd(/^Gemini,/,/^API 키/)},
+ {id:'model-connections-cli',path:'/model-connections',prepare:async page=>{
+  await page.route(url=>url.pathname==='/api/native-agent/cli-agents/antigravity/latest',route=>route.request().method()==='POST'?route.fulfill({json:antigravityAgent}):route.fallback());
+  await familyAdd(/^Gemini,/,/^CLI 실행/)(page);
+  await page.getByRole('region',{name:'Gemini 구독 (Antigravity CLI) 모델 연결'}).waitFor({timeout:5000});
+  await page.getByRole('region',{name:'Google Antigravity CLI 연결'}).waitFor({timeout:5000});
+ }},
+ {id:'model-connections-subscription',path:'/model-connections',prepare:familyAdd(/^Claude \(Anthropic\),/,/^구독 로그인/)},
  // 처음 사용자 안내: cards with a billing error on an API key and a local server that is off (badges, last success/failure, the fix),
  // then the wizard: ① kind chosen, ③ the API key steps of OpenAI, ③ Ollama's local steps, ④ a failed check with its fix, ⑤ what next.
- {id:'model-connections-errors',path:'/model-connections',answer:guideAnswer},
- {id:'model-connections-kind',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('kind')},
- {id:'model-connections-guide-api',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('api')},
- {id:'model-connections-guide-local',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('local')},
- {id:'model-connections-check-failed',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('test')},
- {id:'model-connections-next',path:'/model-connections',answer:guideAnswer,prepare:connectWizard('next')},
+ {id:'model-connections-errors',path:'/model-connections',answer:guideAnswer,prepare:async page=>{
+  const family=await selectConnectionFamily(/^ChatGPT · OpenAI,/)(page);
+  await family.getByText('결제 필요',{exact:true}).waitFor({timeout:5000});
+ }},
+ {id:'model-connections-errors-local',path:'/model-connections',answer:guideAnswer,prepare:async page=>{
+  await page.route(url=>url.pathname===`/api/model-connections/${guideOllamaId}/check`,route=>route.request().method()==='POST'?route.fulfill({json:{ok:false,stage:'models',models:0,code:'provider_network',message:'Ollama 연결 문제(ECONNREFUSED)',checkedAt:iso(0)}}):route.fallback());
+  const family=await selectConnectionFamily(/^Ollama,/)(page);
+  await family.getByText(/마지막 실패.*로컬 서버에 연결 안 됨/).waitFor({timeout:5000});
+  await family.getByRole('button',{name:'연결 시험',exact:true}).click({timeout:5000});
+  await family.getByRole('group',{name:'해결 방법: 로컬 서버에 연결 안 됨'}).waitFor({timeout:5000});
+ }},
+ {id:'model-connections-kind',path:'/model-connections',answer:firstTimeGuideAnswer,prepare:connectWizard('kind')},
+ {id:'model-connections-guide-api',path:'/model-connections',answer:firstTimeGuideAnswer,prepare:connectWizard('api')},
+ {id:'model-connections-guide-local',path:'/model-connections',answer:firstTimeGuideAnswer,prepare:connectWizard('local')},
+ {id:'model-connections-check-failed',path:'/model-connections',answer:firstTimeGuideAnswer,prepare:connectWizard('test')},
+ {id:'model-connections-next',path:'/model-connections',answer:firstTimeGuideAnswer,prepare:connectWizard('next')},
  {id:'control-panel',path:'/agent-settings'},
  ...controlPanelPages.map(name=>({id:'control-panel-'+name,path:'/agent-settings/'+name})),
  // 설정 › 모델 등급: the default table (Gemini connected but left out), and one with pinned, off-list and added cells, a start effort and the sub-agent lists note.

@@ -3,6 +3,7 @@ import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {answer} from './ui-window-audit-fixtures.ts';
+import {usageStatsFixture} from './usage-stats-fixtures.ts';
 import {statusbarFixture} from './statusbar-fixtures.ts';
 import {collectorStatus} from './task-manager-prometheus-fixtures.ts';
 
@@ -17,7 +18,7 @@ const root=fileURLToPath(new URL('../..',import.meta.url));
 const now=Date.parse('2026-12-09T09:30:00.000Z');
 const systemItems=['cpu','memory','network','disk','sensors','host'];
 let server:ViteDevServer|undefined;
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 
 describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
  let browser:Browser,base:string;
@@ -38,7 +39,16 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
   await page.route(url=>url.pathname.startsWith('/api/')||url.pathname.startsWith('/health/'),async route=>{
    const request=route.request(),url=new URL(request.url());
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
-   if(url.pathname==='/api/native-agent/statusbar'){statusbar.push(url.search);return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(statusbarFixture(now,variant))});}
+   if(url.pathname==='/api/native-agent/statusbar'){
+    statusbar.push(url.search);
+    const fixture=statusbarFixture(now,variant);
+    fixture.quota.usages?.providers[0]?.accounts.push({connectionId:'test-api',label:'API test account',plan:null,state:'unknown',checkedAt:null,preferred:false,cooling:false,windows:[],connectionKind:'api'});
+    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(fixture)});
+   }
+   if(url.pathname==='/api/native-agent/stats'){
+    const data=usageStatsFixture(url.searchParams);
+    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({...data,accounts:[{...data.totals,key:'test-api',label:'API test account',detail:'API',requests:2,unpriced:0,input:100,output:25,cacheRead:10,cacheWrite:5,cost:0.12}]})});
+   }
    const reply=request.method()==='GET'?answer('GET',url.pathname,url.searchParams):null;
    return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?reply.body:{error:{code:'unmocked',message:'없음'}})});
   });
@@ -126,6 +136,10 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
     const quota=await popover(page,width,'quota');
     for(const value of ['가장 빠듯한 곳 · Claude 5h','owner@example.invalid','7d Opus','다음 실행','ChatGPT · Codex','Gemini','아직 한도를 읽지 않았습니다.','AI 프로바이더 열기'])expect(quota.text).toContain(value);
     expect(await quota.node.locator('[role="meter"]').count()).toBe(7);
+    const apiRow=quota.node.locator('li').filter({hasText:'API test account'});
+    await expect.poll(()=>apiRow.innerText()).toContain('140 토큰');
+    expect(await apiRow.innerText()).toContain('추정 비용 $0.12');
+    expect(await apiRow.innerText()).not.toContain('한도를 읽지 않았습니다');
     await page.screenshot({path:`/tmp/agentos-statusbar-${width}-quota.png`});
 
     const tokens=await popover(page,width,'tokens');

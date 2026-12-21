@@ -17,6 +17,8 @@ import {z} from 'zod';
  * and `agy usage` would start a browser sign-in and wait for it.
  */
 
+export const neonModelId='gemini-pro-orchestrator-neon';
+
 export const antigravityGemini={
  /** Provider id, sign-in method id and API name of the connection and its models. */
  providerId:'antigravity-cli',methodId:'cli-login',api:'antigravity-cli',
@@ -29,6 +31,17 @@ export const antigravityGemini={
  runTimeoutMs:10*60_000,maxOutputBytes:4*1024*1024,maxPromptChars:180_000,maxSystemChars:24_000,
  probeTimeoutMs:20_000,
 } as const;
+
+/** Only these suffixes on Gemini chat model IDs encode an advertised CLI effort. */
+export const AntigravityEffort=z.enum(['low','medium','high','xhigh']);
+export type AntigravityEffort=z.infer<typeof AntigravityEffort>;
+export const AntigravityEffortAliases=z.partialRecord(AntigravityEffort,z.string().min(1));
+export type AntigravityEffortAliases=z.infer<typeof AntigravityEffortAliases>;
+export function antigravityEffortVariant(id:string):{id:string;effort:AntigravityEffort}|null{
+ const match=/^(gemini-.+)-(low|medium|high|xhigh)$/.exec(id);
+ if(!match||/(?:^|[-_])(?:tts|live|image|images|embedding|audio|transcribe|realtime|banana|omni|decision|robotics|cyber|deep-research|computer-use)(?:$|[-_])/i.test(match[1]!))return null;
+ return {id:match[1]!,effort:AntigravityEffort.parse(match[2])};
+}
 
 /** `ok`: `agy login --status` exited 0. `required`: it exited 1. `unknown`: it could not be asked (timeout, another exit code). */
 export const AntigravityLogin=z.enum(['ok','required','unknown','not-installed']);
@@ -49,7 +62,7 @@ export type AntigravityUsage=z.infer<typeof AntigravityUsage>;
 export const AntigravityConnection=z.object({
  id:z.uuid(),label:z.string(),createdAt:z.string(),
  models:z.array(z.object({id:z.string(),name:z.string()})),
- /** `cli`: from `agy models`. `catalog`: the CLI's list could not be read, so the bundled Gemini list is shown. `default`: only the CLI's own default. */
+ /** `cli`: from `agy models`. `default`: only the CLI's own default. `catalog`: historical snapshots, no longer produced. */
  modelSource:AntigravityModelSource,
  usage:AntigravityUsage.optional(),
 });
@@ -76,7 +89,8 @@ export const antigravityCapabilities:readonly {item:string;support:'yes'|'partia
  {item:'AgentOS 도구 호출',support:'no',note:'CLI에는 도구를 끄거나 도구 정의를 받는 옵션이 없어 AgentOS 도구 실행 루프를 쓰지 못합니다. 이 연결의 답은 도구 없이 끝납니다.'},
  {item:'CLI 자체 도구',support:'partial',note:'빈 임시 폴더에서 권한 확인을 건너뛰지 않고 실행하므로, 승인이 필요한 CLI 도구(파일 수정·명령 실행)는 쓰이지 않습니다.'},
  {item:'이미지 입력',support:'no',note:'텍스트만 넘깁니다. 이미지는 개수만 적고 뺍니다.'},
- {item:'effort(추론 강도)·온도·최대 토큰',support:'no',note:'CLI의 기본값을 씁니다.'},
+ {item:'effort(추론 강도)',support:'partial',note:'CLI가 모델 목록에 표시한 강도만 선택할 수 있습니다.'},
+ {item:'온도·최대 토큰',support:'no',note:'CLI의 기본값을 씁니다.'},
  {item:'남은 한도 조회',support:'partial',note:'agy usage 가 알려 주는 만큼 표시합니다. 읽지 못하면 "조회 불가".'},
  {item:'자동 선택',support:'no',note:'Gemini는 기본으로 자동 선택에서 빠져 있습니다. 직접 고르거나 설정 › 모델 등급에서 Gemini 칸을 켜야 쓰입니다.'},
 ];

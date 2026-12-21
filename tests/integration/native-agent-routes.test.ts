@@ -66,6 +66,17 @@ describe('native agent owner routes',()=>{
   expect((await service.listSessions()).items).toHaveLength(0);
  });
 
+ it('keeps Neon advisory owner-only, explicit, and separate from native sessions',async()=>{
+  const path='/api/native-agent/neon-advisory';
+  const input={connectionId,brief:'Review this plan',optIn:true};
+  signedIn=false;
+  expect(await call('POST',path,input)).toMatchObject({status:401,cache:'no-store'});
+  signedIn=true;
+  expect(await call('POST',path,{...input,optIn:false})).toMatchObject({status:422,json:{error:{code:'invalid_input'}}});
+  expect(await call('POST',path,input)).toMatchObject({status:422,json:{error:{code:'model_unavailable'}}});
+  expect((await service.listSessions()).items).toHaveLength(0);
+ });
+
  it('serves the conversation queue: list, edit and cancel over HTTP; a delivered message is refused',async()=>{
   await call('PUT','/api/native-agent/config',{enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
   const id=String((await call('POST','/api/native-agent/sessions',{title:'큐'})).json.id);

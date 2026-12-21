@@ -99,6 +99,18 @@ describe('native agent routing',()=>{
   expect(refreshed.sort()).toEqual([A,B].sort());
  });
 
+ it('refreshes a stale exhausted sole account once, but not a fresh one',async()=>{
+  const accounts=[connection(A,'A',usage(5,100,10,11*60_000))];
+  const {service,refreshed}=await make(()=>({text:'ok'}),accounts);
+  const route=(service as unknown as {route(requested:{connectionId:string;model:string}):Promise<unknown>}).route.bind(service);
+  await route({connectionId:A,model:'claude-opus-5-5'});
+  await route({connectionId:A,model:'claude-opus-5-5'});
+  expect(refreshed).toEqual([A]);
+  accounts[0]=connection(A,'A',usage(5,100));
+  await route({connectionId:A,model:'claude-opus-5-5'});
+  expect(refreshed).toEqual([A]);
+ });
+
  it('gives a child the model of its tier and retries a failed child with more effort, then a stronger model',async()=>{
   const {service,served}=await make((request,current):Turn=>{
    if(isChild(request))return current.model==='claude-sonnet-5-5'?{text:'done on sonnet'}:{fail:{message:'tool loop broke',code:'internal'}};

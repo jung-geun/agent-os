@@ -1,9 +1,10 @@
+import {AntigravityEffortAliases} from '@agent-os/contracts/antigravity-gemini';
 import {useEffect,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Link} from 'react-router';
 import {z} from 'zod';
 import {NativeConfig,NativeEffort,effectiveEffort,effortsOf,type NativeEffortSetting,NativeDiscordChannelList,NativeDiscordStatus,NativeStatus,type NativeDiscordChannel,type NativeEnvironment} from '@agent-os/contracts/native-agent';
-import {groupProviders,providerOf,representativeConnection} from '@agent-os/contracts/model-catalog';
+import {canonicalCatalogModelId,findCatalogModel,geminiTransportName,groupProviders,selectorProviderOf,selectorModelOptions} from '@agent-os/contracts/model-catalog';
 import {api} from './api.ts';
 import {modelBlockedReason} from './subscription-plans.ts';
 import {ErrorNotice} from './agent-ui.tsx';
@@ -11,7 +12,7 @@ import {DiscordUserPicker} from './discord-user-picker.tsx';
 import {FallbacksField} from './agent-chat-fallbacks.tsx';
 
 export const messageOf=(reason:unknown)=>reason instanceof Error?reason.message:'요청을 처리하지 못했습니다.';
-const Connections=z.object({items:z.array(z.looseObject({id:z.uuid(),label:z.string(),providerId:z.string().optional(),status:z.string(),models:z.array(z.looseObject({id:z.string(),name:z.string().optional(),reasoning:z.boolean().optional(),efforts:z.array(z.string()).optional().catch(undefined),defaultEffort:z.string().optional().catch(undefined)}))}))});
+const Connections=z.object({items:z.array(z.looseObject({id:z.uuid(),label:z.string(),providerId:z.string().optional(),status:z.string(),models:z.array(z.looseObject({id:z.string(),name:z.string().optional(),reasoning:z.boolean().optional(),efforts:z.array(z.string()).optional().catch(undefined),defaultEffort:z.string().optional().catch(undefined),antigravityEffortAliases:AntigravityEffortAliases.optional()}))}))});
 export const kindLabels:Record<NativeEnvironment['kind'],string>={container:'컨테이너',vm:'가상 머신',bare_metal:'베어메탈'};
 const discordStates={off:'꺼짐',connecting:'연결 중',ready:'연결됨',error:'오류'} as const;
 const greetingStates={pending:'대기 중',sent:'보냄',already:'이전에 보냄',failed:'실패'} as const;
@@ -38,7 +39,10 @@ export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boo
  const connections=useQuery({queryKey:['native-agent','connections'],queryFn:async()=>Connections.parse(await api('/api/model-connections')),retry:false,refetchOnWindowFocus:false});
  // Accounts of one provider are one choice: the model is stored with one of them and each run goes to the account whose quota resets soonest.
  const all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
- const groups=groupProviders(ready,{first:providerOf(all,status.config.connectionId)}),group=groups.find(item=>item.key===providerOf(all,config.connectionId));
+ const groups=groupProviders(ready,{geminiFamily:true,first:selectorProviderOf(all,status.config.connectionId)}),group=groups.find(item=>item.key===selectorProviderOf(all,config.connectionId));
+ const pinned=all.find(item=>item.id===config.connectionId),transport=geminiTransportName(pinned?.providerId);
+ const options=group?selectorModelOptions(group,config.connectionId):[];
+ const selected=options.find(option=>option.model.id===canonicalCatalogModelId(pinned?.models??[],config.model)&&option.transport===transport);
  const container=status.environment.kind==='container';
  async function save(event:FormEvent){
   event.preventDefault();setSaving(true);setError('');setSaved(false);
@@ -56,21 +60,22 @@ export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boo
      {groups.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}
     </select></label>
    <label>모델
-    <select value={config.model??''} disabled={!group} onChange={event=>{const model=event.target.value||null;setConfig({...config,model,connectionId:group&&model?representativeConnection(group,model,config.connectionId)??config.connectionId:config.connectionId});}}>
+    <select value={selected?.value??''} disabled={!group} onChange={event=>{const option=options.find(item=>item.value===event.target.value);setConfig({...config,model:option?.model.id??null,connectionId:option?.connectionId??config.connectionId});}}>
      <option value="">모델을 고르세요</option>
-     {group?.models.map(model=>{const blocked=modelBlockedReason(group,model);return <option key={model.id} value={model.id} disabled={Boolean(blocked)&&model.id!==config.model} title={blocked}>{model.name??model.id}{blocked?' — 결제 필요':''}</option>;})}
+     {options.map(({model,value,transport,accounts})=>{const blocked=modelBlockedReason({connections:accounts},{connectionIds:accounts.map(item=>item.id)});return <option key={value} value={value} disabled={Boolean(blocked)&&value!==selected?.value} title={blocked}>{model.name??model.id}{transport?' · '+transport:''}{blocked?' — 결제 필요':''}</option>;})}
     </select></label>
    {(()=>{
     // One setting for every conversation; named here with what the chosen model gets from it.
-    const chosen=group?.models.find(item=>item.id===config.model),levels=effortsOf(chosen),reasons=chosen?.reasoning!==false;
+    const chosen=findCatalogModel(pinned?.models??[],config.model),reasons=chosen?.reasoning!==false,cliDefault=transport==='Antigravity CLI'&&!reasons;
+    const levels=cliDefault?[]:effortsOf(chosen);
     return <label>추론 강도
      <select value={config.effort} onChange={event=>setConfig({...config,effort:event.target.value as NativeEffortSetting})}>
-      <option value="auto">자동 (모델 기본값{chosen?' · '+(reasons?effectiveEffort('auto',chosen):'이 모델은 추론 없음'):''})</option>
-      {NativeEffort.options.map(level=><option key={level} value={level}>{level}{chosen&&reasons&&!levels.includes(level)?' (이 모델은 '+effectiveEffort(level,chosen)+'로 씀)':''}</option>)}
+      <option value="auto">자동 (모델 기본값{chosen?' · '+(cliDefault?'CLI 기본값':reasons?effectiveEffort('auto',chosen):'이 모델은 추론 없음'):''})</option>
+      {NativeEffort.options.map(level=><option key={level} value={level} disabled={transport==='Antigravity CLI'&&!levels.includes(level)&&level!==config.effort}>{level}{chosen&&!levels.includes(level)?' (이 모델 미지원)':''}</option>)}
      </select></label>;
    })()}
    <FallbacksField config={config} groups={groups} onChange={fallbacks=>{const {fallbacks:_old,...rest}=config;setConfig(fallbacks===undefined?rest:{...rest,fallbacks});}}/>
-   {group&&group.connections.length>1&&<p className="muted">{group.label}: 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다 ({group.connections.map(item=>item.label).join(', ')}).</p>}
+   {group&&group.key!=='google'&&group.connections.length>1&&<p className="muted">{group.label}: 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다 ({group.connections.map(item=>item.label).join(', ')}).</p>}
    {!connections.isPending&&!ready.length&&<p className="muted">로그인된 모델 연결이 없습니다. <Link to="/model-connections">AI 프로바이더</Link> 앱에서 구독 로그인(Claude Max·Ultra, Codex Pro)이나 API 키를 연결하세요.</p>}
    <label className="chat-check"><input type="checkbox" checked={container||config.restrictToWorkspace} disabled={container} onChange={event=>setConfig({...config,restrictToWorkspace:event.target.checked})}/> 작업 폴더로 제한{container?' (컨테이너는 항상 제한됩니다)':''}</label>
    <p className="muted">끄거나 제한을 켜면 진행 중인 작업이 바로 취소됩니다.</p>

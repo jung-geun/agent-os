@@ -1,7 +1,8 @@
+import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {NativeTier,type NativeEffort} from '@agent-os/contracts/native-agent';
-import {compareModels,groupProviders,providerKey,type ProviderGroup} from '@agent-os/contracts/model-catalog';
+import {compareModels,findCatalogModel,groupProviders,providerKey,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {accountTier,type AccountOptions,type AccountTier} from './native-account-balancer.ts';
 import {latestGeneration,rankTierModels} from './model-tiers.ts';
 import {autoTierOf} from './model-allowlist.ts';
@@ -68,7 +69,7 @@ export async function readSubagentModels(store:Pick<Store,'get'>|undefined):Prom
 const providerWords:Record<string,readonly string[]>={
  claude:['anthropic'],anthropic:['anthropic'],
  openai:['openai','openai-codex'],gpt:['openai','openai-codex'],chatgpt:['openai-codex','openai'],codex:['openai-codex'],
- gemini:['google','google-gemini-cli','google-vertex'],google:['google','google-gemini-cli','google-vertex'],
+ gemini:[antigravityGemini.providerId,'google','google-gemini-cli','google-vertex'],google:['google','google-gemini-cli','google-vertex'],
  meta:['meta'],muse:['meta'],grok:['xai'],xai:['xai'],
 };
 const tierWords:Record<string,NativeTier>={light:'light',small:'light',standard:'standard',medium:'standard',heavy:'heavy',large:'heavy',frontier:'frontier',top:'frontier'};
@@ -93,6 +94,7 @@ export function groupsNamed(groups:readonly Group[],word:string):Group[]{
  return groups.filter(group=>ids.includes(group.providerId??'')||group.key.toLowerCase()===text||group.name.toLowerCase()===text);
 }
 export interface Candidate extends Choice {name?:string|undefined;provider:string;providerName:string;/** The kind of the connections it was found on. */billing:Billing;/** Set when the provider has no model of the tier asked and this is its model of the nearest tier above. */filled?:NativeTier|undefined}
+const explicitGeminiApi=(name:string)=>/^google\s*[:/]/i.test(name.trim());
 const candidate=(group:Group,model:Group['models'][number],prefer:string|undefined,billing:Billing):Candidate=>({
  connectionId:prefer&&model.connectionIds.includes(prefer)?prefer:model.connectionIds[0]!,model:model.id,...model.name?{name:model.name}:{},provider:group.key,providerName:group.name,billing,
 });
@@ -144,15 +146,15 @@ export function resolveModelName(groups:readonly Group[],wanted:string,own?:Rout
  const slash=text.indexOf('/');
  if(slash>0){
   const named=groupsNamed(groups,text.slice(0,slash)),rest=text.slice(slash+1).toLowerCase();
-  const found=named.flatMap(group=>group.models.filter(model=>model.id.toLowerCase()===rest).map(model=>candidate(group,model,prefer,billing)));
+  const found=named.flatMap(group=>{const model=findCatalogModel(group.models,rest);return model?[candidate(group,model,prefer,billing)]:[];});
   if(found.length)return found;
  }
  const all=groups.flatMap(group=>group.models.map(model=>({group,model})));
- const exact=all.filter(({model})=>model.id.toLowerCase()===lower||model.name?.toLowerCase()===lower);
+ const exact=all.flatMap(({group,model})=>{const saved=findCatalogModel([model],lower);return saved||model.name?.toLowerCase()===lower?[{group,model:saved??model}]:[];});
  if(exact.length)return exact.sort((a,b)=>Number(b.group.key===ownKey)-Number(a.group.key===ownKey)).map(({group,model})=>candidate(group,model,prefer,billing));
  if(own){
   const local=findModel(groups.flatMap(group=>group.connections),own,text);
-  const group=local?groups.find(item=>item.key===ownKey):undefined,model=group?.models.find(item=>item.id===local!.model);
+  const group=local?groups.find(item=>item.key===ownKey):undefined,model=findCatalogModel(group?.models??[],local?.model);
   if(group&&model)return [candidate(group,model,prefer,billing)];
  }
  const loose=all.filter(({model})=>model.id.toLowerCase().includes(lower)||!!model.name?.toLowerCase().includes(lower));
@@ -212,7 +214,11 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
   if(setting.mode==='parent')out=out.filter(item=>item.provider===ownKey);
   return out;
  };
- const subscription=layer('subscription'),api=setting.api==='never'?[]:layer('api');
+ const subscription=layer('subscription');
+ const keepApi=(item:Candidate)=>setting.api==='mix'||item.provider!=='google'||
+  (!!list&&explicitGeminiApi(list[entryOf.get(item)??-1]??''))||
+  (own?.providerId!==antigravityGemini.providerId&&!subscription.some(item=>item.provider===antigravityGemini.providerId));
+ const api=setting.api==='never'?[]:layer('api').filter(keepApi);
  const mixed=[...subscription,...api];
  if(list?.length)mixed.sort((a,b)=>(entryOf.get(a)??0)-(entryOf.get(b)??0));
  return {subscription,api,mixed};
@@ -291,11 +297,16 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
   }
   // The same models, on the subscription connections that offer them first, then on the API keys.
   const on=(billing:Billing)=>found.flatMap(item=>{
-   const group=groups[billing].find(other=>other.key===item.provider),model=group?.models.find(other=>other.id===item.model);
+   const group=groups[billing].find(other=>other.key===item.provider),model=findCatalogModel(group?.models??[],item.model);
    return group&&model?[candidate(group,model,own?.id,billing)]:[];
   });
   let subscriptions=on('subscription'),replaced:string|undefined;
-  const apis=setting.api==='never'?[]:on('api');
+  const acceptsGeminiApi=setting.api==='mix'||explicitGeminiApi(options.model)||
+   (own?.providerId!==antigravityGemini.providerId&&!subscriptions.some(item=>item.provider===antigravityGemini.providerId));
+  const offeredApis=on('api');
+  const apis=setting.api==='never'?[]:offeredApis.filter(item=>item.provider!=='google'||acceptsGeminiApi);
+  if(!acceptsGeminiApi&&!subscriptions.length&&!apis.length&&offeredApis.some(item=>item.provider==='google'))
+   throw new AppError('invalid_input','Gemini API is billed separately; explicitly choose google/<model> or select an Antigravity CLI model.',422);
   // Only an API key lists it (ChatGPT Prolite has no gpt-6.3-astra): the subscription's newest model of the same family goes first.
   if(!subscriptions.length&&setting.api!=='mix'){
    const same=sameFamily(groups.subscription,found,own?.id,'subscription').filter(item=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item)));

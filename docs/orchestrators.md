@@ -547,3 +547,33 @@ O3·O4에서 뺀 것: 예산 상한·자동 일시정지(D5로 하지 않음), �
 - **웹**: 프로젝트 앱 사이드바 "프로젝트 TODO"(프로젝트 선택, 열린 일·막힘·끝난 일·전체, 추가, 완료/취소/다시 열기, 담당 변경: 없음·오케스트레이터·소유자·보드에 나온 작업자 대화, 의견, 기록), 카드마다 열린 TODO 수와 "TODO" 버튼. 채팅 사이드 패널 "태스크"는 프로젝트 대화(또는 그 하위 세션)일 때 "작업 / 세션 TODO / 프로젝트 TODO" 탭.
 - **HTTP**(소유자 웹 전용, agent-route-policy `deny`): `GET|POST /api/projects/:id/todos`, `GET|POST /api/projects/:id/todos/:todo`, `GET /api/projects/session/:sessionId/todos`. **CLI**: `/api/cli/projects*` + `agentos project [list]`, `agentos project todo PROJECT [list|show N|add 제목|done N [결과]|cancel N|reopen N|assign N none|orchestrator|owner|<대화 ID>|comment N 내용]`.
 - 테스트: `project-todos`(실제 실행 두 작업자 A 발의 → B list·claim·done → 오케스트레이터 알림, 동시 claim, 밖 세션 거부, 상한, todoWake, 웹 경로, 마이그레이션), `projects-web`, `agentos-cli-control`.
+
+## Optional Gemini Neon planning draft (manual API only)
+
+The owner can explicitly opt into one planning-only request via
+`POST /api/native-agent/neon-advisory` using the normal owner mutation authorization:
+
+```json
+{"connectionId":"<existing Antigravity connection UUID>","optIn":true,"brief":"Draft a migration plan and verification checklist."}
+```
+
+The existing Antigravity connection must already advertise the exact
+`gemini-pro-orchestrator-neon` ID in its CLI-discovered catalog. The request never
+connects, logs in, refreshes the model catalog, or switches to a paid API, another
+account, or another model. There are no automatic planner calls, settings changes,
+background jobs, or changes to the current orchestration model.
+
+Only the supplied brief (up to 4,000 characters, subject to the existing LLM
+redaction setting) and fixed planning instructions are sent, not a transcript,
+workspace context, or AgentOS tools. Do not include sensitive material. The
+request has a 30-second cancellation budget, no retries, one in-flight request
+per Control process, and a 4,000-character returned draft limit. The existing CLI
+adapter runs in a temporary directory without bypassing CLI permissions; `agy`
+does not enforce the requested model token cap.
+
+A successful response is `{ "model": "gemini-pro-orchestrator-neon", "advice":
+"…", "untrusted": true }`. Render the draft as untrusted text. Review it and
+send only approved instructions in a separate, normal turn to the current
+tool-capable orchestrator. The API does not enqueue work, append the draft to a
+session, execute output, or change any execution permissions. Planner failure does
+not affect normal turns.

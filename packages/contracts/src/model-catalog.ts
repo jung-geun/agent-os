@@ -1,3 +1,5 @@
+import {antigravityGemini,antigravityEffortVariant,type AntigravityEffortAliases} from './antigravity-gemini.ts';
+
 /**
  * How AgentOS orders and groups the models of its central model connections. Pure functions shared by Control (the native
  * agent's model router, `/model`, Discord's model menu) and the web console (the composer's model picker, the settings), so
@@ -22,7 +24,20 @@
  * Provider order: the provider of the default model first, then by name.
  */
 
-export interface CatalogModel {id:string;name?:string|undefined}
+export interface CatalogModel {id:string;name?:string|undefined;antigravityEffortAliases?:AntigravityEffortAliases|undefined}
+
+/** Saved agy aliases retain their identity and use their original effort on Auto, but only while actually advertised. */
+export function findCatalogModel<M extends CatalogModel>(models:readonly M[],id:string|null|undefined):M|undefined{
+ const exact=models.find(model=>model.id===id);
+ if(exact||!id)return exact;
+ const variant=antigravityEffortVariant(id);
+ if(!variant)return undefined;
+ const model=models.find(model=>model.id===variant.id&&model.antigravityEffortAliases?.[variant.effort]===id);
+ return model?{...model,id,defaultEffort:variant.effort}:undefined;
+}
+export function canonicalCatalogModelId(models:readonly CatalogModel[],id:string|null|undefined){
+ return id&&!models.some(model=>model.id===id)&&findCatalogModel(models,id)?antigravityEffortVariant(id)!.id:id;
+}
 export interface CatalogConnection {id:string;label?:string|undefined;providerId?:string|undefined;status:string;models:readonly CatalogModel[]}
 
 /** Version numbers in a model id (claude-opus-5-5 → [5,5], gpt-6.1-sol → [6,1]); dates, build numbers and sizes are left out. */
@@ -82,8 +97,17 @@ export function providerOf(connections:readonly Pick<CatalogConnection,'id'|'pro
  return found?providerKey(found):null;
 }
 
+/** Display only: never use this key to pick a substitute account or route a request. */
+export const selectorProviderKey=(connection:Pick<CatalogConnection,'id'|'providerId'>)=>
+ connection.providerId===antigravityGemini.providerId?'google':providerKey(connection);
+export function selectorProviderOf(connections:readonly Pick<CatalogConnection,'id'|'providerId'>[],connectionId:string|null|undefined){
+ const found=connections.find(item=>item.id===connectionId);
+ return found?selectorProviderKey(found):null;
+}
+export const geminiTransportName=(providerId:string|undefined)=>providerId===antigravityGemini.providerId?'Antigravity CLI':providerId==='google'?'Gemini API':undefined;
+
 export interface ProviderGroup<C extends CatalogConnection> {
- /** `providerKey` of its connections. */
+ /** Provider key (or family key in a selector). */
  key:string;providerId:string|null;
  /** "Claude", "Codex"; a provider AgentOS has no name for shows its id (or the connection's own label when it is alone). */
  name:string;
@@ -97,13 +121,13 @@ export interface ProviderGroup<C extends CatalogConnection> {
  * Configured connections grouped by provider. `first` (a provider key, normally the default model's) goes first; the other
  * providers follow by name.
  */
-export function groupProviders<C extends CatalogConnection>(connections:readonly C[],{first}:{first?:string|null}={}):ProviderGroup<C>[]{
+export function groupProviders<C extends CatalogConnection>(connections:readonly C[],{first,geminiFamily=false}:{first?:string|null;geminiFamily?:boolean}={}):ProviderGroup<C>[]{
  const groups=new Map<string,ProviderGroup<C>>();
  for(const connection of connections){
   if(connection.status!=='configured')continue;
-  const key=providerKey(connection);
+  const key=geminiFamily?selectorProviderKey(connection):providerKey(connection);
   let group=groups.get(key);
-  if(!group){group={key,providerId:connection.providerId||null,name:'',label:'',connections:[],models:[]};groups.set(key,group);}
+  if(!group){group={key,providerId:geminiFamily&&key==='google'?key:connection.providerId||null,name:'',label:'',connections:[],models:[]};groups.set(key,group);}
   group.connections.push(connection);
   for(const model of connection.models){
    const known=group.models.find(item=>item.id===model.id);
@@ -127,4 +151,19 @@ export function groupProviders<C extends CatalogConnection>(connections:readonly
 export function representativeConnection(group:Pick<ProviderGroup<CatalogConnection>,'models'>,modelId:string,current?:string|null):string|null{
  const ids=group.models.find(item=>item.id===modelId)?.connectionIds??[];
  return current&&ids.includes(current)?current:ids[0]??null;
+}
+
+/** One option per model *and transport* in Gemini, one per model in every other family. */
+export function selectorModelOptions<C extends CatalogConnection>(group:ProviderGroup<C>,current?:string|null){
+ return group.models.flatMap(entry=>{
+  const accounts=group.connections.filter(item=>entry.connectionIds.includes(item.id));
+  const scopes=[...new Set(accounts.map(item=>item.providerId??item.id))];
+  return scopes.map(scope=>{
+   const transportAccounts=accounts.filter(item=>(item.providerId??item.id)===scope);
+   const account=transportAccounts.find(item=>item.id===current)??transportAccounts[0]!;
+   const model=account.models.find(item=>item.id===entry.id)! as C['models'][number];
+   const transport=geminiTransportName(account.providerId);
+   return {model,connectionId:account.id,scope,value:transport?scope+'/'+model.id:model.id,transport,accounts:transportAccounts};
+  });
+ });
 }

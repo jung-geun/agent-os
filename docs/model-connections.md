@@ -194,3 +194,11 @@ Claude 구독          구독 · anthropic    정상      연결됨 · 쓸 수 �
 3. Claude·ChatGPT 구독이면 5시간·7일 한도를 함께 읽습니다.
 
 성공·실패는 연결 목록의 마지막 성공/실패에 기록됩니다. 크레딧 부족처럼 설정 문제가 아닌 실패는 연결을 잠시 제외(격리)하지 않습니다.
+
+### API 연결의 사용량과 비용
+
+API 연결 카드와 메뉴바 한도 팝오버는 최근 24시간 동안 **이 AgentOS가 기록한** 요청을 연결 ID별로 집계해 토큰과 추정 비용을 표시합니다. 입력·출력·캐시 읽기·쓰기 내역은 토큰 수의 안내에 나옵니다. 가격을 모르는 요청은 비용에서 제외하며, 추정 비용을 실제 청구액이나 남은 크레딧으로 표시하지 않습니다. 개인·팀·프로젝트 범위에서 다른 앱이 사용한 양은 공급자의 공식 보고에서 확인해야 합니다.
+
+공급자별 외부 보고 범위는 다릅니다. [OpenAI Usage·Costs](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage)는 조직 또는 프로젝트, [Anthropic Usage·Cost](https://platform.claude.com/docs/en/manage-claude/usage-cost-api)는 조직 또는 워크스페이스 범위입니다. 일반 추론 키와는 별도 권한이 필요합니다. [Google Cloud Billing 내보내기](https://cloud.google.com/billing/docs/how-to/export-data-bigquery)는 결제 계정·프로젝트 비용과 적용 크레딧을 보고하지만, Gemini API 키별 사용량이나 남은 선불 잔액과 같지 않습니다. [Ollama Cloud 사용량](https://docs.ollama.com/api/cloud-usage)과 [잔액](https://docs.ollama.com/api/balance)은 계정 또는 팀 기준입니다. 지원하지 않거나 확인하지 못한 잔액은 0으로 표시하지 않습니다.
+
+OpenAI 탭의 **조직·프로젝트 사용량 보고**에서 소유자가 관리자 키의 SecretRef를 등록하고 수동으로 조회할 수 있습니다. 프로젝트 ID를 비우면 조직 전체이며, 선택하면 해당 프로젝트를 조회합니다. 토큰 보고는 Completions 집계에 한정됩니다. 설정·조회 계약과 제한은 [OpenAI 보고 API](openai-provider-billing.md)를 참고하세요. Anthropic 탭에서는 별도 관리자 키 참조로 조직 전체 Messages 토큰과 공급자 보고 비용을 조회할 수 있습니다. 이 연동은 기존 Usage·Cost API를 사용하며 잔여 크레딧은 제공하지 않습니다. Ollama 탭에서는 별도 Cloud API 키 참조로 Cloud 사용량과 기본 제공·구매 크레딧 잔액을 수동 조회합니다. 로컬 Ollama에는 적용하지 않습니다. Gemini 탭에서는 사전 설정한 BigQuery 결제 보고 뷰를 수동 조회해 통화별 비용과 적용 크레딧을 볼 수 있습니다. [소유자 설정 및 조회 범위](gemini-billing-export.md)를 참고하세요.
