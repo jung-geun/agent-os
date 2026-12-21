@@ -37,7 +37,10 @@ export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boo
  useEffect(()=>setConfig(NativeConfig.parse(JSON.parse(stored))),[stored]);
  const connections=useQuery({queryKey:['native-agent','connections'],queryFn:async()=>Connections.parse(await api('/api/model-connections')),retry:false,refetchOnWindowFocus:false});
  // Accounts of one provider are one choice: the model is stored with one of them and each run goes to the account whose quota resets soonest.
- const all=connections.data?.items??[],ready=all.filter(item=>item.status==='configured');
+ const raw=connections.data?.items??[];
+ const all=raw.map(item=>item.providerId==='antigravity-cli'?{...item,providerId:'google'}:item),ready=all.filter(item=>item.status==='configured');
+ const selected=raw.find(item=>item.id===config.connectionId);
+ const isCli=selected?.providerId==='antigravity-cli';
  const groups=groupProviders(ready,{first:providerOf(all,status.config.connectionId)}),group=groups.find(item=>item.key===providerOf(all,config.connectionId));
  const container=status.environment.kind==='container';
  async function save(event:FormEvent){
@@ -55,14 +58,18 @@ export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boo
      <option value="">프로바이더를 고르세요</option>
      {groups.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}
     </select></label>
+   {group?.key==='google'&&<label>Gemini 계정
+    <select value={config.connectionId??''} onChange={event=>{const account=raw.find(item=>item.id===event.target.value);setConfig({...config,connectionId:account?.id??null,model:account?.models.some(model=>model.id===config.model)?config.model:null});}}>
+     {group.connections.map(item=><option key={item.id} value={item.id}>{raw.find(account=>account.id===item.id)?.providerId==='antigravity-cli'?'구독 · Antigravity CLI':'API'} · {item.label}</option>)}
+    </select></label>}
    <label>모델
-    <select value={config.model??''} disabled={!group} onChange={event=>{const model=event.target.value||null;setConfig({...config,model,connectionId:group&&model?representativeConnection(group,model,config.connectionId)??config.connectionId:config.connectionId});}}>
+    <select value={config.model??''} disabled={!group} onChange={event=>{const model=event.target.value||null;setConfig({...config,model,connectionId:group?.key==='google'?config.connectionId:group&&model?representativeConnection(group,model,config.connectionId)??config.connectionId:config.connectionId});}}>
      <option value="">모델을 고르세요</option>
-     {group?.models.map(model=>{const blocked=modelBlockedReason(group,model);return <option key={model.id} value={model.id} disabled={Boolean(blocked)&&model.id!==config.model} title={blocked}>{model.name??model.id}{blocked?' — 결제 필요':''}</option>;})}
+     {(group?.key==='google'?selected?.models.filter(model=>!isCli||model.id===config.model||!/-(?:low|medium|high|xhigh)$/.test(model.id)||!selected.models.some(base=>base.id===model.id.replace(/-(?:low|medium|high|xhigh)$/,''))):group?.models)?.map(model=>{const blocked=group?modelBlockedReason(group,{connectionIds:group.key==='google'?(selected?[selected.id]:[]):('connectionIds' in model&&Array.isArray(model.connectionIds)?model.connectionIds:[])}):undefined;return <option key={model.id} value={model.id} disabled={Boolean(blocked)&&model.id!==config.model} title={blocked}>{model.name??model.id}{blocked?' — 결제 필요':''}</option>;})}
     </select></label>
    {(()=>{
     // One setting for every conversation; named here with what the chosen model gets from it.
-    const chosen=group?.models.find(item=>item.id===config.model),levels=effortsOf(chosen),reasons=chosen?.reasoning!==false;
+    const chosen=(group?.key==='google'?selected?.models:group?.models)?.find(item=>item.id===config.model),levels=effortsOf(chosen),reasons=chosen?.reasoning!==false;
     return <label>추론 강도
      <select value={config.effort} onChange={event=>setConfig({...config,effort:event.target.value as NativeEffortSetting})}>
       <option value="auto">자동 (모델 기본값{chosen?' · '+(reasons?effectiveEffort('auto',chosen):'이 모델은 추론 없음'):''})</option>
@@ -70,7 +77,8 @@ export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boo
      </select></label>;
    })()}
    <FallbacksField config={config} groups={groups} onChange={fallbacks=>{const {fallbacks:_old,...rest}=config;setConfig(fallbacks===undefined?rest:{...rest,fallbacks});}}/>
-   {group&&group.connections.length>1&&<p className="muted">{group.label}: 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다 ({group.connections.map(item=>item.label).join(', ')}).</p>}
+   {isCli&&<p className="muted">Antigravity CLI는 텍스트 응답용입니다. 파일·브라우저·하위 에이전트 등 AgentOS 도구가 필요한 작업은 도구를 지원하는 API 또는 구독 연결을 선택하세요.</p>}
+   {group&&group.key!=='google'&&group.connections.length>1&&<p className="muted">{group.label}: 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다 ({group.connections.map(item=>item.label).join(', ')}).</p>}
    {!connections.isPending&&!ready.length&&<p className="muted">로그인된 모델 연결이 없습니다. <Link to="/model-connections">AI 프로바이더</Link> 앱에서 구독 로그인(Claude Max·Ultra, Codex Pro)이나 API 키를 연결하세요.</p>}
    <label className="chat-check"><input type="checkbox" checked={container||config.restrictToWorkspace} disabled={container} onChange={event=>setConfig({...config,restrictToWorkspace:event.target.checked})}/> 작업 폴더로 제한{container?' (컨테이너는 항상 제한됩니다)':''}</label>
    <p className="muted">끄거나 제한을 켜면 진행 중인 작업이 바로 취소됩니다.</p>

@@ -52,6 +52,16 @@ describe('agy output readers',()=>{
   expect(readAgyOutput('{"event":"result","result":{"status":"SUCCESS","response":"x","usage":{"total_tokens":3}}}\n')).toMatchObject({seen:true,response:'x',totalTokens:3});
   expect(readAgyUsage('{"quota":{"remaining_percent":71,"email":"a@b.c"}}')).toEqual(['quota › remaining_percent: 71']);
  });
+ it('reads real CLI quota buckets, not the command envelope token counts',()=>{
+  const reply={status:'SUCCESS',usage:{total_tokens:99},command:{name:'usage',data:{groups:[{name:'Gemini',buckets:[
+   {name:'Standard',window:'5h',remaining_fraction:0.713,reset_time:'2026-01-01T12:00:00Z',email:'hidden@example.invalid'},
+   {id:'weekly',remaining_fraction:0},{name:'Invalid',remaining_fraction:2},{name:'Missing'},
+  ]}]}}};
+  const lines=['Gemini › Standard (5h): 71.3% 남음 · 초기화 2026-01-01T12:00:00.000Z','Gemini › weekly: 0% 남음'];
+  expect(readAgyUsage(JSON.stringify(reply))).toEqual(lines);
+  expect(readAgyUsage(JSON.stringify({event:'result',result:reply}))).toEqual(lines);
+  expect(readAgyUsage(JSON.stringify({...reply,command:{data:{groups:[]}}}))).toEqual([]);
+ });
  it('builds one prompt: system, newest turns, a flag-looking question kept safe',()=>{
   expect(buildAgyPrompt({messages:[{role:'user',content:'-rf'}]})).toBe('질문: -rf');
   const long=buildAgyPrompt({systemPrompt:'S',messages:[{role:'user',content:'a'.repeat(500)},{role:'user',content:'마지막'}]},{maxPromptChars:400,maxSystemChars:100});
@@ -90,12 +100,27 @@ describe('Gemini (Antigravity CLI) connection',()=>{
    expect(service.health.get(mine.id)).toBeUndefined();
   }finally{delete process.env.GEMINI_API_KEY;}
  });
+ it('uses advertised Gemini effort aliases and preserves pinned legacy aliases',async()=>{
+  await service.connectAntigravity({});
+  const connection=(await service.antigravity.connection())!;
+  // Existing selected raw CLI IDs must stay usable.
+  const p=join(dir,'agy');const original=await readFile(p,'utf8');
+  await writeFile(p,original.replace("'gemini-3.5-flash' 'gemini-3.5-pro'","'gemini-4-carbon-low' 'gemini-4-carbon-high' 'gemini-pro-orchestrator'"));
+  await service.discover(connection.id,authority());
+  expect((await service.models(connection.id)).items.find(model=>model.id==='gemini-4-carbon')).toMatchObject({reasoning:true,efforts:['low','high'],defaultEffort:'low'});
+  const input={context:{messages:[{role:'user',content:'ok',timestamp:1}],tools:[]},options:{reasoning:'xhigh'}} as never;
+  await drain(service.streamApproved(connection.id,'gemini-4-carbon',input,authority()));
+  expect((await readFile(join(dir,'args.txt'),'utf8')).trim().split('\n').at(-1)).toBe('gemini-4-carbon-high');
+  await drain(service.streamApproved(connection.id,'gemini-4-carbon-low',input,authority()));
+  expect((await readFile(join(dir,'args.txt'),'utf8')).trim().split('\n').at(-1)).toBe('gemini-4-carbon-low');
+ });
  it('says what a quota failure was and sets the connection aside; check and usage and disconnect work by id',async()=>{
   await service.connectAntigravity({});
   const id=(await service.antigravity.connection())!.id;
   const check=await service.check(id,authority());
   expect(check).toMatchObject({ok:true,stage:'done',models:3});
   expect(await service.usage(id,authority())).toMatchObject({antigravityUsage:{available:true,lines:['plan: Pro','quota › remaining_percent: 71']}});
+  expect((await service.connections()).items.find(item=>item.id===id)).toMatchObject({antigravityUsage:{available:true,lines:['plan: Pro','quota › remaining_percent: 71']}});
   await writeFile(join(dir,'mode'),'quota');
   const failed=await service.check(id,authority());
   expect(failed).toMatchObject({ok:false,stage:'inference',code:'provider_rate_limited'});

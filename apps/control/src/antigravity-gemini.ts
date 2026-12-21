@@ -140,6 +140,29 @@ export function readAgyUsage(stdout:string):string[]{
  let parsed:unknown;
  try{parsed=JSON.parse(stdout);}catch{parsed=jsonLines(stdout).at(-1);}
  const lines:string[]=[];
+ // The CLI wraps quota in command.data; the envelope's usage is request token counts, not account quota.
+ const root=record(parsed),body=record(root.result),command=record(root.command??body.command);
+ if(root.command!==undefined||body.command!==undefined){
+  const groups=record(command.data).groups;
+  if(!Array.isArray(groups))return [];
+  // Only read the documented bucket fields. Do not display account metadata or free-form errors/descriptions.
+  const label=(value:unknown)=>{const text=str(value).trim();return /^[\p{L}\p{N} ._+()/-]{1,64}$/u.test(text)?text:'';};
+  for(const group of groups){
+   const entry=record(group);
+   if(!Array.isArray(entry.buckets))continue;
+   for(const item of entry.buckets){
+    const bucket=record(item),fraction=bucket.remaining_fraction;
+    if(typeof fraction!=='number'||!Number.isFinite(fraction)||fraction<0||fraction>1)continue;
+    const window=label(bucket.window),name=label(bucket.name)||label(bucket.id)||'한도';
+    const reset=str(bucket.reset_time);
+    const at=/^\d{4}-\d{2}-\d{2}T/.test(reset)&&Number.isFinite(Date.parse(reset))?new Date(reset).toISOString():'';
+    const title=[label(entry.name),name].filter(Boolean).join(' › ');
+    lines.push(excerpt(title,80)+(window?' ('+excerpt(window,24)+')':'')+': '+Math.round(fraction*1000)/10+'% 남음'+(at?' · 초기화 '+at:''));
+    if(lines.length===12)return lines;
+   }
+  }
+  return lines;
+ }
  const walk=(value:unknown,path:string,depth:number)=>{
   if(lines.length>=10||depth>5)return;
   if(Array.isArray(value)){value.slice(0,8).forEach((item,index)=>{const row=record(item),name=str(row.name)||str(row.model)||str(row.id)||str(row.label)||String(index+1);walk(item,path?path+' › '+name:name,depth+1);});return;}

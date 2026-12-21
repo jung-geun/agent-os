@@ -22,7 +22,8 @@ export type ModelSpec=NonNullable<AgentProfile['modelSpec']>;
 export interface ConnectionIssue {code:string;message:string;modelId?:string}
 /** Set while a recent request found the connection (or `models` on it) broken: runs use other accounts or models until `until`. */
 export interface ConnectionHealth {state:'quarantined';code:string;reason:string;since:string;until:string;models?:string[]}
-export interface ModelConnection {id:string;providerId:string;label:string;methodId:string;status:'configured'|'disconnected';verification:'unverified'|'discovered'|'inference_succeeded';createdAt:string;verifiedAt?:string;plan?:ConnectionPlan;account?:ConnectionAccount;/** The SecretRef kind the stored key points to (env/file/keychain/op); absent for a literal key. */secretRef?:string;models:ModelSpec[];health?:ConnectionHealth;issues?:ConnectionIssue[];/** The last request that worked and the last that failed (any failure, quota and billing too); in memory since Control started. */activity?:{lastOkAt?:string;lastFailure?:{at:string;code:string;reason:string}};/** The last quota reading failed for a passing reason; the reading shown is the last good one and is read again later. */quotaDelay?:{at:string;reason:string}}
+import type {AntigravityUsage} from '@agent-os/contracts/antigravity-gemini';
+export interface ModelConnection {antigravityUsage?:AntigravityUsage;id:string;providerId:string;label:string;methodId:string;status:'configured'|'disconnected';verification:'unverified'|'discovered'|'inference_succeeded';createdAt:string;verifiedAt?:string;plan?:ConnectionPlan;account?:ConnectionAccount;/** The SecretRef kind the stored key points to (env/file/keychain/op); absent for a literal key. */secretRef?:string;models:ModelSpec[];health?:ConnectionHealth;issues?:ConnectionIssue[];/** The last request that worked and the last that failed (any failure, quota and billing too); in memory since Control started. */activity?:{lastOkAt?:string;lastFailure?:{at:string;code:string;reason:string}};/** The last quota reading failed for a passing reason; the reading shown is the last good one and is read again later. */quotaDelay?:{at:string;reason:string}}
 const clockKst=(iso:string)=>new Date(iso).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'});
 /** What is wrong with a connection, line by line, for its card: the quarantine and every isolated issue (at most 6). */
 export function connectionProblems(connection:Pick<ModelConnection,'health'|'issues'>):string[]{
@@ -91,6 +92,13 @@ function QuotaBar({name,window,now}:{name:string;window:QuotaWindow;now:number})
  </div>;
 }
 function ConnectionQuota({connection,kind,busy,onCheck}:{connection:ModelConnection;kind:string;busy:boolean;onCheck:()=>void}){
+ if(connection.providerId==='antigravity-cli'){
+  const usage=connection.antigravityUsage;
+  return <div className="provider-quota">
+   {usage?.available?<ul>{usage.lines.map((line,index)=><li key={index}>{line}</li>)}</ul>:<p className="muted provider-quota-note">{usage?.reason??'아직 한도를 조회하지 않았습니다.'}</p>}
+   <div className="provider-quota-foot"><button type="button" className="secondary" disabled={busy||connection.status!=='configured'} onClick={onCheck}>{usage?'새로고침':'사용량 확인'}</button></div>
+  </div>;
+ }
  if(kind==='api'){const billing=providerGuide(connection.providerId)?.apiKey?.billingUrl;return <p className="muted provider-quota-note">사용한 만큼 과금됩니다(구독과 별개). 잔액과 한도는 프로바이더 콘솔에서 확인하세요.{billing&&<> <SecureLink url={billing} label="결제·크레딧 페이지"/></>}</p>;}
  if(kind==='local')return <p className="muted provider-quota-note">로컬 서버라 공급자 한도가 없습니다.</p>;
  // Claude and ChatGPT sign-ins report quota windows; other subscriptions have no quota endpoint AgentOS can read.
