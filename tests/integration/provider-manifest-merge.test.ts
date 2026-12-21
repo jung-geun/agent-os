@@ -57,12 +57,13 @@ describe('first-party manifest models merged into plugin catalogs',()=>{
   const merged=mergeManifestModels({providerId:'anthropic',models:pluginClaude,catalog,transport:{api:'anthropic-messages',baseUrl:ANTHROPIC}}) as Row[];
   for(const id of ['claude-fable-5-2','claude-mythos-5-2','claude-mythos-5-1','claude-opus-4-7','claude-opus-4-6','claude-sonnet-4-6','claude-opus-4-5'])expect(ids(merged)).toContain(id);
   expect(new Set(ids(merged)).size).toBe(merged.length);
+  for(const [id,input,output] of [['claude-opus-5-6',4,20],['claude-sonnet-5-6',2,10]] as const)expect(merged.find(m=>m.id===id)).toMatchObject({api:'anthropic-messages',baseUrl:ANTHROPIC,contextWindow:1000000,maxTokens:128000,cost:{input,output}});
   const fable=merged.find(m=>m.id==='claude-fable-5-2')!;
   expect(fable).toMatchObject({name:'Claude Fable 5.2',provider:'anthropic',api:'anthropic-messages',baseUrl:ANTHROPIC,reasoning:true,contextWindow:1000000,cost:{input:8,output:40}});
   expect(supportedEfforts(fable)).toContain('xhigh');
   expect(merged.find(m=>m.id==='claude-opus-4-8')).toMatchObject({status:'deprecated',replacedBy:'claude-opus-5'});
   expect(merged.find(m=>m.id==='claude-opus-4-5')).toMatchObject({status:'deprecated',replacedBy:'claude-opus-5-5'});
-  expect(sortModels(merged).slice(0,4).map(m=>m.name)).toEqual(['Claude Opus 5.5','Claude Sonnet 5.5','Claude Haiku 5.5','Claude Mythos 5.2']);
+  expect(sortModels(merged).slice(0,4).map(m=>m.name)).toEqual(['Claude Opus 5.6','Claude Sonnet 5.6','Claude Opus 5.5','Claude Sonnet 5.5']);
  });
  it('keeps a ChatGPT-account route: inherits Codex transport, keeps route capacity, drops models retired from that route',async()=>{
   const catalog=await manifestCatalogFor('openai');
@@ -247,6 +248,14 @@ describe('first-party manifest models merged into plugin catalogs',()=>{
   expect(call!.headers.authorization).toBe('Bearer sk-ant-oat01-fixture-not-a-real-token');
   expect(call!.headers['user-agent']).toBe('claude-cli/2.1.330');
   expect(String(call!.headers['anthropic-beta'])).toContain('oauth-2025-04-20');
+  for(const model of ['claude-opus-5-6','claude-sonnet-5-6']){
+   const events:string[]=[];
+   for await(const event of runtime.stream(id,model,{messages:[{role:'user',content:'Fixture prompt',timestamp:Date.now()}]},{maxTokens:16,reasoning:'low'},{signal:new AbortController().signal,assertCurrent:async()=>{}}))events.push(event.type);
+   expect(events.at(-1),model).toBe('done');
+   const request=seen.find(item=>item.url.startsWith('/v1/messages')&&JSON.parse(item.body).model===model);
+   expect(request,model).toBeDefined();
+  }
+
   const stored=JSON.parse(await readFile(join(root,id,'connection.json'),'utf8'));expect(stored.verification).toBe('inference_succeeded');
  },60000);
  it('reports Claude models whose documented Claude Code minimum is above the version that would be sent',()=>{

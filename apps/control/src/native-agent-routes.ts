@@ -12,6 +12,7 @@ import {NativeDashboardService} from './native-dashboard.ts';
 import {NativeStatusbarService} from './native-statusbar.ts';
 import {requestHeaders} from './settings.ts';
 import {parseTrustedSites,safety,trustedSiteLimits} from './safety-runtime.ts';
+import {createNeonAdvisory} from './neon-advisory.ts';
 
 const Id=z.object({id:z.uuid()});
 const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
@@ -26,6 +27,18 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   if(principal.delegated||currentAgentAuthority())throw denied();
  };
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/native-agent'))reply.header('cache-control','no-store');return payload;});
+ // A private, manual planning phase. Never accepts a session ID or hands its reply to a run.
+ let neon:ReturnType<typeof createNeonAdvisory>|undefined;
+ app.post('/api/native-agent/neon-advisory',{bodyLimit:32*1024},async(request,reply)=>{
+  const assertCurrent=()=>owner(request,true);
+  await assertCurrent();
+  neon??=createNeonAdvisory(agent.options);
+  const controller=new AbortController();
+  const disconnected=()=>{if(!reply.raw.writableEnded)controller.abort();};
+  reply.raw.once('close',disconnected);
+  try{return await neon(request.body,{signal:controller.signal,assertCurrent});}
+  finally{reply.raw.off('close',disconnected);}
+ });
  app.get('/api/native-agent',async request=>{await owner(request);const {sessionId}=z.object({sessionId:z.uuid().optional()}).parse(request.query??{});return agent.status(sessionId);});
  app.put('/api/native-agent/sessions/:id/model',async request=>{await owner(request,true);return agent.setSessionModel(Id.parse(request.params).id,request.body);});
  // Takes back a model chosen while the conversation works that still waits for the run's next turn (native-model-switch.ts).

@@ -7,7 +7,7 @@
  * (Providers → Add Provider → 선택 → 인증 정보 → Test Connection 흐름, 온보딩 마법사의 단계 표시, Qoder 전송 방식별 기능 표,
  * `tos: avoid` 위험 표시). 용어·구성·흐름만 참고했고 코드는 가져오지 않았습니다.
  */
-import {useEffect,useMemo,useState,type ComponentType,type FormEvent} from 'react';
+import {useEffect,useId,useMemo,useState,type ComponentType,type FormEvent} from 'react';
 import {useQueryClient} from '@tanstack/react-query';
 import {api} from './api.ts';
 import {ErrorNotice} from './agent-ui.tsx';
@@ -74,13 +74,13 @@ function ProviderPicker({providers,value,disabled,kind,onChange}:{providers:Prov
  </div>;
 }
 
-function KindTabs({options,value,disabled,onChange}:{options:readonly ProviderAccountOption[];value:AccountKindId|undefined;disabled:boolean;onChange:(kind:AccountKindId)=>void}){
+function KindTabs({id,options,value,disabled,onChange}:{id:string;options:readonly ProviderAccountOption[];value:AccountKindId|undefined;disabled:boolean;onChange:(kind:AccountKindId)=>void}){
  const off=options.filter(item=>item.state==='tos_blocked'||item.state==='unsupported');
  return <>
   <div className="model-tabs provider-kind-tabs" role="tablist" aria-label="계정 종류">{options.map(item=>{
    const usable=item.state==='available'||item.state==='placeholder';
    const mark=item.tos==='avoid'?'약관 위험':item.state==='placeholder'?'준비 중':item.state==='unsupported'?'지원 안 함':'';
-   return <button key={item.kind} type="button" role="tab" id={'provider-kind-'+item.kind} aria-selected={item.kind===value} aria-controls="provider-kind-panel" data-state={item.state} disabled={disabled||!usable} title={item.reason} onClick={()=>onChange(item.kind)}>
+   return <button key={item.kind} type="button" role="tab" id={id+'-'+item.kind} aria-selected={item.kind===value} aria-controls={value===item.kind?id:undefined} data-state={item.state} disabled={disabled||!usable} title={item.reason} onClick={()=>onChange(item.kind)}>
     {accountKind(item.kind).label}{mark&&<span className="provider-kind-mark" data-mark={item.tos==='avoid'?'tos':item.state}>{mark}</span>}
    </button>;
   })}</div>
@@ -209,7 +209,7 @@ function Steps({current,done}:{current:number;done:boolean}){
 export interface AddRequest {providerId?:string;kind?:AccountKindId;nonce:number}
 
 export function AddProviderFlow({providers,disabled,initialProviderId,initialKind,request,onNotice}:{providers:Provider[]|undefined;disabled:boolean;initialProviderId?:string;initialKind?:AccountKindId;request?:AddRequest|undefined;onNotice:(text:string)=>void}){
- const cache=useQueryClient();
+ const cache=useQueryClient(),kindPanelId=useId();
  const [mode,setMode]=useState<ConnectionKindId>(),[providerId,setProviderId]=useState(''),[kind,setKind]=useState<AccountKindId>(),[phase,setPhase]=useState<Phase>('form'),[flowId,setFlowId]=useState(''),[secret,setSecret]=useState<string>(),[flowFailed,setFlowFailed]=useState(false);
  const [created,setCreated]=useState<{id:string;label:string}>(),[working,setWorking]=useState(false),[error,setError]=useState(''),[round,setRound]=useState(0);
  const provider=providers?.find(item=>item.id===providerId);
@@ -225,7 +225,7 @@ export function AddProviderFlow({providers,disabled,initialProviderId,initialKin
  }
  // Opened with ?provider=…&mode=api (a link from elsewhere): start on that provider and kind.
  useEffect(()=>{if(initialProviderId&&!providerId&&providers?.some(item=>item.id===initialProviderId)){if(initialKind)setMode(accountKindToKind(initialKind));choose(initialProviderId,initialKind);}},[providers,initialProviderId]);
- useEffect(()=>{if(!request||!providers)return;restart(false);if(request.kind)setMode(accountKindToKind(request.kind));if(request.providerId&&providers.some(item=>item.id===request.providerId))choose(request.providerId,request.kind);},[request?.nonce,providers]);
+ useEffect(()=>{if(!request||!providers)return;restart(false);if(request.kind)setMode(accountKindToKind(request.kind));if(request.providerId&&providers.some(item=>item.id===request.providerId))choose(request.providerId,request.kind);},[request?.nonce,Boolean(providers)]);
  function restart(keepProvider:boolean){setPhase('form');setFlowId('');setSecret(undefined);setFlowFailed(false);setCreated(undefined);setError('');setRound(value=>value+1);if(!keepProvider){setProviderId('');setKind(undefined);}}
  function pickMode(next:Exclude<ConnectionKindId,'other'>){
   setMode(next);
@@ -264,8 +264,8 @@ export function AddProviderFlow({providers,disabled,initialProviderId,initialKin
   </>}
   {locked&&provider&&<p className="connect-locked muted">{providerTitle(provider)} · {info?.label}</p>}
   {provider&&!locked&&<section className="connect-step" aria-label="③ 안내·로그인"><h4>③ {providerTitle(provider)} 연결하기</h4>
-   <KindTabs options={options} value={kind} disabled={busy||locked} onChange={setKind}/>
-   {option&&info&&<section className="provider-kind-panel" id="provider-kind-panel" role="tabpanel" aria-labelledby={'provider-kind-'+option.kind}>
+   <KindTabs id={kindPanelId} options={options} value={kind} disabled={busy||locked} onChange={setKind}/>
+   {option&&info&&<section className="provider-kind-panel" id={kindPanelId} role="tabpanel" aria-labelledby={kindPanelId+'-'+option.kind}>
     <ProviderGuidePanel providerId={provider.id} kind={option.kind}/>
     {phase==='form'&&<div key={round+option.kind}>
      {option.kind==='subscription'&&<SubscriptionLogin provider={provider} option={option} busy={busy} onStart={request=>void start(request)} onClaude={connected}/>}

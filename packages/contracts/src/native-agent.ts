@@ -464,7 +464,7 @@ export const NativeUsageAccount=z.object({connectionId:z.string().max(100),label
  /** Account balancing (native-account-balancer.ts): the account's weight now, its share of new runs in %, and the owner's manual weight. */
  weight:z.number().min(0).optional(),share:z.number().min(0).max(100).optional(),manualWeight:z.number().min(0).max(10).optional(),
  /** Subscription (used first) or pay-per-use tier, and one line on why it weighs what it weighs (native-account-balancer.ts). */
- tier:z.enum(['subscription','api']).optional(),why:z.string().max(200).optional(),
+ tier:z.enum(['subscription','api']).optional(),connectionKind:z.enum(['api','local','subscription','other']).optional(),why:z.string().max(200).optional(),
  /** Set while a recent request found the connection (or a model on it) broken and it is set aside (apps/control/src/provider-health.ts): why and until when. */
  issue:z.string().max(400).optional()}).strict();
 export type NativeUsageAccount=z.infer<typeof NativeUsageAccount>;
