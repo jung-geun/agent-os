@@ -1,3 +1,4 @@
+import {findCatalogModel} from '@agent-os/contracts/model-catalog';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {exhaustedAt,family,needsPayment,rankAccounts,type Choice,type RouterConnection,type RouterWindow} from './native-model-router.ts';
@@ -206,7 +207,7 @@ export interface WeighOptions {
 export function candidatesOf(connections:readonly RouterConnection[],requested:Choice):RouterConnection[]{
  const own=connections.find(item=>item.id===requested.connectionId);
  if(!own)return [];
- return family(connections,own).filter(item=>item.models.some(model=>model.id===requested.model));
+ return family(connections,own).filter(item=>findCatalogModel(item.models,requested.model));
 }
 /** Each candidate's weight and share (see the formula at the top). */
 export function accountWeights(candidates:readonly RouterConnection[],{now=Date.now(),cooling=new Map(),inflight=new Map(),manual={},health=new Map(),model,options={}}:WeighOptions={}):AccountWeight[]{

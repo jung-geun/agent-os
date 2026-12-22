@@ -10,7 +10,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
  * second account of the same provider. A local server connects through the explicit no-auth endpoint; the CLI tab is a placeholder.
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 const KEY='AIza-browser-test-key-123456';
 const model=(id:string,provider:string)=>({id,name:id,api:'openai-completions',provider,contextWindow:128000,maxTokens:8192,reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},efforts:[]});
 const catalog={version:'test',items:[
@@ -46,11 +46,29 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
   const log:{path:string;body:unknown}[]=[];
   const connections:Record<string,unknown>[]=[];
   const flows=new Map<string,{state:string;providerId:string;name:string;methodId:string;connectionId:string}>();
-  let count=0;
+  let count=0,billingConfigured=false;
+  let geminiScope:{view:string;location:string}|null=null;
   await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
    const request=route.request(),path=new URL(request.url()).pathname,body=request.postData()?JSON.parse(request.postData()!):undefined;
    const json=(value:unknown,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
    if(request.method()==='POST')log.push({path,body});
+   if(path.startsWith('/api/provider-billing/gemini/')){
+    log.push({path,body});
+    if(path.endsWith('/settings')){
+     if(request.method()==='PUT')geminiScope=body.config?{view:body.config.view,location:body.config.location}:null;
+     return json({config:geminiScope,maximumBytesBilled:100_000_000});
+    }
+    return json({startDate:'2026-12-01',endDate:'2026-12-08',rows:[{currency:'USD',grossCost:3,appliedCredits:-1,netCost:2}]});
+   }
+   if(path.startsWith('/api/provider-billing/openai/')){
+    log.push({path,body});
+    if(path.endsWith('/settings')){
+     if(request.method()==='PUT')billingConfigured=Boolean(body.adminKeyRef);
+     return json({configured:billingConfigured,secretRefKind:billingConfigured?'keychain':null});
+    }
+    const projectId=new URL(request.url()).searchParams.get('projectId');
+    return json({scope:{kind:projectId?'project':'organization',projectId},buckets:[{results:path.endsWith('/usage')?[{inputTokens:100,outputTokens:25,modelRequests:2}]:[{amount:{value:0.12,currency:'usd'}}]}]});
+   }
    if(path==='/api/owner/session')return json({csrfToken:'t'});
    if(path==='/api/model-providers')return json(catalog);
    if(path==='/api/model-connections'&&request.method()==='GET')return json({items:connections});
@@ -87,8 +105,52 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
  }
  const overflow=(page:Page)=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
  // The key field (its label 'API 키' is also the name of the tab panel around it).
- const keyField=(page:Page)=>page.locator('#provider-kind-panel input[type=password]');
+ const keyField=(page:Page)=>page.locator('.provider-kind-panel:visible input[type=password]');
  const tab=(page:Page,name:RegExp)=>page.getByRole('tablist',{name:'계정 종류'}).getByRole('tab',{name});
+
+ it('runs Gemini billing manually and distinguishes applied from remaining credits',async()=>{
+  const {page,log}=await open(1000);
+  const settings='/api/provider-billing/gemini/settings',report='/api/provider-billing/gemini/report';
+  try{
+   await page.getByRole('tab',{name:/Gemini.*등록된 계정/}).click();
+   expect(log.some(entry=>entry.path===settings)).toBe(false);
+   await page.getByText('Gemini BigQuery 비용 보고',{exact:true}).click();
+   await page.getByLabel('BigQuery 보고 뷰').fill('example-project.billing.gemini_report');
+   await page.getByLabel('BigQuery 위치').fill('US');
+   await page.getByLabel('Google OAuth 토큰 참조').fill('not-a-reference');
+   expect(await page.getByRole('button',{name:'보고 연결 저장'}).isDisabled()).toBe(true);
+   await page.getByLabel('Google OAuth 토큰 참조').fill('keychain:fixture/gemini');
+   await page.getByRole('button',{name:'보고 연결 저장'}).click();
+   await page.getByText(/쿼리당 최대 청구 바이트/).waitFor();
+   expect(log.some(entry=>entry.path===report)).toBe(false);
+   await page.getByRole('button',{name:'BigQuery 비용 보고서 조회'}).click();
+   await page.getByText(/총비용 3 USD · 적용 크레딧 -1 USD · 크레딧 반영 비용 2 USD/).waitFor();
+   expect(await page.getByText(/잔여 선불 크레딧과 API 키별 토큰/).isVisible()).toBe(true);
+   expect(log).toContainEqual({path:report,body:{days:7}});
+   expect(log).toContainEqual({path:settings,body:{config:{view:'example-project.billing.gemini_report',location:'US',accessTokenRef:'keychain:fixture/gemini'}}});
+  }finally{await page.close();}
+ },60_000);
+
+ it('queries OpenAI reports only on request, using a reference and showing report scope',async()=>{
+  const {page,log}=await open(1000);
+  try{
+   await page.getByRole('tab',{name:/OpenAI.*등록된 계정/}).click();
+   expect(log.filter(x=>x.path.includes('/provider-billing/'))).toHaveLength(0);
+   await page.getByText('OpenAI 조직·프로젝트 사용량 보고',{exact:true}).click();
+   await page.getByLabel('관리자 키 참조').fill('not-a-reference');
+   expect(await page.getByRole('button',{name:'참조 저장'}).isDisabled()).toBe(true);
+   await page.getByLabel('관리자 키 참조').fill('keychain:fixture/owner');
+   await page.getByRole('button',{name:'참조 저장'}).click();
+   await page.getByLabel('보고 범위: 프로젝트 ID (비우면 조직 전체)').fill('proj_example');
+   expect(log.filter(x=>x.path.endsWith('/usage')||x.path.endsWith('/costs'))).toHaveLength(0);
+   await page.getByRole('button',{name:'공급자 보고서 조회'}).click();
+   await page.getByText('프로젝트 proj_example · 최근 7일',{exact:true}).waitFor();
+   expect(await page.getByText(/공급자 보고 비용:/).innerText()).toContain('0.12');
+   expect(await page.getByText(/잔여 크레딧:/).innerText()).toContain('제공하지 않음');
+   expect(log.find(x=>(x.body as {adminKeyRef?:string}|undefined)?.adminKeyRef==='keychain:fixture/owner')).toBeDefined();
+   expect(await page.getByLabel('관리자 키 참조').inputValue()).toBe('');
+  }finally{await page.close();}
+ },60_000);
 
  it('connects a Gemini API key through select → kind → key → test → save, and adds a second account of the same provider',async()=>{
   const {page,log}=await open(1000);
@@ -170,7 +232,7 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
   const tested:unknown[]=[];
   await page.route(url=>url.pathname==='/api/secrets/resolve-test',route=>{tested.push(JSON.parse(route.request().postData()!));return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,kind:'keychain'})});});
   await page.getByRole('button',{name:'Gemini (Google)'}).click();
-  const panel=page.locator('#provider-kind-panel');
+  const panel=page.locator('.provider-kind-panel:visible');
   await panel.getByRole('radio',{name:/^참조/}).check();
   await panel.getByRole('combobox',{name:'API 키 참조 종류'}).selectOption('keychain');
   await panel.getByRole('textbox',{name:'API 키 참조'}).fill('agentos-gemini/me');

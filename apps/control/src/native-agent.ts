@@ -35,14 +35,14 @@ import {attachmentNote,NativeAttachmentStore} from './native-attachments.ts';
 import {isDocumentAttachment} from './native-documents.ts';
 import type {NativeVoice} from './native-voice.ts';
 import type {DevHostsHook} from './dev-hosts-tool.ts';
-import {groupProviders,providerKey,providerOf,representativeConnection} from '@agent-os/contracts/model-catalog';
-import {legacyTier,nextTier,pickLegacyTierModel,pickTierModel,quotaFailure,raisedEffort,rankAccounts,tierEffort,tierOf,tierOrder,type RouterConnection} from './native-model-router.ts';
+import {canonicalCatalogModelId,findCatalogModel,geminiTransportName,groupProviders,providerKey,providerOf,selectorModelOptions,selectorProviderOf} from '@agent-os/contracts/model-catalog';
+import {exhaustedAt,legacyTier,nextTier,pickLegacyTierModel,pickTierModel,quotaFailure,raisedEffort,rankAccounts,tierEffort,tierOf,tierOrder,type RouterConnection} from './native-model-router.ts';
 import {EscalationMemory,shortModel,attemptsOf,failureHint,ladderLine,raiseEffort,readModelEscalation,reportsFailure,rungEffort,rungLabel,rungText,stageOf,startTier,taskKind,type EscalationState} from './native-model-escalation.ts';
 
 import {classifyFailure,NativeFailover,queuedOf,type FailoverHost,type FailoverOptions} from './native-failover.ts';
 import {appliedLine,choiceKey,pendingReply,switchName,switchedView} from './native-model-switch.ts';
 import {AccountBalancer,allBlockedNotice} from './native-account-balancer.ts';
-import {choiceScope,modelChoices,modelProviders,resetPassNotes,usageOverview,usagesText,type OverviewConnection} from './native-model-overview.ts';
+import {modelChoices,modelProviders,resetPassNotes,usageOverview,usagesText,type OverviewConnection} from './native-model-overview.ts';
 import {subTitleLength,taskTitle,tidyTitle} from './native-title.ts';
 import {modelUsage,NativeUsageStats,providerErrorDetail,providerName,streamTimer,timed} from './native-stats.ts';
 import {hostProviderMessage,imageBudgetView,providerMessageOf,providerSafeView,refusedRequest,repairForProvider,withProviderMessage,withoutProviderMessage,type RepairStats} from './native-request-repair.ts';
@@ -185,6 +185,7 @@ export interface NativeModels {
  usage?(connectionId:string,authority:{signal?:AbortSignal;assertCurrent:()=>Promise<void>}):Promise<unknown>;
  models(connectionId:string):Promise<{items:z.infer<typeof ModelSpec>[]}>;
  streamApproved(connectionId:string,modelId:string,request:ModelStreamRequest,authority:{signal:AbortSignal;assertCurrent:()=>Promise<void>},outputLimit?:number):AsyncIterable<ModelStreamEvent>;
+ streamNeonAdvisory?(connectionId:string,request:ModelStreamRequest,authority:{signal:AbortSignal;assertCurrent:()=>Promise<void>}):AsyncIterable<ModelStreamEvent>;
 }
 export interface NativeAgentOptions {
  home:string;
@@ -857,7 +858,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(session.parentSessionId!==null)throw new AppError('subsession_read_only','하위 세션은 상위 세션의 모델을 씁니다.',409);
   if(!this.accepting||this.closed)throw new AppError('native_agent_blocked','정비 중이라 지금은 바꿀 수 없습니다.',409);
   const {connectionId,model}=value.data;
-  if(connectionId&&model&&!(await this.options.models.models(connectionId)).items.some(item=>item.id===model))throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
+  if(connectionId&&model&&!findCatalogModel((await this.options.models.models(connectionId)).items,model))throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
   await this.sessionRows.setModel(connectionId,model,session.id);
   await this.options.audit('native_agent.session_model',{sessionId:session.id,connectionId,model});
   const pending=await this.notePending(session.id).catch(error=>{this.options.onError?.(error);return null;});
@@ -874,7 +875,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(!run?.chosen)return null;
   const own=await this.ownBinding(sessionId),target=own??this.defaultBinding(),current=run.binding??run.requested;
   const list=(await this.options.models.connections()).items;
-  const name=(binding:Binding)=>switchName(list.find(item=>item.id===binding.connectionId)?.models.find(item=>item.id===binding.model)?.name,binding.model);
+  const name=(binding:Binding)=>switchName(findCatalogModel(list.find(item=>item.id===binding.connectionId)?.models??[],binding.model)?.name,binding.model);
   const runName=current?name(current):null;
   const same=!target||!!current&&target.model===current.model&&providerOf(list,target.connectionId)===providerOf(list,current.connectionId);
   if(choiceKey(own)===run.chosen.key||same){
@@ -895,7 +896,7 @@ export class NativeAgentService implements NativeChannelGateway {
   await this.options.audit('native_agent.session_model',{sessionId,connectionId:back?.connectionId??null,model:back?.model??null,cancelledPending:true});
   await this.notePending(sessionId);
   const list=current?(await this.options.models.connections()).items:[];
-  return {cancelled:true,runName:current?switchName(list.find(item=>item.id===current.connectionId)?.models.find(item=>item.id===current.model)?.name,current.model):null};
+  return {cancelled:true,runName:current?switchName(findCatalogModel(list.find(item=>item.id===current.connectionId)?.models??[],current.model)?.name,current.model):null};
  }
  /**
   * The tool permission mode a session's runs use now (sub-sessions follow their main conversation): its 전체 권한 while it lasts (`until`:
@@ -1105,7 +1106,7 @@ export class NativeAgentService implements NativeChannelGateway {
   if(value.data.enabled){
    if(!value.data.connectionId||!value.data.model)throw new AppError('invalid_input','켜려면 모델 연결과 모델을 선택해야 합니다.',422);
    const models=await this.options.models.models(value.data.connectionId);
-   if(!models.items.some(model=>model.id===value.data.model))throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
+   if(!findCatalogModel(models.items,value.data.model))throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
   }
   const files=storedConfig(value.data);
   // The setting first: should the second write fail, the next start still reads the effort the owner chose.
@@ -1758,14 +1759,14 @@ export class NativeAgentService implements NativeChannelGateway {
   const [row]=await this.sessionRows.model(sessionId);
   const own=nullable(row?.connection_id)!==null&&nullable(row?.model)!==null;
   const binding=await this.binding(sessionId),fallback=this.defaultBinding();
-  const groups=groupProviders(ready,{first:providerOf(all,fallback?.connectionId)}),boundKey=providerOf(all,binding?.connectionId);
+  const groups=groupProviders(ready,{geminiFamily:true,first:selectorProviderOf(all,fallback?.connectionId)}),boundKey=selectorProviderOf(all,binding?.connectionId);
   /** The stored connection when it offers the model, else another signed-in account of its provider that does. */
   const find=(target:Binding|null)=>{
-   const key=providerOf(all,target?.connectionId),offers=(item:OverviewConnection)=>item.models.some(entry=>entry.id===target?.model);
+   const key=providerOf(all,target?.connectionId),offers=(item:OverviewConnection)=>findCatalogModel(item.models,target?.model);
    const item=ready.find(entry=>entry.id===target?.connectionId&&offers(entry))??ready.find(entry=>key!==null&&providerKey(entry)===key&&offers(entry))??ready.find(entry=>entry.id===target?.connectionId);
-   return {connection:item,model:item?.models.find(entry=>entry.id===target?.model),group:groups.find(group=>group.key===key)};
+   return {connection:item,model:findCatalogModel(item?.models??[],target?.model),group:groups.find(group=>group.key===selectorProviderOf(all,target?.connectionId))};
   };
-  const describe=(target:Binding|null)=>{const {model,group}=find(target);return model?(model.name&&model.name!==model.id?model.name+' (`'+model.id+'`)':'`'+model.id+'`')+(group?' · '+group.label:''):target?'`'+target.model+'` (지금은 쓸 수 없음)':'선택 안 됨';};
+  const describe=(target:Binding|null)=>{const {model,group,connection}=find(target);return model?(model.name&&model.name!==model.id?model.name+' (`'+model.id+'`)':'`'+model.id+'`')+(group?' · '+(geminiTransportName(connection?.providerId)??group.label):''):target?'`'+target.model+'` (지금은 쓸 수 없음)':'선택 안 됨';};
   return {all,ready,groups,own,binding,fallback,find,describe,boundKey};
  }
  /** Every signed-in provider's accounts and quota windows; readings older than `usageMaxAge` are read again first (bounded wait). */
@@ -1844,7 +1845,7 @@ export class NativeAgentService implements NativeChannelGateway {
    case 'model':{
     if(!args){
      // One list per provider: accounts of the same provider share it, and the router picks the account for each run.
-     const list=groups.map(group=>'**'+group.label+'**'+(group.connections.length>1?' — '+group.connections.map(item=>item.label??item.id).join(', '):'')+'\n'+group.models.map(option=>'- '+label(option)+(group.key===boundKey&&option.id===binding?.model?' ← 사용 중':'')).join('\n')).join('\n\n');
+     const list=groups.map(group=>'**'+group.label+'**'+(group.connections.length>1?' — '+group.connections.map(item=>item.label??item.id).join(', '):'')+'\n'+selectorModelOptions(group,binding?.connectionId).map(({model,transport,accounts})=>'- '+label(model)+(transport?' · '+transport:'')+(accounts.some(item=>item.id===binding?.connectionId)&&model.id===canonicalCatalogModelId(find(binding).connection?.models??[],binding?.model)?' ← 사용 중':'')).join('\n')).join('\n\n');
      const effort=effortView(config.effort,await this.spec(binding));
      return '이 대화의 모델: '+current+'\n추론 강도: '+effortLine(effort)+'\n\n'+(list||'로그인된 AI 프로바이더가 없습니다.')+'\n\n`/model <이름>`으로 이 대화의 모델을 바꾸고, `/model default`로 기본 모델을 따르게 합니다. 같은 모델이 여러 프로바이더에 있으면 `/model <프로바이더>/<모델>`로 고릅니다. 한 프로바이더에 계정이 여러 개면 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다.';
     }
@@ -1861,22 +1862,30 @@ export class NativeAgentService implements NativeChannelGateway {
     }
     // "<provider>/<model>" picks among providers that offer the same model id; a connection's id or name also works as the provider.
     const slash=args.lastIndexOf('/'),scope=slash>0?args.slice(0,slash).trim().toLowerCase():'',wanted=(slash>0?args.slice(slash+1):args).trim().toLowerCase();
-    const inScope=(group:typeof groups[number])=>!scope||[group.key,group.providerId??'',group.name,group.label].some(value=>value.toLowerCase()===scope)||group.connections.some(item=>item.id===scope||(item.label??'').toLowerCase()===scope);
-    const options=groups.filter(inScope).flatMap(group=>group.models.map(option=>({group,option})));
+    const options=groups.flatMap(group=>selectorModelOptions(group,binding?.connectionId).flatMap(option=>{
+     const account=option.accounts.find(item=>item.id===scope||(item.label??'').toLowerCase()===scope);
+     const familyScope=[group.name,group.label,...group.key!=='google'?[group.key]:[]].some(value=>value.toLowerCase()===scope);
+     if(scope&&scope!==option.scope&&!familyScope&&!account)return [];
+     const saved=findCatalogModel([option.model],wanted);
+     return [{...option,group,option:saved??option.model,connectionId:option.transport&&account?account.id:option.connectionId}];
+    }));
     const exact=options.filter(({option})=>option.id.toLowerCase()===wanted||option.name?.toLowerCase()===wanted);
     let matches=exact.length?exact:options.filter(({option})=>option.id.toLowerCase().includes(wanted)||option.name?.toLowerCase().includes(wanted));
-    // The same id at several providers: the provider this conversation already uses wins.
-    if(exact.length>1&&exact.some(({group})=>group.key===boundKey))matches=exact.filter(({group})=>group.key===boundKey);
+    // Prefer the pinned transport on ambiguous exact matches, never silently use its paid counterpart.
+    const pinned=all.find(item=>item.id===binding?.connectionId);
+    if(exact.length>1&&pinned){
+     const same=exact.filter(({accounts})=>accounts.some(item=>providerKey(item)===providerKey(pinned)));
+     if(same.length)matches=same;
+    }
     if(!matches.length)return '`'+preview(args,80)+'`에 맞는 모델이 없습니다. `/model`로 쓸 수 있는 모델을 보세요.';
-    if(matches.length>1)return '여러 모델이 맞습니다. 다시 입력하세요:\n'+matches.slice(0,20).map(({group,option})=>'- `/model '+choiceScope(group)+'/'+option.id+'`').join('\n');
-    const [{group,option}]=matches as [typeof matches[number]];
-    if(own&&group.key===boundKey&&option.id===binding?.model)return '이미 이 대화에서 '+label(option)+' 모델을 쓰고 있습니다.';
-    // Stored with one account of the provider (the one already stored when it offers the model); each run picks its account.
-    const connectionId=representativeConnection(group,option.id,binding?.connectionId)!;
+    if(matches.length>1)return '여러 모델이 맞습니다. 다시 입력하세요:\n'+matches.slice(0,20).map(({scope,option})=>'- `/model '+scope+'/'+option.id+'`').join('\n');
+    const [{group,option,connectionId,transport}]=matches as [typeof matches[number]];
+    if(transport==='Gemini API'&&(pinned?.providerId==='antigravity-cli'||(!pinned&&/^gemini-/i.test(binding?.model??'')))&&scope!=='google'&&!all.some(item=>item.providerId==='google'&&(item.id===scope||(item.label??'').toLowerCase()===scope)))return 'Gemini API는 별도 과금됩니다. 명시적으로 `/model google/'+option.id+'`를 사용하세요.';
+    if(own&&providerOf(all,connectionId)===providerOf(all,binding?.connectionId)&&option.id===binding?.model)return '이미 이 대화에서 '+label(option)+' 모델을 쓰고 있습니다.';
     // Never refused for work in flight: a run at work takes the new model from its next turn (native-model-switch.ts).
     const changed=await this.changeSessionModel(run.sessionId,{connectionId,model:option.id});
-    if(changed.pending)return '이 대화의 모델을 '+label(option)+' · '+group.label+'(으)로 바꿨습니다. '+pendingReply(changed.pending.toName,changed.pending.runName);
-    return '이 대화의 모델을 '+label(option)+' · '+group.label+'(으)로 바꿨습니다. 다음 메시지부터 적용됩니다. 다른 대화는 각자의 모델이나 기본 모델을 그대로 씁니다.'+(group.connections.length>1?' 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다.':'')+(config.enabled?'':' 에이전트는 꺼져 있어, 설정에서 켜야 메시지를 처리합니다.');
+    if(changed.pending)return '이 대화의 모델을 '+label(option)+' · '+(transport??group.label)+'(으)로 바꿨습니다. '+pendingReply(changed.pending.toName,changed.pending.runName);
+    return '이 대화의 모델을 '+label(option)+' · '+(transport??group.label)+'(으)로 바꿨습니다. 다음 메시지부터 적용됩니다. 다른 대화는 각자의 모델이나 기본 모델을 그대로 씁니다.'+(!transport&&group.connections.length>1?' 실행마다 한도가 먼저 초기화되는 계정이 자동으로 쓰입니다.':'')+(config.enabled?'':' 에이전트는 꺼져 있어, 설정에서 켜야 메시지를 처리합니다.');
    }
    case 'usages':return usagesText(await this.usageOverview(binding,all),undefined,await this.resetPassNotes());
    case 'usage':{
@@ -2049,8 +2058,9 @@ export class NativeAgentService implements NativeChannelGateway {
   if(command.name==='model'&&!command.args){
    // With the text, the choices of a model form (Discord shows them as a select menu; "<provider>/<model>" is what /model takes).
    const text=await this.runCommand({id:randomUUID(),sessionId:session,parentId:null,role:'main'},command);
-   const {groups,own,binding,fallback,describe,boundKey}=await this.modelView(session);
-   const current=binding&&boundKey?{provider:boundKey,model:binding.model}:null;
+   const {all,groups,own,binding,fallback,describe,boundKey}=await this.modelView(session);
+   const pinned=all.find(item=>item.id===binding?.connectionId);
+   const current=binding&&boundKey?{provider:boundKey,model:canonicalCatalogModelId(pinned?.models??[],binding.model)??binding.model,scope:pinned?.providerId}:null;
    return {command:'model',text,choices:modelChoices(groups,{current,own,fallback:describe(fallback).replaceAll('`','')}),providers:modelProviders(groups,{current,own}),effort:effortView(this.config.effort,await this.spec(binding))};
   }
   if(command.name==='new'||command.name==='sessions'||command.name==='resume'){
@@ -2211,7 +2221,7 @@ export class NativeAgentService implements NativeChannelGateway {
   });
   return {sessionId:id,title,state,resumable,changed,previousTitle:previous};
  }
- private async spec(binding:Binding|null){return binding?(await this.options.models.models(binding.connectionId).catch(()=>({items:[]}))).items.find(item=>item.id===binding.model):undefined;}
+ private async spec(binding:Binding|null){return binding?findCatalogModel((await this.options.models.models(binding.connectionId).catch(()=>({items:[]}))).items,binding.model):undefined;}
 
  completion(runId:string,signal?:AbortSignal){
   return new Promise<Completion>((resolve,reject)=>{
@@ -3296,13 +3306,13 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /**
   * The account that serves `requested`: among the connections of its provider that offer the model, the one whose quota period
-  * ends soonest (see native-model-router). Quota readings older than `usageMaxAge` are refreshed first when there is a choice.
+  * ends soonest (see native-model-router). Quota readings older than `usageMaxAge` are refreshed first when there is a choice or a potentially exhausted account.
   */
  private async route(requested:Binding,run?:ActiveRun):Promise<{binding:Binding;label?:string;notice?:string}>{
   const read=async()=>((await this.options.models.connections()).items as RouterConnection[]);
   let list=await read();
   const ranked=rankAccounts(list,requested,{cooling:this.cooling});
-  if(ranked.length>1&&await this.refreshQuota(ranked))list=await read();
+  if((ranked.length>1||ranked.some(item=>{const usage=item.account?.usage;return usage?.status==='rejected'||[usage?.fiveHour,usage?.sevenDay].some(window=>window&&window.usedPercent>=exhaustedAt);}))&&await this.refreshQuota(ranked))list=await read();
   // Weighted choice among the accounts; a run keeps the account it already works on while that one can serve (prompt cache).
   const picked=await this.balancer.pick(list,requested,run?{runId:run.id,sticky:run.binding?.connectionId,alive:id=>this.active.has(id),...run.role==='main'||run.resumed?{session:run.sessionId}:{}}:{});
   if(!picked)return {binding:requested};
@@ -3369,7 +3379,7 @@ export class NativeAgentService implements NativeChannelGateway {
   const redactor=await this.redactorFor(owner.sessionId);
   for(const candidate of candidates){
    if(this.closed||options.signal.aborted)break;
-   const spec=(await this.options.models.models(candidate.connectionId).catch(()=>({items:[] as z.infer<typeof ModelSpec>[]}))).items.find(item=>item.id===candidate.model);
+   const spec=findCatalogModel((await this.options.models.models(candidate.connectionId).catch(()=>({items:[] as z.infer<typeof ModelSpec>[]}))).items,candidate.model);
    if(!spec||!spec.input.includes('text'))continue;
    const efforts=effortsOf(spec),lowest=spec.reasoning===false||efforts.includes('off')?undefined:efforts.find(level=>level!=='off');
    const request=wireJson({context:{systemPrompt:system,messages:[{role:'user',content,timestamp:Date.now()}],tools:[]},options:{maxTokens:Math.min(spec.maxTokens,options.maxTokens+(lowest?2048:0)),...lowest?{reasoning:lowest}:{}}});
@@ -4333,7 +4343,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // The model, its account and its settings may change between two model requests (a model chosen while the run works, switchModel).
   let {connectionId,model:modelId}=run.binding;
   await this.runRows.setModel(modelId,run.id);
-  const found=(await this.options.models.models(connectionId)).items.find(item=>item.id===modelId);
+  const found=findCatalogModel((await this.options.models.models(connectionId)).items,modelId);
   if(!found)throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
   let spec=found;
   const limits=run.role==='main'?budgets.main:budgets.child,environment=this.environment(),context=this.toolContext(run);
@@ -4710,7 +4720,7 @@ export class NativeAgentService implements NativeChannelGateway {
     }else{
      try{
       const routed=await this.route(target,run);
-      const next=(await this.options.models.models(routed.binding.connectionId)).items.find(item=>item.id===routed.binding.model);
+      const next=findCatalogModel((await this.options.models.models(routed.binding.connectionId)).items,routed.binding.model);
       if(!next)throw new AppError('model_unavailable','선택한 모델이 이 연결에 없습니다.',422);
       const fromEffort=spec.reasoning?thinkingLevel:null;
       run.requested=target;run.binding=routed.binding;run.connectionLabel=routed.label;

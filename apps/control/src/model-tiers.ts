@@ -73,6 +73,7 @@ const row=(id:string,provider:TierProvider,family:string,tier:NativeTier|null,sc
 /** Within a provider and tier: pick order (see the top). */
 export const modelTiers:readonly ModelTierEntry[]=[
  // ---- Anthropic Claude ----
+ row('claude-opus-5-6','anthropic','opus','heavy',89,4,20,M,'medium','claude-overview','Claude 공식 가격·컨텍스트; 기존 등급 유지(새 벤치마크 점수 아님)'),
  row('claude-opus-5-5','anthropic','opus','heavy',89,4,20,M,'medium','claude-opus-5-5','AA Index v5.0.2 59.1; Terminal-Bench 4.0 66.4%, GDPval-AA 1846, OSWorld 2.1 81.8%','Anthropic 권장 시작 모델(대부분 작업). 적응형 사고 항상 켜짐'),
  row('claude-fable-5-2','anthropic','fable','frontier',95,8,40,M,'high','openai-astra','AA Index v5.0.2 64.8; Terminal-Bench 4.1 65.8% (OpenAI 발표 비교표)','공개 모델 중 최상위. Opus 5.5의 두 배 가격: frontier(사다리 맨 위)'),
  row('claude-mythos-5-2','anthropic','mythos','frontier',95,8,40,M,undefined,'claude-overview','Fable 5.2와 같은 능력(검증된 조직 전용)','검증 프로그램 조직만 사용 가능'),
@@ -87,6 +88,7 @@ export const modelTiers:readonly ModelTierEntry[]=[
  row('claude-opus-4-5','anthropic','opus','heavy',72,5,25,200*K,undefined,'claude-overview','이전 세대(수치 미확인)'),
  row('claude-opus-4-1','anthropic','opus','heavy',66,15,75,200*K,undefined,'claude-overview','이전 세대(수치 미확인)'),
  row('claude-opus-4','anthropic','opus','heavy',64,15,75,200*K,undefined,'claude-overview','이전 세대(수치 미확인)'),
+ row('claude-sonnet-5-6','anthropic','sonnet','standard',85,2,10,M,'medium','claude-overview','Claude 공식 가격·컨텍스트; 기존 등급 유지(새 벤치마크 점수 아님)'),
  row('claude-sonnet-5-5','anthropic','sonnet','standard',85,2,10,M,'high','claude-sonnet-5-5','Terminal-Bench 4.0 70.6%, GDPval-AA 1844, OSWorld 2.1 80.1%, HLE(도구) 64.5%','잘 정의된 일상 작업·버그 수정'),
  row('claude-sonnet-5','anthropic','sonnet','standard',70,2,10,M,undefined,'claude-sonnet-5-5','Terminal-Bench 4.0 10.3%, GDPval-AA 1449','이전 세대'),
  row('claude-sonnet-4-6','anthropic','sonnet','standard',64,3,15,M,undefined,'claude-overview','이전 세대(수치 미확인)'),

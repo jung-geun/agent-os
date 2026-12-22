@@ -12,6 +12,24 @@ bash scripts/deploy-staging.sh neo "$W" --base none --tests "<릴리스 검증 �
 
 `ci`는 공개 검사 후 `ci/*` 브랜치만 push한다. `candidate-ci` 워크플로가 타입 검사, 기능 테스트 8조각, 별도 전체 Chrome UI 감사를 실행하며, 배포·릴리스나 이미지 게시를 하지 않는다. 두 검증이 모두 통과하면 기존 `promote.sh push` 및 `promote.sh tag`로 승격한다. 확인 전에는 릴리스 태그를 붙이지 않는다.
 
+#### 한 명령으로 검증하고 이어서 게시하기
+
+Python 3, GitHub CLI(`gh`) 및 기존 Git·neo SSH 접근이 필요하다. 새 후보마다 소스 트리 **밖**의 고유한 상태 폴더를 지정한다.
+
+```sh
+STATE=../notes/release-0147-run1
+python3 scripts/release-flow.py verify --state "$STATE" --tests 'tests/integration/promote.test.ts' --wait 780
+python3 scripts/release-flow.py status --state "$STATE"
+# 게시 권한이 있는 소유자만 실행한다. 운영 Mac을 직접 업데이트하지는 않는다.
+python3 scripts/release-flow.py publish --state "$STATE" --tag v0.1.47 --wait 780
+# 태그가 이미 올라갔고 설치 파일 빌드만 남았을 때
+python3 scripts/release-flow.py check-assets --state "$STATE" --wait 780
+```
+
+`verify`는 후보 브랜치 CI와 neo 배포를 병렬 시작하고 결과를 상태 폴더에 남긴다. 예시 테스트 목록은 실제 릴리스 대상에 맞게 바꾼다. GitHub 대기 한도를 넘기면 같은 `verify` 명령을 실행하되 `--tests`를 생략해도 된다. 이미 기록된 성공 단계는 다시 실행하지 않는다. `status`는 한 번 확인하고, 검증이 끝나지 않았거나 실패하면 0이 아닌 코드로 종료한다. 소스를 수정했으면 새 상태 폴더로 다시 검증한다.
+
+`publish`는 같은 소스의 neo 빌드·헬스·테스트와 정확한 후보 커밋의 GitHub CI 성공을 모두 요구한다. 승격한 Git 트리도 CI 커밋과 비교한 뒤 명시한 태그만 올린다. 게시 완료는 해당 태그의 빌드 성공 및 설치 파일 3종, `install.sh`, `SHA256SUMS`가 공개 목록에 있는지로 판정한다(파일 내용 재검증은 하지 않음). 강제 승격 옵션은 없다. 로컬 중단이 원격 push 직후, 결과 기록 전에 발생했다면 중복 실행하기 전에 원격 브랜치나 태그부터 확인한다.
+
 이 문서는 두 부분입니다. **A. 소스 배포 흐름** — 작업 사본 → 스테이징 Mac(dev-mac) → `dev` 브랜치 → 태그 → 운영 Mac(소스 체크아웃)이 태그로 스스로 갱신.
 **B. npm 패키지** — 패키지를 만드는 법, 버전·dist-tag, 게시 절차.
 **C. GitHub 릴리스 번들** — 태그마다 플랫폼별 자기완결 압축 파일을 GitHub Release 자산으로 올리고, `scripts/install.sh`가 clone 없이 설치.

@@ -1,5 +1,5 @@
 import type {NativeEffort,NativeTier} from '@agent-os/contracts/native-agent';
-import {compareModels,versionOf} from '@agent-os/contracts/model-catalog';
+import {findCatalogModel,type CatalogModel,compareModels,versionOf} from '@agent-os/contracts/model-catalog';
 import {quarantined,type ConnectionHealth} from './provider-health.ts';
 import {latestGeneration,rankTierModels,tierEntry} from './model-tiers.ts';
 import {autoManaged,autoTierOf} from './model-allowlist.ts';
@@ -20,7 +20,7 @@ import {autoManaged,autoTierOf} from './model-allowlist.ts';
 
 export interface RouterWindow {usedPercent:number;resetsAt?:number;windowSeconds?:number}
 export interface RouterConnection {
- id:string;label?:string;providerId?:string;status:string;models:{id:string;name?:string}[];
+ id:string;label?:string;providerId?:string;status:string;models:CatalogModel[];
  /** The login method (an API key or a subscription sign-in): API keys are used after the subscriptions (native-account-balancer.ts). */
  methodId?:string;
  account?:{state?:string;usage?:{checkedAt:string;fiveHour?:RouterWindow;sevenDay?:RouterWindow;status?:string}};
@@ -128,7 +128,10 @@ export function pickLegacyTierModel(connections:readonly RouterConnection[],of:R
 export function findModel(connections:readonly RouterConnection[],of:RouterConnection,wanted:string):{model:string;name?:string;connectionId:string}|null{
  const text=wanted.trim().toLowerCase();
  if(!text)return null;
- const options=family(connections,of).flatMap(connection=>connection.models.map(model=>({model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id})));
+ const options=family(connections,of).flatMap(connection=>{
+  const saved=findCatalogModel(connection.models,text);
+  return (saved&&saved.id===text?[saved]:connection.models).map(model=>({model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id}));
+ });
  const exact=options.filter(item=>item.model.toLowerCase()===text||item.name?.toLowerCase()===text);
  const loose=exact.length?exact:options.filter(item=>item.model.toLowerCase().includes(text)||item.name?.toLowerCase().includes(text));
  loose.sort((a,b)=>byModel(a,b)||Number(b.connectionId===of.id)-Number(a.connectionId===of.id));
@@ -158,7 +161,7 @@ function exhausted(connection:RouterConnection,now:number){
 export function rankAccounts(connections:readonly RouterConnection[],requested:Choice,{now=Date.now(),cooling=new Map<string,number>()}:{now?:number;cooling?:ReadonlyMap<string,number>}={}):RouterConnection[]{
  const own=connections.find(item=>item.id===requested.connectionId);
  if(!own)return [];
- const candidates=family(connections,own).filter(item=>item.models.some(model=>model.id===requested.model));
+ const candidates=family(connections,own).filter(item=>findCatalogModel(item.models,requested.model));
  const blocked=(item:RouterConnection)=>exhausted(item,now)||(cooling.get(item.id)??0)>now||quarantined(item,requested.model,now);
  const ends=(item:RouterConnection)=>{const window=period(item);return window?.resetsAt!==undefined&&window.resetsAt*1000>now?window.resetsAt:Infinity;};
  const short=(item:RouterConnection)=>item.account?.usage?.fiveHour?.usedPercent??0;
