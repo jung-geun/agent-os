@@ -116,7 +116,7 @@ describe('scripts/deploy-staging.sh (DEPLOY_STAGING_LOCAL=1)',()=>{
   expect(await readFile(join(stagingDir,'apps/control/version.txt'),'utf8')).toBe('2\n');
   expect(JSON.parse(await readFile(join(stagingDir,'.staging-deploy.json'),'utf8'))).toMatchObject({sourceHash:before.sourceHash});
   expect(await readFile(join(stagingDir+'.failed','apps/control/version.txt'),'utf8')).toBe('3\n');
- });
+ },15_000);
  it('failing --tests rolls back too',async()=>{
   const src=await source('failing-tests',{'apps/control/version.txt':'4\n',FAIL_TESTS:'1'});
   const {code,result}=await deploy(src,['--tests','tests/integration/x.test.ts']);

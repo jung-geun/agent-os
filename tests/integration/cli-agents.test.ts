@@ -24,7 +24,8 @@ const fakeAgy=`#!/bin/sh
 d="\${0%/*}"
 case "$1" in
  --version) echo "agy 1.9.0-fake"; exit 0;;
- usage) if [ -f "$d/logged-out" ]; then echo "Error: authentication required. Run agy to sign in." >&2; exit 1; fi; echo '{"plan":"fake"}'; exit 0;;
+ login) [ "$2" = '--status' ] || exit 2; if [ -f "$d/logged-out" ]; then echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1; fi; echo 'Signed in as test@example.invalid'; exit 0;;
+ usage) echo 'Error: authentication required' >&2; exit 1;;
 esac
 /usr/bin/env > "$d/env.txt"
 pwd > "$d/cwd.txt"
@@ -91,9 +92,10 @@ describe('CLI agents: detection',()=>{
  it('reads the version and the login state through the CLI\'s own commands',async()=>{
   const status=await probeCliAgent(agy,defaults,env());
   expect(status).toMatchObject({installed:true,binaryPath:join(bin,'agy'),version:'agy 1.9.0-fake',login:'logged-in'});
+  expect(status.loginDetail).toBe('Signed in as test@example.invalid');
   await writeFile(join(bin,'logged-out'),'');
   expect(await probeCliAgent(agy,defaults,env())).toMatchObject({installed:true,login:'logged-out'});
-  expect((await probeCliAgent(agy,defaults,env())).loginDetail).toMatch(/authentication required/);
+  expect((await probeCliAgent(agy,defaults,env())).loginDetail).toMatch(/not signed in/);
   // Muse Code documents no status command: a usage error is "unknown", never "logged in".
   const museStatus=await probeCliAgent(muse,defaults,env());
   expect(museStatus).toMatchObject({installed:true,version:'muse 0.4.2 (fake)',login:'unknown'});
@@ -212,7 +214,7 @@ describe('CLI agents: owner routes',()=>{
  it('shows both agents with install and login guides, keeps settings and runs the connection test',async()=>{
   const listed=CliAgentList.parse((await app.inject({method:'GET',url:'/api/native-agent/cli-agents?refresh=1',headers:{'x-who':'owner'}})).json());
   expect(listed.items.map(item=>[item.id,item.installed,item.login])).toEqual([['antigravity',true,'logged-in'],['muse-code',true,'unknown']]);
-  expect(listed.items[0]).toMatchObject({usable:true,install:{command:'curl -fsSL https://antigravity.google/cli/install.sh | bash'},loginGuide:{command:'agy'}});
+  expect(listed.items[0]).toMatchObject({usable:true,install:{command:'curl -fsSL https://antigravity.google/cli/install.sh | bash'},statusConfirmed:true,loginGuide:{command:'agy login'}});
   const saved=await app.inject({method:'PUT',url:'/api/native-agent/cli-agents/antigravity',headers:{'x-who':'owner'},payload:{model:'gemini-4-neon-low',timeoutMs:60_000}});
   expect(saved.statusCode).toBe(200);
   expect(saved.json().settings).toMatchObject({model:'gemini-4-neon-low',timeoutMs:60_000,binaryPath:null});

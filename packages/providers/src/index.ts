@@ -9,7 +9,7 @@ import { chatInput, providerInventory } from './catalog.ts';
 import { assertAuthority, connectionIdSchema, ProviderServiceError, providerIdSchema, type AssistantMessageEvent, type Authority, type ConnectionInfo, type ConnectionIssue, type ConnectionInput, type ConnectionUsage, type Context, type Model, type OwnerInteraction, type OwnerNotice, type ProviderInventoryEntry, type SecretResolver, type StoredConnection, type StreamRequestOptions, secretReferenceKind } from './contracts.ts';
 import { workerMessageSchema, type WorkerMessage, type WorkerRequest, type WorkerResult } from './protocol.ts';
 import { parseCredentialImport } from './credential-import.ts';
-import { describePlan, fetchClaudeOAuthUsage, fetchClaudeUsage, inspectClaudeAccount } from './anthropic-oauth.ts';
+import { describePlan, fetchClaudeOAuthUsage, fetchClaudeUsage, inspectClaudeAccount, refreshAnthropicCredential } from './anthropic-oauth.ts';
 import { fetchCodexUsage } from './openai-codex-usage.ts';
 import { fetchClaudeResetPasses, fetchCodexResetPasses, redeemClaudeResetPass, redeemCodexResetPass, type ResetPassUse } from './reset-passes.ts';
 import { manifestCatalogFor, mergeManifestModels, type InheritedTransport, type ModelLifecycle } from './manifest-merge.ts';
@@ -101,6 +101,7 @@ export class ProviderCatalogRuntime {
   private readonly workers = new Map<string, { child: ChildProcess; exited: Promise<void>; cancel(): void }>();
   private readonly generations = new Map<string, number>();
   private readonly locks = new Map<string, Promise<void>>();
+  private readonly quotaRotations = new Set<Promise<void>>();
   private closed = false;
   private readonly claudeCodeVersion: () => Promise<string | undefined>;
   /** How long a model stream may stay silent before the host stops its worker (above network.ts's 300 s, which reports it first). */
@@ -442,9 +443,9 @@ export class ProviderCatalogRuntime {
    * Reads the subscription quota windows of a stored Claude sign-in (its quota endpoint, else a one-token request) or ChatGPT
    * sign-in (no inference) and records them next to the connection.
    *
-   * It never takes the connection lock: a model stream holds that lock until its reply ends, so a reading queued behind the
-   * streams of busy sub-agents waited minutes and then ran with its caller's 20 s deadline already spent ("응답 대기 시간 초과").
-   * A reading only reads the stored credential and writes `usage.json` (merged by `read`), which no stream rewrites. Callers that
+   * Valid credentials are read without the connection lock, so busy streams do not delay quota reads. An expired Claude
+   * OAuth credential must take that lock before rotating its refresh token, and re-read the connection under the lock.
+   * A reading normally only reads the stored credential and writes `usage.json` (merged by `read`), which no stream rewrites. Callers that
    * ask while a reading runs share it; each stops waiting at its own signal while the reading finishes and is kept.
    */
   async checkUsage(id: string, modelId: string | undefined, authority: Authority): Promise<ConnectionInfo> {
@@ -467,7 +468,35 @@ export class ProviderCatalogRuntime {
   private readonly usageReads = new Map<string, Promise<ConnectionInfo>>();
   private async readUsage(id: string, modelId: string | undefined): Promise<ConnectionInfo> {
     const generation = this.generations.get(id) ?? 0;
-    const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+    let row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+    const initial = row.profiles[0]?.credential;
+    if (row.providerId === 'anthropic' && initial?.type === 'oauth' && initial.expires <= Date.now()) {
+      // Do not rotate concurrently with a stream, and do not queue an unattended refresh indefinitely.
+      const waiting = this.acquire(id);
+      let timer: ReturnType<typeof setTimeout>;
+      const release = await Promise.race([waiting, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 10_000); })]);
+      clearTimeout(timer!);
+      if (!release) {
+        void waiting.then(unlock => unlock());
+        throw new ProviderServiceError('provider_quota_unavailable', 'The connection is busy; try refreshing quota again');
+      }
+      try {
+        if (this.closed || (this.generations.get(id) ?? 0) !== generation) throw new ProviderServiceError('provider_connection_changed', 'Provider connection changed during this operation');
+        row = await this.read(id);
+        if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+        const current = row.profiles[0]?.credential;
+        if (row.providerId === 'anthropic' && current?.type === 'oauth' && current.expires <= Date.now()) {
+          // Once sent, rotation must finish and persist even if the runtime is closing.
+          const done = Promise.withResolvers<void>();
+          this.quotaRotations.add(done.promise);
+          try {
+            const refreshed = await refreshAnthropicCredential(current);
+            row.profiles[0]!.credential = refreshed;
+            await this.persist(row, { assertCurrent: () => {} }, generation);
+          } finally { this.quotaRotations.delete(done.promise); done.resolve(); }
+        }
+      } finally { release(); }
+    }
     const credential = row.profiles[0]?.credential;
     let usage;
     if (row.providerId === 'anthropic' && credential && (credential.type === 'oauth' || modelId)) {
@@ -567,6 +596,8 @@ export class ProviderCatalogRuntime {
   }
   async close(): Promise<void> {
     this.closed = true;
+    // Refresh tokens rotate; let already-sent quota rotations save before invalidating generations.
+    await Promise.all([...this.quotaRotations]);
     for (const id of this.generations.keys()) this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
     await Promise.all([...this.workers.keys()].map(id => this.stopWorker(id)));
     await Promise.all([...this.locks.values()]);

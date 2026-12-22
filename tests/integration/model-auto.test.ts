@@ -53,6 +53,10 @@ describe('the models an automatic choice may pick',()=>{
  it('a newer version of a listed family takes its place by itself; a different family does not',()=>{
   expect(autoTierOf({id:'claude-sonnet-5-6'})).toBe('standard');
   expect(autoTierOf({id:'claude-opus-6'})).toBe('heavy');
+  expect(autoTierOf({id:'claude-opus-5-6'})).toBe('heavy');
+  const both=[claude(['claude-opus-5-5','claude-opus-5-6','claude-sonnet-5-5','claude-sonnet-5-6'])];
+  expect(modelsOf(both,'heavy')).toEqual(['claude-opus-5-6']);
+  expect(modelsOf(both,'standard')).toEqual(['claude-sonnet-5-6']);
   expect(autoTierOf({id:'gpt-6.4-astra'})).toBe('frontier');
   expect(autoTierOf({id:'gpt-7-luna'})).toBe('light');
   expect(autoTierOf({id:'claude-fable-5-2'})).toBe('frontier');

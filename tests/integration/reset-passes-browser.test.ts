@@ -86,6 +86,7 @@ describe.skipIf(chrome===null)('초기화권 row of AI 프로바이더 in a real
    expect(await select.inputValue()).toBe('');
    expect(await row.locator('small.muted').textContent()).toMatch(/자동으로 쓰지 않습니다.*한 번씩 알립니다/);
    // An account whose passes cannot be read says why instead of showing nothing.
+   await page.getByRole('tablist',{name:'AI 프로바이더 계열'}).getByRole('tab',{name:/ChatGPT|OpenAI/}).click();
    const other=page.locator(`[data-reset-pass="${chatgpt}"]`);
    expect(await other.locator('.reset-pass-state').textContent()).toMatch(/조회 권한 없음/);
    expect(await other.locator('.reset-pass-list').count()).toBe(0);

@@ -40,7 +40,7 @@ interface Stream {response:IncomingMessage;text:()=>string;closed:Promise<void>}
 function openStream(agent:Agent,port:number,clientId:string,token:string):Promise<Stream>{
  return new Promise((resolve,reject)=>{
   const request=httpRequest({host:'127.0.0.1',port,path:'/api/shell/events?clientId='+clientId,agent,headers:{authorization:'Bearer '+token,accept:'text/event-stream'}});
-  request.once('error',error=>reject(new Error('shell stream: '+error.message)));
+  request.once('error',error=>reject(Object.assign(new Error('shell stream: '+error.message,{cause:error}),{code:(error as NodeJS.ErrnoException).code})));
   request.once('response',response=>{
    // A released stream may end with a reset through the router; EventSource treats both as "reconnect".
    let text='';const closed=new Promise<void>(done=>response.once('close',()=>done()));response.on('error',()=>undefined);
@@ -54,7 +54,7 @@ function openStream(agent:Agent,port:number,clientId:string,token:string):Promis
 async function reconnect(agent:Agent,port:number,clientId:string,token:string):Promise<Stream>{
  for(let attempt=0;;attempt++){
   try{const stream=await openStream(agent,port,clientId,token);if(stream.response.statusCode===200||attempt>=5)return stream;}
-  catch(error){if(attempt>=5||!String(error).includes('ECONNRESET'))throw error;}
+  catch(error){if(attempt>=5||(error as NodeJS.ErrnoException).code!=='ECONNRESET')throw error;}
   await new Promise(resolve=>setTimeout(resolve,100));
  }
 }
@@ -67,6 +67,23 @@ function report(agent:Agent,clientId:string,token:string):Promise<{status:number
   request.end(body);
  });
 }
+
+test('reconnect retries a socket hang up and receives the next connected event',async()=>{
+ let attempts=0;
+ const server=createServer((_request,response)=>{
+  attempts++;
+  if(attempts===1){response.socket!.destroy();return;}
+  response.writeHead(200,{'content-type':'text/event-stream'});
+  response.write('retry: 1000\nevent: connected\ndata: {}\n\n');
+ });
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const address=server.address();if(!address||typeof address==='string')throw new Error('missing server address');
+  const stream=await reconnect(browser(),address.port,randomUUID(),'test');
+  expect(attempts).toBe(2);expect(stream.response.statusCode).toBe(200);expect(stream.text()).toContain('event: connected');
+  stream.response.destroy();
+ }finally{server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
+});
 
 test('a zero-downtime switch moves the desktop shell stream to the active generation; reports there are accepted, not 409',async()=>{
  const old=await generation('shell-gen-old-01','active'),principals=new AgentPrincipalService(f.db,f.config.origin);

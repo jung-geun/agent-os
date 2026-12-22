@@ -5,7 +5,7 @@
 .cli-agent-connect button.secondary{background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));border:1px solid #b8c6d4;border:1px solid light-dark(#b8c6d4,#3d464f);color:#253447;color:light-dark(#253447,#c5cdd8)}
 .cli-agent-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}
 .cli-agent-head h3{margin:0;font-size:14px;line-height:1.4}
-.cli-agent-intro{color:#3b4a5a;color:light-dark(#3b4a5a,#bac2cb);font-size:13px}
+.cli-agent-intro{color:#3b4a5a;color:light-dark(#3b4a5a,#bac2cb)}
 .cli-agent-login{display:inline-flex;align-items:center;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.6;white-space:nowrap;border:1px solid transparent}
 .cli-agent-login.is-logged-in{background:#e6f4ea;background:light-dark(#e6f4ea,#182b1f);color:#1c6434;color:light-dark(#1c6434,#8cce9a);border-color:#b6dcc1;border-color:light-dark(#b6dcc1,#2d4735)}
 .cli-agent-login.is-logged-out{background:#fff6e0;background:light-dark(#fff6e0,#2a220e);color:#6e4a00;color:light-dark(#6e4a00,#dcb57c);border-color:#ecd391;border-color:light-dark(#ecd391,#483d1d)}

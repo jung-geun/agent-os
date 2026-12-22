@@ -4,6 +4,7 @@ import {Footer,Hero,Row,type MenubarActions} from './menubar-panels.tsx';
 import type {AgentItemId} from './menubar-state.ts';
 import {channelLabel,elapsedLabel,formatCost,formatTokens,longestRunning,resetLabel,shortModel,tokenTotal,type AgentBarView} from './statusbar-agent-state.ts';
 import {paceText,quotaPace,type QuotaPace} from '@agent-os/contracts/quota-pace';
+import {ApiAccountUsage} from './api-account-usage.tsx';
 import './statusbar-agent.css';
 import './quota-pace.css';
 
@@ -54,7 +55,7 @@ function Meter({remaining,label,pace}:{remaining:number;label:string;pace?:Quota
  const tone=pace?.state==='fast'&&quotaTone(remaining)==='ok'?'warn':quotaTone(remaining);
  return <span className="statusbar-meter quota-meter" data-tone={tone} data-pace={pace?.state} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={remaining} aria-valuetext={remaining+'% 남음'+(pace?' · '+paceText(pace):'')} title={pace?paceText(pace):undefined}><i style={{width:remaining+'%'}}/>{pace&&<b className="quota-marker" style={{left:pace.markerPercent+'%'}} aria-hidden="true"/>}</span>;
 }
-function QuotaBody({data,titleId,now}:{data:NativeStatusbar;titleId:string;now:number}){
+function QuotaBody({data,titleId,now,authorized}:{data:NativeStatusbar;titleId:string;now:number;authorized:boolean}){
  const quota=data.quota,tight=quota.tightest,usages=quota.usages;
  const summary=([['5시간',quota.fiveHour],['7일',quota.sevenDay]] as const).filter(([,pick])=>pick);
  return <>
@@ -70,10 +71,10 @@ function QuotaBody({data,titleId,now}:{data:NativeStatusbar;titleId:string;now:n
     <div className="statusbar-account"><span title={account.label}>{account.label}</span>{account.plan&&<small>{account.plan}</small>}{account.preferred&&<em>다음 실행</em>}{account.cooling&&<em data-tone="warn">잠시 쉼</em>}{account.issue&&<em data-tone="bad" title={account.issue}>연결 문제</em>}</div>
     {account.why&&provider.accounts.length>1&&<small className="statusbar-empty statusbar-account-why" title={account.why}>{account.why}{account.share!==undefined?' · '+account.share+'%':''}</small>}
     {account.issue&&<small className="statusbar-empty">{account.issue}</small>}
-    {account.windows.length?account.windows.map(window=>{
+    {account.connectionKind==='api'&&authorized?<ApiAccountUsage connectionId={account.connectionId} compact/>:account.windows.length?account.windows.map(window=>{
      const remaining=usageRemaining(window,now),reset=resetLabel(window.resetsAt,now),pace=quotaPace(window,now);
      return <div key={window.key} className="statusbar-window-wrap"><div className="statusbar-window"><span>{window.label}</span><Meter remaining={remaining} label={account.label+' '+window.label+' 남은 한도'} pace={pace}/><b className="statusbar-tone" data-tone={quotaTone(remaining)}>{remaining}%</b><small>{reset}</small></div>{pace&&<small className="quota-pace-text" data-pace={pace.state}>{paceText(pace)}</small>}</div>;
-    }):<small className="statusbar-empty">{account.state==='exhausted'?'프로바이더가 거부했습니다.':'아직 한도를 읽지 않았습니다.'}</small>}
+    }):<small className="statusbar-empty">{account.connectionKind==='local'?'로컬 서버 · 공급자 한도 없음':account.state==='exhausted'?'프로바이더가 거부했습니다.':'아직 한도를 읽지 않았습니다.'}</small>}
    </li>)}</ul>
   </section>)}
   {quota.error&&<p className="menubar-note" data-attention="true">한도를 새로 읽지 못했습니다: {quota.error}</p>}
@@ -131,7 +132,7 @@ export function AgentPanel({item,titleId,view,now,actions}:{item:AgentItemId;tit
   {footer}
  </>;
  return <>
-  {item==='agent'?<AgentBody data={data} titleId={titleId} now={now} actions={actions}/>:item==='quota'?<QuotaBody data={data} titleId={titleId} now={now}/>:<TokensBody data={data} titleId={titleId}/>}
+  {item==='agent'?<AgentBody data={data} titleId={titleId} now={now} actions={actions}/>:item==='quota'?<QuotaBody data={data} titleId={titleId} now={now} authorized={view.authorized}/>:<TokensBody data={data} titleId={titleId}/>}
   {footer}
  </>;
 }

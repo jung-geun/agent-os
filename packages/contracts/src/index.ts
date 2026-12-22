@@ -1,3 +1,4 @@
+import {AntigravityEffortAliases} from './antigravity-gemini.ts';
 import { z } from 'zod';
 import { AppError } from './errors.ts';
 import {OntologyEvidenceRef,OntologyPublication,OntologyVocabularyPublication} from './ontology.ts';
@@ -21,7 +22,9 @@ export const ModelEndpoint = z.object({bindingId:uuid,provider:z.string().min(1)
 export const ModelAuthMode = z.enum(['api_key','subscription','connection']);
 export const ModelSpec = z.object({id:z.string().min(1),name:z.string().min(1),api:z.string().min(1),provider:z.string().min(1),contextWindow:z.number().int().positive(),maxTokens:z.number().int().positive(),reasoning:z.boolean(),input:z.array(z.enum(['text','image'])),cost:z.object({input:z.number().nonnegative(),output:z.number().nonnegative(),cacheRead:z.number().nonnegative(),cacheWrite:z.number().nonnegative()}),
  /** Reasoning effort levels the model supports (native-agent `supportedEfforts`) and its own default level, when its metadata names one. */
- efforts:z.array(z.enum(['off','minimal','low','medium','high','xhigh'])).max(6).optional(),defaultEffort:z.enum(['off','minimal','low','medium','high','xhigh']).optional()}).strict();
+ efforts:z.array(z.enum(['off','minimal','low','medium','high','xhigh'])).max(6).optional(),defaultEffort:z.enum(['off','minimal','low','medium','high','xhigh']).optional(),
+ /** Exact effort-specific IDs advertised by agy; omitted for other transports. */
+ antigravityEffortAliases:AntigravityEffortAliases.optional()}).strict();
 export const AgentProfile = z.object({harness:Harness,model:z.string().min(1).nullable(),provider:z.string().min(1),authMode:ModelAuthMode.default('api_key'),modelConnectionId:uuid.optional(),modelSpec:ModelSpec.optional(),modelEndpoint:ModelEndpoint.optional(),systemPrompt:z.string().max(100000),imageDigest:z.string().regex(/^(?:sha256:[a-f0-9]{64}|[^\s]+@sha256:[a-f0-9]{64})$/),tools:z.array(ResourceBinding).default([]),skills:z.array(ResourceBinding).default([]),prompts:z.array(ResourceBinding).default([]),permissions:z.array(z.string()).default([]),delegateTargets:z.array(uuid).default([]),delegablePermissions:z.array(z.string()).default([]),networkPolicy:z.record(z.string(),z.unknown()).default({}),limits:Limits.default({maxTurns:40,maxTokens:100000,timeoutMs:1800000})}).strict();
 export type AgentProfile = z.infer<typeof AgentProfile>;
 /** Historical native profiles remain readable, but are never reinterpreted as Pi state. */

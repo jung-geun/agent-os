@@ -99,6 +99,8 @@ export function classifyProviderError(input: { errorMessage?: unknown; errorCode
   const providerCode = providerReasonCode(all), coded = providerCode ? reasonByCode.get(providerCode) : undefined;
   if (!type && coded?.bare) type = coded.type;
   type ??= anthropicTypes[declared];
+  // Anthropic reports a depleted API balance as a generic HTTP 400, not as a billing error.
+  if ((!type || type === 'invalid_request_error') && status === 400 && /\bcredit balance (?:is )?too low to access the Anthropic API\b/i.test(all)) type = 'billing_error';
   // The provider's own error type in a JSON body or SSE `error` event: {"type":"error","error":{"type":"overloaded_error",…}}.
   type ??= (() => { for (const match of all.matchAll(/"type"\s*:\s*"([a-z_]+)"/g)) { const found = anthropicTypes[match[1]!]; if (found) return found; } return undefined; })();
   if (!type && /overloaded/i.test(all)) type = 'overloaded_error';
