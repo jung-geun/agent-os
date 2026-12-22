@@ -49,17 +49,30 @@ import {findModel,modelRefused,needsPayment,serving,tierOf,tierOrder,type Choice
  */
 
 const entry=z.string().trim().min(1).max(160);
+export const PinnedTierModel=z.object({connectionId:z.string().min(1).max(200),model:z.string().min(1).max(256),provider:z.string().min(1).max(200),billing:z.enum(['subscription','api'])}).strict();
+export type PinnedTierModel=z.infer<typeof PinnedTierModel>;
+const tierEntry=z.union([entry,PinnedTierModel]);
+export function tierPins(value:unknown){
+ const setting=SubagentModels.safeParse(value);
+ return setting.success?tierOrder.map(tier=>setting.data[tier]?.filter(item=>typeof item!=='string')??[]):[];
+}
 export const apiModes=['fallback','mix','never'] as const;
 export const SubagentModels=z.object({
  mode:z.enum(['spread','ordered','parent']).default('spread'),
  /** API-key connections: only when no subscription can serve (fallback), as ordinary candidates (mix), or never. */
  api:z.enum(apiModes).default('fallback'),
- light:z.array(entry).max(12).optional(),
- standard:z.array(entry).max(12).optional(),
- heavy:z.array(entry).max(12).optional(),
- frontier:z.array(entry).max(12).optional(),
+ ordered:z.array(NativeTier).max(4).optional(),
+ light:z.array(tierEntry).max(12).optional(),
+ standard:z.array(tierEntry).max(12).optional(),
+ heavy:z.array(tierEntry).max(12).optional(),
+ frontier:z.array(tierEntry).max(12).optional(),
  exclude:z.array(entry).max(24).default([]),
-}).strict();
+}).strict().superRefine((setting,ctx)=>{
+ for(const tier of tierOrder){
+  const list=setting[tier];
+  if(list?.some(item=>typeof item!=='string')&&list.some(item=>typeof item==='string'))ctx.addIssue({code:'custom',path:[tier],message:'정확한 연결과 모델 별칭을 같은 등급에 섞을 수 없습니다.'});
+ }
+});
 export type SubagentModels=z.infer<typeof SubagentModels>;
 export const defaultSubagentModels:SubagentModels=SubagentModels.parse({});
 export const subagentModelsFile='subagent-models.json';
@@ -191,6 +204,14 @@ export function groupsBy(connections:readonly RouterConnection[],kind:BillingOf,
   api:groupProviders(configured.filter(item=>kind(item)==='api'&&!needsPayment(item)).map(item=>serving(item)),{first}),
  };
 }
+export const orderedTier=(setting:SubagentModels,tier:NativeTier)=>!!setting[tier]?.length&&(!!setting.ordered?.includes(tier)||setting[tier]!.some(item=>typeof item!=='string'));
+export function pinnedCandidate(groups:readonly Group[],pin:PinnedTierModel):Candidate|null{
+ const group=groups.find(item=>item.key===pin.provider&&item.connections.some(c=>c.id===pin.connectionId));
+ if(!group)return null;
+ const model=group.connections.find(c=>c.id===pin.connectionId)?.models.find(m=>m.id===pin.model);
+ if(!model)return null;
+ return {provider:group.key,providerName:group.name,connectionId:pin.connectionId,model:pin.model,name:model.name,billing:pin.billing,pinned:true};
+}
 export interface Layers {
  subscription:Candidate[];api:Candidate[];
  /** Both layers as one list for api "mix": the owner's list order when there is one (subscription before API for one entry), else subscriptions first. */
@@ -203,11 +224,17 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
  const ownKey=own?providerKey(own):null,groups=groupsBy(connections,kind,ownKey);
  const list=setting[tier],entryOf=new Map<Candidate,number>();
  const textOnly:Candidate[]=[];
- const allowed=(item:Candidate)=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item))&&(setting.mode!=='parent'||item.provider===ownKey);
+ const ordered=orderedTier(setting,tier);
+ const allowed=(item:Candidate)=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item))&&(ordered||setting.mode!=='parent'||item.provider===ownKey);
  const layer=(billing:Billing):Candidate[]=>{
   const scope=groups[billing];
   let out:Candidate[]=[];
   if(list?.length){list.forEach((item,index)=>{
+   if(typeof item!=='string'){
+    const found=item.billing===billing?pinnedCandidate(scope,item):null;
+    if(found&&scope.find(group=>group.key===found.provider)?.providerId!==antigravityGemini.providerId){out.push(found);entryOf.set(found,index);}
+    return;
+   }
    let resolved=resolveModelName(scope,item,own,billing).slice(0,1);
    // A model the subscriptions do not offer stands for their newest model of the same family (gpt-6.3-astra → gpt-6.2-astra).
    if(!resolved.length&&billing==='subscription')resolved=sameFamily(scope,resolveModelName(groups.all,item,own,billing).slice(0,1),own?.id,billing).slice(0,1);
@@ -224,8 +251,8 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
   return out.filter(allowed);
  };
  const subscription=layer('subscription');
- const keepApi=(item:Candidate)=>setting.api==='mix'||item.provider!=='google'||
-  (!!list&&explicitGeminiApi(list[entryOf.get(item)??-1]??''))||
+ const keepApi=(item:Candidate)=>item.pinned||setting.api==='mix'||item.provider!=='google'||
+  (!!list&&explicitGeminiApi(String(list[entryOf.get(item)??-1]??'')))||
   (own?.providerId!==antigravityGemini.providerId&&![...subscription,...textOnly].some(item=>item.provider===antigravityGemini.providerId));
  const api=setting.api==='never'?[]:layer('api').filter(keepApi);
  const mixed=[...subscription,...api];
@@ -235,7 +262,7 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
 /** Every candidate of a tier in order: subscriptions first, then API keys (none with api "never"; the owner's order with "mix"). */
 export function tierCandidates(connections:readonly RouterConnection[],tier:NativeTier,setting:SubagentModels,own?:RouterConnection,kind?:BillingOf):Candidate[]{
  const layers=tierLayers(connections,tier,setting,own,kind);
- return setting.api==='mix'?layers.mixed:[...layers.subscription,...layers.api];
+ return setting[tier]?.some(item=>typeof item!=='string')||setting.api==='mix'?layers.mixed:[...layers.subscription,...layers.api];
 }
 
 export interface ChildPickOptions {
@@ -294,7 +321,7 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
  const {own,setting,open,why,load,rotation}=options,kind=options.kind??billingKind();
  const ownKey=own?providerKey(own):null,groups=groupsBy(connections,kind,ownKey);
  const pickOf=(chosen:Candidate,candidates:Candidate[],named:boolean,tier:NativeTier|null,fallback?:string,replaced?:string):ChildPick=>({
-  binding:{connectionId:chosen.connectionId,model:chosen.model},tier,provider:chosen.provider,providerName:chosen.providerName,...chosen.name?{name:chosen.name}:{},
+  binding:{connectionId:chosen.connectionId,model:chosen.model,...chosen.pinned?{pinned:true as const,pinnedBilling:chosen.billing,pinnedProvider:chosen.provider}:{}},tier,provider:chosen.provider,providerName:chosen.providerName,...chosen.name?{name:chosen.name}:{},
   candidates,named,billing:chosen.billing,...fallback&&chosen.billing==='api'?{fallback}:{},...replaced&&chosen.billing==='subscription'&&chosen.model!==replaced?{replaced}:{},
  });
  if(options.model){
@@ -342,6 +369,10 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
   return pickOf(best,ordered,true,tierOf({id:best.model,...best.name?{name:best.name}:{}}),fallback,replaced);
  }
  const layers=tierLayers(connections,options.tier,setting,own,kind);
+ if(orderedTier(setting,options.tier)&&setting[options.tier]?.some(item=>typeof item!=='string')){
+  const chosen=layers.mixed.find(open);
+  return chosen?pickOf(chosen,layers.mixed,false,options.tier):null;
+ }
  let candidates:Candidate[],pool:Candidate[],fallback:string|undefined;
  if(setting.api==='mix'){
   candidates=layers.mixed;
@@ -359,7 +390,7 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
  }
  if(!candidates.length)return null;
  let chosen=pool[0]!;
- if(setting.mode==='spread'&&pool.length>1){
+ if(setting.mode==='spread'&&!orderedTier(setting,options.tier)&&pool.length>1){
   const least=Math.min(...pool.map(item=>load.get(item.provider)??0));
   const key=options.tier+(candidates===layers.api?':api':''),start=rotation.get(key)??0,size=candidates.length;
   const turn=(item:Candidate)=>((candidates.indexOf(item)-start)%size+size)%size;
@@ -391,7 +422,7 @@ function parseSetting(input:unknown):SubagentModels{
  if(!parsed.success)throw invalid('형식: {"mode":"spread|ordered|parent","api":"fallback|mix|never","light":["claude:haiku","openai:luna","gemini:flash-lite"],"standard":[…],"heavy":[…],"frontier":[…],"exclude":["google","gpt-5.4-nano"]} — '+parsed.error.issues.map(issue=>issue.path.join('.')+': '+issue.message).join('; '));
  return parsed.data;
 }
-const isDefault=(value:SubagentModels)=>value.mode==='spread'&&value.api==='fallback'&&!value.light&&!value.standard&&!value.heavy&&!value.frontier&&!value.exclude.length;
+const isDefault=(value:SubagentModels)=>value.mode==='spread'&&value.api==='fallback'&&!value.light&&!value.standard&&!value.heavy&&!value.frontier&&!value.exclude.length&&!value.ordered?.length;
 export function subagentModelSettingRows(store:Store){
  return [{
   key:'agent.subagentModels',group:'에이전트',

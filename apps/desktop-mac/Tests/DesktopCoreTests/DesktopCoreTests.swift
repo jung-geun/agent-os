@@ -311,7 +311,9 @@ struct AgentAPITests {
         #expect(status.notices.map(\.key) == ["ask:" + runId, "mcp:a1"])
         #expect(AgentStatus.newNotices(before: nil, after: status).isEmpty)
         let idle = try #require(AgentStatus.parse(dashboard: Data(#"{"running":{"sessions":[],"subagents":[]},"questions":[]}"#.utf8), approvals: nil))
-        #expect(!idle.working && idle.waiting == 0)
+        #expect(!idle.working && idle.waiting == 0 && idle.background == 0)
+        let background = try #require(AgentStatus.parse(dashboard: Data(#"{"running":{"sessions":[],"subagents":[]},"background":2,"questions":[]}"#.utf8), approvals: nil))
+        #expect(!background.working && background.background == 2)
         #expect(AgentStatus.newNotices(before: idle, after: status).map(\.key) == ["ask:" + runId, "mcp:a1"])
         #expect(AgentStatus.parse(dashboard: Data("[]".utf8), approvals: nil) == nil)
     }

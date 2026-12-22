@@ -1,0 +1,56 @@
+/* 설정 › SSH 연결 (ssh-connections.tsx). Shared tokens only and light-dark() pairs; rows wrap so a 420px window never scrolls sideways. */
+.sshc{display:grid;gap:12px;max-width:760px;min-width:0}
+.sshc *{box-sizing:border-box}
+.sshc p{margin:0}
+.sshc .muted{color:var(--muted)}
+.sshc .error{color:var(--error);overflow-wrap:anywhere}
+.sshc code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;overflow-wrap:anywhere}
+.sshc-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.sshc-list{list-style:none;margin:0;padding:0;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+.sshc-row{display:grid;gap:6px;padding:10px 14px;min-width:0}
+.sshc-row+.sshc-row{border-top:1px solid var(--border)}
+.sshc-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0}
+.sshc-text{display:grid;gap:2px;flex:1 1 170px;min-width:0;overflow-wrap:anywhere}
+.sshc-text small{font-size:12px}
+.sshc-wrap{overflow-wrap:anywhere}
+.sshc-state{display:inline-flex;align-items:center;gap:6px;font-size:13px;white-space:nowrap}
+.sshc-dot{width:8px;height:8px;border-radius:50%;background:#8a8f98;flex:none}
+.sshc-dot.is-ok{background:#2f9e44}
+.sshc-dot.is-warn{background:#e08e0b}
+.sshc-dot.is-bad{background:#d6373b}
+.sshc-ok{color:#1d5a2b;color:light-dark(#1d5a2b,#96d09d)}
+.sshc-note{font-size:12px}
+.sshc-menu{position:relative;flex:none}
+.sshc-menu summary{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;cursor:pointer;list-style:none;font-size:18px;line-height:1}
+.sshc-menu summary::-webkit-details-marker{display:none}
+.sshc-menu summary:hover,.sshc-menu[open] summary{background:color-mix(in srgb,currentColor 10%,transparent)}
+.sshc-menu ul{position:absolute;right:0;top:36px;z-index:20;width:max-content;max-width:260px;margin:0;padding:4px;list-style:none;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:0 8px 24px rgb(0 0 0/.22)}
+.sshc-menu [role=menuitem]{display:block;width:100%;min-height:32px;padding:6px 10px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:13px;text-align:left;box-shadow:none}
+.sshc-menu [role=menuitem]:hover:not(:disabled),.sshc-menu [role=menuitem]:focus-visible{background:color-mix(in srgb,currentColor 10%,transparent)}
+.sshc-menu [role=menuitem].danger{color:var(--error)}
+.sshc-advanced>summary{cursor:pointer;font-weight:600}
+.sshc-advanced-body{display:grid;gap:14px;margin-top:10px;min-width:0}
+.sshc-dialog{width:min(520px,calc(100vw - 32px));max-height:calc(100dvh - 48px);padding:0;border:1px solid var(--border);border-radius:14px;background:var(--surface);color:var(--text,inherit);overflow:auto}
+.sshc-dialog::backdrop{background:rgb(0 0 0/.4)}
+.sshc-dialog header{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid var(--border);background:var(--surface)}
+.sshc-dialog h2{margin:0;font-size:16px;overflow-wrap:anywhere}
+.sshc-dialog .sshc-close{flex:none;width:32px;min-width:32px;height:32px;min-height:32px;padding:0;font-size:18px;line-height:1}
+.sshc-dialog-body{display:grid;gap:12px;padding:16px;min-width:0}
+.sshc-form,.sshc-key,.sshc-form fieldset{display:grid;gap:12px;min-width:0}
+.sshc-form fieldset{margin:0;padding:0;border:0}
+.sshc-form legend{margin-bottom:6px;padding:0;font-weight:600;font-size:13px}
+.sshc-field{display:grid;gap:4px;min-width:0}
+.sshc-field>span{font-weight:600;font-size:13px}
+.sshc-field input,.sshc-field textarea{width:100%;min-width:0;max-width:100%}
+.sshc-field textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.sshc-field .mac-segmented{justify-self:start}
+.sshc-pair{display:flex;flex-wrap:wrap;gap:12px}
+.sshc-pair>:first-child{flex:1 1 220px}
+.sshc-port{flex:0 0 96px}
+.sshc-check{display:flex;align-items:flex-start;gap:8px;min-width:0;font-weight:400}
+.sshc-check>span{min-width:0;overflow-wrap:anywhere}
+.sshc .sshc-check input{flex:none;width:16px;height:16px;min-width:0;min-height:0;margin:3px 0 0;padding:0}
+.sshc-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.sshc-end{justify-content:flex-end}
+.sshc-warning{display:grid;gap:8px;padding:8px 12px;border-radius:8px;border:1px solid light-dark(#e8c27a,#53401a);background:light-dark(#fff8e6,#28210d);color:light-dark(#5b4200,#dabf88);overflow-wrap:anywhere}
+.sshc button:focus-visible,.sshc input:focus-visible,.sshc textarea:focus-visible,.sshc summary:focus-visible{outline:2px solid var(--focus,var(--accent));outline-offset:2px}

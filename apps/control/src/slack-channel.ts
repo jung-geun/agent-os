@@ -11,7 +11,7 @@ import type {PrivateStore} from './config.ts';
 import type {NativeChannelGateway} from './native-channel.ts';
 import {sniffImage,type IncomingAttachment} from './native-attachments.ts';
 import {documentBytesMatch,documentFormatOf,unsupportedFileNotice} from './native-documents.ts';
-import {type AskAction,askText,automatedSender,ChatCore,ChatLane,ChatSightings,type ChatTarget,type ChatTransport,chunkMarkdown,connectionStateLabels,managerProblem,savedManagers,type PendingChatAsk,type ReactionState,readLimited,redactor,SerialQueue,settingsProblem,slackMrkdwn,StateReactions} from './channel-common.ts';
+import {type ChatSendOptions,type AskAction,askText,automatedSender,ChatCore,ChatLane,ChatSightings,type ChatTarget,type ChatTransport,chunkMarkdown,connectionStateLabels,managerProblem,savedManagers,type PendingChatAsk,type ReactionState,readLimited,redactor,SerialQueue,settingsProblem,slackMrkdwn,StateReactions} from './channel-common.ts';
 import {pairedMessage,pairingFullMessage,pairingMessage,type ChannelPairing} from './channel-pairing.ts';
 import {clip,oneLine} from './discord-live.ts';
 import {ChatCatchUpLog,ChatFailures,readChatHistorySettings,retryLabel,retryStamp} from './chat-retry.ts';
@@ -640,7 +640,7 @@ export class SlackChannelService implements ChatTransport {
   const action=click.actions[0];
   if(!chatId||!action)return;
   const threadTs=click.container?.thread_ts??click.message?.thread_ts;
-  const tell=(text:string)=>this.#api(connection,'chat.postEphemeral',{channel:chatId,user:userId,text:clip(text,500),...threadTs?{thread_ts:threadTs}:{}}).then(()=>undefined,()=>undefined);
+  const tell=(text:string)=>this.#api(connection,'chat.postEphemeral',{channel:chatId,user:userId,text:clip(slackMrkdwn(text),500),link_names:false,...threadTs?{thread_ts:threadTs}:{}}).then(()=>undefined,()=>undefined);
   // "🔁 다시 시도" under a failure answer: `retry:<message ts>`.
   const retryOf=/^retry:(\d{1,12}\.\d{1,8})$/.exec(action.action_id)?.[1];
   if(retryOf){
@@ -705,15 +705,23 @@ export class SlackChannelService implements ChatTransport {
  /** The message body: section blocks of mrkdwn, and the same text (cut short) for notifications and screen readers. */
  #body(markdown:string,extra:object[]=[]){
   const sections=slackSections(markdown).slice(0,45);
-  return {text:clip(sections.join('\n'),3000),blocks:[...sections.map(text=>({type:'section',text:{type:'mrkdwn',text}})),...extra]};
+  return {text:clip(sections.join('\n'),3000),blocks:[...sections.map(text=>({type:'section',text:{type:'mrkdwn',text,verbatim:true}})),...extra]};
  }
  /** chat.postMessage also turns link previews off; chat.update has no unfurl arguments (it keeps the message's own). */
- #postBody(markdown:string,extra:object[]=[]){return {...this.#body(markdown,extra),unfurl_links:false,unfurl_media:false};}
- async send(target:ChatTarget,markdown:string,options:{retry?:string|undefined}={}){
+ #postBody(markdown:string,extra:object[]=[],userId?:string){
+  const body=this.#body(markdown,extra);
+  if(userId&&/^[UW][A-Z0-9]+$/.test(userId)){
+   const text='<@'+userId+'>';
+   body.text=clip(text+'\n'+body.text,3000);
+   body.blocks.unshift({type:'section',text:{type:'mrkdwn',text}});
+  }
+  return {...body,unfurl_links:false,unfurl_media:false,link_names:false};
+ }
+ async send(target:ChatTarget,markdown:string,options:ChatSendOptions={}){
   const connection=this.#live();
   const retry=options.retry&&tsPattern.test(options.retry)?[{type:'actions',block_id:'retry-'+options.retry,elements:[{type:'button',text:{type:'plain_text',text:retryLabel,emoji:true},action_id:'retry:'+options.retry,value:options.retry}]}]:[];
   // Replies go in the conversation's thread (channels); a DM answers in place.
-  const sent=await this.#api(connection,'chat.postMessage',{channel:target.chatId,...target.threadId?{thread_ts:target.threadId}:{},...this.#postBody(markdown,retry)});
+  const sent=await this.#api(connection,'chat.postMessage',{channel:target.chatId,...target.threadId?{thread_ts:target.threadId}:{},...this.#postBody(markdown,retry,options.mentionUserId)});
   if(target.threadId&&!target.dm)this.#threads.add(target.ref);
   return z.object({ts:z.string()}).loose().parse(sent).ts;
  }
@@ -725,7 +733,7 @@ export class SlackChannelService implements ChatTransport {
  reacted(target:ChatTarget,messageId:string){return tsPattern.test(messageId)?this.reactions.settled(target,messageId):Promise.resolve(false);}
  async postAsk(ask:PendingChatAsk){
   const connection=this.#live();
-  const sent=await this.#api(connection,'chat.postMessage',{channel:ask.target.chatId,...ask.target.threadId?{thread_ts:ask.target.threadId}:{},...this.#postBody(this.#askBody(ask),this.#buttons(ask))});
+  const sent=await this.#api(connection,'chat.postMessage',{channel:ask.target.chatId,...ask.target.threadId?{thread_ts:ask.target.threadId}:{},...this.#postBody(this.#askBody(ask),this.#buttons(ask),ask.requesterId)});
   return z.object({ts:z.string()}).loose().parse(sent).ts;
  }
  async updateAsk(ask:PendingChatAsk,change:{answer?:string;note?:string}){

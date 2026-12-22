@@ -14,6 +14,7 @@ import {formatTime} from './agent-ui.tsx';
 import {CompactionNotice} from './agent-chat-compaction.tsx';
 import {ResumeControl} from './agent-chat-resume.tsx';
 import {WorktreeLine} from './agent-chat-worktree.tsx';
+import {BackgroundLine,BackgroundPill,type BackgroundView} from './agent-chat-background.tsx';
 import './agent-chat-failover.css';
 import {answeredCardTail,permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 import {PermissionCard,SettledCards,cardVerdict,type CardResult,type CardVerdict} from './permission-card.tsx';
@@ -294,11 +295,11 @@ export function askResult(ask:AsyncAskView,sent:boolean):CardResult{
  return {state:sent?'sending':'waiting'};
 }
 /** "질문 대기 1 · 백그라운드 작업 2": what goes on beside the run (native-async.ts); '' when nothing does. */
-export function asyncSummary(view:RunView,terminal:boolean):string{
- const asks=Object.values(view.asks??{}).filter(ask=>ask.state==='waiting').length,jobs=(view.jobs??[]).filter(job=>job.state==='running'&&(!terminal||job.detached)).length;
+export function asyncSummary(view:RunView,terminal:boolean,jobsShown=false):string{
+ const asks=Object.values(view.asks??{}).filter(ask=>ask.state==='waiting').length,jobs=jobsShown?0:(view.jobs??[]).filter(job=>job.state==='running'&&(!terminal||job.detached)).length;
  return [asks?'질문 대기 '+asks:'',jobs?'백그라운드 작업 '+jobs:''].filter(Boolean).join(' · ');
 }
-export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf=promptTitle,onAnswer,sending=false,answerError='',answerUncertain=false,resumable=false,live}:{view:RunView;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks?:()=>void;titleOf?:(view:RunView)=>string;onAnswer?:(text:string)=>void;sending?:boolean;answerError?:string;answerUncertain?:boolean;/** The newest run of its session ended without finishing: offer "이어서 진행" (agent-chat-resume.tsx). */resumable?:boolean;
+export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf=promptTitle,onAnswer,sending=false,answerError='',answerUncertain=false,resumable=false,live,background=null}:{/** On the newest run once it ended: work the conversation started that still runs (agent-chat-background.tsx). */background?:BackgroundView|null;view:RunView;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks?:()=>void;titleOf?:(view:RunView)=>string;onAnswer?:(text:string)=>void;sending?:boolean;answerError?:string;answerUncertain?:boolean;/** The newest run of its session ended without finishing: offer "이어서 진행" (agent-chat-resume.tsx). */resumable?:boolean;
  /** Answers to questions asked without waiting (ask_user, waiting in its call or with wait:false), by their step: sent like a message, they go into the working run. */live?:LiveAnswers}){
  const {run}=view,terminal=nativeTerminalStates.includes(run.state),items=chatItems(view.timeline),todos=useMemo(()=>runTodos(view.timeline),[view.timeline]);
  const sources=useMemo(()=>collectSources([view]),[view]),searches=sources.visits.filter(visit=>visit.kind==='search').length,total=sourceCount(sources);
@@ -309,7 +310,8 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
  // their small card, the rest is one chip with the count that opens the 태스크 side panel, where every one of them is listed.
  const finishedChildren=view.children.filter(child=>!isLiveState(child.run.state)),failedChildren=finishedChildren.filter(child=>child.run.state==='failed'||child.run.state==='interrupted').length;
  const childBlock=(child:RunView)=>!isLiveState(child.run.state)&&onOpenTasks?null:<div key={child.run.id} className="chat-thread-slot"><SubSessionCard detached={terminal&&isLiveState(child.run.state)} view={child} title={titleOf(child)} nowMs={nowMs} onOpen={onOpenSession}/><WorktreeLine view={child} onOpen={onOpenSession}/></div>;
- const asyncLine=asyncSummary(view,terminal);
+ // Work that outlives this run: the pill and one line say so. The answer, its failure and the composer stay as they are.
+ const work=terminal?background:null,asyncLine=asyncSummary(view,terminal,work!==null);
  const showThinking=useShowThinking(),lastTool=view.timeline.at(-1),waiting=!terminal&&!view.streaming&&!(lastTool?.kind==='tool'&&lastTool.state==='running')&&!(showThinking&&lastTool?.kind==='thinking'&&lastTool.live);
  // wait_agent and cancel_agent name the children they act on by title; the newest reasoning stays open while the run works.
  const childTitles=useMemo(()=>new Map(view.children.map(child=>[child.run.id,titleOf(child)])),[view.children,titleOf]),childTitle=(id:string)=>childTitles.get(id);
@@ -365,12 +367,12 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
   <Avatar who={run.role}/>
   <div className="chat-message-body">
    <header>
-    <strong>{roleNames[run.role]}</strong><StatePill state={run.state}/>
+    <strong>{roleNames[run.role]}</strong>{work?<BackgroundPill counts={work.counts} last={run.state}/>:<StatePill state={run.state}/>}
     <time dateTime={run.createdAt}>{formatTime(run.createdAt)}</time>
     {!terminal&&<button type="button" className="chat-link-button" onClick={()=>onCancel(run.id)}>취소</button>}
    </header>
    {fold?<>
-    <details className="chat-run-history"><summary>작업 내역{run.finishedAt&&Number.isFinite(startedAt)&&Number.isFinite(endedAt)&&endedAt>=startedAt?' · '+formatElapsed(startedAt,endedAt):''}</summary>
+    <details className="chat-run-history"><summary>작업 내역{run.finishedAt&&Number.isFinite(startedAt)&&Number.isFinite(endedAt)&&endedAt>=startedAt?' · '+formatElapsed(startedAt,endedAt):''}{work&&' · 백그라운드 작업 중'}</summary>
      {items.slice(0,finalIndex).map(renderItem)}
     </details>
     {items.slice(finalIndex).map((item,index)=>renderItem(item,index+finalIndex))}
@@ -386,6 +388,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
     <svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="10" height="7.5" rx="2"/><path d="M8 2.5V5M6 8.5h.01M10 8.5h.01"/></svg>
     하위 에이전트 {finishedChildren.length}개 끝남{failedChildren>0&&<b> · 실패 {failedChildren}</b>} ›
    </button>}
+   {work&&<BackgroundLine work={work} nowMs={nowMs} onOpenSession={onOpenSession}/>}
    {asyncLine&&<p className="chat-async-status" role="status">{asyncLine}</p>}
    {waiting&&<p className="chat-typing" role="status"><i/><i/><i/><span className="chat-sr">{run.state==='queued'?'대기 중':'생각 중'}</span></p>}
    {run.state==='failed'&&<div role="alert" className="chat-failure">

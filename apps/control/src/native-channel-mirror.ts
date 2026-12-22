@@ -49,6 +49,8 @@ export interface NativeOutsideMessage {
   * and following it again could post the answer of a run that ended meanwhile twice. A project channel follows a queued run anyway.
   */
  follow:boolean;
+ /** Explicit work from the web/CLI, not an AgentOS wake or an automation. */
+ notifyFinal?:boolean;
  /** Who the run works for (a project hand-over is followed in its own forum post). */
  requester:NativeRequester|null;
 }
@@ -117,7 +119,7 @@ export class ChannelMirror {
    line=outsideLine({mode,text,attachments:names,sender:typeof payload.sender==='string'?payload.sender:null,requester:who,key});
   }
   // Told also when both are off: a Discord project channel followed such runs before this mirror existed (discord-projects.ts).
-  const item:NativeOutsideMessage={runId:event.runId,sessionId:event.sessionId,channel,externalRef,mode,line,follow:settings.runs&&mode==='queued',requester:who};
+  const item:NativeOutsideMessage={runId:event.runId,sessionId:event.sessionId,channel,externalRef,mode,line,follow:settings.runs&&mode==='queued',requester:who,notifyFinal:who?.kind==='owner'&&payload.sender!=='AgentOS'&&!key.startsWith('steered-after:')};
   for(const listener of this.#listeners){try{listener(item);}catch(error){this.deps.onError?.(error);}}
  }
 }

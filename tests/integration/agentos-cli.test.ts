@@ -6,7 +6,7 @@ import {applyEvent,chatFromDetail,emptyChat,latestTodos,notePrompt,pendingQuesti
 import {defaultSession} from '../../scripts/agentos-cli/chat-session.ts';
 import {formatLogLine,summarizeErrors} from '../../scripts/agentos-cli/logs.ts';
 import {clip,painter,redact,stripAnsi,textWidth,wrap} from '../../scripts/agentos-cli/text.ts';
-import {App,type Screen} from '../../scripts/agentos-cli/tui-app.ts';
+import {App,type Screen,type ScreenId} from '../../scripts/agentos-cli/tui-app.ts';
 import {questionAnswer} from '../../scripts/agentos-cli/tui-chat.ts';
 import {editKey,emptyEditor,layoutEditor,parseKeys,type Editor,type Key} from '../../scripts/agentos-cli/tui-input.ts';
 import {fitLine,frameDiff} from '../../scripts/agentos-cli/tui-terminal.ts';
@@ -31,7 +31,11 @@ describe('agentos: argument parsing',()=>{
   expect(parseCli(['settings','set','agent.enabled','false','--confirm','--reason','점검']).command).toMatchObject({kind:'settings',action:'set',key:'agent.enabled',value:'false',confirm:true,reason:'점검'});
   expect(parseCli(['status','--json']).command).toEqual({kind:'status',json:true});
   expect(parseCli(['logs','host-bridge','-f','-n','50']).command).toEqual({kind:'logs',name:'host-bridge',follow:true,lines:50,errors:false});
-  expect(parseCli(['logs']).command).toMatchObject({name:'control',lines:200});
+  expect(parseCli(['logs']).command).toMatchObject({name:'control',lines:200,viewer:true});
+  // With a flag, or without a terminal, the log is printed as before.
+  for(const command of [parseCli(['logs','--lines','200']).command,parseCli(['logs','--errors']).command,parseCli(['logs','-f']).command,parseCli(['logs'],false).command])expect(command).not.toHaveProperty('viewer');
+  for(const screen of ['chat','setup','settings','status','models'])expect(parseCli(['tui',screen]).command).toEqual({kind:'tui',screen});
+  expect(()=>parseCli(['tui','home'])).toThrow(/agentos status/);expect(()=>parseCli(['tui','doctor'])).toThrow(/agentos doctor/);expect(()=>parseCli(['tui','logs'])).toThrow(/agentos logs/);
   expect(parseCli(['up']).command).toEqual({kind:'service',action:'up',stopActive:false});
   expect(parseCli(['down','--stop-active']).command).toEqual({kind:'service',action:'down',stopActive:true});
   expect(parseCli(['restart']).command).toEqual({kind:'restart',graceful:false,resume:true,yes:false,json:false,stopActive:false,source:'cli',waitSeconds:300});
@@ -132,7 +136,7 @@ describe('agentos: keyboard and text field',()=>{
 
 class FakeScreen implements Screen {
  keys:Key[]=[];
- constructor(readonly id:'home'|'doctor'|'chat'|'settings'|'logs',private readonly typing=false){}
+ constructor(readonly id:ScreenId,private readonly typing=false){}
  render(width:number){return {lines:Array.from({length:40},(_,index)=>'줄 '+index+' '+'가'.repeat(width))};}
  key(key:Key){this.keys.push(key);return this.typing&&key.name==='char';}
  hints(){return '테스트 화면';}
@@ -140,28 +144,27 @@ class FakeScreen implements Screen {
 }
 describe('agentos: TUI shell',()=>{
  const make=()=>{
-  const screens=new Map<'home'|'doctor'|'chat'|'settings'|'logs',Screen>([['home',new FakeScreen('home')],['doctor',new FakeScreen('doctor')],['chat',new FakeScreen('chat',true)],['settings',new FakeScreen('settings')],['logs',new FakeScreen('logs')]]);
-  return new App(screens,'home',painter(false));
+  const screens=new Map<ScreenId,Screen>([['chat',new FakeScreen('chat',true)],['settings',new FakeScreen('settings')],['status',new FakeScreen('status')]]);
+  return new App(screens,'settings',painter(false));
  };
  it('draws exactly the terminal size in 80x24, never wider',()=>{
   const app=make();
   const frame=app.frame(80,24);
   expect(frame.lines).toHaveLength(24);
   for(const line of frame.lines)expect(textWidth(fitLine(line,80))).toBeLessThanOrEqual(80);
-  expect(stripAnsi(frame.lines[1]!)).toContain('1 홈');expect(stripAnsi(frame.lines[23]!)).toContain('q 끝내기');
+  // One header line, then the screen: no tab bar.
+  expect(stripAnsi(frame.lines[0]!)).toMatch(/^AgentOS v\d+\.\d+\.\d+ · 설정 · ● Control 확인 중$/);
+  expect(stripAnsi(frame.lines[1]!)).toContain('줄 0');expect(stripAnsi(frame.lines[23]!)).toContain('Esc 대화로');
  });
- it('switches screens with Tab, digits and Esc, and quits with q or Ctrl+C',async()=>{
+ it('has no tabs: Tab and digits switch nothing, Esc and q come back to the conversation, Ctrl+C quits',async()=>{
   const app=make();
-  await app.handle({name:'tab'});expect(app.current).toBe('doctor');
-  await app.handle({name:'char',text:'4'});expect(app.current).toBe('settings');
-  await app.handle({name:'backtab'});expect(app.current).toBe('chat');
-  await app.handle({name:'escape'});expect(app.current).toBe('home');
-  await app.handle({name:'char',text:'3'});expect(app.current).toBe('chat');
-  // The chat field takes q and digits as text.
-  await app.handle({name:'char',text:'q'});expect(app.done).toBe(false);
-  await app.handle({name:'char',text:'1'});expect(app.current).toBe('chat');
+  for(const key of [{name:'tab'},{name:'backtab'},{name:'char',text:'1'},{name:'char',text:'3'}] as Key[]){await app.handle(key);expect(app.current).toBe('settings');}
+  await app.handle({name:'escape'});expect(app.current).toBe('chat');
+  // The conversation takes q and digits as text, and Esc does not leave it.
+  await app.handle({name:'char',text:'q'});await app.handle({name:'char',text:'1'});await app.handle({name:'escape'});
+  expect(app.done).toBe(false);expect(app.current).toBe('chat');
+  app.go('status');await app.handle({name:'char',text:'q'});expect(app.current).toBe('chat');expect(app.done).toBe(false);
   await app.handle({name:'ctrl',letter:'c'});expect(app.done).toBe(true);
-  const other=make();await other.handle({name:'char',text:'q'});expect(other.done).toBe(true);
  });
  it('asks for the shown word before a risky action, and Esc cancels',async()=>{
   const app=make();

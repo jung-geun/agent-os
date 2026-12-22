@@ -8,6 +8,7 @@ import {modelProviders} from '../../apps/control/src/native-model-overview.ts';
 import {NativeFailover,fallbackChain} from '../../apps/control/src/native-failover.ts';
 import {defaultSubagentModels,pickChildModel} from '../../apps/control/src/native-subagent-models.ts';
 import {candidatesOf} from '../../apps/control/src/native-account-balancer.ts';
+import {connectionBadge} from '@agent-os/contracts/model-connection-guide';
 import {agentRoutePolicy} from '../../apps/control/src/agent-route-policy.ts';
 import {AntigravityModelConnectionService} from '../../apps/control/src/antigravity-model-connections.ts';
 import {createNeonAdvisory} from '../../apps/control/src/neon-advisory.ts';
@@ -158,6 +159,24 @@ describe('Gemini (Antigravity CLI) connection',()=>{
   await service.disconnect(id,authority());
   expect((await service.connections()).items.some(item=>item.providerId==='antigravity-cli')).toBe(false);
   await expect(service.models(id)).rejects.toBeTruthy();
+ });
+ it('shows the connection as working after an answer or a live model list with quota, and as a problem after a failure',async()=>{
+  await writeFile(join(dir,'models'),'nothing here\n');
+  const {status}=await service.connectAntigravity({}),id=status.connection!.id;
+  const badge=async()=>connectionBadge((await service.connections()).items.find(item=>item.id===id)! as never,'other');
+  expect(await badge()).toBe('unknown');
+  // The connection test itself is an answer of the model.
+  expect(await service.check(id,authority())).toMatchObject({ok:true,stage:'done'});
+  expect(await badge()).toBe('ok');
+  await writeFile(join(dir,'mode'),'quota');
+  expect(await service.check(id,authority())).toMatchObject({ok:false});
+  expect(await badge()).toBe('quota');
+ });
+ it('keeps the checked state over a restart when the CLI gave its models and quota',async()=>{
+  const {status}=await service.connectAntigravity({}),id=status.connection!.id;
+  await service.usage(id,authority());
+  const again=new AntigravityModelConnectionService(join(root,'model-providers'),{antigravity:{binaryPath:join(dir,'agy'),home:root,pathEnv:dir}});
+  try{expect(connectionBadge((await again.connections()).items.find(item=>item.id===id)! as never,'other')).toBe('ok');}finally{await again.close();}
  });
  it('keeps the new routes owner-only for agents',()=>{
   expect(agentRoutePolicy('GET','/api/model-cli/antigravity')).toBe('deny');

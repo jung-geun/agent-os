@@ -88,7 +88,7 @@
 | agentos_status | 상태 | 메뉴바·작업 관리자 | `status` | home | ✅ |
 | agentos_settings | 설정 | 설정 › 고급 설정 | `settings get/set/history` | settings | ✅ |
 | agentos_upgrade | 업그레이드 | 설정 › 업그레이드 | `upgrade status`, `update` | — | ✅ |
-| dev_hosts · sandbox · dev_sync | 개발 컴퓨터 | 설정 › 개발 컴퓨터 | — | — | 🟡 |
+| dev_hosts · sandbox · dev_sync | 개발 컴퓨터 | 설정 › SSH 연결 | — | — | 🟡 |
 | rename_conversation | 대화 이름 | 채팅 | — (pin/archive만) | — | 🟡 |
 | project · project_report · project_todo | 프로젝트 | 프로젝트 `/projects` | `project`, `project todo` | — | ✅ |
 | remote_agent | 원격 에이전트 | 에이전트 `/external-agents` | — | — | 🟡 |

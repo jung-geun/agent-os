@@ -27,6 +27,7 @@ function AgentBody({data,titleId,now,actions}:{data:NativeStatusbar;titleId:stri
   <dl className="menubar-card menubar-rows">
    <Row label="실행 중인 대화">{sessions.count}개{longest!==null&&<small>가장 오래 {formatElapsed(longest)}</small>}</Row>
    <Row label="하위 에이전트">{subagents.count}개</Row>
+   {!!data.background&&<Row label="백그라운드 작업 중인 대화">{data.background}개</Row>}
   </dl>
   <section className="menubar-card statusbar-list" aria-label="실행 중인 대화">
    <h3>대화</h3>

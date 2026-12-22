@@ -113,7 +113,7 @@ describe('a project\'s Discord channel and its "<channel>-task" forum',()=>{
   discord.channelInfo.set(PCHAN,{guild:GUILD,name:'agent-os',type:0,parent:CATEGORY,overwrites});
   discord.channelInfo.set(OTHER,{guild:GUILD,name:'일반',type:0});
  });
- afterEach(async()=>{await service?.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service?.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const say=(channel:string,content:string,user=OWNER)=>{
   const id=String(Math.floor(Math.random()*1e15)+1e15);
   discord.send(0,'MESSAGE_CREATE',{id,channel_id:channel,guild_id:GUILD,content,author:{id:user},mentions:[]});

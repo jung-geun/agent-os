@@ -9,7 +9,7 @@ export const SLACK_TEAM='T0FAKETEAM';
 export const allSlackScopes='chat:write,im:history,app_mentions:read,channels:history,reactions:write,files:read,users:read';
 
 /** One Web API request the fake received: method, form parameters (JSON ones decoded) and the time it arrived. */
-export interface SlackCall {method:string;params:Record<string,unknown>;at:number;/** The ts a chat.postMessage got. */ts?:string}
+export interface SlackCall {method:string;params:Record<string,unknown>&{thread_ts?:string;reply_broadcast?:string;link_names?:string};at:number;/** The ts a chat.postMessage got. */ts?:string}
 
 /**
  * A local stand-in for Slack (https://docs.slack.dev): the Web API methods the channel calls (auth.test, apps.connections.open,

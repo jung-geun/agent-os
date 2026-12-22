@@ -19,13 +19,15 @@ export const tuiCommands:readonly SlashCommand[]=[
  {name:'resume',args:'[세션 id|메모]',description:'대화 목록에서 골라 엽니다 · 멈춘 작업은 이어서 진행 · 메모를 주면 그 메모로 이어서',local:true},
  {name:'sessions',args:'',description:'대화 목록 (Ctrl+R)',local:true},
  {name:'stop',args:'',description:'진행 중인 작업을 멈춥니다 (Esc)',local:true},
- {name:'status',args:'',description:'Control·모델·메신저·업데이트 상태',local:true},
+ {name:'status',args:'',description:'상태 화면: Control·모델·메신저·업데이트 (Esc로 돌아옴)',local:true},
+ {name:'models',args:'',description:'모델 등급 화면 (Esc로 돌아옴 · Ctrl+P 이 대화의 등급 바꾸기)',local:true},
+ {name:'tasks',args:'',description:'하위 에이전트와 백그라운드 작업 (빈 입력에서 ← ←)',local:true},
  {name:'setup',args:'',description:'설정 마법사: AI 프로바이더·기본 모델·작업 폴더·메신저·웹 콘솔 주소',local:true},
  {name:'update',args:'[rollback [버전]]',description:'새 버전 확인 → 변경 내용 보고 골라 설치 · 이전 버전으로 되돌리기 (agentos update와 같은 동작)',local:true},
- {name:'doctor',args:'',description:'점검 화면 (Esc로 돌아옴)',local:true},
+ {name:'doctor',args:'',description:'설치 점검 결과를 대화 옆에 보여 줍니다 (agentos doctor와 같은 점검)',local:true},
  {name:'settings',args:'',description:'AgentOS 설정 화면 (Esc로 돌아옴)',local:true},
- {name:'logs',args:'',description:'로그 화면 (Esc로 돌아옴)',local:true},
- {name:'home',args:'',description:'관리 홈 화면 (Esc로 돌아옴)',local:true},
+ {name:'logs',args:'',description:'로그 보는 법 (터미널에서 agentos logs)',local:true},
+ {name:'mouse',args:'[on|off]',description:'마우스 휠 스크롤 끄기/켜기 (끄면 글자를 그냥 끌어 선택)',local:true},
  {name:'thinking',args:'',description:'생각 보기 켜기/끄기 (Ctrl+T)',local:true},
  {name:'expand',args:'',description:'도구 호출 펼치기/접기 (Ctrl+O)',local:true},
  {name:'web',args:'',description:'웹 콘솔 주소',local:true},
@@ -34,6 +36,9 @@ export const tuiCommands:readonly SlashCommand[]=[
  {name:'exit',args:'',description:'TUI를 끝냅니다 (Ctrl+C 두 번 · Ctrl+D)',local:true},
  {name:'quit',args:'',description:'TUI를 끝냅니다',local:true},
 ];
+
+/** Commands that are gone, and what took their place: said here, never sent to the agent. */
+export const movedCommands:Readonly<Record<string,string|undefined>>={home:'홈 화면은 없어졌습니다. 상태는 /status, 대화 목록은 /sessions 입니다.'};
 
 /** Every command the input offers: the TUI's, then Control's (those the TUI does not replace). */
 export const slashCatalog:readonly SlashCommand[]=[

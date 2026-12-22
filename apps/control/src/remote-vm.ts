@@ -243,7 +243,7 @@ export class RemoteVmService{
   });
   this.drivers.delete(id);
   await this.audit('remote_vm.account_removed',{accountId:id,provider:removed.account.provider,label:removed.account.label,leftRunning:removed.vms,owner:owner.id});
-  return {removed:true,leftRunning:removed.vms,note:removed.vms?'AgentOS가 만든 VM '+removed.vms+'대는 클라우드에 그대로 남아 있고 계속 과금될 수 있습니다. 클라우드 콘솔에서 확인하세요. 연결된 SSH 서버 등록은 SSH 서버 화면에서 제거할 수 있습니다.':''};
+  return {removed:true,leftRunning:removed.vms,note:removed.vms?'AgentOS가 만든 VM '+removed.vms+'대는 클라우드에 그대로 남아 있고 계속 과금될 수 있습니다. 클라우드 콘솔에서 확인하세요. 연결된 SSH 서버 등록은 SSH 연결 화면에서 제거할 수 있습니다.':''};
  }
  /** The driver of an account with its secrets resolved now (SecretRefs are re-read when they change: cached 60 s by the resolver). */
  private async driver(account:StoredAccount):Promise<CloudDriver>{
@@ -376,7 +376,7 @@ export class RemoteVmService{
  /** GCP: put AgentOS's public key into an existing VM's ssh-keys metadata so the agentos-key connection works. */
  async installKey(owner:Principal,id:string,vmId:string,value:unknown){
   requireOwner(owner);const {user}=z.object({user:z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/)}).strict().parse(value),account=await this.account(id),driver=await this.driver(account);
-  if(!driver.installKey)throw new AppError('invalid_input',remoteVmProviderLabels[account.provider]+'는 실행 중인 VM에 키를 넣는 API가 없습니다. SSH 서버 화면의 "AgentOS 키 설치"를 쓰거나 호스트 사용자 키로 연결하세요',422);
+  if(!driver.installKey)throw new AppError('invalid_input',remoteVmProviderLabels[account.provider]+'는 실행 중인 VM에 키를 넣는 API가 없습니다. SSH 연결 화면의 "AgentOS 키 설치"를 쓰거나 호스트 사용자 키로 연결하세요',422);
   const {identity}=await this.identity.ensure();await driver.installKey(vmIdOf(vmId),user,identity.publicKey);
   await this.audit('remote_vm.key_installed',{accountId:account.id,vmId,user,fingerprint:identity.fingerprint,owner:owner.id});
   return {installed:true,user,fingerprint:identity.fingerprint};
@@ -399,7 +399,7 @@ export class RemoteVmService{
   const sshTarget=user+'@'+(isIP(address)===6?'['+address+']':address)+':'+port;
   const consoleKeys=parseConsoleHostKeys(await driver.consoleOutput(target).catch(()=>''));
   let scan:Awaited<ReturnType<SshHostService['scan']>>;
-  try{scan=await this.options.ssh.scan(owner,{alias:input.alias,target:sshTarget});}
+  try{scan=await this.options.ssh.scan(owner,{alias:input.alias,target:sshTarget},{byOwner:typeof who.owner==='string'});}
   catch(error){
    if(error instanceof AppError&&SSH_FAIL_CODES.has(error.code))throw new AppError(error.code,error.message+' — '+await this.connectHint(driver,vm,address,record,false),error.status);
    throw error;
@@ -414,7 +414,7 @@ export class RemoteVmService{
    fingerprint=input.confirmFingerprint;pinnedFrom=matches.length?'console':'owner';
   }else if(matches.length){fingerprint=matches[0]!.fingerprint;pinnedFrom='console';}
   else return {state:'needs_confirmation',reason:'VM 콘솔 출력에서 cloud-init의 호스트 키 지문을 찾지 못했습니다(부팅 직후이거나 콘솔 출력이 꺼져 있음). 아래 지문을 클라우드 콘솔의 직렬 출력이나 VM 안의 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 결과와 비교해 확인한 뒤 고정하세요. 잠시 후 다시 시도하면 콘솔에서 자동으로 읽을 수도 있습니다.',user,address,keys:live};
-  const host=await this.options.ssh.register(owner,{target:sshTarget,alias:input.alias,label:input.label??vm.name+' ('+remoteVmProviderLabels[account.provider]+')',confirmFingerprint:fingerprint},{auth});
+  const host=await this.options.ssh.register(owner,{target:sshTarget,alias:input.alias,label:input.label??vm.name+' ('+remoteVmProviderLabels[account.provider]+')',confirmFingerprint:fingerprint},{auth,byOwner:typeof who.owner==='string'});
   await this.mutate(state=>{
    const existing=state.vms.find(item=>item.accountId===account.id&&item.vmId===target&&!item.deletedAt);
    if(existing){existing.sshHostId=host.id;existing.alias=host.alias;existing.loginUser=user;}

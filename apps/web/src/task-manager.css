@@ -8,6 +8,23 @@
 .tm-check input{margin:0}
 .tm-more{margin-top:8px}
 
+/* The kit's content pane is normally the page scroller. On table tabs, reserve the remaining height
+   for the table instead. Keep the kit's single overflow wrapper so the sticky columns share its axes.
+   Short panes and stacked/mobile windows use the original page scroller, not two vertical scrollers. */
+.tm-window:has(.tm[data-table-view])>.mac-content{container-type:size;container-name:tm-content app-window}
+@container app-window (max-width:700px){
+ .tm-window:has(.tm[data-table-view])>.mac-content{container-type:inline-size}
+}
+@container tm-content (min-height:520px){
+ .tm[data-table-view]{height:100%}
+ .tm[data-table-view],.tm[data-table-view]>.tm-panel,.tm-process-list,.tm-network{display:flex;flex-direction:column;min-height:0}
+ .tm[data-table-view]>.tm-panel,.tm-process-list,.tm-network{flex:1}
+ .tm[data-table-view] :is(.tm-panel,.tm-process-list,.tm-network)>:not(.tm-process-list,.tm-network,.mac-table-scroll,[hidden]){flex:none}
+ .tm[data-table-view] :is(.tm-process-list,.tm-network)>.mac-table-scroll{flex:1;min-height:144px;overflow:auto;overscroll-behavior:contain;scroll-padding-block-start:32px}
+ .tm[data-table-view] .tm-more{align-self:start}
+}
+[data-shell="mobile"] .tm-window:has(.tm[data-table-view])>.mac-content{container-type:inline-size}
+
 /* process table: name cell and wide columns */
 .tm-name-cell{display:inline-flex;align-items:center;gap:2px;max-width:100%;vertical-align:middle}
 .mac-table td.tm-name{max-width:340px;overflow:hidden;text-overflow:ellipsis}

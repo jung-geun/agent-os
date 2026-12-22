@@ -65,6 +65,7 @@ describe.skipIf(chrome===null)('초기화권 row of AI 프로바이더 in a real
    return reply?json(reply.body,reply.status??200):json({error:{code:'unmocked',message:'no fixture'}},method==='GET'?404:409);
   });
   await page.goto(`${base}/audit.html?path=%2Fmodel-connections&width=${width}&height=900`);
+  await page.locator(`[data-connection="${claude}"]`).getByRole('button',{name:/상세$/}).click({timeout:20_000});
   await page.locator(`[data-reset-pass="${claude}"]`).waitFor({timeout:20_000});
   return {page,errors,posts,dialogs,view,confirm:(value:boolean)=>{accept=value;}};
  }
@@ -86,7 +87,8 @@ describe.skipIf(chrome===null)('초기화권 row of AI 프로바이더 in a real
    expect(await select.inputValue()).toBe('');
    expect(await row.locator('small.muted').textContent()).toMatch(/자동으로 쓰지 않습니다.*한 번씩 알립니다/);
    // An account whose passes cannot be read says why instead of showing nothing.
-   await page.getByRole('tablist',{name:'AI 프로바이더 계열'}).getByRole('tab',{name:/ChatGPT|OpenAI/}).click();
+   await page.getByRole('tablist',{name:'등록된 프로바이더'}).getByRole('tab',{name:/ChatGPT|OpenAI/}).click();
+   await page.locator(`[data-connection="${chatgpt}"]`).getByRole('button',{name:/상세$/}).click();
    const other=page.locator(`[data-reset-pass="${chatgpt}"]`);
    expect(await other.locator('.reset-pass-state').textContent()).toMatch(/조회 권한 없음/);
    expect(await other.locator('.reset-pass-list').count()).toBe(0);
@@ -170,7 +172,7 @@ describe.skipIf(chrome===null)('초기화권 row of AI 프로바이더 in a real
    const measured=await page.evaluate(()=>{
     const content=document.getElementById('audit-content')!,frame=content.getBoundingClientRect();
     const boxes=[...document.querySelectorAll('.reset-pass,.reset-pass-list li,.reset-pass-mode select,.reset-pass-list button,.reset-pass-defaults,.reset-pass-fields select,.reset-pass-fields input')].map(node=>node.getBoundingClientRect());
-    const text=getComputedStyle(document.querySelector('.reset-pass-state')!),card=getComputedStyle(document.querySelector('.provider-card')!);
+    const text=getComputedStyle(document.querySelector('.reset-pass-state')!),card=getComputedStyle(document.querySelector('.account-detail')!);
     return {count:boxes.length,outside:boxes.filter(box=>box.width<=0||box.left<frame.left-1||box.right>frame.right+1).length,sideways:content.scrollWidth-content.clientWidth,color:text.color,background:card.backgroundColor};
    });
    expect(measured.count).toBeGreaterThanOrEqual(9);

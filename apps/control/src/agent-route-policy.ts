@@ -152,6 +152,16 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/dev-hosts/:alias/probe','deny'],
  ['POST','/api/dev-hosts/:alias','deny'],
  ['DELETE','/api/dev-hosts/:alias','deny'],
+ // SSH connections (ssh-connections.ts): one list with a switch per connection; only the owner adds, changes or switches one on.
+ ['GET','/api/ssh-connections','deny'],
+ ['POST','/api/ssh-connections/scan','deny'],
+ ['POST','/api/ssh-connections/check-key','deny'],
+ ['POST','/api/ssh-connections','deny'],
+ ['PATCH','/api/ssh-connections/:alias','deny'],
+ ['POST','/api/ssh-connections/:alias/switch','deny'],
+ ['POST','/api/ssh-connections/:alias/test','deny'],
+ ['POST','/api/ssh-connections/:alias/server','deny'],
+ ['DELETE','/api/ssh-connections/:alias','deny'],
  // Reset passes (reset-pass-routes.ts): the owner's passes and modes; spending one is never an agent's call.
  ['GET','/api/reset-passes','deny'],
  ['POST','/api/reset-passes/settings','deny'],
@@ -434,6 +444,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/native-agent/sessions/:id/questions/close','deny'],
  ['POST','/api/native-agent/sessions','deny'],
  ['GET','/api/native-agent/sessions/:id','deny'],
+ ['GET','/api/native-agent/sessions/:id/background','deny'],
  ['GET','/api/native-agent/context','deny'],
  ['GET','/api/native-agent/sessions/:id/context','deny'],
  ['GET','/api/native-agent/sessions/:id/suggestions','deny'],
@@ -623,6 +634,10 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['DELETE','/api/cli/tool-permissions/:id','deny'],
  // `agentos connect` (scripts/agentos-cli/connect-guide.ts): the model connections and their live check, owner CLI only.
  ['GET','/api/cli/model-connections','deny'],
+ ['GET','/api/cli/model-tiers','deny'],
+ ['PUT','/api/cli/model-tiers/:tier','deny'],
+ ['POST','/api/cli/model-providers/:key/refresh','deny'],
+ ['GET','/api/cli/stats','deny'],
  ['POST','/api/cli/model-connections/:id/check','deny'],
  ['GET','/api/cli/projects','deny'],
  ['GET','/api/cli/projects/:id/todos','deny'],
@@ -793,6 +808,7 @@ export const agentRoutePolicies:readonly (readonly [string,string,AgentRoutePoli
  ['POST','/api/agent-vault/wiki-lint/run','deny'],
  // `agentos vault status|update|rollback` (cli-routes.ts).
  ['GET','/api/cli/composer-status','deny'],
+ ['GET','/api/cli/tasks','deny'],
  ['GET','/api/cli/agent-vault','deny'],
  ['POST','/api/cli/agent-vault/update','deny'],
  ['POST','/api/cli/agent-vault/rollback','deny'],

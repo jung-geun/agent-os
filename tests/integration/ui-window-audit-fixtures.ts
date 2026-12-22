@@ -85,6 +85,44 @@ const connections=[
 const proposals={pending:[{id:uuid(620),actor:{kind:'agent',id:uuid(300)},kind:'ssh-host',type:'openclaw',endpoint:'wss://gpu-box.tailnet-1234.ts.net:18789',name:'gpu-box OpenClaw',fingerprint:hex('fp1',16),reason:'GPU 작업을 원격 OpenClaw로 보내기 위해 연결을 제안합니다.',state:'pending',createdAt:iso(20),expiresAt:iso(-1420),resolvedAt:null,connectionId:null,error:null}],recent:[]};
 const sshOverview={agent:{state:'available',identities:[{bits:256,fingerprint:'SHA256:'+hex('k1',43),type:'ED25519'}],message:null},config:{aliases:[{alias:'build-server',registered:true},{alias:'gpu-box',registered:false},{alias:'legacy-bastion-host-with-very-long-alias',registered:false}],skipped:[{pattern:'*.corp',reason:'와일드카드 패턴은 등록할 수 없습니다.'}],warnings:['~/.ssh/config의 Include 지시문 1개를 따라가지 않았습니다.'],truncated:false},
  hosts:[{id:uuid(630),alias:'build-server',label:'빌드 서버',user:'deploy',host:'build-server-with-a-long-hostname.internal.example',port:22,source:'config',hostKey:{type:'ssh-ed25519',fingerprint:'SHA256:'+hex('hk',43)},revision:2,createdAt:iso(4000)}]};
+/** 설정 › SSH 연결: one row per state (ssh-connections.tsx), names and hosts long enough to wrap. */
+const sshDev={sandboxFull:true,connection:{state:'connected',openMs:150},enabled:true,usable:true,workRoot:'~/agentos-work',workRootPath:'/home/builder/agentos-work',fingerprint:'SHA256:'+hex('hk',43),
+ facts:{os:'Linux',osVersion:'Ubuntu 24.04 LTS',arch:'x86_64',cpus:32,memoryMb:128000,home:'/home/builder',user:'builder',shell:'/usr/bin/zsh',diskFreeMb:400000,tools:{bash:'GNU bash, version 5.2.21',git:'git version 2.43.0',docker:'Docker version 27.1.1'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:iso(3),error:null},blocked:null,updatedAt:iso(3)};
+const sshRow=(alias:string,name:string,state:string,change:Record<string,unknown>={})=>({alias,name,kind:'manual',enabled:true,state,detail:null,checkedAt:iso(3),target:{user:'deploy',host:'192.0.2.20',port:22},auth:'default',key:null,fingerprint:'SHA256:'+hex('hk',43),partial:null,dev:{...sshDev,alias,label:name},server:{id:uuid(630)},...change});
+export const sshConnections=[
+ sshRow('build-server','빌드 서버','connected'),
+ sshRow('gpu','GPU 서버 (아주 긴 표시 이름으로 줄바꿈을 확인하는 연결)','connected',{target:{user:'deploy',host:'gpu-box-with-a-long-hostname.internal.example.com',port:2222},auth:'key',key:{type:'ssh-ed25519',fingerprint:'SHA256:'+hex('k1',43)}}),
+ sshRow('jump','jump','off',{enabled:false,kind:'config',server:null,dev:{...sshDev,alias:'jump',label:'jump',enabled:false,usable:false,connection:{state:'disconnected',openMs:null}}}),
+ sshRow('staging','스테이징','auth',{enabled:false,detail:'공개 키 인증이 거부되었습니다. 키가 ssh-agent에 등록되어 있어야 합니다.',dev:{...sshDev,alias:'staging',label:'스테이징',enabled:false,usable:false}}),
+ sshRow('old-mac','예전 맥','hostkey',{enabled:false,detail:'호스트 키가 고정한 키와 다릅니다. 서버 재설치가 확실하면 연결 시험 후 새 지문을 확인하고 다시 켜세요.',dev:{...sshDev,alias:'old-mac',label:'예전 맥',enabled:false,usable:false,blocked:'다름'}}),
+ sshRow('edge','엣지 VM','offline',{kind:'server',dev:null,detail:'SSH 서버에 연결하지 못했습니다. 주소·포트·네트워크를 확인하세요.'}),
+ sshRow('mixed','mixed','unchecked',{partial:'server',kind:'config',dev:{...sshDev,alias:'mixed',label:'mixed',enabled:false,usable:false}}),
+];
+const sshReply=(body:unknown,status=200)=>({status,contentType:'application/json',body:JSON.stringify(body)});
+export const sshScan=(knownHosts:'absent'|'match'|'mismatch'='absent')=>({user:'deploy',host:'server.example.com',port:22,knownHosts,knownHostsName:'server.example.com',keys:[{type:'ssh-ed25519',fingerprint:'SHA256:'+hex('n1',43),known:knownHosts==='match'},{type:'ecdsa-sha2-nistp256',fingerprint:'SHA256:'+hex('n2',43),known:false}]});
+/** Opens the page at one stage of its dialogs; changes are answered here. */
+const sshStage=(stage:'menu'|'add'|'add-key'|'confirm'|'mismatch'|'saved-off'|'error'|'edit'|'probe'|'delete'|'install'|'advanced')=>async(page:Page)=>{
+ await page.route(url=>url.pathname.startsWith('/api/ssh-connections/')||url.pathname==='/api/ssh-connections',route=>{
+  const path=new URL(route.request().url()).pathname;if(route.request().method()==='GET')return route.fallback();
+  if(path.endsWith('/scan'))return stage==='error'?route.fulfill(sshReply({error:{code:'ssh_host_unreachable',message:'서버의 SSH 호스트 키를 받지 못했습니다. 주소·포트·네트워크를 확인하세요'}},503)):route.fulfill(sshReply(sshScan(stage==='mismatch'?'mismatch':'absent')));
+  if(path.endsWith('/test'))return route.fulfill(sshReply({kind:'dev',item:sshConnections[4],probe:{alias:'old-mac',target:{user:'deploy',hostname:'192.0.2.20',port:22,proxied:false},hostKey:{state:'changed',knownHostsName:'192.0.2.20',keys:[{type:'ssh-ed25519',fingerprint:'SHA256:'+hex('n1',43),known:false,scanned:true}],pinned:'SHA256:'+hex('hk',43),suggested:null},facts:null,status:null,error:null}}));
+  if(path==='/api/ssh-connections')return route.fulfill(sshReply({item:sshConnections[3],error:{code:'ssh_auth_failed',message:'공개 키 인증이 거부되었습니다.'}}));
+  return route.fallback();
+ });
+ const menu=async(name:string,item?:string)=>{await page.locator('.sshc-row',{has:page.locator('strong',{hasText:name})}).locator('.sshc-menu > summary').click({timeout:5000});if(item)await page.getByRole('menuitem',{name:item}).click({timeout:5000});};
+ if(stage==='menu')await menu('빌드 서버');
+ else if(stage==='edit')await menu('GPU 서버','편집…');else if(stage==='probe')await menu('예전 맥','연결 시험');else if(stage==='delete')await menu('GPU 서버','삭제…');else if(stage==='install')await menu('빌드 서버','키 설치…');
+ else if(stage==='advanced')await page.locator('.sshc-advanced > summary').click({timeout:5000});
+ else{
+  await page.getByRole('button',{name:'추가',exact:true}).click({timeout:5000});
+  if(stage==='add-key')await page.getByRole('group',{name:'인증'}).getByRole('button',{name:'인증 키'}).click({timeout:5000});
+  if(!stage.startsWith('add')){
+   await page.getByLabel('이름',{exact:true}).fill('새 서버');await page.getByLabel('호스트 이름 또는 IP').fill('deploy@server.example.com');await page.getByRole('button',{name:'다음'}).click({timeout:5000});
+   if(stage==='saved-off'){await page.getByRole('checkbox',{name:/같음을 확인했습니다/}).check({timeout:5000});await page.getByRole('button',{name:'확인하고 추가'}).click({timeout:5000});}
+  }
+ }
+ await page.waitForTimeout(500);
+};
 const standalone={reportedAt:iso(0),eventCursor:'1200',items:[{id:uuid(600),label:'OpenClaw (이 Mac)',status:'online',lastSeenAt:iso(0),lastActivityAt:iso(1),lastActivity:{id:'act-1',tool:'agent_os_desktop',action:'command',kind:'open-app',phase:'applied',startedAt:iso(1),finishedAt:iso(1)}}]};
 
 // ---- System metrics / memory ----
@@ -103,7 +141,7 @@ const modelSpec=(id:string,name:string,provider:string,api:string,contextWindow:
 const claudeModels=[modelSpec('claude-sonnet-4-5-20250929','Claude Sonnet 4.5','anthropic','anthropic-messages',200000),modelSpec('claude-opus-4-1-20250805','Claude Opus 4.1','anthropic','anthropic-messages',200000)];
 const openaiModels=[modelSpec('gpt-5.1-codex','GPT-5.1 Codex','openai-codex','openai-codex-responses',400000),modelSpec('gpt-5.1','GPT-5.1','openai-codex','openai-codex-responses',400000)];
 const modelConnections=[
- {id:uuid(700),providerId:'anthropic',label:'Claude 구독 (owner@example.invalid)',methodId:'oauth',status:'configured',verification:'inference_succeeded',createdAt:iso(20000),verifiedAt:iso(30),plan:{name:'Claude Max 20x',known:true,email:'owner@example.invalid',organization:"소유자's Organization With A Long Name"},account:{state:'ok',checkedAt:iso(5),usage:{checkedAt:iso(5),fiveHour:{usedPercent:37,resetsAt:Math.round(now/1000)+7200},sevenDay:{usedPercent:81,resetsAt:Math.round(now/1000)+86400*3}}},models:claudeModels},
+ {id:uuid(700),providerId:'anthropic',label:'Claude 구독 (owner@example.invalid)',methodId:'oauth',status:'configured',verification:'inference_succeeded',createdAt:iso(20000),verifiedAt:iso(30),plan:{name:'Claude Max 20x',known:true,email:'owner@example.invalid',organization:"소유자's Organization With A Long Name"},account:{state:'ok',checkedAt:iso(5),usage:{checkedAt:iso(5),fiveHour:{usedPercent:37,resetsAt:Math.round(Date.now()/1000)+7200},sevenDay:{usedPercent:81,resetsAt:Math.round(Date.now()/1000)+86400*3}}},models:claudeModels},
  {id:uuid(701),providerId:'openai-codex',label:'ChatGPT Pro',methodId:'oauth',status:'configured',verification:'discovered',createdAt:iso(10000),plan:{name:'ChatGPT Pro',known:true},account:{state:'expired',checkedAt:iso(600)},models:openaiModels},
  {id:uuid(702),providerId:'openrouter',label:'OpenRouter API 키 (팀 공용 결제 계정)',methodId:'api_key',status:'disconnected',verification:'unverified',createdAt:iso(5000),models:[]},
 ];
@@ -132,6 +170,14 @@ const modelProviders={version:'2026.12.1',items:[
  {id:'openrouter',label:'OpenRouter',chat:true,envVars:['OPENROUTER_API_KEY'],authMethods:[{id:'api_key',label:'API 키',kind:'api_key'}],models:[],source:'builtin'},
  {id:'google',label:'Google Gemini',chat:true,envVars:['GEMINI_API_KEY','GOOGLE_API_KEY'],authMethods:[{id:'api_key',label:'API 키',kind:'api_key'}],models:[],source:'builtin'},
 ]};
+/** Tokens per account for 설정 › AI 프로바이더: a busy plan, a key with a cost, a CLI that reports no tokens; the other accounts have no record. */
+const accountUsageFixture=(query:URLSearchParams)=>{
+ const stats=usageStatsFixture(query),template=stats.accounts[0]!;
+ const share=stats.bucket==='hour'?0.05:1;
+ const row=(id:string,label:string,scale:number,extra:object={})=>{const tokens=stats.series.map((_,index)=>Math.round(scale*share*(index%5===1?0:40_000+(index*37%11)*21_000))),sum=tokens.reduce((total,value)=>total+value,0);return {account:{...template,key:id,label,requests:42,failed:0,input:sum,output:0,cacheRead:0,cacheWrite:0,unpriced:0,...extra},tokens};};
+ const rows=[row(uuid(700),'Claude',4),row(uuid(703),'OpenAI API',1,{cost:3.42,unpriced:2}),row(uuid(731),'Gemini (Antigravity CLI)',0,{requests:7,cost:0})];
+ return {...stats,accounts:rows.map(item=>item.account),accountSeries:rows.map(item=>({key:item.account.key,tokens:item.tokens}))};
+};
 const agy=cliAgentDefinitions.antigravity;
 const antigravityAgent=CliAgentStatus.parse({
  id:agy.id,label:agy.label,binary:agy.binary,installed:true,binaryPath:'/Users/owner/.local/bin/agy',version:'1.6.1',
@@ -447,6 +493,13 @@ const gitLog=(id:string,query:URLSearchParams)=>({id,path:'/Users/owner/code/aft
   .map((subject,index)=>({sha:(index+10).toString(16).repeat(20).slice(0,40),subject,author:index%2?'owner':'AgentOS sub-agent',at:iso(12+index*340),unpushed:index<3}))});
 
 const routes:[RegExp,Handler][]=[
+ [/^\/api\/native-agent\/web-search$/,()=>{
+  const links=[['brave','Brave Search'],['tavily','Tavily'],['ollama','Ollama Cloud'],['searxng','SearXNG'],['gemini','Google 검색(Gemini)'],['duckduckgo','DuckDuckGo(HTML)']] as const;
+  return {provider:'auto',backend:'gemini',order:links.map(([id])=>id),disabled:['searxng'],failover:true,providers:['auto',...links.map(([id])=>id),'perplexity','openai','anthropic'],
+   braveKey:'설정됨',tavilyKey:'없음',ollamaKey:'없음',searxngUrl:'없음',perplexityKey:'없음',
+   engines:links.map(([id,label])=>({id,label,enabled:id!=='searxng',state:id==='brave'?'쉬는 중':id==='gemini'||id==='duckduckgo'?'사용 가능':'키 없음',until:id==='brave'?Date.now()+300_000:null,reason:id==='brave'?'요청 한도 (HTTP 429)':null})),
+   answer:{autoOrder:['gemini','perplexity','openai','anthropic'],using:'gemini',backends:[{id:'gemini',label:'Gemini(Google 검색 그라운딩)',available:true,source:'API 키 연결',defaultModel:'gemini-flash',note:''}]}};
+ }],
  [/^\/api\/me$/,()=>({id:'owner:'+uuid(1),name:'소유자',email:'owner@example.invalid'})],
  [/^\/api\/owner\/profile$/,()=>({user:{id:'owner:'+uuid(1),name:'소유자',email:'owner@example.invalid',username:'owner'},session:{expiresAt:'2027-01-15T12:00:00.000Z'}})],
  [/^\/api\/remote-access$/,()=>remoteAccessStatus],
@@ -571,7 +624,7 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/native-agent\/discord\/users$/,()=>nativeDiscordUsers],
  [/^\/api\/native-agent\/discord\/users\/[^/]+$/,()=>nativeDiscordUsers.users[0]],
  [/^\/api\/native-agent$/,()=>nativeStatus],
- [/^\/api\/native-agent\/stats$/,query=>usageStatsFixture(query)],
+ [/^\/api\/native-agent\/stats$/,query=>query.get('accountSeries')==='1'?accountUsageFixture(query):usageStatsFixture(query)],
  [/^\/api\/activity\/status$/,()=>activityStatus],
  // 파일 탐색기 · 디스크 탐색기 (disk-explorer-ui-fixtures.ts): a fake home, a scan still counting, big files, a protected folder.
  [/^\/api\/fs\//,(query,method,pathname)=>pathname==='/api/fs/raw'?null:fakeFsAnswer(method,pathname??'',query,{})],
@@ -612,6 +665,7 @@ const routes:[RegExp,Handler][]=[
   {id:'github',name:'GitHub',kind:'github',kindLabel:'GitHub',host:'https://github.com',insecureHttp:false,apiUrl:'https://api.github.com',method:'token',username:null,hasToken:true,tokenRef:null,ssh:null,scopes:['example-org'],protectedBranches:['main','master','release/*'],allowDevHosts:true,caBundle:null,memo:'',usable:true,problem:null,status:{ok:true,checkedAt:'2026-12-20T10:00:00.000Z',via:'api',login:'fake-bot',tokenScopes:['repo'],expiresAt:'2027-03-01',error:null,code:null},lastUsedAt:'2026-12-20T11:00:00.000Z',addedAt:'2026-12-19T10:00:00.000Z',updatedAt:'2026-12-19T10:00:00.000Z'},
   {id:'gitlab-self',name:'사내 GitLab (아주 긴 이름으로 줄바꿈 확인용 자체 호스팅 인스턴스)',kind:'gitlab-self',kindLabel:'자체 호스팅 GitLab',host:'https://gitlab.internal.example.com:8443',insecureHttp:false,apiUrl:null,method:'ssh',username:null,hasToken:false,tokenRef:null,ssh:{keySource:'generated',keyPath:null,publicKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE agentos-git-gitlab-self',keyFingerprint:'SHA256:FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake123',user:'git',port:2222,hostname:'gitlab.internal.example.com',hostKeyFingerprint:null,hostKeyType:null},scopes:[],protectedBranches:[],allowDevHosts:false,caBundle:null,memo:'',usable:false,problem:'호스트 키를 확인·고정하지 않았습니다',status:null,lastUsedAt:null,addedAt:'2026-12-19T10:00:00.000Z',updatedAt:'2026-12-19T10:00:00.000Z'}],
   recent:[{at:'2026-12-20T11:00:00.000Z',source:'github',host:'https://github.com',path:'example-org/app.git',action:'push',operation:'push',outcome:'denied',reason:'보호 브랜치 push 거부: main (GitHub의 보호 브랜치 규칙). 다른 브랜치에 push하고 PR/MR로 병합하세요.'}],helper:{active:true,note:null}})],
+ [/^\/api\/ssh-connections$/,()=>({items:sshConnections,problem:null})],
  [/^\/api\/dev-hosts\/connections$/,()=>({'build-server':{state:'connected',openMs:150}})],
  [/^\/api\/dev-hosts$/,()=>({local:{alias:'local',facts:{os:'Darwin',osVersion:'macOS 27.3',arch:'arm64',cpus:8,memoryMb:8192,home:'/Users/builder',user:'builder',shell:'/bin/zsh',diskFreeMb:20000,tools:{bash:'GNU bash, version 3.2.57',git:'git version 2.50.1',rsync:'openrsync: protocol version 29'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:'2026-01-01T00:00:00.000Z',error:null}},hosts:[{alias:'build-server',label:'Build server with a rather long display name',enabled:true,usable:true,sandboxFull:false,connection:{state:'connected',openMs:150},workRoot:'~/agentos-work',workRootPath:'/home/builder/agentos-work',fingerprint:'SHA256:fakefakefakefakefakefakefakefakefakefakefak',facts:{os:'Linux',osVersion:'Ubuntu 24.04 LTS',arch:'x86_64',cpus:32,memoryMb:128000,home:'/home/builder',user:'builder',shell:'/usr/bin/zsh',diskFreeMb:400000,tools:{bash:'GNU bash, version 5.2.21',git:'git version 2.43.0',node:'v22.3.0',python3:'Python 3.12.3',docker:'Docker version 27.1.1',rsync:'rsync version 3.2.7'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:'2026-01-01T00:00:00.000Z',error:null},blocked:null,updatedAt:'2026-01-01T00:00:00.000Z'},{alias:'old-mac',label:'old-mac',enabled:false,usable:false,workRoot:'~/agentos-work',workRootPath:null,fingerprint:'SHA256:fakefakefakefakefakefakefakefakefakefakefa2',facts:null,status:{online:false,load:null,memAvailableMb:null,checkedAt:'2026-01-01T00:00:00.000Z',error:'SSH 서버에 연결하지 못했습니다.'},blocked:'호스트 키가 고정한 키와 다릅니다 (fake).',updatedAt:'2026-01-01T00:00:00.000Z'}],candidates:[{alias:'build-server',registered:true,infra:false,proxied:false,user:'builder',hostname:'192.0.2.20',port:2222,},{alias:'lab-mini',registered:false,infra:false,proxied:false,user:'builder',hostname:'192.0.2.30',port:22},{alias:'node12',registered:false,infra:true,proxied:true,user:'builder',hostname:'198.51.100.12',port:22}],warnings:[],truncated:false,defaultWorkRoot:'~/agentos-work'})],
  [/^\/api\/remote-vm\/accounts$/,()=>({accounts:[],providers:[],defaultMaxCreated:5,billingWarning:'클라우드 VM은 과금됩니다.'})],
@@ -758,6 +812,8 @@ const guideModels=[modelSpec('gpt-5.1-mini','GPT-5.1 mini','openai','openai-resp
 const guideProviders={version:'2026.12.1',items:[...modelProviders.items,
  {id:'openai',label:'OpenAI',chat:true,envVars:['OPENAI_API_KEY'],authMethods:[{id:'oauth',label:'ChatGPT',kind:'oauth'},{id:'device-code',label:'ChatGPT device code',kind:'device_code'},{id:'api-key',label:'OpenAI API key',kind:'api_key'}],models:[],source:'builtin'},
  {id:'ollama',label:'Ollama',chat:true,envVars:[],authMethods:[{id:'no-auth',label:'Explicit local endpoint (no authentication)',kind:'custom'}],models:[],source:'builtin'},
+ {id:'anthropic-vertex',label:'Anthropic Vertex',chat:true,envVars:[],authMethods:[{id:'service-account',label:'Google service account / isolated ADC',kind:'custom'}],models:[],source:'external'},
+ ...[['groq','Groq'],['mistral','Mistral'],['deepseek','DeepSeek'],['xai','xAI'],['opencode','OpenCode Zen']].map(([id,label])=>({id:id!,label:label!,chat:true,envVars:[],authMethods:[{id:'api-key',label:'API key',kind:'api_key'}],models:[],source:'builtin'})),
 ]};
 const guideNew={id:uuid(710),providerId:'openai',label:'ChatGPT · OpenAI API 키',methodId:'api-key',status:'configured',verification:'discovered',createdAt:iso(1),models:guideModels};
 const guideOllamaId=uuid(704);
@@ -767,17 +823,39 @@ const guideConnections=[...modelConnections,
  {id:guideOllamaId,providerId:'ollama',label:'Ollama (로컬)',methodId:'no-auth',status:'configured',verification:'discovered',createdAt:iso(800),models:[],
   activity:{lastFailure:{at:iso(3),code:'provider_network',reason:'모델 공급자 오류: Ollama 연결 문제(ECONNREFUSED)'}}},
 ];
+// A conversation whose answer is over while two terminals, a sub-agent and a job it started still run; and one whose last run failed.
+const backgroundWork={jobs:1,agents:1,terminals:2};
+const backgroundSessions=nativeSessions.map((item,index)=>index===0?{...item,background:backgroundWork}:index===2?{...item,background:{jobs:0,agents:0,terminals:1}}:item);
+const backgroundTerminal=(address:string,label:string,minutes:number)=>({kind:'terminal',id:'terminal:'+address,label,startedAt:iso(minutes),sessionId:null,address,attach:'hc attach '+address});
+export const backgroundAnswer=(_method:string,pathname:string):Answer|null=>pathname==='/api/native-agent/sessions'?{body:{items:backgroundSessions}}
+ :pathname==='/api/native-agent/sessions/'+uuid(800)+'/background'?{body:{...backgroundWork,items:[backgroundTerminal('t2s','small-b4-rounds',151),
+  backgroundTerminal('t2w','cd /Users/owner/Library/AgentOS/native-workspace/bench; caffeinate -i .venv/bin/python rounds.py --deployments small…',149),
+  {kind:'agent',id:'agent:'+uuid(804),label:'통합 테스트 결과 분석',startedAt:iso(36),sessionId:uuid(804),address:null,attach:null},{kind:'job',id:'job:'+uuid(820)+':j1',label:'pnpm vitest run',startedAt:iso(33),sessionId:null,address:null,attach:null}]}}
+ :pathname==='/api/native-agent/sessions/'+uuid(802)+'/background'?{body:{jobs:0,agents:0,terminals:1,items:[backgroundTerminal('t3','window-audit',9)]}}:null;
 const guideAnswer=(_method:string,pathname:string):Answer|null=>pathname==='/api/model-providers'?{body:guideProviders}:pathname==='/api/model-connections'?{body:{items:guideConnections}}:null;
+/** Every state of the accounts table: several accounts, long names, Antigravity windows, an unread plan, a delayed reading, a broken connection. */
+const tableConnections=[modelConnections[0]!,
+ {id:uuid(732),providerId:'anthropic',label:'Claude Pro (예비 계정)',methodId:'import-oauth',status:'configured',verification:'discovered',createdAt:iso(300),plan:{name:'Claude Pro',known:true,email:'second.owner.with.a.long.address@example.invalid'},account:{state:'ok',checkedAt:iso(9),usage:{checkedAt:iso(9),status:'rejected',fiveHour:{usedPercent:100,resetsAt:Math.round(Date.now()/1000)+3600},sevenDay:{usedPercent:64.5,resetsAt:Math.round(Date.now()/1000)+86400*5}}},quotaDelay:{at:iso(4),reason:'429 요청이 많음'},models:claudeModels},
+ {id:uuid(733),providerId:'anthropic',label:'Claude 구독 (아직 읽지 않음)',methodId:'setup-token',status:'configured',verification:'unverified',createdAt:iso(200),account:{state:'ok',checkedAt:iso(20)},models:[],health:{state:'quarantined',code:'provider_server_error',reason:'응답 오류가 이어짐',since:iso(8),until:iso(-20)},issues:[{code:'model_invalid',modelId:'claude-example',message:'모델 정보를 읽지 못해 뺐습니다'}]},
+ {id:uuid(731),providerId:'antigravity-cli',label:'Gemini (Antigravity CLI)',methodId:'cli-login',status:'configured',verification:'unverified',createdAt:iso(60),plan:{name:'Antigravity 구독 (CLI)',known:true},models:[],antigravityUsage:{available:true,checkedAt:iso(3),lines:['Gemini models › Gemini Weekly Limit (weekly): 8.4% 남음 · 초기화 '+new Date(Date.now()+4*86400_000).toISOString(),'Gemini models › Five Hour Limit (5h): 71% 남음 · 초기화 '+new Date(Date.now()+7200_000).toISOString(),'Claude and GPT models › Weekly Limit (weekly): 100% 남음','plan: Google AI Pro']}},
+ {...modelConnections[2]!},
+];
+const tableAnswer=(method:string,pathname:string):Answer|null=>pathname==='/api/model-connections'?{body:{items:tableConnections}}:guideAnswer(method,pathname);
+const openDetail=async(page:Page,id:string)=>{await page.locator(`[data-connection="${id}"]`).getByRole('button',{name:/상세$/}).click({timeout:5000});await page.locator('.account-detail').waitFor({timeout:5000});};
 const firstTimeGuideAnswer:NonNullable<AuditWindow['answer']>=(method,path)=>path==='/api/model-connections'?{body:{items:[]}}:guideAnswer(method,path);
 const selectConnectionFamily=(name:RegExp)=>async(page:Page)=>{
- const tab=page.getByRole('tablist',{name:'AI 프로바이더 계열'}).getByRole('tab',{name});
+ const tab=page.getByRole('tablist',{name:'등록된 프로바이더'}).getByRole('tab',{name});
  await tab.click({timeout:5000});
  return page.getByRole('tabpanel',{name});
 };
-const familyAdd=(name:RegExp,kind:RegExp)=>async(page:Page)=>{
- const family=await selectConnectionFamily(name)(page);
- await family.getByRole('tablist',{name:'계정 종류'}).getByRole('tab',{name:kind}).click({timeout:5000});
- await family.getByRole('tabpanel',{name:kind}).waitFor({timeout:5000});
+/** The add panel of a provider: from its tile under 프로바이더 추가, or from "계정 추가" of a registered one. */
+const familyAdd=(label:string,kind:RegExp,registered=false)=>async(page:Page)=>{
+ if(registered)await page.getByRole('button',{name:'계정 추가',exact:true}).click({timeout:5000});
+ else await page.getByRole('group',{name:'추가할 프로바이더'}).getByRole('button',{name:label+' 추가',exact:true}).click({timeout:5000});
+ const panel=page.getByRole('region',{name:label+' 계정 추가',exact:true});
+ await panel.getByRole('tablist',{name:'계정 종류'}).getByRole('tab',{name:kind}).click({timeout:5000});
+ await panel.getByRole('tabpanel',{name:kind}).waitFor({timeout:5000});
+ await page.waitForTimeout(400);
 };
 /** The wizard up to `stage`: ① kind, ② provider, ③ its steps, ④ a check that fails on insufficient_quota, ⑤ what next. */
 const connectWizard=(stage:'kind'|'api'|'local'|'test'|'next')=>async(page:Page)=>{
@@ -820,6 +898,9 @@ export const auditWindows:AuditWindow[]=[
  {id:'external-agents-migration',path:'/external-agents?tab=migration'},
  {id:'external-agents-remote',path:'/external-agents?tab=remote'},
  {id:'external-agents-ssh',path:'/external-agents?tab=ssh'},
+ ...(['menu','add','add-key','confirm','mismatch','saved-off','error','edit','probe','delete','install','advanced'] as const).map(stage=>({id:'ssh-connections-'+stage,path:'/agent-settings/dev-hosts',prepare:sshStage(stage)})),
+ {id:'ssh-connections-empty',path:'/agent-settings/dev-hosts',answer:(_method,pathname)=>pathname==='/api/ssh-connections'?{body:{items:[],problem:null}}:null},
+ {id:'ssh-connections-unreadable',path:'/agent-settings/dev-hosts',answer:(_method,pathname)=>pathname==='/api/ssh-connections'?{body:{items:sshConnections.map(item=>({...item,enabled:false,state:'unreadable'})),problem:'SSH 연결 상태 파일을 읽을 수 없습니다 (dev-hosts.json is not JSON)'}}:null},
  {id:'agent-screen',path:'/agent-screen'},
  {id:'task-console',path:'/task-console'},
  {id:'task-console-long',path:'/task-console',prepare:pickLongSession},
@@ -833,6 +914,10 @@ export const auditWindows:AuditWindow[]=[
  {id:'task-console-suggestions',path:'/task-console',prepare:async page=>{await page.locator('.next-input-chip').first().waitFor({timeout:8000});await page.waitForTimeout(300);}},
  // The chat's side panel shows one view at a time; each view is its own state (opened at 420px, then remembered for the wider widths).
  {id:'task-console-subagents',path:'/task-console',prepare:async page=>{for(const history of await page.locator('.chat-run-history:not([open]) > summary').all())await history.click({timeout:5000});const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click({timeout:5000});await page.locator('.chat-tool .chat-thread-card').first().waitFor({timeout:5000});await page.waitForTimeout(200);}},
+ // The answer is over but work it started still runs: row, header, answer, chip; then the 태스크 panel; then under a failed run.
+ {id:'task-console-background',path:'/task-console',answer:backgroundAnswer,prepare:async page=>{await page.locator('.chat-background li').first().waitFor({timeout:8000});await page.waitForTimeout(300);}},
+ {id:'task-console-background-tasks',path:'/task-console',answer:backgroundAnswer,prepare:async page=>{await page.locator('.chat-background-chip').click({timeout:8000});await page.getByRole('region',{name:'작업 중인 터미널 2개'}).waitFor({timeout:5000});await page.waitForTimeout(300);}},
+ {id:'task-console-background-failed',path:'/task-console',answer:backgroundAnswer,prepare:async page=>{await pickResumeSession(page);await page.locator('.chat-background li').first().waitFor({timeout:8000});}},
  {id:'task-console-tasks',path:'/task-console',prepare:clickTab(/^태스크/,'button')},
  {id:'task-console-project-todo',path:'/task-console',prepare:async page=>{await clickTab(/^태스크/,'button')(page);await page.getByRole('tab',{name:/^프로젝트 TODO/}).click({timeout:5000});await page.waitForTimeout(700);}},
  {id:'task-console-sources',path:'/task-console',prepare:clickTab(/^출처/,'button')},
@@ -854,19 +939,20 @@ export const auditWindows:AuditWindow[]=[
  {id:'task-console-full-dialog',path:'/task-console',prepare:async page=>{await page.getByRole('button',{name:/^권한 모드/}).click({timeout:5000});await page.locator('.perm-mode-list button[data-mode="full"]').click({timeout:5000});await page.locator('dialog.perm-full-dialog[open]').waitFor({timeout:5000});await page.waitForTimeout(300);}},
  {id:'model-connections',path:'/model-connections'},
  // 프로바이더 추가: Gemini opens on its API key tab with the terms-risk kinds disabled; then its CLI 실행 slot, and a Claude subscription login.
- {id:'model-connections-api',path:'/model-connections',prepare:familyAdd(/^Gemini,/,/^API 키/)},
+ {id:'model-connections-api',path:'/model-connections',prepare:familyAdd('Gemini',/^API 키/)},
  {id:'model-connections-cli',path:'/model-connections',prepare:async page=>{
   await page.route(url=>url.pathname==='/api/native-agent/cli-agents/antigravity/latest',route=>route.request().method()==='POST'?route.fulfill({json:antigravityAgent}):route.fallback());
-  await familyAdd(/^Gemini,/,/^CLI 실행/)(page);
+  await familyAdd('Gemini',/^CLI 실행/)(page);
   await page.getByRole('region',{name:'Gemini 구독 (Antigravity CLI) 모델 연결'}).waitFor({timeout:5000});
   await page.getByRole('region',{name:'Google Antigravity CLI 연결'}).waitFor({timeout:5000});
  }},
- {id:'model-connections-subscription',path:'/model-connections',prepare:familyAdd(/^Claude \(Anthropic\),/,/^구독 로그인/)},
+ {id:'model-connections-subscription',path:'/model-connections',prepare:familyAdd('Claude (Anthropic)',/^구독 로그인/,true)},
  // 처음 사용자 안내: cards with a billing error on an API key and a local server that is off (badges, last success/failure, the fix),
  // then the wizard: ① kind chosen, ③ the API key steps of OpenAI, ③ Ollama's local steps, ④ a failed check with its fix, ⑤ what next.
  {id:'model-connections-errors',path:'/model-connections',answer:guideAnswer,prepare:async page=>{
   const family=await selectConnectionFamily(/^ChatGPT · OpenAI,/)(page);
   await family.getByText('결제 필요',{exact:true}).waitFor({timeout:5000});
+  await family.getByText(/^해결 방법 보기/).click({timeout:5000});
  }},
  {id:'model-connections-errors-local',path:'/model-connections',answer:guideAnswer,prepare:async page=>{
   await page.route(url=>url.pathname===`/api/model-connections/${guideOllamaId}/check`,route=>route.request().method()==='POST'?route.fulfill({json:{ok:false,stage:'models',models:0,code:'provider_network',message:'Ollama 연결 문제(ECONNREFUSED)',checkedAt:iso(0)}}):route.fallback());
@@ -880,6 +966,11 @@ export const auditWindows:AuditWindow[]=[
   const family=await selectConnectionFamily(/^Ollama,/)(page);
   await family.getByText('qwen3:8b').first().waitFor({state:'attached',timeout:5000});
  }},
+ // The table with several accounts, one row opened; the Antigravity windows; the search in 프로바이더 추가; a provider that needs the advanced form.
+ {id:'model-connections-accounts',path:'/model-connections',answer:tableAnswer,prepare:async page=>{await selectConnectionFamily(/^Claude \(Anthropic\),/)(page);await openDetail(page,uuid(700));}},
+ {id:'model-connections-antigravity',path:'/model-connections',answer:tableAnswer,prepare:async page=>{const family=await selectConnectionFamily(/^Gemini,/)(page);await family.getByRole('meter').first().waitFor({timeout:5000});}},
+ {id:'model-connections-search',path:'/model-connections',answer:guideAnswer,prepare:async page=>{await page.getByRole('searchbox',{name:'프로바이더 검색'}).fill('open',{timeout:5000});await page.waitForTimeout(200);}},
+ {id:'model-connections-advanced',path:'/model-connections',answer:guideAnswer,prepare:async page=>{await page.getByRole('button',{name:'Anthropic Vertex 추가',exact:true}).click({timeout:5000});await page.getByRole('region',{name:'Anthropic Vertex 계정 추가'}).waitFor({timeout:5000});await page.waitForTimeout(400);}},
  {id:'model-connections-kind',path:'/model-connections',answer:firstTimeGuideAnswer,prepare:connectWizard('kind')},
  {id:'model-connections-guide-api',path:'/model-connections',answer:firstTimeGuideAnswer,prepare:connectWizard('api')},
  {id:'model-connections-guide-local',path:'/model-connections',answer:firstTimeGuideAnswer,prepare:connectWizard('local')},

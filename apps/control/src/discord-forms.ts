@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {answeredCardTail} from '@agent-os/contracts/tool-permissions';
 import type {PrivateStore} from './config.ts';
-import {answeredMessage,answerText,askMessage,askModal,closedMessage,formValues,interactionName,interactionUser,newAskToken,parseCustomId,privateAnsweredCard,privateCard,readAnswer,withSource,type AskAudience,type Interaction} from './discord-ask.ts';
+import {answeredMessage,answerText,askMessage,askModal,closedMessage,formValues,interactionName,interactionUser,mentionCard,newAskToken,parseCustomId,privateAnsweredCard,privateCard,readAnswer,withSource,type AskAudience,type Interaction} from './discord-ask.ts';
 import {pollMessage,surveyMessage,surveyModal,type CollectView} from './discord-poll.ts';
 import {answeredAnswerNote,closedAnswerNote,formAudience,formMinutes,pollResultText,surveyResultText} from './native-ask.ts';
 import {chatAnswerShown} from './native-chat-answer.ts';
@@ -106,7 +106,7 @@ export class DiscordForms {
  }
  #edit(form:Form,body:Record<string,unknown>){
   if(!form.messageId)return;
-  void this.host.edit(form.channelId,form.messageId,{allowed_mentions:{parse:[]},...body}).catch(()=>undefined);
+  void this.host.edit(form.channelId,form.messageId,{content:'',...body,allowed_mentions:{parse:[]}}).catch(()=>undefined);
  }
  #drop(token:string){this.#forms.delete(token);void this.#save();}
 
@@ -125,7 +125,7 @@ export class DiscordForms {
    explicit:question.audience!==undefined&&(audience===question.audience||question.audience==='private'&&audience==='requester'),createdAt:now,
    closesAt:kind==='poll'||kind==='survey'?now+formMinutes(question)*60_000:null,votes:{},responses:{},closed:null,...live?{live:true}:{},...askId?{askId}:{},...sessionId?{sessionId}:{},...source?{source:source.slice(0,300)}:{}};
   if(!collecting(form)&&!live)for(const item of this.#forms.values())if(item.channelId===channelId&&!collecting(item)&&!item.live&&item.sessionId===form.sessionId)this.expire(item.token,'새 질문이 아래에 있습니다.');
-  const body=audience==='private'?privateCard(form.token,requester!.id):{...this.#view(form),allowed_mentions:{parse:[]}};
+  const body=audience==='private'?privateCard(form.token,requester!.id):mentionCard({...this.#view(form),allowed_mentions:{parse:[]}},requester&&!collecting(form)&&!sessionId&&question.audience!=='everyone'?[requester.id]:[]);
   form.messageId=await(send?send(body):this.host.send(channelId,body));
   this.#forms.set(form.token,form);
   // The oldest one-answer questions make room; open polls and surveys are kept until they close.
@@ -214,7 +214,7 @@ export class DiscordForms {
    if(!collecting(form)){await note('이 질문은 마감할 수 없습니다.');return;}
    form.closed={reason:(name??'참여자')+'님이 마감',at:this.host.now()};
    void this.#save();
-   await this.host.respond(interaction,{type:7,data:this.#view(form)});
+   await this.host.respond(interaction,{type:7,data:{...this.#view(form),allowed_mentions:{parse:[]}}});
    this.#handOver(form);
    return;
   }
@@ -249,7 +249,7 @@ export class DiscordForms {
   const mine=picks.length?picks.map(item=>options[item]!.label).join(', '):'없음 (취소했습니다)';
   // An anonymous poll tells the voter alone what they picked; otherwise the card itself shows their name.
   if(form.question.anonymous){await note('🗳️ 내 투표: '+mine);this.#edit(form,this.#view(form));}
-  else await this.host.respond(interaction,{type:7,data:this.#view(form)});
+  else await this.host.respond(interaction,{type:7,data:{...this.#view(form),allowed_mentions:{parse:[]}}});
  }
 
  async #survey(form:Form,action:string,interaction:Interaction,user:string,name:string|null,note:(content:string)=>Promise<void>){

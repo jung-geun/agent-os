@@ -9,6 +9,7 @@ import {AgentBrowserSurface} from './agent-browser-surface.tsx';
 import {kindLabels,messageOf} from './agent-chat-settings.tsx';
 import {SourcesPanel} from './agent-chat-sources.tsx';
 import {TasksPanel} from './agent-chat-task-panel.tsx';
+import type {NativeBackgroundItem} from '@agent-os/contracts/native-agent';
 import {QuestionsPanel} from './agent-chat-questions.tsx';
 import {ChangesPanel} from './agent-chat-changes.tsx';
 import {RepoPanel} from './agent-chat-repos.tsx';
@@ -119,6 +120,8 @@ export interface ChatSidePanelProps {
  tasks:readonly RunView[];titleOf:(view:RunView)=>string;onOpenSession:(sessionId:string)=>void;
  /** Background tool calls of the conversation's runs (background:true), newest first. */
  jobs?:readonly JobView[];
+ /** Terminals the conversation's agents made that still work. */
+ terminals?:readonly NativeBackgroundItem[];
  /** Opens the composer's model picker; false when there is none (a sub-session). */
  onModelPicker:()=>boolean;
  /** The newest run's own todo list (todo_write, the "세션 TODO"), for the 태스크 panel's tab in a project's conversation. */
@@ -135,7 +138,7 @@ const taskTabLabels:Record<TaskTab,string>={work:'작업',session:'세션 TODO',
 function TaskViews(props:ChatSidePanelProps){
  const [tab,setTab]=useState<TaskTab>('work'),base=useId().replace(/:/g,'');
  const board=useSessionProjectTodos(props.sessionId,props.view==='tasks');
- const work=<TasksPanel views={props.tasks} jobs={props.jobs??[]} titleOf={props.titleOf} nowMs={props.nowMs} onOpen={props.onOpenTask??props.onOpenSession}/>;
+ const work=<TasksPanel views={props.tasks} jobs={props.jobs??[]} terminals={props.terminals??[]} titleOf={props.titleOf} nowMs={props.nowMs} onOpen={props.onOpenTask??props.onOpenSession}/>;
  if(!board.data?.project)return work;
  const open=board.data.counts?board.data.counts.open+board.data.counts.claimed+board.data.counts.in_progress+board.data.counts.blocked:0;
  const tabs:TaskTab[]=['work','session','project'];
@@ -183,7 +186,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
  const threshold=report?.compaction.threshold??config?.compactAt??defaultCompactAt;
  const effort=config?(config.effort==='auto'?'추론 자동':'추론 '+config.effort):'';
  const failedFiles=files.filter(file=>file.failed).length;
- const count=view==='sources'?sourceCount(props.sources):view==='tasks'?props.tasks.length+(props.jobs?.length??0):0;
+ const count=view==='sources'?sourceCount(props.sources):view==='tasks'?props.tasks.length+(props.jobs?.length??0)+(props.terminals?.length??0):0;
  const loading=needsContext&&context.isFetching;
 
  const contextView=!report?<p className="chat-muted chat-side-note">{context.isPending?'불러오는 중…':'아직 정보가 없습니다.'}</p>:<>

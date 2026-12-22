@@ -30,7 +30,7 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(width:number,variant:'busy'|'tight'='busy',height=900){
+ async function open(width:number,variant:'busy'|'tight'='busy',height=900,capacity?:'known'|'missing'){
   const page=await browser.newPage({viewport:{width,height},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   const errors:string[]=[],statusbar:string[]=[];
   page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
@@ -50,6 +50,11 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({...data,accounts:[{...data.totals,key:'test-api',label:'API test account',detail:'API',requests:2,unpriced:0,input:100,output:25,cacheRead:10,cacheWrite:5,cost:0.12}]})});
    }
    const reply=request.method()==='GET'?answer('GET',url.pathname,url.searchParams):null;
+   if(capacity&&url.pathname==='/api/system/task-manager/prometheus')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(collectorStatus('disabled'))});
+   if(capacity==='missing'&&url.pathname==='/api/system/metrics'&&reply){
+    const body=reply.body as {host:{memory:object}};
+    reply.body={...body,host:{...body.host,disk:null,memory:{...body.host.memory,breakdown:null}}};
+   }
    return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?reply.body:{error:{code:'unmocked',message:'없음'}})});
   });
   await page.goto(base+'/bar.html');
@@ -150,11 +155,25 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
     expect(await page.evaluate(()=>window.__opened.at(-1))).toBe('usage-stats');
 
     // One read on load; the bar polls once a minute, never on every popover.
-    expect(statusbar).toEqual(['?tzOffset=-540']);
+    expect(statusbar).toEqual(['?background=1&tzOffset=-540']);
     expect(errors).toEqual([]);
    }finally{await page.close();}
   },60_000);
  }
+
+ it('renders memory percentage and capacity, disk capacity and honest missing values',async()=>{
+  for(const missing of [false,true]){
+   const {page}=await open(1440,'busy',900,missing?'missing':'known');
+   try{
+    const disk=page.locator('.menubar-item[data-item="disk"]'),memory=page.locator('.menubar-item[data-item="memory"]');
+    await expect.poll(()=>memory.locator('strong').textContent()).toBe(missing?'—':'69% · 22 / 32 GB');
+    await expect.poll(()=>disk.locator('strong').textContent()).toBe(missing?'—':'734 / 994 GB');
+    expect(await disk.getAttribute('title')).toContain('APFS 회수 가능 공간');
+    expect(await disk.getAttribute('aria-label')).toContain(missing?'측정 불가':'734 / 994 GB');
+    if(!missing&&process.env.UI_CHANGE_SHOTS)await page.locator('.desktop-topbar').screenshot({path:process.env.UI_CHANGE_SHOTS+'/menubar-capacity.png'});
+   }finally{await page.close();}
+  }
+ },60_000);
 
  it('keeps the bar free of overlap at every layout boundary',async()=>{
   const {page,errors}=await open(1600);

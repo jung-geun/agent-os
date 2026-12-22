@@ -85,7 +85,9 @@ export interface ComposerFacts {
  run:RunStatus|null;working:boolean;runStartedAt:number|null;
  /** The context from the stream's newest run.usage: fresher than Control's report while a run works. */
  context:{tokens:number;window:number}|null;
- /** The conversation's permission mode (Ctrl+P changes it) and the agent's default model, as this terminal knows them. */
+ /** The effort (Shift+Tab) or model (Ctrl+P) chosen in this terminal, until Control's own answer has it: shown at once. */
+ nextEffort?:string|null|undefined;nextModel?:string|null|undefined;
+ /** The conversation's permission mode (Ctrl+Y changes it) and the agent's default model, as this terminal knows them. */
  mode:string|null|undefined;defaultModel:string|null|undefined;
  /** The work folder and the home directory this terminal knows, for when Control did not say. */
  workspace:string;home?:string|null|undefined;
@@ -177,7 +179,14 @@ const effortTones:Record<string,Tone>={none:'muted',off:'muted',minimal:'muted',
 const modeTones:Record<PermissionMode,Tone>={auto:'ok',manual:'info',acceptEdits:'accent',plan:'warn',full:'error'};
 
 /** The model and effort the line names: the working run's own, else what the conversation's next run uses, else the last run's. */
-export function modelNow(facts:Pick<ComposerFacts,'server'|'run'|'working'|'defaultModel'>):{name:string;effort:string|null;replaced?:string|null}|null{
+export function modelNow(facts:Pick<ComposerFacts,'server'|'run'|'working'|'defaultModel'|'nextEffort'|'nextModel'>):{name:string;effort:string|null;replaced?:string|null}|null{
+ const now=modelInUse(facts);
+ // A working run keeps what it started with (what comes next is named beside it, modelPiece); an idle conversation has the choice already.
+ if(facts.working&&facts.run)return now;
+ if(facts.nextModel)return {name:facts.nextModel,effort:facts.nextEffort??null};
+ return now&&facts.nextEffort?{...now,effort:facts.nextEffort}:now;
+}
+function modelInUse(facts:Pick<ComposerFacts,'server'|'run'|'working'|'defaultModel'>):{name:string;effort:string|null;replaced?:string|null}|null{
  const run=facts.run,ran=run?statusModelName(run):null,next=facts.server?.model;
  if(facts.working&&ran)return {name:ran,effort:run!.effort,replaced:run!.replaced};
  if(next)return {name:next.name??modelLabel(next.id),effort:next.effort??null,replaced:next.id===run?.model?run.replaced:null};
@@ -189,12 +198,13 @@ function modelPiece(facts:ComposerFacts):Piece|null{
  if(!model)return null;
  const effort=model.effort,mark:Part[]=effort?[[effortTones[effort]??'info',icon(effortGlyphs[effort]??'◐')]]:[];
  // A model standing in for the chosen one, and one chosen while the run works (used from its next turn): never dropped silently.
- const warning=glyph('⚠','!'),pending=facts.working&&facts.run?.pending&&facts.run.pending.model!==facts.run.model?facts.run.pending.name:null;
+ const warning=glyph('⚠','!'),pending=facts.working&&facts.run?.pending&&facts.run.pending.model!==facts.run.model?facts.run.pending.name:facts.working&&facts.nextModel&&facts.nextModel!==model.name?facts.nextModel:null;
+ const raised=facts.working&&facts.nextEffort&&facts.nextEffort!==effort?glyph('→','>')+facts.nextEffort:'';
  const stand:Part[]=model.replaced?[['warn',' ('+warning+' '+clip(model.replaced,24)+' 대신)']]:[];
  const short:Part[]=model.replaced?[['warn',' '+warning]]:[];
  const later:Part[]=pending?[['info',' '+glyph('→','>')+' 다음 턴: '+clip(pending,24)]]:[];
  return {key:'model',forms:[
-  [...mark,[null,clip(model.name,32)],...stand,...effort?[['muted',' '+effort] as Part]:[],...later],
+  [...mark,[null,clip(model.name,32)],...stand,...effort||raised?[['muted',' '+(effort??'')+raised] as Part]:[],...later],
   [...mark,[null,clip(model.name,32)],...short,...later],
   [...mark,[null,clip(model.name,14)],...short],
  ]};
@@ -227,7 +237,7 @@ function folderPiece(facts:ComposerFacts):Piece|null{
  return {key:'folder',forms:[[[null,mark+displayFolder(root,home,40)]],[[null,mark+clip(base,24)]],[]]};
 }
 function modePiece(facts:ComposerFacts):Piece|null{
- // The conversation's own mode is what the next run uses (Ctrl+P changes it); a working run keeps the one it started with.
+ // The conversation's own mode is what the next run uses (Ctrl+Y changes it); a working run keeps the one it started with.
  const value=facts.working&&facts.run?.mode?facts.run.mode:facts.mode??facts.server?.mode??facts.run?.mode;
  const parsed=PermissionMode.safeParse(value);
  if(!parsed.success)return null;

@@ -129,7 +129,7 @@ export class SetupScreen implements Screen {
     return;
    }
    case 3:
-    this.lines=['작업 폴더: '+this.deps.workspace,ui('에이전트는 이 폴더에서 파일을 읽고 고칩니다 (호스트 범위는 웹 콘솔 설정 → 에이전트).'),'','도구 실행 권한 모드를 고르세요 (대화마다 Ctrl+P 으로 바꿀 수 있습니다):'];
+    this.lines=['작업 폴더: '+this.deps.workspace,ui('에이전트는 이 폴더에서 파일을 읽고 고칩니다 (호스트 범위는 웹 콘솔 설정 → 에이전트).'),'','도구 실행 권한 모드를 고르세요 (대화마다 Ctrl+Y 로 바꿀 수 있습니다):'];
     this.items=[
      ...modes.map(mode=>({label:permissionModeInfo[mode].label+' ('+mode+')',detail:permissionModeInfo[mode].description,run:()=>this.work(ui('저장하는 중…'),async()=>{this.ctx.notify(ui('✓ ')+await this.deps.setSetting('agent.permissionMode',mode));this.chosen.mode=mode;await this.show(4);})})),
      {label:'그대로 두기',run:next(4)},

@@ -197,9 +197,10 @@ describe('Discord channel for the native agent',()=>{
  it('tells the sender in Korean when the run failed, was refused, or the message is too long',async()=>{
   agent.result={state:'failed',finalText:null,errorMessage:'credit_balance_exhausted',question:null};
   await connect();
-  discord.message('실패할 요청');
+  const failed=discord.message('실패할 요청');
   await until(()=>discord.replies().length===1,'failure notice');
   expect(discord.replies()[0]).toMatch(/실행 실패.*credit_balance_exhausted/);
+  expect(discord.posts.find(post=>post.path==='messages')!.body).toMatchObject({message_reference:{message_id:failed,fail_if_not_exists:false}});
   const {AppError}=await import('@agent-os/contracts');
   agent.rejectWith=new AppError('native_agent_blocked','에이전트가 꺼져 있습니다.',409);
   discord.message('꺼진 상태');

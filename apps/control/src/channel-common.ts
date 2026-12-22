@@ -379,12 +379,14 @@ export interface ChatTarget {
 export type ReactionState='read'|'queued'|'working'|'succeeded'|'failed'|'cancelled'|'interrupted';
 export const finalReactionState:Record<NativeRunState,ReactionState>={queued:'queued',running:'working',succeeded:'succeeded',failed:'failed',cancelled:'cancelled',interrupted:'interrupted'};
 /** A question the agent ended its run on, waiting in a chat. `selected`: the choices ticked so far (several-choice questions). */
-export interface PendingChatAsk {token:string;target:ChatTarget;runId:string;question:NativeQuestion;messageId:string|null;selected:number[];
+export interface PendingChatAsk {requesterId?:string|undefined;token:string;target:ChatTarget;runId:string;question:NativeQuestion;messageId:string|null;selected:number[];
  /** Asked while the run goes on (ask_user, waiting in its call or with wait:false): answered by its buttons only, never closed by a newer question. */live?:boolean|undefined;
  /** The open question it shows (native-async.ts): when that closes without an answer (its run ended), so does the card. */askId?:string|undefined;
  /** The message asking for a typed answer (Telegram ForceReply), whose reply is the answer. */promptId?:string|undefined}
 
 /** What a channel does on its platform; everything here takes Markdown and converts it itself. */
+export interface ChatSendOptions {replyTo?:string|undefined;retry?:string|undefined;silent?:boolean;mentionUserId?:string|undefined}
+
 export interface ChatTransport {
  readonly platform:Exclude<NativeChatPlatform,'discord'>;
  /** Longest Markdown chunk of an answer, and of a live view. */
@@ -393,7 +395,7 @@ export interface ChatTransport {
  signal():AbortSignal;
  lane(chatId:string):ChatLane;
  /** `retry`: the owner message a "🔁 다시 시도" button under this message handles again (chat-retry.ts). */
- send(target:ChatTarget,markdown:string,options?:{replyTo?:string|undefined;retry?:string|undefined}):Promise<string>;
+ send(target:ChatTarget,markdown:string,options?:ChatSendOptions):Promise<string>;
  edit(target:ChatTarget,messageId:string,markdown:string):Promise<void>;
  /** Deletes a message the bot sent; without it (or when it fails) a moved live view is cut down to a pointer instead. */
  remove?(target:ChatTarget,messageId:string):Promise<void>;
@@ -434,6 +436,7 @@ function spawnTask(args:Record<string,unknown>){
 
 export class ChatCore {
  active=0;
+ #requesters=new Map<string,string>();
  #asks=new Map<string,PendingChatAsk>();
  #askByRef=new Map<string,string>();
  /** Per run: its state reaction and the owner messages that carry it. */
@@ -466,13 +469,13 @@ export class ChatCore {
  async idle(timeoutMs=30_000){for(let waited=0;this.active>0&&waited<timeoutMs;waited+=200)await delay(200,undefined,{ref:false});}
 
  /** Sends Markdown as one or more messages in the chat's lane; the first replies to `replyTo` (and carries the retry button for `retry`). */
- async reply(target:ChatTarget,markdown:string,replyTo?:string,retry?:string,guest=false){
+ async reply(target:ChatTarget,markdown:string,replyTo?:string,retry?:string,guest=false,silent=false,mentionUserId?:string){
   const t=this.transport;
   let first=true,id='';
   // Masked before it is split, so a secret never straddles two messages; a guest's answer also loses secret shapes and paths.
   const masked=guest?safety.guestRedact(t.redact(markdown)):t.redact(markdown);
   for(const chunk of chunkMarkdown(masked,t.limits.message)){
-   const sent=await t.lane(target.chatId).run(()=>t.send(target,chunk,{replyTo:first?replyTo:undefined,...first&&retry?{retry}:{}}));
+   const sent=await t.lane(target.chatId).run(()=>t.send(target,chunk,{replyTo:first?replyTo:undefined,silent:silent||!first,mentionUserId:first?mentionUserId:undefined,...first&&retry?{retry}:{}}));
    if(first)id=sent;
    first=false;
   }
@@ -515,7 +518,8 @@ export class ChatCore {
   const text=input.text.trim(),pictures=input.pictures??[],skipped=input.skipped??[],voices=input.voices??0,documents=input.documents??0;
   const reacts=!input.key&&!!input.messageId,guest=input.guest===true;
   const mark=(state:ReactionState)=>{if(reacts)t.react(target,input.messageId,state);};
-  const reply=(value:string)=>this.reply(target,value,input.messageId||undefined,undefined,guest);
+  const reply=(value:string)=>this.reply(target,value,input.key?undefined:input.messageId||undefined,undefined,guest);
+  const interim=(value:string)=>this.reply(target,value,undefined,undefined,guest,true);
   if(text.length>32000){mark('interrupted');await reply('메시지가 너무 깁니다. 32,000자 이하로 줄여서 보내 주세요.');return;}
   // A guest only talks: no /stop, /retry, /pairing or side commands; their text goes to the agent as it is.
   if(!guest&&!input.key&&!pictures.length&&!skipped.length){
@@ -558,7 +562,7 @@ export class ChatCore {
   // Too many automatic answers in this chat within a minute (two bots feeding each other): pause, tell once, then stay silent.
   if(!input.key){
    const verdict=this.budget.take(target.chatId);
-   if(verdict!=='ok'){mark('interrupted');if(verdict==='notice')await reply(loopNotice);return;}
+   if(verdict!=='ok'){mark('interrupted');if(verdict==='notice')await interim(loopNotice);return;}
   }
   let runId:string,steered:boolean|undefined,merged:boolean|undefined,card:boolean|undefined,submitted:{state:string;position:number};
   try{
@@ -571,7 +575,7 @@ export class ChatCore {
    if(!(error instanceof AppError))throw error;
    mark('failed');
    const text=t.redact(error.message).slice(0,500);
-   await this.reply(target,text,input.messageId||undefined,this.#fail(input,text)?input.messageId:undefined);
+   await this.reply(target,text,input.key?undefined:input.messageId||undefined,this.#fail(input,text)?input.messageId:undefined);
    return;
   }
   signal.throwIfAborted();
@@ -586,25 +590,28 @@ export class ChatCore {
   if(reacts)this.#track(target,runId,input.messageId,submitted);
   // The conversation's queue was full: the message joined the newest one still waiting (NativeAgentService.mergeQueued).
   if(merged){
-   if(this.#followed.has(runId)){await reply((notice?notice+'\n':'')+mergedNotice);return;}
+   if(this.#followed.has(runId)){await interim((notice?notice+'\n':'')+mergedNotice);return;}
    notice=(notice?notice+'\n':'')+mergedNotice;
   }
   if(steered&&this.#followed.has(runId)){
-   if(input.messageId)this.#latest.set(runId,input.messageId);
+   if(reacts)this.#latest.set(runId,input.messageId);
    // An answer to a card (a confirmation card, a question the run waits for) gets no reply: the card shows the answer and what it did.
    const reacted=reacts&&await t.reacted(target,input.messageId);
-   if(!reacted&&!card||notice)await reply((notice?notice+'\n':'')+(reacted||card?'':steeredAck));
+   if(!reacted&&!card||notice)await interim((notice?notice+'\n':'')+(reacted||card?'':steeredAck));
    return;
   }
+  this.#requesters.set(runId,input.userId);
+  if(this.#requesters.size>500)this.#requesters.delete(this.#requesters.keys().next().value!);
+  const replyTo=reacts?input.messageId:'';
   const typing=new AbortController();
   this.#typing(target,AbortSignal.any([signal,typing.signal]));
   try{
-   if(this.agent.watch)await this.#live(target,runId,input.messageId,notice,typing);
+   if(this.agent.watch)await this.#live(target,runId,replyTo,notice,typing);
    else{
     const result=await this.agent.completion(runId,signal);
     typing.abort();
     this.#runReaction(runId,finalReactionState[result.state]);
-    await this.#answer(target,runId,input.messageId,result,notice);
+    await this.#answer(target,runId,replyTo,result,notice);
    }
   }finally{typing.abort();refs.delete(runId);if(!refs.size&&this.#byRef.get(target.ref)===refs)this.#byRef.delete(target.ref);}
  }
@@ -622,7 +629,7 @@ export class ChatCore {
  }
 
  /** Follows a run started for this conversation elsewhere (after an upgrade restart, `/resume`): live view and answer, no reply reference. */
- async follow(target:ChatTarget,runId:string,notice:string){
+ async follow(target:ChatTarget,runId:string,notice:string,notifyFinal=false){
   if(this.#followed.has(runId)||!this.agent.watch)return;
   let refs=this.#byRef.get(target.ref);
   if(!refs){refs=new Set();this.#byRef.set(target.ref,refs);}
@@ -630,7 +637,7 @@ export class ChatCore {
   // A resumed run shows the typing indicator too, until its live view ends.
   const typing=new AbortController();
   this.#typing(target,AbortSignal.any([this.transport.signal(),typing.signal]));
-  try{await this.#live(target,runId,'',notice,typing);}
+  try{await this.#live(target,runId,'',notice,typing,notifyFinal);}
   finally{typing.abort();refs.delete(runId);if(!refs.size&&this.#byRef.get(target.ref)===refs)this.#byRef.delete(target.ref);}
  }
 
@@ -639,32 +646,34 @@ export class ChatCore {
   * first, then the run it started followed like a resumed one (live view, interim replies, answer, question). Messages from the chat
   * itself are never told, and a run followed already is not followed twice.
   */
- async outside(target:ChatTarget,item:{runId:string;line:string|null;follow:boolean;mode?:'queued'|'steered'|'merged'}){
-  if(item.line)await this.reply(target,item.line);
+ async outside(target:ChatTarget,item:{runId:string;line:string|null;follow:boolean;notifyFinal?:boolean;mode?:'queued'|'steered'|'merged'}){
+  if(item.line)await this.reply(target,item.line,undefined,undefined,false,true);
   // Only a run the message started: one it was steered into is followed already, and may have ended meanwhile.
-  if(item.follow&&(item.mode??'queued')==='queued')await this.follow(target,item.runId,'');
+  if(item.follow&&(item.mode??'queued')==='queued')await this.follow(target,item.runId,'',item.notifyFinal);
  }
 
  /** The final answer (or failure) as new messages replying to the newest owner message, then the question with its buttons. */
- async #answer(target:ChatTarget,runId:string,messageId:string,result:NativeCompletion,notice='',shown:string|null=null){
+ async #answer(target:ChatTarget,runId:string,messageId:string,result:NativeCompletion,notice='',shown:string|null=null,notifyFinal=false){
   const t=this.transport;
   const asked=result.state==='succeeded'?result.ask??null:null;
-  // A run whose last text was already posted as an intermediate reply (`shown`; it ended without writing more) does not post it again.
-  const finalText=result.finalText?.trim()??'',repeated=result.state==='succeeded'&&!!finalText&&finalText===shown,said=repeated?'':finalText;
-  const answer=result.state==='succeeded'?(asked?said||'-# 아래 질문에 답해 주세요.':[said,result.question].filter(Boolean).join('\n\n')||(repeated?'':'에이전트가 답변을 남기지 않았습니다.')):failure(result.state,result.errorMessage,value=>t.redact(value));
+  const replyTo=messageId?(this.#latest.get(runId)??messageId):undefined;
+  // Telegram cannot attach a reply target to an existing interim post. Slack uses threads, so it can still reuse that post.
+  const needsNewPost=t.platform==='telegram'&&(!!replyTo||notifyFinal);
+  const finalText=result.finalText?.trim()??'',repeated=!needsNewPost&&result.state==='succeeded'&&!!finalText&&finalText===shown,said=repeated?'':finalText;
+  const answer=result.state==='succeeded'?(asked?said||(t.platform==='telegram'?'':'-# 아래 질문에 답해 주세요.'):[said,result.question].filter(Boolean).join('\n\n')||(repeated?'':'에이전트가 답변을 남기지 않았습니다.')):failure(result.state,result.errorMessage,value=>t.redact(value));
   const text=(notice?notice+'\n\n':'')+answer;
   // A failed run of an owner message is kept, and its answer carries the retry button; a run that worked clears an earlier failure.
   const owner=this.#retryable.get(runId);
   this.#retryable.delete(runId);
   if(owner&&result.state==='failed')void this.options.failures?.record({chatId:target.chatId,threadId:target.threadId,messageId:owner.messageId,userId:owner.userId,reason:answer});
   else if(owner&&result.state==='succeeded')void this.options.failures?.resolve(target.chatId,owner.messageId);
-  const answerId=text.trim()?await this.reply(target,text,(this.#latest.get(runId)??messageId)||undefined,owner&&result.state==='failed'?owner.messageId:undefined,this.#guestRuns.has(runId)):null;
+  const answerId=text.trim()?await this.reply(target,text,replyTo,owner&&result.state==='failed'?owner.messageId:undefined,this.#guestRuns.has(runId),!replyTo&&!notifyFinal):null;
   if(asked)await this.postAsk(target,runId,asked,result.question??asked.question);
   return answerId;
  }
 
  /** Follows a run live: one message edited as it works, then the answer as new messages, and the live message cut to a status line. */
- async #live(target:ChatTarget,runId:string,messageId:string,notice:string,typing:AbortController){
+ async #live(target:ChatTarget,runId:string,messageId:string,notice:string,typing:AbortController,notifyFinal=false){
   const t=this.transport,signal=t.signal(),lane=t.lane(target.chatId);
   this.#followed.add(runId);
   if(messageId)this.#latest.set(runId,messageId);
@@ -676,8 +685,8 @@ export class ChatCore {
   const links=()=>[...children.values()];
   const report=(message:string)=>{if(!signal.aborted)t.report(t.redact(message));};
   const shield=(markdown:string)=>this.#guestRuns.has(runId)?safety.guestRedact(t.redact(markdown)):markdown;
-  const io=(replyTo:string|undefined)=>({send:(markdown:string)=>t.send(target,shield(markdown),{replyTo}),edit:(id:string,markdown:string)=>t.edit(target,id,shield(markdown))});
-  let view=new LiveView(io(messageId||undefined),lane,t.limits.live,report);
+  const io={send:(markdown:string)=>t.send(target,shield(markdown),{silent:true}),edit:(id:string,markdown:string)=>t.edit(target,id,shield(markdown))};
+  let view=new LiveView(io,lane,t.limits.live,report);
   const childTitle=(id:string)=>children.get(id)?.title;
   let drawn=0;
   const refresh=()=>{if(!main.terminal){drawn=Date.now();statusSource.warm(target.ref);view.set(renderLive(main,links(),{childTitle,context:statusSource.context()}));}};
@@ -690,13 +699,12 @@ export class ChatCore {
    interimWork=interimWork.then(async()=>{
     // Written before tools: unless the owner switched channel messages off (agent.interimMessages), or it answers a steered message.
     if(interim.interim&&!interim.steers.length&&this.options.interim&&!(await this.options.interim()))return;
-    const replyTo=[...interim.steers].reverse().find((id):id is string=>!!id)??(this.#latest.get(runId)||messageId);
-    await this.reply(target,interim.text,replyTo||undefined,undefined,this.#guestRuns.has(runId));
+    await this.reply(target,interim.text,undefined,undefined,this.#guestRuns.has(runId),true);
     shown=(interim.last??interim.text).trim();
     for(const steer of interim.steers)if(steer)this.#answerSteer(target,runId,steer);
     if(main.terminal)return;
     const old=view;
-    view=new LiveView(io(undefined),lane,t.limits.live,report);
+    view=new LiveView(io,lane,t.limits.live,report);
     refresh();
     await view.flush();
     if(old.id===null||old.failed)return;
@@ -749,14 +757,15 @@ export class ChatCore {
    await view.flush();
    const asked=result.state==='succeeded'&&!!result.ask;
    let answerId:string|null=null;
-   try{answerId=await this.#answer(target,runId,messageId,result,'',shown);}
+   try{answerId=await this.#answer(target,runId,messageId,result,'',shown,notifyFinal);}
    catch(error){if(signal.aborted)throw error;report('답변을 보내지 못했습니다.');}
    this.#runReaction(runId,finalReactionState[result.state]);
    if(view.id!==null){
     const done=main.todos.filter(todo=>todo.status==='completed').length;
     // Nothing new was sent because the answer is the intermediate reply above: the status points up at it.
     const above=answerId===null&&result.state==='succeeded'&&!!shown&&result.finalText?.trim()===shown;
-    view.set(stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?above?' · 답변은 위 ↑':' · 답변은 아래 ↓':'')+(asked?' · 질문이 있습니다':'')+(activeChildren(links()).length?'\n'+activeChildren(links()).map(childLine).join('\n'):'')+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):''));
+    const answerStatus=above?' · 답변은 위 ↑':answerId!==null?' · 답변은 아래 ↓':'';
+    view.set(stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?answerStatus:'')+(asked?' · 질문이 있습니다':'')+(activeChildren(links()).length?'\n'+activeChildren(links()).map(childLine).join('\n'):'')+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):''));
     await view.flush();
    }
   }finally{
@@ -833,7 +842,8 @@ export class ChatCore {
   // A question asked while the run goes on stays beside the others: typed messages keep going to the run, not to it.
   const t=this.transport,earlier=live?undefined:this.#askByRef.get(target.ref);
   if(earlier)this.#expire(earlier,'새 질문이 아래에 있습니다.');
-  const ask:PendingChatAsk={token:newAskToken(),target,runId,question,messageId:null,selected:[],...live?{live:true}:{},...askId?{askId}:{}};
+  const requesterId=asked.kind==='poll'||asked.kind==='survey'||asked.audience==='everyone'?undefined:this.#requesters.get(runId)??await this.agent.requesterOf?.(runId).then(who=>{const requester=who.requester;return requester?.kind===t.platform?requester.userId:undefined;}).catch(()=>undefined);
+  const ask:PendingChatAsk={requesterId,token:newAskToken(),target,runId,question,messageId:null,selected:[],...live?{live:true}:{},...askId?{askId}:{}};
   try{
    ask.messageId=await t.lane(target.chatId).run(()=>t.postAsk(ask));
    this.#asks.set(ask.token,ask);if(!live)this.#askByRef.set(target.ref,ask.token);
@@ -841,7 +851,7 @@ export class ChatCore {
   }catch{
    if(t.signal().aborted)return;
    t.report('선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');
-   await this.reply(target,fallback).catch(()=>undefined);
+   await this.reply(target,fallback,undefined,undefined,false,!requesterId,requesterId).catch(()=>undefined);
   }
  }
  ask(token:string){return this.#asks.get(token);}

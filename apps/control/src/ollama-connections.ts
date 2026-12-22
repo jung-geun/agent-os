@@ -266,7 +266,7 @@ export class OllamaConnectionService {
   if(!this.options.store)return out;
   const setting=await readSubagentModels(this.options.store),prefix=providerId.toLowerCase()+'/';
   for(const tier of ollamaTiers)for(const entry of setting[tier]??[]){
-   const text=entry.trim();
+   const text=typeof entry==='string'?entry.trim():entry.provider+'/'+entry.model;
    if(!text.toLowerCase().startsWith(prefix))continue;
    const model=text.slice(prefix.length);
    (out[model]??=[]).push(tier);
@@ -386,11 +386,14 @@ export class OllamaConnectionService {
   await authority.assertCurrent();
   const stored=await this.readStored(id),{model,tier,on}=body.data;
   if(on&&!stored.models.includes(model))throw invalid('이 연결의 모델 목록에 '+model+'이(가) 없습니다. 먼저 새로고침하세요.');
-  const setting=await readSubagentModels(store),entry=ollamaTierEntry(stored.providerId,model),same=(text:string)=>text.trim().toLowerCase()===entry.toLowerCase();
+  const setting=await readSubagentModels(store),entry=ollamaTierEntry(stored.providerId,model),same=(item:NonNullable<typeof setting[typeof tier]>[number])=>typeof item==='string'?item.trim().toLowerCase()===entry.toLowerCase():item.connectionId===id&&item.model===model;
   let list=[...setting[tier]??[]];
   if(on){
    if(!list.length)list=autoAliases(tier);
-   if(!list.some(same))list.push(entry);
+   if(!list.some(same)){
+    if(list.some(item=>typeof item!=='string'))throw invalid('순서를 지정한 등급에는 /models에서 모델을 추가하세요.');
+    list.push(entry);
+   }
    if(list.length>12)throw invalid('이 등급의 후보가 이미 12개입니다. 설정 › 모델 등급에서 정리하세요.');
   }else{
    list=list.filter(item=>!same(item));

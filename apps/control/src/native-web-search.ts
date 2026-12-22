@@ -1,20 +1,25 @@
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {decodeEntities} from './native-web-extract.ts';
-import {guardedFetch,type GuardOptions} from './native-web-guard.ts';
+import {guardedFetch,parseWebUrl,type GuardedResponse,type GuardOptions} from './native-web-guard.ts';
+import {currentAnswerKeys,geminiLinks} from './native-web-answer.ts';
 import {isSecretRef,parseSecretRef,resolveSecret,secretRefKind} from './secret-ref.ts';
 
-/*
- * web_search backends: Brave Search API, Tavily, a SearXNG instance, or (nothing configured) DuckDuckGo's HTML page parsed
- * without dependencies. The configuration is one private file (web-search.json in the PrivateStore); secrets are only ever
- * shown as 설정됨 / 없음. Identical queries are cached for 10 minutes. A key may be a SecretRef (env:, file:, keychain:, op://; see
- * secret-ref.ts): it is stored as written and resolved only when a request needs it; the status names only the reference kind.
- */
 export const webSearchFile='web-search.json';
+export const webSearchLinksFile='web-search-links.json';
 export const answerProviders=['gemini','perplexity','openai','anthropic'] as const;
-export const searchProviders=['auto','brave','tavily','searxng','duckduckgo',...answerProviders] as const;
-export const WebSearchConfig=z.object({
- provider:z.enum(searchProviders).default('auto'),
+// v0.1.48 reads this file with a strict schema. Do not add fields or provider values to it.
+const legacyProviders=['auto','brave','tavily','searxng','duckduckgo',...answerProviders] as const;
+export const searchProviders=[...legacyProviders,'ollama'] as const;
+export const linkOrder=['brave','tavily','ollama','searxng','gemini','duckduckgo'] as const;
+export type Backend=typeof linkOrder[number];
+export const linkEngine=z.enum(linkOrder);
+export const linkLabels:Record<Backend,string>={brave:'Brave Search',tavily:'Tavily',ollama:'Ollama Cloud',searxng:'SearXNG',gemini:'Google 검색(Gemini)',duckduckgo:'DuckDuckGo(HTML)'};
+export const engineOrder=z.array(linkEngine).length(linkOrder.length).refine(items=>new Set(items).size===linkOrder.length,'검색 엔진을 하나씩 모두 지정하세요.');
+export const disabledEngines=z.array(linkEngine).max(linkOrder.length).refine(items=>new Set(items).size===items.length,'검색 엔진이 중복되었습니다.');
+const linkSettings=z.object({provider:z.literal('ollama').optional(),ollamaKey:z.string().min(1).max(500).optional(),order:engineOrder.optional(),disabled:disabledEngines.optional(),failover:z.boolean().optional()}).strict();
+const LegacyConfig=z.object({
+ provider:z.enum(legacyProviders).default('auto'),
  braveKey:z.string().min(1).max(500).optional(),
  tavilyKey:z.string().min(1).max(500).optional(),
  searxngUrl:z.string().url().max(500).optional(),
@@ -22,46 +27,63 @@ export const WebSearchConfig=z.object({
  /** Optional model overrides of the answer backends (the vendors rename models often). */
  geminiModel:z.string().min(1).max(100).optional(),perplexityModel:z.string().min(1).max(100).optional(),openaiModel:z.string().min(1).max(100).optional(),anthropicModel:z.string().min(1).max(100).optional(),
 }).strict();
-export type WebSearchConfig=z.infer<typeof WebSearchConfig>;
+export type WebSearchConfig=Omit<z.infer<typeof LegacyConfig>,'provider'>&Omit<z.infer<typeof linkSettings>,'provider'>&{provider:typeof searchProviders[number]};
 export interface SearchStore {get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}
 
+async function readConfig<T>(store:SearchStore,file:string,schema:z.ZodType<T>,fallback:T):Promise<T>{
+ try{const raw=await store.get(file);if(raw)return schema.parse(JSON.parse(raw));}catch{/* missing or invalid configuration */}
+ return fallback;
+}
 export async function readWebSearchConfig(store:SearchStore):Promise<WebSearchConfig>{
- const raw=await store.get(webSearchFile).catch(()=>undefined);
- if(!raw)return {provider:'auto'};
- try{const parsed=WebSearchConfig.safeParse(JSON.parse(raw));return parsed.success?parsed.data:{provider:'auto'};}catch{return {provider:'auto'};}
+ const [legacy,links]=await Promise.all([readConfig(store,webSearchFile,LegacyConfig,{provider:'auto'}),readConfig(store,webSearchLinksFile,linkSettings,{})]);
+ return {...legacy,...links};
 }
 /** `null` clears a field. */
 export const WebSearchPatch=z.object({
  provider:z.enum(searchProviders).optional(),
+ ollamaKey:z.string().trim().min(1).max(500).nullable().optional(),
+ order:engineOrder.optional(),disabled:disabledEngines.optional(),failover:z.boolean().optional(),
  braveKey:z.string().trim().min(1).max(500).nullable().optional(),
  tavilyKey:z.string().trim().min(1).max(500).nullable().optional(),
  searxngUrl:z.string().trim().url().max(500).refine(value=>/^https?:\/\//i.test(value),'http/https URL이어야 합니다').nullable().optional(),
  perplexityKey:z.string().trim().min(1).max(500).nullable().optional(),
  geminiModel:z.string().trim().min(1).max(100).nullable().optional(),perplexityModel:z.string().trim().min(1).max(100).nullable().optional(),openaiModel:z.string().trim().min(1).max(100).nullable().optional(),anthropicModel:z.string().trim().min(1).max(100).nullable().optional(),
 }).strict();
+// UI and catalogue writes share a store; serialize read-modify-write operations.
+const writes=new WeakMap<SearchStore,Promise<WebSearchConfig>>();
 export async function updateWebSearchConfig(store:SearchStore,input:unknown):Promise<WebSearchConfig>{
- const patch=WebSearchPatch.parse(input),next:Record<string,unknown>={...await readWebSearchConfig(store)};
- // A malformed reference is refused when saved (only its shape is checked here; it is resolved when a search needs it).
- for(const key of [patch.braveKey,patch.tavilyKey,patch.perplexityKey])if(isSecretRef(key))parseSecretRef(key);
- for(const [key,value] of Object.entries(patch)){if(value===null)delete next[key];else if(value!==undefined)next[key]=value;}
- const config=WebSearchConfig.parse(next);
- await store.set(webSearchFile,JSON.stringify(config));
- return config;
+ const patch=WebSearchPatch.parse(input);
+ for(const key of [patch.braveKey,patch.tavilyKey,patch.perplexityKey,patch.ollamaKey])if(isSecretRef(key))parseSecretRef(key);
+ const saved=(writes.get(store)?.catch(()=>undefined)??Promise.resolve()).then(async()=>{
+  const [legacy,links]=await Promise.all([readConfig(store,webSearchFile,LegacyConfig,{provider:'auto'}),readConfig(store,webSearchLinksFile,linkSettings,{})]);
+  const nextLegacy:Record<string,unknown>={...legacy},nextLinks:Record<string,unknown>={...links};
+  for(const [key,value] of Object.entries(patch)){
+   if(value===undefined)continue;
+   if(key==='provider'){
+    if(value==='ollama')nextLinks.provider=value;
+    else{nextLegacy.provider=value;delete nextLinks.provider;}
+   }else{
+    const file=key in linkSettings.shape?nextLinks:nextLegacy;
+    if(value===null)delete file[key];else file[key]=value;
+   }
+  }
+  const oldFile=LegacyConfig.parse(nextLegacy),newFile=linkSettings.parse(nextLinks);
+  if(JSON.stringify(oldFile)!==JSON.stringify(legacy))await store.set(webSearchFile,JSON.stringify(oldFile));
+  if(JSON.stringify(newFile)!==JSON.stringify(links))await store.set(webSearchLinksFile,JSON.stringify(newFile));
+  return {...oldFile,...newFile};
+ });
+ writes.set(store,saved);
+ try{return await saved;}finally{if(writes.get(store)===saved)writes.delete(store);}
 }
-/** What may be shown: only whether each secret is set, and for a reference only its kind (env/file/keychain/op). */
 export function webSearchStatus(config:WebSearchConfig){
- return {refs:{braveKey:secretRefKind(config.braveKey)??null,tavilyKey:secretRefKind(config.tavilyKey)??null,perplexityKey:secretRefKind(config.perplexityKey)??null},provider:config.provider,braveKey:config.braveKey?'설정됨':'없음',tavilyKey:config.tavilyKey?'설정됨':'없음',searxngUrl:config.searxngUrl?'설정됨':'없음',perplexityKey:config.perplexityKey?'설정됨':'없음',models:{gemini:config.geminiModel??null,perplexity:config.perplexityModel??null,openai:config.openaiModel??null,anthropic:config.anthropicModel??null},backend:chooseBackend(config)};
+ return {refs:{braveKey:secretRefKind(config.braveKey)??null,tavilyKey:secretRefKind(config.tavilyKey)??null,perplexityKey:secretRefKind(config.perplexityKey)??null,ollamaKey:secretRefKind(config.ollamaKey)??null},provider:config.provider,braveKey:config.braveKey?'설정됨':'없음',tavilyKey:config.tavilyKey?'설정됨':'없음',searxngUrl:config.searxngUrl?'설정됨':'없음',perplexityKey:config.perplexityKey?'설정됨':'없음',ollamaKey:config.ollamaKey?'설정됨':'없음',models:{gemini:config.geminiModel??null,perplexity:config.perplexityModel??null,openai:config.openaiModel??null,anthropic:config.anthropicModel??null},order:config.order??linkOrder,disabled:config.disabled??[],failover:config.failover??true,backend:chooseBackend(config)};
 }
-export type Backend='brave'|'tavily'|'searxng'|'duckduckgo';
-export function chooseBackend(config:WebSearchConfig):Backend{
- const ready:Record<Backend,boolean>={brave:!!config.braveKey,tavily:!!config.tavilyKey,searxng:!!config.searxngUrl,duckduckgo:true};
- // An answer-style provider (gemini…) is not a link backend: link searches (and the fallback of answers) use the link order.
- if(config.provider in ready&&ready[config.provider as Backend])return config.provider as Backend;
- return (['brave','tavily','searxng'] as const).find(name=>ready[name])??'duckduckgo';
+export function chooseBackend(config:WebSearchConfig):Backend|undefined{
+ return candidates(config).find(id=>!config.disabled?.includes(id)&&(id==='duckduckgo'||!!storedKey(config,id)));
 }
 
-export interface SearchResult {title:string;url:string;snippet:string}
-export interface SearchOutcome {backend:Backend;results:SearchResult[];note?:string}
+export interface SearchResult {title:string;url:string;snippet:string;engines?:Backend[]}
+export interface SearchOutcome {backend:Backend;engines:Backend[];results:SearchResult[];notes:string[]}
 
 const clip=(value:string,max:number)=>{const chars=Array.from(value);return chars.length>max?chars.slice(0,max-1).join('')+'…':value;};
 const plain=(html:string)=>decodeEntities(html.replace(/<[^>]*>/g,'')).replace(/\s+/g,' ').trim();
@@ -88,73 +110,201 @@ export function parseDuckDuckGo(html:string):SearchResult[]{
 }
 
 export interface SearchDeps {
- /** Test hooks: where each backend lives and how the guarded fetch is relaxed. */
- endpoints?:Partial<Record<'brave'|'tavily'|'duckduckgo'|'gemini'|'perplexity'|'openai'|'anthropic',string>>;
+ /** Test endpoints and a relaxed guarded address check for local fixtures. */
+ endpoints?:Partial<Record<Backend|'perplexity'|'openai'|'anthropic',string>>;
  guard?:GuardOptions;
- /** Answer backends: where the API keys of the model connections come from (tests inject them). */
  keys?:import('./native-web-answer.ts').AnswerKeys;
- /** Called with the tokens of an answer request (model.usage journaling is not wired yet). */
  onUsage?:(usage:{backend:string;model:string;inputTokens:number;outputTokens:number})=>void;
- /** The settings screen's test search: skip the 10-minute cache. */
  fresh?:boolean;
 }
-const cache=new Map<string,{at:number;outcome:SearchOutcome}>();
+export type LinkMode='links'|'deep';
+interface LinkOptions {mode?:LinkMode;/** Owner's settings test: exactly this engine, no cache or fallback. */engine?:Backend}
 export const searchCacheMs=10*60_000;
-export const clearSearchCache=()=>cache.clear();
-
-async function json(url:string,options:GuardOptions,what:string):Promise<unknown>{
+const defaultRestMs=5*60_000;
+const attemptMs=8_000,totalMs=25_000;
+type Rest={reason:string;until:number|null};
+interface Runtime {identity:string;rest:Map<Backend,Rest>;cache:Map<string,{at:number;outcome:SearchOutcome}>}
+let runtimes=new WeakMap<SearchStore,Runtime>();
+export const clearSearchCache=()=>{runtimes=new WeakMap();};
+const storedKey=(config:WebSearchConfig,id:Backend)=>id==='brave'?config.braveKey:id==='tavily'?config.tavilyKey:id==='ollama'?config.ollamaKey:id==='searxng'?config.searxngUrl:undefined;
+async function linkKeys(config:WebSearchConfig,keys=currentAnswerKeys()){
+ const read=(fn:(()=>Promise<string|undefined>)|undefined)=>Promise.resolve().then(()=>fn?.()).catch(()=>undefined);
+ const [gemini,ollama]=await Promise.all([read(keys?.gemini),config.ollamaKey?undefined:read(keys?.ollama)]);
+ return {brave:config.braveKey,tavily:config.tavilyKey,searxng:config.searxngUrl,ollama:config.ollamaKey??ollama,gemini,duckduckgo:'public'};
+}
+function runtimeFor(store:SearchStore,config:WebSearchConfig,keys:Awaited<ReturnType<typeof linkKeys>>){
+ // Keep configuration identity only in process memory; never put credentials into returned status or cache keys.
+ const identity=JSON.stringify([config,keys]);
+ const previous=runtimes.get(store);
+ if(previous?.identity===identity)return previous;
+ const runtime:Runtime={identity,rest:new Map(),cache:new Map()};
+ if(previous)for(const [id,rest] of previous.rest)if(rest.until!==null&&rest.until>Date.now())runtime.rest.set(id,rest);
+ runtimes.set(store,runtime);return runtime;
+}
+function resting(runtime:Runtime,id:Backend){
+ const rest=runtime.rest.get(id);
+ if(rest&&rest.until!==null&&rest.until<=Date.now()){runtime.rest.delete(id);return undefined;}
+ return rest;
+}
+export async function linkEngineStatus(store:SearchStore,config:WebSearchConfig,reader?:SearchDeps['keys']){
+ const keys=await linkKeys(config,reader),runtime=runtimeFor(store,config,keys);
+ return (config.order??linkOrder).map(id=>{
+  const rest=resting(runtime,id);
+  return {id,label:linkLabels[id],enabled:!config.disabled?.includes(id),state:!keys[id]?'키 없음':rest?'쉬는 중':'사용 가능',until:rest?.until??null,reason:rest?.reason??null};
+ });
+}
+function candidates(config:WebSearchConfig,engine?:Backend):readonly Backend[]{
+ if(engine)return [engine];
+ const ordered=config.order??linkOrder;
+ const selected=linkEngine.safeParse(config.provider);
+ if(!selected.success)return ordered;
+ return config.failover===false?[selected.data]:[selected.data,...ordered.filter(id=>id!==selected.data)];
+}
+class SearchHttpError extends Error{
+ constructor(readonly status:number,readonly retryAfter?:string){super('HTTP '+status);}
+}
+export function checkSearchResponse(response:GuardedResponse){
+ if(response.status===202||response.status<200||response.status>=300)throw new SearchHttpError(response.status,response.headers['retry-after']);
+}
+function retryAt(header:string|undefined){
+ const now=Date.now(),value=header?.trim();
+ if(value&&/^\d+$/.test(value)){
+  const at=now+Number(value)*1000;
+  if(at<=8.64e15)return at;
+ }
+ if(value&&!/^\d+$/.test(value)){const at=Date.parse(value);if(Number.isFinite(at))return Math.max(now,at);}
+ return now+defaultRestMs;
+}
+async function json(url:string,options:GuardOptions):Promise<unknown>{
  const response=await guardedFetch(url,options);
- if(response.status===401||response.status===403)throw new AppError('forbidden',what+' API 키가 거부되었습니다 (HTTP '+response.status+'). 키를 확인하세요.',502);
- if(response.status===429)throw new AppError('rate_limited',what+' 요청 한도에 걸렸습니다 (HTTP 429). 잠시 후 다시 시도하세요.',429);
- if(response.status<200||response.status>=300)throw new AppError('service_unavailable',what+' 검색이 HTTP '+response.status+'로 실패했습니다.',502);
- try{return JSON.parse(response.body.toString('utf8'));}catch{throw new AppError('service_unavailable',what+' 응답을 읽지 못했습니다.',502);}
+ checkSearchResponse(response);
+ return JSON.parse(response.body.toString('utf8'));
 }
 const Brave=z.object({web:z.object({results:z.array(z.object({title:z.string(),url:z.string(),description:z.string().optional()}).loose())}).loose().optional()}).loose();
-const Tavily=z.object({results:z.array(z.object({title:z.string(),url:z.string(),content:z.string().optional()}).loose())}).loose();
-const Searx=z.object({results:z.array(z.object({title:z.string().optional(),url:z.string(),content:z.string().optional()}).loose())}).loose();
-
-/** A stored key, resolved when it is a SecretRef; a failure names the backend and the reason, never the value. */
-async function keyFor(what:string,value:string):Promise<string>{
- try{return await resolveSecret(value);}
- catch(error){if(error instanceof AppError)throw new AppError(error.code,what+' API 키 '+error.message,error.status);throw error;}
-}
-async function run(backend:Backend,config:WebSearchConfig,query:string,count:number,deps:SearchDeps,signal:AbortSignal|undefined):Promise<SearchResult[]>{
- const guard:GuardOptions={...deps.guard,signal};
+const ResultList=z.object({results:z.array(z.object({title:z.string().optional(),url:z.string(),content:z.string().optional()}).loose())}).loose();
+async function run(backend:Backend,config:WebSearchConfig,raw:string,query:string,count:number,deps:SearchDeps,signal:AbortSignal):Promise<SearchResult[]>{
+ // The guard follows redirects without stripping headers. Key-bearing API requests must not follow them.
+ const guard:GuardOptions={...deps.guard,signal,maxRedirects:0};
+ if(backend==='gemini')return geminiLinks(config,await resolveSecret(raw),query,count,deps,signal);
  if(backend==='brave'){
   const url=(deps.endpoints?.brave??'https://api.search.brave.com/res/v1/web/search')+'?'+new URLSearchParams({q:query,count:String(count)});
-  const parsed=Brave.parse(await json(url,{...guard,headers:{'x-subscription-token':await keyFor('Brave',config.braveKey!),accept:'application/json'}},'Brave'));
+  const parsed=Brave.parse(await json(url,{...guard,headers:{'x-subscription-token':await resolveSecret(raw),accept:'application/json'}}));
   return (parsed.web?.results??[]).map(item=>({title:plain(item.title),url:item.url,snippet:plain(item.description??'')}));
  }
- if(backend==='tavily'){
-  const tavilyKey=await keyFor('Tavily',config.tavilyKey!);
-  const response=await guardedFetch(deps.endpoints?.tavily??'https://api.tavily.com/search',{...guard,method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tavilyKey,accept:'application/json'},body:JSON.stringify({query,max_results:count})});
-  if(response.status===401||response.status===403)throw new AppError('forbidden','Tavily API 키가 거부되었습니다 (HTTP '+response.status+').',502);
-  if(response.status<200||response.status>=300)throw new AppError('service_unavailable','Tavily 검색이 HTTP '+response.status+'로 실패했습니다.',502);
-  const parsed=Tavily.parse(JSON.parse(response.body.toString('utf8')));
-  return parsed.results.map(item=>({title:plain(item.title),url:item.url,snippet:plain(item.content??'')}));
- }
- if(backend==='searxng'){
-  const base=new URL(config.searxngUrl!);
-  base.pathname=base.pathname.replace(/\/+$/,'')+'/search';
-  base.search=new URLSearchParams({q:query,format:'json'}).toString();
-  const parsed=Searx.parse(await json(base.href,{...guard,// A self-hosted SearXNG is usually on the LAN or this Mac: the owner configured that address.
-   allowAddress:()=>true},'SearXNG'));
+ if(backend==='tavily'||backend==='ollama'){
+  const url=deps.endpoints?.[backend]??(backend==='ollama'?'https://ollama.com/api/web_search':'https://api.tavily.com/search');
+  const key=await resolveSecret(raw);
+  const parsed=ResultList.parse(await json(url,{...guard,method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+key,accept:'application/json'},body:JSON.stringify({query,max_results:backend==='ollama'?Math.min(10,Math.max(1,count)):count})}));
   return parsed.results.map(item=>({title:plain(item.title??item.url),url:item.url,snippet:plain(item.content??'')}));
  }
- const response=await guardedFetch((deps.endpoints?.duckduckgo??'https://html.duckduckgo.com/html/')+'?'+new URLSearchParams({q:query}),guard);
- if(response.status===202||response.status===403||response.status===429)throw new AppError('rate_limited','DuckDuckGo가 자동 검색을 일시적으로 막았습니다 (HTTP '+response.status+'). 잠시 후 다시 시도하거나 Brave/Tavily/SearXNG 키를 설정하세요.',429);
- if(response.status<200||response.status>=300)throw new AppError('service_unavailable','DuckDuckGo 검색이 HTTP '+response.status+'로 실패했습니다.',502);
+ if(backend==='searxng'){
+  const base=new URL(raw);
+  base.pathname=base.pathname.replace(/\/+$/,'')+'/search';
+  base.search=new URLSearchParams({q:query,format:'json'}).toString();
+  // Only the owner's configured instance can use a private address, never its redirects.
+  const parsed=ResultList.parse(await json(base.href,{...guard,allowAddress:()=>true}));
+  return parsed.results.map(item=>({title:plain(item.title??item.url),url:item.url,snippet:plain(item.content??'')}));
+ }
+ const response=await guardedFetch((deps.endpoints?.duckduckgo??'https://html.duckduckgo.com/html/')+'?'+new URLSearchParams({q:query}),{...deps.guard,signal});
+ checkSearchResponse(response);
  return parseDuckDuckGo(response.body.toString('utf8'));
 }
 
-export async function webSearch(store:SearchStore,query:string,count:number,deps:SearchDeps={},signal?:AbortSignal):Promise<SearchOutcome&{cached:boolean}>{
- const config=await readWebSearchConfig(store),backend=chooseBackend(config),key=backend+'\0'+count+'\0'+query.trim().toLowerCase();
- const hit=deps.fresh?undefined:cache.get(key);
+/** Also bound DNS, store reads and secret resolution, which may not support cancellation themselves. */
+export function untilAbort<T>(signal:AbortSignal,work:()=>Promise<T>):Promise<T>{
+ return new Promise((resolve,reject)=>{
+  if(signal.aborted){reject(signal.reason);return;}
+  const abort=()=>reject(signal.reason);
+  signal.addEventListener('abort',abort,{once:true});
+  Promise.resolve().then(()=>{signal.throwIfAborted();return work();}).then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));
+ });
+}
+function normalUrl(raw:string){
+ try{
+  const url=parseWebUrl(raw);
+  url.hash='';url.pathname=url.pathname.replace(/\/+$/,'')||'/';
+  for(const key of [...url.searchParams.keys()])if(/^utm_/i.test(key)||['gclid','fbclid'].includes(key))url.searchParams.delete(key);
+  url.searchParams.sort();
+  return url.href;
+ }catch{return undefined;}
+}
+function searchFailure(notes:string[]){return new AppError('service_unavailable','웹 검색에 실패했습니다. '+notes.join(' · ')+' 검색어를 바꾸거나 다른 모드로 다시 시도하세요.',502);}
+
+export async function webSearch(store:SearchStore,query:string,count:number,deps:SearchDeps={},signal?:AbortSignal,{mode='links',engine}:LinkOptions={}):Promise<SearchOutcome&{cached:boolean}>{
+ const deadline=AbortSignal.timeout(totalMs),overall=signal?AbortSignal.any([signal,deadline]):deadline;
+ let config:WebSearchConfig,keys:Awaited<ReturnType<typeof linkKeys>>;
+ try{
+  config=await untilAbort(overall,()=>readWebSearchConfig(store));
+  keys=await untilAbort(overall,()=>linkKeys(config,deps.keys));
+ }catch(error){if(signal?.aborted)throw error;throw searchFailure(['검색 설정 확인 시간 초과']);}
+ const runtime=runtimeFor(store,config,keys),ordered=candidates(config,engine);
+ const eligible=ordered.filter(id=>keys[id]&&!config.disabled?.includes(id)&&!resting(runtime,id));
+ const cacheKey=JSON.stringify([mode,mode==='deep'?eligible.slice(0,3):eligible,count,query.trim().toLowerCase()]);
+ const hit=deps.fresh||engine?undefined:runtime.cache.get(cacheKey);
  if(hit&&Date.now()-hit.at<searchCacheMs)return {...hit.outcome,cached:true};
- const results=(await run(backend,config,query,count,deps,signal))
-  .filter(item=>/^https?:\/\//i.test(item.url)).slice(0,count).map(item=>({title:clip(item.title,200),url:item.url,snippet:clip(item.snippet,500)}));
- const outcome:SearchOutcome={backend,results,...backend==='duckduckgo'?{note:'검색 API가 설정되지 않아 DuckDuckGo HTML 검색을 사용했습니다 (결과 수·품질이 제한적일 수 있음).'}:{}};
- // Only a search that found something is worth remembering for ten minutes.
- if(results.length){cache.set(key,{at:Date.now(),outcome});if(cache.size>200)cache.delete(cache.keys().next().value!);}
+ const notes=new Map<Backend,string>();
+ const attempt=async(id:Backend)=>{
+  const raw=keys[id];
+  if(!raw)return [];
+  const bounded=AbortSignal.any([overall,AbortSignal.timeout(Math.min(deps.guard?.timeoutMs??attemptMs,attemptMs))]);
+  try{
+   const items=await untilAbort(bounded,async()=> (await run(id,config,raw,query,count,deps,bounded))
+    .filter(item=>item.url.length<=2048&&normalUrl(item.url)).slice(0,count)
+    .map(item=>({title:clip(item.title,200),url:item.url,snippet:clip(item.snippet,500)})));
+   if(!items.length)notes.set(id,'결과 없음');
+   return items;
+  }catch(error){
+   signal?.throwIfAborted();
+   let reason='요청 또는 응답 처리 실패';
+   if(error instanceof SearchHttpError){
+    const {status}=error;
+    reason=status===401&&id!=='duckduckgo'&&id!=='searxng'?'키 거부 (HTTP 401)':`HTTP ${status}`;
+    if(status===401&&id!=='duckduckgo'&&id!=='searxng')runtime.rest.set(id,{reason,until:null});
+    if(status===202||status===403||status===429){
+     reason=(status===429?'요청 한도':'일시 차단')+` (HTTP ${status})`;
+     runtime.rest.set(id,{reason,until:retryAt(error.retryAfter)});
+    }
+   }else if(bounded.aborted||error instanceof AppError&&error.code==='timeout')reason='시간 초과';
+   else if(error instanceof AppError&&error.code==='secret_ref_unresolved')reason='API 키 '+error.message;
+   notes.set(id,reason);return [];
+  }
+ };
+ const ready=(id:Backend)=>{
+  if(config.disabled?.includes(id)&&!engine){notes.set(id,'꺼짐');return false;}
+  if(!keys[id]){notes.set(id,id==='searxng'?'주소 없음':'키 없음');return false;}
+  const rest=resting(runtime,id);
+  if(rest&&!engine){notes.set(id,`쉬는 중: ${rest.reason} (${rest.until===null?'설정 변경까지':new Date(rest.until).toISOString()+'까지'})`);return false;}
+  if(overall.aborted){signal?.throwIfAborted();notes.set(id,'전체 시간 초과');return false;}
+  return true;
+ };
+ const found=new Map<Backend,SearchResult[]>();
+ if(mode==='deep'){
+  const batch:Backend[]=[];
+  for(const id of ordered)if(ready(id)&&batch.length<3)batch.push(id);
+  const results=await Promise.all(batch.map(attempt));
+  batch.forEach((id,i)=>{if(results[i]?.length)found.set(id,results[i]!);});
+ }else for(const id of ordered){
+  if(!ready(id))continue;
+  const results=await attempt(id);
+  if(results.length){found.set(id,results);break;}
+ }
+ signal?.throwIfAborted();
+ const summary=ordered.flatMap(id=>notes.has(id)?[linkLabels[id]+': '+notes.get(id)]:[]);
+ const engines=[...found.keys()],backend=engines[0];
+ if(!backend)throw searchFailure(summary);
+ let results=found.get(backend)!;
+ if(mode==='deep'){
+  const merged=new Map<string,SearchResult>();
+  for(let i=0;i<count;i++)for(const [id,items] of found){
+   const item=items[i];if(!item)continue;
+   const key=normalUrl(item.url)!;
+   const previous=merged.get(key);
+   if(previous){if(!previous.engines!.includes(id))previous.engines!.push(id);}
+   else merged.set(key,{...item,engines:[id]});
+  }
+  results=[...merged.values()].slice(0,count);
+ }
+ const outcome:SearchOutcome={backend,engines,results,notes:summary};
+ if(!engine){runtime.cache.set(cacheKey,{at:Date.now(),outcome});if(runtime.cache.size>200)runtime.cache.delete(runtime.cache.keys().next().value!);}
  return {...outcome,cached:false};
 }

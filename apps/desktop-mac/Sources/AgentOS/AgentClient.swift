@@ -64,7 +64,7 @@ final class AgentClient {
     private var tzOffset: Int { -TimeZone.current.secondsFromGMT() / 60 }
 
     func status() async throws -> AgentStatus {
-        let dashboard = try await call("/api/native-agent/dashboard?tzOffset=" + String(tzOffset))
+        let dashboard = try await call("/api/native-agent/dashboard?background=1&tzOffset=" + String(tzOffset))
         let approvals = try? await call("/api/mcp/approvals")
         guard let status = AgentStatus.parse(dashboard: dashboard, approvals: approvals) else { throw AgentAPIError.invalidResponse }
         return status

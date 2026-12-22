@@ -13,7 +13,8 @@ import {buildApp} from '../../scripts/agentos-cli/tui.ts';
 /*
  * The agent TUI (docs/tui.md): the renderer (widths, wrapping, Korean, line diffs), the input (history, several lines, slash and @
  * completion), one conversation turn against a fake Control client replaying the SSE events (message, folded tool line, confirmation
- * card, ask_user card, Esc, Shift+Tab, status line, Ctrl+C twice) and the setup wizard against fake deps.
+ * card, ask_user card, Esc, Ctrl+Y, status line, Ctrl+C twice) and the setup wizard against fake deps. The keys of the shell and the
+ * wheel: agentos-tui-controls.test.ts.
  */
 
 const plain=painter(false);
@@ -192,8 +193,8 @@ describe('agent TUI: one turn against a fake Control',()=>{
   expect(fake.calls).toContain('cancel:'+run);
   fake.emit(run,'run.finished',{state:'cancelled'});
 
-  // Ctrl+P: the next permission mode through /mode; ↑ brings back the last message.
-  await app.handle({name:'ctrl',letter:'p'});
+  // Ctrl+Y: the next permission mode through /mode; ↑ brings back the last message.
+  await app.handle({name:'ctrl',letter:'y'});
   expect(fake.calls).toContain('side:/mode manual');
   expect(strip(app.frame(90,30).lines.join('\n'))).toContain('수동');
   await app.handle({name:'up'});

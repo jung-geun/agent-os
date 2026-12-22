@@ -1,10 +1,11 @@
+import type {NativeModelUsage} from '@agent-os/contracts/native-stats';
 import {readdir,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {guardedFetch,type GuardOptions} from './native-web-guard.ts';
+import {guardedFetch,parseWebUrl} from './native-web-guard.ts';
 import {resolveSecret} from './secret-ref.ts';
-import {answerProviders,readWebSearchConfig,webSearch,type SearchDeps,type SearchOutcome,type SearchStore,type WebSearchConfig} from './native-web-search.ts';
+import {answerProviders,checkSearchResponse,readWebSearchConfig,untilAbort,webSearch,type SearchDeps,type SearchOutcome,type SearchResult,type SearchStore,type WebSearchConfig} from './native-web-search.ts';
 
 /*
  * "Answer-style" web search: a model with the vendor's own search tool returns a short synthesized answer plus numbered sources.
@@ -32,11 +33,11 @@ export const answerLabels:Record<AnswerBackend,string>={gemini:'Gemini(Google �
 export const defaultAnswerModels:Record<AnswerBackend,string>={gemini:'gemini-3.8-flash',perplexity:'sonar',openai:'gpt-6-luna',anthropic:'claude-haiku-5-5'};
 const defaultBases:Record<AnswerBackend,string>={gemini:'https://generativelanguage.googleapis.com',perplexity:'https://api.perplexity.ai',openai:'https://api.openai.com',anthropic:'https://api.anthropic.com'};
 
-export interface AnswerKeys {gemini():Promise<string|undefined>;openai():Promise<string|undefined>;anthropic():Promise<string|undefined>}
+export interface AnswerKeys {ollama?():Promise<string|undefined>;gemini():Promise<string|undefined>;openai():Promise<string|undefined>;anthropic():Promise<string|undefined>}
 /** API keys of configured model connections (never OAuth/subscription tokens). */
 export function connectionAnswerKeys(privateRoot:string):AnswerKeys{
- const providers={gemini:['google'],openai:['openai'],anthropic:['anthropic']} as const;
- const variables={gemini:['GEMINI_API_KEY','GOOGLE_API_KEY'],openai:['OPENAI_API_KEY'],anthropic:['ANTHROPIC_API_KEY']} as const;
+ const providers={ollama:['ollama-cloud'],gemini:['google'],openai:['openai'],anthropic:['anthropic']} as const;
+ const variables={ollama:['OLLAMA_API_KEY'],gemini:['GEMINI_API_KEY','GOOGLE_API_KEY'],openai:['OPENAI_API_KEY'],anthropic:['ANTHROPIC_API_KEY']} as const;
  const Row=z.object({providerId:z.string(),status:z.string(),environment:z.record(z.string(),z.string()).default({}),profiles:z.array(z.object({credential:z.object({type:z.string(),key:z.string().optional()}).loose()}).loose()).default([])}).loose();
  const find=async(kind:keyof typeof providers)=>{
   let names:string[]=[];
@@ -51,7 +52,7 @@ export function connectionAnswerKeys(privateRoot:string):AnswerKeys{
   }
   return undefined;
  };
- return {gemini:()=>find('gemini'),openai:()=>find('openai'),anthropic:()=>find('anthropic')};
+ return {ollama:()=>find('ollama'),gemini:()=>find('gemini'),openai:()=>find('openai'),anthropic:()=>find('anthropic')};
 }
 let defaultKeys:AnswerKeys|undefined;
 /** main.ts registers where the model connections live; tools and routes use it unless a test passes keys. */
@@ -84,7 +85,7 @@ const str=(value:unknown)=>typeof value==='string'?value:'';
 function addSource(list:AnswerSource[],url:unknown,title:unknown){
  const link=str(url);
  if(!/^https?:\/\//i.test(link)||link.length>2048||list.some(item=>item.url===link))return;
- list.push({url:link,title:clip(str(title)||new URL(link).hostname,200)});
+ try{const parsed=parseWebUrl(link);list.push({url:link,title:clip(str(title)||parsed.hostname,200)});}catch{/* invalid source */}
 }
 
 export const parseGemini=(body:unknown):Omit<AnswerResult,'backend'|'model'>=>{
@@ -135,27 +136,80 @@ export const parseAnthropic=(body:unknown):Omit<AnswerResult,'backend'|'model'>=
 
 function modelOf(config:WebSearchConfig,backend:AnswerBackend){return config[(backend+'Model') as 'geminiModel']??defaultAnswerModels[backend];}
 
-async function call(backend:AnswerBackend,config:WebSearchConfig,key:string,query:string,deps:SearchDeps,signal:AbortSignal|undefined):Promise<AnswerResult>{
- const model=modelOf(config,backend),base=(deps.endpoints?.[backend]??defaultBases[backend]).replace(/\/+$/,'');
- const guard:GuardOptions={...deps.guard,signal,timeoutMs:60_000,method:'POST',maxBytes:2*1024*1024};
+function geminiRequest(config:WebSearchConfig,key:string,query:string,deps:SearchDeps,signal:AbortSignal|undefined){
+ const model=modelOf(config,'gemini'),base=(deps.endpoints?.gemini??defaultBases.gemini).replace(/\/+$/,'');
+ return guardedFetch(base+'/v1beta/models/'+encodeURIComponent(model)+':generateContent',{
+  ...deps.guard,signal,timeoutMs:60_000,maxRedirects:0,method:'POST',maxBytes:2*1024*1024,
+  headers:{'content-type':'application/json',accept:'application/json','x-goog-api-key':key},
+  body:JSON.stringify({contents:[{role:'user',parts:[{text:instruction+'\n\nQuestion: '+query}]}],tools:[{google_search:{}}]}),
+ });
+}
+
+export async function geminiLinks(config:WebSearchConfig,key:string,query:string,count:number,deps:SearchDeps,signal:AbortSignal):Promise<SearchResult[]>{
+ const model=modelOf(config,'gemini'),response=await geminiRequest(config,key,query,deps,signal);
+ checkSearchResponse(response);
+ const body:unknown=JSON.parse(response.body.toString('utf8'));
+ const {usage}=parseGemini(body);
+ deps.onUsage?.({backend:'gemini',model,inputTokens:usage?.inputTokens??0,outputTokens:usage?.outputTokens??0});
+ const metadata=obj(obj(arr(obj(body).candidates)[0]).groundingMetadata),chunks=arr(metadata.groundingChunks);
+ const excerpts=new Map<number,string[]>();
+ for(const raw of arr(metadata.groundingSupports)){
+  const support=obj(raw),text=str(obj(support.segment).text).trim();
+  if(!text)continue;
+  for(const index of arr(support.groundingChunkIndices)){
+   if(typeof index!=='number'||!Number.isInteger(index)||index<0||index>=chunks.length)continue;
+   const parts=excerpts.get(index)??[];
+   if(parts.length<5&&!parts.includes(text)){parts.push(text);excerpts.set(index,parts);}
+  }
+ }
+ const results:SearchResult[]=[];
+ for(const [index,chunk] of chunks.entries()){
+  const web=obj(obj(chunk).web),source:AnswerSource[]=[];
+  addSource(source,web.uri,web.title);
+  const item=source[0];if(!item)continue;
+  if(results.some(result=>result.url===item.url))continue;
+  results.push({...item,snippet:(excerpts.get(index)??[]).join(' ')});
+  if(results.length>=count)break;
+ }
+ // Resolve only Google grounding wrappers, not arbitrary citations. Never carry the API headers or body.
+ const bounded=AbortSignal.any([signal,AbortSignal.timeout(1500)]);
+ const {allowAddress,validateAddress,resolveHost,ca}=deps.guard??{};
+ await Promise.all(results.filter(item=>{
+  const url=new URL(item.url);
+  return url.protocol==='https:'&&url.hostname==='vertexaisearch.cloud.google.com'&&url.pathname.startsWith('/grounding-api-redirect/');
+ }).slice(0,5).map(async item=>{
+  try{
+   const resolved=await untilAbort(bounded,()=>guardedFetch(item.url,{
+    ...allowAddress?{allowAddress}:{},...validateAddress?{validateAddress}:{},...resolveHost?{resolveHost}:{},...ca?{ca}:{},
+    signal:bounded,timeoutMs:1500,maxRedirects:3,maxBytes:1024,
+   }));
+   if(resolved.redirects&&resolved.status>=200&&resolved.status<300&&resolved.url.length<=2048)item.url=resolved.url;
+  }catch{/* Keep the original URL and title if the redirect cannot be resolved safely. */}
+ }));
+ signal.throwIfAborted();
+ return results;
+}
+
+function otherAnswerRequest(backend:Exclude<AnswerBackend,'gemini'>,model:string,key:string,query:string,deps:SearchDeps,signal:AbortSignal|undefined){
+ const base=(deps.endpoints?.[backend]??defaultBases[backend]).replace(/\/+$/,'');
  const json={'content-type':'application/json',accept:'application/json'};
- const prompt=instruction+'\n\nQuestion: '+query;
- let url:string,headers:Record<string,string>,body:unknown;
- if(backend==='gemini'){
-  url=base+'/v1beta/models/'+encodeURIComponent(model)+':generateContent';headers={...json,'x-goog-api-key':key};
-  body={contents:[{role:'user',parts:[{text:prompt}]}],tools:[{google_search:{}}]};
- }else if(backend==='perplexity'){
-  url=base+'/chat/completions';headers={...json,authorization:'Bearer '+key};
+ let path:string,headers:Record<string,string>,body:unknown;
+ if(backend==='perplexity'){
+  path='/chat/completions';headers={...json,authorization:'Bearer '+key};
   body={model,messages:[{role:'system',content:instruction},{role:'user',content:query}]};
  }else if(backend==='openai'){
-  url=base+'/v1/responses';headers={...json,authorization:'Bearer '+key};
-  body={model,tools:[{type:'web_search'}],input:prompt};
+  path='/v1/responses';headers={...json,authorization:'Bearer '+key};
+  body={model,tools:[{type:'web_search'}],input:instruction+'\n\nQuestion: '+query};
  }else{
-  url=base+'/v1/messages';headers={...json,'x-api-key':key,'anthropic-version':'2023-06-01'};
-  body={model,max_tokens:1024,tools:[{type:'web_search_20250305',name:'web_search',max_uses:3}],messages:[{role:'user',content:prompt}]};
+  path='/v1/messages';headers={...json,'x-api-key':key,'anthropic-version':'2023-06-01'};
+  body={model,max_tokens:1024,tools:[{type:'web_search_20250305',name:'web_search',max_uses:3}],messages:[{role:'user',content:instruction+'\n\nQuestion: '+query}]};
  }
- const label=answerLabels[backend];
- const response=await guardedFetch(url,{...guard,headers,body:JSON.stringify(body)});
+ return guardedFetch(base+path,{...deps.guard,signal,timeoutMs:60_000,maxRedirects:0,method:'POST',maxBytes:2*1024*1024,headers,body:JSON.stringify(body)});
+}
+
+async function call(backend:AnswerBackend,config:WebSearchConfig,key:string,query:string,deps:SearchDeps,signal:AbortSignal|undefined):Promise<AnswerResult>{
+ const model=modelOf(config,backend),label=answerLabels[backend];
+ const response=backend==='gemini'?await geminiRequest(config,key,query,deps,signal):await otherAnswerRequest(backend,model,key,query,deps,signal);
  if(response.status===401||response.status===403)throw new AppError('forbidden',label+' API 키가 거부되었거나 이 키로는 웹 검색을 쓸 수 없습니다 (HTTP '+response.status+').',502);
  if(response.status===429)throw new AppError('rate_limited',label+' 요청 한도에 걸렸습니다 (HTTP 429).',429);
  if(response.status<200||response.status>=300)throw new AppError('service_unavailable',label+' 요청이 HTTP '+response.status+'로 실패했습니다.',502);
@@ -166,6 +220,14 @@ async function call(backend:AnswerBackend,config:WebSearchConfig,key:string,quer
  return {backend,model,...part,answer:clip(part.answer,6000),sources:part.sources.slice(0,12)};
 }
 
+const usageProviders:Record<string,string>={gemini:'google',perplexity:'perplexity',openai:'openai',anthropic:'anthropic'};
+/** The usage record of one model-backed search. Its price stays unknown: the provider's search fee is not in the token counts. */
+export function searchUsage(usage:{backend:string;model:string;inputTokens:number;outputTokens:number}):NativeModelUsage{
+ const label=answerLabels[usage.backend as AnswerBackend]??usage.backend;
+ return {source:'search',connectionId:'web-search:'+usage.backend,connectionLabel:label,provider:usageProviders[usage.backend]??usage.backend,model:usage.model,
+  input:usage.inputTokens,output:usage.outputTokens,cacheRead:0,cacheWrite:0,cost:0,costSource:'none',stopReason:'stop'};
+}
+
 const answers=new Map<string,{at:number;result:AnswerResult}>();
 export const clearAnswerCache=()=>answers.clear();
 const cacheMs=10*60_000;
@@ -174,10 +236,10 @@ const cacheMs=10*60_000;
  * mode "answer": the first answer backend that works. A failing backend is noted (never with its body or key) and the next one is tried;
  * with none left the normal link search answers instead, so the tool always returns something useful.
  */
-export async function webAnswer(store:SearchStore,query:string,count:number,deps:SearchDeps={},signal?:AbortSignal):Promise<AnswerOutcome>{
+export async function webAnswer(store:SearchStore,query:string,count:number,deps:SearchDeps={},signal?:AbortSignal,engine?:AnswerBackend):Promise<AnswerOutcome>{
  const config=await readWebSearchConfig(store),keys=deps.keys??currentAnswerKeys();
- const available=await answerAvailability(config,keys),candidates=answerCandidates(config,available),notes:string[]=[];
- if(!candidates.length)notes.push(config.provider==='auto'||(answerProviders as readonly string[]).includes(config.provider)?'사용할 수 있는 답변형 백엔드가 없어 링크 검색을 했습니다 (API 키 연결 또는 Perplexity 키 필요).':'검색 백엔드가 '+config.provider+'(으)로 지정되어 링크 검색을 했습니다.');
+ const available=await answerAvailability(config,keys),candidates=engine?(available[engine]?[engine]:[]):answerCandidates(config,available),notes:string[]=[];
+ if(!engine&&!candidates.length)notes.push(config.provider==='auto'||(answerProviders as readonly string[]).includes(config.provider)?'사용할 수 있는 답변형 백엔드가 없어 링크 검색을 했습니다 (API 키 연결 또는 Perplexity 키 필요).':'검색 백엔드가 '+config.provider+'(으)로 지정되어 링크 검색을 했습니다.');
  for(const backend of candidates){
   const cacheKey=backend+'\0'+modelOf(config,backend)+'\0'+query.trim().toLowerCase(),hit=deps.fresh?undefined:answers.get(cacheKey);
   if(hit&&Date.now()-hit.at<cacheMs)return {mode:'answer',result:hit.result,notes,cached:true};
@@ -195,6 +257,7 @@ export async function webAnswer(store:SearchStore,query:string,count:number,deps
    notes.push(answerLabels[backend]+' 실패: '+(error instanceof AppError?error.message:'요청을 보내지 못했습니다.'));
   }
  }
+ if(engine)throw new AppError('service_unavailable',notes.join(' · ')||answerLabels[engine]+': 키 없음',502);
  const links=await webSearch(store,query,count,deps,signal);
  if(candidates.length)notes.push('링크 검색으로 대신했습니다.');
  return {mode:'answer',links,notes,cached:false};

@@ -1,3 +1,4 @@
+import {decimal1} from './format.ts';
 import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
 import type {MetricPoint} from './metric-history.ts';
 import {acceleratorHeading,acceleratorReadout,acceleratorStateLabel} from './accelerator-state.ts';
@@ -62,9 +63,20 @@ export const hasHistory=(view:Pick<MetricsView,'source'>)=>view.source.kind==='p
 /** How often the values refresh, for the "다시 시도" hint: the scrape interval with the collector, Control's 5 s sample without. */
 export const refreshSeconds=(view:Pick<MetricsView,'source'>)=>view.source.kind==='prometheus'?Math.max(5,view.source.scrapeSec):5;
 type Host=SystemMetrics['host'];
-export function memoryUsedPercent(memory:Host['memory']|undefined){return memory?.breakdown&&memory.totalBytes>0?memory.breakdown.usedBytes/memory.totalBytes*100:null;}
+const knownCapacity=(used:number|null|undefined,total:number):used is number=>used!=null&&Number.isFinite(used)&&Number.isFinite(total)&&total>0&&used>=0&&used<=total;
+function memoryUsedBytes(memory:Host['memory']|undefined){return memory&&knownCapacity(memory.breakdown?.usedBytes,memory.totalBytes)?memory.breakdown!.usedBytes:null;}
 /** APFS-aware use estimate: "important" availability includes purgeable space macOS can reclaim. */
-export function diskUsedPercent(disk:Host['disk']|undefined){return disk?.availableImportantBytes!=null&&disk.totalBytes>0?(disk.totalBytes-disk.availableImportantBytes)/disk.totalBytes*100:null;}
+function diskUsedBytes(disk:Host['disk']|undefined){return disk&&knownCapacity(disk.availableImportantBytes,disk.totalBytes)?disk.totalBytes-disk.availableImportantBytes:null;}
+export function memoryUsedPercent(memory:Host['memory']|undefined){const used=memoryUsedBytes(memory);return used===null?null:used/memory!.totalBytes*100;}
+export function diskUsedPercent(disk:Host['disk']|undefined){const used=diskUsedBytes(disk);return used===null?null:used/disk!.totalBytes*100;}
+export const diskEstimateNote='APFS 회수 가능 공간을 반영한 디스크 사용 추정';
+/** Binary capacity, like 작업 관리자 (GB/TB) and the popover (GiB/TiB). Use one common unit for the pair. */
+export function menubarCapacity(used:number|null,total:number,digits=1){
+ if(!knownCapacity(used,total))return '—';
+ const big=total>=1024**4,unit=big?1024**4:1024**3,format=big||digits===1?decimal1:integer;
+ return `${format.format(used/unit)} / ${format.format(total/unit)} ${big?'TB':'GB'}`;
+}
+const integer=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:0});
 
 export interface HostConnectionInput {items:readonly {status:'unseen'|'online'|'stale'}[]|undefined;error:unknown;active:number;uncertain:number;earlierUncertain:boolean}
 export type HostConnectionState='error'|'loading'|'online'|'stale'|'unregistered';
@@ -90,12 +102,13 @@ export function menubarSummaries(view:MetricsView,host:HostConnectionInput,healt
  const rx=menubarRate(h?.network?.receivedBytesPerSecond),tx=menubarRate(h?.network?.sentBytesPerSecond);
  const gpu=menubarPercent(h?.gpu?.usagePercent),power=h?.power?Math.round(h.power.totalWatts*10)/10+' W':missing;
  const npuItems=h?.accelerators??[],npu=npuItems.length?', '+acceleratorHeading(npuItems)+' '+acceleratorReadout(npuItems[0]!)+(npuItems[0]!.state?' '+acceleratorStateLabel[npuItems[0]!.state]:''):'';
+ const memory=menubarCapacity(memoryUsedBytes(h?.memory),h?.memory.totalBytes??0),disk=menubarCapacity(diskUsedBytes(h?.disk),h?.disk?.totalBytes??0,0);
  const connection=hostConnectionSummary(host);
  return [
   metric('cpu','CPU','CPU',menubarPercent(h?.cpu.usagePercent)),
-  metric('memory','메모리','메모리',menubarPercent(memoryUsedPercent(h?.memory))),
+  metric('memory','메모리','메모리',memory==='—'?memory:menubarPercent(memoryUsedPercent(h?.memory))+' · '+memory),
   h?.network?{id:'network',label:'네트워크',value:'↓'+rx,secondary:'↑'+tx,accessibleName:'네트워크 수신 '+rx+', 송신 '+tx+suffix,state:stale?'stale':'ok'}:metric('network','네트워크','네트워크','—'),
-  metric('disk','디스크','디스크 사용 추정',menubarPercent(diskUsedPercent(h?.disk))),
+  metric('disk','디스크',diskEstimateNote,disk),
   {...metric('sensors','GPU','센서 GPU',gpu),accessibleName:'센서 GPU '+(gpu==='—'?missing:gpu)+npu+', 전력 '+power+suffix,state:!h?.gpu&&!h?.power?'unavailable':stale?'stale':'ok'},
   {id:'host',label:'호스트',value:connection.value,accessibleName:'호스트 연결 · 제어 연결 '+connection.value+(connection.extras.length?' · '+connection.extras.join(' · '):'')+' · AgentOS '+readinessLabel(health),state:connection.attention||health?.ready===false?'attention':connection.state==='loading'?'stale':'ok'},
  ];

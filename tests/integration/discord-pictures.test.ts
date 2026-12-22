@@ -56,12 +56,12 @@ describe('pictures sent through Discord',()=>{
   expect(images.map(image=>image.mimeType)).toEqual(['image/png','image/gif']);
   expect(Buffer.from(images[0]!.data!,'base64').equals(png)).toBe(true);
   expect(userTexts(model.requests[0]!).at(-1)).toMatch(/이 화면 봐줘[\s\S]*첨부 사진 2장[\s\S]*screen\.png/);
-  // Discord says what it received and what it did not, then the answer.
-  // The notice is added to the reply a moment after it is posted (an edit), so wait for it instead of reading the first copy.
-  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('사진 두 장 확인했습니다.')&&message.content.includes('archive.7z')),'the reply with the unsupported-file notice');
-  const reply=discord.in(CHANNEL).find(message=>message.content.includes('사진 두 장 확인했습니다.')&&message.content.includes('archive.7z'))!;
-  expect(reply.content).not.toContain('받음');
-  expect(reply.content).toContain('⚠️ '+unsupportedFileNotice('archive.7z'));
+  // The unsupported-file notice is progress, not part of the final reply.
+  const answer=()=>discord.in(CHANNEL).find(message=>message.content==='사진 두 장 확인했습니다.'&&message.body.message_reference);
+  const notice=()=>discord.in(CHANNEL).find(message=>message.body.flags===4096&&message.content.includes('⚠️ '+unsupportedFileNotice('archive.7z')));
+  await until(()=>!!answer()&&!!notice(),'silent unsupported-file notice and final reply');
+  expect(notice()!.body.message_reference).toBeUndefined();
+  expect(notice()!.content).not.toContain('받음');
   // The CDN is fetched without the bot token, and the transcript carries no picture bytes.
   expect(discord.cdnAuth.every(value=>value===undefined)).toBe(true);
   const transcript=await readFile(join(f.config.home,'native-agent','sessions',detail.session.id+'.json'),'utf8');
@@ -92,10 +92,12 @@ describe('pictures sent through Discord',()=>{
   expect(text).toContain('# Quarterly Report');
   // The run starts with read_document (an optional tool otherwise loaded on request).
   expect(toolNamesOf(model.requests[0]!)).toContain('read_document');
-  const reply=discord.in(CHANNEL).find(message=>message.content.includes('문서를 확인했습니다.'))!;
-  expect(reply.content).toContain('⚠️ fake.pdf: 문서 파일로 읽을 수 없었습니다(내용이 이름의 형식과 다릅니다).');
-  expect(reply.content).toContain('⚠️ '+unsupportedFileNotice('archive.7z'));
-  expect(reply.content).not.toContain('CCTVAPI.hwp');
+  const answer=()=>discord.in(CHANNEL).find(message=>message.content==='문서를 확인했습니다.'&&message.body.message_reference);
+  const notice=()=>discord.in(CHANNEL).find(message=>message.body.flags===4096&&message.content.includes('⚠️ '+unsupportedFileNotice('archive.7z')));
+  await until(()=>!!answer()&&!!notice(),'silent unsupported-file notice and final reply');
+  expect(notice()!.body.message_reference).toBeUndefined();
+  expect(notice()!.content).toContain('⚠️ fake.pdf: 문서 파일로 읽을 수 없었습니다(내용이 이름의 형식과 다릅니다).');
+  expect(notice()!.content).not.toContain('CCTVAPI.hwp');
  },30000);
 
  it('says a message of documents only is about the documents',async()=>{

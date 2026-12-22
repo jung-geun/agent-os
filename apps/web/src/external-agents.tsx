@@ -6,19 +6,19 @@ import {DesktopIcon} from './desktop-icons.tsx';
 import type {DesktopIconName} from './web-desktop-apps.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import './external-agents.css';
-import {SshHostsPanel} from './ssh-hosts.tsx';
+import {SshConnections} from './ssh-connections.tsx';
 import {RemoteAgentsPanel} from './remote-agents.tsx';
 import {AgentMigrationPanel} from './agent-migration.tsx';
 
 /*
  * 에이전트 window: 원격 에이전트 (default; OpenClaw · Hermes · AgentOS on SSH servers, remote-agents.tsx) · 마이그레이션
- * (agent-migration.tsx) · SSH 서버 (ssh-hosts.tsx). The former 호스트 에이전트 / 설정 tabs were removed with the host runtime feature.
+ * (agent-migration.tsx) · SSH 연결 (ssh-connections.tsx). The former 호스트 에이전트 / 설정 tabs were removed with the host runtime feature.
  * Old links: ?tab=host|config fall back to 원격 에이전트; ?connection=… (a direct-address registration) opens 원격 에이전트, where the
  * legacy "직접 주소 연결 (구형)" fold lists it.
  */
 type Tab='remote'|'migration'|'ssh';
 const tabs:readonly Tab[]=['remote','migration','ssh'];
-const tabLabels:Record<Tab,string>={remote:'원격 에이전트',migration:'마이그레이션',ssh:'SSH 서버'};
+const tabLabels:Record<Tab,string>={remote:'원격 에이전트',migration:'마이그레이션',ssh:'SSH 연결'};
 const tabIcons:Record<Tab,DesktopIconName>={remote:'external-agents',migration:'download',ssh:'terminal'};
 
 function AgentTabs(){
@@ -30,7 +30,7 @@ function AgentTabs(){
   groups={[{id:'agents',items:tabs.map(value=>({id:value,label:tabLabels[value],icon:<DesktopIcon name={tabIcons[value]} size={16}/>}))}]}/>;
  return <MacWindow title="에이전트" subtitle={tabLabels[tab]} sidebar={sidebar} sidebarLabel="에이전트 사이드바"><div className="external-agents">
   <div role="tabpanel" id={tabId+'-panel-'+tab} aria-labelledby={tabId+'-'+tab} tabIndex={0}>
-   {tab==='remote'?<RemoteAgentsPanel/>:tab==='migration'?<AgentMigrationPanel/>:<SshHostsPanel/>}
+   {tab==='remote'?<RemoteAgentsPanel/>:tab==='migration'?<AgentMigrationPanel/>:<SshConnections/>}
   </div>
  </div></MacWindow>;
 }

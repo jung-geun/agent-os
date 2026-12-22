@@ -113,7 +113,9 @@ export const localEndpointPresets:Record<string,{baseUrl:string;hint:string}>={
 export const localProviderIds=Object.keys(localEndpointPresets);
 
 /** How a provider is named in the picker. */
-export const providerTitles:Record<string,string>={anthropic:'Claude (Anthropic)',openai:'ChatGPT · OpenAI',google:'Gemini (Google)','antigravity-cli':'Gemini (Antigravity CLI)',meta:'Meta Muse',ollama:'Ollama',lmstudio:'LM Studio'};
+export const providerTitles:Record<string,string>={anthropic:'Claude (Anthropic)',openai:'ChatGPT · OpenAI',google:'Gemini (Google)','antigravity-cli':'Gemini (Antigravity CLI)',meta:'Meta Muse',ollama:'Ollama',lmstudio:'LM Studio',
+ // Catalog entries that share one label.
+ 'google-vertex':'Google Vertex AI','minimax-portal':'MiniMax (구독 로그인)','byteplus-plan':'BytePlus (요금제)','volcengine-plan':'Volcengine (요금제)'};
 /** Shown first in the picker, in this order. */
 export const featuredProviderIds:readonly string[]=['anthropic','openai','google','meta','ollama','lmstudio'];
 
@@ -149,6 +151,13 @@ export function kindCapabilities(kind:AccountKindId,providerId:string):Capabilit
  return {...base,quota:readable?{support:'yes',note:providerId==='anthropic'?'Claude 구독의 5시간·7일 한도를 읽습니다.':'ChatGPT 구독의 5시간·7일 한도를 읽습니다.'}:{support:'no',note:'이 공급자는 남은 한도를 조회할 경로가 없습니다.'}};
 }
 
+/**
+ * Sign-in methods that need more than one key or a login: cloud credentials, a service account, an explicit endpoint with its API
+ * family. The provider runtime (packages/providers/src/index.ts `connect`, worker.ts) takes exactly these ids without a sign-in step
+ * of the provider, and only the advanced form can fill them in.
+ */
+export const advancedMethodIds:readonly string[]=['aws-credentials','service-account','configured-credential','no-auth'];
+
 /** The account kinds a provider offers on the add screen, in tab order, including the ones shown disabled with their reason. */
 export function providerAccountOptions(provider:CatalogProviderLike):ProviderAccountOption[]{
  const options:ProviderAccountOption[]=[],id=provider.id;
@@ -157,7 +166,7 @@ export function providerAccountOptions(provider:CatalogProviderLike):ProviderAcc
  const plan=subscriptionPlans.find(item=>item.providerId===id);
  if(blockedSubscriptions[id])option('subscription','tos_blocked',{tos:'avoid',reason:blockedSubscriptions[id]});
  else if(plan||subscriptionMethods.length)option('subscription','available',{methods:subscriptionMethods});
- const keyMethods=provider.authMethods.filter(method=>method.kind==='api_key');
+ const keyMethods=provider.authMethods.filter(method=>method.kind==='api_key'&&!advancedMethodIds.includes(method.id));
  if(keyMethods.length)option('api_key','available',{methods:keyMethods});
  else if(apiKeyRouteFor(id))option('api_key','unsupported',{reason:'카탈로그에 이 공급자의 API 키 연결 방식이 없습니다.'});
  const engine=cliByProvider[id];
@@ -173,4 +182,19 @@ export const autoRoutingAllowed=(option:Pick<ProviderAccountOption,'tos'|'state'
 export const defaultOption=(options:readonly ProviderAccountOption[])=>options.find(item=>item.state==='available')??options.find(item=>item.state==='placeholder');
 /** A provider is listed in the picker when at least one of its kinds can be used or is being built. */
 export const providerListed=(provider:CatalogProviderLike)=>providerAccountOptions(provider).some(item=>item.state==='available'||item.state==='placeholder');
+/** Whether an option can be started (or its CLI panel opened) from the add flow. */
+export const optionUsable=(option:Pick<ProviderAccountOption,'state'>)=>option.state==='available'||option.state==='placeholder';
+/** Whether a provider offers `kind` in the add flow. */
+export const offersKind=(provider:CatalogProviderLike,kind:AccountKindId)=>providerAccountOptions(provider).some(option=>option.kind===kind&&optionUsable(option));
+/**
+ * How the owner can connect a catalog provider: `flow` (the add flow has a kind for it), `advanced` (only through the advanced form),
+ * or null when AgentOS has no way to connect it. The answer comes from the catalog's own sign-in methods: a provider that is not a
+ * chat model source, has no method, or has only a method the runtime refuses (Apple Foundation Models' `local` setup returns no
+ * credential, which worker.ts rejects) is null, and is not shown on the screen.
+ */
+export function connectRoute(provider:CatalogProviderLike&{chat:boolean}):'flow'|'advanced'|null{
+ if(!provider.chat)return null;
+ if(providerListed(provider))return 'flow';
+ return provider.authMethods.some(method=>advancedMethodIds.includes(method.id))?'advanced':null;
+}
 export const providerTitle=(provider:{id:string;label:string})=>providerTitles[provider.id]??provider.label;

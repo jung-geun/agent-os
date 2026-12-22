@@ -14,6 +14,11 @@
 }
 .desktop-topbar .menubar-item:hover {background:#0f2a4512}
 .desktop-topbar .menubar-item[aria-expanded="true"],.desktop-topbar .menubar-item:active {background:#0f2a4524}
+/* Fit the longer capacity readouts without moving the existing icon-only or agent-group breakpoints. */
+@media (984px <= width <= 1519px) and (min-height:761px) {
+ .desktop-topbar:has(.menubar-status[data-layout="full"]) {gap:9px}
+ .desktop-topbar .menubar-status[data-layout="full"] .menubar-item {gap:3px;padding-inline:4px}
+}
 .menubar-status:is([data-layout="icons"],[data-layout="single"]) .menubar-item {min-width:44px;min-height:44px;padding:0 10px}
 .menubar-glyph {flex-shrink:0;opacity:.9}
 .menubar-item-text {display:grid;justify-items:start;gap:2px;text-align:left;white-space:nowrap}

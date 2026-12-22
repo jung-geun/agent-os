@@ -32,6 +32,8 @@ export type NativeDashboardChannel=z.infer<typeof NativeDashboardChannel>;
 export const NativeDashboard=z.object({
  generatedAt:z.string(),since:z.string(),
  running:z.object({sessions:z.array(NativeDashboardWork).max(20),subagents:z.array(NativeDashboardWork).max(20)}).strict(),
+ /** As NativeStatusbar.background, only for a client that asked (the macOS app's menu bar icon). */
+ background:count.optional(),
  /** Main runs that ended since local midnight. */
  today:z.object({finished:count,failed:count}).strict(),
  questions:z.array(NativeDashboardQuestion).max(20),

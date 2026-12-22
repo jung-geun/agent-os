@@ -4,7 +4,7 @@ export const TELEGRAM_TOKEN='123456789:AAHfakeTokenForTestsOnly_abcdefghij';
 export const TELEGRAM_BOT_ID=999000111;
 
 /** One Bot API request the fake received (method name and JSON body), with the time it arrived. */
-export interface TelegramCall {method:string;body:Record<string,unknown>;at:number;/** The message id a sendMessage got. */messageId?:number}
+export interface TelegramCall {method:string;body:Record<string,unknown>&{disable_notification?:boolean;reply_parameters?:{message_id:number;allow_sending_without_reply?:boolean}};at:number;/** The message id a sendMessage got. */messageId?:number}
 
 /**
  * A local stand-in for the Telegram Bot API (https://core.telegram.org/bots/api): getUpdates long polling, the methods the channel
@@ -55,7 +55,9 @@ export class FakeTelegram {
   }
   const match=/^\/bot([^/]+)\/(\w+)$/.exec(url);
   if(!match||match[1]!==TELEGRAM_TOKEN){this.reply(response,match?401:404,{ok:false,error_code:match?401:404,description:match?'Unauthorized':'Not Found'});return;}
-  const method=match[2]!,text=Buffer.concat(chunks).toString('utf8'),body=(text?JSON.parse(text):{}) as Record<string,unknown>;
+  const method=match[2]!,text=Buffer.concat(chunks).toString('utf8');
+  const multipart=(request.headers['content-type']??'').startsWith('multipart/form-data;');
+  const body:TelegramCall['body']=multipart?Object.fromEntries([...text.matchAll(/name="([a-z_]+)"\r\n\r\n([^\r\n]*)/g)].map(([,key,value])=>[key,key==='disable_notification'?value==='true':key==='reply_parameters'?JSON.parse(value!):value])):text?JSON.parse(text):{};
   if(method!=='getUpdates')this.calls.push({method,body,at:Date.now()});
   const failure=this.failOnce.get(method)??this.refuse.get(method);
   if(failure){
@@ -73,6 +75,7 @@ export class FakeTelegram {
     if(!this.updates.length&&timeout>0)await new Promise<void>(resolve=>{const timer=setTimeout(resolve,timeout);this.waiting.push(()=>{clearTimeout(timer);resolve();});});
     ok(this.updates.filter(update=>update.update_id>=offset));return;
    }
+   case 'sendDocument':
    case 'sendMessage':{const call=this.calls[this.calls.length-1]!;call.messageId=this.nextMessage++;ok({message_id:call.messageId,chat:{id:Number(body.chat_id),type:'private'},date:0,text:body.text});return;}
    case 'editMessageText':ok({message_id:Number(body.message_id),chat:{id:Number(body.chat_id),type:'private'},date:0,text:body.text});return;
    case 'getFile':ok({file_id:body.file_id,file_path:'photos/'+String(body.file_id)+'.jpg'});return;
