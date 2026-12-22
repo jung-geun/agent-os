@@ -33,8 +33,7 @@ import {z} from 'zod';
  *  AgentOS downloads only those pinned https URLs (hosts below, redirects to other hosts refused) and never reads the CLIs' credentials.
  *
  * Not confirmed by the vendors' docs, hence configurable per engine (args templates in the settings):
- *  - neither CLI documents a "login status" command. Antigravity: `agy usage` needs a signed-in account, so it doubles as the check.
- *    Muse Code: `muse auth status` is a guess; a usage error (exit 2) is reported as "unknown".
+ *  - Antigravity uses `agy login --status`. Muse Code: `muse auth status` is a guess; a usage error (exit 2) is reported as "unknown".
  *  - the event schema of `muse exec --json` is not documented: its JSONL is read tolerantly and falls back to plain text.
  */
 
@@ -90,9 +89,9 @@ export const cliAgentDefinitions:Readonly<Record<CliAgentId,CliAgentDefinition>>
   installer:{url:'https://antigravity.google/cli/install.sh',hosts:['antigravity.google'],args:[]},
   update:{method:'command',args:['update']},
   latest:{kind:'agy-manifest',url:'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json',hosts:['antigravity-cli-auto-updater-974169037036.us-central1.run.app']},
-  login:{command:'agy',hint:'터미널에서 agy 를 실행해 Google 계정으로 로그인한 뒤 /exit 로 닫으세요.',url:'https://antigravity.google/docs/install/'},
+  login:{command:'agy login',hint:'터미널에서 agy login 으로 로그인한 뒤 agy login --status 로 확인하세요.',url:'https://antigravity.google/docs/install/'},
   docsUrl:'https://antigravity.google/docs/cli/reference',headlessDocsUrl:'https://antigravity.google/docs/cli/headless',
-  versionArgs:['--version'],statusArgs:['usage','--output-format','json'],statusConfirmed:false,
+  versionArgs:['--version'],statusArgs:['login','--status'],statusConfirmed:true,
   runArgs:['-p','{prompt}','--output-format','stream-json'],modelArgs:['--model','{model}'],output:'agy-stream-json',apiKeyEnv:'GEMINI_API_KEY',
  },
  'muse-code':{

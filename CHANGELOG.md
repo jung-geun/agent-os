@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## [0.1.47] - 2026-12-22
+
+- API 계정의 AgentOS 토큰과 추정 비용을 계정 카드·메뉴바에 표시한다. 공식 보고는 별도로 OpenAI·Anthropic 사용량 및 비용, Ollama Cloud 사용량 및 잔여 크레딧, Gemini BigQuery 비용 및 적용 크레딧을 지원한다.
+- Claude Opus 5.6과 Sonnet 5.6을 API·CLI 카탈로그에 추가한다. 직접 지정한 5.5 연결은 그대로 유지한다.
+- `scripts/release-flow.py`로 GitHub CI와 neo 스테이징을 병렬 검증하고 저장된 결과로 재개한다.
+
+- AI 프로바이더 설정을 모델 계열별 탭으로 나누고 각 탭에 등록 계정 수를 표시한다. Gemini API와 Antigravity CLI의 연결은 구분한다.
+- 소유자 요청으로만 Gemini Neon 계획 초안을 받을 수 있다. 자동 실행이나 유료 API 대체는 하지 않는다.
+- Claude Code·Codex 계정 메타데이터를 관리하는 소유자 전용 API를 추가한다. 계정별 터미널 실행과 로그인은 아직 지원하지 않는다.
+
+- Gemini API와 Antigravity CLI를 모델 설정에서 묶고 실행 계정은 따로 선택한다. CLI 한도를 계정 카드에서 확인하며, 추론 강도는 실제 CLI 목록의 별칭으로 변환한다. 기존 별칭 설정은 유지한다.
+
+- Antigravity CLI 한도 조회에서 실제 응답의 그룹별 남은 비율과 초기화 시각을 표시한다.
+
+- 기존 Antigravity CLI 패널도 `agy login --status`로 로그인 여부를 확인한다. 사용량 조회 실패를 로그인 상태로 추정하지 않는다.
+
 ## [0.1.46] - 2026-12-21
 
 - GitHub 후보 CI에서 웹 산출물을 먼저 빌드하고, macOS 소켓 보호와 스테이징·Discord 테스트를 검증한다.

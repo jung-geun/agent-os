@@ -1,5 +1,6 @@
+import {useState} from 'react';
 import {useQuery} from '@tanstack/react-query';
-import {representativeConnection,type CatalogConnection,type ProviderGroup} from '@agent-os/contracts/model-catalog';
+import {canonicalCatalogModelId,geminiTransportName,selectorModelOptions,type CatalogConnection,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {maxFallbacks,NativeFailoverChain,type NativeFallbacks} from '@agent-os/contracts/native-failover';
 import type {NativeConfig} from '@agent-os/contracts/native-agent';
 import {api} from './api.ts';
@@ -12,14 +13,18 @@ type Mode='auto'|'off'|'custom';
 const modeOf=(fallbacks:NativeFallbacks|undefined):Mode=>fallbacks===undefined?'auto':fallbacks.length?'custom':'off';
 
 export function FallbacksField<C extends CatalogConnection>({config,groups,onChange}:{config:NativeConfig;groups:readonly ProviderGroup<C>[];onChange:(fallbacks:NativeFallbacks|undefined)=>void}){
- const mode=modeOf(config.fallbacks),list=config.fallbacks??[];
+ const [draft,setDraft]=useState<{index:number;key:string}>(),[editingCustom,setEditingCustom]=useState(false);
+ const mode=editingCustom?'custom':modeOf(config.fallbacks),list=config.fallbacks??[];
  const preview=useQuery({queryKey:['native-agent','fallbacks',config.connectionId,config.model],queryFn:async()=>NativeFailoverChain.parse(await api('/api/native-agent/fallbacks')),retry:false,refetchOnWindowFocus:false});
- const setMode=(next:Mode)=>onChange(next==='auto'?undefined:next==='off'?[]:list.length?list:preview.data?.chain.slice(0,1).map(({connectionId,model})=>({connectionId,model}))??[]);
+ const setMode=(next:Mode)=>{
+  setDraft(undefined);setEditingCustom(next==='custom');
+  onChange(next==='auto'?undefined:next==='off'?[]:list.length?list:preview.data?.chain.slice(0,1).map(({connectionId,model})=>({connectionId,model}))??[]);
+ };
  const groupOf=(connectionId:string)=>groups.find(group=>group.connections.some(item=>item.id===connectionId));
  const update=(index:number,group:ProviderGroup<C>|undefined,model:string)=>{
-  const connectionId=group&&model?representativeConnection(group,model,list[index]?.connectionId):null;
+  const option=group?selectorModelOptions(group,list[index]?.connectionId).find(item=>item.value===model):undefined;
   const next=list.slice();
-  if(connectionId)next[index]={connectionId,model};else next.splice(index,1);
+  if(option)next[index]={connectionId:option.connectionId,model:option.model.id};else next.splice(index,1);
   onChange(next);
  };
  const rows=mode==='custom'?[...list,...list.length<maxFallbacks?[null]:[]]:[];
@@ -31,16 +36,19 @@ export function FallbacksField<C extends CatalogConnection>({config,groups,onCha
    <option value="off">끄기 (같은 모델로 재시도만)</option>
   </select>
   {rows.map((entry,index)=>{
-   const group=entry?groupOf(entry.connectionId):undefined;
+   const group=draft?.index===index?groups.find(item=>item.key===draft.key):entry?groupOf(entry.connectionId):undefined;
+   const options=group?selectorModelOptions(group,entry?.connectionId):[];
+   const pinned=group?.connections.find(item=>item.id===entry?.connectionId);
+   const selected=options.find(option=>option.model.id===canonicalCatalogModelId(pinned?.models??[],entry?.model)&&option.transport===geminiTransportName(pinned?.providerId));
    return <div key={index} className="chat-fallback-row">
     <span>{index+1}.</span>
-    <select aria-label={'전환 '+(index+1)+' 프로바이더'} value={group?.key??''} onChange={event=>{const next=groups.find(item=>item.key===event.target.value);update(index,next,next?.models[0]?.id??'');}}>
+    <select aria-label={'전환 '+(index+1)+' 프로바이더'} value={group?.key??''} onChange={event=>{const next=groups.find(item=>item.key===event.target.value);if(next?.key==='google'){setDraft({index,key:next.key});}else{setDraft(undefined);update(index,next,next?.models[0]?.id??'');}}}>
      <option value="">{entry?'빼기':'추가…'}</option>
      {groups.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}
     </select>
-    <select aria-label={'전환 '+(index+1)+' 모델'} value={entry?.model??''} disabled={!group} onChange={event=>update(index,group,event.target.value)}>
+    <select aria-label={'전환 '+(index+1)+' 모델'} value={selected?.value??''} disabled={!group} onChange={event=>{update(index,group,event.target.value);setDraft(undefined);}}>
      <option value="">모델</option>
-     {group?.models.map(model=><option key={model.id} value={model.id}>{model.name??model.id}</option>)}
+     {options.map(({model,value,transport})=><option key={value} value={value}>{model.name??model.id}{transport?' · '+transport:''}</option>)}
     </select>
    </div>;
   })}

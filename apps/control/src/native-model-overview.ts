@@ -1,5 +1,6 @@
+import {connectionKindOf} from '@agent-os/contracts/model-connection-guide';
 import {usageRemaining,usageResetIn,type NativeModelChoice,type NativeModelProvider,type NativeUsageAccount,type NativeUsageProvider,type NativeUsageState,type NativeUsageWindow,type NativeUsages} from '@agent-os/contracts/native-agent';
-import {groupProviders,providerKey,type ProviderGroup} from '@agent-os/contracts/model-catalog';
+import {groupProviders,providerKey,selectorModelOptions,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {exhaustedAt,rankAccounts,type RouterConnection} from './native-model-router.ts';
 import type {AccountWeight,BalancerMode} from './native-account-balancer.ts';
 import {healthText,quarantined} from './provider-health.ts';
@@ -21,52 +22,53 @@ const clip=(value:string,max:number)=>{
 /** The provider part of a `/model <provider>/<model>` choice: its provider id, or the connection id when it names no provider. */
 export const choiceScope=(group:Pick<ProviderGroup<RouterConnection>,'providerId'|'connections'>)=>group.providerId??group.connections[0]!.id;
 
+type CurrentModel={provider:string;model:string;scope?:string|undefined};
+function pickerChoices(group:ProviderGroup<OverviewConnection>,current:CurrentModel|null,own:boolean){
+ return selectorModelOptions(group).flatMap(({model,scope,transport})=>{
+  const value=scope+'/'+model.id;
+  if(value.length>100)return [];
+  const selected=group.key===current?.provider&&model.id===current.model&&(!transport||scope===current.scope);
+  return [{choice:{value,label:clip((model.name??model.id)+(transport?' · '+transport:''),100),group:clip(group.label,100),description:clip(model.name&&model.name!==model.id?model.id:group.label,100),current:own&&selected},selected}];
+ });
+}
+
 /**
  * The choices of a model form (Discord's select menu takes at most 25): "follow the default" first, then each provider's models
  * in model-catalog order. When there are more models than room, every provider keeps an even share and the model in use always stays.
  */
-export function modelChoices(groups:readonly ProviderGroup<OverviewConnection>[],{current,own,fallback,limit=25}:{current:{provider:string;model:string}|null;own:boolean;fallback:string;limit?:number}):NativeModelChoice[]{
- const room=limit-1,total=groups.reduce((sum,group)=>sum+group.models.length,0);
+export function modelChoices(groups:readonly ProviderGroup<OverviewConnection>[],{current,own,fallback,limit=25}:{current:CurrentModel|null;own:boolean;fallback:string;limit?:number}):NativeModelChoice[]{
+ const room=limit-1,options=groups.map(group=>pickerChoices(group,current,own));
+ const total=options.reduce((sum,items)=>sum+items.length,0);
  const share=total<=room?Infinity:Math.max(1,Math.floor(room/Math.max(1,groups.length)));
- const picked=groups.map(group=>{
-  const keep=group.models.slice(0,share===Infinity?undefined:share);
-  const using=group.key===current?.provider?group.models.find(model=>model.id===current.model):undefined;
-  if(using&&!keep.includes(using)){keep.pop();keep.push(using);}
-  return {group,keep};
- });
- // Room a small provider left unused goes to the others, in provider order.
- let left=room-picked.reduce((sum,item)=>sum+item.keep.length,0);
- for(const item of picked){
-  for(const model of item.group.models){if(left<=0)break;if(!item.keep.includes(model)){item.keep.push(model);left--;}}
-  item.keep.sort((a,b)=>item.group.models.indexOf(a)-item.group.models.indexOf(b));
+ const picked=options.map(items=>keepCurrent(items,share));
+ let left=room-picked.reduce((sum,items)=>sum+items.length,0);
+ for(const [index,items] of options.entries()){
+  const keep=picked[index]!;
+  for(const item of items){if(left<=0)break;if(!keep.includes(item)){keep.push(item);left--;}}
+  keep.sort((a,b)=>items.indexOf(a)-items.indexOf(b));
  }
  const choices:NativeModelChoice[]=[{value:'default',label:'기본 모델 따르기',group:'',description:clip('지금 기본: '+fallback,100),current:!own}];
- for(const {group,keep} of picked)for(const model of keep){
-  const value=choiceScope(group)+'/'+model.id;
-  if(value.length>100)continue;
-  choices.push({value,label:clip(model.name??model.id,100),group:clip(group.label,100),description:clip(group.label+(model.name&&model.name!==model.id?' · '+model.id:''),100),current:own&&group.key===current?.provider&&model.id===current.model});
- }
- return choices.slice(0,limit);
+ return [...choices,...picked.flatMap(items=>items.map(({choice})=>choice))].slice(0,limit);
+}
+function keepCurrent<T extends {selected:boolean}>(items:readonly T[],limit:number){
+ const kept=items.slice(0,limit),using=items.find(item=>item.selected);
+ if(using&&!kept.includes(using)&&limit>0){kept.pop();kept.push(using);}
+ return kept;
 }
 
-/**
- * The two-step model form: one entry per provider (at most `limit`, the provider in use always kept), each with its models in
- * model-catalog order, at most 25 (Discord's select menu), the model in use always kept. Choices too long for Discord are left out.
- */
-export function modelProviders(groups:readonly ProviderGroup<OverviewConnection>[],{current,own,limit=24}:{current:{provider:string;model:string}|null;own:boolean;limit?:number}):NativeModelProvider[]{
+/** The two-step form: one menu entry per family, naming the transport on each Gemini model choice. */
+export function modelProviders(groups:readonly ProviderGroup<OverviewConnection>[],{current,own,limit=24}:{current:CurrentModel|null;own:boolean;limit?:number}):NativeModelProvider[]{
  const providers:NativeModelProvider[]=[];
  for(const group of groups){
   const scope=choiceScope(group);
   if(scope.length>98)continue;
-  const usable=group.models.filter(model=>(scope+'/'+model.id).length<=100);
-  const keep=usable.slice(0,25),using=group.key===current?.provider?usable.find(model=>model.id===current.model):undefined;
-  if(using&&!keep.includes(using)){keep.pop();keep.push(using);}
+  const options=pickerChoices(group,current,own),keep=keepCurrent(options,25);
   if(!keep.length)continue;
   const accounts=group.connections.length,inUse=group.key===current?.provider;
-  const plan=accounts===1?planName(group.connections[0]!):null;
+  const plan=accounts===1?planName(group.connections[0]!):null,using=options.find(item=>item.selected)?.choice;
   providers.push({value:scope,label:clip(group.label,100),current:inUse,
-   description:clip(['모델 '+group.models.length+'개',accounts>1?'계정 '+accounts+'개 자동 분산':plan,inUse&&using?(own?'사용 중: ':'기본: ')+(using.name??using.id):''].filter(Boolean).join(' · '),100),
-   models:keep.map(model=>({value:scope+'/'+model.id,label:clip(model.name??model.id,100),group:clip(group.label,100),description:clip(model.name&&model.name!==model.id?model.id:group.label,100),current:own&&inUse&&model.id===current?.model}))});
+   description:clip(['모델 '+group.models.length+'개',accounts>1?'계정 '+accounts+'개'+(group.key==='google'?'':' 자동 분산'):plan,inUse&&using?(own?'사용 중: ':'기본: ')+using.label:''].filter(Boolean).join(' · '),100),
+   models:keep.map(({choice})=>choice)});
  }
  if(providers.length<=limit)return providers;
  const kept=providers.slice(0,limit),using=providers.find(item=>item.current);
@@ -138,7 +140,7 @@ export function usageOverview(connections:readonly OverviewConnection[],{now=Dat
    const windows=windowsOf(connection.account?.usage as Record<string,unknown>|undefined);
    const email=connection.plan?.email??/[^\s·]+@[^\s·]+/.exec(connection.label??'')?.[0];
    const issue=quarantined(connection,undefined,now)?healthText(connection.health):null;
-   return {connectionId:connection.id,label:clip(email??connection.label??connection.id,200),plan:planName(connection),state:accountState(connection,windows,now),checkedAt:connection.account?.usage?.checkedAt??null,windows,preferred:connection.id===preferred,cooling:(cooling.get(connection.id)??0)>now,...balanceOf(rows.get(connection.id)),...issue?{issue:clip(issue,400)}:{}};
+   return {connectionId:connection.id,label:clip(email??connection.label??connection.id,200),plan:planName(connection),state:accountState(connection,windows,now),checkedAt:connection.account?.usage?.checkedAt??null,windows,connectionKind:connectionKindOf({methodId:connection.methodId??'',plan:connection.plan}),preferred:connection.id===preferred,cooling:(cooling.get(connection.id)??0)>now,...balanceOf(rows.get(connection.id)),...issue?{issue:clip(issue,400)}:{}};
   });
   return {key:clip(group.key,200),name:clip(group.label,200),state:providerState(accounts),accounts};
  });

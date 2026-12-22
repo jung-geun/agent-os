@@ -225,8 +225,10 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(path:string,width:number,unmocked:Set<string>,errors:string[],mobile=false,override?:AuditWindow['answer']):Promise<Page>{
+ async function open(path:string,width:number,unmocked:Set<string>,errors:string[],mobile=false,override?:AuditWindow['answer'],onPage?:(page:Page)=>void):Promise<Page>{
   const page=await browser.newPage({viewport:mobile?{width,height:mobileHeight(width)}:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul',colorScheme:scheme.startsWith('system-')?expectedScheme:'light'});
+  onPage?.(page);
+  try{
   if(!scheme.startsWith('system-'))await page.addInitScript(([key,value])=>{try{localStorage.setItem(key!,value!);}catch{/* no storage: the audit fails on the scheme check below */}},[colorSchemeStorageKey,scheme]);
   page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
@@ -243,6 +245,7 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   const applied=await page.evaluate(()=>document.documentElement.getAttribute('data-color-scheme'));
   if(applied!==expectedScheme)throw new Error(`theme not applied: data-color-scheme=${applied}, expected ${expectedScheme} (${scheme})`);
   return page;
+  }catch(error){await page.close();throw error;}
  }
  async function settle(page:Page){await page.waitForTimeout(150);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));}
 
@@ -271,13 +274,15 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   return result;
  }
 
- it('finds no design defects',async()=>{
-  const results:Result[]=[];
-  for(const spec of selected){
+ const results:Result[]=[];
+ // Keep the full result set for the global token comparison, but bound and name each window separately.
+ for(const spec of selected){
+  it(`renders ${spec.id} at every configured width`,async()=>{
    const unmocked=new Set<string>(),errors:string[]=[];
-   let page:Page|undefined;
+   let page:Page|undefined,timedOut=false;
+   const watchdog=setTimeout(()=>{timedOut=true;void page?.close().catch(()=>{});},110_000);
    try{
-    page=await open(spec.path,widths[0]!,unmocked,errors,false,spec.answer);
+    page=await open(spec.path,widths[0]!,unmocked,errors,false,spec.answer,opened=>{page=opened;});
     await page.waitForTimeout(1200);
     if(spec.prepare)await spec.prepare(page);
     await page.evaluate(()=>{for(const node of document.querySelectorAll('#audit-content details'))node.setAttribute('open','');});
@@ -288,7 +293,7 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
     }
     if(mobileWidths.length){
      await page.close();
-     page=await open(spec.path,mobileWidths[0]!,unmocked,errors,true,spec.answer);
+     page=await open(spec.path,mobileWidths[0]!,unmocked,errors,true,spec.answer,opened=>{page=opened;});
      await page.waitForTimeout(1200);
      if(spec.prepare)await spec.prepare(page);
      await page.evaluate(()=>{for(const node of document.querySelectorAll('#audit-content details'))node.setAttribute('open','');});
@@ -300,10 +305,16 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
     }
    }catch(error){
     // A window that does not render at all is the worst finding: record it with the page errors and carry on with the rest.
-    results.push({window:spec.id,width:0,findings:[{kind:'render-failed',element:spec.path,text:String(error instanceof Error?error.message:error).split('\n')[0]!.slice(0,160),detail:errors.join(' | ').slice(0,400)}],accepted:[],unmocked:[...unmocked],alerts:[]});
+    results.push({window:spec.id,width:0,findings:[{kind:'render-failed',element:spec.path,text:timedOut?'window audit exceeded 110s':String(error instanceof Error?error.message:error).split('\n')[0]!.slice(0,160),detail:errors.join(' | ').slice(0,400)}],accepted:[],unmocked:[...unmocked],alerts:[]});
    }
+   clearTimeout(watchdog);
    await page?.close();
-  }
+   for(const [width,mobile] of [...widths.map(width=>[width,false] as const),...mobileWidths.map(width=>[width,true] as const)]){
+    expect(results.filter(result=>result.window===spec.id&&result.width===width&&!!result.mobile===mobile&&result.signature).length,`${spec.id}@${width}${mobile?'m':''} was not measured`).toBe(1);
+   }
+  },120_000);
+ }
+ it('finds no design defects across windows',async()=>{
   // Cross-window consistency: at each width, every design token a window renders is compared with what most windows render.
   const keys=['title','heading','text','button','secondary','small','padding'];
   for(const [width,mobile] of [...widths.map(width=>[width,false] as const),...mobileWidths.map(width=>[width,true] as const)]){
@@ -336,7 +347,8 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   await writeFile(`${outDir}/report.md`,lines.join('\n'));
   const summary=results.filter(result=>result.findings.length).map(result=>`${result.window}@${result.width}${result.mobile?'m':''}: ${result.findings.length}`);
   console.log(`ui audit: ${results.length} window states, ${results.reduce((sum,result)=>sum+result.findings.length,0)} findings`+(summary.length?'\n'+summary.join('\n'):''));
-  expect(results.length).toBeGreaterThan(0);
+  expect(selected.length).toBeGreaterThan(0);
+  expect(results.filter(result=>result.signature).length).toBe(selected.length*(widths.length+mobileWidths.length));
   expect(results.flatMap(result=>result.findings.map(finding=>`${result.window}@${result.width}${result.mobile?'m':''} ${finding.kind} ${finding.element} "${finding.text}"`))).toEqual([]);
- },1_800_000);
+ },120_000);
 });

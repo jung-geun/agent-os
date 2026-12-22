@@ -97,6 +97,15 @@ describe('provider error classification (worker → host)',()=>{
   noLeak(result,type);
  },60_000);
 
+ it('classifies Anthropic HTTP 400 with depleted API credits as billing, not an invalid request',async()=>{
+  const origin=await fakeAnthropic(failWith(400,'invalid_request_error','Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'));
+  const {runtime,id}=await connection(origin);
+  const result=await collect(runtime,id);
+  expect(result.thrown).toBeUndefined();
+  expect(result.error?.errorMessage).toBe('billing_error (400): credit balance too low');
+  expect(String(result.error?.providerMessage??'')).not.toContain('LEAKCHECK');
+ },60_000);
+
  it('an SSE error event in the middle of a reply (overloaded during a long output)',async()=>{
   const origin=await fakeAnthropic(async(_request,response,body)=>{
    start(response,JSON.parse(body).model);

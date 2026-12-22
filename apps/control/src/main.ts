@@ -118,6 +118,10 @@ import {registerCliRoutes} from './cli-routes.ts';
 import {NativeExecService} from './native-exec.ts';
 import {RemoteAccessService,registerRemoteAccessRoutes} from './remote-access.ts';
 import {ApiTokenService,registerApiTokenRoutes} from './api-tokens.ts';
+import {registerOpenAiBillingRoutes} from './openai-billing-routes.ts';
+import {registerAnthropicBillingRoutes} from './anthropic-billing-routes.ts';
+import {registerGeminiBillingRoutes} from './gemini-billing-routes.ts';
+import {registerOllamaCloudReportingRoutes} from './ollama-cloud-reporting-routes.ts';
 import {McpAgentTasks,McpClientService,mcpTaskChanged,registerMcpAgentRoutes} from './mcp-agent.ts';
 import {configureSecretRefs,registerSecretRefRoutes} from './secret-ref.ts';
 import {VoiceLive} from './native-voice-live.ts';
@@ -168,6 +172,7 @@ import {registerGitRepoRoutes} from './git-repos-routes.ts';
 import {registerDevHostRoutes} from './dev-hosts-routes.ts';
 import {installDevHosts} from './dev-hosts-tool.ts';
 import {ResetPassService,installResetPasses} from './reset-passes.ts';
+import {CliAccountRegistry,registerCliAccountRoutes} from './cli-accounts.ts';
 import {registerResetPassRoutes} from './reset-pass-routes.ts';
 export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;/** Generation mode only (AGENTOS_GENERATION_ID): this Control's generation; it listens on generation.identity.port. */generation?:ControlGeneration;close():Promise<void> }
 export async function createControl(config:AppConfig,options:{webRoot?:string}={}):Promise<Control>{
@@ -444,6 +449,7 @@ const devHosts=await new DevHostService({store:hostPrivate,privateDir:config.pri
 registerDevHostRoutes(app,{devHosts,auth:ownerAuth});installDevHosts(nativeAgent,devHosts);
 // 초기화권 (reset-passes.ts, docs/reset-passes.md): the subscriptions' limit reset passes — shown, told about, and used by the owner's mode.
 const resetPasses=new ResetPassService({store:hostPrivate,models,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Reset passes reported a problem')}).start();
+registerCliAccountRoutes(app,{registry:new CliAccountRegistry(hostPrivate),auth:ownerAuth});
 registerResetPassRoutes(app,{resetPasses,auth:ownerAuth});installResetPasses(nativeAgent,resetPasses);app.addHook('preClose',async()=>{resetPasses.close();});
 // 저장소 (git-repos*.ts): the chat sidebar's read-only git status of the folders AgentOS works in, on this computer and on development computers.
 registerGitRepoRoutes(app,{agent:nativeAgent,auth:ownerAuth,devHosts});
@@ -490,6 +496,10 @@ registerAgentOSSettingsRoutes(app,{settings:agentosSettings,auth:ownerAuth});
 // Scoped API tokens and the OpenAI-compatible API (/v1/chat/completions, /v1/models): owner-issued bearer tokens only (api-tokens.ts, openai-compat-routes.ts).
 const apiTokens=new ApiTokenService({store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'API tokens reported a problem')});
 registerApiTokenRoutes(app,{tokens:apiTokens,auth:ownerAuth});
+registerOpenAiBillingRoutes(app,{store:hostPrivate,auth:ownerAuth});
+registerAnthropicBillingRoutes(app,{store:hostPrivate,auth:ownerAuth});
+registerGeminiBillingRoutes(app,{store:hostPrivate,auth:ownerAuth});
+registerOllamaCloudReportingRoutes(app,{store:hostPrivate,auth:ownerAuth});
 registerOpenAiCompatRoutes(app,{tokens:apiTokens,agent:nativeAgent,models,exec:nativeExec});
 let mcpTasks:McpAgentTasks|undefined;
 mcpTasks=new McpAgentTasks({agent:nativeAgent,clients:mcpClients,projects,changed:mcpTaskChanged(()=>mcpTasks),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP agent tools reported a problem')});

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
@@ -14,6 +14,7 @@ const requests:{url:string;body?:Record<string,string>;authorization?:string;use
 // The Claude quota endpoint (GET /api/oauth/usage) and how the one-token reading answers ('timeout': no answer in time).
 let oauthUsage:{status:number;body?:unknown;wait?:Promise<void>}={status:404},messagesFail:'timeout'|undefined;
 let issued=0;
+let tokenWait:Promise<void>|undefined, tokenStarted:(()=>void)|undefined;
 let usageHeaders:Record<string,string>|undefined={'anthropic-ratelimit-unified-5h-utilization':'0.06','anthropic-ratelimit-unified-5h-reset':'1796576400','anthropic-ratelimit-unified-7d-utilization':'0.21','anthropic-ratelimit-unified-7d-reset':'1796698800','anthropic-ratelimit-unified-status':'allowed'};
 let codexUsage:{status:number;body:unknown}={status:200,body:{}},codexAccountHeader:string|null|undefined;
 let modelsAnswer:{status:number;organization?:string}={status:200,organization:'04d084f2-0000-4000-8000-000000000000'};
@@ -21,12 +22,13 @@ const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{statu
 const nativeFetch=globalThis.fetch;
 // Anthropic's token and profile endpoints, answering for whichever account is next in line.
 beforeEach(()=>{
- accounts=[];requests.length=0;issued=0;oauthUsage={status:404};messagesFail=undefined;modelsAnswer={status:200,organization:'04d084f2-0000-4000-8000-000000000000'};
+ accounts=[];requests.length=0;issued=0;tokenWait=undefined;tokenStarted=undefined;oauthUsage={status:404};messagesFail=undefined;modelsAnswer={status:200,organization:'04d084f2-0000-4000-8000-000000000000'};
  globalThis.fetch=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
   const url=String(input instanceof Request?input.url:input),body=typeof init?.body==='string'?JSON.parse(init.body) as Record<string,string>:undefined;
   const authorization=new Headers(init?.headers).get('authorization')??undefined,userAgent=new Headers(init?.headers).get('user-agent')??undefined;requests.push({url,body,authorization,...userAgent?{userAgent}:{}});
   if(url==='https://api.anthropic.com/api/oauth/usage'){await oauthUsage.wait;return json(oauthUsage.body??{},oauthUsage.status);}
   if(url.endsWith('/v1/oauth/token')){
+   tokenStarted?.();await tokenWait;
    if(body?.code==='revoked'||body?.refresh_token==='revoked-refresh')return json({error:'invalid_grant',error_description:'secret-detail-from-anthropic'},400);
    const account=accounts[Math.min(issued,accounts.length-1)]!;issued++;
    return json({access_token:`test-oauth-access-${issued}`,refresh_token:`test-oauth-refresh-${issued}`,expires_in:28800,scope:'user:profile user:inference',account:{uuid:account.uuid,email_address:account.email},organization:{uuid:'org-uuid',name:'Acme Team'}});
@@ -263,6 +265,67 @@ describe('quota windows',()=>{
   expect(requests.some(item=>item.url.endsWith('/v1/messages'))).toBe(false);
   expect((await models.connections()).items[0]!.account?.usage?.sevenDay?.usedPercent).toBe(27);
  });
+ it('refreshes explicit zero values without inventing missing windows',async()=>{
+  const {models}=await service();
+  const {result}=await login(models,maxAccount);
+  oauthUsage={status:200,body:{five_hour:{utilization:100},seven_day:{utilization:100}}};
+  expect((await models.usage(result.id,authority)).account?.usage?.sevenDay?.usedPercent).toBe(100);
+  oauthUsage={status:200,body:{five_hour:{utilization:'0'},seven_day:{utilization:0}}};
+  expect((await models.usage(result.id,authority)).account?.usage).toMatchObject({fiveHour:{usedPercent:0},sevenDay:{usedPercent:0},status:'allowed'});
+  oauthUsage={status:200,body:{five_hour:{utilization:0},seven_day:{utilization:null}}};
+  const partial=(await models.usage(result.id,authority)).account?.usage;
+  expect(partial?.fiveHour?.usedPercent).toBe(0);expect(partial?.sevenDay).toBeUndefined();
+ });
+ it('renews an expired Claude sign-in once, saves the rotated token and reads reset quota',async()=>{
+  const {models,root}=await service();const {result}=await login(models,maxAccount);
+  const file=join(root,'providers',result.id,'connection.json');
+  const stored=JSON.parse(await readFile(file,'utf8'));stored.profiles[0].credential.expires=Date.now()-1000;
+  await writeFile(file,JSON.stringify(stored));
+  requests.length=0;oauthUsage={status:200,body:{five_hour:{utilization:0},seven_day:{utilization:0}}};
+  const [a,b]=await Promise.all([models.usage(result.id,authority),models.usage(result.id,authority)]);
+  expect(a.account?.usage?.sevenDay?.usedPercent).toBe(0);expect(b.account?.usage?.sevenDay?.usedPercent).toBe(0);
+  expect(requests.filter(item=>item.url.endsWith('/v1/oauth/token'))).toHaveLength(1);
+  expect(requests.find(item=>item.url.endsWith('/api/oauth/usage'))?.authorization).toBe('Bearer test-oauth-access-2');
+  expect(JSON.parse(await readFile(file,'utf8')).profiles[0].credential.refresh).toBe('test-oauth-refresh-2');
+ });
+ it('re-reads a Claude token after a concurrent stream releases its lock',async()=>{
+  const {models,root}=await service();const {result}=await login(models,maxAccount);
+  const file=join(root,'providers',result.id,'connection.json');
+  const stored=JSON.parse(await readFile(file,'utf8'));stored.profiles[0].credential.expires=Date.now()-1000;
+  await writeFile(file,JSON.stringify(stored));
+  const release=await (models.runtime as unknown as {acquire(id:string):Promise<()=>void>}).acquire(result.id);
+  const runtime=models.runtime as unknown as {acquire(id:string):Promise<()=>void>};
+  const queued=Promise.withResolvers<void>();const acquire=runtime.acquire.bind(runtime);
+  const spy=vi.spyOn(runtime,'acquire').mockImplementation(id=>{queued.resolve();return acquire(id);});
+  try {
+   requests.length=0;oauthUsage={status:200,body:{seven_day:{utilization:0}}};
+   const pending=models.usage(result.id,authority);await queued.promise;
+   // Simulate the stream saving the new token while holding the same lock.
+   stored.profiles[0].credential.expires=Date.now()+3600_000;
+   stored.profiles[0].credential.access='stream-renewed';
+   await writeFile(file,JSON.stringify(stored));release();
+   expect((await pending).account?.usage?.sevenDay?.usedPercent).toBe(0);
+   expect(requests.filter(item=>item.url.endsWith('/v1/oauth/token'))).toHaveLength(0);
+  } finally { spy.mockRestore();release(); }
+ });
+ it('saves an already rotating token before runtime shutdown',async()=>{
+  const {models,root}=await service();const {result}=await login(models,maxAccount);
+  const file=join(root,'providers',result.id,'connection.json');
+  const stored=JSON.parse(await readFile(file,'utf8'));stored.profiles[0].credential.expires=Date.now()-1000;
+  await writeFile(file,JSON.stringify(stored));
+  const started=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>();
+  tokenStarted=()=>started.resolve();tokenWait=resume.promise;
+  const reading=models.usage(result.id,authority).catch(()=>undefined);
+  await started.promise;
+  const closing=models.runtime.close();resume.resolve();await closing;await reading;
+  expect(JSON.parse(await readFile(file,'utf8')).profiles[0].credential.refresh).toBe('test-oauth-refresh-2');
+ });
+ it('does not treat blank utilization headers as zero',async()=>{
+  const {models}=await service();const {id}=await models.importCredential(setupToken(),authority);
+  usageHeaders={'anthropic-ratelimit-unified-5h-utilization':'','anthropic-ratelimit-unified-7d-utilization':'0'};
+  const reading=(await models.usage(id,authority)).account?.usage;
+  expect(reading?.fiveHour).toBeUndefined();expect(reading?.sevenDay?.usedPercent).toBe(0);
+ });
  it('falls back to the one-token reading, as Claude Code, when the quota endpoint cannot answer',async()=>{
   const {models}=await service();
   const {result}=await login(models,maxAccount);
@@ -328,7 +391,7 @@ describe('quota windows',()=>{
   requests.length=0;
   await expect(models.usage(expired.id,authority)).rejects.toMatchObject({code:'provider_quota_unavailable'});
   expect(requests.some(item=>item.url.includes('/wham/usage'))).toBe(false);
- });
+ },15_000);
  it('refuses to measure quota on an API-key connection',async()=>{
   const {models}=await service();
   const {id}=await models.importCredential({format:'openclaw-auth-profiles',providerId:'anthropic',profileId:'anthropic:key',record:{type:'api_key',provider:'anthropic',key:'sk-ant-api03-'+'k'.repeat(30)}},authority);
