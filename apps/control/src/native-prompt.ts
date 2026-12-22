@@ -103,6 +103,7 @@ export const optionalTools:Readonly<Record<string,string>>={
  dev_hosts:'development computers (Mac minis, SSH servers): OS, size, tools, load',
  sandbox:'open, close and inspect persistent development computer connections',
  dev_sync:'copy a working tree to or from a development computer (rsync)',
+ git_sources:'Git hosts the owner registered (GitHub, GitLab, Gitea …): git clone/pull/push to them authenticate by themselves',
  activity:'the owner\'s computer activity summary',
  project:'list, create, assign work to, pause projects',
  project_todo:'this project\'s shared TODO board: list, add, claim, update, done, comment',

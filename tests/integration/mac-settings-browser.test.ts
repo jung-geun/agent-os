@@ -7,14 +7,14 @@ import {answer} from './ui-window-audit-fixtures.ts';
 
 /*
  * 설정 (control-panel.tsx on the mac-app kit) in real Chrome, through the ui-window-audit harness (real routes and stylesheets,
- * fixture API): the sidebar (search, account card, items), the detail pane with ‹ ›, keyboard movement in the sidebar, search
+ * fixture API): the sidebar (search, account card, the two areas as tabs, items), the detail pane with ‹ ›, keyboard movement in the sidebar, search
  * filtering with highlighted names, and the iOS-style list → detail navigation of a narrow window and the mobile shell.
  * Screenshots go to SETTINGS_SHOTS_DIR (default /tmp/agentos-settings-shots), with a few kit apps beside the settings.
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const shots=process.env.SETTINGS_SHOTS_DIR??'/tmp/agentos-settings-shots';
 let server:ViteDevServer|undefined;
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>chromium.launch({headless:true})).then(browser=>browser,()=>null);
 describe.skipIf(chrome===null)('설정 app (macOS System Settings layout)',()=>{
  let browser:Browser,base:string;
  beforeAll(async()=>{
@@ -50,45 +50,87 @@ describe.skipIf(chrome===null)('설정 app (macOS System Settings layout)',()=>{
   expect(await sidebar.isVisible()).toBe(true);
   expect(await page.locator('.mac-content').isVisible()).toBe(true);
   expect(await sidebar.locator('.settings-account-name').textContent()).toBe('소유자');
-  // Every group, each item a coloured icon and a name; the account sits in the card, not the list.
-  expect(await sidebar.locator('.mac-source-group-title').allTextContents()).toEqual(['모델','실행','저장소·지식','계정·접근','표시']);
+  // Two areas as tabs over the list (owner, 2026-12-20): 에이전트 (models, providers, the agent, tools) first, AgentOS beside it.
+  const areas=sidebar.getByRole('tablist',{name:'설정 영역'});
+  expect(await areas.getByRole('tab').allTextContents()).toEqual(['에이전트','AgentOS']);
+  expect(await areas.getByRole('tab',{name:'에이전트'}).getAttribute('aria-selected')).toBe('true');
+  // Each section of the area, each item a coloured icon and a name; the account sits in the card, not the list; the other area's
+  // related items come last as links.
+  expect(await sidebar.locator('.mac-source-group-title').allTextContents()).toEqual(['모델','에이전트','도구','다른 영역의 관련 항목']);
+  expect((await sidebar.locator('.mac-source-group').first().locator('.mac-source-item').allTextContents()).map(text=>text.replace('↗','').trim())).toEqual(['AI 프로바이더','모델 등급']);
   expect(await sidebar.locator('.mac-source-item .mac-app-icon').count()).toBe(await sidebar.locator('.mac-source-item').count());
+  // The overview names both areas.
+  expect(await page.locator('.settings-overview .settings-area>h2').allTextContents()).toEqual(['에이전트','AgentOS']);
   await shot(page,'settings-1200-home');
+  // ←/→ switch the area; its items replace the list.
+  await areas.getByRole('tab',{name:'에이전트'}).focus();
+  await page.keyboard.press('ArrowRight');
+  expect(await areas.getByRole('tab',{name:'AgentOS'}).getAttribute('aria-selected')).toBe('true');
+  expect(await sidebar.locator('.mac-source-group-title').allTextContents()).toEqual(['시스템','계정·보안','표시','저장소·지식','연결','자동화','실행 환경','진단','다른 영역의 관련 항목']);
+  await shot(page,'settings-1200-agentos');
   const back=page.getByRole('button',{name:'뒤로'}),forward=page.getByRole('button',{name:'앞으로'});
   expect(await back.isDisabled()).toBe(true);
-  await sidebar.getByRole('link',{name:'실행 환경'}).click();
+  await sidebar.getByRole('link',{name:'개발 컴퓨터'}).click();
+  await expect.poll(()=>title(page)).toBe('개발 컴퓨터');
+  expect(await sidebar.getByRole('link',{name:'개발 컴퓨터'}).getAttribute('aria-current')).toBe('page');
+  // Arrow keys move the selection in the sidebar and keep focus there.
+  await sidebar.getByRole('link',{name:'개발 컴퓨터'}).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(()=>title(page)).toBe('Git 소스');
+  await page.keyboard.press('ArrowDown');
   await expect.poll(()=>title(page)).toBe('실행 환경');
-  expect(await sidebar.getByRole('link',{name:'실행 환경'}).getAttribute('aria-current')).toBe('page');
+  expect(await page.evaluate(()=>document.activeElement?.getAttribute('data-mac-item'))).toBe('environment');
   expect(await page.locator('.mac-group .mac-row').count()).toBeGreaterThan(2);
   await shot(page,'settings-1200-environment');
-  // Arrow keys move the selection in the sidebar and keep focus there.
-  await sidebar.getByRole('link',{name:'실행 환경'}).focus();
-  await page.keyboard.press('ArrowDown');
-  await expect.poll(()=>title(page)).toBe('업데이트');
-  expect(await page.evaluate(()=>document.activeElement?.getAttribute('data-mac-item'))).toBe('update');
   await page.keyboard.press('ArrowUp');
-  await expect.poll(()=>title(page)).toBe('실행 환경');
+  await expect.poll(()=>title(page)).toBe('Git 소스');
   await back.click();
-  await expect.poll(()=>title(page)).toBe('업데이트');
+  await expect.poll(()=>title(page)).toBe('실행 환경');
   expect(await forward.isDisabled()).toBe(false);
   await forward.click();
-  await expect.poll(()=>title(page)).toBe('실행 환경');
-  // Search filters by name, summary and setting keys and highlights the name; Enter opens the first result. The OpenClaw webhook
-  // item is named for what it is, apart from the per-automation webhooks of the Automation app.
+  await expect.poll(()=>title(page)).toBe('Git 소스');
+  // A cross-listed item opens in its own area: the list switches there with it.
+  await areas.getByRole('tab',{name:'에이전트'}).click();
+  await sidebar.getByRole('link',{name:/^고급 설정/}).click();
+  await expect.poll(()=>title(page)).toBe('고급 설정');
+  expect(await areas.getByRole('tab',{name:'AgentOS'}).getAttribute('aria-selected')).toBe('true');
+  // Search looks in both areas at once, by name, summary and setting keys, and highlights the name; Enter opens the first result.
   const search=page.getByRole('searchbox',{name:'설정 검색'});
-  await search.fill('웹훅');
-  await expect.poll(()=>sidebar.locator('.mac-source-item').allTextContents()).toEqual(['OpenClaw 웹훅']);
-  expect(await sidebar.locator('.mac-source-item mark').textContent()).toBe('웹훅');
-  await search.fill('tailscale');
-  await expect.poll(()=>sidebar.locator('.mac-source-item').allTextContents()).toContain('원격 접속');
   await search.fill('hooks.enabled');
   await expect.poll(()=>sidebar.locator('.mac-source-item').allTextContents()).toEqual(['OpenClaw 웹훅']);
+  await search.fill('웹훅');
+  await expect.poll(()=>sidebar.locator('.mac-source-item').allTextContents()).toContain('OpenClaw 웹훅');
+  expect(await sidebar.locator('.mac-source-item mark').first().textContent()).toBe('웹훅');
+  await search.fill('tailscale');
+  await expect.poll(()=>sidebar.locator('.mac-source-item').allTextContents()).toContain('원격 접속');
+  // …and the tabs of the two tabbed pages and single setting keys, each opening the page on its tab.
+  await search.fill('압축');
+  await expect.poll(()=>sidebar.locator('.mac-source-group-title').allTextContents()).toEqual(expect.arrayContaining(['에이전트','탭','설정 키']));
+  expect(await sidebar.locator('.mac-source-item').allTextContents()).toContain('에이전트 › 컨텍스트·압축');
   await shot(page,'settings-1200-search');
+  await sidebar.getByRole('link',{name:'에이전트 › 컨텍스트·압축',exact:true}).click();
+  await expect.poll(()=>title(page)).toBe('에이전트');
+  await expect.poll(()=>page.getByRole('tab',{name:/^컨텍스트·압축/}).getAttribute('aria-selected')).toBe('true');
+  await search.fill('agent.fast');
+  await sidebar.getByRole('link',{name:/^빠른 모드/}).click();
+  await expect.poll(()=>page.getByRole('tab',{name:/^모델·추론/}).getAttribute('aria-selected')).toBe('true');
+  await expect.poll(()=>page.locator('[data-key="agent.fast"]').isVisible()).toBe(true);
+  await search.fill('hooks.enabled');
   await search.press('Enter');
   await expect.poll(()=>title(page)).toBe('OpenClaw 웹훅');
   await search.press('Escape');
   expect(await search.inputValue()).toBe('');
   await page.close();
+ },90_000);
+
+ it('opens a saved or linked detail route in its own area, and a #tab link on that tab',async()=>{
+  for(const [path,area,heading,tab] of [['/agent-settings/update','AgentOS','업데이트',null],['/agent-settings/model-tiers','에이전트','모델 등급',null],['/agent-settings/agent#safety','에이전트','에이전트','권한·안전'],['/agent-settings/agentos-settings#messengers','AgentOS','고급 설정','메신저']] as const){
+   const page=await open(path,1200);
+   await expect.poll(()=>title(page)).toBe(heading);
+   expect(await page.getByRole('tablist',{name:'설정 영역'}).getByRole('tab',{name:area}).getAttribute('aria-selected'),path).toBe('true');
+   if(tab)await expect.poll(()=>page.locator('.mac-content').getByRole('tab',{name:new RegExp('^'+tab)}).getAttribute('aria-selected')).toBe('true');
+   await page.close();
+  }
  },90_000);
 
  it('a narrow window and the mobile shell navigate list → detail like iOS Settings',async()=>{
@@ -99,6 +141,7 @@ describe.skipIf(chrome===null)('설정 app (macOS System Settings layout)',()=>{
    expect(await sidebar.isVisible(),name).toBe(true);
    expect(await page.locator('.mac-content').isVisible(),name).toBe(false);
    await shot(page,name+'-list',mobile);
+   await sidebar.getByRole('tab',{name:'AgentOS'}).click();
    await sidebar.getByRole('link',{name:'플러그인'}).click();
    await expect.poll(()=>title(page)).toBe('플러그인');
    expect(await sidebar.isVisible(),name).toBe(false);
@@ -111,6 +154,7 @@ describe.skipIf(chrome===null)('설정 app (macOS System Settings layout)',()=>{
    await expect.poll(()=>title(page)).toBe('설정');
    expect(await sidebar.isVisible(),name).toBe(true);
    expect(await page.evaluate(()=>document.activeElement?.getAttribute('data-mac-item')),name).toBe('plugins');
+   expect(await sidebar.getByRole('tab',{name:'AgentOS'}).getAttribute('aria-selected'),name).toBe('true');
    await page.close();
   }
  },120_000);

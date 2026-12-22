@@ -1,3 +1,4 @@
+import { ollamaKindOf } from '@agent-os/contracts/ollama';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -48,7 +49,7 @@ async function resolveSecret<T extends string | undefined>(value: T): Promise<T 
 }
 
 async function execute(request: WorkerRequest): Promise<void> {
-  const releaseNetwork = installProviderFetchGuard({ signal: abort.signal, privateOrigins: request.connection.privateOrigins ?? [], authorize: async () => { await ask('effect', {}); } });
+  const releaseNetwork = installProviderFetchGuard({ signal: abort.signal, privateOrigins: request.connection.privateOrigins ?? [], ollamaKind: ollamaKindOf(request.connection.providerId), authorize: async () => { await ask('effect', {}); } });
   process.once('disconnect', () => { abort.abort(); void releaseNetwork(); });
   // The public SDK specifies this callback bridge but does not export its internal CLI UI factory.
   // Authentication itself remains entirely in the official selected plugin method.

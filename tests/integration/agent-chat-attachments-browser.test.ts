@@ -9,7 +9,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
  * reduced-motion path. The real attachment parts and the real chat stylesheet, in a chat-frame like the desktop window.
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 const saved=(name:string,bytes:number,mimeType='text/plain')=>({id:crypto.randomUUID(),name,mimeType,bytes});
 
 describe.skipIf(chrome===null)('dropping files on the agent chat in a real browser',()=>{
@@ -125,6 +125,20 @@ describe.skipIf(chrome===null)('dropping files on the agent chat in a real brows
    expect(contrast(fg!,bg!)).toBeGreaterThanOrEqual(4.5);
   }
  },60000);
+
+ it('sends every file once, also when uploads end while the tray is still rendering',async()=>{
+  hold=0;
+  for(let round=0;round<6;round++){
+   uploads.length=0;
+   const page=await open(900),names=Array.from({length:10},(_,index)=>'f'+index+'.txt');
+   // A slow computer: effects of an older render run after an upload has ended.
+   const cdp=await page.context().newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:6});
+   await drag(page,'drop',names.map((name,index)=>({name,type:'text/plain',size:1000+index*20000})));
+   await page.waitForFunction(()=>document.querySelectorAll('.chat-attach-card[data-status=done]').length===10,undefined,{timeout:20000});
+   expect([...uploads].sort()).toEqual(names);
+   await page.close();
+  }
+ },90000);
 
  it('opens a larger preview of a picture, and removes a card with the keyboard',async()=>{
   hold=50;

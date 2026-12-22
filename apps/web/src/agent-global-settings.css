@@ -5,7 +5,10 @@
 .agent-global-settings .chat-panel h3{margin:0 0 8px;font-size:14px;font-weight:600}
 .agent-global-compact label{max-width:420px}
 .agent-global-compact p{margin-top:8px}
-.agent-global-settings .aos-settings{min-width:0}
+/* 설정 › 에이전트's tabs: the run-environment strip and the voice card keep the group boxes' rhythm; the failover editor fills its row. */
+.agent-global-settings .mac-tab-panel>:is(.chat-env,.chat-panel){margin:0 0 22px}
+.agent-global-settings .mac-row-stack>.chat-fallbacks{min-width:0;margin:0}
+.agent-global-settings .mac-row-control>select.mac-popup{max-width:min(100%,280px)}
 .agent-upgrade-settings>p button{margin-left:6px}
 .agent-global-links{display:flex;flex-wrap:wrap;gap:8px 16px;margin:0;padding:0;list-style:none}
 .agent-global-links li{display:flex}

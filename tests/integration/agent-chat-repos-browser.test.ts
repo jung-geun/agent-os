@@ -254,7 +254,8 @@ describe.skipIf(chrome===null)('저장소 section and panel',()=>{
     worktrees:{get:async(id:string)=>id===workingChild?{dir:repo,cwd:join(repo,'src'),mode:'copy',state:'active',gitDir:join(dir,'sidecar'),base:'old-base'}:null},db:{sql:async()=>[]}} as never,
     auth:{ownerPrincipal:async()=>({kind:'owner',id:'owner:test',permissions:['*'],prefixes:[]})} as never});
    ({page}=await open(1200,'light',{gitApi:app}));
-   const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click();
+   for(const history of await page.locator('.chat-run-history:not([open]) > summary').all())await history.click();
+  const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click();
    await page.locator('.chat-thread-slot .chat-worktree-line').first().click();
    const panel=page.locator('#chat-side-panel');await panel.getByText('child-branch',{exact:true}).waitFor();
    expect(await panel.locator('.chat-repo-card-title small').getAttribute('title')).toBe(join(repo,'src'));
@@ -271,6 +272,7 @@ describe.skipIf(chrome===null)('저장소 section and panel',()=>{
   const panel=page.locator('#chat-side-panel'),toggle=page.getByRole('button',{name:/^변경 사항 3개$/});
   page.setDefaultTimeout(6000);await toggle.waitFor();
   if(await toggle.getAttribute('aria-pressed')==='true')await toggle.click();
+  for(const history of await page.locator('.chat-run-history:not([open]) > summary').all())await history.click();
   const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click();
   expect(await page.locator('.chat-worktree').getByText('diff 보기').count()).toBe(0);
   const chips=page.locator('.chat-thread-slot .chat-worktree-line').first();
@@ -302,7 +304,8 @@ describe.skipIf(chrome===null)('저장소 section and panel',()=>{
   await chips.first().waitFor();
   await expect.poll(()=>chips.evaluateAll(nodes=>nodes.map(node=>[node.getAttribute('data-kind'),node.textContent!.replace(/\s+/g,' ').trim()]))).toEqual([['branch','agentos/slow-tests-00000824'],['commits','↑2 커밋'],['files','3파일 +42 −7'],['behind','↓3 뒤처짐'],['dirty','미커밋 3'],['base','기준 3f2a1b9']]);
   expect(await lowContrast(page,'#chat-side-panel .chat-worktree')).toEqual([]);
-  expect(red(await page.locator('#chat-side-panel .chat-worktree-chip[data-kind="behind"]').evaluate(node=>getComputedStyle(node).color))).toBe(true);
+  // Read again when the list refresh replaced the chip meanwhile (a detached node has no colour).
+  await expect.poll(async()=>{const color=await page.locator('#chat-side-panel .chat-worktree-chip[data-kind="behind"]').evaluate(node=>getComputedStyle(node).color);return color?red(color):null;},{timeout:10_000}).toBe(true);
   await page.screenshot({path:`${shots}/light-1200-card-chips.png`,clip:(await page.locator('#chat-side-panel').boundingBox())!});
   // The robot button on the worktree row goes to the sub-agent's session (a sub-session: read only).
   const link=section.getByRole('button',{name:'하위 에이전트 세션 열기: 통합 테스트 결과 분석'});

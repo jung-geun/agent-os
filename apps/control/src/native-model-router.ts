@@ -1,3 +1,4 @@
+import {isOllamaProvider} from '@agent-os/contracts/ollama';
 import type {NativeEffort,NativeTier} from '@agent-os/contracts/native-agent';
 import {findCatalogModel,type CatalogModel,compareModels,versionOf} from '@agent-os/contracts/model-catalog';
 import {quarantined,type ConnectionHealth} from './provider-health.ts';
@@ -30,8 +31,28 @@ export interface RouterConnection {
  health?:ConnectionHealth|undefined;
  /** The last request that worked and the last that failed (model-connections.ts, in memory since Control started). */
  activity?:{lastOkAt?:string|undefined;lastFailure?:{at:string;code:string}|undefined}|undefined;
+ /**
+  * Models the catalog lists for this connection but its account answered it does not have (provider-health.ts `unavailable`: a
+  * ChatGPT plan without the newest Astra): automatic choices pass them over until `until`; a model someone names is still tried.
+  */
+ unavailableModels?:readonly {id:string;until:string;code?:string|undefined;reason?:string|undefined;since?:string|undefined}[]|undefined;
 }
 export interface Choice {connectionId:string;model:string}
+/** The entries of `unavailableModels` still in force: what the connection's account refused and has not served since. */
+export function refusedModels(connection:Pick<RouterConnection,'unavailableModels'>,now=Date.now()){
+ return (connection.unavailableModels??[]).filter(item=>Date.parse(item.until)>now);
+}
+/** The active refusal for a single catalog model, including a model requested by alias. */
+export function modelRefusalOf(connection:RouterConnection,model:string,now=Date.now()){
+ const id=findCatalogModel(connection.models,model)?.id;
+ return refusedModels(connection,now).find(item=>item.id===id);
+}
+export const modelRefused=(connection:RouterConnection,model:string,now=Date.now())=>!!modelRefusalOf(connection,model,now);
+/** A connection as an automatic choice sees it: without the models its account refused. */
+export function serving<C extends RouterConnection>(connection:C,now=Date.now()):C{
+ const gone=new Set(refusedModels(connection,now).map(item=>item.id));
+ return gone.size?{...connection,models:connection.models.filter(model=>!gone.has(model.id))}:connection;
+}
 
 /*
  * Tiers come from the explicit table in model-tiers.ts (docs/model-tiers.md, checked 2026-12-18). These name patterns are only
@@ -104,7 +125,11 @@ export function family(connections:readonly RouterConnection[],of:RouterConnecti
  */
 export function pickTierModel(connections:readonly RouterConnection[],of:RouterConnection,tier:NativeTier):{model:string;name?:string;connectionId:string}|null{
  const kind=payPerUse(of);
- const all=family(connections,of).filter(connection=>!needsPayment(connection)).flatMap(connection=>connection.models.filter(model=>autoTierFor(model)===tier).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id,same:payPerUse(connection)===kind})));
+ const eligible=family(connections,of).filter(connection=>!needsPayment(connection)&&!isOllamaProvider(connection.providerId));
+ const now=Date.now();
+ // A refusal must not introduce paid escalation where this tier previously had a sign-in model.
+ const refusedSignIn=!kind&&eligible.some(connection=>!payPerUse(connection)&&refusedModels(connection,now).some(item=>connection.models.some(model=>model.id===item.id&&autoTierFor(model)===tier)));
+ const all=eligible.filter(connection=>!refusedSignIn||!payPerUse(connection)).flatMap(connection=>serving(connection,now).models.filter(model=>autoTierFor(model)===tier).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id,same:payPerUse(connection)===kind})));
  const options=[...latestGeneration(all.filter(item=>item.same)),...latestGeneration(all.filter(item=>!item.same))];
  // Ties (the same model on several accounts) keep the conversation's own connection.
  const ranked=rankTierModels(options),at=(item:{id:string})=>ranked.findIndex(other=>other.id===item.id);
@@ -162,7 +187,7 @@ export function rankAccounts(connections:readonly RouterConnection[],requested:C
  const own=connections.find(item=>item.id===requested.connectionId);
  if(!own)return [];
  const candidates=family(connections,own).filter(item=>findCatalogModel(item.models,requested.model));
- const blocked=(item:RouterConnection)=>exhausted(item,now)||(cooling.get(item.id)??0)>now||quarantined(item,requested.model,now);
+ const blocked=(item:RouterConnection)=>exhausted(item,now)||(cooling.get(item.id)??0)>now||quarantined(item,requested.model,now)||modelRefused(item,requested.model,now);
  const ends=(item:RouterConnection)=>{const window=period(item);return window?.resetsAt!==undefined&&window.resetsAt*1000>now?window.resetsAt:Infinity;};
  const short=(item:RouterConnection)=>item.account?.usage?.fiveHour?.usedPercent??0;
  return [...candidates].sort((a,b)=>Number(blocked(a))-Number(blocked(b))||ends(a)-ends(b)||short(a)-short(b)||Number(b.id===own.id)-Number(a.id===own.id));

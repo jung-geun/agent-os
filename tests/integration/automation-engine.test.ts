@@ -20,7 +20,7 @@ function fakeAgent(){
   getSession:async()=>({}),
   submit:async(sessionId,{message})=>{calls.messages.push({sessionId,message});return {runId:'run-'+calls.messages.length};},
   completion:async()=>({state:'succeeded',finalText:'done',errorMessage:null}),
-  setSessionModel:async(_id,{model})=>{calls.models.push(model);},
+  setSessionModel:async(_id,{connectionId,model})=>{calls.models.push(model);return {connectionId,model,parentSessionId:null};},
  };
  return {agent,calls};
 }
@@ -151,6 +151,47 @@ describe('agent and skill actions',()=>{
   expect(calls.models).toEqual(['m1','m1']);
   expect(service.historyOf(skill.id).items[0]).toMatchObject({status:'ok',excerpt:'done'});
  });
+ it.each(['rejects','missing','unconfirmed','stale','fixed'] as const)('fails a scheduled explicit model without submitting when binding is %s',async(mode)=>{
+  const {agent,calls}=fakeAgent();
+  let now=Date.parse('2025-01-01T00:00:30Z');
+  let lightLookups=0;
+  agent.lightSessionModel=async()=>{lightLookups++;return null;};
+  if(mode==='rejects')agent.setSessionModel=async()=>{throw new Error('selected model removed');};
+  if(mode==='missing')delete agent.setSessionModel;
+  if(mode==='unconfirmed')agent.setSessionModel=async()=>({connectionId:null,model:null,parentSessionId:null});
+  const {service}=await make({agent,now:()=>new Date(now),timezone:'UTC'});
+  const item=await service.create({name:'scheduled check',trigger:{type:'cron',expr:'*/10 * * * *',timezone:'UTC',missed:'skip'},action:{
+   type:'agent',prompt:'check',connectionId:'22222222-2222-4222-8222-222222222222',model:'m1',
+   ...mode==='fixed'?{sessionMode:'fixed',sessionId:'11111111-1111-4111-8111-111111111111'}:{sessionMode:'dedicated'},
+  }});
+  const tick=async(at:string)=>{now=Date.parse(at);await service.tick();await service.tick();await service.idle();};
+  await tick('2025-01-01T00:10:05Z');
+  if(mode==='stale'){
+   expect(service.get(item.id).last).toMatchObject({reason:'cron',status:'ok'});
+   expect(calls.messages).toHaveLength(1);
+   await tick('2025-01-01T00:20:05Z');
+   expect(calls.models).toEqual(['m1']);
+  }
+  expect(service.get(item.id).last).toMatchObject({reason:'cron',status:'failed',detail:'error'});
+  expect(service.historyOf(item.id).items).toHaveLength(mode==='stale'?2:1);
+  expect(calls.messages).toHaveLength(mode==='stale'?1:0);
+  expect(calls.sessions).toHaveLength(mode==='missing'||mode==='fixed'?0:1);
+  expect(lightLookups).toBe(0);
+ });
+
+ it('does not submit or replay an exhausted explicit subscription on duplicate ticks',async()=>{
+  const {agent,calls}=fakeAgent();
+  let now=Date.parse('2025-01-01T00:00:30Z');
+  agent.automationQuotaSnapshot=async()=>({status:'configured',methodId:'import-oauth',account:{usage:{checkedAt:new Date(now).toISOString(),fiveHour:{usedPercent:100,resetsAt:Date.parse('2025-01-01T01:00:00Z')/1000}}}});
+  const {service}=await make({agent,now:()=>new Date(now),timezone:'UTC'});
+  const item=await service.create({name:'quota',trigger:{type:'cron',expr:'*/10 * * * *',timezone:'UTC',missed:'skip'},action:{type:'agent',prompt:'check',connectionId:'22222222-2222-4222-8222-222222222222',model:'m1',sessionMode:'new'}});
+  now=Date.parse('2025-01-01T00:10:05Z');
+  await Promise.all([service.tick(),service.tick()]);await service.idle();
+  expect(calls.messages).toHaveLength(0);expect(calls.sessions).toHaveLength(0);
+  expect(service.historyOf(item.id).items).toHaveLength(1);
+  expect(service.historyOf(item.id).items[0]).toMatchObject({status:'failed',detail:'error',excerpt:expect.stringContaining('2025-01-01T01:00:00.000Z')});
+ });
+
  it('record a failed agent run as failed with a detail',async()=>{
   const {agent}=fakeAgent();
   agent.completion=async()=>({state:'failed',finalText:null,errorMessage:'model error'});

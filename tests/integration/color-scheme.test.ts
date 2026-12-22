@@ -96,8 +96,9 @@ describe.skipIf(chrome===null)('theme setting in a real browser',()=>{
    expect(await scheme(page)).toBe('dark');
    expect(await surface(page)).toBe('#1b1e23');
    await page.emulateMedia({colorScheme:'light'});
-   await expect.poll(()=>scheme(page)).toBe('light');
-   await expect.poll(()=>page.getByRole('status').filter({hasText:'테마를 사용 중'}).textContent()).toContain('시스템 따라가기 (지금 라이트)');
+   // The browser reports the change with a frame, which can take over a second on a busy machine.
+   await expect.poll(()=>scheme(page),{timeout:10_000}).toBe('light');
+   await expect.poll(()=>page.getByRole('status').filter({hasText:'테마를 사용 중'}).textContent(),{timeout:10_000}).toContain('시스템 따라가기 (지금 라이트)');
   }finally{await context.close();}
  },60_000);
 

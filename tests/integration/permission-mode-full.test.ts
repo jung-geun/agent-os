@@ -241,7 +241,10 @@ describe('전체 권한 (full) in the agent',()=>{
   const row=(await settings.entries()).items.find(item=>item.key==='agent.permissionMode')!;
   expect(row).toMatchObject({who:'owner'});
   expect(row.description).toContain('⚠ 기본값을 full로 하면 모든 새 대화가 기한 없이 전체 권한이 됩니다');
-  await settings.ownerSet({key:'agent.permissionMode',value:'full',reason:'test'},'test');
+  // Every screen saves a setting at once, so the server asks first.
+  await expect(settings.ownerSet({key:'agent.permissionMode',value:'full',reason:'test'},'test')).rejects.toMatchObject({code:'confirmation_required'});
+  expect(await a.permissionMode(session.id)).toEqual({mode:'auto',own:false});
+  await settings.ownerSet({key:'agent.permissionMode',value:'full',reason:'test',confirm:true},'test');
   expect(await a.permissionMode(session.id)).toEqual({mode:'full',own:false});
   expect((await a.getSession(session.id)).permissionMode).toBe('full');
   expect(await a.fullAccessCount()).toEqual({sessions:0,byDefault:true});

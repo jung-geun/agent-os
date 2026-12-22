@@ -378,6 +378,10 @@ export function paneTool(host:PaneHost):AgentTool{
  };
  const describe=async(session:SessionRow)=>(await describeSessions(host,[session],ownTree(caller)))[0]!;
  const header=(item:PaneItem)=>'['+item.pane+' '+item.state+(item.runState?' ('+item.runState+')':'')+' · "'+oneLine(item.title,60)+'"'+(item.model?' · '+item.model:'')+']';
+ /** Where each pane's log stood before this run's last instruction: `wait` for an output starts there, so an answer that came before the wait began is not missed. */
+ const sentAt=new Map<string,number>();
+ /** The instruction's own echo in the log is not output. */
+ const echo=oneLine('🤖 '+caller.label+' → ',400).trim();
  const wait=async(target:Target,input:PaneInput,signal:AbortSignal|undefined)=>{
   const until=input.until??'idle',timeout=input.timeoutMs??paneLimits.waitDefaultMs,deadline=Date.now()+timeout;
   let pattern:RegExp|null=null;
@@ -400,13 +404,13 @@ export function paneTool(host:PaneHost):AgentTool{
    const session=target.session;
    await mayReach(session);
    if(session.id===caller.sessionId)throw new AppError('invalid_input','자기 자신의 패널은 기다릴 수 없습니다.',422);
-   let cursor=input.since??(pattern?(await readPane(db,session.id,{lines:1})).next:0);
+   let cursor=input.since??(pattern?sentAt.get(session.id)??(await readPane(db,session.id,{lines:1})).next:0);
    for(;;){
     const item=await describe(session);
     if(pattern){
      const fresh=await readPane(db,session.id,{since:cursor,lines:paneLimits.readMax});
-     const hit=fresh.lines.find(line=>pattern.test(line));
-     if(hit)return ok(header(item)+'\nmatched: '+hit,{met:true,state:item.state,next:fresh.next});
+     const hit=fresh.lines.find(line=>!line.includes(echo)&&pattern.test(line));
+     if(hit){if(sentAt.has(session.id))sentAt.set(session.id,fresh.next);return ok(header(item)+'\nmatched: '+hit,{met:true,state:item.state,next:fresh.next});}
      if(fresh.lines.length)cursor=fresh.next;
     }else if(until==='blocked'?item.state==='blocked':until==='done'?item.state==='done'||item.state==='idle'||item.state==='failed':settled.has(item.state)){
      const tail=await readPane(db,session.id,{lines:8});
@@ -448,7 +452,9 @@ export function paneTool(host:PaneHost):AgentTool{
      if(answeredQuestion(input.text)!==null)throw new AppError('forbidden','pane send로는 질문·확인 카드에 답할 수 없습니다("질문:" 줄). 답은 요청자가 직접 합니다.',403);
      await mayWrite(session,'지시를 넣습니다: "'+oneLine(input.text,200)+'"',toolCallId,args);
      const text='🤖 '+caller.label+' → '+input.text.trim();
+     const before=(await readPane(db,session.id,{lines:1})).next;
      const sent=await host.inject(session.id,text,{sender:'🤖 '+caller.label,mode:input.mode??'steer',key:'pane:'+caller.runId+':'+(toolCallId||randomUUID()),child:session.parent!==null});
+     sentAt.set(session.id,before);
      const channel=session.channel!=='console'?' 이 대화는 '+session.channel+' 채널에 묶여 있어 넣은 글이 그 채널에도 보입니다.':'';
      const how=sent.how==='steered'?'진행 중인 실행에 넣었습니다(다음 단계에서 읽음)':sent.how==='resumed'?'끝난 하위 에이전트를 이 지시로 이어서 실행합니다':'다음 메시지로 대기열에 넣었습니다';
      const line=paneIdOf(session.id)+': '+how+' (run '+sent.runId+').'+channel;

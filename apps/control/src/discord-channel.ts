@@ -2515,7 +2515,7 @@ export class DiscordChannelService {
     if(!introduced)await childLane.run(()=>poster.send(child.channelId,{content:redact(start),allowed_mentions:{parse:[]}})).catch(()=>report('Discord에 하위 에이전트 시작을 알리지 못했습니다.'));
     child.message=new LiveMessage(poster,childLane,child.channelId,{redact,report});
     refreshChild(child);
-   })();
+   })().catch(()=>{report('Discord에 하위 에이전트 진행을 준비하지 못했습니다.');});
    return child;
   };
   /** A child's worktree in its post (forum posts and sibling threads): where it works, then what it changed, each shown once. */
@@ -2598,7 +2598,7 @@ export class DiscordChannelService {
   // Intermediate replies (discord-live.ts InterimReplies): what the agent answers mid-run, to a steered message or at length, is posted
   // at once as its own reply, like the web shows it; the live status moves below it. The final answer never repeats the last one.
   const interims=new InterimReplies(key=>typeof key==='string'?/^discord:(\d{5,25})$/.exec(key)?.[1]??null:null);
-  let interimWork:Promise<void>=Promise.resolve(),lastInterim=null as {text:string;id:string|null}|null;
+  let interimWork:Promise<void>=Promise.resolve(),lastInterim=null as {text:string;id:string}|null;
   const postInterim=(interim:InterimReply)=>{
    interimWork=interimWork.then(async()=>{
     // Written before tools: unless the owner switched channel messages off (agent.interimMessages), or it answers a steered message.
@@ -2606,7 +2606,7 @@ export class DiscordChannelService {
     // The newest steered message it answers, else the newest owner message of the run.
     const target=[...interim.steers].reverse().find((id):id is string=>!!id)??(this.#latest.get(runId)||messageId);
     const id=await sendChunks(channelId,interim.text,target||undefined);
-    lastInterim={text:(interim.last??interim.text).trim(),id};
+    if(id!==null)lastInterim={text:(interim.last??interim.text).trim(),id};
     for(const steer of interim.steers)if(steer)this.#answerSteer(connection,runId,channelId,steer);
     await moveMain(undefined,'remove');
    }).catch(()=>{report('Discord에 중간 답변을 올리지 못했습니다.');});
@@ -2676,7 +2676,9 @@ export class DiscordChannelService {
    */
   this.#relive.set(runId,newer=>{void moveMain(newer,'point');});
   refresh();
-  const unwatch=await this.agent.watch!(runId,listener);
+  let unwatch:(()=>void)|undefined;
+  try{unwatch=await this.agent.watch!(runId,listener);}
+  catch{report('Discord에서 에이전트 진행을 구독하지 못했습니다.');}
   // The elapsed time of running steps moves on without events: a view that no event redrew for `liveTickMs` is redrawn, so a quiet
   // view is edited at most that often and a busy one no more often than before.
   const tick=this.options.liveTickMs??10_000;
@@ -2693,6 +2695,7 @@ export class DiscordChannelService {
    for(const child of links())child.stopTyping?.();
    // Children end with their parent; their last steps may still be on the way.
    for(let attempt=0;attempt<30&&links().some(child=>!child.fold.terminal);attempt++)await delay(100,undefined,{signal});
+   // A failed child setup is reported at its source; still drain pending work in order.
    await Promise.all(links().map(child=>child.ready));
    // Intermediate replies still being posted go out before the answer and the children's results.
    batcher.flush();
@@ -2703,9 +2706,9 @@ export class DiscordChannelService {
    clearInterval(ticker);
    movesStopped=true;clearTimeout(moveTimer);stopMainTyping();
    for(const child of links())child.stopTyping?.();
-   if(!followed)unwatch();
+   if(!followed)unwatch?.();
    // Followed a little longer when it ended normally: a child's title written from its answer arrives after the run, and its thread is renamed with it.
-   else void Promise.race([Promise.all(links().map(child=>child.finalizing)),delay(titleWait+20_000,undefined,{signal,ref:false})]).catch(()=>undefined).finally(unwatch);
+   else if(unwatch)void Promise.race([Promise.all(links().map(child=>child.finalizing)),delay(titleWait+20_000,undefined,{signal,ref:false})]).catch(()=>undefined).finally(unwatch);
   }
   if(!main.terminal||main.state!==result.state){main.state=result.state;main.tools.clear();main.pending='';}
   const failure=(state:string,error:string|null)=>{

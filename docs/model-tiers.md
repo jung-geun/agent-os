@@ -11,7 +11,7 @@
 | light | Haiku 5.5 | GPT-6 Luna | 3.5 Flash-Lite | low |
 | standard | Sonnet 5.5 | GPT-6.2 Sol · 6.1 Terra | 4 Hydrogen | medium |
 | heavy | Opus 5.5 | (없음 → 하위 후보는 Astra로 채움) | 4 Carbon · 4 Neon | medium |
-| frontier | Fable 5.2 · Mythos 5.2 | GPT-6.3 Astra (구독은 6.2 Astra) | (없음 — 사다리가 heavy에서 끝남) | medium |
+| frontier | Fable 5.2 · Mythos 5.2 | Astra (각 연결이 제공하는 최신 세대) | (없음 — 사다리가 heavy에서 끝남) | medium |
 
 - **이전 세대 배제**: 같은 프로바이더·같은 계열(표의 family: opus, sonnet, astra, flash-lite …)에서 새 버전을 같은 과금 종류(구독/API 키) 연결이 내주면 옛 버전은 자동 선택 후보에서 빠집니다. 옛 버전의 입력+출력 단가 합이 새 버전보다 **20% 이상 낮을 때만** 남깁니다. 가격이 같거나 표에 없으면 최신만. 지금 표에서는 모든 이전 세대가 같은 가격이거나 더 비싸서 빠집니다(예: GPT-6.2 Astra = 6.3과 같은 $8/$40 → 6.3만; Haiku 4.5 $1/$5 → Haiku 5.5만). 표에 없는 새 모델은 기존 규칙(표의 최신보다 버전이 높으면 먼저)을 따르고, 소유자·메인 에이전트가 정확히 지정한 모델(`/model`, `spawn_agent` `model`, 정의 파일 `model`)은 그대로 씁니다. 다른 계열(예: Gemini 3.8 Flash와 4 Hydrogen)은 같은 계열로 보지 않습니다.
 - **시작 등급**: 하위 에이전트는 `model`·`tier`가 없으면 작업의 난이도·중요도로 시작 등급을 고르고(아래 "작업의 난이도·중요도"), `tier`는 시작 등급입니다. 메인 에이전트의 모델(기본 모델·`/model`·프로젝트 `orchestrator.mainTier`)은 바꾸지 않습니다(heavy 설정은 예전처럼 heavy 또는 frontier 모델을 그대로 둠).
@@ -21,6 +21,8 @@
 - **등급별 시작 effort** `agent.modelTierEfforts`: `"auto"`(light low, 나머지 medium) 또는 `{"light":"medium","heavy":"high"}`(low/medium/high). 설정 › 모델 등급 표의 "시작 effort" 열.
 - **설정** `agent.modelEscalation`: `"progressive"`(기본, 위 규칙) · `"fixed"`(예전: 기본 standard, effort 한 번 → 한 등급 위, heavy·frontier는 한 등급으로 봄, 3회, 학습 없음) · `{"mode":"progressive","maxAttempts":1~12,"learn":true,"deloadDays":7,"deloadAfter":5}`.
 - 모델 오류 대체(`agent.fallbacks`, native-failover)는 상향이 아니라 장애 대응이라 예전 3등급 기준(heavy = heavy+frontier)을 그대로 씁니다.
+
+ChatGPT/Codex 계정이 모델 접근을 거부하면 그 계정·모델 조합만 메모리에 24시간 기록해 자동 선택에서 제외합니다. 같은 모델의 다른 계정과 그 계정의 다른 모델은 그대로 사용하며, 해당 모델 호출에 성공하거나 다시 로그인하면 기록을 지웁니다. 설정 › 모델 등급에는 거부 계정과 해제 시각을 표시하고, 같은 모델을 제공하는 구독 계정을 API 키보다 먼저 표시합니다. 유료 대체는 기존 설정이 허용하는 경우에만 가능합니다. GPT-6.3 Astra의 가격·컨텍스트·구독 제공 여부는 이 변경으로 확정하지 않습니다.
 
 ## 자동 선택 허용 목록과 작업 난이도·중요도 (2026-12-20)
 

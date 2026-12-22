@@ -41,6 +41,7 @@ import { ArtifactService, registerArtifactRoutes } from './artifacts.ts';
 import { registerLocalMemoryRoutes } from './memory-routes-local.ts';
 import {registerModelConnectionRoutes} from './model-connections.ts';
 import {AntigravityModelConnectionService,registerAntigravityRoutes} from './antigravity-model-connections.ts';
+import {OllamaConnectionService,registerOllamaRoutes} from './ollama-connections.ts';
 import {registerNativeSubscriptionRoutes} from './native-subscription-routes.ts';
 import {requireSupportedNodeRuntime} from '@agent-os/contracts/node-runtime';
 import {createComputerService,assertComputerBackendUnoccupied} from './computer-service.ts';
@@ -170,9 +171,13 @@ import {reportRoutes} from './report-routes.ts';
 import {DevHostService} from './dev-hosts.ts';
 import {registerGitRepoRoutes} from './git-repos-routes.ts';
 import {registerDevHostRoutes} from './dev-hosts-routes.ts';
+import {registerGitSourceRoutes} from './git-sources-routes.ts';
+import {GitSourceService} from './git-sources.ts';
+import {installGitSources} from './git-sources-tool.ts';
 import {installDevHosts} from './dev-hosts-tool.ts';
 import {ResetPassService,installResetPasses} from './reset-passes.ts';
 import {CliAccountRegistry,registerCliAccountRoutes} from './cli-accounts.ts';
+import {CliAccountTaskPanes,registerCliAccountPaneRoutes} from './cli-account-panes.ts';
 import {registerResetPassRoutes} from './reset-pass-routes.ts';
 export interface Control { app:FastifyInstance;db:Database;auth:AuthService;config:AppConfig;agentPrincipals:AgentPrincipalService;shell:ShellService;shellScreen:ShellScreenService;/** Generation mode only (AGENTOS_GENERATION_ID): this Control's generation; it listens on generation.identity.port. */generation?:ControlGeneration;close():Promise<void> }
 export async function createControl(config:AppConfig,options:{webRoot?:string}={}):Promise<Control>{
@@ -271,6 +276,7 @@ const remoteAccess=await new RemoteAccessService({db,auth:ownerAuth,store:hostPr
  pluginServices.docker={proxy:docker,createHost:()=>new DockerHostService(docker,{endpoints:new DockerEndpointRegistry(config.privateDir,{sshHosts}),protectedImages:()=>recordedProtectedImages(db),audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}})};
  const settings=new SettingsService(db,config);registerSettingsRoutes(app,{settings,auth});
  const models=new AntigravityModelConnectionService(join(config.privateDir,'model-providers'));registerModelConnectionRoutes(app,{models,auth});registerAntigravityRoutes(app,{models,auth});
+ const ollama=new OllamaConnectionService(models,{privateRoot:join(config.privateDir,'model-providers'),store:hostPrivate});registerOllamaRoutes(app,{ollama,auth});
  // Remote agents may receive one of these API-key connections (remote-agents-models.ts); the key is read only when an approved plan runs.
  remoteAgents?.useModels(models);
 const operator=new OperatorService(db);operator.effectorsOwned=()=>effectors.ready;operator.sharedAdmission=()=>effectors.alone;await registerOperatorRoutes(app,{operator,store:settings.store});
@@ -342,8 +348,8 @@ const upgrade=new UpgradeService({liveRoot,privateDir:await realpath(config.priv
 serveSwappedWebFiles(app,join(liveRoot,'apps/web/dist'));
 pluginServices['host-bridge:agent-upgrade']={upgrade,sourceDev,
  agentAction:async(input:Parameters<UpgradeService['agentAction']>[0],context:{sessionId:string;runId:string})=>{const result=await upgrade.agentAction(input);if(input.action==='propose')approvals.proposed(result,context);return result;}};
-// Stable release tags (vX.Y.Z) of the install's git origin are applied automatically through the same runner (agent-update plugin).
-// AGENTOS_RELEASE_REMOTE overrides the remote and AGENTOS_RELEASE_INTERVAL_HOURS the period (default 6 h); upgrade.autoRelease=false only reports.
+// Stable release tags (vX.Y.Z) of the install's git origin are watched and applied through the same runner (agent-update plugin).
+// AGENTOS_RELEASE_REMOTE overrides the remote and AGENTOS_RELEASE_INTERVAL_HOURS the period (default 6 h); upgrade.autoRelease=false (stored on a new install) only reports.
 const releaseInterval=Number(process.env.AGENTOS_RELEASE_INTERVAL_HOURS);
 let releases:ReleaseWatcher|null=null;
 pluginServices['host-bridge:release-update']={upgrade,onReleases:(watcher:ReleaseWatcher|null)=>{releases=watcher;},
@@ -447,9 +453,15 @@ registerDiskExplorerRoutes(app,{implementation:()=>readDiskScanImpl(hostPrivate)
 // 개발 컴퓨터 (dev-hosts*.ts, docs/sandboxes.md): Mac minis and SSH servers the owner switched on; agents use exec host, dev_hosts and dev_sync.
 const devHosts=await new DevHostService({store:hostPrivate,privateDir:config.privateDir,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Development computers reported a problem')}).load();
 registerDevHostRoutes(app,{devHosts,auth:ownerAuth});installDevHosts(nativeAgent,devHosts);
+// Git 소스 (git-sources*.ts, git-relay.ts, docs/git-sources.md): the owner's GitHub/GitLab/Gitea… credentials; agents' git authenticates through the relay.
+const gitSources=await new GitSourceService({store:hostPrivate,privateDir:config.privateDir,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Git sources reported a problem')}).load();
+registerGitSourceRoutes(app,{gitSources,auth:ownerAuth});installGitSources(nativeAgent,gitSources,devHosts);
 // 초기화권 (reset-passes.ts, docs/reset-passes.md): the subscriptions' limit reset passes — shown, told about, and used by the owner's mode.
 const resetPasses=new ResetPassService({store:hostPrivate,models,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Reset passes reported a problem')}).start();
-registerCliAccountRoutes(app,{registry:new CliAccountRegistry(hostPrivate),auth:ownerAuth});
+const cliAccounts=new CliAccountRegistry(hostPrivate);
+registerCliAccountRoutes(app,{registry:cliAccounts,auth:ownerAuth});
+// Profiles live in the private folder, which agents' commands cannot read.
+registerCliAccountPaneRoutes(app,{panes:new CliAccountTaskPanes({registry:cliAccounts,store:hostPrivate,profileRoot:join(config.privateDir,'cli-accounts'),hc:()=>AgentTerminals.findHc()}),auth:ownerAuth});
 registerResetPassRoutes(app,{resetPasses,auth:ownerAuth});installResetPasses(nativeAgent,resetPasses);app.addHook('preClose',async()=>{resetPasses.close();});
 // 저장소 (git-repos*.ts): the chat sidebar's read-only git status of the folders AgentOS works in, on this computer and on development computers.
 registerGitRepoRoutes(app,{agent:nativeAgent,auth:ownerAuth,devHosts});
@@ -484,7 +496,8 @@ nativeAgent.mcpRoster=mcpClients.roster();
 // Non-interactive runs (`agentos exec`, POST /api/cli/exec and /v1/agentos/exec; native-exec.ts). A token's conversations are its own (apiTokens, made below; read on use).
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
 const ownVersion=generationIdentity?.version??sourceVersion;
-await registerCliRoutes(app,{exec:nativeExec,mcp:mcpClients,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
+await registerCliRoutes(app,{gitSources:()=>gitSources,exec:nativeExec,mcp:mcpClients,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,
+ ollama,
  fast:{explorer,protectedRoots,metrics:()=>metrics.status(),status:async()=>{
   const [state,release,stored,runs]=await Promise.all([readUpdateState(config.home),releases?.status(),hostPrivate.get('native-agent.json'),db.sql`SELECT count(*) AS n FROM native_runs WHERE state='running'`]);
   const agent=readStoredConfig(stored,undefined);
