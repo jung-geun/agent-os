@@ -22,7 +22,9 @@ export interface ChatRun {
 }
 /** A question waiting for the owner (run.question "asked"): ask_user or a confirmation card (`question.call`), answered by its askId. */
 export interface ChatAsk {askId:string;runId:string;question:NativeQuestion;state:'waiting'|'answered'|'closed'}
-export interface ChatModel {sessionId:string;title:string;runs:ChatRun[];lastSeq:number;truncated:boolean;context:{tokens:number;window:number}|null;
+export interface ChatModel {sessionId:string;title:string;
+ /** Set when the session is a sub-agent's own: the conversation it belongs to. Its runs are then shown as the conversation itself. */
+ parentSessionId?:string|null|undefined;runs:ChatRun[];lastSeq:number;truncated:boolean;context:{tokens:number;window:number}|null;
  /** The conversation's permission mode (the snapshot's session, then what this terminal switched it to). */
  mode?:string|null|undefined;
  /** Questions of its runs by askId, in the order asked (the agent TUI draws the open ones as cards). */
@@ -34,9 +36,13 @@ const runFrom=(run:Pick<NativeRun,'id'|'role'|'parentRunId'|'state'|'prompt'|'fi
  return {id:run.id,role:run.role,parentRunId:run.parentRunId,state:run.state,prompt:run.prompt,sender:run.sender??null,items:[],streaming:'',finalText:run.finalText,errorMessage:run.errorMessage,status,startedAt:Number.isFinite(at(run.startedAt))?at(run.startedAt):null,endedAt:Number.isFinite(at(run.finishedAt))?at(run.finishedAt):null};
 };
 export function emptyChat(sessionId:string,title=''):ChatModel{return {sessionId,title,runs:[],lastSeq:0,truncated:false,context:null};}
+/** In a sub-agent's own session its runs belong to a run elsewhere: they are the top of what is shown here. */
+const rootOf=(model:ChatModel,run:ChatRun)=>{if(model.parentSessionId&&!model.runs.some(other=>other.id===run.parentRunId))run.parentRunId=null;return run;};
 /** The model of a snapshot: its runs (oldest first) and their recorded events. */
 export function chatFromDetail(detail:NativeSessionDetail):ChatModel{
  const model:ChatModel={sessionId:detail.session.id,title:detail.session.title,runs:detail.runs.map(runFrom),lastSeq:0,truncated:detail.truncated,context:null,mode:detail.session.permissionMode??null};
+ model.parentSessionId=detail.session.parentSessionId;
+ if(model.parentSessionId)for(const run of model.runs)rootOf(model,run);
  for(const event of detail.events)applyEvent(model,event);
  model.lastSeq=Math.max(model.lastSeq,detail.lastSeq);
  // A final answer whose event was trimmed away still shows (the run row carries it).
@@ -53,7 +59,7 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
  if(!run){
   // Known only from the stream: the prompt comes with the next snapshot, or from what this terminal just sent.
   run=runFrom({id:event.runId,role:event.role,parentRunId:event.parentRunId,state:'queued',prompt:'',finalText:null,errorMessage:null,sender:str(event.payload.sender)||null});
-  model.runs.push(run);newRun=true;
+  model.runs.push(rootOf(model,run));newRun=true;
  }
  const p=event.payload;
  applyRunStatus(run.status,{type:event.type,payload:p});
@@ -88,7 +94,7 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
    else run.items.push({kind:'tool',id,name:str(p.name),input:undefined,...result});
    break;
   }
-  case 'run.usage':if(run.role==='main'&&typeof p.contextTokens==='number'&&typeof p.contextWindow==='number')model.context={tokens:p.contextTokens,window:p.contextWindow};break;
+  case 'run.usage':if((run.role==='main'||model.parentSessionId)&&typeof p.contextTokens==='number'&&typeof p.contextWindow==='number')model.context={tokens:p.contextTokens,window:p.contextWindow};break;
   // A confirmation card (native-safety.ts confirmQuestion): its question, the tool and its input whole; closed when its run ended.
   case 'run.question':{
    const askId=str(p.askId).slice(0,40),asks=model.asks??=[];

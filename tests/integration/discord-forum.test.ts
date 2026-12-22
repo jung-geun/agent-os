@@ -128,7 +128,7 @@ describe('a Discord forum as a board of agent terminals',()=>{
   // Not a thread inside the post (Discord has none): nothing was asked of the post itself.
   expect(discord.requests.some(request=>request.path==='/channels/'+POST+'/threads')).toBe(false);
   // The parent's live view links both posts; each post has its own live view.
-  const mainView=()=>discord.in(POST).find(message=>message.body.message_reference!==undefined&&(message.body.message_reference as {message_id:string}).message_id===asked);
+  const mainView=()=>discord.in(POST).find(message=>message.body.flags===4096&&message.content.includes('<#'+one!.id+'>')&&message.content.includes('<#'+two!.id+'>'));
   await until(()=>!!mainView()?.content.includes('<#'+one!.id+'>')&&mainView()!.content.includes('<#'+two!.id+'>'),'links in the parent view');
   agent.emit(first,'message.delta',{text:'엔드포인트 작성 중'});
   await until(()=>live(one!.id).includes('엔드포인트 작성 중'),'child live view in its post');

@@ -1,16 +1,20 @@
 import {join} from 'node:path';
 import {ControlClient} from './client.ts';
 import {colourEnabled,painter} from './text.ts';
-import {App,type AppContext,type ScreenId,type Screen} from './tui-app.ts';
+import type {LogName} from './args.ts';
+import {App,logsHelp,type AppContext,type MouseControl,type ScreenId,type Screen} from './tui-app.ts';
 import {AgentScreen,type AgentOptions} from './tui-agent.ts';
-import {DoctorScreen,HomeScreen,LogsScreen,SettingsScreen} from './tui-screens.ts';
+import {LogsScreen,SettingsScreen} from './tui-screens.ts';
 import {SetupScreen,type SetupDeps} from './tui-setup.ts';
+import {ModelsScreen} from './tui-models.ts';
+import {StatusScreen} from './tui-status.ts';
+import {TasksScreen} from './tui-tasks.ts';
 import {Terminal} from './tui-terminal.ts';
 
 /*
  * `agentos` with no arguments in a terminal, `agentos tui [screen]`, `agentos chat`: the agent TUI (docs/tui.md). The conversation
- * (tui-agent.ts), wizard (tui-setup.ts) and management screens share the shell's header, navigation and footer; Esc brings the
- * conversation back from a management screen. Tab cycles tabs unless the composer is completing a command or path.
+ * (tui-agent.ts) is the TUI; the wizard (tui-setup.ts), tasks (tui-tasks.ts), settings, status and models open over it with a command or
+ * key, under the same one-line header, and Esc brings the conversation back. `agentos logs` shows the log viewer alone (runLogs).
  * The App shell (tui-app.ts) is drawn on the terminal (tui-terminal.ts: line-diffing frames, synchronized output) at most every 30 ms.
  * Whatever happens, the terminal is restored on the way out.
  */
@@ -47,7 +51,7 @@ export function setupDeps(home:string,root:string,client:()=>Promise<ControlClie
 }
 
 /** The screens and their context, without a terminal (tests drive App directly with a fake client and fake setup deps). */
-export function buildApp(options:TuiOptions&{invalidate:()=>void;colour:boolean;client?:ControlClient;setup?:SetupDeps;agent?:Partial<AgentOptions>}){
+export function buildApp(options:TuiOptions&{invalidate:()=>void;colour:boolean;client?:ControlClient;setup?:SetupDeps;mouse?:MouseControl;agent?:Partial<AgentOptions>}){
  let client:ControlClient|null=options.client??null;
  const paint=painter(options.colour);
  const screens=new Map<ScreenId,Screen>();
@@ -61,42 +65,66 @@ export function buildApp(options:TuiOptions&{invalidate:()=>void;colour:boolean;
   current:()=>app.current,
   get modal(){return app;},
   notice:()=>app.notice,
+  ...options.mouse?{mouse:options.mouse}:{},
   quit:()=>app.quit(),
  };
  const health=async()=>{try{app.connection=(await (await ctx.client()).health()).ok;}catch{app.connection=false;}ctx.invalidate();};
  const workspace=join(options.home,'native-workspace');
- screens.set('chat',new AgentScreen(ctx,{session:options.session,newSession:options.newSession,workspace,webUrl:()=>webUrl(options.home),setup:true,focus:true,...options.agent}));
+ const chat=new AgentScreen(ctx,{session:options.session,newSession:options.newSession,workspace,webUrl:()=>webUrl(options.home),setup:true,focus:true,...options.agent});
+ screens.set('chat',chat);
  screens.set('setup',new SetupScreen(ctx,options.setup??setupDeps(options.home,options.root,ctx.client)));
- screens.set('home',new HomeScreen(ctx,()=>app.issues));
- screens.set('doctor',new DoctorScreen(ctx,count=>{app.issues=count;}));
  screens.set('settings',new SettingsScreen(ctx));
- screens.set('logs',new LogsScreen(ctx));
- app=new App(screens,options.screen,paint,options.invalidate,{screens:new Set<ScreenId>(['chat','setup']),home:'chat'});
+ screens.set('tasks',new TasksScreen(ctx,{session:()=>chat.mainSession,openAgent:task=>app.go('chat',{session:task.childSessionId??task.sessionId}),now:options.agent?.now}));
+ screens.set('models',new ModelsScreen(ctx));
+ screens.set('status',new StatusScreen(ctx));
+ app=new App(screens,options.screen,paint,options.invalidate);
  return {app,screens,ctx,health};
 }
 
-export async function runTui(options:TuiOptions):Promise<void>{
+/** Runs an App on the terminal until it ends; whatever happens, the terminal is restored. */
+async function runShell(make:(terminal:Terminal,invalidate:()=>void)=>App,begin:(app:App)=>()=>void):Promise<void>{
  const terminal=new Terminal();
  let scheduled:NodeJS.Timeout|null=null;
- const draw=()=>{scheduled=null;const {columns,rows}=terminal.size;const frame=built.app.frame(columns,rows);terminal.draw(frame.lines,frame.cursor);};
+ const draw=()=>{scheduled=null;const {columns,rows}=terminal.size;const frame=app.frame(columns,rows);terminal.draw(frame.lines,frame.cursor);};
  const invalidate=()=>{if(!scheduled)scheduled=setTimeout(draw,30);};
- const built=buildApp({...options,invalidate,colour:colourEnabled(process.stdout)});
- const {app,screens}=built;
- const healthTimer=setInterval(()=>void built.health(),15000);healthTimer.unref();
- let failure:unknown=null;
+ const app=make(terminal,invalidate);
+ let failure:unknown=null,end=()=>{};
  const fail=(error:unknown)=>{failure=error;app.quit();};
  process.on('uncaughtException',fail);process.on('unhandledRejection',fail);
  try{
   terminal.start(keys=>{void (async()=>{for(const key of keys){if(key.name==='ctrl'&&key.letter==='l')terminal.redraw();await app.handle(key);}invalidate();})().catch(fail);},()=>invalidate());
-  void built.health();
-  app.go(options.screen);
+  end=begin(app);
   draw();
   await app.exited;
  }finally{
   if(scheduled)clearTimeout(scheduled);
-  clearInterval(healthTimer);terminal.stop();
+  end();terminal.stop();
   process.off('uncaughtException',fail);process.off('unhandledRejection',fail);
-  await Promise.all([...screens.values()].map(screen=>Promise.resolve(screen.close?.()).catch(()=>undefined)));
+  await Promise.all([...app.screens.values()].map(screen=>Promise.resolve(screen.close?.()).catch(()=>undefined)));
  }
  if(failure)throw failure;
+}
+export async function runTui(options:TuiOptions):Promise<void>{
+ let built!:ReturnType<typeof buildApp>;
+ await runShell((terminal,invalidate)=>{
+  built=buildApp({...options,invalidate,colour:colourEnabled(process.stdout),mouse:{get on(){return terminal.mouse;},set:on=>terminal.setMouse(on)}});
+  return built.app;
+ },app=>{
+  const timer=setInterval(()=>void built.health(),15000);timer.unref();
+  void built.health();
+  app.go(options.screen);
+  return ()=>clearInterval(timer);
+ });
+}
+
+/** The log viewer of `agentos logs`: LogsScreen alone, Esc or q ends it. It reads files only, so it works while Control is down. */
+export function buildLogs(options:{home:string;root:string;invalidate:()=>void;colour:boolean}):App{
+ const paint=painter(options.colour),screens=new Map<ScreenId,Screen>();
+ const app:App=new App(screens,'logs',paint,options.invalidate,{own:new Set<ScreenId>(),home:null,help:logsHelp});
+ screens.set('logs',new LogsScreen({home:options.home,root:options.root,paint,client:async()=>(await ControlClient.forHome(options.home)).client,invalidate:options.invalidate,
+  notify:(text,tone)=>app.notify(text,tone),go:(id,goOptions)=>app.go(id,goOptions),current:()=>app.current,modal:app,notice:()=>app.notice,quit:()=>app.quit()}));
+ return app;
+}
+export async function runLogs(options:{home:string;root:string;name:LogName}):Promise<void>{
+ await runShell((_terminal,invalidate)=>buildLogs({...options,invalidate,colour:colourEnabled(process.stdout)}),app=>{app.go('logs',{name:options.name});return ()=>{};});
 }

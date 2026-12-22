@@ -3,6 +3,7 @@ import {StringDecoder} from 'node:string_decoder';
 import type {Readable} from 'node:stream';
 import {SSH_BINARY,sshExecArgv} from '../../host-bridge/src/ssh.ts';
 import type {SshHostService} from './ssh-hosts.ts';
+import {withSignal} from './ssh-grants.ts';
 
 /*
  * How remote-agents.ts reaches a server: one `ssh -T` exec per command against the owner-pinned host key (sshExecArgv: BatchMode,
@@ -49,11 +50,14 @@ export class SshRemoteShell implements RemoteShell{
  private async build(hostId:string,command:Pick<RemoteRun,'shell'|'script'|'args'|'stdin'>,timeoutMs=20_000){
   const context=await this.ssh.commandContext(hostId);
   const argv=sshExecArgv(context.config,context.knownHosts,[command.shell,'-c',command.script,'agentos-remote',...command.args??[]],Math.min(30,Math.ceil(timeoutMs/1000)),{...context.extra,stdin:command.stdin!==undefined});
-  return {argv,env:context.env};
+  return {argv,env:context.env,granted:context.signal as AbortSignal|undefined};
  }
  async argv(hostId:string,command:Pick<RemoteRun,'shell'|'script'|'args'|'stdin'>){return (await this.build(hostId,command)).argv;}
  async run(hostId:string,command:RemoteRun):Promise<RemoteResult>{
-  const {argv,env}=await this.build(hostId,command,command.timeoutMs);
-  return this.ssh.trackedRun(command.signal,signal=>this.run_(SSH_BINARY,argv,{env,timeoutMs:command.timeoutMs,maxOutput:command.maxOutput,signal,...command.stdin!==undefined?{stdin:command.stdin}:{},...command.onOutput?{onOutput:command.onOutput}:{}}));
+  // `granted` ends the command when the owner switches the server off.
+  const {argv,env,granted}=await this.build(hostId,command,command.timeoutMs);
+  const result=await this.ssh.trackedRun(granted?withSignal(granted,command.signal):command.signal,signal=>this.run_(SSH_BINARY,argv,{env,timeoutMs:command.timeoutMs,maxOutput:command.maxOutput,signal,...command.stdin!==undefined?{stdin:command.stdin}:{},...command.onOutput?{onOutput:command.onOutput}:{}}));
+  if(granted?.aborted&&!command.signal?.aborted)throw granted.reason;
+  return result;
  }
 }

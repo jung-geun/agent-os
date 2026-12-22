@@ -70,7 +70,7 @@ describe('Discord intermediate replies from the real agent',()=>{
  const occurrences=(text:string)=>[...discord.messages.values()].filter(message=>message.content.includes(text)).length;
  const steered=async()=>{for(let attempt=0;attempt<300;attempt++){const session=(await agent.listSessions()).items.find(item=>item.channel==='discord');if(session&&(await agent.detail(session.id)).events.some(event=>event.type==='run.steered'))return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('not steered');};
 
- it('a steered question is answered at once as a reply to it, chunked, before the run ends; narration stays live; no repeat at the end',async()=>{
+ it('posts steered progress in silent chunks and saves the reply for the final answer',async()=>{
   let release!:()=>void,finish!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;}),last=new Promise<void>(resolve=>{finish=resolve;});
   const model=scriptedModel((request,call):Turn=>{
@@ -88,17 +88,22 @@ describe('Discord intermediate replies from the real agent',()=>{
   const steer=discord.message('어디까지 되었지?');
   await steered();
   release();
-  // Before the run ends, the answer to the steered message is in Discord as a reply to it, whole and chunked.
+  // Before the run ends, the steered update is in Discord, whole and chunked, but not as a reply.
   await until(()=>model.requests.length>=4,'run goes on');
   await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('남은 일은 하위 작업')),'intermediate reply');
   const during=discord.in(CHANNEL);
   const start1=during.findIndex(message=>message.content.startsWith('## 진행 상황 보고'));
   expect(start1).toBeGreaterThanOrEqual(0);
-  expect(during[start1]!.body).toMatchObject({message_reference:{message_id:steer,fail_if_not_exists:false}});
+  expect(during[start1]!.body).toMatchObject({flags:4096,allowed_mentions:{parse:[]}});
+  expect(during[start1]!.body).not.toHaveProperty('message_reference');
   const end=during.findIndex(message=>message.content.includes('남은 일은 하위 작업'));
   const chunks=during.slice(start1,end+1);
   expect(chunks.length).toBeGreaterThanOrEqual(2);
-  for(const chunk of chunks){expect(chunk.content.length).toBeLessThanOrEqual(2000);expect(fences(chunk.content)%2).toBe(0);}
+  for(const chunk of chunks){
+   expect(chunk.content.length).toBeLessThanOrEqual(2000);expect(fences(chunk.content)%2).toBe(0);
+   expect(chunk.body).toMatchObject({flags:4096,allowed_mentions:{parse:[]}});
+   expect(chunk.body).not.toHaveProperty('message_reference');
+  }
   const shown=chunks.map(chunk=>chunk.content).join('\n');
   // The table is rendered as for a final answer, the code block is never split, and every list item arrived.
   expect(shown).toContain('빌드   │ 통과');
@@ -118,7 +123,7 @@ describe('Discord intermediate replies from the real agent',()=>{
   await until(()=>discord.in(CHANNEL).some(message=>message.content.startsWith('최종 보고:')),'final answer');
   await agent.whenIdle();
   await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('답변은 아래 ↓')),'final status');
-  // Each text once: the report, the final answer; the narration never as a message of its own.
+  // The interim report and the final answer each appear once.
   expect(occurrences('## 진행 상황 보고')).toBe(1);
   expect(occurrences('최종 보고:')).toBe(1);
   const all=discord.in(CHANNEL);
@@ -129,7 +134,7 @@ describe('Discord intermediate replies from the real agent',()=>{
   expect(problems).toEqual([]);
  },60_000);
 
- it('a run that ends without new text after its intermediate reply does not post that text again',async()=>{
+ it('delivers exactly one final reply even when the text already went out as a silent interim post',async()=>{
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   const model=scriptedModel((_request,call):Turn=>call===0?{hold:gate,tools:[{name:'exec',args:{command:'echo working'}}]}:call===1?{text:report,tools:[{name:'exec',args:{command:'echo more'}}]}:{});
   await start(model);
@@ -139,10 +144,19 @@ describe('Discord intermediate replies from the real agent',()=>{
   await steered();
   release();
   await agent.whenIdle();
-  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('답변은 위 ↑')),'final status');
-  expect(occurrences('## 진행 상황 보고')).toBe(1);
-  const reply=discord.in(CHANNEL).find(message=>message.content.startsWith('## 진행 상황 보고'))!;
-  expect(reply.body).toMatchObject({message_reference:{message_id:steer}});
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('답변은 아래 ↓')),'final status');
+  const all=discord.in(CHANNEL),replies=all.filter(message=>message.body.message_reference);
+  expect(replies).toHaveLength(1);
+  const [interim,final]=all.filter(message=>message.content.startsWith('## 진행 상황 보고'));
+  expect(occurrences('## 진행 상황 보고')).toBe(2);
+  expect(interim!.body).toMatchObject({flags:4096,allowed_mentions:{parse:[]}});
+  expect(interim!.body).not.toHaveProperty('message_reference');
+  expect(final).toEqual(replies[0]);
+  expect(final!.body).toMatchObject({allowed_mentions:{parse:[]},message_reference:{message_id:steer,fail_if_not_exists:false}});
+  expect(final!.body.flags).toBeUndefined();
+  const endings=all.filter(message=>message.content.includes('남은 일은 하위 작업'));
+  expect(endings).toHaveLength(2);
+  for(const chunk of endings){expect(chunk.body.flags).toBe(4096);expect(chunk.body.message_reference).toBeUndefined();}
   expect(problems).toEqual([]);
  },60_000);
 

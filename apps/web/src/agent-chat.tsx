@@ -14,9 +14,10 @@ import {collectSources,composerRoute,threadState,isLiveState,originLabel,pending
 import {OpenQuestionsContext,QuestionsChip,useQuestionCount,useQuestionSessions} from './agent-chat-questions.tsx';
 import {useSessionGit} from './agent-chat-changes.tsx';
 import {ChatSidePanel,SettingsLink,sideViews,type SideView} from './agent-chat-panel.tsx';
-import {subAgentTitle,subAgentViews,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
+import {subAgentTitle,subAgentViews,subsessionLive,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
 import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
 import {ComposerControls} from './agent-chat-status.tsx';
+import {BackgroundChip,rowBackground,useSessionBackground,type BackgroundView} from './agent-chat-background.tsx';
 import {useRunUsage} from './agent-chat-run-status.tsx';
 import {modelLabel} from '@agent-os/contracts/native-run-status';
 import {ChatHeader} from './agent-chat-header.tsx';
@@ -153,14 +154,14 @@ function useSidePanel(id:string|null){
 function AgentChat(){
  const cache=useQueryClient(),now=useNow(15_000);
  const sessions=useQuery({
-  queryKey:['native-agent','sessions'],queryFn:async()=>SessionList.parse(await api('/api/native-agent/sessions')),retry:false,refetchOnWindowFocus:false,
+  queryKey:['native-agent','sessions'],queryFn:async()=>SessionList.parse(await api('/api/native-agent/sessions?background=1')),retry:false,refetchOnWindowFocus:false,
   // Other windows and channels (a Discord message starts a thread here) change the list without this window knowing; working threads change faster.
-  refetchInterval:query=>query.state.data?.items.some(item=>isLiveState(item.lastState))?3000:8000,
+  refetchInterval:query=>query.state.data?.items.some(item=>isLiveState(item.lastState)||item.background)?3000:8000,
  });
  // The archive (보관함) is its own list, read only while it is shown.
  const [archiveView,setArchiveView]=useState(false),[importing,setImporting]=useState(false);
  const archived=useQuery({
-  queryKey:['native-agent','sessions','archive'],queryFn:async()=>SessionList.parse(await api('/api/native-agent/sessions?archived=only')),enabled:archiveView,retry:false,refetchOnWindowFocus:false,
+  queryKey:['native-agent','sessions','archive'],queryFn:async()=>SessionList.parse(await api('/api/native-agent/sessions?archived=only&background=1')),enabled:archiveView,retry:false,refetchOnWindowFocus:false,
  });
  // undefined: before the list has loaded, the newest main session is shown; null: a new session that exists once its first message is sent.
  const [notice,setNotice]=useState(''),[picked,setPicked]=useState<string|null|undefined>(undefined),[sourceRun,setSourceRun]=useState<string|null>(null),[listOpen,setListOpen]=useState(false),[draft,setDraft]=useState(''),[actionError,setActionError]=useState(''),[dashboard,setDashboard]=useState(false);
@@ -263,6 +264,8 @@ function AgentChat(){
    .finally(()=>{setClosingAsks(before=>{const next=new Set(before);next.delete(askId);return next;});void cache.invalidateQueries({queryKey:['native-agent']});});
  };
  const liveAnswers:LiveAnswers|undefined=subsession?undefined:{send:(stepId,text)=>void liveSender.send(text).then(ok=>{if(ok)setLiveAnswered(before=>new Set([...before,stepId]));}),answered:liveAnswered,sending:liveSender.sending,error:liveSender.error,uncertain:liveSender.uncertain,close:closeAsk,closing:closingAsks,closeErrors};
+ // Work this conversation started that still runs; it counts as "background" once the newest run of its own is over.
+ const background=useSessionBackground(sessionId,current),idle=last?!isLiveState(last.run.state):!busy,work=idle&&!isLiveState(current?.lastState??null)?background:null;
  // Background jobs of this conversation's runs, newest first, for the task panel.
  const jobs=useMemo(()=>roots.flatMap(view=>view.jobs??[]).reverse().slice(0,30),[roots]);
  // Turns, tokens and a stand-in model of the newest run, shown in the composer's bottom row beside the context ring.
@@ -276,14 +279,14 @@ function AgentChat(){
   forked:id=>{openSession(id);setNotice('분기한 새 대화를 열었습니다. 원래 대화는 그대로입니다.');},draft:setDraft}:null;
  // Sub-agents at work are shown once, by the header's 태스크 button (its live dot and count) and their cards in the conversation; the
  // composer's row keeps the questions waiting for an answer (a different thing) at its left end.
- const subsSlot:ReactNode=<><QuestionsChip count={questionCount} open={side.view==='questions'} onOpen={openQuestions}/></>;
+ const subsSlot:ReactNode=<><QuestionsChip count={questionCount} open={side.view==='questions'} onOpen={openQuestions}/><BackgroundChip work={work} open={side.view==='tasks'} onOpen={()=>side.toggle('tasks')}/></>;
  return <OpenQuestionsContext.Provider value={subsession?null:openQuestions}><div className="agent-chat" ref={side.root} data-side={side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
   <SessionSidebar items={archiveView?archived.data?.items??[]:items} archiveView={archiveView} onArchiveView={()=>setArchiveView(value=>!value)} onImport={()=>setImporting(true)} onChanged={()=>{void cache.invalidateQueries({queryKey:['native-agent','sessions']});}} onDeleted={id=>{if(id===sessionId)open(null);void cache.invalidateQueries({queryKey:['native-agent']});}} prompts={prompts} loading={archiveView?archived.isPending:sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}
    repoId={side.view==='repo'?repoId:null} onPickRepo={pickRepo} onOpenSession={openSession}/>
   {importing&&<ImportDialog onClose={()=>setImporting(false)} onImported={id=>{setImporting(false);setArchiveView(false);if(id)openSession(id);}}/>}
   {dashboard&&<section className="chat-main" aria-label="대시보드"><AgentDashboard onOpen={open} onClose={()=>setDashboard(false)}/></section>}
   <section className="chat-main" aria-label="에이전트 대화" hidden={dashboard||undefined}>
-   <ChatHeader title={title?(subsession&&subRole&&subRole!=='main'?roleNames[subRole]+' · '+subAgentTitle(title,roots[0]?.run.prompt):title):sessionId?'세션':'새 세션'} state={current?.lastState} channel={(current??loaded)?.channel==='discord'?{origin:(current??loaded)?.origin}:null}
+   <ChatHeader title={title?(subsession&&subRole&&subRole!=='main'?roleNames[subRole]+' · '+subAgentTitle(title,roots[0]?.run.prompt):title):sessionId?'세션':'새 세션'} state={current?.lastState} background={work?.counts??null} channel={(current??loaded)?.channel==='discord'?{origin:(current??loaded)?.origin}:null}
     crumb={parentSessionId?{title:parent?.title??'상위 세션',open:()=>open(parentSessionId)}:null} sessionId={sessionId} subsession={subsession} live={live} reconnect={reconnect}
     sideView={side.view} changes={changeCount} onChanges={()=>side.toggle('changes')} sources={sourceCount(allSources)} tasks={tally} onSources={toggleSources} onTasks={()=>side.toggle('tasks')} onSession={()=>side.toggle('session')} listOpen={listOpen} setListOpen={setListOpen}/>
    <ErrorNotice error={status.error??(loadError?new Error(loadError):null)}/>
@@ -291,7 +294,7 @@ function AgentChat(){
    {notice&&<p role="status" className="chat-banner">{notice}</p>}
    {blocker&&<p role="alert" className="chat-banner">에이전트를 지금 쓸 수 없습니다: {blocker} <SettingsLink className="chat-link-button">설정 › 에이전트 열기 ↗</SettingsLink></p>}
    {dockTodos&&todoView&&<TodoDock key={todoView.run.id} todos={dockTodos} live={isLiveState(todoView.run.state)} stopped={runStopped(todoView.run.state)}/>}
-   <Timeline key={sessionId??'new'} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
+   <Timeline key={sessionId??'new'} background={idle?background:null} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
    {sessionId&&known&&!subsession&&<GoalStrip sessionId={sessionId} events={history?.events??[]}/>}
    {!known?null:subsession
     ?<p className="chat-readonly">하위 세션은 상위 세션의 에이전트가 맡긴 작업 기록이라 직접 지시할 수 없습니다. <button type="button" className="chat-link-button" onClick={()=>open(parentSessionId)}>상위 세션에서 지시하기</button></p>
@@ -300,7 +303,7 @@ function AgentChat(){
   </section>
   <ChatSidePanel working={windowActive&&(busy||isLiveState(current?.lastState??null)||roots.some(view=>view.run.sessionId===sessionId&&isLiveState(view.run.state)))} onOpenTask={openChanges} view={side.view} overlay={side.narrow} onClose={side.close} onShow={view=>side.show(view)} focusRequest={side.focusRequest} status={status.data} sessionId={sessionId} subsession={subsession} nowMs={now}
    events={history?.events??[]} sources={sourceView?collectSources([sourceView]):allSources} sourcesScoped={sourceView!==undefined} sourcesKey={sourceRun??'all'} onShowAllSources={()=>setSourceRun(null)}
-   tasks={tasks} jobs={jobs} titleOf={titleOf} onOpenSession={openSession} onModelPicker={()=>modelPicker.current?.()??false} repoId={repoId} onPickRepo={pickRepo}
+   tasks={tasks} jobs={jobs} terminals={background?.items.filter(item=>item.kind==='terminal')??[]} titleOf={titleOf} onOpenSession={openSession} onModelPicker={()=>modelPicker.current?.()??false} repoId={repoId} onPickRepo={pickRepo}
    sessionTodos={dockTodos&&todoView?{todos:dockTodos,live:isLiveState(todoView.run.state),stopped:runStopped(todoView.run.state)}:null}/>
  </div></OpenQuestionsContext.Provider>;
 }
@@ -335,7 +338,7 @@ function SessionSidebar({archiveView,onArchiveView,onImport,onChanged,onDeleted,
    {mains.map(item=>{
     // Only sub-sessions still at work are listed; finished ones are in the conversation's task panel.
     const all=subsessions.get(item.id)??[],children=visibleSubsessions(all,selectedId),open=!folded.has(item.id),listId=listBase+'-subs-'+item.id;
-    const live=children.filter(child=>isLiveState(child.lastState)).length;
+    const live=children.filter(subsessionLive).length;
     return <li key={item.id}>
      <SessionRow item={item} selectedId={selectedId} nowMs={nowMs} onPick={onPick}
       fold={children.length>0?{open,controls:listId,onToggle:want=>fold(item.id,want)}:undefined}
@@ -405,11 +408,11 @@ export function SessionKindIcon({item}:{item:NativeSessionSummary}){
  * instead of a button beside the row; a touch screen without hover keeps ⋯ shown after the symbols. ←/→ fold and open the sub-agents.
  */
 function SessionRow({item,sub,title,selectedId,nowMs,onPick,fold,subs,menu}:{item:NativeSessionSummary;sub?:boolean;title?:string;selectedId:string|null;nowMs:number;onPick:(id:string|null)=>void;fold?:{open:boolean;controls:string;onToggle:(open?:boolean)=>void}|undefined;subs?:{live:number;listed:number;detached:number}|undefined;menu?:ReactNode}){
- const text=title??item.title,{label,tone}=threadState(item.lastState),dot=tone==='live'||tone==='bad'||tone==='warn',asking=useQuestionSessions().has(item.id);
+ const text=title??item.title,work=rowBackground(item),last=threadState(item.lastState),label=work?.label??last.label,tone=work?'background' as const:last.tone,dot=tone==='background'||tone==='live'||tone==='bad'||tone==='warn',asking=useQuestionSessions().has(item.id);
  const full=item.permissionMode==='full'&&item.parentSessionId===null;
  // The sub-agents at work; when none is (only a finished one being read is listed) the listed count, drawn muted.
  const count=subs?subs.live||subs.listed:0,subsLabel=subs?subs.detached?`분리 실행 중 ${subs.detached}개`:subs.live?`실행 중인 하위 에이전트 ${subs.live}개`:`하위 에이전트 ${count}개 (작업 끝남)`:'';
- const tip=[text,full?'⚠ 전체 권한':'',asking?'❓ 답을 기다리는 질문':'',subsLabel,item.channel==='discord'?originLabel(item.origin):'',item.parentSessionId!==null&&item.model?'모델 '+modelLabel(item.model):'',label,relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
+ const tip=[text,full?'⚠ 전체 권한':'',asking?'❓ 답을 기다리는 질문':'',subsLabel,item.channel==='discord'?originLabel(item.origin):'',item.parentSessionId!==null&&item.model?'모델 '+modelLabel(item.model):'',label,work&&last.tone!=='ok'?'마지막 실행 '+last.label:'',relativeTime(item.updatedAt,nowMs)].filter(Boolean).join(' · ');
  const keys=(event:KeyboardEvent<HTMLDivElement>)=>{
   if(!fold||(event.target as HTMLElement).closest('.session-menu'))return;
   if(event.key==='ArrowRight'&&!fold.open){event.preventDefault();fold.onToggle(true);}
@@ -419,7 +422,7 @@ function SessionRow({item,sub,title,selectedId,nowMs,onPick,fold,subs,menu}:{ite
   {/* First in focus order, drawn over the row's left slot (it is where the state dot of a row without sub-agents is). */}
   {fold&&<button type="button" className="chat-fold" aria-expanded={fold.open} aria-controls={fold.open?fold.controls:undefined} data-tone={dot?tone:undefined}
    aria-label={`${text}의 하위 에이전트 ${count}개 ${fold.open?'접기':'펼치기'}`} title={`하위 에이전트 ${fold.open?'접기':'펼치기'} (←/→)`} onClick={()=>fold.onToggle()}><FoldChevron/></button>}
-  <button type="button" className="chat-thread" data-sub={sub?'true':undefined} aria-current={item.id===selectedId} data-live={isLiveState(item.lastState)||undefined} title={tip} onClick={()=>onPick(item.id)}>
+  <button type="button" className="chat-thread" data-sub={sub?'true':undefined} aria-current={item.id===selectedId} data-live={isLiveState(item.lastState)||undefined} data-background={work?true:undefined} title={tip} onClick={()=>onPick(item.id)}>
    <span className="chat-row-lead">{dot&&(fold?<span className="chat-sr">{label}</span>:<i className="chat-state-dot" data-tone={tone} role="img" aria-label={label}/>)}</span>
    <span className="chat-thread-title">{text}</span>
    <span className="chat-row-symbols">
@@ -435,10 +438,12 @@ function SessionRow({item,sub,title,selectedId,nowMs,onPick,fold,subs,menu}:{ite
 }
 
 /** Messages in order. It follows new activity while the reader is at the bottom and says so, instead of jumping, when they have scrolled up. */
-function Timeline({roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf,onSuggest,branch=null}:{branch?:BranchActions|null;roots:RunView[];answer:{runId:string;send:(text:string)=>void;sending:boolean;error:string;uncertain:boolean}|null;live?:LiveAnswers|undefined;lastSeq:number;truncated:boolean;loaded:boolean;empty:boolean;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks:()=>void;titleOf:(view:RunView)=>string;onSuggest:(text:string)=>void}){
+function Timeline({background,roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf,onSuggest,branch=null}:{background:BackgroundView|null;branch?:BranchActions|null;roots:RunView[];answer:{runId:string;send:(text:string)=>void;sending:boolean;error:string;uncertain:boolean}|null;live?:LiveAnswers|undefined;lastSeq:number;truncated:boolean;loaded:boolean;empty:boolean;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks:()=>void;titleOf:(view:RunView)=>string;onSuggest:(text:string)=>void}){
  const ref=useRef<HTMLDivElement>(null),stick=useRef(true),[away,setAway]=useState(false);
  // The newest run of the conversation (or of the sub-agent being viewed) ended without finishing: it offers "이어서 진행".
  const resumeId=useMemo(()=>resumableRunId(roots.filter(view=>!view.run.rewoundAt)),[roots]);
+ // Its newest message carries the work that outlives the runs.
+ const newestId=roots.filter(view=>!view.run.rewoundAt).at(-1)?.run.id;
  const onScroll=()=>{const el=ref.current;if(!el)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<96;stick.current=near;setAway(!near);};
  useLayoutEffect(()=>{const el=ref.current;if(el&&stick.current)el.scrollTop=el.scrollHeight;},[lastSeq,loaded]);
  // The conversation gets shorter when something grows below it (the queue above the composer, attachments, a longer draft): a reader
@@ -467,7 +472,7 @@ function Timeline({roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCanc
  const turn=(view:RunView,folded:boolean)=><div className="chat-turn" key={view.run.id}>
   <OwnerMessage run={view.run} from={view.run.parentRunId?'main':'owner'}/>
   {branch&&!folded&&!view.run.parentRunId&&<MessageBranchMenu actions={branch} run={view.run}/>}
-  <AgentMessage view={view} nowMs={nowMs} onCancel={onCancel} onOpenSession={onOpenSession} onOpenSources={onOpenSources} onOpenTasks={onOpenTasks} titleOf={titleOf} resumable={!folded&&view.run.id===resumeId} {...live?{live}:{}} {...answer?.runId===view.run.id?{onAnswer:answer.send,sending:answer.sending,answerError:answer.error,answerUncertain:answer.uncertain}:{}}/>
+  <AgentMessage view={view} nowMs={nowMs} onCancel={onCancel} onOpenSession={onOpenSession} onOpenSources={onOpenSources} onOpenTasks={onOpenTasks} titleOf={titleOf} resumable={!folded&&view.run.id===resumeId} background={!folded&&view.run.id===newestId?background:null} {...live?{live}:{}} {...answer?.runId===view.run.id?{onAnswer:answer.send,sending:answer.sending,answerError:answer.error,answerUncertain:answer.uncertain}:{}}/>
  </div>;
  return <div className="chat-timeline-wrap">
   <div className="chat-timeline" ref={ref} onScroll={onScroll} role="log" aria-live="off">

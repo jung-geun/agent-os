@@ -43,7 +43,7 @@ export function registerAgentOSSettingsRoutes(app:FastifyInstance,{settings,auth
   for(const item of items){
    let target=groups.find(entry=>entry.group===item.group);
    if(!target){target={group:item.group,items:[]};groups.push(target);}
-   target.items.push({key:item.key,group:item.group,description:item.description,values:item.values,value:item.readable?item.value:null,readable:item.readable,canChange:item.readable,reason:item.readable?null:'지금 값을 읽지 못해 바꿀 수 없습니다.',needsConfirm:item.guarded,appliesAt:null,...item.readable&&item.detail!==undefined?{detail:item.detail}:{}});
+   target.items.push({key:item.key,group:item.group,description:item.description,values:item.values,value:item.readable?item.value:null,readable:item.readable,canChange:item.readable&&!item.readOnly,reason:item.readOnly?'읽기 전용입니다.':item.readable?null:'지금 값을 읽지 못해 바꿀 수 없습니다.',needsConfirm:item.guarded,appliesAt:null,...item.readable&&item.detail!==undefined?{detail:item.detail}:{}});
   }
   return {groups,secrets};
  };

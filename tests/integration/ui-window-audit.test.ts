@@ -320,14 +320,20 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   for(const [width,mobile] of [...widths.map(width=>[width,false] as const),...mobileWidths.map(width=>[width,true] as const)]){
    const states=results.filter(result=>result.width===width&&!!result.mobile===mobile&&result.signature);
    for(const key of keys){
-    const values=states.map(result=>result.signature![key]).filter((value):value is string=>!!value);
-    if(values.length<3)continue;
-    const counts=new Map<string,number>();for(const value of values)counts.set(value,(counts.get(value)??0)+1);
-    const mode=[...counts.entries()].sort((a,b)=>b[1]-a[1])[0]![0];
-    for(const result of states){
-     const value=result.signature![key];if(!value||value===mode)continue;
-     const finding={kind:'inconsistent-'+key,element:result.window,text:value,detail:`${value} where most windows use ${mode}`};
-     const rule=accepted.find(rule=>(!rule.window||rule.window===result.window)&&rule.kind===finding.kind&&(!rule.text||rule.text.test(finding.text))&&(!rule.element||rule.element.test(finding.element)));
+    const kind='inconsistent-'+key;
+    const measured=states.flatMap(result=>{
+     const value=result.signature![key];
+     if(!value)return [];
+     const rule=accepted.find(rule=>(!rule.window||rule.window===result.window)&&rule.kind===kind&&(!rule.text||rule.text.test(value))&&(!rule.element||rule.element.test(result.window)));
+     return [{result,value,rule}];
+    });
+    if(measured.length<3)continue;
+    // A documented variant is still checked, but cannot outvote the shared style (e.g. when UI_AUDIT_ONLY selects one app).
+    const counts=new Map<string,number>();for(const {value,rule} of measured)if(!rule)counts.set(value,(counts.get(value)??0)+1);
+    const mode=[...counts.entries()].sort((a,b)=>b[1]-a[1])[0]?.[0];
+    for(const {result,value,rule} of measured){
+     if(value===mode)continue;
+     const finding={kind,element:result.window,text:value,detail:mode?`${value} where most windows use ${mode}`:`${value} (documented variant; no common token measured)`};
      if(rule)result.accepted.push({...finding,reason:rule.reason});else result.findings.push(finding);
     }
    }

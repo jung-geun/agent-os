@@ -9,7 +9,7 @@ import {NativeAgentService,type NativeModels} from '../../apps/control/src/nativ
 import {pickTierModel,tierOf,type Choice,type RouterConnection} from '../../apps/control/src/native-model-router.ts';
 import {accountWeights,candidatesOf} from '../../apps/control/src/native-account-balancer.ts';
 import {modelTiers,rankTierModels,tierEntry} from '../../apps/control/src/model-tiers.ts';
-import {SubagentModels,availability,billingNote,pickChildModel,resolveModelName,subagentModelSettingRows,tierCandidates,type Candidate,type SubagentModels as Setting} from '../../apps/control/src/native-subagent-models.ts';
+import {SubagentModels,availability,billingNote,pickChildModel,resolveModelName,subagentModelSettingRows,subagentModelsFile,tierCandidates,type Candidate,type SubagentModels as Setting} from '../../apps/control/src/native-subagent-models.ts';
 import {defaultAutoSlots,modelTiersFile,useAutoSlots} from '../../apps/control/src/model-allowlist.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
 import {nativeSpec,scriptedModel,systemPromptOf,toolResults,type Turn} from './native-model.ts';
@@ -311,11 +311,11 @@ describe('sub-agents on other providers',()=>{
  afterEach(async()=>{for(const service of services.splice(0))await service.close();await f?.close();},60000);
  const isChild=(request:ModelStreamRequest)=>systemPromptOf(request).includes('agent started by AgentOS Agent');
 
- async function make(spawns:Record<string,unknown>[],accounts:RouterConnection[]=three()){
+ async function make(spawns:Record<string,unknown>[],accounts:RouterConnection[]=three(),failChildOn?:string){
   const served:{connectionId:string;model:string}[]=[];
   let current={connectionId:'',model:''};
   const decide=(request:ModelStreamRequest):Turn=>{
-   if(isChild(request))return {text:'done on '+current.model};
+   if(isChild(request))return current.connectionId===failChildOn?{fail:{message:'429 quota exhausted',code:'rate_limited'}}:{text:'done on '+current.model};
    const results=toolResults(request);
    if(!results.length)return {tools:spawns.map(args=>({name:'spawn_agent',args:{role:'task',...args}}))};
    if(!results.some(item=>item.name==='wait_agent')){
@@ -345,6 +345,17 @@ describe('sub-agents on other providers',()=>{
   const started=detail.events.filter(event=>event.type==='run.started'&&event.runId!==accepted.runId).map(event=>event.payload as {model:string;provider:string;effort?:string;tier?:string});
   return {result,served,started};
  }
+
+ it('tries the exact ordered main, then its first fallback on a live quota error without trying an unlisted paid account',async()=>{
+  await f.store.set(subagentModelsFile,JSON.stringify({ordered:['light'],light:[
+   {connectionId:C,model:'claude-haiku-5-5',provider:'anthropic',billing:'subscription'},
+   {connectionId:O,model:'gpt-6-luna',provider:'openai-codex',billing:'subscription'},
+   {connectionId:G,model:'gemini-3.5-flash-lite',provider:'google',billing:'api'},
+  ]}));
+  const {result,served}=await make([{task:'한 작업',tier:'light'}],[...three(),conn(CK,'anthropic','API',{methodId:'api-key'})],C);
+  expect(result.state).toBe('succeeded');
+  expect(served.filter(item=>item.model!=='claude-opus-5-5')).toEqual([{connectionId:C,model:'claude-haiku-5-5'},{connectionId:O,model:'gpt-6-luna'}]);
+ });
 
  it('starts light children on the two subscriptions, not on the API key, and says so',async()=>{
   const {result,started}=await make([{task:'하나'},{task:'둘'},{task:'셋'}].map(args=>({...args,tier:'light'})));

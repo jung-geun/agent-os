@@ -80,7 +80,7 @@ describe.skipIf(chrome===null)('remote agents window at narrow widths',()=>{
   await page.waitForSelector('.remote-wizard');
   await page.screenshot({path:shots+'/'+width+'-wizard.png',fullPage:true});
   expect(await overflow(page)).toEqual([]);
-  expect(await page.getByRole('tab').allTextContents()).toEqual(['원격 에이전트','마이그레이션','SSH 서버']);
+  expect(await page.getByRole('tab').allTextContents()).toEqual(['원격 에이전트','마이그레이션','SSH 연결']);
   // 모델 연결…: subscriptions and unsupported providers are listed disabled with the reason; the preview shows only the stdin placeholder.
   await page.getByRole('button',{name:'취소'}).click();
   await page.locator('.remote-agent[data-kind=hermes]').getByRole('button',{name:'모델 연결…'}).click();

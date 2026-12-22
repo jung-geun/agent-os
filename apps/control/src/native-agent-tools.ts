@@ -60,7 +60,9 @@ export interface DevHostExec {
  /** Where exec runs when the call names no host (a child started with spawn_agent host); undefined: this machine. */
  defaultHost?:string;
  /** Launch plan of one remote command (refuses a run that is not the owner's or a manager's, or a host that is off). */
- prepare(host:string,input:{command:string;cwd?:string}):Promise<{file:string;args:string[];env:Record<string,string>;localCwd?:string;cwd:string;label:string}>;
+ prepare(host:string,input:{command:string;cwd?:string}):Promise<{file:string;args:string[];env:Record<string,string>;localCwd?:string;cwd:string;label:string;/** Aborted when the owner switches the connection off: the command ends. */signal?:AbortSignal}>;
+ /** Why a command may not run: it reaches, over ssh, a connection that is switched off (ssh-command-guard.ts; a text check, not an enforcement). */
+ refuse?(command:string):Promise<string|null>;
  /** After the remote command ended: an error text when the ssh result means the pinned host key changed (the host is then stopped). */
  settle(host:string,code:number|null,output:string):Promise<string|null>;
  /** For the call guard: the remote host an exec / dev_sync call goes to and why it should ask first (outside the work root); undefined: this machine. */
@@ -213,6 +215,7 @@ async function remoteExec(context:NativeToolContext,host:string,input:{command:s
  const plan=await dev.prepare(host,{command:(git?exportPrefix(git.env):'')+input.command,...input.cwd!==undefined?{cwd:input.cwd}:{}});
  signal?.throwIfAborted();
  await context.audit('native_agent.exec',{scope:context.scope,host,cwd:plan.cwd,command:input.command.slice(0,500)});
+ plan.signal?.throwIfAborted();
  // stdin stays an open pipe that is never written: the remote wrapper stops the command when it closes (ssh ended).
  const child=spawn(plan.file,plan.args,{env:plan.env,cwd:plan.localCwd,detached:true,stdio:['pipe','pipe','pipe']});
  const head:Buffer[]=[],tail:Buffer[]=[];let headBytes=0,tailBytes=0,total=0,timedOut=false;
@@ -225,9 +228,9 @@ async function remoteExec(context:NativeToolContext,host:string,input:{command:s
  child.stdout.on('data',keep);child.stderr.on('data',keep);child.stdin.on('error',()=>{});
  const stop=()=>{if(child.pid===undefined)return;try{process.kill(-child.pid,'SIGTERM');}catch{}setTimeout(()=>{try{process.kill(-child.pid!,'SIGKILL');}catch{}},3000).unref();};
  const timer=setTimeout(()=>{timedOut=true;stop();},timeoutMs);
- signal?.addEventListener('abort',stop,{once:true});
- const [exitCode,exitSignal]=await new Promise<[number|null,NodeJS.Signals|null]>((done,fail)=>{child.once('error',fail);child.once('close',(code,sig)=>done([code,sig]));}).finally(()=>{clearTimeout(timer);signal?.removeEventListener('abort',stop);child.stdin.destroy();});
- signal?.throwIfAborted();
+ signal?.addEventListener('abort',stop,{once:true});plan.signal?.addEventListener('abort',stop,{once:true});
+ const [exitCode,exitSignal]=await new Promise<[number|null,NodeJS.Signals|null]>((done,fail)=>{child.once('error',fail);child.once('close',(code,sig)=>done([code,sig]));}).finally(()=>{clearTimeout(timer);signal?.removeEventListener('abort',stop);child.stdin.destroy();plan.signal?.removeEventListener('abort',stop);});
+ signal?.throwIfAborted();plan.signal?.throwIfAborted();
  const raw=bounded([...head,...tail],total),out=git?{...raw,text:git.mask(raw.text)}:raw;
  const changed=await dev.settle(host,exitCode,out.text);
  if(changed)throw new AppError('ssh_host_key_mismatch',changed,409);
@@ -239,6 +242,7 @@ async function remoteExec(context:NativeToolContext,host:string,input:{command:s
 /** exec with a Git 소스 relay session around it when the run has one (opened before the command, revoked as soon as it ended). */
 async function execCommand(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined):Promise<ToolOutput>{
  const host=input.host??context.devHosts?.defaultHost,remote=host&&host!=='local'?host:undefined;
+ const refused=await context.devHosts?.refuse?.(input.command);if(refused)throw new AppError('ssh_connection_off',refused,403);
  // Only commands that mention git get a session (git, pip install git+…, go get through git): others run exactly as before.
  const git=context.git&&gitCommand.test(input.command)?await context.git.open(remote).catch(()=>null):null;
  try{return await execCommandWith(context,input,signal,git);}finally{git?.close();}
@@ -347,6 +351,7 @@ export function workspaceTools(context:NativeToolContext):AgentTool[]{
   };
   return [nativeTool('exec','Run a command in the conversation’s remote persistent bash PTY.',ExecInput,async(input,signal)=>{
    if(input.host&&input.host!==box.alias)throw new AppError('forbidden','샌드박스 대화에서는 실행 위치를 바꿀 수 없습니다.',403);
+   const refused=await context.devHosts?.refuse?.(input.command);if(refused)throw new AppError('ssh_connection_off',refused,403);
    await context.audit('native_agent.exec',{host:box.alias,command:input.command.slice(0,500)});
    const git=context.git&&gitCommand.test(input.command)?await context.git.open(box.alias).catch(()=>null):null;
    let r:Awaited<ReturnType<typeof box.exec>>;try{r=await box.exec((git?exportPrefix(git.env):'')+input.command,input.cwd,input.timeoutMs??120000,signal);}finally{git?.close();}

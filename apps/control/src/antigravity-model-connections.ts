@@ -56,10 +56,12 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
  }
  private async item(connection:AntigravityConnection){
   const installed=await this.antigravity.installed();
-  const health=this.health.get(connection.id);
+  const health=this.health.get(connection.id),activity=this.activityOf(connection.id);
+  // As for the other providers, a live model list and an answer from the account count as checked; a reply or a failure is in `activity`.
+  const discovered=connection.modelSource==='cli'&&connection.usage?.available===true;
   return {id:connection.id,providerId:spec.providerId,label:connection.label,methodId:spec.methodId,status:installed?'configured' as const:'disconnected' as const,
-   verification:'unverified' as const,createdAt:connection.createdAt,plan:{name:'Antigravity 구독 (CLI)',known:true},
-   ...health?{health}:{},
+   verification:discovered?'discovered' as const:'unverified' as const,createdAt:connection.createdAt,plan:{name:'Antigravity 구독 (CLI)',known:true},
+   ...health?{health}:{},...activity?{activity}:{},
    models:catalog(connection),
    ...connection.usage?{antigravityUsage:connection.usage}:{},
    ...installed?{}:{issues:[{code:'provider_not_configured',message:'Antigravity CLI(agy)를 이 컴퓨터에서 찾지 못했습니다. 설치: '+spec.installCommand}]},

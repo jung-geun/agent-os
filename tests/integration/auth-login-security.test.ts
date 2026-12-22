@@ -278,7 +278,7 @@ test('failed passwords, tokens and codes are limited per IP and per account; loc
   assert.ok(events.some(item=>item.type==='auth.login.failed'));assert.ok(events.some(item=>item.type==='auth.login.succeeded'));
   assert.equal(JSON.stringify(events).includes(password),false,'no secret in the audit trail');
  }finally{await h.f.close();}
-});
+},30_000); // More than 40 password hashes: about 3 s alone, over the default 5 s on a loaded machine.
 
 test('local recovery: loopback + recovery-secret only, status does not consume the proof, reset/token end every session; CLI asks for RESET',async()=>{
  const h=await harness();try{

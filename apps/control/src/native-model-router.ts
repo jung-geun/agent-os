@@ -37,7 +37,7 @@ export interface RouterConnection {
   */
  unavailableModels?:readonly {id:string;until:string;code?:string|undefined;reason?:string|undefined;since?:string|undefined}[]|undefined;
 }
-export interface Choice {connectionId:string;model:string}
+export interface Choice {connectionId:string;model:string;pinned?:true;pinnedBilling?:'subscription'|'api';pinnedProvider?:string}
 /** The entries of `unavailableModels` still in force: what the connection's account refused and has not served since. */
 export function refusedModels(connection:Pick<RouterConnection,'unavailableModels'>,now=Date.now()){
  return (connection.unavailableModels??[]).filter(item=>Date.parse(item.until)>now);

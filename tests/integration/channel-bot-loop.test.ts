@@ -90,7 +90,10 @@ describe('bot loop guards',()=>{
     await until(()=>telegram.sent(5123456789).some(call=>call.body.text===loopNotice),'notice');
     await pause();
     expect(agent.submits).toHaveLength(8);
-    expect(telegram.sent(5123456789).filter(call=>call.body.text===loopNotice)).toHaveLength(1);
+    const notices=telegram.sent(5123456789).filter(call=>call.body.text===loopNotice);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.body.disable_notification).toBe(true);
+    expect(notices[0]!.body.reply_parameters).toBeUndefined();
    }finally{await service.close();await telegram.close();await rm(directory,{recursive:true,force:true});}
   });
  });

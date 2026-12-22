@@ -106,13 +106,16 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
  const overflow=(page:Page)=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
  // The key field (its label 'API 키' is also the name of the tab panel around it).
  const keyField=(page:Page)=>page.locator('.provider-kind-panel:visible input[type=password]');
+ /** A provider chip of the wizard's step ②. */
+ const chip=(page:Page,name:string)=>page.getByRole('group',{name:'자주 쓰는 프로바이더'}).getByRole('button',{name});
+ const addTile=(page:Page,name:string)=>page.getByRole('group',{name:'추가할 프로바이더'}).getByRole('button',{name:name+' 추가',exact:true});
  const tab=(page:Page,name:RegExp)=>page.getByRole('tablist',{name:'계정 종류'}).getByRole('tab',{name});
 
  it('runs Gemini billing manually and distinguishes applied from remaining credits',async()=>{
   const {page,log}=await open(1000);
   const settings='/api/provider-billing/gemini/settings',report='/api/provider-billing/gemini/report';
   try{
-   await page.getByRole('tab',{name:/Gemini.*등록된 계정/}).click();
+   await addTile(page,'Gemini').click();
    expect(log.some(entry=>entry.path===settings)).toBe(false);
    await page.getByText('Gemini BigQuery 비용 보고',{exact:true}).click();
    await page.getByLabel('BigQuery 보고 뷰').fill('example-project.billing.gemini_report');
@@ -134,7 +137,7 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
  it('queries OpenAI reports only on request, using a reference and showing report scope',async()=>{
   const {page,log}=await open(1000);
   try{
-   await page.getByRole('tab',{name:/OpenAI.*등록된 계정/}).click();
+   await addTile(page,'ChatGPT · OpenAI').click();
    expect(log.filter(x=>x.path.includes('/provider-billing/'))).toHaveLength(0);
    await page.getByText('OpenAI 조직·프로젝트 사용량 보고',{exact:true}).click();
    await page.getByLabel('관리자 키 참조').fill('not-a-reference');
@@ -156,12 +159,13 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
   const {page,log}=await open(1000);
   // Bedrock needs cloud credentials, so it is left to the advanced form instead of the picker.
   expect(await page.getByRole('combobox',{name:'프로바이더 선택'}).innerText()).not.toContain('Amazon Bedrock');
-  await page.getByRole('button',{name:'Gemini (Google)'}).click();
-  expect(await tab(page,/^구독 로그인/).isDisabled()).toBe(true);
-  expect(await tab(page,/^구독 로그인/).innerText()).toContain('약관 위험');
-  expect(await tab(page,/^웹 쿠키/).isDisabled()).toBe(true);
+  await chip(page,'Gemini (Google)').click();
+  // A kind Gemini cannot be connected with is not offered at all; the reason is one click away. Its plan goes through the Antigravity CLI.
+  expect(await tab(page,/^구독 로그인|^웹 쿠키/).count()).toBe(0);
+  expect(await tab(page,/^CLI 실행/).innerText()).toContain('Antigravity CLI 구독');
   expect(await tab(page,/^API 키/).getAttribute('aria-selected')).toBe('true');
   expect(await tab(page,/^CLI 실행/).isEnabled()).toBe(true);
+  await page.getByText(/쓸 수 없는 방식과 이유/).click();
   const off=page.getByRole('list',{name:'쓸 수 없는 계정 종류'});
   expect(await off.innerText()).toContain('Antigravity OAuth 토큰 직접 사용');
   expect(await off.innerText()).toContain('지원 안 함: 약관 위험');
@@ -183,9 +187,9 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
   await page.locator('.provider-save').getByLabel(/^연결 이름/).fill('Gemini 개인 키');
   await page.getByRole('button',{name:'이름 저장'}).click();
   await page.getByText('연결 이름을 저장했습니다: Gemini 개인 키').waitFor();
-  await page.locator('.provider-list',{hasText:'Gemini 개인 키'}).waitFor();
+  await page.locator('.account-table',{hasText:'Gemini 개인 키'}).waitFor();
   expect(log.some(entry=>entry.path.endsWith('/rename')&&JSON.stringify(entry.body)==='{"name":"Gemini 개인 키"}')).toBe(true);
-  expect(await page.locator('.provider-list').innerText()).toContain('Gemini 개인 키');
+  expect(await page.locator('.account-table').innerText()).toContain('Gemini 개인 키');
   // A second account of the same provider starts again on the same kind.
   await page.getByRole('button',{name:'같은 프로바이더에 계정 하나 더 추가'}).click();
   expect(await tab(page,/^API 키/).getAttribute('aria-selected')).toBe('true');
@@ -194,35 +198,36 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
 
  it('shows the CLI slot for Meta Muse and Gemini, and connects Ollama through its local endpoint',async()=>{
   const {page,log}=await open(1000);
-  await page.getByRole('button',{name:'Meta Muse'}).click();
+  await chip(page,'Meta Muse').click();
+  await page.getByText(/쓸 수 없는 방식과 이유/).click();
   expect(await page.getByRole('list',{name:'쓸 수 없는 계정 종류'}).innerText()).toContain('Muse Code 키 직접 사용');
   await tab(page,/^CLI 실행/).click();
   const slot=page.getByRole('group',{name:'Muse Code CLI로 연결'});
   expect(await slot.getAttribute('data-cli-engine')).toBe('muse-code');
   await page.getByText('이 방식의 과금·기능 비교').click();
   expect(await page.getByRole('table',{name:/CLI 실행/}).innerText()).toContain('버퍼링');
-  await page.getByRole('button',{name:'Gemini (Google)'}).click();
+  await chip(page,'Gemini (Google)').click();
   await tab(page,/^CLI 실행/).click();
   expect(await page.getByRole('group',{name:'Antigravity CLI로 연결'}).getAttribute('data-cli-engine')).toBe('antigravity');
-  await page.getByRole('button',{name:'Ollama'}).click();
+  await chip(page,'Ollama').click();
   expect(await tab(page,/^로컬/).getAttribute('aria-selected')).toBe('true');
   expect(await page.getByLabel(/서버 주소/).inputValue()).toBe('http://127.0.0.1:11434');
   await page.getByRole('button',{name:'로컬 서버 연결'}).click();
   await page.getByRole('group',{name:'연결 시험'}).waitFor();
   expect(log.find(entry=>entry.path==='/api/model-connections')?.body).toEqual({providerId:'ollama',methodId:'no-auth',name:'Ollama (로컬)',config:{providerConfig:{baseUrl:'http://127.0.0.1:11434',models:[]},allowPrivateNetwork:true}});
   // The new connection is listed as a local one.
-  await page.locator('.provider-list .provider-badge',{hasText:'로컬'}).waitFor();
+  await page.locator('.account-table .provider-badge',{hasText:'로컬'}).waitFor();
  },60000);
 
  it('offers Claude as a subscription login with the API key next to it, and stays inside a 420px window',async()=>{
   const {page}=await open(420);
-  await page.getByRole('button',{name:'Claude (Anthropic)'}).click();
+  await chip(page,'Claude (Anthropic)').click();
   expect(await tab(page,/^구독 로그인/).getAttribute('aria-selected')).toBe('true');
   await page.getByRole('button',{name:'Claude 계정으로 로그인 (권장)'}).waitFor();
   await page.getByText('이 방식의 과금·기능 비교').click();
   expect(await page.getByRole('table',{name:/구독 로그인/}).innerText()).toContain('5시간·7일 한도');
   expect(await overflow(page)).toBeLessThanOrEqual(0);
-  await page.getByRole('button',{name:'Gemini (Google)'}).click();
+  await chip(page,'Gemini (Google)').click();
   expect(await overflow(page)).toBeLessThanOrEqual(0);
   await page.screenshot({path:'/tmp/agentos-provider-add-420.png',fullPage:true});
  },60000);
@@ -231,7 +236,7 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
   const {page,log}=await open(420);
   const tested:unknown[]=[];
   await page.route(url=>url.pathname==='/api/secrets/resolve-test',route=>{tested.push(JSON.parse(route.request().postData()!));return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,kind:'keychain'})});});
-  await page.getByRole('button',{name:'Gemini (Google)'}).click();
+  await chip(page,'Gemini (Google)').click();
   const panel=page.locator('.provider-kind-panel:visible');
   await panel.getByRole('radio',{name:/^참조/}).check();
   await panel.getByRole('combobox',{name:'API 키 참조 종류'}).selectOption('keychain');
@@ -255,7 +260,7 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
   const picker=page.getByRole('combobox',{name:'프로바이더 선택'});
   expect(await picker.innerText()).not.toContain('Gemini');
   expect(await page.locator('.connect-note').innerText()).toContain('Gemini (Google)');
-  await page.getByRole('button',{name:'ChatGPT · OpenAI'}).click();
+  await chip(page,'ChatGPT · OpenAI').click();
   const steps=page.getByRole('region',{name:'구독 로그인 순서'});
   expect(await steps.innerText()).toContain('기기 코드로 로그인');
   // API key: the provider's own steps, the key shape, billing and its links.
@@ -291,6 +296,6 @@ describe.skipIf(chrome===null)('프로바이더 추가 in a real browser',()=>{
   expect(log.find(entry=>entry.path==='/api/native-agent/config')?.body).toMatchObject({enabled:true,model:'gemini-4-hydrogen'});
   await page.screenshot({path:'/tmp/agentos-connect-shots/flow-next-1000.png',fullPage:true});
   // The connection card now carries the state badge.
-  expect(await page.locator('.provider-list .provider-state').first().innerText()).toBeTruthy();
+  expect(await page.locator('.account-table .provider-state').first().innerText()).toBeTruthy();
  },60000);
 });

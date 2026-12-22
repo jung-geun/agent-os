@@ -1,20 +1,23 @@
 import {ui} from './tui-style.ts';
-import type {NativeQuestion,NativeQueueMode} from '@agent-os/contracts/native-agent';
+import type {CliModelTier,CliModelTiers,CliTierModel} from '@agent-os/contracts/cli-models';
+import type {NativeEffortSetting,NativeEffortView,NativeQuestion,NativeQueueMode,NativeTier} from '@agent-os/contracts/native-agent';
+import {modelLabel} from '@agent-os/contracts/native-run-status';
 import {permissionModeInfo,PermissionMode} from '@agent-os/contracts/permission-mode';
 import {permissionCardChoices,permissionChoice} from '@agent-os/contracts/tool-permissions';
-import {activeRun,openAsks,pendingQuestion,type ChatAsk} from './chat-model.ts';
+import {activeRun,openAsks,pendingQuestion,type ChatAsk,type ChatRun} from './chat-model.ts';
 import {ChatSession,defaultSession} from './chat-session.ts';
 import {ControlError} from './client.ts';
-import {collectStatus} from './status.ts';
-import {clip,painter,textWidth,type Tone} from './text.ts';
-import type {AppContext,Rendered,Screen} from './tui-app.ts';
+import {runDoctor,type DoctorReport} from './doctor.ts';
+import {clip,painter,textWidth,wrap,type Tone} from './text.ts';
+import {wheelRows,type AppContext,type Rendered,type Screen} from './tui-app.ts';
 import {questionAnswer} from './tui-chat.ts';
 import {editKey,emptyEditor,layoutEditor,type Editor,type Key} from './tui-input.ts';
-import {applyPath,applySlash,atToken,localCommand,pathMatches,slashCatalog,slashMatches,type ReadDir,type SlashCommand} from './tui-slash.ts';
+import {applyPath,applySlash,atToken,localCommand,movedCommands,pathMatches,slashCatalog,slashMatches,type ReadDir,type SlashCommand} from './tui-slash.ts';
 import {renderTranscript,todoRows,type Aside} from './tui-transcript.ts';
 import {ComposerFeed,infoLine,statusBar,type ComposerFacts} from './tui-composer.ts';
-import {renderStatus} from './views.ts';
+import {renderDoctor} from './views.ts';
 import {updateCommand} from './tui-update.ts';
+import {sessionState} from './session.ts';
 
 /*
  * The agent TUI (`agentos`, `agentos tui`; docs/tui.md): one conversation in the whole terminal, laid out as Claude Code and omp do —
@@ -23,7 +26,9 @@ import {updateCommand} from './tui-update.ts';
  * keyboard), the status bar (providers · quota · context · the run's time and tokens), the multi-line input between two thin rules
  * (`❯`, `/` command and `@` file completion opening under it, ↑↓ history), the information line (session age · model and effort ·
  * git branch · work folder · mode · connection; both lines: tui-composer.ts) and one line of hints or notices.
- * Esc stops the work in progress (twice on an idle input clears it), Ctrl+P cycles the permission mode, Ctrl+C twice quits.
+ * Esc stops the work in progress (twice on an idle input clears it), F5 continues stopped work, Shift+Tab turns the reasoning effort,
+ * Ctrl+P the model tier, Ctrl+Y the permission mode, ← ← on an empty input opens the tasks (tui-tasks.ts), the wheel scrolls, Ctrl+C
+ * twice quits. Scrolled up, the view stays where it is while new output arrives below it.
  * Data: the conversation's snapshot and SSE stream through the owner CLI routes (chat-session.ts), so the web console shows the same
  * conversation live; answers go through /api/cli/questions/answer (the same question queue as the web cards).
  */
@@ -31,20 +36,52 @@ import {updateCommand} from './tui-update.ts';
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const spinner=[ui('·'),ui('✢'),ui('✳'),ui('✶'),ui('✻'),ui('✽'),ui('✻'),ui('✶'),ui('✳'),ui('✢')];
-/** Ctrl+P order, as Claude Code's (default → accept edits → plan); 전체 권한 only on purpose, with /mode full. */
+/** Ctrl+Y order, as Claude Code's (default → accept edits → plan); 전체 권한 only on purpose, with /mode full. */
 export const modeCycle:readonly PermissionMode[]=['auto','manual','acceptEdits','plan'];
 const modeArg=(mode:PermissionMode)=>mode==='acceptEdits'?'edits':mode;
-/** The mode after `current` in the Ctrl+P cycle (from full, or an unknown mode, back to auto). */
+/** The mode after `current` in the Ctrl+Y cycle (from full, or an unknown mode, back to auto). */
 export function nextMode(current:string|null|undefined):PermissionMode{
  const index=modeCycle.indexOf((current??'auto') as PermissionMode);
  return index<0?'auto':modeCycle[(index+1)%modeCycle.length]!;
 }
+/** Shift+Tab: the setting after the one in force, among `auto` and the levels the conversation's model supports. */
+export function nextEffort(view:Pick<NativeEffortView,'setting'|'effective'|'supported'>):NativeEffortSetting{
+ const order:NativeEffortSetting[]=['auto',...view.supported],at=order.indexOf(view.setting);
+ // A level the model lacks (set for another model) goes on from the one it became.
+ return order[((at<0?order.indexOf(view.effective):at)+1)%order.length]!;
+}
+export const tierOrder:readonly NativeTier[]=['light','standard','heavy','frontier'];
+export interface ModelBinding {connectionId:string|null;model:string|null}
+/** The tier a model stands in: as a tier's main model before a fallback, on the same connection before another one. */
+export function tierOf(tiers:readonly CliModelTier[],now:ModelBinding):NativeTier|null{
+ if(!now.model)return null;
+ const exact=(item:CliTierModel|null)=>item?.model===now.model&&item?.connectionId===now.connectionId,same=(item:CliTierModel|null)=>item?.model===now.model;
+ const ordered=tierOrder.flatMap(name=>tiers.find(item=>item.tier===name)??[]);
+ return (ordered.find(item=>exact(item.main))??ordered.find(item=>same(item.main))??ordered.find(item=>item.fallbacks.some(exact))??ordered.find(item=>item.fallbacks.some(same)))?.tier??null;
+}
+/** Ctrl+P: the next tier after `from` (null: from the start) whose main model can serve now; null when there is no other. */
+export function nextTier(tiers:readonly CliModelTier[],from:NativeTier|null):{tier:NativeTier;main:CliTierModel}|null{
+ const start=from?tierOrder.indexOf(from):-1;
+ for(let step=1;step<=tierOrder.length;step++){
+  const name=tierOrder[(start+step)%tierOrder.length]!,main=tiers.find(item=>item.tier===name)?.main;
+  if(name!==from&&main&&!main.problem)return {tier:name,main};
+ }
+ return null;
+}
+const stoppedStates=['failed','interrupted','cancelled'];
+/** Two presses of ← within this time open the tasks. */
+const doubleLeftMs=500;
 export const agentKeys=[
  ui('Enter 보내기 · Shift+Enter/Ctrl+J/Alt+Enter 또는 줄 끝 \\ 줄바꿈 · ↑↓ 이전 입력 (여러 줄이면 줄 이동)'),
  ui('/ 명령 자동완성 (Tab/Enter 고르기) · @ 작업 폴더 파일 경로 완성'),
  ui('Esc 진행 중인 작업 멈추기 · 입력 중 Esc 두 번 입력 지우기 · Esc 목록 닫기'),
- ui('Ctrl+P 권한 모드 바꾸기 (자동 → 수동 → 편집 수락 → 계획)'),
- ui('Ctrl+O 도구 호출 펼치기/접기 · Ctrl+T 생각 보기 · Ctrl+R 대화 목록 · PgUp/PgDn 스크롤 · Ctrl+L 다시 그리기'),
+ ui('F5 멈춘·실패한 작업 이어서 진행'),
+ ui('← ← (빈 입력에서 빠르게 두 번) 작업·에이전트 목록'),
+ ui('Shift+Tab 추론 강도 바꾸기 (자동과 이 모델이 지원하는 강도 · 모든 대화 공통)'),
+ ui('Ctrl+P 모델 등급 바꾸기 (light → standard → heavy → frontier · 이 대화만, 다음 턴부터)'),
+ ui('Ctrl+Y 권한 모드 바꾸기 (자동 → 수동 → 편집 수락 → 계획)'),
+ ui('마우스 휠 스크롤 · 글자 선택은 Option(macOS)/Shift를 누르고 끌기 · /mouse 휠 끄기/켜기'),
+ ui('Ctrl+O 도구 호출 펼치기/접기 · Ctrl+T 생각 보기 · Ctrl+R 대화 목록 · PgUp/PgDn 스크롤 · End(빈 입력) 맨 아래 · Ctrl+L 다시 그리기'),
  ui('질문·확인 카드: ↑↓ 고르기 · 숫자 바로 고르기 · Space 여러 개 표시 · Enter 답하기 · y 허용 · n 거절 · 직접 입력해도 됨'),
  ui('Ctrl+C 입력 지우기, 두 번 끝내기 · Ctrl+D (빈 입력) 끝내기'),
  ui('작업 중 보내기: Enter 기본 방식 · Alt+Enter 다른 방식 (지금 끼어들기 ↔ 끝난 뒤) · 줄 앞 >> 끝난 뒤'),
@@ -65,6 +102,8 @@ export interface AgentOptions {
  /** Handle idle Esc locally when chat is the default screen. */
  focus?:boolean|undefined;
  readDir?:ReadDir|undefined;
+ /** The check `/doctor` runs (tests give their own). */
+ doctor?:(()=>Promise<DoctorReport>)|undefined;
  now?:(()=>number)|undefined;
 }
 
@@ -76,13 +115,21 @@ export class AgentScreen implements Screen {
  readonly asides:Aside[]=[];
  history:string[]=[];
  private historyIndex:number|null=null;private draft='';
- private scroll=0;private opening=false;private problem:string|null=null;private sending=false;
+ private opening=false;private problem:string|null=null;private sending=false;
  private popupClosedFor:string|null=null;private popupSelected=0;
  private cardKey='';private cardSelected=0;private marked=new Set<string>();
  private lastEscape=0;private lastInterrupt=0;
  private defaultModel:string|null=null;private setupOffered=false;
+ /** The first transcript row shown while scrolled up; null: at the end, following new output. */
+ private top:number|null=null;private rowCount=0;private bodyRows=0;private layoutKey='';
+ private lastLeft=Number.NEGATIVE_INFINITY;private resuming=false;
+ /** The conversation Esc goes back to from a sub-agent's session. */
+ private returnTo:string|null=null;
+ /** What Shift+Tab and Ctrl+P chose, until Control's own answer is newer than the choice; the tier Ctrl+P chose last. */
+ private ahead:{at:number;runId:string|null;effort?:string;model?:string}|null=null;private lastTier:{tier:NativeTier;model:string}|null=null;
+ private turning:Promise<void>=Promise.resolve();
  private timer:NodeJS.Timeout|undefined;
- private lastHeight=24;private wasWorking=false;
+ private lastHeight=24;private lastWidth=80;private wasWorking=false;
  /** Control's facts for the two lines around the input: read while nothing is typed, and when a turn ends. */
  readonly feed:ComposerFeed;
  constructor(private readonly ctx:AppContext,private readonly options:AgentOptions){
@@ -104,6 +151,11 @@ export class AgentScreen implements Screen {
   this.feed.start();
  }
  capturesText(){return true;}
+ title(){const model=this.session?.model;return model?(model.parentSessionId?ui('⎇ 하위 에이전트: '):'')+(model.title||'새 대화'):'새 대화';}
+ /** The conversation the TUI is in: the one shown, or the one a shown sub-agent's session was opened from. */
+ get mainSession(){return this.child?this.returnTo??this.session?.model.parentSessionId??null:this.session?.sessionId??null;}
+ /** The open session is a sub-agent's own (read-only; opened from the tasks). */
+ private get child(){return Boolean(this.session?.model.parentSessionId);}
  async close(){if(this.timer)clearInterval(this.timer);this.timer=undefined;this.feed.stop();await this.session?.close();}
  /** A change of the conversation: when its run has just ended, the lines around the input are read again (quota, context, git). */
  private sessionChanged(){
@@ -133,15 +185,17 @@ export class AgentScreen implements Screen {
  }
  async switchTo(id:string){
   const client=await this.ctx.client();
+  if(this.session&&!this.child)this.returnTo=this.session.sessionId;
   await this.session?.close();
   const session=new ChatSession(client,id,()=>this.sessionChanged());
-  this.session=session;this.scroll=0;this.problem=null;this.asides.length=0;this.wasWorking=false;
+  this.session=session;this.top=null;this.ahead=null;this.lastTier=null;this.problem=null;this.asides.length=0;this.wasWorking=false;
   this.feed.setSession(id);
   await session.load();
   session.start();
   // ↑ brings back what was asked in this conversation before, oldest first, then what this terminal sends.
   this.history=session.model.runs.filter(run=>run.parentRunId===null&&run.prompt&&!run.prompt.startsWith('질문: ')).map(run=>run.prompt).slice(-100);
   this.historyIndex=null;
+  if(session.model.parentSessionId){this.ctx.notify(ui('하위 에이전트의 기록입니다 (읽기 전용) · Esc 원래 대화로 · /stop 이 에이전트 멈추기'));return;}
   this.ctx.notify('대화 '+id.slice(0,8)+ui(' · 웹 콘솔에서도 같은 대화가 보입니다 · /resume 다른 대화'));
  }
  private async pick(resume=false){
@@ -149,9 +203,9 @@ export class AgentScreen implements Screen {
    const client=await this.ctx.client(),model=this.session?.model;
    const items=(await client.sessions()).items.filter(item=>item.parentSessionId===null).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
    const last=model?[...model.runs].reverse().find(run=>run.parentRunId===null):undefined;
-   const stopped=resume&&last&&['failed','interrupted','cancelled'].includes(last.state);
+   const stopped=resume&&last&&stoppedStates.includes(last.state);
    const head=[...stopped?[{label:ui('▶ 이 대화의 멈춘 작업 이어서 진행'),detail:'/resume'}]:[],{label:'+ 새 대화'}];
-   const choice=await this.ctx.modal.choose({title:resume?'이어 갈 대화':'대화 목록',items:[...head,...items.map(item=>({label:(item.id===this.session?.sessionId?ui('● '):'')+(item.title||'(제목 없음)')+(item.channel==='discord'?' [Discord]':''),detail:item.updatedAt.slice(5,16).replace('T',' ')+ui(' · ')+(item.lastState??'-')+ui(' · ')+item.preview.replace(/\s+/g,' ').slice(0,60)}))],selected:Math.max(0,items.findIndex(item=>item.id===this.session?.sessionId)+head.length)});
+   const choice=await this.ctx.modal.choose({title:resume?'이어 갈 대화':'대화 목록',items:[...head,...items.map(item=>({label:(item.id===this.session?.sessionId?ui('● '):'')+(item.title||'(제목 없음)')+(item.channel==='discord'?' [Discord]':''),detail:item.updatedAt.slice(5,16).replace('T',' ')+ui(' · ')+sessionState(item)+ui(' · ')+item.preview.replace(/\s+/g,' ').slice(0,60)}))],selected:Math.max(0,items.findIndex(item=>item.id===this.session?.sessionId)+head.length)});
    if(choice===null)return;
    if(stopped&&choice===0){await client.resume(this.session!.sessionId);this.ctx.notify('멈춘 작업을 이어서 진행하도록 요청했습니다.');return;}
    const index=choice-head.length;
@@ -233,10 +287,13 @@ export class AgentScreen implements Screen {
   const session=this.session,trimmed=text.trim();
   if(!trimmed||this.sending)return;
   if(this.history.at(-1)!==trimmed)this.history.push(trimmed);
-  this.historyIndex=null;this.setEditor(emptyEditor());this.scroll=0;
+  this.historyIndex=null;this.setEditor(emptyEditor());this.top=null;
+  const moved=movedCommands[/^\/(\w+)$/.exec(trimmed)?.[1]??''];
+  if(moved){this.ctx.notify(moved,'warn');return;}
   const local=localCommand(trimmed);
   if(local&&await this.runLocal(local.name,local.args))return;
   if(!session){this.ctx.notify('대화가 아직 열리지 않았습니다.','warn');return;}
+  if(this.child&&!trimmed.startsWith('/')){this.setEditor({text,cursor:text.length});this.ctx.notify(ui('하위 에이전트의 세션은 읽기 전용입니다. Esc로 원래 대화에 돌아가 지시하세요.'),'warn');return;}
   this.sending=true;this.ctx.notify(ui('보내는 중…'),'accent');
   try{
    const mode:NativeQueueMode|undefined=other?((await session.defaultQueueMode())==='steer'?'followUp':'steer'):undefined;
@@ -263,12 +320,16 @@ export class AgentScreen implements Screen {
     await this.pick(true);return true;
    case 'sessions':await this.pick();return true;
    case 'stop':await this.interrupt();return true;
-   case 'status':{
-    try{const status=await collectStatus(this.ctx.home,this.ctx.root,await this.ctx.client());this.aside('',undefined,renderStatus(status,{width:100,paint:painter(false)}));}
-    catch(error){this.aside('상태를 읽지 못했습니다: '+errorText(error),'error');}
+   case 'setup':case 'settings':case 'status':case 'models':case 'tasks':this.ctx.go(name);return true;
+   case 'doctor':await this.doctor();return true;
+   case 'logs':this.aside('로그는 TUI 밖의 전용 뷰어로 봅니다. 다른 터미널에서 `agentos logs`를 실행하세요 (이어 보기만: `agentos logs --follow`).');return true;
+   case 'mouse':{
+    const mouse=this.ctx.mouse;
+    if(!mouse){this.ctx.notify('이 화면에는 마우스 보고가 없습니다.','warn');return true;}
+    mouse.set(args==='on'?true:args==='off'?false:!mouse.on);
+    this.ctx.notify(mouse.on?ui('마우스 휠로 스크롤합니다 · 글자 선택은 Option(macOS)/Shift를 누르고 끌기'):ui('마우스 보고를 껐습니다 · 글자를 그냥 끌어 선택하세요 · 스크롤은 PgUp/PgDn · /mouse 다시 켜기'));
     return true;
    }
-   case 'setup':case 'doctor':case 'settings':case 'logs':case 'home':this.ctx.go(name);return true;
    case 'update':
     try{await updateCommand(args,{home:this.ctx.home,modal:this.ctx.modal,aside:(text,tone)=>this.aside(text,tone)});}
     catch(error){this.aside('업데이트 정보를 읽지 못했습니다: '+errorText(error),'error');}
@@ -287,6 +348,34 @@ export class AgentScreen implements Screen {
    default:return false;
   }
  }
+ /** `/doctor`: the check of `agentos doctor`, beside the conversation. */
+ private async doctor(){
+  this.ctx.notify(ui('점검 중…'),'accent');
+  try{
+   const report=await (this.options.doctor?.()??runDoctor({home:this.ctx.home,root:this.ctx.root,client:await this.ctx.client()}));
+   this.aside('',undefined,[...renderDoctor(report,{width:Math.max(30,this.lastWidth-4),paint:painter(false)}),'','고치기: 터미널에서 agentos doctor','안전한 것만 한 번에: agentos doctor --fix'].map(ui));
+   this.ctx.notify('');
+  }catch(error){this.ctx.notify('점검하지 못했습니다: '+errorText(error),'error');}
+ }
+ /** The newest main run when it stopped before it was done (failed, cancelled, interrupted) and nothing works now: what F5 continues. */
+ private stoppedRun():ChatRun|null{
+  const model=this.session?.model;
+  if(!model||activeRun(model))return null;
+  const last=[...model.runs].reverse().find(run=>run.parentRunId===null);
+  return last&&stoppedStates.includes(last.state)?last:null;
+ }
+ /** F5: continues the stopped work of this conversation. */
+ async resumeStopped(){
+  const session=this.session;
+  if(!session||this.resuming)return;
+  if(this.child){this.ctx.notify(ui('하위 에이전트의 세션은 읽기 전용입니다. Esc로 원래 대화에 돌아가 이어서 진행하세요.'),'warn');return;}
+  if(activeRun(session.model)){this.ctx.notify('작업이 이미 진행 중입니다. 이어서 진행할 멈춘 작업이 없습니다.','warn');return;}
+  if(!this.stoppedRun()){this.ctx.notify('이어서 진행할 작업이 없습니다 (마지막 작업이 멈추거나 실패하지 않았습니다).','warn');return;}
+  this.resuming=true;this.top=null;
+  try{await (await this.ctx.client()).resume(session.sessionId);this.ctx.notify(ui('▶ 멈춘 작업을 이어서 진행합니다.'),'ok');}
+  catch(error){this.ctx.notify('이어서 진행하지 못했습니다: '+errorText(error),'error');}
+  finally{this.resuming=false;}
+ }
  /** Esc / /stop: stops the run in progress. */
  private async interrupt():Promise<boolean>{
   const run=this.session?activeRun(this.session.model):null;
@@ -295,10 +384,75 @@ export class AgentScreen implements Screen {
   catch(error){this.ctx.notify('멈추지 못했습니다: '+errorText(error),'error');}
   return true;
  }
- /** Ctrl+P: the next permission mode for this conversation (/mode as a side command, like the web chip). */
+ /** Changes made with a key are applied one after another, so quick presses each move one step on. */
+ private inTurn(work:()=>Promise<void>):Promise<void>{return this.turning=this.turning.then(work).catch(error=>{this.ctx.notify('바꾸지 못했습니다: '+errorText(error),'error');});}
+ /** Shift+Tab: the next reasoning effort the conversation's model supports. The setting is Control's one for every conversation (`/effort`). */
+ cycleEffort(){return this.inTurn(async()=>{
+  const session=this.session;
+  if(!session)return;
+  const client=await this.ctx.client(),view=(await client.side('/model',session.sessionId)).effort;
+  if(!view){this.ctx.notify('이 Control은 모델이 지원하는 추론 강도를 알려 주지 않습니다 (이전 버전). /effort <강도> 로 바꾸세요.','warn');return;}
+  if(!view.reasoning){this.ctx.notify('이 대화의 모델은 추론 강도를 지원하지 않습니다.','warn');return;}
+  const next=nextEffort(view);
+  await client.side('/effort '+next,session.sessionId);
+  // `auto` is a level of the model's own: read what it became.
+  const effective=next==='auto'?(await client.side('/model',session.sessionId).catch(()=>null))?.effort?.effective??null:next;
+  this.choose(session,{...effective?{effort:effective}:{}});
+  this.ctx.notify('추론 강도: '+(next==='auto'?'자동'+(effective?' (이 모델은 '+effective+')':''):next)+ui(' — 모든 대화 공통, 다음 작업부터 적용'));
+ });}
+ /** What was just chosen, for the information line until Control's answer has it. */
+ private choose(session:ChatSession,what:{effort?:string;model?:string}){
+  if(this.session!==session)return;
+  this.ahead={at:Date.now(),runId:activeRun(session.model)?.id??null,...this.ahead?.model?{model:this.ahead.model}:{},...what};
+  void this.feed.refresh(true);
+ }
+ /** The choice still ahead of what Control and the run say, or null. */
+ private pendingChoice(run:ChatRun|null){
+  const ahead=this.ahead;
+  if(!ahead)return null;
+  const newer=this.feed.status!==null&&Date.parse(this.feed.status.generatedAt)>ahead.at;
+  // A run at work keeps its own effort and model, so the choice stays beside it until that run is over.
+  if(newer&&!(run&&run.id===ahead.runId))return this.ahead=null;
+  return ahead;
+ }
+ /** The model the conversation's next run uses: its own choice, else the default. */
+ private async binding(session:ChatSession):Promise<ModelBinding>{
+  const client=await this.ctx.client(),{session:row}=await client.detail(session.sessionId);
+  if(row.model)return {connectionId:row.connectionId,model:row.model};
+  const agent=(await client.overview()).agent;
+  return {connectionId:agent.connectionId,model:agent.model};
+ }
+ /** Ctrl+P: this conversation goes to the main model of the next tier that can serve (`/model <connection>/<model>` as a side command). */
+ cycleTier(){return this.inTurn(async()=>{
+  const session=this.session;
+  if(!session)return;
+  if(this.child){this.ctx.notify(ui('하위 에이전트의 모델은 여기서 바꿀 수 없습니다. Esc로 원래 대화에 돌아가세요.'),'warn');return;}
+  const client=await this.ctx.client();
+  let tiers:CliModelTiers['tiers'];
+  try{tiers=(await client.modelTiers()).tiers;}
+  catch(error){
+   if(!(error instanceof ControlError)||error.status!==404)throw error;
+   this.ctx.notify('이 Control은 모델 등급을 모릅니다 (이전 버전). agentos update 로 업데이트하거나 /model <이름> 으로 고르세요.','warn');return;
+  }
+  const before=await this.binding(session);
+  // Two tiers may share a model: then the one chosen here last says where the turn stands.
+  const from=this.lastTier&&this.lastTier.model===before.model?this.lastTier.tier:tierOf(tiers,before),next=nextTier(tiers,from);
+  if(!next){this.ctx.notify('바꿀 수 있는 다른 모델 등급이 없습니다'+(from?' (지금 '+from+')':'')+'. /models 에서 등급별 모델을 확인하세요.','warn');return;}
+  const {main,tier}=next,name=main.name??modelLabel(main.model);
+  // The connection id as the provider part names exactly one account's provider and transport (native-agent.ts `case 'model'`).
+  const answer=await client.side('/model '+main.connectionId+'/'+main.model,session.sessionId);
+  const after=await this.binding(session);
+  if(after.model!==main.model&&after.model===before.model){this.ctx.notify('모델을 바꾸지 못했습니다 ('+tier+ui(' · ')+name+'): '+answer.text.split('\n')[0]!.split('`').join(''),'warn');return;}
+  this.lastTier={tier,model:after.model??main.model};
+  this.ahead=null;
+  this.choose(session,{model:name});
+  this.ctx.notify('모델 등급: '+tier+ui(' · ')+name+' ('+main.providerName+')'+ui(' — 이 대화만, 다음 턴부터 적용'));
+ });}
+ /** Ctrl+Y: the next permission mode for this conversation (/mode as a side command, like the web chip). */
  async cycleMode(){
   const session=this.session;
   if(!session)return;
+  if(this.child){this.ctx.notify(ui('하위 에이전트는 원래 대화의 권한 모드를 따릅니다. Esc로 돌아가 바꾸세요.'),'warn');return;}
   const next=nextMode(session.model.mode);
   try{
    await (await this.ctx.client()).side('/mode '+modeArg(next),session.sessionId);
@@ -322,9 +476,25 @@ export class AgentScreen implements Screen {
   return true;
  }
 
+ /** Moves the view `rows` up (or down when negative); at the end it follows new output again. */
+ private scrollBy(rows:number){
+  const end=Math.max(0,this.rowCount-this.bodyRows),next=(this.top??end)-rows;
+  this.top=next>=end?null:Math.max(0,next);
+ }
+
  async key(key:Key):Promise<boolean>{
+  if(key.name==='wheelup'||key.name==='wheeldown'){
+   const up=key.name==='wheelup',list=this.popup();
+   if(list)this.popupSelected=Math.max(0,Math.min(list.items.length-1,list.selected+(up?-wheelRows:wheelRows)));
+   else this.scrollBy(up?wheelRows:-wheelRows);
+   return true;
+  }
   const focus=Boolean(this.options.focus),now=this.now();
   this.feed.typed();
+  // ← on an empty input has nothing to move: twice quickly opens the tasks. With text it only moves the cursor.
+  const left=key.name==='left'&&!this.editor.text,twice=left&&now-this.lastLeft<=doubleLeftMs;
+  this.lastLeft=left&&!twice?now:Number.NEGATIVE_INFINITY;
+  if(twice){this.ctx.go('tasks');return true;}
   if(key.name==='ctrl'&&key.letter==='c'){
    // Ctrl+C clears what is typed; on an empty input it asks for a second press within 2 s, then quits (Claude Code, omp).
    if(this.editor.text){this.setEditor(emptyEditor());this.lastInterrupt=now;this.ctx.notify(ui('입력을 지웠습니다 · Ctrl+C 한 번 더 누르면 끝냅니다'));return true;}
@@ -336,11 +506,14 @@ export class AgentScreen implements Screen {
   if(key.name==='ctrl'&&key.letter==='t'){this.showThinking=!this.showThinking;return true;}
   if(key.name==='ctrl'&&key.letter==='o'){this.expandTools=!this.expandTools;return true;}
   if(key.name==='ctrl'&&key.letter==='r'){void this.pick();return true;}
-  if(key.name==='pageup'){this.scroll+=Math.max(3,this.lastHeight-10);return true;}
-  if(key.name==='pagedown'){this.scroll=Math.max(0,this.scroll-Math.max(3,this.lastHeight-10));return true;}
-  if((key.name==='up'||key.name==='down')&&key.ctrl){this.scroll=Math.max(0,this.scroll+(key.name==='up'?1:-1));return true;}
-  if(key.name==='ctrl'&&key.letter==='p'){await this.cycleMode();return true;}
-  if(key.name==='backtab')return false;
+  if(key.name==='pageup'){this.scrollBy(Math.max(3,this.lastHeight-10));return true;}
+  if(key.name==='pagedown'){this.scrollBy(-Math.max(3,this.lastHeight-10));return true;}
+  if((key.name==='up'||key.name==='down')&&key.ctrl){this.scrollBy(key.name==='up'?1:-1);return true;}
+  if(key.name==='end'&&!this.editor.text){this.top=null;return true;}
+  if(key.name==='ctrl'&&key.letter==='p'){await this.cycleTier();return true;}
+  if(key.name==='ctrl'&&key.letter==='y'){await this.cycleMode();return true;}
+  if(key.name==='backtab'){await this.cycleEffort();return true;}
+  if(key.name==='f5'){await this.resumeStopped();return true;}
   const popup=this.popup();
   if(popup){
    if(key.name==='up'){this.popupSelected=(popup.selected+popup.items.length-1)%popup.items.length;return true;}
@@ -349,15 +522,19 @@ export class AgentScreen implements Screen {
    if(key.name==='escape'){this.popupClosedFor=this.editor.text;return true;}
    if(key.name==='enter'){if(this.choosePopup(popup)==='run')await this.submit(this.editor.text);return true;}
   }
-  if(key.name==='tab')return false;
+  if(key.name==='tab')return true;
   if(key.name==='escape'){
-   if(await this.interrupt())return true;
+   // An answer being typed on a card is taken back first: Esc must not end the whole run by surprise. The next Esc stops it.
+   if(this.editor.text&&this.card()){this.setEditor(emptyEditor());this.ctx.notify('입력하던 답을 지웠습니다.');return true;}
+   const parent=this.session?.model.parentSessionId;
+   if(parent&&!this.editor.text){await this.switchTo(this.returnTo??parent).catch(error=>this.ctx.notify('대화를 열지 못했습니다: '+errorText(error),'error'));return true;}
+   if(!parent&&await this.interrupt())return true;
    if(this.editor.text){
     if(now-this.lastEscape<1000){this.setEditor(emptyEditor());this.lastEscape=0;this.ctx.notify('입력을 지웠습니다.');}
     else{this.lastEscape=now;this.ctx.notify('Esc 한 번 더 누르면 입력을 지웁니다');}
     return true;
    }
-   if(this.scroll){this.scroll=0;return true;}
+   if(this.top!==null){this.top=null;return true;}
    return focus;
   }
   const card=this.card();
@@ -393,11 +570,11 @@ export class AgentScreen implements Screen {
  }
 
  render(width:number,height:number):Rendered{
-  const paint=this.ctx.paint;this.lastHeight=height;
+  const paint=this.ctx.paint;this.lastHeight=height;this.lastWidth=width;
   const session=this.session,model=session?.model??null,run=model?activeRun(model):null;
-  const header=paint('bold',clip(model?.title||'새 대화',width-25))+paint('muted',model?'  /  '+model.sessionId.slice(0,8):'');
   const newest=model?[...model.runs].reverse().find(item=>item.parentRunId===null)??null:null;
-  const facts:ComposerFacts={server:this.feed.status,run:newest?.status??null,working:Boolean(run),runStartedAt:run?.startedAt??null,context:model?.context??null,mode:model?.mode,defaultModel:this.defaultModel,workspace:this.options.workspace,home:process.env.HOME??null,connected:session?.connected??false,now:this.now()};
+  const choice=this.pendingChoice(run);
+  const facts:ComposerFacts={server:this.feed.status,run:newest?.status??null,working:Boolean(run),runStartedAt:run?.startedAt??null,context:model?.context??null,mode:model?.mode,defaultModel:this.defaultModel,workspace:this.options.workspace,home:process.env.HOME??null,connected:session?.connected??false,now:this.now(),nextEffort:choice?.effort,nextModel:choice?.model};
   const bar=statusBar(facts,width,paint),barRows=bar?[bar]:[];
   const info=infoLine(facts,width,paint);
   const popup=this.popup(),popupRows:string[]=[];
@@ -416,39 +593,44 @@ export class AgentScreen implements Screen {
   const shown=layout.rows.slice(first,first+maxInput);
   const input=shown.map((row,index)=>(index+first===0?paint('accent',ui('❯ ')):'  ')+row);
   const card=this.card();
-  if(!this.editor.text)input[0]=paint('accent',ui('❯ '))+paint('muted',clip(this.sending?ui('보내는 중…'):card?(card.confirm?ui('y 허용 · n 거절 · ↑↓ Enter 고르기 · 이유를 적으면 거절과 함께 전달'):ui('↑↓ Enter 고르기 · 직접 답을 입력해도 됩니다')):run?ui('작업 중에도 보낼 수 있습니다 (Enter 기본 방식 · Alt+Enter 다른 방식)'):ui('메시지를 입력하세요 · / 명령 · @ 파일'),width-3));
+  if(!this.editor.text)input[0]=paint('accent',ui('❯ '))+paint('muted',clip(this.sending?ui('보내는 중…'):card?(card.confirm?ui('y 허용 · n 거절 · ↑↓ Enter 고르기 · 이유를 적으면 거절과 함께 전달'):ui('↑↓ Enter 고르기 · 직접 답을 입력해도 됩니다')):this.child?ui('하위 에이전트의 기록 (읽기 전용) · Esc 원래 대화로'):run?ui('작업 중에도 보낼 수 있습니다 (Enter 기본 방식 · Alt+Enter 다른 방식)'):ui('메시지를 입력하세요 · / 명령 · @ 파일'),width-3));
   const panel:string[]=[];
   if(card)panel.push(...this.renderCard(card,width));
   else if(run){
    const elapsed=run.startedAt?Math.max(0,Math.floor((this.now()-run.startedAt)/1000)):0;
    const frame=spinner[Math.floor(this.now()/160)%spinner.length]!;
    const doing=run.streaming.trim()?'답을 쓰는 중':run.items.at(-1)?.kind==='tool'&&(run.items.at(-1) as {state:string}).state==='running'?'도구 실행 중':run.state==='queued'?'대기 중':'생각 중';
-   panel.push(paint('accent',frame+' '+doing+ui('…'))+paint('muted',' ('+(elapsed>=60?Math.floor(elapsed/60)+'분 ':'')+(elapsed%60)+ui('초 · Esc 멈추기)')));
+   panel.push(paint('accent',frame+' '+doing+ui('…'))+paint('muted',' ('+(elapsed>=60?Math.floor(elapsed/60)+'분 ':'')+(elapsed%60)+ui(this.child?'초 · /stop 멈추기)':'초 · Esc 멈추기)')));
   }
   if(model&&run)panel.push(...todoRows(model,width,paint));
   const rule=paint('muted',ui('─').repeat(width));
   // Keep the input and the two lines around it visible even under a tall card or completion list.
-  const budget=Math.max(1,height-input.length-5-barRows.length),popupRoom=Math.min(popupRows.length,budget);
+  const budget=Math.max(1,height-input.length-4-barRows.length),popupRoom=Math.min(popupRows.length,budget);
   const popupStart=Math.max(0,(popup?.selected??0)-popupRoom+1);
   const panelRoom=Math.max(0,budget-popupRoom),activeRow=panel.findIndex(row=>row.includes(ui('▶ ')));
   const panelStart=Math.max(0,activeRow-panelRoom+1),panelRows=panel.slice(panelStart,panelStart+panelRoom);
   // The completion list opens under the input, above the information line, so it never covers either.
   const dock=[...panelRows,...barRows,rule,...input,rule,...popupRows.slice(popupStart,popupStart+popupRoom),info];
-  const bodyHeight=Math.max(1,height-1-dock.length);
+  const bodyHeight=Math.max(1,height-dock.length);
   let body:string[];
   if(!session||!model){
-   body=[this.problem?paint('error','대화를 열지 못했습니다: '+this.problem):this.opening?ui('대화를 여는 중…'):'대화가 없습니다.',...this.problem?['',paint('muted',ui('/setup 설정 마법사 · /doctor 점검 · /resume 대화 고르기'))]:[]];
+   body=[...this.problem?wrap('대화를 열지 못했습니다: '+this.problem,width).slice(0,8).map(row=>paint('error',row)):[this.opening?ui('대화를 여는 중…'):'대화가 없습니다.'],...this.problem?['',paint('muted',ui('/setup 설정 마법사 · /doctor 점검 · /resume 대화 고르기 · agentos logs 로그'))]:[]];
   }else{
    const transcript=renderTranscript(model,{width,paint,showThinking:this.showThinking,expandTools:this.expandTools,now:this.now(),asides:this.asides});
    if(!transcript.length)transcript.push('',paint('muted',clip('  무엇을 도와드릴까요? 예: "이 저장소 구조를 설명해 줘"',width)));
-   this.scroll=Math.max(0,Math.min(this.scroll,Math.max(0,transcript.length-bodyHeight)));
-   const end=transcript.length-this.scroll;
-   body=transcript.slice(Math.max(0,end-bodyHeight),end);
-   if(this.scroll>0&&body.length)body[body.length-1]=paint('muted',clip(ui('↓ 아래에 ')+this.scroll+ui('줄 더 있습니다 (PgDn · Esc 맨 아래로)'),width));
+   const layoutKey=[width,this.expandTools,this.showThinking].join();
+   // Laid out anew (another width, tool calls unfolded): about the same place of the longer or shorter text.
+   if(this.top!==null&&layoutKey!==this.layoutKey&&this.rowCount)this.top=Math.round(this.top*transcript.length/this.rowCount);
+   this.layoutKey=layoutKey;this.rowCount=transcript.length;this.bodyRows=bodyHeight;
+   const end=Math.max(0,transcript.length-bodyHeight);
+   if(this.top!==null&&this.top>=end)this.top=null;
+   const start=this.top??end;
+   body=transcript.slice(start,start+bodyHeight);
+   if(start<end)body[body.length-1]=paint('muted',clip(ui('↓ 아래에 ')+(end-start)+ui('줄 더 있습니다 (휠·PgDn · End 맨 아래로)'),width));
   }
   const filler=Array<string>(Math.max(0,bodyHeight-body.length)).fill('');
-  const lines=[header,...filler,...body.slice(0,bodyHeight),...dock];
-  const cursorRow=1+bodyHeight+panelRows.length+barRows.length+1+(layout.cursorRow-first);
+  const lines=[...filler,...body.slice(0,bodyHeight),...dock];
+  const cursorRow=bodyHeight+panelRows.length+barRows.length+1+(layout.cursorRow-first);
   return {lines,cursor:this.sending?null:{row:cursorRow,col:2+layout.cursorCol}};
  }
  private renderCard(card:Card,width:number):string[]{
@@ -473,7 +655,11 @@ export class AgentScreen implements Screen {
   out.push(paint('accent',ui('╰ '))+paint('muted',clip(help,width-3)));
   return out;
  }
- hints(){return ui('Enter 보내기 · Tab 화면 · / 명령 · Esc 멈춤 · ? 도움말');}
+ hints(){
+  if(this.child)return ui('Esc 원래 대화로 · /stop 멈추기 · ← ← 작업 목록 · ? 도움말');
+  const run=this.session?activeRun(this.session.model):null;
+  return ui((run?'Esc 멈춤 · ':this.stoppedRun()?'F5 이어서 진행 · ':'')+'/ 명령 · ← ← 작업 · Shift+Tab 강도 · Ctrl+P 등급 · Ctrl+Y 모드 · ? 도움말');
+ }
 }
 
 function wrapPlain(text:string,width:number):string[]{

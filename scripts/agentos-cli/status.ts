@@ -26,7 +26,7 @@ export interface StatusSnapshot {
  generations?:GenerationLine[];
 }
 
-export async function collectStatus(home:string,root:string,client?:ControlClient):Promise<StatusSnapshot>{
+export async function collectStatus(home:string,root:string,client?:ControlClient,options:{summary?:boolean}={}):Promise<StatusSnapshot>{
  const privateDir=join(home,'private');
  const port=await readPrivateConfig(home).then(value=>value.controlPort,()=>4310);
  const control=client??(await ControlClient.forHome(home).then(value=>value.client,()=>new ControlClient(port,null)));
@@ -44,7 +44,7 @@ export async function collectStatus(home:string,root:string,client?:ControlClien
  let overview:CliOverview|null=null,overviewProblem:string|null=null;
  if(!health.ok)overviewProblem='Control이 응답하지 않습니다';
  else if(!control.hasToken)overviewProblem='CLI 토큰이 없습니다 (이전 버전의 Control이거나 아직 시작 중)';
- else try{overview=await control.overview();}catch(error){overviewProblem=error instanceof ControlError?error.message:'개요를 읽지 못했습니다';}
+ else try{overview=await control.overview(options);}catch(error){overviewProblem=error instanceof ControlError?error.message:'개요를 읽지 못했습니다';}
  const generations=await readGenerations(home).catch(()=>[]);
  return {home,port,at:new Date().toISOString(),services,paused,health:{ok:health.ok,detail:health.detail},overview,overviewProblem,generations};
 }

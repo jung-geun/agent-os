@@ -141,6 +141,8 @@ describe('agentos_settings: the agent reads and, for a manager, changes AgentOS 
   expect(list.finalText).toContain('요청자: 웹 콘솔 소유자');
   expect(list.finalText).toContain('discord.token: 설정됨');
   expect(list.finalText).toContain('turns.turns = 100');
+  expect(list.finalText).toContain('web.search.failover = true');
+  expect(list.finalText).toContain('web.search.ollamaKey: 없음');
   expect(list.finalText).toContain('discord.managerUserIds = ["'+MANAGER+'"]');
   expect(list.finalText).toContain('변경: 웹 콘솔 소유자만');
   expect(list.finalText).not.toContain(TOKEN);

@@ -90,6 +90,10 @@ describe('Telegram channel for the native agent',()=>{
   agent.open!();
   await until(()=>telegram.of('editMessageText').some(call=>String(call.body.text).includes('답변은 아래'))||texts(OWNER).some(text=>text.includes('에이전트 답변')),'finished');
   await new Promise(resolve=>setTimeout(resolve,100));
+  const answers=telegram.sent(OWNER).filter(call=>String(call.body.text).includes('에이전트 답변'));
+  expect(answers).toHaveLength(1);
+  expect(answers[0]!.body).toMatchObject({disable_notification:true});
+  expect(answers[0]!.body.reply_parameters).toBeUndefined();
   const count=telegram.of('sendChatAction').length;
   await new Promise(resolve=>setTimeout(resolve,200));
   expect(telegram.of('sendChatAction').length).toBe(count);
@@ -126,7 +130,8 @@ describe('Telegram channel for the native agent',()=>{
   await until(()=>telegram.of('editMessageText').some(call=>String(call.body.text).includes('살펴보는 중입니다')),'edited live text');
   // One live message, replying to the owner's message, edited in place.
   expect(telegram.sent(OWNER)).toHaveLength(1);
-  expect(telegram.sent(OWNER)[0]!.body).toMatchObject({reply_parameters:{message_id:asked},parse_mode:'HTML'});
+  expect(telegram.sent(OWNER)[0]!.body).toMatchObject({disable_notification:true,parse_mode:'HTML'});
+  expect(telegram.sent(OWNER)[0]!.body).not.toHaveProperty('reply_parameters');
   const live=telegram.sent(OWNER)[0]!.messageId;
   expect(telegram.of('editMessageText').every(call=>call.body.message_id===live)).toBe(true);
   await until(()=>telegram.of('sendChatAction').length>0,'typing');
@@ -287,6 +292,27 @@ describe('Telegram channel for the native agent',()=>{
   expect(agent.submits[5]!.idempotencyKey).toMatch(/^telegram:fr:/);
  });
 
+ it('mentions only the requester on a group confirmation and sends its long input silently',async()=>{
+  const question:NativeQuestion={question:'실행할까요? @everyone <@12345>',kind:'single',options:[{label:'한 번 허용'},{label:'거절'}],call:{tool:'exec',input:'echo '+ 'x'.repeat(6500)}};
+  agent.results.push({state:'succeeded',finalText:'',errorMessage:null,question:question.question,ask:question});
+  telegram.message(OWNER,MENTION+' 확인해줘',{entities:[{type:'mention',offset:0,length:MENTION.length}]},{id:GROUP,type:'supergroup'});
+  await until(()=>telegram.of('sendDocument').length===1,'confirmation attachment');
+  const card=telegram.sent(GROUP).find(call=>JSON.stringify(call.body.reply_markup??{}).includes('inline_keyboard'))!;
+  expect(card.body.text).toContain('tg://user?id='+OWNER);
+  expect(card.body.text).toContain('&lt;@12345&gt;');
+  expect(card.body.disable_notification).toBeUndefined();
+  expect(card.body.reply_parameters).toBeUndefined();
+  expect(telegram.sent(GROUP).filter(call=>call.body.reply_parameters)).toHaveLength(0);
+  expect(telegram.sent(GROUP).filter(call=>!call.body.disable_notification)).toEqual([card]);
+  const document=telegram.of('sendDocument')[0]!;
+  expect(document.body.disable_notification).toBe(true);
+  expect(document.body.reply_parameters).toBeUndefined();
+  const rows=(card.body.reply_markup as {inline_keyboard:{callback_data:string}[][]}).inline_keyboard;
+  telegram.click(OWNER,GROUP,card.messageId!,rows[0]![0]!.callback_data);
+  await until(()=>telegram.of('editMessageText').some(call=>call.body.message_id===card.messageId&&String(call.body.text).includes('✅')),'answered confirmation');
+  expect(telegram.of('editMessageText').filter(call=>call.body.message_id===card.messageId).every(call=>!String(call.body.text).includes('tg://user?id='))).toBe(true);
+ });
+
  it('falls back for a poll (one person\'s choice as inline buttons) and a survey (a typed answer listing its fields)',async()=>{
   const poll:NativeQuestion={question:'점심 메뉴는?',kind:'poll',options:[{label:'국밥'},{label:'파스타'}],durationMinutes:30};
   agent.results.push({state:'succeeded',finalText:'투표해 주세요.',errorMessage:null,question:'점심 메뉴는?',ask:poll});
@@ -360,7 +386,7 @@ describe('Telegram channel for the native agent',()=>{
   expect(telegramHtml('**굵게** <script> & `a<b`')).toBe('<b>굵게</b> &lt;script&gt; &amp; <code>a&lt;b</code>');
  });
 
- it('a reply the agent writes mid-run to a steered message is sent at once as a reply to it; narration stays live; no repeat at the end',async()=>{
+ it('posts steered progress in silent chunks and saves the reply for the final answer',async()=>{
   const report=['## 진행 상황 보고','','| 항목 | 상태 |','|---|---|','| 빌드 | 통과 |','| 테스트 | 진행 중 |','','```ts',...Array.from({length:40},(_,index)=>`const step${index}=await run('단계 ${index}'); // 확인 완료`),'```','',...Array.from({length:90},(_,index)=>`- ${index+1}번째 항목을 확인했고 다음 단계로 넘어갑니다.`),'','남은 일은 하위 작업 결과를 모으는 것입니다.'].join('\n');
   agent.hold();
   const first=telegram.message(OWNER,'긴 작업 해줘');
@@ -381,10 +407,10 @@ describe('Telegram channel for the native agent',()=>{
   await until(()=>texts(OWNER).some(text=>text.includes('남은 일은 하위 작업')),'intermediate reply');
   const sent=telegram.sent(OWNER),startAt=sent.findIndex(call=>String(call.body.text).startsWith('<b>진행 상황 보고</b>')),endAt=sent.findIndex(call=>String(call.body.text).includes('남은 일은 하위 작업'));
   expect(startAt).toBeGreaterThan(0);
-  expect(sent[startAt]!.body).toMatchObject({reply_parameters:{message_id:steer},parse_mode:'HTML'});
+  expect(sent[startAt]!.body).toMatchObject({disable_notification:true,parse_mode:'HTML'});
   const chunks=sent.slice(startAt,endAt+1);
   expect(chunks.length).toBeGreaterThanOrEqual(2);
-  for(const chunk of chunks){expect(String(chunk.body.text).length).toBeLessThanOrEqual(4096);expect(chunk.body.reply_parameters===undefined||chunk===chunks[0]).toBe(true);}
+  for(const chunk of chunks){expect(String(chunk.body.text).length).toBeLessThanOrEqual(4096);expect(chunk.body.reply_parameters).toBeUndefined();expect(chunk.body.disable_notification).toBe(true);}
   const html=chunks.map(chunk=>String(chunk.body.text)).join('\n');
   // The table is rendered as for a final answer and every item arrived.
   expect(html).toContain('빌드   │ 통과');
@@ -415,10 +441,10 @@ describe('Telegram channel for the native agent',()=>{
   expect(problems).toEqual([]);
  });
 
- it('a run that ends on the text it already sent as an intermediate reply does not send it again',async()=>{
+ it('delivers exactly one final reply even when its text was posted silently mid-run',async()=>{
   const status='## 상태\n- 빌드 통과\n- 테스트 진행 중';
   agent.hold();
-  telegram.message(OWNER,'작업해줘');
+  const original=telegram.message(OWNER,'작업해줘');
   await until(()=>agent.listener!==undefined,'watch');
   agent.emit('run.started',{model:'m'});
   agent.emit('message.final',{text:status});
@@ -428,8 +454,16 @@ describe('Telegram channel for the native agent',()=>{
   agent.emit('run.finished',{state:'succeeded'});
   agent.results.push({state:'succeeded',finalText:status,errorMessage:null,question:null});
   agent.open!();
-  await until(()=>telegram.of('editMessageText').some(call=>String(call.body.text).includes('답변은 위')),'status line');
-  expect(texts(OWNER).filter(text=>text.includes('<b>상태</b>'))).toHaveLength(1);
+  await until(()=>telegram.of('editMessageText').some(call=>String(call.body.text).includes('답변은 아래')),'status line');
+  const all=telegram.sent(OWNER),replies=all.filter(call=>call.body.reply_parameters);
+  expect(replies).toHaveLength(1);
+  const copies=all.filter(call=>String(call.body.text).includes('<b>상태</b>'));
+  expect(copies).toHaveLength(2);
+  expect(copies[0]!.body.disable_notification).toBe(true);
+  expect(copies[0]!.body.reply_parameters).toBeUndefined();
+  expect(copies[1]).toBe(replies[0]);
+  expect(copies[1]!.body.reply_parameters).toEqual({message_id:original,allow_sending_without_reply:true});
+  expect(copies[1]!.body.disable_notification).toBeUndefined();
   expect(problems).toEqual([]);
  });
 });

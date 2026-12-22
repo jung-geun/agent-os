@@ -17,8 +17,10 @@ const List=z.object({items:z.array(NativeSessionSummary)});
 const Imported=z.object({items:z.array(z.object({path:z.string(),sessionId:z.string().optional(),skipped:z.string().optional(),turns:z.number().optional(),tools:z.number().optional()}))});
 const Exported=z.object({body:z.string(),filename:z.string()});
 
+/** The state of the newest run, or `background` while work it started still runs after it ended. */
+export const sessionState=(item:Pick<z.infer<typeof NativeSessionSummary>,'lastState'|'background'>)=>item.background&&item.lastState!=='running'&&item.lastState!=='queued'?'background':item.lastState??'-';
 export function sessionRow(item:z.infer<typeof NativeSessionSummary>):string{
- return [item.id.slice(0,8),item.pinnedAt?'📌':item.archivedAt?'🗄':'  ',(item.lastState??'-').padEnd(9),item.updatedAt.slice(0,16).replace('T',' '),item.title].join('  ');
+ return [item.id.slice(0,8),item.pinnedAt?'📌':item.archivedAt?'🗄':'  ',sessionState(item).padEnd(10),item.updatedAt.slice(0,16).replace('T',' '),item.title].join('  ');
 }
 
 export async function sessionCommand(argv:readonly string[],{home,io}:{home:string;io:CliIo}):Promise<number>{
@@ -37,7 +39,7 @@ export async function sessionCommand(argv:readonly string[],{home,io}:{home:stri
  };
  if(action==='list'||action==='ls'){
   if(rest.length){io.err(usage);return 2;}
-  const {items}=await client.call('GET','/api/cli/sessions'+(archived?'?archived=only':''),List);
+  const {items}=await client.call('GET','/api/cli/sessions?background=1'+(archived?'&archived=only':''),List);
   io.out(json?JSON.stringify(items,null,2):items.length?items.map(sessionRow).join('\n'):archived?'보관한 대화가 없습니다.':'대화가 없습니다.');
   return 0;
  }

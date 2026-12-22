@@ -44,10 +44,12 @@ export function subAgentTitle(title:string|null|undefined,prompt?:string|null):s
  return fallbackTaskTitle;
 }
 
-/** A sub-session is listed under its main session only while its agent is still queued or running; finished ones live in the task list. */
+/** At work: its agent runs, or a terminal it made still does. */
+export const subsessionLive=(child:NativeSessionSummary)=>isLiveState(child.lastState)||child.background!=null;
+/** A sub-session is listed under its main session only while its agent (or work it started) is still queued or running; finished ones live in the task list. */
 export function visibleSubsessions(children:readonly NativeSessionSummary[],selectedId:string|null):NativeSessionSummary[]{
  // The sub-session being read stays listed, so the reader can still see where they are.
- return children.filter(child=>isLiveState(child.lastState)||child.id===selectedId);
+ return children.filter(child=>subsessionLive(child)||child.id===selectedId);
 }
 
 /** Tool calls a sub-agent made (retries are not tool calls). */

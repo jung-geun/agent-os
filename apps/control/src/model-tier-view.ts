@@ -208,7 +208,7 @@ export function modelTierView(input:ModelTierViewInput):ModelTierView{
  const {config}=input,own=config.connectionId?configured.find(item=>item.id===config.connectionId):undefined;
  const main=config.connectionId&&config.model?{connectionId:config.connectionId,model:config.model,provider:providerOfModel(config.model)}:null;
  const small=own?pickTierModel(configured,own,'light')?.model??null:null;
- const subagentLists=Object.fromEntries(tierOrder.filter(tier=>input.subagents[tier]?.length).map(tier=>[tier,input.subagents[tier]!]));
+ const subagentLists=Object.fromEntries(tierOrder.filter(tier=>input.subagents[tier]?.length).map(tier=>[tier,input.subagents[tier]!.map(item=>typeof item==='string'?item:item.provider+'/'+item.model)]));
  return {
   version:1,checkedAt:tiersCheckedAt,tiers:[...tierOrder],providers,
   unconnected:providerOrder.filter(provider=>slots[provider]&&!connected.includes(provider)).map(provider=>providerNames[provider]),

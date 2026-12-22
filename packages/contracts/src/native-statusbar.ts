@@ -79,6 +79,8 @@ export const NativeStatusbar=z.object({
  /** Totals and at most 20 entries each, the longest working first. */
  sessions:z.object({count,items:z.array(NativeStatusbarSession).max(20)}).strict(),
  subagents:z.object({count,items:z.array(NativeStatusbarSubagent).max(20)}).strict(),
+ /** Conversations without a run of their own whose terminals or jobs still work; only for a client that asked (`background=1`), as this schema is strict. */
+ background:count.optional(),
  activity:NativeStatusbarActivity,
  quota:NativeStatusbarQuota,
  tokens:NativeStatusbarTokens,

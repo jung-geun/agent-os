@@ -85,8 +85,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         let label: String
         switch model.status {
         case .ok(let status):
-            symbol = status.working ? "sparkles" : "sparkle"
-            label = status.working ? "AgentOS: 작업 중" : "AgentOS: 대기 중"
+            symbol = status.working || status.background > 0 ? "sparkles" : "sparkle"
+            label = status.working ? "AgentOS: 작업 중" : status.background > 0 ? "AgentOS: 백그라운드 작업 중" : "AgentOS: 대기 중"
         case .signedOut, .hostMismatch:
             symbol = "person.crop.circle.badge.exclamationmark"
             label = "AgentOS: " + model.status.line

@@ -17,9 +17,18 @@ import type {AuthService} from './auth.ts';
 import {currentAgentAuthority} from './agent-principal.ts';
 import {hostPolicy} from './host-approval-policy.ts';
 import {requestHeaders} from './settings.ts';
+import {SshGrants,connectionOff,connectionStateUnreadable,withSignal} from './ssh-grants.ts';
 import {SSH_ADD,SSH_AGENT_REQUIRED,SSH_BINARY,SSH_CONFIG_LIMITS,SSH_KEYGEN,SSH_KEYSCAN,knownHostsLine,knownHostsName,parseHostKeys,parseSshConfig,parseSshG,runProcess,sshEnvironment,sshExecArgv,sshFailure,withPinnedKnownHosts,type SshConfigSource} from '../../host-bridge/src/ssh.ts';
 
-export interface SshHostOptions {privateDir:string;home?:string;env?:NodeJS.ProcessEnv;run?:typeof runProcess;config?:SshConfigSource;identity?:AgentSshIdentity;/** Finds the host user's ssh-agent when SSH_AUTH_SOCK is missing from Control's environment. */agent?:Pick<SshAgentLocator,'locate'|'invalidate'>}
+/**
+ * The on/off switches of the registered servers (설정 › SSH 연결): `{version:1,off:{<host id>:<since>}}`. A server without an entry is on —
+ * registrations made before there was a switch keep exactly the agent access they had. Kept out of the database rows so an older AgentOS
+ * still reads those after a rollback (it has no switch: a server switched off here is reachable again there).
+ */
+export const SSH_SWITCHES_FILE='ssh-switches.json';
+const SwitchesFile=z.object({version:z.literal(1),off:z.record(z.uuid(),z.string().max(40))});
+export interface SshSwitchStore {get(name:string):Promise<string|undefined>;setAtomic(name:string,value:string):Promise<void>}
+export interface SshHostOptions {/** Private store with the switches; without one every registered server is on (tests). */store?:SshSwitchStore;privateDir:string;home?:string;env?:NodeJS.ProcessEnv;run?:typeof runProcess;config?:SshConfigSource;identity?:AgentSshIdentity;/** Finds the host user's ssh-agent when SSH_AUTH_SOCK is missing from Control's environment. */agent?:Pick<SshAgentLocator,'locate'|'invalidate'>}
 /** How a control-side connection authenticates: the host user's own ssh-agent/keys, or AgentOS's own generated identity only. */
 export const SshAuth=z.enum(['host-user','agentos-key']);
 export type SshAuth=z.infer<typeof SshAuth>;
@@ -58,6 +67,15 @@ const publicHost=(row:Record<string,unknown>)=>{const config=SshHostConfiguratio
  */
 export class SshHostService{
  private readonly home:string;private readonly env:NodeJS.ProcessEnv;private readonly run:typeof runProcess;private readonly source:SshConfigSource;private readonly agent:Pick<SshAgentLocator,'locate'|'invalidate'>;private probes=0;
+ private readonly grants=new SshGrants();private readonly closers=new Set<(id:string)=>void>();private readonly forcedOff=new Set<string>();private switchesSeen=false;private switching:Promise<unknown>=Promise.resolve();private timer:NodeJS.Timeout|undefined;
+ /** The owner's own key for a server of this alias (dev-hosts.ts typed-in connections); null: the usual keys. */
+ keyFile:(alias:string)=>Promise<string|null>=async()=>null;
+ /** Whether host:port belongs to a connection that is switched off elsewhere (dev-hosts.ts), so agents cannot register it anew. */
+ offElsewhere:(host:string,port:number)=>Promise<boolean>=async()=>false;
+ /** The development computers' state cannot be read: the one list of connections counts as off altogether. */
+ unreadableElsewhere:()=>boolean=()=>false;
+ /** Whether the connection of this name is stopped for a changed host key (dev-hosts.ts): one name, one state. */
+ blockedElsewhere:(alias:string)=>boolean=()=>false;
  private closing=false;private readonly active=new Set<{controller:AbortController;done:Promise<unknown>}>();
  constructor(readonly db:Database,readonly options:SshHostOptions){this.home=options.home??homedir();this.env=options.env??process.env;this.run=options.run??runProcess;this.source=options.config??fileSource;this.agent=options.agent??new SshAgentLocator({home:this.home,env:this.env,run:this.run});}
  private get knownHostsDir(){return join(this.options.privateDir,'ssh-known-hosts');}
@@ -71,6 +89,52 @@ export class SshHostService{
   return path;
  }
  private async authOptions(auth:SshAuth){return auth==='agentos-key'?{identityFile:await this.identityStore.identityFile()}:{};}
+ // -- on/off
+ /** Ids of the servers that are off; null when that cannot be read (then none may be used). */
+ async offHosts():Promise<ReadonlySet<string>|null>{
+  if(!this.options.store)return new Set(this.forcedOff);
+  try{
+   const text=await this.options.store.get(SSH_SWITCHES_FILE);
+   if(typeof text!=='string')return this.switchesSeen?null:new Set(this.forcedOff);
+   this.switchesSeen=true;return new Set([...Object.keys(SwitchesFile.parse(JSON.parse(text)).off),...this.forcedOff]);
+  }catch{return null;}
+ }
+ /** Every use of a server except the owner's own connection test and key installation. The signal ends the use when it is switched off. */
+ async allowed(id:string,label:string,alias?:string):Promise<AbortSignal>{
+  if(alias&&this.blockedElsewhere(alias))throw new AppError('ssh_host_key_mismatch','SSH 연결 "'+label+'"은(는) 호스트 키가 바뀌어 멈췄습니다. 소유자가 설정 › SSH 연결에서 확인해야 합니다. 다른 방법으로 접속하지 마세요.',409);
+  const signal=this.grants.signal(id),off=this.unreadableElsewhere()?null:await this.offHosts();
+  if(off===null||off.has(id)){const reason=off===null?connectionStateUnreadable():connectionOff(label);this.grants.revoke(id,reason);throw reason;}
+  signal.throwIfAborted();return signal;
+ }
+ onOff(close:(id:string)=>void){this.closers.add(close);}
+ private end(id:string,reason:Error){this.grants.revoke(id,reason);for(const close of this.closers)close(id);}
+ async setEnabled(owner:Principal,id:string,enabled:boolean){
+  requireOwner(owner);const row=await this.find(this.db.sql,{id}),config=SshHostConfiguration.parse(row.configuration),store=this.options.store;
+  if(!store)throw new AppError('service_unavailable','SSH 연결 스위치 저장소가 구성되지 않았습니다',503);
+  if(!enabled){this.forcedOff.add(id);this.end(id,connectionOff(config.label));}
+  const write=async()=>{
+   const current=await this.offHosts();if(current===null)throw connectionStateUnreadable();
+   const text=await store.get(SSH_SWITCHES_FILE),off=typeof text==='string'?{...SwitchesFile.parse(JSON.parse(text)).off}:{};
+   if(enabled)delete off[id];else off[id]??=new Date().toISOString();
+   await store.setAtomic(SSH_SWITCHES_FILE,JSON.stringify({version:1,off}));this.switchesSeen=true;this.forcedOff.delete(id);
+  };
+  const next=this.switching.then(write,write);this.switching=next.catch(()=>{});await next;
+  // Approvals given while it was on do not come back to life when it is switched on again.
+  if(!enabled)await this.revokeApprovals(this.db.sql,id);
+  await appendEvent(this.db.sql,{type:enabled?'ssh.host_enabled':'ssh.host_disabled',payload:{hostId:id,alias:config.alias,owner:owner.id}});
+ }
+ private async revokeApprovals(sql:Sql,id:string){
+  await sql`UPDATE approvals SET state='revoked' WHERE resource_id=${id} AND state IN ('pending','approved')`;
+  await sql`UPDATE agent_host_approvals SET state='expired',resolved_at=COALESCE(resolved_at,now()) WHERE execution_kind='ssh-retry' AND body->>'hostId'=${id} AND state IN ('pending','approved')`;
+ }
+ /** Another AgentOS generation may have written the switches: what runs here over a server that is off now ends. */
+ async reconcile(){const ids=this.grants.keys();if(!ids.length)return;const off=this.unreadableElsewhere()?null:await this.offHosts();for(const id of ids)if(off===null||off.has(id))this.end(id,off===null?connectionStateUnreadable():connectionOff(id));}
+ watch(intervalMs=2000){clearInterval(this.timer);this.timer=setInterval(()=>void this.reconcile(),intervalMs);this.timer.unref();}
+ /** Key and environment of a connection: the owner's key for this alias alone, else `auth` as before. */
+ private async access(config:SshHostConfiguration,auth:SshAuth):Promise<{extra:{identityFile?:string};env:Record<string,string>}>{
+  const own=auth===(config.auth??SshAuth.options[0])?await this.keyFile(config.alias):null;
+  return own?{extra:{identityFile:own},env:sshEnvironment(false,this.env)}:{extra:await this.authOptions(auth),env:await this.authEnv(auth)};
+ }
  /** Control's environment with the located ssh-agent socket (explicit SSH_AUTH_SOCK, or one discovered and verified at runtime). */
  private async agentEnv():Promise<{env:NodeJS.ProcessEnv;location:SshAgentLocation}>{const location=await this.agent.locate(),{SSH_AUTH_SOCK:_stale,...rest}=this.env;return {env:location.socket?{...rest,SSH_AUTH_SOCK:location.socket}:rest,location};}
  private async hostUserEnv(){return sshEnvironment(true,(await this.agentEnv()).env);}
@@ -84,7 +148,7 @@ export class SshHostService{
   this.active.add(entry);try{return await done;}finally{this.active.delete(entry);}
  }
  /** Aborts in-flight ssh process groups (recorded as uncertain) and waits until their audit is written. */
- async close(){this.closing=true;const entries=[...this.active];for(const entry of entries)entry.controller.abort(new Error('AgentOS control shutdown'));await Promise.all(entries.map(entry=>entry.done));}
+ async close(){this.closing=true;clearInterval(this.timer);const entries=[...this.active];for(const entry of entries)entry.controller.abort(new Error('AgentOS control shutdown'));await Promise.all(entries.map(entry=>entry.done));}
  private async rows(sql:Sql=this.db.sql){return sql`SELECT * FROM host_resources WHERE kind='ssh' AND revoked_at IS NULL ORDER BY created_at`;}
  private async find(sql:Sql,where:{id?:string;alias?:string}){const [row]=where.id?await sql`SELECT * FROM host_resources WHERE id=${z.uuid().parse(where.id)} AND kind='ssh' AND revoked_at IS NULL`:await sql`SELECT * FROM host_resources WHERE kind='ssh' AND configuration->>'alias'=${where.alias!} AND revoked_at IS NULL`;if(!row)throw new AppError('ssh_host_not_found','소유자가 승인한 SSH 서버를 찾을 수 없습니다',404);return row;}
  /** ssh-agent fingerprints only; identity comments (which can contain paths) are dropped. */
@@ -129,10 +193,17 @@ export class SshHostService{
   const knownHosts=!knownKeys.length?'absent' as const:knownKeys.some(item=>!item.revoked&&keys.some(key=>key.fingerprint===item.fingerprint))?'match' as const:'mismatch' as const;
   return {keys,knownHosts,knownName,knownKeys:knownKeys.filter(item=>!item.revoked)};
  }
- async scan(owner:Principal,value:unknown){
+ /** An agent's request (remote_vm connect) must not open a second way to an address the owner switched off. */
+ private async refuseOff(target:{host:string;port:number}){
+  const off=await this.offHosts();if(off===null)throw connectionStateUnreadable();
+  const same=(await this.rows()).some(row=>off.has(String(row.id))&&row.configuration.host===target.host&&Number(row.configuration.port)===target.port);
+  if(same||await this.offElsewhere(target.host,target.port))throw connectionOff(target.host);
+ }
+ async scan(owner:Principal,value:unknown,options:{byOwner?:boolean}={}){
   requireOwner(owner);const input=SshHostScanInput.parse(value);
   return this.bounded(async()=>{
-   const target=await this.candidate(input),{keys,knownHosts,knownName,knownKeys}=await this.scanKeys(target),knownSet=new Set(knownKeys.map(item=>item.fingerprint));
+   const target=await this.candidate(input);if(!options.byOwner)await this.refuseOff(target);
+   const {keys,knownHosts,knownName,knownKeys}=await this.scanKeys(target),knownSet=new Set(knownKeys.map(item=>item.fingerprint));
    // A mismatch is never overridable here: the owner sees the stale known_hosts fingerprints and the exact command that removes them after verifying the new key.
    return {alias:target.alias,user:target.user,host:target.host,port:target.port,source:target.source,knownHosts,knownHostsName:knownName,
     keys:keys.map(key=>({type:key.type,fingerprint:key.fingerprint,known:knownSet.has(key.fingerprint)})),
@@ -140,22 +211,46 @@ export class SshHostService{
   });
  }
  /** Pins only the PUBLIC key whose fingerprint the owner explicitly confirmed against a fresh scan. */
- async register(owner:Principal,value:unknown,options:{auth?:SshAuth}={}){
+ async register(owner:Principal,value:unknown,options:{auth?:SshAuth;byOwner?:boolean}={}){
   requireOwner(owner);const input=SshHostRegisterInput.parse(value);
   return this.bounded(async()=>{
-   const target=await this.candidate(input),{keys,knownHosts,knownName}=await this.scanKeys(target),key=keys.find(item=>item.fingerprint===input.confirmFingerprint);
+   const target=await this.candidate(input);if(!options.byOwner)await this.refuseOff(target);
+   const {keys,knownHosts,knownName}=await this.scanKeys(target),key=keys.find(item=>item.fingerprint===input.confirmFingerprint);
    if(!key)throw new AppError('ssh_host_key_mismatch','확인한 지문이 현재 서버가 제시한 호스트 키와 다릅니다. 고정하지 않았습니다. 지문을 다시 확인하세요',409);
    if(knownHosts==='mismatch')throw new AppError('ssh_host_key_mismatch','~/.ssh/known_hosts의 기존 키와 서버가 제시한 키가 다릅니다. 중간자 공격 가능성이 있어 등록하지 않았습니다. 서버가 재설치되어 키가 바뀐 것이 확실하면 터미널에서 ssh-keygen -R '+knownName+' 로 오래된 기록을 지운 뒤 다시 확인하세요',409);
    const config=SshHostConfiguration.parse({kind:'ssh',alias:target.alias,label:input.label??target.alias,user:target.user,host:target.host,port:target.port,source:target.source,hostKey:{type:key.type,key:key.key,fingerprint:key.fingerprint},...options.auth==='agentos-key'?{auth:'agentos-key'}:{}});
-   try{return await this.db.tx(async sql=>{const [row]=await sql`INSERT INTO host_resources(name,kind,configuration,content_hash,created_by) VALUES(${'SSH '+config.alias},'ssh',${sql.json(config)},${payloadHash(config)},${owner.id}) RETURNING *`;await appendEvent(sql,{type:'ssh.host_registered',payload:{hostId:row!.id,alias:config.alias,target:config.user+'@'+config.host+':'+config.port,fingerprint:config.hostKey.fingerprint,owner:owner.id}});return publicHost(row!);});}
-   catch(error){if(error instanceof Error&&'code' in error&&error.code==='23505')throw new AppError('revision_conflict','이미 등록된 SSH 별칭입니다',409);throw error;}
+   return this.insert(owner,config);
   });
  }
+ private async insert(owner:Principal,config:SshHostConfiguration){
+   try{return await this.db.tx(async sql=>{const [row]=await sql`INSERT INTO host_resources(name,kind,configuration,content_hash,created_by) VALUES(${'SSH '+config.alias},'ssh',${sql.json(config)},${payloadHash(config)},${owner.id}) RETURNING *`;await appendEvent(sql,{type:'ssh.host_registered',payload:{hostId:row!.id,alias:config.alias,target:config.user+'@'+config.host+':'+config.port,fingerprint:config.hostKey.fingerprint,owner:owner.id}});return publicHost(row!);});}
+   catch(error){if(error instanceof Error&&'code' in error&&error.code==='23505')throw new AppError('revision_conflict','이미 등록된 SSH 별칭입니다',409);throw error;}
+ }
+ /** 설정 › SSH 연결: a server whose host key the owner just confirmed (ssh-connections.ts scanned it): added, or changed in place so remote agents and Docker endpoints keep their server. */
+ async putPinned(owner:Principal,value:{alias:string;label:string;user:string;host:string;port:number;hostKey:{type:string;key:string;fingerprint:string}},id?:string){
+  requireOwner(owner);
+  const old=id?SshHostConfiguration.parse((await this.find(this.db.sql,{id})).configuration):null;
+  const config=SshHostConfiguration.parse({kind:'ssh',alias:value.alias,label:value.label,user:value.user,host:value.host,port:value.port,source:old?.source??'manual',hostKey:{type:value.hostKey.type,key:value.hostKey.key,fingerprint:value.hostKey.fingerprint},...old?.auth?{auth:old.auth}:{}});
+  if(!id)return this.insert(owner,config);
+  if(old!.label===config.label&&payloadHash({...old,label:''})===payloadHash({...config,label:''}))return publicHost(await this.find(this.db.sql,{id}));
+  if(payloadHash({...old,label:''})!==payloadHash({...config,label:''}))this.end(id,new AppError('ssh_connection_changed','SSH 연결이 바뀌어 실행을 멈췄습니다.',409));
+  return this.db.tx(async sql=>{
+   await this.revokeApprovals(sql,id);
+   const [row]=await sql`UPDATE host_resources SET configuration=${sql.json(config)},content_hash=${payloadHash(config)},revision=revision+1 WHERE id=${id} AND kind='ssh' AND revoked_at IS NULL RETURNING *`;
+   if(!row)throw new AppError('ssh_host_not_found','SSH 서버를 찾을 수 없습니다',404);
+   await appendEvent(sql,{type:'ssh.host_changed',payload:{hostId:id,alias:config.alias,target:config.user+'@'+config.host+':'+config.port,fingerprint:config.hostKey.fingerprint,owner:owner.id}});return publicHost(row);
+  });
+ }
+ async rename(owner:Principal,id:string,label:string){requireOwner(owner);const config=SshHostConfiguration.parse((await this.find(this.db.sql,{id})).configuration);return this.putPinned(owner,{...config,label},id);}
+ /** Where the registered servers are (for the command check, no owner needed; never shown). */
+ async targets(){return (await this.rows()).map(row=>{const config=SshHostConfiguration.parse(row.configuration);return {id:String(row.id),alias:config.alias,host:config.host,port:config.port};});}
+ /** Every registered server with its switch; `off` null: the switches cannot be read. */
+ async connections(owner:Principal){requireOwner(owner);const [rows,off]=await Promise.all([this.rows(),this.offHosts()]);return {items:rows.map(row=>({...publicHost(row),enabled:off!==null&&!off.has(String(row.id))})),readable:off!==null};}
  /** Owner-initiated BatchMode probe of the fixed harmless argv against the pinned key. */
  async test(owner:Principal,id:string,value?:unknown){
-  requireOwner(owner);const row=await this.find(this.db.sql,{id}),config=SshHostConfiguration.parse(row.configuration),auth=authInput(value,config),extra=await this.authOptions(auth);
+  requireOwner(owner);const row=await this.find(this.db.sql,{id}),config=SshHostConfiguration.parse(row.configuration),auth=authInput(value,config),{extra,env}=await this.access(config,auth);
   return this.bounded(async()=>{
-   const env=await this.authEnv(auth),result=await this.tracked(undefined,signal=>withPinnedKnownHosts(this.knownHostsDir,config,knownHosts=>this.run(SSH_BINARY,sshExecArgv(config,knownHosts,TEST_ARGV,10,extra),{env,timeoutMs:20000,maxOutput:4096,signal})));
+   const result=await this.tracked(undefined,signal=>withPinnedKnownHosts(this.knownHostsDir,config,knownHosts=>this.run(SSH_BINARY,sshExecArgv(config,knownHosts,TEST_ARGV,10,extra),{env,timeoutMs:20000,maxOutput:4096,signal})));
    const raw=result.timedOut?{code:'ssh_connection_failed',message:'SSH 연결 확인 시간이 초과되었습니다.'}:sshFailure(result.code,result.output),failure=raw&&this.authFailure(auth,raw);
    const outcome=failure?{ok:false as const,error:{code:failure.code,message:failure.message}}:{ok:true as const,exitCode:result.code,uname:result.output.trim().slice(0,200)};
    await appendEvent(this.db.sql,{type:'ssh.host_tested',payload:{hostId:id,alias:config.alias,auth,ok:outcome.ok,...failure?{code:failure.code}:{}}});
@@ -164,6 +259,7 @@ export class SshHostService{
  }
  async remove(owner:Principal,id:string,value:unknown){
   requireOwner(owner);const {confirm}=SshHostRemoveInput.parse(value);
+  this.end(z.uuid().parse(id),new AppError('ssh_host_not_found','SSH 서버 등록이 제거되었습니다',404));
   return this.db.tx(async sql=>{
    const row=await this.find(sql,{id});if(row.configuration.alias!==confirm)throw new AppError('invalid_input','제거할 SSH 별칭을 정확히 입력하세요',422);
    await sql`UPDATE host_resources SET revoked_at=now(),revision=revision+1 WHERE id=${row.id} AND revoked_at IS NULL`;
@@ -194,7 +290,7 @@ export class SshHostService{
   requireOwner(owner);const row=await this.find(this.db.sql,{id}),config=SshHostConfiguration.parse(row.configuration);
   const identity=await this.identityStore.status();if(!identity)throw new AppError('ssh_identity_missing','AgentOS SSH 키를 먼저 만드세요',409);
   return this.bounded(async()=>{
-   const env=await this.hostUserEnv(),result=await this.tracked(undefined,signal=>withPinnedKnownHosts(this.knownHostsDir,config,knownHosts=>this.run(SSH_BINARY,sshExecArgv(config,knownHosts,['sh','-c',AUTHORIZE_SCRIPT,'agentos-authorize',identity.publicKey],15),{env,timeoutMs:30000,maxOutput:4096,signal})));
+   const own=await this.keyFile(config.alias),env=own?sshEnvironment(false,this.env):await this.hostUserEnv(),result=await this.tracked(undefined,signal=>withPinnedKnownHosts(this.knownHostsDir,config,knownHosts=>this.run(SSH_BINARY,sshExecArgv(config,knownHosts,['sh','-c',AUTHORIZE_SCRIPT,'agentos-authorize',identity.publicKey],15,own?{identityFile:own}:{}),{env,timeoutMs:30000,maxOutput:4096,signal})));
    const failure=result.timedOut?{code:'ssh_key_install_uncertain',message:'SSH 키 설치 시간이 초과되었습니다. 설치 여부가 불확실하니 연결 확인으로 점검하세요.',effects:'unknown' as const}:sshFailure(result.code,result.output);
    const installed=!failure&&result.code===0&&result.output.includes('agentos-key-installed');
    let verified=false;
@@ -209,17 +305,17 @@ export class SshHostService{
  async describe(id:string){const config=SshHostConfiguration.parse((await this.find(this.db.sql,{id})).configuration);return {alias:config.alias,user:config.user,host:config.host,port:config.port,fingerprint:config.hostKey.fingerprint};}
  /** Hardened `docker system dial-stdio` argv against the pinned key. Re-read per request, so a revoked host stops new Docker requests at once. */
  async dockerDial(id:string,auth:SshAuth){
-  const row=await this.find(this.db.sql,{id}),config=SshHostConfiguration.parse(row.configuration);
-  return {args:sshExecArgv(config,await this.pinnedFile(id,config),['docker','system','dial-stdio'],10,{...await this.authOptions(auth),stdin:true}),env:await this.authEnv(auth)};
+  const row=await this.find(this.db.sql,{id}),config=SshHostConfiguration.parse(row.configuration);await this.allowed(id,config.label,config.alias);const {extra,env}=await this.access(config,auth);
+  return {args:sshExecArgv(config,await this.pinnedFile(id,config),['docker','system','dial-stdio'],10,{...extra,stdin:true}),env};
  }
  /** Staged reachability check for a Docker-over-SSH endpoint: SSH session (pinned key + auth), then remote docker CLI and daemon. */
  async dockerProbe(id:string,auth:SshAuth):Promise<SshStage[]>{
   const row=await this.find(this.db.sql,{id}),config=SshHostConfiguration.parse(row.configuration);
-  let extra;try{extra=await this.authOptions(auth);}catch(error){return [{id:'ssh',state:'failed',detail:error instanceof AppError?error.message:'AgentOS SSH 키를 사용할 수 없습니다.'},{id:'docker',state:'skipped',detail:'SSH 단계 실패로 건너뜀'}];}
-  const env=await this.authEnv(auth),result=await this.bounded(()=>this.tracked(undefined,signal=>withPinnedKnownHosts(this.knownHostsDir,config,knownHosts=>this.run(SSH_BINARY,sshExecArgv(config,knownHosts,DOCKER_PROBE,10,extra),{env,timeoutMs:25000,maxOutput:8192,signal}))));
+  const allowed=await this.allowed(id,config.label,config.alias);let extra,env:Record<string,string>;try{({extra,env}=await this.access(config,auth));}catch(error){return [{id:'ssh',state:'failed',detail:error instanceof AppError?error.message:'AgentOS SSH 키를 사용할 수 없습니다.'},{id:'docker',state:'skipped',detail:'SSH 단계 실패로 건너뜀'}];}
+  const result=await this.bounded(()=>this.tracked(allowed,signal=>withPinnedKnownHosts(this.knownHostsDir,config,knownHosts=>this.run(SSH_BINARY,sshExecArgv(config,knownHosts,DOCKER_PROBE,10,extra),{env,timeoutMs:25000,maxOutput:8192,signal}))));
   const raw=result.timedOut?{code:'ssh_connection_failed',message:'SSH 연결 확인 시간이 초과되었습니다.',effects:'none' as const}:sshFailure(result.code,result.output);
   // Exit 255 with unrecognised output may still be an ssh failure (e.g. a pre-auth banner): never present it as a passed SSH stage.
-  if(raw&&raw.effects==='unknown')return [{id:'ssh',state:'failed',detail:'ssh가 255로 종료했습니다. SSH 연결 실패인지 원격 오류인지 구분할 수 없습니다. SSH 서버 화면에서 연결 확인을 실행해 보세요.'},{id:'docker',state:'skipped',detail:'SSH 단계 실패로 건너뜀'}];
+  if(raw&&raw.effects==='unknown')return [{id:'ssh',state:'failed',detail:'ssh가 255로 종료했습니다. SSH 연결 실패인지 원격 오류인지 구분할 수 없습니다. SSH 연결 화면에서 연결 확인을 실행해 보세요.'},{id:'docker',state:'skipped',detail:'SSH 단계 실패로 건너뜀'}];
   if(raw&&raw.effects==='none')return [{id:'ssh',state:'failed',detail:this.authFailure(auth,raw).message},{id:'docker',state:'skipped',detail:'SSH 단계 실패로 건너뜀'}];
   const sshStage:SshStage={id:'ssh',state:'ok',detail:config.user+'@'+config.host+':'+config.port+' · 고정 호스트 키 '+config.hostKey.fingerprint+' · '+(auth==='agentos-key'?'AgentOS 키 인증':'호스트 사용자 키 인증')};
   if(result.code===0){const version=result.output.trim().split('\n').pop()?.trim()??'';return [sshStage,{id:'docker',state:/^[0-9A-Za-z.+~-]{1,64}$/.test(version)?'ok':'failed',detail:/^[0-9A-Za-z.+~-]{1,64}$/.test(version)?'원격 Docker 서버 '+version:'원격 docker version 응답 형식을 확인하지 못했습니다.'}];}
@@ -232,7 +328,7 @@ export class SshHostService{
   return {bridge,main};
  }
  /** Agent view: approved alias names and labels only. */
- async agentHosts(){return {items:(await this.rows()).map(row=>{const config=SshHostConfiguration.parse(row.configuration);return {alias:config.alias,label:config.label};})};}
+ async agentHosts(){const [rows,off]=await Promise.all([this.rows(),this.offHosts()]);return {items:rows.map(row=>{const config=SshHostConfiguration.parse(row.configuration);return {alias:config.alias,label:config.label,...off===null||off.has(String(row.id))?{off:true as const}:{}};})};}
  /** Remote agent management (remote-agents.ts): the registered hosts with their record revision (part of every plan fingerprint). */
  async remoteAgentHosts(){return (await this.rows()).map(publicHost);}
  /**
@@ -241,7 +337,8 @@ export class SshHostService{
   */
  async commandContext(id:string){
   const row=await this.find(this.db.sql,{id}),config=SshHostConfiguration.parse(row.configuration),auth=config.auth??'host-user';
-  return {config,revision:Number(row.revision),auth,env:await this.authEnv(auth),extra:await this.authOptions(auth),knownHosts:await this.pinnedFile(id,config)};
+  const signal=await this.allowed(id,config.label,config.alias);
+  return {config,revision:Number(row.revision),auth,...await this.access(config,auth),knownHosts:await this.pinnedFile(id,config),signal};
  }
  /** Runs remote-agent ssh work under the same shutdown tracking as every other control-side ssh run. */
  async trackedRun<T>(signal:AbortSignal|undefined,work:(signal:AbortSignal)=>Promise<T>):Promise<T>{return this.tracked(signal,work);}
@@ -254,6 +351,7 @@ export class SshHostService{
   signal.throwIfAborted();
   const actor=ShellActor.parse(authority.actor),input=SshExecInput.parse(value);if(actor.kind==='owner'||!authority.binding)throw new AppError('forbidden','A trusted agent source binding is required for SSH approval',403);
   const row=await this.find(this.db.sql,{alias:input.alias}),config=SshHostConfiguration.parse(row.configuration);
+  await this.allowed(String(row.id),config.label,config.alias);
   const body={alias:input.alias,argv:input.argv,timeoutMs:input.timeoutMs,maxOutput:input.maxOutput,hostId:String(row.id),revision:Number(row.revision),target:config.user+'@'+config.host+':'+config.port,fingerprint:config.hostKey.fingerprint};
   const bindingHash=payloadHash(authority.binding),requestHash=payloadHash({actor,bindingHash,body});
   const decision=await this.db.sql.begin(async transaction=>{
@@ -270,11 +368,11 @@ export class SshHostService{
    return {kind:'pending' as const,id};
   }) as {kind:'approved'|'pending'|'denied';id:string};
   if(decision.kind!=='approved')throw new AppError(decision.kind==='denied'?'ssh_owner_approval_denied':'ssh_owner_approval_required',decision.kind==='denied'?'소유자가 이 SSH 명령을 거절했습니다. 다시 시도하거나 다른 경로로 우회하지 마세요.':'소유자의 우측 상단 알림에서 이 정확한 SSH 명령의 승인이 필요합니다. 아직 실행되지 않았습니다. 승인 후 정확히 같은 인자로 명시적으로 다시 요청하세요.',409,false,{approvalId:decision.id});
-  await authority.assertCurrent();signal?.throwIfAborted();
+  await authority.assertCurrent();signal?.throwIfAborted();const granted=await this.allowed(String(row.id),config.label,config.alias);
   await appendEvent(this.db.sql,{type:'ssh.exec_started',payload:{approvalId:decision.id,actor,alias:body.alias,argv:body.argv,hostId:body.hostId}});
   let result;
-  try{const auth=config.auth??'host-user',env=await this.authEnv(auth),extra=await this.authOptions(auth);result=await withPinnedKnownHosts(this.knownHostsDir,config,knownHosts=>this.run(SSH_BINARY,sshExecArgv(config,knownHosts,input.argv,Math.ceil(Math.min(input.timeoutMs,30000)/1000),extra),{env,timeoutMs:input.timeoutMs,maxOutput:input.maxOutput,signal}));}
-  catch(error){await appendEvent(this.db.sql,{type:'ssh.exec_result',payload:{approvalId:decision.id,actor,alias:body.alias,outcome:'failed',code:'ssh_spawn_failed'}});throw new AppError('ssh_spawn_failed','ssh를 시작하지 못했습니다',503,false,{approvalId:decision.id,cause:error instanceof Error?error.name:'Error'});}
+  try{const auth=config.auth??'host-user',{env,extra}=await this.access(config,auth);granted.throwIfAborted();result=await withPinnedKnownHosts(this.knownHostsDir,config,knownHosts=>this.run(SSH_BINARY,sshExecArgv(config,knownHosts,input.argv,Math.ceil(Math.min(input.timeoutMs,30000)/1000),extra),{env,timeoutMs:input.timeoutMs,maxOutput:input.maxOutput,signal:withSignal(granted,signal)}));}
+  catch(error){await appendEvent(this.db.sql,{type:'ssh.exec_result',payload:{approvalId:decision.id,actor,alias:body.alias,outcome:'failed',code:granted.aborted?'ssh_connection_off':'ssh_spawn_failed'}});if(granted.aborted)throw granted.reason;throw new AppError('ssh_spawn_failed','ssh를 시작하지 못했습니다',503,false,{approvalId:decision.id,cause:error instanceof Error?error.name:'Error'});}
   const failure=result.timedOut||result.aborted?{code:'ssh_exec_uncertain',message:'SSH 명령이 시간 초과 또는 취소로 중단되었습니다. 원격 효과는 불확실합니다. 자동으로 다시 실행하지 마세요.',effects:'unknown' as const}:sshFailure(result.code,result.output);
   const outcome=!failure?'completed':failure.effects==='none'?'failed':'uncertain';
   await appendEvent(this.db.sql,{type:'ssh.exec_result',payload:{approvalId:decision.id,actor,alias:body.alias,outcome,exitCode:result.code,outputBytes:Buffer.byteLength(result.output),outputHash:payloadHash(result.output),truncated:result.truncated,...failure?{code:failure.code}:{}}});
@@ -291,8 +389,8 @@ export function registerSshHostRoutes(app:FastifyInstance,{ssh,auth}:{ssh:SshHos
  const id=(request:FastifyRequest)=>z.object({id:z.uuid()}).parse(request.params).id;
  app.addHook('onRequest',async(request,reply)=>{if(request.url.split('?')[0]?.startsWith('/api/ssh/'))reply.header('cache-control','no-store');});
  app.get('/api/ssh/hosts',async request=>ssh.overview(await owner(request),{refresh:(request.query as {refresh?:unknown}|undefined)?.refresh==='1'}));
- app.post('/api/ssh/hosts/scan',async request=>ssh.scan(await owner(request,true),request.body));
- app.post('/api/ssh/hosts',async request=>ssh.register(await owner(request,true),request.body));
+ app.post('/api/ssh/hosts/scan',async request=>ssh.scan(await owner(request,true),request.body,{byOwner:true}));
+ app.post('/api/ssh/hosts',async request=>ssh.register(await owner(request,true),request.body,{byOwner:true}));
  app.post('/api/ssh/hosts/:id/test',{bodyLimit:1024},async request=>ssh.test(await owner(request,true),id(request),request.body));
  app.post('/api/ssh/hosts/:id/install-key',{bodyLimit:1024},async request=>ssh.installKey(await owner(request,true),id(request)));
  app.get('/api/ssh/identity',async request=>ssh.identity(await owner(request)));

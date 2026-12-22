@@ -4,7 +4,7 @@ import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {answer} from './ui-window-audit-fixtures.ts';
 import {collectorStatus} from './task-manager-prometheus-fixtures.ts';
-import {taskProcessList} from './task-manager-ui-fixtures.ts';
+import {taskNetwork,taskProcessList} from './task-manager-ui-fixtures.ts';
 
 /*
  * The 작업 관리자 in a real browser (the UI audit harness: real routes and stylesheets in a desktop window frame): graph strip above
@@ -14,7 +14,7 @@ import {taskProcessList} from './task-manager-ui-fixtures.ts';
 const root=fileURLToPath(new URL('../..',import.meta.url));
 type Override=(pathname:string,query:URLSearchParams)=>{status?:number;body:unknown}|null;
 const collectorOff:Override=pathname=>pathname==='/api/system/task-manager/prometheus'?{body:collectorStatus('disabled')}:pathname.startsWith('/api/system/task-manager/prometheus/')?{status:503,body:{error:{code:'service_unavailable',message:'꺼짐'}}}:null;
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 
 describe.skipIf(chrome===null)('작업 관리자 in a browser',()=>{
  let browser:Browser,server:ViteDevServer,base:string;
@@ -25,7 +25,7 @@ describe.skipIf(chrome===null)('작업 관리자 in a browser',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open({width=1200,mobile=false,override}:{width?:number;mobile?:boolean;override?:Override}={}):Promise<{page:Page;requests:string[]}>{
+ async function open({width=1200,height=860,mobile=false,override}:{width?:number;height?:number;mobile?:boolean;override?:Override}={}):Promise<{page:Page;requests:string[]}>{
   const page=await browser.newPage({viewport:mobile?{width,height:844}:{width:1680,height:1000},locale:'ko-KR'}),requests:string[]=[];
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
   await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
@@ -34,7 +34,7 @@ describe.skipIf(chrome===null)('작업 관리자 in a browser',()=>{
    const reply=override?.(url.pathname,url.searchParams)??answer('GET',url.pathname,url.searchParams);
    return route.fulfill({status:reply?.status??(reply?200:404),contentType:'application/json',body:JSON.stringify(reply?.body??{error:{code:'unmocked',message:'unmocked'}})});
   });
-  await page.goto(`${base}/audit.html?path=${encodeURIComponent('/system/metrics')}&width=${width}&height=860${mobile?'&mobile=1':''}`);
+  await page.goto(`${base}/audit.html?path=${encodeURIComponent('/system/metrics')}&width=${width}&height=${height}${mobile?'&mobile=1':''}`);
   await page.waitForSelector('.tm-process-table tbody tr',{timeout:20_000});
   return {page,requests};
  }
@@ -61,6 +61,72 @@ describe.skipIf(chrome===null)('작업 관리자 in a browser',()=>{
   await expect.poll(()=>page.evaluate(()=>document.querySelector('[role=tab][aria-selected="true"]')?.textContent)).toBe('메모리');
   expect(await page.evaluate(()=>document.querySelector('.tm-process-table th[aria-sort="descending"]')?.textContent)).toContain('메모리');
   await page.close();
+ },60_000);
+
+ it('keeps the graphs, toolbar and sticky column header fixed while only the table body scrolls',async()=>{
+  const {page}=await open();
+  try{
+   for(const name of ['CPU','메모리','디스크','네트워크']){
+    await tab(page,name);
+    const box=page.locator('.tm-process-list .mac-table-scroll');
+    await box.evaluate(node=>{node.scrollTop=0;});
+    const measure=()=>box.evaluate(node=>{
+     const rect=node.getBoundingClientRect(),win=node.closest('.desktop-window')!.getBoundingClientRect();
+     const top=(selector:string)=>document.querySelector(selector)!.getBoundingClientRect().top;
+     const outer=[document.querySelector('.mac-content')!,document.querySelector('.desktop-window-content')!,document.scrollingElement!];
+     return {fixed:['.tm-strip','.mac-toolbar','.tm-filters','.tm-process-table th'].map(top),row:top('.tm-process-table tbody tr'),scroll:node.scrollTop,
+      fits:rect.bottom<=Math.min(win.bottom,innerHeight)&&win.bottom-rect.bottom<50,outer:outer.map(el=>[el.scrollTop,el.scrollHeight-el.clientHeight])};
+    });
+    const before=await measure();expect(before.fits).toBe(true);
+    await box.hover();await page.mouse.wheel(0,380);
+    await expect.poll(async()=>(await measure()).scroll).toBeGreaterThan(0);
+    const after=await measure();expect(after.fixed).toEqual(before.fixed);expect(after.row).toBeLessThan(before.row);
+    for(const [scroll,overflow] of after.outer){expect(scroll).toBe(0);expect(overflow).toBeLessThanOrEqual(1);}
+   }
+   await tab(page,'CPU');
+   const first=page.locator('.tm-process-table tbody tr').first();
+   await first.focus();await page.keyboard.press('End');
+   const last=page.locator('.tm-process-table tbody tr').last();
+   expect(await last.getAttribute('aria-selected')).toBe('true');
+   expect(await last.evaluate(node=>{
+    const row=node.getBoundingClientRect(),box=node.closest('.mac-table-scroll')!.getBoundingClientRect();
+    return row.top>=node.closest('table')!.querySelector('th')!.getBoundingClientRect().bottom&&row.bottom<=box.bottom;
+   })).toBe(true);
+   await page.keyboard.press('Home');expect(await first.getAttribute('aria-selected')).toBe('true');
+   if(process.env.UI_CHANGE_SHOTS){
+    await page.locator('.tm-process-list .mac-table-scroll').evaluate(node=>{node.scrollTop=380;});
+    await page.locator('#audit-window').screenshot({path:process.env.UI_CHANGE_SHOTS+'/task-manager-scroll.png'});
+   }
+  }finally{await page.close();}
+ },60_000);
+
+ it('keeps a long connection table inside the window with its filters and columns visible',async()=>{
+  const network=taskNetwork();
+  const {page}=await open({override:pathname=>pathname==='/api/system/task-manager/network'?{body:{...network,connections:Array.from({length:160},(_,i)=>({...network.connections[0]!,localPort:50000+i}))}}:null});
+  try{
+   await tab(page,'연결');
+   const box=page.locator('.tm-network .mac-table-scroll');
+   const measure=()=>box.evaluate(node=>({scroll:node.scrollTop,header:node.querySelector('th')!.getBoundingClientRect().top,
+    filters:node.previousElementSibling!.getBoundingClientRect().top,bottom:node.getBoundingClientRect().bottom,
+    windowBottom:node.closest('.desktop-window')!.getBoundingClientRect().bottom,outer:node.closest('.mac-content')!.scrollTop}));
+   const before=await measure();expect(before.bottom).toBeLessThanOrEqual(before.windowBottom);
+   await box.hover();await page.mouse.wheel(0,380);
+   await expect.poll(async()=>(await measure()).scroll).toBeGreaterThan(0);
+   expect(await measure()).toMatchObject({header:before.header,filters:before.filters,bottom:before.bottom,outer:0});
+  }finally{await page.close();}
+ },60_000);
+
+ it('uses page scrolling instead of squeezing the process list in short windows or on a 390px phone',async()=>{
+  for(const config of [{height:420},{width:390,mobile:true}]){
+   const {page}=await open(config);
+   try{
+    const box=page.locator('.tm-process-list .mac-table-scroll');
+    const before=await box.evaluate(node=>({height:node.clientHeight,overflow:node.scrollHeight-node.clientHeight}));
+    expect(before.height).toBeGreaterThanOrEqual(144);expect(before.overflow).toBeLessThanOrEqual(1);
+    await page.locator('.tm-process-table tbody tr').last().scrollIntoViewIfNeeded();
+    expect(await box.evaluate(node=>[node.closest('.mac-content')!.scrollTop,node.closest('.desktop-window-content')!.scrollTop].some(scroll=>scroll>0))).toBe(true);
+   }finally{await page.close();}
+  }
  },60_000);
 
  it('hides a column no process has a value for (스레드 without thread counts)',async()=>{

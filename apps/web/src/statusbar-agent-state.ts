@@ -59,10 +59,10 @@ export function agentSummaries(view:AgentBarView,now:number):MenubarItemSummary[
  const state=stale?'stale':'ok';
 
  const sessions=data.sessions.count,subagents=data.subagents.count,longest=longestRunning(data,now);
- const working=sessions>0||subagents>0;
+ const working=sessions>0||subagents>0,background=data.background??0;
  const agent:MenubarItemSummary={id:'agent',label:'에이전트'+(longest!==null?' · '+formatElapsed(longest):''),
-  value:working?sessions+'개'+(subagents?' · 하위 '+subagents:''):'대기',
-  accessibleName:'에이전트 · 실행 중인 대화 '+sessions+'개, 하위 에이전트 '+subagents+'개'+(longest!==null?', 가장 오래 '+formatElapsed(longest):'')+', 오늘 실행 '+data.activity.runs+'회 · 활동 '+formatActiveTime(data.activity.activeMs)+suffix,
+  value:working?sessions+'개'+(subagents?' · 하위 '+subagents:''):background?'백그라운드 '+background:'대기',
+  accessibleName:'에이전트 · 실행 중인 대화 '+sessions+'개, 하위 에이전트 '+subagents+'개'+(background?', 백그라운드 작업 중인 대화 '+background+'개':'')+(longest!==null?', 가장 오래 '+formatElapsed(longest):'')+', 오늘 실행 '+data.activity.runs+'회 · 활동 '+formatActiveTime(data.activity.activeMs)+suffix,
   state};
 
  const quota=data.quota;

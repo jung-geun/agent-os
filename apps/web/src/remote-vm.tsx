@@ -241,7 +241,7 @@ function ConnectPanel({account,vm,onDone}:{account:Account;vm:Vm;onDone:()=>void
    <label><input type="radio" checked={auth==='host-user'} onChange={()=>setAuth('host-user')}/>호스트 사용자 키(ssh-agent)</label>
   </fieldset>
   {!vm.managed&&account.provider==='gcp'&&<div className="rvm-actions"><button type="button" className="secondary" disabled={action.busy} onClick={()=>void installKey()}>메타데이터에 AgentOS 키 넣기</button>{keyNote&&<span className="rvm-ok">{keyNote}</span>}</div>}
-  {!vm.managed&&account.provider!=='gcp'&&auth==='agentos-key'&&<p className="muted">이 VM에는 AgentOS 키가 없을 수 있습니다. 등록 뒤 SSH 서버 화면의 “AgentOS 키 설치”로 넣거나 호스트 사용자 키로 연결하세요.</p>}
+  {!vm.managed&&account.provider!=='gcp'&&auth==='agentos-key'&&<p className="muted">이 VM에는 AgentOS 키가 없을 수 있습니다. 등록 뒤 SSH 연결 화면의 “AgentOS 키 설치”로 넣거나 호스트 사용자 키로 연결하세요.</p>}
   {result?.state==='needs_confirmation'&&<fieldset className="rvm-choices"><legend>호스트 키 지문 확인</legend>
    <p className="muted">{result.reason}</p>
    {result.keys.map(item=><label key={item.fingerprint}><input type="radio" name="rvm-fp" checked={fingerprint===item.fingerprint} onChange={()=>{setFingerprint(item.fingerprint);setConfirmed(false);}}/><span>{item.type} <code className="rvm-wrap">{item.fingerprint}</code></span></label>)}

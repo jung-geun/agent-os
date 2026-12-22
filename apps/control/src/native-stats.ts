@@ -1,3 +1,8 @@
+import {CliUsageStats,type CliUsageRange} from '@agent-os/contracts/cli-models';
+import {tierEntry} from './model-tiers.ts';
+import {accountTier} from './native-account-balancer.ts';
+import type {RouterConnection} from './native-model-router.ts';
+import {CliToolStats} from './cli-tool-stats.ts';
 import {z} from 'zod';
 import type {Database} from '@agent-os/db';
 import {NativeModelUsage,NativeStats,NativeStatsQuery,nativeUsageSourceLabels,type NativeStatsRange,type NativeUsageBucket,type NativeUsageError,type NativeUsageErrorKind,type NativeUsageGroup,type NativeUsageRequest,type NativeUsageSource,type NativeUsageTotals} from '@agent-os/contracts/native-stats';
@@ -59,7 +64,7 @@ export function modelUsage(input:{source:NativeUsageSource;origin?:string|undefi
  return {
   source:input.source,...input.origin?{origin:clip(input.origin,40)}:{},connectionId:clip(input.connectionId,200),...input.connectionLabel?{connectionLabel:clip(input.connectionLabel,200)}:{},
   provider:clip(reply.provider??input.provider??'unknown',200),...reply.api?{api:clip(reply.api,200)}:{},model:clip(input.model,256),
-  ...counts,cost,costSource,...saved>0?{cacheSaved:saved}:{},
+  ...counts,cost,costSource,...input.price&&(catalog>0||counts.input+counts.output+counts.cacheRead+counts.cacheWrite===0)?{listCost:catalog}:{},...saved>0?{cacheSaved:saved}:{},
   stopReason:clip(reply.stopReason??'unknown',40),...reply.errorMessage&&reply.stopReason==='error'?failureOf(reply.errorMessage,reply.provider??input.provider??'unknown'):{},
   ...startedAt&&endedAt&&endedAt>=startedAt?{durationMs:endedAt-startedAt}:{},
   ...startedAt&&firstAt&&firstAt>=startedAt?{ttftMs:firstAt-startedAt}:{},
@@ -126,7 +131,47 @@ export class NativeUsageStats {
  private scanned=0;
  private syncing:Promise<void>|undefined;
  private readonly cache=new Map<string,{at:number;value:Promise<NativeStats>}>();
- constructor(private readonly db:Database,private readonly options:NativeStatsOptions){}
+ private readonly cliCache=new Map<CliUsageRange,{at:number;value:Promise<CliUsageStats>}>();
+ private readonly tools:CliToolStats;
+ constructor(private readonly db:Database,private readonly options:NativeStatsOptions){this.tools=new CliToolStats(db);}
+ cliStats(range:CliUsageRange):Promise<CliUsageStats>{
+  const now=this.now(),cached=this.cliCache.get(range),ttl=this.options.cacheMs??15_000;
+  if(cached&&now-cached.at<ttl)return cached.value;
+  const value=this.computeCli(range,now,ttl);
+  this.cliCache.set(range,{at:now,value});
+  value.catch(()=>{if(this.cliCache.get(range)?.value===value)this.cliCache.delete(range);});
+  return value;
+ }
+ private async computeCli(range:CliUsageRange,now:number,ttl:number):Promise<CliUsageStats>{
+  const from=range==='all'?-Infinity:now-spans[range];
+  const tools=this.tools.read(from,now,ttl).then(data=>({...data,toolsProblem:null}),()=>({tools:[],toolsTruncated:false,toolsProblem:'도구 기록을 읽지 못했습니다.'}));
+  await this.sync();
+  const connections=new Map((await this.options.connections().catch(()=>({items:[] as Connection[]}))).items.map(item=>[item.id,accountTier({...item,models:[],status:'configured'} as RouterConnection)]));
+  const blank=()=>({requests:0,failed:0,tokens:0,priced:0,cost:0,unpriced:0,included:0,unknown:0});
+  type Totals=ReturnType<typeof blank>;
+  const total=blank(),models=new Map<string,Totals>(),providers=new Map<string,Totals>(),accountKinds=new Map<string,Totals>();
+  const safe=(name:string)=>/^[\p{L}\p{N} ._:/()+-]{1,256}$/u.test(name)?name:'이름 가림';
+  const group=(map:Map<string,Totals>,name:string)=>{const row=map.get(name)??blank();map.set(name,row);return row;};
+  for(const {at,usage} of this.records){
+   if(at<from||at>now)continue;
+   const kind=connections.get(usage.connectionId),name=kind==='subscription'?'구독 포함':kind==='api'?'API':'알 수 없음';
+   const price=tierEntry({id:usage.model})?.price;
+   const counts=usage.input+usage.output+usage.cacheRead+usage.cacheWrite;
+   const cost=usage.listCost??(usage.costSource==='catalog'?usage.cost:price&&!usage.cacheRead&&!usage.cacheWrite?(usage.input*price.input+usage.output*price.output)/1e6:null);
+   const provider=safe(providerName(usage.provider));
+   for(const sum of [total,group(models,safe(usage.model)+' ('+provider+')'),group(providers,provider),group(accountKinds,name)]){
+    sum.requests++;sum.failed+=Number(usage.stopReason==='error');sum.tokens+=counts;
+    if(kind==='subscription')sum.included++;
+    else if(!kind)sum.unknown++;
+    else if(cost===null)sum.unpriced++;
+    else{sum.cost+=cost;sum.priced++;}
+   }
+  }
+  const view=({priced,cost,...sum}:Totals)=>({...sum,cost:priced?cost:null,share:total.requests?100*sum.requests/total.requests:0});
+  const groups=(map:Map<string,Totals>)=>[...map].map(([name,sum])=>({name,...view(sum)})).sort((a,b)=>b.requests-a.requests||a.name.localeCompare(b.name));
+  return CliUsageStats.parse({range,totals:view(total),models:groups(models),providers:groups(providers),accountKinds:groups(accountKinds),...await tools});
+ }
+
  private now(){return this.options.now?.()??Date.now();}
 
  /** Reads the records appended since the last read; concurrent callers share one read. */
@@ -202,17 +247,17 @@ export class NativeUsageStats {
  async usageMeter():Promise<UsageMeterEntry[]>{await this.sync();return [...this.meter.values()].map(entry=>({...entry,buckets:[...entry.buckets],...entry.errorCodes?{errorCodes:{...entry.errorCodes}}:{}}));}
 
  async stats(input:unknown):Promise<NativeStats>{
-  const query=NativeStatsQuery.parse(input??{}),key=query.range+'|'+query.tzOffset,now=this.now();
+  const query=NativeStatsQuery.parse(input??{}),withSeries=query.accountSeries==='1',key=query.range+'|'+query.tzOffset+'|'+query.accountSeries,now=this.now();
   const cached=this.cache.get(key);
   if(cached&&now-cached.at<(this.options.cacheMs??15_000))return cached.value;
   for(const [name,entry] of this.cache)if(now-entry.at>=(this.options.cacheMs??15_000))this.cache.delete(name);
-  const value=this.compute(query.range,query.tzOffset,now);
+  const value=this.compute(query.range,query.tzOffset,now,withSeries);
   this.cache.set(key,{at:now,value});
   value.catch(()=>{if(this.cache.get(key)?.value===value)this.cache.delete(key);});
   return value;
  }
 
- private async compute(range:NativeStatsRange,tzOffset:number,now:number):Promise<NativeStats>{
+ private async compute(range:NativeStatsRange,tzOffset:number,now:number,withSeries=false):Promise<NativeStats>{
   await this.sync();
   const records=this.records,first=records[0]?.at;
   const bucket=range==='1h'?'5m' as const:range==='24h'||range==='2d'||range==='3d'?'hour' as const:'day' as const,size=bucketSizes[bucket];
@@ -223,13 +268,19 @@ export class NativeUsageStats {
   for(let at=start;at<=to;at+=size)series.push({start:new Date(at).toISOString(),requests:0,failed:0,input:0,output:0,cacheRead:0,cacheWrite:0,cost:0});
   const connections=new Map((await this.options.connections().catch(()=>({items:[] as Connection[]}))).items.map(item=>[item.id,item]));
   const total=new Sum(),models=new Map<string,{sum:Sum;label:string;detail:string}>(),providers=new Map<string,{sum:Sum;accounts:Set<string>}>(),accounts=new Map<string,{sum:Sum;label:string;provider:string}>(),sources=new Map<NativeUsageSource,Sum>();
+  const accountTokens=new Map<string,number[]>();
   const inRange:UsageRecord[]=[];
   for(const record of records){
    if(record.at<from||record.at>to)continue;
    inRange.push(record);
    const {usage}=record;
    total.add(usage);
-   const slot=series[Math.floor((record.at-start)/size)];
+   const index=Math.floor((record.at-start)/size),slot=series[index];
+   if(slot&&withSeries){
+    let row=accountTokens.get(usage.connectionId);
+    if(!row){row=series.map(()=>0);accountTokens.set(usage.connectionId,row);}
+    row[index]=row[index]!+usage.input+usage.output+usage.cacheRead+usage.cacheWrite;
+   }
    if(slot){slot.requests++;if(usage.stopReason==='error')slot.failed++;slot.input+=usage.input;slot.output+=usage.output;slot.cacheRead+=usage.cacheRead;slot.cacheWrite+=usage.cacheWrite;slot.cost+=usage.cost;}
    const modelKey=usage.provider+'/'+usage.model;
    const model=models.get(modelKey)??{sum:new Sum(),label:usage.model,detail:providerName(usage.provider)};model.sum.add(usage);models.set(modelKey,model);
@@ -268,6 +319,7 @@ export class NativeUsageStats {
   return NativeStats.parse({
    range,from:fromIso,to:toIso,bucket,generatedAt:new Date(now).toISOString(),retentionDays:Math.round(this.options.retentionMs/day),since:first===undefined?null:new Date(first).toISOString(),
    totals:total.totals(),series,
+   ...withSeries?{accountSeries:[...accountTokens].map(([key,tokens])=>({key,tokens}))}:{},
    models:[...models].map(([key,item])=>group(key,item.label,item.detail,item.sum)).sort(byWeight),
    providers:[...providers].map(([key,item])=>group(key,providerName(key),item.accounts.size+'개 계정',item.sum)).sort(byWeight),
    accounts:[...accounts].map(([key,item])=>{const connection=connections.get(key);return group(key,accountLabel(key,item.label),providerName(item.provider),item.sum,connection?{subscription:connection.account!==undefined&&connection.account!==null}:{});}).sort(byWeight),

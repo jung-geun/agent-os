@@ -18,7 +18,7 @@ export interface TelegramApprovalBridge {
  available():boolean;
  /** Allowed Telegram users (a private chat has the id of its user). */
  allowedUsers():readonly string[];
- send(chatId:string,text:string,keyboard:unknown[][]):Promise<string>;
+ send(chatId:string,text:string,keyboard:unknown[][],mentionIds?:readonly string[]):Promise<string>;
  edit(chatId:string,messageId:string,text:string,keyboard:unknown[][]):Promise<void>;
  /** Answers a button press (a short note only the presser sees). */
  answer(callbackId:string,text?:string):Promise<void>;
@@ -81,10 +81,13 @@ export class TelegramMcpApprovals {
      // Only a run that started from a Telegram user goes back to its chat; others ask the Telegram managers in DM.
      let chat:string|null=null;
      if(record.origin.kind==='telegram'){try{chat=await this.options.sessionChat?.(record.sessionId)??null;}catch{chat=null;}}
-     const targets=chat?[chat]:bridge.allowedUsers().filter(this.options.isManager).slice(0,5);
+     const managers=bridge.allowedUsers().filter(this.options.isManager);
+     const targets=chat?[chat]:managers.slice(0,5);
+     const requesterId=record.origin.userId;
+     const mentions=requesterId&&managers.includes(requesterId)?[requesterId]:managers;
      let sent=0;
      for(const chatId of targets){
-      try{this.approvals.attachMessage(record.id,{platform:'telegram',channelId:chatId,messageId:await bridge.send(chatId,text,keyboard)});sent++;}catch(error){this.#report(error);}
+      try{this.approvals.attachMessage(record.id,{platform:'telegram',channelId:chatId,messageId:await bridge.send(chatId,text,keyboard,chatId.startsWith('-')?mentions:undefined)});sent++;}catch(error){this.#report(error);}
      }
      if(sent)this.approvals.setRendered(record.id,'telegram',shown);else this.#attempts.set(record.id,(this.#attempts.get(record.id)??0)+1);
      continue;

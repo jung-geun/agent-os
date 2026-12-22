@@ -70,11 +70,11 @@ describe.skipIf(chrome===null)('설정 app (macOS System Settings layout)',()=>{
   await shot(page,'settings-1200-agentos');
   const back=page.getByRole('button',{name:'뒤로'}),forward=page.getByRole('button',{name:'앞으로'});
   expect(await back.isDisabled()).toBe(true);
-  await sidebar.getByRole('link',{name:'개발 컴퓨터'}).click();
-  await expect.poll(()=>title(page)).toBe('개발 컴퓨터');
-  expect(await sidebar.getByRole('link',{name:'개발 컴퓨터'}).getAttribute('aria-current')).toBe('page');
+  await sidebar.getByRole('link',{name:'SSH 연결'}).click();
+  await expect.poll(()=>title(page)).toBe('SSH 연결');
+  expect(await sidebar.getByRole('link',{name:'SSH 연결'}).getAttribute('aria-current')).toBe('page');
   // Arrow keys move the selection in the sidebar and keep focus there.
-  await sidebar.getByRole('link',{name:'개발 컴퓨터'}).focus();
+  await sidebar.getByRole('link',{name:'SSH 연결'}).focus();
   await page.keyboard.press('ArrowDown');
   await expect.poll(()=>title(page)).toBe('Git 소스');
   await page.keyboard.press('ArrowDown');

@@ -2,6 +2,8 @@ import {useEffect,useRef} from 'react';
 import type {NativeOrigin,NativeSessionSummary} from '@agent-os/contracts/native-agent';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {StatePill} from './agent-chat-message.tsx';
+import {BackgroundPill} from './agent-chat-background.tsx';
+import type {NativeBackgroundCounts} from '@agent-os/contracts/native-agent';
 import {originDetails,originLabel} from './agent-chat-model.ts';
 import {liveLabels} from './agent-chat-session.ts';
 import {ExportMenu} from './agent-chat-export.tsx';
@@ -19,6 +21,8 @@ export interface ChatHeaderProps {
  title:string;
  /** The listed session (its state pill); undefined before the list has it. */
  state:NativeSessionSummary['lastState']|undefined;
+ /** Work the conversation started that still runs although its last run ended; null while a run works or nothing does. */
+ background?:NativeBackgroundCounts|null;
  /** A chat-channel conversation (Discord, Telegram, Slack): where it lives. null for a web conversation. */
  channel:{origin:NativeOrigin|null|undefined}|null;
  /** A sub-session's way back to its main session. */
@@ -39,7 +43,7 @@ function PanelIcon({open}:{open:boolean}){return <svg viewBox="0 0 20 20" width=
  * 태스크, side panel). On the mobile shell: the title on its own line with the channel it lives in (Discord · 서버 #채널, Telegram,
  * Slack) and the state below it, icon tools with counts, no export; the session list opens as a dimmed sheet.
  */
-export function ChatHeader({title,state,channel,crumb,sessionId,subsession,live,reconnect,sideView,sources,tasks,changes=0,onChanges,onSources,onTasks,onSession,listOpen,setListOpen}:ChatHeaderProps){
+export function ChatHeader({title,state,background=null,channel,crumb,sessionId,subsession,live,reconnect,sideView,sources,tasks,changes=0,onChanges,onSources,onTasks,onSession,listOpen,setListOpen}:ChatHeaderProps){
  const mobile=useWebDesktop()?.mobile===true,header=useRef<HTMLElement>(null),toggle=useRef<HTMLButtonElement>(null),wasOpen=useRef(false);
  // The mobile sheet takes the keyboard while it is open and gives it back to ☰; Escape closes it.
  useEffect(()=>{
@@ -52,6 +56,7 @@ export function ChatHeader({title,state,channel,crumb,sessionId,subsession,live,
   const escape=(event:KeyboardEvent)=>{if(event.key==='Escape'&&!event.defaultPrevented){event.preventDefault();setListOpen(false);}};
   document.addEventListener('keydown',escape);return()=>document.removeEventListener('keydown',escape);
  },[mobile,listOpen,setListOpen]);
+ const pill=background?<BackgroundPill counts={background} last={state??null}/>:state?<StatePill state={state}/>:null;
  const source=channel?<span className="chat-main-source" title={originDetails(channel.origin)}>{originLabel(channel.origin)}</span>:null;
  const reconnectButton=sessionId&&live==='lost'&&<button type="button" className="chat-link-button" title="실시간 연결이 끊겼습니다" onClick={reconnect}>다시 연결</button>;
  const tasksTitle=tasks.total?`하위 에이전트 ${tasks.total}개${tasks.live?` · ${tasks.live}개 작업 중`:''}`:'하위 에이전트 작업 목록';
@@ -64,7 +69,7 @@ export function ChatHeader({title,state,channel,crumb,sessionId,subsession,live,
    <div className="chat-main-title">
     {crumb&&<button type="button" className="chat-crumb" onClick={crumb.open}>‹ {crumb.title}</button>}
     <h1 title={title}>{title}</h1>
-    {(state||source)&&<div className="chat-main-meta">{state&&<StatePill state={state}/>}{source}</div>}
+    {(pill||source)&&<div className="chat-main-meta">{pill}{source}</div>}
    </div>
    <div className="chat-main-tools">
     {sessionId&&<span className="chat-sr" role="status">{live==='lost'?liveLabels.lost:''}</span>}
@@ -81,7 +86,7 @@ export function ChatHeader({title,state,channel,crumb,sessionId,subsession,live,
   <button type="button" className="chat-icon-button chat-list-toggle" aria-label="세션 목록" onClick={()=>setListOpen(!listOpen)}>☰</button>
   <div className="chat-main-title">
    {crumb&&<button type="button" className="chat-crumb" onClick={crumb.open}>‹ {crumb.title}</button>}
-   <h1>{title}</h1>{state&&<StatePill state={state}/>}{channel&&<OriginBadge origin={channel.origin}/>}
+   <h1>{title}</h1>{pill}{channel&&<OriginBadge origin={channel.origin}/>}
   </div>
   <div className="chat-main-tools">
    {/* The live connection is not labelled (a working stream is the normal state); a lost one is announced and offers a reconnect. */}

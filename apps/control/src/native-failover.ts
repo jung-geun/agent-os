@@ -431,6 +431,8 @@ export class NativeFailover {
   try{const {messages,queued}=read();this.state(run).last={messages:[...messages],queued:[...queued],binding:run.binding?{...run.binding}:undefined};}
   catch{this.state(run).last=undefined;}
  }
+ /** Continue on a binding selected by an owner-ordered tier, not the default chain. */
+ carryLast(run:FailoverRun){const state=this.state(run);state.carry=state.last;}
  /** The transcript the next attempt starts from, when failover continued the run (else undefined: the attempt starts as usual). */
  take(run:FailoverRun,target:{provider:string;api:string;id:string}):Carried|undefined{
   const state=this.runs.get(run),carry=state?.carry;

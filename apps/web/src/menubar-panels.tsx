@@ -7,7 +7,7 @@ import {MemoryUsageBar} from './memory-usage-bar.tsx';
 import {NetworkGraph,PercentGraph,StackedPercentGraph,UsageRing,WattsGraph} from './metric-charts.tsx';
 import {acceleratorDetail,acceleratorHeading,acceleratorLabel,acceleratorMissing,acceleratorPeakUsage,acceleratorReadout,acceleratorStateLabel,acceleratorTotalWatts,acceleratorWatts} from './accelerator-state.ts';
 import {StandaloneStatus} from './standalone-control.tsx';
-import {diskUsedPercent,hasHistory,hostConnectionSummary,memoryUsedPercent,menubarMonitorTab,metricsSampling,readinessLabel,refreshSeconds,type HostConnectionInput,type MenubarItemId,type MetricsView,type SystemItemId,type Readiness} from './menubar-state.ts';
+import {diskEstimateNote,diskUsedPercent,hasHistory,hostConnectionSummary,memoryUsedPercent,menubarMonitorTab,metricsSampling,readinessLabel,refreshSeconds,type HostConnectionInput,type MenubarItemId,type MetricsView,type SystemItemId,type Readiness} from './menubar-state.ts';
 import type {MetricTabKey} from './system-metrics-tabs.ts';
 import {collectorStatusKey,setCollectorEnabled} from './metrics-collector.ts';
 import {historyOffNote,type MetricsSource} from './system-metrics-source.ts';
@@ -122,7 +122,7 @@ export function MenubarPanel({item,titleId,view,connection,health,healthError,ac
    const disk=host?.disk,used=diskUsedPercent(disk);
    return <>
     <Hero item="disk" titleId={titleId} title="디스크" subtitle="홈 데이터 파일시스템"><HeroValue value={used} unit="%" note={missing}/></Hero>
-    <section className="menubar-card menubar-disk" aria-label="디스크 사용 추정"><UsageRing size={64} percent={used??undefined} label="APFS 회수 가능 공간을 반영한 디스크 사용 추정"/><dl className="menubar-rows">
+    <section className="menubar-card menubar-disk" aria-label="디스크 사용 추정"><UsageRing size={64} percent={used??undefined} label={diskEstimateNote}/><dl className="menubar-rows">
      <Row label="가용 추정">{disk?.availableImportantBytes!=null?metricBytes(disk.availableImportantBytes):missing}</Row>
      <Row label="즉시 여유">{disk?metricBytes(disk.availableBytes):missing}</Row>
      <Row label="전체">{disk?metricBytes(disk.totalBytes):missing}</Row>

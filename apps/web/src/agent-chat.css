@@ -614,7 +614,7 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 .chat-ask-live{margin:.2rem 0 .4rem;font-size:.8rem;color:var(--muted,#6b7280)}
 .chat-job .chat-task-top{display:flex;gap:.5rem;justify-content:space-between;align-items:baseline}
 .chat-job-state{font-size:.75rem;color:var(--muted,#6b7280);white-space:nowrap}
-.chat-job[data-state="running"] .chat-job-state{color:var(--accent,#2563eb)}
+.chat-job[data-state="running"] .chat-job-state{color:#0d4fae;color:light-dark(#0d4fae,#93bcfd)}
 .chat-job[data-state="failed"] .chat-job-state{color:var(--danger,#dc2626)}
 .chat-job{padding:.45rem .6rem;display:flex;flex-direction:column;gap:.2rem}
 

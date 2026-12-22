@@ -32,7 +32,7 @@ export function noticeMap(dashboard:NativeDashboard|undefined,approvals:readonly
  for(const item of dashboard?.recent??[]){
   if(asked.has(item.runId)||item.state==='cancelled')continue;
   const failed=item.state==='failed'||item.state==='interrupted';
-  map.set('run:'+item.runId,{key:'run:'+item.runId,kind:failed?'failed':'finished',title:(failed?'실행 실패 · ':'실행 완료 · ')+item.title,body:failed?'오류가 났습니다. 눌러서 확인하세요.':'작업이 끝났습니다.',sessionId:item.sessionId});
+  map.set('run:'+item.runId,{key:'run:'+item.runId,kind:failed?'failed':'finished',title:(failed?'실행 실패 · ':'답변 완료 · ')+item.title,body:failed?'오류가 났습니다. 눌러서 확인하세요.':'답변이 끝났습니다.',sessionId:item.sessionId});
  }
  for(const item of approvals??[])if(item.status==='pending')map.set('mcp:'+item.id,{key:'mcp:'+item.id,kind:'approval',title:'MCP 승인 대기',body:item.server+' · '+item.tool,sessionId:item.sessionId||null});
  for(const item of upgrades??[])if(item.state==='pending'){

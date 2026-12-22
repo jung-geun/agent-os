@@ -9,6 +9,7 @@ import {requireOwner} from '@agent-os/contracts/security';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import {requestHeaders} from './settings.ts';
+import {redactSecretText} from './secret-patterns.ts';
 import {hasDisplay,launchDetached,linuxViewerApps,openInViewer,pickViewer,viewerPaths,type InstalledApps,type MacViewerApp,type OpenPlan,type ViewerAppPaths,type ViewerChoice} from './terminal-viewer.ts';
 
 /*
@@ -63,7 +64,9 @@ export const allowedKeys=new Set(['enter','esc','tab','backspace','up','down','l
 const screenLimit=200_000;
 
 export interface HcRunner {(args:string[],options?:{timeoutMs?:number;input?:string}):Promise<{stdout:string;stderr:string;code:number}>}
-interface RawTerminal {address:string;name?:string|null;agent?:string|null;cwd?:string|null;state:string;turn?:number;status?:string|{state?:string|null;app?:string|null}|null;status_ms?:number|null;labels?:Record<string,string>;exit_code?:number|null;created_ms?:number;finished_ms?:number|null;argv?:string[];title?:string|null;cols?:number;rows?:number}
+interface RawTerminal {address:string;name?:string|null;agent?:string|null;cwd?:string|null;state:string;turn?:number;status?:string|{state?:string|null;app?:string|null}|null;status_ms?:number|null;labels?:Record<string,string>;exit_code?:number|null;created_ms?:number;finished_ms?:number|null;argv?:string[];title?:string|null;cols?:number;rows?:number;
+ /** The program in the terminal's foreground now (hc get; absent in older hc). */
+ foreground?:{argv?:string[]|null;cwd?:string|null;name?:string|null;pid?:number|null}|null;pid?:number|null}
 
 export function systemHc(path:string):HcRunner{
  return (args,options={})=>new Promise(done=>{
@@ -78,13 +81,52 @@ export function systemHc(path:string):HcRunner{
 /** The working/blocked/idle words herdr shows; finished terminals are "exited". */
 /** `hc ls` reports status as a word, `hc get` as {app,state} (OSC 7501): both end up as the state word. */
 const statusWord=(status:RawTerminal['status']):string|null=>typeof status==='string'?status:typeof status?.state==='string'?status.state:null;
+const programName=(value:string)=>(value.split('/').pop()??'').replace(/^-/,'');
+const isShell=(program:string)=>/^(?:ba|z|k|da|a|tc|c|fi)?sh$/.test(programName(program));
+/** Whether an argv is a shell at its prompt: no `-c <command>` and no script to run. */
+export function bareShell(argv:readonly string[]):boolean{
+ const [program,...rest]=argv;
+ if(!program||!isShell(program))return false;
+ for(let index=0;index<rest.length;index++){
+  const arg=rest[index]!;
+  if(arg==='--')return index+1>=rest.length;
+  if(/^[-+][oO]$/.test(arg)||arg==='--rcfile'||arg==='--init-file'){index++;continue;}
+  if(arg.startsWith('--'))continue;
+  if(/^-[A-Za-z]*c[A-Za-z]*$/.test(arg))return false;
+  if(!/^[-+]/.test(arg))return false;
+ }
+ return true;
+}
+/**
+ * A state the program reports wins (an agent CLI that says idle or blocked is not running work). hc reports none for plain programs
+ * (`status` null), so those are read from what runs: a terminal made with a command works while it is live, an interactive shell only
+ * while something other than a shell at its prompt is in the foreground. The pid tells nothing (a script `zsh -c` exec'ed has the
+ * terminal's own pid); a terminal kept open after its command (hc --keep) is a bare shell again and idle. An agent CLI without a report
+ * is idle, as before: it usually sits at its prompt, and nothing says otherwise. Without `foreground` (older hc) only argv decides.
+ */
 export function terminalState(raw:RawTerminal):AgentTerminal['state']{
  if(raw.state!=='live')return 'exited';
  const status=(statusWord(raw.status)??'').toLowerCase();
  if(/block|wait|input|ask|permission/.test(status))return 'blocked';
  if(/work|busy|run|think/.test(status))return 'working';
- return 'idle';
+ const kind=raw.labels?.['agentos.kind'];
+ if(status||kind==='agent'||kind==='agentos')return 'idle';
+ const command=!!raw.argv?.length&&!bareShell(raw.argv),front=raw.foreground;
+ if(front?.argv?.length)return bareShell(front.argv)?'idle':'working';
+ if(command)return 'working';
+ return front?.name&&!isShell(front.name)?'working':'idle';
 }
+/** One masked line of at most 120 characters: command lines can hold secrets, so masking comes before cutting. */
+export function terminalLabel(raw:Pick<RawTerminal,'address'|'name'|'argv'>):string{
+ const argv=raw.argv??[],script=isShell(argv[0]??'')?argv[argv.findIndex((arg,index)=>index>0&&/^-[A-Za-z]*c[A-Za-z]*$/.test(arg))+1]:undefined;
+ // terminalArgv puts the tool folders on PATH first: not part of what was asked for.
+ const command=(script&&script!==argv[0]?script:argv.join(' ')).replace(/^export PATH=[^;]*"\$PATH"; /,'');
+ const text=redactSecretText(raw.name||command||raw.address).replace(/\s+/g,' ').trim()||raw.address;
+ return text.length>120?text.slice(0,119)+'…':text;
+}
+/** A terminal an agent session made (agentos.by=<sessionId>) that works now, for the background summary (native-background.ts). */
+export interface TerminalWork {address:string;label:string;createdBy:string;startedAt:string|null;attach:string}
+const sessionRule=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function toTerminal(raw:RawTerminal):AgentTerminal{
  const labels=raw.labels??{};
  return {address:raw.address,name:raw.name??null,program:raw.agent??raw.argv?.[0]??null,cwd:raw.cwd??null,state:terminalState(raw),status:statusWord(raw.status),
@@ -114,6 +156,9 @@ export interface AgentTerminalOptions {
  /** Folder for the .command files (default os.tmpdir()) and how long they stay (default 30 s). */
  commandDir?:string;
  cleanupMs?:number;
+ /** The clock and times of the shared snapshot `working` reads: how long it is fresh, how long the last good one outlives failing reads, how long a caller waits. */
+ now?:()=>number;
+ workMs?:{fresh?:number;keep?:number;wait?:number;command?:number};
 }
 
 export class AgentTerminals {
@@ -167,6 +212,43 @@ export class AgentTerminals {
   const details=await Promise.all(raw.terminals.map(item=>this.#run(['get',item.address,'--json']).then(text=>({...item,...this.#json<RawTerminal>(text)}),()=>item)));
   return {...status,terminals:details.map(toTerminal)};
  }
+ /** The last good snapshot, each terminal with when it was last read. */
+ #work=new Map<string,{work:TerminalWork;seenAt:number}>();
+ #workAt=-Infinity;#workReading:Promise<void>|undefined;#workEpoch=0;
+ /** A terminal was made, typed into or ended here: the next `working` reads again. */
+ #workChanged(){this.#workEpoch++;this.#workAt=-Infinity;}
+ /**
+  * The terminals agent sessions made that work now. Every caller shares one snapshot (5 s) and one read; a caller waits 1.5 s at
+  * most and then gets the last known answer while the read goes on. A failing hc keeps the last known terminals for a minute (never "all
+  * ended" because of one failed read); it never throws. The owner's own terminals (agentos.by=owner, no label) are never included.
+  */
+ async working():Promise<TerminalWork[]>{
+  const now=this.options.now??Date.now,{fresh=5_000,keep=60_000,wait=1_500}=this.options.workMs??{};
+  if(now()-this.#workAt>=fresh){
+   this.#workReading??=this.#readWork(now).finally(()=>{this.#workReading=undefined;});
+   let timer:NodeJS.Timeout|undefined;
+   await Promise.race([this.#workReading,new Promise<void>(done=>{timer=setTimeout(done,wait);})]);clearTimeout(timer);
+  }
+  return [...this.#work.values()].filter(item=>now()-item.seenAt<=keep).map(item=>item.work);
+ }
+ async #readWork(now:()=>number){
+  const epoch=this.#workEpoch,timeoutMs=this.options.workMs?.command??3_000;
+  try{
+   if(!await this.#hc)return;
+   const {terminals}=this.#json<{terminals:RawTerminal[]}>(await this.#run(['ls','--json','--all'],{timeoutMs}));
+   if(!Array.isArray(terminals))throw new Error('hc ls: no terminals');
+   const mine=(raw:RawTerminal)=>sessionRule.test(raw.labels?.['agentos.by']??''),next=new Map<string,{work:TerminalWork;seenAt:number}>();
+   await Promise.all(terminals.filter(raw=>raw.state==='live'&&(!raw.labels||mine(raw))).map(async listed=>{
+    let raw=listed;
+    try{raw={...listed,...this.#json<RawTerminal>(await this.#run(['get',listed.address,'--json'],{timeoutMs}))};}
+    catch{const before=this.#work.get(listed.address);if(before){next.set(listed.address,before);return;}}
+    if(!mine(raw)||terminalState(raw)!=='working')return;
+    next.set(raw.address,{seenAt:now(),work:{address:raw.address,label:terminalLabel(raw),createdBy:raw.labels!['agentos.by']!.toLowerCase(),startedAt:raw.created_ms?new Date(raw.created_ms).toISOString():null,attach:'hc attach '+raw.address}});
+   }));
+   this.#work=next;
+  }catch{/* the last known terminals stay until `keep` is over */}
+  finally{this.#workAt=epoch===this.#workEpoch?now():-Infinity;}
+ }
  async get(address:string):Promise<AgentTerminal>{return toTerminal(this.#json<RawTerminal>(await this.#run(['get',AgentTerminals.address(address),'--json'])));}
  async create(input:unknown,by:string):Promise<AgentTerminal>{
   const spec=AgentTerminalCreate.parse(input);
@@ -175,6 +257,7 @@ export class AgentTerminals {
   if(spec.kind==='agent'&&!spec.command)throw new AppError('invalid_input','에이전트 터미널에는 실행할 명령(예: claude, codex)이 필요합니다.',422);
   const args=['run','--bg','--json','--no-parent','--outlive-parent','--label','agentos=1','--label','agentos.kind='+spec.kind,'--label','agentos.by='+by,...spec.name?['--name',spec.name]:[],...spec.cwd?['--cwd',spec.cwd]:[],...spec.keep?['--keep']:[],...argv.length?['--',...argv]:[]];
   const started=this.#json<RawTerminal>(await this.#run(args,{timeoutMs:30_000}));
+  this.#workChanged();
   return this.get(started.address).catch(()=>toTerminal(started));
  }
  async screen(address:string,lines=200):Promise<AgentTerminalScreen>{
@@ -195,17 +278,18 @@ export class AgentTerminals {
    if(bad)throw new AppError('invalid_input','허용되지 않은 키입니다: '+bad,422);
    await this.#run(['keys',address,...input.keys.map(key=>key.toLowerCase())]);
   }
+  this.#workChanged();
   return {ok:true};
  }
- async interrupt(address:string){await this.#run(['interrupt',AgentTerminals.address(address)]);return {ok:true as const};}
+ async interrupt(address:string){await this.#run(['interrupt',AgentTerminals.address(address)]);this.#workChanged();return {ok:true as const};}
  /** Waits until it stops working (hc wait), at most timeoutSec; it keeps running either way. */
  async wait(address:string,timeoutSec=60):Promise<AgentTerminal>{
   const seconds=Math.max(1,Math.min(600,Math.round(timeoutSec)));
   await this.#run(['wait',AgentTerminals.address(address),'--timeout',String(seconds)],{timeoutMs:(seconds+15)*1000}).catch(()=>undefined);
   return this.get(address);
  }
- async kill(address:string){await this.#run(['kill',AgentTerminals.address(address)]);return {ok:true as const};}
- async remove(address:string){await this.#run(['rm',AgentTerminals.address(address)]);return {ok:true as const};}
+ async kill(address:string){await this.#run(['kill',AgentTerminals.address(address)]);this.#workChanged();return {ok:true as const};}
+ async remove(address:string){await this.#run(['rm',AgentTerminals.address(address)]);this.#workChanged();return {ok:true as const};}
  async #appPaths():Promise<ViewerAppPaths>{
   const paths=viewerPaths(homedir()),pick=async(app:MacViewerApp)=>{for(const path of paths[app])if(await exists(path))return path;return paths[app][0]!;};
   const linux=Object.fromEntries(await Promise.all(linuxViewerApps.map(async app=>[app,this.#platform==='linux'?await this.#which(app)??app:app] as const))) as Record<typeof linuxViewerApps[number],string>;

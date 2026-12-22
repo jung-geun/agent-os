@@ -119,7 +119,7 @@ export class RemoteAgentService{
  private expire(state:State){const now=this.iso();for(const plan of state.plans)if(plan.state==='pending'&&plan.expiresAt<=now){plan.state='expired';plan.resolvedAt=now;}state.plans=state.plans.filter(plan=>plan.state==='pending'||plan.resolvedAt!==null&&plan.resolvedAt>this.iso(-7*24*3600_000)).slice(-200);}
  private async audit(type:string,payload:Record<string,unknown>){try{await this.options.audit?.(type,payload);}catch{/* audit failure never changes the result */}}
  private async hosts(){return this.options.shell.hosts();}
- private async host(hostId:string){const host=(await this.hosts()).find(item=>item.id===z.uuid().parse(hostId));if(!host)throw new AppError('ssh_host_not_found','등록된 SSH 서버를 찾을 수 없습니다. SSH 서버 탭에서 먼저 등록하세요',404);return host;}
+ private async host(hostId:string){const host=(await this.hosts()).find(item=>item.id===z.uuid().parse(hostId));if(!host)throw new AppError('ssh_host_not_found','등록된 SSH 서버를 찾을 수 없습니다. SSH 연결 탭에서 먼저 등록하세요',404);return host;}
  private detection(state:State,hostId:string):HostDetection|null{const value=state.detections[hostId];return value?value as HostDetection:null;}
  private view(state:State,row:AgentRecord):RemoteAgentView{
   const detected=this.detection(state,row.hostId)?.agents[row.kind]??emptyAgent(row.kind);

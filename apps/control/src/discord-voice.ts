@@ -1,3 +1,4 @@
+import {suppressNotifications} from './discord-live.ts';
 import type {NativeVoice} from './native-voice.ts';
 
 /** The Discord side of voice (native-voice.ts): the `/voice` command and the upload of a spoken answer. */
@@ -21,10 +22,10 @@ export async function voiceCommand(voice:NativeVoice,channelId:string,text:strin
 }
 
 /** Uploads an audio file as a message attachment (a regular file, not Discord's voice message format). Throws on failure. */
-export async function uploadVoice(input:{apiBase:string;token:string;fetch:typeof fetch;channelId:string;replyTo?:string|undefined;file:{data:Buffer;mimeType:string;name:string};signal:AbortSignal}):Promise<void>{
+export async function uploadVoice(input:{apiBase:string;token:string;fetch:typeof fetch;channelId:string;file:{data:Buffer;mimeType:string;name:string};signal:AbortSignal}):Promise<void>{
  const form=new FormData();
  const extension=/\.([a-z0-9]+)$/i.exec(input.file.name)?.[1]??'m4a';
- form.set('payload_json',JSON.stringify({content:'-# 🔊 음성 답변',allowed_mentions:{parse:[]},...input.replyTo?{message_reference:{message_id:input.replyTo,fail_if_not_exists:false}}:{},attachments:[{id:0,filename:'answer.'+extension}]}));
+ form.set('payload_json',JSON.stringify({content:'-# 🔊 음성 답변',allowed_mentions:{parse:[]},flags:suppressNotifications,attachments:[{id:0,filename:'answer.'+extension}]}));
  form.set('files[0]',new Blob([input.file.data as BlobPart],{type:input.file.mimeType}),'answer.'+extension);
  const response=await input.fetch(input.apiBase.replace(/\/+$/,'')+'/channels/'+input.channelId+'/messages',{method:'POST',headers:{Authorization:'Bot '+input.token},body:form,redirect:'error',signal:AbortSignal.any([input.signal,AbortSignal.timeout(60_000)])});
  await response.body?.cancel();

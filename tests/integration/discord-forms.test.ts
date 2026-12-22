@@ -76,7 +76,10 @@ describe('Discord question audiences, polls and surveys',()=>{
  it('only the requester answers by default; anyone else is told so, only to them',async()=>{
   await start({question:'어느 브랜치에 배포할까요?',kind:'single',options:[{label:'main'},{label:'staging'}]});
   say('질문해 줘');
-  const {id,embed,buttons}=await card('❓');
+  const {id,message,embed,buttons}=await card('❓');
+  expect(message.body).toMatchObject({content:'<@'+OWNER+'>',allowed_mentions:{parse:[],users:[OWNER]}});
+  expect(message.body.message_reference).toBeUndefined();
+  expect(message.body.flags).toBeUndefined();
   expect(embed.footer!.text).toContain('owner님만 답할 수 있습니다');
   expect(buttons.map(button=>button.label)).toEqual(['main','staging']);
   const refused=await callbackOf(click(3,id,{custom_id:buttons[0]!.custom_id,component_type:2},MINA,'mina'));
@@ -105,7 +108,7 @@ describe('Discord question audiences, polls and surveys',()=>{
   const {id,message,embed,buttons}=await card('🔒');
   // The card names the requester and shows neither the question nor its choices.
   expect(message.content).toBe('<@'+OWNER+'>');
-  expect(message.body.allowed_mentions).toEqual({users:[OWNER]});
+  expect(message.body.allowed_mentions).toEqual({parse:[],users:[OWNER]});
   expect(JSON.stringify(message.body)).not.toContain('급여');
   expect(buttons.map(button=>button.label)).toEqual(['답하기']);
   expect((await callbackOf(click(3,id,{custom_id:buttons[0]!.custom_id,component_type:2},MINA,'mina'))).data!.content).toBe('이 질문은 owner님만 볼 수 있습니다.');

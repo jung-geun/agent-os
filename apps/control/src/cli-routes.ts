@@ -1,6 +1,8 @@
+import {registerCliModelRoutes} from './cli-model-routes.ts';
 import type {GitSourceService} from './git-sources.ts';
 import {registerGitSourceCliRoutes} from './git-sources-routes.ts';
 import {registerCliComposerRoutes} from './cli-composer-routes.ts';
+import {registerCliTaskRoutes,type CliTaskDeps} from './cli-task-routes.ts';
 import {registerCliFastRoutes,type FastViews} from './cli-fast-routes.ts';
 import {registerOllamaCliRoutes,type OllamaConnectionService} from './ollama-connections.ts';
 import {randomBytes} from 'node:crypto';
@@ -9,7 +11,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {constantTimeEqual} from '@agent-os/contracts/security';
-import type {NativeEvent} from '@agent-os/contracts/native-agent';
+import {SessionListQuery,type NativeEvent} from '@agent-os/contracts/native-agent';
 import {CliSettingChange,cliTokenFile,cliTokenPrefix,type CliOverview} from '@agent-os/contracts/local-cli';
 import {currentAgentAuthority} from './agent-principal.ts';
 import {currentEditionInfo,describeEdition} from './edition.ts';
@@ -59,14 +61,14 @@ export interface CliRouteDeps {
  fast?:FastViews;
  /** Generation mode: also accept the token another generation wrote to the file since this one started. */
  sharedToken?:boolean;
- agent:Pick<NativeAgentService,'sessionAdmin'|'sharedExport'|'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>;
+ agent:Pick<NativeAgentService,'sessionAdmin'|'sharedExport'|'status'|'listSessions'|'createSession'|'detail'|'submit'|'cancel'|'resumeSession'|'getSession'|'subscribe'|'eventsAfter'|'lastSeq'|'sideCommand'|'toolRules'|'queue'|'cancelQueued'|'clearQueue'|'branchTree'|'forkSession'|'rewindSession'|'switchBranch'>&Partial<Pick<NativeAgentService,'cliTierRouting'|'cliUsageStats'>>;
  settings:Pick<AgentOSSettings,'entries'|'ownerSet'|'history'>;
  discord?:Pick<DiscordChannelService,'status'>|undefined;
  upgrade?:Pick<UpgradeService,'list'>|undefined;
  releases?:Pick<ReleaseWatcher,'status'>|undefined;
  /** Release-bundle installs: <home>/update/state.json (the version installed and the last `agentos update` result). */
  packageUpdate?:()=>Promise<{current:string|null;last:{at:string;from:string|null;to:string|null;outcome:string;error:string|null}|null}|null>;
- models?:Pick<ModelConnectionService,'connections'|'catalog'|'check'>|undefined;
+ models?:Pick<ModelConnectionService,'connections'|'catalog'|'check'>&Partial<Pick<ModelConnectionService,'discover'>>|undefined;
  ollama?:OllamaConnectionService|undefined;
  store:{set(name:string,value:string):Promise<void>;get?(name:string):Promise<string|undefined>};
  controlPort:number;
@@ -95,7 +97,7 @@ export function authorizeCli(request:Pick<FastifyRequest,'headers'>&{raw:{socket
  if(!(typeof token==='string'?[token]:token).some(value=>constantTimeEqual(given,'Bearer '+value)))throw new AppError('unauthorized','agentos CLI 토큰이 없거나 맞지 않습니다.',401);
 }
 
-export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
+export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pick<CliTaskDeps,'agent'>){
  const token=cliTokenPrefix+randomBytes(32).toString('base64url');
  await deps.store.set(cliTokenFile,token);
  // Generation mode (control-generation.ts): a generation started beside this one rotates the file; this one also accepts the token in
@@ -104,37 +106,41 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  const read=deps.store.get?.bind(deps.store);
  if(deps.sharedToken&&read){const timer=setInterval(()=>{void read(cliTokenFile).then(value=>{const next=value?.trim();if(next&&next.startsWith(cliTokenPrefix))latest=next;},()=>undefined);},2_000);timer.unref();app.addHook('onClose',async()=>{clearInterval(timer);});}
  const local=(request:FastifyRequest)=>authorizeCli(request,latest===token?token:[token,latest],deps.controlPort);
+ registerCliModelRoutes(app,local,deps);
  if(deps.fast)registerCliFastRoutes(app,local,deps.fast);
  registerGitSourceCliRoutes(app,local,()=>deps.gitSources?.());
  if(deps.questions)registerCliQuestionRoutes(app,{local,questions:deps.questions});
  if(deps.ollama)registerOllamaCliRoutes(app,local,deps.ollama);
  // What the agent TUI shows around its input: providers, quota, context, model, git branch, work folder (read-only).
  registerCliComposerRoutes(app,{local,agent:deps.agent,models:deps.models});
+ // Its panel of sub-agents and background jobs (← ←).
+ registerCliTaskRoutes(app,{local,agent:deps.agent});
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/cli/'))reply.header('cache-control','no-store');return payload;});
 
  app.get('/api/cli/overview',async(request):Promise<CliOverview>=>{
   local(request);
+  const summary=z.object({view:z.literal('summary').optional()}).parse(request.query??{}).view==='summary';
   const status=await deps.agent.status();
   const discord=deps.discord?.status();
-  const connections=deps.models?await deps.models.connections().then(result=>result.items,()=>[]):[];
+  const connections=!summary&&deps.models?await deps.models.connections().then(result=>result.items,()=>[]):[];
   const items=deps.upgrade?await deps.upgrade.list().catch(()=>[]):[];
   const releases=deps.releases?await deps.releases.status().catch(()=>null):null;
   const packageUpdate=deps.packageUpdate?await deps.packageUpdate().catch(()=>null):null;
-  const sandbox=await execSandboxStatus(detectExecIsolation).catch(()=>null);
+  const sandbox=summary?null:await execSandboxStatus(detectExecIsolation).catch(()=>null);
   return {
-   agent:{enabled:status.config.enabled,connectionId:status.config.connectionId,model:status.config.model,blocker:status.blocker,memory:status.memory},
-   discord:discord?{enabled:discord.enabled,tokenSet:discord.tokenSet,state:discord.state,botName:discord.botName,error:discord.error,warning:discord.warning}:null,
+   agent:{enabled:status.config.enabled,connectionId:status.config.connectionId,model:status.config.model,blocker:summary?null:status.blocker,memory:summary?{state:status.memory.state,detail:''}:status.memory},
+   discord:discord?{enabled:discord.enabled,tokenSet:discord.tokenSet,state:discord.state,botName:summary?null:discord.botName,error:summary?null:discord.error,warning:summary?null:discord.warning}:null,
    models:connections.map(item=>({id:item.id,label:item.label,providerId:item.providerId,status:item.status,models:item.models.length})),
    execSandbox:sandbox?{mode:sandbox.mode,active:sandbox.active,summary:sandbox.summary,hint:sandboxHint(sandbox)}:null,
    edition:{...currentEditionInfo(),label:describeEdition()},
    upgrade:{busy:items.some(item=>item.state==='approved'||item.state==='running'),
-    items:items.slice(0,5).map(item=>({id:item.id,state:item.state,summary:item.summary,createdAt:item.createdAt,message:item.result?.message??null})),
-    package:packageUpdate,
-    releases:releases?{auto:releases.auto,installedVersion:releases.installedVersion,latestTag:releases.latestTag,lastCheckAt:releases.lastCheckAt,lastResult:releases.lastResult?.message??null}:null},
+    items:summary?[]:items.slice(0,5).map(item=>({id:item.id,state:item.state,summary:item.summary,createdAt:item.createdAt,message:item.result?.message??null})),
+    package:summary&&packageUpdate?.last?{...packageUpdate,last:{...packageUpdate.last,error:null}}:packageUpdate,
+    releases:releases?{auto:releases.auto,installedVersion:releases.installedVersion,latestTag:releases.latestTag,lastCheckAt:releases.lastCheckAt,lastResult:(summary?releases.lastResult?.state:releases.lastResult?.message)??null}:null},
   };
  });
 
- app.get('/api/cli/sessions',async request=>{local(request);const {items}=await deps.agent.listSessions(z.object({archived:z.enum(['hide','only']).default('hide')}).parse(request.query??{}).archived);return {items:items.filter(item=>item.parentSessionId===null)};});
+ app.get('/api/cli/sessions',async request=>{local(request);const query=SessionListQuery.parse(request.query??{}),{items}=await deps.agent.listSessions(query.archived,{background:query.background==='1'});return {items:items.filter(item=>item.parentSessionId===null)};});
  app.post('/api/cli/sessions',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.createSession(request.body??{}));});
  app.get('/api/cli/sessions/:id',async request=>{local(request);return deps.agent.detail(Id.parse(request.params).id);});
  // Session management (native-session-admin.ts): the CLI may import from any path the owner's account can read.

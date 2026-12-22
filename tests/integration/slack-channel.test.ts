@@ -237,12 +237,16 @@ describe('Slack channel for the native agent (Socket Mode)',()=>{
   const asks=()=>slack.posted(DM).filter(call=>buttonsOf(call).length>0);
   await until(()=>asks().length===1,'question with buttons');
   const ask=asks()[0]!,buttons=buttonsOf(ask);
+  expect(ask.params.text).toContain('<@'+OWNER+'>');
+  expect(ask.params.reply_broadcast).toBeUndefined();
+  expect(ask.params.link_names).toBe('false');
   expect(buttons.map(item=>item.text.text)).toEqual(['A안','B안','✏️ 직접 입력']);
   slack.click(OWNER,DM,ask.ts!,buttons[1]!.action_id);
   await until(()=>agent.submits.length===2,'answer submitted');
   expect(agent.submits[1]!.message).toContain('B안');
   expect(agent.submits[1]!.idempotencyKey).toMatch(/^slack:cb:/);
   await until(()=>slack.of('chat.update').some(call=>call.params.ts===ask.ts&&shown(call).includes('B안')&&buttonsOf(call).length===0),'question shows the answer');
+  expect(slack.of('chat.update').filter(call=>call.params.ts===ask.ts).every(call=>!String(call.params.text).includes('<@'))).toBe(true);
   // A second click is refused, only to the clicker.
   slack.click(OWNER,DM,ask.ts!,buttons[0]!.action_id);
   await until(()=>slack.of('chat.postEphemeral').length===1,'ephemeral note');

@@ -10,6 +10,10 @@ export class DetachedJobs {
  // Keep bounded, masked results for a follow-up's jobs tool. Never retain its model, tools or run.
  private readonly history=new Map<string,{conversationId:string;requester:NativeRequester;job:BackgroundJob}>();
  get size(){return this.entries.size;}
+ /** Whether the job `jobId` of the run `runId` still runs apart from its run. */
+ has(runId:string,jobId:string){for(const [job,entry] of this.entries)if(entry.parentRunId===runId&&job.id===jobId)return true;return false;}
+ /** The jobs still running apart from their run, with the conversation each belongs to. */
+ open():{conversationId:string;parentRunId:string;job:BackgroundJob}[]{return [...this.entries].map(([job,entry])=>({conversationId:entry.conversationId,parentRunId:entry.parentRunId,job}));}
  visible(conversationId:string,requester:NativeRequester|null){
   const same=(e:{conversationId:string;requester:NativeRequester})=>e.conversationId===conversationId&&JSON.stringify(e.requester)===JSON.stringify(requester);
   return [...[...this.entries].filter(([,entry])=>same(entry)).map(([job])=>job),...[...this.history.values()].filter(same).map(e=>e.job)];

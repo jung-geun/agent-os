@@ -8,7 +8,7 @@ import {requestHeaders} from './settings.ts';
 import {DevHostAliasInput,type DevHostService} from './dev-hosts.ts';
 
 /*
- * 설정 › 에이전트 › 개발 컴퓨터 (apps/web/src/dev-hosts.tsx). The real owner only: agents are refused here (agent-route-policy.ts deny)
+ * 설정 › SSH 연결 (apps/web/src/dev-hosts.tsx). The real owner only: agents are refused here (agent-route-policy.ts deny)
  * and use exec host / dev_hosts / dev_sync instead, which follow the run's role, cards and permission mode.
  */
 export function registerDevHostRoutes(app:FastifyInstance,{devHosts,auth}:{devHosts:DevHostService;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>}){
@@ -23,7 +23,7 @@ export function registerDevHostRoutes(app:FastifyInstance,{devHosts,auth}:{devHo
  app.addHook('onRequest',async(request,reply)=>{if(request.url.split('?')[0]?.startsWith('/api/dev-hosts'))reply.header('cache-control','no-store');});
  app.get('/api/dev-hosts',async request=>devHosts.overview(await owner(request)));
  app.get('/api/dev-hosts/connections',async request=>{await owner(request);return Object.fromEntries(devHosts.usable().map(([alias])=>[alias,devHosts.connections.status(alias)]));});
- app.addHook('onClose',async()=>devHosts.connections.closeAll());
+ app.addHook('onClose',async()=>{devHosts.unwatch();devHosts.connections.closeAll();});
  app.post('/api/dev-hosts/:alias/connection',{bodyLimit:1024},async request=>{
   await owner(request,true);const host=alias(request),{action}=z.object({action:z.enum(['open','close'])}).strict().parse(request.body);
   devHosts.require(host);if(action==='open')return devHosts.connections.open(host);
