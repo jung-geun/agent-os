@@ -49,3 +49,17 @@
 /* A page built from the kit (section.mac-pane): its heading, then group boxes on the grey pane. */
 .settings-detail .mac-pane>h2{margin:0 0 14px}
 .settings-detail .mac-pane>p{max-width:78ch}
+/* The two areas (에이전트 | AgentOS): tabs across the sidebar, one line saying what the area holds, then its items by section. */
+.settings-app .mac-sidebar .settings-areas{flex:none;width:auto}
+.settings-app .mac-sidebar .settings-areas>[role=tab]{flex:1 1 0;justify-content:center;min-width:0}
+.settings-area-list{display:grid;gap:10px;min-width:0}
+.settings-area-summary{margin:0;padding:0 6px;color:var(--mac-secondary);font-size:12px;line-height:1.45}
+/* A search result that is a tab or one setting key: its name over where it is. */
+.settings-result{display:grid;min-width:0}
+.settings-result-name,.settings-result-where{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.settings-result-where{color:var(--mac-secondary);font-size:11px;font-weight:400}
+/* The overview: each area under its own heading. */
+.settings-overview .settings-area{margin:0 0 6px;min-width:0}
+.settings-overview .settings-area>h2{margin:0 0 4px}
+.settings-overview .settings-area>.settings-area-summary{margin:0 0 14px;padding:0 4px;font-size:13px}
+

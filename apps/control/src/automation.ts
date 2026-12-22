@@ -1,3 +1,4 @@
+import {selectAutomationQuotaRoute,storedAutomationQuota} from './automation-quota-preflight.ts';
 import {existsSync} from 'node:fs';
 import {pinBackgroundModel} from './background-model.ts';
 import {isLeaderProcess} from './control-generation.ts';
@@ -26,6 +27,7 @@ import {dmReportLabel,type ReportRouteInEffect} from '@agent-os/contracts/report
  */
 
 export interface AutomationAgent {
+ automationQuotaSnapshot?(connectionId:string):Promise<Parameters<typeof storedAutomationQuota>[0]>;
  createSession(input:{title:string}):Promise<{id:string}>;
  getSession(id:string):Promise<unknown>;
  /** The newest conversation this automation's runs went into, from the agent's own journal (when the engine's record is missing). */
@@ -33,7 +35,7 @@ export interface AutomationAgent {
  /** `requester` marks the run as an automation's (never a manager: it cannot change AgentOS settings). */
  submit(sessionId:string,input:{message:string;idempotencyKey:string},requester?:{kind:'automation';id:string;untrusted?:true}):Promise<{runId:string}>;
  completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
- /** Pins a conversation to a model (the action's connectionId + model). */
+ /** Pins a conversation to the action's model and returns the updated session. */
  setSessionModel?(sessionId:string,input:{connectionId:string;model:string}):Promise<unknown>;
  /** The light-tier model of the default model's family (background-model.ts): where an action without a model of its own runs. */
  lightSessionModel?():Promise<{connectionId:string;model:string}|null>;
@@ -804,16 +806,39 @@ export class AutomationService {
  private async runAgent(action:Extract<AutomationAction,{type:'agent'|'skill'}>,item:Automation,entry:AutomationHistoryEntry,{event,depth}:Context):Promise<Outcome>{
   const agent=this.options.agent;
   if(!agent)return {status:'failed',detail:'unavailable',excerpt:'에이전트를 쓸 수 없습니다.'};
+  const {connectionId,model}=action;
+  const modelError=(excerpt:string):Outcome=>({status:'failed',detail:'error',excerpt});
+  if((connectionId!==undefined||model!==undefined)&&(!connectionId||!model))return modelError('모델 연결과 모델은 함께 지정해야 합니다.');
+  const explicit=connectionId&&model?{connectionId,model}:null;
+  if(explicit&&action.sessionMode==='fixed')return modelError('고정 대화는 자체 모델을 사용하므로 자동화 모델을 지정할 수 없습니다.');
+  if(explicit&&agent.automationQuotaSnapshot){
+   // Unknown, unavailable or stale readings do not change existing routing behavior.
+   const snapshot=await agent.automationQuotaSnapshot(explicit.connectionId).catch(()=>undefined);
+   const quota=storedAutomationQuota(snapshot,this.now().getTime());
+   const decision=selectAutomationQuotaRoute({mode:'exact',configured:{...explicit,billing:'subscription',tier:'',quota},allowedCompatibleAlternatives:[]});
+   if(decision.kind==='quota-unavailable')return modelError('구독 사용 한도가 소진되어 실행하지 않았습니다.'+(decision.resetAt?' 초기화: '+decision.resetAt:' 초기화 시각은 알 수 없습니다.'));
+  }
   let sessionId:string;
+  let fresh=false;
   if(action.sessionMode==='fixed'&&action.sessionId)sessionId=action.sessionId;
   else if(action.sessionMode==='dedicated'&&this.sessions[item.id]&&await agent.getSession(this.sessions[item.id]!).then(()=>true,()=>false))sessionId=this.sessions[item.id]!;
   else if(action.sessionMode==='dedicated'&&await this.foundSession(agent,item.id))sessionId=this.sessions[item.id]!;
   else{
+   if(explicit&&!agent.setSessionModel)return modelError('자동화 모델을 지정할 수 없습니다.');
    sessionId=(await agent.createSession({title:automationSessionTitle(item.name)})).id;
-   if(action.connectionId&&action.model&&agent.setSessionModel)await agent.setSessionModel(sessionId,{connectionId:action.connectionId,model:action.model}).catch(error=>this.options.onError?.(error));
-   else await pinBackgroundModel(agent,this.options.store,sessionId);
-   if(action.sessionMode==='dedicated'){this.sessions[item.id]=sessionId;void this.saveHistory().catch(()=>undefined);}
+   fresh=true;
   }
+  if(explicit){
+   // Do not rewrite a reused conversation's model: it may already have work in flight.
+   try{
+    const session=fresh?await agent.setSessionModel?.(sessionId,explicit):await agent.getSession(sessionId);
+    if(!session||typeof session!=='object'||!('connectionId' in session)||session.connectionId!==explicit.connectionId||
+      !('model' in session)||session.model!==explicit.model||!('parentSessionId' in session)||session.parentSessionId!==null){
+     return modelError('대화에 지정된 자동화 모델을 확인할 수 없습니다.');
+    }
+   }catch(error){return modelError('자동화 모델을 확인하지 못했습니다: '+reasonOf(error));}
+  }else if(fresh)await pinBackgroundModel(agent,this.options.store,sessionId);
+  if(fresh&&action.sessionMode==='dedicated'){this.sessions[item.id]=sessionId;void this.saveHistory().catch(()=>undefined);}
   // Tagged before the run exists, so the events of its very first moment already carry this automation as their origin.
   const origin={automationId:item.id,depth};
   this.automationSessions.set(sessionId,origin);

@@ -18,7 +18,7 @@ import {connectionId,nativeSpec,scriptedModel} from './native-model.ts';
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const CSRF='csrf-settings-browser';
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>chromium.launch({headless:true})).then(browser=>browser,()=>null);
 
 describe.skipIf(chrome===null)('AgentOS 설정 in a real browser',()=>{
  let server:ViteDevServer,browser:Browser,base:string,f:IntegrationFixture,agent:NativeAgentService,app:FastifyInstance;
@@ -70,6 +70,9 @@ describe.skipIf(chrome===null)('AgentOS 설정 in a real browser',()=>{
    const page=await open(width);
    expect(await page.locator('.aos-item').count()).toBeGreaterThan(10);
    expect(await overflow(page),String(width)).toBeLessThanOrEqual(0);
+   // The real catalogue route names no defaults: no dots and no 기본값으로 that would claim to know them.
+   expect(await page.locator('.mac-dot').count()).toBe(0);
+   expect(await page.getByRole('button',{name:'기본값으로'}).count()).toBe(0);
   }
  },60000);
 

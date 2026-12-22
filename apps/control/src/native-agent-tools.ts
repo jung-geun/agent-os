@@ -1,4 +1,5 @@
 import {execFile,spawn} from 'node:child_process';
+import {exportPrefix} from './git-relay.ts';
 import {randomUUID} from 'node:crypto';
 import {lstat,mkdir,open,readdir,realpath,rename,unlink} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
@@ -40,7 +41,17 @@ export interface NativeToolContext {
  checkpoint?:{before(path:string):Promise<void>;after(path:string,content:string):Promise<void>};
  /** Development computers of this run (dev-hosts.ts, docs/sandboxes.md): exec's `host` argument, dev_hosts and dev_sync. Absent: none wired. */
  devHosts?:DevHostExec;
+ /** Git 소스 (git-sources.ts, git-relay.ts): a relay session per exec, so git to the owner's registered hosts authenticates without a credential in the command's reach. Absent: none for this run. */
+ git?:GitExec;
 }
+/** What exec gets of the Git 소스 relay (git-sources-tool.ts gitForRun). */
+export interface GitExec {
+ /** One command here (`alias` undefined) or on a development computer: environment, output cleaning, notes; null when no source applies. */
+ open(alias?:string):Promise<GitExecSession|null>;
+}
+export interface GitExecSession {env:Record<string,string>;mask(text:string):string;notes():string[];close():void}
+const gitCommand=/git/i;
+const gitNotes=(git:GitExecSession|null|undefined)=>{const notes=git?.notes()??[];return notes.length?'\n'+notes.join('\n'):'';};
 /** What a run gets of the development computers (dev-hosts-tool.ts devHostsForRun). */
 export interface DevHostExec {
  sandbox?:{alias:string;root:string;readonly full?:boolean;bytes(path:string,limit:number,signal?:AbortSignal):Promise<Buffer|null>;guide:string;exec(command:string,cwd:string|undefined,ms:number,signal?:AbortSignal):Promise<{output:string;code:number;truncated:boolean}>;file(op:import('./sandbox-files.ts').SandboxFileOp,path:string,args:object,signal?:AbortSignal):Promise<string>};
@@ -195,10 +206,11 @@ export function execSandboxProfile(scope:NativeToolContext['scope'],root:string,
  * exec on a development computer: the system ssh (BatchMode, pinned host key; dev-hosts.ts) with the command as one quoted argument of
  * a fixed wrapper, never through a local shell. Same time limit, output cap, compaction and background handling as a local command.
  */
-async function remoteExec(context:NativeToolContext,host:string,input:{command:string;cwd?:string},timeoutMs:number,signal:AbortSignal|undefined):Promise<ToolOutput>{
+async function remoteExec(context:NativeToolContext,host:string,input:{command:string;cwd?:string},timeoutMs:number,signal:AbortSignal|undefined,git?:GitExecSession|null):Promise<ToolOutput>{
  const dev=context.devHosts;
  if(!dev)throw new AppError('invalid_input','No development computers are connected here (host "'+host+'"). Run the command on this machine without host.',422);
- const plan=await dev.prepare(host,{command:input.command,...input.cwd!==undefined?{cwd:input.cwd}:{}});
+ // The relay's settings go in front of the command as exports (no credential among them); the audit and the output show the command alone.
+ const plan=await dev.prepare(host,{command:(git?exportPrefix(git.env):'')+input.command,...input.cwd!==undefined?{cwd:input.cwd}:{}});
  signal?.throwIfAborted();
  await context.audit('native_agent.exec',{scope:context.scope,host,cwd:plan.cwd,command:input.command.slice(0,500)});
  // stdin stays an open pipe that is never written: the remote wrapper stops the command when it closes (ssh ended).
@@ -216,18 +228,25 @@ async function remoteExec(context:NativeToolContext,host:string,input:{command:s
  signal?.addEventListener('abort',stop,{once:true});
  const [exitCode,exitSignal]=await new Promise<[number|null,NodeJS.Signals|null]>((done,fail)=>{child.once('error',fail);child.once('close',(code,sig)=>done([code,sig]));}).finally(()=>{clearTimeout(timer);signal?.removeEventListener('abort',stop);child.stdin.destroy();});
  signal?.throwIfAborted();
- const out=bounded([...head,...tail],total);
+ const raw=bounded([...head,...tail],total),out=git?{...raw,text:git.mask(raw.text)}:raw;
  const changed=await dev.settle(host,exitCode,out.text);
  if(changed)throw new AppError('ssh_host_key_mismatch',changed,409);
  const status=(timedOut?'timed out after '+timeoutMs+' ms (the remote command was stopped)':exitSignal?'killed by '+exitSignal:'exit code '+exitCode)+'; ran on '+plan.label+' in '+plan.cwd;
  const compacted=await compactOutput(out.text,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
  const truncated=out.truncated||compacted.cut;
- return {content:[{type:'text',text:'$ ['+host+'] '+input.command.slice(0,300)+'\n'+compacted.text+'\n['+status+(truncated?'; output truncated':'')+(compacted.savedTo?'; full output: '+compacted.savedTo:'')+']'}],details:{host,cwd:plan.cwd,exitCode,signal:exitSignal,timedOut,truncated,...compacted.savedTo?{savedTo:compacted.savedTo}:{}},isError:timedOut||exitCode!==0};
+ return {content:[{type:'text',text:'$ ['+host+'] '+input.command.slice(0,300)+'\n'+compacted.text+gitNotes(git)+'\n['+status+(truncated?'; output truncated':'')+(compacted.savedTo?'; full output: '+compacted.savedTo:'')+']'}],details:{host,cwd:plan.cwd,exitCode,signal:exitSignal,timedOut,truncated,...compacted.savedTo?{savedTo:compacted.savedTo}:{}},isError:timedOut||exitCode!==0};
 }
+/** exec with a Git 소스 relay session around it when the run has one (opened before the command, revoked as soon as it ended). */
 async function execCommand(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined):Promise<ToolOutput>{
+ const host=input.host??context.devHosts?.defaultHost,remote=host&&host!=='local'?host:undefined;
+ // Only commands that mention git get a session (git, pip install git+…, go get through git): others run exactly as before.
+ const git=context.git&&gitCommand.test(input.command)?await context.git.open(remote).catch(()=>null):null;
+ try{return await execCommandWith(context,input,signal,git);}finally{git?.close();}
+}
+async function execCommandWith(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined,git:GitExecSession|null):Promise<ToolOutput>{
  const limits=execLimits[context.scope],timeoutMs=Math.min(input.timeoutMs??limits.defaultMs,limits.maxMs);
  const host=input.host??context.devHosts?.defaultHost;
- if(host&&host!=='local')return remoteExec(context,host,input,timeoutMs,signal);
+ if(host&&host!=='local')return remoteExec(context,host,input,timeoutMs,signal,git);
  const cwd=await resolveNativePath(context,input.cwd??'.');
  if(!(await lstat(cwd).catch(()=>undefined))?.isDirectory())throw new AppError('invalid_input','Working directory does not exist: '+cwd,422);
  // Path checks only cover the starting folder; the command itself is confined by the OS (see execLauncher) or by a container/VM.
@@ -241,6 +260,8 @@ async function execCommand(context:NativeToolContext,input:{command:string;cwd?:
  await context.audit('native_agent.exec',{scope:context.scope,cwd,command:input.command.slice(0,500)});
  // Control's own environment carries credentials; the command gets a minimal one. In workspace scope HOME is the workspace.
  const env:Record<string,string>={PATH:process.env.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',HOME:context.scope==='workspace'?context.root:homedir(),LANG:process.env.LANG??'en_US.UTF-8',TERM:'dumb',TMPDIR:tmp};
+ // Git 소스: git config that sends the registered hosts through the relay on this machine's loopback (a container cannot reach it).
+ if(git&&!container)Object.assign(env,git.env);
  // Both sandboxes apply themselves and exec bash in place, so the pid and process group stay the command's own.
  // A container launcher is the docker/container CLI: it gets its own minimal environment, and the command only the one it passes on.
  const child=spawn(launcher.file,launcher.args,{cwd,env:container?.env??env,detached:true,stdio:['ignore','pipe','pipe']});
@@ -261,12 +282,12 @@ async function execCommand(context:NativeToolContext,input:{command:string;cwd?:
  // A stopped or failed container run may leave its container behind (docker exit 125: the CLI failed); it is gone before exec returns.
  if(container&&(stopped||exitSignal!==null||exitCode===125))await container.cleanup();
  signal?.throwIfAborted();
- const out=bounded([...head,...tail],total);
+ const raw=bounded([...head,...tail],total),out=git?{...raw,text:git.mask(raw.text)}:raw;
  const status=(timedOut?'timed out after '+timeoutMs+' ms':exitSignal?'killed by '+exitSignal:'exit code '+exitCode)+(container?'; ran in '+container.label:'');
  // Colour codes, redraws and repeated lines go; a long output keeps head and tail and is saved whole (native-tool-output.ts).
  const compacted=await compactOutput(out.text,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
  const truncated=out.truncated||compacted.cut;
- return {content:[{type:'text',text:'$ '+input.command.slice(0,300)+'\n'+compacted.text+'\n['+status+(truncated?'; output truncated':'')+(compacted.savedTo?'; full output: '+compacted.savedTo:'')+']'}],details:{cwd,exitCode,signal:exitSignal,timedOut,truncated,...container?{sandbox:container.label,container:container.name}:{},...compacted.savedTo?{savedTo:compacted.savedTo}:{}},isError:timedOut||exitCode!==0};
+ return {content:[{type:'text',text:'$ '+input.command.slice(0,300)+'\n'+compacted.text+(container?'':gitNotes(git))+'\n['+status+(truncated?'; output truncated':'')+(compacted.savedTo?'; full output: '+compacted.savedTo:'')+']'}],details:{cwd,exitCode,signal:exitSignal,timedOut,truncated,...container?{sandbox:container.label,container:container.name}:{},...compacted.savedTo?{savedTo:compacted.savedTo}:{}},isError:timedOut||exitCode!==0};
 }
 
 const ExecInput=z.object({command:z.string().min(1).max(20000),cwd:z.string().min(1).max(4096).optional(),timeoutMs:z.number().int().min(1000).max(900_000).optional(),host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional()}).strict();
@@ -327,8 +348,10 @@ export function workspaceTools(context:NativeToolContext):AgentTool[]{
   return [nativeTool('exec','Run a command in the conversation’s remote persistent bash PTY.',ExecInput,async(input,signal)=>{
    if(input.host&&input.host!==box.alias)throw new AppError('forbidden','샌드박스 대화에서는 실행 위치를 바꿀 수 없습니다.',403);
    await context.audit('native_agent.exec',{host:box.alias,command:input.command.slice(0,500)});
-   const r=await box.exec(input.command,input.cwd,input.timeoutMs??120000,signal);const out=await compactOutput(r.output,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024});
-   return {...text(out.text+'\n[exit code '+r.code+(r.truncated?'; output capped':'')+']',{host:box.alias,exitCode:r.code,truncated:r.truncated||out.cut}),isError:r.code!==0};
+   const git=context.git&&gitCommand.test(input.command)?await context.git.open(box.alias).catch(()=>null):null;
+   let r:Awaited<ReturnType<typeof box.exec>>;try{r=await box.exec((git?exportPrefix(git.env):'')+input.command,input.cwd,input.timeoutMs??120000,signal);}finally{git?.close();}
+   const out=await compactOutput(git?git.mask(r.output):r.output,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024});
+   return {...text(out.text+gitNotes(git)+'\n[exit code '+r.code+(r.truncated?'; output capped':'')+']',{host:box.alias,exitCode:r.code,truncated:r.truncated||out.cut}),isError:r.code!==0};
   },z.toJSONSchema(ExecShown)),nativeTool('read_file','Read a remote UTF-8 file with line numbers.',ReadInput,file('read_file')),nativeTool('write_file','Write a remote UTF-8 file.',WriteInput,file('write_file')),nativeTool('edit_file','Replace exact text in a remote file.',EditInput,file('edit_file')),nativeTool('list_dir','List a remote directory.',ListInput,file('list_dir')),
    nativeTool('read_document',documentToolDescription,DocumentInput,doc),nativeTool('read_pdf','Read a document from the sandbox.',DocumentInput,doc),
    nativeTool('view_image','View a PNG, JPEG, GIF or WebP in the sandbox.',z.object({path:z.string().min(1).max(4096)}).strict(),async({path},signal)=>{

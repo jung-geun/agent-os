@@ -43,7 +43,7 @@ describe('conversation title follows its title event',()=>{
 });
 
 // The real component and the real stylesheet in Chrome: where things sit on the page, not what the source says.
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 describe.skipIf(chrome===null)('todo list placement in a real browser',()=>{
  let browser:Browser,css:string;
  beforeAll(async()=>{browser=chrome!;css=await readFile(new URL('../../apps/web/src/agent-chat.css',import.meta.url),'utf8');});

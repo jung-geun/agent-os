@@ -20,6 +20,7 @@ import {GeminiBillingPanel} from './gemini-billing-panel.tsx';
 import {OpenAiBillingPanel} from './openai-billing-panel.tsx';
 import {AnthropicBillingPanel} from './anthropic-billing-panel.tsx';
 import {OllamaCloudReportingPanel} from './ollama-cloud-reporting-panel.tsx';
+import {OllamaConnections} from './ollama-connect.tsx';
 import './model-connections.css';
 
 export interface ConnectionPlan {name:string;known:boolean;detail?:string;accountId?:string;email?:string;organization?:string}
@@ -75,6 +76,7 @@ function CredentialImportForm({providers,connections,disabled,onBusy}:{providers
 function connectionKind(connection:ModelConnection,providers:Provider[]|undefined):'subscription'|'api'|'local'|'other'{
  const methodKind=connection.methodId.startsWith('import-')?undefined:providers?.find(item=>item.id===connection.providerId)?.authMethods.find(method=>method.id===connection.methodId)?.kind;
  // Shared with chats, Discord and `agentos connect` (model-connection-guide.ts); a method kind outside the three is "other".
+ if(connection.providerId==='ollama')return 'local';
  const kind=connectionKindOf({methodId:connection.methodId,methodKind,plan:connection.plan});
  return methodKind&&!subscriptionKinds.includes(methodKind)&&methodKind!=='api_key'&&connection.methodId!=='no-auth'&&!connection.plan?'other':kind;
 }
@@ -142,12 +144,13 @@ function ConnectionCard({connection,providers,sameAccount,busy,onAction,onRename
  return <li className="provider-card" data-state={state.tone}>
   <div className="provider-card-head">
    <div><h4>{providerName}</h4>{connection.label!==providerName&&<small>{connection.label}</small>}</div>
-   <div className="provider-badges"><span className="provider-badge">{geminiTransportName(connection.providerId)??(kind==='api'?'API 키':kind==='subscription'?'구독':kind==='local'?'로컬':'기타 인증')}</span><StateBadge badge={!configured&&connection.issues?.length?'error':badge}/></div>
+   <div className="provider-badges"><span className="provider-badge">{geminiTransportName(connection.providerId)??(kind==='api'?'API 키':kind==='subscription'?'구독':kind==='local'?'로컬':'기타 인증')}</span>{configured&&connection.providerId==='antigravity-cli'&&badge==='unknown'?<span className="provider-badge">모델 응답 미검증</span>:<StateBadge badge={!configured&&connection.issues?.length?'error':badge}/>}</div>
   </div>
   <dl className="provider-facts">
    <div><dt>계정</dt><dd>{account.primary}{account.secondary&&<small>{account.secondary}</small>}</dd></div>
    {configured&&connection.secretRef&&<div><dt>인증 키</dt><dd><SecretStatus set refKind={connection.secretRef}/><small>키 대신 참조를 저장했습니다. 값은 쓸 때마다 서버가 읽습니다.</small></dd></div>}
    <div><dt>{kind==='api'?'사용량·비용':'남은 한도'}</dt><dd><ConnectionQuota connection={connection} kind={kind} busy={busy} onCheck={()=>onAction(connection,'usage')}/></dd></div>
+   {configured&&connection.providerId==='antigravity-cli'&&connection.antigravityUsage?.available&&<div><dt>최근 한도 조회</dt><dd>성공 · 모델 응답 시험과 별개</dd></div>}
    {configured&&kind==='subscription'&&<ResetPassRow connectionId={connection.id} checkedAt={connection.account?.usage?.checkedAt} disabled={busy}/>}
   </dl>
   {sameAccount>1&&<p className="muted">같은 계정의 연결이 {sameAccount}개 있습니다.</p>}
@@ -291,6 +294,7 @@ export function ModelConnectionsSettings() {
      {selected&&family.id==='google'&&<ProviderReportDisclosure title="Gemini BigQuery 비용 보고"><GeminiBillingPanel/></ProviderReportDisclosure>}
      {selected&&family.id==='openai'&&<ProviderReportDisclosure title="OpenAI 조직·프로젝트 사용량 보고"><OpenAiBillingPanel/></ProviderReportDisclosure>}
      {selected&&(family.id==='ollama'||family.id==='ollama-cloud')&&<ProviderReportDisclosure title="Ollama Cloud 사용량·크레딧"><OllamaCloudReportingPanel/></ProviderReportDisclosure>}
+     {selected&&(family.id==='ollama'||family.id==='ollama-cloud')&&<OllamaConnections initialKind={family.id==='ollama-cloud'?'cloud':'local'} connections={family.connections} disabled={busy} onChanged={()=>void cache.invalidateQueries({queryKey:['model-connections']})} onNotice={setNotice}/>}
      {selected&&family.id==='anthropic'&&<ProviderReportDisclosure title="Anthropic 조직 사용량·비용 보고"><AnthropicBillingPanel/></ProviderReportDisclosure>}
      {!generalAdd&&<><h3 ref={selected?addPanel:undefined}>{family.label} 계정 추가</h3>
      {family.providers.length?<AddProviderFlow providers={family.providers} disabled={busy} initialProviderId={initialProvider?.id} initialKind={!requestedProvider||initialProvider?.id===requestedProvider?initialKind:undefined} request={addRequest?.providerId&&connectionFamilyId(addRequest.providerId)===family.id?addRequest:undefined} onNotice={setNotice}/>:<p className="muted">현재 카탈로그에 추가할 수 있는 프로바이더가 없습니다.</p>}</>}

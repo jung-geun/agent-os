@@ -180,6 +180,7 @@ interface ActiveRun {archived?:boolean;detachOff?:boolean; detached?:{requester:
  /** A child's titles while it works: its task, the small-model calls made (capped), the timer that refreshes them, its newest todo list, whether that was titled yet, and what the last title was written from. */childTitles?:{task:string;calls:number;timer?:NodeJS.Timeout;todos?:NativeTodo[];todoTitled:boolean;basis?:string}}
 /** The slice of the central model connections the agent needs; ModelConnectionService provides it. */
 export interface NativeModels {
+ automationConnectionSnapshot?():Promise<{id:string;status:string;methodId?:string;account?:{usage?:{checkedAt:string;fiveHour?:{usedPercent:number;resetsAt?:number};sevenDay?:{usedPercent:number;resetsAt?:number}}}}[]>;
  connections():Promise<{items:{id:string;label?:string;providerId?:string;status:string;models:{id:string;name?:string}[];plan?:{name?:string;detail?:string;email?:string;known?:boolean};account?:{state?:string;usage?:{checkedAt:string;fiveHour?:{usedPercent:number;resetsAt?:number;windowSeconds?:number};sevenDay?:{usedPercent:number;resetsAt?:number;windowSeconds?:number};status?:string;plan?:string}}}[]}>;
  /** Reads a connection's subscription quota again (stored with the connection), so accounts can be ranked by it. Optional. */
  usage?(connectionId:string,authority:{signal?:AbortSignal;assertCurrent:()=>Promise<void>}):Promise<unknown>;
@@ -427,6 +428,8 @@ export class NativeAgentService implements NativeChannelGateway {
  runTools:(run:NativeRunContext)=>AgentTool[]=()=>[];
  /** Development computers (dev-hosts-tool.ts installDevHosts): exec host, dev_hosts, dev_sync and spawn_agent host; undefined = none wired. */
  devHosts:DevHostsHook|undefined=undefined;
+ /** Git 소스 (git-sources-tool.ts installGitSources): relay sessions for exec; undefined = none wired. */
+ gitAuth:import('./git-sources-tool.ts').GitAuthHook|undefined=undefined;
  /** Reset passes (reset-passes.ts): a spent account's pass is used before giving up or moving to a pay-per-use key. */
  resetPasses:{exhausted(connectionId:string,otherId?:string|null):Promise<boolean>}|undefined=undefined;
  /** Skills a user can call with `/skill:name` (set by installSkillWorkshop). */
@@ -577,6 +580,11 @@ export class NativeAgentService implements NativeChannelGateway {
  private readonly reviewAnswers=new Map<string,string>();
  /** Conversations a run started in since AgentOS started: the next one is a SessionStart `resume` no more. */
  private readonly hookSessions=new Set<string>();
+ /** Returns only the stored reading for an explicitly selected connection; never refreshes quota. */
+ async automationQuotaSnapshot(connectionId:string){
+  const items=await this.options.models.automationConnectionSnapshot?.();
+  return items?.find(item=>item.id===connectionId);
+ }
  constructor(readonly db:Database,readonly options:NativeAgentOptions){safety.privateDir=options.protectedRoots[0]??'';this.hooks=new LifecycleHooks({home:options.home,privateDir:options.protectedRoots[0]??join(options.home,'private'),workspaceRoot:options.workspaceRoot,onError:error=>options.onError?.(error)});this.agentDefinitions=new AgentDefinitions({home:options.home,privateDir:options.protectedRoots[0]??join(options.home,'private'),workspaceRoot:options.workspaceRoot});this.attachments=new NativeAttachmentStore(join(options.home,'native-agent','attachments'));this.channelMirror=new ChannelMirror({sql:db.sql,attachmentsOf:runId=>this.attachments.forRun(runId),store:options.store,onError:error=>options.onError?.(error)});this.usageStats=new NativeUsageStats(db,{connections:()=>options.models.connections(),retentionMs:eventRetentionMs});}
  async stats(query:unknown){return this.usageStats.stats(query);}
  /** Cumulative model request counters for the /metrics export (metrics-export.ts). */
@@ -4356,6 +4364,7 @@ export class NativeAgentService implements NativeChannelGateway {
   context.toolOutputLimitBytes=await readToolOutputLimitKb(this.options.store)*1024;
   // Development computers (dev-hosts.ts): a child started with spawn_agent host runs exec there by default (its prompt's line names it).
   if(this.devHosts)context.devHosts=this.devHosts.forRun(this.runContext(run),run.parentId?/^(?:Working directory: [^\n]+\n)?Development computer: ([A-Za-z0-9][A-Za-z0-9_.-]{0,62})\b/.exec(prompt)?.[1]:undefined);
+  if(this.gitAuth){const git=this.gitAuth.forRun(this.runContext(run));if(git)context.git=git;}
   if(sandbox){context.devHosts!.sandbox=this.devHosts!.sandbox(this.runContext(run),sandbox);environment.workspaceRoot=context.devHosts!.sandbox.root;}
   // How long an ask_user call waits for its answer in the run (agent.askWaitMinutes); read once per run.
   const askMinutes=run.role==='main'?await readAskWaitMinutes(this.options.store):askWaitLimits.defaultMinutes;

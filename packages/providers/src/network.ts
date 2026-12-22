@@ -1,3 +1,5 @@
+import { lookup } from 'node:dns/promises';
+import { classifyOllamaAddress, normalizeOllamaUrl, OLLAMA_CLOUD_URL, ollamaAddressAllowed, type OllamaKind } from '@agent-os/contracts/ollama';
 import { createRequire } from 'node:module';
 import { fetchWithSsrFGuard } from 'openclaw/plugin-sdk/ssrf-runtime';
 import { ProviderServiceError } from './contracts.ts';
@@ -35,14 +37,21 @@ export function takeProviderTimeout(): string | undefined {
 
 /** All SDK fetch paths, including OAuth polling, obtain fresh parent authority before each hop. */
 export function installProviderFetchGuard(options: {
-  signal: AbortSignal; authorize: () => Promise<void>; privateOrigins: readonly string[];
+  signal: AbortSignal; authorize: () => Promise<void>; privateOrigins: readonly string[]; ollamaKind?: OllamaKind | null;
 }): () => Promise<void> {
   const nativeFetch = globalThis.fetch;
   const releases = new Set<() => Promise<void>>();
+  const denied = () => new ProviderServiceError('provider_endpoint_denied', 'Ollama endpoint is not allowed');
+  const checkOllamaAddress = (address: string) => options.ollamaKind === 'cloud'
+    ? classifyOllamaAddress(address) === 'public' : ollamaAddressAllowed(address);
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const original = new URL(request.url);
     if (original.username || original.password || !['http:', 'https:'].includes(original.protocol)) throw new ProviderServiceError('provider_endpoint_denied', 'Provider URL is not an approved HTTP endpoint');
+    if (options.ollamaKind) {
+      const endpoint = normalizeOllamaUrl(original.origin);
+      if (!endpoint.ok || endpoint.literal && !checkOllamaAddress(endpoint.host) || options.ollamaKind === 'cloud' && original.origin !== OLLAMA_CLOUD_URL) throw denied();
+    }
     const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
     const result = await fetchWithSsrFGuard({ url: request.url,
       fetchImpl: async (target, guardedInit) => {
@@ -52,7 +61,13 @@ export function installProviderFetchGuard(options: {
         return guardedInit && 'dispatcher' in guardedInit ? dispatcherFetch(target, guardedInit) : nativeFetch(target, guardedInit);
       },
       init: { ...init, method: request.method, headers: request.headers, body },
-      maxRedirects: request.redirect === 'follow' ? 5 : 0,
+      maxRedirects: !options.ollamaKind && request.redirect === 'follow' ? 5 : 0,
+      ...(options.ollamaKind ? { lookupFn: async (hostname: string) => {
+        // Hand the checked addresses directly to the existing guard's pinned dispatcher. Do not resolve again.
+        const addresses = await lookup(hostname, { all: true, order: 'verbatim' });
+        if (!addresses.length || addresses.some(({ address }) => !checkOllamaAddress(address))) throw denied();
+        return addresses;
+      } } satisfies Pick<Parameters<typeof fetchWithSsrFGuard>[0], 'lookupFn'> : {}),
       rejectCrossOriginUnsafeRedirectReplay: true,
       signal: AbortSignal.any([options.signal, request.signal]),
       beforeRequest: () => options.signal.throwIfAborted(),

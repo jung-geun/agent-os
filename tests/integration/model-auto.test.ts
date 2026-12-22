@@ -1,6 +1,7 @@
 import {describe,expect,it} from 'vitest';
 import {defaultAutoSlots,autoEligible,autoTierOf,modelTierSettingRows,modelTiersFile,readAutoSlots,useAutoSlots} from '../../apps/control/src/model-allowlist.ts';
 import {pickTierModel,pickLegacyTierModel,type RouterConnection} from '../../apps/control/src/native-model-router.ts';
+import {ProviderHealth} from '../../apps/control/src/provider-health.ts';
 import {defaultSubagentModels,pickChildModel,tierCandidates} from '../../apps/control/src/native-subagent-models.ts';
 import {adviceFor,classifyByRules,classifyTask,difficulties,importances,parseClass,startRung,startTable,tierGap} from '../../apps/control/src/native-task-class.ts';
 import {ModelEscalation,defaultModelEscalation} from '../../apps/control/src/native-model-escalation.ts';
@@ -35,6 +36,41 @@ describe('the models an automatic choice may pick',()=>{
   const stray=connection(OA,'openai-codex',['gpt-5.5-pro','gpt-5.5','gpt-5.4-mini']);
   for(const tier of tiers)expect(modelsOf([stray],tier)).toEqual([]);
   expect(pickChildModel([stray],{own:stray,tier:'heavy',setting,open:()=>true,load:new Map(),rotation:new Map()})).toBeNull();
+ });
+
+ it('automatically skips only the refusing connection and model, without opting in to paid escalation',()=>{
+  const id='gpt-6.2-astra',older='gpt-6-astra';
+  const sub={...connection(OA,'openai',[id,older,'gpt-6.2-sol']),unavailableModels:[{id,until:new Date(Date.now()+60_000).toISOString()}]};
+  const peer=connection(GE,'openai',[id]),key=connection(CL,'openai',[id],'api-key');
+  expect(pickTierModel([key,sub,peer],sub,'frontier')).toMatchObject({model:id,connectionId:GE});
+  expect(pickTierModel([key,sub],sub,'frontier')).toMatchObject({model:older,connectionId:OA});
+  expect(pickTierModel([key,sub],sub,'standard')).toMatchObject({model:'gpt-6.2-sol',connectionId:OA});
+  const only={...sub,models:ids(id)};
+  expect(pickTierModel([key,only],only,'frontier')).toBeNull();
+  const options={tier:'frontier' as const,open:()=>true,load:new Map(),rotation:new Map()};
+  expect(pickChildModel([sub,key],{...options,own:sub,model:id,setting})?.binding).toEqual({model:older,connectionId:OA});
+  expect(pickChildModel([only,key],{...options,own:only,setting:{...setting,api:'never'}})).toBeNull();
+  expect(pickChildModel([only,key],{...options,own:only,setting:{...setting,api:'fallback'}})?.binding).toEqual({model:id,connectionId:CL});
+ });
+
+ it('remembers plan refusals for 24 hours, until that model succeeds, or until the connection is reset',()=>{
+  let now=Date.UTC(2026,11,22);
+  const health=new ProviderHealth({now:()=>now}),modelId='gpt-6.2-astra';
+  const refuse=(connectionId:string)=>health.fail(connectionId,{modelId,code:'provider_not_found',message:'not_found_error (400): model not available on this account'});
+  expect(refuse(OA)).toBe('model');
+  expect(health.fail(CL,{code:'provider_api_unsupported',modelId})).toBe('model');
+  expect(health.unavailable(CL)).toBeUndefined();
+  health.ok(OA,'gpt-6.2-sol');health.ok(OA);
+  now+=24*60*60_000-1;
+  expect(health.get(OA)).toBeUndefined();
+  expect(health.unavailable(OA)?.map(item=>item.id)).toEqual([modelId]);
+  now++;
+  expect(health.unavailable(OA)).toBeUndefined();
+  refuse(OA);health.ok(OA,modelId);
+  expect(health.unavailable(OA)).toBeUndefined();
+  refuse(OA);refuse(CL);health.reset(OA);
+  expect(health.unavailable(OA)).toBeUndefined();
+  expect(health.unavailable(CL)?.map(item=>item.id)).toEqual([modelId]);
  });
 
  it('the escalation, failover and goal paths see the same list',()=>{

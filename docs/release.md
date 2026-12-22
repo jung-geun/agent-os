@@ -50,7 +50,8 @@ python3 scripts/release-flow.py check-assets --state "$STATE" --wait 780
                promote.sh tag vX.Y.Z ── main fast-forward + 주석 태그 (CHANGELOG 섹션 + dev-mac 기록)
                      │
                      ▼
-               운영: 6시간마다 태그 확인 → upgrade.autoRelease면 업그레이드 실행기로 적용 (백업·검사·재시작·실패 시 복구)
+               운영: 6시간마다 태그 확인 → 알림(버전마다 한 번) → 소유자가 설정 › 업데이트에서 적용
+                     (upgrade.autoRelease를 켠 설치만 자동 적용; 어느 쪽이든 업그레이드 실행기: 백업·검사·재시작·실패 시 복구)
 ```
 
 ## A1. 명령 예
@@ -127,10 +128,10 @@ source-dev만 남습니다. 적용은 코어 `UpgradeService`의 분리 실행�
 | 설정 | 기본 | 뜻 |
 |---|---|---|
 | 확인 주기 | 6시간 (Control 시작 2분 뒤 첫 확인) | 환경 변수 `AGENTOS_RELEASE_INTERVAL_HOURS`(0.25~168), 원격은 체크아웃의 `origin`(또는 `AGENTOS_RELEASE_REMOTE`) |
-| `upgrade.autoRelease` | **true = 자동 적용** | false면 **확인만**(새 태그를 상태·알림·`release.available` 이벤트로 알리고 적용하지 않음). 업그레이드 창 스위치, `agentos_settings`, `PUT /api/upgrade/releases` |
-| 내려받기 단계 | 없음 | 소스 설치에는 "내려받기만" 단계가 없습니다(적용할 때 태그를 가져옴). npm 설치의 `update.auto`(off/check/download, 기본 **check**)와 다릅니다 |
+| `upgrade.autoRelease` | **새 설치는 false = 확인만**(설치할 때 저장), 값이 없는 기존 설치는 true = 자동 적용 | false면 새 태그를 상태·알림 센터·`release.available` 이벤트로 **태그마다 한 번** 알리고 적용하지 않음. 소유자가 설정 › 업데이트에서 "적용"하면(`POST /api/plugins/agent-update/apply` → `applyNow`) 같은 계획·거절 규칙·실행기로 한 번 적용. true면 자동 적용. 설정 › 업데이트 "자동 업데이트" 스위치, `agentos_settings`, `PUT /api/upgrade/releases` |
+| 내려받기 단계 | 없음 | 소스 설치에는 "내려받기만" 단계가 없습니다(적용할 때 태그를 가져옴). npm 설치의 `update.auto`(off/check/download/apply, [install.md §3](install.md#3-업데이트))와 다릅니다 |
 
-이 기본값은 바꾸지 않았습니다. 자동으로 적용하지 **않는** 릴리스("직접 설치 필요"로 기록, 아무것도 안 바꿈): 의존성·스크립트가 바뀐 package.json,
+새로 설치한 AgentOS만 꺼진 채로 시작합니다(소유자 요청: 자동 업데이트 기본 꺼짐). 기존 설치는 저장된 값이 있으면 그 값, 없으면 예전처럼 자동 적용이라 업데이트로 동작이 바뀌지 않습니다. 자동으로 적용하지 **않는** 릴리스("직접 설치 필요"로 기록, 아무것도 안 바꿈): 의존성·스크립트가 바뀐 package.json,
 lockfile·workspace, 새 DB 마이그레이션, 관리 트리(`apps/ packages/ scripts/ tests/ infra/`와 루트 문서·설정 파일) 밖의 파일 변경.
 `docs/`는 실행에 쓰이지 않아 예외입니다 — docs만 바뀌어도 자동 적용되며 운영의 docs 사본은 갱신되지 않습니다.
 승인 대기 중인 에이전트 제안과 같은 파일을 바꾸는 릴리스, 다른 업그레이드가 진행 중일 때는 다음 확인으로 미룹니다.
@@ -163,7 +164,7 @@ lockfile·workspace, 새 DB 마이그레이션, 관리 트리(`apps/ packages/ s
 2. 작업 사본에서 버전을 올리고(A4, 예: 0.1.1) CHANGELOG 섹션 작성 → dev-mac 배포 → push → `promote.sh tag v0.1.1`.
    운영에 lockfile·package.json(버전 외)·마이그레이션 차이가 있으면 "직접 설치 필요"로 멈춥니다(2026-12-15 비교: 셋 다 같음).
    `vitest.hosted.config.ts`처럼 운영 저장소에만 있는 루트 파일은 push가 지우려 하면 거부하므로, 남길지 정해 작업 사본에 넣거나 `--allow-deletions`.
-3. 운영의 **지금 코드**(코어 감시, `upgrade.autoRelease`가 켜져 있어야 함)가 6시간 안에 태그를 적용합니다. 업그레이드 창에서 `succeeded`를 확인합니다.
+3. 운영의 **지금 코드**(코어 감시)가 6시간 안에 태그를 알립니다(`upgrade.autoRelease`가 켜져 있으면 적용). 꺼져 있으면 설정 › 업데이트에서 적용하고, `succeeded`를 확인합니다.
 4. 새 코드로 돈 뒤 확인: 설정 앱 업데이트 패널에 릴리스 상태, `agentos settings`에 `upgrade.autoRelease`, `agentos status`의 releases.
 5. 그다음 **`.agentos-dev`를 지웁니다**: `agentos dev disable`(= `~/code/agent-os/.agentos-dev` 삭제) → Control 재시작(개발 모드는 시작할 때 정해짐).
    확인: agent-upgrade 플러그인 `blocked`, `agentos_upgrade` 없음, 업데이트 패널·업그레이드 창·`upgrade.autoRelease`는 그대로.

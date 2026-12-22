@@ -48,7 +48,7 @@
 | 작업 중 Esc | 중단 | 중단 | Esc = 실행 중단, (작업 없을 때) Esc 두 번 = 입력 지우기, Esc = 완성 목록 닫기 |
 | Shift+Tab | 생각 수준 순환 | 권한 모드 순환 | 이전 화면. 권한 모드 순환은 **Ctrl+P**(자동 → 수동 → 편집 수락 → 계획; 전체 권한은 `/mode full`로만) |
 | Ctrl+C | 지우기/취소 | 두 번 종료 | 입력 지우기, 빈 입력에서 2초 안에 두 번 = 끝내기 (Ctrl+D도) |
-| 상태 줄 | segments | ✓ | Discord 상태 줄과 같은 `runStatusLine` 글귀(🧠 모델 · effort · 모드 · 턴 · 토큰 · 컨텍스트 %) + 작업 폴더 + 연결 상태, 좁으면 폴더→연결 글자→실행 정보 순으로 줄임 |
+| 상태 줄 | segments | ✓ | 입력창 위 상태 막대와 아래 정보 줄(아래 "입력창 주변" 절), 좁으면 항목별로 줄임 |
 | 대화 목록·재개 | /resume | /resume | `/resume`(멈춘 작업 이어서 + 대화 목록), `/sessions`, Ctrl+R, `/new` |
 | 설정 마법사 | setup scenes | (로그인) | `tui-setup.ts`: Control → AI 프로바이더 → 기본 모델 → 작업 폴더·권한 → 메신저 → 끝(웹 콘솔 주소) |
 | 테마 | 의미 기반, 강조색 | 절제된 색 | 환경에 따라 트루컬러/256색/기본색. 전경색 + 상태 글자, `NO_COLOR`면 글자/포인터만 |
@@ -137,7 +137,8 @@ agentos exec "지시"     # 비대화형 (파이프 입력·CI). agentos -p "지
 ### 2.3 슬래시 명령
 
 TUI 자체: `/new [제목]` `/resume [세션 id|메모]` `/sessions` `/stop` `/status` `/setup` `/doctor` `/settings` `/logs` `/home`
-`/thinking` `/expand` `/web` `/help` `/exit`. 나머지는 Control의 채팅 명령(`nativeCommands`) 그대로: `/model` `/effort` `/mode`
+`/thinking` `/expand` `/web` `/git`(Git 소스 등록·시험·삭제, [git-sources.md](git-sources.md)) `/help` `/exit`, `/update [rollback [버전]]`(설정 › 업데이트와 같은 선택: 새 릴리스와 변경 내용, 보관된
+릴리스로 되돌리기 → 확인 → `agentos update apply|rollback --version X --yes --when-idle`, 한 번에 하나, 결과는 `agentos update status`). 나머지는 Control의 채팅 명령(`nativeCommands`) 그대로: `/model` `/effort` `/mode`
 `/compact` `/btw` `/goal` `/review` `/usage` `/fork` `/rewind` `/queue` … — 설정·조회 명령은 곁가지 답(⎿)으로, 나머지는 대화로 간다.
 
 ## 3. 설정 마법사
@@ -194,3 +195,20 @@ Control이 응답하지 않거나, 연결된 모델이 없거나 기본 모델�
 - 이미지 붙여넣기, 외부 편집기(Ctrl+G), vim 모드, 테마 선택, 스크롤백으로 내보내기는 없음.
 - 실제 시험의 모델은 픽스처 연결이라 서버가 다른 카탈로그 모델로 대체했다(상태 줄에 "⚠ gpt-fixture 대신"으로 표시됨). 실제
   프로바이더 키로 한 턴은 시험하지 않았다.
+
+## 입력창 주변 (상태 막대·정보 줄)
+
+`scripts/agentos-cli/tui-composer.ts`가 입력창 위아래 두 줄을 그린다.
+
+```
+ ◈ Claude Max 20x · 5h 63% (3h 27m) · 7d 92% (1d 12h) · ▦ ██░░░░ 37.9%/1M · ◷ 1m 12s · 턴 4 · 토큰 38.4k
+─────────────────────────────────────────────
+❯ 입력
+─────────────────────────────────────────────
+ ⠶ 2d 20h · ◑ Opus 5.5 medium · ⎇ dev *2 ?1 ↑1 · 📁 ~/code/afterglow · 모드 자동 · ● 연결됨
+```
+
+- 값은 이벤트 스트림과 Control의 `GET /api/cli/composer-status`에서 온다. 이 경로는 로컬 CLI 토큰으로만 읽히고 에이전트는 쓸 수 없다. 경로가 없는 이전 Control(404)에서는 스트림에서 아는 값(모델·effort·컨텍스트·턴·토큰·작업 폴더·권한 모드·연결)만 보이고 프로바이더·quota·git·세션 나이는 빠진다.
+- 대체 모델(`⚠ X 대신`), 다음 턴 모델, 샌드박스 연결 상태는 정보 줄에 표시한다.
+- 갱신: 입력 중이 아닐 때 5초마다, 턴이 끝나거나 대화·모드가 바뀔 때 즉시.
+- 좁은 터미널은 정해진 순서로 항목을 줄이거나 뺀다. 색은 강조뿐이라 `NO_COLOR`에서도 같은 글이고, `AGENTOS_TUI_ASCII=1`은 기호를 ASCII로 바꾼다.

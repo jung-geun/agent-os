@@ -30,7 +30,7 @@ function markup(){
   createElement('div',{className:'chat-settings'},createElement(StatusStrip,{status}),createElement(SettingsPanel,{status}),createElement(DiscordPanel),createElement(UpgradePanel)))));
 }
 
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>chromium.launch({headless:true})).then(browser=>browser,()=>null);
 describe.skipIf(chrome===null)('agent settings panel colours in a real browser',()=>{
  let browser:Browser,css:string;
  beforeAll(async()=>{

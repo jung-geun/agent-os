@@ -19,11 +19,18 @@ import './model-tier-settings.css';
  * agent.effort, agent.subagentModels — and what a cell resolves to comes from the server (the optional `detail` of the
  * agent.modelTiers row, apps/control/src/model-tier-view.ts), so the screen shows what a spawn would really pick. A change is
  * shown at once and put back when the server refuses it, with the error in the cell.
+ *
+ * 구독 / API is the account that offers a model, not the model: one model on a ChatGPT sign-in and on an API key carries both badges,
+ * 구독 first (that is the order it is used in), and its cost reads per kind — a subscription spends its usage limit, an API key
+ * dollars per token. A model an account lists but refused (`unavailable`) is named under the cell it would have filled.
  */
 export type Tier='light'|'standard'|'heavy'|'frontier';
 export type Slots=Partial<Record<string,Partial<Record<Tier,string[]>>>>;
 type Billing='subscription'|'api';
-export interface TierModel {id:string;name?:string;tier:Tier|null;listedTier:Tier|null;price?:{input:number;output:number};context?:number;effort?:string;accounts:{connectionId:string;label:string;billing:Billing}[]}
+export interface TierAccount {connectionId:string;label:string;billing:Billing}
+export interface TierModel {id:string;name?:string;tier:Tier|null;listedTier:Tier|null;price?:{input:number;output:number};context?:number;effort?:string;accounts:TierAccount[];
+ /** Accounts that list the model but refused it (an older server sends none). */
+ unavailable?:(TierAccount&{code:string;reason:string;until:string})[]}
 export interface TierCell {entries:string[];defaults:string[];resolved:{subscription:string|null;api:string|null};auto:string|null}
 export interface TierProvider {id:string;name:string;managed:boolean;optional:boolean;models:TierModel[];cells:Record<Tier,TierCell>;ladder:{steps:string[];attempts:number}}
 /** apps/control/src/model-tier-view.ts `ModelTierView`. */
@@ -141,15 +148,34 @@ function useTierSave(){
 }
 
 function CellError({text}:{text:string|undefined}){return text?<p className="error tier-error" role="alert">{text}</p>:null;}
+/** The billing kinds of the accounts, subscriptions first (the order they are used in). */
+const kindsOf=(accounts:readonly TierAccount[]):Billing[]=>(['subscription','api'] as const).filter(kind=>accounts.some(account=>account.billing===kind));
 function Billings({accounts}:{accounts:TierModel['accounts']}){
- const kinds=(['subscription','api'] as const).filter(kind=>accounts.some(account=>account.billing===kind));
- return <>{kinds.map(kind=><span key={kind} className="badge tier-billing" data-billing={kind}>{billingWord[kind]}</span>)}</>;
+ return <>{kindsOf(accounts).map(kind=><span key={kind} className="badge tier-billing" data-billing={kind}>{billingWord[kind]}</span>)}</>;
 }
-/** The table's facts about a model: price, context window and the provider's default effort (docs/model-tiers.md). */
-function ModelFacts({model}:{model:TierModel|undefined}){
+/**
+ * What a model costs on the accounts that offer it: a subscription spends its usage limit (the table's API price only says how fast,
+ * relative to other models), an API key dollars per token. `kinds` narrows it to the account in use (the main conversation's).
+ */
+export function costText(model:Pick<TierModel,'price'|'accounts'>,kinds:readonly Billing[]=kindsOf(model.accounts)):string{
+ const price=model.price,rate=price?'입력 '+money(price.input)+' · 출력 '+money(price.output)+' /MTok':null;
+ const parts=kinds.map(kind=>kind==='subscription'?'구독: 사용량 한도에서 차감'+(price&&!kinds.includes('api')?' (API 단가 '+money(price.input)+'/'+money(price.output)+' 비율)':''):'API: '+(rate??'가격 미확인'));
+ return parts.length?parts.join(' · '):rate??'가격 미확인';
+}
+/** The table's facts about a model: cost per billing kind, context window and the provider's default effort (docs/model-tiers.md). */
+function ModelFacts({model,kinds}:{model:TierModel|undefined;kinds?:readonly Billing[]|undefined}){
  if(!model)return null;
- const parts=[model.price?'입력 '+money(model.price.input)+' · 출력 '+money(model.price.output)+' /MTok':'가격 미확인',...model.context?['컨텍스트 '+contextText(model.context)]:[],...model.effort?['기본 effort '+model.effort]:[]];
+ const parts=[costText(model,kinds),...model.context?['컨텍스트 '+contextText(model.context)]:[],...model.effort?['기본 effort '+model.effort]:[]];
  return <small className="tier-facts">{parts.join(' · ')}</small>;
+}
+const clock=(iso:string)=>{const at=new Date(iso);return Number.isNaN(at.getTime())?'':at.toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})+' KST';};
+/** The models of a cell's tier that an account lists but refused: why the cell shows an older version than the catalog has. */
+function Refusals({models}:{models:readonly TierModel[]}){
+ const rows=models.flatMap(model=>(model.unavailable??[]).map(account=>({model,account})));
+ if(!rows.length)return null;
+ return <>{rows.map(({model,account})=><small key={model.id+account.connectionId} className="tier-refused" data-refused={model.id}>
+  <span className="badge tier-warn">{billingWord[account.billing]} 계정 거부</span> {account.label} 계정에서 <code>{model.id}</code> 호출이 거부되어 자동 선택에서 건너뜁니다{clock(account.until)?' ('+clock(account.until)+'까지, 호출이 성공하면 바로 해제)':''}
+ </small>)}</>;
 }
 
 interface Shared {detail:TierDetail;items:Map<string,SettingItem>;save:Save;errors:Record<string,string>;busy:Record<string,boolean>}
@@ -184,9 +210,10 @@ function TierCellEditor({provider,tier,shared}:{provider:TierProvider;tier:Tier;
     {pinned.tier&&pinned.tier!==tier&&!busy[slot]&&<span className="badge tier-warn">{pinned.tier} 칸이 먼저 적용됨</span>}
    </span>}
    {resolved
-    ?<span className="tier-resolved">→ <code>{resolved.id}</code> <Billings accounts={resolved.accounts}/>{subscription&&apiModel&&apiModel!==subscription&&<small> (API 키는 <code>{apiModel}</code>)</small>}</span>
+    ?<span className="tier-resolved">→ <code>{resolved.id}</code> <Billings accounts={resolved.accounts}/>{subscription&&apiModel&&(apiModel!==subscription?<small> (API 키는 <code>{apiModel}</code>)</small>:<small> (구독 먼저, API 키는 대체)</small>)}</span>
     :<span className="muted tier-resolved">{cell.entries.length?'연결된 계정에 이 칸의 모델이 없습니다':cell.defaults.length?'사용 안 함':'비어 있음 — 다른 프로바이더에 모델이 없을 때만 위 등급 모델이 대신합니다'}</span>}
    <ModelFacts model={resolved}/>
+   <Refusals models={provider.models.filter(model=>model.tier===tier)}/>
    <CellError text={errors[slot]}/>
   </div>
  </td>;
@@ -258,7 +285,7 @@ function RoleRows({shared}:{shared:Shared}){
        {provider.models.map(model=><option key={model.id} value={model.id}>{model.id}</option>)}
       </select>
      :own(provider,<code>{main?.model}</code>)}
-    {main?.provider===provider.id&&<ModelFacts model={provider.models.find(model=>model.id===main.model)}/>}
+    {main?.provider===provider.id&&(()=>{const model=provider.models.find(entry=>entry.id===main.model),account=model?.accounts.find(entry=>entry.connectionId===main.connectionId);return <ModelFacts model={model} kinds={account?[account.billing]:undefined}/>;})()}
    </div></td>)}
    <td data-label="effort" data-cell="role:effort"><div className="tier-cell">
     {effortItem
@@ -377,7 +404,8 @@ function StatusSection({detail}:{detail:TierDetail}){
    <summary>지금 선택되는 모델과 계정 · {rows.length}개</summary>
    {rows.length?<ul className="tier-picked">{rows.map(({provider,tier,model})=><li key={provider.id+tier+model.id}>
     <span className="tier-picked-name"><strong>{tier}</strong> · {provider.name} <code>{model.id}</code></span>
-    <span className="tier-accounts">{model.accounts.map(account=><span key={account.connectionId} className="tier-account"><span className="badge tier-billing" data-billing={account.billing}>{billingWord[account.billing]}</span> {account.label}</span>)}</span>
+    <span className="tier-accounts">{model.accounts.map(account=><span key={account.connectionId} className="tier-account"><span className="badge tier-billing" data-billing={account.billing}>{billingWord[account.billing]}</span> {account.label}</span>)}
+     {(model.unavailable??[]).map(account=><span key={'refused:'+account.connectionId} className="tier-account" data-refused={model.id}><span className="badge tier-warn">{billingWord[account.billing]} 계정 거부</span> {account.label}</span>)}</span>
    </li>)}</ul>:<p className="muted">선택되는 모델이 없습니다. AI 프로바이더에서 계정을 연결하세요.</p>}
   </details>
   <details className="tier-fold" data-fold="excluded">
@@ -410,7 +438,7 @@ export function ModelTierSettings(){
  return <div className="model-tier-settings">
   <section className="tier-main" aria-labelledby="tier-main-heading">
    <h3 id="tier-main-heading">등급별 모델</h3>
-   <p className="muted">자동 선택(하위 에이전트, 점진 상향, 대체 모델, /goal 판정, 제목·요약)이 등급마다 쓰는 모델입니다. “자동”은 계열 이름으로 저장되어 같은 계열의 새 버전이 나오면 그 자리를 잇고, 모델을 고르면 그 모델만 씁니다. 대화에서 직접 고른 모델은 이 표와 상관없이 그대로 쓰입니다. 가격·컨텍스트는 등급표({detail.checkedAt} 확인) 값입니다.</p>
+   <p className="muted">자동 선택(하위 에이전트, 점진 상향, 대체 모델, /goal 판정, 제목·요약)이 등급마다 쓰는 모델입니다. “자동”은 계열 이름으로 저장되어 같은 계열의 새 버전이 나오면 그 자리를 잇고, 모델을 고르면 그 모델만 씁니다. 대화에서 직접 고른 모델은 이 표와 상관없이 그대로 쓰입니다. <span className="badge tier-billing" data-billing="subscription">구독</span>·<span className="badge tier-billing" data-billing="api">API</span> 배지는 그 모델을 내주는 계정의 종류입니다: 같은 모델을 둘 다 내주면 구독을 먼저 쓰고, 구독은 사용량 한도에서 차감되며 API 키만 달러로 과금됩니다. 가격·컨텍스트는 등급표({detail.checkedAt} 확인)의 API 기준 값입니다.</p>
    <div aria-live="polite" className="aos-toast-slot">{notice&&<p className="aos-toast" role="status">{notice} <button type="button" className="secondary" onClick={clearNotice} aria-label="알림 닫기">닫기</button></p>}</div>
    {detail.providers.length===0
     ?<p role="status">자동 선택에 쓸 모델을 내주는 연결이 없습니다. <Link to="/model-connections">AI 프로바이더</Link>에서 Claude나 OpenAI 계정을 연결하세요.</p>

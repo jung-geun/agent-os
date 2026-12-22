@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {UpgradeDetail,type ReleaseWatchStatus,type UpgradeProposal} from '@agent-os/contracts/upgrade';
 import {api,ApiError} from './api.ts';
-import {updateStatusKey,type UpdateStatus} from './plugins/agent-update/panel.tsx';
+import {updateStatusKey,type UpdateStatus} from './plugins/agent-update/status.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {ErrorNotice} from './agent-ui.tsx';
 import {Markdown} from './agent-chat-message.tsx';
@@ -41,9 +41,10 @@ function ReleaseSettings({releases}:{releases:ReleaseWatchStatus|undefined}){
 
 /**
  * Every proposal and release, newest first, with the newest one waiting for approval highlighted on top. `focus` opens one entry.
- * Used by the upgrade window (from the notification bell) and by the agent settings panel.
+ * Used by the upgrade window (from the notification bell) and by 설정 › 업데이트 "고급 (소스 설치)", which shows the release switch
+ * itself (releaseSettings=false).
  */
-export function UpgradeHistory({focus=null}:{focus?:string|null}){
+export function UpgradeHistory({focus=null,releaseSettings=true}:{focus?:string|null;releaseSettings?:boolean}){
  const status=useUpgradeStatus(),items=status.data?.items??[],anyBusy=status.data?.busy===true;
  const waiting=items.find(item=>item.state==='pending'),newestSucceeded=items.find(item=>item.state==='succeeded');
  const rest=items.filter(item=>item.id!==waiting?.id);
@@ -51,7 +52,7 @@ export function UpgradeHistory({focus=null}:{focus?:string|null}){
  // plugin (<home>/update/state.json), and the update window does the checking and applying.
  if(isNotSourceInstall(status.error))return <InstalledHistory/>;
  return <div className="upgrade-history">
-  <ReleaseSettings releases={status.data?.releases}/>
+  {releaseSettings&&<ReleaseSettings releases={status.data?.releases}/>}
   <UpgradeLiveProgress items={items} unreachable={isUnreachableError(status.error)}/>
   {!anyBusy&&!isUnreachableError(status.error)&&<ErrorNotice error={status.error}/>}
   {waiting&&<section className="upgrade-waiting" aria-labelledby="upgrade-waiting-heading"><h3 id="upgrade-waiting-heading">승인을 기다리는 업그레이드</h3>

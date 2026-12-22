@@ -4,7 +4,7 @@
   "name": "에이전트 업데이트",
   "version": "1.0.0",
   "publisher": "agentos",
-  "description": "AgentOS 자체 업데이트(개발 모드와 무관). npm 설치: 새 버전 확인·내려받기와 채팅 도구, 적용은 소유자가 agentos update로. 소스(git) 설치: 안정 릴리스 태그(vX.Y.Z) 감시와 자동 적용(upgrade.autoRelease, 업그레이드 실행기의 백업·검사·롤백), 업그레이드 상태·되돌리기 라우트.",
+  "description": "AgentOS 업데이트(개발 모드와 무관, 설정 › 업데이트 한 화면). 새로 설치하면 자동 업데이트가 꺼져 있어 새 버전은 확인·알림만 하고, 소유자가 릴리스 목록에서 골라 적용하거나 보관된 이전 버전으로 되돌립니다(agentos update apply|rollback 과 같은 경로). 채팅 도구는 확인·내려받기만. 소스(git) 설치: 안정 릴리스 태그(vX.Y.Z) 감시와 적용(upgrade.autoRelease, 업그레이드 실행기의 백업·검사·롤백), 업그레이드 상태·되돌리기 라우트.",
   "engines": { "agentos": ">=0.1.0 <2" },
   "dev": false,
   "defaultEnabled": true,
@@ -19,15 +19,21 @@
       "tone": "teal",
       "group": "시스템",
       "path": "/apps/agent-update",
-      "width": 720,
-      "height": 520,
+      "width": 760,
+      "height": 640,
       "launcher": true,
-      "summary": "설치된 AgentOS 버전, 새 버전(npm 레지스트리 또는 릴리스 태그)과 적용 방법을 보여줍니다."
+      "summary": "설치된 버전과 새 버전 확인, 릴리스 목록에서 골라 적용, 자동 업데이트 설정, 설치 기록, 이전 버전으로 되돌리기."
     }
   ],
   "routes": [
     { "method": "GET", "path": "/status", "agent": "deny" },
-    { "method": "POST", "path": "/check", "agent": "deny", "bodyLimit": 1024 }
+    { "method": "POST", "path": "/check", "agent": "deny", "bodyLimit": 1024 },
+    { "method": "GET", "path": "/releases", "agent": "deny" },
+    { "method": "POST", "path": "/apply", "agent": "deny", "bodyLimit": 1024 },
+    { "method": "POST", "path": "/rollback", "agent": "deny", "bodyLimit": 1024 },
+    { "method": "PUT", "path": "/settings", "agent": "deny", "bodyLimit": 1024 },
+    { "method": "GET", "path": "/notice", "agent": "deny" },
+    { "method": "POST", "path": "/notice/dismiss", "agent": "deny", "bodyLimit": 1024 }
   ],
   "legacyRoutes": [
     { "method": "GET", "path": "/api/upgrade", "agent": "deny" },

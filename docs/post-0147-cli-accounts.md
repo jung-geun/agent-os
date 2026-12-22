@@ -13,6 +13,22 @@
 
 첫 패치는 소유자 전용 계정 등록·조회·삭제 API로 한정한다. 등록은 로그인 확인이나 프로필 디렉터리 생성이 아니고, 삭제는 메타데이터만 제거한다. 작업 패널 연동은 기존 로그인 셸 실행기와 분리된 시작 경로 및 접근 검증이 추가된 뒤 지원한다.
 
+## 둘째 단계: 작업 패널 시작 경로 (연결 전)
+
+`apps/control/src/cli-account-panes.ts`가 로그인 셸 실행기와 분리된 시작 경로를 제공한다. 아직 `main.ts`와 `agent-route-policy.ts`에 연결하지 않았으므로 실행 중인 AgentOS의 동작은 바뀌지 않는다.
+
+- 준비(prepare): AgentOS가 정한 `<profileRoot>/<cli>/<id>` 폴더(0700)를 만들고 선택자 이름(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`)을 소유자에게 알려 준다. 아무것도 실행하지 않는다.
+- 활성화(activate): 소유자가 그 폴더에서 로그인을 마쳤다고 선언한다. Claude Code는 구독, Codex는 ChatGPT 로그인(파일 저장)만 받으며 그 밖의 방식은 422로 거부한다. 선언은 폴더의 dev·inode에 묶인다.
+- 시작(start): `/usr/bin/env -i`로 환경을 비우고 선택자와 고정 실행 파일만 넘겨 herdr-core 터미널을 연다. 셸과 rc 파일을 거치지 않으므로 API 키·토큰 변수가 따라오지 않는다. Codex에는 `-c cli_auth_credentials_store="file"`을 강제한다.
+- 거부: 미등록·미활성화, 폴더가 링크이거나 바뀌었거나 권한이 넓은 경우, Codex의 `auth.json`이 없는 경우(존재만 확인하고 열지 않는다), 실행 파일이나 hc가 없는 경우. 기본 프로필이나 다른 계정으로 넘어가지 않는다.
+- 시작된 터미널은 `agentos=1`, `agentos.by=owner`, `agentos.account=<id>` 레이블을 가진 일반 터미널이므로 기존 `terminal.agents` 정책과 확인 카드가 그대로 적용된다.
+
+**작업 패널은 비대화형으로만 연다.** 시작할 때 작업 지시(`prompt`)를 받아 `claude -p`, `codex exec`로 그 지시만 처리하고 끝난다. 대화형 화면은 세션이 만료되면 CLI가 스스로 재인증 화면을 열 수 있어 쓰지 않는다. 2026-12-22에 Claude Code 2.1.353을 로그인 없는 빈 프로필로 실행해, 로그인 주소나 코드 없이 `Not logged in`만 남기고 종료하는 것과 `/login`을 거부하는 것을 확인했다. Codex는 설치가 깨져 있어 같은 확인을 하지 못했다. 실제 만료 토큰으로도 확인하지 않았다. 작업 지시는 프로세스 인자로 전달되므로 비밀값을 적지 않는다.
+
+다섯 경로는 소유자 전용으로 `main.ts`에 등록했고 `agent-route-policy.ts`에서 에이전트에게 `deny`다. 프로필은 에이전트 명령이 읽지 못하는 비공개 폴더의 `cli-accounts/` 아래에 둔다. 화면(UI)은 아직 없다.
+
+검증된 것은 가짜 CLI로 본 선택자 분리와 거부 동작뿐이다. 실제 계정의 인증·갱신 격리, macOS 키체인 항목이 `CLAUDE_CONFIG_DIR`별로 나뉘는지, 비운 환경에서 실제 CLI가 정상 동작하는지는 확인하지 않았다.
+
 ## 초기 지원 범위
 
 - Claude Code: `CLAUDE_CONFIG_DIR`로 구독 로그인을 분리하는 방식부터 검증한다. Console과 구독의 인증 방식은 자동으로 섞지 않는다.

@@ -174,6 +174,8 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
   await page.locator('.chat-tasks-button[data-live="true"]').waitFor();
   expect(await page.locator('.chat-subs-chip').count()).toBe(0);
   expect(await page.locator('.chat-thread-card').count()).toBe(0);
+  // A finished reply keeps its steps closed under 작업 내역 · 시간; opening it shows the work groups.
+  for(const history of await page.locator('.chat-run-history:not([open]) > summary').all())await history.click();
   const folded=page.locator('.chat-work-head[aria-expanded="false"]');
   while(await folded.count())await folded.first().click();
   // Only the sub-agents at work keep a card (2026-12-20: the finished ones covered half of the conversation); the rest is one small chip

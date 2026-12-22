@@ -190,3 +190,16 @@ describe('Korean failure text',()=>{
   expect(describeProviderFailure(failure,'Anthropic')).toContain('provider returned an error');
  });
 });
+
+
+describe('ChatGPT account model refusals',()=>{
+ it.each([
+  `400 {"detail":"The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."}`,
+  `403 {"error":{"type":"permission_error","message":"You do not have access to model gpt-6.2-astra"}}`,
+  `400 {"error":{"code":"unsupported_model"}}`,
+ ])('is a model fault: %s',message=>{
+  const failure=parseProviderFailure(message);
+  expect(failure).toMatchObject({type:'not_found_error',reason:expect.stringMatching(/^model not available on this account/)});
+  expect(describeProviderFailure(failure,'OpenAI')).toContain('계정에서 이 모델을 쓸 수 없습니다');
+ });
+});

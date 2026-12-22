@@ -719,3 +719,7 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 .chat-children-chip:hover{background:#eef4fb;background:light-dark(#eef4fb,#262c33)}
 .chat-children-chip:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
 .chat-children-chip b{font-weight:600;color:#b3261e;color:light-dark(#b3261e,#f2a29b)}
+
+.chat-run-history { margin: .5rem 0; }
+.chat-run-history > summary { cursor: pointer; color: var(--text-muted, #6b7280); font-size: .875rem; }
+.chat-run-history > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

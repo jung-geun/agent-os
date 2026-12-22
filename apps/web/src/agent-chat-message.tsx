@@ -338,16 +338,11 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
   else bottomCards.push(card);
  }
  for(const [stepId,ask] of childCards)bottomCards.push(cardOf(stepId,ask));
- return <article className="chat-message chat-agent" data-state={run.state}>
-  <Avatar who={run.role}/>
-  <div className="chat-message-body">
-   <header>
-    <strong>{roleNames[run.role]}</strong><StatePill state={run.state}/>
-    <time dateTime={run.createdAt}>{formatTime(run.createdAt)}</time>
-    {!terminal&&<button type="button" className="chat-link-button" onClick={()=>onCancel(run.id)}>취소</button>}
-   </header>
-   {items.map((item,index)=>item.kind==='say'
-    ?<div key={item.step.id} className="chat-say" data-final={index===items.length-1&&terminal||undefined}><Markdown text={item.step.text}/></div>
+ const finalIndex=run.state==='succeeded'&&run.finalText?.trim()?items.findLastIndex(item=>item.kind==='say'&&item.step.text===run.finalText):-1;
+ // Never hide a question or an owner intervention; they may still need attention.
+ const fold=finalIndex>0&&!items.slice(0,finalIndex).some(item=>item.kind==='ask'||item.kind==='steer')&&!confirmCards.some(([,ask])=>ask.state==='waiting');
+ const renderItem=(item:typeof items[number],index:number)=>item.kind==='say'
+    ?<div key={item.step.id} className="chat-say" data-final={index===finalIndex||index===items.length-1&&terminal||undefined}><Markdown text={item.step.text}/></div>
     :item.kind==='steer'
      ?<div key={item.step.id} className="chat-steer">
       {/* What the owner typed while the run worked: shown as their input, as it was entered. */}
@@ -365,7 +360,21 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
      ?view.asks?.[item.step.id]
       ?<QuestionCard key={item.step.id} question={item.question} status={liveAskStatus(view.asks[item.step.id]!,terminal,live?.answered.has(item.step.id)??false)} {...view.asks[item.step.id]!.state==='waiting'&&live&&!live.answered.has(item.step.id)?{onAnswer:(text:string)=>live.send(item.step.id,text),sending:live.sending,error:live.error,uncertain:live.uncertain,...live.close?closeProps(live,view.asks[item.step.id]!.askId):{}}:{sending:false,error:''}}/>
       :<QuestionCard key={item.step.id} question={item.question} {...index===items.length-1?{onAnswer,sending,error:answerError,uncertain:answerUncertain}:{sending:false,error:''}}/>
-     :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking} cards={rowCards} childCard={stepId=>{const child=placement.bySpawn.get(stepId);return child?childBlock(child):null;}}/>)}
+     :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking} cards={rowCards} childCard={stepId=>{const child=placement.bySpawn.get(stepId);return child?childBlock(child):null;}}/>;
+ return <article className="chat-message chat-agent" data-state={run.state}>
+  <Avatar who={run.role}/>
+  <div className="chat-message-body">
+   <header>
+    <strong>{roleNames[run.role]}</strong><StatePill state={run.state}/>
+    <time dateTime={run.createdAt}>{formatTime(run.createdAt)}</time>
+    {!terminal&&<button type="button" className="chat-link-button" onClick={()=>onCancel(run.id)}>취소</button>}
+   </header>
+   {fold?<>
+    <details className="chat-run-history"><summary>작업 내역{run.finishedAt&&Number.isFinite(startedAt)&&Number.isFinite(endedAt)&&endedAt>=startedAt?' · '+formatElapsed(startedAt,endedAt):''}</summary>
+     {items.slice(0,finalIndex).map(renderItem)}
+    </details>
+    {items.slice(finalIndex).map((item,index)=>renderItem(item,index+finalIndex))}
+   </>:items.map(renderItem)}
    {/* Confirmation cards (native-safety.ts confirmQuestion) have no ask_user step: drawn from the run's questions, with the call they ask about.
        The card of a call listed above sits at that tool row; the rest (a worker's, or one whose call is not listed) stay here. */}
    {bottomCards.filter(card=>card.verdict===null).map(card=>card.node)}

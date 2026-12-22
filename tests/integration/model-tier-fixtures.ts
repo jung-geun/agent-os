@@ -22,10 +22,10 @@ type Reply={status:number;body:unknown};
 const item=(key:string,value:unknown,values:string,description:string,extra:Record<string,unknown>={})=>({key,group:'에이전트',description,values,value,readable:true,canChange:true,reason:null,needsConfirm:false,appliesAt:null,...extra});
 
 /** The settings API of the 모델 등급 screen, kept in memory: `view` is the GET answer, `put` applies one change through the row's own parse and write. */
-export function tierSettingsBackend(options:{gemini?:boolean}={}){
+export function tierSettingsBackend(options:{gemini?:boolean;connections?:RouterConnection[]}={}){
  const files=new Map<string,string>(),store={get:async(name:string)=>files.get(name),set:async(name:string,value:string)=>{files.set(name,value);}};
  const rows=[...modelTierSettingRows(store),...startEffortSettingRows(store),...modelEscalationSettingRows(store),...backgroundModelSettingRows(store),...subagentModelSettingRows(store)];
- const connections=tierConnections(options);
+ const connections=options.connections??tierConnections(options);
  let config={connectionId:tierIds.claude as string,model:'claude-opus-5-5'},effort='auto';
  /** Set to refuse the next change with this message (a 422, like a value the row's schema rejects). */
  let refuseNext:string|null=null;

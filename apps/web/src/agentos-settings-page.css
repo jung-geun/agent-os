@@ -1,25 +1,41 @@
-/* 설정 → AgentOS 설정 (agentos-settings-page.tsx). */
-.aos-settings{display:grid;gap:16px;min-width:0}
-.aos-settings h3{margin:0 0 8px}
-.aos-card,.aos-section{min-width:0;padding:12px 14px;border:1px solid var(--border);border-radius:8px}
-.aos-section{border-width:1px 0 0;border-radius:0;padding:14px 0 0}
-.aos-turns-row{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:10px}
-.aos-turns-row>label,.aos-turns-row>span{flex:1 1 200px;min-width:0}
-.aos-search{display:grid;gap:4px;max-width:420px}
-.aos-list{list-style:none;margin:0;padding:0;display:grid;gap:12px}
-.aos-item{display:grid;gap:4px;min-width:0;padding-bottom:12px;border-bottom:1px solid var(--border)}
-.aos-item-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+/* 설정 › 고급 설정 and the rows of 설정 › 에이전트 (agentos-settings-page.tsx): tabs over inset group boxes of setting rows (mac-app kit). */
+.aos-settings{display:grid;gap:14px;min-width:0}
+.aos-find{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0}
+.aos-find>.aos-search{flex:1 1 240px;max-width:420px}
+.aos-find-count{margin:0;color:var(--mac-secondary);font-size:12px}
+/* Every tab starts with this line: what the tab holds, and 기본값으로 always at the top right (it never wraps under the text). */
+.aos-tab-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px 16px;min-width:0;margin:0 0 14px}
+.aos-tab-summary{flex:1 1 0;min-width:0;margin:0;color:var(--mac-secondary);font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.aos-tab-head>button{flex:none}
+.aos-tab-changed{display:inline-flex;align-items:center;gap:6px;margin-left:10px;color:var(--mac-text);font-size:12px;font-weight:600;white-space:nowrap}
+/* One setting = one row: name, description and allowed values left; the editor right (or under the text when it is wide). */
+.aos-item{align-items:flex-start;padding-top:11px;padding-bottom:11px;transition:background .3s}
+.aos-item>.mac-row-text{gap:3px}
+.aos-item>.mac-row-control{min-height:22px}
+.aos-item[data-pointed],.mac-row[data-pointed]{background:color-mix(in srgb,var(--mac-accent) 14%,transparent)}
+.aos-item-head{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
 .aos-item-head code{overflow-wrap:anywhere;font-weight:600}
 .aos-desc,.aos-values{margin:0;line-height:1.5;overflow-wrap:anywhere}
-.aos-values{font-size:12px}
-.aos-switch{display:inline-flex;align-items:center;gap:8px;font-weight:600;min-height:32px}
-.aos-switch input{width:18px;height:18px;margin:0;flex:none;accent-color:var(--accent)}
-.aos-edit{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-width:0}
+.aos-values{display:flex;flex-wrap:wrap;gap:2px 12px}
+.aos-more{font-size:12px}
+.aos-more>summary{width:fit-content;color:var(--mac-accent-text);cursor:pointer}
+.aos-more>.mac-row-description{margin-top:2px}
+.aos-state{color:var(--mac-secondary);font-size:12px;white-space:nowrap}
+.aos-row-error{flex:1 1 100%;margin:0;font-size:12px}
+.aos-readonly{margin:0;font-size:12px}
+.aos-switch{display:inline-flex;align-items:center;gap:8px;min-height:22px;color:var(--mac-secondary);font-size:13px;font-weight:500}
+.aos-edit{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end;min-width:0;margin:0}
 .aos-edit input[type=number]{width:110px;max-width:100%}
+.aos-edit-wide{justify-content:flex-start}
 .aos-edit-wide>input,.aos-edit-wide>textarea{flex:1 1 260px;min-width:0;max-width:100%}
 .aos-edit-wide>textarea{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
 .aos-edit small{flex:1 1 100%}
 .aos-item select{max-width:100%}
+/* AgentOS 다시 시작 sits in a group box of the 시스템 tab: the box draws its frame. */
+.aos-section{min-width:0;padding:14px 0 0;border-top:1px solid var(--border)}
+.aos-restart-box .aos-section{padding:0;border:0}
+.aos-restart-box .aos-section>h3{margin:0 0 8px}
+@media(prefers-reduced-motion:reduce){.aos-item{transition:none}}
 .aos-toast-slot{min-height:0}
 .aos-toast{margin:0;padding:8px 12px;border:1px solid #9cc7ae;border:1px solid light-dark(#9cc7ae,#325140);border-radius:8px;background:#eef8f1;background:light-dark(#eef8f1,#18281e);color:#1f4d33;color:light-dark(#1f4d33,#a3d1b3);overflow-wrap:anywhere}
 @media(forced-colors:active){.aos-toast{border-color:CanvasText;background:Canvas;color:CanvasText}}
