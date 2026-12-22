@@ -62,6 +62,7 @@ export const SharedDesktopApp = z.enum([
   'projects',
   'file-explorer',
   'disk-explorer',
+  'studio',
 ]);
 export type SharedDesktopApp = z.infer<typeof SharedDesktopApp>;
 
@@ -73,7 +74,7 @@ const pinnable = new Set<SharedDesktopApp>(SHARED_DESKTOP_PINNABLE_APPS);
  * Apps whose backing APIs are owner-only for agent principals. Agent screen
  * principals see them as placeholders and cannot change them.
  */
-export const SHARED_DESKTOP_OWNER_ONLY_APPS: readonly SharedDesktopApp[] = ['external-agents', 'agent-screen', 'task-console', 'model-connections', 'docker', 'macos-vm', 'activity', 'usage-stats', 'automations', 'tools-skills', 'projects', 'file-explorer', 'disk-explorer'];
+export const SHARED_DESKTOP_OWNER_ONLY_APPS: readonly SharedDesktopApp[] = ['external-agents', 'agent-screen', 'task-console', 'model-connections', 'docker', 'macos-vm', 'activity', 'usage-stats', 'automations', 'tools-skills', 'projects', 'file-explorer', 'disk-explorer', 'studio'];
 const ownerOnly = new Set<SharedDesktopApp>(SHARED_DESKTOP_OWNER_ONLY_APPS);
 
 /** Default dock pins (visible launcher apps only); reused by the web client and the seed converter. */
@@ -100,6 +101,7 @@ export const DEFAULT_SHARED_PATHS: Readonly<Record<SharedDesktopApp, string>> = 
   projects: '/projects',
   'file-explorer': '/files',
   'disk-explorer': '/disk',
+  studio: '/studio',
 };
 
 const controlPanelPaths = new Set([
@@ -161,6 +163,8 @@ function routeSharedApp(pathname: string): SharedDesktopApp | null {
   if (pathname === '/tools') return 'tools-skills';
   if (pathname === '/files') return 'file-explorer';
   if (pathname === '/disk') return 'disk-explorer';
+  // The artifact library and one artifact's viewer (docs/artifacts.md).
+  if (pathname === '/studio' || /^\/studio\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(pathname)) return 'studio';
   if (pathname === '/library') return 'library';
   // Agent Vault merged the retired 지식 (/knowledge) and 메모리 (/memory) windows; their routes open the matching vault tab.
   if (pathname === '/vault' || pathname === '/knowledge' || pathname === '/memory') return 'agent-vault';

@@ -63,7 +63,7 @@ describe('Discord approval cards for remote agent plans',()=>{
   shell=new FakeShell();events=[];
   remote=new RemoteAgentService({store:memoryStore(),shell,audit:async(type,payload)=>{events.push({type,payload});},sourceRoot:'/opt/agentos',sourceTar:()=>Readable.from(['TARBYTES']),models});
  },30000);
- afterEach(async()=>{await cards?.close();await remote.close();await service?.close();await discord.close();await rm(base,{recursive:true,force:true});},30000);
+ afterEach(async()=>{await cards?.close();await remote.close();await service?.close();await discord.close();await rm(base,{recursive:true,force:true,maxRetries:3,retryDelay:50});},30000);
 
  const until=async(check:()=>boolean|Promise<boolean>,what:string,limit=400)=>{for(let attempt=0;attempt<limit;attempt++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const open=()=>{cards=new DiscordRemoteApprovals(store,remote,{isManager:id=>service.isManager(id),sessionChannel:async id=>id==='discord-session'?CHANNEL:null,ownerGraceMs:0,intervalMs:40});service.connectCards(cards);};

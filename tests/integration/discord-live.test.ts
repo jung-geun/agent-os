@@ -42,7 +42,7 @@ describe('Discord live replies',()=>{
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
   await until(()=>service.status().state==='ready','ready');
  });
- afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const until=async(check:()=>boolean,what:string)=>{for(let attempt=0;attempt<200;attempt++){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const todos=[{content:'코드 읽기',status:'completed'},{content:'기능 구현',status:'in_progress'},{content:'테스트',status:'pending'}];
 
@@ -163,7 +163,7 @@ describe('Discord thread names of child agents',()=>{
   directory=await mkdtemp(join(tmpdir(),'discord-names-'));store=new PrivateStore(directory);await store.initialize();
   agent=new LiveAgent();problems=[];
  });
- afterEach(async()=>{await service?.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service?.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const until=async(check:()=>boolean,what:string)=>{for(let attempt=0;attempt<250;attempt++){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  /** The owner asks in a server channel and the agent starts one child with `task`; resolves with the child's identity and its thread. */
  const spawn=async(task:string)=>{

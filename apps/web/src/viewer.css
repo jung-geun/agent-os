@@ -1,0 +1,26 @@
+/* The viewers' pages under /shared (viewer-app.tsx). Tokens only (docs/ui-tokens.md); the artifact itself is drawn with studio.css. */
+.viewer-card{display:grid;place-items:start center;min-height:100vh;min-height:100dvh;padding:18px 22px 32px;box-sizing:border-box;background:var(--bg)}
+.viewer-card>section{margin-top:min(9vh,72px);width:min(420px,100%);padding:26px 28px 28px;box-sizing:border-box;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface)}
+.viewer-card h1{margin:0 0 10px;font-size:18px;line-height:1.35}
+.viewer-card p{margin:0 0 10px;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.viewer-card .viewer-mark{margin:0 0 14px;color:var(--muted);font-weight:650}
+.viewer-card form{gap:16px;margin-top:18px}
+.viewer-card form .error{margin:0}
+.viewer-card input{width:100%;min-height:var(--control-h);border-color:var(--border-strong);font-size:16px}
+.viewer-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+
+.viewer-page{display:flex;flex-direction:column;gap:10px;box-sizing:border-box;height:100vh;height:100dvh;min-height:0;padding:18px 22px}
+.viewer-page>*{flex:none}
+.viewer-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 20px}
+.viewer-head>div:first-child{flex:1 1 220px;min-width:0}
+.viewer-head h1{margin:0;font-size:18px;line-height:1.35;overflow-wrap:anywhere}
+.viewer-head p{margin:0;font-size:13px;line-height:1.5}
+.viewer-who{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0;font-size:13px}
+.viewer-who span{overflow-wrap:anywhere}
+.viewer-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;font-size:13px}
+.viewer-stage{position:relative;flex:1 1 auto;display:flex;min-height:0;overflow:hidden;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface)}
+.viewer-wait{margin:0;padding:18px 4px;font-size:14px;line-height:1.6;color:var(--text)}
+.viewer-stage>.viewer-wait{padding:18px 20px}
+/* A phone, or the same page inside a narrow window (the design audit). */
+@media(max-width:700px){.viewer-page{padding:16px 14px}.viewer-card{padding:16px 14px 24px}.viewer-card>section{margin-top:12px;padding:20px 18px 22px}}
+@container app-window (max-width:700px){.viewer-page{padding:16px 14px}.viewer-card{padding:16px 14px 24px}.viewer-card>section{margin-top:12px;padding:20px 18px 22px}}

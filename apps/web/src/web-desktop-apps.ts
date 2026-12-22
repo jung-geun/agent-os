@@ -23,6 +23,7 @@ export const webApplications:readonly WebApplication[]=[
  {id:'usage-stats',title:'사용량 통계',path:'/stats',icon:'usage-stats',tone:'violet',group:'시스템',width:1200,height:820,launcher:true,summary:'에이전트가 쓴 모델별·프로바이더별·계정별 토큰과 API 환산 비용, 요청 추이와 오류를 기간별로 확인합니다.'},
  {id:'activity',title:'활동',path:'/activity',icon:'activity',tone:'teal',group:'작업',width:1120,height:820,launcher:true,summary:'이 Mac에서 앱별 사용 시간·집중 시간·하루 타임라인을 봅니다. 기록은 이 Mac에만 저장되고 항목별로 켜며, 제외 목록·보관 기간·내보내기·삭제와 집중 모드 타이머가 있습니다.'},
  {id:'automations',title:'자동화',path:'/automations',icon:'automations',tone:'teal',group:'시스템',width:1040,height:780,launcher:true,summary:'정해진 시각(크론)이나 업그레이드·에이전트 실행·시스템 상태 같은 사건(훅)에 맞춰 에이전트 작업과 명령을 자동으로 실행하고 기록을 봅니다.'},
+ {id:'studio',title:'아티팩트',path:'/studio',icon:'studio',tone:'violet',group:'자료',width:1240,height:820,launcher:true,summary:'에이전트가 만든 웹 페이지·코드·문서·슬라이드·표·데이터·화이트보드를 모아 보고, 버전을 비교해 되돌리며, 화면의 일부를 골라 질문합니다.'},
  {id:'file-explorer',title:'파일 탐색기',path:'/files',icon:'file-explorer',tone:'blue',group:'자료',width:1180,height:780,launcher:true,summary:'Finder처럼 폴더를 둘러보고 이름·크기·종류·수정일로 정렬하며, 텍스트·이미지·문서를 미리 보고 폴더 크기를 계산합니다. 휴지통으로 옮기기만 하고 영구 삭제는 없습니다.'},
  {id:'disk-explorer',title:'디스크 탐색기',path:'/disk',icon:'disk-explorer',tone:'amber',group:'시스템',width:1280,height:820,launcher:true,summary:'디스크 사용량을 폴더 단위로 계산해 트리맵과 목록으로 보여 주고 큰 파일을 찾습니다. 필요 없는 항목은 확인을 거쳐 휴지통으로 옮깁니다.'},
  {id:'tools-skills',title:'도구·스킬',path:'/tools',icon:'tools-skills',tone:'coral',group:'시스템',width:1100,height:800,launcher:true,summary:'에이전트가 쓰는 MCP 서버·스킬·도구를 한곳에서 관리합니다. MCP 서버 추가·테스트·도구별 정책, 스킬 작성·업로드·폴더에서 가져오기, 기본 도구 켜고 끄기.'},
@@ -61,6 +62,7 @@ export function applicationForPath(path:string):WebAppId|null{
  if(pathname==='/projects')return 'projects';
  if(pathname==='/automations')return 'automations';
  if(pathname==='/tools')return 'tools-skills';
+ if(pathname==='/studio'||pathname.startsWith('/studio/'))return 'studio';
  if(pathname==='/files')return 'file-explorer';
  if(pathname==='/disk')return 'disk-explorer';
  return null;

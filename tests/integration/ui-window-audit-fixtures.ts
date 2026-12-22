@@ -10,6 +10,7 @@ import {metricsHistoryQuery,metricsHistoryStatus} from './metrics-history-fixtur
 import {collectorStatus,prometheusInstant,prometheusRange} from './task-manager-prometheus-fixtures.ts';
 import {taskEvents,taskLaunches,taskNetwork,taskProcessDetail,taskProcessList,taskResources} from './task-manager-ui-fixtures.ts';
 import {planDetail as remoteAgentPlan,remoteAgentsFixture} from './remote-agents-ui-fixtures.ts';
+import {studioAnswer,studioId,studioWindows} from './studio-ui-fixtures.ts';
 import {activityStatus,activitySummary} from './activity-ui-fixtures.ts';
 import {fakeFsAnswer} from './disk-explorer-ui-fixtures.ts';
 import {projectDetail,projectList,projectTodoClosed,projectTodoDetail,projectTodoList,sessionTodoBoard} from './projects-ui-fixtures.ts';
@@ -216,6 +217,8 @@ const nativeEvents=[
  nativeEvent(35,'tool.result',{toolCallId:'sp5',name:'spawn_agent',isError:false,durationMs:140,summary:'Started task agent '+uuid(820+5)+' on claude-sonnet-4-5-20250929 (standard, effort high). Use wait_agent with this runId.'}),
  nativeEvent(36,'tool.start',{toolCallId:'sp6',name:'spawn_agent',input:{role:'task',task:'하위 작업 6'}}),
  nativeEvent(37,'tool.result',{toolCallId:'sp6',name:'spawn_agent',isError:false,durationMs:140,summary:'Started task agent '+uuid(820+6)+' on claude-sonnet-4-5-20250929 (standard, effort high). Use wait_agent with this runId.'}),
+ // The card of an artifact the run made (studio-card.tsx).
+ nativeEvent(39,'artifact.saved',{artifactId:studioId('web'),version:4,title:'2026년 4분기 매출 보고 페이지',kind:'web',action:'updated',path:'/studio/'+studioId('web')}),
  nativeEvent(4,'message.final',{text:finalText}),
  nativeEvent(5,'run.usage',{contextTokens:48210,contextWindow:200000,totalTokens:182340,turns:14}),
  nativeEvent(6,'run.finished',{state:'succeeded',totalTokens:182340,turns:14}),
@@ -452,7 +455,7 @@ const dockerJobs={jobs:[
 const dockerEndpoints={selectedId:'local',endpoints:[{id:'local',name:'local',kind:'local',isDefault:true,target:'unix:///Users/owner/.docker/run/docker.sock',tls:null,selected:true,createdAt:null,sshHostId:null,auth:null},{id:uuid(1020),name:'build-server',kind:'ssh',isDefault:false,target:'ssh://deploy@build-server-with-a-long-hostname.internal.example',tls:null,selected:false,createdAt:iso(9000),sshHostId:uuid(630),auth:'agentos-key'}]};
 const dockerTenant={version:'28.5.1',disk:{freeBytes:48*gib,vmBytes:64*gib,hostBytes:212*gib,reserveBytes:8*gib,ready:true},tenants:[{tenant:{kind:'main',id:'main',generation:3},containers:[{Id:digest('t1'),Names:['/aos-0123456789abcdef0123-release-build'],Image:'node:22-bookworm',State:'running',Status:'Up 12 minutes'}],images:[{Id:'sha256:'+digest('ti'),RepoTags:['node:22-bookworm'],Size:1_100_000_000}],volumes:[{Name:'aos-0123456789abcdef0123-pnpm-store',Driver:'local',CreatedAt:iso(800)}],networks:[{Id:digest('tn'),Name:'aos-0123456789abcdef0123-net',Driver:'bridge',Internal:true}]}]};
 
-type Answer={status?:number;body:unknown};
+type Answer={status?:number;body:unknown;/** Not JSON: the text body with these headers (the document of an artifact's sandboxed frame). */raw?:Record<string,string>};
 type Handler=(query:URLSearchParams,method:string,pathname?:string)=>unknown;
 // ---- 저장소: repositories by computer, worktrees (one a running sub-agent's, one a folder copy), a diff and a log ----
 const gitId=(n:number)=>n.toString(16).padStart(2,'0').repeat(8);
@@ -1087,6 +1090,7 @@ export const auditWindows:AuditWindow[]=[
  {id:'projects-todo',path:'/projects',prepare:async page=>{await page.getByText('프로젝트 TODO',{exact:true}).first().click({timeout:5000});await page.locator('.project-todo').first().waitFor({timeout:5000});await page.getByRole('button',{name:'기록'}).first().click({timeout:5000});await page.waitForTimeout(700);}},
  {id:'projects-todo-closed',path:'/projects',prepare:async page=>{await page.getByText('프로젝트 TODO',{exact:true}).first().click({timeout:5000});await page.getByRole('button',{name:/^끝난 일/}).click({timeout:5000});await page.waitForTimeout(700);}},
  {id:'projects-detail',path:'/projects',prepare:async page=>{await page.getByRole('button',{name:'비용·점검'}).first().click({timeout:5000});await page.waitForTimeout(700);}},
+ ...studioWindows,
  {id:'file-explorer',path:'/files'},
  {id:'file-explorer-preview',path:'/files',prepare:async page=>{await page.getByRole('row',{name:/notes\.md/}).click({timeout:5000});await page.waitForTimeout(600);}},
  {id:'disk-explorer',path:'/disk',prepare:fsScanStart},
@@ -1108,6 +1112,7 @@ export const auditWindows:AuditWindow[]=[
 export function answer(method:string,pathname:string,query:URLSearchParams):Answer|null{
  if(method==='GET'&&pathname==='/api/housekeeping/notice')return {body:{notice:null}};
  if(method==='GET'&&pathname==='/api/housekeeping')return {body:exampleHousekeeping()};
+ const studio=studioAnswer(method,pathname,query);if(studio)return studio;
  for(const [pattern,handler] of routes)if(pattern.test(pathname)){const body=handler(query,method,pathname);return body===undefined?null:{body};}
  return null;
 }

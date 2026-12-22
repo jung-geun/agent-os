@@ -1,5 +1,6 @@
 import {NativeRequester,type NativeRole} from '@agent-os/contracts/native-agent';
 import type {RunRole} from '@agent-os/contracts/run-policy';
+import type {StudioSavedEvent} from '@agent-os/contracts/studio';
 
 /*
  * Who a native run works for. Each main run records the requester of the message it started from (`run.queued` payload) and of
@@ -72,6 +73,8 @@ export interface NativeRunContext {
  afterRun(job:()=>Promise<void>):void;
  /** The run's effective role now (run-policy.ts: the lowest of everyone involved); absent in older wiring and tests. */
  runRole?():RunRole;
+ /** Records that the run saved an artifact (event `artifact.saved`, the chat's card; studio-tools.ts). */
+ artifactSaved?(event:StudioSavedEvent):Promise<void>;
  /** The folder the run works in (its worktree, a child's working directory, else the workspace), for project files such as .mcp.json. */
  cwd?:string;
  /** Asks whoever the run works for with the conversation's question card (main runs; an MCP server's elicitation): the answer, or null. */

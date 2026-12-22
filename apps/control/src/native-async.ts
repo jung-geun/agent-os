@@ -72,6 +72,18 @@ export function handedOffText(job:Pick<BackgroundJob,'id'|'label'|'startedAt'>):
  */
 export const backgroundTools:ReadonlySet<string>=new Set(['wait_agent','exec','dev_sync','web_search','web_fetch','browser','session_search','memory_search','read_pdf','read_document']);
 
+/**
+ * Takes one steered message out of an agent's queue if the model has not read it yet; the others keep their order. Synchronous, so no
+ * step of the agent runs in between. Needs steeringMode 'all': only then does the peek show the whole steering queue.
+ */
+export function retractSteered<M>(agent:{peekQueuedMessages():readonly M[];clearSteeringQueue():void;steer(message:M):void},message:M):boolean{
+ const queued=[...agent.peekQueuedMessages()];
+ if(!queued.includes(message))return false;
+ agent.clearSteeringQueue();
+ for(const item of queued)if(item!==message)agent.steer(item);
+ return true;
+}
+
 const shortId=(prefix:string)=>prefix+randomBytes(3).toString('hex');
 const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…':value;
 const oneLine=(value:string)=>value.replace(/\s+/g,' ').trim();
@@ -302,6 +314,8 @@ export interface JobsHost {
  readPeer?(job:BackgroundJob):void;
  cancelPeer?(job:BackgroundJob):boolean;
  deliver(job:BackgroundJob,text:string):boolean;
+ /** Takes back the notice of `deliver` when the model has not read it yet: `jobs wait` returned the result itself. */
+ retract?(job:BackgroundJob):void;
  /** Journals the job's state (`run.job`). */
  changed(job:BackgroundJob):void;
  /** The run's own signal: everything stops with the run. */
@@ -455,7 +469,8 @@ export class BackgroundJobs {
   signal?.throwIfAborted();
   const finished=jobs.filter(job=>job.state!=='running'),running=jobs.length-finished.length;
   // Finished while waited for: the result is here, so nothing more is put into the run for it.
-  for(const job of finished){job.delivered=true;if(job.detached)this.host.readPeer?.(job);}
+  // One that finished just before the wait began has its notice queued already: that is taken back.
+  for(const job of finished){job.delivered=true;if(job.detached)this.host.readPeer?.(job);else this.host.retract?.(job);}
   // Jobs still running when a user message ended the wait announce completion when they finish.
   return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n')+(interrupted&&running?'\n\n'+interruptedNote+' 아직 실행 중인 작업은 끝나면 상태를 알려 드립니다. 결과는 jobs wait로 읽을 수 있습니다.':running&&this.host.foreground?'\n아직 진행 중 — 끝나면 알려 드립니다.':'');
  }

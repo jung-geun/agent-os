@@ -1,0 +1,9 @@
+/* The card of an artifact in the chat (studio-card.tsx). Tokens only (docs/ui-tokens.md). */
+.studio-chat-card{display:flex;align-items:center;gap:10px 12px;max-width:460px;margin:8px 0;padding:10px 12px;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface);color:var(--text)}
+.studio-chat-card-mark{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:8px;background:var(--accent-soft);color:var(--accent-text)}
+.studio-chat-card-text{display:grid;gap:1px;flex:1 1 auto;min-width:0}
+.studio-chat-card-text strong{overflow-wrap:anywhere;font-size:14px;line-height:1.4;color:var(--text-strong)}
+.studio-chat-card-text small{color:var(--muted);font-size:12px}
+.studio-chat-card a{flex:none;display:inline-flex;align-items:center;min-height:var(--control-h-sm);padding:3px 12px;box-sizing:border-box;border:1px solid var(--border-strong);border-radius:var(--control-r);color:var(--accent-text);font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}
+.studio-chat-card a:hover{background:var(--accent-soft)}
+.studio-chat-card a:focus-visible{outline:2px solid var(--focus);outline-offset:2px}

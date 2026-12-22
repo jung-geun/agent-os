@@ -176,6 +176,13 @@ import {registerGitSourceRoutes} from './git-sources-routes.ts';
 import {GitSourceService} from './git-sources.ts';
 import {installGitSources} from './git-sources-tool.ts';
 import {installDevHosts} from './dev-hosts-tool.ts';
+import {StudioStore} from './studio-store.ts';
+import {registerStudioRoutes} from './studio-routes.ts';
+import {registerStudioShareRoutes} from './studio-share-routes.ts';
+import {StudioShares} from './studio-shares.ts';
+import {installViewerGate,isViewerUrl,registerStudioViewerRoutes} from './studio-viewer-routes.ts';
+import {installStudio} from './studio-tools.ts';
+import {safety} from './safety-runtime.ts';
 import {ResetPassService,installResetPasses} from './reset-passes.ts';
 import {CliAccountRegistry,registerCliAccountRoutes} from './cli-accounts.ts';
 import {CliAccountTaskPanes,registerCliAccountPaneRoutes} from './cli-account-panes.ts';
@@ -195,6 +202,8 @@ export async function createControl(config:AppConfig,options:{webRoot?:string}={
  // Set before any route: a route takes the error handler in force when it is registered, and routes are registered early now
  // (the plugin host awaits its scopes), so a handler set later left them on Fastify's default body ({statusCode,error,message}).
  app.setErrorHandler((error,request,reply)=>{if(error instanceof z.ZodError)return reply.code(422).send({error:{code:'invalid_input',message:'Request validation failed',retryable:false,details:error.issues}});if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message,retryable:error.retryable,details:error.details}});if(error instanceof Error&&'code' in error&&error.code==='FST_ERR_CTP_BODY_TOO_LARGE')return reply.code(413).send({error:{code:'payload_too_large',message:'Request body exceeds this route limit',retryable:false}});request.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Request failed');return reply.code(500).send({error:{code:'internal_error',message:'Internal operation failed',retryable:false}});});
+ // Before any other hook or route: a viewer of a shared artifact (studio-viewer-routes.ts) reaches the routes under /shared and no other.
+ installViewerGate(app);
  /*
   * Generation mode (control-generation.ts, docs/zero-downtime-update.md): the supervisor of a release-bundle install starts Control as
   * a "generation" (AGENTOS_GENERATION_ID/PORT/ROLE) on an internal port behind its router on controlPort. Services that must run once
@@ -222,7 +231,8 @@ export async function createControl(config:AppConfig,options:{webRoot?:string}={
  const servedWebEntry=()=>webEntry??=readFile(join(webDir,'index.html'),'utf8').then(text=>/assets\/index-[A-Za-z0-9_-]+\.js/.exec(text)?.[0]??null,()=>null);
  app.addHook('onSend',async(request,reply,payload)=>{
   if(request.url.startsWith('/api/')){const entry=await servedWebEntry();if(entry)reply.header('x-agentos-web',entry);}
-  else if(String(reply.getHeader('content-type')??'').startsWith('text/html'))reply.header('cache-control','no-cache');
+  // The viewers' pages set their own, stricter headers (no-store).
+  else if(!isViewerUrl(request.url)&&String(reply.getHeader('content-type')??'').startsWith('text/html'))reply.header('cache-control','no-cache');
   return payload;
  });
  const agentPrincipals=new AgentPrincipalService(db,config.origin);agentPrincipals.install(app,{webRoot:webDir});
@@ -473,6 +483,12 @@ registerCliAccountPaneRoutes(app,{panes:new CliAccountTaskPanes({registry:cliAcc
 registerResetPassRoutes(app,{resetPasses,auth:ownerAuth});installResetPasses(nativeAgent,resetPasses);app.addHook('preClose',async()=>{resetPasses.close();});
 // 저장소 (git-repos*.ts): the chat sidebar's read-only git status of the folders AgentOS works in, on this computer and on development computers.
 registerGitRepoRoutes(app,{agent:nativeAgent,auth:ownerAuth,devHosts});
+// Artifacts (studio-*.ts, docs/artifacts.md): the owner's routes with the sandboxed frame, and the agent's artifact_* tools.
+// Sharing by link with viewer accounts of its own (studio-shares.ts): locked while the frame isolation is not verified in every browser.
+const studioShares=new StudioShares({db,origin:config.origin,secret:config.authSecret,passwords:ownerAuth.passwords!,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});
+const studio=new StudioStore(db,{audit:async(type,payload)=>{if(type==='studio.deleted')await studioShares.changed();await appendEvent(db.sql,{type,payload});}});
+registerStudioShareRoutes(app,{shares:studioShares,auth:ownerAuth,publicOrigin:()=>config.publicUrl?config.origin:null});registerStudioViewerRoutes(app,{shares:studioShares,origin:config.origin,webRoot:webDir});app.addHook('preClose',async()=>{studioShares.close();});
+registerStudioRoutes(app,{studio,auth:ownerAuth});installStudio(nativeAgent,{store:studio,origin:config.origin,knownSecrets:()=>safety.knownSecrets()});
 // Memory tidying (agent-vault-dream.ts) runs inside the Agent Vault plugin (its timer and routes stop with it).
 app.addHook('preClose',async()=>{await settleShutdown(()=>skillWorkshop.close());});
 // 도구·스킬 app: skills the owner writes, uploads or imports from a folder (skill-import.ts, kept by the workshop registry), and the

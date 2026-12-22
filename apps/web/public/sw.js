@@ -5,7 +5,7 @@
 const PREFIX = 'agentos-shell-';
 const CACHE = PREFIX + 'v3';
 const SHELL = '/index.html';
-const BYPASS = ['/api/', '/terminals', '/computer/', '/mcp', '/main', '/.well-known/', '/sign-in', '/consent'];
+const BYPASS = ['/api/', '/terminals', '/computer/', '/mcp', '/main', '/.well-known/', '/sign-in', '/consent', '/shared'];
 const bypassed = pathname => BYPASS.some(prefix => pathname === prefix.replace(/\/$/, '') || pathname.startsWith(prefix.endsWith('/') ? prefix : prefix + '/') || pathname === prefix);
 
 const isHtml = response => (response.headers.get('content-type') ?? '').includes('text/html');

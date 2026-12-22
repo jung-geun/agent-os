@@ -91,7 +91,7 @@ describe('a Discord forum as a board of agent terminals',()=>{
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER],allowedChannels:[{guildId:GUILD,channelId:FORUM,requireMention:false},{guildId:GUILD,channelId:CHANNEL,requireMention:false}]});
   await until(()=>service.status().state==='ready','ready');
  });
- afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const until=async(check:()=>boolean,what:string)=>{for(let attempt=0;attempt<300;attempt++){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const settle=()=>new Promise(resolve=>setTimeout(resolve,150));
  const say=(channel:string,content:string,user=OWNER)=>{
@@ -364,7 +364,7 @@ describe('conversation titles on forum posts and threads',()=>{
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER],allowedChannels:[{guildId:GUILD,channelId:FORUM,requireMention:false},{guildId:GUILD,channelId:CHANNEL,requireMention:false}]});
   await until(()=>service.status().state==='ready','ready');
  });
- afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const until=async(check:()=>boolean,what:string)=>{for(let attempt=0;attempt<300;attempt++){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const settle=(ms=200)=>new Promise(resolve=>setTimeout(resolve,ms));
  const say=(channel:string,content:string)=>{discord.send(0,'MESSAGE_CREATE',{id:String(Math.floor(Math.random()*1e15)+1e15),channel_id:channel,guild_id:GUILD,content,author:{id:OWNER},mentions:[]});};

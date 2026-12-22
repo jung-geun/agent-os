@@ -12,8 +12,8 @@ export type TaintMode='always'|'outside-workspace'|'off';
 export type TaintRole='owner'|'manager'|'member'|'guest'|'system';
 export type TaintDecision='allow'|{confirm:string}|{deny:string};
 
-const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','remote_agent','session_search','list_dir','memory_search','vault_read']);
-const trustedExact=new Set(['todo_write','agentos_settings','jobs','ask_user','remote_vm','memory_remember','write_file','edit_file','spawn_agent','wait_agent','cancel_agent','worktree']);
+const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','remote_agent','session_search','list_dir','memory_search','vault_read','artifact_read','artifact_list','artifact_quote']);
+const trustedExact=new Set(['todo_write','agentos_settings','jobs','ask_user','remote_vm','memory_remember','write_file','edit_file','spawn_agent','wait_agent','cancel_agent','worktree','artifact_create','artifact_update']);
 /** Tools whose results come from outside the core are untrusted; MCP/plugin tools (`mcp__*`, `plugin_*`, `plugin:*`) and unknown names too. */
 export function trustOf(toolName:string):Trust{
  if(untrustedExact.has(toolName))return 'untrusted';
@@ -81,6 +81,6 @@ export class TaintTracker{
 /** What a confirm card calls a taint source: a word a person understands, with the tool name for anything else. */
 const sourceLabels:Record<string,string>={
  parent_run:'이 작업을 맡긴 상위 실행이 읽은 외부 내용',web_fetch:'웹 페이지',web_search:'웹 검색 결과',browser:'브라우저 화면',
- chat_history:'채팅 기록',remote_agent:'원격 에이전트 출력',
+ chat_history:'채팅 기록',remote_agent:'원격 에이전트 출력',artifact_read:'아티팩트 내용',artifact_quote:'질문에 인용된 아티팩트 내용',
 };
 export function sourceLabel(source:string):string{return sourceLabels[source]??(source.startsWith('mcp__')?'MCP 도구 '+source.slice(5).replace('__',' · '):source);}

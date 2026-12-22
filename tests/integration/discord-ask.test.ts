@@ -25,7 +25,7 @@ describe('Discord question choices',()=>{
   discord=new FakeDiscord();await discord.listen();
   directory=await mkdtemp(join(tmpdir(),'discord-ask-'));
  },60000);
- afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true});await f.close();},60000);
+ afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});await f.close();},60000);
  /** "정리…"/"진행…" asks `question` and waits; the answer (the call's result) or any later message is echoed as "받음: …". */
  const start=async(question:Record<string,unknown>)=>{
   model=scriptedModel((request:ModelStreamRequest):Turn=>{

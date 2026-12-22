@@ -22,7 +22,7 @@ describe('/new in a Discord channel',()=>{
   directory=await mkdtemp(join(tmpdir(),'discord-new-'));store=new PrivateStore(directory);await store.initialize();
   requests=[];gate=null;
  },60000);
- afterEach(async()=>{gate?.open();await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true});await f.close();},60000);
+ afterEach(async()=>{gate?.open();await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});await f.close();},60000);
  const until=async(check:()=>boolean|Promise<boolean>,what:string,limit=300)=>{for(let attempt=0;attempt<limit;attempt++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const start=async()=>{
   const decide=(request:Parameters<Parameters<typeof scriptedModel>[0]>[0]):Turn=>{

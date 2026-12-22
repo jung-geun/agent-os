@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.1.50] - 2026-12-23
+- **백그라운드 완료 알림 중복**: 작업이 끝난 직후 `jobs wait`로 결과를 읽으면, 아직 전달되지 않은 완료 알림을 빼서 같은 작업을 두 번 알리지 않는다.
+
+- **아티팩트 편집·내보내기·가져오기**: 문서·슬라이드·스프레드시트·데이터·화이트보드를 아티팩트 창에서 바로 고칩니다. 실행 취소, 저장하지 않은 편집 경고와 초안, 그 사이 저장된 버전과의 충돌 선택을 지원하고, 저장할 때마다 새 버전 하나를 만듭니다. DOCX·PPTX·XLSX·CSV·Markdown·HTML·SVG·PNG로 내보내고 PDF는 브라우저 인쇄 창으로 저장합니다. CSV·XLSX·Markdown 파일을 가져올 수 있습니다. 아티팩트를 읽거나 인용한 질문은 외부 내용을 읽은 실행으로 다룹니다. [docs/artifacts.md](docs/artifacts.md)
+- **아티팩트 보기·질문·라이브러리**: 웹 페이지, HTML·JS·CSS, Markdown, Mermaid, PlantUML 기본 문법과 문서·슬라이드·스프레드시트·데이터·화이트보드를 아티팩트 창에서 봅니다. 화면의 한 부분을 눌러 질문하면 답이 옆에 나오고, 보내기를 눌러야만 전송됩니다. 라이브러리에서 검색·유형 필터·고정·보관을 하고, 채팅에는 아티팩트 카드가 나옵니다.
+- **아티팩트(서버 기반)**: 웹·코드·문서·슬라이드·스프레드시트·디자인·데이터·화이트보드를 버전으로 저장하는 저장소, 소유자 전용 `/api/studio/*`, 격리된 프레임, 에이전트 도구 `artifact_create`·`artifact_update`·`artifact_read`·`artifact_list`를 추가했습니다. [docs/artifacts.md](docs/artifacts.md)
+- **아티팩트 공유(잠김)**: 초대받은 열람자 계정으로 로그인해 아티팩트를 읽기 전용으로 보는 공유 링크와 공유 창(열람자, 만료, 버전, 접속 기록, 즉시 끊기)을 넣었습니다. Safari·Firefox 격리 검토가 끝날 때까지 서버에서 잠겨 있어 아직 켤 수 없습니다. 아티팩트가 Safari·Firefox에서 콘솔 탭을 뒤로 넘기거나 닫을 수 있던 문제를 고쳤습니다. [docs/artifacts.md](docs/artifacts.md)
+
 ## [0.1.49] - 2026-12-22
 
 - **업데이트와 되돌리기 주의**
@@ -541,29 +549,4 @@
 - canonical setup/up/down/status, 기본 `up`의 설치별 단일 background supervisor와 명시 opt-in LaunchAgent·Main 재시작 없는 소유권 인계. 종료·백업에서 isolated 작업과 native Main suspension·idle을 함께 확인하고 unknown activity는 fail closed.
 - owner-mac용 분리된 LAN HTTPS ingress와 기존 Docker context 고정. 실제 계정/모델 키가 필요한 검증은 설정 대기로 구분한다.
 - OpenClaw 2026.10.9 공급자 플러그인·공식 인증 마법사, 연결별 모델 카탈로그와 구성/목록/추론 확인 수준 분리.
-- Claude / ChatGPT 구독의 에이전트별 공식 native 로그인·취소·로그아웃·실제 모델 선택. API 과금과 명시 분리하며 API 키 자동 fallback 금지.
-- run/epoch에 묶인 host model stream, durable 유료 호출 중복 방지·토큰 admission, disconnect/cancel 처리 및 비밀 없는 한국어 연결 UI.
-- OpenShell provider 교체 후 새 boundary exec에서 placeholder를 가져오고, 해제는 raw mutation receipt의 REVOKED까지 확인.
-- 공급자 SDK의 SQLite 안전성 요구에 맞춘 Node 24.22.1 최소 버전과 immutable ARM64 image pin.
-- native Main 유지보수 상태를 실제 Gateway suspension 응답·갱신된 lease와 동기화하여 drain 완료 후 idle 판정과 조회 실패 시 unknown 상태를 보존.
-- native Main 최초 `chat.history`의 실제 cold reader 초기화 시간을 수용하도록 해당 읽기 RPC만 120초 제한을 적용. 취소 신호와 다른 RPC 제한을 유지하며 자동 재실행하지 않음.
-- 실제 OpenClaw 2026.10.9 Gateway와 durable Main identity를 자동 유지. Main의 모델 미확인과 runtime readiness를 구분하고 모델 연결 전에도 idle Gateway·설정 화면 유지.
-- Main은 owner가 신뢰한 macOS 호스트 권한으로 native read/edit/exec·내부 helper 실행. 여섯 `agent_os_*` 도구의 OpenShell isolated 서브 에이전트 위임과 명시 구분.
-- 전용 `private/main-openclaw/`·`main-workspace/`와 기존 호스트 로그인 미수입, owner 인증 원본 UI proxy·Gateway 비밀 비노출 및 deployment-managed identity/binding·runtime update 경계.
-- native Main 상태·인증·transcript와 workspace를 joined shutdown 이후 백업. fresh restore의 native 포트 `+1000`·채널 비활성·공개 CLI 경로 재배치 및 restore-pending 시작 차단. native SQLite/transcript 직접 수정 금지.
-- offline native 복구 CLI에만 공식 `OPENCLAW_LOG_LEVEL=silent`를 적용하여 복사된 이전 `logging.file`이 원본 설치 로그를 변경하지 않도록 방지. 실행 중 Gateway 로깅은 유지.
-- 다른 설치 경로로 native 상태를 복구할 때 고정 공급자·Discord·Slack 경로를 현재 설치로 재바인딩하며, 원본에 명시된 AgentOS bridge도 offline 복구에서 유지. 알 수 없는 plugin 경로는 계속 거부.
-- upstream 생성형 native `plugin-skills/` 링크는 정확한 고정 package/version/상대 target/파일 SHA-256을 검증·manifest 기록 후 제외하고 native 경로로 재생성. 알 수 없는 symlink는 거부.
-- native 인증 백업은 파일 기반 credential 범위이며 macOS Keychain은 export하지 않는다. 전용 Claude/Codex 경로의 relocated restore 뒤 Keychain 로그인은 공식 재인증이 필요할 수 있음을 명시.
-- 로컬 실제 Main 호스트 파일 bytes/SHA-256, 두 native session·동일 session 후속 기억·실제 `agent_os_list`, canonical 재시작 후 UUID/이력/hash 및 최초 모델 설정→연결된 원본 대화 UI 확인. 원격 Main cutover·전체 canonical 실복구·실채널·유료/구독 추론 증거와 구분하며 기존 원격 공급자 릴리스 검증 기록 유지.
-- 기본 supervisor의 실제 control SIGKILL 후 33,050ms에 동일 Main UUID·`modelReady=true` 복구와 identity/profile/workspace 보존 확인. 중지된 서브 에이전트만 있는 runner는 `ready`·`desiredRunning=0`으로 표시. native 전체 backup/restore 성공이나 원격 Main 배포 증거로 확장하지 않는다.
-- 실제 pinned public SDK·Telegram 공개 API 경로로 native 채널 routing 21개 case·9개 assertion 확인. 공급자별 DM account/peer·Discord channel/thread·Slack channel/thread timestamp·Telegram chat/topic 분리와 Main routing을 검증하되 SNS 연결·실제 발송 성공은 주장하지 않는다. 비기본 Telegram bot 그룹의 명시 binding/topic agent 설정 요건 문서화.
-- 로컬 build·contract 10개·integration 95개 통과, 이후 취소/종료 수정분 integration 97개 통과. 실제 native Main의 새 `agent_os_list` 호출, Claude isolated identity 시작/중지 후 profile/workspace/sandbox/Main identity 보존 및 전용 환경의 pinned OpenClaw/Codex CLI 확인. 서브 에이전트 로그인·추론이나 원격 cutover 성공과 구분.
-- native lifecycle 실검증 6개 통과: IPC 종료 orphan 방지·session 재시작·maintenance lease 갱신과 canonical native 복사 helper/공개 CLI fresh 경로 복원. 두 session UUID·대화/비cursor 이력 보존, 경로 기반 cursor namespace 재결합, 생성형 skill 5개 재생성·복원 session 후속 쓰기 및 원본 26,560개 파일 항목 불변 확인. PostgreSQL/전체 volume canonical restore 성공은 주장하지 않는다.
-- native 명시 취소를 suspension 유지·기존 writer 활성 상태의 private Unix 제어와 session별 공식 user `abortAndDrain`(`forceClear=false`)으로 처리하고 native `READY` 뒤 종료. SIGTERM-only/restart-reason abort를 user 취소로 간주하지 않으며 불명확하면 살아 있는 Main의 suspension 유지. 수정 후 integration 97개 통과와 실제 active 모델 취소 검증은 구분.
-- 수정된 private user-abort 경로의 실제 active Qwen 취소 확인: `chat.aborted`, 동일 Main/session의 native `killed`·`abortedLastRun=true`·활성 run 없음. 재기동 뒤 20회 idle 관찰과 journal에서 원래 모델 호출 1회만 확인하고 자동 재실행/새 호출/closed-admission 오류 없음. 앞선 SIGTERM-only 실패 증거와 분리하며 unexpected-crash 자동 복구 유지.
-- owner-mac native Main cutover 완료: 기존 LAN HTTPS/CA·owner 설정·vault·전역 OpenClaw/관계없는 컨테이너 보존. owner native HTTP/WS·원본 UI·390px 화면과 실제 control SIGKILL 후 57,709ms 내 동일 supervisor/Main/session/서브 profile·workspace 복구 확인. 원격 Main `ready`·idle·`modelReady=false`, LaunchAgent 미설치. 실모델·채널 발송·전체 canonical 복구 성공과 구분.
-- native 백업의 transient cache 제외를 관리되는 `tmp/`와 Codex `native/codex/tmp/arg0-macos/` 실행 alias로 한정. 실제 Codex cache 복사 검증에서 auth sentinel·durable 상태 보존과 unknown symlink 거부 확인. 전체 canonical 백업·복구 성공과 별도 관리.
-- native Main 배포 후 원격 canonical 백업 `00000000-0000-4000-8000-000000000005` 생성 완료: PostgreSQL dump·닫힌 native 상태·Main workspace·vault·보존 서브 volume 저장과 운영 접수 재개 확인. Mem0 history 미설정, 다른 호스트 전체 복구와 구분.
-- post-Main canonical 백업의 다른 호스트 offline 복원 확인: 실제 PostgreSQL owner/Main/서브 profile·workspace·sandbox 상태, 보존 volume 6개의 모든 archive 항목과 native session UUID 보존·기존 session 공개 API 메시지 추가/재조회. 백업 601개 파일 hash 불변·QA 소유 리소스 정리. 복원 OpenShell/control을 기동하지 않아 sandbox 프로세스/UI 로그인/bridge/model/SNS 재개는 검증 범위 밖.
-- process ownership의 두 `ps` 조회를 C locale로 고정해 한국어/영문 caller 간 시작 시간 판정 차이 제거. 원격 소유 PID/명령/시작 시간 확인 후 supervisor만 인계하고 control·host bridge·Main 및 인증 설정 보존, LaunchAgent 미설치 확인.
+- Claude / ChatGPT 구독의 에이전트별 공식 native 로그인·취소·로그아웃·실제 모델 선택. API 과금과 명시 분리하며 API

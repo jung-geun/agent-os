@@ -13,6 +13,7 @@ import {applicationForPath} from '../../apps/web/src/web-desktop-apps.ts';
 import {MenubarStatusItems,MenubarStatusPopover,MenubarStatusProvider} from '../../apps/web/src/menubar.tsx';
 import {DesktopResourceWidget} from '../../apps/web/src/desktop-resource-widget.tsx';
 import {compactDesktopQuery} from '../../apps/web/src/menubar-state.ts';
+import {ViewerApp} from '../../apps/web/src/viewer-app.tsx';
 import {installColorSchemeSync} from '../../apps/web/src/color-scheme.ts';
 import '../../apps/web/src/style.css';
 import '../../apps/web/src/layout.css';
@@ -53,7 +54,8 @@ function Window(){
     style:{'--window-x':'0px','--window-y':'0px','--window-w':width+'px','--window-h':height+'px','--window-z':1} as Record<string,string|number>},
     mobile?null:h('header',{className:'desktop-window-titlebar'},h('div',{className:'desktop-window-title'},h('span',{id:'audit-title'},app))),
     h('div',{className:'desktop-window-content',id:'audit-content'},
-     path.startsWith('/__status/')?h(StatusSurfaces):h(MemoryRouter,{initialEntries:[path]},h(AppRoutes))))));
+     // /__shared…: the page of a viewer (viewer.html), which is no app window either but has the same type, buttons and colours.
+     path.startsWith('/__shared')?h(ViewerApp,{at:path.replace('/__','/')}):path.startsWith('/__status/')?h(StatusSurfaces):h(MemoryRouter,{initialEntries:[path]},h(AppRoutes))))));
 }
 createRoot(document.getElementById('root')!).render(h(StrictMode,null,h(QueryClientProvider,{client},
  h(WebDesktopContext.Provider,{value:desktop},h(WebWindowContext.Provider,{value:frame},

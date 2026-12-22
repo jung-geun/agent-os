@@ -145,7 +145,7 @@ describe('Opus without a codec library',()=>{
     await access(out);
     expect((await readFile(out)).length).toBeGreaterThan(48000*2*2);
    }
-  }finally{await rm(directory,{recursive:true,force:true});}
+  }finally{await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});}
  },60000);
 });
 

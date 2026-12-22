@@ -46,7 +46,7 @@ describe('bot loop guards',()=>{
 
  describe('Discord',()=>{
   let discord:FakeDiscord,directory:string,service:DiscordChannelService;
-  afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+  afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
   const start=async(agent:Agent)=>{
    discord=new FakeDiscord();await discord.listen();
    directory=await mkdtemp(join(tmpdir(),'discord-loop-'));const store=new PrivateStore(directory);await store.initialize();
@@ -94,7 +94,7 @@ describe('bot loop guards',()=>{
     expect(notices).toHaveLength(1);
     expect(notices[0]!.body.disable_notification).toBe(true);
     expect(notices[0]!.body.reply_parameters).toBeUndefined();
-   }finally{await service.close();await telegram.close();await rm(directory,{recursive:true,force:true});}
+   }finally{await service.close();await telegram.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});}
   });
  });
 
@@ -114,7 +114,7 @@ describe('bot loop guards',()=>{
     slack.message('U0OWNER01','사람');
     await until(()=>agent.submits.length===1,'human message');
     expect(agent.submits).toEqual(['사람']);
-   }finally{await service.close();await slack.close();await rm(directory,{recursive:true,force:true});}
+   }finally{await service.close();await slack.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});}
   });
  });
 });

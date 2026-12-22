@@ -21,6 +21,7 @@ function Inlines({items,onOpen}:{items:Inline[];onOpen?:((target:string)=>void)|
    case 'text':return <Fragment key={index}><TextWithLinks text={item.text} {...onOpen?{onOpen}:{}}/></Fragment>;
    case 'code':return <code key={index}>{item.text}</code>;
    case 'strong':return <strong key={index}><Inlines items={item.children} onOpen={onOpen}/></strong>;
+   case 'em':return <em key={index}><Inlines items={item.children} onOpen={onOpen}/></em>;
    case 'link':return <a key={index} href={item.href} target="_blank" rel="noopener noreferrer nofollow">{item.text}</a>;
   }
  });

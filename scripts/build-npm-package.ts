@@ -47,7 +47,7 @@ export const devOnlyInfra=new Set(['host-tools','native-exec-sandbox','os','vz',
 /** Root files that go in. */
 export const rootFiles=['README.md','CHANGELOG.md','DEPLOYMENT.md','tsconfig.json'] as const;
 /** Front-end libraries: compiled into apps/web/dist, never imported at run time. */
-const webOnly=new Set(['react','react-dom','react-router','@tanstack/react-query','@xterm/xterm','@xterm/addon-fit']);
+const webOnly=new Set(['react','react-dom','react-router','@tanstack/react-query','@xterm/xterm','@xterm/addon-fit','highlight.js','@mermaid-js/tiny']);
 /** Bundled (not on the public registry): name → vendor tarball relative to the repository or ~/code/agent-os. */
 const bundled:Record<string,string>={'@nvidia/openshell-sdk':'vendor/openshell-sdk-0.1.6.tgz'};
 /** Loaded by path, never imported: the services start `node --import node_modules/tsx/dist/loader.mjs …`. */

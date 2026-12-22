@@ -25,7 +25,7 @@ describe('Discord question choices for runs started elsewhere',()=>{
   discord=new FakeDiscord();await discord.listen();
   directory=await mkdtemp(join(tmpdir(),'discord-ask-follow-'));
  },60000);
- afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true});await f.close();},60000);
+ afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});await f.close();},60000);
  const until=async(check:()=>boolean|Promise<boolean>,what:string,limit=400)=>{for(let attempt=0;attempt<limit;attempt++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  /** "질문" asks `question`, "오래" works without end (a checkpoint), "[AgentOS] 이전 실행이" (a resume) asks too; anything else is echoed. */
  /** Held while a question asked without waiting (ask_user wait:false) is out, so its answer reaches the run still working. */

@@ -238,12 +238,13 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   if(!scheme.startsWith('system-'))await page.addInitScript(([key,value])=>{try{localStorage.setItem(key!,value!);}catch{/* no storage: the audit fails on the scheme check below */}},[colorSchemeStorageKey,scheme]);
   page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
-  await page.route(url=>url.pathname.startsWith('/api/')||url.pathname.startsWith('/health/'),async route=>{
+  await page.route(url=>url.pathname.startsWith('/api/')||url.pathname.startsWith('/shared/api/')||url.pathname.startsWith('/health/'),async route=>{
    const request=route.request(),url=new URL(request.url()),method=request.method();
    // Live event streams: an open stream with no events (and a long retry) is the quiet steady state of a real install.
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
    const reply=method==='GET'?override?.(method,url.pathname,url.searchParams)??answer(method,url.pathname,url.searchParams):null;
    if(!reply){unmocked.add(method+' '+url.pathname);return route.fulfill({status:method==='GET'?404:409,contentType:'application/json',body:JSON.stringify({error:{code:'audit_unmocked',message:'감사용 응답이 없습니다.'}})});}
+   if(reply.raw)return route.fulfill({status:reply.status??200,headers:reply.raw,body:String(reply.body)});
    return route.fulfill({status:reply.status??200,contentType:'application/json',body:JSON.stringify(reply.body)});
   });
   await page.goto(`${base}/audit.html?path=${encodeURIComponent(path)}&width=${width}&height=860${mobile?'&mobile=1':''}`);

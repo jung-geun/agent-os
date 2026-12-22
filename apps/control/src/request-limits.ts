@@ -97,6 +97,8 @@ export async function registerRequestLimits(app:FastifyInstance,dependencies?:()
   max:(request,key)=>{const category=requestClass(request),route=request.routeOptions.url;if((category==='presence'||category==='shared-operations')&&!key.startsWith('ip:')&&route)return presentationLimits[route]!;if(category==='upload')return key.startsWith('owner-session:')?ownerUploadLimit:limits.upload;return category==='poll-read'&&key.startsWith('owner-session:')?1200:limits[category];},timeWindow:'1 minute',
   keyGenerator:async request=>{
    const category=requestClass(request),route=request.routeOptions.url;
+   // Viewers of shared artifacts have a budget of their own: from the owner's address they cannot use up the one the owner signs in with.
+   if(route&&(route==='/shared'||route.startsWith('/shared/')))return 'viewer-ip:'+request.ip+':'+category;
    // Registered auth reads also need isolation for owner-session refresh.
    // Unknown paths never borrow a session bucket merely by presenting a cookie.
    const authenticatedRead=category==='poll-read'||category==='presence'||category==='shared-operations'||category==='upload'||category==='read'&&Boolean(route);

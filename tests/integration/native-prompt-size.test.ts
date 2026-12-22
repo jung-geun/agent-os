@@ -7,6 +7,8 @@ import type {MemoryNote,NativeMemory} from '../../apps/control/src/native-memory
 import {installAgentOSSettings} from '../../apps/control/src/agentos-settings-tool.ts';
 import {installAgentOSStatus} from '../../apps/control/src/agentos-status-tool.ts';
 import type {AgentOSStatus} from '../../apps/control/src/agentos-status.ts';
+import {installStudio} from '../../apps/control/src/studio-tools.ts';
+import {StudioStore} from '../../apps/control/src/studio-store.ts';
 import type {AgentOSSettingsDeps} from '../../apps/control/src/agentos-settings.ts';
 import {installChatHistory} from '../../apps/control/src/chat-history.ts';
 import {installSkillWorkshop,SkillWorkshop} from '../../apps/control/src/skill-workshop.ts';
@@ -107,6 +109,7 @@ describe('native agent prompt size',()=>{
   service.extraMainTools=()=>automationTools({} as AutomationService);
   installAgentOSSettings(service,{} as AgentOSSettingsDeps);
   installAgentOSStatus(service,{} as AgentOSStatus);
+  installStudio(service,{store:new StudioStore(f.db),origin:'http://127.0.0.1:4310',knownSecrets:()=>[]});
   service.chatRoster=()=>({isAllowed:()=>true,isManager:userId=>userId==='mgr'});
   service.discordManager=userId=>userId==='mgr';
   installChatHistory(service,{sources:[],attachments:service.attachments,getSession:id=>service.getSession(id)});
@@ -225,7 +228,7 @@ describe('native agent prompt size',()=>{
   // What a role may not use is never offered for loading either.
   const member=loadedBy(captured.get('channel-member-offered')!);
   expect(member.length).toBeGreaterThan(0);
-  for(const name of ['agentos_upgrade','remote_vm','remote_agent','automation_save','agentos_status'])expect(member,name).not.toContain(name);
+  for(const name of ['agentos_upgrade','remote_vm','remote_agent','automation_save','agentos_status','artifact_create','artifact_read'])expect(member,name).not.toContain(name);
   expect(toolResults(captured.get('channel-member-offered')!).at(-1)!.text).toMatch(/Not available in this run: .*agentos_upgrade/);
   expect(loadedBy(captured.get('automation-offered')!)).toContain('agentos_status');
   expect(loadedBy(captured.get('main-loaded')!)).toEqual(expect.arrayContaining(['agentos_upgrade','remote_vm','project','agentos_status']));

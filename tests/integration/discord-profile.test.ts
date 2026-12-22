@@ -24,7 +24,7 @@ describe('Discord bot profile',()=>{
   discord=new FakeDiscord();await discord.listen();problems=[];
   directory=await mkdtemp(join(tmpdir(),'discord-profile-'));store=new PrivateStore(directory);await store.initialize();
  });
- afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
 
  it('sets avatar, banner, description and presence on READY, and never renames the bot',async()=>{
   await start();

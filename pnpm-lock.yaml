@@ -230,6 +230,9 @@ importers:
       '@fastify/websocket':
         specifier: 11.3.8
         version: 11.3.8
+      '@mermaid-js/tiny':
+        specifier: 12.4.1
+        version: 12.4.1
       '@modelcontextprotocol/client':
         specifier: 2.4.0
         version: 2.4.0
@@ -410,6 +413,9 @@ importers:
       fastify:
         specifier: 5.12.7
         version: 5.12.7
+      highlight.js:
+        specifier: 11.12.0
+        version: 11.12.0
       json5:
         specifier: 2.2.3
         version: 2.2.3
@@ -1243,6 +1249,10 @@ packages:
 
   '@lydell/node-pty@1.2.0-beta.15':
     resolution: {integrity: sha512-Br8wBxzbxFwdWgk9uQ+rdzE0xfoxOK4QuGH54swhRwc5IxP6H9Y1/bcyazRGvNUs6XkB5qNVkezuKSRxUwZe7A==}
+
+  '@mermaid-js/tiny@12.4.1':
+    resolution: {integrity: sha512-7J/PqHLNKM3ElSIHuhnmGXZ+Qca9OAQVubhKvAD+6Rd+9OM7mdCBPH6uw4/TcmTqRTThIcOxgwl8WEL/WLdDQA==}
+    engines: {node: '>=22.12.0'}
 
   '@mistralai/mistralai@2.7.0':
     resolution: {integrity: sha512-zCrx6MtNpcz+EL/Nqvg55QubSgmfwJfBmd3d3wSYfJGfnvlNnWcJYlxEW5xQpS3KR6A5qK9KUyRBwMDIWnyVGA==}
@@ -5186,6 +5196,8 @@ snapshots:
       '@lydell/node-pty-linux-x64': 1.2.0-beta.15
       '@lydell/node-pty-win32-arm64': 1.2.0-beta.15
       '@lydell/node-pty-win32-x64': 1.2.0-beta.15
+
+  '@mermaid-js/tiny@12.4.1': {}
 
   '@mistralai/mistralai@2.7.0':
     dependencies:

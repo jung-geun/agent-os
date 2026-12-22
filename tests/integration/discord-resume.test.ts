@@ -21,7 +21,7 @@ describe('/resume in a Discord channel',()=>{
   directory=await mkdtemp(join(tmpdir(),'discord-resume-'));store=new PrivateStore(directory);await store.initialize();
   requests=[];
  },60000);
- afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true});await f.close();},60000);
+ afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});await f.close();},60000);
  const until=async(check:()=>boolean|Promise<boolean>,what:string,limit=400)=>{for(let attempt=0;attempt<limit;attempt++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const start=async()=>{
   const model=scriptedModel((request):Turn=>{
