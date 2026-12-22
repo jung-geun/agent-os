@@ -379,7 +379,7 @@ export class AgentOSSettings {
    permit:(value,actor)=>value===true&&actor.kind!=='owner'&&ownerReviewedActions.includes(item.action.type)?'명령·웹훅 자동화는 소유자가 검토한 뒤 켜야 해서, 켜는 것은 웹 콘솔 소유자만 할 수 있습니다. 끄는 것은 관리자도 할 수 있습니다.':null,
    write:async value=>{await automations.update(item.id,{enabled:value},'owner');},
   });
-  if(releases)list.push({key:'upgrade.autoRelease',group:'업그레이드',description:'새 릴리스 태그를 자동으로 적용합니다.',values:'true | false',who:'manager',read:async()=>(await releases.status()).auto,
+  if(releases)list.push({key:'upgrade.autoRelease',group:'업그레이드',description:'소스(git) 설치: 새 릴리스 태그를 소유자에게 묻지 않고 자동으로 적용할지. 끄면 새 태그를 확인해 알리기만 하고 설정 › 업데이트에서 직접 적용합니다. 새로 설치하면 꺼져 있고, 예전부터 쓰던 설치는 값을 정한 적이 없으면 켜져 있습니다.',values:'true | false',who:'manager',read:async()=>(await releases.status()).auto,
    parse:input=>ReleaseWatchSettings.parse({auto:bool(input)}).auto,write:async value=>{await releases.setAuto(value as boolean);}});
   if(browser)list.push(
    {key:'browser.engine',group:'브라우저',description:'에이전트 브라우저 엔진: 실제 Chrome(agent-browser) 또는 격리 Chromium.',values:'chrome | sandbox',who:'manager',read:async()=>(await browser.engineStatus()).settings.engine,

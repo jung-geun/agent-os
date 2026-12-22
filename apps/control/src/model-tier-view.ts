@@ -2,7 +2,7 @@ import {effortsOf,type EffortModel,type NativeEffort,type NativeTier} from '@age
 import {compareModels,compareVersions,modelVersion} from '@agent-os/contracts/model-catalog';
 import {autoSlots,autoTierOf,defaultAutoSlots,modelFamily,providerOfModel,untiered,useAutoSlots,type AutoSlots} from './model-allowlist.ts';
 import {latestGeneration,rankTierModels,tierEntry,tiersCheckedAt,type TierProvider} from './model-tiers.ts';
-import {needsPayment,pickTierModel,raisedEffort,tierEffort,tierOrder,type RouterConnection} from './native-model-router.ts';
+import {needsPayment,pickTierModel,raisedEffort,refusedModels,serving,tierEffort,tierOrder,type RouterConnection} from './native-model-router.ts';
 import {attemptsOf,ladderEffort,raiseEffort,rungEffort,rungLabel,startEfforts,startTier,type ModelEscalation,type StartEfforts} from './native-model-escalation.ts';
 import {billingKind,type Billing,type SubagentModels} from './native-subagent-models.ts';
 import {difficulties,importances,startTable} from './native-task-class.ts';
@@ -20,6 +20,12 @@ import type {BackgroundModelMode} from './background-model.ts';
  * `rankTierModels`/`latestGeneration`, the ladder from native-model-escalation, so the screen cannot drift from what a spawn does.
  * A column is a model provider of the slots (anthropic, openai, google) with every connected model whose id names it, whichever
  * connection offers it.
+ *
+ * Subscription or API key is a property of the ACCOUNT that offers a model, not of the model: gpt-6.3-astra on a ChatGPT sign-in and
+ * on an API key is one row with both accounts, subscriptions first, and a cell resolves per billing kind from each kind's own model
+ * lists (so "the subscription's frontier model" is whatever the subscriptions list now, not a fixed version). A model a connection
+ * lists but its account refused (the connection's `unavailableModels`, provider-health.ts) is not offered by that account here
+ * either: the cell resolves to the account's next model and the row names the refusal (`unavailable`).
  */
 
 /** The families the table suggests for a provider the owner's list leaves out (docs/model-tiers.md "4단 사다리"): written when the owner adds its column. */
@@ -28,14 +34,18 @@ const providerNames:Record<TierProvider,string>={anthropic:'Claude',openai:'Open
 const providerOrder:readonly TierProvider[]=['anthropic','openai','google'];
 
 export interface TierAccountView {connectionId:string;label:string;billing:Billing}
+/** An account that lists the model but answered it cannot serve it; automatic picks pass it over until `until`. */
+export interface TierRefusalView extends TierAccountView {code:string;reason:string;until:string}
 export interface TierModelView {
  id:string;name?:string;
  /** The tier the slots in force give it, and the one the default slots (with the suggestions for an added provider) give it; null: no slot. */
  tier:NativeTier|null;listedTier:NativeTier|null;
  /** From the tier table (docs/model-tiers.md), when it lists the model. */
  price?:{input:number;output:number};context?:number;effort?:NativeEffort;
- /** The connected accounts that offer it. */
+ /** The connected accounts that offer it (subscriptions first), without those that refused it. */
  accounts:TierAccountView[];
+ /** The accounts whose catalog lists it but that refused a request for it (absent: none). Optional: older screens ignore it. */
+ unavailable?:TierRefusalView[];
 }
 export interface TierCellView {
  /** The cell as stored (family names or model ids) and what the default is. */
@@ -93,6 +103,8 @@ export interface ModelTierViewInput {
  config:{connectionId?:string|null|undefined;model?:string|null|undefined};
 }
 
+/** "12/21 14:05 KST": until when a refusal is remembered. */
+const refusalUntil=(until:string)=>new Date(until).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})+' KST';
 /** Runs `run` with other slots in force (model-allowlist keeps them in the module), then puts the earlier ones back. */
 function withSlots<T>(slots:AutoSlots,run:()=>T):T{
  const before=autoSlots();
@@ -110,12 +122,19 @@ export function modelTierView(input:ModelTierViewInput):ModelTierView{
   const out=new Map<string,Offered>();
   for(const connection of configured){
    if(billing&&(kind(connection)!==billing||billing==='api'&&needsPayment(connection)))continue;
-   for(const model of connection.models as Offered[])if(providerOfModel(model.id)===provider&&chat(model)&&!out.has(model.id))out.set(model.id,model);
+   // What a billing kind can be picked from is what its accounts serve; the column itself lists every model, refused ones too.
+   for(const model of (billing?serving(connection):connection).models as Offered[])if(providerOfModel(model.id)===provider&&chat(model)&&!out.has(model.id))out.set(model.id,model);
   }
   return [...out.values()];
  };
  const best=(models:readonly Offered[],tier:NativeTier)=>rankTierModels(latestGeneration(models.filter(model=>autoTierOf(model)===tier)))[0]?.id??null;
- const offeredBy=(id:string):TierAccountView[]=>configured.filter(connection=>connection.models.some(model=>model.id===id)).map(connection=>({connectionId:connection.id,label:connection.label||connection.providerId||connection.id,billing:kind(connection)}));
+ const accountOf=(connection:RouterConnection):TierAccountView=>({connectionId:connection.id,label:connection.label||connection.providerId||connection.id,billing:kind(connection)});
+ const subscriptionsFirst=<A extends TierAccountView>(accounts:A[])=>[...accounts.filter(account=>account.billing==='subscription'),...accounts.filter(account=>account.billing!=='subscription')];
+ const offeredBy=(id:string):TierAccountView[]=>subscriptionsFirst(configured.filter(connection=>serving(connection).models.some(model=>model.id===id)).map(accountOf));
+ const refusedBy=(id:string):TierRefusalView[]=>subscriptionsFirst(configured.flatMap(connection=>{
+  const refusal=connection.models.some(model=>model.id===id)?refusedModels(connection).find(item=>item.id===id):undefined;
+  return refusal?[{...accountOf(connection),code:refusal.code??'provider_not_found',reason:refusal.reason??'계정이 이 모델을 내주지 않음',until:refusal.until}]:[];
+ }));
  const specOf=(provider:TierProvider,id:string)=>pool(provider).find(model=>model.id===id);
 
  const connected=providerOrder.filter(provider=>pool(provider).length>0);
@@ -131,9 +150,9 @@ export function modelTierView(input:ModelTierViewInput):ModelTierView{
    return [tier,{entries:[...slots[provider]?.[tier]??[]],defaults:[...listed[provider]?.[tier]??[]],resolved,auto:autoPick[tier]} satisfies TierCellView];
   })) as Record<NativeTier,TierCellView>;
   const models=[...all].sort(compareModels).map((model):TierModelView=>{
-   const entry=tierEntry(model);
+   const entry=tierEntry(model),unavailable=refusedBy(model.id);
    return {id:model.id,...model.name?{name:model.name}:{},tier:autoTierOf(model),listedTier:listedTier.get(model.id)??null,
-    ...entry?.price?{price:entry.price}:{},...entry?.context?{context:entry.context}:{},...entry?.effort?{effort:entry.effort}:{},accounts:offeredBy(model.id)};
+    ...entry?.price?{price:entry.price}:{},...entry?.context?{context:entry.context}:{},...entry?.effort?{effort:entry.effort}:{},accounts:offeredBy(model.id),...unavailable.length?{unavailable}:{}};
   });
   // The ladder of a failing child (native-agent `climb`): the tier's start effort, high, the model's highest, then the next tier that has another model.
   const steps:string[]=[];
@@ -172,6 +191,8 @@ export function modelTierView(input:ModelTierViewInput):ModelTierView{
    let reason:string;
    if(!view.managed)reason=view.optional?view.name+'는 기본 제외 — 추가하면 쓰입니다':view.name+'를 자동 선택에서 뺌 — 추가하면 쓰입니다';
    else if(entry&&entry.tier===null)reason='폐지·다른 모델로 전환됨';
+   // Every account that lists it refused it: nothing else explains better why a slot's own model is not picked.
+   else if(model.tier!==null&&model.unavailable?.length&&!model.accounts.length)reason='계정이 이 모델을 내주지 않음 ('+[...new Set(model.unavailable.map(account=>account.label))].join(', ')+': '+model.unavailable[0]!.reason+') — 호출이 다시 성공하거나 '+refusalUntil(model.unavailable[0]!.until)+'가 지나면 다시 고릅니다';
    else if(model.tier===null){
     // An older generation: a major version below the newest model the provider's slots pick (gpt-5.5-pro beside GPT-6.x; Mythos 5.2 beside Opus 5.5 is not).
     const major=modelVersion(model)[0],older=!!newest&&major!==undefined&&major<(newest[0]??0);

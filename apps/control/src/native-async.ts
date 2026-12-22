@@ -28,7 +28,6 @@ import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
 export const asyncLimits={
  /** Questions of one conversation waiting for an answer at the same time. */openQuestions:5,
  /** Background jobs one run may have running at once, and start in all. */runningJobs:6,jobsPerRun:40,
- /** Characters of a finished job's result put into the run (the whole result: jobs wait). */jobResultChars:6000,
  /** Default and longest wait of ask_wait / jobs wait. */waitMs:120_000,maxWaitMs:600_000,
  /** An open question older than this no longer catches answers. */questionTtlMs:7*24*3600_000,
  /** A foreground command still running this long after a user message arrived moves to a background job (a quick one just finishes). */handoffGraceMs:800,
@@ -62,7 +61,7 @@ export class Attention {
 export const interruptedNote='[AgentOS] 사용자 메시지가 도착해 기다림을 멈췄습니다. 그 메시지를 먼저 읽고 반영하세요(다음 단계에 들어옵니다). 필요하면 그 뒤 다시 기다리세요.';
 /** The result of a foreground call that moved to a background job. */
 export function handedOffText(job:Pick<BackgroundJob,'id'|'label'|'startedAt'>):string{
- return '[AgentOS] 사용자 메시지가 도착해 이 명령을 백그라운드 job '+job.id+'로 넘겼습니다('+job.label+', '+seconds(Date.now()-job.startedAt)+' 실행됨). 명령은 계속 실행되며 출력도 계속 모읍니다; 끝나면 결과가 자동으로 들어오고, jobs action "wait" id "'+job.id+'"로 기다리거나 "cancel"로 멈출 수 있습니다. 먼저 사용자 메시지를 읽고 반영하세요.';
+ return '[AgentOS] 사용자 메시지가 도착해 이 명령을 백그라운드 job '+job.id+'로 넘겼습니다('+job.label+', '+seconds(Date.now()-job.startedAt)+' 실행됨). 명령은 계속 실행되며 출력도 계속 모읍니다; 끝나면 상태를 알려 드리며, jobs action "wait" id "'+job.id+'"로 기다리거나 "cancel"로 멈출 수 있습니다. 먼저 사용자 메시지를 읽고 반영하세요.';
 }
 
 /**
@@ -293,7 +292,7 @@ export type JobState='running'|'succeeded'|'failed'|'cancelled';
 export interface BackgroundJob {
  detached?:boolean;waits?:number;id:string;tool:string;toolCallId:string;label:string;state:JobState;startedAt:number;finishedAt?:number;
  /** The whole result text, once finished. */text?:string;
- /** Whether the agent has its result (injected, or returned by jobs wait). */delivered:boolean;
+ /** Whether the result was read by jobs wait (or the job was cancelled). */delivered:boolean;
  /** A foreground call that moved here when a user message arrived (handoffTools), not one started with background:true. */handedOff?:boolean;
  controller:AbortController;done:Promise<void>;
 }
@@ -349,7 +348,7 @@ export class BackgroundJobs {
     }
     signal?.throwIfAborted();
     const job=this.start(tool,toolCallId,rest);
-    return {content:[{type:'text',text:'Started background job '+job.id+' ('+job.label+'). Its result is put into your run between your steps when it finishes; meanwhile continue with work that does not need it. jobs action "wait" with id "'+job.id+'" waits for it, "cancel" stops it.'}],details:{job:job.id}};
+    return {content:[{type:'text',text:'Started background job '+job.id+' ('+job.label+'). Completion is announced between your steps; use jobs wait to read the result; meanwhile continue with work that does not need it. jobs action "wait" with id "'+job.id+'" waits for it, "cancel" stops it.'}],details:{job:job.id}};
    }};
  }
  /** Why no job can start now, or null. */
@@ -385,7 +384,7 @@ export class BackgroundJobs {
    job.state=signal.aborted?'cancelled':failed?'failed':'succeeded';job.finishedAt=Date.now();job.text=text;
    this.host.changed(job);
    if(job.state==='cancelled'||this.#waiting.has(job.id))return;
-   if(this.host.deliver(job,this.#injected(job)))job.delivered=true;
+   this.host.deliver(job,this.#completionNotice(job));
   })();
  }
  /**
@@ -423,10 +422,9 @@ export class BackgroundJobs {
    if(attached)signal?.removeEventListener('abort',stop);
   }
  }
- /** The message a finished job puts into the run. */
- #injected(job:BackgroundJob):string{
-  const text=job.text??'',cut=text.length>asyncLimits.jobResultChars;
-  return '[AgentOS] 백그라운드 작업 '+job.id+'('+job.label+') '+(job.state==='succeeded'?'완료':'실패')+' ('+seconds((job.finishedAt??Date.now())-job.startedAt)+'):\n'+(cut?text.slice(0,asyncLimits.jobResultChars)+'\n… (결과 '+text.length+'자 중 앞부분입니다. 전체는 jobs action "wait" id "'+job.id+'"로 받으세요.)':text);
+ /** Completion is a signal; the original output is fetched only when needed. */
+ #completionNotice(job:BackgroundJob):string{
+  return '[AgentOS] 백그라운드 작업 '+job.id+' '+(job.state==='succeeded'?'완료':'실패')+' ('+seconds((job.finishedAt??Date.now())-job.startedAt)+'). 결과는 jobs action "wait" id "'+job.id+'"로 확인하세요.';
  }
  #visible(){return [...this.list(),...this.host.peers?.()??[]].filter((job,i,all)=>all.indexOf(job)===i);}
  #line(job:BackgroundJob){return job.id+'  '+job.state+'  '+job.label+'  ('+seconds((job.finishedAt??Date.now())-job.startedAt)+(job.state==='running'?' so far':'')+')';}
@@ -458,8 +456,8 @@ export class BackgroundJobs {
   const finished=jobs.filter(job=>job.state!=='running'),running=jobs.length-finished.length;
   // Finished while waited for: the result is here, so nothing more is put into the run for it.
   for(const job of finished){job.delivered=true;if(job.detached)this.host.readPeer?.(job);}
-  // Jobs still running when a user message ended the wait put their result into the run by themselves when they finish.
-  return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n')+(interrupted&&running?'\n\n'+interruptedNote+' 아직 실행 중인 작업은 끝나면 결과가 자동으로 들어옵니다.':running&&this.host.foreground?'\n아직 진행 중 — 끝나면 알려 드립니다.':'');
+  // Jobs still running when a user message ended the wait announce completion when they finish.
+  return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n')+(interrupted&&running?'\n\n'+interruptedNote+' 아직 실행 중인 작업은 끝나면 상태를 알려 드립니다. 결과는 jobs wait로 읽을 수 있습니다.':running&&this.host.foreground?'\n아직 진행 중 — 끝나면 알려 드립니다.':'');
  }
  cancel(input:{id?:string|undefined;ids?:string[]|undefined}):string{
   const jobs=this.#pick(input,()=>this.#visible().filter(job=>job.state==='running')),stopped=jobs.filter(job=>this.#jobs.has(job.id)?this.#stop(job):this.host.cancelPeer?.(job));

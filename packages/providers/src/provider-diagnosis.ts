@@ -29,7 +29,7 @@ export interface ProviderDiagnosis { code: string; message: string; type?: Provi
 
 const providerLabels: Record<string, string> = {
   anthropic: 'Claude', openai: 'OpenAI', 'openai-codex': 'Codex', google: 'Gemini', 'google-vertex': 'Gemini (Vertex)', meta: 'Meta Muse',
-  xai: 'Grok', mistral: 'Mistral', deepseek: 'DeepSeek', openrouter: 'OpenRouter', ollama: 'Ollama', groq: 'Groq', 'github-copilot': 'GitHub Copilot',
+  xai: 'Grok', mistral: 'Mistral', deepseek: 'DeepSeek', openrouter: 'OpenRouter', ollama: 'Ollama', 'ollama-cloud': 'Ollama Cloud', groq: 'Groq', 'github-copilot': 'GitHub Copilot',
 };
 /** "Gemini" for `google`; an unknown provider id shows as it is (ids are `[a-zA-Z0-9._-]`). */
 export function providerLabel(providerId: string | undefined): string {

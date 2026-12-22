@@ -35,9 +35,10 @@ def validate(ci, neo, run):
             and run.get('headBranch') == ci['branch'], 'GitHub CI did not pass for this candidate')
 
 
-def save(path, value):
+def save(path, value, *, compact=False):
     tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(value) + '\n')
+    options = {'separators': (',', ':')} if compact else {}
+    tmp.write_text(json.dumps(value, **options) + '\n')
     tmp.replace(path)
 
 
@@ -166,7 +167,11 @@ def main():
         require('v' + load(source / 'package.json')['version'] == a.tag, '--tag does not match package.json')
         current = json.loads(subprocess.check_output(deploy + ['--hash-only'] + tree, text=True))
         require(current['sourceHash'] == ci['sourceHash'], 'Source changed; verify again in a new --state')
-        promoted = step(state, 'promote', promote + ['push', '--staging-result', str(state / 'neo.json')] + tree + remote)
+        # promote.sh expects the compact one-line format emitted by deploy-staging.sh.
+        # Normalize even when resuming a run saved by an older release-flow.
+        evidence = state / 'neo-promote.json'
+        save(evidence, neo, compact=True)
+        promoted = step(state, 'promote', promote + ['push', '--staging-result', str(evidence)] + tree + remote)
         for commit in [ci['commit'], promoted['commit']]:
             require(re.fullmatch(r'[0-9a-f]{40}', commit), 'Invalid commit')
         def commit_tree(commit):

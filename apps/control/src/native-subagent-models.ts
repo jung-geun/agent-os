@@ -1,3 +1,4 @@
+import {isOllamaProvider} from '@agent-os/contracts/ollama';
 import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -6,7 +7,7 @@ import {compareModels,findCatalogModel,groupProviders,providerKey,type ProviderG
 import {accountTier,type AccountOptions,type AccountTier} from './native-account-balancer.ts';
 import {latestGeneration,rankTierModels} from './model-tiers.ts';
 import {autoTierOf} from './model-allowlist.ts';
-import {findModel,needsPayment,tierOf,tierOrder,type Choice,type RouterConnection} from './native-model-router.ts';
+import {findModel,modelRefused,needsPayment,serving,tierOf,tierOrder,type Choice,type RouterConnection} from './native-model-router.ts';
 
 /*
  * Which model a child agent (spawn_agent) runs on, across every signed-in provider (2026-12-18, owner request: "gpt·gemini 계열도
@@ -27,6 +28,9 @@ import {findModel,needsPayment,tierOf,tierOrder,type Choice,type RouterConnectio
  *   1. subscription  every provider with a subscription sign-in (OAuth / imported login, anything with a plan or quota windows,
  *                    native-account-balancer `accountTier`) offers the best model of the tier its subscription accounts serve;
  *   2. api           the providers' API-key connections (and accounts the owner set to "last") — pay per token.
+ * A child works through AgentOS tools, so an automatic pick leaves out a connection that only answers in text (the Antigravity
+ * CLI, `agy`); a model the main agent or the owner's tier list names is used as named. A usable CLI left out this way never
+ * opens the paid fallback: with no other subscription to serve, the child keeps the parent's model.
  * A spawn picks within layer 1 while any of its candidates can serve; only when none can (there is none, or every one is out of
  * quota, resting after a rate limit, quarantined after errors, switched off) does it pick within layer 2, and the reply says why.
  * Within the chosen provider the account balancer still picks the account, subscriptions before API keys. A model the main agent
@@ -182,20 +186,24 @@ export function groupsBy(connections:readonly RouterConnection[],kind:BillingOf,
  const configured=connections.filter(item=>item.status==='configured');
  return {
   all:groupProviders(connections,{first}),
-  subscription:groupProviders(configured.filter(item=>kind(item)==='subscription'),{first}),
+  subscription:groupProviders(configured.filter(item=>kind(item)==='subscription').map(item=>serving(item)),{first}),
   // An API key that needs payment (a billing failure and no success since) is no candidate until a request on it works again.
-  api:groupProviders(configured.filter(item=>kind(item)==='api'&&!needsPayment(item)),{first}),
+  api:groupProviders(configured.filter(item=>kind(item)==='api'&&!needsPayment(item)).map(item=>serving(item)),{first}),
  };
 }
 export interface Layers {
  subscription:Candidate[];api:Candidate[];
  /** Both layers as one list for api "mix": the owner's list order when there is one (subscription before API for one entry), else subscriptions first. */
  mixed:Candidate[];
+ /** Subscription candidates an automatic pick left out because their connection only answers in text. */
+ textOnly:Candidate[];
 }
 /** The candidates of a tier in their two layers: the owner's list for the tier, else each provider's best model of it. */
 export function tierLayers(connections:readonly RouterConnection[],tier:NativeTier,setting:SubagentModels,own?:RouterConnection,kind:BillingOf=billingKind()):Layers{
  const ownKey=own?providerKey(own):null,groups=groupsBy(connections,kind,ownKey);
  const list=setting[tier],entryOf=new Map<Candidate,number>();
+ const textOnly:Candidate[]=[];
+ const allowed=(item:Candidate)=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item))&&(setting.mode!=='parent'||item.provider===ownKey);
  const layer=(billing:Billing):Candidate[]=>{
   const scope=groups[billing];
   let out:Candidate[]=[];
@@ -206,22 +214,23 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
    for(const found of resolved)if(!out.some(seen=>seen.provider===found.provider&&seen.model===found.model)){out.push(found);entryOf.set(found,index);}
   });}
   else{
-   out=scope.map(group=>tierModel(group,tier,own?.id,billing)).filter((item):item is Candidate=>!!item);
+   const toolless=(group:Group)=>group.providerId===antigravityGemini.providerId;
+   const offered=(from:readonly Group[])=>from.map(group=>tierModel(group,tier,own?.id,billing)).filter((item):item is Candidate=>!!item);
+   if(billing==='subscription')textOnly.push(...offered(scope.filter(toolless)).filter(allowed));
+   out=offered(scope.filter(group=>!toolless(group)&&!isOllamaProvider(group.providerId)));
    // A provider with no model of the tier (OpenAI has no heavy one) only fills in while no provider has its own: Astra costs twice Opus.
    if(out.some(item=>!item.filled))out=out.filter(item=>!item.filled);
   }
-  out=out.filter(item=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item)));
-  if(setting.mode==='parent')out=out.filter(item=>item.provider===ownKey);
-  return out;
+  return out.filter(allowed);
  };
  const subscription=layer('subscription');
  const keepApi=(item:Candidate)=>setting.api==='mix'||item.provider!=='google'||
   (!!list&&explicitGeminiApi(list[entryOf.get(item)??-1]??''))||
-  (own?.providerId!==antigravityGemini.providerId&&!subscription.some(item=>item.provider===antigravityGemini.providerId));
+  (own?.providerId!==antigravityGemini.providerId&&![...subscription,...textOnly].some(item=>item.provider===antigravityGemini.providerId));
  const api=setting.api==='never'?[]:layer('api').filter(keepApi);
  const mixed=[...subscription,...api];
  if(list?.length)mixed.sort((a,b)=>(entryOf.get(a)??0)-(entryOf.get(b)??0));
- return {subscription,api,mixed};
+ return {subscription,api,mixed,textOnly};
 }
 /** Every candidate of a tier in order: subscriptions first, then API keys (none with api "never"; the owner's order with "mix"). */
 export function tierCandidates(connections:readonly RouterConnection[],tier:NativeTier,setting:SubagentModels,own?:RouterConnection,kind?:BillingOf):Candidate[]{
@@ -313,6 +322,14 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
    if(same.length){subscriptions=same;replaced=found[0]!.model;}
   }
   if(!subscriptions.length&&!apis.length){
+   // A named model can be retried explicitly if every account offering it refused it.
+   const retry=found.flatMap(item=>{
+    const group=groups.all.find(other=>other.key===item.provider);
+    const connectionIds=group?.connections.filter(connection=>kind(connection)==='subscription'&&modelRefused(connection,item.model)).map(connection=>connection.id)??[];
+    const model=findCatalogModel(group?.models??[],item.model);
+    return group&&model&&connectionIds.length?[candidate(group,{...model,connectionIds},own?.id,'subscription')]:[];
+   });
+   if(retry.length)return pickOf(retry[0]!,retry,true,tierOf({id:retry[0]!.model}));
    const unpaid=connections.some(item=>item.status==='configured'&&kind(item)==='api'&&needsPayment(item)&&item.models.some(model=>found.some(other=>other.model===model.id)));
    if(unpaid)throw new AppError('invalid_input','"'+options.model+'" is offered only by an API key that needs payment (its last request failed for lack of credit: 결제 필요). Use tier or a model a subscription offers, or top up the key and run its connection test.',422);
    throw new AppError('invalid_input','"'+options.model+'" is offered only by an API key, and agent.subagentModels says api "never". Use tier or a model a subscription offers.',422);
@@ -332,6 +349,8 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
   pool=servable.length?servable:candidates;
  }else{
   const subscriptions=layers.subscription.filter(open),apis=layers.api.filter(open);
+  // Leaving the text-only CLI out must not turn its turn into a paid one: keep the parent's model instead.
+  if(!subscriptions.length&&layers.textOnly.some(open))return null;
   if(subscriptions.length){candidates=layers.subscription;pool=subscriptions;}
   else if(apis.length){candidates=layers.api;pool=apis;fallback=fallbackReason(layers.subscription,why);}
   // Nothing can serve now: a subscription still (the balancer then waits for the soonest recovery), an API key only without one.

@@ -100,7 +100,7 @@ describe('the work timeline model',()=>{
 
 // The whole chat (real routes and stylesheets) in Chrome, fed the audit fixtures, whose finished reply has a reasoning and a narrative line.
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 describe.skipIf(chrome===null)('the work timeline in the real chat',()=>{
  let server:ViteDevServer|undefined,browser:Browser,base:string;
  beforeAll(async()=>{
@@ -153,7 +153,14 @@ describe.skipIf(chrome===null)('the work timeline in the real chat',()=>{
   for(const width of [1200,420]){
    const page=await open(width);
    const reply=page.locator('.chat-agent').first();
-   // The narrative before the first tool call is a message of its own, above the work.
+   const history=reply.locator('.chat-run-history');
+   await history.locator('summary').waitFor({state:'visible'});
+   expect(await history.evaluate(node=>(node as HTMLDetailsElement).open)).toBe(false);
+   expect(await history.locator('.chat-say').first().isVisible()).toBe(false);
+   await reply.locator('.chat-say:visible').last().waitFor({state:'visible'});
+   await history.locator('summary').press('Enter');
+   expect(await history.evaluate(node=>(node as HTMLDetailsElement).open)).toBe(true);
+   // The narrative before the first tool call remains available inside history.
    await expect.poll(()=>reply.locator('.chat-say').first().innerText()).toContain('마이그레이션 수를 세고 통합 테스트를 먼저 돌려 보겠습니다.');
    // A finished reply's work is folded: its reasoning (before the narrative) and its tool call (after it) are two groups.
    const heads=reply.locator('.chat-work-head');
@@ -187,6 +194,7 @@ describe.skipIf(chrome===null)('the work timeline in the real chat',()=>{
  it('hides reasoning with the 생각 표시 switch, remembered in this browser',async()=>{
   const page=await open(1200);
   const reply=page.locator('.chat-agent').first();
+  await reply.locator('.chat-run-history > summary').click();
   for(const head of await reply.locator('.chat-work-head').all())await head.click();
   expect(await reply.locator('.chat-think').count()).toBe(1);
   const panel=page.locator('#chat-side-panel');
@@ -201,6 +209,7 @@ describe.skipIf(chrome===null)('the work timeline in the real chat',()=>{
   expect(await reply.locator('.chat-tool').count()).toBeGreaterThan(0);
   await page.reload();await page.waitForSelector('.chat-turn .chat-agent',{timeout:20_000});
   const again=page.locator('.chat-agent').first();
+  await again.locator('.chat-run-history > summary').click();
   const heads=again.locator('.chat-work-head');
   for(let index=0;index<await heads.count();index++)if(await heads.nth(index).getAttribute('aria-expanded')==='false')await heads.nth(index).click();
   expect(await again.locator('.chat-think').count()).toBe(0);
@@ -212,3 +221,22 @@ describe.skipIf(chrome===null)('the work timeline in the real chat',()=>{
   await page.close();
  },120_000);
 });
+
+ describe('completed run history disclosure',()=>{
+  it('folds prior activity but leaves the final answer and late events outside',()=>{
+   const [view]=buildRunTree(running());
+   const completed={...view!,run:{...view!.run,state:'succeeded' as const,finalText:'최종 답변',finishedAt:at(60_000)},timeline:[...view!.timeline,{kind:'text' as const,id:'final',text:'최종 답변'},{kind:'notice' as const,id:'late',text:'늦은 알림',at:at(61_000)}]};
+   const html=renderToStaticMarkup(createElement(AgentMessage,{view:completed,nowMs:t0+62_000,onCancel:()=>undefined,onOpenSession:()=>undefined,onOpenSources:()=>undefined}));
+   expect(html).toContain('<details class="chat-run-history"><summary>작업 내역 · 1분');
+   expect(html.indexOf('컨트롤러 3대')).toBeLessThan(html.indexOf('</details>'));
+   expect(html.indexOf('최종 답변')).toBeGreaterThan(html.indexOf('</details>'));
+   expect(html.indexOf('늦은 알림')).toBeGreaterThan(html.indexOf('최종 답변'));
+  });
+  it('does not fold failure diagnostics or a success without a final answer',()=>{
+   const [view]=buildRunTree(running());
+   for(const state of ['failed','cancelled','succeeded'] as const){
+    const html=renderToStaticMarkup(createElement(AgentMessage,{view:{...view!,run:{...view!.run,state,finalText:null}},nowMs:t0+62_000,onCancel:()=>undefined,onOpenSession:()=>undefined,onOpenSources:()=>undefined}));
+    expect(html).not.toContain('chat-run-history');
+   }
+  });
+ });

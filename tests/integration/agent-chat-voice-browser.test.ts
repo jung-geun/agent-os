@@ -9,7 +9,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
  * message, the "음성으로 답하기" switch with the player of a spoken answer, and the voice settings. The server routes are scripted.
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 
 describe.skipIf(chrome===null)('voice in the agent chat in a real browser',()=>{
  let server:ViteDevServer,browser:Browser,base:string;

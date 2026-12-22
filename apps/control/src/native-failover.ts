@@ -1,3 +1,4 @@
+import {isOllamaProvider} from '@agent-os/contracts/ollama';
 import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {AgentMessage} from '@earendil-works/pi-agent-core';
@@ -5,7 +6,7 @@ import {canonicalCatalogModelId,findCatalogModel,compareModels,groupProviders,pr
 import {failoverLine,maxFallbacks,type NativeChainModel,type NativeFailoverChain,type NativeFailureKind,type NativeFallbacks} from '@agent-os/contracts/native-failover';
 import type {NativeEventType,NativeRole,NativeTier} from '@agent-os/contracts/native-agent';
 import {autoEligible} from './model-allowlist.ts';
-import {family,legacyTier,payPerUse,pickLegacyTierModel,rankAccounts,tierOf,type RouterConnection} from './native-model-router.ts';
+import {family,legacyTier,modelRefused,payPerUse,pickLegacyTierModel,rankAccounts,serving,tierOf,type RouterConnection} from './native-model-router.ts';
 import {faultOf,quarantined,type FaultLevel} from './provider-health.ts';
 
 /*
@@ -156,7 +157,11 @@ export function modelKey(list:readonly RouterConnection[],binding:Binding):strin
 }
 /** A CLI selection never opts in to paid API routing. An explicit custom fallback is a separate choice. */
 function implicitFallbackAllowed(list:readonly RouterConnection[],from:Binding,to:RouterConnection):boolean{
+ // The CLI only answers in text: a run that works through AgentOS tools must not continue on it unless the owner's list names it.
+ if(to.providerId===antigravityGemini.providerId)return false;
+ if(isOllamaProvider(to.providerId))return false;
  const origin=list.find(item=>item.id===from.connectionId);
+ if(origin&&!payPerUse(origin)&&payPerUse(to)&&modelRefused(origin,from.model))return false;
  const fromCli=origin?.providerId===antigravityGemini.providerId||(!origin&&/^gemini-/i.test(from.model));
  return !fromCli||(to.providerId!=='google'&&!payPerUse(to));
 }
@@ -179,7 +184,7 @@ export function fallbackChain(list:readonly RouterConnection[],start:Binding,{se
   for(const entry of setting){
    const named=list.find(item=>item.id===entry.connectionId);
    if(!named)continue;
-   if(tier){
+   if(tier&&!isOllamaProvider(named.providerId)){
     for(const level of nearTiers(tier)){const picked=pickLegacyTierModel(list,named,level);if(picked){push({connectionId:picked.connectionId,model:picked.model});break;}}
    }else{
     const account=offering(list,named,entry.model);
@@ -192,10 +197,12 @@ export function fallbackChain(list:readonly RouterConnection[],start:Binding,{se
  const canonical=canonicalCatalogModelId(own.models,start.model);
  const level=tier??tierOf(findCatalogModel(own.models,start.model)??{id:start.model})??'heavy';
  // The same provider's next best: another model of the tier (an older version), else the best of the tier below.
- const same=family(list,own).flatMap(connection=>connection.models.filter(model=>model.id!==canonical&&autoEligible(model)&&legacyTier(tierOf(model))===legacyTier(level)).map(model=>({...model,connectionId:connection.id})));
+ const sameBilling=!payPerUse(own)&&modelRefused(own,start.model);
+ const eligible=sameBilling?list.filter(connection=>!payPerUse(connection)):list;
+ const same=family(eligible,own).filter(connection=>!isOllamaProvider(connection.providerId)).flatMap(connection=>serving(connection).models.filter(model=>model.id!==canonical&&autoEligible(model)&&legacyTier(tierOf(model))===legacyTier(level)).map(model=>({...model,connectionId:connection.id})));
  same.sort((a,b)=>compareModels(a,b)||Number(b.connectionId===own.id)-Number(a.connectionId===own.id));
  if(same[0])push({connectionId:same[0].connectionId,model:same[0].id});
- else{const below=legacyOrder[legacyOrder.indexOf(legacyTier(level)!)-1];const picked=below?pickLegacyTierModel(list,own,below):null;if(picked)push({connectionId:picked.connectionId,model:picked.model});}
+ else{const below=legacyOrder[legacyOrder.indexOf(legacyTier(level)!)-1];const picked=below&&!isOllamaProvider(own.providerId)?pickLegacyTierModel(eligible,own,below):null;if(picked)push({connectionId:picked.connectionId,model:picked.model});}
  // Then every other signed-in provider, with its model of the same tier (or the nearest it has).
  for(const group of groupProviders(list.filter(item=>usable(item)&&implicitFallbackAllowed(list,start,item))).filter(group=>group.key!==providerKey(own))){
   const representative=group.connections[0];
@@ -518,9 +525,12 @@ export class NativeFailover {
   if(state.recoveries>=this.options.maxRecoveries)return false;
   const list=await this.host.connections(),from=run.requested!,spent=run.binding?.connectionId??from.connectionId,reason=reasonOf(outcome),accounts=this.host.accounts;
   const now=Date.now(),resting=(item:RouterConnection)=>(this.host.cooling.get(item.id)??0)>now;
+  const failed=list.find(item=>item.id===spent),refusal=failed&&modelRefused(failed,from.model,now);
   let other:RouterConnection|null=null;
   if(state.accountSwitches<maxAccountSwitches){
-   other=accounts?await accounts.other(list,from,spent):rankAccounts(list,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!resting(item))??null;
+   const protect=refusal&&!payPerUse(failed);
+   const eligible=list.filter(item=>item.id===from.connectionId||(!modelRefused(item,from.model,now)&&(!protect||!payPerUse(item))));
+   other=accounts?await accounts.other(eligible,from,spent):rankAccounts(eligible,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!resting(item))??null;
    if(other&&quarantined(other,from.model,now))other=null;
   }
   state.recoveries++;
@@ -533,7 +543,8 @@ export class NativeFailover {
    if(fromLabel===toLabel){fromLabel+=' ('+spent.slice(0,8)+')';toLabel+=' ('+other.id.slice(0,8)+')';}
    await this.host.emit(run,'run.failover',{from:{connectionId:spent,model:from.model,name:fromLabel},to:{connectionId:other.id,model:from.model,name:toLabel},model:from.model,kind:'connection',change:'account',reason,text:'⚠️ '+fromLabel+' 연결에 문제가 있어 '+toLabel+' 계정으로 대신 답합니다',...run.tier?{tier:run.tier}:{}});
   }else{
-   const to=await this.next(list,run,state,from);
+   const actual=refusal?{...from,connectionId:spent}:from;
+   const to=await this.next(list,run,state,actual);
    if(!to){state.recoveries--;return false;}
    await this.switchTo(run,state,list,from,to,'connection',reason);
   }

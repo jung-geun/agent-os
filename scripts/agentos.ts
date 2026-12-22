@@ -116,6 +116,14 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   try{return await projectCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
+ // `agentos git list|add|test|token|key|pin|set|rm`: 설정 › Git 소스 (scripts/agentos-cli/git.ts, docs/git-sources.md).
+ if(argv[lead]==='git'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {gitCommand}=await import('./agentos-cli/git.ts');
+  try{return await gitCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
  // `agentos vault status|update|rollback`: the AgentOS-managed Agent Vault bundle (scripts/agentos-cli/vault.ts).
  if(argv[lead]==='vault'){
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
@@ -144,6 +152,7 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
  if(argv[lead]==='model'){
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
   const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  if(rest[0]==='ollama'){const {ollamaCommand}=await import('./agentos-cli/ollama-connect.ts');try{return await ollamaCommand(rest.slice(1),{home:resolve(homeArg??defaultHome()),io});}catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}}
   const {modelCommand}=await import('./agentos-cli/model-connect.ts');
   try{return await modelCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}

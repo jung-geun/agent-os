@@ -75,6 +75,35 @@ describe('sub-agent model choice',()=>{
   expect(pick(()=>false).binding.model).toMatch(/haiku|luna/);
  });
 
+ it('leaves the text-only Antigravity CLI out of automatic picks, keeps explicit choices, and opens no paid route for it',()=>{
+  const agy:RouterConnection={id:G,label:'Gemini CLI',providerId:'antigravity-cli',methodId:'cli-login',status:'configured',models:[{id:'gemini-3.8-flash',name:'Gemini 3.8 Flash'}]};
+  const claude=conn(C,'anthropic','Claude a',{methodId:'oauth'}),codex=conn(O,'openai-codex','Codex b',{methodId:'oauth'}),key=conn(CK,'anthropic','Claude key',{methodId:'api-key'});
+  const list=[claude,codex,agy],rotation=new Map<string,number>();
+  const pick=(from:RouterConnection[],extra:{model?:string;setting?:Setting;open?:(item:Candidate)=>boolean}={})=>
+   pickChildModel(from,{own:claude,tier:'standard',setting:parse({}),open:always,load:new Map(),rotation,...extra});
+  expect(Array.from({length:4},()=>pick(list)!.binding.model)).toEqual(['claude-sonnet-5-5','gpt-6.2-sol','claude-sonnet-5-5','gpt-6.2-sol']);
+  // Named by the main agent or in the owner's list: used as named.
+  expect(pick(list,{model:'gemini:flash'})!.binding.connectionId).toBe(G);
+  expect(pick(list,{setting:parse({standard:['gemini:flash']})})!.binding.connectionId).toBe(G);
+  // The only subscription left is the CLI: no API key takes its place, mix (the owner's opt-in) still does.
+  const paid=[agy,key];
+  expect(pick(paid)).toBeNull();
+  expect(pick(paid,{setting:parse({api:'mix'})})).toMatchObject({billing:'api',binding:{connectionId:CK}});
+  expect(pick([claude,agy,key],{open:item=>item.connectionId!==C})).toBeNull();
+  // A CLI that cannot serve either changes nothing: the usual fallback.
+  expect(pick([claude,agy,key],{open:item=>item.billing==='api'})).toMatchObject({billing:'api'});
+ });
+
+ it('excludes Ollama from automatic child picks but honors the owner tier list',()=>{
+  const claude=conn(C,'anthropic','Claude',{methodId:'oauth'});
+  for(const providerId of ['ollama','ollama-cloud']){
+   const local:RouterConnection={id:O,label:'Ollama fixture',providerId,methodId:'no-auth',status:'configured',models:[{id:'gpt-6.2-sol',name:'GPT-6.2 Sol'}]};
+   const pick=(setting:Setting)=>pickChildModel([claude,local],{own:claude,tier:'standard',setting,open:always,load:new Map(),rotation:new Map()});
+   expect(pick(parse({}))?.binding.connectionId).toBe(C);
+   expect(pick(parse({standard:[providerId+'/gpt-6.2-sol']}))?.binding.connectionId).toBe(O);
+  }
+ });
+
  it('spreads over all three when all three are subscriptions',()=>{
   const list=three('oauth'),own=list[0]!,rotation=new Map<string,number>();
   const pick=()=>pickChildModel(list,{own,tier:'light',setting:parse({}),open:always,load:new Map(),rotation})!.binding.model;

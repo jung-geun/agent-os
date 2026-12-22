@@ -189,6 +189,11 @@ describe('Gemini family vs. routing transport',()=>{
   expect(pickChildModel([api,cli],{...options,model:'antigravity-cli/'+binding.model})).toMatchObject({binding});
   expect(pickChildModel([api,cli],{...options,model:'google/'+model})).toMatchObject({binding:{connectionId:api.id,model}});
  });
+ it('is never an automatic fallback of a run that uses tools, only one the owner lists',()=>{
+  const claude={id:'claude',providerId:'anthropic',status:'configured',methodId:'oauth',models:[{id:'claude-opus-5-5'}]},from={connectionId:claude.id,model:'claude-opus-5-5'};
+  expect(fallbackChain([claude,cli],from)).toEqual([]);
+  expect(fallbackChain([claude,cli],from,{setting:[{connectionId:cli.id,model}]})).toEqual([{connectionId:cli.id,model}]);
+ });
  it('never stands in with the API by default, even if it is the configured default or the CLI was removed',async()=>{
   expect(fallbackChain([api,cli],binding)).toEqual([]);
   expect(fallbackChain([api,cli],binding,{setting:[{connectionId:api.id,model}]})).toEqual([{connectionId:api.id,model}]);

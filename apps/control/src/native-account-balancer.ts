@@ -1,7 +1,7 @@
 import {findCatalogModel} from '@agent-os/contracts/model-catalog';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {exhaustedAt,family,needsPayment,rankAccounts,type Choice,type RouterConnection,type RouterWindow} from './native-model-router.ts';
+import {exhaustedAt,family,modelRefusalOf,modelRefused,needsPayment,rankAccounts,type Choice,type RouterConnection,type RouterWindow} from './native-model-router.ts';
 import {quarantined} from './provider-health.ts';
 
 /*
@@ -137,6 +137,8 @@ export function planMultiplier(connection:RouterConnection&OverviewPlan):number|
  */
 export function accountTier(connection:RouterConnection&{methodId?:string},option?:AccountOptions):AccountTier{
  if(option?.tier==='last')return 'api';
+ // An Ollama server is the owner's own machine or a flat plan, never pay-per-token: not a fallback behind the subscriptions.
+ if(connection.providerId==='ollama'||connection.providerId==='ollama-cloud')return 'subscription';
  const method=(connection.methodId??'').toLowerCase();
  if(/api[-_]?key|apikey|(^|[-_])key($|[-_])|token-api/.test(method))return 'api';
  if(connection.plan?.known!==false&&(connection.plan?.name||connection.plan?.detail))return 'subscription';
@@ -227,10 +229,11 @@ export function accountWeights(candidates:readonly RouterConnection[],{now=Date.
   };
   const expired=endsAt!==undefined&&endsAt<=now;
   const blocked=expired?{reason:'expired' as const,recoverAt:null}:block(item,now,cooling,model);
-  const reason:BlockReason|null=blocked?.reason??(manualWeight<=0?'manual':null);
+  const refusal=model?modelRefusalOf(item,model,now):undefined;
+  const reason:BlockReason|null=blocked?.reason??(refusal?'quarantined':manualWeight<=0?'manual':null);
   const weight=reason?0:factors.manual*factors.plan*factors.headroom*factors.urgency*factors.health*factors.load;
   const tier=accountTier(item as RouterConnection&{methodId?:string},option);
-  return {connectionId:item.id,...item.label?{label:item.label}:{},weight:Number.isFinite(weight)?Math.max(0,weight):0,share:0,blocked:reason,recoverAt:blocked?.recoverAt??null,factors,tier,why:''};
+  return {connectionId:item.id,...item.label?{label:item.label}:{},weight:Number.isFinite(weight)?Math.max(0,weight):0,share:0,blocked:reason,recoverAt:blocked?.recoverAt??(refusal?Date.parse(refusal.until):null),factors,tier,why:''};
  });
  // Subscriptions first: while any subscription can serve, the pay-per-use tier waits.
  const subscriptionsOpen=rows.some(row=>row.tier==='subscription'&&row.weight>0);
@@ -395,23 +398,27 @@ export class AccountBalancer {
    return {connection,accounts,mode,reason,...allBlocked?{allBlocked}:{}};
   };
   if(!accounts.length)return null;
-  const open=accounts.filter(row=>row.blocked===null);
+  const origin=accounts.find(row=>row.connectionId===requested.connectionId);
+  // A previously selected sign-in may be retried, but a remembered refusal alone may not change its billing kind.
+  const protect=origin?.tier==='subscription'&&accounts.some(row=>row.tier===origin.tier&&modelRefused(byId(row.connectionId)!,requested.model,this.now()));
+  const pool=protect?accounts.filter(row=>row.tier===origin.tier):accounts;
+  const open=pool.filter(row=>row.blocked===null);
   if(sticky&&open.some(row=>row.connectionId===sticky))return done(sticky,'sticky');
   const last=session?this.affinity.get(session):undefined,kept=open.find(row=>row.connectionId===last);
   if(kept&&mode==='weighted'&&kept.weight>=affinityRatio*Math.max(...open.map(row=>row.weight)))return done(kept.connectionId,'affinity');
   if(!open.length){
-   const fallback=soonest(accounts)!;
-   return done(fallback.connectionId,accounts.length===1?'only':'fallback',{recoverAt:fallback.recoverAt});
+   const fallback=soonest(pool)!;
+   return done(fallback.connectionId,pool.length===1?'only':'fallback',{recoverAt:fallback.recoverAt});
   }
-  if(accounts.length===1)return done(open[0]!.connectionId,'only');
+  if(pool.length===1)return done(open[0]!.connectionId,'only');
   if(mode==='priority'){
    const first=rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>open.some(row=>row.connectionId===item.id));
    return done((first?.id??open[0]!.connectionId),'priority');
   }
-  const key=accounts.map(row=>row.connectionId).sort().join(',');
+  const key=pool.map(row=>row.connectionId).sort().join(',');
   let state=this.rotation.get(key);
   if(!state){state=new Map();this.rotation.set(key,state);}
-  const chosen=smoothPick(state,accounts.map(row=>({id:row.connectionId,weight:row.weight})))??open[0]!.connectionId;
+  const chosen=smoothPick(state,pool.map(row=>({id:row.connectionId,weight:row.weight})))??open[0]!.connectionId;
   return done(chosen,'weighted');
  }
  /** Another account of `requested`'s provider that can serve it now (best weight first), other than `except`; null when none. */

@@ -16,6 +16,7 @@ import {ModelAuthFlow,loginFailure,type LoginAuthority} from './model-auth-flows
 import {isSecretRef,resolveSecret} from './secret-ref.ts';
 import {ProviderHealth} from './provider-health.ts';
 import {checkModelOrder,type ConnectionCheckResult} from '@agent-os/contracts/model-connection-guide';
+import {ollamaFirstCallTimeoutMs} from '@agent-os/contracts/ollama';
 
 type SafeModel=z.infer<typeof ModelSpec>;
 type StreamAuthority={signal:AbortSignal;assertCurrent:()=>Promise<void>};
@@ -150,14 +151,16 @@ export class ModelConnectionService {
   * connection a recent request found broken carries `health` (quarantined until …). None of them hides the healthy connections or
   * blocks the agent.
   */
+ /** Stored public connection data only; does not inspect accounts or contact providers. */
+ async automationConnectionSnapshot(){return this.runtime.connections();}
  async connections(){
   try{
    const items=[];
    for(const connection of await this.runtime.connections()){
     this.inspectInBackground(connection);
     const health=this.health.get(connection.id),quota=this.quotaFailures.get(connection.id),delay=this.quotaDelays.get(connection.id);
-    const activity=this.activityOf(connection.id);
-    const base={...safeConnection(connection),...(this.unavailable.has(connection.id)?{status:'disconnected' as const}:{}),...(health?{health}:{}),...(activity?{activity}:{}),...(delay?{quotaDelay:{at:new Date(delay.at).toISOString(),reason:delay.reason}}:{})};
+    const activity=this.activityOf(connection.id),unavailableModels=this.health.unavailable(connection.id);
+    const base={...safeConnection(connection),...(this.unavailable.has(connection.id)?{status:'disconnected' as const}:{}),...(health?{health}:{}),...(unavailableModels?{unavailableModels}:{}),...(activity?{activity}:{}),...(delay?{quotaDelay:{at:new Date(delay.at).toISOString(),reason:delay.reason}}:{})};
     const known=[...connection.issues??[],...quota?[quota]:[]];
     if(connection.status==='disconnected'&&connection.issues?.length){items.push({...base,models:[],issues:known});continue;}
     try{
@@ -331,10 +334,14 @@ export class ModelConnectionService {
   // The smallest model first; a model the account does not have (not found) moves on to the next one, at most three.
   const named=body.data.model?items.find(item=>item.id===body.data.model):undefined;
   const candidates=named?[named]:checkModelOrder(items).slice(0,3);
-  const timeout=AbortSignal.timeout(90_000),signal=authority.signal?AbortSignal.any([timeout,authority.signal]):timeout;
+  // A local Ollama model is loaded into memory by its first request, which can take minutes: its own, longer limit.
+  let limitMs=90_000,timeout:AbortSignal|undefined;
   let last:ConnectionCheckResult|undefined;
   try{
    const connection=await this.connection(id);
+   if(connection.providerId==='ollama')limitMs=ollamaFirstCallTimeoutMs;
+   timeout=AbortSignal.timeout(limitMs);
+   const signal=authority.signal?AbortSignal.any([timeout,authority.signal]):timeout;
    for(const spec of candidates){
     last=await this.checkOnce(id,connection.providerId,spec,items.length,signal,authority);
     if(last.ok||!['provider_not_found','model_unavailable','provider_api_unsupported'].includes(last.code??''))break;
@@ -352,7 +359,7 @@ export class ModelConnectionService {
    return result;
   }catch(error){
    const failure=providerError(error);
-   return {ok:false,stage:'inference',models:items.length,...last?.model?{model:last.model}:{},code:timeout.aborted&&!authority.signal?.aborted?'provider_timeout':failure.code,message:(timeout.aborted&&!authority.signal?.aborted?'90초 안에 답이 오지 않았습니다':failure.message).slice(0,400),checkedAt:checkedAt()};
+   return {ok:false,stage:'inference',models:items.length,...last?.model?{model:last.model}:{},code:timeout?.aborted&&!authority.signal?.aborted?'provider_timeout':failure.code,message:(timeout?.aborted&&!authority.signal?.aborted?Math.round(limitMs/1000)+'초 안에 답이 오지 않았습니다'+(limitMs>90_000?' (모델을 메모리에 올리는 중일 수 있습니다 — 서버에서 `ollama ps`로 확인하세요)':''):failure.message).slice(0,400),checkedAt:checkedAt()};
   }
  }
  /** One short request ("OK", a few tokens) on one model of a connection, for check(). Never throws for a provider failure. */

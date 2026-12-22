@@ -45,7 +45,8 @@ export const UpdateChannel=z.enum(updateChannels);
 export type UpdateChannel=z.infer<typeof UpdateChannel>;
 export const channelDistTag:Record<UpdateChannel,string>={stable:'latest',beta:'beta'};
 /**
- * off: never look; check: look once a day and tell the owner (default); download: also fetch and verify, never apply;
+ * off: nothing is downloaded or applied by itself, and nothing is looked up either unless `periodicCheck` is true;
+ * check: look on the schedule and tell the owner once per version (what a missing value means); download: also fetch and verify, never apply;
  * apply: fetch, verify and apply it with `agentos update` (stop → database snapshot → switch → start → health, rolled back on failure),
  * skipped while agent work runs. `agentos switch-install` sets apply when the source install it replaces applied release tags itself.
  */
@@ -59,7 +60,30 @@ export type UpdateAuto=z.infer<typeof UpdateAuto>;
  * finish its runs before they are stopped at a safe point and continued by the new one.
  */
 export const ZeroDowntimeSetting=z.enum(['auto','off']);
-export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),auto:UpdateAuto.default('check'),zeroDowntime:ZeroDowntimeSetting.optional(),maxDrainMinutes:z.number().int().min(1).max(1440).optional()}).strip();
+export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),auto:UpdateAuto.default('check'),zeroDowntime:ZeroDowntimeSetting.optional(),maxDrainMinutes:z.number().int().min(1).max(1440).optional(),
+ /** Releases kept under <home>/releases for going back (default 3; the running and the previous one are always kept). */
+ keepReleases:z.number().int().min(2).max(10).optional(),
+ /** Minutes after an update in which Control watches run failures and offers going back (default 10; 0 = off). */
+ watchMinutes:z.number().int().min(0).max(120).optional(),
+ /**
+  * Whether Control looks for new versions on its schedule while `auto` neither downloads nor applies. Absent: whatever `auto` always
+  * meant — check looks, off does not. The owner's "check now" and `agentos update` work either way.
+  */
+ periodicCheck:z.boolean().optional()}).strip();
+/** Absent settings: three kept releases, ten minutes of watching after an update. */
+export const updateDefaults={keepReleases:3,watchMinutes:10} as const;
+/** Whether the setting downloads or applies by itself (off and check never do). */
+export const updateAutoActs=(auto:UpdateAuto)=>auto==='download'||auto==='apply';
+/** Whether the scheduled check runs with these settings while `auto` does not act. */
+export const periodicCheckOf=(settings:{auto:UpdateAuto;periodicCheck?:boolean|undefined})=>settings.periodicCheck??settings.auto!=='off';
+/**
+ * Automatic updates are off on a NEW install (owner, 2026-12-20): initializeConfig (apps/control/src/config.ts) stores these two values
+ * when it configures a home for the first time. The schema defaults above stay what they were, so an install from before that has no
+ * stored value keeps behaving exactly as it did: a package install looks and tells, a source install applies release tags.
+ */
+export const newInstallUpdateSettings={channel:'stable',auto:'off',periodicCheck:true} as const;
+export const releaseWatchFile='upgrade-releases.json';
+export const newInstallReleaseWatch={auto:false} as const;
 /** Absent settings: zero-downtime on (where the install supports it), 30 minutes of drain. */
 export const zeroDowntimeDefaults={zeroDowntime:'auto' as const,maxDrainMinutes:30};
 export type UpdateSettings=z.infer<typeof UpdateSettings>;

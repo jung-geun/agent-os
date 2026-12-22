@@ -11,15 +11,18 @@ import type {AppContext,Rendered,Screen} from './tui-app.ts';
 import {questionAnswer} from './tui-chat.ts';
 import {editKey,emptyEditor,layoutEditor,type Editor,type Key} from './tui-input.ts';
 import {applyPath,applySlash,atToken,localCommand,pathMatches,slashCatalog,slashMatches,type ReadDir,type SlashCommand} from './tui-slash.ts';
-import {renderTranscript,statusLine,todoRows,type Aside} from './tui-transcript.ts';
+import {renderTranscript,todoRows,type Aside} from './tui-transcript.ts';
+import {ComposerFeed,infoLine,statusBar,type ComposerFacts} from './tui-composer.ts';
 import {renderStatus} from './views.ts';
+import {updateCommand} from './tui-update.ts';
 
 /*
  * The agent TUI (`agentos`, `agentos tui`; docs/tui.md): one conversation in the whole terminal, laid out as Claude Code and omp do —
  * the transcript on top (tool calls folded to one line, Ctrl+O unfolds; thinking on Ctrl+T), then the dock: what the agent works on
  * (spinner, time, todo list) or the card waiting for the owner (an ask_user question or a tool confirmation card, answered with the
- * keyboard), the multi-line input with `/` command and `@` file completion and ↑↓ history, the status line (model · effort · mode ·
- * context · tokens · folder · connection) and one line of hints or notices.
+ * keyboard), the status bar (providers · quota · context · the run's time and tokens), the multi-line input between two thin rules
+ * (`❯`, `/` command and `@` file completion opening under it, ↑↓ history), the information line (session age · model and effort ·
+ * git branch · work folder · mode · connection; both lines: tui-composer.ts) and one line of hints or notices.
  * Esc stops the work in progress (twice on an idle input clears it), Ctrl+P cycles the permission mode, Ctrl+C twice quits.
  * Data: the conversation's snapshot and SSE stream through the owner CLI routes (chat-session.ts), so the web console shows the same
  * conversation live; answers go through /api/cli/questions/answer (the same question queue as the web cards).
@@ -53,7 +56,7 @@ interface Card {ask:ChatAsk|null;question:NativeQuestion;confirm:boolean}
 
 export interface AgentOptions {
  session?:string|undefined;newSession?:boolean|undefined;
- /** The agent's work folder: `@` completion lists it, the status line names it. */
+ /** The agent's work folder: `@` completion lists it, the information line names it when Control does not. */
  workspace:string;
  /** Where the web console is (/web, the setup outro). */
  webUrl?:(()=>Promise<string>)|undefined;
@@ -79,8 +82,17 @@ export class AgentScreen implements Screen {
  private lastEscape=0;private lastInterrupt=0;
  private defaultModel:string|null=null;private setupOffered=false;
  private timer:NodeJS.Timeout|undefined;
- private lastHeight=24;
- constructor(private readonly ctx:AppContext,private readonly options:AgentOptions){}
+ private lastHeight=24;private wasWorking=false;
+ /** Control's facts for the two lines around the input: read while nothing is typed, and when a turn ends. */
+ readonly feed:ComposerFeed;
+ constructor(private readonly ctx:AppContext,private readonly options:AgentOptions){
+  this.feed=new ComposerFeed({
+   // An older Control (or a test client) without the route: the lines show what the event stream alone tells.
+   fetch:async sessionId=>{const client=await this.ctx.client();return typeof client.composerStatus==='function'?client.composerStatus(sessionId??undefined):null;},
+   onChange:()=>{if(this.ctx.current()==='chat')this.ctx.invalidate();},
+   now:()=>this.now(),
+  });
+ }
  private now(){return this.options.now?.()??Date.now();}
 
  enter(options?:Record<string,unknown>){
@@ -89,9 +101,17 @@ export class AgentScreen implements Screen {
   // The spinner and the elapsed time move while a run works (redrawn only then, and only on this screen).
   this.timer??=setInterval(()=>{if(this.ctx.current()==='chat'&&this.session&&activeRun(this.session.model))this.ctx.invalidate();},160);
   this.timer.unref?.();
+  this.feed.start();
  }
  capturesText(){return true;}
- async close(){if(this.timer)clearInterval(this.timer);this.timer=undefined;await this.session?.close();}
+ async close(){if(this.timer)clearInterval(this.timer);this.timer=undefined;this.feed.stop();await this.session?.close();}
+ /** A change of the conversation: when its run has just ended, the lines around the input are read again (quota, context, git). */
+ private sessionChanged(){
+  const working=Boolean(this.session&&activeRun(this.session.model));
+  if(this.wasWorking&&!working)void this.feed.refresh(true);
+  this.wasWorking=working;
+  this.ctx.invalidate();
+ }
 
  private async open(){
   this.opening=true;this.problem=null;this.ctx.invalidate();
@@ -114,8 +134,9 @@ export class AgentScreen implements Screen {
  async switchTo(id:string){
   const client=await this.ctx.client();
   await this.session?.close();
-  const session=new ChatSession(client,id,()=>this.ctx.invalidate());
-  this.session=session;this.scroll=0;this.problem=null;this.asides.length=0;
+  const session=new ChatSession(client,id,()=>this.sessionChanged());
+  this.session=session;this.scroll=0;this.problem=null;this.asides.length=0;this.wasWorking=false;
+  this.feed.setSession(id);
   await session.load();
   session.start();
   // ↑ brings back what was asked in this conversation before, oldest first, then what this terminal sends.
@@ -221,7 +242,7 @@ export class AgentScreen implements Screen {
    const mode:NativeQueueMode|undefined=other?((await session.defaultQueueMode())==='steer'?'followUp':'steer'):undefined;
    const result=await session.input(trimmed,mode);
    if(result.kind==='sent')this.ctx.notify(result.steered?'진행 중인 작업에 메시지를 더했습니다.':result.followUp?'지금 작업이 끝나면 보냅니다 (/queue 대기 목록).':'');
-   else if(result.kind==='info'){this.ctx.notify('');if(result.text)this.aside(result.text);if(/^\/mode\b/.test(trimmed))await this.refreshMode();}
+   else if(result.kind==='info'){this.ctx.notify('');if(result.text)this.aside(result.text);if(/^\/mode\b/.test(trimmed))await this.refreshMode();void this.feed.refresh(true);}
    else if(result.kind==='new')await this.switchTo(result.sessionId);
    else this.ctx.notify(result.runId?ui('⏹ 작업을 멈추도록 요청했습니다.'):'진행 중인 작업이 없습니다.');
   }catch(error){
@@ -248,9 +269,18 @@ export class AgentScreen implements Screen {
     return true;
    }
    case 'setup':case 'doctor':case 'settings':case 'logs':case 'home':this.ctx.go(name);return true;
+   case 'update':
+    try{await updateCommand(args,{home:this.ctx.home,modal:this.ctx.modal,aside:(text,tone)=>this.aside(text,tone)});}
+    catch(error){this.aside('업데이트 정보를 읽지 못했습니다: '+errorText(error),'error');}
+    return true;
    case 'thinking':this.showThinking=!this.showThinking;this.ctx.notify(this.showThinking?'생각을 보여 줍니다 (Ctrl+T 끄기).':'생각을 숨깁니다.');return true;
    case 'expand':this.expandTools=!this.expandTools;this.ctx.notify(this.expandTools?'도구 호출을 펼쳤습니다 (Ctrl+O 접기).':'도구 호출을 접었습니다.');return true;
    case 'web':{const web=await this.options.webUrl?.().catch(()=>null);this.aside(web?'웹 콘솔: '+web+'\n같은 대화가 채팅 목록에 있습니다 (대화 '+(this.session?.sessionId.slice(0,8)??'-')+').':'웹 콘솔 주소를 알 수 없습니다 (agentos status).');return true;}
+   case 'git':{
+    try{const {gitSourcesFlow}=await import('./tui-git.ts');const said=await gitSourcesFlow(this.ctx.modal,await this.ctx.client());if(said)this.aside(said);}
+    catch(error){this.aside('Git 소스: '+errorText(error),'error');}
+    return true;
+   }
    case 'help':
     await this.ctx.modal.message({title:'단축키와 명령',body:[...agentKeys,'',...slashCatalog.map(command=>'/'+command.name+(command.args?' '+command.args:'')+ui(' — ')+command.description)]});
     return true;
@@ -273,6 +303,7 @@ export class AgentScreen implements Screen {
   try{
    await (await this.ctx.client()).side('/mode '+modeArg(next),session.sessionId);
    session.model.mode=next;
+   void this.feed.refresh(true);
    this.ctx.notify('권한 모드: '+permissionModeInfo[next].label+ui(' — ')+permissionModeInfo[next].description);
   }catch(error){this.ctx.notify('모드를 바꾸지 못했습니다: '+errorText(error),'error');}
  }
@@ -293,6 +324,7 @@ export class AgentScreen implements Screen {
 
  async key(key:Key):Promise<boolean>{
   const focus=Boolean(this.options.focus),now=this.now();
+  this.feed.typed();
   if(key.name==='ctrl'&&key.letter==='c'){
    // Ctrl+C clears what is typed; on an empty input it asks for a second press within 2 s, then quits (Claude Code, omp).
    if(this.editor.text){this.setEditor(emptyEditor());this.lastInterrupt=now;this.ctx.notify(ui('입력을 지웠습니다 · Ctrl+C 한 번 더 누르면 끝냅니다'));return true;}
@@ -364,7 +396,10 @@ export class AgentScreen implements Screen {
   const paint=this.ctx.paint;this.lastHeight=height;
   const session=this.session,model=session?.model??null,run=model?activeRun(model):null;
   const header=paint('bold',clip(model?.title||'새 대화',width-25))+paint('muted',model?'  /  '+model.sessionId.slice(0,8):'');
-  const status=statusLine({run:model?[...model.runs].reverse().find(item=>item.parentRunId===null)?.status??null:null,mode:model?.mode,defaultModel:this.defaultModel,context:model?.context??null,folder:shortFolder(this.options.workspace),connected:session?.connected??false,working:Boolean(run)},width,paint);
+  const newest=model?[...model.runs].reverse().find(item=>item.parentRunId===null)??null:null;
+  const facts:ComposerFacts={server:this.feed.status,run:newest?.status??null,working:Boolean(run),runStartedAt:run?.startedAt??null,context:model?.context??null,mode:model?.mode,defaultModel:this.defaultModel,workspace:this.options.workspace,home:process.env.HOME??null,connected:session?.connected??false,now:this.now()};
+  const bar=statusBar(facts,width,paint),barRows=bar?[bar]:[];
+  const info=infoLine(facts,width,paint);
   const popup=this.popup(),popupRows:string[]=[];
   if(popup){
    const items=popup.kind==='slash'?popup.items.map(command=>({label:'/'+command.name+(command.args?' '+command.args:''),detail:command.description})):popup.items.map(path=>({label:'@'+path,detail:''}));
@@ -376,12 +411,12 @@ export class AgentScreen implements Screen {
    });
   }
   const layout=layoutEditor(this.editor,width-3);
-  const maxInput=Math.max(1,Math.min(8,height-12));
+  const maxInput=Math.max(1,Math.min(8,height-13));
   const first=Math.max(0,Math.min(layout.cursorRow-maxInput+1,layout.rows.length-maxInput));
   const shown=layout.rows.slice(first,first+maxInput);
-  const input=shown.map((row,index)=>(index+first===0?paint('accent',ui('› ')):'  ')+row);
+  const input=shown.map((row,index)=>(index+first===0?paint('accent',ui('❯ ')):'  ')+row);
   const card=this.card();
-  if(!this.editor.text)input[0]=paint('accent',ui('› '))+paint('muted',clip(this.sending?ui('보내는 중…'):card?(card.confirm?ui('y 허용 · n 거절 · ↑↓ Enter 고르기 · 이유를 적으면 거절과 함께 전달'):ui('↑↓ Enter 고르기 · 직접 답을 입력해도 됩니다')):run?ui('작업 중에도 보낼 수 있습니다 (Enter 기본 방식 · Alt+Enter 다른 방식)'):ui('메시지를 입력하세요 · / 명령 · @ 파일'),width-3));
+  if(!this.editor.text)input[0]=paint('accent',ui('❯ '))+paint('muted',clip(this.sending?ui('보내는 중…'):card?(card.confirm?ui('y 허용 · n 거절 · ↑↓ Enter 고르기 · 이유를 적으면 거절과 함께 전달'):ui('↑↓ Enter 고르기 · 직접 답을 입력해도 됩니다')):run?ui('작업 중에도 보낼 수 있습니다 (Enter 기본 방식 · Alt+Enter 다른 방식)'):ui('메시지를 입력하세요 · / 명령 · @ 파일'),width-3));
   const panel:string[]=[];
   if(card)panel.push(...this.renderCard(card,width));
   else if(run){
@@ -392,12 +427,13 @@ export class AgentScreen implements Screen {
   }
   if(model&&run)panel.push(...todoRows(model,width,paint));
   const rule=paint('muted',ui('─').repeat(width));
-  // Keep the input and status visible even under a tall card or completion list.
-  const budget=Math.max(1,height-input.length-5),popupRoom=Math.min(popupRows.length,budget);
+  // Keep the input and the two lines around it visible even under a tall card or completion list.
+  const budget=Math.max(1,height-input.length-5-barRows.length),popupRoom=Math.min(popupRows.length,budget);
   const popupStart=Math.max(0,(popup?.selected??0)-popupRoom+1);
   const panelRoom=Math.max(0,budget-popupRoom),activeRow=panel.findIndex(row=>row.includes(ui('▶ ')));
   const panelStart=Math.max(0,activeRow-panelRoom+1),panelRows=panel.slice(panelStart,panelStart+panelRoom);
-  const dock=[...panelRows,rule,...input,rule,...popupRows.slice(popupStart,popupStart+popupRoom),status];
+  // The completion list opens under the input, above the information line, so it never covers either.
+  const dock=[...panelRows,...barRows,rule,...input,rule,...popupRows.slice(popupStart,popupStart+popupRoom),info];
   const bodyHeight=Math.max(1,height-1-dock.length);
   let body:string[];
   if(!session||!model){
@@ -412,7 +448,7 @@ export class AgentScreen implements Screen {
   }
   const filler=Array<string>(Math.max(0,bodyHeight-body.length)).fill('');
   const lines=[header,...filler,...body.slice(0,bodyHeight),...dock];
-  const cursorRow=1+bodyHeight+panelRows.length+1+(layout.cursorRow-first);
+  const cursorRow=1+bodyHeight+panelRows.length+barRows.length+1+(layout.cursorRow-first);
   return {lines,cursor:this.sending?null:{row:cursorRow,col:2+layout.cursorCol}};
  }
  private renderCard(card:Card,width:number):string[]{
@@ -449,11 +485,4 @@ function wrapPlain(text:string,width:number):string[]{
  }
  rows.push(row.trimEnd());
  return rows.map(item=>clip(item,width));
-}
-/** "~/…/native-workspace" style: the last two parts of the folder. */
-export function shortFolder(path:string):string{
- const home=process.env.HOME??'';
- const shown=home&&path.startsWith(home)?'~'+path.slice(home.length):path;
- const parts=shown.split('/');
- return parts.length>3?ui('…/')+parts.slice(-2).join('/'):shown;
 }

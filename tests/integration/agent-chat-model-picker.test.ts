@@ -100,7 +100,7 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
   const quota='Gemini › Pro (5h): 71% 남음';
   const fixture={items:[...connections.items,
    {...baseConnection,id:google,label:'API 계정',providerId:'google',methodId:'api-key',models:[{...spec(id,name,'google'),api:'google-generative-ai'}]},
-   {...baseConnection,id:cli,label:'CLI 계정',providerId:'antigravity-cli',methodId:'cli-login',plan:{name:'Antigravity 구독 (CLI)',known:true},models:[{...spec(id,name,'antigravity-cli'),api:'antigravity-cli',input:['text'],efforts:['low','high'],antigravityEffortAliases:{low:id+'-low',high:id+'-high'}}],antigravityUsage:{available:true,lines:[quota],checkedAt:new Date().toISOString()}},
+   {...baseConnection,id:cli,label:'CLI 계정',verification:'unverified',providerId:'antigravity-cli',methodId:'cli-login',plan:{name:'Antigravity 구독 (CLI)',known:true},models:[{...spec(id,name,'antigravity-cli'),api:'antigravity-cli',input:['text'],efforts:['low','high'],antigravityEffortAliases:{low:id+'-low',high:id+'-high'}}],antigravityUsage:{available:true,lines:[quota],checkedAt:new Date().toISOString()}},
   ]};
   const {page,calls}=await open(undefined,fixture);
   try{
@@ -123,6 +123,8 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
    await panel.locator('.provider-card',{hasText:'API 계정'}).waitFor();
    const card=panel.locator('.provider-card',{hasText:'CLI 계정'});
    await card.getByText(quota,{exact:true}).waitFor();
+   await card.getByText('모델 응답 미검증',{exact:true}).waitFor();
+   await card.getByText('성공 · 모델 응답 시험과 별개',{exact:true}).waitFor();
    expect(await card.getByRole('button',{name:'새로고침',exact:true}).count()).toBe(1);
    expect(await card.locator('.provider-badge').allTextContents()).toContain('Antigravity CLI');
   }finally{await cardPage.close();}
