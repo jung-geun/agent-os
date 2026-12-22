@@ -31,7 +31,7 @@ describe('Discord question audiences, polls and surveys',()=>{
   directory=await mkdtemp(join(tmpdir(),'discord-forms-'));
   clock=Date.now();
  },60000);
- afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true});await f.close();},60000);
+ afterEach(async()=>{await service?.close();await agent?.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});await f.close();},60000);
  const until=async(check:()=>boolean,what:string,limit=400)=>{for(let attempt=0;attempt<limit;attempt++){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  /**
   * A message containing "질문해" asks `question` without waiting (wait:false: several people answer, others talk meanwhile) and the

@@ -62,7 +62,7 @@ describe('Discord slash commands',()=>{
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
   await until(()=>service.status().state==='ready','ready');
  });
- afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const until=async(check:()=>boolean,what:string,limit=250)=>{for(let attempt=0;attempt<limit;attempt++){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const settle=()=>new Promise(resolve=>setTimeout(resolve,250));
  const callbacksOf=(id:string)=>discord.callbacks.filter(item=>item.id===id);

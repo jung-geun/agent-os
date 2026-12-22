@@ -64,7 +64,7 @@ describe('the agent in a Discord voice channel',()=>{
   ]});
   await new Promise(resolve=>setTimeout(resolve,50));
  },30000);
- afterEach(async()=>{await service.close();await server.close();await discord.close();await rm(directory,{recursive:true,force:true});},30000);
+ afterEach(async()=>{await service.close();await server.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});},30000);
  const until=async(check:()=>boolean|Promise<boolean>,what:string,limit=300)=>{for(let attempt=0;attempt<limit;attempt++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const guild={guild_id:GUILD,member:{user:{id:OWNER,username:'alex'}}};
  const command=async(value:string|null,user=OWNER,extra:Record<string,unknown>=guild,channel?:string)=>{

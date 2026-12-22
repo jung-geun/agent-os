@@ -77,7 +77,7 @@ describe('Slack channel for the native agent (Socket Mode)',()=>{
   registerSlackRoutes(app,{slack:service,pairing,auth:{ownerPrincipal:owner,requireOwnerMutation:owner}});
   await app.ready();
  });
- afterEach(async()=>{await app.close();await service.close();await slack.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await app.close();await service.close();await slack.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
 
  it('connects over Socket Mode, acknowledges every envelope and never shows the tokens',async()=>{
   expect(service.status()).toMatchObject({enabled:true,botTokenSet:true,appTokenSet:true,botName:'@agentos',teamName:'테스트 워크스페이스',warning:null,managerUserIds:[OWNER]});

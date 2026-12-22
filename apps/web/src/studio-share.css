@@ -1,0 +1,35 @@
+/* The 공유 dialog of an artifact (studio-share.tsx; docs/artifacts.md). Tokens only (docs/ui-tokens.md). */
+.studio-share-body{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;margin:0 -24px -22px;padding:4px 24px 22px}
+.studio-share-part{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);font-size:14px;line-height:1.5}
+.studio-share-part p{line-height:1.55}
+.studio-share-part .muted{font-size:13px}
+.studio-share-part>.studio-banner{margin:0}
+.studio-share-state{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.studio-share-state span{flex:1 1 220px;color:var(--muted);font-size:13px}
+.studio-share-link{display:grid;gap:5px}
+.studio-share-link label,.studio-share-part form>label,.studio-share-people legend{font-size:13px;font-weight:600;color:var(--text)}
+.studio-share-link>div,.studio-share-add{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.studio-share .mac-button.mac-small{min-height:var(--control-h-sm);padding:3px 11px;font-size:13px}
+.studio-share .studio-share-link input,.studio-share .studio-share-add input{flex:1 1 200px;width:auto;min-width:0;min-height:var(--control-h);border-color:var(--border-strong)}
+.studio-share-link>span{min-height:18px;color:var(--muted);font-size:12px}
+.studio-share .studio-share-part form{margin:0;gap:5px}
+.studio-share-invite{display:grid;gap:4px;padding:12px 14px;border:1px solid var(--accent-text);border-radius:var(--card-r);background:var(--surface)}
+.studio-share-people{display:grid;gap:2px;min-width:0;margin:0;padding:0;border:0}
+.studio-share-people legend{padding:0;margin-bottom:4px}
+.studio-share-people label{display:flex;flex-wrap:wrap;align-items:center;gap:2px 9px;min-height:34px;font-weight:400}
+.studio-share .studio-share-people input{flex:none;width:18px;height:18px;margin:0;padding:0;accent-color:var(--accent)}
+.studio-share-people label>span{overflow-wrap:anywhere;min-width:0}
+.studio-share-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 16px}
+.studio-share-row .mac-popup{max-width:100%}
+.studio-share-ask,.studio-share-acts,.studio-share-logbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.studio-share-ask{justify-content:flex-end}
+.studio-share-logbar{justify-content:space-between}
+.studio-share-list,.studio-share-log{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.studio-share-list li{display:grid;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--card-r);background:var(--surface)}
+.studio-share-list li>div:first-child{display:grid;gap:1px;min-width:0}
+.studio-share-list strong{overflow-wrap:anywhere}
+.studio-share-log li{display:grid;grid-template-columns:minmax(0,150px) minmax(0,1fr);gap:1px 12px;padding:7px 0;border-bottom:1px solid var(--border)}
+.studio-share-log li span{overflow-wrap:anywhere}
+.studio-share-log li small{grid-column:1/-1}
+.studio-share-log li[data-bad] strong{color:var(--error)}
+@media(max-width:560px){.studio-share-log li{grid-template-columns:minmax(0,1fr)}}

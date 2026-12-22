@@ -34,7 +34,7 @@ describe('Discord state reactions',()=>{
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
   await until(()=>service.status().state==='ready','ready');
  });
- afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const until=async(check:()=>boolean,what:string)=>{for(let attempt=0;attempt<200;attempt++){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const seq=(message:string)=>discord.reactions.filter(item=>item.message===message).map(item=>(item.method==='PUT'?'+':'-')+item.emoji);
  const now=(message:string)=>[...discord.reactionsOn.get(message)??[]];

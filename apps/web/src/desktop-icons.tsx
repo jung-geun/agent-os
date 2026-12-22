@@ -20,6 +20,7 @@ const icons:Record<DesktopIconName,ReactNode>={
  docker:<><path d="M4 16h24c-1 7-6 11-14 11-6 0-9-4-10-11Z" fill="currentColor" fillOpacity=".12"/><path d="M8 12h4v4H8Zm5 0h4v4h-4Zm5 0h4v4h-4Zm-5-5h4v5h-4Zm9 4c2-2 4-1 5 0-1 2-2 3-4 3"/></>,
  'file-explorer':<><path d="M3 10V7a2 2 0 0 1 2-2h7l3 4h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" fill="currentColor" fillOpacity=".12"/><path d="M3 13h26M8 18h7m-7 4h11"/><circle cx="23" cy="20.5" r="2.5"/></>,
  'disk-explorer':<><rect x="3" y="5" width="26" height="22" rx="3"/><path d="M15 5v22M15 17h14M22 17v10" /><rect x="3" y="5" width="12" height="22" rx="3" fill="currentColor" fillOpacity=".12"/></>,
+ studio:<><rect x="4" y="5" width="24" height="22" rx="3" fill="currentColor" fillOpacity=".12"/><path d="M4 11h24"/><path d="m16 14 1.6 3.4L21 19l-3.4 1.6L16 24l-1.6-3.4L11 19l3.4-1.6Z"/></>,
  folder:<><path d="M3 10V7a2 2 0 0 1 2-2h7l3 4h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" fill="currentColor" fillOpacity=".18"/><path d="M3 12h26"/></>,
  document:<><path d="M7 3h12l7 7v19H7Z"/><path d="M19 3v7h7M11 15h11m-11 5h11m-11 5h7"/></>,
  download:<><path d="M16 3v18m-7-7 7 7 7-7M5 22v6h22v-6"/></>,

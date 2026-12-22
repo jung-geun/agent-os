@@ -42,7 +42,7 @@ describe('Discord /pairing',()=>{
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER,FRIEND],managerUserIds:[OWNER]});
   await until(()=>service.status().state==='ready','ready');
  });
- afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const stranger=(content='안녕',extra:Record<string,unknown>={})=>discord.message(content,{author:{id:STRANGER,username:'낯선이',global_name:'낯선 사람'},...extra});
  const code=()=>{const text=discord.in(CHANNEL).map(message=>message.content).join('\n');return /페어링 코드: (\d{6})/.exec(text)?.[1];};
  const sub=(name:string,value?:string)=>[{name,type:1,options:value?[{name:'code',type:3,value}]:[]}] as unknown as {name:string;value:string}[];
@@ -150,6 +150,6 @@ describe('Telegram /pairing',()=>{
    // Not in a group: the list would show names to everyone there.
    telegram.message(5123456789,'/pairing',{},{id:-100123,type:'supergroup',title:'g'});
    expect(agent.submits).toEqual([]);
-  }finally{await service.close();await telegram.close();await rm(directory,{recursive:true,force:true});}
+  }finally{await service.close();await telegram.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});}
  });
 });

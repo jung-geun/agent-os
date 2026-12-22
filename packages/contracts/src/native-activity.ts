@@ -10,7 +10,7 @@ export const toolIcons:Record<string,string>={exec:'💻',read_file:'📖',write
 /** Friendly names; a tool not listed here shows its own name. */
 export const toolNames:Record<string,string>={exec:'명령 실행',read_file:'파일 읽기',write_file:'파일 쓰기',edit_file:'파일 수정',list_dir:'폴더 보기',browser:'브라우저',
  spawn_agent:'하위 에이전트 시작',wait_agent:'하위 에이전트 대기',list_agents:'하위 에이전트 목록',cancel_agent:'하위 에이전트 취소',ask_user:'질문',todo_write:'세션 TODO 갱신',project_todo:'프로젝트 TODO',
- agentos_upgrade:'AgentOS 업그레이드',memory_search:'기억 검색',memory_remember:'기억 저장',vault_read:'기억 읽기',context_compact:'컨텍스트 압축',run_retry:'재시도'};
+ agentos_upgrade:'AgentOS 업그레이드',memory_search:'기억 검색',memory_remember:'기억 저장',vault_read:'기억 읽기',context_compact:'컨텍스트 압축',artifact_create:'아티팩트 만들기',artifact_update:'아티팩트 수정',artifact_read:'아티팩트 읽기',artifact_list:'아티팩트 목록',run_retry:'재시도'};
 /** What a hidden reasoning shows: the provider returned it encrypted, redacted or without a summary. */
 export const thinkingHidden='생각 중 (내용 비공개)';
 /** How much reasoning a run records: per model reply and per run, in characters. Past it the rest is left out with `thinkingCutNote`. */
@@ -80,6 +80,7 @@ export function toolBrief(name:string,input:unknown,options:ToolBriefOptions={})
   case 'cancel_agent':arg=field('runId')?clipText(child(field('runId')),max):'';break;
   case 'agentos_upgrade':arg=field('action');break;
   case 'ask_user':arg=line(field('question'));break;
+  case 'artifact_create':case 'artifact_update':arg=line(field('title')||field('note'));break;
   case 'todo_write':{const count=Array.isArray((input as {todos?:unknown}|null)?.todos)?((input as {todos:unknown[]}).todos).length:0;arg=count?count+'개 항목':'';break;}
   // A tool added later (automation, MCP …): the field that usually says what it acts on.
   default:arg=line(field('command')||field('path')||field('url')||field('query')||field('action')||field('name'));

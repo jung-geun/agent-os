@@ -116,6 +116,6 @@ describe('Telegram pairing',()=>{
    telegram.message(612345678,'이제 됩니다');
    await until(()=>submits.length===1,'submitted');
    expect(submits).toEqual(['이제 됩니다']);
-  }finally{await service.close();await telegram.close();await rm(directory,{recursive:true,force:true});}
+  }finally{await service.close();await telegram.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});}
  });
 });

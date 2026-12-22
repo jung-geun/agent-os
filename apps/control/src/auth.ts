@@ -83,6 +83,8 @@ export interface AuthService {
  protectMcp(handler:(request:Request,principal:Principal,claims:Record<string,unknown>)=>Promise<Response>):(request:Request)=>Promise<Response>;
  /** Login security (login-security.ts); optional so fixtures that build a partial AuthService keep compiling. */
  security?:LoginSecurity;
+ /** The password hashing of the owner's account, for other accounts kept elsewhere (studio-shares.ts); optional for the same reason. */
+ passwords?:{hash(password:string):Promise<string>;verify(input:{hash:string;password:string}):Promise<boolean>};
  /** False outside password mode: trusted-proxy identity (remote-access.ts) must not skip the second factor. */
  proxySignInAllowed?():Promise<boolean>;
 }
@@ -191,7 +193,8 @@ export async function createAuth(config:AppConfig,db:Database,options:{now?:()=>
    return await grants.withQuery(query,()=>auth.handler(request));
   }catch(error){if(error instanceof AppError){const response=json({error:{code:error.code,message:error.message,retryable:error.retryable}},error.status);const retry=(error.details as {retryAfterSeconds?:unknown}|undefined)?.retryAfterSeconds;if(typeof retry==='number')response.headers.set('retry-after',String(retry));return response;}if(error instanceof z.ZodError||error instanceof SyntaxError)return json({error:{code:'invalid_input',message:'Invalid authentication request',retryable:false}},422);throw error;}
  }
- return {auth,grants,security,proxySignInAllowed:()=>security.proxySignInAllowed(),ownerPrincipal,requireOwnerMutation,handler,protectMcp:next=>{
+ const passwords={hash:async(password:string)=>(await auth.$context).password.hash(password),verify:async(input:{hash:string;password:string})=>(await auth.$context).password.verify(input)};
+ return {auth,grants,security,passwords,proxySignInAllowed:()=>security.proxySignInAllowed(),ownerPrincipal,requireOwnerMutation,handler,protectMcp:next=>{
   const failure=(error:AppError)=>{const response=json({error:{code:error.code,message:error.message,retryable:error.retryable}},error.status);if(error.status===401)response.headers.set('www-authenticate','Bearer resource_metadata="'+config.origin+'/.well-known/oauth-protected-resource/mcp", error="invalid_token"');return response;};
   const protectedHandler=requireMcpAuth(auth,async(request,claims)=>{try{return await next(request,await grants.principal(claims),claims);}catch(error){if(error instanceof AppError)return failure(error);throw error;}},{resource:config.origin+'/mcp',requiredScopes:['knowledge:read'],challengeScopes:['knowledge:read']});
   return async request=>{try{boundary(request);return await protectedHandler(request);}catch(error){if(error instanceof AppError)return failure(error);throw error;}};

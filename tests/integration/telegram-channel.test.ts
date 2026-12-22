@@ -64,7 +64,7 @@ describe('Telegram channel for the native agent',()=>{
   await service.update({enabled:true,token:TELEGRAM_TOKEN,allowedUserIds:[String(OWNER),String(FRIEND)],managerUserIds:[String(OWNER)],allowedChats:[{chatId:String(GROUP),title:'릴리스 팀',requireMention:true}]});
   await until(()=>service.status().state==='ready','ready');
  });
- afterEach(async()=>{await service.close();await telegram.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service.close();await telegram.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
 
  it('connects with getUpdates, registers its commands and shows secrets only as set',async()=>{
   const status=service.status();

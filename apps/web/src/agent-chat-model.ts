@@ -1,14 +1,16 @@
 import {isSideCommand,NativeQuestion,NativeTodoList,parseNativeCommand,type NativeCommandName,type NativeOrigin,type NativeTodo,type NativeRole,type NativeRunState} from '@agent-os/contracts/native-agent';
-import type {CompactionStep,NoticeStep,OwnerStep,RunView,TextStep,ThinkingStep,TimelineStep,ToolStep} from './task-console-model.ts';
+import type {ArtifactStep,CompactionStep,NoticeStep,OwnerStep,RunView,TextStep,ThinkingStep,TimelineStep,ToolStep} from './task-console-model.ts';
 import {toolBrief,toolNames,type ToolBriefOptions} from '@agent-os/contracts/native-activity';
 
 import {fencedTable,tableAt,type Table,type TableAlign} from '@agent-os/contracts/markdown-table';
-const tableBlock=(table:Table):Block=>({type:'table',align:table.align,header:table.header.map(parseInline),rows:table.rows.map(row=>row.map(parseInline))});
+const tableBlock=(table:Table,inline:(text:string)=>Inline[]):Block=>({type:'table',align:table.align,header:table.header.map(inline),rows:table.rows.map(row=>row.map(inline))});
 
 export type Inline=
  |{type:'text';text:string}
  |{type:'code';text:string}
  |{type:'strong';children:Inline[]}
+ /** Only with `emphasis` (documents of the artifact windows); the chat leaves single stars as they are. */
+ |{type:'em';children:Inline[]}
  |{type:'link';href:string;text:string};
 export type Block=
  |{type:'paragraph';inline:Inline[]}
@@ -20,6 +22,24 @@ export type Block=
  |{type:'table';align:TableAlign[];header:Inline[][];rows:Inline[][][]};
 
 const inlinePattern=/`([^`\n]+)`|\*\*([^*\n]+?)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]]+)/g;
+const emphasisPattern=/`([^`\n]+)`|\*\*\*([^*\n]+?)\*\*\*(?!\*)|\*\*((?:[^*\n]|\*[^*\n]+\*(?!\*))+?)\*\*|(?<![*\p{L}\p{N}])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?!\*)|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]]+)/gu;
+/** As parseInline, with *italic* and ***both***. */
+function parseEmphasis(source:string):Inline[]{
+ const out:Inline[]=[];
+ let last=0;
+ for(const match of source.matchAll(emphasisPattern)){
+  if(match.index>last)out.push({type:'text',text:source.slice(last,match.index)});
+  const [whole,code,both,strong,em]=match;
+  if(both)out.push({type:'strong',children:[{type:'em',children:parseEmphasis(both)}]});
+  else if(strong)out.push({type:'strong',children:parseEmphasis(strong)});
+  else if(em)out.push({type:'em',children:parseEmphasis(em)});
+  else if(code)out.push({type:'code',text:code});
+  else out.push(...parseInline(whole));
+  last=match.index+whole.length;
+ }
+ if(last<source.length)out.push({type:'text',text:source.slice(last)});
+ return out;
+}
 /** Inline code, bold and http(s) links. Anything else stays text, so model output can never inject markup. */
 export function parseInline(source:string):Inline[]{
  const out:Inline[]=[];
@@ -47,10 +67,13 @@ const bullet=/^\s*[-*+]\s+(.*)$/;
 const numbered=/^\s*\d+[.)]\s+(.*)$/;
 const rule=/^\s*([-*_])(\s*\1){2,}\s*$/;
 /** The Markdown models usually write: headings, lists, quotes, fenced code, paragraphs. Pipe tables (also alone in a code block) become table blocks; a table still streaming stays aligned plain text. */
-export function parseMarkdown(source:string):Block[]{
+/** `emphasis` also reads *italic*. `ends` receives, for each block, the line (from 0, exclusive) where its source ends. */
+export function parseMarkdown(source:string,{emphasis=false,ends}:{emphasis?:boolean;ends?:number[]}={}):Block[]{
+ const inline=emphasis?parseEmphasis:parseInline;
  const lines=source.replace(/\r\n?/g,'\n').split('\n'),blocks:Block[]=[];
  let i=0;
  while(i<lines.length){
+  if(ends&&ends.length<blocks.length)ends.push(i);
   const line=lines[i]!;
   const fence=/^\s*```\s*([\w+-]*)\s*$/.exec(line);
   if(fence){
@@ -61,15 +84,15 @@ export function parseMarkdown(source:string):Block[]{
    const closed=i<lines.length;
    i++;
    const table=closed?fencedTable(body.join('\n'),fence[1]??''):null;
-   blocks.push(table?tableBlock(table):{type:'code',language:fence[1]??'',text:body.join('\n')});
+   blocks.push(table?tableBlock(table,inline):{type:'code',language:fence[1]??'',text:body.join('\n')});
    continue;
   }
   if(!line.trim()){i++;continue;}
   const head=heading.exec(line);
-  if(head){blocks.push({type:'heading',level:head[1]!.length as 1|2|3|4,inline:parseInline(head[2]!)});i++;continue;}
+  if(head){blocks.push({type:'heading',level:head[1]!.length as 1|2|3|4,inline:inline(head[2]!)});i++;continue;}
   if(rule.test(line)){blocks.push({type:'rule'});i++;continue;}
   const found=tableAt(lines,i);
-  if(found){blocks.push(tableBlock(found.table));i=found.end;continue;}
+  if(found){blocks.push(tableBlock(found.table,inline));i=found.end;continue;}
   if(/^\s*\|/.test(line)){
    const rows:string[]=[];
    while(i<lines.length&&/^\s*\|/.test(lines[i]!))rows.push(lines[i++]!);
@@ -84,7 +107,7 @@ export function parseMarkdown(source:string):Block[]{
     i++;
     // An indented continuation line belongs to the item above it.
     while(i<lines.length&&/^\s{2,}\S/.test(lines[i]!)&&!bullet.test(lines[i]!)&&!numbered.test(lines[i]!))item+=' '+lines[i++]!.trim();
-    items.push(parseInline(item));
+    items.push(inline(item));
    }
    blocks.push({type:'list',ordered:list===numbered,items});
    continue;
@@ -92,13 +115,14 @@ export function parseMarkdown(source:string):Block[]{
   if(/^\s*>/.test(line)){
    const quoted:string[]=[];
    while(i<lines.length&&/^\s*>/.test(lines[i]!))quoted.push(lines[i++]!.replace(/^\s*>\s?/,''));
-   blocks.push({type:'quote',inline:parseInline(quoted.join('\n'))});
+   blocks.push({type:'quote',inline:inline(quoted.join('\n'))});
    continue;
   }
   const paragraph:string[]=[];
   while(i<lines.length&&lines[i]!.trim()&&!heading.test(lines[i]!)&&!rule.test(lines[i]!)&&!/^\s*```/.test(lines[i]!)&&!bullet.test(lines[i]!)&&!numbered.test(lines[i]!)&&!/^\s*[>|]/.test(lines[i]!)&&!(paragraph.length&&tableAt(lines,i)))paragraph.push(lines[i++]!);
-  blocks.push({type:'paragraph',inline:parseInline(paragraph.join('\n'))});
+  blocks.push({type:'paragraph',inline:inline(paragraph.join('\n'))});
  }
+ if(ends&&ends.length<blocks.length)ends.push(Math.min(i,lines.length));
  return blocks;
 }
 
@@ -135,7 +159,7 @@ export function toolLabel(step:Pick<ToolStep,'name'|'input'>,options:Pick<ToolBr
 
 /** A work group's steps: tool calls, with the reasoning that led to them in between. */
 export type WorkStep=ToolStep|ThinkingStep;
-export type ChatItem={kind:'notice';step:NoticeStep}|{kind:'say';step:TextStep}|{kind:'steer';step:OwnerStep}|{kind:'compaction';step:CompactionStep}|{kind:'work';id:string;steps:WorkStep[]}|{kind:'ask';step:ToolStep;question:NativeQuestion};
+export type ChatItem={kind:'notice';step:NoticeStep}|{kind:'artifact';step:ArtifactStep}|{kind:'say';step:TextStep}|{kind:'steer';step:OwnerStep}|{kind:'compaction';step:CompactionStep}|{kind:'work';id:string;steps:WorkStep[]}|{kind:'ask';step:ToolStep;question:NativeQuestion};
 /** The question an `ask_user` step put to the owner, or null when its input is not a question the console can show. */
 export function stepQuestion(step:ToolStep):NativeQuestion|null{
  // Only a question that was put to the owner: a running call may still be refused, and a refused one stays an ordinary step.
@@ -146,7 +170,10 @@ export function stepQuestion(step:ToolStep):NativeQuestion|null{
 /** Consecutive tool calls form one collapsible work group; what the agent says stays a message of its own, and so does a question. */
 export function chatItems(timeline:readonly TimelineStep[]):ChatItem[]{
  const items:ChatItem[]=[];
+ // An artifact saved several times in one run is one card, where its newest version was saved.
+ const newest=new Map(timeline.flatMap(step=>step.kind==='artifact'?[[step.saved.artifactId,step.id] as const]:[]));
  for(const step of timeline){
+  if(step.kind==='artifact'){if(newest.get(step.saved.artifactId)===step.id)items.push({kind:'artifact',step});continue;}
   if(step.kind==='text'){items.push({kind:'say',step});continue;}
   if(step.kind==='owner'){items.push({kind:'steer',step});continue;}
   // A context compaction is a notice in the conversation at the point it happened, between the work before and after it.

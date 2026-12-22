@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {NativeAttachment,NativeEvent,NativeQuestion,NativeRunState,NativeSessionDetail,NativeToolSources,NativeWorktreeInfo,nativeTerminalStates,type NativeRun} from '@agent-os/contracts/native-agent';
 import {NativeCompactionFailure,NativeCompactionRecord} from '@agent-os/contracts/native-compaction';
+import {StudioSavedEvent} from '@agent-os/contracts/studio';
 import {handoffNotice} from '@agent-os/contracts/native-activity';
 
 const count=z.number().int().nonnegative();
@@ -42,6 +43,8 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  // A conversation's goal changed or was evaluated, and the advisor's note (native-goals.ts): read leniently, shown as notices.
  z.object({type:z.literal('run.goal'),payload:z.record(z.string(),z.unknown())}),
  z.object({type:z.literal('run.advice'),payload:z.record(z.string(),z.unknown())}),
+ // The run saved an artifact (studio-tools.ts): read on its own when the tree is built, a malformed one is left out.
+ z.object({type:z.literal('artifact.saved'),payload:z.record(z.string(),z.unknown())}),
  z.object({type:z.literal('run.queue_changed'),payload:z.object({action:z.string(),text:z.string().optional().catch(undefined)})}),
  z.object({type:z.literal('run.finished'),payload:z.object({
   state:NativeRunState.refine(state=>nativeTerminalStates.includes(state)),
@@ -180,7 +183,9 @@ export interface OwnerStep {kind:'owner';id:string;text:string;attachments?:Nati
 export interface CompactionStep {kind:'compaction';id:string;at:string;record?:NativeCompactionRecord;failure?:NativeCompactionFailure}
 /** A notice in the conversation where it happened: a switch to another model after errors ("⚠️ Opus 5.5 오류로 GPT-6.2 Sol로 전환"), with why. */
 export interface NoticeStep {kind:'notice';id:string;text:string;at:string;detail?:string;/** Shown as a folded line whose detail opens on a click (the advisor's note). */fold?:boolean}
-export type TimelineStep=TextStep|ToolStep|OwnerStep|CompactionStep|ThinkingStep|NoticeStep;
+/** An artifact the run created or saved a new version of (docs/artifacts.md): a card that opens it. */
+export interface ArtifactStep {kind:'artifact';id:string;at:string;saved:StudioSavedEvent}
+export type TimelineStep=TextStep|ToolStep|OwnerStep|CompactionStep|ThinkingStep|NoticeStep|ArtifactStep;
 /** A question asked with ask_user (waiting in its call or with wait:false): waiting while nobody answered, then where its answer went ("run": into the working run, "next": it started the next run). */
 export interface AsyncAskView {askId:string;state:'waiting'|'answered'|'closed';delivered?:'run'|'next';refused?:number;
  /** The question as asked (a confirmation card has no ask_user step of its own, so the conversation draws it from here). */question?:NativeQuestion;
@@ -257,6 +262,7 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     if(text)fold.timeline.push({kind:'notice',id:'advice-'+event.seq,text,at:event.at,fold:true,...advice?{detail:advice}:{}});
     break;
    }
+   case 'artifact.saved':{const saved=StudioSavedEvent.safeParse(event.payload);if(saved.success)fold.timeline.push({kind:'artifact',id:'artifact-'+event.seq,at:event.at,saved:saved.data});break;}
    case 'message.delta':fold.pending+=event.payload.text;break;
    case 'message.thinking':{
     const last=fold.timeline.at(-1),{text,final,redacted}=event.payload;

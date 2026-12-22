@@ -48,7 +48,7 @@ describe('progress is visible in Discord: typing, a live status at the bottom, a
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
   await until(()=>service.status().state==='ready','ready');
  });
- afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true});});
+ afterEach(async()=>{await service.close();await discord.close();await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:50});});
  const until=async(check:()=>boolean,what:string)=>{for(let attempt=0;attempt<250;attempt++){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
  const live=()=>[...discord.messages.entries()].filter(([,m])=>m.channel===CHANNEL&&m.content.includes('진행 중')).map(([id,m])=>({id,...m}));

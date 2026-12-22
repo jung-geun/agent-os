@@ -11,6 +11,7 @@ import {parseMarkdown} from './agent-chat-model.ts';
 import {WaitingLine} from './agent-chat-questions.tsx';
 import {waitingCount} from './agent-chat-questions-model.ts';
 import {formatTime} from './agent-ui.tsx';
+import {ArtifactCard} from './studio-card.tsx';
 import {CompactionNotice} from './agent-chat-compaction.tsx';
 import {ResumeControl} from './agent-chat-resume.tsx';
 import {WorktreeLine} from './agent-chat-worktree.tsx';
@@ -25,12 +26,13 @@ const avatarLetters:Record<'owner'|'main',string>={owner:'나',main:'A'};
 const subAgent=(who:NativeRole|'owner')=>who!=='owner'&&who!=='main';
 const pretty=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,null,2)??'';
 
-function Inlines({items}:{items:Inline[]}):ReactNode{
+export function Inlines({items}:{items:Inline[]}):ReactNode{
  return items.map((item,index)=>{
   switch(item.type){
    case 'text':return <Fragment key={index}>{item.text}</Fragment>;
    case 'code':return <code key={index}>{item.text}</code>;
    case 'strong':return <strong key={index}><Inlines items={item.children}/></strong>;
+   case 'em':return <em key={index}><Inlines items={item.children}/></em>;
    case 'link':return <a key={index} href={item.href} target="_blank" rel="noopener noreferrer">{item.text}</a>;
   }
  });
@@ -358,6 +360,8 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
       // The advisor's note (native-goals.ts): one folded line, the whole note on a click.
       ?<details key={item.step.id} className="chat-failover chat-notice-fold"><summary>{item.step.text}<time dateTime={item.step.at}>{formatTime(item.step.at)}</time></summary><p>{item.step.detail}</p></details>
       :<p key={item.step.id} className="chat-failover" role="status" title={item.step.detail}>{item.step.text}<time dateTime={item.step.at}>{formatTime(item.step.at)}</time></p>
+     :item.kind==='artifact'
+     ?<ArtifactCard key={item.step.id} saved={item.step.saved}/>
      :item.kind==='ask'
      ?view.asks?.[item.step.id]
       ?<QuestionCard key={item.step.id} question={item.question} status={liveAskStatus(view.asks[item.step.id]!,terminal,live?.answered.has(item.step.id)??false)} {...view.asks[item.step.id]!.state==='waiting'&&live&&!live.answered.has(item.step.id)?{onAnswer:(text:string)=>live.send(item.step.id,text),sending:live.sending,error:live.error,uncertain:live.uncertain,...live.close?closeProps(live,view.asks[item.step.id]!.askId):{}}:{sending:false,error:''}}/>
@@ -373,8 +377,10 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
    </header>
    {fold?<>
     <details className="chat-run-history"><summary>작업 내역{run.finishedAt&&Number.isFinite(startedAt)&&Number.isFinite(endedAt)&&endedAt>=startedAt?' · '+formatElapsed(startedAt,endedAt):''}{work&&' · 백그라운드 작업 중'}</summary>
-     {items.slice(0,finalIndex).map(renderItem)}
+     {items.slice(0,finalIndex).map((item,index)=>item.kind==='artifact'?null:renderItem(item,index))}
     </details>
+    {/* What the run made stays in sight when its steps are folded. */}
+    {items.slice(0,finalIndex).map((item,index)=>item.kind==='artifact'?renderItem(item,index):null)}
     {items.slice(finalIndex).map((item,index)=>renderItem(item,index+finalIndex))}
    </>:items.map(renderItem)}
    {/* Confirmation cards (native-safety.ts confirmQuestion) have no ask_user step: drawn from the run's questions, with the call they ask about.

@@ -373,6 +373,8 @@ export class RemoteAccessService implements PublicOriginStore{
   if(!config.tailscale.trustIdentity&&!config.cloudflare.trustIdentity)return;
   const path=request.url.split('?')[0]??'';
   if(path.startsWith('/api/cli/')||path.startsWith('/api/hooks/in/')||path==='/mcp'||path.startsWith('/mcp/'))return;
+  // Viewers of shared artifacts have accounts of their own: a proxy identity signs nobody in there, and refuses nobody.
+  if(path==='/shared'||path.startsWith('/shared/'))return;
   if(!isLoopback(request.raw.socket.remoteAddress))return;
   if(request.headers.authorization!==undefined)return;
   const trusted=await this.identity(request,taken,config);

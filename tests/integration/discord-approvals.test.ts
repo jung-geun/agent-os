@@ -36,7 +36,7 @@ describe('Discord approval requests for AgentOS upgrades',()=>{
   store=new PrivateStore(join(base,'control-private'));await store.initialize();
   service=new DiscordChannelService(store,gateway,{apiBase:discord.apiBase,editGapMs:5});
  },30000);
- afterEach(async()=>{await approvals?.close();await service?.close();await discord.close();await rm(base,{recursive:true,force:true});},30000);
+ afterEach(async()=>{await approvals?.close();await service?.close();await discord.close();await rm(base,{recursive:true,force:true,maxRetries:3,retryDelay:50});},30000);
 
  const until=async(check:()=>boolean|Promise<boolean>,what:string,limit=300)=>{for(let attempt=0;attempt<limit;attempt++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
  const connect=async(options:DiscordApprovalOptions={})=>{

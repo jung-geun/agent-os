@@ -69,6 +69,7 @@ import {AgentDefinitions,agentLimitAllows,agentLimitHidden,agentLimitNames,defin
 import {collectDiff,parseReviewArgs,repoTop,reviewPrompt,writeReviewInput} from './review-diff.ts';
 import {changesText,sessionChanges} from './session-changes.ts';
 import {trustOf,wrapToolResult,type TaintTracker} from './run-taint.ts';
+import {quotesStudioContent} from '@agent-os/contracts/studio';
 import {guestSessionKey,routeIncoming} from './channel-guest.ts';
 import {normalizeInput,suspectInjection} from './output-guard.ts';
 import {LlmRedaction,redactedStream,redactionPromptLine,secretSendRefused,secretSendText,sendsSecrets,type Redactor} from './llm-redaction.ts';
@@ -105,7 +106,7 @@ import {availability,billingKind,billingNote,effortNote,pickChildModel,readSubag
 import {readPresets,readModelRoles} from './native-model-roles.ts';
 import {NativeGoals,type AuxCandidate,type AuxReply} from './native-goals.ts';
 import {lightCandidates} from './light-model.ts';
-import {AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,confirmCardLine,heldBeforeCardNote,heldCallNote,interruptedNote,isConfirmCard,mayAnswer,namesQuestion,ownerClosedNote,ownerClosedResult,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
+import {retractSteered,AskWaitInput,askWaitDescription,answeredQuestion,answerNote,AsyncQuestions,asyncLimits,Attention,BackgroundJobs,backgroundTools,confirmCardLine,heldBeforeCardNote,heldCallNote,interruptedNote,isConfirmCard,mayAnswer,namesQuestion,ownerClosedNote,ownerClosedResult,refusedNote,waitingLine,type AsyncAsk,type BackgroundJob} from './native-async.ts';
 import {answeredResult,chatAnswerable,chatAnswerNote,chatBatchNote,chatCandidates,chatJudgeLimits,chatJudgePrompt,chatJudgeSystem,chatNextNote,chatRefusedNote,chatSender,needsJudgement,parseChatVerdicts,partialShown,readChatAnswersMode,type AnswerTarget,type ChatVerdict} from './native-chat-answer.ts';
 import {checkpointAnswers,checkpointChoice,checkpointNote,raiseAnswer} from './native-checkpoint.ts';
 import {defaultConfig,effortFile,effortLine,effortView,readStoredConfig,storedConfig} from './native-agent-config.ts';
@@ -1385,6 +1386,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(!prior){
     await this.emit(live,'run.steered',{text,key:input.idempotencyKey,hash,...sender?{sender}:{},...origin?.success?{origin:origin.data}:{},requester});
     live.steers.push(text);
+    if(quotesStudioContent(text))(live.taint??=newTaintTracker()).record('artifact_quote',input.idempotencyKey);
     // A sub-agent's own post has no queue of its own: the message goes in, and the child's role drops to the lowest of its requesters.
     (live.steered??=[]).push(requester);
     if(!wasManager(requester))live.tainted??={by:requester};
@@ -1609,6 +1611,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // Recorded before it is handed over, so a message the journal could not keep never reaches the agent.
   await this.emit(live,'run.steered',{text:message,key,hash,...pictures.length?{attachments:pictures}:{},...sender?{sender}:{},...origin?{origin}:{},...requester?{requester}:{},...answering?{answer:true}:{}});
   if(message.includes('source=worker_result trust=untrusted'))(live.taint??=newTaintTracker()).record('worker_result',key);
+  if(quotesStudioContent(message))(live.taint??=newTaintTracker()).record('artifact_quote',key);
   live.steers.push(message);
   (live.steered??=[]).push(requester);
   // A non-manager's words are now part of this run: from here on it may no longer change AgentOS settings (native-requester.ts).
@@ -3820,6 +3823,7 @@ export class NativeAgentService implements NativeChannelGateway {
    authority:()=>({requester:run.requester??null,taintedBy:run.tainted?run.tainted.by:undefined}),
    afterRun:job=>{(run.after??=[]).push(job);},
    runRole:()=>this.runRole(run),
+   artifactSaved:event=>this.emit(run,'artifact.saved',event),
    // An MCP server's question during a call (elicitation) goes to the main run's question card.
    ...run.role==='main'?{ask:(question:unknown,options:{toolCallId:string;signal?:AbortSignal|undefined})=>this.askForMcp(run,NativeAskUserInput.parse(question),options.toolCallId,options.signal)}:{},
   };
@@ -4452,12 +4456,14 @@ export class NativeAgentService implements NativeChannelGateway {
   const memory=this.memoryNow();
   // Tool calls made with background:true (native-async.ts): their results are put into the run between its steps when they finish.
   // The background wrapper goes around the execution modes, so a background browser call still takes the browser's own lock.
+  const notices=new Map<string,Parameters<Agent['steer']>[0]>();
   const jobs=new BackgroundJobs({
    ...interactiveRun(run.role,run.requester)?{foreground:await foregroundPolicy(this.options.store)}:{},
    signal:run.controller.signal,
    readPeer:job=>(run.taint??=newTaintTracker()).record('worker_result',job.id),
    peers:()=>this.detachedJobs.visible(run.sessionId,this.detachRequester(run)),cancelPeer:job=>this.detachedJobs.cancel(job),
-   deliver:(job,text)=>{if(run.closing||!run.agent)return false;run.taint?.record(job.tool,job.toolCallId);run.agent.steer({role:'user',content:[{type:'text',text:run.nonce?wrapToolResult(text,{source:job.tool,trust:trustOf(job.tool),id:job.toolCallId,nonce:run.nonce}):text}],timestamp:Date.now()});return true;},
+   deliver:(job,text)=>{if(run.closing||!run.agent)return false;run.taint?.record(job.tool,job.toolCallId);const notice={role:'user' as const,content:[{type:'text' as const,text:run.nonce?wrapToolResult(text,{source:job.tool,trust:trustOf(job.tool),id:job.toolCallId,nonce:run.nonce}):text}],timestamp:Date.now()};notices.set(job.id,notice);run.agent.steer(notice);return true;},
+   retract:job=>{const notice=notices.get(job.id);notices.delete(job.id);if(notice&&run.agent)retractSteered(run.agent,notice);},
    changed:job=>{const mask=(s:string)=>redactSecretPatterns(redaction?redaction.vault.remask(s):s).text;
     if(job.detached)job.label=mask(job.label);
     if(job.state!=='running')this.detachedJobs.finish(job,mask);
@@ -4537,6 +4543,8 @@ export class NativeAgentService implements NativeChannelGateway {
   run.taint??=newTaintTracker();run.nonce??=sessionNonce(run.sessionId);
   const taint=run.taint,nonce=run.nonce;
   if(prompt.includes('source=worker_result trust=untrusted'))taint.record('worker_result','worker-result');
+  // A question about an artifact quotes it (docs/artifacts.md): judged from the text the model reads, never from a field of the request.
+  if(quotesStudioContent(prompt))taint.record('artifact_quote','artifact-quote');
   const parentRun=run.parentId?this.active.get(run.parentId):undefined;
   // A child of a tainted run starts tainted (writes, commands and sending still ask), but its read-only commands and the owner's
   // rules apply to it as to any run: the task text is the parent's own words, so reading outside content alone blocks nothing more.

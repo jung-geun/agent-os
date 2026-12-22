@@ -22,10 +22,11 @@ import {pathInside as inside} from './path-inside.ts';
 
 /**
  * Tool results that taint a run: content from outside this machine and its owner (web, chat history, remote agents, MCP and plugin
- * tools, unknown tools). Files and command output of the owner's own machine do not, or every coding run would ask before each command;
+ * tools, unknown tools) and the content of artifacts, which may hold any of it whoever saved it. Files and command output of the owner's own machine do not, or every coding run would ask before each command;
  * a secret path read still counts for the exfiltration rule (TaintTracker.readSecret).
  */
-const externalSources=new Set(['web_fetch','web_search','browser','chat_history','remote_agent']);
+/** `artifact_quote`: a message that carries an artifact's text (contracts/studio.ts quotesStudioContent). */
+const externalSources=new Set(['web_fetch','web_search','browser','chat_history','remote_agent','artifact_read','artifact_quote']);
 export function taintsRun(tool:string):boolean{
  if(externalSources.has(tool))return true;
  if(tool==='parent_run')return true;
