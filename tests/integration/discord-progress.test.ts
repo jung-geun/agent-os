@@ -2,11 +2,11 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {NativeEvent,NativeRole,NativeRunState} from '@agent-os/contracts/native-agent';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
-import {liveState,RunFold} from '../../apps/control/src/discord-live.ts';
+import {LiveMessage,liveState,RunFold} from '../../apps/control/src/discord-live.ts';
 import type {NativeChannelGateway,NativeCompletion} from '../../apps/control/src/native-channel.ts';
 import {BOT,CHANNEL,FakeDiscord,GUILD,OWNER,TOKEN} from './fake-discord.ts';
 
@@ -32,12 +32,18 @@ class ProgressAgent implements NativeChannelGateway {
 }
 
 describe('progress is visible in Discord: typing, a live status at the bottom, a status line',()=>{
- let discord:FakeDiscord,directory:string,store:PrivateStore,agent:ProgressAgent,service:DiscordChannelService;
+ let discord:FakeDiscord,directory:string,store:PrivateStore,agent:ProgressAgent,service:DiscordChannelService,problems:string[],rejectContent:string|null;
  beforeEach(async()=>{
   discord=new FakeDiscord();await discord.listen();
   directory=await mkdtemp(join(tmpdir(),'discord-progress-'));store=new PrivateStore(directory);await store.initialize();
-  agent=new ProgressAgent();
-  service=new DiscordChannelService(store,agent,{apiBase:discord.apiBase,editGapMs:10,threadTitleWaitMs:0,typingEveryMs:40,moveGapMs:300,liveTickMs:150});
+  agent=new ProgressAgent();problems=[];rejectContent=null;
+  service=new DiscordChannelService(store,agent,{apiBase:discord.apiBase,editGapMs:10,threadTitleWaitMs:0,typingEveryMs:40,moveGapMs:300,liveTickMs:150,fetch:async(input,init)=>{
+   if(rejectContent!==null&&init?.method==='POST'&&typeof init.body==='string'&&JSON.parse(init.body).content===rejectContent){
+    rejectContent=null;
+    return new Response('{}',{status:403});
+   }
+   return fetch(input,init);
+  },onError:error=>problems.push(String(error))});
   await service.start();
   await service.update({enabled:true,token:TOKEN,allowedUserIds:[OWNER]});
   await until(()=>service.status().state==='ready','ready');
@@ -48,6 +54,56 @@ describe('progress is visible in Discord: typing, a live status at the bottom, a
  const live=()=>[...discord.messages.entries()].filter(([,m])=>m.channel===CHANNEL&&m.content.includes('진행 중')).map(([id,m])=>({id,...m}));
  const typingIn=(channel:string)=>discord.typings.filter(item=>item.channel===channel).length;
  const systemMessage=()=>discord.send(0,'MESSAGE_CREATE',{id:String(Math.floor(Math.random()*1e15)+2e15),channel_id:CHANNEL,content:'',type:18,author:{id:BOT}});
+
+ it('delivers the parent final after child Discord setup rejects',async()=>{
+  const set=LiveMessage.prototype.set;
+  const childSetup=vi.spyOn(LiveMessage.prototype,'set').mockImplementation(function(this:LiveMessage,content:string){
+   if(this.channelId!==CHANNEL){childSetup.mockRestore();throw new Error('injected child live setup failure');}
+   set.call(this,content);
+  });
+  try{
+   const parent=discord.message('<@'+BOT+'> 시작',{guild_id:GUILD,mentions:[{id:BOT}]});
+   await until(()=>!!agent.listener,'watch');
+   agent.emit('run.started',{model:'m'});
+   agent.emit('tool.start',{toolCallId:'s1',name:'spawn_agent',input:{role:'coding',task:'조사'}});
+   const child={runId:randomUUID(),parentRunId:agent.runId,role:'coding' as const};
+   agent.emit('run.started',{model:'m'},child);
+   await until(()=>problems.some(problem=>problem.includes('하위 에이전트 진행을 준비하지 못했습니다')),'child setup failure');
+   agent.emit('run.finished',{state:'failed'},child);
+   agent.end('succeeded','parent result after child failure');
+   await until(()=>discord.in(CHANNEL).some(m=>m.content.includes('답변 보기')),'terminal status points to answer');
+   const answers=[...discord.messages.values()].filter(m=>m.content==='parent result after child failure');
+   expect(answers).toHaveLength(1);
+   expect(answers[0]).toMatchObject({channel:CHANNEL,body:{message_reference:{message_id:parent,fail_if_not_exists:false}}});
+  }finally{childSetup.mockRestore();}
+ });
+
+ it('posts the final even when identical interim text failed to send',async()=>{
+  const parent=discord.message('start with an interim');
+  await until(()=>!!agent.listener,'watch');
+  const text='Interim and final answer. '.repeat(12).trim();
+  rejectContent=text;
+  agent.emit('run.started',{model:'m'});
+  agent.emit('message.final',{text});
+  agent.emit('tool.start',{toolCallId:'t1',name:'exec',input:{command:'echo still working'}});
+  agent.end('succeeded',text);
+  await until(()=>discord.in(CHANNEL).some(m=>m.content.includes('답변 보기')),'terminal status points to answer');
+  expect(problems.some(problem=>problem.includes('중간 답변을 올리지 못했습니다'))).toBe(true);
+  const answers=[...discord.messages.values()].filter(m=>m.content===text);
+  expect(answers).toHaveLength(1);
+  expect(answers[0]).toMatchObject({channel:CHANNEL,body:{message_reference:{message_id:parent,fail_if_not_exists:false}}});
+ });
+
+ it('still delivers the final when the progress watcher rejects',async()=>{
+  vi.spyOn(agent,'watch').mockRejectedValueOnce(new Error('injected watch failure'));
+  const parent=discord.message('start without watcher');
+  await until(()=>problems.some(problem=>problem.includes('에이전트 진행을 구독하지 못했습니다')),'watch failure');
+  agent.end('succeeded','result without watcher');
+  await until(()=>discord.in(CHANNEL).some(m=>m.content.includes('답변 보기')),'terminal status points to answer');
+  const answers=[...discord.messages.values()].filter(m=>m.content==='result without watcher');
+  expect(answers).toHaveLength(1);
+  expect(answers[0]).toMatchObject({channel:CHANNEL,body:{message_reference:{message_id:parent,fail_if_not_exists:false}}});
+ });
 
  it('a run resumed after an upgrade/429 shows typing repeatedly, and stops when it ends',async()=>{
   await until(()=>agent.resume!==undefined,'resume hook');

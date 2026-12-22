@@ -1,0 +1,59 @@
+/* 설정 › AI 프로바이더 › Ollama (ollama-connect.tsx). Colours come from the page's variables, so the light and dark themes both apply. */
+.ollama-panel{display:grid;gap:12px;margin-top:28px;min-width:0}
+.providers .ollama-panel>h3{margin:0;font-size:15px}
+.ollama-panel>p{margin:0;font-size:14px;line-height:1.6}
+.ollama-panel code{overflow-wrap:anywhere}
+.ollama-list{display:grid;gap:12px;margin:0;padding:0;list-style:none;min-width:0}
+.ollama-card{display:grid;gap:10px;min-width:0;padding:14px;border:1px solid var(--border);border-radius:8px}
+.ollama-card p{margin:0;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.ollama-card-head{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;min-width:0}
+.ollama-card-head>div{display:grid;gap:2px;min-width:0;flex:1 1 200px}
+.ollama-card-head small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.ollama-card-head button{flex:none}
+.ollama-state.ok strong,.ollama-probe.ok>p:first-child strong,.ollama-test.ok{color:var(--success)}
+.ollama-state.failed strong,.ollama-probe.failed>p:first-child strong,.ollama-test.failed{color:var(--error)}
+.ollama-failure{padding:8px 10px;border-left:3px solid var(--error);font-size:13px}
+.ollama-hint{color:var(--muted)}
+.ollama-missing,.ollama-unlisted{padding:8px 10px;border-left:3px solid var(--border);font-size:13px}
+.ollama-missing{border-left-color:var(--error)}
+.ollama-models{display:grid;gap:8px;margin:0;padding:0;list-style:none;min-width:0}
+.ollama-models>li{display:grid;gap:4px;min-width:0;padding:10px;border:1px solid var(--border);border-radius:6px;font-size:13px}
+.ollama-models.compact>li{padding:6px 10px}
+.ollama-model-name{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere}
+.ollama-model-name strong{overflow-wrap:anywhere;min-width:0}
+.ollama-tag{font-style:normal;font-size:11px;padding:1px 6px;border:1px solid var(--border);border-radius:999px;color:var(--muted);white-space:nowrap}
+.ollama-tag.on{border-color:var(--success);color:var(--success)}
+.ollama-model-facts,.ollama-model-cost{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.ollama-caps{display:flex;gap:6px;flex-wrap:wrap}
+.ollama-cap{font-size:11px;padding:1px 6px;border:1px solid var(--border);border-radius:4px;white-space:nowrap}
+.ollama-cap.yes{border-color:var(--success);color:var(--success)}
+.ollama-cap.no{color:var(--error);border-color:var(--error)}
+.ollama-cap.unknown{color:var(--muted)}
+.ollama-warning{color:var(--error);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.ollama-loading,.ollama-test{font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.ollama-loading{color:var(--muted)}
+.ollama-model-actions{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;min-width:0;margin-top:4px}
+.ollama-tiers{display:flex;gap:4px 12px;align-items:center;flex-wrap:wrap;min-width:0;margin:0;padding:0;border:0;font-size:12px}
+.ollama-tiers legend{float:left;padding:0;margin-right:12px;color:var(--muted)}
+.ollama-tiers label{display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
+.ollama-tiers input{margin:0}
+.ollama-background{display:grid;gap:6px;font-size:13px;min-width:0}
+.ollama-background>span{color:var(--muted)}
+.ollama-background select{width:100%;max-width:340px;min-width:0;box-sizing:border-box}
+.ollama-background small{font-size:12px;line-height:1.5}
+.ollama-add-box{border:1px solid var(--border);border-radius:8px;padding:10px 14px;min-width:0}
+.ollama-add-box>summary{cursor:pointer;font-size:13px;font-weight:600}
+.ollama-add{display:grid;gap:12px;margin-top:12px;min-width:0}
+.ollama-kinds{display:flex;gap:10px;flex-wrap:wrap;min-width:0}
+.ollama-kinds label{display:flex;gap:8px;align-items:flex-start;flex:1 1 200px;min-width:0;padding:10px;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:13px}
+.ollama-kinds label:has(input:checked){border-color:var(--accent)}
+.ollama-kinds input{margin:3px 0 0;flex:none}
+.ollama-kinds span{display:grid;gap:2px;min-width:0}
+.ollama-kinds small{color:var(--muted);font-size:12px}
+.ollama-field{display:grid;gap:6px;font-size:13px;min-width:0}
+.ollama-field>span{color:var(--muted)}
+.ollama-field input[type=text],.ollama-field input[type=password]{width:100%;min-width:0;box-sizing:border-box}
+.ollama-field small{font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.ollama-actions{display:flex;gap:8px;flex-wrap:wrap}
+.ollama-probe{display:grid;gap:8px;min-width:0;padding:10px;border:1px solid var(--border);border-radius:6px;font-size:13px}
+.ollama-probe p{margin:0;line-height:1.5;overflow-wrap:anywhere}

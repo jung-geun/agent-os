@@ -42,12 +42,17 @@ describe('native agent background jobs',()=>{
  const jobEvents=(events:NativeEvent[])=>events.filter(event=>event.type==='run.job').map(event=>event.payload);
  const toolSchema=(request:ModelStreamRequest,name:string)=>((request.context as {tools?:{name:string;parameters?:{properties?:Record<string,unknown>}}[]}).tools??[]).find(tool=>tool.name===name)?.parameters;
 
- it('returns a job id at once and puts the result into the run between later steps while the agent works on',async()=>{
+ it('announces completion without injecting the result, and returns the output by ID',async()=>{
   const search=gate(),step=gate();
   const model=scriptedModel((request,call):Turn=>{
    if(call===0)return {tools:[{name:'memory_search',args:{query:'slow 배포 기록',background:true}},{name:'list_dir',args:{path:'.'}}]};
    if(call===1)return {hold:step.hold,tools:[{name:'list_dir',args:{path:'.'}}]};
-   return {text:'마지막 입력: '+userTexts(request).at(-1)};
+   if(call===2){
+    const notice=userTexts(request).at(-1)??'';
+    expect(notice).toMatch(/백그라운드 작업 j-[^ ]+ 완료/);expect(notice).not.toContain('결과 본문');
+    return {tools:[{name:'jobs',args:{action:'wait',id:jobId(toolResults(request).find(item=>item.name==='memory_search')!.text)!}}]};
+   }
+   return {text:toolResults(request).at(-1)!.text};
   });
   const memory=vault(search.hold),service=await make(model,memory),session=await service.createSession({});
   const live:NativeEvent[]=[];service.subscribe(session.id,event=>live.push(event));
@@ -62,7 +67,6 @@ describe('native agent background jobs',()=>{
   await until(()=>live.some(event=>event.type==='run.job'&&event.payload.state==='succeeded'),'the job to finish');
   step.release();
   const result=await finish(service,accepted.runId);
-  expect(result.finalText).toContain('[AgentOS] 백그라운드 작업 '+id+'(memory_search "slow 배포 기록") 완료');
   expect(result.finalText).toContain('결과 본문 slow 배포 기록');
   expect(jobEvents((await service.detail(session.id)).events)).toEqual([
    expect.objectContaining({jobId:id,tool:'memory_search',state:'running'}),
@@ -147,7 +151,8 @@ describe('native agent background jobs',()=>{
   first.release();
   await Promise.all(jobs.list().map(job=>job.done));
   expect(log).toEqual(['1 start','1 end','2 start','2 end']);
-  expect(delivered.map(text=>text.split('\n')[1])).toEqual(['page 1','page 2']);
+  expect(delivered).toHaveLength(2);expect(delivered.every(text=>text.includes('완료')&&!text.includes('page '))).toBe(true);
+  expect(await jobs.wait({ids:jobs.list().map(job=>job.id)})).toMatch(/page 1[\s\S]+page 2/);
   // Without background:true the call runs as before (the flag never reaches the tool).
   expect((await tool!.execute('c',{action:'read',background:false} as never)).content).toEqual([{type:'text',text:'page 3'}]);
   expect(jobs.close()).toEqual([]);

@@ -19,7 +19,7 @@ import type {NativeRunContext} from '../../apps/control/src/native-requester.ts'
 import {updateGuidance,updateTool} from '../../apps/control/src/plugins/agent-update/tool.ts';
 import {updateSummary,type UpdateStatus} from '../../apps/web/src/plugins/agent-update/panel.tsx';
 
-/* agent-update plugin (docs/plugins.md §7.2, §8.2) on the real plugin host with a fake registry. Applying is never offered. */
+/* agent-update plugin (docs/plugins.md §7.2, §8.2) on the real plugin host with a fake registry. The agent is never offered applying (the owner's routes: unified-update.test.ts). */
 const root=fileURLToPath(new URL('../../apps/control/src/plugins/',import.meta.url));
 const who=(headers:Headers)=>{
  const kind=headers.get('x-who')??'';
@@ -61,16 +61,18 @@ beforeEach(async()=>{dir=await mkdtemp(join(tmpdir(),'plugin-update-'));});
 afterEach(async()=>{await app?.close();await rm(dir,{recursive:true,force:true});});
 
 describe('agent-update plugin manifest',()=>{
- it('is default-on first-party for every install method, with one read/download tool, no apply route and the release routes of a source install',()=>{
+ it('is default-on first-party for every install method, with one read/download tool (no apply for the agent), owner-only apply and rollback routes and the release routes of a source install',()=>{
   const parsed=parsePluginManifest(readFileSync(join(root,'agent-update','plugin.json'),'utf8'));
   if(!parsed.ok)throw new Error(parsed.errors.join('; '));
   const m=parsed.manifest;
   expect(m).toMatchObject({id:'agent-update',dev:false,defaultEnabled:true,installMethods:['source','npm','container','os'],tools:[{name:'agentos_update',roles:['main'],risk:'network'}]});
   expect(m.capabilities).toContain('host-bridge:release-update');
-  expect(m.routes.map(r=>r.method+' '+r.path)).toEqual(['GET /status','POST /check']);
+  expect(m.routes.map(r=>r.method+' '+r.path)).toEqual(['GET /status','POST /check','GET /releases','POST /apply','POST /rollback','PUT /settings','GET /notice','POST /notice/dismiss']);
   expect(m.legacyRoutes.map(r=>r.method+' '+r.path)).toEqual(['GET /api/upgrade','GET /api/upgrade/:id','POST /api/upgrade/:id/revert','PUT /api/upgrade/releases','POST /api/upgrade/releases/check']);
   expect([...m.routes,...m.legacyRoutes].every(r=>r.agent==='deny')).toBe(true);
   for(const r of m.legacyRoutes)expect(agentRoutePolicy(r.method,r.path),r.path).toBe('deny');
+  // What replaces the running AgentOS (and what belongs to it) has explicit rows, beside the manifest's.
+  for(const r of m.routes.slice(2))expect(agentRoutePolicy(r.method,'/api/plugins/agent-update'+r.path),r.path).toBe('deny');
   expect(agentRoutePolicy('GET','/api/plugins/agent-update/status')).toBeUndefined();// served by plugin-policy.ts once the host loaded it
  });
 });
@@ -95,7 +97,7 @@ describe('agent-update plugin on the host (npm install)',()=>{
   const checked=await toolText(run(),'check');
   expect(checked).toMatch(/레지스트리 최신: 1\.1\.0 — 새 버전이 있습니다/);expect(checked).toMatch(/agentos update/);expect(checked).not.toMatch(/내려받아 검증해 둔/);
   const downloaded=await toolText(run(),'download');
-  expect(downloaded).toMatch(/내려받아 검증해 둔 버전: 1\.1\.0/);expect(downloaded).toMatch(/소유자가 터미널에서 `agentos update`/);
+  expect(downloaded).toMatch(/내려받아 검증해 둔 버전: 1\.1\.0/);expect(downloaded).toMatch(/소유자가 설정 › 업데이트에서 버전을 골라 적용하거나 터미널에서 `agentos update`/);expect(downloaded).toMatch(/채팅에서는 적용·되돌리기를 하지 않습니다/);
   const state=JSON.parse(await readFile(join(dir,'home','update','state.json'),'utf8'));
   expect(state.downloaded).toMatchObject({version:'1.1.0'});
   expect(await store.get('package-update-settings.json')).toBeUndefined();// the stored setting was not changed
@@ -217,7 +219,7 @@ describe('agent-update panel and tool helpers',()=>{
   expect(updateSummary({...base,applies:false,guidance:'이미지로 교체'})).toBe('이미지로 교체');
  });
  it('updateTool is a plain function of its deps (no host needed)',async()=>{
-  const tool=updateTool({method:'npm',watcher:{status:async()=>({applies:true,settings:{channel:'beta',auto:'off'},last:null,checking:true}),checkNow:async()=>{throw new Error('no');}},downloader:()=>({checkNow:async()=>{throw new Error('no');}})},run());
+  const tool=updateTool({method:'npm',watcher:{status:async()=>({applies:true,settings:{channel:'beta',auto:'off'},last:null,checking:true,intervalHours:24}),checkNow:async()=>{throw new Error('no');}},downloader:()=>({checkNow:async()=>{throw new Error('no');}})},run());
   const result=await tool.execute('1',{action:'status'},undefined as never);
   expect((result.content[0] as {text:string}).text).toMatch(/채널: beta, 자동\(update\.auto\): off[\s\S]*지금 확인 중/);
  });

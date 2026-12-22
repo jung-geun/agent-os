@@ -87,7 +87,7 @@ export function sortModels<M extends CatalogModel>(models:readonly M[]):M[]{retu
 
 const providerNames:Record<string,string>={
  anthropic:'Claude','openai-codex':'Codex',openai:'OpenAI',google:'Gemini','google-gemini-cli':'Gemini',meta:'Meta Muse',xai:'Grok',mistral:'Mistral',
- deepseek:'DeepSeek',openrouter:'OpenRouter',ollama:'Ollama',groq:'Groq','github-copilot':'GitHub Copilot',
+ deepseek:'DeepSeek',openrouter:'OpenRouter',ollama:'Ollama','ollama-cloud':'Ollama Cloud',groq:'Groq','github-copilot':'GitHub Copilot',
 };
 /** What groups connections: their provider, or the connection itself when it names none. */
 export const providerKey=(connection:Pick<CatalogConnection,'id'|'providerId'>)=>connection.providerId||'connection:'+connection.id;

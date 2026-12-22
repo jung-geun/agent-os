@@ -12,7 +12,7 @@ import {DiscordUserPicker} from './discord-user-picker.tsx';
 import {FallbacksField} from './agent-chat-fallbacks.tsx';
 
 export const messageOf=(reason:unknown)=>reason instanceof Error?reason.message:'요청을 처리하지 못했습니다.';
-const Connections=z.object({items:z.array(z.looseObject({id:z.uuid(),label:z.string(),providerId:z.string().optional(),status:z.string(),models:z.array(z.looseObject({id:z.string(),name:z.string().optional(),reasoning:z.boolean().optional(),efforts:z.array(z.string()).optional().catch(undefined),defaultEffort:z.string().optional().catch(undefined),antigravityEffortAliases:AntigravityEffortAliases.optional()}))}))});
+export const Connections=z.object({items:z.array(z.looseObject({id:z.uuid(),label:z.string(),providerId:z.string().optional(),status:z.string(),models:z.array(z.looseObject({id:z.string(),name:z.string().optional(),reasoning:z.boolean().optional(),efforts:z.array(z.string()).optional().catch(undefined),defaultEffort:z.string().optional().catch(undefined),antigravityEffortAliases:AntigravityEffortAliases.optional()}))}))});
 export const kindLabels:Record<NativeEnvironment['kind'],string>={container:'컨테이너',vm:'가상 머신',bare_metal:'베어메탈'};
 const discordStates={off:'꺼짐',connecting:'연결 중',ready:'연결됨',error:'오류'} as const;
 const greetingStates={pending:'대기 중',sent:'보냄',already:'이전에 보냄',failed:'실패'} as const;

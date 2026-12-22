@@ -52,7 +52,7 @@ describe('question queue model',()=>{
 
 const root=fileURLToPath(new URL('../..',import.meta.url));
 let server:ViteDevServer|undefined;
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
  let browser:Browser,base:string;
  beforeAll(async()=>{

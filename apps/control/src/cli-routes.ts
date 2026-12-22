@@ -1,4 +1,8 @@
+import type {GitSourceService} from './git-sources.ts';
+import {registerGitSourceCliRoutes} from './git-sources-routes.ts';
+import {registerCliComposerRoutes} from './cli-composer-routes.ts';
 import {registerCliFastRoutes,type FastViews} from './cli-fast-routes.ts';
+import {registerOllamaCliRoutes,type OllamaConnectionService} from './ollama-connections.ts';
 import {randomBytes} from 'node:crypto';
 import {registerCliQuestionRoutes,type CliQuestionDeps} from './cli-question-routes.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
@@ -63,6 +67,7 @@ export interface CliRouteDeps {
  /** Release-bundle installs: <home>/update/state.json (the version installed and the last `agentos update` result). */
  packageUpdate?:()=>Promise<{current:string|null;last:{at:string;from:string|null;to:string|null;outcome:string;error:string|null}|null}|null>;
  models?:Pick<ModelConnectionService,'connections'|'catalog'|'check'>|undefined;
+ ollama?:OllamaConnectionService|undefined;
  store:{set(name:string,value:string):Promise<void>;get?(name:string):Promise<string|undefined>};
  controlPort:number;
  /** `agentos project` (scripts/agentos-cli/project.ts): the projects and their TODO boards, as the owner. */
@@ -73,6 +78,8 @@ export interface CliRouteDeps {
  mcp?:Pick<McpClientService,'status'|'setEnabled'|'create'|'revoke'>|undefined;
  /** The agent TUI's question and confirmation cards (cli-question-routes.ts): the question queue of the native agent. */
  questions?:CliQuestionDeps['questions']|undefined;
+ /** `agentos git` (git-sources.ts): the owner's registered Git hosts (read when a request comes, so a late service is found). */
+ gitSources?:(()=>GitSourceService|undefined)|undefined;
 }
 
 /** Throws unless the request is the local owner CLI (see above). Exported for tests. */
@@ -98,7 +105,11 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps){
  if(deps.sharedToken&&read){const timer=setInterval(()=>{void read(cliTokenFile).then(value=>{const next=value?.trim();if(next&&next.startsWith(cliTokenPrefix))latest=next;},()=>undefined);},2_000);timer.unref();app.addHook('onClose',async()=>{clearInterval(timer);});}
  const local=(request:FastifyRequest)=>authorizeCli(request,latest===token?token:[token,latest],deps.controlPort);
  if(deps.fast)registerCliFastRoutes(app,local,deps.fast);
+ registerGitSourceCliRoutes(app,local,()=>deps.gitSources?.());
  if(deps.questions)registerCliQuestionRoutes(app,{local,questions:deps.questions});
+ if(deps.ollama)registerOllamaCliRoutes(app,local,deps.ollama);
+ // What the agent TUI shows around its input: providers, quota, context, model, git branch, work folder (read-only).
+ registerCliComposerRoutes(app,{local,agent:deps.agent,models:deps.models});
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/cli/'))reply.header('cache-control','no-store');return payload;});
 
  app.get('/api/cli/overview',async(request):Promise<CliOverview>=>{

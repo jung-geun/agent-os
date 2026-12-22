@@ -15,6 +15,7 @@ import {UpgradeProgressOverlay} from './upgrade-progress.tsx';
 import {reloadLabels} from './upgrade-progress.ts';
 import {onUpgradeWindow,openUpgradeWindow,upgradeChangedAt,upgradeLabel,upgradeOutcomeStates,upgradeProposerLabels,upgradeStateLabels,upgradeTitle,useUpgradeStatus} from './agent-upgrade-status.ts';
 import {McpApprovalCards,useMcpApprovalCount} from './mcp-approvals.tsx';
+import {updateNoticeKey,updateSettingsPath,type UpdateNoticeView} from './plugins/agent-update/status.ts';
 import './notification-center.css';
 
 const HostApprovals=z.object({items:z.array(z.object({id:z.uuid(),actor:ShellActor,method:z.string(),path:z.string(),body:z.json(),state:z.string(),expiresAt:z.iso.datetime(),scopeEligible:z.boolean(),executionKind:z.enum(['owner-replay','computer-retry','ssh-retry'])}))});
@@ -88,6 +89,10 @@ export function NotificationCenterProvider({enabled,ownerId,seedCursor,openApp,c
  const upgrades=useUpgradeStatus(enabled);
  const cleanup=useQuery({queryKey:['housekeeping-notice'],queryFn:()=>api<{notice:HousekeepingNotice|null}>('/api/housekeeping/notice'),...options,refetchInterval:60_000});
  const seenCleanup=useRef<string|null|undefined>(undefined);
+ // 설정 › 업데이트: a new version (once per version, kept on the server in <home>/update/notice.json) or, just after an update, the way back.
+ // The plugin may be off or absent (404) on this install: no notice then.
+ const update=useQuery({queryKey:updateNoticeKey,queryFn:()=>api<{notice:UpdateNoticeView|null}>('/api/plugins/agent-update/notice'),...options,refetchInterval:5*60_000});
+ const seenUpdate=useRef<string|null|undefined>(undefined);
  const [feed,setFeed]=useState<FeedState>('connecting'),[now,setNow]=useState(()=>Date.now()),[toasts,setToasts]=useState<readonly ToastEntry[]>([]);
  const [store,setStore]=useState(()=>({items:[] as readonly CenterNotification[],memory:enabled?decodeMemory(readStorage(memoryKey(ownerId))):{read:[],dismissed:[]}}));
  const listeners=useRef(new Set<FeedListener>()),paused=useRef(false),storeRef=useRef(store),seed=useRef(seedCursor),known=useRef<{shell:Set<string>|null;bridge:Set<string>|null;source:Set<string>|null;upgrade:Set<string>|null;upgradeOutcome:Set<string>|null}>({shell:null,bridge:null,source:null,upgrade:null,upgradeOutcome:null});
@@ -103,6 +108,11 @@ export function NotificationCenterProvider({enabled,ownerId,seedCursor,openApp,c
   const item=cleanup.data.notice,prev=seenCleanup.current;seenCleanup.current=item?.id??null;
   if(item&&prev!==item.id)notify({id:'housekeeping:'+item.id,source:'설정 › 정리',title:item.title,body:item.body,tone:'info',at:item.at,target:{app:'control-panel',path:'/agent-settings/housekeeping'}},prev!==undefined);
  },[enabled,cleanup.data,notify]);
+ useEffect(()=>{
+  if(!enabled||!update.data)return;
+  const item=update.data.notice,prev=seenUpdate.current;seenUpdate.current=item?.id??null;
+  if(item&&prev!==item.id)notify({id:'update:'+item.id,source:'설정 › 업데이트',title:item.title,body:item.body,tone:item.tone,at:item.at,target:{app:'control-panel',path:updateSettingsPath}},prev!==undefined);
+ },[enabled,update.data,notify]);
  const subscribe=useCallback((listener:FeedListener)=>{listeners.current.add(listener);return()=>{listeners.current.delete(listener);};},[]);
  useEffect(()=>{if(enabled)writeStorage(memoryKey(ownerId),JSON.stringify(store.memory));},[enabled,ownerId,store.memory]);
  useEffect(()=>{

@@ -1,7 +1,6 @@
 import {ui} from './tui-style.ts';
 import {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
-import {modeWord,newRunStatus,runStatusLine,type RunStatus} from '@agent-os/contracts/native-run-status';
 import {latestTodos,runStateText,runSummary,type ChatItem,type ChatModel,type ChatRun} from './chat-model.ts';
 import {renderMarkdown,wrapSpans} from './tui-markdown.ts';
 import {clip,textWidth,type Paint,type Tone} from './text.ts';
@@ -10,7 +9,7 @@ import {clip,textWidth,type Paint,type Tone} from './text.ts';
  * The agent TUI's transcript (docs/tui.md), the layout Claude Code and omp share: the owner's prompt after `›`, the assistant's text as
  * Markdown after `●`, every tool call folded to ONE line (state bullet · name · key argument · time → outcome) that Ctrl+O unfolds into
  * its input and result, repeated calls of one tool grouped ("● 파일 읽기 ×3"), a sub-agent as one line with its summary under `⎿`,
- * thinking hidden unless Ctrl+T, and the status line in the Discord status line's words (runStatusLine). Pure: ChatModel → rows.
+ * thinking hidden unless Ctrl+T. Pure: ChatModel → rows. (The lines around the input: tui-composer.ts.)
  */
 
 export type Tool=Extract<ChatItem,{kind:'tool'}>;
@@ -152,34 +151,4 @@ export function todoRows(model:ChatModel,width:number,paint:Paint,limit=6):strin
  const current=Math.max(0,todos.todos.findIndex(todo=>todo.status==='in_progress'));
  const start=Math.max(0,Math.min(current-1,rows.length-limit));
  return rows.slice(start,start+limit);
-}
-
-export interface StatusFacts {
- /** The newest main run's status (model, effort, turns, tokens, context), or null before the first run. */
- run:RunStatus|null;
- /** The conversation's mode and the agent's default model when no run has said yet. */
- mode:string|null|undefined;defaultModel:string|null|undefined;
- context:{tokens:number;window:number}|null;
- folder:string;connected:boolean;working:boolean;
-}
-/**
- * The status line under the input: the Discord status line's words (runStatusLine: "🧠 Opus 5.5 · effort high · 모드 자동 · 턴 7 ·
- * 토큰 3.8M · 컨텍스트 61k/200k (31%)"), then the work folder and the connection. Cut from the right when the terminal is narrow.
- */
-export function statusLine(facts:StatusFacts,width:number,paint:Paint):string{
- const status:RunStatus={...newRunStatus(),...facts.run??{}};
- if(!status.model&&facts.defaultModel)status.model=facts.defaultModel;
- // The conversation's own mode is what the next run uses (Ctrl+P changes it); a running run keeps the one it started with.
- if(facts.mode&&!(facts.working&&facts.run?.mode))status.mode=facts.mode;
- status.context=facts.context??status.context??null;
- let line=ui(runStatusLine(status,{}));
- if(!line){const mode=modeWord(status.mode);line=mode;}
- // Narrow terminals give up the folder's path (its last part stays) and the connection's word before the run's facts.
- const fits=(folder:string,word:boolean)=>textWidth(line)+textWidth(ui(' · ')+folder+ui(' · '))+(word?(facts.connected?5:9):1)+1<=width;
- const base=facts.folder.split('/').filter(Boolean).at(-1)??facts.folder;
- const [folder,word]=fits(facts.folder,true)?[facts.folder,true]:fits(base,true)?[base,true]:[base,false];
- const connection=facts.connected?paint('ok',ui('●'))+(word?' 연결됨':''):paint('warn',ui('○'))+(word?ui(' 재연결 중…'):'');
- const tail=ui(' · ')+folder+ui(' · ');
- const room=width-textWidth(tail)-(word?(facts.connected?5:9):1)-1;
- return ' '+paint('muted',clip(line,Math.max(4,room))+tail)+connection;
 }

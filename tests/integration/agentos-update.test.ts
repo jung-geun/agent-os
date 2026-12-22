@@ -140,7 +140,8 @@ describe('agentos update',()=>{
  it('--rollback goes back to the previous release; status tells current, previous, channel and service',async()=>{
   await agentos('update','--yes');calls=[];out=[];
   expect(await agentos('update','--rollback','--yes')).toBe(0);
-  expect(calls).toEqual(['stop 0.1.0-test.2','start 0.1.0-test.1','health ok']);
+  // Going back takes the same path as an update: the kept release is verified before anything stops, then switched and health-checked.
+  expect(calls).toEqual(['verify 0.1.0-test.1','stop 0.1.0-test.2','start 0.1.0-test.1','health ok']);
   expect((await readCurrent(home))!.version).toBe('0.1.0-test.1');
   out=[];
   expect(await agentos('update','status','--json')).toBe(0);
@@ -287,6 +288,78 @@ describe('agentos update',()=>{
   expect(out.join('\n')).toContain('자동 적용을 미뤘습니다');
   expect(calls.filter(call=>!call.startsWith('tar ')).filter(call=>!call.startsWith('verify'))).toEqual([]);
   expect((await readCurrent(home))!.version).toBe('0.1.0-test.1');
+ });
+
+ it('--when-idle (the screen\'s and TUI\'s apply/rollback) never stops the service over a run in progress; once idle it goes ahead',async()=>{
+  expect(await agentos('update','--yes')).toBe(0);
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.2');
+  const {DatabaseSync}=await import('node:sqlite');
+  await rm(join(home,'private','agent-os.db'));
+  const db=new DatabaseSync(join(home,'private','agent-os.db'));db.exec("CREATE TABLE native_runs(id text, state text); INSERT INTO native_runs VALUES('r1','running');");db.close();
+  calls=[];out=[];
+  expect(await agentos('update','rollback','--yes','--when-idle')).toBe(3);
+  expect(out.join('\n')).toContain('되돌리기를 미뤘습니다');
+  expect(calls.filter(call=>call.startsWith('stop')||call.startsWith('start'))).toEqual([]);
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.2');
+  expect(await readState(home)).toMatchObject({last:{outcome:'failed',to:'0.1.0-test.1'}});
+  calls=[];out=[];
+  expect(await agentos('update','apply','--version','0.1.0-test.1','--yes','--when-idle')).toBe(3);
+  expect(out.join('\n')).toContain('적용을 미뤘습니다');
+  expect(calls.filter(call=>call.startsWith('stop')||call.startsWith('start'))).toEqual([]);
+  // The run ended: the same request goes through (verified, stopped, switched, health-checked).
+  const done=new DatabaseSync(join(home,'private','agent-os.db'));done.exec("UPDATE native_runs SET state='succeeded'");done.close();
+  calls=[];out=[];
+  expect(await agentos('update','rollback','--yes','--when-idle')).toBe(0);
+  expect(calls).toEqual(['verify 0.1.0-test.1','stop 0.1.0-test.2','start 0.1.0-test.1','health ok']);
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.1');
+ });
+
+ it('a rollback the database does not allow (a migration that is not additive) is refused before anything stops; --force is the terminal owner\'s, with the snapshot',async()=>{
+  await agentos('update','--yes');
+  // The running release brought a migration test.1 does not know, and the database has it.
+  const migrations=join(releaseRoot(home,'0.1.0-test.2',PACKAGE_NAME),'packages','db','migrations');await mkdir(migrations,{recursive:true});
+  await writeFile(join(migrations,'0002_drop.sql'),'ALTER TABLE a DROP COLUMN x;\n');
+  const {DatabaseSync}=await import('node:sqlite');
+  await rm(join(home,'private','agent-os.db'));
+  const db=new DatabaseSync(join(home,'private','agent-os.db'));db.exec("CREATE TABLE aos_migrations(name text); INSERT INTO aos_migrations VALUES('0002_drop.sql');");db.close();
+  const before=await readFile(join(home,'private','agent-os.db'));
+  for(const args of [['rollback','--yes'],['--rollback','--yes'],['apply','--version','0.1.0-test.1','--yes']]){
+   calls=[];err=[];
+   expect(await agentos('update',...args),args.join(' ')).toBe(1);
+   expect(err.join('\n')).toMatch(/0002_drop\.sql/);expect(err.join('\n')).toContain('DB 마이그레이션은 되돌리지 않습니다');
+   expect(calls.filter(call=>/^(stop|start)/.test(call))).toEqual([]);
+   expect((await readCurrent(home))!.version).toBe('0.1.0-test.2');
+  }
+  expect(await readFile(join(home,'private','agent-os.db'))).toEqual(before);
+  calls=[];
+  expect(await agentos('update','rollback','--yes','--force')).toBe(0);
+  expect(calls).toEqual(['verify 0.1.0-test.1','stop 0.1.0-test.2','start 0.1.0-test.1','health ok']);
+  // Never a down-migration: the old release got the database exactly as it was, and a snapshot is kept.
+  expect(await readFile(join(home,'private','agent-os.db'))).toEqual(before);
+  expect(await readdir(join(home,'private','update-backups'))).not.toEqual([]);
+ });
+
+ it('a rollback whose old release does not come up returns to the running one; a version the owner took back is not offered automatically again',async()=>{
+  await agentos('update','--yes');
+  healthyVersions.delete('0.1.0-test.1');calls=[];
+  expect(await agentos('update','rollback','--yes','--health-timeout','1')).toBe(1);
+  expect(calls).toEqual(['verify 0.1.0-test.1','stop 0.1.0-test.2','start 0.1.0-test.1','health fail','stop 0.1.0-test.1','start 0.1.0-test.2','health ok']);
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.2');
+  healthyVersions.add('0.1.0-test.1');
+  expect(await agentos('update','rollback','--version','0.1.0-test.1','--yes')).toBe(0);
+  calls=[];out=[];
+  expect(await agentos('update','--yes')).toBe(0);
+  expect(out.join('\n')).toContain('자동으로는 다시 시도하지 않습니다');expect(calls).toEqual([]);
+ });
+
+ it('update list tells the kept releases and what can be installed; a version that is not kept is refused for rollback',async()=>{
+  await agentos('update','--yes');out=[];
+  expect(await agentos('update','list','--json')).toBe(0);
+  const list=JSON.parse(out.join('\n')) as {current:string;rollbackTarget:string;kept:{version:string}[];available:{items:{version:string}[]}};
+  expect(list).toMatchObject({current:'0.1.0-test.2',rollbackTarget:'0.1.0-test.1'});
+  expect(list.kept.map(item=>item.version).sort()).toEqual(['0.1.0-test.1','0.1.0-test.2']);
+  expect(await agentos('update','rollback','--version','0.1.0-test.4','--yes')).toBe(1);
+  expect(err.join('\n')).toContain('보관된 릴리스가 아닙니다');
  });
 
  it('services another install runs (a source checkout) are not ours: the default ServiceControl does not count them as running',async()=>{

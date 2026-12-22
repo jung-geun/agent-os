@@ -3,6 +3,7 @@
 import copy
 import importlib.util
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 
@@ -77,6 +78,19 @@ class ValidateTests(unittest.TestCase):
                         {"ci": ci, "neo": neo, "run": run}[document][field] = value
                         with self.assertRaises(ValueError):
                             self.module.validate(ci, neo, run)
+
+    def test_compact_promotion_evidence_preserves_values_from_old_state(self):
+        with TemporaryDirectory() as directory:
+            original = Path(directory) / "neo.json"
+            handoff = Path(directory) / "neo-promote.json"
+            self.module.save(original, self.neo)
+            before = original.read_text()
+            self.assertIn('"ok": true', before)
+            self.module.save(handoff, self.module.load(original), compact=True)
+            self.assertIn('"ok":true', handoff.read_text())
+            self.assertIn(f'"sourceHash":"{self.neo["sourceHash"]}"', handoff.read_text())
+            self.assertEqual(self.module.load(handoff), self.neo)
+            self.assertEqual(original.read_text(), before)
 
     def test_missing_required_fields_are_rejected(self):
         required = {

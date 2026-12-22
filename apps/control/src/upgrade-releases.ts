@@ -16,10 +16,13 @@ import {RELEASE_TAG,ReleaseTag,type ReleaseCheckState,type ReleaseWatchStatus,ty
 import {markCandidate,planUpgrade,scanTree,type UpgradePlan} from './upgrade-core.ts';
 import type {ReleaseControls,UpgradeService} from './upgrade.ts';
 import {capabilitiesOf} from '@agent-os/contracts/edition';
+import {releaseWatchFile} from '@agent-os/contracts/npm-package';
 import {currentEdition,currentInstallMethod,imageUpdateMessage,installUpdateMessage} from './edition.ts';
 
 /**
- * Stable releases from the AgentOS git remote, applied without the owner's approval.
+ * Stable releases from the AgentOS git remote. `upgrade.autoRelease` says whether they are applied automatically. A new install
+ * stores false (config.ts initializeConfig): a new tag is reported once and the owner applies it from 설정 › 업데이트 (applyNow). An install
+ * from before that without a stored value keeps applying them, as it always did.
  *
  * Every few hours Control lists the remote's tags. A stable tag (vMAJOR.MINOR.PATCH, nothing after it) newer than the installed
  * version is fetched into a private cache clone, laid over a copy of the running source and planned exactly like an agent's
@@ -146,6 +149,8 @@ export interface PreparedRelease {tag:string;summary:string;candidate:string;pla
 const Persisted=z.object({
  auto:z.boolean().default(true),lastCheckAt:z.string().nullable().default(null),latestTag:ReleaseTag.nullable().default(null),
  lastResult:z.object({state:z.enum(['up_to_date','applying','manual','deferred','available','failed','no_tags','skipped']),message:z.string().max(2000),tag:ReleaseTag.nullable(),at:z.string()}).nullable().default(null),
+ /** The tag already announced (release.available): one notice per tag, across restarts. */
+ announced:z.string().nullable().default(null),
 }).strip();
 type Persisted=z.infer<typeof Persisted>;
 
@@ -178,7 +183,7 @@ export class ReleaseWatcher implements ReleaseControls {
  constructor(readonly options:ReleaseWatcherOptions){}
  private now(){return (this.options.now??Date.now)();}
  private get intervalMs(){return (this.options.intervalHours??6)*hour;}
- private get stateFile(){return join(this.options.privateDir,'upgrade-releases.json');}
+ private get stateFile(){return join(this.options.privateDir,releaseWatchFile);}
  private get cacheRoot(){return join(this.options.home,'upgrade-releases');}
 
  private async read():Promise<Persisted>{
@@ -229,6 +234,15 @@ export class ReleaseWatcher implements ReleaseControls {
   this.checking??=this.checkOnce().finally(()=>{this.checking=undefined;});
   return this.checking;
  }
+ /**
+  * The owner's "apply this release" (설정 › 업데이트): one check that applies the newest tag even while upgrade.autoRelease is off.
+  * Everything else is the automatic path's — the same plan, the same refusals (manual installs, a busy runner), the same runner.
+  */
+ async applyNow():Promise<ReleaseWatchStatus>{
+  if(this.checking)await this.checking.catch(()=>undefined);
+  this.checking=this.checkOnce(true).finally(()=>{this.checking=undefined;});
+  return this.checking;
+ }
 
  private async remote():Promise<string>{
   const remote=this.options.remote||(await this.options.git(['-C',this.options.liveRoot,'remote','get-url','origin'],{timeoutMs:15_000})).trim();
@@ -245,7 +259,7 @@ export class ReleaseWatcher implements ReleaseControls {
   return versions[0]??null;
  }
 
- private async checkOnce():Promise<ReleaseWatchStatus>{
+ private async checkOnce(applyOnce=false):Promise<ReleaseWatchStatus>{
   const state=await this.read(),at=new Date(this.now()).toISOString();
   const finish=async(result:{state:ReleaseCheckState;message:string;tag:string|null},latestTag=state.latestTag)=>{
    await this.write({...await this.read(),lastCheckAt:at,latestTag,lastResult:{...result,message:result.message.slice(0,2000),at}});
@@ -270,8 +284,9 @@ export class ReleaseWatcher implements ReleaseControls {
     return finish({state:resultState,message:target+': '+message,tag:target},latest);
    }
    if(records.filter(item=>item.state==='failed').length>=maxFailedAttempts)return finish({state:'skipped',message:target+': '+maxFailedAttempts+'번 시작하지 못해 자동으로는 더 시도하지 않습니다. 직접 설치하거나 더 새 태그를 기다리세요.',tag:target},latest);
-   announceRelease(target,'available');
-   if(!(await this.read()).auto)return finish({state:'available',message:target+' 릴리스가 있습니다. 자동 업그레이드가 꺼져 있어 적용하지 않았습니다.',tag:target},latest);
+   const stored=await this.read();
+   if(stored.announced!==target){announceRelease(target,'available');await this.write({...stored,announced:target});}
+   if(!stored.auto&&!applyOnce)return finish({state:'available',message:target+' 릴리스가 있습니다. 자동 업데이트가 꺼져 있어 적용하지 않았습니다 — 설정 › 업데이트에서 적용할 수 있습니다.',tag:target},latest);
    if(await this.options.upgrade.busy())return finish({state:'deferred',message:'다른 업그레이드가 진행 중이라 '+target+' 적용을 다음 확인으로 미룹니다.',tag:target},latest);
    const prepared=await this.prepare(remote,target,items);
    try{
@@ -287,7 +302,7 @@ export class ReleaseWatcher implements ReleaseControls {
     if(pending)return finish({state:'deferred',message:'승인을 기다리는 업그레이드 제안과 같은 파일을 바꾸는 릴리스라 '+target+' 적용을 미룹니다. 제안을 승인하거나 거절하면 다음 확인 때 적용합니다.',tag:target},latest);
     if(await this.options.upgrade.busy())return finish({state:'deferred',message:'다른 업그레이드가 진행 중이라 '+target+' 적용을 다음 확인으로 미룹니다.',tag:target},latest);
     await this.options.upgrade.recordRelease({version:target,summary:prepared.summary,candidate:prepared.candidate,plan:prepared.plan,problems:[]},true);
-    return finish({state:'applying',message:target+'을(를) 자동으로 적용합니다(파일 '+prepared.plan.files.length+'개). AgentOS가 잠시 다시 시작됩니다.',tag:target},latest);
+    return finish({state:'applying',message:target+'을(를) '+(applyOnce&&!stored.auto?'':'자동으로 ')+'적용합니다(파일 '+prepared.plan.files.length+'개). AgentOS가 잠시 다시 시작됩니다.',tag:target},latest);
    }finally{await prepared.cleanup();}
   }catch(error){
    return finish({state:'failed',message:'릴리스 확인에 실패했습니다: '+describe(error),tag:null},latest);

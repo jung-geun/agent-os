@@ -22,7 +22,7 @@ import type {FetchLike} from './package-registry.ts';
 
 export const defaultReleaseRepo='jung-geun/agent-os';
 const Asset=z.object({name:z.string(),url:z.string(),browser_download_url:z.string(),size:z.number().optional()}).loose();
-const Release=z.object({tag_name:z.string(),draft:z.boolean().optional(),prerelease:z.boolean().optional(),assets:z.array(Asset).default([])}).loose();
+const Release=z.object({tag_name:z.string(),draft:z.boolean().optional(),prerelease:z.boolean().optional(),assets:z.array(Asset).default([]),name:z.string().nullable().optional(),body:z.string().nullable().optional(),published_at:z.string().nullable().optional()}).loose();
 
 export interface BundleRelease {repo:string;tag:string;version:string;platform:string;asset:{name:string;url:string};sums:{url:string};viaApi:boolean}
 
@@ -66,6 +66,30 @@ export async function fetchBundleRelease(options:{env?:NodeJS.ProcessEnv;fetch?:
  if(!asset)throw new Error('릴리스 '+release.tag_name+'에 '+name+' 이(가) 없습니다 (이 플랫폼용 번들이 아직 없을 수 있습니다)');
  const viaApi=Boolean(tokenOf(env));
  return {repo,tag:release.tag_name,version,platform,asset:{name,url:viaApi?asset.url:asset.browser_download_url},sums:{url:viaApi?sums.url:sums.browser_download_url},viaApi};
+}
+
+/** One release of the repository as the update screen and `agentos update list` show it (newest first). */
+export interface BundleReleaseSummary {version:string;tag:string;title:string|null;publishedAt:string|null;prerelease:boolean;notes:string|null;hasBundle:boolean}
+/**
+ * The newest `limit` releases of the repository (drafts and tags that are not a plain version left out), each with its release notes
+ * and whether it has this platform's bundle and SHA256SUMS (only those can be installed). Read only.
+ */
+export async function listBundleReleases(options:{env?:NodeJS.ProcessEnv;fetch?:FetchLike;limit?:number;platform?:string|null}={}):Promise<{repo:string;items:BundleReleaseSummary[]}>{
+ const env=options.env??process.env,fetcher=options.fetch??(fetch as unknown as FetchLike),repo=releaseRepo(env),base=apiBase(env);
+ const platform=options.platform??hostPackagePlatform(),limit=Math.min(30,Math.max(1,Math.trunc(options.limit??8)));
+ // Drafts and odd tags are dropped after the fetch, so ask for a few more than shown.
+ const response=await fetcher(base+'/repos/'+repo+'/releases?per_page='+Math.min(100,limit+10),{headers:headers(env,'application/vnd.github+json',true),signal:AbortSignal.timeout(30_000)});
+ if(response.status===404)throw new Error(repo+'에 릴리스가 없습니다 (인증이 필요한 저장소·포크면 GH_TOKEN 을 주세요)');
+ if(!response.ok)throw new Error('GitHub 릴리스 응답 '+response.status+' ('+repo+')');
+ const items:BundleReleaseSummary[]=[];
+ for(const release of z.array(Release).parse(await response.json())){
+  const version=release.tag_name.replace(/^v/,'');
+  if(release.draft||!release.tag_name.startsWith('v')||!PackageVersion.safeParse(version).success)continue;
+  const hasBundle=Boolean(platform)&&release.assets.some(item=>item.name===bundleAssetName(version,platform!))&&release.assets.some(item=>item.name==='SHA256SUMS');
+  items.push({version,tag:release.tag_name,title:release.name?.trim()||null,publishedAt:release.published_at??null,prerelease:Boolean(release.prerelease),notes:release.body?.trim()||null,hasBundle});
+  if(items.length>=limit)break;
+ }
+ return {repo,items};
 }
 
 /** The sha256 SHA256SUMS lists for `name` (`<hex>  name` or `<hex> *name`), or null. */

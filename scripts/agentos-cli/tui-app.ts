@@ -30,7 +30,8 @@ export interface Screen {
 }
 export interface Modals {
  confirm(options:{title:string;body:string[];word?:string|undefined;action?:string}):Promise<boolean>;
- prompt(options:{title:string;body:string[];initial?:string}):Promise<string|null>;
+ /** `secret`: what is typed is drawn as dots (a token for 설정 › Git 소스 never lands in the terminal's scrollback). */
+ prompt(options:{title:string;body:string[];initial?:string;secret?:boolean}):Promise<string|null>;
  choose(options:{title:string;body?:string[];items:{label:string;detail?:string}[];selected?:number}):Promise<number|null>;
  message(options:{title:string;body:string[]}):Promise<void>;
 }
@@ -51,7 +52,7 @@ export interface AppContext {
 
 type Modal=
  |{kind:'confirm';title:string;body:string[];word?:string|undefined;action:string;editor:Editor;resolve:(value:boolean)=>void;error?:string}
- |{kind:'prompt';title:string;body:string[];editor:Editor;resolve:(value:string|null)=>void}
+ |{kind:'prompt';title:string;body:string[];editor:Editor;secret?:boolean;resolve:(value:string|null)=>void}
  |{kind:'choose';title:string;body:string[];items:{label:string;detail?:string}[];selected:number;offset:number;resolve:(value:number|null)=>void}
  |{kind:'message';title:string;body:string[];offset:number;resolve:()=>void};
 
@@ -93,10 +94,10 @@ export class App implements Modals {
   this.open({kind:'confirm',title:options.title,body:options.body,word:options.word,action:options.action??'실행',editor:emptyEditor(),resolve});
   return promise;
  }
- prompt(options:{title:string;body:string[];initial?:string}){
+ prompt(options:{title:string;body:string[];initial?:string;secret?:boolean}){
   const {promise,resolve}=Promise.withResolvers<string|null>();
   const text=options.initial??'';
-  this.open({kind:'prompt',title:options.title,body:options.body,editor:{text,cursor:text.length},resolve});
+  this.open({kind:'prompt',title:options.title,body:options.body,editor:{text,cursor:text.length},...options.secret?{secret:true}:{},resolve});
   return promise;
  }
  choose(options:{title:string;body?:string[];items:{label:string;detail?:string}[];selected?:number}){
@@ -225,7 +226,8 @@ export class App implements Modals {
   if(modal.kind==='prompt'||(modal.kind==='confirm'&&modal.word)){
    content.push('');
    if(modal.kind==='confirm'){content.push('확인하려면 "'+modal.word+'"를 입력하세요:');if(modal.error)content.push(paint('error',clip(modal.error,inner)));}
-   const layout=layoutEditor(modal.editor,inner-2);
+   const masked=modal.kind==='prompt'&&modal.secret?{text:'•'.repeat([...modal.editor.text].length),cursor:[...modal.editor.text.slice(0,modal.editor.cursor)].length}:modal.editor;
+   const layout=layoutEditor(masked,inner-2);
    const shown=layout.rows.slice(-5),first=layout.rows.length-shown.length;
    shown.forEach((row,index)=>content.push((index===0&&first===0?ui('› '):'  ')+row));
    cursorLine={index:content.length-shown.length+(layout.cursorRow-first),col:2+layout.cursorCol};

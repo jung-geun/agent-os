@@ -65,6 +65,8 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos project todo PROJECT [list] [--filter open|all|closed|blocked]
                                   프로젝트 TODO(프로젝트의 모든 대화가 함께 쓰는 할 일) 목록 · show N · add 제목 [--detail 설명] [--priority high]
   agentos project todo PROJECT done|cancel N [결과] · reopen N · assign N none|orchestrator|owner|<대화 ID> · comment N 내용
+  agentos git [list] [--json]     Git 소스(GitHub·GitLab·Gitea…) 인증 목록 · add 종류 [--host 주소] [--token-stdin|--token-ref 참조|--ssh]
+                                  test ID [--repo 주소] · token ID · key ID · host-keys 호스트 · pin ID 지문 · set ID · rm ID --yes
   agentos vault [status] [--check] [--json]
                                   Agent Vault 스킬 번들(tools/agent-vault)의 설치·최신 버전·백업
   agentos vault update [--tag v1.5.0] [--from 폴더|--archive 파일]  최신(또는 지정) 릴리스로 설치·업데이트 · vault rollback 이전 번들로

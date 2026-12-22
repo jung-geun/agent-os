@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { z } from 'zod';
 import { AppError } from '@agent-os/contracts';
+import {newInstallReleaseWatch,newInstallUpdateSettings,releaseWatchFile,updateSettingsFile} from '@agent-os/contracts/npm-package';
 
 export interface AppConfig {
  home:string;privateDir:string;vault:string;origin:string;publicUrl?:string;controlPort:number;databasePath:string;authSecret:string;
@@ -89,5 +90,18 @@ export async function loadConfig(home=defaultHome()):Promise<AppConfig>{
 }
 /** Owner-host configuration only; credentials and vault identity cannot be patched here. */
 export async function updatePrivateConfig(patch:unknown,home=defaultHome()):Promise<void>{const store=new PrivateStore(join(home,'private')),current=await readPrivateConfig(home),changes=ConfigPatch.parse(patch),merged:Record<string,unknown>={...current};for(const [key,value]of Object.entries(changes)){if(!Object.hasOwn(patch as object,key))continue;if(value===null)delete merged[key];else if(value!==undefined)merged[key]=value;}await store.set('config.json',JSON.stringify(StoredConfig.parse(merged),null,2));}
-export async function initializeConfig(vault:string,home=defaultHome()):Promise<AppConfig>{if(!isAbsolute(vault))throw new AppError('invalid_input','An absolute QA or owner vault path is required');const stat=await lstat(vault);if(stat.isSymbolicLink()||!stat.isDirectory())throw new AppError('invalid_input','Vault must be a real directory');const store=new PrivateStore(join(home,'private'));await store.initialize();await store.create('config.json',JSON.stringify(StoredConfig.parse({vault}),null,2));for(const name of ['postgres-password','mem0-postgres-password','auth-secret','bootstrap-secret','mem0-bootstrap-secret'])await store.create(name,randomBytes(32).toString('base64url'));for(const name of ['library','artifacts','runtime'])await mkdir(join(home,name),{recursive:true,mode:0o700});return loadConfig(home);}
+/**
+ * A home nothing has been configured in yet: no configuration and no database. Read before config.json is created; running setup
+ * again on a configured home (or on one whose database survived) is an existing install.
+ */
+async function isNewHome(store:PrivateStore){
+ if(await store.get('config.json')!==undefined)return false;
+ return lstat(join(store.dir,'agent-os.db')).then(()=>false,error=>(error as NodeJS.ErrnoException).code==='ENOENT');
+}
+/** Automatic updates start switched off on a new install (npm-package.ts newInstallUpdateSettings); a stored value is never replaced. */
+async function storeNewInstallDefaults(store:PrivateStore){
+ await store.create(updateSettingsFile,JSON.stringify(newInstallUpdateSettings));
+ await store.create(releaseWatchFile,JSON.stringify(newInstallReleaseWatch));
+}
+export async function initializeConfig(vault:string,home=defaultHome()):Promise<AppConfig>{if(!isAbsolute(vault))throw new AppError('invalid_input','An absolute QA or owner vault path is required');const stat=await lstat(vault);if(stat.isSymbolicLink()||!stat.isDirectory())throw new AppError('invalid_input','Vault must be a real directory');const store=new PrivateStore(join(home,'private'));await store.initialize();const fresh=await isNewHome(store);await store.create('config.json',JSON.stringify(StoredConfig.parse({vault}),null,2));for(const name of ['postgres-password','mem0-postgres-password','auth-secret','bootstrap-secret','mem0-bootstrap-secret'])await store.create(name,randomBytes(32).toString('base64url'));if(fresh)await storeNewInstallDefaults(store);for(const name of ['library','artifacts','runtime'])await mkdir(join(home,name),{recursive:true,mode:0o700});return loadConfig(home);}
 export async function assertPortAvailable(port:number,host='127.0.0.1'):Promise<void>{const {promise,resolve,reject}=Promise.withResolvers<void>();const server=createServer();server.once('error',()=>reject(new AppError('port_conflict','Port '+host+':'+port+' is occupied; change AgentOS config, do not kill its owner',409)));server.listen(port,host,()=>server.close(error=>error?reject(error):resolve()));await promise;}

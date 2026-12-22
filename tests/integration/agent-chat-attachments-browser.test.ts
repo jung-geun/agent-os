@@ -9,7 +9,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
  * reduced-motion path. The real attachment parts and the real chat stylesheet, in a chat-frame like the desktop window.
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 const saved=(name:string,bytes:number,mimeType='text/plain')=>({id:crypto.randomUUID(),name,mimeType,bytes});
 
 describe.skipIf(chrome===null)('dropping files on the agent chat in a real browser',()=>{

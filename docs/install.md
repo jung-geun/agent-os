@@ -61,10 +61,16 @@ agentos doctor                                       # 확인
 
 ## 3. 업데이트
 
+업데이트와 (예전의) "AgentOS 업그레이드"는 **설정 › 업데이트** 한 화면입니다: **새 버전 확인 → 변경 내용 보기 → 골라서 적용**, 그리고
+**이전 버전으로 되돌리기**. 터미널·TUI(`/update`)도 같은 동작입니다(`/agent-settings/upgrades`는 이 화면으로 넘어갑니다).
+
 ```sh
-agentos update --check            # 새 버전이 있는지만
-agentos update                    # 받아서 적용 (터미널이면 확인을 묻습니다; 스크립트에서는 --yes)
-agentos update status             # 현재·이전 버전, 채널, 마지막 확인과 결과, 서비스 정의
+agentos update check              # 새 버전이 있는지만 (= --check)
+agentos update list [--json]      # 설치할 수 있는 릴리스와 변경 내용, 보관된 릴리스
+agentos update                    # 채널 최신을 받아서 적용 (터미널이면 확인을 묻습니다; 스크립트에서는 --yes)
+agentos update apply --version X  # 고른 버전으로 (내리기 포함; 보관된 릴리스면 내려받지 않음)
+agentos update rollback           # 바로 전 릴리스로 되돌리기 (= --rollback; --version X 로 보관된 다른 버전)
+agentos update status             # 현재·이전 버전, 채널, 자동 업데이트 설정, 마지막 확인과 결과, 서비스 정의
 ```
 
 `agentos update`가 하는 일 (실패하면 그 자리에서 멈추고, 전환 뒤 실패면 자동으로 되돌립니다):
@@ -94,28 +100,51 @@ agentos update status             # 현재·이전 버전, 채널, 마지막 확
 
 `agentos update --channel beta`(바꾸고 저장) 또는 설정 `update.channel`(웹 콘솔·에이전트 `agentos_settings`, 관리자). 한 번만 다른 버전: `--version X`.
 
-### 자동 업데이트
+### 자동 업데이트 (새로 설치하면 꺼짐)
 
-설정 `update.auto` (기본 `check`):
+설정 `update.auto` (설정 › 업데이트의 "자동 업데이트" 또는 `agentos settings set update.auto …`):
 
 | 값 | 동작 |
 |---|---|
-| `off` | 확인하지 않음 |
-| `check` | Control이 하루 한 번 레지스트리를 확인하고, 새 버전이 있으면 한 번 알림(자동화 이벤트 `release.available` → 훅·채널), 결과는 `<홈>/update/check.json` |
-| `download` | 위 + tarball을 받아 무결성 검사까지(적용 안 함). `agentos update`가 받아 둔 것을 씁니다 |
+| `off` | 저절로 받거나 적용하지 않습니다. `update.periodicCheck=true`면 주기적으로(npm 하루 한 번, 릴리스 번들 한 시간마다) 새 버전을 **확인만** 하고, 버전마다 한 번 알립니다(알림 센터, 자동화 이벤트 `release.available`). 결과는 `<홈>/update/check.json`. 그 값이 없으면 확인도 하지 않습니다("새 버전 확인"과 `agentos update`는 그대로) |
+| `check` | 주기적으로 확인하고 버전마다 한 번 알리기만(= `off` + 주기 확인). 값이 저장돼 있지 않은 기존 설치의 동작 |
+| `download` | 위 + tarball/번들을 받아 무결성 검사까지(적용 안 함). 적용할 때 받아 둔 것을 씁니다 |
+| `apply` | 위 + `agentos update --auto`로 적용. 무중단 경로를 못 쓰고 에이전트 작업이 진행 중이면 미룹니다. 두 번 되돌려진 버전은 건너뜁니다 |
 
-**적용은 언제나 소유자가 `agentos update`로 합니다.** 적용은 Control 자신을 멈추고 다시 시작하는 일이라 Control이 하지 않습니다(OpenClaw도 자동 적용은
-기본 꺼짐). 환경변수 `AGENTOS_DISABLE_UPDATES=1`은 `agentos update` 자체를 막습니다.
+기본값은 설치에 따라 다르고, **기존 설치의 동작은 바뀌지 않습니다**:
 
-### 되돌리기
+| 설치 | 패키지·번들 (`update.auto`) | 소스(git) (`upgrade.autoRelease`) |
+|---|---|---|
+| 새 설치 | `off` + `periodicCheck=true`를 저장: 알리기만 | `false`를 저장: 알리기만 |
+| 값이 저장된 기존 설치 | 저장된 값 그대로(`apply`는 계속 자동 적용) | 저장된 값 그대로 |
+| 값이 없는 기존 설치 | `check`: 알리기만(예전과 같음) | `true`: 자동 적용(예전과 같음) |
+
+새 설치인지는 설정을 처음 만들 때 판단합니다(`apps/control/src/config.ts` `initializeConfig`: `config.json`도 DB도 없을 때만 새 설치).
+그때 두 값을 파일로 저장하고, 이미 있는 파일은 덮어쓰지 않습니다. 환경변수
+`AGENTOS_DISABLE_UPDATES=1`은 `agentos update` 자체를 막습니다.
+
+화면(설정 › 업데이트)과 TUI에서 고른 적용·되돌리기는 소유자가 터미널에 치는 `agentos update apply|rollback --version X --yes`와 같은
+명령을 별도 프로세스로 실행하고, `--when-idle`을 붙입니다: 무중단 경로를 쓸 수 없는 설치에서 에이전트 작업이 진행 중이면 서비스를
+멈추지 않고 미룹니다(이유는 화면의 "마지막 결과"에). 무중단 경로가 되면 진행 중 작업은 이전 버전에서 끝까지 마무리합니다.
+채팅의 에이전트 도구(`agentos_update`)는 확인·내려받기만 하고 적용·되돌리기는 하지 않습니다.
+
+### 되돌리기 (다운그레이드)
 
 ```sh
-agentos update --rollback         # 바로 전 릴리스로 (서비스 정지 → current 교체 → 시작 → 헬스)
-agentos update --version 1.2.3    # 보관되지 않은 옛 버전은 다시 받아서
+agentos update rollback                 # 바로 전 릴리스로 (= --rollback)
+agentos update rollback --version 1.2.2 # 보관된 다른 릴리스로
+agentos update apply --version 1.2.0    # 보관되지 않은 옛 버전은 다시 받아서
 ```
 
-`--rollback`은 DB를 되돌리지 않습니다. 새 버전이 DB를 마이그레이션한 뒤 옛 버전이 그 DB를 못 읽으면, 서비스를 멈추고
-`private/update-backups/<시각>-<버전>/`의 스냅샷을 `private/`로 복사하세요(자동 롤백은 이것을 스스로 합니다).
+`<홈>/releases`에 최근 릴리스가 보관됩니다(기본 3개, `update.keepReleases` 2~10; 지금·바로 전 버전은 항상 남김). 되돌리기도 업데이트와
+같은 길입니다: 보관된 릴리스가 **먼저 스스로 검사**(`package verify`)하고 → 무중단 전환(세대 모드) 또는 정지 → DB 스냅샷 → 전환 → 시작 →
+헬스 확인, 실패하면 지금 버전으로 돌아옵니다. 업데이트 뒤 `update.watchMinutes`(기본 10분) 동안 화면 알림이 "문제가 있나요? 이전 버전으로
+되돌리기"를 띄우고, 그 사이 실패한 실행이 있으면 함께 보여 줍니다(자동으로 되돌리지는 않습니다 — 헬스 확인 실패 때의 자동 되돌림은 위 10단계).
+소유자가 되돌린 버전은 자동 업데이트가 다시 고르지 않습니다(직접 고르면 됩니다).
+
+DB 마이그레이션은 되돌리지 않습니다. 옛 버전이 지금 DB를 읽지 못하면(확장형이 아닌 마이그레이션) 화면·TUI·CLI 모두 거부하고 이유를
+보여 줍니다. 터미널에서만 `--force`로 강행할 수 있고, 실패하면 지금 버전으로 돌아옵니다. 스냅샷은
+`private/update-backups/<시각>-<버전>/`에 있습니다(자동 롤백은 이것을 스스로 복원합니다).
 
 ## 4. 제거
 

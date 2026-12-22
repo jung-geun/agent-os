@@ -102,7 +102,7 @@ export function PermissionModeChip({sessionId}:{sessionId:string|null}){
   setSaving(true);setError('');
   try{
    if(sessionId)await api('/api/native-agent/sessions/'+sessionId+'/permission-mode',mode==='full'&&chosen?{mode,duration:chosen}:{mode},'PUT');
-   else await api('/api/agentos-settings/agent.permissionMode',{value:mode},'PUT');
+   else await api('/api/agentos-settings/agent.permissionMode',{value:mode,...mode==='full'?{confirm:true}:{}},'PUT');
    cache.setQueryData(['native-agent','permission-mode',sessionId],{mode,own:true});
    await cache.invalidateQueries({queryKey:['native-agent']});
    menu.current?.hidePopover();

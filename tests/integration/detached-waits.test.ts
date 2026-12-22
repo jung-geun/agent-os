@@ -69,15 +69,17 @@ describe('conversation completion hooks',()=>{
   await vi.waitFor(async()=>expect((await mains()).map(r=>r.state)).toEqual(['succeeded','succeeded']),{timeout:40_000,interval:200});
   const rows=await mains();expect(String(rows[1]!.prompt)).toContain('sleep 30');const events=(await service.detail(session)).events.filter(e=>e.type==='run.job');expect(new Set(events.map(e=>e.payload.jobId)).size).toBe(1);expect(events.at(-1)?.payload.state).toBe('succeeded');
  },55_000);
- it('returns a budget handoff, then the continuation collects the complete command output',async()=>{
-  await f.store.set('native-foreground-budget.txt','1');let id='',collected='';
+ it('wakes for a budget handoff with metadata only, then reads its output via the advertised job ID',async()=>{
+  await f.store.set('native-foreground-budget.txt','1');let id='',collected='',notice='';
   await build(r=>{
    const last=userTexts(r).at(-1)??'',out=toolResults(r).at(-1);
-   if(last.includes('분리 실행한')){if(out?.name==='jobs'){collected=out.text;return {text:'collected'};}return {tools:[{name:'jobs',args:{action:'wait',id}}]};}
-   if(!out)return {tools:[{name:'exec',args:{command:'echo fake-before; sleep 3; echo fake-after'}}]};
+   if(last.includes('분리 실행한')){if(out?.name==='jobs'){collected=out.text;return {text:'collected'};}notice=last;return {tools:[{name:'jobs',args:{action:'wait',id:/\((j-[a-f0-9]+)\)/.exec(last)?.[1]}}]};}
+   if(!out)return {tools:[{name:'exec',args:{command:"printf 'fake-%s\\n' before; sleep 3; printf 'fake-%s\\n' after"}}]};
    id=/작업 (j-[a-f0-9]+)/.exec(out.text)?.[1]??'';return {text:'handed off'};
   });expect((await end((await send()).runId)).finalText).toContain('분리 실행 중');expect(id).toMatch(/^j-/);
   await vi.waitFor(()=>expect(collected).toContain('fake-before\nfake-after'),{timeout:6000});
+  expect(notice).toContain(`(${id})`);expect(notice).toContain('jobs action "wait"');expect(notice).not.toMatch(/fake-before|fake-after/);
+  await vi.waitFor(async()=>expect((await mains()).map(r=>r.state)).toEqual(['succeeded','succeeded']));
  },12000);
  it('caps synchronous wait_agent; the child itself wakes the conversation once',async()=>{
   await f.store.set('native-foreground-budget.txt','1');const slow=gate();let waited='';
@@ -90,14 +92,16 @@ describe('conversation completion hooks',()=>{
   await vi.waitFor(async()=>expect((await mains()).map(r=>r.state)).toEqual(['succeeded','succeeded']),{timeout:5000});
  },10000);
  it('wait_agent background returns before completion, delivers through jobs without a second child announcement',async()=>{
-  const slow=gate(),step=gate();let job='';const model=await build(r=>{
+  const slow=gate(),step=gate();let job='',collected='';const model=await build(r=>{
    if(kid(r))return {hold:slow.wait,text:'waited result'};
    const results=toolResults(r);if(!results.length)return spawn(1);
    if(results.length===1)return {tools:[{name:'wait_agent',args:{runId:/agent ([0-9a-f-]{36})/.exec(results[0]!.text)?.[1],background:true}}]};
-   if(results.length===2){job=results[1]!.text;return {hold:step.wait,tools:[{name:'list_dir',args:{path:'.'}}]};}return {text:'done'};
+   if(results.length===2){job=results[1]!.text;return {hold:step.wait,tools:[{name:'list_dir',args:{path:'.'}}]};}
+   if(results.length===3)return {tools:[{name:'jobs',args:{action:'wait',id:/Started background job (j-[a-f0-9]+)/.exec(job)?.[1]}}]};
+   collected=results.at(-1)?.text??'';return {text:'done'};
   });const {runId}=await send();await vi.waitFor(()=>expect(job).toMatch(/Started background job j-/),{timeout:10000});slow.open();
   await vi.waitFor(async()=>expect((await service.detail(session)).events.some(e=>e.type==='run.job'&&e.payload.state==='succeeded')).toBe(true));step.open();await end(runId);
-  const texts=model.requests.flatMap(userTexts);expect(texts.some(s=>s.includes('백그라운드 작업')&&s.includes('waited result'))).toBe(true);expect(texts.some(s=>s.startsWith('[AgentOS] 하위 에이전트 "'))).toBe(false);
+  const texts=model.requests.flatMap(userTexts);const notices=texts.filter(s=>s.includes('백그라운드 작업')&&s.includes('jobs action "wait"'));expect(notices.length).toBeGreaterThan(0);expect(notices.join('\n')).not.toContain('waited result');expect(collected).toContain('waited result');expect(texts.some(s=>s.startsWith('[AgentOS] 하위 에이전트 "'))).toBe(false);
  },20000);
  it('steers a batch into the newer working run as AgentOS, not a chat answer or a third run',async()=>{
   const slow=gate(),working=gate(),seen=gate();await build(r=>{
@@ -141,4 +145,22 @@ it('coalesces later completions inside the minimum conversation wake interval; c
  vi.useFakeTimers();const times:number[]=[],wake=new ProjectWake({wakeable:()=>true,queued:async()=>false,working:()=>0,requesterOf:async()=>({kind:'owner'}),notify:async()=>{times.push(Date.now());return 'queued';},onError:e=>{throw e;}},{debounceMs:100});
  const done=(id:string)=>wake.workerDone({runId:id,parentRunId:'parent',conversationId:'fake',title:id,state:'succeeded',finalText:'result',errorMessage:null} satisfies WorkerResult);
  try{done('a');await vi.advanceTimersByTimeAsync(100);done('b');await vi.advanceTimersByTimeAsync(120);done('c');expect(times).toHaveLength(1);await vi.advanceTimersByTimeAsync(180);expect(times[1]!-times[0]!).toBe(300);done('d');wake.cancel('fake');await vi.advanceTimersByTimeAsync(1000);expect(times).toHaveLength(2);}finally{wake.close();vi.useRealTimers();}
+});
+
+it('notes one mixed batch when a run is queued, without inlining detached job bodies',async()=>{
+ vi.useFakeTimers();
+ const notify=vi.fn<(id:string,text:string,options:{wake:boolean})=>Promise<'noted'>>(async()=> 'noted');
+ const wake=new ProjectWake({wakeable:()=>true,queued:async()=>true,working:()=>0,requesterOf:async()=>({kind:'owner'}),notify,onError:e=>{throw e;}},{debounceMs:100});
+ const worker:WorkerResult={runId:'worker',parentRunId:'parent',conversationId:'fake',title:'Worker',state:'succeeded',finalText:'worker preview',errorMessage:null};
+ const job={...worker,runId:'parent:j-abc123',jobId:'j-abc123',title:'Job',state:'failed',finalText:null,errorMessage:'private job error'};
+ try{
+  wake.workerDone(worker);wake.workerDone(job);wake.workerDone(job);
+  wake.workerDone({...job,runId:'parent:j-def456',jobId:'j-def456',state:'succeeded',finalText:'private job output',errorMessage:null});
+  await vi.advanceTimersByTimeAsync(99);expect(notify).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);await wake.flush();expect(notify).toHaveBeenCalledTimes(1);
+  const [id,text,options]=notify.mock.calls[0]!;
+  expect(id).toBe('fake');expect(options.wake).toBe(false);
+  expect(text).toContain('worker preview');expect(text).toContain('wait_agent');expect(text).toContain('jobs action "wait"');
+  expect(text.match(/\(j-abc123\)/g)).toHaveLength(1);expect(text).toContain('(j-def456)');expect(text).not.toMatch(/private job|parent:j-/);
+ }finally{wake.close();vi.useRealTimers();}
 });

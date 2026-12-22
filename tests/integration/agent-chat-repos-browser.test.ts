@@ -254,7 +254,8 @@ describe.skipIf(chrome===null)('저장소 section and panel',()=>{
     worktrees:{get:async(id:string)=>id===workingChild?{dir:repo,cwd:join(repo,'src'),mode:'copy',state:'active',gitDir:join(dir,'sidecar'),base:'old-base'}:null},db:{sql:async()=>[]}} as never,
     auth:{ownerPrincipal:async()=>({kind:'owner',id:'owner:test',permissions:['*'],prefixes:[]})} as never});
    ({page}=await open(1200,'light',{gitApi:app}));
-   const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click();
+   for(const history of await page.locator('.chat-run-history:not([open]) > summary').all())await history.click();
+  const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click();
    await page.locator('.chat-thread-slot .chat-worktree-line').first().click();
    const panel=page.locator('#chat-side-panel');await panel.getByText('child-branch',{exact:true}).waitFor();
    expect(await panel.locator('.chat-repo-card-title small').getAttribute('title')).toBe(join(repo,'src'));
@@ -271,6 +272,7 @@ describe.skipIf(chrome===null)('저장소 section and panel',()=>{
   const panel=page.locator('#chat-side-panel'),toggle=page.getByRole('button',{name:/^변경 사항 3개$/});
   page.setDefaultTimeout(6000);await toggle.waitFor();
   if(await toggle.getAttribute('aria-pressed')==='true')await toggle.click();
+  for(const history of await page.locator('.chat-run-history:not([open]) > summary').all())await history.click();
   const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click();
   expect(await page.locator('.chat-worktree').getByText('diff 보기').count()).toBe(0);
   const chips=page.locator('.chat-thread-slot .chat-worktree-line').first();

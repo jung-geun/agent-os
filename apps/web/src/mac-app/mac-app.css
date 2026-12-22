@@ -22,7 +22,7 @@
  --mac-accent:var(--accent);--mac-accent-text:var(--accent-text);--mac-accent-ink:#fff;--mac-text:var(--text-strong);--mac-secondary:var(--muted);
  --mac-sidebar-bg:#202328;--mac-sidebar-hover:#ffffff14;--mac-separator:#ffffff24;--mac-hairline:#ffffff17;
  --mac-pane-bg:#16191d;--mac-group-bg:var(--surface-2);--mac-group-border:#ffffff17;--mac-control-bg:#2c3138;--mac-control-border:#ffffff2e;
- --mac-switch-off:#4a4e55;--mac-toolbar-bg:#1e2126;--mac-badge-bg:#ffffff1f;--mac-mark:#8a6d00;--mac-row-hover:#ffffff0d;
+ --mac-switch-off:#4a4e55;--mac-toolbar-bg:#1e2126;--mac-badge-bg:#ffffff1f;--mac-mark:#7a6000;--mac-row-hover:#ffffff0d;
  --mac-destructive:var(--error);
 }
 
@@ -289,4 +289,20 @@ a.mac-row,button.mac-row{width:100%;border:0;border-radius:0;background:transpar
  .mac-app[data-inspector-fold]>.mac-content{max-height:100%}
  .mac-app[data-inspector-fold][data-sidebar]>.mac-sidebar{grid-row:1/span 3}
  .mac-app[data-inspector-fold]:not([data-sidebar])>.mac-inspector{grid-column:1/-1}
+}
+
+/* ---- tabs (tabs.tsx): the views of one pane, drawn like the segmented control. A strip wider than its pane scrolls sideways. ---- */
+.mac-tabs{display:flex;gap:2px;width:fit-content;max-width:100%;min-width:0;padding:2px;border-radius:8px;background:var(--mac-badge-bg);overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+.window-page .mac-tabs>[role=tab]{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:30px;padding:3px 12px;border:0;border-radius:6px;background:transparent;color:var(--mac-text);font-size:13px;font-weight:500;line-height:1.3;white-space:nowrap;cursor:default}
+.window-page .mac-tabs>[role=tab]:hover{background:var(--mac-sidebar-hover)}
+.window-page .mac-tabs>[role=tab][aria-selected="true"]{background:var(--mac-control-bg);box-shadow:0 1px 2px #0000002e,0 0 0 .5px #0000001a;font-weight:600}
+.window-page .mac-tabs>[role=tab]:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.mac-tab-count{min-width:18px;padding:0 5px;border-radius:9px;background:var(--mac-badge-bg);color:var(--mac-text);font-size:11px;font-weight:600;line-height:1.5;text-align:center;font-variant-numeric:tabular-nums}
+.mac-tab-panel{min-width:0}
+.mac-tab-panel[hidden]{display:none}
+/* A value that differs from its default: a small accent dot (its meaning is the element's label). */
+.mac-dot{display:inline-block;flex:none;width:7px;height:7px;border-radius:50%;background:var(--mac-accent)}
+@media(forced-colors:active){
+ .window-page .mac-tabs>[role=tab][aria-selected="true"]{background:Highlight;color:HighlightText;forced-color-adjust:none}
+ .mac-dot{background:Highlight}
 }

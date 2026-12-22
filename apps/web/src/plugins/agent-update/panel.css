@@ -1,0 +1,29 @@
+/* 설정 › 업데이트 (plugins/agent-update/panel.tsx): release rows, their badges and the confirmation block inside mac-group boxes. */
+.agent-update-panel{display:grid;gap:0;min-width:0}
+.agent-update-release{display:grid;gap:6px;min-width:0}
+.agent-update-release-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}
+.agent-update-version{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.agent-update-when{font-size:12.5px}
+.agent-update-release-action{margin-left:auto}
+.agent-update-badge[data-tone="good"]{background:#dcf1e4;background:light-dark(#dcf1e4,#192e23);color:#1d6b3f;color:light-dark(#1d6b3f,#85cb9c)}
+.agent-update-badge[data-tone="warn"]{background:#fbe8c4;background:light-dark(#fbe8c4,#322814);color:#7a4b00;color:light-dark(#7a4b00,#e2af76)}
+.agent-update-badge[data-tone="bad"]{background:#f8dede;background:light-dark(#f8dede,#3c2526);color:#8f2525;color:light-dark(#8f2525,#fba199)}
+.agent-update-reason{margin:0;font-size:14px;overflow-wrap:anywhere}
+.agent-update-notes{font-size:14px;min-width:0}
+.agent-update-notes>summary{cursor:pointer;width:fit-content;padding:4px 0}
+.agent-update-notes .chat-markdown{max-height:280px;overflow:auto;padding:6px 10px;border-radius:6px;background:#f4f6f9;background:light-dark(#f4f6f9,#20242a);overflow-wrap:anywhere}
+.agent-update-notes .chat-markdown :is(p,ul,ol){margin:4px 0}
+.agent-update-notes .chat-markdown :is(h1,h2,h3,h4,h5){margin:8px 0 4px;font-size:14px}
+.agent-update-confirm{display:grid;gap:6px;font-size:14px;color:#253447;color:light-dark(#253447,#d5dbe3)}
+.agent-update-confirm p{margin:0;overflow-wrap:anywhere}
+.agent-update-check{display:flex;align-items:center;gap:8px;min-height:28px;font-weight:400}
+.agent-update-operation{margin:0 0 12px;padding:8px 12px;border:1px solid #c9d6e2;border:1px solid light-dark(#c9d6e2,#374047);border-radius:8px;background:#f1f6fb;background:light-dark(#f1f6fb,#1d242c);color:#253447;color:light-dark(#253447,#d5dbe3);font-size:14px;overflow-wrap:anywhere}
+.agent-update-operation[data-state="succeeded"]{border-color:#a8d5b8;border-color:light-dark(#a8d5b8,#2c5a3f);background:#eef8f1;background:light-dark(#eef8f1,#18261e)}
+.agent-update-operation[data-state="failed"]{border-color:#e3b1b1;border-color:light-dark(#e3b1b1,#6a3535);background:#fdf1f1;background:light-dark(#fdf1f1,#2c1c1d)}
+.agent-update-operation p{margin:0}
+.agent-update-operation pre{margin:6px 0 0;max-height:180px;overflow:auto;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.agent-update-last{margin:0;font-size:14px;overflow-wrap:anywhere}
+.agent-update-history{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.agent-update-history li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:14px}
+.agent-update-advanced{display:grid;gap:8px;min-width:0}
+.agent-update-advanced>p{margin:0;font-size:14px}

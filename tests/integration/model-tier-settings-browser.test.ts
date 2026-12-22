@@ -3,7 +3,7 @@ import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {answer} from './ui-window-audit-fixtures.ts';
-import {tierIds,tierSettingsBackend} from './model-tier-fixtures.ts';
+import {tierConnections,tierIds,tierSettingsBackend} from './model-tier-fixtures.ts';
 import {colorSchemeStorageKey} from '../../apps/web/src/color-scheme.ts';
 
 /*
@@ -53,6 +53,19 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
   return page;
  }
  const cell=(page:Page,id:string)=>page.locator(`.tier-table [data-cell="${id}"]`);
+ it('shows the refusing account while the same model remains offered on the API key',async()=>{
+  const id='gpt-6.2-astra';
+  const connections=tierConnections().map(item=>item.id===tierIds.codex?{...item,models:[...item.models,{id:'gpt-6-astra'}],unavailableModels:[{id,until:new Date(Date.now()+60_000).toISOString()}]}:item.id===tierIds.openaiKey?{...item,models:[{id}]}:item);
+  const page=await open(tierSettingsBackend({connections}));
+  try{
+   const frontier=cell(page,'openai:frontier');
+   expect(await frontier.locator('.tier-resolved').innerText()).toContain('gpt-6-astra');
+   expect(await frontier.locator('.tier-resolved').innerText()).toContain('API 키는 '+id);
+   const refusal=frontier.locator('.tier-refused[data-refused="'+id+'"]');
+   expect(await refusal.innerText()).toContain('구독 계정 거부');
+   expect(await refusal.innerText()).toContain('ChatGPT Pro (fake)');
+  }finally{await page.close();}
+ });
  const fits=(page:Page)=>page.locator('#audit-content').evaluate(node=>node.scrollWidth<=node.clientWidth+1);
  const defaults={anthropic:{frontier:['fable'],heavy:['opus'],standard:['sonnet'],light:['haiku']},openai:{frontier:['astra'],standard:['sol','terra'],light:['luna']}};
 
@@ -67,7 +80,7 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
   expect(await select.inputValue()).toBe('auto');
   expect(await select.locator('option:checked').innerText()).toBe('자동 — 최신 승계 (현재: sonnet-5-5)');
   expect((await sonnet.locator('.tier-resolved').innerText()).replace(/\s+/g,' ')).toBe('→ claude-sonnet-5-5 구독');
-  expect(await sonnet.locator('.tier-facts').innerText()).toBe('입력 $2 · 출력 $10 /MTok · 컨텍스트 1M · 기본 effort high');
+  expect(await sonnet.locator('.tier-facts').innerText()).toBe('구독: 사용량 한도에서 차감 (API 단가 $2/$10 비율) · 컨텍스트 1M · 기본 effort high');
   expect(await select.locator('option').allInnerTexts()).toEqual(expect.arrayContaining(['사용 안 함','claude-opus-5-5','claude-mythos-5-2 — 목록 밖']));
   // The subscription and the API key offer different Astra versions; OpenAI has no heavy slot; Gemini is connected but left out.
   expect((await cell(page,'openai:frontier').locator('.tier-resolved').innerText()).replace(/\s+/g,' ')).toBe('→ gpt-6.2-astra 구독 (API 키는 gpt-6.3-astra)');
@@ -114,7 +127,7 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
   await expect.poll(()=>last('agent.modelTiers')).toEqual({value:{...defaults,openai:{frontier:['astra'],heavy:['gpt-5.5-pro'],standard:['sol','terra'],light:['luna']}}});
   await expect.poll(()=>heavy.locator('.tier-warn').allInnerTexts()).toEqual(['자동 선택 목록 밖(직접 지정)']);
   await expect.poll(async()=>(await heavy.locator('.tier-resolved').innerText()).replace(/\s+/g,' ')).toBe('→ gpt-5.5-pro 구독');
-  expect(await heavy.locator('.tier-facts').innerText()).toBe('가격 미확인');
+  expect(await heavy.locator('.tier-facts').innerText()).toBe('구독: 사용량 한도에서 차감');
   await expect.poll(()=>page.locator('.tier-fold[data-fold="excluded"] li',{hasText:'gpt-5.5-pro'}).count()).toBe(0);
   // 사용 안 함 for Claude frontier: the tier leaves the provider's slots.
   const frontier=cell(page,'anthropic:frontier');

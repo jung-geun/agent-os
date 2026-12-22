@@ -1,4 +1,4 @@
-import {parseProviderFailure,isWorkerFailure} from '@agent-os/providers/provider-errors';
+import {modelRefusalReason,parseProviderFailure,isWorkerFailure} from '@agent-os/providers/provider-errors';
 
 /*
  * Health of the model connections: one broken connection is set aside, the others keep working.
@@ -27,6 +27,8 @@ export interface ConnectionHealth {
  models?:string[];
 }
 export type FaultLevel='connection'|'model';
+/** A model the connection's account answered it cannot serve (see the top), as the connection list carries it. */
+export interface UnavailableModel {id:string;code:string;reason:string;since:string;until:string}
 
 /** Codes that mean the connection itself is broken (its key, its stored settings, its sign-in). */
 export const connectionFaultCodes:ReadonlySet<string>=new Set([
@@ -44,10 +46,11 @@ export const modelFaultCodes:ReadonlySet<string>=new Set(['model_unavailable','p
  * "[provider_auth · …]" bracket). Quota, overload, timeouts, network trouble, bad requests and content policy are not.
  */
 export function faultOf(code:string|null|undefined,message?:string|null):FaultLevel|null{
- const key=code??'';
+ const key=code??'',text=message??'';
+ // A generic HTTP-based worker code (403/auth_failed) can accompany a classified model refusal.
+ if(isWorkerFailure(text)&&parseProviderFailure(text).reason.startsWith(modelRefusalReason)||text.includes('[provider_not_found · '+modelRefusalReason))return 'model';
  if(connectionFaultCodes.has(key))return 'connection';
  if(modelFaultCodes.has(key))return 'model';
- const text=message??'';
  const bracket=/\[(provider_[a-z_]+) ·/.exec(text)?.[1];
  if(bracket==='provider_auth')return 'connection';
  if(bracket==='provider_not_found')return 'model';
@@ -73,9 +76,12 @@ const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…
 export class ProviderHealth {
  private readonly connections=new Map<string,Entry>();
  private readonly models=new Map<string,Map<string,Entry>>();
+ /** Models an account answered it does not have, by connection: remembered longer than the quarantine, for the automatic choices. */
+ private readonly refused=new Map<string,Map<string,Entry>>();
  readonly ttlMs:number;
+ readonly refusalMs:number;
  private readonly now:()=>number;
- constructor({ttlMs=10*60_000,now=Date.now}:{ttlMs?:number;now?:()=>number}={}){this.ttlMs=ttlMs;this.now=now;}
+ constructor({ttlMs=10*60_000,refusalMs=24*60*60_000,now=Date.now}:{ttlMs?:number;refusalMs?:number;now?:()=>number}={}){this.ttlMs=ttlMs;this.refusalMs=refusalMs;this.now=now;}
  /**
   * Records a failed request; returns the level it was recorded at, or null when the failure is not the connection's fault.
   * `message` decides (faultOf); `reason`, when given, is what the owner reads instead (the Korean description of `message`).
@@ -88,15 +94,32 @@ export class ProviderHealth {
   const models=this.models.get(connectionId)??new Map<string,Entry>();
   models.set(modelId,{...entry,since:models.get(modelId)?.since??at});
   this.models.set(connectionId,models);
+  // The longer exclusion is for a plan refusal, not a local catalog or runtime fault.
+  if(message&&parseProviderFailure(message).reason.startsWith(modelRefusalReason)){
+   const refused=this.refused.get(connectionId)??new Map<string,Entry>();
+   refused.set(modelId,{...entry,since:refused.get(modelId)?.since??at,until:at+this.refusalMs});
+   this.refused.set(connectionId,refused);
+  }
   return 'model';
  }
  /** A request that worked: the connection is healthy again (and the model, when given). */
  ok(connectionId:string,modelId?:string){
   this.connections.delete(connectionId);
-  if(modelId){const models=this.models.get(connectionId);models?.delete(modelId);if(models&&!models.size)this.models.delete(connectionId);}
+  if(modelId){
+   const models=this.models.get(connectionId);models?.delete(modelId);if(models&&!models.size)this.models.delete(connectionId);
+   const refused=this.refused.get(connectionId);refused?.delete(modelId);if(refused&&!refused.size)this.refused.delete(connectionId);
+  }
  }
  /** Forgets everything about a connection (it was signed in again, replaced or disconnected). */
- reset(connectionId:string){this.connections.delete(connectionId);this.models.delete(connectionId);}
+ reset(connectionId:string){this.connections.delete(connectionId);this.models.delete(connectionId);this.refused.delete(connectionId);}
+ /** The models this connection's account answered it does not have and that are still remembered, or undefined. */
+ unavailable(connectionId:string):UnavailableModel[]|undefined{
+  const refused=this.refused.get(connectionId),at=this.now(),iso=(value:number)=>new Date(value).toISOString();
+  if(!refused)return undefined;
+  for(const [id,entry] of refused)if(entry.until<=at)refused.delete(id);
+  if(!refused.size){this.refused.delete(connectionId);return undefined;}
+  return [...refused.entries()].map(([id,entry])=>({id,code:entry.code,reason:entry.reason,since:iso(entry.since),until:iso(entry.until)}));
+ }
  /** The connection's health now, or undefined while it is healthy. */
  get(connectionId:string):ConnectionHealth|undefined{
   const at=this.now(),iso=(value:number)=>new Date(value).toISOString();
