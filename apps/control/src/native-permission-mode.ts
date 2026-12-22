@@ -63,6 +63,7 @@ export function permissionModeSettingRows(store:Store){
    if(!parsed.success)throw new AppError('invalid_input','auto, manual, acceptEdits, plan, full 중 하나여야 합니다.',422);
    return parsed.data;
   },
+  risk:(value:unknown,_actor:unknown,current:unknown)=>value==='full'&&current!=='full'?'기본값을 전체 권한으로 하면 모드를 고르지 않은 모든 대화가 기한 없이 확인 카드 없이 모든 명령·파일·인터넷 작업을 실행합니다.':null,
   write:async(value:unknown)=>{await writeDefaultPermissionMode(store,value as PermissionMode);},
  }];
 }

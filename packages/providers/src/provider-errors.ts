@@ -8,6 +8,7 @@
  * category of error-category.ts); the host reads it back with parseProviderFailure, shows it in Korean (providerFailureText) and
  * keeps the AgentOS code (`provider_overloaded`, …) in the run's events and the usage records.
  */
+import { ollamaErrorReason, ollamaReasonKo } from './ollama-errors.ts';
 export const providerErrorTypes = ['overloaded_error', 'rate_limit_error', 'api_error', 'invalid_request_error', 'request_too_large',
   'authentication_error', 'permission_error', 'not_found_error', 'billing_error', 'timeout', 'network', 'aborted', 'unknown'] as const;
 export type ProviderErrorType = typeof providerErrorTypes[number];
@@ -60,6 +61,11 @@ export const providerReasonCodes: readonly { code: string; type: ProviderErrorTy
   { code: 'invalid_api_key', type: 'authentication_error', reason: 'API key invalid', ko: 'API 키가 올바르지 않습니다', bare: true },
   { code: 'insufficient_quota', type: 'billing_error', reason: 'insufficient quota', ko: '크레딧·쿼터가 부족합니다', bare: true },
   { code: 'model_not_found', type: 'not_found_error', reason: 'model not found', ko: '이 계정에서 모델을 찾을 수 없습니다', bare: true },
+  // The account's plan does not include the model (a ChatGPT/Codex subscription asked for a model above its plan): one model's
+  // fault, not the request's, so the connection keeps working and failover moves to the next model (provider-health `faultOf`).
+  { code: 'model_not_available', type: 'not_found_error', reason: 'model not available on this account', ko: '이 계정(구독 플랜)에서 쓸 수 없는 모델입니다', bare: true },
+  { code: 'model_not_supported', type: 'not_found_error', reason: 'model not available on this account', ko: '이 계정(구독 플랜)에서 쓸 수 없는 모델입니다', bare: true },
+  { code: 'unsupported_model', type: 'not_found_error', reason: 'model not available on this account', ko: '이 계정(구독 플랜)에서 쓸 수 없는 모델입니다', bare: true },
   { code: 'unsupported_country_region_territory', type: 'permission_error', reason: 'region not supported', ko: '지원하지 않는 지역에서 보낸 요청입니다', bare: true },
   { code: 'UNAUTHENTICATED', type: 'authentication_error', reason: 'unauthenticated', ko: '인증 정보가 없거나 올바르지 않습니다', bare: true },
   { code: 'PERMISSION_DENIED', type: 'permission_error', reason: 'permission denied', ko: '권한이 없습니다', bare: true },
@@ -101,6 +107,8 @@ export function classifyProviderError(input: { errorMessage?: unknown; errorCode
   type ??= anthropicTypes[declared];
   // Anthropic reports a depleted API balance as a generic HTTP 400, not as a billing error.
   if ((!type || type === 'invalid_request_error') && status === 400 && /\bcredit balance (?:is )?too low to access the Anthropic API\b/i.test(all)) type = 'billing_error';
+  const refusedModel = (!type || type === 'invalid_request_error' || type === 'permission_error' || type === 'not_found_error') && (!coded?.bare || coded.type === 'not_found_error') && modelRefusal.test(all);
+  if (refusedModel) type = 'not_found_error';
   // The provider's own error type in a JSON body or SSE `error` event: {"type":"error","error":{"type":"overloaded_error",…}}.
   type ??= (() => { for (const match of all.matchAll(/"type"\s*:\s*"([a-z_]+)"/g)) { const found = anthropicTypes[match[1]!]; if (found) return found; } return undefined; })();
   if (!type && /overloaded/i.test(all)) type = 'overloaded_error';
@@ -118,8 +126,12 @@ export function classifyProviderError(input: { errorMessage?: unknown; errorCode
   }
   type ??= 'unknown';
   if (!knownTypes.has(type)) type = 'unknown';
-  return { type, ...status !== undefined ? { status } : {}, code: providerErrorCodes[type], reason: reasonOf(type, all, coded?.type === type ? providerCode : undefined) };
+  return { type, ...status !== undefined ? { status } : {}, code: providerErrorCodes[type], reason: refusedModel ? modelRefusalReason : reasonOf(type, all, coded?.type === type ? providerCode : undefined) };
 }
+/** A provider's sentence for "this account may not use this model" (fixed words around the model name; nothing of it is kept). */
+const modelRefusal = /model (?:is|was) not (?:supported|available) (?:when using Codex|with (?:a|your|this) ChatGPT account|for (?:your|this) (?:account|plan|organization))|do(?:es)? not have access to (?:the )?model|model .{0,80}? is not (?:available|supported) (?:on|for|in) (?:your|this) (?:account|plan|subscription)/i;
+/** The fixed reason of such a refusal; `describeProviderFailure` reads it back. */
+export const modelRefusalReason = 'model not available on this account';
 
 /** A short reason from fixed templates; only numbers and allowlisted tokens are taken from the provider's text. */
 function reasonOf(type: ProviderErrorType, all: string, providerCode?: string): string {
@@ -147,6 +159,9 @@ function reasonOf(type: ProviderErrorType, all: string, providerCode?: string): 
   if (type === 'rate_limit_error' && (match = /Retry-After:?\s*(\d+)\s*s/i.exec(all))) return `rate limited (retry after ${match[1]}s)`;
   if (type === 'authentication_error' && /oauth token (?:has )?expired|token expired/i.test(all)) return 'OAuth token expired';
   if (type === 'billing_error' && /credit balance/i.test(all)) return 'credit balance too low';
+  // An Ollama server's own words for a cause the owner can fix (out of memory, a model without tool calling): ollama-errors.ts.
+  const ollama = ollamaErrorReason(all);
+  if (ollama) return ollama.reason;
   // The allowlisted provider code names the cause: "API key invalid (API_KEY_INVALID)".
   if (providerCode) return `${reasonByCode.get(providerCode)!.reason} (${providerCode})`;
   return defaultReasons[type];
@@ -238,6 +253,9 @@ export function describeProviderFailure(failure: ProviderFailure, provider = '�
   const tag = (fallback?: number) => { const status = failure.status ?? fallback; return `(${status !== undefined ? status + ', ' : ''}${failure.type})`; };
   const seconds = /(\d+)s\b/.exec(failure.reason)?.[1];
   const head = '모델 공급자 오류: ';
+  const ollama = ollamaReasonKo(failure.reason);
+  if (ollama) return `${head}${provider}${tag()} — ${ollama}`;
+  if (failure.type === 'not_found_error' && failure.reason.startsWith(modelRefusalReason)) return `${head}${provider} 계정에서 이 모델을 쓸 수 없습니다${tag()} — 구독 플랜에 없는 모델일 수 있습니다. 다른 모델을 고르거나 모델 등급 화면에서 확인하세요.`;
   // A provider code the worker kept (allowlisted): "Gemini: API 키가 올바르지 않습니다 (400 API_KEY_INVALID)".
   const providerCode = /\(([A-Za-z_]{3,60})\)$/.exec(failure.reason)?.[1], named = providerReasonText(providerCode);
   if (named && ['authentication_error', 'permission_error', 'not_found_error', 'billing_error'].includes(failure.type)) {

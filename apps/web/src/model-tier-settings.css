@@ -23,6 +23,7 @@
 .tier-cell[aria-busy=true] :is(.tier-resolved,.tier-facts){opacity:.55}
 .tier-cell>select{width:100%;max-width:100%;min-width:0;padding:7px 9px}
 .tier-cell>small,.tier-facts{font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.tier-refused{font-size:12px;line-height:1.6;overflow-wrap:anywhere;min-width:0}
 .tier-resolved{font-size:13px;line-height:1.6;overflow-wrap:anywhere;min-width:0}
 .tier-badges{display:flex;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%}
 .tier-badges .badge{max-width:100%;overflow:hidden;text-overflow:ellipsis}

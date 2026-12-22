@@ -1,0 +1,37 @@
+/* 설정 › Git 소스 (git-sources.tsx). Shared tokens only (--accent, --border, --surface, --muted, --error) and light-dark() pairs;
+   every row wraps so a 420px window never scrolls sideways. */
+.gts{display:grid;gap:12px;max-width:860px;min-width:0}
+.gts *{box-sizing:border-box}
+.gts p{margin:0}
+.gts code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;overflow-wrap:anywhere}
+.gts-card{display:grid;gap:10px;min-width:0;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+.gts-card.on{border-color:var(--accent)}
+.gts-card h3{margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px;overflow-wrap:anywhere}
+.gts-list{display:grid;gap:10px}
+.gts-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:8px;min-width:0}
+.gts-head>div:first-child{display:grid;gap:4px;min-width:0;flex:1 1 220px}
+.gts-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-width:0}
+.gts-grow{flex:1 1 200px;min-width:0}
+.gts-wrap{overflow-wrap:anywhere;word-break:break-word}
+.gts-badge{display:inline-block;padding:1px 8px;border-radius:10px;border:1px solid var(--border);font-size:12px;font-weight:600;color:var(--muted)}
+.gts-badge.on{border-color:var(--accent);color:var(--accent-text,var(--accent))}
+.gts-badge.bad{border-color:var(--error);color:var(--error)}
+.gts-facts{display:grid;gap:4px;margin:0;min-width:0}
+.gts-facts>div{display:grid;grid-template-columns:minmax(72px,max-content) minmax(0,1fr);gap:8px;min-width:0}
+.gts-facts dt{font-weight:600;font-size:13px;color:var(--muted)}
+.gts-facts dd{margin:0;min-width:0}
+.gts-form{display:grid;gap:10px;min-width:0}
+.gts-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;min-width:0}
+.gts-span{grid-column:1/-1}
+.gts-field{display:grid;gap:4px;min-width:0}
+.gts-field>span{font-weight:600;font-size:13px}
+.gts-field input,.gts-field select,.gts-field textarea{width:100%;min-width:0;max-width:100%}
+.gts-field textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;resize:vertical}
+.gts-check{display:flex;gap:6px;align-items:flex-start;min-width:0;overflow-wrap:anywhere}
+.gts-method,.gts-keys{display:flex;flex-wrap:wrap;gap:12px;border:0;padding:0;margin:0;min-width:0}
+.gts-keys{display:grid;gap:4px}
+.gts-method legend,.gts-keys legend{font-weight:600;font-size:13px;margin-bottom:4px;overflow-wrap:anywhere;white-space:normal}
+.gts-hostkey{display:grid;gap:8px;min-width:0}
+.gts-recent{margin:0;padding-left:18px;display:grid;gap:4px;font-size:13px}
+.gts-ok{color:#1d5a2b;color:light-dark(#1d5a2b,#96d09d)}
+.gts-warning{padding:8px 12px;border-radius:8px;border:1px solid #e8c27a;border:1px solid light-dark(#e8c27a,#53401a);background:#fff8e6;background:light-dark(#fff8e6,#28210d);color:#5b4200;color:light-dark(#5b4200,#dabf88);overflow-wrap:anywhere}

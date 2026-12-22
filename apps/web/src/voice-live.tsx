@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useId,useRef,useState} from 'react';
+import {useCallback,useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {VoiceLiveStatus,type VoiceLiveEngine,type VoiceLiveSettings} from '@agent-os/contracts/voice-live';
 import {api} from './api.ts';
@@ -62,13 +62,15 @@ function useChoice(kind:DeviceKind,options:readonly DeviceOption[]){
 
 /** The composer's "라이브" button and its overlay. */
 export function LiveVoiceButton({sessionId,onSession,disabled}:{sessionId:string|null;onSession:(id:string)=>void;disabled?:boolean}){
- const [open,setOpen]=useState(false),button=useRef<HTMLButtonElement>(null);
+ const [open,setOpen]=useState(false),button=useRef<HTMLButtonElement>(null),returning=useRef(false);
+ // Back to the button once the dialog is gone (its own pending focus could still take it before).
+ useLayoutEffect(()=>{if(!open&&returning.current){returning.current=false;button.current?.focus();}},[open]);
  return <>
   <button ref={button} type="button" className="chat-voice-button chat-live-button" aria-haspopup="dialog" aria-expanded={open} disabled={disabled}
    aria-label="라이브 음성 대화" title="라이브 음성 대화 — 실시간으로 말하고 들으며 에이전트에게 일을 맡깁니다" onClick={()=>setOpen(true)}>
    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 10h1.5M6.5 6.5v7M10 3.5v13M13.5 6.5v7M16.5 10H17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg>
   </button>
-  {open&&typeof document!=='undefined'&&createPortal(<LiveOverlay sessionId={sessionId} onSession={onSession} onClose={()=>{setOpen(false);button.current?.focus();}}/>,document.body)}
+  {open&&typeof document!=='undefined'&&createPortal(<LiveOverlay sessionId={sessionId} onSession={onSession} onClose={()=>{returning.current=true;setOpen(false);}}/>,document.body)}
  </>;
 }
 

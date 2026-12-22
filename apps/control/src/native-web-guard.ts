@@ -45,8 +45,10 @@ export function isBlockedAddress(address:string):boolean{
 }
 
 export interface GuardOptions {
- /** Tests only: an address that is allowed although it is private (e.g. a local fixture server). */
+ /** An address that is allowed although it is private: tests (a local fixture server) and the owner's Ollama connections (ollama-connections.ts: loopback and LAN, never link-local or metadata). */
  allowAddress?:(address:string)=>boolean;
+ /** Exact address policy for callers with their own trust boundary. Applied to every DNS result before pinning. */
+ validateAddress?:(address:string)=>boolean;
  signal?:AbortSignal|undefined;
  maxBytes?:number;
  timeoutMs?:number;
@@ -74,7 +76,7 @@ const denied=(message:string)=>new AppError('forbidden',message,403);
 
 function resolveSafe(hostname:string,options:GuardOptions):Promise<{address:string;family:4|6}>{
  const host=options.resolveHost?.(hostname)??hostname.replace(/^\[|\]$/g,'');
- const permitted=(address:string)=>!isBlockedAddress(address)||options.allowAddress?.(address)===true;
+ const permitted=(address:string)=>options.validateAddress?.(address)??(!isBlockedAddress(address)||options.allowAddress?.(address)===true);
  const literal=isIP(host);
  if(literal){
   if(!permitted(host))return Promise.reject(denied('차단된 주소입니다 (내부·사설·메타데이터 네트워크): '+host));

@@ -11,7 +11,7 @@
 
 | 화면 | 경로 | 근거 |
 |---|---|---|
-| 웹 | 설정 → "AgentOS 설정" (불리언=스위치, 고정 목록=선택, 범위=숫자, 그 밖 JSON) | `apps/web/src/control-panel-items.tsx:47`, `apps/web/src/agentos-settings-page.tsx:6-30`(`kindOf`), 라우트 `apps/control/src/agentos-settings-routes.ts:48-49` |
+| 웹 | 설정 → AgentOS › "고급 설정"(분류 탭, [settings-app.md](settings-app.md); 불리언=스위치, 고정 목록=선택, 범위=숫자, 그 밖 JSON) | `apps/web/src/control-panel-items.tsx:47`, `apps/web/src/agentos-settings-page.tsx:6-30`(`kindOf`), 라우트 `apps/control/src/agentos-settings-routes.ts:48-49` |
 | TUI / CLI | `agentos tui settings`, `agentos settings list/get/set KEY VALUE [--confirm]` | `scripts/agentos-cli/tui-screens.ts:144-170`(편집·확인 모달 157-167행), `scripts/agentos-cli/args.ts:102-111`, 서버 `apps/control/src/cli-routes.ts:142-147` → `AgentOSSettings.ownerSet`(`agentos-settings.ts:387`) |
 | 채팅(에이전트) | `agentos_settings` 도구 list/get/set/history | `apps/control/src/agentos-settings-tool.ts:29-47` → `AgentOSSettings.set`(`agentos-settings.ts:417`) |
 
@@ -38,7 +38,7 @@
 | `terminal.agents/viewer/autoOpen` | `agent-terminals-tool.ts:35-49` | manager | N | N |
 | `discord.catchUp`, `slack.catchUp`, `telegram.keepHistory` | `chat-retry.ts:54-58` | manager | N | N |
 | `discord.forumTags` | `discord-forum.ts:228` | manager | N | N |
-| `update.channel`, `update.auto` | `package-update.ts:31-44` | manager | C(beta) | C |
+| `update.channel`, `update.auto`(새 설치 off), `update.keepReleases`, `update.watchMinutes`, `update.periodicCheck` | `package-update.ts:31-44` | manager | C(beta) | C |
 | `turns.turns`, `turns.unlimited` | `agentos-settings.ts:242-243` | manager | N | N(무제한은 C: 비용) |
 | `discord.enabled` / `allowedUserIds` / `managerUserIds` / `allowedChannels` / `pairing` / `botProfile` | `:260-270` | manager (manager 목록은 owner) | C(끄기·본인 제외) | allowedUserIds **추가**는 A(새 사람에게 에이전트 접근), 제거 C, managerUserIds O+A |
 | `telegram.*`, `slack.*` 같은 4종 | `:133-158`(`chatChannelSettings`), `:271-278` | 같음 | 같음 | 같음 |

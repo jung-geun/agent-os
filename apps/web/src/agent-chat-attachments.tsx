@@ -71,17 +71,19 @@ export function useAttachments(){
  const [items,setItems]=useState<Picked[]>([]),[notice,setNotice]=useState(''),[announce,setAnnounce]=useState('');
  const latest=useRef(items);latest.current=items;
  const running=useRef(new Map<string,()=>void>());
+ // Uploads that ended or were taken out: an effect of an older render still shows them as uploading and must not send them again.
+ const ended=useRef(new Set<string>());
  const patch=(key:string,change:Partial<Picked>)=>setItems(current=>current.map(item=>item.key===key?{...item,...change}:item));
  // Starts waiting uploads, a few at a time (each holds its file as base64 while it goes).
  useEffect(()=>{
   for(const item of items){
-   if(item.status!=='uploading'||running.current.has(item.key)||running.current.size>=concurrent)continue;
+   if(item.status!=='uploading'||ended.current.has(item.key)||running.current.has(item.key)||running.current.size>=concurrent)continue;
    const key=item.key;
    running.current.set(key,()=>undefined);
    void upload(item.file,value=>patch(key,{progress:value}),abort=>running.current.set(key,abort)).then(
-    saved=>{running.current.delete(key);patch(key,{status:'done',progress:1,id:saved.id,error:''});setAnnounce((item.file.name||'파일')+' 업로드 완료');},
+    saved=>{ended.current.add(key);running.current.delete(key);patch(key,{status:'done',progress:1,id:saved.id,error:''});setAnnounce((item.file.name||'파일')+' 업로드 완료');},
     reason=>{
-     running.current.delete(key);
+     ended.current.add(key);running.current.delete(key);
      if(reason instanceof DOMException&&reason.name==='AbortError')return;
      const message=reason instanceof Error?reason.message:'올리지 못했습니다.';
      patch(key,{status:'failed',error:message});setAnnounce((item.file.name||'파일')+' 업로드 실패: '+message);
@@ -107,14 +109,15 @@ export function useAttachments(){
  const remove=(key:string)=>{
   const item=latest.current.find(entry=>entry.key===key);
   if(!item)return;
-  running.current.get(key)?.();running.current.delete(key);
+  ended.current.add(key);running.current.get(key)?.();running.current.delete(key);
   if(item.url)URL.revokeObjectURL(item.url);
   setItems(current=>current.filter(entry=>entry.key!==key));setNotice('');setAnnounce((item.file.name||'파일')+' 뺐습니다');
  };
- const retry=(key:string)=>patch(key,{status:'uploading',progress:0,error:'',from:null});
+ const retry=(key:string)=>{ended.current.delete(key);patch(key,{status:'uploading',progress:0,error:'',from:null});};
  const clear=()=>{
   for(const abort of running.current.values())abort();
   running.current.clear();
+  for(const item of latest.current)ended.current.add(item.key);
   for(const item of latest.current)if(item.url)URL.revokeObjectURL(item.url);
   setItems([]);setNotice('');
  };

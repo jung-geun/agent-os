@@ -121,6 +121,7 @@ describe('agent limits and the waiting room in a running service',()=>{
   await f.store.set(paneSettingsFile,JSON.stringify({confirmOther:false}));
   let releaseB!:()=>void;const gateB=new Promise<void>(resolve=>{releaseB=resolve;});
   const never=new Promise<void>(()=>undefined);
+  let finishedB!:()=>void;const doneB=new Promise<void>(resolve=>{finishedB=resolve;});
   let paneB='',paneC='',seenA:string[]=[],seenSearch:string[]=[];
   const {service}=await make((request):Turn=>{
    const user=firstUser(request);
@@ -134,7 +135,8 @@ describe('agent limits and the waiting room in a running service',()=>{
     case 0:return {tools:[{name:'pane',args:{action:'list'}}]};
     case 1:return {tools:[{name:'pane',args:{action:'read',pane:paneB}}]};
     case 2:return {tools:[{name:'pane',args:{action:'send',pane:paneB,text:'please finish',mode:'steer'}}]};
-    case 3:return {tools:[{name:'pane',args:{action:'wait',pane:paneB,until:'output:B finished work',timeoutMs:30000}}]};
+    // B is already finished when A starts to wait: its output since A's instruction still counts, the instruction itself does not.
+    case 3:return {hold:doneB,tools:[{name:'pane',args:{action:'wait',pane:paneB,until:'output:finish',timeoutMs:5000}}]};
     case 4:return {tools:[{name:'pane',args:{action:'wait',pane:paneB,until:'idle',timeoutMs:30000}}]};
     case 5:return {tools:[{name:'pane',args:{action:'cancel',pane:paneC}}]};
     default:return {text:'A done'};
@@ -147,6 +149,7 @@ describe('agent limits and the waiting room in a running service',()=>{
   await waitFor(async()=>(await service.detail(b.id)).events.some(event=>event.type==='run.started')&&(await service.detail(c.id)).events.some(event=>event.type==='run.started'));
   // B is let go once the instruction reached it.
   void waitFor(async()=>(await service.detail(b.id)).events.some(event=>event.type==='run.steered'),30_000).then(releaseB,releaseB);
+  void waitFor(async()=>(await service.detail(b.id)).events.some(event=>event.type==='run.finished'),30_000).then(finishedB,finishedB);
   const runA=await service.submit(a.id,{message:'A-task: use the pane tool',idempotencyKey:'a'});
   expect(await service.completion(runA.runId,AbortSignal.timeout(40_000))).toMatchObject({state:'succeeded',finalText:'A done'});
   const out=(await service.detail(a.id)).events.filter(event=>event.runId===runA.runId&&event.type==='tool.result').map(event=>JSON.stringify(event.payload));

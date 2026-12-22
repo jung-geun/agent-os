@@ -27,7 +27,7 @@ export class DetachedJobs {
   job.text=mask(text).slice(0,6000);job.label=mask(job.label);
   if(this.history.size>=128)this.history.delete(this.history.keys().next().value!);
   this.history.set(entry.parentRunId+job.id,{conversationId:entry.conversationId,requester:entry.requester,job:{...job,state,done:Promise.resolve()}});
-  if(state!=='cancelled'&&!job.waits)this.completed({job:true,runId:entry.parentRunId+':'+job.id,conversationId:entry.conversationId,parentRunId:entry.parentRunId,requester:entry.requester,title:mask(job.label),state,finalText:mask(text).slice(0,1500),errorMessage:null});
+  if(state!=='cancelled'&&!job.waits)this.completed({jobId:job.id,runId:entry.parentRunId+':'+job.id,conversationId:entry.conversationId,parentRunId:entry.parentRunId,requester:entry.requester,title:job.label,state,finalText:null,errorMessage:null});
   return true;
  }
  stop(conversationId?:string){for(const [key,e] of this.history)if(!conversationId||conversationId===e.conversationId)this.history.delete(key);let count=0;for(const [job,entry] of this.entries){if(conversationId&&entry.conversationId!==conversationId)continue;this.entries.delete(job);clearTimeout(entry.timer);entry.jobs.cancel({id:job.id});count++;}return count;}

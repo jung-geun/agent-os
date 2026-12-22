@@ -76,6 +76,27 @@ describe('model failover: the policy',()=>{
   expect(fallbackChain([claudeConnection,{...codexConnection,status:'disconnected'}],{connectionId:A,model:'claude-opus-5-5'},{setting})).toEqual([]);
  });
 
+ it('keeps both Ollama providers out of implicit fallback but accepts explicitly named models',()=>{
+  const start={connectionId:A,model:'claude-opus-5-5'};
+  for(const providerId of ['ollama','ollama-cloud']){
+   // Use an otherwise automatically eligible model ID so the provider exclusion is exercised.
+   const local={...codexConnection,providerId};
+   const list=[claudeConnection,local];
+   const requested={connectionId:local.id,model:'gpt-6.2-sol'};
+   expect(fallbackChain(list,start)).not.toContainEqual(requested);
+   expect(fallbackChain(list,start,{setting:[requested]})).toEqual([requested]);
+   expect(fallbackChain(list,start,{setting:[requested],tier:'light'})).toEqual([requested]);
+  }
+ });
+ it('keeps account refusals out of implicit paid fallbacks, but respects an explicit chain',()=>{
+  const id='gpt-6.2-astra',start={connectionId:C,model:id},api={connectionId:G,model:'gpt-6-astra'};
+  const sub={...codexConnection,methodId:'oauth',models:[{id},{id:'gpt-6.2-sol'}],unavailableModels:[{id,until:new Date(Date.now()+60_000).toISOString()}]};
+  const key={...codexConnection,id:G,methodId:'api-key',models:[{id:api.model}]};
+  const list=[sub,key];
+  expect(fallbackChain(list,start)).toEqual([{connectionId:C,model:'gpt-6.2-sol'}]);
+  expect(fallbackChain(list,start,{setting:[api]})).toEqual([api]);
+ });
+
  it('opens the circuit breaker after N failures within the window and closes it after the pause',()=>{
   let now=0;
   const breaker=new CircuitBreaker({failures:3,windowMs:300_000,openMs:300_000},()=>now);

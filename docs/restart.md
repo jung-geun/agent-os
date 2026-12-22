@@ -16,7 +16,7 @@ agentos restart --help
 | 어디서 | 누가 | 확인 |
 |---|---|---|
 | 터미널 `agentos restart` | 이 컴퓨터의 소유자 | 터미널이면 `[y/N]` (`--yes`로 생략) |
-| 웹 **설정 → AgentOS 설정 → AgentOS 다시 시작** | 웹 콘솔 소유자 (에이전트 자격 증명은 거부) | 진행 중 작업 수를 보여 주는 확인 대화상자 |
+| 웹 **설정 → AgentOS › 고급 설정 → 시스템 탭 → AgentOS 다시 시작** | 웹 콘솔 소유자 (에이전트 자격 증명은 거부) | 진행 중 작업 수를 보여 주는 확인 대화상자 |
 | 채팅 `/restart` (웹·Discord·Telegram·Slack) | 웹 콘솔 소유자, 채널 관리자 | `/restart`는 안내만, `/restart confirm`이 실행 (`no-resume`, `graceful` 덧붙임 가능) |
 
 에이전트가 스스로 재시작하는 도구는 없습니다. 에이전트는 `agentos_status`에서 마지막 재시작(시각·사유·결과)을 볼 수만 있습니다.

@@ -117,6 +117,8 @@
 .chat-tool[data-state="running"] .chat-tool-mark{background:#1266dc;animation:chat-pulse 1.1s ease-in-out infinite}
 .chat-tool[data-state="failed"] .chat-tool-mark{background:#c24141}
 .chat-tool-detail{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#5a6b7b;color:light-dark(#5a6b7b,#aab3bb);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+/* The tool name never shrinks into two lines; the detail beside it gives way. */
+.chat-tool>button>strong{flex:none;white-space:nowrap}
 .chat-tool small{flex:none;color:#5f7083;color:light-dark(#5f7083,#a8b0b9);font-size:11.5px}
 .chat-tool-more{min-width:0;margin:2px 0 6px 24px}
 .chat-tool-more pre{margin:4px 0 0;max-height:260px;overflow:auto;padding:8px 10px;border-radius:6px;background:#f1f4f8;background:light-dark(#f1f4f8,#20252a);font-size:12px;white-space:pre;overflow-wrap:normal}
@@ -719,3 +721,7 @@ label.chat-ask-option:has(input:checked){border-color:#1266dc;background:#eaf1fb
 .chat-children-chip:hover{background:#eef4fb;background:light-dark(#eef4fb,#262c33)}
 .chat-children-chip:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
 .chat-children-chip b{font-weight:600;color:#b3261e;color:light-dark(#b3261e,#f2a29b)}
+
+.chat-run-history { margin: .5rem 0; }
+.chat-run-history > summary { cursor: pointer; color: #46596c; color: light-dark(#46596c,#b2bbc5); font-size: .875rem; }
+.chat-run-history > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

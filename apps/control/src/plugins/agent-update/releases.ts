@@ -14,7 +14,7 @@ import {ReleaseWatcher,type ReleaseWatcherOptions} from '../../upgrade-releases.
  *   GET  /api/upgrade                 status (releases included) for the upgrade window and the notification bell
  *   GET  /api/upgrade/:id             one upgrade
  *   POST /api/upgrade/:id/revert      undo the newest successful upgrade (= go back to the previous release)
- *   PUT  /api/upgrade/releases        upgrade.autoRelease on/off
+ *   PUT  /api/upgrade/releases        upgrade.autoRelease on/off (off, as a new install stores it: a new tag is reported, the owner applies it)
  *   POST /api/upgrade/releases/check  check now
  * Applying stays the core UpgradeService and its detached runner (backup, apply, type check, build, restart, health, rollback).
  * Approving or rejecting an agent's proposal (/api/upgrade/:id/approve|reject) stays in agent-upgrade: only dev mode makes proposals.
@@ -74,7 +74,7 @@ export function installReleaseUpdates(ctx:PluginContext,bridge:ReleaseUpdateBrid
 export function describeReleases(status:ReleaseWatchStatus|null):string{
  if(!status)return '릴리스 감시가 설정되지 않았습니다.';
  if(status.notApplicable)return status.notApplicable;
- const lines=['릴리스 태그 감시: '+(status.remote??'origin')+', '+status.intervalHours+'시간마다, 자동 적용(upgrade.autoRelease): '+(status.auto?'켜짐':'꺼짐 — 확인만'),
+ const lines=['릴리스 태그 감시: '+(status.remote??'origin')+', '+status.intervalHours+'시간마다, 자동 적용(upgrade.autoRelease): '+(status.auto?'켜짐':'꺼짐 — 확인만 (적용은 소유자가 설정 › 업데이트에서)'),
   '설치된 버전: '+(status.installedVersion??'알 수 없음')+', 원격 최신 태그: '+(status.latestTag??'없음')];
  if(status.lastCheckAt)lines.push('마지막 확인: '+status.lastCheckAt+(status.lastResult?' — '+status.lastResult.message:''));
  else lines.push('아직 확인한 적이 없습니다.');

@@ -67,6 +67,8 @@ describe('/resume in a Discord channel',()=>{
   const [queued]=await f.db.sql`SELECT e.payload FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.type='run.queued' AND r.idempotency_key LIKE 'resume:%'`;
   expect(JSON.stringify(queued!.payload)).toContain('"kind":"discord"');
   expect(JSON.stringify(queued!.payload)).toContain(OWNER);
+  // The answer can show in the channel just before its run is recorded as ended; until then /resume rightly says it is still going.
+  await until(async()=>{const [row]=await f.db.sql`SELECT state FROM native_runs WHERE idempotency_key LIKE 'resume:%'`;return row?.state==='succeeded';},'end of the continued run');
   await agent.whenIdle();
   // Nothing left to continue now.
   discord.message('/resume 다시');

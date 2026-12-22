@@ -43,6 +43,7 @@ test('all production registrars are classified, including dynamic and inline rou
    for(const name of names){const register=module[name] as (...args:any[])=>unknown;assert.equal(typeof register,'function',name);await(name==='registerArtifactRoutes'?register(app,unused,unused):register(app,services));registrarCount++;}
   }
   assert.ok(found.has('GET /api/dev-hosts/connections'));
+  assert.ok(found.has('GET /api/git-sources')&&found.has('POST /api/git-sources/:id/test')&&found.has('GET /api/cli/git-sources'),'Git 소스 routes must be registered and classified');
   assert.ok(found.has('POST /api/dev-hosts/:alias/connection'),'development sandbox connections must use the registered owner route');
   assert.ok(registrarCount>0,'The production registration import scan must not silently become empty');
   // Registrars that main.ts calls through an installer (startAutomations, installMcpServers) rather than importing them directly.

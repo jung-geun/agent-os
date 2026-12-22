@@ -47,7 +47,7 @@ function markup(){
   <form class="chat-composer">${cards}<ul class="chat-commands"><li aria-selected="true"><code>/btw<span> &lt;질문&gt;</span></code><span>곁가지로 묻습니다</span><em class="chat-side-tag">곁가지</em></li><li><code>/model</code><span>모델</span><em class="chat-side-tag">보기만 곁가지</em></li></ul></form></section></div>`;
 }
 
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 describe.skipIf(chrome===null)('side answer and origin colours in a real browser',()=>{
  let browser:Browser,css:string;
  beforeAll(async()=>{

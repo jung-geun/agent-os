@@ -87,7 +87,7 @@ describe('이어서 진행 in the web chat',()=>{
 // The real chat in Chrome (audit fixtures): the conversation 라이브러리 창 디자인 점검 ended on a provider error, sub-agent 5 failed.
 const root=fileURLToPath(new URL('../..',import.meta.url));
 let server:ViteDevServer|undefined;
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 describe.skipIf(chrome===null)('이어서 진행 in the real chat',()=>{
  let browser:Browser,base:string;
  beforeAll(async()=>{

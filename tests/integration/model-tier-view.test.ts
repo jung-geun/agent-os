@@ -37,6 +37,23 @@ describe('what the tier slots resolve to (model-tier-view)',()=>{
   expect(autoSlots()).toBe(defaultAutoSlots);
  });
 
+ it('shows gpt-6.2-astra as a subscription model when the ChatGPT sign-in lists it, subscription first, with the API key as fallback',()=>{
+  const connections=tierConnections().reverse().map(item=>item.id===tierIds.openaiKey?{...item,models:[{id:'gpt-6.2-astra'}]}:item);
+  const openai=provider(view({connections}),'openai'),astra=openai.models.find(model=>model.id==='gpt-6.2-astra')!;
+  expect(openai.cells.frontier.resolved).toEqual({subscription:'gpt-6.2-astra',api:'gpt-6.2-astra'});
+  expect(astra.accounts.map(account=>[account.connectionId,account.billing])).toEqual([[tierIds.codex,'subscription'],[tierIds.openaiKey,'api']]);
+  expect(astra.unavailable).toBeUndefined();
+ });
+
+ it('passes over a model the subscription account refused: the cell falls back to the next model and the row names the refusal; the API key still offers it',()=>{
+  const until=new Date(Date.now()+3_600_000).toISOString();
+  const connections=tierConnections().map(item=>item.id===tierIds.codex?{...item,models:[...item.models,{id:'gpt-6-astra'}],unavailableModels:[{id:'gpt-6.2-astra',until,code:'not_found',reason:'model not available on this account'}]}:item.id===tierIds.openaiKey?{...item,models:[{id:'gpt-6.2-astra'}]}:item);
+  const openai=provider(view({connections}),'openai'),astra=openai.models.find(model=>model.id==='gpt-6.2-astra')!;
+  expect(openai.cells.frontier.resolved).toEqual({subscription:'gpt-6-astra',api:'gpt-6.2-astra'});
+  expect(astra.accounts.map(account=>account.billing)).toEqual(['api']);
+  expect(astra.unavailable?.map(item=>[item.connectionId,item.billing])).toEqual([[tierIds.codex,'subscription']]);
+ });
+
  it('lists the connected models nothing picks with the reason',()=>{
   const reasons=Object.fromEntries(view().excluded.map(item=>[item.id,item.reason]));
   expect(reasons['gpt-5.5-pro']).toBe('이전 세대·표 밖 (pro 계열)');

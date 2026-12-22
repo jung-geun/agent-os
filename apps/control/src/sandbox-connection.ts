@@ -11,7 +11,7 @@ export interface MasterPlan {alias:string;options:string[];env:Record<string,str
 export type LaunchMaster=(plan:MuxChannel)=>ChildProcessWithoutNullStreams;
 const launch:LaunchMaster=plan=>spawn(plan.file,plan.args,{cwd:plan.localCwd,env:plan.env,stdio:'pipe'});
 export interface ConnectionStatus {state:'connected'|'reconnecting'|'disconnected';openMs:number|null}
-interface Slot {status:ConnectionStatus;ready:Promise<void>;fail?:(e:Error)=>void;child?:ChildProcessWithoutNullStreams;socket?:string;retry?:NodeJS.Timeout;attempt:number}
+interface Slot {forwards?:{socket:string;key:string;ports:Promise<number[]>};status:ConnectionStatus;ready:Promise<void>;fail?:(e:Error)=>void;child?:ChildProcessWithoutNullStreams;socket?:string;retry?:NodeJS.Timeout;attempt:number}
 const unavailable=(text:string)=>new AppError('sandbox_disconnected',text,503);
 const optionArgs=(options:string[])=>options.flatMap(value=>['-o',value]);
 
@@ -56,6 +56,29 @@ export class SandboxConnections {
     retry(error??unavailable('샌드박스 SSH 연결이 끊겼습니다. 실행 중이던 명령은 재시도하지 않습니다.'));};
    child.once('error',error=>finish(null,error));child.once('close',code=>finish(code));
   })().catch(error=>{ready.reject(error);if(live())this.close(alias);});
+ }
+ /**
+  * Remote forwards on the shared connection: 127.0.0.1:<allocated> on the development computer to 127.0.0.1:<port> here (the Git 소스
+  * relay, git-relay.ts). Asked of the master once per connection generation (`ssh -O forward`, the port is allocated by the remote
+  * sshd and printed); a reconnect asks again. Only the loopback of the remote computer is bound; nothing is stored there.
+  */
+ async forward(alias:string,ports:readonly number[]):Promise<number[]>{
+  this.checkChannel(alias);await this.open(alias);this.checkChannel(alias);const slot=this.slots.get(alias);
+  if(!slot?.socket||slot.status.state!=='connected')throw unavailable('샌드박스가 재연결 중입니다.');
+  const key=ports.join(',');
+  if(slot.forwards?.socket===slot.socket&&slot.forwards.key===key)return slot.forwards.ports;
+  const socket=slot.socket,directory=this.directory;
+  const one=(port:number)=>new Promise<number>((done,fail)=>{
+   const child=spawn(SSH_BINARY,['-F','/dev/null','-S',socket,'-O','forward','-R','127.0.0.1:0:127.0.0.1:'+port,'--',alias],{cwd:directory,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},stdio:['ignore','pipe','pipe']});
+   let out='',err='';const timer=setTimeout(()=>child.kill(),10_000);timer.unref();
+   child.stdout.on('data',(b:Buffer)=>{out+=b.toString();});child.stderr.on('data',(b:Buffer)=>{err+=b.toString();});
+   child.once('error',error=>{clearTimeout(timer);fail(error);});
+   child.once('close',code=>{clearTimeout(timer);const allocated=Number(/(\d{2,5})/.exec(out)?.[1]);if(code===0&&allocated>0&&allocated<65536)done(allocated);else fail(unavailable('개발 컴퓨터에 포트 전달을 열지 못했습니다(sshd AllowTcpForwarding 확인): '+err.trim().slice(0,200)));});
+  });
+  const pending=(async()=>{const out:number[]=[];for(const port of ports)out.push(await one(port));return out;})();
+  slot.forwards={socket,key,ports:pending};
+  pending.catch(()=>{if(slot.forwards?.ports===pending)slot.forwards=undefined;});
+  return pending;
  }
  async channel(alias:string,argv:readonly string[],pty=false):Promise<MuxChannel>{
   this.checkChannel(alias);await this.open(alias);this.checkChannel(alias);const slot=this.slots.get(alias);

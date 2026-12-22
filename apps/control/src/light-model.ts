@@ -8,6 +8,8 @@ import {autoEligible} from './model-allowlist.ts';
 import {pickTierModel,type RouterConnection} from './native-model-router.ts';
 import {LlmRedaction,redactedStream} from './llm-redaction.ts';
 import {safety} from './safety-runtime.ts';
+import {isOllamaProvider} from '@agent-os/contracts/ollama';
+import {ollamaLightChoice} from './ollama-light.ts';
 
 /*
  * One short request to the small ("light" tier) model, without tools, for AgentOS's own background jobs (skill-workshop.ts,
@@ -39,8 +41,12 @@ export async function lightCandidates(host:LightModelHost):Promise<{connectionId
   const spec=pick?pick(items):items.find(item=>item.id===model);
   if(spec&&spec.input.includes('text')&&!out.some(item=>item.connectionId===connection&&item.spec.id===spec.id))out.push({connectionId:connection,spec});
  };
+ // A local Ollama model the owner switched on for background requests goes first (ollama-light.ts; off by default).
+ const local=await ollamaLightChoice(host.options.store,connections);
+ if(local)await add(local.connectionId,local.model);
  if(tier)await add(tier.connectionId,tier.model);
- await add(connectionId,undefined,items=>items.filter(item=>item.input.includes('text')&&autoEligible(item)&&smallName.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0]);
+ // On an Ollama connection no other model is picked by its name: the default model itself answers (docs/ollama.md).
+ if(!isOllamaProvider(own?.providerId))await add(connectionId,undefined,items=>items.filter(item=>item.input.includes('text')&&autoEligible(item)&&smallName.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0]);
  await add(connectionId,config.model);
  return out;
 }

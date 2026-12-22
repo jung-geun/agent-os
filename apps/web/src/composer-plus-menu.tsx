@@ -1,4 +1,4 @@
-import {useEffect,useId,useRef,useState,type KeyboardEvent,type ToggleEvent} from 'react';
+import {useEffect,useId,useLayoutEffect,useRef,useState,type KeyboardEvent,type ToggleEvent} from 'react';
 import {createPortal} from 'react-dom';
 import {nativeAttachmentLimits} from '@agent-os/contracts/native-agent';
 import {LiveOverlay} from './voice-live.tsx';
@@ -23,7 +23,9 @@ const icons={
 
 export function ComposerPlusMenu({sessionId,recorder,attachDisabled,recordDisabled,onAttach,onSession,className}:{sessionId:string|null;recorder:Recorder;/** No more attachments (a message in flight, or the limit). */attachDisabled:boolean;recordDisabled:boolean;onAttach:()=>void;onSession:(id:string)=>void;className?:string}){
  const base=useId(),menu=useRef<HTMLDivElement>(null),button=useRef<HTMLButtonElement>(null);
- const [open,setOpen]=useState(false),[settings,setSettings]=useState(false);
+ const [open,setOpen]=useState(false),[settings,setSettings]=useState(false),returning=useRef(false);
+ // Back to the button once the dialog is gone: focused earlier, the dialog's own pending focus could still take it and lose it.
+ useLayoutEffect(()=>{if(!settings&&returning.current){returning.current=false;button.current?.focus();}},[settings]);
  const reply=useVoiceReply(sessionId),recording=recorder.state==='recording';
  const close=()=>{const panel=menu.current;if(panel?.matches(':popover-open'))panel.hidePopover();};
  const items=()=>[...menu.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)')??[]];
@@ -70,6 +72,6 @@ export function ComposerPlusMenu({sessionId,recorder,attachDisabled,recordDisabl
     </ul>
    </section>
   </div>
-  {settings&&typeof document!=='undefined'&&createPortal(<LiveOverlay sessionId={sessionId} onSession={onSession} onClose={()=>{setSettings(false);button.current?.focus();}}/>,document.body)}
+  {settings&&typeof document!=='undefined'&&createPortal(<LiveOverlay sessionId={sessionId} onSession={onSession} onClose={()=>{returning.current=true;setSettings(false);}}/>,document.body)}
  </span>;
 }
