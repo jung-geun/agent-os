@@ -484,6 +484,8 @@ export function renderHead(fold:RunFold,children:readonly ChildLink[]=[]){
  return [fold.terminal&&activeChildren(children).length?'⚡ 분리 실행 중 · 하위 '+activeChildren(children).length+'개':'',fold.terminal&&fold.jobs.size?fold.asyncLine:'',fold.notice,fold.compaction&&'-# '+plain(fold.compaction),fold.failover&&'-# '+plain(fold.failover),renderTodos(fold.todos,fold.state),activeChildren(children).map(childLine).join('\n')].filter(Boolean).join('\n\n');
 }
 
+export const suppressNotifications=4096;
+
 export interface DiscordPoster {
  /** Posts a message and returns its id. */
  send(channelId:string,body:Record<string,unknown>):Promise<string>;
@@ -522,7 +524,7 @@ export class LiveMessage {
  #shown='';
  #desired='';
  #scheduled=false;
- constructor(readonly poster:DiscordPoster,readonly lane:Lane,readonly channelId:string,readonly options:{reference?:string;redact:(value:string)=>string;report:(message:string)=>void}){}
+ constructor(readonly poster:DiscordPoster,readonly lane:Lane,readonly channelId:string,readonly options:{redact:(value:string)=>string;report:(message:string)=>void}){}
  set(content:string){
   const value=discordTables(this.options.redact(content)).trim()||'…';
   this.#desired=clipFenced(value,2000);
@@ -534,7 +536,7 @@ export class LiveMessage {
    const content=this.#desired;
    if(content===this.#shown||this.failed)return;
    if(this.id===null){
-    this.id=await this.poster.send(this.channelId,{content,allowed_mentions:{parse:[]},...this.options.reference?{message_reference:{message_id:this.options.reference,fail_if_not_exists:false}}:{}});
+    this.id=await this.poster.send(this.channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications});
    }else await this.poster.edit(this.channelId,this.id,{content,allowed_mentions:{parse:[]}});
    this.#shown=content;
   }).catch(error=>{

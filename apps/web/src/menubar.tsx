@@ -133,7 +133,7 @@ export function MenubarStatusItems(){
     onPointerDown:()=>press(key,opened),onClick:(event:{detail:number})=>activate(entry,event.detail)};
    const separator=entry.kind==='item'&&entry.item.id==='cpu'||entry.kind==='group'&&entry.key===singleTrigger;
    const node=entry.kind==='item'
-    ?<button key={key} {...common} data-item={entry.item.id} data-group={isAgentItem(entry.item.id)?'agent':'system'} data-state={entry.item.state} data-tone={entry.item.tone} aria-label={entry.item.accessibleName}>
+    ?<button key={key} {...common} data-item={entry.item.id} data-group={isAgentItem(entry.item.id)?'agent':'system'} data-state={entry.item.state} data-tone={entry.item.tone} aria-label={entry.item.accessibleName} title={entry.item.id==='disk'?entry.item.accessibleName:undefined}>
       <MenubarGlyph item={entry.item.id}/>{layout==='full'&&<ItemReadout item={entry.item}/>}{entry.item.state==='attention'&&<i className="menubar-item-badge" aria-hidden="true"/>}
      </button>
     :(()=>{

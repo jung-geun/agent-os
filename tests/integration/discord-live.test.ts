@@ -48,6 +48,7 @@ describe('Discord live replies',()=>{
 
  it('streams the reply by editing one message, and gives a child agent its own thread in a server channel',async()=>{
   const asked=discord.message('<@'+BOT+'> 기능 만들어줘',{guild_id:GUILD,mentions:[{id:BOT}]});
+  discord.deletedTargets.add(asked);
   await until(()=>agent.listener!==undefined,'watch');
   agent.emit('run.started',{model:'m'});
   agent.emit('tool.start',{toolCallId:'t0',name:'todo_write',input:{todos}});
@@ -55,7 +56,8 @@ describe('Discord live replies',()=>{
   agent.emit('message.delta',{text:'코드를 살펴보는'});
   const main=()=>discord.in(CHANNEL)[0];
   await until(()=>main()?.content.includes('살펴보는')===true,'streamed text');
-  expect(main()!.body).toMatchObject({message_reference:{message_id:asked},allowed_mentions:{parse:[]}});
+  expect(main()!.body).toMatchObject({flags:4096,allowed_mentions:{parse:[]}});
+  expect(main()!.body).not.toHaveProperty('message_reference');
   expect(main()!.content).toContain('✅ ~~코드 읽기~~');
   expect(main()!.content).toContain('🔥 **기능 구현**');
   expect(main()!.content).toContain('⏳ 테스트');
@@ -91,9 +93,9 @@ describe('Discord live replies',()=>{
   expect(main()!.content).not.toContain('최종 답변입니다.');
   const answer=discord.in(CHANNEL)[1]!;
   expect(answer.content).toBe('최종 답변입니다.');
-  expect(answer.body).toMatchObject({message_reference:{message_id:asked,fail_if_not_exists:false}});
+  expect(answer.body).toMatchObject({message_reference:{message_id:asked,fail_if_not_exists:false},allowed_mentions:{parse:[],replied_user:true}});
   expect(main()!.content).toContain('/channels/'+GUILD+'/'+CHANNEL+'/');
-  expect([...discord.messages.values()].every(message=>JSON.stringify(message.body.allowed_mentions)==='{"parse":[]}')).toBe(true);
+  expect([...discord.messages.values()].filter(message=>message!==answer).every(message=>JSON.stringify(message.body.allowed_mentions)==='{"parse":[]}')).toBe(true);
   expect([...discord.messages.values()].every(message=>message.history.every(content=>content.length<=2000&&!content.includes(TOKEN)))).toBe(true);
   expect(problems).toEqual([]);
 
@@ -134,14 +136,15 @@ describe('Discord live replies',()=>{
   agent.emit('run.started',{model:'m'},{runId:randomUUID(),parentRunId:agent.runId,role:'coding'});
   await until(()=>discord.in(CHANNEL).some(message=>message.content.includes('하위 에이전트** #1 시작')),'child in the channel');
   expect(problems.join(' ')).toContain('쓰레드');
-  const long=Array.from({length:60},(_,index)=>'줄 '+index+' '+'가'.repeat(70)).join('\n');
+  const long='@everyone <@'+OWNER+'>\n'+Array.from({length:60},(_,index)=>'줄 '+index+' '+'가'.repeat(70)).join('\n');
   agent.end('succeeded',long);
   await until(()=>discord.in(CHANNEL).length>=4&&discord.in(CHANNEL).at(-1)!.content.includes('줄 59'),'parts');
   // The first part replies to the instruction; the rest follow it in order after the live message and the child's start notice.
-  const all=discord.in(CHANNEL),start=all.findIndex(message=>message.content.startsWith('줄 0 '));
+  const all=discord.in(CHANNEL),start=all.findIndex(message=>message.content.startsWith('@everyone '));
   expect(start).toBeGreaterThan(0);
-  expect(all[start]!.body).toMatchObject({message_reference:{fail_if_not_exists:false}});
-  expect(all[start+1]!.body.message_reference).toBeUndefined();
+  expect(all[start]!.body).toMatchObject({message_reference:{fail_if_not_exists:false},allowed_mentions:{parse:[],replied_user:true}});
+  expect(all[start]!.body.allowed_mentions?.users).toBeUndefined();
+  for(const chunk of all.slice(start+1)){expect(chunk.body.message_reference).toBeUndefined();expect(chunk.body.flags).toBe(4096);}
   const parts=all.slice(start).map(message=>message.content);
   expect(parts.join('\n').replace(/\n+/g,'\n')).toContain(long.split('\n').at(-1));
   expect([...discord.messages.values()].every(message=>message.history.every(content=>content.length<=2000))).toBe(true);

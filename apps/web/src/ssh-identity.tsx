@@ -4,7 +4,7 @@ import {api} from './api.ts';
 import {errorText} from './format.ts';
 
 export interface SshIdentity {publicKey:string;fingerprint:string;type:string;comment:string;publicKeyPath:string;createdAt:string}
-export interface SshHostTarget {id:string;alias:string;user:string;host:string;port:number;hostKey?:{type:string;fingerprint:string}}
+export interface SshHostTarget {/** Registered server (ssh-hosts.ts); without one the key is installed by hand. */id?:string;alias:string;user:string;host:string;port:number;hostKey?:{type:string;fingerprint:string}}
 export type SshAuth='host-user'|'agentos-key';
 type TestResult={ok:true;uname:string;auth:SshAuth}|{ok:false;error:{code:string;message:string};auth:SshAuth};
 type InstallResult={alias:string;fingerprint:string;installed:boolean;verified:boolean};
@@ -83,9 +83,9 @@ export function SshKeyInstall({host,onVerified}:{host:SshHostTarget;onVerified?:
   <ol className="ssh-install-options">
    <li><strong>원격 서버에서 붙여 넣기</strong><p className="muted">원격 서버 콘솔이나 기존 SSH 세션에서 실행하세요. 이미 있으면 중복 추가하지 않습니다.</p><CopyField label="원격 서버에서 실행할 명령" value={authorizeSnippet(identity.data.publicKey)} multiline/></li>
    <li><strong>이 Mac의 터미널에서 ssh-copy-id</strong><p className="muted">원격 비밀번호는 터미널에서만 입력합니다. AgentOS는 비밀번호를 받거나 저장하지 않습니다.</p><CopyField label="터미널에서 실행할 명령" value={copyIdCommand(identity.data,host)}/>{host.hostKey&&<p className="muted">터미널이 처음 보는 호스트 키를 물으면 지문이 고정된 값 <code>{host.hostKey.fingerprint}</code>과 같은지 확인한 뒤에만 수락하세요. 다르면 비밀번호를 입력하지 마세요.</p>}</li>
-   <li><strong>기존 SSH 키로 자동 설치</strong><p className="muted">호스트 사용자의 ssh-agent·키로 이미 접속되는 서버라면 AgentOS가 고정된 호스트 키로 접속해 공개 키를 추가하고 바로 검증합니다.</p><div className="external-actions"><button type="button" className="secondary" disabled={!!busy} onClick={()=>void install()}>{busy==='install'?'설치 중…':'자동 설치'}</button></div></li>
+   {host.id&&<li><strong>기존 SSH 키로 자동 설치</strong><p className="muted">호스트 사용자의 ssh-agent·키로 이미 접속되는 서버라면 AgentOS가 고정된 호스트 키로 접속해 공개 키를 추가하고 바로 검증합니다.</p><div className="external-actions"><button type="button" className="secondary" disabled={!!busy} onClick={()=>void install()}>{busy==='install'?'설치 중…':'자동 설치'}</button></div></li>}
   </ol>
-  <div className="external-actions"><button type="button" disabled={!!busy} onClick={()=>void verify()}>{busy==='test'?'확인 중…':'AgentOS 키로 접속 확인'}</button></div>
+  {host.id&&<div className="external-actions"><button type="button" disabled={!!busy} onClick={()=>void verify()}>{busy==='test'?'확인 중…':'AgentOS 키로 접속 확인'}</button></div>}
   {result&&<p role="status" className="ssh-ok">{result}</p>}{error&&<p className="error" role="alert">{error}</p>}
  </section>;
 }

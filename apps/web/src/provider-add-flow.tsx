@@ -19,7 +19,7 @@ import {SecretInput,secretRefKindOf} from './secret-input.tsx';
 import {keyShapeWarning,type ConnectionCheckResult,type ConnectionKindId} from '@agent-os/contracts/model-connection-guide';
 import {CheckResultView,DefaultModelForm,KindChooser,ProviderGuidePanel,RoutingNote,accountKindToKind,kindToAccountKind} from './connection-guide-parts.tsx';
 import type {ModelSpec} from './model-connections.tsx';
-import {accountKind,availabilityLabels,capabilityLabels,capabilityOrder,cliEngines,defaultOption,featuredProviderIds,localEndpointPresets,providerAccountOptions,providerListed,providerTitle,supportLabels,type AccountKindId,type Capabilities,type CliEngineId,type ProviderAccountOption} from './provider-account-kinds.ts';
+import {accountKind,availabilityLabels,capabilityLabels,capabilityOrder,cliEngines,defaultOption,featuredProviderIds,localEndpointPresets,offersKind,optionUsable,providerAccountOptions,providerListed,providerTitle,supportLabels,type AccountKindId,type Capabilities,type CliEngineId,type ProviderAccountOption} from './provider-account-kinds.ts';
 
 export interface CliConnectProps {engine:CliEngineId}
 /**
@@ -51,7 +51,7 @@ export function CapabilityTable({capabilities,caption}:{capabilities:Capabilitie
 
 /** Providers that offer `kind` now (or are building it); all listed providers when no kind is chosen. */
 export function providersFor(providers:readonly Provider[],kind:AccountKindId|undefined):Provider[]{
- return providers.filter(item=>item.chat&&providerListed(item)&&(!kind||providerAccountOptions(item).some(option=>option.kind===kind&&(option.state==='available'||option.state==='placeholder'))));
+ return providers.filter(item=>item.chat&&providerListed(item)&&(!kind||offersKind(item,kind)));
 }
 function ProviderPicker({providers,value,disabled,kind,onChange}:{providers:Provider[]|undefined;value:string;disabled:boolean;kind?:AccountKindId|undefined;onChange:(id:string)=>void}){
  const [search,setSearch]=useState('');
@@ -74,17 +74,14 @@ function ProviderPicker({providers,value,disabled,kind,onChange}:{providers:Prov
  </div>;
 }
 
+/** Only the kinds this provider can be connected with are tabs; why the others are missing is one click away. */
 function KindTabs({id,options,value,disabled,onChange}:{id:string;options:readonly ProviderAccountOption[];value:AccountKindId|undefined;disabled:boolean;onChange:(kind:AccountKindId)=>void}){
- const off=options.filter(item=>item.state==='tos_blocked'||item.state==='unsupported');
+ const off=options.filter(item=>!optionUsable(item)),usable=options.filter(optionUsable);
  return <>
-  <div className="model-tabs provider-kind-tabs" role="tablist" aria-label="계정 종류">{options.map(item=>{
-   const usable=item.state==='available'||item.state==='placeholder';
-   const mark=item.tos==='avoid'?'약관 위험':item.state==='placeholder'?'준비 중':item.state==='unsupported'?'지원 안 함':'';
-   return <button key={item.kind} type="button" role="tab" id={id+'-'+item.kind} aria-selected={item.kind===value} aria-controls={value===item.kind?id:undefined} data-state={item.state} disabled={disabled||!usable} title={item.reason} onClick={()=>onChange(item.kind)}>
-    {accountKind(item.kind).label}{mark&&<span className="provider-kind-mark" data-mark={item.tos==='avoid'?'tos':item.state}>{mark}</span>}
-   </button>;
-  })}</div>
-  {Boolean(off.length)&&<ul className="provider-kind-off" aria-label="쓸 수 없는 계정 종류">{off.map(item=><li key={item.kind}><strong>{accountKind(item.kind).label}</strong> {item.reason}{item.tos==='avoid'&&<small>약관 위험 종류는 연결할 수 없고 자동 라우팅에서도 제외됩니다.</small>}</li>)}</ul>}
+  <div className="model-tabs provider-kind-tabs" role="tablist" aria-label="계정 종류">{usable.map(item=><button key={item.kind} type="button" role="tab" id={id+'-'+item.kind} aria-selected={item.kind===value} aria-controls={value===item.kind?id:undefined} data-state={item.state} disabled={disabled} onClick={()=>onChange(item.kind)}>
+    {accountKind(item.kind).label}{item.cliEngine&&' · '+cliEngines[item.cliEngine].label+' 구독'}
+   </button>)}</div>
+  {Boolean(off.length)&&<details className="provider-kind-off-box"><summary>쓸 수 없는 방식과 이유 {off.length}개</summary><ul className="provider-kind-off" aria-label="쓸 수 없는 계정 종류">{off.map(item=><li key={item.kind}><strong>{accountKind(item.kind).label}</strong> {item.reason}{item.tos==='avoid'&&<small>약관 위험 종류는 연결할 수 없고 자동 라우팅에서도 제외됩니다.</small>}</li>)}</ul></details>}
  </>;
 }
 
@@ -220,7 +217,7 @@ export function AddProviderFlow({providers,disabled,initialProviderId,initialKin
  function choose(id:string,preferred?:AccountKindId){
   const next=providers?.find(item=>item.id===id);setProviderId(id);setError('');
   const list=next?providerAccountOptions(next):[];
-  const match=list.find(item=>item.kind===(preferred??wanted)&&(item.state==='available'||item.state==='placeholder'));
+  const match=list.find(item=>item.kind===(preferred??wanted)&&optionUsable(item));
   setKind((match??defaultOption(list))?.kind);
  }
  // Opened with ?provider=…&mode=api (a link from elsewhere): start on that provider and kind.
@@ -231,7 +228,7 @@ export function AddProviderFlow({providers,disabled,initialProviderId,initialKin
   setMode(next);
   // A provider already picked keeps going on the new kind when it offers it; otherwise the owner picks a provider of that kind.
   const target=kindToAccountKind[next];
-  if(provider&&options.some(item=>item.kind===target&&(item.state==='available'||item.state==='placeholder')))setKind(target);
+  if(provider&&options.some(item=>item.kind===target&&optionUsable(item)))setKind(target);
   else if(provider)restart(false);
  }
  async function start(request:ConnectRequest){
@@ -251,19 +248,22 @@ export function AddProviderFlow({providers,disabled,initialProviderId,initialKin
  const locked=phase!=='form';
  const info=kind?accountKind(kind):undefined;
  const shownKind=accountKindToKind(kind);
- const blockedSubscription=mode==='subscription'&&(providers??[]).filter(item=>providerAccountOptions(item).some(entry=>entry.kind==='subscription'&&entry.state==='tos_blocked')).map(providerTitle);
+ // Opened for one provider (a tile): no picker, and the kind tabs of step ③ are the only choice.
+ const single=providers?.length===1?providers[0]:undefined;
+ const offered=useMemo(()=>providers&&(Object.keys(kindToAccountKind) as (keyof typeof kindToAccountKind)[]).filter(id=>providersFor(providers,kindToAccountKind[id]).length),[providers]);
+ const blockedSubscription=!single&&mode==='subscription'&&(providers??[]).filter(item=>providerAccountOptions(item).some(entry=>entry.kind==='subscription'&&entry.state==='tos_blocked')).map(providerTitle);
  return <div className="provider-add" aria-label="프로바이더 추가">
   <Steps current={current} done={false}/>
   <ErrorNotice error={error}/>
   {!locked&&<>
-   <section className="connect-step" aria-label="① 연결 방식"><h4>① 무엇을 연결할까요?</h4><KindChooser value={mode} disabled={busy} onChange={pickMode}/></section>
-   <section className="connect-step" aria-label="② 프로바이더"><h4>② 프로바이더{mode&&mode!=='other'?' · '+({subscription:'구독 로그인이 되는 곳',api:'API 키로 연결하는 곳',local:'이 컴퓨터의 모델 서버'} as const)[mode]:''}</h4>
+   {!single&&<section className="connect-step" aria-label="① 연결 방식"><h4>① 무엇을 연결할까요?</h4><KindChooser value={mode} disabled={busy} offered={offered} onChange={pickMode}/></section>}
+   {!single&&<section className="connect-step" aria-label="② 프로바이더"><h4>② 프로바이더{mode&&mode!=='other'?' · '+({subscription:'구독 로그인이 되는 곳',api:'API 키로 연결하는 곳',local:'이 컴퓨터의 모델 서버'} as const)[mode]:''}</h4>
     <ProviderPicker providers={providers} value={providerId} disabled={busy} kind={wanted} onChange={id=>id?choose(id):restart(false)}/>
-    {blockedSubscription&&Boolean(blockedSubscription.length)&&<p className="muted connect-note">{blockedSubscription.join(', ')} 구독은 공급자 약관상 다른 앱에서 로그인할 수 없어 목록에 없습니다. 그 구독의 API 크레딧을 쓰려면 <button type="button" className="connect-link-button" onClick={()=>pickMode('api')}>API 키로 연결</button>하세요.</p>}
-   </section>
+    {blockedSubscription&&Boolean(blockedSubscription.length)&&<p className="muted connect-note">{blockedSubscription.join(', ')} 구독은 공급자 약관상 다른 앱에서 로그인할 수 없어 목록에 없습니다. 구독은 그 프로바이더를 고른 뒤 CLI 실행 탭에서 쓰고, API 크레딧을 쓰려면 <button type="button" className="connect-link-button" onClick={()=>pickMode('api')}>API 키로 연결</button>하세요.</p>}
+   </section>}
   </>}
   {locked&&provider&&<p className="connect-locked muted">{providerTitle(provider)} · {info?.label}</p>}
-  {provider&&!locked&&<section className="connect-step" aria-label="③ 안내·로그인"><h4>③ {providerTitle(provider)} 연결하기</h4>
+  {provider&&!locked&&<section className="connect-step" aria-label="③ 안내·로그인"><h4>{single?'':'③ '}{providerTitle(provider)} 연결하기</h4>
    <KindTabs id={kindPanelId} options={options} value={kind} disabled={busy||locked} onChange={setKind}/>
    {option&&info&&<section className="provider-kind-panel" id={kindPanelId} role="tabpanel" aria-labelledby={kindPanelId+'-'+option.kind}>
     <ProviderGuidePanel providerId={provider.id} kind={option.kind}/>

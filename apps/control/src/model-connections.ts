@@ -112,7 +112,7 @@ export class ModelConnectionService {
   */
  private readonly activity=new Map<string,{lastOkAt?:number;lastFailure?:{at:number;code:string;reason:string}}>();
  private noteOk(id:string){const entry=this.activity.get(id)??{};entry.lastOkAt=Date.now();this.activity.set(id,entry);this.quotaFailures.delete(id);this.quotaDelays.delete(id);}
- private activityOf(id:string){const entry=this.activity.get(id);if(!entry)return undefined;return {...entry.lastOkAt?{lastOkAt:new Date(entry.lastOkAt).toISOString()}:{},...entry.lastFailure?{lastFailure:{at:new Date(entry.lastFailure.at).toISOString(),code:entry.lastFailure.code,reason:entry.lastFailure.reason}}:{}};}
+ protected activityOf(id:string){const entry=this.activity.get(id);if(!entry)return undefined;return {...entry.lastOkAt?{lastOkAt:new Date(entry.lastOkAt).toISOString()}:{},...entry.lastFailure?{lastFailure:{at:new Date(entry.lastFailure.at).toISOString(),code:entry.lastFailure.code,reason:entry.lastFailure.reason}}:{}};}
  /** API keys may be SecretRefs (secret-ref.ts): the provider worker asks this process to resolve them when a request needs the key. */
  private readonly privateRoot:string;
  private readonly secrets:(reference:string)=>Promise<string>;

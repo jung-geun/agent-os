@@ -158,10 +158,17 @@ export function askMessage(question:NativeQuestion,token:string,who:AskAudience=
  return {content:'',embeds:[embed],components:rows.slice(0,limits.rows)};
 }
 
+/** Trusted recipients only, on create. Card edits render without this prefix or any allowed mentions. */
+export function mentionCard(body:Record<string,unknown>,userIds:readonly string[]){
+ const users=[...new Set(userIds.filter(id=>/^\d{5,25}$/.test(id)))].slice(0,50);
+ if(!users.length)return body;
+ return {...body,content:users.map(id=>'<@'+id+'>').join(' ')+(body.content?'\n'+body.content:''),allowed_mentions:{parse:[],users}};
+}
+
 /** The public card of a question only the requester sees: it names them, and its button opens the form for them alone. */
 export function privateCard(token:string,requesterId:string){
  return {
-  content:'<@'+requesterId+'>',allowed_mentions:{users:[requesterId]},
+  content:'<@'+requesterId+'>',allowed_mentions:{parse:[],users:[requesterId]},
   embeds:[{title:'🔒 비공개 질문',description:'<@'+requesterId+'> 님에게 질문이 있습니다. **답하기**를 누르면 본인에게만 보이는 선택지가 열립니다.',color:colors.open,footer:{text:'메시지로 답해도 됩니다'}}],
   components:[{type:1,components:[{type:2,style:1,label:'답하기',emoji:{name:'🔒'},custom_id:'ask:'+token+':v'}]}],
  };

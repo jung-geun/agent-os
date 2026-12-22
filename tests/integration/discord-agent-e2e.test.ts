@@ -62,6 +62,8 @@ describe('Discord live replies from the real agent',()=>{
   // The agent's message finishes first; the children's results follow it.
   await until(()=>occurrences('최종 보고입니다')===1&&occurrences('자식 결과입니다')===1,'final replies');
   await agent.whenIdle();await answered();
+  // The child's message is finished after the answer: its text may already show while it still says 진행 중.
+  await until(()=>[...discord.messages.values()].some(message=>message.content.includes('자식 결과입니다')&&message.content.includes('✅ 완료')),'finished child result');
   const messages=discord.in(CHANNEL);
   // The agent's live message (cut to a status), the child's start notice and live message, and the answer as a new reply: four in all, no threads in a DM.
   expect(discord.threads).toHaveLength(0);
@@ -69,6 +71,10 @@ describe('Discord live replies from the real agent',()=>{
   const main=messages.find(message=>message.content.includes('최종 보고입니다'))!,child=messages.find(message=>message.content.includes('자식 결과입니다'))!;
   expect(main.content).toBe('최종 보고입니다');
   expect(main.body.message_reference).toMatchObject({fail_if_not_exists:false});
+  for(const message of messages.filter(message=>message!==main)){
+   expect(message.body).toMatchObject({flags:4096,allowed_mentions:{parse:[]}});
+   expect(message.body).not.toHaveProperty('message_reference');
+  }
   const live=messages[0]!;
   expect(live.content).toContain('✅ 완료 · 할 일 2/2 · 답변은 아래 ↓');
   expect(main.content).not.toContain('자식 결과입니다');
@@ -97,6 +103,8 @@ describe('Discord live replies from the real agent',()=>{
   discord.message('<@'+BOT+'> 조사해서 보고해줘',{guild_id:GUILD,mentions:[{id:BOT}]});
   await until(()=>occurrences('최종 보고입니다')===1&&occurrences('자식 결과입니다')===1,'final replies');
   await agent.whenIdle();await answered();
+  // The child's message is finished after the answer: its text may already show while it still says 진행 중.
+  await until(()=>[...discord.messages.values()].some(message=>message.content.includes('자식 결과입니다')&&message.content.includes('✅ 완료')),'finished child result');
   expect(discord.threads).toHaveLength(1);
   const thread=discord.threads[0]!;
   expect(thread.parent).toBe(CHANNEL);
@@ -140,14 +148,16 @@ describe('Discord live replies from the real agent',()=>{
   await until(()=>discord.in(CHANNEL)[0]!.content.includes('아래에서 이어집니다'),'first live message points down');
   const contents=discord.in(CHANNEL).map(message=>message.content);
   // The steered message is acknowledged by its 👀 reaction (no text reply). The live status moved under it: the first live message
-  // became a one-line pointer, a new live message replies to the steered message, and the answer is posted once, at the bottom.
+  // became a one-line pointer, a new silent live message is posted, and the answer is posted once, at the bottom.
   expect(contents).toHaveLength(3);
   expect(occurrences('답: 첫 지시 | 중간 지시')).toBe(1);
   const all=discord.in(CHANNEL);
-  expect(all[0]!.body).toMatchObject({message_reference:{message_id:first}});
+  expect(all[0]!.body).toMatchObject({flags:4096,allowed_mentions:{parse:[]}});
+  expect(all[0]!.body).not.toHaveProperty('message_reference');
   // It says what the message does now: nothing was running as it arrived (the model request was held), so it goes into the next step.
   expect(all[0]!.content).toContain('↪ 새 메시지를 받았습니다 · 다음 단계에서 바로 반영합니다 · 진행 상황은 아래에서 이어집니다');
-  expect(all[1]!.body).toMatchObject({message_reference:{message_id:steered}});
+  expect(all[1]!.body).toMatchObject({flags:4096,allowed_mentions:{parse:[]}});
+  expect(all[1]!.body).not.toHaveProperty('message_reference');
   expect(all[1]!.content).toContain('답변은 아래 ↓');
   expect(all[2]!.content).toBe('답: 첫 지시 | 중간 지시');
   expect(all[2]!.body).toMatchObject({message_reference:{message_id:steered,fail_if_not_exists:false}});

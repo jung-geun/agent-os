@@ -171,6 +171,7 @@ import {reportRoutes} from './report-routes.ts';
 import {DevHostService} from './dev-hosts.ts';
 import {registerGitRepoRoutes} from './git-repos-routes.ts';
 import {registerDevHostRoutes} from './dev-hosts-routes.ts';
+import {SshConnectionService,registerSshConnectionRoutes} from './ssh-connections.ts';
 import {registerGitSourceRoutes} from './git-sources-routes.ts';
 import {GitSourceService} from './git-sources.ts';
 import {installGitSources} from './git-sources-tool.ts';
@@ -238,6 +239,7 @@ await plugins.load();plugins.register(app);registerPluginRoutes(app,{plugins,aut
 // Remote VMs (remote-vm*.ts): set where the SSH host service exists, used again for the remote_vm tool after automations.
 let remoteVms:RemoteVmService|undefined;
 let remoteAgents:RemoteAgentService|undefined;
+let sshServers:SshHostService|undefined;
 // Remote access (remote-access.ts): strips trusted-proxy identity headers from every request and, when the owner enabled it, signs in an allowlisted Tailscale/Cloudflare Access identity.
 const remoteAccess=await new RemoteAccessService({db,auth:ownerAuth,store:hostPrivate,config,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},writePublicOrigin:value=>updatePrivateConfig({publicUrl:value},config.home),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Remote access reported a problem')}).load();remoteAccess.install(app);
  let ontologySources:OntologySources|undefined,ontology:OntologyService|undefined;
@@ -257,7 +259,7 @@ const remoteAccess=await new RemoteAccessService({db,auth:ownerAuth,store:hostPr
   const failure=results.find(result=>result.status==='rejected');if(failure?.status==='rejected')throw failure.reason;
  }});registerExternalAgentRoutes(app,{externalAgents,auth});
  const remoteProposals=new RemoteProposalService(db,externalAgents);registerRemoteProposalRoutes(app,{proposals:remoteProposals,auth});
- const sshHosts=new SshHostService(db,{privateDir:config.privateDir,identity:new AgentSshIdentity(config.privateDir)});registerSshHostRoutes(app,{ssh:sshHosts,auth});remoteVms=new RemoteVmService({store:hostPrivate,db,ssh:sshHosts});registerRemoteVmRoutes(app,{remoteVms,auth});
+ const sshHosts=new SshHostService(db,{store:hostPrivate,privateDir:config.privateDir,identity:new AgentSshIdentity(config.privateDir)});sshServers=sshHosts;registerSshHostRoutes(app,{ssh:sshHosts,auth});remoteVms=new RemoteVmService({store:hostPrivate,db,ssh:sshHosts});registerRemoteVmRoutes(app,{remoteVms,auth});
  remoteAgents=new RemoteAgentService({store:hostPrivate,shell:new SshRemoteShell(sshHosts),legacy:externalAgents,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});registerRemoteAgentRoutes(app,{remoteAgents,auth});
  const externalEvidence=externalAgents.ontologyReader();
  const controlEvidence={describe:(id:string)=>standaloneControlDescriptor(hostPrivate,id)};
@@ -318,6 +320,8 @@ const vaultTools=liveAgentVaultTools();
  registerLibraryMarketplaceRoutes(app,{marketplace:new LibraryMarketplaceService(db,config,library),auth});
  const [ownerRow]=await db.sql`SELECT user_id FROM owner_settings WHERE singleton=true`;if(ownerRow?.user_id)await library.seedDefaults({id:'owner:'+ownerRow.user_id,kind:'owner',permissions:['*'],prefixes:[]});
  const host=new HostService(db,await bridgeConfiguration(config.home,'http://127.0.0.1:'+config.controlPort));await host.initialize();registerHostRoutes(app,{host,auth});
+ // SSH connections that are switched off (설정 › SSH 연결): refused before the bridge runs them, and stopped when they run.
+ host.sshAllowed=(id,label,alias)=>sshHosts.allowed(id,label,alias);sshHosts.onOff(id=>{void host.stopResource(id).catch(error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'A host operation on a switched-off SSH connection could not be stopped'));});sshHosts.watch();
  const terminals=new TerminalService(db,runtime,{getSandboxRef:id=>agents.getSandboxRef(id)});registerTerminalRoutes(app,{terminals,auth,origin:config.origin});
  const artifacts=new ArtifactService(db,join(config.home,'artifacts'));registerArtifactRoutes(app,auth,artifacts);
  agents=new AgentService(db,config,{runtime,library,host,terminals,knowledge,memory,vaultTools,volumes,store:settings.store,artifacts,models,docker});registerAgentRoutes(app,{agents,auth});registerLocalMemoryRoutes(app,{auth,agents});registerNativeSubscriptionRoutes(app,{agents,auth});
@@ -451,8 +455,12 @@ const diskScans=new DiskScans({onFallback:message=>app.log.warn(message),protect
 const explorer=new DiskExplorer({home:homedir(),privateRoots:[config.privateDir],keepRoots:[join(config.home,'current'),join(config.home,'releases'),join(config.home,'runtime')],workspace:agentWorkspace,scans:diskScans});
 registerDiskExplorerRoutes(app,{implementation:()=>readDiskScanImpl(hostPrivate),explorer,auth:ownerAuth});app.addHook('preClose',async()=>{diskScans.close();});
 // 개발 컴퓨터 (dev-hosts*.ts, docs/sandboxes.md): Mac minis and SSH servers the owner switched on; agents use exec host, dev_hosts and dev_sync.
-const devHosts=await new DevHostService({store:hostPrivate,privateDir:config.privateDir,notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Development computers reported a problem')}).load();
-registerDevHostRoutes(app,{devHosts,auth:ownerAuth});installDevHosts(nativeAgent,devHosts);
+const devHosts=await new DevHostService({store:hostPrivate,privateDir:config.privateDir,identityFile:async()=>{const own=new AgentSshIdentity(config.privateDir);return await own.status()?own.identityFile():null;},notifyOwner:text=>automations.notifyOwner(text),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Development computers reported a problem')}).load();
+registerDevHostRoutes(app,{devHosts,auth:ownerAuth});devHosts.watch();
+// SSH 연결 (ssh-connections.ts, docs/dev-hosts.md): both registries as one list with one switch each, and the check of agents' own ssh commands.
+const sshConnections=sshServers?new SshConnectionService(devHosts,sshServers):undefined;
+if(sshConnections)registerSshConnectionRoutes(app,{connections:sshConnections,auth:ownerAuth});
+installDevHosts(nativeAgent,devHosts,sshConnections?.guard);if(sshConnections)automations.refuseCommand=command=>sshConnections.guard.refuse(command);
 // Git 소스 (git-sources*.ts, git-relay.ts, docs/git-sources.md): the owner's GitHub/GitLab/Gitea… credentials; agents' git authenticates through the relay.
 const gitSources=await new GitSourceService({store:hostPrivate,privateDir:config.privateDir,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Git sources reported a problem')}).load();
 registerGitSourceRoutes(app,{gitSources,auth:ownerAuth});installGitSources(nativeAgent,gitSources,devHosts);

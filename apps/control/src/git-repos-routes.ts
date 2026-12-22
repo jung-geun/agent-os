@@ -40,6 +40,7 @@ export function devHostGitRemote(devHosts:DevHostService,options:{run?:typeof ru
  const entryOf=(alias:string)=>devHosts.usable().find(([name])=>name===alias)?.[1];
  return {
   async hosts(){
+   await devHosts.reconcile();
    return devHosts.usable().flatMap(([alias,entry])=>{
     const home=entry.facts?.home,status=entry.status;
     if(!home)return [];
@@ -48,14 +49,15 @@ export function devHostGitRemote(devHosts:DevHostService,options:{run?:typeof ru
    });
   },
   async run(alias,argv,{timeoutMs,maxBytes}){
-   const key=entryOf(alias)?.hostKey;
+   await devHosts.reconcile();const key=entryOf(alias)?.hostKey;
    if(!key)return failed;
+   const signal=devHosts.signal(alias);
    // A single-use copy of the pinned key (as dev-hosts.ts does for rsync), readable by this user only, removed after the call.
    const dir=join(tmpdir(),'agentos-dev-hosts');await mkdir(dir,{recursive:true,mode:0o700});await chmod(dir,0o700);
    const pin=join(dir,randomUUID()+'.known_hosts');await writeFile(pin,pinnedAlias(alias)+' '+key.type+' '+key.key+'\n',{mode:0o600,flag:'wx'});
    try{
     const location=await agent.locate(),{SSH_AUTH_SOCK:_inherited,...rest}=env;
-    const result=await run(SSH_BINARY,devSshArgv(alias,key.type,pin,argv,{connectTimeoutSeconds:5}),{env:sshEnvironment(true,location.socket?{...rest,SSH_AUTH_SOCK:location.socket}:rest),timeoutMs,maxOutput:maxBytes});
+    const result=await run(SSH_BINARY,devSshArgv(alias,key.type,pin,argv,{connectTimeoutSeconds:5,manual:await devHosts.manualSsh(alias)}),{env:sshEnvironment(true,location.socket?{...rest,SSH_AUTH_SOCK:location.socket}:rest),timeoutMs,maxOutput:maxBytes,signal});
     if(DevHostService.keyChanged(result.code,result.output)){await devHosts.blockForKeyChange(alias);return {...failed,code:255};}
     return {code:result.code??1,stdout:result.output,timedOut:result.timedOut,truncated:result.truncated};
    }finally{await unlink(pin).catch(()=>{});}

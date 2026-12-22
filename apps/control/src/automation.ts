@@ -907,7 +907,10 @@ export class AutomationService {
   const path=item.builtin&&action.cwd?this.options.liveRoot:action.cwd??homedir();
   return existsSync(path)?{path}:{path,missing:path};
  }
- private runCommand(action:Extract<AutomationAction,{type:'command'}>,item:Automation,event?:AutomationBusEvent):Promise<Outcome>{
+ /** Why a command may not run now (main.ts: it reaches an SSH connection that is switched off); asked at every run. */
+ refuseCommand:((command:string)=>Promise<string|null>)|undefined=undefined;
+ private async runCommand(action:Extract<AutomationAction,{type:'command'}>,item:Automation,event?:AutomationBusEvent):Promise<Outcome>{
+  const refused=await this.refuseCommand?.(action.command);
   const env:Record<string,string>={PATH:process.env.PATH||'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',HOME:process.env.HOME||homedir(),LANG:process.env.LANG||'en_US.UTF-8',AGENTOS_AUTOMATION_ID:item.id,AGENTOS_AUTOMATION_NAME:item.name,AGENTOS_EVENT:event?eventJson(event):''};
   for(const name of ['USER','LOGNAME','TMPDIR','SSH_AUTH_SOCK','SHELL'])if(process.env[name])env[name]=process.env[name]!;
   for(const [name,value] of Object.entries(action.env??{}))env[name]=this.render(value,item,event);
@@ -917,6 +920,7 @@ export class AutomationService {
    let timer:ReturnType<typeof setTimeout>|undefined;
    const done=(outcome:Outcome)=>{if(finished)return;finished=true;if(timer)clearTimeout(timer);this.controllers.delete(controller);resolve(outcome);};
    const cwd=this.commandCwd(action,item);
+   if(refused){done({status:'failed',detail:'error',excerpt:refused});return;}
    if(cwd.missing){done({status:'failed',detail:'error',excerpt:'작업 폴더가 없습니다: '+cwd.missing+' (자동화 편집에서 폴더를 고치세요)'});return;}
    const child=spawn('/bin/bash',['-c',action.command],{cwd:cwd.path,env,detached:true,stdio:['ignore','pipe','pipe']});
    const killGroup=()=>{try{if(child.pid)process.kill(-child.pid,'SIGKILL');}catch{try{child.kill('SIGKILL');}catch{/* gone */}}};

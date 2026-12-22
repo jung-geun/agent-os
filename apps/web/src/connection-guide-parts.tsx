@@ -16,10 +16,10 @@ import type {AccountKindId} from './provider-account-kinds.ts';
 export const kindToAccountKind:Record<Exclude<ConnectionKindId,'other'>,AccountKindId>={subscription:'subscription',api:'api_key',local:'local'};
 export const accountKindToKind=(kind:AccountKindId|undefined):ConnectionKindId=>kind==='subscription'?'subscription':kind==='api_key'?'api':kind==='local'?'local':'other';
 
-/** Step ①: three cards, each with its cost, its strength and its catch in one line; the subscription one is marked 추천. */
-export function KindChooser({value,disabled,onChange}:{value:ConnectionKindId|undefined;disabled:boolean;onChange:(kind:Exclude<ConnectionKindId,'other'>)=>void}){
+/** Step ①: a card per kind, each with its cost, its strength and its catch in one line; the subscription one is marked 추천. `offered` leaves out the kinds no listed provider has. */
+export function KindChooser({value,disabled,offered,onChange}:{value:ConnectionKindId|undefined;disabled:boolean;offered?:readonly ConnectionKindId[]|undefined;onChange:(kind:Exclude<ConnectionKindId,'other'>)=>void}){
  return <div className="connect-kinds" role="radiogroup" aria-label="무엇을 연결할까요">
-  {connectionKinds.map(kind=><button key={kind.id} type="button" role="radio" aria-checked={value===kind.id} className="connect-kind" disabled={disabled} onClick={()=>onChange(kind.id)}>
+  {connectionKinds.filter(kind=>!offered||offered.includes(kind.id)).map(kind=><button key={kind.id} type="button" role="radio" aria-checked={value===kind.id} className="connect-kind" disabled={disabled} onClick={()=>onChange(kind.id)}>
    <span className="connect-kind-title">{kind.label}{kind.recommended&&<span className="connect-kind-mark">추천</span>}</span>
    <span className="connect-kind-for">{kind.forWhom}</span>
    <span><b>비용</b> {kind.cost}</span>

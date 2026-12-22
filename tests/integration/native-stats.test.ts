@@ -145,6 +145,38 @@ describe('usage statistics over seeded runs',()=>{
   await expect(stats.stats({range:'5y'})).rejects.toBeInstanceOf(z.ZodError);
  });
 
+ it('aggregates bounded CLI tool events and does not include account labels or tool input',async()=>{
+  const {main,mainRun}=await seed(),stats=service();
+  const event=async(type:string,at:number,payload:Record<string,unknown>)=>f.db.sql`INSERT INTO native_events(run_id,session_id,type,payload,created_at) VALUES(${mainRun},${main},${type},${f.db.sql.json(payload)},${iso(at)})`;
+  await event('tool.start',now-2000,{toolCallId:'one',name:'read_file',input:{private:'placeholder'}});
+  await event('tool.result',now-1900,{toolCallId:'one',isError:true,durationMs:100});
+  await event('tool.start',now-1600,{toolCallId:'two',name:'read_file'});
+  await event('tool.result',now-1400,{toolCallId:'two',isError:false});
+  await event('tool.start',now-1300,{toolCallId:'three',name:'list_dir'});
+  const first=await stats.cliStats('1h');
+  expect(first.tools).toEqual([
+   {name:'read_file',calls:2,failed:1,totalMs:300,averageMs:150,share:expect.closeTo(200/3)},
+   {name:'list_dir',calls:1,failed:0,totalMs:0,averageMs:null,share:expect.closeTo(100/3)},
+  ]);
+  expect(JSON.stringify(first)).not.toMatch(/@|placeholder|toolCallId/);
+  await event('tool.result',now-1000,{toolCallId:'three',isError:false,durationMs:300});
+  expect(await stats.cliStats('1h')).toBe(first);
+  clock=now+16_000;
+  expect((await stats.cliStats('1h')).tools[1]).toMatchObject({averageMs:300});
+ });
+
+ it('adds the tokens of each account per bucket only when asked, by connection id and adding up to the account totals',async()=>{
+  await seed();
+  const usage=service();
+  expect(await usage.stats({range:'7d'})).not.toHaveProperty('accountSeries');
+  const stats=await usage.stats({range:'7d',accountSeries:'1'});
+  expect(stats.accountSeries!.map(item=>item.key).sort()).toEqual(stats.accounts.map(item=>item.key).sort());
+  for(const account of stats.accounts){
+   const tokens=stats.accountSeries!.find(item=>item.key===account.key)!.tokens;
+   expect(tokens).toHaveLength(stats.series.length);
+   expect(tokens.reduce((sum,value)=>sum+value,0)).toBe(account.input+account.output+account.cacheRead+account.cacheWrite);
+  }
+ });
  it('answers from a 15 second cache and then reads only the records added since',async()=>{
   const {main,mainRun}=await seed();
   const stats=service();

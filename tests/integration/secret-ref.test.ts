@@ -242,9 +242,10 @@ describe('consumers',()=>{
   const outcome=await webSearch(store,'q',3,{endpoints:{brave:base},guard});
   expect(outcome.results[0]!.url).toBe('https://r.example/1');expect(seen).toEqual(['brave-secret-value']);
   // A reference that does not resolve: the error names the backend and the reason only.
-  await updateWebSearchConfig(store,{braveKey:'env:W2_NOT_SET'});clearSearchCache();
+  await updateWebSearchConfig(store,{braveKey:'env:W2_NOT_SET',failover:false});clearSearchCache();
   const failed=await reasonOf(webSearch(store,'q2',3,{endpoints:{brave:base},guard}));
-  expect(failed.message).toBe('Brave API 키 참조 해석 실패: env 변수 없음');
+  expect(failed.message).toBe('웹 검색에 실패했습니다. Brave Search: API 키 참조 해석 실패: env 변수 없음 검색어를 바꾸거나 다른 모드로 다시 시도하세요.');
+  expect(failed.message).not.toMatch(/W2_NOT_SET|brave-secret-value/);
   // Answer mode: the failing reference is noted, then the link search answers.
   await updateWebSearchConfig(store,{provider:'perplexity',braveKey:'env:W2_BRAVE'});
   const answer=await webAnswer(store,'q3',3,{endpoints:{perplexity:base,brave:base},guard,keys:{gemini:async()=>undefined,openai:async()=>undefined,anthropic:async()=>undefined}});

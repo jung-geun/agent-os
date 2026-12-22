@@ -120,11 +120,14 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
    await geminiTab.click();
    expect(await geminiTab.getAttribute('aria-selected')).toBe('true');
    const panel=cardPage.getByRole('tabpanel',{name:'Gemini, 등록된 계정 2개',exact:true});
-   await panel.locator('.provider-card',{hasText:'API 계정'}).waitFor();
-   const card=panel.locator('.provider-card',{hasText:'CLI 계정'});
-   await card.getByText(quota,{exact:true}).waitFor();
+   await panel.locator('.account-row',{hasText:'API 계정'}).waitFor();
+   const card=panel.locator('.account-row',{hasText:'CLI 계정'});
+   const meter=card.getByRole('meter',{name:'Gemini › Pro (5h) 남은 한도'});
+   await meter.waitFor();
+   expect(await meter.getAttribute('aria-valuenow')).toBe('71');
+   await card.getByText('71% 남음',{exact:true}).waitFor();
    await card.getByText('모델 응답 미검증',{exact:true}).waitFor();
-   await card.getByText('성공 · 모델 응답 시험과 별개',{exact:true}).waitFor();
+   await card.getByText(/기준 · 모델 응답 시험과 별개/).waitFor();
    expect(await card.getByRole('button',{name:'새로고침',exact:true}).count()).toBe(1);
    expect(await card.locator('.provider-badge').allTextContents()).toContain('Antigravity CLI');
   }finally{await cardPage.close();}

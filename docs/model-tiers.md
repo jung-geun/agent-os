@@ -139,3 +139,22 @@ Gemini 4 Neon 모델 카드는 내려받은 페이지가 깨져 읽지 못했습
 ## 갱신 방법
 
 새 모델이 나오면 각 사 공식 문서(Anthropic [models overview](https://platform.claude.com/docs/en/models/overview), OpenAI [models](https://developers.openai.com/api/docs/models), Google [models](https://aistudio.google.com/docs/models)·[choosing a model](https://aistudio.google.com/docs/choosing-a-model))와 발표·모델 카드의 공식 수치만 보고 `model-tiers.ts`의 표와 이 문서를 같이 고칩니다. 표에 없는 동안에도 이름 규칙으로 등급이 정해지고, 같은 등급의 표에 있는 모델보다 버전이 새로우면 먼저 골라집니다.
+
+### 소유자 TUI의 등급별 고정 순서
+
+`/models`에서 주 모델이나 대체 모델을 지정하면 `agent.subagentModels`의 해당 등급에 정확한 모델 ID, 프로바이더, 연결 ID, 결제 유형을 저장합니다. 예시의 연결 ID와 모델 ID는 자리표시자입니다.
+
+```json
+{
+  "mode": "spread",
+  "api": "fallback",
+  "ordered": ["light"],
+  "light": [
+    {"connectionId":"<연결 ID>","provider":"anthropic","model":"<모델 ID>","billing":"subscription"}
+  ]
+}
+```
+
+고정 등급은 주 모델부터 순서대로 시도하고, 앞 후보가 현재 한도를 소진했거나 해당 모델을 제공하지 않는 등 사용할 수 없으면 다음 후보를 씁니다. 실행 중 모델 요청 실패로 옮길 때도 이 등급에 지정한 대체만 사용합니다. 모두 사용할 수 없으면 실패를 보고하며, 같은 이름의 다른 계정이나 유료 API 키로 몰래 바꾸지 않습니다. API 키는 소유자가 직접 목록에 넣을 수 있지만 `api: "never"`는 계속 적용됩니다. 도구를 쓸 수 없는 Antigravity CLI(agy)는 목록에서 확인할 수 있지만 고정 후보로 저장할 수 없습니다.
+
+`a`는 선택한 등급의 고정 목록과 `ordered` 표시만 지워 자동 선택으로 되돌립니다. 다른 등급과 시작 effort는 유지됩니다. `ordered`나 고정 항목이 없는 기존 설정은 기존 전역 모드와 결제 우선순위를 그대로 사용합니다. 시작 effort는 `agent.modelTierEfforts`의 기존 범위(`low`, `medium`, `high`)를 따릅니다.

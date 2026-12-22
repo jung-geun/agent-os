@@ -1,0 +1,19 @@
+/* Background work (agent-chat-background.tsx): a ring, never the filled pulsing dot of an answering run. */
+.chat-background-ring{display:inline-block;flex:none;width:8px;height:8px;box-sizing:border-box;border:2px solid currentColor;border-radius:50%}
+.chat-pill[data-tone="background"]{background:#dceaff;background:light-dark(#dceaff,#1f2b3c);color:#0d4fae;color:light-dark(#0d4fae,#93bcfd)}
+.chat-state-dot[data-tone="background"]{width:9px;height:9px;box-sizing:border-box;border:2px solid #1266dc;border-color:light-dark(#1266dc,#82b1f9);background:transparent;animation:chat-dot-pulse 2.8s ease-in-out infinite}
+.chat-fold[data-tone="background"]{color:#1266dc;color:light-dark(#1266dc,#82b1f9)}
+.chat-background{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;min-width:0;margin:.35rem 0 0;color:#46596c;color:light-dark(#46596c,#b2bbc5);font-size:12.5px;line-height:1.6}
+.chat-background>strong{flex:none;font-weight:600}
+.chat-background ul{display:flex;flex-wrap:wrap;gap:2px 14px;min-width:0;margin:0;padding:0;list-style:none}
+.chat-background li{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;min-width:0;max-width:100%;margin:0}
+.chat-background-kind,.chat-background time{flex:none;white-space:nowrap}
+.chat-background-name{min-width:0;max-width:32ch;overflow:hidden;color:#17324d;color:light-dark(#17324d,#e3e8ee);text-overflow:ellipsis;white-space:nowrap}
+.chat-background code{white-space:nowrap;font-size:12px}
+.chat-background-chip{display:inline-flex;align-items:center;gap:5px;margin-right:auto;height:28px;min-height:0;padding:0 10px;border:1px solid #9dbdea;border:1px solid light-dark(#9dbdea,#3b5478);border-radius:14px;background:#eef5ff;background:light-dark(#eef5ff,#1f2b3c);color:#0d4fae;color:light-dark(#0d4fae,#93bcfd);font-size:12.5px;font-weight:600;white-space:nowrap;cursor:pointer}
+.chat-background-chip:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
+.chat-background-chip[aria-pressed="true"]{border-color:currentColor}
+.chat-background-chip b{font-variant-numeric:tabular-nums}
+.chat-questions-chip:has(+ .chat-background-chip){margin-right:0}
+@media(prefers-reduced-motion:reduce){.chat-state-dot[data-tone="background"]{animation:none}}
+@media(pointer:coarse){.chat-background-chip{height:32px}}

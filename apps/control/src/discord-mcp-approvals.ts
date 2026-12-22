@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {AppError} from '@agent-os/contracts';
-import {interactionUser,type Interaction} from './discord-ask.ts';
+import {interactionUser,mentionCard,type Interaction} from './discord-ask.ts';
 import {discordClip,type DiscordBridge} from './discord-approvals.ts';
 import {clip,oneLine} from './discord-live.ts';
 import {McpApprovals,mcpApprovalWhoLabel,type McpApprovalRecord} from './mcp-approvals.ts';
@@ -118,15 +118,15 @@ export class DiscordMcpApprovals {
   let origin:string|null=null;
   // Only a run that started from a Discord user goes back to its conversation; a console or Telegram run asks the managers in DM.
   if(record.origin.kind==='discord'){try{origin=await this.options.sessionChannel?.(record.sessionId)??null;}catch{origin=null;}}
-  const targets:string[]=[];
-  if(origin)targets.push(origin);
-  else for(const user of bridge.allowedUsers().filter(this.options.isManager).slice(0,5)){
-   try{targets.push(await bridge.openDm(user));}catch(error){this.#report(error);}
+  const managers=bridge.allowedUsers().filter(this.options.isManager),targets:{channelId:string;users:readonly string[]}[]=[];
+  if(origin)targets.push({channelId:origin,users:record.origin.userId&&managers.includes(record.origin.userId)?[record.origin.userId]:managers});
+  else for(const user of managers.slice(0,5)){
+   try{targets.push({channelId:await bridge.openDm(user),users:[user]});}catch(error){this.#report(error);}
   }
   const body=mcpApprovalMessage(record);
   let sent=0;
-  for(const channelId of targets){
-   try{this.approvals.attachMessage(record.id,{platform:'discord',channelId,messageId:await bridge.send(channelId,body)});sent++;}
+  for(const {channelId,users} of targets){
+   try{this.approvals.attachMessage(record.id,{platform:'discord',channelId,messageId:await bridge.send(channelId,mentionCard(body,users))});sent++;}
    catch(error){this.#report(error);}
   }
   if(sent)this.approvals.setRendered(record.id,'discord',hash(body));

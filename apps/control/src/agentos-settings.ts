@@ -31,7 +31,7 @@ import {resetPassSettingRows} from './reset-passes.ts';
 import {backgroundModelSettingRows,readBackgroundModelMode} from './background-model.ts';
 import {instructionSettingRows} from './native-instructions.ts';
 import {queueModeSettingRows} from './native-queue-mode.ts';
-import {readSubagentModels,subagentModelSettingRows} from './native-subagent-models.ts';
+import {readSubagentModels,subagentModelSettingRows,tierPins} from './native-subagent-models.ts';
 import {modelEscalationSettingRows,readModelEscalation,startEffortSettingRows} from './native-model-escalation.ts';
 import {modelTierSettingRows,readAutoSlots} from './model-allowlist.ts';
 import {modelTierView,type ModelTierView} from './model-tier-view.ts';
@@ -130,6 +130,8 @@ interface Setting {
  who:'manager'|'owner';
  /** Never writable by an agent run, even one started from the owner console. */
  ownerClientOnly?:boolean;
+ /** A status row, not a setting that can be written. */
+ readOnly?:boolean;
  read():Promise<unknown>;
  /** The input as the value to write; throws invalid_input with what is allowed. */
  parse(input:unknown):Promise<unknown>|unknown;
@@ -435,7 +437,7 @@ export class AgentOSSettings {
   for(const setting of await this.catalogue()){
    if(setting.group!==group){group=setting.group;lines.push('['+group+']');}
    const value=await setting.read().catch(()=>'(읽지 못함)');
-   lines.push('- '+setting.key+' = '+show(value)+' — '+setting.description+' 값: '+setting.values+'. 변경: '+(setting.who==='owner'?'웹 콘솔 소유자만':'관리자')+(setting.risk?' (잠금 위험이 있는 값은 confirm:true 필요)':''));
+   lines.push('- '+setting.key+' = '+show(value)+' — '+setting.description+' 값: '+setting.values+'. 변경: '+(setting.readOnly?'읽기 전용':setting.who==='owner'?'웹 콘솔 소유자만':'관리자')+(setting.risk?' (잠금 위험이 있는 값은 confirm:true 필요)':''));
   }
   const failed=this.failureLine(await this.lastFailure());
   if(failed)lines.push('',failed);
@@ -450,7 +452,7 @@ export class AgentOSSettings {
  async get(key:string):Promise<string>{
   const setting=await this.find(key);
   const failed=this.failureLine(await this.lastFailure(),setting.key);
-  return setting.key+' = '+show(await setting.read())+'\n'+setting.description+'\n값: '+setting.values+'\n변경: '+(setting.who==='owner'?'웹 콘솔 소유자만':'관리자')+(failed?'\n'+failed:'');
+  return setting.key+' = '+show(await setting.read())+'\n'+setting.description+'\n값: '+setting.values+'\n변경: '+(setting.readOnly?'읽기 전용':setting.who==='owner'?'웹 콘솔 소유자만':'관리자')+(failed?'\n'+failed:'');
  }
  /** The latest audited changes, newest first. */
  async history(limit=20):Promise<SettingsAuditEntry[]>{
@@ -459,13 +461,13 @@ export class AgentOSSettings {
   return parsed.slice(-limit).reverse();
  }
  /** The catalogue as data for the installation owner's own clients (the `agentos` CLI/TUI, cli-routes.ts); secrets only as set or not. */
- async entries(options:{detail?:boolean}={}):Promise<{items:{key:string;group:string;description:string;values:string;who:'manager'|'owner';guarded:boolean;value:unknown;readable:boolean;detail?:unknown}[];secrets:{key:string;state:string}[]}>{
+ async entries(options:{detail?:boolean}={}):Promise<{items:{key:string;group:string;description:string;values:string;who:'manager'|'owner';guarded:boolean;value:unknown;readable:boolean;readOnly?:true;detail?:unknown}[];secrets:{key:string;state:string}[]}>{
   const items=[];
   for(const setting of await this.catalogue()){
    const read=await setting.read().then(value=>({value,readable:true}),()=>({value:null,readable:false}));
    // A row's read-only detail (the 모델 등급 table's resolved models) only for the web settings screen; a failure leaves it out.
    const detail=options.detail&&setting.detail?await setting.detail().catch(error=>{this.deps.onError?.(error);return undefined;}):undefined;
-   items.push({key:setting.key,group:setting.group,description:setting.description,values:setting.values,who:setting.who,guarded:Boolean(setting.risk),...read,...detail!==undefined?{detail}:{}});
+   items.push({key:setting.key,group:setting.group,description:setting.description,values:setting.values,who:setting.who,guarded:Boolean(setting.risk),...read,...setting.readOnly?{readOnly:true as const}:{},...detail!==undefined?{detail}:{}});
   }
   return {items,secrets:await this.secrets()};
  }
@@ -503,13 +505,16 @@ export class AgentOSSettings {
  /** The checks every change passes first (who, value, permit) and the current value. */
  private async prepare(actor:SettingsActor,input:{key:string;value:unknown},ownerClient=false){
   const setting=await this.find(input.key);
+  if(setting.readOnly)throw new AppError('forbidden','읽기 전용 설정입니다.',403);
   if(setting.ownerClientOnly&&!ownerClient)throw new AppError('forbidden','이 설정은 소유자가 설정 화면 또는 CLI에서 직접 변경해야 합니다.',403);
   if(setting.who==='owner'&&actor.kind!=='owner')throw new AppError('forbidden','"'+setting.key+'"는 웹 콘솔 소유자만 바꿀 수 있습니다. Discord 관리자는 다른 사람을 관리자로 지정하거나 해제할 수 없습니다.',403);
   if(input.value===undefined)throw invalid('바꿀 값(value)을 주세요. 허용 값: '+setting.values);
   const value=await setting.parse(input.value);
   const permit=setting.permit?.(value,actor);
   if(permit)throw new AppError('forbidden',permit,403);
-  return {setting,value,old:await setting.read()};
+  const old=await setting.read();
+  if(!ownerClient&&setting.key==='agent.subagentModels'&&JSON.stringify(tierPins(value))!==JSON.stringify(tierPins(old))&&[...tierPins(value),...tierPins(old)].some(list=>list.length))throw new AppError('forbidden','정확한 계정의 등급 모델은 소유자가 설정 화면 또는 CLI에서 직접 바꿔야 합니다.',403);
+  return {setting,value,old};
  }
  /**
   * Changes one setting for the run's requester. Refused (as an AppError) unless they are a manager (see authorize); lock-out risks

@@ -8,14 +8,15 @@ import {execLimits} from '@agent-os/contracts/native-exec';
 export type CliCommand=
  |{kind:'help';topic?:string}
  |{kind:'version'}
- |{kind:'tui';screen:'home'|'doctor'|'chat'|'settings'|'logs'|'setup'}
+ |{kind:'tui';screen:TuiScreen}
  |{kind:'doctor';fix:boolean;json:boolean}
  |{kind:'chat';message?:string;session?:string;newSession:boolean;json:boolean}
  |{kind:'exec';prompt:string;session?:string;continue:boolean;json:boolean;quiet:boolean;stdin:boolean;model?:string;effort?:NativeEffortSetting;mode?:PermissionMode;maxTurns?:number;cwd?:string;outputSchema?:string}
  |{kind:'settings';action:'list'|'get'|'set'|'history';key?:string;value?:string;json:boolean;confirm:boolean;reason?:string}
  |{kind:'status';json:boolean}
  |{kind:'edition';json:boolean}
- |{kind:'logs';name:LogName;follow:boolean;lines:number;errors:boolean}
+ /** `viewer`: in a terminal without flags, the full-screen log viewer. */
+ |{kind:'logs';name:LogName;follow:boolean;lines:number;errors:boolean;viewer?:boolean}
  |{kind:'service';action:'up'|'down';stopActive:boolean}
  |{kind:'restart';graceful:boolean;resume:boolean;yes:boolean;json:boolean;stopActive:boolean;source:'cli'|'web'|'chat';reason?:string;by?:string;id?:string;waitSeconds:number}
  |{kind:'upgrade';action:'status';json:boolean}
@@ -24,6 +25,15 @@ export type CliCommand=
 export interface CliInvocation {command:CliCommand;home?:string|undefined}
 export const logNames=['control','host-bridge','supervisor','launchd'] as const;
 export type LogName=typeof logNames[number];
+/** The screens `agentos tui` opens; Esc on the others comes back to the conversation. */
+export const tuiScreens=['chat','setup','settings','status','models'] as const;
+export type TuiScreen=typeof tuiScreens[number];
+/** Screens the TUI had earlier, and where they went. */
+const movedScreens:Readonly<Record<string,string|undefined>>={
+ home:'홈 화면은 없어졌습니다. agentos tui 가 바로 대화를 엽니다. 상태는 agentos status 또는 대화의 /status 입니다.',
+ doctor:'점검은 TUI 화면이 아니라 명령입니다: agentos doctor (대화에서는 /doctor)',
+ logs:'로그는 전용 뷰어로 봅니다: agentos logs [control|host-bridge|supervisor|launchd]',
+};
 
 export class UsageError extends Error {constructor(message:string){super(message);this.name='UsageError';}}
 
@@ -33,9 +43,10 @@ export const usage=`agentos — AgentOS 터미널 도구
 
 사용법:
   agentos                         에이전트 TUI: 터미널에서 대화·설정 (터미널에서만; 파이프·한 번 실행은 agentos exec / -p)
-  agentos tui [chat|setup|home|doctor|settings|logs]
+  agentos tui [chat|setup|settings|status|models]
                                   TUI를 그 화면으로 엽니다 (setup: 설정 마법사 — AI 프로바이더·기본 모델·권한·메신저·웹 콘솔 주소)
-  agentos doctor [--fix] [--json] 문제 점검. --fix: 안전한 수정만 자동 적용, 나머지는 목록으로
+                                  대화에서: ← ← 작업·에이전트 · Shift+Tab 추론 강도 · Ctrl+P 모델 등급 · Ctrl+Y 권한 모드 · F5 이어서 진행
+  agentos doctor [--fix] [--json] 설치 전체 점검을 출력하고, 터미널이면 고칠 항목을 골라 실행. --fix: 안전한 수정만 자동 적용
   agentos chat [메시지] [--session ID|--new] [--json]
                                   메시지 없이 터미널에서 실행하면 채팅 화면, 메시지가 있으면 보내고 답을 출력
   agentos exec "지시" [--json] [--quiet] [--model M] [--effort E] [--mode auto|manual|acceptEdits|plan|full]
@@ -73,6 +84,7 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos status [--json]         서비스·에이전트·Discord·업그레이드 상태
   agentos edition [--json]        에디션(macOS 네이티브 / Linux 네이티브 / AgentOS OS)과 그 에디션의 능력
   agentos logs [control|host-bridge|supervisor|launchd] [--follow] [--lines N] [--errors]
+                                  옵션 없이 터미널에서: 전체 화면 로그 뷰어 (q/Esc 끝내기). 옵션이 있거나 파이프면 그대로 출력
   agentos up | down [--stop-active]
   agentos restart [--graceful [--wait 초]] [--no-resume] [--yes] [--json]
                                   전체 다시 시작. 기본은 진행 중 작업을 기다리지 않고 멈춰 기록한 뒤 재시작 후 자동으로 이어서 실행
@@ -138,9 +150,10 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
   case 'help':return {command:{kind:'help',...rest[0]?{topic:rest[0]}:{}},home};
   case 'tui':{
    only([],'tui');const screen=rest[0]??'chat';
-   if(!['home','doctor','chat','settings','logs','setup'].includes(screen))throw new UsageError('알 수 없는 화면: '+screen+' (chat, setup, home, doctor, settings, logs)');
+   if(movedScreens[screen])throw new UsageError(movedScreens[screen]);
+   if(!(tuiScreens as readonly string[]).includes(screen))throw new UsageError('알 수 없는 화면: '+screen+' ('+tuiScreens.join(', ')+')');
    if(!tty)throw new UsageError('TUI는 터미널에서만 열 수 있습니다. 파이프 입력이나 한 번 묻고 끝내기는 agentos exec "지시" (또는 agentos -p "지시")를 쓰세요.');
-   return {command:{kind:'tui',screen:screen as 'home'},home};
+   return {command:{kind:'tui',screen:screen as TuiScreen},home};
   }
   case 'doctor':only(['fix','json'],'doctor');if(rest.length)throw new UsageError('doctor는 인수를 받지 않습니다.');return {command:{kind:'doctor',fix:Boolean(values.fix),json},home};
   case 'chat':{
@@ -172,7 +185,8 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
    if(rest.length>1||!(logNames as readonly string[]).includes(name))throw new UsageError('로그 이름은 '+logNames.join(', ')+' 중 하나입니다.');
    const lines=values.lines===undefined?200:Number(values.lines);
    if(!Number.isInteger(lines)||lines<1||lines>5000)throw new UsageError('--lines는 1~5000 사이 정수입니다.');
-   return {command:{kind:'logs',name:name as LogName,follow:Boolean(values.follow),lines,errors:Boolean(values.errors)},home};
+   const plain=!tty||values.follow||values.errors||typeof values.lines==='string';
+   return {command:{kind:'logs',name:name as LogName,follow:Boolean(values.follow),lines,errors:Boolean(values.errors),...plain?{}:{viewer:true}},home};
   }
   case 'up':only([],action);if(rest.length)throw new UsageError(action+'는 인수를 받지 않습니다.');return {command:{kind:'service',action,stopActive:false},home};
   case 'restart':{

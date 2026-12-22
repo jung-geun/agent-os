@@ -5,13 +5,16 @@ export const TOKEN='fake-discord-bot-token-for-tests-only-not-a-real-token';
 export const BOT='999000111',OWNER='123456789',CHANNEL='4242424242',GUILD='31313131';
 
 /** Discord's REST API and gateway as far as live replies need them: messages that can be edited, and threads. */
+type OutgoingDiscord=Record<string,unknown>&{message_reference?:{message_id:string;fail_if_not_exists?:boolean};allowed_mentions?:{parse?:string[];users?:string[];replied_user?:boolean};flags?:number};
+
 export class FakeDiscord {
  /** The typing indicators the bot sent, by channel. */
  readonly typings:{channel:string;at:number}[]=[];
  readonly requests:{method:string;path:string;body:Record<string,unknown>|undefined}[]=[];
  /** Files the bot uploaded with a message (multipart), e.g. a spoken answer. */
  readonly uploads:{channel:string;filename:string;size:number;payload:Record<string,unknown>}[]=[];
- readonly messages=new Map<string,{channel:string;content:string;history:string[];body:Record<string,unknown>}>();
+ readonly messages=new Map<string,{channel:string;content:string;history:string[];body:OutgoingDiscord}>();
+ readonly deletedTargets=new Set<string>();
  /** Threads the bot opened: `created` is the name it was opened with, `name` the name it has now (after renames); `tags` the forum tags applied to it. */
  readonly threads:{id:string;parent:string;name:string;created:string;tags?:string[]}[]=[];
  /** Changes of a channel or thread other than its name alone (applied_tags, available_tags), in order. */
@@ -254,6 +257,8 @@ export class FakeDiscord {
   if(match&&method==='POST'){
    const refusal=this.refuseMessagesIn.get(match[1]!);
    if(refusal){this.json(response,refusal,refusal===404?{code:10003,message:'Unknown Channel'}:{code:50013,message:'Missing Permissions'});return;}
+   const ref=(body as OutgoingDiscord|undefined)?.message_reference;
+   if(ref&&this.deletedTargets.has(ref.message_id)&&ref.fail_if_not_exists!==false){this.json(response,400,{code:50035,message:'Unknown message reference'});return;}
    const id=String(++this.ids),content=String(body?.content);
    this.messages.set(id,{channel:match[1]!,content,history:[content],body:body!});this.json(response,200,{id,channel_id:match[1]});return;
   }

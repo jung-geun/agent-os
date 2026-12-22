@@ -52,6 +52,12 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
  ]),
  ...['task-console-resume','task-console-resume-note','task-console-card-open','task-console-card-done'].map(window=>({window,kind:'inconsistent-button',text:/^(?:30px 13px r5px|3\dpx 13px r8px)$/,reason:'"이어서 진행" is a compact action inside a chat message (like the chat\'s own 30–36px controls), not a page action button; the messenger layout has no page buttons it could match.'})),
  ...['task-console-long','task-console-project-todo','task-console-questions','task-console-browser','task-console-subagents'].map(window=>({window,kind:'inconsistent-button',text:/^30px 13px r5px$/,reason:'This is a compact messenger control (new activity, side panel or question action), not a page-level action button.'})),
+ ...['task-console-background','task-console-background-tasks','task-console-background-failed'].flatMap(window=>[
+  {window,kind:'inconsistent-title',text:/^1[56]px\/700$/,reason:'The agent chat while background work runs: the same compact chat header as task-console.'},
+  {window,kind:'inconsistent-heading',text:/^14px\/600$/,reason:'The side panel beside this chat titles its view in the same compact 14px header as task-console.'},
+  {window,kind:'inconsistent-padding',text:/^0px 0px$/,reason:'The agent chat fills the window edge to edge, like task-console.'},
+ ]),
+ {window:'task-console-background-failed',kind:'inconsistent-button',text:/^30px 13px r5px$/,reason:'"이어서 진행" inside a chat message, the same compact action as in task-console-resume.'},
  {window:'task-console-full-dialog',kind:'inconsistent-secondary',text:/^40px 13\.5px r5px$/,reason:'The full-permission confirmation dialog uses its own compact dialog actions, not page-level secondary buttons.'},
  {window:'vault-search',kind:'inconsistent-secondary',text:/^36px 14px r5px$/,reason:'The search tab\'s first secondary button is the note reader\'s compact action strip (편집 · 덧붙이기 · 연결 보기, 36px); the window\'s own 42px 새로고침 moved into the mac-app toolbar as an icon button, so it no longer stands in for the window.'},
  // The desktop's status surfaces (ui-window-audit-fixtures.ts, /__status/…): the menu bar is laid out for the screen (the 1680px
@@ -320,14 +326,20 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   for(const [width,mobile] of [...widths.map(width=>[width,false] as const),...mobileWidths.map(width=>[width,true] as const)]){
    const states=results.filter(result=>result.width===width&&!!result.mobile===mobile&&result.signature);
    for(const key of keys){
-    const values=states.map(result=>result.signature![key]).filter((value):value is string=>!!value);
-    if(values.length<3)continue;
-    const counts=new Map<string,number>();for(const value of values)counts.set(value,(counts.get(value)??0)+1);
-    const mode=[...counts.entries()].sort((a,b)=>b[1]-a[1])[0]![0];
-    for(const result of states){
-     const value=result.signature![key];if(!value||value===mode)continue;
-     const finding={kind:'inconsistent-'+key,element:result.window,text:value,detail:`${value} where most windows use ${mode}`};
-     const rule=accepted.find(rule=>(!rule.window||rule.window===result.window)&&rule.kind===finding.kind&&(!rule.text||rule.text.test(finding.text))&&(!rule.element||rule.element.test(finding.element)));
+    const kind='inconsistent-'+key;
+    const measured=states.flatMap(result=>{
+     const value=result.signature![key];
+     if(!value)return [];
+     const rule=accepted.find(rule=>(!rule.window||rule.window===result.window)&&rule.kind===kind&&(!rule.text||rule.text.test(value))&&(!rule.element||rule.element.test(result.window)));
+     return [{result,value,rule}];
+    });
+    if(measured.length<3)continue;
+    // A documented variant is still checked, but cannot outvote the shared style (e.g. when UI_AUDIT_ONLY selects one app).
+    const counts=new Map<string,number>();for(const {value,rule} of measured)if(!rule)counts.set(value,(counts.get(value)??0)+1);
+    const mode=[...counts.entries()].sort((a,b)=>b[1]-a[1])[0]?.[0];
+    for(const {result,value,rule} of measured){
+     if(value===mode)continue;
+     const finding={kind,element:result.window,text:value,detail:mode?`${value} where most windows use ${mode}`:`${value} (documented variant; no common token measured)`};
      if(rule)result.accepted.push({...finding,reason:rule.reason});else result.findings.push(finding);
     }
    }

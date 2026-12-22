@@ -152,11 +152,14 @@ public struct AgentStatus: Equatable, Sendable {
     }
 
     public var running: Int
+    /// Conversations without a run whose terminals or jobs still work (0 from a Control that does not say).
+    public var background: Int
     public var questions: [Question]
     public var approvalItems: [Approval]
 
-    public init(running: Int, questions: [Question], approvalItems: [Approval] = []) {
+    public init(running: Int, background: Int = 0, questions: [Question], approvalItems: [Approval] = []) {
         self.running = running
+        self.background = background
         self.questions = questions
         self.approvalItems = approvalItems
     }
@@ -208,7 +211,7 @@ public struct AgentStatus: Equatable, Sendable {
                                 tool: TextSanitizer.clean(String((item["tool"] as? String ?? "").prefix(80))), sessionId: uuid(item["sessionId"]))
             }
         }
-        return AgentStatus(running: sessions.count + subagents.count, questions: Array(items), approvalItems: pending)
+        return AgentStatus(running: sessions.count + subagents.count, background: max(0, object["background"] as? Int ?? 0), questions: Array(items), approvalItems: pending)
     }
 }
 

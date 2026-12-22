@@ -6,25 +6,27 @@ import {clip,pad,textWidth,wrap,type Paint,type Tone} from './text.ts';
 import {editKey,emptyEditor,layoutEditor,type Editor,type Key} from './tui-input.ts';
 
 /*
- * The TUI shell without the terminal: the tab bar, the screen area, the footer and the modal dialogs (confirm, typed confirmation,
- * text prompt, list choice, message). App.frame() returns the rows to draw for a size and App.handle() takes one key, so the whole
+ * The TUI shell without the terminal: the one-line header (version · conversation title · Control), the screen area, the footer and the
+ * modal dialogs (confirm, typed confirmation, text prompt, list choice, message). The TUI is the conversation: there are no tabs, a
+ * command or key opens another screen in its place and Esc comes back. App.frame() returns the rows to draw for a size and App.handle() takes one key, so the whole
  * shell runs in tests with fake screens and no TTY.
  */
 
-/** `setup`: the setup wizard (tui-setup.ts), opened by the agent TUI or /setup; not a tab. */
-export type ScreenId='home'|'doctor'|'chat'|'settings'|'logs'|'setup';
-export const screenOrder:readonly ScreenId[]=['home','doctor','chat','settings','logs'];
-export const screenLabels:Record<ScreenId,string>={home:'홈',doctor:'점검',chat:'채팅',settings:'설정',logs:'로그',setup:'설정 마법사'};
+/** `setup`: the setup wizard (tui-setup.ts); `tasks`: sub-agents and background jobs (← ←); `logs`: only in the stand-alone `agentos logs`. */
+export type ScreenId='chat'|'settings'|'logs'|'setup'|'models'|'status'|'tasks';
+export const screenLabels:Record<ScreenId,string>={chat:'대화',settings:'설정',logs:'로그',setup:'설정 마법사',models:'모델 등급',status:'상태',tasks:'작업·에이전트'};
 export interface Cursor {row:number;col:number}
 export interface Rendered {lines:string[];cursor?:Cursor|null|undefined}
 export interface Screen {
  readonly id:ScreenId;
  render(width:number,height:number):Rendered;
- /** True when the key was used. Keys a screen leaves go to the shell (Tab, q, ?, 1-5, Esc). */
+ /** True when the key was used. Keys a screen leaves go to the shell (Esc, q, ?); a wheel notch it leaves comes again as three ↑ or ↓. */
  key(key:Key):boolean|Promise<boolean>;
  hints():string;
- /** While true, printable keys belong to the screen's text field (q, ? and digits are not shortcuts then). */
+ /** While true, printable keys belong to the screen's text field (q and ? are not shortcuts then). */
  capturesText?():boolean;
+ /** What the header names (the conversation's title); the screen's own label without it. */
+ title?():string;
  enter?(options?:Record<string,unknown>):void;
  close?():Promise<void>|void;
 }
@@ -35,6 +37,7 @@ export interface Modals {
  choose(options:{title:string;body?:string[];items:{label:string;detail?:string}[];selected?:number}):Promise<number|null>;
  message(options:{title:string;body:string[]}):Promise<void>;
 }
+export interface MouseControl {readonly on:boolean;set(on:boolean):void}
 export interface AppContext {
  home:string;root:string;paint:Paint;
  client():Promise<ControlClient>;
@@ -46,6 +49,8 @@ export interface AppContext {
  modal:Modals;
  /** The shell's notice (a full-screen screen draws it in its own dock). */
  notice():{text:string;tone?:Tone|undefined}|null;
+ /** Mouse reports of the terminal (/mouse); absent without one. */
+ mouse?:MouseControl|undefined;
  /** Ends the TUI. */
  quit():void;
 }
@@ -57,32 +62,33 @@ type Modal=
  |{kind:'message';title:string;body:string[];offset:number;resolve:()=>void};
 
 export const helpText=[
- ui('전체: Tab/Shift+Tab 또는 1~5 화면 전환 · Esc/q 대화로 · ? 도움말 · Ctrl+C 바로 끝내기 · Ctrl+L 다시 그리기'),
+ ui('전체: Esc/q 대화로 · ? 도움말 · Ctrl+C 바로 끝내기 · Ctrl+L 다시 그리기 · 마우스 휠 스크롤'),
  ui('목록: ↑↓ 이동 · PgUp/PgDn 페이지 · Enter 실행/열기'),
- ui('홈: ←→ 빠른 작업 고르기 · Enter 실행 · r 새로고침'),
- ui('점검: ↑↓ 항목 · Enter 접기/고치기(설명을 보고 확인한 뒤 실행) · a 안전한 고치기 모두 · f 문제만 보기 · r 다시 점검'),
- ui('채팅: Enter 보내기 · Ctrl+J/Shift+Enter 줄바꿈 · PgUp/PgDn 기록 스크롤 · Ctrl+T 생각 보기 · Ctrl+O 도구 상세 · Ctrl+R 대화 고르기'),
- ui('      /new 새 대화 · /resume [메모] 이어서 · /stop 멈추기 · /help 명령 목록 · 질문이 오면 ↑↓ 선택, Space 표시, Enter 답하기'),
- ui('      작업 중: Enter 기본 방식(설정 agent.queueMode) · Alt+Enter 다른 방식 · 줄 앞 >> 또는 /later 끝난 뒤 · /now 지금 · /queue 대기 목록 (clear, cancel <번호>)'),
- ui('설정: / 검색 · Space 토글 · ←→ 선택 · Enter 값 바꾸기 (검증은 Control이 함, 위험한 값은 "확인" 입력 필요) · r 새로고침'),
- ui('로그: ←→ 로그 고르기 · ↑↓/PgUp/PgDn 스크롤 · End 맨 아래(따라가기) · e 오류 요약 · f 따라가기 · / 레벨'),
+ ui('작업·에이전트 (대화에서 ← ←): ↑↓ 고르기 · Enter 열기 · x 에이전트 멈추기 · r 새로고침 · Esc/→ 대화로'),
+ ui('설정 (/settings): / 검색 · Space 토글 · ←→ 선택 · Enter 값 바꾸기 (검증은 Control이 함, 위험한 값은 "확인" 입력 필요) · r 새로고침'),
+ ui('점검은 agentos doctor (대화에서 /doctor), 로그는 agentos logs 입니다.'),
 ];
+/** Help of the stand-alone log viewer (`agentos logs`). */
+export const logsHelp=[ui('←→ 로그 고르기 · ↑↓/PgUp/PgDn/휠 스크롤 · End 맨 아래(따라가기) · e 오류 요약 · f 따라가기 · / 레벨 · q/Esc 끝내기')];
+/** Rows one notch of the mouse wheel moves. */
+export const wheelRows=3;
+/** The screens that handle every key themselves, and the one Esc comes back to; `home` null: a stand-alone screen, Esc and q end it. */
+export interface AppLayout {own:ReadonlySet<ScreenId>;home:ScreenId|null;help?:string[]|undefined}
+export const chatLayout:AppLayout={own:new Set<ScreenId>(['chat','setup']),home:'chat'};
 
 export class App implements Modals {
  connection:boolean|null=null;
- issues:number|null=null;
  current:ScreenId;
  notice:{text:string;tone?:Tone|undefined}|null=null;
  private modalState:Modal|null=null;
  private readonly finished=Promise.withResolvers<void>();
  done=false;
  /**
-  * `focus`: screens with their own text/key handling (the conversation and setup wizard). On them
-  * the screen gets every key first, Ctrl+C included (it asks for a second press); Esc and q on the other screens come back to `home`
-  * of the focus layout (the agent screen) instead of the admin home.
+  * `layout.own`: screens with their own text/key handling (the conversation and setup wizard). On them the screen gets every key first,
+  * Ctrl+C included (it asks for a second press); Esc and q on the other screens come back to `layout.home`, or end a stand-alone one.
   */
- constructor(readonly screens:Map<ScreenId,Screen>,start:ScreenId,readonly paint:Paint,private readonly invalidate:()=>void=()=>{},private readonly focus:{screens:ReadonlySet<ScreenId>;home:ScreenId}|null=null){this.current=start;}
- get focused(){return Boolean(this.focus?.screens.has(this.current));}
+ constructor(readonly screens:Map<ScreenId,Screen>,start:ScreenId,readonly paint:Paint,private readonly invalidate:()=>void=()=>{},private readonly layout:AppLayout=chatLayout){this.current=start;}
+ get focused(){return this.layout.own.has(this.current);}
  get exited(){return this.finished.promise;}
  get modalOpen(){return this.modalState!==null;}
  quit(){if(this.done)return;this.done=true;this.finished.resolve();}
@@ -126,24 +132,26 @@ export class App implements Modals {
  async handle(key:Key):Promise<void>{
   if(key.name==='ctrl'&&key.letter==='c'&&(!this.focused||this.modalState)){if(this.modalState&&this.focused){this.closeModal();this.invalidate();return;}this.quit();return;}
   if(this.modalState){this.modalKey(this.modalState,key);this.invalidate();return;}
-  const screen=this.screens.get(this.current);
+  const screen=this.screens.get(this.current),typing=()=>screen?.capturesText?.()??false;
   if(screen&&await screen.key(key)){this.invalidate();return;}
+  if(key.name==='wheelup'||key.name==='wheeldown'){
+   // A list or a text of a screen that does not know the wheel: three rows, as its arrow keys move it.
+   if(screen&&!typing())for(let row=0;row<wheelRows;row++)await screen.key({name:key.name==='wheelup'?'up':'down'});
+   this.invalidate();return;
+  }
   if(key.name==='ctrl'&&key.letter==='c'){this.quit();return;}
-  if(this.focus&&!this.focused&&(key.name==='escape'||(key.name==='char'&&key.text==='q'&&!(screen?.capturesText?.()??false)))){this.go(this.focus.home);return;}
-  if(this.current==='setup')return;
-  const typing=screen?.capturesText?.()??false;
-  const index=screenOrder.indexOf(this.current);
-  if(key.name==='tab'){this.go(screenOrder[(index+1)%screenOrder.length]!);return;}
-  if(key.name==='backtab'){this.go(screenOrder[(index+screenOrder.length-1)%screenOrder.length]!);return;}
-  if(key.name==='escape'&&this.current!=='home'){this.go('home');return;}
-  if(typing||key.name!=='char')return;
-  if(key.text==='q'){this.quit();return;}
-  if(key.text==='?'){void this.message({title:'도움말',body:helpText});return;}
-  const digit=Number(key.text);
-  if(Number.isInteger(digit)&&digit>=1&&digit<=screenOrder.length)this.go(screenOrder[digit-1]!);
+  if(this.focused)return;
+  if(key.name==='escape'||(key.name==='char'&&key.text==='q'&&!typing())){if(this.layout.home)this.go(this.layout.home);else this.quit();return;}
+  if(key.name==='char'&&key.text==='?'&&!typing())void this.message({title:'도움말',body:this.layout.help??helpText});
  }
  private modalKey(modal:Modal,key:Key){
   const finish=(work:()=>void)=>{this.modalState=null;work();};
+  if(key.name==='wheelup'||key.name==='wheeldown'){
+   const rows=key.name==='wheelup'?-wheelRows:wheelRows;
+   if(modal.kind==='message')modal.offset=Math.max(0,modal.offset+rows);
+   else if(modal.kind==='choose')modal.selected=Math.max(0,Math.min(modal.items.length-1,modal.selected+rows));
+   return;
+  }
   switch(modal.kind){
    case 'message':
     if(key.name==='up'||key.name==='pageup'){modal.offset=Math.max(0,modal.offset-(key.name==='up'?1:10));return;}
@@ -182,23 +190,29 @@ export class App implements Modals {
 
  /** The rows to draw for a terminal of `columns`×`rows`, and where the cursor goes (null: hidden). */
  frame(columns:number,rows:number):{lines:string[];cursor:Cursor|null}{
-  const paint=this.paint,width=Math.max(20,columns),bodyHeight=Math.max(1,rows-3-(this.notice&&!this.modalState?1:0));
-  const connect=this.connection===null?'확인 중':this.connection?'연결됨':'오프라인';
-  const header=paint('bold','AgentOS')+paint('muted','  v'+metadata.version+'  /  ')+paint('accent',screenLabels[this.current])+'  '+paint(this.connection===null?'muted':this.connection?'ok':'warn',ui('● ')+'Control '+connect);
-  const tabs=screenOrder.map((id,index)=>{
-   const label=(index+1)+(width<70?'':' '+screenLabels[id])+(id==='doctor'&&this.issues?paint('error',' !'+this.issues):'');
-   return id===this.current?paint('selected',ui('›')+label):' '+label;
-  }).join('   ');
-  const top=tabs+'  '+paint('muted',ui('─').repeat(Math.max(0,width-textWidth(tabs)-2)));
+  const paint=this.paint,width=Math.max(20,columns),bodyHeight=Math.max(1,rows-2-(this.notice&&!this.modalState?1:0));
   const screen=this.screens.get(this.current);
   const rendered=screen?.render(width,bodyHeight)??{lines:[]};
   const body=rendered.lines.slice(0,bodyHeight);
   while(body.length<bodyHeight)body.push('');
-  let cursor:Cursor|null=rendered.cursor?{row:rendered.cursor.row+2,col:rendered.cursor.col}:null;
-  if(this.modalState){const overlay=this.renderModal(this.modalState,width,bodyHeight);for(const [index,line] of overlay.lines.entries())body[overlay.top+index]=line;cursor=overlay.cursor?{row:overlay.cursor.row+2,col:overlay.cursor.col}:null;}
-  const hint=this.modalState?this.modalHints(this.modalState):(screen?.hints()??'')+(this.focus?'':ui(' · ? 도움말 · q 끝내기'));
+  let cursor:Cursor|null=rendered.cursor?{row:rendered.cursor.row+1,col:rendered.cursor.col}:null;
+  if(this.modalState){const overlay=this.renderModal(this.modalState,width,bodyHeight);for(const [index,line] of overlay.lines.entries())body[overlay.top+index]=line;cursor=overlay.cursor?{row:overlay.cursor.row+1,col:overlay.cursor.col}:null;}
+  const hint=this.modalState?this.modalHints(this.modalState):this.screenHints(screen);
   const notices=this.notice&&!this.modalState?[paint(this.notice.tone??'muted',clip(this.notice.text,width))]:[];
-  return {lines:[header,top,...body,...notices,paint('muted',clip(ui(hint),width))].map(line=>fitLine(line,width)),cursor:cursor&&cursor.row<rows-1?cursor:null};
+  return {lines:[this.header(width,screen),...body,...notices,paint('muted',clip(ui(hint),width))].map(line=>fitLine(line,width)),cursor:cursor&&cursor.row<rows-1?cursor:null};
+ }
+ /** "AgentOS v0.1.48 · 대화 제목 · ● Control 연결됨": the title gives way when the terminal is narrow. */
+ private header(width:number,screen:Screen|undefined):string{
+  const paint=this.paint,dot=paint('muted',ui(' · '));
+  const lead=paint('bold','AgentOS')+paint('muted',' v'+metadata.version)+dot;
+  const tail=this.layout.home===null?'':dot+paint(this.connection===null?'muted':this.connection?'ok':'warn',ui('● ')+'Control '+(this.connection===null?'확인 중':this.connection?'연결됨':'오프라인'));
+  const title=(screen?.title?.()||screenLabels[this.current]).replace(/\s+/g,' ');
+  return lead+paint('accent',clip(title,Math.max(4,width-textWidth(lead)-textWidth(tail))))+tail;
+ }
+ private screenHints(screen:Screen|undefined):string{
+  const hints=screen?.hints()??'';
+  if(this.focused||screen?.capturesText?.())return hints;
+  return hints+(/\bEsc\b/.test(hints)?'':ui(this.layout.home===null?' · q/Esc 끝내기':' · Esc 대화로'))+ui(' · ? 도움말');
  }
  private modalHints(modal:Modal){
   switch(modal.kind){

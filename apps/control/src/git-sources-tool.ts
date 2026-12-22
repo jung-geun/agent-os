@@ -35,8 +35,8 @@ export function gitForRun(service:GitSourceService,devHosts:DevHostService|undef
     let httpPort=session.httpPort,sshPort=session.sshPort;
     if(alias!==undefined){
      if(!devHosts)throw new AppError('invalid_input','개발 컴퓨터가 연결되어 있지 않습니다.',422);
-     devHosts.require(alias);
-     [httpPort=0,sshPort=0]=await devHosts.connections.forward(alias,[session.httpPort,session.sshPort]);
+     await devHosts.reconcile?.();devHosts.require(alias);
+     [httpPort=0,sshPort=0]=await devHosts.connections.forward(alias,[session.httpPort,session.sshPort]);devHosts.require(alias);
     }
     const httpBase='http://127.0.0.1:'+httpPort;
     return {env:relayEnvironment({httpBase,sshPort,cap:session.cap,sources:session.sources}),mask:value=>maskRelay(value,session,httpBase),notes:()=>relayNotes(session.events),close:()=>session.revoke()};

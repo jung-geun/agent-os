@@ -114,6 +114,9 @@ describe('progress is visible in Discord: typing, a live status at the bottom, a
   await until(()=>typingIn(CHANNEL)>=3,'repeated typing');
   agent.end('succeeded','끝');
   await until(()=>[...discord.messages.values()].some(m=>m.content.includes('끝')),'answer');
+  const answer=discord.in(CHANNEL).find(message=>message.content==='끝')!;
+  expect(answer.body).toMatchObject({flags:4096,allowed_mentions:{parse:[]}});
+  expect(answer.body.message_reference).toBeUndefined();
   await sleep(100);
   const count=typingIn(CHANNEL);
   await sleep(250);

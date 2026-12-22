@@ -6,6 +6,7 @@ import type {AgentTool} from '@earendil-works/pi-agent-core';
 import type {Database} from '@agent-os/db';
 import {AppError} from '@agent-os/contracts';
 import type {RunRole} from '@agent-os/contracts/run-policy';
+import {backgroundText,type NativeBackgroundCounts} from '@agent-os/contracts/native-agent';
 import {answeredQuestion} from './native-async.ts';
 
 /*
@@ -50,6 +51,11 @@ export interface PaneItem {
  restricted?:boolean;
  /** In the caller's own conversation tree. */
  own?:boolean;
+ /**
+  * Work it started that still runs apart from its last run (native-background.ts). `state` stays the run's own (it says whether the pane
+  * takes input, and `wait` settles on it); the lists show this beside it, so a finished run is not read as finished work.
+  */
+ background?:NativeBackgroundCounts;
  address?:string;
 }
 export interface PaneSummary {total:number;terminals:number;byState:Record<PaneState,number>}
@@ -75,6 +81,8 @@ export interface PaneData {
  /** Open questions (ask_user, confirmation cards) of a session. */
  openQuestions(sessionId:string):number;
  terminals?:PaneTerminalSource|undefined;
+ /** Open background work per session (display only). */
+ background?:(()=>Promise<ReadonlyMap<string,NativeBackgroundCounts>>)|undefined;
  /** The effective role of a conversation's requester (its newest run's): guest and member conversations are closed to other agents. */
  sessionRole(sessionId:string):Promise<RunRole>;
 }
@@ -242,16 +250,22 @@ export async function listPanes(data:PaneData,options:PaneListOptions):Promise<P
  if(caller){hidden=restricted.size;conversations=conversations.filter(session=>!restricted.has(session.id));}
  const children=conversations.length?(await db.sql`SELECT id,title,channel,external_ref,parent_session_id,project_id,updated_at FROM native_sessions WHERE parent_session_id IN ${db.sql(conversations.map(session=>session.id))} ORDER BY created_at`).map(toSession):[];
  const described=await describeSessions(data,[...conversations,...children],ownTree(caller));
- for(const item of described)if(item.sessionId&&restricted.has(item.sessionId))item.restricted=true;
+ const work=await data.background?.().catch(()=>null);
+ for(const item of described){
+  if(item.sessionId&&restricted.has(item.sessionId))item.restricted=true;
+  const open=item.sessionId?work?.get(item.sessionId):undefined;
+  if(open)item.background=open;
+ }
  // A conversation, then its children (working ones first, then by last activity).
  const rank:Record<PaneState,number>={blocked:0,working:1,queued:2,idle:3,failed:4,done:5};
+ const placeOf=(item:PaneItem)=>item.background?Math.min(rank[item.state],2.5):rank[item.state];
  const byParent=new Map<string,PaneItem[]>();
  for(const item of described)if(item.parentPane){const list=byParent.get(item.parentPane)??[];list.push(item);byParent.set(item.parentPane,list);}
  const tree:PaneItem[]=[];
  for(const item of described){
   if(item.parentPane)continue;
   tree.push(item);
-  tree.push(...(byParent.get(item.pane)??[]).sort((a,b)=>rank[a.state]-rank[b.state]||String(b.lastAt).localeCompare(String(a.lastAt))));
+  tree.push(...(byParent.get(item.pane)??[]).sort((a,b)=>placeOf(a)-placeOf(b)||String(b.lastAt).localeCompare(String(a.lastAt))));
  }
  // Terminals (agent-terminals.ts), as the terminal tool shows them: a sub-agent sees only the ones it made.
  const terminals:PaneItem[]=[];
@@ -278,12 +292,12 @@ export function formatPaneList(list:PaneList,options:{state?:PaneState|undefined
  const folded=new Map<string,number>();
  for(const item of list.items){
   const child=item.parentPane!==null;
-  if(child&&!options.state&&(item.state==='done'||item.state==='failed')){
+  if(child&&!options.state&&!item.background&&(item.state==='done'||item.state==='failed')){
    const seen=folded.get(item.parentPane!)??0;folded.set(item.parentPane!,seen+1);
    if(seen>=paneLimits.foldDone){if(seen===paneLimits.foldDone)lines.push('  └ … 끝난 하위 에이전트 더 있음 (pane list {state:"done"} 또는 {state:"failed"}로 모두 보기)');continue;}
   }
   const kind=item.kind==='terminal'?'terminal':item.kind==='subagent'?(item.role??'child'):item.kind==='project'?'project':'conversation';
-  lines.push((child?'  └ ':'')+item.pane+'  '+item.state+'  '+kind+'  "'+oneLine(item.title,60)+'"'+(item.model?'  ['+item.model+']':'')+(item.lastAt?'  '+ago(item.lastAt,now):'')+(item.own?'  (yours)':'')+(item.channel!=='console'&&item.kind!=='terminal'?'  · '+item.channel+' 채널':'')+(item.last?'\n'+(child?'      ':'    ')+oneLine(item.last,160):''));
+  lines.push((child?'  └ ':'')+item.pane+'  '+item.state+'  '+kind+'  "'+oneLine(item.title,60)+'"'+(item.model?'  ['+item.model+']':'')+(item.lastAt?'  '+ago(item.lastAt,now):'')+(item.background?'  · 백그라운드 작업 중: '+backgroundText(item.background):'')+(item.own?'  (yours)':'')+(item.channel!=='console'&&item.kind!=='terminal'?'  · '+item.channel+' 채널':'')+(item.last?'\n'+(child?'      ':'    ')+oneLine(item.last,160):''));
  }
  if(!list.items.length)lines.push('(조건에 맞는 패널이 없습니다)');
  if(list.offset+list.items.length<list.total)lines.push('… '+(list.total-list.offset-list.items.length)+'개 더: pane list {offset:'+(list.offset+list.items.length)+'}');
@@ -432,7 +446,7 @@ export function paneTool(host:PaneHost):AgentTool{
    switch(input.action){
     case 'list':{
      const list=await listPanes(host,{caller,state:input.state,scope:input.scope,offset:input.offset,limit:input.limit});
-     return ok(formatPaneList(list,{state:input.state}),{summary:list.summary,total:list.total,items:list.items.map(item=>({pane:item.pane,state:item.state,kind:item.kind,parentPane:item.parentPane,title:item.title}))});
+     return ok(formatPaneList(list,{state:input.state}),{summary:list.summary,total:list.total,items:list.items.map(item=>({pane:item.pane,state:item.state,kind:item.kind,parentPane:item.parentPane,title:item.title,...item.background?{background:item.background}:{}}))});
     }
     case 'read':{
      const found=await target();

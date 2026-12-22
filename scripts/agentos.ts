@@ -174,9 +174,10 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
      else io.out(renderAutoFix(outcome,view).join('\n'));
      return outcome.after.summary.error?1:0;
     }
-    if(io.tty&&!command.json){const {runTui}=await import('./agentos-cli/tui.ts');await runTui({home,root,screen:'doctor'});return 0;}
-    const report=await runDoctor({home,root});
+    let report=await runDoctor({home,root});
     io.out(command.json?json(report):renderDoctor(report,view).join('\n'));
+    // In a terminal the fixes that need a yes or a word can be run right here.
+    if(io.tty&&io.ask&&!command.json){const {askFixes}=await import('./agentos-cli/doctor-ask.ts');report=await askFixes(report,{out:io.out,ask:io.ask},{home,root,check:()=>runDoctor({home,root})});}
     return report.summary.error?1:0;
    }
    case 'status':{
@@ -186,7 +187,9 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
     return 0;
    }
    case 'edition':{const {editionCommand}=await import('./agentos-cli/edition.ts');return await editionCommand(command,io);}
-   case 'logs':return await logs(command,home,io);
+   case 'logs':
+    if(command.viewer&&io.tty){const {runLogs}=await import('./agentos-cli/tui.ts');await runLogs({home,root,name:command.name});return 0;}
+    return await logs(command,home,io);
    case 'service':return await service(command,home,io);
    case 'restart':{
     await useDockerContext(home);await requireOwnInstall(home,root);

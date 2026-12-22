@@ -57,8 +57,10 @@ describe('Discord question choices',()=>{
   // The sender's Discord name is what AgentOS shows: nickname, then display name, then user name.
   discord.message('정리해줘',{author:{id:OWNER,username:'alex',global_name:'소유자'}});
   const {id,message,embed,components}=await questionMessage();
-  // One clean card: the question is its title, no "answer below" line, no text body; the menu carries the choices once.
-  expect(message.content).toBe('');
+  // One clean card: the question is its title, no "answer below" line, the body only mentions the requester; the menu carries the choices once.
+  expect(message.content).toBe('<@'+OWNER+'>');
+  expect(message.body).toMatchObject({allowed_mentions:{parse:[],users:[OWNER]}});
+  expect(message.body.message_reference).toBeUndefined();
   expect(embed.title).toBe('❓ 무엇을 지울까요?');
   expect(embed.description).toBeUndefined();
   expect(embed.footer!.text).toContain('메시지로 답해도 됩니다');
@@ -71,7 +73,7 @@ describe('Discord question choices',()=>{
   discord.interact(3,id,{custom_id:menu.custom_id,component_type:3,values:['2','0']});
   await until(()=>discord.callbacks.length===1,'callback');
   // Discord's message is updated at once: the answer is shown and the menu is gone.
-  expect(discord.callbacks[0]!.body).toMatchObject({type:7,data:{components:[]}});
+  expect(discord.callbacks[0]!.body).toMatchObject({type:7,data:{content:'',components:[]}});
   expect((discord.callbacks[0]!.body.data!.embeds as {description:string}[])[0]!.description).toBe('✅ **alex**: 업그레이드 옛 백업, 휴지통');
   // The agent reads the labels in the question's order, exactly as the web panel would send them, as the result of its ask_user call.
   await answered('받음: Question q-');

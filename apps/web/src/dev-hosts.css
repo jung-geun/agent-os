@@ -1,4 +1,4 @@
-/* 설정 › 에이전트 › 개발 컴퓨터 (dev-hosts.tsx). Shared tokens only (--accent, --border, --surface, --muted, --error, --focus) and
+/* 설정 › SSH 연결 (dev-hosts.tsx). Shared tokens only (--accent, --border, --surface, --muted, --error, --focus) and
    light-dark() pairs; every row wraps so a 420px window never scrolls sideways. */
 .dvh{display:grid;gap:12px;max-width:860px;min-width:0}
 .dvh *{box-sizing:border-box}

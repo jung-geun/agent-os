@@ -80,6 +80,9 @@ describe('Discord channel mirror of messages sent from the web',()=>{
   expect(line).toBeLessThan(all.findIndex(content=>content.includes('받음: 웹에서 보낸 일')));
   expect(count(CHANNEL,'🌐 웹에서')).toBe(1);
   expect(count(CHANNEL,'받음: 웹에서 보낸 일')).toBe(1);
+  const webAnswer=discord.in(CHANNEL).find(message=>message.content.startsWith('받음: 웹에서 보낸 일'))!;
+  expect(webAnswer.body.message_reference).toBeUndefined();
+  expect(webAnswer.body.flags).toBeUndefined();
   // The second line of the message is not shown; the web keeps its own view (one conversation).
   expect(all.some(content=>content.includes('둘째 줄')&&content.startsWith('🌐'))).toBe(false);
   expect((await agent.listSessions()).items.filter(item=>item.channel==='discord')).toHaveLength(1);
@@ -89,6 +92,28 @@ describe('Discord channel mirror of messages sent from the web',()=>{
   await settle();
   expect(count(CHANNEL,'받음: 또 안녕')).toBe(1);
   expect(count(CHANNEL,'🌐 웹에서')).toBe(1);
+ },60000);
+
+ it('posts background wakes and automation answers silently without replying to the previous Discord request',async()=>{
+  await start();
+  const original=discord.message('원래 요청');
+  await until(()=>count(CHANNEL,'받음: 원래 요청')===1,'original answer');
+  const conversation=await session(CHANNEL);
+  expect(await agent.notifyConversation(conversation.id,'백그라운드 작업 완료',{key:'wake:job-test',wake:true,requester:{kind:'discord',userId:OWNER,manager:true}})).toBe('queued');
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.startsWith('받음: 백그라운드 작업 완료')),'wake answer');
+  await settle();
+  const run=await agent.submit(conversation.id,{message:'자동 보고',idempotencyKey:'automation:test-notification'},{kind:'automation',id:'test'});
+  expect((await agent.completion(run.runId)).state).toBe('succeeded');
+  await until(()=>discord.in(CHANNEL).some(message=>message.content.startsWith('받음: 자동 보고')),'automation answer');
+  await settle();
+  const messages=discord.in(CHANNEL),replies=messages.filter(message=>message.body.message_reference);
+  expect(replies).toHaveLength(1);
+  expect(replies[0]!.body.message_reference?.message_id).toBe(original);
+  for(const text of ['받음: 백그라운드 작업 완료','받음: 자동 보고']){
+   const answers=messages.filter(message=>message.content.startsWith(text));
+   expect(answers).toHaveLength(1);
+   expect(answers[0]!.body).toMatchObject({flags:4096,allowed_mentions:{parse:[]}});
+  }
  },60000);
 
  it('a web message steered into a run working for a channel message is shown, and the run answers once',async()=>{

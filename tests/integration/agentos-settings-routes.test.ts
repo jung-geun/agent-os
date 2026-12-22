@@ -49,6 +49,16 @@ describe('설정 → AgentOS 설정 routes',()=>{
   for(const secret of data.secrets){expect(Object.keys(secret).sort()).toEqual(['key','state']);expect(items.some(item=>item.key===secret.key)).toBe(false);}
   expect(response.body).not.toContain(SECRET);
  });
+ it('lists and updates web search options and keeps the engine status and keys read-only',async()=>{
+  const settings=(await view()).groups.find(group=>group.group==='웹 검색')!.items;
+  expect(settings.map(item=>item.key)).toEqual(['web.search.provider','web.search.order','web.search.disabled','web.search.failover','web.search.status']);
+  expect(settings.find(item=>item.key==='web.search.status')).toMatchObject({canChange:false,value:expect.arrayContaining([expect.objectContaining({id:'duckduckgo',state:'사용 가능',until:null})])});
+  expect((await view()).secrets).toContainEqual({key:'web.search.ollamaKey',state:'없음'});
+  expect((await put('web.search.status',{value:[]})).statusCode).toBe(403);
+  expect((await put('web.search.order',{value:['brave']})).statusCode).toBe(422);
+  expect((await put('web.search.failover',{value:false})).json()).toMatchObject({old:true,new:false});
+  expect((await put('web.search.disabled',{value:['duckduckgo']})).json()).toMatchObject({old:[],new:['duckduckgo']});
+ });
  it('changes turns.turns and turns.unlimited through the service, audited, with old → new',async()=>{
   const first=await put('turns.turns',{value:150});
   expect(first.statusCode).toBe(200);

@@ -19,7 +19,7 @@ enum StatusState: Equatable {
         case .hostMismatch: return "Control 주소 확인 필요"
         case .unreachable: return "Control에 연결되지 않음"
         case .ok(let status):
-            var parts = [status.working ? "작업 중 " + String(status.running) + "개" : "대기 중"]
+            var parts = [status.working ? "작업 중 " + String(status.running) + "개" : status.background > 0 ? "백그라운드 작업 중 " + String(status.background) + "개" : "대기 중"]
             if !status.questions.isEmpty { parts.append("질문 " + String(status.questions.count)) }
             if status.approvals > 0 { parts.append("승인 " + String(status.approvals)) }
             return parts.joined(separator: " · ")

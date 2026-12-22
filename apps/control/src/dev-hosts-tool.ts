@@ -12,6 +12,8 @@ import type {NativeRole} from '@agent-os/contracts/native-agent';
 import type {DevHostExec} from './native-agent-tools.ts';
 import type {NativeRunContext} from './native-requester.ts';
 import {pathInside} from './path-inside.ts';
+import type {SshCommandGuard} from './ssh-command-guard.ts';
+import {withSignal} from './ssh-grants.ts';
 import {DEFAULT_EXCLUDES,DevHostService,LOCAL_HOST,outsideWorkRoot,resolveRemoteCwd,type DevHostEntry,type DevHostFacts,type DevHostStatus} from './dev-hosts.ts';
 
 /*
@@ -60,10 +62,11 @@ function secretPlace(path:string,home:string):string|null{
 }
 
 /** What one run gets of the development computers; `defaultHost` is a child's (spawn_agent host). */
-export function devHostsForRun(service:DevHostService,run:NativeRunContext,defaultHost?:string):DevHostExec{
+export function devHostsForRun(service:DevHostService,run:NativeRunContext,defaultHost?:string,guard?:Pick<SshCommandGuard,'refuse'>):DevHostExec{
  const exec:DevHostExec={
   available:service.usableCount()>0,
   ...defaultHost?{defaultHost}:{},
+  ...guard?{refuse:(command:string)=>guard.refuse(command)}:{},
   prepare:async(host,input)=>{if(!trustedRole(run))throw refuse();return service.execPlan(host,input);},
   settle:async(host,code,output)=>{
    if(!DevHostService.keyChanged(code,output))return null;
@@ -91,7 +94,7 @@ export function devHostsForRun(service:DevHostService,run:NativeRunContext,defau
 const Action=z.object({action:z.enum(['list','status','open','close']),host:SshAlias.optional()}).strict();
 function sandboxTool(service:DevHostService,run:NativeRunContext):AgentTool{
  return {name:'sandbox',label:'sandbox',description:'Open, close or inspect the persistent SSH connection of an enabled development computer. This does not change the conversation location; the requester uses /sandbox for that.',parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(Action)),executionMode:'sequential',replay:'never',execute:async(_id,args)=>{
-  if(!trustedRole(run))throw refuse();const {action,host}=Action.parse(args);
+  if(!trustedRole(run))throw refuse();const {action,host}=Action.parse(args);await service.reconcile();
   if(action==='list')return text(service.usable().map(([alias])=>alias+': '+service.connections.status(alias).state).join('\n')||'(none)');
   if(!host)throw new AppError('invalid_input','host 별칭이 필요합니다.',422);service.require(host);
   if(action==='open')await service.connections.open(host);else if(action==='close')service.connections.pause(host);
@@ -113,7 +116,7 @@ function devHostsTool(service:DevHostService,run:NativeRunContext,defaultHost?:s
     const root=entry.facts?.home?service.require(alias).root:entry.workRoot;
     return describe(alias,entry.label,entry.facts,entry.status,'\n  work root: '+root+(alias===defaultHost?' · default host of this run':''));
    });
-   const head=lines.length?lines.length+' development computer'+(lines.length>1?'s':'')+' on (exec host:"<alias>"; cwd relative to its work root):':'No development computer is switched on. The owner turns them on in 설정 › 에이전트 › 개발 컴퓨터.';
+   const head=lines.length?lines.length+' development computer'+(lines.length>1?'s':'')+' on (exec host:"<alias>"; cwd relative to its work root):':'No development computer is switched on. The owner turns them on in 설정 › SSH 연결.';
    return text(head+'\n'+lines.join('\n')+'\n'+describe(LOCAL_HOST,'this machine',local.facts,local.status,' · exec without host'),{hosts:lines.length});
   },
  };
@@ -151,21 +154,36 @@ export function devHostsPromptLine(count:number):string{
  return count?'\nDevelopment computers: '+count+' connected — see dev_hosts; run heavy builds and tests on the bigger one (exec host, dev_sync).\n':'';
 }
 
+/** The shell text a call would leave running outside exec: a terminal's command or typed text, an automation's command. */
+function commandText(tool:string,args:unknown):string|null{
+ const input=(args&&typeof args==='object'?args:{}) as Record<string,unknown>,part=(value:unknown)=>typeof value==='string'?value:'';
+ if(tool==='terminal')return [part(input.command),part(input.text)].filter(Boolean).join('\n')||null;
+ // pane: only text typed into a terminal (t…); a message to another conversation is not a command.
+ if(tool==='pane')return input.action==='send'&&/^t/.test(part(input.pane))?part(input.text)||null:null;
+ if(tool==='code_execution')return input.language==='bash'?part(input.code)||null:null;
+ return tool==='automation_save'?part(input.command)||null:null;
+}
+
 /** What NativeAgentService.devHosts holds (native-agent.ts reads it when a run starts and when spawn_agent names a host). */
-export interface DevHostsHook {legacyHost?(alias:string):boolean;available?():boolean;forRun(run:NativeRunContext,defaultHost?:string):DevHostExec;check(alias:string):void;selected(sessionId:string):Promise<string|undefined>;select(sessionId:string,alias:string):Promise<void>;sandbox(run:NativeRunContext,alias:string):NonNullable<DevHostExec['sandbox']>;status(alias:string):string}
+export interface DevHostsHook {/** Why a command of a tool other than exec (terminal, pane, code_execution, automation_save) may not run: it names an SSH connection that is off. */refuseCall?(tool:string,args:unknown):Promise<string|null>;legacyHost?(alias:string):boolean;available?():boolean;forRun(run:NativeRunContext,defaultHost?:string):DevHostExec;check(alias:string):void;selected(sessionId:string):Promise<string|undefined>;select(sessionId:string,alias:string):Promise<void>;sandbox(run:NativeRunContext,alias:string):NonNullable<DevHostExec['sandbox']>;status(alias:string):string}
 /** Wiring (main.ts, after installAgentOSSettings, which replaces extraGuide): exec host, dev_hosts, dev_sync, spawn_agent host, the prompt line. */
-export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuide:(role:NativeRole)=>string},service:DevHostService){
+export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuide:(role:NativeRole)=>string},service:DevHostService,guard?:Pick<SshCommandGuard,'refuse'>){
  const shells=new Map<string,{alias:string;root:string;fingerprint:string;shell:SandboxShell}>();
  const key=(id:string)=>'sandbox-'+z.uuid().parse(id)+'.json';
+ // Switched off (or blocked, removed, unreadable): the conversations' remote shells end with the connection, a running command included.
+ service.onRevoke(alias=>{for(const [id,slot] of shells)if(slot.alias===alias){slot.shell.close();shells.delete(id);}});
  agent.devHosts={
   available:()=>service.usableCount()>0,
+  ...guard?{refuseCall:async(tool:string,args:unknown)=>{const text=commandText(tool,args);return text?guard.refuse(text):null;}}:{},
   selected:async id=>{
+   await service.reconcile();
    const raw=await service.options.store.get(key(id));if(raw===undefined)return undefined;
    const binding=z.object({alias:SshAlias,fingerprint:z.string()}).nullable().parse(JSON.parse(raw));if(!binding)return undefined;
    if(service.requireSandbox(binding.alias).entry.hostKey?.fingerprint!==binding.fingerprint)throw new AppError('ssh_host_key_mismatch','지정 당시와 다른 호스트입니다. 소유자가 키를 확인한 뒤 /sandbox 로 다시 지정하세요.',409);
    return binding.alias;
   },
   select:async(id,alias)=>{
+   await service.reconcile();
    const binding=alias==='local'?null:{alias,fingerprint:service.requireSandbox(alias).entry.hostKey!.fingerprint};
    if(binding){await service.connections.open(alias);if(service.requireSandbox(alias).entry.hostKey?.fingerprint!==binding.fingerprint)throw new AppError('ssh_host_key_mismatch','지정 중 호스트가 변경되었습니다.',409);}
    await service.options.store.set(key(id),JSON.stringify(binding));const old=shells.get(id);if(old){old.shell.close();shells.delete(id);}
@@ -175,13 +193,15 @@ export function installDevHosts(agent:{devHosts:DevHostsHook|undefined;extraGuid
    if(!trustedRole(run))throw refuse();const fingerprint=service.requireSandbox(alias).entry.hostKey!.fingerprint;
    const check=()=>{if(!trustedRole(run))throw refuse();service.connections.checkChannel(alias);if(service.requireSandbox(alias).entry.hostKey?.fingerprint!==fingerprint)throw new AppError('ssh_host_key_mismatch','실행 중 호스트가 변경되었습니다.',409);};
    const {entry,root,home}=service.requireSandbox(alias),channel=(argv:string[],pty:boolean)=>{check();return service.connections.channel(alias,argv,pty);};
-   let slot=shells.get(run.sessionId);if(!slot||slot.alias!==alias||slot.root!==root||slot.fingerprint!==fingerprint){slot?.shell.close();slot={alias,root,fingerprint,shell:new SandboxShell(root,(argv,pty)=>service.connections.channel(alias,argv,pty))};shells.set(run.sessionId,slot);}
-   const shell=slot.shell;
+   // Looked up at every use: a shell ended by a switch-off is replaced once the owner switched the connection on again.
+   const shell=()=>{let slot=shells.get(run.sessionId);if(!slot||slot.alias!==alias||slot.root!==root||slot.fingerprint!==fingerprint){slot?.shell.close();slot={alias,root,fingerprint,shell:new SandboxShell(root,(argv,pty)=>service.connections.channel(alias,argv,pty))};shells.set(run.sessionId,slot);}return slot.shell;};shell();
+   // Every operation: the state as it is on disk now, then the signal that ends the operation when the connection is switched off.
+   const joined=async(signal?:AbortSignal)=>{await service.reconcile();check();return withSignal(service.signal(alias),signal);};
    return {alias,root,get full(){return service.requireSandbox(alias).entry.sandboxFull===true;},guide:'작업 위치: sandbox '+alias+' ('+entry.facts?.os+' '+entry.facts?.arch+', 홈 '+home+', 작업 루트 '+root+') — 셸·파일 도구는 이 컴퓨터에서만 전체 권한으로 실행됩니다.',
-    exec:(command,cwd,ms,signal)=>shell.exec(command,cwd===undefined?undefined:resolveRemoteCwd(root,home,cwd),ms,signal,check),
-    bytes:(path,limit,signal)=>sandboxBytes(channel,root,resolveRemoteCwd(root,home,path),limit,signal,check),
-    file:(op,path,args,signal)=>sandboxFile(channel,root,resolveRemoteCwd(root,home,path),op,args,signal,check)};
-  },forRun:(run,defaultHost)=>devHostsForRun(service,run,defaultHost),legacyHost:alias=>service.require(alias).entry.sandboxFull!==true,check:alias=>{service.require(alias);}};
+    exec:async(command,cwd,ms,signal)=>{const both=await joined(signal),granted=service.signal(alias);try{return await shell().exec(command,cwd===undefined?undefined:resolveRemoteCwd(root,home,cwd),ms,both,check);}catch(error){throw granted.aborted?granted.reason:error;}},
+    bytes:async(path,limit,signal)=>sandboxBytes(channel,root,resolveRemoteCwd(root,home,path),limit,await joined(signal),check),
+    file:async(op,path,args,signal)=>sandboxFile(channel,root,resolveRemoteCwd(root,home,path),op,args,await joined(signal),check)};
+  },forRun:(run,defaultHost)=>devHostsForRun(service,run,defaultHost,guard),legacyHost:alias=>service.require(alias).entry.sandboxFull!==true,check:alias=>{service.require(alias);}};
  const guide=agent.extraGuide;
  agent.extraGuide=role=>guide(role)+devHostsPromptLine(service.usableCount());
 }

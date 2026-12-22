@@ -20,14 +20,14 @@ import {documentBytesMatch,documentFormatOf,documentsOnlyMessage,unsupportedFile
 import {audioLimits,sniffAudio,type NativeVoice} from './native-voice.ts';
 import {discordVoiceKey,uploadVoice,voiceCommand} from './discord-voice.ts';
 import {DiscordVoiceCalls,type VoiceCallOptions} from './discord-voice-call.ts';
-import {Interaction,interactionName,interactionUser,typedAnswerText} from './discord-ask.ts';
+import {Interaction,interactionName,interactionUser,mentionCard,typedAnswerText} from './discord-ask.ts';
 import {DiscordForms} from './discord-forms.ts';
 import {applicationCommands,CommandInteraction,pairingButtons,readPairingButton,commandMessage,commandsFile,commandsHash,commandUser,commandUserName,sideHeader} from './discord-commands.ts';
 import {isResumePick,noResumeChoices,readResumeAction,resumeMenu,switchedMessage} from './discord-resume-picker.ts';
 import {isModelPick,modelMenu,pickedMessage,providerMenu,readModelPick} from './discord-model-picker.ts';
 import {balanceFences,discordTables} from './discord-tables.ts';
 import {readInterimSettings} from './interim-messages.ts';
-import {activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,isInterimReply,Lane,LiveMessage,oneLine,renderHead,renderLive,roleNames,RunFold,stateLine,statusSubtext,threadName,type ChildLink,type DiscordPoster,type InterimReply} from './discord-live.ts';
+import {suppressNotifications,activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,isInterimReply,Lane,LiveMessage,oneLine,renderHead,renderLive,roleNames,RunFold,stateLine,statusSubtext,threadName,type ChildLink,type DiscordPoster,type InterimReply} from './discord-live.ts';
 import {clipTitle,taskTitle} from './native-title.ts';
 import {automatedSender,loopNotice,managerProblem,savedManagers,mergedNotice,ReplyBudget,SerialQueue,settingsProblem} from './channel-common.ts';
 import {pairedMessage,pairingFullMessage,pairingMessage,parsePairingCommand,runPairingCommand,type ChannelPairing} from './channel-pairing.ts';
@@ -227,7 +227,7 @@ export class DiscordChannelService {
  /** The newest owner message of each followed run (the instruction, then every steered message): the final answer replies to it. */
  #latest=new Map<string,string>();
  /** Per followed run: moves its live status message under a newly steered owner message (see #live). */
- #relive=new Map<string,(messageId:string)=>void>();
+ #relive=new Map<string,()=>void>();
  /** Per followed run: its channel and what to do when a message appears below its live status (see #live). */
  #below=new Map<string,{channelId:string;notify:()=>void}>();
  /** The typing loops running, one per run (or child thread), so a run never has two. */
@@ -885,7 +885,7 @@ export class DiscordChannelService {
   if(this.#threads.has(channel_id)){
    if(this.#recent.has(id))return;
    this.#recent.add(id);
-   void this.#rest(connection,`/channels/${channel_id}/messages`,{content:threadNote,allowed_mentions:{parse:[]},message_reference:{message_id:id}}).then(response=>response.body?.cancel()).catch(()=>{});
+   void this.#rest(connection,`/channels/${channel_id}/messages`,{content:threadNote,allowed_mentions:{parse:[]},flags:suppressNotifications}).then(response=>response.body?.cancel()).catch(()=>{});
    return;
   }
   const text=(guild_id?message.content.replace(new RegExp(`<@!?${botId}>`,'g'),''):message.content).trim();
@@ -897,7 +897,7 @@ export class DiscordChannelService {
   if(this.#active>=maxConcurrentDeliveries){
    this.#recent.add(id);
    this.#react(connection,channel_id,id,reactionIcons.failed);
-   void this.#rest(connection,`/channels/${channel_id}/messages`,{content:'지금 동시에 처리 중인 메시지가 너무 많습니다('+maxConcurrentDeliveries+'개). 하나가 끝난 뒤 다시 보내 주세요.',allowed_mentions:{parse:[]},message_reference:{message_id:id}}).then(response=>response.body?.cancel()).catch(()=>{});
+   void this.#rest(connection,`/channels/${channel_id}/messages`,{content:'지금 동시에 처리 중인 메시지가 너무 많습니다('+maxConcurrentDeliveries+'개). 하나가 끝난 뒤 다시 보내 주세요.',allowed_mentions:{parse:[]},flags:suppressNotifications}).then(response=>response.body?.cancel()).catch(()=>{});
    return;
   }
   this.#recent.add(id);
@@ -906,7 +906,7 @@ export class DiscordChannelService {
   // Too many automatic answers in this channel within a minute: pause, say so once, then stay silent.
   const verdict=this.#budget.take(channel_id);
   if(verdict!=='ok'){
-   if(verdict==='notice')void this.#rest(connection,`/channels/${channel_id}/messages`,{content:loopNotice,allowed_mentions:{parse:[]},message_reference:{message_id:id}}).then(response=>response.body?.cancel()).catch(()=>{});
+   if(verdict==='notice')void this.#rest(connection,`/channels/${channel_id}/messages`,{content:loopNotice,allowed_mentions:{parse:[]},flags:suppressNotifications}).then(response=>response.body?.cancel()).catch(()=>{});
    return;
   }
   // A guest's message never triggers automations (they could act with the owner's rights).
@@ -1083,10 +1083,11 @@ export class DiscordChannelService {
    await response.body?.cancel();
    if(!response.ok)throw new Error('Discord 메시지 요청에 실패했습니다.');
   };
-  const reply=async(value:string)=>{
+  const reply=async(value:string,interim=false,ping=false)=>{
    let first=true;
    for(const content of replyChunks(redact(value))){
-    await post('messages',{content,allowed_mentions:{parse:[]},...(first?{message_reference:{message_id:id,fail_if_not_exists:false}}:{})});
+    const target=first&&!interim&&!options.key&&id;
+    await post('messages',{content,allowed_mentions:{parse:[],...target&&guild&&ping?{replied_user:true}:{}},...target?{message_reference:{message_id:target,fail_if_not_exists:false}}:{flags:suppressNotifications}});
     first=false;
    }
   };
@@ -1097,7 +1098,7 @@ export class DiscordChannelService {
   const failed=async(value:string)=>{
    if(options.key){await reply(value);return;}
    void this.failures.record({chatId:channelId,messageId:id,userId:options.from?.userId,reason:value});
-   await post('messages',{content:clip(redact(value),1900),components:retryRow(id),allowed_mentions:{parse:[]},message_reference:{message_id:id,fail_if_not_exists:false}});
+   await post('messages',{content:clip(redact(value),1900),components:retryRow(id),allowed_mentions:{parse:[],...guild?{replied_user:true}:{}},message_reference:{message_id:id,fail_if_not_exists:false}});
   };
   if(project){
    // The project's access (and its state) decide, besides the allowed list; the channel stays the project's (no /new, no switching).
@@ -1171,26 +1172,25 @@ export class DiscordChannelService {
   if(reacts)this.#track(connection,runId,channelId,id,submitted);
   // The conversation's queue was full: the message joined the newest one still waiting (NativeAgentService.mergeQueued).
   if(merged){
-   if(this.#followed.has(runId)){await reply((notice?notice+'\n':'')+mergedNotice);return;}
+   if(this.#followed.has(runId)){await reply((notice?notice+'\n':'')+mergedNotice,true);return;}
    notice=(notice?notice+'\n':'')+mergedNotice;
   }
   if(steered&&this.#followed.has(runId)){
    // A project's run shown in another place (its channel, or another post of its task forum): the message went in, the answer comes there.
    const shown=this.#below.get(runId)?.channelId;
-   if(shown&&shown!==channelId){await reply((notice?notice+'\n':'')+'-# ✅ 진행 중인 프로젝트 작업에 전달했습니다. 진행과 답은 <#'+shown+'>에서 이어집니다.');return;}
-   this.#latest.set(runId,id);
-   // The live status follows the conversation: it continues as a reply to this newest instruction.
-   this.#relive.get(runId)?.(id);
+   if(shown&&shown!==channelId){await reply((notice?notice+'\n':'')+'-# ✅ 진행 중인 프로젝트 작업에 전달했습니다. 진행과 답은 <#'+shown+'>에서 이어집니다.',true);return;}
+   if(reacts)this.#latest.set(runId,id);
+   this.#relive.get(runId)?.();
    // The reaction says the message reached the run; the text reply stays only when no reaction could be put on it. An answer to a
    // card (a confirmation card, a question the run waits for) gets none: the card itself shows the answer and what it did.
    const reacted=reacts&&await this.#reactor(connection).settled(channelId,id);
-   if(!reacted&&!card||notice)await reply((notice?notice+'\n':'')+(reacted||card?'':steeredAck));
+   if(!reacted&&!card||notice)await reply((notice?notice+'\n':'')+(reacted||card?'':steeredAck),true);
    return;
   }
   const stopTyping=this.#typing(connection,runId,channelId);
   if(this.agent.watch){
-   try{await this.#live(connection,{channelId,messageId:id,runId,guild,guildId:options.from?.guildId,reply,notice,...options.key?{}:{retryable:{userId:options.from?.userId}}});}finally{stopTyping();}
-   await this.#speak(connection,channelId,runId,id,reply);
+   try{await this.#live(connection,{channelId,messageId:reacts?id:'',runId,guild,guildId:options.from?.guildId,reply,notice,...options.key?{}:{retryable:{userId:options.from?.userId}}});}finally{stopTyping();}
+   await this.#speak(connection,channelId,runId,value=>reply(value,true));
    return;
   }
   this.#handling.add(runId);
@@ -1202,15 +1202,15 @@ export class DiscordChannelService {
   const answer=result.ask?result.finalText?.trim()||'':[result.finalText?.trim(),result.question].filter(Boolean).join('\n\n');
   if(result.state==='succeeded'){
    if(!options.key)void this.failures.resolve(channelId,id);
-   if(answer||notice||!result.ask)await reply((notice?notice+'\n\n':'')+(answer||'에이전트가 답변을 남기지 않았습니다.'));
+   if(answer||notice||!result.ask)await reply((notice?notice+'\n\n':'')+(answer||'에이전트가 답변을 남기지 않았습니다.'),false,true);
    if(result.ask)await this.#postAsk(connection,this.#poster(connection),{channelId,guild,guildId:options.from?.guildId,runId,question:result.ask,fallback:result.question??result.ask.question});
-   await this.#speak(connection,channelId,runId,id,reply);
+   await this.#speak(connection,channelId,runId,value=>reply(value,true));
   }
   else {
    const state=result.state==='cancelled'?'취소':result.state==='interrupted'?'중단':'실패';
    const prefix=`에이전트 실행 ${state}`;
    const text=(result.errorMessage?`${prefix}: ${redact(result.errorMessage)}`:`${prefix}.`).slice(0,500);
-   if(result.state==='failed')await failed(text);else await reply(text);
+   if(result.state==='failed')await failed(text);else await reply(text,false,true);
   }
   }finally{this.#handling.delete(runId);}
  }
@@ -1269,7 +1269,7 @@ export class DiscordChannelService {
  }
 
  /** Speaks the answer of a run into the channel when voice is on for it: after the text, never instead of it; a failure is a small note. */
- async #speak(connection:Connection,channelId:string,runId:string,replyTo:string,reply:(value:string)=>Promise<void>){
+ async #speak(connection:Connection,channelId:string,runId:string,reply:(value:string)=>Promise<void>){
   const voice=this.options.voice;
   if(!voice||!await voice.enabled(discordVoiceKey(channelId)))return;
   const {signal}=connection.controller;
@@ -1280,7 +1280,7 @@ export class DiscordChannelService {
    if(answer.state==='failed'){await reply('-# 🔇 '+(answer.note??'음성 답변을 만들지 못했습니다.'));return;}
    const file=answer.state==='ready'?await voice.audioFile(runId):null;
    if(!file)return;
-   await uploadVoice({apiBase:this.options.apiBase??'https://discord.com/api/v10',token:connection.token,fetch:this.options.fetch??fetch,channelId,replyTo:replyTo||undefined,file,signal});
+   await uploadVoice({apiBase:this.options.apiBase??'https://discord.com/api/v10',token:connection.token,fetch:this.options.fetch??fetch,channelId,file,signal});
   }catch(error){
    signal.throwIfAborted();
    await reply('-# 🔇 음성 답변을 올리지 못했습니다.').catch(()=>undefined);
@@ -1359,7 +1359,13 @@ export class DiscordChannelService {
   }catch{
    if(connection.controller.signal.aborted)return;
    this.#report('Discord에 선택지 버튼을 올리지 못해 질문을 글로 보냅니다.');
-   for(const content of replyChunks(redact(fallback)))await poster.send(channelId,{content,allowed_mentions:{parse:[]}}).catch(()=>undefined);
+   let first=true;
+   for(const content of replyChunks(redact(fallback))){
+    const notify=first&&requester&&question.kind!=='poll'&&question.kind!=='survey'&&question.audience!=='everyone'&&!this.#reportRuns.has(runId);
+    const body={content,allowed_mentions:{parse:[]}};
+    await poster.send(channelId,notify?mentionCard(body,[requester.id]):{...body,flags:suppressNotifications}).catch(()=>undefined);
+    first=false;
+   }
   }
  }
 
@@ -1382,7 +1388,7 @@ export class DiscordChannelService {
     if(!connection||this.#closed)return false;
     if(form.sessionId)return this.#answerReport(form.channelId,form.sessionId,text,key,userId);
     if(this.#active>=maxConcurrentDeliveries){
-     void this.#rest(connection,`/channels/${form.channelId}/messages`,{content:'지금 동시에 처리 중인 메시지가 너무 많습니다('+maxConcurrentDeliveries+'개). 하나가 끝난 뒤 다시 답해 주세요.',allowed_mentions:{parse:[]}}).then(response=>response.body?.cancel()).catch(()=>{});
+     void this.#rest(connection,`/channels/${form.channelId}/messages`,{content:'지금 동시에 처리 중인 메시지가 너무 많습니다('+maxConcurrentDeliveries+'개). 하나가 끝난 뒤 다시 답해 주세요.',allowed_mentions:{parse:[]},flags:suppressNotifications}).then(response=>response.body?.cancel()).catch(()=>{});
      return true;
     }
     this.#active++;
@@ -1436,7 +1442,7 @@ export class DiscordChannelService {
  async #projectSay(channelId:string,content:string){
   const connection=this.#state==='ready'?this.#connection:undefined;
   if(!connection)return;
-  await this.#lane(connection,channelId).run(()=>this.#poster(connection).send(channelId,{content:this.#mask(connection,content),allowed_mentions:{parse:[]}}));
+  await this.#lane(connection,channelId).run(()=>this.#poster(connection).send(channelId,{content:this.#mask(connection,content),allowed_mentions:{parse:[]},flags:suppressNotifications}));
  }
  /** Looks up (or creates) the channel a project is linked to; the people who may talk to it see a new one. */
  async #resolveProjectChannel(spec:ProjectChannelSpec,project:{slug:string;name:string;access:ProjectChannelLink['access']}){
@@ -1475,7 +1481,7 @@ export class DiscordChannelService {
   if(this.agent.onOutside&&!handover)return;
   void this.#followProjectRun(sessionId,event.runId,event.payload.requester).catch(()=>{if(!this.#closed)this.#report('프로젝트 작업을 Discord에 표시하지 못했습니다.');});
  }
- async #followProjectRun(sessionId:string,runId:string,requester:unknown,shown?:string,/** #outside holds it already. */claimed=false){
+ async #followProjectRun(sessionId:string,runId:string,requester:unknown,shown?:string,/** #outside holds it already. */claimed=false,notifyFinal=false){
   if(!this.#config.enabled)return;
   for(let waited=0;waited<120_000&&!this.#closed&&!(this.#state==='ready'&&this.#connection);waited+=1_000)await delay(1_000,undefined,{ref:false});
   const connection=this.#state==='ready'?this.#connection:undefined,link=this.#projects?.links().find(item=>item.sessionId===sessionId);
@@ -1490,7 +1496,7 @@ export class DiscordChannelService {
    if(handover&&link.forumId){
     const {title,intro}=handoverIntro({text:await this.#projects!.runText(runId).catch(()=>null)??'',channelId:link.channelId});
     const tags=await this.#boardTags(connection,link.forumId,['agent','running']).catch(()=>null);
-    const response=await this.#rest(connection,`/channels/${link.forumId}/threads`,{name:postName('running',title),auto_archive_duration:1440,message:{content:this.#mask(connection,intro),allowed_mentions:{parse:[]}},...tags?{applied_tags:tags}:{}}).catch(()=>undefined);
+    const response=await this.#rest(connection,`/channels/${link.forumId}/threads`,{name:postName('running',title),auto_archive_duration:1440,message:{content:this.#mask(connection,intro),allowed_mentions:{parse:[]},flags:suppressNotifications},...tags?{applied_tags:tags}:{}}).catch(()=>undefined);
     if(response?.ok){
      const created:unknown=await response.json();
      const post=Created.parse(created).id;
@@ -1503,9 +1509,9 @@ export class DiscordChannelService {
     }
    }
    const poster=this.#poster(connection);
-   const reply=async(content:string)=>{await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]}}));};
+   const reply=async(content:string)=>{await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications}));};
    if(this.#followed.has(runId))return;
-   await this.#live(connection,{channelId,messageId:'',runId,guild:true,guildId:link.guildId,reply,notice});
+   await this.#live(connection,{channelId,messageId:'',runId,guild:true,guildId:link.guildId,reply,notice,notifyFinal});
   }finally{this.#handling.delete(runId);}
  }
  /**
@@ -1588,7 +1594,7 @@ export class DiscordChannelService {
   if(!connection)throw new Error('Discord 봇이 연결되어 있지 않습니다');
   const poster=this.#poster(connection);
   try{
-   await this.#lane(connection,channelId).run(async()=>{for(const content of replyChunks(this.#mask(connection,text)))await poster.send(channelId,{content,allowed_mentions:{parse:[]}});});
+   await this.#lane(connection,channelId).run(async()=>{for(const content of replyChunks(this.#mask(connection,text)))await poster.send(channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications});});
   }catch(error){
    const status=/HTTP (\d{3})/.exec(error instanceof Error?error.message:'')?.[1];
    throw new Error(status?DiscordChannelService.reportRefusal(Number(status)):'Discord에 보내지 못했습니다');
@@ -1855,7 +1861,7 @@ export class DiscordChannelService {
   const answer=async(text:string,ephemeral:boolean)=>{
    const chunks=[...replyChunks(redact(text)||'(빈 답변)')];
    await webhook('/messages/@original',{content:chunks[0]??'',allowed_mentions:{parse:[]}},'PATCH');
-   for(const content of chunks.slice(1))await webhook('',{content,allowed_mentions:{parse:[]},...ephemeral?{flags:64}:{}});
+   for(const content of chunks.slice(1))await webhook('',{content,allowed_mentions:{parse:[]},flags:ephemeral?64:suppressNotifications});
   };
   // `/resume` without a value: the earlier sessions as a select menu, shown only to the asker.
   if(parsed?.name==='resume'&&!parsed.args&&this.agent.resumeChoices&&this.agent.switchSession){
@@ -2012,10 +2018,10 @@ export class DiscordChannelService {
   }finally{hooks.submitted?.();}
   const text=message.content.replace(new RegExp(`<@!?${botId}>`,'g'),'').trim();
   const redact=(value:string)=>this.#mask(connection,value);
-  const reply=async(value:string)=>{
+  const reply=async(value:string,interim=false,ping=false)=>{
    let first=true;
    for(const content of replyChunks(redact(value))){
-    await this.#lane(connection,channel_id).run(()=>this.#poster(connection).send(channel_id,{content,allowed_mentions:{parse:[]},...first?{message_reference:{message_id:id,fail_if_not_exists:false}}:{}}));
+    await this.#lane(connection,channel_id).run(()=>this.#poster(connection).send(channel_id,{content,allowed_mentions:{parse:[]},...first&&!interim?{message_reference:{message_id:id,fail_if_not_exists:false}}:{flags:suppressNotifications}}));
     first=false;
    }
   };
@@ -2025,10 +2031,10 @@ export class DiscordChannelService {
   if(refusal){await reply('🔒 '+refusal);return;}
   if(!text){if(message.attachments?.length)await reply('하위 게시물에서는 글로 지시해 주세요. 사진·파일은 원래 대화 게시물로 보내 주세요.');return;}
   if(isStop(text)){await this.#stopChild(connection,board,reply);return;}
-  if(!this.agent.childMessage){await reply(threadNote);return;}
+  if(!this.agent.childMessage){await reply(threadNote,true);return;}
   this.#seen.accepted(channel_id,id,{dm:false,userId:author.id,guildId:guild_id??null});
   const verdict=this.#budget.take(channel_id);
-  if(verdict!=='ok'){if(verdict==='notice')await reply(loopNotice);return;}
+  if(verdict!=='ok'){if(verdict==='notice')await reply(loopNotice,true);return;}
   this.#active++;
   this.#react(connection,channel_id,id,reactionIcons.read);
   try{
@@ -2076,7 +2082,7 @@ export class DiscordChannelService {
   if(this.#recent.has(key))return;
   this.#recent.add(key);
   const channelId=reaction.channel_id,poster=this.#poster(connection);
-  await this.#stopChild(connection,board,async content=>{await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]},message_reference:{message_id:reaction.message_id,fail_if_not_exists:false}}));});
+  await this.#stopChild(connection,board,async content=>{await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications}));});
  }
  /** A problem with a forum (tags, renames), reported once per kind while Control runs. */
  #forumNote(key:string,message:string){if(this.#forumReported.has(key))return;this.#forumReported.add(key);this.#report(message);}
@@ -2181,7 +2187,7 @@ export class DiscordChannelService {
     this.#postDenied.add(post);
     this.#postNamed.delete(post);
     const poster=this.#poster(connection);
-    await this.#lane(connection,post).run(()=>poster.send(post,{content:"-# ⚠️ 봇에 '스레드 관리' 권한이 있어야 게시물 제목을 바꿀 수 있습니다. 권한을 주면 다음 대화부터 제목과 상태가 게시물 이름에 표시됩니다.",allowed_mentions:{parse:[]}})).catch(()=>undefined);
+    await this.#lane(connection,post).run(()=>poster.send(post,{content:"-# ⚠️ 봇에 '스레드 관리' 권한이 있어야 게시물 제목을 바꿀 수 있습니다. 권한을 주면 다음 대화부터 제목과 상태가 게시물 이름에 표시됩니다.",allowed_mentions:{parse:[]},flags:suppressNotifications})).catch(()=>undefined);
     this.#forumNote('post:403','Discord 포럼 게시물·스레드의 이름을 바꾸지 못했습니다(HTTP 403). 봇에 "스레드 관리" 권한이 필요합니다.');
     return;
    }
@@ -2206,7 +2212,7 @@ export class DiscordChannelService {
  }
 
  /**
-  * Streams a run into Discord: one reply that is edited as the agent writes (its todo list, the tail of its text and what it
+  * Streams a run into Discord: one silent status message that is edited as the agent writes (its todo list, the tail of its text and what it
   * is doing), and for each child agent a thread of its own with the same live view. A DM has no threads, so there a child
   * gets its own message in the conversation instead. The finished reply holds the whole answer, split as Discord requires.
   */
@@ -2240,14 +2246,14 @@ export class DiscordChannelService {
    if(!connection||this.#closed)return;
    if(item.line){
     const poster=this.#poster(connection),content=this.#mask(connection,item.line);
-    await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]}})).catch(()=>{if(!this.#closed)this.#report('웹에서 보낸 메시지를 Discord에 표시하지 못했습니다.');});
+    await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications})).catch(()=>{if(!this.#closed)this.#report('웹에서 보낸 메시지를 Discord에 표시하지 못했습니다.');});
    }
    if(!follow||this.#followed.has(runId))return;
-   if(link)await this.#followProjectRun(item.sessionId,runId,item.requester,item.line?'':undefined,true);
-   else await this.#followResumedNow(runId,channelId,'','채널 밖에서 시작된 작업');
+   if(link)await this.#followProjectRun(item.sessionId,runId,item.requester,item.line?'':undefined,true,item.notifyFinal);
+   else await this.#followResumedNow(runId,channelId,'','채널 밖에서 시작된 작업',item.notifyFinal);
   }finally{if(follow)this.#handling.delete(runId);}
  }
- async #followResumedNow(runId:string,channelId:string,notice?:string,what='업그레이드 후 이어서 진행하는 작업'){
+ async #followResumedNow(runId:string,channelId:string,notice?:string,what='업그레이드 후 이어서 진행하는 작업',notifyFinal=false){
   for(let waited=0;waited<120_000&&!this.#closed&&!(this.#state==='ready'&&this.#connection);waited+=1_000)await delay(1_000,undefined,{ref:false});
   const connection=this.#state==='ready'?this.#connection:undefined;
   if(!connection||this.#closed||this.#followed.has(runId)||!this.agent.watch)return;
@@ -2257,8 +2263,8 @@ export class DiscordChannelService {
   // Another path (a project's run started elsewhere, discord-projects.ts) may have taken it meanwhile.
   if(this.#followed.has(runId))return;
   const guildId=info?.success?info.data.guild_id:undefined,poster=this.#poster(connection);
-  const reply=async(content:string)=>{await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]}}));};
-  await this.#live(connection,{channelId,messageId:'',runId,guild:!!guildId,guildId,reply,notice:notice??'🔄 AgentOS 업그레이드 후 멈췄던 작업을 이어서 진행합니다.'}).catch(()=>{if(!this.#closed)this.#report(what+'을 Discord에 표시하지 못했습니다.');});
+  const reply=async(content:string)=>{await this.#lane(connection,channelId).run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications}));};
+  await this.#live(connection,{channelId,messageId:'',runId,guild:!!guildId,guildId,reply,notifyFinal,notice:notice??'🔄 AgentOS 업그레이드 후 멈췄던 작업을 이어서 진행합니다.'}).catch(()=>{if(!this.#closed)this.#report(what+'을 Discord에 표시하지 못했습니다.');});
  }
  /**
   * Shows the question a run of this channel's conversation ended on when no Discord path did: a run started from the web or by an
@@ -2293,11 +2299,11 @@ export class DiscordChannelService {
   const poster=this.#poster(connection);
   await this.#lane(connection,channelId).run(async()=>{
    if(this.#askPosted.has(runId))return;
-   await poster.send(channelId,{content:'-# 💬 이 대화의 작업(웹·자동화·이어서 진행 등)이 질문으로 끝났습니다. 아래에서 고르면 같은 대화로 이어집니다.',allowed_mentions:{parse:[]}}).catch(()=>undefined);
+   await poster.send(channelId,{content:'-# 💬 이 대화의 작업(웹·자동화·이어서 진행 등)이 질문으로 끝났습니다. 아래에서 고르면 같은 대화로 이어집니다.',allowed_mentions:{parse:[]},flags:suppressNotifications}).catch(()=>undefined);
    await this.#postAsk(connection,poster,{channelId,guild:!!(info?.success&&info.data.guild_id),guildId:info?.success?info.data.guild_id:undefined,runId,question:item.ask,fallback:item.question??item.ask.question});
   });
  }
- async #live(connection:Connection,{channelId,messageId,runId,guild,guildId,reply,notice='',retryable}:{channelId:string;messageId:string;runId:string;guild:boolean;guildId?:string|undefined;reply:(value:string)=>Promise<void>;notice?:string;/** An owner message started it: a failure gets the retry button. */retryable?:{userId?:string|undefined}}){
+ async #live(connection:Connection,{channelId,messageId,runId,guild,guildId,reply,notice='',retryable,notifyFinal=false}:{channelId:string;messageId:string;runId:string;guild:boolean;guildId?:string|undefined;reply:(value:string,interim?:boolean,ping?:boolean)=>Promise<void>;notice?:string;notifyFinal?:boolean;/** An owner message started it: a failure gets the retry button. */retryable?:{userId?:string|undefined}}){
   const {signal}=connection.controller;
   this.#followed.add(runId);
   this.#latest.set(runId,messageId);
@@ -2352,7 +2358,7 @@ export class DiscordChannelService {
   main.notice=notice;
   const statusSource=new RunStatusSource(this.agent);
   statusSource.warm(channelId);
-  let mainMessage=new LiveMessage(poster,lane(channelId),channelId,{...messageId?{reference:messageId}:{},redact,report}),lastMoveAt=Date.now();
+  let mainMessage=new LiveMessage(poster,lane(channelId),channelId,{redact,report}),lastMoveAt=Date.now();
   const links=()=>[...children.values()];
   /** Set once the run's final status is shown: it shows that status again, e.g. when a child's title changed afterwards. */
   let ended:(()=>void)|null=null;
@@ -2480,7 +2486,7 @@ export class DiscordChannelService {
        intro=redact(childIntro({index:child.index,role:event.role,task,parentChannel:channelId,model:child.model,worktree:child.worktree}));
        const tags=await this.#boardTags(connection,board.board,['child',...child.worktree?['worktree' as const]:[],'running']).catch(()=>null);
        if(tags)child.appliedTags=tags;
-       response=await this.#rest(connection,`/channels/${board.board}/threads`,{name,auto_archive_duration:1440,message:{content:intro,allowed_mentions:{parse:[]}},...tags?{applied_tags:tags}:{}});
+       response=await this.#rest(connection,`/channels/${board.board}/threads`,{name,auto_archive_duration:1440,message:{content:intro,allowed_mentions:{parse:[]},flags:suppressNotifications},...tags?{applied_tags:tags}:{}});
       }else response=await this.#rest(connection,`/channels/${board?board.board:channelId}/threads`,{name,type:11,auto_archive_duration:1440});
       if(!response.ok){await response.body?.cancel();throw new Error('HTTP '+response.status);}
       const created:unknown=await response.json();
@@ -2512,7 +2518,7 @@ export class DiscordChannelService {
      :child.board&&child.threadId?childIntro({index:child.index,role:event.role,task,parentChannel:channelId,model:child.model,worktree:child.worktree})
      :activityIcons.child+' **'+roleNames[event.role]+'** #'+child.index+' 시작'+quoted;
     if(child.board&&!introduced&&child.worktree)child.worktreeShown=worktreeKey(child.worktree);
-    if(!introduced)await childLane.run(()=>poster.send(child.channelId,{content:redact(start),allowed_mentions:{parse:[]}})).catch(()=>report('Discord에 하위 에이전트 시작을 알리지 못했습니다.'));
+    if(!introduced)await childLane.run(()=>poster.send(child.channelId,{content:redact(start),allowed_mentions:{parse:[]},flags:suppressNotifications})).catch(()=>report('Discord에 하위 에이전트 시작을 알리지 못했습니다.'));
     child.message=new LiveMessage(poster,childLane,child.channelId,{redact,report});
     refreshChild(child);
    })().catch(()=>{report('Discord에 하위 에이전트 진행을 준비하지 못했습니다.');});
@@ -2526,7 +2532,7 @@ export class DiscordChannelService {
     if(!info||!child.board||!child.threadId||signal.aborted||child.worktreeShown===worktreeKey(info))return;
     child.worktreeShown=worktreeKey(info);
     void this.#boards.update(child.threadId,{worktree:true});
-    await lane(child.channelId).run(()=>poster.send(child.channelId,{content:redact(worktreeLine(info)),allowed_mentions:{parse:[]}}));
+    await lane(child.channelId).run(()=>poster.send(child.channelId,{content:redact(worktreeLine(info)),allowed_mentions:{parse:[]},flags:suppressNotifications}));
    }).catch(()=>{report('Discord에 하위 에이전트의 워크트리 정보를 올리지 못했습니다.');});
   };
   /** A spawn's task; a long spawn input is recorded cut short as JSON text (`truncated`), and the task is read from that. */
@@ -2545,27 +2551,27 @@ export class DiscordChannelService {
     return response.ok;
    }catch{return false;}
   };
-  /** Posts Markdown as new messages in `channel` (tables rendered, code blocks kept whole), the first replying to `reference`; returns the first id. */
-  const sendChunks=async(channel:string,text:string,reference?:string)=>{
+  /** Posts Markdown as new messages in `channel` (tables rendered, code blocks kept whole), silently; returns the first id. */
+  const sendChunks=async(channel:string,text:string)=>{
    let first:string|null=null;
    for(const content of replyChunks(redact(text))){
-    const id=await lane(channel).run(()=>poster.send(channel,{content,allowed_mentions:{parse:[]},...first===null&&reference?{message_reference:{message_id:reference,fail_if_not_exists:false}}:{}}));
+    const id=await lane(channel).run(()=>poster.send(channel,{content,allowed_mentions:{parse:[]},flags:suppressNotifications}));
     first??=id;
    }
    return first;
   };
   /**
-   * Moves the live status of the run below everything posted so far: a new live message (replying to `reference` when given) takes
+   * Moves the live status of the run below everything posted so far: a new silent live message takes
    * over. The old one is deleted when it only sat above a reply posted right under it (`remove`), and otherwise (or when Discord refuses
    * the deletion) cut down to one line pointing at the new one.
    */
-  const moveMain=(reference:string|undefined,old:'point'|'remove')=>{
+  const moveMain=(old:'point'|'remove')=>{
    if(main.terminal)return Promise.resolve();
    lastMoveAt=Date.now();
    const before=mainMessage;
    // What the steered message does now, from the tools running as it arrived (waits stop, a long command moves to the background).
    const pointer=old==='point'?'-# '+steeredLine([...main.toolKinds.values()])+' · 진행 상황은 아래에서 이어집니다':'-# ↪ 진행 상황은 아래에서 이어집니다';
-   mainMessage=new LiveMessage(poster,lane(channelId),channelId,{...reference?{reference}:{},redact,report});
+   mainMessage=new LiveMessage(poster,lane(channelId),channelId,{redact,report});
    refresh();
    return (async()=>{
     await mainMessage.flush();
@@ -2590,7 +2596,7 @@ export class DiscordChannelService {
     moveTimer=undefined;
     // Moved for another reason since (a steered message, an intermediate reply): it is at the bottom already.
     if(movesStopped||main.terminal||signal.aborted||lastMoveAt>=dirtyAt||mainMessage.id===null)return;
-    moving=moveMain(undefined,'remove');
+    moving=moveMain('remove');
    },Math.max(0,lastMoveAt+moveGap-Date.now()));
    moveTimer.unref?.();
   };
@@ -2603,12 +2609,10 @@ export class DiscordChannelService {
    interimWork=interimWork.then(async()=>{
     // Written before tools: unless the owner switched channel messages off (agent.interimMessages), or it answers a steered message.
     if(interim.interim&&!interim.steers.length&&!(await readInterimSettings(this.store)).channels)return;
-    // The newest steered message it answers, else the newest owner message of the run.
-    const target=[...interim.steers].reverse().find((id):id is string=>!!id)??(this.#latest.get(runId)||messageId);
-    const id=await sendChunks(channelId,interim.text,target||undefined);
+    const id=await sendChunks(channelId,interim.text);
     if(id!==null)lastInterim={text:(interim.last??interim.text).trim(),id};
     for(const steer of interim.steers)if(steer)this.#answerSteer(connection,runId,channelId,steer);
-    await moveMain(undefined,'remove');
+    await moveMain('remove');
    }).catch(()=>{report('Discord에 중간 답변을 올리지 못했습니다.');});
   };
   const batcher=new InterimBatcher(postInterim);
@@ -2674,7 +2678,7 @@ export class DiscordChannelService {
    * An owner message steered into this run while it works: the live status moves under it, so the progress is shown below the
    * newest instruction instead of far up at the first one. The old status message is cut down to one line pointing at the new one.
    */
-  this.#relive.set(runId,newer=>{void moveMain(newer,'point');});
+  this.#relive.set(runId,()=>{void moveMain('point');});
   refresh();
   let unwatch:(()=>void)|undefined;
   try{unwatch=await this.agent.watch!(runId,listener);}
@@ -2722,18 +2726,18 @@ export class DiscordChannelService {
    if(joined.length<=1990){message.set(joined);rest=chunks.slice(1);}else message.set(head);
    await message.flush();
    if(message.failed)return false;
-   for(const content of rest)await message.lane.run(()=>poster.send(channel,{content,allowed_mentions:{parse:[]}}));
+   for(const content of rest)await message.lane.run(()=>poster.send(channel,{content,allowed_mentions:{parse:[]},flags:suppressNotifications}));
    return true;
   };
   const asked=result.state==='succeeded'?result.ask??null:null;
-  // A run whose last text was already posted as an intermediate reply (it ended without writing more) does not post it again.
-  const finalText=result.finalText?.trim()??'',repeated=result.state==='succeeded'&&!!finalText&&finalText===lastInterim?.text;
+  const target=messageId&&(this.#latest.get(runId)??messageId);
+  // An interim post cannot become a reply by editing it. Only silent runs without a reply target can reuse that post.
+  const finalText=result.finalText?.trim()??'',repeated=!target&&!notifyFinal&&result.state==='succeeded'&&!!finalText&&finalText===lastInterim?.text;
   const said=repeated?'':finalText;
   const answer=result.state==='succeeded'?(asked?said:[said,result.question].filter(Boolean).join('\n\n')||(repeated?'':'에이전트가 답변을 남기지 않았습니다.')):failure(result.state,result.errorMessage);
   try{
    // The answer is always a NEW message replying to the newest owner message of this run (the last steered one, else the instruction),
    // so it sits at the bottom of the channel. The live message is then cut down to a one-line status pointing at it.
-   const target=this.#latest.get(runId)??messageId;
    const mainLane=lane(channelId);
    let answerId:string|null=null;
    // A model error: kept, and the answer carries the retry button for the message that started the run.
@@ -2745,13 +2749,13 @@ export class DiscordChannelService {
     await mainMessage.flush();
     let first=true;
     for(const content of replyChunks(redact(answer))){
-     const id=await mainLane.run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[]},...(first&&target?{message_reference:{message_id:target,fail_if_not_exists:false}}:{}),...(first&&retryHere?{components:retryRow(retryHere)}:{})}));
+     const id=await mainLane.run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[],...first&&target&&guild?{replied_user:true}:{}},...(first&&target?{message_reference:{message_id:target,fail_if_not_exists:false}}:first&&notifyFinal?{}:{flags:suppressNotifications}),...(first&&retryHere?{components:retryRow(retryHere)}:{})}));
      if(first)answerId=id;
      first=false;
     }
    }catch(error){
     if(signal.aborted)throw error;
-    if(answerId===null)await reply(answer);
+    if(answerId===null)await reply(answer,false,true);
    }
    this.#runReaction(connection,runId,finalReaction[result.state]);
    // The post's title and tags show how the run ended (a question waits for its answer).
@@ -2761,7 +2765,7 @@ export class DiscordChannelService {
     // Nothing new posted because the answer is the intermediate reply already above: the status points up at it.
     const above=repeated&&answerId===null,shownId=above?lastInterim?.id??null:answerId;
     const link=shownId?' · [답변 보기](https://discord.com/channels/'+(guildId??'@me')+'/'+channelId+'/'+shownId+')':'';
-    const status=()=>stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?above?' · 답변은 위 ↑':' · 답변은 아래 ↓':'')+link+(activeChildren(links()).length?'\n'+activeChildren(links()).map(childLine).join('\n'):'')+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):'');
+    const status=()=>stateLine(main)+(main.todos.length?' · 할 일 '+done+'/'+main.todos.length:'')+(result.state==='succeeded'?above?' · 답변은 위 ↑':' · 답변은 아래 ↓':'')+link+(main.notice?'\n'+main.notice:'')+(activeChildren(links()).length?'\n'+activeChildren(links()).map(childLine).join('\n'):'')+(statusSubtext(main,statusSource.context())?'\n'+statusSubtext(main,statusSource.context()):'');
     mainMessage.set(status());
     ended=()=>mainMessage.set(status());
     await mainMessage.flush();

@@ -7,7 +7,7 @@ import {SSH_BINARY,remoteCommand} from '../../host-bridge/src/ssh.ts';
 
 /** ControlPath is *relative to the private cwd*. Absolute paths below macOS Application Support can exceed sun_path. */
 export interface MuxChannel {file:string;args:string[];env:Record<string,string>;localCwd:string}
-export interface MasterPlan {alias:string;options:string[];env:Record<string,string>}
+export interface MasterPlan {alias:string;options:string[];env:Record<string,string>;/** `-F`: the config file instead of the user's own (typed-in connections read none). */config?:string}
 export type LaunchMaster=(plan:MuxChannel)=>ChildProcessWithoutNullStreams;
 const launch:LaunchMaster=plan=>spawn(plan.file,plan.args,{cwd:plan.localCwd,env:plan.env,stdio:'pipe'});
 export interface ConnectionStatus {state:'connected'|'reconnecting'|'disconnected';openMs:number|null}
@@ -44,7 +44,7 @@ export class SandboxConnections {
   void (async()=>{
    const plan=await this.plan(alias);await mkdir(this.directory,{recursive:true,mode:0o700});
    if(!live())return;
-   const args=['-M','-T','-a','-x','-k','-S',socket,...optionArgs(['ControlPersist=no','ForkAfterAuthentication=no','EscapeChar=none','StdinNull=no',...plan.options.filter(o=>!/^Control(Path|Master)=/.test(o))]),'--',alias,remoteCommand(['sh','-c','printf "%s\\n" "$1"; exec cat >/dev/null','agentos',marker])];
+   const args=['-M','-T','-a','-x','-k','-S',socket,...plan.config?['-F',plan.config]:[],...optionArgs(['ControlPersist=no','ForkAfterAuthentication=no','EscapeChar=none','StdinNull=no',...plan.options.filter(o=>!/^Control(Path|Master)=/.test(o))]),'--',alias,remoteCommand(['sh','-c','printf "%s\\n" "$1"; exec cat >/dev/null','agentos',marker])];
    const child=this.start({file:SSH_BINARY,args,env:plan.env,localCwd:this.directory});slot.child=child;
    let stdout='',stderr='',seen=false,ended=false;
    const timer=setTimeout(()=>child.kill(),20000);timer.unref();

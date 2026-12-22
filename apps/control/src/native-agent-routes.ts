@@ -2,7 +2,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
-import {isNativeImage,nativeAttachmentLimits} from '@agent-os/contracts/native-agent';
+import {isNativeImage,nativeAttachmentLimits,SessionListQuery} from '@agent-os/contracts/native-agent';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import type {NativeAgentService} from './native-agent.ts';
@@ -123,7 +123,9 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.post('/api/native-agent/questions/dismiss',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.dismiss(request.body));});
  // The 닫기 of question cards in one conversation (the given ones, or every open one): closed without an answer, the agent told so.
  app.post('/api/native-agent/sessions/:id/questions/close',async(request,reply)=>{await owner(request,true);return queueReply(reply,await agent.questionQueue.closeIn(Id.parse(request.params).id,request.body));});
- app.get('/api/native-agent/sessions',async request=>{await owner(request);return agent.listSessions(z.object({archived:z.enum(['hide','only']).default('hide')}).parse(request.query??{}).archived);});
+ app.get('/api/native-agent/sessions',async request=>{await owner(request);const query=SessionListQuery.parse(request.query??{});return agent.listSessions(query.archived,{background:query.background==='1'});});
+ // Work the conversation started that still runs after its last run (native-background.ts); the open conversation polls it while there is any.
+ app.get('/api/native-agent/sessions/:id/background',async request=>{await owner(request);return agent.sessionBackground(Id.parse(request.params).id);});
  app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
  app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id);});
  // The chat's side panel: what the next request carries part by part (estimated), the compaction setting, tools and workspace.
@@ -172,12 +174,14 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.post('/api/native-agent/side',async request=>{await owner(request,true);return agent.sideCommand(request.body);});
  // Tokens and API-equivalent cost per model, provider, account and source over a time range (사용량 통계).
  app.get('/api/native-agent/stats',async request=>{await owner(request);return agent.stats(request.query??{});});
+ /** Adds how many conversations have only background work left, for a client that asked (older ones refuse an unknown field). */
+ const withBackground=async<T extends object>(query:unknown,answer:T)=>z.object({background:z.string().optional()}).parse(query??{}).background==='1'?{...answer,background:await agent.backgroundConversations()}:answer;
  // The desktop's top status bar: work in progress, today's activity, the tightest subscription quota and tokens (native-statusbar.ts).
  const statusbar=new NativeStatusbarService({db:agent.db,stats:query=>agent.stats(query),usages:async()=>(await agent.sideCommand({message:'/usages'})).usages});
- app.get('/api/native-agent/statusbar',async request=>{await owner(request);return statusbar.read(request.query??{});});
+ app.get('/api/native-agent/statusbar',async request=>{await owner(request);return withBackground(request.query,await statusbar.read(request.query??{}));});
  // The agent chat's 대시보드: what each run is doing, today's endings, questions waiting, newest errors, per channel (native-dashboard.ts).
  const dashboard=new NativeDashboardService({db:agent.db});
- app.get('/api/native-agent/dashboard',async request=>{await owner(request);return dashboard.read(request.query??{});});
+ app.get('/api/native-agent/dashboard',async request=>{await owner(request);return withBackground(request.query,await dashboard.read(request.query??{}));});
  // Agent sessions as panes (native-panes.ts): the tree the pane tool shows, for the owner's dashboard (guests' conversations marked).
  const PanesQuery=z.object({state:z.enum(['working','queued','blocked','idle','done','failed']).optional(),offset:z.coerce.number().int().min(0).max(10_000).optional(),limit:z.coerce.number().int().min(1).max(200).optional()});
  app.get('/api/native-agent/panes',async(request,reply)=>{await owner(request);reply.header('cache-control','no-store');const query=PanesQuery.parse(request.query??{});return agent.panes({state:query.state,offset:query.offset,limit:query.limit});});

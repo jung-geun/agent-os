@@ -17,7 +17,7 @@ import {requestHeaders} from './settings.ts';
 import {sniffImage,type IncomingAttachment} from './native-attachments.ts';
 import {documentBytesMatch,documentFormatOf,unsupportedFileNotice,type DocumentFormat} from './native-documents.ts';
 import type {TelegramApprovalBridge,TelegramMcpApprovals} from './telegram-mcp-approvals.ts';
-import {askText,automatedSender,ChatCore,ChatLane,ChatSightings,type ChatTarget,type ChatTransport,connectionStateLabels,managerProblem,savedManagers,type PendingChatAsk,type ReactionState,readLimited,redactor,SerialQueue,settingsProblem,StateReactions,telegramHtml} from './channel-common.ts';
+import {type ChatSendOptions,askText,automatedSender,ChatCore,ChatLane,ChatSightings,type ChatTarget,type ChatTransport,connectionStateLabels,managerProblem,savedManagers,type PendingChatAsk,type ReactionState,readLimited,redactor,SerialQueue,settingsProblem,StateReactions,telegramHtml} from './channel-common.ts';
 import {clip,oneLine} from './discord-live.ts';
 import {pairedMessage,pairingFullMessage,pairingMessage,type ChannelPairing} from './channel-pairing.ts';
 import {ChatFailures,readChatHistorySettings,retryLabel,retryStamp} from './chat-retry.ts';
@@ -411,7 +411,7 @@ export class TelegramChannelService implements ChatTransport {
    const {pictures,voices,documents,skipped}=await this.#files(connection,messages);
    await this.core.deliver({target,messageId:String(first.message_id),userId,userName:user.name,text,pictures,voices,documents,skipped,...retry?{retry}:{},...guest?{guest:true}:{}});
   });
-  if(!admitted){this.reactions.set(target,String(first.message_id),'failed');void this.core.reply(target,ChatCore.busyText,String(first.message_id)).catch(()=>undefined);}
+  if(!admitted){this.reactions.set(target,String(first.message_id),'failed');void this.core.reply(target,ChatCore.busyText,undefined,undefined,false,true).catch(()=>undefined);}
   return admitted;
  }
 
@@ -502,7 +502,15 @@ export class TelegramChannelService implements ChatTransport {
   const bridge:TelegramApprovalBridge={
    available:()=>!this.#closed&&!!this.#connection&&this.#state==='ready',
    allowedUsers:()=>[...this.#config.allowedUserIds],
-   send:async(chatId,text,keyboard)=>String(z.object({message_id:z.number().int()}).loose().parse(await this.lane(chatId).run(()=>this.#call(live(),'sendMessage',{chat_id:chatId,text:live().redact(clip(text,4000)),reply_markup:{inline_keyboard:keyboard}}))).message_id),
+   send:async(chatId,text,keyboard,mentionIds)=>{
+    const connection=live(),names=(mentionIds??[]).filter(id=>/^\d{1,20}$/.test(id)).slice(0,20).map((id,index)=>({id,label:'승인 요청 '+(index+1)}));
+    let offset=0;
+    const prefix=names.map(({label})=>label+' ').join('');
+    const entities=names.map(({id,label})=>{const item={type:'text_link',offset,length:label.length,url:'tg://user?id='+id};offset+=label.length+1;return item;});
+    const body={chat_id:chatId,text:prefix+(prefix?'\n':'')+connection.redact(clip(text,4000-prefix.length)),...entities.length?{entities}:{},reply_markup:{inline_keyboard:keyboard}};
+    const sent=await this.lane(chatId).run(()=>this.#call(connection,'sendMessage',body));
+    return String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
+   },
    edit:async(chatId,messageId,text,keyboard)=>{await this.lane(chatId).run(()=>this.#call(live(),'editMessageText',{chat_id:chatId,message_id:Number(messageId),text:live().redact(clip(text,4000)),reply_markup:{inline_keyboard:keyboard}})).catch(error=>{if(!(error instanceof TelegramError&&/not modified/i.test(error.message)))throw error;});},
    answer:async(id,text)=>{await this.#call(live(),'answerCallbackQuery',{callback_query_id:id,...text?{text:clip(text,190),show_alert:false}:{}});},
   };
@@ -538,7 +546,7 @@ export class TelegramChannelService implements ChatTransport {
   if('open' in result){
    await answer();
    const ask=result.open;
-   const sent=await this.lane(chatId).run(()=>this.#call(connection,'sendMessage',{chat_id:chatId,text:'✏️ '+ask.question.question+'\n이 메시지에 답장으로 답을 입력하세요.',...ask.target.threadId?{message_thread_id:Number(ask.target.threadId)}:{},reply_markup:{force_reply:true,selective:true,input_field_placeholder:clip(ask.question.placeholder??'답변을 입력하세요',64)}}));
+   const sent=await this.lane(chatId).run(()=>this.#call(connection,'sendMessage',{chat_id:chatId,disable_notification:true,text:'✏️ '+ask.question.question+'\n이 메시지에 답장으로 답을 입력하세요.',...ask.target.threadId?{message_thread_id:Number(ask.target.threadId)}:{},reply_markup:{force_reply:true,selective:true,input_field_placeholder:clip(ask.question.placeholder??'답변을 입력하세요',64)}}));
    ask.promptId=String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
    return;
   }
@@ -571,13 +579,13 @@ export class TelegramChannelService implements ChatTransport {
   do{max=Math.floor(max*0.8);text=askText(ask.question,hint,max);}while(max>0&&telegramHtml(text).length>telegramAskMax);
   return {text,cut:true};
  }
- /** Sends a text file (a confirmation card's whole call, command.txt) as a reply to `replyTo`. */
- async #document(connection:Connection,target:ChatTarget,name:string,content:string,replyTo:string){
+ /** Sends a text file (a confirmation card's whole call, command.txt) silently below the card. */
+ async #document(connection:Connection,target:ChatTarget,name:string,content:string){
   const base=(this.options.apiBase??'https://api.telegram.org').replace(/\/+$/,''),fetcher=this.options.fetch??fetch;
   const form=new FormData();
   form.set('chat_id',target.chatId);
   if(target.threadId)form.set('message_thread_id',target.threadId);
-  form.set('reply_parameters',JSON.stringify({message_id:Number(replyTo),allow_sending_without_reply:true}));
+  form.set('disable_notification','true');
   form.set('document',new Blob([connection.redact(content)],{type:'text/plain;charset=utf-8'}),name);
   const response=await fetcher(base+'/bot'+connection.token+'/sendDocument',{method:'POST',body:form,redirect:'error',signal:AbortSignal.any([connection.controller.signal,AbortSignal.timeout(30_000)])});
   const parsed=Reply.safeParse(await response.json().catch(()=>null));
@@ -599,17 +607,17 @@ export class TelegramChannelService implements ChatTransport {
  }
  #where(target:ChatTarget){return {chat_id:target.chatId,...target.threadId?{message_thread_id:Number(target.threadId)}:{}};}
  /** Sends HTML; when Telegram cannot parse it, the same text goes out plain. */
- async #html(connection:Connection,method:'sendMessage'|'editMessageText',body:Record<string,unknown>,markdown:string){
-  try{return await this.#call(connection,method,{...body,text:telegramHtml(markdown),parse_mode:'HTML',link_preview_options:{is_disabled:true}});}
+ async #html(connection:Connection,method:'sendMessage'|'editMessageText',body:Record<string,unknown>,markdown:string,mention=''){
+  try{return await this.#call(connection,method,{...body,text:mention+telegramHtml(markdown),parse_mode:'HTML',link_preview_options:{is_disabled:true}});}
   catch(error){
    if(!(error instanceof TelegramError)||error.code!==400||!/parse entities|can't parse|unsupported start tag|can't find end/i.test(error.message))throw error;
    return this.#call(connection,method,{...body,text:clip(markdown,4096),link_preview_options:{is_disabled:true}});
   }
  }
- async send(target:ChatTarget,markdown:string,options:{replyTo?:string|undefined;retry?:string|undefined}={}){
+ async send(target:ChatTarget,markdown:string,options:ChatSendOptions={}){
   const connection=this.#live();
   const retry=options.retry&&/^\d{1,12}$/.test(options.retry)?{reply_markup:{inline_keyboard:[[{text:retryLabel,callback_data:'r:'+options.retry}]]}}:{};
-  const sent=await this.#html(connection,'sendMessage',{...this.#where(target),...options.replyTo?{reply_parameters:{message_id:Number(options.replyTo),allow_sending_without_reply:true}}:{},...retry},markdown);
+  const sent=await this.#html(connection,'sendMessage',{...this.#where(target),...options.replyTo?{reply_parameters:{message_id:Number(options.replyTo),allow_sending_without_reply:true}}:{},...options.silent?{disable_notification:true}:{},...retry},markdown,this.#mention(target,options.mentionUserId));
   return String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
  }
  async edit(target:ChatTarget,messageId:string,markdown:string){
@@ -622,12 +630,15 @@ export class TelegramChannelService implements ChatTransport {
  react(target:ChatTarget,messageId:string,state:ReactionState){this.reactions.set(target,messageId,state);}
  reacted(target:ChatTarget,messageId:string){return this.reactions.settled(target,messageId);}
  async typing(target:ChatTarget){await this.#call(this.#live(),'sendChatAction',{...this.#where(target),action:'typing'});}
+ #mention(target:ChatTarget,userId?:string){
+  return !target.dm&&userId&&/^\d{1,20}$/.test(userId)?'<a href="tg://user?id='+userId+'">답변 요청</a>\n':'';
+ }
  async postAsk(ask:PendingChatAsk){
   const connection=this.#live(),content=this.#askContent(ask);
-  const sent=await this.#html(connection,'sendMessage',{...this.#where(ask.target),reply_markup:{inline_keyboard:this.#keyboard(ask)}},content.text);
+  const sent=await this.#html(connection,'sendMessage',{...this.#where(ask.target),reply_markup:{inline_keyboard:this.#keyboard(ask)}},content.text,this.#mention(ask.target,ask.requesterId));
   const id=String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
   // The whole call when the card could not hold it: a file under the card.
-  if(content.cut&&ask.question.call)await this.#document(connection,ask.target,callFileName,ask.question.call.input,id).catch(()=>this.#report('확인 카드의 전체 입력을 파일로 보내지 못했습니다.'));
+  if(content.cut&&ask.question.call)await this.#document(connection,ask.target,callFileName,ask.question.call.input).catch(()=>this.#report('확인 카드의 전체 입력을 파일로 보내지 못했습니다.'));
   return id;
  }
  async updateAsk(ask:PendingChatAsk,change:{answer?:string;note?:string}){

@@ -11,9 +11,9 @@ import {z} from 'zod';
 const count=z.number().int().nonnegative();
 const money=z.number().finite().nonnegative();
 /** Where a request came from: the main agent, a child agent, or one of the agent's own small requests. */
-export const NativeUsageSource=z.enum(['main','coding','task','compaction','title','side','api','goal','advisor']);
+export const NativeUsageSource=z.enum(['main','coding','task','compaction','title','side','api','goal','advisor','search']);
 export type NativeUsageSource=z.infer<typeof NativeUsageSource>;
-export const nativeUsageSourceLabels:Record<NativeUsageSource,string>={main:'메인 에이전트',coding:'코딩 하위 에이전트',task:'작업 하위 에이전트',compaction:'컨텍스트 요약',title:'제목 생성',side:'곁가지 답변 (/btw)',api:'API',goal:'목표 평가 (/goal)',advisor:'매 턴 검토 (advisor)'};
+export const nativeUsageSourceLabels:Record<NativeUsageSource,string>={main:'메인 에이전트',coding:'코딩 하위 에이전트',task:'작업 하위 에이전트',compaction:'컨텍스트 요약',title:'제목 생성',side:'곁가지 답변 (/btw)',api:'API',goal:'목표 평가 (/goal)',advisor:'매 턴 검토 (advisor)',search:'웹 검색'};
 /** How the cost of a request was found: reported with the reply, computed from the model catalog price, or not at all (no price known). */
 export const NativeCostSource=z.enum(['provider','catalog','none']);
 /** The payload of one `model.usage` journal record. `input` is the uncached input; cache reads and writes are counted apart. */
@@ -25,7 +25,7 @@ export const NativeModelUsage=z.looseObject({
  provider:z.string().max(200),api:z.string().max(200).optional(),model:z.string().max(256),
  input:count,output:count,cacheRead:count,cacheWrite:count,
  /** API-equivalent cost in USD and how it was found; `cacheSaved` is what the cache reads saved against the uncached input price. */
- cost:money,costSource:NativeCostSource,cacheSaved:money.optional(),
+ cost:money,costSource:NativeCostSource,cacheSaved:money.optional(),listCost:money.optional(),
  stopReason:z.string().max(40),errorMessage:z.string().max(600).optional(),
  /**
   * A failed request's classification (packages/providers/src/provider-errors.ts): the AgentOS code (`provider_overloaded`, …),
@@ -41,7 +41,9 @@ export const NativeStatsRange=z.enum(['1h','24h','2d','3d','7d','30d','90d','all
 export type NativeStatsRange=z.infer<typeof NativeStatsRange>;
 export const nativeStatsRanges:readonly NativeStatsRange[]=NativeStatsRange.options;
 /** `tzOffset` is the browser's `Date#getTimezoneOffset()` (minutes), so hourly and daily buckets start at local midnight. */
-export const NativeStatsQuery=z.object({range:NativeStatsRange.default('24h'),tzOffset:z.coerce.number().int().min(-840).max(840).default(0)});
+export const NativeStatsQuery=z.object({range:NativeStatsRange.default('24h'),tzOffset:z.coerce.number().int().min(-840).max(840).default(0),
+ /** `1` adds `accountSeries`, the tokens of each account per bucket (설정 › AI 프로바이더). */
+ accountSeries:z.enum(['0','1']).default('0')});
 export type NativeStatsQuery=z.infer<typeof NativeStatsQuery>;
 export const NativeStatsBucket=z.enum(['5m','hour','day']);
 
@@ -90,6 +92,8 @@ export const NativeStats=z.object({
  since:z.string().nullable(),
  totals:NativeUsageTotals,
  series:z.array(NativeUsageBucket),
+ /** Asked for with `accountSeries=1`: tokens (input, output and cache together) of each connection id, one entry per `series` bucket. */
+ accountSeries:z.array(z.object({key:z.string(),tokens:z.array(count)}).strict()).optional(),
  models:z.array(NativeUsageGroup),providers:z.array(NativeUsageGroup),accounts:z.array(NativeUsageGroup),sources:z.array(NativeUsageGroup),
  latest:z.array(NativeUsageRequest),
  errors:z.array(NativeUsageError),

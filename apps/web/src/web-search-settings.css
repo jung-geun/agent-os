@@ -4,7 +4,7 @@
 .web-search-section>h3{margin:0}
 .web-search-field{display:grid;gap:4px;margin-top:6px}
 .web-search-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.web-search-row input{flex:1 1 220px;min-width:0}
+.web-search-row>input:not([type=checkbox]){flex:1 1 220px;min-width:0}
 .web-search-state{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600}
 .web-search-state.on{background:#e3f3e6;background:light-dark(#e3f3e6,#1a2c1e);color:#1d5a2b;color:light-dark(#1d5a2b,#96d09d)}
 .web-search-state.off{background:#eef0f2;background:light-dark(#eef0f2,#23272b);color:#555;color:light-dark(#555,#bbbbbb)}
@@ -13,3 +13,4 @@
 .web-search-result{padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);overflow-wrap:anywhere}
 .web-search-result ol{margin:6px 0 0;padding-left:20px;display:grid;gap:4px}
 .web-search-answer{white-space:pre-wrap;line-height:1.55}
+.web-search .secret-input-modes label{white-space:nowrap}

@@ -77,6 +77,18 @@ describe('menu bar status helpers',()=>{
   expect(fresh.find(item=>item.id==='sensors')?.accessibleName).toBe('센서 GPU 7%, 전력 12.5 W');
   for(const item of menubarSummaries(view(live,{stale:true}),noConnection,{ready:true}).filter(item=>item.id!=='host')){expect(item.state).toBe('stale');expect(item.accessibleName.endsWith('최신 표본 아님')).toBe(true);}
  });
+ it('uses the measured memory and APFS-aware disk capacity, in binary GB or TB',()=>{
+  const readings=(snapshot:SystemMetrics)=>Object.fromEntries(menubarSummaries(view(snapshot),noConnection,undefined).map(item=>[item.id,item]));
+  const values=readings(live);
+  expect(values.memory?.value).toBe('63% · 20 / 32 GB');
+  expect(values.disk?.value).toBe('820 / 1,000 GB');
+  expect(values.disk?.accessibleName).toContain('APFS 회수 가능 공간');
+  const disk=live.host.disk!,memory=live.host.memory;
+  const sample={...live,host:{...live.host,memory:{...memory,totalBytes:8*GiB,breakdown:{...memory.breakdown!,usedBytes:5.97*GiB}},disk:{...disk,totalBytes:2048*GiB,availableImportantBytes:512*GiB}}};
+  expect(readings(sample).memory?.value).toBe('75% · 6 / 8 GB');
+  expect(readings(sample).disk?.value).toBe('1.5 / 2 TB');
+  expect(readings({...sample,host:{...sample.host,disk:{...disk,availableImportantBytes:null}}}).disk?.value).toBe('—');
+ });
  it('never reads an unconfirmed control connection as online',()=>{
   expect(hostConnectionSummary({...noConnection,items:undefined})).toMatchObject({state:'loading',value:'확인 중'});
   expect(hostConnectionSummary({...noConnection,items:[{status:'online'}],error:Error('denied')})).toMatchObject({state:'error',value:'확인 실패',attention:true});

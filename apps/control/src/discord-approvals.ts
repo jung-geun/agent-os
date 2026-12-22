@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {UpgradeProposal,UpgradeState,UpgradeStep} from '@agent-os/contracts/upgrade';
 import type {PrivateStore} from './config.ts';
-import {interactionUser,type Interaction} from './discord-ask.ts';
+import {interactionUser,mentionCard,type Interaction} from './discord-ask.ts';
 import {clip,oneLine} from './discord-live.ts';
 
 /**
@@ -327,15 +327,15 @@ export class DiscordApprovals {
 
  async #post(bridge:DiscordBridge,proposal:UpgradeProposal,record:ApprovalRecord){
   const body=approvalMessage(proposal,record,this.options.publicUrl);
-  const targets:string[]=[];
-  if(record.origin)targets.push(record.origin);
+  const targets:{channelId:string;users:readonly string[]}[]=[];
+  if(record.origin)targets.push({channelId:record.origin,users:bridge.allowedUsers()});
   else{
    for(const user of bridge.allowedUsers().slice(0,5)){
-    try{targets.push(await bridge.openDm(user));}catch{this.#report('Discord DM을 열지 못해 승인 요청을 보내지 못했습니다.');}
+    try{targets.push({channelId:await bridge.openDm(user),users:[user]});}catch{this.#report('Discord DM을 열지 못해 승인 요청을 보내지 못했습니다.');}
    }
   }
-  for(const channelId of targets){
-   try{record.messages.push({channelId,messageId:await bridge.send(channelId,body)});}
+  for(const {channelId,users} of targets){
+   try{record.messages.push({channelId,messageId:await bridge.send(channelId,mentionCard(body,users))});}
    catch{this.#report('Discord에 승인 요청을 올리지 못했습니다.');}
   }
   if(record.messages.length)record.shown=hash(body);

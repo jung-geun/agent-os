@@ -1,3 +1,5 @@
+import {CliModelTiers,CliUsageStats,CliTasks,type CliModelTierChange,type CliUsageRange} from '@agent-os/contracts/cli-models';
+import type {NativeTier} from '@agent-os/contracts/native-agent';
 import {request as httpRequest,type IncomingMessage} from 'node:http';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -80,8 +82,14 @@ export class ControlClient {
   }
   return schema.parse(data);
  }
- overview(){return this.call('GET','/api/cli/overview',CliOverview);}
- sessions(){return this.call('GET','/api/cli/sessions',z.object({items:z.array(NativeSessionSummary)}));}
+ modelTiers(){return this.call('GET','/api/cli/model-tiers',CliModelTiers);}
+ setModelTier(tier:NativeTier,change:CliModelTierChange){return this.call('PUT','/api/cli/model-tiers/'+encodeURIComponent(tier),CliModelTiers,change);}
+ refreshProvider(key:string){return this.call('POST','/api/cli/model-providers/'+encodeURIComponent(key)+'/refresh',CliModelTiers);}
+ usageStats(range:CliUsageRange){return this.call('GET','/api/cli/stats?range='+encodeURIComponent(range),CliUsageStats);}
+ /** The sub-agents and background jobs of all conversations, those of `sessionId` first (← ←). A Control without the route answers 404. */
+ tasks(sessionId?:string){return this.call('GET','/api/cli/tasks'+(sessionId?'?session='+encodeURIComponent(sessionId):''),CliTasks);}
+ overview(options:{summary?:boolean}={}){return this.call('GET','/api/cli/overview'+(options.summary?'?view=summary':''),CliOverview);}
+ sessions(){return this.call('GET','/api/cli/sessions?background=1',z.object({items:z.array(NativeSessionSummary)}));}
  createSession(title?:string){return this.call('POST','/api/cli/sessions',NativeSession,title?{title}:{});}
  detail(id:string){return this.call('GET','/api/cli/sessions/'+encodeURIComponent(id),NativeSessionDetail);}
  /** `queueMode`: how it is delivered while a run works (Alt+Enter: the other way than agent.queueMode); omitted, Control's default. */

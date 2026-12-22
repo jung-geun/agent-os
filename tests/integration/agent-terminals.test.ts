@@ -3,7 +3,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterAll,describe,expect,it} from 'vitest';
-import {AgentTerminals,allowedKeys,loginShell,terminalArgv,terminalState,toTerminal,type HcRunner} from '../../apps/control/src/agent-terminals.ts';
+import {AgentTerminals,allowedKeys,loginShell,terminalArgv,terminalLabel,terminalState,toTerminal,type HcRunner} from '../../apps/control/src/agent-terminals.ts';
 import {terminalTools} from '../../apps/control/src/agent-terminals-tool.ts';
 import {sortTerminals} from '@agent-os/contracts/agent-terminals';
 import {commandFileBody,openPlan,pickViewer,type InstalledApps,type OpenPlan} from '../../apps/control/src/terminal-viewer.ts';
@@ -48,6 +48,73 @@ const tool=(tools:ReturnType<typeof terminalTools>)=>tools[0]!;
 const textOf=(result:{content:{type:string;text?:string}[]})=>result.content.map(part=>part.text??'').join('');
 
 describe('agent terminals (herdr-core)',()=>{
+ it('reads a program without a status from its command and foreground',()=>{
+  const by='00000000-0000-4000-8000-0000000000aa',labels={agentos:'1','agentos.by':by,'agentos.kind':'shell'},base={address:'t2s',state:'live',exit_code:null,status:null,labels,pid:13138};
+  const command=['/bin/zsh','-l','-i','-c','cd x; caffeinate -i .venv/bin/python rounds.py'],shell=['/bin/zsh','-l'];
+  const python={argv:['python3.12','rounds.py'],cwd:'/tmp',name:'python3.12',pid:13493};
+  expect(terminalState({...base,argv:command,foreground:python})).toBe('working');
+  // Exec'ed by zsh -c: the foreground has the terminal's own pid, and may itself be a shell running a script.
+  expect(terminalState({...base,argv:command,foreground:{argv:['/bin/zsh','./run.sh'],name:'zsh',pid:13138}})).toBe('working');
+  expect(terminalState({...base,argv:command,foreground:{argv:command,name:'zsh',pid:13138}})).toBe('working');
+  // An older hc has no foreground: a live command works, a shell does not.
+  expect(terminalState({...base,argv:command})).toBe('working');
+  expect(terminalState({...base,argv:['python3','x.py'],foreground:null})).toBe('working');
+  expect(terminalState({...base,argv:shell})).toBe('idle');
+  expect(terminalState({...base,argv:shell,foreground:{argv:['-zsh'],name:'zsh',pid:13138}})).toBe('idle');
+  expect(terminalState({...base,argv:shell,foreground:{argv:[],name:'zsh',pid:13138}})).toBe('idle');
+  expect(terminalState({...base,argv:shell,foreground:python})).toBe('working');
+  // Kept open after its command ended (hc --keep): a prompt again.
+  expect(terminalState({...base,argv:command,foreground:{argv:['/bin/zsh','-l'],name:'zsh',pid:13138}})).toBe('idle');
+  // What the program reports wins; ended stays ended; an agent CLI without a report is not called working.
+  expect(terminalState({...base,argv:command,foreground:python,status:'idle'})).toBe('idle');
+  expect(terminalState({...base,argv:command,foreground:python,status:{app:'codex',state:'blocked'}})).toBe('blocked');
+  expect(terminalState({...base,argv:command,foreground:python,state:'finished',exit_code:0})).toBe('exited');
+  expect(terminalState({...base,argv:['/bin/zsh','-l','-i','-c','claude'],labels:{...labels,'agentos.kind':'agent'}})).toBe('idle');
+ });
+ it('names a terminal by its name, else its masked command of at most 120 characters',()=>{
+  const secret=['ghp','A1b2C3d4E5'.repeat(4).slice(0,36)].join('_');
+  expect(terminalLabel({address:'t1',name:'rounds',argv:['python','x']})).toBe('rounds');
+  expect(terminalLabel({address:'t1',argv:terminalArgv('shell','pnpm  dev','/x/agentos',undefined,'/Users/o','/bin/zsh')})).toBe('pnpm dev');
+  const long=terminalLabel({address:'t1',argv:['/bin/zsh','-c','x'.repeat(90)+' '+secret+' tail '+'y'.repeat(90)]});
+  expect(long.length).toBe(120);expect(long).not.toContain('ghp_A1b2');
+  expect(terminalLabel({address:'t9'})).toBe('t9');
+ });
+ describe('working(): the shared snapshot',()=>{
+  const by='00000000-0000-4000-8000-0000000000aa';
+  const raw=(address:string,owner:string,extra:object={})=>({address,name:null,state:'live',status:null,argv:['/bin/zsh','-c','sleep 9'],labels:{agentos:'1','agentos.by':owner,'agentos.kind':'shell'},created_ms:1000,...extra});
+  const make=(items:()=>ReturnType<typeof raw>[],options:{fail?:()=>boolean;hold?:()=>Promise<void>}={})=>{
+   const calls:string[]=[];let time=0;
+   const hc:HcRunner=async args=>{
+    calls.push(args.slice(0,2).join(' '));await options.hold?.();
+    if(options.fail?.())return {stdout:'',stderr:'no server',code:1};
+    return {stdout:JSON.stringify(args[0]==='ls'?{terminals:items()}:args[0]==='get'?items().find(item=>item.address===args[1]):{}),stderr:'',code:0};
+   };
+   return {calls,terminals:new AgentTerminals({hc,ghosttyInstalled:async()=>false,now:()=>time,workMs:{wait:200}}),tick:(ms:number)=>{time+=ms;}};
+  };
+  it('reads once for callers at the same time and within 5 s, and only terminals of sessions',async()=>{
+   const {terminals,calls,tick}=make(()=>[raw('t1',by),raw('t2','owner'),raw('t3',by,{state:'finished'}),raw('t4',by,{status:'idle'})]);
+   const [one,two]=await Promise.all([terminals.working(),terminals.working()]);
+   expect(one).toEqual([{address:'t1',label:'sleep 9',createdBy:by,startedAt:new Date(1000).toISOString(),attach:'hc attach t1'}]);expect(two).toEqual(one);
+   await terminals.working();
+   expect(calls).toEqual(['ls --json','get t1','get t4']);
+   tick(5000);await terminals.working();expect(calls.filter(call=>call==='ls --json')).toHaveLength(2);
+   // A terminal ended here is seen at once.
+   await terminals.kill('t1');await terminals.working();expect(calls.filter(call=>call==='ls --json')).toHaveLength(3);
+  });
+  it('keeps the last known terminals for a minute while hc fails, then none; never throws',async()=>{
+   let down=false;const {terminals,tick}=make(()=>[raw('t1',by)],{fail:()=>down});
+   expect(await terminals.working()).toHaveLength(1);
+   down=true;tick(50_000);expect(await terminals.working()).toHaveLength(1);
+   tick(11_000);expect(await terminals.working()).toEqual([]);
+   down=false;tick(5000);expect(await terminals.working()).toHaveLength(1);
+   expect(await new AgentTerminals({hc:null,ghosttyInstalled:async()=>false}).working()).toEqual([]);
+  });
+  it('does not make a caller wait for a hanging hc',async()=>{
+   let open!:()=>void;const gate=new Promise<void>(done=>{open=done;}),{terminals}=make(()=>[raw('t1',by)],{hold:()=>gate});
+   expect(await terminals.working()).toEqual([]);
+   open();expect(await terminals.working()).toHaveLength(1);
+  });
+ });
  it('maps herdr states and labels',()=>{
   expect(terminalState({address:'t1',state:'live',status:'working'})).toBe('working');
   expect(terminalState({address:'t1',state:'live',status:'blocked'})).toBe('blocked');

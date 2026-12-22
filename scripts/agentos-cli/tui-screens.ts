@@ -1,17 +1,14 @@
 import type {CliSettingEntry,CliSettings} from '@agent-os/contracts/local-cli';
 import {settingValue,logNames,type LogName} from './args.ts';
 import {ControlError} from './client.ts';
-import {runDoctor,type DoctorCheck,type DoctorReport} from './doctor.ts';
-import {applyFix,autoFix,FixRefused,requiredWord} from './doctor-fix.ts';
 import {followLog,formatLogLine,logPath,summarizeErrors,tailLines} from './logs.ts';
-import {collectStatus,type StatusSnapshot} from './status.ts';
-import {clip,pad,textWidth,wrap,type Tone} from './text.ts';
+import {clip,pad,textWidth,wrap} from './text.ts';
 import {section,pointer,ui} from './tui-style.ts';
 import type {AppContext,Rendered,Screen} from './tui-app.ts';
 import {editKey,layoutEditor,type Editor,type Key} from './tui-input.ts';
 
 
-/* The TUI's home, doctor, settings and logs screens (the chat screen is tui-chat.ts). */
+/* The settings screen of the TUI (/settings) and the log viewer of `agentos logs` (the conversation is tui-agent.ts). */
 
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 /** The rows of `lines` that fit `height`, scrolled so row `focus` is visible (offset kept between renders). */
@@ -19,159 +16,6 @@ export function viewport(lines:readonly string[],height:number,offset:number,foc
  let start=Math.max(0,Math.min(offset,Math.max(0,lines.length-height)));
  if(focus!==undefined&&focus>=0){if(focus<start)start=focus;else if(focus>=start+height)start=focus-height+1;}
  return {rows:lines.slice(start,start+height),offset:start};
-}
-
-export class HomeScreen implements Screen {
- readonly id='home' as const;
- status:StatusSnapshot|null=null;
- private loading=false;private selected=0;private offset=0;private timer:NodeJS.Timeout|undefined;private error:string|null=null;
- private readonly actions:{label:string;run:()=>void|Promise<void>}[];
- private recent:{id:string;title:string}[]=[];
- constructor(private readonly ctx:AppContext,private readonly issues:()=>number|null=()=>null){
-  this.actions=[
-   {label:'점검',run:()=>ctx.go('doctor')},{label:'채팅',run:()=>ctx.go('chat')},{label:'설정',run:()=>ctx.go('settings')},{label:'로그',run:()=>ctx.go('logs')},
-   {label:'서비스 시작',run:()=>this.service('start-services')},{label:'다시 시작',run:()=>this.service('restart-services')},{label:'새로고침',run:()=>this.refresh()},
-  ];
- }
- enter(){
-  void this.refresh();
-  if(!this.timer){this.timer=setInterval(()=>{if(this.ctx.current()==='home')void this.refresh();},5000);this.timer.unref();}
- }
- close(){clearInterval(this.timer);}
- async refresh(){
-  if(this.loading)return;
-  this.loading=true;this.ctx.invalidate();
-  try{const client=await this.ctx.client();
-   this.status=await collectStatus(this.ctx.home,this.ctx.root,client);
-   this.recent=this.status.health.ok?(await client.sessions().catch(()=>({items:[]}))).items.filter(x=>!x.parentSessionId).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).slice(0,3).map(x=>({id:x.id,title:x.title||'제목 없는 대화'})):[];this.error=null;}
-  catch(error){this.error=errorText(error);}
-  finally{this.loading=false;this.ctx.invalidate();}
- }
- private async service(kind:'start-services'|'restart-services'){
-  const word=requiredWord(kind)??undefined;
-  const ok=await this.ctx.modal.confirm({title:kind==='start-services'?'서비스 시작':'서비스 다시 시작',
-   body:kind==='start-services'?[ui('agent-os up과 같습니다: 감독 프로세스와 gateway·host-bridge·Control을 시작하고 Control이 준비될 때까지 기다립니다 (최대 3분).')]:['agent-os down 후 up을 실행합니다. 진행 중인 격리 작업이 있으면 멈추지 않고 거절합니다.','실행 중인 대화는 끊겼다가 Control이 다시 뜬 뒤 이어서 처리됩니다.'],
-   word,action:'시작'});
-  if(!ok)return;
-  this.ctx.notify(kind==='start-services'?ui('서비스를 시작하는 중… (최대 3분)'):ui('다시 시작하는 중…'),'accent');
-  try{const result=await applyFix({kind},{home:this.ctx.home,root:this.ctx.root},{word});this.ctx.notify(ui('✅ ')+result.message,'ok');}
-  catch(error){this.ctx.notify((error instanceof FixRefused?ui('⛔ '):ui('❌ '))+errorText(error),'error');}
-  await this.refresh();
- }
- private get menu(){return [...this.recent.map(item=>({label:item.title,run:()=>this.ctx.go('chat',{session:item.id})})),...this.actions];}
- render(width:number,height:number):Rendered{
-  const paint=this.ctx.paint,s=this.status,o=s?.overview,issues=this.issues();
-  const body=[section('서비스 상태',width,paint)];
-  const stat=(label:string,value:string,tone:Tone)=>'  '+paint(tone,ui('● '))+pad(label,12)+value;
-  if(this.error)body.push(paint('error',this.error));
-  if(!s)body.push(ui('  상태를 읽는 중…'));
-  else{
-   const rows=[stat('Control',s.health.ok?'응답 정상':'응답 없음',s.health.ok?'ok':'error')];
-   for(const name of ['supervisor','host-bridge']){const service=s.services.find(v=>v.name===name);rows.push(stat(name,service?.running?'실행 중':'꺼짐',service?.running?'ok':'warn'));}
-   const d=o?.discord,ready=o?.models.filter(m=>m.status==='configured').length;
-   rows.push(stat('Discord',!o?'확인 못 함':!d?.enabled?'꺼짐':d.state==='ready'?'연결됨':d.state,d?.state==='error'?'error':d?.state==='ready'?'ok':'muted'),
-    stat('모델 연결',o?ready+' / '+o.models.length:'확인 못 함',ready?'ok':'warn'),
-    stat('업데이트',!o?'확인 못 함':o.upgrade.busy?'진행 중':o.upgrade.package?.last?.outcome??o.upgrade.releases?.latestTag??'기록 없음','info'));
-   if(width>=90){for(let i=0;i<3;i++)body.push(pad(rows[i]!,Math.floor(width/2))+rows[i+3]!);}else body.push(...rows);
-  }
-  body.push('',section('최근 대화',width,paint));
-  this.selected=Math.min(this.selected,this.menu.length-1);
-  let focus=0;
-  this.recent.forEach((item,i)=>{if(i===this.selected)focus=body.length;body.push(pointer(i===this.selected,paint)+clip(item.title,width-4));});
-  if(!this.recent.length)body.push(paint('muted','  아직 대화가 없습니다.'));
-  body.push('',section('다음 작업',width,paint),paint(issues?'error':'muted',issues?'  점검에 문제 '+issues+ui('건 — 점검에서 고치기 안내 확인'):issues===null?'  점검을 열어 설치 상태를 확인하세요.':'  마지막 점검에 문제가 없습니다.'));
-  const actionIndex=this.selected-this.recent.length;
-  const menu=this.actions.map((action,i)=>i===actionIndex?paint('selected',ui('›')+action.label):action.label);
-  let line='  ';for(const [i,label] of menu.entries()){if(textWidth(line+label)>width){body.push(line);line='  ';}if(i===actionIndex)focus=body.length;line+=label+'   ';}body.push(line);
-  const view=viewport(body,height,this.offset,focus);this.offset=view.offset;return {lines:view.rows};
- }
- key(key:Key){
-  if(key.name==='left'||key.name==='up'){this.selected=Math.max(0,this.selected-1);return true;}
-  if(key.name==='right'||key.name==='down'){this.selected=Math.min(this.menu.length-1,this.selected+1);return true;}
-  if(key.name==='enter'){void this.menu[this.selected]?.run();return true;}
-  if(key.name==='char'&&key.text==='r'){void this.refresh();return true;}
-  return false;
- }
- hints(){return ui('↑↓ 작업 선택 · Enter 열기 · r 새로고침 · Tab 화면');}
-}
-
-export class DoctorScreen implements Screen {
- readonly id='doctor' as const;
- report:DoctorReport|null=null;
- /** p: only the checks that need attention (warn/error). */
- onlyProblems=false;
- private running=false;private selected=0;private offset=0;
- private collapsed=new Set<string>();
- private get entries(){
-  const rows:(string|DoctorCheck)[]=[];let group='';
-  for(const check of this.report?.checks??[]){
-   if(this.onlyProblems&&check.state!=='error'&&check.state!=='warn')continue;
-   if(check.group!==group){group=check.group;rows.push(group);}
-   if(!this.collapsed.has(group))rows.push(check);
-  }
-  return rows;
- }
- constructor(private readonly ctx:AppContext,private readonly badge:(count:number)=>void=()=>{}){}
- enter(){if(!this.report&&!this.running)void this.run();}
- async run(){
-  if(this.running)return;
-  this.running=true;this.ctx.notify(ui('점검 중…'),'accent');
-  try{this.report=await runDoctor({home:this.ctx.home,root:this.ctx.root,client:await this.ctx.client()});this.selected=Math.max(0,Math.min(this.selected,this.entries.length-1));this.badge(this.report.summary.error);this.ctx.notify('');}
-  catch(error){this.ctx.notify('점검하지 못했습니다: '+errorText(error),'error');}
-  finally{this.running=false;this.ctx.invalidate();}
- }
- private async fix(check:DoctorCheck){
-  const fix=check.fix;
-  if(!fix){await this.ctx.modal.message({title:check.title,body:[check.detail,'자동 고치기가 없는 항목입니다.']});return;}
-  if(fix.kind==='open-log'){this.ctx.go('logs',{name:fix.target??'control'});return;}
-  const word=requiredWord(fix.kind)??undefined;
-  const ok=await this.ctx.modal.confirm({title:'고치기: '+fix.label,body:[check.title+': '+check.detail,'',fix.explain],word,action:'고치기'});
-  if(!ok){this.ctx.notify('고치지 않았습니다.');return;}
-  this.ctx.notify('고치는 중: '+fix.label+ui('…'),'accent');
-  try{const result=await applyFix(fix,{home:this.ctx.home,root:this.ctx.root},{word});await this.ctx.modal.message({title:'결과',body:[(result.applied?ui('✅ '):'')+result.message]});}
-  catch(error){await this.ctx.modal.message({title:error instanceof FixRefused?'하지 않았습니다':'실패',body:[(error instanceof FixRefused?ui('⛔ '):ui('❌ '))+errorText(error)]});}
-  await this.run();
- }
- private async fixAllSafe(){
-  const safe=this.report?.checks.filter(check=>check.fix?.safe&&!requiredWord(check.fix.kind))??[];
-  if(!safe.length){this.ctx.notify('자동으로 고칠 안전한 문제가 없습니다.');return;}
-  const ok=await this.ctx.modal.confirm({title:'안전한 고치기 모두 실행',body:safe.map(check=>'- '+check.fix!.label+' ('+check.title+'): '+check.fix!.explain),action:'모두 실행'});
-  if(!ok)return;
-  this.ctx.notify(ui('고치는 중…'),'accent');
-  try{
-   const outcome=await autoFix({home:this.ctx.home,root:this.ctx.root,client:await this.ctx.client()});
-   this.report=outcome.after;this.badge(this.report.summary.error);
-   await this.ctx.modal.message({title:'결과',body:[...outcome.results.map(result=>ui('✅ ')+result.message),...outcome.refused.map(item=>ui('⛔ ')+item.message),'','남은 문제 '+outcome.after.summary.error+'건']});
-  }catch(error){this.ctx.notify(ui('❌ ')+errorText(error),'error');}
- }
- render(width:number,height:number):Rendered{
-  if(!this.report)return {lines:[this.running?ui('점검 중… (몇 초 걸립니다)'):'r 을 눌러 점검하세요.']};
-  const paint=this.ctx.paint,entries=this.entries,lines:string[]=[];
-  const marks={ok:'+',warn:'!',error:'x',info:'i'},words={ok:'정상',warn:'주의',error:'문제',info:'참고'};
-  const summary=(Object.keys(marks) as (keyof typeof marks)[]).map(k=>paint(k,marks[k]+' '+words[k]+' '+this.report!.summary[k])).join('   ');
-  const nameWidth=Math.min(32,Math.floor(width/3)),prefix=7+nameWidth;
-  let focus=0;
-  entries.forEach((entry,index)=>{
-   const active=index===this.selected,lead=pointer(active,paint);if(active)focus=lines.length;
-   if(typeof entry==='string'){lines.push(lead+section((this.collapsed.has(entry)?ui('▸ '):ui('▾ '))+entry,width-2,paint));return;}
-   const label=pad(clip(entry.title,nameWidth),nameWidth),detail=wrap(entry.detail,Math.max(4,width-prefix));
-   lines.push(lead+paint(entry.state,marks[entry.state])+'  '+(active?paint('bold',label):label)+'  '+detail[0]);
-   for(const row of detail.slice(1))lines.push(' '.repeat(prefix)+paint('muted',row));
-  });
-  if(!lines.length)lines.push('  주의하거나 고칠 문제가 없습니다.');
-  const view=viewport(lines,height-2,this.offset,focus);this.offset=view.offset;
-  return {lines:[summary,section(this.onlyProblems?'주의와 문제':'전체 항목',width,paint),...view.rows]};
- }
- key(key:Key){
-  const entries=this.entries;
-  if(['up','down','pageup','pagedown'].includes(key.name)){const step=key.name.startsWith('page')?8:1;this.selected=Math.max(0,Math.min(entries.length-1,this.selected+(['up','pageup'].includes(key.name)?-step:step)));return true;}
-  if(key.name==='char'&&(key.text==='p'||key.text==='f')){this.onlyProblems=!this.onlyProblems;this.selected=0;this.offset=0;return true;}
-  if(key.name==='enter'){const entry=entries[this.selected];if(typeof entry==='string'){if(this.collapsed.has(entry))this.collapsed.delete(entry);else this.collapsed.add(entry);}else if(entry)void this.fix(entry);return true;}
-  if(key.name==='char'&&key.text==='r'){void this.run();return true;}
-  if(key.name==='char'&&key.text==='a'){void this.fixAllSafe();return true;}
-  return false;
- }
- hints(){return ui('↑↓ 이동 · Enter 접기/안내 · f 문제만 · r 점검 · a 고치기');}
 }
 
 function settingLabel(item:CliSettingEntry){

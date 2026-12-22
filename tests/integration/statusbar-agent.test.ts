@@ -37,6 +37,8 @@ describe('agent items of the menu bar',()=>{
  it('marks a spent quota red, an idle agent as waiting and an empty install as no subscription',()=>{
   const [, tight]=agentSummaries(view({data:statusbarFixture(now,'tight')}),now);
   expect(tight).toMatchObject({value:'5h 1%',tone:'bad',state:'attention'});
+  const [background]=agentSummaries(view({data:{...statusbarFixture(now,'idle'),background:2}}),now);
+  expect(background!.value).toBe('백그라운드 2');expect(background!.accessibleName).toContain('백그라운드 작업 중인 대화 2개');
   const [idle]=agentSummaries(view({data:statusbarFixture(now,'idle')}),now);
   expect(idle).toMatchObject({label:'에이전트',value:'대기'});
   const empty=statusbarFixture(now);empty.quota={...empty.quota,tone:'none',fiveHour:null,sevenDay:null,tightest:null,accounts:0,usages:{checkedAt:empty.generatedAt,providers:[]}};

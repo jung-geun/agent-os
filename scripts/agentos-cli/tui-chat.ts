@@ -2,8 +2,8 @@ import type {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {answerText} from './chat-model.ts';
 
 /*
- * What the TUI's question cards send as the owner's answer. The chat screen itself is the agent TUI (tui-agent.ts), which replaced the
- * earlier chat tab: the same conversation view in the full-screen layout (`agentos`, `agentos tui`, `agentos chat`) and as tab 3.
+ * What the TUI's question cards send as the owner's answer. The chat screen itself is the agent TUI (tui-agent.ts), the
+ * whole of `agentos`, `agentos tui` and `agentos chat`.
  */
 
 /** The answer the owner gives to a question: the highlighted or marked options plus any typed text. */

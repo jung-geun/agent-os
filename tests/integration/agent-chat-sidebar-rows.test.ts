@@ -47,7 +47,7 @@ describe.skipIf(chrome===null)('session list rows',()=>{
    const request=route.request(),url=new URL(request.url());
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
    const reply=request.method()==='GET'?answer('GET',url.pathname,url.searchParams):null;
-   const body=reply&&url.pathname==='/api/native-agent/sessions'&&!url.search?sessions(reply.body):reply?.body;
+   const body=reply&&url.pathname==='/api/native-agent/sessions'&&!url.searchParams.has('archived')?sessions(reply.body):reply?.body;
    return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?body:{error:{code:'unmocked',message:'없음'}})});
   });
   await page.goto(`${base}/audit.html?path=%2Ftask-console&width=${width}&height=820${mobile?'&mobile=1':''}`);

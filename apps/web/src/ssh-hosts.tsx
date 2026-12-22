@@ -1,14 +1,13 @@
 import {useRef,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,ApiError} from './api.ts';
-import {AgentSshKeyCard,CopyField,SshKeyInstall} from './ssh-identity.tsx';
+import {AgentSshKeyCard,CopyField} from './ssh-identity.tsx';
 import {errorText} from './format.ts';
 
 interface AgentStatus {state:'available'|'no_identities'|'no_socket'|'unavailable';identities:{bits:number;fingerprint:string;type:string}[];message:string|null;source?:'env'|'launchctl'|'launchd'|'openssh'|'known'|null;socket?:string|null;rejected?:string[]}
 export interface SshHost {id:string;alias:string;label:string;user:string;host:string;port:number;source:'config'|'manual';hostKey:{type:string;fingerprint:string};/** Agent runs: the host user's keys, or AgentOS's own key (remote VMs AgentOS created). */auth?:'host-user'|'agentos-key';revision:number;createdAt:string}
 interface Overview {agent:AgentStatus;config:{aliases:{alias:string;registered:boolean}[];skipped:{pattern:string;reason:string}[];warnings:string[];truncated:boolean};hosts:SshHost[]}
 interface Scan {alias:string;user:string;host:string;port:number;source:'config'|'manual';knownHosts:'match'|'mismatch'|'absent';knownHostsName?:string;keys:{type:string;fingerprint:string;known?:boolean}[];knownKeys?:{type:string;fingerprint:string}[];resolve?:string}
-type TestResult={ok:true;exitCode:number|null;uname:string;alias:string;fingerprint:string;agent:string}|{ok:false;error:{code:string;message:string};alias:string;fingerprint:string;agent:string};
 interface Operations {bridge:{id:string;alias:string;argv:string[];state:string;exit_code:number|null;uncertain_effects:boolean;created_at:string}[];main:{seq:string;type:string;payload:Record<string,unknown>;created_at:string}[]}
 const key=['ssh-hosts'];
 const agentLabel:Record<AgentStatus['state'],string>={available:'ssh-agent 사용 가능',no_identities:'ssh-agent에 키 없음',no_socket:'ssh-agent 없음 · 키 파일로 접속',unavailable:'ssh-agent 연결 실패'};
@@ -61,22 +60,6 @@ export function FirstContact({choices,onDone}:{choices:{alias:string;registered:
  </form>;
 }
 
-function HostCard({host,onChanged}:{host:SshHost;onChanged:()=>void}){
- const [busy,setBusy]=useState(false),[result,setResult]=useState<TestResult|null>(null),[error,setError]=useState(''),[removing,setRemoving]=useState(false),[confirm,setConfirm]=useState(''),[installing,setInstalling]=useState(false);
- const lock=useRef(false);
- async function run(work:()=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{await work();}catch(reason){setError(errorText(reason));}finally{lock.current=false;setBusy(false);}}
- return <article className="external-connection">
-  <header className="external-section-heading"><div><h3>{host.label} <code>{host.alias}</code></h3><p className="muted"><code>{host.user}@{host.host}:{host.port}</code> · {host.source==='config'?'~/.ssh/config 별칭':'직접 입력'}{host.auth==='agentos-key'?' · AgentOS 키 인증':''}</p></div></header>
-  <p>고정된 호스트 키 · {host.hostKey.type} <code>{host.hostKey.fingerprint}</code></p>
-  <div className="external-actions"><button type="button" disabled={busy} onClick={()=>void run(async()=>{setResult(null);setResult(await api<TestResult>('/api/ssh/hosts/'+host.id+'/test',{}));})}>{busy&&!removing?'확인 중…':'연결 확인 (uname -sm)'}</button><button type="button" className="secondary" disabled={busy} aria-expanded={installing} onClick={()=>setInstalling(value=>!value)}>AgentOS 키 설치…</button><button type="button" className="secondary" disabled={busy} onClick={()=>setRemoving(value=>!value)}>등록 제거…</button></div>
-  {installing&&<SshKeyInstall host={host}/>}
-  {error&&<p className="error" role="alert">{error}</p>}
-  {result&&(result.ok?<p role="status">BatchMode 접속 성공 · 종료 코드 {String(result.exitCode)} · <code>{result.uname||'(출력 없음)'}</code></p>
-   :<p className="error" role="alert"><strong>{result.error.code==='ssh_host_key_mismatch'?'경고: 호스트 키가 바뀌었습니다. ':''}</strong>{result.error.message}{result.agent==='no_socket'&&result.error.code==='ssh_auth_failed'?' 현재 AgentOS 제어 프로세스는 ssh-agent에 접근할 수 없습니다.':''}</p>)}
-  {removing&&<div className="external-removal"><p><strong>{host.alias}</strong> 등록과 고정 키를 제거하고 대기 중인 에이전트 SSH 승인을 무효화합니다. 원격 서버와 ~/.ssh 파일은 변경하지 않습니다.</p><label>별칭을 정확히 입력하세요<input value={confirm} onChange={event=>setConfirm(event.target.value)} autoComplete="off" spellCheck={false} disabled={busy}/></label><div className="external-actions"><button type="button" disabled={busy||confirm!==host.alias} onClick={()=>void run(async()=>{await api('/api/ssh/hosts/'+host.id,{confirm},'DELETE');onChanged();})}>{host.alias} 등록 제거</button><button type="button" className="secondary" disabled={busy} onClick={()=>{setRemoving(false);setConfirm('');}}>유지</button></div></div>}
- </article>;
-}
-
 /** Each argv element as its own JSON-quoted chip, so ['a b'] and ['a','b'] never look the same. */
 function ArgvChips({argv}:{argv:readonly string[]}){return <span className="ssh-argv" aria-label={'인자 '+argv.length+'개'}>{argv.map((value,index)=><code key={index}>{JSON.stringify(value)}</code>)}</span>;}
 function OperationsLog(){
@@ -89,30 +72,24 @@ function OperationsLog(){
    {bridge.map(item=><li key={item.id}><strong>Pi 실행</strong><code>{item.alias}</code>{item.argv&&<ArgvChips argv={item.argv}/>}<span>{item.state}{item.uncertain_effects?' · 효과 불확실':''} · 종료 코드 {String(item.exit_code??'없음')}</span><time>{new Date(item.created_at).toLocaleString('ko-KR')}</time></li>)}</ul></>;
 }
 
-/** Owner-only manager for SSH servers reached with the host user's own SSH keys. */
-export function SshHostsPanel(){
+/** 설정 › SSH 연결 › 고급: how sign-in works on this computer (ssh-agent, AgentOS's key), ~/.ssh/config notes and what agents ran. */
+export function SshAdvanced(){
  const cache=useQueryClient();
  const overview=useQuery({queryKey:key,queryFn:()=>api<Overview>('/api/ssh/hosts'),retry:false,refetchOnWindowFocus:false});
  const [rechecking,setRechecking]=useState(false);
  async function recheck(){setRechecking(true);try{cache.setQueryData(key,await api<Overview>('/api/ssh/hosts?refresh=1'));}catch{await overview.refetch();}finally{setRechecking(false);}}
- const refresh=()=>void Promise.all([cache.invalidateQueries({queryKey:key}),cache.invalidateQueries({queryKey:['ssh-operations']})]);
- if(overview.error)return <div role="alert"><p className="error">SSH 서버 정보를 불러오지 못했습니다: {errorText(overview.error)}</p><button type="button" className="secondary" onClick={()=>void overview.refetch()}>다시 조회</button></div>;
- if(!overview.data)return <p role="status">SSH 서버 정보 확인 중…</p>;
- const {agent,config,hosts}=overview.data;
+ if(overview.error)return <div role="alert"><p className="error">SSH 인증 정보를 불러오지 못했습니다: {errorText(overview.error)}</p><button type="button" className="secondary" onClick={()=>void overview.refetch()}>다시 조회</button></div>;
+ if(!overview.data)return <p role="status">SSH 인증 정보 확인 중…</p>;
+ const {agent,config}=overview.data;
  return <div>
   <p className="muted">호스트 사용자 권한(ssh-agent·키)으로 외부 서버에 접속합니다. 항상 BatchMode·고정 호스트 키·공개 키 인증만 쓰며 포워딩·프록시·비밀번호 입력을 사용하지 않습니다.</p>
-  <section className="external-existing" aria-labelledby="ssh-agent-heading"><h2 id="ssh-agent-heading">SSH 키 · {agentLabel[agent.state]}</h2>
+  <section className="external-existing" aria-labelledby="ssh-agent-heading"><h3 id="ssh-agent-heading">SSH 키 · {agentLabel[agent.state]}</h3>
    {agent.message&&<p className={agent.state==='unavailable'?'error':'muted'}>{agent.message}</p>}
    {agent.identities.length>0&&<ul className="agent-mini-list">{agent.identities.map(item=><li key={item.fingerprint}><strong>{item.type}</strong><span>{item.bits}bit</span><code>{item.fingerprint}</code></li>)}</ul>}
    <p className="muted">AgentOS 서비스 환경에 SSH_AUTH_SOCK이 없으면 launchd(<code>launchctl getenv SSH_AUTH_SOCK</code>, <code>/private/tmp</code>·<code>/private/var/run</code>의 <code>com.apple.launchd.*/Listeners</code>)와 OpenSSH 기본 위치(<code>~/.ssh/agent</code>)에서 이 사용자 소유의 응답하는 ssh-agent를 자동으로 찾습니다. 암호문이 있는 키는 ssh-agent에 등록되어 있어야 합니다.</p>
    <div className="external-actions"><button type="button" className="secondary" disabled={rechecking} onClick={()=>void recheck()}>{rechecking?'확인 중…':'ssh-agent 다시 확인'}</button></div>
   </section>
-  <AgentSshKeyCard heading="h2" className="external-existing"/>
-  <section aria-labelledby="ssh-hosts-heading"><h2 id="ssh-hosts-heading">승인된 SSH 서버 {hosts.length}개</h2>
-   {!hosts.length&&<p className="muted">아직 승인한 서버가 없습니다. 아래에서 지문을 확인해 등록하세요.</p>}
-   {hosts.map(host=><HostCard key={host.id} host={host} onChanged={refresh}/>)}
-  </section>
-  <FirstContact choices={config.aliases} onDone={refresh}/>
+  <AgentSshKeyCard heading="h3" className="external-existing"/>
   {(config.warnings.length>0||config.skipped.length>0||config.truncated)&&<details className="agent-fold"><summary>~/.ssh/config 해석 참고 · 별칭 {config.aliases.length}개{config.truncated?' · 한도 초과로 일부 생략':''}</summary>
    {config.warnings.map(text=><p key={text} className="muted">{text}</p>)}
    {config.skipped.length>0&&<p className="muted">와일드카드·부정·허용되지 않는 패턴은 목록에서 제외했습니다: {config.skipped.map(item=>item.pattern).join(', ')}</p>}

@@ -16,7 +16,7 @@ import {RemoteAccessSettings,remoteAccessQuery} from './remote-access.tsx';
 import {WebSearchSettings,webSearchQuery} from './web-search-settings.tsx';
 import {MetricsSettings} from './metrics-settings.tsx';
 import {RemoteVmSettings} from './remote-vm.tsx';
-import {DevHostsSettings,devHostsQuery} from './dev-hosts.tsx';
+import {SshConnections,sshConnectionsQuery} from './ssh-connections.tsx';
 import {GitSourcesSettings,gitSourcesQuery} from './git-sources.tsx';
 import {LoginSecuritySettings} from './login-security.tsx';
 import {ApiTokensSettings} from './api-tokens.tsx';
@@ -65,14 +65,14 @@ const useVault:LiveStatus=()=>status(useQuery(vaultStatusQuery),data=>`vault ${d
 const useClientGrants:LiveStatus=()=>status(useQuery(clientGrantsQuery),data=>`활성 승인 ${data.grants.filter(grant=>grant.state!=='revoked').length}개`);
 const useHostResources:LiveStatus=()=>status(useQuery<{items:{revoked_at:string|null}[]}>({queryKey:['host-resources'],queryFn:()=>api<{items:{revoked_at:string|null}[]}>('/api/host/resources')}),data=>`등록 리소스 ${data.items.filter(item=>item.revoked_at===null).length}개`);
 const useRemoteAccess:LiveStatus=()=>status(useQuery(remoteAccessQuery),data=>data.tailscale.serve?.mapped?'Tailscale Serve 연결됨':data.cloudflare.tunnels.length?'Cloudflare 터널 실행 중':data.publicOrigin.stored?'공개 주소 '+new URL(data.publicOrigin.stored).host:'원격 접속 없음');
-const useWebSearch:LiveStatus=()=>status(useQuery(webSearchQuery),data=>data.provider==='auto'?'자동 · 링크 '+data.backend+(data.answer.using?' · 답변 '+data.answer.using:''):data.provider);
+const useWebSearch:LiveStatus=()=>status(useQuery(webSearchQuery),data=>data.provider==='auto'?'자동 · 링크 '+(data.backend??'사용 가능한 엔진 없음')+(data.answer.using?' · 답변 '+data.answer.using:''):data.provider);
 /** The agent-update plugin's panel (plugins/agent-update): check, choose a version, go back; source installs also decide upgrade proposals here. */
 function FeedsSettings(){return <PluginAppView appId="plugin.feeds"/>;}
 function AgentUpdateSettings(){return <PluginAppView appId="plugin.agent-update"/>;}
 const useUpdate:LiveStatus=()=>status<PluginListResponse>(useQuery(pluginListQuery()),data=>{const item=data.items.find(entry=>entry.id==='agent-update');return !item?'플러그인 없음':item.state==='blocked'?'npm 설치 전용':item.enabled?pluginStateLabels[item.state]:'꺼짐';});
 /** 설정 › 에이전트: on or off, the default model, or what blocks it (the same status read the agent chat uses). */
-/** 설정 › 개발 컴퓨터: how many of the connected computers agents may use. */
-const useDevHosts:LiveStatus=()=>status(useQuery(devHostsQuery),data=>{const on=data.hosts.filter(host=>host.usable).length;return on?'켜짐 '+on+'대':'켜진 컴퓨터 없음';});
+/** 설정 › SSH 연결: how many connections agents may use. */
+const useDevHosts:LiveStatus=()=>status(useQuery(sshConnectionsQuery),data=>{const on=data.items.filter(item=>item.enabled).length;return on?'켜짐 '+on+'개':'켜진 연결 없음';});
 /** 설정 › Git 소스: how many registered hosts agents' git can use. */
 const useGitSources:LiveStatus=()=>status(useQuery(gitSourcesQuery),data=>{const on=data.items.filter(item=>item.usable).length;return on?on+'곳 사용 가능':data.items.length?'준비 안 됨':'등록 없음';});
 const useAgent:LiveStatus=()=>status<NativeStatus>(useQuery({queryKey:['native-agent','status',null],queryFn:async()=>NativeStatus.parse(await api('/api/native-agent')),retry:false,refetchOnWindowFocus:false}),data=>!data.config.enabled?'꺼짐':data.blocker?'설정 필요':data.config.model??'모델 선택 안 됨');
@@ -104,7 +104,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'hooks',title:'실행 훅',icon:'wrench',group:'AgentOS',section:'자동화',alsoIn:'에이전트',summary:'도구 전후·메시지·종료 때 실행하는 명령(Claude Code hooks 형식) · 프로젝트 훅 승인 · 끄기 · 최근 실행 (사건·크론 자동화는 자동화 앱)',path:'/agent-settings/hooks',component:LifecycleHooksSettings},
  {id:'housekeeping',title:'정리',icon:'refresh',group:'AgentOS',section:'자동화',summary:'미사용 자동화·스킬·도구 점검, 일괄 정리와 30일 보관함',path:'/agent-settings/housekeeping',component:HousekeepingSettings},
  {id:'feeds',title:'피드',icon:'link',group:'AgentOS',section:'자동화',summary:'RSS·Atom 피드의 새 글을 알림으로 받거나 에이전트에게 요약시킵니다 · 키워드 필터 · 확인 주기',path:'/agent-settings/feeds',component:FeedsSettings},
- {id:'dev-hosts',title:'개발 컴퓨터',icon:'terminal',group:'AgentOS',section:'실행 환경',summary:'로컬 Mac mini·SSH 서버를 에이전트 개발 환경으로 · ~/.ssh/config 후보 · 연결 시험·호스트 키 고정·켜기 · OS·코어·메모리·도구·부하 · 작업 루트(~/agentos-work)',path:'/agent-settings/dev-hosts',component:DevHostsSettings,useStatus:useDevHosts},
+ {id:'dev-hosts',title:'SSH 연결',icon:'terminal',group:'AgentOS',section:'실행 환경',summary:'에이전트가 쓰는 SSH 서버·개발 컴퓨터를 켜고 끄기 · 추가(주소·포트·인증 키) · 연결 시험 · 호스트 키 고정 · 키 설치 · 작업 폴더 · 전체 권한 샌드박스',path:'/agent-settings/dev-hosts',component:SshConnections,useStatus:useDevHosts},
  {id:'git-sources',title:'Git 소스',icon:'terminal',group:'AgentOS',section:'실행 환경',alsoIn:'에이전트',summary:'GitHub·GitLab(자체 호스팅)·Gitea·Bitbucket 인증 등록 · 토큰/SSH 키 · 호스트 키 고정 · 허용 저장소·보호 브랜치 · 에이전트 git clone·pull·push 자동 인증(비밀은 에이전트에 안 보임) · 연결 시험',path:'/agent-settings/git-sources',component:GitSourcesSettings,useStatus:useGitSources},
  {id:'environment',title:'실행 환경',icon:'terminal',group:'AgentOS',section:'실행 환경',summary:'호스트 플랫폼 · 데이터 루트 · 서비스 origin',path:'/agent-settings/environment',component:EnvironmentSettings,useStatus:useEnvironment},
  {id:'macos-vm',title:'컴퓨터 관리',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'컴퓨터 관리 앱에서 에이전트 VM 이미지·상태·할당 열기',path:'/macos-vm'},

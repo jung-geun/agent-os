@@ -1,4 +1,4 @@
-import {useEffect,useId,useMemo,useRef,useState,type ReactNode} from 'react';
+import {useEffect,useId,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import type {TaskNetwork,TaskProcess,TaskProcessDetail,TaskProcessList,TaskResources} from '@agent-os/contracts/task-manager';
 import {api} from './api.ts';
@@ -79,10 +79,20 @@ interface ProcessEntry{row:TaskProcess;depth:number;hasChildren:boolean}
 
 function ProcessTable({rows,columns:allColumns,sort,onSort,tree,selected,onSelect,onOpen,collapsed,onToggle}:{rows:TaskProcess[];columns:Column[];sort:SortState;onSort:(key:string)=>void;tree:boolean;selected:number|null;onSelect:(pid:number)=>void;onOpen:(pid:number)=>void;collapsed:ReadonlySet<number>;onToggle:(pid:number)=>void}){
  const [limit,setLimit]=useState(300);
+ const table=useRef<HTMLDivElement>(null),lastRevealed=useRef<number|null>(null);
  // A column no process has a value for (스레드 when ps cannot report it) is left out instead of a column of dashes.
  const visibleKeys=processColumnsFor(allColumns.map(column=>column.key),rows);
  const columns=useMemo(()=>allColumns.filter(column=>visibleKeys.includes(column.key)),[allColumns,visibleKeys.join(',')]);
  const ordered=useMemo<ProcessEntry[]>(()=>tree?processTree(rows,sort,collapsed):[...rows].sort(compareProcesses(sort)).map(row=>({row,depth:0,hasChildren:false})),[rows,sort,tree,collapsed]);
+ // A PID opened from another view may be beyond the first batch. Include it without resetting the user's "더 보기" limit.
+ const selectedIndex=selected===null?-1:ordered.findIndex(entry=>entry.row.pid===selected);
+ const renderedLimit=Math.max(limit,Math.ceil((selectedIndex+1)/300)*300);
+ useLayoutEffect(()=>{
+  if(selected===null||selectedIndex<0){lastRevealed.current=null;return;}
+  if(lastRevealed.current===selected)return;
+  const row=table.current?.querySelector('tr[aria-selected="true"]');
+  if(row){lastRevealed.current=selected;row.scrollIntoView({block:'nearest',inline:'nearest'});}
+ },[selected,selectedIndex]);
  const all=useMemo<MacColumn<ProcessEntry>[]>(()=>[
   {key:'name',label:'프로세스 이름',sortable:true,nowrap:true,className:'tm-name',render:({row,depth,hasChildren})=><span className="tm-name-cell" style={{paddingInlineStart:depth*14}}>
    {tree&&(hasChildren?<button type="button" className="tm-disclosure mac-bare" aria-expanded={!collapsed.has(row.pid)} aria-label={(collapsed.has(row.pid)?'펼치기: ':'접기: ')+row.name} onClick={event=>{event.stopPropagation();onToggle(row.pid);}}>{collapsed.has(row.pid)?'▸':'▾'}</button>:<span className="tm-disclosure-space" aria-hidden="true"/>)}
@@ -92,12 +102,12 @@ function ProcessTable({rows,columns:allColumns,sort,onSort,tree,selected,onSelec
   </span>},
   ...columns.map((column):MacColumn<ProcessEntry>=>({key:column.key,label:column.label,sortable:true,align:column.text?undefined:'end',nowrap:!column.fill,className:column.fill?'tm-fill':undefined,render:entry=>column.render(entry.row)})),
  ],[columns,tree,collapsed,onToggle]);
- return <>
-  <MacTable caption="프로세스 표" className="tm-process-table" columns={all} rows={ordered.slice(0,limit)} rowKey={entry=>String(entry.row.pid)} selected={selected===null?null:String(selected)}
+ return <div ref={table} className="tm-process-list">
+  <MacTable caption="프로세스 표" className="tm-process-table" columns={all} rows={ordered.slice(0,renderedLimit)} rowKey={entry=>String(entry.row.pid)} selected={selected===null?null:String(selected)}
    onSelect={(_key,entry)=>onSelect(entry.row.pid)} onOpen={entry=>onOpen(entry.row.pid)} sort={sort} onSortChange={onSort}
    empty={<MacEmptyState icon="list" title="표시할 프로세스가 없습니다">검색어나 범위를 바꿔 보세요.</MacEmptyState>}/>
-  {ordered.length>limit&&<MacButton role="secondary" small className="tm-more" onClick={()=>setLimit(value=>value+300)}>{Math.min(300,ordered.length-limit)}개 더 보기 ({ordered.length-limit}개 남음)</MacButton>}
- </>;
+  {ordered.length>renderedLimit&&<MacButton role="secondary" small className="tm-more" onClick={()=>setLimit(renderedLimit+300)}>{Math.min(300,ordered.length-renderedLimit)}개 더 보기 ({ordered.length-renderedLimit}개 남음)</MacButton>}
+ </div>;
 }
 
 function Inspector({pid,list,history,enabled,onClose,onSignal}:{pid:number;list:TaskProcess|undefined;history:ProcessSample[];enabled:boolean;onClose:()=>void;onSignal:(row:TaskProcess)=>void}){
@@ -207,9 +217,9 @@ export function TaskManagerPage(){
   {(processTab||tab==='connections')&&<MacSearchField id={id+'-search'} label={searchLabel} value={search} onChange={setSearch}/>}
   <MacButton role="secondary" small aria-pressed={paused} onClick={()=>setPaused(value=>!value)}>{paused?'갱신 재개':'갱신 일시정지'}</MacButton>
  </>;
- return <MacWindow title="작업 관리자" toolbar={toolbar} sidebar={<MacSourceList label="작업 관리자 보기" groups={sidebarGroups} selected={tab} onSelect={key=>selectTab(key as TaskTab)} tabs={{id:key=>id+'-tab-'+key,panel:()=>id+'-panel'}}/>} sidebarLabel="작업 관리자 보기" foldInspector
+ return <MacWindow className="tm-window" title="작업 관리자" toolbar={toolbar} sidebar={<MacSourceList label="작업 관리자 보기" groups={sidebarGroups} selected={tab} onSelect={key=>selectTab(key as TaskTab)} tabs={{id:key=>id+'-tab-'+key,panel:()=>id+'-panel'}}/>} sidebarLabel="작업 관리자 보기" foldInspector
   inspector={showInspector?<Inspector pid={selected} list={selectedRow} history={selectedRow?history.get(selectedRow.pid+':'+selectedRow.startIdentity)??[]:[]} enabled={live} onClose={()=>setInspector(false)} onSignal={setSignalTarget}/>:undefined} inspectorLabel="프로세스 정보">
-  <div className="tm" data-tab={tab}>
+  <div className="tm" data-tab={tab} data-table-view={processTab||tab==='connections'?'':undefined}>
    {notice&&<p className="tm-notice" role="status">{notice} <button type="button" className="tm-link" onClick={()=>setNotice('')}>닫기</button></p>}
    <div id={id+'-panel'} role="tabpanel" aria-labelledby={id+'-tab-'+tab} className="tm-panel">
     {(processTab||tab==='gpu')&&<>

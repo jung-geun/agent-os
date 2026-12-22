@@ -1,3 +1,4 @@
+import {mentionCard} from './discord-ask.ts';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {Principal} from '@agent-os/contracts';
@@ -127,11 +128,11 @@ export class DiscordCards<T> {
     record??=CardRecord.parse({at:this.now()});
     this.#items.set(id,record);
     changed=true;
-    const body=this.source.render(item,record),targets:string[]=[];
-    if(origin)targets.push(origin);
-    else for(const user of managers.slice(0,5)){try{targets.push(await bridge.openDm(user));}catch(error){this.report(error);}}
-    for(const channelId of targets){
-     try{record.messages.push({channelId,messageId:await bridge.send(channelId,body)});}
+    const body=this.source.render(item,record),targets:{channelId:string;users:readonly string[]}[]=[];
+    if(origin)targets.push({channelId:origin,users:managers});
+    else for(const user of managers.slice(0,5)){try{targets.push({channelId:await bridge.openDm(user),users:[user]});}catch(error){this.report(error);}}
+    for(const {channelId,users} of targets){
+     try{record.messages.push({channelId,messageId:await bridge.send(channelId,mentionCard(body,users))});}
      catch(error){this.report(error);}
     }
     if(record.messages.length)record.shown=cardHash(body);

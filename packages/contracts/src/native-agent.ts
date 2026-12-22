@@ -169,8 +169,34 @@ export const NativeSessionModel=z.object({connectionId:z.uuid().nullable(),model
  * conversation, one an automation started, a sub-agent working in an isolated worktree, one an external agent started through MCP. Taken from the session row only. */
 export const NativeSessionTrait=z.enum(['project','automation','worktree','mcp']);
 export type NativeSessionTrait=z.infer<typeof NativeSessionTrait>;
-export const NativeSessionSummary=NativeSession.extend({detached:z.boolean().optional(),role:NativeRole,lastState:NativeRunState.nullable(),preview:z.string().max(200),traits:z.array(NativeSessionTrait).max(4).optional()}).strict();
+/**
+ * Work a conversation started that still runs although its last run may be over (apps/control native-background.ts): detached jobs, sub-agents
+ * queued or running, and terminals its agents made that still work. Display only: it is not an active run for limits, updates or restarts.
+ */
+export const NativeBackgroundCounts=z.object({jobs:z.number().int().nonnegative(),agents:z.number().int().nonnegative(),terminals:z.number().int().nonnegative()}).strict();
+export type NativeBackgroundCounts=z.infer<typeof NativeBackgroundCounts>;
+export const NativeBackgroundItem=z.object({kind:z.enum(['job','agent','terminal']),id:z.string().max(200),
+ /** The terminal's name, else its command; a job's label; a sub-agent's title. Masked, one line. */
+ label:z.string().max(200),startedAt:z.string().nullable(),
+ /** A sub-agent's own session, to open it. */
+ sessionId:z.string().nullable(),
+ /** A terminal's address and the command that attaches it. */
+ address:z.string().nullable(),attach:z.string().nullable()});
+export type NativeBackgroundItem=z.infer<typeof NativeBackgroundItem>;
+/** GET /api/native-agent/sessions/:id/background. Not strict: a field a newer Control adds must not break an open page during an update. */
+export const NativeSessionBackground=z.object({jobs:z.number().int().nonnegative(),agents:z.number().int().nonnegative(),terminals:z.number().int().nonnegative(),items:z.array(NativeBackgroundItem).max(50)});
+export type NativeSessionBackground=z.infer<typeof NativeSessionBackground>;
+/** "터미널 2개 · 하위 에이전트 1개"; '' for none. */
+export const backgroundText=(work:NativeBackgroundCounts)=>[work.terminals?'터미널 '+work.terminals+'개':'',work.agents?'하위 에이전트 '+work.agents+'개':'',work.jobs?'작업 '+work.jobs+'개':''].filter(Boolean).join(' · ');
+/**
+ * `background` is absent when nothing runs, and sent only to a client that asks for it (`?background=1`): the schema is strict, so a page or TUI
+ * from before this field would refuse the whole list during an update. An older Control ignores the question.
+ */
+export const NativeSessionSummary=NativeSession.extend({background:NativeBackgroundCounts.optional(),detached:z.boolean().optional(),role:NativeRole,lastState:NativeRunState.nullable(),preview:z.string().max(200),traits:z.array(NativeSessionTrait).max(4).optional()}).strict();
 export type NativeSessionSummary=z.infer<typeof NativeSessionSummary>;
+
+/** The query of both session lists (web and CLI). `background=1`: the client knows NativeSessionSummary.background. */
+export const SessionListQuery=z.object({archived:z.enum(['hide','only']).default('hide'),background:z.enum(['0','1']).optional()});
 
 /** Pictures the agent can be given with a message: what the model providers accept. */
 export const nativeImageTypes=['image/png','image/jpeg','image/gif','image/webp'] as const;
