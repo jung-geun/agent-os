@@ -23,7 +23,7 @@ describe('account tiers',()=>{
   expect(accountTier(sub(S1,'owner@example.com'))).toBe('subscription');
   expect(accountTier({id:K2,label:'Gemini',providerId:'google',status:'configured',models:[]})).toBe('api');
   expect(accountTier({id:K2,label:'x',providerId:'anthropic',status:'configured',models:[],methodId:'import-oauth'})).toBe('subscription');
-  expect(accountTier(sub(S1,'a'),{tier:'last'})).toBe('api');
+  expect(accountTier(sub(S1,'a'),{tier:'last'})).toBe('subscription');
  });
  it('uses the subscription and keeps the API key in reserve while the subscription can serve (the owner\'s OpenAI case)',()=>{
   const rows=accountWeights([api(K1),sub(S1,'owner@example.com',{seven:9,sevenReset:142,plan:{name:'ChatGPT Prolite'}})],{now});
@@ -32,7 +32,9 @@ describe('account tiers',()=>{
   expect(share(rows,K1).why).toContain('구독을 다 쓴 뒤');
  });
  it('moves to the API keys only when every subscription is out, and spreads over them; back to the subscription after its reset',()=>{
-  const spent=sub(S1,'a',{five:99,fiveReset:1});
+  const near=sub(S1,'a',{five:99,fiveReset:1});
+  expect(share(accountWeights([near,api(K1)],{now}),K1).blocked).toBe('reserve');
+  const spent=sub(S1,'a',{five:100,fiveReset:1});
   const rows=accountWeights([spent,api(K1),api(K2)],{now});
   expect(share(rows,S1).blocked).toBe('exhausted');
   expect(share(rows,K1).share+share(rows,K2).share).toBeCloseTo(100,0);
@@ -68,7 +70,8 @@ describe('account tiers',()=>{
   const rows=accountWeights([a,b],{now,options:{[S1]:{capacity:1},[S2]:{capacity:3}}});
   expect(share(rows,S2).share).toBeCloseTo(75,0);
   const last=accountWeights([a,b],{now,options:{[S2]:{tier:'last'}}});
-  expect(share(last,S2).blocked).toBe('reserve');
+  expect(share(last,S2)).toMatchObject({blocked:'reserve',tier:'subscription'});
+  expect(share(accountWeights([sub(S1,'a',{five:100}),b,api(K1)],{now,options:{[S2]:{tier:'last'}}}),S2).share).toBe(100);
  });
  it('round-robin over the subscription tier follows the weights (1000 picks within ±2%)',()=>{
   const rows=accountWeights([sub(S1,'a',{plan:{detail:'20x'}}),sub(S2,'b',{plan:{detail:'5x'}}),api(K1)],{now});

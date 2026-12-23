@@ -1,3 +1,4 @@
+import {deferredStore} from './automation-deferred.ts';
 import type {FastifyInstance} from 'fastify';
 import type {AuthService} from './auth.ts';
 import {AutomationService} from './automation.ts';
@@ -25,7 +26,7 @@ export async function startAutomations({app,auth,store,liveRoot,agent,upgrade,ap
    try{await bridge.send(await bridge.openDm(user),body);}catch{/* skipped silently */}
   }
  };
- const automations=new AutomationService({store,liveRoot,agent,notify,publicUrl,...channels?{reports:reportRoutes(channels)}:{},upgrades:()=>upgrade.list(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Automation engine reported a problem')});
+ const automations=new AutomationService({store,deferredStore:deferredStore(agent.db),liveRoot,agent,notify,publicUrl,...channels?{reports:reportRoutes(channels)}:{},upgrades:()=>upgrade.list(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Automation engine reported a problem')});
  await automations.start();
  // Per run (main runs only): the tool checks who the run works for before it sets a report route.
  const tools=agent.runTools;

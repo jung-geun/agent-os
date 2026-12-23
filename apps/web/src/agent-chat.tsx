@@ -34,6 +34,8 @@ import {branchKey,foldRewound} from './agent-chat-branch-model.ts';
 import {subscribeChatSessionRequests} from './agent-chat-open.ts';
 import {modeLabel,QueueStrip,queueEvents,useQueue} from './agent-chat-queue.tsx';
 import {GoalStrip} from './agent-chat-goal.tsx';
+import {NeonPlanStrip,requestNeonPlan} from './neon-plan.tsx';
+import {parseNeonCommand} from '@agent-os/contracts/neon-plan';
 import type {NativeQueueMode} from '@agent-os/contracts/native-agent';
 import {AgentDashboard} from './agent-dashboard.tsx';
 import {ImportDialog,SessionMenu} from './agent-chat-session-menu.tsx';
@@ -296,6 +298,7 @@ function AgentChat(){
    {dockTodos&&todoView&&<TodoDock key={todoView.run.id} todos={dockTodos} live={isLiveState(todoView.run.state)} stopped={runStopped(todoView.run.state)}/>}
    <Timeline key={sessionId??'new'} background={idle?background:null} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
    {sessionId&&known&&!subsession&&<GoalStrip sessionId={sessionId} events={history?.events??[]}/>}
+   {sessionId&&known&&!subsession&&<NeonPlanStrip sessionId={sessionId}/>}
    {!known?null:subsession
     ?<p className="chat-readonly">하위 세션은 상위 세션의 에이전트가 맡긴 작업 기록이라 직접 지시할 수 없습니다. <button type="button" className="chat-link-button" onClick={()=>open(parentSessionId)}>상위 세션에서 지시하기</button></p>
     :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer sessionId={sessionId} busy={busy} blocked={blocker!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent}
@@ -440,20 +443,31 @@ function SessionRow({item,sub,title,selectedId,nowMs,onPick,fold,subs,menu}:{ite
 /** Messages in order. It follows new activity while the reader is at the bottom and says so, instead of jumping, when they have scrolled up. */
 function Timeline({background,roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf,onSuggest,branch=null}:{background:BackgroundView|null;branch?:BranchActions|null;roots:RunView[];answer:{runId:string;send:(text:string)=>void;sending:boolean;error:string;uncertain:boolean}|null;live?:LiveAnswers|undefined;lastSeq:number;truncated:boolean;loaded:boolean;empty:boolean;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks:()=>void;titleOf:(view:RunView)=>string;onSuggest:(text:string)=>void}){
  const ref=useRef<HTMLDivElement>(null),stick=useRef(true),[away,setAway]=useState(false);
+ // The size and position the conversation was last seen at (by the observer below, its own scrolling or the reader's).
+ const seen=useRef({width:0,height:0,top:0});
+ const follow=()=>{const el=ref.current;if(el&&stick.current){el.scrollTop=el.scrollHeight;seen.current.top=el.scrollTop;}};
  // The newest run of the conversation (or of the sub-agent being viewed) ended without finishing: it offers "이어서 진행".
  const resumeId=useMemo(()=>resumableRunId(roots.filter(view=>!view.run.rewoundAt)),[roots]);
  // Its newest message carries the work that outlives the runs.
  const newestId=roots.filter(view=>!view.run.rewoundAt).at(-1)?.run.id;
- const onScroll=()=>{const el=ref.current;if(!el)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<96;stick.current=near;setAway(!near);};
+ const onScroll=()=>{
+  const el=ref.current;
+  if(!el)return;
+  const near=el.scrollHeight-el.scrollTop-el.clientHeight<96,last=seen.current,resized=el.clientWidth!==last.width||el.clientHeight!==last.height;
+  // The event of an earlier scroll can come after the conversation got smaller (a plan card below it, the side panel beside it) and
+  // before the observer below: the distance is the new size's then, not the reader's doing. Only moving up is; the observer does the rest.
+  if(!near&&stick.current&&resized&&el.scrollTop>=last.top)return;
+  last.top=el.scrollTop;stick.current=near;setAway(!near);
+ };
  // The work that outlives the runs is read on its own, without a new event: its lines must not push a reader off the bottom either.
  const workShown=background?[background.counts.jobs,background.counts.agents,background.counts.terminals,background.items.length].join():'';
- useLayoutEffect(()=>{const el=ref.current;if(el&&stick.current)el.scrollTop=el.scrollHeight;},[lastSeq,loaded,workShown]);
+ useLayoutEffect(follow,[lastSeq,loaded,workShown]);
  // The conversation gets shorter when something grows below it (the queue above the composer, attachments, a longer draft): a reader
  // at the bottom stays there instead of being shown "새 활동 ↓".
  useLayoutEffect(()=>{
   const el=ref.current;
   if(!el)return;
-  const observer=new ResizeObserver(()=>{if(stick.current)el.scrollTop=el.scrollHeight;});
+  const observer=new ResizeObserver(()=>{follow();seen.current={width:el.clientWidth,height:el.clientHeight,top:el.scrollTop};});
   observer.observe(el);
   return ()=>observer.disconnect();
  },[]);
@@ -508,7 +522,7 @@ function useSideAsk(sessionId:string|null){
   const id=++latest.current,command='/'+(parseNativeCommand(message)?.name??'');
   setCard({command,state:'asking'});
   try{
-   const answer=NativeSideAnswer.parse(await api('/api/native-agent/side',sessionId?{message,sessionId}:{message}));
+   const answer=NativeSideAnswer.parse(await api('/api/native-agent/side?storedQuota=1',sessionId?{message,sessionId}:{message}));
    if(id===latest.current)setCard({command:answer.command?(answer.command.startsWith('/')?answer.command:'/'+answer.command):command,state:'answered',text:answer.text,...answer.usages?{usages:answer.usages}:{}});
    // A setting changed beside the conversation (`/mode full`, `/model x`…): the chips under the composer read it again.
    if(parseNativeCommand(message)?.args)void cache.invalidateQueries({queryKey:['native-agent']});
@@ -563,6 +577,18 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
   // Beside the conversation: works while the agent is busy or blocked, and the chat send is never involved.
   if(await side.ask(message))onDraft(current=>current.trim()===message?'':current);
  }
+ const [neonError,setNeonError]=useState(''),asksNeon=useRef(false);
+ useEffect(()=>setNeonError(''),[sessionId]);
+ async function askNeon(message:string,goal:string){
+  if(asksNeon.current)return;
+  asksNeon.current=true;setNeonError('');
+  try{
+   const id=sessionId??NativeSession.parse(await api('/api/native-agent/sessions',{title:sessionTitle(goal)})).id,view=await requestNeonPlan(id,goal);
+   cache.setQueryData(['native-agent','neon',id],view);onDraft(current=>current.trim()===message?'':current);
+   if(!sessionId)onLiveSession?.(id);
+  }catch(reason){setNeonError(messageOf(reason));}
+  finally{asksNeon.current=false;}
+ }
  async function send(message:string,mode?:NativeQueueMode){
   if(!await sender.send(message,pictures.ids,mode))return;
   onDraft('');pictures.clear();
@@ -582,6 +608,9 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
   const parsed=route==='side'?parseNativeCommand(message):null;
   if(parsed?.name==='model'&&!parsed.args&&onModelPicker?.()){onDraft('');return;}
   if(route==='new'){onNew(parseNativeCommand(message)?.args??'');return;}
+  // `/neon <목표>`: the plan is made in the background and shown on its card above the composer, not as a side answer.
+  const neon=parsed?.name==='neon'?parseNeonCommand(parsed.args):null;
+  if(neon?.kind==='plan'){void askNeon(message,neon.goal);return;}
   if(route==='side'){if(!asking)void askSide(message);return;}
   if((message||withPictures)&&!pending&&!sending&&(!blocked||command))void send(message,queueable?mode:undefined);
  }
@@ -602,6 +631,7 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
   {side.card&&<SideAnswerCard card={side.card} onClose={()=>{side.close();field.current?.focus();}}/>}
   {error&&<p role="alert" className="chat-error">{error}{uncertain&&' 수락 여부를 확인하지 못했습니다. 위 기록에 이미 있는지 확인한 뒤, 없을 때만 다시 보내세요(같은 요청 키를 씁니다).'}</p>}
   {!error&&notice&&<p role="status" className="chat-call-note">{notice}</p>}
+  {neonError&&<p role="alert" className="chat-error">{neonError}</p>}
   <QueueStrip sessionId={sessionId} working={busy}/>
   <RecordingBar recorder={recorder}/>
   <AttachmentTray attach={pictures} disabled={sending} returnFocus={()=>field.current?.focus()}/>

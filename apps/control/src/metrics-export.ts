@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import type {Database} from '@agent-os/db';
 import type {NativeUsages} from '@agent-os/contracts/native-agent';
+import {windowLeft} from '@agent-os/contracts/stored-quota';
 import type {SystemMetrics} from '@agent-os/contracts/system-metrics';
 import type {AuthService} from './auth.ts';
 import {currentAgentAuthority} from './agent-principal.ts';
@@ -160,7 +161,7 @@ export async function collectFamilies(sources:MetricsSources,version:string,now:
  families.push({name:'agentos_model_tokens_total',help:'Tokens of model requests, by provider, model and kind (input, output, cache_read, cache_write).',type:'counter',samples:[...tokenTotals.values()]});
  families.push({name:'agentos_model_request_duration_seconds',help:'Duration of model requests in seconds.',type:'histogram',unit:'s',samples:[...durations.values()].filter(sample=>sample.count>0)});
  const ratios:Sample[]=[];
- for(const provider of quota?.providers??[])for(const account of provider.accounts)for(const window of account.windows)
+ for(const provider of quota?.providers??[])for(const account of provider.accounts)for(const window of account.windows.filter(item=>windowLeft(account,item,now)!==null))
   ratios.push({labels:{provider:safeLabel(provider.key,64),account_label:hashLabel(account.connectionId),window:safeLabel(window.label,24)},value:quotaRatio(window,now)});
  families.push({name:'agentos_quota_used_ratio',help:'Share (0..1) of a provider quota window that is used; account_label is a hash of the connection id.',type:'gauge',samples:ratios});
  const host=system?.host,sys=(name:string,help:string,value:number|null|undefined,labels:Record<string,string>={}):void=>{if(typeof value==='number'&&Number.isFinite(value))families.push({name,help,type:'gauge',samples:[{labels,value}]});};

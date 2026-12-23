@@ -35,3 +35,7 @@
 .cli-agent-log{min-width:0;border:1px solid var(--border);border-radius:5px;padding:4px 8px;background:#fafbfc;background:light-dark(#fafbfc,#1d2125)}
 .cli-agent-log summary{cursor:pointer;font-size:12px;color:#3b4a5a;color:light-dark(#3b4a5a,#bac2cb)}
 .cli-agent-log pre{margin:6px 0 2px;max-height:200px;overflow:auto;font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;background:#101820;color:#e8eef4;padding:8px;border-radius:4px}
+.cli-agent-model{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px 10px;min-width:0}
+.cli-agent-model label{display:grid;gap:4px;flex:1 1 220px;min-width:0;font-size:13px}
+.cli-agent-model input{width:100%;min-width:0;box-sizing:border-box}
+.cli-agent-model p{flex:1 1 100%}

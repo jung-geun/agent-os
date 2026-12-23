@@ -49,8 +49,12 @@ export function selectAutomationQuotaRoute(input:{
 
 /** Stored readings older than five minutes (or from the future) cannot block a run. */
 export const automationQuotaMaxAgeMs=5*60_000;
+export function isAutomationSubscription(connection:{status:string;methodId?:string}|undefined):boolean{
+ if(!connection || connection.status!=='configured' || (!/oauth|device|setup-token|login|token/i.test(connection.methodId??'') || /api[-_]?key|apikey|(^|[-_])key($|[-_])|token-api/i.test(connection.methodId??'')))return false;
+ return true;
+}
 export function storedAutomationQuota(connection:{status:string;methodId?:string;account?:{usage?:{checkedAt:string;fiveHour?:{usedPercent:number;resetsAt?:number};sevenDay?:{usedPercent:number;resetsAt?:number}}}}|undefined,now:number):QuotaSnapshot {
- if(!connection || connection.status!=='configured' || (!/oauth|device|setup-token|login|token/i.test(connection.methodId??'') || /api[-_]?key|apikey|(^|[-_])key($|[-_])|token-api/i.test(connection.methodId??'')))return {state:'unknown'};
+ if(!connection||!isAutomationSubscription(connection))return {state:'unknown'};
  const usage=connection.account?.usage, checked=Date.parse(usage?.checkedAt??'');
  if(!usage || !Number.isFinite(checked) || checked>now || now-checked>automationQuotaMaxAgeMs)return {state:'unknown'};
  const windows=[usage.fiveHour,usage.sevenDay].filter(window=>window && Number.isFinite(window.usedPercent) && window.usedPercent>=100 && (window.resetsAt===undefined || Number.isFinite(window.resetsAt) && window.resetsAt*1000>now));

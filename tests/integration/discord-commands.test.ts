@@ -122,6 +122,28 @@ describe('Discord slash commands',()=>{
   await until(()=>discord.commandSets.length>=2,'registered');
  },20_000);
 
+ it('shows a Neon plan with 실행 and 버리기, passes the press on with who pressed, and tells a refusal to the presser alone',async()=>{
+  const plan={planId:randomUUID(),revision:3},pressed:unknown[]=[];let refuse=false;
+  const side=agent.side.bind(agent);
+  agent.side=async input=>input.message.startsWith('/neon')?{command:'neon',text:'Neon의 계획',neon:plan}:side(input);
+  Object.assign(agent,{neonAction:async(input:unknown)=>{pressed.push(input);if(refuse)throw new Error('소유자·관리자만 쓸 수 있습니다.');return '보냈습니다';}});
+  const id=discord.command('neon',[{name:'value',value:'로그인 개편'}]);
+  await until(()=>editsOf(id).length===2,'the plan and its buttons');
+  expect(callbacksOf(id)[0]!.body).toEqual({type:5,data:{flags:64}});
+  const card=editsOf(id).at(-1)!.body as Form&{flags:number};
+  expect(card.flags).toBe(64);expect(card.components[0]!.components.map(item=>item.label)).toEqual(['이 계획 실행','버리기']);
+  const press=async(index:number,user?:string)=>{const click=discord.interact(3,'9999999',{custom_id:card.components[0]!.components[index]!.custom_id,component_type:2},user);await until(()=>callbacksOf(click).length===1,'callback');return click;};
+  const run=await press(0);
+  await until(()=>editsOf(run).length===1,'answer');
+  expect(pressed).toEqual([{channel:'discord',externalRef:CHANNEL,userId:OWNER,action:'run',...plan}]);
+  expect(editsOf(run)[0]!.body).toMatchObject({content:'보냈습니다',components:[]});
+  refuse=true;const refused=await press(1);
+  await until(()=>editsOf(refused).length===1,'refusal');
+  expect(editsOf(refused)[0]!.body).toMatchObject({content:expect.stringContaining('소유자·관리자만'),flags:64});
+  const stranger=await press(0,STRANGER);
+  expect(JSON.stringify(callbacksOf(stranger)[0]!.body)).toContain('권한이 없습니다');expect(pressed).toHaveLength(2);
+ },20_000);
+
  it('answers /btw only to the asker: an ephemeral deferral, then the side answer in the original response',async()=>{
   let open!:()=>void;agent.sideGate=new Promise<void>(resolve=>{open=resolve;});
   const id=discord.command('btw',[{name:'question',value:'지금 몇 시야?'}]);

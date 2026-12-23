@@ -82,6 +82,7 @@ import {ontologyModelExtractor} from './ontology-model.ts';
 import {SourceDevService} from './source-dev.ts';
 import {AgentRoutineService,registerAgentRoutineRoutes} from './agent-routines.ts';
 import {NativeAgentService} from './native-agent.ts';
+import {backgroundSummary} from './light-model.ts';
 import {MemoryFacade} from './memory-facade.ts';
 import {agentVaultHandles,configureAgentVaultPlugin,liveAgentVaultTools} from './plugins/agent-vault/deps.ts';
 import {legacySources} from './agent-vault-import.ts';
@@ -93,6 +94,7 @@ import {registerNativeVoiceRoutes} from './native-voice-routes.ts';
 import {UpgradeService,detachedRunner,serveSwappedWebFiles} from './upgrade.ts';
 import {systemGit,systemTar,type ReleaseWatcher} from './upgrade-releases.ts';
 import {detectEnvironmentKind,ensureWorkspace} from './native-environment.ts';
+import {ChromeTableRenderer} from './discord-table-image.ts';
 import {DiscordChannelService,registerDiscordChannelRoutes} from './discord-channel.ts';
 import {DiscordApprovals} from './discord-approvals.ts';
 import {TelegramChannelService,registerTelegramChannelRoutes} from './telegram-channel.ts';
@@ -371,7 +373,7 @@ pluginServices['host-bridge:release-update']={upgrade,onReleases:(watcher:Releas
   ...Number.isFinite(releaseInterval)&&releaseInterval>=0.25&&releaseInterval<=24*7?{intervalHours:releaseInterval}:{},onError:(error:unknown)=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Release check failed')}};
 // npm installs: the daily update check is the agent-update plugin (plugins/agent-update), applied only by the owner (`agentos update`).
 // Feeds (plugins/feeds): the agent for summaries and the owner notice path (automations' notify, created later: read at call time).
-pluginServices['host-bridge:feeds']={get agent(){return nativeAgent;},notify:(text:string)=>automations.notifyOwner(text)};
+pluginServices['host-bridge:feeds']={summarize:(system:string,content:string,signal:AbortSignal)=>nativeAgent?backgroundSummary(nativeAgent,system,content,signal):Promise.resolve(''),notify:(text:string)=>automations.notifyOwner(text)};
 pluginServices['host-bridge:package-update']={home:config.home,store:hostPrivate,onError:(error:unknown)=>app.log.warn({err:error},'npm update check failed')};
 // Owner approvals (upgrade proposals) are also asked in Discord: in the conversation whose run proposed, else the owner's DM.
 const approvals=new DiscordApprovals(hostPrivate,upgrade,{publicUrl:config.publicUrl,sessionChannel:async id=>{const session=await nativeAgent.getSession(id).catch(()=>null);return session?.channel==='discord'&&!/^(telegram|slack):/.test(session.externalRef??'')?session.externalRef??null:null;},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord approvals reported a problem')});
@@ -384,7 +386,7 @@ const channelPairing=new ChannelPairing(hostPrivate,{onError:error=>app.log.warn
 // Generation mode: the chat channels connect on the leader generation only (started and stopped with the lease, below).
 // Channel, category and server names as Discord has them now (chat-place-names.ts): sessions show them, the web reads again on a rename.
 const discordPlaces=new DiscordPlaceNames(hostPrivate);await discordPlaces.load();nativeAgent.placeNames=discordPlaces;
-const discord=new DiscordChannelService(hostPrivate,nativeAgent,{voice:nativeVoice,pairing:channelPairing,places:discordPlaces,onNamesChanged:()=>{void appendEvent(db.sql,{type:'messenger.names_changed',payload:{platform:'discord'}}).catch(()=>undefined);},startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord channel reported a problem')});registerDiscordChannelRoutes(app,{discord,auth:ownerAuth});if(!generation)await discord.start();
+const discord=new DiscordChannelService(hostPrivate,nativeAgent,{tables:new ChromeTableRenderer({onError:reason=>app.log.warn({reason},'Discord tables are sent as text')}),voice:nativeVoice,pairing:channelPairing,places:discordPlaces,onNamesChanged:()=>{void appendEvent(db.sql,{type:'messenger.names_changed',payload:{platform:'discord'}}).catch(()=>undefined);},startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord channel reported a problem')});registerDiscordChannelRoutes(app,{discord,auth:ownerAuth});if(!generation)await discord.start();
 // Telegram as a second chat channel (telegram-channel.ts): long polling, no public URL needed.
 // Pairing codes for people who are not allowed yet (Telegram and Slack, channel-pairing.ts).
 const telegram=new TelegramChannelService(hostPrivate,nativeAgent,{pairing:channelPairing,startStopped:!!generation,onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Telegram channel reported a problem')});registerTelegramChannelRoutes(app,{telegram,auth:ownerAuth});if(!generation)await telegram.start();

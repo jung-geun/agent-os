@@ -56,7 +56,7 @@ function Folding<T>({items,limit,render,noun}:{items:readonly T[];limit:number;r
  * Every sub-agent this conversation started (those still at work first, then finished ones newest first) and its background jobs.
  * Work in progress is listed in full; finished sub-agents and jobs show the newest five, the rest behind "더 보기".
  */
-export function TasksPanel({views,jobs=[],terminals=[],titleOf,nowMs,onOpen}:{views:readonly RunView[];jobs?:readonly JobView[];/** Working terminals its agents made (agent-chat-background.tsx). */terminals?:readonly NativeBackgroundItem[];titleOf:(view:RunView)=>string;nowMs:number;onOpen:(sessionId:string)=>void}){
+export function TasksPanel({graphs=null,views,jobs=[],terminals=[],titleOf,nowMs,onOpen}:{/** The conversation's task graphs (agent-chat-task-graph.tsx), first in the panel. */graphs?:ReactNode;views:readonly RunView[];jobs?:readonly JobView[];/** Working terminals its agents made (agent-chat-background.tsx). */terminals?:readonly NativeBackgroundItem[];titleOf:(view:RunView)=>string;nowMs:number;onOpen:(sessionId:string)=>void}){
  const sorted=sortTasks(views),live=sorted.filter(view=>isLiveState(view.run.state)),done=sorted.filter(view=>!isLiveState(view.run.state));
  const running=jobs.filter(job=>job.state==='running'),ended=jobs.filter(job=>job.state!=='running'),job=(item:JobView)=><JobItem key={item.runId+item.jobId} job={item} nowMs={nowMs}/>;
  const background=jobs.length>0&&<section className="chat-tasks-group" aria-label={'백그라운드 작업 '+jobs.length+'개'}>
@@ -70,7 +70,7 @@ export function TasksPanel({views,jobs=[],terminals=[],titleOf,nowMs,onOpen}:{vi
    <span className="chat-task-meta"><span>{item.address}</span><span>{backgroundElapsed(item,nowMs)}</span><code>{item.attach}</code></span>
   </li>)}</ul>
  </section>;
- if(!sorted.length&&(background||consoles))return <div className="chat-tasks">{consoles}{background}</div>;
+ if(!sorted.length&&(graphs||background||consoles))return <div className="chat-tasks">{graphs}{consoles}{background}</div>;
  if(!sorted.length)return <p className="chat-muted chat-tasks-empty">이 대화에서 시작한 하위 에이전트가 아직 없습니다. 에이전트가 일을 나누면 진행 중인 작업은 대화 아래에, 끝난 작업은 여기에 쌓입니다.</p>;
  const task=(view:RunView)=><TaskItem key={view.run.id} view={view} title={titleOf(view)} nowMs={nowMs} onOpen={onOpen}/>;
  const section=(label:string,items:RunView[],limit:number)=><section className="chat-tasks-group" aria-label={label+' '+items.length+'개'}>
@@ -78,6 +78,7 @@ export function TasksPanel({views,jobs=[],terminals=[],titleOf,nowMs,onOpen}:{vi
   <Folding items={items} limit={limit} render={task} noun={label}/>
  </section>;
  return <div className="chat-tasks">
+  {graphs}
   {consoles}
   {background}
   {live.length>0&&section('진행 중',live,live.length)}

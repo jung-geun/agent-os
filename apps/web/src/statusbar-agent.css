@@ -33,6 +33,10 @@
 .statusbar-window>span:first-child {font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:#3d4955;color:light-dark(#3d4955,#bcc2c9)}
 .statusbar-window b {text-align:right;font-weight:650}
 .statusbar-window small {font-size:10.5px;white-space:nowrap}
+/* A stored reading (Antigravity CLI): longer labels and a longer reset line, which goes under the bar instead of beside it. */
+.statusbar-window[data-stored] {grid-template-columns:minmax(0,96px) minmax(40px,1fr) max-content;gap:2px 8px}
+.statusbar-window[data-stored]>span:first-child {overflow-wrap:anywhere}
+.statusbar-window[data-stored] small {grid-column:2/-1;white-space:normal}
 .statusbar-meter {display:block;height:6px;border-radius:3px;background:#0b1e3014;overflow:hidden}
 .statusbar-meter i {display:block;height:100%;border-radius:3px;background:#1f8a52}
 .statusbar-meter[data-tone="warn"] i {background:#c27c0e}

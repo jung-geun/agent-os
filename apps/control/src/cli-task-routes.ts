@@ -1,6 +1,7 @@
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {CliTasks,type CliTask} from '@agent-os/contracts/cli-models';
+import {taskGraphLine,type TaskGraphNodeState} from '@agent-os/contracts/native-task-graph';
 import type {NativeAgentService} from './native-agent.ts';
 import {redactSecretText} from './secret-patterns.ts';
 
@@ -11,7 +12,8 @@ import {redactSecretText} from './secret-patterns.ts';
  * native-panes.ts), a job the newest `run.job` event of its id. Working ones first, then those that ended in the last 24 hours; in both
  * the items of `session` (the conversation the terminal shows) first, then the newest. Prompts, answers and command output are never
  * read here; titles and labels go through the same secret masking as the other views. `wait_agent` jobs are left out: they only wait
- * for a sub-agent that is listed itself. Terminals an agent session made that still work are listed as running jobs (id `terminal:<address>`). Stopping one is POST /api/cli/runs/:id/cancel.
+ * for a sub-agent that is listed itself. Terminals an agent session made that still work are listed as running jobs (id `terminal:<address>`),
+ * and a task graph is one job (id `graph:<id>`, its tasks' states as the detail; the tasks at work are listed as sub-agents too). Stopping one is POST /api/cli/runs/:id/cancel.
  */
 
 export const taskLimits={max:200,recentHours:24,titleMax:200,errorMax:200} as const;
@@ -32,7 +34,7 @@ export const taskOpen=(state:CliTask['state'])=>state==='running'||state==='queu
 
 export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,session:string|null):Promise<CliTasks>{
  const {sql}=agent.db,since=new Date(now()-taskLimits.recentHours*3600_000).toISOString(),shown=session??'';
- const [agents,jobs,terminals]=await Promise.all([
+ const [agents,jobs,terminals,graphs]=await Promise.all([
   sql`WITH recent AS (SELECT r.id,r.session_id,r.role,r.state,r.model,r.error_message,r.created_at,r.started_at,r.finished_at,s.title,s.parent_session_id AS parent,
     row_number() OVER (PARTITION BY r.session_id ORDER BY r.created_at DESC,r.rowid DESC) AS n
     FROM native_runs r JOIN native_sessions s ON s.id=r.session_id
@@ -50,6 +52,9 @@ export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,s
    WHERE n=1 AND job IS NOT NULL AND coalesce(json_extract(events.payload,'$.tool'),'')<>'wait_agent' AND coalesce(p.archived_at,s.archived_at) IS NULL
    ORDER BY (events.state='running') DESC,(coalesce(s.parent_session_id,s.id)=${shown}) DESC,events.created_at DESC LIMIT ${taskLimits.max}`,
   agent.sessionTerminals?.()??[],
+  sql`SELECT g.*,s.title AS main_title,(SELECT json_group_array(json_object('id',n.node_id,'state',n.state)) FROM (SELECT node_id,state FROM native_task_graph_nodes WHERE graph_id=g.id ORDER BY position) n) AS nodes
+   FROM native_task_graphs g JOIN native_sessions s ON s.id=g.session_id WHERE s.archived_at IS NULL AND (g.state='running' OR g.finished_at>=${since})
+   ORDER BY (g.state='running') DESC,(g.session_id=${shown}) DESC,coalesce(g.finished_at,g.created_at) DESC LIMIT ${taskLimits.max}`,
  ]);
  const items:CliTask[]=[
   ...agents.map((row):CliTask=>{
@@ -69,6 +74,13 @@ export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,s
     sessionId:String(row.main),sessionTitle:line(row.main_title,taskLimits.titleMax),childSessionId:null,runId:null,model:null,
     startedAt:at(row.first_at),finishedAt:state==='running'||lost?null:at(row.created_at),
     detail:[tool,payload.detached===true?'분리 실행':'',lost?'끝난 기록이 없습니다 (Control이 다시 시작되면서 끊김)':''].filter(Boolean).join(' · ')||null};
+  }),
+  // So is a task graph: running while tasks are left, blocked while it only waits for the owner.
+  ...graphs.map((row):CliTask=>{
+   const nodes=(typeof row.nodes==='string'?JSON.parse(row.nodes):row.nodes??[]) as {id:string;state:TaskGraphNodeState}[],running=row.state==='running';
+   return {id:'graph:'+String(row.id),kind:'job',title:line('작업 그래프 '+String(row.title),taskLimits.titleMax),state:running?row.stuck_reason?'blocked':'running':row.state==='cancelled'?'cancelled':row.state==='succeeded'?'succeeded':'failed',
+    sessionId:String(row.session_id),sessionTitle:line(row.main_title,taskLimits.titleMax),childSessionId:null,runId:null,model:null,startedAt:at(row.created_at),finishedAt:at(row.finished_at),
+    detail:line((row.stuck_reason?String(row.stuck_reason)+' · ':'')+taskGraphLine(nodes),400)};
   }),
   // A working terminal is shown as a job: the kind every TUI version knows (CliTask.kind), told apart by its id and detail.
   ...terminals.filter(item=>!item.archived).map(({work,mainId,mainTitle}):CliTask=>({id:'terminal:'+work.address,kind:'job',title:line(work.label,taskLimits.titleMax)||work.address,state:'running',

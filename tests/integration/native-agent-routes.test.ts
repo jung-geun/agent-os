@@ -8,7 +8,7 @@ import {NativeEvent} from '@agent-os/contracts/native-agent';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {registerNativeAgentRoutes} from '../../apps/control/src/native-agent-routes.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
-import {connectionId,nativeSpec,scriptedModel,toolResults} from './native-model.ts';
+import {connectionId,nativeSpec,scriptedModel,toolResults,nativeLightSpec} from './native-model.ts';
 
 // Real Fastify server over a real socket, real SQLite, scripted model. Owner authentication is a stand-in that can be switched off.
 describe('native agent owner routes',()=>{
@@ -16,7 +16,7 @@ describe('native agent owner routes',()=>{
  beforeEach(async()=>{
   f=await integrationFixture();signedIn=true;
   const workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
-  const model=scriptedModel(request=>toolResults(request).length?{text:'답변 완료'}:{tools:[{name:'exec',args:{command:'echo route-ok'}}]});
+  const model=scriptedModel(request=>toolResults(request).length?{text:'답변 완료'}:{tools:[{name:'exec',args:{command:'echo route-ok'}}]},[nativeSpec,nativeLightSpec]);
   service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'vm',evidence:['test']},models:model.api,store:f.store,audit:async()=>{}});
   await service.start();
   app=Fastify();

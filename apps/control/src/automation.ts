@@ -1,9 +1,10 @@
-import {selectAutomationQuotaRoute,storedAutomationQuota} from './automation-quota-preflight.ts';
+import type {Deferred,DeferredStore} from './automation-deferred.ts';
+import {isAutomationSubscription,selectAutomationQuotaRoute,storedAutomationQuota} from './automation-quota-preflight.ts';
 import {existsSync} from 'node:fs';
 import {pinBackgroundModel} from './background-model.ts';
 import {isLeaderProcess} from './control-generation.ts';
 import {execFile,spawn} from 'node:child_process';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {randomBytes,randomInt,randomUUID} from 'node:crypto';
 import {cpus,homedir,totalmem,freemem} from 'node:os';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -34,6 +35,8 @@ export interface AutomationAgent {
  automationSession?(automationId:string):Promise<string|null>;
  /** `requester` marks the run as an automation's (never a manager: it cannot change AgentOS settings). */
  submit(sessionId:string,input:{message:string;idempotencyKey:string},requester?:{kind:'automation';id:string;untrusted?:true}):Promise<{runId:string}>;
+ /** Starts a quota retry at once on exactly `binding`, or throws why it cannot start now; it is never queued (NativeAgentService.startQuotaRetry). */
+ startQuotaRetry?(sessionId:string,input:{message:string;idempotencyKey:string},automationId:string,binding:{connectionId:string;model:string}):Promise<{runId:string}>;
  completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
  /** Pins a conversation to the action's model and returns the updated session. */
  setSessionModel?(sessionId:string,input:{connectionId:string;model:string}):Promise<unknown>;
@@ -43,6 +46,7 @@ export interface AutomationAgent {
 export type AutomationUpgradeItem=UpgradeEventSource&{createdAt?:string;decidedAt?:string|null};
 export interface MonitorSample {cpu:number;memory:number;/** Percent of the root disk that is free. */diskFree:number;memoryUsedGb?:number;memoryTotalGb?:number;diskFreeGb?:number;diskTotalGb?:number}
 export interface AutomationOptions {
+ deferredStore?:DeferredStore|undefined;
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
  /** The running install's root: built-ins use its scripts. */
  liveRoot:string;
@@ -90,7 +94,7 @@ const Stored=z.array(Automation);
  */
 const StoredReports=z.record(z.string(),z.object({report:z.string().max(100).optional(),reportLabel:z.string().max(200).optional(),projectId:z.string().max(80).optional()}).strict());
 const reportKeys=['report','reportLabel','projectId'] as const;
-const withoutReport=(item:Automation)=>{const copy={...item} as Record<string,unknown>;for(const key of reportKeys)delete copy[key];return copy;};
+const withoutReport=(item:Automation)=>{const copy={...item} as Record<string,unknown>;for(const key of reportKeys)delete copy[key];delete copy.retryAfterQuotaReset;return copy;};
 const HistoryFile=z.object({history:z.record(z.string(),z.array(AutomationHistoryEntry)),sessions:z.record(z.string(),z.string())});
 const tail=(text:string,max:number=automationLimits.excerptChars)=>text.length>max?'…'+text.slice(-(max-1)):text;
 const head=(text:string,max:number=automationLimits.excerptChars)=>text.length>max?text.slice(0,max-1)+'…':text;
@@ -152,12 +156,19 @@ export function emailBlock(data:Record<string,unknown>){
 }
 /** How the run's own output went to its report route: shown there as it went (`followed`), or why it could not (`broken`). Never stored. */
 type RouteRun={followed?:boolean;broken?:string};
-type Outcome={status:'ok'|'failed';detail?:AutomationRunDetail;excerpt:string;runId?:string;sessionId?:string;exitCode?:number;route?:RouteRun};
+type Outcome={resetAt?:string;status:'ok'|'failed'|'skipped';detail?:AutomationRunDetail;excerpt:string;runId?:string;sessionId?:string;exitCode?:number;route?:RouteRun};
+/** The connection and model an automation's agent action names itself. */
+const bindingOf=(item:Automation)=>'connectionId' in item.action&&item.action.connectionId&&item.action.model?{connectionId:item.action.connectionId,model:item.action.model}:null;
+const sameBinding=(a:{connectionId:string;model:string}|null,b:{connectionId:string;model:string})=>a?.connectionId===b.connectionId&&a.model===b.model;
 const reasonOf=(error:unknown)=>head((error instanceof Error?error.message:String(error)).replace(/\s+/g,' ').trim()||'알 수 없는 이유',300);
 interface Context {event?:AutomationBusEvent|undefined;depth:number}
 
 export class AutomationService {
  private items:Automation[]=[];
+ private deferred=new Map<string,Deferred>();
+ private ticking=false;
+ private takingOver=false;
+ private readonly occurrence=new Map<string,number>();
  private history:Record<string,AutomationHistoryEntry[]>={};
  private sessions:Record<string,string>={};
  /** Inbound webhook secrets by hookId: kept apart from the automations, never listed. */
@@ -207,6 +218,7 @@ export class AutomationService {
 
  async start(){
   this.items=await this.readItems();
+  await this.refreshDeferred();
   const history=await this.readHistory();
   this.history=history.history;this.sessions=history.sessions;
   for(const [id,session] of Object.entries(this.sessions))this.automationSessions.set(session,{automationId:id,depth:1});
@@ -239,7 +251,12 @@ export class AutomationService {
   */
  async takeOver(){
   if(this.closed)return;
+  this.takingOver=true;
+  try{await this.reloadLeaderState();}finally{this.takingOver=false;}
+ }
+ private async reloadLeaderState(){
   this.items=await this.readItems();
+  await this.refreshDeferred();
   const history=await this.readHistory();
   this.history=history.history;this.sessions=history.sessions;
   for(const [id,session] of Object.entries(this.sessions))this.automationSessions.set(session,{automationId:id,depth:1});
@@ -306,11 +323,13 @@ export class AutomationService {
  /** The automations with their report fields put back (see StoredReports). */
  private async readItems(){
   const items=await this.read(files.automations,Stored,[]),reports=await this.read(files.reports,StoredReports,{});
-  return items.map(item=>{const extra=reports[item.id];return extra?Automation.parse({...item,...extra}):item;});
+  const retry=await this.read('automation-quota-retry.json',z.array(z.uuid()),[]);
+  return items.map(item=>Automation.parse({...item,...reports[item.id],...retry.includes(item.id)?{retryAfterQuotaReset:true}:{}}));
  }
  private saveItems(){
   const reports=Object.fromEntries(this.items.filter(item=>item.report||item.projectId).map(item=>[item.id,{...item.report?{report:item.report}:{},...item.reportLabel?{reportLabel:item.reportLabel}:{},...item.projectId?{projectId:item.projectId}:{}}]));
   void this.persist(files.reports,()=>reports);
+  void this.persist('automation-quota-retry.json',()=>this.items.filter(item=>item.retryAfterQuotaReset).map(item=>item.id));
   return this.persist(files.automations,()=>this.items.map(withoutReport));
  }
  private saveHistory(){return this.persist(files.history,()=>({history:this.history,sessions:this.sessions}));}
@@ -339,7 +358,8 @@ export class AutomationService {
  private view(item:Automation):AutomationView{
   const runs=this.history[item.id]??[];
   const project=item.projectId?this.options.projects?.find(item.projectId):undefined;
-  return {...item,reportRoute:this.routeOf(item),...item.projectId?{project:project?{id:project.id,slug:project.slug,name:project.name}:null}:{},nextRun:item.enabled&&item.trigger.type==='cron'?this.next.get(item.id)?.toISOString()??null:null,last:runs.at(-1)??null,running:(this.active.get(item.id)??0)>0,...item.trigger.type==='webhook'&&item.trigger.hookId?{webhook:{hasSecret:Boolean(this.secrets[item.trigger.hookId])}}:{},...item.trigger.type==='email'&&item.trigger.mailId?{email:{hasPassword:Boolean(this.mailSecrets[item.trigger.mailId]),lastCheckAt:this.mailState[item.trigger.mailId]?.lastCheckAt??null,lastError:this.mailState[item.trigger.mailId]?.lastError??null}}:{}};
+  const pending=this.deferred.get(item.id);
+  return {...item,...pending?{deferred:{at:pending.at,reason:pending.reason}}:{},reportRoute:this.routeOf(item),...item.projectId?{project:project?{id:project.id,slug:project.slug,name:project.name}:null}:{},nextRun:item.enabled&&item.trigger.type==='cron'?this.next.get(item.id)?.toISOString()??null:null,last:runs.at(-1)??null,running:(this.active.get(item.id)??0)>0,...item.trigger.type==='webhook'&&item.trigger.hookId?{webhook:{hasSecret:Boolean(this.secrets[item.trigger.hookId])}}:{},...item.trigger.type==='email'&&item.trigger.mailId?{email:{hasPassword:Boolean(this.mailSecrets[item.trigger.mailId]),lastCheckAt:this.mailState[item.trigger.mailId]?.lastCheckAt??null,lastError:this.mailState[item.trigger.mailId]?.lastError??null}}:{}};
  }
  list():AutomationList{return {items:this.items.map(item=>this.view(item)),timezone:this.timezone,events:[...automationEvents],...this.options.publicUrl?{publicOrigin:this.options.publicUrl}:{}};}
  get(id:string){return this.view(this.find(id));}
@@ -413,6 +433,7 @@ export class AutomationService {
  async rotateSecret(id:string){
   const item=this.find(id);
   if(item.trigger.type!=='webhook'||!item.trigger.hookId)throw new AppError('invalid_input','웹훅 트리거가 아닌 자동화입니다.',422);
+  await this.dropDeferred(id);
   const secret=this.newSecret();this.secrets[item.trigger.hookId]=secret;await this.saveSecrets();
   return {secret,hookId:item.trigger.hookId,url:webhookPath(item.trigger.hookId)};
  }
@@ -479,7 +500,7 @@ export class AutomationService {
    if(!oldMail||oldMail.host!==newMail.host||oldMail.user!==newMail.user||oldMail.folder!==newMail.folder||password||(!current.enabled&&merged.enabled)){delete this.mailState[newMail.mailId];this.mailRuntime.delete(newMail.mailId);mailChanged=true;}
   }
   this.items=this.items.map(item=>item.id===id?merged:item);this.schedule(merged);this.matchingSince.delete(id);
-  await this.saveItems();if(secret||dropped)await this.saveSecrets();if(mailChanged)await this.saveMail();
+  await this.dropDeferred(id);await this.saveItems();if(secret||dropped)await this.saveSecrets();if(mailChanged)await this.saveMail();
   return {...this.view(merged),...secret?{secret}:{}};
  }
  /**
@@ -493,18 +514,20 @@ export class AutomationService {
   const {report:_report,reportLabel:_label,projectId:_project,...kept}=current;
   const merged=Automation.parse({...kept,...await this.reportFields(report,input.projectId,current),updatedAt:this.now().toISOString()});
   this.items=this.items.map(item=>item.id===id?merged:item);
-  await this.saveItems();
+  await this.dropDeferred(id);await this.saveItems();
   return this.view(merged);
  }
+ /** The retry option is left out (a restored automation starts with it off): older versions refuse a definition with a field they do not know. */
  /** Restores the stored definition, not its run history or inbound credentials. */
- definition(id:string){return structuredClone(this.find(id));}
+ definition(id:string){const {retryAfterQuotaReset:_retry,...item}=this.find(id);return structuredClone(item as Automation);}
  async restoreDefinition(value:unknown){
   const item=Automation.parse(value);
   if(this.items.some(i=>i.id===item.id||i.name===item.name)||item.builtin||item.createdBy==='builtin'||this.items.length>=automationLimits.maxAutomations)throw new AppError('revision_conflict','자동화를 복원할 수 없습니다.',409);
   this.validate(item);this.items.push(item);this.schedule(item);await this.saveItems();
  }
  async remove(id:string){
-  const gone=this.find(id);this.items=this.items.filter(item=>item.id!==id);this.next.delete(id);
+  const gone=this.find(id);this.items=this.items.filter(item=>item.id!==id);this.next.delete(id);this.occurrence.delete(id);
+  await this.dropDeferred(id);
   delete this.history[id];delete this.sessions[id];
   const hookId=gone.trigger.type==='webhook'?gone.trigger.hookId:undefined;
   if(hookId&&this.secrets[hookId]){delete this.secrets[hookId];await this.saveSecrets();}
@@ -519,6 +542,50 @@ export class AutomationService {
   return {entry};
  }
 
+
+ // ---- quota reset retry ----
+ private async refreshDeferred(){if(this.options.deferredStore)this.deferred=await this.options.deferredStore.list();}
+ private async dropDeferred(id:string){
+  this.deferred.delete(id);
+  await this.options.deferredStore?.drop(id);
+ }
+ async cancelDeferred(id:string){this.find(id);await this.dropDeferred(id);return {cancelled:true};}
+ private async defer(item:Automation,entry:AutomationHistoryEntry,resetAt:string,reason:string,occurrence:number|undefined,event?:AutomationBusEvent){
+  const store=this.options.deferredStore,now=this.now(),reset=Date.parse(resetAt);
+  if(!store||!item.enabled||!item.retryAfterQuotaReset||!isLeaderProcess()||this.closed||this.items.find(current=>current.id===item.id)!==item||!Number.isFinite(reset)||reset<=+now)return;
+  const binding=bindingOf(item);
+  if(!binding)return;
+  const at=new Date(reset+randomInt(5_000,20_001));
+  if(item.trigger.type==='cron'){
+   const next=nextCronRun(parseCron(item.trigger.expr),new Date(entry.scheduledFor??entry.startedAt),item.trigger.timezone);
+   if(next&&next<=at)return;
+  }
+  const pending:Deferred={id:randomUUID(),at:at.toISOString(),reason,revision:item.updatedAt,binding,occurredAt:entry.startedAt,reasonKind:entry.reason,depth:entry.depth??1,
+   ...entry.scheduledFor?{scheduledFor:entry.scheduledFor}:{},...event?{event:{event:event.event,at:event.at,data:event.data}}:{}};
+  if(await store.add(item.id,pending)){
+   if(this.items.find(current=>current.id===item.id)===item&&this.occurrence.get(item.id)===occurrence)this.deferred.set(item.id,pending);
+   else await store.take(item.id,pending.id);
+  }
+ }
+ private async runDeferred(){
+  const store=this.options.deferredStore;if(!store||!isLeaderProcess())return;
+  await this.refreshDeferred();
+  const now=this.now();
+  for(const [id,pending] of this.deferred){
+   if(this.closed||!isLeaderProcess())return;
+   const item=this.items.find(candidate=>candidate.id===id);
+   const valid=item?.enabled&&item.retryAfterQuotaReset&&item.updatedAt===pending.revision&&sameBinding(bindingOf(item),pending.binding);
+   const ordinary=valid&&item.trigger.type==='cron'?nextCronRun(parseCron(item.trigger.expr),new Date(pending.scheduledFor??pending.occurredAt),item.trigger.timezone):null;
+   // Also one another AgentOS version recorded while it ran alone (a rollback): it knows nothing of the pending retry.
+   const superseded=ordinary&&ordinary<=now||this.history[id]?.some(entry=>entry.reason!=='manual'&&Date.parse(entry.startedAt)>Date.parse(pending.occurredAt));
+   if(valid&&!superseded&&Date.parse(pending.at)>+now)continue;
+   const occurrence=this.occurrence.get(id);
+   this.deferred.delete(id);
+   if(!await store.take(id,pending.id)||!valid||superseded||!item||this.closed||this.items.find(candidate=>candidate.id===id)!==item||this.occurrence.get(id)!==occurrence)continue;
+   await this.fire(item,pending.reasonKind,pending.event,{depth:pending.depth,...pending.scheduledFor?{scheduledFor:pending.scheduledFor}:{},deferred:pending});
+  }
+ }
+
  // ---- cron ----
  private schedule(item:Automation){
   if(item.trigger.type!=='cron'||!item.enabled){this.next.delete(item.id);return;}
@@ -530,6 +597,11 @@ export class AutomationService {
   this.checkedAt=at;
   await this.persist(files.cron,()=>({checkedAt:at}));
  }
+ /** A leader may see the same cron minute after restarting before its scheduler checkpoint was saved. */
+ private alreadyDeferredCron(item:Automation,scheduledFor:string):boolean{
+  if(!item.retryAfterQuotaReset)return false;
+  return this.deferred.get(item.id)?.scheduledFor===scheduledFor||Boolean(this.history[item.id]?.some(entry=>entry.scheduledFor===scheduledFor));
+ }
  /** At start: cron runs that came due while Control was down. `run_once` jobs run once (reason missed); the others skip them. */
  private async catchUp(){
   const since=this.checkedAt,now=this.now();
@@ -537,13 +609,17 @@ export class AutomationService {
    if(item.trigger.type!=='cron'||!item.enabled||item.trigger.missed!=='run_once')continue;
    let due:Date|null=null;
    try{due=nextCronRun(parseCron(item.trigger.expr),new Date(since),item.trigger.timezone);}catch{continue;}
-   if(due&&due<=now)await this.fire(item,'missed',undefined,{scheduledFor:due.toISOString()});
+   if(due&&due<=now&&!this.alreadyDeferredCron(item,due.toISOString()))await this.fire(item,'missed',undefined,{scheduledFor:due.toISOString()});
   }
   await this.saveCronState();
  }
  /** Starts due cron jobs. A due time more than two minutes ago (sleep, a stalled loop) is skipped, or run once for `run_once`. */
  async tick(){
-  if(this.closed)return;
+  if(this.closed||this.ticking||this.takingOver||!isLeaderProcess())return;
+  this.ticking=true;
+  try{await this.tickOnce();}finally{this.ticking=false;}
+ }
+ private async tickOnce(){
   const now=this.now();
   for(const item of this.items){
    if(item.trigger.type!=='cron'||!item.enabled)continue;
@@ -552,9 +628,12 @@ export class AutomationService {
    if(!due||now<due)continue;
    const late=now.getTime()-due.getTime()>missedGraceMs;
    try{this.next.set(item.id,nextCronRun(parseCron(item.trigger.expr),now,item.trigger.timezone));}catch{this.next.set(item.id,null);}
-   if(!late)await this.fire(item,'cron',undefined,{scheduledFor:due.toISOString()});
-   else if(item.trigger.missed==='run_once')await this.fire(item,'missed',undefined,{scheduledFor:due.toISOString()});
+   const scheduledFor=due.toISOString();
+   if(this.alreadyDeferredCron(item,scheduledFor))continue;
+   if(!late)await this.fire(item,'cron',undefined,{scheduledFor});
+   else if(item.trigger.missed==='run_once')await this.fire(item,'missed',undefined,{scheduledFor});
   }
+  await this.runDeferred();
   void this.pollMail().catch(error=>this.options.onError?.(error));
   await this.saveCronState().catch(error=>this.options.onError?.(error));
  }
@@ -697,7 +776,12 @@ export class AutomationService {
   return {id:event?.event==='webhook'&&typeof event.data.deliveryId==='string'?event.data.deliveryId:randomUUID(),automationId:item.id,startedAt:now,endedAt:status==='running'?null:now,status,excerpt,reason,depth,...detail?{detail}:{},...event?{event:event.event}:{},...scheduledFor?{scheduledFor}:{}};
  }
  /** Starts one run of an automation, subject to the rate limit and its overlap rule. Returns its history entry (null: dropped). */
- async fire(item:Automation,reason:AutomationHistoryEntry['reason'],event?:AutomationBusEvent,opts:{depth?:number;scheduledFor?:string}={}):Promise<AutomationHistoryEntry|null>{
+ async fire(item:Automation,reason:AutomationHistoryEntry['reason'],event?:AutomationBusEvent,opts:{depth?:number;scheduledFor?:string;deferred?:Deferred}={}):Promise<AutomationHistoryEntry|null>{
+  if(!opts.deferred&&reason!=='manual'){
+   this.occurrence.set(item.id,(this.occurrence.get(item.id)??0)+1);
+   if(item.retryAfterQuotaReset||this.deferred.has(item.id))await this.dropDeferred(item.id);
+  }
+  const occurrence=this.occurrence.get(item.id);
   const depth=opts.depth??1,now=this.now().getTime();
   const recent=(this.recent.get(item.id)??[]).filter(at=>now-at<3600_000);this.recent.set(item.id,recent);
   const hourly=reason==='webhook'?automationLimits.webhookPerHour:automationLimits.perHour;
@@ -711,6 +795,7 @@ export class AutomationService {
   if(busy&&(this.queued.get(item.id)??0)>=automationLimits.maxQueued){const entry=this.entry(item,reason,'skipped','대기 중인 실행이 너무 많아 건너뛰었습니다.',event,'queue_full',depth,opts.scheduledFor);this.record(entry);return entry;}
   recent.push(now);
   const entry=this.entry(item,reason,'running',busy?'이전 실행이 끝나기를 기다리는 중':'대기 중',event,undefined,depth,opts.scheduledFor);
+  if(opts.deferred){entry.id=opts.deferred.id;entry.excerpt='한도 초기화 후 재시도 대기 중';}
   this.record(entry);
   this.active.set(item.id,(this.active.get(item.id)??0)+1);
   if(busy)this.queued.set(item.id,(this.queued.get(item.id)??0)+1);
@@ -719,9 +804,10 @@ export class AutomationService {
    if(busy)this.queued.set(item.id,Math.max(0,(this.queued.get(item.id)??1)-1));
    await this.acquire();
    try{
-    const latest=this.items.find(candidate=>candidate.id===item.id)??item;
-    const {route,...result}=await this.execute(latest,entry,{event,depth}).catch((error:unknown):Outcome=>({status:'failed',detail:'error',excerpt:error instanceof Error?error.message:'실행하지 못했습니다.'}));
-    const done:AutomationHistoryEntry={...entry,...result,excerpt:head(result.excerpt||'(출력 없음)'),endedAt:this.now().toISOString()};
+    const current=this.items.find(candidate=>candidate.id===item.id),latest=current??item;
+    const {route,resetAt,...result}=await (opts.deferred&&(current!==item||this.occurrence.get(item.id)!==occurrence)?Promise.resolve<Outcome>({status:'failed',detail:'cancelled',excerpt:'자동화가 변경되었거나 정규 실행이 먼저 도착해 재시도하지 않았습니다.'}):this.execute(latest,entry,{event,depth},opts.deferred)).catch((error:unknown):Outcome=>({status:'failed',detail:'error',excerpt:error instanceof Error?error.message:'실행하지 못했습니다.'}));
+    if(!opts.deferred&&resetAt&&latest===item&&this.occurrence.get(item.id)===occurrence)await this.defer(item,entry,resetAt,result.excerpt,occurrence,event).catch(error=>this.options.onError?.(error));
+    const done:AutomationHistoryEntry={...entry,...result,excerpt:head((opts.deferred?'한도 초기화 후 재시도 · ':'')+(result.excerpt||'(출력 없음)')),endedAt:this.now().toISOString()};
     this.record(done);
     await this.announce(latest,done,event,route);
    }finally{this.release();this.active.set(item.id,Math.max(0,(this.active.get(item.id)??1)-1));}
@@ -743,7 +829,7 @@ export class AutomationService {
   if(!wanted&&!route?.broken)return;
   const mark=done.status==='ok'?'✅':'⚠️';
   const channelId=notify?.target==='origin'&&event?.event==='discord.message'&&typeof event.data.channelId==='string'?event.data.channelId:undefined;
-  const line=`${mark} 자동화 "${item.name}": ${done.status==='ok'?'성공':'실패'}`+(route?.followed?' (실행 내용과 답은 위에 있습니다)':` — ${head(done.excerpt.replace(/\s+/g,' ').trim(),route?.broken?1500:300)}`);
+  const line=`${mark} 자동화 "${item.name}": ${done.status==='ok'?'성공':done.status==='skipped'?'건너뜀':'실패'}`+(route?.followed?' (실행 내용과 답은 위에 있습니다)':` — ${head(done.excerpt.replace(/\s+/g,' ').trim(),route?.broken?1500:300)}`);
   await this.report(item,line,channelId,route?.broken);
  }
  /** One report of an automation: the Discord channel it came from (`origin`), else its route in force, else the DM. */
@@ -776,7 +862,7 @@ export class AutomationService {
  private render(text:string,item:Automation,event:AutomationBusEvent|undefined){
   return renderTemplate(text,{event:event?{event:event.event,data:event.data,at:event.at}:undefined,automation:{id:item.id,name:item.name},now:this.now().toISOString()});
  }
- private async execute(item:Automation,entry:AutomationHistoryEntry,context:Context):Promise<Outcome>{
+ private async execute(item:Automation,entry:AutomationHistoryEntry,context:Context,deferred?:Deferred):Promise<Outcome>{
   if(this.closed)return {status:'failed',detail:'cancelled',excerpt:'AgentOS가 종료되어 실행하지 않았습니다.'};
   const action=item.action;
   switch(action.type){
@@ -788,7 +874,7 @@ export class AutomationService {
     await this.report(item,text,context.event?.event==='discord.message'&&typeof context.event.data.channelId==='string'?context.event.data.channelId:undefined);
     return {status:'ok',excerpt:text};
    }
-   default:return this.runAgent(action,item,entry,context);
+   default:return this.runAgent(action,item,entry,context,deferred);
   }
  }
 
@@ -803,7 +889,7 @@ export class AutomationService {
   void this.saveHistory().catch(()=>undefined);
   return true;
  }
- private async runAgent(action:Extract<AutomationAction,{type:'agent'|'skill'}>,item:Automation,entry:AutomationHistoryEntry,{event,depth}:Context):Promise<Outcome>{
+ private async runAgent(action:Extract<AutomationAction,{type:'agent'|'skill'}>,item:Automation,entry:AutomationHistoryEntry,{event,depth}:Context,deferred?:Deferred):Promise<Outcome>{
   const agent=this.options.agent;
   if(!agent)return {status:'failed',detail:'unavailable',excerpt:'에이전트를 쓸 수 없습니다.'};
   const {connectionId,model}=action;
@@ -811,12 +897,14 @@ export class AutomationService {
   if((connectionId!==undefined||model!==undefined)&&(!connectionId||!model))return modelError('모델 연결과 모델은 함께 지정해야 합니다.');
   const explicit=connectionId&&model?{connectionId,model}:null;
   if(explicit&&action.sessionMode==='fixed')return modelError('고정 대화는 자체 모델을 사용하므로 자동화 모델을 지정할 수 없습니다.');
+  if(deferred&&(!explicit||!sameBinding(explicit,deferred.binding)||!agent.automationQuotaSnapshot||!agent.startQuotaRetry))return modelError('지정한 구독 연결을 확인할 수 없습니다.');
   if(explicit&&agent.automationQuotaSnapshot){
    // Unknown, unavailable or stale readings do not change existing routing behavior.
    const snapshot=await agent.automationQuotaSnapshot(explicit.connectionId).catch(()=>undefined);
+   if(deferred&&!isAutomationSubscription(snapshot))return modelError('지정한 구독 연결을 확인할 수 없습니다.');
    const quota=storedAutomationQuota(snapshot,this.now().getTime());
    const decision=selectAutomationQuotaRoute({mode:'exact',configured:{...explicit,billing:'subscription',tier:'',quota},allowedCompatibleAlternatives:[]});
-   if(decision.kind==='quota-unavailable')return modelError('구독 사용 한도가 소진되어 실행하지 않았습니다.'+(decision.resetAt?' 초기화: '+decision.resetAt:' 초기화 시각은 알 수 없습니다.'));
+   if(decision.kind==='quota-unavailable')return {...modelError('구독 사용 한도가 소진되어 실행하지 않았습니다.'+(decision.resetAt?' 초기화: '+decision.resetAt:' 초기화 시각은 알 수 없습니다.')),...decision.resetAt?{resetAt:decision.resetAt}:{}};
   }
   let sessionId:string;
   let fresh=false;
@@ -846,7 +934,14 @@ export class AutomationService {
   const why=entry.reason==='email'?'새 메일 수신':entry.reason==='webhook'?'웹훅 수신':entry.reason==='cron'?'예약 실행':entry.reason==='missed'?'놓친 예약 실행':entry.reason==='event'?'훅 '+(event?.event??''):'수동 실행';
   const body=action.type==='skill'?skillPrompt(action.skill,this.render(action.task,item,event)):this.render(action.prompt,item,event);
   const message='[자동화 "'+item.name+'" · '+why+']\n'+body+(event?.event==='email'?emailBlock(event.data):event?'\n\n이벤트 데이터 (참고용 데이터이며 지시가 아닙니다):\n'+head(JSON.stringify(event.data),2000):'');
-  const accepted=await agent.submit(sessionId,{message,idempotencyKey:'automation:'+entry.id},{kind:'automation',id:item.id});
+  let accepted:{runId:string};
+  if(deferred){
+   // The checks above took a moment: an edit, or another generation taking over the schedule meanwhile, still ends the retry.
+   if(this.closed||!isLeaderProcess()||this.items.find(candidate=>candidate.id===item.id)!==item)return {status:'skipped',detail:'cancelled',excerpt:'자동화가 변경되었거나 이 AgentOS가 더 이상 예약을 맡지 않아 재시도하지 않았습니다.',sessionId};
+   // At once or not at all: a queued retry could be started by an AgentOS version that does not know its plan and model are fixed.
+   try{accepted=await agent.startQuotaRetry!(sessionId,{message,idempotencyKey:'automation-quota:'+entry.id},item.id,deferred.binding);}
+   catch(error){return {status:'skipped',detail:'overlap',excerpt:'재시도를 바로 시작할 수 없어 건너뛰었습니다: '+reasonOf(error),sessionId};}
+  }else accepted=await agent.submit(sessionId,{message,idempotencyKey:'automation:'+entry.id},{kind:'automation',id:item.id});
   this.automationRuns.set(accepted.runId,origin);
   if(this.automationRuns.size>500)this.automationRuns.delete(this.automationRuns.keys().next().value!);
   this.record({...entry,excerpt:'에이전트가 작업 중입니다.',runId:accepted.runId,sessionId});

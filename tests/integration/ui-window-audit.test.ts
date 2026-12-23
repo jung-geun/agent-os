@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createServer,type ViteDevServer} from 'vite';
@@ -29,6 +30,12 @@ const only=process.env.UI_AUDIT_ONLY?.split(',');
 // UI_AUDIT_SKIP=a,b leaves windows out; UI_AUDIT_PART=2/4 audits the second quarter of the (remaining) list, for runs split in parts.
 const skip=process.env.UI_AUDIT_SKIP?.split(',')??[];
 const [part,parts]=(process.env.UI_AUDIT_PART??'1/1').split('/').map(Number) as [number,number];
+// A run split over machines: each part measures with UI_AUDIT_COLLECT=1 (its own findings still fail it, the comparison across windows is
+// left out, because a part does not see the other windows), then UI_AUDIT_MERGE=dirA,dirB reads the report.json of every part, without a
+// browser, and compares ALL windows at once as an undivided run does. A window missing from the parts, or measured twice, fails the merge.
+const collect=process.env.UI_AUDIT_COLLECT==='1';
+const merge=(process.env.UI_AUDIT_MERGE??'').split(',').filter(Boolean);
+if(merge.length&&(collect||parts!==1))throw new Error('UI_AUDIT_MERGE compares every window: not with UI_AUDIT_COLLECT or UI_AUDIT_PART');
 const selected=auditWindows.filter(spec=>(!only||only.includes(spec.id))&&!skip.includes(spec.id)).filter((_,index,list)=>Math.floor(index*parts/list.length)===part-1);
 // Theme (color-scheme.ts), applied the way the console does: UI_AUDIT_SCHEME=dark saves 다크 before the page loads, system-dark leaves
 // the choice at 시스템 and has the browser report prefers-color-scheme: dark; light (default) and system-light likewise. UI_AUDIT_DARK=1
@@ -219,10 +226,11 @@ let server:ViteDevServer|undefined;
 // Installed Chrome first; Playwright's own Chromium where there is none (a build server); skipped when neither starts.
 // The full audit (every window × every width, tens of minutes) runs in a plain suite only where Google Chrome is installed (the owner's
 // Mac); elsewhere (the dev server) it is skipped unless asked for with UI_AUDIT_CHROMIUM=1, which uses Playwright's bundled Chromium.
-const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):Promise.reject(new Error('no Chrome'))).then(browser=>browser,()=>null);
-describe.skipIf(chrome===null)('every desktop window at every width',()=>{
+const chrome=merge.length?null:await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):Promise.reject(new Error('no Chrome'))).then(browser=>browser,()=>null);
+describe.skipIf(chrome===null&&!merge.length)('every desktop window at every width',()=>{
  let browser:Browser,base:string;
  beforeAll(async()=>{
+  if(merge.length){await mkdir(outDir,{recursive:true});return;}
   browser=chrome!;
   server=await createServer({root,configFile:false,logLevel:'error',cacheDir:'/tmp/agentos-ui-audit-vite',
    server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
@@ -281,9 +289,10 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   return result;
  }
 
- const results:Result[]=[];
+ const results:Result[]=merge.flatMap(dir=>(JSON.parse(readFileSync(dir+'/report.json','utf8')) as Result[]).map(result=>({...result,
+  findings:result.findings.filter(item=>!item.kind.startsWith('inconsistent-')),accepted:result.accepted.filter(item=>!item.kind.startsWith('inconsistent-'))})));
  // Keep the full result set for the global token comparison, but bound and name each window separately.
- for(const spec of selected){
+ for(const spec of merge.length?[]:selected){
   it(`renders ${spec.id} at every configured width`,async()=>{
    const unmocked=new Set<string>(),errors:string[]=[];
    let page:Page|undefined,timedOut=false;
@@ -324,7 +333,7 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
  it('finds no design defects across windows',async()=>{
   // Cross-window consistency: at each width, every design token a window renders is compared with what most windows render.
   const keys=['title','heading','text','button','secondary','small','padding'];
-  for(const [width,mobile] of [...widths.map(width=>[width,false] as const),...mobileWidths.map(width=>[width,true] as const)]){
+  if(!collect)for(const [width,mobile] of [...widths.map(width=>[width,false] as const),...mobileWidths.map(width=>[width,true] as const)]){
    const states=results.filter(result=>result.width===width&&!!result.mobile===mobile&&result.signature);
    for(const key of keys){
     const kind='inconsistent-'+key;
@@ -361,6 +370,8 @@ describe.skipIf(chrome===null)('every desktop window at every width',()=>{
   const summary=results.filter(result=>result.findings.length).map(result=>`${result.window}@${result.width}${result.mobile?'m':''}: ${result.findings.length}`);
   console.log(`ui audit: ${results.length} window states, ${results.reduce((sum,result)=>sum+result.findings.length,0)} findings`+(summary.length?'\n'+summary.join('\n'):''));
   expect(selected.length).toBeGreaterThan(0);
+  const states=results.filter(result=>result.signature).map(result=>`${result.window}@${result.width}${result.mobile?'m':''}`);
+  expect([...states].sort()).toEqual(selected.flatMap(spec=>[...widths.map(width=>`${spec.id}@${width}`),...mobileWidths.map(width=>`${spec.id}@${width}m`)]).sort());
   expect(results.filter(result=>result.signature).length).toBe(selected.length*(widths.length+mobileWidths.length));
   expect(results.flatMap(result=>result.findings.map(finding=>`${result.window}@${result.width}${result.mobile?'m':''} ${finding.kind} ${finding.element} "${finding.text}"`))).toEqual([]);
  },120_000);

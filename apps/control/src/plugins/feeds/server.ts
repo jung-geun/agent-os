@@ -2,18 +2,17 @@ import {z} from 'zod';
 import {definePlugin} from '../../plugin-host.ts';
 import {FeedService} from '../../feeds.ts';
 import {isLeaderProcess} from '../../control-generation.ts';
-import type {AutomationAgent} from '../../automation.ts';
 import type {GuardOptions} from '../../native-web-guard.ts';
 import {feedsTool} from './tool.ts';
 
 /*
- * feeds plugin (the 피드 app): RSS/Atom tracking, see feeds.ts. Control hands in `host-bridge:feeds`: the native agent (for summaries)
+ * feeds plugin (the 피드 app): RSS/Atom tracking, see feeds.ts. Control hands in `host-bridge:feeds`: the background summarizer
  * and the owner notification path (Discord channel/DMs, the same one automations use). Routes are owner-only; the optional chat tool
  * `feeds` (loaded with tool_search) lets the agent add announce-only feeds.
  */
 export const bridgeCapability='host-bridge:feeds';
 export interface FeedsBridge {
- agent?:AutomationAgent|undefined;
+ summarize?:ConstructorParameters<typeof FeedService>[0]['summarize'];
  notify:(text:string)=>Promise<void>;
  /** Tests only: a guard that lets a local fixture server through. */
  guard?:GuardOptions|undefined;
@@ -34,7 +33,7 @@ export default definePlugin({
   await refresh();
   ctx.settings.onChange('defaultIntervalMin',()=>{void refresh();});
   ctx.settings.onChange('maxNewPerCheck',()=>{void refresh();});
-  const feeds=new FeedService({store:ctx.store,agent:bridge.agent,notify:bridge.notify,settings:()=>values,guard:bridge.guard,now:bridge.now,onError:error=>ctx.log.warn({error:error instanceof Error?error.message:String(error)},'피드 확인 중 문제가 있었습니다')});
+  const feeds=new FeedService({store:ctx.store,summarize:bridge.summarize,notify:bridge.notify,settings:()=>values,guard:bridge.guard,now:bridge.now,onError:error=>ctx.log.warn({error:error instanceof Error?error.message:String(error)},'피드 확인 중 문제가 있었습니다')});
   await feeds.start();
   ctx.onClose(()=>feeds.close());
   // Generation mode: feeds are checked by the leader generation only (control-generation.ts isLeaderProcess).

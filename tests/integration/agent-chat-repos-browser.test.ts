@@ -304,6 +304,22 @@ describe.skipIf(chrome===null)('저장소 section and panel',()=>{
   await chips.first().waitFor();
   await expect.poll(()=>chips.evaluateAll(nodes=>nodes.map(node=>[node.getAttribute('data-kind'),node.textContent!.replace(/\s+/g,' ').trim()]))).toEqual([['branch','agentos/slow-tests-00000824'],['commits','↑2 커밋'],['files','3파일 +42 −7'],['behind','↓3 뒤처짐'],['dirty','미커밋 3'],['base','기준 3f2a1b9']]);
   expect(await lowContrast(page,'#chat-side-panel .chat-worktree')).toEqual([]);
+  // A long list never squeezes a row that scrolls sideways (the tabs of a project's conversation) to nothing.
+  const rowHeight=await page.locator('#chat-side-panel .chat-panel-body').evaluate(body=>{
+   const row=document.createElement('div'),tall=document.createElement('div');row.style.overflowX='auto';row.textContent='탭';tall.style.height='3000px';
+   body.append(row,tall);const height=row.getBoundingClientRect().height;row.remove();tall.remove();return height;
+  });
+  expect(rowHeight).toBeGreaterThan(12);
+  // Narrow panel: chips wrap instead of shrinking over their text, and model and numbers are not cut.
+  for(const panelWidth of [260,320]){
+   const cut=await page.locator('#chat-side-panel').evaluate((node,value)=>{
+    const tasks=node.querySelector<HTMLElement>('.chat-tasks')!;tasks.style.width=value+'px';
+    const out=[...tasks.querySelectorAll<HTMLElement>('.chat-worktree-chip,.chat-worktree-line,.chat-task-stats,.chat-task-model')]
+     .filter(item=>item.dataset.kind!=='branch'&&item.scrollWidth>item.clientWidth+1&&getComputedStyle(item).display!=='inline').map(item=>item.className+' '+item.textContent);
+    const chips=tasks.querySelectorAll('.chat-worktree-chip').length;tasks.style.width='';return {out,chips};
+   },panelWidth);
+   expect(cut.chips).toBeGreaterThan(3);expect(cut.out,panelWidth+'px').toEqual([]);
+  }
   // Read again when the list refresh replaced the chip meanwhile (a detached node has no colour).
   await expect.poll(async()=>{const color=await page.locator('#chat-side-panel .chat-worktree-chip[data-kind="behind"]').evaluate(node=>getComputedStyle(node).color);return color?red(color):null;},{timeout:10_000}).toBe(true);
   await page.screenshot({path:`${shots}/light-1200-card-chips.png`,clip:(await page.locator('#chat-side-panel').boundingBox())!});

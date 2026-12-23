@@ -230,7 +230,7 @@ export interface CliAgentServiceOptions extends CliEnvironmentOptions {
 }
 /** What NativeAgentService needs to run a spawn_agent child on a CLI (native-agent.ts `cliAgents`). */
 export interface CliAgentRunner {
- runChild(engine:CliAgentId,input:{prompt:string;cwd:string;scope:'host'|'workspace';signal:AbortSignal;onProgress?:(progress:CliProgress)=>void}):Promise<CliRunResult>;
+ runChild(engine:CliAgentId,input:{prompt:string;cwd:string;model?:string|undefined;scope:'host'|'workspace';signal:AbortSignal;onProgress?:(progress:CliProgress)=>void}):Promise<CliRunResult>;
  label(engine:CliAgentId):string;
 }
 
@@ -444,12 +444,12 @@ export class CliAgentService implements CliAgentRunner{
    return {ok:run.ok,status,run,message:run.ok?'연결 테스트 성공: '+short(run.text,200):'연결 테스트 실패: '+(run.error??'알 수 없는 오류')};
   }finally{this.active--;await rm(scratch,{recursive:true,force:true}).catch(()=>undefined);}
  }
- async runChild(engine:CliAgentId,input:{prompt:string;cwd:string;scope:'host'|'workspace';signal:AbortSignal;onProgress?:(progress:CliProgress)=>void}):Promise<CliRunResult>{
+ async runChild(engine:CliAgentId,input:{prompt:string;cwd:string;model?:string|undefined;scope:'host'|'workspace';signal:AbortSignal;onProgress?:(progress:CliProgress)=>void}):Promise<CliRunResult>{
   if(input.scope!=='host')throw new AppError('forbidden','작업 공간으로 제한된 에이전트는 CLI 에이전트를 쓸 수 없습니다: CLI는 AgentOS의 실행 샌드박스 밖에서 실행됩니다.',403);
   const settings=await this.settings(engine);
-  await this.options.audit?.('cli_agents.run',{engine,cwd:input.cwd,promptChars:input.prompt.length});
+  await this.options.audit?.('cli_agents.run',{engine,cwd:input.cwd,...input.model?{model:input.model}:{},promptChars:input.prompt.length});
   this.active++;
-  try{return await runCliAgent(cliAgentDefinitions[engine],settings,{prompt:input.prompt,cwd:input.cwd,signal:input.signal,...input.onProgress?{onProgress:input.onProgress}:{}},this.options);}
+  try{return await runCliAgent(cliAgentDefinitions[engine],settings,{prompt:input.prompt,cwd:input.cwd,...input.model?{model:input.model}:{},signal:input.signal,...input.onProgress?{onProgress:input.onProgress}:{}},this.options);}
   finally{this.active--;}
  }
  /** CLI child runs and connection tests in flight; auto-update waits for zero. */
@@ -459,26 +459,29 @@ export class CliAgentService implements CliAgentRunner{
 }
 
 /** spawn_agent with a CLI engine: the runner must be wired, the agent must have host scope, and cwd resolves like a file-tool path. */
-export async function prepareCliChild(runner:CliAgentRunner|undefined,context:Pick<NativeToolContext,'scope'|'root'|'protectedRoots'>,engine:CliAgentId,cwd:string|undefined){
+export async function prepareCliChild(runner:CliAgentRunner|undefined,context:Pick<NativeToolContext,'scope'|'root'|'protectedRoots'>,engine:CliAgentId,cwd:string|undefined,model?:string|undefined){
+ // The CLI's own model id, given to it as an argument (its `--model`); without one it uses the owner's setting or its default.
+ if(model!==undefined&&!CliModelId.test(model))throw new AppError('invalid_input','CLI 모델 이름에는 영문·숫자·. _ : / - 만 쓸 수 있습니다: '+short(model,80),422);
  if(!runner)throw new AppError('provider_not_configured','CLI 에이전트를 이 설치에서 쓸 수 없습니다. engine 없이(native) 다시 시도하세요.',409);
  if(context.scope!=='host')throw new AppError('forbidden','작업 공간으로 제한된 에이전트는 CLI 에이전트를 쓸 수 없습니다: CLI는 AgentOS의 실행 샌드박스 밖에서 실행됩니다. engine 없이 다시 시도하세요.',403);
  const dir=await resolveNativePath(context,cwd??context.root);
  if(!(await stat(dir).catch(()=>undefined))?.isDirectory())throw new AppError('invalid_input','작업 디렉터리가 없습니다: '+dir,422);
- return {engine,cwd:dir,label:runner.label(engine)};
+ return {engine,cwd:dir,...model?{model}:{},label:runner.label(engine)+(model?' · '+model:'')};
 }
+const CliModelId=/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 type ChildEvent='run.started'|'message.delta'|'message.final'|'tool.start'|'tool.result';
 /**
  * One spawn_agent child on a CLI agent, as the native agent records a run: run.started, the CLI's streamed text and tool steps
  * (when its output format reports them), message.final with its answer. A cancelled run rethrows the abort reason, so the caller
  * records it as cancelled or interrupted like any other run.
  */
-export async function runCliChild(runner:CliAgentRunner|undefined,input:{engine:CliAgentId;cwd:string;prompt:string;scope:'host'|'workspace';signal:AbortSignal;emit:(type:ChildEvent,payload:Record<string,unknown>)=>Promise<unknown>}){
+export async function runCliChild(runner:CliAgentRunner|undefined,input:{engine:CliAgentId;cwd:string;model?:string|undefined;prompt:string;scope:'host'|'workspace';signal:AbortSignal;emit:(type:ChildEvent,payload:Record<string,unknown>)=>Promise<unknown>}){
  if(!runner)throw new AppError('provider_not_configured','CLI 에이전트를 이 설치에서 쓸 수 없습니다.',409);
- const label=runner.label(input.engine);
+ const label=runner.label(input.engine)+(input.model?' · '+input.model:'');
  await input.emit('run.started',{model:label,engine:input.engine,cwd:input.cwd});
  let steps=0,pending=Promise.resolve();
  const queue=(type:ChildEvent,payload:Record<string,unknown>)=>{pending=pending.then(()=>input.emit(type,payload)).then(()=>undefined,()=>undefined);};
- const result=await runner.runChild(input.engine,{prompt:input.prompt,cwd:input.cwd,scope:input.scope,signal:input.signal,onProgress:progress=>{
+ const result=await runner.runChild(input.engine,{prompt:input.prompt,cwd:input.cwd,...input.model?{model:input.model}:{},scope:input.scope,signal:input.signal,onProgress:progress=>{
   if(progress.kind==='text'&&progress.text)queue('message.delta',{text:progress.text});
   if(progress.kind==='tool'&&progress.tool){
    const toolCallId='cli-'+(++steps),name=input.engine+'.'+progress.tool.name.slice(0,60);

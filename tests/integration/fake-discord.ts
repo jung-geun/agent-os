@@ -13,6 +13,8 @@ export class FakeDiscord {
  readonly requests:{method:string;path:string;body:Record<string,unknown>|undefined}[]=[];
  /** Files the bot uploaded with a message (multipart), e.g. a spoken answer. */
  readonly uploads:{channel:string;filename:string;size:number;payload:Record<string,unknown>}[]=[];
+ /** What happens to messages with files: refused with a status, or `lost` — posted, but answered with a 500 as if they had failed. */
+ files:number|'ok'|'lost'='ok';
  readonly messages=new Map<string,{channel:string;content:string;history:string[];body:OutgoingDiscord}>();
  readonly deletedTargets=new Set<string>();
  /** Threads the bot opened: `created` is the name it was opened with, `name` the name it has now (after renames); `tags` the forum tags applied to it. */
@@ -226,9 +228,10 @@ export class FakeDiscord {
    if(this.refuseCommands){this.json(response,403,{code:50001});return;}
    this.commandSets.push({application:commands[1]!,body});this.json(response,200,body);return;
   }
-  const hook=/^\/webhooks\/(\d+)\/([^/]+)(\/messages\/@original)?$/.exec(url);
+  if(multipart&&typeof this.files==='number'){this.json(response,this.files,{code:50013,message:'Missing Permissions'});return;}
+  const hook=/^\/webhooks\/(\d+)\/([^/]+)(\/messages\/(?:@original|\d+))?$/.exec(url);
   if(hook&&(method==='PATCH'&&hook[3]||method==='POST'&&!hook[3])){
-   this.webhooks.push({method,application:hook[1]!,token:hook[2]!,original:!!hook[3],body:body!});
+   this.webhooks.push({method,application:hook[1]!,token:hook[2]!,original:!!hook[3]?.endsWith('@original'),body:body!});
    this.json(response,200,{id:String(++this.ids)});return;
   }
   let match=/^\/channels\/(\d+)\/typing$/.exec(url);
@@ -259,8 +262,13 @@ export class FakeDiscord {
    if(refusal){this.json(response,refusal,refusal===404?{code:10003,message:'Unknown Channel'}:{code:50013,message:'Missing Permissions'});return;}
    const ref=(body as OutgoingDiscord|undefined)?.message_reference;
    if(ref&&this.deletedTargets.has(ref.message_id)&&ref.fail_if_not_exists!==false){this.json(response,400,{code:50035,message:'Unknown message reference'});return;}
+   // An enforced nonce: a message sent again is the one that is there already.
+   const same=body?.enforce_nonce?[...this.messages].find(([,message])=>message.channel===match![1]&&message.body.nonce===body.nonce):undefined;
+   if(same){this.json(response,200,{id:same[0],channel_id:match[1],attachments:same[1].body.attachments??[]});return;}
    const id=String(++this.ids),content=String(body?.content);
-   this.messages.set(id,{channel:match[1]!,content,history:[content],body:body!});this.json(response,200,{id,channel_id:match[1]});return;
+   this.messages.set(id,{channel:match[1]!,content,history:[content],body:body!});
+   if(multipart&&this.files==='lost'){this.json(response,500,{});return;}
+   this.json(response,200,{id,channel_id:match[1],attachments:body?.attachments??[]});return;
   }
   match=/^\/channels\/(\d+)\/messages\/(\d+)$/.exec(url);
   if(match&&method==='PATCH'){

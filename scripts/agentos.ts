@@ -220,7 +220,7 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
     finally{process.off('SIGINT',stop);process.off('SIGTERM',stop);}
    }
    case 'chat':{
-    if(!command.message){const {runTui}=await import('./agentos-cli/tui.ts');await runTui({home,root,screen:'chat',...command.session?{session:command.session}:{},newSession:command.newSession});leaveSoon();return 0;}
+    if(!command.message){const {runTui}=await import('./agentos-cli/tui.ts');await runTui({home,root,screen:'chat',...command.session?{session:command.session}:{},newSession:command.newSession,...command.continueLast?{continueLast:true}:{}});leaveSoon();return 0;}
     return await chatOnce(command,home,io);
    }
   }

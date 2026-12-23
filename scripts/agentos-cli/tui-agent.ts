@@ -5,7 +5,7 @@ import {modelLabel} from '@agent-os/contracts/native-run-status';
 import {permissionModeInfo,PermissionMode} from '@agent-os/contracts/permission-mode';
 import {permissionCardChoices,permissionChoice} from '@agent-os/contracts/tool-permissions';
 import {activeRun,openAsks,pendingQuestion,type ChatAsk,type ChatRun} from './chat-model.ts';
-import {ChatSession,defaultSession} from './chat-session.ts';
+import {ChatSession,defaultSession,unusedSession} from './chat-session.ts';
 import {ControlError} from './client.ts';
 import {runDoctor,type DoctorReport} from './doctor.ts';
 import {clip,painter,textWidth,wrap,type Tone} from './text.ts';
@@ -92,7 +92,7 @@ type Popup={kind:'slash';items:SlashCommand[];selected:number}|{kind:'path';item
 interface Card {ask:ChatAsk|null;question:NativeQuestion;confirm:boolean}
 
 export interface AgentOptions {
- session?:string|undefined;newSession?:boolean|undefined;
+ session?:string|undefined;newSession?:boolean|undefined;/** Open the conversation used last instead of a new one (agentos chat --continue). */continueLast?:boolean|undefined;
  /** The agent's work folder: `@` completion lists it, the information line names it when Control does not. */
  workspace:string;
  /** Where the web console is (/web, the setup outro). */
@@ -155,6 +155,13 @@ export class AgentScreen implements Screen {
  /** The conversation the TUI is in: the one shown, or the one a shown sub-agent's session was opened from. */
  get mainSession(){return this.child?this.returnTo??this.session?.model.parentSessionId??null:this.session?.sessionId??null;}
  /** The open session is a sub-agent's own (read-only; opened from the tasks). */
+ /** What the terminal says after the TUI closed: the conversation left, whether it still works, and how to come back. Null when it was never used. */
+ farewell():string|null{
+  const id=this.mainSession,model=this.session?.model;
+  if(!id||!model||(!this.child&&!model.runs.length))return null;
+  const working=!this.child&&Boolean(activeRun(model));
+  return (working?'작업은 백그라운드에서 계속됩니다.':'대화에서 나왔습니다.')+'\n다시 연결: agentos chat --session '+id;
+ }
  private get child(){return Boolean(this.session?.model.parentSessionId);}
  async close(){if(this.timer)clearInterval(this.timer);this.timer=undefined;this.feed.stop();await this.session?.close();}
  /** A change of the conversation: when its run has just ended, the lines around the input are read again (quota, context, git). */
@@ -178,8 +185,15 @@ export class AgentScreen implements Screen {
    if(this.options.setup&&!this.setupOffered&&overview&&(!overview.models.length||!overview.agent.model)){this.setupOffered=true;this.ctx.go('setup',{reason:'model'});return;}
    let id=this.options.session;
    if(!id&&this.options.newSession)id=(await client.createSession()).id;
-   if(!id){const latest=defaultSession((await client.sessions()).items);id=latest?latest.id:(await client.createSession()).id;}
+   let working=0;
+   if(!id){
+    // Never joins a conversation at work by itself (owner, 2026-12-23): a new one, or one left unused earlier.
+    const items=(await client.sessions()).items;
+    id=(this.options.continueLast?defaultSession(items):unusedSession(items,this.now()))?.id??(await client.createSession()).id;
+    working=items.filter(item=>item.id!==id&&item.parentSessionId===null&&(item.lastState==='running'||item.lastState==='queued')).length;
+   }
    await this.switchTo(id);
+   if(working)this.ctx.notify('백그라운드에서 작업 중인 대화 '+working+ui('개 · /resume 으로 골라 연결'));
   }catch(error){this.problem=errorText(error);}
   finally{this.opening=false;this.ctx.invalidate();}
  }
@@ -312,7 +326,7 @@ export class AgentScreen implements Screen {
  /** A command the TUI answers itself. False: not handled here after all (it goes to Control). */
  private async runLocal(name:string,args:string):Promise<boolean>{
   switch(name){
-   case 'exit':case 'quit':this.ctx.quit();return true;
+   case 'exit':case 'quit':case 'detach':this.ctx.quit();return true;
    case 'new':{const client=await this.ctx.client();await this.switchTo((await client.createSession(args||undefined)).id);return true;}
    case 'resume':
     if(uuid.test(args)){await this.switchTo(args);return true;}
@@ -499,7 +513,7 @@ export class AgentScreen implements Screen {
    // Ctrl+C clears what is typed; on an empty input it asks for a second press within 2 s, then quits (Claude Code, omp).
    if(this.editor.text){this.setEditor(emptyEditor());this.lastInterrupt=now;this.ctx.notify(ui('입력을 지웠습니다 · Ctrl+C 한 번 더 누르면 끝냅니다'));return true;}
    if(now-this.lastInterrupt<2000){this.ctx.quit();return true;}
-   this.lastInterrupt=now;this.ctx.notify('Ctrl+C 한 번 더 누르면 끝냅니다 (진행 중인 작업은 Control에서 계속됩니다)','warn');return true;
+   this.lastInterrupt=now;this.ctx.notify('Ctrl+C 한 번 더 누르면 나갑니다 (진행 중인 작업은 백그라운드에서 계속됩니다)','warn');return true;
   }
   if(key.name==='ctrl'&&key.letter==='d'){if(!this.editor.text){this.ctx.quit();return true;}return true;}
   if(key.name==='ctrl'&&key.letter==='l')return false;
@@ -610,7 +624,10 @@ export class AgentScreen implements Screen {
   const panelRoom=Math.max(0,budget-popupRoom),activeRow=panel.findIndex(row=>row.includes(ui('▶ ')));
   const panelStart=Math.max(0,activeRow-panelRoom+1),panelRows=panel.slice(panelStart,panelStart+panelRoom);
   // The completion list opens under the input, above the information line, so it never covers either.
-  const dock=[...panelRows,...barRows,rule,...input,rule,...popupRows.slice(popupStart,popupStart+popupRoom),info];
+  // Air around the work and its todo list: one row under the history and one above the status line, where the terminal has the room.
+  const roomy=height-panelRows.length-barRows.length-input.length-popupRoom>=14;
+  const above=roomy?['']:[],below=roomy&&panelRows.length&&barRows.length?['']:[];
+  const dock=[...above,...panelRows,...below,...barRows,rule,...input,rule,...popupRows.slice(popupStart,popupStart+popupRoom),info];
   const bodyHeight=Math.max(1,height-dock.length);
   let body:string[];
   if(!session||!model){
@@ -630,7 +647,7 @@ export class AgentScreen implements Screen {
   }
   const filler=Array<string>(Math.max(0,bodyHeight-body.length)).fill('');
   const lines=[...filler,...body.slice(0,bodyHeight),...dock];
-  const cursorRow=bodyHeight+panelRows.length+barRows.length+1+(layout.cursorRow-first);
+  const cursorRow=bodyHeight+above.length+panelRows.length+below.length+barRows.length+1+(layout.cursorRow-first);
   return {lines,cursor:this.sending?null:{row:cursorRow,col:2+layout.cursorCol}};
  }
  private renderCard(card:Card,width:number):string[]{

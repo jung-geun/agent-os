@@ -1,24 +1,19 @@
 import {resetIn,windowName,type QuotaWindow} from './subscription-plans.ts';
+import {antigravityMeter,type AntigravityMeter} from '@agent-os/contracts/antigravity-gemini';
 import type {ModelConnection} from './model-connections.tsx';
 
 /*
  * Remaining quota of an account as numbers and bars (설정 › AI 프로바이더): the 5-hour and 7-day windows of Claude and ChatGPT, and the
  * windows the Antigravity CLI reports per model group. The bar shows what is left. What was not read stays unknown, never 0.
  */
-export interface QuotaMeter {name:string;/** Percent left, 0–100. */left:number;resetsAt?:number/* epoch ms */}
+export type QuotaMeter=AntigravityMeter;
 
 const percent=(value:number)=>Math.round(Math.min(100,Math.max(0,value))*10)/10;
 export const localTime=(value:string|number)=>new Date(value).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 /** A quota line of the CLI with its ISO reset time in local time. */
 export const localReset=(line:string)=>line.replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g,time=>localTime(time));
 
-/** "Gemini › Pro (5h): 71% 남음 · 초기화 2026-…Z" (readAgyUsage in apps/control/src/antigravity-gemini.ts) as a meter; null for any other line. */
-export function antigravityMeter(line:string):QuotaMeter|null{
- const match=/^(.{1,120}): (\d{1,3}(?:\.\d+)?)% 남음(?: · 초기화 (\d{4}-\d{2}-\d{2}T[\d:.]+Z))?$/.exec(line);
- if(!match||Number(match[2])>100)return null;
- const resetsAt=match[3]?Date.parse(match[3]):NaN;
- return {name:match[1]!,left:Number(match[2]),...Number.isFinite(resetsAt)?{resetsAt}:{}};
-}
+export {antigravityMeter};
 const meterOf=(name:string,window:QuotaWindow):QuotaMeter=>({name:windowName(window,name),left:percent(100-window.usedPercent),...window.resetsAt?{resetsAt:window.resetsAt*1000}:{}});
 /** Every quota window known for a connection, and the lines that are not a percentage. */
 export function quotaMeters(connection:Pick<ModelConnection,'account'|'antigravityUsage'>):{meters:QuotaMeter[];lines:string[]}{

@@ -1,7 +1,9 @@
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {CliComposerStatus,type CliComposerProvider,type CliComposerWindow} from '@agent-os/contracts/cli-composer';
+import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
 import {groupProviders,providerOf} from '@agent-os/contracts/model-catalog';
+import {ownWindows,windowLeft} from '@agent-os/contracts/stored-quota';
 import type {NativeAgentService} from './native-agent.ts';
 import {gitGuardFlags,parseStatus,runGit,type GitRun} from './git-repos.ts';
 import {planName,usageOverview,type OverviewConnection} from './native-model-overview.ts';
@@ -167,7 +169,9 @@ export class ComposerStatusReader {
   const overview=usageOverview(connections,{now,current:bound.model?{connectionId:bound.connectionId,model:bound.model}:null});
   const provider=overview.providers.find(item=>item.accounts.some(account=>account.connectionId===bound.connectionId));
   if(!provider)return undefined;
-  const account=(provider.accounts.length>1?provider.accounts.find(item=>item.preferred):undefined)??provider.accounts.find(item=>item.connectionId===bound.connectionId)!;
+  // A family shows the Gemini API beside the Antigravity CLI, but the next run stays with accounts of the bound provider.
+  const own=providerOf(connections,bound.connectionId),peers=provider.accounts.filter(item=>providerOf(connections,item.connectionId)===own);
+  const account=(peers.length>1?peers.find(item=>item.preferred):undefined)??provider.accounts.find(item=>item.connectionId===bound.connectionId)!;
   const connection=connections.find(item=>item.id===account.connectionId);
   if(connection&&payPerUse(connection)){
    const stats=await this.part(this.source.agent.stats?()=>this.source.agent.stats!({range:'24h',tzOffset:new Date(now).getTimezoneOffset()}):undefined);
@@ -175,15 +179,15 @@ export class ComposerStatusReader {
    return {subscription:false,windows:[],cost24h:money(stats.accounts.find(item=>item.key===account.connectionId)?.cost)};
   }
   // The windows of the whole account ("5h", "7d"); per-model windows ("7d Opus") only when it reports nothing else.
-  const plain=account.windows.filter(window=>!window.label.includes(' '));
-  const windows=(plain.length?plain:account.windows).slice(0,3).map((window):CliComposerWindow=>({label:window.label,usedPercent:window.resetsAt!==null&&window.resetsAt*1000<=now?0:window.usedPercent,resetsAt:window.resetsAt}));
+  const known=ownWindows(account).filter(window=>windowLeft(account,window,now)!==null),plain=known.filter(window=>!window.label.includes(' '));
+  const windows=(plain.length?plain:known).slice(0,3).map((window):CliComposerWindow=>({label:window.label,usedPercent:window.resetsAt!==null&&window.resetsAt*1000<=now?0:window.usedPercent,resetsAt:window.resetsAt}));
   return windows.length?{subscription:true,windows,cost24h:null}:undefined;
  }
 
  /** A subscription whose quota reading is old: `/usages` beside the conversation makes the agent read it again (it limits itself). */
  private kickQuota(connections:readonly OverviewConnection[],sessionId:string|null,now:number){
   if(now-this.quotaKickedAt<this.limits.quotaKickMs)return;
-  const stale=connections.some(connection=>connection.status==='configured'&&!payPerUse(connection)&&now-(connection.account?.usage?Date.parse(connection.account.usage.checkedAt):0)>this.limits.quotaStaleMs);
+  const stale=connections.some(connection=>connection.status==='configured'&&connection.providerId!==antigravityGemini.providerId&&!payPerUse(connection)&&now-(connection.account?.usage?Date.parse(connection.account.usage.checkedAt):0)>this.limits.quotaStaleMs);
   if(!stale)return;
   this.quotaKickedAt=now;
   void Promise.resolve().then(()=>this.source.agent.sideCommand({message:'/usages',...sessionId?{sessionId}:{}})).catch(()=>undefined);

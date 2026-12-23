@@ -1,8 +1,9 @@
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {CliModelTierChange,CliModelTiers,CliUsageRange,type CliTierModel} from '@agent-os/contracts/cli-models';
-import {effortsOf,NativeTier,type EffortModel} from '@agent-os/contracts/native-agent';
+import {CliModelTierChange,CliModelTiers,CliUsageRange,type CliModelProvider,type CliTierModel} from '@agent-os/contracts/cli-models';
+import {effortsOf,NativeTier,type EffortModel,type NativeUsageAccount} from '@agent-os/contracts/native-agent';
+import {quotaReading,windowLeft,windowView} from '@agent-os/contracts/stored-quota';
 import {groupProviders,providerKey} from '@agent-os/contracts/model-catalog';
 import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
 import {isOllamaProvider} from '@agent-os/contracts/ollama';
@@ -18,6 +19,24 @@ const agyProblem='Antigravity CLI(agy)는 텍스트 응답만 지원해 도구�
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
 // Never pass through strings from account labels, provider errors, quota labels, or tool inputs.
 const cliPublicName=(name:string,max:number)=>name.length>max||! /^[\p{L}\p{N} ._:/()+-]+$/u.test(name)?'이름 가림':name;
+
+/** The quota lines of one provider: windows with a known value, and what a stored reading says about itself (old, failed, unread). */
+function quotaOf(accounts:readonly (NativeUsageAccount|undefined)[],now:number):Pick<CliModelProvider,'quota'|'quotaNotes'>{
+ const quota:NonNullable<CliModelProvider['quota']>=[],quotaNotes:NonNullable<CliModelProvider['quotaNotes']>=[];
+ for(const [index,account] of accounts.entries()){
+  if(!account)continue;
+  const reading=quotaReading(account,now);
+  // The reason of a failed reading may quote the CLI, so only that it failed is told here.
+  if(reading.text)quotaNotes.push({account:index+1,text:reading.state==='failed'?reading.text.split(': ')[0]!:reading.text});
+  for(const window of account.windows){
+   if(windowLeft(account,window,now)===null)continue;
+   // The "·" of our own "Claude·GPT" label is not among the characters a public name may have.
+   const name=cliPublicName(window.label.replace('Claude·GPT','Claude/GPT'),40).replace('Claude/GPT','Claude·GPT');
+   quota.push({account:index+1,window:name,remaining:window.resetsAt!==null&&window.resetsAt*1000<=now?100:100-window.usedPercent,...account.stored?{reset:windowView(account,window,now).reset}:{}});
+  }
+ }
+ return {quota,...quotaNotes.length?{quotaNotes}:{}};
+}
 
 export function registerCliModelRoutes(app:FastifyInstance,local:(request:FastifyRequest)=>void,deps:CliRouteDeps){
  const refreshed=new Map<string,{refreshedAt:string;problem:string|null}>();
@@ -60,7 +79,7 @@ export function registerCliModelRoutes(app:FastifyInstance,local:(request:Fastif
    const chosen=pick?.candidates.find(item=>item.connectionId===pick.binding.connectionId&&item.model===pick.binding.model);
    return {tier,main:list?.length?configured?.[0]??null:chosen?show(chosen):null,fallbacks:configured?.slice(1)??[],auto:!list?.length,effort:view.startEffort[tier],defaultEffort:view.defaultStartEffort[tier]};
   }),providers:groups.slice(0,50).map(group=>({key:group.key,name:cliPublicName(group.providerId&&group.name!==group.connections[0]?.label?group.name:group.providerId??'기타 연결',200),accounts:group.connections.length,refreshable:!!deps.models?.discover,...(refreshed.get(group.key)??{refreshedAt:null,problem:null}),
-   quota:group.connections.flatMap((connection,index)=>usage.providers.flatMap(p=>p.accounts.filter(a=>a.connectionId===connection.id).flatMap(account=>account.windows.map(window=>({account:index+1,window:cliPublicName(window.label,40),remaining:window.resetsAt!==null&&window.resetsAt*1000<=now?100:100-window.usedPercent}))))),
+   ...quotaOf(group.connections.map(connection=>usage.providers.flatMap(p=>p.accounts).find(account=>account.connectionId===connection.id)),now),
    models:group.connections.flatMap(connection=>connection.models.map(model=>({...show({provider:group.key,providerName:group.name,connectionId:connection.id,model:model.id,name:model.name,billing:routing.kind(connection),pinned:true}),tier:autoTierOf(model)}))).slice(0,500)}))});
  };
  app.get('/api/cli/model-tiers',request=>{local(request);return snapshot();});

@@ -1,7 +1,7 @@
 // Browser entry for ui-window-audit.test.ts: one desktop window frame around the real app routes and stylesheets; with mobile=1 the
 // mobile shell's frameless full-screen app (mobile-shell.ts) at the viewport's width.
 // Served by a Vite dev server; the API is answered by the test through Playwright request interception.
-import {createElement as h,StrictMode} from 'react';
+import {createElement as h,Fragment,StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {MemoryRouter} from 'react-router';
@@ -11,6 +11,8 @@ import {SystemMetricsProvider} from '../../apps/web/src/system-metrics-query.tsx
 import {SystemMemoryProvider} from '../../apps/web/src/system-memory-query.tsx';
 import {applicationForPath} from '../../apps/web/src/web-desktop-apps.ts';
 import {MenubarStatusItems,MenubarStatusPopover,MenubarStatusProvider} from '../../apps/web/src/menubar.tsx';
+import {AgentPanel} from '../../apps/web/src/statusbar-agent-panels.tsx';
+import {useAgentBar} from '../../apps/web/src/statusbar-agent-query.tsx';
 import {DesktopResourceWidget} from '../../apps/web/src/desktop-resource-widget.tsx';
 import {compactDesktopQuery} from '../../apps/web/src/menubar-state.ts';
 import {ViewerApp} from '../../apps/web/src/viewer-app.tsx';
@@ -47,6 +49,16 @@ function StatusSurfaces(){
   h('main',{className:'desktop-workarea','data-widget-layer':matchMedia(compactDesktopQuery).matches?'band':'desktop',style:{position:'relative',minHeight:'760px'}},path==='/__status/widget'?h(DesktopResourceWidget,{openDetails:()=>undefined}):null),
   h(MenubarStatusPopover))});
 }
+/**
+ * /__status/quota: the AI 프로바이더 window with the 구독 한도 popover's content laid out after it, in the popover's own styles and width.
+ * Every check of the audit reads the popover too; its place under the menu bar item at real screen widths is statusbar-ui.test.ts's.
+ */
+function QuotaSurface(){
+ const view=useAgentBar(true);
+ return h(Fragment,null,h(MemoryRouter,{initialEntries:['/model-connections']},h(AppRoutes)),
+  h('div',{id:'audit-quota',className:'menubar-popover',role:'region','aria-labelledby':'audit-quota-title',style:{position:'static',display:'grid',width:'min(344px, 100%)',maxHeight:'none',opacity:1,transform:'none'}},
+   h('div',{className:'menubar-sheet'},h(AgentPanel,{item:'quota',titleId:'audit-quota-title',view,now:Date.now(),actions:{monitor:()=>undefined,app:()=>undefined,chat:()=>undefined}}))));
+}
 function Window(){
  return h('div',{className:'web-desktop app-shell','data-theme':'harbor','data-input-mode':'pointer','data-shell':mobile?'mobile':'desktop',style:{display:'block',height:'auto',minHeight:'100vh',padding:'0'}},
   h('div',{className:'desktop-stage','data-shared-canvas':'true',style:{position:'relative',width:'100%',height:'100vh'}},
@@ -55,7 +67,7 @@ function Window(){
     mobile?null:h('header',{className:'desktop-window-titlebar'},h('div',{className:'desktop-window-title'},h('span',{id:'audit-title'},app))),
     h('div',{className:'desktop-window-content',id:'audit-content'},
      // /__shared…: the page of a viewer (viewer.html), which is no app window either but has the same type, buttons and colours.
-     path.startsWith('/__shared')?h(ViewerApp,{at:path.replace('/__','/')}):path.startsWith('/__status/')?h(StatusSurfaces):h(MemoryRouter,{initialEntries:[path]},h(AppRoutes))))));
+     path.startsWith('/__shared')?h(ViewerApp,{at:path.replace('/__','/')}):path==='/__status/quota'?h(QuotaSurface):path.startsWith('/__status/')?h(StatusSurfaces):h(MemoryRouter,{initialEntries:[path]},h(AppRoutes))))));
 }
 createRoot(document.getElementById('root')!).render(h(StrictMode,null,h(QueryClientProvider,{client},
  h(WebDesktopContext.Provider,{value:desktop},h(WebWindowContext.Provider,{value:frame},

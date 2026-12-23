@@ -53,10 +53,10 @@ describe('sharing',()=>{
  afterEach(()=>{h.clock.ahead=0;});
  afterAll(async()=>{await h.close();});
 
- it('migration 0058 is expand-only, comes last and refers to no owner table',async()=>{
+ it('migration 0058 is expand-only, comes right after 0056 and refers to no owner table',async()=>{
   const dir=join(import.meta.dirname,'../../packages/db/migrations'),name='0058_studio_shares.sql',sql=await readFile(join(dir,name),'utf8');
   expect(classifyMigration(name,sql)).toMatchObject({marker:'expand',compat:'expand',reasons:[]});
-  expect((await readdir(dir)).filter(file=>file.endsWith('.sql')).sort().at(-1)).toBe(name);
+  const files=(await readdir(dir)).filter(file=>file.endsWith('.sql')).sort();expect(files[files.indexOf(name)-1]).toBe('0056_studio_artifacts.sql');
   expect(sql.replace(/--.*$/gm,'')).not.toMatch(/auth_|owner/);
  });
 

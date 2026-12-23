@@ -105,11 +105,14 @@ export function renderTranscript(model:ChatModel,options:TranscriptOptions):stri
        const group=list.slice(index,end) as Tool[],brief=toolBrief(item.name,item.input,{max:40});
        const args=group.map(call=>toolBrief(call.name,call.input,{max:40}).arg).filter(Boolean).join(', ');
        const head=brief.name+ui(' ×')+group.length;
+       if(main)gap();
        out.push(indent+paint('ok',ui('● '))+paint('bold',head)+paint('muted',args?ui(' · ')+clip(args,Math.max(4,width-textWidth(indent)-textWidth(head)-5)):''));
        index=end-1;
        break;
       }
      }
+     // One empty row between calls of the conversation itself; a sub-agent's unfolded calls stay close together.
+     if(main)gap();
      out.push(toolHead(item,width,paint,indent));
      if(options.expandTools||item.state==='failed')out.push(...toolBody(item,width,paint,indent,options.expandTools?12:2));
      if(item.name==='spawn_agent')for(const sub of children(run.id))if(!shownChildren.has(sub.id)){child(sub,indent+'  ');break;}

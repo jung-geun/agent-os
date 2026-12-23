@@ -10,7 +10,7 @@ import {NativeAgentService,nativeLimits,withoutSignedReasoning} from '../../apps
 import type {MemoryNote,NativeMemory} from '../../apps/control/src/native-memory.ts';
 import {buildTurns,exportConversation,exportHtml,exportMarkdown} from '../../apps/control/src/native-export.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
-import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolNamesOf,toolResults,userTexts,type Turn} from './native-model.ts';
+import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolNamesOf,toolResults,userTexts,type Turn,nativeLightSpec} from './native-model.ts';
 
 // Real SQLite migration, real Pi agent loop, real tools and real files. Only the model is scripted; no network, Docker or production state.
 describe('native Pi agent service',()=>{
@@ -194,7 +194,7 @@ describe('native Pi agent service',()=>{
  });
 
  it('runs a tool call through the real agent loop and journals every step in order',async()=>{
-  const model=scriptedModel((request)=>toolResults(request).length?finalAnswer('완료: native-ok'):{tools:[{name:'exec',args:{command:'echo native-ok'}}]});
+  const model=scriptedModel((request)=>toolResults(request).length?finalAnswer('완료: native-ok'):{tools:[{name:'exec',args:{command:'echo native-ok'}}]},[nativeSpec,nativeLightSpec]);
   const service=await make(model),session=await service.createSession({title:'첫 대화'});
   const accepted=await send(service,session.id,'echo 해줘');
   expect(accepted).toMatchObject({state:'queued',position:0});
@@ -350,7 +350,7 @@ describe('native Pi agent service',()=>{
    const spawned=results.find(item=>item.name==='spawn_agent'),waited=results.find(item=>item.name==='wait_agent');
    if(!waited)return {tools:[{name:'wait_agent',args:{runId:/agent ([0-9a-f-]{36})/.exec(spawned!.text)![1]}}]};
    return finalAnswer('parent saw: '+waited.text);
-  });
+  },[nativeSpec,nativeLightSpec]);
   const service=await make(model),session=await service.createSession({});
   const live:NativeEvent[]=[];
   const unsubscribe=service.subscribe(session.id,event=>live.push(event));
@@ -703,14 +703,14 @@ describe('native Pi agent service',()=>{
  });
 
  describe('conversation titles',()=>{
-  const haiku={...nativeSpec,id:'fixture-haiku',name:'Fixture haiku',cost:{input:1,output:5,cacheRead:0,cacheWrite:0}};
+  const haiku={...nativeLightSpec,cost:{input:1,output:5,cacheRead:0,cacheWrite:0}};
   it('titles a conversation with the small model of its connection from its first message, then checks it every second run',async()=>{
    const model=scriptedModel(()=>finalAnswer('답'),[nativeSpec,haiku]),service=await make(model),session=await service.createSession({title:'처음 지시의 앞부분'});
    await finish(service,(await send(service,session.id,'긴 지시')).runId);await service.whenIdle();
    expect(await service.getSession(session.id)).toMatchObject({title:'자동 제목'});
    expect((await events(service,session.id)).filter(event=>event.type==='session.titled').map(event=>event.payload.title)).toEqual(['자동 제목']);
    // The titling model was asked for what the first message said (then, after the answer, whether the title still fits), and it was the small one.
-   expect(model.titleModels).toEqual(['fixture-haiku','fixture-haiku']);
+   expect(model.titleModels).toEqual([haiku.id,haiku.id]);
    expect(JSON.stringify(model.titleRequests[0])).toContain('긴 지시');
    expect(JSON.stringify(model.titleRequests[1])).toContain('KEEP');
    for(let index=0;index<5;index++)await finish(service,(await send(service,session.id,'다음 '+index)).runId);
@@ -738,7 +738,7 @@ describe('native Pi agent service',()=>{
    const model=scriptedModel(()=>finalAnswer('답'),[nativeSpec,haiku]),service=await make(model);
    const accepted=await service.submitExternal({channel:'discord',externalRef:'chan-1',title:'디스코드 채널',message:'안녕',idempotencyKey:'d1'});
    await finish(service,accepted.runId);await service.whenIdle();
-   expect(model.titleModels).toEqual(['fixture-haiku','fixture-haiku']);
+   expect(model.titleModels).toEqual([haiku.id,haiku.id]);
    expect((await service.listSessions()).items[0]).toMatchObject({title:'자동 제목'});
   });
  });

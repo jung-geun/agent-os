@@ -55,6 +55,10 @@ type Store={get(name:string):Promise<string|undefined>;set(name:string,value:str
 export async function readModelEscalation(store:Pick<Store,'get'>|undefined):Promise<ModelEscalation>{
  // The per-tier start efforts (agent.modelTierEfforts) are read with it: every spawn and ladder step reads this first.
  await readStartEfforts(store);
+ return storedModelEscalation(store);
+}
+/** Only what the store says, nothing put in force: the settings page also reads its rows over an empty store, for their defaults. */
+async function storedModelEscalation(store:Pick<Store,'get'>|undefined):Promise<ModelEscalation>{
  try{const text=await store?.get(escalationFile);return text?ModelEscalation.parse(JSON.parse(text)):defaultModelEscalation;}catch{return defaultModelEscalation;}
 }
 /** Attempts a child gets, the first included. */
@@ -83,10 +87,12 @@ export const startEfforts=():StartEfforts=>startEffortsNow;
 export function useStartEfforts(next?:Partial<StartEfforts>):void{startEffortsNow=next&&Object.keys(next).length?{...ladderEffort,...next}:ladderEffort;}
 /** The owner's start efforts from the private store; the default when none or unreadable. Also puts them in force. */
 export async function readStartEfforts(store:Pick<Store,'get'>|undefined):Promise<StartEfforts>{
- let value:Partial<StartEfforts>|undefined;
- try{const text=await store?.get(startEffortsFile);if(text)value=StartEffortsSetting.parse(JSON.parse(text)) as Partial<StartEfforts>;}catch{value=undefined;}
- useStartEfforts(value);
+ useStartEfforts(await storedStartEfforts(store));
  return startEffortsNow;
+}
+/** Only what the store says, nothing put in force (see storedModelEscalation). */
+async function storedStartEfforts(store:Pick<Store,'get'>|undefined):Promise<Partial<StartEfforts>|undefined>{
+ try{const text=await store?.get(startEffortsFile);return text?StartEffortsSetting.parse(JSON.parse(text)) as Partial<StartEfforts>:undefined;}catch{return undefined;}
 }
 const levels=NativeEffort.options;
 const level=(effort:NativeEffort)=>levels.indexOf(effort);
@@ -230,7 +236,7 @@ export function modelEscalationSettingRows(store:Store){
   description:'하위 에이전트 모델의 점진적 상향. progressive(기본): model·tier를 지정하지 않은(또는 tier auto) 하위 에이전트는 작업의 난이도·중요도로 시작 등급을 자동으로 고르고(docs/model-tiers.md의 표; 판정이 애매하면 가장 싼 모델에 한 번 묻습니다), 지정한 model·tier는 respectExplicit(기본 true)이면 그대로 두되 판정이 두 단계 이상 낮으면 응답에서 권고하고(false면 판정을 씁니다), 실패하면(실행 오류·시간 초과·도구 한도·하위가 "FAILED:"로 보고) 같은 모델에서 effort를 high → 모델 최대(xhigh)까지 먼저 올린 뒤 다음 등급(light < standard < heavy < frontier) 모델로 올립니다. maxAttempts(기본 6)회까지. 쿼터·요청 한도는 상향하지 않고 다른 계정으로 옮깁니다. 정확히 지정한 모델은 바꾸지 않고 effort만 올립니다. learn(기본 켜짐): 작업 종류(역할·정의 이름·tier)마다 성공한 단계를 기억해 다음엔 그 단계부터 시작하고, deloadAfter(기본 5)회 연속 성공하거나 deloadDays(기본 7)일이 지나면 한 단계 내려 다시 시험합니다. fixed: 이전 동작(기본 standard, effort 한 번 올린 뒤 한 등급 위, 3회). 메인 에이전트의 모델은 바꾸지 않습니다. 다음 spawn부터 적용.',
   values:format,
   who:'manager' as const,
-  read:async()=>{const value=await readModelEscalation(store);return plain(value)?value.mode:value;},
+  read:async()=>{const value=await storedModelEscalation(store);return plain(value)?value.mode:value;},
   parse:(input:unknown)=>parseSetting(input),
   write:async(value:unknown)=>{const item=value as ModelEscalation;await store.set(escalationFile,JSON.stringify(isDefault(item)?{}:item));},
  }];
@@ -245,7 +251,8 @@ export function startEffortSettingRows(store:Store){
   description:'등급별 시작 effort: 점진적 상향(agent.modelEscalation progressive)의 각 등급이 처음 쓰는 추론 강도. 기본(auto): light low, standard·heavy·frontier medium. 모델이 그 강도를 지원하지 않으면 가장 가까운 강도를 씁니다. 실패하면 여기서 high → 모델 최대로 올린 뒤 다음 등급으로 갑니다. fixed 모드와 직접 지정한 effort에는 쓰이지 않습니다. 설정 › 모델 등급 표의 "시작 effort" 열. 다음 spawn부터 적용.',
   values:effortsFormat,
   who:'manager' as const,
-  read:async()=>{const value=await readStartEfforts(store);return sameEfforts(value,ladderEffort)?'auto':{...value};},
+  defaultValue:()=>'auto',
+  read:async()=>{const value:StartEfforts={...ladderEffort,...await storedStartEfforts(store)};return sameEfforts(value,ladderEffort)?'auto':{...value};},
   parse:(input:unknown):StartEfforts=>{
    let raw=input;
    if(typeof raw==='string'){

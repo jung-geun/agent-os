@@ -2,7 +2,7 @@ import {fileURLToPath} from 'node:url';
 import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
-import {automationList,historyOf,ids} from './automation-ui-fixtures.ts';
+import {automationDeferredList,automationList,historyOf,ids} from './automation-ui-fixtures.ts';
 
 /*
  * The 자동화 window in real Chrome with a mocked API: hook and cron lists, the on/off switch (PATCH), the cron preview with its
@@ -10,7 +10,7 @@ import {automationList,historyOf,ids} from './automation-ui-fixtures.ts';
  * the ui-window-audit harness; the API is answered here.
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
-const chrome=await chromium.launch({channel:'chrome',headless:true}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null).catch(()=>null);
 if(!chrome)console.warn('automation-ui.test: Google Chrome is not available to Playwright; skipped.');
 
 interface Call {method:string;url:string;body:unknown}
@@ -23,8 +23,8 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(calls:Call[],width=1100):Promise<Page>{
-  const items=structuredClone(automationList.items);
+ async function open(calls:Call[],width=1100,pending=false):Promise<Page>{
+  const items=structuredClone((pending?automationDeferredList:automationList).items);
   const page=await browser.newPage({viewport:{width:1200,height:1000},locale:'ko-KR',timezoneId:'Asia/Seoul'});
   page.setDefaultTimeout(5000);
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
@@ -40,6 +40,9 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
     const expr=String(body?.expr);
     if(expr==='bad cron')return json({valid:false,error:'크론 식은 "분 시 일 월 요일" 다섯 칸이어야 합니다 (예: 0 9 * * MON-FRI).',timezone:'Asia/Seoul',expr,next:[]});
     return json({valid:true,error:null,timezone:'Asia/Seoul',expr,next:['2026-12-10T00:00:00.000Z','2026-12-11T00:00:00.000Z','2026-12-12T00:00:00.000Z','2026-12-13T00:00:00.000Z','2026-12-14T00:00:00.000Z']});
+   }
+   if(method==='DELETE'&&url.pathname==='/api/automations/'+ids.daily+'/deferred'){
+    delete items.find(item=>item.id===ids.daily)!.deferred;return json({cancelled:true});
    }
    const history=/^\/api\/automations\/([^/]+)\/history$/.exec(url.pathname);
    if(history)return json(historyOf(history[1]!));
@@ -75,6 +78,21 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
   await page.close();
  });
 
+ it('shows and cancels a pending retry without changing the saved option',async()=>{
+  const calls:Call[]=[],page=await open(calls,1100,true);
+  try{
+   await page.getByRole('tab',{name:'크론',exact:true}).click();
+   await page.getByText('재시도 예약',{exact:true}).waitFor();
+   await page.getByRole('button',{name:'편집',exact:true}).first().click();
+   expect(await page.getByRole('checkbox',{name:'한도가 초기화되면 다시 실행'}).isChecked()).toBe(true);
+   const editor=page.getByRole('region',{name:'자동화 수정'});
+   await editor.getByLabel('이름',{exact:true}).fill('저장하지 않은 이름');
+   await editor.getByRole('button',{name:'재시도 취소'}).click();
+   await expect.poll(()=>page.getByRole('button',{name:'재시도 취소'}).count()).toBe(0);
+   expect(await editor.getByLabel('이름',{exact:true}).inputValue()).toBe('저장하지 않은 이름');
+   expect(calls).toContainEqual({method:'DELETE',url:'/api/automations/'+ids.daily+'/deferred',body:undefined});
+  }finally{await page.close();}
+ });
  it('switches an automation off with a PATCH',async()=>{
   const calls:Call[]=[];
   const page=await open(calls);

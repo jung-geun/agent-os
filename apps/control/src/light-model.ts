@@ -19,13 +19,33 @@ import {ollamaLightChoice} from './ollama-light.ts';
  */
 export interface LightModelHost {
  /** The agent's configuration (NativeAgentService.status): its default connection and model. */
- status():Promise<{config:{connectionId?:string|null|undefined;model?:string|null|undefined}}>;
+ status():Promise<{config:{enabled?:boolean;connectionId?:string|null|undefined;model?:string|null|undefined}}>;
  /** `store`: the private store, for agent.redactLlm (secrets in the prompt become placeholders, llm-redaction.ts). */
  options:{models:NativeModels;store?:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}};
 }
 export interface LightResult {text:string;model:string|null;problem:string|null}
 type Spec=z.infer<typeof ModelSpec>;
 const smallName=/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(?=$|[-_.\s])/i;
+
+/** The configured background choice: an opted-in local model, otherwise the default provider's light tier.
+ * Never infer a light model by name or fall back to the default conversation model. */
+export async function backgroundLightModel(models:Pick<NativeModels,'connections'|'models'>,store:Pick<NonNullable<LightModelHost['options']['store']>,'get'>|undefined,connectionId:string|null|undefined):Promise<{connectionId:string;spec:Spec}|null>{
+ const connections=(await models.connections()).items as RouterConnection[];
+ const own=connections.find(item=>item.id===connectionId);
+ const choice=await ollamaLightChoice(store,connections)??(own?pickTierModel(connections,own,'light'):null);
+ if(!choice)return null;
+ const spec=(await models.models(choice.connectionId)).items.find(item=>item.id===choice.model&&item.input.includes('text'));
+ return spec?{connectionId:choice.connectionId,spec}:null;
+}
+
+/** A single bounded, tool-free background summary. No conversation session and no fallback on failure. */
+export async function backgroundSummary(host:LightModelHost,system:string,content:string,signal:AbortSignal):Promise<string>{
+ const {config}=await host.status();
+ if(config.enabled===false||signal.aborted)return '';
+ const model=await backgroundLightModel(host.options.models,host.options.store,config.connectionId);
+ if(!model||signal.aborted)return '';
+ return (await request(host.options.models,model.connectionId,model.spec,system,content,{maxTokens:600,timeoutMs:30_000,signal},host.options.store)).text;
+}
 
 /** The models to try, best first: the light tier of the default model's family, the cheapest small-looking model, the default model. */
 export async function lightCandidates(host:LightModelHost):Promise<{connectionId:string;spec:Spec}[]>{
