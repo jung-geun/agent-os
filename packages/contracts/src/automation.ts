@@ -199,7 +199,9 @@ export const AutomationReportFields={
 };
 export const automationNotifyLabels:Record<AutomationNotify['when'],string>={always:'항상',failure:'실패했을 때',success:'성공했을 때'};
 export const AutomationOverlap=z.enum(['skip','queue']);
+export const AutomationDeferred=z.object({at:z.string(),reason:z.string()}).strict();
 export const Automation=z.object({
+ retryAfterQuotaReset:z.boolean().optional(),
  id:z.uuid(),
  name:z.string().trim().min(1).max(120),
  enabled:z.boolean(),
@@ -222,6 +224,7 @@ export type Automation=z.infer<typeof Automation>;
 
 /** What the owner (or the agent) sends to create one. */
 export const AutomationInput=z.object({
+ retryAfterQuotaReset:z.boolean().optional(),
  name:z.string().trim().min(1).max(120),
  enabled:z.boolean().default(true),
  trigger:AutomationTrigger,
@@ -233,6 +236,7 @@ export const AutomationInput=z.object({
 export type AutomationInput=z.input<typeof AutomationInput>;
 /** PATCH: any part; notify null removes the notice, report null the own route (the project's or the DM again), projectId null the project. trigger and action are replaced whole. */
 export const AutomationPatch=z.object({
+ retryAfterQuotaReset:z.boolean(),
  name:z.string().trim().min(1).max(120),enabled:z.boolean(),trigger:AutomationTrigger,action:AutomationAction,notify:AutomationNotify.nullable(),overlap:AutomationOverlap,
  report:ReportRoute.nullable(),projectId:z.uuid().nullable(),
 }).partial().strict();
@@ -262,7 +266,7 @@ export const AutomationHistoryEntry=z.object({
 export type AutomationHistoryEntry=z.infer<typeof AutomationHistoryEntry>;
 export const automationLimits={historyPerAutomation:200,perHour:30,webhookPerHour:300,concurrency:4,maxDepth:2,maxAutomations:200,maxQueued:5,excerptChars:4000,tickMs:20_000,monitorMs:60_000,upgradePollMs:30_000} as const;
 
-export const AutomationView=Automation.extend({nextRun:z.string().nullable(),/** Where its reports go now (its own route, its project's, or the DM). */reportRoute:ReportRouteInEffect.optional(),/** The project it belongs to (absent: none, or the project is gone). */project:z.object({id:z.uuid(),slug:z.string(),name:z.string()}).nullable().optional(),last:AutomationHistoryEntry.nullable(),running:z.boolean(),/** Webhook triggers: whether a secret is set (never the secret itself). */webhook:z.object({hasSecret:z.boolean()}).optional(),/** Email triggers: whether a password is set, and the last check (never the password). */email:z.object({hasPassword:z.boolean(),lastCheckAt:z.string().nullable(),lastError:z.string().nullable()}).optional()});
+export const AutomationView=Automation.extend({deferred:AutomationDeferred.optional(),nextRun:z.string().nullable(),/** Where its reports go now (its own route, its project's, or the DM). */reportRoute:ReportRouteInEffect.optional(),/** The project it belongs to (absent: none, or the project is gone). */project:z.object({id:z.uuid(),slug:z.string(),name:z.string()}).nullable().optional(),last:AutomationHistoryEntry.nullable(),running:z.boolean(),/** Webhook triggers: whether a secret is set (never the secret itself). */webhook:z.object({hasSecret:z.boolean()}).optional(),/** Email triggers: whether a password is set, and the last check (never the password). */email:z.object({hasPassword:z.boolean(),lastCheckAt:z.string().nullable(),lastError:z.string().nullable()}).optional()});
 export type AutomationView=z.infer<typeof AutomationView>;
 /** GET /api/automations (with ?history=1 also `history`, the latest runs of all automations, newest first). */
 export const AutomationList=z.object({items:z.array(AutomationView),timezone:z.string(),events:z.array(AutomationEventName),history:z.array(AutomationHistoryEntry).optional(),/** The configured public HTTPS origin (webhook URLs are built from it); absent: use the page's own origin. */publicOrigin:z.string().optional()}).strict();

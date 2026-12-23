@@ -205,8 +205,9 @@ describe('the agent records every model request',()=>{
  const until=async(check:()=>Promise<boolean>,what:string)=>{for(let attempt=0;attempt<500;attempt++){if(await check())return;await new Promise(resolve=>setTimeout(resolve,10));}throw new Error('timed out waiting for '+what);};
 
  it('journals replies, titles and side answers with their source and cost, and keeps them out of the conversation',async()=>{
-  const priced={...nativeSpec,cost:sonnet};
-  const model=scriptedModel(()=>({text:'답변입니다'}),[priced],request=>({text:systemPromptOf(request).startsWith('You write the title')?'통계 제목':'?'}));
+  // Titles go only to the light model of the provider, never to the conversation's model: the fixture lists both.
+  const priced={...nativeSpec,cost:sonnet},small={...nativeSpec,id:'claude-haiku-5-5',name:'Fixture Haiku',cost:haiku};
+  const model=scriptedModel(()=>({text:'답변입니다'}),[priced,small],request=>({text:systemPromptOf(request).startsWith('You write the title')?'통계 제목':'?'}));
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:join(f.config.home,'native-workspace'),protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{}});
   await agent.start();await agent.updateConfig({enabled:true,connectionId,model:priced.id,restrictToWorkspace:false});
   const session=await agent.createSession({});
@@ -218,11 +219,11 @@ describe('the agent records every model request',()=>{
   await until(async()=>{stats=await agent!.stats({range:'1h'});return stats.totals.requests>=4;},'four usage records');
   // The conversation is titled at its first message and checked again after its first answer: two title requests.
   // The fixture model reports 10 input and 5 output tokens and no cost, so the catalog price applies.
-  const each=(10*3+5*15)/1e6;
+  const each=(10*3+5*15)/1e6,title=(10*1+5*5)/1e6;
   expect(stats.sources.map(item=>[item.key,item.requests]).sort()).toEqual([['main',1],['side',1],['title',2]]);
   expect(stats.totals).toMatchObject({requests:4,input:40,output:20,failed:0,unpriced:0});
-  expect(stats.totals.cost).toBeCloseTo(4*each,12);
-  expect(stats.models).toEqual([expect.objectContaining({label:priced.id,detail:'Anthropic',requests:4})]);
+  expect(stats.totals.cost).toBeCloseTo(2*each+2*title,12);
+  expect(stats.models.map(item=>[item.label,item.detail,item.requests]).sort()).toEqual([[small.id,'Anthropic',2],[priced.id,'Anthropic',2]].sort());
   expect(stats.accounts[0]).toMatchObject({key:connectionId,requests:4});
   const main=stats.latest.find(item=>item.source==='main')!;
   expect(main).toMatchObject({runId,sessionId:session.id,status:'ok',costSource:'catalog'});

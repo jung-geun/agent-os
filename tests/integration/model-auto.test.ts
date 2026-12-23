@@ -50,7 +50,7 @@ describe('the models an automatic choice may pick',()=>{
   const options={tier:'frontier' as const,open:()=>true,load:new Map(),rotation:new Map()};
   expect(pickChildModel([sub,key],{...options,own:sub,model:id,setting})?.binding).toEqual({model:older,connectionId:OA});
   expect(pickChildModel([only,key],{...options,own:only,setting:{...setting,api:'never'}})).toBeNull();
-  expect(pickChildModel([only,key],{...options,own:only,setting:{...setting,api:'fallback'}})?.binding).toEqual({model:id,connectionId:CL});
+  expect(pickChildModel([only,key],{...options,own:only,setting:{...setting,api:'fallback'}})).toBeNull();
  });
 
  it('remembers plan refusals for 24 hours, until that model succeeds, or until the connection is reset',()=>{

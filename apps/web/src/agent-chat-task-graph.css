@@ -1,0 +1,21 @@
+/* Task graphs in the 태스크 panel (agent-chat-task-graph.tsx): the panel's own task cards, with states as words and a coloured edge. */
+.chat-graph{min-width:0}
+.chat-graph>summary{display:flex;align-items:center;gap:8px;min-height:30px;min-width:0;color:#33475b;color:light-dark(#33475b,#bac4cf);font-size:13px;cursor:pointer}
+.chat-graph>summary strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-graph>summary::before{flex:none;content:"›";font-weight:700;transition:transform .12s}
+.chat-graph[open]>summary::before{transform:rotate(90deg)}
+.chat-graph>summary::-webkit-details-marker{display:none}
+.chat-graph>p{margin:4px 0 8px}
+.chat-graph-count{flex:none;font-size:12px;font-variant-numeric:tabular-nums}
+.chat-graph-node{display:grid;gap:4px;min-width:0;padding:8px 12px 8px 14px;border:1px solid #dde5ed;border:1px solid light-dark(#dde5ed,#34393e);border-left:3px solid #8a98a8;border-radius:8px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23))}
+.chat-graph-node[data-state="running"]{border-left-color:#1266dc}
+.chat-graph-node[data-state="succeeded"]{border-left-color:#2f9e63}
+.chat-graph-node[data-state="failed"]{border-left-color:#c24141}
+.chat-graph-node:is([data-state="blocked"],[data-state="cancelled"]){border-left-color:#c58a1a}
+.chat-graph-node>.chat-link-button{justify-self:end}
+.chat-graph-id,.chat-graph-deps{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-graph-state{flex:none;color:#46596c;color:light-dark(#46596c,#b2bbc5);font-size:12px;font-weight:600;white-space:nowrap}
+.chat-graph-state[data-state="running"]{color:#0d4fae;color:light-dark(#0d4fae,#93bcfd)}
+.chat-graph-state[data-state="succeeded"]{color:#17663d;color:light-dark(#17663d,#87cda0)}
+.chat-graph-state[data-state="failed"]{color:#a12d2d;color:light-dark(#a12d2d,#f99991)}
+.chat-graph-state:is([data-state="blocked"],[data-state="cancelled"],[data-state="waiting"]){color:#7a5000;color:light-dark(#7a5000,#ddb073)}

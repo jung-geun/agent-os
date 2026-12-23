@@ -23,9 +23,11 @@
 - **설정 › 에이전트** (`/agent-settings/agent`): 기본 · 모델·추론 · 장애 대비 · 권한·안전 · 컨텍스트·압축 · 도구 · 고급.
   행마다 설정 카탈로그(`PUT /api/agentos-settings/:key`)로 바로 저장합니다. 표(`agentLayout`)에 없는 새 키는 고급 › 그 밖의 설정에 자동으로 나와 빠지는 키가 없습니다. 모델 등급 키(`agent.modelTiers` 등)는 모델 등급 화면에서만 편집합니다. 기본 모델은 Gemini API와 Antigravity CLI를 따로 고르게 합니다(`selectorModelOptions`).
 - **설정 › 고급 설정** (`/agent-settings/agentos-settings`): 카탈로그 전체를 에이전트 · 메신저 · 보안 · 자동화 · 연결 · 시스템 · 기타 · 비밀 값 탭으로. 검색은 탭을 가로지르고(탭마다 결과 수), 지금 탭에 결과가 없으면 결과가 있는 첫 탭을 엽니다.
+- **기본값으로**는 서버가 기본값을 알려 준 변경 가능 행만 되돌립니다. 검색 중이면 현재 결과에 보이는 행만 대상으로 합니다. 일괄 확인과 별도로, 위험한 변경의 개별 확인·권한·검증은 일반 저장과 같습니다. 한 행을 거절해도 나머지 행은 계속 되돌립니다. 비밀, 사용자·허용 목록, 직접 쓴 지침, 계정·연결별 값(모델 역할, OTLP 주소 등), 설치 이력이나 다른 설정에 따라 달라지는 자동 업데이트(`update.auto`, `update.periodicCheck`), 분 단위 설정의 옛 별칭인 `agent.resetPassExpiryHours`, 연결할 때 켜는 스위치(`agent.enabled`, 메신저 `enabled`), 그리고 되돌리면 느슨해질 수 있는 보안 설정(`agent.restrictToWorkspace`, `agent.permissionMode`, `agent.execSandbox`, `agent.execSandboxNetwork`, `terminal.agents`, `safety.taintConfirm`, `safety.outputGuard`)에는 기본값을 보내지 않습니다. 일괄 되돌리기로 에이전트가 꺼지거나 제한이 풀리지 않게 하기 위해서입니다.
+- 자동화의 한도 초기화 후 재시도는 [자동화 재시도](automation-quota-retry.md)를 참고하세요.
 
 공통:
-- 기본값과 다른 행에는 점, 탭에도 점(바뀐 개수). 탭 오른쪽 위 **기본값으로**는 그 탭의 바뀐 행을 확인 대화상자에 나열한 뒤 되돌립니다. 둘 다 카탈로그 행에 선택 필드 `default`가 있을 때만 나옵니다. **지금 서버(`GET /api/agentos-settings`)는 `default`를 보내지 않으므로 점과 기본값으로 버튼은 보이지 않습니다.** 서버가 보내게 되면 화면은 그대로 동작합니다. 그때 `agent.restrictToWorkspace`에는 기본값을 주지 마세요(일괄 되돌리기로 제한이 풀립니다).
+- 기본값과 다른 행에는 점, 탭에도 점(바뀐 개수)이 표시됩니다. `GET /api/agentos-settings`의 행에 선택 필드 `default`가 있을 때만 비교합니다. 도구 차단 목록(`agent.toolsDeny`)처럼 되돌리면 에이전트가 쓸 도구가 늘어나는 행은 일괄 확인 외에 개별 위험 확인도 거칩니다.
 - 긴 설명은 첫 문장만 보이고 나머지는 "자세히" 아래에 있습니다.
 
 ## 3. 업데이트 (`/agent-settings/update`)

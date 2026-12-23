@@ -20,10 +20,10 @@ const table:Row[]=[
  ['memory_remember','write-own','A','AA','AA','H'],['rename_conversation','write-own','A','AA','AA','H'],
  ['project','write-own','A','AA','AA','H'],['project_report','write-own','A','AA','AA','H'],['project_todo','write-own','A','AA','AA','H'],
  ['write_file','write','A','CC','AC','H'],['edit_file','write','A','CC','AC','H'],
- ['spawn_agent','write','A','AA','AA','H'],['resume_agent','write','A','AA','AA','H'],['cancel_agent','write','A','AA','AA','H'],
+ ['spawn_agent','write','A','AA','AA','H'],['resume_agent','write','A','AA','AA','H'],['task_graph','write','A','AA','AA','H'],['cancel_agent','write','A','AA','AA','H'],
  ['worktree','write','A','CC','CC','H'],['dev_sync','write','A','CC','CC','H'],['sandbox','write','A','CC','CC','H'],
  ['exec','exec','A','CC','CC','H'],['terminal','exec','A','CC','CC','H'],
- ['browser','network','A','CC','CC','H'],['mcp__notion__search','network','A','CC','CC','H'],['mcp_resources','network','A','CC','CC','H'],
+ ['browser','network','A','CC','CC','H'],['mcp__notion__search','network','A','CC','CC','H'],['mcp_resources','network','A','CC','CC','H'],['neon_plan','network','A','CC','CC','H'],
  ['agentos_settings','admin','A','CC','CC','H'],['agentos_upgrade','admin','A','CC','CC','H'],['remote_agent','admin','A','CC','CC','H'],
  ['remote_vm','admin','A','CC','CC','H'],['automation_save','admin','A','CC','CC','H'],
  // OpenClaw parity (apps/control/src/native-tools-openclaw/): apply_patch edits like edit_file (only inside the work folder).
@@ -66,7 +66,7 @@ describe('permission modes',()=>{
    // full allows every call in the contract (what it still keeps and whom it applies to is the server's, native-agent.ts guardCall).
    expect([at('full',tool,risk,true),at('full',tool,risk,false),at('full',tool,risk,undefined,true)],tool).toEqual(['A','A','A']);
    // Listing tools (nothing known about the call): only plan hides, and it hides exactly the non-read tools.
-   for(const mode of permissionModes)expect(modeDecision(mode,{tool,risk}),mode+' '+tool).toBe(mode==='plan'&&risk!=='read'?'hide':mode==='plan'||mode==='auto'||mode==='full'||risk==='read'||risk==='write-own'||['spawn_agent','resume_agent','cancel_agent','wait_agent','list_agents'].includes(tool)?'allow':'confirm');
+   for(const mode of permissionModes)expect(modeDecision(mode,{tool,risk}),mode+' '+tool).toBe(mode==='plan'&&risk!=='read'?'hide':mode==='plan'||mode==='auto'||mode==='full'||risk==='read'||risk==='write-own'||['spawn_agent','resume_agent','task_graph','cancel_agent','wait_agent','list_agents'].includes(tool)?'allow':'confirm');
   }
  });
 

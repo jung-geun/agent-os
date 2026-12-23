@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
 import {isNativeImage,nativeAttachmentLimits,SessionListQuery} from '@agent-os/contracts/native-agent';
+import {withoutStored} from '@agent-os/contracts/stored-quota';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import type {NativeAgentService} from './native-agent.ts';
@@ -46,6 +47,20 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  // The conversation's tool permission mode (native-permission-mode.ts), and the owner's default for a conversation not created yet.
  app.put('/api/native-agent/sessions/:id/permission-mode',async request=>{await owner(request,true);return agent.setSessionPermissionMode(Id.parse(request.params).id,request.body);});
  app.get('/api/native-agent/sessions/:id/permission-mode',async request=>{await owner(request);const {id}=Id.parse(request.params);await agent.getSession(id);return agent.permissionMode(id);});
+ // Neon plans (neon-plans.ts): the conversation's switch and its plan card. A plan is made in the background; the card says when it is done.
+ const neonOf=async(request:FastifyRequest,mutation=false)=>{
+  await owner(request,mutation);
+  const session=await agent.getSession(Id.parse(request.params).id);
+  if(session.parentSessionId!==null)throw new AppError('subsession_read_only','하위 세션에서는 쓸 수 없습니다. 상위 대화에서 쓰세요.',409);
+  return session.id;
+ };
+ const byOwner={kind:'owner' as const};
+ app.get('/api/native-agent/sessions/:id/neon',async request=>agent.neon.view(await neonOf(request)));
+ app.put('/api/native-agent/sessions/:id/neon',async request=>agent.neon.setEnabled(await neonOf(request,true),request.body,byOwner));
+ app.post('/api/native-agent/sessions/:id/neon/plan',{bodyLimit:32*1024},async(request,reply)=>{const id=await neonOf(request,true);await agent.neon.start(id,request.body,byOwner);return reply.code(202).send(await agent.neon.view(id));});
+ app.put('/api/native-agent/sessions/:id/neon/plan',{bodyLimit:256*1024},async request=>agent.neon.edit(await neonOf(request,true),request.body,byOwner));
+ app.post('/api/native-agent/sessions/:id/neon/plan/run',async(request,reply)=>{const id=await neonOf(request,true);return reply.code(202).send(await agent.neon.run(id,request.body,byOwner));});
+ app.post('/api/native-agent/sessions/:id/neon/plan/discard',async request=>agent.neon.discard(await neonOf(request,true),request.body,byOwner));
  // User-defined commands, prompt templates and skills for the input box's "/" list (custom-commands.ts); read-only.
  app.get('/api/native-agent/commands',async request=>{await owner(request);return agent.customCommands();});
  app.get('/api/native-agent/permission-mode',async request=>{await owner(request);return {mode:await agent.defaultPermissionMode(),own:false};});
@@ -126,6 +141,8 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.get('/api/native-agent/sessions',async request=>{await owner(request);const query=SessionListQuery.parse(request.query??{});return agent.listSessions(query.archived,{background:query.background==='1'});});
  // Work the conversation started that still runs after its last run (native-background.ts); the open conversation polls it while there is any.
  app.get('/api/native-agent/sessions/:id/background',async request=>{await owner(request);return agent.sessionBackground(Id.parse(request.params).id);});
+ // Its task graphs (native-task-graph.ts): the 태스크 panel shows every task with its state, dependencies and sub-agent.
+ app.get('/api/native-agent/sessions/:id/task-graphs',async request=>{await owner(request);return agent.taskGraphs(Id.parse(request.params).id);});
  app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
  app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id);});
  // The chat's side panel: what the next request carries part by part (estimated), the compaction setting, tools and workspace.
@@ -171,14 +188,20 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  });
  app.post('/api/native-agent/attachments',{bodyLimit:Math.ceil(nativeAttachmentLimits.fileBytes/3)*4+4096},async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.uploadAttachment(request.body));});
  // A side command ("btw"): answered beside the conversation, never recorded in it.
- app.post('/api/native-agent/side',async request=>{await owner(request,true);return agent.sideCommand(request.body);});
+ /** `storedQuota=1`: the client reads NativeUsageAccount.stored (stored-quota.ts); an older one refuses the whole answer for it. */
+ const readsStored=(query:unknown)=>z.object({storedQuota:z.string().optional()}).parse(query??{}).storedQuota==='1';
+ app.post('/api/native-agent/side',async request=>{await owner(request,true);const answer=await agent.sideCommand(request.body);return answer.usages&&!readsStored(request.query)?{...answer,usages:withoutStored(answer.usages,Date.now())}:answer;});
  // Tokens and API-equivalent cost per model, provider, account and source over a time range (사용량 통계).
  app.get('/api/native-agent/stats',async request=>{await owner(request);return agent.stats(request.query??{});});
  /** Adds how many conversations have only background work left, for a client that asked (older ones refuse an unknown field). */
  const withBackground=async<T extends object>(query:unknown,answer:T)=>z.object({background:z.string().optional()}).parse(query??{}).background==='1'?{...answer,background:await agent.backgroundConversations()}:answer;
  // The desktop's top status bar: work in progress, today's activity, the tightest subscription quota and tokens (native-statusbar.ts).
  const statusbar=new NativeStatusbarService({db:agent.db,stats:query=>agent.stats(query),usages:async()=>(await agent.sideCommand({message:'/usages'})).usages});
- app.get('/api/native-agent/statusbar',async request=>{await owner(request);return withBackground(request.query,await statusbar.read(request.query??{}));});
+ app.get('/api/native-agent/statusbar',async request=>{
+  await owner(request);
+  const bar=await statusbar.read(request.query??{});
+  return withBackground(request.query,bar.quota.usages&&!readsStored(request.query)?{...bar,quota:{...bar.quota,usages:withoutStored(bar.quota.usages,Date.now())}}:bar);
+ });
  // The agent chat's 대시보드: what each run is doing, today's endings, questions waiting, newest errors, per channel (native-dashboard.ts).
  const dashboard=new NativeDashboardService({db:agent.db});
  app.get('/api/native-agent/dashboard',async request=>{await owner(request);return withBackground(request.query,await dashboard.read(request.query??{}));});

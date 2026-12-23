@@ -171,7 +171,7 @@ describe('CLI account task panes',()=>{
  it('keeps every route owner-only: no session, delegated owner, missing CSRF and agents are refused',async()=>{
   await ready('review','subscription');
   const targets=cliAccountPaneRoutes.map(([method,path])=>({method,url:path.replace(':id','review')}));
-  expect(targets).toHaveLength(5);
+  expect(targets).toHaveLength(7);
   for(const {method,url} of targets){
    const payload=url.endsWith('/activate')?{auth:'subscription'}:method==='POST'?{}:undefined;
    // The fixture checks CSRF before the session on a mutation, as the real one does.
@@ -198,6 +198,71 @@ describe('CLI account task panes',()=>{
   expect((await app.inject({method:'POST',url:base+'/review/start',headers,payload:{prompt:'do the task'}})).statusCode).toBe(409);
   // Only the folders prepare made exist; the fixture never logged in anywhere.
   expect(await readdir(join(root,'claude-code','review'))).toEqual([]);
+ });
+
+ it('checks what is missing without running a CLI or telling where a profile is',async()=>{
+  const trace=join(dir,'ran');
+  for(const name of ['claude','codex'])await writeFile(join(bin,name),'#!/bin/sh\necho ran >> '+trace+'\n',{mode:0o755});
+  const row=async(id:string)=>{const {accounts}=await panes.check();const {profile,login,active,lastUsedAt}=accounts.find(item=>item.id===id)!;return {profile,login,active,lastUsedAt};};
+  expect(await row('review')).toEqual({profile:'missing',login:'unknown',active:false,lastUsedAt:null});
+  expect(await row('coding')).toMatchObject({profile:'missing',login:'missing'});
+  const claude=await panes.prepare('review'),codex=await panes.prepare('coding');
+  // Text for the owner's own terminal: quoted for a shell, the plan login for Claude, file storage for Codex.
+  expect(claude.loginCommand).toBe('CLAUDE_CONFIG_DIR='+claude.profileDir+' claude auth login --claudeai');
+  expect(codex.loginCommand.startsWith('CODEX_HOME='+codex.profileDir+" codex -c '")).toBe(true);
+  expect(codex.loginCommand.endsWith('="file"\' login')).toBe(true);
+  const spaced=new CliAccountTaskPanes({registry,store,profileRoot:join(dir,"it's a root"),hc:async()=>hc,home:dir,binDirs:[bin]});
+  const quoted=await spaced.prepare('review'),shown=await run('/bin/sh',['-c','claude(){ printf %s "$CLAUDE_CONFIG_DIR"; }; '+quoted.loginCommand]);
+  expect(shown.stdout).toBe(quoted.profileDir);
+  await panes.activate('review',{auth:claude.auth});
+  await writeFile(join(codex.profileDir,'auth.json'),'fixture sentinel, never read',{mode:0o600});
+  await panes.activate('coding',{auth:codex.auth});
+  expect(await row('review')).toMatchObject({profile:'ready',login:'unknown',active:true});
+  expect(await row('coding')).toMatchObject({profile:'ready',login:'present',active:true});
+  await chmod(join(codex.profileDir,'auth.json'),0o644);
+  expect(await row('coding')).toMatchObject({login:'missing'});
+  await rename(claude.profileDir,claude.profileDir+'-old');await mkdir(claude.profileDir,{mode:0o700});
+  expect(await row('review')).toMatchObject({profile:'changed',active:true});
+  await chmod(claude.profileDir,0o755);
+  expect(await row('review')).toMatchObject({profile:'unsafe',active:true});
+  // A dangling link is told apart from a CLI that is not there, and a working one further on wins over it.
+  await rm(join(bin,'codex'));await symlink(join(dir,'gone'),join(bin,'codex'));await rm(join(bin,'claude'));hcAvailable=false;
+  const checked=await panes.check();
+  expect(checked).toMatchObject({hc:false,clis:[{cli:'claude-code',state:'missing',at:null},{cli:'codex',state:'broken',at:'~/bin/codex'}]});
+  const other=join(dir,'other');await mkdir(other);await writeFile(join(other,'codex'),fakeCli,{mode:0o755});
+  expect((await new CliAccountTaskPanes({registry,store,profileRoot:root,hc:async()=>hc,home:dir,binDirs:[bin,other]}).check()).clis[1]).toEqual({cli:'codex',state:'ok',at:null});
+  await chmod(join(codex.profileDir,'auth.json'),0o600);
+  await expect(panes.start('coding',{prompt:'do the task'})).rejects.toThrow('~/bin/codex');
+  const answer=await app.inject({url:base+'/check',headers});
+  expect(answer.statusCode).toBe(200);expect(answer.headers['cache-control']).toBe('no-store');
+  expect(answer.body).not.toContain(root);expect(answer.body).not.toContain('sentinel');
+  expect(await readdir(dir)).not.toContain('ran');expect(calls).toEqual([]);
+ });
+
+ it('lists only the panes of CLI accounts, with their end, and never a command line',async()=>{
+  const claude=await panes.prepare('review');await panes.activate('review',{auth:claude.auth});
+  await panes.start('review',{prompt:'secret-looking prompt'});
+  expect((await panes.check()).accounts.find(item=>item.id==='review')!.lastUsedAt).toBe('2026-12-22T00:00:00.000Z');
+  // A broken last-use file is no record, not an error, and does not stop a start.
+  await store.setAtomic('cli-account-last-use.json','{');
+  expect((await panes.check()).accounts.every(item=>item.lastUsedAt===null)).toBe(true);
+  const labels={agentos:'1','agentos.by':'owner','agentos.account':'review'},raw:Record<string,Record<string,unknown>>={
+   t1:{state:'live',labels,created_ms:1_000,argv:['/usr/bin/env','-i','secret-looking prompt']},t2:{state:'finished',labels,created_ms:2_000,finished_ms:5_000,exit_code:0,title:'secret-looking prompt'},
+   t3:{state:'finished',labels,created_ms:3_000,finished_ms:4_000,exit_code:1},t4:{state:'finished',labels,created_ms:4_000,finished_ms:4_500,exit_code:null,reason:'killed',signal:1},
+   t5:{state:'live',labels:{agentos:'1','agentos.by':'owner'},created_ms:5_000}};
+  const asked:string[][]=[];let broken=false;
+  const listing=new CliAccountTaskPanes({registry,store,profileRoot:root,home:dir,binDirs:[bin],hc:async()=>async args=>{asked.push(args);
+   if(broken)return {stdout:'',stderr:'secret-looking prompt',code:1};
+   return args[0]==='ls'?{stdout:JSON.stringify({terminals:[...Object.keys(raw),'t6'].map(address=>({address}))}),stderr:'',code:0}:raw[args[1]!]?{stdout:JSON.stringify({address:args[1],...raw[args[1]!]}),stderr:'',code:0}:{stdout:'',stderr:'gone',code:1};}});
+  const result=await listing.tasks();
+  expect(asked[0]).toEqual(['ls','--json','--all','--label','agentos=1','--label','agentos.by=owner']);
+  expect(result.unread).toBe(1);
+  expect(result.tasks.map(item=>[item.address,item.state,item.exitCode])).toEqual([['t4','stopped',null],['t3','failed',1],['t2','done',0],['t1','running',null]]);
+  expect(result.tasks[2]).toEqual({address:'t2',name:null,account:'review',state:'done',exitCode:0,startedAt:'1970-01-01T00:00:02.000Z',endedAt:'1970-01-01T00:00:05.000Z'});
+  expect(JSON.stringify(result)).not.toContain('secret-looking');
+  // One failed read is an error, never "nothing runs".
+  broken=true;await expect(listing.tasks()).rejects.toMatchObject({status:503,message:expect.not.stringContaining('secret-looking')});
+  hcAvailable=false;expect(await panes.tasks()).toEqual({tasks:[],unread:0});
  });
 
  it('names the login and logout inputs an account pane must not be given',()=>{

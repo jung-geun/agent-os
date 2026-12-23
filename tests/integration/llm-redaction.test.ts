@@ -13,7 +13,7 @@ import {LlmRedaction,llmRedactionSettingRows,redactionPromptLine,SecretVault} fr
 import {lightText} from '../../apps/control/src/light-model.ts';
 import {safety} from '../../apps/control/src/safety-runtime.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
-import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn} from './native-model.ts';
+import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn,nativeLightSpec} from './native-model.ts';
 import {samples} from './secret-samples.ts';
 
 /*
@@ -184,7 +184,7 @@ describe('LLM requests carry placeholders for secrets',()=>{
  it('(e) compaction summaries, titles and light-model requests carry no secrets',async()=>{
   const small={...nativeSpec,contextWindow:20000,name:'Haiku 5.5'};
   const isSummary=(request:ModelStreamRequest)=>systemPromptOf(request).startsWith('You compress');
-  const model=scriptedModel(request=>isSummary(request)?{text:'요약: 키 '+(first(allText(request),'api-key')??'?')+' 로 배포를 준비했다.',input:2000}:{text:'답변',input:12000},[small]);
+  const model=scriptedModel(request=>isSummary(request)?{text:'요약: 키 '+(first(allText(request),'api-key')??'?')+' 로 배포를 준비했다.',input:2000}:{text:'답변',input:12000},[small,nativeLightSpec]);
   const service=await make(model,{model:small.id}),session=await service.createSession({});
   await finish(service,(await send(service,session.id,message+'\n'+'가'.repeat(12000))).runId);
   await finish(service,(await send(service,session.id,'그다음 할 일을 알려줘')).runId);

@@ -27,6 +27,8 @@ describe('sub-session titles: heuristic',()=>{
  });
 });
 
+const light={...nativeSpec,id:'claude-haiku-5-5',name:'Fixture Haiku',reasoning:true,efforts:['off','low','medium','high'] as NativeEffort[],cost:{input:0.1,output:0.5,cacheRead:0,cacheWrite:0}};
+
 describe('sub-session titles from the small model',()=>{
  let f:IntegrationFixture,agent:NativeAgentService|undefined;
  beforeEach(async()=>{f=await integrationFixture();await mkdir(join(f.config.home,'native-workspace'),{recursive:true});},60000);
@@ -49,13 +51,12 @@ describe('sub-session titles from the small model',()=>{
  };
  const childSession=async(service:NativeAgentService)=>(await service.listSessions()).items.find(item=>item.parentSessionId!==null);
  const childTitles=async(service:NativeAgentService,sessionId:string)=>{const sub=await childSession(service);return sub?(await service.detail(sessionId)).events.filter(event=>event.type==='session.titled'&&event.sessionId===sub.id).map(event=>event.payload):[];};
- /** A small model that reasons: Luna-like, cheaper than the conversation's model, and able to switch reasoning off. */
- const luna={...nativeSpec,id:'fixture-luna',name:'Fixture luna',reasoning:true,efforts:['off','low','medium','high'] as NativeEffort[],cost:{input:0.1,output:0.5,cacheRead:0,cacheWrite:0}};
+ /** A small model that reasons: Haiku-like, cheaper than the conversation's model, and able to switch reasoning off. */
  const own={...nativeSpec,cost:{input:3,output:15,cacheRead:0,cacheWrite:0}};
 
  it('titles a sub-session at once from its task, then by the model as it starts, then from its answer when it finished',async()=>{
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
-  const model=scriptedModel(parentAndChild({text:'auth.ts의 토큰 만료 검사를 고쳤습니다.'}),[nativeSpec],request=>{
+  const model=scriptedModel(parentAndChild({text:'auth.ts의 토큰 만료 검사를 고쳤습니다.'}),[nativeSpec,light],request=>{
    const system=systemPromptOf(request);
    if(system.includes('has finished'))return {text:'"토큰 만료 버그 수정."'};
    if(system.includes('sub-agent'))return {hold:gate,text:'로그인 버그 수정'};
@@ -66,8 +67,12 @@ describe('sub-session titles from the small model',()=>{
   // Before the model answers, the sub-session already has a short title from its task, without the boilerplate.
   await until(async()=>(await childSession(service))!==undefined,'sub-session');
   expect((await childSession(service))!.title).toBe('로그인 버그 고치기');
-  release();
-  await service.completion(runId,AbortSignal.timeout(20_000));
+  try{
+   await until(async()=>model.titleRequests.some(request=>systemPromptOf(request).includes('handed to a sub-agent')),'held child title');
+   expect(await service.completion(runId,AbortSignal.timeout(3_000))).toMatchObject({state:'succeeded',finalText:'다 했습니다'});
+   expect((await childSession(service))?.lastState).toBe('succeeded');
+   expect((await childSession(service))?.title).toBe('로그인 버그 고치기');
+  }finally{release();}
   await service.whenIdle();
   const sub=(await childSession(service))!;
   expect(sub.title).toBe('토큰 만료 버그 수정');
@@ -84,7 +89,7 @@ describe('sub-session titles from the small model',()=>{
  });
 
  it('keeps the heuristic title and finishes the run normally when the title model fails',async()=>{
-  const model=scriptedModel(parentAndChild({text:'고쳤습니다'}),[nativeSpec],request=>systemPromptOf(request).includes('sub-agent')?{fail:{message:'title model down',code:'x'}}:{text:'자동 제목'});
+  const model=scriptedModel(parentAndChild({text:'고쳤습니다'}),[nativeSpec,light],request=>systemPromptOf(request).includes('sub-agent')?{fail:{message:'title model down',code:'x'}}:{text:'자동 제목'});
   const service=await make(model),session=await service.createSession({});
   const result=await service.completion((await service.submit(session.id,{message:'버그 고쳐줘',idempotencyKey:'t2'})).runId,AbortSignal.timeout(20_000));
   expect(result).toMatchObject({state:'succeeded',finalText:'다 했습니다'});
@@ -98,7 +103,7 @@ describe('sub-session titles from the small model',()=>{
 
  it('titles a sub-session as it starts with a reasoning small model: reasoning off and room for the title',async()=>{
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
-  const model=scriptedModel(parentAndChild({hold:gate,text:'고쳤습니다'}),[own,luna],request=>{
+  const model=scriptedModel(parentAndChild({hold:gate,text:'고쳤습니다'}),[own,light],request=>{
    // What a reasoning model does with 80 output tokens and its default reasoning: it thinks them away and writes no text.
    if(request.options.reasoning!==undefined||(request.options.maxTokens??0)<=80)return {thinking:'제목을 생각하는 중…'};
    return {thinking:'짧게',text:systemPromptOf(request).includes('sub-agent')?'로그인 버그 수정':'자동 제목'};
@@ -110,40 +115,80 @@ describe('sub-session titles from the small model',()=>{
   expect(await childTitles(service,session.id)).toEqual([{title:'로그인 버그 수정'}]);
   const asked=model.titleRequests.find(request=>systemPromptOf(request).includes('handed to a sub-agent'))!;
   expect(asked.options).toEqual({maxTokens:200});
-  expect(model.titleModels.every(id=>id==='fixture-luna')).toBe(true);
+  expect(model.titleModels.every(id=>id===light.id)).toBe(true);
   release();
   await service.completion(runId,AbortSignal.timeout(20_000));await service.whenIdle();
  });
 
  it('asks a model that cannot switch reasoning off at its lowest level, with room to think',async()=>{
-  const thinker={...luna,efforts:['low','medium','high'] as NativeEffort[]};
+  const thinker={...light,efforts:['low','medium','high'] as NativeEffort[]};
   const model=scriptedModel(()=>({text:'답'}),[own,thinker]);
   const service=await make(model),session=await service.createSession({});
   await service.completion((await service.submit(session.id,{message:'안녕',idempotencyKey:'r2'})).runId,AbortSignal.timeout(20_000));await service.whenIdle();
   expect(model.titleRequests[0]!.options).toEqual({maxTokens:2048,reasoning:'low'});
  });
 
- it('falls back to the conversation\'s own model when the small one answers nothing, and reports that once',async()=>{
+ it('keeps both existing titles when the light model answers nothing, with no main-model fallback',async()=>{
   const problems:string[]=[];
-  const model=scriptedModel(parentAndChild({text:'고쳤습니다'}),[own,luna],(request,modelId)=>modelId==='fixture-luna'?{thinking:'생각만 하고 끝'}:{text:systemPromptOf(request).includes('has finished')?'토큰 만료 버그 수정':systemPromptOf(request).includes('sub-agent')?'로그인 버그 수정':'자동 제목'});
-  const service=await make(model,{onError:error=>problems.push(error instanceof Error?error.message:String(error))}),session=await service.createSession({});
+  const model=scriptedModel(parentAndChild({text:'고쳤습니다'}),[own,light],()=>({thinking:'생각만 하고 끝'}));
+  const service=await make(model,{onError:error=>problems.push(String(error))}),session=await service.createSession({title:'기존 제목'});
   await service.completion((await service.submit(session.id,{message:'버그 고쳐줘',idempotencyKey:'r3'})).runId,AbortSignal.timeout(20_000));await service.whenIdle();
-  expect(await childTitles(service,session.id)).toEqual([{title:'로그인 버그 수정'},{title:'토큰 만료 버그 수정',final:true}]);
-  expect((await service.getSession(session.id)).title).toBe('자동 제목');
-  // Every title went to the small model first, then to the conversation's own.
-  expect(model.titleModels.filter(id=>id==='fixture-luna').length).toBe(model.titleModels.filter(id=>id===own.id).length);
-  // A title model that fails is reported once; the difficulty classifier of the spawn (native-task-class.ts) asks the same small
-  // model as a side request, which has its own once-only report ("보조 모델 …").
-  const titleProblems=problems.filter(problem=>problem.includes('fixture-luna')&&problem.includes('제목 모델'));
-  expect(titleProblems).toHaveLength(1);
-  expect(problems.filter(problem=>problem.includes('fixture-luna')&&problem.includes('보조 모델')).length).toBeLessThanOrEqual(1);
-  expect(titleProblems[0]).toContain('only reasoning');
+  expect(await childTitles(service,session.id)).toEqual([{title:'로그인 버그 고치기',final:true}]);
+  expect((await service.getSession(session.id)).title).toBe('기존 제목');
+  expect(new Set(model.titleModels)).toEqual(new Set([light.id]));
+  expect(problems.filter(problem=>problem.includes('제목 모델'))).toEqual([expect.stringContaining('only reasoning')]);
+ });
+
+ it('skips title generation without a light model',async()=>{
+  const model=scriptedModel(()=>({text:'답'}),[own]);
+  const service=await make(model),session=await service.createSession({title:'기존 제목'});
+  await service.completion((await service.submit(session.id,{message:'안녕',idempotencyKey:'no-light'})).runId);
+  await service.whenIdle();
+  expect(model.titleRequests).toHaveLength(0);
+  expect((await service.getSession(session.id)).title).toBe('기존 제목');
+ });
+
+ it('finishes both queued runs before the delayed title; a same-text manual title wins',async()=>{
+  let releaseTitle!:()=>void,releaseMain!:()=>void;
+  const titleGate=new Promise<void>(resolve=>{releaseTitle=resolve;}),mainGate=new Promise<void>(resolve=>{releaseMain=resolve;});
+  const model=scriptedModel((_request,call)=>call===0?{hold:mainGate,text:'첫 답'}:{text:'다음 답'},[own,light],()=>({hold:titleGate,text:'늦은 제목'}));
+  const stream=model.api.streamApproved,mainModels:string[]=[];
+  model.api.streamApproved=(id,chosen,request,authority,limit)=>{
+   if(!systemPromptOf(request).startsWith('You write the title'))mainModels.push(chosen);
+   return stream(id,chosen,request,authority,limit);
+  };
+  const service=await make(model),session=await service.createSession({title:'기존 제목'});
+  try{
+   const first=await service.submit(session.id,{message:'첫 요청',idempotencyKey:'t-held'});
+   await until(async()=>model.titleRequests.length===1,'held conversation title');
+   const second=await service.submit(session.id,{message:'다음 요청',idempotencyKey:'t-next',queueMode:'followUp'});
+   releaseMain();
+   expect(await service.completion(first.runId,AbortSignal.timeout(3_000))).toMatchObject({state:'succeeded',finalText:'첫 답'});
+   expect(await service.completion(second.runId,AbortSignal.timeout(3_000))).toMatchObject({state:'succeeded',finalText:'다음 답'});
+   expect(model.titleModels).toEqual([light.id]);
+   expect(mainModels).toEqual([own.id,own.id]);
+   expect(await service.setSessionTitle(session.id,'기존 제목')).toMatchObject({changed:false,kept:true});
+  }finally{releaseMain();releaseTitle();}
+  await service.whenIdle();
+  expect(model.titleRequests).toHaveLength(1);
+  expect((await service.getSession(session.id)).title).toBe('기존 제목');
+  expect((await service.detail(session.id)).events.filter(event=>event.type==='session.titled').map(event=>event.payload)).toEqual([{title:'기존 제목',manual:true}]);
+ });
+
+ it('keeps a title chosen before the first run, even without a manual event yet',async()=>{
+  const model=scriptedModel(()=>({text:'답'}),[own,light]);
+  const service=await make(model),session=await service.createSession({});
+  expect(await service.setSessionTitle(session.id,'실행 전 제목')).toMatchObject({kept:true});
+  await service.completion((await service.submit(session.id,{message:'안녕',idempotencyKey:'manual-first'})).runId);
+  await service.whenIdle();
+  expect(model.titleRequests).toHaveLength(0);
+  expect((await service.getSession(session.id)).title).toBe('실행 전 제목');
  });
 
  it('retitles a working sub-session from its first todo list, while it still works',async()=>{
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   const child=(request:ModelStreamRequest):Turn=>toolResults(request).length?{hold:gate,text:'고쳤습니다'}:{tools:[{name:'todo_write',args:{todos:[{content:'auth.ts 토큰 검사 읽기',status:'in_progress'},{content:'만료 검사 고치기',status:'pending'}]}}]};
-  const model=scriptedModel(parentAndChild(child),[nativeSpec],request=>{
+  const model=scriptedModel(parentAndChild(child),[nativeSpec,light],request=>{
    const system=systemPromptOf(request);
    if(system.includes('working on'))return {text:JSON.stringify(request).includes('auth.ts 토큰 검사 읽기')?'토큰 검사 코드 분석':'?'};
    if(system.includes('has finished'))return {text:'토큰 만료 버그 수정'};
@@ -162,7 +207,7 @@ describe('sub-session titles from the small model',()=>{
  it('refreshes a working sub-session\'s title now and then only when its work moved on, within the cap',async()=>{
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   const child=(request:ModelStreamRequest):Turn=>toolResults(request).length?{hold:gate,text:'고쳤습니다'}:{text:'먼저 auth.ts의 만료 검사를 살펴봅니다.',tools:[{name:'list_dir',args:{}}]};
-  const model=scriptedModel(parentAndChild(child),[nativeSpec],request=>{
+  const model=scriptedModel(parentAndChild(child),[nativeSpec,light],request=>{
    const system=systemPromptOf(request);
    if(system.includes('working on'))return {text:'만료 검사 살펴보기'};
    if(system.includes('sub-agent'))return {text:'로그인 버그 수정'};
@@ -190,7 +235,7 @@ describe('conversation titles while it goes on',()=>{
  it('is titled from its first message before the answer, kept while the topic stays and retitled when it moves on',async()=>{
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   let topic='KEEP';
-  const model=scriptedModel((_request,call)=>call===0?{hold:gate,text:'첫 답'}:{text:'답'},[nativeSpec],request=>{
+  const model=scriptedModel((_request,call)=>call===0?{hold:gate,text:'첫 답'}:{text:'답'},[nativeSpec,light],request=>{
    if(systemPromptOf(request).includes('KEEP'))return {text:topic};
    return {text:'채팅 읽기 확인'};
   });
@@ -231,7 +276,7 @@ describe('conversation titles while it goes on',()=>{
   const model=scriptedModel((request,call)=>{
    if(call===0)return {tools:[{name:'rename_conversation',args:{title:'  "배포 계획"  '}}]};
    return {text:toolResults(request).length?'제목을 바꿨습니다':'답'};
-  },[nativeSpec],()=>({text:'자동 제목'}));
+  },[nativeSpec,light],()=>({text:'자동 제목'}));
   // rename_conversation is an optional tool (native-prompt.ts); loaded from the start here, as agent.eagerTools does.
   await writeEagerTools(f.store,['rename_conversation']);
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:join(f.config.home,'native-workspace'),protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{}});

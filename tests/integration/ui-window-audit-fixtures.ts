@@ -14,17 +14,36 @@ import {studioAnswer,studioId,studioWindows} from './studio-ui-fixtures.ts';
 import {activityStatus,activitySummary} from './activity-ui-fixtures.ts';
 import {fakeFsAnswer} from './disk-explorer-ui-fixtures.ts';
 import {projectDetail,projectList,projectTodoClosed,projectTodoDetail,projectTodoList,sessionTodoBoard} from './projects-ui-fixtures.ts';
-import {automationList,historyOf as automationHistoryOf} from './automation-ui-fixtures.ts';
+import {automationDeferredList,automationList,historyOf as automationHistoryOf} from './automation-ui-fixtures.ts';
 import {fakeVanishingVaultFolder,fakeVaultFolder,vaultGraph,vaultGraphUploadAnswer} from './agent-vault-ui-fixtures.ts';
 import {remoteAccessStatus,remoteSessions} from './remote-access-ui-fixtures.ts';
 import {mcpAuditWindows,mcpConnectorList,mcpServerList} from './mcp-ui-fixtures.ts';
-import {statusbarFixture} from './statusbar-fixtures.ts';
+import {statusbarFixture,type StatusbarVariant} from './statusbar-fixtures.ts';
 import {tierSettingsCustom,tierSettingsDefault} from './model-tier-fixtures.ts';
 import {settingsCatalogue} from './settings-catalogue-fixtures.ts';
 const now=Date.parse('2026-12-09T09:30:00.000Z');
 export const iso=(minutesAgo=0)=>new Date(now-minutesAgo*60_000).toISOString();
 export const hex=(seed:string,length=64)=>{let out='';for(let index=0;out.length<length;index++)out+=((seed.charCodeAt(index%seed.length)*31+index*17)%256).toString(16).padStart(2,'0');return out.slice(0,length);};
 export const uuid=(n:number)=>{const h=hex('id'+n,32);return `${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;};
+
+// ---- Neon plans (neon-plan.tsx) ----
+const neonPlan={nodes:[
+ {id:'survey-current-authentication-flows',title:'현재 인증 흐름과 세션 저장 방식을 모두 조사해서 바꿔야 할 곳을 표로 정리하기',task:'apps/control/src/auth.ts와 그것을 부르는 모든 경로를 읽고, 로그인·갱신·로그아웃·세션 만료의 진입점을 표로 정리한다. 각 줄에 파일 경로와 지금 동작을 적는다.',role:'task',dependsOn:[],check:'표에 모든 진입점이 있고 각 줄에 파일 경로가 있다.'},
+ {id:'api',title:'세션 API를 새 형식으로 바꾸기',task:'세션 응답에 만료 시각을 넣는다.',role:'coding',dependsOn:['survey-current-authentication-flows'],check:'pnpm vitest run tests/integration/auth-login-primitives.test.ts 가 통과한다.'},
+ {id:'web',title:'로그인 화면 맞추기',task:'새 응답을 읽도록 화면을 바꾼다.',role:'coding',dependsOn:['survey-current-authentication-flows'],check:'브라우저 테스트가 통과한다.'},
+ {id:'verify',title:'통합 확인과 문서 갱신',task:'전체 테스트를 실행하고 문서를 고친다.',role:'coding',dependsOn:['api','web'],check:'실패한 테스트가 0개다.'},
+],assumptions:['기존 세션은 만료될 때까지 그대로 유효해야 합니다.'],risks:['외부 클라이언트가 옛 응답 형식을 쓰고 있으면 로그인이 끊길 수 있습니다.']};
+const neonCard=(change:Record<string,unknown>)=>({id:uuid(890),revision:0,state:'ready',goal:'로그인 세션을 새 형식으로 바꾸되 기존 사용자의 로그인은 끊기지 않게 해 줘',plan:null,draft:null,reason:null,fallback:false,startedAt:iso(1),durationMs:8200,tokens:4213,...change});
+const neonView=(card:unknown,change:Record<string,unknown>={})=>({enabled:false,ready:true,reason:null,connection:'Gemini (Antigravity CLI)',model:'gemini-pro-orchestrator-neon',card,...change});
+/** The states of the plan card, and the switch when the model cannot be used. */
+export const neonStates={
+ ready:neonView(neonCard({plan:neonPlan}),{enabled:true}),
+ planning:neonView(neonCard({state:'planning',durationMs:null,tokens:null})),
+ draft:neonView(neonCard({state:'draft',tokens:null,draft:'1. 먼저 지금 구조를 조사합니다.\n2. 세션 API를 바꿉니다.\n3. https://example.invalid/a-very-long-address/that-has-no-space-to-break-at/anywhere/in/it 를 참고해 화면을 바꿉니다.',reason:'정해진 형식의 계획이 아닙니다. 한 번 고쳐 달라고 했지만 여전히 맞지 않습니다.'})),
+ failed:neonView(neonCard({state:'failed',tokens:null,fallback:true,reason:'Gemini 구독 한도 또는 속도 제한에 걸렸습니다. 한도가 초기화된 뒤 다시 시도하거나 다른 모델·계정을 쓰세요.'})),
+ missing:neonView(null,{enabled:true,ready:false,reason:'"Gemini (Antigravity CLI)" 연결의 모델 목록에 gemini-pro-orchestrator-neon 이(가) 없습니다. 연결에서 "모델 목록 갱신"을 누르거나 이 계정의 Antigravity 요금제를 확인하세요.'}),
+} as const;
+const neonAnswer=(state:keyof typeof neonStates)=>(method:string,pathname:string)=>method==='GET'&&/^\/api\/native-agent\/sessions\/[^/]+\/neon$/.test(pathname)?{status:200,body:neonStates[state]}:null;
 
 const facets=(items:{kind:string;category:string|null}[],source:{value:string|null;label:string;count:number}[])=>{
  const count=(values:(string|null)[])=>[...new Map(values.map(value=>[value,values.filter(other=>other===value).length])).entries()].map(([value,n])=>({value,label:value??'미분류',count:n}));
@@ -124,6 +143,41 @@ const sshStage=(stage:'menu'|'add'|'add-key'|'confirm'|'mismatch'|'saved-off'|'e
  }
  await page.waitForTimeout(500);
 };
+// ---- 설정 › CLI 계정 ---- one account in every state its row can be in, and one task panel of each kind.
+const cliAccountRow=(id:string,label:string,cli:'claude-code'|'codex',over:Record<string,unknown>={})=>({id,label,cli,active:false,attestedAt:null,lastUsedAt:null,profile:'ready',login:cli==='codex'?'missing':'unknown',...over});
+export const cliAccountCheck=(over:Record<string,unknown>={})=>({hc:true,clis:[{cli:'claude-code',state:'ok',at:null},{cli:'codex',state:'ok',at:null}],accounts:[
+ cliAccountRow('claude-1','회사 계정','claude-code',{active:true,attestedAt:iso(900),lastUsedAt:iso(12)}),
+ cliAccountRow('codex-1','개인 Codex','codex',{active:true,attestedAt:iso(900),lastUsedAt:iso(3000),login:'present'}),
+ cliAccountRow('claude-2','검토용으로 따로 쓰는 아주 긴 이름의 팀 공용 계정','claude-code'),
+ cliAccountRow('claude-3','새 계정','claude-code',{profile:'missing'}),
+ cliAccountRow('codex-2','팀 Codex','codex'),
+ cliAccountRow('claude-4','권한이 열린 계정','claude-code',{profile:'unsafe'}),
+ cliAccountRow('claude-5','폴더가 바뀐 계정','claude-code',{active:true,attestedAt:iso(900),profile:'changed'}),
+],...over});
+export const cliAccountTasks=()=>({unread:0,tasks:[
+ {address:'t41',name:null,account:'claude-1',state:'running',exitCode:null,startedAt:iso(12),endedAt:null},
+ {address:'t38',name:null,account:'codex-1',state:'done',exitCode:0,startedAt:iso(75),endedAt:iso(9)},
+ {address:'t37',name:null,account:'claude-1',state:'failed',exitCode:1,startedAt:iso(90),endedAt:iso(89)},
+ {address:'t36',name:null,account:'removed-account-with-a-long-id',state:'stopped',exitCode:null,startedAt:iso(190),endedAt:iso(189)},
+]});
+export const cliAccountPrepared={id:'claude-2',cli:'claude-code',selector:'CLAUDE_CONFIG_DIR',profileDir:'/Users/owner/Library/Application Support/AgentOS/private/cli-accounts/claude-code/claude-2',program:'claude',auth:'fixture-plan',
+ loginCommand:"CLAUDE_CONFIG_DIR='/Users/owner/Library/Application Support/AgentOS/private/cli-accounts/claude-code/claude-2' claude auth login --claudeai"};
+const cliAccountStage=(stage:'add'|'add-codex'|'login'|'login-ready'|'login-refused'|'start'|'start-refused'|'stop'|'remove')=>async(page:Page)=>{
+ await page.route(url=>url.pathname.startsWith('/api/cli-account'),route=>{
+  if(route.request().method()==='GET')return route.fallback();
+  if(new URL(route.request().url()).pathname.endsWith('/start'))return route.fulfill(sshReply({error:{code:'cli_account_reauth_required',message:'이 계정의 로그인 파일이 없거나 소유자 전용이 아닙니다. 내 터미널에서 다시 로그인하세요.'}},409));
+  return route.fulfill(stage==='login-refused'?sshReply({error:{code:'cli_account_profile_unsafe',message:'프로필 폴더가 링크이거나 소유자 전용(700)이 아닙니다. 안전을 위해 사용하지 않습니다. 확인할 위치: '+cliAccountPrepared.profileDir}},403):sshReply(cliAccountPrepared));
+ });
+ const press=(name:string)=>page.getByRole('button',{name,exact:true}).click({timeout:5000});
+ if(stage.startsWith('add')){await press('계정 추가');if(stage==='add-codex')await page.getByRole('group',{name:'CLI'}).getByRole('button',{name:'Codex'}).click({timeout:5000});}
+ else if(stage.startsWith('login')){await press('검토용으로 따로 쓰는 아주 긴 이름의 팀 공용 계정 로그인 안내');if(stage!=='login'){await press('폴더 준비');await page.getByRole(stage==='login-ready'?'textbox':'alert').first().waitFor({timeout:5000});}}
+ else if(stage==='stop')await press('t41 중지');
+ else if(stage==='remove')await press('회사 계정 삭제');
+ else{await press('회사 계정 작업 시작');if(stage==='start-refused'){await page.getByLabel('작업 지시').fill('테스트를 실행하고 실패 원인을 정리해 줘');await page.getByLabel('작업 폴더').fill('/Users/owner/code/agent-os');await page.getByRole('dialog').getByRole('button',{name:'작업 시작'}).click({timeout:5000});await page.getByRole('dialog').getByRole('alert').waitFor({timeout:5000});}}
+ await page.mouse.move(0,0);await page.waitForTimeout(500);
+};
+const cliAccountAnswer=(check:unknown,tasks:unknown={tasks:[],unread:0})=>(_method:string,pathname:string):Answer|null=>pathname==='/api/cli-account-panes/check'?{body:check}:pathname==='/api/cli-account-panes/tasks'?{body:tasks}:null;
+const cliAccountsBroken=cliAccountCheck({hc:false,clis:[{cli:'claude-code',state:'missing',at:null},{cli:'codex',state:'broken',at:'~/.local/bin/codex'}]});
 const standalone={reportedAt:iso(0),eventCursor:'1200',items:[{id:uuid(600),label:'OpenClaw (이 Mac)',status:'online',lastSeenAt:iso(0),lastActivityAt:iso(1),lastActivity:{id:'act-1',tool:'agent_os_desktop',action:'command',kind:'open-app',phase:'applied',startedAt:iso(1),finishedAt:iso(1)}}]};
 
 // ---- System metrics / memory ----
@@ -586,12 +640,14 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/native-agent\/voice\/live$/,()=>({settings:{engine:'pipeline',openaiModel:'gpt-realtime-2.1',openaiVoice:'marin',geminiModel:'gemini-2.5-flash-native-audio-latest',geminiVoice:'Kore',pipelineTts:'auto',pipelineVoice:'',vadSensitivity:'medium',pushToTalk:false,language:''},engines:{pipeline:{ok:true},'realtime-openai':{ok:false,reason:'OpenAI API 키 연결이 필요합니다.'},'realtime-gemini':{ok:false,reason:'Gemini API 키 연결이 필요합니다.'},'gpt-live':{ok:false,reason:'OpenAI API 키 연결이 필요합니다.'}},pipeline:{stt:['openai'],tts:'openai'},voices:{openai:['marin'],gemini:['Kore'],gptLive:['marin','noeul'],pipeline:['alloy']},mintsLeft:6})],
  [/^\/api\/native-agent\/sessions\/[^/]+\/permission-mode$/,()=>({mode:'auto'})],
  [/^\/api\/native-agent\/permission-mode$/,()=>({mode:'auto'})],
+ [/^\/api\/native-agent\/sessions\/[^/]+\/neon$/,()=>neonView(null)],
  // 저장소 (agent-chat-repos.tsx): the sidebar's git section and the side panel's 저장소 view.
  [/^\/api\/native-agent\/sessions\/[^/]+\/git$/,(query,_method,pathname='')=>{
   const id=pathname.split('/')[4],child=id===uuid(804),tree=gitTree(2,child?'/work/fake-tests':'/work/fake-app');
   if(id===uuid(803))return {kind:'recorded',removed:true,cwd:'/work/fake-copy',snapshot:{mode:'copy',state:'finished',branch:null,dir:'/work/fake-copy',repo:'/work/original',base:'00',snapshot:false,files:1,insertions:1,deletions:0,commits:[],stat:' guide.md | 1 +',patch:'diff --git a/guide.md b/guide.md\nnew file mode 100644\n@@ -0,0 +1 @@\n+guide'}};
   return {kind:'git',cwd:tree.path,tree:{...tree,branch:child?'fix/tests':'main'},diff:gitDiff(tree.id,query),commits:gitLog(tree.id,query).commits,worktrees:[{path:tree.path,branch:'main'}]};
  }],
+ [/^\/api\/native-agent\/sessions\/[^/]+\/task-graphs$/,()=>({items:[]})],
  [/^\/api\/native-agent\/git\/repos$/,()=>gitRepos],
  [/^\/api\/native-agent\/git\/repos\/[^/]+\/diff$/,(query,_method,pathname='')=>gitDiff(pathname.split('/')[5]!,query)],
  [/^\/api\/native-agent\/git\/repos\/[^/]+\/log$/,(query,_method,pathname='')=>gitLog(pathname.split('/')[5]!,query)],
@@ -647,7 +703,7 @@ const routes:[RegExp,Handler][]=[
  [/^\/api\/agentos-settings$/,()=>settingsCatalogue({connectionId:nativeStatus.config.connectionId,model:nativeStatus.config.model})],
  [/^\/api\/activity\/summary$/,query=>activitySummary(query)],
  // The desktop menu bar's agent items (native-statusbar.ts).
- [/^\/api\/native-agent\/statusbar$/,()=>statusbarFixture(now)],
+ [/^\/api\/native-agent\/statusbar$/,()=>statusbarFixture(now,'gemini')],
  [/^\/api\/settings$/,()=>settings],
  [/^\/api\/providers$/,()=>({items:providers})],
  [/^\/api\/knowledge\/index-status$/,()=>vaultStatus],
@@ -668,6 +724,8 @@ const routes:[RegExp,Handler][]=[
   {id:'github',name:'GitHub',kind:'github',kindLabel:'GitHub',host:'https://github.com',insecureHttp:false,apiUrl:'https://api.github.com',method:'token',username:null,hasToken:true,tokenRef:null,ssh:null,scopes:['example-org'],protectedBranches:['main','master','release/*'],allowDevHosts:true,caBundle:null,memo:'',usable:true,problem:null,status:{ok:true,checkedAt:'2026-12-20T10:00:00.000Z',via:'api',login:'fake-bot',tokenScopes:['repo'],expiresAt:'2027-03-01',error:null,code:null},lastUsedAt:'2026-12-20T11:00:00.000Z',addedAt:'2026-12-19T10:00:00.000Z',updatedAt:'2026-12-19T10:00:00.000Z'},
   {id:'gitlab-self',name:'사내 GitLab (아주 긴 이름으로 줄바꿈 확인용 자체 호스팅 인스턴스)',kind:'gitlab-self',kindLabel:'자체 호스팅 GitLab',host:'https://gitlab.internal.example.com:8443',insecureHttp:false,apiUrl:null,method:'ssh',username:null,hasToken:false,tokenRef:null,ssh:{keySource:'generated',keyPath:null,publicKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE agentos-git-gitlab-self',keyFingerprint:'SHA256:FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake123',user:'git',port:2222,hostname:'gitlab.internal.example.com',hostKeyFingerprint:null,hostKeyType:null},scopes:[],protectedBranches:[],allowDevHosts:false,caBundle:null,memo:'',usable:false,problem:'호스트 키를 확인·고정하지 않았습니다',status:null,lastUsedAt:null,addedAt:'2026-12-19T10:00:00.000Z',updatedAt:'2026-12-19T10:00:00.000Z'}],
   recent:[{at:'2026-12-20T11:00:00.000Z',source:'github',host:'https://github.com',path:'example-org/app.git',action:'push',operation:'push',outcome:'denied',reason:'보호 브랜치 push 거부: main (GitHub의 보호 브랜치 규칙). 다른 브랜치에 push하고 PR/MR로 병합하세요.'}],helper:{active:true,note:null}})],
+ [/^\/api\/cli-account-panes\/check$/,()=>cliAccountCheck()],
+ [/^\/api\/cli-account-panes\/tasks$/,()=>cliAccountTasks()],
  [/^\/api\/ssh-connections$/,()=>({items:sshConnections,problem:null})],
  [/^\/api\/dev-hosts\/connections$/,()=>({'build-server':{state:'connected',openMs:150}})],
  [/^\/api\/dev-hosts$/,()=>({local:{alias:'local',facts:{os:'Darwin',osVersion:'macOS 27.3',arch:'arm64',cpus:8,memoryMb:8192,home:'/Users/builder',user:'builder',shell:'/bin/zsh',diskFreeMb:20000,tools:{bash:'GNU bash, version 3.2.57',git:'git version 2.50.1',rsync:'openrsync: protocol version 29'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:'2026-01-01T00:00:00.000Z',error:null}},hosts:[{alias:'build-server',label:'Build server with a rather long display name',enabled:true,usable:true,sandboxFull:false,connection:{state:'connected',openMs:150},workRoot:'~/agentos-work',workRootPath:'/home/builder/agentos-work',fingerprint:'SHA256:fakefakefakefakefakefakefakefakefakefakefak',facts:{os:'Linux',osVersion:'Ubuntu 24.04 LTS',arch:'x86_64',cpus:32,memoryMb:128000,home:'/home/builder',user:'builder',shell:'/usr/bin/zsh',diskFreeMb:400000,tools:{bash:'GNU bash, version 5.2.21',git:'git version 2.43.0',node:'v22.3.0',python3:'Python 3.12.3',docker:'Docker version 27.1.1',rsync:'rsync version 3.2.7'}},status:{online:true,load:[0.5,0.4,0.3],memAvailableMb:110000,checkedAt:'2026-01-01T00:00:00.000Z',error:null},blocked:null,updatedAt:'2026-01-01T00:00:00.000Z'},{alias:'old-mac',label:'old-mac',enabled:false,usable:false,workRoot:'~/agentos-work',workRootPath:null,fingerprint:'SHA256:fakefakefakefakefakefakefakefakefakefakefa2',facts:null,status:{online:false,load:null,memAvailableMb:null,checkedAt:'2026-01-01T00:00:00.000Z',error:'SSH 서버에 연결하지 못했습니다.'},blocked:'호스트 키가 고정한 키와 다릅니다 (fake).',updatedAt:'2026-01-01T00:00:00.000Z'}],candidates:[{alias:'build-server',registered:true,infra:false,proxied:false,user:'builder',hostname:'192.0.2.20',port:2222,},{alias:'lab-mini',registered:false,infra:false,proxied:false,user:'builder',hostname:'192.0.2.30',port:22},{alias:'node12',registered:false,infra:true,proxied:true,user:'builder',hostname:'198.51.100.12',port:22}],warnings:[],truncated:false,defaultWorkRoot:'~/agentos-work'})],
@@ -762,6 +820,9 @@ const openStatusItem=(item:string)=>async(page:Page)=>{
  const size=page.viewportSize();await page.mouse.move(1,(size?.height??800)-2);
  await page.waitForTimeout(700);
 };
+/** The 구독 한도 popover has its accounts: an audit of an empty popover would measure nothing. */
+const quotaShown=async(page:Page)=>{await page.locator('#audit-quota .statusbar-account',{hasText:'Gemini (Antigravity CLI)'}).waitFor({timeout:5000});};
+const statusbarAnswer=(variant:StatusbarVariant)=>(_method:string,pathname:string):Answer|null=>pathname==='/api/native-agent/statusbar'?{body:statusbarFixture(now,variant)}:null;
 /** 디스크 탐색기 · 파일 탐색기: the audit answers GETs only, so the scan start (POST /api/fs/scan) is answered here, then counted again. */
 const fsScanStart=async(page:Page,button='다시 계산')=>{
  await page.route(url=>url.pathname==='/api/fs/scan',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({id:'scan-fake',path:'/Users/owner',reused:true})}));
@@ -774,7 +835,7 @@ const updateAnswer=(change:Record<string,unknown>,releases:{status?:number;body:
  const base=routes.find(([pattern])=>pattern.test(pathname))![1] as unknown as ()=>Record<string,unknown>;
  return {body:{...base(),...change}};
 };
-const controlPanelPages=['agent','messengers','plugins','update','model-connections','execution','environment','vault','mcp','account','host-tools','remote-access','web-search','metrics','api-tokens','webhooks','feeds','remote-vm','dev-hosts','git-sources','login-security','agentos-settings','tool-permissions','hooks','housekeeping'];
+const controlPanelPages=['agent','messengers','plugins','update','model-connections','execution','environment','vault','mcp','account','host-tools','remote-access','web-search','metrics','api-tokens','webhooks','feeds','remote-vm','dev-hosts','git-sources','login-security','agentos-settings','tool-permissions','hooks','housekeeping','cli-accounts'];
 /** A view of an old store inside Agent Vault's 이전 저장소: its own tabs, never the vault browser's tabs of the same name. */
 const legacyTab=(name:string)=>async(page:Page)=>{await page.locator('.vault-legacy[open]').getByRole('tab',{name,exact:true}).first().click({timeout:5000});await page.waitForTimeout(700);};
 const openFirstCard=async(page:Page)=>{await page.locator('.vault-card').first().click({timeout:5000});await page.waitForTimeout(700);};
@@ -835,6 +896,18 @@ export const backgroundAnswer=(_method:string,pathname:string):Answer|null=>path
   backgroundTerminal('t2w','cd /Users/owner/Library/AgentOS/native-workspace/bench; caffeinate -i .venv/bin/python rounds.py --deployments small…',149),
   {kind:'agent',id:'agent:'+uuid(804),label:'통합 테스트 결과 분석',startedAt:iso(36),sessionId:uuid(804),address:null,attach:null},{kind:'job',id:'job:'+uuid(820)+':j1',label:'pnpm vitest run',startedAt:iso(33),sessionId:null,address:null,attach:null}]}}
  :pathname==='/api/native-agent/sessions/'+uuid(802)+'/background'?{body:{jobs:0,agents:0,terminals:1,items:[backgroundTerminal('t3','window-audit',9)]}}:null;
+// Task graphs of the open conversation: one at work with every state of a task, one that waits for the owner, one that ended.
+const graphNode=(id:string,title:string,state:string,dependsOn:string[]=[],extra:Record<string,unknown>={})=>({id,title,role:'task',state,dependsOn,attempt:state==='pending'||state==='blocked'?0:1,runId:null,sessionId:state==='pending'||state==='blocked'?null:uuid(804),startedAt:state==='pending'||state==='blocked'?null:iso(30),finishedAt:state==='succeeded'||state==='failed'?iso(12):null,error:null,waiting:null,...extra});
+export const taskGraphs={items:[
+ {id:uuid(870),title:'2026.12 릴리스 노트와 마이그레이션 롤백 경로를 저장소 전체에서 조사한 뒤 정리',state:'running',concurrency:3,stuck:null,createdAt:iso(31),finishedAt:null,nodes:[
+  graphNode('collect-migrations','마이그레이션 파일 목록과 각 롤백 경로 수집','succeeded'),
+  graphNode('check-tests','통합 테스트 결과 분석','failed',['collect-migrations'],{attempt:2,error:'모델 공급자 오류: 응답이 끊겼습니다. /Users/owner/Library/Application Support/AgentOS/native-workspace/results/integration-2026-12-22.json 을 끝까지 읽지 못했습니다.'}),
+  graphNode('rollback-doc','롤백 문서 초안','running',['collect-migrations']),
+  graphNode('release-note','릴리스 노트 초안','pending',['rollback-doc','collect-migrations']),
+  graphNode('publish-check','게시 전 점검','blocked',['check-tests','release-note'])]},
+ {id:uuid(871),title:'의존성 점검',state:'running',concurrency:1,stuck:'audit: 시작 전 확인 카드의 답을 기다립니다.',createdAt:iso(20),finishedAt:null,nodes:[graphNode('audit','의존성 목록 점검','pending',[],{waiting:'시작 전 확인 카드의 답을 기다립니다.'})]},
+ {id:uuid(872),title:'지난 조사',state:'succeeded',concurrency:2,stuck:null,createdAt:iso(600),finishedAt:iso(560),nodes:[graphNode('one','첫 조사','succeeded')]}]};
+export const taskGraphAnswer=(method:string,pathname:string):Answer|null=>pathname==='/api/native-agent/sessions/'+uuid(800)+'/task-graphs'?{body:taskGraphs}:backgroundAnswer(method,pathname);
 const guideAnswer=(_method:string,pathname:string):Answer|null=>pathname==='/api/model-providers'?{body:guideProviders}:pathname==='/api/model-connections'?{body:{items:guideConnections}}:null;
 /** Every state of the accounts table: several accounts, long names, Antigravity windows, an unread plan, a delayed reading, a broken connection. */
 const tableConnections=[modelConnections[0]!,
@@ -891,6 +964,19 @@ const connectWizard=(stage:'kind'|'api'|'local'|'test'|'next')=>async(page:Page)
  if(stage==='next'){await test.getByRole('button',{name:'시험 없이 다음'}).click({timeout:5000});await page.getByRole('group',{name:'다음 할 일'}).waitFor({timeout:5000});}
  await page.waitForTimeout(500);
 };
+/**
+ * States of the chat window that are judged by the rules of `task-console` itself, without an exception of their own: UI_AUDIT_CHAT=neon-plan
+ * shows the state in that window for the run. Neon plans (neon-plan.tsx): the card above the composer in each state, a step opened, its
+ * editor, and the choice in the model picker. To see one beside other windows, measure each with UI_AUDIT_COLLECT=1 and UI_AUDIT_MERGE them.
+ */
+const chatStates:Record<string,Pick<AuditWindow,'answer'|'prepare'>>={
+ 'neon-plan':{answer:neonAnswer('ready'),prepare:async page=>{await page.locator('.neon-node summary').first().click({timeout:8000});await page.waitForTimeout(300);}},
+ 'neon-edit':{answer:neonAnswer('ready'),prepare:async page=>{await page.locator('.neon-card').getByRole('button',{name:'수정',exact:true}).click({timeout:8000});await page.locator('.neon-editor').waitFor({timeout:5000});await page.waitForTimeout(300);}},
+ ...Object.fromEntries((['planning','draft','failed'] as const).map(state=>['neon-'+state,{answer:neonAnswer(state),prepare:async(page:import('playwright').Page)=>{await page.locator('.neon-card[data-state="'+state+'"]').waitFor({timeout:8000});await page.waitForTimeout(300);}}])),
+ 'neon-choice':{answer:neonAnswer('missing'),prepare:async page=>{await page.locator('.chat-model-button').click({timeout:8000});await page.locator('.neon-choice summary').click({timeout:5000});await page.waitForTimeout(300);}},
+};
+const chatState=process.env.UI_AUDIT_CHAT;
+if(chatState&&!Object.hasOwn(chatStates,chatState))throw new Error('UI_AUDIT_CHAT: '+Object.keys(chatStates).join(', '));
 export const auditWindows:AuditWindow[]=[
  {id:'library',path:'/library'},
  {id:'library-marketplace',path:'/library',prepare:async page=>{await page.click('#library-tab-marketplace');await page.waitForTimeout(800);}},
@@ -904,8 +990,13 @@ export const auditWindows:AuditWindow[]=[
  ...(['menu','add','add-key','confirm','mismatch','saved-off','error','edit','probe','delete','install','advanced'] as const).map(stage=>({id:'ssh-connections-'+stage,path:'/agent-settings/dev-hosts',prepare:sshStage(stage)})),
  {id:'ssh-connections-empty',path:'/agent-settings/dev-hosts',answer:(_method,pathname)=>pathname==='/api/ssh-connections'?{body:{items:[],problem:null}}:null},
  {id:'ssh-connections-unreadable',path:'/agent-settings/dev-hosts',answer:(_method,pathname)=>pathname==='/api/ssh-connections'?{body:{items:sshConnections.map(item=>({...item,enabled:false,state:'unreadable'})),problem:'SSH 연결 상태 파일을 읽을 수 없습니다 (dev-hosts.json is not JSON)'}}:null},
+ ...(['add','add-codex','login','login-ready','login-refused','start','start-refused','stop','remove'] as const).map(stage=>({id:'cli-accounts-'+stage,path:'/agent-settings/cli-accounts',prepare:cliAccountStage(stage)})),
+ {id:'cli-accounts-empty',path:'/agent-settings/cli-accounts',answer:cliAccountAnswer({hc:true,clis:cliAccountCheck().clis,accounts:[]})},
+ {id:'cli-accounts-broken',path:'/agent-settings/cli-accounts',answer:cliAccountAnswer(cliAccountsBroken)},
+ {id:'cli-accounts-broken-add',path:'/agent-settings/cli-accounts',answer:cliAccountAnswer(cliAccountsBroken),prepare:cliAccountStage('add-codex')},
+ {id:'cli-accounts-unreadable',path:'/agent-settings/cli-accounts',answer:(_method,pathname)=>pathname.startsWith('/api/cli-account-panes/')?{status:503,body:{error:{code:'fake',message:pathname.endsWith('/tasks')?'작업 패널 목록을 읽지 못했습니다.':'CLI 계정 사용 설정을 읽지 못했습니다. 안전을 위해 모든 계정의 작업을 막았습니다.'}}}:null},
  {id:'agent-screen',path:'/agent-screen'},
- {id:'task-console',path:'/task-console'},
+ {id:'task-console',path:'/task-console',...chatState?chatStates[chatState]:{}},
  {id:'task-console-long',path:'/task-console',prepare:pickLongSession},
  // The sidebar's 저장소 section with a repository's row pressed: the side panel's 저장소 view (changed files, one diff, commits, worktrees).
  {id:'task-console-repos',path:'/task-console',prepare:async page=>{
@@ -917,12 +1008,16 @@ export const auditWindows:AuditWindow[]=[
  {id:'task-console-suggestions',path:'/task-console',prepare:async page=>{await page.locator('.next-input-chip').first().waitFor({timeout:8000});await page.waitForTimeout(300);}},
  // The chat's side panel shows one view at a time; each view is its own state (opened at 420px, then remembered for the wider widths).
  {id:'task-console-subagents',path:'/task-console',prepare:async page=>{for(const history of await page.locator('.chat-run-history:not([open]) > summary').all())await history.click({timeout:5000});const folded=page.locator('.chat-work-head[aria-expanded="false"]');while(await folded.count())await folded.first().click({timeout:5000});await page.locator('.chat-tool .chat-thread-card').first().waitFor({timeout:5000});await page.waitForTimeout(200);}},
- // The answer is over but work it started still runs: row, header, answer, chip; then the 태스크 panel; then under a failed run.
+ // The answer is over but work it started still runs: row, header, answer, chip; then the 태스크 panel with task graphs in every state; then under a failed run.
  {id:'task-console-background',path:'/task-console',answer:backgroundAnswer,prepare:async page=>{await page.locator('.chat-background li').first().waitFor({timeout:8000});await page.waitForTimeout(300);}},
- {id:'task-console-background-tasks',path:'/task-console',answer:backgroundAnswer,prepare:async page=>{await page.locator('.chat-background-chip').click({timeout:8000});await page.getByRole('region',{name:'작업 중인 터미널 2개'}).waitFor({timeout:5000});await page.waitForTimeout(300);}},
+ {id:'task-console-background-tasks',path:'/task-console',answer:taskGraphAnswer,prepare:async page=>{await page.locator('.chat-background-chip').click({timeout:8000});await page.getByRole('region',{name:'작업 중인 터미널 2개'}).waitFor({timeout:5000});await page.getByRole('region',{name:'작업 그래프 3개'}).waitFor({timeout:5000});await page.waitForTimeout(300);}},
  {id:'task-console-background-failed',path:'/task-console',answer:backgroundAnswer,prepare:async page=>{await pickResumeSession(page);await page.locator('.chat-background li').first().waitFor({timeout:8000});}},
  {id:'task-console-tasks',path:'/task-console',prepare:clickTab(/^태스크/,'button')},
- {id:'task-console-project-todo',path:'/task-console',prepare:async page=>{await clickTab(/^태스크/,'button')(page);await page.getByRole('tab',{name:/^프로젝트 TODO/}).click({timeout:5000});await page.waitForTimeout(700);}},
+ {id:'task-console-project-todo',path:'/task-console',prepare:async page=>{
+  try{await clickTab(/^태스크/,'button')(page);}catch(error){throw new Error('Opening task panel: '+String(error));}
+  try{await page.getByRole('tab',{name:/^프로젝트 TODO/}).click({timeout:5000});}catch(error){throw new Error('Selecting project TODO tab: '+String(error));}
+  await page.waitForTimeout(700);
+ }},
  {id:'task-console-sources',path:'/task-console',prepare:clickTab(/^출처/,'button')},
  // 질문함: the chip of the composer's bottom row opens it; the first row's question and the card are unfolded.
  {id:'task-console-questions',path:'/task-console',prepare:async page=>{await page.locator('.chat-questions-chip').click({timeout:5000});await page.locator('.chat-question-item').first().waitFor({timeout:5000});await page.locator('.chat-question-line').nth(1).click();await page.locator('.chat-question-line').nth(2).click();await page.waitForTimeout(400);}},
@@ -1006,6 +1101,7 @@ export const auditWindows:AuditWindow[]=[
  {id:'control-panel-search',path:'/agent-settings',prepare:async page=>{await page.getByRole('searchbox',{name:'설정 검색'}).fill('압축');await page.waitForTimeout(600);}},
  ...['model','failover','safety','context','tools','advanced'].map(tab=>({id:'control-panel-agent-'+tab,path:'/agent-settings/agent#'+tab})),
  ...['messengers','security','automation','network','system','other','secrets'].map(tab=>({id:'control-panel-agentos-settings-'+tab,path:'/agent-settings/agentos-settings#'+tab})),
+ {id:'control-panel-settings-reset',path:'/agent-settings/agentos-settings#agent',prepare:async page=>{await page.getByRole('button',{name:'기본값으로',exact:true}).waitFor({timeout:5000});}},
  {id:'control-panel-agentos-settings-search',path:'/agent-settings/agentos-settings',prepare:async page=>{await page.getByRole('searchbox',{name:'설정 찾기'}).fill('확인');await page.waitForTimeout(500);}},
  {id:'control-panel-appearance',path:'/appearance'},
  {id:'macos-vm',path:'/macos-vm'},
@@ -1034,6 +1130,8 @@ export const auditWindows:AuditWindow[]=[
  // 자동화: hooks, cron jobs, the editor for each kind of trigger and action, one automation's runs and the global history.
  {id:'automations',path:'/automations'},
  {id:'automations-cron',path:'/automations',prepare:clickTab('크론')},
+ {id:'automations-deferred',path:'/automations',answer:(_method,pathname)=>pathname==='/api/automations'?{body:automationDeferredList}:null,prepare:clickTab('크론')},
+ {id:'automations-deferred-editor',path:'/automations',answer:(_method,pathname)=>pathname==='/api/automations'?{body:automationDeferredList}:null,prepare:async page=>{await clickTab('크론')(page);await page.getByRole('button',{name:'편집',exact:true}).first().click({timeout:5000});}},
  {id:'automations-cron-editor',path:'/automations',prepare:async page=>{await clickTab('크론')(page);await page.getByRole('button',{name:'편집',exact:true}).first().click({timeout:5000});await page.waitForTimeout(900);}},
  {id:'automations-hook-editor',path:'/automations',prepare:async page=>{await page.getByRole('button',{name:'새 훅'}).click({timeout:5000});await page.getByLabel('작업 종류').selectOption('command');await page.getByLabel('조건 종류').selectOption('monitor');await page.getByRole('button',{name:'필터 추가'}).count();await page.waitForTimeout(500);}},
  {id:'automations-event-editor',path:'/automations',prepare:async page=>{await page.getByRole('button',{name:'새 훅'}).click({timeout:5000});await page.getByRole('button',{name:'필터 추가'}).click({timeout:5000});await page.getByLabel('작업 종류').selectOption('webhook');await page.waitForTimeout(500);}},
@@ -1071,6 +1169,8 @@ export const auditWindows:AuditWindow[]=[
   ...(['cpu','memory','network','sensors'] as const).map(item=>({id:'statusbar-'+item+suffix,path:'/__status/bar',answer:statusSurfaces(off),prepare:openStatusItem(item)})),
   {id:'resource-widget'+suffix,path:'/__status/widget',answer:statusSurfaces(off),prepare:async(page:Page)=>{const toggle=page.locator('.desktop-resource-toggle');if(await toggle.isVisible())await toggle.click({timeout:5000});await page.waitForTimeout(600);}},
  ]),
+ // 구독 한도 with the Gemini group: an API key and the Antigravity CLI's four windows, freshly read, old and unreadable.
+ ...([['statusbar-quota','gemini'],['statusbar-quota-stale','gemini-stale'],['statusbar-quota-failed','gemini-failed']] as const).map(([id,variant])=>({id,path:'/__status/quota',answer:statusbarAnswer(variant),prepare:quotaShown})),
  {id:'docker',path:'/docker'},
  ...(['이미지','볼륨','네트워크','정리','시스템','엔진 연결'] as const).map((tab,index)=>({id:'docker-'+['images','volumes','networks','prune','system','engines'][index],path:'/docker',prepare:clickTab(new RegExp('^'+tab),'button')})),
  {id:'docker-tenant',path:'/docker',prepare:clickTab('AgentOS 격리 객체','button')},

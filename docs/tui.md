@@ -60,11 +60,17 @@ agentos                 # 터미널이면 에이전트 TUI (대화 화면)
 agentos tui [chat|setup|settings|status|models]
 agentos doctor          # 설치 전체 점검을 출력. 터미널이면 고칠 항목을 번호로 골라 확인 후 실행
 agentos logs            # 전체 화면 로그 뷰어 (q/Esc 끝내기). --follow/--lines/--errors나 파이프면 그대로 출력
-agentos chat            # 메시지 없이 터미널에서: 같은 TUI의 대화 화면
+agentos chat            # 메시지 없이 터미널에서: 같은 TUI의 대화 화면 (--session ID 그 대화, --continue 마지막 대화)
 agentos exec "지시"     # 비대화형 (파이프 입력·CI). agentos -p "지시" 와 같음
 ```
 
 터미널이 아니면 TUI는 열리지 않고 `agentos exec`/`-p`로 안내한다(`args.ts`). 예전 화면 이름(`agentos tui home|doctor|logs`)은 어디로 갔는지 알려 준다.
+
+### 연결과 나가기
+
+TUI는 Control에서 도는 대화에 붙는 화면이다. **열면 새 대화로 시작한다.** 작업 중이던 대화에 저절로 붙지 않고, 백그라운드에서 도는 대화가 있으면 개수를 알려 준다. `/resume`(Ctrl+R)에서 골라 붙거나 `agentos chat --session ID`, `agentos chat --continue`(마지막 대화)로 연다. 한 시간 넘게 쓰지 않은 빈 대화가 있으면 새로 만들지 않고 그것을 쓴다.
+
+`/detach`, `Ctrl+D`, `Ctrl+C` 두 번은 모두 화면만 닫는다. 진행 중인 작업은 백그라운드에서 계속되고, 터미널에 다시 연결하는 명령이 남는다. 작업을 멈추는 것은 `Esc`나 `/stop`이다.
 
 ### 화면
 
@@ -153,6 +159,10 @@ TUI 자체: `/new [제목]` `/resume [세션 id|메모]` `/sessions` `/stop` `/s
 `/thinking` `/expand` `/web` `/git`(Git 소스 등록·시험·삭제, [git-sources.md](git-sources.md)) `/help` `/exit`, `/update [rollback [버전]]`(설정 › 업데이트와 같은 선택: 새 릴리스와 변경 내용, 보관된
 릴리스로 되돌리기 → 확인 → `agentos update apply|rollback --version X --yes --when-idle`, 한 번에 하나, 결과는 `agentos update status`). 나머지는 Control의 채팅 명령(`nativeCommands`) 그대로: `/model` `/effort` `/mode`
 `/compact` `/btw` `/goal` `/review` `/usage` `/fork` `/rewind` `/queue` … — 설정·조회 명령은 곁가지 답(⎿)으로, 나머지는 대화로 간다.
+
+`/neon <목표>`는 Neon 오케스트레이터(Antigravity CLI)에게 계획 하나를 받아 곁가지 답으로 보여 준다. 아무것도 실행하지 않으며 `/neon run`으로 실행, `/neon edit <번호> <할 일>`로 고치기,
+`/neon discard`로 버린다. 24초 안에 끝나지 않으면 만드는 중이라고 답하고 계속 만든다: `/neon status`로 확인, `/neon cancel`로 취소. `/neon on|off|status`는 이 대화의 모델이 큰 작업에서 Neon에게 계획을 물어도
+되는지 정한다(기본 꺼짐). 보내는 내용은 `/neon status`에 나온다. 자세한 규칙은 [orchestrators.md](orchestrators.md).
 
 ## 3. 설정 마법사
 

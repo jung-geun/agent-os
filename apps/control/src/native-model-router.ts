@@ -1,4 +1,7 @@
+import {storedQuotaMaxAgeMs} from '@agent-os/contracts/stored-quota';
+import {isOpenAIChatGPT,sameAstraRoute} from '@agent-os/contracts/openai-model-access';
 import {isOllamaProvider} from '@agent-os/contracts/ollama';
+import {isOrchestratorModel} from '@agent-os/contracts/antigravity-gemini';
 import type {NativeEffort,NativeTier} from '@agent-os/contracts/native-agent';
 import {findCatalogModel,type CatalogModel,compareModels,versionOf} from '@agent-os/contracts/model-catalog';
 import {quarantined,type ConnectionHealth} from './provider-health.ts';
@@ -24,7 +27,7 @@ export interface RouterConnection {
  id:string;label?:string;providerId?:string;status:string;models:CatalogModel[];
  /** The login method (an API key or a subscription sign-in): API keys are used after the subscriptions (native-account-balancer.ts). */
  methodId?:string;
- account?:{state?:string;usage?:{checkedAt:string;fiveHour?:RouterWindow;sevenDay?:RouterWindow;status?:string}};
+ account?:{state?:string;usage?:{checkedAt:string;fiveHour?:RouterWindow;sevenDay?:RouterWindow;status?:string;[key:string]:unknown}};
  /** The subscription plan the credential names ("Claude Max", detail "20x"): its size weighs the account (native-account-balancer.ts). */
  plan?:{name?:string;detail?:string;known?:boolean};
  /** Set aside after a request found it broken (provider-health.ts): used only when no healthy account can serve. */
@@ -37,7 +40,7 @@ export interface RouterConnection {
   */
  unavailableModels?:readonly {id:string;until:string;code?:string|undefined;reason?:string|undefined;since?:string|undefined}[]|undefined;
 }
-export interface Choice {connectionId:string;model:string;pinned?:true;pinnedBilling?:'subscription'|'api';pinnedProvider?:string}
+export interface Choice {billingRoute?:'subscription'|'api';connectionId:string;model:string;pinned?:true;pinnedBilling?:'subscription'|'api';pinnedProvider?:string}
 /** The entries of `unavailableModels` still in force: what the connection's account refused and has not served since. */
 export function refusedModels(connection:Pick<RouterConnection,'unavailableModels'>,now=Date.now()){
  return (connection.unavailableModels??[]).filter(item=>Date.parse(item.until)>now);
@@ -70,7 +73,7 @@ const tierPatterns:Record<NativeTier,RegExp>={
  * Never picked by tier: Meta's Contributor-mode variants, models the provider has deprecated, and models that are not general
  * chat models (speech, live audio, images, embeddings, restricted cyber models …) whose names share a family word.
  */
-const untiered=/contributor|gemini-4-argon|(^|[-_ ])(tts|live|image|images|embedding|transcribe|realtime|audio|whisper|banana|imagen|veo|lyria|genie|omni|decision|robotics|cyber|deep-research|computer-use)($|[-_ ])/i;
+const untiered=/contributor|gemini-4-argon|(^|[-_ ])(tts|live|image|images|embedding|transcribe|realtime|audio|whisper|banana|imagen|veo|lyria|genie|omni|decision|robotics|cyber|deep-research|computer-use|orchestrator)($|[-_ ])/i;
 /** The ladder, weakest first (owner's order 2026-12-19: haiku < sonnet < opus < fable). */
 export const tierOrder:readonly NativeTier[]=['light','standard','heavy','frontier'];
 /**
@@ -102,6 +105,7 @@ const usable=(connection:RouterConnection)=>connection.status==='configured';
 /** Pay per use by its login method (an API key): the account balancer's first rule (native-account-balancer `accountTier`). */
 export const payPerUse=(connection:RouterConnection)=>/api[-_]?key|apikey|(^|[-_])key($|[-_])|token-api/.test((connection.methodId??'').toLowerCase());
 const billingCodes=new Set(['provider_billing','insufficient_quota','billing_error','credit_balance']);
+export const billingFailureCode=(code:string|null|undefined)=>billingCodes.has(code??'');
 /**
  * An API-key connection whose last failure was a billing one (no credit: OpenAI `insufficient_quota`, 402) and that has not
  * worked since: it needs payment. Automatic choices (sub-agent models, stronger-model retries, failover) skip it until a request
@@ -109,7 +113,7 @@ const billingCodes=new Set(['provider_billing','insufficient_quota','billing_err
  */
 export function needsPayment(connection:RouterConnection):boolean{
  const failure=connection.activity?.lastFailure,ok=connection.activity?.lastOkAt;
- return payPerUse(connection)&&!!failure&&billingCodes.has(failure.code)&&(!ok||Date.parse(failure.at)>Date.parse(ok));
+ return payPerUse(connection)&&!!failure&&billingFailureCode(failure.code)&&(!ok||Date.parse(failure.at)>Date.parse(ok));
 }
 /** Connections of the same provider as `providerId`; a connection without a provider id is only its own family. */
 export function family(connections:readonly RouterConnection[],of:RouterConnection):RouterConnection[]{
@@ -125,11 +129,11 @@ export function family(connections:readonly RouterConnection[],of:RouterConnecti
  */
 export function pickTierModel(connections:readonly RouterConnection[],of:RouterConnection,tier:NativeTier):{model:string;name?:string;connectionId:string}|null{
  const kind=payPerUse(of);
- const eligible=family(connections,of).filter(connection=>!needsPayment(connection)&&!isOllamaProvider(connection.providerId));
+ const eligible=family(connections,of).filter(connection=>!needsPayment(connection)&&!isOllamaProvider(connection.providerId)&&(!/^(anthropic|openai(?:-codex)?|google)$/.test(of.providerId??'')||payPerUse(connection)===kind));
  const now=Date.now();
  // A refusal must not introduce paid escalation where this tier previously had a sign-in model.
  const refusedSignIn=!kind&&eligible.some(connection=>!payPerUse(connection)&&refusedModels(connection,now).some(item=>connection.models.some(model=>model.id===item.id&&autoTierFor(model)===tier)));
- const all=eligible.filter(connection=>!refusedSignIn||!payPerUse(connection)).flatMap(connection=>serving(connection,now).models.filter(model=>autoTierFor(model)===tier).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id,same:payPerUse(connection)===kind})));
+ const all=eligible.filter(connection=>!refusedSignIn||!payPerUse(connection)).flatMap(connection=>serving(connection,now).models.filter(model=>autoTierFor(model)===tier&&(!isOpenAIChatGPT(of)||sameAstraRoute(of,connection,model.id))).map(model=>({id:model.id,model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id,same:payPerUse(connection)===kind})));
  const options=[...latestGeneration(all.filter(item=>item.same)),...latestGeneration(all.filter(item=>!item.same))];
  // Ties (the same model on several accounts) keep the conversation's own connection.
  const ranked=rankTierModels(options),at=(item:{id:string})=>ranked.findIndex(other=>other.id===item.id);
@@ -158,25 +162,35 @@ export function findModel(connections:readonly RouterConnection[],of:RouterConne
   return (saved&&saved.id===text?[saved]:connection.models).map(model=>({model:model.id,...model.name?{name:model.name}:{},connectionId:connection.id}));
  });
  const exact=options.filter(item=>item.model.toLowerCase()===text||item.name?.toLowerCase()===text);
- const loose=exact.length?exact:options.filter(item=>item.model.toLowerCase().includes(text)||item.name?.toLowerCase().includes(text));
+ const loose=exact.length?exact:options.filter(item=>!isOrchestratorModel(item.model)||isOrchestratorModel(text)).filter(item=>item.model.toLowerCase().includes(text)||item.name?.toLowerCase().includes(text));
  loose.sort((a,b)=>byModel(a,b)||Number(b.connectionId===of.id)-Number(a.connectionId===of.id));
  return loose[0]??null;
 }
 
-/** Above this share of a window an account counts as out of quota until the window resets. */
+/** Above this share of a live window an account counts as out of quota. */
 export const exhaustedAt=98;
-/** The window whose end is "the quota expiring": the longest one the provider reports (the 7-day one for Claude). */
-function period(connection:RouterConnection):RouterWindow|undefined{
+const quotaFamily=(text:string)=>/(opus|sonnet|haiku|fable|mythos|sol|terra|luna|astra)/i.exec(text)?.[1]?.toLowerCase();
+export const isFable=(model:string)=>quotaFamily(model)==='fable';
+export function quotaWindows(connection:RouterConnection,model?:string):(RouterWindow&{key:string;seconds:number})[]{
  const usage=connection.account?.usage;
- if(!usage)return undefined;
- const windows=[usage.sevenDay,usage.fiveHour].filter((window):window is RouterWindow=>!!window);
- return windows.sort((a,b)=>(b.windowSeconds??(b===usage.sevenDay?604800:18000))-(a.windowSeconds??(a===usage.sevenDay?604800:18000)))[0];
+ return Object.entries(usage??{}).flatMap(([key,value])=>{
+  if(!value||typeof value!=='object')return [];
+  const window=value as Partial<RouterWindow>,scope=quotaFamily(key);
+  if((model&&scope&&scope!==quotaFamily(model))||typeof window.usedPercent!=='number'||!Number.isFinite(window.usedPercent))return [];
+  const seconds=window.windowSeconds??(/seven|7d|week/i.test(key)?604800:/thirty|30d|month/i.test(key)?2592000:/day|1d/i.test(key)?86400:18000);
+  return [{...window,key,seconds,usedPercent:Math.max(0,Math.min(100,window.usedPercent))}];
+ });
 }
-function exhausted(connection:RouterConnection,now:number){
- const usage=connection.account?.usage;
- if(connection.account?.state==='rejected'||usage?.status==='rejected')return true;
- return [usage?.fiveHour,usage?.sevenDay].some(window=>!!window&&window.usedPercent>=exhaustedAt&&(window.resetsAt===undefined||window.resetsAt*1000>now));
+export const liveWindow=(window:RouterWindow,now:number)=>window.resetsAt===undefined||window.resetsAt*1000>now;
+/** Rejected/failed checks and generic cooldowns are not evidence of exhaustion. */
+export function spentWindows(connection:RouterConnection,model:string|undefined,now:number,threshold=exhaustedAt){
+ const usage=connection.account?.usage,checked=Date.parse(usage?.checkedAt??'');
+ if(!usage||usage.status&&usage.status!=='ok'||!Number.isFinite(checked)||checked>now||now-checked>storedQuotaMaxAgeMs)return [];
+ return quotaWindows(connection,model).filter(window=>window.usedPercent>=threshold&&liveWindow(window,now)&&now-checked<window.seconds*1000);
 }
+/** Near-limit accounts can rest, but spending money requires a fully consumed window or a confirmed runtime limit. */
+export const confirmedSpentWindows=(connection:RouterConnection,model:string|undefined,now:number)=>spentWindows(connection,model,now,100);
+const period=(connection:RouterConnection,model:string)=>quotaWindows(connection,model).sort((a,b)=>b.seconds-a.seconds)[0];
 
 /**
  * The accounts that can serve `model`, best first: usable ones by how soon their quota period ends (unknown last), then by
@@ -186,9 +200,9 @@ function exhausted(connection:RouterConnection,now:number){
 export function rankAccounts(connections:readonly RouterConnection[],requested:Choice,{now=Date.now(),cooling=new Map<string,number>()}:{now?:number;cooling?:ReadonlyMap<string,number>}={}):RouterConnection[]{
  const own=connections.find(item=>item.id===requested.connectionId);
  if(!own)return [];
- const candidates=family(connections,own).filter(item=>findCatalogModel(item.models,requested.model));
- const blocked=(item:RouterConnection)=>exhausted(item,now)||(cooling.get(item.id)??0)>now||quarantined(item,requested.model,now)||modelRefused(item,requested.model,now);
- const ends=(item:RouterConnection)=>{const window=period(item);return window?.resetsAt!==undefined&&window.resetsAt*1000>now?window.resetsAt:Infinity;};
+ const candidates=family(connections,own).filter(item=>sameAstraRoute(own,item,requested.model)&&findCatalogModel(item.models,requested.model));
+ const blocked=(item:RouterConnection)=>spentWindows(item,requested.model,now).length>0||item.account?.state==='rejected'||item.account?.usage?.status==='rejected'||(cooling.get(item.id)??0)>now||quarantined(item,requested.model,now)||modelRefused(item,requested.model,now);
+ const ends=(item:RouterConnection)=>{const window=period(item,requested.model);return window?.resetsAt!==undefined&&window.resetsAt*1000>now?window.resetsAt:Infinity;};
  const short=(item:RouterConnection)=>item.account?.usage?.fiveHour?.usedPercent??0;
  return [...candidates].sort((a,b)=>Number(blocked(a))-Number(blocked(b))||ends(a)-ends(b)||short(a)-short(b)||Number(b.id===own.id)-Number(a.id===own.id));
 }

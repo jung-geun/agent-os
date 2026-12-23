@@ -14,6 +14,8 @@ import { fetchCodexUsage } from './openai-codex-usage.ts';
 import { fetchClaudeResetPasses, fetchCodexResetPasses, redeemClaudeResetPass, redeemCodexResetPass, type ResetPassUse } from './reset-passes.ts';
 import { manifestCatalogFor, mergeManifestModels, type InheritedTransport, type ModelLifecycle } from './manifest-merge.ts';
 import { effectiveClaudeCodeVersion, installedClaudeCodeVersion } from './claude-code-version.ts';
+import { isAstra63, openAIAstra } from '@agent-os/contracts/openai-model-access';
+import { codexAstraReason, filterCodexAstra } from './openai-model-access.ts';
 import { sanitizeModels } from './model-sanitize.ts';
 import { diagnoseProviderError } from './provider-diagnosis.ts';
 export { catalogsFromManifests, firstPartyCatalogs, manifestCatalogFor, mergeManifestModels, type ManifestProviderCatalog, type ModelLifecycle } from './manifest-merge.ts';
@@ -217,7 +219,8 @@ export class ProviderCatalogRuntime {
    */
   async modelsChecked(id: string): Promise<{ models: Model[]; issues: ConnectionIssue[] }> {
     const row = await this.read(id);
-    const { models: stored, issues } = sanitizeModels(row.models, row.providerId);
+    const { models: sanitized, issues } = sanitizeModels(row.models, row.providerId);
+    const stored = filterCodexAstra(row, sanitized);
     const route = row.config.models?.providers?.[row.providerId];
     let models = stored;
     try {
@@ -227,10 +230,16 @@ export class ProviderCatalogRuntime {
       // A first-party manifest that cannot be read leaves the stored list as it is.
       issues.push({ code: 'provider_manifest_unreadable', message: 'AgentOS 모델 매니페스트를 읽지 못해 저장된 모델 목록만 보여 줍니다' });
     }
+    models = filterCodexAstra(row, models);
+    const reason = codexAstraReason(row, models);
+    if (reason) issues.push({code: 'openai_model_unconfirmed', modelId: openAIAstra, message: reason});
     return { models: models.map(publicModel), issues };
   }
   async resolveModel(id: string, modelId: string): Promise<Model> {
-    const model = (await this.models(id)).find(m => m.id === modelId);
+    const { models, issues } = await this.modelsChecked(id);
+    const model = models.find(m => m.id === modelId);
+    const reason = issues.find(issue => issue.modelId === modelId && issue.code === 'openai_model_unconfirmed');
+    if (!model && reason) throw new ProviderServiceError('model_unavailable', reason.message);
     if (!model) throw new ProviderServiceError('model_unavailable', 'Discover the selected provider model before selecting it');
     return model;
   }
@@ -566,6 +575,8 @@ export class ProviderCatalogRuntime {
     authority = this.connectionAuthority(id, generation, authority);
     try {
       const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
+      const reason = isAstra63(modelId) ? codexAstraReason(row, await this.models(id), modelId) : undefined;
+      if (reason) throw new ProviderServiceError('model_unavailable', reason);
       const result = yield* this.run('stream', row, authority, undefined, modelId, context, options);
       await this.persist(result.connection, authority, generation);
     } finally { release(); }

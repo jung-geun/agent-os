@@ -1,3 +1,4 @@
+import {isAstra63,isOpenAIApiKey,isOpenAIChatGPT} from './openai-model-access.ts';
 import {antigravityGemini,antigravityEffortVariant,type AntigravityEffortAliases} from './antigravity-gemini.ts';
 
 /**
@@ -38,7 +39,7 @@ export function findCatalogModel<M extends CatalogModel>(models:readonly M[],id:
 export function canonicalCatalogModelId(models:readonly CatalogModel[],id:string|null|undefined){
  return id&&!models.some(model=>model.id===id)&&findCatalogModel(models,id)?antigravityEffortVariant(id)!.id:id;
 }
-export interface CatalogConnection {id:string;label?:string|undefined;providerId?:string|undefined;status:string;models:readonly CatalogModel[]}
+export interface CatalogConnection {id:string;label?:string|undefined;providerId?:string|undefined;status:string;methodId?:string|undefined;models:readonly CatalogModel[]}
 
 /** Version numbers in a model id (claude-opus-5-5 → [5,5], gpt-6.1-sol → [6,1]); dates, build numbers and sizes are left out. */
 export function versionOf(id:string):number[]{
@@ -97,9 +98,12 @@ export function providerOf(connections:readonly Pick<CatalogConnection,'id'|'pro
  return found?providerKey(found):null;
 }
 
-/** Display only: never use this key to pick a substitute account or route a request. */
-export const selectorProviderKey=(connection:Pick<CatalogConnection,'id'|'providerId'>)=>
- connection.providerId===antigravityGemini.providerId?'google':providerKey(connection);
+/**
+ * The one display grouping rule: the Gemini API and the Antigravity CLI are one provider, "Gemini", on the AI 프로바이더 screen, in the
+ * model pickers, `/usages` and the menu bar. Display only: never use it to pick a substitute account or route a request (providerKey).
+ */
+export const connectionFamilyId=(providerId:string)=>geminiTransportName(providerId)?'google':providerId;
+export const selectorProviderKey=(connection:Pick<CatalogConnection,'id'|'providerId'>)=>connectionFamilyId(providerKey(connection));
 export function selectorProviderOf(connections:readonly Pick<CatalogConnection,'id'|'providerId'>[],connectionId:string|null|undefined){
  const found=connections.find(item=>item.id===connectionId);
  return found?selectorProviderKey(found):null;
@@ -157,12 +161,13 @@ export function representativeConnection(group:Pick<ProviderGroup<CatalogConnect
 export function selectorModelOptions<C extends CatalogConnection>(group:ProviderGroup<C>,current?:string|null){
  return group.models.flatMap(entry=>{
   const accounts=group.connections.filter(item=>entry.connectionIds.includes(item.id));
-  const scopes=[...new Set(accounts.map(item=>item.providerId??item.id))];
+  const scopeOf=(item:C)=>isAstra63(entry.id)&&isOpenAIChatGPT(item)?'openai-chatgpt':isAstra63(entry.id)&&item.providerId==='openai'&&isOpenAIApiKey(item.methodId)?'openai-api':item.providerId??item.id;
+  const scopes=[...new Set(accounts.map(scopeOf))];
   return scopes.map(scope=>{
-   const transportAccounts=accounts.filter(item=>(item.providerId??item.id)===scope);
+   const transportAccounts=accounts.filter(item=>scopeOf(item)===scope);
    const account=transportAccounts.find(item=>item.id===current)??transportAccounts[0]!;
    const model=account.models.find(item=>item.id===entry.id)! as C['models'][number];
-   const transport=geminiTransportName(account.providerId);
+   const transport=scope==='openai-api'?'OpenAI API (별도 과금)':scope==='openai-chatgpt'?'ChatGPT 구독':geminiTransportName(account.providerId);
    return {model,connectionId:account.id,scope,value:transport?scope+'/'+model.id:model.id,transport,accounts:transportAccounts};
   });
  });

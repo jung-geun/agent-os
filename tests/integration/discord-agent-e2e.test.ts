@@ -7,7 +7,7 @@ import {DiscordChannelService} from '../../apps/control/src/discord-channel.ts';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {buildRunTree,consoleHistoryReducer,ConsoleEvent,type ConsoleHistory} from '../../apps/web/src/task-console-model.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
-import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn} from './native-model.ts';
+import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn,nativeLightSpec} from './native-model.ts';
 import {BOT,CHANNEL,FakeDiscord,GUILD,OWNER,TOKEN} from './fake-discord.ts';
 
 /**
@@ -46,8 +46,7 @@ describe('Discord live replies from the real agent',()=>{
  const todos=(statuses:string[])=>({name:'todo_write',args:{todos:statuses.map((status,index)=>({content:'할 일 '+(index+1),status}))}});
  /** Main agent: write a todo list, start a child, wait for it, answer. The child answers its task at once. */
  const withChild=(role:'task'|'coding'):((request:Parameters<Parameters<typeof scriptedModel>[0]>[0])=>Turn)=>request=>{
-  const last=userTexts(request).at(-1)??'';
-  if(last.includes('조사 작업'))return {text:'자식 결과입니다'};
+  if(systemPromptOf(request).startsWith('You are a '+role+' agent'))return {text:'자식 결과입니다'};
   const results=toolResults(request);
   if(!results.length)return {tools:[todos(['in_progress','pending']),{name:'spawn_agent',args:{role,task:'조사 작업'}}]};
   const runId=/agent ([0-9a-f-]{36})/.exec(results.at(-1)!.text)?.[1]??/Started \w+ agent ([0-9a-f-]{36})/.exec(results.at(-1)!.text)?.[1];
@@ -60,7 +59,7 @@ describe('Discord live replies from the real agent',()=>{
   await start(scriptedModel(withChild('task')));
   discord.message('조사해서 보고해줘');
   // The agent's message finishes first; the children's results follow it.
-  await until(()=>occurrences('최종 보고입니다')===1&&occurrences('자식 결과입니다')===1,'final replies');
+  await until(()=>discord.in(CHANNEL).some(message=>message.content==='최종 보고입니다')&&occurrences('자식 결과입니다')===1,'final replies');
   await agent.whenIdle();await answered();
   // The child's message is finished after the answer: its text may already show while it still says 진행 중.
   await until(()=>[...discord.messages.values()].some(message=>message.content.includes('자식 결과입니다')&&message.content.includes('✅ 완료')),'finished child result');
@@ -99,7 +98,7 @@ describe('Discord live replies from the real agent',()=>{
  const titles=(request:Parameters<Parameters<typeof scriptedModel>[0]>[0]):Turn=>({text:systemPromptOf(request).includes('has finished')?'조사 결과 정리':systemPromptOf(request).includes('sub-agent')?'조사 계획':'자동 제목'});
 
  it('in a server channel: a thread per child with its work, progress and result, linked from the agent\'s message',async()=>{
-  await start(scriptedModel(withChild('coding'),[nativeSpec],titles));
+  await start(scriptedModel(withChild('coding'),[nativeSpec,nativeLightSpec],titles));
   discord.message('<@'+BOT+'> 조사해서 보고해줘',{guild_id:GUILD,mentions:[{id:BOT}]});
   await until(()=>occurrences('최종 보고입니다')===1&&occurrences('자식 결과입니다')===1,'final replies');
   await agent.whenIdle();await answered();
@@ -193,7 +192,7 @@ describe('Discord live replies from the real agent',()=>{
    const runId=/Started \w+ agent ([0-9a-f-]{36})/.exec(results[0]!.text)?.[1];
    if(results.length===1)return {tools:[{name:'wait_agent',args:{runId:runId??''}}]};
    return {text:'자식이 실패했습니다'};
-  },[nativeSpec],titles);
+  },[nativeSpec,nativeLightSpec],titles);
   await start(model);
   discord.message('<@'+BOT+'> 시켜봐',{guild_id:GUILD,mentions:[{id:BOT}]});
   await until(()=>occurrences('자식이 실패했습니다')===1,'final reply');

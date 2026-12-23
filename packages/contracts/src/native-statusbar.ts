@@ -1,5 +1,6 @@
 import {z} from 'zod';
-import {NativeUsages,usageRemaining,type NativeUsageWindow} from './native-agent.ts';
+import {NativeUsages,type NativeUsageWindow} from './native-agent.ts';
+import {windowLeft} from './stored-quota.ts';
 
 /**
  * The agent part of the web desktop's top status bar (GET /api/native-agent/statusbar, owner only): what the agent is doing now
@@ -90,12 +91,16 @@ export const NativeStatusbarQuery=z.object({tzOffset:z.coerce.number().int().min
 
 /** Same thresholds as the `/usages` bars: orange from 80% used, red once spent (98%). */
 export const quotaTone=(remaining:number):'ok'|'warn'|'bad'=>remaining<=2?'bad':remaining<=20?'warn':'ok';
-/** "5h", "7d", "7d Opus" → its span ("5h", "7d"). */
-export const windowSpan=(window:Pick<NativeUsageWindow,'label'>)=>window.label.split(' ')[0]!;
+/** "5h", "7d", "7d Opus", "Gemini 7d" → its span ("5h", "7d"). */
+export const windowSpan=(window:Pick<NativeUsageWindow,'label'>)=>/(?:^| )(\d+[hd])(?= |$)/.exec(window.label)?.[1]??window.label.split(' ')[0]!;
+/** A window of a whole account ("5h") or of one quota group of it ("Gemini 5h", the Antigravity CLI): not one model's share ("7d Opus"). */
+const general=(label:string)=>/(?:^| )\d+[hd](?: #\d+)?$/.test(label);
 const tighter=(a:NativeQuotaPick|null,b:NativeQuotaPick)=>!a||b.remaining<a.remaining||b.remaining===a.remaining&&(b.resetsAt??Infinity)>(a.resetsAt??Infinity)?b:a;
 /**
  * The bar's quota summary over every signed-in account: the window with the least left (overall, among 5-hour and among 7-day
  * windows; on a tie the one that resets last), and the tone of the tightest. Accounts that were never read leave it unknown.
+ * Every quota group of a stored reading (the Antigravity CLI) counts while its value is known (windowLeft); an old, failed or already
+ * reset one is left out. For display only: nothing that chooses a model or an account reads this.
  */
 export function quotaSummary(usages:NativeUsages|null,now:number,extra:{readAt?:string|null;error?:string|null}={}):NativeStatusbarQuota{
  let fiveHour:NativeQuotaPick|null=null,sevenDay:NativeQuotaPick|null=null,tightest:NativeQuotaPick|null=null,familyFive:NativeQuotaPick|null=null,familySeven:NativeQuotaPick|null=null,accounts=0;
@@ -104,30 +109,23 @@ export function quotaSummary(usages:NativeUsages|null,now:number,extra:{readAt?:
   // An account the provider refused has no windows but nothing left; one never read stays unknown.
   if(!account.windows.length){if(account.state==='exhausted')tightest=tighter(tightest,{provider:provider.key,providerName:provider.name,connectionId:account.connectionId,account:account.label,label:'거부됨',remaining:0,resetsAt:null});continue;}
   for(const window of account.windows){
-   const pick:NativeQuotaPick={provider:provider.key,providerName:provider.name,connectionId:account.connectionId,account:account.label,label:window.label,remaining:usageRemaining(window,now),resetsAt:window.resetsAt};
+   const remaining=windowLeft(account,window,now);
+   if(remaining===null)continue;
+   const pick:NativeQuotaPick={provider:provider.key,providerName:provider.name,connectionId:account.connectionId,account:account.label,label:window.label,remaining,resetsAt:window.resetsAt};
    tightest=tighter(tightest,pick);
-   if(window.label==='5h')fiveHour=tighter(fiveHour,pick);
-   else if(window.label==='7d')sevenDay=tighter(sevenDay,pick);
-   else if(windowSpan(window)==='5h')familyFive=tighter(familyFive,pick);
-   else if(windowSpan(window)==='7d')familySeven=tighter(familySeven,pick);
+   const span=windowSpan(window),whole=general(window.label);
+   if(span==='5h'){if(whole)fiveHour=tighter(fiveHour,pick);else familyFive=tighter(familyFive,pick);}
+   else if(span==='7d'){if(whole)sevenDay=tighter(sevenDay,pick);else familySeven=tighter(familySeven,pick);}
   }
  }
  // Model-family windows ("7d Opus") stand for the span only when no account reports a general one.
  fiveHour??=familyFive;sevenDay??=familySeven;
- const checkedAt=usages?.providers.flatMap(provider=>provider.accounts.map(account=>account.checkedAt)).filter((value):value is string=>!!value).sort()[0]??null;
+ // A stored reading says its own age beside its account; this is the age of what the overview refreshes.
+ const checkedAt=usages?.providers.flatMap(provider=>provider.accounts.map(account=>account.stored?null:account.checkedAt)).filter((value):value is string=>!!value).sort()[0]??null;
  const tone:NativeQuotaTone=!accounts?'none':tightest?quotaTone(tightest.remaining):'unknown';
  return {tone,fiveHour,sevenDay,tightest,accounts,checkedAt,readAt:extra.readAt??null,error:extra.error??null,pending:false,usages};
 }
 
-/** "12분", "1시간 5분", "40초": how long something has been running. */
-export function formatElapsed(ms:number):string{
- const seconds=Math.max(0,Math.floor(ms/1000));
- if(seconds<60)return seconds+'초';
- const minutes=Math.floor(seconds/60);
- if(minutes<60)return minutes+'분';
- const hours=Math.floor(minutes/60);
- if(hours<24)return hours+'시간'+(minutes%60?' '+minutes%60+'분':'');
- return Math.floor(hours/24)+'일'+(hours%24?' '+hours%24+'시간':'');
-}
+export {formatElapsed} from './stored-quota.ts';
 /** "1:24": hours and minutes of activity. */
 export const formatActiveTime=(ms:number)=>{const minutes=Math.max(0,Math.floor(ms/60_000));return Math.floor(minutes/60)+':'+String(minutes%60).padStart(2,'0');};

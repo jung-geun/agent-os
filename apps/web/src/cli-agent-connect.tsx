@@ -105,6 +105,16 @@ function Steps({status,jobState,onUpdateSettings,settingsBusy}:{status:CliAgentS
  </ol>;
 }
 
+/** The CLI model a whole task runs on (`--model`); one task can name another (spawn_agent engine + model). Empty: the CLI's own default. */
+function ModelChoice({status,busy,onSave}:{status:CliAgentStatus;busy:boolean;onSave:(model:string|null)=>void}){
+ const saved=status.settings.model??'',[model,setModel]=useState(saved);
+ return <form className="cli-agent-model" onSubmit={event=>{event.preventDefault();onSave(model.trim()||null);}}>
+  <label>작업을 통째로 맡길 때 쓸 모델<input value={model} maxLength={120} pattern="[A-Za-z0-9._:\/\-]+" placeholder="비우면 CLI 기본 모델" onChange={event=>setModel(event.target.value)}/></label>
+  <button type="submit" className="secondary" disabled={busy||model.trim()===saved}>모델 저장</button>
+  <p className="cli-agent-detail">맡긴 작업은 CLI가 자체 도구로 합니다. 그 안에서는 AgentOS의 확인 카드와 권한 모드가 적용되지 않습니다.{status.id==='antigravity'?' 계획만 받으려면 채팅의 /neon을 쓰세요.':''}</p>
+ </form>;
+}
+
 /** Install → "로그인은 터미널에서 직접" → 연결 테스트, with version/update management, for one CLI agent. */
 export function CliAgentConnect({engine}:{engine:CliAgentId}){
  const client=useQueryClient();
@@ -119,7 +129,7 @@ export function CliAgentConnect({engine}:{engine:CliAgentId}){
   // Latest official version (only meaningful once installed).
   return mine?.installed?CliAgentStatus.parse(await api('/api/native-agent/cli-agents/'+engine+'/latest?refresh=1',{})):mine;
  },onSuccess:value=>{if(value)put(value);}});
- const settings=useMutation({retry:false,mutationFn:async(autoUpdate:boolean)=>CliAgentStatus.parse(await api('/api/native-agent/cli-agents/'+engine,{...status!.settings,autoUpdate},'PUT')),onSuccess:put});
+ const settings=useMutation({retry:false,mutationFn:async(change:Partial<CliAgentStatus['settings']>)=>CliAgentStatus.parse(await api('/api/native-agent/cli-agents/'+engine,{...status!.settings,...change},'PUT')),onSuccess:put});
  const test=useMutation({retry:false,mutationFn:async()=>CliAgentTestResult.parse(await api('/api/native-agent/cli-agents/'+engine+'/test',{})),
   onSuccess:result=>put(result.status)});
  // Once per page: the latest official version of an installed CLI (cached on the server for an hour).
@@ -145,7 +155,8 @@ export function CliAgentConnect({engine}:{engine:CliAgentId}){
   </header>
   <p className="cli-agent-intro">모델 공급자가 아니라 <strong>CLI 실행 에이전트</strong>입니다: 하위 작업을 공식 CLI에 통째로 맡기고 그 답을 받습니다. CLI는 자체 모델과 자체 도구를 씁니다. <a href={status.headlessDocsUrl} target="_blank" rel="noreferrer">헤드리스 모드 문서</a> · <a href={status.docsUrl} target="_blank" rel="noreferrer">공식 문서</a></p>
   {!status.usable&&status.usableDetail&&<p className="cli-agent-notice is-error">{status.usableDetail}</p>}
-  <Steps status={status} jobState={jobState} onUpdateSettings={value=>settings.mutate(value)} settingsBusy={settings.isPending}/>
+  <Steps status={status} jobState={jobState} onUpdateSettings={autoUpdate=>settings.mutate({autoUpdate})} settingsBusy={settings.isPending}/>
+  {status.installed&&<ModelChoice key={status.settings.model??''} status={status} busy={settings.isPending} onSave={model=>settings.mutate({model})}/>}
   <div className="cli-agent-actions">
    <button type="button" className="secondary" disabled={busy} onClick={()=>refresh.mutate()}>{refresh.isPending?'확인 중…':'다시 확인'}</button>
    <button type="button" disabled={busy||!status.installed||!status.usable} onClick={()=>test.mutate()}>{test.isPending?'테스트 중…':'연결 테스트'}</button>

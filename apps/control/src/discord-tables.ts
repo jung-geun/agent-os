@@ -1,10 +1,14 @@
 import {displayWidth,plainCell,splitTables,type Table} from '@agent-os/contracts/markdown-table';
 
 /**
- * Discord does not render Markdown tables. A table becomes a monospace aligned text table in a code block, or, when it is too
- * wide for a phone-sized message, a list of cards (one per row).
+ * Text forms of Markdown tables for chats that do not render them. Discord's client draws Hangul and box characters at widths no
+ * padding can match, so there only a table of plain ASCII cells stays an aligned code block (drawn with - and |) and every other
+ * one becomes a list of cards; a final answer shows its tables as images instead (discord-answer.ts). Telegram and Slack get the
+ * box form for every table that fits. Long cells wrap inside their column so a box stays within a phone-sized message.
  */
 export const maxTableColumns=60;
+/** A column is never wrapped narrower than this (or its own width, when that is smaller). */
+const minColumn=6;
 
 function pad(text:string,width:number,align:Table['align'][number]){
  const gap=Math.max(0,width-displayWidth(text));
@@ -13,15 +17,55 @@ function pad(text:string,width:number,align:Table['align'][number]){
  return text+' '.repeat(gap);
 }
 
-/** The aligned box form: header, a `─┼─` rule, rows. Null when it is wider than `maxTableColumns`. */
-export function boxTable(table:Table):string|null{
+/** `text` in lines of at most `width` columns, broken at spaces where possible, inside a word otherwise. */
+function wrapCell(text:string,width:number):string[]{
+ const lines:string[]=[];
+ let line='';
+ for(const word of text.split(' ')){
+  const joined=line?line+' '+word:word;
+  if(displayWidth(joined)<=width){line=joined;continue;}
+  if(line){lines.push(line);line='';}
+  for(const {segment} of new Intl.Segmenter('ko',{granularity:'grapheme'}).segment(word)){
+   if(line&&displayWidth(line+segment)>width){lines.push(line);line='';}
+   line+=segment;
+  }
+ }
+ if(line||!lines.length)lines.push(line);
+ return lines;
+}
+
+/** Column widths that fit `maxTableColumns`, taking from the widest column first. Null when there are too many columns. */
+function fitWidths(natural:number[]):number[]|null{
+ const widths=[...natural],room=maxTableColumns-3*(widths.length-1);
+ let total=widths.reduce((sum,width)=>sum+width,0);
+ if(widths.reduce((sum,width)=>sum+Math.min(width,minColumn),0)>room)return null;
+ while(total>room){widths[widths.indexOf(Math.max(...widths))]!--;total--;}
+ return widths;
+}
+
+/** The addresses a code block would lose or make unclickable, as Markdown links. */
+export function tableLinks(table:Table):string[]{
+ const found=new Map<string,string>();
+ for(const cell of [table.header,...table.rows].flat()){
+  const rest=cell.replace(/!?\[([^\]]*)\]\(<?(https?:\/\/[^)>\s]+)>?[^)]*\)/g,(_,label:string,url:string)=>{if(!found.has(url))found.set(url,plainCell(label)||url);return ' ';});
+  for(const url of rest.match(/https?:\/\/[^\s<>)`|]+/g)??[])if(!found.has(url))found.set(url,url);
+ }
+ return [...found].map(([url,label])=>label===url?'- <'+url+'>':'- ['+label+'](<'+url+'>)');
+}
+
+// The ASCII rule has no | in it: a text that is converted twice (a child's result) must not take the block for a Markdown table again.
+const boxLines={bar:' │ ',rule:'─',cross:'┼'},asciiLines={bar:' | ',rule:'-',cross:'-'};
+/** The aligned box form: header, a `─┼─` rule, rows (ruled apart when a cell wraps). Null when it has too many columns to fit. */
+export function boxTable(table:Table,lines=boxLines):string|null{
  const rows=[table.header,...table.rows].map(row=>row.map(plainCell));
- const widths=table.header.map((_,column)=>Math.max(1,...rows.map(row=>displayWidth(row[column]??''))));
- const total=widths.reduce((sum,width)=>sum+width,0)+3*(widths.length-1);
- if(total>maxTableColumns)return null;
- const line=(row:string[])=>widths.map((width,column)=>pad(row[column]??'',width,table.align[column]??null)).join(' │ ').trimEnd();
- const fixed=widths.map((width,column)=>'─'.repeat(width+(column===0?1:column===widths.length-1?1:2))).join('┼');
- return '```\n'+[line(rows[0]!),fixed,...rows.slice(1).map(line)].join('\n')+'\n```';
+ const widths=fitWidths(table.header.map((_,column)=>Math.max(1,...rows.map(row=>displayWidth(row[column]??'')))));
+ if(!widths)return null;
+ const cells=rows.map(row=>widths.map((width,column)=>wrapCell(row[column]??'',width)));
+ const height=(row:string[][])=>Math.max(...row.map(cell=>cell.length));
+ const draw=(row:string[][])=>Array.from({length:height(row)},(_,at)=>widths.map((width,column)=>pad(row[column]![at]??'',width,table.align[column]??null)).join(lines.bar).trimEnd()).join('\n');
+ const rule=widths.map((width,column)=>lines.rule.repeat(width+(column===0||column===widths.length-1?1:2))).join(lines.cross);
+ const [head,...body]=cells,wrapped=body.some(row=>height(row)>1),links=tableLinks(table);
+ return ['```',draw(head!),rule,...body.flatMap((row,index)=>wrapped&&index?[rule,draw(row)]:[draw(row)]),'```',...links].join('\n');
 }
 
 /** The card form: `**first cell**` followed by `- header: value` lines, one card per row. */
@@ -37,17 +81,26 @@ export function cardTable(table:Table):string{
  }).join('\n\n');
 }
 
+const ascii=/^[\x20-\x7e]*$/;
+/** A table as Discord text: the aligned form for pure ASCII cells, cards (no column alignment) for anything else. */
 export function formatTable(table:Table):string{
- return boxTable(table)??(table.rows.length?cardTable(table):'**'+plainCell(table.header.join(' · '))+'**');
+ const aligned=[table.header,...table.rows].flat().every(cell=>ascii.test(plainCell(cell)))?boxTable(table,asciiLines):null;
+ return aligned??cardForm(table);
 }
+const cardForm=(table:Table)=>table.rows.length?cardTable(table):'**'+plainCell(table.header.join(' · '))+'**';
 
-/** `text` with every Markdown table (also one alone in a code block) replaced by its Discord form. */
-export function discordTables(text:string):string{
- if(!text.includes('|')&&!/```\s*(csv|tsv)/i.test(text))return text;
+function convertTables(text:string,form:(table:Table)=>string):string{
+ if(!mayHoldTable(text))return text;
  const segments=splitTables(text);
  if(segments.every(segment=>segment.type==='text'))return text;
- return segments.map(segment=>segment.type==='text'?segment.text:formatTable(segment.table)).join('\n');
+ return segments.map(segment=>segment.type==='text'?segment.text:form(segment.table)).join('\n');
 }
+/** Cheap check before the text is parsed for tables. */
+export const mayHoldTable=(text:string)=>text.includes('|')||/```\s*(csv|tsv)/i.test(text);
+/** `text` with every Markdown table (also one alone in a code block) replaced by its Discord text form. */
+export const discordTables=(text:string)=>convertTables(text,formatTable);
+/** The same for Telegram and Slack: the aligned box, or cards with too many columns. */
+export const boxTables=(text:string)=>convertTables(text,table=>boxTable(table)??cardForm(table));
 
 const fenceLine=/^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/;
 /** The opening line of a code block still open at the end of `text`, or undefined. */

@@ -86,7 +86,28 @@ describe('owner model tiers',()=>{
 });
 
 const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
+const usageAnswer=usage;
 afterEach(()=>vi.unstubAllEnvs());
+for(const [name,usage,expected] of [
+ ['fresh',{available:true,checkedAt:new Date().toISOString(),lines:['Gemini Models › Weekly Limit (weekly): 98.2% 남음 · 초기화 '+new Date(Date.now()+76*3_600_000+60_000).toISOString(),'Claude and GPT models › Five Hour Limit (5h): 100% 남음']},['Gemini 7d ██████████ 98.2% 남음 · 3d 4h 뒤 초기화','Claude·GPT 5h ██████████ 100.0% 남음 · 초기화 시각 알 수 없음','방금 읽음']],
+ ['old',{available:true,checkedAt:new Date(Date.now()-3*3_600_000).toISOString(),lines:['Gemini Models › Weekly Limit (weekly): 100% 남음']},['오래된 기록 (3시간 전)']],
+ ['failed',{available:false,checkedAt:new Date().toISOString(),lines:[],reason:'secret words of the CLI'},['한도를 읽지 못했습니다 (방금)']],
+] as const)it(`shows a ${name} Antigravity reading in /status and keeps the CLI's own words out`,async()=>{
+ const stored=agy as RouterConnection&{antigravityUsage?:unknown};stored.antigravityUsage=usage;
+ try{
+  const {app,headers}=await setup(),answer=await app.inject({url:'/api/cli/model-tiers',headers});await app.close();
+  expect(answer.body).not.toContain('secret words');
+  const data=CliModelTiers.parse(answer.json());
+  // A CLI from before `quotaNotes` and `reset` drops them (its schema is not strict) and reads the rest.
+  expect(data.providers.find(item=>item.key===antigravityGemini.providerId)!.quota!.every(row=>typeof row.window==='string'&&row.remaining<=100)).toBe(true);
+  const ctx={paint:painter(false),invalidate:vi.fn(),go:vi.fn(),client:async()=>({modelTiers:async()=>data,usageStats:async()=>usageAnswer})} as unknown as AppContext;
+  const status=new StatusScreen(ctx,async()=>({home:'',port:4310,at:'',services:[],paused:false,health:{ok:true,detail:''},overview:null,overviewProblem:null}));
+  status.enter();await flush();
+  const text=stripAnsi(status.render(140,60).lines.join('\n'));
+  for(const value of expected)expect(text).toContain(value);
+  if(name!=='fresh')expect(text).not.toMatch(/Gemini 7d|\b0\.0% 남음/);
+ }finally{delete stored.antigravityUsage;}
+});
 for(const width of [60,120]){
  it(`drives the models and status screens at ${width} columns`,async()=>{
   if(width===60){vi.stubEnv('AGENTOS_TUI_ASCII','1');vi.stubEnv('NO_COLOR','1');}

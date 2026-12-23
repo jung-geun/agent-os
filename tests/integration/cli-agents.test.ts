@@ -1,4 +1,5 @@
 import {chmod,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import type {NativeRequester} from '@agent-os/contracts/native-agent';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import Fastify,{type FastifyInstance} from 'fastify';
@@ -245,9 +246,9 @@ describe('spawn_agent engine routing',()=>{
   if(wire)service.cliAgents=new CliAgentService(f.store,env());
   return {service,model};
  }
- const parent=(engine:string)=>(request:Parameters<Parameters<typeof scriptedModel>[0]>[0]):Turn=>{
+ const parent=(engine:string,extra:Record<string,unknown>={})=>(request:Parameters<Parameters<typeof scriptedModel>[0]>[0]):Turn=>{
   const results=toolResults(request);
-  if(!results.length)return {tools:[{name:'spawn_agent',args:{role:'coding',task:'list the files',engine,cwd:workspace}}]};
+  if(!results.length)return {tools:[{name:'spawn_agent',args:{role:'coding',task:'list the files',engine,cwd:workspace,...extra}}]};
   const spawned=results.find(item=>item.name==='spawn_agent')!;
   const id=/agent ([0-9a-f-]{36})/.exec(spawned.text)?.[1];
   if(id&&!results.some(item=>item.name==='wait_agent'))return {tools:[{name:'wait_agent',args:{runId:id,timeoutMs:20000}}]};
@@ -271,6 +272,27 @@ describe('spawn_agent engine routing',()=>{
   const childEvents=detail.events.filter(event=>event.runId===child.id).map(event=>event.type+(event.type==='tool.start'?':'+String(event.payload.name):''));
   expect(childEvents).toEqual(expect.arrayContaining(['run.started','tool.start:antigravity.run_command','message.final','run.finished']));
  },40_000);
+
+ it('gives the CLI the model the call names, the setting of the owner otherwise, and refuses a name that could be a flag',async()=>{
+  const ask=async(extra:Record<string,unknown>,model:string|null=null,requester?:NativeRequester)=>{
+   const {service}=await make(parent('antigravity',extra));
+   if(model)await (service.cliAgents as CliAgentService).updateSettings('antigravity',{model});
+   const session=await service.createSession({}),accepted=await service.submit(session.id,{message:'맡겨',idempotencyKey:'cli-model'},requester);
+   const result=await service.completion(accepted.runId,AbortSignal.timeout(20_000));
+   return {result,child:(await service.detail(session.id)).runs.find(run=>run.parentRunId===accepted.runId),args:(await readFile(join(bin,'args.txt'),'utf8').catch(()=>'')).trimEnd().split('\n')};
+  };
+  const refused=await ask({model:'--dangerously-skip-permissions'});
+  expect(refused.result.finalText).toContain('CLI 모델 이름');expect(refused.child).toBeFalsy();
+  // Nothing named: no model argument, so never the Neon orchestrator by itself.
+  expect((await ask({})).args).not.toContain('--model');
+  const named=await ask({model:'gemini-pro-orchestrator-neon'});
+  expect(named.args.slice(-2)).toEqual(['--model','gemini-pro-orchestrator-neon']);expect(named.args).not.toContain('--dangerously-skip-permissions');
+  expect(named.child).toMatchObject({state:'succeeded',model:'Google Antigravity CLI · gemini-pro-orchestrator-neon'});
+  // Which model of the owner's account is used is not a member's to choose.
+  const member=await ask({model:'gemini-pro-orchestrator-neon'},null,{kind:'discord',userId:'someone',manager:false});
+  expect(member.result.finalText).toContain('소유자·관리자의 실행에서만');expect(member.child).toBeFalsy();
+  expect((await ask({},'gemini-3.5-pro')).args.slice(-2)).toEqual(['--model','gemini-3.5-pro']);
+ },60_000);
 
  it('keeps native children native, and refuses a CLI engine to a workspace-restricted agent or without the runner',async()=>{
   const {service}=await make(parent('antigravity'),true);

@@ -1,5 +1,6 @@
+import {astraAccessReason,isAstra63,isOpenAIApiKey,isOpenAIChatGPT} from '@agent-os/contracts/openai-model-access';
 import {isOllamaProvider} from '@agent-os/contracts/ollama';
-import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
+import {antigravityGemini,isOrchestratorModel} from '@agent-os/contracts/antigravity-gemini';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {NativeTier,type NativeEffort} from '@agent-os/contracts/native-agent';
@@ -7,7 +8,7 @@ import {compareModels,findCatalogModel,groupProviders,providerKey,type ProviderG
 import {accountTier,type AccountOptions,type AccountTier} from './native-account-balancer.ts';
 import {latestGeneration,rankTierModels} from './model-tiers.ts';
 import {autoTierOf} from './model-allowlist.ts';
-import {findModel,modelRefused,needsPayment,serving,tierOf,tierOrder,type Choice,type RouterConnection} from './native-model-router.ts';
+import {findModel,isFable,modelRefused,needsPayment,confirmedSpentWindows,serving,tierOf,tierOrder,type Choice,type RouterConnection} from './native-model-router.ts';
 
 /*
  * Which model a child agent (spawn_agent) runs on, across every signed-in provider (2026-12-18, owner request: "gpt·gemini 계열도
@@ -31,21 +32,15 @@ import {findModel,modelRefused,needsPayment,serving,tierOf,tierOrder,type Choice
  * A child works through AgentOS tools, so an automatic pick leaves out a connection that only answers in text (the Antigravity
  * CLI, `agy`); a model the main agent or the owner's tier list names is used as named. A usable CLI left out this way never
  * opens the paid fallback: with no other subscription to serve, the child keeps the parent's model.
- * A spawn picks within layer 1 while any of its candidates can serve; only when none can (there is none, or every one is out of
- * quota, resting after a rate limit, quarantined after errors, switched off) does it pick within layer 2, and the reply says why.
- * Within the chosen provider the account balancer still picks the account, subscriptions before API keys. A model the main agent
- * names goes to a subscription connection offering it first, an API key only when none can serve it.
+ * A spawn tries eligible sign-ins first. Automatic paid routing requires both API permission and confirmed exhaustion;
+ * generic cooldowns, connection errors and weight zero do not count. Explicit API choices and exact pins are separate.
  * Within a layer:
  *   - `spread` (default): the provider with the fewest children working now, ties in turn (round robin per tier), so consecutive
  *     children go to different providers; a provider that cannot serve now is skipped while another can.
  *   - `ordered`: the first candidate that can serve (the parent's provider first, or the owner's list in its order).
  *   - `parent`: only the parent's provider, as before 0.1.28.
- * `api` changes the layering: fallback (default) as above, mix (API keys are ordinary candidates next to the subscriptions, still
- * after them in order), never (API keys are never picked for a child; with no subscription candidate the child keeps the
- * parent's model).
- * The owner changes it with one setting row, agent.subagentModels: per-tier candidate lists (`provider:family` aliases or model ids),
- * exclusions and `api`. The main agent can name a model itself: an exact id, `provider/model`, `provider:family` (claude:haiku,
- * openai:luna, gemini:flash-lite) or `provider:tier` (gemini:light).
+ * `api: never` disables paid routing. Both `fallback` and `mix` permit paid fallback with quota evidence.
+
  */
 
 const entry=z.string().trim().min(1).max(160);
@@ -157,7 +152,7 @@ export function resolveModelName(groups:readonly Group[],wanted:string,own?:Rout
  if(colon&&named.length){
   const family=colon[2]!.trim().toLowerCase(),tier=tierWords[family];
   if(tier)return named.map(group=>tierModel(group,tier,prefer,billing)??tierModel(group,tier,prefer,billing,false)).filter((item):item is Candidate=>!!item);
-  const found=named.flatMap(group=>group.models.filter(model=>familyOf(family,model)).map(model=>candidate(group,model,prefer,billing)));
+  const found=named.flatMap(group=>group.models.filter(model=>familyOf(family,model)&&(!isOrchestratorModel(model.id)||isOrchestratorModel(family))).map(model=>candidate(group,model,prefer,billing)));
   return found.sort((a,b)=>compareModels({id:a.model,name:a.name},{id:b.model,name:b.name}));
  }
  const slash=text.indexOf('/');
@@ -174,7 +169,7 @@ export function resolveModelName(groups:readonly Group[],wanted:string,own?:Rout
   const group=local?groups.find(item=>item.key===ownKey):undefined,model=findCatalogModel(group?.models??[],local?.model);
   if(group&&model)return [candidate(group,model,prefer,billing)];
  }
- const loose=all.filter(({model})=>model.id.toLowerCase().includes(lower)||!!model.name?.toLowerCase().includes(lower));
+ const loose=all.filter(({model})=>!isOrchestratorModel(model.id)||isOrchestratorModel(lower)).filter(({model})=>model.id.toLowerCase().includes(lower)||!!model.name?.toLowerCase().includes(lower));
  return loose.sort((a,b)=>compareModels(a.model,b.model)).map(({group,model})=>candidate(group,model,prefer,billing));
 }
 
@@ -254,7 +249,7 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
  const keepApi=(item:Candidate)=>item.pinned||setting.api==='mix'||item.provider!=='google'||
   (!!list&&explicitGeminiApi(String(list[entryOf.get(item)??-1]??'')))||
   (own?.providerId!==antigravityGemini.providerId&&![...subscription,...textOnly].some(item=>item.provider===antigravityGemini.providerId));
- const api=setting.api==='never'?[]:layer('api').filter(keepApi);
+ const api=setting.api==='never'?[]:layer('api').filter(item=>keepApi(item)&&(item.pinned||!isAstra63(item.model)||item.provider!=='openai'||!connections.some(isOpenAIChatGPT)));
  const mixed=[...subscription,...api];
  if(list?.length)mixed.sort((a,b)=>(entryOf.get(a)??0)-(entryOf.get(b)??0));
  return {subscription,api,mixed,textOnly};
@@ -273,6 +268,8 @@ export interface ChildPickOptions {
  setting:SubagentModels;
  /** Whether an account of the candidate's billing kind offering its model can serve it now (`availability` builds it from the balancer). */
  open:(candidate:Candidate)=>boolean;
+ /** Live provider quota evidence, including typed runtime limits. */
+ quotaConfirmed?:((connection:RouterConnection,model:string)=>boolean)|undefined;
  /** Why a candidate cannot serve now ("한도 소진"), for the reply when the API fallback is used. */
  why?:((candidate:Candidate)=>string|null)|undefined;
  /** Subscription or API key per connection (default: the balancer's rule without the owner's options). */
@@ -286,7 +283,7 @@ export interface ChildPick {
  binding:Choice;tier:NativeTier|null;provider:string;providerName:string;name?:string|undefined;
  /** Every candidate of the layer it was picked from, for the reply ("또는 …"). */candidates:Candidate[];named:boolean;
  billing:Billing;
- /** Set when an API key was picked although subscriptions come first: why no subscription candidate could serve. */fallback?:string|undefined;
+ /** Quota evidence for a paid fallback or a family-level substitution. */fallback?:string|undefined;
  /** The model asked for when a subscription's model of the same family was picked in its place (only an API key offered it). */replaced?:string|undefined;
 }
 
@@ -303,29 +300,38 @@ export function availability(rows:(choice:Choice)=>readonly {tier:Billing;blocke
   why:(item:Candidate)=>{const reasons=[...new Set(mine(item).map(row=>row.blocked).filter((value):value is string=>!!value).map(value=>blockedWords[value]??value))];return reasons.length?reasons.join('·'):null;},
  };
 }
-/** Why every subscription candidate was passed over, for the reply. */
-function fallbackReason(subscriptions:readonly Candidate[],why:ChildPickOptions['why']):string{
- if(!subscriptions.length)return '이 등급 모델을 내는 구독 연결 없음';
- const parts=[...new Set(subscriptions.map(item=>item.providerName+' '+(why?.(item)??'사용 불가')))];
- const spent=subscriptions.every(item=>/한도/.test(why?.(item)??''));
- return (spent?'구독 후보 쿼터 소진':'구독 후보 모두 사용 불가')+' ('+parts.join(', ')+')';
-}
 /** "구독", "API" (api mix) or "API 대체 — 구독 후보 쿼터 소진 (Claude 한도 소진, Codex 한도 소진) → API" for the reply and list_agents. */
 export function billingNote(pick:Pick<ChildPick,'billing'|'fallback'|'replaced'>):string{
- if(pick.billing==='subscription')return pick.replaced?'구독 — 구독에 없는 '+pick.replaced+' 대신 같은 계열':'구독';
+ if(pick.billing==='subscription')return pick.fallback?'구독 — '+pick.fallback:pick.replaced?'구독 — 구독에 없는 '+pick.replaced+' 대신 같은 계열':'구독';
  return pick.fallback?'API 대체 — '+pick.fallback+' → API':'API';
 }
 
 /** The child's model, or null when no connected provider has a model of the tier (the caller then keeps the parent's model). */
 export function pickChildModel(connections:readonly RouterConnection[],options:ChildPickOptions):ChildPick|null{
- const {own,setting,open,why,load,rotation}=options,kind=options.kind??billingKind();
+ const {own,setting,open,load,rotation}=options,kind=options.kind??billingKind();
  const ownKey=own?providerKey(own):null,groups=groupsBy(connections,kind,ownKey);
+ const confirmed=options.quotaConfirmed??((connection,model)=>confirmedSpentWindows(connection,model,Date.now()).length>0);
+ const exhausted=(items:readonly Candidate[])=>items.length>0&&items.every(item=>{
+  const matches=connections.filter(connection=>connection.status==='configured'&&providerKey(connection)===item.provider&&kind(connection)==='subscription'&&findCatalogModel(connection.models,item.model));
+  return matches.length>0&&matches.every(connection=>confirmed(connection,item.model));
+ });
+ const quotaReason='구독 후보의 사용량 한도 소진 확인';
+ const fableReason='Fable 사용량 한도 소진 확인 → Opus';
+ const subscribedOpus=(items:readonly Candidate[])=>{
+  const fable=items.filter(item=>isFable(item.model));
+  return exhausted(fable)?tierLayers(connections,'heavy',{...setting,heavy:[]},own,kind).subscription.find(item=>fable.some(from=>from.provider===item.provider)&&/opus/i.test(item.model)&&open(item)):undefined;
+ };
  const pickOf=(chosen:Candidate,candidates:Candidate[],named:boolean,tier:NativeTier|null,fallback?:string,replaced?:string):ChildPick=>({
   binding:{connectionId:chosen.connectionId,model:chosen.model,...chosen.pinned?{pinned:true as const,pinnedBilling:chosen.billing,pinnedProvider:chosen.provider}:{}},tier,provider:chosen.provider,providerName:chosen.providerName,...chosen.name?{name:chosen.name}:{},
-  candidates,named,billing:chosen.billing,...fallback&&chosen.billing==='api'?{fallback}:{},...replaced&&chosen.billing==='subscription'&&chosen.model!==replaced?{replaced}:{},
+  candidates,named,billing:chosen.billing,...fallback?{fallback}:{},...replaced&&chosen.billing==='subscription'&&chosen.model!==replaced?{replaced}:{},
  });
  if(options.model){
-  const all=resolveModelName(groups.all,options.model,own),found=all.filter(item=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item)));
+  const slash=options.model.indexOf('/'),scope=slash>0?options.model.slice(0,slash).trim().toLowerCase():'',asked=slash>0?options.model.slice(slash+1):options.model;
+  const apiAstra=scope==='openai-api'&&isAstra63(asked);
+  const astraSignIn=connections.find(item=>item.id===scope&&isOpenAIChatGPT(item))??(own&&isOpenAIChatGPT(own)?own:connections.find(isOpenAIChatGPT));
+  const astraReason=astraAccessReason(astraSignIn,asked);
+  if(astraReason&&!apiAstra)throw new AppError('invalid_input',astraReason,422);
+  const all=resolveModelName(groups.all,apiAstra?'openai/'+asked:options.model,own),found=all.filter(item=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item)));
   if(all.length&&!found.length)throw new AppError('invalid_input','"'+options.model+'" is excluded by the owner\'s setting agent.subagentModels. Use tier or another model.',422);
   if(!found.length){
    const hints=groups.all.flatMap(group=>group.models.filter(model=>tierOf(model)).slice(0,6).map(model=>model.id)).slice(0,30);
@@ -339,14 +345,15 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
   let subscriptions=on('subscription'),replaced:string|undefined;
   const acceptsGeminiApi=setting.api==='mix'||explicitGeminiApi(options.model)||
    (own?.providerId!==antigravityGemini.providerId&&!subscriptions.some(item=>item.provider===antigravityGemini.providerId));
-  const offeredApis=on('api');
+  if(apiAstra) subscriptions=[];
+  const offeredApis=on('api').filter(item=>!isAstra63(item.model)||item.provider!=='openai'||apiAstra&&isOpenAIApiKey(connections.find(c=>c.id===item.connectionId)?.methodId));
   const apis=setting.api==='never'?[]:offeredApis.filter(item=>item.provider!=='google'||acceptsGeminiApi);
   if(!acceptsGeminiApi&&!subscriptions.length&&!apis.length&&offeredApis.some(item=>item.provider==='google'))
    throw new AppError('invalid_input','Gemini API is billed separately; explicitly choose google/<model> or select an Antigravity CLI model.',422);
   // Only an API key lists it (ChatGPT Prolite has no gpt-6.3-astra): the subscription's newest model of the same family goes first.
   if(!subscriptions.length&&setting.api!=='mix'){
    const same=sameFamily(groups.subscription,found,own?.id,'subscription').filter(item=>!setting.exclude.some(excluded=>entryMatches(groups.all,excluded,item)));
-   if(same.length){subscriptions=same;replaced=found[0]!.model;}
+   if(same.length&&!apiAstra){subscriptions=same;replaced=found[0]!.model;}
   }
   if(!subscriptions.length&&!apis.length){
    // A named model can be retried explicitly if every account offering it refused it.
@@ -361,33 +368,31 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
    if(unpaid)throw new AppError('invalid_input','"'+options.model+'" is offered only by an API key that needs payment (its last request failed for lack of credit: 결제 필요). Use tier or a model a subscription offers, or top up the key and run its connection test.',422);
    throw new AppError('invalid_input','"'+options.model+'" is offered only by an API key, and agent.subagentModels says api "never". Use tier or a model a subscription offers.',422);
   }
-  const ordered=setting.api==='mix'?found.flatMap(item=>[...subscriptions,...apis].filter(other=>other.provider===item.provider&&other.model===item.model)):[...subscriptions,...apis];
-  const best=setting.api==='mix'
-   ?ordered.find(open)??ordered[0]!
-   :subscriptions.find(open)??apis.find(open)??subscriptions[0]??apis[0]!;
-  const fallback=best.billing==='api'&&setting.api!=='mix'?(subscriptions.length?fallbackReason(subscriptions,why):'이 모델을 내는 구독 연결 없음'):undefined;
-  return pickOf(best,ordered,true,tierOf({id:best.model,...best.name?{name:best.name}:{}}),fallback,replaced);
+  const explicitApi=apiAstra||explicitGeminiApi(options.model)||connections.some(item=>item.id===scope&&kind(item)==='api'&&!connections.some(other=>providerKey(other)===scope&&kind(other)==='subscription'));
+  const opus=!explicitApi&&!subscriptions.some(open)?subscribedOpus(subscriptions):undefined;
+  if(opus)return pickOf(opus,[opus],true,'heavy',fableReason);
+  const paid=explicitApi||exhausted(subscriptions)?apis:[];
+  const ordered=explicitApi?[...paid,...subscriptions]:[...subscriptions,...paid];
+  const best=ordered.find(open)??subscriptions[0]??(explicitApi?paid[0]:undefined);
+  if(!best)throw new AppError('invalid_input','No eligible sign-in can serve this model; choose the API connection explicitly to use paid routing.',422);
+  return pickOf(best,ordered,true,tierOf({id:best.model,...best.name?{name:best.name}:{}}),!explicitApi&&best.billing==='api'?quotaReason:undefined,replaced);
  }
  const layers=tierLayers(connections,options.tier,setting,own,kind);
  if(orderedTier(setting,options.tier)&&setting[options.tier]?.some(item=>typeof item!=='string')){
-  const chosen=layers.mixed.find(open);
+  const chosen=layers.mixed.find(item=>item.pinned&&open(item));
   return chosen?pickOf(chosen,layers.mixed,false,options.tier):null;
  }
  let candidates:Candidate[],pool:Candidate[],fallback:string|undefined;
- if(setting.api==='mix'){
-  candidates=layers.mixed;
-  const servable=candidates.filter(open);
-  pool=servable.length?servable:candidates;
- }else{
-  const subscriptions=layers.subscription.filter(open),apis=layers.api.filter(open);
-  // Leaving the text-only CLI out must not turn its turn into a paid one: keep the parent's model instead.
-  if(!subscriptions.length&&layers.textOnly.some(open))return null;
-  if(subscriptions.length){candidates=layers.subscription;pool=subscriptions;}
-  else if(apis.length){candidates=layers.api;pool=apis;fallback=fallbackReason(layers.subscription,why);}
-  // Nothing can serve now: a subscription still (the balancer then waits for the soonest recovery), an API key only without one.
-  else if(layers.subscription.length){candidates=layers.subscription;pool=candidates;}
-  else{candidates=layers.api;pool=candidates;fallback=fallbackReason([],why);}
- }
+ const prepaid=layers.subscription, ready=prepaid.filter(open);
+ if(!ready.length&&layers.textOnly.some(open))return null;
+ const opus=subscribedOpus(prepaid);
+ if(opus)return pickOf(opus,[opus],false,'heavy',fableReason);
+ const apis=layers.api.filter(item=>open(item)&&(item.pinned||exhausted(prepaid)));
+ // A refusal can remove a provider from the visible tier but cannot create paid permission.
+ const refused=connections.some(item=>item.status==='configured'&&kind(item)==='subscription'&&item.models.some(model=>autoTierOf(model)===options.tier&&modelRefused(item,model.id)&&!confirmed(item,model.id)));
+ if(ready.length){candidates=prepaid;pool=ready;}
+ else if(apis.length&&!refused){candidates=layers.api;pool=apis;fallback=quotaReason;}
+ else {candidates=prepaid;pool=prepaid;}
  if(!candidates.length)return null;
  let chosen=pool[0]!;
  if(setting.mode==='spread'&&!orderedTier(setting,options.tier)&&pool.length>1){

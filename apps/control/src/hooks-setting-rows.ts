@@ -1,4 +1,4 @@
-import {HookSettings,type HooksGateway} from './hooks-gateway.ts';
+import {defaultHookSettings,HookSettings,type HooksGateway} from './hooks-gateway.ts';
 import {rowBool,rowInt,rowInvalid,rowJson,rowList,type SettingRow} from './settings-rows-common.ts';
 
 /*
@@ -10,6 +10,7 @@ export type HooksSource=Pick<HooksGateway,'settings'|'updateSettings'|'status'|'
 export function hooksSettingRows(source:HooksSource):SettingRow[]{
  const field=(key:keyof ReturnType<HooksGateway['settings']>,input:{description:string;values:string;parse:(value:unknown)=>unknown;risk?:SettingRow['risk']}):SettingRow=>({
   key:'hooks.'+String(key),group:'웹훅',description:input.description,values:input.values,who:'owner',
+  ...key==='deliveryTargets'||key==='allowedSessionKeyPrefixes'?{}:{defaultValue:()=>defaultHookSettings[key]},
   read:async()=>source.settings()[key],parse:input.parse,...input.risk?{risk:input.risk}:{},
   write:async value=>{await source.updateSettings({[key]:value,confirm:true});},
  });

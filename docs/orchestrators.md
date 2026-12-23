@@ -548,9 +548,43 @@ O3·O4에서 뺀 것: 예산 상한·자동 일시정지(D5로 하지 않음), �
 - **HTTP**(소유자 웹 전용, agent-route-policy `deny`): `GET|POST /api/projects/:id/todos`, `GET|POST /api/projects/:id/todos/:todo`, `GET /api/projects/session/:sessionId/todos`. **CLI**: `/api/cli/projects*` + `agentos project [list]`, `agentos project todo PROJECT [list|show N|add 제목|done N [결과]|cancel N|reopen N|assign N none|orchestrator|owner|<대화 ID>|comment N 내용]`.
 - 테스트: `project-todos`(실제 실행 두 작업자 A 발의 → B list·claim·done → 오케스트레이터 알림, 동시 claim, 밖 세션 거부, 상한, todoWake, 웹 경로, 마이그레이션), `projects-web`, `agentos-cli-control`.
 
+## Neon이 계획하고 AgentOS가 실행 (2026-12-23)
+
+Antigravity CLI(`agy`)의 `gemini-pro-orchestrator-neon`("Orchestrator (Neon)")은 AgentOS 도구 루프로 움직일 수 없고 글만 돌려줍니다. 그래서 **계획만** 맡기고, 실행은 그 대화의 모델이 평소의 `spawn_agent`·권한 모드·확인 카드로 합니다. `gemini-4-neon-*`(일반 모델)·`gemini-pro-orchestrator`(Carbon)와는 다른 모델이며 서로 대신하지 않습니다.
+
+**쓰는 법** (소유자·관리자만. 멤버·손님·자동화는 거절)
+
+| 하려는 것 | 웹 | TUI | Discord 등 채널 |
+| --- | --- | --- | --- |
+| 계획 하나 받기 | 입력창에 `/neon <목표>` → 입력창 위 카드 | `/neon <목표>` | `/neon <목표>` |
+| 실행·수정·버리기 | 카드의 버튼 | `/neon run` · `/neon edit <번호> <할 일>` · `/neon discard` | Discord는 버튼(실행·버리기), 어디서나 같은 명령 |
+| 만드는 중 취소 | 카드의 취소 | `/neon cancel` | `/neon cancel` |
+| 이 대화에서 켜기·끄기 | 모델 선택 창의 "계획: 현재 모델 / Neon 오케스트레이터" | `/neon on` · `off` · `status` | 같은 명령 |
+
+- 스위치는 대화마다 따로이고 **기본은 꺼짐**입니다. 켜면 그것이 전송 동의이고, 소유자·관리자를 위해 도는 메인 실행에만 `neon_plan` 도구가 생깁니다(실행당 2번). 꺼져 있으면 도구 자체가 없습니다. 실행 중에 끄면 다음 호출부터 거절합니다.
+- `/neon <목표>`는 스위치와 무관하게 그 한 번만 묻습니다.
+
+**보내는 것**: 목표(2,000자까지), 배경(합계 1,800자까지), 고정된 계획 지시문. `/neon`의 배경은 이 대화에서 소유자·관리자가 최근에 보낸 메시지 최대 4개의 앞부분(각 450자)이고, `neon_plan`의 배경은 모델이 직접 쓴 짧은 설명입니다. 코드 블록·2,000자가 넘는 메시지·명령·AgentOS가 붙인 글·아티팩트를 인용한 질문·`/clear` 이전 메시지는 뺍니다. 비밀값은 되돌릴 수 없게 `[가림]`으로 바꾼 뒤 자릅니다. 에이전트의 답·도구 결과·파일·vault·전체 대화는 보내지 않습니다. 형식이 틀려 고쳐 달라고 할 때는 Neon 자신의 앞선 답(8,000자까지)도 함께 보냅니다. 가림은 알려진 비밀값과 비밀값 모양에만 듣습니다. 목표에 직접 쓴 다른 민감한 내용은 그대로 나갑니다.
+
+**받는 것**: `nodes {id,title,task,role,dependsOn,check}` + `assumptions` + `risks` (`packages/contracts/src/neon-plan.ts`). 정해진 키만, 노드 1–20개, 항목별·전체 크기 제한, 눈에 보이지 않는 문자(제어·너비 0·방향 바꾸기·태그 문자)는 지우고, `validateTaskDag`로 순환·없는 의존·중복 id 거절. 틀리면 한 번만 고쳐 달라고 하고, 그래도 틀리면 실행할 수 없는 **초안 글**로 보여 줍니다. `id`·`dependsOn`은 `TaskDagNode`와 같아서 DAG 실행기가 생기면 노드를 그대로 넘길 수 있습니다.
+
+**신뢰**: 계획은 다른 모델의 글입니다. 스스로 아무것도 시작하지 않고 권한도 주지 않습니다. "실행"은 승인한 계획을 작업자 결과와 같은 비신뢰 경계(`source=worker_result trust=untrusted`)에 넣어 일반 메시지로 보내므로, 그 실행은 외부 내용을 읽은 실행으로 취급됩니다. `neon_plan`의 결과도 비신뢰 도구 결과입니다. 다른 화면에서 고친 뒤의 옛 버튼은 거절하고, 두 번 눌러도 한 번만 보냅니다. 대화의 모델이 AgentOS 도구를 못 쓰는 Antigravity CLI 연결이면 실행을 거절합니다.
+
+**실패**: 연결 없음·모델 없음·로그아웃·한도·시간 초과(첫 시도 120초, 고침 60초)는 이유를 보여 주고, `/neon`이면 그 대화의 모델에게 "계획만" 부탁하며(그 실행은 권한 모드와 상관없이 읽기 도구만 받습니다. 대기열이 가득 차 있으면 부탁하지 않습니다) `neon_plan`이면 모델이 직접 계획합니다. 유료 API·다른 계정·다른 모델로는 바꾸지 않습니다. 취소하면 CLI 프로세스를 끝내고 아무 메시지도 보내지 않습니다.
+
+**실행 환경**: 빈 임시 폴더, API 키 없는 환경, `--output-format json`, 그리고 `agy --help`에 있을 때만 `--mode plan`과 `--sandbox`. 없는 버전은 두 옵션 없이 같은 격리로 실행합니다. `--dangerously-skip-permissions`는 쓰지 않습니다.
+
+**사용량**: Antigravity 연결의 구독 사용량으로 기록하고 `/stats`의 출처에 "Neon 계획 (/neon)"으로 따로 보입니다. CLI가 합계만 알려 주면 합계만, 아무것도 알려 주지 않으면 "알 수 없음"입니다. 공개된 가격이 없어 비용은 0이 아니라 "가격 없음"으로 셉니다. 아직 실행이 없는 대화의 기록은 카드와 함께 두었다가 첫 실행에 붙입니다.
+
+**빠지는 곳**: Neon은 모델 등급(소유자가 정한 자동 슬롯 포함), 하위 에이전트 자동 선택, 암묵적 대체에 들어가지 않습니다. `neon` 같은 계열 이름은 `gemini-4-neon`을 뜻하고, 오케스트레이터는 전체 이름을 적어야만 골라집니다(`isOrchestratorModel`).
+
+**작업을 통째로 맡기기와의 차이**: `spawn_agent`의 `engine:"antigravity"`는 `agy`가 **자기 도구로** 작업을 끝까지 하는 방식입니다. 소유자가 요청할 때만 쓰며(모델은 소유자·관리자의 실행만 고를 수 있습니다), 모델은 호출의 `model`(예: `gemini-pro-orchestrator-neon`)이나 설정의 "작업을 통째로 맡길 때 쓸 모델"로 고릅니다. 기본값은 CLI의 기본 모델입니다. **그 CLI 안에서는 AgentOS의 확인 카드·권한 모드·도구 규칙이 적용되지 않습니다.** 확인을 AgentOS가 해야 하는 일은 `/neon` 계획 + 실행을 쓰세요.
+
+코드: `apps/control/src/neon-plans.ts`(상태·요청·명령·도구), `neon-plan-text.ts`(보내는 글·가림), `discord-neon-card.ts`, `apps/web/src/neon-plan.tsx`. HTTP(소유자 웹 전용): `GET|PUT /api/native-agent/sessions/:id/neon`, `POST|PUT …/neon/plan`, `POST …/neon/plan/run|discard`. 저장: `private/native-neon.json`(마이그레이션 없음). 화면 감사: `UI_AUDIT_CHAT=neon-plan|neon-edit|neon-planning|neon-draft|neon-failed|neon-choice`가 `task-console` 창에 그 상태를 띄웁니다(기본 감사에는 들어가지 않음).
+
 ## Optional Gemini Neon planning draft (manual API only)
 
-The owner can explicitly opt into one planning-only request via
+This older owner-only API stays as it is; the section above is the one with a UI. The owner can explicitly opt into one planning-only request via
 `POST /api/native-agent/neon-advisory` using the normal owner mutation authorization:
 
 ```json

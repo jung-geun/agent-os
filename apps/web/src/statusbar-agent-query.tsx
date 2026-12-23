@@ -17,7 +17,7 @@ export function useAgentBar(enabled:boolean):AgentBarView{
  const query=useQuery({
   queryKey:statusbarQueryKey,
   queryFn:async()=>{
-   const parsed=NativeStatusbar.safeParse(await api<unknown>('/api/native-agent/statusbar?background=1&tzOffset='+new Date().getTimezoneOffset()));
+   const parsed=NativeStatusbar.safeParse(await api<unknown>('/api/native-agent/statusbar?background=1&storedQuota=1&tzOffset='+new Date().getTimezoneOffset()));
    if(!parsed.success)throw Error('에이전트 상태 응답 형식을 확인하지 못했습니다.');
    return parsed.data;
   },

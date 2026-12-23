@@ -21,12 +21,13 @@ import {writeEagerTools} from '../../apps/control/src/native-prompt.ts';
 
 const A='11111111-1111-4111-8111-111111111111',C='33333333-3333-4333-8333-333333333333',G='44444444-4444-4444-8444-444444444444';
 const spec=(id:string,name:string,provider:string,api:string):z.infer<typeof ModelSpec>=>({...nativeSpec,id,name,provider,api,reasoning:true});
+const fable=spec('claude-fable-5-6','Claude Fable 5.6','anthropic','anthropic-messages');
 const claude=[spec('claude-haiku-5-5','Claude Haiku 5.5','anthropic','anthropic-messages'),spec('claude-sonnet-5-5','Claude Sonnet 5.5','anthropic','anthropic-messages'),spec('claude-opus-5-5','Claude Opus 5.5','anthropic','anthropic-messages')];
 const codex=[spec('gpt-6-luna','GPT-6 Luna','openai-codex','openai-responses'),spec('gpt-6-terra','GPT-6 Terra','openai-codex','openai-responses'),spec('gpt-6.2-sol','GPT-6.2 Sol','openai-codex','openai-responses')];
 const gemini=[spec('gemini-4-flash','Gemini 4 Flash','google','google-generative-ai'),spec('gemini-4-pro','Gemini 4 Pro','google','google-generative-ai')];
-const claudeConnection:RouterConnection={id:A,label:'Claude',providerId:'anthropic',status:'configured',models:claude.map(({id,name})=>({id,name}))};
-const codexConnection:RouterConnection={id:C,label:'Codex',providerId:'openai-codex',status:'configured',models:codex.map(({id,name})=>({id,name}))};
-const geminiConnection:RouterConnection={id:G,label:'Gemini',providerId:'google',status:'configured',models:gemini.map(({id,name})=>({id,name}))};
+const claudeConnection:RouterConnection={id:A,label:'Claude',providerId:'anthropic',methodId:'oauth',status:'configured',models:claude.map(({id,name})=>({id,name}))};
+const codexConnection:RouterConnection={id:C,label:'Codex',providerId:'openai-codex',methodId:'oauth',status:'configured',models:codex.map(({id,name})=>({id,name}))};
+const geminiConnection:RouterConnection={id:G,label:'Gemini',providerId:'google',methodId:'oauth',status:'configured',models:gemini.map(({id,name})=>({id,name}))};
 const providerError=(code='provider_error'):Turn=>({fail:{message:'Provider returned an error',code}});
 const isChild=(request:ModelStreamRequest)=>systemPromptOf(request).includes('agent started by AgentOS Agent');
 const messagesOf=(request:ModelStreamRequest)=>(request.context as {messages:{role:string;content:unknown}[]}).messages;
@@ -169,13 +170,13 @@ describe('model failover: runs',()=>{
  beforeEach(async()=>{f=await integrationFixture();await writeEagerTools(f.store,['agentos_settings']);workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});},60000);
  afterEach(async()=>{for(const service of services.splice(0))await service.close();await f?.close();},60000);
  /** Claude and Codex signed in; every model request records which model served it. No backoff waits in tests. */
- async function make(decide:(request:ModelStreamRequest,served:{connectionId:string;model:string})=>Turn,{fallbacks,accounts=[claudeConnection,codexConnection],thrown}:{fallbacks?:{connectionId:string;model:string}[];accounts?:RouterConnection[];/** An error the connection service throws before the stream (its connection is broken). */thrown?:(served:{connectionId:string;model:string})=>Error|undefined}={}){
+ async function make(decide:(request:ModelStreamRequest,served:{connectionId:string;model:string})=>Turn,{fallbacks,accounts=[claudeConnection,codexConnection],thrown,extra=[]}:{fallbacks?:{connectionId:string;model:string}[];accounts?:RouterConnection[];extra?:z.infer<typeof ModelSpec>[];/** An error the connection service throws before the stream (its connection is broken). */thrown?:(served:{connectionId:string;model:string})=>Error|undefined}={}){
   const served:{connectionId:string;model:string}[]=[],requests:{model:string;request:ModelStreamRequest}[]=[];
   let current={connectionId:'',model:''};
-  const base=scriptedModel(request=>decide(request,current),[...claude,...codex,...gemini]);
+  const base=scriptedModel(request=>decide(request,current),[...claude,...codex,...gemini,...extra]);
   const api:NativeModels={
    connections:async()=>({items:accounts}),
-   models:async connectionId=>({items:connectionId===C?codex:connectionId===G?gemini:claude}),
+   models:async connectionId=>({items:connectionId===C?codex:connectionId===G?gemini:[...claude,...extra]}),
    async *streamApproved(connectionId,modelId,request,authority,limit){
     current={connectionId,model:modelId};
     if(!systemPromptOf(request).startsWith('You write the title')){served.push(current);requests.push({model:modelId,request});}
@@ -242,6 +243,41 @@ describe('model failover: runs',()=>{
   expect(served).toEqual([{connectionId:A,model:'claude-opus-5-5'},{connectionId:A,model:'claude-opus-5-5'},{connectionId:B,model:'claude-opus-5-5'}]);
   expect(await eventsOf(service,session.id,'run.retry')).toMatchObject([{change:'account',kind:'quota'}]);
   expect(await eventsOf(service,session.id,'tool.start')).toHaveLength(1);
+ },30000);
+
+ it('tries another Fable login, then subscribed Opus without repeating a completed tool',async()=>{
+  const B='22222222-2222-4222-8222-222222222222',key={...claudeConnection,id:G,methodId:'api-key'};
+  const withFable={...claudeConnection,models:[...claudeConnection.models,fable]};
+  const {service,served,requests}=await make((request,current)=>{
+   if(current.model===fable.id){
+    if(current.connectionId===A&&!toolResults(request).length)return {tools:[{name:'list_dir',args:{path:'.'}}]};
+    return {fail:{message:'429 Fable quota exhausted',code:'rate_limited'}};
+   }
+   return {text:'continued on Opus'};
+  },{accounts:[withFable,{...withFable,id:B},key,codexConnection],extra:[fable]});
+  const session=await service.createSession({});
+  await service.setSessionModel(session.id,{connectionId:A,model:fable.id});
+  expect(await ask(service,session.id,'finish after the tool')).toMatchObject({state:'succeeded',finalText:'continued on Opus'});
+  expect(served).toEqual([{connectionId:A,model:fable.id},{connectionId:A,model:fable.id},{connectionId:B,model:fable.id},expect.objectContaining({model:'claude-opus-5-5'})]);
+  expect([A,B]).toContain(served.at(-1)?.connectionId);
+  expect(await eventsOf(service,session.id,'tool.start')).toHaveLength(1);
+  expect(userTexts(requests.at(-1)!.request).join('\n')).toContain('[AgentOS: result of list_dir]');
+ },30000);
+
+ it('continues on the configured alternate after an API credit failure without repeating effects',async()=>{
+  const paid={...claudeConnection,methodId:'api-key'};
+  const {service,served,requests}=await make((request,current)=>{
+   if(current.connectionId===A)return toolResults(request).length?{fail:{message:'402 credit balance too low',code:'provider_billing'}}:{tools:[{name:'list_dir',args:{path:'.'}}]};
+   return {text:'continued elsewhere'};
+  },{accounts:[paid,codexConnection],fallbacks:[{connectionId:C,model:'gpt-6.2-sol'}]});
+  const session=await service.createSession({});
+  expect(await ask(service,session.id,'check files')).toMatchObject({state:'succeeded',finalText:'continued elsewhere'});
+  expect(served.map(item=>item.connectionId)).toEqual([A,A,C]);
+  expect(await eventsOf(service,session.id,'tool.start')).toHaveLength(1);
+  expect(await eventsOf(service,session.id,'run.failover')).toMatchObject([{kind:'quota',reason:expect.stringContaining('credit balance')}]);
+  expect(userTexts(requests.at(-1)!.request).join('\n')).toContain('[AgentOS: result of list_dir]');
+  expect(await ask(service,session.id,'check again')).toMatchObject({state:'succeeded'});
+  expect(served.map(item=>item.connectionId)).toEqual([A,A,C,C]);
  },30000);
 
  it('does not retry or switch on a non-retriable error',async()=>{

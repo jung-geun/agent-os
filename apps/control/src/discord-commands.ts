@@ -63,6 +63,8 @@ const options:Partial<Record<typeof nativeCommands[number]['name'],CommandOption
  // Goals and loops (native-goals.ts): empty shows them; managers set and stop them.
  goal:[{type:3,name:'value',description:'비우면 상태 · 목표 [--until 조건] [--max N] · stop · pause · resume',required:false}],
  loop:[{type:3,name:'value',description:'비우면 목록 · 10m 지시(10분마다) · 5x 지시(5번) · stop [번호|all]',required:false}],
+ // Neon plans (neon-plans.ts), managers only. Free text: a goal, or one of the short words.
+ neon:[{type:3,name:'value',description:'목표를 적으면 계획만 받기 · on · off · status · run · edit <번호> <할 일> · discard · cancel',required:false}],
  // Empty: what a restart would stop and how to confirm it; "confirm" restarts (owner/managers only, agentos-restart.ts).
  restart:[{type:3,name:'value',description:'비우면 확인 안내 · confirm: 다시 시작 · confirm no-resume: 이어서 실행하지 않음',required:false,choices:choices(['confirm','confirm no-resume'])}],
 };

@@ -1,5 +1,6 @@
 import {safety} from './safety-runtime.ts';
 import {guestSessionKey} from './channel-guest.ts';
+import {randomBytes} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {publish as publishAutomationEvent} from './automation-events.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
@@ -23,9 +24,12 @@ import {DiscordVoiceCalls,type VoiceCallOptions} from './discord-voice-call.ts';
 import {Interaction,interactionName,interactionUser,mentionCard,typedAnswerText} from './discord-ask.ts';
 import {DiscordForms} from './discord-forms.ts';
 import {applicationCommands,CommandInteraction,pairingButtons,readPairingButton,commandMessage,commandsFile,commandsHash,commandUser,commandUserName,sideHeader} from './discord-commands.ts';
+import {isNeonButton,neonButtons,readNeonButton} from './discord-neon-card.ts';
 import {isResumePick,noResumeChoices,readResumeAction,resumeMenu,switchedMessage} from './discord-resume-picker.ts';
 import {isModelPick,modelMenu,pickedMessage,providerMenu,readModelPick} from './discord-model-picker.ts';
 import {balanceFences,discordTables} from './discord-tables.ts';
+import {sendAnswer,tableAnswer,type AnswerImage,type AnswerPart,type AnswerSender} from './discord-answer.ts';
+import type {TableRenderer} from './discord-table-image.ts';
 import {readInterimSettings} from './interim-messages.ts';
 import {suppressNotifications,activeChildren,activityIcons,childLine,clip,InterimBatcher,InterimReplies,isInterimReply,Lane,LiveMessage,oneLine,renderHead,renderLive,roleNames,RunFold,stateLine,statusSubtext,threadName,type ChildLink,type DiscordPoster,type InterimReply} from './discord-live.ts';
 import {clipTitle,taskTitle} from './native-title.ts';
@@ -153,8 +157,15 @@ type Connection={
  socket?:WebSocket; stopSocket?:()=>void; reconnect?:NodeJS.Timeout; attempts:number;
 };
 
-/** Splits a reply into Discord messages: tables become text tables, and no message leaves a code block open. */
+/** Splits a reply into Discord messages: tables become cards (or aligned ASCII), and no message leaves a code block open. */
 export function replyChunks(text:string){return balanceFences(rawChunks(discordTables(text)));}
+/** The same for the text between the table images of an answer, whose tables are converted already. */
+const answerChunks=(text:string)=>[...balanceFences(rawChunks(text))];
+/** A message as Discord returns it, as far as an answer with images needs it. */
+const Posted=z.object({id:Snowflake,attachments:z.array(z.unknown()).optional()});
+class DiscordRefusal extends Error{constructor(readonly status:number){super('Discord 메시지 요청에 실패했습니다(HTTP '+status+').');}}
+/** How long the upload of a table image may take before the table goes out as text, and how long a channel that refused files is not asked again. */
+const imageUploadMs=10_000,imageRefusalMs=600_000;
 function* rawChunks(text:string){
  // Keep complete fenced blocks together when they fit; oversized blocks still need hard splits.
  const fences=text.matchAll(/^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)/gm);
@@ -287,7 +298,7 @@ export class DiscordChannelService {
   * `threadTitleWaitMs`: how long a child's thread waits for the model's first title before it is created (default 4 s).
   * `renameWindowMs`: the sliding window in which a thread is renamed at most twice (Discord's limit; default ten minutes).
   */
- constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;/** Channel, category and server names as Discord has them now (chat-place-names.ts), shared with the session list; one of its own when left out. */places?:DiscordPlaceNames;/** After a channel, category or server was renamed and the allowed channels' labels follow (main.ts tells the web). */onNamesChanged?:(ids:ReadonlySet<string>)=>void;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions}={}){
+ constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Draws the tables of final answers as images (discord-table-image.ts, given by main.ts); without it they are sent as text. */tables?:TableRenderer;/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;/** Channel, category and server names as Discord has them now (chat-place-names.ts), shared with the session list; one of its own when left out. */places?:DiscordPlaceNames;/** After a channel, category or server was renamed and the allowed channels' labels follow (main.ts tells the web). */onNamesChanged?:(ids:ReadonlySet<string>)=>void;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions}={}){
   this.#budget=new ReplyBudget(options.replyLimit?.limit,options.replyLimit?.ms);
   this.failures=new ChatFailures(store,'native-discord-failures.json',options.now);this.#seen=new ChatCatchUpLog(store,'native-discord-seen.json',options.now);
   this.calls=options.voice&&options.voiceCalls!==false?this.#voiceCalls(options.voice,options.voiceCalls||{}):undefined;
@@ -940,15 +951,15 @@ export class DiscordChannelService {
  async #rest(connection:Connection,path:string,body?:object,signal=connection.controller.signal,method?:'PATCH'|'GET'|'PUT'|'DELETE',rateLimited:'wait'|'return'='wait'):Promise<Response>{
   const apiBase=(this.options.apiBase??'https://discord.com/api/v10').replace(/\/+$/,'');
   const fetcher=this.options.fetch??fetch;
-  // `attachedFiles` (a confirmation card's command.txt, discord-ask.ts callFile) go as multipart files beside the JSON payload.
-  const files=body&&Array.isArray((body as {attachedFiles?:unknown}).attachedFiles)?(body as {attachedFiles:{name:string;content:string}[]}).attachedFiles:undefined;
+  // `attachedFiles` (a confirmation card's command.txt, discord-ask.ts callFile; the table images of an answer) go as multipart files beside the JSON payload.
+  const files=body&&Array.isArray((body as {attachedFiles?:unknown}).attachedFiles)?(body as {attachedFiles:{name:string;content:string|Uint8Array<ArrayBuffer>;type?:string;description?:string}[]}).attachedFiles:undefined;
   const headers={Authorization:`Bot ${connection.token}`,...(body&&!files?{'Content-Type':'application/json'}:{})};
   let requestBody:string|FormData|undefined=body===undefined?undefined:JSON.stringify(body);
   if(files){
    const {attachedFiles:_files,...payload}=body as Record<string,unknown>;
    const form=new FormData();
-   form.set('payload_json',JSON.stringify({...payload,attachments:files.map((file,index)=>({id:index,filename:file.name}))}));
-   files.forEach((file,index)=>form.set('files['+index+']',new Blob([file.content],{type:'text/plain;charset=utf-8'}),file.name));
+   form.set('payload_json',JSON.stringify({...payload,attachments:files.map((file,index)=>({id:index,filename:file.name,...file.description?{description:file.description}:{}}))}));
+   files.forEach((file,index)=>form.set('files['+index+']',new Blob([file.content],{type:file.type??'text/plain;charset=utf-8'}),file.name));
    requestBody=form;
   }
   for(let attempt=0;;attempt++){
@@ -1135,6 +1146,7 @@ export class DiscordChannelService {
    // `/model` alone comes back as a form: a select menu of the models (discord-model-picker.ts).
    const menu=answer?.choices||answer?.providers?modelMenu(answer):null;
    if(menu){await post('messages',{content:sideHeader+menu.content,components:menu.components,allowed_mentions:{parse:[]},message_reference:{message_id:id,fail_if_not_exists:false}});mark(reactionIcons.succeeded);return;}
+   if(answer?.neon){await reply(sideHeader+answer.text.trim());await post('messages',{...neonButtons(answer.neon),allowed_mentions:{parse:[]}});mark(reactionIcons.succeeded);return;}
    if(answer){await reply((answer.channelBound===undefined?sideHeader:'')+(answer.text.trim()||'(빈 답변)'));mark(reactionIcons.succeeded);return;}
   }
   const {pictures,voices,documents,skipped}=await this.#pictures(connection,files);
@@ -1202,7 +1214,11 @@ export class DiscordChannelService {
   const answer=result.ask?result.finalText?.trim()||'':[result.finalText?.trim(),result.question].filter(Boolean).join('\n\n');
   if(result.state==='succeeded'){
    if(!options.key)void this.failures.resolve(channelId,id);
-   if(answer||notice||!result.ask)await reply((notice?notice+'\n\n':'')+(answer||'에이전트가 답변을 남기지 않았습니다.'),false,true);
+   if(answer||notice||!result.ask){
+    const text=(notice?notice+'\n\n':'')+(answer||'에이전트가 답변을 남기지 않았습니다.'),parts=await this.#tableAnswer(channelId,redact(text),redact);
+    if(parts)await sendAnswer(parts,answerChunks,this.#answerSender(connection,channelId,this.#lane(connection,channelId),options.key||!id?{allowed_mentions:{parse:[]},flags:suppressNotifications}:{allowed_mentions:{parse:[],...guild?{replied_user:true}:{}},message_reference:{message_id:id,fail_if_not_exists:false}}),error=>this.#imageFailed(channelId,error));
+    else await reply(text,false,true);
+   }
    if(result.ask)await this.#postAsk(connection,this.#poster(connection),{channelId,guild,guildId:options.from?.guildId,runId,question:result.ask,fallback:result.question??result.ask.question});
    await this.#speak(connection,channelId,runId,value=>reply(value,true));
   }
@@ -1725,6 +1741,25 @@ export class DiscordChannelService {
   }
  }
 
+ /** 실행 / 버리기 under a Neon plan (discord-neon-card.ts). Control decides who may; a refusal is told to the presser alone and the buttons stay. */
+ async #neonButton(connection:Connection,interaction:Interaction,note:(content:string)=>Promise<void>){
+  const user=interactionUser(interaction),channelId=interaction.channel_id,button=readNeonButton(interaction.data.custom_id);
+  if(!user||!this.#config.allowedUserIds.includes(user)){await note('이 봇을 쓸 권한이 없습니다.');return;}
+  if(!button||interaction.type!==3||!this.agent.neonAction){await note(invalidRequest);return;}
+  const project=interaction.guild_id?await this.#projectPlace(channelId):null,refusal=project?this.#projectRefusal(project.link,user):null;
+  if(refusal){await note('🔒 '+refusal);return;}
+  await this.#callback(connection,interaction,{type:6});
+  const send=async(path:string,body:Record<string,unknown>,method?:'PATCH')=>{const response=await this.#rest(connection,`/webhooks/${this.#applicationId??connection.session?.botId}/${interaction.token}${path}`,{...body,allowed_mentions:{parse:[]}},connection.controller.signal,method);await response.body?.cancel();};
+  try{
+   const text=await this.agent.neonAction({channel:'discord',externalRef:project?project.link.channelId:channelId,userId:user,...button});
+   connection.controller.signal.throwIfAborted();
+   await send('/messages/@original',{content:this.#mask(connection,text).slice(0,1900),components:[]},'PATCH');
+  }catch(error){
+   connection.controller.signal.throwIfAborted();
+   await send('',{content:'⚠️ '+this.#mask(connection,error instanceof Error?error.message:String(error)).slice(0,500),flags:64}).catch(()=>undefined);
+  }
+ }
+
  async #interact(connection:Connection,interaction:Interaction){
   const note=(content:string)=>this.#callback(connection,interaction,{type:4,data:{content,flags:64,allowed_mentions:{parse:[]}}});
   if(interaction.type!==3&&interaction.type!==5)return;
@@ -1737,6 +1772,7 @@ export class DiscordChannelService {
   const pairButton=readPairingButton(interaction.data.custom_id);
   if(pairButton&&interaction.type===3){await this.#pairingButton(connection,interaction,pairButton);return;}
   if(isModelPick(interaction.data.custom_id)){await this.#pickModel(connection,interaction,note);return;}
+  if(isNeonButton(interaction.data.custom_id)){await this.#neonButton(connection,interaction,note);return;}
   if(isResumePick(interaction.data.custom_id)){await this.#pickResume(connection,interaction,note);return;}
   // A button of something this Control no longer knows (an older version, a feature switched off): said, never left to time out.
   // Other components (such as the model picker's menus) must be dispatched above this line.
@@ -1863,6 +1899,25 @@ export class DiscordChannelService {
    await webhook('/messages/@original',{content:chunks[0]??'',allowed_mentions:{parse:[]}},'PATCH');
    for(const content of chunks.slice(1))await webhook('',{content,allowed_mentions:{parse:[]},flags:ephemeral?64:suppressNotifications});
   };
+  /** The agent's final answer: as `answer`, with its tables as images. A webhook has no nonce, so a file is added to a message that exists already. */
+  const finalAnswer=async(text:string,ephemeral:boolean)=>{
+   const parts=await this.#tableAnswer(channelId,redact(text),redact);
+   if(!parts){await answer(text,ephemeral);return;}
+   const base=`/webhooks/${applicationId}/${interaction.token}`,paths=new Map([[0,'/messages/@original']]);
+   await sendAnswer(parts,answerChunks,async({slot,content,image})=>{
+    const placed=paths.get(slot);
+    if(!placed){
+     const response=await this.#rest(connection,base,{content:content||'-# 표',allowed_mentions:{parse:[]},flags:ephemeral?64:suppressNotifications},signal);
+     if(!response.ok){await response.body?.cancel();throw new DiscordRefusal(response.status);}
+     paths.set(slot,'/messages/'+Posted.parse(await response.json()).id);
+     if(!image)return false;
+    }
+    const response=await this.#rest(connection,base+paths.get(slot)!,{content,allowed_mentions:{parse:[]},...image?{attachedFiles:DiscordChannelService.#imageFile(image)}:{attachments:[]}},image?AbortSignal.any([signal,AbortSignal.timeout(imageUploadMs)]):signal,'PATCH');
+    await response.body?.cancel();
+    if(!response.ok)throw new DiscordRefusal(response.status);
+    return !!image;
+   },error=>this.#imageFailed(channelId,error));
+  };
   // `/resume` without a value: the earlier sessions as a select menu, shown only to the asker.
   if(parsed?.name==='resume'&&!parsed.args&&this.agent.resumeChoices&&this.agent.switchSession){
    await callback({type:5,data:{flags:64}});
@@ -1884,6 +1939,8 @@ export class DiscordChannelService {
     signal.throwIfAborted();
     const menu=result?.choices||result?.providers?modelMenu(result):null;
     if(menu){await webhook('/messages/@original',{content:menu.content,components:menu.components,allowed_mentions:{parse:[]}},'PATCH');return;}
+    // A Neon plan: its text, then the buttons in a message of their own (a long plan takes several).
+    if(result?.neon){await answer(result.text.trim(),true);await webhook('',{...neonButtons(result.neon),flags:64,allowed_mentions:{parse:[]}});return;}
     if(result){await answer(result.text.trim()||'(빈 답변)',true);return;}
    }catch(error){
     signal.throwIfAborted();
@@ -1918,10 +1975,10 @@ export class DiscordChannelService {
    stopTyping();
    // A question goes below the answer with its choices, as for a message (#live); without them it is numbered text.
    if(result.state==='succeeded'&&result.ask){
-    await answer(result.finalText?.trim()||'-# ❓ 질문이 있습니다 ↓',!!side);
+    await finalAnswer(result.finalText?.trim()||'-# ❓ 질문이 있습니다 ↓',!!side);
     await this.#lane(connection,channelId).run(()=>this.#postAsk(connection,this.#poster(connection),{channelId,guild:!!guildId,guildId,runId,question:result.ask!,fallback:result.question??result.ask!.question}));
    }
-   else if(result.state==='succeeded')await answer([result.finalText?.trim(),result.question].filter(Boolean).join('\n\n')||'완료했습니다.',!!side);
+   else if(result.state==='succeeded')await finalAnswer([result.finalText?.trim(),result.question].filter(Boolean).join('\n\n')||'완료했습니다.',!!side);
    else{
     const prefix=`에이전트 실행 ${result.state==='cancelled'?'취소':result.state==='interrupted'?'중단':'실패'}`;
     await answer((result.errorMessage?`${prefix}: ${result.errorMessage}`:`${prefix}.`).slice(0,500),!!side);
@@ -2211,6 +2268,46 @@ export class DiscordChannelService {
   };
  }
 
+ /** Channels that refused a file (no Attach Files permission), until when their tables go out as text without trying. */
+ #filesRefused=new Map<string,number>();
+ /** An answer with its tables drawn as images, or null when it goes out as text (no table, no renderer, no permission, not drawn in time). */
+ async #tableAnswer(channelId:string,text:string,redact:(value:string)=>string):Promise<AnswerPart[]|null>{
+  if(!this.options.tables||(this.#filesRefused.get(channelId)??0)>Date.now())return null;
+  return tableAnswer(text,this.options.tables,redact).catch(()=>null);
+ }
+ #imageFailed(channelId:string,error:unknown){
+  if(error instanceof DiscordRefusal&&error.status===403){
+   this.#filesRefused.set(channelId,Date.now()+imageRefusalMs);
+   if(this.#filesRefused.size>500)this.#filesRefused.delete(this.#filesRefused.keys().next().value!);
+  }
+  if(!this.#connection?.controller.signal.aborted)this.#report('Discord에 표 이미지를 올리지 못해 글로 보냅니다. 봇에 "파일 첨부" 권한이 있는지 확인하세요.');
+ }
+ static #imageFile(image:AnswerImage){return [{name:image.name,content:new Uint8Array(image.data),type:'image/png',description:image.description}];}
+ /**
+  * Posts the messages of an answer with table images in a channel; `first` is what only its first message carries (the reply, its ping).
+  * Every message has a nonce Discord enforces: sent again after an unclear failure (a timeout, a 5xx), Discord returns the message that
+  * did arrive instead of posting another, so no part of the answer appears twice.
+  */
+ #answerSender(connection:Connection,channelId:string,lane:Lane,first:Record<string,unknown>,posted:(id:string)=>void=()=>{}):AnswerSender{
+  const {signal}=connection.controller,nonce=randomBytes(8).toString('hex');
+  return async({slot,content,image})=>{
+   const body={content,...slot===0?first:{allowed_mentions:{parse:[]},flags:suppressNotifications},nonce:nonce+'-'+slot,enforce_nonce:true,...image?{attachedFiles:DiscordChannelService.#imageFile(image)}:{}};
+   for(let attempt=0;;attempt++){
+    try{
+     const message=await lane.run(async()=>{
+      const response=await this.#rest(connection,`/channels/${channelId}/messages`,body,image?AbortSignal.any([signal,AbortSignal.timeout(imageUploadMs)]):signal);
+      if(!response.ok){await response.body?.cancel();throw new DiscordRefusal(response.status);}
+      return Posted.parse(await response.json());
+     });
+     if(slot===0)posted(message.id);
+     return !!image||!!message.attachments?.length;
+    }catch(error){
+     // A failed image goes out as text at once (sendAnswer, same nonce); a text is tried once more unless Discord refused it.
+     if(image||attempt||signal.aborted||error instanceof DiscordRefusal&&error.status<500)throw error;
+    }
+   }
+  };
+ }
  /**
   * Streams a run into Discord: one silent status message that is edited as the agent writes (its todo list, the tail of its text and what it
   * is doing), and for each child agent a thread of its own with the same live view. A DM has no threads, so there a child
@@ -2721,6 +2818,14 @@ export class DiscordChannelService {
    return (error?`${prefix}: ${redact(error)}`:`${prefix}.`).slice(0,900);
   };
   const finish=async(message:LiveMessage,head:string,text:string,channel:string)=>{
+   const parts=await this.#tableAnswer(channel,redact(text),redact);
+   if(parts){
+    message.set(head||'-# ↓');
+    await message.flush();
+    if(message.failed)return false;
+    await sendAnswer(parts,answerChunks,this.#answerSender(connection,channel,message.lane,{allowed_mentions:{parse:[]},flags:suppressNotifications}),error=>this.#imageFailed(channel,error));
+    return true;
+   }
    const chunks=[...replyChunks(redact(text))],first=chunks[0]??'',joined=head?head+'\n\n'+first:first;
    let rest=chunks;
    if(joined.length<=1990){message.set(joined);rest=chunks.slice(1);}else message.set(head);
@@ -2744,17 +2849,27 @@ export class DiscordChannelService {
    const retryHere=retryable&&messageId&&result.state==='failed'?messageId:null;
    if(retryHere)void this.failures.record({chatId:channelId,messageId:retryHere,userId:retryable?.userId,reason:answer});
    else if(retryable&&messageId&&result.state==='succeeded')void this.failures.resolve(channelId,messageId);
+   // Its tables are drawn while the live view settles; without one this is over at once.
+   const drawing=this.#tableAnswer(channelId,redact(answer),redact);
+   let parts:AnswerPart[]|null=null;
    try{
     await moving;
     await mainMessage.flush();
-    let first=true;
-    for(const content of replyChunks(redact(answer))){
-     const id=await mainLane.run(()=>poster.send(channelId,{content,allowed_mentions:{parse:[],...first&&target&&guild?{replied_user:true}:{}},...(first&&target?{message_reference:{message_id:target,fail_if_not_exists:false}}:first&&notifyFinal?{}:{flags:suppressNotifications}),...(first&&retryHere?{components:retryRow(retryHere)}:{})}));
-     if(first)answerId=id;
-     first=false;
+    parts=await drawing;
+    const head={allowed_mentions:{parse:[],...target&&guild?{replied_user:true}:{}},...(target?{message_reference:{message_id:target,fail_if_not_exists:false}}:notifyFinal?{}:{flags:suppressNotifications}),...(retryHere?{components:retryRow(retryHere)}:{})};
+    if(parts)await sendAnswer(parts,answerChunks,this.#answerSender(connection,channelId,mainLane,head,id=>{answerId=id;}),error=>this.#imageFailed(channelId,error));
+    else{
+     let first=true;
+     for(const content of replyChunks(redact(answer))){
+      const id=await mainLane.run(()=>poster.send(channelId,{content,...first?head:{allowed_mentions:{parse:[]},flags:suppressNotifications}}));
+      if(first)answerId=id;
+      first=false;
+     }
     }
    }catch(error){
-    if(signal.aborted)throw error;
+    // An answer with images was tried again already, message by message; as a whole it could appear twice.
+    if(signal.aborted||parts&&answerId===null)throw error;
+    if(parts)report('Discord에 답변의 나머지를 올리지 못했습니다. 전체 답변은 웹 대화에 있습니다.');
     if(answerId===null)await reply(answer,false,true);
    }
    this.#runReaction(connection,runId,finalReaction[result.state]);
