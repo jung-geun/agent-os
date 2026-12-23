@@ -193,7 +193,8 @@ export function SettingsTabHead({summary,items,state}:{summary:ReactNode;items:r
  const reset=async()=>{
   const lines=changed.map(item=>'• '+(settingLabel(item.key)??item.key)+': '+showValue(item.value)+' → '+showValue(item.default));
   if(!window.confirm('이 탭에서 기본값과 다른 설정 '+changed.length+'개를 기본값으로 되돌립니다.\n\n'+lines.join('\n')))return;
-  for(const item of changed)if(!await state.save(item.key,item.default))break;
+  // One declined or refused row does not keep the others from going back; its own line says why.
+  for(const item of changed)await state.save(item.key,item.default);
  };
  return <div className="aos-tab-head">
   <p className="aos-tab-summary">{summary}{changed.length>0&&<span className="aos-tab-changed"><span className="mac-dot" aria-hidden="true"/>기본값에서 바뀐 설정 {changed.length}개</span>}</p>
@@ -245,7 +246,7 @@ export function AgentOSSettingsPage(){
   </div>
   <MacTabs label="설정 분류" idBase="aos" value={tab} onChange={select} tabs={model.map(entry=>({id:entry.tab.id,label:entry.tab.label,...needle?{count:entry.matches}:{},...changedMark(entry.items)?{mark:changedMark(entry.items)!}:{}}))}/>
   {model.map(entry=><MacTabPanel key={entry.tab.id} idBase="aos" id={entry.tab.id} active={entry.tab.id===tab}>
-   <SettingsTabHead summary={entry.tab.summary} items={entry.items} state={state}/>
+   <SettingsTabHead summary={entry.tab.summary} items={needle?entry.shown.flatMap(group=>group.items):entry.items} state={state}/>
    {entry.tab.id==='agent'&&!needle&&<TurnsCard turns={all.find(item=>item.key===turnKeys[0])} unlimited={all.find(item=>item.key===turnKeys[1])} state={state}/>}
    {/* The turn limit is the card above; a search still lists its two keys as rows. */}
    {entry.shown.filter(group=>needle||!turnGroup(group.group)).map(group=><MacGroup key={group.group} title={group.group}>

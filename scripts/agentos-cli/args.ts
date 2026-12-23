@@ -10,7 +10,7 @@ export type CliCommand=
  |{kind:'version'}
  |{kind:'tui';screen:TuiScreen}
  |{kind:'doctor';fix:boolean;json:boolean}
- |{kind:'chat';message?:string;session?:string;newSession:boolean;json:boolean}
+ |{kind:'chat';message?:string;session?:string;newSession:boolean;continueLast?:boolean;json:boolean}
  |{kind:'exec';prompt:string;session?:string;continue:boolean;json:boolean;quiet:boolean;stdin:boolean;model?:string;effort?:NativeEffortSetting;mode?:PermissionMode;maxTurns?:number;cwd?:string;outputSchema?:string}
  |{kind:'settings';action:'list'|'get'|'set'|'history';key?:string;value?:string;json:boolean;confirm:boolean;reason?:string}
  |{kind:'status';json:boolean}
@@ -47,7 +47,7 @@ export const usage=`agentos — AgentOS 터미널 도구
                                   TUI를 그 화면으로 엽니다 (setup: 설정 마법사 — AI 프로바이더·기본 모델·권한·메신저·웹 콘솔 주소)
                                   대화에서: ← ← 작업·에이전트 · Shift+Tab 추론 강도 · Ctrl+P 모델 등급 · Ctrl+Y 권한 모드 · F5 이어서 진행
   agentos doctor [--fix] [--json] 설치 전체 점검을 출력하고, 터미널이면 고칠 항목을 골라 실행. --fix: 안전한 수정만 자동 적용
-  agentos chat [메시지] [--session ID|--new] [--json]
+  agentos chat [메시지] [--session ID|--new|--continue] [--json]
                                   메시지 없이 터미널에서 실행하면 채팅 화면, 메시지가 있으면 보내고 답을 출력
   agentos exec "지시" [--json] [--quiet] [--model M] [--effort E] [--mode auto|manual|acceptEdits|plan|full]
                [--max-turns N] [--cwd DIR] [--session ID|--continue] [--output-schema FILE.json] [--no-stdin]
@@ -157,12 +157,13 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
   }
   case 'doctor':only(['fix','json'],'doctor');if(rest.length)throw new UsageError('doctor는 인수를 받지 않습니다.');return {command:{kind:'doctor',fix:Boolean(values.fix),json},home};
   case 'chat':{
-   only(['session','new','json'],'chat');
+   only(['session','new','continue','json'],'chat');
    if(values.session&&values.new)throw new UsageError('--session과 --new는 함께 쓸 수 없습니다.');
+   if(values.continue&&(values.session||values.new))throw new UsageError('--continue는 --session, --new와 함께 쓸 수 없습니다.');
    if(values.session&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(values.session))throw new UsageError('--session은 대화 ID(UUID)여야 합니다.');
    const message=rest.join(' ').trim();
    if(!message&&!tty)throw new UsageError('터미널이 아닐 때는 보낼 메시지를 주세요: agentos chat "메시지"');
-   return {command:{kind:'chat',...message?{message}:{},...values.session?{session:values.session}:{},newSession:Boolean(values.new),json},home};
+   return {command:{kind:'chat',...message?{message}:{},...values.session?{session:values.session}:{},newSession:Boolean(values.new),...values.continue?{continueLast:true}:{},json},home};
   }
   case 'exec':return {command:execCommand(values,rest,only),home};
   case 'settings':{

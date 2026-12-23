@@ -1,3 +1,5 @@
+import {recordCodexAstraAccess} from '@agent-os/providers/openai-model-access';
+import type {StoredConnection} from '@agent-os/providers';
 import {afterEach,describe,expect,it} from 'vitest';
 import {createServer,type IncomingHttpHeaders} from 'node:http';
 import {once} from 'node:events';
@@ -5,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {sortModels} from '@agent-os/contracts/model-catalog';
+import {groupProviders,selectorModelOptions,sortModels} from '@agent-os/contracts/model-catalog';
 import {supportedEfforts} from '@agent-os/contracts/native-agent';
 import {ProviderCatalogRuntime,catalogsFromManifests,claudeModelsAboveRuntime,effectiveClaudeCodeVersion,manifestCatalogFor,mergeManifestModels,storedTransport,type ManifestProviderCatalog,type Model} from '@agent-os/providers';
 
@@ -136,6 +138,38 @@ describe('first-party manifest models merged into plugin catalogs',()=>{
    // gpt-6.3-astra is not on this route: only an API key lists it.
    await expect(runtime.resolveModel(id,'gpt-6.3-astra')).rejects.toMatchObject({code:'model_unavailable'});
   }
+ });
+ it('filters a stale Astra row before grouping accounts or starting a worker, while keeping a separately listed API model',async()=>{
+  const {root,runtime}=await privateRoot();
+  const astra=codex('gpt-6.3-astra','GPT-6.3 Astra');
+  const sub=await store(root,{providerId:'openai',methodId:'oauth',models:[{...astra,api:'openai-responses',baseUrl:'https://api.openai.com/v1'},...pluginCodex]});
+  const key=await store(root,{providerId:'openai',methodId:'api-key',models:[{...astra,api:'openai-responses',baseUrl:'https://api.openai.com/v1'}]});
+  const alsoSub=await store(root,{providerId:'openai',methodId:'oauth',models:[astra,...pluginCodex]});
+  const catalog=await runtime.modelsChecked(sub);
+  expect(ids(catalog.models)).not.toContain(astra.id);
+  expect(catalog.issues).toContainEqual({code:'openai_model_unconfirmed',modelId:astra.id,message:expect.stringContaining('GPT-6.2 Astra')});
+  const connections=await Promise.all((await runtime.connections()).map(async item=>({...item,models:await runtime.models(item.id)})));
+  const group=groupProviders(connections)[0]!;
+  expect(selectorModelOptions(group,sub).filter(option=>option.model.id===astra.id)).toMatchObject([{scope:'openai-api',connectionId:key,accounts:[{id:key}]}]);
+  const stale=runtime.stream(alsoSub,astra.id,{messages:[]},{},{assertCurrent:async()=>{throw new Error('worker must not start');}});
+  await expect(stale[Symbol.asyncIterator]().next()).rejects.toThrow(/GPT-6.3 Astra/);
+  expect(ids(JSON.parse(await readFile(join(root,alsoSub,'connection.json'),'utf8')).models)).toContain(astra.id);
+ });
+ it('accepts only an explicit ready listing for the same Codex account',async()=>{
+  const {root,runtime}=await privateRoot();
+  const astra=codex('gpt-6.3-astra','GPT-6.3 Astra');
+  const id=await store(root,{providerId:'openai',methodId:'oauth',models:[astra,...pluginCodex],profiles:[{profileId:'openai:fixture',credential:{type:'oauth',provider:'openai',access:'fixture',refresh:'fixture',expires:Date.now()+60000}}]});
+  const file=join(root,id,'connection.json'),row=JSON.parse(await readFile(file,'utf8')) as StoredConnection;
+  const live={api:astra.api,models:[astra]},ready={provider:'openai',status:'ready',listedModelIds:[astra.id]};
+  recordCodexAstraAccess(row,live,[{...ready,profileId:'openai:different'}]);
+  expect(row.codexAstraConfirmed).toBeUndefined();
+  recordCodexAstraAccess(row,live,[{...ready,profileId:'openai:fixture',status:'unconfirmed'}]);
+  expect(row.codexAstraConfirmed).toBeUndefined();
+  recordCodexAstraAccess(row,live,[{...ready,profileId:'openai:fixture'}]);
+  await writeFile(file,JSON.stringify(row));
+  expect((await runtime.modelsChecked(id)).models).toContainEqual(expect.objectContaining({id:astra.id,api:astra.api}));
+  recordCodexAstraAccess(row,undefined,undefined);
+  expect(row.codexAstraConfirmed).toBeUndefined();
  });
  it('streams a manifest-only GPT model of a ChatGPT sign-in through the pinned plugin to the Codex responses endpoint, to the end',async()=>{
   const {zstdDecompressSync}=await import('node:zlib');

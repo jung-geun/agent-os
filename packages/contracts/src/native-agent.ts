@@ -427,6 +427,7 @@ export const nativeCommands=[
  {name:'preset',args:'<이름>',description:'저장된 프리셋(모델+추론+권한 조합)을 이 대화에 적용합니다'},
  {name:'goal',args:'[목표 [--until 조건] [--max N] [--time 2h] [--tokens 2m] | stop | pause | resume]',description:'목표를 주면 평가 모델이 완료라고 볼 때까지 실행마다 이어서 일합니다 (비우면 상태 · 소유자·관리자만)'},
  {name:'loop',args:'[<간격|횟수> <지시> | stop [번호|all]]',description:'이 대화에서 같은 지시를 간격(10m)·횟수(5x)대로 반복합니다 (비우면 목록 · 소유자·관리자만)'},
+ {name:'neon',args:'[목표 | on | off | status | run | edit <번호> <할 일> | discard | cancel]',description:'Neon 오케스트레이터(Antigravity CLI)에게 계획만 받습니다 · 실행은 이 대화의 모델이 승인 뒤에 (소유자·관리자만)'},
  {name:'restart',args:'[confirm] [no-resume]',description:'AgentOS 전체를 다시 시작합니다 (소유자·관리자만, 확인 후 · 진행 중 작업은 재시작 뒤 이어서 실행)'},
 ] as const;
 export type NativeCommandName=typeof nativeCommands[number]['name'];
@@ -445,8 +446,8 @@ export function parseNativeCommand(message:string):{name:NativeCommandName;args:
  * is not part of the conversation, so the change is answered to the asker only, never kept as a chat message; it is audited, the web
  * chip and the channel's status line show the new value. Commands that change the conversation itself (`/clear`, `/compact`) stay on record.
  */
-/** Commands that read or change a setting, with or without arguments: answered beside the conversation (isSideCommand). */
-export const settingCommands:ReadonlySet<string>=new Set(['model','effort','fast','mode','preset','style']);
+/** Commands that read or change a setting (`/neon`: also the plan shown beside the conversation until it is run), with or without arguments: answered beside the conversation (isSideCommand). */
+export const settingCommands:ReadonlySet<string>=new Set(['model','effort','fast','mode','preset','style','neon']);
 export function isSideCommand(command:{name:NativeCommandName;args:string}):boolean{
  // `/queue` only lists; `/queue clear` and `/queue cancel <n>` change the queue, so they stay on record.
  if(command.name==='queue')return !command.args;
@@ -493,7 +494,12 @@ export const NativeUsageAccount=z.object({connectionId:z.string().max(100),label
  /** Subscription (used first) or pay-per-use tier, and one line on why it weighs what it weighs (native-account-balancer.ts). */
  tier:z.enum(['subscription','api']).optional(),connectionKind:z.enum(['api','local','subscription','other']).optional(),why:z.string().max(200).optional(),
  /** Set while a recent request found the connection (or a model on it) broken and it is set aside (apps/control/src/provider-health.ts): why and until when. */
- issue:z.string().max(400).optional()}).strict();
+ issue:z.string().max(400).optional(),
+ /**
+  * Set when the windows come from a reading AgentOS keeps and this view does not refresh (the Antigravity CLI): `problem` says why there
+  * are none. Read it through stored-quota.ts. Older clients refuse unknown fields, so HTTP answers carry it only on `storedQuota=1`.
+  */
+ stored:z.object({problem:z.string().max(300).nullable()}).strict().optional()}).strict();
 export type NativeUsageAccount=z.infer<typeof NativeUsageAccount>;
 export const NativeUsageProvider=z.object({key:z.string().max(200),name:z.string().max(200),state:NativeUsageState,accounts:z.array(NativeUsageAccount).max(50)}).strict();
 export type NativeUsageProvider=z.infer<typeof NativeUsageProvider>;
@@ -518,7 +524,7 @@ export const usageRemaining=(window:NativeUsageWindow,now:number)=>window.resets
  * `choices` (one flat list) and `providers` (the two-step form: provider, then its models) come with `/model` without a value, with
  * `effort` (the conversation model's effective reasoning effort); `usages` with `/usages` (shown as bars where the channel can).
  */
-export const NativeSideAnswer=z.object({command:z.string(),text:z.string(),choices:z.array(NativeModelChoice).max(25).optional(),providers:z.array(NativeModelProvider).max(24).optional(),effort:NativeEffortView.optional(),usages:NativeUsages.optional(),/** `/new`, `/resume`: the conversation is bound to a chat channel, and this is the session the channel now uses (absent: the next message opens one). */channelBound:z.boolean().optional(),sessionId:z.uuid().optional()}).strict();
+export const NativeSideAnswer=z.object({command:z.string(),text:z.string(),choices:z.array(NativeModelChoice).max(25).optional(),providers:z.array(NativeModelProvider).max(24).optional(),effort:NativeEffortView.optional(),usages:NativeUsages.optional(),/** `/new`, `/resume`: the conversation is bound to a chat channel, and this is the session the channel now uses (absent: the next message opens one). */channelBound:z.boolean().optional(),sessionId:z.uuid().optional(),/** `/neon` from a chat channel: the plan its buttons act on. Never in an HTTP answer. */neon:z.object({planId:z.uuid(),revision:z.number().int().nonnegative()}).strict().optional()}).strict();
 export type NativeSideAnswer=z.infer<typeof NativeSideAnswer>;
 /**
  * How heavy a child agent's task is, which picks its model family member (apps/control model-tiers.ts): light (Haiku, Luna),

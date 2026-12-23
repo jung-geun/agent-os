@@ -118,6 +118,37 @@ describe('a model chosen while the run works: runs',()=>{
  const eventsOf=async(service:NativeAgentService,sessionId:string,type:string)=>(await service.detail(sessionId)).events.filter(event=>event.type===type).map(event=>event.payload);
  const conversation=(served:{model:string}[],requests:{request:ModelStreamRequest}[])=>served.filter((_item,index)=>!isSummary(requests[index]!.request)).map(item=>item.model);
 
+ it('keeps a named Astra on its explicitly selected API route and rejects the stale sign-in binding',async()=>{
+  const {service}=await make(()=>({text:'fixture reply'}));
+  const key='44444444-4444-4444-8444-444444444444';
+  const subModels=[spec('gpt-6.2-astra','GPT-6.2 Astra','openai','openai-chatgpt-responses')];
+  const apiModels=[spec('gpt-6.3-astra','GPT-6.3 Astra','openai','openai-responses')];
+  const models=service.options.models;
+  models.connections=async()=>({items:[claudeConnection,{id:C,providerId:'openai',methodId:'oauth',status:'configured',models:subModels},{id:key,providerId:'openai',methodId:'api-key',status:'configured',models:apiModels}]});
+  models.models=async id=>({items:id===key?apiModels:id===C?subModels:claude});
+  const stream=scriptedModel(()=>({text:'fixture reply'}),[...claude,...subModels,...apiModels]);
+  const calls:{connectionId:string;model:string}[]=[];
+  models.streamApproved=async function*(id,model,request,auth,limit){
+   if(model==='gpt-6.3-astra')calls.push({connectionId:id,model});
+   yield* stream.api.streamApproved(id,model,request,auth,limit);
+  };
+  const session=await service.createSession({});
+  await command(service,session.id,'/model '+C+'/gpt-6.2-astra');
+  expect(await command(service,session.id,'/model')).toContain('OpenAI API (별도 과금)');
+  expect(await command(service,session.id,'/model gpt-6.3-astra')).toContain('GPT-6.2 Astra를 직접 선택');
+  expect(await service.getSession(session.id)).toMatchObject({connectionId:C,model:'gpt-6.2-astra'});
+  expect(calls).toEqual([]);
+  await command(service,session.id,'/model openai-api/gpt-6.3-astra');
+  expect(await service.getSession(session.id)).toMatchObject({connectionId:key,model:'gpt-6.3-astra'});
+  expect(await command(service,session.id,'hello Astra')).toBe('fixture reply');
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls.every(call=>call.connectionId===key&&call.model==='gpt-6.3-astra')).toBe(true);
+  await f.db.sql`UPDATE native_sessions SET connection_id=${C} WHERE id=${session.id}`;
+  expect(await service.blocker(session.id)).toContain('GPT-6.3 Astra 사용 권한이 확인되지 않았습니다');
+  expect(await service.getSession(session.id)).toMatchObject({connectionId:C,model:'gpt-6.3-astra'});
+  await expect(service.submit(session.id,{message:'stale binding',idempotencyKey:'stale'})).rejects.toThrow(/GPT-6.3 Astra/);
+ });
+
  it('to another provider: the turn in progress ends on the old model, the next turn runs on the new one with a portable transcript',async()=>{
   const held=gate();
   const {service,served,requests}=await make((request,current)=>{

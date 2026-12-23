@@ -17,6 +17,7 @@ import {WebSearchSettings,webSearchQuery} from './web-search-settings.tsx';
 import {MetricsSettings} from './metrics-settings.tsx';
 import {RemoteVmSettings} from './remote-vm.tsx';
 import {SshConnections,sshConnectionsQuery} from './ssh-connections.tsx';
+import {CliAccounts,cliAccountsQuery} from './cli-accounts.tsx';
 import {GitSourcesSettings,gitSourcesQuery} from './git-sources.tsx';
 import {LoginSecuritySettings} from './login-security.tsx';
 import {ApiTokensSettings} from './api-tokens.tsx';
@@ -73,6 +74,8 @@ const useUpdate:LiveStatus=()=>status<PluginListResponse>(useQuery(pluginListQue
 /** 설정 › 에이전트: on or off, the default model, or what blocks it (the same status read the agent chat uses). */
 /** 설정 › SSH 연결: how many connections agents may use. */
 const useDevHosts:LiveStatus=()=>status(useQuery(sshConnectionsQuery),data=>{const on=data.items.filter(item=>item.enabled).length;return on?'켜짐 '+on+'개':'켜진 연결 없음';});
+/** 설정 › CLI 계정: how many accounts are switched on. */
+const useCliAccounts:LiveStatus=()=>status(useQuery(cliAccountsQuery),data=>{const on=data.accounts.filter(item=>item.active).length;return on?'켜짐 '+on+'개':data.accounts.length?'켜진 계정 없음':'등록 없음';});
 /** 설정 › Git 소스: how many registered hosts agents' git can use. */
 const useGitSources:LiveStatus=()=>status(useQuery(gitSourcesQuery),data=>{const on=data.items.filter(item=>item.usable).length;return on?on+'곳 사용 가능':data.items.length?'준비 안 됨':'등록 없음';});
 const useAgent:LiveStatus=()=>status<NativeStatus>(useQuery({queryKey:['native-agent','status',null],queryFn:async()=>NativeStatus.parse(await api('/api/native-agent')),retry:false,refetchOnWindowFocus:false}),data=>!data.config.enabled?'꺼짐':data.blocker?'설정 필요':data.config.model??'모델 선택 안 됨');
@@ -81,6 +84,7 @@ const useAgent:LiveStatus=()=>status<NativeStatus>(useQuery({queryKey:['native-a
 export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'model-connections',title:'AI 프로바이더',icon:'provider',group:'에이전트',section:'모델',summary:'AI 프로바이더 앱에서 구독 로그인·API 키 연결, 계정과 남은 한도 확인',path:'/model-connections'},
  {id:'model-tiers',title:'모델 등급',icon:'gauge',group:'에이전트',section:'모델',summary:'등급(light·standard·heavy·frontier) × 프로바이더 표로 자동 선택 모델 고르기 · 시작 effort · 점진 상향 사다리 · 난이도·중요도별 시작 등급 · 지금 선택되는 모델과 제외된 모델',path:'/agent-settings/model-tiers',component:ModelTierSettings},
+ {id:'cli-accounts',title:'CLI 계정',icon:'terminal',group:'에이전트',section:'모델',summary:'Claude Code·Codex CLI를 계정별 프로필로 분리 · 별칭 등록 · 내 터미널 로그인 안내 · 계정을 골라 작업 시작·중지',path:'/agent-settings/cli-accounts',component:CliAccounts,useStatus:useCliAccounts},
  {id:'agent',title:'에이전트',icon:'agents',group:'에이전트',section:'에이전트',summary:'탭: 기본 · 모델·추론 · 장애 대비 · 권한·안전 · 컨텍스트·압축 · 도구 · 고급 — 켜기·기본 모델·추론 강도·모델 전환 순서·작업 폴더 제한 · 빠른 모드·자동 압축 · 권한 모드·대기열 기본값·하위 에이전트 모델 · 음성 · 실행 환경 상태',path:'/agent-settings/agent',component:AgentGlobalSettings,useStatus:useAgent},
  {id:'subagents',title:'서브 에이전트 정의',icon:'wrench',group:'에이전트',section:'에이전트',summary:'서브 에이전트 정의(Claude Code agents 형식) · 지시문·도구 제한·모델 · 프로젝트 정의 승인 (실행 중인 서브 에이전트는 서브 에이전트 앱)',path:'/agent-settings/subagents',component:AgentDefinitionsSettings},
  {id:'execution',title:'서브 실행 한도',icon:'gauge',group:'에이전트',section:'에이전트',alsoIn:'AgentOS',summary:'동시 실행 · sandbox · CPU · 메모리 · 위임 한도',path:'/agent-settings/execution',component:AgentExecutionSettings,useStatus:useLimits},

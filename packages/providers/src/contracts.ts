@@ -127,6 +127,7 @@ export type ConnectionInput = {
 export type StoredConnection = ConnectionInfo & {
   environment: Record<string, string>; config: OpenClawConfig;
   profiles: ProviderAuthResult['profiles']; models?: Model[]; privateOrigins?: string[];
+  codexAstraConfirmed?: true;
   routeIdentity?: { providerId: string; methodId: string; baseUrl?: string; api?: string };
 };
 export class ProviderServiceError extends Error {

@@ -44,7 +44,7 @@ export function useAutoSlots(next?:AutoSlots):void{active=next&&Object.keys(next
 
 const prefixWords=new Set(['claude','anthropic','gpt','openai','chatgpt','gemini']);
 /** Models no tier picks (not chat models): speech, images, embeddings, restricted cyber models, deprecated Argon, Meta's Contributor variants. */
-export const untiered=/contributor|gemini-4-argon|(^|[-_ ])(tts|live|image|images|embedding|transcribe|realtime|audio|whisper|banana|imagen|veo|lyria|genie|omni|decision|robotics|cyber|deep-research|computer-use)($|[-_ ])/i;
+export const untiered=/contributor|gemini-4-argon|(^|[-_ ])(tts|live|image|images|embedding|transcribe|realtime|audio|whisper|banana|imagen|veo|lyria|genie|omni|decision|robotics|cyber|deep-research|computer-use|orchestrator)($|[-_ ])/i;
 
 /** The provider a model id belongs to by its name, or null. */
 export function providerOfModel(id:string):TierProvider|null{
@@ -101,13 +101,15 @@ export async function readAutoSlots(store:Pick<Store,'get'>|undefined):Promise<A
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
 const format='"auto" | {"anthropic":{"light":["haiku"],"standard":["sonnet"],"heavy":["opus"],"frontier":["fable"]},"openai":{"light":["luna"],"standard":["sol","terra"],"frontier":["astra"]},"google":{"standard":["hydrogen"]}} — 칸: 계열 이름(자동 승계) 또는 모델 id';
 const isDefault=(value:AutoSlots)=>JSON.stringify(value)===JSON.stringify(defaultAutoSlots);
+const tierSettingValue=(value:AutoSlots)=>isDefault(value)?'auto':value;
 export function modelTierSettingRows(store:Store){
  return [{
   key:'agent.modelTiers',group:'에이전트',
   description:'모델 등급표(omp의 등급별 모델 설정처럼): 자동 선택(하위 에이전트·점진적 상향·대체 모델·/goal)이 쓰는 모델의 등급 × 프로바이더 칸. 기본(auto): Claude Fable 5.2·Opus 5.5·Sonnet 5.5·Haiku 5.5, OpenAI GPT-6.3 Astra·6.2 Sol·6.1 Terra·6 Luna. 칸에는 계열 이름(opus, sonnet, sol …)을 적으면 같은 계열의 더 새 버전이 자동으로 그 자리를 잇고, 모델 id를 적으면 그 모델만 씁니다. gpt-5.5-pro 같은 목록 밖 모델과 Gemini는 자동 경로에서 쓰지 않습니다(직접 지정하면 쓰입니다). Gemini를 쓰려면 "google"에 칸을 추가하세요. 프로바이더를 통째로 빼려면 그 키를 빼면 됩니다(JSON 전체를 바꿉니다). docs/model-tiers.md.',
   values:format,
   who:'manager' as const,
-  read:async()=>{const value=await readAutoSlots(store);return isDefault(value)?'auto':value;},
+  defaultValue:()=>tierSettingValue(defaultAutoSlots),
+  read:async()=>tierSettingValue(await readAutoSlots(store)),
   parse:(input:unknown)=>{
    let raw=input;
    if(typeof raw==='string'){

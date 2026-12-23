@@ -31,6 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         scheme: [light, dark]
+        part: [1, 2]
     runs-on: macos-15
     timeout-minutes: 50
     steps:
@@ -43,11 +44,13 @@ jobs:
       - run: |
           corepack enable
           pnpm install --frozen-lockfile
-      - name: Audit all desktop windows in Chrome
+      - name: Audit half of the desktop windows in Chrome
         env:
           UI_AUDIT_DIR: ${{ runner.temp }}/agentos-ui-audit
           UI_AUDIT_SHOTS: '0'
           UI_AUDIT_SCHEME: ${{ matrix.scheme }}
+          UI_AUDIT_PART: ${{ matrix.part }}/2
+          UI_AUDIT_COLLECT: '1'
         run: |
           test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
           pnpm exec vitest run tests/integration/ui-window-audit.test.ts
@@ -55,5 +58,41 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ui-audit-report-${{ matrix.scheme }}
+          name: ui-audit-report-${{ matrix.scheme }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/agentos-ui-audit/
+  # Style differences between windows only show when all of them are compared: the halves above only measure, this compares every window.
+  ui-audit-compare:
+    needs: ui-audit
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [light, dark]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.1'
+      - run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ui-audit-report-${{ matrix.scheme }}-*
+          path: ${{ runner.temp }}/parts
+      - name: Compare all windows
+        env:
+          UI_AUDIT_SCHEME: ${{ matrix.scheme }}
+          UI_AUDIT_DIR: ${{ runner.temp }}/agentos-ui-audit
+          UI_AUDIT_MERGE: ${{ runner.temp }}/parts/ui-audit-report-${{ matrix.scheme }}-1,${{ runner.temp }}/parts/ui-audit-report-${{ matrix.scheme }}-2
+        run: |
+          pnpm exec vitest run tests/integration/ui-window-audit.test.ts
+          test -s "$UI_AUDIT_DIR/report.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ui-audit-compare-${{ matrix.scheme }}
           path: ${{ runner.temp }}/agentos-ui-audit/

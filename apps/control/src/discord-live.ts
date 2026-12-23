@@ -22,14 +22,14 @@ export const todoIcons={pending:'⏳',in_progress:'🔥',completed:'✅',failed:
 /** A run: ⏰ waiting its turn, ⚡ working, ✅ done, ❌ failed, 🚫 cancelled, ⚠️ interrupted (AgentOS restarted). */
 const stateIcons:Record<NativeRunState,string>={queued:'⏰',running:'⚡',succeeded:'✅',failed:'❌',cancelled:'🚫',interrupted:'⚠️'};
 /** What a running agent is doing right now, one icon per kind of step. */
-const toolIcons:Record<string,string>={exec:'💻',read_file:'📖',read_document:'📄',read_pdf:'📄',write_file:'📝',edit_file:'✏️',list_dir:'📂',browser:'🌐',spawn_agent:'🤖',wait_agent:'⏳',list_agents:'📋',cancel_agent:'🛑',ask_user:'❓',todo_write:'📋',agentos_upgrade:'🛠️',memory_search:'🔍',memory_remember:'🧠'};
+const toolIcons:Record<string,string>={exec:'💻',read_file:'📖',read_document:'📄',read_pdf:'📄',write_file:'📝',edit_file:'✏️',list_dir:'📂',browser:'🌐',spawn_agent:'🤖',task_graph:'🧩',wait_agent:'⏳',list_agents:'📋',cancel_agent:'🛑',ask_user:'❓',todo_write:'📋',agentos_upgrade:'🛠️',memory_search:'🔍',memory_remember:'🧠'};
 /** The mark of a child's model ladder line (agent.modelEscalation). */
 const ladderIcon='🪜';
 export const activityIcons={thinking:'💭',say:'💬',writing:'✍️',parallel:'⚡',thread:'🧵',child:'🤖',pictures:'🖼️',warning:'⚠️',question:'❓',answered:'✅',todo:'📋'} as const;
 export const stateNames:Record<NativeRunState,string>={queued:'대기 중',running:'진행 중',succeeded:'완료',failed:'실패',cancelled:'취소됨',interrupted:'중단됨'};
 /** Children are named by what they do (their title), not by role: whatever the role, the owner sees a "하위 에이전트". */
 export const roleNames:Record<NativeRole,string>={main:'메인 에이전트',coding:subAgentName,task:subAgentName};
-const toolNames:Record<string,string>={memory_search:'기억 검색',memory_remember:'기억 저장',exec:'명령 실행',read_file:'파일 읽기',read_document:'문서 읽기',read_pdf:'문서 읽기',write_file:'파일 쓰기',edit_file:'파일 수정',list_dir:'폴더 보기',browser:'브라우저',spawn_agent:'하위 에이전트 시작',wait_agent:'하위 에이전트 대기',list_agents:'하위 에이전트 목록',cancel_agent:'하위 에이전트 취소',ask_user:'질문',todo_write:'할 일 갱신',agentos_upgrade:'AgentOS 업그레이드'};
+const toolNames:Record<string,string>={memory_search:'기억 검색',memory_remember:'기억 저장',exec:'명령 실행',read_file:'파일 읽기',read_document:'문서 읽기',read_pdf:'문서 읽기',write_file:'파일 쓰기',edit_file:'파일 수정',list_dir:'폴더 보기',browser:'브라우저',spawn_agent:'하위 에이전트 시작',task_graph:'작업 그래프',wait_agent:'하위 에이전트 대기',list_agents:'하위 에이전트 목록',cancel_agent:'하위 에이전트 취소',ask_user:'질문',todo_write:'할 일 갱신',agentos_upgrade:'AgentOS 업그레이드'};
 
 /** Cuts to `max` UTF-16 units (what Discord's length limit counts), never inside a surrogate pair. */
 export const clip=clipText;

@@ -19,7 +19,7 @@ import {Terminal} from './tui-terminal.ts';
  * Whatever happens, the terminal is restored on the way out.
  */
 
-export interface TuiOptions {home:string;root:string;screen:ScreenId;session?:string|undefined;newSession?:boolean|undefined}
+export interface TuiOptions {home:string;root:string;screen:ScreenId;session?:string|undefined;newSession?:boolean|undefined;continueLast?:boolean|undefined}
 
 /** The web console's address: Control serves it on its own port. */
 async function webUrl(home:string):Promise<string>{
@@ -70,7 +70,7 @@ export function buildApp(options:TuiOptions&{invalidate:()=>void;colour:boolean;
  };
  const health=async()=>{try{app.connection=(await (await ctx.client()).health()).ok;}catch{app.connection=false;}ctx.invalidate();};
  const workspace=join(options.home,'native-workspace');
- const chat=new AgentScreen(ctx,{session:options.session,newSession:options.newSession,workspace,webUrl:()=>webUrl(options.home),setup:true,focus:true,...options.agent});
+ const chat=new AgentScreen(ctx,{session:options.session,newSession:options.newSession,continueLast:options.continueLast,workspace,webUrl:()=>webUrl(options.home),setup:true,focus:true,...options.agent});
  screens.set('chat',chat);
  screens.set('setup',new SetupScreen(ctx,options.setup??setupDeps(options.home,options.root,ctx.client)));
  screens.set('settings',new SettingsScreen(ctx));
@@ -115,6 +115,8 @@ export async function runTui(options:TuiOptions):Promise<void>{
   app.go(options.screen);
   return ()=>clearInterval(timer);
  });
+ const farewell=(built.screens.get('chat') as AgentScreen|undefined)?.farewell();
+ if(farewell)process.stdout.write(farewell+'\n');
 }
 
 /** The log viewer of `agentos logs`: LogsScreen alone, Esc or q ends it. It reads files only, so it works while Control is down. */

@@ -49,7 +49,7 @@ afterEach(async()=>{await app.close();await service.close();await rm(dir,{recurs
 describe('automation routes are owner-only',()=>{
  it('are all classified deny for agent credentials',()=>{
   const routes=agentRoutePolicies.filter(([,url])=>url.startsWith('/api/automations'));
-  expect(routes.map(([method,url])=>method+' '+url).sort()).toEqual(['DELETE /api/automations/:id','GET /api/automations','GET /api/automations/:id/history','PATCH /api/automations/:id','POST /api/automations','POST /api/automations/:id/run','POST /api/automations/:id/webhook-secret','POST /api/automations/preview']);
+  expect(routes.map(([method,url])=>method+' '+url).sort()).toEqual(['DELETE /api/automations/:id','DELETE /api/automations/:id/deferred','GET /api/automations','GET /api/automations/:id/history','PATCH /api/automations/:id','POST /api/automations','POST /api/automations/:id/run','POST /api/automations/:id/webhook-secret','POST /api/automations/preview']);
   expect(routes.every(([,,policy])=>policy==='deny')).toBe(true);
  });
  it('refuse agents, delegated owner credentials and anonymous callers',async()=>{

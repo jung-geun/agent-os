@@ -124,7 +124,7 @@ export function permissionModePromptLine(mode:PermissionMode):string{
  * Tools that only coordinate sub-agents: the children inherit the mode and every call they make is judged again, so spawning or
  * waiting needs no card of its own. `worktree` is not one of them (merge writes into the main tree).
  */
-const childControlTools=new Set(['spawn_agent','resume_agent','cancel_agent','wait_agent','list_agents']);
+const childControlTools=new Set(['spawn_agent','resume_agent','task_graph','cancel_agent','wait_agent','list_agents']);
 /** Tools whose `write` risk is a file edit inside or outside the work folder (judged by `inWorkspace`). */
 // apply_patch (OpenClaw parity) only ever changes files inside the work folder (the tool refuses others), so it counts as in the workspace.
 export const fileEditTools:ReadonlySet<string>=new Set(['write_file','edit_file','apply_patch']);

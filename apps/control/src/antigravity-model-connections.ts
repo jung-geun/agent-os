@@ -23,6 +23,8 @@ import type {LoginAuthority} from './model-auth-flows.ts';
  * usage, rename and disconnect. Every other id goes to the base class untouched.
  */
 
+/** `connectionId`: the connection that advertises the model; null with the `reason` otherwise. */
+export type NeonPlanner={connectionId:string;label:string;reason:null}|{connectionId:null;label:string|null;reason:string};
 type StreamAuthority={signal:AbortSignal;assertCurrent:()=>Promise<void>};
 const Rename=z.object({name:z.string().trim().min(1).max(200)}).strict();
 
@@ -101,7 +103,7 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   if(profile.modelSpec&&(profile.modelSpec.id!==resolved.id||profile.modelSpec.provider!==resolved.provider||profile.modelSpec.api!==resolved.api))throw new AppError('model_unavailable','The pinned model routing identity has changed',409);
   return resolved;
  }
- private async *run(connectionId:string,model:z.infer<typeof ModelSpec>,request:ModelStreamRequest,authority:StreamAuthority,maxTokens:number,exactAlias?:string):AsyncIterable<ModelStreamEvent>{
+ private async *run(connectionId:string,model:z.infer<typeof ModelSpec>,request:ModelStreamRequest,authority:StreamAuthority,maxTokens:number,exactAlias?:string,plan?:{timeoutMs:number}):AsyncIterable<ModelStreamEvent>{
   const parsed=parseModelRequest(request,maxTokens);
   const aliases=model.antigravityEffortAliases;
   let cliModelId=exactAlias??model.id;
@@ -113,7 +115,7 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   }
   await authority.assertCurrent();
   authority.signal.throwIfAborted();
-  const events=this.antigravity.stream({modelId:model.id,cliModelId,context:parsed.context as never,signal:authority.signal});
+  const events=this.antigravity.stream({modelId:model.id,cliModelId,context:parsed.context as never,signal:authority.signal,plan});
   try{
    for await(const event of this.watched(connectionId,spec.providerId,model.id,events,authority.signal)){await authority.assertCurrent();yield event;}
   }finally{await events.return(undefined);}
@@ -132,6 +134,22 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   const model=mine?.modelSource==='cli'&&mine.models.some(row=>row.id===neonModelId)?catalog(mine).find(row=>row.id===neonModelId):undefined;
   if(!mine||!model)throw new AppError('model_unavailable','The pinned Antigravity connection does not advertise Gemini Neon.',422);
   yield* this.run(mine.id,model,request,authority,1024,neonModelId);
+ }
+ /** Where a Neon plan would run now, or why it cannot. Reads the stored connection only: no process is started, nothing is connected or refreshed. */
+ async neonPlanner():Promise<NeonPlanner>{
+  const mine=await this.antigravity.connection();
+  if(!mine)return {connectionId:null,label:null,reason:'Antigravity CLI 연결이 없습니다. 설정 › AI 프로바이더 › Gemini › CLI 실행에서 연결하세요.'};
+  if(!await this.antigravity.installed())return {connectionId:null,label:mine.label,reason:'Antigravity CLI(agy)를 이 컴퓨터에서 찾지 못했습니다.'};
+  if(mine.modelSource!=='cli'||!mine.models.some(row=>row.id===neonModelId))return {connectionId:null,label:mine.label,reason:'"'+mine.label+'" 연결의 모델 목록에 '+neonModelId+' 이(가) 없습니다. 연결에서 "모델 목록 갱신"을 누르거나 이 계정의 Antigravity 요금제를 확인하세요.'};
+  return {connectionId:mine.id,label:mine.label,reason:null};
+ }
+ /** One planning run on the exact advertised model (neon-plans.ts). No other model, account or paid API is ever tried. */
+ async *streamNeonPlan(connectionId:string,request:ModelStreamRequest,authority:StreamAuthority,timeoutMs:number):AsyncIterable<ModelStreamEvent>{
+  authority.signal.throwIfAborted();
+  const planner=await this.neonPlanner(),mine=await this.mine(connectionId);
+  const model=mine&&planner.connectionId===connectionId?catalog(mine).find(row=>row.id===neonModelId):undefined;
+  if(!mine||!model)throw new AppError('provider_not_configured',planner.reason??'Neon 오케스트레이터를 쓸 수 있는 Antigravity 연결이 없습니다.',409);
+  yield* this.run(mine.id,model,request,authority,model.maxTokens,neonModelId,{timeoutMs});
  }
  override async *streamApproved(connectionId:string,modelId:string,request:ModelStreamRequest,authority:StreamAuthority,outputLimit=8192):AsyncIterable<ModelStreamEvent>{
   const mine=await this.mine(connectionId);

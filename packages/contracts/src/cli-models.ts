@@ -24,7 +24,10 @@ export const CliModelTier=z.object({tier:NativeTier,
 export type CliModelTier=z.infer<typeof CliModelTier>;
 export const CliModelProvider=z.object({key:z.string().max(200),name:z.string().max(200),accounts:z.number().int().nonnegative(),refreshable:z.boolean(),
  /** When the lists were last read by a refresh in this Control, or null. */
- refreshedAt:z.string().nullable(),quota:z.array(z.object({account:z.number().int().positive(),window:z.string(),remaining:z.number().min(0).max(100)})).optional(),problem:z.string().max(300).nullable(),models:z.array(CliTierModel.extend({tier:NativeTier.nullable()})).max(500)});
+ refreshedAt:z.string().nullable(),quota:z.array(z.object({account:z.number().int().positive(),window:z.string(),remaining:z.number().min(0).max(100),
+  /** When it resets, in words, for a window of a stored reading (stored-quota.ts). */reset:z.string().max(100).optional()})).optional(),
+ /** What an account's stored reading says about itself: how old it is, or why there is none. */
+ quotaNotes:z.array(z.object({account:z.number().int().positive(),text:z.string().max(400)})).optional(),problem:z.string().max(300).nullable(),models:z.array(CliTierModel.extend({tier:NativeTier.nullable()})).max(500)});
 export type CliModelProvider=z.infer<typeof CliModelProvider>;
 export const CliModelTiers=z.object({tiers:z.array(CliModelTier).max(8),providers:z.array(CliModelProvider).max(50)});
 export type CliModelTiers=z.infer<typeof CliModelTiers>;

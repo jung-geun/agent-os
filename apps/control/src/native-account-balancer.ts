@@ -1,7 +1,8 @@
+import {sameAstraRoute} from '@agent-os/contracts/openai-model-access';
 import {findCatalogModel} from '@agent-os/contracts/model-catalog';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {exhaustedAt,family,modelRefusalOf,modelRefused,needsPayment,rankAccounts,type Choice,type RouterConnection,type RouterWindow} from './native-model-router.ts';
+import {billingFailureCode,confirmedSpentWindows,family,isFable,liveWindow as live,modelRefusalOf,needsPayment,payPerUse,quotaWindows as windows,rankAccounts,spentWindows,type Choice,type RouterConnection} from './native-model-router.ts';
 import {quarantined} from './provider-health.ts';
 
 /*
@@ -60,7 +61,7 @@ export const AccountOptions=z.object({
  capacity:z.number().min(0.1).max(100).optional(),
  /** When the subscription itself ends (ISO time): its quota is spent before then and it is not used after. */
  endsAt:z.string().datetime({offset:true}).optional(),
- /** auto: by kind (subscription first, API keys after); last: always in the second tier, like an API key. */
+ /** auto: by billing kind; last: defer this account without changing what it costs. */
  tier:z.enum(['auto','last']).optional(),
 });
 export type AccountOptions=z.infer<typeof AccountOptions>;
@@ -103,22 +104,6 @@ type OverviewPlan={plan?:{name?:string;detail?:string;known?:boolean}};
 // ---- the factors ----
 const clamp=(value:number,min:number,max:number)=>Math.min(max,Math.max(min,value));
 const latencySlackMs=2000;
-const defaultSeconds=(key:string)=>/seven|7d|week/i.test(key)?604800:/thirty|30d|month/i.test(key)?2592000:/five|5h/i.test(key)?18000:/day|1d/i.test(key)?86400:18000;
-/** Every quota window a reading carries (fiveHour, sevenDay and per-model ones), with its length in seconds. */
-function windows(connection:RouterConnection):(RouterWindow&{key:string;seconds:number})[]{
- const usage=connection.account?.usage as Record<string,unknown>|undefined;
- if(!usage)return [];
- const out:(RouterWindow&{key:string;seconds:number})[]=[];
- for(const [key,value] of Object.entries(usage)){
-  if(!value||typeof value!=='object')continue;
-  const window=value as Partial<RouterWindow>;
-  if(typeof window.usedPercent!=='number'||!Number.isFinite(window.usedPercent))continue;
-  out.push({key,usedPercent:clamp(window.usedPercent,0,100),...typeof window.resetsAt==='number'?{resetsAt:window.resetsAt}:{},seconds:typeof window.windowSeconds==='number'&&window.windowSeconds>0?window.windowSeconds:defaultSeconds(key)});
- }
- return out;
-}
-const live=(window:RouterWindow,now:number)=>window.resetsAt===undefined||window.resetsAt*1000>now;
-
 /** The subscription's relative size from its plan or label, or null when it cannot tell. */
 export function planMultiplier(connection:RouterConnection&OverviewPlan):number|null{
  const plan=connection.plan,usagePlan=(connection.account?.usage as {plan?:unknown}|undefined)?.plan;
@@ -136,7 +121,7 @@ export function planMultiplier(connection:RouterConnection&OverviewPlan):number|
  * plan, quota windows or an OAuth / imported login is a subscription. Unknown counts as pay-per-use (it is not known to be prepaid).
  */
 export function accountTier(connection:RouterConnection&{methodId?:string},option?:AccountOptions):AccountTier{
- if(option?.tier==='last')return 'api';
+ if(option?.tier==='last'&&!/^(anthropic|openai(?:-codex)?|google)$/.test(connection.providerId??''))return 'api';
  // An Ollama server is the owner's own machine or a flat plan, never pay-per-token: not a fallback behind the subscriptions.
  if(connection.providerId==='ollama'||connection.providerId==='ollama-cloud')return 'subscription';
  const method=(connection.methodId??'').toLowerCase();
@@ -148,15 +133,15 @@ export function accountTier(connection:RouterConnection&{methodId?:string},optio
  return 'api';
 }
 /** What is left of the windows (0–1), mostly the tightest one; null when the account reports none. */
-export function headroom(connection:RouterConnection,now:number):number|null{
- const list=windows(connection);
+export function headroom(connection:RouterConnection,now:number,model?:string):number|null{
+ const list=windows(connection,model);
  if(!list.length)return null;
  const left=list.map(window=>live(window,now)?(100-window.usedPercent)/100:1);
  return clamp(0.8*Math.min(...left)+0.2*(left.reduce((sum,value)=>sum+value,0)/left.length),0,1);
 }
 /** 1 … 2: how close the longest window is to its reset, times what is left of it (quota left at a reset is lost). */
-export function urgency(connection:RouterConnection,now:number,endsAt?:number):number{
- const longest=windows(connection).filter(window=>window.resetsAt!==undefined&&window.resetsAt*1000>now).sort((a,b)=>b.seconds-a.seconds)[0];
+export function urgency(connection:RouterConnection,now:number,endsAt?:number,model?:string):number{
+ const longest=windows(connection,model).filter(window=>window.resetsAt!==undefined&&window.resetsAt*1000>now).sort((a,b)=>b.seconds-a.seconds)[0];
  if(!longest)return 1;
  // Quota left when the window resets — or when the subscription ends, whichever comes first — is lost.
  const lostAt=endsAt!==undefined&&endsAt>now?Math.min(longest.resetsAt!*1000,endsAt):longest.resetsAt!*1000;
@@ -171,8 +156,8 @@ function block(connection:RouterConnection,now:number,cooling:ReadonlyMap<string
  let reason:'exhausted'|'cooling'|'quarantined'|null=null,recoverAt:number|null=0;
  // A broken connection (or this model on it) is set aside until its quarantine ends or a request on it succeeds.
  if(quarantined(connection,model,now)){reason='quarantined';recoverAt=Date.parse(connection.health!.until);}
- if(connection.account?.state==='rejected'||usage?.status==='rejected'){reason='exhausted';recoverAt=null;}
- const spent=windows(connection).filter(window=>window.usedPercent>=exhaustedAt&&live(window,now));
+ if(connection.account?.state==='rejected'||usage?.status==='rejected'){reason='quarantined';recoverAt=null;}
+ const spent=spentWindows(connection,model,now);
  if(spent.length){
   reason='exhausted';
   if(recoverAt!==null)recoverAt=spent.some(window=>window.resetsAt===undefined)?null:Math.max(recoverAt,...spent.map(window=>window.resetsAt!*1000));
@@ -209,7 +194,7 @@ export interface WeighOptions {
 export function candidatesOf(connections:readonly RouterConnection[],requested:Choice):RouterConnection[]{
  const own=connections.find(item=>item.id===requested.connectionId);
  if(!own)return [];
- return family(connections,own).filter(item=>(!requested.pinned||item.id===own.id)&&findCatalogModel(item.models,requested.model));
+ return family(connections,own).filter(item=>sameAstraRoute(own,item,requested.model)&&(!requested.pinned||item.id===own.id)&&findCatalogModel(item.models,requested.model));
 }
 /** Each candidate's weight and share (see the formula at the top). */
 export function accountWeights(candidates:readonly RouterConnection[],{now=Date.now(),cooling=new Map(),inflight=new Map(),manual={},health=new Map(),model,options={}}:WeighOptions={}):AccountWeight[]{
@@ -223,7 +208,7 @@ export function accountWeights(candidates:readonly RouterConnection[],{now=Date.
   const seen=health.get(item.id),errors=seen?.errors??0,ttft=seen?.ttftMs;
   const option=options[item.id],endsAt=option?.endsAt?Date.parse(option.endsAt):undefined;
   const factors={
-   manual:manualWeight,plan:plans[index]??meanPlan,headroom:headroom(item,now)??0.5,urgency:urgency(item,now,endsAt),
+   manual:manualWeight,plan:plans[index]??meanPlan,headroom:headroom(item,now,model)??0.5,urgency:urgency(item,now,endsAt,model),
    health:Math.max(0.2,1/(1+0.5*errors))*(fastest&&ttft?clamp((fastest+latencySlackMs)/(ttft+latencySlackMs),0.5,1):1),
    load:1/(1+(inflight.get(item.id)??0)),
   };
@@ -235,9 +220,16 @@ export function accountWeights(candidates:readonly RouterConnection[],{now=Date.
   const tier=accountTier(item as RouterConnection&{methodId?:string},option);
   return {connectionId:item.id,...item.label?{label:item.label}:{},weight:Number.isFinite(weight)?Math.max(0,weight):0,share:0,blocked:reason,recoverAt:blocked?.recoverAt??(refusal?Date.parse(refusal.until):null),factors,tier,why:''};
  });
+ if(rows.some(row=>row.tier==='subscription'&&row.weight>0&&options[row.connectionId]?.tier!=='last')){
+  for(const row of rows)if(row.tier==='subscription'&&row.weight>0&&options[row.connectionId]?.tier==='last'){row.weight=0;row.blocked='reserve';}
+ }
  // Subscriptions first: while any subscription can serve, the pay-per-use tier waits.
- const subscriptionsOpen=rows.some(row=>row.tier==='subscription'&&row.weight>0);
- if(subscriptionsOpen)for(const row of rows)if(row.tier==='api'&&row.weight>0){row.weight=0;row.blocked='reserve';}
+ const prepaid=rows.filter(row=>row.tier==='subscription');
+ const holdPaid=prepaid.some(row=>row.weight>0)||prepaid.some(row=>{
+  const account=candidates.find(item=>item.id===row.connectionId)!;
+  return /^(anthropic|openai(?:-codex)?|google)$/.test(account.providerId??'')&&!confirmedSpentWindows(account,model,now).length;
+ });
+ if(holdPaid)for(const row of rows)if(row.tier==='api'&&row.weight>0){row.weight=0;row.blocked='reserve';}
  const total=rows.reduce((sum,row)=>sum+row.weight,0);
  for(const row of rows){row.share=total>0?Math.round(row.weight/total*1000)/10:0;row.why=whyOf(row,now);}
  return rows;
@@ -246,7 +238,7 @@ export function accountWeights(candidates:readonly RouterConnection[],{now=Date.
 export function whyOf(row:Omit<AccountWeight,'why'>,now:number):string{
  const until=row.recoverAt?' ('+kst(row.recoverAt)+'까지)':'';
  switch(row.blocked){
-  case 'reserve':return 'API 키: 구독을 다 쓴 뒤에 사용';
+  case 'reserve':return row.tier==='api'?'API 키: 구독을 다 쓴 뒤에 사용':'다른 구독 계정 우선';
   case 'expired':return '구독 기간 끝남';
   case 'exhausted':return '한도 소진 → 쉼'+until;
   case 'cooling':return '요청 한도 초과 → 잠시 쉼'+until;
@@ -256,7 +248,7 @@ export function whyOf(row:Omit<AccountWeight,'why'>,now:number):string{
   default:break;
  }
  const f=row.factors,parts:string[]=[];
- if(row.tier==='api')parts.push('구독이 모두 소진되어 API 사용');
+ if(row.tier==='api')parts.push('API 키 사용');
  if(f.headroom<0.15)parts.push('남은 한도 적음 → 아껴 씀');
  else if(f.urgency>=1.4)parts.push('곧 리셋·많이 남음 → 먼저 씀');
  if(f.plan>=5&&row.tier==='subscription')parts.push('큰 플랜('+Math.round(f.plan)+'x)');
@@ -306,6 +298,8 @@ export class AccountBalancer {
  /** Conversation (session id) → the account its last run used (soft affinity), newest last, bounded. */
  private readonly affinity=new Map<string,string>();
  private readonly errors=new Map<string,number[]>();
+ private readonly confirmed=new Map<string,number>();
+ private readonly billingFailed=new Map<string,number>();
  private readonly latency=new Map<string,number>();
  constructor({store,cooling=new Map(),now=Date.now,settings}:{store?:Store|undefined;cooling?:Map<string,number>;now?:()=>number;settings?:Partial<BalancerSettings>}={}){
   this.store=store;this.cooling=cooling;this.now=now;
@@ -343,10 +337,29 @@ export class AccountBalancer {
  }
  failed(connectionId:string){const at=this.now();this.errors.set(connectionId,[...(this.errors.get(connectionId)??[]).filter(time=>at-time<errorWindowMs),at].slice(-20));}
  /** Rests an account after a quota error, for as long as its Retry-After asks (30 s … 6 h), else `fallbackMs`; never shortens a rest. */
- cool(connectionId:string,message:string|null|undefined,fallbackMs:number):number{
-  const until=Math.max(this.cooling.get(connectionId)??0,coolingUntil(message,this.now(),fallbackMs));
-  this.cooling.set(connectionId,until);
+ cool(connectionId:string,message:string|null|undefined,fallbackMs:number,model?:string,code?:string|null):number{
+  const text=message??'';
+  const billing=billingFailureCode(code)||/\[provider_billing ·|\b402\b|credit balance|insufficient[_ ](?:quota|credit)/i.test(text);
+  if(billing)this.billingFailed.set(connectionId,this.now());
+  // A generic Fable rate limit is not evidence that the shared Claude quota is spent.
+  const scoped=model&&isFable(model)&&!/all models|shared (?:quota|limit)|(?:five.hour|5.hour) (?:quota|limit)/i.test(text);
+  const key=scoped?connectionId+'/fable':connectionId;
+  const reportedUntil=coolingUntil(message,this.now(),fallbackMs);
+  const until=Math.max(this.cooling.get(key)??0,reportedUntil);
+  this.cooling.set(key,until);
+  if(!billing&&(code==='usage_limit_reached'||/\busage_limit_reached\b|\b(?:weekly|session|subscription|fable) (?:quota|usage limit) (?:exceeded|reached|exhausted)\b|you(?:'ve| have) (?:hit|reached) your (?:usage )?limit/i.test(text)))this.confirmed.set(key,Math.max(this.confirmed.get(key)??0,reportedUntil));
   return until;
+ }
+ clearCooling(connectionId:string){
+  for(const key of [connectionId,connectionId+'/fable']){this.cooling.delete(key);this.confirmed.delete(key);}
+ }
+ billingBlocked(connection:RouterConnection):boolean{
+  const lastOk=connection.activity?.lastOkAt;
+  return needsPayment(connection)||payPerUse(connection)&&(this.billingFailed.get(connection.id)??-Infinity)>=(lastOk?Date.parse(lastOk):0);
+ }
+ quotaConfirmed(connection:RouterConnection,model:string):boolean{
+  const now=this.now();
+  return confirmedSpentWindows(connection,model,now).length>0||[connection.id,...isFable(model)?[connection.id+'/fable']:[]].some(key=>(this.confirmed.get(key)??0)>now);
  }
  private health():Map<string,{errors:number;ttftMs?:number}>{
   const at=this.now(),out=new Map<string,{errors:number;ttftMs?:number}>();
@@ -375,7 +388,22 @@ export class AccountBalancer {
  }
  /** `weigh` with settings already read (synchronous, for /usages after `settings()` resolved). */
  weighWith(settings:BalancerSettings,connections:readonly RouterConnection[],requested:Choice,{alive,except}:{alive?:(runId:string)=>boolean;except?:string}={}):{mode:BalancerMode;accounts:AccountWeight[]}{
-  const accounts=accountWeights(candidatesOf(connections,requested),{now:this.now(),cooling:this.cooling,inflight:this.inflight(alive,except),manual:settings.weights,health:this.health(),model:requested.model,options:settings.accounts});
+  const own=connections.find(item=>item.id===requested.connectionId);
+  let candidates=candidatesOf(connections,requested);
+  const kind=(item:RouterConnection)=>accountTier(item,settings.accounts[item.id]);
+  const route=requested.billingRoute??(own&&(own.methodId||kind(own)==='subscription')&&/^(anthropic|openai(?:-codex)?|google)$/.test(own.providerId??'')?(payPerUse(own)?'api':'subscription'):undefined);
+  if(route)candidates=candidates.filter(item=>kind(item)===route);
+  const cooling=new Map(this.cooling);
+  const now=this.now();
+  for(const item of candidates){
+   if(isFable(requested.model))cooling.set(item.id,Math.max(cooling.get(item.id)??0,cooling.get(item.id+'/fable')??0));
+  }
+  const accounts=accountWeights(candidates,{now,cooling,inflight:this.inflight(alive,except),manual:settings.weights,health:this.health(),model:requested.model,options:settings.accounts});
+  for(const row of accounts){
+   const item=candidates.find(item=>item.id===row.connectionId)!;
+   // Real connection activity supersedes the local fallback marker once a test/request succeeds.
+   if(row.tier==='api'&&this.billingBlocked(item)){row.blocked='billing';row.weight=0;row.share=0;row.why=whyOf(row,now);}
+  }
   if(settings.mode==='priority'){
    // The order of the old router: the first usable account takes every new run.
    const first=rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>accounts.find(row=>row.connectionId===item.id)?.blocked===null);
@@ -398,11 +426,9 @@ export class AccountBalancer {
    return {connection,accounts,mode,reason,...allBlocked?{allBlocked}:{}};
   };
   if(!accounts.length)return null;
-  const origin=accounts.find(row=>row.connectionId===requested.connectionId);
-  // A previously selected sign-in may be retried, but a remembered refusal alone may not change its billing kind.
-  const protect=origin?.tier==='subscription'&&accounts.some(row=>row.tier===origin.tier&&modelRefused(byId(row.connectionId)!,requested.model,this.now()));
-  const pool=protect?accounts.filter(row=>row.tier===origin.tier):accounts;
-  const open=pool.filter(row=>row.blocked===null);
+  const pool=accounts.filter(row=>row.blocked!=='billing'&&row.blocked!=='reserve');
+  if(!pool.length)return null;
+  const open=pool.filter(row=>row.blocked===null&&row.weight>0);
   if(sticky&&open.some(row=>row.connectionId===sticky))return done(sticky,'sticky');
   const last=session?this.affinity.get(session):undefined,kept=open.find(row=>row.connectionId===last);
   if(kept&&mode==='weighted'&&kept.weight>=affinityRatio*Math.max(...open.map(row=>row.weight)))return done(kept.connectionId,'affinity');
@@ -424,21 +450,21 @@ export class AccountBalancer {
  /** Another account of `requested`'s provider that can serve it now (best weight first), other than `except`; null when none. */
  async other(connections:readonly RouterConnection[],requested:Choice,except:string|undefined):Promise<RouterConnection|null>{
   const {mode,accounts}=await this.weigh(connections,requested);
-  const open=accounts.filter(row=>row.blocked===null&&row.connectionId!==except);
+  const open=accounts.filter(row=>row.blocked===null&&row.weight>0&&row.connectionId!==except);
   if(mode==='priority')return rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>open.some(row=>row.connectionId===item.id))??null;
   const best=open.sort((a,b)=>b.weight-a.weight)[0];
   return best?connections.find(item=>item.id===best.connectionId)??null:null;
  }
  /** Whether some account offering `requested`'s model can serve it now. */
  async servable(connections:readonly RouterConnection[],requested:Choice):Promise<boolean>{
-  return (await this.weigh(connections,requested)).accounts.some(row=>row.blocked===null);
+  return (await this.weigh(connections,requested)).accounts.some(row=>row.blocked===null&&row.weight>0);
  }
  /** Why no account is left, for the failure message: "다른 계정 없음" or "계정 N개 모두 소진·대기 (가장 빠른 복구 …)". */
  async exhaustedNote(connections:readonly RouterConnection[],requested:Choice):Promise<string>{
   const {accounts}=await this.weigh(connections,requested);
   const soon=accounts.map(row=>row.recoverAt).filter((value):value is number=>value!==null).sort((a,b)=>a-b)[0];
   const when=soon?' (가장 빠른 복구 '+kst(soon)+' KST)':'';
-  return accounts.length<=1?'이 프로바이더에 전환할 다른 계정이 없습니다'+when+'.':'이 프로바이더의 계정 '+accounts.length+'개가 모두 한도 소진·대기 중입니다'+when+'.';
+  return accounts.length<=1?'이 프로바이더에 전환할 다른 계정이 없습니다'+when+'.':'이 프로바이더의 계정 '+accounts.length+'개 중 지금 전환할 수 있는 계정이 없습니다'+when+'.';
  }
 }
 
@@ -446,7 +472,8 @@ export class AccountBalancer {
 export function allBlockedNotice(pick:AccountPick):string|null{
  if(!pick.allBlocked)return null;
  const label=pick.connection.label??pick.connection.id.slice(0,8),at=pick.allBlocked.recoverAt;
- return '⚠️ '+(pick.accounts.length>1?'계정 '+pick.accounts.length+'개가 모두 한도 소진·대기 중이라 ':'하나뿐인 계정이 한도 소진·대기 중이라 ')+'가장 빨리 풀리는 '+label+'(으)로 시도합니다'+(at?' · 복구 예정 '+kst(at)+' KST':'');
+ const reason=pick.accounts.find(row=>row.connectionId===pick.connection.id)?.why;
+ return '⚠️ 현재 바로 사용할 계정이 없어 '+label+'(으)로 시도합니다'+(reason?' · '+reason:'')+(at?' · 복구 예정 '+kst(at)+' KST':'');
 }
 
 // ---- agentos_settings rows (agentos-settings.ts) ----
@@ -458,6 +485,7 @@ export function balancerSettingRows(balancer:BalancerSettingsHost,models:Connect
  return [
   {key:'models.balancer',group:'모델 계정 분산',description:'같은 프로바이더 계정(구독) 여러 개에 실행을 나누는 방식. weighted는 남은 한도·리셋 시각·플랜 크기·수동 가중치·최근 오류·진행 중 실행 수로 가중치를 매겨 분산(기본), priority는 예전처럼 한도 기간이 먼저 끝나는 계정 하나에 몰아 씁니다. 한 실행 안에서는 계정을 유지하고 한도 오류(429) 때만 다른 계정으로 넘어갑니다.',
    values:balancerModes.join(' | '),who:'manager' as const,
+   defaultValue:()=>BalancerSettings.shape.mode.parse(undefined),
    read:async()=>(await balancer.settings()).mode,
    parse:(input:unknown)=>{const value=typeof input==='string'?input.trim().toLowerCase():input;if(value!=='weighted'&&value!=='priority')throw invalid('weighted 또는 priority여야 합니다.');return value;},
    write:async(value:unknown)=>{await balancer.update({mode:value as BalancerMode});}},
@@ -481,7 +509,7 @@ export function balancerSettingRows(balancer:BalancerSettingsHost,models:Connect
     return out;
    },
    write:async(value:unknown)=>{await balancer.update({weights:value as Record<string,number|null>});}},
-  {key:'models.accountOptions',group:'모델 계정 분산',description:'계정별 분산 옵션. capacity: 구독의 상대 크기(Max 20x=20, Pro=1 — 플랜 이름 대신 씀), endsAt: 구독이 끝나는 시각(ISO, 그 전에 남은 한도를 먼저 쓰고 지나면 쓰지 않음), tier: auto(구독 먼저·API 키 나중) | last(항상 나중, API 키처럼). null이면 그 계정의 옵션을 지웁니다.',
+  {key:'models.accountOptions',group:'모델 계정 분산',description:'계정별 분산 옵션. capacity: 구독의 상대 크기(Max 20x=20, Pro=1 — 플랜 이름 대신 씀), endsAt: 구독이 끝나는 시각(ISO, 그 전에 남은 한도를 먼저 쓰고 지나면 쓰지 않음), tier: auto(구독 먼저·API 키 나중) | last(다른 구독 계정 우선). null이면 그 계정의 옵션을 지웁니다.',
    values:'{"<연결 id 또는 라벨·이메일>": {"capacity"?: 0.1~100, "endsAt"?: ISO 시각, "tier"?: "auto"|"last"} | null, …}',who:'manager' as const,
    read:async()=>{const accounts=(await balancer.settings()).accounts;return (await configured()).map(item=>({connectionId:item.id,label:item.label??null,...accounts[item.id]??{}}));},
    parse:async(input:unknown)=>{

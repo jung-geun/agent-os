@@ -105,8 +105,8 @@ describe('Discord intermediate replies from the real agent',()=>{
    expect(chunk.body).not.toHaveProperty('message_reference');
   }
   const shown=chunks.map(chunk=>chunk.content).join('\n');
-  // The table is rendered as for a final answer, the code block is never split, and every list item arrived.
-  expect(shown).toContain('빌드   │ 통과');
+  // The table is a card (an interim reply has no images), the code block is never split, and every list item arrived.
+  expect(shown).toMatch(/\*\*빌드\*\*\n- .+: 통과/);expect(shown).not.toContain('│');
   expect(shown).not.toContain('|---|');
   expect(chunks.filter(chunk=>chunk.content.includes('const step0=')).every(chunk=>chunk.content.includes('const step29='))).toBe(true);
   expect(shown).toContain('- 40번째 항목');
@@ -164,9 +164,11 @@ describe('Discord intermediate replies from the real agent',()=>{
  const titles=(request:Parameters<Parameters<typeof scriptedModel>[0]>[0]):Turn=>({text:systemPromptOf(request).includes('has finished')?'조사 결과 정리':systemPromptOf(request).includes('sub-agent')?'조사 계획':'자동 제목'});
 
  it('in a server channel: a child\'s intermediate reply goes in its thread, never in the channel',async()=>{
+  // The child answers only once its live message is in the thread, so the reply really has one above it to delete.
+  const liveInThread=()=>until(()=>discord.threads.length===1&&discord.in(discord.threads[0]!.id).length>=2,'live message of the child');
   const model=scriptedModel(request=>{
    const lastText=userTexts(request).at(-1)??'',results=toolResults(request);
-   if(lastText.includes('조사 작업'))return results.length?{text:'자식 결과입니다'}:{text:'자식 중간 보고\n'+report,tools:[{name:'exec',args:{command:'echo child'}}]};
+   if(lastText.includes('조사 작업'))return results.length?{text:'자식 결과입니다'}:{hold:liveInThread(),text:'자식 중간 보고\n'+report,tools:[{name:'exec',args:{command:'echo child'}}]};
    if(!results.length)return {tools:[{name:'spawn_agent',args:{role:'task',task:'조사 작업'}}]};
    const runId=/Started \w+ agent ([0-9a-f-]{36})/.exec(results[0]!.text)?.[1];
    if(results.length===1)return {tools:[{name:'wait_agent',args:{runId:runId??''}}]};

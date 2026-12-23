@@ -131,6 +131,55 @@ const setupFake=(overrides:Partial<SetupDeps>={}):SetupDeps&{calls:string[]}=>{
 async function type(app:{handle(key:Key):Promise<void>},text:string){for(const key of parseKeys(text))await app.handle(key);}
 
 describe('agent TUI: one turn against a fake Control',()=>{
+ it('opens a new conversation instead of joining one at work, says what works in the background, and leaves it working on /detach',async()=>{
+  const fake=fakeControl(),busy=randomUUID(),opened:string[]=[];
+  const row=(id:string,lastState:string|null,updatedAt:string)=>({id,title:'일',channel:'console',externalRef:null,parentSessionId:null,connectionId:null,model:null,createdAt:updatedAt,updatedAt,role:'main',lastState,preview:''});
+  const now=Date.parse('2026-12-23T09:00:00Z');
+  let items=[row(busy,'running','2026-12-23T08:59:00Z')];
+  const client={...fake.client,sessions:async()=>({items}),createSession:async()=>{opened.push('new');return fake.client.createSession();}};
+  const make=(options:object)=>buildApp({home:'/home/me/.agentos',root:'/repo',screen:'chat',invalidate:()=>{},colour:false,client:client as never,setup:setupFake(),agent:{readDir:()=>[],now:()=>now},...options});
+  const open=async(options:object={})=>{const built=make(options),chat=built.screens.get('chat') as AgentScreen;built.app.go('chat');await vi.waitFor(()=>expect(chat.session).not.toBeNull());await tick();return {app:built.app,chat};};
+  const first=await open();
+  expect(first.chat.session!.sessionId).toBe(fake.sessionId);expect(opened).toEqual(['new']);
+  expect(strip(first.app.frame(110,30).lines.join('\n'))).toContain('작업 중인 대화 1개');
+  expect(first.chat.farewell()).toBeNull();                  // nothing was asked here: nothing to come back to
+  // Work starts here; /detach closes the TUI, cancels nothing and says how to come back.
+  await type(first.app,'오래 걸리는 일');await first.app.handle({name:'enter'});
+  fake.emit(fake.run(),'run.started',{model:'claude-sonnet-5'});
+  await type(first.app,'/detach');await first.app.handle({name:'enter'});if(!first.app.done)await first.app.handle({name:'enter'});
+  expect(first.app.done).toBe(true);
+  expect(first.chat.farewell()).toContain('백그라운드에서 계속');
+  expect(first.chat.farewell()).toContain('agentos chat --session '+fake.sessionId);
+  await first.chat.close();
+  expect(fake.calls.filter(call=>call.startsWith('cancel:'))).toEqual([]);
+  // --continue still opens the last one; an unused conversation is taken again only when it is old enough not to be another terminal's.
+  const last=await open({continueLast:true});expect(last.chat.session!.sessionId).toBe(busy);await last.chat.close();
+  const unused=randomUUID();
+  items=[row(busy,'running','2026-12-23T08:59:00Z'),row(unused,null,'2026-12-23T08:50:00Z')];
+  const fresh=await open();expect(fresh.chat.session!.sessionId).toBe(fake.sessionId);await fresh.chat.close();
+  items=[row(busy,'running','2026-12-23T08:59:00Z'),row(unused,null,'2026-12-23T06:00:00Z')];
+  const again=await open();expect(again.chat.session!.sessionId).toBe(unused);await again.chat.close();
+ });
+ it('keeps an empty row between tool calls and around the todo list, and drops the latter on a low terminal',async()=>{
+  const fake=fakeControl();
+  const {app,screens}=buildApp({home:'/home/me/.agentos',root:'/repo',screen:'chat',invalidate:()=>{},colour:false,client:fake.client as never,setup:setupFake(),agent:{readDir:()=>[],now:()=>1_000_000}});
+  const chat=screens.get('chat') as AgentScreen;app.go('chat');
+  await vi.waitFor(()=>expect(chat.session).not.toBeNull());await tick();
+  const run=fake.run();await type(app,'확인해 줘');await app.handle({name:'enter'});
+  fake.emit(run,'run.started',{model:'claude-sonnet-5'});
+  fake.emit(run,'tool.start',{toolCallId:'t0',name:'todo_write',input:{todos:[{content:'첫 할 일',status:'in_progress'},{content:'둘째 할 일',status:'pending'}]}});
+  fake.emit(run,'tool.result',{toolCallId:'t0',name:'todo_write',summary:'ok',durationMs:1});
+  for(const [id,command] of [['t1','echo one'],['t2','echo two']] as const){
+   fake.emit(run,'tool.start',{toolCallId:id,name:'exec',input:{command}});
+   fake.emit(run,'tool.result',{toolCallId:id,name:'exec',summary:command+'\n[exit code 0]',durationMs:5,exitCode:0});
+  }
+  const rows=strip(app.frame(90,34).lines.join('\n')).split('\n').map(row=>row.trim()),at=(text:string)=>{const index=rows.findIndex(row=>row.includes(text));expect(index,text).toBeGreaterThan(0);return index;};
+  expect(at('echo two')-at('echo one')).toBe(2);expect(rows[at('echo two')-1]).toBe('');
+  expect(rows[at('echo two')+1]).toBe('');expect(rows[at('둘째 할 일')+1]).toBe('');
+  // The cursor stays on the input line with the extra rows, and a low terminal keeps its rows for the text.
+  for(const height of [34,14,10]){const frame=app.frame(90,height);expect(frame.lines.length).toBeLessThanOrEqual(height);expect(strip(frame.lines[frame.cursor!.row]!)).toContain('❯');}
+  await chat.close();
+ });
  it('renders the message, folds the tool call, answers the confirmation and question cards, stops with Esc and shows the status line',async()=>{
   const fake=fakeControl();
   let clock=1_000_000;

@@ -67,12 +67,17 @@ describe.skipIf(chrome===null)('AgentOS 설정 in a real browser',()=>{
 
  it('renders without sideways scroll at 420px and 1200px',async()=>{
   for(const width of [420,1200]){
+   // Nothing differs from its default: no dot, and the button has nothing to do. One changed row: both show it.
+   const plain=await open(width);
+   expect(await plain.locator('.mac-dot').count()).toBe(0);
+   expect(await plain.getByRole('button',{name:'기본값으로',exact:true}).isDisabled()).toBe(true);
+   await agent.setTurnLimit({turns:180});
    const page=await open(width);
+   await agent.setTurnLimit({turns:100});
    expect(await page.locator('.aos-item').count()).toBeGreaterThan(10);
    expect(await overflow(page),String(width)).toBeLessThanOrEqual(0);
-   // The real catalogue route names no defaults: no dots and no 기본값으로 that would claim to know them.
-   expect(await page.locator('.mac-dot').count()).toBe(0);
-   expect(await page.getByRole('button',{name:'기본값으로'}).count()).toBe(0);
+   expect(await page.getByRole('button',{name:'기본값으로',exact:true}).isEnabled()).toBe(true);
+   expect(await page.locator('.mac-dot').count()).toBeGreaterThan(0);
   }
  },60000);
 
@@ -95,6 +100,34 @@ describe.skipIf(chrome===null)('AgentOS 설정 in a real browser',()=>{
   await expect.poll(()=>agent.turnLimit().unlimited).toBe(false);
  },60000);
 
+ it('resets a filtered changed setting using the catalogue default and existing save path',async()=>{
+  await agent.setTurnLimit({turns:180});
+  const page=await open(1000);
+  await page.getByPlaceholder('키나 설명으로 찾기').fill('turns.turns');
+  const reset=page.getByRole('button',{name:'기본값으로',exact:true});
+  await expect.poll(()=>reset.isEnabled(),{timeout:10000}).toBe(true);
+  page.once('dialog',dialog=>{expect(dialog.message()).toContain('180 → 100');void dialog.accept();});
+  await reset.click();
+  await expect.poll(()=>agent.turnLimit().turns,{timeout:10000}).toBe(100);
+  await expect.poll(()=>reset.isDisabled(),{timeout:10000}).toBe(true);
+ },60000);
+ it('keeps a row whose risk confirmation is declined and still resets the others',async()=>{
+  const page=await open(1000),put=(key:string,value:unknown)=>page.evaluate(async([name,body,csrf])=>(await fetch('/api/agentos-settings/'+name,{method:'PUT',headers:{'content-type':'application/json','x-agent-os-csrf':csrf},body})).status,[key,JSON.stringify({value,confirm:true}),CSRF] as const);
+  expect(await put('agent.toolsDeny',['web_fetch'])).toBe(200);expect(await put('agent.queueMode','followUp')).toBe(200);
+  await page.reload();
+  await page.getByPlaceholder('키나 설명으로 찾기').fill('agent.');
+  const reset=page.getByRole('button',{name:'기본값으로',exact:true});
+  await expect.poll(()=>reset.isEnabled(),{timeout:10000}).toBe(true);
+  const messages:string[]=[];
+  page.on('dialog',dialog=>{messages.push(dialog.message());void (messages.length===1?dialog.accept():dialog.dismiss());});
+  await reset.click();
+  const value=(key:string)=>page.evaluate(async name=>((await (await fetch('/api/agentos-settings')).json()) as {groups:{items:{key:string;value:unknown}[]}[]}).groups.flatMap(group=>group.items).find(item=>item.key===name)?.value,key);
+  await expect.poll(()=>messages.length,{timeout:10000}).toBe(2);
+  expect(messages[1]).toContain('web_fetch');
+  await expect.poll(()=>value('agent.queueMode'),{timeout:10000}).toBe('steer');
+  expect(await value('agent.toolsDeny')).toEqual(['web_fetch']);
+  expect(await put('agent.toolsDeny',[])).toBe(200);
+ },60000);
  it('asks before a risky change, filters by search and shows JSON errors',async()=>{
   const page=await open(1000);
   const messages:string[]=[];

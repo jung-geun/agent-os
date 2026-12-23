@@ -12,8 +12,8 @@ export type TaintMode='always'|'outside-workspace'|'off';
 export type TaintRole='owner'|'manager'|'member'|'guest'|'system';
 export type TaintDecision='allow'|{confirm:string}|{deny:string};
 
-const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','remote_agent','session_search','list_dir','memory_search','vault_read','artifact_read','artifact_list','artifact_quote']);
-const trustedExact=new Set(['todo_write','agentos_settings','jobs','ask_user','remote_vm','memory_remember','write_file','edit_file','spawn_agent','wait_agent','cancel_agent','worktree','artifact_create','artifact_update']);
+const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','remote_agent','session_search','list_dir','memory_search','vault_read','artifact_read','artifact_list','artifact_quote','neon_plan']);
+const trustedExact=new Set(['todo_write','agentos_settings','jobs','ask_user','remote_vm','memory_remember','write_file','edit_file','spawn_agent','wait_agent','cancel_agent','task_graph','worktree','artifact_create','artifact_update']);
 /** Tools whose results come from outside the core are untrusted; MCP/plugin tools (`mcp__*`, `plugin_*`, `plugin:*`) and unknown names too. */
 export function trustOf(toolName:string):Trust{
  if(untrustedExact.has(toolName))return 'untrusted';
@@ -39,6 +39,15 @@ export interface RiskContext{
 }
 const secretPath=/(^|[\\/])(\.ssh|\.gnupg|\.aws|\.kube|\.docker[\\/]config\.json|\.netrc|\.npmrc|\.pgpass|Library[\\/]Keychains|id_(rsa|ed25519|ecdsa)|[^\\/]*\.pem|[^\\/]*\.p12)([\\/]|$)|(^|[\\/])\.env(\.[\w.-]+)?$|security\s+(dump-keychain|find-generic-password|find-internet-password)/;
 export function isSecretPath(text:string):boolean{return secretPath.test(text);}
+/**
+ * Whether a tool call's input names a secret path: every string in it is looked at by itself and word by word (a command). Testing the
+ * input's JSON text missed most of them, because a quote or brace follows the name there ({"path":"/srv/app/.env"}, "cat .env").
+ */
+export function namesSecretPath(input:unknown,depth=0):boolean{
+ if(typeof input==='string')return isSecretPath(input)||input.split(/[\s"'`=<>|;&(){},:@]+/).some(word=>word!==''&&isSecretPath(word));
+ if(!input||typeof input!=='object'||depth>6)return false;
+ return Object.values(input).some(value=>namesSecretPath(value,depth+1));
+}
 
 const riskLabel:Record<Exclude<TaintRisk,'none'>,string>={exec:'명령 실행',write:'작업 폴더 밖 파일 쓰기',network:'네트워크 송신',admin:'AgentOS 설정 변경'};
 /** What the confirmation question asks after the tool name ("exec 명령을 실행할까요?"). */
@@ -53,8 +62,7 @@ export class TaintTracker{
  record(tool:string,toolCallId:string,input?:unknown,now:number=Date.now()):void{
   if(this.counts(tool))this.untrustedSeen.push({source:tool,at:now,toolCallId});
   if(this.secretRead===undefined&&(tool==='read_file'||tool==='read_pdf'||tool==='read_document'||tool==='exec'||tool==='list_dir')){
-   const text=typeof input==='string'?input:JSON.stringify(input??'');
-   if(isSecretPath(text))this.secretRead=tool;
+   if(namesSecretPath(input))this.secretRead=tool;
   }
  }
  get tainted():boolean{return this.untrustedSeen.length>0;}
@@ -82,5 +90,6 @@ export class TaintTracker{
 const sourceLabels:Record<string,string>={
  parent_run:'이 작업을 맡긴 상위 실행이 읽은 외부 내용',web_fetch:'웹 페이지',web_search:'웹 검색 결과',browser:'브라우저 화면',
  chat_history:'채팅 기록',remote_agent:'원격 에이전트 출력',artifact_read:'아티팩트 내용',artifact_quote:'질문에 인용된 아티팩트 내용',
+ neon_plan:'Neon 오케스트레이터의 계획',
 };
 export function sourceLabel(source:string):string{return sourceLabels[source]??(source.startsWith('mcp__')?'MCP 도구 '+source.slice(5).replace('__',' · '):source);}

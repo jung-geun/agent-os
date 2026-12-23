@@ -23,6 +23,7 @@ import {requestHeaders} from './settings.ts';
 interface Store {get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}
 const storeKey='agent-disabled-tools.json';
 const Stored=z.object({disabled:z.array(z.string()).default([])});
+export const defaultDisabledTools=()=>Stored.shape.disabled.parse(undefined);
 const protectedTools=new Set<string>(agentToolsProtected);
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
 
@@ -34,7 +35,7 @@ export function shortDescription(text:string):string{
 }
 
 export class AgentToolSettings {
- private names=new Set<string>();
+ private names=new Set(defaultDisabledTools());
  private writes:Promise<unknown>=Promise.resolve();
  constructor(private readonly store:Store,private readonly options:{audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;onError?:(error:unknown)=>void}={}){}
  async start(){

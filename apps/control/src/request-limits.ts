@@ -40,7 +40,7 @@ const pollingRoutes:Record<string,true>={
  '/api/native-agent/statusbar':true,
  // The chat reads the session list and the open conversation's background work every 3 s while something runs; a terminal can run for
  // hours, so several windows would otherwise use up the ordinary read budget.
- '/api/native-agent/sessions':true,'/api/native-agent/sessions/:id/background':true,
+ '/api/native-agent/sessions':true,'/api/native-agent/sessions/:id/background':true,'/api/native-agent/sessions/:id/task-graphs':true,
  // The menu bar items, their popovers and the 시스템 리소스 widget read the collector every scrape (5 s) on every open desktop
  // (system-metrics-query.tsx), the 작업 관리자 four more queries per scrape while it is open: together over the 120/min read budget.
  '/api/system/task-manager/prometheus':true,'/api/system/task-manager/prometheus/query':true,'/api/system/task-manager/prometheus/query_range':true,

@@ -1,0 +1,71 @@
+/* Neon plans in the chat (neon-plan.tsx): the 계획 choice in the model picker and the plan card above the composer. */
+.neon-choice{min-width:0;margin:4px 0 0;padding:6px 8px 4px;border:0;border-top:1px solid #f0f2f4;border-top:1px solid light-dark(#f0f2f4,#2f3339)}
+.neon-choice legend{float:left;width:100%;margin:0 0 4px;padding:0;font-size:12px;font-weight:600;color:#4a5664;color:light-dark(#4a5664,#b6bcc3)}
+.neon-choice-options{clear:both;display:flex;flex-wrap:wrap;gap:4px 14px}
+.neon-choice-options label{display:inline-flex;align-items:center;gap:6px;min-height:28px;margin:0;font-size:13px;font-weight:400;color:inherit;cursor:pointer}
+.neon-choice-options input{flex:none;width:15px;height:15px;min-height:0;margin:0;accent-color:#1266dc}
+.neon-choice-options input:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
+.chat-popover .neon-choice p{margin:4px 0;font-size:12px;line-height:1.45;color:#4a5664;color:light-dark(#4a5664,#b6bcc3);overflow-wrap:anywhere}
+.neon-choice summary{padding:3px 0;font-size:12px;color:#1266dc;color:light-dark(#1266dc,#82b1f9);cursor:pointer}
+.neon-choice ul{margin:2px 0;padding:0 0 0 16px;list-style:disc;font-size:12px;line-height:1.45;color:#4a5664;color:light-dark(#4a5664,#b6bcc3)}
+.neon-choice .neon-warn,.neon-card .neon-warn{color:#7a4a00;color:light-dark(#7a4a00,#e2b877)}
+.neon-choice .neon-error,.neon-card .neon-error{color:#b3323d;color:light-dark(#b3323d,#ff8b8b)}
+
+.neon-card{display:grid;gap:6px;min-width:0;margin:0 0 6px;padding:10px 12px;border:1px solid #cfdaea;border:1px solid light-dark(#cfdaea,#363f4b);border-radius:10px;background:#f7f9fc;background:light-dark(#f7f9fc,#1e2226);color:#26374a;color:light-dark(#26374a,#d3dae2);font-size:13px;line-height:1.5}
+.neon-card p{margin:0;font-size:13px;overflow-wrap:anywhere}
+.neon-card header{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;min-width:0}
+.neon-card header strong{font-size:13px;font-weight:600}
+.neon-card header .neon-button{margin-left:auto}
+.neon-card .neon-meta,.neon-card .neon-hint,.neon-card .neon-after,.neon-card .neon-stage span{font-size:12px;color:#516173;color:light-dark(#516173,#aeb7c1)}
+.neon-card .neon-goal{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.neon-plan-body{min-width:0;max-height:min(42vh,380px);overflow-y:auto;padding-right:4px}
+.neon-plan-body:focus-visible{outline:2px solid #1266dc;outline-offset:2px;border-radius:4px}
+.neon-card ol,.neon-card ul,.neon-card dl{margin:0;padding:0;list-style:none}
+.neon-stages{display:grid;gap:8px}
+.neon-card .neon-stage{margin-bottom:3px;font-size:12px;font-weight:600}
+.neon-card .neon-stage span{font-weight:400}
+.neon-stages ul{display:grid;gap:4px}
+.neon-node{min-width:0;padding:5px 8px;border:1px solid #dbe3ec;border:1px solid light-dark(#dbe3ec,#34393f);border-radius:7px;background:#fff;background:light-dark(#fff,#23272c)}
+.neon-node summary{display:flex;align-items:baseline;gap:8px;min-width:0;cursor:pointer;list-style:none}
+.neon-node summary::-webkit-details-marker{display:none}
+.neon-node summary:focus-visible{outline:2px solid #1266dc;outline-offset:2px;border-radius:4px}
+.neon-number{flex:none;min-width:16px;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.neon-title{flex:1;min-width:0;overflow-wrap:anywhere}
+.neon-role{flex:none;padding:0 7px;border-radius:999px;background:#e8eef5;background:light-dark(#e8eef5,#2c3540);color:#33475b;color:light-dark(#33475b,#c3ccd6);font-size:12px;white-space:nowrap}
+.neon-card .neon-after{padding-left:24px}
+.neon-node dl{display:grid;gap:1px;margin:4px 0 2px;padding-left:24px}
+.neon-node dt{font-size:12px;font-weight:600}
+.neon-node dd{margin:0 0 4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.neon-notes{margin-top:8px}
+.neon-notes h4{margin:0 0 2px;font-size:12px;font-weight:600;color:inherit}
+.neon-card .neon-notes ul{padding-left:18px;list-style:disc}
+.neon-notes li{overflow-wrap:anywhere}
+.neon-card .neon-draft{margin:0;padding:8px;border:1px solid #dbe3ec;border:1px solid light-dark(#dbe3ec,#34393f);border-radius:7px;background:#fff;background:light-dark(#fff,#23272c);color:inherit;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+.neon-actions{display:flex;flex-wrap:wrap;gap:6px 8px}
+.neon-button{min-height:42px;padding:0 14px;border:1px solid #b8c6d4;border:1px solid light-dark(#b8c6d4,#414a54);border-radius:5px;background:#fff;background:light-dark(#fff,#23272c);color:#253447;color:light-dark(#253447,#d3dae2);white-space:nowrap;cursor:pointer}
+/* Stronger than the chat's own `.agent-chat button{font:inherit}`. */
+.neon-card .neon-button{font-size:14px;font-weight:500}
+.neon-card .neon-button.is-quiet{font-size:13px}
+.neon-button:hover:enabled{background:#eef3f9;background:light-dark(#eef3f9,#2b3138)}
+.neon-button.is-primary{border-color:#1266dc;background:#1266dc;color:#fff}
+.neon-button.is-primary:hover:enabled{background:#0f57bc}
+.neon-button.is-quiet{min-height:26px;padding:0 8px;border-color:transparent;background:none}
+.neon-button:focus-visible{outline:2px solid #1266dc;outline-offset:2px}
+.neon-button:disabled{opacity:.6;cursor:default}
+.neon-editor{display:grid;gap:6px;min-width:0}
+.neon-editor .neon-plan-body{display:grid;gap:8px;max-height:min(52vh,460px)}
+.neon-edit-node{display:grid;gap:6px;min-width:0;margin:0;padding:6px 10px 10px;border:1px solid #dbe3ec;border:1px solid light-dark(#dbe3ec,#34393f);border-radius:7px}
+.neon-edit-node legend{padding:0 4px;font-size:12px;font-weight:600}
+.neon-edit-node label{display:grid;gap:2px;min-width:0;margin:0;font-size:12px;font-weight:500;color:inherit}
+.neon-edit-node input,.neon-edit-node textarea,.neon-edit-node select{width:100%;min-width:0;min-height:30px;box-sizing:border-box;padding:4px 8px;border:1px solid #b8c6d4;border:1px solid light-dark(#b8c6d4,#414a54);border-radius:6px;background:#fff;background:light-dark(#fff,#1b1e23);color:inherit;font:inherit;font-size:13px}
+.neon-edit-node textarea{resize:vertical}
+.neon-edit-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px 8px}
+.neon-edit-row .neon-edit-after{flex:1 1 200px}
+.neon-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.chat-neon-mark{flex:none;font-size:12px;color:#1c5fb8;color:light-dark(#1c5fb8,#97c0f9)}
+/* A phone's on-screen keyboard leaves little room: the plan scrolls inside a smaller box, and its folding button grows. */
+@container app-window (max-width:759px){
+ .neon-plan-body{max-height:34vh}
+ .neon-button.is-quiet{min-height:32px}
+ .neon-edit-node input,.neon-edit-node textarea,.neon-edit-node select{font-size:16px}
+}

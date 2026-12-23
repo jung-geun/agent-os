@@ -40,10 +40,11 @@ export const SaveInput=z.object({
  report:z.string().trim().max(100).nullable().optional(),
  project:z.string().trim().min(1).max(80).nullable().optional(),
  overlap:z.enum(['skip','queue']).optional(),
+ retryAfterQuotaReset:z.boolean().optional().describe('Once, same plan; default off'),
 }).strict();
 
 const text=(value:string)=>({content:[{type:'text' as const,text:value}],details:null});
-const line=(item:Automation&{nextRun?:string|null;last?:{status:string}|null;reportRoute?:Parameters<typeof reportRouteText>[0];project?:{slug:string}|null})=>item.id+'  '+(item.enabled?'켜짐':'꺼짐')+'  '+item.name+'  ['+triggerSummary(item.trigger)+' → '+automationActionLabels[item.action.type]+']'+(item.nextRun?'  다음 '+item.nextRun:'')+(item.last?'  최근 '+item.last.status:'')+(item.reportRoute&&item.reportRoute.from!=='default'?'  '+reportRouteText(item.reportRoute)+(item.reportRoute.route!=='dm'?' ['+item.reportRoute.route+']':''):'')+(item.project?'  프로젝트 '+item.project.slug:'')+'  ('+item.createdBy+')';
+const line=(item:Automation&{nextRun?:string|null;deferred?:{at:string};last?:{status:string}|null;reportRoute?:Parameters<typeof reportRouteText>[0];project?:{slug:string}|null})=>item.id+'  '+(item.enabled?'켜짐':'꺼짐')+'  '+item.name+'  ['+triggerSummary(item.trigger)+' → '+automationActionLabels[item.action.type]+']'+(item.nextRun?'  다음 '+item.nextRun:'')+(item.deferred?'  한도 초기화 후 재시도 '+item.deferred.at:'')+(item.last?'  최근 '+item.last.status:'')+(item.reportRoute&&item.reportRoute.from!=='default'?'  '+reportRouteText(item.reportRoute)+(item.reportRoute.route!=='dm'?' ['+item.reportRoute.route+']':''):'')+(item.project?'  프로젝트 '+item.project.slug:'')+'  ('+item.createdBy+')';
 export const reviewNotice='This automation runs code, reaches the network or opens a public webhook endpoint, so it is saved DISABLED: tell the owner to review it, set its webhook secret if it has one, and switch it on in the 자동화 app.';
 
 /** Turns the flat tool input (and the automation it changes) into the body of AutomationInput / AutomationPatch. */
@@ -114,6 +115,7 @@ export function automationTools(automations:AutomationService,run?:Pick<NativeRu
     return 'Updated: '+line(saved)+'\n'+reportRouteText(saved.reportRoute);
    }
    const body=saveBody(input,current,automations.timezone);
+   if(typeof input.retryAfterQuotaReset==='boolean')body.retryAfterQuotaReset=input.retryAfterQuotaReset;
    if(projectId!==undefined)body.projectId=projectId;
    const saved=input.id?await automations.update(input.id,body,'agent'):await automations.create(body,'agent');
    return (input.id?'Updated: ':'Created: ')+line(saved)+(input.report!==undefined||input.project!==undefined?'\n'+reportRouteText(saved.reportRoute):'')+((ownerReviewedActions.includes(saved.action.type)||ownerReviewedTriggers.includes(saved.trigger.type))&&!saved.enabled?'\n'+reviewNotice:'');

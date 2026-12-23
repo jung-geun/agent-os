@@ -1,6 +1,8 @@
 import {connectionKindOf} from '@agent-os/contracts/model-connection-guide';
-import {usageRemaining,usageResetIn,type NativeModelChoice,type NativeModelProvider,type NativeUsageAccount,type NativeUsageProvider,type NativeUsageState,type NativeUsageWindow,type NativeUsages} from '@agent-os/contracts/native-agent';
-import {groupProviders,providerKey,selectorModelOptions,type ProviderGroup} from '@agent-os/contracts/model-catalog';
+import {usageResetIn,type NativeModelChoice,type NativeModelProvider,type NativeUsageAccount,type NativeUsageProvider,type NativeUsageState,type NativeUsageWindow,type NativeUsages} from '@agent-os/contracts/native-agent';
+import {antigravityGemini,antigravityWindows,type AntigravityUsage} from '@agent-os/contracts/antigravity-gemini';
+import {ownWindows,quotaReading,windowLeft,windowView} from '@agent-os/contracts/stored-quota';
+import {connectionFamilyId,groupProviders,providerKey,selectorModelOptions,type ProviderGroup} from '@agent-os/contracts/model-catalog';
 import {exhaustedAt,rankAccounts,type RouterConnection} from './native-model-router.ts';
 import type {AccountWeight,BalancerMode} from './native-account-balancer.ts';
 import {healthText,quarantined} from './provider-health.ts';
@@ -11,7 +13,9 @@ import {readResetPasses,resetPassSummary} from '@agent-os/contracts/reset-passes
  * connection list the router ranks accounts with.
  */
 
-export type OverviewConnection=RouterConnection&{plan?:{name?:string;detail?:string;email?:string;known?:boolean}};
+export type OverviewConnection=RouterConnection&{plan?:{name?:string;detail?:string;email?:string;known?:boolean};
+ /** The last `agy usage` reading (antigravity-model-connections.ts). Shown only: kept apart from `account.usage`, which the router and the balancer read. */
+ antigravityUsage?:AntigravityUsage};
 const clip=(value:string,max:number)=>{
  if(value.length<=max)return value;
  let out='';
@@ -113,6 +117,20 @@ function accountState(connection:OverviewConnection,windows:readonly NativeUsage
  if(usage.status==='allowed_warning'||live.some(window=>window.usedPercent>=80))return 'warn';
  return 'ok';
 }
+/** State, age and windows of an account's reading: the provider's own, or the one the Antigravity CLI connection keeps (stored-quota.ts). */
+function readingOf(connection:OverviewConnection,now:number):Pick<NativeUsageAccount,'state'|'checkedAt'|'windows'|'stored'>{
+ if(connection.providerId!==antigravityGemini.providerId){
+  const windows=windowsOf(connection.account?.usage as Record<string,unknown>|undefined);
+  return {state:accountState(connection,windows,now),checkedAt:connection.account?.usage?.checkedAt??null,windows};
+ }
+ const usage=connection.antigravityUsage,windows:NativeUsageWindow[]=antigravityWindows(usage);
+ const problem=!usage||windows.length?null:clip(usage.available?'CLI가 남은 한도를 퍼센트로 알려 주지 않았습니다':usage.reason??'이유를 알 수 없습니다',300);
+ const account={windows,checkedAt:usage?.checkedAt??null,stored:{problem}};
+ const known=windows.filter(window=>windowLeft(account,window,now)!==null),spent=(window:NativeUsageWindow)=>window.usedPercent>=exhaustedAt;
+ // Spent only when AgentOS's own (Gemini) windows are: the CLI's Claude·GPT group is a separate quota this connection never uses.
+ const state=!known.length?'unknown':ownWindows(account).some(window=>known.includes(window)&&spent(window))?'exhausted':known.some(window=>window.usedPercent>=80)?'warn':'ok';
+ return {...account,state};
+}
 function providerState(accounts:readonly NativeUsageAccount[]):NativeUsageState{
  if(accounts.every(item=>item.state==='exhausted'))return 'exhausted';
  if(accounts.every(item=>item.state==='unknown'))return 'unknown';
@@ -128,21 +146,28 @@ function providerState(accounts:readonly NativeUsageAccount[]):NativeUsageState{
 export function usageOverview(connections:readonly OverviewConnection[],{now=Date.now(),current=null,cooling=new Map<string,number>(),first=null,balance}:{now?:number;current?:{connectionId:string;model:string}|null;cooling?:ReadonlyMap<string,number>;first?:string|null;balance?:(requested:{connectionId:string;model:string})=>{mode:BalancerMode;accounts:AccountWeight[]}}={}):NativeUsages{
  let mode:BalancerMode|undefined;
  const bound=current?connections.find(item=>item.id===current.connectionId):undefined,boundKey=bound?providerKey(bound):null;
- const providers:NativeUsageProvider[]=groupProviders(connections,{first}).map(group=>{
+ // Which accounts share runs is decided per provider (providerKey), as the router does it; the families only group what is shown.
+ const routed=groupProviders(connections).map(group=>{
+  const alone=group.connections.length<2;
   const model=current&&boundKey===group.key&&group.models.some(item=>item.id===current.model)?current.model:group.models[0]?.id;
   const requested=model?{connectionId:group.models.find(item=>item.id===model)!.connectionIds[0]!,model}:null;
-  const weighed=requested&&balance?balance(requested):undefined;
+  // The Antigravity CLI is never balanced: its account has no weight, share or "next run" to show.
+  const weighed=requested&&balance&&group.providerId!==antigravityGemini.providerId?balance(requested):undefined;
   if(weighed)mode??=weighed.mode;
   const rows=new Map((weighed?.accounts??[]).map(row=>[row.connectionId,row]));
   const top=weighed?.accounts.filter(row=>row.share>0).sort((a,b)=>b.share-a.share)[0]?.connectionId;
-  const preferred=requested&&group.connections.length>1?(weighed?top:rankAccounts(connections,requested,{now,cooling})[0]?.id):undefined;
-  const accounts=group.connections.map(connection=>{
-   const windows=windowsOf(connection.account?.usage as Record<string,unknown>|undefined);
+  return {group,alone,rows,preferred:requested&&!alone?(weighed?top:rankAccounts(connections,requested,{now,cooling})[0]?.id):undefined};
+ });
+ const providers:NativeUsageProvider[]=groupProviders(connections,{first:first===null?null:connectionFamilyId(first),geminiFamily:true}).map(family=>{
+  const accounts=family.connections.map(connection=>{
+   const own=routed.find(item=>item.group.connections.includes(connection))!,row=own.rows.get(connection.id);
    const email=connection.plan?.email??/[^\s·]+@[^\s·]+/.exec(connection.label??'')?.[0];
    const issue=quarantined(connection,undefined,now)?healthText(connection.health):null;
-   return {connectionId:connection.id,label:clip(email??connection.label??connection.id,200),plan:planName(connection),state:accountState(connection,windows,now),checkedAt:connection.account?.usage?.checkedAt??null,windows,connectionKind:connectionKindOf({methodId:connection.methodId??'',plan:connection.plan}),preferred:connection.id===preferred,cooling:(cooling.get(connection.id)??0)>now,...balanceOf(rows.get(connection.id)),...issue?{issue:clip(issue,400)}:{}};
+   return {connectionId:connection.id,label:clip(email??connection.label??connection.id,200),plan:planName(connection),...readingOf(connection,now),connectionKind:connectionKindOf({methodId:connection.methodId??'',plan:connection.plan}),preferred:connection.id===own.preferred,cooling:(cooling.get(connection.id)??0)>now,
+    // An account shown beside another transport's shares its runs with nobody: no share to show.
+    ...own.alone&&family.connections.length>1?{}:balanceOf(row),...issue?{issue:clip(issue,400)}:{}};
   });
-  return {key:clip(group.key,200),name:clip(group.label,200),state:providerState(accounts),accounts};
+  return {key:clip(family.key,200),name:clip(family.label,200),state:providerState(accounts),accounts};
  });
  return {checkedAt:new Date(now).toISOString(),providers,...mode?{balancer:mode}:{}};
 }
@@ -173,6 +198,11 @@ export function resetPassNotes(connections:readonly OverviewConnection[],now=Dat
  }
  return notes;
 }
+/** `/usage` of a conversation on the Antigravity CLI: its own windows from the stored reading, in one line. */
+export function storedQuotaLine(connection:OverviewConnection,now=Date.now()):string{
+ const account=readingOf(connection,now),reading=quotaReading(account,now);
+ return '구독 한도: '+[...ownWindows(account).map(window=>{const {left,value,reset}=windowView(account,window,now);return window.label+' '+value+(left===null?'':' 남음')+' ('+reset+')';}),reading.text.replace(/\.$/,'')].join(' · ')+'.';
+}
 /** The overview as text for a chat channel: one code block with a text bar per window; `notes` adds a line under an account (reset passes). */
 export function usagesText(usages:NativeUsages,now=Date.parse(usages.checkedAt),notes?:ReadonlyMap<string,string>):string{
  if(!usages.providers.length)return '로그인된 AI 프로바이더가 없습니다. AI 프로바이더 앱에서 연결하세요.';
@@ -182,11 +212,14 @@ export function usagesText(usages:NativeUsages,now=Date.parse(usages.checkedAt),
   for(const account of provider.accounts){
    lines.push(' '+account.label+(account.plan?' ('+account.plan+')':'')+' '+stateMarks[account.state]+shareText(account,provider.accounts.length>1)+(account.cooling?' · 한도 오류로 잠시 쉼':''));
    if(account.issue)lines.push('  ⚠ '+account.issue);
-   if(!account.windows.length)lines.push('  '+(account.state==='exhausted'?'프로바이더가 거부함':'한도 기록 없음 (아직 확인 전)'));
+   const reading=quotaReading(account,now);
+   if(reading.text)lines.push('  '+reading.text);
+   else if(!account.windows.length)lines.push('  '+(account.state==='exhausted'?'프로바이더가 거부함':'한도 기록 없음 (아직 확인 전)'));
    const width=Math.max(3,...account.windows.map(window=>window.label.length));
    for(const window of account.windows){
-    const passed=window.resetsAt!==null&&window.resetsAt*1000<=now,remaining=usageRemaining(window,now),reset=resetIn(window.resetsAt,now);
-    lines.push('  '+window.label.padEnd(width)+' '+textBar(remaining)+' '+String(remaining).padStart(3)+'% 남음'+(passed?' · 초기화됨':reset?' · '+reset:''));
+    const {left,value,reset}=windowView(account,window,now),live=!account.stored;
+    if(left===null)lines.push('  '+window.label.padEnd(width)+' '+value+' · '+reset);
+    else lines.push('  '+window.label.padEnd(width)+' '+textBar(left)+' '+String(left).padStart(3)+'% 남음'+(reset?' · '+(live?reset.replace(/ 뒤 초기화$/,''):reset):''));
    }
    const note=notes?.get(account.connectionId);
    if(note)lines.push('  '+note);

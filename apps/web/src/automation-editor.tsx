@@ -67,13 +67,14 @@ function BackupPanel({draft,onChange}:{draft:Draft;onChange:(patch:Partial<Draft
  </fieldset>;
 }
 
-export function AutomationEditor({draft,setDraft,busy,problem,origin,onIssued,onCancel,onSave}:{draft:Draft;setDraft:(draft:Draft)=>void;busy:boolean;problem:string;origin:string;onIssued:(issued:IssuedSecret)=>void;onCancel:()=>void;onSave:(event:FormEvent)=>void}){
+export function AutomationEditor({draft,setDraft,busy,problem,origin,pending,onCancelDeferred,onIssued,onCancel,onSave}:{draft:Draft;setDraft:(draft:Draft)=>void;busy:boolean;problem:string;origin:string;pending:{at:string;reason:string}|undefined;onCancelDeferred:()=>void;onIssued:(issued:IssuedSecret)=>void;onCancel:()=>void;onSave:(event:FormEvent)=>void}){
  const id=useId(),change=(patch:Partial<Draft>)=>setDraft({...draft,...patch});
  const events=automationEvents.filter(name=>!isMonitorEvent(name));
  const patchFilter=(index:number,patch:Partial<Draft['filters'][number]>)=>change({filters:draft.filters.map((item,at)=>at===index?{...item,...patch}:item)});
  const title=draft.id?'자동화 수정':draft.kind==='cron'?'새 크론 작업':draft.kind==='monitor'?'새 시스템 상태 훅':draft.kind==='webhook'?'새 웹훅':draft.kind==='email'?'새 메일 트리거':'새 훅';
  return <section className="automation-editor" aria-labelledby={id}>
   <h2 id={id}>{title}</h2>
+  {pending&&<div className="automation-notice"><p role="status">재시도 예약: {new Date(pending.at).toLocaleString('ko-KR')} · {pending.reason} 저장하면 예약을 취소합니다.</p><button type="button" className="secondary" disabled={busy} onClick={onCancelDeferred}>재시도 취소</button></div>}
   <form onSubmit={onSave} noValidate><fieldset disabled={busy} className="automation-fields">
    <legend className="automation-sr">{title}</legend>
    <label className="automation-wide">이름<input required maxLength={120} value={draft.name} onChange={event=>change({name:event.target.value})}/></label>
@@ -117,6 +118,7 @@ export function AutomationEditor({draft,setDraft,busy,problem,origin,onIssued,on
 
    {(draft.action==='agent'||draft.action==='skill')&&<>
     <label>대화<select value={draft.sessionMode} onChange={event=>change({sessionMode:event.target.value as Draft['sessionMode']})}><option value="dedicated">자동화 전용 대화 (계속 이어짐)</option><option value="new">매번 새 대화</option><option value="fixed">지정한 대화</option></select></label>
+    {draft.sessionMode!=='fixed'&&<label className="automation-check automation-wide"><input type="checkbox" checked={draft.retryAfterQuotaReset} onChange={event=>change({retryAfterQuotaReset:event.target.checked})}/>한도가 초기화되면 다시 실행</label>}
     {draft.sessionMode==='fixed'&&<label>대화 ID<input className="mono" required value={draft.sessionId} onChange={event=>change({sessionId:event.target.value})}/></label>}
    </>}
    {draft.action==='agent'&&<label className="automation-wide">에이전트 지시<textarea required maxLength={8000} rows={4} value={draft.prompt} onChange={event=>change({prompt:event.target.value})}/><small>{'{{event.data.필드}}'}, {'{{event.type}}'}, {'{{now}}'}로 사건 정보를 넣을 수 있습니다.</small></label>}

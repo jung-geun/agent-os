@@ -136,7 +136,7 @@ export function plainText(markdown:string):string{
 
 const toolVerbs:Record<string,string>={
  exec:'명령 실행',read_file:'파일 읽기',write_file:'파일 쓰기',edit_file:'파일 수정',list_dir:'폴더 보기',browser:'브라우저',
- ask_user:'질문',todo_write:'세션 TODO 갱신',project_todo:'프로젝트 TODO',spawn_agent:'하위 에이전트 시작',wait_agent:'하위 에이전트 대기',list_agents:'하위 에이전트 목록',cancel_agent:'하위 에이전트 취소',
+ ask_user:'질문',todo_write:'세션 TODO 갱신',project_todo:'프로젝트 TODO',spawn_agent:'하위 에이전트 시작',wait_agent:'하위 에이전트 대기',list_agents:'하위 에이전트 목록',cancel_agent:'하위 에이전트 취소',task_graph:'작업 그래프',
  context_compact:'컨텍스트 압축',run_retry:'재시도',
 };
 const clip=(value:string,max:number)=>{const line=value.split('\n').find(part=>part.trim())?.trim()??'';return line.length>max?line.slice(0,max-1)+'…':line;};

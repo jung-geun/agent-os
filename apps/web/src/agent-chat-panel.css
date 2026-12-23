@@ -12,7 +12,8 @@
 .chat-side-loading{color:#56677a;color:light-dark(#56677a,#acb4be);font-size:11.5px}
 .chat-side-top .chat-side-close{display:grid;place-items:center;flex:none;width:var(--control-h-sm);height:var(--control-h-sm);min-height:0;padding:0;border:0;border-radius:var(--control-r);background:none;color:#46596c;color:light-dark(#46596c,#b2bbc5);font-size:13px;cursor:pointer}
 .chat-side-top .chat-side-close:hover{background:#e8edf3;background:light-dark(#e8edf3,#212932);color:#1d2a38;color:light-dark(#1d2a38,#cbd3db)}
-.chat-panel-side .chat-panel-body{position:relative;display:grid;align-content:start;gap:14px;padding:12px 14px 28px}
+/* Rows keep their content's height: an auto row holding a scroll container (the task tabs) shrinks to nothing once the list is long. */
+.chat-panel-side .chat-panel-body{position:relative;display:grid;grid-auto-rows:max-content;align-content:start;gap:14px;padding:12px 14px 28px}
 .chat-panel-side .chat-side-alert{margin:0}
 .chat-side-head-count{flex:none;padding:0 6px;border-radius:999px;background:#e6ebf1;background:light-dark(#e6ebf1,#222a33);color:#3f5062;color:light-dark(#3f5062,#b7bfc9);font-size:11px;font-weight:600;line-height:18px;font-variant-numeric:tabular-nums}
 .chat-side-chevron{flex:none;color:#6a7a8b;color:light-dark(#6a7a8b,#a4acb4);transition:transform .15s}

@@ -16,6 +16,8 @@ import { chatInput, providerInventory } from './catalog.ts';
 import { streamSimple as streamSdkSimple } from 'openclaw/plugin-sdk/llm';
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 import { configOnlyPlugin } from './config-only.ts';
+import { isAstra63 } from '@agent-os/contracts/openai-model-access';
+import { codexAstraReason, filterCodexAstra, recordCodexAstraAccess } from './openai-model-access.ts';
 import { manifestCatalogFor, mergeManifestModels } from './manifest-merge.ts';
 import { providerErrorCategory } from './error-category.ts';
 import { classifyProviderError, formatProviderFailure, providerErrorMessage } from './provider-errors.ts';
@@ -102,7 +104,7 @@ async function execute(request: WorkerRequest): Promise<void> {
         // An imported ChatGPT-account login rides the Codex route, not the API-key transport the manifest names.
         : { api: 'openai-chatgpt-responses', baseUrl: 'https://chatgpt.com/backend-api/codex' } })
       : (await providerInventory()).find(p => p.id === connection.providerId)?.models ?? [];
-    await send({ type: 'result', result: { connection, models } });
+    await send({ type: 'result', result: { connection, models: filterCodexAstra(connection, models) } });
     return;
   }
   if (request.operation === 'connect' && !['aws-credentials', 'service-account', 'no-auth', 'configured-credential'].includes(connection.methodId)) {
@@ -238,6 +240,8 @@ async function execute(request: WorkerRequest): Promise<void> {
     // Normalization hooks and the manifest merge can bring back kinds this runtime cannot send (e.g. Gemini video input); keep the chat kinds.
     models[i] = { ...normalized, input: chatInput(normalized.input), api: transport?.api ?? normalized.api, baseUrl: transport?.baseUrl ?? normalized.baseUrl };
   }
+  if (request.operation === 'discover' || request.operation === 'stream' && isAstra63(request.modelId ?? '')) recordCodexAstraAccess(connection, live, catalog?.outcomes);
+  models = filterCodexAstra(connection, models);
   if (request.operation !== 'stream') {
     // Listing success is not proof of inference, and static fallbacks are not account verification.
     if (request.operation === 'discover' && live && models.length) { connection.verification = 'discovered'; connection.verifiedAt = new Date().toISOString(); }
@@ -246,6 +250,8 @@ async function execute(request: WorkerRequest): Promise<void> {
   if (!request.context || !request.modelId) throw new ProviderServiceError('model_request_invalid', 'Model and context are required');
   if (connection.providerId === 'llmman' && connection.methodId === 'no-auth' && /^(?:llmman\.hybrid|llmman\.provider)\//.test(request.modelId)) throw new ProviderServiceError('provider_explicit_hosted_credentials_required', 'Hosted and hybrid llmman routes require an explicit hosted-provider credential connection');
   const modelId = plugin.normalizeModelId?.({ provider: connection.providerId, modelId: request.modelId }) ?? request.modelId;
+  const reason = codexAstraReason(connection, models, modelId);
+  if (reason) throw new ProviderServiceError('model_unavailable', reason);
   const registry = { getAll: () => models, getAvailable: () => models, find: (p: string, m: string) => models.find(row => row.provider === p && row.id === m), hasConfiguredAuth: () => true };
   const dynamicContext = { config, agentDir, workspaceDir: request.root, provider: connection.providerId, modelId, modelRegistry: registry, providerConfig, authProfileId: selected?.profileId, authProfileMode: authMode as 'api_key' | 'oauth' | 'token' | 'aws-sdk' };
   let model: Model | undefined = models.find(m => m.id === modelId);

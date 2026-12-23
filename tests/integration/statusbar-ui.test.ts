@@ -4,7 +4,7 @@ import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {answer} from './ui-window-audit-fixtures.ts';
 import {usageStatsFixture} from './usage-stats-fixtures.ts';
-import {statusbarFixture} from './statusbar-fixtures.ts';
+import {statusbarFixture,type StatusbarVariant} from './statusbar-fixtures.ts';
 import {collectorStatus} from './task-manager-prometheus-fixtures.ts';
 
 /*
@@ -30,7 +30,7 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(width:number,variant:'busy'|'tight'='busy',height=900,capacity?:'known'|'missing'){
+ async function open(width:number,variant:StatusbarVariant='busy',height=900,capacity?:'known'|'missing'){
   const page=await browser.newPage({viewport:{width,height},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   const errors:string[]=[],statusbar:string[]=[];
   page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
@@ -155,11 +155,38 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
     expect(await page.evaluate(()=>window.__opened.at(-1))).toBe('usage-stats');
 
     // One read on load; the bar polls once a minute, never on every popover.
-    expect(statusbar).toEqual(['?background=1&tzOffset=-540']);
+    expect(statusbar).toEqual(['?background=1&storedQuota=1&tzOffset=-540']);
     expect(errors).toEqual([]);
    }finally{await page.close();}
   },60_000);
  }
+
+ it('shows one Gemini group with the API key and the Antigravity windows, inside the popover at every width, light and dark',async()=>{
+  for(const variant of ['gemini','gemini-stale','gemini-failed'] as const)for(const scheme of ['light','dark'] as const){
+   const {page,errors}=await open(1600,variant);
+   try{
+    await page.evaluate(value=>{document.documentElement.dataset.colorScheme=value;document.documentElement.style.colorScheme=value;},scheme);
+    for(const width of [1600,760,390,320]){
+     await page.setViewportSize({width,height:900});await page.waitForTimeout(250);
+     const {node,text}=await popover(page,width,'quota');
+     const section=node.locator('.statusbar-quota').filter({hasText:'Gemini API 키'});
+     expect(await section.count()).toBe(1);
+     expect(await section.locator('h3').innerText()).toBe('Gemini · 계정 2개');
+     expect(await section.locator('.statusbar-account > span').allInnerTexts()).toEqual(['Gemini API 키','Gemini (Antigravity CLI)']);
+     const labels=await section.locator('.statusbar-window > span:first-child').allInnerTexts();
+     expect(labels).toEqual(variant==='gemini-failed'?[]:['Gemini 7d','Gemini 5h','Claude·GPT 7d','Claude·GPT 5h']);
+     expect(await section.getByRole('meter').count()).toBe(variant==='gemini'?4:0);
+     if(variant!=='gemini-failed')expect(text.match(/초기화 시각 알 수 없음/g)).toHaveLength(2);
+     if(variant==='gemini-stale'){expect(text).toContain('이전 98%');expect(text).toContain('오래된 기록 (3시간 5분 전)');}
+     if(variant==='gemini-failed')expect(text).toContain('한도를 읽지 못했습니다 (4분 전): 로그인 필요');
+     // No label, value or reset line leaves the card or is cut.
+     expect(await section.evaluate(card=>{const edge=card.getBoundingClientRect();return [...card.querySelectorAll<HTMLElement>('.statusbar-window > *:not(.statusbar-meter), .statusbar-empty')].filter(cell=>{const box=cell.getBoundingClientRect();return box.left<edge.left-0.5||box.right>edge.right+0.5||cell.scrollWidth>cell.clientWidth+1;}).map(cell=>cell.innerText);}),variant+' at '+width).toEqual([]);
+     await page.screenshot({path:`/tmp/agentos-statusbar-${width}-${variant}-${scheme}.png`});
+    }
+    expect(errors).toEqual([]);
+   }finally{await page.close();}
+  }
+ },180_000);
 
  it('renders memory percentage and capacity, disk capacity and honest missing values',async()=>{
   for(const missing of [false,true]){

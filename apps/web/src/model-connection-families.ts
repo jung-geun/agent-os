@@ -1,9 +1,7 @@
-import {geminiTransportName} from '@agent-os/contracts/model-catalog';
+import {connectionFamilyId} from '@agent-os/contracts/model-catalog';
 import {connectRoute,featuredProviderIds,providerTitle,type CatalogProviderLike} from './provider-account-kinds.ts';
 
-export function connectionFamilyId(providerId:string):string {
- return geminiTransportName(providerId)?'google':providerId;
-}
+export {connectionFamilyId};
 export interface ConnectionFamily<P,C>{id:string;label:string;/** Catalog entries AgentOS can connect. */providers:P[];/** Connected accounts only. */connections:C[]}
 
 /**

@@ -141,7 +141,7 @@ describe('merge and settings schemas',()=>{
 });
 describe('built-in tool guard',()=>{
  const src=(file:string)=>readFileSync(new URL('../../apps/control/src/'+file,import.meta.url),'utf8');
- const files=['native-agent.ts','native-prompt.ts','native-agent-tools.ts','native-web-tools.ts','automation-tools.ts','chat-history.ts','activity-tool.ts','agentos-settings-tool.ts','agentos-status-tool.ts','studio-tools.ts','remote-agents-tool.ts','remote-vm-tool.ts','dev-hosts-tool.ts','git-sources-tool.ts','housekeeping-routes.ts','native-title-tool.ts','native-worktree-tool.ts','agent-terminals-tool.ts','native-panes.ts','screen-overlay.ts','skill-workshop.ts','project-tools.ts','mcp-tools.ts','native-tools-openclaw/fs-tools.ts','native-tools-openclaw/run-tools.ts'];
+ const files=['native-agent.ts','native-prompt.ts','native-agent-tools.ts','native-web-tools.ts','automation-tools.ts','chat-history.ts','activity-tool.ts','agentos-settings-tool.ts','agentos-status-tool.ts','studio-tools.ts','remote-agents-tool.ts','remote-vm-tool.ts','dev-hosts-tool.ts','git-sources-tool.ts','housekeeping-routes.ts','native-title-tool.ts','native-worktree-tool.ts','agent-terminals-tool.ts','native-panes.ts','screen-overlay.ts','skill-workshop.ts','project-tools.ts','mcp-tools.ts','native-tools-openclaw/fs-tools.ts','native-tools-openclaw/run-tools.ts','neon-plan-text.ts'];
  const found=new Set<string>();
  for(const file of files){
   const text=src(file);

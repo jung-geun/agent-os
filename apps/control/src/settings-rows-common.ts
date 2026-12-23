@@ -7,6 +7,7 @@ import type {SettingsActor} from './agentos-settings.ts';
  */
 export interface SettingRow {
  key:string;group:string;description:string;values:string;who:'manager'|'owner';
+ defaultValue?:()=>unknown;
  read():Promise<unknown>;
  parse(input:unknown):Promise<unknown>|unknown;
  permit?(value:unknown,actor:SettingsActor):string|null;

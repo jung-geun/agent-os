@@ -9,6 +9,8 @@
 | 지금 결과가 꼭 필요한 경우 | `wait_agent {"runId":"…"}`. 사용자 메시지가 오면 즉시 돌아온다. |
 | 끝난 하위의 전체 답·진행 기록 보기 | `wait_agent` 또는 `pane read`에 runId 지정 |
 
+서로 의존하는 작업 여러 개는 [작업 그래프 `task_graph`](task-graphs.md)로 한 번에 맡긴다.
+
 대기 job 취소는 **대기만** 취소한다. 하위 자체를 멈추려면 `cancel_agent`를 쓴다. 질문은 기존처럼 `ask_user wait:false`로 열어 두고 다음 일을 한다. 답은 자동 전달된다.
 
 ## 대화형 전경 예산
