@@ -26,3 +26,8 @@ export const items:AutomationView[]=[
 ];
 export const automationList:AutomationList={items,timezone:'Asia/Seoul',events:['upgrade.succeeded','run.finished','monitor.memory','monitor.cpu'],history:entries,publicOrigin:'https://agentos.example.com'};
 export const historyOf=(id:string)=>({items:entries.filter(entry=>entry.automationId===id)});
+
+/** Opt-in retry state; ordinary browser tests keep their original fixtures. */
+export const automationDeferredList:AutomationList={...automationList,items:automationList.items.map(item=>item.id===ids.daily?{
+ ...item,retryAfterQuotaReset:true,deferred:{at:'2026-12-13T12:00:17.000Z',reason:'구독 사용 한도가 소진되어 실행하지 않았습니다. 초기화: 2026-12-13T12:00:00.000Z'},
+}:item)};

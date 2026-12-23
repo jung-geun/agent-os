@@ -15,7 +15,7 @@ export function WorktreeLine({view,onOpen}:{view:RunView;onOpen:(sessionId:strin
    {info.chips.map(chip=><span key={chip.kind} className="chat-worktree-chip" data-kind={chip.kind} title={chip.title}>
     {chip.kind==='dirty'&&<i className="chat-worktree-dot" aria-hidden="true"/>}
     {chip.kind==='branch'&&<svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><circle cx="4" cy="3.5" r="1.7"/><circle cx="4" cy="12.5" r="1.7"/><circle cx="12" cy="6" r="1.7"/><path d="M4 5.2v5.6M12 7.7c0 2.6-3 2.4-6.2 3.6"/></svg>}
-    {chip.label}{chip.plus!==undefined&&(chip.plus>0||(chip.minus??0)>0)&&<> <b className="chat-worktree-plus">+{chip.plus}</b> <b className="chat-worktree-minus">−{chip.minus}</b></>}
+    <span className="chat-worktree-name">{chip.label}</span>{chip.plus!==undefined&&(chip.plus>0||(chip.minus??0)>0)&&<> <b className="chat-worktree-plus">+{chip.plus}</b> <b className="chat-worktree-minus">−{chip.minus}</b></>}
    </span>)}
   </button>
  </div>;

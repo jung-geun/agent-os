@@ -1,4 +1,6 @@
 import type {NativeUsages,NativeUsageWindow} from './native-agent.ts';
+import {ownWindows,windowLeft} from './stored-quota.ts';
+import {windowSpan as span} from './native-statusbar.ts';
 import {shortModelName} from './native-failover.ts';
 import {PermissionMode,permissionModeInfo} from './permission-mode.ts';
 
@@ -121,12 +123,11 @@ export function resetClock(resetsAt:number):string{
  return String(date.getHours()).padStart(2,'0')+':'+String(date.getMinutes()).padStart(2,'0');
 }
 const remaining=(window:NativeUsageWindow,now:number)=>window.resetsAt!==null&&window.resetsAt*1000<=now?100:Math.max(0,Math.round(100-window.usedPercent));
-const span=(window:NativeUsageWindow)=>window.label.split(' ')[0]!;
 
-/** The windows of the account with this connection label (null when no account matches). */
-export function accountWindows(usages:NativeUsages|null|undefined,connection:string|null):NativeUsageWindow[]|null{
+/** The windows with a known value of the account with this connection label (null when no account matches). */
+export function accountWindows(usages:NativeUsages|null|undefined,connection:string|null,now=Date.now()):NativeUsageWindow[]|null{
  if(!usages||!connection)return null;
- for(const provider of usages.providers)for(const account of provider.accounts)if(account.label===connection||account.connectionId===connection)return account.windows;
+ for(const provider of usages.providers)for(const account of provider.accounts)if(account.label===connection||account.connectionId===connection)return ownWindows(account).filter(window=>windowLeft(account,window,now)!==null);
  return null;
 }
 /** "5h 62% 남음 (리셋 21:40) · 주간 81%" from the 5-hour and weekly windows (any one window when it has neither); '' when none. */
@@ -180,7 +181,7 @@ export function runStatusLine(status:RunStatus,context:RunStatusContext={},optio
  // Shown beside the composer too: the model button names what the conversation chose, this line what the run still works with.
  if(status.pending&&status.pending.model!==status.model)parts.push('다음 턴: '+status.pending.name);
  if(status.turns>0||(name&&context.turnLimit))parts.push('턴 '+status.turns+(context.turnLimit?'/'+(context.turnLimit.unlimited?'∞':context.turnLimit.turns):''));
- const quota=quotaText(accountWindows(context.usages,status.connection),now);
+ const quota=quotaText(accountWindows(context.usages,status.connection,now),now);
  if(quota)parts.push('쿼터 '+quota);
  else if(status.tokens>0)parts.push('토큰 '+compactTokens(status.tokens));
  if(!options.besideComposer){const used=contextWord(status.context);if(used)parts.push(used);}

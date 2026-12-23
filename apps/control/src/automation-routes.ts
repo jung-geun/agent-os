@@ -24,6 +24,7 @@ export function registerAutomationRoutes(app:FastifyInstance,{automations,auth}:
  app.post('/api/automations/preview',async request=>{await owner(request);return automations.preview(request.body);});
  app.patch('/api/automations/:id',async request=>{await owner(request,true);return automations.update(Id.parse(request.params).id,request.body,'owner');});
  app.delete('/api/automations/:id',async request=>{await owner(request,true);return automations.remove(Id.parse(request.params).id);});
+ app.delete('/api/automations/:id/deferred',async request=>{await owner(request,true);return automations.cancelDeferred(Id.parse(request.params).id);});
  app.post('/api/automations/:id/run',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await automations.runNow(Id.parse(request.params).id));});
  app.post('/api/automations/:id/webhook-secret',async(request,reply)=>{await owner(request,true);reply.header('cache-control','no-store');return reply.code(201).send(await automations.rotateSecret(Id.parse(request.params).id));});
  app.get('/api/automations/:id/history',async request=>{await owner(request);return automations.historyOf(Id.parse(request.params).id);});

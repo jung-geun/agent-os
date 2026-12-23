@@ -21,12 +21,12 @@ import {pathInside as inside} from './path-inside.ts';
  */
 
 /**
- * Tool results that taint a run: content from outside this machine and its owner (web, chat history, remote agents, MCP and plugin
- * tools, unknown tools) and the content of artifacts, which may hold any of it whoever saved it. Files and command output of the owner's own machine do not, or every coding run would ask before each command;
+ * Tool results that taint a run: content from outside this machine and its owner (web, chat history, remote agents, another model's
+ * plan, MCP and plugin tools, unknown tools) and the content of artifacts, which may hold any of it whoever saved it. Files and command output of the owner's own machine do not, or every coding run would ask before each command;
  * a secret path read still counts for the exfiltration rule (TaintTracker.readSecret).
  */
 /** `artifact_quote`: a message that carries an artifact's text (contracts/studio.ts quotesStudioContent). */
-const externalSources=new Set(['web_fetch','web_search','browser','chat_history','remote_agent','artifact_read','artifact_quote']);
+const externalSources=new Set(['web_fetch','web_search','browser','chat_history','remote_agent','artifact_read','artifact_quote','neon_plan']);
 export function taintsRun(tool:string):boolean{
  if(externalSources.has(tool))return true;
  if(tool==='parent_run')return true;
@@ -67,7 +67,8 @@ export function taintRiskOf(tool:string,args:unknown,context:{root:string;readSe
  if(tool==='code_execution')return {risk:'exec',summary:short(String(input.language??'')+': '+String(input.code??''))};
  if(tool==='message')return {risk:'network',summary:short(String(input.target??'')+': '+String(input.text??''))};
  if(tool==='sessions_send')return {risk:'admin',summary:short(String(input.sessionId??input.newTitle??'')+': '+String(input.message??''))};
- if(tool==='image_generate'||tool==='tts')return context.readSecret?{risk:'network',summary:tool}:{risk:'none'};
+ // Words the agent chose, to a provider of the owner's own: sending only counts after a secret path was read.
+ if(tool==='image_generate'||tool==='tts'||tool==='neon_plan')return context.readSecret?{risk:'network',summary:tool}:{risk:'none'};
  if(tool==='agentos_settings')return action(args)==='set'?{risk:'admin',summary:short(input.key)+' = '+short(input.value,80)}:{risk:'none'};
  if(tool==='remote_vm'||tool==='remote_agent')return readOnlyActions.has(action(args)??'')?{risk:'none'}:{risk:'admin',summary:tool+' '+(action(args)??'')};
  if(tool==='automation_save'||tool==='agentos_upgrade')return {risk:'admin',summary:tool+(action(args)?' '+action(args):'')};

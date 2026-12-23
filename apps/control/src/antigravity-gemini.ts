@@ -120,19 +120,29 @@ export function classifyAgyFailure(text:string,exitCode:number|null):AgyFailure{
 }
 
 /** The envelope (`--output-format json`) or the events (`stream-json`) the CLI printed: the answer, its status and whether anything was recognized. */
-export function readAgyOutput(stdout:string):{seen:boolean;status:string;response:string;error:string;deltas:string;totalTokens:number}{
- let seen=false,status='',response='',error='',deltas='',totalTokens=0;
+export function readAgyOutput(stdout:string):{seen:boolean;status:string;response:string;error:string;deltas:string;totalTokens:number;inputTokens:number;outputTokens:number}{
+ let seen=false,status='',response='',error='',deltas='',totalTokens=0,inputTokens=0,outputTokens=0;
+ const tokens=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0?Math.round(value):0;
  for(const event of jsonLines(stdout)){
   const result=event.event==='result'?record(event.result):!('event' in event)&&typeof event.status==='string'?event:undefined;
   if(result){
    seen=true;status=str(result.status)||status;response=str(result.response)||response;error=str(result.error)||str(record(result.error).message)||str(result.message)||error;
    const usage=record(result.usage),total=usage.total_tokens??usage.totalTokens;if(typeof total==='number'&&Number.isFinite(total)&&total>=0)totalTokens=Math.round(total);
+   inputTokens=tokens(usage.input_tokens??usage.inputTokens)||inputTokens;outputTokens=tokens(usage.output_tokens??usage.outputTokens)||outputTokens;
   }else if(event.event==='step_update'){
    const step=record(event.step_update);
    if(step.step_type==='agent_response'&&typeof step.text_delta==='string'){seen=true;deltas+=step.text_delta;}
   }else if(event.event==='error'||typeof event.error==='string'){seen=true;error=str(event.error)||str(event.message)||error;status=status||'ERROR';}
  }
- return {seen,status,response,error,deltas,totalTokens};
+ return {seen,status,response,error,deltas,totalTokens,inputTokens,outputTokens};
+}
+/** The one envelope of `--output-format json`, printed on one line or over several. */
+function oneLine(stdout:string):string{try{return JSON.stringify(JSON.parse(stdout));}catch{return stdout;}}
+
+/** The flags of a planning run this CLI knows, from its own `--help`: plan mode (it proposes, never edits) and its sandbox. A version without them runs as every reply does: an empty folder and no permission bypass. */
+export function agyPlanFlags(help:string):string[]{
+ const mode=/--mode\b[^\n]*(?:\n(?!\s*-)[^\n]*){0,6}/.exec(help)?.[0]??'';
+ return [...(/\bplan\b/.test(mode)?['--mode','plan']:[]),...(/--sandbox\b/.test(help)?['--sandbox']:[])];
 }
 
 /** Short lines out of `agy usage --json`: every number or short word whose name speaks of quota, in the CLI's own words. */
@@ -183,6 +193,8 @@ export class AntigravityGemini {
  /** A signed-in answer is trusted for a minute, so a chat turn does not start two processes; any failed run clears it. */
  private signedInUntil=0;
  private writing:Promise<unknown>=Promise.resolve();
+ /** The planning flags of the installed binary, read again after ten minutes (it may have been updated). */
+ private planFlags:{binary:string;at:number;flags:string[]}|undefined;
  constructor(private readonly file:string,private readonly options:AntigravityOptions={}){this.now=options.now??Date.now;}
 
  /** Whether the binary can be found now (a file search only; nothing is run). */
@@ -225,6 +237,17 @@ export class AntigravityGemini {
   if(state.login==='ok')return null;
   if(state.login==='required')return kinds[0]!.failure;
   return {type:'unknown',reason:'CLI login state unknown',message:'Antigravity CLI의 로그인 상태를 확인하지 못했습니다: '+(state.detail??'알 수 없음')};
+ }
+
+ private async flagsForPlan(binary:string,cwd:string,signal:AbortSignal):Promise<string[]>{
+  const known=this.planFlags;
+  if(known&&known.binary===binary&&this.now()-known.at<600_000)return known.flags;
+  const help=await this.exec(binary,['--help'],cwd,this.probeTimeout,{signal}).catch(()=>null);
+  // A help text that could not be read is asked for again next time; this run goes without the flags.
+  if(!help||help.timedOut||help.cancelled)return [];
+  const flags=agyPlanFlags(help.stdout+'\n'+help.stderr);
+  this.planFlags={binary,at:this.now(),flags};
+  return flags;
  }
 
  private async load():Promise<AntigravityConnection|null>{
@@ -292,9 +315,10 @@ export class AntigravityGemini {
   * One reply: `agy -p <prompt> --output-format stream-json [--model <id>]`, as model stream events (start, text, done / error).
   * It never throws for what the CLI did: a failure is an `error` event whose `errorMessage` is the worker's classified form, so the
   * health rules, the retry and the failover policies read it like any provider's failure, and `providerMessage` the Korean sentence
-  * the owner reads.
+  * the owner reads. `plan` makes it a planning run (neon-plans.ts): the CLI's plan mode and sandbox where it has them, the `json`
+  * envelope and a time limit of its own.
   */
- async *stream(input:{modelId:string;cliModelId?:string;context:PromptContext;signal?:AbortSignal|undefined}):AsyncGenerator<ModelStreamEvent>{
+ async *stream(input:{modelId:string;cliModelId?:string;context:PromptContext;signal?:AbortSignal|undefined;plan?:{timeoutMs:number}|undefined}):AsyncGenerator<ModelStreamEvent>{
   const message=(content:{type:'text';text:string}[],extra:Record<string,unknown>={})=>({role:'assistant' as const,content,api:spec.api,provider:spec.providerId,model:input.modelId,usage:zeroUsage(),stopReason:'stop',timestamp:this.now(),...extra});
   const failed=(failure:AgyFailure):ModelStreamEvent=>{
    const aborted=failure.type==='aborted',code=providerErrorCodes[failure.type];
@@ -315,9 +339,11 @@ export class AntigravityGemini {
   try{
    const blocked=await this.blocked(binary,cwd);
    if(blocked){yield failed(blocked);return;}
-   const timeoutMs=this.options.runTimeoutMs??spec.runTimeoutMs;
+   const timeoutMs=Math.min(this.options.runTimeoutMs??spec.runTimeoutMs,input.plan?.timeoutMs??Infinity);
+   const planFlags=input.plan?await this.flagsForPlan(binary,cwd,signal):[];
+   if(input.signal?.aborted){yield failed(cancelled);return;}
    const cliModelId=input.cliModelId??input.modelId;
-   const args=['-p',buildAgyPrompt(input.context),'--output-format','stream-json',...cliModelId===spec.defaultModelId?[]:['--model',cliModelId]];
+   const args=['-p',buildAgyPrompt(input.context),'--output-format',input.plan?'json':'stream-json',...planFlags,...cliModelId===spec.defaultModelId?[]:['--model',cliModelId]];
    const queue:string[]=[];let wake:(()=>void)|undefined,finished=false;
    running=this.exec(binary,args,cwd,timeoutMs,{signal,maxBytes:this.options.maxOutputBytes??spec.maxOutputBytes,onStdoutLine:line=>{const {deltas}=readAgyOutput(line);if(deltas){queue.push(deltas);wake?.();}}});
    void running.catch(()=>undefined).finally(()=>{finished=true;wake?.();});
@@ -338,7 +364,7 @@ export class AntigravityGemini {
    if(result.cancelled||input.signal?.aborted){yield failed(cancelled);return;}
    if(result.timedOut){const seconds=Math.round(timeoutMs/1000);yield failed({type:'timeout',reason:'request timed out after '+seconds+'s',message:'Antigravity CLI가 '+seconds+'초 안에 답하지 않아 멈췄습니다. 다시 시도하거나 더 짧게 물어보세요.'});return;}
    if(result.truncated){yield failed({type:'unknown',reason:'CLI output over the size limit',message:'Antigravity CLI의 출력이 크기 제한을 넘어 멈췄습니다.'});return;}
-   const output=readAgyOutput(result.stdout);
+   const output=readAgyOutput(input.plan?oneLine(result.stdout):result.stdout);
    if(result.exitCode!==0||output.error||(output.status&&output.status!=='SUCCESS')){yield failed(classifyAgyFailure([output.error,output.status==='SUCCESS'?'':output.status,result.stderr].join(' '),result.exitCode));return;}
    if(!output.seen){yield failed({type:'unknown',reason:'CLI output not recognized',message:'Antigravity CLI의 출력을 알아볼 수 없습니다(버전이 바뀌었을 수 있습니다)'+(excerpt(result.stdout,120)?': '+excerpt(result.stdout,120):'.')});return;}
    const answer=text||output.response||output.deltas;
@@ -346,7 +372,7 @@ export class AntigravityGemini {
    if(!opened){opened=true;yield {type:'text_start',contentIndex:0,partial:partial()};text=answer;yield {type:'text_delta',contentIndex:0,delta:answer,partial:partial()};}
    yield {type:'text_end',contentIndex:0,content:text,partial:partial()};
    this.signedInUntil=this.now()+60_000;
-   yield {type:'done',reason:'stop',message:{...partial(),usage:zeroUsage(output.totalTokens)}};
+   yield {type:'done',reason:'stop',message:{...partial(),usage:{...zeroUsage(output.totalTokens),input:output.inputTokens,output:output.outputTokens}}};
   }finally{
    // A consumer that stopped early ends the process; the scratch directory goes once it has.
    stop.abort();

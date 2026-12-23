@@ -1,3 +1,7 @@
+import {defaultConfig} from './native-agent-config.ts';
+import {defaultTurnSettings} from './native-agent.ts';
+import {BrowserEngineSettings} from './browser-chrome.ts';
+import {housekeepingDefaults} from '@agent-os/contracts/housekeeping';
 import {z} from 'zod';
 import {diskScanSetting} from './disk-scan-setting.ts';
 import {packageUpdateSettingRows} from './package-update.ts';
@@ -52,7 +56,7 @@ import {forumSettingRows} from './discord-forum.ts';
 import {bindExecSandboxStore,execSandboxSettingRows} from './native-exec-sandbox.ts';
 import {bindComputerSpeedStore,computerSpeedSettingRows} from './computer-batch.ts';
 import {remoteVmSettingRows,type RemoteVmSettingsSource} from './remote-vm-settings.ts';
-import {safety,safetySettingRows} from './safety-runtime.ts';
+import {SafetyRuntime,safety,safetySettingRows} from './safety-runtime.ts';
 import {everywhereSettingRows,type EverywhereDeps} from './settings-everywhere.ts';
 import {projectSettingRows} from './project-setting-rows.ts';
 import {rowBool as bool,rowInt as int,rowJson as json} from './settings-rows-common.ts';
@@ -78,6 +82,7 @@ export type SettingsActor={kind:'owner'}|{kind:'discord'|'telegram'|'slack';user
 /** Telegram and Slack (telegram-channel.ts, slack-channel.ts) as settings see them: like Discord, with their own status. */
 export type ChatChannelSettingsDep<S>={status():S;update(input:unknown):Promise<S>;isManager(userId:string):boolean;check(input:unknown):string|null;idle(timeoutMs?:number):Promise<void>};
 export const managerOnly='이 설정 변경은 관리자만 요청할 수 있습니다.';
+const discordFeatureDefault=true;
 const auditFile='agentos-settings-audit.json',auditLimit=200,lastFailureFile='agentos-settings-last-failure.json';
 const LastFailure=z.object({at:z.string(),key:z.string(),error:z.string(),requester:z.string(),sessionId:z.string().nullable()});
 type LastFailure=z.infer<typeof LastFailure>;
@@ -125,6 +130,13 @@ export type SettingsAuditEntry=z.infer<typeof SettingsAuditEntry>;
 
 interface Setting {
  key:string;group:string;description:string;
+ /**
+  * What 기본값으로 puts back (or a reader of the unset value). Left out: secrets, access lists and people, text the owner wrote, connection-specific or
+  * install-dependent values, the on/off switches a set-up turns on (agent.enabled, <messenger>.enabled), and
+  * limits whose default is looser than a stricter choice and that ask for no confirmation of their own (workspace restriction,
+  * permission mode, exec sandbox, safety checks): putting a whole tab back never stops the agent or lifts a limit (docs/settings-app.md).
+  */
+ defaultValue?:()=>unknown;
  /** The allowed values, in words. */
  values:string;
  who:'manager'|'owner';
@@ -150,6 +162,16 @@ interface Setting {
  detail?():Promise<unknown>;
 }
 
+/**
+ * Opt in only for pure readers whose unset value is a public, writable setting: each row is read once more from an empty store. A row
+ * whose reader keeps what it read for the running process (a module cache, a bound store) names its default itself (`defaultValue`) or
+ * passes `blank`, rows of an instance of its own: opening the settings page must never change what the agent works with.
+ */
+const emptySettings={get:async(_name:string):Promise<string|undefined>=>undefined,set:async(_name:string,_value:string):Promise<void>=>{throw new Error('Defaults are read-only');}};
+const withDefaults=<S extends {get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>},R extends Setting>(factory:(store:S)=>R[],store:S,exclude:readonly string[]=[],blank:()=>R[]=()=>factory(emptySettings as S)):R[]=>{
+ const defaults=new Map(blank().map(row=>[row.key,row]));
+ return factory(store).map(row=>row.readOnly||exclude.includes(row.key)?row:{...row,defaultValue:row.defaultValue??defaults.get(row.key)?.read});
+};
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
 const show=(value:unknown)=>{const text=value===undefined?'(없음)':JSON.stringify(value);return text.length>300?text.slice(0,299)+'…':text;};
 function ids(input:unknown):string[]{
@@ -246,17 +268,17 @@ export class AgentOSSettings {
     parse:async input=>this.modelChoice(json(input),(await config()).connectionId),
     write:async value=>writeConfig(value as {connectionId:string;model:string})},
    {key:'agent.effort',group:'에이전트',description:'추론 강도 (모든 대화 공통). auto는 모델마다 기본 강도.',values:NativeEffortSetting.options.join(' | '),who:'manager',
-    read:async()=>(await config()).effort,
+    defaultValue:()=>NativeConfig.shape.effort.parse(undefined),read:async()=>(await config()).effort,
     parse:input=>{const parsed=NativeEffortSetting.safeParse(typeof input==='string'?input.trim().toLowerCase():input);if(!parsed.success)throw invalid('추론 강도는 '+NativeEffortSetting.options.join(', ')+' 중 하나입니다.');return parsed.data;},
     write:async value=>writeConfig({effort:value as NativeConfig['effort']})},
-   {key:'agent.fast',group:'에이전트',description:'빠른 모드(우선 처리, OpenAI·ChatGPT 모델만 효과).',values:'true | false',who:'manager',read:async()=>(await config()).fast,parse:bool,write:async value=>writeConfig({fast:value as boolean})},
+   {key:'agent.fast',group:'에이전트',description:'빠른 모드(우선 처리, OpenAI·ChatGPT 모델만 효과).',values:'true | false',who:'manager',defaultValue:()=>NativeConfig.shape.fast.parse(undefined),read:async()=>(await config()).fast,parse:bool,write:async value=>writeConfig({fast:value as boolean})},
    {key:'agent.restrictToWorkspace',group:'에이전트',description:'에이전트가 작업 폴더만 다루게 제한합니다. 켜면 진행 중인 작업이 모두 취소됩니다.',values:'true | false',who:'manager',
     read:async()=>(await config()).restrictToWorkspace,parse:bool,
     risk:(value,_actor,current)=>value===true&&current!==true?'작업 폴더로 제한하면 진행 중인 모든 작업(이 작업 포함)이 바로 취소됩니다.':null,
     defer:(value,current)=>value===true&&current!==true,
     write:async value=>writeConfig({restrictToWorkspace:value as boolean})},
    {key:'agent.compactAt',group:'에이전트',description:'대화를 자동으로 압축하는 컨텍스트 사용 비율. null이면 기본값.',values:compactAtRange.min+' ~ '+compactAtRange.max+' (비율) 또는 '+compactAtRange.min*100+' ~ '+compactAtRange.max*100+' (%), null = 기본값',who:'manager',
-    read:async()=>(await config()).compactAt??null,
+    defaultValue:()=>defaultConfig.compactAt??null,read:async()=>(await config()).compactAt??null,
     parse:input=>{
      if(input===null||input==='null'||input==='default'||input==='기본')return null;
      let value=typeof input==='string'?Number(input.replace('%','')):input;
@@ -267,7 +289,7 @@ export class AgentOSSettings {
     },
     write:async value=>writeConfig({compactAt:value===null?undefined:value as number})},
    {key:'agent.fallbacks',group:'에이전트',description:'모델 장애 시 전환 순서(failover). 같은 모델로 2번 다시 시도한 뒤 다음 모델로 넘어가며 대화 기록은 이어집니다. auto는 같은 프로바이더의 다음 모델, 그다음 다른 로그인된 프로바이더의 같은 등급 모델. 하위 에이전트는 이 목록의 프로바이더에서 자기 등급 모델을 씁니다.',values:'"auto" | "off" (같은 모델 재시도만) | 최대 '+maxFallbacks+'개 배열: [{"connectionId":"<연결 id>","model":"<모델 id>"}, …] 또는 모델 id 문자열 (쉼표로 구분 가능)',who:'manager',
-    read:async()=>(await config()).fallbacks??'auto',
+    defaultValue:()=>defaultConfig.fallbacks??'auto',read:async()=>(await config()).fallbacks??'auto',
     parse:async input=>{
      const raw=json(input);
      if(raw===null||typeof raw==='string'&&['auto','자동','default','기본','null'].includes(raw.trim().toLowerCase()))return 'auto';
@@ -279,43 +301,43 @@ export class AgentOSSettings {
      return out;
     },
     write:async value=>writeConfig({fallbacks:value==='auto'?undefined:value as NativeFallbacks})},
-   ...toolOutputSettingRows(this.deps.store),
-   ...compactionPolicySettingRows(this.deps.store),
-   ...shareSettingRows(this.deps.store),
-   ...askWaitSettingRows(this.deps.store),
-   ...agentLimitSettingRows(this.deps.store),
-   ...chatAnswerSettingRows(this.deps.store),
-   ...backgroundModelSettingRows(this.deps.store),
-   ...resetPassSettingRows(this.deps.store),
-   ...instructionSettingRows(this.deps.store),
-   ...queueModeSettingRows(this.deps.store),
-   ...subagentModelSettingRows(this.deps.store),
-   ...modelEscalationSettingRows(this.deps.store),
+   ...withDefaults(toolOutputSettingRows,this.deps.store),
+   ...withDefaults(compactionPolicySettingRows,this.deps.store),
+   ...withDefaults(shareSettingRows,this.deps.store),
+   ...withDefaults(askWaitSettingRows,this.deps.store),
+   ...withDefaults(agentLimitSettingRows,this.deps.store),
+   ...withDefaults(chatAnswerSettingRows,this.deps.store),
+   ...withDefaults(backgroundModelSettingRows,this.deps.store),
+   ...withDefaults(resetPassSettingRows,this.deps.store,['agent.resetPassAccounts','agent.resetPassExpiryHours']),
+   ...withDefaults(instructionSettingRows,this.deps.store,['agent.userInstructions']),
+   ...withDefaults(queueModeSettingRows,this.deps.store),
+   ...withDefaults(subagentModelSettingRows,this.deps.store),
+   ...withDefaults(modelEscalationSettingRows,this.deps.store),
    ...modelTierSettingRows(this.deps.store).map(row=>({...row,detail:()=>this.modelTierDetail()})),
-   ...startEffortSettingRows(this.deps.store),
-   ...eagerToolsSettingRows(this.deps.store),
-   ...openClawToolSettingRows(this.deps.store),
-   ...messageSettingRows(this.deps.store),
-   ...permissionModeSettingRows(this.deps.store),
-   ...modelRolesSettingRows(this.deps.store),
-   ...goalSettingRows(this.deps.store),
-   ...terminalSettingRows(this.deps.store),
-   ...overlaySettingRows(this.deps.store),
-   ...chatHistorySettingRows(this.deps.store),
-   ...interimSettingRows(this.deps.store),
-   ...llmRedactionSettingRows(this.deps.store),
-   ...channelMirrorSettingRows(this.deps.store),
-   ...forumSettingRows(this.deps.store),
-   ...execSandboxSettingRows(this.deps.store),
-   ...computerSpeedSettingRows(this.deps.store),
-   ...packageUpdateSettingRows(this.deps.store),diskScanSetting(this.deps.store),
-   {key:'turns.turns',group:'작업 구간(체크포인트)',description:'메인 작업이 계속할지 묻기 전까지의 모델 호출 수.',values:'10 ~ 280',who:'manager',read:async()=>agent.turnLimit().turns,parse:input=>int(input,10,280),write:async value=>{await agent.setTurnLimit({turns:value as number});}},
-   {key:'turns.unlimited',group:'작업 구간(체크포인트)',description:'턴·시간 체크포인트 끄기 (토큰 한도 가까이에서만 묻습니다).',values:'true | false',who:'manager',read:async()=>agent.turnLimit().unlimited,parse:bool,write:async value=>{await agent.setTurnLimit({unlimited:value as boolean});}},
+   ...withDefaults(startEffortSettingRows,this.deps.store),
+   ...withDefaults(eagerToolsSettingRows,this.deps.store),
+   ...withDefaults(openClawToolSettingRows,this.deps.store),
+   ...withDefaults(messageSettingRows,this.deps.store,['agent.messageTargets']),
+   ...withDefaults(permissionModeSettingRows,this.deps.store,['agent.permissionMode']),
+   ...withDefaults(modelRolesSettingRows,this.deps.store,['agent.modelRoles','agent.presets']),
+   ...withDefaults(goalSettingRows,this.deps.store,['agent.advisor']),
+   ...withDefaults(terminalSettingRows,this.deps.store,['terminal.agents']),
+   ...withDefaults(overlaySettingRows,this.deps.store),
+   ...withDefaults(chatHistorySettingRows,this.deps.store),
+   ...withDefaults(interimSettingRows,this.deps.store),
+   ...withDefaults(llmRedactionSettingRows,this.deps.store),
+   ...withDefaults(channelMirrorSettingRows,this.deps.store),
+   ...withDefaults(forumSettingRows,this.deps.store),
+   ...withDefaults(execSandboxSettingRows,this.deps.store,['agent.execSandbox','agent.execSandboxNetwork']),
+   ...withDefaults(computerSpeedSettingRows,this.deps.store),
+   ...withDefaults(packageUpdateSettingRows,this.deps.store,['update.auto','update.periodicCheck']),...withDefaults(store=>[diskScanSetting(store)],this.deps.store),
+   {key:'turns.turns',group:'작업 구간(체크포인트)',description:'메인 작업이 계속할지 묻기 전까지의 모델 호출 수.',values:'10 ~ 280',who:'manager',defaultValue:()=>defaultTurnSettings.turns,read:async()=>agent.turnLimit().turns,parse:input=>int(input,10,280),write:async value=>{await agent.setTurnLimit({turns:value as number});}},
+   {key:'turns.unlimited',group:'작업 구간(체크포인트)',description:'턴·시간 체크포인트 끄기 (토큰 한도 가까이에서만 묻습니다).',values:'true | false',who:'manager',defaultValue:()=>defaultTurnSettings.unlimited,read:async()=>agent.turnLimit().unlimited,parse:bool,write:async value=>{await agent.setTurnLimit({unlimited:value as boolean});}},
   ];
   if(agent.queueLimit&&agent.setQueueLimit){
    const {queueLimit,setQueueLimit}={queueLimit:agent.queueLimit.bind(agent),setQueueLimit:agent.setQueueLimit.bind(agent)};
    list.push({key:'agent.maxQueuedPerSession',group:'에이전트',description:'한 대화에서 따로 기다릴 수 있는 메시지 수(실행 중인 작업 제외). 가득 차면 새 메시지는 가장 마지막에 대기 중인 메시지에 이어 붙고, 합칠 수 없을 때만 거절합니다. 프로젝트 대화는 프로젝트 한도를 따릅니다. 다음 메시지부터 적용.',values:nativeQueueLimits.min+' ~ '+nativeQueueLimits.max+' (기본 '+nativeQueueLimits.default+')',who:'manager',
-    read:async()=>queueLimit(),parse:input=>int(input,nativeQueueLimits.min,nativeQueueLimits.max),write:async value=>{await setQueueLimit(value as number);}});
+    defaultValue:()=>nativeQueueLimits.default,read:async()=>queueLimit(),parse:input=>int(input,nativeQueueLimits.min,nativeQueueLimits.max),write:async value=>{await setQueueLimit(value as number);}});
   }
   if(discord){
    const full=(change:Record<string,unknown>)=>{
@@ -341,8 +363,8 @@ export class AgentOSSettings {
     discordSetting({key:'discord.allowedChannels',field:'allowedChannels',description:'봇이 대화하는 서버 채널. 비어 있으면 서버에서는 멘션한 메시지에만 응답합니다.',values:'[{"guildId":"…","channelId":"…","requireMention":false}] (최대 50개)',who:'manager',
      read:async()=>discord.status().allowedChannels.map(item=>({guildId:item.guildId,channelId:item.channelId,name:item.name,guildName:item.guildName,requireMention:item.requireMention})),
      parse:input=>{const parsed=z.array(NativeDiscordChannel).max(50).safeParse(json(input));if(!parsed.success)throw invalid('채널은 {"guildId","channelId","requireMention"} 객체의 배열이어야 합니다.');return parsed.data;}}),
-    discordSetting({key:'discord.pairing',field:'pairing',description:'허용되지 않은 사람이 봇에게 DM을 보내면 6자리 페어링 코드를 알려 주고, 관리자가 /pairing 으로 승인하게 합니다(서버 채널에서는 발급하지 않음). 기본 켜짐.',values:'true | false',who:'manager',read:async()=>discord.status().pairing??true,parse:bool}),
-    discordSetting({key:'discord.botProfile',field:'botProfile',description:'봇의 아바타·배너·소개·상태를 AgentOS가 직접 설정합니다.',values:'true | false',who:'manager',read:async()=>discord.status().botProfile??true,parse:bool}),
+    discordSetting({key:'discord.pairing',field:'pairing',description:'허용되지 않은 사람이 봇에게 DM을 보내면 6자리 페어링 코드를 알려 주고, 관리자가 /pairing 으로 승인하게 합니다(서버 채널에서는 발급하지 않음). 기본 켜짐.',values:'true | false',who:'manager',defaultValue:()=>discordFeatureDefault,read:async()=>discord.status().pairing??discordFeatureDefault,parse:bool}),
+    discordSetting({key:'discord.botProfile',field:'botProfile',description:'봇의 아바타·배너·소개·상태를 AgentOS가 직접 설정합니다.',values:'true | false',who:'manager',defaultValue:()=>discordFeatureDefault,read:async()=>discord.status().botProfile??discordFeatureDefault,parse:bool}),
    );
   }
   if(this.deps.telegram)list.push(...chatChannelSettings('telegram',this.deps.telegram,'allowedChats',
@@ -352,28 +374,28 @@ export class AgentOSSettings {
    {description:'봇이 대화하는 Slack 채널 (C…/G… ID). requireMention이 true면 봇을 멘션한 메시지(와 봇이 답하는 스레드)에만 응답합니다.',values:'[{"channelId":"C…","requireMention":true}] (최대 50개)',
     parse:input=>{const parsed=z.array(NativeSlackChannel).max(50).safeParse(json(input));if(!parsed.success)throw invalid('채널은 {"channelId","requireMention"} 객체의 배열이어야 합니다.');return parsed.data;}}));
   if(agent.balancer)list.push(...balancerSettingRows(agent.balancer,agent.options.models));
-  list.push(...webSearchSettings(this.deps.store));
-  list.push(...voiceSettingRows(this.deps.store));
+  list.push(...withDefaults(webSearchSettings,this.deps.store));
+  list.push(...withDefaults(voiceSettingRows,this.deps.store));
   list.push(...metricsSettingRows(this.deps.store));
-  list.push(...metricsHistorySettingRows(this.deps.store));
-  list.push(...prometheusSettingRows(this.deps.store,()=>collectorHooks.poke()));
-  list.push(...workshopSettingRows(this.deps.store));
+  list.push(...withDefaults(metricsHistorySettingRows,this.deps.store));
+  list.push(...withDefaults(store=>prometheusSettingRows(store,()=>collectorHooks.poke()),this.deps.store));
+  list.push(...withDefaults(workshopSettingRows,this.deps.store));
   const cleanup=this.deps.housekeeping;
   if(cleanup)for(const [field,description,values] of [
    ['interval','정리 제안 점검 간격(일). 0이면 예약을 끕니다.','0 ~ 365 (기본 7)'],
    ['autoDisable','미사용·실패 항목을 보관 후 자동으로 끕니다. 삭제는 자동화하지 않습니다.','true | false'],
   ] as const)list.push({key:'housekeeping.'+field,group:'정리',description,values,who:'owner',ownerClientOnly:true,
-   read:async()=>(await cleanup.list()).settings[field],parse:value=>field==='autoDisable'?bool(value):int(value,0,365),
+   defaultValue:()=>housekeepingDefaults[field],read:async()=>(await cleanup.list()).settings[field],parse:value=>field==='autoDisable'?bool(value):int(value,0,365),
    write:async value=>{await cleanup.settings({[field]:value});}});
-  list.push(...dreamSettingRows(this.deps.store));
-  list.push(...agentVaultUpdateSettingRows(this.deps.store));
-  list.push(...nextInputSettingRows(this.deps.store));
-  list.push(...activitySettingRows(this.deps.store));
-  list.push(...projectSettingRows(this.deps.store));
+  list.push(...withDefaults(dreamSettingRows,this.deps.store));
+  list.push(...withDefaults(agentVaultUpdateSettingRows,this.deps.store));
+  list.push(...withDefaults(nextInputSettingRows,this.deps.store));
+  list.push(...withDefaults(activitySettingRows,this.deps.store));
+  list.push(...withDefaults(projectSettingRows,this.deps.store));
   if(this.deps.remote)list.push(...remoteAccessSettingRows(this.deps.remote));
   if(this.deps.remoteVms)list.push(...await remoteVmSettingRows(this.deps.remoteVms));
   // guest-safety (docs/guest-safety.md §6): owner-only; opening a guest door needs confirm:true.
-  list.push(...safetySettingRows(this.deps.store));
+  list.push(...withDefaults(safetySettingRows,this.deps.store,['safety.taintConfirm','safety.outputGuard','safety.trustedSites','safety.roles.member','safety.roles.guest'],()=>safetySettingRows(emptySettings,new SafetyRuntime())));
   list.push(...everywhereSettingRows(this.deps.everywhere));
   if(automations)for(const item of automations.list().items)list.push({
    key:'automation.'+item.id+'.enabled',group:'자동화',description:'자동화 "'+item.name+'" ('+item.action.type+') 켜기/끄기.',values:'true | false',who:'manager',
@@ -384,10 +406,10 @@ export class AgentOSSettings {
   if(releases)list.push({key:'upgrade.autoRelease',group:'업그레이드',description:'소스(git) 설치: 새 릴리스 태그를 소유자에게 묻지 않고 자동으로 적용할지. 끄면 새 태그를 확인해 알리기만 하고 설정 › 업데이트에서 직접 적용합니다. 새로 설치하면 꺼져 있고, 예전부터 쓰던 설치는 값을 정한 적이 없으면 켜져 있습니다.',values:'true | false',who:'manager',read:async()=>(await releases.status()).auto,
    parse:input=>ReleaseWatchSettings.parse({auto:bool(input)}).auto,write:async value=>{await releases.setAuto(value as boolean);}});
   if(browser)list.push(
-   {key:'browser.engine',group:'브라우저',description:'에이전트 브라우저 엔진: 실제 Chrome(agent-browser) 또는 격리 Chromium.',values:'chrome | sandbox',who:'manager',read:async()=>(await browser.engineStatus()).settings.engine,
+   {key:'browser.engine',group:'브라우저',description:'에이전트 브라우저 엔진: 실제 Chrome(agent-browser) 또는 격리 Chromium.',values:'chrome | sandbox',who:'manager',defaultValue:()=>BrowserEngineSettings.shape.engine.parse(undefined),read:async()=>(await browser.engineStatus()).settings.engine,
     parse:input=>{const parsed=z.enum(['chrome','sandbox']).safeParse(typeof input==='string'?input.trim().toLowerCase():input);if(!parsed.success)throw invalid('chrome 또는 sandbox여야 합니다.');return parsed.data;},write:async value=>{await browser.updateSettings({engine:value});}},
-   {key:'browser.headless',group:'브라우저',description:'Chrome을 창 없이(headless) 실행합니다.',values:'true | false',who:'manager',read:async()=>(await browser.engineStatus()).settings.headless,parse:bool,write:async value=>{await browser.updateSettings({headless:value});}},
-   {key:'browser.port',group:'브라우저',description:'Chrome DevTools 포트 (null이면 자동).',values:'1024 ~ 65535 또는 null',who:'manager',read:async()=>(await browser.engineStatus()).settings.port,
+   {key:'browser.headless',group:'브라우저',description:'Chrome을 창 없이(headless) 실행합니다.',values:'true | false',who:'manager',defaultValue:()=>BrowserEngineSettings.shape.headless.parse(undefined),read:async()=>(await browser.engineStatus()).settings.headless,parse:bool,write:async value=>{await browser.updateSettings({headless:value});}},
+   {key:'browser.port',group:'브라우저',description:'Chrome DevTools 포트 (null이면 자동).',values:'1024 ~ 65535 또는 null',who:'manager',defaultValue:()=>BrowserEngineSettings.shape.port.parse(undefined)??null,read:async()=>(await browser.engineStatus()).settings.port,
     parse:input=>input===null||input==='null'?null:int(input,1024,65535),write:async value=>{await browser.updateSettings({port:value});}},
   );
   return list;
@@ -426,6 +448,8 @@ export class AgentOSSettings {
   throw new AppError('not_found','"'+key.slice(0,120)+'" 설정은 없습니다. action "list"로 설정 키를 확인하세요.',404);
  }
 
+ async parseSettingValue(key:string,value:unknown){return (await this.find(key)).parse(value);}
+
  /** The catalogue as text: values, descriptions, allowed values and who may change each; secrets only as set or not. */
  async list(run?:NativeRunContext):Promise<string>{
   const lines:string[]=[];
@@ -461,13 +485,17 @@ export class AgentOSSettings {
   return parsed.slice(-limit).reverse();
  }
  /** The catalogue as data for the installation owner's own clients (the `agentos` CLI/TUI, cli-routes.ts); secrets only as set or not. */
- async entries(options:{detail?:boolean}={}):Promise<{items:{key:string;group:string;description:string;values:string;who:'manager'|'owner';guarded:boolean;value:unknown;readable:boolean;readOnly?:true;detail?:unknown}[];secrets:{key:string;state:string}[]}>{
+ async entries(options:{detail?:boolean;defaults?:boolean}={}):Promise<{items:{key:string;group:string;description:string;values:string;who:'manager'|'owner';guarded:boolean;value:unknown;readable:boolean;readOnly?:true;detail?:unknown;default?:unknown}[];secrets:{key:string;state:string}[]}>{
   const items=[];
   for(const setting of await this.catalogue()){
    const read=await setting.read().then(value=>({value,readable:true}),()=>({value:null,readable:false}));
    // A row's read-only detail (the 모델 등급 table's resolved models) only for the web settings screen; a failure leaves it out.
    const detail=options.detail&&setting.detail?await setting.detail().catch(error=>{this.deps.onError?.(error);return undefined;}):undefined;
-   items.push({key:setting.key,group:setting.group,description:setting.description,values:setting.values,who:setting.who,guarded:Boolean(setting.risk),...read,...setting.readOnly?{readOnly:true as const}:{},...detail!==undefined?{detail}:{}});
+   let defaultValue:unknown;
+   if(options.defaults&&read.readable&&!setting.readOnly&&setting.defaultValue){
+    try{defaultValue=await setting.defaultValue();}catch(error){this.deps.onError?.(error);}
+   }
+   items.push({key:setting.key,group:setting.group,description:setting.description,values:setting.values,who:setting.who,guarded:Boolean(setting.risk),...read,...defaultValue!==undefined?{default:defaultValue}:{},...setting.readOnly?{readOnly:true as const}:{},...detail!==undefined?{detail}:{}});
   }
   return {items,secrets:await this.secrets()};
  }

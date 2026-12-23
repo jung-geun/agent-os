@@ -4,7 +4,7 @@
 .chat-worktree[data-state="merged"] .chat-worktree-line{color:#1f6a3f;color:light-dark(#1f6a3f,#87cb9d)}
 
 /* The chips of that line: branch, commits ahead, files with +/- lines, base. */
-.chat-worktree-line{display:flex;max-width:100%;flex-wrap:nowrap;overflow-x:auto;gap:4px 6px;white-space:nowrap;background:none;border:0;padding:2px;color:inherit;cursor:pointer;font-family:inherit;font-size:12px}
+.chat-worktree-line{display:flex;max-width:100%;flex-wrap:wrap;gap:4px 6px;white-space:nowrap;background:none;border:0;padding:2px;color:inherit;cursor:pointer;font-family:inherit;font-size:12px}
 .chat-worktree-chip{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:1px 7px;border:1px solid #d5dee8;border:1px solid light-dark(#d5dee8,#363c42);border-radius:999px;background:#f7fafd;background:light-dark(#f7fafd,var(--surface-2,#22262c));font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-worktree-chip[data-kind="commits"]{color:#1f6a3f;color:light-dark(#1f6a3f,#87cb9d)}
 .chat-worktree-chip[data-kind="branch"]{color:#1d4f8f;color:light-dark(#1d4f8f,#9cc4f0)}
@@ -14,3 +14,6 @@
 .chat-worktree-chip[data-kind="behind"]{color:#b3261e;color:light-dark(#b3261e,#f2a29b)}
 .chat-worktree-chip[data-kind="dirty"]{color:#7a5000;color:light-dark(#7a5000,#e0cc85)}
 .chat-worktree-dot{flex:none;width:7px;height:7px;border-radius:50%;background:#b07a12;background:light-dark(#b07a12,#e7b14f)}
+/* Chips keep their text and wrap to the next line; only a branch name longer than the card is shortened (full name in its title). */
+.chat-worktree-chip{flex:none}
+.chat-worktree-name{min-width:0;overflow:hidden;text-overflow:ellipsis}

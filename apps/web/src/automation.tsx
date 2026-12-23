@@ -40,6 +40,8 @@ export function AutomationsPage(){
  };
  const all=list.data?.items??[];
  const origin=list.data?.publicOrigin??window.location.origin;
+ const cancelDeferred=(id:string)=>void act(()=>api('/api/automations/'+id+'/deferred',undefined,'DELETE'),'예약된 재시도를 취소했습니다.');
+ const editing=all.find(item=>item.id===draft?.id);
  const items=all.filter(item=>item.trigger.type===tab);
  const names=new Map(all.map(item=>[item.id,item.name]));
  const kind:TriggerKind=tab==='cron'?'cron':tab==='webhook'?'webhook':tab==='email'?'email':'event';
@@ -64,7 +66,7 @@ export function AutomationsPage(){
   <ErrorNotice error={list.error??error}/>{notice&&<p role="status" className="automation-notice">{notice}</p>}
   <div role="tabpanel" id={base+'panel'} aria-labelledby={base+tab}>
    {issued&&<IssuedSecretNotice issued={issued} origin={origin} onClose={()=>setIssued(null)}/>}
-   {draft&&tab!=='history'&&<AutomationEditor draft={draft} setDraft={setDraft} busy={busy} problem={problem} origin={origin} onIssued={setIssued} onCancel={()=>{setDraft(null);setProblem('');}} onSave={event=>void save(event)}/>}
+   {draft&&tab!=='history'&&<AutomationEditor draft={draft} setDraft={setDraft} busy={busy} problem={problem} origin={origin} pending={editing?.deferred} onCancelDeferred={()=>{if(editing)cancelDeferred(editing.id);}} onIssued={setIssued} onCancel={()=>{setDraft(null);setProblem('');}} onSave={event=>void save(event)}/>}
    {tab==='history'?<>
      <label className="automation-filter-select">자동화<select value={filter} onChange={event=>setFilter(event.target.value)}><option value="">전체</option>{all.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
      {filter?<ItemHistory id={filter} limit={100}/>:<HistoryList entries={list.data?.history??[]} names={names} loading={list.isPending}/>}
@@ -74,6 +76,7 @@ export function AutomationsPage(){
       onToggle={()=>void act(()=>api('/api/automations/'+item.id,{enabled:!item.enabled},'PATCH'),'"'+item.name+'"을 '+(item.enabled?'껐습니다.':'켰습니다.'))}
       onRun={()=>void act(()=>api('/api/automations/'+item.id+'/run',{}),'"'+item.name+'" 실행을 시작했습니다.')}
       onEdit={()=>{setDraft(draftOf(item,timezone));setProblem('');setNotice('');}}
+      onCancelDeferred={()=>cancelDeferred(item.id)}
       onHistory={()=>setOpen(open===item.id?null:item.id)}
       onDelete={()=>{if(window.confirm('"'+item.name+'" 자동화를 삭제할까요? 실행 기록도 함께 지워집니다.'))void act(()=>api('/api/automations/'+item.id,undefined,'DELETE'),'삭제했습니다.');}}/>)}</ul>
    :<p className="empty">{emptyLabels[tab]}</p>}
@@ -81,7 +84,7 @@ export function AutomationsPage(){
  </div></MacWindow>;
 }
 
-function Row({item,busy,open,timezone,origin,onToggle,onRun,onEdit,onHistory,onDelete}:{item:AutomationView;busy:boolean;open:boolean;timezone:string;origin:string;onToggle:()=>void;onRun:()=>void;onEdit:()=>void;onHistory:()=>void;onDelete:()=>void}){
+function Row({item,busy,open,timezone,origin,onToggle,onRun,onEdit,onHistory,onDelete,onCancelDeferred}:{item:AutomationView;busy:boolean;open:boolean;timezone:string;origin:string;onToggle:()=>void;onRun:()=>void;onEdit:()=>void;onHistory:()=>void;onDelete:()=>void;onCancelDeferred:()=>void}){
  const id=useId();
  return <li className="automation-item" data-enabled={item.enabled}>
   <div className="automation-head">
@@ -95,6 +98,7 @@ function Row({item,busy,open,timezone,origin,onToggle,onRun,onEdit,onHistory,onD
    {hookIdOf(item)&&<div><dt>수신 주소</dt><dd className="mono">{hookUrl(origin,hookIdOf(item)!)}</dd></div>}
    {item.email&&<div><dt>메일 확인</dt><dd>{item.email.hasPassword?'비밀번호 설정됨':'비밀번호 없음'} · {item.email.lastCheckAt?formatAt(item.email.lastCheckAt,timezone)+' 확인':'아직 확인 안 함'}{item.email.lastError&&<> · <span className="error">{item.email.lastError}</span></>}</dd></div>}
    {item.trigger.type==='cron'&&<div><dt>다음 실행</dt><dd>{item.enabled?formatAt(item.nextRun,item.trigger.timezone):'꺼져 있음'}</dd></div>}
+   {item.deferred&&<div><dt>재시도 예약</dt><dd>{formatAt(item.deferred.at,item.trigger.type==='cron'?item.trigger.timezone:timezone)} · {item.deferred.reason}</dd></div>}
    <div><dt>알림</dt><dd>{notifyText(item.notify)}</dd></div>
    <div><dt>보고</dt><dd>{reportText(item.reportRoute)}</dd></div>
   </dl>
@@ -102,6 +106,7 @@ function Row({item,busy,open,timezone,origin,onToggle,onRun,onEdit,onHistory,onD
    <button type="button" disabled={busy} onClick={onRun}>지금 실행</button>
    <button type="button" className="secondary" onClick={onEdit}>편집</button>
    <button type="button" className="secondary" aria-expanded={open} onClick={onHistory}>기록</button>
+   {item.deferred&&<button type="button" className="secondary" disabled={busy} onClick={onCancelDeferred}>재시도 취소</button>}
    <button type="button" className="danger" disabled={busy} onClick={onDelete}>삭제</button>
   </div>
   {open&&<ItemHistory id={item.id}/>}

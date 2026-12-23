@@ -4,6 +4,7 @@ import type {NativeModels} from '../../apps/control/src/native-agent.ts';
 import {parseModelRequest} from '../../apps/control/src/model-auth-validation.ts';
 
 export const nativeSpec:z.infer<typeof ModelSpec>={id:'fixture-native',name:'Fixture native model',api:'anthropic-messages',provider:'anthropic',contextWindow:200000,maxTokens:8192,reasoning:false,input:['text','image'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
+export const nativeLightSpec={...nativeSpec,id:'claude-haiku-5-5',name:'Fixture Haiku'};
 export const connectionId='5d1f6a5e-3b0c-4b8a-9d57-0c3a4d1f6a5e';
 
 export interface Turn {/** Reasoning the model shows before its text (a thinking block). */thinking?:string;/** Reasoning the provider kept hidden: an empty thinking block with only an encrypted signature. */hiddenThinking?:boolean;text?:string;tools?:{name:string;args:Record<string,unknown>}[];hold?:Promise<void>;fail?:{message:string;code:string};endTurn?:boolean;/** Input tokens this reply reports, i.e. how full the context was. */input?:number;/** Cached input tokens this reply reports reading. */cacheRead?:number}

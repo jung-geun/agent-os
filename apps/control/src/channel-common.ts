@@ -13,7 +13,7 @@ import type {NativeChannelGateway,NativeCompletion} from './native-channel.ts';
 import type {IncomingAttachment} from './native-attachments.ts';
 import {documentsOnlyMessage} from './native-documents.ts';
 import {activeChildren,childLine,clip,InterimBatcher,InterimReplies,oneLine,renderLive,RunFold,stateLine,statusSubtext,type ChildLink,type InterimReply} from './discord-live.ts';
-import {balanceFences,clipFenced,discordTables} from './discord-tables.ts';
+import {balanceFences,clipFenced,boxTables} from './discord-tables.ts';
 import {answerText,callFileName,escapeFence,newAskToken,typedAnswerText} from './discord-ask.ts';
 import {answeredAnswerNote,closedAnswerNote,singleAnswerQuestion} from './native-ask.ts';
 import {chatAnswerShown} from './native-chat-answer.ts';
@@ -78,7 +78,7 @@ const fence=/^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)/gm;
 export function chunkMarkdown(text:string,max:number):string[]{
  // Room for the fence a split closes and reopens.
  const room=Math.max(50,max-40);
- const chunks=[...balanceFences(rawChunks(discordTables(text),room))].filter(item=>item.trim());
+ const chunks=[...balanceFences(rawChunks(boxTables(text),room))].filter(item=>item.trim());
  return chunks.length?chunks:['…'];
 }
 function* rawChunks(text:string,max:number){
@@ -233,7 +233,7 @@ export class LiveView {
  #scheduled=false;
  constructor(readonly io:{send(markdown:string):Promise<string>;edit(id:string,markdown:string):Promise<void>},readonly lane:ChatLane,readonly limit:number,readonly report:(message:string)=>void){}
  set(markdown:string){
-  this.#desired=clipFenced(discordTables(markdown).trim()||'…',this.limit);
+  this.#desired=clipFenced(boxTables(markdown).trim()||'…',this.limit);
   if(this.#scheduled)return;
   this.#scheduled=true;
   void this.lane.run(async()=>{

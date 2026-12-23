@@ -1,3 +1,4 @@
+import {astraAccessReason} from '@agent-os/contracts/openai-model-access';
 import {AntigravityEffortAliases} from '@agent-os/contracts/antigravity-gemini';
 import {useEffect,useId,useRef,useState,type MutableRefObject,type ReactNode,type ToggleEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
@@ -10,6 +11,7 @@ import {api} from './api.ts';
 import {modelBlockedReason} from './subscription-plans.ts';
 import {messageOf} from './agent-chat-settings.tsx';
 import type {RunUsage} from './agent-chat-run-status.tsx';
+import {NeonPlannerChoice,useNeon} from './neon-plan.tsx';
 
 const Window=z.looseObject({usedPercent:z.number(),resetsAt:z.number().optional()});
 const Connections=z.object({items:z.array(z.looseObject({
@@ -144,6 +146,8 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  // Shown once the model is known, so it names the level that model really gets.
  const effort=config?effortWord(config.effort,model):null,effortDetail=config?effortBadge(config.effort,model):null;
  const ring=2*Math.PI*7;
+ // The conversation's Neon switch is on: said beside the model, because it lets words of this conversation go to another model.
+ const neonOn=useNeon(session?.sessionId??null).data?.enabled===true;
  const picked=session?own:active,pickedKey=selectorProviderOf(all,picked?.connectionId);
  const defaultKey=selectorProviderOf(all,config?.connectionId),shown=step===null?undefined:groups.find(group=>group.key===step);
  // Opening shows the models of the provider in use (the back button lists every provider); without one, the providers.
@@ -166,12 +170,13 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
  return <>
   {subsSlot}
   {error&&<span role="alert" className="chat-controls-error" title={error}>{error}</span>}
-  <button type="button" id={base+'model'} className="chat-model-button" popoverTarget={base+'picker'} aria-haspopup="dialog" disabled={!status} aria-label={'모델 '+label(model,active?.model)+(effortDetail?' · '+effortDetail:'')+(run?.standIn?' · 지금은 '+run.standIn.name+'이(가) 대신 답합니다':'')+(run?.pending?' · 다음 턴: '+run.pending.name:'')+' · 모델·추론 강도 선택'}
+  <button type="button" id={base+'model'} className="chat-model-button" popoverTarget={base+'picker'} aria-haspopup="dialog" disabled={!status} aria-label={'모델 '+label(model,active?.model)+(effortDetail?' · '+effortDetail:'')+(run?.standIn?' · 지금은 '+run.standIn.name+'이(가) 대신 답합니다':'')+(run?.pending?' · 다음 턴: '+run.pending.name:'')+(neonOn?' · 계획: Neon 오케스트레이터':'')+' · 모델·추론 강도 선택'}
    title={open?undefined:label(model,active?.model)+' · '+(geminiTransportName(activeConnection?.providerId)??activeGroup?.label??'')+(own?' · 이 대화 전용 모델':' · 기본 모델')+(effortDetail?'\n'+effortDetail+' (모든 대화 공통)':'')+(run?.standIn?'\n⚠️ '+run.standIn.name+' 사용 중 ('+run.standIn.replaced+' 대신)':'')}>
    {status?.blocker&&<span className="chat-model-warn" aria-hidden="true">!</span>}
    {run?.standIn&&<span className="chat-model-standin" aria-hidden="true">⚠️</span>}
    <span className="chat-model-name">{shortModel(model,active?.model)}</span>
    {effort&&<span className="chat-model-effort">{effort}</span>}
+   {neonOn&&<span className="chat-neon-mark">+Neon</span>}
    <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
   </button>
   {session&&run?.pending&&<span className="chat-model-pending" role="status" title={'진행 중인 턴은 지금 모델로 마치고, 다음 턴부터 '+run.pending.name+'(으)로 바뀝니다'}>
@@ -196,9 +201,10 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
      <button type="button" className="chat-model-back" onClick={()=>goTo(null)} aria-label="프로바이더 목록으로 돌아가기">‹ 프로바이더</button>
      <h3 title={shown.connections.map(item=>item.label).join('\n')}>{shown.label}{providerDetail(shown)&&<small>{providerDetail(shown)}</small>}</h3>
     </div>
+    {shown.connections.map(item=>astraAccessReason(item,'gpt-6.3-astra')).filter(Boolean).slice(0,1).map(reason=><p className="chat-model-note" key={reason}>{reason}</p>)}
     <ul>{selectorModelOptions(shown,active?.connectionId).map(({model:option,connectionId,value,transport,accounts})=>{
      const pinned=all.find(item=>item.id===picked?.connectionId);
-     const current=pickedKey===shown.key&&canonicalCatalogModelId(pinned?.models??[],picked?.model)===option.id&&(!transport||transport===geminiTransportName(pinned?.providerId));
+     const current=pickedKey===shown.key&&canonicalCatalogModelId(pinned?.models??[],picked?.model)===option.id&&accounts.some(account=>account.id===pinned?.id);
      const blocked=modelBlockedReason({connections:accounts},{connectionIds:accounts.map(item=>item.id)});
      return <li key={value}><button type="button" aria-current={current||undefined} disabled={saving||current||Boolean(blocked)} title={blocked} onClick={()=>void choose(connectionId,option.id)}>
       <span>{option.name??option.id}{transport&&<small> · {transport}</small>}</span>{blocked&&<small>결제 필요</small>}{option.contextWindow&&<small>{formatTokens(option.contextWindow)}</small>}{current&&<b>사용 중</b>}
@@ -222,6 +228,7 @@ export function ComposerControls({status,session,usage,run=null,working,opener,c
      </button></li>;
     })}</ul>}
    </>}
+   <NeonPlannerChoice sessionId={session?.sessionId??null}/>
    <footer>
     {config&&<label className="chat-model-effort-control" title="모든 대화에 공통입니다. 자동이면 모델마다 기본 강도를 씁니다.">
      <span>추론 강도</span>

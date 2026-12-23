@@ -18,6 +18,11 @@ import {z} from 'zod';
  */
 
 export const neonModelId='gemini-pro-orchestrator-neon';
+/**
+ * Google's orchestrator models (Neon, and the older one). They only answer in text through the CLI, so nothing automatic picks them: no tier,
+ * no slot, no family word such as "neon" (that is gemini-4-neon). Their own name still does (neon-plans.ts, an explicit choice).
+ */
+export const isOrchestratorModel=(id:string)=>/(^|[-_ ./])orchestrator($|[-_ ])/i.test(id);
 
 export const antigravityGemini={
  /** Provider id, sign-in method id and API name of the connection and its models. */
@@ -58,6 +63,39 @@ export const AntigravityModelSource=z.enum(['cli','catalog','default']);
 /** What the CLI said about the plan's quota, as short lines; `available:false` reads "조회 불가" with the reason. */
 export const AntigravityUsage=z.object({available:z.boolean(),lines:z.array(z.string()).max(12),reason:z.string().optional(),checkedAt:z.string()});
 export type AntigravityUsage=z.infer<typeof AntigravityUsage>;
+
+/** One percentage of `agy usage`: percent left, and when the window resets (epoch ms) if the CLI said so. */
+export interface AntigravityMeter {name:string;/** Percent left, 0–100. */left:number;resetsAt?:number}
+/** "Gemini › Pro (5h): 71% 남음 · 초기화 2026-…Z" (readAgyUsage in apps/control/src/antigravity-gemini.ts) as a meter; null for any other line. */
+export function antigravityMeter(line:string):AntigravityMeter|null{
+ const match=/^(.{1,120}): (\d{1,3}(?:\.\d+)?)% 남음(?: · 초기화 (\d{4}-\d{2}-\d{2}T[\d:.]+Z))?$/.exec(line);
+ if(!match||Number(match[2])>100)return null;
+ const resetsAt=match[3]?Date.parse(match[3]):NaN;
+ return {name:match[1]!,left:Number(match[2]),...Number.isFinite(resetsAt)?{resetsAt}:{}};
+}
+const quotaSpans:readonly {test:RegExp;label:string;seconds:number}[]=[
+ {test:/week|seven|\b7 ?-?d/i,label:'7d',seconds:604_800},{test:/five|\b5 ?-?h/i,label:'5h',seconds:18_000},
+ {test:/month|thirty|\b30 ?-?d/i,label:'30d',seconds:2_592_000},{test:/daily|\b(1 ?-?d|24 ?-?h)/i,label:'1d',seconds:86_400},
+];
+const quotaNoise=/\b(gemini|claude|gpt|and|models?|limits?|quota|standard|weekly|week|monthly|month|daily|days?|hour(?:ly)?|hours|five|seven|thirty|\d+ ?-?[hd])\b|한도|[›()+/·-]/gi;
+/** The CLI's quota name as a short label: "Claude and GPT models › Weekly Limit (weekly)" → "Claude·GPT 7d". Words it does not know are kept. */
+export function antigravityWindowLabel(name:string):{label:string;seconds:number|null}{
+ const group=[['Gemini',/gemini/i],['Claude',/claude/i],['GPT',/gpt/i]] as const;
+ const family=group.filter(([,test])=>test.test(name)).map(([label])=>label).join('·');
+ // The CLI's own window field (in the last parentheses) says more than the words of the bucket's name.
+ const field=/\(([^()]*)\)$/.exec(name)?.[1]??'',span=quotaSpans.find(item=>item.test.test(field))??quotaSpans.find(item=>item.test.test(name));
+ const rest=name.replace(quotaNoise,' ').replace(/\s+/g,' ').trim().slice(0,18).trim();
+ return {label:([family,rest,span?.label].filter(Boolean).join(' ')||'한도').slice(0,36),seconds:span?.seconds??null};
+}
+/** The windows of a stored reading in the shape `/usages` uses (NativeUsageWindow), in the CLI's order. Lines without a percentage are left out. */
+export function antigravityWindows(usage:AntigravityUsage|undefined):{key:string;label:string;usedPercent:number;resetsAt:number|null;windowSeconds:number|null}[]{
+ const used=new Map<string,number>();
+ return (usage?.available?usage.lines:[]).flatMap((line,index)=>{
+  const meter=antigravityMeter(line);if(!meter)return [];
+  const {label,seconds}=antigravityWindowLabel(meter.name),same=(used.get(label)??0)+1;used.set(label,same);
+  return [{key:'agy-'+(index+1),label:same>1?label+' #'+same:label,usedPercent:Math.round((100-meter.left)*10)/10,resetsAt:meter.resetsAt===undefined?null:Math.round(meter.resetsAt/1000),windowSeconds:seconds}];
+ }).slice(0,12);
+}
 
 export const AntigravityConnection=z.object({
  id:z.uuid(),label:z.string(),createdAt:z.string(),

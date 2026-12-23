@@ -12,6 +12,7 @@ import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {constantTimeEqual} from '@agent-os/contracts/security';
 import {SessionListQuery,type NativeEvent} from '@agent-os/contracts/native-agent';
+import {withoutStored} from '@agent-os/contracts/stored-quota';
 import {CliSettingChange,cliTokenFile,cliTokenPrefix,type CliOverview} from '@agent-os/contracts/local-cli';
 import {currentAgentAuthority} from './agent-principal.ts';
 import {currentEditionInfo,describeEdition} from './edition.ts';
@@ -151,7 +152,8 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  app.get('/api/cli/sessions/:id/export',async request=>{local(request);const {format}=z.object({format:z.enum(['md','html']).default('md')}).parse(request.query??{});const page=await deps.agent.sharedExport(Id.parse(request.params).id,format);return {body:page.body,filename:page.filename};});
  app.post('/api/cli/sessions/:id/messages',async(request,reply)=>{local(request);const body=Message.parse(request.body);return reply.code(202).send(await deps.agent.submit(Id.parse(request.params).id,body,{kind:'owner'}));});
  app.post('/api/cli/sessions/:id/resume',async(request,reply)=>{local(request);return reply.code(202).send(await deps.agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});
- app.post('/api/cli/side',async request=>{local(request);return deps.agent.sideCommand(request.body);});
+ // The CLI prints the text; its strict answer schema may be older than NativeUsageAccount.stored, so that field never goes out here.
+ app.post('/api/cli/side',async request=>{local(request);const answer=await deps.agent.sideCommand(request.body);return answer.usages?{...answer,usages:withoutStored(answer.usages,Date.now())}:answer;});
  // Conversation branches (native-branch.ts) for `/fork` in the terminal chat; `/rewind` is sent as a chat command (recorded).
  app.get('/api/cli/sessions/:id/branches',async request=>{local(request);return deps.agent.branchTree(Id.parse(request.params).id);});
  app.post('/api/cli/sessions/:id/fork',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.forkSession(Id.parse(request.params).id,request.body??{}));});

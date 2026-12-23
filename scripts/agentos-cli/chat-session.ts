@@ -19,6 +19,11 @@ export function defaultSession(items:readonly NativeSessionSummary[]):NativeSess
  return [...items].filter(item=>item.parentSessionId===null&&item.channel==='console').sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))[0]??null;
 }
 
+/** A console conversation nobody wrote in for an hour or more (so not one another terminal just opened), with nothing chosen for it; else null. */
+export function unusedSession(items:readonly NativeSessionSummary[],now=Date.now()):NativeSessionSummary|null{
+ return items.find(item=>item.parentSessionId===null&&item.channel==='console'&&item.lastState===null&&!item.background&&item.connectionId===null&&!item.pinnedAt&&!item.archivedAt&&!item.forkedFrom&&!item.traits?.length&&now-Date.parse(item.updatedAt)>3_600_000)??null;
+}
+
 export class ChatSession {
  model:ChatModel;
  connected=false;

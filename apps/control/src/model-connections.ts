@@ -251,7 +251,7 @@ export class ModelConnectionService {
   await this.connection(id);const scoped=this.scoped(id,authority);
   try{await scoped.authority.assertCurrent();return safeConnection(await this.runtime.renameConnection(id,body.data.name,scoped.authority));}catch(error){throw providerError(error);}finally{scoped.release();}
  }
- async models(id:string){try{const connection=await this.connection(Id.parse(id));return {items:safeModels(await this.runtime.models(id)).models,verification:connection.verification,...(connection.verifiedAt?{verifiedAt:connection.verifiedAt}:{})};}catch(error){throw providerError(error);}}
+ async models(id:string){try{const connection=await this.connection(Id.parse(id));const {models,issues}=await this.runtime.modelsChecked(id);return {items:safeModels(models).models,...issues.length?{issues}:{},verification:connection.verification,...(connection.verifiedAt?{verifiedAt:connection.verifiedAt}:{})};}catch(error){throw providerError(error);}}
  private async connection(id:string){if(this.closed||this.unavailable.has(id))throw new AppError('provider_not_configured','The selected connection is disconnected or reconnecting',409);const connection=(await this.runtime.connections()).find(item=>item.id===id);if(!connection||connection.status!=='configured')throw new AppError('provider_not_configured','The selected provider connection is not configured',409);return connection;}
  private epoch(id:string){return this.epochs.get(id)??0;}
  private revoke(id:string){this.inspected.delete(id);this.epochs.set(id,this.epoch(id)+1);this.unavailable.add(id);for(const controller of this.active.get(id)??[])controller.abort(new AppError('provider_not_configured','Provider connection was disconnected or replaced',409));}
@@ -262,7 +262,7 @@ export class ModelConnectionService {
    if(profile.harness!=='pi'||profile.authMode!=='connection'||!profile.modelConnectionId||!profile.model||profile.modelEndpoint)throw new AppError('invalid_input','A Pi connection profile must pin exactly one connection and model',422);
    const connection=await this.connection(profile.modelConnectionId);
    if(connection.providerId!==profile.provider)throw new AppError('model_unavailable','The profile provider does not match its pinned connection',422);
-   const model=(await this.runtime.models(connection.id)).find(item=>item.id===profile.model);
+   const model=await this.runtime.resolveModel(connection.id,profile.model);
    if(!model)throw new AppError('model_unavailable','The selected model is absent from this connection catalog; discover models or select another model',422);
    const spec=safeModels([model]).models[0];
    if(!spec)throw new AppError('model_unavailable','The selected model does not fit the model contract; discover models or select another model',422);
@@ -286,8 +286,15 @@ export class ModelConnectionService {
  async *streamApproved(connectionId:string,modelId:string,request:ModelStreamRequest,authority:StreamAuthority,outputLimit=8192):AsyncIterable<ModelStreamEvent>{
   Id.parse(connectionId);await authority.assertCurrent();
   let connection:ConnectionInfo,model:Model|undefined;
-  try{connection=await this.connection(connectionId);model=(await this.runtime.models(connectionId)).find(item=>item.id===modelId);}
+  try{connection=await this.connection(connectionId);
+   const checked=await this.runtime.modelsChecked(connectionId);
+   model=checked.models.find(item=>item.id===modelId);
+   const reason=checked.issues.find(issue=>issue.code==='openai_model_unconfirmed'&&issue.modelId===modelId);
+   if(!model&&reason)throw new AppError('model_unavailable',reason.message,422);
+  }
   catch(error){
+   // Capability denial is not a health or billing incident.
+   if(error instanceof AppError&&error.code==='model_unavailable')throw error;
    // A connection that is gone, not configured or unreadable is set aside, unless it is only being signed in again right now.
    if(!this.closed&&!this.unavailable.has(connectionId)){const failure=loginFailure(error);this.noteFailure(connectionId,undefined,modelId,failure.code,failure.message);}
    throw error instanceof AppError?error:providerError(error);

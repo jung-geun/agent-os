@@ -81,6 +81,10 @@ describe('control panel registry',()=>{
   expect(tabs).toContain("modelTiersPath='/agent-settings/model-tiers'");
   for(const key of ['agent.modelTiers','agent.modelTierEfforts','agent.modelEscalation','agent.backgroundModel'])expect(tabs,key).toContain("'"+key+"'");
  });
+ it('has CLI 계정 in the agent area, under the providers and model tiers',()=>{
+  expect(controlPanelItems.find(entry=>entry.id==='cli-accounts')).toMatchObject({title:'CLI 계정',group:'에이전트',section:'모델',path:'/agent-settings/cli-accounts'});
+  expect(controlPanelSections('에이전트')[0]!.items.map(item=>item.id)).toEqual(['model-connections','model-tiers','cli-accounts']);
+ });
  it('splits 설정 into two areas: 에이전트 (models, providers, the agent, tools) and AgentOS (the system around it) (owner, 2026-12-20)',()=>{
   expect([...controlPanelGroups]).toEqual(['에이전트','AgentOS']);
   const area=(id:string)=>controlPanelItems.find(item=>item.id===id)?.group;

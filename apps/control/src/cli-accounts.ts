@@ -27,7 +27,7 @@ export class CliAccountRegistry {
   try{
    const raw=await this.store.get(registryFile);
    return typeof raw==='undefined'?[]:snapshot.parse(JSON.parse(raw)).accounts;
-  }catch{throw new AppError('cli_account_registry_unavailable','CLI account registry could not be read',500);}
+  }catch{throw new AppError('cli_account_registry_unavailable','CLI 계정 목록을 읽지 못했습니다.',500);}
  }
  #mutate(update:(accounts:Account[])=>Account[]){
   const pending=this.#tail.then(async()=>{
@@ -40,19 +40,19 @@ export class CliAccountRegistry {
  }
  add(input:unknown){
   const result=account.safeParse(input);
-  if(!result.success)throw new AppError('invalid_input','Invalid or unsupported CLI account metadata',422);
+  if(!result.success)throw new AppError('invalid_input','별칭(최대 80자)과 ID(영문 소문자·숫자·-, 최대 48자)를 확인하세요.',422);
   const entry=result.data;
   return this.#mutate(accounts=>{
-   if(accounts.some(item=>item.id===entry.id))throw new AppError('conflict','CLI account ID already exists',409);
-   if(accounts.length>=maxAccounts)throw new AppError('conflict','CLI account registry is full',409);
+   if(accounts.some(item=>item.id===entry.id))throw new AppError('conflict','같은 ID의 CLI 계정이 이미 있습니다.',409);
+   if(accounts.length>=maxAccounts)throw new AppError('conflict','CLI 계정은 100개까지 등록할 수 있습니다.',409);
    return [...accounts,entry];
   });
  }
  remove(input:unknown){
   const result=id.safeParse(input);
-  if(!result.success)throw new AppError('invalid_input','Invalid CLI account ID',422);
+  if(!result.success)throw new AppError('invalid_input','CLI 계정 ID가 올바르지 않습니다.',422);
   return this.#mutate(accounts=>{
-   if(!accounts.some(item=>item.id===result.data))throw new AppError('not_found','CLI account not found',404);
+   if(!accounts.some(item=>item.id===result.data))throw new AppError('not_found','등록되지 않은 CLI 계정입니다.',404);
    return accounts.filter(item=>item.id!==result.data);
   });
  }

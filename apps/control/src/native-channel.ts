@@ -36,6 +36,8 @@ export interface NativeChannelGateway {
   */
  resumeChoices?(input:{channel:'discord';externalRef:string}):Promise<NativeResumeChoice[]>;
  switchSession?(input:{channel:'discord';externalRef:string;sessionId:string}):Promise<NativeResumeSwitch>;
+ /** A button under a Neon plan (discord-neon-card.ts): runs or discards that plan for this user, checked as an owner or manager; the answer to show. */
+ neonAction?(input:{channel:'discord';externalRef:string;userId:string;action:'run'|'discard';planId:string;revision:number}):Promise<string>;
  /** The turn checkpoint settings (turns per stretch, or unlimited), shown in the live status line; optional (NativeAgentService.turnLimit has this shape). */
  turnLimit?():{turns:number;unlimited:boolean};
  /** Stops a run (the `/stop` of Telegram and Slack); optional. */

@@ -67,8 +67,9 @@ export class StatusScreen implements Screen {
    body.push('프로바이더 한도');
    if(!providers.length)body.push('  연결 없음');
    for(const p of providers){
-    if(!p.quota?.length)body.push('  '+p.name+' · 한도 기록 없음');
-    else for(const q of p.quota)body.push(`  ${p.name} #${q.account} · ${q.window} ${bar(q.remaining)} 남음`);
+    if(!p.quota?.length&&!p.quotaNotes?.length)body.push('  '+p.name+' · 한도 기록 없음');
+    for(const q of p.quota??[])body.push(`  ${p.name} #${q.account} · ${q.window} ${bar(q.remaining)} 남음${q.reset?' · '+q.reset:''}`);
+    for(const note of p.quotaNotes??[])body.push(`  ${p.name} #${note.account} · ${note.text}`);
    }
   }
   body.push('');loading('사용량',this.usage);

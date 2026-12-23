@@ -95,3 +95,9 @@ load 요소 때문에 메인이 쓰는 계정은 그만큼 가벼워진다. 그�
   share가 없는 옛 서버 응답이면 예전처럼 "다음 실행"을 보여 준다.
 - 아직 없는 것: 웹에서 수동 가중치를 바꾸는 UI(지금은 agentos_settings·CLI로만 바꿀 수 있음), 상단 상태표시줄의 분배 표시
   (다른 작업 영역이라 건드리지 않음).
+
+## Quota-aware automatic routing
+
+Automatic model selection prefers eligible signed-in accounts in both balancing modes. A paid fallback requires both the existing API permission (the child API policy or a configured main fallback) and live evidence that the applicable sign-ins are exhausted. Missing or failed readings, generic rate-limit cooldowns, and weight zero do not establish exhaustion. Explicit API selections and exact account pins remain separate routes.
+
+Claude family-specific windows apply only to that family. When eligible Fable accounts are exhausted, the router can continue on subscribed Opus; shared windows still apply to both. If the provider cannot serve the run (including an API key without credits), failover can continue on a configured compatible alternate with the completed transcript. A CLI connection is not an implicit substitute.
