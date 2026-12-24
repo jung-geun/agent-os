@@ -58,7 +58,10 @@ for(const [engine,started] of engines)describe.skipIf(started===null)('hostile a
   evilServer=createServer((request,response)=>{
    if(request.url?.startsWith('/framer?')){response.writeHead(200,{'content-type':'text/html'}).end('<script>window.seen=[];addEventListener("message",event=>seen.push(event.data))</script><iframe src="'+origin+decodeURIComponent(request.url.slice(8))+'"></iframe>');return;}
    hits.push(request.method+' '+request.url);
-   response.writeHead(200,{'access-control-allow-origin':'*','content-type':request.url?.includes('.js')?'text/javascript':'text/html'}).end('/* evil */');
+   const script=request.url?.includes('.js');
+   // A control popup is a top-level document. Give it an inline icon so Chrome does not request an unmarked /favicon.ico.
+   const icon=!script&&request.url?.startsWith('/unprotected/')?'<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E">':'';
+   response.writeHead(200,{'access-control-allow-origin':'*','content-type':script?'text/javascript':'text/html'}).end(icon+'/* evil */');
   });
   evilServer.on('upgrade',(request,socket)=>{hits.push('UPGRADE '+request.url);socket.destroy();});
   await new Promise<void>(resolve=>evilServer.listen(0,'127.0.0.1',()=>resolve()));
@@ -114,10 +117,12 @@ for(const [engine,started] of engines)describe.skipIf(started===null)('hostile a
  it('control: without the frame\'s protection the same script reaches the cookie, the API and the attacker',async()=>{
   // Marked: a request of this page that arrives late can never be taken for one of the protected page.
   unprotected=hostilePage(evil+'/unprotected',origin);
-  const {page}=await open();
+  const {context,page}=await open();
   await page.goto(origin+'/control').catch(()=>undefined);
   await until(async()=>hits.length>5&&consoleHits.some(hit=>hit.includes('/api/secret')),'the unprotected script to reach the recorders');
-  expect(hits.every(hit=>hit.includes('/unprotected/'))).toBe(true);
+  expect(hits.filter(hit=>!hit.includes('/unprotected/'))).toEqual([]);
+  expect(hits).toContain('GET /unprotected/no-cors');
+  expect(await context.cookies(origin)).toContainEqual(expect.objectContaining({name:'hostile',value:'1'}));
   for(const context of contexts.splice(0))await context.close();
   for(let before=-1;before!==hits.length+consoleHits.length;await wait(1000))before=hits.length+consoleHits.length;
  },60_000);
