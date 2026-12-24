@@ -61,7 +61,7 @@ export type UpdateAuto=z.infer<typeof UpdateAuto>;
  */
 export const ZeroDowntimeSetting=z.enum(['auto','off']);
 export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),auto:UpdateAuto.default('check'),zeroDowntime:ZeroDowntimeSetting.optional(),maxDrainMinutes:z.number().int().min(1).max(1440).optional(),
- /** Releases kept under <home>/releases for going back (default 3; the running and the previous one are always kept). */
+ /** Releases kept under <home>/releases for going back (default 2; the current and last successfully run one are always kept). */
  keepReleases:z.number().int().min(2).max(10).optional(),
  /** Minutes after an update in which Control watches run failures and offers going back (default 10; 0 = off). */
  watchMinutes:z.number().int().min(0).max(120).optional(),
@@ -70,8 +70,8 @@ export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),au
   * meant — check looks, off does not. The owner's "check now" and `agentos update` work either way.
   */
  periodicCheck:z.boolean().optional()}).strip();
-/** Absent settings: three kept releases, ten minutes of watching after an update. */
-export const updateDefaults={keepReleases:3,watchMinutes:10} as const;
+/** Absent settings: two kept releases, ten minutes of watching after an update. */
+export const updateDefaults={keepReleases:2,watchMinutes:10} as const;
 /** Whether the setting downloads or applies by itself (off and check never do). */
 export const updateAutoActs=(auto:UpdateAuto)=>auto==='download'||auto==='apply';
 /** Whether the scheduled check runs with these settings while `auto` does not act. */
@@ -124,6 +124,10 @@ export const UpdateState=z.object({
  registry:z.string().nullable().default(null),
  current:z.string().nullable().default(null),
  previous:z.string().nullable().default(null),
+ /** Most recent first; recorded only after readiness or a completed generation promotion. */
+ successfulRuns:z.array(PackageVersion).default([]),
+ /** Effective limit of the last release operation, including any one-shot --keep, for deferred cleanup. */
+ retentionKeep:z.number().int().min(2).max(10).optional(),
  lastCheckAt:z.string().nullable().default(null),
  latest:z.object({channel:UpdateChannel,version:z.string()}).nullable().default(null),
  /** Versions taken back after a failed health check, with how often: twice means automatic offers skip it. */

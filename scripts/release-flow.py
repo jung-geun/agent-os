@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run GitHub CI and neo staging in parallel; resume and publish explicitly."""
+"""Run GitHub CI and neo staging (in parallel, or neo first with --tests full); resume and publish explicitly."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
@@ -69,6 +69,17 @@ def step(state, name, command):
     return value
 
 
+def verify_both(state, ci_command, neo_command, tests):
+    # The full suite is there to catch a GitHub failure before anything is pushed: neo first, then the candidate.
+    if tests == 'full':
+        neo = step(state, 'neo', neo_command)
+        return step(state, 'ci', ci_command), neo
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ci_job = pool.submit(step, state, 'ci', ci_command)
+        neo_job = pool.submit(step, state, 'neo', neo_command)
+        return ci_job.result(), neo_job.result()
+
+
 def gh(repo, *args):
     return json.loads(subprocess.check_output(['gh', *args, '-R', repo], text=True, timeout=60))
 
@@ -111,7 +122,7 @@ def main():
     p.add_argument('--source', type=Path, default=ROOT)
     p.add_argument('--repo', default='jung-geun/agent-os')
     p.add_argument('--host', default='neo')
-    p.add_argument('--tests', help='Vitest file list (required on first verify)')
+    p.add_argument('--tests', help='Vitest file list, or "full": every candidate-ci check on neo before the CI branch is pushed (required on first verify)')
     p.add_argument('--wait', type=int, default=0, metavar='SECONDS', help='bounded GitHub wait; default is one check')
     p.add_argument('--tag', help='required for publish, e.g. v0.1.47')
     a = p.parse_args()
@@ -148,10 +159,10 @@ def main():
                     require(current['sourceHash'] == load(previous).get('sourceHash'),
                             'Source changed; verify again in a new --state')
                     break
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                ci_job = pool.submit(step, state, 'ci', promote + ['ci'] + tree + remote)
-                neo_job = pool.submit(step, state, 'neo', deploy + [a.host, str(source), '--base', 'none', '--tests', cfg['tests']])
-                ci, neo = ci_job.result(), neo_job.result()
+            ci, neo = verify_both(state,
+                                  promote + ['ci'] + tree + remote,
+                                  deploy + [a.host, str(source), '--base', 'none', '--tests', cfg['tests']],
+                                  cfg['tests'])
         else:
             ci, neo = load(state / 'ci.json'), load(state / 'neo.json')
         runs = wait_for(lambda: gh(a.repo, 'run', 'list', '--workflow', 'candidate-ci.yml', '--branch', ci['branch'], '--commit', ci['commit'], '--event', 'push', '-L', '5', '--json', 'databaseId,status,conclusion,headSha,headBranch,event,url'), bool, a.wait)

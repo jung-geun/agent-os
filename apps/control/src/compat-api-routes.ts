@@ -1,5 +1,5 @@
 import {safety} from './safety-runtime.ts';
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {BlockList,isIP} from 'node:net';
 import type {FastifyError,FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import type {ServerResponse} from 'node:http';
@@ -17,6 +17,7 @@ import {
 import type {NativeAgentService} from './native-agent.ts';
 import {serveExec,type NativeExecService} from './native-exec.ts';
 import {modelUsage,type streamTimer} from './native-stats.ts';
+import {usageHolder,type UsageHolder} from './usage-holder.ts';
 
 /*
  * The AgentOS API for IDEs, CI, scripts and other users the owner gave a token: OpenAI-compatible (POST /v1/chat/completions,
@@ -418,26 +419,15 @@ export function registerOpenAiCompatRoutes(app:FastifyInstance,deps:OpenAiRouteD
 
  // Raw calls belong to no conversation, but the usage journal (native_events) keys its records to a run: they are kept under one
  // bookkeeping session and run ("API 직접 호출 사용량"), told apart by `origin: api:<token id>` and source `api`.
- let usageRun:Promise<{sessionId:string;runId:string}>|undefined;
- const usageTitle='API 직접 호출 사용량 (자동 기록)';
- function usageHolder(agent:OpenAiAgent){
-  return usageRun??=(async()=>{
-   const sql=agent.db.sql;
-   const [found]=await sql`SELECT r.id AS run_id,r.session_id FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE s.title=${usageTitle} AND s.parent_session_id IS NULL ORDER BY r.created_at LIMIT 1`;
-   if(found)return {sessionId:String(found.session_id),runId:String(found.run_id)};
-   const sessionId=randomUUID(),runId=randomUUID();
-   await sql`INSERT INTO native_sessions(id,title,channel) VALUES(${sessionId},${usageTitle},'console')`;
-   await sql`INSERT INTO native_runs(id,session_id,role,prompt,prompt_hash,state) VALUES(${runId},${sessionId},'main',${usageTitle},${createHash('sha256').update(usageTitle).digest('hex')},'succeeded')`;
-   return {sessionId,runId};
-  })().catch(error=>{usageRun=undefined;throw error;});
- }
+ let usageRun:Promise<UsageHolder>|undefined;
+ const holderOf=(agent:OpenAiAgent)=>usageRun??=usageHolder(agent.db.sql,'API 직접 호출 사용량 (자동 기록)').catch(error=>{usageRun=undefined;throw error;});
  /** Journals one provider request as a `model.usage` record (same form as the agent's own). Never fails the request. */
  async function recordRaw(token:VerifiedApiToken,model:RawModel,timer:ReturnType<typeof streamTimer>,message:unknown){
   const agent=deps.agent;
   if(!agent)return;
   try{
    const usage=modelUsage({source:'api',origin:'api:'+token.id,connectionId:model.connectionId,connectionLabel:model.connectionLabel,model:model.spec.id,provider:model.providerId,price:model.spec.cost,message,startedAt:timer.startedAt,firstAt:timer.firstAt,endedAt:Date.now()});
-   const holder=await usageHolder(agent);
+   const holder=await holderOf(agent);
    await agent.db.sql`INSERT INTO native_events(session_id,run_id,type,payload) VALUES(${holder.sessionId},${holder.runId},'model.usage',${agent.db.sql.json(usage)})`;
   }catch{/* statistics never fail an API call */}
  }

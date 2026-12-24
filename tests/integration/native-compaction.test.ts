@@ -47,6 +47,19 @@ describe('compacted view',()=>{
   expect(text(view[1]!)).toBe(summaryNote('요약문')+'지금');
  });
 
+ it('drops binding-sensitive Anthropic thinking from the old kept turns, not newly generated replies or tool results',()=>{
+  const withThinking={...assistant('Called a tool',0,['a']),api:'anthropic-messages',content:[{type:'thinking',thinking:'old',thinkingSignature:'signed'},
+   {type:'redacted_thinking',data:'opaque'},...(assistant('Called a tool',0,['a']) as {content:unknown[]}).content]} as unknown as AgentMessage;
+  const newReply={...withThinking,content:[{type:'thinking',thinking:'new',thinkingSignature:'new-signature'}]} as AgentMessage;
+  const toolResult=result('a','still here');
+  const messages=[system,user('old'),user('kept'),withThinking,toolResult,newReply];
+  const view=compactedView(messages,{upTo:2,at:5,summary:'digest'});
+  expect(view).toContain(toolResult);
+  expect(view).toContain(newReply);
+  expect((view[2] as {content:{type:string}[]}).content.map(block=>block.type)).toEqual(['text','toolCall']);
+  expect(JSON.stringify(view)).not.toContain('opaque');
+ });
+
  it('adds a user message of its own when the first kept message is a reply',()=>{
   const messages=[system,user('옛날'),user('옛날 2'),assistant('답',0,['a']),result('a','결과')];
   const view=compactedView(messages,{...compaction,upTo:3});

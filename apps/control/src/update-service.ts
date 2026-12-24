@@ -43,7 +43,7 @@ export async function readUpdateStateFile(home:string):Promise<UpdateState>{
 export async function readUpdateSettingsFile(home:string):Promise<UpdateSettings>{
  try{return UpdateSettings.parse(JSON.parse(await readFile(join(home,'private',updateSettingsFile),'utf8')));}catch{return UpdateSettings.parse({});}
 }
-/** Releases kept for going back (setting `update.keepReleases`, default 3). */
+/** Releases kept for going back (setting `update.keepReleases`, default 2). */
 export const keepReleasesOf=(settings:Pick<UpdateSettings,'keepReleases'>)=>settings.keepReleases??updateDefaults.keepReleases;
 
 /** The release <home>/current points at. */
@@ -99,6 +99,14 @@ export async function switchCompat(input:SwitchCompatInput):Promise<SwitchCompat
  return {downgrade,ok:!breaking.length,reason,migrations:unknown,breaking};
 }
 
+/** Stepwise downgrade is an option, not a way around the migration check. */
+export function downgradeGuidance(target:string):string{
+ return 'DB 마이그레이션은 되돌리지 않습니다. 단계별로 내리려면:\n'
+  +'1. agentos update list --limit 30 으로 현재보다 한 단계 낮은 릴리스를 찾으세요.\n'
+  +'2. agentos update apply --version <중간버전> 으로 설치하고 정상 동작을 확인하세요. 보관되지 않은 버전은 내려받습니다.\n'
+  +'3. '+target+'까지 반복하세요. 중간 단계도 같은 DB 호환성 검사를 통과해야 합니다. 막히면 중단하고 호환되는 DB 백업으로 복원하는 방법을 검토하세요.';
+}
+
 // ---- the releases kept on disk ----
 export interface KeptRelease {
  version:string;installedAt:string|null;current:boolean;previous:boolean;
@@ -110,14 +118,15 @@ export interface KeptRelease {
  compat:SwitchCompat|null;
 }
 export interface KeptReleases {name:string|null;current:string|null;previous:string|null;
- /** What `agentos update rollback` picks without --version: the previous release when it is still kept, else the newest other one. */
+ /** What `agentos update rollback` picks without --version: only the last successfully run release, when kept. */
  rollbackTarget:string|null;
  keep:number;items:KeptRelease[]}
 /** Every release still under <home>/releases, newest install first. */
 export async function keptReleases(home:string):Promise<KeptReleases>{
  const [active,state,settings]=await Promise.all([activeRelease(home),readUpdateStateFile(home),readUpdateSettingsFile(home)]);
  const keep=keepReleasesOf(settings);
- if(!active)return {name:null,current:null,previous:state.previous,rollbackTarget:null,keep,items:[]};
+ const previous=state.successfulRuns.find(item=>item!==active?.version)??null;
+ if(!active)return {name:null,current:null,previous,rollbackTarget:null,keep,items:[]};
  const found:{version:string;root:string;at:number}[]=[];
  for(const version of await readdir(releasesDir(home)).catch(()=>[] as string[])){
   if(version.includes('.staging-')||version.startsWith('.'))continue;
@@ -132,12 +141,11 @@ export async function keptReleases(home:string):Promise<KeptReleases>{
  const items:KeptRelease[]=[];
  for(const item of found){
   const current=item.version===active.version;
-  items.push({version:item.version,installedAt:when(item),current,previous:!current&&item.version===state.previous,rolledBack:state.rolledBack[item.version]??0,bundle:isBundleRelease(home,item.version),
+  items.push({version:item.version,installedAt:when(item),current,previous:!current&&item.version===previous,rolledBack:state.rolledBack[item.version]??0,bundle:isBundleRelease(home,item.version),
    compat:current?null:await switchCompat({home,current:active,target:item,applied,otherRoots:roots})});
  }
- const others=items.filter(item=>!item.current);
- const rollbackTarget=(others.find(item=>item.previous)??others[0])?.version??null;
- return {name:active.name,current:active.version,previous:state.previous,rollbackTarget,keep,items};
+ const rollbackTarget=items.find(item=>item.previous)?.version??null;
+ return {name:active.name,current:active.version,previous,rollbackTarget,keep,items};
 }
 
 // ---- the releases that can be installed ----

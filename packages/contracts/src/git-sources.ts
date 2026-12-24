@@ -91,11 +91,20 @@ export const GitSourceView=z.object({
  scopes:z.array(z.string()),protectedBranches:z.array(z.string()),allowDevHosts:z.boolean(),caBundle:z.string().nullable(),memo:z.string(),
  /** Usable by the credential helper now (a token or key is set, an SSH host key is pinned). */
  usable:z.boolean(),
+ /** The token came from a sign-in (git-login.ts): when it ends, and whether AgentOS renews it by itself. Null: a pasted token. */
+ oauth:z.object({expiresAt:z.string().nullable(),refreshable:z.boolean()}).nullable().optional(),
  /** Why it is not usable, in Korean; null when it is. */
  problem:z.string().nullable(),
  status:GitSourceStatus.nullable(),lastUsedAt:z.string().nullable(),addedAt:z.string(),updatedAt:z.string(),
 }).loose();
 export type GitSourceView=z.infer<typeof GitSourceView>;
+/** The status code of a test that ended because the host's SSH key is not the pinned one (or the pinned one is gone from this computer). */
+export const gitHostKeyRefused='ssh_host_key_mismatch';
+/** Whether the owner has to look at an SSH source's host key: none is pinned yet, or the last test found another one. Its card offers the fix. */
+export function gitHostKeyTrouble({ssh,status}:Pick<GitSourceView,'ssh'|'status'>):'missing'|'changed'|null{
+ if(!ssh)return null;
+ return !ssh.hostKeyFingerprint?'missing':status?.code===gitHostKeyRefused?'changed':null;
+}
 
 /** One use of a source by the credential helper or a tool. Never a secret; the path is the repository path only. */
 export const GitSourceAudit=z.object({

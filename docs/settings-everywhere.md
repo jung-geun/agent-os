@@ -43,6 +43,7 @@
 | `discord.enabled` / `allowedUserIds` / `managerUserIds` / `allowedChannels` / `pairing` / `botProfile` | `:260-270` | manager (manager 목록은 owner) | C(끄기·본인 제외) | allowedUserIds **추가**는 A(새 사람에게 에이전트 접근), 제거 C, managerUserIds O+A |
 | `telegram.*`, `slack.*` 같은 4종 | `:133-158`(`chatChannelSettings`), `:271-278` | 같음 | 같음 | 같음 |
 | `models.balancer`, `models.accountWeights`, `models.accountOptions` | `native-account-balancer.ts:448-473` | manager | N | N |
+| `models.accountFirst`, `models.windowOpen`, `models.windowOpenHours` | `quota-control.ts` | owner (설정 화면·CLI만, 에이전트 불가) | N | `windowOpen` 켜기 |
 | `web.search.provider` | `web-search-routes.ts:55-61` | manager | N | N |
 | `voice.stt`, `voice.tts`, `voice.name` | `native-voice.ts:143-147` | manager | N | N |
 | `metrics.otlp.endpoint` | `metrics-export.ts:246-251` | owner | C | O+A (외부로 지표 송신) |

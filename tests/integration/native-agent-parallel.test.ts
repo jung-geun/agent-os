@@ -118,12 +118,19 @@ describe('native agent parallel tool calls',()=>{
    return {text:results.find(item=>item.name==='wait_agent')!.text.split('\n')[0]!};
   });
   const session=await service.createSession({});
+  const waiting=Promise.withResolvers<void>();
+  const live:NativeEvent[]=[];
+  const unsubscribe=service.subscribe(session.id,event=>{
+   live.push(event);
+   if(event.type==='tool.start'&&event.payload.name==='wait_agent')waiting.resolve();
+  });
   const accepted=await service.submit(session.id,{message:'셋으로 나눠',idempotencyKey:'k3'});
-  // Nothing comes back while the children work: one call, no polling turns.
-  await new Promise(resolve=>setTimeout(resolve,200));
-  const turnsBefore=model.requests.filter(request=>!isChild(request)).length;
-  expect(turnsBefore).toBe(2);
-  release();
+  try{
+   // Observe the wait itself; the scheduler may need more than 200 ms to start it.
+   await waiting.promise;
+   expect(model.requests.filter(request=>!isChild(request))).toHaveLength(2);
+   expect(live.some(event=>event.type==='tool.result'&&event.payload.name==='wait_agent')).toBe(false);
+  }finally{unsubscribe();release();}
   const result=await service.completion(accepted.runId,AbortSignal.timeout(20_000));
   expect(result).toMatchObject({state:'succeeded',finalText:'3/3 finished'});
   expect(model.requests.filter(request=>!isChild(request))).toHaveLength(3);

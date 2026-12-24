@@ -5,7 +5,7 @@ import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {requireOwner} from '@agent-os/contracts/security';
-import {McpAlwaysLoad,McpImportRequest,McpServerInput,McpServerStored,mcpLimits,mcpToolPolicy,type McpImportList,type McpOAuthStart,type McpToolPolicy,type McpServerList,type McpServerView,type McpTestResult} from '@agent-os/contracts/mcp-servers';
+import {McpAlwaysLoad,McpImportRequest,McpServerInput,McpServerStored,mcpLimits,mcpToolAllowed,mcpToolPolicy,type McpImportList,type McpOAuthStart,type McpToolPolicy,type McpServerList,type McpServerView,type McpTestResult} from '@agent-os/contracts/mcp-servers';
 import {currentAgentAuthority} from './agent-principal.ts';
 import type {AuthService} from './auth.ts';
 import {McpApprovals,McpApprovalDecisionBody,type McpApprovalOptions,type McpApprovalWho} from './mcp-approvals.ts';
@@ -16,7 +16,9 @@ import {mcpCommandSource} from './mcp-commands.ts';
 import {McpOAuth} from './mcp-oauth.ts';
 import {McpProjects} from './mcp-project.ts';
 import {McpConnectors,registerMcpConnectorRoutes} from './mcp-connectors.ts';
+import {McpRegistryCatalog,registerMcpRegistryRoutes} from './mcp-registry.ts';
 import type {McpCommandSource} from './custom-commands.ts';
+import type {LifecycleHooks} from './lifecycle-hooks.ts';
 import type {NativeRunContext} from './native-requester.ts';
 import {requestHeaders} from './settings.ts';
 
@@ -65,12 +67,12 @@ export class McpServerService{
  readonly oauth:McpOAuth;
  /** Project .mcp.json files and the owner's decisions about them. */
  readonly projects:McpProjects;
- constructor(private readonly store:Store,private readonly options:{audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;onError?:(error:unknown)=>void;idleStopMs?:number;approvals?:McpApprovals;
+ constructor(private readonly store:Store,private readonly options:{audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;onError?:(error:unknown)=>void;idleStopMs?:number;sweepMs?:number;approvals?:McpApprovals;
   /** Where other tools' configuration is read for imports (default the user's home; CODEX_HOME for Codex when set). */home?:string;codexHome?:string}={}){
   this.approvals=options.approvals;
   this.oauth=new McpOAuth(store,{...options.onError?{onError:options.onError}:{},onChange:id=>{void this.runtime.reconnect(id);}});
   this.projects=new McpProjects(store,{...options.audit?{audit:options.audit}:{},...options.onError?{onError:options.onError}:{}});
-  this.runtime=new McpRuntime({saveTools:(id,cache)=>{const previous=this.cache[id],names=(v:CachedTools)=>JSON.stringify(v.tools.map(t=>t.name).sort());this.cache[id]={...cache,review:!!previous&&(previous.review||names(previous)!==names(cache))};this.persist(cacheKey,()=>this.cache);},loadTools:id=>this.cache[id],authProvider:config=>this.oauth.provider(config),...options.idleStopMs?{idleStopMs:options.idleStopMs}:{}});
+  this.runtime=new McpRuntime({saveTools:(id,cache)=>{const previous=this.cache[id],names=(v:CachedTools)=>JSON.stringify(v.tools.map(t=>t.name).sort());this.cache[id]={...cache,review:!!previous&&(previous.review||names(previous)!==names(cache))};this.persist(cacheKey,()=>this.cache);},loadTools:id=>this.cache[id],authProvider:config=>this.oauth.provider(config),...options.idleStopMs?{idleStopMs:options.idleStopMs}:{},...options.sweepMs?{sweepMs:options.sweepMs}:{}});
  }
  async start(){
   const read=async<T>(key:string,schema:z.ZodType<T>,fallback:T)=>{
@@ -128,7 +130,13 @@ export class McpServerService{
   if(this.servers.some(item=>item.name===parsed.name&&item.id!==previous?.id))throw new AppError('conflict','같은 이름의 MCP 서버가 이미 있습니다: '+parsed.name,409);
   const base={id:previous?.id??randomUUID(),name:parsed.name,...parsed.label?{label:parsed.label}:{},enabled:parsed.enabled,tools:parsed.tools,requireApproval:parsed.requireApproval,toolPolicies:parsed.toolPolicies,mainOnly:parsed.mainOnly,timeoutMs:parsed.timeoutMs,createdAt:previous?.createdAt??now,updatedAt:now};
   if(parsed.transport==='stdio')return McpServerStored.parse({...base,transport:'stdio',command:parsed.command,args:parsed.args,...parsed.cwd?{cwd:parsed.cwd}:{},env:mergeSecrets(parsed.env,previous?.transport==='stdio'?previous.env:{},'env')});
-  return McpServerStored.parse({...base,transport:parsed.transport,url:parsed.url,oauth:parsed.oauth,headers:mergeSecrets(parsed.headers,previous&&previous.transport!=='stdio'?previous.headers:{},'header')});
+  // Stored header values belong to the origin they were typed for: when the address moves to another origin they are not
+  // carried over (a kept token would be sent to a host the owner never gave it to); the owner types them again.
+  const origin=(url:string)=>{try{return new URL(url).origin;}catch{return '';}};
+  const kept=previous&&previous.transport!=='stdio'&&origin(previous.url)===origin(parsed.url)?previous.headers:{};
+  if(previous&&previous.transport!=='stdio'&&kept!==previous.headers&&parsed.headers.some(header=>header.value===undefined))
+   throw new AppError('invalid_input','주소의 호스트가 바뀌었습니다. 이전 주소에 저장한 헤더 값은 새 주소로 보내지 않습니다. 헤더 값을 다시 입력하세요.',422);
+  return McpServerStored.parse({...base,transport:parsed.transport,url:parsed.url,oauth:parsed.oauth,headers:mergeSecrets(parsed.headers,kept,'header')});
  }
  async create(input:unknown):Promise<McpServerView>{
   if(this.servers.length>=mcpLimits.maxServers)throw new AppError('invalid_input','MCP 서버는 '+mcpLimits.maxServers+'개까지 등록할 수 있습니다.',422);
@@ -206,6 +214,21 @@ export class McpServerService{
  }
  runTools(run:McpRunInfo,options:{deadlineMs?:number}={}){
   return mcpRunTools({runtime:this.runtime,servers:()=>this.servers,alwaysLoad:()=>this.always,audit:async(type,payload)=>{await this.options.audit?.(type,payload);},approvals:this.approvals,projects:this.projects},run,options);
+ }
+ /**
+  * One call for a lifecycle hook (lifecycle-hooks.ts): only a server the owner switched on, only a tool its filters let through and that
+  * needs no approval, since nobody waits at a card for a hook. The text of the answer; an error answer throws.
+  */
+ async hookCall(name:string,tool:string,input:Record<string,unknown>,signal:AbortSignal):Promise<string>{
+  const server=this.servers.find(item=>item.name===name&&item.enabled);
+  if(!server)throw new Error('켜져 있는 MCP 서버가 아닙니다: '+name);
+  if(!mcpToolAllowed(server.tools,tool)||mcpToolPolicy(server,tool)!=='allow')throw new Error('훅이 부를 수 없는 도구입니다(차단 또는 승인 필요): '+tool);
+  const connection=this.runtime.get(server.id);
+  if(!connection)throw new Error('MCP 서버에 연결할 수 없습니다: '+name);
+  await this.options.audit?.('mcp_server.hook_call',{id:server.id,name,tool});
+  const result=await connection.call(tool,input,signal),text=result.content.map(block=>block.type==='text'?block.text:'').filter(Boolean).join('\n');
+  if(result.isError)throw new Error(text.slice(0,500)||'MCP 도구가 오류를 냈습니다.');
+  return text;
  }
  /** Prompts of the servers as commands and @server:uri resources (custom-commands.ts uses it). */
  commands():McpCommandSource{return mcpCommandSource({servers:()=>this.servers,runtime:this.runtime,audit:async(type,payload)=>{await this.options.audit?.(type,payload);}});}
@@ -324,7 +347,7 @@ export function registerMcpServerRoutes(app:FastifyInstance,{service,auth,...opt
 }
 
 /** Wires MCP servers into Control (main.ts): routes, and the MCP tools of every native run (NativeAgentService.mcpTools). */
-export async function installMcpServers(agent:{mcpTools:(run:NativeRunContext)=>Promise<{tools:AgentTool[];note:string;deferred?:string[];direct?:string[];labels?:Record<string,string>}>;mcpCommands?:McpCommandSource|undefined},{app,auth,store,audit,onError,approval:approvalOptions,origin,home,codexHome}:{app:FastifyInstance;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;store:Store;audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;onError?:(error:unknown)=>void;approval?:Pick<McpApprovalOptions,'expiryMs'|'now'|'isManager'>;origin?:string;home?:string;codexHome?:string}):Promise<McpServerService>{
+export async function installMcpServers(agent:{mcpTools:(run:NativeRunContext)=>Promise<{tools:AgentTool[];note:string;deferred?:string[];direct?:string[];labels?:Record<string,string>}>;mcpCommands?:McpCommandSource|undefined;hooks?:Pick<LifecycleHooks,'mcpCall'>},{app,auth,store,audit,onError,approval:approvalOptions,origin,home,codexHome}:{app:FastifyInstance;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;store:Store;audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;onError?:(error:unknown)=>void;approval?:Pick<McpApprovalOptions,'expiryMs'|'now'|'isManager'>;origin?:string;home?:string;codexHome?:string}):Promise<McpServerService>{
  const approvals=new McpApprovals(store,{...audit?{audit}:{},...onError?{onError}:{},...approvalOptions});
  const service=new McpServerService(store,{...audit?{audit}:{},...onError?{onError}:{},approvals,...home?{home}:{},...codexHome?{codexHome}:{}});
  await service.start();
@@ -335,11 +358,16 @@ export async function installMcpServers(agent:{mcpTools:(run:NativeRunContext)=>
  };
  agent.mcpTools=run=>service.runTools({runId:run.runId,sessionId:run.sessionId,role:run.role,requester:requester(run),cwd:run.cwd,...run.ask?{ask:(question,options)=>run.ask!(question,options)}:{}});
  agent.mcpCommands=service.commands();
+ if(agent.hooks)agent.hooks.mcpCall=(server,tool,input,signal)=>service.hookCall(server,tool,input,signal);
  registerMcpServerRoutes(app,{service,auth,...origin?{origin}:{}});
  // The connector catalog (Notion, gog, Google, Afterglow, Apple Home): ready-made servers and the owner's Google OAuth client.
  const connectors=new McpConnectors(store,service,{...audit?{audit}:{},...onError?{onError}:{}});
  await connectors.start();
  registerMcpConnectorRoutes(app,{connectors,auth});
+ // The GitHub MCP Registry's remote endpoints (mcp-registry.ts): a snapshot file, read once; nothing is fetched or connected here.
+ const registry=new McpRegistryCatalog(store,service,{...audit?{audit}:{},...onError?{onError}:{}});
+ await registry.start();
+ registerMcpRegistryRoutes(app,{registry,auth});
  app.addHook('preClose',async()=>{await service.close();});
  return service;
 }

@@ -73,6 +73,9 @@ export interface NativeRunContext {
  afterRun(job:()=>Promise<void>):void;
  /** The run's effective role now (run-policy.ts: the lowest of everyone involved); absent in older wiring and tests. */
  runRole?():RunRole;
+ /** Executable session transfer cannot reissue the owner authority of a tainted or relayed run. */
+ transferBlocked?():boolean;
+ wasSessionTransfer?():Promise<boolean>;
  /** Records that the run saved an artifact (event `artifact.saved`, the chat's card; studio-tools.ts). */
  artifactSaved?(event:StudioSavedEvent):Promise<void>;
  /** The folder the run works in (its worktree, a child's working directory, else the workspace), for project files such as .mcp.json. */

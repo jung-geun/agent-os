@@ -11,6 +11,7 @@ import {McpConnectorCheckBody,McpConnectorConnectBody,McpConnectorId,McpGoogleCl
  type McpConnectorRequirementResult,type McpConnectorState,type McpConnectorValues,type McpConnectorVariant,type McpConnectorView} from '@agent-os/contracts/mcp-connectors';
 import type {McpServerInput,McpServerStored,McpToolPolicy} from '@agent-os/contracts/mcp-servers';
 import type {AuthService} from './auth.ts';
+import {connectionFailure} from './mcp-failure.ts';
 import {builtinMcpCommand,builtinMcpServers} from './mcp-builtin/index.ts';
 import type {McpOAuthPreset} from './mcp-oauth.ts';
 import {stdioEnvironment} from './mcp-runtime.ts';
@@ -247,7 +248,7 @@ export class McpConnectors{
    if(response.status===401||response.status===403)return result(true,url+' → '+response.status+' (인증 필요: 정상)');
    if(response.ok)return result(true,url+' → '+response.status);
    return result(false,url+' → HTTP '+response.status,'주소와 Afterglow 상태를 확인하세요.');
-  }catch(error){return result(false,url+' → 연결 실패: '+short(error instanceof Error?error.message:String(error),160),'주소에 이 컴퓨터에서 접속할 수 있는지 확인하세요.');}
+  }catch(error){return result(false,'연결 실패: '+(connectionFailure(error,url)?.message??'연결하지 못했습니다.'),'주소에 이 컴퓨터에서 접속할 수 있는지 확인하세요.');}
  }
  /** gog services a variant uses: fixed by the variant (Calendar) or chosen by the owner. */
  #gogServices(variant:McpConnectorVariant,values:McpConnectorValues):string[]{

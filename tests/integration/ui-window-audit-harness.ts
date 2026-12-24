@@ -11,6 +11,7 @@ import {SystemMetricsProvider} from '../../apps/web/src/system-metrics-query.tsx
 import {SystemMemoryProvider} from '../../apps/web/src/system-memory-query.tsx';
 import {applicationForPath} from '../../apps/web/src/web-desktop-apps.ts';
 import {MenubarStatusItems,MenubarStatusPopover,MenubarStatusProvider} from '../../apps/web/src/menubar.tsx';
+import {UpdateIndicator} from '../../apps/web/src/update-indicator.tsx';
 import {AgentPanel} from '../../apps/web/src/statusbar-agent-panels.tsx';
 import {useAgentBar} from '../../apps/web/src/statusbar-agent-query.tsx';
 import {DesktopResourceWidget} from '../../apps/web/src/desktop-resource-widget.tsx';
@@ -44,7 +45,7 @@ document.body.style.margin='0';
  */
 function StatusSurfaces(){
  return h(MenubarStatusProvider,{health:{ready:true},healthError:false,openApp:()=>undefined,mobile,children:h('div',{className:'desktop-status-audit'},
-  h('header',{className:'desktop-topbar'},h(MenubarStatusItems)),
+  h('header',{className:'desktop-topbar'},h(MenubarStatusItems),h(UpdateIndicator,{openApp:()=>undefined})),
   // The widget's layer as web-desktop.tsx picks it: the band on a compact screen, the corner card otherwise.
   h('main',{className:'desktop-workarea','data-widget-layer':matchMedia(compactDesktopQuery).matches?'band':'desktop',style:{position:'relative',minHeight:'760px'}},path==='/__status/widget'?h(DesktopResourceWidget,{openDetails:()=>undefined}):null),
   h(MenubarStatusPopover))});

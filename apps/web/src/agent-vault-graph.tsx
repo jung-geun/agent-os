@@ -1,9 +1,9 @@
-import {useEffect,useMemo,useRef,useState,type FormEvent,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useRef,useState,type FormEvent,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react';
 import {useQuery} from '@tanstack/react-query';
 import type {AgentVaultEdgeType,AgentVaultGraph,AgentVaultGraphArea,AgentVaultGraphNode,AgentVaultHub,AgentVaultHubItem,AgentVaultKind} from '@agent-os/contracts/agent-vault';
 import {api} from './api.ts';
 import {describeVaultError,NoteView,type VaultSelection} from './agent-vault-browser.tsx';
-import {bounds,createSimulation,placeLabels,settle,type Simulation} from './agent-vault-force.ts';
+import {bounds,createSimulation,placeLabels,settle,type LabelBounds,type Simulation} from './agent-vault-force.ts';
 
 const kindLabels:Record<AgentVaultKind,string>={knowledge:'기억',note:'문서',log:'작업 기록',worktree:'워크트리 기록',handoff:'인계'};
 const edgeLabels:Record<AgentVaultEdgeType,string>={link:'링크',replaces:'대체(정정)',tag:'같은 태그',similar:'비슷한 내용'};
@@ -231,6 +231,27 @@ function AreaCanvas({overview,colourMode,colours,onOpen}:{overview:NonNullable<A
  */
 function GraphCanvas({nodes,edges,highlight,opened,onOpen,sized,labelDensity,ariaLabel}:{nodes:CanvasNode[];edges:CanvasEdge[];highlight:string|null;opened:string|null;onOpen:(id:string)=>void;sized:boolean;labelDensity:number;ariaLabel:string}){
  const holder=useRef<HTMLDivElement>(null),svg=useRef<SVGSVGElement>(null);
+ const labelProbe=useRef<SVGTextElement>(null);
+ const [labelBounds,setLabelBounds]=useState<ReadonlyMap<string,LabelBounds>>(()=>new Map());
+ useLayoutEffect(()=>{
+  const probe=labelProbe.current;if(!probe)return;
+  let active=true;
+  const measure=()=>{
+   if(!active)return;
+   const measured=new Map<string,LabelBounds>();
+   for(const {label} of nodes){
+    if(measured.has(label))continue;
+    probe.textContent=label;
+    const {x,y,width,height}=probe.getBBox();
+    measured.set(label,{x,y,width,height});
+   }
+   probe.textContent='';setLabelBounds(measured);
+  };
+  measure();
+  void document.fonts.ready.then(measure);
+  document.fonts.addEventListener('loadingdone',measure);
+  return ()=>{active=false;document.fonts.removeEventListener('loadingdone',measure);};
+ },[nodes,sized]);
  const [size,setSize]=useState({width:640,height:420});
  const [view,setView]=useState<View>({k:1,x:0,y:0});
  const [hover,setHover]=useState<string|null>(null);
@@ -343,15 +364,16 @@ function GraphCanvas({nodes,edges,highlight,opened,onOpen,sized,labelDensity,ari
  const lit=(id:string)=>!active||id===active||near?.has(id)===true;
  // Labels: the pointer, the open and the found entry and their neighbours first, then the biggest hubs, as many as fit.
  const labels=(()=>{
-  const forced=new Set([hover,opened,highlight].filter((id):id is string=>!!id));
-  if(hover&&near&&near.size<=14)for(const id of near)forced.add(id);
-  const ranked=[...nodes].sort((a,b)=>Number(forced.has(b.id))-Number(forced.has(a.id))||b.priority-a.priority||a.id.localeCompare(b.id));
-  return placeLabels(ranked.map(node=>{const point=screen(node.id);return {id:node.id,x:point.x,y:point.y,r:radiusOf(node),text:node.label,forced:forced.has(node.id)};}),
+  const forced=[...new Set([hover,opened,highlight,...(hover&&near&&near.size<=14?near:[])].filter((id):id is string=>!!id))];
+  const order=new Map(forced.map((id,index)=>[id,index])),rank=(id:string)=>order.get(id)??Infinity;
+  const ranked=[...nodes].sort((a,b)=>rank(a.id)-rank(b.id)||b.priority-a.priority||a.id.localeCompare(b.id));
+  return placeLabels(ranked.flatMap(node=>{const bounds=labelBounds.get(node.label);if(!bounds)return [];const point=screen(node.id);return [{id:node.id,x:point.x,y:point.y,r:radiusOf(node),bounds,forced:order.has(node.id)}];}),
    {width:size.width,height:size.height,budget:Math.max(8,Math.round(size.width*size.height/labelDensity*Math.min(2,Math.max(0.9,view.k))))});
  })();
  return <div className="vault-graph" ref={holder}>
   <svg ref={svg} width={size.width} height={size.height} className="vault-graph-svg" role="img" tabIndex={0} aria-label={ariaLabel+' 방향키로 이동, + −로 확대·축소, 0으로 맞춤.'}
    onPointerDown={backgroundDown} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={keys}>
+   <text ref={labelProbe} y={4} visibility="hidden" aria-hidden="true" className={'vault-graph-label-probe'+(sized?' vault-graph-label-area':'')}/>
    <defs><marker id="vault-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" className="vault-arrow-head"/></marker></defs>
    <rect width={size.width} height={size.height} className="vault-graph-bg"/>
    <g className="vault-graph-edges">{edges.map(edge=>{

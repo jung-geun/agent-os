@@ -1,3 +1,4 @@
+import {refreshRejection} from './oauth-refresh-error.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { ProviderServiceError, type ConnectionAccount, type ConnectionPlan, type ConnectionUsage, type Credential, type UsageWindow } from './contracts.ts';
@@ -64,6 +65,12 @@ async function postToken(body: Record<string, string>, signal?: AbortSignal) {
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
   });
   // The response body can echo request details; it is never surfaced.
+  if (!response.ok && body.grant_type === 'refresh_token') {
+    const failure = await response.json().catch(() => undefined);
+    const code = typeof failure?.error === 'string' ? failure.error : failure?.error?.code;
+    if (refreshRejection({status:response.status,code})==='permanent') throw reauthentication();
+    throw new ProviderServiceError('provider_error', 'Anthropic sign-in refresh failed temporarily; try again later');
+  }
   if (response.status >= 400 && response.status < 500) throw reauthentication();
   if (!response.ok) throw new ProviderServiceError('provider_unavailable', 'Anthropic sign-in is unavailable right now; try again later');
   const parsed = tokenResponse.safeParse(await response.json().catch(() => undefined));

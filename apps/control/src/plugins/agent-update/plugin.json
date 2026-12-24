@@ -27,6 +27,7 @@
   ],
   "routes": [
     { "method": "GET", "path": "/status", "agent": "deny" },
+    { "method": "GET", "path": "/progress", "agent": "deny" },
     { "method": "POST", "path": "/check", "agent": "deny", "bodyLimit": 1024 },
     { "method": "GET", "path": "/releases", "agent": "deny" },
     { "method": "POST", "path": "/apply", "agent": "deny", "bodyLimit": 1024 },

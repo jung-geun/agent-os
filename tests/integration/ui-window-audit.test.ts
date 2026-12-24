@@ -7,6 +7,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {answer,auditWindows,type AuditWindow} from './ui-window-audit-fixtures.ts';
 import {colorSchemeStorageKey} from '../../apps/web/src/color-scheme.ts';
 import {visualScan,type VisualEntry} from './ui-visual-scan.ts';
+import {auditPart} from './ui-audit-split.ts';
 
 /*
  * Design audit of every desktop window in a real browser. Each window is the real route tree with the real stylesheets inside a
@@ -27,7 +28,7 @@ const widths=(process.env.UI_AUDIT_WIDTHS??'420,760,1200,1600').split(',').map(N
 const mobileWidths=(process.env.UI_AUDIT_MOBILE_WIDTHS??'390,768').split(',').filter(Boolean).map(Number);
 const mobileHeight=(width:number)=>width<=430?844:1024;
 const only=process.env.UI_AUDIT_ONLY?.split(',');
-// UI_AUDIT_SKIP=a,b leaves windows out; UI_AUDIT_PART=2/4 audits the second quarter of the (remaining) list, for runs split in parts.
+// UI_AUDIT_SKIP=a,b leaves windows out; UI_AUDIT_PART=2/4 audits every fourth window of the (remaining) list, from the second, for runs split in parts.
 const skip=process.env.UI_AUDIT_SKIP?.split(',')??[];
 const [part,parts]=(process.env.UI_AUDIT_PART??'1/1').split('/').map(Number) as [number,number];
 // A run split over machines: each part measures with UI_AUDIT_COLLECT=1 (its own findings still fail it, the comparison across windows is
@@ -36,7 +37,7 @@ const [part,parts]=(process.env.UI_AUDIT_PART??'1/1').split('/').map(Number) as 
 const collect=process.env.UI_AUDIT_COLLECT==='1';
 const merge=(process.env.UI_AUDIT_MERGE??'').split(',').filter(Boolean);
 if(merge.length&&(collect||parts!==1))throw new Error('UI_AUDIT_MERGE compares every window: not with UI_AUDIT_COLLECT or UI_AUDIT_PART');
-const selected=auditWindows.filter(spec=>(!only||only.includes(spec.id))&&!skip.includes(spec.id)).filter((_,index,list)=>Math.floor(index*parts/list.length)===part-1);
+const selected=auditPart(auditWindows.filter(spec=>(!only||only.includes(spec.id))&&!skip.includes(spec.id)),part,parts);
 // Theme (color-scheme.ts), applied the way the console does: UI_AUDIT_SCHEME=dark saves 다크 before the page loads, system-dark leaves
 // the choice at 시스템 and has the browser report prefers-color-scheme: dark; light (default) and system-light likewise. UI_AUDIT_DARK=1
 // is the older spelling of dark. Each page checks that the root really carries the expected data-color-scheme.
@@ -77,6 +78,9 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
  ...['statusbar-cpu','statusbar-memory','statusbar-network','statusbar-sensors','resource-widget'].flatMap(id=>['','-collector-off'].flatMap(suffix=>
   ['title','heading','text','button','secondary','padding'].map(key=>({window:id+suffix,kind:'inconsistent-'+key,
    reason:'A menu bar popover or the 시스템 리소스 widget, not an app window: it follows the menu bar\'s compact design, not the windows\' type and button scale.'})))),
+ // The menu bar's update item on that same surface (/__status/bar): the bar has no window padding.
+ ...['measured','active','good','bad'].map(id=>({window:'statusbar-update-'+id,kind:'inconsistent-padding',text:/^0px 0px$/,
+  reason:'The menu bar itself, not an app window: like the other status surfaces it has no window padding.'})),
  ...['resource-monitor-overview','task-manager-monitor-memory','task-manager-monitor-disk','task-manager-monitor-network','task-manager-monitor-gpu','task-manager-monitor-npu','task-manager-monitor-compute','task-manager-monitor-cores','task-manager-fallback-monitor'].map(window=>({window,kind:'inconsistent-heading',text:/^22px\/600$/,reason:'The 모니터 is laid out like Windows 작업 관리자 > 성능: the selected resource (CPU, 메모리, 디스크 0 …) is the large 22px title of the detail pane, the way Windows names the graph it shows.'})),
 ];
 
@@ -250,7 +254,8 @@ describe.skipIf(chrome===null&&!merge.length)('every desktop window at every wid
    const request=route.request(),url=new URL(request.url()),method=request.method();
    // Live event streams: an open stream with no events (and a long retry) is the quiet steady state of a real install.
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
-   const reply=method==='GET'?override?.(method,url.pathname,url.searchParams)??answer(method,url.pathname,url.searchParams):null;
+   // A window's own answers may cover the change its `prepare` makes; the shared ones are for reading only.
+   const reply=override?.(method,url.pathname,url.searchParams)??(method==='GET'?answer(method,url.pathname,url.searchParams):null);
    if(!reply){unmocked.add(method+' '+url.pathname);return route.fulfill({status:method==='GET'?404:409,contentType:'application/json',body:JSON.stringify({error:{code:'audit_unmocked',message:'감사용 응답이 없습니다.'}})});}
    if(reply.raw)return route.fulfill({status:reply.status??200,headers:reply.raw,body:String(reply.body)});
    return route.fulfill({status:reply.status??200,contentType:'application/json',body:JSON.stringify(reply.body)});
@@ -290,7 +295,9 @@ describe.skipIf(chrome===null&&!merge.length)('every desktop window at every wid
  }
 
  const results:Result[]=merge.flatMap(dir=>(JSON.parse(readFileSync(dir+'/report.json','utf8')) as Result[]).map(result=>({...result,
-  findings:result.findings.filter(item=>!item.kind.startsWith('inconsistent-')),accepted:result.accepted.filter(item=>!item.kind.startsWith('inconsistent-'))})));
+  findings:result.findings.filter(item=>!item.kind.startsWith('inconsistent-')),accepted:result.accepted.filter(item=>!item.kind.startsWith('inconsistent-'))})))
+  // Parts interleave windows: put them back in catalogue order, so a tie between two styles resolves as in an undivided run.
+  .sort((a,b)=>auditWindows.findIndex(spec=>spec.id===a.window)-auditWindows.findIndex(spec=>spec.id===b.window));
  // Keep the full result set for the global token comparison, but bound and name each window separately.
  for(const spec of merge.length?[]:selected){
   it(`renders ${spec.id} at every configured width`,async()=>{
@@ -303,6 +310,7 @@ describe.skipIf(chrome===null&&!merge.length)('every desktop window at every wid
     if(spec.prepare)await spec.prepare(page);
     await page.evaluate(()=>{for(const node of document.querySelectorAll('#audit-content details'))node.setAttribute('open','');});
     for(const width of widths){
+     if(spec.viewportSized)await page.setViewportSize({width,height:1000});
      await page.evaluate(value=>document.getElementById('audit-window')!.style.setProperty('--window-w',value+'px'),width);
      await settle(page);
      results.push(await audit(page,spec.id,width,unmocked,false));

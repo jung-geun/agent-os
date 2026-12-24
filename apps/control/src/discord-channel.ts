@@ -20,7 +20,7 @@ import {sniffImage,type IncomingAttachment} from './native-attachments.ts';
 import {documentBytesMatch,documentFormatOf,documentsOnlyMessage,unsupportedFileNotice} from './native-documents.ts';
 import {audioLimits,sniffAudio,type NativeVoice} from './native-voice.ts';
 import {discordVoiceKey,uploadVoice,voiceCommand} from './discord-voice.ts';
-import {DiscordVoiceCalls,type VoiceCallOptions} from './discord-voice-call.ts';
+import {DiscordVoiceCalls,readConsentButton,type VoiceCallOptions,type VoiceSessionGate} from './discord-voice-call.ts';
 import {Interaction,interactionName,interactionUser,mentionCard,typedAnswerText} from './discord-ask.ts';
 import {DiscordForms} from './discord-forms.ts';
 import {applicationCommands,CommandInteraction,pairingButtons,readPairingButton,commandMessage,commandsFile,commandsHash,commandUser,commandUserName,sideHeader} from './discord-commands.ts';
@@ -298,7 +298,7 @@ export class DiscordChannelService {
   * `threadTitleWaitMs`: how long a child's thread waits for the model's first title before it is created (default 4 s).
   * `renameWindowMs`: the sliding window in which a thread is renamed at most twice (Discord's limit; default ten minutes).
   */
- constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Draws the tables of final answers as images (discord-table-image.ts, given by main.ts); without it they are sent as text. */tables?:TableRenderer;/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;/** Channel, category and server names as Discord has them now (chat-place-names.ts), shared with the session list; one of its own when left out. */places?:DiscordPlaceNames;/** After a channel, category or server was renamed and the allowed channels' labels follow (main.ts tells the web). */onNamesChanged?:(ids:ReadonlySet<string>)=>void;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions}={}){
+ constructor(readonly store:PrivateStore,readonly agent:NativeChannelGateway,readonly options:{/** Draws the tables of final answers as images (discord-table-image.ts, given by main.ts); without it they are sent as text. */tables?:TableRenderer;/** Speech-to-text and spoken answers (native-voice.ts). */voice?:NativeVoice;/** Channel, category and server names as Discord has them now (chat-place-names.ts), shared with the session list; one of its own when left out. */places?:DiscordPlaceNames;/** After a channel, category or server was renamed and the allowed channels' labels follow (main.ts tells the web). */onNamesChanged?:(ids:ReadonlySet<string>)=>void;fetch?:typeof fetch;WebSocket?:typeof WebSocket;apiBase?:string;onError?:(error:unknown)=>void;now?:()=>number;editGapMs?:number;liveTickMs?:number;reactionGapMs?:number;titleWaitMs?:number;threadTitleWaitMs?:number;renameWindowMs?:number;/** How often open polls and surveys are checked for their closing time (default 5 s). */formTickMs?:number;/** How often the typing indicator is sent while an agent works (default 8 s; Discord shows it for 10 s). */typingEveryMs?:number;/** The least time between two moves of a live status message to the bottom of its channel (default 20 s). */moveGapMs?:number;/** Pairing codes for strangers who write in a DM, approved with /pairing (channel-pairing.ts). */pairing?:ChannelPairing;/** Generation mode (control-generation.ts): the service stays stopped until start() — only the leader generation connects, and a settings save meanwhile only saves. */startStopped?:boolean;/** Ceiling of automatic answers per channel (default 8 per 60 s). */replyLimit?:{limit:number;ms:number};/** Voice channel calls (`/voice join`), on when `voice` is given; false switches them off. */voiceCalls?:false|VoiceCallOptions;/** The owner's voice-call layer (voice-calls.ts): consent, engines, limits. */voiceSessions?:VoiceSessionGate}={}){
   this.#budget=new ReplyBudget(options.replyLimit?.limit,options.replyLimit?.ms);
   this.failures=new ChatFailures(store,'native-discord-failures.json',options.now);this.#seen=new ChatCatchUpLog(store,'native-discord-seen.json',options.now);
   this.calls=options.voice&&options.voiceCalls!==false?this.#voiceCalls(options.voice,options.voiceCalls||{}):undefined;
@@ -383,11 +383,12 @@ export class DiscordChannelService {
   return new DiscordVoiceCalls({
    botId:()=>this.#botId,
    gatewaySend:payload=>{const socket=this.#connection?.socket;if(this.#state!=='ready'||!socket||socket.readyState!==1)return false;socket.send(JSON.stringify(payload));return true;},
-   post:async(channelId,content)=>{const connection=this.#connection;if(!connection)throw new Error('Discord에 연결되어 있지 않습니다.');await this.#lane(connection,channelId).run(()=>this.#poster(connection).send(channelId,{content:content.replaceAll(connection.token,'[삭제됨]'),allowed_mentions:{parse:[]}}));},
+   post:async(channelId,content,components)=>{const connection=this.#connection;if(!connection)throw new Error('Discord에 연결되어 있지 않습니다.');await this.#lane(connection,channelId).run(()=>this.#poster(connection).send(channelId,{content:content.replaceAll(connection.token,'[삭제됨]'),allowed_mentions:{parse:[]},...components?{components}:{}}));},
    rest:async(method,path,body)=>{const connection=this.#connection;if(!connection)return {ok:false,status:0};const response=await this.#rest(connection,path,body,connection.controller.signal,method);await response.body?.cancel();return {ok:response.ok,status:response.status};},
    isAllowed:userId=>this.#config.allowedUserIds.includes(userId),
    isManager:userId=>this.isManager(userId),
    agent:this.agent,voice,report:message=>this.#report(message),
+   ...this.options.voiceSessions?{sessions:this.options.voiceSessions}:{},
   },options);
  }
 
@@ -1605,12 +1606,12 @@ export class DiscordChannelService {
   return {label:this.#mask(connection,where+' ('+(name.success?clip(name.data.name,80):guildId)+')')};
  }
  /** Posts a report line in a route's channel or thread (secrets masked, split as Discord requires). Throws with the reason. */
- async reportSend(channelId:string,text:string):Promise<void>{
+ async reportSend(channelId:string,text:string,authorize?:()=>Promise<void>):Promise<void>{
   const connection=await this.#readyConnection(30_000);
   if(!connection)throw new Error('Discord 봇이 연결되어 있지 않습니다');
   const poster=this.#poster(connection);
   try{
-   await this.#lane(connection,channelId).run(async()=>{for(const content of replyChunks(this.#mask(connection,text)))await poster.send(channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications});});
+   await this.#lane(connection,channelId).run(async()=>{if(authorize)await authorize();for(const content of replyChunks(this.#mask(connection,text)))await poster.send(channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications});});
   }catch(error){
    const status=/HTTP (\d{3})/.exec(error instanceof Error?error.message:'')?.[1];
    throw new Error(status?DiscordChannelService.reportRefusal(Number(status)):'Discord에 보내지 못했습니다');
@@ -1770,6 +1771,12 @@ export class DiscordChannelService {
   const retryOf=readRetryButton(interaction.data.custom_id);
   if(retryOf&&interaction.type===3){await this.#retryButton(connection,interaction,retryOf,note);return;}
   const pairButton=readPairingButton(interaction.data.custom_id);
+  const consentButton=interaction.type===3?readConsentButton(interaction.data.custom_id):null;
+  if(consentButton&&this.calls){
+   const user=interactionUser(interaction);
+   await note(user&&this.#config.allowedUserIds.includes(user)?this.calls.consentButton(consentButton,user):'AgentOS에 등록된 사용자만 참여할 수 있습니다. 말소리는 듣지 않습니다.');
+   return;
+  }
   if(pairButton&&interaction.type===3){await this.#pairingButton(connection,interaction,pairButton);return;}
   if(isModelPick(interaction.data.custom_id)){await this.#pickModel(connection,interaction,note);return;}
   if(isNeonButton(interaction.data.custom_id)){await this.#neonButton(connection,interaction,note);return;}

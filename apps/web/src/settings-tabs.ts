@@ -18,7 +18,7 @@ export interface SettingsTab<T extends string=string>{id:T;label:string;/** One 
 
 /** 설정 › 에이전트. */
 export const agentTabs=[
- {id:'basic',label:'기본',summary:'에이전트 켜기, 기본 모델, 답변과 대화 방식, 음성.',words:'켜기 끄기 프로바이더 기본 모델 실행 환경 응답 스타일 대기열 큐 queue 질문 추천 음성 voice stt tts'},
+ {id:'basic',label:'기본',summary:'에이전트 켜기, 기본 모델, 답변과 대화 방식, 음성.',words:'켜기 끄기 프로바이더 기본 모델 실행 환경 응답 스타일 대기열 큐 queue 질문 추천 음성 voice stt tts 음성 통화 discord realtime 동의'},
  {id:'model',label:'모델·추론',summary:'추론 강도와 빠른 모드, 하위 에이전트와 검토 모델. 등급별 자동 선택 모델은 모델 등급 화면에서 고릅니다.',words:'추론 강도 effort 빠른 모드 fast 하위 에이전트 서브 에이전트 모델 advisor 검토 등급 tier'},
  {id:'failover',label:'장애 대비',summary:'모델 요청이 실패하거나 계정 한도가 닳았을 때 어떻게 이어 갈지.',words:'장애 전환 failover fallback 재시도 한도 초기화권 reset pass 계정 분산'},
  {id:'safety',label:'권한·안전',summary:'도구 실행 권한 모드, 작업 폴더 제한, 명령 격리, 확인 카드와 비밀 가림.',words:'권한 모드 permission 작업 폴더 제한 샌드박스 sandbox 격리 확인 카드 비밀 가림 redact 공유 링크'},

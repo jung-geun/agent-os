@@ -87,6 +87,10 @@ export async function* timed<T extends {type:string}>(timer:{see(type:string):vo
  * page knows (NativeUsageSource is a closed list in strict answers); the statistics list them as a source of their own by this origin.
  */
 export const neonUsageOrigin='neon-plan';
+/** `origin` of the auto mode classifier's requests (auto-mode.ts): `source` 'side' for the same reason, listed as a source of its own. */
+export const autoModeUsageOrigin='auto-mode';
+/** `origin` of the requests that start a 5-hour quota window (window-opener.ts); a source of their own like Neon plans, for the same reason. */
+export const windowOpenOrigin='window-open';
 /** What the token columns of the Neon source leave out: totals without a split, and requests the CLI gave no count for. */
 function neonDetail(neon:{totalOnly:number;totalTokens:number;unknown:number}):string|null{
  return [neon.totalOnly?'입력·출력 구분 없이 합계만: '+neon.totalTokens.toLocaleString('en-US')+' 토큰 ('+neon.totalOnly+'회)':'',neon.unknown?'토큰 수 알 수 없음: '+neon.unknown+'회':''].filter(Boolean).join(' · ')||null;
@@ -298,7 +302,7 @@ export class NativeUsageStats {
    const model=models.get(modelKey)??{sum:new Sum(),label:usage.model,detail:providerName(usage.provider)};model.sum.add(usage);models.set(modelKey,model);
    const provider=providers.get(usage.provider)??{sum:new Sum(),accounts:new Set<string>()};provider.sum.add(usage);provider.accounts.add(usage.connectionId);providers.set(usage.provider,provider);
    const account=accounts.get(usage.connectionId)??{sum:new Sum(),label:usage.connectionLabel??'',provider:usage.provider};account.sum.add(usage);if(usage.connectionLabel)account.label=usage.connectionLabel;accounts.set(usage.connectionId,account);
-   const sourceKey=usage.origin===neonUsageOrigin?neonUsageOrigin:usage.source,source=sources.get(sourceKey)??new Sum();source.add(usage);sources.set(sourceKey,source);
+   const sourceKey=usage.origin===neonUsageOrigin||usage.origin===autoModeUsageOrigin||usage.origin===windowOpenOrigin?usage.origin:usage.source,source=sources.get(sourceKey)??new Sum();source.add(usage);sources.set(sourceKey,source);
    if(sourceKey===neonUsageOrigin&&usage.input+usage.output===0){if(typeof usage.totalTokens==='number'){neon.totalOnly++;neon.totalTokens+=usage.totalTokens;}else neon.unknown++;}
   }
   const accountLabel=(id:string,stored?:string)=>connections.get(id)?.label||stored||'삭제된 연결 ('+id.slice(0,8)+')';
@@ -336,7 +340,7 @@ export class NativeUsageStats {
    models:[...models].map(([key,item])=>group(key,item.label,item.detail,item.sum)).sort(byWeight),
    providers:[...providers].map(([key,item])=>group(key,providerName(key),item.accounts.size+'개 계정',item.sum)).sort(byWeight),
    accounts:[...accounts].map(([key,item])=>{const connection=connections.get(key);return group(key,accountLabel(key,item.label),providerName(item.provider),item.sum,connection?{subscription:connection.account!==undefined&&connection.account!==null}:{});}).sort(byWeight),
-   sources:[...sources].map(([key,sum])=>key===neonUsageOrigin?group(key,'Neon 계획 (/neon)',neonDetail(neon),sum):group(key,nativeUsageSourceLabels[key as NativeUsageSource],null,sum)).sort(byWeight),
+   sources:[...sources].map(([key,sum])=>key===neonUsageOrigin?group(key,'Neon 계획 (/neon)',neonDetail(neon),sum):key===autoModeUsageOrigin?group(key,'자동 모드 분류기',null,sum):key===windowOpenOrigin?group(key,'5시간 창 미리 열기','AgentOS가 새 창을 시작하려고 스스로 보낸 요청',sum):group(key,nativeUsageSourceLabels[key as NativeUsageSource],null,sum)).sort(byWeight),
    latest,
    errors:[...requestErrors,...runErrors].sort((a,b)=>b.at.localeCompare(a.at)).slice(0,errorLimit),
    errorKinds:[...kinds.values()].map(kind=>({...kind,statuses:kind.statuses.sort((a,b)=>a-b)})).sort((a,b)=>b.count-a.count||b.lastAt.localeCompare(a.lastAt)),

@@ -37,11 +37,11 @@ export const TaskGraphInput=z.object({
  action:z.enum(['create','status','cancel','retry']),
  title:z.string().trim().min(1).max(120).optional(),
  nodes:z.array(TaskGraphNodeInput).min(1).max(taskGraphLimits.nodes).optional(),
- concurrency:z.number().int().min(1).max(taskGraphLimits.maxConcurrency).optional(),
+ concurrency:z.number().int().min(1).max(taskGraphLimits.maxConcurrency).optional(),independent:z.boolean().optional(),
  graphId:z.uuid().optional(),nodeId:z.string().max(128).optional(),
 }).strict();
 export type TaskGraphInput=z.infer<typeof TaskGraphInput>;
-export const taskGraphDescription='Hand over dependent sub-agent tasks once: AgentOS starts each when all it dependsOn succeeded, at most `concurrency` (default 4) at a time, and tells you once when everything settled. Do not poll. create {title, nodes:[{id,title,task,role,dependsOn,cwd?,model?,tier?,effort?}], concurrency}: each node runs like spawn_agent (same limits, models, worktrees, approvals); its task must be self-contained and gets a short summary of its dependencies\' results. A failed node blocks its dependants, the rest goes on, nothing is retried by itself. status {graphId?}; cancel {graphId} also stops running nodes; retry {graphId, nodeId} runs a failed node again. Full result: wait_agent with the node\'s runId. A dependant sees changes made in a worktree only once they are merged: say so in its task.';
+export const taskGraphDescription='Hand over dependent sub-agent tasks once: AgentOS starts each when all it dependsOn succeeded, at most `concurrency` (default 4) at a time, and tells you once when everything settled. Do not poll. create {title, nodes:[{id,title,task,role,dependsOn,cwd?,model?,tier?,effort?}], concurrency, independent?}: each node runs like spawn_agent (same limits, models, worktrees, approvals); its task must be self-contained and gets a short summary of its dependencies\' results. A failed node blocks its dependants, the rest goes on, nothing is retried by itself. status {graphId?}; cancel {graphId} also stops running nodes; retry {graphId, nodeId} runs a failed node again. Full result: wait_agent with the node\'s runId. A dependant sees changes made in a worktree only once they are merged: say so in its task.';
 
 /** What the host works with: a graph's row. */
 export interface TaskGraphRow {id:string;sessionId:string;runId:string;title:string;concurrency:number;state:TaskGraphState;round:number;requester:NativeRequester|null;/** Everyone else whose words went into an earlier run it worked for (kept over a retry): all of them must still be allowed. */steered:NativeRequester[];
@@ -58,6 +58,9 @@ export interface TaskGraphStart {runId:string;context:(nonce:string)=>string}
 export type Admission={start:(input:TaskGraphStart)=>Promise<void>}|{hold:string;owner:boolean}|{refuse:string};
 export interface TaskGraphHost {
  db:Database;
+ initBoard?:(sql:Database['sql'],id:string,sessionId:string,runId:string)=>Promise<void>;
+ independent?:(id:string)=>Promise<boolean>;
+ boardWaiting?:(sessionId:string,runId:string)=>Promise<boolean>;
  /** This process: its generation id, or an id of its own outside generation mode. */
  owner:string;
  /** Whether another process that claimed a start still lives (it reports the run itself). */
@@ -165,13 +168,14 @@ export class TaskGraphs {
  }
 
  // ---- the tool's actions ----
- async create(caller:TaskGraphCaller,input:{title?:string|undefined;nodes:readonly TaskGraphNodeInput[];concurrency?:number|undefined}):Promise<TaskGraphRow>{
+ async create(caller:TaskGraphCaller,input:{title?:string|undefined;nodes:readonly TaskGraphNodeInput[];concurrency?:number|undefined;independent?:boolean|undefined}):Promise<TaskGraphRow>{
   const concurrency=input.concurrency??taskGraphLimits.concurrency;
   try{validateTaskDag({nodes:input.nodes,concurrency});}catch(error){throw new AppError('invalid_input','작업 그래프가 올바르지 않습니다: '+(error instanceof Error?error.message:String(error)),422);}
   const id=randomUUID(),at=now(),title=input.title??clip(input.nodes[0]!.title,100);
   await this.host.db.tx(async sql=>{
    await this.#room(sql,caller.sessionId);
    await sql`INSERT INTO native_task_graphs(id,session_id,run_id,title,concurrency,requester,steered,model,tainted,read_secret,created_at,updated_at) VALUES(${id},${caller.sessionId},${caller.runId},${title},${concurrency},${JSON.stringify(caller.requester)},${JSON.stringify(caller.steered??[])},${caller.model?JSON.stringify(caller.model):null},${caller.tainted?1:0},${caller.readSecret?1:0},${at},${at})`;
+   if(input.independent)await this.host.initBoard?.(sql,id,caller.sessionId,caller.runId);
    for(const [position,node] of input.nodes.entries()){
     const {id:nodeId,title:name,task,role,dependsOn,...options}=node;
     await sql`INSERT INTO native_task_graph_nodes(graph_id,node_id,position,title,task,role,depends_on,options) VALUES(${id},${nodeId},${position},${name},${task},${role},${JSON.stringify(dependsOn)},${JSON.stringify(options)})`;
@@ -336,6 +340,7 @@ export class TaskGraphs {
   if(state==='succeeded'){await this.#fail(task,saidFailed+': '+oneLine(final??''));return;}
   if(state==='interrupted'){
    // Stopped by an update or a forced restart: AgentOS continues it in the same conversation (resumeWorkers); not lost yet.
+   if(await this.host.boardWaiting?.(sessionId,runId))return;
    if(run!.error_code==='upgrade_suspended'&&Date.now()-Date.parse(String(run!.finished_at))<taskGraphLimits.suspendedMs)return;
    await this.#fail(task,lostNodeText);return;
   }
@@ -363,7 +368,7 @@ export class TaskGraphs {
   });
  }
  async #start(graph:TaskGraphRow,node:TaskGraphNodeRow,nodes:readonly TaskGraphNodeRow[],start:(input:TaskGraphStart)=>Promise<void>):Promise<boolean>{
-  const before=await Promise.all(nodes.filter(item=>node.dependsOn.includes(item.id)).map(async item=>({id:item.id,title:item.title,result:item.result,worktree:item.runId?await this.host.worktree(item.runId).catch(()=>''):''})));
+  const before=await this.host.independent?.(graph.id)?[]:await Promise.all(nodes.filter(item=>node.dependsOn.includes(item.id)).map(async item=>({id:item.id,title:item.title,result:item.result,worktree:item.runId?await this.host.worktree(item.runId).catch(()=>''):''})));
   const runId=randomUUID();
   if(!await this.#claim(graph,node,runId))return false;
   let full=false;
@@ -398,7 +403,7 @@ export class TaskGraphs {
   if((this.#announced.get(key)??0)>Date.now())return;
   this.#announced.set(key,Infinity);
   const nodes=await this.nodes(graph.id),part=(state:TaskGraphNodeState,say:(node:TaskGraphNodeRow)=>string)=>nodes.filter(node=>node.state===state).map(node=>node.id+say(node));
-  const failed=part('failed',node=>' 실패: '+clip(oneLine(node.error??''),200)),done=part('succeeded',node=>': '+clip(oneLine(node.result??''),Math.max(40,Math.floor(900/nodes.length))));
+  const independent=await this.host.independent?.(graph.id),failed=part('failed',node=>independent?' 실패':' 실패: '+clip(oneLine(node.error??''),200)),done=independent?[]:part('succeeded',node=>': '+clip(oneLine(node.result??''),Math.max(40,Math.floor(900/nodes.length))));
   this.host.announce(graph,{key,state:graph.state==='succeeded'?'succeeded':'partial',text:[taskGraphLine(nodes),...failed,...done].join(' / '),
    lost:()=>{this.#announced.set(key,Date.now()+(this.host.retellMs??taskGraphLimits.retellMs));},
    delivered:()=>{void this.sql`UPDATE native_task_graphs SET notified_at=${now()} WHERE id=${graph.id} AND round=${graph.round}`.catch(error=>this.host.onError(error));}});

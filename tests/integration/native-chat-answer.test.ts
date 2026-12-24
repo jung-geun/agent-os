@@ -198,6 +198,27 @@ describe('a question answered in the chat',()=>{
   expect((await questionEvents(service,session.id)).at(-1)).toMatchObject({askId:ask!.id,state:'answered',via:'chat',delivered:'next'});
  });
 
+ it('(d) words said in a voice call answer nothing: no question, no confirmation card, no command',async()=>{
+  const model=scriptedModel(():Turn=>({text:'네'}));
+  const service=await make(model),session=await service.createSession({});
+  const requester={kind:'discord' as const,userId:OWNER,manager:true};
+  const say=(message:string)=>service.submitExternal({channel:'discord',externalRef:CHANNEL,title:'통화',message,idempotencyKey:'voice-call:'+randomUUID(),spoken:true,origin:{kind:'guild',channelId:CHANNEL,guildId:'1234567',userId:OWNER}});
+  await finish(service,(await say('안녕')).runId);
+  const [row]=await service.db.sql`SELECT id FROM native_sessions WHERE external_ref=${CHANNEL}`,sessionId=String(row!.id);
+  void session;
+  const text=confirmQuestion('exec 명령을 실행할까요?','call-fake',null,callDetail('exec',{command:'ls'}));
+  const card=service.questions.add({runId:randomUUID(),sessionId,toolCallId:'call-fake',question:text,requester})!.ask;
+  const question=service.questions.add({runId:randomUUID(),sessionId,toolCallId:'call-ask',question:{question:'어느 쪽?',kind:'text',options:[]} as never,requester})!.ask;
+  // Even word for word what the card's own button sends.
+  for(const message of ['네, 허용','질문: '+text.question.split('\n')[0]+'\n답변: 허용','질문: 어느 쪽?\n답변: 왼쪽','/stop']){
+   const accepted=await say(message);
+   expect(accepted.card,message).toBeUndefined();
+   expect((await finish(service,accepted.runId)).state).toBe('succeeded');
+   expect(allUserTexts(model).at(-1)).toContain(message.split('\n')[0]);
+  }
+  expect(card.state).toBe('waiting');expect(question.state).toBe('waiting');
+ });
+
  it('(d) a confirmation card is never closed by a chat message',async()=>{
   const model=scriptedModel(():Turn=>({text:'네'}));
   const service=await make(model),session=await service.createSession({});

@@ -15,7 +15,7 @@ import {answer} from './ui-window-audit-fixtures.ts';
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const shots='/tmp/agentos-composer-shots2';
-const chrome=await chromium.launch({channel:'chrome',headless:true,args:['--autoplay-policy=no-user-gesture-required']}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true,args:['--autoplay-policy=no-user-gesture-required']}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true,args:['--autoplay-policy=no-user-gesture-required']}):null);
 const created='7a1b2c3d-1111-4222-8333-444455556666';
 const liveStatus=(engine='pipeline')=>({
  settings:{engine,openaiModel:'gpt-realtime-2.1',openaiVoice:'marin',geminiModel:'gemini-2.5-flash-native-audio-latest',geminiVoice:'Kore',pipelineTts:'auto',pipelineVoice:'',vadSensitivity:'medium',pushToTalk:false,language:''},

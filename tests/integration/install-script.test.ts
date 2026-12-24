@@ -113,7 +113,9 @@ async function install(options:{args?:string[];env?:Record<string,string>;os?:st
  await writeFile(join(shims,'id'),'#!/bin/sh\nif [ "$1" = -u ]; then echo '+(options.uid??'501')+'; else /usr/bin/id "$@"; fi\n');
  // sysctl: never "translated" (the shimmed uname decides).
  await writeFile(join(shims,'sysctl'),'#!/bin/sh\necho 0\n');
- for(const shim of ['uname','id','sysctl'])await chmod(join(shims,shim),0o755);
+ // Never use a developer's installed gh; the explicit fake tokens below cover authenticated requests.
+ await writeFile(join(shims,'gh'),'#!/bin/sh\nexit 1\n');
+ for(const shim of ['uname','id','sysctl','gh'])await chmod(join(shims,shim),0o755);
  if(options.node!==false){await mkdir(join(shims,'nodebin'),{recursive:true});await writeFile(join(shims,'nodebin','node'),'#!/bin/sh\nexec "'+realNode+'" "$@"\n');await chmod(join(shims,'nodebin','node'),0o755);}
  const env={HOME:user,PATH:shims+(options.node===false?'':':'+join(shims,'nodebin'))+':/usr/bin:/bin:/usr/sbin:/sbin',TMPDIR:scratch,AGENT_OS_HOME:home,AGENTOS_BIN_DIR:bin,
   AGENTOS_GITHUB_URL:base+'/gh',AGENTOS_GITHUB_API:base+'/api',AGENTOS_NODE_MIRROR:base+'/node',AGENTOS_RELEASE_REPO:'acme/agentos',...options.env};
@@ -226,6 +228,18 @@ describe('scripts/install.sh',()=>{
   const updated=await install({scratch,args:['--update']});
   expect(updated.code,updated.stderr).toBe(0);
   expect((await calls(updated.home)).at(-1)).toMatchObject({version:'9.9.8',args:['update','--home',updated.home,'--version','9.9.9','--yes']});
+ },90_000);
+
+ it('redownloads an older, non-local bundle and delegates the downgrade to the current release',async()=>{
+  const scratch=join(root,'older');
+  const first=await install({scratch,args:['--version','9.9.9']});
+  expect(first.code,first.stderr).toBe(0);
+  expect(existsSync(join(first.home,'releases','9.9.8'))).toBe(false);
+  requests=[];
+  const older=await install({scratch,args:['--version','9.9.8','--update']});
+  expect(older.code,older.stderr).toBe(0);
+  expect(assetRequests().map(request=>request.url)).toEqual([expect.stringContaining('/v9.9.8/agentos-9.9.8-')]);
+  expect((await calls(older.home)).at(-1)).toMatchObject({version:'9.9.9',args:['update','--home',older.home,'--version','9.9.8','--yes']});
  },90_000);
 
  it('fetches Node 24.22.1 (checksum checked) into <home>/runtime/node when none is on PATH, and refuses a bad Node checksum',async()=>{

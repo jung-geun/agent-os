@@ -162,7 +162,7 @@ describe('file explorer service and routes',()=>{
  it('refuses protected paths for the Trash and moves an ordinary file, shrinking a finished scan',async()=>{
   const {home,explorer,scans,trashed}=await setup();
   try{
-   for(const path of [join(root,'private'),join(root,'private','state.bin'),join(root,'agentos'),join(root,'agentos','current'),join(root,'agentos','workspace'),home,join(home,'Documents'),'/','/System/Library','/Users','/Applications','/usr/bin/env',join(root,'link-private','state.bin')])
+   for(const path of [join(root,'private'),join(root,'private','state.bin'),join(root,'agentos'),join(root,'agentos','current'),join(root,'agentos','workspace'),home,join(home,'Documents'),'/',...(process.platform==='darwin'?['/System/Library','/Users','/Applications']:[]),'/usr/bin/env',join(root,'link-private','state.bin')])
     await expect(explorer.trash(path),path).rejects.toMatchObject({code:'forbidden'});
    await expect(explorer.trash(join(home,'missing.bin'))).rejects.toMatchObject({code:'not_found'});
    // A symlink to a protected folder moves as a link: the folder it points at stays where it is.

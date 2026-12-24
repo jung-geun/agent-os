@@ -36,6 +36,8 @@ export interface Modals {
  prompt(options:{title:string;body:string[];initial?:string;secret?:boolean}):Promise<string|null>;
  choose(options:{title:string;body?:string[];items:{label:string;detail?:string}[];selected?:number}):Promise<number|null>;
  message(options:{title:string;body:string[]}):Promise<void>;
+ /** A message that closes by itself when `until` settles (true); false when it was closed first (Esc). */
+ wait(options:{title:string;body:string[]},until:Promise<unknown>):Promise<boolean>;
 }
 export interface MouseControl {readonly on:boolean;set(on:boolean):void}
 export interface AppContext {
@@ -59,7 +61,8 @@ type Modal=
  |{kind:'confirm';title:string;body:string[];word?:string|undefined;action:string;editor:Editor;resolve:(value:boolean)=>void;error?:string}
  |{kind:'prompt';title:string;body:string[];editor:Editor;secret?:boolean;resolve:(value:string|null)=>void}
  |{kind:'choose';title:string;body:string[];items:{label:string;detail?:string}[];selected:number;offset:number;resolve:(value:number|null)=>void}
- |{kind:'message';title:string;body:string[];offset:number;resolve:()=>void};
+ |{kind:'message';title:string;body:string[];offset:number;resolve:()=>void}
+ |{kind:'wait';title:string;body:string[];resolve:(value:boolean)=>void};
 
 export const helpText=[
  ui('전체: Esc/q 대화로 · ? 도움말 · Ctrl+C 바로 끝내기 · Ctrl+L 다시 그리기 · 마우스 휠 스크롤'),
@@ -111,6 +114,14 @@ export class App implements Modals {
   this.open({kind:'choose',title:options.title,body:options.body??[],items:options.items,selected:Math.min(options.selected??0,Math.max(0,options.items.length-1)),offset:0,resolve});
   return promise;
  }
+ wait(options:{title:string;body:string[]},until:Promise<unknown>){
+  const {promise,resolve}=Promise.withResolvers<boolean>();
+  const modal:Modal={kind:'wait',title:options.title,body:options.body,resolve};
+  this.open(modal);
+  const settled=()=>{if(this.modalState===modal){this.modalState=null;resolve(true);this.invalidate();}};
+  until.then(settled,settled);
+  return promise;
+ }
  message(options:{title:string;body:string[]}){
   const {promise,resolve}=Promise.withResolvers<void>();
   this.open({kind:'message',title:options.title,body:options.body,offset:0,resolve});
@@ -125,7 +136,7 @@ export class App implements Modals {
   const modal=this.modalState;
   if(!modal)return;
   this.modalState=null;
-  if(modal.kind==='confirm')modal.resolve(false);else if(modal.kind==='prompt')modal.resolve(null);else if(modal.kind==='choose')modal.resolve(null);else modal.resolve();
+  if(modal.kind==='confirm'||modal.kind==='wait')modal.resolve(false);else if(modal.kind==='prompt')modal.resolve(null);else if(modal.kind==='choose')modal.resolve(null);else modal.resolve();
  }
 
  /** One key. Ctrl+C always quits; a dialog gets keys before the screen, the screen before the shell. */
@@ -157,6 +168,9 @@ export class App implements Modals {
     if(key.name==='up'||key.name==='pageup'){modal.offset=Math.max(0,modal.offset-(key.name==='up'?1:10));return;}
     if(key.name==='down'||key.name==='pagedown'){modal.offset+=key.name==='down'?1:10;return;}
     if(key.name==='enter'||key.name==='escape'||key.name==='char')finish(()=>modal.resolve());
+    return;
+   case 'wait':
+    if(key.name==='escape')finish(()=>modal.resolve(false));
     return;
    case 'choose':
     if(key.name==='up')modal.selected=Math.max(0,modal.selected-1);
@@ -217,6 +231,7 @@ export class App implements Modals {
  private modalHints(modal:Modal){
   switch(modal.kind){
    case 'message':return ui('Enter/Esc 닫기 · ↑↓ 스크롤');
+   case 'wait':return ui('기다리는 중 · Esc 취소');
    case 'choose':return ui('↑↓ 고르기 · Enter 선택 · Esc 취소');
    case 'prompt':return ui('Enter 확인 · Esc 취소');
    case 'confirm':return modal.word?'"'+modal.word+ui('" 입력 후 Enter · Esc 취소'):'y/Enter '+modal.action+ui(' · n/Esc 취소');
