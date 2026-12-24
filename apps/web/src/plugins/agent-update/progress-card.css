@@ -1,0 +1,39 @@
+/* 설정 › 업데이트: the running update (progress-card.tsx). Colours are the theme's tokens, so light and dark need no rules of their own. */
+.update-card{display:grid;gap:10px;min-width:0;margin:0 0 16px;padding:14px 16px;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface-2);color:var(--text);font-size:14px}
+.update-card[data-tone="good"]{border-color:var(--success);background:var(--success-soft)}
+.update-card[data-tone="warn"]{border-color:var(--warning);background:var(--warning-soft)}
+.update-card[data-tone="bad"]{border-color:var(--error);background:var(--error-soft)}
+.update-card-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-width:0}
+.update-card h3{flex:1 1 220px;min-width:0;margin:0;font-size:15px;font-weight:650;line-height:1.4;color:var(--text-strong);overflow-wrap:anywhere}
+.update-card-facts{font-size:12.5px;color:var(--text);font-variant-numeric:tabular-nums}
+.update-card-text{margin:0;line-height:1.5;overflow-wrap:anywhere}
+.update-card-text[data-kind="reason"]{white-space:pre-wrap;max-height:220px;overflow:auto}
+.update-card-more>summary{width:fit-content;padding:4px 0;cursor:pointer}
+.update-bar{display:flex;gap:3px;height:8px}
+.update-bar>span{flex:1;min-width:0;border-radius:3px;background:var(--border-strong);overflow:hidden}
+.update-bar>span[data-state="done"]{background:var(--accent)}
+.update-bar>span[data-state="failed"]{background:var(--error)}
+.update-bar>span[data-state="skipped"]{background:var(--border-strong)}
+.update-bar>span[data-state="active"]{flex:2;background:linear-gradient(90deg,var(--border-strong) 0 30%,var(--accent) 50%,var(--border-strong) 70%) 100% 0/300% 100%;animation:update-move 1.6s linear infinite}
+.update-bar>span[data-state="active"][data-measured]{background:linear-gradient(90deg,var(--accent) var(--update-part),var(--border-strong) 0);animation:none}
+@keyframes update-move{to{background-position:0 0}}
+/* In order from top to bottom, in two columns where there is room. */
+.update-stages{list-style:none;margin:0;padding:0;columns:2 260px;column-gap:28px}
+.update-stages>li{display:flex;align-items:flex-start;gap:8px;min-width:0;padding:4px 0;break-inside:avoid;line-height:1.4;color:var(--muted)}
+.update-stages>li:is([data-state="active"],[data-state="failed"]){color:var(--text-strong);font-weight:600}
+.update-stages>li[data-state="done"]{color:var(--text)}
+.update-stage-name{flex:1;min-width:0;overflow-wrap:anywhere}
+.update-stage-name small{display:block;font-size:12.5px;font-weight:400;color:var(--text);font-variant-numeric:tabular-nums}
+.update-stage-time{flex:none;font-size:12.5px;font-weight:400;font-variant-numeric:tabular-nums}
+.update-stage-mark,.update-spinner{display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;width:18px;height:18px;border-radius:50%;font-size:11px;font-style:normal;font-weight:800;line-height:1}
+.update-stage-mark{margin-top:1px;border:2px solid var(--border-strong)}
+.update-stages>li[data-state="done"]>.update-stage-mark{border:0;background:var(--success);color:var(--surface)}
+.update-stages>li[data-state="failed"]>.update-stage-mark{border:0;background:var(--error);color:var(--surface)}
+.update-stages>li[data-state="skipped"]>.update-stage-mark{border:0}
+.update-spinner,.update-stages>li[data-state="active"]>.update-stage-mark{border:2px solid var(--border-strong);border-top-color:var(--accent-text);animation:update-spin 1s linear infinite}
+.update-spinner{width:14px;height:14px;margin-right:8px;vertical-align:-2px}
+@keyframes update-spin{to{transform:rotate(360deg)}}
+.update-hidden{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.agent-update-blocked{margin:0;font-size:14px;color:var(--text);overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){.update-bar>span[data-state="active"]{animation:none;background:repeating-linear-gradient(135deg,var(--accent) 0 5px,var(--border-strong) 5px 10px)}.update-bar>span[data-state="active"][data-measured]{background:linear-gradient(90deg,var(--accent) var(--update-part),var(--border-strong) 0)}.update-spinner,.update-stages>li[data-state="active"]>.update-stage-mark{animation:none}}
+@media (forced-colors:active){.update-bar>span,.update-stage-mark{forced-color-adjust:none}}

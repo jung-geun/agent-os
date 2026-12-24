@@ -105,6 +105,8 @@ export class VoiceConnection {
  get daveOffered(){return this.options.dave!==false&&!!this.server.channelId&&/^\d{5,25}$/.test(this.server.channelId);}
  /** The user a received SSRC belongs to, as the server said with op 5. */
  userOf(ssrc:number){return this.users.get(ssrc)??null;}
+ /** Every SSRC whose user is known. */
+ speakers(){return [...this.users];}
 
  /** Opens the connection; resolves once audio can flow both ways, rejects with the reason it cannot. */
  connect():Promise<void>{
@@ -279,21 +281,32 @@ export class VoiceConnection {
 
  /**
   * Sends Opus packets in real time (each after the previous one's duration, drift-corrected), then five silence frames and
-  * Speaking off. Stops early when `signal` aborts (barge-in). Resolves true when every packet was sent.
+  * Speaking off. Stops early when `signal` aborts (barge-in). Resolves true when every packet was sent. `packets` may still be in the
+  * making; `sent` is told the length of each packet as it goes out, `unsent` a packet taken from the source that no longer went out.
   */
- async play(packets:readonly Uint8Array[],signal?:AbortSignal):Promise<boolean>{
+ async play(packets:Iterable<Uint8Array>|AsyncIterable<Uint8Array>,signal?:AbortSignal,sent?:(ms:number)=>void,unsent?:(packet:Uint8Array)=>void):Promise<boolean>{
   if(!this.crypto)throw new VoiceConnectError('음성 연결이 준비되지 않았습니다.',null);
   // An end-to-end encrypted call whose group is still forming: wait a little for our key instead of dropping the start.
   const waitUntil=performance.now()+(this.options.daveWaitMs??5_000);
   while(this.dave&&this.dave.protocolVersion>0&&!this.dave.encrypting&&!this.closed&&!signal?.aborted&&performance.now()<waitUntil)await delay(50,undefined,{ref:false});
   this.setSpeaking(true);
-  const start=performance.now();
-  let elapsedMs=0,completed=true;
+  let start=performance.now(),elapsedMs=0,completed=true;
+  const iterator=Symbol.asyncIterator in packets?packets[Symbol.asyncIterator]():null,list=iterator?null:(packets as Iterable<Uint8Array>)[Symbol.iterator]();
   try{
-   for(const packet of packets){
+   for(;;){
     if(signal?.aborted||this.closed){completed=false;break;}
-    const samples=opusPacketSamples(packet)||960;
+    let next:IteratorResult<Uint8Array>;
+    if(iterator){
+     // Audio that is still being made may come late: the clock waits for it instead of catching up in a burst.
+     const asked=performance.now();
+     next=await iterator.next();
+     start+=Math.max(0,performance.now()-Math.max(asked,start+elapsedMs));
+     if(signal?.aborted||this.closed){completed=false;if(!next.done)unsent?.(next.value);break;}
+    }else next=list!.next();
+    if(next.done)break;
+    const packet=next.value,samples=opusPacketSamples(packet)||960;
     this.sendPacket(packet,samples);
+    sent?.(samples/48);
     elapsedMs+=samples/48;
     const wait=start+elapsedMs-performance.now();
     if(wait>1)await delay(wait,undefined,{ref:false});

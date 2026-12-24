@@ -4,7 +4,7 @@
  * `origin` marks an event caused by an automation's own run (loop guard); the engine also attributes events by run and session id.
  * Event names and their data fields are listed in packages/contracts/src/automation.ts (automationEvents, automationEventFields).
  */
-export interface AutomationEventOrigin {automationId:string;depth:number}
+export interface AutomationEventOrigin {automationId:string;depth:number;contentScoped?:boolean}
 export interface AutomationBusEvent {event:string;data:Record<string,unknown>;at:string;origin?:AutomationEventOrigin|undefined}
 type Listener=(event:AutomationBusEvent)=>void;
 const listeners=new Set<Listener>();

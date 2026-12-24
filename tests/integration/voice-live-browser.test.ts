@@ -14,7 +14,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
  */
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const shots='/tmp/agentos-voice-live-shots';
-const chrome=await chromium.launch({channel:'chrome',headless:true,args:['--autoplay-policy=no-user-gesture-required']}).then(browser=>browser,()=>null);
+const chrome=await chromium.launch({channel:'chrome',headless:true,args:['--autoplay-policy=no-user-gesture-required']}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true,args:['--autoplay-policy=no-user-gesture-required']}):null);
 const session='7a1b2c3d-1111-4222-8333-444455556666';
 
 describe.skipIf(chrome===null)('live voice overlay in a real browser',()=>{

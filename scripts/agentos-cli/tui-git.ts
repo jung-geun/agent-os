@@ -1,12 +1,15 @@
 import {z} from 'zod';
-import {defaultProtectedBranches,GitHostKeys,GitSourceList,GitSourceView,gitSourceKindInfo,gitSourceKinds,type GitSourceKind} from '@agent-os/contracts/git-sources';
+import {defaultProtectedBranches,GitHostKeys,gitHostKeyTrouble,GitSourceList,GitSourceView,gitSourceKindInfo,gitSourceKinds,type GitSourceKind} from '@agent-os/contracts/git-sources';
+import {GitHostKeyCheck,gitHostKeyAdvice,isGitLoginKind} from '@agent-os/contracts/git-login';
 import type {Modals} from './tui-app.ts';
 import type {ControlClient} from './client.ts';
+import {confirmHostKey,gitLoginFlow,hostKeyPath,loginLines} from './git-login.ts';
 import {sourceDetail} from './git.ts';
 
 /*
  * `/git` in the agent TUI (docs/tui.md, docs/git-sources.md): the registered Git hosts in a list; choosing one tests, rotates the token
- * or removes it; "새 Git 소스" walks through kind → name → host → token (drawn as dots) or SSH key with its host key → repositories.
+ * or removes it, pins a missing host key or signs in again; "GitHub·GitLab 로그인" asks as `gh auth login` does (git-login.ts);
+ * "새 Git 소스" walks through kind → name → host → token (drawn as dots) or SSH key with its host key → repositories.
  * Through the same CLI routes as `agentos git`; nothing typed here is echoed or kept by the TUI.
  */
 const base='/api/cli/git-sources',at=(id:string)=>base+'/'+encodeURIComponent(id);
@@ -16,17 +19,27 @@ const list=(value:string)=>value.split(/[\n,]+/).map(item=>item.trim()).filter(B
 /** Runs the flow; returns the text to show beside the conversation when it ended (null: cancelled). */
 export async function gitSourcesFlow(modal:Modals,client:ControlClient):Promise<string|null>{
  const current=await client.call('GET',base,GitSourceList);
- const items=[...current.items.map(item=>({label:item.name+' · '+item.kindLabel,detail:item.host+' · '+(item.usable?'사용 가능':'준비 안 됨')})),{label:'＋ 새 Git 소스 등록',detail:'GitHub · GitLab(자체 호스팅) · Gitea · Bitbucket · 기타'}];
+ const items=[...current.items.map(item=>({label:item.name+' · '+item.kindLabel,detail:item.host+' · '+(item.usable?'사용 가능':'준비 안 됨: '+(item.problem??''))})),
+  {label:'＋ GitHub·GitLab 로그인',detail:'브라우저 코드 · 토큰 · gh/glab 가져오기 (권장)'},{label:'＋ 새 Git 소스 등록',detail:'직접 입력: Gitea · Bitbucket · 기타'}];
  const chosen=await modal.choose({title:'Git 소스',body:['에이전트의 git clone·pull·push를 AgentOS가 대신 인증합니다. 토큰·키는 에이전트에게 보이지 않습니다.'],items});
  if(chosen===null)return null;
  const source=current.items[chosen];
+ if(chosen===current.items.length){const view=await gitLoginFlow(modal,client);return view&&loginLines(view).join('\n');}
  if(!source)return add(modal,client);
- const action=await modal.choose({title:source.name,body:sourceDetail(source),items:[{label:'연결 시험'},...source.method==='token'?[{label:'토큰 교체'}]:[],{label:'삭제'}]});
+ const signIn=isGitLoginKind(source.kind)?source.ssh?'공개 키 올리기':'다시 로그인':null;
+ const actions=[...gitHostKeyTrouble(source)?['호스트 키 확인·고정']:[],'연결 시험',...signIn?[signIn]:[],...source.method==='token'?['토큰 교체']:[],'삭제'];
+ const action=await modal.choose({title:source.name,body:sourceDetail(source),items:actions.map(label=>({label}))});
  if(action===null)return null;
- const label=[ '연결 시험',...source.method==='token'?['토큰 교체']:[],'삭제'][action];
+ const label=actions[action];
+ if(label==='호스트 키 확인·고정'){
+  return fixHostKey(modal,client,source.id);
+ }
+ if(signIn&&label===signIn&&isGitLoginKind(source.kind)){const view=await gitLoginFlow(modal,client,{source:{id:source.id,kind:source.kind,host:source.host,ssh:!!source.ssh}});return view&&loginLines(view).join('\n');}
  if(label==='연결 시험'){
   const repo=await modal.prompt({title:'연결 시험',body:['저장소 주소를 넣으면 git ls-remote까지 시험합니다 (비우면 인증만).']});if(repo===null)return null;
-  return sourceDetail(await client.call('POST',at(source.id)+'/test',GitSourceView,repo.trim()?{repo:repo.trim()}:{})).join('\n');
+  const tested=await client.call('POST',at(source.id)+'/test',GitSourceView,repo.trim()?{repo:repo.trim()}:{});
+  if(gitHostKeyTrouble(tested)&&await modal.confirm({title:'연결 시험',body:[tested.status?.error??tested.problem??''],action:'호스트 키 확인'}))return fixHostKey(modal,client,source.id);
+  return sourceDetail(tested).join('\n');
  }
  if(label==='토큰 교체'){
   const token=await modal.prompt({title:'새 토큰',body:[gitSourceKindInfo[source.kind].tokenHelp],secret:true});if(!token?.trim())return null;
@@ -35,6 +48,14 @@ export async function gitSourcesFlow(modal:Modals,client:ControlClient):Promise<
  if(!await modal.confirm({title:'삭제',body:[source.name+'을(를) 지웁니다. 저장된 토큰·AgentOS가 만든 키도 함께 지워집니다.'],action:'삭제'}))return null;
  await client.call('DELETE',at(source.id),Removed);
  return source.name+' 삭제했습니다.';
+}
+
+/** Pins the host key when it can be verified, else asks which fingerprint is right. */
+async function fixHostKey(modal:Modals,client:ControlClient,id:string):Promise<string>{
+ const check=await client.call('POST',hostKeyPath(id),GitHostKeyCheck,{});
+ if(check.official==='mismatch')return gitHostKeyAdvice(check);
+ const pinned=check.pinned?check:await confirmHostKey(modal,client,id,check);
+ return pinned?sourceDetail(pinned.source).join('\n'):'호스트 키를 고정하지 않았습니다.';
 }
 
 async function add(modal:Modals,client:ControlClient):Promise<string|null>{

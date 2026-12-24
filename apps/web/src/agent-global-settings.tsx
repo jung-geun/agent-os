@@ -11,6 +11,7 @@ import {api} from './api.ts';
 import {Connections,StatusStrip} from './agent-chat-settings.tsx';
 import {FallbacksField} from './agent-chat-fallbacks.tsx';
 import {VoicePanel} from './agent-chat-voice.tsx';
+import {VoiceCallsPanel} from './voice-calls-panel.tsx';
 import {agentosSettingsQuery,changedMark,SettingRow,SettingsNotice,SettingsTabHead,TurnsCard,useSettingsSave,type SaveState,type SettingItem} from './agentos-settings-page.tsx';
 import {agentGroupsOf,agentTabOfKey,agentTabs,catalogueSettingsPath,modelTiersPath,onAgentPage,turnKeys,useHashTab,useKeyFocus,type AgentTabId} from './settings-tabs.ts';
 import {MacGroup,MacLinkRow} from './mac-app/group.tsx';
@@ -92,7 +93,7 @@ const related:Readonly<Record<AgentTabId,readonly {to:string;label:string;descri
  basic:[{to:'/agent-settings/messengers',label:'메신저 연결',description:'Discord·Telegram·Slack 봇, 허용 사용자와 채널 (AgentOS 영역)'}],
  model:[{to:modelTiersPath,label:'모델 등급',description:'등급 × 프로바이더 표, 시작 effort, 점진 상향, 백그라운드 모델'},{to:'/model-connections',label:'AI 프로바이더',description:'구독 로그인·API 키 연결, 계정과 남은 한도'}],
  failover:[{to:'/model-connections',label:'AI 프로바이더',description:'계정별 남은 한도와 초기화 시각'},{to:catalogueSettingsPath+'#models.balancer',label:'모델 계정 분산',description:'한 프로바이더의 여러 구독 계정에 실행을 나누는 방식 (고급 설정)'}],
- safety:[{to:'/agent-settings/tool-permissions',label:'도구 허용 규칙',description:'확인 카드의 항상 허용·거절 규칙과 신뢰 사이트'},{to:catalogueSettingsPath+'#security',label:'손님·인젝션 안전',description:'허용 목록 밖 사람과 신뢰할 수 없는 내용에 대한 정책 (고급 설정 › 보안)'}],
+ safety:[{to:'/agent-settings/tool-permissions',label:'도구 허용 규칙',description:'확인 카드의 항상 허용·거절 규칙과 신뢰 사이트'},{to:'/agent-settings/auto-mode',label:'자동 모드 분류기',description:'확인 카드 일부를 작은 모델이 판단 (기본 꺼짐, 플랜 사용량을 씀) · 최근 차단'},{to:catalogueSettingsPath+'#security',label:'손님·인젝션 안전',description:'허용 목록 밖 사람과 신뢰할 수 없는 내용에 대한 정책 (고급 설정 › 보안)'}],
  context:[],
  tools:[{to:'/tools',label:'도구·스킬·MCP 서버',description:'도구 켜기·끄기, 스킬, MCP 서버 연결·테스트'},{to:'/agent-settings/subagents',label:'서브 에이전트 정의',description:'지시문·도구 제한·모델을 정한 서브 에이전트'},{to:'/agent-settings/hooks',label:'실행 훅',description:'도구 전후·메시지·종료 때 실행하는 명령'},{to:'/agent-settings/web-search',label:'웹 검색',description:'검색 백엔드와 API 키'}],
  advanced:[{to:'/agent-settings/execution',label:'서브 실행 한도',description:'동시 실행·sandbox·CPU·메모리 한도'},{to:catalogueSettingsPath,label:'고급 설정',description:'모든 설정 키를 한 목록에서 검색·편집'}],
@@ -150,7 +151,7 @@ export function AgentGlobalSettings(){
     {catalogue.isPending&&<p role="status">불러오는 중…</p>}
     {entry.id==='advanced'&&<TurnsCard turns={items.find(item=>item.key===turnKeys[0])} unlimited={items.find(item=>item.key===turnKeys[1])} state={state}/>}
     {boxes.map(box=><MacGroup key={box.title} title={box.title}>{box.items.map(row)}</MacGroup>)}
-    {entry.id==='basic'&&<VoicePanel/>}
+    {entry.id==='basic'&&<><VoicePanel/><VoiceCallsPanel/></>}
     {related[entry.id].length>0&&<MacGroup title="관련 화면">{related[entry.id].map(link=><MacLinkRow key={link.to} to={link.to} label={link.label} description={link.description}/>)}</MacGroup>}
    </MacTabPanel>;
   })}

@@ -151,6 +151,10 @@ export class McpOAuth{
   catch(error){this.#flows.delete(flow.state);throw new AppError('mcp_oauth_failed','OAuth 로그인을 시작하지 못했습니다: '+(error instanceof Error?error.message:String(error)).slice(0,300),502);}
   await this.#persist();
   if(result!=='REDIRECT'||!flow.authorizationUrl){this.#flows.delete(flow.state);throw new AppError('mcp_oauth_failed','인증 서버가 로그인 주소를 주지 않았습니다.',502);}
+  // The address comes from the remote server's metadata (untrusted): the owner's browser is only ever sent to a web page.
+  let page:URL|undefined;
+  try{page=new URL(flow.authorizationUrl);}catch{/* refused below */}
+  if(!page||page.protocol!=='https:'&&page.protocol!=='http:'||page.username||page.password){this.#flows.delete(flow.state);throw new AppError('mcp_oauth_failed','인증 서버가 준 로그인 주소가 웹 주소(http/https)가 아니어서 열지 않습니다.',502);}
   return {authorizationUrl:flow.authorizationUrl,expiresAt:new Date(flow.expiresAt).toISOString()};
  }
  /** The authorization server sent the browser back: the code becomes tokens. Returns the server's id. */

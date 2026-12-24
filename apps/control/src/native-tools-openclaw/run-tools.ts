@@ -1,3 +1,4 @@
+import {maskDestinationText,ownerConsole,type ContentDestinations,type DestinationSession} from '../content-destinations.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -6,7 +7,7 @@ import {Type} from 'typebox';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import type {JsonValue,TextContent} from '@earendil-works/pi-ai';
 import {AppError} from '@agent-os/contracts';
-import {parseReportRoute,reportRouteValues} from '@agent-os/contracts/report-route';
+import {parseForwardConnector,parseReportRoute,reportRouteValues,sessionDestinationId} from '@agent-os/contracts/report-route';
 import type {NativeRequester,NativeRole} from '@agent-os/contracts/native-agent';
 import type {RunRole} from '@agent-os/contracts/run-policy';
 import type {NativeRunContext} from '../native-requester.ts';
@@ -51,7 +52,7 @@ export function messageSettingRows(store:Store):SettingRow[]{
   {key:'agent.messageTargets',group:'에이전트',description:'message 도구가 보낼 수 있는 곳(소유자가 허용한 채널만). 보고 경로와 같은 형식이고 저장할 때 봇이 그곳에 닿는지 확인하지는 않으니, 자동화 보고 경로처럼 봇이 들어 있는 곳을 적으세요. 비어 있으면 message 도구는 어디에도 보내지 않습니다.',
    values:'배열, 각 항목 '+reportRouteValues.replace('dm | ','')+' (기본 [])',who:'owner',
    read:async()=>(await readMessageSettings(store)).targets,
-   parse:(input:unknown)=>{const items=rowList(input,'agent.messageTargets',50);const bad=items.filter(item=>{const place=parseReportRoute(item);return !place||place.kind==='dm';});if(bad.length)throw rowInvalid('형식이 맞지 않습니다: '+bad.join(', ')+' ('+reportRouteValues.replace('dm | ','')+')');return items;},
+   parse:(input:unknown)=>{const items=rowList(input,'agent.messageTargets',50);const bad=items.filter(item=>{const place=parseReportRoute(item);return !parseForwardConnector(item)&&(!place||place.kind==='dm');});if(bad.length)throw rowInvalid('형식이 맞지 않습니다: '+bad.join(', ')+' ('+reportRouteValues.replace('dm | ','')+')');return items;},
    risk:(value:unknown,_actor:unknown,current:unknown)=>{const added=(value as string[]).filter(item=>!(Array.isArray(current)&&current.includes(item)));return added.length?'에이전트가 이 곳으로 메시지를 보낼 수 있게 됩니다: '+added.join(', '):null;},
    write:async(value:unknown)=>{await writeMessageSettings(store,{targets:value as string[]});}},
   {key:'agent.messageConfirm',group:'에이전트',description:'message·sessions_send가 보내기 전에 확인 카드를 띄울지. 끄면 허용한 곳(agent.messageTargets)·소유자 대화로 묻지 않고 보냅니다(외부 내용을 읽은 뒤에는 안전 확인이 따로 묻습니다).',
@@ -64,20 +65,21 @@ export function messageSettingRows(store:Store):SettingRow[]{
 
 // ---- dependencies ---------------------------------------------------------------------------------------------------------------
 
-export interface ConsoleSession {id:string;title:string;channel:string;parentSessionId:string|null;updatedAt?:string;lastState?:string|null;preview?:string}
+export interface ConsoleSession extends DestinationSession {preview?:string}
 export interface OpenClawRunDeps {
  store:Store;
  rules:ToolRuleState;
  /** The workspace: generated files go to <root>/generated. */
  workspaceRoot:string;
  /** report-routes.ts (Discord/Telegram/Slack). */
- reports?:{send(route:string,text:string):Promise<void>}|undefined;
+ reports?:{check?(route:string):Promise<unknown>;send(route:string,text:string):Promise<void>}|undefined;
+ destinations?:ContentDestinations|undefined;
  sessions?:{
   list():Promise<ConsoleSession[]>;
   get(id:string):Promise<ConsoleSession>;
   /** Newest first: the request and the answer of the last `limit` main runs. */
   turns(id:string,limit:number):Promise<{prompt:string;answer:string|null;state:string;at:string}[]>;
-  submit(id:string,input:{message:string;idempotencyKey:string},requester:NativeRequester):Promise<{runId:string}>;
+  submit(id:string,input:{message:string;idempotencyKey:string;queueMode?:'followUp'},requester:NativeRequester):Promise<{runId:string}>;
   create(title:string):Promise<{id:string}>;
   completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
  }|undefined;
@@ -90,7 +92,8 @@ export interface OpenClawRunDeps {
 }
 
 const roleOf=(run:NativeRunContext):RunRole=>run.runRole?.()??(run.authority().requester?.kind==='owner'?'owner':'guest');
-const trusted=(run:NativeRunContext)=>{const role=roleOf(run);return role==='owner'||role==='manager';};
+const trusted=(run:NativeRunContext)=>{const role=roleOf(run);return run.authority().taintedBy===undefined&&(role==='owner'||role==='manager');};
+const consoleOwner=(run:NativeRunContext)=>trusted(run)&&roleOf(run)==='owner'&&run.authority().requester?.kind==='owner';
 const refuse=(why:string)=>new AppError('forbidden',why,403);
 /** A card with two answers; true only when the first one was chosen. */
 async function confirm(run:NativeRunContext,question:string,id:string,signal:AbortSignal|undefined,yes='보내기'):Promise<boolean>{
@@ -102,29 +105,45 @@ const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…
 
 // ---- message --------------------------------------------------------------------------------------------------------------------
 
-const MessageInput=z.object({action:z.enum(['send','targets']).optional(),target:z.string().trim().max(100).optional(),text:z.string().trim().min(1).max(4000).optional()}).strict();
+const MessageInput=z.object({action:z.enum(['send','reply','targets']).optional(),target:z.string().trim().max(100).optional(),text:z.string().trim().min(1).max(4000).optional()}).strict();
 function messageTool(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool{
- return tool('message','Send a message to a Discord channel/thread, Telegram chat or Slack channel the owner allowed (action targets lists them). Asks the owner first unless they turned that off.',MessageInput,async(input,signal,id)=>{
-  if(!trusted(run))throw refuse('message는 소유자·관리자의 작업에서만 쓸 수 있습니다.');
+ return tool('message','Send content to a granted connector channel/thread, or to a session:<uuid> from sessions_list (owner only, no run is started). Action targets lists connector metadata. Reply requires an explicit destination. Asks for confirmation unless the owner turned it off.',MessageInput,async(input,signal,id)=>{
+  if(!trusted(run)||await run.wasSessionTransfer?.())throw refuse('message는 소유자·관리자의 직접 실행에서만 쓸 수 있습니다.');
   const settings=await readMessageSettings(deps.store);
-  if(input.action==='targets'||!input.text)return text(settings.targets.length?'Allowed targets: '+settings.targets.join(', '):'No target is allowed. The owner lists them in the setting agent.messageTargets ('+reportRouteValues.replace('dm | ','')+').',{targets:settings.targets});
-  const target=input.target??(settings.targets.length===1?settings.targets[0]:undefined);
-  if(!target)throw new AppError('invalid_input','Name the target (one of: '+(settings.targets.join(', ')||'none allowed')+').',422);
-  if(!settings.targets.includes(target))throw refuse('"'+target+'"은(는) 소유자가 허용한 곳(agent.messageTargets)이 아닙니다. 허용: '+(settings.targets.join(', ')||'없음'));
-  if(!deps.reports)throw new AppError('service_unavailable','채널 연결이 없어 보낼 수 없습니다.',503);
-  if(settings.confirm&&!await confirm(run,'에이전트가 '+target+'(으)로 메시지를 보내려 합니다: "'+clip(input.text,180)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
-  await deps.reports.send(target,input.text);
+  if(input.action==='targets'||(!input.action&&!input.text)){
+   const destinations=await deps.destinations?.list({sessions:false});
+   const targets=destinations?.map(item=>item.destination)??settings.targets;
+   if(!trusted(run))throw refuse('Destination access was revoked.');
+   return text(targets.length?'Allowed targets: '+targets.join(', '):'No target is allowed.',{targets});
+  }
+  if(!input.text)throw new AppError('invalid_input','Text is required.',422);
+  const target=input.target??(input.action!=='reply'&&settings.targets.length===1?settings.targets[0]:undefined);
+  if(!target)throw new AppError('invalid_input','Name an allowed target.',422);
+  const sessionId=sessionDestinationId(target);
+  if(sessionId?(!consoleOwner(run)||sessionId===(run.mainSessionId??run.sessionId)):!settings.targets.includes(target))throw refuse('소유자가 허용한 곳(agent.messageTargets) 또는 소유자 콘솔 대화만 보낼 수 있습니다.');
+  // Legacy message-only grants are not eligible for strict automation forwarding or discovery.
+  const strict=!!sessionId||!!parseForwardConnector(target);
+  if(sessionId&&!deps.destinations||!sessionId&&!deps.reports&&!deps.destinations)throw new AppError('service_unavailable','No destination service is connected.',503);
+  const mustConfirm=settings.confirm||!!run.transferBlocked?.();
+  if(mustConfirm&&!await confirm(run,'에이전트가 '+target+'(으)로 메시지를 보내려 합니다: "'+clip(maskDestinationText(input.text),180)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
+  const authorize=async()=>{
+   signal?.throwIfAborted();
+   const fresh=await readMessageSettings(deps.store);
+   if(!trusted(run)||(sessionId?!consoleOwner(run):!fresh.targets.includes(target))||(!mustConfirm&&(fresh.confirm||run.transferBlocked?.())))throw refuse('Destination permission changed.');
+  };
+  if(strict&&deps.destinations)await deps.destinations.send(target,input.text,'agent-message:'+run.runId+':'+id,authorize);
+  else{await deps.reports!.check?.(target);await authorize();await deps.reports!.send(target,maskDestinationText(input.text));}
   return text('Sent to '+target+'.',{sent:true,target});
  });
 }
 
+
 // ---- sessions_list / sessions_history / sessions_send -------------------------------------------------------------------------
 
 /** A conversation the tools may touch: the owner's own web-console main conversation (never a channel's, a guest's or a sub-agent's). */
-const ownerConsole=(session:ConsoleSession)=>session.channel==='console'&&session.parentSessionId===null;
 async function ownSession(deps:OpenClawRunDeps,id:string):Promise<ConsoleSession>{
- const session=await deps.sessions!.get(id).catch(()=>{throw new AppError('not_found','대화를 찾을 수 없습니다: '+id,404);});
- if(!ownerConsole(session))throw refuse('소유자의 웹 콘솔 대화만 읽거나 보낼 수 있습니다(채널·게스트 대화와 하위 에이전트 대화는 안 됨).');
+ const session=await deps.sessions!.get(id).catch(()=>null);
+ if(!session||!ownerConsole(session))throw refuse('소유자의 웹 콘솔 대화만 읽거나 보낼 수 있습니다(채널·게스트 대화와 하위 에이전트 대화는 안 됨).');
  return session;
 }
 const ListInput=z.object({query:z.string().trim().max(200).optional(),limit:z.number().int().min(1).max(50).optional()}).strict();
@@ -136,26 +155,36 @@ function sessionTools(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool[]{
  const here=run.mainSessionId??run.sessionId;
  return [
   tool('sessions_list','List the owner\'s other web-console conversations (id, title, last activity, state).',ListInput,async input=>{
-   if(!trusted(run))throw refuse('대화 목록은 소유자·관리자의 작업에서만 볼 수 있습니다.');
+   if(!consoleOwner(run))throw refuse('대화 목록은 소유자 본인의 작업에서만 볼 수 있습니다.');
    const words=(input.query??'').toLowerCase().split(/\s+/).filter(Boolean);
-   const items=(await sessions.list()).filter(item=>ownerConsole(item)&&item.id!==here&&words.every(word=>(item.title+' '+(item.preview??'')).toLowerCase().includes(word))).slice(0,input.limit??20);
-   return text(items.length?items.map(item=>item.id+' | '+clip(item.title,80)+' | '+(item.updatedAt??'')+(item.lastState?' | '+item.lastState:'')+(item.preview?'\n  '+clip(item.preview.replace(/\s+/g,' '),140):'')).join('\n'):'No other console conversation'+(words.length?' matches.':'.'),{count:items.length});
+   const rows=await sessions.list();
+   if(!consoleOwner(run))throw refuse('Session access was revoked.');
+   const items=rows.filter(item=>ownerConsole(item)&&item.id!==here).map(item=>({sessionId:item.id,title:maskDestinationText(item.title),updatedAt:item.updatedAt??null,state:item.lastState??null})).filter(item=>words.every(word=>item.title.toLowerCase().includes(word))).slice(0,input.limit??20);
+   return text(items.length?items.map(item=>item.sessionId+' | '+clip(item.title,80)+' | '+(item.updatedAt??'')+(item.state?' | '+item.state:'')).join('\n'):'No other console conversation'+(words.length?' matches.':'.'),{count:items.length,items});
   }),
   tool('sessions_history','Recent turns (request and answer) of another owner console conversation, newest first.',HistoryInput,async input=>{
-   if(!trusted(run))throw refuse('다른 대화 기록은 소유자·관리자의 작업에서만 볼 수 있습니다.');
+   if(!consoleOwner(run))throw refuse('다른 대화 기록은 소유자 본인의 작업에서만 볼 수 있습니다.');
    const session=await ownSession(deps,input.sessionId);
    const turns=await sessions.turns(session.id,input.limit??5);
-   return text('Conversation "'+clip(session.title,100)+'" ('+session.id+'), '+turns.length+' turn(s), newest first:\n'+turns.map(turn=>'--- '+turn.at+' ['+turn.state+']\nRequest: '+clip(turn.prompt,1500)+'\nAnswer: '+clip(turn.answer??'(none)',3000)).join('\n'),{sessionId:session.id,turns:turns.length});
+   if(!consoleOwner(run))throw refuse('Session access was revoked.');
+   await ownSession(deps,session.id);
+   return text('Conversation "'+clip(maskDestinationText(session.title),100)+'" ('+session.id+'), '+turns.length+' turn(s), newest first:\n'+turns.map(turn=>'--- '+turn.at+' ['+turn.state+']\nRequest: '+clip(maskDestinationText(turn.prompt),1500)+'\nAnswer: '+clip(maskDestinationText(turn.answer??'(none)'),3000)).join('\n'),{sessionId:session.id,turns:turns.length});
   }),
   tool('sessions_send','Send a message to another owner console conversation (sessionId) or start a new one (newTitle); wait:true waits for its answer. Asks the owner first unless they turned that off.',SendInput,async(input,signal,id)=>{
-   if(roleOf(run)!=='owner')throw refuse('다른 대화로 보내기는 소유자 본인의 작업에서만 할 수 있습니다.');
+   if(!consoleOwner(run))throw refuse('다른 대화로 보내기는 소유자 본인의 작업에서만 할 수 있습니다.');
+   if(run.transferBlocked?.()||await run.wasSessionTransfer?.())throw refuse('A tainted or relayed run cannot start another owner run.');
    const target=input.sessionId?await ownSession(deps,input.sessionId):null;
    if(target&&target.id===here)throw new AppError('invalid_input','That is this conversation.',422);
    const where=target?'대화 "'+clip(target.title,60)+'"':'새 대화 "'+clip(input.newTitle!,60)+'"';
-   if((await readMessageSettings(deps.store)).confirm&&!await confirm(run,'에이전트가 '+where+'에 메시지를 보내려 합니다: "'+clip(input.message,160)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
-   const sessionId=target?.id??(await sessions.create(input.newTitle!)).id;
+   const settings=await readMessageSettings(deps.store);
+   if(settings.confirm&&!await confirm(run,'에이전트가 '+where+'에 메시지를 보내려 합니다: "'+clip(maskDestinationText(input.message),160)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
+   signal?.throwIfAborted();
+   const fresh=await readMessageSettings(deps.store);
+   if(target)await ownSession(deps,target.id);
+   if(!consoleOwner(run)||run.transferBlocked?.()||(!settings.confirm&&fresh.confirm))throw refuse('Session send permission changed.');
+   const sessionId=target?.id??(await sessions.create(maskDestinationText(input.newTitle!))).id;
    const key='sessions_send:'+run.runId+':'+createHash('sha256').update(id+input.message).digest('hex').slice(0,16);
-   const accepted=await sessions.submit(sessionId,{message:'(다른 대화의 에이전트가 보낸 메시지)\n'+input.message,idempotencyKey:key},{kind:'owner'});
+   const accepted=await sessions.submit(sessionId,{message:'(다른 대화의 에이전트가 보낸 메시지)\n'+maskDestinationText(input.message),idempotencyKey:key,queueMode:'followUp'},{kind:'owner'});
    if(!input.wait)return text('Sent to '+where.replace(/^대화 |^새 대화 /,'')+' ('+sessionId+'), run '+accepted.runId+'.',{sessionId,runId:accepted.runId});
    const timeout=AbortSignal.timeout((input.timeoutSeconds??600)*1000);
    const done=await sessions.completion(accepted.runId,signal?AbortSignal.any([signal,timeout]):timeout).catch(()=>null);

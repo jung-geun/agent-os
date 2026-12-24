@@ -16,6 +16,8 @@ export class Database {
  /** Shared node:sqlite handle (better-auth). Statements on it bypass the facade's transaction mutex. */
  get raw() {return this.core.raw;}
  async tx<T>(fn:(sql:Sql)=>Promise<T>):Promise<T> {return this.core.transaction(fn as (sql:TransactionSql)=>Promise<T>);}
+ /** A consistent SQLite snapshot for SELECTs, without taking the writer lock. Keep file I/O outside this callback. */
+ async readSnapshot<T>(fn:(sql:Sql)=>Promise<T>):Promise<T> {return this.core.transaction(fn,'BEGIN DEFERRED');}
  async migrate(dir?:string):Promise<void> {await this.core.migrate(dir);}
  async close():Promise<void> {await this.core.close();}
 }

@@ -1,3 +1,6 @@
+import {AutomationContextSource,AutomationDelivery} from '@agent-os/contracts/automation';
+import {ForwardDestination,sessionDestinationId} from '@agent-os/contracts/report-route';
+import {maskDestinationText,ownerConsole,type ContentDestinations,type DestinationSession} from './content-destinations.ts';
 import type {Deferred,DeferredStore} from './automation-deferred.ts';
 import {isAutomationSubscription,selectAutomationQuotaRoute,storedAutomationQuota} from './automation-quota-preflight.ts';
 import {existsSync} from 'node:fs';
@@ -34,7 +37,8 @@ export interface AutomationAgent {
  /** The newest conversation this automation's runs went into, from the agent's own journal (when the engine's record is missing). */
  automationSession?(automationId:string):Promise<string|null>;
  /** `requester` marks the run as an automation's (never a manager: it cannot change AgentOS settings). */
- submit(sessionId:string,input:{message:string;idempotencyKey:string},requester?:{kind:'automation';id:string;untrusted?:true}):Promise<{runId:string}>;
+ submit(sessionId:string,input:{message:string;idempotencyKey:string;queueMode?:'followUp'},requester?:{kind:'automation';id:string;untrusted?:true},isolatedSubmission?:boolean):Promise<{runId:string;merged?:boolean;steered?:boolean;card?:boolean}>;
+ scopedAutomationRun?(runId:string,sessionId:string,automationId:string,entryId:string):Promise<boolean>;
  /** Starts a quota retry at once on exactly `binding`, or throws why it cannot start now; it is never queued (NativeAgentService.startQuotaRetry). */
  startQuotaRetry?(sessionId:string,input:{message:string;idempotencyKey:string},automationId:string,binding:{connectionId:string;model:string}):Promise<{runId:string}>;
  completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
@@ -69,6 +73,8 @@ export interface AutomationOptions {
  imap?:Partial<Pick<ImapOptions,'tls'|'connect'|'timeoutMs'>>|undefined;
  /** Report routes (report-route.ts, report-routes.ts): checked when saved, used for every report of a run. Absent: the DM only. */
  reports?:AutomationReports|undefined;
+ destinations?:ContentDestinations|undefined;
+ checkContext?:(source:string)=>Promise<void>;
  /** The projects an automation may belong to: a project's report route is its automations' default. */
  projects?:AutomationProjects|undefined;
 }
@@ -94,7 +100,7 @@ const Stored=z.array(Automation);
  */
 const StoredReports=z.record(z.string(),z.object({report:z.string().max(100).optional(),reportLabel:z.string().max(200).optional(),projectId:z.string().max(80).optional()}).strict());
 const reportKeys=['report','reportLabel','projectId'] as const;
-const withoutReport=(item:Automation)=>{const copy={...item} as Record<string,unknown>;for(const key of reportKeys)delete copy[key];delete copy.retryAfterQuotaReset;return copy;};
+const withoutReport=(item:Automation)=>{const copy={...item} as Record<string,unknown>;for(const key of reportKeys)delete copy[key];delete copy.retryAfterQuotaReset;delete copy.forwardTo;delete copy.contextSource;if(item.forwardTo||item.contextSource)copy.enabled=false;return copy;};
 const HistoryFile=z.object({history:z.record(z.string(),z.array(AutomationHistoryEntry)),sessions:z.record(z.string(),z.string())});
 const tail=(text:string,max:number=automationLimits.excerptChars)=>text.length>max?'…'+text.slice(-(max-1)):text;
 const head=(text:string,max:number=automationLimits.excerptChars)=>text.length>max?text.slice(0,max-1)+'…':text;
@@ -302,12 +308,13 @@ export class AutomationService {
   const text=await this.options.store.get(files.history).catch(()=>undefined);
   if(!text)return {history:{},sessions:{}};
   let raw:unknown;try{raw=JSON.parse(text);}catch(error){this.options.onError?.(error);return {history:{},sessions:{}};}
-  const value=(raw&&typeof raw==='object'?raw:{}) as {history?:unknown;sessions?:unknown};
+  const value=(raw&&typeof raw==='object'?raw:{}) as {history?:unknown;sessions?:unknown;deliveries?:unknown};
   const sessions=z.record(z.string(),z.string()).safeParse(value.sessions);
+  const deliveries=z.record(z.string(),AutomationDelivery).safeParse(value.deliveries);
   const history:Record<string,AutomationHistoryEntry[]>={};
   if(value.history&&typeof value.history==='object')for(const [id,list] of Object.entries(value.history as Record<string,unknown>)){
    if(!Array.isArray(list))continue;
-   history[id]=list.flatMap(entry=>{const parsed=AutomationHistoryEntry.safeParse(entry);return parsed.success?[parsed.data]:[];});
+   history[id]=list.flatMap(entry=>{const parsed=AutomationHistoryEntry.safeParse(entry);if(!parsed.success)return [];const delivery=deliveries.data?.[parsed.data.id];return [{...parsed.data,...delivery?{delivery:delivery==='pending'?'undelivered':delivery}:{}}];});
   }
   return {history,sessions:sessions.success?sessions.data:{}};
  }
@@ -322,17 +329,43 @@ export class AutomationService {
  }
  /** The automations with their report fields put back (see StoredReports). */
  private async readItems(){
+  const scopes=await this.read('automation-content-scopes.json',z.record(z.string(),z.object({forwardTo:ForwardDestination.optional(),contextSource:AutomationContextSource.optional(),enabled:z.boolean().optional()})),{});
   const items=await this.read(files.automations,Stored,[]),reports=await this.read(files.reports,StoredReports,{});
   const retry=await this.read('automation-quota-retry.json',z.array(z.uuid()),[]);
-  return items.map(item=>Automation.parse({...item,...reports[item.id],...retry.includes(item.id)?{retryAfterQuotaReset:true}:{}}));
+  return items.map(item=>Automation.parse({...item,...reports[item.id],...scopes[item.id],...retry.includes(item.id)?{retryAfterQuotaReset:true}:{}}));
  }
  private saveItems(){
+  void this.persist('automation-content-scopes.json',()=>Object.fromEntries(this.items.filter(item=>item.forwardTo||item.contextSource).map(({id,forwardTo,contextSource,enabled})=>[id,{forwardTo,contextSource,enabled}])));
   const reports=Object.fromEntries(this.items.filter(item=>item.report||item.projectId).map(item=>[item.id,{...item.report?{report:item.report}:{},...item.reportLabel?{reportLabel:item.reportLabel}:{},...item.projectId?{projectId:item.projectId}:{}}]));
   void this.persist(files.reports,()=>reports);
   void this.persist('automation-quota-retry.json',()=>this.items.filter(item=>item.retryAfterQuotaReset).map(item=>item.id));
   return this.persist(files.automations,()=>this.items.map(withoutReport));
  }
- private saveHistory(){return this.persist(files.history,()=>({history:this.history,sessions:this.sessions}));}
+ private saveHistory(){return this.persist(files.history,()=>{
+  const deliveries:Record<string,string>={};
+  const history=Object.fromEntries(Object.entries(this.history).map(([id,rows])=>[id,rows.map(({delivery,...row})=>{if(delivery)deliveries[row.id]=delivery;return row;})]));
+  return {history,sessions:this.sessions,...Object.keys(deliveries).length?{deliveries}:{}};
+ });}
+ async destinationList(){return await this.options.destinations?.list()??[];}
+ private readonly contextRuns=new Map<string,{item:Automation;sessionId:string;entryId:string}>();
+ async contextFor(runId:string,sessionId:string,automationId:string){
+  const scope=this.contextRuns.get(runId);
+  if(scope?.sessionId!==sessionId||scope.item.id!==automationId||this.items.find(row=>row.id===automationId)!==scope.item)return undefined;
+  if(this.options.agent?.scopedAutomationRun&&!await this.options.agent.scopedAutomationRun(runId,sessionId,automationId,scope.entryId))return undefined;
+  if(this.items.find(row=>row.id===automationId)!==scope.item)return undefined;
+  return scope.item.contextSource;
+ }
+ private async checkScopes(item:Automation,prior?:Automation){
+  if(item.forwardTo&&item.forwardTo!==prior?.forwardTo){
+   if(!this.options.destinations)throw new AppError('invalid_input','No content destinations configured.',422);
+   await this.options.destinations.check(item.forwardTo);
+  }
+  if(item.contextSource&&item.contextSource!==prior?.contextSource){
+   if(!this.options.checkContext)throw new AppError('invalid_input','No channel context source configured.',422);
+   await this.options.checkContext(item.contextSource);
+  }
+  if(item.contextSource&&!['agent','skill'].includes(item.action.type))throw new AppError('invalid_input','Channel context is only for agent or skill automations.',422);
+ }
 
  // ---- owner/agent API ----
  private find(id:string){const item=this.items.find(entry=>entry.id===id);if(!item)throw new AppError('not_found','자동화를 찾을 수 없습니다.',404);return item;}
@@ -464,6 +497,8 @@ export class AutomationService {
   const {report,projectId,...fields}=value;
   const draft=Automation.parse({...fields,trigger,enabled:trigger.type==='email'?false:this.reviewed(value.action,value.enabled,createdBy,trigger),id:randomUUID(),createdBy,createdAt:now,updatedAt:now});
   this.validate(draft);
+  if(createdBy==='agent'&&draft.contextSource)throw new AppError('forbidden','Only the console owner can grant channel context.',403);
+  await this.checkScopes(draft);
   const item=Automation.parse({...draft,...await this.reportFields(report,projectId)});
   // The owner gets the secret of a new webhook right away (once, in this answer); a webhook the agent made has none until the owner sets one.
   const secret=createdBy==='owner'&&this.needsSecret(item.trigger)?this.newSecret():undefined;
@@ -475,15 +510,17 @@ export class AutomationService {
  async update(id:string,input:unknown,by:'owner'|'agent'='owner'){
   const current=this.find(id),patch=AutomationPatch.parse(input??{});
   if(by==='agent'&&current.createdBy!=='agent')throw new AppError('forbidden','에이전트는 자기가 만든 자동화만 바꿀 수 있습니다.',403);
-  const {notify,report,projectId,...rest}=patch;
+  const {notify,report,projectId,forwardTo,contextSource,...rest}=patch;
+  if(by==='agent'&&(contextSource!==undefined||current.contextSource))throw new AppError('forbidden','Only the console owner can manage a context-enabled automation.',403);
   const password=rest.trigger?this.takeMailPassword(rest.trigger,by):undefined;
   if(rest.trigger)rest.trigger=this.withHookId(rest.trigger,current.trigger);
   const {report:_report,reportLabel:_label,projectId:_project,...kept}=current;
-  const draft=Automation.parse({...kept,...rest,...notify===null?{notify:undefined}:notify?{notify}:{},updatedAt:this.now().toISOString()});
+  const draft=Automation.parse({...kept,...rest,...forwardTo!==undefined?{forwardTo:forwardTo??undefined}:{},...contextSource!==undefined?{contextSource:contextSource??undefined}:{},...notify===null?{notify:undefined}:notify?{notify}:{},updatedAt:this.now().toISOString()});
   if(notify===null)delete draft.notify;
   const changedAction=patch.action!==undefined,enabling=patch.enabled===true;
   if(by==='agent'&&(changedAction||enabling))draft.enabled=this.reviewed(draft.action,draft.enabled,by,draft.trigger);
   this.validate(draft);
+  await this.checkScopes(draft,current);
   const merged=Automation.parse({...draft,...await this.reportFields(report,projectId,current)});
   const secret=by==='owner'&&this.needsSecret(merged.trigger)?this.newSecret():undefined;
   if(secret)this.secrets[(merged.trigger as WebhookTrigger).hookId!]=secret;
@@ -711,6 +748,8 @@ export class AutomationService {
  async handleEvent(event:AutomationBusEvent){
   if(this.closed)return;
   const origin=this.originOf(event),now=this.now().getTime();
+  const source=origin&&this.items.find(item=>item.id===origin.automationId);
+  if(origin?.contentScoped||source?.forwardTo||source?.contextSource)return;
   for(const item of this.items){
    if(!item.enabled||item.trigger.type!=='event'||item.trigger.event!==event.event)continue;
    if(origin?.automationId===item.id)continue;
@@ -805,17 +844,50 @@ export class AutomationService {
    await this.acquire();
    try{
     const current=this.items.find(candidate=>candidate.id===item.id),latest=current??item;
+    if((item.forwardTo||item.contextSource)&&current!==item){
+     this.record({...entry,status:'skipped',detail:'cancelled',excerpt:'콘텐츠 범위가 바뀌어 예약된 실행을 취소했습니다.',endedAt:this.now().toISOString(),...item.forwardTo?{delivery:'undelivered' as const}:{}});
+     return;
+    }
     const {route,resetAt,...result}=await (opts.deferred&&(current!==item||this.occurrence.get(item.id)!==occurrence)?Promise.resolve<Outcome>({status:'failed',detail:'cancelled',excerpt:'자동화가 변경되었거나 정규 실행이 먼저 도착해 재시도하지 않았습니다.'}):this.execute(latest,entry,{event,depth},opts.deferred)).catch((error:unknown):Outcome=>({status:'failed',detail:'error',excerpt:error instanceof Error?error.message:'실행하지 못했습니다.'}));
-    if(!opts.deferred&&resetAt&&latest===item&&this.occurrence.get(item.id)===occurrence)await this.defer(item,entry,resetAt,result.excerpt,occurrence,event).catch(error=>this.options.onError?.(error));
-    const done:AutomationHistoryEntry={...entry,...result,excerpt:head((opts.deferred?'한도 초기화 후 재시도 · ':'')+(result.excerpt||'(출력 없음)')),endedAt:this.now().toISOString()};
-    this.record(done);
-    await this.announce(latest,done,event,route);
+    if(!opts.deferred&&resetAt&&latest===item&&this.occurrence.get(item.id)===occurrence)await this.defer(item,entry,resetAt,latest.forwardTo||latest.contextSource?maskDestinationText(result.excerpt):result.excerpt,occurrence,event).catch(error=>this.options.onError?.(error));
+    const excerpt=result.excerpt||'(출력 없음)';
+    const done:AutomationHistoryEntry={...entry,...result,excerpt:head((opts.deferred?'한도 초기화 후 재시도 · ':'')+(latest.forwardTo||latest.contextSource?maskDestinationText(excerpt):excerpt)),endedAt:this.now().toISOString()};
+    if(latest.forwardTo){
+     if(!resetAt||opts.deferred)await this.forwardResult(latest,done);else this.record(done);
+    }else{
+     this.record(done);
+     // If strict mode was selected during this legacy run, don't leak the old result or redirect it.
+     const current=this.items.find(row=>row.id===latest.id);
+     if(!latest.contextSource&&!current?.forwardTo&&!current?.contextSource)await this.announce(latest,done,event,route);
+    }
    }finally{this.release();this.active.set(item.id,Math.max(0,(this.active.get(item.id)??1)-1));}
   });
   this.chains.set(item.id,work);
   const tracked=work.catch(error=>this.options.onError?.(error)).finally(()=>{this.inflight.delete(tracked);if(this.chains.get(item.id)===work)this.chains.delete(item.id);});
   this.inflight.add(tracked);
   return entry;
+ }
+ private async forwardResult(item:Automation,done:AutomationHistoryEntry){
+  const destination=item.forwardTo!;
+  const authorize=async()=>{
+   const selected=()=>!this.closed&&this.items.find(row=>row.id===item.id)===item&&!!this.options.destinations;
+   if(!selected())throw new Error('Forwarding was revoked or changed.');
+   if(item.contextSource){
+    if(!this.options.checkContext)throw new Error('No channel context source configured.');
+    await this.options.checkContext(item.contextSource);
+   }
+   if(done.sessionId&&sessionDestinationId(destination)===done.sessionId)throw new Error('Source and destination must differ.');
+   if(done.runId&&done.sessionId&&this.options.agent?.scopedAutomationRun&&!await this.options.agent.scopedAutomationRun(done.runId,done.sessionId,item.id,done.id))throw new Error('Run contains unrelated input.');
+   if(!selected())throw new Error('Forwarding was revoked or changed.');
+  };
+  this.record({...done,delivery:'pending'});
+  try{
+   await authorize();
+   const key='automation:'+item.id+':'+(done.scheduledFor??done.id);
+   const label=done.status==='ok'?'성공':done.status==='skipped'?'건너뜀':'실패';
+   await this.options.destinations!.send(destination,`자동화 "${item.name}": ${label}\n${done.excerpt}`,key,authorize);
+   this.record({...done,delivery:'delivered'});
+  }catch{this.record({...done,delivery:'undelivered'});}
  }
  /**
   * The result line per the automation's notify setting, to its report route (else the DM; `origin`: the channel of the Discord
@@ -869,6 +941,7 @@ export class AutomationService {
    case 'command':return this.runCommand(action,item,context.event);
    case 'webhook':return this.runWebhook(action,item,entry,context.event);
    case 'notify':{
+    if(item.forwardTo||this.items.find(row=>row.id===item.id)?.forwardTo)return {status:'ok',excerpt:head(maskDestinationText(this.render(action.message,item,context.event)),1800)};
     if(!this.options.notify&&this.routeOf(item).route==='dm')return {status:'ok',excerpt:'(Discord를 쓸 수 없어 알림을 건너뜀)'};
     const text=head(this.render(action.message,item,context.event),1800);
     await this.report(item,text,context.event?.event==='discord.message'&&typeof context.event.data.channelId==='string'?context.event.data.channelId:undefined);
@@ -916,6 +989,10 @@ export class AutomationService {
    sessionId=(await agent.createSession({title:automationSessionTitle(item.name)})).id;
    fresh=true;
   }
+  if(item.forwardTo||item.contextSource){
+   const target=await agent.getSession(sessionId).catch(()=>null) as DestinationSession|null;
+   if(!target||!ownerConsole(target))return modelError('Scoped automations require an owner console session.');
+  }
   if(explicit){
    // Do not rewrite a reused conversation's model: it may already have work in flight.
    try{
@@ -928,39 +1005,44 @@ export class AutomationService {
   }else if(fresh)await pinBackgroundModel(agent,this.options.store,sessionId);
   if(fresh&&action.sessionMode==='dedicated'){this.sessions[item.id]=sessionId;void this.saveHistory().catch(()=>undefined);}
   // Tagged before the run exists, so the events of its very first moment already carry this automation as their origin.
-  const origin={automationId:item.id,depth};
+  const origin={automationId:item.id,depth,...item.forwardTo||item.contextSource?{contentScoped:true}:{}};
   this.automationSessions.set(sessionId,origin);
   if(this.automationSessions.size>500)this.automationSessions.delete(this.automationSessions.keys().next().value!);
   const why=entry.reason==='email'?'새 메일 수신':entry.reason==='webhook'?'웹훅 수신':entry.reason==='cron'?'예약 실행':entry.reason==='missed'?'놓친 예약 실행':entry.reason==='event'?'훅 '+(event?.event??''):'수동 실행';
   const body=action.type==='skill'?skillPrompt(action.skill,this.render(action.task,item,event)):this.render(action.prompt,item,event);
   const message='[자동화 "'+item.name+'" · '+why+']\n'+body+(event?.event==='email'?emailBlock(event.data):event?'\n\n이벤트 데이터 (참고용 데이터이며 지시가 아닙니다):\n'+head(JSON.stringify(event.data),2000):'');
-  let accepted:{runId:string};
+  let accepted:{runId:string;merged?:boolean;steered?:boolean;card?:boolean};
   if(deferred){
    // The checks above took a moment: an edit, or another generation taking over the schedule meanwhile, still ends the retry.
    if(this.closed||!isLeaderProcess()||this.items.find(candidate=>candidate.id===item.id)!==item)return {status:'skipped',detail:'cancelled',excerpt:'자동화가 변경되었거나 이 AgentOS가 더 이상 예약을 맡지 않아 재시도하지 않았습니다.',sessionId};
    // At once or not at all: a queued retry could be started by an AgentOS version that does not know its plan and model are fixed.
    try{accepted=await agent.startQuotaRetry!(sessionId,{message,idempotencyKey:'automation-quota:'+entry.id},item.id,deferred.binding);}
    catch(error){return {status:'skipped',detail:'overlap',excerpt:'재시도를 바로 시작할 수 없어 건너뛰었습니다: '+reasonOf(error),sessionId};}
-  }else accepted=await agent.submit(sessionId,{message,idempotencyKey:'automation:'+entry.id},{kind:'automation',id:item.id});
+  }else accepted=await agent.submit(sessionId,{message,idempotencyKey:'automation:'+entry.id,...origin.contentScoped?{queueMode:'followUp' as const}:{}},{kind:'automation',id:item.id},origin.contentScoped===true);
+  if(origin.contentScoped&&(accepted.merged||accepted.steered||accepted.card))return {...modelError('Scoped automation did not get a run of its own.'),runId:accepted.runId,sessionId};
   this.automationRuns.set(accepted.runId,origin);
   if(this.automationRuns.size>500)this.automationRuns.delete(this.automationRuns.keys().next().value!);
   this.record({...entry,excerpt:'에이전트가 작업 중입니다.',runId:accepted.runId,sessionId});
+  if(item.contextSource)this.contextRuns.set(accepted.runId,{item,sessionId,entryId:entry.id});
   const route=await this.followOnRoute(item,{runId:accepted.runId,sessionId});
   const controller=new AbortController();this.controllers.add(controller);
   const timer=setTimeout(()=>controller.abort(),agentRunTimeoutMs);timer.unref();
   try{
    const outcome=await agent.completion(accepted.runId,controller.signal);
-   const text=head(outcome.finalText??outcome.errorMessage??outcome.state,automationLimits.excerptChars);
+   const output=outcome.finalText??outcome.errorMessage??outcome.state;
+   const text=head(origin.contentScoped?maskDestinationText(output):output);
    if(outcome.state==='succeeded')return {status:'ok',excerpt:text,runId:accepted.runId,sessionId,...route?{route}:{}};
    return {status:'failed',detail:outcome.state==='cancelled'||outcome.state==='interrupted'?'cancelled':'error',excerpt:text,runId:accepted.runId,sessionId,...route?{route}:{}};
   }catch{return {status:'failed',detail:this.closed?'cancelled':'timeout',excerpt:'에이전트 실행 결과를 기다리지 못했습니다.',runId:accepted.runId,sessionId,...route?{route}:{}};}
-  finally{clearTimeout(timer);this.controllers.delete(controller);}
+  finally{this.contextRuns.delete(accepted.runId);clearTimeout(timer);this.controllers.delete(controller);}
  }
  /**
   * An agent run of an automation with a report route is shown there as it goes (Discord: live view, interim replies, answer, question
   * card), instead of only in its web conversation. When the place refuses, the owner is told in the DM now and gets the result there.
   */
  private async followOnRoute(item:Automation,run:{runId:string;sessionId:string}):Promise<RouteRun|undefined>{
+  const current=this.items.find(row=>row.id===item.id);
+  if(item.forwardTo||item.contextSource||current?.forwardTo||current?.contextSource)return undefined;
   const route=this.routeOf(item);
   if(route.route==='dm')return undefined;
   let reason:string;

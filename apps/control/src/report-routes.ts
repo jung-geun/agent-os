@@ -1,5 +1,5 @@
 import {AppError} from '@agent-os/contracts';
-import {dmReportLabel,parseReportRoute,reportRouteValues} from '@agent-os/contracts/report-route';
+import {dmReportLabel,parseForwardConnector,parseReportRoute,reportRouteValues} from '@agent-os/contracts/report-route';
 import type {AutomationReports} from './automation.ts';
 import type {ChatTarget} from './channel-common.ts';
 import {safety} from './safety-runtime.ts';
@@ -15,7 +15,7 @@ import {redactSecretText} from './secret-patterns.ts';
  */
 interface DiscordReports {
  reportCheck(guildId:string,channelId:string,threadId?:string):Promise<{label:string}>;
- reportSend(channelId:string,text:string):Promise<void>;
+ reportSend(channelId:string,text:string,authorize?:(()=>Promise<void>)):Promise<void>;
  reportFollow(channelId:string,run:{runId:string;sessionId:string},notice:string):Promise<true>;
 }
 interface ChatReports<S> {
@@ -33,13 +33,13 @@ export interface ReportRouteDeps {
 const invalid=(message:string)=>new AppError('invalid_input',message,422);
 const mask=(text:string)=>redactSecretText(safety.maskExact(text));
 
-export function reportRoutes(deps:ReportRouteDeps):AutomationReports{
+export function reportRoutes(deps:ReportRouteDeps){
  const parse=(route:string)=>{
   const parsed=parseReportRoute(route);
   if(!parsed)throw invalid('보고 경로는 '+reportRouteValues+' 형식이어야 합니다.');
   return parsed;
  };
- return {
+ const routes:AutomationReports={
   async check(route){
    const place=parse(route);
    if(place.kind==='dm')return {route:'dm',label:dmReportLabel};
@@ -82,4 +82,34 @@ export function reportRoutes(deps:ReportRouteDeps):AutomationReports{
    return deps.discord.reportFollow(place.threadId??place.channelId,run,'⚙️ 자동화 "'+run.name.slice(0,100)+'" 실행 — 결과를 이 채널로 보고합니다.');
   },
  };
+ return Object.assign(routes,{
+  async checkConnector(route:string){
+   const target=parseForwardConnector(route);
+   if(!target)throw invalid('Not an authorized channel or thread.');
+   const {place,base,threadId}=target;
+   if(place.kind==='telegram'&&deps.telegram?.status().state!=='ready')throw invalid('Telegram is offline.');
+   if(place.kind==='slack'&&deps.slack?.status().state!=='ready')throw invalid('Slack is offline.');
+   const checked=await routes.check(base);
+   return {route,label:checked.label+(threadId?' / '+threadId:'')};
+  },
+  async sendConnector(route:string,text:string,authorize:()=>Promise<void>){
+   const target=parseForwardConnector(route);
+   if(!target)throw invalid('Not an authorized channel or thread.');
+   const {place,threadId}=target;
+   const content=mask(text).slice(0,1900); // A single bounded report, not a sequence with partial duplication.
+   const checkGrant=async()=>{await this.checkConnector(route);await authorize();};
+   if(place.kind==='discord'){
+    if(!deps.discord)throw invalid('Discord is offline.');
+    await checkGrant();
+    await deps.discord.reportSend(place.threadId??place.channelId,content,checkGrant);return;
+   }
+   await checkGrant();
+   if(place.kind==='telegram'){
+    if(!deps.telegram?.status().allowedChats.some(chat=>chat.chatId===place.chatId)||deps.telegram.status().state!=='ready')throw invalid('Telegram channel grant was revoked.');
+    await deps.telegram.send({chatId:place.chatId,ref:'telegram:'+place.chatId+(threadId?':'+threadId:''),dm:false,...threadId?{threadId}:{}},content);return;
+   }
+   if(!deps.slack?.status().allowedChannels.some(channel=>channel.channelId===place.channelId)||deps.slack.status().state!=='ready')throw invalid('Slack channel grant was revoked.');
+   await deps.slack.send({chatId:place.channelId,ref:'slack:'+place.channelId+(threadId?':'+threadId:''),dm:false,...threadId?{threadId}:{}},content);
+  },
+ });
 }

@@ -31,7 +31,7 @@ export function AutomationsPage(){
  const [error,setError]=useState<unknown>(null);
  const [notice,setNotice]=useState('');
  const [issued,setIssued]=useState<IssuedSecret|null>(null);
- const list=useQuery({queryKey:['automations'],queryFn:()=>api<AutomationList>('/api/automations?history=1'),refetchInterval:query=>query.state.data?.items.some(item=>item.running)?3_000:10_000});
+ const list=useQuery({queryKey:['automations'],queryFn:()=>api<AutomationList>('/api/automations?history=1&destinations=1'),refetchInterval:query=>query.state.data?.items.some(item=>item.running)?3_000:10_000});
  const timezone=list.data?.timezone??'Asia/Seoul';
  const refresh=()=>client.invalidateQueries({queryKey:['automations']});
  const act=async(work:()=>Promise<unknown>,done:string)=>{
@@ -66,7 +66,7 @@ export function AutomationsPage(){
   <ErrorNotice error={list.error??error}/>{notice&&<p role="status" className="automation-notice">{notice}</p>}
   <div role="tabpanel" id={base+'panel'} aria-labelledby={base+tab}>
    {issued&&<IssuedSecretNotice issued={issued} origin={origin} onClose={()=>setIssued(null)}/>}
-   {draft&&tab!=='history'&&<AutomationEditor draft={draft} setDraft={setDraft} busy={busy} problem={problem} origin={origin} pending={editing?.deferred} onCancelDeferred={()=>{if(editing)cancelDeferred(editing.id);}} onIssued={setIssued} onCancel={()=>{setDraft(null);setProblem('');}} onSave={event=>void save(event)}/>}
+   {draft&&tab!=='history'&&<AutomationEditor destinations={list.data?.destinations} draft={draft} setDraft={setDraft} busy={busy} problem={problem} origin={origin} pending={editing?.deferred} onCancelDeferred={()=>{if(editing)cancelDeferred(editing.id);}} onIssued={setIssued} onCancel={()=>{setDraft(null);setProblem('');}} onSave={event=>void save(event)}/>}
    {tab==='history'?<>
      <label className="automation-filter-select">자동화<select value={filter} onChange={event=>setFilter(event.target.value)}><option value="">전체</option>{all.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
      {filter?<ItemHistory id={filter} limit={100}/>:<HistoryList entries={list.data?.history??[]} names={names} loading={list.isPending}/>}
@@ -100,7 +100,7 @@ function Row({item,busy,open,timezone,origin,onToggle,onRun,onEdit,onHistory,onD
    {item.trigger.type==='cron'&&<div><dt>다음 실행</dt><dd>{item.enabled?formatAt(item.nextRun,item.trigger.timezone):'꺼져 있음'}</dd></div>}
    {item.deferred&&<div><dt>재시도 예약</dt><dd>{formatAt(item.deferred.at,item.trigger.type==='cron'?item.trigger.timezone:timezone)} · {item.deferred.reason}</dd></div>}
    <div><dt>알림</dt><dd>{notifyText(item.notify)}</dd></div>
-   <div><dt>보고</dt><dd>{reportText(item.reportRoute)}</dd></div>
+   <div><dt>보고</dt><dd>{item.forwardTo?`콘텐츠 전달: ${item.forwardTo}`:reportText(item.reportRoute)}</dd></div>
   </dl>
   <div className="actions automation-actions">
    <button type="button" disabled={busy} onClick={onRun}>지금 실행</button>

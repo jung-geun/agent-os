@@ -157,4 +157,14 @@ describe('scripts/deploy-staging.sh (DEPLOY_STAGING_LOCAL=1)',()=>{
   expect(result.filledFromBase).toEqual(['vendor']);
   expect(await readFile(join(stagingDir,'vendor/sdk.tgz'),'utf8')).toBe('tgz');
  });
+ it('--tests full runs the candidate suite of the deployed tree instead of a vitest file list, and its failure rolls back',async()=>{
+  await rm(callLog,{force:true});
+  const suite='echo "candidate-suite $*" >> '+JSON.stringify(callLog)+'\n[ ! -e FAIL_SUITE ]\n';
+  const passed=await deploy(await source('full',{'scripts/candidate-suite.sh':suite}),['--tests','full']);
+  expect(passed.result).toMatchObject({ok:true,tests:'passed'});
+  expect(await calls()).toContain('candidate-suite full');
+  expect((await calls()).some(line=>line.startsWith('pnpm exec vitest'))).toBe(false);
+  const failed=await deploy(await source('full-fails',{'scripts/candidate-suite.sh':suite,FAIL_SUITE:'1'}),['--tests','full']);
+  expect(failed.result).toMatchObject({ok:false,tests:'failed',failedStage:'tests',rolledBack:true});
+ });
 });

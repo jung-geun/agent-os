@@ -8,11 +8,13 @@ import {AppError} from '@agent-os/contracts';
 import {PACKAGE_MANIFEST_FORMAT,PACKAGE_NAME,hostPackagePlatform,type PackageManifest} from '@agent-os/contracts/npm-package';
 import {hashTree} from '../../scripts/build-npm-package.ts';
 import {packageCommand,type CommandRunner,type ServiceControl} from '../../scripts/agentos-cli/update.ts';
-import {readCurrent,readState,releaseRoot} from '../../scripts/agentos-cli/package-release.ts';
+import {readCurrent,readState,reconcileReadyRelease,releaseRoot,writeState,writeUpdateSettings} from '../../scripts/agentos-cli/package-release.ts';
 import {migrationPlan} from '../../scripts/agentos-cli/package-migrate.ts';
 import {compareSemver,verifyIntegrity,type FetchLike} from '../../apps/control/src/package-registry.ts';
 import {PackageUpdateWatcher,packageUpdateSettingRows} from '../../apps/control/src/package-update.ts';
 import {UpgradeService} from '../../apps/control/src/upgrade.ts';
+import {UpdateProgressRecorder,progressIdVariable,readProgressFile,updateProgressView} from '../../apps/control/src/update-progress.ts';
+import type {GenerationLine} from '../../scripts/agentos-cli/zero-downtime.ts';
 
 /*
  * `agentos update` against a fake registry (packument + tarballs with integrity), a fake npm (lays the prepared release out like
@@ -88,6 +90,7 @@ describe('agentos update',()=>{
   await cp(join(fixtures,'0.1.0-test.1'),releaseRoot(home,'0.1.0-test.1',PACKAGE_NAME),{recursive:true});
   await symlink(join('releases','0.1.0-test.1','lib','node_modules',...PACKAGE_NAME.split('/')),join(home,'current'));
   await mkdir(join(home,'private'),{recursive:true,mode:0o700});await writeFile(join(home,'private','agent-os.db'),'data of test.1',{mode:0o600});
+  await writeState(home,{...await readState(home),current:versions[0]!,successfulRuns:[versions[0]!]});
  });
  afterEach(async()=>{await rm(base,{recursive:true,force:true});});
 
@@ -146,20 +149,107 @@ describe('agentos update',()=>{
   out=[];
   expect(await agentos('update','status','--json')).toBe(0);
   const status=JSON.parse(out.join('\n')) as Record<string,unknown>;
-  expect(status).toMatchObject({installMethod:'npm',current:{version:'0.1.0-test.1'},previous:'0.1.0-test.2',channel:'stable',distTag:'latest',auto:'check',releases:expect.arrayContaining(['0.1.0-test.1','0.1.0-test.2'])});
+  expect(status).toMatchObject({installMethod:'npm',current:{version:'0.1.0-test.1'},previous:null,channel:'stable',distTag:'latest',auto:'check',releases:['0.1.0-test.1']});
  });
 
- it('switches channels (saved for next time), follows the beta dist-tag, and keeps the newest three releases',async()=>{
+ const diskVersions=async()=>(await readdir(join(home,'releases'))).sort();
+ it('keeps only current and the last successful release; expires staging and download leftovers',async()=>{
+  await mkdir(join(home,'releases','0.0.1.staging-2147483647'));
+  await mkdir(join(home,'releases','0.0.2.staging-'+process.pid));
+  const cache=join(home,'update','cache');await mkdir(cache);
+  await writeFile(join(cache,'agentos-0.0.1-linux-x64.tar.gz'),'superseded');
+  await writeFile(join(cache,'unrelated.txt'),'leave alone');
+  await writeFile(join(home,'private','agentos-0.0.1-linux-x64.tar.gz'),'outside cache');
+  expect(await agentos('update','--yes')).toBe(0);
+  expect(await agentos('update','--version',versions[2]!,'--yes','--health-timeout','1')).toBe(1);
   expect(await agentos('update','--channel','beta','--yes')).toBe(0);
-  expect((await readCurrent(home))!.version).toBe('0.1.0-test.4');
+  expect(await diskVersions()).toEqual(['0.0.2.staging-'+process.pid,versions[1],versions[3]]);
+  expect(await readdir(cache)).toEqual(['unrelated.txt']);
+  expect(await readFile(join(home,'private','agentos-0.0.1-linux-x64.tar.gz'),'utf8')).toBe('outside cache');
+  expect(await readState(home)).toMatchObject({previous:versions[1]});
   expect(JSON.parse(await readFile(join(home,'private','package-update-settings.json'),'utf8'))).toMatchObject({channel:'beta'});
-  await agentos('update','--version','0.1.0-test.2','--yes');
-  await agentos('update','--version','0.1.0-test.1','--yes');
-  await agentos('update','--version','0.1.0-test.3','--yes','--health-timeout','1');// fails, rolled back: kept as an installed release only by recency
-  const releases=(await readdir(join(home,'releases'))).filter(name=>!name.includes('staging'));
-  expect(releases.length).toBeLessThanOrEqual(3);
-  expect(releases).toContain('0.1.0-test.1');
-  expect(releases).toContain('0.1.0-test.2');
+ });
+
+ it('honors a stored 3 even though that was the former default',async()=>{
+  await writeUpdateSettings(home,{keepReleases:3});
+  expect(await agentos('update','--yes')).toBe(0);
+  expect(await agentos('update','--channel','beta','--yes')).toBe(0);
+  expect(await diskVersions()).toEqual([versions[0],versions[1],versions[3]]);
+  expect(JSON.parse(await readFile(join(home,'private','package-update-settings.json'),'utf8')).keepReleases).toBe(3);
+ });
+
+ it('does not guess a rollback target from a legacy previous value or install time',async()=>{
+  const staged=versions[1]!;
+  await cp(join(fixtures,staged),releaseRoot(home,staged,PACKAGE_NAME),{recursive:true});
+  await writeState(home,{...await readState(home),previous:staged,successfulRuns:[]});
+  out=[];expect(await agentos('update','list','--offline','--json')).toBe(0);
+  expect(JSON.parse(out.join('\n'))).toMatchObject({previous:null,rollbackTarget:null});
+  expect(await agentos('update','rollback','--yes')).toBe(1);
+  expect(calls).toEqual([]);
+ });
+
+ it('keeps an unconsumed verified future download, but clears it when superseded',async()=>{
+  const cache=join(home,'update','cache');await mkdir(cache);
+  const future=join(cache,'agentos-ai-agentos-'+versions[3]+'.tgz');
+  await writeFile(future,tarballBytes(versions[3]!));
+  await writeState(home,{...await readState(home),downloaded:{version:versions[3]!,tarball:future,integrity:sha512(tarballBytes(versions[3]!))}});
+  expect(await agentos('update','--yes')).toBe(0);
+  expect(await readdir(cache)).toEqual([future.split('/').at(-1)]);
+  expect(await agentos('update','--channel','beta','--yes')).toBe(0);
+  expect(await readdir(cache)).toEqual([]);
+  expect((await readState(home)).downloaded).toBeNull();
+ });
+
+ it('does not promote an offline switch into successful history until Control is ready',async()=>{
+  running=false;
+  expect(await agentos('update','--yes')).toBe(0);
+  expect(await agentos('update','--channel','beta','--yes')).toBe(0);
+  expect(await diskVersions()).toEqual([versions[0],versions[3]]);
+  expect(await readState(home)).toMatchObject({current:versions[3],previous:versions[0],successfulRuns:[versions[0]],last:{outcome:'checked'}});
+  const ready=(await readCurrent(home))!.root;
+  expect(await reconcileReadyRelease(home,join(base,'other-release'))).toBe(false);
+  expect(await reconcileReadyRelease(home,ready)).toBe(true);
+  expect(await readState(home)).toMatchObject({successfulRuns:[versions[3],versions[0]],last:{outcome:'succeeded'}});
+ });
+
+ it('pins every draining release until the supervisor removes its record, then frees the extra slots',async()=>{
+  const active=(await readCurrent(home))!;
+  for(const version of versions.slice(1))await cp(join(fixtures,version),releaseRoot(home,version,PACKAGE_NAME),{recursive:true});
+  const generation=(version:string,i:number)=>({version,id:'g-'+i,root:releaseRoot(home,version,PACKAGE_NAME),port:4311+i,pid:process.pid});
+  const record=async(draining:string[])=>await writeFile(join(home,'private','generations.json'),JSON.stringify({format:1,active:generation(active.version,0),
+   draining:draining.map((version,i)=>({...generation(version,i+1),drainStartedAt:new Date().toISOString()})),updatedAt:new Date().toISOString()}));
+  await record([versions[1]!,versions[2]!]);
+  await reconcileReadyRelease(home,active.root);
+  expect(await diskVersions()).toEqual(versions.slice(0,3));
+  await record([versions[2]!]);
+  await reconcileReadyRelease(home,active.root);
+  expect(await diskVersions()).toEqual([versions[0],versions[2]]);
+  await record([]);
+  await reconcileReadyRelease(home,active.root);
+  expect(await diskVersions()).toEqual([versions[0]]);
+ });
+
+ it('downloads a pruned npm version, blocks it for breaking DB changes, then permits an additive migration',async()=>{
+  expect(await agentos('update','--yes')).toBe(0);
+  expect(await agentos('update','--channel','beta','--yes')).toBe(0);
+  expect(await diskVersions()).toEqual([versions[1],versions[3]]);
+  const migrations=join(releaseRoot(home,versions[3]!,PACKAGE_NAME),'packages','db','migrations');await mkdir(migrations,{recursive:true});
+  const migration=join(migrations,'0099_change.sql');await writeFile(migration,'ALTER TABLE a DROP COLUMN x;');
+  const {DatabaseSync}=await import('node:sqlite');
+  const path=join(home,'private','agent-os.db');await rm(path);
+  const db=new DatabaseSync(path);db.exec("CREATE TABLE aos_migrations(name text); INSERT INTO aos_migrations VALUES('0099_change.sql');");db.close();
+  const before=await readFile(path);
+  calls=[];
+  expect(await agentos('update','apply','--version',versions[0]!,'--yes')).toBe(1);
+  expect(err.join('\n')).toContain('0099_change.sql');expect(err.join('\n')).toContain('agentos update list --limit 30');expect(err.join('\n')).toContain('agentos update apply --version <중간버전>');
+  expect(calls).toEqual(['npm install '+versions[0], 'verify '+versions[0]+'.staging-'+process.pid]);
+  expect(await diskVersions()).toEqual([versions[1],versions[3]]);
+  await writeFile(migration,'-- aos:compat expand\nCREATE TABLE a(x);');
+  calls=[];
+  expect(await agentos('update','apply','--version',versions[0]!,'--yes')).toBe(0);
+  expect(calls).toContain('npm install '+versions[0]);
+  expect((await readCurrent(home))?.version).toBe(versions[0]);
+  expect(await readFile(path)).toEqual(before);
  });
 
  it('refuses a tarball that does not match the registry integrity, and changes nothing',async()=>{
@@ -225,7 +315,8 @@ describe('agentos update',()=>{
  const publishRelease=async(version:string,platform:string,options:{tamper?:boolean;extra?:Record<string,string>}={})=>{
   const file=await bundleFile(version,platform,options.extra),name=file.split('/').at(-1)!,bytes=await readFile(file);
   const api='https://api.github.test/repos/jung-geun/agent-os',dl='https://github.test/jung-geun/agent-os/releases/download/v'+version+'/';
-  github.set(api+'/releases/latest',{tag_name:'v'+version,draft:false,prerelease:false,assets:[{name,url:api+'/releases/assets/1',browser_download_url:dl+name},{name:'SHA256SUMS',url:api+'/releases/assets/2',browser_download_url:dl+'SHA256SUMS'}]});
+  const metadata={tag_name:'v'+version,draft:false,prerelease:false,assets:[{name,url:api+'/releases/assets/1',browser_download_url:dl+name},{name:'SHA256SUMS',url:api+'/releases/assets/2',browser_download_url:dl+'SHA256SUMS'}]};
+  github.set(api+'/releases/latest',metadata);github.set(api+'/releases/tags/v'+version,metadata);
   github.set(dl+name,options.tamper?Buffer.concat([bytes,Buffer.from('x')]):bytes);
   github.set(dl+'SHA256SUMS',Buffer.from(sha256(bytes)+'  '+name+'\n'+'0'.repeat(64)+'  agentos-'+version+'-other.tar.gz\n'));
  };
@@ -258,6 +349,24 @@ describe('agentos update',()=>{
   expect(await readState(home)).toMatchObject({registry:null,latest:{version:'0.1.0-test.2'},last:{outcome:'succeeded',to:'0.1.0-test.2'}});
   // Up to date afterwards.
   out=[];expect(await run('update','--check')).toBe(0);expect(out.join('\n')).toContain('최신입니다');
+ });
+
+ it('downloads a pruned GitHub version by its exact tag and verifies its bundle',async()=>{
+  const platform=hostPackagePlatform();if(!platform)return;
+  await markBundleInstall(versions[0]!);unpublished=true;
+  await publishRelease(versions[0]!,platform);
+  const run=async(...args:string[])=>packageCommand(['update',...args],{home,root:(await readCurrent(home))!.root,io:io(),fetch:fakeFetch,run:fakeRun,services,env:githubEnv});
+  for(const version of [versions[1]!,versions[3]!]){
+   await publishRelease(version,platform);
+   expect(await run('apply','--version',version,'--yes')).toBe(0);
+  }
+  expect(await diskVersions()).toEqual([versions[1],versions[3]]);
+  githubCalls=[];out=[];
+  expect(await run('apply','--version',versions[0]!,'--yes')).toBe(0);
+  expect(githubCalls.map(call=>call.url)).toEqual(expect.arrayContaining([
+   expect.stringContaining('/releases/tags/v'+versions[0]),expect.stringContaining('/v'+versions[0]+'/SHA256SUMS'),expect.stringContaining('agentos-'+versions[0]+'-'+platform+'.tar.gz')]));
+  expect((await readCurrent(home))?.version).toBe(versions[0]);
+  expect(out.join('\n')).toContain('SHA256SUMS 확인');
  });
 
  it('refuses a GitHub bundle whose checksum does not match SHA256SUMS, and changes nothing; no release says how to update',async()=>{
@@ -346,7 +455,7 @@ describe('agentos update',()=>{
   expect(calls).toEqual(['verify 0.1.0-test.1','stop 0.1.0-test.2','start 0.1.0-test.1','health fail','stop 0.1.0-test.1','start 0.1.0-test.2','health ok']);
   expect((await readCurrent(home))!.version).toBe('0.1.0-test.2');
   healthyVersions.add('0.1.0-test.1');
-  expect(await agentos('update','rollback','--version','0.1.0-test.1','--yes')).toBe(0);
+  expect(await agentos('update','apply','--version','0.1.0-test.1','--yes')).toBe(0);
   calls=[];out=[];
   expect(await agentos('update','--yes')).toBe(0);
   expect(out.join('\n')).toContain('자동으로는 다시 시도하지 않습니다');expect(calls).toEqual([]);
@@ -358,6 +467,8 @@ describe('agentos update',()=>{
   const list=JSON.parse(out.join('\n')) as {current:string;rollbackTarget:string;kept:{version:string}[];available:{items:{version:string}[]}};
   expect(list).toMatchObject({current:'0.1.0-test.2',rollbackTarget:'0.1.0-test.1'});
   expect(list.kept.map(item=>item.version).sort()).toEqual(['0.1.0-test.1','0.1.0-test.2']);
+  await writeUpdateSettings(home,{channel:'beta'});out=[];expect(await agentos('update','list')).toBe(0);
+  expect(out.join('\n')).toMatch(/0\.1\.0-test\.4.*다운로드 필요/);expect(out.join('\n')).toMatch(/0\.1\.0-test\.1.*로컬 보관/);
   expect(await agentos('update','rollback','--version','0.1.0-test.4','--yes')).toBe(1);
   expect(err.join('\n')).toContain('보관된 릴리스가 아닙니다');
  });
@@ -441,6 +552,103 @@ describe('agentos update',()=>{
   expect(out.join('\n')).toContain('무중단 업데이트: 가능');
  });
 
+ // ---- <home>/update/progress.json: what the update screen shows, whoever started the update ----
+ const stageList=async()=>(await readProgressFile(home))?.stages.map(stage=>stage.name+':'+stage.state)??null;
+ /** The fake services, telling which stage was on record when each was asked. */
+ const watched=(seen:string[]):ServiceControl=>{
+  const note=async(what:string)=>{const file=await readProgressFile(home);seen.push(what+' '+(file?.stages.findLast(stage=>stage.state==='active')?.name??'-')+' '+file?.state);};
+  return {running:()=>services.running(),stop:async root=>{await note('stop');await services.stop(root);},start:async root=>{await note('start');await services.start(root);},healthy:async ms=>{await note('health');return services.healthy(ms);}};
+ };
+ const env=()=>({...process.env,AGENTOS_NPM_REGISTRY:'https://registry.test/',AGENTOS_INSTALL_METHOD:'npm'});
+ const watchedUpdate=async(seen:string[],...args:string[])=>packageCommand(args,{home,root:await realpath(join(home,'current')),io:io(),fetch:fakeFetch,run:fakeRun,services:watched(seen),env:env()});
+
+ it('progress: every stage of the stop-and-restart way is on record while it runs, then the result; a check leaves none',async()=>{
+  const seen:string[]=[];
+  expect(await agentos('update','--check')).toBe(0);
+  expect(await readProgressFile(home)).toBeNull();
+  expect(await watchedUpdate(seen,'update','--yes')).toBe(0);
+  expect(seen).toEqual(['stop restart running','start start running','health health running']);
+  const file=(await readProgressFile(home))!;
+  expect(file).toMatchObject({kind:'apply',trigger:'terminal',from:'0.1.0-test.1',to:'0.1.0-test.2',mode:'restart',state:'succeeded',restarted:true,reason:null});
+  expect(await stageList()).toEqual(['check:done','download:skipped','verify:done','install:done','self_check:done','restart:done','start:done','health:done']);
+  expect(file.stages.filter(stage=>stage.state==='done').every(stage=>stage.startedAt&&stage.endedAt&&stage.endedAt>=stage.startedAt)).toBe(true);
+  // The same names in the terminal; and nothing on record of a run that had nothing to do.
+  expect(out).toContain('▸ 새 버전 자체 검사');
+  expect(await agentos('update','--yes')).toBe(0);
+  expect(await readProgressFile(home)).toBeNull();
+ });
+
+ it('progress: a release that does not come up is on record as taken back, with the reason; the screen as who started it',async()=>{
+  tags.latest='0.1.0-test.3';const seen:string[]=[];
+  expect(await watchedUpdate(seen,'update','apply','--version','0.1.0-test.3','--yes','--when-idle','--health-timeout','1')).toBe(1);
+  expect(seen).toEqual(['stop restart running','start start running','health health running','stop rollback running','start rollback running','health rollback running']);
+  const file=(await readProgressFile(home))!;
+  expect(file).toMatchObject({trigger:'screen',state:'rolled_back',to:'0.1.0-test.3'});
+  expect(file.reason).toMatch(/헬스 확인 실패: 503 — 이전 버전 정상 동작/);
+  expect((await stageList())!.slice(-3)).toEqual(['start:done','health:failed','rollback:done']);
+  expect((await updateProgressView(home,{running:'0.1.0-test.1'})).update).toMatchObject({state:'rolled_back',from:'0.1.0-test.1',to:'0.1.0-test.3'});
+ });
+
+ it('progress: a download refused by its integrity ends as failed at the check, without the path of this machine',async()=>{
+  tampered.add('0.1.0-test.2');
+  const code=await watchedUpdate([],'update','--yes');
+  expect(code).toBe(1);
+  const view=await updateProgressView(home,{running:'0.1.0-test.1'});
+  expect(view.update).toMatchObject({state:'failed'});expect(view.update!.reason).toMatch(/검증 실패/);expect(view.blocked).toBeNull();
+  expect(JSON.stringify(view)).not.toContain(home);
+ });
+
+ it('progress: an automatic update goes on with the record Control began for the download; a deferred one says why',async()=>{
+  await zeroDowntimeHome('0.1.0-test.2','ALTER TABLE native_runs DROP COLUMN model;\n');
+  const begun=await UpdateProgressRecorder.begin(home,{kind:'apply',trigger:'automatic',from:'0.1.0-test.1',to:'0.1.0-test.2'});
+  begun.stage('check');begun.stage('download');begun.download(120,120);begun.stage('verify');await begun.handOver();
+  const tarball=join(base,'t.tgz');await writeFile(tarball,tarballBytes('0.1.0-test.2'));
+  const run:CommandRunner=async(program,args,options)=>program==='tar'?{code:0,stdout:JSON.stringify({name:PACKAGE_NAME,version:'0.1.0-test.2'}),stderr:''}:fakeRun(program,args,options);
+  expect(await packageCommand(['update','--tarball',tarball,'--yes','--auto'],{home,root:await realpath(join(home,'current')),io:io(),fetch:fakeFetch,run,services,env:{...env(),AGENTOS_GENERATION_MIN_FREE_MB:'0',[progressIdVariable]:begun.id}})).toBe(3);
+  const file=(await readProgressFile(home))!;
+  expect(file).toMatchObject({id:begun.id,trigger:'automatic',state:'deferred',download:{received:120,total:120},startedAt:begun.file.startedAt});
+  expect(file.reason).toContain('미뤘습니다');
+  expect((await stageList())!.slice(0,5)).toEqual(['check:done','download:done','verify:done','install:done','self_check:done']);
+ });
+
+ it('progress: the zero-downtime way follows the new generation in the database — start, health, switch — and leaves the old one finishing',async()=>{
+  await zeroDowntimeHome('0.1.0-test.2','-- aos:compat expand\nCREATE TABLE zero_downtime_test(id text);\n');
+  const old:GenerationLine={id:'g-old-00000001',version:'0.1.0-test.1',state:'active',port:4311,runs:1,alive:true,since:null};
+  let lines=[old];const seen:string[]=[];
+  const active=async()=>(await readProgressFile(home))?.stages.findLast(stage=>stage.state==='active')?.name;
+  const until=async(name:string)=>{for(let n=0;n<100&&await active()!==name;n++)await new Promise(done=>setTimeout(done,50));seen.push(await active()??'-');};
+  expect(await packageCommand(['update','--yes'],{home,root:await realpath(join(home,'current')),io:io(),fetch:fakeFetch,run:fakeRun,services,env:{...env(),AGENTOS_GENERATION_MIN_FREE_MB:'0'},generationLines:async()=>lines,
+   generations:{switch:async request=>{
+    await until('start');
+    lines=[old,{...old,id:'g-new',version:'0.1.0-test.2',state:'standby',runs:0}];await until('health');
+    lines=[{...old,state:'draining'},{...old,id:'g-new',version:'0.1.0-test.2',state:'active',runs:0}];await until('switch');
+    return {id:request.id,outcome:'promoted',reason:null,active:'g-new',draining:old.id,ownedByDraining:1};
+   }}})).toBe(0);
+  expect(seen).toEqual(['start','health','switch']);
+  expect(await readProgressFile(home)).toMatchObject({mode:'zero_downtime',state:'succeeded'});
+  expect((await stageList())!.slice(5)).toEqual(['start:done','health:done','switch:done','drain:active']);
+ });
+
+ it('progress: a new generation that is not ready ends as taken back; the supervisor refusing the switch starts the other way anew',async()=>{
+  await zeroDowntimeHome('0.1.0-test.2',null);
+  expect(await zeroDowntime({outcome:'rolled_back',reason:'헬스 확인 시간 초과 (180초)',draining:null},'update','--yes')).toBe(1);
+  expect(await readProgressFile(home)).toMatchObject({state:'rolled_back',mode:'zero_downtime'});
+  expect((await readProgressFile(home))!.reason).toContain('헬스 확인 시간 초과');
+  expect((await stageList())!.slice(5)).toEqual(['start:failed','health:pending','switch:pending','drain:pending']);
+  expect(await zeroDowntime({outcome:'refused',reason:'활성 세대가 없음',draining:null},'update','--yes')).toBe(0);
+  expect(await readProgressFile(home)).toMatchObject({state:'succeeded',mode:'restart'});
+  expect((await stageList())!.slice(5)).toEqual(['restart:done','start:done','health:done']);
+ });
+
+ it('progress: status tells a running update; a record that cannot be written does not stop the update',async()=>{
+  const recorder=await UpdateProgressRecorder.begin(home,{kind:'apply',trigger:'terminal',from:'0.1.0-test.1',to:'0.1.0-test.2'});
+  recorder.stage('download');recorder.download(52_428_800,104_857_600);await recorder.handOver();
+  expect(await agentos('update','status')).toBe(0);
+  expect(out.join('\n')).toMatch(/진행 중: 0\.1\.0-test\.1 → 0\.1\.0-test\.2 업데이트 · 다운로드 50% \(50 \/ 100 MB\)/);
+  await rm(join(home,'update','progress.json'));await mkdir(join(home,'update','progress.json','x'),{recursive:true});
+  expect(await agentos('update','--yes')).toBe(0);
+  expect((await readCurrent(home))!.version).toBe('0.1.0-test.2');
+ });
 });
 
 describe('registry helpers',()=>{
@@ -542,7 +750,11 @@ describe('Control: daily check, settings, agentos_upgrade on an npm install',()=
   expect(applied).toEqual([]);
   await store.set('package-update-settings.json',JSON.stringify({channel:'stable',auto:'apply'}));
   expect(await watcher.checkNow()).toMatchObject({downloaded:'1.1.0',applying:'1.1.0'});
-  expect(applied).toEqual([{home,version:'1.1.0',file:join(home,'update','cache',name),kind:'bundle'}]);
+  const record=(await readProgressFile(home))!;
+  expect(applied).toEqual([{home,version:'1.1.0',file:join(home,'update','cache',name),kind:'bundle',progressId:record.id}]);
+  // The download Control did is on record as part of the automatic update, for the updater to go on with.
+  expect(record).toMatchObject({trigger:'automatic',from:'1.0.0',to:'1.1.0',state:'running'});
+  expect(record.stages.map(stage=>stage.name+':'+stage.state)).toEqual(['check:done','download:skipped','verify:active','install:pending','self_check:pending']);
   expect(await readFile(join(home,'update','cache',name),'utf8')).toBe('bundle 1.1.0');
   // Once per version per run of Control; the agent's tool (apply:false) never starts one.
   expect(await watcher.checkNow()).toMatchObject({applying:null});

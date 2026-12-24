@@ -177,7 +177,7 @@ export function ServerCard({server,onEdit,onNotice}:{server:McpServerView;onEdit
    {!!server.status.prompts&&<li>프롬프트 {server.status.prompts}개 (/mcp__{server.name}__…)</li>}
   </ul>
   {server.transport!=='stdio'&&server.oauth&&<McpOAuthControls server={server} onNotice={onNotice}/>}
-  {server.status.state==='error'&&server.status.detail&&<p className="mcp-notice is-error">{server.status.detail}</p>}
+  <ServerProblem server={server}/>
   <div className="mcp-actions">
    <label className="mcp-switch"><input type="checkbox" role="switch" checked={enabled} disabled={busy} aria-label={server.name+' 사용'} onChange={event=>{const next=event.target.checked;setSwitched(next);toggle.mutate(next,{onSettled:()=>setSwitched(null)});}}/><span aria-hidden="true">{enabled?'켜짐':'꺼짐'}</span></label>
    <button type="button" disabled={busy} onClick={()=>test.mutate()}>{test.isPending?'연결 테스트 중…':'연결 테스트'}</button>
@@ -191,6 +191,18 @@ export function ServerCard({server,onEdit,onNotice}:{server:McpServerView;onEdit
 }
 
 
+/** Why a server does not answer, when it last did, and whether AgentOS tries again by itself. */
+export function ServerProblem({server}:{server:McpServerView}){
+ const {state,detail,failure,lastSuccessAt}=server.status;
+ if(state!=='error'||!detail)return null;
+ return <p className="mcp-notice is-error">{detail} <small>마지막 성공: {lastSuccessAt?when(lastSuccessAt,{empty:'',style:shortDateTime,keepRaw:false}):'없음'}{failure?.retryAt?' · 자동으로 다시 시도합니다':''}</small></p>;
+}
+/** 다시 시도 of a broken server where its row has no connection test: a test that succeeds puts the server back to work at once. */
+export function RetryButton({server,name}:{server:McpServerView;name:string}){
+ const client=useQueryClient();
+ const retry=useMutation({retry:false,mutationFn:async()=>McpTestResult.parse(await api('/api/mcp-servers/'+server.id+'/test',{})),onSettled:()=>refreshMcp(client)});
+ return <button type="button" className="secondary mac-small" disabled={retry.isPending} aria-label={name+' 다시 시도'} onClick={()=>retry.mutate()}>{retry.isPending?'시도 중…':'다시 시도'}</button>;
+}
 /** The state dot and word of a configured server (연결됨 · 로그인 필요 · 오류 · 꺼짐 …), on the 연결됨 tab and in the dialogs. */
 export function ConnStateChip({server}:{server:McpServerView}){
  const state=serverConnState(server);
@@ -224,7 +236,7 @@ export function ServerManage({server,onNotice,onRemoved,onDirty,children}:{serve
    <section className="conn-section" aria-labelledby={id+'-state'}>
     <h4 id={id+'-state'}>연결 상태</h4>
     <div className="conn-status-line"><ConnStateChip server={server}/><span>{serverToolsText(server)}</span><span>{serverCheckedText(server)}</span>{server.status.server&&<span>{server.status.server.name} {server.status.server.version}</span>}</div>
-    {server.status.state==='error'&&server.status.detail&&<p className="mcp-notice is-error">{server.status.detail}</p>}
+    <ServerProblem server={server}/>
     <p className="mcp-target"><span>{mcpTransportLabels[server.transport]}</span> <code>{target}</code></p>
     <p className="mcp-help">도구 이름: <code>mcp__{server.name}__도구</code>{server.requireApproval?' · 서버 기본값 승인 필요':''}{server.mainOnly?' · 메인 에이전트 전용':''}</p>
     <label className="mcp-switch"><input type="checkbox" role="switch" checked={enabled} disabled={busy} aria-label={server.name+' 사용'} onChange={event=>{const next=event.target.checked;setSwitched(next);toggle.mutate(next,{onSettled:()=>setSwitched(null)});}}/><span>{enabled?'사용 중 (에이전트에게 도구 제공)':'꺼짐 (에이전트에게 주지 않음)'}</span></label>

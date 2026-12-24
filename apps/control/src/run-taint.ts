@@ -12,7 +12,7 @@ export type TaintMode='always'|'outside-workspace'|'off';
 export type TaintRole='owner'|'manager'|'member'|'guest'|'system';
 export type TaintDecision='allow'|{confirm:string}|{deny:string};
 
-const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','remote_agent','session_search','list_dir','memory_search','vault_read','artifact_read','artifact_list','artifact_quote','neon_plan']);
+const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','sessions_history','sessions_send','remote_agent','session_search','list_dir','memory_search','vault_read','artifact_read','artifact_list','artifact_quote','neon_plan']);
 const trustedExact=new Set(['todo_write','agentos_settings','jobs','ask_user','remote_vm','memory_remember','write_file','edit_file','spawn_agent','wait_agent','cancel_agent','task_graph','worktree','artifact_create','artifact_update']);
 /** Tools whose results come from outside the core are untrusted; MCP/plugin tools (`mcp__*`, `plugin_*`, `plugin:*`) and unknown names too. */
 export function trustOf(toolName:string):Trust{
@@ -37,7 +37,7 @@ export interface RiskContext{
  /** A short description for the question (command, URL, setting key). */
  summary?:string;
 }
-const secretPath=/(^|[\\/])(\.ssh|\.gnupg|\.aws|\.kube|\.docker[\\/]config\.json|\.netrc|\.npmrc|\.pgpass|Library[\\/]Keychains|id_(rsa|ed25519|ecdsa)|[^\\/]*\.pem|[^\\/]*\.p12)([\\/]|$)|(^|[\\/])\.env(\.[\w.-]+)?$|security\s+(dump-keychain|find-generic-password|find-internet-password)/;
+const secretPath=/(^|[\\/])(\.ssh|\.gnupg|\.aws|\.kube|\.docker[\\/]config\.json|\.netrc|\.npmrc|\.pgpass|[^\\/]*\.kubeconfig|k3s\.yaml|rke2\.yaml|etc[\\/]kubernetes[\\/](super-)?admin\.conf|Library[\\/]Keychains|id_(rsa|ed25519|ecdsa)|[^\\/]*\.pem|[^\\/]*\.p12)([\\/]|$)|(^|[\\/])\.env(\.[\w.-]+)?$|security\s+(dump-keychain|find-generic-password|find-internet-password)/;
 export function isSecretPath(text:string):boolean{return secretPath.test(text);}
 /**
  * Whether a tool call's input names a secret path: every string in it is looked at by itself and word by word (a command). Testing the
@@ -68,6 +68,8 @@ export class TaintTracker{
  get tainted():boolean{return this.untrustedSeen.length>0;}
  /** A child of a run that read a secret path: the exfiltration rule holds for it too (it may have been handed the content). */
  inheritSecret(from:TaintTracker):void{if(from.readSecret&&this.secretRead===undefined)this.secretRead='parent_run';}
+ /** A persisted peer result carries the same egress restriction as a local secret read. */
+ recordInheritedSecret(source:string):void{this.secretRead??=source;}
  get readSecret():boolean{return this.secretRead!==undefined;}
  /** Call from beforeToolCall. Deterministic: the same history gives the same answer. */
  checkRisky(tool:string,risk:TaintRisk,ctx:RiskContext,role:TaintRole,mode:TaintMode):TaintDecision{
@@ -90,6 +92,6 @@ export class TaintTracker{
 const sourceLabels:Record<string,string>={
  parent_run:'이 작업을 맡긴 상위 실행이 읽은 외부 내용',web_fetch:'웹 페이지',web_search:'웹 검색 결과',browser:'브라우저 화면',
  chat_history:'채팅 기록',remote_agent:'원격 에이전트 출력',artifact_read:'아티팩트 내용',artifact_quote:'질문에 인용된 아티팩트 내용',
- neon_plan:'Neon 오케스트레이터의 계획',
+ neon_plan:'Neon 오케스트레이터의 계획',board:'다른 에이전트의 작업 보드 메모',
 };
 export function sourceLabel(source:string):string{return sourceLabels[source]??(source.startsWith('mcp__')?'MCP 도구 '+source.slice(5).replace('__',' · '):source);}

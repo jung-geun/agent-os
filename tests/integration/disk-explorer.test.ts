@@ -63,10 +63,14 @@ describe('disk scan',()=>{
   expect(scan.totals.bytes).toBeLessThan(reference+64*KB);
   const top=scan.snapshot(root);
   const b=top.items.find(item=>item.name==='b')!;
-  expect(b.bytes).toBe(blocks(join(root,'b'))+blocks(join(root,'b','big.bin'))+blocks(join(root,'b','hard1.bin')));
   const a=top.items.find(item=>item.name==='a')!;
-  // a holds hard3, a third link of hard1 already counted under b: a's size has no second copy of it.
-  expect(a.bytes).toBeLessThan(blocks(join(root,'a','one.bin'))+blocks(join(root,'a','deep','x','y','z','far.bin'))+blocks(join(root,'b','hard1.bin'))+20*KB);
+  // hard1 and hard2 (in b) and hard3 (in a) are one file: whichever folder a thread reads first carries its size, never both, never none.
+  const shared=blocks(join(root,'b','hard1.bin')),inB=blocks(join(root,'b'))+blocks(join(root,'b','big.bin')),ownOfA=blocks(join(root,'a','one.bin'))+blocks(join(root,'a','deep','x','y','z','far.bin'));
+  expect([inB,inB+shared]).toContain(b.bytes);
+  const sharedInA=b.bytes===inB?shared:0;
+  expect(a.bytes).toBeGreaterThanOrEqual(ownOfA+sharedInA);
+  // Its five folders take space of their own: none on APFS, 4KB each on ext4.
+  expect(a.bytes).toBeLessThan(ownOfA+sharedInA+64*KB);
   expect(top.items.find(item=>item.name==='link-file')).toMatchObject({kind:'symlink'});
   expect(top.items.find(item=>item.name==='link-file')!.bytes).toBeLessThan(8*KB);
   expect(top.items.find(item=>item.name==='link-dir')).toMatchObject({kind:'symlink'});
@@ -162,7 +166,7 @@ describe('file explorer service and routes',()=>{
  it('refuses protected paths for the Trash and moves an ordinary file, shrinking a finished scan',async()=>{
   const {home,explorer,scans,trashed}=await setup();
   try{
-   for(const path of [join(root,'private'),join(root,'private','state.bin'),join(root,'agentos'),join(root,'agentos','current'),join(root,'agentos','workspace'),home,join(home,'Documents'),'/','/System/Library','/Users','/Applications','/usr/bin/env',join(root,'link-private','state.bin')])
+   for(const path of [join(root,'private'),join(root,'private','state.bin'),join(root,'agentos'),join(root,'agentos','current'),join(root,'agentos','workspace'),home,join(home,'Documents'),'/',...(process.platform==='darwin'?['/System/Library','/Users','/Applications']:[]),'/usr/bin/env',join(root,'link-private','state.bin')])
     await expect(explorer.trash(path),path).rejects.toMatchObject({code:'forbidden'});
    await expect(explorer.trash(join(home,'missing.bin'))).rejects.toMatchObject({code:'not_found'});
    // A symlink to a protected folder moves as a link: the folder it points at stays where it is.
