@@ -26,6 +26,24 @@ export function checkWebBuild(served:string|null,deps:ChunkRecoveryDeps,typing:(
 }
 
 let handled=false;
+export const versionReloadKey='agentos:update-reload';
+const versionReloadMs=10*60_000;
+/**
+ * Another AgentOS version answers than the one that answered this page first (update-watch.ts), told by its version number: the same
+ * reload also when both versions serve the same web build. Once per version — a page that was reloaded for it already asks instead.
+ */
+export function reloadForVersion(version:string,deps:ChunkRecoveryDeps=browserDeps(),unsaved:()=>boolean=typing,ask:()=>void=showBar):BuildCheck{
+ if(handled)return 'guarded';
+ handled=true;
+ const now=deps.now(),[last,at]=(deps.storage?.getItem(versionReloadKey)??'').split('|');
+ const result:BuildCheck=unsaved()?'typing':last===version&&now-Number(at)<versionReloadMs?'guarded':'reloading';
+ if(result!=='reloading'){ask();return result;}
+ try{deps.storage?.setItem(versionReloadKey,version+'|'+now);deps.storage?.setItem(reloadGuardKey,String(now));}catch{/* storage blocked: the page it loads starts with the new version, so it does not come back here */}
+ deps.reload();
+ return result;
+}
+/** Tests: a page load of its own. */
+export function resetVersionReload(){handled=false;}
 /** Called with the header of each API answer (api.ts); acts once per page. */
 export function noteWebBuild(served:string|null){
  if(handled||!served||typeof document==='undefined')return;
@@ -35,9 +53,24 @@ export function noteWebBuild(served:string|null){
  if(result!=='reloading')showBar();
 }
 
-/** Text typed and not sent yet would be lost by a reload. */
-function typing(){
- return [...document.querySelectorAll('textarea,input[type="text"],input:not([type])')].some(item=>(item as HTMLInputElement).value.trim()!=='');
+/**
+ * Fields the owner changed on this page: a password, a number, an address, an editable text, any control of a form, a chosen file. They
+ * count as long as they are on the page and not empty. Switches and menus outside a form save at once, so they are not kept here.
+ */
+const edited=new Set<Element>();
+if(typeof document!=='undefined')document.addEventListener('input',event=>{
+ const field=event.target;
+ if(!(field instanceof HTMLElement))return;
+ if(field.isContentEditable||field.closest('form')||field instanceof HTMLInputElement&&!['checkbox','radio','range','color'].includes(field.type))edited.add(field);
+},true);
+/** Input not sent or saved yet, which a reload would lose. */
+export function typing(){
+ if([...document.querySelectorAll('textarea,input[type="text"],input:not([type])')].some(item=>(item as HTMLInputElement).value.trim()!==''))return true;
+ for(const field of edited){
+  if(!field.isConnected){edited.delete(field);continue;}
+  if(field instanceof HTMLInputElement&&['checkbox','radio'].includes(field.type)||(field instanceof HTMLInputElement||field instanceof HTMLSelectElement?field.value:field.textContent??'').trim()!=='')return true;
+ }
+ return false;
 }
 
 function showBar(){

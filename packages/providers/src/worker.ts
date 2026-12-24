@@ -20,7 +20,7 @@ import { isAstra63 } from '@agent-os/contracts/openai-model-access';
 import { codexAstraReason, filterCodexAstra, recordCodexAstraAccess } from './openai-model-access.ts';
 import { manifestCatalogFor, mergeManifestModels } from './manifest-merge.ts';
 import { providerErrorCategory } from './error-category.ts';
-import { classifyProviderError, formatProviderFailure, providerErrorMessage } from './provider-errors.ts';
+import { anthropicSafetyFailure, type AnthropicStop, classifyProviderError, formatProviderFailure, providerErrorMessage } from './provider-errors.ts';
 
 const abort = new AbortController();
 const answers = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
@@ -51,7 +51,19 @@ async function resolveSecret<T extends string | undefined>(value: T): Promise<T 
 }
 
 async function execute(request: WorkerRequest): Promise<void> {
-  const releaseNetwork = installProviderFetchGuard({ signal: abort.signal, privateOrigins: request.connection.privateOrigins ?? [], ollamaKind: ollamaKindOf(request.connection.providerId), authorize: async () => { await ask('effect', {}); } });
+  let safetyStop: AnthropicStop | undefined;
+  let streaming = false, attempt = 0;
+  const releaseNetwork = installProviderFetchGuard({ signal: abort.signal, privateOrigins: request.connection.privateOrigins ?? [], ollamaKind: ollamaKindOf(request.connection.providerId), authorize: async () => { await ask('effect', {}); },
+    ...request.operation === 'stream' && request.connection.providerId === 'anthropic' ? { onAnthropicStop: (stop?: AnthropicStop) => { safetyStop = stop; } } : {},
+    observeResponse: request.operation === 'stream' && request.connection.providerId === 'anthropic' ? http => {
+      if (!streaming || http.method !== 'POST' || !new URL(http.url).pathname.endsWith('/v1/messages')) return;
+      const current = ++attempt;
+      return progress => {
+        // A retry can begin before the previous response body is released. Keep only its own milestones.
+        if (current === attempt) void send({ type: 'response_progress', progress }).catch(() => undefined);
+      };
+    } : undefined,
+  });
   process.once('disconnect', () => { abort.abort(); void releaseNetwork(); });
   // The public SDK specifies this callback bridge but does not export its internal CLI UI factory.
   // Authentication itself remains entirely in the official selected plugin method.
@@ -289,6 +301,7 @@ async function execute(request: WorkerRequest): Promise<void> {
     // Priority processing is an OpenAI service tier that Meta's Model API does not document; it is not forwarded there.
     const { serviceTier: _serviceTier, ...withoutTier } = request.options ?? {};
     const options = connection.providerId === 'meta' ? withoutTier : request.options;
+    streaming = true;
     for await (const event of await stream(model, context, { ...options, ...identity, apiKey, signal: abort.signal, onPayload: async () => { await ask('effect', {}); } })) {
       await assertAuthority({ signal: abort.signal, assertCurrent });
       // Provider diagnostic bodies may include raw request details. Never cross the host boundary.
@@ -297,8 +310,9 @@ async function execute(request: WorkerRequest): Promise<void> {
       // The provider's own words for a refused request (providerErrorMessage: cleaned, masked, 300 characters) travel beside it as
       // `providerMessage`, for the owner to read; the host takes it off the message before the transcript keeps it.
       const failed = event.type === 'error' ? { ...event.error, errorMessage: [event.error.errorMessage, takeProviderTimeout()].filter(Boolean).join('\n') } : undefined;
-      const failure = failed ? classifyProviderError(failed) : undefined, providerMessage = failed && failure ? providerErrorMessage(failed, failure, apiKey ? [apiKey] : []) : undefined;
-      const clean = event.type === 'error' ? { ...event, error: { ...event.error, errorMessage: formatProviderFailure(failure!), errorBody: undefined, diagnostics: undefined, errorCode: (event.error as { errorCode?: string }).errorCode ?? providerErrorCategory(event.error), ...providerMessage ? { providerMessage } : {} } } : event;
+      const terminalStop = event.type === 'error' && event.reason !== 'aborted' ? safetyStop : undefined;
+      const failure = failed ? terminalStop ? anthropicSafetyFailure(terminalStop) : classifyProviderError(failed) : undefined, providerMessage = failed && failure ? providerErrorMessage(failed, failure, apiKey ? [apiKey] : []) : undefined;
+      const clean = event.type === 'error' ? { ...event, error: { ...event.error, errorMessage: formatProviderFailure(failure!), errorBody: undefined, diagnostics: undefined, errorCode: failure && (terminalStop || failure.type === 'retention_required' || failure.type === 'thinking_bound') ? failure.code : (event.error as { errorCode?: string }).errorCode ?? providerErrorCategory(event.error), ...terminalStop ? { content: [], providerMessage: undefined } : providerMessage ? { providerMessage } : {} } } : event;
       const gate = Promise.withResolvers<void>();
       nextEvent = gate.resolve;
       await send({ type: 'event', event: clean });

@@ -22,6 +22,8 @@ export interface LightModelHost {
  status():Promise<{config:{enabled?:boolean;connectionId?:string|null|undefined;model?:string|null|undefined}}>;
  /** `store`: the private store, for agent.redactLlm (secrets in the prompt become placeholders, llm-redaction.ts). */
  options:{models:NativeModels;store?:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}};
+ /** The owner's 먼저 쓰기 account for a request naming `choice` (NativeAgentService.firstAccount, account-first.ts). */
+ firstAccount?(choice:{connectionId:string;model:string}):Promise<string>;
 }
 export interface LightResult {text:string;model:string|null;problem:string|null}
 type Spec=z.infer<typeof ModelSpec>;
@@ -29,20 +31,21 @@ const smallName=/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(
 
 /** The configured background choice: an opted-in local model, otherwise the default provider's light tier.
  * Never infer a light model by name or fall back to the default conversation model. */
-export async function backgroundLightModel(models:Pick<NativeModels,'connections'|'models'>,store:Pick<NonNullable<LightModelHost['options']['store']>,'get'>|undefined,connectionId:string|null|undefined):Promise<{connectionId:string;spec:Spec}|null>{
+export async function backgroundLightModel(models:Pick<NativeModels,'connections'|'models'>,store:Pick<NonNullable<LightModelHost['options']['store']>,'get'>|undefined,connectionId:string|null|undefined,first?:LightModelHost['firstAccount']):Promise<{connectionId:string;spec:Spec}|null>{
  const connections=(await models.connections()).items as RouterConnection[];
  const own=connections.find(item=>item.id===connectionId);
  const choice=await ollamaLightChoice(store,connections)??(own?pickTierModel(connections,own,'light'):null);
  if(!choice)return null;
- const spec=(await models.models(choice.connectionId)).items.find(item=>item.id===choice.model&&item.input.includes('text'));
- return spec?{connectionId:choice.connectionId,spec}:null;
+ const using=await first?.(choice)??choice.connectionId;
+ const spec=(await models.models(using)).items.find(item=>item.id===choice.model&&item.input.includes('text'));
+ return spec?{connectionId:using,spec}:null;
 }
 
 /** A single bounded, tool-free background summary. No conversation session and no fallback on failure. */
 export async function backgroundSummary(host:LightModelHost,system:string,content:string,signal:AbortSignal):Promise<string>{
  const {config}=await host.status();
  if(config.enabled===false||signal.aborted)return '';
- const model=await backgroundLightModel(host.options.models,host.options.store,config.connectionId);
+ const model=await backgroundLightModel(host.options.models,host.options.store,config.connectionId,host.firstAccount&&(choice=>host.firstAccount!(choice)));
  if(!model||signal.aborted)return '';
  return (await request(host.options.models,model.connectionId,model.spec,system,content,{maxTokens:600,timeoutMs:30_000,signal},host.options.store)).text;
 }
@@ -56,6 +59,7 @@ export async function lightCandidates(host:LightModelHost):Promise<{connectionId
  const own=connections.find(item=>item.id===connectionId);
  const tier=own?pickTierModel(connections,own,'light'):null;
  const out:{connectionId:string;spec:Spec}[]=[];
+ const use=async(connection:string,model:string)=>await host.firstAccount?.({connectionId:connection,model})??connection;
  const add=async(connection:string,model:string|undefined,pick?:(items:Spec[])=>Spec|undefined)=>{
   const items=(await models.models(connection).catch(()=>({items:[] as Spec[]}))).items;
   const spec=pick?pick(items):items.find(item=>item.id===model);
@@ -64,10 +68,11 @@ export async function lightCandidates(host:LightModelHost):Promise<{connectionId
  // A local Ollama model the owner switched on for background requests goes first (ollama-light.ts; off by default).
  const local=await ollamaLightChoice(host.options.store,connections);
  if(local)await add(local.connectionId,local.model);
- if(tier)await add(tier.connectionId,tier.model);
+ if(tier)await add(await use(tier.connectionId,tier.model),tier.model);
+ const main=await use(connectionId,config.model);
  // On an Ollama connection no other model is picked by its name: the default model itself answers (docs/ollama.md).
- if(!isOllamaProvider(own?.providerId))await add(connectionId,undefined,items=>items.filter(item=>item.input.includes('text')&&autoEligible(item)&&smallName.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0]);
- await add(connectionId,config.model);
+ if(!isOllamaProvider(own?.providerId))await add(main,undefined,items=>items.filter(item=>item.input.includes('text')&&autoEligible(item)&&smallName.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0]);
+ await add(main,config.model);
  return out;
 }
 

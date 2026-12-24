@@ -21,6 +21,7 @@ import {assertRetiredMediaSettled} from '../apps/control/src/retired-media.ts';
 import {entryNodeFlags,logicalInstallRoot} from './install-root.ts';
 import {GenerationSupervisor,controlEntry,generationMode,releasePrefixOf} from './generation-supervisor.ts';
 import {generationsFileName,readGenerationsFile} from './control-generations.ts';
+import {readCurrent,reconcileReadyRelease} from './agentos-cli/package-release.ts';
 import {stopMetricsCollectors} from '../apps/control/src/prometheus-runtime.ts';
 
 // An npm-installed active release is named through <home>/current (scripts/install-root.ts); a checkout is its own path.
@@ -280,6 +281,7 @@ export async function stopDrainingGenerations(config:AppConfig,stopActive:boolea
   process.kill(item.pid,'SIGTERM');
   const until=Date.now()+120000;
   while(Date.now()<until){try{process.kill(item.pid,0);}catch{break;}await delay(200);}
+  if(await processIdentity(item.pid))throw new Error('이전 버전 세대 '+item.id+'이(가) 아직 종료되지 않았습니다. 종료된 뒤 다시 시도하세요.');
  }
 }
 async function clearGenerations(config:AppConfig){
@@ -311,7 +313,7 @@ async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervis
  await chmod(join(config.privateDir,'supervisor.lock'),0o700).catch(()=>undefined);
  const stop=()=>{stopping=true;};process.once('SIGTERM',stop);process.once('SIGINT',stop);const store=new PrivateStore(config.privateDir);let owned:ProcessRecord|undefined;
  // Generation mode (generation-supervisor.ts): decided whenever the services are (re)started, so `down` + `up` applies a changed setting.
- let generations:GenerationSupervisor|undefined;
+ let generations:GenerationSupervisor|undefined,retentionKey:string|undefined;
  try{
   if(await inspectService(config,'supervisor'))throw new Error('A live supervisor acquired ownership first');await recordProcess(config,'supervisor',process.pid);owned=await inspectService(config,'supervisor');let last=Date.now(),initialized=false;
   // Started again by the service manager after it stopped us (reboot, logout, systemctl stop): resume. An operator `down` stays.
@@ -339,6 +341,21 @@ async function superviseOwned(config:AppConfig,report:ReturnType<typeof supervis
      if(woke&&await inspectService(config,'control')){await operator(config,'quiesce');if(stopping)break;await awaitControl(config);}
      if(generations&&!stopping&&!await store.get('operator-paused')){const before=generations.switcher?.state.active?.id;await generations.tick();if(generations.switcher?.state.active?.id!==before)await awaitControl(config);}
      for(const name of ['host-bridge','control'] as const){if(stopping||await store.get('operator-paused'))break;if(name==='control'&&generations)continue;if(!await inspectService(config,name)){if(name==='host-bridge'&&await inspectService(config,'control'))await operator(config,'quiesce');if(stopping||await store.get('operator-paused'))break;await report.attempt('restarting '+name);await startService(config,name);if(name==='host-bridge')await awaitBridge(config);if(stopping||await store.get('operator-paused'))break;if(await inspectService(config,'control'))await awaitControl(config);}}
+    }
+    // A cold start can validate an offline switch. The drain-set change also retries deferred pruning under the update lock.
+    const release=await readCurrent(config.home);
+    if(release){
+     // Use the persisted record, not the switcher's in-memory array: forget() changes that before its disk write finishes.
+     const generation=await readGenerationsFile(config.privateDir);
+     const key=JSON.stringify([release.root,generation?.active?.id,generation?.draining.map(item=>item.id)]);
+     if(key!==retentionKey){
+      const active=await inspectService(config,'control');
+      const entry=active&&await realpath(active.entry).catch(()=>null);
+      if(entry===join(release.root,controlEntry)){
+       await awaitControl(config);
+       if(await reconcileReadyRelease(config.home,release.root).catch(()=>false))retentionKey=key;
+      }
+     }
     }
     await report.recovered();
    }catch(error){await report.failure(error instanceof Error?error.message:'Owned service recovery failed; services retained');}

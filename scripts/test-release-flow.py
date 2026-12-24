@@ -92,6 +92,18 @@ class ValidateTests(unittest.TestCase):
             self.assertEqual(self.module.load(handoff), self.neo)
             self.assertEqual(original.read_text(), before)
 
+    def test_full_suite_on_neo_runs_before_anything_is_pushed(self):
+        with TemporaryDirectory() as directory:
+            state = Path(directory)
+            ok = ["python3", "-c", "print('{\"ok\":true}')"]
+            mark = state / "pushed"
+            push = ["python3", "-c", f"open({str(mark)!r},'w'); print('{{\"ok\":true}}')"]
+            with self.assertRaises(ValueError):
+                self.module.verify_both(state, push, ["false"], "full")
+            self.assertFalse(mark.exists())
+            self.assertEqual(self.module.verify_both(state, push, ok, "full"), ({"ok": True}, {"ok": True}))
+            self.assertTrue(mark.exists())
+
     def test_missing_required_fields_are_rejected(self):
         required = {
             "ci": ("ok", "command", "branch", "commit", "sourceHash"),

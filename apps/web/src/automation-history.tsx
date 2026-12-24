@@ -13,6 +13,7 @@ export function HistoryList({entries,names,loading}:{entries:readonly Automation
  return <ol className="automation-runs" aria-label="실행 기록">{entries.map(entry=><li key={entry.id}>
   <div className="automation-run-head">
    <StatusBadge status={entry.status} detail={entry.detail}/>
+   {entry.delivery&&<span>{entry.delivery==='undelivered'?'미전달 · 대체 발송 없음':entry.delivery==='pending'?'전달 중':'전달됨'}</span>}
    {names&&<strong>{names.get(entry.automationId)??'삭제된 자동화'}</strong>}
    <span className="muted">{formatAt(entry.startedAt)} · {runDuration(entry)} · {reasonLabels[entry.reason]}{entry.event?' ('+entry.event+')':''}{entry.exitCode!==undefined?' · 종료 코드 '+entry.exitCode:''}</span>
    {entry.sessionId&&<a className="automation-session" href={'/task-console?session='+encodeURIComponent(entry.sessionId)}>대화 열기</a>}

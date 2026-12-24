@@ -34,6 +34,9 @@ export function normalizeRule(input:{tool:string;pattern:string;exact?:boolean|u
  return {tool,pattern,...tool==='exec'&&input.exact?{exact:true as const}:{}};
 }
 
+/** Tools whose allow rules `classifyAllShell` sets aside. */
+export const shellTools:ReadonlySet<string>=new Set(['exec','code_execution']);
+
 export class ToolRules {
  #rules:ToolRule[]=[];
  #loading:Promise<void>|undefined;
@@ -115,8 +118,8 @@ export class ToolRules {
   * A call against the rules. `trusted` (an owner or manager run): allow rules count; otherwise only deny rules do, so a guest,
   * member or automation run is never let through by a rule but is still stopped by one.
   */
- async judge(call:RuleCall,ids:RuleScopeIds,options:{trusted:boolean;readOnly:boolean;exfil:boolean}):Promise<RuleVerdict>{
-  const rules=(await this.applicable(ids)).filter(rule=>options.trusted||rule.effect==='deny');
+ async judge(call:RuleCall,ids:RuleScopeIds,options:{trusted:boolean;readOnly:boolean;exfil:boolean;/** autoMode.classifyAllShell: allow rules for shell commands do not count (auto-mode.ts). */pauseShell?:boolean}):Promise<RuleVerdict>{
+  const rules=(await this.applicable(ids)).filter(rule=>rule.effect==='deny'||options.trusted&&!(options.pauseShell&&shellTools.has(ruleTool(rule.tool))));
   const verdict=judgeCall(rules,call,{readOnly:options.trusted&&options.readOnly,exfil:options.exfil});
   if(verdict.effect!=='none'&&verdict.rules.length)this.touch(verdict.rules.map(rule=>rule.id));
   return verdict;

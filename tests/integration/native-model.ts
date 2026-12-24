@@ -66,9 +66,9 @@ export function scriptedModel(decide:(request:ModelStreamRequest,call:number)=>T
 /** A tool result as the tool said it: without the data boundary the agent wraps it in (docs/guest-safety.md §4.1, native-safety.ts). */
 export const unwrapped=(text:string)=>{const match=/^⟦tool-result [^⟧]*#([0-9a-f]+)⟧\n([\s\S]*)\n⟦\/tool-result#\1⟧$/.exec(text);return match?match[2]!:text;};
 /** Tool results the agent has received so far in this request, newest last (as the tools said them). */
-export const toolResults=(request:ModelStreamRequest)=>{
+export const toolResults=(request:ModelStreamRequest,currentTurn=false)=>{
  const messages=(request.context as {messages:{role:string;toolName?:string;content:unknown}[]}).messages;
- return messages.filter(message=>message.role==='toolResult').map(message=>({name:String(message.toolName),text:(message.content as {type:string;text?:string}[]).map(block=>unwrapped(block.text??'')).join('')}));
+ return (currentTurn?messages.slice(messages.findLastIndex(message=>message.role==='user')+1):messages).filter(message=>message.role==='toolResult').map(message=>({name:String(message.toolName),text:(message.content as {type:string;text?:string}[]).map(block=>unwrapped(block.text??'')).join('')}));
 };
 export const systemPromptOf=(request:ModelStreamRequest)=>String((request.context as {systemPrompt?:string}).systemPrompt??'');
 export const toolNamesOf=(request:ModelStreamRequest)=>((request.context as {tools?:{name:string}[]}).tools??[]).map(tool=>tool.name);

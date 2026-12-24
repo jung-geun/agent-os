@@ -134,7 +134,7 @@ describe('catalog → stored servers',()=>{
   expect(calendar.server.args).toEqual(['mcp','--account',FAKE_ACCOUNT,'--no-input','--wrap-untrusted','--allow-tool=calendar','--readonly','--gmail-no-send']);
   expect((await inject('POST','/api/mcp-connectors/gog/connect','owner',{variant:'stdio',values:{account:'nobody@example.invalid'}})).statusCode).toBe(422);
   const afterglow=await connect('afterglow',{variant:'token',values:{url:'https://afterglow.example.invalid',token:FAKE_AFTERGLOW}});
-  expect(afterglow.server).toMatchObject({transport:'http',url:'https://afterglow.example.invalid/api/v1/mcp',oauth:false,headers:[{name:'Authorization',configured:true}]});
+  expect(afterglow.server).toMatchObject({name:'afterglow',label:'Afterglow · Afterglow MCP — 개인 액세스 토큰',transport:'http',url:'https://afterglow.example.invalid/api/v1/mcp',oauth:false,headers:[{name:'Authorization',configured:true}]});
   const afterglowOAuth=await connect('afterglow',{variant:'oauth',name:'afterglow-oauth',values:{url:'https://afterglow.example.invalid/api/v1/mcp'}});
   expect(afterglowOAuth.server).toMatchObject({name:'afterglow-oauth',oauth:true});
   const home=await connect('apple-home',{variant:'builtin'});

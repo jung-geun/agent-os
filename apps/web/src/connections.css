@@ -51,7 +51,8 @@
 .conn-row{display:grid;grid-template-columns:112px auto minmax(140px,1.1fr) minmax(0,1.4fr) minmax(110px,auto) auto;align-items:center;gap:6px 12px;padding:10px 14px;min-width:0}
 .conn-row+.conn-row{border-top:1px solid var(--border)}
 /* Row and section-header actions are the declared compact size (.mac-small, --control-h-sm; docs/ui-tokens.md). */
-.conn-row>button.mac-small{min-height:var(--control-h-sm);padding:3px 12px;font-size:13px;white-space:nowrap}
+.conn-row-actions{display:inline-flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+.conn-row-actions>button.mac-small{min-height:var(--control-h-sm);padding:3px 12px;font-size:13px;white-space:nowrap}
 .conn-row-name{display:grid;gap:1px;min-width:0}
 .conn-row-name strong{font-size:14px;color:var(--text-strong);overflow-wrap:anywhere}
 .conn-row-name small,.conn-row-meta small{font-size:12px;color:var(--muted)}
@@ -76,7 +77,7 @@
  .conn-row>.conn-row-name{grid-area:name}
  .conn-row>.conn-row-detail{grid-area:detail}
  .conn-row>.conn-row-meta{grid-area:meta;display:flex;flex-wrap:wrap;gap:2px 10px}
- .conn-row>button{grid-area:action}
+ .conn-row>.conn-row-actions{grid-area:action}
 }
 @container app-window (max-width:640px){
  .conn-cards{grid-template-columns:minmax(0,1fr)}
@@ -91,7 +92,7 @@
  .conn-row>.conn-row-name{grid-area:name}
  .conn-row>.conn-row-detail{grid-area:detail}
  .conn-row>.conn-row-meta{grid-area:meta;display:flex;flex-wrap:wrap;gap:2px 10px}
- .conn-row>button{grid-area:action}
+ .conn-row>.conn-row-actions{grid-area:action}
  .conn-add{margin-left:0}
 }
 
@@ -175,3 +176,17 @@
  .ui-modal-layer.is-in-page .conn-modal-main,.ui-modal-layer.is-in-page .conn-pane{min-height:420px}
  .ui-modal-layer.is-in-page .conn-pane-body{padding:16px}
 }
+
+/* GitHub MCP 레지스트리 (mcp-registry.tsx): the catalog section of the browse tab and its dialog. */
+.conn-registry-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.conn-panel .conn-registry-head>h3{margin:0;font-size:13px;font-weight:600;color:var(--muted);letter-spacing:.01em}
+.conn-registry-meta{overflow-wrap:anywhere}
+.conn-registry-pages{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px;font-size:13px;color:var(--muted)}
+.conn-registry-endpoint{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.conn-registry-endpoint>span{min-width:0;overflow-wrap:anywhere}
+.conn-registry-endpoint code,.conn-registry-header code{overflow-wrap:anywhere;word-break:break-all}
+.conn-registry-endpoint small{display:block;font-size:12px;line-height:1.5;color:var(--muted)}
+.conn-registry-existing{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.conn-registry-existing li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.conn-registry-header{padding-top:4px}
+.conn-registry-header input[type=text],.conn-registry-header input[type=password]{width:100%;max-width:100%}

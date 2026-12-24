@@ -2,7 +2,7 @@ import {
  automationEventLabels,automationStatusLabels,expandCron,isMonitorEvent,
  type Automation,type AutomationRunDetail,type AutomationAction,type AutomationEventName,type AutomationFilterOp,type AutomationHistoryEntry,type AutomationRunStatus,type AutomationTrigger,
 } from '@agent-os/contracts/automation';
-import {reportRoutePattern,reportRouteText,reportRouteValues,type ReportRouteInEffect} from '@agent-os/contracts/report-route';
+import {ForwardDestination,reportRoutePattern,reportRouteText,reportRouteValues,type ReportRouteInEffect} from '@agent-os/contracts/report-route';
 
 /* Pure helpers of the 자동화 app: Korean one-line summaries, the editor draft and its conversion to and from the API shape. */
 
@@ -104,6 +104,8 @@ export interface Draft {
  id:string|null;original:(Automation&{deferred?:{at:string;reason:string}})|null;retryAfterQuotaReset:boolean;name:string;enabled:boolean;notify:'off'|'always'|'failure'|'success';notifyTarget:'dm'|'origin';overlap:'skip'|'queue';kind:TriggerKind;
  /** Report route (report-route.ts): '' — the project's route or the managers' DM; `dm`, `discord:<서버>/<채널>[/<스레드>]`, `telegram:<id>`, `slack:<id>`. */
  report:string;
+ forwardTo:string;
+ contextSource:string;
  event:AutomationEventName;filters:{field:string;op:AutomationFilterOp;value:string}[];cooldownSec:string;
  expr:string;timezone:string;missed:'skip'|'run_once';
  metric:Metric;compare:'gt'|'lt';threshold:string;durationMin:string;
@@ -114,7 +116,7 @@ export interface Draft {
  command:string;cwd:string;timeoutSec:string;url:string;method:'POST'|'PUT';message:string;
 }
 export const emptyDraft=(kind:TriggerKind,timezone:string):Draft=>({
- id:null,original:null,retryAfterQuotaReset:false,name:'',enabled:true,notify:'off',notifyTarget:'dm',overlap:'skip',kind,report:'',
+ id:null,original:null,retryAfterQuotaReset:false,name:'',enabled:true,notify:'off',notifyTarget:'dm',overlap:'skip',kind,report:'',forwardTo:'',contextSource:'',
  event:'upgrade.succeeded',filters:[],cooldownSec:'',expr:'0 9 * * *',timezone,missed:'skip',metric:'memory',compare:'gt',threshold:'90',durationMin:'5',hookToken:true,hookSignature:'none',
  mailHost:'imap.gmail.com',mailUser:'',mailPassword:'',mailHasPassword:false,mailFolder:'INBOX',mailFrom:'',mailSubject:'',mailRegex:'',mailInterval:'5',
  backupFreq:'daily',backupTime:'03:00',backupDay:'0',backupKeep:'7',backupDir:'',backupExternal:'',
@@ -122,7 +124,7 @@ export const emptyDraft=(kind:TriggerKind,timezone:string):Draft=>({
 });
 
 export function draftOf(item:Automation&{email?:{hasPassword:boolean}},timezone:string):Draft{
- const draft:Draft={...emptyDraft(item.trigger.type==='cron'?'cron':item.trigger.type==='webhook'?'webhook':item.trigger.type==='email'?'email':'event',timezone),id:item.id,original:item,retryAfterQuotaReset:!!item.retryAfterQuotaReset,name:item.name,enabled:item.enabled,notify:item.notify?.when??'off',notifyTarget:item.notify?.target??'dm',overlap:item.overlap,report:item.report??''};
+ const draft:Draft={...emptyDraft(item.trigger.type==='cron'?'cron':item.trigger.type==='webhook'?'webhook':item.trigger.type==='email'?'email':'event',timezone),id:item.id,original:item,forwardTo:item.forwardTo??'',contextSource:item.contextSource??'',retryAfterQuotaReset:!!item.retryAfterQuotaReset,name:item.name,enabled:item.enabled,notify:item.notify?.when??'off',notifyTarget:item.notify?.target??'dm',overlap:item.overlap,report:item.report??''};
  const trigger=item.trigger;
  if(trigger.type==='cron'){draft.expr=trigger.expr;draft.timezone=trigger.timezone;draft.missed=trigger.missed;}
  else if(trigger.type==='email'){
@@ -152,12 +154,15 @@ export function draftOf(item:Automation&{email?:{hasPassword:boolean}},timezone:
  * The report field of the request body: left out when unchanged (the server keeps the name it checked), null to drop the own route
  * (the project's or the DM again), else the route, which the server checks on Discord (or Telegram/Slack) before it saves.
  */
-export function reportBody(draft:Pick<Draft,'id'|'original'|'report'>):{report?:string|null}|{problem:string}{
- const value=draft.report.trim();
+export function reportBody(draft:Pick<Draft,'id'|'original'|'report'>&Partial<Pick<Draft,'forwardTo'|'contextSource'>>):{report?:string|null;forwardTo?:string|null;contextSource?:string|null}|{problem:string}{
+ const value=draft.report.trim(),forwardTo=draft.forwardTo?.trim()??'',contextSource=draft.contextSource?.trim()??'';
  if(value&&!reportRoutePattern.test(value))return {problem:'보고 경로는 '+reportRouteValues+' 형식이어야 합니다.'};
- if(!draft.id)return value?{report:value}:{};
- if(value===(draft.original?.report??''))return {};
- return {report:value||null};
+ if(forwardTo&&!ForwardDestination.safeParse(forwardTo).success)return {problem:'허용된 전달 목적지를 선택하세요.'};
+ return {
+  ...value!==(draft.original?.report??'')?{report:value||null}:{},
+  ...forwardTo!==(draft.original?.forwardTo??'')?{forwardTo:forwardTo||null}:{},
+  ...contextSource!==(draft.original?.contextSource??'')?{contextSource:contextSource||null}:{},
+ };
 }
 const filterValue=(op:AutomationFilterOp,value:string):string|number=>(op==='gt'||op==='gte'||op==='lt'||op==='lte')&&value.trim()!==''&&Number.isFinite(Number(value))?Number(value):value;
 

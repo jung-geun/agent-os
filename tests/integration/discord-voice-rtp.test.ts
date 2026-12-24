@@ -171,7 +171,7 @@ describe('voice call pieces',()=>{
   expect(parseVoiceCallCommand('/voice')).toBeNull();
   // The slash command offers join/leave and a voice or Stage channel; its options read back as "/voice join <id>".
   const voice=(applicationCommands() as {name:string;options?:{name:string;type:number;choices?:{value:string}[];channel_types?:number[]}[]}[]).find(item=>item.name==='voice')!;
-  expect(voice.options!.find(option=>option.name==='value')!.choices!.map(choice=>choice.value)).toEqual(['on','off','join','leave']);
+  expect(voice.options!.find(option=>option.name==='value')!.choices!.map(choice=>choice.value)).toEqual(['on','off','join','leave','consent','withdraw']);
   expect(voice.options!.find(option=>option.name==='channel')).toMatchObject({type:7,channel_types:[2,13]});
   const interaction=CommandInteraction.parse({id:'11111111',token:'t',type:2,channel_id:'22222222',guild_id:'33333333',user:{id:'44444444'},data:{name:'voice',options:[{name:'value',type:3,value:'join'},{name:'channel',type:7,value:'55555555'}]}});
   expect(commandMessage(interaction)).toBe('/voice join 55555555');

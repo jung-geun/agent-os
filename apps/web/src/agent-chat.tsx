@@ -296,6 +296,9 @@ function AgentChat(){
    {notice&&<p role="status" className="chat-banner">{notice}</p>}
    {blocker&&<p role="alert" className="chat-banner">에이전트를 지금 쓸 수 없습니다: {blocker} <SettingsLink className="chat-link-button">설정 › 에이전트 열기 ↗</SettingsLink></p>}
    {dockTodos&&todoView&&<TodoDock key={todoView.run.id} todos={dockTodos} live={isLiveState(todoView.run.state)} stopped={runStopped(todoView.run.state)}/>}
+   {!!history?.forwarded?.length&&<details className="chat-notice"><summary>전달된 콘텐츠 ({history.forwarded.length})</summary>
+    {history.forwarded.map((entry,index)=><article key={entry.at+':'+index}><time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{entry.content}</pre></article>)}
+   </details>}
    <Timeline key={sessionId??'new'} background={idle?background:null} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
    {sessionId&&known&&!subsession&&<GoalStrip sessionId={sessionId} events={history?.events??[]}/>}
    {sessionId&&known&&!subsession&&<NeonPlanStrip sessionId={sessionId}/>}
@@ -368,7 +371,7 @@ export function sessionKind(item:NativeSessionSummary):{kind:'discord'|'telegram
  const traits=item.traits??[];
  if(item.parentSessionId!==null)return traits.includes('worktree')?{kind:'worktree',label:'하위 에이전트 · 워크트리 작업'}:{kind:'sub',label:'하위 에이전트'};
  if(traits.includes('project'))return {kind:'project',label:'프로젝트 (오케스트레이터)'};
- if(traits.includes('mcp'))return {kind:'mcp',label:'🔌 외부 에이전트(MCP)가 맡긴 작업'};
+ if(traits.includes('mcp'))return {kind:'mcp',label:'🔌 외부 에이전트(MCP·A2A)가 맡긴 작업'};
  if(traits.includes('automation'))return {kind:'automation',label:'자동화로 시작된 대화'};
  if(item.channel==='discord'){const platform=item.origin?.platform??'discord';return {kind:platform,label:platform==='telegram'?'Telegram':platform==='slack'?'Slack':'Discord'};}
  return {kind:'local',label:'로컬 세션 (웹 콘솔)'};

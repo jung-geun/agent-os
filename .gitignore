@@ -15,3 +15,6 @@ dist/
 
 # Rust build output of the host tools (cargo); never shipped from a working tree.
 infra/host-tools/target/
+
+# Local neo verifier status (not product files).
+/.agentos/neo/

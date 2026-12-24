@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {NativeEffort} from './native-agent.ts';
-import {ReportRoute,ReportRouteInEffect} from './report-route.ts';
+import {DestinationMetadata,ForwardDestination,ReportRoute,ReportRouteInEffect} from './report-route.ts';
 
 /*
  * Automations of the native agent: cron jobs (a schedule) and hooks (an event that matches a filter) that run an agent prompt, a
@@ -192,8 +192,13 @@ export type AutomationNotify=z.infer<typeof AutomationNotify>;
  * the DM even when its project has a route. Set by the owner (web, CLI) or a manager's run (automation_save), checked on Discord
  * when saved. With a route, the result line, a notify action's message and an agent run's output go there and not to the DM.
  */
+/** Separate owner-issued source grant: one exact channel, recent text only. */
+export const AutomationContextSource=z.string().trim().max(80).regex(/^(?:discord:\d{5,25}|telegram:-\d{1,20}(?::\d{1,12})?|slack:[CG][A-Z0-9]{2,20}(?::\d{1,12}\.\d{1,8})?)$/);
+export const AutomationDelivery=z.enum(['pending','delivered','undelivered']);
 export const AutomationReportFields={
  report:ReportRoute.optional(),
+ forwardTo:ForwardDestination.optional(),
+ contextSource:AutomationContextSource.optional(),
  /** The project (orchestrator) it belongs to: its report route is the default. */
  projectId:z.uuid().optional(),
 };
@@ -238,7 +243,7 @@ export type AutomationInput=z.input<typeof AutomationInput>;
 export const AutomationPatch=z.object({
  retryAfterQuotaReset:z.boolean(),
  name:z.string().trim().min(1).max(120),enabled:z.boolean(),trigger:AutomationTrigger,action:AutomationAction,notify:AutomationNotify.nullable(),overlap:AutomationOverlap,
- report:ReportRoute.nullable(),projectId:z.uuid().nullable(),
+ report:ReportRoute.nullable(),forwardTo:ForwardDestination.nullable(),contextSource:AutomationContextSource.nullable(),projectId:z.uuid().nullable(),
 }).partial().strict();
 export type AutomationPatch=z.input<typeof AutomationPatch>;
 
@@ -262,6 +267,7 @@ export const AutomationHistoryEntry=z.object({
  /** 1 for a run started by a schedule, the owner or an outside event; 2 for one started by an event of another automation's run. */
  depth:z.number().int().min(1).max(10).optional(),
  exitCode:z.number().int().optional(),
+ delivery:AutomationDelivery.optional(),
 }).strict();
 export type AutomationHistoryEntry=z.infer<typeof AutomationHistoryEntry>;
 export const automationLimits={historyPerAutomation:200,perHour:30,webhookPerHour:300,concurrency:4,maxDepth:2,maxAutomations:200,maxQueued:5,excerptChars:4000,tickMs:20_000,monitorMs:60_000,upgradePollMs:30_000} as const;
@@ -269,7 +275,7 @@ export const automationLimits={historyPerAutomation:200,perHour:30,webhookPerHou
 export const AutomationView=Automation.extend({deferred:AutomationDeferred.optional(),nextRun:z.string().nullable(),/** Where its reports go now (its own route, its project's, or the DM). */reportRoute:ReportRouteInEffect.optional(),/** The project it belongs to (absent: none, or the project is gone). */project:z.object({id:z.uuid(),slug:z.string(),name:z.string()}).nullable().optional(),last:AutomationHistoryEntry.nullable(),running:z.boolean(),/** Webhook triggers: whether a secret is set (never the secret itself). */webhook:z.object({hasSecret:z.boolean()}).optional(),/** Email triggers: whether a password is set, and the last check (never the password). */email:z.object({hasPassword:z.boolean(),lastCheckAt:z.string().nullable(),lastError:z.string().nullable()}).optional()});
 export type AutomationView=z.infer<typeof AutomationView>;
 /** GET /api/automations (with ?history=1 also `history`, the latest runs of all automations, newest first). */
-export const AutomationList=z.object({items:z.array(AutomationView),timezone:z.string(),events:z.array(AutomationEventName),history:z.array(AutomationHistoryEntry).optional(),/** The configured public HTTPS origin (webhook URLs are built from it); absent: use the page's own origin. */publicOrigin:z.string().optional()}).strict();
+export const AutomationList=z.object({destinations:z.array(DestinationMetadata).optional(),items:z.array(AutomationView),timezone:z.string(),events:z.array(AutomationEventName),history:z.array(AutomationHistoryEntry).optional(),/** The configured public HTTPS origin (webhook URLs are built from it); absent: use the page's own origin. */publicOrigin:z.string().optional()}).strict();
 export type AutomationList=z.infer<typeof AutomationList>;
 /** GET /api/automations/:id/history, newest first. */
 export const AutomationHistory=z.object({items:z.array(AutomationHistoryEntry)}).strict();

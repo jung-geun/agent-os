@@ -79,12 +79,15 @@ const typeCodes: Record<ProviderErrorType, string> = {
   authentication_error: 'provider_auth', permission_error: 'provider_auth', not_found_error: 'provider_not_found', rate_limit_error: 'provider_rate_limited',
   billing_error: 'provider_billing', invalid_request_error: 'provider_invalid_request', request_too_large: 'provider_invalid_request',
   api_error: 'provider_server_error', overloaded_error: 'provider_server_error', timeout: 'provider_timeout', network: 'provider_network',
+  refusal: 'provider_refusal', sensitive: 'provider_sensitive', retention_required: 'provider_retention_required', thinking_bound: 'provider_thinking_bound',
   aborted: 'provider_aborted', unknown: 'provider_request_failed',
 };
 const typeTexts: Record<ProviderErrorType, string> = {
   authentication_error: '인증에 실패했습니다', permission_error: '권한이 없습니다', not_found_error: '모델이나 엔드포인트를 찾을 수 없습니다',
   rate_limit_error: '사용량·속도 제한에 걸렸습니다', billing_error: '결제·크레딧 문제가 있습니다', invalid_request_error: '공급자가 요청을 거부했습니다',
   request_too_large: '요청이 너무 큽니다', api_error: '공급자 서버 오류', overloaded_error: '공급자 과부하', timeout: '응답 시간이 초과되었습니다',
+  refusal: '안전 정책에 따라 응답이 거부되었습니다', sensitive: '민감한 콘텐츠로 판단해 응답을 중단했습니다',
+  retention_required: '조직/워크스페이스의 30일 데이터 보존이 필요합니다', thinking_bound: '이전 대화의 사고 블록이 맞지 않습니다',
   network: '공급자에 연결하지 못했습니다', aborted: '요청이 취소되었습니다', unknown: '요청이 실패했습니다',
 };
 

@@ -64,7 +64,7 @@ export class NativeRunRows {
  /** Every queued or running run. */
  open(){return this.db.sql`SELECT id,session_id,parent_run_id,role,state,owner_generation FROM native_runs WHERE state IN ('queued','running')`;}
  /** Sub-agents of project conversations that a restart cut off since `since` and that nothing continued yet. */
- interruptedProjectChildren(since:unknown){return this.db.sql`SELECT r.id,r.parent_run_id,s.title,s.parent_session_id AS conversation FROM native_runs r JOIN native_sessions s ON s.id=r.session_id JOIN native_sessions m ON m.id=s.parent_session_id
+ interruptedProjectChildren(since:unknown){return this.db.sql`SELECT r.id,r.session_id,r.parent_run_id,s.title,s.parent_session_id AS conversation FROM native_runs r JOIN native_sessions s ON s.id=r.session_id JOIN native_sessions m ON m.id=s.parent_session_id
    WHERE r.role<>'main' AND r.state='interrupted' AND r.error_code='restart_interrupted' AND m.project_id IS NOT NULL AND r.finished_at>=${since}
    AND NOT EXISTS(SELECT 1 FROM native_runs n WHERE n.session_id=r.session_id AND n.created_at>r.created_at)
    AND NOT EXISTS(SELECT 1 FROM native_runs o WHERE o.session_id=m.id AND o.role='main' AND o.created_at>r.finished_at)`;}

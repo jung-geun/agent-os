@@ -65,7 +65,7 @@ export function buildTurns({runs,events}:ExportInput):Turn[]{
     if(!entry)break;
     if(entry.kind==='failed'){turn.steps.push({kind:'note',text:compactionFailureNotice(entry.failure)+' · '+when(entry.at)});break;}
     const {record}=entry,cost=compactionCostLine(record);
-    turn.steps.push({kind:'note',text:compactionNotice(record)+' · '+when(entry.at)+(cost?' · 요약 모델 '+cost:'')+(record.summaryExcerpt?'\n요약: '+record.summaryExcerpt:'')});
+    turn.steps.push({kind:'note',text:compactionNotice(record)+' · '+when(entry.at)+(cost&&record.method!=='local'?' · 요약 모델 '+cost:'')+(record.summaryExcerpt?'\n요약: '+record.summaryExcerpt:'')});
     break;
    }
    case 'tool.start':{

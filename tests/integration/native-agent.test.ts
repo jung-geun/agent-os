@@ -7,6 +7,7 @@ import {AppError,type ModelStreamRequest} from '@agent-os/contracts';
 import type {NativeEnvironment,NativeEvent} from '@agent-os/contracts/native-agent';
 import {appendEvent} from '@agent-os/db';
 import {NativeAgentService,nativeLimits,withoutSignedReasoning} from '../../apps/control/src/native-agent.ts';
+import {agentLimitsFile} from '../../apps/control/src/native-limits.ts';
 import type {MemoryNote,NativeMemory} from '../../apps/control/src/native-memory.ts';
 import {buildTurns,exportConversation,exportHtml,exportMarkdown} from '../../apps/control/src/native-export.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
@@ -297,19 +298,30 @@ describe('native Pi agent service',()=>{
  });
 
  it('queues messages in order, and past the bound merges into the newest queued run, only while no run of the conversation can take them',async()=>{
-  // Other conversations fill the agent's concurrency, so one more conversation's messages wait as runs of their own.
-  let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
-  const model=scriptedModel(request=>/^s\d+$/.test(userTexts(request).at(-1)!)?{hold:gate,text:'held'}:finalAnswer(userTexts(request).at(-1)+' done'));
+  // Exercise the same queue transitions with small, explicitly configured limits.
+  const concurrentMainRuns=2,queuedLimit=3;
+  const gate=Promise.withResolvers<void>(),ready=Promise.withResolvers<void>(),holding=new Set<string>();
+  const model=scriptedModel(request=>{
+   const message=userTexts(request).at(-1)!;
+   if(!/^s\d+$/.test(message))return finalAnswer(message+' done');
+   holding.add(message);if(holding.size===concurrentMainRuns)ready.resolve();
+   return {hold:gate.promise,text:'held'};
+  });
+  await f.store.set(agentLimitsFile,JSON.stringify({concurrentMainRuns}));
   const service=await make(model);
-  for(let index=0;index<nativeLimits.maxConcurrentMainRuns;index++)await send(service,(await service.createSession({})).id,'s'+index);
-  const three=await service.createSession({});
-  const queued=[];
-  for(let index=0;index<1+nativeLimits.maxQueuedPerSession;index++)queued.push(await send(service,three.id,'later '+index));
-  expect(queued.map(item=>item.state)).toEqual(Array(queued.length).fill('queued'));
-  expect(queued.at(-1)).toMatchObject({position:nativeLimits.maxQueuedPerSession});
-  // The queue is full: the next message joins the newest queued run instead of being refused.
-  expect(await send(service,three.id,'one too many')).toMatchObject({runId:queued.at(-1)!.runId,state:'queued',merged:true});
-  release();
+  expect((await service.reloadLimits()).concurrentMainRuns).toBe(concurrentMainRuns);
+  await service.setQueueLimit(queuedLimit);
+  const three=await service.createSession({}),queued=[];
+  try{
+   // Both slots are occupied before we exercise queueing or overflow.
+   for(let index=0;index<concurrentMainRuns;index++)await send(service,(await service.createSession({})).id,'s'+index);
+   await ready.promise;
+   for(let index=0;index<1+queuedLimit;index++)queued.push(await send(service,three.id,'later '+index));
+   expect(queued.map(item=>item.state)).toEqual(Array(queued.length).fill('queued'));
+   expect(queued.at(-1)).toMatchObject({position:queuedLimit});
+   // The queue is full: the next message joins the newest queued run instead of being refused.
+   expect(await send(service,three.id,'one too many')).toMatchObject({runId:queued.at(-1)!.runId,state:'queued',merged:true});
+  }finally{gate.resolve();}
   for(const item of queued.slice(0,-1))expect((await finish(service,item.runId)).finalText).toMatch(/^later \d+ done$/);
   expect((await finish(service,queued.at(-1)!.runId)).finalText).toMatch(/^later \d+\n\n---\n.+\none too many done$/);
   const order=(await service.detail(three.id)).events.filter(event=>event.type==='run.started').map(event=>event.runId);
@@ -488,11 +500,13 @@ describe('native Pi agent service',()=>{
 
  it('with detachment off, ends a child with its parent and caps children per run',async()=>{
   await f.store.set('native-detached-children.json','off');
+  const childrenPerRun=3;
+  await f.store.set(agentLimitsFile,JSON.stringify({childrenPerRun}));
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
   const model=scriptedModel((request)=>{
    if(systemPromptOf(request).includes('task agent started by AgentOS Agent'))return {hold:gate,text:'late'};
    const results=toolResults(request);
-   if(results.length<nativeLimits.maxChildrenPerRun+1)return {tools:[{name:'spawn_agent',args:{role:'task',task:'sit '+results.length}}]};
+   if(results.length<childrenPerRun+1)return {tools:[{name:'spawn_agent',args:{role:'task',task:'sit '+results.length}}]};
    return finalAnswer('ended without waiting: '+results.at(-1)!.text);
   });
   const service=await make(model),session=await service.createSession({});
@@ -500,9 +514,9 @@ describe('native Pi agent service',()=>{
   const result=await finish(service,accepted.runId);
   expect(result.state).toBe('succeeded');
   const children=(await service.detail(session.id)).runs.filter(run=>run.role==='task');
-  expect(children).toHaveLength(nativeLimits.maxChildrenPerRun);
+  expect(children).toHaveLength(childrenPerRun);
   expect(children.every(run=>run.state==='cancelled')).toBe(true);
-  expect(result.finalText).toContain('최대 '+nativeLimits.maxChildrenPerRun+'개');
+  expect(result.finalText).toContain('최대 '+childrenPerRun+'개');
   release();
  });
 
@@ -654,14 +668,20 @@ describe('native Pi agent service',()=>{
    expect(userTexts(last).join('\n')).not.toContain(big.slice(0,100));
   });
 
-  it('goes on with the full context when the summary fails, and does not ask for one at every turn',async()=>{
+  it('keeps an excerpt in a local digest when the summary fails, and cools down across turns',async()=>{
    const model=scriptedModel(request=>isSummary(request)?{fail:{message:'down',code:'x'}}:{text:'답변',input:12000},[small]),service=await make(model),session=await service.createSession({});
    await finish(service,(await send(service,session.id,big)).runId);
    const second=await finish(service,(await send(service,session.id,'이어서')).runId);
    expect(second).toMatchObject({state:'succeeded',finalText:'답변'});
    expect(model.requests.filter(isSummary)).toHaveLength(1);
    expect(userTexts(model.requests.at(-1)!).join('')).toContain(big.slice(0,100));
-   expect((await events(service,session.id)).filter(event=>event.type==='run.compacted')).toHaveLength(0);
+   const journal=await events(service,session.id);
+   expect(journal.filter(event=>event.type==='run.compaction_failed')).toHaveLength(1);
+   expect(journal.filter(event=>event.type==='run.compacted').map(event=>event.payload)).toEqual([
+    expect.objectContaining({trigger:'auto',method:'local'}),
+   ]);
+   expect((await finish(service,(await send(service,session.id,'한 번 더')).runId)).state).toBe('succeeded');
+   expect(model.requests.filter(isSummary)).toHaveLength(1);
   });
 
   it('compacts in the middle of a run without separating a tool call from its result',async()=>{

@@ -351,6 +351,14 @@ export class AgentScreen implements Screen {
    case 'thinking':this.showThinking=!this.showThinking;this.ctx.notify(this.showThinking?'생각을 보여 줍니다 (Ctrl+T 끄기).':'생각을 숨깁니다.');return true;
    case 'expand':this.expandTools=!this.expandTools;this.ctx.notify(this.expandTools?'도구 호출을 펼쳤습니다 (Ctrl+O 접기).':'도구 호출을 접었습니다.');return true;
    case 'web':{const web=await this.options.webUrl?.().catch(()=>null);this.aside(web?'웹 콘솔: '+web+'\n같은 대화가 채팅 목록에 있습니다 (대화 '+(this.session?.sessionId.slice(0,8)??'-')+').':'웹 콘솔 주소를 알 수 없습니다 (agentos status).');return true;}
+   case 'quota':{
+    try{
+     const {quotaCall,runQuota}=await import('./quota.ts'),said:string[]=[],say=(text:string)=>{said.push(text);};
+     const code=await runQuota(args.split(/\s+/).filter(Boolean),quotaCall(await this.ctx.client()),{out:say,err:say});
+     this.aside(said.join('\n'),code===0?undefined:'warn');
+    }catch(error){this.aside('구독 한도: '+errorText(error),'error');}
+    return true;
+   }
    case 'git':{
     try{const {gitSourcesFlow}=await import('./tui-git.ts');const said=await gitSourcesFlow(this.ctx.modal,await this.ctx.client());if(said)this.aside(said);}
     catch(error){this.aside('Git 소스: '+errorText(error),'error');}

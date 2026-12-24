@@ -216,11 +216,12 @@ export class ModelConnectionService {
   * cheapest listed model), a ChatGPT sign-in from its quota endpoint. The reading is bounded by its own short timeouts and finishes
   * even when the caller stops waiting (the agents' 20 s); its outcome is recorded when it ends. A passing failure returns the last
   * reading with `quotaDelay` instead of an error; a refused sign-in is an error the owner has to fix.
+  * `withoutRequest` never falls back to the one-token request (window-opener.ts: that request would start the window it asks about).
   */
- async usage(id:string,authority:LoginAuthority){
+ async usage(id:string,authority:LoginAuthority,{withoutRequest=false}:{withoutRequest?:boolean}={}){
   Id.parse(id);const connection=await this.connection(id);
   let model:Model|undefined;
-  if(connection.providerId==='anthropic'){const models=await this.runtime.models(id);model=models.find(item=>/haiku/i.test(item.id))??models[0];if(!model&&connection.methodId!=='import-oauth')throw new AppError('model_unavailable','This connection lists no model to measure quota with',422);}
+  if(connection.providerId==='anthropic'&&!withoutRequest){const models=await this.runtime.models(id);model=models.find(item=>/haiku/i.test(item.id))??models[0];if(!model&&connection.methodId!=='import-oauth')throw new AppError('model_unavailable','This connection lists no model to measure quota with',422);}
   const scoped=this.scoped(id,authority);
   try{
    await scoped.authority.assertCurrent();

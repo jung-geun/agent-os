@@ -192,6 +192,9 @@ export function spentWindows(connection:RouterConnection,model:string|undefined,
 export const confirmedSpentWindows=(connection:RouterConnection,model:string|undefined,now:number)=>spentWindows(connection,model,now,100);
 const period=(connection:RouterConnection,model:string)=>quotaWindows(connection,model).sort((a,b)=>b.seconds-a.seconds)[0];
 
+/** Whether this account's plan is used up now for `model` (or it was refused), for a request that must not go anywhere else (auto-mode.ts). */
+export const accountSpent=(connection:RouterConnection,model:string|undefined,now=Date.now())=>spentWindows(connection,model,now).length>0||connection.account?.state==='rejected'||connection.account?.usage?.status==='rejected'||needsPayment(connection);
+
 /**
  * The accounts that can serve `model`, best first: usable ones by how soon their quota period ends (unknown last), then by
  * lower short-window use, then the conversation's own connection; accounts out of quota or cooling down come after all of them,

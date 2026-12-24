@@ -40,7 +40,7 @@ export const ready = (state: string): boolean => state === 'ok'; // 상태 확�
 > 되돌리기는 한 번의 명령으로 끝나야 합니다.
 `;
 export const studioContents:Readonly<Record<StudioKind|'markdown'|'script'|'plantuml'|'python',{title:string;kind:StudioKind;entry:string;files:Record<string,string>}>>={
- web:{title:'2026년 4분기 매출 보고 페이지',kind:'web',entry:'index.html',files:{'index.html':page,'style.css':style,'app.js':"const state=document.getElementById('state');\ndocument.getElementById('more').addEventListener('click',()=>{state.textContent='펼침';});\n"}},
+ web:{title:'2026년 4분기 매출 보고 페이지',kind:'web',entry:'index.html',files:{'index.html':page,'style.css':style,'app.js':"const state=document.getElementById('state');\nconst more=document.getElementById('more');\nmore.addEventListener('click',()=>{state.textContent='펼침';});\nmore.dataset.ready='true';\n"}},
  design:{title:'앱 첫 화면 시안',kind:'design',entry:'index.html',files:{'index.html':'<!doctype html><title>시안</title><style>body{margin:0;font:16px system-ui;background:linear-gradient(#e8f0fb,#fff);min-height:100vh;display:grid;place-items:center}div{padding:32px;border-radius:20px;background:#fff;box-shadow:0 10px 40px #1d27331a}</style><div><h1>안녕하세요</h1><p>오늘 할 일이 3개 있습니다.</p></div>'}},
  code:{title:'주문 처리 순서',kind:'code',entry:'order.mmd',files:{'order.mmd':'sequenceDiagram\n  participant 고객\n  participant 서버\n  고객->>서버: 주문 요청\n  서버-->>고객: 접수 번호\n  Note over 고객,서버: 결제는 따로 처리합니다\n'}},
  markdown:{title:'배포 절차.md',kind:'code',entry:'README.md',files:{'README.md':markdown}},

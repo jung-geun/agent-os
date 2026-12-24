@@ -17,6 +17,7 @@ import {webSearchSecrets,webSearchSettings} from './web-search-routes.ts';
 import {voiceSettingRows} from './native-voice.ts';
 import {remoteAccessSettingRows,type PublicOriginStore} from './remote-access-setting.ts';
 import {balancerSettingRows,type BalancerSettingsHost} from './native-account-balancer.ts';
+import {quotaControlSettingRows,type QuotaControlService} from './quota-control.ts';
 import {metricsSettingRows} from './metrics-export.ts';
 import {metricsHistorySettingRows} from './metrics-history.ts';
 import {collectorHooks,prometheusSettingRows} from './prometheus-service.ts';
@@ -116,6 +117,8 @@ export interface AgentOSSettingsDeps {
  remoteVms?:RemoteVmSettingsSource|undefined;
  /** Sources of the settings that were web-only (settings-everywhere.ts, W11): limits, tools, host policy, activity, CLI agents, env. */
  everywhere?:EverywhereDeps|undefined;
+ /** 먼저 쓰기 and 5시간 창 미리 열기 (quota-control.ts): `models.accountFirst`, `models.windowOpen`, `models.windowOpenHours`. */
+ quotaControl?:QuotaControlService|undefined;
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
  audit:(type:string,payload:Record<string,unknown>)=>Promise<void>;
  onError?:((error:unknown)=>void)|undefined;
@@ -374,6 +377,7 @@ export class AgentOSSettings {
    {description:'봇이 대화하는 Slack 채널 (C…/G… ID). requireMention이 true면 봇을 멘션한 메시지(와 봇이 답하는 스레드)에만 응답합니다.',values:'[{"channelId":"C…","requireMention":true}] (최대 50개)',
     parse:input=>{const parsed=z.array(NativeSlackChannel).max(50).safeParse(json(input));if(!parsed.success)throw invalid('채널은 {"channelId","requireMention"} 객체의 배열이어야 합니다.');return parsed.data;}}));
   if(agent.balancer)list.push(...balancerSettingRows(agent.balancer,agent.options.models));
+  if(this.deps.quotaControl)list.push(...quotaControlSettingRows(this.deps.quotaControl));
   list.push(...withDefaults(webSearchSettings,this.deps.store));
   list.push(...withDefaults(voiceSettingRows,this.deps.store));
   list.push(...metricsSettingRows(this.deps.store));

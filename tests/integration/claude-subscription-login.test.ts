@@ -334,6 +334,19 @@ describe('quota windows',()=>{
   expect(read.account?.usage?.sevenDay?.usedPercent).toBe(21);
   expect(requests.find(item=>item.url.endsWith('/v1/messages'))?.userAgent).toMatch(/^claude-cli\/\d+\.\d+\.\d+$/);
  });
+ it('with withoutRequest never sends a model request to learn the quota (window-opener.ts: it would start the window it asks about)',async()=>{
+  const {models}=await service();
+  const {result}=await login(models,maxAccount),{id}=await models.importCredential(setupToken(),authority);
+  requests.length=0;oauthUsage={status:200,body:{five_hour:{utilization:0,resets_at:null},seven_day:{utilization:27,resets_at:'2026-12-25T18:00:00+00:00'}}};
+  const read=(await models.usage(result.id,authority,{withoutRequest:true})).account?.usage;
+  // No window runs: a reading without a reset time.
+  expect(read?.fiveHour).toEqual({usedPercent:0});
+  oauthUsage={status:403,body:{error:{message:'scope requirement user:profile'}}};
+  await expect(models.usage(result.id,authority,{withoutRequest:true})).rejects.toThrow();
+  await expect(models.usage(id,authority,{withoutRequest:true})).rejects.toThrow();
+  expect(requests.some(item=>item.url.endsWith('/v1/messages'))).toBe(false);
+  // Two credentials start two provider workers: about 4.5 s on an idle Linux host, over the default 5 s on a busy one.
+ },20_000);
  it('does not wait for the connection lock that a model stream holds, and shares one reading between callers',async()=>{
   const {models}=await service();
   const {id}=await models.importCredential(setupToken(),authority);

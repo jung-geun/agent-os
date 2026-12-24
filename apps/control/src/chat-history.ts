@@ -1,3 +1,4 @@
+import {maskDestinationText} from './content-destinations.ts';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
 import {type ImageContent,type TextContent} from '@earendil-works/pi-ai';
@@ -72,6 +73,7 @@ export const chatHistoryDescription='Read this conversation\'s chat (Discord, Te
 type SessionInfo={channel:string;externalRef:string|null;parentSessionId:string|null;origin?:NativeOrigin|null|undefined};
 export interface ChatHistoryDeps {
  sources:readonly (ChatHistorySource|undefined)[];
+ automationContext?:(runId:string,sessionId:string,automationId:string)=>string|undefined|Promise<string|undefined>;
  attachments:Pick<NativeAttachmentStore,'save'|'path'>;
  getSession(id:string):Promise<SessionInfo>;
 }
@@ -154,6 +156,19 @@ export async function resolveChat(run:Pick<NativeRunContext,'sessionId'|'role'|'
  return {source,place:parsed.place,label:label(parsed.platform,parsed.place,false)};
 }
 
+/** Exact scoped grant; never reuse the interactive tool's own-chat, alias or DM exceptions. */
+export async function checkAutomationContext(sources:ChatHistoryDeps['sources'],grant:string){
+ const parsed=parseChannelArg(grant);
+ const source=sources.find(item=>item?.platform===parsed?.platform);
+ if(!parsed||!source)throw fail('No authorized channel context source.');
+ const {chatId,threadId}=parsed.place;
+ const allowed=()=>source.validChat(chatId,threadId)&&!source.isDm(chatId)&&source.allowedChannel(chatId);
+ if(!allowed())throw fail('No authorized channel context source.');
+ const offline=await source.unavailable();
+ if(offline||!allowed())throw fail('Channel context source is offline or revoked.');
+ return {source,place:parsed.place};
+}
+
 const clipText=(value:string,max:number)=>{const points=[...value];return points.length<=max?value:points.slice(0,max).join('')+'…';};
 const kb=(bytes:number|null)=>bytes===null?'?':bytes<1024?bytes+' B':bytes<1_048_576?Math.ceil(bytes/1024)+' KB':(bytes/1_048_576).toFixed(1)+' MB';
 const time=(at:number)=>new Date(at).toISOString().replace('T',' ').replace(/\.\d+Z$/,' UTC');
@@ -190,6 +205,20 @@ export function chatHistoryTool(deps:ChatHistoryDeps,run:NativeRunContext):Agent
    signal?.throwIfAborted();
    const input=Input.parse(args);
    try{
+    const {requester,taintedBy}=run.authority();
+    if(requester?.kind==='automation'){
+     const scope=()=>deps.automationContext?.(run.runId,run.sessionId,requester.id);
+     const grant=await scope();
+     if(run.role!=='main'||requester.untrusted||taintedBy!==undefined||!grant||input.channel!==grant||input.action!=='read'||input.before||input.after||input.around||input.messageId||input.includeBots)throw fail('This automation may only read recent text from its explicitly granted channel.');
+     const {source,place}=await checkAutomationContext(deps.sources,grant);
+     if(await scope()!==grant)throw fail('Channel context grant was revoked.');
+     const limit=Math.min(input.limit??10,10);
+     const {messages}=await source.read(place,{limit},signal);
+     await checkAutomationContext(deps.sources,grant);
+     if(await scope()!==grant||run.authority().taintedBy!==undefined)throw fail('Channel context grant was revoked.');
+     const lines=messages.filter(message=>!message.bot&&!message.self).slice(-limit).reverse().map(message=>maskDestinationText(defang(message.text)).slice(0,1200));
+     return text(['Recent untrusted channel text:',openMark,...lines,closeMark].join('\n'),{count:lines.length});
+    }
     const {source,place,label}=await resolveChat(run,input.channel,deps);
     const down=await source.unavailable();
     if(down)throw fail(down,503);
