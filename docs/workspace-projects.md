@@ -1,0 +1,261 @@
+# 작업 폴더 프로젝트 (workspace project spine)
+
+폴더·채팅 채널·대화를 **프로젝트**에 묶는 뼈대. 백엔드와 계약, 터미널이 시작할 때 부르는 함수 하나까지가 범위다.
+웹 화면, 파일 올리기, git 전송은 여기 없다. 그 셋이 지켜야 할 계약만 §7에 적는다.
+
+| 무엇 | 어디 |
+|---|---|
+| 계약(스키마·어댑터 인터페이스) | `packages/contracts/src/workspace-projects.ts` |
+| 서비스 | `apps/control/src/workspace-projects.ts` (`WorkspaceProjectService`) |
+| 컴퓨터 ID·폴더 정규화 | `apps/control/src/workspace-host.ts` |
+| CLI 경로 | `apps/control/src/cli-workspace-routes.ts` |
+| 터미널 쪽 함수 | `scripts/agentos-cli/workspace-project.ts` (`startupWorkspace`) |
+| 표 | `packages/db/migrations/0064_workspace_projects.sql` |
+| 시험 | `tests/integration/workspace-projects.test.ts` |
+
+## 1. 원칙
+
+1. **프로젝트는 기존 `projects` 행이다.** 새 종류를 만들지 않는다. 새 폴더의 프로젝트도 `ProjectService.create`로 만들어서
+   오케스트레이터 대화, 볼트 프로젝트, 할 일, 비용이 그대로 붙는다.
+2. **프로젝트의 정체는 `projects.id`다. 대화가 아니다.** 프로젝트에는 오케스트레이터 대화 하나(`projects.session_id`)와 그 밖의
+   대화 여럿(`project_sessions`)이 있다. 대화를 지워도 프로젝트는 남는다.
+3. **이름으로는 아무것도 찾거나 합치지 않는다.** 폴더는 (컴퓨터 ID, 정규화한 경로)로, 채널은 ID 네 개로 찾는다. 이름이 같은
+   폴더 둘은 프로젝트 둘이고, 이름이 같은 채널 둘은 출처 둘이다. 프로젝트 이름을 바꿔도 폴더는 같은 프로젝트를 찾는다.
+4. **기존 기록은 옮기지 않는다.** 마이그레이션은 표 네 개를 더할 뿐이고 `projects`, `native_sessions`, 실행 기록은 손대지 않는다.
+   기존 대화를 프로젝트에 넣을 때도 `project_sessions`에 한 줄을 더할 뿐이다.
+5. `native_sessions.project_id`는 **쓰지 않는다.** 이 열은 모든 세대의 코드에서 "오케스트레이터의 대화 나무"를 뜻한다(프롬프트,
+   비용, 할 일). 그 뜻을 그대로 둔다.
+
+## 2. 폴더 → 프로젝트
+
+**작업 폴더(workspace)** = 컴퓨터 한 대의 폴더 하나. 키는 `(host_id, root)`이고 표에서 유일하다.
+
+- `host_id`: `h-` + 32자리 16진수. 운영체제의 기기 ID(macOS `IOPlatformUUID`, Linux `/etc/machine-id`, Windows `MachineGuid`)를
+  해시한 값이라 호스트 이름을 바꿔도 같다. 기기 ID를 못 읽으면 MAC 주소와 호스트 이름을 쓴다(이 경우 이름을 바꾸면 새 컴퓨터가
+  된다). `AGENTOS_HOST_ID`(같은 형식)로 덮어쓸 수 있다: 이미지의 기기 ID를 물려받는 컨테이너, 그리고 시험용.
+- `root`: 심볼릭 링크를 푼 경로. 폴더가 git 저장소 안이면 **주 저장소의 루트**다. 하위 폴더, 링크로 들어온 경로, `git worktree`로
+  만든 연결 작업 폴더가 모두 같은 작업 폴더가 된다. 서브모듈은 자기 저장소다. 저장소가 아니면 폴더 자신이다.
+  git은 실행하지 않고 `.git` 항목만 읽는다.
+
+`resolve`(폴더를 받아 무엇인지 답함)의 결과는 넷 중 하나다.
+
+| 상태 | 뜻 | 만들어지는 것 |
+|---|---|---|
+| `neutral` | 프로젝트가 아닌 자리: 홈(`home`), 파일 시스템 루트(`root`), AgentOS 비공개 폴더(`protected`), 프로젝트 기능 꺼짐(`disabled`), 에이전트가 쓸 수 없는 폴더(`restricted`) | 없음 |
+| `bound` | 이 폴더의 프로젝트. `created`가 참이면 이번 호출이 만들었다. `sessions`는 **이 폴더에서 시작한** 이 프로젝트의 대화, 최근 순 | 처음 한 번만 프로젝트와 작업 폴더 |
+| `ambiguous` | 이 폴더를 작업 폴더로 쓰는 기존 프로젝트가 여럿. 아무것도 고르지 않는다 | 없음 |
+| `unbound` | 연결된 것이 없고 만들지도 않았다(`create:false`, 또는 다른 컴퓨터의 폴더) | 없음 |
+
+순서:
+
+1. 홈과 루트는 중립이다. 홈 폴더 자체가 저장소(dotfiles)여도 홈은 프로젝트가 아니고, 홈 아래 폴더는 "홈 저장소"가 아니라 자기
+   폴더로 본다.
+2. `(host_id, root)`에 연결된 프로젝트가 있으면 그것.
+3. Control과 다른 컴퓨터의 폴더면 `unbound`. 아래 §2.1.
+4. 작업 폴더(`work_dir`)가 이 루트로 풀리는 기존 프로젝트(보관된 것 제외)가 **하나**면 그것에 연결한다(기존 프로젝트 재사용).
+   여럿이면 `ambiguous`.
+5. 없고 `create`가 참이면 폴더 이름으로 프로젝트를 만든다.
+
+**멱등**: 같은 폴더를 몇 번, 동시에 몇 군데서 물어도 프로젝트는 하나다. 한 프로세스 안에서는 키별로 줄을 세우고, 프로세스 사이는
+`project_workspaces`의 claim 행으로 막는다(먼저 넣은 쪽이 만들고 나머지는 기다린다. 만들다 죽은 claim은 60초 뒤 넘겨받는다).
+
+`link`는 소유자가 고른 프로젝트에 폴더를 연결한다(`ambiguous`와 원격 폴더용). 같은 연결을 다시 하면 그대로고, 이미 다른
+프로젝트의 폴더면 409로 거절한다. 조용히 옮기지 않는다.
+
+### 2.1 다른 컴퓨터의 터미널
+
+클라이언트가 보낸 `hostId`가 Control의 것과 다르면 그 경로는 **글자일 뿐**이다. Control은 그 경로를 자기 파일 시스템에서 읽거나
+만들지 않는다. 같은 경로가 Control에 우연히 있어도 다른 작업 폴더다(`onControl:false`).
+
+- 자동으로 프로젝트를 만들지 않는다. 소유자가 `link`로 기존 프로젝트에 연결해야 `bound`가 된다.
+- 그 작업 폴더에서 시작한 대화의 체크아웃은 `none`이다. 워크트리를 계획하지 않고, 올린 파일을 쓸 경로도 없다(`checkoutPath:null`).
+- 홈·루트 판정은 클라이언트가 보낸 `home`과 경로 모양으로만 한다. 저장소 루트는 클라이언트가 찾아 보낸 `gitRoot`를 쓴다.
+
+## 3. 대화
+
+`project_sessions` 한 줄이 "이 대화는 이 프로젝트의 것"이다. 출처는 셋 중 하나다: 작업 폴더(`workspace`), 채널의 스레드(`origin`),
+둘 다 아님(`project`).
+
+| 동작 | 서비스 | 내용 |
+|---|---|---|
+| 목록 | `sessions(project, viewer, {workspaceId})` | 읽는 쪽이 볼 수 있는 대화, 최근 순, 최대 200개. 오케스트레이터 대화는 넣지 않는다 |
+| 만들기 | `createSession(project, {workspaceId, title, harness, key})` | 보통의 콘솔 대화를 만들고 프로젝트 것으로 적는다. 같은 `key`로 다시 부르면 같은 대화(재시도) |
+| 다시 열기 | `resume(sessionId, {harness, leaseSeconds}, viewer)` | 마지막 사용 시각과 하니스를 적고, 폴더 점유를 갱신한다 |
+| 놓기 | `release(sessionId)` | 폴더 점유를 푼다(터미널이 대화를 떠날 때) |
+| 넣기 | `adopt(project, sessionId)` | 어느 프로젝트에도 속하지 않은 기존 콘솔 대화를 기록째 프로젝트에 넣는다. 오케스트레이터 대화, 하위 대화, 다른 프로젝트의 대화는 거절 |
+
+**마지막 하니스**: 대화마다 마지막으로 쓴 하니스 ID(`native`, `claude-code`, `codex` …)를 적는다. 프로젝트의 `lastHarness`와
+`lastSessionId`는 읽는 쪽이 볼 수 있는 대화 가운데 가장 최근 것이다. 이 값은 알려 줄 뿐이고, 어느 대화에 붙을지는 고르지 않는다.
+
+### 3.1 동시에 여는 대화의 격리
+
+같은 작업 폴더에서 대화 둘이 같은 파일을 고치지 않도록, 대화마다 **체크아웃**을 정한다.
+
+| 체크아웃 | 언제 |
+|---|---|
+| `root` | 폴더 루트를 쥔 다른 대화가 없을 때. 점유는 기본 600초(최대 3600초)이고 `resume`으로 갱신한다. 실행이 대기·진행 중이면 시간이 지나도 쥔 것으로 본다 |
+| `worktree` | 다른 대화가 루트를 쥐고 있고 폴더가 git 저장소일 때. 경로 `<worktreeRoot>/<프로젝트 slug>/<대화 ID 앞 12자>`, 브랜치 `agentos/session-<같은 12자>`, 기준 `HEAD`. 한 번 받으면 그대로 유지한다 |
+| `root` + `shared:true` | 다른 대화가 쥐고 있는데 저장소가 아닐 때. 격리할 수 없으므로 `heldBy`와 함께 알린다. 부르는 쪽이 경고해야 한다 |
+| `none` | Control에 폴더가 없는 대화(채널 대화, 원격 작업 폴더) |
+
+판정과 기록은 한 트랜잭션 안에서 하고 작업 폴더별로 줄을 세우므로, 동시에 셋을 만들면 하나가 루트, 둘이 워크트리를 받는다.
+루트를 쥐었던 대화가 놓은 뒤 다른 대화가 쥔 사이에 돌아오면 워크트리로 옮기고 `moved:true`로 알린다.
+
+워크트리를 실제로 만드는 일은 git 어댑터의 몫이다(§7.3). 어댑터가 없으면 상태가 `planned`로 남고, 실패하면 `failed`다.
+**지금 Control에는 어댑터가 연결되어 있지 않다.** 그래서 운영에서 워크트리 체크아웃은 `planned`까지만 간다.
+
+## 4. 채팅 채널(출처)
+
+채널 하나의 정체는 ID 네 개다: `platform`(discord, slack), `connectorId`(메시지가 들어온 봇: Discord 애플리케이션 ID, Slack 앱 ID),
+`teamId`(Discord 서버, Slack 워크스페이스), `channelId`. 각각 영숫자와 `._-` 1~40자.
+
+```
+stableKey = <platform>:<connector>:<team>:<channel>      예) slack:A0APP:T0ONE:C0GENERAL
+```
+
+- Slack 채널 ID는 워크스페이스 안에서만 유일하므로 `teamId`가 키에 들어간다. 봇이 둘이면 같은 채널도 출처가 둘이다.
+- 이름과 표시 문구(`label`)는 보여 주기만 한다.
+- 채널 하나는 한 번에 한 프로젝트만 섬긴다. 다른 프로젝트에 허용된 채널을 또 허용하면 409.
+
+**허용은 지속된다.** `authorize`로 허용하면 `revoke`할 때까지 유지되고, 해제한 줄도 지우지 않는다. 다시 허용하면 같은 출처가
+되살아나 그 스레드의 대화가 그대로 이어진다. 출처는 프로젝트 안의 **채널 묶음**(`project_channel_groups`, 기본 `default`)에 속한다.
+
+**스레드와 대화**: `openThread(address, threadId)`는 (출처, 스레드)마다 대화 하나를 찾거나 만든다. 한 번 정해지면 바뀌지 않는다.
+`threadId`가 빈 문자열이면 채널 자체다. 새로 만든 대화의 `external_ref`는 `origin:<stableKey>#<thread>`라서 다른 봇이나 다른
+워크스페이스의 같은 ID와 겹치지 않는다.
+
+### 4.1 공개 범위(출처별)
+
+소유자(터미널·웹)는 모든 대화를 본다. 채널은 허용된 프로젝트의 대화만, 대화를 만든 출처의 `visibility`에 따라 본다.
+
+| `visibility` | 그 출처에서 시작한 대화를 볼 수 있는 채널 |
+|---|---|
+| `origin` (기본) | 그 채널뿐 |
+| `group` | 같은 묶음의 채널 |
+| `project` | 프로젝트에 허용된 모든 채널 |
+
+- 터미널(작업 폴더)에서 시작한 대화는 소유자의 것이다. 어떤 채널에도 보이지 않는다.
+- 다른 프로젝트의 대화는 `project` 범위여도 보이지 않는다.
+- 허용되지 않은(또는 해제된) 채널이 읽으면 403(`origin_not_authorized`). 볼 수 없는 대화를 `resume`하면 404이고, 있는지 없는지
+  알려 주지 않는다.
+- 채널의 `resume`은 체크아웃을 바꾸지 않는다.
+
+### 4.2 기존 연결 넘겨받기
+
+- **Discord**: 이전부터 프로젝트에 연결된 채널(`projects.discord_guild_id` + `discord_channel_id`)은 처음 조회될 때 한 번, ID로
+  넘겨받는다(`legacy:true`, 범위 `origin`, 묶음 `default`). 처음 보여 준 봇의 것이 되고 다른 봇은 물려받지 않는다. 해제한 뒤에는
+  다시 넘겨받지 않는다. 그 채널 자체의 대화는 전과 같이 프로젝트의 오케스트레이터 대화다(`orchestrator:true`).
+- **연결기가 이미 가진 대화**: `openThread`에 연결기의 참조(`externalRef`)를 주면, 그 참조로 이미 있는 대화가 기록째 그 스레드의
+  대화가 된다.
+- **Slack**: `authorize`에 `adoptExisting:true`를 주면 그 채널에서 이미 하던 대화(`slack:<채널>[:<스레드>]`)를 기록째 넣는다.
+  기본은 넣지 않는다. 다른 채널과 DM의 대화는 건드리지 않는다.
+
+## 5. 터미널
+
+`scripts/agentos-cli/workspace-project.ts`의 `startupWorkspace(client, options)`가 TUI가 시작할 때 부르는 함수다.
+
+```ts
+const here=await startupWorkspace(client);            // options: {cwd, home, env, create}
+// {kind:'neutral', reason}                            홈, 루트, 없는 폴더 등: 프로젝트 없음
+// {kind:'project', created, project, workspace, sessions}
+// {kind:'ambiguous', root, candidates, location}      linkWorkspace(client, location, 프로젝트)로 정한다
+// {kind:'unbound', root, remote, location}            다른 컴퓨터의 폴더: 연결 전
+// {kind:'unavailable', reason:'old-control'|'error'}      경로가 없는 옛 Control, 또는 응답 실패
+```
+
+- **알려 줄 뿐이다.** 대화를 열거나 다시 잇거나 만들지 않는다. `sessions`는 **이 프로젝트의, 이 폴더에서 시작한** 대화뿐이다.
+  다른 폴더에서 하던 작업이나 프로젝트 없는 최근 대화는 들어 있지 않다. 그러니 "마지막에 쓰던 아무 대화"에 붙을 수 없다.
+- 홈·루트·없는 폴더는 Control에 묻지 않고 `neutral`로 답한다(무언가 만들어질 길이 없다).
+- 옛 Control(404)과 실패는 "프로젝트 없음"과 구분해 `unavailable`으로 돌려준다. 부르는 쪽은 이전처럼 프로젝트 없이 시작하면 된다.
+
+같은 파일에 `linkWorkspace`, `projectSessions`, `createProjectSession`, `resumeProjectSession`, `releaseProjectSession`,
+`sessionLines`(목록 한 줄씩)가 있다. 명령은 둘이다.
+
+```
+agentos project here [--no-create] [--json]     지금 폴더의 프로젝트와 여기서 시작한 대화
+agentos project sessions PROJECT [--json]       프로젝트의 대화 전체
+```
+
+**TUI 본체는 아직 이 함수를 부르지 않는다.** 시작할 때 어느 대화에 붙을지는 TUI 쪽 작업(`tui-agent.ts`)이 이 결과를 받아 정한다.
+
+## 6. CLI 경로
+
+소유자 CLI 토큰과 루프백만(`cli-routes.ts`의 `local`). 에이전트는 모두 거절(`agent-route-policy.ts`: `deny`). 본문과 응답은
+계약 파일의 스키마다.
+
+| 경로 | 본문 → 응답 |
+|---|---|
+| `GET /api/cli/workspace/host` | → `{hostId, hostLabel}` (Control의 컴퓨터) |
+| `POST /api/cli/workspace/resolve` | `WorkspaceResolveRequest` → `WorkspaceResolution` |
+| `POST /api/cli/workspace/link` | `WorkspaceLinkRequest` → `WorkspaceResolution` |
+| `GET /api/cli/projects/:id/workspaces` | → `{items: ProjectWorkspace[]}` |
+| `GET /api/cli/projects/:id/sessions[?workspace=]` | → `ProjectSessionList` |
+| `POST /api/cli/projects/:id/sessions` | `ProjectSessionCreate` → `ProjectSessionOpened` (새로 만들면 201, 같은 `key`면 200) |
+| `POST /api/cli/projects/:id/sessions/adopt` | `{sessionId, workspaceId?, harness?}` → `ProjectSessionOpened` |
+| `POST /api/cli/project-sessions/:id/resume` | `ProjectSessionResume` → `ProjectSessionOpened` |
+| `POST /api/cli/project-sessions/:id/release` | → `{released}` |
+| `GET /api/cli/projects/:id/channels` | → `ProjectChannelGroupList` |
+| `POST /api/cli/projects/:id/channels` | `OriginAuthorize` + `adoptExisting?` → `ProjectOrigin` (201) |
+| `DELETE /api/cli/project-channels/:id` | → `ProjectOrigin` (해제됨) |
+
+`:id`는 프로젝트 ID나 slug. 오류: 404 `not_found`·`workspace_not_found`(이 컴퓨터에 없는 폴더), 403 `origin_not_authorized`,
+409 `conflict`·`workspace_busy`, 422 `invalid_input`.
+
+채널 쪽 읽기(`lookupOrigin`, `openThread`, 채널 시점의 `sessions`·`resume`)는 HTTP 경로가 없다. 연결기가 서비스를 직접 부르는
+자리이고, **Discord·Slack 연결기는 아직 부르지 않는다.**
+
+## 7. 어댑터 계약
+
+셋 다 인터페이스와 규칙만 있다. 구현은 이 작업의 범위가 아니다.
+
+### 7.1 선택기(picker)
+
+화면은 `WorkspacePickerSource`(`resolve`, `link`, `sessions`)만 쓴다. §6의 세 경로와 같다.
+
+- 선택기는 정체를 스스로 정하지 않는다. 폴더 이름이나 프로젝트 이름으로 짝짓지 않고 `resolve`의 답을 그대로 보여 준다.
+- 보기만 할 때는 `create:false`. 그러면 새 폴더는 `unbound`(`reason:'lookup'`)로 오고 아무것도 생기지 않는다.
+- `ambiguous`면 `candidates`를 보여 주고 소유자가 고른 것을 `link`한다. 409는 "이미 다른 프로젝트의 폴더"다.
+- `onControl:false`인 작업 폴더의 `root`는 다른 컴퓨터의 경로다. Control에서 열거나 탐색할 수 있는 것처럼 보여 주면 안 된다.
+- 대화 목록의 `checkout`으로 "워크트리", "폴더 공유 중(`shared`)"을 표시한다.
+
+### 7.2 올리기(upload)
+
+`uploadScope(sessionId)` → `UploadScope {projectId, sessionId, workspaceId, originId, checkoutPath}`. 프로젝트 대화가 아니면 `null`.
+
+- 뼈대는 파일이 **어디에 속하는지**만 말한다. 저장과 전송은 어댑터가 한다.
+- `checkoutPath`가 `null`이면 Control에 그 대화의 폴더가 없다(원격 작업 폴더, 채널 대화, 아직 `ready`가 아닌 워크트리). 어댑터는
+  자기 저장소에 두어야 하고, 클라이언트가 말한 경로에 써서는 안 된다.
+- 경로가 있으면 그 대화의 체크아웃(루트 또는 `ready` 워크트리)이다. 다른 대화의 워크트리에 쓰지 않는다.
+- 누가 올릴 수 있는지는 §4.1과 같은 규칙으로 어댑터가 확인한다. `originId`가 있는 대화의 파일은 그 출처의 범위를 넘지 않는다.
+
+### 7.3 git
+
+`WorkspaceGitAdapter.ensureWorktree(plan: WorktreePlan) → {path, branch}`.
+
+- `plan`은 `{sessionId, workspaceId, root, path, branch, base}`이고 작업 폴더와 대화에서 정해진다. 누가 계획해도 같은 값이다
+  (`worktreeBranch(sessionId)`).
+- 데이터베이스 트랜잭션 **밖**에서 불린다.
+- 멱등이어야 한다. 같은 계획을 다시 주면 같은 워크트리를 돌려준다.
+- 루트의 작업 트리와 인덱스를 건드리면 안 된다.
+- 성공하면 `ready`, 예외를 던지면 `failed`로 적힌다. `failed`는 자동으로 다시 시도하지 않는다.
+- 원격 작업 폴더(`onControl:false`)에는 불리지 않는다. 원격 저장소의 전송·동기화는 이 계약에 없다.
+
+## 8. 표와 호환
+
+마이그레이션 `0064_workspace_projects.sql`은 `expand`(더하기만)다.
+
+| 표 | 내용 |
+|---|---|
+| `project_workspaces` | `(host_id, root)` 유일. `project_id`는 만드는 동안만 비어 있다(`claim`) |
+| `project_channel_groups` | 프로젝트별 채널 묶음, `(project_id, name)` 유일 |
+| `project_origins` | 허용한 채널. 해제되지 않은 줄은 `stable_key`가 유일 |
+| `project_sessions` | 대화 ↔ 프로젝트, 출처, 하니스, 체크아웃, 점유 시각. `(origin_id, thread_id)` 유일 |
+
+옛 Control은 이 표들을 읽지 않는다. 옛 코드가 대화나 프로젝트를 지우면 `ON DELETE CASCADE`로 딸린 줄도 지워진다.
+
+## 9. 아직 없는 것
+
+- TUI 본체가 `startupWorkspace`를 부르는 것(§5).
+- Discord·Slack 연결기가 `lookupOrigin`·`openThread`를 부르는 것(§6). 지금은 채널을 CLI 경로로 허용해도 메시지 흐름은 전과 같다.
+- git 어댑터(§7.3), 올리기 어댑터(§7.2), 웹 선택기(§7.1).
+- 워크트리 정리(대화를 지운 뒤 남는 워크트리와 브랜치).

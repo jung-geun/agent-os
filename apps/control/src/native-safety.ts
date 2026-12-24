@@ -26,7 +26,7 @@ import {pathInside as inside} from './path-inside.ts';
  * a secret path read still counts for the exfiltration rule (TaintTracker.readSecret).
  */
 /** `artifact_quote`: a message that carries an artifact's text (contracts/studio.ts quotesStudioContent). */
-const externalSources=new Set(['web_fetch','web_search','browser','chat_history','remote_agent','artifact_read','artifact_quote','neon_plan']);
+const externalSources=new Set(['web_fetch','web_search','browser','chat_history','remote_agent','artifact_read','artifact_quote','neon_plan','board']);
 export function taintsRun(tool:string):boolean{
  if(externalSources.has(tool))return true;
  if(tool==='parent_run')return true;

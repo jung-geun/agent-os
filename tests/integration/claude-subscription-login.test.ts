@@ -1,3 +1,5 @@
+import {createServer} from 'node:http';
+import {once} from 'node:events';
 import {createHash} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -334,6 +336,19 @@ describe('quota windows',()=>{
   expect(read.account?.usage?.sevenDay?.usedPercent).toBe(21);
   expect(requests.find(item=>item.url.endsWith('/v1/messages'))?.userAgent).toMatch(/^claude-cli\/\d+\.\d+\.\d+$/);
  });
+ it('with withoutRequest never sends a model request to learn the quota (window-opener.ts: it would start the window it asks about)',async()=>{
+  const {models}=await service();
+  const {result}=await login(models,maxAccount),{id}=await models.importCredential(setupToken(),authority);
+  requests.length=0;oauthUsage={status:200,body:{five_hour:{utilization:0,resets_at:null},seven_day:{utilization:27,resets_at:'2026-12-25T18:00:00+00:00'}}};
+  const read=(await models.usage(result.id,authority,{withoutRequest:true})).account?.usage;
+  // No window runs: a reading without a reset time.
+  expect(read?.fiveHour).toEqual({usedPercent:0});
+  oauthUsage={status:403,body:{error:{message:'scope requirement user:profile'}}};
+  await expect(models.usage(result.id,authority,{withoutRequest:true})).rejects.toThrow();
+  await expect(models.usage(id,authority,{withoutRequest:true})).rejects.toThrow();
+  expect(requests.some(item=>item.url.endsWith('/v1/messages'))).toBe(false);
+  // Two credentials start two provider workers: about 4.5 s on an idle Linux host, over the default 5 s on a busy one.
+ },20_000);
  it('does not wait for the connection lock that a model stream holds, and shares one reading between callers',async()=>{
   const {models}=await service();
   const {id}=await models.importCredential(setupToken(),authority);
@@ -429,3 +444,71 @@ describe('signing in over an existing Claude connection',()=>{
  });
 });
 
+
+
+describe('OAuth refresh across Control generations',()=>{
+ it('re-reads a rotation after plain invalid_grant, but records an unchanged rejection once across restart',async()=>{
+  const maxAccount={uuid:'rotation-account',email:'rotation@example.test',organization_type:'claude_max'};
+  const {models:older,root}=await service();
+  const {result:{id}}=await login(older,maxAccount);
+  const privateRoot=join(root,'providers'),path=join(privateRoot,id,'connection.json');
+  const newer=new ModelConnectionService(privateRoot);services.push(newer);
+  const notices:string[]=[];
+  for(const instance of [older,newer])instance.setReauthenticationNotice(async text=>{notices.push(text);});
+  // The overlapping old generation does not know the new cross-generation lock.
+  (older.runtime as unknown as {lockRefresh(id:string):Promise<()=>Promise<void>>}).lockRefresh=async()=>async()=>{};
+  const setExpired=async(refresh:string)=>{
+   const row=JSON.parse(await readFile(path,'utf8'));
+   Object.assign(row.profiles[0].credential,{refresh,expires:1});
+   await writeFile(path,JSON.stringify(row),{mode:0o600});
+  };
+  await setExpired('fixture-stale');
+  const first=Promise.withResolvers<void>(),rejectStale=Promise.withResolvers<void>();
+  let calls=0,usesRotated=0;
+  const loop=createServer(async(req,res)=>{
+   const send=(status:number,body:unknown)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(body));};
+   if(req.url==='/token'){
+    let text='';for await(const chunk of req)text+=String(chunk);
+    const input=JSON.parse(text);
+    if(input.refresh_token==='fixture-stale'){
+     if(++calls===1){first.resolve();await rejectStale.promise;send(400,{error:'invalid_grant'});}
+     else send(200,{access_token:'fixture-access-rotated',refresh_token:'fixture-refresh-rotated',expires_in:3600});
+    }else send(400,{error:'invalid_grant'});
+   }else if(req.url==='/usage'){
+    if(req.headers.authorization==='Bearer fixture-access-rotated')usesRotated++;
+    send(200,{five_hour:{utilization:7,resets_at:'2026-12-25T00:00:00Z'}});
+   }else send(404,{});
+  });
+  loop.listen(0,'127.0.0.1');await once(loop,'listening');
+  const address=loop.address();if(!address||typeof address==='string')throw new Error('loopback not listening');
+  const fallback=globalThis.fetch,origin='http://127.0.0.1:'+address.port;
+  globalThis.fetch=async(input,init)=>{
+   const url=String(input);
+   if(url.endsWith('/v1/oauth/token')&&typeof init?.body==='string'&&JSON.parse(init.body).grant_type==='refresh_token')return nativeFetch(origin+'/token',init);
+   if(url.endsWith('/api/oauth/usage'))return nativeFetch(origin+'/usage',init);
+   return fallback(input,init);
+  };
+  try{
+   const stale=newer.usage(id,authority);void stale.catch(()=>{});
+   await first.promise;
+   await expect(older.usage(id,authority)).resolves.toMatchObject({account:{usage:{fiveHour:{usedPercent:7}}}});
+   rejectStale.resolve();
+   await expect(stale).resolves.toMatchObject({account:{usage:{fiveHour:{usedPercent:7}}}});
+   expect(calls).toBe(2);expect(usesRotated).toBe(2);expect(notices).toEqual([]);
+   expect((await newer.connections()).items.find(item=>item.id===id)?.health).toBeUndefined();
+
+   await setExpired('fixture-revoked');
+   const failures=await Promise.allSettled([older.usage(id,authority),newer.usage(id,authority)]);
+   expect(failures).toEqual(Array.from({length:2},()=>expect.objectContaining({status:'rejected',reason:expect.objectContaining({code:'provider_reauthentication_required'})})));
+   const restarted=new ModelConnectionService(privateRoot);services.push(restarted);
+   restarted.setReauthenticationNotice(async text=>{notices.push(text);});
+   const health=(await restarted.connections()).items.find(item=>item.id===id)?.health;
+   expect(health).toMatchObject({state:'reauthentication_required',reason:expect.stringContaining('설정 → 모델 연결')});
+   expect(health).not.toHaveProperty('until');
+   await expect(restarted.usage(id,authority)).rejects.toMatchObject({code:'provider_reauthentication_required'});
+   expect(notices).toHaveLength(1);
+   await login(restarted,maxAccount,'the-code',[owner,session]);
+   expect((await restarted.connections()).items.find(item=>item.id===id)?.health).toBeUndefined();
+  }finally{rejectStale.resolve();globalThis.fetch=fallback;loop.closeAllConnections();await new Promise<void>(resolve=>loop.close(()=>resolve()));}
+ },30_000);
+});

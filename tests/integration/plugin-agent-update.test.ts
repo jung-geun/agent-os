@@ -67,12 +67,12 @@ describe('agent-update plugin manifest',()=>{
   const m=parsed.manifest;
   expect(m).toMatchObject({id:'agent-update',dev:false,defaultEnabled:true,installMethods:['source','npm','container','os'],tools:[{name:'agentos_update',roles:['main'],risk:'network'}]});
   expect(m.capabilities).toContain('host-bridge:release-update');
-  expect(m.routes.map(r=>r.method+' '+r.path)).toEqual(['GET /status','POST /check','GET /releases','POST /apply','POST /rollback','PUT /settings','GET /notice','POST /notice/dismiss']);
+  expect(m.routes.map(r=>r.method+' '+r.path)).toEqual(['GET /status','GET /progress','POST /check','GET /releases','POST /apply','POST /rollback','PUT /settings','GET /notice','POST /notice/dismiss']);
   expect(m.legacyRoutes.map(r=>r.method+' '+r.path)).toEqual(['GET /api/upgrade','GET /api/upgrade/:id','POST /api/upgrade/:id/revert','PUT /api/upgrade/releases','POST /api/upgrade/releases/check']);
   expect([...m.routes,...m.legacyRoutes].every(r=>r.agent==='deny')).toBe(true);
   for(const r of m.legacyRoutes)expect(agentRoutePolicy(r.method,r.path),r.path).toBe('deny');
   // What replaces the running AgentOS (and what belongs to it) has explicit rows, beside the manifest's.
-  for(const r of m.routes.slice(2))expect(agentRoutePolicy(r.method,'/api/plugins/agent-update'+r.path),r.path).toBe('deny');
+  for(const r of m.routes.filter(r=>!['/status','/check'].includes(r.path)))expect(agentRoutePolicy(r.method,'/api/plugins/agent-update'+r.path),r.path).toBe('deny');
   expect(agentRoutePolicy('GET','/api/plugins/agent-update/status')).toBeUndefined();// served by plugin-policy.ts once the host loaded it
  });
 });

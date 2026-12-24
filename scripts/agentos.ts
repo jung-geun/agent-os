@@ -92,12 +92,21 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   try{return await permissionsCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
- // `agentos mcp status|enable|disable|token|connect`: external agents' MCP access (scripts/agentos-cli/mcp.ts, docs/mcp-server.md).
- if(argv[lead]==='mcp'){
+ // `agentos auto-mode defaults|config|critique|reset|setup|blocked|approve|add`: the auto mode classifier (scripts/agentos-cli/auto-mode.ts).
+ if(argv[lead]==='auto-mode'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {autoModeCliCommand}=await import('./agentos-cli/auto-mode.ts');
+  try{return await autoModeCliCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
+ // `agentos mcp|a2a status|enable|disable|scope|test|token|connect`: external agents' MCP and A2A connections (scripts/agentos-cli/mcp.ts, docs/mcp-server.md).
+ if(argv[lead]==='mcp'||argv[lead]==='a2a'){
+  const kind=argv[lead];
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
   const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
   const {mcpCommand}=await import('./agentos-cli/mcp.ts');
-  try{return await mcpCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  try{return await mcpCommand(rest,{home:resolve(homeArg??defaultHome()),io,kind});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
  // `agentos session list|pin|archive|delete|import|export`: conversation management (scripts/agentos-cli/session.ts).
@@ -116,12 +125,20 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
   try{return await projectCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
- // `agentos git list|add|test|token|key|pin|set|rm`: 설정 › Git 소스 (scripts/agentos-cli/git.ts, docs/git-sources.md).
+ // `agentos git list|login|add|test|token|key|pin|set|rm`: 설정 › Git 소스 (scripts/agentos-cli/git.ts, docs/git-sources.md).
  if(argv[lead]==='git'){
   const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
   const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
   const {gitCommand}=await import('./agentos-cli/git.ts');
   try{return await gitCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
+  catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
+ }
+ // `agentos quota [first|open|hours|log]`: 먼저 쓰기 and 5시간 창 미리 열기 (scripts/agentos-cli/quota.ts, docs/quota-control.md).
+ if(argv[lead]==='quota'){
+  const rest=[...argv.slice(lead+1),...argv.slice(0,lead)];
+  const homeIndex=rest.indexOf('--home'),homeArg=homeIndex>=0?rest[homeIndex+1]:rest.find(arg=>arg.startsWith('--home='))?.slice(7);
+  const {quotaCommand}=await import('./agentos-cli/quota.ts');
+  try{return await quotaCommand(rest,{home:resolve(homeArg??defaultHome()),io});}
   catch(error){io.err('agentos: '+redact(error instanceof Error?error.message:String(error)));return 1;}
  }
  // `agentos vault status|update|rollback`: the AgentOS-managed Agent Vault bundle (scripts/agentos-cli/vault.ts).
@@ -186,6 +203,7 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
     io.out(command.json?json(status):renderStatus(status,view).join('\n'));
     return 0;
    }
+   case 'kube':{const {kubeCommand}=await import('./agentos-cli/kube.ts');return await kubeCommand(command,home,io,view);}
    case 'edition':{const {editionCommand}=await import('./agentos-cli/edition.ts');return await editionCommand(command,io);}
    case 'logs':
     if(command.viewer&&io.tty){const {runLogs}=await import('./agentos-cli/tui.ts');await runLogs({home,root,name:command.name});return 0;}

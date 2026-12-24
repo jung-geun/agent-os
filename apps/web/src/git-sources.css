@@ -35,3 +35,20 @@
 .gts-recent{margin:0;padding-left:18px;display:grid;gap:4px;font-size:13px}
 .gts-ok{color:#1d5a2b;color:light-dark(#1d5a2b,#96d09d)}
 .gts-warning{padding:8px 12px;border-radius:8px;border:1px solid #e8c27a;border:1px solid light-dark(#e8c27a,#53401a);background:#fff8e6;background:light-dark(#fff8e6,#28210d);color:#5b4200;color:light-dark(#5b4200,#dabf88);overflow-wrap:anywhere}
+.gts-problem{display:grid;gap:8px;min-width:0}
+.gts-problem .muted{color:inherit}
+.gts-choices{display:grid;gap:6px;border:0;padding:0;margin:0;min-width:0}
+.gts-choices legend{font-weight:600;font-size:13px;margin-bottom:4px;padding:0;overflow-wrap:anywhere;white-space:normal}
+.gts-choice{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:start;min-width:0}
+.gts-choice input{margin-top:4px}
+.gts-choice small{display:block}
+.gts-setup{display:grid;gap:8px;min-width:0;padding:10px 12px;border:1px solid var(--border);border-radius:8px}
+.gts-steps-text{margin:0;padding-left:20px;display:grid;gap:4px;font-size:13px}
+.gts-device{display:grid;gap:6px;justify-items:start;min-width:0;padding:12px;border:1px solid var(--accent);border-radius:8px}
+.gts-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:26px;letter-spacing:2px;overflow-wrap:anywhere;user-select:all}
+.gts-steps{list-style:none;margin:0;padding:0;display:grid;gap:4px;min-width:0}
+.gts-steps li{display:grid;grid-template-columns:minmax(100px,max-content) minmax(0,1fr);gap:8px;min-width:0}
+.gts-step-name{font-weight:600;font-size:13px}
+.gts-step-note{color:var(--text,inherit)}
+.gts-details{margin-top:8px}
+.gts-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

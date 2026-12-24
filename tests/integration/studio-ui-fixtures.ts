@@ -40,7 +40,7 @@ export const ready = (state: string): boolean => state === 'ok'; // 상태 확�
 > 되돌리기는 한 번의 명령으로 끝나야 합니다.
 `;
 export const studioContents:Readonly<Record<StudioKind|'markdown'|'script'|'plantuml'|'python',{title:string;kind:StudioKind;entry:string;files:Record<string,string>}>>={
- web:{title:'2026년 4분기 매출 보고 페이지',kind:'web',entry:'index.html',files:{'index.html':page,'style.css':style,'app.js':"const state=document.getElementById('state');\ndocument.getElementById('more').addEventListener('click',()=>{state.textContent='펼침';});\n"}},
+ web:{title:'2026년 4분기 매출 보고 페이지',kind:'web',entry:'index.html',files:{'index.html':page,'style.css':style,'app.js':"const state=document.getElementById('state');\nconst more=document.getElementById('more');\nmore.addEventListener('click',()=>{state.textContent='펼침';});\nmore.dataset.ready='true';\n"}},
  design:{title:'앱 첫 화면 시안',kind:'design',entry:'index.html',files:{'index.html':'<!doctype html><title>시안</title><style>body{margin:0;font:16px system-ui;background:linear-gradient(#e8f0fb,#fff);min-height:100vh;display:grid;place-items:center}div{padding:32px;border-radius:20px;background:#fff;box-shadow:0 10px 40px #1d27331a}</style><div><h1>안녕하세요</h1><p>오늘 할 일이 3개 있습니다.</p></div>'}},
  code:{title:'주문 처리 순서',kind:'code',entry:'order.mmd',files:{'order.mmd':'sequenceDiagram\n  participant 고객\n  participant 서버\n  고객->>서버: 주문 요청\n  서버-->>고객: 접수 번호\n  Note over 고객,서버: 결제는 따로 처리합니다\n'}},
  markdown:{title:'배포 절차.md',kind:'code',entry:'README.md',files:{'README.md':markdown}},
@@ -136,9 +136,16 @@ const press=(name:string|RegExp)=>async(tab:Page)=>{await tab.getByRole('button'
 /** Picks the "총매출" card inside the sandboxed page, the way the owner does: a real click in the frame. */
 export async function pickInFrame(tab:Page,selector='#total'){
  await tab.getByRole('button',{name:'부분 선택'}).click({timeout:5000});
- await tab.waitForTimeout(300);
- await tab.frameLocator('iframe.studio-frame').frameLocator('iframe').locator(selector).click({timeout:5000,position:{x:12,y:12}});
- await tab.locator('.studio-ask-box').waitFor({timeout:5000});
+ // Pick mode reaches the page by message: a click before that is an ordinary click of the page.
+ const inner=tab.frameLocator('iframe.studio-frame').frameLocator('iframe'),root=inner.locator('html');
+ for(const end=Date.now()+10_000;Date.now()<end&&await root.evaluate(node=>(node as HTMLElement).style.cursor)!=='crosshair';)await tab.waitForTimeout(50);
+ // Shortly after the first paint Chromium can still hit-test a pointer against the outer frame, and that click is lost: click again, as a person would.
+ const box=tab.locator('.studio-ask-box');
+ for(let attempt=1;;attempt++){
+  await inner.locator(selector).click({timeout:5000,position:{x:12,y:12}});
+  try{await box.waitFor({timeout:attempt<5?1500:5000});if(attempt>1)console.log('pickInFrame: click '+attempt+' was the first to arrive');return;}
+  catch(error){if(attempt===5)throw error;}
+ }
 }
 const pickOwn=async(tab:Page)=>{await tab.getByRole('button',{name:'부분 선택'}).click({timeout:5000});await tab.keyboard.press('ArrowDown');await tab.keyboard.press('ArrowDown');await tab.keyboard.press('Enter');await tab.locator('.studio-ask-box').waitFor({timeout:5000});};
 const startEdit=async(tab:Page)=>{await tab.getByRole('button',{name:'편집',exact:true}).click({timeout:8000});await tab.locator('.studio-edit-body').waitFor({timeout:15_000});await tab.waitForTimeout(500);};

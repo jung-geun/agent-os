@@ -33,13 +33,14 @@ export function CompactionNotice({step}:{step:CompactionStep}){
    <span><span aria-hidden="true">🗜 </span><strong>컨텍스트 압축 ({triggerName(record.trigger)})</strong></span>
    <span>{compactionChange(record)}</span>
    <span>메시지 {record.summarizedMessages}개 요약</span>
+   {record.method==='local'&&<span>로컬 요약 · 일부 세부 내용 생략</span>}
    {time&&<time dateTime={step.at}>{time}</time>}
   </p>
   {(excerpt||cost||details)&&<details className="chat-compaction-more">
    <summary>요약 보기</summary>
    {record.focus&&<p className="chat-compaction-meta">요청한 초점: {record.focus}</p>}
    {excerpt&&<blockquote>{excerpt}</blockquote>}
-   {cost&&<p className="chat-compaction-meta">요약 모델 {cost}</p>}
+   {cost&&record.method!=='local'&&<p className="chat-compaction-meta">요약 모델 {cost}</p>}
    {details&&<p className="chat-compaction-meta">{details}</p>}
   </details>}
  </div>;

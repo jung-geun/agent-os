@@ -1,11 +1,12 @@
-import {afterEach,describe,expect,it} from 'vitest';
+import {afterEach,describe,expect,it,vi} from 'vitest';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {ProviderCatalogRuntime} from '@agent-os/providers';
+import {compactedView,planCut} from '../../apps/control/src/native-compaction.ts';
+import {ProviderCatalogRuntime,type Context,type StreamRequestOptions} from '@agent-os/providers';
 import {describeProviderFailure,parseProviderFailure,providerFailureText} from '@agent-os/providers/provider-errors';
 
 const cleanup:(()=>Promise<void>)[]=[];
@@ -27,7 +28,7 @@ const sse=(response:ServerResponse,type:string,data:unknown)=>response.write(`ev
 const start=(response:ServerResponse,model:string)=>{response.setHeader('content-type','text/event-stream');sse(response,'message_start',{type:'message_start',message:{id:'msg_fixture',type:'message',role:'assistant',model,content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:300000,output_tokens:0}}});};
 
 /** A stored Claude subscription connection on the fixture, in a worker whose timers can be scaled down (see `scale`). */
-async function connection(origin:string,scale=1,streamIdleMs?:number){
+async function connection(origin:string,scale=1,streamIdleMs?:number,failBeforeRequest=false){
  const root=await mkdtemp(join(tmpdir(),'agent-os-provider-errors-'));
  const runtime=new ProviderCatalogRuntime({privateRoot:join(root,'providers'),claudeCodeVersion:async()=>'2.1.330',...streamIdleMs?{streamIdleMs}:{}});
  cleanup.push(async()=>{await runtime.close();await rm(root,{recursive:true,force:true});});
@@ -40,15 +41,17 @@ const plookup=dns.promises.lookup;dns.promises.lookup=async(host,options)=>{if(!
 const scale=${scale};if(scale!==1){const real=globalThis.setTimeout;globalThis.setTimeout=(fn,ms,...rest)=>real(fn,typeof ms==='number'&&ms>=10000?Math.round(ms/scale):ms,...rest);}\n`);
  const providers=join(root,'providers'),id=randomUUID();await mkdir(join(providers,id),{recursive:true,mode:0o700});
  await writeFile(join(providers,id,'connection.json'),JSON.stringify({id,label:'Fixture',status:'configured',verification:'unverified',createdAt:new Date().toISOString(),
-  providerId:'anthropic',methodId:'import-token',environment:{NODE_OPTIONS:`--import ${preload}`},
+  providerId:'anthropic',methodId:'import-token',environment:{NODE_OPTIONS:`--import ${preload}`,...failBeforeRequest?{FIXTURE_ONLY:'env:FIXTURE_MISSING'}:{} },
   profiles:[{profileId:'anthropic:fixture',credential:{type:'token',provider:'anthropic',token:'sk-ant-oat01-fixture-not-a-real-token'}}],
   config:{models:{providers:{anthropic:{baseUrl:origin,models:[]}}}},privateOrigins:[origin],routeIdentity:{providerId:'anthropic',methodId:'import-token',baseUrl:origin},
   models:[{id:'claude-opus-5-5',name:'Claude Opus 5.5',provider:'anthropic',api:'anthropic-messages',baseUrl:origin,reasoning:true,input:['text','image'],contextWindow:1000000,maxTokens:128000,cost:{input:4,output:20,cacheRead:0.2,cacheWrite:5}}]}),{mode:0o600});
  return {runtime,id};
 }
-async function collect(runtime:ProviderCatalogRuntime,id:string){
+const opus='claude-opus-5-5';
+const fresh:Context['messages']=[{role:'user',content:'Fixture prompt',timestamp:1}];
+async function collect(runtime:ProviderCatalogRuntime,id:string,context:Context={messages:fresh},options:StreamRequestOptions={maxTokens:64}){
  const events:{type:string;error?:Record<string,unknown>}[]=[];let thrown:unknown;
- try{for await(const event of runtime.stream(id,'claude-opus-5-5',{messages:[{role:'user',content:'Fixture prompt',timestamp:Date.now()}]},{maxTokens:64},{signal:new AbortController().signal,assertCurrent:async()=>{}}))events.push(event as never);}
+ try{for await(const event of runtime.stream(id,opus,context,options,{signal:new AbortController().signal,assertCurrent:async()=>{}}))events.push(event as never);}
  catch(error){thrown=error;}
  return {events,error:events.find(event=>event.type==='error')?.error,thrown};
 }
@@ -74,6 +77,94 @@ function noLeak(result:Awaited<ReturnType<typeof collect>>,type?:string){
  expect(all).not.toContain('LEAKCHECK');expect(all).not.toContain('Fixture prompt');expect(all).not.toContain('api.example');
 }
 
+function captureDiagnostics(){
+ const stderr=vi.spyOn(process.stderr,'write');
+ cleanup.push(async()=>{stderr.mockRestore();});
+ return ()=>stderr.mock.calls.map(([chunk])=>String(chunk)).filter(line=>line.startsWith('[providers] anthropic_stream_failure '));
+}
+
+describe('Anthropic request differences (synthetic, loopback only)',()=>{
+ it('isolates history and workspace tool definitions on the same connection, model and effort',async()=>{
+  type Block={type?:string;id?:string;tool_use_id?:string};
+  const requests:{model:string;authMatches:boolean;bytes:number;messages:number;calls:(string|undefined)[];results:(string|undefined)[];tools:number;toolBytes:number;outputConfig:unknown}[]=[];
+  const origin=await fakeAnthropic((request,response,body)=>{
+   const payload=JSON.parse(body),blocks:Block[]=payload.messages.flatMap((message:{content:Block[]|string})=>Array.isArray(message.content)?message.content:[]);
+   // Compare bindings without retaining headers or the account token. The fixture is a Claude token connection.
+   const authMatches=String(request.headers.authorization??request.headers['x-api-key']).endsWith('not-a-real-token');
+   requests.push({model:payload.model,authMatches,bytes:Buffer.byteLength(body),messages:payload.messages.length,
+    calls:blocks.filter(block=>block.type==='tool_use').map(block=>block.id),results:blocks.filter(block=>block.type==='tool_result').map(block=>block.tool_use_id),
+    tools:payload.tools.length,toolBytes:Buffer.byteLength(JSON.stringify(payload.tools)),outputConfig:payload.output_config});
+   start(response,payload.model);
+   sse(response,'content_block_start',{type:'content_block_start',index:0,content_block:{type:'text',text:'ok'}});
+   sse(response,'content_block_stop',{type:'content_block_stop',index:0});
+   sse(response,'message_delta',{type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:1}});
+   sse(response,'message_stop',{type:'message_stop'});response.end();
+  });
+  const {runtime,id}=await connection(origin);
+  const logs=captureDiagnostics();
+  const tool=(name:string,description:string)=>({name,description,parameters:{type:'object',properties:{},additionalProperties:false} as const});
+  const basic=[tool('fixture_lookup','Fixture tool')],wide=[...basic,...Array.from({length:31},(_,i)=>tool(`fixture_extra_${i}`,'Synthetic schema descriptor. '.repeat(100)))];
+  const long:Parameters<typeof planCut>[0]=[];
+  for(let i=0;i<24;i++){
+   const toolCallId=`toolu_fixture_${i}`;
+   long.push({role:'user',content:'Fixture step',timestamp:1},
+    {role:'assistant',provider:'anthropic',api:'anthropic-messages',model:opus,content:[{type:'toolCall',id:toolCallId,name:basic[0]!.name,arguments:{}}],
+     usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'toolUse',timestamp:1},
+    {role:'toolResult',toolCallId,toolName:basic[0]!.name,content:[{type:'text',text:'Synthetic result. '.repeat(200)}],isError:false,timestamp:1});
+  }
+  long.push({role:'user',content:'Fixture prompt',timestamp:1});
+  const cut=planCut(long,null,1_000_000,4_000);
+  expect(cut).not.toBeNull();
+  const compacted=compactedView(long,{upTo:cut!,at:long.length,summary:'Synthetic summary.'}) as Context['messages'];
+  for(const [messages,tools] of [[fresh,basic],[long as Context['messages'],basic],[fresh,wide],[long as Context['messages'],wide],[compacted,wide]] as const){
+   const result=await collect(runtime,id,{messages,tools},{maxTokens:2048,reasoning:'high'});
+   expect(result.thrown).toBeUndefined();expect(result.error).toBeUndefined();expect(result.events.at(-1)?.type).toBe('done');
+  }
+  const [freshBasic,longBasic,freshWide,longWide,compactedWide]=requests;
+  expect(freshBasic?.outputConfig).toMatchObject({effort:'high'});
+  expect(requests).toHaveLength(5);
+  for(const request of requests){
+   expect(request.model).toBe(opus);expect(request.authMatches).toBe(true);
+   expect(request.outputConfig).toEqual(freshBasic!.outputConfig);
+   expect(request.calls).toEqual(request.results);
+  }
+  expect(freshBasic!.calls).toHaveLength(0);expect(longBasic!.calls).toHaveLength(24);expect(longWide!.calls).toHaveLength(24);
+  expect(compactedWide!.calls.length).toBeGreaterThan(0);expect(compactedWide!.calls.length).toBeLessThan(24);
+  expect(freshWide!.messages).toBe(freshBasic!.messages);expect(longWide!.messages).toBe(longBasic!.messages);
+  expect(longBasic!.toolBytes).toBe(freshBasic!.toolBytes);expect(freshWide!.tools-freshBasic!.tools).toBe(31);
+  expect(longWide!.toolBytes).toBe(freshWide!.toolBytes);expect(compactedWide!.toolBytes).toBe(freshWide!.toolBytes);
+  expect(longBasic!.bytes).toBeGreaterThan(freshBasic!.bytes);expect(freshWide!.bytes).toBeGreaterThan(freshBasic!.bytes);
+  expect(compactedWide!.bytes).toBeLessThan(longWide!.bytes);expect(logs()).toHaveLength(0);
+ },90_000);
+
+ it('keeps an opaque SSE failure generic but records how far the request got',async()=>{
+  const origin=await fakeAnthropic((_request,response,body)=>{
+   start(response,JSON.parse(body).model);
+   sse(response,'error',JSON.parse(leaky('fixture_error','Opaque fixture fault')));response.end();
+  });
+  const {runtime,id}=await connection(origin);
+  const logs=captureDiagnostics();
+  const result=await collect(runtime,id);
+  expect(result.thrown).toBeUndefined();expect(result.error).toBeDefined();
+  expect(parseProviderFailure(result.error?.errorMessage).code).toBe('provider_error');
+  expect(logs()).toHaveLength(1);
+  expect(JSON.parse(logs()[0]!.slice(logs()[0]!.indexOf('{')))).toMatchObject({phase:'streaming',status:200,type:'unknown'});
+  expect(logs()[0]).not.toMatch(/Opaque fixture fault|LEAKCHECK|Fixture prompt/);
+ },60_000);
+
+ it('reports a setup failure before the inference request without body or error details',async()=>{
+  let requests=0;
+  const origin=await fakeAnthropic((_request,response)=>{requests++;response.end();});
+  const {runtime,id}=await connection(origin,1,undefined,true);
+  const logs=captureDiagnostics();
+  const result=await collect(runtime,id);
+  expect(result.thrown).toBeDefined();expect(requests).toBe(0);
+  expect(logs()).toHaveLength(1);
+  expect(JSON.parse(logs()[0]!.slice(logs()[0]!.indexOf('{')))).toMatchObject({phase:'before_request',type:'runtime_error',messageCount:1});
+  expect(logs()[0]).not.toMatch(/FIXTURE_MISSING|Fixture prompt/);
+ },60_000);
+});
+
 describe('provider error classification (worker → host)',()=>{
  it.each([
   [529,'overloaded_error','Overloaded','overloaded_error (529): overloaded'],
@@ -87,9 +178,15 @@ describe('provider error classification (worker → host)',()=>{
   let requests=0;
   const origin=await fakeAnthropic(async(request,response,body)=>{requests++;await failWith(status,type,message)(request,response);void body;});
   const {runtime,id}=await connection(origin);
+  const logs=captureDiagnostics();
   const result=await collect(runtime,id);
   expect(result.thrown).toBeUndefined();
   expect(result.error?.errorMessage).toBe(expected);
+  expect(logs()).toHaveLength(1);
+  expect(logs()[0]).toContain(`"phase":"response_headers"`);
+  expect(logs()[0]).toContain(`"status":${status}`);
+  expect(logs()[0]).toMatch(/"requestBytes":[1-9]\d*/);
+  expect(logs()[0]).not.toMatch(/LEAKCHECK|Fixture prompt|api\.example|not-a-real-token/);
   // pi-ai reports the HTTP status as the error code; the failover category (error-category.ts) fills it only when absent.
   expect(result.error?.errorCode).toBe(String(status));
   expect(result.error?.errorBody).toBeUndefined();expect(result.error?.diagnostics).toBeUndefined();
@@ -114,7 +211,9 @@ describe('provider error classification (worker → host)',()=>{
    sse(response,'error',JSON.parse(leaky('overloaded_error','Overloaded')));response.end();
   });
   const {runtime,id}=await connection(origin);
+  const logs=captureDiagnostics();
   const result=await collect(runtime,id);
+  expect(logs()).toHaveLength(1);expect(logs()[0]).toContain('"phase":"streaming"');
   expect(result.error?.errorMessage).toBe('overloaded_error: overloaded');
   expect(result.error?.errorCode).toBe('overloaded');
   expect(parseProviderFailure(result.error?.errorMessage).code).toBe('provider_overloaded');
@@ -153,7 +252,9 @@ describe('provider error classification (worker → host)',()=>{
  it('a provider that never sends response headers times out',async()=>{
   const origin=await fakeAnthropic(async(_request,response)=>{await new Promise(resolve=>setTimeout(resolve,15_000));response.end();});
   const {runtime,id}=await connection(origin,100);
+  const logs=captureDiagnostics();
   const result=await collect(runtime,id);
+  expect(logs()).toHaveLength(1);expect(logs()[0]).toContain('"phase":"awaiting_response"');
   expect(result.error?.errorMessage).toBe('timeout: no response headers within 300s');
   noLeak(result);
  },60_000);

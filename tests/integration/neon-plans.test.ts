@@ -328,16 +328,23 @@ describe('Neon plans in a conversation',()=>{
   expect(await service.neon.enabled(id)).toBe(false);
  },90000);
 
- it('lets the current model only read while it plans in place of Neon, also with 전체 권한; the next message works as ever',async()=>{
-  const {service,model,id}=await make();
+ it('keeps the Neon fallback read-only and starts a new run for a follow-up sent while it plans',async()=>{
+  const {promise:hold,resolve:release}=Promise.withResolvers<void>();
+  const {service,model,id}=await make(request=>lastUser(request).includes('계획을 직접')?{hold,text:'계획입니다'}:{text:'진행합니다'});
   await service.setSessionPermissionMode(id,{mode:'full',duration:'8h'});
   const before=model.requests.length;
-  await neon(service,id,'목표');await until(()=>model.requests.length>before,'the fallback');await service.whenIdle();
-  const offered=toolNamesOf(model.requests[before]!);
-  expect(offered).toContain('read_file');
-  for(const name of ['exec','write_file','edit_file','spawn_agent','browser','neon_plan'])expect(offered,name).not.toContain(name);
-  const after=model.requests.length;await say(service,id,'좋아, 진행해 줘');
-  expect(toolNamesOf(model.requests[after]!)).toEqual(expect.arrayContaining(['exec','write_file']));
+  let next:Awaited<ReturnType<NativeAgentService['submit']>>;
+  try{
+   await neon(service,id,'목표');await until(()=>model.requests.length>before,'the fallback');
+   const offered=toolNamesOf(model.requests[before]!);
+   expect(offered).toContain('read_file');
+   for(const name of ['exec','write_file','edit_file','spawn_agent','browser','neon_plan'])expect(offered,name).not.toContain(name);
+   next=await service.submit(id,{message:'좋아, 진행해 줘',idempotencyKey:randomUUID(),queueMode:'steer'});
+   expect(next.steered).not.toBe(true);
+  }finally{release();}
+  expect(await service.completion(next.runId,AbortSignal.timeout(20_000))).toMatchObject({state:'succeeded',finalText:'진행합니다'});
+  const followUp=model.requests.find(request=>lastUser(request)==='좋아, 진행해 줘');
+  expect(toolNamesOf(followUp!)).toEqual(expect.arrayContaining(['exec','write_file']));
  },60000);
  it('refuses a command the fallback calls all the same',async()=>{
   const {service,model,id}=await make(request=>lastUser(request).includes('계획을 직접')&&!toolResults(request).length?{tools:[{name:'exec',args:{command:'touch too-early.txt'}}]}:{text:'계획입니다'});

@@ -28,6 +28,8 @@ export interface WorktreeToolHost {
  conversationBusy(sessionId:string):boolean;
  /** Tells the conversation's view (the child's task card) what changed. */
  changed(record:WorktreeRecord):Promise<void>;
+ /** Runs right before a worktree is removed; throwing keeps it. */
+ removing?(record:WorktreeRecord):Promise<void>;
 }
 
 const line=(record:WorktreeRecord,working:boolean)=>record.id+'  '+(working?'working':record.state)+'  '+(record.mode==='git'?'branch '+record.branch:'copy (not git)')+'  '+record.dir+(record.stat?'  changed '+record.stat.files+' files (+'+record.stat.insertions+' −'+record.stat.deletions+')':'')+'  "'+record.title+'"';
@@ -58,7 +60,7 @@ export function worktreeTool(host:WorktreeToolHost):AgentTool{
    }
    case 'remove':{
     const record=await mine(input.runId);
-    const text=await host.worktrees.remove(record,input.force===true);
+    const text=await host.worktrees.remove(record,input.force===true,host.removing&&(()=>host.removing!(record)));
     const now=await host.worktrees.get(record.id);if(now)await host.changed(now).catch(()=>undefined);
     return text;
    }

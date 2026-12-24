@@ -14,7 +14,26 @@ const VersionEntry=z.object({version:z.string(),dist:z.object({tarball:z.string(
 export const Packument=z.object({name:z.string(),'dist-tags':z.record(z.string(),z.string()).default({}),versions:z.record(z.string(),VersionEntry).default({})}).loose();
 export type Packument=z.infer<typeof Packument>;
 export type PackageVersionEntry=z.infer<typeof VersionEntry>;
-export type FetchLike=(url:string,init?:{headers?:Record<string,string>;signal?:AbortSignal})=>Promise<{ok:boolean;status:number;json():Promise<unknown>;arrayBuffer():Promise<ArrayBuffer>}>;
+export interface FetchReply {ok:boolean;status:number;json():Promise<unknown>;arrayBuffer():Promise<ArrayBuffer>;
+ /** What a real Response also has; needed only to follow a download (readBytes). */
+ headers?:{get(name:string):string|null};body?:ReadableStream<Uint8Array>|null}
+export type FetchLike=(url:string,init?:{headers?:Record<string,string>;signal?:AbortSignal})=>Promise<FetchReply>;
+/** Bytes received so far and how many there are, null when the server did not say (never guessed). */
+export type DownloadProgress=(received:number,total:number|null)=>void;
+/** Told where a download is: its bytes, then that all of it is there and is being checked. */
+export interface DownloadHooks {onProgress?:DownloadProgress|undefined;onVerify?:(()=>void)|undefined}
+
+/** The whole body, telling `onProgress` as it arrives. `size`: what the source lists for the file, when the response has no length. */
+export async function readBytes(response:FetchReply,onProgress?:DownloadProgress,size:number|null=null):Promise<Buffer>{
+ if(!onProgress||!response.body)return Buffer.from(await response.arrayBuffer());
+ // A compressed transfer's length is not that of the bytes read here.
+ const encoding=response.headers?.get('content-encoding'),length=Number(response.headers?.get('content-length')??0);
+ const total=Number.isInteger(length)&&length>0&&(!encoding||encoding==='identity')?length:size&&size>0?size:null;
+ const chunks:Uint8Array[]=[];let received=0;
+ onProgress(0,total);
+ for await(const chunk of response.body as unknown as AsyncIterable<Uint8Array>){chunks.push(chunk);received+=chunk.length;onProgress(received,total!==null&&received<=total?total:null);}
+ return Buffer.concat(chunks,received);
+}
 
 export const normalizeRegistry=(url:string)=>{const parsed=new URL(url);if(!['http:','https:'].includes(parsed.protocol))throw new Error('레지스트리 주소는 http(s)여야 합니다: '+url);return parsed.href.endsWith('/')?parsed.href:parsed.href+'/';};
 /** `npm config get registry` (the owner's .npmrc), or null when npm cannot tell. */
@@ -94,10 +113,11 @@ export function verifyIntegrity(bytes:Buffer,dist:{integrity?:string|undefined;s
 }
 
 /** Downloads a tarball, verifies it before it is kept, writes it owner-only (0600) through a temporary name. */
-export async function downloadTarball(entry:PackageVersionEntry,destination:string,fetcher:FetchLike=fetch as unknown as FetchLike):Promise<{path:string;bytes:number;checked:string[]}>{
+export async function downloadTarball(entry:PackageVersionEntry,destination:string,fetcher:FetchLike=fetch as unknown as FetchLike,hooks:DownloadHooks={}):Promise<{path:string;bytes:number;checked:string[]}>{
  const response=await fetcher(entry.dist.tarball,{signal:AbortSignal.timeout(600_000)});
  if(!response.ok)throw new Error('tarball 내려받기 실패 ('+response.status+'): '+entry.dist.tarball);
- const bytes=Buffer.from(await response.arrayBuffer());
+ const bytes=await readBytes(response,hooks.onProgress);
+ hooks.onVerify?.();
  const verdict=verifyIntegrity(bytes,entry.dist);
  if(!verdict.ok)throw new Error(entry.version+' tarball 검증 실패: '+verdict.reason+' — 받은 파일은 버렸습니다.');
  const temporary=destination+'.'+process.pid+'.part',file=await open(temporary,'w',0o600);

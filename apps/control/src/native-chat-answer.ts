@@ -75,6 +75,10 @@ export function chatAnswerable(message:string,pictures=0,sender?:string):boolean
  if(!text||sender==='AgentOS'||sender?.startsWith('🤖')||text.startsWith('🤖')||text.startsWith('[AgentOS]')||text.startsWith('/')||answeredQuestion(text)!==null)return false;
  return !(pictures>0&&pictureOnly.has(text));
 }
+const spokenPrefix='spoken:';
+/** Words said in a voice call (NativeChannelGateway submitExternal `spoken`) carry this in their request key, so they are known wherever the message goes. */
+export const spokenCallKey=(key:string)=>key.startsWith(spokenPrefix)?key:spokenPrefix+key;
+export const spokenKey=(key:string)=>key.startsWith(spokenPrefix);
 /** The open questions of a conversation (oldest first) a chat message may answer: never a confirmation card, an MCP elicitation or a poll. */
 export function chatCandidates(open:readonly AsyncAsk[]):AsyncAsk[]{
  return open.filter(ask=>ask.state==='waiting'&&!ask.formOnly&&!isConfirmCard(ask.question)&&ask.question.kind!=='poll');

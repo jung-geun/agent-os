@@ -266,7 +266,7 @@ export class SqliteDatabase {
  }
 
  /** Run fn in a serialised transaction; joins as a SAVEPOINT when called from inside the active transaction's chain. */
- async transaction<T>(fn:(sql:TransactionSql)=>T|Promise<T>):Promise<T> {
+ async transaction<T>(fn:(sql:TransactionSql)=>T|Promise<T>,begin:'BEGIN IMMEDIATE'|'BEGIN DEFERRED'='BEGIN IMMEDIATE'):Promise<T> {
   const store=this.als.getStore();
   if(store?.active&&store===this.current)return this.savepoint(store,fn);
   if(this.closed)throw new DatabaseError('Database is closed','08003');
@@ -274,7 +274,7 @@ export class SqliteDatabase {
   await this.acquire(site);
   this.hold(site);
   const ctx:Ctx={active:true,now:this.tick(),notices:[],locks:new Set(),sp:0};
-  try{this.raw.exec('BEGIN IMMEDIATE');}catch(error){this.unhold();this.release();throw this.fail(error,'BEGIN IMMEDIATE',site);}
+  try{this.raw.exec(begin);}catch(error){this.unhold();this.release();throw this.fail(error,begin,site);}
   this.current=ctx;let committed=false;
   try{
    const result=await this.als.run(ctx,()=>fn(this.sql({ctx,owner:this.root.owner}) as TransactionSql));

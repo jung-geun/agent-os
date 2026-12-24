@@ -59,3 +59,20 @@ export function reportRouteText(effect:Pick<ReportRouteInEffect,'route'|'label'|
  if(!effect||effect.route==='dm')return '보고: '+dmReportLabel+(effect?.from==='automation'?' (지정)':' (기본)');
  return '보고: '+effect.label+(effect.from==='project'?' (프로젝트 기본)':'');
 }
+
+/** Strict connector destinations reuse legacy channel syntax; Slack and Telegram additionally accept an exact thread/topic. */
+export function parseForwardConnector(value:string){
+ const slack=/^(slack:[CG][A-Z0-9]{2,20})\/(\d{1,12}\.\d{1,8})$/.exec(value);
+ const telegram=/^(telegram:-\d{1,20})\/([1-9]\d{0,11})$/.exec(value);
+ const base=(slack??telegram)?.[1]??value,place=parseReportRoute(base);
+ if(!place||place.kind==='dm'||place.kind==='telegram'&&!place.chatId.startsWith('-')||place.kind==='slack'&&!place.channelId.startsWith('C')&&!place.channelId.startsWith('G'))return null;
+ return {base,place,threadId:(slack??telegram)?.[2]};
+}
+/** An exact, explicitly selected content destination. Not a read or approval grant. */
+export const ForwardDestination=z.string().trim().max(100).refine(value=>!!(sessionDestinationId(value)||parseForwardConnector(value)),'Select an allowed console session, channel or thread.');
+export function sessionDestinationId(value:string):string|null{
+ if(!value.startsWith('session:'))return null;
+ const id=z.uuid().safeParse(value.slice(8));return id.success?id.data:null;
+}
+export const DestinationMetadata=z.object({destination:ForwardDestination,label:z.string().max(200)}).strict();
+export type DestinationMetadata=z.infer<typeof DestinationMetadata>;

@@ -2,7 +2,9 @@ import { lookup } from 'node:dns/promises';
 import { classifyOllamaAddress, normalizeOllamaUrl, OLLAMA_CLOUD_URL, ollamaAddressAllowed, type OllamaKind } from '@agent-os/contracts/ollama';
 import { createRequire } from 'node:module';
 import { fetchWithSsrFGuard } from 'openclaw/plugin-sdk/ssrf-runtime';
+import type { AnthropicStop } from './provider-errors.ts';
 import { ProviderServiceError } from './contracts.ts';
+import type { ResponseProgress } from './stream-diagnostics.ts';
 
 // The guard pins DNS with a dispatcher from OpenClaw's own undici. Node's built-in fetch bundles an older undici whose handler
 // API that dispatcher rejects (`invalid onRequestStart method`), so dispatcher requests must go through the same undici's fetch.
@@ -35,9 +37,44 @@ export function takeProviderTimeout(): string | undefined {
   return value && Date.now() - value.at < 30_000 ? value.message : undefined;
 }
 
+/** Observe only terminal safety codes that the Anthropic SDK can lose while normalizing to `error`.
+ * Parse bounded SSE events in-flight; never retain explanations, and never alter the bytes the SDK sees.
+ */
+function observeAnthropicStops(onStop: (stop?: AnthropicStop) => void) {
+  const decoder = new TextDecoder();
+  const max = 64 * 1024;
+  let line = '', data = '', skippedLine = false, skippedEvent = false;
+  function endLine() {
+    if (skippedLine) skippedEvent = true;
+    else if (!line || line === '\r') {
+      if (data && !skippedEvent) {
+        try {
+          const event = JSON.parse(data);
+          const stop = event?.type === 'message_delta' ? event.delta?.stop_reason : undefined;
+          if (stop === 'refusal' || stop === 'sensitive') onStop({ type: stop, category: event.delta?.stop_details?.category });
+        } catch { /* Malformed data belongs to the SDK's error handling. */ }
+      }
+      data = ''; skippedEvent = false;
+    } else if (!skippedEvent && line.startsWith('data:')) {
+      if (data.length + line.length > max) { data = ''; skippedEvent = true; }
+      else data += line.slice(5) + '\n';
+    }
+    line = ''; skippedLine = false;
+  }
+  return (chunk: Uint8Array) => {
+    const parts = decoder.decode(chunk, { stream: true }).split('\n');
+    for (const [index, part] of parts.entries()) {
+      if (line.length + part.length > max) { line = ''; skippedLine = true; }
+      else if (!skippedLine) line += part;
+      if (index < parts.length - 1) endLine();
+    }
+  };
+}
+
 /** All SDK fetch paths, including OAuth polling, obtain fresh parent authority before each hop. */
 export function installProviderFetchGuard(options: {
-  signal: AbortSignal; authorize: () => Promise<void>; privateOrigins: readonly string[]; ollamaKind?: OllamaKind | null;
+  signal: AbortSignal; authorize: () => Promise<void>; privateOrigins: readonly string[]; ollamaKind?: OllamaKind | null; onAnthropicStop?: (stop?: AnthropicStop) => void;
+  observeResponse?: (request: Request) => ((progress: ResponseProgress) => void) | undefined;
 }): () => Promise<void> {
   const nativeFetch = globalThis.fetch;
   const releases = new Set<() => Promise<void>>();
@@ -53,11 +90,14 @@ export function installProviderFetchGuard(options: {
       if (!endpoint.ok || endpoint.literal && !checkOllamaAddress(endpoint.host) || options.ollamaKind === 'cloud' && original.origin !== OLLAMA_CLOUD_URL) throw denied();
     }
     const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
+    const progress = options.observeResponse?.(request);
+    const requestBytes = body?.byteLength;
     const result = await fetchWithSsrFGuard({ url: request.url,
       fetchImpl: async (target, guardedInit) => {
         options.signal.throwIfAborted(); await options.authorize(); options.signal.throwIfAborted();
         const destination = new URL(typeof target === 'string' ? target : target instanceof URL ? target.href : target.url);
         if (destination.origin !== original.origin) throw new ProviderServiceError('provider_redirect_denied', 'Cross-origin provider redirects are not permitted');
+        progress?.({ phase: 'awaiting_response', requestBytes });
         return guardedInit && 'dispatcher' in guardedInit ? dispatcherFetch(target, guardedInit) : nativeFetch(target, guardedInit);
       },
       init: { ...init, method: request.method, headers: request.headers, body },
@@ -76,14 +116,27 @@ export function installProviderFetchGuard(options: {
     const refresh = () => result.refreshTimeout?.();
     refresh();
     const response = result.response;
+    progress?.({ phase: 'response_headers', requestBytes, status: response.status });
     releases.add(result.release);
     if (!response.body) { releases.delete(result.release); await result.release(); return response; }
+    const observe = options.onAnthropicStop && request.method === 'POST' && /\/messages\/?$/.test(original.pathname) && response.ok &&
+      response.headers.get('content-type')?.startsWith('text/event-stream') ? observeAnthropicStops(options.onAnthropicStop) : undefined;
+    if (observe) options.onAnthropicStop?.();
     const reader = response.body.getReader();
-    let released = false;
+    let released = false, firstByte = false;
     const release = async () => { if (released) return; released = true; releases.delete(result.release); await result.release(); };
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        try { const chunk = await reader.read(); if (chunk.done) { controller.close(); await release(); } else { refresh(); controller.enqueue(chunk.value); } }
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) { controller.close(); await release(); }
+          else {
+            if (!firstByte && response.ok && chunk.value.byteLength > 0 && progress) {
+              firstByte = true; progress({ phase: 'streaming', requestBytes, status: response.status });
+            }
+            refresh(); observe?.(chunk.value); controller.enqueue(chunk.value);
+          }
+        }
         catch (error) { controller.error(idleError(error, 'body')); await release(); }
       },
       async cancel(reason) { try { await reader.cancel(reason); } finally { await release(); } },

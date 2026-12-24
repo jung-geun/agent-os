@@ -12,14 +12,33 @@ import {errorText,when,shortDateSeconds} from './format.ts';
  * The owner's alone (GET/PUT /api/agent-hooks…, agent-route-policy 'deny').
  */
 type Status='active'|'pending'|'changed'|'refused'|'invalid'|'missing';
-interface Handler {id:string;event:string;matcher:string;command:string;timeoutSec:number;source:'global'|'project';file:string;disabled:boolean}
-interface FileView {path:string;kind:'global'|'project';status:Status;hash:string|null;problem?:string;handlers:Handler[];unsupported:string[]}
-interface RunRecord {at:string;event:string;source:string;file:string;hookId:string;command:string;matcher:string;tool?:string;exitCode:number|null;timedOut:boolean;durationMs:number;outcome:string;message:string}
-interface Listing {off:boolean;globalPath:string;files:FileView[];recent:RunRecord[];events:string[]}
+type HookType='command'|'http'|'mcp_tool'|'prompt'|'agent';
+interface Handler {id:string;event:string;matcher:string;command:string;timeoutSec:number;source:'global'|'project';file:string;disabled:boolean;type?:HookType;args?:string[];condition?:string;background?:'async'|'rewake';statusMessage?:string;onFailure?:'block';headers?:Record<string,string>;allowedEnvVars?:string[];input?:Record<string,unknown>;model?:string;continueOnBlock?:boolean}
+interface FileView {path:string;kind:'global'|'project';status:Status;hash:string|null;problem?:string;handlers:Handler[];unsupported:string[];disablesAll?:boolean}
+interface RunRecord {type?:HookType;background?:boolean;at:string;event:string;source:string;file:string;hookId:string;command:string;matcher:string;tool?:string;exitCode:number|null;timedOut:boolean;durationMs:number;outcome:string;message:string}
+interface Listing {off:boolean;globalPath:string;files:FileView[];recent:RunRecord[];events:string[];types?:HookType[];background?:number;http?:{urls:string[]|null;env:string[]}}
 
 export const hooksQuery=queryOptions({queryKey:['agent-hooks'],queryFn:()=>api<Listing>('/api/agent-hooks')});
 const statusLabel:Record<Status,string>={active:'적용 중',pending:'승인 대기',changed:'바뀜 · 다시 승인 필요',refused:'거부됨',invalid:'읽을 수 없음',missing:'파일 없음'};
-const outcomeLabel:Record<string,string>={ok:'통과',allow:'허용(넓히지 않음)',deny:'거부',ask:'확인 요청',block:'차단',stop:'중지',warning:'경고',timeout:'시간 초과',error:'실행 실패'};
+const outcomeLabel:Record<string,string>={ok:'통과',allow:'허용(넓히지 않음)',deny:'거부',ask:'확인 요청',block:'차단',stop:'중지',warning:'경고',timeout:'시간 초과',error:'실행 실패',cancelled:'취소'};
+const typeLabel:Record<HookType,string>={command:'명령',http:'HTTP',mcp_tool:'MCP 도구',prompt:'프롬프트',agent:'에이전트'};
+const failed=new Set(['error','timeout','warning']);
+/** What a hook does beside its command, URL or prompt: everything the owner approves with the file. */
+function details(handler:Handler):string[]{
+ return [
+  ...handler.args?['인수 '+JSON.stringify(handler.args)+' (셸 없이 실행)']:[],
+  ...handler.condition?['조건 '+handler.condition]:[],
+  ...handler.background?[handler.background==='rewake'?'백그라운드 · 종료 코드 2면 대화를 깨움':'백그라운드']:[],
+  ...handler.onFailure?['실패하면 차단']:[],
+  // A value written out in a header may be a key: only that it is there is shown.
+  ...handler.headers?['헤더 '+Object.entries(handler.headers).map(([name,value])=>name+': '+(value.includes('$')?value:'(고정값)')).join(', ')]:[],
+  ...handler.allowedEnvVars?.length?['헤더 변수 '+handler.allowedEnvVars.join(', ')]:[],
+  ...handler.input?['입력 '+JSON.stringify(handler.input)]:[],
+  ...handler.model?['모델 '+handler.model]:[],
+  ...handler.continueOnBlock?['막아도 실행은 계속']:[],
+  ...handler.statusMessage?['진행 문구 '+handler.statusMessage]:[],
+ ];
+}
 
 function HookFile({file,busy,act}:{file:FileView;busy:boolean;act:(run:()=>Promise<unknown>)=>Promise<void>}){
  const waiting=file.kind==='project'&&(file.status==='pending'||file.status==='changed')&&!!file.hash;
@@ -30,8 +49,9 @@ function HookFile({file,busy,act}:{file:FileView;busy:boolean;act:(run:()=>Promi
    <span className="hooks-status" data-status={file.status}>{statusLabel[file.status]}</span>
   </div>
   {file.problem&&<p className="hooks-problem">{file.problem}</p>}
+  {file.disablesAll&&<p className="hooks-problem">disableAllHooks가 켜져 있어 {file.kind==='global'?'모든 훅이':'이 폴더의 프로젝트 훅이'} 실행되지 않습니다.</p>}
   {waiting&&<div className="hooks-approve">
-   <p>이 파일의 훅은 소유자가 승인하기 전까지 실행하지 않습니다. 아래 명령을 확인한 뒤 승인하세요. 파일이 바뀌면 다시 승인해야 합니다.</p>
+   <p>이 파일의 훅은 소유자가 승인하기 전까지 실행하지 않습니다. 아래 유형·이벤트·명령·조건을 확인한 뒤 승인하세요. 파일이 바뀌면 다시 승인해야 합니다.</p>
    <button type="button" disabled={busy} onClick={()=>void act(()=>api('/api/agent-hooks/trust',{path:file.path,hash:file.hash,trusted:true},'PUT'))} aria-label={'승인: '+file.path}>이 내용으로 승인</button>
   </div>}
   {file.kind==='project'&&file.status==='active'&&file.hash&&<div className="hooks-actions">
@@ -41,8 +61,10 @@ function HookFile({file,busy,act}:{file:FileView;busy:boolean;act:(run:()=>Promi
    {file.handlers.map(handler=><li key={handler.id} className="hooks-handler" data-disabled={handler.disabled||undefined}>
     <div className="hooks-handler-main">
      <span className="hooks-event">{handler.event}</span>
-     {handler.matcher&&<code className="hooks-matcher" title="matcher (정규식)">{handler.matcher}</code>}
+     <span className="hooks-kind">{typeLabel[handler.type??'command']}</span>
+     {handler.matcher&&<code className="hooks-matcher" title="matcher">{handler.matcher}</code>}
      <code className="hooks-command">{handler.command}</code>
+     {details(handler).length>0&&<small className="hooks-details">{details(handler).join(' · ')}</small>}
     </div>
     <div className="hooks-handler-side">
      <small>{handler.timeoutSec}초{handler.disabled?' · 꺼짐':''}</small>
@@ -56,20 +78,26 @@ function HookFile({file,busy,act}:{file:FileView;busy:boolean;act:(run:()=>Promi
 }
 
 const defaultEvents=['PreToolUse','PostToolUse','UserPromptSubmit','Stop','SubagentStop','SessionStart','SessionEnd','PreCompact','Notification'];
-const matcherHint:Record<string,string>={PreToolUse:'도구 이름 정규식 (예: Bash|exec, Write|Edit) · 비우면 모두',PostToolUse:'도구 이름 정규식 (예: Write|Edit) · 비우면 모두',SessionStart:'startup 또는 resume · 비우면 모두',SessionEnd:'clear · 비우면 모두',PreCompact:'manual 또는 auto · 비우면 모두',Notification:'permission_prompt 또는 elicitation_dialog · 비우면 모두'};
+const toolHint='도구 이름 (예: Bash, Write|Edit, mcp__.*) · 비우면 모두',childHint='하위 에이전트 유형 (예: task, coding) · 비우면 모두',modelHint='모델 이름 (예: claude-opus-5) · 비우면 모두';
+const matcherHint:Record<string,string>={PreToolUse:toolHint,PostToolUse:toolHint,PostToolUseFailure:toolHint,PermissionRequest:toolHint,PermissionDenied:toolHint,SubagentStart:childHint,SubagentStop:childHint,PreModelSwitch:modelHint,PostModelSwitch:modelHint,PostCompact:'manual 또는 auto · 비우면 모두',StopFailure:'오류 유형 (예: rate_limit|server_error) · 비우면 모두',Interrupt:'user 또는 system · 비우면 모두',InstructionsLoaded:'session_start 또는 include · 비우면 모두',ConfigChange:'user_settings 또는 project_settings · 비우면 모두',UserPromptExpansion:'명령 이름 (예: deploy) · 비우면 모두',SessionStart:'startup, resume, clear, compact · 비우면 모두',SessionEnd:'clear · 비우면 모두',PreCompact:'manual 또는 auto · 비우면 모두',Notification:'permission_prompt 또는 elicitation_dialog · 비우면 모두'};
 
 /** A new hook in the global file: the owner's own command, applied at once (no approval step: only the owner reaches this screen). */
-function AddHook({events,busy,act}:{events:string[];busy:boolean;act:(run:()=>Promise<unknown>)=>Promise<void>}){
+function AddHook({events,types,busy,act}:{events:string[];types:HookType[];busy:boolean;act:(run:()=>Promise<unknown>)=>Promise<void>}){
  const base=useId();
  const [event,setEvent]=useState('PreToolUse'),[matcher,setMatcher]=useState(''),[command,setCommand]=useState(''),[timeout,setTimeoutSec]=useState('');
+ const [type,setType]=useState<HookType>('command'),[server,setServer]=useState(''),[condition,setCondition]=useState(''),[blockOnFailure,setBlock]=useState(false),[background,setBackground]=useState(false);
+ const field={command:{label:'명령',hint:'~/.agentos-hooks/guard.sh'},http:{label:'URL',hint:'https://hooks.example.com/pre-tool-use'},mcp_tool:{label:'도구',hint:'security_scan'},prompt:{label:'프롬프트',hint:'.env를 읽는 명령을 막으세요. $ARGUMENTS'},agent:{label:'프롬프트',hint:'모든 문서에 제목이 있어야 합니다. $ARGUMENTS'}}[type];
+ const toolEvent=['PreToolUse','PostToolUse','PostToolUseFailure','PermissionRequest','PermissionDenied'].includes(event),canBlock=type==='command'||type==='http'||type==='mcp_tool';
  const usesMatcher=event in matcherHint;
  async function submit(form:React.FormEvent){
   form.preventDefault();
-  if(!command.trim())return;
+  if(!command.trim()||type==='mcp_tool'&&!server.trim())return;
+  const text=command.trim(),main=type==='command'?{command:text}:type==='http'?{url:text}:type==='mcp_tool'?{server:server.trim(),tool:text}:{prompt:text};
+  const handler={type,...main,...toolEvent&&condition.trim()?{if:condition.trim()}:{},...canBlock&&blockOnFailure?{onFailure:'block'}:{},...type==='command'&&background?{async:true}:{}};
   const seconds=Number(timeout);
   await act(async()=>{
-   await api('/api/agent-hooks/hooks',{event,matcher:usesMatcher?matcher.trim():'',command:command.trim(),...timeout.trim()&&Number.isInteger(seconds)&&seconds>0?{timeoutSec:seconds}:{}},'POST');
-   setCommand('');setMatcher('');setTimeoutSec('');
+   await api('/api/agent-hooks/hooks',{event,matcher:usesMatcher?matcher.trim():'',handler,...timeout.trim()&&Number.isInteger(seconds)&&seconds>0?{timeoutSec:seconds}:{}},'POST');
+   setCommand('');setMatcher('');setTimeoutSec('');setServer('');setCondition('');setBlock(false);setBackground(false);
   });
  }
  return <form className="hooks-add" onSubmit={form=>void submit(form)} aria-labelledby={base+'title'}>
@@ -83,14 +111,31 @@ function AddHook({events,busy,act}:{events:string[];busy:boolean;act:(run:()=>Pr
    <input id={base+'matcher'} value={matcher} onChange={change=>setMatcher(change.target.value)} placeholder={matcherHint[event]} maxLength={500} disabled={busy}/>
   </div>}
   <div className="hooks-add-row">
-   <label htmlFor={base+'command'}>명령</label>
-   <input id={base+'command'} value={command} onChange={change=>setCommand(change.target.value)} placeholder="~/.agentos-hooks/guard.sh" maxLength={4000} required disabled={busy}/>
+   <label htmlFor={base+'type'}>유형</label>
+   <select id={base+'type'} value={type} onChange={change=>setType(change.target.value as HookType)} disabled={busy}>{types.map(item=><option key={item} value={item}>{typeLabel[item]}</option>)}</select>
   </div>
+  {type==='mcp_tool'&&<div className="hooks-add-row">
+   <label htmlFor={base+'server'}>MCP 서버</label>
+   <input id={base+'server'} value={server} onChange={change=>setServer(change.target.value)} placeholder="my-server" maxLength={100} required disabled={busy}/>
+  </div>}
+  <div className="hooks-add-row">
+   <label htmlFor={base+'command'}>{field.label}</label>
+   <input id={base+'command'} value={command} onChange={change=>setCommand(change.target.value)} placeholder={field.hint} maxLength={4000} required disabled={busy}/>
+  </div>
+  {toolEvent&&<div className="hooks-add-row">
+   <label htmlFor={base+'if'}>조건(if)</label>
+   <input id={base+'if'} value={condition} onChange={change=>setCondition(change.target.value)} placeholder="Bash(git push *) · 비우면 항상" maxLength={500} disabled={busy}/>
+  </div>}
   <div className="hooks-add-row">
    <label htmlFor={base+'timeout'}>시간 제한(초)</label>
-   <input id={base+'timeout'} type="number" min={1} max={600} value={timeout} onChange={change=>setTimeoutSec(change.target.value)} placeholder="60" disabled={busy}/>
+   <input id={base+'timeout'} type="number" min={1} max={600} value={timeout} onChange={change=>setTimeoutSec(change.target.value)} placeholder={type==='prompt'?'30':type==='agent'?'60':'기본값'} disabled={busy}/>
   </div>
-  <p className="hooks-add-note">명령은 작업 폴더에서 <code>/bin/sh -c</code>로, 이벤트 JSON을 표준 입력으로 받아 실행됩니다. 종료 코드 2는 막기(이유는 stderr)입니다.</p>
+  {canBlock&&<label className="hooks-add-check"><input type="checkbox" checked={blockOnFailure} onChange={change=>setBlock(change.target.checked)} disabled={busy}/> 훅이 실패하면 작업을 막기</label>}
+  {type==='command'&&<label className="hooks-add-check"><input type="checkbox" checked={background} onChange={change=>setBackground(change.target.checked)} disabled={busy}/> 기다리지 않고 백그라운드에서 실행</label>}
+  <p className="hooks-add-note">{type==='command'?<>명령은 작업 폴더에서 <code>/bin/sh -c</code>로, 이벤트 JSON을 표준 입력으로 받아 실행됩니다. 종료 코드 2는 막기(이유는 stderr)입니다.</>
+   :type==='http'?<>이벤트 JSON을 POST로 보내고 응답 JSON을 읽습니다. 사설 주소와 <code>http://</code>는 전역 파일의 <code>allowedHttpHookUrls</code>에 적은 URL만 부릅니다.</>
+   :type==='mcp_tool'?'켜져 있는 MCP 서버의 승인이 필요 없는 도구만 부를 수 있습니다.'
+   :'대화가 쓰는 연결의 작은 모델이 판정하고, 사용량에 집계됩니다.'+(type==='agent'?' 작업 폴더의 파일을 읽기만 합니다.':'')}</p>
   <button type="submit" disabled={busy||!command.trim()}>추가</button>
  </form>;
 }
@@ -105,30 +150,31 @@ export function LifecycleHooksSettings(){
   catch(caught){setError(errorText(caught));}
   finally{setBusy(false);}
  }
- const data=list.data,pending=data?data.files.filter(file=>file.status==='pending'||file.status==='changed').length:0;
+ const data=list.data,pending=data?data.files.filter(file=>file.status==='pending'||file.status==='changed').length:0,failures=data?data.recent.filter(item=>failed.has(item.outcome)).length:0;
  return <section className="hooks-settings" aria-labelledby={base+'title'}>
   <header className="hooks-head">
    <h3 id={base+'title'}>훅</h3>
-   <p>도구 호출 전후·메시지 제출·작업 종료 때 실행하는 셸 명령입니다. Claude Code <code>settings.json</code>의 <code>hooks</code> 형식을 그대로 읽습니다. 훅은 막거나(거부·확인 요청) 맥락을 덧붙일 수 있지만, 허용(allow)으로 권한 모드·역할 정책을 넓히지는 못합니다.</p>
+   <p>도구 호출 전후·메시지 제출·작업 종료 때 실행하는 셸 명령, HTTP 요청, MCP 도구, 모델 판정입니다. Claude Code <code>settings.json</code>의 <code>hooks</code> 형식을 그대로 읽습니다. 훅은 막거나(거부·확인 요청) 맥락을 덧붙일 수 있지만, 허용(allow)으로 역할 정책·거부 규칙·계획 모드를 넓히지는 못합니다. 권한 모드만 묻는 카드에는 PermissionRequest 훅이 대신 답할 수 있습니다.</p>
    <p className="hooks-sources">전역: <code>{data?.globalPath??'<AgentOS 홈>/hooks.json'}</code> (권한 600, 승인 없이 적용) · 프로젝트: 작업 폴더의 <code>.claude/settings.json</code>, <code>.agents/settings.json</code>, <code>.agents/hooks.json</code> (소유자 승인 후 적용, 게스트·멤버·자동화의 말이 섞인 실행에는 적용 안 함)</p>
   </header>
   {data&&<div className="hooks-toolbar">
-   <p role="status">{data.off?'모든 훅이 꺼져 있습니다.':'훅이 켜져 있습니다.'}{pending?' 승인 대기 '+pending+'개.':''}</p>
+   <p role="status">{data.off?'모든 훅이 꺼져 있습니다.':'훅이 켜져 있습니다.'}{pending?' 승인 대기 '+pending+'개.':''}{data.background?' 백그라운드 '+data.background+'개 실행 중.':''}{failures?' 최근 실패 '+failures+'건.':''}</p>
    <button type="button" className={data.off?undefined:'secondary'} disabled={busy} onClick={()=>void act(()=>api('/api/agent-hooks/state',{off:!data.off},'PUT'))}>{data.off?'훅 다시 켜기':'모든 훅 끄기'}</button>
   </div>}
   {list.isPending&&<p role="status">불러오는 중…</p>}
   {list.error&&<p className="error" role="alert">{errorText(list.error)}</p>}
   {error&&<p className="error" role="alert">{error}</p>}
   {data&&<ul className="hooks-files" aria-label="훅 파일">{data.files.map(file=><HookFile key={file.path} file={file} busy={busy} act={act}/>)}</ul>}
-  {data&&<AddHook events={data.events.length?data.events:defaultEvents} busy={busy} act={act}/>}
+  {data&&<AddHook events={data.events.length?data.events:defaultEvents} types={data.types??['command']} busy={busy} act={act}/>}
   {data&&<section className="hooks-recent" aria-labelledby={base+'recent'}>
    <h4 id={base+'recent'}>최근 실행</h4>
    {data.recent.length
     ?<ol className="hooks-runs">{data.recent.map((item,index)=><li key={item.at+index} data-outcome={item.outcome}>
      <span className="hooks-run-outcome" data-outcome={item.outcome}>{outcomeLabel[item.outcome]??item.outcome}</span>
      <strong>{item.event}{item.tool?' · '+item.tool:''}</strong>
+     <span className="hooks-kind">{typeLabel[item.type??'command']}{item.background?' · 백그라운드':''}</span>
      <code className="hooks-command">{item.command}</code>
-     <small>{when(item.at,{empty:'',style:shortDateSeconds})} · {item.timedOut?'시간 초과':item.exitCode===null?'종료 코드 없음':'종료 코드 '+item.exitCode} · {(item.durationMs/1000).toFixed(1)}초{item.source==='project'?' · 프로젝트':' · 전역'}</small>
+     <small>{when(item.at,{empty:'',style:shortDateSeconds})} · {item.timedOut?'시간 초과':item.exitCode===null?'종료 코드 없음':'종료 코드 '+item.exitCode} · {(item.durationMs/1000).toFixed(1)}초{item.source==='project'?' · 프로젝트 ':' · 전역 '}<code className="hooks-source">{item.file}</code></small>
      {item.message&&<p className="hooks-run-message">{item.message}</p>}
     </li>)}</ol>
     :<p className="hooks-empty">아직 실행 기록이 없습니다 (AgentOS가 다시 시작하면 비워집니다).</p>}

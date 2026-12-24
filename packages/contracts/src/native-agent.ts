@@ -240,7 +240,7 @@ export type NativeRun=z.infer<typeof NativeRun>;
  * It is never part of a final answer and never goes back into the model's context.
  */
 /** `artifact.saved`: the run created an artifact or saved a new version of one (StudioSavedEvent in contracts/studio.ts), for the chat's card. */
-export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','artifact.saved','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged','run.queue_changed','run.goal','run.mode','run.advice','run.repaired']);
+export const NativeEventType=z.enum(['run.queued','run.started','message.delta','message.thinking','message.interim','message.final','tool.start','tool.result','run.usage','run.compacted','run.compaction_failed','run.steered','run.retry','run.failover','run.model_changed','session.titled','artifact.saved','run.finished','model.usage','run.worktree','run.question','run.job','safety.tool_blocked','safety.taint_confirm','safety.leak_blocked','safety.injection_suspected','run.merged','run.queue_changed','run.goal','run.mode','run.advice','run.repaired','safety.auto_mode','safety.permission_denied']);
 /**
  * `run.question`: a question asked with ask_user (waiting in the call, or wait:false while the run goes on) or a confirmation card changed state: payload `askId`, `state` ("asked" with
  * `toolCallId` and `ask`; "answered" with `delivered` "run" (put into the working run) or "next" (started the next run), and `via` "chat" when a typed chat message answered it instead of its card (native-chat-answer.ts; optional, absent in older records); "refused"
@@ -250,6 +250,8 @@ export const NativeEventType=z.enum(['run.queued','run.started','message.delta',
  */
 /** `safety.*` (docs/guest-safety.md §5.3): a tool refused by the run policy, a confirmation asked after untrusted input, output the guard masked, a message that looks like an injection. Rule ids and counts only, never the original text. */
 /**
+ * `safety.auto_mode`: the auto mode classifier (auto-mode.ts) let a call through or left it to its card, and why;
+ * `safety.permission_denied`: it refused a call, with the call as a card shows it (secrets hidden), the matched entry and the reason.
  * `run.repaired`: the provider refused a request (400 invalid_request_error) and the run sent the same context once more repaired
  * (apps/control native-request-repair.ts): payload `state` (succeeded: the conversation went on; failed: the run ended with the
  * provider's message), `providerMessage` (what the provider said, cleaned and masked), and what changed (`placeholders`,
@@ -403,7 +405,7 @@ export const nativeCommands=[
  {name:'fast',args:'[on|off]',description:'빠른 처리(우선 처리) 모드를 켜거나 끕니다'},
  {name:'sandbox',args:'[별칭|local]',description:'이 대화의 실행 컴퓨터를 보거나 다음 작업부터 바꿉니다'},
  {name:'mode',args:'[auto|manual|edits|plan|full [8h|morning|forever]]',description:'이 대화의 도구 실행 권한 모드를 보거나 바꿉니다 (plan: 계획만, full: 확인 없이 모두 실행)'},
- {name:'permissions',args:'[rm <id>]',description:'도구 허용 규칙(항상 허용·거절)을 보거나 지웁니다'},
+ {name:'permissions',args:'[rm <id>|auto|blocked|approve <id>|setup]',description:'도구 허용 규칙(항상 허용·거절)과 자동 모드 분류기의 목록·최근 차단을 보고 바꿉니다'},
  {name:'compact',args:'[지시|log]',description:'이 대화의 컨텍스트를 지금 요약해 줄입니다 (log: 압축 기록)'},
  {name:'fork',args:'[메시지 번호]',description:'이 대화를 그 메시지까지(번호 없으면 끝까지) 새 대화로 복사합니다 · 모델 맥락 포함, 원래 대화는 그대로'},
  {name:'clone',args:'',description:'이 대화 전체를 새 대화로 복제합니다 (/fork 와 같음)'},
@@ -417,7 +419,7 @@ export const nativeCommands=[
  {name:'sessions',args:'',description:'이 채널의 최근 세션 목록을 봅니다'},
  {name:'resume',args:'[메모|세션 id]',description:'멈춘 작업(중단·실패·취소)을 이어서 진행합니다 · 채널에서 세션 id를 주면 이전 세션으로 되돌립니다'},
  {name:'settings',args:'',description:'AgentOS 설정 목록과 현재 값을 봅니다 (읽기 전용)'},
- {name:'hooks',args:'',description:'수명주기 훅(도구 전후·메시지·종료) 목록과 승인 대기·최근 실행을 봅니다 (읽기 전용)'},
+ {name:'hooks',args:'',description:'수명주기 훅(유형·이벤트·출처) 목록과 승인 대기·최근 실행을 봅니다 (읽기 전용)'},
  {name:'agents',args:'',description:'하위 에이전트 정의(.claude/agents·.agents/agents·전역) 목록과 승인 상태를 봅니다 (읽기 전용)'},
  {name:'review',args:'[--base 브랜치|커밋..커밋|pr 번호|파일…] [--cross]',description:'작업 폴더의 변경(git diff)을 검토 전용 하위 에이전트가 읽고 심각도별로 보고합니다 (고치지 않음)'},
  {name:'diff',args:'',description:'이 대화에서 에이전트가 바꾼 파일과 git 변경 요약을 봅니다 (웹은 변경 사항 패널)'},
@@ -585,7 +587,7 @@ export type NativeQueue=z.infer<typeof NativeQueue>;
  * request keys of their `run.steered` events): the queue no longer lists them.
  */
 /** A main session's detail also carries its sub-sessions' runs and events, so the conversation shows what each child did. */
-export const NativeSessionDetail=z.object({session:NativeSession,runs:z.array(NativeRun),events:z.array(NativeEvent),lastSeq:z.number().int().nonnegative(),truncated:z.boolean()}).strict();
+export const NativeSessionDetail=z.object({session:NativeSession,forwarded:z.array(z.object({content:z.string().max(8000),at:z.string()}).strict()).optional(),runs:z.array(NativeRun),events:z.array(NativeEvent),lastSeq:z.number().int().nonnegative(),truncated:z.boolean()}).strict();
 export type NativeSessionDetail=z.infer<typeof NativeSessionDetail>;
 
 const DiscordId=z.string().regex(/^\d{5,25}$/);

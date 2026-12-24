@@ -14,6 +14,7 @@ import {NativeStatusbarService} from './native-statusbar.ts';
 import {requestHeaders} from './settings.ts';
 import {parseTrustedSites,safety,trustedSiteLimits} from './safety-runtime.ts';
 import {createNeonAdvisory} from './neon-advisory.ts';
+import {registerAutoModeRoutes} from './auto-mode-routes.ts';
 
 const Id=z.object({id:z.uuid()});
 const After=z.object({after:z.coerce.number().int().nonnegative().default(0)});
@@ -41,7 +42,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   finally{reply.raw.off('close',disconnected);}
  });
  app.get('/api/native-agent',async request=>{await owner(request);const {sessionId}=z.object({sessionId:z.uuid().optional()}).parse(request.query??{});return agent.status(sessionId);});
- app.put('/api/native-agent/sessions/:id/model',async request=>{await owner(request,true);return agent.setSessionModel(Id.parse(request.params).id,request.body);});
+ app.put('/api/native-agent/sessions/:id/model',async request=>{await owner(request,true);return agent.setSessionModel(Id.parse(request.params).id,request.body,'picker');});
  // Takes back a model chosen while the conversation works that still waits for the run's next turn (native-model-switch.ts).
  app.put('/api/native-agent/sessions/:id/model/cancel',async request=>{await owner(request,true);return agent.cancelPendingModel(Id.parse(request.params).id);});
  // The conversation's tool permission mode (native-permission-mode.ts), and the owner's default for a conversation not created yet.
@@ -74,6 +75,9 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.post('/api/tool-permissions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.toolRules.add(request.body,'소유자 (설정)'));});
  app.put('/api/tool-permissions/:id',async request=>{await owner(request,true);return agent.toolRules.update(RuleId.parse(request.params).id,request.body);});
  app.delete('/api/tool-permissions/:id',async request=>{await owner(request,true);return agent.toolRules.remove(RuleId.parse(request.params).id);});
+ // Auto mode classifier (auto-mode.ts, docs/auto-mode.md): the lists, the switch, 최근 차단 and the setup draft. The owner's alone
+ // (agent-route-policy 'deny'): an agent must never widen what is let through without a card.
+ registerAutoModeRoutes(app,'/api/auto-mode',{auto:agent.autoMode,by:'소유자 (설정)',cwd:()=>agent.options.workspaceRoot,guard:async(request,mutation)=>{await owner(request,mutation);}});
  // Lifecycle hooks (lifecycle-hooks.ts, docs/hooks.md): the list, approving a project file's exact content, switching hooks off. The
  // owner's alone (agent-route-policy 'deny'): an agent must never approve a hook file it may have written itself.
  const HookTrust=z.object({path:z.string().min(1).max(4096),hash:z.string().regex(/^[0-9a-f]{64}$/),trusted:z.boolean().default(true)});
@@ -97,12 +101,12 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.get('/api/native-agent/sessions/:id/changes',async request=>{await owner(request);const {repo}=z.object({repo:z.string().min(1).max(4096).optional()}).parse(request.query??{});return agent.changes(Id.parse(request.params).id,repo);});
  app.put('/api/agent-hooks/state',async request=>{await owner(request,true);const {off}=z.object({off:z.boolean()}).parse(request.body);await agent.hooks.setOff(off);return agent.hooks.listing();});
  // Adding to and removing from the global file (<home>/hooks.json): the owner's own commands, applied without a further approval.
- const HookAdd=z.object({event:z.enum(hookEvents),matcher:z.string().max(500).default(''),command:z.string().trim().min(1).max(4000),timeoutSec:z.number().int().min(1).max(hookLimits.maxTimeoutSec).optional()});
- const hookFileError=(error:unknown)=>{const code=(error as {code?:unknown}).code;if(code==='hook_refused')return new AppError('conflict',(error as Error).message,409);if(code==='hook_missing')return new AppError('not_found',(error as Error).message,404);return error;};
+ const HookAdd=z.object({event:z.enum(hookEvents),matcher:z.string().max(500).default(''),command:z.string().trim().min(1).max(4000).optional(),/** Another type, or a command with more fields: the entry as it goes into the file (readHookHandler checks it). */handler:z.record(z.string().max(60),z.unknown()).refine(value=>JSON.stringify(value).length<=8000,'훅이 너무 깁니다.').optional(),timeoutSec:z.number().int().min(1).max(hookLimits.maxTimeoutSec).optional()}).refine(value=>(value.command===undefined)!==(value.handler===undefined),'command와 handler 가운데 하나만 보내세요.');
+ const hookFileError=(error:unknown)=>{const code=(error as {code?:unknown}).code;if(code==='hook_refused')return new AppError('conflict',(error as Error).message,409);if(code==='hook_invalid')return new AppError('invalid_input',(error as Error).message,422);if(code==='hook_missing')return new AppError('not_found',(error as Error).message,404);return error;};
  app.post('/api/agent-hooks/hooks',async request=>{
   await owner(request,true);const body=HookAdd.parse(request.body);
   if(body.matcher.trim()&&body.matcher.trim()!=='*'){try{new RegExp(body.matcher);}catch{throw new AppError('invalid_input','matcher가 올바른 정규식이 아닙니다.',422);}}
-  try{await agent.hooks.addGlobal(body);}catch(error){throw hookFileError(error);}
+  try{await agent.hooks.addGlobal({event:body.event,matcher:body.matcher,...body.command?{command:body.command}:{},...body.handler?{handler:body.handler}:{},...body.timeoutSec?{timeoutSec:body.timeoutSec}:{}});}catch(error){throw hookFileError(error);}
   return agent.hooks.listing();
  });
  app.delete('/api/agent-hooks/hooks/:id',async request=>{
@@ -143,6 +147,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  app.get('/api/native-agent/sessions/:id/background',async request=>{await owner(request);return agent.sessionBackground(Id.parse(request.params).id);});
  // Its task graphs (native-task-graph.ts): the 태스크 panel shows every task with its state, dependencies and sub-agent.
  app.get('/api/native-agent/sessions/:id/task-graphs',async request=>{await owner(request);return agent.taskGraphs(Id.parse(request.params).id);});
+ app.get('/api/native-agent/sessions/:id/task-boards',async request=>{await owner(request);return agent.taskBoards(Id.parse(request.params).id);});
  app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
  app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id);});
  // The chat's side panel: what the next request carries part by part (estimated), the compaction setting, tools and workspace.
@@ -176,7 +181,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   const {body,contentType,filename}=await exportConversation(await agent.transcript(Id.parse(request.params).id),format);
   return reply.header('content-type',contentType).header('content-disposition',`attachment; filename="chat.${format}"; filename*=UTF-8''${encodeURIComponent(filename)}`).send(body);
  });
- app.post('/api/native-agent/sessions/:id/messages',async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.submit(Id.parse(request.params).id,request.body));});
+ app.post('/api/native-agent/sessions/:id/messages',async(request,reply)=>{await owner(request,true);const {id}=Id.parse(request.params);agent.ownerTyped(id,request.body);return reply.code(202).send(await agent.submit(id,request.body));});
  // A picture or file sent to the agent, for the conversation view. Only the owner reads it. Pictures are served as the image type they were checked
  // to be; any other file only as a download (plain text as text, everything else as opaque bytes), never as something a browser would run.
  app.get('/api/native-agent/attachments/:id',async(request,reply)=>{

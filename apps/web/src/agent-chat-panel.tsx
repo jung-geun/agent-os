@@ -8,6 +8,7 @@ import {useWebDesktop} from './web-desktop-context.tsx';
 import {AgentBrowserSurface} from './agent-browser-surface.tsx';
 import {kindLabels,messageOf} from './agent-chat-settings.tsx';
 import {SourcesPanel} from './agent-chat-sources.tsx';
+import {TaskBoardPanel,useTaskBoards} from './agent-chat-task-board.tsx';
 import {TasksPanel} from './agent-chat-task-panel.tsx';
 import {TaskGraphs,useTaskGraphs} from './agent-chat-task-graph.tsx';
 import type {NativeBackgroundItem} from '@agent-os/contracts/native-agent';
@@ -140,7 +141,8 @@ function TaskViews(props:ChatSidePanelProps){
  const [tab,setTab]=useState<TaskTab>('work'),base=useId().replace(/:/g,'');
  const board=useSessionProjectTodos(props.sessionId,props.view==='tasks');
  const graphs=useTaskGraphs(props.sessionId,props.view==='tasks'),openTask=props.onOpenTask??props.onOpenSession;
- const work=<TasksPanel graphs={graphs.length>0&&<TaskGraphs graphs={graphs} nowMs={props.nowMs} onOpen={openTask}/>} views={props.tasks} jobs={props.jobs??[]} terminals={props.terminals??[]} titleOf={props.titleOf} nowMs={props.nowMs} onOpen={openTask}/>;
+ const taskBoards=useTaskBoards(props.view==='tasks'?props.sessionId:null);
+ const work=<TasksPanel graphs={(taskBoards.length>0||graphs.length>0)&&<><TaskBoardPanel boards={taskBoards}/>{graphs.length>0&&<TaskGraphs graphs={graphs} nowMs={props.nowMs} onOpen={openTask}/>}</>} views={props.tasks} jobs={props.jobs??[]} terminals={props.terminals??[]} titleOf={props.titleOf} nowMs={props.nowMs} onOpen={openTask}/>;
  if(!board.data?.project)return work;
  const open=board.data.counts?board.data.counts.open+board.data.counts.claimed+board.data.counts.in_progress+board.data.counts.blocked:0;
  const tabs:TaskTab[]=['work','session','project'];

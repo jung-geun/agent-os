@@ -2,6 +2,7 @@
 // and addresses, secrets shown only as 설정됨, a connection test with many tools, the catalog's servers and the connection dialogs.
 import type {McpServerList,McpServerView,McpTestResult} from '@agent-os/contracts/mcp-servers';
 import type {McpConnectorCheck,McpConnectorList} from '@agent-os/contracts/mcp-connectors';
+import type {McpRegistryItem,McpRegistryList} from '@agent-os/contracts/mcp-registry';
 type Page=import('playwright').Page;
 
 const at='2026-12-09T09:12:00.000Z';
@@ -20,7 +21,7 @@ export const mcpServers:McpServerView[]=[
  {...common,id:id(4),name:'sentry',label:null,enabled:false,transport:'sse',url:'https://mcp.sentry.dev/sse?organization=example-organization-with-a-long-name&region=eu',headers:[],status:status('off',{toolCount:14,serverToolCount:14,checkedAt:at})},
  {...common,id:id(5),name:'context7',label:'Claude Code · 사용자',enabled:false,transport:'stdio',command:'npx',args:['-y','@upstash/context7-mcp'],cwd:null,env:[],requireApproval:true,status:status('off')},
  // Made from the connector catalog (mcpConnectorList below lists them by these ids), as on the owner's install: Notion, Google
- // Workspace (gog), OpenStack (Afterglow), Apple Home, plus a Google Home server still waiting for its login.
+ // Workspace (gog), Afterglow, Apple Home, plus a Google Home server still waiting for its login.
  {...common,id:id(11),name:'notion',label:'Notion · 공식 원격 서버 (OAuth)',enabled:true,transport:'http',url:'https://mcp.notion.com/mcp',headers:[],oauth:true,auth:{state:'logged-in',expiresAt:'2026-12-09T10:12:00.000Z',loggedInAt:at,detail:null},
   requireApproval:true,status:status('connected',{toolCount:14,serverToolCount:14,checkedAt:at,server:{name:'Notion MCP',version:'1.0.1'}})},
  {...common,id:id(12),name:'gog',label:'Google Workspace · gog CLI — 이 Mac에 로그인한 계정',enabled:true,transport:'stdio',command:'/opt/homebrew/bin/gog',
@@ -28,7 +29,7 @@ export const mcpServers:McpServerView[]=[
   status:status('connected',{toolCount:25,serverToolCount:25,checkedAt:at,server:{name:'gog',version:'0.47.1'}})},
  {...common,id:id(13),name:'gog-workspace-for-the-long-account-name',label:'Google Workspace · gog CLI — 이 Mac에 로그인한 계정',enabled:false,transport:'stdio',command:'/opt/homebrew/bin/gog',args:['mcp','--account','other@example.invalid','--readonly'],cwd:null,env:[],requireApproval:true,status:status('off')},
  {...common,id:id(14),name:'afterglow',label:'OpenStack · Afterglow MCP — 개인 액세스 토큰',enabled:true,transport:'http',url:'https://afterglow.example.invalid/api/v1/mcp',headers:[{name:'Authorization',configured:true}],requireApproval:true,
-  status:status('error',{detail:'연결하지 못했습니다: HTTP 404 — Afterglow에서 MCP 서비스가 꺼져 있거나 주소가 틀렸습니다.',checkedAt:at})},
+  status:status('error',{detail:'afterglow.example.invalid — 서버가 HTTP 404(으)로 답했습니다. MCP 주소가 맞는지 확인하세요.',checkedAt:at,failure:{code:'http_status',at,retryAt:at},lastSuccessAt:at})},
  {...common,id:id(15),name:'apple-home',label:'Apple Home · AgentOS 내장 (단축어)',enabled:true,transport:'stdio',command:'/Applications/AgentOS.app/Contents/Resources/runtime/node/bin/node',args:['/Applications/AgentOS.app/Contents/Resources/control/mcp-builtin/apple-home.js'],cwd:null,env:[],requireApproval:true,
   status:status('idle',{toolCount:2,serverToolCount:2,checkedAt:at})},
  {...common,id:id(16),name:'google-home',label:'Google Home · Google 공식 원격 서버',enabled:true,transport:'http',url:'https://home.googleapis.com/mcp',headers:[],oauth:true,auth:{state:'needs-login',expiresAt:null,loggedInAt:null,detail:null},requireApproval:true,status:status('idle')},
@@ -101,6 +102,13 @@ export const openAddMenu=(item?:RegExp)=>async(page:Page)=>{
  if(item){await page.getByRole('menuitem',{name:item}).click({timeout:5000});await page.getByRole('dialog').waitFor({timeout:5000});}
  await settle(page);
 };
+/** Opens a registry entry's dialog and picks how it signs in (the lists below are hoisted fixtures). */
+export const openMcpRegistry=(title:string,auth:RegExp)=>async(page:Page)=>{
+ await page.locator('.conn-registry .conn-card',{hasText:title}).click({timeout:5000});
+ const dialog=page.getByRole('dialog',{name:title});
+ await dialog.getByRole('radio',{name:auth}).check({timeout:5000});
+ await settle(page);
+};
 /** Every MCP-server view the audit opens. */
 export const mcpAuditWindows=[
  // MCP servers live in the 도구·스킬 app (its first tab); 설정's old route only points there (control-panel-mcp-servers-moved).
@@ -113,13 +121,33 @@ export const mcpAuditWindows=[
  {id:'tools-skills-mcp-add-menu',path:'/tools',prepare:openAddMenu()},
  {id:'tools-skills-mcp-add-remote',path:'/tools',prepare:openAddMenu(/원격 MCP 서버/)},
  {id:'tools-skills-mcp-import',path:'/tools',prepare:openAddMenu(/설정 파일에서 가져오기/)},
+ // GitHub MCP 레지스트리 (mcp-registry.tsx): an entry's dialog with the token form open, and one whose endpoint is blocked.
+ {id:'tools-skills-mcp-registry',path:'/tools',prepare:openMcpRegistry('Docs Search',/토큰·헤더/)},
+ {id:'tools-skills-mcp-registry-host',path:'/tools',prepare:openMcpRegistry('Loom',/인증 없음/)},
  {id:'tools-skills-mcp-connector-notion',path:'/tools',prepare:openMcpConnector('Notion')},
  {id:'tools-skills-mcp-connector-notion-token',path:'/tools',prepare:openMcpConnector('Notion',{type:/통합 토큰/})},
  {id:'tools-skills-mcp-connector-gog',path:'/tools',prepare:openMcpConnector('Google Workspace',{steps:true})},
  {id:'tools-skills-mcp-connector-calendar',path:'/tools',prepare:openMcpConnector('Google Workspace',{type:/Google 캘린더/,steps:true})},
  {id:'tools-skills-mcp-connector-cloud',path:'/tools',prepare:openMcpConnector('Google Cloud',{steps:true})},
- {id:'tools-skills-mcp-connector-openstack',path:'/tools',prepare:openMcpConnector('OpenStack')},
+ {id:'tools-skills-mcp-connector-afterglow',path:'/tools',prepare:openMcpConnector('Afterglow')},
  {id:'tools-skills-mcp-google-client',path:'/tools',prepare:openGoogleClient},
  {id:'tools-skills-skills',path:'/tools?tab=skills'},
  {id:'control-panel-mcp-servers-moved',path:'/agent-settings/mcp-servers'},
 ];
+
+/** GitHub MCP 레지스트리 (mcp-registry.tsx): a keyed endpoint with two transports, a public one, a templated host and one already connected. */
+const registryVariable=(name:string,secret:boolean,description:string|null=null)=>({name,description,required:true,secret,hint:secret?null:'loom.example.com',choices:null});
+export const mcpRegistryItems:McpRegistryItem[]=[
+ {id:'io.github.example/docs-search',title:'Docs Search',description:'Up-to-date library documentation for coding agents, with a description long enough to wrap onto a second line in a narrow window.',version:'4.9.19',repository:'https://github.com/example/docs-search',updatedAt:'2026-12-23T15:20:40.000Z',connections:[],endpoints:[
+  {key:'http https://mcp.docs-search.example.invalid/mcp',transport:'http',url:'https://mcp.docs-search.example.invalid/mcp',variables:[],blocked:null,headers:[{name:'Authorization',description:'API key for authentication.',required:true,secret:true,template:'Bearer {token}',variables:[registryVariable('token',true,'Personal access token')]},{name:'X-Client',description:null,required:false,secret:false,template:'agent',variables:[]}]},
+  {key:'sse https://mcp.docs-search.example.invalid/sse',transport:'sse',url:'https://mcp.docs-search.example.invalid/sse',variables:[],blocked:null,headers:[{name:'X-Api-Key',description:null,required:true,secret:true,template:null,variables:[]}]}]},
+ {id:'io.github.example/loom',title:'Loom',description:'Self-hosted notes.',version:'1.2.0',repository:null,updatedAt:null,connections:[],endpoints:[
+  {key:'http https://{loom_host}/mcp',transport:'http',url:'https://{loom_host}/mcp',variables:[registryVariable('loom_host',false,'Host name of your Loom server')],headers:[],blocked:null},
+  {key:'http https://loom.example.invalid/mcp?api_key={api_key}',transport:'http',url:'https://loom.example.invalid/mcp?api_key={api_key}',variables:[registryVariable('api_key',false)],headers:[],blocked:'url-secret'}]},
+ {id:'io.github.example/sentry',title:'Sentry',description:'Errors and performance.',version:'0.9.0',repository:null,updatedAt:null,connections:[{serverId:mcpServers.find(server=>server.name==='sentry')!.id,name:'sentry',endpoint:'sse https://mcp.sentry.example.invalid/sse',linked:false}],endpoints:[
+  {key:'sse https://mcp.sentry.example.invalid/sse',transport:'sse',url:'https://mcp.sentry.example.invalid/sse',variables:[],headers:[],blocked:null}]},
+];
+export const mcpRegistryList=(q='',complete=true):McpRegistryList=>{const items=mcpRegistryItems.filter(item=>(item.id+' '+item.title+' '+item.description).toLowerCase().includes(q.toLowerCase()));
+ return {available:true,problem:null,source:{name:'GitHub MCP 레지스트리',api:'https://api.mcp.github.com/v0.1/servers',listing:'https://github.com/mcp',fetchedAt:'2026-12-23T17:09:41.727Z',dataUpdatedAt:'2026-12-23T15:26:00Z',tool:'fixture'},
+  validation:{complete,problems:complete?[]:['page 7 failed: HTTP 502'],api:{pages:15,records:1455,distinctIds:1455,duplicateIds:0,reportedTotal:1455,cursorExhausted:complete,failures:complete?0:1},listing:null},
+  counts:{servers:1455,remoteServers:1181,endpoints:1241,distinctUrls:1240,http:1219,sse:22,blocked:1,excluded:{'no-remote':273,'invalid-url':1},droppedRemotes:5},total:items.length,offset:0,items};};

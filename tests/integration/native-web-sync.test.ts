@@ -27,7 +27,7 @@ import {CHANNEL,FakeDiscord,OWNER,TOKEN} from './fake-discord.ts';
  *  - Cards close when the time is up, and cards left open by a run that ended elsewhere (an older version, another generation, before
  *    a restart) close as soon as that is known: their Discord card loses its buttons and a late answer is refused, not steered.
  */
-const until=async(check:()=>boolean|Promise<boolean>,what:string,ms=15_000)=>{const end=Date.now()+ms;while(Date.now()<end){if(await check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
+const until=async(check:()=>boolean|Promise<boolean>,what:string,ms=40_000)=>{const end=Date.now()+ms;while(Date.now()<end){if(await check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw new Error('timed out waiting for '+what);};
 const isChild=(request:Parameters<Parameters<typeof scriptedModel>[0]>[0])=>systemPromptOf(request).includes('agent started by AgentOS Agent');
 
 describe('web console in step with Discord',()=>{

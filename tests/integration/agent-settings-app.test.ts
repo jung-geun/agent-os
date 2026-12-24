@@ -152,6 +152,7 @@ describe.skipIf(chrome===null)('설정 app: the agent and messenger settings mov
 
  it('설정 › 업데이트 on a release-bundle install: versions, history, automatic updates as stored, no "source (git) only" error (owner, 2026-12-20)',async()=>{
   override=path=>path==='/api/upgrade'?{status:404,body:{error:{code:'not_found',message:'업그레이드 기록은 소스(git) 설치에만 있습니다.'}}}
+   :path==='/api/plugins/agent-update/progress'?{status:200,body:{format:1,now:'2026-12-20T00:00:00.000Z',running:'0.1.40',update:null,drain:null,blocked:null}}
    :path==='/api/plugins/agent-update/status'?{status:200,body:{installMethod:'npm',applies:true,guidance:'',settings:{channel:'stable',auto:'apply'},checking:false,applyCommand:'agentos update',
      last:{at:'2026-12-19T15:59:52.367Z',channel:'stable',distTag:'latest',current:'0.1.40',latest:'0.1.41',available:true,downloaded:'0.1.41',error:null,source:'github'},
      kept:{name:'agentos-fake',current:'0.1.40',previous:'0.1.39',rollbackTarget:'0.1.39',keep:3,items:[{version:'0.1.40',installedAt:'2026-12-19T15:55:00.000Z',current:true,previous:false,rolledBack:0,bundle:true,compat:null},{version:'0.1.39',installedAt:'2026-12-19T09:49:00.000Z',current:false,previous:true,rolledBack:0,bundle:true,compat:{downgrade:true,ok:true,reason:null,migrations:['0061_add.sql'],breaking:[]}}]},

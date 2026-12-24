@@ -17,12 +17,12 @@ import {modelRefusalReason,parseProviderFailure,isWorkerFailure} from '@agent-os
 
 /** The health of a connection as the connection list, the router and /usages carry it; absent while it is healthy. */
 export interface ConnectionHealth {
- state:'quarantined';
+ state:'quarantined'|'reauthentication_required';
  /** AgentOS code of the failure that set it aside (`provider_auth`, `model_unavailable` …). */
  code:string;
  /** Fixed words: what failed, e.g. "Gemini: API 키가 올바르지 않습니다 (400 API_KEY_INVALID)". */
  reason:string;
- since:string;until:string;
+ since:string;until?:string;
  /** Set when only these models are set aside (a model-level failure); absent: the whole connection. */
  models?:string[];
 }
@@ -62,10 +62,16 @@ export function faultOf(code:string|null|undefined,message?:string|null):FaultLe
  return null;
 }
 
+export const reauthenticationCode='provider_reauthentication_required';
+export const reauthenticationRequired=(connection:{health?:ConnectionHealth|undefined}|undefined)=>connection?.health?.state==='reauthentication_required';
+export const reauthenticationMessage=(label:string)=>'‘'+label+'’ 계정에 다시 로그인해야 합니다. 설정 → 모델 연결에서 이 계정을 다시 로그인하거나 연결 시험을 실행하세요.';
+
 /** Whether `connection` is set aside now for `model` (any model when omitted). */
 export function quarantined(connection:{health?:ConnectionHealth|undefined}|undefined,model?:string,now=Date.now()):boolean{
  const health=connection?.health;
- if(!health||health.state!=='quarantined'||Date.parse(health.until)<=now)return false;
+ if(!health)return false;
+ if(health.state==='reauthentication_required')return true;
+ if(!health.until||Date.parse(health.until)<=now)return false;
  return !health.models||model===undefined||health.models.includes(model);
 }
 
@@ -138,6 +144,7 @@ export class ProviderHealth {
 /** One line for /usages and the status bar: "연결 문제로 잠시 제외 (16:40까지): <reason>". */
 export function healthText(health:ConnectionHealth|undefined):string|null{
  if(!health)return null;
+ if(health.state==='reauthentication_required'||!health.until)return health.reason;
  const until=new Date(health.until).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'});
  return (health.models?'모델 '+health.models.slice(0,3).join(', ')+' 문제로 잠시 제외':'연결 문제로 잠시 제외')+' ('+until+' KST까지): '+health.reason;
 }

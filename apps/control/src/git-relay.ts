@@ -81,6 +81,9 @@ export function pushRefusal(source:Pick<RelaySource,'name'|'protectedBranches'>,
  return null;
 }
 
+/** ssh ends with this line both when the host offers another key than the pinned one and when the pinned key's file is gone. */
+export const refusedHostKey=(said:string)=>/host key verification failed/i.test(said);
+export const hostKeyReason='호스트가 내놓은 키가 고정한 호스트 키와 다르거나, 고정한 키가 이 컴퓨터에 없습니다';
 /** Arguments git gives GIT_SSH_COMMAND: options, then [user@]host, then the remote command. */
 export function parseSshArgs(args:readonly string[]):{host:string;port:number|null;user:string|null;command:string}|null{
  let port:number|null=null,at=0;
@@ -282,7 +285,7 @@ export class GitRelay{
   child.stdout.pipe(socket);
   const finish=()=>{if(ended)return;ended=true;socket.end();};
   child.once('error',()=>{this.note(grant,source,path,operation,'failed','ssh를 시작하지 못함');finish();});
-  child.once('close',code=>{if(!denied)this.note(grant,source,path,operation,code===0?'ok':'failed',code===0?null:(stderr.trim().split('\n').at(-1)??'ssh exit '+code).slice(0,200));finish();});
+  child.once('close',code=>{if(!denied)this.note(grant,source,path,operation,code===0?'ok':'failed',code===0?null:refusedHostKey(stderr)?hostKeyReason:(stderr.trim().split('\n').at(-1)??'ssh exit '+code).slice(0,200));finish();});
   socket.on('error',()=>child.kill());socket.once('close',()=>{if(!ended)child.kill();});
   // A push is read until its commands' flush and judged before a single byte reaches the host.
   let held:Buffer|null=push?Buffer.alloc(0):null;

@@ -84,6 +84,7 @@ export interface ConsoleHistory {
  sessionId:string;
  lastSeq:number;
  truncated:boolean;
+ forwarded?:z.infer<typeof NativeSessionDetail>['forwarded'];
  events:readonly ConsoleEvent[];
  runs:ReadonlyMap<string,NativeRun>;
 }
@@ -128,7 +129,7 @@ const stateRank=(state:NativeRun['state'])=>nativeTerminalStates.includes(state)
  */
 export function consoleHistoryReducer(history:ConsoleHistory|null,action:HistoryAction):ConsoleHistory|null{
  if(action.type==='snapshot'){
-  const {session,runs,events,lastSeq,truncated}=action.detail;
+  const {session,runs,events,lastSeq,truncated,forwarded}=action.detail;
   if(history&&history.sessionId===session.id&&lastSeq<history.lastSeq){
    // The stream is already ahead of this snapshot, so its state is kept. A run the stream only knew from events has no prompt yet;
    // take that from the snapshot, or the prompt would never arrive while events keep coming. A run the snapshot shows further on
@@ -144,7 +145,7 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
     const base=known??row,progressed=ahead?{state:row.state,startedAt:row.startedAt??base.startedAt,finishedAt:row.finishedAt,finalText:row.finalText??base.finalText,errorCode:row.errorCode,errorMessage:row.errorMessage,totalTokens:Math.max(row.totalTokens,base.totalTokens),turns:Math.max(row.turns,base.turns),model:row.model??base.model}:{};
     runs.set(row.id,{...base,...progressed,prompt:row.prompt,createdAt:row.createdAt,parentRunId:row.parentRunId,role:row.role,...row.sender?{sender:row.sender}:{},...row.attachments?.length?{attachments:row.attachments}:{},rewoundAt:row.rewoundAt??null,rewindId:row.rewindId??null});
    }
-   return runs?{...history,runs}:history;
+   return runs||forwarded?{...history,...runs?{runs}:{},...forwarded?{forwarded}:{}}:history;
   }
   // A main session's snapshot also carries its sub-sessions' runs and events: a child run's steps belong when its parent run does.
   const known=new Set(runs.map(run=>run.id)),kept:ConsoleEvent[]=[];
@@ -152,7 +153,7 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
    const parsed=ConsoleEvent.safeParse(event);
    if(parsed.success&&(event.sessionId===session.id||event.parentRunId!==null&&known.has(event.parentRunId)))kept.push(parsed.data);
   }
-  return {sessionId:session.id,lastSeq,truncated:truncated||events.length>maxConsoleEvents,events:kept,runs:new Map(runs.map(run=>[run.id,run]))};
+  return {sessionId:session.id,lastSeq,...forwarded?{forwarded}:{},truncated:truncated||events.length>maxConsoleEvents,events:kept,runs:new Map(runs.map(run=>[run.id,run]))};
  }
  if(!history)return history;
  const {event}=action;

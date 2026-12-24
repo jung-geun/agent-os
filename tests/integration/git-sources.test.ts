@@ -9,7 +9,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {AppError,type Principal} from '@agent-os/contracts';
 import {GitSourceCreate,gitPathAllowed,parseGitRemote} from '@agent-os/contracts/git-sources';
 import {parsePushCommands,parseSshArgs,pushRefusal,relayEnvironment} from '../../apps/control/src/git-relay.ts';
-import {GIT_SECRETS_FILE,GIT_SOURCES_FILE,GitSourceService,maskRelay,parseKeyscan,runCommand,sshFingerprint,type GitSourceServiceOptions} from '../../apps/control/src/git-sources.ts';
+import {GIT_SECRETS_FILE,GIT_SOURCES_FILE,GitSourceService,maskRelay,parseKeyscan,relayNotes,runCommand,sshFingerprint,type GitSourceServiceOptions} from '../../apps/control/src/git-sources.ts';
 import {agentRoutePolicies} from '../../apps/control/src/agent-route-policy.ts';
 import {authorizeCli} from '../../apps/control/src/cli-routes.ts';
 import type {DevHostService} from '../../apps/control/src/dev-hosts.ts';
@@ -196,6 +196,11 @@ describe.skipIf(!gitAvailable)('Git 소스 relay with a fake Git host',()=>{
     const args=await readFile(argsLog,'utf8');
     expect(args).toContain('StrictHostKeyChecking=yes');expect(args).toContain('IdentitiesOnly=yes');expect(args).toContain('HostKeyAlias=agentos-git-'+view.id);
     expect(session.events.map(event=>event.outcome)).toEqual(expect.arrayContaining(['ok','denied']));
+    // Another host key than the pinned one: git shows only ssh's exit, so the relay's note says what it was, and the test names it too.
+    await writeFile(fakeSsh,'#!/bin/bash\necho "Host key for x has changed and you have requested strict checking." >&2\necho "Host key verification failed." >&2\nexit 255\n');
+    expect((await sh(work,['ls-remote','git@git.fake.test:org/app.git'],env)).status).not.toBe(0);
+    expect(relayNotes(session.events).at(-1)).toMatch(/^\[AgentOS git\] fetch org\/app\.git: .*고정한 호스트 키와 다르거나/);
+    expect((await sshService.test(view.id,{repo:'git@git.fake.test:org/app.git'})).status).toMatchObject({ok:false,via:'ls-remote',code:'ssh_host_key_mismatch'});
    }finally{session.revoke();}
   }finally{await sshService.close();}
  });
@@ -243,7 +248,7 @@ describe('agentos git (CLI) and /git (TUI)',()=>{
   const client={call:async(method:string,path:string,_schema:unknown,body?:unknown)=>{calls.push({method,path,body});return method==='GET'?{items:[],recent:[],helper:{active:true,note:null}}:created;}} as unknown as ControlClient;
   const answers:Record<string,string>={'이름':'GitLab','허용 저장소':'team','보호 브랜치':'main','토큰':'fake-tui-token-123456'};
   let chooseStep=0;
-  const modal:Modals={confirm:async()=>true,message:async()=>{},
+  const modal:Modals={confirm:async()=>true,message:async()=>{},wait:async(_options,until)=>{await until;return true;},
    prompt:async options=>{prompts.push({title:options.title,...options.secret?{secret:true}:{}});return answers[options.title]??'';},
    choose:async options=>{chooseStep++;if(chooseStep===1)return options.items.length-1;if(chooseStep===2)return options.items.findIndex(item=>item.label==='GitLab');return 0;}};
   const said=await gitSourcesFlow(modal,client);
@@ -258,7 +263,9 @@ describe('agentos git (CLI) and /git (TUI)',()=>{
 const plainToken=['fixture','value','0123456789'].join('-');
 const memory=()=>{const kept=new Map<string,string>();return {kept,store:{get:async(name:string)=>kept.get(name),set:async(name:string,value:string)=>{kept.set(name,value);}}};};
 const codes=(app:ReturnType<typeof Fastify>)=>app.setErrorHandler((error:Error,_request:FastifyRequest,reply:FastifyReply)=>error instanceof AppError?reply.code(error.status).send({error:{code:error.code,message:error.message}}):reply.code(400).send({error:{message:error.message}}));
-const routes:[method:'GET'|'POST'|'PATCH'|'DELETE',path:string][]=[['GET',''],['POST',''],['POST','/'+'host'+'-keys'],['PATCH','/github'],['POST','/github/token'],['POST','/github/key'],['POST','/github/test'],['DELETE','/github']];
+const loginOf='00000000-0000-4000-8000-000000000001';
+const routes:[method:'GET'|'POST'|'PATCH'|'DELETE'|'PUT',path:string][]=[['GET','/git-sources'],['POST','/git-sources'],['POST','/git-sources/host-keys'],['PATCH','/git-sources/github'],['POST','/git-sources/github/token'],['POST','/git-sources/github/key'],['POST','/git-sources/github/test'],['POST','/git-sources/github/host-key'],['DELETE','/git-sources/github'],
+ ['GET','/git-logins'],['PUT','/git-logins/app'],['POST','/git-logins'],['GET','/git-logins/'+loginOf],['DELETE','/git-logins/'+loginOf]];
 
 describe('Git 소스 routes',()=>{
  const owner:Principal={id:'owner:fixture',kind:'owner',permissions:['*'],prefixes:['']};
@@ -278,8 +285,8 @@ describe('Git 소스 routes',()=>{
   return {app,kept,gitSources};
  };
  it('every web and CLI route is denied to agents by its own row',()=>{
-  for(const base of ['/api/git-sources','/api/cli/git-sources'])for(const [method,path] of routes){
-   const row=base+path.replace('/github','/:id');
+  for(const base of ['/api','/api/cli'])for(const [method,path] of routes){
+   const row=base+path.replace('/github','/:id').replace(loginOf,':login');
    expect(agentRoutePolicies.filter(([m,p])=>m===method&&p===row).map(item=>item[2]),method+' '+row).toEqual(['deny']);
   }
  });
@@ -287,7 +294,7 @@ describe('Git 소스 routes',()=>{
   const {app,kept}=await fixture();
   try{
    for(const [method,path] of routes){
-    const url='/api/git-sources'+path,send=async(headers:Record<string,string>)=>(await app.inject({method,url,headers,...method==='GET'||method==='DELETE'?{}:{payload:{}}})).statusCode;
+    const url='/api'+path,send=async(headers:Record<string,string>)=>(await app.inject({method,url,headers,...method==='GET'||method==='DELETE'?{}:{payload:{}}})).statusCode;
     const {cookie:_,...unsigned}=mutation;
     expect(await send(unsigned),method+url).toBe(401);
     expect(await send({...mutation,cookie:'fixture=delegated'}),method+url).toBe(403);
@@ -304,7 +311,7 @@ describe('Git 소스 routes',()=>{
   const {app,kept}=await fixture();const good={host:'127.0.0.1:4310',authorization:'Bearer fixture-cli'};
   try{
    for(const [method,path] of routes){
-    const send=async(headers:Record<string,string>)=>(await app.inject({method,url:'/api/cli/git-sources'+path,headers,...method==='GET'||method==='DELETE'?{}:{payload:{}}})).statusCode;
+    const send=async(headers:Record<string,string>)=>(await app.inject({method,url:'/api/cli'+path,headers,...method==='GET'||method==='DELETE'?{}:{payload:{}}})).statusCode;
     expect(await send({host:good.host})).toBe(401);
     expect(await send({...good,origin:'http://127.0.0.1:4310'})).toBe(403);
     expect(await send({...good,'x-forwarded-for':'127.0.0.1'})).toBe(403);

@@ -40,7 +40,7 @@ AgentOS 설치 (GitHub 릴리스 번들, 저장소 clone 없음)
   --bin-dir DIR   agentos 명령을 둘 곳 (기본 ~/.local/bin; AGENTOS_BIN_DIR)
   --repo O/N      릴리스를 받을 GitHub 저장소 (기본 jung-geun/agent-os; AGENTOS_RELEASE_REPO)
   --base-url URL  GitHub 대신 이 주소의 자산과 SHA256SUMS (http(s):// 또는 file://; AGENTOS_RELEASE_BASE_URL)
-  --update        이미 다른 버전이 설치돼 있으면 받은 뒤 agentos update --version X --yes 로 전환
+  --update        지정 버전을 받은 뒤 agentos update --version X --yes 로 전환 (내릴 때도 DB 호환성 검사)
   --no-link       agentos 명령을 만들지 않음
 EOF
 }

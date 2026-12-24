@@ -56,6 +56,8 @@ export interface ApiTokenDeps {
  audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;
  now?:()=>number;
  onError?:(error:unknown)=>void;
+ /** Runs a change of the exposure switches (external-agent-access.ts keeps what an older version would read no more open than the MCP scope). */
+ aroundExposure?:(next:z.infer<typeof ApiExposure>,commit:()=>Promise<void>)=>Promise<void>;
  /** How long router counters wait in memory before they are written (default 5 s). */
  flushMs?:number;
 }
@@ -129,7 +131,8 @@ export class ApiTokenService{
   const {confirm,...next}=ApiExposureChange.parse(input??{});
   const previous=await this.exposure();
   if(next.allowExternal&&!previous.allowExternal&&confirm!==true)throw new AppError('confirmation_required','프록시를 거친 외부(LAN·공개 인터넷) 요청을 허용하면 토큰만 있으면 어디서든 에이전트를 실행할 수 있습니다. 확인 후 confirm:true로 다시 보내세요.',409);
-  await this.update(data=>{data.exposure=next;});
+  const commit=()=>this.update(data=>{data.exposure=next;});
+  await (this.deps.aroundExposure?this.deps.aroundExposure(next,commit):commit());
   await this.audit('api_tokens.exposure',{from:previous,to:next});
   return next;
  }

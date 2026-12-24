@@ -5,13 +5,16 @@ on:
 permissions:
   contents: read
 jobs:
-  verify:
-    runs-on: macos-15
-    timeout-minutes: 35
+  # GitHub runs about 5 macOS jobs at once, so there are exactly 5: nothing waits in the queue and no order between jobs matters.
+  # Each lane holds a fifth of the tests (split by measured time) and a fifth of the light and of the dark window audit.
+  # The checks themselves are in scripts/candidate-suite.sh, which also runs all of them on the staging Mac ("full").
+  suite:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        lane: [1, 2, 3, 4, 5]
+    runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -19,50 +22,38 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24.22.1'
-      - run: |
-          corepack enable
-          pnpm install --frozen-lockfile
-      - if: matrix.shard == 1
-        run: pnpm typecheck
-      - run: pnpm build:web
-      - run: pnpm exec vitest run --shard=${{ matrix.shard }}/8 --exclude tests/integration/ui-window-audit.test.ts
-  ui-audit:
-    strategy:
-      fail-fast: false
-      matrix:
-        scheme: [light, dark]
-        part: [1, 2]
-    runs-on: macos-15
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24.22.1'
-      - run: |
-          corepack enable
-          pnpm install --frozen-lockfile
-      - name: Audit half of the desktop windows in Chrome
-        env:
-          UI_AUDIT_DIR: ${{ runner.temp }}/agentos-ui-audit
-          UI_AUDIT_SHOTS: '0'
-          UI_AUDIT_SCHEME: ${{ matrix.scheme }}
-          UI_AUDIT_PART: ${{ matrix.part }}/2
-          UI_AUDIT_COLLECT: '1'
+      - id: install
         run: |
-          test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-          pnpm exec vitest run tests/integration/ui-window-audit.test.ts
-          test -s "$UI_AUDIT_DIR/report.json"
+          corepack enable
+          pnpm install --frozen-lockfile
+      # A failed check does not hide the ones after it.
+      - if: ${{ matrix.lane == 1 }}
+        run: bash scripts/candidate-suite.sh typecheck
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash scripts/candidate-suite.sh build
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash scripts/candidate-suite.sh verify ${{ matrix.lane }}
+      - name: Audit a fifth of the desktop windows, light
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash scripts/candidate-suite.sh audit light ${{ matrix.lane }} "$RUNNER_TEMP/audit-light"
+      - name: Audit a fifth of the desktop windows, dark
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash scripts/candidate-suite.sh audit dark ${{ matrix.lane }} "$RUNNER_TEMP/audit-dark"
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: ${{ !cancelled() }}
         with:
-          name: ui-audit-report-${{ matrix.scheme }}-${{ matrix.part }}
-          path: ${{ runner.temp }}/agentos-ui-audit/
-  # Style differences between windows only show when all of them are compared: the halves above only measure, this compares every window.
+          name: ui-audit-report-light-${{ matrix.lane }}
+          path: ${{ runner.temp }}/audit-light/
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ui-audit-report-dark-${{ matrix.lane }}
+          path: ${{ runner.temp }}/audit-dark/
+  # Style differences between windows only show when all of them are compared: the lanes above only measure, this compares every window.
   ui-audit-compare:
-    needs: ui-audit
+    needs: suite
+    # Also after a failed lane: the windows that were measured are still compared (a missing report fails this job).
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -84,13 +75,7 @@ jobs:
           pattern: ui-audit-report-${{ matrix.scheme }}-*
           path: ${{ runner.temp }}/parts
       - name: Compare all windows
-        env:
-          UI_AUDIT_SCHEME: ${{ matrix.scheme }}
-          UI_AUDIT_DIR: ${{ runner.temp }}/agentos-ui-audit
-          UI_AUDIT_MERGE: ${{ runner.temp }}/parts/ui-audit-report-${{ matrix.scheme }}-1,${{ runner.temp }}/parts/ui-audit-report-${{ matrix.scheme }}-2
-        run: |
-          pnpm exec vitest run tests/integration/ui-window-audit.test.ts
-          test -s "$UI_AUDIT_DIR/report.json"
+        run: bash scripts/candidate-suite.sh compare ${{ matrix.scheme }} "$RUNNER_TEMP/parts/ui-audit-report-${{ matrix.scheme }}" "$RUNNER_TEMP/agentos-ui-audit"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

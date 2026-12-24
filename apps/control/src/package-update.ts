@@ -1,3 +1,4 @@
+import {pruneReleaseDownloads,updateState,withUpdateLock} from '../../../scripts/agentos-cli/package-release.ts';
 import {isLeaderProcess} from './control-generation.ts';
 import {spawn} from 'node:child_process';
 import {closeSync,openSync} from 'node:fs';
@@ -8,9 +9,10 @@ import {z} from 'zod';
 import {PackageManifest,PackageVersion,UpdateAuto,UpdateChannel,UpdateSettings,UpdateState,channelDistTag,updateAutoActs,updateChannels,updateDefaults,periodicCheckOf,updateSettingsFile,type UpdateSettings as Settings} from '@agent-os/contracts/npm-package';
 import {publish as publishAutomationEvent} from './automation-events.ts';
 import {currentInstallMethod,ownInstallRoot} from './edition.ts';
-import {compareSemver,downloadTarball,fetchPackument,pickRegistry,resolveTarget,type FetchLike} from './package-registry.ts';
+import {compareSemver,downloadTarball,fetchPackument,pickRegistry,resolveTarget,type DownloadHooks,type FetchLike} from './package-registry.ts';
 import {downloadBundle,fetchBundleRelease,isBundleRelease,releaseRepo} from './release-bundles.ts';
-import {readUpdateStateFile,runFailureStats} from './update-service.ts';
+import {keptReleases,readUpdateStateFile,runFailureStats} from './update-service.ts';
+import {UpdateProgressRecorder,progressIdVariable,updateProgressView} from './update-progress.ts';
 
 /*
  * Updates of an npm-layout AgentOS (npm package or GitHub release bundle), as Control sees them (docs/install.md). Control never
@@ -93,7 +95,9 @@ export interface PackageCheck {at:string;channel:Settings['channel'];distTag:str
  /** auto=apply: the version an `agentos update` was started for by this check. */
  applying?:string|null}
 /** What auto=apply starts: `agentos update` of the active release on the downloaded file (detached; it stops this Control). */
-export type UpdateApplier=(input:{home:string;version:string;file:string;kind:'bundle'|'tarball'})=>Promise<void>|void;
+export type UpdateApplier=(input:{home:string;version:string;file:string;kind:'bundle'|'tarball';
+ /** The record of the download (<home>/update/progress.json), which the updater goes on with. */
+ progressId?:string|undefined})=>Promise<void>|void;
 export interface PackageUpdateWatcherOptions {
  home:string;
  /** Settings store (private/, the same PrivateStore agentos-settings uses). */
@@ -134,11 +138,11 @@ type NoticeFile=z.infer<typeof NoticeFile>;
  * Starts `agentos update --bundle|--tarball FILE --yes --auto` of the active release (<home>/current) as its own process group,
  * so it outlives this Control when it stops it. Output goes to <home>/update/apply.log.
  */
-export const detachedApplier:UpdateApplier=async({home,file,kind})=>{
+export const detachedApplier:UpdateApplier=async({home,file,kind,progressId})=>{
  await mkdir(join(home,'update'),{recursive:true,mode:0o700});
  const log=openSync(join(home,'update','apply.log'),'a',0o600);
  try{
-  const child=spawn(process.execPath,[join(home,'current','bin','agentos.mjs'),'update','--'+kind,file,'--yes','--auto','--home',home],{cwd:home,detached:true,stdio:['ignore',log,log],env:{...process.env,AGENTOS_LAUNCHER_HOP:'1',AGENT_OS_HOME:home}});
+  const child=spawn(process.execPath,[join(home,'current','bin','agentos.mjs'),'update','--'+kind,file,'--yes','--auto','--home',home],{cwd:home,detached:true,stdio:['ignore',log,log],env:{...process.env,AGENTOS_LAUNCHER_HOP:'1',AGENT_OS_HOME:home,...progressId?{[progressIdVariable]:progressId}:{}}});
   child.unref();
  }finally{closeSync(log);}
 };
@@ -175,7 +179,8 @@ export class PackageUpdateWatcher {
  private get operationFile(){return join(this.options.home,'update','operation.json');}
  /** Hours between scheduled checks: release bundles hourly (like release tags), the npm registry daily. */
  intervalHours(version:string|null=this.lastVersion){return this.options.intervalHours??(this.sourceFor(version)==='github'?1:24);}
- private async installedVersion(){return readFile(join(this.options.root??ownInstallRoot,'manifest.json'),'utf8').then(text=>PackageManifest.parse(JSON.parse(text)).version,()=>null);}
+ /** The version of this install; read once at the start it is the version that runs, whatever is installed later. */
+ async installedVersion():Promise<string|null>{return readFile(join(this.options.root??ownInstallRoot,'manifest.json'),'utf8').then(text=>PackageManifest.parse(JSON.parse(text)).version,()=>null);}
 
  async status():Promise<{applies:boolean;settings:Settings;last:PackageCheck|null;checking:boolean;intervalHours:number}>{
   const last=await readFile(this.checkFile,'utf8').then(text=>JSON.parse(text) as PackageCheck,()=>null);
@@ -210,37 +215,50 @@ export class PackageUpdateWatcher {
   // Looking is not updating: with periodicCheck the scheduled check runs with update.auto=off too and only tells.
   if(!this.applies||(!force&&!periodicCheckOf(settings)&&!updateAutoActs(settings.auto)))return base;
   let result:PackageCheck;
+  const progress:{record:UpdateProgressRecorder|null}={record:null};
   try{
    if(!current)throw new Error('manifest.json이 없어 설치된 버전을 알 수 없습니다');
    const state=await readFile(join(this.options.home,'update','state.json'),'utf8').then(text=>UpdateState.parse(JSON.parse(text)),()=>UpdateState.parse({}));
    const dir=join(this.options.home,'update','cache');
-   let latest:string,fetchFile:()=>Promise<{file:string;integrity:string}>;
+   let latest:string,fetchFile:(hooks:DownloadHooks)=>Promise<{file:string;integrity:string}>;
    if(source==='github'){
     // Release bundles: the latest GitHub release (stable only; the channel does not apply to releases).
     const release=await fetchBundleRelease({env:this.options.env,fetch:this.options.fetch});
     latest=release.version;
-    fetchFile=async()=>{const got=await downloadBundle(release,dir,{env:this.options.env,fetch:this.options.fetch});return {file:got.path,integrity:'sha256-'+got.sha256};};
+    fetchFile=async hooks=>{const got=await downloadBundle(release,dir,{env:this.options.env,fetch:this.options.fetch,...hooks});return {file:got.path,integrity:'sha256-'+got.sha256};};
    }else{
     const registry=await pickRegistry({remembered:state.registry,env:this.options.env,askNpm:false});
     const target=resolveTarget(await fetchPackument(registry,current.name,this.options.fetch),{channel:settings.channel});
     latest=target.version;
-    fetchFile=async()=>{
+    fetchFile=async hooks=>{
      await mkdir(dir,{recursive:true,mode:0o700});
      const file=join(dir,current.name.replace(/^@/,'').replace('/','-')+'-'+target.version+'.tgz');
-     await downloadTarball(target.entry,file,this.options.fetch);
+     await downloadTarball(target.entry,file,this.options.fetch,hooks);
      return {file,integrity:target.entry.dist.integrity??target.entry.dist.shasum??''};
     };
    }
    const available=compareSemver(latest,current.version)>0&&(state.rolledBack[latest]??0)<2;
    let downloaded:string|null=null,applying:string|null=null;
    if(available&&(settings.auto==='download'||settings.auto==='apply')){
-    const got=await fetchFile();
+    // auto=apply starts here, before `agentos update` runs: its download is part of the update the owner watches (unless one runs already).
+    const starts=settings.auto==='apply'&&allowApply&&!this.applied.has(latest);
+    const got=await withUpdateLock(this.options.home,async()=>{
+     if(starts){
+      progress.record=await UpdateProgressRecorder.begin(this.options.home,{kind:'apply',trigger:'automatic',from:current.version,to:latest},{now:()=>this.now()});
+      progress.record.stage('check');
+     }
+     const record=progress.record;
+     const file=await fetchFile(record?{onProgress:(received,total)=>{record.stage('download');record.download(received,total);},onVerify:()=>record.stage('verify')}:{});
+     const state=await updateState(this.options.home,value=>({...value,downloaded:{version:latest,tarball:file.file,integrity:file.integrity}}));
+     await pruneReleaseDownloads(this.options.home,current.name,state.downloaded);
+     return file;
+    });
     downloaded=latest;
-    await this.updateState(value=>({...value,downloaded:{version:latest,tarball:got.file,integrity:got.integrity}}));
     // auto=apply: once per version per run of Control (a refusal because agent work runs is retried by the next run's check).
-    if(settings.auto==='apply'&&allowApply&&!this.applied.has(latest)){
+    if(starts){
      this.applied.add(latest);
-     await (this.options.apply??detachedApplier)({home:this.options.home,version:latest,file:got.file,kind:source==='github'?'bundle':'tarball'});
+     await progress.record?.handOver();
+     await (this.options.apply??detachedApplier)({home:this.options.home,version:latest,file:got.file,kind:source==='github'?'bundle':'tarball',...progress.record?{progressId:progress.record.id}:{}});
      applying=latest;
     }
    }
@@ -253,7 +271,10 @@ export class PackageUpdateWatcher {
     publishAutomationEvent('release.available',{version:latest,state:applying?'applying':downloaded?'downloaded':'available',
      message:'AgentOS '+latest+' 사용 가능 (지금 '+current.version+', '+(source==='github'?'GitHub 릴리스 '+releaseRepo(this.options.env):settings.channel+' 채널')+'). '+(applying?'자동 적용을 시작합니다 (update.auto=apply, 기록: <홈>/update/apply.log)':(settings.auto==='apply'?'자동 적용이 켜져 있어 다음 주기 확인 때 적용합니다':'자동 업데이트는 '+(downloaded?'내려받기까지만 합니다(검증해 둠)':'꺼져 있습니다'))+' — 직접 적용: 설정 › 업데이트에서 고르거나 agentos update')});
    }
-  }catch(error){result={...base,error:(error instanceof Error?error.message:String(error)).slice(0,500)};}
+  }catch(error){
+   result={...base,error:(error instanceof Error?error.message:String(error)).slice(0,500)};
+   await progress.record?.finish('failed',result.error);
+  }
   await mkdir(join(this.options.home,'update'),{recursive:true,mode:0o700});
   const temporary=this.checkFile+'.'+process.pid+'.tmp';
   await writeFile(temporary,JSON.stringify(result),{mode:0o600});await rename(temporary,this.checkFile);
@@ -278,10 +299,11 @@ export class PackageUpdateWatcher {
   if(watch>0&&last&&last.outcome==='succeeded'&&last.from&&last.to&&last.to===current&&compareSemver(last.to,last.from)>0&&now-Date.parse(last.at)<watch){
    const id='post:'+last.to+':'+last.at;
    if(!file.dismissed.includes(id)){
-    const stats=await runFailureStats(this.options.home,last.at,now).catch(()=>null);
+    const [stats,kept]=await Promise.all([runFailureStats(this.options.home,last.at,now).catch(()=>null),keptReleases(this.options.home).catch(()=>null)]);
+    const previous=kept?.rollbackTarget;
     return {id,kind:'post_update',version:last.to,at:last.at,tone:stats?.worse?'warning':'info',title:'AgentOS '+last.to+'(으)로 업데이트했습니다',
      body:(stats?.worse?'업데이트 뒤 '+stats.minutes+'분 동안 에이전트 실행 실패가 '+stats.after.failed+'건입니다(직전 같은 시간 '+stats.before.failed+'건). ':'')
-      +'문제가 있나요? 설정 › 업데이트의 "이전 버전으로 되돌리기"에서 '+last.from+'(으)로 되돌릴 수 있습니다 (터미널: agentos update rollback).'};
+      +(previous?'문제가 있나요? 설정 › 업데이트의 "이전 버전으로 되돌리기"에서 '+previous+'(으)로 되돌릴 수 있습니다 (터미널: agentos update rollback).':'이전 버전이 필요하면 설정 › 업데이트에서 내려받을 수 있는 릴리스를 확인하세요.')};
    }
   }
   const found=file.announced;
@@ -317,11 +339,11 @@ export class PackageUpdateWatcher {
   if(!PackageVersion.safeParse(version).success)throw new AppError('invalid_input','버전 형식이 아닙니다.',422);
   if(!await stat(join(this.options.home,'current')).then(()=>true,()=>false))throw new AppError('update_not_applicable','<홈>/current 링크가 없습니다. agentos setup 을 먼저 실행하세요.',409);
   // One at a time: two clicks at once (starting), one started here before, or `agentos update` in a terminal, which holds the lock.
-  const busy=()=>new AppError('update_in_progress','다른 업데이트가 진행 중입니다. 끝난 뒤 다시 하세요.',409);
-  if(this.starting)throw busy();
+  const busy=async()=>new AppError('update_in_progress',(await updateProgressView(this.options.home,{now:()=>this.now()}).catch(()=>null))?.blocked??'다른 업데이트가 진행 중입니다. 끝난 뒤 다시 하세요.',409);
+  if(this.starting)throw await busy();
   this.starting=true;
   try{
-   if(await this.lockHeld()||(await this.operation())?.running)throw busy();
+   if(await this.lockHeld()||(await this.operation())?.running)throw await busy();
    return await this.begin(kind,version);
   }finally{this.starting=false;}
  }
@@ -335,10 +357,5 @@ export class PackageUpdateWatcher {
   await (this.options.operate??detachedOperator)({home:this.options.home,kind,version});
   return operation;
  }
- private async updateState(change:(state:UpdateState)=>UpdateState){
-  const path=join(this.options.home,'update','state.json');
-  const state=await readFile(path,'utf8').then(text=>UpdateState.parse(JSON.parse(text)),()=>UpdateState.parse({}));
-  const temporary=path+'.'+process.pid+'.tmp';
-  await writeFile(temporary,JSON.stringify(change(state),null,1)+'\n',{mode:0o600});await rename(temporary,path);
- }
+
 }

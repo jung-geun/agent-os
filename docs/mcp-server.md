@@ -1,11 +1,11 @@
-# AgentOS를 MCP 서버로 연결하기 (외부 에이전트가 작업 맡기기)
+# 외부 에이전트 연결: MCP와 A2A
 
 Claude Code, Codex, 그 밖의 MCP 클라이언트를 쓰는 에이전트 시스템이 **MCP(Model Context Protocol)** 로 이 AgentOS에
-코딩·조사·파일 작업 같은 일을 맡기고, 결과를 **바로** 또는 **나중에** 확인할 수 있습니다. A2A를 지원하지 않는
-클라이언트를 위한 기능입니다(A2A 계획은 맨 아래).
+코딩·조사·파일 작업 같은 일을 맡기고, 결과를 **바로** 또는 **나중에** 확인할 수 있습니다. MCP를 쓰는
+클라이언트는 MCP로, A2A를 쓰는 클라이언트는 아래 [A2A](#a2a)로 연결합니다. 두 연결은 스위치·접속 범위·토큰이 서로 다르고, API 토큰(`/v1`)과도 별개입니다.
 
 - 구현: `apps/control/src/mcp-agent.ts`, 계약 `packages/contracts/src/mcp-agent.ts`
-- 웹 설정: **설정 → 외부 에이전트(MCP)**, CLI: `agentos mcp`
+- 웹 설정: **설정 → 외부 에이전트 연결**, CLI: `agentos mcp`, `agentos a2a`
 - 주소: `http://127.0.0.1:<Control 포트>/mcp/agent` (Streamable HTTP, 2025-06-18 시대 클라이언트와 2026-07-28 클라이언트 모두)
 - 기존 `/mcp`(외부 지식 MCP, OAuth grant)와는 별개의 엔드포인트입니다.
 
@@ -36,10 +36,47 @@ Claude Code, Codex, 그 밖의 MCP 클라이언트를 쓰는 에이전트 시스
 
 기본은 **꺼짐**이고, 꺼져 있으면 `/mcp/agent`는 모든 요청에 404를 돌려줍니다.
 
-- 웹: **설정 → 외부 에이전트(MCP)** → "외부 에이전트(MCP) 연결 허용"
+- 웹: **설정 → 외부 에이전트 연결** → "MCP 연결 허용"
 - CLI: `agentos mcp enable` (끄기 `agentos mcp disable`, 상태 `agentos mcp status`)
 
+## 접속 범위: MCP, A2A, API는 서로 별개
+
+| 설정 | 값 | 기본 | 바꾸는 곳 |
+|---|---|---|---|
+| MCP 접속 범위 (`mcp.scope`) | `local` 이 Mac만 · `tailnet` + tailnet · `public` + 공개 주소 | `local` | 설정 → 외부 에이전트 연결 → MCP 접속 범위, `agentos mcp scope` |
+| A2A 접속 범위 (`a2a.scope`) | 같음 | `local` | 설정 → 외부 에이전트 연결 → A2A 접속 범위, `agentos a2a scope` |
+| API 접속 범위 | tailnet / 외부 | tailnet만 | 설정 → API 토큰 |
+
+- 하나를 바꿔도 다른 것은 바뀌지 않습니다. 소유자만 바꿀 수 있고, `public`은 한 번 더 확인합니다(CLI는 `--yes`).
+- 응답: 꺼짐 404, 범위 밖 403(설정 이름을 알려 줌), 토큰 없음·틀림 401, 한도 초과 429.
+- MCP의 401은 `WWW-Authenticate`에 RFC 9728 메타데이터 주소(`/.well-known/oauth-protected-resource/mcp/agent`)를 넣습니다. 이 주소도 MCP의 스위치와 범위를 따릅니다.
+- 화면과 `agentos mcp status`는 지금 어디서 연결할 수 있는지와 그곳에서 쓸 정확한 주소(공개 주소 포함)를 보여 줍니다.
+- 저장: `<home>/private/external-agent-access.json`. 파일이 손상되면 두 연결을 모두 닫습니다.
+
+**업데이트할 때 한 번만**: 이 설정이 없던 버전에서 MCP를 켜 두었다면, 그때까지 연결되던 곳(API 토큰의 접속 범위)을 MCP 접속 범위로 한 번 옮겨
+적고 화면에 알립니다. 그 뒤로는 API 설정을 다시 읽지 않습니다. MCP가 꺼져 있었다면 `local`로 시작합니다. A2A는 언제나 꺼짐·`local`로 시작합니다.
+
+**이전 버전으로 되돌리면**: 이전 버전은 이 파일을 모르고 `mcp-clients.json`의 `enabled`와 API 범위를 봅니다. 그래서 API 범위가 MCP 범위보다 넓으면
+그 `enabled`를 꺼짐으로 적어 둡니다. 이전 버전에서 MCP가 꺼질 수는 있어도 여기서 정한 것보다 더 열리지는 않습니다. A2A 토큰은 이전 버전이 읽지 않는
+별도 파일(`a2a-clients.json`)에 있습니다.
+
+### MCP만 여는 순서
+
+1. 설정 → 외부 에이전트 연결 → **MCP 연결 허용**을 켭니다. (`agentos mcp enable`)
+2. **MCP 접속 범위**에서 tailnet 또는 공개 주소를 고릅니다. (`agentos mcp scope tailnet`, `agentos mcp scope public --yes`)
+3. **MCP 토큰 발급**에서 토큰을 만들어 한 번만 보이는 값을 복사합니다. (`agentos mcp token create 이름`)
+4. 화면에서 "열림"인 줄의 주소와 토큰을 클라이언트에 넣습니다.
+5. **MCP 연결 시험**으로 확인합니다. (`agentos mcp test --via tailnet`)
+
+## 연결 시험
+
+`agentos mcp test`, `agentos a2a test`, 화면의 "연결 시험"은 클라이언트와 같은 길로 접속해 켜짐 → 접속 범위 → 토큰 → 초기화 → 도구 목록 순서로
+확인하고 멈춘 곳과 이유를 말합니다. 토큰을 주지 않으면 시험하는 동안만 메모리에 있는 읽기 전용 토큰을 씁니다. `--via tailnet|public`은 이 Mac에서
+그 주소로 나갔다 들어오므로 프록시까지 확인하지만, 다른 기기의 네트워크까지 확인하지는 않습니다.
+
 ## 토큰 발급
+
+MCP 토큰(`aos_mcp_…`)은 MCP에서만, A2A 토큰(`aos_a2a_…`)은 A2A에서만 통합니다. API 토큰은 두 곳 모두에서 401입니다.
 
 토큰은 소유자만 발급합니다(웹 설정 또는 이 Mac의 `agentos` CLI). 토큰 값은 **발급할 때 한 번만** 보여 주고, 저장은
 솔트를 넣은 SHA-256 해시만 합니다(`<home>/private/mcp-clients.json`, 에이전트 도구가 읽을 수 없는 보호 폴더).
@@ -67,39 +104,73 @@ agentos mcp token revoke <ID>                                    # 즉시 401
 
 ## 연결 예시
 
-`agentos mcp connect [--token 토큰]`이 아래 예시를 이 컴퓨터의 실제 주소로 출력합니다(웹 설정의 "연결 방법"도 같음).
-
-**Claude Code**
+**설정 → 외부 에이전트(MCP) → 연결 방법**에 URL과 클라이언트별 복사 버튼이 있습니다. 같은 Mac에서는 루프백 주소를,
+다른 컴퓨터에서는 해당 클라이언트가 도달할 수 있는 **실행 중인 HTTPS 주소**를 쓰세요. `127.0.0.1`은 항상 클라이언트 자신의 컴퓨터입니다.
+Tailscale Serve를 쓰면 원격 접속 설정에서 이 Mac의 HTTPS 주소를 확인하세요. 공개 도메인은 설정 → 원격 접속의 실행 중인 공개 주소와
+일치해야 합니다. 프록시는 올바른 `Host`, `Authorization` 및 신뢰할 수 있는 네트워크 분류용 forwarding 헤더를 Control에 전달해야 합니다.
+경로는 `/mcp/agent`입니다. `/mcp`는 별도의 지식 MCP(OAuth)이며 이 토큰을 받지 않습니다.
 
 ```sh
-claude mcp add --transport http agentos http://127.0.0.1:<포트>/mcp/agent --header "Authorization: Bearer <AOS_MCP_TOKEN>"
+agentos mcp connect                                  # 서버 Mac의 루프백 주소
+agentos mcp connect --remote                         # 실행 중인 공개 주소
+agentos mcp connect --url https://agentos.example.com # 주소를 직접 지정 (origin이면 /mcp/agent 추가)
 ```
 
-**Codex** (`~/.codex/config.toml`)
+연결 예시에는 실제 토큰을 넣지 않습니다. 발급 직후 한 번 보이는 값을 복사해 클라이언트의 비밀 저장소 또는 실행 환경에 넣으세요.
+예를 들어 bash/zsh에서는 명령 기록에 토큰을 남기지 않고 입력할 수 있습니다.
+
+```sh
+read -rs AGENTOS_MCP_TOKEN
+export AGENTOS_MCP_TOKEN
+```
+
+**Codex** — [공식 Streamable HTTP 설정](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)에 따라 `~/.codex/config.toml`에 추가합니다.
+`bearer_token_env_var`는 **변수 이름만** 받습니다. `NAME=값`, `$NAME`, 실제 토큰을 넣지 마세요. 변수를 설정한 환경에서 Codex를 다시 시작하고 `/mcp`를 확인하세요. 이 토큰에는 별도의 OAuth 로그인이 필요하지 않습니다.
 
 ```toml
 [mcp_servers.agentos]
-url = "http://127.0.0.1:<포트>/mcp/agent"
+url = "https://agentos.example.com/mcp/agent"
 bearer_token_env_var = "AGENTOS_MCP_TOKEN"
-# 셸에서: export AGENTOS_MCP_TOKEN=<AOS_MCP_TOKEN>
 ```
 
-**일반 MCP 클라이언트** (JSON 설정, Streamable HTTP)
+**Claude Code** — [공식 MCP 문서](https://code.claude.com/docs/en/mcp)의 Streamable HTTP 설정을 프로젝트 `.mcp.json`에 병합합니다.
+Claude Code는 아래 헤더의 환경 변수를 실행 시 확장합니다. 토큰 값이 아닌 참조만 저장하고, 같은 환경에서 Claude Code를 열어 `/mcp`로 확인하세요.
 
 ```json
 {
   "mcpServers": {
     "agentos": {
       "type": "http",
-      "url": "http://127.0.0.1:<포트>/mcp/agent",
-      "headers": { "Authorization": "Bearer <AOS_MCP_TOKEN>" }
+      "url": "https://agentos.example.com/mcp/agent",
+      "headers": { "Authorization": "Bearer ${AGENTOS_MCP_TOKEN}" }
     }
   }
 }
 ```
 
-인증은 `Authorization: Bearer <토큰>` 헤더 하나입니다. 토큰이 없거나 틀리거나 폐기·만료되면 401(`WWW-Authenticate: Bearer`),
-읽기 전용 토큰으로 작업 도구를 부르면 403(`insufficient_scope`)입니다.
+**일반 MCP 클라이언트** — 전송 방식은 Streamable HTTP, URL은 위와 같습니다. 클라이언트의 비밀 헤더 설정에서
+`Authorization: Bearer <AOS_MCP_TOKEN>`을 지정하세요. JSON 스키마와 환경 변수 치환 지원 여부는 제품마다 다릅니다.
+
+## 연결 확인 및 HTTP 오류
+
+설정 화면의 확인 버튼은 **현재 브라우저 주소**에서 검사합니다. 외부 컴퓨터에서 실패하면 **그 컴퓨터**에서 실행하세요. 아래 명령은
+초기화만 하며 태스크를 만들지 않습니다. `--env`를 생략하면 토큰 없이 도달 여부만 확인하고, `--json`으로 코드·상태·안내를 받을 수 있습니다.
+
+```sh
+agentos mcp check --url https://agentos.example.com/mcp/agent --env AGENTOS_MCP_TOKEN
+```
+
+| 결과 | 의미 |
+|---|---|
+| `connected` | AgentOS가 MCP 초기화에 응답했습니다. |
+| `network_not_allowed` (403) | AgentOS에서 tailnet 또는 외부 접속을 거부했습니다. 설정 → 외부 에이전트 연결 → MCP 접속 범위를 확인하세요. **외부는 기본 꺼짐**입니다. |
+| `host_not_allowed` / `origin_not_allowed` (403) | 실행 중인 주소와 프록시 설정을 확인하세요. 네이티브 클라이언트는 `Origin`이 없어도 됩니다. User-Agent는 AgentOS의 허용 조건이 아닙니다. |
+| `missing_token` / `invalid_token` / `expired_token` / `revoked_token` (401) | 도달했지만 인증되지 않았습니다. `WWW-Authenticate: Bearer`를 확인하고 MCP 클라이언트 토큰을 쓰세요. |
+| `insufficient_scope` (403) | 읽기 전용 토큰으로 작업 도구를 요청했습니다. 연결 자체의 실패는 아닙니다. |
+| `wrong_path` / `mcp_disabled` / `not_found` | `/mcp/agent`인지, 이 경로가 Control로 전달되는지, 기능이 켜졌는지 확인하세요. |
+| `possible_cloudflare_block` / `unidentified_403` | AgentOS MCP 표시(`X-AgentOS-MCP: agent`)가 없는 403입니다. `CF-Ray` 등은 Cloudflare 경유의 단서이지 차단 규칙의 증거는 아닙니다. 구버전도 이 표시가 없습니다. |
+
+**Cloudflare 1010** — “browser signature” 메시지는 [오류 1010](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1010/)과 일치할 수 있습니다. 검사와 실제 클라이언트의 User-Agent가 다를 수 있으므로 실패 요청의 Ray ID와 시각으로 Cloudflare Security Events에서 원인을 확인하세요. 사이트 관리자가 **Browser Integrity Check** 차단을 확인했다면 [Cloudflare 안내](https://developers.cloudflare.com/waf/tools/browser-integrity-check/)에 따라 해당 호스트와 정확한 경로만 매칭하는 규칙(`http.host eq "agentos.example.com" and http.request.uri.path eq "/mcp/agent"`)에서 **Browser Integrity Check만** 예외로 설정할 수 있습니다. 전체 도메인의 보호, Access/WAF 또는 AgentOS 토큰 인증을 끄지 마세요. AgentOS는 이 규칙을 변경하지 않습니다.
 
 ## 즉시 확인 / 나중 확인
 
@@ -143,7 +214,7 @@ agentos_task_result {taskId, runId, wait:true}        → 최종 답(구조화 �
 - **비밀값 가림**: 답, 진행 요약, 이벤트, 진행 통지는 API와 같은 출력 가드(`safety.apiGuard`, 비밀 형식·알려진 비밀값 가림)를 거칩니다.
 - **격리**: 클라이언트는 자기가 만든 태스크만 보고 다룹니다(다른 클라이언트의 태스크는 404). `scope:"all"` 목록 읽기만 신뢰 클라이언트에 허용됩니다.
 - **네트워크**: Control은 127.0.0.1에서만 듣습니다. tailnet(Tailscale Serve)·외부 프록시(Cloudflare 등)를 거친 요청은
-  **설정 → API 토큰의 접속 허용 범위**를 그대로 따릅니다(기본: tailnet 허용, 외부 거부). 원격 주소는 원격 접속 설정의 origin을 쓰세요.
+  이 연결의 **접속 범위**(아래)를 따릅니다. 범위를 열어도 토큰은 계속 필요합니다.
 - **한도**: 클라이언트당 분당 요청(429), 클라이언트당·전체 동시 태스크, 요청 본문 1 MiB.
 - **감사**: 모든 MCP 호출(인증 실패 포함)을 클라이언트·도구·태스크·결과와 함께 감사 이벤트 `mcp_agent.call`로 남기고, 웹 설정과
   `agentos mcp status`의 "최근 요청"에 보여 줍니다. 토큰 발급·변경·폐기·켜고 끄기도 감사됩니다.
@@ -156,14 +227,37 @@ agentos_task_result {taskId, runId, wait:true}        → 최종 답(구조화 �
 - 끝났을 때 웹훅 URL을 부르는 기능은 없습니다. 폴링(`agentos_task_events`) 또는 리소스 갱신 통지를 쓰세요.
 - 2025 시대(stateless) 연결에서는 서버가 먼저 보내는 알림이 없으므로 진행 통지는 `wait:true` 호출 안에서만 옵니다.
 
-## A2A 계획
+## A2A
 
-이번에는 MCP를 먼저 만들었습니다. A2A는 같은 내부 서비스(`McpAgentTasks` — 태스크 만들기·상태·결과·취소·답하기) 위에
-얇은 어댑터로 얹을 계획입니다.
+[Agent2Agent 프로토콜](https://a2a-protocol.org/latest/specification/) **1.0**, JSON-RPC/HTTP + SSE. 구현은 `apps/control/src/a2a-agent.ts`이고 태스크 만들기·상태·답하기·
+취소·한도·확인 카드는 MCP와 같은 `McpAgentTasks`가 처리합니다. 켜기 `agentos a2a enable`, 토큰 `agentos a2a token create 이름`.
 
-- 에이전트 카드 `/.well-known/agent.json`: 이름, 설명, `skills`(코딩·조사·파일 작업), 인증(`bearer`, 같은 MCP 클라이언트 토큰)
-- JSON-RPC `tasks/send`(= `agentos_task_create`/`agentos_task_send`), `tasks/get`(= `agentos_task_status`),
-  `tasks/cancel`(= `agentos_task_cancel`), `tasks/sendSubscribe`(SSE, = 태스크 이벤트 구독)
-- A2A 상태 매핑: `queued`→`submitted`, `running`→`working`, `waiting_for_answer`→`input-required`, `succeeded`→`completed`,
-  `failed`→`failed`, `cancelled`→`canceled`
-- 보안 모델(요청자 `mcp`, 신뢰 수준, 확인 카드, 감사)은 MCP와 같게. 경로는 agent-route-policy.ts에 `deny`로 분류.
+- 에이전트 카드: `GET /.well-known/agent-card.json` (토큰 없이 읽지만 A2A가 켜져 있고 접속 범위 안일 때만). 경로·프로젝트·모델·계정·버전은 넣지 않습니다.
+- 작업 주소: `POST /a2a`, 헤더 `A2A-Version: 1.0`과 Bearer 토큰.
+
+| 메서드 | 하는 일 |
+|---|---|
+| `SendMessage` | 새 태스크, 이어 가기, 질문에 답하기. 끝나거나 질문이 올 때까지 기다립니다(`configuration.returnImmediately:true`면 바로) |
+| `SendStreamingMessage`, `SubscribeToTask` | 같은 일을 SSE로. 태스크 → 상태·아티팩트 변화 순서. 끝나거나 새 질문이 오면 닫힙니다 |
+| `GetTask`, `ListTasks`, `CancelTask` | 조회, 목록(필터·페이지), 취소 |
+
+- **contextId는 AgentOS 대화, taskId는 그 안의 작업 하나**입니다. 일하는 중인 태스크에 `taskId`로 보내면 후속 지시, 질문을 기다리는 태스크면 답입니다.
+  끝난 태스크에는 보낼 수 없습니다(`-32004`). `contextId`만 넣으면 같은 대화에서 새 태스크로 이어집니다.
+- 상태: `queued`→`SUBMITTED`, `running`→`WORKING`, 답 대기→`INPUT_REQUIRED`, `succeeded`→`COMPLETED`, `failed`·`interrupted`→`FAILED`, `cancelled`→`CANCELED`.
+- 답은 아티팩트 `answer`(text), 구조화 출력은 `output`(data)입니다.
+- AgentOS 선택값은 `metadata.agentos`에: `cwd`, `model`, `effort`, `mode`, `outputSchema`, `title`(첫 메시지만), `delivery`(`followUp`·`steer`), `askId`, `values`.
+- 확인 카드는 `INPUT_REQUIRED`와 `canAnswer:false`로 보입니다. 표준 클라이언트가 답하면 `OWNER_APPROVAL_REQUIRED`이고, 소유자가 승인하면 `SubscribeToTask`로 이어 볼 수 있습니다.
+
+```sh
+curl -s http://127.0.0.1:<포트>/.well-known/agent-card.json
+agentos a2a connect    # 실제 주소로 만든 첫 요청
+```
+
+**지원하지 않는 것**: 푸시 알림(부르는 쪽이 준 주소로 요청을 보내면 내부망에 닿을 수 있어 뺐고, `-32003`으로 거절), 파일 파트(`raw`·`url`, `-32005`), gRPC·REST 바인딩,
+확장 카드, 카드 서명, A2A 0.3, `history`(늘 생략), 답변의 글자 단위 스트리밍. 실행은 끝나고 답만 기다리는 태스크는 취소할 수 없습니다(`-32002`).
+
+## 나가는 MCP 연결이 실패할 때
+
+AgentOS가 접속하는 원격 MCP 서버(도구·스킬 → MCP 서버)의 오류는 이유와 호스트만 보여 줍니다: 이름을 찾을 수 없음, 연결 거부, 시간 초과, TLS, 네트워크 끊김,
+HTTP 상태, 로그인 필요, MCP가 아님. 주소의 경로·쿼리, 헤더, 서버가 보낸 본문은 넣지 않습니다. 끊긴 서버는 2초에서 5분까지 간격을 늘리며 스스로 다시 연결합니다
+(로그인이 필요한 경우 제외). 서버가 세션을 잊었으면 같은 호출 안에서 새 세션으로 한 번 다시 보냅니다. "다시 시도"나 "연결 시험"이 성공하면 기다리지 않고 바로 씁니다.

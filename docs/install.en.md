@@ -81,9 +81,9 @@ What `agentos update` does (if a step fails it stops right there, and a failure 
 9. Waits for `/health/ready` (180 seconds by default, `--health-timeout`).
 10. On failure: stops the new version → if the new version changed the DB, restores the snapshot (the changed DB is kept in `after-failed-update/` inside the snapshot folder) → points current back at the previous
     release → starts the previous version and checks its health. That version's "rolled back" count is recorded, and a version rolled back twice is not picked automatically again (the OpenClaw way).
-11. On success, removes old releases (the latest 3 are kept, including the current and previous ones; `--keep N`).
+11. By default, retains only the current release and the last predecessor that actually ran successfully. Draining generations pin their release until they exit. Cleanup removes stale staging directories and superseded downloads only in `<home>/releases` and `<home>/update/cache`.
 
-If the service is off, steps 5, 8 and 9 are skipped: only the link is changed, and it tells you "applied from the next `agentos up`".
+If the service is off, steps 5, 8 and 9 are skipped: only the link is changed, and it tells you "applied from the next `agentos up`". The release only enters successful history after it becomes ready.
 
 ### Channels
 
@@ -114,8 +114,17 @@ agentos update --rollback         # to the previous release (stop service → sw
 agentos update --version 1.2.3    # an old version that was not kept is downloaded again
 ```
 
-`--rollback` does not restore the DB. If the new version migrated the DB and the old version cannot read it, stop the service and
-copy the snapshot in `private/update-backups/<time>-<version>/` back into `private/` (an automatic rollback does this by itself).
+Without a stored `update.keepReleases`, the default is 2. A stored value (including `3`, the former default) is preserved: it cannot be distinguished from an intentional choice. Failed and rolled-back versions do not count as the last healthy release. `agentos update list` and the update screen distinguish local releases from releases that require a download.
+
+`agentos update apply --version X` downloads the exact release when it is not local: the platform bundle and checksums from GitHub tag `vX`, or the tarball from the npm registry. `install.sh --version X --update` also uses the updater for the switch. Both check DB compatibility before switching and never undo migrations.
+
+If a direct downgrade is blocked:
+
+1. Run `agentos update list --limit 30` and find the next older release.
+2. Run `agentos update apply --version <intermediate-version>` and verify the release is healthy.
+3. Repeat until you reach the target. Each step must pass the same compatibility check. If it is still blocked, stop and consider restoring a backup compatible with the target; intermediate releases do not undo incompatible migrations.
+
+An automatic rollback after failed startup restores the update snapshot if necessary. Snapshots are kept in `private/update-backups/`.
 
 ## 4. Uninstalling
 

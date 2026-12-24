@@ -141,6 +141,8 @@ interface RolePolicy {
 - 하위 에이전트: 부모가 taint면 `parent_run`으로 taint를 물려받고(비밀 경로 읽음도 물려받음), 읽기 전용 명령과 허용 규칙은 그대로 적용된다. 쓰기·명령·송신은 계속 부모 대화의 카드로 묻는다. "이 대화" 규칙은 부모(메인) 대화 기준.
 - 편집: 웹 설정 "도구 허용 규칙", `GET/POST/PUT/DELETE /api/tool-permissions`(소유자만), CLI `agentos permissions list|add|rm|allow|deny`, 채팅 `/permissions`(목록), `/permissions rm <id>`(관리자).
 
+자동 모드 분류기([auto-mode.md](auto-mode.md), 기본 꺼짐)는 이 절의 출처(taint) 카드에 손대지 않는다: 외부 내용이나 비밀 경로를 읽은 실행은 켜도 계속 묻는다.
+
 ### 4.2.1a 전체 권한 (권한 모드 `full`, 구현)
 
 밤새 무인 실행용(Codex의 "전체 권한"). `packages/contracts/src/permission-mode.ts`의 다섯째 모드이고, 서버 판정은 `native-agent.ts` guardCall.

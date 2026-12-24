@@ -57,7 +57,7 @@ describe('package contents',()=>{
   expect(bundled).toEqual(['@nvidia/openshell-sdk']);
   expect(dependencies['@connectrpc/connect']).toMatch(/^2\./);
   // The peer pnpm resolved, not whatever npm would hoist (better-call 1.4.9 broke @better-auth/oauth-provider's exact peer).
-  expect(dependencies['better-call']).toBe('1.4.4');
+  expect(dependencies['better-call']).toBe('1.4.5');
   expect(Object.keys(root.dependencies).filter(name=>!name.startsWith('@agent-os/')&&!(name in dependencies))).toContain('react');
  });
 
