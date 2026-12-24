@@ -78,6 +78,9 @@ const accepted:{window?:string;kind:string;text?:RegExp;element?:RegExp;reason:s
  ...['statusbar-cpu','statusbar-memory','statusbar-network','statusbar-sensors','resource-widget'].flatMap(id=>['','-collector-off'].flatMap(suffix=>
   ['title','heading','text','button','secondary','padding'].map(key=>({window:id+suffix,kind:'inconsistent-'+key,
    reason:'A menu bar popover or the 시스템 리소스 widget, not an app window: it follows the menu bar\'s compact design, not the windows\' type and button scale.'})))),
+ // The menu bar's update item on that same surface (/__status/bar): the bar has no window padding.
+ ...['measured','active','good','bad'].map(id=>({window:'statusbar-update-'+id,kind:'inconsistent-padding',text:/^0px 0px$/,
+  reason:'The menu bar itself, not an app window: like the other status surfaces it has no window padding.'})),
  ...['resource-monitor-overview','task-manager-monitor-memory','task-manager-monitor-disk','task-manager-monitor-network','task-manager-monitor-gpu','task-manager-monitor-npu','task-manager-monitor-compute','task-manager-monitor-cores','task-manager-fallback-monitor'].map(window=>({window,kind:'inconsistent-heading',text:/^22px\/600$/,reason:'The 모니터 is laid out like Windows 작업 관리자 > 성능: the selected resource (CPU, 메모리, 디스크 0 …) is the large 22px title of the detail pane, the way Windows names the graph it shows.'})),
 ];
 

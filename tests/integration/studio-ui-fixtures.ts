@@ -136,8 +136,10 @@ const press=(name:string|RegExp)=>async(tab:Page)=>{await tab.getByRole('button'
 /** Picks the "총매출" card inside the sandboxed page, the way the owner does: a real click in the frame. */
 export async function pickInFrame(tab:Page,selector='#total'){
  await tab.getByRole('button',{name:'부분 선택'}).click({timeout:5000});
- await tab.waitForTimeout(300);
- await tab.frameLocator('iframe.studio-frame').frameLocator('iframe').locator(selector).click({timeout:5000,position:{x:12,y:12}});
+ // Pick mode reaches the page by message: a click before that is an ordinary click of the page.
+ const inner=tab.frameLocator('iframe.studio-frame').frameLocator('iframe'),root=inner.locator('html');
+ for(const end=Date.now()+10_000;Date.now()<end&&await root.evaluate(node=>(node as HTMLElement).style.cursor)!=='crosshair';)await tab.waitForTimeout(50);
+ await inner.locator(selector).click({timeout:5000,position:{x:12,y:12}});
  await tab.locator('.studio-ask-box').waitFor({timeout:5000});
 }
 const pickOwn=async(tab:Page)=>{await tab.getByRole('button',{name:'부분 선택'}).click({timeout:5000});await tab.keyboard.press('ArrowDown');await tab.keyboard.press('ArrowDown');await tab.keyboard.press('Enter');await tab.locator('.studio-ask-box').waitFor({timeout:5000});};

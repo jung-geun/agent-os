@@ -117,7 +117,7 @@ describe('outgoing MCP connections that fail',()=>{
   const down=statusOf(server.id);expect(down).toMatchObject({state:'error',lastSuccessAt:expect.any(String)});expect(down.failure!.retryAt).toBeTruthy();
   // Back on the same port with no memory of the old session: AgentOS notices without anyone calling a tool.
   await serve(mcpServer().listener,port);
-  for(const end=Date.now()+20_000;Date.now()<end&&statusOf(server.id).state==='error';)await new Promise(done=>setTimeout(done,50));
+  for(const end=Date.now()+20_000;Date.now()<end&&statusOf(server.id).state!=='connected';)await new Promise(done=>setTimeout(done,50));
   expect(statusOf(server.id)).toMatchObject({state:'connected',failure:null});
   expect((await call('fake')).content[0]!.text).toBe('pong 1');
  },45_000);

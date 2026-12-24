@@ -65,7 +65,7 @@ describe.skipIf(chrome===null)('설정 › 모델 등급: the tier table',()=>{
    expect(await refusal.innerText()).toContain('구독 계정 거부');
    expect(await refusal.innerText()).toContain('ChatGPT Pro (fake)');
   }finally{await page.close();}
- });
+ },30_000);
  const fits=(page:Page)=>page.locator('#audit-content').evaluate(node=>node.scrollWidth<=node.clientWidth+1);
  const defaults={anthropic:{frontier:['fable'],heavy:['opus'],standard:['sonnet'],light:['haiku']},openai:{frontier:['astra'],standard:['sol','terra'],light:['luna']}};
 
