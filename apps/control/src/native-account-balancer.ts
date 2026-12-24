@@ -3,7 +3,7 @@ import {findCatalogModel} from '@agent-os/contracts/model-catalog';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {billingFailureCode,confirmedSpentWindows,family,isFable,liveWindow as live,modelRefusalOf,needsPayment,payPerUse,quotaWindows as windows,rankAccounts,spentWindows,type Choice,type RouterConnection} from './native-model-router.ts';
-import {quarantined} from './provider-health.ts';
+import {quarantined,reauthenticationRequired} from './provider-health.ts';
 import {accountFirstOf,firstLive,readAccountFirsts,writeAccountFirst,type AccountFirst,type AccountFirsts} from './account-first.ts';
 import type {FirstChange} from '@agent-os/contracts/quota-control';
 
@@ -165,7 +165,7 @@ function block(connection:RouterConnection,now:number,cooling:ReadonlyMap<string
  const usage=connection.account?.usage;
  let reason:'exhausted'|'cooling'|'quarantined'|null=null,recoverAt:number|null=0;
  // A broken connection (or this model on it) is set aside until its quarantine ends or a request on it succeeds.
- if(quarantined(connection,model,now)){reason='quarantined';recoverAt=Date.parse(connection.health!.until);}
+ if(quarantined(connection,model,now)){reason='quarantined';recoverAt=connection.health?.until?Date.parse(connection.health.until):null;}
  if(connection.account?.state==='rejected'||usage?.status==='rejected'){reason='quarantined';recoverAt=null;}
  const spent=spentWindows(connection,model,now);
  if(spent.length){
@@ -480,7 +480,7 @@ export class AccountBalancer {
    return {connection,accounts,mode,reason,...allBlocked?{allBlocked}:{}};
   };
   if(!accounts.length)return null;
-  const pool=accounts.filter(row=>row.blocked!=='billing'&&row.blocked!=='reserve');
+  const pool=accounts.filter(row=>row.blocked!=='billing'&&row.blocked!=='reserve'&&!reauthenticationRequired(byId(row.connectionId)));
   if(!pool.length)return null;
   const open=pool.filter(row=>row.blocked===null&&row.weight>0);
   if(sticky&&open.some(row=>row.connectionId===sticky))return done(sticky,'sticky');

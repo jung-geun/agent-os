@@ -1,3 +1,4 @@
+import {refreshOperationError} from './oauth-refresh-error.ts';
 import { ollamaKindOf } from '@agent-os/contracts/ollama';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -182,11 +183,17 @@ async function execute(request: WorkerRequest): Promise<void> {
   let selected = connection.profiles.find(p => p.credential.provider === connection.providerId) ?? connection.profiles[0];
   if (selected?.credential.type === 'oauth' && selected.credential.expires <= Date.now() + 60_000) {
     if (!plugin.refreshOAuth) throw new ProviderServiceError('provider_reauthentication_required', 'This provider connection requires sign-in again');
+    const durable=request.operation==='discover'||request.operation==='stream';
+    const stored=durable?await ask('oauth-refresh-start',{} ) as OAuthCredential:selected.credential;
+    let refreshed=stored;
+    if(stored.expires<=Date.now()+60_000){
+      await ask('effect', {});
+      try{refreshed=await plugin.refreshOAuth(stored,config);}catch(error){throw refreshOperationError(error);}
+    }
+    if(durable)await ask('oauth-rotated',refreshed);
+    assertCurrent();selected.credential=refreshed;
     await ask('effect', {});
-    const credential = await plugin.refreshOAuth(selected.credential, config);
-    assertCurrent(); selected.credential = credential;
-    await ask('effect', {});
-    upsertAuthProfile({ profileId: selected.profileId, credential, agentDir });
+    upsertAuthProfile({ profileId: selected.profileId, credential:refreshed, agentDir });
   }
   // The single point where the stored credential becomes the key a request uses: a SecretRef is resolved here, on a copy.
   const stored = selected?.credential;

@@ -4,7 +4,7 @@ import {isOllamaProvider} from '@agent-os/contracts/ollama';
 import {isOrchestratorModel} from '@agent-os/contracts/antigravity-gemini';
 import type {NativeEffort,NativeTier} from '@agent-os/contracts/native-agent';
 import {findCatalogModel,type CatalogModel,compareModels,versionOf} from '@agent-os/contracts/model-catalog';
-import {quarantined,type ConnectionHealth} from './provider-health.ts';
+import {quarantined,reauthenticationRequired,type ConnectionHealth} from './provider-health.ts';
 import {latestGeneration,rankTierModels,tierEntry} from './model-tiers.ts';
 import {autoManaged,autoTierOf} from './model-allowlist.ts';
 
@@ -129,7 +129,7 @@ export function family(connections:readonly RouterConnection[],of:RouterConnecti
  */
 export function pickTierModel(connections:readonly RouterConnection[],of:RouterConnection,tier:NativeTier):{model:string;name?:string;connectionId:string}|null{
  const kind=payPerUse(of);
- const eligible=family(connections,of).filter(connection=>!needsPayment(connection)&&!isOllamaProvider(connection.providerId)&&(!/^(anthropic|openai(?:-codex)?|google)$/.test(of.providerId??'')||payPerUse(connection)===kind));
+ const eligible=family(connections,of).filter(connection=>!reauthenticationRequired(connection)&&!needsPayment(connection)&&!isOllamaProvider(connection.providerId)&&(!/^(anthropic|openai(?:-codex)?|google)$/.test(of.providerId??'')||payPerUse(connection)===kind));
  const now=Date.now();
  // A refusal must not introduce paid escalation where this tier previously had a sign-in model.
  const refusedSignIn=!kind&&eligible.some(connection=>!payPerUse(connection)&&refusedModels(connection,now).some(item=>connection.models.some(model=>model.id===item.id&&autoTierFor(model)===tier)));
@@ -203,7 +203,7 @@ export const accountSpent=(connection:RouterConnection,model:string|undefined,no
 export function rankAccounts(connections:readonly RouterConnection[],requested:Choice,{now=Date.now(),cooling=new Map<string,number>()}:{now?:number;cooling?:ReadonlyMap<string,number>}={}):RouterConnection[]{
  const own=connections.find(item=>item.id===requested.connectionId);
  if(!own)return [];
- const candidates=family(connections,own).filter(item=>sameAstraRoute(own,item,requested.model)&&findCatalogModel(item.models,requested.model));
+ const candidates=family(connections,own).filter(item=>!reauthenticationRequired(item)&&sameAstraRoute(own,item,requested.model)&&findCatalogModel(item.models,requested.model));
  const blocked=(item:RouterConnection)=>spentWindows(item,requested.model,now).length>0||item.account?.state==='rejected'||item.account?.usage?.status==='rejected'||(cooling.get(item.id)??0)>now||quarantined(item,requested.model,now)||modelRefused(item,requested.model,now);
  const ends=(item:RouterConnection)=>{const window=period(item,requested.model);return window?.resetsAt!==undefined&&window.resetsAt*1000>now?window.resetsAt:Infinity;};
  const short=(item:RouterConnection)=>item.account?.usage?.fiveHour?.usedPercent??0;

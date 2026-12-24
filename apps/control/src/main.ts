@@ -443,6 +443,7 @@ const destinations=contentDestinations({
 });
 const historySources=[discord.history,telegram.history,slack.history];
 const automations=await startAutomations({app,auth:ownerAuth,store:hostPrivate,liveRoot,agent:nativeAgent,upgrade,approvals,publicUrl:config.publicUrl,reports:connectorReports,destinations,checkContext:async value=>{await checkAutomationContext(historySources,value);}});
+models.setReauthenticationNotice(text=>automations.notifyOwner(text));
 
 // MCP servers the owner connects (mcp-servers.ts): owner-only routes, and their tools in every native run.
 const mcpServers=await installMcpServers(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,origin:config.origin,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});

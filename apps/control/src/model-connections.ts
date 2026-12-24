@@ -1,6 +1,6 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {constants} from 'node:fs';
-import {open} from 'node:fs/promises';
+import {lstat,mkdir,open,rmdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {z} from 'zod';
 import {AppError,ModelSpec,type AgentProfile,type ModelStreamRequest,type ModelStreamEvent} from '@agent-os/contracts';
@@ -14,7 +14,7 @@ import {requestHeaders} from './settings.ts';
 import {boundedJson,parseModelRequest} from './model-auth-validation.ts';
 import {ModelAuthFlow,loginFailure,type LoginAuthority} from './model-auth-flows.ts';
 import {isSecretRef,resolveSecret} from './secret-ref.ts';
-import {ProviderHealth} from './provider-health.ts';
+import {ProviderHealth,reauthenticationCode,reauthenticationMessage,type ConnectionHealth} from './provider-health.ts';
 import {checkModelOrder,type ConnectionCheckResult} from '@agent-os/contracts/model-connection-guide';
 import {ollamaFirstCallTimeoutMs} from '@agent-os/contracts/ollama';
 
@@ -116,6 +116,8 @@ export class ModelConnectionService {
  /** API keys may be SecretRefs (secret-ref.ts): the provider worker asks this process to resolve them when a request needs the key. */
  private readonly privateRoot:string;
  private readonly secrets:(reference:string)=>Promise<string>;
+ private notifyReauthentication:((text:string)=>Promise<unknown>)|undefined;
+ setReauthenticationNotice(notify:(text:string)=>Promise<unknown>){this.notifyReauthentication=notify;}
  constructor(privateRoot:string,options:{resolveSecret?:(reference:string)=>Promise<string>;quarantineMs?:number;now?:()=>number}={}){this.privateRoot=privateRoot;this.secrets=options.resolveSecret??resolveSecret;this.runtime=new ProviderCatalogRuntime({privateRoot,resolveSecret:this.secrets});this.health=new ProviderHealth({...options.quarantineMs!==undefined?{ttlMs:options.quarantineMs}:{},...options.now?{now:options.now}:{}});}
  /**
   * Control-internal only, never routed: the plain API key of an API-key connection, for an owner-approved remote agent "모델 연결" job
@@ -144,6 +146,27 @@ export class ModelConnectionService {
   if(!key.trim())throw refused('이 연결의 API 키가 비어 있습니다');
   return {providerId:value.providerId,label:value.label,key:key.trim()};
  }
+ /** One owner-only, empty directory per incident. mkdir claims the notice across overlapping Control generations. */
+ private reauthenticationPath(id:string){return join(this.privateRoot,Id.parse(id),'reauthentication-required');}
+ private async reauthenticationHealth(id:string,label:string):Promise<ConnectionHealth|undefined>{
+  try{
+   const marker=await lstat(this.reauthenticationPath(id));
+   if(marker.isDirectory())return {state:'reauthentication_required',code:reauthenticationCode,reason:reauthenticationMessage(label),since:marker.mtime.toISOString()};
+  }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+ }
+ private async markReauthentication(id:string,label:string){
+  try{await mkdir(this.reauthenticationPath(id),{mode:0o700});}
+  catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')console.error('Could not persist sign-in status for connection '+id);return;}
+  // Do not hold the failing request open while owner notification is delivered.
+  void this.notifyReauthentication?.(reauthenticationMessage(label)).catch(()=>console.error('Could not deliver sign-in notice for connection '+id));
+ }
+ private async clearReauthentication(id:string){
+  try{await rmdir(this.reauthenticationPath(id));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+ }
+ private async requireSignedIn(connection:ConnectionInfo){
+  const health=await this.reauthenticationHealth(connection.id,connection.label);
+  if(health)throw new AppError(reauthenticationCode,health.reason,409);
+ }
  async catalog(){try{return {version:'2026.10.9',items:(await this.runtime.inventory()).map(safeInventory)};}catch(error){throw providerError(error);}}
  /**
   * Every connection with its models. Isolation, item by item: a connection whose file cannot be read, or whose models cannot be
@@ -157,8 +180,9 @@ export class ModelConnectionService {
   try{
    const items=[];
    for(const connection of await this.runtime.connections()){
-    this.inspectInBackground(connection);
-    const health=this.health.get(connection.id),quota=this.quotaFailures.get(connection.id),delay=this.quotaDelays.get(connection.id);
+    const permanent=await this.reauthenticationHealth(connection.id,connection.label).catch(()=>undefined);
+    if(!permanent)this.inspectInBackground(connection);
+    const health=permanent??this.health.get(connection.id),quota=this.quotaFailures.get(connection.id),delay=this.quotaDelays.get(connection.id);
     const activity=this.activityOf(connection.id),unavailableModels=this.health.unavailable(connection.id);
     const base={...safeConnection(connection),...(this.unavailable.has(connection.id)?{status:'disconnected' as const}:{}),...(health?{health}:{}),...(unavailableModels?{unavailableModels}:{}),...(activity?{activity}:{}),...(delay?{quotaDelay:{at:new Date(delay.at).toISOString(),reason:delay.reason}}:{})};
     const known=[...connection.issues??[],...quota?[quota]:[]];
@@ -199,7 +223,17 @@ export class ModelConnectionService {
    }
   }catch(error){
    // Errors the caller raised itself (an AppError from its authority: the agent was switched off, the run was cancelled) are not the connection's.
-   if(!(error instanceof AppError)&&!signal?.aborted){const failure=loginFailure(error);this.noteFailure(connectionId,providerId,modelId,failure.code,failure.message);}
+   if(!(error instanceof AppError)&&!signal?.aborted){
+    const failure=loginFailure(error);
+    if(failure.code===reauthenticationCode){
+     const connection=await this.runtime.getConnection(connectionId).catch(()=>undefined);
+     if(connection?.status==='configured'&&!signal?.aborted){
+      await this.markReauthentication(connectionId,connection.label);
+      throw new AppError(reauthenticationCode,reauthenticationMessage(connection.label),409);
+     }
+    }
+    this.noteFailure(connectionId,providerId,modelId,failure.code,failure.message);
+   }
    throw error;
   }
  }
@@ -220,6 +254,7 @@ export class ModelConnectionService {
   */
  async usage(id:string,authority:LoginAuthority,{withoutRequest=false}:{withoutRequest?:boolean}={}){
   Id.parse(id);const connection=await this.connection(id);
+  await this.requireSignedIn(connection);
   let model:Model|undefined;
   if(connection.providerId==='anthropic'&&!withoutRequest){const models=await this.runtime.models(id);model=models.find(item=>/haiku/i.test(item.id))??models[0];if(!model&&connection.methodId!=='import-oauth')throw new AppError('model_unavailable','This connection lists no model to measure quota with',422);}
   const scoped=this.scoped(id,authority);
@@ -228,11 +263,15 @@ export class ModelConnectionService {
    const reading=this.runtime.checkUsage(id,model?.id,{assertCurrent:async()=>{if(this.closed)throw new AppError('service_unavailable','Model connection service is closed',503);}}).then(info=>{
     // A quota reading proves the token works now.
     this.health.ok(id);this.noteOk(id);return safeConnection(info);
-   },error=>{if(!this.closed&&this.epoch(id)===scoped.epoch)this.noteQuotaFailure(id,error);throw error;});
+   },async error=>{if(!this.closed&&this.epoch(id)===scoped.epoch){
+    if(loginFailure(error).code===reauthenticationCode)await this.markReauthentication(id,connection.label);
+    this.noteQuotaFailure(id,error);
+   }throw error;});
    reading.catch(()=>undefined);
    return await untilAborted(reading,scoped.authority.signal);
   }catch(error){
    const failure=providerError(error);
+   if(failure.code===reauthenticationCode)throw new AppError(reauthenticationCode,reauthenticationMessage(connection.label),409);
    const delay=this.quotaDelays.get(id);
    if(!(error instanceof AppError)&&delay&&!quotaNeedsOwner(failure.code))return {...safeConnection(connection),quotaDelay:{at:new Date(delay.at).toISOString(),reason:delay.reason}};
    throw failure;
@@ -288,6 +327,7 @@ export class ModelConnectionService {
   Id.parse(connectionId);await authority.assertCurrent();
   let connection:ConnectionInfo,model:Model|undefined;
   try{connection=await this.connection(connectionId);
+   await this.requireSignedIn(connection);
    const checked=await this.runtime.modelsChecked(connectionId);
    model=checked.models.find(item=>item.id===modelId);
    const reason=checked.issues.find(issue=>issue.code==='openai_model_unconfirmed'&&issue.modelId===modelId);
@@ -295,7 +335,7 @@ export class ModelConnectionService {
   }
   catch(error){
    // Capability denial is not a health or billing incident.
-   if(error instanceof AppError&&error.code==='model_unavailable')throw error;
+   if(error instanceof AppError&&[reauthenticationCode,'model_unavailable'].includes(error.code))throw error;
    // A connection that is gone, not configured or unreadable is set aside, unless it is only being signed in again right now.
    if(!this.closed&&!this.unavailable.has(connectionId)){const failure=loginFailure(error);this.noteFailure(connectionId,undefined,modelId,failure.code,failure.message);}
    throw error instanceof AppError?error:providerError(error);
@@ -304,7 +344,7 @@ export class ModelConnectionService {
   const parsed=parseModelRequest(request,Math.min(model.maxTokens,outputLimit)),scoped=this.scoped(connectionId,authority);
   try{
    await scoped.authority.assertCurrent();
-   for await(const event of this.watched(connectionId,connection.providerId,modelId,this.runtime.stream(connectionId,modelId,parsed.context,parsed.options,scoped.authority),authority.signal)){
+   for await(const event of this.watched(connectionId,connection.providerId,modelId,this.runtime.stream(connectionId,modelId,parsed.context,parsed.options,scoped.authority),scoped.authority.signal)){
     await scoped.authority.assertCurrent();yield event;
    }
   }catch(error){throw providerError(error);}finally{scoped.release();}
@@ -314,12 +354,15 @@ export class ModelConnectionService {
   Id.parse(id);const known=await this.connection(id);const scoped=this.scoped(id,authority);
   try{
    await scoped.authority.assertCurrent();
-   const items=safeModels(await this.runtime.discover(id,scoped.authority)).models;this.health.ok(id);this.noteOk(id);
+   const items=safeModels(await this.runtime.discover(id,scoped.authority)).models;await scoped.authority.assertCurrent();await this.clearReauthentication(id);this.health.ok(id);this.noteOk(id);
    const connection=await this.connection(id);await scoped.authority.assertCurrent();
    return {items,verification:connection.verification,...(connection.verifiedAt?{verifiedAt:connection.verifiedAt}:{})};
   }catch(error){
    const failure=providerError(error);
-   if(!(error instanceof AppError)&&!authority.signal?.aborted)this.noteFailure(id,known.providerId,undefined,failure.code,failure.message);
+   if(!(error instanceof AppError)&&!scoped.authority.signal?.aborted){
+    if(failure.code===reauthenticationCode){await this.markReauthentication(id,known.label);throw new AppError(reauthenticationCode,reauthenticationMessage(known.label),409);}
+    this.noteFailure(id,known.providerId,undefined,failure.code,failure.message);
+   }
    throw failure;
   }finally{scoped.release();}
  }
@@ -410,7 +453,7 @@ export class ModelConnectionService {
     if(previous)await this.runtime.disconnect(id,current);
     const connection=await this.runtime.importCredential({...input as object,connectionId:id},current);committed=true;
     const models=safeModels(await this.runtime.models(id)).models;
-    await current.assertCurrent();this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);this.quotaDelays.delete(id);
+    await current.assertCurrent();await this.clearReauthentication(id);this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);this.quotaDelays.delete(id);
     return {...safeConnection(connection),models};
    }catch(error){
     if(committed&&this.epoch(id)===epoch)await this.revokeLogin(id);
@@ -481,7 +524,7 @@ export class ModelConnectionService {
    const connection=await this.runtime.connect(runtimeInput,flow.interaction,{signal:flow.controller.signal,assertCurrent:async()=>{await flow.assertCurrent();if(this.epoch(id)!==epoch)throw new AppError('provider_aborted','Connection login has been superseded',409);}});committed=true;
    const connectionDto={...safeConnection(connection),models:safeModels(await this.runtime.models(id)).models};
    await flow.assertCurrent();if(this.epoch(id)!==epoch)throw new AppError('provider_aborted','Connection login has been superseded',409);
-   this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);this.quotaDelays.delete(id);flow.finish(connectionDto,id);
+   await this.clearReauthentication(id);this.unavailable.delete(id);this.health.reset(id);this.quotaFailures.delete(id);this.quotaDelays.delete(id);flow.finish(connectionDto,id);
   }catch(error){const cancelled=flow.controller.signal.aborted;if(committed&&!cancelled)flow.cancel('Authentication failed before activation');if(flow.controller.signal.aborted){try{await this.cancellations.get(flow.id);}catch(revocationError){flow.error=loginFailure(revocationError);}if(!cancelled){flow.state='failed';flow.error=loginFailure(error);}}else flow.fail(error);}finally{if(this.connecting.get(id)===flow.id)this.connecting.delete(id);}})();
   return flow.snapshot();
  }

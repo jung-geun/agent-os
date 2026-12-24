@@ -1,3 +1,4 @@
+import {reauthenticationCode,reauthenticationRequired} from './provider-health.ts';
 import {astraAccessReason,isAstra63,isOpenAIApiKey,isOpenAIChatGPT} from '@agent-os/contracts/openai-model-access';
 import {isDeepStrictEqual} from 'node:util';
 import {isAutomationSubscription} from './automation-quota-preflight.ts';
@@ -800,6 +801,7 @@ export class NativeAgentService implements NativeChannelGateway {
    compact:run=>{if(run.role!=='main')return false;if(!this.compactRequests.has(run.sessionId))this.compactRequests.set(run.sessionId,{});return true;},
   };
  }
+ readonly recoverBackgroundModel=(from:Binding,attempted:readonly Binding[])=>this.failover.backgroundRecovery(from,attempted);
  /** `GET /api/native-agent/fallbacks`: the default model's failover chain as runs would use it now. */
  async fallbackChain(){return this.failover.view();}
 
@@ -959,6 +961,7 @@ export class NativeAgentService implements NativeChannelGateway {
   // A missing or broken connection does not stop the agent while another model can stand in (native-failover.ts `prepare`).
   if(await this.failover.standIn(binding).catch(()=>null))return null;
   const connection=list.find(item=>item.id===binding.connectionId);
+  if(reauthenticationRequired(connection))return connection!.health!.reason;
   if(!connection||connection.status!=='configured')return '선택한 모델 연결이 연결되어 있지 않습니다. 모델 연결에서 다시 로그인하거나 /model 로 다른 모델을 고르세요.';
   return '선택한 모델이 이 연결에서 더 이상 제공되지 않습니다. /model 로 다른 모델을 고르세요.';
  }
@@ -3659,7 +3662,7 @@ export class NativeAgentService implements NativeChannelGateway {
    if(!reported&&(outcome.state!=='failed'||run.cli||run.cancelled||run.shuttingDown||this.closed))break;
    // A model request that failed: the same model again after a backoff, another account, or the next model of the fallback chain,
    // continuing from the transcript the attempt ended with (native-failover.ts). Otherwise the retries below (sub-agents) or the end.
-   if(run.quotaRetry)break;
+   if(run.quotaRetry||run.requested?.pinned&&outcome.errorCode===reauthenticationCode)break;
    if(run.orderedTier){
     if(!reported&&await this.nextOrderedModel(run,outcome).catch(()=>false))continue;
     break;
@@ -3932,6 +3935,8 @@ export class NativeAgentService implements NativeChannelGateway {
    if(!connection||!isAutomationSubscription(connection)||needsPayment(connection)||!connection.models.some(model=>model.id===quotaRetry.model))throw new AppError('provider_not_configured','지정한 구독 연결에서 모델을 사용할 수 없습니다.',422);
    return {binding:quotaRetry,...connection.label?{label:connection.label}:{}};
   }
+  const selected=list.find(item=>item.id===requested.connectionId);
+  if(requested.pinned&&reauthenticationRequired(selected))throw new AppError(reauthenticationCode,selected!.health!.reason,409);
   if(await this.refreshRoutingQuota(list,requested))list=await read();
   // Weighted choice among the accounts; a run keeps the account it already works on while that one can serve (prompt cache).
   const picked=await this.balancer.pick(list,requested,run?{runId:run.id,sticky:run.binding?.connectionId,alive:id=>this.active.has(id),...run.role==='main'||run.resumed?{session:run.sessionId}:{}}:{});
@@ -3940,6 +3945,7 @@ export class NativeAgentService implements NativeChannelGateway {
    picked.accounts.find(row=>row.connectionId===requested.connectionId)?.tier!==requested.pinnedBilling))throw new AppError('model_unavailable','지정한 계정에서 모델을 사용할 수 없습니다.',422);
   if(!picked){
    const origin=list.find(item=>item.id===requested.connectionId);
+   if(reauthenticationRequired(origin))throw new AppError(reauthenticationCode,origin!.health!.reason,409);
    if(origin&&this.balancer.billingBlocked(origin))throw new AppError('provider_billing','선택한 API 연결에 크레딧이 부족합니다.',402);
    return {binding:requested};
   }
@@ -4005,6 +4011,7 @@ export class NativeAgentService implements NativeChannelGateway {
    emit:(run,type,payload)=>this.emit(run,type,payload),
    track:job=>this.track(job),
    defaultConnection:()=>this.config.connectionId,
+   recoverBackgroundModel:this.recoverBackgroundModel,
    firstAccount:choice=>this.firstAccount(choice),
    redactorFor:sessionId=>this.redactorFor(sessionId),
    noteUsage:(owner,source,connectionId,label,spec,timer,message)=>this.noteUsage(owner,source,connectionId,label,spec,timer,message),
@@ -4915,6 +4922,10 @@ export class NativeAgentService implements NativeChannelGateway {
   const hasPins=!input.model&&setting[start.rung.tier]?.some(item=>typeof item!=='string');
   if(base&&!own&&!hasPins)return {binding:base,...input.effort?{effort:input.effort}:{},escalation:ladder([rungLabel(base.model,input.effort)],{pinned:progressive})};
   const picked=pickChildModel(list,{own,tier:start.rung.tier,...input.model?{model:input.model}:{},setting,open,why,quotaConfirmed:(connection,model)=>this.balancer.quotaConfirmed(connection,model),kind:billingKind(weights.accounts),load,rotation:this.childRotation});
+  if(hasPins&&!picked){
+   const blocked=setting[start.rung.tier]?.flatMap(item=>typeof item==='string'?[]:list.filter(connection=>connection.id===item.connectionId&&reauthenticationRequired(connection)))[0];
+   if(blocked)throw new AppError(reauthenticationCode,blocked.health!.reason,409);
+  }
   if(hasPins&&!picked)throw new AppError('model_unavailable','이 등급에 지정한 모델이 모두 사용 불가합니다.',422);
   if(!picked&&own&&(payPerUse(own)||own.providerId===antigravityGemini.providerId))throw new AppError('provider_not_configured','자동 선택에 사용할 수 있는 구독 모델이 없습니다. 사용할 모델 연결을 명시하세요.',422);
   if(!picked)return base?{binding:base,...input.effort?{effort:input.effort}:{},escalation:ladder([rungLabel(base.model,input.effort)])}:{};
