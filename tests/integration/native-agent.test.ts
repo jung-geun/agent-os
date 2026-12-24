@@ -1,8 +1,9 @@
 import {mkdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {AppError,type ModelStreamRequest} from '@agent-os/contracts';
 import type {NativeEnvironment,NativeEvent} from '@agent-os/contracts/native-agent';
 import {appendEvent} from '@agent-os/db';
@@ -809,15 +810,47 @@ describe('native Pi agent service',()=>{
  });
 
  describe('chat export',()=>{
+  it('exports the runs and events from the same snapshot when a new run arrives',async()=>{
+   const service=await make(scriptedModel(()=>finalAnswer('unused')),'bare_metal',false),session=await service.createSession({});
+   const runId=randomUUID(),writer=new DatabaseSync(f.config.databasePath),prepare=f.db.raw.prepare.bind(f.db.raw);
+   // Another worker submits a run after export has selected the runs but before it selects their events.
+   let submitted=false;
+   const hook=vi.spyOn(f.db.raw,'prepare').mockImplementation(sql=>{
+    if(!submitted&&sql.includes('FROM native_events e JOIN native_runs r')){
+     writer.exec('BEGIN IMMEDIATE');
+     writer.prepare("INSERT INTO native_runs(id,session_id,role,prompt,prompt_hash,state) VALUES(?,?,'main','new prompt',?,'queued')").run(runId,session.id,'0'.repeat(64));
+     writer.prepare("INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,'run.queued','{}')").run(session.id,runId);
+     writer.exec('COMMIT');submitted=true;
+    }
+    return prepare(sql);
+   });
+   try{
+    const snapshot=await service.transcript(session.id);
+    expect(submitted).toBe(true);
+    expect(snapshot.runs).toEqual([]);
+    expect(snapshot.events).toEqual([]);
+    const later=await service.transcript(session.id);
+    expect(later.runs.map(run=>run.id)).toEqual([runId]);
+    expect(later.events.map(event=>event.runId)).toEqual([runId]);
+   }finally{hook.mockRestore();writer.close();}
+  });
+
   const conversation=async()=>{
-   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
-   const model=scriptedModel((request,call)=>call===0?{hold:gate,tools:[{name:'todo_write',args:{todos:[{content:'파일 확인',status:'completed'},{content:'보고',status:'completed'}]}},{name:'exec',args:{command:"echo '<b>hi</b>'"}}]}:finalAnswer('끝 <script>alert(1)</script>'),[nativeSpec],()=>({text:'배포/점검: 1차'}));
+   const started=Promise.withResolvers<void>(),gate=Promise.withResolvers<void>();
+   const model=scriptedModel((_request,call)=>{
+    if(call!==0)return finalAnswer('끝 <script>alert(1)</script>');
+    started.resolve();
+    // A foreground exec can move to a background job on steering, and its completion can prompt another real reply.
+    return {hold:gate.promise,tools:[{name:'todo_write',args:{todos:[{content:'파일 확인',status:'completed'},{content:'보고',status:'completed'}]}},{name:'write_file',args:{path:'report.txt',content:'<b>hi</b>'}}]};
+   },[nativeSpec],()=>({text:'배포/점검: 1차'}));
    // The small model names the conversation from its first message while it runs; here it writes the same title.
    const service=await make(model),session=await service.createSession({title:'배포/점검: 1차'});
    const first=await send(service,session.id,'점검해줘 <img src=x onerror=alert(1)>');
-   for(let attempt=0;attempt<100&&!model.requests.length;attempt++)await new Promise(resolve=>setTimeout(resolve,20));
-   await send(service,session.id,'조용히 해줘');release();
-   await finish(service,first.runId);
+   try{
+    await started.promise;
+    expect(await send(service,session.id,'조용히 해줘')).toMatchObject({runId:first.runId,state:'running'});
+   }finally{gate.resolve();}
+   expect(await finish(service,first.runId)).toMatchObject({state:'succeeded'});
    return {service,session,input:await service.transcript(session.id)};
   };
 
@@ -826,7 +859,8 @@ describe('native Pi agent service',()=>{
    expect(buildTurns(input)).toHaveLength(1);
    expect(turn!.steps.map(step=>step.kind)).toEqual(['owner','tool','say']);
    expect(turn!.steps[0]).toMatchObject({kind:'owner',text:'조용히 해줘'});
-   expect(turn!.steps[1]).toMatchObject({kind:'tool',name:'exec',state:'done',detail:"echo '<b>hi</b>'"});
+   expect(turn!.steps[1]).toMatchObject({kind:'tool',name:'write_file',state:'done',detail:'report.txt'});
+   expect(turn!.steps[2]).toEqual({kind:'say',text:'끝 <script>alert(1)</script>'});
    expect(turn!.todos).toEqual([{content:'파일 확인',status:'completed'},{content:'보고',status:'completed'}]);
   });
 

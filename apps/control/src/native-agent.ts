@@ -1360,12 +1360,13 @@ export class NativeAgentService implements NativeChannelGateway {
    ORDER BY e.seq DESC LIMIT 1`;
   return row&&typeof row.id==='string'?row.id:null;
  }
- async getSession(id:string){
-  const [row]=await this.db.sql`SELECT s.*,coalesce(s.permission_mode,(SELECT p.permission_mode FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,(CASE WHEN s.parent_session_id IS NULL THEN s.full_access_until ELSE (SELECT p.full_access_until FROM native_sessions p WHERE p.id=s.parent_session_id) END) AS full_now,(SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin FROM native_sessions s WHERE s.id=${z.uuid().parse(id)}`;
+ private async sessionRow(id:string,sql=this.db.sql){
+  const [row]=await sql`SELECT s.*,(SELECT title FROM native_sessions WHERE id=s.forked_from_session_id) AS forked_title,coalesce(s.permission_mode,(SELECT p.permission_mode FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,(CASE WHEN s.parent_session_id IS NULL THEN s.full_access_until ELSE (SELECT p.full_access_until FROM native_sessions p WHERE p.id=s.parent_session_id) END) AS full_now,(SELECT json_extract(o.payload,'$.origin') FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin FROM native_sessions s WHERE s.id=${z.uuid().parse(id)}`;
   if(!row)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
-  // A fork names the conversation it came from (native-branch.ts).
-  if(nullable(row.forked_from_session_id)!==null){const [from]=await this.sessionRows.title(String(row.forked_from_session_id));row.forked_title=from?.title??null;}
-  return this.session(row,await readDefaultPermissionMode(this.options.store));
+  return row;
+ }
+ async getSession(id:string){
+  return this.session(await this.sessionRow(id),await readDefaultPermissionMode(this.options.store));
  }
  /** Verify the exact scheduler-owned run before exposing channel context or forwarding its output. */
  async scopedAutomationRun(runId:string,sessionId:string,automationId:string,entryId:string){
@@ -1408,9 +1409,14 @@ export class NativeAgentService implements NativeChannelGateway {
  }
  /** Everything recorded of a conversation and its sub-sessions, for export (no display limits). */
  async transcript(id:string){
-  const session=await this.getSession(id);
-  const runs=await this.db.sql`SELECT native_runs.*,(SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=native_runs.id AND q.type='run.queued' LIMIT 1) AS sender FROM native_runs WHERE session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) ORDER BY created_at,rowid`;
-  const events=await this.db.sql`SELECT e.*,r.parent_run_id,r.role FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) AND e.type<>'model.usage' ORDER BY e.seq`;
+  // Concurrent runs may commit (or be removed) while we read. Never combine run metadata and events from different snapshots.
+  const {row,runs,events}=await this.db.readSnapshot(async sql=>{
+   const row=await this.sessionRow(id,sql);
+   const runs=await sql`SELECT native_runs.*,(SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=native_runs.id AND q.type='run.queued' LIMIT 1) AS sender FROM native_runs WHERE session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) ORDER BY created_at,rowid`;
+   const events=await sql`SELECT e.*,r.parent_run_id,r.role FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) AND e.type<>'model.usage' ORDER BY e.seq`;
+   return {row,runs,events};
+  });
+  const session=this.session(row,await readDefaultPermissionMode(this.options.store));
   return {session,runs:await this.withAttachments(runs.map(row=>this.run(row))),events:this.known(events)};
  }
  async eventsAfter(sessionId:string,after:number,limit=500){
