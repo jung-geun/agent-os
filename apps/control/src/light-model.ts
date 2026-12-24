@@ -1,3 +1,5 @@
+import {reauthenticationCode,reauthenticationRequired} from './provider-health.ts';
+import type {Binding} from './native-failover.ts';
 import {redactSecretPatterns} from './secret-patterns.ts';
 import {AppError,type ModelSpec,type ModelStreamRequest} from '@agent-os/contracts';
 import {effortsOf} from '@agent-os/contracts/native-agent';
@@ -18,6 +20,7 @@ import {ollamaLightChoice} from './ollama-light.ts';
  * or else its cheapest small-looking model, then the default model itself. Reasoning is off where the model allows it.
  */
 export interface LightModelHost {
+ recoverBackgroundModel?:(from:Binding,attempted:readonly Binding[])=>Promise<Binding|null>;
  /** The agent's configuration (NativeAgentService.status): its default connection and model. */
  status():Promise<{config:{enabled?:boolean;connectionId?:string|null|undefined;model?:string|null|undefined}}>;
  /** `store`: the private store, for agent.redactLlm (secrets in the prompt become placeholders, llm-redaction.ts). */
@@ -34,20 +37,42 @@ const smallName=/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(
 export async function backgroundLightModel(models:Pick<NativeModels,'connections'|'models'>,store:Pick<NonNullable<LightModelHost['options']['store']>,'get'>|undefined,connectionId:string|null|undefined,first?:LightModelHost['firstAccount']):Promise<{connectionId:string;spec:Spec}|null>{
  const connections=(await models.connections()).items as RouterConnection[];
  const own=connections.find(item=>item.id===connectionId);
- const choice=await ollamaLightChoice(store,connections)??(own?pickTierModel(connections,own,'light'):null);
+ const choice=await ollamaLightChoice(store,connections)??(own?pickTierModel(connections,own,'light')??(reauthenticationRequired(own)?pickTierModel([{...own,health:undefined}],own,'light'):null):null);
  if(!choice)return null;
  const using=await first?.(choice)??choice.connectionId;
  const spec=(await models.models(using)).items.find(item=>item.id===choice.model&&item.input.includes('text'));
  return spec?{connectionId:using,spec}:null;
 }
 
-/** A single bounded, tool-free background summary. No conversation session and no fallback on failure. */
+/** Continue only a confirmed sign-in failure; other failures keep the caller's existing behavior. */
+export async function backgroundWithRecovery<T>(models:Pick<NativeModels,'models'>,from:Binding,spec:Spec,recover:LightModelHost['recoverBackgroundModel'],ask:(id:string,spec:Spec)=>Promise<T>,signal?:AbortSignal):Promise<T>{
+ let current=from,currentSpec=spec;
+ const attempted:Binding[]=[];
+ for(;;){
+  attempted.push(current);
+  try{return await ask(current.connectionId,currentSpec);}
+  catch(error){
+   if(!(error instanceof AppError)||error.code!==reauthenticationCode||!recover||attempted.length>=10||signal?.aborted)throw error;
+   const next=await recover(from,attempted);
+   if(!next||attempted.some(item=>item.connectionId===next.connectionId&&item.model===next.model))throw error;
+   const found=(await models.models(next.connectionId)).items.find(item=>item.id===next.model&&item.input.includes('text'));
+   if(!found)throw error;
+   current=next;currentSpec=found;
+  }
+ }
+}
+
+/** A bounded, tool-free background summary with sign-in recovery. */
 export async function backgroundSummary(host:LightModelHost,system:string,content:string,signal:AbortSignal):Promise<string>{
  const {config}=await host.status();
  if(config.enabled===false||signal.aborted)return '';
- const model=await backgroundLightModel(host.options.models,host.options.store,config.connectionId,host.firstAccount&&(choice=>host.firstAccount!(choice)));
+ const models=host.options.models,model=await backgroundLightModel(models,host.options.store,config.connectionId,host.firstAccount&&(choice=>host.firstAccount!(choice)));
  if(!model||signal.aborted)return '';
- return (await request(host.options.models,model.connectionId,model.spec,system,content,{maxTokens:600,timeoutMs:30_000,signal},host.options.store)).text;
+ const result=await backgroundWithRecovery(models,{connectionId:model.connectionId,model:model.spec.id},model.spec,host.recoverBackgroundModel,(id,spec)=>request(models,id,spec,system,content,{maxTokens:600,timeoutMs:30_000,signal},host.options.store),signal).catch(error=>{
+  if(error instanceof AppError&&error.code===reauthenticationCode)return {text:''};
+  throw error;
+ });
+ return result.text;
 }
 
 /** The models to try, best first: the light tier of the default model's family, the cheapest small-looking model, the default model. */
@@ -83,7 +108,7 @@ export async function lightText(host:LightModelHost,system:string,content:string
  let problem='no reply';
  for(const {connectionId,spec} of candidates){
   if(options.signal?.aborted)break;
-  const result=await request(host.options.models,connectionId,spec,system,content,options,host.options.store).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
+  const result=await backgroundWithRecovery(host.options.models,{connectionId,model:spec.id},spec,host.recoverBackgroundModel,(id,model)=>request(host.options.models,id,model,system,content,options,host.options.store),options.signal).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
   if(result.text)return {text:result.text,model:spec.id,problem:null};
   problem=spec.id+': '+result.problem;
  }

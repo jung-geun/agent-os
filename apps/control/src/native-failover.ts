@@ -8,7 +8,7 @@ import {failoverLine,maxFallbacks,type NativeChainModel,type NativeFailoverChain
 import type {NativeEventType,NativeRole,NativeTier} from '@agent-os/contracts/native-agent';
 import {autoEligible} from './model-allowlist.ts';
 import {billingFailureCode,family,isFable,legacyTier,modelRefused,needsPayment,payPerUse,confirmedSpentWindows,pickLegacyTierModel,rankAccounts,serving,tierOf,type Choice,type RouterConnection} from './native-model-router.ts';
-import {faultOf,quarantined,type FaultLevel} from './provider-health.ts';
+import {faultOf,quarantined,reauthenticationCode,reauthenticationRequired,type FaultLevel} from './provider-health.ts';
 
 /*
  * Model failover of the native agent (OpenClaw has fallbacks too). A run whose model request fails is not given up at once:
@@ -184,7 +184,7 @@ function implicitFallbackAllowed(list:readonly RouterConnection[],from:Binding,t
 }
 /** A connection of `of`'s provider that offers `model` (the given one first), or null. */
 function offering(list:readonly RouterConnection[],of:RouterConnection,model:string):RouterConnection|null{
- const options=family(list,of).filter(item=>sameAstraRoute(of,item,model)&&findCatalogModel(item.models,model));
+ const options=family(list,of).filter(item=>!reauthenticationRequired(item)&&sameAstraRoute(of,item,model)&&findCatalogModel(item.models,model));
  return options.find(item=>item.id===of.id)??options[0]??null;
 }
 /**
@@ -215,7 +215,7 @@ export function fallbackChain(list:readonly RouterConnection[],start:Binding,{se
  const level=tier??tierOf(findCatalogModel(own.models,start.model)??{id:start.model})??'heavy';
  // The same provider's next best: another model of the tier (an older version), else the best of the tier below.
  const eligible=list.filter(connection=>billingAllows(list,start,connection));
- const same=family(eligible,own).filter(connection=>!isOllamaProvider(connection.providerId)).flatMap(connection=>serving(connection).models.filter(model=>model.id!==canonical&&autoEligible(model)&&legacyTier(tierOf(model))===legacyTier(level)).map(model=>({...model,connectionId:connection.id})));
+ const same=family(eligible,own).filter(connection=>!reauthenticationRequired(connection)&&!isOllamaProvider(connection.providerId)).flatMap(connection=>serving(connection).models.filter(model=>model.id!==canonical&&autoEligible(model)&&legacyTier(tierOf(model))===legacyTier(level)).map(model=>({...model,connectionId:connection.id})));
  same.sort((a,b)=>compareModels(a,b)||Number(b.connectionId===own.id)-Number(a.connectionId===own.id));
  if(same[0])push({connectionId:same[0].connectionId,model:same[0].id});
  if(!same.length){const below=legacyOrder[legacyOrder.indexOf(legacyTier(level)!)-1];const picked=below&&!isOllamaProvider(own.providerId)?pickLegacyTierModel(eligible,own,below):null;if(picked)push({connectionId:picked.connectionId,model:picked.model});}
@@ -346,6 +346,7 @@ export function unservable(list:readonly RouterConnection[],binding:Binding,now=
  const own=list.find(item=>item.id===binding.connectionId),label=own?.label??binding.connectionId.slice(0,8);
  if(!own)return '설정이 가리키는 모델 연결('+binding.connectionId.slice(0,8)+')이 없습니다.';
  const accounts=rankAccounts(list,binding,{now});
+ if(!accounts.length&&reauthenticationRequired(own))return own.health!.reason;
  if(!accounts.length)return own.status!=='configured'?label+' 연결이 연결되어 있지 않습니다.':label+' 연결에 '+binding.model+' 모델이 없습니다.';
  if(accounts.every(item=>quarantined(item,binding.model,now))){const health=accounts[0]!.health;return health?health.reason:label+' 연결에 문제가 있습니다.';}
  return null;
@@ -425,7 +426,7 @@ export class NativeFailover {
   for(const healthyOnly of [true,false])for(const item of chain){
    const key=modelKey(list,item);
    const account=list.find(connection=>connection.id===item.connectionId);
-   if(!account||!allowsApi&&payPerUse(account)||!this.paidAllowed(list,state.origin??current,item))continue;
+   if(!account||reauthenticationRequired(account)&&unservable(list,item)||!allowsApi&&payPerUse(account)||!this.paidAllowed(list,state.origin??current,item))continue;
    if(exhaustion&&!this.host.fallbacks()){
     const origin=state.origin??current;
     const fromTier=run.tier??tierOf({id:origin.model}),toTier=tierOf({id:item.model});
@@ -463,6 +464,19 @@ export class NativeFailover {
    }
   }
   return null;
+ }
+ /** Background requests have no transcript to carry. Reuse the run chain and its paid-routing policy. */
+ async backgroundRecovery(from:Binding,attempted:readonly Binding[]):Promise<Binding|null>{
+  if(from.pinned)return null;
+  const list=await this.host.connections(),own=list.find(item=>item.id===from.connectionId);
+  if(!own)return null;
+  const triedHere=new Set(attempted.filter(item=>item.model===from.model).map(item=>item.connectionId));
+  const route={...from,billingRoute:payPerUse(own)?'api' as const:'subscription' as const};
+  const candidates=list.filter(item=>item.id===from.connectionId||!triedHere.has(item.id)&&payPerUse(item)===payPerUse(own));
+  const other=await this.host.accounts?.other(candidates,route,from.connectionId);
+  if(other)return {connectionId:other.id,model:from.model};
+  const state:RunState={origin:from,retries:0,recoveries:0,compacted:false,accountSwitches:0,tried:new Set(attempted.map(item=>modelKey(list,item)))};
+  return this.next(list,{role:'main'} as FailoverRun,state,from);
  }
  /** For the blocker: the model that would stand in for `binding` now, or null (agent.defaultModel or a conversation's model points at a broken connection). */
  async standIn(binding:Binding,role:FailoverRun['role']='main'):Promise<Binding|null>{
@@ -609,7 +623,7 @@ export class NativeFailover {
   const failed=list.find(item=>item.id===spent),refusal=failed&&modelRefused(failed,from.model,now);
   let other:RouterConnection|null=null;
   if(state.accountSwitches<maxAccountSwitches){
-   const protect=refusal&&!payPerUse(failed);
+   const protect=(refusal||outcome.errorCode===reauthenticationCode)&&failed&&!payPerUse(failed);
    const eligible=list.filter(item=>item.id===from.connectionId||(!modelRefused(item,from.model,now)&&(!protect||!payPerUse(item))));
    other=accounts?await accounts.other(eligible,from,spent):rankAccounts(eligible,from,{cooling:this.host.cooling}).find(item=>item.id!==spent&&!resting(item))??null;
    if(other&&quarantined(other,from.model,now))other=null;

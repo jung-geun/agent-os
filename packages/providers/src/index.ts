@@ -1,3 +1,5 @@
+import lockfile from 'proper-lockfile';
+import {setTimeout as delay} from 'node:timers/promises';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -30,6 +32,10 @@ export { sanitizeModels, type SanitizedModels } from './model-sanitize.ts';
 export { ANTHROPIC_OAUTH_SCOPE, describePlan, fetchClaudeOAuthUsage, fetchClaudeUsage, inspectClaudeAccount, exchangeAnthropicCode, fetchAnthropicProfile, parseAnthropicCode, readAnthropicProfile, refreshAnthropicCredential, startAnthropicLogin, type AnthropicLoginStart, type AnthropicProfile, type AnthropicTokens } from './anthropic-oauth.ts';
 export { claudeGrantId, fetchClaudeResetPasses, fetchCodexResetPasses, readClaudeResetPasses, readCodexResetPasses, readCodexResetSummary, redeemClaudeResetPass, redeemCodexResetPass, resetPassTime, resetRequestId, type ResetPass, type ResetPassEndpoint, type ResetPassKind, type ResetPassOutcome, type ResetPassReading, type ResetPassSupport, type ResetPassUse } from './reset-passes.ts';
 
+function oauthOf(row:StoredConnection){
+ const profile=row.profiles.find(p=>p.credential.provider===row.providerId)??row.profiles[0];
+ return profile?.credential.type==='oauth'?profile.credential:undefined;
+}
 const require = createRequire(import.meta.url);
 /** The latest quota reading of a connection, next to its connection.json (see checkUsage). */
 const USAGE_FILE = 'usage.json';
@@ -165,6 +171,25 @@ export class ProviderCatalogRuntime {
       }
     } catch { /* no reading yet, or an unreadable one: the stored account stays */ }
     return row;
+  }
+  private async lockRefresh(id:string){
+    const dir=this.directory(id);
+    try{return await lockfile.lock(dir,{lockfilePath:join(dir,'oauth-refresh.lock'),retries:{retries:20,minTimeout:80,maxTimeout:500},stale:60_000});}
+    catch{throw new ProviderServiceError('provider_error','Sign-in refresh is busy; try again later');}
+  }
+  /** Another Control generation can rotate the same sign-in while our request is in flight. */
+  private async afterRefreshRejection(row:StoredConnection,error:unknown,signal?:AbortSignal):Promise<StoredConnection|null>{
+    if(!(error instanceof ProviderServiceError)||error.code!=='provider_reauthentication_required')return null;
+    const before=oauthOf(row);
+    if(!before)return null;
+    for(const wait of [0,50,200]){
+      if(wait)await delay(wait,undefined,{signal});
+      signal?.throwIfAborted();
+      const latest=await this.read(row.id),after=oauthOf(latest);
+      if(latest.status!=='configured'||latest.providerId!==row.providerId||!after)throw new ProviderServiceError('provider_connection_changed','Provider connection changed during refresh');
+      if(after.refresh!==before.refresh||after.access!==before.access||after.expires!==before.expires)return latest;
+    }
+    return null;
   }
   /** What can still be told about a connection whose file cannot be read: its id, and the provider and label when they parse. */
   private async unreadable(id: string, error: unknown): Promise<ConnectionInfo> {
@@ -311,7 +336,7 @@ export class ProviderCatalogRuntime {
     authority.signal?.addEventListener('abort', cancel, { once: true });
     // A stream is bounded by silence, not length: a long reply of a large model can stream for well over five minutes, and the
     // fixed 5-minute limit stopped it mid-answer. Every message of the worker re-arms the timer (network.ts bounds silence at 300 s).
-    let idled = false;
+    let idled = false, unlockRefresh:(()=>Promise<void>)|undefined;
     const limit = operation === 'connect' ? 15 * 60_000 : operation === 'stream' ? this.streamIdleMs : 5 * 60_000;
     const idle = () => { idled = true; cancel(); };
     let timeout = setTimeout(idle, limit);
@@ -330,6 +355,24 @@ export class ProviderCatalogRuntime {
         if (message.type === 'event') { if (message.event.type === 'error') diagnostics?.onError(message.event.error.errorMessage); yield message.event; await assertAuthority(authority); child.send({ type: 'next' }); continue; }
         let answer: unknown;
         if (message.method === 'effect') { await assertAuthority(authority); answer = true; }
+        else if(message.method==='oauth-refresh-start'&&(operation==='discover'||operation==='stream')){
+          if(unlockRefresh||!oauthOf(connection))throw new ProviderServiceError('provider_worker_protocol','Unexpected OAuth refresh');
+          unlockRefresh=await this.lockRefresh(connection.id);
+          await assertAuthority(authority);
+          const latest=await this.read(connection.id),stored=oauthOf(latest);
+          if(latest.status!=='configured'||latest.providerId!==connection.providerId||!stored)throw new ProviderServiceError('provider_connection_changed','Provider connection changed during refresh');
+          answer=stored;
+        }
+        else if(message.method==='oauth-rotated' &&(operation==='discover'||operation==='stream')){
+          const profile=connection.profiles.find(p=>p.credential.provider===connection.providerId)??connection.profiles[0];
+          if(!unlockRefresh||profile?.credential.type!=='oauth')throw new ProviderServiceError('provider_worker_protocol','Unexpected OAuth rotation');
+          const rotated=z.object({access:z.string().min(1),refresh:z.string().min(1),expires:z.number().finite()}).loose().parse(message.params);
+          await assertAuthority(authority);
+          profile.credential={...profile.credential,...rotated};
+          await this.persist(connection,authority,generation);
+          await unlockRefresh();unlockRefresh=undefined;
+          answer=true;
+        }
         else if (message.method === 'secret') {
           // The worker found a SecretRef credential; only a reference it read from this connection is resolved, and the value goes
           // straight back over IPC (never into the stored connection).
@@ -356,6 +399,7 @@ export class ProviderCatalogRuntime {
       clearTimeout(timeout); authority.signal?.removeEventListener('abort', cancel);
       await this.stopWorker(connection.id);
       this.workers.delete(connection.id);
+      await unlockRefresh?.().catch(()=>undefined);
       child.removeListener('message', onMessage);
     }
   }
@@ -501,6 +545,8 @@ export class ProviderCatalogRuntime {
       }
       try {
         if (this.closed || (this.generations.get(id) ?? 0) !== generation) throw new ProviderServiceError('provider_connection_changed', 'Provider connection changed during this operation');
+        const unlock=await this.lockRefresh(id);
+        try{
         row = await this.read(id);
         if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
         const current = row.profiles[0]?.credential;
@@ -509,11 +555,20 @@ export class ProviderCatalogRuntime {
           const done = Promise.withResolvers<void>();
           this.quotaRotations.add(done.promise);
           try {
-            const refreshed = await refreshAnthropicCredential(current);
-            row.profiles[0]!.credential = refreshed;
-            await this.persist(row, { assertCurrent: () => {} }, generation);
+            try{
+              const refreshed = await refreshAnthropicCredential(current);
+              row.profiles[0]!.credential = refreshed;
+              await this.persist(row, { assertCurrent: () => {} }, generation);
+            }catch(error){
+              const latest=await this.afterRefreshRejection(row,error);
+              if(!latest)throw error;
+              row=latest;
+              const next=oauthOf(row)!;
+              if(next.expires<=Date.now())throw new ProviderServiceError('provider_error','A concurrent sign-in refresh is still pending');
+            }
           } finally { this.quotaRotations.delete(done.promise); done.resolve(); }
         }
+        }finally{await unlock().catch(()=>undefined);}
       } finally { release(); }
     }
     const credential = row.profiles[0]?.credential;
@@ -573,7 +628,11 @@ export class ProviderCatalogRuntime {
     authority = this.connectionAuthority(id, generation, authority);
     try {
       const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
-      const result = await this.result('discover', row, authority);
+      const result = await this.result('discover', row, authority).catch(async error=>{
+        const latest=await this.afterRefreshRejection(row,error,authority.signal);
+        if(!latest)throw error;
+        return this.result('discover',latest,authority);
+      });
       result.connection.models = sanitizeModels(result.models, row.providerId).models.map(publicModel);
       await this.persist(result.connection, authority, generation);
       return result.connection.models;
@@ -587,7 +646,7 @@ export class ProviderCatalogRuntime {
       const row = await this.read(id); if (row.status !== 'configured') throw new ProviderServiceError('provider_not_connected', 'Provider connection is disconnected');
       const reason = isAstra63(modelId) ? codexAstraReason(row, await this.models(id), modelId) : undefined;
       if (reason) throw new ProviderServiceError('model_unavailable', reason);
-      let progress: ResponseProgress | undefined, reported = false;
+      let progress: ResponseProgress | undefined, reported = false, started=false;
       const report = (type: string, classifiedStatus?: number) => {
         if (row.providerId !== 'anthropic' || reported || authority.signal?.aborted) return;
         reported = true;
@@ -598,11 +657,23 @@ export class ProviderCatalogRuntime {
       };
       let result: WorkerResult;
       try {
-        result = yield* this.run('stream', row, authority, undefined, modelId, context, options, row.providerId === 'anthropic' ? {
+        const events=this.run('stream', row, authority, undefined, modelId, context, options, row.providerId === 'anthropic' ? {
           onProgress: value => { progress = value; },
           onError: message => { const failure = parseProviderFailure(message); report(failure.type, failure.status); },
         } : undefined);
+        try{
+          for(let item=await events.next();;item=await events.next()){
+            if(item.done){result=item.value;break;}
+            started=true;yield item.value;
+          }
+        }finally{await events.return(undefined as never);}
       } catch (error) {
+        const latest=!started&&await this.afterRefreshRejection(row,error,authority.signal);
+        if(latest){
+          result=yield* this.run('stream',latest,authority,undefined,modelId,context,options);
+          await this.persist(result.connection,authority,generation);
+          return;
+        }
         const code = error instanceof ProviderServiceError ? error.code : undefined;
         report(code === 'provider_timeout' ? 'timeout' : code === 'provider_worker_stopped' ? 'worker_stopped' : 'runtime_error');
         throw error;

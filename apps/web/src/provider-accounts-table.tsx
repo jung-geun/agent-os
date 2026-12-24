@@ -20,7 +20,8 @@ const clockKst=(iso:string)=>new Date(iso).toLocaleTimeString('ko-KR',{timeZone:
 /** What is wrong with a connection, line by line: the quarantine and every isolated issue (at most 6). */
 export function connectionProblems(connection:Pick<ModelConnection,'health'|'issues'>):string[]{
  const lines:string[]=[];
- if(connection.health)lines.push((connection.health.models?'모델 '+connection.health.models.slice(0,3).join(', ')+' 잠시 제외':'다른 계정·모델로 잠시 대신 처리')+' ('+clockKst(connection.health.until)+'까지): '+connection.health.reason);
+ if(connection.health?.state==='reauthentication_required')lines.push(connection.health.reason);
+ else if(connection.health?.until)lines.push((connection.health.models?'모델 '+connection.health.models.slice(0,3).join(', ')+' 잠시 제외':'다른 계정·모델로 잠시 대신 처리')+' ('+clockKst(connection.health.until)+'까지): '+connection.health.reason);
  for(const issue of connection.issues??[])lines.push((issue.modelId?issue.modelId+': ':'')+issue.message);
  return lines.slice(0,6);
 }
