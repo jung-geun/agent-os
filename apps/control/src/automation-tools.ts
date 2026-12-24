@@ -2,7 +2,7 @@ import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
 import {z} from 'zod';
 import {AutomationEventName,AutomationFilter,AutomationNotify,NotifyAction,ownerReviewedActions,ownerReviewedTriggers,triggerSummary,automationActionLabels,type Automation} from '@agent-os/contracts/automation';
-import {reportRouteText} from '@agent-os/contracts/report-route';
+import {ForwardDestination,reportRouteText} from '@agent-os/contracts/report-route';
 import type {AutomationService} from './automation.ts';
 import {requesterLabel,wasManager,type NativeRunContext} from './native-requester.ts';
 
@@ -37,14 +37,15 @@ export const SaveInput=z.object({
  message:NotifyAction.shape.message.optional(),
  notify:AutomationNotify.nullable().optional(),
  // The route's format is checked by AutomationInput/AutomationPatch (ReportRoute); its long pattern stays out of the tool schema.
+ forwardTo:ForwardDestination.nullable().optional(),
  report:z.string().trim().max(100).nullable().optional(),
  project:z.string().trim().min(1).max(80).nullable().optional(),
  overlap:z.enum(['skip','queue']).optional(),
- retryAfterQuotaReset:z.boolean().optional().describe('Once, same plan; default off'),
+ retryAfterQuotaReset:z.boolean().optional(),
 }).strict();
 
 const text=(value:string)=>({content:[{type:'text' as const,text:value}],details:null});
-const line=(item:Automation&{nextRun?:string|null;deferred?:{at:string};last?:{status:string}|null;reportRoute?:Parameters<typeof reportRouteText>[0];project?:{slug:string}|null})=>item.id+'  '+(item.enabled?'켜짐':'꺼짐')+'  '+item.name+'  ['+triggerSummary(item.trigger)+' → '+automationActionLabels[item.action.type]+']'+(item.nextRun?'  다음 '+item.nextRun:'')+(item.deferred?'  한도 초기화 후 재시도 '+item.deferred.at:'')+(item.last?'  최근 '+item.last.status:'')+(item.reportRoute&&item.reportRoute.from!=='default'?'  '+reportRouteText(item.reportRoute)+(item.reportRoute.route!=='dm'?' ['+item.reportRoute.route+']':''):'')+(item.project?'  프로젝트 '+item.project.slug:'')+'  ('+item.createdBy+')';
+const line=(item:Automation&{nextRun?:string|null;deferred?:{at:string};last?:{status:string}|null;reportRoute?:Parameters<typeof reportRouteText>[0];project?:{slug:string}|null},showForwarding=true)=>item.id+'  '+(item.enabled?'켜짐':'꺼짐')+'  '+item.name+'  ['+triggerSummary(item.trigger)+' → '+automationActionLabels[item.action.type]+']'+(item.nextRun?'  다음 '+item.nextRun:'')+(item.deferred?'  한도 초기화 후 재시도 '+item.deferred.at:'')+(item.last?'  최근 '+item.last.status:'')+(item.forwardTo&&showForwarding?'  콘텐츠 전달: '+item.forwardTo:'')+(!item.forwardTo&&item.reportRoute&&item.reportRoute.from!=='default'?'  '+reportRouteText(item.reportRoute)+(item.reportRoute.route!=='dm'?' ['+item.reportRoute.route+']':''):'')+(item.project?'  프로젝트 '+item.project.slug:'')+'  ('+item.createdBy+')';
 export const reviewNotice='This automation runs code, reaches the network or opens a public webhook endpoint, so it is saved DISABLED: tell the owner to review it, set its webhook secret if it has one, and switch it on in the 자동화 app.';
 
 /** Turns the flat tool input (and the automation it changes) into the body of AutomationInput / AutomationPatch. */
@@ -53,6 +54,7 @@ export function saveBody(input:z.infer<typeof SaveInput>,current:Automation|unde
  if(input.name!==undefined)body.name=input.name;
  if(input.enabled!==undefined)body.enabled=input.enabled;
  if(input.notify!==undefined)body.notify=input.notify;
+ if(input.forwardTo!==undefined)body.forwardTo=input.forwardTo;
  if(input.report!==undefined)body.report=input.report;
  if(input.overlap!==undefined)body.overlap=input.overlap;
  const previous=current?.trigger,triggerType=input.trigger??previous?.type;
@@ -94,18 +96,31 @@ export function routeRefusal(run:Pick<NativeRunContext,'authority'>|undefined):s
  return null;
 }
 
-export function automationTools(automations:AutomationService,run?:Pick<NativeRunContext,'authority'>):AgentTool[]{
+export function automationTools(automations:AutomationService,run?:Pick<NativeRunContext,'authority'|'runRole'|'transferBlocked'|'wasSessionTransfer'>):AgentTool[]{
  const tool=<S extends z.ZodType>(name:string,description:string,schema:S,run:(input:z.infer<S>)=>Promise<string>):AgentTool=>({
-  name,label:name,description,parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(schema,{io:'input'})),executionMode:'sequential',replay:'never',
+  name,label:name,description,parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(schema,{io:'input',override:({zodSchema,jsonSchema})=>{
+   // The help describes event fields; the ASCII field-name regex is for the validator only.
+   if(zodSchema===AutomationFilter.shape.field)delete jsonSchema.pattern;
+  }})),executionMode:'sequential',replay:'never',
   execute:async(_id,args,signal)=>{signal?.throwIfAborted();return text(await run(schema.parse(args)));},
  });
+ const directOwner=async()=>{
+  if(!run||await run.wasSessionTransfer?.())return false;
+  const {requester,taintedBy}=run.authority();
+  return requester?.kind==='owner'&&taintedBy===undefined&&(!run.runRole||run.runRole()==='owner')&&!run.transferBlocked?.();
+ };
  return [
   tool('automation_list','List AgentOS automations (cron jobs and hooks) with their trigger, action, on/off state, next run and last result.',z.object({}).strict(),async()=>{
    const list=automations.list();
-   return list.items.length?list.items.map(line).join('\n')+'\n(timezone '+list.timezone+')':'No automations yet.';
+   const showForwarding=await directOwner();
+   return list.items.length?list.items.map(item=>line(item,showForwarding)).join('\n')+'\n(timezone '+list.timezone+')':'No automations yet.';
   }),
-  tool('automation_save','Create or update (id) an AgentOS automation. trigger cron {cron like "0 9 * * MON-FRI" or @daily, timezone, missed}; event {event, filter [{field, op, value}] over the event data (monitor.*: field percent; run.finished: state, role, sessionId, excerpt), forSec/cooldownSec}; webhook (POST /api/hooks/in/<id>, signature, tokenAuth). action agent {prompt} or skill {skill, task}: you get it in a dedicated conversation; notify {message}: Discord message to the owner; command {command, cwd} (event JSON in $AGENTOS_EVENT) or webhook {url}. report: where its result lines and the output of its runs go instead of the DM of the managers — "discord:<guildId>/<channelId>" (or /<threadId>), "telegram:<chatId>", "slack:<channelId>", "dm" (the DM even if its project has a route), null (inherit: the route of its project, else the DM); checked on Discord when saved; only when the owner or a manager asked. project: slug of the project it belongs to (its report route is the default), null to detach. Command, webhook-action and webhook-trigger automations are always saved DISABLED: tell the owner to review and switch them on in the 자동화 app. You can only change automations you created.',SaveInput,async input=>{
+  tool('automation_save','Create or update (id) an AgentOS automation. Triggers: cron {cron (e.g. @daily), timezone, missed}; event {event, filter [{field, op, value}], forSec, cooldownSec} (monitor.*: percent; run.finished: state, role, sessionId, excerpt); webhook (POST /api/hooks/in/<id>, signature, tokenAuth). Actions: agent {prompt} or skill {skill, task} in a dedicated conversation; notify {message} to the owner on Discord; command {command, cwd} with $AGENTOS_EVENT; webhook {url}. report: results and run output to discord:<guildId>/<channelId>[/<threadId>] (validated on save), telegram:<chatId>, slack:<channelId>, dm (even in a project), or null (project route, else managers’ DM). Set report only when an owner or manager asked. forwardTo: exact authorized session:<id> from sessions_list or message action target; null restores report. No live output, approvals or DM fallback. Channel source grants: owner UI only. project: project slug or null to detach. retryAfterQuotaReset: rerun the same plan once (off by default). Command and webhook actions and webhook triggers save DISABLED; tell the owner to review and enable in 자동화. Only edit automations you created.',SaveInput,async input=>{
    const current=input.id?automations.get(input.id):undefined;
+   if((input.forwardTo!==undefined||current?.forwardTo||current?.contextSource)&&!await directOwner())throw new Error('Only the console owner can manage a scoped automation.');
+   if(input.id&&input.forwardTo!==undefined&&Object.keys(input).every(key=>key==='id'||key==='forwardTo')){
+    return 'Updated: '+line(await automations.update(input.id,{forwardTo:input.forwardTo},'owner'));
+   }
    if(input.report!==undefined||input.project!==undefined){const refusal=routeRefusal(run);if(refusal)throw new Error(refusal);}
    const projectId=input.project===undefined?undefined:input.project===null?null:automations.projectIdOf(input.project);
    // Only where it reports (a manager asked, checked above): allowed on any automation, the owner's too; nothing it runs changes.

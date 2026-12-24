@@ -134,7 +134,7 @@ export const mcpConnectors:readonly McpConnectorDefinition[]=[
    fields:[],requirements:['google-client'],googleApis:['Home API'],defaultName:'google-home',recommended:true,
    setup:[googleLogin,'Google Home Developers 조기 접근(Early Access)이 필요할 수 있습니다. 로그인이나 연결 시험이 거절되면 이 때문일 수 있습니다.']},
  ]},
- {id:'afterglow',title:'OpenStack',description:'가상 머신·볼륨·네트워크 보기와 관리.',icon:'OS',category:'cloud',variants:[
+ {id:'afterglow',title:'Afterglow',description:'타사 Afterglow MCP로 OpenStack 가상 머신·볼륨·네트워크 보기와 관리.',icon:'A',category:'cloud',variants:[
   {id:'oauth',title:'Afterglow MCP — OAuth 로그인',description:'Afterglow 계정으로 로그인합니다 (Afterglow가 OAuth를 켠 경우).',kind:'remote',auth:'oauth-dcr',fields:[afterglowUrl],requirements:['endpoint'],defaultName:'afterglow',recommended:true,
    setup:['Afterglow 관리자 설정에서 MCP 서비스가 켜져 있어야 합니다 (꺼져 있으면 주소가 404를 돌려줍니다).','저장한 뒤 “로그인”을 누르면 Afterglow 로그인 창이 열립니다.']},
   {id:'token',title:'Afterglow MCP — 개인 액세스 토큰',description:'Afterglow에서 만든 개인 액세스 토큰을 Authorization 헤더로 보냅니다.',kind:'remote',auth:'token-header',

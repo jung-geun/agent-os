@@ -27,6 +27,8 @@
 .hooks-handler[data-disabled]{opacity:.65}
 .hooks-handler-main{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;flex:1 1 260px;min-width:0}
 .hooks-handler-main .hooks-command{flex:1 1 200px}
+.hooks-details{flex-basis:100%;color:var(--muted,#5f6b78);line-height:1.5;overflow-wrap:anywhere}
+.hooks-source{font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
 .hooks-handler-side{display:flex;align-items:center;gap:8px;flex:none}
 .hooks-handler-side small{color:var(--muted,#5f6b78)}
 .hooks-unsupported,.hooks-empty,.hooks-hint{margin:0;color:var(--muted,#5f6b78);overflow-wrap:anywhere}
@@ -44,6 +46,7 @@
 .hooks-add h4{margin:0}
 .hooks-add-row{display:grid;grid-template-columns:minmax(90px,max-content) minmax(0,1fr);align-items:center;gap:8px;min-width:0}
 .hooks-add-row input,.hooks-add-row select{min-width:0;width:100%;box-sizing:border-box}
+.hooks-add-check{display:flex;align-items:center;gap:8px}
 .hooks-add-note{margin:0;color:var(--muted,#5f6b78);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .hooks-add button[type="submit"]{justify-self:start}
 @media (max-width:520px){.hooks-add-row{grid-template-columns:minmax(0,1fr)}}

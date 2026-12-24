@@ -14,6 +14,7 @@ export type CliCommand=
  |{kind:'exec';prompt:string;session?:string;continue:boolean;json:boolean;quiet:boolean;stdin:boolean;model?:string;effort?:NativeEffortSetting;mode?:PermissionMode;maxTurns?:number;cwd?:string;outputSchema?:string}
  |{kind:'settings';action:'list'|'get'|'set'|'history';key?:string;value?:string;json:boolean;confirm:boolean;reason?:string}
  |{kind:'status';json:boolean}
+ |{kind:'kube';action:'contexts'|'status'|'logs'|'proposals'|'confirm'|'change';json:boolean;context?:string;namespace?:string;pod?:string;container?:string;id?:string;change?:{action:'restart'|'scale'|'delete';kind:string;name:string;replicas?:number}}
  |{kind:'edition';json:boolean}
  /** `viewer`: in a terminal without flags, the full-screen log viewer. */
  |{kind:'logs';name:LogName;follow:boolean;lines:number;errors:boolean;viewer?:boolean}
@@ -63,11 +64,22 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos permissions add RULE [--deny] [--scope global|session|project --id ID] [--note 메모]
                                   예: agentos permissions add 'exec(git log:*)'
   agentos permissions rm ID       규칙 삭제 · allow|deny ID 로 허용/거부 전환
+  agentos auto-mode defaults [--label 이름] | config
+                                  자동 모드 분류기의 기본 목록 · 지금 적용되는 목록(JSON)
+  agentos auto-mode critique | reset [--yes] | setup [--cwd 폴더] [--yes]
+                                  직접 적은 항목 검토(모델 사용) · 기본값으로 · 환경 항목 초안(확인 뒤 저장)
+  agentos auto-mode blocked | approve ID | add 목록 문장
+                                  최근 차단 · 그 호출만 한 번 승인하고 다시 시도 · 항목 추가
   agentos mcp [status] [--json]   외부 에이전트(MCP) 연결 상태 · 클라이언트 · 최근 요청. enable|disable 로 켜고 끔
   agentos mcp token create 이름 [--read] [--trusted] [--root 폴더] [--mode acceptEdits] [--days N|--no-expiry]
                                   외부 에이전트용 MCP 토큰 발급(한 번만 표시) · token list · token revoke ID
-  agentos mcp connect [--token 토큰]
+  agentos mcp connect [--remote | --url URL] [--env NAME]
                                   Claude Code·Codex·일반 MCP 클라이언트 연결 예시 출력
+  agentos mcp check [--remote | --url URL] [--env NAME]
+                                  클라이언트 컴퓨터에서 MCP 초기화 확인
+  agentos mcp scope [local|tailnet|public]
+                                  MCP로 연결할 수 있는 곳(이 Mac만 · tailnet · 공개 주소). API 토큰 범위와 별개 · test 로 연결을 단계별 확인
+  agentos a2a …                   A2A 연결(에이전트 카드·작업). mcp와 같은 명령, 스위치·접속 범위·토큰은 따로
   agentos session [list [--archived]] [--json]
                                   대화 목록(고정 📌 먼저). pin|unpin ID · archive|unarchive ID · delete ID [--yes] · export ID [--format md|html] [--out 파일]
   agentos session import 파일|폴더 [--again]
@@ -78,9 +90,20 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos project todo PROJECT done|cancel N [결과] · reopen N · assign N none|orchestrator|owner|<대화 ID> · comment N 내용
   agentos git [list] [--json]     Git 소스(GitHub·GitLab·Gitea…) 인증 목록 · add 종류 [--host 주소] [--token-stdin|--token-ref 참조|--ssh]
                                   test ID [--repo 주소] · token ID · key ID · host-keys 호스트 · pin ID 지문 · set ID · rm ID --yes
+  agentos quota [--json]          구독 계정별 한도 창 · 먼저 쓰기 · 5시간 창 미리 열기 상태
+  agentos quota first 계정 [5h|7d|on|"2026-12-31 18:00"|off]
+                                  그 계정을 초기화 시각과 관계없이 먼저 씀 (다 쓰면 다른 구독으로, 다시 쓸 수 있으면 돌아옴)
+  agentos quota open 계정 on [--yes] | off
+                                  5시간 한도가 초기화되면 짧은 요청 하나로 새 창을 바로 시작 (기본 꺼짐) · hours 08:00-23:00|off · log
   agentos vault [status] [--check] [--json]
                                   Agent Vault 스킬 번들(tools/agent-vault)의 설치·최신 버전·백업
   agentos vault update [--tag v1.5.0] [--from 폴더|--archive 파일]  최신(또는 지정) 릴리스로 설치·업데이트 · vault rollback 이전 번들로
+  agentos kube [contexts] [--json]  Kubernetes·k3s 컨텍스트 (kubectl 필요)
+  agentos kube status --context C [--namespace N]   노드·네임스페이스·워크로드·이벤트·사용량
+  agentos kube logs POD --context C --namespace N [--container X]   최근 100줄 (비밀값 형태는 가림)
+  agentos kube restart|delete KIND NAME · scale KIND NAME 개수   --context C --namespace N
+                                  터미널에서 대상 이름을 입력해야 적용됩니다
+  agentos kube proposals · confirm ID    에이전트가 올린 변경 제안 확인 (터미널에서만)
   agentos status [--json]         서비스·에이전트·Discord·업그레이드 상태
   agentos edition [--json]        에디션(macOS 네이티브 / Linux 네이티브 / AgentOS OS)과 그 에디션의 능력
   agentos logs [control|host-bridge|supervisor|launchd] [--follow] [--lines N] [--errors]
@@ -129,7 +152,7 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
    session:{type:'string'},new:{type:'boolean'},follow:{type:'boolean',short:'f'},lines:{type:'string',short:'n'},errors:{type:'boolean'},
    confirm:{type:'boolean'},yes:{type:'boolean'},reason:{type:'string'},'stop-active':{type:'boolean'},all:{type:'boolean'},
    graceful:{type:'boolean'},'no-resume':{type:'boolean'},wait:{type:'string'},source:{type:'string'},by:{type:'string'},id:{type:'string'},
-   print:{type:'boolean',short:'p'},model:{type:'string'},effort:{type:'string'},mode:{type:'string'},'max-turns':{type:'string'},cwd:{type:'string'},
+   print:{type:'boolean',short:'p'},context:{type:'string'},namespace:{type:'string'},container:{type:'string'},model:{type:'string'},effort:{type:'string'},mode:{type:'string'},'max-turns':{type:'string'},cwd:{type:'string'},
    continue:{type:'boolean',short:'c'},'output-schema':{type:'string'},quiet:{type:'boolean',short:'q'},'no-stdin':{type:'boolean'},
   }});
  }catch(error){throw new UsageError(error instanceof Error?error.message:'잘못된 인수입니다.');}
@@ -177,6 +200,22 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
     return {command:{kind:'settings',action:'set',key:rest[1]!,value:rest.slice(2).join(' '),json,confirm:Boolean(values.confirm||values.yes),...values.reason?{reason:values.reason}:{}},home};
    }
    throw new UsageError('settings 하위 명령은 list, get, set, history입니다.');
+  }
+  case 'kube':{
+   only(['json','context','namespace','container'],'kube');
+   const [sub='contexts',...args]=rest,context=values.context,namespace=values.namespace,container=values.container;
+   const bad=()=>new UsageError('사용법: agentos kube [contexts|status|logs POD|restart KIND NAME|scale KIND NAME 개수|delete KIND NAME|proposals|confirm ID] --context C --namespace N');
+   const base={kind:'kube' as const,json,...context?{context}:{},...namespace?{namespace}:{},...container?{container}:{}};
+   if(sub==='contexts'||sub==='proposals'){if(args.length)throw bad();return {command:{...base,action:sub},home};}
+   if(sub==='confirm'){if(args.length!==1)throw bad();return {command:{...base,action:sub,id:args[0]!},home};}
+   if(sub==='status'){if(args.length||!context)throw bad();return {command:{...base,action:sub},home};}
+   if(sub==='logs'){if(args.length!==1||!context||!namespace)throw bad();return {command:{...base,action:sub,pod:args[0]!},home};}
+   if(sub==='restart'||sub==='scale'||sub==='delete'){
+    const [kind,name,count]=args,replicas=sub==='scale'?Number(count):undefined;
+    if(!kind||!name||!context||!namespace||args.length!==(sub==='scale'?3:2)||sub==='scale'&&!/^\d{1,5}$/.test(count!))throw bad();
+    return {command:{...base,action:'change',change:{action:sub,kind,name,...replicas===undefined?{}:{replicas}}},home};
+   }
+   throw bad();
   }
   case 'edition':only(['json'],'edition');if(rest.length)throw new UsageError('edition은 인수를 받지 않습니다.');return {command:{kind:'edition',json},home};
   case 'status':only(['json'],'status');if(rest.length)throw new UsageError('status는 인수를 받지 않습니다.');return {command:{kind:'status',json},home};

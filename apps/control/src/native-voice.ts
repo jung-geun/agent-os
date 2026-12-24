@@ -209,6 +209,34 @@ export function connectionKeys(privateRoot:string,legacy?:()=>Promise<string|und
  };
 }
 
+/**
+ * The OpenAI connections with an API key of their own, for a feature the owner points at one of them (voice calls). Unlike
+ * connectionKeys nothing is picked automatically and the older settings-store key is not used: `key` reads exactly the connection named.
+ */
+export function openAiApiConnections(privateRoot:string,resolve:(value:string)=>Promise<string>=resolveSecret){
+ const Row=z.object({id:z.string(),providerId:z.string(),status:z.string(),label:z.string().optional(),environment:z.record(z.string(),z.string()).default({}),
+  profiles:z.array(z.object({credential:z.object({type:z.string(),key:z.string().optional()}).loose()}).loose()).default([])}).loose();
+ const rows=async()=>{
+  const found:{id:string;label:string;values:string[]}[]=[];
+  for(const name of (await readdir(privateRoot).catch(()=>[] as string[])).sort()){
+   try{
+    const row=Row.parse(JSON.parse(await readFile(join(privateRoot,name,'connection.json'),'utf8')));
+    if(!(voiceKeyProviders.openai as readonly string[]).includes(row.providerId)||row.status!=='configured')continue;
+    const values=[...row.profiles.filter(profile=>profile.credential.type==='api_key').map(profile=>profile.credential.key?.trim()),row.environment.OPENAI_API_KEY?.trim()].filter((value):value is string=>!!value);
+    if(values.length)found.push({id:row.id,label:(row.label?.trim()||'OpenAI API')+' · '+row.id.slice(0,8),values});
+   }catch{/* not a connection directory */}
+  }
+  return found;
+ };
+ return {
+  list:async()=>(await rows()).map(({id,label})=>({id,label:label.slice(0,200)})),
+  key:async(id:string)=>{
+   for(const value of (await rows()).find(row=>row.id===id)?.values??[]){try{const key=(await resolve(value)).trim();if(key)return key;}catch{/* an unreadable reference: the call says it has no key */}}
+   return undefined;
+  },
+ };
+}
+
 const run=(file:string,args:string[],options:{path:string;timeoutMs:number;cwd?:string})=>new Promise<{stdout:string}>((resolve,reject)=>{
  execFile(file,args,{env:{PATH:options.path,HOME:homedir(),LANG:'en_US.UTF-8'},timeout:options.timeoutMs,maxBuffer:4*1024*1024,...options.cwd?{cwd:options.cwd}:{}},(error,stdout)=>error?reject(error):resolve({stdout}));
 });
@@ -441,6 +469,19 @@ export class NativeVoice {
   })().finally(()=>{this.inflight.delete(id);});
   this.inflight.set(id,job);
   return job;
+ }
+ /** Speaks a text once and keeps nothing: the audio is read back and its files are deleted (voice calls, voice-call-pipeline.ts). */
+ async speakOnce(text:string):Promise<{ok:true;data:Buffer;name:string}|{ok:false;message:string}>{
+  const id=randomUUID();
+  try{
+   const spoken=await this.speak(id,text);
+   if(spoken.state!=='ready')return {ok:false,message:spoken.note??'읽을 글이 없습니다.'};
+   const file=await this.audioFile(id);
+   return file?{ok:true,data:file.data,name:file.name}:{ok:false,message:'음성 파일을 읽지 못했습니다.'};
+  }finally{
+   const record=await this.spoken(id).catch(()=>undefined);
+   for(const file of [...record?.file&&/^[\w.-]+$/.test(record.file)?[join(this.options.root,record.file)]:[],join(this.options.root,'runs',id+'.json')])await rm(file,{force:true}).catch(()=>undefined);
+  }
  }
  private async synthesize(id:string,answer:string):Promise<SpokenAnswer>{
   const spoken=speechText(answer);

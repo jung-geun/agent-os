@@ -70,18 +70,26 @@ describe('agentos CLI routes on Control',()=>{
   expect((await raw(port,'GET','/api/cli/overview',{authorization:'Bearer '+token,'sec-fetch-site':'same-origin'})).status).toBe(403);
   expect((await raw(port,'GET','/api/cli/overview',{authorization:'Bearer '+token,'x-forwarded-for':'203.0.113.9'})).status).toBe(403);
   expect((await raw(port,'GET','/api/cli/overview',{authorization:'Bearer '+token,host:'agentos.example.com'})).status).toBe(403);
-  // An agent credential is refused by the central gate on every CLI route (all are `deny`), which also proves each is registered.
-  const {token:agentToken}=await control!.agentPrincipals.mint({actor:{kind:'main',id:randomUUID()},purpose:'tools'});
-  const routes=agentRoutePolicies.filter(([,url])=>url.startsWith('/api/cli/'));
-  expect(routes.length).toBeGreaterThanOrEqual(11);
-  for(const [method,url,policy] of routes){
-   expect(policy,url).toBe('deny');
-   const path=url.replace(':id',randomUUID()).replace(':key','turns.turns');
-   const body=method==='GET'||method==='DELETE'?undefined:'{}';
-   expect((await raw(port,method,path,{authorization:'Bearer '+agentToken},body)).status,method+' '+url).toBe(403);
-   expect((await raw(port,method,path,{},body)).status,method+' '+url+' without a token').toBe(401);
-  }
- },60_000);
+ });
+ // Each credential case gets its own Control and request budget. Combining the two sweeps
+ // exhausts the write bucket before the last routes can exercise their authorization gates.
+ for(const credential of ['agent','missing'] as const){
+  it(`refuses ${credential==='agent'?'agent credentials':'requests without a token'} on every CLI route`,async()=>{
+   const headers:Record<string,string>={};
+   if(credential==='agent'){
+    const {token:agentToken}=await control!.agentPrincipals.mint({actor:{kind:'main',id:randomUUID()},purpose:'tools'});
+    headers.authorization='Bearer '+agentToken;
+   }
+   const routes=agentRoutePolicies.filter(([,url])=>url.startsWith('/api/cli/'));
+   expect(routes.length).toBeGreaterThanOrEqual(11);
+   for(const [method,url,policy] of routes){
+    expect(policy,url).toBe('deny');
+    const path=url.replace(':id',randomUUID()).replace(':key','turns.turns');
+    const body=method==='GET'||method==='DELETE'?undefined:'{}';
+    expect((await raw(port,method,path,headers,body)).status,method+' '+url).toBe(credential==='agent'?403:401);
+   }
+  },60_000);
+ }
  it('refuses a non-loopback peer even with the right token',()=>{
   const request=(remoteAddress:string,headers:Record<string,string>={})=>({headers:{host:'127.0.0.1:'+port,authorization:'Bearer '+token,...headers},raw:{socket:{remoteAddress}}});
   expect(()=>authorizeCli(request('127.0.0.1'),token,port)).not.toThrow();

@@ -10,20 +10,20 @@
  */
 import { ollamaErrorReason, ollamaReasonKo } from './ollama-errors.ts';
 export const providerErrorTypes = ['overloaded_error', 'rate_limit_error', 'api_error', 'invalid_request_error', 'request_too_large',
-  'authentication_error', 'permission_error', 'not_found_error', 'billing_error', 'timeout', 'network', 'aborted', 'unknown'] as const;
+  'authentication_error', 'permission_error', 'not_found_error', 'billing_error', 'timeout', 'network', 'aborted', 'refusal', 'sensitive', 'retention_required', 'thinking_bound', 'unknown'] as const;
 export type ProviderErrorType = typeof providerErrorTypes[number];
 /** The AgentOS error code of each type (run `error_code`, usage records, the statistics' 오류 tab). */
 export const providerErrorCodes: Record<ProviderErrorType, string> = {
   overloaded_error: 'provider_overloaded', rate_limit_error: 'provider_rate_limited', api_error: 'provider_server_error',
   invalid_request_error: 'provider_invalid_request', request_too_large: 'provider_request_too_large',
   authentication_error: 'provider_auth', permission_error: 'provider_auth', not_found_error: 'provider_not_found',
-  billing_error: 'provider_billing', timeout: 'provider_timeout', network: 'provider_network', aborted: 'provider_aborted', unknown: 'provider_error',
+  billing_error: 'provider_billing', timeout: 'provider_timeout', network: 'provider_network', aborted: 'provider_aborted', refusal: 'provider_refusal', sensitive: 'provider_sensitive', retention_required: 'provider_retention_required', thinking_bound: 'provider_thinking_bound', unknown: 'provider_error',
 };
 export const providerErrorCodeLabels: Record<string, string> = {
   provider_overloaded: '공급자 과부하', provider_rate_limited: '사용량·속도 제한', provider_server_error: '공급자 서버 오류',
   provider_invalid_request: '잘못된 요청', provider_request_too_large: '요청이 너무 큼', provider_auth: '인증·권한',
   provider_not_found: '모델 없음', provider_billing: '결제·크레딧', provider_timeout: '응답 시간 초과', provider_network: '네트워크',
-  provider_aborted: '중단됨', provider_error: '기타 공급자 오류',
+  provider_aborted: '중단됨', provider_refusal: '안전 정책에 따른 거부', provider_sensitive: '민감 콘텐츠로 중단', provider_retention_required: '데이터 보존 필요', provider_thinking_bound: '이전 사고 블록 불일치', provider_error: '기타 공급자 오류',
 };
 export interface ProviderFailure { type: ProviderErrorType; status?: number; code: string; reason: string }
 
@@ -40,7 +40,7 @@ const defaultReasons: Record<ProviderErrorType, string> = {
   overloaded_error: 'overloaded', rate_limit_error: 'rate limited', api_error: 'provider internal error', invalid_request_error: 'invalid request',
   request_too_large: 'request too large', authentication_error: 'authentication failed', permission_error: 'permission denied',
   not_found_error: 'model or endpoint not found', billing_error: 'billing problem', timeout: 'request timed out', network: 'connection failed',
-  aborted: 'request cancelled', unknown: 'provider returned an error',
+  aborted: 'request cancelled', refusal: 'provider declined to complete the response', sensitive: 'provider stopped for sensitive content', retention_required: 'organization or workspace must enable data retention', thinking_bound: 'thinking block is bound to another conversation', unknown: 'provider returned an error',
 };
 const text = (value: unknown) => typeof value === 'string' ? value.slice(0, 16_384) : '';
 const int = (value: string | undefined) => value === undefined ? undefined : Number.parseInt(value.replace(/[,_]/g, ''), 10);
@@ -91,6 +91,15 @@ export function providerReasonCode(all: string): string | undefined {
 /** The Korean phrase of an allowlisted provider code, or undefined. */
 export const providerReasonText = (code: string | undefined) => code ? reasonByCode.get(code)?.ko : undefined;
 
+export type AnthropicSafetyStop = 'refusal' | 'sensitive';
+const refusalCategories = new Set(['cyber', 'bio', 'frontier_llm', 'cryptanalysis']);
+const refusalCategory = (value: unknown) => typeof value === 'string' && refusalCategories.has(value) ? value : undefined;
+export interface AnthropicStop { type: AnthropicSafetyStop; category?: string | undefined }
+export function anthropicSafetyFailure({ type, category }: AnthropicStop): ProviderFailure {
+  const label = type === 'refusal' ? refusalCategory(category) : undefined;
+  return { type, code: providerErrorCodes[type], reason: defaultReasons[type] + (label ? ` (${label})` : '') };
+}
+
 /** Classifies an assistant error (pi-ai projection: errorMessage, errorCode, errorType, errorBody, stopReason). */
 export function classifyProviderError(input: { errorMessage?: unknown; errorCode?: unknown; errorType?: unknown; errorBody?: unknown; stopReason?: unknown }): ProviderFailure {
   const message = text(input.errorMessage), body = text(input.errorBody), code = text(input.errorCode).slice(0, 256), declared = text(input.errorType).slice(0, 256);
@@ -124,6 +133,10 @@ export function classifyProviderError(input: { errorMessage?: unknown; errorCode
     else if (/credit balance|billing/i.test(all)) type = 'billing_error';
     else if (/\babort/i.test(all)) type = 'aborted';
   }
+  if (type === 'invalid_request_error' && (status === undefined || status === 400)) {
+    if (/your organization or workspace must have data retention enabled/i.test(all)) type = 'retention_required';
+    else if (/thinking block is bound to a different conversation/i.test(all)) type = 'thinking_bound';
+  }
   type ??= 'unknown';
   if (!knownTypes.has(type)) type = 'unknown';
   return { type, ...status !== undefined ? { status } : {}, code: providerErrorCodes[type], reason: refusedModel ? modelRefusalReason : reasonOf(type, all, coded?.type === type ? providerCode : undefined) };
@@ -135,9 +148,11 @@ export const modelRefusalReason = 'model not available on this account';
 
 /** A short reason from fixed templates; only numbers and allowlisted tokens are taken from the provider's text. */
 function reasonOf(type: ProviderErrorType, all: string, providerCode?: string): string {
+  if (['refusal', 'sensitive', 'retention_required', 'thinking_bound'].includes(type)) return defaultReasons[type];
   let match: RegExpExecArray | null;
   if ((match = /prompt is too long:?\s*([\d,]+)\s*tokens?\s*>\s*([\d,]+)/i.exec(all))) return `prompt is too long (${int(match[1])} tokens > ${int(match[2])})`;
   if (/prompt is too long/i.test(all)) return 'prompt is too long';
+  if (type === 'invalid_request_error' && /thinking(?:\.type)?[^\n]{0,120}disabled|disabled[^\n]{0,120}thinking/i.test(all)) return 'thinking disabled rejected';
   if ((match = /input length and `?max_tokens`? exceed context limit:?\s*([\d,]+)\s*\+\s*([\d,]+)\s*>\s*([\d,]+)/i.exec(all))) return `input + max_tokens exceed the context window (${int(match[1])} + ${int(match[2])} > ${int(match[3])})`;
   if ((match = /max_tokens\b[^0-9]{0,40}?([\d,]+)\s*>\s*([\d,]+)/i.exec(all))) return `max_tokens exceeds the model limit (${int(match[1])} > ${int(match[2])})`;
   if ((match = /image dimensions exceed max allowed size( for many-image requests)?:?\s*(\d+)\s*pixels/i.exec(all))) return `image dimensions exceed ${match[2]}px${match[1] ? ' (many-image request)' : ''}`;
@@ -240,6 +255,8 @@ export function parseProviderFailure(message: unknown, code?: unknown): Provider
   const match = workerForm.exec(typeof message === 'string' ? message : '');
   if (match && knownTypes.has(match[1]!)) {
     const type = match[1] as ProviderErrorType;
+    if (type === 'refusal' || type === 'sensitive') return anthropicSafetyFailure({ type, category: / \(([a-z_]+)\)$/.exec(match[3]!)?.[1] });
+    if (type === 'retention_required' || type === 'thinking_bound') return { type, code: providerErrorCodes[type], reason: defaultReasons[type], ...match[2] ? { status: Number(match[2]) } : {} };
     return { type, ...match[2] ? { status: Number(match[2]) } : {}, code: providerErrorCodes[type], reason: match[3]! };
   }
   return classifyProviderError({ errorMessage: message, errorCode: typeof code === 'string' && /^\d{3}$|^E[A-Z_]+$|^UND_ERR/.test(code) ? code : undefined });
@@ -268,6 +285,7 @@ export function describeProviderFailure(failure: ProviderFailure, provider = '�
     case 'api_error': return `${head}${provider} 서버 오류${tag()} — 잠시 후 다시 시도하면 됩니다.`;
     case 'request_too_large': return `${head}요청이 너무 큽니다${tag(413)} — 첨부 이미지나 긴 도구 결과를 줄이거나 /compact로 대화를 요약하세요.`;
     case 'invalid_request_error': {
+      if (failure.reason === 'thinking disabled rejected') return `${head}${provider}가 추론 비활성화 설정을 지원하지 않습니다${tag()}.`;
       const prompt = /prompt is too long(?: \((\d+) tokens > (\d+)\))?/.exec(failure.reason);
       if (prompt) return `${head}프롬프트가 너무 깁니다${prompt[1] ? `(${prompt[1]}토큰 > ${prompt[2]}토큰)` : ''} ${tag()} — /compact로 대화를 요약하거나 새 대화에서 이어 가세요.`;
       if (/image/.test(failure.reason)) return `${head}이미지가 공급자 한도를 넘습니다${tag()} — ${failure.reason}. 이미지를 줄이거나 빼고 다시 보내세요.`;
@@ -286,6 +304,13 @@ export function describeProviderFailure(failure: ProviderFailure, provider = '�
       return `${head}${provider} 연결 문제${name ? `(${name})` : ''} — ${/closed/.test(failure.reason) ? '공급자가 연결을 끊었습니다' : '연결하지 못했습니다'}. 잠시 후 다시 시도하면 됩니다.`;
     }
     case 'aborted': return '모델 요청이 중단되었습니다.';
+    case 'refusal': {
+      const category = refusalCategory(/ \(([a-z_]+)\)$/.exec(failure.reason)?.[1]);
+      return `${head}${provider}의 안전 정책에 따라 응답이 거부되었습니다${category ? ` (${category})` : ''}.`;
+    }
+    case 'sensitive': return `${head}${provider}가 민감한 콘텐츠로 판단해 응답을 중단했습니다.`;
+    case 'retention_required': return `${head}이 모델을 사용하려면 ${provider} 조직/워크스페이스의 30일 데이터 보존을 활성화해야 합니다.`;
+    case 'thinking_bound': return `${head}이전 대화의 사고 블록이 현재 대화와 맞지 않습니다.`;
     default: return `${head}${provider} 오류${failure.status !== undefined ? `(${failure.status})` : ''} — ${failure.reason}.`;
   }
 }

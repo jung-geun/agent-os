@@ -270,6 +270,12 @@ export class RemoteAccessService implements PublicOriginStore{
   const list=[origin.env,origin.stored,origin.running.startsWith('https:')?origin.running:null,detection.tailscale.serve?.mapped?detection.tailscale.url:null,...detection.cloudflare.tunnels.map(item=>item.quickTunnel?'https://'+item.quickTunnel:null)];
   return [...new Set(list.filter((item):item is string=>typeof item==='string'&&item.startsWith('https://')).map(item=>new URL(item).origin))];
  }
+ /** The addresses this install answers on, by who can reach them (external-agent-access.ts). A Tailscale address opened with Funnel is public. */
+ async origins():Promise<{local:string;tailnet:string|null;public:string[]}>{
+  const [detection,publicOrigin]=await Promise.all([this.detect(),this.publicOriginStatus()]),serve=detection.tailscale.serve;
+  const tailnet=serve?.mapped&&detection.tailscale.url?new URL(detection.tailscale.url).origin:null;
+  return {local:'http://127.0.0.1:'+this.deps.config.controlPort,tailnet,public:this.candidates(detection,publicOrigin).filter(origin=>origin!==tailnet||serve?.funnel===true)};
+ }
  async status(force=false):Promise<RemoteAccessStatus>{
   const [detection,publicOrigin]=await Promise.all([this.detect(force),this.publicOriginStatus()]);
   return {controlPort:this.deps.config.controlPort,localOrigin:'http://127.0.0.1:'+this.deps.config.controlPort,publicOrigin,

@@ -20,6 +20,8 @@ import type {RouterConnection} from '../../apps/control/src/native-model-router.
 import {NativeAgentService,type NativeModels} from '../../apps/control/src/native-agent.ts';
 import {connectionProblems} from '../../apps/web/src/model-connections.tsx';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
+import {writeEagerTools} from '../../apps/control/src/native-prompt.ts';
+import {scriptedModel,systemPromptOf,toolResults} from './native-model.ts';
 
 /*
  * One broken provider setting must not take the others down (the 2026-12-12 incident: one Gemini API key connection made every
@@ -300,4 +302,57 @@ describe('isolation and quarantine with the real connection service (Gemini stan
   expect(await ask(pinned.id,'넷')).toMatchObject({state:'succeeded',finalText:'Gemini fixture reply'});
   expect((await agent.detail(pinned.id)).events.filter(event=>event.type==='run.failover').map(event=>event.payload)).toMatchObject([{kind:'connection',to:{model:'gemini-4-neon'}}]);
  },240000);
+});
+
+describe('expired sign-in with the real connection service',()=>{
+ it.each(['main','named','tier','pinned'] as const)('reproduces an expired sign-in during a %s run',async(mode)=>{
+  const {origin}=await gemini(),{models,providers}=await connectionService();
+  const expired=await connectWithKey(models,origin+'/v1beta','unit-expired','Expired sign-in');
+  const healthy=await connectWithKey(models,origin+'/v1beta','unit-healthy','Healthy sign-in');
+  for(const id of [expired,healthy]){
+   const path=join(providers,id,'connection.json'),row=JSON.parse(await readFile(path,'utf8'));
+   row.methodId='oauth';
+   row.profiles[0].credential={type:'oauth',provider:'google',access:'unit-access',refresh:'unit-refresh',expires:id===expired?0:Date.now()+3600_000};
+   await writeFile(path,JSON.stringify(row));
+  }
+  const model='gemini-4-neon',listed=await models.models(expired);
+  fixtureDb=await integrationFixture();const f=fixtureDb,workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
+  await writeEagerTools(f.store,['spawn_agent','wait_agent']);
+  if(mode==='pinned')await f.store.set('subagent-models.json',JSON.stringify({standard:[{connectionId:expired,model,provider:'google',billing:'subscription'}]}));
+  let childId:string|undefined,spawnResult:string|undefined;
+  const script=scriptedModel(request=>{
+   const results=toolResults(request);
+   if(!results.length)return {tools:[{name:'spawn_agent',args:{role:'task',task:'fixture child',isolation:'none',...mode==='named'?{model}:{tier:'standard'}}}]};
+   spawnResult=results.find(item=>item.name==='spawn_agent')?.text;
+   childId=/agent ([0-9a-f-]{36})/.exec(results.find(item=>item.name==='spawn_agent')?.text??'')?.[1];
+   if(childId&&!results.some(item=>item.name==='wait_agent'))return {tools:[{name:'wait_agent',args:{runId:childId,timeoutMs:20000}}]};
+   return {text:'parent finished'};
+  },listed.items);
+  const attempts:string[]=[];
+  const api:NativeModels={connections:()=>models.connections(),models:id=>models.models(id),async *streamApproved(id,modelId,request,auth,limit){
+   const prompt=systemPromptOf(request);
+   if(prompt.startsWith('You write the title'))return yield* script.api.streamApproved(id,modelId,{...request,options:{...request.options,maxTokens:1024}},auth,limit);
+   if(mode!=='main'&&!prompt.includes('agent started by AgentOS Agent'))return yield* script.api.streamApproved(id,modelId,{...request,options:{...request.options,maxTokens:1024}},auth,limit);
+   attempts.push(id);yield* models.streamApproved(id,modelId,request,auth,limit);
+  }};
+  const agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:api,store:f.store,audit:async()=>{},failover:{backoffMs:[0]}});
+  services.unshift(agent);await agent.start();
+  await agent.updateConfig({enabled:true,connectionId:expired,model,restrictToWorkspace:false});
+  await agent.balancer.update({mode:'priority'});
+  const session=await agent.createSession({});
+  const accepted=await agent.submit(session.id,{message:'run fixture',idempotencyKey:'fixture'});
+  const main=await agent.completion(accepted.runId,AbortSignal.timeout(60_000));
+  if(mode!=='main')expect(childId,spawnResult??main.errorMessage??'missing spawn result').toBeDefined();
+  const result=mode==='main'?main:await agent.completion(childId!,AbortSignal.timeout(60_000));
+  expect(attempts[0]).toBe(expired);
+  if(mode==='pinned'){
+   expect(result).toMatchObject({state:'failed',errorMessage:expect.stringMatching(/Expired sign-in.*설정 → 모델 연결/)});
+   expect(await f.db.sql`SELECT error_code FROM native_runs WHERE id=${childId!}`).toEqual([{error_code:'provider_reauthentication_required'}]);
+   expect(attempts).toEqual([expired]);
+  }else{
+   expect(result).toMatchObject({state:'succeeded',finalText:'Gemini fixture reply'});
+   expect(attempts).toEqual([expired,healthy]);
+  }
+  expect((await models.connections()).items.find(item=>item.id===expired)?.health).toMatchObject({state:'reauthentication_required'});
+ },180000);
 });

@@ -8,7 +8,7 @@ import {appendEvent} from '@agent-os/db';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {exportMarkdown} from '../../apps/control/src/native-export.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
-import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTexts,type Turn} from './native-model.ts';
+import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolNamesOf,toolResults,userTexts,type Turn} from './native-model.ts';
 
 // Real SQLite, real Pi agent loop and real files; only the model is scripted.
 describe('context compaction records and /compact',()=>{
@@ -41,7 +41,7 @@ describe('context compaction records and /compact',()=>{
   const [compacted]=await events(service,session.id,'run.compacted');
   expect(compacted).toBeDefined();
   const record=compacted!.payload;
-  expect(record).toMatchObject({trigger:'auto',summarizedMessages:1,contextWindow:20000,model:small.id,modelName:'Haiku 5.5',inputTokens:2000,outputTokens:5,messagesBefore:3,messagesAfter:3,summaryChars:summary.trim().length});
+  expect(record).toMatchObject({trigger:'auto',summarizedMessages:1,contextWindow:20000,model:small.id,modelName:'Haiku 5.5',inputTokens:2000,outputTokens:5,messagesBefore:3,messagesAfter:3,summaryChars:summary.trim().length+'\n\n[요약 입력에서 일부 텍스트 또는 이미지 원본이 생략되었습니다.]'.length});
   expect(Date.parse(String(record.at))).toBeGreaterThan(Date.now()-60_000);
   expect(Number(record.contextAfter)).toBeLessThan(Number(record.contextBefore));
   expect(record.savedPercent).toBeCloseTo((Number(record.contextBefore)-Number(record.contextAfter))/Number(record.contextBefore)*100,0);
@@ -141,12 +141,12 @@ describe('context compaction records and /compact',()=>{
   await expect(service.sideCommand({message:'/compact 이것만 남겨',sessionId:session.id})).rejects.toMatchObject({code:'invalid_input'});
  });
 
- it('journals a failed summary, goes on with the full context, and shows the failure in the log',async()=>{
+ it('journals a failed summary once, continues with a local digest, and shows the failure in the log',async()=>{
   const errors:unknown[]=[];
   const model=scriptedModel(request=>isSummary(request)?{fail:{message:'overloaded',code:'x'}}:{text:'답변',input:12000},[small]),service=await make(model,errors),session=await service.createSession({});
   await finish(service,(await send(service,session.id,big)).runId);
   expect(await finish(service,(await send(service,session.id,'이어서')).runId)).toMatchObject({state:'succeeded',finalText:'답변'});
-  expect(await events(service,session.id,'run.compacted')).toHaveLength(0);
+  expect((await events(service,session.id,'run.compacted')).map(event=>event.payload)).toMatchObject([{method:'local'}]);
   const [failed]=await events(service,session.id,'run.compaction_failed');
   expect(failed!.payload).toMatchObject({trigger:'auto',reason:expect.stringContaining('컨텍스트 요약 요청이 실패했습니다'),contextWindow:20000,model:small.id});
   expect(Number(failed!.payload.contextBefore)).toBeGreaterThan(9000);
@@ -160,4 +160,47 @@ describe('context compaction records and /compact',()=>{
   expect(manual.text).toMatch(/^압축하지 못했습니다: 컨텍스트 요약 요청이 실패했습니다/);
   expect(await events(service,session.id,'run.compaction_failed')).toHaveLength(2);
  });
+
+ it.each([false,true])('tries a smaller summary at most once (still too large: %s)',async rejectBoth=>{
+  let attempts=0;
+  const model=scriptedModel(request=>!isSummary(request)?{text:'답변',input:12000}:
+   ++attempts===1||rejectBoth?{fail:{message:'request_too_large (413): request too large',code:'provider_request_too_large'}}:{text:'fixture summary'},[small]);
+  const service=await make(model),session=await service.createSession({});
+  await finish(service,(await send(service,session.id,big)).runId);
+  expect(await finish(service,(await send(service,session.id,'이어서')).runId)).toMatchObject({state:'succeeded'});
+  const requests=model.requests.filter(isSummary);
+  expect(requests).toHaveLength(2);
+  expect(userTexts(requests[1]!).join('').length).toBeLessThan(userTexts(requests[0]!).join('').length/2);
+  expect(userTexts(model.requests.at(-1)!).join('')).toContain(rejectBoth?'로컬 요약':'입력 크기 제한');
+  expect(await events(service,session.id,'run.compaction_failed')).toHaveLength(rejectBoth?1:0);
+ });
+
+ it('does not repeatedly request or warn for the same safety failure across runs',async()=>{
+  const model=scriptedModel(request=>isSummary(request)?{fail:{message:'sensitive: provider stopped for sensitive content',code:'provider_sensitive'}}:{text:'답변',input:12000},[small]);
+  const service=await make(model),session=await service.createSession({});
+  for(const text of ['Remember src/fixture.ts. '+big,'이어서 1','이어서 2','이어서 3']){
+   expect(await finish(service,(await send(service,session.id,text)).runId)).toMatchObject({state:'succeeded'});
+  }
+  expect(model.requests.filter(isSummary)).toHaveLength(1);
+  expect((await events(service,session.id,'run.compaction_failed')).map(event=>event.payload.reason)).toEqual([expect.stringContaining('민감한 콘텐츠')]);
+  expect(model.requests.filter(request=>!isSummary(request)).some(request=>userTexts(request).join('').includes('로컬 요약'))).toBe(true);
+ });
+
+ it('retries a rejected conversation-bound thinking block once without losing the tool results',async()=>{
+  const model=scriptedModel(request=>{
+   if(!toolNamesOf(request).includes('list_dir'))return {text:'fixture side answer'};
+   if(!toolResults(request).length)return {hiddenThinking:true,tools:[{name:'list_dir',args:{path:workspace}}]};
+   if(JSON.stringify(request.context).includes('encrypted-reasoning'))return {fail:{message:'thinking_bound (400): thinking block is bound to another conversation',code:'provider_thinking_bound'}};
+   return {text:'recovered'};
+  },[{...small,reasoning:true}]);
+  const service=await make(model),session=await service.createSession({});
+  expect(await finish(service,(await send(service,session.id,'List the test directory')).runId)).toMatchObject({state:'succeeded',finalText:'recovered'});
+  const turns=model.requests.filter(request=>toolNamesOf(request).includes('list_dir'));
+  expect(turns).toHaveLength(3);
+  expect(JSON.stringify(turns[1]!.context)).toContain('encrypted-reasoning');
+  expect(JSON.stringify(turns[2]!.context)).not.toContain('encrypted-reasoning');
+  expect(toolResults(turns[2]!)).toEqual(toolResults(turns[1]!));
+  expect((await events(service,session.id,'run.repaired')).map(event=>event.payload)).toMatchObject([{state:'succeeded'}]);
+ });
+
 });

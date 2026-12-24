@@ -10,7 +10,7 @@ import {AgentMessage,Avatar,roleNames} from '../../apps/web/src/agent-chat-messa
 import {recentDone,TasksPanel} from '../../apps/web/src/agent-chat-task-panel.tsx';
 import {isLiveState} from '../../apps/web/src/agent-chat-model.ts';
 import type {RunView} from '../../apps/web/src/task-console-model.ts';
-import {answer} from './ui-window-audit-fixtures.ts';
+import {answer,taskBoardAnswer} from './ui-window-audit-fixtures.ts';
 
 const at=(minute:number)=>new Date(Date.UTC(2026,11,9,9,minute)).toISOString();
 const run=(id:string,patch:Partial<NativeRun>={}):NativeRun=>({id,sessionId:'s-'+id,parentRunId:'main',role:'task',prompt:'작업 '+id,state:'succeeded',finalText:null,errorCode:null,errorMessage:null,model:null,totalTokens:0,turns:0,createdAt:at(0),startedAt:at(0),finishedAt:at(5),attachments:[],...patch});
@@ -141,14 +141,14 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(width:number):Promise<Page>{
+ async function open(width:number,board=false):Promise<Page>{
   const page=await browser.newPage({viewport:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
   await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
    const request=route.request(),url=new URL(request.url());
    if((await request.headerValue('accept'))?.includes('text/event-stream'))return route.fulfill({status:200,contentType:'text/event-stream',body:'retry: 600000\n\n'});
    if(url.pathname==='/api/native-agent/import/candidates')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({items:Array.from({length:40},(_,index)=>({path:'/Users/owner/.claude/projects/-Users-owner--very-long-workspace-name-that-goes-on-and-on-'+index+'/'+'0123456789abcdef'.repeat(3)+'.jsonl',source:index%3?'claude-code':'codex',bytes:300_000+index*1000,modifiedAt:'2026-12-14T00:00:00Z',imported:false}))})});
-   const reply=request.method()==='GET'?answer('GET',url.pathname,url.searchParams):null;
+   const reply=request.method()==='GET'?(board?taskBoardAnswer('GET',url.pathname):null)??answer('GET',url.pathname,url.searchParams):null;
    return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?reply.body:{error:{code:'unmocked',message:'없음'}})});
   });
   await page.goto(`${base}/audit.html?path=%2Ftask-console&width=${width}&height=820`);
@@ -167,6 +167,20 @@ describe.skipIf(chrome===null)('task panel in the real chat',()=>{
    if(rect){expect(rect.x).toBeGreaterThanOrEqual(main.x-0.5);expect(rect.x+rect.width).toBeLessThanOrEqual(main.x+main.width+0.5);}
   }
  }
+ it('shows completion and verification separately without overflowing a 320px task panel',async()=>{
+  const page=await open(1200,true);
+  try{
+   await page.locator('.chat-tasks-button').click();
+   const panel=page.locator('#chat-side-panel[data-view="tasks"]'),board=page.getByRole('region',{name:'작업 보드'});
+   await board.waitFor();
+   await panel.evaluate(node=>{node.style.width='320px';node.style.minWidth='320px';node.style.maxWidth='320px';});
+   expect((await panel.boundingBox())?.width).toBeCloseTo(320,0);
+   expect(await board.innerText()).toContain('작업: 완료 · 검증 대기');
+   expect(await board.innerText()).toContain('검증 확인');
+   expect(await board.innerText()).toContain('exit 0 · 18 cases passed');
+   expect(await board.evaluate(node=>[node,...node.querySelectorAll('li,code')].every(item=>item.scrollWidth<=item.clientWidth+1))).toBe(true);
+  }finally{await page.close();}
+ },35_000);
  it('shows running sub-agents inline, hides finished sub-sessions in the sidebar and lists every sub-agent in the 태스크 panel',async()=>{
   const page=await open(1200);
   // No composer chip repeats them: the header's 태스크 button carries the running mark; the cards sit at their spawn calls, inside the

@@ -4,6 +4,7 @@ import {ProjectTodo,ProjectTodoDetail,ProjectTodoList,projectTodoPriorityLabels,
 import type {CliIo} from '../agentos.ts';
 import {ControlClient} from './client.ts';
 import {commandArgs} from './argv.ts';
+import {projectSessions,sessionLines,startupWorkspace} from './workspace-project.ts';
 
 /*
  * `agentos project`: the projects and their shared TODO boards (apps/control/src/project-todos.ts) from the terminal, through the CLI
@@ -11,7 +12,7 @@ import {commandArgs} from './argv.ts';
  *   list · todo PROJECT [list] [--filter open|all|closed|blocked…] · todo PROJECT show N · todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]
  *   todo PROJECT done N [결과] · todo PROJECT cancel N [이유] · todo PROJECT reopen N · todo PROJECT assign N none|orchestrator|owner|<대화 ID> · todo PROJECT comment N 내용
  */
-const usage='사용법: agentos project list [--json] | project todo PROJECT [list] [--filter open|all|closed|blocked] [--json] | todo PROJECT show N | todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]'
+const usage='사용법: agentos project list [--json] | project here [--no-create] [--json] | project sessions PROJECT [--json] | project todo PROJECT [list] [--filter open|all|closed|blocked] [--json] | todo PROJECT show N | todo PROJECT add 제목 [--detail 설명] [--priority low|normal|high]'
  +' | todo PROJECT done N [결과] | todo PROJECT cancel N [이유] | todo PROJECT reopen N | todo PROJECT assign N none|orchestrator|owner|<대화 ID> | todo PROJECT comment N 내용';
 const who=(actor:ProjectTodoActor|null)=>!actor?'-':actor.kind==='orchestrator'?'오케스트레이터':actor.kind==='owner'?actor.label:actor.label.slice(0,40);
 export function todoLines(items:readonly ProjectTodo[]):string[]{
@@ -30,6 +31,22 @@ export async function projectCommand(argv:readonly string[],{home,io}:{home:stri
   if(rest.length){io.err(usage);return 2;}
   const list=await client.call('GET','/api/cli/projects',ProjectList);
   print(list.items,list.items.length?list.items.map(item=>[item.slug,item.name,'['+item.state+']','TODO '+item.openTodos+'건 열림'].join('  ')):['프로젝트가 없습니다.']);
+  return 0;
+ }
+ // `project here`: the project of the current folder and its conversations from here (the workspace spine, workspace-project.ts).
+ if(area==='here'){
+  const found=await startupWorkspace(client,{create:!flag('--no-create')});
+  print(found,found.kind==='project'?['프로젝트 "'+found.project.name+'" ('+found.project.slug+')'+(found.created?' — 새로 만들었습니다':'')+' · 폴더 '+found.workspace.root+(found.project.lastHarness?' · 마지막 하니스 '+found.project.lastHarness:''),...sessionLines(found.sessions)]
+   :found.kind==='neutral'?['이 폴더는 프로젝트가 아닙니다 ('+found.reason+').'+(found.detail?' '+found.detail:'')]
+   :found.kind==='ambiguous'?['이 폴더('+found.root+')를 작업 폴더로 쓰는 프로젝트가 여럿입니다. 하나를 골라 연결해야 합니다:',...found.candidates.map(item=>'  '+item.slug+'  '+item.name)]
+   :found.kind==='unbound'?['이 폴더('+found.root+')는 어느 프로젝트에도 연결되어 있지 않습니다.'+(found.remote?' Control과 다른 컴퓨터의 폴더라 자동으로 만들지 않습니다.':'')]
+   :['Control에서 프로젝트를 확인하지 못했습니다: '+found.detail]);
+  return found.kind==='unavailable'?1:0;
+ }
+ if(area==='sessions'){
+  if(rest.length!==1){io.err(usage);return 2;}
+  const list=await projectSessions(client,rest[0]!);
+  print(list,['프로젝트 "'+list.project.name+'" 대화 '+list.items.length+'개'+(list.project.lastHarness?' · 마지막 하니스 '+list.project.lastHarness:''),...list.items.length?sessionLines(list.items):['대화가 없습니다.']]);
   return 0;
  }
  if(area!=='todo'&&area!=='todos'){io.err(usage);return 2;}

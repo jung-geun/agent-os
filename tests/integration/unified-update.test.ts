@@ -14,6 +14,7 @@ import {PackageUpdateWatcher,writeUpdateSettings} from '../../apps/control/src/p
 import {ReleaseWatcher} from '../../apps/control/src/upgrade-releases.ts';
 import {keptReleases,switchCompat} from '../../apps/control/src/update-service.ts';
 import type {FetchLike} from '../../apps/control/src/package-registry.ts';
+import {UpdateProgressRecorder} from '../../apps/control/src/update-progress.ts';
 
 /*
  * One update feature (설정 › 업데이트, docs/install.md §3) on temporary homes with a fake registry; nothing is downloaded, installed or
@@ -137,9 +138,9 @@ describe('which release may read the database',()=>{
  it('lists the kept releases with their verdict and the one rollback picks',async()=>{
   await release('1.0.0',{});await release('1.1.0',{'0001_drop.sql':'DROP TABLE a;'});
   await activate(await release('1.2.0',{'0001_drop.sql':'DROP TABLE a;'}));await database(['0001_drop.sql']);
-  await mkdir(join(home,'update'));await writeFile(join(home,'update','state.json'),JSON.stringify({current:'1.2.0',previous:'1.1.0'}));
+  await mkdir(join(home,'update'));await writeFile(join(home,'update','state.json'),JSON.stringify({current:'1.2.0',previous:'1.1.0',successfulRuns:['1.2.0','1.1.0']}));
   const kept=await keptReleases(home);
-  expect(kept).toMatchObject({current:'1.2.0',previous:'1.1.0',rollbackTarget:'1.1.0',keep:3});
+  expect(kept).toMatchObject({current:'1.2.0',previous:'1.1.0',rollbackTarget:'1.1.0',keep:2});
   expect(Object.fromEntries(kept.items.map(item=>[item.version,item.compat?.ok??null]))).toEqual({'1.2.0':null,'1.1.0':true,'1.0.0':false});
  });
 });
@@ -175,11 +176,11 @@ describe('owner routes of the update screen',()=>{
    expect((await call(method,path,body,{'x-who':'owner'})).statusCode,path).toBe(403);
    expect((await call(method,path,body,{})).statusCode,path).toBe(401);
   }
-  for(const path of ['/status','/releases','/notice'])expect((await call('GET',path,undefined,{'x-who':'agent'})).statusCode,path).toBe(403);
+  for(const path of ['/status','/progress','/releases','/notice'])expect((await call('GET',path,undefined,{'x-who':'agent'})).statusCode,path).toBe(403);
   expect(started).toEqual([]);expect(await stored('package-update-settings.json')).toMatchObject({auto:'off'});
  });
  it('goes back only to a kept release that can read the database, acknowledged',async()=>{
-  expect((await call('GET','/status')).json()).toMatchObject({settings:{auto:'off',periodicCheck:true,keepReleases:3},kept:{current:'1.2.0'}});
+  expect((await call('GET','/status')).json()).toMatchObject({settings:{auto:'off',periodicCheck:true,keepReleases:2},kept:{current:'1.2.0'}});
   expect((await call('POST','/rollback',{version:'1.1.0'})).statusCode).toBe(422);
   const refused=await call('POST','/rollback',{version:'1.0.0',acknowledge:true});
   expect(refused.statusCode).toBe(409);expect(refused.json().error).toMatchObject({code:'rollback_incompatible'});expect(refused.json().error.message).toContain('0001_drop.sql');
@@ -199,6 +200,29 @@ describe('owner routes of the update screen',()=>{
   expect((await call('POST','/apply',{version:'1.3.0'})).json().error.code).toBe('update_in_progress');
   expect(started).toHaveLength(1);
   expect((await call('POST','/apply',{version:'../../x'})).statusCode).toBe(422);
+ });
+ it('/progress: the stages an updater wrote, the version that answers (not the installed one), and no path or pid of this machine',async()=>{
+  expect((await call('GET','/progress')).json()).toMatchObject({format:1,running:'1.2.0',update:null,drain:null,blocked:null});
+  const recorder=await UpdateProgressRecorder.begin(home,{kind:'apply',trigger:'automatic',from:'1.2.0',to:'1.3.0'});
+  recorder.stage('download');recorder.download(30,120);await recorder.handOver();
+  // Someone else's update (here an automatic one): refused with where it is, as the screen says beside its disabled buttons.
+  await writeFile(join(home,'update','update.lock'),String(process.pid));
+  const refused=(await call('POST','/apply',{version:'1.3.0'})).json().error;
+  expect(refused.code).toBe('update_in_progress');expect(refused.message).toContain('1.3.0 설치가 진행 중입니다(다운로드 25%');
+  await new Promise(done=>setTimeout(done,1_050));
+  const reply=await call('GET','/progress');
+  expect(reply.headers['cache-control']).toBe('no-store');
+  expect(reply.json()).toMatchObject({running:'1.2.0',update:{trigger:'automatic',state:'running',download:{received:30,total:120}}});
+  // The switch of <home>/current does not make this process another version.
+  await rm(join(home,'current'));await activate(join(home,'releases','1.1.0','lib','node_modules',...PACKAGE_NAME.split('/')));
+  await recorder.finish('failed','npm install 실패: '+home+'/releases/1.3.0/x /Users/someone/Library/Application Support/AgentOS/update https://dl.test/a.tgz?token=abcdef0123456789 Authorization: Bearer '+'a1B2'.repeat(12));
+  await new Promise(done=>setTimeout(done,1_050));
+  const ended=(await call('GET','/progress')).json();
+  expect(ended.running).toBe('1.2.0');expect(ended.update.state).toBe('failed');expect(ended.update.reason).toContain('<홈>/releases/1.3.0/x');
+  for(const hidden of [home,'/Users/','abcdef0123456789','a1B2a1B2','"pid"'])expect(JSON.stringify(ended),hidden).not.toContain(hidden);
+  // The results /status tells are cleaned the same way.
+  await writeFile(join(home,'update','state.json'),JSON.stringify({last:{at:new Date().toISOString(),from:'1.2.0',to:'1.3.0',outcome:'failed',error:'x '+home+'/releases'}}));
+  expect((await call('GET','/status')).json().installed.last.error).toBe('x <홈>/releases');
  });
  it('"새 버전 확인" only looks, even with apply stored; settings change only what is sent',async()=>{
   expect((await call('PUT','/settings',{keepReleases:5})).json().settings).toMatchObject({auto:'off',periodicCheck:true,keepReleases:5});

@@ -29,7 +29,8 @@ test('recovery refuses an unrecorded service without contacting its listener',as
  }finally{server.close();inspection.mockReset();}
 });
 
-test('a rogue port listener receives zero recovery proof or password bytes',async()=>{
+// These socket-ownership cases exercise the macOS implementation using /usr/sbin/lsof.
+test.skipIf(process.platform!=='darwin')('a rogue port listener receives zero recovery proof or password bytes',async()=>{
  let received=0;const sockets=new Set<Socket>();
  const server=tcpServer(socket=>{sockets.add(socket);socket.on('data',chunk=>{received+=chunk.length;});socket.on('close',()=>sockets.delete(socket));});
  server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -41,7 +42,7 @@ test('a rogue port listener receives zero recovery proof or password bytes',asyn
  }finally{for(const socket of sockets)socket.destroy();server.close();inspection.mockReset();}
 });
 
-test('verified connected Control performs recovery, invalidates old login and consumes proof',async()=>{
+test.skipIf(process.platform!=='darwin')('verified connected Control performs recovery, invalidates old login and consumes proof',async()=>{
  const f=await integrationFixture();let server:Server|undefined;
  try{
   const auth=await createAuth(f.config,f.db);

@@ -3,6 +3,7 @@ import {useMutation,useQueryClient} from '@tanstack/react-query';
 import {api,isAuthError} from './api.ts';
 import {useWebDesktop} from './web-desktop-context.tsx';
 import {DockerHostView} from './docker-host.tsx';
+import {KubernetesView} from './kubernetes.tsx';
 import {MacIconButton,MacSegmented,MacSourceList,MacWindow} from './mac-app/index.ts';
 import {useDockerQuery,useDockerVisibility} from './docker-query.ts';
 import './docker.css';
@@ -20,10 +21,10 @@ const size=(value:number|null|undefined)=>value==null?'측정 불가':gib(value)
 const display=(name?:string)=>(name??'').replace(/^\/?aos-[a-f0-9]{20}-/,'');
 
 export function DockerPage(){
- const agent=useWebDesktop()?.agent??false,[view,setView]=useState<'host'|'tenant'>('host');
+ const agent=useWebDesktop()?.agent??false,[view,setView]=useState<'host'|'tenant'|'kubernetes'>('host');
  if(agent)return <section className="docker-app docker-agent"><h1>컨테이너 시스템</h1><p role="alert">호스트와 격리 컨테이너 관측·관리는 소유자 전용 화면입니다. 에이전트 화면에서는 사용할 수 없습니다.</p></section>;
- const scope=<MacSegmented label="관측할 Docker 범위" value={view} onChange={setView} options={[{value:'host',label:'호스트 엔진',title:'Docker · 호스트 엔진'},{value:'tenant',label:'AgentOS 격리 객체',title:'Docker · AgentOS 격리 객체'}]}/>;
- return view==='host'?<DockerHostView scope={scope}/>:<TenantDockerView scope={scope}/>;
+ const scope=<MacSegmented label="관측할 컨테이너 범위" value={view} onChange={setView} options={[{value:'host',label:'호스트 엔진',title:'Docker · 호스트 엔진'},{value:'tenant',label:'AgentOS 격리 객체',title:'Docker · AgentOS 격리 객체'},{value:'kubernetes',label:'Kubernetes',title:'Kubernetes · k3s'}]}/>;
+ return view==='kubernetes'?<KubernetesView scope={scope}/>:view==='host'?<DockerHostView scope={scope}/>:<TenantDockerView scope={scope}/>;
 }
 
 function TenantDockerView({scope}:{scope:ReactNode}){

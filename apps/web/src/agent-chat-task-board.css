@@ -1,0 +1,13 @@
+.task-board,.task-board-card{min-width:0}
+.task-board-card{font-size:13px;color:light-dark(#25384a,#dae3ed);border:1px solid light-dark(#dce5ee,#404951);border-radius:8px;padding:8px 10px;overflow-wrap:anywhere}
+.task-board-card>summary{cursor:pointer;line-height:1.6}
+.task-board-card>summary>span{margin-inline-start:8px;font-size:12px;color:light-dark(#47596b,#b7c4d0)}
+.task-board-meta,.task-board-evidence{font-size:12px;color:light-dark(#47596b,#b7c4d0)}
+.task-board-card p{margin:3px 0;line-height:1.5}
+.task-board-card :is(ol,ul){list-style:none;padding:0;margin:6px 0;display:grid;gap:4px}
+.task-board-card :is(ol,ul)>li{min-width:0;border-top:1px solid light-dark(#dce5ee,#404951);padding:5px 0 2px}
+.task-board-evidence :is(code,time){display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+.task-board-outcome{font-weight:600}
+.task-board-outcome[data-outcome="pending"]{color:light-dark(#744c00,#ecc487)}
+.task-board-outcome[data-outcome="confirmed"]{color:light-dark(#176342,#8bdbaf)}
+.task-board-outcome[data-outcome="refuted"]{color:light-dark(#a02d2d,#f5a19b)}

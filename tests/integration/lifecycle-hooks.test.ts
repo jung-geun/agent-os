@@ -18,17 +18,17 @@ import {connectionId,nativeSpec,scriptedModel,systemPromptOf,toolResults,userTex
  * Real NativeAgentService with a scripted model and real hook scripts in a temporary folder. Paths and texts are made up.
  */
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
-const handler=(command:string,extra:Partial<HookHandler>={}):HookHandler=>({id:'hk-000000000000',event:'PreToolUse',matcher:'',command,timeoutSec:5,source:'global',file:'/x/hooks.json',disabled:false,...extra});
+const handler=(command:string,extra:Partial<HookHandler>={}):HookHandler=>({id:'hk-000000000000',event:'PreToolUse',matcher:'',type:'command',command,timeoutSec:5,source:'global',file:'/x/hooks.json',disabled:false,...extra});
 
 describe('lifecycle hooks: parsing and running',()=>{
  let dir='';
  beforeEach(async()=>{dir=await mkdtemp(join(tmpdir(),'hooks-unit-'));});
  afterEach(async()=>{await rm(dir,{recursive:true,force:true});});
 
- it('reads Claude Code settings.json hooks; matchers are anchored regular expressions with Claude Code tool names as aliases',()=>{
-  const parsed=parseHookFile(JSON.stringify({hooks:{PreToolUse:[{matcher:'Bash',hooks:[{type:'command',command:'a',timeout:5},{type:'http',url:'https://example.invalid'}]}],Unknown:[],Stop:[{hooks:[{type:'command',command:'b'}]}]}}),'/x','global');
-  expect(parsed.handlers.map(item=>[item.event,item.matcher,item.command,item.timeoutSec])).toEqual([['PreToolUse','Bash','a',5],['Stop','','b',60]]);
-  expect(parsed.unsupported).toEqual(['PreToolUse:http','Unknown']);
+ it('reads Claude Code settings.json hooks; matchers are exact names or regular expressions, with Claude Code tool names as aliases',()=>{
+  const parsed=parseHookFile(JSON.stringify({hooks:{PreToolUse:[{matcher:'Bash',hooks:[{type:'command',command:'a',timeout:5},{type:'carrier-pigeon',url:'https://example.invalid'}]}],Unknown:[],Stop:[{hooks:[{type:'command',command:'b'}]}]}}),'/x','global');
+  expect(parsed.handlers.map(item=>[item.event,item.matcher,item.command,item.timeoutSec])).toEqual([['PreToolUse','Bash','a',5],['Stop','','b',600]]);
+  expect(parsed.unsupported).toEqual(['PreToolUse:carrier-pigeon','Unknown']);
   expect(parseHookFile('{nope','/x','global').problem).toContain('JSON');
   expect(hookMatches('Bash',['exec','Bash'])).toBe(true);
   expect(hookMatches('Write|Edit',['edit_file','Edit','MultiEdit'])).toBe(true);

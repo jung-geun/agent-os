@@ -5,6 +5,8 @@
 #   scripts/deploy-staging.sh [REMOTE] [SOURCE] [--tests "tests/integration/a.test.ts …"] [--no-rollback]
 #                             [--remote-dir DIR] [--base DIR|none] [--health-timeout SEC] [--min-free-gb N]
 #
+#   --tests full  runs every candidate-ci check in the deployed tree (scripts/candidate-suite.sh; needs Google Chrome there; long)
+#
 #   REMOTE  ssh alias of the staging Mac (default dev-mac)          SOURCE  source tree (default: this script's checkout; or --source DIR)
 #
 # Without deploying (no ssh, nothing changed; used by scripts/promote.sh so both compute the hash with this same code):
@@ -33,7 +35,7 @@
 # then STAGING_* variables (see the remote half) may replace pnpm, the service stop/start and the health URL.
 set -euo pipefail
 
-usage(){ sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; }
+usage(){ sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; }
 
 script_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 remote="dev-mac"; source_dir="$(cd -P "$script_dir/.." && pwd)"; tests=""; rollback=1
@@ -240,7 +242,8 @@ swap(){
   mv "$NEW" "$DIR" && swapped=1
   printf '{"sourceHash":"%s","deployId":"%s","deployedAt":"%s"}\n' "$SRC_HASH" "$ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DIR/.staging-deploy.json"
 }
-run_tests(){ (cd "$DIR" && $PNPM exec vitest run $TESTS); }
+# "full": every candidate-ci check (scripts/candidate-suite.sh), otherwise a list of vitest files.
+run_tests(){ (cd "$DIR" && if [ "$TESTS" = full ]; then CANDIDATE_PNPM="$PNPM" bash scripts/candidate-suite.sh full; else $PNPM exec vitest run $TESTS; fi); }
 
 health=not_checked; health_code=""; tests_state=not_run; rolled_back=0
 if stage disk check_disk && stage receive receive && stage install install_deps && stage build build; then

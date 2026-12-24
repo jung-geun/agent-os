@@ -1,0 +1,17 @@
+/* 설정 › 에이전트 › 기본 › 음성 통화 (voice-calls-panel.tsx): the limits' number fields and the call cards. */
+.voice-call-limit{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink)}
+.voice-call-limit input{width:84px;min-width:0;margin:0;text-align:right}
+.voice-call-card{display:grid;gap:6px;min-width:0}
+.voice-call-card header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}
+.voice-call-card header strong{min-width:0;overflow-wrap:anywhere;font-size:13px}
+.voice-call-card header>:last-child:not(.voice-call-state){margin-left:auto}
+.voice-call-card time{font-size:12px;color:var(--muted)}
+.voice-call-state{padding:1px 8px;border-radius:999px;font-size:12px;background:var(--surface-3);color:var(--ink)}
+.voice-call-state[data-state="connected"]{background:var(--success-soft);color:var(--success)}
+.voice-call-state[data-state="connecting"],.voice-call-state[data-state="reconnecting"]{background:var(--warning-soft);color:var(--warning)}
+.voice-call-line{margin:0;font-size:12px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.voice-call-card dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:6px 14px;margin:0}
+.voice-call-card dl div{min-width:0}
+.voice-call-card dt{font-size:12px;color:var(--muted)}
+.voice-call-card dd{margin:0;font-size:13px;font-variant-numeric:tabular-nums;color:var(--ink);overflow-wrap:anywhere}
+.voice-call-warning{margin:0;font-size:13px;line-height:1.5;color:var(--warning);overflow-wrap:anywhere}

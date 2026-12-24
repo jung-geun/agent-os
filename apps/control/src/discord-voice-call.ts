@@ -1,10 +1,16 @@
+import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
+import type {VoiceCallEngine,VoiceCloseReason} from '@agent-os/contracts/voice-call';
 import type {NativeOrigin} from '@agent-os/contracts/native-agent';
 import type {NativeChannelGateway} from './native-channel.ts';
 import type {NativeVoice} from './native-voice.ts';
 import {VoiceConnection,VoiceConnectError,type VoiceAudio,type VoiceConnectionOptions,type VoiceServerInfo} from './discord-voice-gateway.ts';
 import {isSilentOpus,LocalOpusEncoder,noEncoderMessage,oggOpus,opusPacketSamples,type VoiceOpusEncoder} from './discord-voice-opus.ts';
 import {sequenceDelta} from './discord-voice-rtp.ts';
+import {DiscordVoiceTransport} from './discord-voice-transport.ts';
+import {LocalVoiceCodec,type VoiceCallCodec} from './voice-call-codec.ts';
+import type {VoiceCallSession,VoiceSessionHost,VoiceSessionTiming} from './voice-call-session.ts';
+import type {VoiceTransport} from './voice-transport.ts';
 
 /*
  * The agent in a Discord voice channel: `/voice join` (managers) brings the bot into the voice channel the asker is in, or a named
@@ -17,6 +23,10 @@ import {sequenceDelta} from './discord-voice-rtp.ts';
  * End-to-end encryption: the connection offers DAVE with the voice channel as the MLS group (discord-dave-session.ts), which
  * ordinary voice channels require since March 2026 (close code 4017 otherwise); Stage channels stay at protocol version 0. A
  * refusal is shown as it is, never as a success.
+ *
+ * With the owner's voice-call layer on (설정 › 음성 통화, voice-calls.ts) this class only drives the connection: the call itself is a
+ * VoiceCallSession over DiscordVoiceTransport, with consent per person, a chosen engine, limits and metrics. A lost connection is then
+ * joined again instead of ending the call. With the layer off everything below works as it always did.
  */
 
 const Snowflake=z.string().regex(/^\d{5,25}$/);
@@ -29,17 +39,30 @@ const ChannelEvent=z.object({id:Snowflake,guild_id:Snowflake.optional(),type:z.n
 /** Channel types a bot can talk in: GUILD_VOICE (2) and GUILD_STAGE_VOICE (13). */
 export const voiceChannelTypes=[2,13] as const;
 const stageType=13;
+/** Close codes after which joining again is wrong or pointless: refused, removed, or the call itself is gone. */
+const finalCodes=new Set([4004,4012,4014,4016,4017,4020,4021,4022]);
 
-/** `/voice join [channel]`, `/voice leave`, also in Korean; null for anything else (on/off/status stay with discord-voice.ts). */
-export function parseVoiceCallCommand(text:string):{action:'join';channelId:string|null}|{action:'leave'}|null{
+export type VoiceCallCommand={action:'join';channelId:string|null;engine?:VoiceCallEngine}|{action:'leave'}|{action:'consent'}|{action:'withdraw'};
+const engineWords:Record<string,VoiceCallEngine>={pipeline:'pipeline','기본':'pipeline',realtime:'realtime-openai','실시간':'realtime-openai'};
+/** `/voice join [channel] [engine]`, `leave`, `consent`, `withdraw`, also in Korean; null for anything else (on/off/status stay with discord-voice.ts). */
+export function parseVoiceCallCommand(text:string):VoiceCallCommand|null{
  // A channel alone ("/voice 123", the channel option without a value) means joining it.
  const only=/^\/voice\s+<?#?(\d{5,25})>?\s*$/.exec(text.trim());
  if(only)return {action:'join',channelId:only[1]!};
- const match=/^\/voice\s+(join|leave|참여|나가기)(?:\s+<?#?(\d{5,25})>?)?\s*$/i.exec(text.trim());
+ if(/^\/voice\s+(consent|동의)\s*$/i.test(text.trim()))return {action:'consent'};
+ if(/^\/voice\s+(withdraw|동의취소)\s*$/i.test(text.trim()))return {action:'withdraw'};
+ const match=/^\/voice\s+(join|leave|참여|나가기)(?:\s+<?#?(\d{5,25})>?)?(?:\s+(pipeline|realtime|기본|실시간))?\s*$/i.exec(text.trim());
  if(!match)return null;
- const action=match[1]!.toLowerCase();
- return action==='join'||action==='참여'?{action:'join',channelId:match[2]??null}:{action:'leave'};
+ const action=match[1]!.toLowerCase(),engine=match[3]?engineWords[match[3].toLowerCase()]:undefined;
+ return action==='join'||action==='참여'?{action:'join',channelId:match[2]??null,...engine?{engine}:{}}:{action:'leave'};
 }
+/** The buttons under a call's announcement: consent to this call, or take it back. */
+export const consentButtonId=(action:'y'|'n',callId:string)=>'vcall:'+action+':'+callId;
+export const readConsentButton=(customId:string):{consent:boolean;callId:string}|null=>{const match=/^vcall:([yn]):([0-9a-f-]{36})$/.exec(customId);return match?{consent:match[1]==='y',callId:match[2]!}:null;};
+const consentButtons=(callId:string)=>[{type:1,components:[
+ {type:2,style:3,label:'이 통화에서 내 말 듣기에 동의',custom_id:consentButtonId('y',callId)},
+ {type:2,style:2,label:'동의 거두기',custom_id:consentButtonId('n',callId)},
+]}];
 
 /** Orders one speaker's packets by RTP sequence (late and duplicate packets included once), wrap-around aware. */
 export class JitterBuffer {
@@ -69,8 +92,10 @@ export interface VoiceCallHost {
  botId():string|null;
  /** Sends a payload on the main gateway (op 4 Voice State Update); false when not connected. */
  gatewaySend(payload:{op:number;d:unknown}):boolean;
- /** Posts a plain message to a text channel. */
- post(channelId:string,content:string):Promise<void>;
+ /** Posts a plain message to a text channel, with buttons when given. */
+ post(channelId:string,content:string,components?:readonly unknown[]):Promise<void>;
+ /** The owner's voice-call layer (voice-calls.ts); absent or off: calls work without it. */
+ sessions?:VoiceSessionGate|undefined;
  /** A REST call (Stage channels: speaking permission). */
  rest?(method:'PATCH',path:string,body:object):Promise<{ok:boolean;status:number}>;
  isAllowed(userId:string):boolean;
@@ -79,7 +104,15 @@ export interface VoiceCallHost {
  voice?:Pick<NativeVoice,'transcribe'|'speak'|'audioFile'>|undefined;
  report?(message:string):void;
 }
+export interface VoiceSessionGate {
+ enabled():Promise<boolean>;
+ /** A call ready to start, or why it may not. */
+ open(input:{transport:VoiceTransport;host:Omit<VoiceSessionHost,'closed'>;engine?:VoiceCallEngine;startedBy:string;timing:VoiceSessionTiming;codec:VoiceCallCodec}):Promise<{session:VoiceCallSession}|{refusal:string}>;
+}
 export interface VoiceCallOptions {
+ codec?:VoiceCallCodec;
+ /** Length of a "minute" of the call limit (tests). */
+ minuteMs?:number;
  encoder?:VoiceOpusEncoder;
  connection?:VoiceConnectionOptions;
  /** Silence that ends an utterance (default 900 ms). */
@@ -114,6 +147,9 @@ interface Call {
  idle?:NodeJS.Timeout|undefined;
  notes:Set<string>;
  turns:number;
+ /** The call as the voice-call layer runs it. */
+ layer?:{session:VoiceCallSession;transport:DiscordVoiceTransport}|undefined;
+ rejoins:number;
 }
 
 export type VoiceCallStatus={guildId:string;channelId:string;textChannelId:string;state:Call['state'];stage:boolean;speaking:boolean;queued:number};
@@ -160,8 +196,11 @@ export class DiscordVoiceCalls {
   else people.delete(state.user_id);
   const call=this.calls.get(guildId);
   if(!call)return;
+  if(call.layer&&state.user_id!==this.host.botId()&&state.member?.user.bot!==true){
+   if(state.channel_id===call.channelId)call.layer.transport.joined({id:state.user_id,name:this.nameOf(guildId,state.user_id),bot:false});else call.layer.transport.left(state.user_id);
+  }
   if(state.user_id===this.host.botId()){
-   if(!state.channel_id){if(call.state!=='leaving')void this.end(call,'-# 🎙️ 음성 채널에서 연결이 끊겼습니다.',false);return;}
+   if(!state.channel_id){if(call.state!=='leaving')void this.end(call,'-# 🎙️ 음성 채널에서 연결이 끊겼습니다.',false,'removed');return;}
    if(state.channel_id!==call.channelId)call.channelId=state.channel_id;
    call.session=state.session_id;
    if(state.suppress&&call.stage&&call.state==='connected')void this.unsuppress(call);
@@ -189,6 +228,7 @@ export class DiscordVoiceCalls {
   const command=parseVoiceCallCommand(input.text);
   if(!command)return null;
   if(!input.guildId)return '음성 채널은 서버 채널에서만 쓸 수 있습니다. 서버의 텍스트 채널에서 `/voice join`을 써 주세요.';
+  if(command.action==='consent'||command.action==='withdraw')return this.consent(this.calls.get(input.guildId),input.userId,command.action==='consent');
   if(!this.host.isManager(input.userId))return '🎙️ 음성 채널 참여·퇴장은 관리자만 할 수 있습니다.';
   if(command.action==='leave'){
    const call=this.calls.get(input.guildId);
@@ -201,12 +241,27 @@ export class DiscordVoiceCalls {
   if(!channelId)return '🎙️ 먼저 음성 채널에 들어간 뒤 `/voice join`을 쓰거나, 들어갈 채널을 지정하세요: `/voice join channel:#채널`.';
   const known=this.channels.get(channelId);
   if(known&&(known.guildId!==input.guildId||!(voiceChannelTypes as readonly number[]).includes(known.type)))return '🎙️ <#'+channelId+'>은(는) 이 서버의 음성 채널이 아닙니다.';
+  const layered=await this.host.sessions?.enabled()??false;
   const existing=this.calls.get(input.guildId);
   if(existing?.channelId===channelId&&existing.state!=='leaving')return '🎙️ 이미 <#'+channelId+'>에 '+(existing.state==='connected'?'들어가 있습니다.':'들어가는 중입니다.');
+  if(command.engine&&!layered)return '🎙️ 엔진은 새 음성 통화 기능에서만 고를 수 있습니다. 소유자가 설정 › 에이전트 › 기본 › 음성 통화에서 켜야 합니다.';
   if(existing)await this.end(existing,'-# 🎙️ <#'+channelId+'>(으)로 옮깁니다.');
   if(!this.host.botId())return '🎙️ Discord에 아직 연결되지 않았습니다. 잠시 뒤 다시 시도하세요.';
   const stage=known?.type===stageType;
-  const call:Call={guildId:input.guildId,channelId,textChannelId:input.textChannelId,by:input.userId,state:'joining',stage,controller:new AbortController(),speakers:new Map(),blocked:new Set(),queue:Promise.resolve(),queued:0,notes:new Set(),turns:0};
+  const call:Call={guildId:input.guildId,channelId,textChannelId:input.textChannelId,by:input.userId,state:'joining',stage,controller:new AbortController(),speakers:new Map(),blocked:new Set(),queue:Promise.resolve(),queued:0,notes:new Set(),turns:0,rejoins:0};
+  if(layered){
+   // Taken before the call is opened: a second join at the same moment finds this one instead of opening a call nobody holds.
+   if(this.calls.has(input.guildId))return '🎙️ 이미 다른 통화에 들어가는 중입니다.';
+   this.calls.set(input.guildId,call);
+   const free=()=>{if(this.calls.get(call.guildId)===call)this.calls.delete(call.guildId);};
+   let refusal:string|null;
+   try{refusal=await this.openLayer(call,known?.name??null,command.engine);}catch(error){free();throw error;}
+   if(refusal){free();return '🎙️ '+refusal;}
+   // Ended meanwhile (leave, or a join of another channel): the call that was just opened is closed again.
+   if(call.controller.signal.aborted){await call.layer!.session.close('hangup');return '🎙️ <#'+channelId+'>에 들어가기 전에 통화가 끝났습니다.';}
+   void call.layer!.session.start().catch(error=>{this.host.report?.('음성 통화 시작 실패: '+(error instanceof Error?error.message:String(error)));});
+   return '🎙️ <#'+channelId+'>에 들어가는 중입니다. 들어가면 <#'+input.textChannelId+'>에 동의 안내를 올립니다. 동의한 사람의 말만 듣습니다.';
+  }
   this.calls.set(input.guildId,call);
   void this.join(call).catch(error=>{this.host.report?.('음성 채널 참여 실패: '+(error instanceof Error?error.message:String(error)));});
   const tool=await this.encoder.tool().catch(()=>null);
@@ -219,15 +274,62 @@ export class DiscordVoiceCalls {
   if(!call)return null;
   const dave=call.connection?.dave;
   const e2ee=dave&&dave.protocolVersion>0?(dave.encrypting?' · 🔒 종단간 암호화(DAVE) 에포크 '+String(dave.epoch)+(dave.privacyCode?' · 확인 코드 '+dave.privacyCode.replace(/(\d{5})(?=\d)/g,'$1 '):''):' · 🔒 종단간 암호화 준비 중'):'';
+  const view=call.layer?.session.view();
+  if(view)return '🎙️ 음성 채널 <#'+call.channelId+'>: '+({connecting:'들어가는 중',connected:'참여 중',reconnecting:'다시 연결하는 중',closed:'나가는 중'} as const)[view.state]+' · '+(view.engine==='pipeline'?'기본 엔진':'OpenAI Realtime')+e2ee
+   +' · 동의 '+view.consented+'/'+view.participants+'명 · '+view.metrics.minutes.toFixed(1)+'/'+view.maxMinutes+'분'+(view.working?' · 작업 '+view.working+'개':'')
+   +(view.metrics.cost.kind==='estimated'?' · 추정 $'+view.metrics.cost.usd!.toFixed(3):view.metrics.cost.kind==='unknown'?' · 비용 알 수 없음':'')+' · 기록 채널 <#'+call.textChannelId+'>\n-# `/voice consent` 동의 · `/voice withdraw` 동의 거두기';
   return '🎙️ 음성 채널 <#'+call.channelId+'>: '+(call.state==='connected'?'참여 중':call.state==='joining'?'들어가는 중':'나가는 중')+e2ee+(call.playing?' · 말하는 중':'')+(call.queued?' · 대기 '+call.queued+'개':'')+' · 기록 채널 <#'+call.textChannelId+'>';
  }
  status():VoiceCallStatus[]{return [...this.calls.values()].map(call=>({guildId:call.guildId,channelId:call.channelId,textChannelId:call.textChannelId,state:call.state,stage:call.stage,speaking:!!call.playing,queued:call.queued}));}
 
  // ---- Joining and leaving ----
 
+ /** A call of the voice-call layer; returns why it may not start. */
+ private async openLayer(call:Call,name:string|null,engine?:VoiceCallEngine):Promise<string|null>{
+  const codec=this.options.codec??new LocalVoiceCodec();
+  const transport=new DiscordVoiceTransport(randomUUID(),name??'음성 채널 '+call.channelId,{
+   open:async()=>{await this.join(call);if(call.state!=='connected')throw new Error('Discord 음성 채널에 연결하지 못했습니다.');},
+   leave:()=>this.end(call,''),
+   participants:()=>this.people(call.guildId,call.channelId).map(id=>({id,name:this.nameOf(call.guildId,id),bot:false})),
+   receivingChanged:()=>{if(call.connection)this.refreshWants(call,call.connection);},
+  },this.encoder,codec);
+  const {silenceMs,minSpeechMs,maxSpeechMs,bargeInMs,maxQueue,minuteMs}=this.options;
+  const opened=await this.host.sessions!.open({transport,codec,startedBy:call.by,...engine?{engine}:{},
+   timing:{...typeof silenceMs==='number'?{silenceMs}:{},...typeof minSpeechMs==='number'?{minSpeechMs}:{},...typeof maxSpeechMs==='number'?{maxSpeechMs}:{},...typeof bargeInMs==='number'?{bargeInMs}:{},...typeof maxQueue==='number'?{maxQueue}:{},...typeof minuteMs==='number'?{minuteMs}:{}},
+   host:{
+    // The platform's user id, authenticated by Discord, against the allow list as it is now.
+    identify:id=>this.host.isAllowed(id)?{userId:id,name:this.nameOf(call.guildId,id)}:null,
+    mention:speaker=>'<@'+speaker.userId+'>',
+    submit:({key,message,title,speaker})=>this.host.agent.submitExternal({channel:'discord',externalRef:call.textChannelId,title,message,idempotencyKey:key,spoken:true,...speaker.name?{sender:speaker.name.slice(0,100)}:{},
+     origin:{kind:'guild',channelId:call.textChannelId,guildId:call.guildId,userId:speaker.userId,...speaker.name?{userName:speaker.name.slice(0,100)}:{}}}),
+    completion:runId=>this.host.agent.completion(runId),
+    post:async(text,kind)=>{for(const [index,chunk] of chunks(text).entries())await this.host.post(call.textChannelId,chunk,kind==='consent'&&index===0?consentButtons(transport.sessionId):undefined);},
+    report:message=>this.host.report?.(message),
+   }});
+  if('refusal' in opened)return opened.refusal;
+  call.layer={session:opened.session,transport};
+  return null;
+ }
+ private consent(call:Call|undefined,userId:string,yes:boolean):string{
+  if(!call)return '🎙️ 이 서버에서 진행 중인 음성 통화가 없습니다.';
+  if(!call.layer)return '🎙️ 이 통화는 동의 기능 없이 시작했습니다. 허용된 사용자의 말을 듣고 있습니다.';
+  return (yes?call.layer.session.consent(userId):call.layer.session.withdraw(userId)).message;
+ }
+ /** A press of the consent buttons; null when it is about a call that is over. */
+ consentButton(button:{consent:boolean;callId:string},userId:string):string{
+  const call=[...this.calls.values()].find(item=>item.layer?.session.id===button.callId);
+  return call?this.consent(call,userId,button.consent):'🎙️ 이미 끝난 통화의 버튼입니다.';
+ }
+
  private async join(call:Call){
-  const sent=this.host.gatewaySend({op:4,d:{guild_id:call.guildId,channel_id:call.channelId,self_mute:false,self_deaf:false}});
-  if(!sent){await this.end(call,'-# ⚠️ Discord 게이트웨이에 연결되어 있지 않아 음성 채널에 들어가지 못했습니다.',false);return;}
+  if(!this.requestJoin(call)){await this.end(call,'-# ⚠️ Discord 게이트웨이에 연결되어 있지 않아 음성 채널에 들어가지 못했습니다.',false,'transport-error');return;}
+  const joined=await this.awaitJoin(call);
+  if(call.controller.signal.aborted)return;
+  if(!joined){await this.end(call,'-# ⚠️ 음성 채널 <#'+call.channelId+'>에 들어가지 못했습니다. 봇에 "연결(Connect)"·"말하기(Speak)" 권한이 있는지, 채널 인원이 가득 차지 않았는지 확인하세요.',true,'transport-error');return;}
+  await this.connect(call,false);
+ }
+ private requestJoin(call:Call){return this.host.gatewaySend({op:4,d:{guild_id:call.guildId,channel_id:call.channelId,self_mute:false,self_deaf:false}});}
+ private async awaitJoin(call:Call):Promise<boolean>{
   const joined=await new Promise<boolean>(resolve=>{
    const timer=setTimeout(()=>resolve(false),this.options.joinTimeoutMs??10_000);
    call.joined={resolve:()=>{clearTimeout(timer);resolve(true);}};
@@ -235,14 +337,24 @@ export class DiscordVoiceCalls {
    this.maybeJoined(call);
   });
   call.joined=undefined;
+  return joined;
+ }
+ /** The voice connection of a layered call broke for good: the channel is joined again (a new voice session), and the call goes on. */
+ private async rejoin(call:Call,error:VoiceConnectError){
+  call.layer!.transport.lost();
+  call.state='joining';call.session=undefined;call.server=undefined;
+  const failed='-# ⚠️ 음성 연결이 끊겼고 다시 들어가지 못했습니다: '+error.message;
+  if(++call.rejoins>5||!this.requestJoin(call)){await this.end(call,failed,true,'transport-error');return;}
+  const joined=await this.awaitJoin(call);
   if(call.controller.signal.aborted)return;
-  if(!joined){await this.end(call,'-# ⚠️ 음성 채널 <#'+call.channelId+'>에 들어가지 못했습니다. 봇에 "연결(Connect)"·"말하기(Speak)" 권한이 있는지, 채널 인원이 가득 차지 않았는지 확인하세요.');return;}
-  await this.connect(call,false);
+  if(!joined){await this.end(call,failed,true,'transport-error');return;}
+  await this.connect(call,true);
  }
 
  private async connect(call:Call,again:boolean){
   const botId=this.host.botId();
   if(!botId||!call.session||!call.server)return;
+  call.layer?.transport.lost();
   call.connection?.close();
   const info:VoiceServerInfo={endpoint:call.server.endpoint,token:call.server.token,guildId:call.guildId,userId:botId,sessionId:call.session,channelId:call.channelId};
   const connection=new VoiceConnection(info,{
@@ -250,7 +362,11 @@ export class DiscordVoiceCalls {
    onSpeaking:event=>this.speakingUser(call,connection,event.userId,event.ssrc),
    onClientDisconnect:userId=>{for(const [ssrc,speaker] of call.speakers)if(speaker.userId===userId){clearTimeout(speaker.timer);call.speakers.delete(ssrc);}},
    // A failed handshake is reported by connect() below; this is a connection that worked and then ended.
-   onClose:error=>{if(error&&call.connection===connection&&call.state==='connected')void this.end(call,'-# ⚠️ 음성 연결이 끊겼습니다: '+error.message);},
+   onClose:error=>{
+    if(!error||call.connection!==connection||call.state!=='connected')return;
+    if(call.layer&&!(error.code!==null&&finalCodes.has(error.code))){void this.rejoin(call,error);return;}
+    void this.end(call,'-# ⚠️ 음성 연결이 끊겼습니다: '+error.message,true,'transport-error');
+   },
   },this.options.connection);
   call.connection=connection;
   try{
@@ -258,13 +374,14 @@ export class DiscordVoiceCalls {
   }catch(error){
    if(call.connection!==connection||call.controller.signal.aborted)return;
    const failure=error instanceof VoiceConnectError?error:new VoiceConnectError(String(error),null);
-   await this.end(call,'-# ⚠️ 음성 채널 <#'+call.channelId+'>에 연결하지 못했습니다: '+failure.message+(failure.dave?'\n-# Discord는 2026년 3월부터 일반 음성 채널에 종단간 암호화(DAVE)를 요구합니다. AgentOS는 DAVE로 접속하지만 이번 종단간 암호화 협상(MLS)은 실패했습니다. 종단간 암호화가 없는 Stage 채널에서는 DAVE 없이도 쓸 수 있습니다.':''));
+   await this.end(call,'-# ⚠️ 음성 채널 <#'+call.channelId+'>에 연결하지 못했습니다: '+failure.message+(failure.dave?'\n-# Discord는 2026년 3월부터 일반 음성 채널에 종단간 암호화(DAVE)를 요구합니다. AgentOS는 DAVE로 접속하지만 이번 종단간 암호화 협상(MLS)은 실패했습니다. 종단간 암호화가 없는 Stage 채널에서는 DAVE 없이도 쓸 수 있습니다.':''),true,'transport-error');
    return;
   }
   if(call.controller.signal.aborted){connection.close();return;}
   call.state='connected';
+  call.layer?.transport.attach(connection);
   if(call.stage)await this.unsuppress(call);
-  if(!again){
+  if(!again&&!call.layer){
    const tool=await this.encoder.tool().catch(()=>null);
    const people=this.people(call.guildId,call.channelId);
    const listening=people.filter(id=>this.host.isAllowed(id));
@@ -289,30 +406,33 @@ export class DiscordVoiceCalls {
   const anyone=this.people(call.guildId,call.channelId).length>0;
   if(anyone){clearTimeout(call.idle);call.idle=undefined;return;}
   if(call.idle)return;
-  call.idle=setTimeout(()=>{call.idle=undefined;if(!this.people(call.guildId,call.channelId).length)void this.end(call,'-# 👋 음성 채널 <#'+call.channelId+'>에 아무도 없어 나왔습니다.');},this.options.idleMs??180_000);
+  call.idle=setTimeout(()=>{call.idle=undefined;if(!this.people(call.guildId,call.channelId).length)void this.end(call,'-# 👋 음성 채널 <#'+call.channelId+'>에 아무도 없어 나왔습니다.',true,'idle');},this.options.idleMs??180_000);
   call.idle.unref?.();
  }
 
  /** Leaves a call: Voice State Update without a channel (unless Discord already took the bot out), the connection closed, the state posted. */
- private async end(call:Call,message:string,update=true){
-  if(call.state==='leaving'&&!this.calls.has(call.guildId))return;
+ private async end(call:Call,message:string,update=true,reason:VoiceCloseReason='hangup'){
+  if(call.state==='leaving'&&this.calls.get(call.guildId)!==call)return;
   call.state='leaving';
   if(this.calls.get(call.guildId)===call)this.calls.delete(call.guildId);
   call.controller.abort();
   call.playing?.abort();
   clearTimeout(call.idle);
+  // Not awaited: closing the session leaves the transport, which comes back here.
+  if(call.layer){call.layer.transport.end();void call.layer.session.close(reason);}
   for(const speaker of call.speakers.values())clearTimeout(speaker.timer);
   call.speakers.clear();
   const connection=call.connection;call.connection=undefined;
   connection?.close();
   if(update)this.host.gatewaySend({op:4,d:{guild_id:call.guildId,channel_id:null,self_mute:false,self_deaf:false}});
-  await this.post(call,message);
+  if(message)await this.post(call,message);
  }
  /** Every call ends (the Discord channel stopped or was switched off). */
  closeAll(){
   for(const call of [...this.calls.values()]){
    call.state='leaving';this.calls.delete(call.guildId);
    call.controller.abort();call.playing?.abort();clearTimeout(call.idle);
+   if(call.layer){call.layer.transport.end();void call.layer.session.close('shutdown');}
    for(const speaker of call.speakers.values())clearTimeout(speaker.timer);
    call.connection?.close();
   }
@@ -322,9 +442,16 @@ export class DiscordVoiceCalls {
 
  private speakingUser(call:Call,connection:VoiceConnection,userId:string,ssrc:number){
   if(userId===this.host.botId())return;
+  if(call.layer){this.refreshWants(call,connection);return;}
   if(this.host.isAllowed(userId)){if(call.blocked.delete(ssrc))this.sinkWants(call,connection);return;}
   // Someone not allowed: the voice server stops sending their audio at all.
   if(!call.blocked.has(ssrc)){call.blocked.add(ssrc);this.sinkWants(call,connection);}
+ }
+ /** A layered call: the voice server stops sending everybody who has not consented. */
+ private refreshWants(call:Call,connection:VoiceConnection){
+  const blocked=new Set(connection.speakers().filter(([,userId])=>userId!==this.host.botId()&&!call.layer!.transport.wants(userId)).map(([ssrc])=>ssrc));
+  if(blocked.size===call.blocked.size&&[...blocked].every(ssrc=>call.blocked.has(ssrc)))return;
+  call.blocked=blocked;this.sinkWants(call,connection);
  }
  private sinkWants(call:Call,connection:VoiceConnection){
   const wants:Record<string,number>={any:100};
@@ -334,6 +461,7 @@ export class DiscordVoiceCalls {
 
  private audio(call:Call,connection:VoiceConnection,audio:VoiceAudio){
   if(call.state!=='connected'||call.connection!==connection)return;
+  if(call.layer){call.layer.transport.receive(audio);return;}
   const userId=audio.userId;
   // Unknown (no op 5 yet) or not allowed: dropped unread.
   if(!userId||userId===this.host.botId()||!this.host.isAllowed(userId))return;
