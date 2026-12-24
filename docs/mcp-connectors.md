@@ -4,6 +4,7 @@
 커넥터가 만드는 것은 **일반 MCP 서버**입니다. 관리 탭의 서버 목록에 같이 나타나고, 편집·끄기·삭제·도구별 정책도 같습니다
 (어느 커넥터로 만들었는지는 Control 비공개 저장소 `mcp-connectors.json`에 서버 ID별로만 적어 둡니다).
 
+- 찾아보기 탭 아래의 **GitHub MCP 레지스트리**(원격 서버 카탈로그)는 [mcp-registry.md](mcp-registry.md)에 따로 적었습니다.
 - 구현: `apps/control/src/mcp-connectors.ts`, 카탈로그 정의 `packages/contracts/src/mcp-connectors.ts`
 - 화면: `apps/web/src/mcp-connectors.tsx`(탭·검색·필터·카드·연결됨 목록·"+ 연결 추가하기"), `mcp-connector-modal.tsx`(팝업들),
   `mcp-connector-meta.ts`(카드 묶기·할 수 있는 것·상태), `mcp-connector-icons.tsx`(단순 SVG 아이콘), `mcp-server-parts.tsx`(서버 폼·관리),
@@ -33,7 +34,9 @@
 |---|---|---|
 | `gog` | Google Workspace | gog CLI — 이 Mac에 로그인한 계정 · Google 캘린더 · 공식 원격 서버 (Google) |
 | `google-calendar` | (카드 없음, `partOf: 'gog'`) | Google Workspace 팝업의 유형. 예전 "gog로 (간단)"은 `hidden` — 그것으로 만든 서버가 있을 때만 보임 |
-| `afterglow` | OpenStack | Afterglow MCP — OAuth 로그인 · Afterglow MCP — 개인 액세스 토큰 |
+| `afterglow` | Afterglow | Afterglow MCP — OAuth 로그인 · Afterglow MCP — 개인 액세스 토큰 |
+
+Afterglow는 OpenStack을 관리하는 타사 커넥터이며 OpenStack 공식 MCP가 아닙니다. 기존 연결의 저장 라벨은 마이그레이션하지 않습니다.
 
 저장된 서버 이름(`gog`, `notion`, `afterglow`, `apple-home`)과 도구 이름(`mcp__gog__…`)은 그대로입니다. 새로 만드는 서버의 라벨은
 "<서비스> · <유형>"(예: "Google Workspace · gog CLI — 이 Mac에 로그인한 계정")이고, 이미 있는 서버의 라벨은 저장된 그대로입니다.
@@ -62,7 +65,7 @@
 | | BigQuery (원격) | `https://bigquery.googleapis.com/mcp` | Google OAuth (`bigquery`) | Google OAuth 클라이언트, BigQuery API |
 | | Compute Engine (원격) | `https://compute.googleapis.com/mcp` | Google OAuth (`compute`) | Google OAuth 클라이언트, Compute Engine API |
 | Google Home | 공식 원격 | `https://home.googleapis.com/mcp` | Google OAuth (`home.platform.v2`) | Google OAuth 클라이언트, Home API. Google Home Developers 조기 접근이 필요할 수 있음 |
-| OpenStack | Afterglow MCP — OAuth (권장) | `<Afterglow 주소>/api/v1/mcp` | OAuth(동적 등록 시도) | Afterglow에서 MCP 서비스 켜기(`service_mcp_enabled`) |
+| Afterglow | Afterglow MCP — OAuth (권장) | `<Afterglow 주소>/api/v1/mcp` | OAuth(동적 등록 시도) | Afterglow에서 MCP 서비스 켜기(`service_mcp_enabled`) |
 | | 개인 액세스 토큰 | 같은 주소 | 헤더 `Authorization: Bearer <토큰>` | Afterglow에서 만든 개인 액세스 토큰 |
 | Apple Home | AgentOS 내장 (macOS만) | `apps/control/src/mcp-builtin/apple-home.ts`(stdio, AgentOS의 Node) | 없음 | 홈 동작을 단축어로 만들어 두기 |
 

@@ -108,24 +108,19 @@ export function bounds(nodes:readonly {x:number;y:number;size?:number}[]){
  return {minX,minY,maxX,maxY};
 }
 
-/** Width of a label in pixels at `fontSize`, roughly: wide (Hangul, CJK) letters count as one em, the rest about 0.58 em. */
-export function labelWidth(text:string,fontSize=12){let width=0;for(const char of text)width+=/[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(char)?fontSize:fontSize*0.58;return width;}
-/**
- * Which labels fit: candidates in priority order, each a box beside its node; a label is skipped when it would overlap one already
- * placed or leave the canvas. `forced` labels (hovered, opened, found) are always placed first.
- */
-export function placeLabels(candidates:readonly {id:string;x:number;y:number;r:number;text:string;forced?:boolean}[],options:{width:number;height:number;budget:number;fontSize?:number}):Set<string>{
- const fontSize=options.fontSize??12,placed:{x0:number;y0:number;x1:number;y1:number}[]=[],shown=new Set<string>();
- const ordered=[...candidates.filter(item=>item.forced),...candidates.filter(item=>!item.forced)];
+export interface LabelBounds {x:number;y:number;width:number;height:number}
+/** Put the most important labels first, skipping collisions and ordinary labels that would leave the canvas. */
+export function placeLabels(candidates:readonly {id:string;x:number;y:number;r:number;bounds:LabelBounds;forced?:boolean}[],options:{width:number;height:number;budget:number}):Set<string>{
+ const placed:{x0:number;y0:number;x1:number;y1:number}[]=[],shown=new Set<string>();
  let free=0;
- for(const item of ordered){
+ for(const item of candidates){
   if(!item.forced&&free>=options.budget)break;
-  const w=labelWidth(item.text,fontSize),box={x0:item.x+item.r+3,y0:item.y-fontSize*0.7,x1:item.x+item.r+3+w,y1:item.y+fontSize*0.5};
-  if(!item.forced){
-   if(box.x0<0||box.x1>options.width||box.y0<0||box.y1>options.height)continue;
-   if(placed.some(other=>box.x0<other.x1&&box.x1>other.x0&&box.y0<other.y1&&box.y1>other.y0))continue;
-   free++;
-  }
+  // The label is drawn four pixels right of its node; reserve two pixels for the outline.
+  const b=item.bounds,x=item.x+item.r+4+b.x,y=item.y+b.y;
+  const box={x0:x-2,y0:y-2,x1:x+b.width+2,y1:y+b.height+2};
+  if(!item.forced&&(box.x0<0||box.x1>options.width||box.y0<0||box.y1>options.height))continue;
+  if(placed.some(other=>box.x0<other.x1&&box.x1>other.x0&&box.y0<other.y1&&box.y1>other.y0))continue;
+  if(!item.forced)free++;
   placed.push(box);shown.add(item.id);
  }
  return shown;

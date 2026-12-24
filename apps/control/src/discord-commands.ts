@@ -73,9 +73,10 @@ const options:Partial<Record<typeof nativeCommands[number]['name'],CommandOption
  * `/voice on|off`: spoken answers of this channel (handled by the channel itself, discord-voice.ts). `/voice join [channel]` and
  * `/voice leave` (managers): the agent in a voice or Stage channel (discord-voice-call.ts); read back as "/voice join <channel id>".
  */
-const voiceCommandBody={type:1,name:'voice',description:'음성 답변 켜기·끄기, 음성 채널 참여(join)·퇴장(leave)',options:[
- {type:3,name:'value',description:'on/off: 답변을 음성 파일로도 · join/leave: 음성 채널 참여·퇴장(관리자) · 비우면 상태',required:false,choices:choices(['on','off','join','leave'])},
+const voiceCommandBody={type:1,name:'voice',description:'음성 답변 켜기·끄기, 음성 채널 참여(join)·퇴장(leave)·동의(consent)',options:[
+ {type:3,name:'value',description:'on/off: 답변을 음성 파일로도 · join/leave: 음성 채널 참여·퇴장(관리자) · consent/withdraw: 듣기 동의·거두기',required:false,choices:choices(['on','off','join','leave','consent','withdraw'])},
  {type:7,name:'channel',description:'join할 음성·Stage 채널 (비우면 내가 있는 음성 채널)',required:false,channel_types:[2,13]},
+ {type:3,name:'engine',description:'join할 때 쓸 엔진 (비우면 설정의 기본값, realtime은 유료)',required:false,choices:choices(['pipeline','realtime'])},
 ],contexts:[0,1],integration_types:[0]};
 
 /**
@@ -139,7 +140,7 @@ export function commandMessage(interaction:CommandInteraction):string{
  const sub=interaction.data.options?.find(option=>option.type===1);
  if(sub){const inner=((sub as {options?:{value?:unknown}[]}).options??[]).map(option=>option.value===undefined?'':String(option.value).trim()).filter(Boolean).join(' ');return ('/'+interaction.data.name+' '+sub.name+(inner?' '+inner:'')).trim();}
  // In the order the command defines them ("/mode full 8h" whichever option was filled first).
- const order=(options[interaction.data.name as keyof typeof options]??[]).map(option=>option.name),rank=(name:string)=>{const at=order.indexOf(name);return at<0?order.length:at;};
+ const order=(interaction.data.name==='voice'?voiceCommandBody.options:options[interaction.data.name as keyof typeof options]??[]).map(option=>option.name),rank=(name:string)=>{const at=order.indexOf(name);return at<0?order.length:at;};
  const args=[...interaction.data.options??[]].sort((a,b)=>rank(a.name)-rank(b.name)).map(option=>option.value===undefined?'':String(option.value).trim()).filter(Boolean).join(' ');
  return ('/'+interaction.data.name+(args?' '+args:'')).trim();
 }

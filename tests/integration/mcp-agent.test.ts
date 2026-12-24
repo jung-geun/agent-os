@@ -2,21 +2,25 @@ import Fastify,{type FastifyInstance} from 'fastify';
 import {mkdir,mkdtemp,readFile,rm,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import {z} from 'zod';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
 import {Client as LegacyClient} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport as LegacyTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {AppError,type ModelStreamRequest} from '@agent-os/contracts';
-import {mcpConnectExamples,mcpTokenPattern,type McpClientCreated} from '@agent-os/contracts/mcp-agent';
+import {checkMcpConnection,mcpConnectExamples,mcpTokenPattern,type McpClientCreated} from '@agent-os/contracts/mcp-agent';
 import {permissionChoice} from '@agent-os/contracts/tool-permissions';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
-import {McpAgentTasks,McpClientService,mcpTaskChanged,registerMcpAgentRoutes} from '../../apps/control/src/mcp-agent.ts';
+import {McpAgentTasks,McpClientService,externalAgentOwner,mcpTaskChanged,registerExternalAgentOwnerRoutes,registerMcpAgentRoutes} from '../../apps/control/src/mcp-agent.ts';
+import {ExternalAgentAccess} from '../../apps/control/src/external-agent-access.ts';
+import {ExternalAgentTester} from '../../apps/control/src/external-agent-test.ts';
+import {AgentPrincipalService} from '../../apps/control/src/agent-principal.ts';
 import {agentRoutePolicy} from '../../apps/control/src/agent-route-policy.ts';
 import {roleOf} from '../../apps/control/src/run-policy.ts';
 import {mayAnswer} from '../../apps/control/src/native-async.ts';
 import {safety} from '../../apps/control/src/safety-runtime.ts';
-import {clientsTable,connectText} from '../../scripts/agentos-cli/mcp.ts';
+import {clientsTable,connectText,mcpCommand} from '../../scripts/agentos-cli/mcp.ts';
 import {installAgentOSSettings} from '../../apps/control/src/agentos-settings-tool.ts';
 import {permissionModeFile} from '../../apps/control/src/native-permission-mode.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
@@ -50,15 +54,23 @@ describe('AgentOS MCP server for external agents',()=>{
   return {text:'done: '+instruction.slice(0,60)};
  });
 
+ let principals:AgentPrincipalService;
+ let tokenClock=0;
+ let access:ExternalAgentAccess;
+ const publicOrigin='https://mcp.example.invalid';
+ const tailnetOrigin='https://fixture.tail.test.ts.net';
  beforeEach(async()=>{
+  tokenClock=0;
   safety.reset();signedIn=true;gate=undefined;audits.length=0;model.requests.length=0;
   f=await integrationFixture();
   const workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
   outside=await mkdtemp(join(tmpdir(),'mcp-agent-outside-'));
   agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async()=>{},failover:{retries:0}});
   await agent.start();await agent.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
-  clients=new McpClientService({store:f.store,audit:async(type,payload)=>{audits.push({type,payload});}});
+  access=new ExternalAgentAccess({store:f.store,origins:async()=>({local:base,tailnet:tailnetOrigin,public:[publicOrigin]}),audit:async(type,payload)=>{audits.push({type,payload});}});
+  clients=new McpClientService({access,now:()=>Date.now()+tokenClock,store:f.store,audit:async(type,payload)=>{audits.push({type,payload});}});
   await clients.load();
+  await access.start({enabled:()=>clients.olderEnabled(),setEnabled:value=>clients.setOlderEnabled(value),exposure:async()=>({allowTailnet:true,allowExternal:false})});
   agent.mcpRoster=clients.roster();
   installAgentOSSettings(agent,{agent,store:f.store,audit:async()=>{}});
   let current:McpAgentTasks|undefined;
@@ -70,7 +82,11 @@ describe('AgentOS MCP server for external agents',()=>{
    throw error;
   });
   const owner=async()=>{if(!signedIn)throw new AppError('unauthorized','Owner sign-in required',401);return f.owner;};
-  registerMcpAgentRoutes(app,{clients,tasks,exposure:async()=>({allowTailnet:true,allowExternal:false}),auth:{ownerPrincipal:owner,requireOwnerMutation:owner}});
+  principals=new AgentPrincipalService(f.db,publicOrigin);
+  principals.install(app);
+  registerMcpAgentRoutes(app,{clients,tasks,access});
+  const connection=externalAgentOwner(clients,access,new ExternalAgentTester(access));
+  registerExternalAgentOwnerRoutes(app,{owners:{mcp:connection,a2a:connection},auth:{ownerPrincipal:owner,requireOwnerMutation:owner}});
   base=await app.listen({host:'127.0.0.1',port:0});
  },60_000);
  afterEach(async()=>{
@@ -156,11 +172,68 @@ describe('AgentOS MCP server for external agents',()=>{
   expect(recent.some(entry=>entry.tool==='auth'&&!entry.ok&&entry.code==='invalid_token')).toBe(true);
   expect(audits.map(entry=>entry.type)).toEqual(expect.arrayContaining(['mcp_agent.enabled','mcp_agent.client_created','mcp_agent.client_revoked','mcp_agent.call']));
   // `agentos mcp connect` and `token list` print the same examples and rows.
-  const guide=connectText('http://127.0.0.1:1/mcp/agent','fake-token');
-  expect(guide).toContain('claude mcp add --transport http agentos http://127.0.0.1:1/mcp/agent');
+  const guide=connectText('http://127.0.0.1:1/mcp/agent');
+  expect(guide).toContain('Claude Code (.mcp.json)');
   expect(guide).toContain('[mcp_servers.agentos]');expect(guide).toContain('bearer_token_env_var = "AGENTOS_MCP_TOKEN"');
   expect(clientsTable((listed.json.items as never[]))[0]).toContain('fake-client');
-  expect(mcpConnectExamples('http://127.0.0.1:1/mcp/agent','fake-token').claudeCode).toBe('claude mcp add --transport http agentos http://127.0.0.1:1/mcp/agent --header "Authorization: Bearer fake-token"');
+  expect(mcpConnectExamples('http://127.0.0.1:1/mcp/agent').claudeCode).toContain('Bearer ${AGENTOS_MCP_TOKEN}');
+ },60_000);
+
+ it('distinguishes local, tailnet, public, Host, Origin and native initialize requests',async()=>{
+  const {token}=await issue();
+  const initialize=(protocolVersion='2025-06-18',name='codex-mcp-client')=>({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion,capabilities:{},clientInfo:{name,version:'0.0.0-fixture'}}});
+  const endpoint=new URL(base+'/mcp/agent');
+  const out:string[]=[],err:string[]=[];
+  const cli={home:join(outside,'no-local-control'),io:{tty:false,styled:false,colour:false,width:80,out:(text:string)=>{out.push(text);},err:(text:string)=>{err.push(text);}}};
+  expect(await mcpCommand(['connect','--url',publicOrigin,'--json'],cli)).toBe(0);
+  expect(JSON.parse(out.pop()!)).toMatchObject({url:publicOrigin+'/mcp/agent'});
+  expect(await mcpCommand(['connect','--url',publicOrigin,'--env','NAME=fixture-value'],cli)).toBe(2);
+  expect(err.pop()).not.toContain('fixture-value');
+  expect(await mcpCommand(['check','--url',publicOrigin+'/mcp','--json'],cli)).toBe(1);
+  expect(JSON.parse(out.pop()!)).toMatchObject({code:'wrong_path'});
+  expect(await checkMcpConnection(endpoint,token)).toMatchObject({status:404,code:'mcp_disabled'});
+  await enable();
+  // Inject wire headers to model loopback reverse proxies, without contacting any remote host.
+  const send=(headers:Record<string,string>,body:unknown=initialize())=>app.inject({method:'POST',url:'/mcp/agent',remoteAddress:'127.0.0.1',headers:{host:new URL(base).host,authorization:'bearer '+token,'content-type':'application/json',accept:'application/json, text/event-stream',...headers},payload:JSON.stringify(body)});
+  const refuse=async(headers:Record<string,string>,code:string,network?:string)=>{
+   const response=await send(headers);
+   expect(response.statusCode).toBe(403);
+   expect(response.headers['x-agentos-mcp']).toBe('agent');
+   expect(response.json()).toMatchObject({error:{code,message:expect.stringMatching(/[가-힣]/),...network?{network}:{}}});
+  };
+  const external={host:new URL(publicOrigin).host,'x-forwarded-for':'198.51.100.42'};
+  const tailnet={host:new URL(tailnetOrigin).host,'x-forwarded-for':'198.51.100.42, 100.64.0.12'};
+  await refuse(external,'network_not_allowed','external');
+  await refuse({host:external.host},'network_not_allowed','external');
+  await refuse({...tailnet,'cf-ray':'synthetic-ray'},'network_not_allowed','external');
+  await refuse({'x-forwarded-for':'127.0.0.1'},'network_not_allowed','external');
+  await access.setScope('mcp',{scope:'tailnet'});
+  expect((await send(tailnet)).statusCode).toBe(200);
+  await access.setScope('mcp',{scope:'local'});
+  await refuse(tailnet,'network_not_allowed','tailnet');
+  await access.setScope('mcp',{scope:'public',confirm:true});
+  await refuse({...external,host:'unknown.example.invalid'},'host_not_allowed');
+  await refuse({...external,origin:'https://other.example.invalid'},'origin_not_allowed');
+  await refuse({...external,origin:'null'},'origin_not_allowed');
+  await refuse({...external,origin:publicOrigin,'sec-fetch-site':'cross-site'},'origin_not_allowed');
+  expect((await send({...external,origin:publicOrigin})).statusCode).toBe(200);
+  for(const [name,version,ua] of [['codex-mcp-client','2025-06-18','codex_cli_rs/fixture'],['claude-code','2025-11-25','claude-cli/fixture'],['generic','2026-07-28',''],['generic','2099-01-01','non-browser-fixture']] as const){
+   const response=await send({...external,...ua?{'user-agent':ua}:{}},initialize(version,name));
+   expect(response.statusCode).toBe(200);
+   expect(response.body).toContain('protocolVersion');
+  }
+  const unsupported=await send({...external,'mcp-protocol-version':'2099-01-01'},{jsonrpc:'2.0',id:2,method:'tools/list'});
+  expect(unsupported.statusCode).toBe(400);
+  expect(await checkMcpConnection(endpoint)).toMatchObject({status:401,code:'missing_token'});
+  expect(await checkMcpConnection(endpoint,'fake-invalid')).toMatchObject({status:401,code:'invalid_token'});
+  expect(await checkMcpConnection(endpoint,token)).toMatchObject({status:200,code:'connected'});
+  const agentCredential=await principals.mint({actor:{kind:'main',id:randomUUID()},purpose:'tools'});
+  expect(await checkMcpConnection(endpoint,agentCredential.token)).toMatchObject({status:403,code:'agent_forbidden_account_scope'});
+  await principals.revoke(agentCredential.token);
+  expect(await checkMcpConnection(endpoint,agentCredential.token)).toMatchObject({status:401,code:'unauthorized'});
+  const expiring=await issue({expiresInDays:1});
+  tokenClock=2*24*60*60*1000;
+  expect(await checkMcpConnection(endpoint,expiring.token)).toMatchObject({status:401,code:'expired_token'});
  },60_000);
 
  it('creates a task and waits for its answer now, with progress, the 🔌 MCP origin, an untrusted-instruction mark and a structured output',async()=>{

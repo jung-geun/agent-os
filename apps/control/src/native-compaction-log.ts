@@ -6,6 +6,8 @@ import type {NativeModelUsage} from '@agent-os/contracts/native-stats';
 import type {Database} from '@agent-os/db';
 import {HostAssistant} from '../../../packages/runner/src/harness/pi-model-stream.ts';
 import {compactedView,compactionPrompt,estimateContext,keepAfter,messageTokens,planCut,transcriptText,usageOf,type Compaction} from './native-compaction.ts';
+import {describeProviderFailure,parseProviderFailure} from '@agent-os/providers/provider-errors';
+import {localDigestNotice} from './native-compaction-recovery.ts';
 import {streamTimer} from './native-stats.ts';
 
 /**
@@ -36,7 +38,7 @@ export interface SummaryDeps {
  /** Journals the usage record of the summary request (or its error) and returns it. */
  note(message:unknown,timer:ReturnType<typeof streamTimer>):Promise<NativeModelUsage>;
 }
-export interface SummaryResult {summary:string;usage:NativeModelUsage;/** Tokens the provider reported, and the part read from its cache. */used:number;cacheRead:number;durationMs:number}
+export interface SummaryResult {summary:string;usage?:NativeModelUsage;method?:'local';/** Tokens the provider reported, and the part read from its cache. */used:number;cacheRead:number;durationMs:number}
 /** Asks the model for the summary; throws an AppError (service_unavailable) when it fails, stops early or writes nothing. */
 export async function requestSummary(deps:SummaryDeps,input:{text:string;focus?:string|undefined;maxTokens:number;structured?:boolean|undefined;files?:TrackedFiles|undefined}):Promise<SummaryResult>{
  const request=wireJson({context:{systemPrompt:summaryPrompt(input.focus,input.structured),messages:[{role:'user',content:input.text,timestamp:Date.now()}],tools:[]},options:{maxTokens:input.maxTokens}});
@@ -45,8 +47,13 @@ export async function requestSummary(deps:SummaryDeps,input:{text:string;focus?:
  for await(const event of deps.stream(request)){
   timer.see(event.type);
   if(event.type==='error'){
-   const noted=await deps.note(event.error,timer);
-   throw new AppError('service_unavailable','컨텍스트 요약 요청이 실패했습니다'+(noted.errorMessage?': '+clip(noted.errorMessage,300):'.'),503);
+   await deps.note(event.error,timer);
+   const error=HostAssistant.safeParse(event.error),reply=error.success?error.data:undefined;
+   const failure=parseProviderFailure(reply?.errorMessage,reply?.errorCode);
+   const size=reply?.usage;
+   throw Object.assign(new AppError(failure.code,'컨텍스트 요약 요청이 실패했습니다: '+describeProviderFailure(failure),503,false,{providerError:failure}),{
+    used:size?Math.max(size.totalTokens,size.input+size.output+size.cacheRead+size.cacheWrite):0,cacheRead:size?.cacheRead??0,
+   });
   }
   if(event.type!=='done')continue;
   usage=await deps.note(event.message,timer);
@@ -59,6 +66,7 @@ export async function requestSummary(deps:SummaryDeps,input:{text:string;focus?:
   else if(reply.stopReason!=='stop')throw Object.assign(new AppError('service_unavailable','컨텍스트 요약이 끝까지 쓰이지 않았습니다.',503),{used,cacheRead});
  }
  if(!summary||!usage)throw Object.assign(new AppError('service_unavailable','컨텍스트 요약이 비어 있습니다.',503),{used,cacheRead});
+ if(/\[앞부분 생략\]|… \[잘림\]|\[이미지\]/.test(input.text))summary+='\n\n[요약 입력에서 일부 텍스트 또는 이미지 원본이 생략되었습니다.]';
  if(input.files)summary+=filesSection(input.files);
  return {summary,usage,used,cacheRead,durationMs:usage.durationMs??Date.now()-timer.startedAt};
 }
@@ -74,10 +82,11 @@ export function compactionRecord(input:{trigger:NativeCompactionTrigger;before:n
   windowBefore:percentOf(before,window),windowAfter:percentOf(after,window),
   messagesBefore:input.messagesBefore,messagesAfter:input.messagesAfter,
   summaryChars:input.summary.length,summaryTokens:Math.ceil(Buffer.byteLength(input.summary)/bytesPerToken),
-  summaryExcerpt:clip(input.summary.replace(/\s+/g,' ').trim(),compactionExcerptLength),
+  summaryExcerpt:result.method==='local'?localDigestNotice:clip(input.summary.replace(/\s+/g,' ').trim(),compactionExcerptLength),
   ...input.focus?{focus:clip(input.focus,500)}:{},
-  model:input.model.id,...input.model.name&&input.model.name!==input.model.id?{modelName:input.model.name}:{},
-  inputTokens:usage.input+usage.cacheWrite,outputTokens:usage.output,cacheReadTokens:usage.cacheRead,cost:usage.cost,durationMs:Math.round(result.durationMs),
+  ...result.method!=='local'?{model:input.model.id,...input.model.name&&input.model.name!==input.model.id?{modelName:input.model.name}:{}}:{},
+  ...result.method?{method:result.method}:{},
+  ...usage?{inputTokens:usage.input+usage.cacheWrite,outputTokens:usage.output,cacheReadTokens:usage.cacheRead,cost:usage.cost}:{},durationMs:Math.round(result.durationMs),
  };
  return NativeCompactionRecord.parse(fields);
 }
@@ -120,7 +129,7 @@ function withoutMeasurements(messages:readonly AgentMessage[]):AgentMessage[]{
  * Compacts a stored conversation (the transcript the next run starts from) because the owner asked, whatever its size. Returns the
  * new transcript and the record; throws an AppError (`compaction_skipped` when there is too little to summarize).
  */
-export async function compactStored(deps:SummaryDeps,input:{messages:AgentMessage[];contextWindow:number;maxTokens:number;focus?:string|undefined;model:{id:string;name?:string|undefined};policy?:CompactionPolicy|undefined}):Promise<{messages:AgentMessage[];record:NativeCompactionRecord}>{
+export async function compactStored(deps:SummaryDeps,input:{messages:AgentMessage[];contextWindow:number;maxTokens:number;focus?:string|undefined;model:{id:string;name?:string|undefined};policy?:CompactionPolicy|undefined}):Promise<{messages:AgentMessage[];summary:string;record:NativeCompactionRecord}>{
  const {messages,contextWindow}=input;
  if(!nonSystem(messages))throw new AppError(compactionSkipped,'압축할 대화가 아직 없습니다.',422);
  const overhead=standingOverhead(messages),before=estimateContext(messages,null,overhead);
@@ -130,7 +139,7 @@ export async function compactStored(deps:SummaryDeps,input:{messages:AgentMessag
  const compaction:Compaction={upTo:cut,at:messages.length,summary:result.summary};
  const next=compactedView([...messages.slice(0,cut),...withoutMeasurements(messages.slice(cut))],compaction);
  const after=estimateContext(next,null,overhead);
- return {messages:next,record:compactionRecord({trigger:'manual',before,after,window:contextWindow,messagesBefore:nonSystem(messages),messagesAfter:nonSystem(next),summarized:nonSystem(messages.slice(0,cut)),summary:result.summary,focus:input.focus,model:input.model,result})};
+ return {messages:next,summary:result.summary,record:compactionRecord({trigger:'manual',before,after,window:contextWindow,messagesBefore:nonSystem(messages),messagesAfter:nonSystem(next),summarized:nonSystem(messages.slice(0,cut)),summary:result.summary,focus:input.focus,model:input.model,result})};
 }
 
 /** The compactions and failed attempts of a conversation's own runs (not its sub-agents'), oldest first. */

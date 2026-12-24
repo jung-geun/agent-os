@@ -515,11 +515,13 @@ export class NativeWorktrees {
   const count=(await git(['rev-list','--count',record.base+'..'+tip],cwd,env)).stdout.trim();
   return '병합되지 않은 커밋 '+count+'개';
  }
- async remove(record:WorktreeRecord,force=false):Promise<string>{
+ /** `before` runs once the removal is settled and may still refuse it by throwing (WorktreeRemove hooks). */
+ async remove(record:WorktreeRecord,force=false,before?:()=>Promise<void>):Promise<string>{
   if(record.state==='active')throw new AppError('conflict','하위 에이전트가 아직 이 워크트리에서 일하고 있어 지울 수 없습니다.',409);
   if(record.state==='removed')return '이미 제거되었습니다.';
   const lost=await this.unmerged(record);
   if(lost&&!force)throw new AppError('conflict','지우면 작업이 사라집니다('+lost+'). 먼저 merge 하거나, 정말 버릴 때만 force:true로 다시 요청하세요.',409);
+  await before?.();
   await withRepoLock(this.lockKey(record),()=>this.removeNow(record));
   await this.save(record.id,current=>{current.state='removed';current.removedAt=new Date().toISOString();});
   return (record.mode==='git'?'워크트리 '+record.dir+'와 브랜치 '+record.branch:'복사본 '+record.dir)+'을(를) 지웠습니다'+(lost?' (버린 것: '+lost+')':'')+'.';

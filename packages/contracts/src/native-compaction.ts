@@ -27,6 +27,7 @@ export const NativeCompactionRecord=z.object({
  summaryChars:optional(count),summaryTokens:optional(count),summaryExcerpt:optional(z.string().max(compactionExcerptLength+10)),
  /** What the owner asked the summary to keep (`/compact <focus>`). */
  focus:optional(z.string().max(500)),
+ method:optional(z.literal('local')),
  /** The model that wrote the summary, and what its request took: tokens, API-equivalent cost in USD, time. */
  model:optional(z.string().max(256)),modelName:optional(z.string().max(256)),
  inputTokens:optional(count),outputTokens:optional(count),cacheReadTokens:optional(count),cost:optional(z.number().nonnegative()),durationMs:optional(count),
@@ -81,11 +82,11 @@ export function compactionResultText(record:NativeCompactionRecord):string{
 }
 /** The conversation's notice: "🗜 컨텍스트 압축 (자동) · 142k → 38k 토큰 (−73%) · 메시지 84개 요약" (the caller adds the time). */
 export function compactionNotice(record:NativeCompactionRecord):string{
- return '🗜 컨텍스트 압축 ('+triggerName(record.trigger)+') · '+compactionChange(record)+' · 메시지 '+record.summarizedMessages+'개 요약';
+ return '🗜 컨텍스트 압축 ('+triggerName(record.trigger)+') · '+compactionChange(record)+' · 메시지 '+record.summarizedMessages+'개 요약'+(record.method==='local'?' · 로컬 요약(일부 생략)':'');
 }
 /** One line for a live view (Discord): "🗜 컨텍스트 압축 · 142k→38k (−73%)". */
 export function compactionLiveLine(record:NativeCompactionRecord):string{
- return '🗜 컨텍스트 압축'+(record.trigger==='manual'?' (수동)':'')+' · '+shortTokens(record.contextBefore)+'→'+shortTokens(record.contextAfter)+' (−'+compactionSaved(record)+'%)';
+ return '🗜 컨텍스트 압축'+(record.trigger==='manual'?' (수동)':'')+' · '+shortTokens(record.contextBefore)+'→'+shortTokens(record.contextAfter)+' (−'+compactionSaved(record)+'%)'+(record.method==='local'?' · 로컬 요약(일부 생략)':'');
 }
 /** "🗜 컨텍스트 압축 실패 (자동) · 요약 요청이 실패했습니다". */
 export function compactionFailureNotice(failure:NativeCompactionFailure):string{
@@ -93,7 +94,7 @@ export function compactionFailureNotice(failure:NativeCompactionFailure):string{
 }
 /** The model, time and cost of the summary request: "Haiku 5.5 · 3.1초 · 입력 12k · 출력 1.2k · $0.0123". */
 export function compactionCostLine(record:NativeCompactionRecord):string{
- return [modelLabel(record),shortDuration(record.durationMs),record.inputTokens!==undefined&&'입력 '+shortTokens(record.inputTokens+(record.cacheReadTokens??0)),record.outputTokens!==undefined&&'출력 '+shortTokens(record.outputTokens),shortCost(record.cost)].filter(Boolean).join(' · ');
+ return [record.method==='local'?'로컬 요약(일부 생략)':modelLabel(record),shortDuration(record.durationMs),record.inputTokens!==undefined&&'입력 '+shortTokens(record.inputTokens+(record.cacheReadTokens??0)),record.outputTokens!==undefined&&'출력 '+shortTokens(record.outputTokens),shortCost(record.cost)].filter(Boolean).join(' · ');
 }
 
 /** One journaled compaction or failed attempt, as `/compact log`, `/usage` and exports read it. */

@@ -35,7 +35,7 @@ export const taskOpen=(state:CliTask['state'])=>state==='running'||state==='queu
 export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,session:string|null):Promise<CliTasks>{
  const {sql}=agent.db,since=new Date(now()-taskLimits.recentHours*3600_000).toISOString(),shown=session??'';
  const [agents,jobs,terminals,graphs]=await Promise.all([
-  sql`WITH recent AS (SELECT r.id,r.session_id,r.role,r.state,r.model,r.error_message,r.created_at,r.started_at,r.finished_at,s.title,s.parent_session_id AS parent,
+  sql`WITH recent AS (SELECT r.id,r.session_id,r.role,r.state,r.model,r.error_message,r.created_at,r.started_at,r.finished_at,s.title,s.parent_session_id AS parent, (SELECT coalesce(v.outcome,'pending') FROM native_agent_board_verifications v JOIN native_agent_board_workers w ON w.board_id=v.board_id AND w.session_id=v.worker WHERE w.session_id=r.session_id AND w.parent_run_id=r.parent_run_id ORDER BY v.request_seq DESC LIMIT 1) AS verification,(SELECT b.last_seq FROM native_agent_board_workers w JOIN native_agent_boards b ON b.id=w.board_id WHERE w.session_id=s.id AND w.parent_run_id=r.parent_run_id) AS board_messages,
     row_number() OVER (PARTITION BY r.session_id ORDER BY r.created_at DESC,r.rowid DESC) AS n
     FROM native_runs r JOIN native_sessions s ON s.id=r.session_id
     WHERE s.parent_session_id IS NOT NULL AND (r.state IN ('queued','running') OR r.finished_at>=${since}))
@@ -52,7 +52,7 @@ export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,s
    WHERE n=1 AND job IS NOT NULL AND coalesce(json_extract(events.payload,'$.tool'),'')<>'wait_agent' AND coalesce(p.archived_at,s.archived_at) IS NULL
    ORDER BY (events.state='running') DESC,(coalesce(s.parent_session_id,s.id)=${shown}) DESC,events.created_at DESC LIMIT ${taskLimits.max}`,
   agent.sessionTerminals?.()??[],
-  sql`SELECT g.*,s.title AS main_title,(SELECT json_group_array(json_object('id',n.node_id,'state',n.state)) FROM (SELECT node_id,state FROM native_task_graph_nodes WHERE graph_id=g.id ORDER BY position) n) AS nodes
+  sql`SELECT g.*,s.title AS main_title,(SELECT json_group_array(json_object('id',n.node_id,'state',n.state)) FROM (SELECT node_id,state FROM native_task_graph_nodes WHERE graph_id=g.id ORDER BY position) n) AS nodes,(SELECT count(*) FROM native_agent_board_verifications v WHERE v.board_id=g.id AND v.outcome IS NULL) AS verifying
    FROM native_task_graphs g JOIN native_sessions s ON s.id=g.session_id WHERE s.archived_at IS NULL AND (g.state='running' OR g.finished_at>=${since})
    ORDER BY (g.state='running') DESC,(g.session_id=${shown}) DESC,coalesce(g.finished_at,g.created_at) DESC LIMIT ${taskLimits.max}`,
  ]);
@@ -63,7 +63,7 @@ export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,s
     state:state==='running'&&agent.questions.open(child).length?'blocked':state==='interrupted'?'failed':state as CliTask['state'],
     sessionId:String(row.parent),sessionTitle:line(row.parent_title,taskLimits.titleMax),childSessionId:child,runId:String(row.id),model:text(row.model),
     startedAt:at(row.started_at),finishedAt:at(row.finished_at),
-    detail:[row.role==='coding'?'코딩 에이전트':'작업 에이전트',state==='interrupted'?'중단됨':'',error].filter(Boolean).join(' · ')};
+    detail:[row.role==='coding'?'코딩 에이전트':'작업 에이전트',state==='interrupted'?'중단됨':'',Number(row.board_messages)>0?'보드 '+String(row.board_messages)+'개':'',row.verification==='pending'?'검증 대기':row.verification==='confirmed'?'검증 확인':row.verification==='refuted'?'검증 반증':row.verification==='not_checked'?'검증하지 않음':'',error].filter(Boolean).join(' · ')};
   }),
   ...jobs.map((row):CliTask=>{
    const payload=payloadOf(row.payload),runId=String(row.run_id),jobId=String(row.job),tool=line(payload.tool,60);
@@ -80,7 +80,7 @@ export async function readTasks({agent,now=Date.now}:Omit<CliTaskDeps,'local'>,s
    const nodes=(typeof row.nodes==='string'?JSON.parse(row.nodes):row.nodes??[]) as {id:string;state:TaskGraphNodeState}[],running=row.state==='running';
    return {id:'graph:'+String(row.id),kind:'job',title:line('작업 그래프 '+String(row.title),taskLimits.titleMax),state:running?row.stuck_reason?'blocked':'running':row.state==='cancelled'?'cancelled':row.state==='succeeded'?'succeeded':'failed',
     sessionId:String(row.session_id),sessionTitle:line(row.main_title,taskLimits.titleMax),childSessionId:null,runId:null,model:null,startedAt:at(row.created_at),finishedAt:at(row.finished_at),
-    detail:line((row.stuck_reason?String(row.stuck_reason)+' · ':'')+taskGraphLine(nodes),400)};
+    detail:line((row.stuck_reason?String(row.stuck_reason)+' · ':'')+taskGraphLine(nodes)+(Number(row.verifying)>0?' · 검증 대기 '+String(row.verifying)+'개':''),400)};
   }),
   // A working terminal is shown as a job: the kind every TUI version knows (CliTask.kind), told apart by its id and detail.
   ...terminals.filter(item=>!item.archived).map(({work,mainId,mainTitle}):CliTask=>({id:'terminal:'+work.address,kind:'job',title:line(work.label,taskLimits.titleMax)||work.address,state:'running',

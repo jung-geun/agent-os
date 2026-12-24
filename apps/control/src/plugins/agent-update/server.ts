@@ -7,7 +7,8 @@ import {currentEdition,currentInstallMethod} from '../../edition.ts';
 import {downloadingOptions,updateGuidance,updateGuide,updateTool,type InstallMethod,type PackageUpdateBridge} from './tool.ts';
 import {installReleaseUpdates,optionalReleaseBridge} from './releases.ts';
 import {readUpdateState} from '../../agentos-status.ts';
-import {availableReleases,keptReleases} from '../../update-service.ts';
+import {cachedProgressView,publicUpdateText} from '../../update-progress.ts';
+import {availableReleases,downgradeGuidance,keptReleases} from '../../update-service.ts';
 
 /*
  * agent-update plugin (docs/plugins.md §7.2, §8.2, docs/release.md). Updates of the install itself, on every install method and NOT
@@ -21,6 +22,8 @@ import {availableReleases,keptReleases} from '../../update-service.ts';
  *    `upgrade.autoRelease` (stored false on a new install) decides whether a new tag is applied or only reported; POST /apply applies the reported tag
  *    once. Production runs this way after `.agentos-dev` is removed; the dev-only agent-upgrade plugin keeps only proposals.
  *  - container / os: guidance only.
+ * GET /progress says where a running update is — whoever started it (this screen, update.auto=apply, a terminal) — from the file the
+ * updater writes (update-progress.ts), so it goes on over the restart or the switch of Control, and which version answers.
  * Every route is owner-only (manifest `agent: deny`): the chat tool agentos_update reads and downloads, it never installs or goes back.
  * Control passes `host-bridge:package-update` (PackageUpdateBridge) and, on a source install, `host-bridge:release-update`.
  */
@@ -39,6 +42,10 @@ export default definePlugin({
   // Source installs: release tags. The routes exist on every install (manifest legacyRoutes) and answer 404 where there is no bridge.
   const releases=installReleaseUpdates(ctx,method==='source'?optionalReleaseBridge(ctx):undefined);
 
+  // Read once: after a switch the files say another version than the one that runs here.
+  const runningVersion=watcher.applies?watcher.installedVersion().catch(()=>null):Promise.resolve(null);
+  const progress=cachedProgressView(bridge.home,()=>runningVersion);
+
   const packaged=()=>{if(!watcher.applies)throw new AppError('update_not_applicable',updateGuidance(method),409);};
   ctx.routes.get('/status',async request=>{
    await ctx.owner(request);
@@ -47,11 +54,18 @@ export default definePlugin({
    // Bundle and npm installs: the releases `agentos update` installed and its last result, the releases still kept for going back
    // (with the verdict whether the database allows it) and what the owner started from this screen.
    const state=method==='source'?null:await readUpdateState(bridge.home).catch(()=>null);
-   const installed=state?{releases:state.releases.slice(-30).reverse(),last:state.last,rolledBack:state.rolledBack}:null;
+   const installed=state?{releases:state.releases.slice(-30).reverse(),last:state.last?{...state.last,error:state.last.error?publicUpdateText(state.last.error,bridge.home):state.last.error}:state.last,rolledBack:state.rolledBack}:null;
+   const operation=watcher.applies?await watcher.operation():null;
    const kept=watcher.applies?await keptReleases(bridge.home).catch(()=>null):null;
    const settings={...status.settings,keepReleases:status.settings.keepReleases??updateDefaults.keepReleases,watchMinutes:status.settings.watchMinutes??updateDefaults.watchMinutes,periodicCheck:periodicCheckOf(status.settings)};
    return {installed,installMethod:method,applies:method==='source'?Boolean(releases?.applies):status.applies,guidance:updateGuidance(method),settings,last:status.last,checking:status.checking||Boolean(release?.checking),
-    applyCommand:method==='source'?'upgrade.autoRelease':'agentos update',releases:release,intervalHours:method==='source'?release?.intervalHours??null:status.intervalHours,kept,operation:watcher.applies?await watcher.operation():null};
+    applyCommand:method==='source'?'upgrade.autoRelease':'agentos update',releases:release,intervalHours:method==='source'?release?.intervalHours??null:status.intervalHours,kept,
+    operation:operation?.log?{...operation,log:publicUpdateText(operation.log,bridge.home)}:operation};
+  });
+  ctx.routes.get('/progress',async(request,reply)=>{
+   await ctx.owner(request);
+   reply.header('cache-control','no-store');
+   return watcher.applies?await progress():{format:1,now:new Date().toISOString(),running:null,update:null,drain:null,blocked:null};
   });
   // Looking only: the owner's "새 버전 확인" never installs (the scheduled check of update.auto=apply does, and POST /apply).
   ctx.routes.post('/check',{bodyLimit:1024},async request=>{
@@ -75,7 +89,9 @@ export default definePlugin({
    packaged();
    const input=z.strictObject({version:PackageVersion}).safeParse(request.body);
    if(!input.success)throw new AppError('invalid_input','version(설치할 버전)을 보내세요.',422);
-   return {operation:await watcher.operate('apply',input.data.version)};
+   const operation=await watcher.operate('apply',input.data.version);
+   progress.forget();
+   return {operation};
   });
   // Back to a release still kept under <home>/releases. Refused when that release cannot read the database as it is (the terminal's
   // --force is not offered here), and without the owner's acknowledgement that the database is not migrated back.
@@ -88,8 +104,10 @@ export default definePlugin({
    if(!version)throw new AppError('rollback_unavailable','되돌릴 수 있는 보관된 이전 릴리스가 없습니다.',409);
    const entry=kept.items.find(item=>item.version===version);
    if(!entry||entry.current)throw new AppError('rollback_unavailable',entry?'지금 버전이 이미 '+version+' 입니다.':version+'은(는) 보관된 릴리스가 아닙니다. 릴리스 목록에서 골라 다시 설치하세요.',409);
-   if(entry.compat&&!entry.compat.ok)throw new AppError('rollback_incompatible',version+'(으)로 되돌릴 수 없습니다: '+entry.compat.reason,409);
-   return {operation:await watcher.operate('rollback',version)};
+   if(entry.compat&&!entry.compat.ok)throw new AppError('rollback_incompatible',version+'(으)로 되돌릴 수 없습니다: '+entry.compat.reason+'\n'+downgradeGuidance(version),409);
+   const operation=await watcher.operate('rollback',version);
+   progress.forget();
+   return {operation};
   });
   // The same file as the settings rows update.* (and `agentos update` reads): only the keys sent change.
   ctx.routes.put('/settings',{bodyLimit:1024},async request=>{

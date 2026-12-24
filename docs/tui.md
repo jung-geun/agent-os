@@ -156,8 +156,8 @@ TUI는 Control에서 도는 대화에 붙는 화면이다. **열면 새 대화�
 ### 2.3 슬래시 명령
 
 TUI 자체: `/new [제목]` `/resume [세션 id|메모]` `/sessions` `/stop` `/status` `/models` `/tasks` `/setup` `/doctor` `/settings` `/logs`(안내만) `/mouse`
-`/thinking` `/expand` `/web` `/git`(Git 소스 등록·시험·삭제, [git-sources.md](git-sources.md)) `/help` `/exit`, `/update [rollback [버전]]`(설정 › 업데이트와 같은 선택: 새 릴리스와 변경 내용, 보관된
-릴리스로 되돌리기 → 확인 → `agentos update apply|rollback --version X --yes --when-idle`, 한 번에 하나, 결과는 `agentos update status`). 나머지는 Control의 채팅 명령(`nativeCommands`) 그대로: `/model` `/effort` `/mode`
+`/thinking` `/expand` `/web` `/quota`(먼저 쓰기·5시간 창 미리 열기, [quota-control.md](quota-control.md)) `/git`(Git 소스 로그인·등록·시험·삭제, [git-sources.md](git-sources.md)) `/help` `/exit`, `/update [rollback [버전]]`(설정 › 업데이트와 같은 선택: 새 릴리스와 변경 내용, 보관된
+릴리스로 되돌리기 → 확인 → `agentos update apply|rollback --version X --yes --when-idle`, 한 번에 하나, 결과는 `agentos update status`; 진행 중인 업데이트가 있으면 그 단계를 알려 주고, 시작한 업데이트는 단계마다 한 줄과 결과를 표시). 나머지는 Control의 채팅 명령(`nativeCommands`) 그대로: `/model` `/effort` `/mode`
 `/compact` `/btw` `/goal` `/review` `/usage` `/fork` `/rewind` `/queue` … — 설정·조회 명령은 곁가지 답(⎿)으로, 나머지는 대화로 간다.
 
 `/neon <목표>`는 Neon 오케스트레이터(Antigravity CLI)에게 계획 하나를 받아 곁가지 답으로 보여 준다. 아무것도 실행하지 않으며 `/neon run`으로 실행, `/neon edit <번호> <할 일>`로 고치기,

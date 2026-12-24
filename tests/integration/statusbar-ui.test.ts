@@ -30,7 +30,7 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(width:number,variant:StatusbarVariant='busy',height=900,capacity?:'known'|'missing'){
+ async function open(width:number,variant:StatusbarVariant='busy',height=900,capacity?:'known'|'missing',update?:Record<string,unknown>){
   const page=await browser.newPage({viewport:{width,height},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   const errors:string[]=[],statusbar:string[]=[];
   page.on('pageerror',error=>errors.push(error.message.split('\n')[0]!));
@@ -45,6 +45,7 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
     fixture.quota.usages?.providers[0]?.accounts.push({connectionId:'test-api',label:'API test account',plan:null,state:'unknown',checkedAt:null,preferred:false,cooling:false,windows:[],connectionKind:'api'});
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(fixture)});
    }
+   if(update&&url.pathname==='/api/plugins/agent-update/progress')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(update)});
    if(url.pathname==='/api/native-agent/stats'){
     const data=usageStatsFixture(url.searchParams);
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({...data,accounts:[{...data.totals,key:'test-api',label:'API test account',detail:'API',requests:2,unpriced:0,input:100,output:25,cacheRead:10,cacheWrite:5,cost:0.12}]})});
@@ -202,9 +203,16 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
   }
  },60_000);
 
- it('keeps the bar free of overlap at every layout boundary',async()=>{
-  const {page,errors}=await open(1600);
+ // With the item of a running AgentOS update in it (update-indicator.tsx) as well: it comes at any time, into a bar that is full.
+ for(const updating of [false,true])it('keeps the bar free of overlap at every layout boundary'+(updating?', an update running':''),async()=>{
+  const at=new Date(now).toISOString();
+  const {page,errors}=await open(1600,'busy',900,undefined,updating?{format:1,now:at,running:'1.0.0',drain:null,blocked:null,update:{id:'u',kind:'apply',trigger:'automatic',from:'1.0.0',to:'1.1.0',mode:'restart',state:'running',detailed:true,
+   stages:[{name:'download',state:'active',startedAt:at,endedAt:null}],download:{received:45*1048576,total:100*1048576},waiting:false,restarted:null,reason:null,startedAt:at,finishedAt:null}}:undefined);
   try{
+   if(updating){
+    await expect.poll(()=>page.locator('.update-indicator').getAttribute('aria-label')).toBe('AgentOS 1.1.0 업데이트 · 다운로드 45% (45 / 100 MB) · 설정 › 업데이트 열기');
+    await page.locator('.update-indicator').click();expect(await page.evaluate(()=>window.__opened)).toContain('control-panel/agent-settings/update');
+   }else expect(await page.locator('.update-indicator').count()).toBe(0);
    for(const [width,height] of [[1920,1080],[1440,900],[1439,900],[1280,800],[1100,900],[1099,900],[984,900],[983,900],[720,900],[719,900],[600,900],[599,900],[420,860],[390,844],[1600,760]] as const){
     await page.setViewportSize({width,height});
     await page.waitForTimeout(200);

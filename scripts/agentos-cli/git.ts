@@ -1,7 +1,11 @@
+import {homedir} from 'node:os';
+import {resolve} from 'node:path';
 import {z} from 'zod';
-import {GitHostKeys,GitSourceList,GitSourceView,gitSourceKindInfo,gitSourceKinds,type GitSourceKind} from '@agent-os/contracts/git-sources';
+import {GitHostKeys,gitHostKeyTrouble,GitSourceList,GitSourceView,gitSourceKindInfo,gitSourceKinds,type GitSourceKind} from '@agent-os/contracts/git-sources';
+import {GitHostKeyCheck,gitHostKeyAdvice,isGitLoginKind} from '@agent-os/contracts/git-login';
 import type {CliIo} from '../agentos.ts';
 import {ControlClient} from './client.ts';
+import {gitLoginFlow,hostKeyPath,loginLines,terminalUi,type LoginAnswers} from './git-login.ts';
 
 /*
  * `agentos git`: 설정 › Git 소스 from the terminal (apps/control/src/git-sources*.ts, docs/git-sources.md), through the CLI routes
@@ -10,12 +14,16 @@ import {ControlClient} from './client.ts';
  */
 const usage=[
  '사용법: agentos git [list] [--json]',
+ '       agentos git login [github | github-enterprise | gitlab | gitlab-self] [--host https://주소]   gh auth login처럼 묻고 진행',
+ '                       [--web [--client-id ID] | --token-stdin | --token-ref 참조 | --import]   브라우저 코드 · 토큰 · gh/glab에서 가져오기',
+ '                       [--ssh [--new-key | --key ~/.ssh/이름.pub | --skip-key] [--key-title 제목] | --https]',
+ '                       [--source ID]   등록된 소스에 다시 로그인 (add의 --name --scope --protect --ca 등도 됩니다)',
  '       agentos git add 종류 [--name 이름] [--host https://주소] [--token-stdin | --token-ref 참조] [--username 이름]',
  '                       [--ssh [--key-path 파일] [--ssh-user git] [--ssh-port 22] [--host-key SHA256:…]]',
  '                       [--scope org/repo]… [--protect 브랜치]… [--no-protect] [--dev-hosts] [--insecure-http] [--ca 파일]',
  '         종류: '+gitSourceKinds.join(' | '),
  '       agentos git host-keys 호스트 [--port 22]       SSH 호스트 키 지문 (고정 전에 제공자 공개 지문과 비교)',
- '       agentos git pin ID SHA256:…                    확인한 호스트 키 고정',
+ '       agentos git pin ID [SHA256:…]                  호스트 키 고정 (지문이 없으면 GitHub.com·GitLab.com 공식 지문과 비교)',
  '       agentos git test ID [--repo 저장소주소]          연결 시험 (토큰 API · ssh · git ls-remote)',
  '       agentos git token ID [--token-stdin | --token-ref 참조]   토큰 교체',
  '       agentos git key ID                             SSH 키 다시 만들기 (새 공개 키 출력)',
@@ -26,14 +34,14 @@ const Removed=z.object({removed:z.literal(true),id:z.string()}).loose();
 const Key=z.object({publicKey:z.string(),fingerprint:z.string()}).loose();
 
 export function sourcesTable(items:readonly GitSourceView[]):string[]{
- if(!items.length)return ['등록한 Git 소스가 없습니다. agentos git add github --token-stdin < 토큰파일 처럼 추가하세요.'];
+ if(!items.length)return ['등록한 Git 소스가 없습니다. agentos git login 으로 GitHub나 GitLab에 로그인하세요.'];
  return items.map(item=>[item.id,item.name,item.kindLabel,item.host,item.method==='token'?'토큰'+(item.tokenRef?'(참조)':''):'SSH',item.usable?'사용 가능':'준비 안 됨: '+(item.problem??''),
   '저장소 '+(item.scopes.length?item.scopes.join(','):'전부'),'보호 '+(item.protectedBranches.join(',')||'없음'),item.allowDevHosts?'개발 컴퓨터 포함':'',
   item.status?(item.status.ok?'시험 성공':'시험 실패')+(item.status.login?' ('+item.status.login+')':''):''].filter(Boolean).join('  '));
 }
 export function sourceDetail(item:GitSourceView):string[]{
- return [...sourcesTable([item]),...item.ssh?.publicKey?['공개 키 (호스트에 등록하세요):',item.ssh.publicKey]:[],...item.ssh&&!item.ssh.hostKeyFingerprint?['호스트 키를 고정하세요: agentos git host-keys '+item.ssh.hostname+' --port '+item.ssh.port+' → agentos git pin '+item.id+' SHA256:…']:[],
-  ...item.status?.error?['시험: '+item.status.error]:[]];
+ return [...sourcesTable([item]),...item.ssh?.publicKey?['공개 키 (호스트에 등록하세요):',item.ssh.publicKey]:[],...item.status?.error?['시험: '+item.status.error]:[],
+  ...gitHostKeyTrouble(item)?['호스트 키를 확인·고정하세요: agentos git pin '+item.id]:[]];
 }
 
 /** A token without echo from a terminal, or the first line of piped standard input. */
@@ -70,6 +78,32 @@ export async function gitCommand(argv:readonly string[],{home,io}:{home:string;i
   io.out([...sourcesTable(list.items),...list.recent.length?['','최근 사용:',...list.recent.slice(0,10).map(entry=>[entry.at.slice(0,19).replace('T',' '),entry.source??'?',entry.operation??entry.action,entry.path??'',entry.outcome,entry.reason??''].filter(Boolean).join('  '))]:[]].join('\n'));
   return 0;
  }
+ if(action==='login'){
+  const ssh=flag('--ssh'),https=flag('--https'),web=flag('--web'),fromCli=flag('--import'),stdin=flag('--token-stdin'),ref=take('--token-ref'),newKey=flag('--new-key'),skipKey=flag('--skip-key'),keyFile=take('--key');
+  if([ssh,https].filter(Boolean).length>1||[web,fromCli,stdin,ref].filter(Boolean).length>1||[newKey,skipKey,keyFile].filter(Boolean).length>1){io.err(usage);return 2;}
+  const answers:LoginAnswers={},more:Record<string,unknown>={};
+  const sourceId=take('--source'),host=take('--host'),clientId=take('--client-id'),title=take('--key-title');
+  if(sourceId){
+   const source=(await client.call('GET',base,GitSourceList)).items.find(item=>item.id===sourceId);
+   if(!source||!isGitLoginKind(source.kind))throw new Error(source?'GitHub와 GitLab 소스만 로그인할 수 있습니다.':'등록된 Git 소스가 없습니다: '+sourceId);
+   answers.source={id:source.id,kind:source.kind,host:source.host,ssh:!!source.ssh};
+  }
+  if(host)answers.host=host;if(clientId)answers.clientId=clientId;if(title)answers.keyTitle=title;
+  if(web||clientId)answers.method='device';else if(fromCli)answers.method='import';else if(stdin||ref){answers.method='token';answers.token=ref??await readToken(true,io);}
+  if(https)answers.protocol='https';else if(ssh||newKey||skipKey||keyFile)answers.protocol='ssh';
+  if(newKey)answers.key='new';else if(skipKey)answers.key='skip';else if(keyFile)answers.key=resolve(keyFile.replace(/^~(?=\/)/,homedir()).replace(/\.pub$/,''));
+  const name=take('--name'),scopes=takeAll('--scope'),protect=takeAll('--protect'),ca=take('--ca'),user=take('--ssh-user'),port=take('--ssh-port');
+  if(name)more.name=name;if(scopes.length)more.scopes=scopes;if(flag('--no-protect'))more.protectedBranches=[];else if(protect.length)more.protectedBranches=protect;
+  if(flag('--dev-hosts'))more.allowDevHosts=true;if(flag('--insecure-http'))more.allowInsecureHttp=true;if(ca)more.caBundle=ca;if(user)more.sshUser=user;if(port)more.sshPort=Number(port);
+  answers.more=more;
+  const [,kind,...extra]=args;
+  if(extra.length||(kind&&!isGitLoginKind(kind))){io.err(usage);return 2;}
+  if(kind&&isGitLoginKind(kind))answers.kind=kind;
+  const view=await gitLoginFlow(terminalUi(io,()=>readToken(false,io),'터미널이 아니면 물어볼 수 없습니다. 서비스, 로그인 방법, 프로토콜과 키를 모두 옵션으로 지정하세요 (agentos git help).'),client,answers);
+  if(!view){io.err('취소했습니다.');return 1;}
+  io.out(json?JSON.stringify(view,null,2):loginLines(view).join('\n'));
+  return view.state==='done'&&!view.steps.some(step=>step.state==='failed')?0:1;
+ }
  if(action==='add'){
   const [kind]=rest;
   if(!kind||!(gitSourceKinds as readonly string[]).includes(kind)){io.err(usage);return 2;}
@@ -100,7 +134,11 @@ export async function gitCommand(argv:readonly string[],{home,io}:{home:string;i
  }
  const [id]=rest;
  if(!id){io.err(usage);return 2;}
- if(action==='pin'){const fingerprint=rest[1];if(!fingerprint){io.err(usage);return 2;}return show(await client.call('PATCH',at(id),GitSourceView,{confirmHostKey:fingerprint}));}
+ if(action==='pin'){const fingerprint=rest[1];if(fingerprint)return show(await client.call('PATCH',at(id),GitSourceView,{confirmHostKey:fingerprint}));
+  const check=await client.call('POST',hostKeyPath(id),GitHostKeyCheck,{});
+  if(json){io.out(JSON.stringify(check,null,2));return check.pinned?0:1;}
+  if(check.pinned){io.out(gitHostKeyAdvice(check));return show(check.source);}
+  io.out([gitHostKeyAdvice(check),...check.keys.map(key=>'  '+key.type+'  '+key.fingerprint),...check.official==='mismatch'?[]:['고정: agentos git pin '+id+' SHA256:…']].join('\n'));return 1;}
  if(action==='test'){const repo=take('--repo');return show(await client.call('POST',at(id)+'/test',GitSourceView,repo?{repo}:{}));}
  if(action==='token')return show(await client.call('POST',at(id)+'/token',GitSourceView,{token:await tokenFrom(flag('--token-stdin'),take('--token-ref'))}));
  if(action==='key'){const key=await client.call('POST',at(id)+'/key',Key,{});io.out(json?JSON.stringify(key,null,2):['새 공개 키 (호스트에 다시 등록하세요):',key.publicKey,key.fingerprint].join('\n'));return 0;}

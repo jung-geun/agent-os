@@ -10,9 +10,11 @@ import {containerUpdateMessage,detectInstallMethod,hostEditionProbe} from '../..
 import {downloadBundle,fetchBundleRelease,isBundleRelease,releaseRepo} from '../../apps/control/src/release-bundles.ts';
 import {PrivateStore} from '../../apps/control/src/config.ts';
 import {requestSwitch,type SwitchReply,type SwitchRequest} from '../control-generations.ts';
-import {planZeroDowntime,zeroDowntimeAvailable} from './zero-downtime.ts';
-import {availableReleases,keepReleasesOf,keptReleases,migrationFiles,readDatabase,switchCompat,type AvailableReleases} from '../../apps/control/src/update-service.ts';
-import {linkWorkspace,listReleases,materializeNatives,pruneReleases,readCurrent,readPackageInfo,readState,readUpdateSettings,releasePrefix,releaseRoot,releasesDir,safeVersion,switchCurrent,updateDir,updateState,verifyManifest,withUpdateLock,writeUpdateSettings} from './package-release.ts';
+import {planZeroDowntime,readGenerations,zeroDowntimeAvailable,type GenerationLine} from './zero-downtime.ts';
+import {downloadPercent,downloadText,updateStageLabel,updateStageText,type UpdateProgressFile} from '@agent-os/contracts/update-progress';
+import {UpdateProgressRecorder,progressIdVariable,updateProgressView} from '../../apps/control/src/update-progress.ts';
+import {availableReleases,downgradeGuidance,keepReleasesOf,keptReleases,migrationFiles,readDatabase,switchCompat,type AvailableReleases} from '../../apps/control/src/update-service.ts';
+import {forgetSuccessfulRun,generationReleaseVersions,recordSuccessfulRun,withCurrentRelease,linkWorkspace,listReleases,materializeNatives,pruneReleases,readCurrent,readPackageInfo,readState,readUpdateSettings,releasePrefix,releaseRoot,releasesDir,safeVersion,switchCurrent,updateDir,updateState,verifyManifest,withUpdateLock,writeUpdateSettings} from './package-release.ts';
 export {appliedMigrations,migrationFiles,readDatabase} from '../../apps/control/src/update-service.ts';
 
 /*
@@ -26,7 +28,8 @@ export {appliedMigrations,migrationFiles,readDatabase} from '../../apps/control/
  * `agentos update` (docs/install.md): registry dist-tag → tarball checked against the registry's integrity → npm installs it into
  * <home>/releases/<version> (no install scripts, no dev dependencies) → manifest check and a self-check run by the new release →
  * services stopped by the running release → database snapshot → <home>/current switched → services started by the new release →
- * /health/ready → on failure everything is switched back and the old release started again. The newest three releases are kept.
+ * /health/ready → on failure everything is switched back and the old release started again. By default only current and the last successfully run predecessor are kept.
+ * Each stage is written to <home>/update/progress.json (apps/control/src/update-progress.ts) for whoever watches; nothing here reads it.
  */
 
 export interface UpdateIo {out(text:string):void;err(text:string):void;tty:boolean;ask?:((question:string)=>Promise<string>)|undefined}
@@ -41,7 +44,9 @@ export interface ServiceControl {
 }
 /** The supervisor's generation switch (control-generations.ts); the default asks it through private/generation-request.json. */
 export interface GenerationSwitch {switch(request:SwitchRequest,timeoutMs:number):Promise<SwitchReply>}
-export interface UpdateDeps {home:string;root:string;io:UpdateIo;env?:NodeJS.ProcessEnv;fetch?:FetchLike;run?:CommandRunner;services?:ServiceControl;now?:()=>number;generations?:GenerationSwitch}
+export interface UpdateDeps {home:string;root:string;io:UpdateIo;env?:NodeJS.ProcessEnv;fetch?:FetchLike;run?:CommandRunner;services?:ServiceControl;now?:()=>number;generations?:GenerationSwitch;
+ /** The Control generations of the database, looked at while the supervisor switches (progress only). */
+ generationLines?:(home:string)=>Promise<GenerationLine[]>}
 
 const json=(value:unknown)=>JSON.stringify(value,null,2);
 const describe=(error:unknown)=>(error instanceof Error?error.message:String(error)).replace(/\s+$/,'');
@@ -177,7 +182,7 @@ export const updateUsage=`agentos update — AgentOS 업데이트·되돌리기 
                                     이 플랫폼 번들과 SHA256SUMS 에서, 아니면 npm 레지스트리의 채널 태그에서 찾습니다
   agentos update --channel beta     채널을 바꾸고(저장) 그 채널 기준으로 확인/적용. stable=latest 태그, beta=beta 태그
   agentos update --bundle FILE      GitHub 릴리스 번들(agentos-<버전>-<플랫폼>.tar.gz, scripts/install.sh가 받는 것)로 — 레지스트리 없이
-  옵션: --yes  --registry URL  --tarball FILE(이미 받은 tgz, 레지스트리 무결성 대신 manifest로 검증)  --health-timeout 초(기본 180)  --keep N(보관 릴리스, 기본은 설정 update.keepReleases=3)
+  옵션: --yes  --registry URL  --tarball FILE(이미 받은 tgz, 레지스트리 무결성 대신 manifest로 검증)  --health-timeout 초(기본 180)  --keep N(보관 릴리스, 기본은 설정 update.keepReleases=2)
         --auto  update.auto=apply 가 시작한 적용: 무중단 경로를 쓸 수 없고 에이전트 작업 중이면 아무것도 바꾸지 않고 끝냄, 두 번 되돌려진 버전은 건너뜀
         --when-idle  (apply·rollback) 무중단 경로를 쓸 수 없고 에이전트 작업 중이면 정지하지 않고 미룸 — 설정 › 업데이트 화면이 붙임
   무중단 경로(docs/zero-downtime-update.md): supervisor가 세대 모드이고 새 DB 마이그레이션이 모두 확장형이면 새 버전을 옆에 띄워 새 요청부터 넘기고,
@@ -233,7 +238,44 @@ interface UpdateRequest {check:boolean;yes:boolean;channel:UpdateChannel|undefin
   * still goes ahead: runs finish on the release they started on). Unlike --auto it stays an explicit choice (rolled-back versions too).
   */
  whenIdle?:boolean}
+/** Stage names and quarters of a download as lines, for the terminal and <home>/update/apply.log. */
+function progressLines(out:(text:string)=>void){
+ let told=0;
+ return (file:UpdateProgressFile,change:'stage'|'download')=>{
+  if(change==='stage'){const stage=file.stages.findLast(item=>item.state==='active');if(stage){told=0;out('▸ '+updateStageLabel(stage.name));}return;}
+  const percent=downloadPercent(file.download),quarter=percent===null?0:Math.floor(percent/25)*25;
+  if(quarter>told&&quarter<100){told=quarter;out('  '+downloadText(file.download!));}
+ };
+}
+const downloadHooks=(progress:UpdateProgressRecorder|null)=>progress?{onProgress:(received:number,total:number|null)=>{progress.stage('download');progress.download(received,total);},onVerify:()=>progress.stage('verify')}:{};
+/** Follows the supervisor's switch in the database: the new generation registered → its health is waited for → it is active. */
+async function followSwitch<T>(progress:UpdateProgressRecorder,version:string,lines:()=>Promise<GenerationLine[]>,work:()=>Promise<T>):Promise<T>{
+ const known=new Set((await lines().catch(()=>[])).map(line=>line.id));
+ let stopped=false,timer:NodeJS.Timeout|undefined;
+ const look=async()=>{
+  const fresh=(await lines().catch(()=>[])).find(line=>line.version===version&&!known.has(line.id));
+  if(stopped)return;
+  if(fresh)progress.advance(fresh.state==='active'?'switch':'health');
+  timer=setTimeout(()=>void look(),500);timer.unref();
+ };
+ progress.stage('start');await progress.flush();
+ timer=setTimeout(()=>void look(),500);timer.unref();
+ try{return await work();}finally{stopped=true;clearTimeout(timer);}
+}
+/** `agentos update` with its progress on record: whatever ends it — a result, a refusal, an error — ends the record too. */
 async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
+ if(request.check)return await runUpdate(deps,request,null);
+ const env=deps.env??process.env,current=await readCurrent(deps.home).catch(()=>null);
+ const progress=await UpdateProgressRecorder.begin(deps.home,{kind:request.rollback?'rollback':'apply',trigger:request.auto?'automatic':request.whenIdle?'screen':'terminal',from:current?.version??null,to:request.version??null,adopt:request.auto?env[progressIdVariable]??null:null},
+  {...deps.now?{now:deps.now}:{},...request.json?{}:{onChange:progressLines(text=>deps.io.out(text))}});
+ try{
+  if(progress.file.stages.every(stage=>stage.state==='pending'))progress.stage('check');
+  const code=await runUpdate(deps,request,progress);
+  if(!progress.finished)await progress.discard();// up to date, or not confirmed: there was nothing to follow
+  return code;
+ }catch(error){await progress.finish('failed',describe(error));throw error;}
+}
+async function runUpdate(deps:UpdateDeps,request:UpdateRequest,progress:UpdateProgressRecorder|null):Promise<number>{
  const {home,io}=deps,now=deps.now??Date.now,stamp=()=>new Date(now()).toISOString(),run=deps.run??defaultRunner,env=deps.env??process.env;
  const current=await readCurrent(home);
  if(!current)throw new Error(join(home,'current')+' 링크가 없습니다. 먼저 agentos setup 을 실행하세요.');
@@ -266,7 +308,9 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
   if(release.version===current.version||compareSemver(release.version,current.version)<=0&&!request.version||request.check||already){
    target={version:release.version,entry:null,tarball:null,...already?{preinstalled:true}:{}};
   }else{
-   const got=await downloadBundle(release,join(updateDir(home),'cache'),{env,fetch:deps.fetch});
+   progress?.target(release.version);
+   const got=await downloadBundle(release,join(updateDir(home),'cache'),{env,fetch:deps.fetch,...downloadHooks(progress)});
+   if(got.reused){progress?.skip('download');progress?.stage('verify');}
    if(!request.json)io.out('· '+release.asset.name+(got.reused?' (받아 둔 파일, SHA256SUMS 확인)':' 내려받음 ('+Math.round(got.bytes/1048576)+' MB, SHA256SUMS 확인)')+' — GitHub '+release.repo+' '+release.tag);
    target={version:release.version,entry:null,tarball:null,bundle:got.path};
   }
@@ -283,12 +327,13 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
   await updateState(home,value=>({...value,registry,lastCheckAt:stamp(),latest:request.version?value.latest:{channel,version:resolved.version}}));
  }
  if(!safeVersion(target.version))throw new Error('쓸 수 없는 버전 이름: '+target.version);
+ if(target.version!==current.version)progress?.target(target.version,current.version);
  // Files handed in by the update.auto=apply check (--auto) are not an owner's explicit choice: rolled-back versions stay skipped.
  const explicit=Boolean(request.version||(request.tarball||request.bundle)&&!request.auto);
  const newer=compareSemver(target.version,current.version)>0;
  if(target.version===current.version){
   const message='최신입니다: '+current.name+'@'+current.version+(explicit?'':' ('+channel+' 채널)');
-  if(!request.check)await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:current.version,outcome:'up_to_date',error:null}}));
+  if(!request.check)await updateState(home,value=>value.last?.outcome==='checked'?value:({...value,last:{at:stamp(),from:current.version,to:current.version,outcome:'up_to_date',error:null}}));
   io.out(request.json?json({state:'up_to_date',current:current.version,channel}):message);return 0;
  }
  if(!explicit&&!newer){io.out(request.json?json({state:'up_to_date',current:current.version,latest:target.version,channel}):'최신입니다: 설치된 '+current.version+' ≥ '+(registry?.startsWith('github:')?registry.slice(7)+' 최신 릴리스':channel+' 채널')+'의 '+target.version);return 0;}
@@ -299,8 +344,10 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
  }
  if(!request.yes){
   if(!io.ask){io.err(current.version+' → '+target.version+' 업데이트는 확인이 필요합니다. agentos update --yes 로 다시 실행하세요.');return 1;}
+  progress?.waiting(true);
   const answer=await io.ask(current.version+' → '+target.version+(newer?'':' (이전 버전으로 내리기)')+' 업데이트를 적용할까요? '+((await zeroDowntimeAvailable({home,currentRoot:current.root,env})).ok?'무중단으로 전환합니다(진행 중 작업은 이전 버전에서 마무리).':'서비스가 잠시 멈췄다가 다시 시작됩니다.')+' [y/N] ');
   if(!/^(y|yes|예|네)$/i.test(answer.trim())){io.out('적용하지 않았습니다.');return 1;}
+  progress?.waiting(false);
  }
  const services=deps.services??defaultServices(home,run,env);
  const step=(text:string)=>{if(!request.json)io.out('· '+text);};
@@ -308,14 +355,22 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
  // release while the new one takes new requests, so busy is no reason to wait; without that path the next check tries again.
  const early=await zeroDowntimeAvailable({home,currentRoot:current.root,env});
  const holdForRuns=Boolean(request.auto||request.whenIdle);
+ progress?.plan(await services.running().catch(()=>true)?early.ok?'zero_downtime':'restart':null);
  const defer=async(busy:number,reasons:readonly string[],prepared:boolean)=>{
   const message='에이전트 작업 '+busy+'개가 진행 중이라 '+target.version+(request.auto?' 자동 적용을 미뤘습니다 (다음 확인 때 다시 시도). ':(request.rollback?' 되돌리기를':' 적용을')+' 미뤘습니다 — 서비스를 멈추면 그 작업이 끊깁니다. 작업이 끝난 뒤 다시 하세요. ')+(prepared?'새 릴리스는 준비해 두었고 서비스는 그대로입니다.':'아무것도 바꾸지 않았습니다.')+' 무중단 경로를 쓸 수 없는 이유: '+reasons.join('; ');
   await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:message}}));
+  await progress?.finish('deferred',message);
   io.out(request.json?json({state:'deferred',reason:'agent_busy',runs:busy,zeroDowntime:{ok:false,reasons}}):message);return 3;
  };
  if(holdForRuns&&!early.ok){
   const busy=await activeAgentRuns(home);
   if(busy)return await defer(busy,early.reasons,false);
+ }
+ // Do not even re-verify in place while a generation is using that installation (native/link preparation mutates it).
+ if((await generationReleaseVersions(home)).has(target.version)){
+  const message=target.version+' 릴리스는 실행 중인 세대가 사용하고 있습니다. 세대가 끝난 뒤 다시 시도하세요.';
+  await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:message}}));
+  io.out(request.json?json({state:'deferred',reason:'generation_draining',version:target.version}):message);return 3;
  }
  // 1. Download and verify.
  await mkdir(join(updateDir(home),'cache'),{recursive:true,mode:0o700});
@@ -323,8 +378,8 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
  if(!tarball&&!target.bundle&&!target.preinstalled){
   const file=join(updateDir(home),'cache',current.name.replace('/','-').replace(/^@/,'')+'-'+target.version+'.tgz');
   const cached=state.downloaded?.version===target.version&&await readFile(state.downloaded.tarball).then(bytes=>verifyIntegrity(bytes,target.entry!.dist).ok,()=>false);
-  if(cached){tarball=state.downloaded!.tarball;step('내려받아 둔 '+target.version+' tarball 사용 (무결성 확인됨)');}
-  else{const downloaded=await downloadTarball(target.entry!,file,deps.fetch);tarball=downloaded.path;step(target.version+' 내려받음 ('+Math.round(downloaded.bytes/1024)+' KB, '+downloaded.checked.join('+')+' 확인)');}
+  if(cached){tarball=state.downloaded!.tarball;progress?.skip('download');progress?.stage('verify');step('내려받아 둔 '+target.version+' tarball 사용 (무결성 확인됨)');}
+  else{const downloaded=await downloadTarball(target.entry!,file,deps.fetch,downloadHooks(progress));tarball=downloaded.path;step(target.version+' 내려받음 ('+Math.round(downloaded.bytes/1024)+' KB, '+downloaded.checked.join('+')+' 확인)');}
  }
  // 2. Install beside the running release.
  // A release install.sh already unpacked is checked where it is (and left there when the check fails).
@@ -332,6 +387,8 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
  if(!target.preinstalled){await rm(staging,{recursive:true,force:true});await mkdir(staging,{recursive:true,mode:0o700});}
  const stagingRoot=join(staging,'lib','node_modules',...current.name.split('/'));
  try{
+  // A release that is already in place is checked where it is; a new one is unpacked first (its archive was checked before).
+  progress?.stage(target.preinstalled?'verify':'install');
   if(target.preinstalled)step(releasePrefix(home,target.version)+' 에 이미 받아 둔 '+target.version+' 사용');
   else if(target.bundle){
    step('릴리스 번들 풀기 (의존성 포함, npm 없음) …');
@@ -345,12 +402,14 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
   }
   const verdict=await verifyManifest(stagingRoot);
   if(!verdict.ok||verdict.version!==target.version)throw new Error('설치된 '+target.version+'의 manifest 검사 실패: '+(verdict.problems.slice(0,5).map(item=>item.path+' ('+item.problem+')').join(', ')||'버전 '+verdict.version));
+  progress?.stage('install');
   await linkWorkspace(stagingRoot);
   const natives=await materializeNatives(stagingRoot,current.name,{env});
   const lost=natives.missing.filter(item=>item.required).map(item=>item.file);
   if(lost.length&&await lstat(join(current.root,'.build','host-bridge','host-bridge')).then(()=>true,()=>false))throw new Error('새 릴리스에 필수 네이티브 도우미가 없습니다: '+lost.join(', ')+' (플랫폼 패키지 '+hostPackagePlatform()+' 확인)');
   step('manifest 확인 (파일 '+verdict.checked+'개), 네이티브 도우미 '+(natives.installed.length+natives.unchanged.length)+'개'+(natives.missing.length?' (없음: '+natives.missing.map(item=>item.file).join(', ')+')':''));
   // 3. The candidate checks itself: its own code loads its dependencies and verifies its manifest, without touching services.
+  progress?.stage('self_check');
   const self=await releaseCli(home,run,env)(stagingRoot,['package','verify','--json'],300_000);
   if(self.code!==0)throw new Error('새 릴리스 자체 검사 실패:\n'+tail(self.stdout+'\n'+self.stderr));
   step('새 릴리스 자체 검사 통과 (package verify)');
@@ -360,6 +419,11 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
   }
  }catch(error){if(!target.preinstalled)await rm(staging,{recursive:true,force:true});await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:describe(error).slice(0,1000)}}));throw error;}
  const newRoot=releaseRoot(home,target.version,current.name);
+ const wasRunning=await services.running();
+ // A legacy state file may have recorded an offline switch as successful. Attest the outgoing release instead.
+ if(wasRunning&&!state.successfulRuns.includes(current.version)&&await services.healthy(Math.min(request.healthMs,5_000)).then(result=>result.ok,()=>false)){
+  await updateState(home,value=>withCurrentRelease(recordSuccessfulRun(value,current.version),current.version));
+ }
  // New database migrations are applied by the new release when it starts: the snapshot below is what a rollback puts back.
  const known=new Set(await migrationFiles(current.root)),added=(await migrationFiles(newRoot)).filter(name=>!known.has(name));
  if(added.length)step('새 DB 마이그레이션 '+added.length+'개 ('+added.slice(0,4).join(', ')+(added.length>4?' …':'')+'): 적용 전 DB 스냅샷을 남기고, 실패하면 되돌립니다');
@@ -369,39 +433,66 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
   otherRoots:(await listReleases(home,current.name)).map(version=>releaseRoot(home,version,current.name))});
  if(!compat.ok){
   if(!request.force){
-   const message=target.version+'(으)로 바꿀 수 없습니다: '+compat.reason+'\nDB 마이그레이션은 되돌리지 않습니다. 그래도 하려면 --force (서비스를 멈췄다 시작하고, 실패하면 '+current.version+'(으)로 돌아옵니다. DB 스냅샷: private/update-backups).';
-   await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:message.slice(0,1000)}}));
+   const message=target.version+'(으)로 바꿀 수 없습니다: '+compat.reason?.slice(0,450)+'\n'+downgradeGuidance(target.version);
+   await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:message}}));
+   await clean(target.version);
    throw new Error(message);
   }
   step('경고(--force): '+compat.reason);
  }
- /** The owner took `current` back: automatic offers skip it from now on (twice is the rule; an explicit install still works). */
- const takenBack=(value:{rolledBack:Record<string,number>})=>request.rollback?{...value.rolledBack,[current.version]:Math.max(2,(value.rolledBack[current.version]??0)+1)}:value.rolledBack;
- const wasRunning=await services.running();
+ async function clean(consumed:string,protect:readonly string[]=[]){
+  const active=(await readCurrent(home))?.version??current!.version;
+  await updateState(home,value=>{
+   const pending=value.downloaded;
+   return {...value,retentionKeep:request.keep,downloaded:pending&&PackageVersion.safeParse(pending.version).success&&
+    pending.version!==consumed&&compareSemver(pending.version,active)>0&&(value.rolledBack[pending.version]??0)<2?pending:null};
+  });
+  return await pruneReleases(home,{protect}).catch(error=>{io.err('릴리스 정리 연기: '+describe(error));return [];});
+ }
+ const installed=(value:Awaited<ReturnType<typeof readState>>)=>({...value,releases:[{version:target.version,installedAt:stamp()},...value.releases.filter(item=>item.version!==target.version)].slice(0,20)});
+ const finish=async(ran:boolean)=>{
+  await updateState(home,value=>{
+   if(request.rollback||!newer){
+    value=forgetSuccessfulRun(value,current.version);
+    value.rolledBack={...value.rolledBack,[current.version]:Math.max(2,(value.rolledBack[current.version]??0)+1)};
+   }
+   return {...withCurrentRelease(installed(ran?recordSuccessfulRun(value,target.version):value),target.version),
+    last:{at:stamp(),from:current.version,to:target.version,outcome:ran?'succeeded':'checked',error:null}};
+  });
+  return await clean(target.version);
+ };
+ const failedHealth=async(reason:string,restoredHealthy=false,stopped=true)=>{
+  await updateState(home,value=>({...withCurrentRelease(forgetSuccessfulRun(restoredHealthy?recordSuccessfulRun(value,current.version):value,target.version),current.version),
+   rolledBack:{...value.rolledBack,[target.version]:(value.rolledBack[target.version]??0)+1},
+   last:{at:stamp(),from:current.version,to:target.version,outcome:'rolled_back',error:reason.slice(0,1000)}}));
+  return await clean(target.version,stopped?[]:[target.version]);
+ };
+ if(!wasRunning)progress?.plan(null);
  // 4a. Zero-downtime: the supervisor starts the new release beside the running one and moves new requests over (control-generations.ts).
  if(wasRunning){
   const plan=await planZeroDowntime({home,currentRoot:current.root,newRoot,env,added});
   let refused:string[]=compat.ok?plan.reasons:[...plan.reasons,'이전 코드와 함께 쓸 수 없는 DB 마이그레이션(--force)'];
   if(plan.ok&&compat.ok){
+   progress?.plan('zero_downtime');
    step('무중단 전환: '+target.version+'을(를) 옆에 띄워 헬스 확인 뒤 새 요청부터 넘깁니다 (진행 중 작업은 '+current.version+'에서 끝까지)');
    const switcher=deps.generations??{switch:(item:SwitchRequest,timeoutMs:number)=>requestSwitch(new PrivateStore(join(home,'private')),item,timeoutMs)};
    const maxDrainMinutes=(await readUpdateSettings(home)).maxDrainMinutes;
-   const reply=await switcher.switch({id:randomUUID(),version:target.version,root:newRoot,at:stamp(),...maxDrainMinutes?{maxDrainMs:maxDrainMinutes*60_000}:{}},request.healthMs+120_000);
+   const ask=()=>switcher.switch({id:randomUUID(),version:target.version,root:newRoot,at:stamp(),...maxDrainMinutes?{maxDrainMs:maxDrainMinutes*60_000}:{}},request.healthMs+120_000);
+   const reply=progress?await followSwitch(progress,target.version,()=>(deps.generationLines??readGenerations)(home),ask):await ask();
    if(reply.outcome==='promoted'){
     await switchCurrent(home,target.version,current.name);
-    await updateState(home,value=>({...value,current:target.version,previous:current.version,releases:[{version:target.version,installedAt:stamp()},...value.releases.filter(item=>item.version!==target.version)].slice(0,20)}));
-    // The draining release keeps its files until its generation ends.
-    const removed=await pruneReleases(home,current.name,{keep:Math.max(2,request.keep),protect:[target.version,current.version],order:[target.version,...state.releases.map(item=>item.version)]});
-    await updateState(home,value=>({...value,downloaded:null,rolledBack:takenBack(value),last:{at:stamp(),from:current.version,to:target.version,outcome:'succeeded',error:null}}));
+    const removed=await finish(true);
+    progress?.advance('switch');await progress?.finish('succeeded',null,{draining:Boolean(reply.draining)});
     io.out(request.json?json({state:'succeeded',mode:'zero_downtime',...request.rollback?{rollback:true}:{},from:current.version,to:target.version,active:reply.active,draining:reply.draining,drainingRuns:reply.ownedByDraining,removed}):
      (request.rollback?'무중단 되돌림 완료: ':'무중단 업데이트 완료: ')+current.version+' → '+target.version+' · 새 요청은 '+target.version+'에서 처리'+(reply.ownedByDraining?' · 진행 중이던 작업 '+reply.ownedByDraining+'개는 '+current.version+'에서 끝까지 마무리한 뒤 그 세대가 종료됩니다':' · 이전 세대는 곧 종료됩니다')+(removed.length?' · 지운 옛 릴리스: '+removed.join(', '):'')+(request.rollback?' · 다시 올리기: agentos update apply --version '+current.version:' · 되돌리기: agentos update rollback'));
     return 0;
    }
    if(reply.outcome==='rolled_back'){
     const reason=reply.reason??'알 수 없음';
-    await updateState(home,value=>({...value,rolledBack:{...value.rolledBack,[target.version]:(value.rolledBack[target.version]??0)+1},last:{at:stamp(),from:current.version,to:target.version,outcome:'rolled_back',error:reason.slice(0,1000)}}));
+    await failedHealth(reason);
+    await progress?.finish('rolled_back',reason+' — 이전 버전 '+current.version+'이(가) 끊김 없이 계속 동작합니다.');
     io.err('새 버전 '+target.version+'이(가) 준비되지 않아 전환하지 않았습니다 — 이전 버전 '+current.version+'이(가) 끊김 없이 계속 동작합니다.\n'+reason);
-    io.out(request.json?json({state:'rolled_back',mode:'zero_downtime',from:current.version,to:target.version,error:reason}):'되돌림: '+current.version+' 그대로 (새 버전은 '+newRoot+'에 남아 있음)');
+    io.out(request.json?json({state:'rolled_back',mode:'zero_downtime',from:current.version,to:target.version,error:reason}):'되돌림: '+current.version+' 그대로');
     return 1;
    }
    // A generation of the previous update still finishes its runs: the stop-and-restart path would cut them off. Nothing changes;
@@ -409,42 +500,44 @@ async function update(deps:UpdateDeps,request:UpdateRequest):Promise<number>{
    if(reply.draining){
     const message=target.version+' 적용을 미뤘습니다: '+(reply.reason??'이전 버전 세대가 작업을 마무리하는 중')+'. 그 작업이 끝나면 다시 하세요 (새 릴리스는 '+newRoot+'에 준비됨). 상태: agentos update status';
     await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:message}}));
+    await progress?.finish('deferred',message);
     io.out(request.json?json({state:'deferred',reason:'generation_draining',draining:reply.draining}):message);return 3;
    }
    refused=['supervisor가 무중단 전환을 거절: '+(reply.reason??'이유 없음')];
   }
+  progress?.plan('restart');
   step('무중단 경로를 쓸 수 없어 기존 방식(정지 → 전환 → 시작)으로 진행합니다: '+refused.join('; '));
   if(holdForRuns){const busy=await activeAgentRuns(home);if(busy)return await defer(busy,refused,true);}
  }
  // 4b. Switch: stop (old code), snapshot, link, start (new code), health.
- if(wasRunning){step('서비스 정지 ('+current.version+') …');try{await services.stop(current.root);}catch(error){await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:describe(error).slice(0,1000)}}));throw new Error(describe(error)+'\n아무것도 바꾸지 않았습니다 (새 릴리스는 '+newRoot+'에 준비됨). 진행 중인 작업이 끝난 뒤 다시 하세요.');}}
+ if(wasRunning){progress?.stage('restart');await progress?.flush();step('서비스 정지 ('+current.version+') …');try{await services.stop(current.root);}catch(error){await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:describe(error).slice(0,1000)}}));throw new Error(describe(error)+'\n아무것도 바꾸지 않았습니다 (새 릴리스는 '+newRoot+'에 준비됨). 진행 중인 작업이 끝난 뒤 다시 하세요.');}}
  const snapshot=await snapshotDatabase(home,current.version,now());
  if(snapshot)step('데이터베이스 스냅샷: '+snapshot.dir);
  await switchCurrent(home,target.version,current.name);
- await updateState(home,value=>({...value,current:target.version,previous:current.version,releases:[{version:target.version,installedAt:stamp()},...value.releases.filter(item=>item.version!==target.version)].slice(0,20)}));
  step('current → '+target.version);
  let failure:string|null=null;
  if(wasRunning){
-  try{step('서비스 시작 ('+target.version+') …');await services.start(newRoot);const health=await services.healthy(request.healthMs);if(!health.ok)failure='헬스 확인 실패: '+health.detail;else step('헬스 확인: '+health.detail);}
+  try{progress?.stage('start');await progress?.flush();step('서비스 시작 ('+target.version+') …');await services.start(newRoot);progress?.stage('health');await progress?.flush();const health=await services.healthy(request.healthMs);if(!health.ok)failure='헬스 확인 실패: '+health.detail;else step('헬스 확인: '+health.detail);}
   catch(error){failure=describe(error);}
  }
  if(failure){
+  progress?.fail();progress?.stage('rollback');await progress?.flush();
   io.err('새 버전 '+target.version+' 시작 실패 — 이전 버전 '+current.version+'(으)로 되돌립니다.\n'+tail(failure,20));
-  try{await services.stop(newRoot);}catch(error){io.err('새 버전 정지 중 오류(계속 진행): '+describe(error).split('\n')[0]);}
+  let stopped=true;
+  try{await services.stop(newRoot);}catch(error){stopped=false;io.err('새 버전 정지 중 오류(계속 진행): '+describe(error).split('\n')[0]);}
   const restored=snapshot?await restoreDatabase(home,snapshot):false;
   await switchCurrent(home,current.version,current.name);
-  let back='';
-  try{await services.start(current.root);const health=await services.healthy(request.healthMs);back=health.ok?'이전 버전 정상 동작 ('+health.detail+')':'이전 버전 헬스 확인도 실패: '+health.detail;}
+  let back='',restoredHealthy=false;
+  try{await services.start(current.root);const health=await services.healthy(request.healthMs);restoredHealthy=health.ok;back=health.ok?'이전 버전 정상 동작 ('+health.detail+')':'이전 버전 헬스 확인도 실패: '+health.detail;}
   catch(error){back='이전 버전 시작 실패: '+describe(error).split('\n')[0];}
-  await updateState(home,value=>({...value,current:current.version,previous:state.previous,rolledBack:{...value.rolledBack,[target.version]:(value.rolledBack[target.version]??0)+1},
-   last:{at:stamp(),from:current.version,to:target.version,outcome:'rolled_back',error:failure!.slice(0,1000)}}));
-  await pruneReleases(home,current.name,{keep:Math.max(2,request.keep),protect:[current.version,state.previous],order:[current.version,...(await readState(home)).releases.map(item=>item.version)]}).catch(()=>[]);
+  await failedHealth(failure,restoredHealthy,stopped);
+  await progress?.finish('rolled_back',failure.trim()+' — '+back,{recovered:restoredHealthy});
   io.out(request.json?json({state:'rolled_back',from:current.version,to:target.version,error:failure,databaseRestored:restored,after:back}):'되돌림 완료: current → '+current.version+(restored?' (데이터베이스 스냅샷 복원)':'')+'. '+back);
   return 1;
  }
- const removed=await pruneReleases(home,current.name,{keep:Math.max(2,request.keep),protect:[target.version,current.version],order:[target.version,...state.releases.map(item=>item.version)]});
- await updateState(home,value=>({...value,downloaded:null,rolledBack:takenBack(value),last:{at:stamp(),from:current.version,to:target.version,outcome:'succeeded',error:null}}));
- io.out(request.json?json({state:'succeeded',...request.rollback?{rollback:true}:{},from:current.version,to:target.version,restarted:wasRunning,removed}):
+ const removed=await finish(wasRunning);
+ await progress?.finish('succeeded',null,{restarted:wasRunning});
+ io.out(request.json?json({state:wasRunning?'succeeded':'pending_start',...request.rollback?{rollback:true}:{},from:current.version,to:target.version,restarted:wasRunning,removed}):
   (request.rollback?'되돌림 완료: ':'업데이트 완료: ')+current.version+' → '+target.version+(wasRunning?' (서비스 다시 시작됨)':' (서비스가 꺼져 있어 다음 agentos up 부터 적용)')+(removed.length?' · 지운 옛 릴리스: '+removed.join(', '):'')+(request.rollback?' · 다시 올리기: agentos update apply --version '+current.version:' · 되돌리기: agentos update rollback'));
  return 0;
 }
@@ -468,7 +561,6 @@ async function rollback(deps:UpdateDeps,request:RollbackRequest):Promise<number>
  if(!entry)throw new Error(target+'은(는) 보관된 릴리스가 아닙니다 (보관: '+(kept.items.filter(item=>!item.current).map(item=>item.version).join(', ')||'없음')+'). 다시 받아 설치하려면: agentos update apply --version '+target);
  const verdict=await verifyManifest(releaseRoot(home,target,current.name));
  if(!verdict.ok)throw new Error('이전 릴리스 '+target+'의 manifest 검사 실패. 대신 agentos update --version '+target+' 로 다시 받으세요.');
- if(entry.compat&&!entry.compat.ok&&!request.force)throw new Error(target+'(으)로 되돌릴 수 없습니다: '+entry.compat.reason+'\nDB 마이그레이션은 되돌리지 않습니다. 그래도 하려면 --force (실패하면 '+current.version+'(으)로 돌아옵니다. DB 스냅샷: private/update-backups).');
  if(!request.yes){
   if(!io.ask){io.err(current.version+' → '+target+' 되돌리기는 확인이 필요합니다: agentos update rollback'+(request.version?' --version '+target:'')+' --yes');return 1;}
   const question=current.version+' → '+target+'(으)로 되돌릴까요? DB 마이그레이션은 되돌리지 않습니다 — '+current.version+'이(가) 만든 데이터는 '+target+'이(가) 못 읽을 수 있습니다 (스냅샷: private/update-backups). [y/N] ';
@@ -487,10 +579,10 @@ async function listCommand(deps:UpdateDeps,options:{json:boolean;limit:number;of
  const day=(value:string|null)=>value?value.slice(0,16).replace('T',' '):'';
  const lines=['보관된 릴리스 (최대 '+kept.keep+'개 보관 · 되돌리기: agentos update rollback [--version X]):'];
  if(!kept.items.length)lines.push('  없음');
- for(const item of kept.items)lines.push((item.current?'  ▶ ':'    ')+item.version+(item.current?'  지금 버전':item.previous?'  바로 전':'')+(item.installedAt?'  · 설치 '+day(item.installedAt):'')+(item.rolledBack?'  · 되돌림 '+item.rolledBack+'회':'')
+ for(const item of kept.items)lines.push((item.current?'  ▶ ':'    ')+item.version+(item.current?'  지금 버전':item.previous?'  마지막 정상 버전':'')+'  · 로컬 보관'+(item.installedAt?'  · 설치 '+day(item.installedAt):'')+(item.rolledBack?'  · 되돌림 '+item.rolledBack+'회':'')
   +(item.compat?item.compat.ok?'  · 되돌리기 가능'+(item.compat.migrations.length?' (DB 마이그레이션 '+item.compat.migrations.length+'개는 그대로 둠, 모두 추가형)':''):'  · 되돌리기 불가 — '+item.compat.reason:''));
  lines.push('',available?'설치할 수 있는 릴리스 ('+(available.source==='github'?'GitHub '+available.from:'npm '+available.from)+', 최신 '+options.limit+'개 · 적용: agentos update apply --version X):':options.offline?'설치할 수 있는 릴리스: 확인하지 않음 (--offline)':'설치할 수 있는 릴리스: 확인 실패 — '+availableError);
- for(const item of available?.items??[])lines.push((item.current?'  ▶ ':'    ')+item.version+(item.current?'  지금 버전':item.newer?'  새 버전':item.kept?'  보관됨':'')+(item.prerelease?'  · 사전 릴리스':'')+(item.rolledBack?'  · 되돌림 '+item.rolledBack+'회':'')
+ for(const item of available?.items??[])lines.push((item.current?'  ▶ ':'    ')+item.version+(item.current?'  지금 버전':item.newer?'  새 버전':'')+(item.kept?'  · 로컬 보관':item.installable?'  · 다운로드 필요':'')+(item.prerelease?'  · 사전 릴리스':'')+(item.rolledBack?'  · 되돌림 '+item.rolledBack+'회':'')
   +(item.installable?'':'  · 이 플랫폼용 번들 없음')+(item.publishedAt?'  · '+day(item.publishedAt):'')+(item.notes?'  — '+item.notes.split('\n').map(line=>line.replace(/^[#>*\-\s]+/,'').trim()).find(Boolean)!.slice(0,100):''));
  io.out(lines.join('\n'));
  return 0;
@@ -530,19 +622,20 @@ export async function statusCommand(deps:UpdateDeps,asJson:boolean):Promise<numb
  const definition=await serviceDefinition(home,env);
  const control=await readFile(join(home,'private','control-process.json'),'utf8').then(text=>(JSON.parse(text) as {entry?:string;pid?:number}),()=>null);
  const installMethod=detectInstallMethod({...hostEditionProbe(env),installRoot:root});
- const {readGenerations,generationText,zeroDowntimeAvailable}=await import('./zero-downtime.ts');
- const generations=await readGenerations(home).catch(()=>[]),zero=await zeroDowntimeAvailable({home,currentRoot:current?.root??root,env});
- const report={installMethod,cli:root,current:current?{version:current.version,root:current.root}:null,previous:state.previous,channel:settings.channel,distTag:channelDistTag[settings.channel],auto:settings.auto,keepReleases:keepReleasesOf(settings),watchMinutes:settings.watchMinutes??updateDefaults.watchMinutes,periodicCheck:periodicCheckOf(settings),
+ const {generationText}=await import('./zero-downtime.ts');
+ const generations=await readGenerations(home).catch(()=>[]),progress=await updateProgressView(home,{...deps.now?{now:deps.now}:{}}).catch(()=>null),zero=await zeroDowntimeAvailable({home,currentRoot:current?.root??root,env});
+ const report={installMethod,cli:root,current:current?{version:current.version,root:current.root}:null,previous:state.successfulRuns.find(item=>item!==current?.version)??null,channel:settings.channel,distTag:channelDistTag[settings.channel],auto:settings.auto,keepReleases:keepReleasesOf(settings),watchMinutes:settings.watchMinutes??updateDefaults.watchMinutes,periodicCheck:periodicCheckOf(settings),
   registry:state.registry,lastCheckAt:(check?.at as string|undefined)??state.lastCheckAt,latest:(check?.latest as string|undefined)??state.latest?.version??null,last:state.last,releases,rolledBack:state.rolledBack,
   service:definition?{kind:definition.kind,path:definition.path,forThisHome:definition.forHome,usesCurrent:definition.usesCurrent,program:definition.program}:null,
-  control:control?{pid:control.pid??null,entry:control.entry??null}:null,generations,zeroDowntime:{ok:zero.ok,reasons:zero.reasons}};
+  control:control?{pid:control.pid??null,entry:control.entry??null}:null,generations,zeroDowntime:{ok:zero.ok,reasons:zero.reasons},progress:progress?{update:progress.update,drain:progress.drain}:null};
  if(asJson){io.out(json(report));return 0;}
  const lines=['설치 방식: '+(installMethod==='npm'?'npm 패키지':installMethod==='container'?'Docker 이미지 (이미지 교체로 업데이트)':'소스')+' · 이 명령: '+root,
   '현재: '+(current?current.version+' ('+current.root+')':'없음 — agentos setup 필요'),
-  '이전: '+(state.previous??'없음')+' · 보관 릴리스: '+(releases.join(', ')||'없음'),
+  '이전: '+(report.previous??'없음')+' · 보관 릴리스: '+(releases.join(', ')||'없음'),
   isBundleRelease(home,current?.version)?'업데이트 출처: GitHub 릴리스 '+releaseRepo(env)+' (릴리스 번들 설치) · 자동 업데이트: '+autoLabel(settings):'채널: '+settings.channel+' (dist-tag '+channelDistTag[settings.channel]+') · 자동 업데이트: '+autoLabel(settings)+' · 레지스트리: '+(state.registry??'기본(npm 설정)'),
   '마지막 확인: '+(report.lastCheckAt??'없음')+(report.latest?' · 최신: '+report.latest:''),
   '마지막 결과: '+(state.last?state.last.at.slice(0,16).replace('T',' ')+' '+(state.last.from??'?')+' → '+(state.last.to??'?')+' '+state.last.outcome+(state.last.error?' ('+state.last.error.split('\n')[0]!.slice(0,160)+')':''):'없음'),
+  ...progress?.update?.state==='running'?['진행 중: '+(progress.update.from??'?')+' → '+(progress.update.to??'?')+(progress.update.kind==='rollback'?' 되돌리기':' 업데이트')+' · '+updateStageText(progress.update)+(progress.update.startedAt?' · 시작 '+progress.update.startedAt.slice(0,16).replace('T',' '):'')]:[],
   '서비스 정의: '+(definition?definition.path+(definition.forHome?'':' (다른 홈)')+(definition.usesCurrent?' → current':' → '+(definition.program??'?')):'없음 (agentos service install 로 로그인 시 자동 시작)'),
   'Control 프로세스: '+(control?'pid '+control.pid+' '+control.entry:'실행 기록 없음'),
   '무중단 업데이트: '+(zero.ok?'가능':'불가 — '+zero.reasons.join('; ')),...generationText(generations).map(line=>'  '+line)];

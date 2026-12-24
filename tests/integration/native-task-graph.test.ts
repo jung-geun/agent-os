@@ -42,11 +42,13 @@ describe('task graph planning',()=>{
   expect(text.length).toBeLessThan(taskGraphLimits.dependencies+500);
   expect(dependencyContext([],'abc')).toBe('');
  });
- it('migration 0060 only adds and comes right after 0058: an older Control keeps running on it',async()=>{
+ it('migration 0060 only adds and comes after 0058 and before the board: an older Control keeps running on it',async()=>{
   const name='0060_native_task_graphs.sql',sql=await readFile(join(import.meta.dirname,'../../packages/db/migrations',name),'utf8');
   expect(classifyMigration(name,sql)).toMatchObject({marker:'expand',compat:'expand',reasons:[]});
   const files=(await readdir(join(import.meta.dirname,'../../packages/db/migrations'))).filter(file=>file.endsWith('.sql')).sort();
   expect(files[files.indexOf(name)-1]).toBe('0058_studio_shares.sql');
+  expect(files).toContain('0063_native_agent_boards.sql');
+  expect(files.indexOf(name)).toBeLessThan(files.indexOf('0063_native_agent_boards.sql'));
  });
  it('takes only the four actions and a node\'s known fields',()=>{
   expect(TaskGraphInput.safeParse({action:'create',nodes:nodesOf([{id:'a'}])}).success).toBe(true);
@@ -66,6 +68,14 @@ describe('task graphs of a conversation',()=>{
  afterEach(async()=>{for(const agent of agents.splice(0))await agent.close().catch(()=>undefined);await f?.close();},60_000);
 
  let toolText:string[]=[],offered:string[]=[],childTools:string[]=[];
+ /** The `call #n.` whose task_graph answer is still due ('' for none). A graph's news may join its run at any step and be the last words the model reads. */
+ let due='';
+ /** What the tools said since the message `due`; null when none is due or this request does not carry it. */
+ const answered=(request:ModelStreamRequest)=>{
+  const at=due?userTexts(request).findLastIndex(text=>text.startsWith(due)):-1;if(at<0)return null;
+  const messages=(request.context as {messages:{role:string}[]}).messages,from=messages.flatMap((message,index)=>message.role==='user'?[index]:[])[at]!;
+  return toolResults({...request,context:{messages:messages.slice(from+1)}} as unknown as ModelStreamRequest);
+ };
  const decide=(request:ModelStreamRequest):Turn=>{
   if(isChild(request)){
    const id=jobOf(request),texts=seen.get(id)??[];texts.push(userTexts(request)[0]!);seen.set(id,texts);childTools=toolNamesOf(request);
@@ -73,12 +83,14 @@ describe('task graphs of a conversation',()=>{
   }
   offered=toolNamesOf(request);
   const last=userTexts(request).at(-1)??'';
-  if(last.startsWith('[AgentOS] 작업 그래프')){wakes.push(last);return {text:'소식을 읽었습니다'};}
-  if(last.startsWith('call ')){
-   const results=toolResults(request),count=Number(/^call (\d+)/.exec(last)![1]);
-   if(results.length>=count){toolText.push(results.at(-1)!.text);return {text:'넘겼습니다'};}
-   return {tools:[{name:'task_graph',args:graphInput}]};
+  const news=last.startsWith('[AgentOS] 작업 그래프'),results=answered(request);
+  // Counted once: a request with tool results after the news carries it again.
+  if(news&&!toolResults(request,true).length)wakes.push(last);
+  if(results){
+   if(!results.length)return {tools:[{name:'task_graph',args:graphInput}]};
+   toolText.push(results.at(-1)!.text);due='';return {text:'넘겼습니다'};
   }
+  if(news)return {text:'소식을 읽었습니다'};
   return {text:'ok'};
  };
  const make=async(options:{generation?:NativeGenerationHooks;taintConfirmMs?:number;stuckMs?:number;taskGraphRetellMs?:number}={})=>{
@@ -91,11 +103,11 @@ describe('task graphs of a conversation',()=>{
  let calls=0;
  /** Has the main agent call task_graph once in `sessionId`; the tool's answer. */
  const call=async(agent:NativeAgentService,sessionId:string,input:Record<string,unknown>,requester?:NativeRequester)=>{
-  graphInput=input;
-  const [before]=await f.db.sql`SELECT count(*) AS value FROM native_events WHERE session_id=${sessionId} AND type='tool.result' AND json_extract(payload,'$.name')='task_graph'`;
-  const run=await agent.submit(sessionId,{message:'call '+(Number(before!.value)+1)+' #'+calls,idempotencyKey:'c'+calls++},requester);
+  graphInput=input;due='call #'+calls+'.';
+  const textIndex=toolText.length;
+  const run=await agent.submit(sessionId,{message:due,idempotencyKey:'c'+calls++},requester);
   const end=await agent.completion(run.runId,AbortSignal.timeout(20_000));
-  return {runId:run.runId,state:end.state,text:toolText.at(-1)??''};
+  return {runId:run.runId,state:end.state,text:toolText[textIndex]??''};
  };
  const create=async(agent:NativeAgentService,nodes:readonly Node[],concurrency=4)=>{
   const session=(await agent.createSession({title:'그래프'})).id,made=await call(agent,session,{action:'create',title:'시험 그래프',nodes:nodesOf(nodes),concurrency});
@@ -146,6 +158,19 @@ describe('task graphs of a conversation',()=>{
   await reach(agent,session,id,{a:'running',b:'running',c:'pending',d:'pending'});await until(()=>working===2,'two at work');await sleep(200);
   expect(await childRuns(session)).toHaveLength(2);
   hold.open();await settled(agent,session,id,'succeeded');expect(most).toBe(2);
+ },60_000);
+
+ it('keeps an independent graph conclusion out of the dependent prompt and registers its workers on one board',async()=>{
+  const agent=await make();await writeEagerTools(f.store,['task_graph','board']);
+  jobs={a:count=>count===1?{tools:[{name:'board',args:{action:'post',kind:'finding',summary:'private first hypothesis'}}]}:{text:'independent first hypothesis'},b:count=>count===1?{tools:[{name:'board',args:{action:'post',kind:'finding',summary:'private second hypothesis'}}]}:{text:'independent second hypothesis'}};
+  const session=(await agent.createSession({title:'독립 그래프'})).id;
+  const created=await call(agent,session,{action:'create',independent:true,nodes:nodesOf([{id:'a'},{id:'b',dependsOn:['a']}])});
+  const id=/Task graph ([0-9a-f-]{36})/.exec(created.text)?.[1];expect(id,created.text).toBeTruthy();
+  await settled(agent,session,id!,'succeeded');
+  expect(seen.get('b')?.[0]).not.toContain('first hypothesis');
+  const [board]=(await agent.taskBoards(session)).items;
+  expect(board).toMatchObject({id,independent:true,messages:[{summary:'private first hypothesis'},{summary:'private second hypothesis'}]});
+  expect(board?.workers).toHaveLength(2);
  },60_000);
 
  it('a dependency\'s words reach the next task as labelled data, and taint it',async()=>{

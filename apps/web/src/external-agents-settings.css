@@ -1,0 +1,26 @@
+/* 설정 → 외부 에이전트 연결 (mcp-agent-settings.tsx): one section per connection, built on the API token styles. */
+.external-agent-section{display:grid;gap:12px;min-width:0}
+.external-agent-section>*{min-width:0;margin:0}
+.external-agent-section>h4{margin:10px 0 0}
+.external-agent-note{margin:0;font-size:13px;line-height:1.6;color:var(--muted)}
+.external-agent-access,.external-agent-test{display:grid;gap:10px;min-width:0}
+.external-agent-scope{display:grid;gap:6px;max-width:520px}
+.external-agent-scope select{width:100%;min-width:0}
+.external-agent-networks,.external-agent-steps{list-style:none;margin:0;padding:0;border:1px solid var(--border);border-radius:6px;background:var(--surface);min-width:0}
+.external-agent-networks li{display:grid;grid-template-columns:84px 52px minmax(0,1fr);gap:4px 12px;align-items:center;padding:8px 12px;min-width:0}
+.external-agent-steps li{display:grid;grid-template-columns:150px 76px minmax(0,1fr);gap:4px 12px;align-items:baseline;padding:8px 12px;min-width:0;overflow-wrap:anywhere}
+.external-agent-networks li+li,.external-agent-steps li+li{border-top:1px solid var(--border)}
+.external-agent-address{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;min-width:0;overflow-wrap:anywhere}
+.external-agent-address code{min-width:0;overflow-wrap:anywhere}
+.external-agent-open,.external-agent-step-state{font-size:13px;font-weight:600;color:var(--muted);white-space:nowrap}
+.external-agent-networks li[data-open=true] .external-agent-open,.external-agent-steps li[data-state=ok] .external-agent-step-state{color:var(--success)}
+.external-agent-steps li[data-state=warning] .external-agent-step-state{color:var(--warning)}
+.external-agent-steps li[data-state=failed] .external-agent-step-state{color:var(--error)}
+.external-agent-test-form{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
+.external-agent-test-form label{display:grid;gap:4px;min-width:160px}
+.external-agent-test p{margin:0 0 8px}
+.external-agent-more>summary{cursor:pointer;font-weight:600;padding:6px 0}
+@container app-window (max-width:620px){
+ .external-agent-networks li,.external-agent-steps li{grid-template-columns:minmax(0,1fr) auto}
+ .external-agent-networks li>:last-child,.external-agent-steps li>:last-child{grid-column:1/-1}
+}

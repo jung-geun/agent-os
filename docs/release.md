@@ -10,7 +10,20 @@ bash scripts/promote.sh ci --source "$W" --base none --remote origin
 bash scripts/deploy-staging.sh neo "$W" --base none --tests "<릴리스 검증 테스트 목록>"
 ```
 
-`ci`는 공개 검사 후 `ci/*` 브랜치만 push한다. `candidate-ci` 워크플로가 타입 검사, 기능 테스트 8조각, 별도 전체 Chrome UI 감사를 실행하며, 배포·릴리스나 이미지 게시를 하지 않는다. 두 검증이 모두 통과하면 기존 `promote.sh push` 및 `promote.sh tag`로 승격한다. 확인 전에는 릴리스 태그를 붙이지 않는다.
+`ci`는 공개 검사 후 `ci/*` 브랜치만 push한다. `candidate-ci` 워크플로가 macOS 레인 5개(레인마다 기능 테스트 1/5과 밝은·어두운 Chrome UI 감사 각 1/5, 레인 1은 타입 검사 포함)와 전체 창 비교를 실행하며, 배포·릴리스나 이미지 게시를 하지 않는다. 검사 명령은 `scripts/candidate-suite.sh` 한 곳에 있다. 기능 테스트는 `tests/ci-timings.json`의 파일별 실측 시간으로 나눈다(목록에 없는 새 파일도 반드시 한 레인에 들어간다. 시간표가 낡으면 균형만 나빠진다). 두 검증이 모두 통과하면 기존 `promote.sh push` 및 `promote.sh tag`로 승격한다. 확인 전에는 릴리스 태그를 붙이지 않는다.
+
+#### push 전에 GitHub와 같은 전체 검사 돌리기
+
+GitHub에서만 드러나는 실패는 후보를 다시 만들게 한다. 전체 검사는 GitHub 레인을 같은 파일 묶음으로 차례로 실행하고, `CI=true`, `.build/` 없는 깨끗한 사본을 쓴다. 실패한 단계가 있어도 끝까지 돌고 마지막에 모두 알려 준다. neo에 Google Chrome이 있어야 한다(없으면 브라우저 테스트가 조용히 건너뛰어지므로 실패 처리한다). 다섯 레인을 직렬로 돌리므로 GitHub 실측 기준 약 2.5시간 분량이며(neo에서의 시간은 미측정), 그동안 neo에서 다른 무거운 작업은 돌리지 않는다.
+
+```sh
+# 배포 없이, 작업 사본만 neo로 복사해 실행
+neo-run.sh "$W" exec 'bash scripts/candidate-suite.sh full'
+# 릴리스 검증: neo 배포 + 전체 검사가 통과한 뒤에만 ci/* 브랜치를 push
+python3 scripts/release-flow.py verify --state "$STATE" --tests full --wait 780
+```
+
+`--tests full`은 `deploy-staging.sh`에도 그대로 쓸 수 있다. 감사 보고서는 실패했을 때 neo의 `~/agentos-suite-reports`에 남는다. 한 단계만 다시 돌리려면 `candidate-suite.sh verify 3`, `audit dark 3 /tmp/audit`처럼 실행한다.
 
 #### 한 명령으로 검증하고 이어서 게시하기
 
@@ -26,7 +39,7 @@ python3 scripts/release-flow.py publish --state "$STATE" --tag v0.1.47 --wait 78
 python3 scripts/release-flow.py check-assets --state "$STATE" --wait 780
 ```
 
-`verify`는 후보 브랜치 CI와 neo 배포를 병렬 시작하고 결과를 상태 폴더에 남긴다. 예시 테스트 목록은 실제 릴리스 대상에 맞게 바꾼다. GitHub 대기 한도를 넘기면 같은 `verify` 명령을 실행하되 `--tests`를 생략해도 된다. 이미 기록된 성공 단계는 다시 실행하지 않는다. `status`는 한 번 확인하고, 검증이 끝나지 않았거나 실패하면 0이 아닌 코드로 종료한다. 소스를 수정했으면 새 상태 폴더로 다시 검증한다.
+`verify`는 후보 브랜치 CI와 neo 배포를 병렬 시작하고(`--tests full`이면 neo가 먼저) 결과를 상태 폴더에 남긴다. 예시 테스트 목록은 실제 릴리스 대상에 맞게 바꾼다. GitHub 대기 한도를 넘기면 같은 `verify` 명령을 실행하되 `--tests`를 생략해도 된다. 이미 기록된 성공 단계는 다시 실행하지 않는다. `status`는 한 번 확인하고, 검증이 끝나지 않았거나 실패하면 0이 아닌 코드로 종료한다. 소스를 수정했으면 새 상태 폴더로 다시 검증한다.
 
 `publish`는 같은 소스의 neo 빌드·헬스·테스트와 정확한 후보 커밋의 GitHub CI 성공을 모두 요구한다. 승격한 Git 트리도 CI 커밋과 비교한 뒤 명시한 태그만 올린다. 게시 완료는 해당 태그의 빌드 성공 및 설치 파일 3종, `install.sh`, `SHA256SUMS`가 공개 목록에 있는지로 판정한다(파일 내용 재검증은 하지 않음). 강제 승격 옵션은 없다. 로컬 중단이 원격 push 직후, 결과 기록 전에 발생했다면 중복 실행하기 전에 원격 브랜치나 태그부터 확인한다.
 

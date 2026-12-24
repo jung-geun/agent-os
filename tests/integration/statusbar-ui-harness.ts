@@ -9,6 +9,7 @@ import {SystemMemoryProvider} from '../../apps/web/src/system-memory-query.tsx';
 import {NotificationBell,NotificationCenterProvider} from '../../apps/web/src/notification-center.tsx';
 import {StandaloneActivityStatus,StandaloneControlProvider} from '../../apps/web/src/standalone-control.tsx';
 import {MenubarStatusItems,MenubarStatusPopover,MenubarStatusProvider} from '../../apps/web/src/menubar.tsx';
+import {UpdateIndicator} from '../../apps/web/src/update-indicator.tsx';
 import {DesktopApplications,DesktopSpotlight} from '../../apps/web/src/desktop-applications.tsx';
 import {DesktopAccountMenu} from '../../apps/web/src/desktop-account-menu.tsx';
 import {DesktopResourceWidget} from '../../apps/web/src/desktop-resource-widget.tsx';
@@ -36,6 +37,7 @@ function Desktop(){
    h('span',{className:'desktop-brand'},'Agent OS'),
    h(DesktopSpotlight,{openApp}),
    h(MenubarStatusItems),
+   h(UpdateIndicator,{openApp}),
    h(NotificationBell,{activity:h(StandaloneActivityStatus)}),
    h(SharedDesktopStatusChip,{status:'connected',pending:0,peers:1}),
    h('time',{className:'desktop-clock'},'18:30'),

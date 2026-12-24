@@ -1,3 +1,4 @@
+import type {DestinationMetadata} from '@agent-os/contracts/report-route';
 import {useEffect,useId,useState,type FormEvent} from 'react';
 import {useQuery} from '@tanstack/react-query';
 import {automationEventLabels,automationEvents,automationFilterLabels,cronPreview,isMonitorEvent,type AutomationEventName,type AutomationFilterOp,type AutomationPreview} from '@agent-os/contracts/automation';
@@ -67,7 +68,7 @@ function BackupPanel({draft,onChange}:{draft:Draft;onChange:(patch:Partial<Draft
  </fieldset>;
 }
 
-export function AutomationEditor({draft,setDraft,busy,problem,origin,pending,onCancelDeferred,onIssued,onCancel,onSave}:{draft:Draft;setDraft:(draft:Draft)=>void;busy:boolean;problem:string;origin:string;pending:{at:string;reason:string}|undefined;onCancelDeferred:()=>void;onIssued:(issued:IssuedSecret)=>void;onCancel:()=>void;onSave:(event:FormEvent)=>void}){
+export function AutomationEditor({destinations,draft,setDraft,busy,problem,origin,pending,onCancelDeferred,onIssued,onCancel,onSave}:{destinations?:DestinationMetadata[]|undefined;draft:Draft;setDraft:(draft:Draft)=>void;busy:boolean;problem:string;origin:string;pending:{at:string;reason:string}|undefined;onCancelDeferred:()=>void;onIssued:(issued:IssuedSecret)=>void;onCancel:()=>void;onSave:(event:FormEvent)=>void}){
  const id=useId(),change=(patch:Partial<Draft>)=>setDraft({...draft,...patch});
  const events=automationEvents.filter(name=>!isMonitorEvent(name));
  const patchFilter=(index:number,patch:Partial<Draft['filters'][number]>)=>change({filters:draft.filters.map((item,at)=>at===index?{...item,...patch}:item)});
@@ -141,8 +142,14 @@ export function AutomationEditor({draft,setDraft,busy,problem,origin,pending,onC
 
    <label>Discord 알림<select value={draft.notify} onChange={event=>change({notify:event.target.value as Draft['notify']})}><option value="off">보내지 않음</option><option value="always">항상</option><option value="failure">실패했을 때만</option><option value="success">성공했을 때만</option></select></label>
    {draft.notify!=='off'&&draft.kind==='event'&&draft.event==='discord.message'&&<label>알림 받을 곳<select value={draft.notifyTarget} onChange={event=>change({notifyTarget:event.target.value as Draft['notifyTarget']})}><option value="dm">허용된 사용자 DM</option><option value="origin">메시지가 온 채널</option></select></label>}
-   <label className="automation-wide">보고 경로<input className="mono" maxLength={100} value={draft.report} placeholder="비우면 프로젝트 경로 또는 관리자 DM · 예: discord:<서버 ID>/<채널 ID>" onChange={event=>change({report:event.target.value})}/></label>
-   {draft.report.trim()&&draft.report.trim()!=='dm'&&<p className="automation-wide automation-note">결과 알림과 이 자동화 실행의 답·중간 응답·질문 카드가 이 곳으로만 갑니다(DM으로 가지 않음). 저장할 때 봇이 그 서버·채널에 접근할 수 있는지 확인하고, 실행 때 보낼 수 없으면 관리자 DM으로 이유와 함께 보냅니다. 그 채널 사람들이 실행 권한을 얻지는 않습니다.</p>}
+   <label className="automation-wide">콘텐츠 전달 목적지<select value={draft.forwardTo} onChange={event=>setDraft({...draft,forwardTo:event.target.value})}>
+    <option value="">기존 보고 설정 사용</option>
+    {draft.forwardTo&&!destinations?.some(item=>item.destination===draft.forwardTo)&&<option value={draft.forwardTo}>{draft.forwardTo} (현재 목록에 없음)</option>}
+    {destinations?.map(item=><option key={item.destination} value={item.destination}>{item.label}</option>)}
+   </select><small>최종 결과 텍스트만 전달합니다. 승인 카드는 보내지 않으며, 실패해도 관리자 DM이나 호출 채널로 보내지 않습니다.</small></label>
+   {(draft.action==='agent'||draft.action==='skill'||draft.contextSource)&&<label className="automation-wide">채널 컨텍스트 읽기 허용<input className="mono" maxLength={80} value={draft.contextSource} placeholder="예: discord:채널ID · 비우면 읽기 금지" onChange={event=>setDraft({...draft,contextSource:event.target.value})}/><small>지정한 채널의 최근 텍스트만 읽습니다. 발송 및 승인 권한은 별도입니다.</small></label>}
+   {!draft.forwardTo&&!draft.contextSource&&<label className="automation-wide">보고 경로<input className="mono" maxLength={100} value={draft.report} placeholder="비우면 프로젝트 경로 또는 관리자 DM · 예: discord:<서버 ID>/<채널 ID>" onChange={event=>change({report:event.target.value})}/></label>}
+   {!draft.forwardTo&&!draft.contextSource&&draft.report.trim()&&draft.report.trim()!=='dm'&&<p className="automation-wide automation-note">결과 알림과 이 자동화 실행의 답·중간 응답·질문 카드가 이 곳으로만 갑니다(DM으로 가지 않음). 저장할 때 봇이 그 서버·채널에 접근할 수 있는지 확인하고, 실행 때 보낼 수 없으면 관리자 DM으로 이유와 함께 보냅니다. 그 채널 사람들이 실행 권한을 얻지는 않습니다.</p>}
    <label>겹칠 때<select value={draft.overlap} onChange={event=>change({overlap:event.target.value as Draft['overlap']})}><option value="skip">이전 실행 중이면 건너뜀</option><option value="queue">끝난 뒤 이어서 실행</option></select></label>
    {draft.kind==='email'&&<p className="automation-wide automation-note">메일 트리거는 만들 때 항상 꺼진 채 저장됩니다. 비밀번호와 내용을 확인한 뒤 목록에서 직접 켜세요. 켠 시점 이후에 도착한 메일부터 처리합니다. 메일 내용은 신뢰할 수 없는 데이터로 에이전트에 전달되며, 읽음 표시는 바뀌지 않습니다. 실제 Gmail·iCloud 서버 동작은 아직 확인하지 못했습니다.</p>}
    {draft.kind!=='email'&&<label className="automation-check automation-wide"><input type="checkbox" checked={draft.enabled} onChange={event=>change({enabled:event.target.checked})}/>저장하면 바로 켜기</label>}

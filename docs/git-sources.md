@@ -8,9 +8,9 @@
 
 | 위치 | 방법 |
 |---|---|
-| 웹 | 설정 › 실행 › **Git 소스** — 종류 고르기 → 주소 → 토큰 또는 SSH 키 → 허용 저장소·보호 브랜치 → 연결 시험 |
-| TUI | `agentos tui` 대화 화면에서 `/git` — 목록에서 고르거나 "새 Git 소스 등록"(토큰 입력은 점으로 표시) |
-| CLI | `agentos git add gitlab-self --host https://gitlab.example.com --token-stdin < token.txt` · `agentos git list` · `test` · `token` · `key` · `host-keys` · `pin` · `set` · `rm` |
+| 웹 | 설정 › 실행 › **Git 소스** — GitHub·GitLab은 [로그인](#로그인--gh-auth-login처럼), 그 밖은 "Gitea·Bitbucket·기타 직접 입력" |
+| TUI | `agentos tui` 대화 화면에서 `/git` — 목록에서 고르거나 "GitHub·GitLab 로그인" 또는 "새 Git 소스 등록"(토큰 입력은 점으로 표시) |
+| CLI | `agentos git login` · `agentos git add gitlab-self --host https://gitlab.example.com --token-stdin < token.txt` · `agentos git list` · `test` · `token` · `key` · `host-keys` · `pin` · `set` · `rm` |
 
 지원 종류: GitHub, GitHub Enterprise, GitLab(gitlab.com), 자체 호스팅 GitLab, Gitea·Forgejo, Bitbucket, 일반 Git 호스트(HTTPS).
 CLI는 토큰을 명령줄 인수로 받지 않습니다(셸 기록·`ps`에 남기 때문). `--token-stdin`, `--token-ref keychain:서비스/계정|op://…|env:이름|file:/경로`,
@@ -22,6 +22,87 @@ CLI는 토큰을 명령줄 인수로 받지 않습니다(셸 기록·`ps`에 남
 - **SSH 키** — AgentOS가 ed25519 키를 새로 만들고 공개 키를 보여 줍니다(호스트에 배포 키·SSH 키로 등록). 기존 키 파일 경로도 쓸 수 있으나
   암호 걸린 키는 안 되고, 에이전트가 홈 폴더를 읽을 수 있는 실행이라면 새로 만든 키를 권장합니다. **호스트 키는 소유자가 지문을 확인해 고정**해야
   쓸 수 있습니다(`host-keys`로 읽고 제공자가 공개한 지문과 비교 → `pin`).
+
+## 로그인 — `gh auth login`처럼
+
+GitHub.com, GitHub Enterprise, GitLab.com, 자체 호스팅 GitLab은 토큰을 직접 만들지 않고 로그인으로 등록합니다. 웹(설정 › 실행 ›
+Git 소스 › **Git 소스 추가**), TUI(`/git` › **GitHub·GitLab 로그인**), CLI(`agentos git login`)가 같은 순서로 묻습니다.
+
+1. **서비스** — 자체 호스팅은 주소도 넣습니다(사설 CA 파일은 선택).
+2. **로그인 방법**
+   - **웹 브라우저**: 화면의 일회용 코드를 호스트의 로그인 페이지에 입력합니다(OAuth 2.0 기기 인증, RFC 8628). 호스트가 정한 간격으로만
+     확인하고 `slow_down`이면 5초씩 늦춥니다. 코드가 만료되거나 취소하면 아무것도 저장하지 않습니다.
+   - **토큰 붙여넣기**: 값 또는 비밀 참조.
+   - **gh/glab에서 가져오기**: 이 방법으로 시작을 누를 때만 이 컴퓨터의 `gh auth token`이나 `glab auth git-credential get`을 한 번 실행합니다.
+     터미널의 질문에서 고르면 무엇을 읽고 어디에 두는지 한 번 더 확인합니다. 그 CLI의 로그인은 그대로 두고, 갱신 토큰은 가져오지 않습니다.
+3. **프로토콜** — SSH는 토큰을 공개 키 등록에만 쓰고 저장하지 않습니다. HTTPS는 토큰을 비공개 폴더에 저장합니다.
+4. **SSH 키** — AgentOS 키를 새로 만들기(권장), `~/.ssh/*.pub` 중 고르기, 건너뛰기(새 키만 만들고 공개 키는 직접 등록).
+   목록은 `.pub` 파일만 읽습니다. 짝이 되는 개인 키는 파일이 있는지만 보고 열거나 복사하지 않으며, 쓸 때 그 경로를 `ssh`에 넘깁니다.
+5. 그다음은 자동입니다: **공개 키 등록 → 호스트 키 고정 → 연결 시험**. 이미 계정에 있는 키면 다시 올리지 않고 완료로 봅니다. 저장한 뒤의
+   단계가 실패해도 소스는 남고, 카드의 **공개 키 올리기**·**호스트 키 확인·고정**·**연결 시험**으로 그 단계만 다시 합니다.
+
+```sh
+agentos git login                                          # 하나씩 묻기
+agentos git login github --web --ssh --new-key             # 브라우저 코드, 새 SSH 키
+agentos git login gitlab-self --host https://gitlab.example.com --token-stdin --ssh --key ~/.ssh/id_ed25519.pub < token.txt
+agentos git login github --import --https                  # gh의 로그인 가져오기
+agentos git login --source github                          # 등록한 소스에 다시 로그인
+```
+
+### 처음 한 번: OAuth 앱 등록
+
+브라우저 로그인에는 소유자가 등록한 OAuth 앱의 **클라이언트 ID**가 호스트마다 하나 필요합니다. AgentOS에는 내장된 ID가 없고 gh·glab의 ID도 쓰지
+않습니다. 등록 전이면 화면과 CLI가 아래 순서를 보여 줍니다. ID는 비밀이 아니며, Client secret은 만들거나 넣지 않습니다.
+
+- **GitHub**: Settings › Developer settings › OAuth apps › New OAuth App → 이름, Homepage URL·callback URL에 `http://127.0.0.1` →
+  **Enable Device Flow** 켜기 → Client ID를 AgentOS에 넣기. Enterprise는 그 서버의 같은 메뉴입니다.
+- **GitLab**(17.3 이상): 프로필 편집 › Access › Applications › Add new application → Redirect URI `http://127.0.0.1` → **Confidential 끄기** →
+  Scopes `api`, `read_user`, `read_repository`, `write_repository` → Application ID를 AgentOS에 넣기.
+
+요청하는 권한은 고른 것에 필요한 만큼입니다.
+
+| | SSH (공개 키 등록) | HTTPS (git 작업) |
+|---|---|---|
+| GitHub | `write:public_key` | `repo`, `workflow` |
+| GitLab | `api` | `read_user`, `read_repository`, `write_repository` |
+
+`write:public_key`는 키를 보고 올릴 수만 있고 지울 수는 없습니다. fine-grained 토큰을 붙여넣을 때는 계정 권한 **Git SSH keys**(쓰기)가 필요합니다. GitLab에는 키
+등록만 되는 더 좁은 권한이 없습니다. gh에서 가져온 토큰에 키 등록 권한이 없으면 `gh auth refresh --scopes write:public_key`를 안내합니다.
+
+GitLab의 브라우저 로그인 토큰은 짧게 유지되므로(보통 2시간) HTTPS에서는 만료 5분 전부터 쓸 때 갱신합니다. 갱신이 거절되면 카드에서 다시
+로그인합니다. glab에서 가져온 토큰은 갱신할 수 없어 만료 시각을 알려 줍니다.
+
+### 호스트 키 고정
+
+호스트 키를 아직 고정하지 않았거나, 연결 시험에서 **고정한 키와 다르다**고 나온 SSH 소스는 카드에 이유와 함께 **호스트 키 확인·고정** 버튼이
+나옵니다(CLI는 `agentos git pin ID`, TUI는 `/git`에서 소스를 고르거나 연결 시험 뒤 바로).
+
+| 호스트 | 비교하는 공식 출처 | 결과 |
+|---|---|---|
+| github.com | `https://api.github.com/meta`의 `ssh_keys`(TLS, 매번 읽음) | 같으면 바로 고정 |
+| gitlab.com | [GitLab 문서의 SSH host keys fingerprints](https://docs.gitlab.com/user/gitlab_com/#ssh-host-keys-fingerprints)(코드에 고정, 2026-12-24 확인) | 같으면 바로 고정 |
+| 그 밖 | 없음 | 지문을 보여 주고, 소유자가 고른 것만 고정 |
+
+전에 고정한 키를 호스트가 계속 내놓으면(이 컴퓨터의 고정 파일만 없어진 경우) 그 키를 다시 고정합니다. 다른 키를 내놓으면 새 지문과 전에 고정한
+지문을 함께 보여 주고, 소유자가 고르기 전에는 바꾸지 않습니다. 그동안 git 요청은 계속 거절됩니다.
+
+공식 지문과 **다르면** 고정하지 않고 경고합니다. 공식 출처를 읽지 못하면 그 밖의 호스트처럼 소유자가 비교해 고릅니다. gitlab.com이 키를 바꾸면
+이 목록을 새로 배포하기 전까지 "다름"으로 나옵니다. 새 지문을 직접 확인했다면 `agentos git pin ID SHA256:…`으로 고정할 수 있습니다.
+
+### 안전
+
+- 로그인·키 올리기·CLI 토큰 읽기는 소유자가 시작할 때만 합니다. `/api/git-logins*`는 실제 소유자만, `/api/cli/git-logins*`는 CLI 토큰·루프백만
+  쓰며 둘 다 에이전트 경로 정책 `deny`입니다.
+- 기기 코드(device code)·토큰·갱신 토큰은 Control 안에만 있습니다. 응답과 기록에는 일회용 코드(소유자 화면)와 단계 결과만 나옵니다.
+- 요청 주소는 등록한 호스트로만 만들고 리다이렉트를 따르지 않습니다. 호스트가 다른 사이트의 로그인 주소를 보내면 무시하고 원래 호스트의
+  로그인 페이지를 보여 줍니다. `http://`는 허용을 켠 자체 호스팅만 됩니다.
+- 진행 중인 로그인은 메모리에만 있어 AgentOS가 다시 시작하면 끝납니다(저장 전이면 남는 것이 없음).
+- 저장 파일 `git-sources-oauth.json`(0600)에는 클라이언트 ID와 갱신 토큰이 있고, 에이전트가 읽을 수 없는 비공개 폴더에 있습니다.
+
+공식 문서: [GitHub device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow) ·
+[GitHub SSH 키 API](https://docs.github.com/en/rest/users/keys) · [GitHub meta API](https://docs.github.com/en/rest/meta/meta) ·
+[GitLab device authorization grant](https://docs.gitlab.com/api/oauth2/#device-authorization-grant-flow) ·
+[GitLab SSH 키 API](https://docs.gitlab.com/api/user_keys/) · [RFC 8628](https://www.rfc-editor.org/rfc/rfc8628)
 
 ## 동작 — 비밀은 Control 밖으로 나가지 않는다
 
@@ -67,6 +148,7 @@ Control 안의 **git 중계기**(`apps/control/src/git-relay.ts`)가 이 컴퓨�
 
 ## 확인하지 못한 것·한계
 
+- 로그인은 이 컴퓨터의 가짜 GitHub·GitLab으로만 시험했습니다. 실제 계정 로그인·키 등록, 실제 GitHub Enterprise·자체 호스팅 GitLab은 시험하지 않았습니다.
 - PR/MR 생성·병합 API 호출은 아직 없습니다(로컬 `git merge` 뒤 push는 됨).
 - 개발 컴퓨터는 소스 허용 여부와 환경만 시험했습니다. 실제 `ssh -O forward`와 원격 호스트는 시험하지 않았습니다.
 - 토큰은 아니지만 능력값은 명령이 도는 동안 프로세스 인수(git 하위 프로세스의 URL, 개발 컴퓨터로 보내는 ssh 명령)에 보입니다.
