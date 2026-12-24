@@ -12,6 +12,7 @@ import {SystemMetricsProvider} from './system-metrics-query.tsx';
 import {SystemMemoryProvider} from './system-memory-query.tsx';
 import {DesktopResourceWidget} from './desktop-resource-widget.tsx';
 import {MenubarStatusItems,MenubarStatusPopover,MenubarStatusProvider} from './menubar.tsx';
+import {UpdateIndicator} from './update-indicator.tsx';
 import {compactDesktopQuery} from './menubar-state.ts';
 import {resizeEdges,resizedRectangle,type ResizeEdge} from './web-desktop-geometry.ts';
 import {safePath,serializeDesktop,restoreDesktop,type WindowScrollPosition} from './web-desktop-persistence.ts';
@@ -265,6 +266,7 @@ function OwnerDesktop({ownerId,agent}:{ownerId:string;agent:boolean}){
    <DesktopApplications openApp={openApp} pins={pins} togglePin={togglePin} mobile={mobile?openApps:undefined}/>
    {mobile?<MobileAppTitle model={activeModel}/>:<span className="desktop-brand">Agent OS</span>}
    <DesktopSpotlight openApp={openApp}/>{!agent&&<MenubarStatusItems/>}
+   {!agent&&<UpdateIndicator openApp={openApp}/>}
    {/* The mobile shell keeps the bar to the app: notifications move into the account button, the shared-screen chip and clock go. */}
    {!agent&&<NotificationBell activity={<StandaloneActivityStatus/>} trigger={!mobile}/>}
    {!mobile&&<SharedDesktopStatusChip status={shared.view.status} pending={shared.view.pending} peers={shared.view.peers.length}/>}{!mobile&&<Clock/>}

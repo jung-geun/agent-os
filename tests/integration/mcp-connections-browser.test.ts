@@ -4,7 +4,7 @@ import {chromium,type Browser,type BrowserContext,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import type {McpConnectorList} from '@agent-os/contracts/mcp-connectors';
 import type {McpServerView} from '@agent-os/contracts/mcp-servers';
-import {mcpConnectorCloudCheck,mcpConnectorList,mcpImportAnswer,mcpServers} from './mcp-ui-fixtures.ts';
+import {mcpConnectorCloudCheck,mcpConnectorList,mcpImportAnswer,mcpRegistryItems,mcpRegistryList,mcpServers} from './mcp-ui-fixtures.ts';
 
 /*
  * 도구·스킬 › MCP 서버 laid out like Notion's 연결 settings (apps/web/src/mcp-connectors.tsx, mcp-connector-modal.tsx, ui-modal.tsx)
@@ -15,7 +15,7 @@ import {mcpConnectorCloudCheck,mcpConnectorList,mcpImportAnswer,mcpServers} from
 const root=fileURLToPath(new URL('../..',import.meta.url));
 const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 const at='2026-12-19T10:00:00.000Z';
-const newId='7c0a0099-1f2e-4a3b-8c4d-5e6f7a8b9c0d';
+const newId='7c0a0099-1f2e-4a3b-8c4d-5e6f7a8b9c0d',registryId='7c0a0099-1f2e-4a3b-8c4d-5e6f7a8b9c0e';
 
 describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 관리, dialogs)',()=>{
  let server:ViteDevServer,browser:Browser,base:string;
@@ -34,11 +34,12 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
  afterAll(async()=>{for(const context of contexts)await context.close();await server?.close();await browser?.close();});
 
  /** The page with a fake API; `calls` records the changes it was asked for. */
- async function open(width:number,{inWindow=false}:{inWindow?:boolean}={}){
+ async function open(width:number,{inWindow=false,registryComplete=true,configure}:{inWindow?:boolean;registryComplete?:boolean;configure?:(servers:McpServerView[])=>void}={}){
   const context=await browser.newContext({viewport:{width,height:inWindow?760:844},locale:'ko-KR',reducedMotion:'reduce'});
   contexts.push(context);
   const page=await context.newPage();
   const servers:McpServerView[]=structuredClone(mcpServers),connectors:McpConnectorList=structuredClone(mcpConnectorList);
+  configure?.(servers);
   const calls:string[]=[],errors:string[]=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.addInitScript(()=>{(window as unknown as {__opened:string[]}).__opened=[];window.open=((url:string)=>{(window as unknown as {__opened:string[]}).__opened.push(String(url));return null;}) as typeof window.open;});
@@ -50,12 +51,23 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
    if(path==='/api/mcp-servers'&&method==='GET')return json({items:servers});
    if(path==='/api/mcp-connectors')return json(connectors);
    if(path==='/api/mcp/approvals')return json({items:[],recent:[]});
+   // GitHub MCP 레지스트리 (mcp-registry.tsx): the snapshot, searched; connecting makes a switched-off server.
+   if(path==='/api/mcp-registry'){
+    const list=mcpRegistryList(new URL(request.url()).searchParams.get('q')??'',registryComplete);
+    return json({...list,items:list.items.map(item=>({...item,connections:[...item.connections,...servers.filter(made=>made.id===registryId&&item.id==='io.github.example/docs-search').map(made=>({serverId:made.id,name:made.name,endpoint:item.endpoints[0]!.key,linked:true}))]}))});
+   }
+   if(path==='/api/mcp-registry/connect'){
+    const made:McpServerView={id:registryId,name:'docs-search',label:'Docs Search · GitHub MCP 레지스트리',enabled:false,transport:'http',url:'https://mcp.docs-search.example.invalid/mcp',headers:[{name:'Au'+'thorization',configured:true}],oauth:false,auth:null,
+     tools:{allow:[],deny:[]},requireApproval:true,toolPolicies:{},mainOnly:false,timeoutMs:60000,createdAt:at,updatedAt:at,status:{state:'off',detail:null,toolCount:null,serverToolCount:null,checkedAt:null,server:null}};
+    servers.push(made);
+    return json({server:made,next:'test'},201);
+   }
    if(path==='/api/mcp/project-servers')return json({items:[]});
    if(path==='/api/mcp-servers/imports')return json(mcpImportAnswer);
    if(/\/api\/mcp-connectors\/[^/]+\/check$/.test(path))return json({...mcpConnectorCloudCheck,ok:true,requirements:[{id:'endpoint',label:'서버 주소 응답',ok:true,detail:'HTTP 401 (로그인 필요 · 정상)',help:null}]});
    if(path==='/api/mcp-connectors/afterglow/connect'){
     const body=JSON.parse(request.postData()!) as {name?:string};
-    const made:McpServerView={id:newId,name:body.name??'afterglow',label:'OpenStack · Afterglow MCP — OAuth 로그인',enabled:true,transport:'http',url:'https://cloud.example.invalid/api/v1/mcp',headers:[],oauth:true,
+    const made:McpServerView={id:newId,name:body.name??'afterglow',label:'Afterglow · Afterglow MCP — OAuth 로그인',enabled:true,transport:'http',url:'https://cloud.example.invalid/api/v1/mcp',headers:[],oauth:true,
      auth:{state:'needs-login',expiresAt:null,loggedInAt:null,detail:null},tools:{allow:[],deny:[]},requireApproval:true,toolPolicies:{},mainOnly:false,timeoutMs:60000,createdAt:at,updatedAt:at,
      status:{state:'idle',detail:null,toolCount:null,serverToolCount:null,checkedAt:null,server:null}};
     servers.push(made);
@@ -77,21 +89,21 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   await page.locator('.conn-card').first().waitFor();
   return {page,calls,errors};
  }
- const cards=(page:Page)=>page.locator('.conn-cards').getByRole('button');
+ const cards=(page:Page)=>page.locator('.conn-category:not(.conn-registry) .conn-cards').getByRole('button');
+ const registryCards=(page:Page)=>page.locator('.conn-registry .conn-cards').getByRole('button');
  const cardNames=async(page:Page)=>(await cards(page).evaluateAll(nodes=>nodes.map(node=>node.getAttribute('aria-label')??'')));
  const overflow=(page:Page)=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
 
  it('browses by category with search and filters, names services (not their tools) and switches tabs by keyboard',async()=>{
   const {page,errors}=await open(1200);
-  expect(await page.locator('.conn-category h3').allInnerTexts()).toEqual(['생산성','클라우드·인프라','스마트홈','직접 추가']);
-  // Services by their own names: Google Workspace (gog is a type inside it), no separate Google 캘린더 card, OpenStack (Afterglow is a type).
-  expect(await cardNames(page)).toEqual(['Notion 관리','Google Workspace 관리','Google Cloud 연결','OpenStack 관리','Google Home 관리','Apple Home 관리','원격 MCP 서버 (URL) 추가','로컬 명령 (stdio) 추가','설정 파일에서 가져오기 추가']);
-  expect(await page.getByRole('tabpanel').innerText()).not.toMatch(/\bgog\b|Afterglow/);
-  // Connected services carry the green check on their icon; one waiting for a login or failing says so on the card.
-  // (OpenStack's server is failing in the fixture, so it has no check.)
-  expect(await page.locator('.conn-card.is-connected').count()).toBe(3);
+  expect(await page.locator('.conn-category h3').allInnerTexts()).toEqual(['생산성','클라우드·인프라','스마트홈','직접 추가','GitHub MCP 레지스트리 · 원격 서버']);
+  // Services by their own names: Google Workspace (gog is a type inside it), Afterglow is a third-party OpenStack management connector.
+  expect(await cardNames(page)).toEqual(['Notion 관리','Google Workspace 관리','Google Cloud 연결','Afterglow 관리','Google Home 관리','Apple Home 관리','원격 MCP 서버 (URL) 추가','로컬 명령 (stdio) 추가','설정 파일에서 가져오기 추가']);
+  expect(await page.getByRole('tabpanel').innerText()).not.toMatch(/\bgog\b/);
+  // Afterglow's server is failing in the fixture, so it has no connected check.
+  expect(await page.locator('.conn-category:not(.conn-registry) .conn-card.is-connected').count()).toBe(3);
   expect(await page.locator('.conn-card',{hasText:'Google Home'}).innerText()).toContain('로그인 필요');
-  expect(await page.locator('.conn-card',{hasText:'OpenStack'}).innerText()).toContain('오류');
+  expect(await page.locator('.conn-card',{hasText:'Afterglow'}).innerText()).toContain('오류');
   // Search: names, descriptions and the connection types (캘린더 finds Google Workspace through its Google 캘린더 type).
   await page.getByRole('searchbox',{name:'연결 검색'}).fill('캘린더');
   expect(await cardNames(page)).toEqual(['Google Workspace 관리']);
@@ -107,7 +119,7 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   // A type is filed by how it signs in: Notion's local server with an integration token counts as 토큰, not 로컬 명령.
   expect(await cardNames(page)).toEqual(['Google Workspace 관리','Google Cloud 연결','로컬 명령 (stdio) 추가','설정 파일에서 가져오기 추가']);
   await page.getByRole('combobox',{name:'연결 방식'}).selectOption({label:'토큰'});
-  expect(await cardNames(page)).toEqual(['Notion 관리','OpenStack 관리','원격 MCP 서버 (URL) 추가','설정 파일에서 가져오기 추가']);
+  expect(await cardNames(page)).toEqual(['Notion 관리','Afterglow 관리','원격 MCP 서버 (URL) 추가','설정 파일에서 가져오기 추가']);
   await page.getByRole('combobox',{name:'연결 방식'}).selectOption({label:'모든 연결 방식'});
   // Tabs: arrow keys move, the panel follows.
   const tablist=page.getByRole('tablist',{name:'연결 보기'});
@@ -131,11 +143,11 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   await rows.first().waitFor();
   expect(await rows.count()).toBe(mcpServers.length);
   const row=async(name:string)=>(await page.locator('.conn-row',{has:page.getByRole('button',{name:name+' 관리',exact:true})}).innerText()).replace(/\s+/g,' ');
-  // The owner's install: Notion, Google Workspace, OpenStack, Apple Home by service name, from the catalog (AgentOS 제공).
+  // The owner's install: Notion, Google Workspace, Afterglow, Apple Home by service name, from the catalog (AgentOS 제공).
   expect(await row('Notion')).toMatch(/^연결됨 Notion AgentOS 제공 원격 서버 · .+ 도구 14개 마지막 시험/);
   expect(await row('Google Workspace')).toMatch(/^연결됨 Google Workspace AgentOS 제공 로컬 명령 · 별도 로그인 없음 도구 25개/);
   expect(await row('Google Workspace 2')).toMatch(/^꺼짐 Google Workspace 2 /);
-  expect(await row('OpenStack')).toMatch(/^오류 OpenStack AgentOS 제공 원격 서버 · 토큰 \(HTTP 헤더\) 연결하지 못했습니다: HTTP 404/);
+  expect(await row('Afterglow')).toMatch(/^오류 Afterglow AgentOS 제공 원격 서버 · 토큰 \(HTTP 헤더\) afterglow\.example\.invalid — 서버가 HTTP 404\(으\)로 답했습니다\. MCP 주소가 맞는지 확인하세요\. 마지막 성공 .+ 마지막 시험 .+ 다시 시도 관리$/);
   expect(await row('Apple Home')).toMatch(/^연결됨 Apple Home AgentOS 제공 AgentOS 내장 · 별도 로그인 없음 도구 2개/);
   expect(await row('Google Home')).toMatch(/^로그인 필요 Google Home /);
   // Servers added by hand or imported keep their own label and say where they came from.
@@ -144,10 +156,10 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   expect(await row('filesystem-documents-archive')).toMatch(/^연결됨 .*아직 시험 안 함|^연결됨 .*마지막 시험/);
   // No row of a catalog service is named for the tool behind it.
   // (A server's own error text may name it; the name and the connection columns do not.)
-  for(const name of ['Notion','Google Workspace','Google Workspace 2','OpenStack','Apple Home']){
+  for(const name of ['Notion','Google Workspace','Google Workspace 2','Afterglow','Apple Home']){
    const line=page.locator('.conn-row',{has:page.getByRole('button',{name:name+' 관리',exact:true})});
    const text=await line.evaluate(node=>[...node.querySelectorAll('.conn-row-name, .conn-row-detail')].map(part=>[...part.childNodes].filter(child=>!(child instanceof Element&&child.matches('.conn-row-error'))).map(child=>child.textContent).join(' ')).join(' '));
-   expect(text).not.toMatch(/\bgog\b|Afterglow/);
+   expect(text).not.toMatch(/\bgog\b/);
   }
   // Filters apply here too.
   await page.getByRole('combobox',{name:'카테고리'}).selectOption({label:'직접 추가'});
@@ -160,6 +172,18 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   await dialog.waitFor();
   expect(await dialog.innerText()).toContain('직접 추가');
   expect(await dialog.locator('.conn-state').innerText()).toBe('오류');
+ },60000);
+
+ it('keeps customized Afterglow labels and unrelated OpenStack servers distinct',async()=>{
+  const {page,calls}=await open(1200,{configure:servers=>{
+   const afterglow=servers.find(server=>server.name==='afterglow')!;
+   afterglow.label='OpenStack · 내 맞춤 연결';
+   servers.push({...afterglow,id:newId,name:'independent-openstack',label:'OpenStack 자체 서버'});
+  }});
+  await page.getByRole('tab',{name:/^연결됨/}).click();
+  await page.getByRole('button',{name:'OpenStack · 내 맞춤 연결 관리',exact:true}).waitFor();
+  await page.getByRole('button',{name:'OpenStack 자체 서버 관리',exact:true}).waitFor();
+  expect(calls).toEqual([]);
  },60000);
 
  it('opens a card in a dialog inside the app window: focus trapped, Esc and the background close it, types switch',async()=>{
@@ -211,10 +235,10 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   expect(errors).toEqual([]);
  },60000);
 
- it('connects OpenStack with OAuth inside the dialog: input and check, save, login, connection test',async()=>{
+ it('connects Afterglow with OAuth inside the dialog: input and check, save, login, connection test',async()=>{
   const {page,calls,errors}=await open(1200,{inWindow:true});
-  await cards(page).filter({hasText:'OpenStack'}).click();
-  const dialog=page.getByRole('dialog',{name:'OpenStack'});
+  await cards(page).filter({hasText:'Afterglow'}).click();
+  const dialog=page.getByRole('dialog',{name:'Afterglow'});
   // The token server exists and failed; the OAuth type is not connected yet.
   expect(await dialog.locator('.conn-state').innerText()).toBe('오류');
   await dialog.getByRole('tab',{name:/Afterglow MCP — OAuth/}).click();
@@ -241,7 +265,7 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   await dialog.getByText('2개 유형 중 2개 연결됨').waitFor();
   await page.keyboard.press('Escape');
   await page.getByRole('tab',{name:'연결됨 ('+(mcpServers.length+1)+')'}).click();
-  await page.getByRole('button',{name:'OpenStack 2 관리'}).waitFor();
+  await page.getByRole('button',{name:'Afterglow 2 관리'}).waitFor();
   expect(errors).toEqual([]);
  },60000);
 
@@ -272,6 +296,81 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   expect(await imports.getByRole('button',{name:'같은 이름이 이미 있음'}).count()).toBe(1);
   await imports.getByRole('button',{name:'닫기',exact:true}).last().click();
   await imports.waitFor({state:'detached'});
+ },60000);
+
+ it('shows the registry snapshot with its source, and makes a switched-off server from an endpoint the owner picks and signs in',async()=>{
+  const {page,calls,errors}=await open(1200);
+  const section=page.locator('.conn-registry');
+  await registryCards(page).first().waitFor();
+  // Where the list came from, when, and what it leaves out; the snapshot was validated, so no warning.
+  const meta=await section.locator('.conn-registry-meta').innerText();
+  expect(meta).toContain('api.mcp.github.com');expect(meta).toContain('등록 서버 1455개 중 원격 주소가 있는 1181개');expect(meta).toContain('HTTP 1219 · SSE 22');expect(meta).toContain('어떤 서버에도 접속하지 않습니다');
+  expect(await section.getByRole('alert').count()).toBe(0);
+  expect(await registryCards(page).evaluateAll(nodes=>nodes.map(node=>node.getAttribute('aria-label')))).toEqual(['Docs Search 연결','Loom 연결','Sentry 관리']);
+  // The toolbar's search reaches the registry; local and built-in filters hide it (it is remote only).
+  await page.getByRole('searchbox',{name:'연결 검색'}).fill('loom');
+  await expect.poll(()=>registryCards(page).count()).toBe(1);
+  await page.getByRole('searchbox',{name:'연결 검색'}).fill('');
+  await expect.poll(()=>registryCards(page).count()).toBe(3);
+  await page.getByRole('combobox',{name:'연결 방식'}).selectOption({label:'로컬 명령'});
+  expect(await section.count()).toBe(0);
+  await page.getByRole('combobox',{name:'연결 방식'}).selectOption({label:'모든 연결 방식'});
+  await page.getByRole('combobox',{name:'카테고리'}).selectOption({label:'GitHub MCP 레지스트리'});
+  expect(await cards(page).count()).toBe(0);
+  await registryCards(page).first().waitFor();
+
+  // A blocked endpoint (a secret in the address) cannot be added; a host variable is typed by the owner.
+  await registryCards(page).filter({hasText:'Loom'}).click();
+  const loom=page.getByRole('dialog',{name:'Loom'});
+  await loom.getByRole('textbox',{name:'loom_host'}).waitFor();
+  await loom.getByRole('radio',{name:/api_key/}).check();
+  expect(await loom.innerText()).toContain('주소에 비밀 값이 들어가는 방식');
+  expect(await loom.getByRole('button',{name:'연결 추가'}).isDisabled()).toBe(true);
+  await loom.getByRole('button',{name:'닫기',exact:true}).last().click();
+  await loom.waitFor({state:'detached'});
+
+  await registryCards(page).filter({hasText:'Docs Search'}).click();
+  const dialog=page.getByRole('dialog',{name:'Docs Search'});
+  await dialog.waitFor();
+  expect(await dialog.innerText()).toContain('AgentOS가 검증하지 않았습니다');
+  // Nothing is chosen for the owner: no sign-in method is preselected and the form cannot be sent without one.
+  expect(await dialog.locator('input[type=radio][name$="-auth"]').evaluateAll(nodes=>nodes.map(node=>(node as HTMLInputElement).checked))).toEqual([false,false,false]);
+  expect(await dialog.getByRole('button',{name:'연결 추가'}).isDisabled()).toBe(true);
+  // 인증 없음 offers only the non-secret header; 토큰·헤더 asks for the declared token.
+  await dialog.getByRole('radio',{name:/인증 없음/}).check();
+  expect(await dialog.getByLabel('token').count()).toBe(0);
+  await dialog.getByRole('radio',{name:/토큰·헤더/}).check();
+  await dialog.getByLabel('token').fill('fake-registry-token');
+  expect(await dialog.getByLabel('token').getAttribute('type')).toBe('password');
+  // Switching to the other endpoint drops what was typed for this one.
+  await dialog.getByRole('radio',{name:/SSE/}).check();
+  await dialog.getByRole('radio',{name:/Streamable HTTP/}).check();
+  await dialog.getByRole('radio',{name:/토큰·헤더/}).check();
+  expect(await dialog.getByLabel('token').inputValue()).toBe('');
+  await dialog.getByLabel('token').fill('fake-registry-token');
+  await dialog.getByRole('button',{name:'연결 추가'}).click();
+  // The usual server dialog takes over: switched off, with 연결 시험 as the next step the owner takes.
+  const made=page.getByRole('dialog',{name:'Docs Search · GitHub MCP 레지스트리'});
+  await made.waitFor();
+  expect(await made.getByRole('switch',{name:'docs-search 사용'}).isChecked()).toBe(false);
+  await made.getByRole('button',{name:'연결 시험'}).waitFor();
+  const sent=calls.filter(call=>call.startsWith('POST /api/mcp-registry/connect'));
+  expect(sent).toHaveLength(1);
+  expect(JSON.parse(sent[0]!.slice(sent[0]!.indexOf('{')))).toEqual({entry:'io.github.example/docs-search',endpoint:mcpRegistryItems[0]!.endpoints[0]!.key,auth:'headers',variables:{},headers:[{name:'Au'+'thorization',variables:{token:'fake-registry-token'}}]});
+  // Adding did not test, log in or switch anything on.
+  expect(calls.filter(call=>!call.startsWith('POST /api/mcp-registry/connect'))).toEqual([]);
+  expect(await page.evaluate(()=>(window as unknown as {__opened:string[]}).__opened)).toEqual([]);
+  await made.getByRole('button',{name:'닫기',exact:true}).first().click();
+  await made.waitFor({state:'detached'});
+  await page.getByText('아직 접속하지 않았습니다',{exact:false}).waitFor();
+  await expect.poll(()=>registryCards(page).first().getAttribute('aria-label')).toBe('Docs Search 관리');
+  expect(errors).toEqual([]);
+ },60000);
+
+ it('warns when the snapshot was not validated as the whole registry',async()=>{
+  const {page}=await open(1200,{registryComplete:false});
+  await page.locator('.conn-registry').getByRole('alert').waitFor();
+  expect(await page.locator('.conn-registry').getByRole('alert').innerText()).toMatch(/전체 목록으로 검증되지 않았습니다.*page 7 failed/);
  },60000);
 
  it('becomes a full-screen sheet on a phone without sideways scrolling',async()=>{

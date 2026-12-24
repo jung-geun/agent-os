@@ -2,12 +2,13 @@ import {useEffect,useId,useMemo,useRef,useState,type KeyboardEvent,type ReactNod
 import {useQuery} from '@tanstack/react-query';
 import {mcpConnectorAuthLabels,mcpConnectorCategoryLabels,mcpConnectorKindLabels,mcpConnectorStateLabels,type McpConnectorCategory,type McpConnectorId} from '@agent-os/contracts/mcp-connectors';
 import {mcpTransportLabels,type McpServerView,type McpTransport} from '@agent-os/contracts/mcp-servers';
-import {errorText} from './format.ts';
+import {errorText,whenShort} from './format.ts';
 import {mcpConnectorsQuery,mcpServersQuery} from './mcp-queries.ts';
 import {connectionKindLabels,connectorEntries,serverOrigin,serverOriginLabels,variantConnectionKind,type ConnectionKind,type ConnectorEntry,type ConnectorServerRef,type ServerOrigin} from './mcp-connector-meta.ts';
 import {ConnectorIcon,type ConnectorIconId} from './mcp-connector-icons.tsx';
 import {AddServerModal,ConnectorModal,ImportModal,ServerModal} from './mcp-connector-modal.tsx';
-import {ConnStateChip,serverCheckedText,serverToolsText} from './mcp-server-parts.tsx';
+import {McpRegistrySection} from './mcp-registry.tsx';
+import {RetryButton,ConnStateChip,serverCheckedText,serverToolsText} from './mcp-server-parts.tsx';
 import './connections.css';
 
 /*
@@ -21,9 +22,9 @@ import './connections.css';
 
 export {mcpConnectorsQuery};
 type Tab='browse'|'connected'|'manage';
-type Category=McpConnectorCategory|'custom';
+type Category=McpConnectorCategory|'custom'|'registry';
 const categoryOrder:Category[]=['productivity','cloud','home','custom'];
-const categoryLabels:Record<Category,string>={...mcpConnectorCategoryLabels,custom:'직접 추가'};
+const categoryLabels:Record<Category,string>={...mcpConnectorCategoryLabels,custom:'직접 추가',registry:'GitHub MCP 레지스트리'};
 export type McpDialog={kind:'connector';entry:McpConnectorId;server?:string|null}|{kind:'server';server:string}|{kind:'add';transport:McpTransport}|{kind:'import'};
 
 /** The 직접 추가 cards and menu items. */
@@ -88,7 +89,10 @@ export function McpConnectorsPanel({manage,onNotice}:{manage:(open:(dialog:McpDi
  const search=normal(query.trim());
  // 연결됨: every configured server, the catalog's first in catalog order, then the rest by name.
  const connected=useMemo(()=>(servers.data?.items??[]).map(server=>{const found=refs.get(server.id);const origin:ServerOrigin=serverOrigin(server,!!found);
-  return {server,found,origin,title:found?found.entry.definition.title:server.label||server.name,
+  // Only the exact generated Afterglow labels are service names; never mask a customized label.
+  const afterglowCustom=found?.entry.definition.id==='afterglow'&&server.label&&(!found.ref.variant||
+   !['OpenStack','Afterglow'].some(title=>server.label===(title+' · '+found.ref.variant!.title).slice(0,80)));
+  return {server,found,origin,title:afterglowCustom?server.label!:found?found.entry.definition.title:server.label||server.name,
    // The service's rows say how they connect (원격 서버 · OAuth 로그인), not the tool behind it (owner: the card is Google Workspace, gog is only a type).
    detail:found?(found.ref.variant?mcpConnectorKindLabels[found.ref.variant.kind]+' · '+mcpConnectorAuthLabels[found.ref.variant.auth]:found.ref.title):mcpTransportLabels[server.transport]+' · '+(server.transport==='stdio'?[server.command,...server.args].join(' '):server.url),
    category:(found?found.entry.definition.category:'custom') as Category,kind:serverKind(server,found?.ref)};})
@@ -120,6 +124,8 @@ export function McpConnectorsPanel({manage,onNotice}:{manage:(open:(dialog:McpDi
      description={entry.definition.description} action={used?'관리':'연결'} connected={state==='connected'}
      state={state==='needs-login'||state==='error'||state==='missing'?mcpConnectorStateLabels[state]:undefined} onOpen={()=>open({kind:'connector',entry:entry.definition.id})}/>;})};
   }).filter(section=>section.cards.length);
+  // The registry's remote servers (mcp-registry.tsx): remote only, so hidden when the filter asks for local or built-in connections.
+  const registry=(!category||category==='registry')&&(!kind||kind==='oauth'||kind==='token');
   return <>
    {loading}
    {!loading&&sections.length===0&&<p className="mcp-empty">찾는 연결이 없습니다. 검색어나 필터를 바꾸거나 “+ 연결 추가하기”로 직접 추가하세요.</p>}
@@ -127,6 +133,7 @@ export function McpConnectorsPanel({manage,onNotice}:{manage:(open:(dialog:McpDi
     <h3 id={base+'-cat-'+section.item}>{categoryLabels[section.item]}</h3>
     <ul className="conn-cards">{section.cards}</ul>
    </section>)}
+   {registry&&<McpRegistrySection search={query.trim()} headingId={base+'-cat-registry'} onConnected={(serverId,notice)=>{if(notice)onNotice(notice);open({kind:'server',server:serverId});}}/>}
   </>;
  };
  const connectedList=()=>servers.isPending?<p role="status">MCP 서버 목록을 확인하는 중…</p>:servers.error?<p className="mcp-notice is-error" role="alert">MCP 서버 목록을 읽지 못했습니다. {errorText(servers.error)}</p>
@@ -137,9 +144,9 @@ export function McpConnectorsPanel({manage,onNotice}:{manage:(open:(dialog:McpDi
     <ConnStateChip server={row.server}/>
     <ConnectorIcon id={row.found?row.found.entry.definition.id as ConnectorIconId:row.origin==='imported'?'custom-import':row.server.transport==='stdio'?'custom-stdio':'custom-remote'} size={32}/>
     <span className="conn-row-name"><strong>{name}</strong><small>{serverOriginLabels[row.origin]}</small></span>
-    <span className="conn-row-detail">{row.detail}{row.server.status.state==='error'&&row.server.status.detail&&<small className="conn-row-error">{row.server.status.detail}</small>}</span>
+    <span className="conn-row-detail">{row.detail}{row.server.status.state==='error'&&row.server.status.detail&&<small className="conn-row-error">{row.server.status.detail}{row.server.status.lastSuccessAt?' 마지막 성공 '+whenShort(row.server.status.lastSuccessAt):''}</small>}</span>
     <span className="conn-row-meta"><span>{serverToolsText(row.server)}</span><small>{serverCheckedText(row.server)}</small></span>
-    <button type="button" className="secondary mac-small" aria-label={name+' 관리'} onClick={()=>open(row.found?{kind:'connector',entry:row.found.entry.definition.id,server:row.server.id}:{kind:'server',server:row.server.id})}>관리</button>
+    <span className="conn-row-actions">{row.server.status.state==='error'&&<RetryButton server={row.server} name={name}/>}<button type="button" className="secondary mac-small" aria-label={name+' 관리'} onClick={()=>open(row.found?{kind:'connector',entry:row.found.entry.definition.id,server:row.server.id}:{kind:'server',server:row.server.id})}>관리</button></span>
    </li>;})}</ul>;
 
  return <section className="mcp-connectors conn-panel" aria-label="연결">
@@ -148,7 +155,7 @@ export function McpConnectorsPanel({manage,onNotice}:{manage:(open:(dialog:McpDi
   </div>
   {tab!=='manage'&&<div className="conn-toolbar">
    <input type="search" className="conn-search" value={query} aria-label="연결 검색" placeholder="이름·설명 검색" autoComplete="off" onChange={event=>setQuery(event.target.value)}/>
-   <select value={category} aria-label="카테고리" onChange={event=>setCategory(event.target.value as Category|'')}><option value="">모든 카테고리</option>{categoryOrder.map(item=><option key={item} value={item}>{categoryLabels[item]}</option>)}</select>
+   <select value={category} aria-label="카테고리" onChange={event=>setCategory(event.target.value as Category|'')}><option value="">모든 카테고리</option>{[...categoryOrder,'registry' as const].map(item=><option key={item} value={item}>{categoryLabels[item]}</option>)}</select>
    <select value={kind} aria-label="연결 방식" onChange={event=>setKind(event.target.value as ConnectionKind|'')}><option value="">모든 연결 방식</option>{(Object.keys(connectionKindLabels) as ConnectionKind[]).map(item=><option key={item} value={item}>{connectionKindLabels[item]}</option>)}</select>
    <AddMenu onPick={open}/>
   </div>}

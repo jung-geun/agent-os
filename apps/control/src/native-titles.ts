@@ -19,7 +19,7 @@ import type {NativeUsageSource} from '@agent-os/contracts/native-stats';
 import type {NativeModels} from './native-agent.ts';
 import {autoEligible} from './model-allowlist.ts';
 import {isOllamaProvider} from '@agent-os/contracts/ollama';
-import {backgroundLightModel} from './light-model.ts';
+import {backgroundLightModel,backgroundWithRecovery,type LightModelHost} from './light-model.ts';
 
 /** Prompts for a sub-session's title. Both start like the conversation title's, so they are recognisably title requests. */
 const childTitleSystem='You write the title of a task that an AI agent handed to a sub-agent. Reply with the title only: at most 30 characters, in Korean, no quotes, no trailing period. Name what the task is about, like a short work item (for example "로그인 버그 수정" or "항공권 최저가 조사"). Ignore boilerplate such as the working directory, descriptions of the environment, roles and rules.';
@@ -46,6 +46,7 @@ export interface ChildTitles {task:string;calls:number;timer?:NodeJS.Timeout;tod
 export interface TitleRun {id:string;sessionId:string;parentId:string|null;role:NativeRole;quotaRetry?:TitleBinding;childTitles?:ChildTitles;closing:boolean;compacted?:string;steers:string[]}
 /** The slice of NativeAgentService the titles use. */
 export interface TitleHost {
+ recoverBackgroundModel?:LightModelHost['recoverBackgroundModel'];
  readonly db:Database;
  readonly options:{readonly models:Pick<NativeModels,'models'|'connections'|'streamApproved'>;store?:{get(name:string):Promise<string|undefined>};onError?:(error:unknown)=>void;titleRefreshMs?:number};
  /** The output limit of the agent's model requests (native-agent.ts outputLimit). */
@@ -54,6 +55,8 @@ export interface TitleHost {
  emit(run:{id:string;sessionId:string;parentId:string|null;role:NativeRole},type:NativeEventType,payload:Record<string,unknown>):Promise<void>;
  track(job:Promise<void>):Promise<void>;
  defaultConnection():string|null|undefined;
+ /** The owner's 먼저 쓰기 account for a request naming `choice` (NativeAgentService.firstAccount); the connection it names without one. */
+ firstAccount?(choice:TitleBinding):Promise<string>;
  redactorFor(sessionId:string|null|undefined):Promise<Redactor|null>;
  noteUsage(owner:{id:string;sessionId:string}|null|undefined,source:NativeUsageSource,connectionId:string,label:string|undefined,spec:{id:string;provider:string;cost:{input:number;output:number;cacheRead:number;cacheWrite:number}},timer:ReturnType<typeof streamTimer>,message:unknown):Promise<unknown>;
 }
@@ -105,8 +108,8 @@ export class NativeTitles {
   if(this.host.isClosed())return;
   const [current]=await this.host.db.sql`SELECT title FROM native_sessions WHERE id=${run.sessionId}`;
   if(!current)return;
-  // MCP handoffs keep their origin prefix across automatic titles.
-  const origin=/^🔌 MCP: [^·\n]{1,80} · /u.exec(String(current.title))?.[0];
+  // MCP and A2A handoffs (mcp-agent.ts) keep their origin prefix across automatic titles.
+  const origin=/^🔌 (?:MCP|A2A): [^·\n]{1,80} · /u.exec(String(current.title))?.[0];
   if(title&&origin&&!title.startsWith(origin))title=(origin+title).slice(0,200);
   // Check the durable manual flag in the write itself, including same-text manual renames and legacy events.
   const changed=title&&await this.host.db.sql`UPDATE native_sessions SET title=${title} WHERE id=${run.sessionId} AND title=${current.title} AND title<>${title} AND title_manual=0 AND NOT EXISTS(SELECT 1 FROM native_events WHERE session_id=${run.sessionId} AND type='session.titled' AND json_extract(payload,'$.manual')=1) RETURNING id`;
@@ -207,10 +210,10 @@ export class NativeTitles {
  }
  private async titleText(system:string,content:string,owner:TitleRun):Promise<string>{
   if(this.host.isClosed()||await this.userTitled(owner.sessionId))return '';
-  const model=await backgroundLightModel(this.host.options.models,this.host.options.store,this.host.defaultConnection());
+  const model=await backgroundLightModel(this.host.options.models,this.host.options.store,this.host.defaultConnection(),this.host.firstAccount);
   if(!model||this.host.isClosed()||await this.userTitled(owner.sessionId))return '';
   const {connectionId,spec}=model;
-  const result=await this.titleRequest(connectionId,spec,system,content,owner).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
+  const result=await backgroundWithRecovery(this.host.options.models,{connectionId,model:spec.id},spec,this.host.recoverBackgroundModel,(id,chosen)=>this.titleRequest(id,chosen,system,content,owner)).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
   if(!result.text)this.reportFailure(connectionId,spec.id,result.problem);
   return result.text;
  }
@@ -220,13 +223,14 @@ export class NativeTitles {
   this.titleFailures.add(key);
   this.host.options.onError?.(new Error((side?'보조 모델 '+model+'이(가) '+side.what+'을(를) 하지 못했습니다: ':'제목 모델 '+model+'이(가) 제목을 쓰지 못했습니다: ')+problem));
  }
- private async sideModelText(binding:TitleBinding,system:string,content:string,owner?:{id:string;sessionId:string},side?:SideRequest):Promise<string>{
+ private async sideModelText(wanted:TitleBinding,system:string,content:string,owner?:{id:string;sessionId:string},side?:SideRequest):Promise<string>{
+  const binding={...wanted,connectionId:await this.host.firstAccount?.(wanted)??wanted.connectionId};
   const specs=(await this.host.options.models.models(binding.connectionId)).items,own=specs.find(item=>item.id===binding.model);
   // (An Ollama connection's other models are never picked by name: the conversation's own model writes the title.)
   const small=specs.filter(item=>item.input.includes('text')&&!isOllamaProvider(item.provider)&&autoEligible(item)&&/haiku|luna|(?:^|[-_.\s])(?:mini|nano|flash|lite|small|instant)(?=$|[-_.\s])/i.test(item.id)).sort((a,b)=>a.cost.input+a.cost.output-b.cost.input-b.cost.output)[0];
   for(const spec of [...new Set([small,own])]){
    if(!spec||this.host.isClosed()||side?.signal.aborted)continue;
-   const result=await this.titleRequest(binding.connectionId,spec,system,content,owner,side).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
+   const result=await backgroundWithRecovery(this.host.options.models,{...binding,model:spec.id},spec,this.host.recoverBackgroundModel,(id,chosen)=>this.titleRequest(id,chosen,system,content,owner,side),side?.signal).catch((error:unknown)=>({text:'',problem:error instanceof Error?error.message:String(error)}));
    if(result.text)return result.text;
    this.reportFailure(binding.connectionId,spec.id,result.problem,side);
   }

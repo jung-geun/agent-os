@@ -29,6 +29,7 @@ import {PluginsPanel,pluginStateLabels} from './plugins-panel.tsx';
 import {PluginAppView,pluginListQuery} from './plugin-apps.tsx';
 import type {PluginListResponse} from '@agent-os/contracts/plugin';
 import {ToolPermissionsSettings} from './tool-permissions-settings.tsx';
+import {AutoModeSettingsPage} from './auto-mode-settings.tsx';
 import {LifecycleHooksSettings} from './hooks-settings.tsx';
 import {AgentDefinitionsSettings} from './agent-definitions-settings.tsx';
 import {AgentGlobalSettings} from './agent-global-settings.tsx';
@@ -90,6 +91,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'execution',title:'서브 실행 한도',icon:'gauge',group:'에이전트',section:'에이전트',alsoIn:'AgentOS',summary:'동시 실행 · sandbox · CPU · 메모리 · 위임 한도',path:'/agent-settings/execution',component:AgentExecutionSettings,useStatus:useLimits},
  {id:'tools-skills',title:'도구·스킬·MCP 서버',icon:'tools-skills',group:'에이전트',section:'도구',summary:'도구·스킬 앱에서 MCP 서버 연결·테스트, 스킬 작성·가져오기, 에이전트 도구 켜기·끄기',path:'/tools',useStatus:useMcpServersStatus},
  {id:'tool-permissions',title:'도구 허용 규칙',icon:'wrench',group:'에이전트',section:'도구',summary:'확인 카드의 항상 허용·거절 규칙 · 범위·사용 횟수 · 검색·편집·삭제 · 신뢰 사이트',path:'/agent-settings/tool-permissions',component:ToolPermissionsSettings},
+ {id:'auto-mode',title:'자동 모드 분류기',icon:'gauge',group:'에이전트',section:'도구',summary:'자동 모드의 확인 카드 일부를 작은 모델이 대신 판단 (기본 꺼짐) · 환경·허용·차단 목록 · 최근 차단 승인',path:'/agent-settings/auto-mode',component:AutoModeSettingsPage},
  {id:'web-search',title:'웹 검색',icon:'link',group:'에이전트',section:'도구',summary:'검색 백엔드 선택 · 답변형(Gemini·Perplexity·OpenAI·Claude) · API 키 · 테스트 검색',path:'/agent-settings/web-search',component:WebSearchSettings,useStatus:useWebSearch},
  {id:'update',title:'업데이트',icon:'refresh',group:'AgentOS',section:'시스템',summary:'새 버전 확인 · 변경 내용 · 골라서 적용 · 이전 버전으로 되돌리기 · 자동 업데이트 · 소스 설치의 업그레이드 제안 승인·기록',path:'/agent-settings/update',component:AgentUpdateSettings,useStatus:useUpdate},
  {id:'plugins',title:'플러그인',icon:'wrench',group:'AgentOS',section:'시스템',summary:'내장 플러그인 앱 목록 · 켜기·끄기 · 권한 · 개발 모드',path:'/agent-settings/plugins',component:PluginsPanel},
@@ -97,7 +99,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'account',title:'소유자 계정',icon:'user',group:'AgentOS',section:'계정·보안',summary:'로그인 비밀번호 변경 · 다른 세션 종료',path:'/agent-settings/account',component:OwnerAccountSettings},
  {id:'login-security',title:'로그인 보안',icon:'user',group:'AgentOS',section:'계정·보안',summary:'2차 인증(OTP·패스키) · 패스키 전용 · 로그인 토큰 · 신뢰 기기·세션',path:'/agent-settings/login-security',component:LoginSecuritySettings},
  {id:'api-tokens',title:'API 토큰',icon:'link',group:'AgentOS',section:'계정·보안',summary:'OpenAI 호환 API(/v1) · 범위 지정 토큰 발급·폐기 · 접속 허용 범위',path:'/agent-settings/api-tokens',component:ApiTokensSettings},
- {id:'mcp-agent',title:'외부 에이전트(MCP)',icon:'link',group:'AgentOS',section:'계정·보안',summary:'다른 에이전트(Claude Code·Codex 등)가 MCP로 작업을 맡기기 · 클라이언트 토큰 · 신뢰 수준 · 최근 요청',path:'/agent-settings/mcp-agent',component:McpAgentSettings},
+ {id:'mcp-agent',title:'외부 에이전트 연결',icon:'link',group:'AgentOS',section:'계정·보안',summary:'다른 에이전트가 MCP나 A2A로 작업을 맡기기 · 연결마다 스위치·접속 범위·토큰·연결 시험',path:'/agent-settings/mcp-agent',component:McpAgentSettings},
  {id:'host-tools',title:'macOS 호스트 도구',icon:'wrench',group:'AgentOS',section:'계정·보안',summary:'호스트 도구·리소스 등록과 사전 허용',path:'/agent-settings/host-tools',component:HostSettings,useStatus:useHostResources},
  {id:'appearance',title:'외형',icon:'appearance',group:'AgentOS',section:'표시',summary:'테마(라이트·다크)와 공유 데스크톱 배경화면',path:'/appearance',component:AppearanceSettings,useStatus:useAppearanceStatus},
  {id:'vault',title:'Obsidian vault',icon:'vault',group:'AgentOS',section:'저장소·지식',summary:'vault 등록·색인 상태 · 관리 폴더 소유',path:'/agent-settings/vault',component:VaultSettings,useStatus:useVault},

@@ -93,6 +93,7 @@ export const SECRET_PATTERNS:readonly SecretPattern[]=[
  {id:'aws-access-key',kind:'access-key',pattern:/\bAKIA[0-9A-Z]{16}\b/g,replacement:'[redacted: access key]'},
  {id:'google-api-key',kind:'api-key',pattern:/\bAIza[0-9A-Za-z_-]{30,}/g,replacement:'[redacted: api key]'},
  {id:'google-oauth-token',kind:'token',pattern:/\bya29\.[A-Za-z0-9_-]{20,}/g,replacement:'[redacted: token]'},
+ {id:'aos-client-token',kind:'token',pattern:/\baos_(?:mcp|a2a)_[A-Za-z0-9_-]{12}_[A-Za-z0-9_-]{20,}/g,replacement:'[redacted: client token]'},
  {id:'aos-api-token',kind:'token',pattern:/\baos_api_[A-Za-z0-9_-]{8,}/g,replacement:'[redacted: api token]'},
  {id:'jwt',kind:'jwt',pattern:/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{5,}/g,replacement:'[redacted: jwt]'},
  // Discord bot token: base64 of the bot's id, a timestamp part and an HMAC part.

@@ -1,0 +1,18 @@
+/* 설정 → 자동 모드 분류기 (auto-mode-settings.tsx); rows and forms are those of tool-permissions-settings.css. */
+.auto-mode h4{margin:0}
+.auto-mode-text{margin:0;line-height:1.55;overflow-wrap:anywhere}
+.auto-mode-warning{font-weight:600}
+.auto-mode-switches{display:grid;gap:8px}
+.auto-mode-switches label{display:block;line-height:1.55}
+.auto-mode-switches small{color:var(--muted,#5f6b78);overflow-wrap:anywhere}
+.auto-mode-blocked,.auto-mode-setup{display:grid;gap:10px;min-width:0}
+.auto-mode-rule{min-width:0;overflow-wrap:anywhere}
+.auto-mode-call{max-height:220px;margin:0;overflow:auto;padding:8px 10px;border:1px solid var(--border,#d3dde8);border-radius:8px;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.auto-mode-list{display:grid;gap:6px;min-width:0}
+.auto-mode-list textarea{width:100%;min-width:0;box-sizing:border-box;font-weight:400}
+.auto-mode-list ul,.auto-mode-critique ul,.auto-mode-draft ul{margin:6px 0 0;padding-left:20px;line-height:1.55;overflow-wrap:anywhere}
+.auto-mode-missing{margin:0;font-weight:600;overflow-wrap:anywhere}
+.auto-mode-critique p{margin:6px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.auto-mode-draft{display:grid;gap:8px;min-width:0}
+.auto-mode-draft p{margin:0}
+.auto-mode-draft small{color:var(--muted,#5f6b78);overflow-wrap:anywhere}

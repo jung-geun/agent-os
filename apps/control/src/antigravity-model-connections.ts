@@ -196,8 +196,8 @@ export class AntigravityModelConnectionService extends ModelConnectionService {
   return {ok:true,stage:'done',models:items.length,model:model.id,ms:Date.now()-started,checkedAt:checkedAt()};
  }
  /** The quota lines `agy usage --json` gives, kept with the connection ("조회 불가" with a reason when it cannot be read). */
- override async usage(id:string,authority:LoginAuthority){
-  const mine=await this.mine(id);if(!mine)return super.usage(id,authority);
+ override async usage(id:string,authority:LoginAuthority,options?:{withoutRequest?:boolean}){
+  const mine=await this.mine(id);if(!mine)return super.usage(id,authority,options);
   await authority.assertCurrent();
   const usage=await this.antigravity.readUsage();
   return {...await this.item({...mine,usage}),antigravityUsage:usage} as never;

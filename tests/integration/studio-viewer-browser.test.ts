@@ -83,8 +83,10 @@ describe.skipIf(chrome===null)('artifact windows in a real browser',()=>{
   expect(await frame.getAttribute('sandbox')).toBe('allow-scripts');
   expect(await frame.getAttribute('src')).toBe('/api/studio/artifacts/'+artifact.id+'/frame?version=1');
   // The artifact's own script works in there, and nothing of the page is in the console's document.
-  await stageFrame(page).locator('#more').click();
-  expect(await stageFrame(page).locator('#state').textContent()).toBe('펼침');
+  // Activate the artifact script by keyboard: on first paint Chromium can still
+  // hit-test a pointer against the outer iframe. The picker below tests a real pointer click.
+  await stageFrame(page).locator('#more[data-ready="true"]').press('Enter');
+  await expect.poll(()=>stageFrame(page).locator('#state').textContent()).toBe('펼침');
   expect(await page.locator('body').innerHTML()).not.toContain('신규 고객');
   await pickInFrame(page);
   const box=page.getByRole('dialog',{name:'이 부분에 대해 질문'});

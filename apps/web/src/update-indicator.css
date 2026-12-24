@@ -1,0 +1,27 @@
+/* The menu bar's update item (update-indicator.tsx): a small ring — filled as far as the download is measured, turning when nothing is
+   measured — or a mark for the result, with its words where the bar has room for them. */
+.desktop-topbar button.update-indicator {display:inline-flex;align-items:center;gap:6px;flex:none;min-width:36px;min-height:36px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:var(--text);font-size:12px;font-weight:600;line-height:1.15;white-space:nowrap;font-variant-numeric:tabular-nums}
+.update-indicator-mark {display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;width:16px;height:16px;border-radius:50%;font-size:11px;font-style:normal;font-weight:800;line-height:1}
+.update-indicator[data-tone="active"] .update-indicator-mark {border:2px solid var(--border-strong);border-top-color:var(--accent-text);animation:update-turn 1s linear infinite}
+.update-indicator[data-tone="active"] .update-indicator-mark[data-measured] {border:0;background:conic-gradient(var(--accent-text) var(--update-part),var(--border-strong) 0);-webkit-mask:radial-gradient(circle,#0000 4.5px,#000 5px);mask:radial-gradient(circle,#0000 4.5px,#000 5px);animation:none}
+.update-indicator[data-tone="good"] .update-indicator-mark {background:var(--success);color:var(--surface)}
+.update-indicator[data-tone="good"] .update-indicator-mark::before {content:"✓"}
+.update-indicator[data-tone="warn"] .update-indicator-mark {background:var(--warning);color:var(--surface)}
+.update-indicator[data-tone="bad"] .update-indicator-mark {background:var(--error);color:var(--surface)}
+.update-indicator:is([data-tone="warn"],[data-tone="bad"]) .update-indicator-mark::before {content:"!"}
+@keyframes update-turn {to {transform:rotate(360deg)}}
+/* The bar is full with every readout up to about 1700px: the ring alone says it there, the name is its tooltip and accessible name. */
+@media (max-width:1699px) {.update-indicator-label {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.desktop-topbar button.update-indicator {position:relative;justify-content:center;padding:0}}
+/* Pay for the extra button out of the gaps instead of shrinking live readouts at desktop/tablet boundaries. */
+@media (720px <= width <= 983px) {.desktop-topbar:has(>.update-indicator) {gap:3px}}
+@media (max-width:719px) {
+ .desktop-topbar:has(>.update-indicator) {gap:2px}
+ .web-desktop .desktop-topbar:has(>.update-indicator) .shared-desktop-status>[role="status"] {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
+@media (984px <= width <= 1519px) and (min-height:761px) {
+ .desktop-topbar:has(>.update-indicator):has(>.menubar-status[data-layout="full"]) {gap:4px}
+}
+@media (pointer:coarse) {.desktop-topbar button.update-indicator {min-width:44px;min-height:44px}}
+.web-desktop[data-shell="mobile"] .desktop-topbar button.update-indicator {min-width:44px;min-height:44px}
+@media (prefers-reduced-motion:reduce) {.update-indicator[data-tone="active"] .update-indicator-mark {animation:none}}
+@media (forced-colors:active) {.update-indicator-mark {forced-color-adjust:none}}

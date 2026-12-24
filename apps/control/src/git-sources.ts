@@ -1,16 +1,17 @@
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {chmod,lstat,mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
-import {request as httpRequest} from 'node:http';
-import {request as httpsRequest} from 'node:https';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
-import {defaultProtectedBranches,gitSourceAuthLabels,GitSourceCreate,gitSourceIdFrom,gitSourceKindInfo,GitSourceKind,GitSourceRotate,GitSourceTest,GitSourceUpdate,GitHostKeyScan,GitSourceId,normalizeGitOrigin,parseGitRemote,
+import {defaultProtectedBranches,gitSourceAuthLabels,GitSourceCreate,gitSourceIdFrom,gitSourceKindInfo,GitSourceKind,GitSourceRotate,GitSourceTest,GitSourceUpdate,gitHostKeyRefused,GitHostKeyScan,GitSourceId,normalizeGitOrigin,parseGitRemote,
  type GitHostKeys,type GitSourceAudit,type GitSourceList,type GitSourceStatus,type GitSourceView} from '@agent-os/contracts/git-sources';
+import {GitHostKeyPin,isGitLoginKind,type GitHostKeyCheck,type GitLoginKind,type GitOAuthApp} from '@agent-os/contracts/git-login';
 import {SSH_BINARY,SSH_KEYGEN,SSH_KEYSCAN} from '../../host-bridge/src/ssh.ts';
-import {GitRelay,relayEnvironment,type RelayAuditEntry,type RelayCredential,type RelayEvent,type RelayGrantMeta,type RelaySource} from './git-relay.ts';
+import {gitHttp,replyFields,type GitHttp} from './git-sources-http.ts';
+import {GitLoginService} from './git-sources-login.ts';
+import {GitRelay,hostKeyReason,refusedHostKey,relayEnvironment,type RelayAuditEntry,type RelayCredential,type RelayEvent,type RelayGrantMeta,type RelaySource} from './git-relay.ts';
 import {isSecretRef,resolveSecret,secretRefKind} from './secret-ref.ts';
 
 /*
@@ -21,11 +22,13 @@ import {isSecretRef,resolveSecret,secretRefKind} from './secret-ref.ts';
  * (git-sources-routes.ts, the CLI routes); agents get git_sources (a list without secrets) and the relay through exec.
  *   private/git-sources.json          the list (no secret)       private/git-sources-secrets.json  tokens typed in (0600)
  *   private/git-sources-keys/<id>     SSH keys AgentOS made       private/git-sources-known/<id>    the pinned host key
+ *   private/git-sources-oauth.json    client IDs of the owner's OAuth apps, and what renews a browser sign-in's token (0600)
+ * Signing in as `gh auth login` does (one-time code, key upload): git-sources-login.ts.
  */
 
-export const GIT_SOURCES_FILE='git-sources.json',GIT_SECRETS_FILE='git-sources-secrets.json';
+export const GIT_SOURCES_FILE='git-sources.json',GIT_SECRETS_FILE='git-sources-secrets.json',GIT_OAUTH_FILE='git-sources-oauth.json';
 interface Store {get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>}
-type Run=(file:string,args:readonly string[],options:{env?:Record<string,string>;timeoutMs:number;input?:string})=>Promise<{code:number|null;stdout:string;stderr:string}>;
+export type Run=(file:string,args:readonly string[],options:{env?:Record<string,string>;timeoutMs:number;input?:string})=>Promise<{code:number|null;stdout:string;stderr:string}>;
 export const runCommand:Run=(file,args,options)=>new Promise(resolve=>{
  const child=spawn(file,[...args],{env:options.env??{PATH:'/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',HOME:process.env.HOME??'/'},stdio:['pipe','pipe','pipe']});
  let stdout='',stderr='';const timer=setTimeout(()=>child.kill('SIGKILL'),options.timeoutMs);
@@ -46,6 +49,24 @@ const Entry=z.object({
 export type GitSourceEntry=z.infer<typeof Entry>;
 const Registry=z.object({version:z.literal(1),sources:z.record(z.string(),Entry)}).loose();
 const Secrets=z.object({tokens:z.record(z.string(),z.string())}).loose();
+/**
+ * A browser sign-in behind a stored token, in a file of its own: an older Control writes the secrets file without fields it does not
+ * know. `for` is the hash of the token it belongs to, so a grant left behind by a token changed elsewhere counts as none.
+ */
+const Grant=z.object({for:z.string(),refreshToken:z.string().nullable(),expiresAt:z.string().nullable(),clientId:z.string().nullable(),scopes:z.array(z.string()).nullable()}).loose();
+export interface GitGrant {refreshToken:string|null;expiresAt:string|null;/** The OAuth app the sign-in went through. */clientId:string|null;scopes:string[]|null}
+const OAuth=z.object({version:z.literal(1),apps:z.record(z.string(),z.object({kind:z.string(),clientId:z.string(),updatedAt:z.string()}).loose()),grants:z.record(z.string(),Grant)}).loose();
+const tokenHash=(token:string)=>createHash('sha256').update(token).digest('hex');
+/** A token is renewed this long before it ends, so that a clone started now does not lose it half-way. */
+const renewBeforeMs=5*60_000;
+export const GITHUB_META='https://api.github.com/meta';
+export const GITLAB_FINGERPRINTS_PAGE='https://docs.gitlab.com/user/gitlab_com/#ssh-host-keys-fingerprints';
+/** GitLab.com's published SSH host key fingerprints (GITLAB_FINGERPRINTS_PAGE, read 2026-12-24; its known_hosts entries hash to the same). */
+const gitlabFingerprints:ReadonlySet<string>=new Set([
+ 'SHA256:HbW3g8zUjNSksFbqTiUWPWg2Bq1x8xdGUrliXFzSnUw',// ECDSA
+ 'SHA256:eUXGGm1YGsMAS7vkcx6JOJdOGHPem5gQp4taiCfCLB8',// ED25519
+ 'SHA256:ROQFvPThGrW4RuWLoL9tq9I9zJ42fK4XywyRtbOz/EQ',// RSA
+]);
 
 /** SHA256:… fingerprint of an OpenSSH public key blob (base64), as ssh-keygen -l prints it. */
 export function sshFingerprint(blobBase64:string):string{return 'SHA256:'+createHash('sha256').update(Buffer.from(blobBase64,'base64')).digest('base64').replace(/=+$/,'');}
@@ -65,19 +86,26 @@ export function maskSecrets(text:string,secrets:Iterable<string>):string{
  let out=text;for(const secret of secrets)if(secret.length>=6)out=out.split(secret).join('[secret]');return out;
 }
 
-export interface GitSourceServiceOptions {store:Store;privateDir:string;audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;run?:Run;now?:()=>Date;sshBinary?:string;onError?:(error:unknown)=>void}
+const signInAgain='로그인이 만료되었습니다. 이 소스에서 다시 로그인하세요.';
+export interface GitSourceServiceOptions {store:Store;privateDir:string;audit?:(type:string,payload:Record<string,unknown>)=>Promise<void>;run?:Run;now?:()=>Date;sshBinary?:string;onError?:(error:unknown)=>void;
+ /** Tests: the host behind the addresses, a clock that does not wait, and a folder in place of ~/.ssh. */
+ http?:GitHttp;wait?:(ms:number,signal:AbortSignal)=>Promise<void>;sshDir?:string}
 /** One command's use of the relay (native-agent-tools.ts exec): what to put in its environment and how to clean its output. */
 export interface GitRelaySession {sources:readonly RelaySource[];cap:string;httpPort:number;sshPort:number;events:readonly RelayEvent[];secrets:ReadonlySet<string>;storedTokens:readonly string[];revoke():void}
 
 export class GitSourceService{
  private registry:z.infer<typeof Registry>={version:1,sources:{}};private loaded=false;private broken=false;private writing:Promise<unknown>=Promise.resolve();
  private recent:GitSourceAudit[]=[];private rawTokens=new Map<string,string>();private persistTimer:NodeJS.Timeout|undefined;
+ private oauth:z.infer<typeof OAuth>={version:1,apps:{},grants:{}};private renewing=new Map<string,Promise<string>>();
  readonly relay:GitRelay;
+ /** Signing in and uploading keys (git-sources-login.ts). */
+ readonly login=new GitLoginService(this);
  constructor(readonly options:GitSourceServiceOptions){
   this.relay=new GitRelay({sources:()=>this.relaySources(),record:entry=>this.record(entry),...options.sshBinary?{sshBinary:options.sshBinary}:{}});
  }
- private now(){return this.options.now?.()??new Date();}
- private get run(){return this.options.run??runCommand;}
+ now(){return this.options.now?.()??new Date();}
+ get run(){return this.options.run??runCommand;}
+ get http(){return this.options.http??gitHttp;}
  private keyFile(id:string){return join(this.options.privateDir,'git-sources-keys',id);}
  private knownFile(id:string){return join(this.options.privateDir,'git-sources-known',id);}
  private hostKeyAlias(id:string){return 'agentos-git-'+id;}
@@ -90,16 +118,17 @@ export class GitSourceService{
   };
   const registry=await read(GIT_SOURCES_FILE,Registry);if(registry)this.registry=registry;
   const secrets=await read(GIT_SECRETS_FILE,Secrets);if(secrets)this.rawTokens=new Map(Object.entries(secrets.tokens));
+  const oauth=await read(GIT_OAUTH_FILE,OAuth);if(oauth)this.oauth=oauth;
   this.loaded=true;return this;
  }
  private async ready(){if(!this.loaded)await this.load();}
  private async persist(){
   if(this.broken)throw new AppError('service_unavailable','Git 소스 저장 파일을 읽을 수 없어 변경을 저장하지 않았습니다.',503);
-  const registry=JSON.stringify(this.registry,null,1),secrets=JSON.stringify({tokens:Object.fromEntries(this.rawTokens)});
-  const next=this.writing.then(async()=>{await this.options.store.set(GIT_SOURCES_FILE,registry);await this.options.store.set(GIT_SECRETS_FILE,secrets);});
+  const registry=JSON.stringify(this.registry,null,1),secrets=JSON.stringify({tokens:Object.fromEntries(this.rawTokens)}),oauth=JSON.stringify(this.oauth);
+  const next=this.writing.then(async()=>{await this.options.store.set(GIT_SOURCES_FILE,registry);await this.options.store.set(GIT_SECRETS_FILE,secrets);await this.options.store.set(GIT_OAUTH_FILE,oauth);});
   this.writing=next.catch(()=>undefined);return next;
  }
- async close(){clearTimeout(this.persistTimer);await this.relay.close();}
+ async close(){clearTimeout(this.persistTimer);this.login.close();await this.relay.close();}
 
  private entry(id:string):GitSourceEntry{
   const entry=this.registry.sources[GitSourceId.parse(id)];
@@ -109,7 +138,11 @@ export class GitSourceService{
  private hasToken(entry:GitSourceEntry){return entry.tokenRef!==null||this.rawTokens.has(entry.id);}
  private problem(entry:GitSourceEntry):string|null{
   if(!entry.host.startsWith('https://')&&!entry.insecureHttp)return '암호화 없는 http 호스트입니다';
-  if(entry.method==='token')return this.hasToken(entry)?null:'토큰이 없습니다';
+  if(entry.method==='token'){
+   if(!this.hasToken(entry))return '토큰이 없습니다';
+   const grant=this.grant(entry);
+   return grant?.expiresAt&&!grant.refreshToken&&Date.parse(grant.expiresAt)<=this.now().getTime()?signInAgain:null;
+  }
   if(!entry.ssh)return 'SSH 설정이 없습니다';
   if(entry.ssh.keySource==='generated'&&!entry.ssh.keyFingerprint)return 'SSH 키를 아직 만들지 않았습니다';
   if(entry.ssh.keySource==='path'&&!entry.ssh.keyPath)return 'SSH 키 파일 경로가 없습니다';
@@ -122,7 +155,7 @@ export class GitSourceService{
    method:entry.method,username:entry.username,hasToken:entry.method==='token'&&this.hasToken(entry),tokenRef:entry.tokenRef?secretRefKind(entry.tokenRef)??null:null,
    ssh:entry.ssh?{keySource:entry.ssh.keySource,keyPath:entry.ssh.keyPath,publicKey:entry.ssh.publicKey,keyFingerprint:entry.ssh.keyFingerprint,user:entry.ssh.user,port:entry.ssh.port,hostname:entry.ssh.hostname,hostKeyFingerprint:entry.ssh.hostKeyFingerprint,hostKeyType:entry.ssh.hostKeyType}:null,
    scopes:entry.scopes,protectedBranches:entry.protectedBranches,allowDevHosts:entry.allowDevHosts,caBundle:entry.caBundle,memo:entry.memo,
-   usable:problem===null,problem,status:(entry.status as GitSourceStatus|null)??null,lastUsedAt:entry.lastUsedAt,addedAt:entry.addedAt,updatedAt:entry.updatedAt};
+   oauth:this.grantView(entry),usable:problem===null,problem,status:(entry.status as GitSourceStatus|null)??null,lastUsedAt:entry.lastUsedAt,addedAt:entry.addedAt,updatedAt:entry.updatedAt};
  }
  async list():Promise<GitSourceList>{
   await this.ready();
@@ -155,8 +188,16 @@ export class GitSourceService{
   if(url.hostname!==host.hostname&&url.hostname!=='api.'+host.hostname)throw new AppError('invalid_input','API 주소는 등록한 호스트('+host.hostname+')나 api.'+host.hostname+' 이어야 합니다.',422);
   if(url.protocol!=='https:'&&!entry.insecureHttp)throw new AppError('invalid_input','http:// API 주소로는 토큰을 보내지 않습니다.',422);
  }
+ private grant(entry:GitSourceEntry):z.infer<typeof Grant>|undefined{
+  const grant=this.oauth.grants[entry.id],token=this.rawTokens.get(entry.id);
+  return grant&&!entry.tokenRef&&token&&grant.for===tokenHash(token)?grant:undefined;
+ }
+ private grantView(entry:GitSourceEntry):GitSourceView['oauth']{const grant=this.grant(entry);return grant?{expiresAt:grant.expiresAt,refreshable:grant.refreshToken!==null}:null;}
+ private setGrant(id:string,token:string,grant:GitGrant){
+  this.rawTokens.set(id,token);this.oauth.grants[id]={for:tokenHash(token),refreshToken:grant.refreshToken,expiresAt:grant.expiresAt,clientId:grant.clientId,scopes:grant.scopes};
+ }
  private async setToken(entry:GitSourceEntry,token:string){
-  const value=token.trim();
+  const value=token.trim();delete this.oauth.grants[entry.id];
   if(isSecretRef(value)){entry.tokenRef=value;this.rawTokens.delete(entry.id);}
   else{entry.tokenRef=null;this.rawTokens.set(entry.id,value);}
  }
@@ -184,14 +225,55 @@ export class GitSourceService{
   if(!keys.length)throw new AppError('service_unavailable','호스트 키를 읽지 못했습니다 ('+hostname+':'+port+'): '+(scanned.stderr.trim().split('\n').at(-1)??'응답 없음').slice(0,200),503);
   return {hostname,port,keys:keys.map(key=>({type:key.type,fingerprint:key.fingerprint}))};
  }
- private async pinHostKey(entry:GitSourceEntry,fingerprint:string){
-  const ssh=entry.ssh!;
-  const keys=parseKeyscan((await this.run(SSH_KEYSCAN,['-T','8','-p',String(ssh.port),ssh.hostname],{timeoutMs:15_000})).stdout);
-  const key=keys.find(item=>item.fingerprint===fingerprint);
-  if(!key)throw new AppError('ssh_host_key_mismatch','확인한 지문('+fingerprint+')과 같은 호스트 키를 '+ssh.hostname+'이(가) 내놓지 않았습니다. 다시 스캔해 확인하세요.',409);
+ private async offeredKeys(entry:GitSourceEntry){
+  const ssh=entry.ssh!,scanned=await this.run(SSH_KEYSCAN,['-T','8','-p',String(ssh.port),ssh.hostname],{timeoutMs:15_000});
+  return {keys:parseKeyscan(scanned.stdout),said:scanned.stderr.trim().split('\n').at(-1)||'응답 없음'};
+ }
+ private async writeKnown(entry:GitSourceEntry,key:{type:string;blob:string;fingerprint:string}){
   await mkdir(join(this.options.privateDir,'git-sources-known'),{recursive:true,mode:0o700});
   await writeFile(this.knownFile(entry.id),this.hostKeyAlias(entry.id)+' '+key.type+' '+key.blob+'\n',{mode:0o600});
-  ssh.hostKeyFingerprint=key.fingerprint;ssh.hostKeyType=key.type;
+  entry.ssh!.hostKeyFingerprint=key.fingerprint;entry.ssh!.hostKeyType=key.type;
+ }
+ private async pinHostKey(entry:GitSourceEntry,fingerprint:string){
+  const key=(await this.offeredKeys(entry)).keys.find(item=>item.fingerprint===fingerprint);
+  if(!key)throw new AppError('ssh_host_key_mismatch','확인한 지문('+fingerprint+')과 같은 호스트 키를 '+entry.ssh!.hostname+'이(가) 내놓지 않았습니다. 다시 스캔해 확인하세요.',409);
+  await this.writeKnown(entry,key);
+ }
+ /**
+  * The host keys a service itself publishes, read where TLS or its documentation vouches for them; null for any other host. An empty set:
+  * there is such a place, and it could not be read now.
+  */
+ private async publishedKeys(hostname:string):Promise<{url:string;fingerprints:ReadonlySet<string>}|null>{
+  if(hostname==='gitlab.com')return {url:GITLAB_FINGERPRINTS_PAGE,fingerprints:gitlabFingerprints};
+  if(hostname!=='github.com')return null;
+  const reply=await this.http(GITHUB_META).catch(()=>null),listed=reply?.status===200?replyFields(reply.body).ssh_keys:null;
+  const blobs=(Array.isArray(listed)?listed:[]).flatMap(line=>typeof line==='string'?parseKeyscan('github.com '+line):[]);
+  return {url:GITHUB_META,fingerprints:new Set(blobs.map(key=>key.fingerprint))};
+ }
+ /**
+  * The fix for a source whose host key is not pinned, or is another one now. A key the service publishes is pinned at once; for any other
+  * host, or when that could not be checked, the offered fingerprints come back and nothing changes until the owner confirms one. A key
+  * that differs from the published ones is never offered for confirmation here. The key pinned before counts as confirmed while the host still
+  * offers it (only its file was lost). Ends with a connection test once a key is pinned.
+  */
+ async hostKey(id:string,value:unknown):Promise<GitHostKeyCheck>{
+  await this.ready();const input=GitHostKeyPin.parse(value??{}),entry=this.entry(id),ssh=entry.ssh;
+  if(!ssh)throw new AppError('invalid_input','SSH 키 방식 소스가 아닙니다.',422);
+  const before=ssh.hostKeyFingerprint,{keys,said}=await this.offeredKeys(entry);
+  if(!keys.length)throw new AppError('service_unavailable','호스트 키를 읽지 못했습니다 ('+ssh.hostname+':'+ssh.port+'): '+said.slice(0,200),503);
+  const published=await this.publishedKeys(ssh.hostname),matching=published?keys.filter(key=>published.fingerprints.has(key.fingerprint)):[];
+  const official:GitHostKeyCheck['official']=!published?'none':matching.length?'match':published.fingerprints.size?'mismatch':'unavailable';
+  if(input.confirm&&official==='mismatch')throw new AppError(gitHostKeyRefused,ssh.hostname+'의 호스트 키가 공식 지문('+published!.url+')과 다릅니다. 고정하지 않았습니다.',409);
+  const chosen=input.confirm?keys.find(key=>key.fingerprint===input.confirm):matching.find(key=>key.type==='ssh-ed25519')??matching[0]??(official==='mismatch'?undefined:keys.find(key=>key.fingerprint===before));
+  if(input.confirm&&!chosen)throw new AppError('ssh_host_key_mismatch','확인한 지문과 같은 호스트 키를 '+ssh.hostname+'이(가) 내놓지 않았습니다. 다시 확인하세요.',409);
+  if(chosen){
+   // Changed or removed while the keys were read: what was checked is not what would be pinned.
+   const current=this.entry(id);
+   if(current.ssh?.hostname!==ssh.hostname||current.ssh.port!==ssh.port)throw new AppError('conflict','확인하는 동안 소스의 주소가 바뀌었습니다. 다시 확인하세요.',409);
+   await this.writeKnown(current,chosen);current.updatedAt=this.now().toISOString();await this.persist();
+   await this.options.audit?.('git_sources.host_key',{id:entry.id,host:entry.host,fingerprint:chosen.fingerprint,verified:official==='match'?published!.url:'owner'});
+  }
+  return {hostname:ssh.hostname,port:ssh.port,keys:keys.map(key=>({type:key.type,fingerprint:key.fingerprint})),pinned:!!chosen,official,officialUrl:published?.url??null,previous:before===chosen?.fingerprint?null:before,source:chosen?await this.test(id,{}):this.view(this.entry(id))};
  }
  private applyCommon(entry:GitSourceEntry,input:z.infer<typeof GitSourceUpdate>){
   if(input.name!==undefined)entry.name=input.name;
@@ -203,28 +285,40 @@ export class GitSourceService{
   if(input.caBundle!==undefined)entry.caBundle=input.caBundle;
   if(input.memo!==undefined)entry.memo=input.memo;
  }
- async create(value:unknown):Promise<GitSourceView>{
+ /** A new source as it would be saved, refused here if it may not be; nothing is written and no host contacted. */
+ private async draft(value:unknown){
   await this.ready();
   if(this.broken)throw new AppError('service_unavailable','Git 소스 저장 파일을 읽을 수 없어 등록할 수 없습니다.',503);
   const input=GitSourceCreate.parse(value),{origin,insecure}=this.origin(input.kind,input.host,input.allowInsecureHttp);
   const taken=Object.keys(this.registry.sources),id=input.id??gitSourceIdFrom(input.name,input.kind,taken);
   if(this.registry.sources[id])throw new AppError('conflict','같은 id의 Git 소스가 있습니다: '+id,409);
-  if(Object.values(this.registry.sources).some(item=>item.host===origin&&item.method===input.method&&(item.scopes.join()===(input.scopes??[]).join())))throw new AppError('conflict','같은 호스트·인증 방식·허용 범위의 Git 소스가 이미 있습니다.',409);
+  const twin=Object.values(this.registry.sources).find(item=>item.host===origin&&item.method===input.method&&(item.scopes.join()===(input.scopes??[]).join()));
+  if(twin)throw new AppError('conflict','같은 호스트·인증 방식·허용 범위의 Git 소스가 이미 있습니다: '+twin.name+' ('+twin.id+'). 그 소스에서 다시 로그인하세요.',409,false,{source:twin.id});
   const at=this.now().toISOString();
   const entry:GitSourceEntry=Entry.parse({id,name:input.name,kind:input.kind,host:origin,insecureHttp:insecure,method:input.method,addedAt:at,updatedAt:at});
   this.applyCommon(entry,input);this.checkApi(entry);
   if(input.method==='token'){
    if(input.keySource||input.keyPath||input.confirmHostKey)throw new AppError('invalid_input','토큰 방식에는 SSH 키 항목을 쓰지 않습니다.',422);
-   if(input.token)await this.setToken(entry,input.token);
   }else{
    if(input.token)throw new AppError('invalid_input','SSH 키 방식에는 토큰을 넣지 않습니다.',422);
    entry.ssh={keySource:input.keySource??'generated',keyPath:null,publicKey:null,keyFingerprint:null,user:input.sshUser??'git',port:input.sshPort??22,hostname:new URL(origin).hostname,hostKeyFingerprint:null,hostKeyType:null};
    if(entry.ssh.keySource==='path'){if(!input.keyPath)throw new AppError('invalid_input','기존 키를 쓰려면 키 파일 경로가 필요합니다.',422);await this.readPathKey(entry,input.keyPath);}
-   else await this.makeKey(entry);
+  }
+  return {entry,input};
+ }
+ /** Refuses what create() would refuse, before a sign-in is started for it. */
+ async preview(value:unknown):Promise<GitSourceView>{return this.view((await this.draft(value)).entry);}
+ async create(value:unknown,grant?:GitGrant):Promise<GitSourceView>{
+  const {entry,input}=await this.draft(value);
+  if(entry.method==='token'){
+   if(input.token&&grant)this.setGrant(entry.id,input.token,grant);
+   else if(input.token)await this.setToken(entry,input.token);
+  }else{
+   if(entry.ssh!.keySource==='generated')await this.makeKey(entry);
    if(input.confirmHostKey)await this.pinHostKey(entry,input.confirmHostKey);
   }
-  this.registry.sources[id]=entry;await this.persist();
-  await this.options.audit?.('git_sources.saved',{id,kind:entry.kind,host:entry.host,method:entry.method,created:true});
+  this.registry.sources[entry.id]=entry;await this.persist();
+  await this.options.audit?.('git_sources.saved',{id:entry.id,kind:entry.kind,host:entry.host,method:entry.method,created:true});
   return this.view(entry);
  }
  async update(id:string,value:unknown):Promise<GitSourceView>{
@@ -245,17 +339,18 @@ export class GitSourceService{
    if(input.sshPort&&input.sshPort!==entry.ssh.port){entry.ssh.port=input.sshPort;entry.ssh.hostKeyFingerprint=null;entry.ssh.hostKeyType=null;await rm(this.knownFile(entry.id),{force:true});}
    if(input.keySource==='path'||input.keyPath){if(!input.keyPath)throw new AppError('invalid_input','키 파일 경로가 필요합니다.',422);entry.ssh.keySource='path';await rm(this.keyFile(entry.id),{force:true});await rm(this.keyFile(entry.id)+'.pub',{force:true});await this.readPathKey(entry,input.keyPath);}
    else if(input.keySource==='generated'&&entry.ssh.keySource!=='generated'){entry.ssh.keySource='generated';entry.ssh.keyPath=null;await this.makeKey(entry);}
-   if(input.confirmHostKey)await this.pinHostKey(entry,input.confirmHostKey);
+   if(input.confirmHostKey){await this.pinHostKey(entry,input.confirmHostKey);entry.status=null;}
   }
   this.entry(id);this.registry.sources[entry.id]=entry;
   entry.updatedAt=this.now().toISOString();await this.persist();
   await this.options.audit?.('git_sources.saved',{id:entry.id,kind:entry.kind,host:entry.host,method:entry.method,created:false});
   return this.view(entry);
  }
- async rotate(id:string,value:unknown):Promise<GitSourceView>{
+ async rotate(id:string,value:unknown,grant?:GitGrant):Promise<GitSourceView>{
   await this.ready();const entry=this.entry(id),input=GitSourceRotate.parse(value);
   if(entry.method!=='token')throw new AppError('invalid_input','토큰 방식 소스만 토큰을 바꿀 수 있습니다.',422);
-  await this.setToken(entry,input.token);entry.status=null;entry.updatedAt=this.now().toISOString();await this.persist();
+  if(grant){entry.tokenRef=null;this.setGrant(entry.id,input.token,grant);}else await this.setToken(entry,input.token);
+  entry.status=null;entry.updatedAt=this.now().toISOString();await this.persist();
   await this.options.audit?.('git_sources.rotated',{id:entry.id});
   return this.view(entry);
  }
@@ -269,15 +364,45 @@ export class GitSourceService{
  }
  async remove(id:string):Promise<{removed:true;id:string}>{
   await this.ready();const entry=this.entry(id);
-  delete this.registry.sources[entry.id];this.rawTokens.delete(entry.id);
+  delete this.registry.sources[entry.id];this.rawTokens.delete(entry.id);delete this.oauth.grants[entry.id];
   await rm(this.keyFile(entry.id),{force:true});await rm(this.keyFile(entry.id)+'.pub',{force:true});await rm(this.knownFile(entry.id),{force:true});
   await this.persist();await this.options.audit?.('git_sources.removed',{id:entry.id,host:entry.host});
   return {removed:true,id:entry.id};
  }
 
+ /** The stored token, renewed first when it came from a browser sign-in and is about to end. */
+ private async liveToken(entry:GitSourceEntry):Promise<string|undefined>{
+  const grant=this.grant(entry),token=this.rawTokens.get(entry.id);
+  if(!token||!grant?.expiresAt)return token;
+  const left=Date.parse(grant.expiresAt)-this.now().getTime();
+  if(left>renewBeforeMs)return token;
+  if(grant.refreshToken)try{
+   // One renewal at a time: a refresh token works once, a second use would end the sign-in.
+   let work=this.renewing.get(entry.id);
+   if(!work){work=this.renew(entry,token,grant.refreshToken,grant).finally(()=>this.renewing.delete(entry.id));this.renewing.set(entry.id,work);}
+   return await work;
+  }catch(error){if(left<=0)throw error;return this.rawTokens.get(entry.id);}
+  if(left<=0)throw new AppError('unauthorized',signInAgain,401);
+  return token;
+ }
+ private async renew(entry:GitSourceEntry,token:string,refreshToken:string,grant:GitGrant):Promise<string>{
+  const next=await this.login.renew({kind:entry.kind as GitLoginKind,origin:entry.host,caBundle:entry.caBundle},grant.clientId??'',refreshToken);
+  if(!this.registry.sources[entry.id]||this.rawTokens.get(entry.id)!==token){const now=this.rawTokens.get(entry.id);if(now)return now;throw new AppError('not_found','등록된 Git 소스가 없습니다',404);}
+  if(!next){this.setGrant(entry.id,token,{...grant,refreshToken:null});await this.persist();throw new AppError('unauthorized',signInAgain,401);}
+  this.setGrant(entry.id,next.token,{...next.grant,scopes:next.grant.scopes??grant.scopes,refreshToken:next.grant.refreshToken??refreshToken});await this.persist();
+  await this.options.audit?.('git_sources.renewed',{id:entry.id});
+  return next.token;
+ }
+ /** Client IDs of the owner's OAuth apps, by host (the browser sign-in needs one; there is no built-in ID). */
+ async oauthApps():Promise<GitOAuthApp[]>{await this.ready();return Object.entries(this.oauth.apps).flatMap(([host,app])=>isGitLoginKind(app.kind)?[{kind:app.kind,host,clientId:app.clientId,updatedAt:app.updatedAt}]:[]);}
+ async setOAuthApp(kind:GitLoginKind,host:string|undefined,allowInsecureHttp:boolean|undefined,clientId:string|null):Promise<void>{
+  await this.ready();const {origin}=this.origin(kind,host,allowInsecureHttp);
+  if(clientId)this.oauth.apps[origin]={kind,clientId,updatedAt:this.now().toISOString()};else delete this.oauth.apps[origin];
+  await this.persist();await this.options.audit?.('git_sources.oauth_app',{host:origin,set:clientId!==null});
+ }
  private async credential(entry:GitSourceEntry):Promise<RelayCredential>{
   if(entry.method==='token'){
-   const token=entry.tokenRef?await resolveSecret(entry.tokenRef):this.rawTokens.get(entry.id);
+   const token=entry.tokenRef?await resolveSecret(entry.tokenRef):await this.liveToken(entry);
    if(!token)throw new AppError('not_found','토큰이 없습니다',404);
    return {kind:'token',username:entry.username??gitSourceKindInfo[entry.kind].tokenUser,token};
   }
@@ -296,21 +421,9 @@ export class GitSourceService{
   if(!sources.length)return null;
   await this.relay.start();
   const grant=this.relay.grant(meta);
-  return {sources,cap:grant.cap,httpPort:this.relay.httpPort,sshPort:this.relay.sshPort,events:grant.events,secrets:grant.secrets,storedTokens:[...this.rawTokens.values()],revoke:grant.revoke};
+  return {sources,cap:grant.cap,httpPort:this.relay.httpPort,sshPort:this.relay.sshPort,events:grant.events,secrets:grant.secrets,storedTokens:[...this.rawTokens.values(),...Object.values(this.oauth.grants).flatMap(grant=>grant.refreshToken?[grant.refreshToken]:[])],revoke:grant.revoke};
  }
 
- private async api(url:string,headers:Record<string,string>,caBundle:string|null):Promise<{status:number;headers:Record<string,string>;body:unknown}>{
-  const ca=caBundle?await readFile(caBundle).catch(()=>{throw new Error('CA 파일을 읽지 못했습니다');}):undefined;
-  const target=new URL(url),send=target.protocol==='https:'?httpsRequest:httpRequest;
-  return new Promise((resolve,reject)=>{
-   const request=send(target,{method:'GET',headers:{accept:'application/json','user-agent':'AgentOS-git-sources',...headers},timeout:15_000,...ca?{ca}:{}},reply=>{
-    const chunks:Buffer[]=[];let size=0;
-    reply.on('data',(chunk:Buffer)=>{size+=chunk.length;if(size<512_000)chunks.push(chunk);});
-    reply.on('end',()=>{let body:unknown=null;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{}resolve({status:reply.statusCode??0,headers:Object.fromEntries(Object.entries(reply.headers).map(([k,v])=>[k,String(v)])),body});});
-   });
-   request.on('timeout',()=>request.destroy(new Error('시간 초과')));request.on('error',reject);request.end();
-  });
- }
  /**
   * Connection test: the host's API with the token (who it is, scopes, expiry) and, with `repo`, `git ls-remote` through the relay
   * itself — the same path an agent's git takes. Nothing of the credential is returned or kept in the result.
@@ -331,14 +444,16 @@ export class GitSourceService{
     const base=entry.apiUrl??info.apiBase(entry.host);
     if(base&&info.api&&info.api!=='bitbucket'){
      via='api';
-     const headers:Record<string,string>=info.api==='gitlab'?{'private-token':credential.token}:info.api==='gitea'?{authorization:'token '+credential.token}:{authorization:'Bearer '+credential.token};
-     const user=await this.api(base+'/user',headers,entry.caBundle);
+     const headers:Record<string,string>=info.api==='gitea'?{authorization:'token '+credential.token}:{authorization:'Bearer '+credential.token};
+     const user=await this.http(base+'/user',{headers,caBundle:entry.caBundle});
      if(user.status===401||user.status===403)return done({ok:false,checkedAt,via,error:'토큰이 거부되었습니다 (HTTP '+user.status+'). 만료·권한을 확인하세요.',code:'unauthorized'});
      if(user.status>=300||!user.body)return done({ok:false,checkedAt,via,error:'API가 응답하지 않습니다 (HTTP '+user.status+')',code:'api_error'});
      const body=user.body as Record<string,unknown>;login=typeof body.login==='string'?body.login:typeof body.username==='string'?body.username:null;
      if(user.headers['x-oauth-scopes'])scopes=user.headers['x-oauth-scopes'].split(',').map(item=>item.trim()).filter(Boolean);
      const expiry=user.headers['github-authentication-token-expiration'];if(expiry)expiresAt=expiry.slice(0,40);
-     if(info.api==='gitlab'){const self=await this.api(base+'/personal_access_tokens/self',headers,entry.caBundle).catch(()=>null);const token=self?.status===200?self.body as Record<string,unknown>:null;if(token){if(Array.isArray(token.scopes))scopes=token.scopes.map(String);if(typeof token.expires_at==='string')expiresAt=token.expires_at;}}
+     const grant=this.grant(entry);
+     if(grant){scopes=grant.scopes;expiresAt=grant.refreshToken?null:grant.expiresAt;}
+     else if(info.api==='gitlab'){const self=await this.http(base+'/personal_access_tokens/self',{headers,caBundle:entry.caBundle}).catch(()=>null);const token=self?.status===200?self.body as Record<string,unknown>:null;if(token){if(Array.isArray(token.scopes))scopes=token.scopes.map(String);if(typeof token.expires_at==='string')expiresAt=token.expires_at;}}
     }
    }else if(!input.repo){
     via='ssh';
@@ -347,13 +462,17 @@ export class GitSourceService{
     const said=(out.stdout+'\n'+out.stderr).trim();
     const ok=out.code===0||/successfully authenticated|welcome to gitlab|logged in as/i.test(said);
     login=/(?:Hi|Welcome to GitLab,) @?([A-Za-z0-9._-]+)/i.exec(said)?.[1]??null;
-    if(!ok)return done({ok:false,checkedAt,via,error:said.split('\n').at(-1)?.slice(0,300)||'SSH 인증 실패',code:'ssh_failed'});
+    if(!ok&&refusedHostKey(said))return done({ok:false,checkedAt,via,error:hostKeyReason+'. 호스트 키를 다시 확인하세요.',code:gitHostKeyRefused});
+    if(!ok){
+     const why=said.split('\n').at(-1)?.slice(0,300)||'SSH 인증 실패';
+     return done({ok:false,checkedAt,via,error:/permission denied/i.test(why)?why+' — 계정에 이 공개 키가 없'+(ssh.keySource==='path'?'거나 암호가 걸린 키입니다(암호 걸린 키는 쓸 수 없습니다)':'습니다'):why,code:'ssh_failed'});
+    }
    }
    if(input.repo){
     const remote=parseGitRemote(input.repo);
     if(!remote)return done({ok:false,checkedAt,via,login,error:'저장소 주소를 읽을 수 없습니다',code:'invalid_repo'});
     const listed=await this.lsRemote(input.repo);
-    if(!listed.ok)return done({ok:false,checkedAt,via:'ls-remote',login,error:maskSecrets(listed.error,secrets).slice(0,300),code:'ls_remote_failed'});
+    if(!listed.ok)return done({ok:false,checkedAt,via:'ls-remote',login,error:maskSecrets(listed.error,secrets).slice(0,300),code:listed.error===hostKeyReason?gitHostKeyRefused:'ls_remote_failed'});
     via=via==='api'?'api':'ls-remote';
    }
    return done({ok:true,checkedAt,via,login,tokenScopes:scopes,expiresAt,error:null,code:null});

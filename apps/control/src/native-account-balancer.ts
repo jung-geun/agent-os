@@ -3,7 +3,9 @@ import {findCatalogModel} from '@agent-os/contracts/model-catalog';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
 import {billingFailureCode,confirmedSpentWindows,family,isFable,liveWindow as live,modelRefusalOf,needsPayment,payPerUse,quotaWindows as windows,rankAccounts,spentWindows,type Choice,type RouterConnection} from './native-model-router.ts';
-import {quarantined} from './provider-health.ts';
+import {quarantined,reauthenticationRequired} from './provider-health.ts';
+import {accountFirstOf,firstLive,readAccountFirsts,writeAccountFirst,type AccountFirst,type AccountFirsts} from './account-first.ts';
+import type {FirstChange} from '@agent-os/contracts/quota-control';
 
 /*
  * Weighted load balancing of runs over the accounts (subscriptions) of one provider.
@@ -51,6 +53,10 @@ import {quarantined} from './provider-health.ts';
  * Conversation affinity (soft): a conversation's next run (or a resumed sub-agent) carries a long transcript the provider may still
  * have cached on the account its last run used, so that account is kept while it can serve and its weight is at least
  * `affinityRatio` of the best account's. A new sub-agent starts with an empty transcript and is always balanced.
+ *
+ * 먼저 쓰기 (account-first.ts, docs/quota-control.md): a sign-in the owner chose to be consumed first takes every new run before the
+ * weights and the affinity above, while it can serve; a run that is working keeps its account. While the chosen one is blocked the
+ * rules above apply unchanged, so nothing reaches a pay-per-use key that would not reach it without the choice.
  */
 
 export type BalancerMode='weighted'|'priority';
@@ -71,6 +77,8 @@ export const BalancerSettings=z.object({
  accounts:z.record(z.string().min(1).max(100),AccountOptions).default({}),
 });
 export type BalancerSettings=z.infer<typeof BalancerSettings>;
+/** The settings with the sign-ins used first now (a file of their own, account-first.ts); absent when there is none. */
+export type LiveBalancerSettings=BalancerSettings&{first?:AccountFirsts};
 export const balancerFile='native-account-balancer.json';
 /** The longest an account rests after a rate-limit error, whatever Retry-After says, and the shortest. */
 export const maxCoolingMs=6*3600_000,minCoolingMs=30_000;
@@ -90,10 +98,12 @@ export interface AccountWeight {
  tier:AccountTier;
  /** One line on why it weighs what it weighs (Korean, for /usages and the status bar). */
  why:string;
+ /** The owner's 먼저 쓰기 account: it takes every new run while it is not blocked. */
+ first?:true;
 }
 export interface AccountPick {
  connection:RouterConnection;accounts:AccountWeight[];mode:BalancerMode;
- reason:'sticky'|'affinity'|'weighted'|'priority'|'fallback'|'only';
+ reason:'sticky'|'first'|'affinity'|'weighted'|'priority'|'fallback'|'only';
  /** Set when every account was blocked: the soonest to recover was used. */
  allBlocked?:{recoverAt:number|null}|undefined;
 }
@@ -155,7 +165,7 @@ function block(connection:RouterConnection,now:number,cooling:ReadonlyMap<string
  const usage=connection.account?.usage;
  let reason:'exhausted'|'cooling'|'quarantined'|null=null,recoverAt:number|null=0;
  // A broken connection (or this model on it) is set aside until its quarantine ends or a request on it succeeds.
- if(quarantined(connection,model,now)){reason='quarantined';recoverAt=Date.parse(connection.health!.until);}
+ if(quarantined(connection,model,now)){reason='quarantined';recoverAt=connection.health?.until?Date.parse(connection.health.until):null;}
  if(connection.account?.state==='rejected'||usage?.status==='rejected'){reason='quarantined';recoverAt=null;}
  const spent=spentWindows(connection,model,now);
  if(spent.length){
@@ -189,6 +199,8 @@ export interface WeighOptions {
  model?:string|undefined;
  /** The owner's per-account options (capacity, subscription end, tier). */
  options?:Readonly<Record<string,AccountOptions>>;
+ /** The account the owner uses first: a manual weight of 0 and the "last" tier do not hold it back (the newer, explicit choice wins). */
+ first?:string|undefined;
 }
 /** The accounts of `requested`'s provider that offer its model, in connection order. */
 export function candidatesOf(connections:readonly RouterConnection[],requested:Choice):RouterConnection[]{
@@ -197,14 +209,14 @@ export function candidatesOf(connections:readonly RouterConnection[],requested:C
  return family(connections,own).filter(item=>sameAstraRoute(own,item,requested.model)&&(!requested.pinned||item.id===own.id)&&findCatalogModel(item.models,requested.model));
 }
 /** Each candidate's weight and share (see the formula at the top). */
-export function accountWeights(candidates:readonly RouterConnection[],{now=Date.now(),cooling=new Map(),inflight=new Map(),manual={},health=new Map(),model,options={}}:WeighOptions={}):AccountWeight[]{
+export function accountWeights(candidates:readonly RouterConnection[],{now=Date.now(),cooling=new Map(),inflight=new Map(),manual={},health=new Map(),model,options={},first}:WeighOptions={}):AccountWeight[]{
  const plans=candidates.map(item=>options[item.id]?.capacity??planMultiplier(item as RouterConnection&OverviewPlan));
  const known=plans.filter((value):value is number=>value!==null);
  const meanPlan=known.length?known.reduce((sum,value)=>sum+value,0)/known.length:1;
  const latencies=candidates.map(item=>health.get(item.id)?.ttftMs).filter((value):value is number=>typeof value==='number'&&value>0).sort((a,b)=>a-b);
  const fastest=latencies[0];
  const rows=candidates.map((item,index):AccountWeight=>{
-  const manualWeight=clamp(manual[item.id]??manualRange.default,manualRange.min,manualRange.max);
+  const chosen=clamp(manual[item.id]??manualRange.default,manualRange.min,manualRange.max),manualWeight=item.id===first&&chosen<=0?manualRange.default:chosen;
   const seen=health.get(item.id),errors=seen?.errors??0,ttft=seen?.ttftMs;
   const option=options[item.id],endsAt=option?.endsAt?Date.parse(option.endsAt):undefined;
   const factors={
@@ -221,7 +233,7 @@ export function accountWeights(candidates:readonly RouterConnection[],{now=Date.
   return {connectionId:item.id,...item.label?{label:item.label}:{},weight:Number.isFinite(weight)?Math.max(0,weight):0,share:0,blocked:reason,recoverAt:blocked?.recoverAt??(refusal?Date.parse(refusal.until):null),factors,tier,why:''};
  });
  if(rows.some(row=>row.tier==='subscription'&&row.weight>0&&options[row.connectionId]?.tier!=='last')){
-  for(const row of rows)if(row.tier==='subscription'&&row.weight>0&&options[row.connectionId]?.tier==='last'){row.weight=0;row.blocked='reserve';}
+  for(const row of rows)if(row.tier==='subscription'&&row.weight>0&&row.connectionId!==first&&options[row.connectionId]?.tier==='last'){row.weight=0;row.blocked='reserve';}
  }
  // Subscriptions first: while any subscription can serve, the pay-per-use tier waits.
  const prepaid=rows.filter(row=>row.tier==='subscription');
@@ -285,6 +297,10 @@ export function smoothPick(current:Map<string,number>,entries:readonly {id:strin
 const kst=(at:number)=>new Date(at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 const errorWindowMs=10*60_000;
 
+/** Whether 먼저 쓰기 can name this connection: a sign-in runs are balanced over (not a key, a local server or the text-only CLI). */
+export const firstEligible=(connection:RouterConnection)=>!!connection.providerId&&connection.status==='configured'&&!payPerUse(connection)&&!['ollama','antigravity-cli'].includes(connection.providerId)
+ &&accountTier(connection)!=='api';
+
 /** The balancer of one NativeAgentService: settings, round-robin state, which run uses which account, recent errors and latency. */
 export class AccountBalancer {
  readonly cooling:Map<string,number>;
@@ -292,6 +308,7 @@ export class AccountBalancer {
  private readonly now:()=>number;
  private cached:BalancerSettings|undefined;
  private loading:Promise<BalancerSettings>|undefined;
+ private firstCache:AccountFirsts={};
  private readonly rotation=new Map<string,Map<string,number>>();
  /** Run id → the account it works on. */
  private readonly assigned=new Map<string,string>();
@@ -307,7 +324,29 @@ export class AccountBalancer {
  }
 
  // ---- settings (agentos_settings: models.balancer, models.accountWeights) ----
- async settings():Promise<BalancerSettings>{
+ async settings():Promise<LiveBalancerSettings>{
+  const [base,first]=await Promise.all([this.base(),this.firsts()]);
+  return Object.keys(first).length?{...base,first}:base;
+ }
+ /** 먼저 쓰기 per provider, read at every use (a change by another generation counts); the last known choices when the file cannot be read. */
+ async firsts():Promise<AccountFirsts>{
+  const now=this.now();
+  if(this.store)this.firstCache=await readAccountFirsts(this.store,now).catch(()=>this.firstCache);
+  return Object.fromEntries(Object.entries(this.firstCache).filter(([,entry])=>firstLive(entry,now)));
+ }
+ /** Uses `connection` first for its provider; refused for anything but a sign-in. `clearFirst` ends it. */
+ async setFirst(connection:RouterConnection,change:FirstChange,by='owner'):Promise<AccountFirst>{
+  if(!firstEligible(connection))throw invalid('구독으로 로그인된 계정만 먼저 쓸 수 있습니다 (API 키는 고를 수 없습니다).');
+  const entry=accountFirstOf(connection,change,{now:this.now(),by});
+  await this.saveFirst(connection.providerId!,entry);
+  return entry;
+ }
+ async clearFirst(providerId:string):Promise<void>{await this.saveFirst(providerId,null);}
+ private async saveFirst(providerId:string,entry:AccountFirst|null){
+  if(this.store)this.firstCache=await writeAccountFirst(this.store,providerId,entry,this.now());
+  else{const next:Record<string,AccountFirst>={...this.firstCache};if(entry)next[providerId]=entry;else delete next[providerId];this.firstCache=next;}
+ }
+ private async base():Promise<BalancerSettings>{
   if(this.cached)return this.cached;
   this.loading??=(async()=>{
    const text=await this.store?.get(balancerFile).catch(()=>undefined);
@@ -320,7 +359,7 @@ export class AccountBalancer {
  }
  /** Changes the mode and/or weights (a weight of null goes back to the default) and saves them. */
  async update(change:{mode?:BalancerMode;weights?:Record<string,number|null>;accounts?:Record<string,AccountOptions|null>}):Promise<BalancerSettings>{
-  const current=await this.settings(),weights={...current.weights},accounts={...current.accounts};
+  const current=await this.base(),weights={...current.weights},accounts={...current.accounts};
   for(const [id,value] of Object.entries(change.weights??{})){if(value===null||value===manualRange.default)delete weights[id];else weights[id]=value;}
   for(const [id,value] of Object.entries(change.accounts??{})){if(value===null||!Object.keys(value).length)delete accounts[id];else accounts[id]=AccountOptions.parse(value);}
   const next=BalancerSettings.parse({mode:change.mode??current.mode,weights,accounts});
@@ -387,18 +426,22 @@ export class AccountBalancer {
   return this.weighWith(await this.settings(),connections,requested,options);
  }
  /** `weigh` with settings already read (synchronous, for /usages after `settings()` resolved). */
- weighWith(settings:BalancerSettings,connections:readonly RouterConnection[],requested:Choice,{alive,except}:{alive?:(runId:string)=>boolean;except?:string}={}):{mode:BalancerMode;accounts:AccountWeight[]}{
+ weighWith(settings:LiveBalancerSettings,connections:readonly RouterConnection[],requested:Choice,{alive,except}:{alive?:(runId:string)=>boolean;except?:string}={}):{mode:BalancerMode;accounts:AccountWeight[]}{
   const own=connections.find(item=>item.id===requested.connectionId);
   let candidates=candidatesOf(connections,requested);
   const kind=(item:RouterConnection)=>accountTier(item,settings.accounts[item.id]);
   const route=requested.billingRoute??(own&&(own.methodId||kind(own)==='subscription')&&/^(anthropic|openai(?:-codex)?|google)$/.test(own.providerId??'')?(payPerUse(own)?'api':'subscription'):undefined);
   if(route)candidates=candidates.filter(item=>kind(item)===route);
   const cooling=new Map(this.cooling);
-  const now=this.now();
+  const now=this.now(),chosen=own?.providerId?settings.first?.[own.providerId]:undefined;
+  const first=chosen&&firstLive(chosen,now)&&candidates.some(item=>item.id===chosen.connectionId&&!payPerUse(item))?chosen.connectionId:undefined;
   for(const item of candidates){
    if(isFable(requested.model))cooling.set(item.id,Math.max(cooling.get(item.id)??0,cooling.get(item.id+'/fable')??0));
   }
-  const accounts=accountWeights(candidates,{now,cooling,inflight:this.inflight(alive,except),manual:settings.weights,health:this.health(),model:requested.model,options:settings.accounts});
+  // Its "last" option would hold the chosen account back behind the others.
+  let options:Readonly<Record<string,AccountOptions>>=settings.accounts;
+  if(first&&options[first]?.tier){const {tier:_tier,...rest}=options[first];options={...options,[first]:rest};}
+  const accounts=accountWeights(candidates,{now,cooling,inflight:this.inflight(alive,except),manual:settings.weights,health:this.health(),model:requested.model,options,first});
   for(const row of accounts){
    const item=candidates.find(item=>item.id===row.connectionId)!;
    // Real connection activity supersedes the local fallback marker once a test/request succeeds.
@@ -406,8 +449,19 @@ export class AccountBalancer {
   }
   if(settings.mode==='priority'){
    // The order of the old router: the first usable account takes every new run.
-   const first=rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>accounts.find(row=>row.connectionId===item.id)?.blocked===null);
-   for(const row of accounts)row.share=row.connectionId===first?.id?100:0;
+   const soonestReset=rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>accounts.find(row=>row.connectionId===item.id)?.blocked===null);
+   for(const row of accounts)row.share=row.connectionId===soonestReset?.id?100:0;
+  }
+  const lead=accounts.find(row=>row.connectionId===first);
+  if(lead){
+   lead.first=true;
+   const until=chosen!.until?kst(Date.parse(chosen!.until))+'까지':'끌 때까지';
+   if(lead.blocked)lead.why='먼저 쓰기 대기 ('+until+') · '+lead.why;
+   else for(const row of accounts){
+    row.share=row===lead?100:0;
+    if(row===lead)row.why='먼저 쓰기 ('+until+')';
+    else if(!row.blocked)row.why='먼저 쓰기 계정을 다 쓴 뒤 사용';
+   }
   }
   return {mode:settings.mode,accounts};
  }
@@ -426,10 +480,12 @@ export class AccountBalancer {
    return {connection,accounts,mode,reason,...allBlocked?{allBlocked}:{}};
   };
   if(!accounts.length)return null;
-  const pool=accounts.filter(row=>row.blocked!=='billing'&&row.blocked!=='reserve');
+  const pool=accounts.filter(row=>row.blocked!=='billing'&&row.blocked!=='reserve'&&!reauthenticationRequired(byId(row.connectionId)));
   if(!pool.length)return null;
   const open=pool.filter(row=>row.blocked===null&&row.weight>0);
   if(sticky&&open.some(row=>row.connectionId===sticky))return done(sticky,'sticky');
+  const lead=open.find(row=>row.first);
+  if(lead)return done(lead.connectionId,'first');
   const last=session?this.affinity.get(session):undefined,kept=open.find(row=>row.connectionId===last);
   if(kept&&mode==='weighted'&&kept.weight>=affinityRatio*Math.max(...open.map(row=>row.weight)))return done(kept.connectionId,'affinity');
   if(!open.length){
@@ -450,10 +506,20 @@ export class AccountBalancer {
  /** Another account of `requested`'s provider that can serve it now (best weight first), other than `except`; null when none. */
  async other(connections:readonly RouterConnection[],requested:Choice,except:string|undefined):Promise<RouterConnection|null>{
   const {mode,accounts}=await this.weigh(connections,requested);
-  const open=accounts.filter(row=>row.blocked===null&&row.weight>0&&row.connectionId!==except);
+  const open=accounts.filter(row=>row.blocked===null&&row.weight>0&&row.connectionId!==except),lead=open.find(row=>row.first);
+  if(lead)return connections.find(item=>item.id===lead.connectionId)??null;
   if(mode==='priority')return rankAccounts(connections,requested,{now:this.now(),cooling:this.cooling}).find(item=>open.some(row=>row.connectionId===item.id))??null;
   const best=open.sort((a,b)=>b.weight-a.weight)[0];
   return best?connections.find(item=>item.id===best.connectionId)??null:null;
+ }
+ /**
+  * The account for a request that names its connection itself instead of asking `pick` (titles, summaries, the goal evaluator): the
+  * 먼저 쓰기 account while it can serve the model, else the one it names. It is not counted as a run.
+  */
+ async firstFor(connections:readonly RouterConnection[],requested:Choice):Promise<string>{
+  const settings=await this.settings();
+  if(!settings.first)return requested.connectionId;
+  return this.weighWith(settings,connections,requested).accounts.find(row=>row.first&&row.blocked===null&&row.weight>0)?.connectionId??requested.connectionId;
  }
  /** Whether some account offering `requested`'s model can serve it now. */
  async servable(connections:readonly RouterConnection[],requested:Choice):Promise<boolean>{

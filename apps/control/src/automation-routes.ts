@@ -19,7 +19,11 @@ export function registerAutomationRoutes(app:FastifyInstance,{automations,auth}:
   if(principal.delegated||currentAgentAuthority())throw denied();
  };
  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/automations'))reply.header('cache-control','no-store');return payload;});
- app.get('/api/automations',async request=>{await owner(request);const {history}=z.object({history:z.enum(['1']).optional()}).parse(request.query??{});return history?{...automations.list(),history:automations.recentHistory().items}:automations.list();});
+ app.get('/api/automations',async request=>{
+  await owner(request);
+  const {history,destinations}=z.object({history:z.enum(['1']).optional(),destinations:z.enum(['1']).optional()}).parse(request.query??{});
+  return {...automations.list(),...history?{history:automations.recentHistory().items}:{},...destinations?{destinations:await automations.destinationList()}:{} };
+ });
  app.post('/api/automations',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await automations.create(request.body,'owner'));});
  app.post('/api/automations/preview',async request=>{await owner(request);return automations.preview(request.body);});
  app.patch('/api/automations/:id',async request=>{await owner(request,true);return automations.update(Id.parse(request.params).id,request.body,'owner');});

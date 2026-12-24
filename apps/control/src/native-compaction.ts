@@ -40,12 +40,27 @@ export const usageOf=(message:AgentMessage)=>{
 const noteHead='[AgentOS 컨텍스트 요약] 이 대화의 앞부분은 길이 때문에 아래 요약으로 압축되었습니다. 요약은 이 시점까지의 사실이며, 이어지는 메시지가 그 뒤의 진행입니다.\n\n';
 export const summaryNote=(summary:string)=>noteHead+summary;
 
+/** A modified prefix cannot replay Anthropic's conversation-bound thinking or opaque compaction. */
+export function withoutAnthropicThinking(messages:AgentMessage[]):AgentMessage[]{
+ let changed=false;
+ const result=messages.flatMap(message=>{
+  if(message.role!=='assistant'||message.api!=='anthropic-messages')return [message];
+  const content=message.content.filter(block=>block.type!=='thinking'&&(block as {type:string}).type!=='redacted_thinking');
+  const replay=message as typeof message&{providerReplay?:unknown};
+  if(content.length===message.content.length&&!replay.providerReplay)return [message];
+  changed=true;
+  const {providerReplay:_replay,...rest}=replay;
+  return content.length?[{...rest,content}]:[];
+ });
+ return changed?result:messages;
+}
+
 /**
  * What the model is sent: the system messages (prompt and tools, never summarized), then the summary, then the messages kept. A user
  * message right after the summary carries it, so roles still alternate.
  */
 export function compactedView(messages:AgentMessage[],compaction:Compaction):AgentMessage[]{
- const head=messages.slice(0,compaction.upTo).filter(message=>message.role==='system'),tail=messages.slice(compaction.upTo),note={type:'text' as const,text:summaryNote(compaction.summary)},[first,...rest]=tail;
+ const head=messages.slice(0,compaction.upTo).filter(message=>message.role==='system'),tail=[...withoutAnthropicThinking(messages.slice(compaction.upTo,compaction.at)),...messages.slice(Math.max(compaction.upTo,compaction.at))],note={type:'text' as const,text:summaryNote(compaction.summary)},[first,...rest]=tail;
  if(first?.role==='user')return [...head,{...first,content:[note,...blocks(first) as {type:'text';text:string}[]]},...rest];
  return [...head,{role:'user',content:[note],timestamp:first?.timestamp??Date.now()},...tail];
 }

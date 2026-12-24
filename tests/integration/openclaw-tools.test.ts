@@ -2,7 +2,7 @@ import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import Fastify from 'fastify';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import type {Principal} from '@agent-os/contracts';
 import {defaultRolePolicies} from '@agent-os/contracts/run-policy';
@@ -260,10 +260,32 @@ describe('message, sessions_*, progress_card, theme, secrets, tts, image_generat
   // Sub-agents get none of these tools.
   expect(openClawRunTools(deps(store),{...runOf('owner'),role:'task'})).toEqual([]);
  });
+ it('sends an inert session reply without submitting or exposing the destination to managers',async()=>{
+  const {contentDestinations}=await import('../../apps/control/src/content-destinations.ts');
+  const store=memoryStore(),setup=deps(store),append=vi.fn(async()=>{});
+  const destinations=contentDestinations({sessions:{list:setup.sessions!.list,get:setup.sessions!.get,append},connectorTargets:async()=>[],checkConnector:vi.fn(),sendConnector:vi.fn()});
+  const target='session:'+sessions[1]!.id,input={action:'reply',target,text:'content only'};
+  await toolOf(openClawRunTools({...setup,destinations},runOf('owner')),'message').execute('inert',input);
+  expect(append).toHaveBeenCalledWith(sessions[1]!.id,expect.stringContaining('inert'),input.text);
+  expect(submitted).toEqual([]);
+  await expect(toolOf(openClawRunTools({...setup,destinations},runOf('manager')),'message').execute('inert',input)).rejects.toThrow();
+  await messageSettingRows(store)[1]!.write(false);
+  const tainted={...runOf('owner','취소'),transferBlocked:()=>true};
+  expect(textOf(await toolOf(openClawRunTools({...setup,destinations},tainted),'message').execute('tainted',input))).toMatch(/did not approve/);
+  expect(append).toHaveBeenCalledTimes(1);
+ });
+ it('rechecks an explicit connector reply grant after approval',async()=>{
+  const store=memoryStore(),[grants]=messageSettingRows(store);
+  await grants!.write(['slack:C0FAKE01']);
+  const approving={...runOf('owner'),ask:async()=>{await grants!.write([]);return '보내기';}};
+  await expect(toolOf(openClawRunTools(deps(store),approving),'message').execute('reply',{action:'reply',target:'slack:C0FAKE01',text:'fixture'})).rejects.toThrow(/permission changed/);
+  expect(sent).toEqual([]);
+ });
  it('lists and reads only the owner\'s console conversations and sends to them',async()=>{
   const tools=openClawRunTools(deps(),runOf('owner'));
   const listed=textOf(await toolOf(tools,'sessions_list').execute('s1',{}));
   expect(listed).toContain('빌드 정리');
+  expect(listed).not.toContain('빌드가 끝났습니다');
   expect(listed).not.toContain('디스코드');
   expect(listed).not.toContain('이 대화');
   expect(textOf(await toolOf(tools,'sessions_history').execute('s2',{sessionId:sessions[1]!.id}))).toMatch(/빌드 해 줘[\s\S]*끝났습니다/);

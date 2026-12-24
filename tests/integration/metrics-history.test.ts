@@ -106,7 +106,15 @@ describe('storage',()=>{
  });
  it('keeps the files under the size cap by deleting the oldest rows first',()=>{
   const clock={now:T0},store=open(clock);
-  for(let i=0;i<4000;i++){clock.now=T0+i*15_000;store.append(Array.from({length:30},(_,s)=>gauge('g',i+s,{n:String(s)})));store.flush();}
+  // This test exercises retention, not ingestion. Seed the same volume without
+  // 4,000 commits and label normalization dominating the test under CI load.
+  store.append(Array.from({length:30},(_,s)=>gauge('g',s,{n:String(s)})));store.flush();
+  const db=SQL(store),ids=db.prepare('SELECT id FROM series ORDER BY id').all().map(row=>Number(row.id));
+  db.exec('BEGIN');
+  const sample=db.prepare('INSERT INTO raw(series_id,ts,v) VALUES(?,?,?)');
+  for(let i=1;i<4000;i++)for(const [s,id] of ids.entries())sample.run(id,T0/1000+i*15,i+s);
+  db.prepare('UPDATE series SET last_ts=?').run(T0/1000+3999*15);
+  db.exec('COMMIT');
   clock.now=T0+4000*15_000;store.rollup();
   store.enforceCap(Number.MAX_SAFE_INTEGER,clock.now);
   const before=store.sizeBytes();expect(before).toBeGreaterThan(1_000_000);

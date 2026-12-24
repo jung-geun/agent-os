@@ -87,6 +87,10 @@ export type McpServerStored=z.infer<typeof McpServerStored>;
 export const McpServerState=z.enum(['connected','idle','connecting','off','error']);
 export type McpServerState=z.infer<typeof McpServerState>;
 export const mcpStateLabels:Record<McpServerState,string>={connected:'연결됨',idle:'대기 (처음 쓸 때 연결)',connecting:'연결 중',off:'꺼짐',error:'오류'};
+/** Why a remote server could not be reached (apps/control/src/mcp-failure.ts); the words shown never hold more than its host. */
+export const McpFailureCode=z.enum(['name_not_found','refused','timeout','tls','unreachable','closed','http_status','sign_in','protocol','unknown']);
+export type McpFailureCode=z.infer<typeof McpFailureCode>;
+export const mcpFailureLabels:Record<McpFailureCode,string>={name_not_found:'이름을 찾을 수 없음',refused:'연결 거부',timeout:'시간 초과',tls:'보안 연결 실패',unreachable:'네트워크 끊김',closed:'연결 끊어짐',http_status:'서버 오류 응답',sign_in:'로그인 필요',protocol:'MCP가 아님',unknown:'연결 실패'};
 export const McpServerStatus=z.object({
  state:McpServerState,
  /** Error text, or what the server said about itself. */
@@ -100,6 +104,10 @@ export const McpServerStatus=z.object({
  /** What the server offers beside tools, from its last listing: resources (mcp_resources) and prompts (as /mcp__<server>__<prompt> commands). */
  resources:z.boolean().optional(),
  prompts:z.number().int().nonnegative().nullable().optional(),
+ /** The last connection problem of a remote server that is not over yet; `retryAt`: AgentOS tries again by itself from then. */
+ failure:z.object({code:McpFailureCode,at:z.string(),retryAt:z.string().nullable()}).strict().nullable().optional(),
+ /** When the server last answered. */
+ lastSuccessAt:z.string().nullable().optional(),
 }).strict();
 export type McpServerStatus=z.infer<typeof McpServerStatus>;
 

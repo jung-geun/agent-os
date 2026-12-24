@@ -10,6 +10,8 @@ import {appendEvent} from '@agent-os/db';
 import {applyRunStatus,newRunStatus} from '@agent-os/contracts/native-run-status';
 import {classifyProviderError,providerErrorMessage,sanitizeProviderMessage} from '@agent-os/providers/provider-errors';
 import {ModelConnectionService} from '../../apps/control/src/model-connections.ts';
+import {requestSummary} from '../../apps/control/src/native-compaction-log.ts';
+import {modelUsage} from '../../apps/control/src/native-stats.ts';
 import {NativeAgentService,type NativeModels} from '../../apps/control/src/native-agent.ts';
 import {providerErrorDetail} from '../../apps/control/src/native-stats.ts';
 import {errorResultNote,providerMessageOf,providerSafeView,refusedRequest,repairForProvider,repairedImageText,withProviderMessage,withoutProviderMessage} from '../../apps/control/src/native-request-repair.ts';
@@ -109,14 +111,29 @@ let fixtureDb:IntegrationFixture|undefined;
 afterEach(async()=>{for(const step of cleanup.splice(0).reverse())await step();await fixtureDb?.close();fixtureDb=undefined;},60_000);
 interface Seen {tools:boolean;body:Record<string,unknown>}
 type Mode='refuse-once'|'refuse-always'|'ok';
+const privateExplanation='fixture private explanation must not cross the worker';
 async function anthropic(){
- const state={mode:'ok' as Mode,refused:0,seen:[] as Seen[]};
+ const state={mode:'ok' as Mode,refused:0,seen:[] as Seen[],inputTokens:1200,summary:'ok' as 'ok'|'refusal'|'sensitive'|'thinking'|'oversize'|'too-long'|'max_tokens'|'retention'|'bound'|'thinking-rejected'};
  const write=(response:ServerResponse,type:string,data:unknown)=>response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
  const server=createServer(async(request:IncomingMessage,response)=>{
   let text='';for await(const chunk of request)text+=chunk;
   const body=text?JSON.parse(text) as Record<string,unknown>:{},tools=Array.isArray(body.tools)&&body.tools.length>0;
   if(!request.url?.startsWith('/v1/messages')){response.statusCode=404;response.end('{}');return;}
   state.seen.push({tools,body});
+  const summary=JSON.stringify(body.system??'').includes('You compress');
+  const outcome=summary?state.summary:'ok';
+  if(outcome==='retention'||outcome==='bound'){
+   response.writeHead(400,{'content-type':'application/json'});
+   response.end(anthropicRefusal((outcome==='retention'?'In order to access this model, your organization or workspace must have data retention enabled.':'messages.1.content.0: thinking block is bound to a different conversation')+'; '+privateExplanation));
+   return;
+  }
+  if(outcome==='thinking-rejected'||outcome==='thinking'&&(body.thinking as {type?:string}|undefined)?.type==='disabled'||
+     (outcome==='oversize'||outcome==='too-long')&&JSON.stringify(body.messages).length>4000){
+   response.writeHead(outcome==='oversize'?413:400,{'content-type':'application/json'});
+   response.end(outcome==='oversize'?JSON.stringify({type:'error',error:{type:'request_too_large',message:privateExplanation}}):
+    anthropicRefusal((outcome.startsWith('thinking')?"thinking.type: 'disabled' is not supported":'prompt is too long: 240000 tokens > 200000')+'; '+privateExplanation));
+   return;
+  }
   if(tools&&(state.mode==='refuse-always'||state.mode==='refuse-once'&&state.refused===0)){
    state.refused++;
    response.writeHead(400,{'content-type':'application/json'});
@@ -124,11 +141,15 @@ async function anthropic(){
    return;
   }
   response.setHeader('content-type','text/event-stream');
-  write(response,'message_start',{type:'message_start',message:{id:'msg_fixture',type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1200,output_tokens:0}}});
+  write(response,'message_start',{type:'message_start',message:{id:'msg_fixture',type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:state.inputTokens,output_tokens:0}}});
   write(response,'content_block_start',{type:'content_block_start',index:0,content_block:{type:'text',text:''}});
-  write(response,'content_block_delta',{type:'content_block_delta',index:0,delta:{type:'text_delta',text:tools?'fixture answer':'Fixture title'}});
+  write(response,'content_block_delta',{type:'content_block_delta',index:0,delta:{type:'text_delta',text:tools?'fixture answer':summary?'fixture summary':'Fixture title'}});
   write(response,'content_block_stop',{type:'content_block_stop',index:0});
-  write(response,'message_delta',{type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:5}});
+  const stop=['refusal','sensitive','max_tokens'].includes(outcome)?outcome:'end_turn';
+  const delta={type:'message_delta',delta:{stop_reason:stop,stop_sequence:null,...stop==='refusal'?{stop_details:{category:'cyber',explanation:privateExplanation}}:{}},usage:{output_tokens:5}};
+  // Exercise a terminal frame split across writes, and CRLF line endings.
+  response.write('event: message_delta\r\ndata: '+JSON.stringify(delta).slice(0,40));
+  response.write(JSON.stringify(delta).slice(40)+'\r\n\r\n');
   write(response,'message_stop',{type:'message_stop'});response.end();
  });
  server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -136,7 +157,7 @@ async function anthropic(){
  const address=server.address();if(!address||typeof address==='string')throw new Error('Fixture address missing');
  return {origin:`http://127.0.0.1:${address.port}`,state};
 }
-async function service(origin:string){
+async function service(origin:string,modelId='claude-fixture'){
  const root=await mkdtemp(join(tmpdir(),'agent-os-refusal-'));
  cleanup.push(async()=>{await rm(root,{recursive:true,force:true});});
  const preload=join(root,'preload.mjs');
@@ -146,7 +167,7 @@ const fail=host=>Object.assign(new Error('getaddrinfo ENOTFOUND '+host),{code:'E
 const lookup=dns.lookup;dns.lookup=function(host,options,callback){if(typeof options==='function'){callback=options;options={};}if(!allowed.has(host)){process.nextTick(()=>callback(fail(host)));return;}return lookup.call(this,host,options,callback);};
 const plookup=dns.promises.lookup;dns.promises.lookup=async(host,options)=>{if(!allowed.has(host))throw fail(host);return plookup(host,options);};\n`);
  const providers=join(root,'providers'),id=randomUUID();
- const model={id:'claude-fixture',name:'Claude fixture',api:'anthropic-messages',reasoning:false,input:['text','image'],contextWindow:200000,maxTokens:8192,cost:{input:3,output:15,cacheRead:0.3,cacheWrite:3.75}};
+ const model={id:modelId,name:'Claude fixture',api:'anthropic-messages',reasoning:false,input:['text','image'],contextWindow:200000,maxTokens:8192,cost:{input:3,output:15,cacheRead:0.3,cacheWrite:3.75}};
  await mkdir(join(providers,id),{recursive:true,mode:0o700});
  await writeFile(join(providers,id,'connection.json'),JSON.stringify({id,status:'configured',verification:'unverified',createdAt:new Date().toISOString(),providerId:'anthropic',environment:{NODE_OPTIONS:`--import ${preload}`},
   config:{models:{providers:{anthropic:{baseUrl:origin,models:[model]}}}},privateOrigins:[origin],label:'Anthropic fixture',methodId:'import-'+'api_key',
@@ -158,9 +179,9 @@ const plookup=dns.promises.lookup;dns.promises.lookup=async(host,options)=>{if(!
  const agent=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:models as unknown as NativeModels,store:f.store,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});},failover:{backoffMs:[0]}});
  cleanup.push(async()=>{await agent.close();});
  await agent.start();
- await agent.updateConfig({enabled:true,connectionId:id,model:'claude-fixture',restrictToWorkspace:false});
+ await agent.updateConfig({enabled:true,connectionId:id,model:modelId,restrictToWorkspace:false});
  const ask=async(sessionId:string,message:string)=>agent.completion((await agent.submit(sessionId,{message,idempotencyKey:randomUUID()})).runId,AbortSignal.timeout(60_000));
- return {agent,ask};
+ return {agent,ask,models,id,modelId};
 }
 
 describe('a refused request in a run',()=>{
@@ -202,5 +223,39 @@ describe('a refused request in a run',()=>{
   for(const event of events)applyRunStatus(status,{type:event.type,payload:event.payload as Record<string,unknown>});
   expect(status.context?.tokens).toBeGreaterThan(0);
   expect(events.filter(event=>event.type==='run.usage').every(event=>(event.payload as {contextTokens:number}).contextTokens>0)).toBe(true);
+ },120_000);
+});
+
+
+describe('tool-free compaction request through the installed OpenClaw Anthropic worker',()=>{
+ const summaryRequests=(seen:Seen[])=>seen.filter(item=>JSON.stringify(item.body.system??'').includes('You compress'));
+ it.each(['refusal','sensitive','oversize','too-long','max_tokens','thinking','thinking-rejected','retention','bound'] as const)('handles the %s wire fixture',async outcome=>{
+  const {origin,state}=await anthropic(),{models,id,modelId}=await service(origin,'claude-sonnet-5-6');
+  state.summary=outcome;
+  const events:unknown[]=[];
+  const stream=async function*(request:Parameters<typeof models.streamApproved>[2]){
+   for await(const event of models.streamApproved(id,modelId,request,{signal:AbortSignal.timeout(45_000),assertCurrent:async()=>{}})){
+    events.push(event);yield event;
+   }
+  };
+  const text='Keep the fixture checklist. '+'a'.repeat(8000);
+  const note=async(message:unknown)=>modelUsage({source:'compaction',connectionId:id,model:modelId,message});
+  const result=requestSummary({stream,note},{text,maxTokens:8192});
+  if(outcome==='max_tokens')expect((await result).summary).toContain('출력 한도에서 잘렸습니다');
+  else if(outcome==='thinking'){
+   // The Sonnet summary request omits reasoning; prove what the adapter actually emits, not an injected request option.
+   await expect(result).resolves.toMatchObject({summary:'fixture summary'});
+   expect(summaryRequests(state.seen)[0]?.body.thinking).not.toEqual({type:'disabled'});
+  }else{
+   const expected={refusal:['provider_refusal','안전 정책'],sensitive:['provider_sensitive','민감한 콘텐츠'],oversize:['provider_request_too_large','너무 큽니다'],
+    'thinking-rejected':['provider_invalid_request','추론 비활성화'],'too-long':['provider_invalid_request','프롬프트가 너무 깁니다'],retention:['provider_retention_required','30일 데이터 보존'],bound:['provider_thinking_bound','이전 대화의 사고 블록']}[outcome];
+   await expect(result).rejects.toMatchObject({code:expected[0],message:expect.stringContaining(expected[1]!)});
+  }
+  const requests=summaryRequests(state.seen);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.body.max_tokens).toBe(8192);
+  expect(requests[0]?.tools).toBe(false);
+  if(outcome==='refusal')expect(JSON.stringify(events)).toContain('(cyber)');
+  if(outcome!=='oversize'&&outcome!=='too-long'&&outcome!=='thinking-rejected')expect(JSON.stringify(events)).not.toContain(privateExplanation);
  },120_000);
 });

@@ -32,6 +32,8 @@ const pollingRoutes:Record<string,true>={
  // Every open desktop polls it every 1.5 s while an upgrade runs (upgrade-progress.tsx). In the ordinary read budget it shared 120/min
  // with the notification center's 3 s reads (80/min), so the session hit 429 within the first minute of upgrade 7a072782.
  '/api/upgrade':true,
+ // The same for `agentos update` of a package install: the menu bar and the update screen ask every 1.5 s while one runs (update-progress.tsx).
+ '/api/plugins/agent-update/progress':true,
  // The notification center reads these every 3 s on every open desktop (notification-center.tsx); together 80/min of the 120/min ordinary budget.
  '/api/host/approval-policy':true,'/api/host/approval-scopes':true,'/api/host/grants':true,'/api/source-dev/patches':true,
  // 외부 Vault 가져오기 polls its background apply every second while it runs (and once when the page is reloaded).
@@ -40,7 +42,7 @@ const pollingRoutes:Record<string,true>={
  '/api/native-agent/statusbar':true,
  // The chat reads the session list and the open conversation's background work every 3 s while something runs; a terminal can run for
  // hours, so several windows would otherwise use up the ordinary read budget.
- '/api/native-agent/sessions':true,'/api/native-agent/sessions/:id/background':true,'/api/native-agent/sessions/:id/task-graphs':true,
+ '/api/native-agent/sessions':true,'/api/native-agent/sessions/:id/background':true,'/api/native-agent/sessions/:id/task-graphs':true,'/api/native-agent/sessions/:id/task-boards':true,
  // The menu bar items, their popovers and the 시스템 리소스 widget read the collector every scrape (5 s) on every open desktop
  // (system-metrics-query.tsx), the 작업 관리자 four more queries per scrape while it is open: together over the 120/min read budget.
  '/api/system/task-manager/prometheus':true,'/api/system/task-manager/prometheus/query':true,'/api/system/task-manager/prometheus/query_range':true,

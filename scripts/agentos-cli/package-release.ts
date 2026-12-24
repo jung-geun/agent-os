@@ -1,8 +1,10 @@
-import {createHash} from 'node:crypto';
-import {chmod,copyFile,lstat,mkdir,open,readFile,readdir,realpath,rename,rm,stat,symlink,unlink,writeFile} from 'node:fs/promises';
+import {createHash,randomUUID} from 'node:crypto';
+import {chmod,copyFile,link,lstat,mkdir,readFile,readdir,realpath,rename,rm,stat,symlink,unlink,writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative,sep} from 'node:path';
 import {z} from 'zod';
-import {PackageManifest,PlatformManifest,UpdateSettings,UpdateState,hostPackagePlatform,nativeBinaries,platformPackageName,updateSettingsFile,type PackagePlatform} from '@agent-os/contracts/npm-package';
+import {PackageManifest,PackageVersion,PlatformManifest,UpdateSettings,UpdateState,hostPackagePlatform,nativeBinaries,platformPackageName,updateDefaults,updateSettingsFile,type PackagePlatform} from '@agent-os/contracts/npm-package';
+
+import {GenerationsFile,generationsFileName} from '../control-generations.ts';
 
 /*
  * Releases of an npm-installed AgentOS (docs/install.md):
@@ -141,18 +143,67 @@ export async function listReleases(home:string,name:string):Promise<string[]>{
  }
  return found.sort((a,b)=>b.at-a.at).map(item=>item.version);
 }
-/** Keeps the newest `keep` releases (by install order) and always current/previous; removes the rest and stale staging folders. */
-export async function pruneReleases(home:string,name:string,options:{keep?:number;protect?:readonly (string|null|undefined)[];order?:readonly string[]}={}):Promise<string[]>{
- const keep=options.keep??3,protect=new Set(options.protect?.filter((value):value is string=>Boolean(value)));
- const all=await listReleases(home,name);
- const order=[...(options.order??[]).filter(version=>all.includes(version)),...all.filter(version=>!(options.order??[]).includes(version))];
- const kept=new Set([...protect,...order.slice(0,keep)]);
- const removed:string[]=[];
- for(const version of all)if(!kept.has(version)){await rm(releasePrefix(home,version),{recursive:true,force:true});removed.push(version);}
- for(const entry of await readdir(releasesDir(home)).catch(()=>[] as string[]))if(entry.includes('.staging-')){
-  const pid=Number(/\.staging-(\d+)/.exec(entry)?.[1]);
-  if(!pid||!alive(pid))await rm(join(releasesDir(home),entry),{recursive:true,force:true});
+/** Never use install order (or a legacy `previous`) as evidence that a release ran successfully. */
+export function forgetSuccessfulRun(state:UpdateState,version:string):UpdateState{
+ return {...state,successfulRuns:state.successfulRuns.filter(item=>item!==version)};
+}
+export function recordSuccessfulRun(state:UpdateState,version:string):UpdateState{
+ return {...state,successfulRuns:[version,...state.successfulRuns.filter(item=>item!==version)].slice(0,20)};
+}
+export function withCurrentRelease(state:UpdateState,version:string):UpdateState{
+ return {...state,current:version,previous:state.successfulRuns.find(item=>item!==version)??null};
+}
+
+/** Every generation in the supervisor's disk record is pinned until the supervisor forgets it. */
+export async function generationReleaseVersions(home:string):Promise<Set<string>>{
+ let text:string;
+ try{text=await readFile(join(home,'private',generationsFileName),'utf8');}
+ catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return new Set();throw error;}
+ const state=GenerationsFile.parse(JSON.parse(text));
+ return new Set([...state.active?[state.active.version]:[],...state.draining.map(item=>item.version)]);
+}
+const ownedFolder=async(path:string)=>lstat(path).then(info=>info.isDirectory()&&!info.isSymbolicLink(),()=>false);
+
+/** Only our own download filenames, in our cache. Keep at most one verified pending download. Caller holds the update lock. */
+export async function pruneReleaseDownloads(home:string,name:string,downloaded:UpdateState['downloaded']){
+ const dir=join(updateDir(home),'cache');
+ if(!await ownedFolder(updateDir(home))||!await ownedFolder(dir))return;
+ const prefix=name.replace(/^@/,'').replace('/','-')+'-';
+ for(const entry of await readdir(dir,{withFileTypes:true})){
+  if(!entry.isFile()&&!entry.isSymbolicLink())continue;
+  const part=/^(.*)\.(\d+)\.part$/.exec(entry.name),archive=part?.[1]??entry.name;
+  const bundle=/^agentos-(.+)-(?:darwin-arm64|linux-arm64|linux-x64)\.tar\.gz$/.exec(archive);
+  const version=bundle?.[1]??(archive.startsWith(prefix)&&archive.endsWith('.tgz')?archive.slice(prefix.length,-4):'');
+  if(!PackageVersion.safeParse(version).success||part&&alive(Number(part[2])))continue;
+  const path=join(dir,entry.name);
+  if(!part&&downloaded?.tarball===path&&downloaded?.version===version)continue;
+  await unlink(path).catch(error=>{if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;});
  }
+}
+
+/** Current and successful predecessors consume slots; live generations are extra temporary pins. Caller holds the update lock. */
+export async function pruneReleases(home:string,options:{keep?:number;protect?:readonly string[]}={}):Promise<string[]>{
+ const current=await readCurrent(home),dir=releasesDir(home);
+ if(!current||!PackageVersion.safeParse(current.version).success||!await ownedFolder(dir)||
+   current.root!==await realpath(releaseRoot(home,current.version,current.name)).catch(()=>null))return [];
+ const state=await readState(home);
+ const keep=options.keep??state.retentionKeep??(await readUpdateSettings(home)).keepReleases??updateDefaults.keepReleases;
+ const kept=new Set([current.version,...state.successfulRuns.filter(item=>item!==current.version).slice(0,keep-1),...options.protect??[]]);
+ // If the generation record is unreadable, fail closed: deletion is not worth interrupting a live generation.
+ const generations=await generationReleaseVersions(home).catch(()=>null);
+ const removed:string[]=[];
+ if(generations)for(const entry of await readdir(dir,{withFileTypes:true})){
+  if(!entry.isDirectory())continue;
+  const version=entry.name,staging=/^(.+)\.staging-(\d+)$/.exec(version);
+  if(kept.has(version)||generations.has(version))continue;
+  if(staging&&PackageVersion.safeParse(staging[1]).success){
+   if(!alive(Number(staging[2])))await rm(join(dir,version),{recursive:true,force:true});
+   continue;
+  }
+  if(!PackageVersion.safeParse(version).success)continue;
+  await rm(join(dir,version),{recursive:true,force:true});removed.push(version);
+ }
+ await pruneReleaseDownloads(home,current.name,state.downloaded);
  return removed;
 }
 const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch(error){return (error as NodeJS.ErrnoException).code==='EPERM';}};
@@ -180,19 +231,40 @@ export async function writeUpdateSettings(home:string,change:Partial<UpdateSetti
  return next;
 }
 
+/** Called by the supervisor only after this exact current release is ready. Retry on the next tick if an update owns the lock. */
+export async function reconcileReadyRelease(home:string,readyRoot:string):Promise<boolean>{
+ return await withUpdateLock(home,async()=>{
+  const current=await readCurrent(home);
+  if(!current||current.root!==readyRoot||!PackageVersion.safeParse(current.version).success||
+   current.root!==await realpath(releaseRoot(home,current.version,current.name)).catch(()=>null))return false;
+  const state=await readState(home);
+  if(state.successfulRuns[0]!==current.version||state.current!==current.version){
+   await updateState(home,value=>({...withCurrentRelease(recordSuccessfulRun(value,current.version),current.version),
+    last:value.last?.outcome==='checked'&&value.last.to===current.version?{...value.last,at:new Date().toISOString(),outcome:'succeeded'}:value.last}));
+  }
+  await pruneReleases(home);
+  return true;
+ });
+}
+
 /** One `agentos update` at a time per home: <home>/update/update.lock holds the pid; a dead owner's lock is taken over. */
 export async function withUpdateLock<T>(home:string,work:()=>Promise<T>):Promise<T>{
  await mkdir(updateDir(home),{recursive:true,mode:0o700});
  const path=join(updateDir(home),'update.lock');
- for(let attempt=0;;attempt++){
-  try{const file=await open(path,'wx',0o600);await file.writeFile(String(process.pid));await file.close();break;}
-  catch(error){
-   if((error as NodeJS.ErrnoException).code!=='EEXIST'||attempt>0)throw new Error('다른 agentos update가 진행 중입니다 ('+path+'). 끝난 뒤 다시 하세요.');
-   const owner=Number(await readFile(path,'utf8').catch(()=>''));
-   if(owner&&alive(owner))throw new Error('다른 agentos update(pid '+owner+')가 진행 중입니다.');
-   await unlink(path).catch(()=>{});
+ // Publish the PID atomically: observers must never mistake a just-opened empty file for a stale lock.
+ const ownerFile=path+'.'+randomUUID()+'.tmp';
+ await writeFile(ownerFile,String(process.pid),{flag:'wx',mode:0o600});
+ try{
+  for(let attempt=0;;attempt++){
+   try{await link(ownerFile,path);break;}
+   catch(error){
+    if((error as NodeJS.ErrnoException).code!=='EEXIST'||attempt>0)throw new Error('다른 agentos update가 진행 중입니다 ('+path+'). 끝난 뒤 다시 하세요.');
+    const owner=Number(await readFile(path,'utf8').catch(()=>''));
+    if(owner&&alive(owner))throw new Error('다른 agentos update(pid '+owner+')가 진행 중입니다.');
+    await unlink(path).catch(()=>{});
+   }
   }
- }
+ }finally{await unlink(ownerFile).catch(()=>{});}
  try{return await work();}finally{await unlink(path).catch(()=>{});}
 }
 

@@ -4,7 +4,7 @@ import {mkdir,open,readFile,rename,unlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {z} from 'zod';
 import {PackageVersion,hostPackagePlatform} from '@agent-os/contracts/npm-package';
-import type {FetchLike} from './package-registry.ts';
+import {readBytes,type DownloadHooks,type FetchLike} from './package-registry.ts';
 
 /*
  * GitHub release bundles as an update source (docs/release.md "C. GitHub 릴리스 번들"), read only.
@@ -24,7 +24,7 @@ export const defaultReleaseRepo='jung-geun/agent-os';
 const Asset=z.object({name:z.string(),url:z.string(),browser_download_url:z.string(),size:z.number().optional()}).loose();
 const Release=z.object({tag_name:z.string(),draft:z.boolean().optional(),prerelease:z.boolean().optional(),assets:z.array(Asset).default([]),name:z.string().nullable().optional(),body:z.string().nullable().optional(),published_at:z.string().nullable().optional()}).loose();
 
-export interface BundleRelease {repo:string;tag:string;version:string;platform:string;asset:{name:string;url:string};sums:{url:string};viaApi:boolean}
+export interface BundleRelease {repo:string;tag:string;version:string;platform:string;asset:{name:string;url:string;size?:number|undefined};sums:{url:string};viaApi:boolean}
 
 /** The bundle file name of a version for a platform (scripts/build-release-bundle.ts bundleAssetName). */
 export const bundleAssetName=(version:string,platform:string)=>'agentos-'+version+'-'+platform+'.tar.gz';
@@ -65,7 +65,7 @@ export async function fetchBundleRelease(options:{env?:NodeJS.ProcessEnv;fetch?:
  if(!sums)throw new Error('릴리스 '+release.tag_name+'에 SHA256SUMS 가 없습니다');
  if(!asset)throw new Error('릴리스 '+release.tag_name+'에 '+name+' 이(가) 없습니다 (이 플랫폼용 번들이 아직 없을 수 있습니다)');
  const viaApi=Boolean(tokenOf(env));
- return {repo,tag:release.tag_name,version,platform,asset:{name,url:viaApi?asset.url:asset.browser_download_url},sums:{url:viaApi?sums.url:sums.browser_download_url},viaApi};
+ return {repo,tag:release.tag_name,version,platform,asset:{name,url:viaApi?asset.url:asset.browser_download_url,...asset.size?{size:asset.size}:{}},sums:{url:viaApi?sums.url:sums.browser_download_url},viaApi};
 }
 
 /** One release of the repository as the update screen and `agentos update list` show it (newest first). */
@@ -105,12 +105,12 @@ export function sumFor(sums:string,name:string):string|null{
  * Downloads the release's bundle into `dir` (kept under its release file name, which `agentos update --bundle` expects), checked
  * against SHA256SUMS before it is kept; written owner-only through a temporary name. A file already there with the right sum is reused.
  */
-export async function downloadBundle(release:BundleRelease,dir:string,options:{env?:NodeJS.ProcessEnv;fetch?:FetchLike}={}):Promise<{path:string;sha256:string;bytes:number;reused:boolean}>{
+export async function downloadBundle(release:BundleRelease,dir:string,options:{env?:NodeJS.ProcessEnv;fetch?:FetchLike}&DownloadHooks={}):Promise<{path:string;sha256:string;bytes:number;reused:boolean}>{
  const env=options.env??process.env,fetcher=options.fetch??(fetch as unknown as FetchLike);
- const get=async(url:string,what:string,timeout:number)=>{
+ const get=async(url:string,what:string,timeout:number,follow?:{onProgress?:DownloadHooks['onProgress'];size?:number|undefined})=>{
   const response=await fetcher(url,{headers:headers(env,'application/octet-stream',release.viaApi),signal:AbortSignal.timeout(timeout)});
   if(!response.ok)throw new Error(what+' 내려받기 실패 ('+response.status+')');
-  return Buffer.from(await response.arrayBuffer());
+  return await readBytes(response,follow?.onProgress,follow?.size??null);
  };
  const expected=sumFor((await get(release.sums.url,'SHA256SUMS',60_000)).toString('utf8'),release.asset.name);
  if(!expected)throw new Error('SHA256SUMS에 '+release.asset.name+' 이(가) 없습니다');
@@ -118,7 +118,8 @@ export async function downloadBundle(release:BundleRelease,dir:string,options:{e
  const destination=join(dir,release.asset.name);
  const existing=await readFile(destination).catch(()=>null);
  if(existing&&createHash('sha256').update(existing).digest('hex')===expected)return {path:destination,sha256:expected,bytes:existing.length,reused:true};
- const bytes=await get(release.asset.url,release.asset.name,1_800_000);
+ const bytes=await get(release.asset.url,release.asset.name,1_800_000,{onProgress:options.onProgress,size:release.asset.size});
+ options.onVerify?.();
  const actual=createHash('sha256').update(bytes).digest('hex');
  if(actual!==expected)throw new Error(release.asset.name+' 체크섬이 다릅니다 (기대 '+expected.slice(0,12)+'…, 실제 '+actual.slice(0,12)+'…) — 받은 파일은 버렸습니다');
  const temporary=destination+'.'+process.pid+'.part',file=await open(temporary,'w',0o600);
