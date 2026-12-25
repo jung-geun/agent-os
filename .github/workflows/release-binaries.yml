@@ -168,8 +168,12 @@ jobs:
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             pre=()
             if [[ "$VERSION" == *-* ]]; then pre=(--prerelease); fi
+            # Everything since the last good release; a withdrawn one is no longer listed, so its changes are included.
+            since="$(gh release view --json tagName --jq .tagName 2> /dev/null || true)"
+            if [[ -n "$since" && "$VERSION" != *-* ]]; then python3 scripts/release-notes.py "$VERSION" --since "$since" --repo "$GH_REPO" > "$RUNNER_TEMP/notes.md"
+            else echo "변경 사항: https://github.com/$GH_REPO/blob/$TAG/CHANGELOG.md" > "$RUNNER_TEMP/notes.md"; fi
             gh release create "$TAG" --verify-tag --title "AgentOS $VERSION" "${pre[@]}" \
-              --notes "설치: \`curl -fsSL https://github.com/$GH_REPO/releases/download/$TAG/install.sh | sh -s -- --version $VERSION\` (비공개 저장소면 README의 \"바로 설치\"). 변경 사항: CHANGELOG.md"
+              --notes-file "$RUNNER_TEMP/notes.md"
           fi
           gh release upload "$TAG" dist/release/agentos-*.tar.gz dist/release/SHA256SUMS dist/release/install.sh --clobber
           {

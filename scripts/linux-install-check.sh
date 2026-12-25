@@ -72,7 +72,7 @@ echo "uname: $(uname -m); $(. /etc/os-release; echo "$PRETTY_NAME"); node $(node
 scripts/install-linux.sh --no-service --home /tmp/agentos-home 2>&1
 echo "install-linux.sh exit $?"
 ls -l .build/*/ 2>&1 | head -20
-for f in .build/native-exec-sandbox/native-exec-sandbox .build/host-pty/host-pty .build/host-bridge/host-bridge; do [ -x "$f" ] && echo "$f: $(file "$f" 2>/dev/null | cut -d, -f1-2 || true)"; done
+for f in .build/native-exec-sandbox/native-exec-sandbox .build/host-pty/host-pty .build/job-runner/job-runner .build/host-bridge/host-bridge; do [ -x "$f" ] && echo "$f: $(file "$f" 2>/dev/null | cut -d, -f1-2 || true)"; done
 INNER
 echo "== run $NAME (memory $MEM, limit ${TMO} min) -> $OUT"
 docker create --name "$NAME" ${PLATFORM:+--platform "$PLATFORM"} --memory "$MEM" --memory-swap "$MEM" -v "$OUT:/out" "$IMAGE" bash /out/inner.sh >/dev/null

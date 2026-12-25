@@ -1,3 +1,4 @@
+import {commandSummary,localCommands} from './exec-observation.ts';
 import {lateDeliveryMs} from './channel-delivery.ts';
 import {readFile,realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
@@ -102,7 +103,7 @@ const word=(outcome:string)=>outcomeWord[outcome]??scrub(outcome,30);
 const UpdateLast=z.object({at:z.string(),from:z.string().nullable(),to:z.string().nullable(),outcome:z.string(),error:z.string().nullable()});
 export type UpdateLast=z.infer<typeof UpdateLast>;
 const CheckFile=z.object({at:z.string().optional(),latest:z.string().nullable().optional(),available:z.boolean().optional(),error:z.string().nullable().optional(),source:z.string().optional(),current:z.string().nullable().optional()}).loose();
-const ProcessRecord=z.object({pid:z.number().int().positive(),started:z.string().optional()}).loose();
+const ProcessRecord=z.object({pid:z.number().int().positive(),started:z.string().optional(),command:z.string().optional()}).loose();
 const SupervisorState=z.object({generations:z.unknown().optional(),paused:z.unknown().optional(),lastError:z.object({message:z.string(),at:z.string(),count:z.number()}).optional()}).loose();
 const GenerationsFile=z.object({active:z.object({id:z.string(),version:z.string()}).loose().nullable(),draining:z.array(z.object({id:z.string(),version:z.string(),drainStartedAt:z.string().optional()}).loose()).default([]),updatedAt:z.string().optional()}).loose();
 const SwitchResult=z.object({id:z.string(),outcome:z.string(),reason:z.string().nullable().optional(),active:z.string().nullable().optional(),draining:z.string().nullable().optional(),ownedByDraining:z.number().optional()}).loose();
@@ -143,10 +144,10 @@ export class AgentOSStatus {
   if(raw===undefined)return '기록 없음 (실행 중이 아님)';
   const record=ProcessRecord.parse(raw);
   const alive=(this.deps.alive??defaultAlive)(record.pid);
-  return (alive?'실행 중':'멈춤 (기록의 프로세스가 없음)')+(record.started?' · 시작 '+when(record.started):'');
+  return (alive?'실행 중':'멈춤 (기록의 프로세스가 없음)')+(alive&&name==='supervisor'?' · '+(/\.build\/supervisor\/supervisor up /.test(record.command??'')?'Rust':'TypeScript'):'')+(record.started?' · 시작 '+when(record.started):'');
  }
 
- async summary():Promise<string>{
+ async summary(ownerCommands=false):Promise<string>{
   const d=this.deps,now=this.now();
   const [current,state,check,settings,supervisor,genFile,gens,bridge,sup,migrations,runs,failures,rules,collector,releases,delivery]=await Promise.all([
    this.item(()=>this.currentVersion()),this.item(()=>readUpdateState(d.home)),
@@ -177,6 +178,7 @@ export class AgentOSStatus {
    const budget=await this.item(d.storageBudget);
    if(budget.ok&&budget.value){const {used,limit,exceeded}=budget.value;const gib=(n:number)=>(n/1024**3).toFixed(1)+' GiB';lines.push('저장 공간: '+gib(used)+' / '+gib(limit)+(exceeded?' · ⚠️ AgentOS 저장 공간 예산 초과':'')+' (추정 상한)');}
   }
+  lines.push(commandSummary(await localCommands(),ownerCommands?value=>this.s(value,120):undefined));
   // Installed release and what is newest.
   if(method==='source'){
    if(!releases.ok)lines.push('릴리스 태그: '+unknown(releases.reason));

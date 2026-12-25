@@ -17,3 +17,11 @@ version = "0.1.0"
 [[package]]
 name = "host-sensors"
 version = "0.1.0"
+
+[[package]]
+name = "job-runner"
+version = "0.1.0"
+
+[[package]]
+name = "supervisor"
+version = "0.1.0"

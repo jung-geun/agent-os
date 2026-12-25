@@ -75,7 +75,7 @@ test('host key confirmation of an agent VM: a Discord card in the run\'s convers
   const account=await x.service.addAccount(x.f.owner,{provider:'openstack',label:'os-lab',authUrl:os.authUrl,region:'RegionOne',method:'password',username:creds.username,password:creds.password,projectName:creds.project,maxCreated:5});
   await x.service.updateAccount(x.f.owner,account.id,{agentManage:{enabled:true,maxVms:4,autoDeleteHours:24}});
   const call=x.tool(x.ctx({kind:'discord',userId:OWNER,manager:true}));
-  const create=async(name:string)=>{await call({action:'create',name,image:OS_IMAGE,size:'f1',network:OS_NETWORK,sshCidr:'192.0.2.0/24',reason:'alex가 빌드 서버를 요청'});const server=[...os.servers.values()].find(item=>item.name==='agent-'+name)!;server.status='ACTIVE';return server;};
+  const create=async(name:string)=>{await call({action:'create',name,image:OS_IMAGE,size:'f1',network:OS_NETWORK,sshCidr:'192.0.2.0/24',reason:'alex가 빌드 서버를 요청'});const server=[...os.servers.values()].find(item=>item.name==='tarsus-agent-'+name)!;server.status='ACTIVE';return server;};
   const cardOf=async(vmName:string)=>{
    const find=()=>[...discord.messages.entries()].find(([,message])=>(message.body.embeds as Embed[]|undefined)?.[0]?.title.includes(vmName));
    await until(()=>!!find(),'card of '+vmName);
@@ -88,9 +88,9 @@ test('host key confirmation of an agent VM: a Discord card in the run\'s convers
 
   // The agent's connect finds no keys on the console: needs_confirmation, and a card goes to the conversation the run came from.
   await create('box');
-  const needs=await call({action:'connect',vm:'agent-box'});
+  const needs=await call({action:'connect',vm:'tarsus-agent-box'});
   assert.match(needs,/호스트 키 지문 확인이 필요합니다/);assert.match(needs,/Discord 관리자에게 카드로 보냈습니다/);assert.match(needs,/Discord 확인 카드/);
-  const card=await cardOf('agent-box');
+  const card=await cardOf('tarsus-agent-box');
   assert.equal(card.channel,CHANNEL);
   assert.match(latest(card.id).content,/VM 호스트 키 확인 요청/);
   const fields=Object.fromEntries(card.embed.fields.map(item=>[item.name,item.value]));
@@ -99,9 +99,9 @@ test('host key confirmation of an agent VM: a Discord card in the run\'s convers
   assert.match(fields['요청자']!,/관리자/);
   assert.deepEqual(card.buttons.map(item=>item.label),['✅ 지문 확인·고정','❌ 거부']);
   // Asking again with the same keys keeps the one request and the one card.
-  await call({action:'connect',vm:'agent-box'});
+  await call({action:'connect',vm:'tarsus-agent-box'});
   await new Promise(resolve=>setTimeout(resolve,150));
-  assert.equal([...discord.messages.values()].filter(item=>(item.body.embeds as Embed[]|undefined)?.[0]?.title.includes('agent-box')).length,1);
+  assert.equal([...discord.messages.values()].filter(item=>(item.body.embeds as Embed[]|undefined)?.[0]?.title.includes('tarsus-agent-box')).length,1);
   // Not a manager: refused, only they see it, also for a forged form.
   const confirm=card.buttons[0]!;
   for(const user of [STRANGER,MEMBER]){
@@ -117,39 +117,39 @@ test('host key confirmation of an agent VM: a Discord card in the run\'s convers
   assert.equal((await x.ssh.overview(x.f.owner)).hosts.length,0);
   assert.equal((await callback(modal(card.id,form.custom_id,{code:six}))).type,6);
   await until(()=>/✅ 확인됨/.test(latest(card.id).content),'confirmed card');
-  assert.match(latest(card.id).content,/SSH 서버로 등록 \(agent-box\)/);
+  assert.match(latest(card.id).content,/SSH 서버로 등록 \(tarsus-agent-box\)/);
   assert.deepEqual(latest(card.id).body.components,[]);
-  const host=(await x.ssh.overview(x.f.owner)).hosts.find(item=>item.alias==='agent-box')!;
+  const host=(await x.ssh.overview(x.f.owner)).hosts.find(item=>item.alias==='tarsus-agent-box')!;
   assert.equal(host.hostKey.fingerprint,x.hostKey.fingerprint);assert.equal(host.auth,'agentos-key');
-  assert.match(await call({action:'connect',vm:'agent-box'}),/이미 등록되어 있습니다/);
+  assert.match(await call({action:'connect',vm:'tarsus-agent-box'}),/이미 등록되어 있습니다/);
   assert.match(String((await callback(click(card.id,confirm.custom_id))).data?.content),/이미 처리된 요청/);
   const events=await x.events();
   assert.equal(events.find(item=>item.type==='remote_vm.host_key_confirmed')!.payload.by,'discord:'+OWNER);
-  assert.equal(events.find(item=>item.type==='remote_vm.connected'&&item.payload.alias==='agent-box')!.payload.confirmedBy,'discord:'+OWNER);
+  assert.equal(events.find(item=>item.type==='remote_vm.connected'&&item.payload.alias==='tarsus-agent-box')!.payload.confirmedBy,'discord:'+OWNER);
 
   // Rejected: nothing registered, and the agent's next try with the same keys is refused (no new card).
   await create('two');
-  await call({action:'connect',vm:'agent-two'});
-  const two=await cardOf('agent-two');
+  await call({action:'connect',vm:'tarsus-agent-two'});
+  const two=await cardOf('tarsus-agent-two');
   const rejectForm=(await callback(click(two.id,two.buttons[1]!.custom_id))).data as {custom_id:string};
   assert.equal((await callback(modal(two.id,rejectForm.custom_id,{reason:'모르는 키'}))).type,6);
   await until(()=>/❌ 거부됨/.test(latest(two.id).content),'rejected card');
-  await assert.rejects(()=>call({action:'connect',vm:'agent-two'}),code('remote_vm_host_key_rejected'));
-  assert.equal((await x.ssh.overview(x.f.owner)).hosts.some(item=>item.alias==='agent-two'),false);
+  await assert.rejects(()=>call({action:'connect',vm:'tarsus-agent-two'}),code('remote_vm_host_key_rejected'));
+  assert.equal((await x.ssh.overview(x.f.owner)).hosts.some(item=>item.alias==='tarsus-agent-two'),false);
 
   // Decided elsewhere: the owner connects in the web console (cards follow after a restart too), or the console later shows the keys.
   await create('three');await create('four');
-  await call({action:'connect',vm:'agent-three'});await call({action:'connect',vm:'agent-four'});
-  const three=await cardOf('agent-three'),four=await cardOf('agent-four');
+  await call({action:'connect',vm:'tarsus-agent-three'});await call({action:'connect',vm:'tarsus-agent-four'});
+  const three=await cardOf('tarsus-agent-three'),four=await cardOf('tarsus-agent-four');
   await cards.close();
   cards=new DiscordVmHostKeys(x.f.store,x.service,{isManager:id=>channel.isManager(id),sessionChannel:async id=>id===x.sessionId?CHANNEL:null,intervalMs:40});
   channel.connectCards(cards);
-  const threeServer=[...os.servers.values()].find(item=>item.name==='agent-three')!;
-  await x.service.connect(x.f.owner,account.id,threeServer.id,{alias:'agent-three',confirmFingerprint:x.hostKey.fingerprint});
+  const threeServer=[...os.servers.values()].find(item=>item.name==='tarsus-agent-three')!;
+  await x.service.connect(x.f.owner,account.id,threeServer.id,{alias:'tarsus-agent-three',confirmFingerprint:x.hostKey.fingerprint});
   await until(()=>/✅ 웹에서 확인됨/.test(latest(three.id).content),'web-confirmed card');
-  const fourServer=[...os.servers.values()].find(item=>item.name==='agent-four')!;
+  const fourServer=[...os.servers.values()].find(item=>item.name==='tarsus-agent-four')!;
   fourServer.console=cloudInitConsole('',[x.hostKey],false);
-  assert.match(await call({action:'connect',vm:'agent-four'}),/SSH 호스트로 등록했습니다/);
+  assert.match(await call({action:'connect',vm:'tarsus-agent-four'}),/SSH 호스트로 등록했습니다/);
   await until(()=>/✅ 콘솔 출력으로 확인됨/.test(latest(four.id).content),'console-confirmed card');
   // Nothing secret on any card.
   assert.equal(JSON.stringify([discord.requests,discord.callbacks,[...discord.messages.values()],discord.edits]).includes(creds.password),false);

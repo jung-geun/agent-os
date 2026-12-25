@@ -1,3 +1,5 @@
+import {CloudLedger} from './cloud-resources.ts';
+import {resourceView} from './cloud-resource-monitor.ts';
 import type {McpServerService} from './mcp-servers.ts';
 import {mcpOAuthCallbackPath} from '@agent-os/contracts/mcp-connectors';
 import {NativeDashboardUsage} from './native-dashboard-usage.ts';
@@ -137,6 +139,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
   app.post(base+'/servers/:id/login',async request=>{local(request);return mcp.oauthStart(sid.parse(request.params).id,callback());});
   app.post(base+'/servers/:id/finish',async request=>{local(request);return connectors.finish(sid.parse(request.params).id);});
  }
+ app.get('/api/cli/resources',async request=>{local(request);return (await new CloudLedger(deps.agent.db).list()).map(r=>resourceView(r));});
  const dashboardUsage=new NativeDashboardUsage(deps.agent.db);
  app.get('/api/cli/usage',async request=>{local(request);return dashboardUsage.read(request.query??{});});
  registerCliModelRoutes(app,local,deps);
@@ -188,7 +191,7 @@ export async function registerCliRoutes(app:FastifyInstance,deps:CliRouteDeps&Pi
  app.post('/api/cli/sessions/:id/messages',async(request,reply)=>{local(request);const body=Message.parse(request.body),{id}=Id.parse(request.params);deps.agent.ownerTyped?.(id,body);return reply.code(202).send(await deps.agent.submit(id,body,{kind:'owner'}));});
  app.post('/api/cli/sessions/:id/resume',async(request,reply)=>{local(request);return reply.code(202).send(await deps.agent.resumeSession(Id.parse(request.params).id,request.body??{},{kind:'owner'}));});
  // The CLI prints the text; its strict answer schema may be older than NativeUsageAccount.stored, so that field never goes out here.
- app.post('/api/cli/side',async request=>{local(request);const answer=await deps.agent.sideCommand(request.body);return answer.usages?{...answer,usages:withoutStored(answer.usages,Date.now())}:answer;});
+ app.post('/api/cli/side',async request=>{local(request);const answer=await deps.agent.sideCommand(request.body,undefined,true);return answer.usages?{...answer,usages:withoutStored(answer.usages,Date.now())}:answer;});
  // Conversation branches (native-branch.ts) for `/fork` in the terminal chat; `/rewind` is sent as a chat command (recorded).
  app.get('/api/cli/sessions/:id/branches',async request=>{local(request);return deps.agent.branchTree(Id.parse(request.params).id);});
  app.post('/api/cli/sessions/:id/fork',async(request,reply)=>{local(request);return reply.code(201).send(await deps.agent.forkSession(Id.parse(request.params).id,request.body??{}));});

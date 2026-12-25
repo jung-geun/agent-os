@@ -18,11 +18,12 @@ import {findModel,isFable,modelRefused,needsPayment,confirmedSpentWindows,servin
  * models the table does not list):
  *   light    Claude Haiku · OpenAI Luna/mini/nano · Gemini Flash-Lite · Muse Ember
  *   standard Claude Sonnet · OpenAI Sol/Terra · Gemini Hydrogen/Flash · Muse Spark
- *   heavy    Claude Opus · Gemini Carbon/Neon/Pro · Muse Wonder (OpenAI has none: its frontier model stands in)
+ *   heavy    Claude Opus · Gemini Carbon/Neon/Pro · Muse Wonder (OpenAI has none: Sol stands in at high effort)
  *   frontier Claude Fable/Mythos · OpenAI Astra (Gemini has none)
  * Each connected provider offers its best model of the tier (the table's pick order, the newest generation of a family unless an
- * older one is meaningfully cheaper: model-tiers `latestGeneration`); a provider without a model of the tier offers its model of
- * the nearest tier above. A spawn picks one of them.
+ * older one is meaningfully cheaper: model-tiers `latestGeneration`); a provider without a model of the tier offers the nearest one
+ * (`standIns`), never a frontier model. A spawn picks one of them. Frontier models are reached by a failing child's ladder only,
+ * unless the owner sets `top` to "allow".
  *
  * Subscriptions first, API keys as the fallback (2026-12-18, owner request: "모델을 자동으로 선택할 때에는 구독 계정들만 먼저 LB로
  * 거치고 api들은 fallback으로만 동작하게 해"). The candidates come in two layers, across providers:
@@ -62,6 +63,8 @@ export const SubagentModels=z.object({
  heavy:z.array(tierEntry).max(12).optional(),
  frontier:z.array(tierEntry).max(12).optional(),
  exclude:z.array(entry).max(24).default([]),
+ /** Whether a spawn may start on a frontier model (Fable, Astra); absent: only a child whose cheaper models failed reaches one. */
+ top:z.literal('allow').optional(),
 }).strict().superRefine((setting,ctx)=>{
  for(const tier of tierOrder){
   const list=setting[tier];
@@ -129,10 +132,15 @@ export function sameFamily(groups:readonly Group[],asked:readonly Candidate[],pr
  * The best model of `tier` a provider offers (the tier table's pick order, older generations of a family it offers newer left out),
  * else its best of the nearest tier above (OpenAI has no heavy model: Astra stands in), or null.
  */
+const standIns:Record<NativeTier,readonly NativeTier[]>={light:['light','standard','heavy'],standard:['standard','heavy'],heavy:['heavy','standard'],frontier:['frontier']};
+/** A stand-in from a tier above costs more than asked: only for lack of any other. One from below shares the work. */
+const dearer=(item:Candidate,tier:NativeTier)=>!!item.filled&&tierOrder.indexOf(item.filled)>tierOrder.indexOf(tier);
 function tierModel(group:Group,tier:NativeTier,prefer:string|undefined,billing:Billing,auto=true):Candidate|null{
  // An automatic pick only sees the models of the owner's slots (model-allowlist.ts); a tier named for one provider ("gemini:light") falls back to the name rule.
  const tierFor=auto?autoTierOf:tierOf;
- for(const level of tierOrder.slice(tierOrder.indexOf(tier))){
+ // Without a model of the tier the nearest one stands in, never the top price class: a heavy task goes to the provider's standard model
+ // (at high effort), not to Fable or Astra (owner, 2026-12-26: those are for work the others failed at).
+ for(const level of standIns[tier]){
   const model=rankTierModels(latestGeneration(group.models.filter(item=>tierFor(item)===level)))[0];
   if(model)return {...candidate(group,model,prefer,billing),...level!==tier?{filled:level}:{}};
  }
@@ -240,8 +248,7 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
    const offered=(from:readonly Group[])=>from.map(group=>tierModel(group,tier,own?.id,billing)).filter((item):item is Candidate=>!!item);
    if(billing==='subscription')textOnly.push(...offered(scope.filter(toolless)).filter(allowed));
    out=offered(scope.filter(group=>!toolless(group)&&!isOllamaProvider(group.providerId)));
-   // A provider with no model of the tier (OpenAI has no heavy one) only fills in while no provider has its own: Astra costs twice Opus.
-   if(out.some(item=>!item.filled))out=out.filter(item=>!item.filled);
+   if(out.some(item=>!dearer(item,tier)))out=out.filter(item=>!dearer(item,tier));
   }
   return out.filter(allowed);
  };
@@ -258,6 +265,12 @@ export function tierLayers(connections:readonly RouterConnection[],tier:NativeTi
 export function tierCandidates(connections:readonly RouterConnection[],tier:NativeTier,setting:SubagentModels,own?:RouterConnection,kind?:BillingOf):Candidate[]{
  const layers=tierLayers(connections,tier,setting,own,kind);
  return setting[tier]?.some(item=>typeof item!=='string')||setting.api==='mix'?layers.mixed:[...layers.subscription,...layers.api];
+}
+
+/** Whether a name an agent gave (id, provider/model, provider:family) stands for a frontier model. */
+export function namesFrontier(connections:readonly RouterConnection[],model:string,own?:RouterConnection):boolean{
+ const best=resolveModelName(groupProviders(connections,{first:own?providerKey(own):null}),model,own)[0];
+ return !!best&&tierOf({id:best.model,...best.name?{name:best.name}:{}})==='frontier';
 }
 
 export interface ChildPickOptions {
@@ -283,6 +296,7 @@ export interface ChildPick {
  binding:Choice;tier:NativeTier|null;provider:string;providerName:string;name?:string|undefined;
  /** Every candidate of the layer it was picked from, for the reply ("또는 …"). */candidates:Candidate[];named:boolean;
  billing:Billing;
+ /** The tier of the model when it stands in for one the provider lacks (Sol for a heavy task). */standIn?:NativeTier|undefined;
  /** Quota evidence for a paid fallback or a family-level substitution. */fallback?:string|undefined;
  /** The model asked for when a subscription's model of the same family was picked in its place (only an API key offered it). */replaced?:string|undefined;
 }
@@ -323,7 +337,7 @@ export function pickChildModel(connections:readonly RouterConnection[],options:C
  };
  const pickOf=(chosen:Candidate,candidates:Candidate[],named:boolean,tier:NativeTier|null,fallback?:string,replaced?:string):ChildPick=>({
   binding:{connectionId:chosen.connectionId,model:chosen.model,...chosen.pinned?{pinned:true as const,pinnedBilling:chosen.billing,pinnedProvider:chosen.provider}:{}},tier,provider:chosen.provider,providerName:chosen.providerName,...chosen.name?{name:chosen.name}:{},
-  candidates,named,billing:chosen.billing,...fallback?{fallback}:{},...replaced&&chosen.billing==='subscription'&&chosen.model!==replaced?{replaced}:{},
+  candidates,named,billing:chosen.billing,...chosen.filled?{standIn:chosen.filled}:{},...fallback?{fallback}:{},...replaced&&chosen.billing==='subscription'&&chosen.model!==replaced?{replaced}:{},
  });
  if(options.model){
   const slash=options.model.indexOf('/'),scope=slash>0?options.model.slice(0,slash).trim().toLowerCase():'',asked=slash>0?options.model.slice(slash+1):options.model;
@@ -427,11 +441,11 @@ function parseSetting(input:unknown):SubagentModels{
  if(!parsed.success)throw invalid('형식: {"mode":"spread|ordered|parent","api":"fallback|mix|never","light":["claude:haiku","openai:luna","gemini:flash-lite"],"standard":[…],"heavy":[…],"frontier":[…],"exclude":["google","gpt-5.4-nano"]} — '+parsed.error.issues.map(issue=>issue.path.join('.')+': '+issue.message).join('; '));
  return parsed.data;
 }
-const isDefault=(value:SubagentModels)=>value.mode==='spread'&&value.api==='fallback'&&!value.light&&!value.standard&&!value.heavy&&!value.frontier&&!value.exclude.length&&!value.ordered?.length;
+const isDefault=(value:SubagentModels)=>value.mode==='spread'&&value.api==='fallback'&&!value.light&&!value.standard&&!value.heavy&&!value.frontier&&!value.exclude.length&&!value.ordered?.length&&!value.top;
 export function subagentModelSettingRows(store:Store){
  return [{
   key:'agent.subagentModels',group:'에이전트',
-  description:'하위 에이전트(spawn_agent)의 모델 선택. auto(기본): 구독(OAuth) 계정이 있는 프로바이더(Claude·OpenAI/Codex·Gemini 등)에서 등급별 모델(등급표 docs/model-tiers.md — light: Haiku·Luna·Flash-Lite, standard: Sonnet·Sol·Terra·Hydrogen, heavy: Opus·Carbon·Neon, frontier: Fable·Astra; 같은 계열은 최신 세대만)을 후보로 두고, 지금 일하는 하위 에이전트가 적은 프로바이더부터 번갈아 고릅니다(구독끼리 분산). API 키 연결은 대체로만: 구독 후보가 없거나 모두 한도 소진·대기·오류 격리일 때만 쓰고, 응답에 "API 대체"와 이유를 적습니다. api: "fallback"(기본) | "mix"(API도 일반 후보, 구독 다음 순서) | "never"(하위 에이전트에 API 키를 쓰지 않음). ordered: 후보 순서대로 첫 번째(쓸 수 있는 것). parent: 메인 에이전트와 같은 프로바이더만(이전 동작). 등급별 후보·순서(light/standard/heavy/frontier 배열, "provider:family" 또는 모델 id)와 제외(exclude: 프로바이더·모델·계열)를 JSON으로 정할 수 있습니다. 메인 에이전트가 model을 직접 지정하면 그 모델을 내는 구독 연결을 먼저, 없으면 API 키를 씁니다(제외한 것은 빼고). 다음 spawn부터 적용.',
+  description:'하위 에이전트(spawn_agent)의 모델 선택. auto(기본): 구독(OAuth) 계정이 있는 프로바이더(Claude·OpenAI/Codex·Gemini 등)에서 등급별 모델(등급표 docs/model-tiers.md — light: Haiku·Luna·Flash-Lite, standard: Sonnet·Sol·Terra·Hydrogen, heavy: Opus·Carbon·Neon, frontier: Fable·Astra; 같은 계열은 최신 세대만)을 후보로 두고, 지금 일하는 하위 에이전트가 적은 프로바이더부터 번갈아 고릅니다(구독끼리 분산). API 키 연결은 대체로만: 구독 후보가 없거나 모두 한도 소진·대기·오류 격리일 때만 쓰고, 응답에 "API 대체"와 이유를 적습니다. api: "fallback"(기본) | "mix"(API도 일반 후보, 구독 다음 순서) | "never"(하위 에이전트에 API 키를 쓰지 않음). ordered: 후보 순서대로 첫 번째(쓸 수 있는 것). parent: 메인 에이전트와 같은 프로바이더만(이전 동작). 등급별 후보·순서(light/standard/heavy/frontier 배열, "provider:family" 또는 모델 id)와 제외(exclude: 프로바이더·모델·계열)를 JSON으로 정할 수 있습니다. 메인 에이전트가 model을 직접 지정하면 그 모델을 내는 구독 연결을 먼저, 없으면 API 키를 씁니다(제외한 것은 빼고). top: "allow"면 하위 에이전트가 처음부터 frontier(Fable·Astra)로 시작할 수 있습니다. 없으면(기본) 하위 모델이 실패한 뒤에만 씁니다. 다음 spawn부터 적용.',
   values:'"auto" | "ordered" | "parent" | {"mode":"spread|ordered|parent","api":"fallback|mix|never","light":["claude:haiku","openai:luna","gemini:flash-lite"],"standard":[…],"heavy":[…],"frontier":[…],"exclude":["google","gpt-5.4-nano"]}',
   who:'manager' as const,
   read:async()=>{const value=await readSubagentModels(store);return isDefault(value)?'auto':value;},

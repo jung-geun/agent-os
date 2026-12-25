@@ -18,26 +18,51 @@ export interface CloudVm {
 }
 /** What a driver needs to create a VM: the validated owner input plus AgentOS's public key. */
 export interface CloudCreateSpec extends Omit<RemoteVmCreateInput,'confirm'> {
+ description?:string;
+ planChild?:import('./cloud-resources.ts').PlanChild;
  publicKey:string;keyName:string;loginUser:string;
  /** Extra markers (agent VMs: agentos.createdBy, agentos.session, agentos.reason). AWS tags, OpenStack metadata, GCP labels + metadata. */
  tags?:Record<string,string>;
 }
 /** Tag text from untrusted input (a reason the model wrote): printable, single line, bounded. */
-export const tagValue=(value:string,max=250)=>cleanCloudText(value,[],max).replace(/…$/,'');
+export const tagValue=(value:string,max=250)=>cloudBytes(cleanCloudText(value,[],max).replace(/…$/,''),max);
+/** A provider byte limit must not split a UTF-8 code point (notably Korean purpose text). */
+export function cloudBytes(value:string,max:number){let size=0,out='';for(const ch of value){size+=Buffer.byteLength(ch,'utf8');if(size>max)break;out+=ch;}return out;}
+/** Preserve a distinguishing suffix inside the 63-character Compute name budget. */
+export const cloudChildName=(base:string,suffix:string)=>base.slice(0,63-suffix.length).replace(/-+$/,'')+suffix;
 /** GCP label key/value: lowercase letters, digits, - and _ (max 63). */
 export const gcpLabel=(value:string)=>value.toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'').slice(0,63);
 /** Every CIDR a created VM's SSH rule allows: the main one first, then the extras, without duplicates. */
 export const sshCidrsOf=(spec:{sshCidr:string;extraSshCidrs?:string[]|undefined})=>[...new Set([spec.sshCidr,...spec.extraSshCidrs??[]])];
 /** What deleting a VM did with the addresses AgentOS had allocated for it (released) and what it could not clean up (warnings). */
 export interface CloudRemoveReport {released:string[];warnings:string[]}
-export interface CloudFloatingAttached {address:string;/** Newly allocated by this call (false: an idle address was reused). */allocated:boolean;/** Keys to remember in the VM record (the id to give back at delete); empty when the address is not AgentOS's to release. */extras:Record<string,string>}
-export interface CloudFloatingDetached {address:string|null;released:boolean;/** Record keys that no longer apply. */clearExtras:string[]}
+export interface CloudFloatingAttached {providerId?:string|undefined;address:string;/** Newly allocated by this call (false: an idle address was reused). */allocated:boolean;/** Keys to remember in the VM record (the id to give back at delete); empty when the address is not AgentOS's to release. */extras:Record<string,string>}
+export interface CloudFloatingDetached {releasedIds?:string[]|undefined;address:string|null;released:boolean;/** Record keys that no longer apply. */clearExtras:string[]}
 /** Cloud resources made next to the VM, removed again when AgentOS deletes it. */
-export interface CloudCreated {vm:CloudVm;extras:Record<string,string>}
+export interface CloudCreated {vm:CloudVm;network?:string|undefined;extras:Record<string,string>}
+export interface ChildLookup {kind:string;subkind?:string|undefined;providerId:string|null;ledgerId:string;name:string;parentProviderId:string|null}
+/** undefined: unsupported/unreachable; null: exact ID or marker query confirmed absent. */
+export type ChildObservation={id:string;stopped?:boolean;unattached?:boolean}|null|undefined;
+export interface ProviderScope {source:string;providerAccount?:string|undefined;user?:string|undefined;domain?:string|undefined;project?:string|undefined;region?:string|undefined}
+export interface DiscoveryDates {created?:string|undefined;removal?:string|undefined;purpose?:string|undefined}
+/** Extract only public schedule fields, never persist whole provider descriptions or tag maps. */
+export function discoveryDates(tags?:Record<string,string>,description?:string):DiscoveryDates{
+ const date=(s:string|undefined)=>s&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(s)&&Number.isFinite(Date.parse(s))?new Date(s).toISOString():undefined;
+ const parts=/^AgentOS \(Tarsus\); [^;]+; ledger=[a-f0-9-]{36}; created=([^;]+); removal=([^;]+);/.exec(description??'');
+ return {created:date(tags?.created)??date(parts?.[1]),removal:date(tags?.removal)??date(parts?.[2]),purpose:tags?.purpose};
+}
+export interface DiscoveredChild extends DiscoveryDates {subkind?:string|undefined;kind:import('./cloud-resources.ts').Kind;id:string;name:string;ledger?:string|undefined;test:boolean;unattached?:boolean|undefined}
 export interface CloudDriver {
+ containsSecret?(text:string):boolean;
+ discoverChildren?():Promise<DiscoveredChild[]>;
+ resourceScope?():Promise<ProviderScope>;
+ inspectChild?(q:ChildLookup):Promise<ChildObservation>;
  /** A cheap authenticated read that proves the credentials work. */
  test():Promise<string>;
  list():Promise<CloudVm[]>;
+ inventory?(advance?:boolean):Promise<{vms:CloudVm[];complete:boolean}>;
+ /** A bounded exact marker or deterministic-name read for an old plan. null means a complete negative. */
+ plannedInstance?(name:string,ledgerId:string):Promise<CloudVm|null|undefined>;
  get(id:string):Promise<CloudVm>;
  power(id:string,action:'start'|'stop'|'reboot'):Promise<void>;
  /** Deletes the VM and what AgentOS made next to it (also gives back floating IPs recorded in extras). */
@@ -50,11 +75,11 @@ export interface CloudDriver {
  /** GCP only: adds AgentOS's public key to an existing VM's ssh-keys metadata. */
  installKey?(id:string,user:string,publicKey:string):Promise<void>;
  /** Adds a public/floating address to a running VM. OpenStack: reuses an idle one of the project, else allocates; AWS: Elastic IP; GCP: external access config. */
- attachFloatingIp?(id:string,options:{network?:string|undefined;/** The VM record's extras: an address AgentOS allocated earlier and only detached is reused. */extras?:Record<string,string>|undefined}):Promise<CloudFloatingAttached>;
+ attachFloatingIp?(id:string,options:{planAddress?:()=>Promise<import('./cloud-resources.ts').ResourceTicket>;network?:string|undefined;/** The VM record's extras: an address AgentOS allocated earlier and only detached is reused. */extras?:Record<string,string>|undefined}):Promise<CloudFloatingAttached>;
  /** release: also give the address back, only when extras say AgentOS allocated it (or any:true: the owner asked). */
  detachFloatingIp?(id:string,extras:Record<string,string>,options:{release:boolean;any:boolean}):Promise<CloudFloatingDetached>;
  /** Changes the SSH (22) sources of the security group / firewall AgentOS created (named in extras). Returns the sources before and after. */
- updateSshAccess?(extras:Record<string,string>,cidrs:string[],mode:'add'|'replace'):Promise<{before:string[];after:string[]}>;
+ updateSshAccess?(extras:Record<string,string>,cidrs:string[],mode:'add'|'replace',rule?:(cidr:string)=>Promise<import('./cloud-resources.ts').ResourceTicket>):Promise<{before:string[];after:string[]}>;
  /** The SSH sources of that group/firewall now. */
  sshCidrs?(extras:Record<string,string>):Promise<string[]>;
  defaultDiskGb:number;

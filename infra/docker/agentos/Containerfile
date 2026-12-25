@@ -6,7 +6,7 @@
 #   docker run -d --name agentos -p 127.0.0.1:4310:4310 -v agentos-data:/data agentos:local
 #
 # Stages (BuildKit runs natives and package in parallel):
-#   natives  rust:1-bookworm on the target platform: host-bridge, host-pty, native-exec-sandbox (cargo --locked --offline: the
+#   natives  rust:1-bookworm on the target platform: host-bridge, host-pty, job-runner, native-exec-sandbox (cargo --locked --offline: the
 #            crates have no dependencies). Bookworm on purpose: rust:1 is Debian 13 now (glibc 2.41), the runtime is Debian 12 (2.36).
 #   package  node on the build platform (the package itself is JavaScript; only the helpers are per architecture):
 #            pnpm install --frozen-lockfile → build-npm-package: the main package + the linux-<arch> platform package as tarballs.
@@ -28,10 +28,10 @@ COPY infra/host-tools/ host-tools/
 COPY infra/native-exec-sandbox/ native-exec-sandbox/
 RUN --mount=type=cache,target=/cache,sharing=locked \
     set -eux; \
-    cargo build --release --locked --offline --manifest-path host-tools/Cargo.toml --target-dir "/cache/$TARGETARCH/host-tools" -p host-bridge -p host-pty; \
-    cargo build --release --locked --offline --manifest-path native-exec-sandbox/Cargo.toml --target-dir "/cache/$TARGETARCH/sandbox"; \
+    cargo build --release -j 4 --locked --offline --manifest-path host-tools/Cargo.toml --target-dir "/cache/$TARGETARCH/host-tools" -p host-bridge -p supervisor -p host-pty -p job-runner; \
+    cargo build --release -j 4 --locked --offline --manifest-path native-exec-sandbox/Cargo.toml --target-dir "/cache/$TARGETARCH/sandbox"; \
     mkdir -p /out; \
-    cp "/cache/$TARGETARCH/host-tools/release/host-bridge" "/cache/$TARGETARCH/host-tools/release/host-pty" "/cache/$TARGETARCH/sandbox/release/native-exec-sandbox" /out/
+    cp "/cache/$TARGETARCH/host-tools/release/host-bridge" "/cache/$TARGETARCH/host-tools/release/supervisor" "/cache/$TARGETARCH/host-tools/release/host-pty" "/cache/$TARGETARCH/host-tools/release/job-runner" "/cache/$TARGETARCH/sandbox/release/native-exec-sandbox" /out/
 
 # ---- 2. npm packages ----------------------------------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm AS package

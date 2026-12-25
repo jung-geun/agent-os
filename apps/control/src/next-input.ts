@@ -1,3 +1,4 @@
+import {hostProfile} from './machine-profile.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {AppError} from '@agent-os/contracts';
 import {currentAgentAuthority} from './agent-principal.ts';
@@ -31,7 +32,7 @@ export interface NextInputDeps {
  /** The small model call (default: lightText); replaced in tests. */
  light?:((host:LightModelHost,system:string,content:string,options:{maxTokens?:number;timeoutMs?:number})=>Promise<LightResult>)|undefined;
 }
-export const nextInputLimits={items:3,textChars:60,promptChars:4000,cooldownMs:60_000,userMessages:3,perMessage:700,answerChars:1500} as const;
+export const nextInputLimits={cacheSessions:hostProfile.suggestionSessions,items:3,textChars:60,promptChars:4000,cooldownMs:60_000,userMessages:3,perMessage:700,answerChars:1500} as const;
 const settingName='suggestions.enabled';
 const empty:NextInputResult={items:[],model:null,generatedAt:null};
 const kinds:SuggestionKind[]=['next','verify','ask'];
@@ -83,7 +84,13 @@ export class NextInputService {
   if(this.busy||(last!==undefined&&this.now()-last<nextInputLimits.cooldownMs))return cached?.result??empty;
   const content=this.conversation(mains);
   if(!content)return empty;
-  this.busy=true;this.lastCall.set(sessionId,this.now());
+  // Oldest call first. Never evict a live cooldown to make room: a miss costs a model request.
+  if(last===undefined&&this.lastCall.size>=nextInputLimits.cacheSessions){
+   const [oldest,at]=this.lastCall.entries().next().value!;
+   if(this.now()-at<nextInputLimits.cooldownMs)return empty;
+   this.lastCall.delete(oldest);this.cache.delete(oldest);
+  }
+  this.busy=true;this.lastCall.delete(sessionId);this.lastCall.set(sessionId,this.now());
   try{
    const reply=await (this.deps.light??lightText)(this.deps.agent,system,content,{maxTokens:400,timeoutMs:30_000}).catch(()=>({text:'',model:null,problem:'failed'} as LightResult));
    const items=reply.text?parseSuggestions(reply.text,this.deps.home):[];

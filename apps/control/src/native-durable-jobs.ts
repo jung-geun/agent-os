@@ -6,13 +6,17 @@ import type {NativeRequester,NativeRole} from '@agent-os/contracts/native-agent'
 import type {Database} from '@agent-os/db';
 import type {BackgroundJob,JobRecorder} from './native-async.ts';
 import {execLink,groupLeft,JobReleased,readExit,readOutput,readPid,removeLeftover,runnerState,stopRunner,type ExecLink,type ExitRecord,type ProcessInfo} from './native-job-process.ts';
+import {observeLocal} from './exec-observation.ts';
+import {workerAdvice} from './exec-worker-advice.ts';
+import {execWorkers} from './exec-load.ts';
+import {trackLocalCommand} from './exec-admission.ts';
 import {readRequester} from './native-requester.ts';
 
 /*
  * Background jobs that survive Control (native_background_jobs). A job is recorded before its work starts (a foreground exec when
  * it is handed off) and again when it ends. The record is owned by one Control through a lease; after a restart, update, crash or
  * reboot the next Control takes it over:
- *  - an exec whose runner still works (native-job-runner.mjs, found by pid and the job's token) is watched again, and its result
+ *  - an exec whose runner still works (Rust or Node, found by pid and the job's token) is watched again, and its result
  *    is delivered to the same conversation once;
  *  - work that is gone is run again only when that is safe (web_search, web_fetch, memory_search, wait_agent; exec only when the
  *    call said onRestart:"rerun"), at most `jobLimits.reruns` times, each recorded;
@@ -27,7 +31,7 @@ export const jobLimits={leaseMs:30_000,sweepMs:3_000,pollMs:500,reruns:3,resultC
 export const rerunTools:ReadonlySet<string>=new Set(['web_search','web_fetch','memory_search','wait_agent']);
 
 export type StoredJobState='running'|'succeeded'|'failed'|'cancelled'|'interrupted';
-export interface JobSpec {token?:string;dir?:string;pid?:number;root?:string;cwd?:string;scope?:string;host?:string;command?:string;timeoutMs?:number;remove?:ProcessInfo['remove'];/** The stored arguments give back the call's exactly. */exact:boolean;/** A confirmation card let the call run. */confirmed?:boolean;role:NativeRole;parentId:string|null}
+export interface JobSpec {queued?:boolean;token?:string;dir?:string;pid?:number;root?:string;cwd?:string;scope?:string;host?:string;command?:string;timeoutMs?:number;remove?:ProcessInfo['remove'];/** The stored arguments give back the call's exactly. */exact:boolean;/** A confirmation card let the call run. */confirmed?:boolean;role:NativeRole;parentId:string|null}
 export interface JobRow {
  id:string;jobId:string;runId:string;sessionId:string;conversationId:string;tool:string;toolCallId:string;label:string;args:Record<string,unknown>;
  requester:NativeRequester|null;spec:JobSpec;onRestart:'report'|'rerun';state:StoredJobState;result:string|null;recovered:boolean;reruns:number;
@@ -200,10 +204,11 @@ export class DurableJobs {
    exiting:context.exiting,
    link:keep=>{
     const state:{info?:ProcessInfo;saved?:(info:ProcessInfo)=>void}={},key=token();
-    const link:ExecLink={token:key,dir:join(this.host.dir,key),keep,mask:input=>context.pairs(input),releasing:()=>false,started:info=>{state.info=info;state.saved?.(info);}};
+    const link:ExecLink={identity:{sessionId:context.sessionId,runId:context.runId,mask:cmd=>context.mask(cmd,cmd)},token:key,dir:join(this.host.dir,key),keep,mask:input=>context.pairs(input),releasing:()=>false,started:info=>{state.info=info;state.saved?.(info);}};
     links.set(link,state);return link;
    },
    open:async(job,args,link)=>{
+    if(link?.identity)link.identity.jobId=job.id;
     const id=context.runId+':'+job.id,state=link?links.get(link):undefined;
     const source=Object.values(args).filter(value=>typeof value==='string').join('\n'),mask=(value:string)=>context.mask(value,source);
     sources.set(id,source);
@@ -218,6 +223,7 @@ export class DurableJobs {
     });
     ids.set(job,id);job.record=id;
     if(state)state.saved=info=>{specs.set(id,processSpec(info));void this.write(id,()=>this.sql`UPDATE native_background_jobs SET spec=${JSON.stringify(specs.get(id))} WHERE id=${id} AND owner=${this.instance}`).catch(error=>this.host.onError(error));};
+    if(link?.keep)link.queueState=this.queueTransition(id,spec);
    },
    ended:job=>{
     const state:StoredJobState=job.state,text=job.text===undefined?null:clip(context.mask(job.text,sources.get(ids.get(job)??'')??''),jobLimits.resultChars),at=iso(job.finishedAt??Date.now());
@@ -230,6 +236,15 @@ export class DurableJobs {
    read:job=>{void write(job,id=>this.sql`UPDATE native_background_jobs SET delivered_at=${iso(Date.now())} WHERE id=${id} AND delivered_at IS NULL AND state<>'running'`).catch(error=>this.host.onError(error));},
    release:job=>{void write(job,id=>this.sql`UPDATE native_background_jobs SET owner=NULL,lease_until=NULL WHERE id=${id} AND owner=${this.instance} AND state='running'`).catch(error=>this.host.onError(error));},
   };
+ }
+ /** No PID is not proof of non-execution. Only this fenced marker, cleared before launch,
+  * permits a first start without the caller opting into reruns. Never launch after losing ownership. */
+ private queueTransition(id:string,spec:JobSpec):NonNullable<ExecLink['queueState']>{
+  return (root,scope,waiting)=>this.write(id,async()=>{
+   if(waiting){spec.queued=true;spec.root=root;spec.scope=scope;}else delete spec.queued;
+   const rows=await this.sql`UPDATE native_background_jobs SET spec=${JSON.stringify(spec)} WHERE id=${id} AND owner=${this.instance} AND state='running' RETURNING id`;
+   if(!rows.length)throw new JobReleased();
+  });
  }
  private write(id:string,change:()=>Promise<unknown>):Promise<void>{
   const next=(this.#writes.get(id)??Promise.resolve()).catch(()=>undefined).then(change).then(()=>undefined);
@@ -319,31 +334,31 @@ export class DurableJobs {
  private async gone(row:JobRow,job:BackgroundJob,allowed:boolean,cut=''){
   // Its container does not end with the local processes: not left running, least of all beside a second run.
   if(row.spec.remove)await removeLeftover(row.spec.remove);
-  const safe=row.tool==='exec'?row.onRestart==='rerun'&&!row.spec.host&&!!row.spec.root:rerunTools.has(row.tool);
+  const safe=row.tool==='exec'?(row.spec.queued===true||row.onRestart==='rerun')&&!row.spec.host&&!!row.spec.root:rerunTools.has(row.tool);
   if(!safe)return this.interrupted(row,job,cut);
   if(row.spec.confirmed)return this.interrupted(row,job,'확인 카드를 거쳐 실행한 호출은 그 답으로 다시 실행하지 않습니다.');
   if(!allowed)return this.interrupted(row,job,'이 요청자의 작업은 자동으로 다시 실행하지 않습니다.');
   if(!row.spec.exact)return this.interrupted(row,job,'저장된 인자로 원래 호출을 되살릴 수 없어 다시 실행하지 않았습니다.');
-  if(row.reruns>=jobLimits.reruns)return this.interrupted(row,job,'이미 '+row.reruns+'번 다시 실행해 더 하지 않습니다.');
+  if(!row.spec.queued&&row.reruns>=jobLimits.reruns)return this.interrupted(row,job,'이미 '+row.reruns+'번 다시 실행해 더 하지 않습니다.');
   return this.rerun(row);
  }
  private async rerun(row:JobRow){
   const call=await this.host.prepare(row).catch(error=>error instanceof Error?error.message:String(error));
   if(typeof call==='string')return this.interrupted(row,this.jobOf(row),call);
-  const why='재시작으로 끊겨 다시 실행';
+  const queued=row.spec.queued===true,why=queued?'시작하지 않은 로컬 명령을 대기열에 복구':'재시작으로 끊겨 다시 실행';
   const old=row.spec.dir,key=token();
   const spec:JobSpec={...row.spec,token:key,dir:join(this.host.dir,key)};delete spec.pid;
-  const reruns=row.reruns+1,history=[...row.history,{at:iso(Date.now()),why}],startedAt=iso(Date.now());
+  const reruns=row.reruns+(queued?0:1),history=queued?row.history:[...row.history,{at:iso(Date.now()),why}],startedAt=queued?row.startedAt:iso(Date.now());
   // Recorded before it starts, and only by the owner: the count bounds the re-runs even when this Control dies at once.
   const mine=await this.sql`UPDATE native_background_jobs SET reruns=${reruns},history=${JSON.stringify(history)},spec=${JSON.stringify(spec)},started_at=${startedAt} WHERE id=${row.id} AND owner=${this.instance} AND state='running' AND reruns=${row.reruns} RETURNING id`;
   if(!mine.length)return;
   const output=old?await readOutput(old):'';
   if(old)await rm(old,{recursive:true,force:true});
   row={...row,spec,reruns,history,startedAt};
-  await this.host.audit('native_agent.job_rerun',{jobId:row.jobId,runId:row.runId,tool:row.tool,attempt:reruns});
+  await this.host.audit(queued?'native_agent.job_requeued':'native_agent.job_rerun',{jobId:row.jobId,runId:row.runId,tool:row.tool,attempt:reruns});
   const mask=await this.host.mask(row),controller=new AbortController(),job=this.jobOf(row,controller);
   let released=false;
-  const link:ExecLink={token:key,dir:spec.dir!,keep:true,mask:()=>mask.pairs(),releasing:()=>released,started:info=>{
+  const link:ExecLink={queueState:this.queueTransition(row.id,spec),admission:reason=>{job.note=reason;},identity:{sessionId:row.sessionId,runId:row.runId,jobId:row.jobId,mask:cmd=>mask.text(cmd)},token:key,dir:spec.dir!,keep:true,mask:()=>mask.pairs(),releasing:()=>released,started:info=>{
    row.spec={...row.spec,pid:info.pid,command:mask.text(info.command),timeoutMs:info.timeoutMs,...info.root?{root:info.root}:{},...info.cwd?{cwd:info.cwd}:{},...info.scope?{scope:info.scope}:{},...info.remove?{remove:info.remove}:{}};
    void this.write(row.id,()=>this.sql`UPDATE native_background_jobs SET spec=${JSON.stringify(row.spec)} WHERE id=${row.id} AND owner=${this.instance}`).catch(error=>this.host.onError(error));
   }};
@@ -367,6 +382,11 @@ export class DurableJobs {
    try{remote=await this.host.remoteSignal(row);}
    catch(error){await stopRunner(pid,key,remove);return this.interrupted(row,job,'개발 컴퓨터 '+row.spec.host+' 연결을 쓸 수 없어 멈췄습니다: '+(error instanceof Error?error.message:String(error)));}
   }
+  // runnerState verified this PID/token before watch(). Never infer a conversation from ps.
+  const mask=row.spec.host?null:await this.host.mask(row);
+  const observation=mask?observeLocal({identity:{sessionId:row.sessionId,runId:row.runId,jobId:row.jobId,mask:text=>mask.text(text)}},row.spec.command??'exec'):undefined;
+  observation?.started(pid);
+  const untrack=mask?trackLocalCommand(pid):undefined;
   let released=false,cancelled=false,wake=()=>{};
   this.hold(row,job,()=>{cancelled=true;void stopRunner(pid,key,remove).then(()=>rm(dir,{recursive:true,force:true})).catch(error=>this.host.onError(error));wake();},()=>{released=true;wake();});
   controller.signal.addEventListener('abort',()=>{if(!released&&!cancelled)this.#held.get(row.id)?.cancel();},{once:true});
@@ -390,7 +410,7 @@ export class DurableJobs {
      return this.gone(row,job,!!row.requester&&this.host.allowed(row.requester));
     }
    }
-  })().catch(error=>this.failed(row.id,error));
+  })().catch(error=>this.failed(row.id,error)).finally(()=>{observation?.close();untrack?.();});
  }
  private hold(row:JobRow,job:BackgroundJob,cancel:()=>void,release:()=>void){
   const held:Held={row,job,
@@ -413,7 +433,7 @@ export class DurableJobs {
   const output=await readOutput(row.spec.dir!),failed=exit.timedOut||exit.code!==0;
   const status=exit.timedOut?'timed out after '+row.spec.timeoutMs+' ms':exit.signal?'killed by '+exit.signal:'exit code '+exit.code;
   const mask=await this.host.mask(row);
-  await this.end(row,job,failed?'failed':'succeeded',mask.text('$ '+(row.spec.command??'').slice(0,300)+'\n'+tailOf(output,jobLimits.resultChars-600)+'\n['+status+'; recovered after a restart]'),'');
+  await this.end(row,job,failed?'failed':'succeeded',mask.text('$ '+(row.spec.command??'').slice(0,300)+'\n'+tailOf(output,jobLimits.resultChars-600)+(row.spec.host?'':workerAdvice(row.spec.command??'',row.spec.remove?Math.min(2,execWorkers()):undefined))+'\n['+status+'; recovered after a restart]'),'');
  }
  private async interrupted(row:JobRow,job:BackgroundJob,why:string){
   const output=row.spec.dir?await readOutput(row.spec.dir):'';

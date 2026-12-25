@@ -47,7 +47,7 @@ const quoteRemote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 export function computerMcpConfiguration(input:{home:string;connectionId:string;nodePath?:string;sshHost?:string}){
  const command=input.nodePath??process.execPath;
  if(!command.startsWith('/'))throw new Error('--node-path must be an absolute path on the AgentOS host');
- const args=['--import',import.meta.resolve('tsx/esm'),'--disable-warning=ExperimentalWarning',fileURLToPath(import.meta.url),'--home',input.home,'--connection-id',input.connectionId];
+ const args=[...import.meta.url.endsWith('.js')?['--enable-source-maps']:['--import',import.meta.resolve('tsx/esm')],'--disable-warning=ExperimentalWarning',fileURLToPath(import.meta.url),'--home',input.home,'--connection-id',input.connectionId];
  const entry=input.sshHost?{command:'ssh',args:['-T','-o','BatchMode=yes','-o','ClearAllForwardings=yes','--',input.sshHost,[command,...args].map(quoteRemote).join(' ')]}:{command,args};
  return {mcp_servers:{agentos:{...entry,enabled:true,timeout:140,connect_timeout:30,supports_parallel_tool_calls:false,tools:{include:['agent_os_screen','agent_os_macos_vm','agent_os_browser','agent_os_subagents'],resources:false,prompts:false}}}};
 }

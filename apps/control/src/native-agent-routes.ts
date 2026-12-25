@@ -202,13 +202,13 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  // A side command ("btw"): answered beside the conversation, never recorded in it.
  /** `storedQuota=1`: the client reads NativeUsageAccount.stored (stored-quota.ts); an older one refuses the whole answer for it. */
  const readsStored=(query:unknown)=>z.object({storedQuota:z.string().optional()}).parse(query??{}).storedQuota==='1';
- app.post('/api/native-agent/side',async request=>{await owner(request,true);const answer=await agent.sideCommand(request.body);return answer.usages&&!readsStored(request.query)?{...answer,usages:withoutStored(answer.usages,Date.now())}:answer;});
+ app.post('/api/native-agent/side',async request=>{await owner(request,true);const answer=await agent.sideCommand(request.body,undefined,true);return answer.usages&&!readsStored(request.query)?{...answer,usages:withoutStored(answer.usages,Date.now())}:answer;});
  // Tokens and API-equivalent cost per model, provider, account and source over a time range (사용량 통계).
  app.get('/api/native-agent/stats',async request=>{await owner(request);return agent.stats(request.query??{});});
  /** Adds how many conversations have only background work left, for a client that asked (older ones refuse an unknown field). */
  const withBackground=async<T extends object>(query:unknown,answer:T)=>z.object({background:z.string().optional()}).parse(query??{}).background==='1'?{...answer,background:await agent.backgroundConversations()}:answer;
  // The desktop's top status bar: work in progress, today's activity, the tightest subscription quota and tokens (native-statusbar.ts).
- const statusbar=new NativeStatusbarService({db:agent.db,waitingReason:id=>agent.waitingReason(id),stats:query=>agent.stats(query),usages:async()=>(await agent.sideCommand({message:'/usages'})).usages});
+ const statusbar=new NativeStatusbarService({db:agent.db,waitingReason:id=>agent.waitingReason(id),stats:query=>agent.stats(query),tokenPeriods:(now,offset,since)=>agent.statusbarTokens(now,offset,since),usages:async()=>(await agent.sideCommand({message:'/usages'})).usages});
  app.get('/api/native-agent/statusbar',async request=>{
   await owner(request);
   const bar=await statusbar.read(request.query??{});

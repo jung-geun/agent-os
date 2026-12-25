@@ -118,13 +118,15 @@ test('OpenStack: agent create (prefix, markers, allowed sizes, maxVms, maxCreate
   assert.equal(os.calls.some(item=>item==='POST /compute/v2.1/servers'),false);
   // Create: agent- prefix, markers in metadata, default CIDR = this host's public IP /32, a connection attempt that reports booting.
   const created=await call({action:'create',name:'box',image:OS_IMAGE,size:'f1',network:OS_NETWORK,reason:'owner asked for a build test'});
-  assert.match(created,/agent-box/);assert.match(created,/\[에이전트\]/);assert.match(created,/아직 부팅 중/);assert.match(created,/에이전트 VM 1\/2대/);
-  const server=[...os.servers.values()].find(item=>item.name==='agent-box')!;
-  assert.deepEqual(server.metadata,{agentos:'managed','agentos.createdBy':'agent','agentos.session':x.sessionId,'agentos.reason':'owner asked for a build test'});
+  assert.match(created,/tarsus-agent-box/);assert.match(created,/\[에이전트\]/);assert.match(created,/아직 부팅 중/);assert.match(created,/에이전트 VM 1\/2대/);
+  const server=[...os.servers.values()].find(item=>item.name==='tarsus-agent-box')!;
+  const [serverRow]=await x.f.db.sql`SELECT * FROM cloud_resources WHERE kind='instance' AND purpose=${'owner asked for a build test'}`;
+  assert.equal(server.description,serverRow!.description);
+  assert.deepEqual(server.metadata,{ledger:serverRow!.id,creator:'AgentOS (Tarsus)',classification:'for testing',environment:'test',purpose:'owner asked for a build test',created:serverRow!.created_at,removal:'not planned',agentos:'managed','agentos.createdBy':'agent','agentos.session':x.sessionId,'agentos.reason':'owner asked for a build test'});
   const group=[...os.groups.values()].find(item=>server.securityGroups.includes(item.name))!;assert.deepEqual(group.rules.map(rule=>rule.cidr),['203.0.113.77/32']);
   // Already prefixed names are kept.
-  assert.match(await call({action:'create',name:'agent-two',image:OS_IMAGE,size:'f1',sshCidr:'192.0.2.0/24',reason:'second'}),/agent-two/);
-  assert.equal([...os.servers.values()].some(item=>item.name==='agent-agent-two'),false);
+  assert.match(await call({action:'create',name:'agent-two',image:OS_IMAGE,size:'f1',sshCidr:'192.0.2.0/24',reason:'second'}),/tarsus-agent-two/);
+  assert.equal([...os.servers.values()].some(item=>item.name==='agent-tarsus-agent-two'),false);
   await assert.rejects(()=>call({action:'create',name:'three',image:OS_IMAGE,size:'f1',reason:'third'}),code('remote_vm_agent_limit'));
   // The account-wide limit (maxCreated 3) still applies on top of maxVms.
   const ownerVm=await x.service.createVm(x.owner,account.id,{name:'owner-box',image:OS_IMAGE,size:'f2',sshCidr:'192.0.2.0/24',confirm:true});
@@ -132,23 +134,23 @@ test('OpenStack: agent create (prefix, markers, allowed sizes, maxVms, maxCreate
   await assert.rejects(()=>call({action:'create',name:'four',image:OS_IMAGE,size:'f1',reason:'fourth'}),code('remote_vm_limit'));
   const view=(await x.service.accounts(x.owner)).accounts[0]!;assert.equal(view.created,3);assert.equal(view.agentCreated,2);
   const listed=await x.service.listVms(x.owner,account.id);
-  assert.deepEqual(listed.vms.map(vm=>[vm.name,vm.createdBy]).sort(),[['agent-box','agent'],['agent-two','agent'],['build-runner',null],['owner-box','owner']]);
+  assert.deepEqual(listed.vms.map(vm=>[vm.name,vm.createdBy]).sort(),[['build-runner',null],['owner-box','owner'],['tarsus-agent-box','agent'],['tarsus-agent-two','agent']]);
   // Connect: booting (BUILD) → needs_confirmation (running, no host keys on the console) → connected (console keys match the live scan).
-  assert.match(await call({action:'connect',vm:'agent-box'}),/아직 부팅 중/);
+  assert.match(await call({action:'connect',vm:'tarsus-agent-box'}),/아직 부팅 중/);
   server.status='ACTIVE';
-  x.scan.fail=true;assert.match(await call({action:'connect',vm:'agent-box'}),/SSH가 아직 응답하지 않습니다/);x.scan.fail=false;
-  const needs=await call({action:'connect',vm:'agent-box'});
+  x.scan.fail=true;assert.match(await call({action:'connect',vm:'tarsus-agent-box'}),/SSH가 아직 응답하지 않습니다/);x.scan.fail=false;
+  const needs=await call({action:'connect',vm:'tarsus-agent-box'});
   assert.match(needs,/호스트 키 지문 확인이 필요합니다/);assert.ok(needs.includes(x.hostKey.fingerprint));
   assert.equal((await x.ssh.overview(x.owner)).hosts.length,0,'nothing pinned without the console or the owner');
   server.console=cloudInitConsole('',[x.hostKey],false);
-  const connected=await call({action:'connect',vm:'agent-box'});
-  assert.match(connected,/SSH 호스트로 등록했습니다: 별칭 agent-box/);
-  const host=(await x.ssh.overview(x.owner)).hosts.find(item=>item.alias==='agent-box')!;
+  const connected=await call({action:'connect',vm:'tarsus-agent-box'});
+  assert.match(connected,/SSH 호스트로 등록했습니다: 별칭 tarsus-agent-box/);
+  const host=(await x.ssh.overview(x.owner)).hosts.find(item=>item.alias==='tarsus-agent-box')!;
   assert.equal(host.auth,'agentos-key');assert.equal(host.hostKey.fingerprint,x.hostKey.fingerprint);assert.equal(host.host,server.fixed);
-  assert.match(await call({action:'connect',vm:'agent-box'}),/이미 등록되어 있습니다: 별칭 agent-box/);
+  assert.match(await call({action:'connect',vm:'tarsus-agent-box'}),/이미 등록되어 있습니다: 별칭 tarsus-agent-box/);
   // A console key that differs from the live one is an error, never a pin.
-  const two=[...os.servers.values()].find(item=>item.name==='agent-two')!;two.status='ACTIVE';two.console=cloudInitConsole('',[ed25519()],false);
-  await assert.rejects(()=>call({action:'connect',vm:'agent-two'}),code('ssh_host_key_mismatch'));
+  const two=[...os.servers.values()].find(item=>item.name==='tarsus-agent-two')!;two.status='ACTIVE';two.console=cloudInitConsole('',[ed25519()],false);
+  await assert.rejects(()=>call({action:'connect',vm:'tarsus-agent-two'}),code('ssh_host_key_mismatch'));
   // Connecting or deleting the owner's VMs is refused.
   await assert.rejects(()=>call({action:'connect',vm:'owner-box'}),code('forbidden'));
   await assert.rejects(()=>call({action:'delete',vm:'owner-box'}),code('forbidden'));
@@ -160,22 +162,22 @@ test('OpenStack: agent create (prefix, markers, allowed sizes, maxVms, maxCreate
   assert.equal(os.servers.has(ownerVm.vm.id)&&os.servers.has(runner.id),true);
   // Delete the agent's own VM: server, security group and SSH host go.
   const groupsBefore=os.groups.size;
-  assert.match(await call({action:'delete',vm:'agent-box'}),/삭제했습니다 \(SSH 호스트 등록도 제거\)/);
+  assert.match(await call({action:'delete',vm:'tarsus-agent-box'}),/삭제했습니다 \(SSH 호스트 등록도 제거\)/);
   assert.equal(os.servers.has(server.id),false);assert.equal(os.groups.size,groupsBefore-1);
-  assert.equal((await x.ssh.overview(x.owner)).hosts.some(item=>item.alias==='agent-box'),false);
+  assert.equal((await x.ssh.overview(x.owner)).hosts.some(item=>item.alias==='tarsus-agent-box'),false);
   assert.equal((await x.service.accounts(x.owner)).accounts[0]!.agentCreated,1);
   // Switched off: no create, connect or delete any more (list still works).
   await x.service.updateAccount(x.owner,account.id,{agentManage:{enabled:false}});
-  await assert.rejects(()=>call({action:'delete',vm:'agent-two'}),code('remote_vm_agent_disabled'));
-  await assert.rejects(()=>call({action:'connect',vm:'agent-two'}),code('remote_vm_agent_disabled'));
-  assert.match(await call({action:'list'}),/agent-two.*\[에이전트\]/);
+  await assert.rejects(()=>call({action:'delete',vm:'tarsus-agent-two'}),code('remote_vm_agent_disabled'));
+  await assert.rejects(()=>call({action:'connect',vm:'tarsus-agent-two'}),code('remote_vm_agent_disabled'));
+  assert.match(await call({action:'list'}),/tarsus-agent-two.*\[에이전트\]/);
   const events=await x.events();
   const parsed=JSON.parse(events) as {type:string;payload:Record<string,unknown>}[];
-  const createdEvent=parsed.find(item=>item.type==='remote_vm.created'&&item.payload.name==='agent-box')!.payload;
+  const createdEvent=parsed.find(item=>item.type==='remote_vm.created'&&item.payload.name==='tarsus-agent-box')!.payload;
   assert.equal(createdEvent.createdBy,'agent');assert.equal(createdEvent.requester,'웹 콘솔 소유자');assert.equal(createdEvent.reason,'owner asked for a build test');assert.equal(createdEvent.sessionId,x.sessionId);
   const deletedEvent=parsed.find(item=>item.type==='remote_vm.deleted')!.payload;
   assert.equal(deletedEvent.createdBy,'agent');assert.deepEqual(deletedEvent.actor,{kind:'main',id:'native-main'});
-  assert.equal(parsed.find(item=>item.type==='ssh.host_registered'&&item.payload.alias==='agent-box')!.payload.owner,'agent:remote-vm:native-main');
+  assert.equal(parsed.find(item=>item.type==='ssh.host_registered'&&item.payload.alias==='tarsus-agent-box')!.payload.owner,'agent:remote-vm:native-main');
   assert.equal(events.includes(creds.password),false);
  }finally{await os.close();await checkIp.close();await x.f.close();}
 });
@@ -195,17 +197,22 @@ test('AWS and GCP: agent create carries the markers (EC2 tags, GCP labels + meta
   await assert.rejects(()=>call({action:'create',name:'x',image:'ami-0d111111111111111',size:'t3.micro',reason:'r'}),code('not_found'));
   await assert.rejects(()=>call({action:'create',account:'aws-lab',name:'x',image:'ami-0d111111111111111',size:'t3.micro',reason:'r'}),(error:Error)=>/sshCidr/.test(error.message));
   const made=await call({action:'create',account:'aws-lab',name:'ci',image:'ami-0d111111111111111',size:'t3.micro',sshCidr:'203.0.113.0/24',reason:'ci run for PR 12'});
-  assert.match(made,/agent-ci/);
-  const instance=[...aws.instances.values()].find(item=>item.name==='agent-ci')!;
-  assert.deepEqual(instance.tags,{Name:'agent-ci',agentos:'managed','agentos.createdBy':'agent','agentos.session':x.sessionId,'agentos.reason':'ci run for PR 12'});
+  assert.match(made,/tarsus-agent-ci/);
+  const instance=[...aws.instances.values()].find(item=>item.name==='tarsus-agent-ci')!;
+  const [instanceRow]=await x.f.db.sql`SELECT * FROM cloud_resources WHERE kind='instance' AND purpose=${'ci run for PR 12'}`;
+  const [publicIp]=await x.f.db.sql`SELECT description FROM cloud_resources WHERE parent_id=${instanceRow!.id} AND kind='floating_ip'`;
+  assert.deepEqual(instance.tags,{'public-ip':publicIp!.description,ledger:instanceRow!.id,creator:'AgentOS (Tarsus)',classification:'for testing',environment:'test',purpose:'ci run for PR 12',created:instanceRow!.created_at,removal:'not planned',Name:'tarsus-agent-ci',agentos:'managed','agentos.createdBy':'agent','agentos.session':x.sessionId,'agentos.reason':'ci run for PR 12'});
   await assert.rejects(()=>call({action:'delete',account:'aws-lab',vm:'legacy-web'}),code('forbidden'));
-  assert.match(await call({action:'delete',account:'aws-lab',vm:'agent-ci'}),/삭제했습니다/);assert.equal(instance.state,'terminated');
+  assert.match(await call({action:'delete',account:'aws-lab',vm:'tarsus-agent-ci'}),/삭제했습니다/);assert.equal(instance.state,'terminated');
   await call({action:'create',account:'gcp-lab',name:'gce',image:'projects/ubuntu-os-cloud/global/images/ubuntu-2404-lts-v20261201',size:'e2-small',sshCidr:'198.51.100.0/24',reason:'Needs Linux: kernel test'});
-  const vm=gcp.instances.get('asia-northeast3-a/agent-gce')!;
-  assert.deepEqual(vm.labels,{agentos:'managed','agentos-created-by':'agent','agentos-session':x.sessionId});
-  assert.deepEqual(vm.metadata.items.filter(item=>item.key.startsWith('agentos')),[{key:'agentos-created-by',value:'agent'},{key:'agentos-session',value:x.sessionId},{key:'agentos-reason',value:'Needs Linux: kernel test'}]);
+  const vm=gcp.instances.get('asia-northeast3-a/tarsus-agent-gce')!;
+  const [vmRow]=await x.f.db.sql`SELECT * FROM cloud_resources WHERE kind='instance' AND purpose=${'Needs Linux: kernel test'}`;
+  assert.equal(vm.description,vmRow!.description);
+  assert.deepEqual(vm.labels,{ledger:vmRow!.id,creator:'agentos-tarsus',classification:'for-testing',environment:'test',purpose:'needs-linux-kernel-test',created:String(vmRow!.created_at).toLowerCase().replace(/[^a-z0-9_-]+/g,'-'),removal:'not-planned',agentos:'managed','agentos-created-by':'agent','agentos-session':x.sessionId});
+  const gceParts=await x.f.db.sql`SELECT kind,description FROM cloud_resources WHERE parent_id=${vmRow!.id}`;
+  assert.deepEqual(vm.metadata.items.filter(item=>item.key.startsWith('agentos')),[{key:'agentos-created-by',value:'agent'},{key:'agentos-session',value:x.sessionId},{key:'agentos-reason',value:'Needs Linux: kernel test'},{key:'agentos-public-ip',value:gceParts.find(r=>r.kind==='floating_ip')!.description},{key:'agentos-nic',value:gceParts.find(r=>r.kind==='port')!.description}]);
   await assert.rejects(()=>call({action:'delete',account:'gcp-lab',vm:'old-db'}),code('forbidden'));
-  await call({action:'delete',account:'gcp-lab',vm:'agent-gce'});assert.equal(gcp.instances.has('asia-northeast3-a/agent-gce'),false);assert.equal(gcp.firewalls.size,0);
+  await call({action:'delete',account:'gcp-lab',vm:'tarsus-agent-gce'});assert.equal(gcp.instances.has('asia-northeast3-a/tarsus-agent-gce'),false);assert.equal(gcp.firewalls.size,0);
   const text=await x.events()+JSON.stringify(await x.service.accounts(x.owner))+await call({action:'options',account:'aws-lab'})+await call({action:'list'});
   for(const value of [secret,pem.slice(40,80),'PRIVATE KEY'])assert.equal(text.includes(value),false);
  }finally{await aws.close();await gcp.close();await x.f.close();}
@@ -235,7 +242,7 @@ test('tool authority: sub-agents read only; non-managers, automations, unknown a
   for(const requester of [{kind:'owner'},{kind:'slack',userId:'1',manager:true}] as NativeRequester[]){
    const call=x.tool(x.ctx(requester,'main',undefined));
    assert.match(await call({...spec,name:'ok-'+requester.kind}),/만들었습니다/);
-   assert.match(await call({action:'delete',vm:'agent-ok-'+requester.kind}),/삭제했습니다/);
+   assert.match(await call({action:'delete',vm:'tarsus-agent-ok-'+requester.kind}),/삭제했습니다/);
   }
   assert.equal(aws.calls.filter(call=>call.action==='RunInstances').length,2);
  }finally{await aws.close();await x.f.close();}
@@ -250,17 +257,17 @@ test('auto delete: agent VMs older than autoDeleteHours go at the sweep (time in
   const call=x.tool(x.ctx({kind:'owner'}));
   for(const name of ['old','gone'])await call({action:'create',name,image:OS_IMAGE,size:'f1',sshCidr:'192.0.2.0/24',reason:'auto delete test'});
   const ownerVm=await x.service.createVm(x.owner,account.id,{name:'owner-keep',image:OS_IMAGE,size:'f1',sshCidr:'192.0.2.0/24',confirm:true});
-  const listed=await x.service.listVms(x.owner,account.id),old=listed.vms.find(vm=>vm.name==='agent-old')!;
+  const listed=await x.service.listVms(x.owner,account.id),old=listed.vms.find(vm=>vm.name==='tarsus-agent-old')!;
   assert.ok(old.autoDeleteAt&&Date.parse(old.autoDeleteAt)>Date.now()+3600_000*1.9);assert.equal(listed.vms.find(vm=>vm.name==='owner-keep')!.autoDeleteAt,null);
-  assert.match(await call({action:'status',vm:'agent-old'}),/자동 삭제/);
+  assert.match(await call({action:'status',vm:'tarsus-agent-old'}),/자동 삭제/);
   // Not yet due.
   assert.deepEqual(await x.service.sweepAgentVms(new Date(Date.now()+3600_000)),[]);
   // Removed in the cloud by someone else: just marked.
-  const goneId=[...os.servers.values()].find(item=>item.name==='agent-gone')!.id;os.servers.delete(goneId);
+  const goneId=[...os.servers.values()].find(item=>item.name==='tarsus-agent-gone')!.id;os.servers.delete(goneId);
   // Due, but the cloud fails the delete: audited, kept for the next sweep.
   x.failing.deletes=true;
   const failed=await x.service.sweepAgentVms(new Date(Date.now()+3*3600_000));
-  assert.deepEqual(failed.map(item=>[item.name,item.outcome]).sort(),[['agent-gone','gone'],['agent-old','failed']]);
+  assert.deepEqual(failed.map(item=>[item.name,item.outcome]).sort(),[['tarsus-agent-gone','gone'],['tarsus-agent-old','failed']]);
   assert.equal(os.servers.has(old.id),true);assert.match(await x.events(),/remote_vm\.auto_delete_failed/);
   x.failing.deletes=false;
   // Switched off: the sweep leaves everything alone.
@@ -268,17 +275,17 @@ test('auto delete: agent VMs older than autoDeleteHours go at the sweep (time in
   assert.deepEqual(await x.service.sweepAgentVms(new Date(Date.now()+3*3600_000)),[]);
   await x.service.updateAccount(x.owner,account.id,{agentManage:{enabled:true}});
   const retried=await x.service.sweepAgentVms(new Date(Date.now()+3*3600_000));
-  assert.deepEqual(retried.map(item=>[item.name,item.outcome]),[['agent-old','deleted']]);
+  assert.deepEqual(retried.map(item=>[item.name,item.outcome]),[['tarsus-agent-old','deleted']]);
   assert.equal(os.servers.has(old.id),false);assert.equal(os.servers.has(ownerVm.vm.id),true,'the owner\'s VM is never auto-deleted');
   assert.equal((await x.service.accounts(x.owner)).accounts[0]!.agentCreated,0);
   const events=await x.events();assert.match(events,/remote_vm\.auto_deleted[^]*"alreadyGone":true/);assert.match(events,/remote_vm\.auto_deleted[^]*"autoDeleteHours":2/);
   // The in-Control timer runs the same sweep (record made older instead of waiting hours).
   await call({action:'create',name:'timer',image:OS_IMAGE,size:'f1',sshCidr:'192.0.2.0/24',reason:'timer'});
   const state=JSON.parse((await x.f.store.get('remote-vm.json'))!) as {vms:{name:string;createdAt:string}[]};
-  state.vms.find(vm=>vm.name==='agent-timer')!.createdAt=new Date(Date.now()-3*3600_000).toISOString();await x.f.store.set('remote-vm.json',JSON.stringify(state));
+  state.vms.find(vm=>vm.name==='tarsus-agent-timer')!.createdAt=new Date(Date.now()-3*3600_000).toISOString();await x.f.store.set('remote-vm.json',JSON.stringify(state));
   x.service.startAutoDelete({firstMs:5,intervalMs:50});
-  try{for(let index=0;index<200&&[...os.servers.values()].some(item=>item.name==='agent-timer');index++)await new Promise(resolve=>setTimeout(resolve,20));}
+  try{for(let index=0;index<200&&[...os.servers.values()].some(item=>item.name==='tarsus-agent-timer');index++)await new Promise(resolve=>setTimeout(resolve,20));}
   finally{x.service.stopAutoDelete();}
-  assert.equal([...os.servers.values()].some(item=>item.name==='agent-timer'),false);
+  assert.equal([...os.servers.values()].some(item=>item.name==='tarsus-agent-timer'),false);
  }finally{await os.close();await x.f.close();}
 });

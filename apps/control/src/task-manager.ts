@@ -1,3 +1,4 @@
+import {localCommands} from './exec-observation.ts';
 import {execFile,spawn as nodeSpawn,type ChildProcess} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {Resolver} from 'node:dns/promises';
@@ -224,7 +225,7 @@ export class TaskManagerService {
  }
  private async collectProcesses(at:number):Promise<TaskProcessList>{
   const read=await this.readProcesses();
-  const base={sampledAt:at,platform:this.platform,selfUid:this.selfUid,controlPid:this.selfPid};
+  const base={localCommands:await localCommands(),sampledAt:at,platform:this.platform,selfUid:this.selfUid,controlPid:this.selfPid};
   if(!read)return {...base,rows:[],omitted:0,source:'none',error:this.platform==='darwin'||this.platform==='linux'?'프로세스 목록을 읽지 못했습니다.':'이 운영체제는 지원하지 않습니다.'};
   const context=this.context(read.rows),rows=read.rows.slice(0,MAX_PROCESSES).map(row=>this.view(row,context,at));
   this.previousCpu=new Map(read.rows.filter(row=>row.cpuTimeSeconds!==null).map(row=>[row.pid,{identity:row.startIdentity,seconds:row.cpuTimeSeconds!,at}]));

@@ -1,3 +1,4 @@
+import {LocalCommandList} from './task-manager-commands.tsx';
 import {useEffect,useId,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import type {TaskNetwork,TaskProcess,TaskProcessDetail,TaskProcessList,TaskResources} from '@agent-os/contracts/task-manager';
@@ -234,6 +235,7 @@ export function TaskManagerPage(){
      </div>
      {dataError&&<p className="tm-error" role="alert">프로세스 목록을 불러오지 못했습니다: {dataError.message}</p>}
      {processes.data?.source==='host-sensors'&&<p className="tm-notice" role="status">ps를 실행할 수 없어 센서 표본으로 대신 표시합니다. 부모 PID·상태·명령줄은 알 수 없습니다.</p>}
+     <LocalCommandList view={processes.data?.localCommands} notice={done}/>
      <ProcessTable rows={visible} columns={tabColumns[tab]} sort={sort} onSort={onSort} tree={tree} selected={selected} onSelect={setSelected} onOpen={pid=>{setSelected(pid);setInspector(true);}} collapsed={collapsed} onToggle={pid=>setCollapsed(current=>{const next=new Set(current);if(next.has(pid))next.delete(pid);else next.add(pid);return next;})}/>
     </>}
     {tab==='gpu'&&<GpuSummary resources={resources.data}/>}

@@ -3,6 +3,8 @@ import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
 import {readFile,readdir,readlink} from 'node:fs/promises';
 import {join} from 'node:path';
+/** The worker's own entry: the emitted main.js of a package (this file is then .js too), else the TypeScript through the tsx loader. */
+const workerEntry=()=>import.meta.url.endsWith('.js')?['--enable-source-maps',fileURLToPath(new URL('./main.js',import.meta.url))]:['--import','/opt/agent-os/node_modules/tsx/dist/loader.mjs',fileURLToPath(new URL('./main.ts',import.meta.url))];
 import {fileURLToPath} from 'node:url';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -67,7 +69,7 @@ export class RunnerDaemon{
   const trustEnv=await nativeTrustEnvironment();
   const journal:RunJournal={version:1,identity:{agentId:this.identity.agentId,sandboxId:this.identity.sandboxId,generation:this.identity.generation},active:{runId:command.input.runId,sessionId:command.input.sessionId,leaseEpoch:command.leaseEpoch,state:'running',lastSourceSeq:0,ackSourceSeq:0,quiescent:false},command,workerToken:randomBytes(32).toString('base64url'),mcpToken:randomBytes(32).toString('base64url'),events:[],tools:[],startedAt:new Date().toISOString()};
   await atomicJson(known,journal);await atomicJson(this.activePath,{runId:command.input.runId});this.current=journal;
-  const child=spawn(process.execPath,['--import','/opt/agent-os/node_modules/tsx/dist/loader.mjs',fileURLToPath(new URL('./main.ts',import.meta.url)),'--worker',known],{detached:true,stdio:'ignore',cwd:this.workDir,env:{PATH:'/usr/local/bin:/usr/bin:/bin',HOME:join(this.stateDir,'home'),LANG:'C.UTF-8',NODE_ENV:'production',DOCKER_HOST:'unix:///sandbox/work/state/docker.sock',DOCKER_BUILDKIT:'0',...trustEnv}});child.once('error',()=>{});child.unref();
+  const child=spawn(process.execPath,[...workerEntry(),'--worker',known],{detached:true,stdio:'ignore',cwd:this.workDir,env:{PATH:'/usr/local/bin:/usr/bin:/bin',HOME:join(this.stateDir,'home'),LANG:'C.UTF-8',NODE_ENV:'production',DOCKER_HOST:'unix:///sandbox/work/state/docker.sock',DOCKER_BUILDKIT:'0',...trustEnv}});child.once('error',()=>{});child.unref();
   const deadline=Date.now()+10000;while(Date.now()<deadline){await this.load();if(this.current?.workerReady){await this.worker('/snapshot');return;}if(this.current&&this.current.active.state!=='running'){await this.reconcile();return;}await delay(50);}throw new AppError('operation_uncertain','Worker startup not confirmed; execution remains reserved',503);
  });}
  private assertRun(runId:string,epoch:number){if(!this.current||this.current.active.runId!==runId||this.current.active.leaseEpoch!==epoch)throw new AppError('stale_execution_epoch','Command does not own current execution',409);}

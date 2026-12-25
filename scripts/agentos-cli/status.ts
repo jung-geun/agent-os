@@ -4,6 +4,7 @@ import type {CliOverview} from '@agent-os/contracts/local-cli';
 import {inspectGateway} from '@agent-os/runtime';
 import {PrivateStore,loadConfig,readPrivateConfig} from '../../apps/control/src/config.ts';
 import {gatewayConfiguration,lastSupervisorError} from '../services.ts';
+import {supervisorImplementation,type SupervisorImplementation} from '../rust-supervisor.ts';
 import {ControlClient,ControlError} from './client.ts';
 import {serviceNames,serviceState,type ServiceName} from './doctor.ts';
 import {readGenerations,type GenerationLine} from './zero-downtime.ts';
@@ -13,7 +14,7 @@ import {readGenerations,type GenerationLine} from './zero-downtime.ts';
  * health and, through the local CLI token, the agent/Discord/model/upgrade overview. Nothing here starts or stops anything.
  */
 
-export interface ServiceLine {name:ServiceName|'gateway';running:boolean;pid:number|null;note:string|null}
+export interface ServiceLine {name:ServiceName|'gateway';running:boolean;pid:number|null;note:string|null;/** The supervisor only: which program runs. */implementation?:SupervisorImplementation}
 export interface StatusSnapshot {
  home:string;port:number;at:string;
  services:ServiceLine[];
@@ -35,7 +36,7 @@ export async function collectStatus(home:string,root:string,client?:ControlClien
   const state=await serviceState(privateDir,name,root);
   // A running supervisor that keeps failing (e.g. no host bridge, so no Control) says why: its latest error from supervisor-state.json.
   const failing=name==='supervisor'&&state.alive&&!state.problem?await lastSupervisorError(new PrivateStore(privateDir)):undefined;
-  services.push({name,running:state.alive,pid:state.alive?state.record?.pid??null:null,note:state.problem??(state.alive&&state.own===false?'다른 설치에서 시작됨':failing?'최근 오류 ('+failing.at+(failing.count>1?', '+failing.count+'회':'')+'): '+failing.message:null)});
+  services.push({name,running:state.alive,pid:state.alive?state.record?.pid??null:null,note:state.problem??(state.alive&&state.own===false?'다른 설치에서 시작됨':failing?'최근 오류 ('+failing.at+(failing.count>1?', '+failing.count+'회':'')+'): '+failing.message:null),...name==='supervisor'&&state.alive&&state.record?{implementation:supervisorImplementation(state.record.command)}:{}});
  }
  const gateway=await loadConfig(home).then(config=>inspectGateway(gatewayConfiguration(config)),()=>null).catch(()=>null);
  services.push({name:'gateway',running:gateway?.state==='running',pid:gateway?.state==='running'?gateway.pid??null:null,note:gateway?null:'확인 못 함'});

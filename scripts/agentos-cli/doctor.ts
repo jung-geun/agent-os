@@ -2,9 +2,12 @@ import {constants,realpathSync} from 'node:fs';
 import {access,lstat,readFile,readdir,statfs} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {dirname,join,sep} from 'node:path';
+import {entryEndsWith,entryForms} from '../entry-command.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
 import {UpgradeProposal,upgradeBusyStates} from '@agent-os/contracts/upgrade';
+import {jobRunner} from '@agent-os/contracts/npm-package';
+import {jobRunnerAvailable} from '../../apps/control/src/native-job-process.ts';
 import {isSupportedNodeRuntime} from '@agent-os/contracts/node-runtime';
 import type {CliOverview} from '@agent-os/contracts/local-cli';
 import {editionLabel,editionProfiles,type BootcStatus,type EditionInfo} from '@agent-os/contracts/edition';
@@ -17,6 +20,7 @@ import {execSandboxStatus,sandboxHint} from '../../apps/control/src/native-exec-
 import {SshAgentLocator,describeAgentSource} from '../../apps/control/src/ssh-agent-socket.ts';
 import {command,doctor as hostDoctor,userManagerEnvironment} from '../doctor.ts';
 import {gatewayConfiguration,processIdentity,systemdExecArg,systemdUnitName,systemdUnitPath} from '../services.ts';
+import {supervisorImplementation} from '../rust-supervisor.ts';
 import {ControlClient,ControlError} from './client.ts';
 import {cliLinkState} from './install-cli.ts';
 import {logPath,summarizeErrors,tailLines} from './logs.ts';
@@ -108,7 +112,7 @@ export const ownsEntry=(root:string,record:{entry:string})=>record.entry.startsW
  * the same home (a zero-downtime update started it from <home>/releases/<version>); a CLI of any release of that home owns it.
  */
 export function ownsGenerationEntry(privateDir:string,root:string,record:{entry:string}){
- if(!record.entry.endsWith('/apps/control/src/main.ts'))return false;
+ if(!entryEndsWith(record.entry,'apps/control/src/main.ts'))return false;
  const home=dirname(privateDir),real=(path:string)=>{try{return realpathSync(path);}catch{return path;}};
  const releases=withSep(real(join(home,'releases'))),ownRoot=real(root);
  return real(record.entry).startsWith(releases)&&(ownRoot.startsWith(releases)||ownRoot===real(join(home,'current')));
@@ -119,7 +123,7 @@ export function pidDead(pid:number):boolean{
 }
 const psLines=async()=>{const result=await command('/bin/ps',['-axo','pid=,command='],{timeout:5000});return result.code===0?result.stdout.split('\n').map(line=>line.trim()).filter(Boolean):[];};
 /** A running upgrade runner (scripts/agent-os.ts upgrade run|revert|recover) for any install. */
-export const runnerRunning=(lines:readonly string[])=>lines.some(line=>/agent-os\.ts upgrade (run|revert|recover)\b/.test(line));
+export const runnerRunning=(lines:readonly string[])=>lines.some(line=>/agent-os\.(ts|js) upgrade (run|revert|recover)\b/.test(line));
 
 const tally=(checks:readonly DoctorCheck[])=>{const summary:Record<CheckState,number>={ok:0,warn:0,error:0,info:0};for(const check of checks)summary[check.state]++;return summary;};
 const message=(error:unknown)=>redact(error instanceof Error?error.message:String(error)).slice(0,300);
@@ -151,6 +155,8 @@ export async function runDoctor(options:DoctorOptions):Promise<DoctorReport>{
   const ok=isSupportedNodeRuntime(process.versions.node);
   add({id:'node',group:'기본',title:'Node 버전',state:ok?'ok':'error',detail:process.versions.node+(engines?' (필요: '+engines+')':'')+(ok?'':' — AgentOS는 Node 24.22.1 이상 24.x에서만 안전하게 동작합니다. <home>/runtime/node의 고정 런타임이나 Node 24를 쓰세요.')});
  });
+ const nativeRunner=jobRunnerAvailable(join(root,jobRunner.target));
+ add({id:'job-runner',group:'기본',title:'백그라운드 명령 실행기',state:nativeRunner?'ok':'warn',detail:nativeRunner?'Rust 실행기를 사용할 수 있습니다.':'Rust 실행 파일이 없거나 실행 권한이 없어 Node 실행기를 사용합니다.'});
  if(!options.skipHostTools)await guard('host-tools','기본','호스트 도구',async()=>{
   for(const item of await withTimeout(linux?hostDoctor(home,{platform:'linux',edition}):hostDoctor(home,{edition}),60_000,'호스트 도구 점검')){
    // edition: the first line already; bootc: its own check in the upgrade group.
@@ -229,7 +235,7 @@ export async function runDoctor(options:DoctorOptions):Promise<DoctorReport>{
    continue;
   }
   add({id:'service:'+state.name,group:'서비스',title,state:state.own===false?'warn':'ok',
-   detail:'실행 중 (pid '+state.record.pid+(state.record.supervision?', '+(state.record.supervision==='standalone'?'백그라운드':linux?'systemd/포그라운드':'LaunchAgent/포그라운드'):'')+')'+(state.own===false?' — 다른 설치('+installOf(state.record.entry)+')에서 시작됨':'')});
+   detail:'실행 중 (pid '+state.record.pid+(state.name==='supervisor'?', '+(supervisorImplementation(state.record.command)==='rust'?'Rust':'TypeScript'):'')+(state.record.supervision?', '+(state.record.supervision==='standalone'?'백그라운드':linux?'systemd/포그라운드':'LaunchAgent/포그라운드'):'')+')'+(state.own===false?' — 다른 설치('+installOf(state.record.entry)+')에서 시작됨':'')});
  }
  if(ownInstall===false)add({id:'install',group:'서비스',title:'설치 위치',state:'warn',detail:'이 홈의 서비스는 '+installOf(foreignRoot??'')+'에서 시작되었습니다. 지금 agentos는 '+root+'에서 실행 중이라 서비스 시작·재시작·업그레이드 복구는 하지 않습니다. 그 설치의 agentos를 쓰세요.'+(installMethod==='npm'?' 이 릴리스 번들 설치로 옮기려면: agentos switch-install --dry-run':'')});
  add({id:'control:health',group:'서비스',title:'Control 응답 (/api/health)',state:health.ok?'ok':'error',
@@ -249,7 +255,7 @@ export async function runDoctor(options:DoctorOptions):Promise<DoctorReport>{
    const missing=(error as NodeJS.ErrnoException).code==='ENOENT';
    add({id:'launchagent',group:'서비스',title:'로그인 시 자동 시작 (LaunchAgent)',state:missing?'info':'warn',detail:missing?'설치 안 됨 (선택: pnpm agent-os install-service)':'plist를 읽을 수 없습니다'+unreadable(error)});return;
   }
-  const forHome=text.includes('<string>'+escapeXml(home)+'</string>'),forRoot=text.includes(escapeXml(join(root,'scripts/agent-os.ts')));
+  const forHome=text.includes('<string>'+escapeXml(home)+'</string>'),forRoot=entryForms(join(root,'scripts/agent-os.ts')).some(form=>text.includes(escapeXml(form)));
   const loaded=process.platform==='darwin'?(await command('/bin/launchctl',['print','gui/'+process.getuid?.()+'/ai.agent-os.control'],{timeout:5000}).catch(()=>({code:1,stdout:'',stderr:''}))):{code:1,stdout:'',stderr:''};
   const stateLine=/^\s*state = (.*)$/m.exec(loaded.stdout)?.[1]??null;
   add({id:'launchagent',group:'서비스',title:'로그인 시 자동 시작 (LaunchAgent)',state:!forHome?'info':loaded.code===0?'ok':'warn',
@@ -401,7 +407,7 @@ export async function runDoctor(options:DoctorOptions):Promise<DoctorReport>{
 const unreadable=(error:unknown)=>{const code=(error as NodeJS.ErrnoException)?.code;return code?' ('+code+')':'';};
 const escapeXml=(value:string)=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const clipLine=(text:string)=>{const line=redact(text.replace(/\s+/g,' ').trim());return line.length>120?line.slice(0,119)+'…':line;};
-const installOf=(entry:string)=>entry.replace(/\/(apps\/control\/src\/main\.ts|scripts\/agent-os\.ts|\.build\/host-bridge\/host-bridge|apps\/host-bridge\/src\/main\.ts)$/,'');
+const installOf=(entry:string)=>entry.replace(/\/(apps\/control\/src\/main\.(?:ts|js)|scripts\/agent-os\.(?:ts|js)|\.build\/host-bridge\/host-bridge|apps\/host-bridge\/src\/main\.ts)$/,'');
 const discordState=(state:string)=>({off:'꺼짐',connecting:'연결 중',ready:'연결됨',error:'오류'} as Record<string,string>)[state]??state;
 function serviceTitle(name:ServiceName){return {supervisor:'감독 프로세스 (supervisor)',control:'Control',['host-bridge']:'host-bridge'}[name];}
 function hostTitle(name:string){
@@ -453,7 +459,7 @@ async function systemdUnitCheck(home:string,root:string,userHome:string,env:Node
   const missing=(error as NodeJS.ErrnoException).code==='ENOENT';
   return {...base,state:missing?'info':'warn',detail:missing?'설치 안 됨 (선택: pnpm agent-os install-service)':path+'을(를) 읽을 수 없습니다'+unreadable(error)};
  }
- const forHome=text.includes(systemdExecArg(home)),forRoot=text.includes(systemdExecArg(join(root,'scripts/agent-os.ts')));
+ const forHome=text.includes(systemdExecArg(home)),forRoot=entryForms(join(root,'scripts/agent-os.ts')).some(form=>text.includes(systemdExecArg(form)));
  if(!forHome)return {...base,state:'info',detail:'다른 홈의 유닛입니다 ('+path+')'};
  const run=systemctl??((args:string[])=>command('systemctl',['--user',...args],{env:userManagerEnvironment(env),timeout:5000}));
  const query=await run(['show','--property=UnitFileState,ActiveState,SubState',systemdUnitName]).catch(()=>({code:1,stdout:'',stderr:''}));

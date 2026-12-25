@@ -33,7 +33,7 @@ describe('TypeScript entry points under node_modules (bundle installs)',()=>{
 
  it('the provider worker and the computer MCP server are started with tsx/esm, not type stripping',()=>{
   const providers=readFileSync(fileURLToPath(new URL('../../packages/providers/src/index.ts',import.meta.url)),'utf8');
-  const fork=/fork\(new URL\('\.\/worker\.ts'[^\n]*/.exec(providers)?.[0]??'';
+  const fork=/fork\(new URL\(compiled \? '\.\/worker\.js' : '\.\/worker\.ts'[^\n]*/.exec(providers)?.[0]??'';
   expect(fork).toContain("'--import', import.meta.resolve('tsx/esm')");
   expect(fork).not.toContain('--experimental-transform-types');
   const args=(computerMcpConfiguration({home:'/agent-os',connectionId:'00000000-0000-4000-8000-000000000000'}).mcp_servers.agentos as {args:string[]}).args;

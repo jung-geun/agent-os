@@ -1,0 +1,32 @@
+{
+  "n": 0,
+  "elapsed": 30000.386731,
+  "cpuPct": 0.27047651327825145,
+  "queries": 134,
+  "timers": 41,
+  "sqlMs": 7.451749000008931,
+  "peak": 424239104,
+  "processMaxKiB": 414296,
+  "startMemory": {
+    "rss": 423976960,
+    "heapTotal": 275070976,
+    "heapUsed": 129831320,
+    "external": 14614420,
+    "arrayBuffers": 9974962
+  },
+  "endMemory": {
+    "rss": 424239104,
+    "heapTotal": 275218432,
+    "heapUsed": 138248720,
+    "external": 14952944,
+    "arrayBuffers": 10313446
+  },
+  "tools": 0,
+  "deltas": 0,
+  "bytes": 65,
+  "load": [
+    22.98,
+    23.43,
+    23.48
+  ]
+}

@@ -1,3 +1,5 @@
+import {heavySlots} from '../../apps/control/src/exec-load.ts';
+import {hostProfile,machineProfile} from '../../apps/control/src/machine-profile.ts';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -17,14 +19,17 @@ const waitFor=async(check:()=>Promise<boolean>|boolean,ms=15_000)=>{
 };
 
 describe('agent.limits (native-limits.ts)',()=>{
- it('defaults to 64 children per run, 64 running, 8 conversations; keeps every number inside its safe cap',async()=>{
-  expect(defaultAgentLimits).toEqual({childrenPerRun:64,activeAgents:64,concurrentMainRuns:8,perAccount:12});
-  expect(nativeLimits).toMatchObject({maxChildrenPerRun:64,maxActiveAgents:64,maxConcurrentMainRuns:8});
+ it('uses machine defaults and keeps every number inside its safe cap',async()=>{
+  const large={childrenPerRun:64,activeAgents:64,concurrentMainRuns:8,perAccount:12,backgroundJobs:6},small={childrenPerRun:12,activeAgents:64,concurrentMainRuns:4,perAccount:12,backgroundJobs:2};
+  expect(machineProfile(8*1024**3)).toMatchObject({...small,browserIdleMs:120000,outputWorkerIdleMs:1000});
+  expect(machineProfile(8*1024**3+1)).toMatchObject({...large,browserIdleMs:600000,outputWorkerIdleMs:5000});
+  expect(defaultAgentLimits).toEqual({...hostProfile.small?small:large,heavyCommandSlots:heavySlots()});
+  expect(nativeLimits).toMatchObject({maxChildrenPerRun:defaultAgentLimits.childrenPerRun,maxActiveAgents:defaultAgentLimits.activeAgents,maxConcurrentMainRuns:defaultAgentLimits.concurrentMainRuns});
   const files=new Map<string,string>(),store={get:async(name:string)=>files.get(name),set:async(name:string,value:string)=>{files.set(name,value);}};
   expect(await readAgentLimits(store)).toEqual(defaultAgentLimits);
   // A number out of range in the file falls back to its default; the others are kept.
-  files.set(agentLimitsFile,JSON.stringify({activeAgents:100,childrenPerRun:9999}));
-  expect(await readAgentLimits(store)).toEqual({...defaultAgentLimits,activeAgents:100});
+  files.set(agentLimitsFile,JSON.stringify({activeAgents:100,childrenPerRun:9999,heavyCommandSlots:7}));
+  expect(await readAgentLimits(store)).toEqual({...defaultAgentLimits,activeAgents:100,heavyCommandSlots:7});
   expect(parseAgentLimits({childrenPerRun:'128',perAccount:null},defaultAgentLimits)).toEqual({...defaultAgentLimits,childrenPerRun:128});
   expect(()=>parseAgentLimits({activeAgents:agentLimitRanges.activeAgents.max+1},defaultAgentLimits)).toThrow(/안전 상한/);
   expect(()=>parseAgentLimits({nope:1},defaultAgentLimits)).toThrow(/없는 항목/);
@@ -35,9 +40,9 @@ describe('agent.limits (native-limits.ts)',()=>{
   await limits!.write(await limits!.parse({concurrentMainRuns:12}));
   expect((await readAgentLimits(store)).concurrentMainRuns).toBe(12);
   // A slot: fewer children run than activeAgents, and the account has room.
-  expect(slotFree({running:63,limits:defaultAgentLimits})).toBe(true);
-  expect(slotFree({running:64,limits:defaultAgentLimits})).toBe(false);
-  expect(slotFree({running:1,limits:defaultAgentLimits,accountRunning:12})).toBe(false);
+  expect(slotFree({running:defaultAgentLimits.activeAgents-1,limits:defaultAgentLimits})).toBe(true);
+  expect(slotFree({running:defaultAgentLimits.activeAgents,limits:defaultAgentLimits})).toBe(false);
+  expect(slotFree({running:1,limits:defaultAgentLimits,accountRunning:defaultAgentLimits.perAccount})).toBe(false);
  });
 });
 
@@ -46,9 +51,9 @@ describe('agent limits and the waiting room in a running service',()=>{
  const services:NativeAgentService[]=[];
  beforeEach(async()=>{f=await integrationFixture();workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});},60000);
  afterEach(async()=>{for(const service of services.splice(0))await service.close();await f?.close();},60000);
- async function make(decide:Parameters<typeof scriptedModel>[0]){
+ async function make(decide:Parameters<typeof scriptedModel>[0],options:{childWaitNoticeMs?:number}={}){
   const model=scriptedModel(decide);
-  const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});}});
+  const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'bare_metal',evidence:['test']},models:model.api,store:f.store,...options,audit:async(type,payload)=>{await appendEvent(f.db.sql,{type,payload});}});
   // The shipped skills are searchable as in production (skill_read comes with the workshop).
   installSkillWorkshop(service,new SkillWorkshop({db:f.db,store:f.store,agent:service as unknown as ConstructorParameters<typeof SkillWorkshop>[0]['agent']}));
   services.push(service);await service.start();
@@ -59,7 +64,7 @@ describe('agent limits and the waiting room in a running service',()=>{
  const firstUser=(request:Parameters<Parameters<typeof scriptedModel>[0]>[0])=>userTexts(request)[0]??'';
 
  it.each(['activeAgents','perAccount'] as const)('queues children past %s instead of refusing them and starts them as slots free; refuses past childrenPerRun',async limit=>{
-  await f.store.set(agentLimitsFile,JSON.stringify({activeAgents:limit==='activeAgents'?2:64,perAccount:limit==='perAccount'?3:12,childrenPerRun:4}));
+  await f.store.set(agentLimitsFile,JSON.stringify({activeAgents:limit==='activeAgents'?2:64,perAccount:limit==='perAccount'?2:12,childrenPerRun:4}));
   let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
   const {service}=await make((request):Turn=>{
    if(isChild(request))return {hold,text:'child finished'};
@@ -77,7 +82,7 @@ describe('agent limits and the waiting room in a running service',()=>{
   await waitFor(async()=>{const runs=await children();return runs.length===4&&runs.filter(run=>run.state==='queued').length===2;});
   expect((await children()).filter(run=>run.state==='running')).toHaveLength(2);
   const waiting=(await service.detail(session.id,true)).runs.filter(run=>run.state==='queued');expect(waiting).toHaveLength(2);
-  for(const run of waiting){expect(run.waitReason).toContain('agent.limits.'+limit);if(limit==='perAccount')expect(run.waitReason).toContain('대화 포함 3/3');}
+  for(const run of waiting){expect(run.waitReason).toContain('agent.limits.'+limit);expect(run.waitReason).toContain('하위 에이전트 2/2');}
   expect((await children()).every(run=>run.waitReason===undefined)).toBe(true); // old strict clients
   release();
   const result=await service.completion(accepted.runId,AbortSignal.timeout(30_000));
@@ -89,7 +94,26 @@ describe('agent limits and the waiting room in a running service',()=>{
   const spawned=detail.events.filter(event=>event.runId===accepted.runId&&event.type==='tool.result'&&event.payload.name==='spawn_agent');
   expect(spawned.filter(event=>event.payload.isError)).toHaveLength(1);
   expect(JSON.stringify(spawned.find(event=>event.payload.isError)?.payload)).toContain('최대 4개');
-  expect(JSON.stringify(spawned)).toContain('It is queued');
+  // The real limit is named, not always activeAgents (0.1.52 said "64 sub-agents already run" for the account limit).
+  expect(JSON.stringify(spawned)).toContain('It is queued: agent.limits.'+limit);expect(JSON.stringify(spawned)).toContain('do this work yourself');
+ },60000);
+
+ it('tells the parent once to do the work itself when a child still waits for a slot',async()=>{
+  await f.store.set(agentLimitsFile,JSON.stringify({activeAgents:2}));
+  const hold=new Promise<void>(()=>undefined),note='아직 시작하지 못했습니다';
+  const {service,model}=await make((request):Turn=>{
+   if(isChild(request))return {hold,text:'never'};
+   const results=toolResults(request),ids=results.filter(item=>item.name==='spawn_agent').flatMap(item=>/agent ([0-9a-f-]{36})/.exec(item.text)?.[1]??[]);
+   if(!results.length)return {tools:Array.from({length:3},(_,index)=>({name:'spawn_agent',args:{role:'task',task:'part '+index}}))};
+   if(results.some(item=>item.name==='cancel_agent'))return {text:'done myself'};
+   if(userTexts(request).some(text=>text.includes(note)))return {tools:ids.map(runId=>({name:'cancel_agent',args:{runId}}))};
+   return {tools:[{name:'wait_agent',args:{runIds:ids,timeoutMs:1000}}]};
+  },{childWaitNoticeMs:200});
+  await service.reloadLimits();
+  const session=await service.createSession({}),accepted=await service.submit(session.id,{message:'나눠서 해줘',idempotencyKey:'late'});
+  expect(await service.completion(accepted.runId,AbortSignal.timeout(30_000))).toMatchObject({state:'succeeded',finalText:'done myself'});
+  const told=userTexts(model.requests.filter(request=>!isChild(request)).at(-1)!).filter(text=>text.includes(note));
+  expect(told).toHaveLength(1);expect(told[0]).toContain('agent.limits.activeAgents');expect(told[0]).toContain('직접 하세요');
  },60000);
 
  it('does not count a resumed child as a new one',async()=>{

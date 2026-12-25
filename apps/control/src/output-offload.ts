@@ -1,3 +1,4 @@
+import {hostProfile} from './machine-profile.ts';
 import {Worker} from 'node:worker_threads';
 import type {OutputPlan} from './output-plan.ts';
 
@@ -15,7 +16,7 @@ export function planLargeOutput(raw:string,limit:number,save:boolean):Promise<Ou
    const exit=()=>fail();w.once('message',message);w.once('error',fail);w.once('exit',exit);
    try{w.postMessage([raw,limit,save]);}catch{fail();}
   });}catch(e){worker=undefined;await w.terminate();throw e;}
-  finally{if(worker===w){idle=setTimeout(()=>{worker=undefined;void w.terminate();},5000);idle.unref();w.unref();}}
+  finally{if(worker===w){idle=setTimeout(()=>{worker=undefined;void w.terminate();},hostProfile.outputWorkerIdleMs);idle.unref();w.unref();}}
  });
  tail=work.then(()=>{},()=>{});return work;
 }
