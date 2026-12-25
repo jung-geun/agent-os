@@ -2,6 +2,7 @@ import {useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {actions,reasons,type Action,type HousekeepingSettings as Settings,type HousekeepingView,type Kind} from '@agent-os/contracts/housekeeping';
 import {api} from './api.ts';
+import {StorageCleanSettings} from './storage-clean-settings.tsx';
 import './housekeeping-settings.css';
 const key=['housekeeping'],url='/api/housekeeping';
 const kinds:Record<Kind,string>={cron:'크론',hook:'훅',skill:'스킬',tool:'도구',mcp:'MCP 서버',host:'개발 컴퓨터'};
@@ -20,7 +21,8 @@ export function HousekeepingSettings(){const cache=useQueryClient(),q=useQuery({
  const v=q.data,visible=v?.items.filter(i=>tab==='all'||i.kind===tab)??[],picked=visible.filter(i=>selected.includes(i.key));
  async function send(path:string,body:unknown,success:string,method='POST'){if(busy)return;wait(true);error('');note('');try{const next=await api<HousekeepingView>(url+path,body,method);cache.setQueryData(key,next);void cache.invalidateQueries({queryKey:['housekeeping-notice']});select([]);ask(false);note(success);}catch(e){error(e instanceof Error?e.message:'요청하지 못했습니다.');await q.refetch();}finally{wait(false);}}
  function apply(action:Action){void send('/apply',{selected:picked.map(({key,revision})=>({key,revision})),action,confirmDelete:action==='delete'&&confirm},`${picked.length}건에 ‘${actions[action]}’ 적용했습니다.`);}
- return <section className="mac-pane hk-pane" aria-labelledby="hk-title"><h2 id="hk-title">정리</h2><p>안 쓰거나 고장 난 항목을 함께 살펴보세요. 삭제는 직접 확인한 경우에만 적용됩니다.</p>
+ return <section className="mac-pane hk-pane" aria-labelledby="hk-title"><h2 id="hk-title">정리</h2><p>안 쓰거나 고장 난 항목을 함께 살펴보세요. 아래 도구·자동화 제안은 직접 확인한 뒤 삭제할 수 있습니다.</p>
+ <StorageCleanSettings/>
  {q.error&&<p role="alert">{q.error.message}</p>}{err&&<p role="alert">{err}</p>}{message&&<p role="status">{message}</p>}{!v&&!q.error&&<p role="status">점검 기록 읽는 중…</p>}
  {v&&<><div className="hk-summary"><div>마지막 점검 <strong>{date(v.last)}</strong></div><div>다음 점검 <strong>{v.next===null?'예약 꺼짐':date(v.next)}</strong></div><button disabled={busy} onClick={()=>void send('/run',{},'점검을 마쳤습니다.')}>지금 점검</button></div>
  <nav aria-label="정리 종류">{(['all',...Object.keys(kinds),'archive'] as const).map(k=><button key={k} aria-pressed={tab===k} disabled={busy} onClick={()=>{setTab(k as typeof tab);select([]);ask(false);}}>{k==='all'?'전체':k==='archive'?`보관함 (${v.archive.length})`:kinds[k as Kind]}</button>)}</nav>

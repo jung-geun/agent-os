@@ -23,6 +23,7 @@ describe('a long conversation opens quickly',()=>{
   expect(detail.truncated).toBe(true);
   // A page, not the whole history: 500 steps of up to a few KB each.
   expect(Buffer.byteLength(result)).toBeLessThan(2_500_000);
+  expect(statements.some(statement=>/FROM native_events e JOIN native_runs/.test(statement.sql))).toBe(true);
   expect(statements.length).toBeLessThanOrEqual(6);
   const scans=statements.flatMap(statement=>fullScans(f.config.databasePath,statement.sql,statement.params).map(line=>line+'  ← '+statement.sql.slice(0,120)));
   expect(scans.filter(line=>/native_events| [eqo] /.test(line))).toEqual([]);
@@ -33,7 +34,7 @@ describe('a long conversation opens quickly',()=>{
   for(const path of ['/api/native-agent/sessions/'+id,'/api/native-agent/sessions/'+id+'/context','/api/native-agent/sessions']){
    await fetch(base+path).then(response=>response.text());
    const began=performance.now();
-   const {statements,sqlMs}=await countSql(async()=>{const response=await fetch(base+path);expect(response.ok,path).toBe(true);return response.text();});
+   const {statements,sqlMs}=await countSql(async()=>{const response=await fetch(base+path);expect(response.ok,path).toBe(true);return response.text();},true);
    const ms=performance.now()-began;
    // Generous bounds (a loaded test machine), far under the seconds a scan per run took.
    expect(sqlMs,path).toBeLessThan(400);

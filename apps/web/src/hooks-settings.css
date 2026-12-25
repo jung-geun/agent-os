@@ -50,3 +50,11 @@
 .hooks-add-note{margin:0;color:var(--muted,#5f6b78);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .hooks-add button[type="submit"]{justify-self:start}
 @media (max-width:520px){.hooks-add-row{grid-template-columns:minmax(0,1fr)}}
+.hooks-ways{padding:10px 12px;border:1px solid #d3dde8;border-color:light-dark(#d3dde8,#363c43);border-radius:8px;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.hooks-ways summary{font-weight:600;cursor:pointer}
+.hooks-ways dl{margin:8px 0}
+.hooks-ways dt{font-weight:600}
+.hooks-ways dd{margin:0 0 8px}
+.hooks-ways pre,.hooks-test pre{max-width:100%;max-height:200px;margin:6px 0;padding:8px 10px;box-sizing:border-box;overflow:auto;border-radius:6px;background:#f1f4f8;background:light-dark(#f1f4f8,#20252a);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.hooks-test{flex-basis:100%;min-width:0;font-size:12.5px;line-height:1.5}
+.hooks-test p{margin:2px 0}

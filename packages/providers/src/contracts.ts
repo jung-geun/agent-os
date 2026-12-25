@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AssistantMessageEvent, Context, Model, SimpleStreamOptions } from '@openclaw/ai';
+import type { ModelAccess } from '@agent-os/contracts/openai-model-access';
 import type { ProviderAuthResult, OpenClawConfig } from 'openclaw/plugin-sdk/provider-auth';
 import { diagnoseProviderError } from './provider-diagnosis.ts';
 
@@ -98,6 +99,8 @@ export type ConnectionInfo = {
   plan?: ConnectionPlan;
   /** What the provider answered when AgentOS last asked which account a stored token belongs to. */
   account?: ConnectionAccount;
+  /** What a real request (or the account's live model list) proved about gated models such as GPT-6.3 Astra, by model id. */
+  modelAccess?: Record<string, ModelAccess>;
   /** Internal identity from a Claude browser sign-in, never from imported metadata or a quota reading. */
   claudeOAuthIdentity?: ClaudeOAuthIdentity;
   /** The kind of SecretRef the stored credential points to (env/file/keychain/op); absent for a literal secret. Never the value. */
@@ -105,6 +108,8 @@ export type ConnectionInfo = {
   /** What could not be read or was left out of this connection (an unreadable connection file, a model row that does not parse). */
   issues?: ConnectionIssue[];
 };
+/** The answer of one owner-started check of a gated model: confirmed or refused (stored, with time), or unchanged (an error that proves nothing, with its text). */
+export interface ModelAccessCheck { modelId: string; state: 'confirmed' | 'refused' | 'unchanged'; at?: string; error?: string }
 /** One problem of a connection that was isolated instead of failing the whole list: what (`code`), where (`modelId`) and why (fixed words). */
 export interface ConnectionIssue { code: string; message: string; modelId?: string }
 /**

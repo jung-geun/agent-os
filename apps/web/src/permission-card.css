@@ -1,7 +1,7 @@
 /* The tool confirmation card in a conversation (permission-card.tsx); its frame is .chat-ask (agent-chat.css). */
 .perm-card-rule{margin:0;color:#4c5865;color:light-dark(#4c5865,#b5bbc2);font-size:12.5px;overflow-wrap:anywhere}
 /* Where the card comes from: one small line above the question (conversation · sub-agent and run id). */
-.perm-card-source{margin:0 0 2px;overflow:hidden;color:#5f6b78;color:light-dark(#5f6b78,#acb2b8);font-size:11.5px;white-space:nowrap;text-overflow:ellipsis}
+.perm-card-source{display:block;margin:0 0 2px;overflow:hidden;color:#5f6b78;color:light-dark(#5f6b78,#acb2b8);font-size:11.5px;white-space:nowrap;text-overflow:ellipsis}
 .perm-card-rule code{padding:1px 5px;border-radius:5px;background:#eef2f6;background:light-dark(#eef2f6,#20262c);font-size:12px}
 .perm-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .perm-card-actions>button,.perm-card-always>button{min-height:34px;margin:0;padding:0 14px;border:1px solid #b8c7d8;border:1px solid light-dark(#b8c7d8,#3c4651);border-radius:8px;background:#fff;background:light-dark(#fff,var(--surface,#1b1e23));color:#1f2933;color:light-dark(#1f2933,#cdd3d9);font:inherit;font-size:13.5px;font-weight:600;cursor:pointer}

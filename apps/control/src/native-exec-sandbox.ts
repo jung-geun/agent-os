@@ -125,7 +125,7 @@ export function execSandboxSentence(scope:'host'|'workspace',explicit?:ExecIsola
  if(!isolation)return 'A sandbox enforces this for everything the command does (the OS sandbox, or a Linux container or light VM when agent.execSandbox picks one; the result then says where it ran)';
  if(isolation==='docker'||isolation==='lightvm'){
   const where=scope==='workspace'?'only the workspace is mounted':'your home folder (read-only when it holds protected AgentOS state) and the workspace are mounted';
-  return 'Each command runs in a fresh Linux '+(isolation==='docker'?'Docker container':'light VM')+' (image '+settings.image+', network '+settings.network+'): '+where+', at the same absolute paths; macOS programs are not inside, only the image\'s Linux tools, and nothing outside the mounted folders persists. This sandbox enforces that for everything the command does';
+  return 'Each command runs in a fresh Linux '+(isolation==='docker'?'Docker container':'light VM')+' (image '+settings.image+', network '+settings.network+'): '+where+', at the same absolute paths; macOS programs are not inside, and nothing outside the mounted folders persists. This sandbox enforces that for everything the command does';
  }
  return 'An OS sandbox enforces this for everything the command does';
 }

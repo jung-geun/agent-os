@@ -10,6 +10,15 @@ import type {McpServerView} from '@agent-os/contracts/mcp-servers';
 
 /** 할 수 있는 것: a few lines per service, written from the tools the servers offer. */
 export const connectorCapabilities:Record<McpConnectorId,readonly string[]>={
+ figma:['선택한 디자인·컴포넌트 읽기','원격 OAuth는 승인된 클라이언트 전용, 데스크톱에서 캔버스 쓰기 불가'],
+ sentry:['오류·성능·이슈 찾기','이슈·프로젝트 관리 (승인 필요)'],
+ supabase:['지정한 개발 프로젝트의 데이터·스키마·로그 읽기','변경 불가'],
+ linear:['이슈·프로젝트·댓글 읽기','변경 불가'],
+ cloudflare:['계정·DNS·Workers·R2 정보 읽기','동의한 범위에서 계정 리소스 변경 (승인 필요)'],
+ stripe:['결제·청구서·고객 조회','동의한 범위에서 결제·청구 변경 (승인 필요)'],
+ 'google-workspace':['메일·파일·문서·시트·슬라이드·일정·대화·할 일·연락처 읽기','제품별 쓰기 선택 시 변경 도구는 승인 필요'],
+ 'google-ads':['광고 계정·캠페인·예산·실적 조회','광고비·캠페인 변경 불가'],
+ adsense:['계정·사이트·광고 단위·지급 내역·알림 조회','기간·측정항목별 실적 보고서 읽기 · 변경 불가'],
  notion:['페이지·데이터베이스 검색','페이지 읽기와 요약','새 페이지 만들기·내용 추가 (승인 필요)','댓글 읽기·쓰기'],
  gog:['Gmail 검색·읽기 (보내기는 따로 허용)','캘린더 일정 보기','드라이브 파일 찾기','문서·시트 읽기 (쓰기는 따로 허용)'],
  'google-calendar':['일정 보기','일정 만들기·수정 (쓰기 허용 시, 승인 필요)'],
@@ -48,7 +57,7 @@ export interface ConnectorEntry {
  servers:ConnectorServerRef[];
 }
 
-const typeTitle=(entry:McpConnectorDefinition,source:McpConnectorDefinition,variant:McpConnectorVariant)=>source.id===entry.id?variant.title:source.title+' · '+variant.title;
+const typeTitle=(entry:McpConnectorDefinition,source:McpConnectorDefinition,variant:McpConnectorVariant)=>source.id===entry.id||source.id==='gog'?variant.title:source.title+' · '+variant.title;
 /** A card's state from its members: a connected server wins, then one waiting for a login, then an error; otherwise whether any type can connect here. */
 function entryState(views:readonly McpConnectorView[]):McpConnectorState{
  const used=views.filter(view=>view.servers.length>0).map(view=>view.state);

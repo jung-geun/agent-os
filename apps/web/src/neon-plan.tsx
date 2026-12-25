@@ -1,3 +1,4 @@
+import {refreshConversation} from './composer-refresh.ts';
 import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {neonNeverSends,NeonPlan,neonPlanLimits,neonPlanOrder,neonPlanStages,neonRoleLabels,neonSends,NeonView,type NeonPlanCard,type NeonPlanNode} from '@agent-os/contracts/neon-plan';
@@ -113,7 +114,7 @@ export function NeonPlanStrip({sessionId}:{sessionId:string|null}){
  const view=useNeon(sessionId),card=view.data?.card;
  return sessionId&&card?<Card key={card.id} sessionId={sessionId} card={card}/>:null;
 }
-function Card({sessionId,card}:{sessionId:string;card:NeonPlanCard}){
+export function Card({sessionId,card}:{sessionId:string;card:NeonPlanCard}){
  const cache=useQueryClient(),[open,setOpen]=useState(true),[editing,setEditing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const editButton=useRef<HTMLButtonElement>(null),wasEditing=useRef(false),body=useId();
  // The focus goes back to 수정 when the editor closes.
@@ -122,10 +123,10 @@ function Card({sessionId,card}:{sessionId:string;card:NeonPlanCard}){
   setBusy(true);setError('');
   try{cache.setQueryData(keyOf(sessionId),NeonView.parse(await work()));done?.();}
   catch(reason){setError(messageOf(reason));void cache.invalidateQueries({queryKey:keyOf(sessionId)});}
-  finally{setBusy(false);}
+  finally{setBusy(false);void cache.invalidateQueries({queryKey:['native-agent','dashboard-plans']});}
  };
  const at={planId:card.id,revision:card.revision};
- const run=()=>act(async()=>(await api<{view:unknown}>(path(sessionId)+'/plan/run',at)).view,()=>{void cache.invalidateQueries({queryKey:['native-agent']});toComposer();});
+ const run=()=>act(async()=>(await api<{view:unknown}>(path(sessionId)+'/plan/run',at)).view,()=>{void refreshConversation(cache,sessionId,'send');toComposer();});
  const discard=()=>act(()=>api(path(sessionId)+'/plan/discard',at),toComposer);
  const again=()=>act(()=>requestNeonPlan(sessionId,card.goal));
  const save=(plan:NeonPlan)=>act(()=>api(path(sessionId)+'/plan',{...at,plan},'PUT'),()=>setEditing(false));

@@ -1,9 +1,11 @@
+import {AutomationApprovalCard} from './automation-approval.ts';
 import {z} from 'zod';
 import {isCompactLog} from './native-compaction.ts';
 import {compactAtRange} from './native-context.ts';
 import {NativeFallbacks} from './native-failover.ts';
 import {PermissionMode} from './permission-mode.ts';
 import {NativeForkOrigin} from './native-branch.ts';
+import {NativeWake} from './native-wake.ts';
 
 /** Where Control itself runs. It decides how far the native agent may reach, never the agent or a channel. */
 export const NativeEnvironmentKind=z.enum(['container','vm','bare_metal']);
@@ -208,6 +210,7 @@ export const isNativeImage=(mimeType:string)=>(nativeImageTypes as readonly stri
 export const NativeAttachment=z.object({id:z.uuid(),name:z.string().min(1).max(200),mimeType:z.string().min(3).max(100).regex(/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/),bytes:z.number().int().positive().max(nativeAttachmentLimits.fileBytes)}).strict();
 export type NativeAttachment=z.infer<typeof NativeAttachment>;
 export const NativeRun=z.object({
+ waitReason:z.string().max(200).optional(),
  id:z.uuid(),sessionId:z.uuid(),parentRunId:z.uuid().nullable(),role:NativeRole,
  prompt:z.string(),state:NativeRunState,finalText:z.string().nullable(),
  errorCode:z.string().nullable(),errorMessage:z.string().nullable(),
@@ -215,6 +218,8 @@ export const NativeRun=z.object({
  createdAt:z.string(),startedAt:z.string().nullable(),finishedAt:z.string().nullable(),
  /** Who sent the message the run started from, when it came from a chat channel (their Discord name); absent means the owner here. */
  sender:z.string().max(100).nullable().optional(),
+ /** Why AgentOS itself started the run (native-wake.ts): its prompt is then a notice, not words of a person. */
+ wake:NativeWake.nullable().optional(),
  /** Pictures sent with the prompt. */
  attachments:z.array(NativeAttachment).max(nativeAttachmentLimits.perMessage).default([]),
  /** When a rewind hid this message (native-branch.ts): it stays readable, folded, but is no longer in the model's context. */
@@ -364,7 +369,7 @@ const questionRules=(value:z.infer<z.ZodObject<typeof nativeQuestionShape>>,cont
 /** The ask_user tool input: what a model may ask (never a `call`, which only a confirmation card of AgentOS carries). */
 export const NativeAskUserInput=z.object(nativeQuestionShape).strict().superRefine(questionRules);
 /** A question as recorded and shown: the ask_user input, or a confirmation card with the `call` it asks about. */
-export const NativeQuestion=z.object({...nativeQuestionShape,call:NativeQuestionCall.optional()}).strict().superRefine(questionRules);
+export const NativeQuestion=z.object({...nativeQuestionShape,call:NativeQuestionCall.optional(),automation:AutomationApprovalCard.optional()}).strict().superRefine(questionRules);
 export type NativeQuestion=z.infer<typeof NativeQuestion>;
 
 /**
@@ -551,7 +556,7 @@ export const nativeQueueLimits={min:1,max:50,default:20,maxPromptChars:32000} as
  * `card`: the message answered an open card (a tool confirmation card, or an ask_user question a call or the run waits for): the card
  * itself shows the answer, so a channel adds no "입력이 전달되었습니다" reply. Never sent across generations (steerForwarded drops it).
  */
-export const NativeAccepted=z.object({runId:z.uuid(),state:NativeRunState,position:z.number().int().nonnegative(),steered:z.boolean().optional(),merged:z.boolean().optional(),followUp:z.boolean().optional(),card:z.boolean().optional()}).strict();
+export const NativeAccepted=z.object({runId:z.uuid(),state:NativeRunState,position:z.number().int().nonnegative(),steered:z.boolean().optional(),merged:z.boolean().optional(),followUp:z.boolean().optional(),card:z.boolean().optional(),automationApproval:z.object({waiting:z.boolean(),message:z.string()}).strict().optional()}).strict();
 export type NativeAccepted=z.infer<typeof NativeAccepted>;
 /**
  * How a message sent while the conversation's run works is delivered (`agent.queueMode`, or chosen per message):
@@ -652,7 +657,7 @@ export const NativeQueuedQuestion=z.object({
 }).strict();
 export const NativeQuestionQueue=z.object({scope:NativeQuestionScope,questions:z.array(NativeQueuedQuestion).max(500)}).strict();
 export const NativeQueueAnswer=z.object({askId:z.string().min(3).max(20),answer:z.string().trim().min(1).max(4000).optional(),values:z.array(z.string().max(1000)).max(5).optional()}).strict().refine(item=>item.answer!==undefined||item.values!==undefined,{message:'answer or values'});
-export const NativeQueueAnswerBody=z.object({items:z.array(NativeQueueAnswer).min(1).max(50)}).strict();
+export const NativeQueueAnswerBody=z.object({items:z.array(NativeQueueAnswer).min(1).max(50),singleCard:z.literal(true).optional()}).strict().refine(body=>!body.singleCard||body.items.length===1);
 export const NativeQueueDismissBody=z.object({items:z.array(z.object({askId:z.string().min(3).max(20)}).strict()).min(1).max(50)}).strict();
 export const NativeQueueResult=z.object({askId:z.string(),ok:z.boolean(),status:z.number().int(),code:z.string().optional(),message:z.string().optional()}).strict();
 export const NativeQueueResults=z.object({results:z.array(NativeQueueResult)}).strict();

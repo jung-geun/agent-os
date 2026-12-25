@@ -64,6 +64,7 @@ export class McpServerService{
  /** Where calls of a server marked "승인 필요" wait for the owner; without it such calls are refused. */
  readonly approvals:McpApprovals|undefined;
  /** OAuth logins of remote servers; tokens in the private store (mcp-oauth.json). */
+ connectors?:McpConnectors;
  readonly oauth:McpOAuth;
  /** Project .mcp.json files and the owner's decisions about them. */
  readonly projects:McpProjects;
@@ -72,7 +73,7 @@ export class McpServerService{
   this.approvals=options.approvals;
   this.oauth=new McpOAuth(store,{...options.onError?{onError:options.onError}:{},onChange:id=>{void this.runtime.reconnect(id);}});
   this.projects=new McpProjects(store,{...options.audit?{audit:options.audit}:{},...options.onError?{onError:options.onError}:{}});
-  this.runtime=new McpRuntime({saveTools:(id,cache)=>{const previous=this.cache[id],names=(v:CachedTools)=>JSON.stringify(v.tools.map(t=>t.name).sort());this.cache[id]={...cache,review:!!previous&&(previous.review||names(previous)!==names(cache))};this.persist(cacheKey,()=>this.cache);},loadTools:id=>this.cache[id],authProvider:config=>this.oauth.provider(config),...options.idleStopMs?{idleStopMs:options.idleStopMs}:{},...options.sweepMs?{sweepMs:options.sweepMs}:{}});
+  this.runtime=new McpRuntime({saveTools:(id,cache)=>{const previous=this.cache[id],names=(v:CachedTools)=>JSON.stringify(v.tools.map(t=>t.name).sort());this.cache[id]={...cache,review:!!previous&&(previous.review||names(previous)!==names(cache))};this.persist(cacheKey,()=>this.cache);},loadTools:id=>this.cache[id],authProvider:config=>this.oauth.provider(config),adsenseToken:(config,rejected)=>this.oauth.adsenseToken(config,rejected),...options.idleStopMs?{idleStopMs:options.idleStopMs}:{},...options.sweepMs?{sweepMs:options.sweepMs}:{}});
  }
  async start(){
   const read=async<T>(key:string,schema:z.ZodType<T>,fallback:T)=>{
@@ -330,7 +331,7 @@ export function registerMcpServerRoutes(app:FastifyInstance,{service,auth,...opt
   const page=(status:number,title:string,text:string)=>reply.code(status).header('content-type','text/html; charset=utf-8').header('content-security-policy',"default-src 'none'; style-src 'unsafe-inline'").send('<!doctype html><meta charset="utf-8"><title>'+escapeHtml(title)+'</title><body style="font-family:system-ui;margin:3em"><h1>'+escapeHtml(title)+'</h1><p>'+escapeHtml(text)+'</p></body>');
   try{await owner(request);}catch{return page(401,'로그인이 필요합니다','AgentOS 콘솔에 소유자로 로그인한 브라우저에서 다시 시도하세요.');}
   if(!query.success)return page(400,'잘못된 요청','로그인 응답 형식이 올바르지 않습니다.');
-  if(query.data.error)return page(400,'로그인하지 못했습니다','인증 서버가 거절했습니다: '+query.data.error+(query.data.error_description?' — '+query.data.error_description:''));
+  if(query.data.error)return page(400,'로그인하지 못했습니다',query.data.error==='access_denied'?'접근 동의가 취소되었거나 계정 권한이 없습니다.':'인증 서버가 로그인을 거절했습니다. 계정, 클라이언트 설정과 리디렉션 URI를 확인하세요.');
   if(!query.data.code||!query.data.state)return page(400,'잘못된 요청','code와 state가 없습니다.');
   try{const view=await service.oauthFinish(query.data.state,query.data.code);return page(200,'로그인 완료','MCP 서버 '+view.name+'에 로그인했습니다. 이 창을 닫고 AgentOS로 돌아가세요.');}
   catch(error){return page(error instanceof AppError?error.status:500,'로그인하지 못했습니다',error instanceof Error?error.message:String(error));}
@@ -363,6 +364,7 @@ export async function installMcpServers(agent:{mcpTools:(run:NativeRunContext)=>
  // The connector catalog (Notion, gog, Google, Afterglow, Apple Home): ready-made servers and the owner's Google OAuth client.
  const connectors=new McpConnectors(store,service,{...audit?{audit}:{},...onError?{onError}:{}});
  await connectors.start();
+ service.connectors=connectors;
  registerMcpConnectorRoutes(app,{connectors,auth});
  // The GitHub MCP Registry's remote endpoints (mcp-registry.ts): a snapshot file, read once; nothing is fetched or connected here.
  const registry=new McpRegistryCatalog(store,service,{...audit?{audit}:{},...onError?{onError}:{}});

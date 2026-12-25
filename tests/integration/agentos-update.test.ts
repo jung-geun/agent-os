@@ -1,3 +1,4 @@
+import {existsSync} from 'node:fs';
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {cp,lstat,mkdir,mkdtemp,readdir,readFile,realpath,rm,symlink,writeFile} from 'node:fs/promises';
@@ -80,7 +81,9 @@ describe('agentos update',()=>{
   healthy:async()=>{const current=await readCurrent(home);const ok=Boolean(current&&healthyVersions.has(current.version));calls.push('health '+(ok?'ok':'fail'));return {ok,detail:ok?'200':'503'};},
  };
  const io=()=>({out:(text:string)=>out.push(text),err:(text:string)=>err.push(text),tty:false});
- const agentos=async(...args:string[])=>{const root=await realpath(join(home,'current'));return packageCommand(args,{home,root,io:io(),fetch:fakeFetch,run:fakeRun,services,env:{...process.env,AGENTOS_NPM_REGISTRY:'https://registry.test/',AGENTOS_INSTALL_METHOD:'npm'}});};
+ // Fake services do not start OS processes; storage-releases.test.ts checks process discovery with a real child.
+ const readUse=async()=>()=>false;
+ const agentos=async(...args:string[])=>{const root=await realpath(join(home,'current'));return packageCommand(args,{home,root,io:io(),fetch:fakeFetch,run:fakeRun,services,readReleaseUse:readUse,env:{...process.env,AGENTOS_NPM_REGISTRY:'https://registry.test/',AGENTOS_INSTALL_METHOD:'npm'}});};
 
  beforeEach(async()=>{
   base=await mkdtemp(join(tmpdir(),'aos-update-'));home=join(base,'home');fixtures=join(base,'fixtures');
@@ -116,6 +119,22 @@ describe('agentos update',()=>{
   expect(backups).toHaveLength(1);
   expect(await readFile(join(home,'private','update-backups',backups[0]!,'agent-os.db'),'utf8')).toBe('data of test.1');
   expect(await lstat(join(home,'releases','0.1.0-test.2.staging-'+process.pid)).then(()=>true,()=>false)).toBe(false);
+ });
+
+ it('a stop that fails changes nothing and opens admission again; a pause the owner set before stays; a failed reopening says what to do',async()=>{
+  const pause=join(home,'private','operator-paused'),stop=services.stop;let reopen=true;
+  // Like `agentos down`: the pause is written first, then the stop times out.
+  services.stop=async root=>{calls.push('stop '+versionOf(root));await writeFile(pause,'down');throw new Error('The operation was aborted due to timeout');};
+  services.resume=async root=>{calls.push('resume '+versionOf(root));if(!reopen)throw new Error('no answer');await rm(pause);};
+  try{
+   expect(await agentos('update','--yes')).not.toBe(0);
+   expect(calls.slice(-2)).toEqual(['stop 0.1.0-test.1','resume 0.1.0-test.1']);expect(existsSync(pause)).toBe(false);
+   expect((await readCurrent(home))!.version).toBe('0.1.0-test.1');expect(err.join('\n')).toContain('서비스는 다시 작업을 받습니다');
+   expect((await readState(home)).last).toMatchObject({outcome:'failed'});
+   reopen=false;err=[];expect(await agentos('update','--yes')).not.toBe(0);expect(err.join('\n')).toContain('agentos up');
+   // Now a pause is there before the update: not ours to lift.
+   calls=[];err=[];expect(await agentos('update','--yes')).not.toBe(0);expect(calls.some(call=>call.startsWith('resume'))).toBe(false);expect(existsSync(pause)).toBe(true);
+  }finally{services.stop=stop;delete services.resume;}
  });
 
  it('rolls back a release that fails its health check, restores the database snapshot, and does not offer it twice',async()=>{
@@ -207,8 +226,8 @@ describe('agentos update',()=>{
   expect(await diskVersions()).toEqual([versions[0],versions[3]]);
   expect(await readState(home)).toMatchObject({current:versions[3],previous:versions[0],successfulRuns:[versions[0]],last:{outcome:'checked'}});
   const ready=(await readCurrent(home))!.root;
-  expect(await reconcileReadyRelease(home,join(base,'other-release'))).toBe(false);
-  expect(await reconcileReadyRelease(home,ready)).toBe(true);
+  expect(await reconcileReadyRelease(home,join(base,'other-release'),{readUse})).toBe(false);
+  expect(await reconcileReadyRelease(home,ready,{readUse})).toBe(true);
   expect(await readState(home)).toMatchObject({successfulRuns:[versions[3],versions[0]],last:{outcome:'succeeded'}});
  });
 
@@ -219,13 +238,13 @@ describe('agentos update',()=>{
   const record=async(draining:string[])=>await writeFile(join(home,'private','generations.json'),JSON.stringify({format:1,active:generation(active.version,0),
    draining:draining.map((version,i)=>({...generation(version,i+1),drainStartedAt:new Date().toISOString()})),updatedAt:new Date().toISOString()}));
   await record([versions[1]!,versions[2]!]);
-  await reconcileReadyRelease(home,active.root);
+  await reconcileReadyRelease(home,active.root,{readUse});
   expect(await diskVersions()).toEqual(versions.slice(0,3));
   await record([versions[2]!]);
-  await reconcileReadyRelease(home,active.root);
+  await reconcileReadyRelease(home,active.root,{readUse});
   expect(await diskVersions()).toEqual([versions[0],versions[2]]);
   await record([]);
-  await reconcileReadyRelease(home,active.root);
+  await reconcileReadyRelease(home,active.root,{readUse});
   expect(await diskVersions()).toEqual([versions[0]]);
  });
 
@@ -355,7 +374,7 @@ describe('agentos update',()=>{
   const platform=hostPackagePlatform();if(!platform)return;
   await markBundleInstall(versions[0]!);unpublished=true;
   await publishRelease(versions[0]!,platform);
-  const run=async(...args:string[])=>packageCommand(['update',...args],{home,root:(await readCurrent(home))!.root,io:io(),fetch:fakeFetch,run:fakeRun,services,env:githubEnv});
+  const run=async(...args:string[])=>packageCommand(['update',...args],{home,root:(await readCurrent(home))!.root,io:io(),fetch:fakeFetch,run:fakeRun,services,readReleaseUse:readUse,env:githubEnv});
   for(const version of [versions[1]!,versions[3]!]){
    await publishRelease(version,platform);
    expect(await run('apply','--version',version,'--yes')).toBe(0);

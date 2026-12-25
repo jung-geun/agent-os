@@ -117,6 +117,8 @@ describe('goals, loops and the advisor of a conversation',()=>{
   const goal=(await service.goals.goal(session.id))!;
   expect(goal.reason).toContain('실행 횟수 상한(2회)');
   expect(counts).toMatchObject({agent:2,evaluate:2});
+  // The state is saved first, its step is journaled right after.
+  await until(async()=>(await events(session.id,'run.goal')).at(-1)?.state!=='evaluating','the goal step');
   expect((await events(session.id,'run.goal')).at(-1)).toMatchObject({state:'limit'});
 
   // A second conversation: the goal is stopped while its continuation works; that run finishes and nothing follows.

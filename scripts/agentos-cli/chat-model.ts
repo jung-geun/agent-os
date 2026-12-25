@@ -1,3 +1,4 @@
+import {wakeIcons,wakeLine,wakeOf,type NativeWake} from '@agent-os/contracts/native-wake';
 import {externalModelLabels,externalToolHeading,externalToolReply,externalToolSource,replyTokenText,replyPurposeLabels,ReplyPurpose,ModelReply,ReportedReply,type ExternalToolReply} from '@agent-os/contracts/native-reply';
 import {NativeQuestion,NativeTodoList,nativeTerminalStates,type NativeEvent,type NativeRun,type NativeRunState,type NativeSessionDetail,type NativeTodo} from '@agent-os/contracts/native-agent';
 import {handoffNotice,shortDuration,thinkingHidden,toolBrief,toolOutcome} from '@agent-os/contracts/native-activity';
@@ -16,13 +17,13 @@ export type ChatItem=
  |{kind:'tool';id:string;name:string;input:unknown;state:'running'|'done'|'failed';summary?:string;durationMs?:number|null;exitCode?:number|undefined;external?:ExternalToolReply|undefined}
  |{kind:'notice';text:string;tone:'muted'|'warn'|'error'};
 export interface ChatRun {
- id:string;role:string;parentRunId:string|null;state:NativeRunState;prompt:string;sender:string|null;
+ id:string;role:string;parentRunId:string|null;state:NativeRunState;prompt:string;sender:string|null;/** Why AgentOS itself started it (native-wake.ts): its prompt is then not a person's. */wake?:NativeWake|null;
  items:ChatItem[];streaming:string;finalText:string|null;errorMessage:string|null;
  /** Model, effort, turns and tokens as its events tell (native-run-status.ts), and when it started and ended (ms), for a sub-agent's summary line. */
  status:RunStatus;startedAt:number|null;endedAt:number|null;
 }
 /** A question waiting for the owner (run.question "asked"): ask_user or a confirmation card (`question.call`), answered by its askId. */
-export interface ChatAsk {askId:string;runId:string;question:NativeQuestion;state:'waiting'|'answered'|'closed'}
+export interface ChatAsk {askId:string;runId:string;question:NativeQuestion;state:'waiting'|'answered'|'closed';trial?:string}
 export interface ChatModel {sessionId:string;title:string;
  /** Set when the session is a sub-agent's own: the conversation it belongs to. Its runs are then shown as the conversation itself. */
  parentSessionId?:string|null|undefined;runs:ChatRun[];lastSeq:number;truncated:boolean;context:{tokens:number;window:number}|null;
@@ -31,10 +32,10 @@ export interface ChatModel {sessionId:string;title:string;
  /** Questions of its runs by askId, in the order asked (the agent TUI draws the open ones as cards). */
  asks?:ChatAsk[]|undefined}
 
-const runFrom=(run:Pick<NativeRun,'id'|'role'|'parentRunId'|'state'|'prompt'|'finalText'|'errorMessage'>&{sender?:string|null|undefined;model?:string|null|undefined;turns?:number|undefined;totalTokens?:number|undefined;startedAt?:string|null|undefined;finishedAt?:string|null|undefined}):ChatRun=>{
+const runFrom=(run:Pick<NativeRun,'id'|'role'|'parentRunId'|'state'|'prompt'|'finalText'|'errorMessage'>&{wake?:NativeWake|null|undefined;sender?:string|null|undefined;model?:string|null|undefined;turns?:number|undefined;totalTokens?:number|undefined;startedAt?:string|null|undefined;finishedAt?:string|null|undefined}):ChatRun=>{
  const status=newRunStatus(),at=(value:string|null|undefined)=>value?Date.parse(value):NaN;
  status.model=run.model??null;status.turns=run.turns??0;status.tokens=run.totalTokens??0;
- return {id:run.id,role:run.role,parentRunId:run.parentRunId,state:run.state,prompt:run.prompt,sender:run.sender??null,items:[],streaming:'',finalText:run.finalText,errorMessage:run.errorMessage,status,startedAt:Number.isFinite(at(run.startedAt))?at(run.startedAt):null,endedAt:Number.isFinite(at(run.finishedAt))?at(run.finishedAt):null};
+ return {id:run.id,role:run.role,parentRunId:run.parentRunId,state:run.state,prompt:run.prompt,sender:run.sender??null,...run.wake?{wake:run.wake}:{},items:[],streaming:'',finalText:run.finalText,errorMessage:run.errorMessage,status,startedAt:Number.isFinite(at(run.startedAt))?at(run.startedAt):null,endedAt:Number.isFinite(at(run.finishedAt))?at(run.finishedAt):null};
 };
 export function emptyChat(sessionId:string,title=''):ChatModel{return {sessionId,title,runs:[],lastSeq:0,truncated:false,context:null};}
 /** In a sub-agent's own session its runs belong to a run elsewhere: they are the top of what is shown here. */
@@ -86,7 +87,11 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
    if(reported)run.items.push({kind:'notice',tone:'muted',text:['CLI 에이전트',reported.model??'모델 정보 없음',reported.effort,replyTokenText(reported.tokens),typeof reported.durationMs==='number'?shortDuration(reported.durationMs):null].filter(Boolean).join(' · ')});
    run.items.push({kind:'text',text:str(p.text)});run.streaming='';break;
   }
-  case 'run.steered':run.items.push({kind:'owner',text:str(p.text),sender:str(p.sender)||undefined});break;
+  case 'run.steered':{
+   const wake=wakeOf(p.wake,p.sender,str(p.text));
+   if(wake){run.items.push({kind:'notice',text:wakeIcons[wake.kind]+' '+wakeLine(wake,true),tone:'muted'});break;}
+   run.items.push({kind:'owner',text:str(p.text),sender:str(p.sender)||undefined});break;
+  }
   case 'tool.start':{
    closeThinking(run);
    const id=str(p.toolCallId);
@@ -120,6 +125,7 @@ export function applyEvent(model:ChatModel,event:NativeEvent):{newRun:boolean}{
   case 'run.question':{
    const askId=str(p.askId).slice(0,40),asks=model.asks??=[];
    if(askId&&p.state==='asked'){const asked=NativeQuestion.safeParse(p.ask);if(asked.success&&!asks.some(item=>item.askId===askId))asks.push({askId,runId:run.id,question:asked.data,state:'waiting'});}
+   else if(askId&&p.state==='trial'&&typeof p.note==='string'){const card=asks.find(item=>item.askId===askId);if(card)card.trial=p.note;}
    else if(askId&&(p.state==='answered'||p.state==='closed')){const known=asks.find(item=>item.askId===askId);if(known)known.state=p.state;}
    if(p.state==='asked'){
     const asked=NativeQuestion.safeParse(p.ask);

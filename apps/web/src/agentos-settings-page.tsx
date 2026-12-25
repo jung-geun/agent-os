@@ -95,6 +95,11 @@ function NumberEditor({item,busy,save,min,max,disabled,hint,id,label}:{item:Sett
 function Editor({item,busy,save,name,optionLabel}:{item:SettingItem;busy:boolean;save:Save;name:string;optionLabel?:(option:string)=>string}){
  const kind=kindOf(item),[draft,setDraft]=useState<string|null>(null),[parseError,setParseError]=useState('');
  if(!item.canChange&&item.reason)return <p className="muted aos-readonly">{item.reason} 현재 값: <code>{showValue(item.value)}</code></p>;
+ if(item.key==='agent.limits'&&item.value&&typeof item.value==='object'){
+  const limits=item.value as Record<string,unknown>;
+  const fields=[['childrenPerRun','한 실행이 만들 수 있는 하위 작업',1,256,32],['activeAgents','동시에 실행할 하위 작업',2,128,4],['concurrentMainRuns','동시에 실행할 대화',1,32,2],['perAccount','계정별 실행 (대화 포함)',1,64,4]] as const;
+  return <fieldset><legend>작업 한도</legend><small>8코어 · 메모리 8GB에서 시작할 권장값입니다. 저장하기 전에는 적용되지 않습니다.</small>{fields.map(([key,label,min,max,recommended])=><div key={key}><label htmlFor={'limit-'+key}>{label} ({key})</label><NumberEditor item={{...item,value:limits[key]}} busy={busy} save={(_,value)=>save(item.key,{[key]:value})} min={min} max={max} id={'limit-'+key} label={label} hint={'권장 '+recommended}/></div>)}</fieldset>;
+ }
  if(kind.kind==='boolean')return <Switch item={item} busy={busy} save={save} aria={name}/>;
  if(kind.kind==='number')return <NumberEditor item={item} busy={busy} save={save} min={kind.min} max={kind.max} label={name}/>;
  if(kind.kind==='select')return <select className="mac-popup" aria-label={name} value={String(item.value)} disabled={busy||!item.canChange} onChange={event=>void save(item.key,event.target.value)}>{kind.options.map(option=><option key={option} value={option}>{optionLabel?.(option)??option}</option>)}</select>;

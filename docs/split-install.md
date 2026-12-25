@@ -1,0 +1,18 @@
+# Split installation (proposal only)
+
+Goal: `tarsus` gives a remote-capable CLI/TUI. No Control, listener, browser bundle, model SDKs, job runner or service registration merely to type in a terminal. Keep `agentos` as a compatible command. Commands below do not exist yet.
+
+| Install | Contents and dependencies | Current tracked inputs (bytes, snapshot fa4edf0) |
+|---|---|---|
+| default | launcher, terminal client, protocol/client contracts, remote connection setup | scripts/agentos-cli 736,379; packages/contracts 1,019,752 (only part belongs in client) |
+| `tarsus console install` | local Control, migrations, settings and service supervisor; expose component discovery, agent routes disabled until installed | apps/control 9,625,534 **including** agent code; packages/db 302,272 |
+| `tarsus web install` | prebuilt static assets; require matching Control for local hosting, not a runtime JS build chain | apps/web 4,692,286 source, not bundled assets |
+| `tarsus agent install` | local agent engine and tools, provider runtimes, job runner, sandbox/bridge platform helpers; require matching local Control, not web | packages/providers 820,202; runner 157,360; knowledge 147,318; host-bridge 55,949; vendored SDK tarball 186,047 |
+
+Numbers sum tracked file lengths by subtree, not download or installed sizes; dist/npm and platform binaries were absent here. `scripts/build-npm-package.ts` currently constructs the runtime manifest from imports, packs the built web, and puts platform helpers in optional platform packages. Before choosing cuts, build and `npm pack --json` each candidate per platform: publish compressed size, unpacked bytes, dependency closure and peak staging disk in the release manifest. A source-size delta alone is not savings.
+
+**Rollout order.** (1) Inventory eager imports/CLI commands and move shared wire types out of server modules. Test clean client against old and new remote servers. (2) Introduce component manifests and conditional route/worker registration within the existing full distribution; absent features return an explicit installation hint, not 404s resembling a broken server. (3) Stage independently signed/verified web assets, then agent/platform payloads. Install commands are idempotent, noninteractive only with explicit consent for services; keep the web off the public interface by default. (4) Ship the client-only default for *new* installs once air-gapped install, repair and rollback work on every supported platform.
+
+**Updates and existing installs.** Treat a pre-manifest install as full; first update records that selection, never prunes files or the data home. Stage the selected set at one release version alongside the running one. Check disk headroom for stage + previous set + SQLite migration journal before switching. Verify hashes, ABI and schema ranges, health-check local services, then atomically activate the whole set; retain old helpers until old generations and jobs drain. Failure leaves the old set active; do not promise binary rollback across incompatible DB migrations. Reinstall repairs only selected components. Uninstalling a component is separate and explicit, never a side effect of update.
+
+**Acceptance risks.** CLI may import local-only setup code; verify client tarball on a machine without helpers, with network disabled after install. Test fresh and legacy installations, incorrect platform, version skew, offline media, ENOSPC before activation, interrupted installs, old active generations and rollback. Missing agent must not silently move work to a different account or widen permissions. Smaller distribution is a disk/download improvement, not proof of lower event-loop latency.

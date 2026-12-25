@@ -202,17 +202,33 @@ async function prepareModules(source:string,target:string,ignoredBy:((rel:string
 }
 
 // ---- copy fallback ----
-async function countEntries(root:string,limit:number):Promise<number>{
- let count=0;
- const walk=async(dir:string)=>{
+/** Omit regenerable dependency trees before cloning, including in nested projects. */
+async function copyPlan(root:string,limit:number){
+ let count=0;const omit=new Set<string>(),split=new Set<string>();
+ const walk=async(dir:string):Promise<boolean>=>{
+  let changed=false;
   for(const entry of await readdir(dir,{withFileTypes:true}).catch(()=>[])){
-   if(++count>limit)return;
-   if(entry.isDirectory()&&entry.name!=='node_modules')await walk(join(dir,entry.name));
-   if(count>limit)return;
+   if(++count>limit)break;
+   const path=join(dir,entry.name);
+   if(entry.name==='node_modules'||entry.isDirectory()&&entry.name==='.venv'&&(await lstat(join(path,'pyvenv.cfg')).catch(()=>null))?.isFile()){
+    omit.add(path);changed=true;
+   }else if(entry.isDirectory()&&await walk(path))changed=true;
   }
+  if(changed)split.add(dir);
+  return changed;
  };
  await walk(root);
- return count;
+ return {count,omit,split};
+}
+async function clonePlanned(source:string,target:string,plan:Awaited<ReturnType<typeof copyPlan>>){
+ for(const name of await readdir(source)){
+  const from=join(source,name),to=join(target,name);
+  if(plan.omit.has(from))continue;
+  if(plan.split.has(from)){
+   const info=await lstat(from);if(!info.isDirectory())throw new Error('Copy source changed');
+   await mkdir(to,{mode:info.mode&0o777});await clonePlanned(from,to,plan);
+  }else await cloneInto(from,target);
+ }
 }
 /** APFS clonefile on macOS (`cp -c`), reflink where supported elsewhere; a plain copy when cloning is not possible on this volume. */
 async function cloneInto(from:string,toDir:string){
@@ -339,14 +355,14 @@ export class NativeWorktrees {
   if(cwd===homedir()||cwd===dirname(cwd))throw new AppError('invalid_input','홈 폴더나 루트 전체는 복사해서 격리할 수 없습니다. 프로젝트 폴더를 cwd로 주세요.',422);
   const dir=await this.checked(input.context,join(root,dirName(basename(cwd)),id8),'복사본');
   if(inside(cwd,dir)||inside(dir,cwd))throw new AppError('forbidden','복사본 폴더('+dir+')가 원본('+cwd+') 안에 생깁니다. isolation:"none"으로 시작하세요.',403);
-  const entries=await countEntries(cwd,worktreeLimits.copyMaxEntries);
-  if(entries>worktreeLimits.copyMaxEntries)throw new AppError('invalid_input','git 저장소가 아닌 폴더를 복사해 격리하려 했지만 항목이 '+worktreeLimits.copyMaxEntries+'개를 넘습니다: '+cwd+'. 더 작은 폴더를 주거나 isolation:"none"으로 시작하세요.',422);
+  const plan=await copyPlan(cwd,worktreeLimits.copyMaxEntries);
+  if(plan.count>worktreeLimits.copyMaxEntries)throw new AppError('invalid_input','git 저장소가 아닌 폴더를 복사해 격리하려 했지만 항목이 '+worktreeLimits.copyMaxEntries+'개를 넘습니다: '+cwd+'. 더 작은 폴더를 주거나 isolation:"none"으로 시작하세요.',422);
   const sidecar=dir+'.git';
   return withRepoLock(cwd,async()=>{
    if(await exists(dir))throw new AppError('conflict','복사본 폴더가 이미 있습니다: '+dir,409);
    await mkdir(dir,{recursive:true});
    try{
-    for(const entry of await readdir(cwd)){if(entry==='node_modules')continue;await cloneInto(join(cwd,entry),dir);}
+    await clonePlanned(cwd,dir,plan);
     const real=await realpath(dir);
     const nodeModules=await prepareModules(cwd,real,null).catch(()=>[]);
     // The baseline: the copy as it starts, in a git dir outside it, so the child's changes are an exact diff.

@@ -550,7 +550,7 @@ export class TelegramChannelService implements ChatTransport {
   if('open' in result){
    await answer();
    const ask=result.open;
-   const sent=await this.lane(chatId).run(()=>this.#call(connection,'sendMessage',{chat_id:chatId,disable_notification:true,text:'✏️ '+ask.question.question+'\n이 메시지에 답장으로 답을 입력하세요.',...ask.target.threadId?{message_thread_id:Number(ask.target.threadId)}:{},reply_markup:{force_reply:true,selective:true,input_field_placeholder:clip(ask.question.placeholder??'답변을 입력하세요',64)}}));
+   const sent=await this.lane(chatId).run(()=>this.#call(connection,'sendMessage',{chat_id:chatId,disable_notification:true,text:'✏️ '+ask.question.question+(ask.question.automation?'\n이 메시지에 거절: 이유 또는 수정 요청: 바꿀 내용 형식으로 답장하세요.':'\n이 메시지에 답장으로 답을 입력하세요.'),...ask.target.threadId?{message_thread_id:Number(ask.target.threadId)}:{},reply_markup:{force_reply:true,selective:true,input_field_placeholder:clip(ask.question.placeholder??'답변을 입력하세요',64)}}));
    ask.promptId=String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
    return;
   }
@@ -560,13 +560,14 @@ export class TelegramChannelService implements ChatTransport {
  /** The buttons of a question: one per choice; several-choice questions as toggles with 완료; a typed answer through ForceReply. */
  #keyboard(ask:PendingChatAsk){
   const options=ask.question.options??[],kind=options.length?ask.question.kind:'text',id=(action:string)=>'a:'+ask.token+':'+action;
-  const rows:{text:string;callback_data:string}[][]=[];
+  const rows:({text:string;callback_data:string}|{text:string;url:string})[][]=[];
   if(kind==='single')for(const [index,option] of options.entries())rows.push([{text:clip(oneLine(option.label),60),callback_data:id('o'+index)}]);
   if(kind==='multi'){
    for(const [index,option] of options.entries())rows.push([{text:(ask.selected.includes(index)?'☑️ ':'⬜ ')+clip(oneLine(option.label),56),callback_data:id('t'+index)}]);
    rows.push([{text:'✅ 완료'+(ask.selected.length?' ('+ask.selected.length+')':''),callback_data:id('d')}]);
   }
-  if(kind==='text'||ask.question.allowOther)rows.push([{text:kind==='text'?'✏️ 답변 입력':permissionCardChoices(ask.question)?'✏️ 이유 적고 거절':'✏️ 직접 입력',callback_data:id('x')}]);
+  if(ask.question.automation?.ownerOnly&&ask.question.automation.reviewUrl)rows.push([{text:'소유자 승인 열기',url:ask.question.automation.reviewUrl}]);
+  if(!ask.question.automation&&(kind==='text'||ask.question.allowOther))rows.push([{text:kind==='text'?'✏️ 답변 입력':permissionCardChoices(ask.question)?'✏️ 이유 적고 거절':'✏️ 직접 입력',callback_data:id('x')}]);
   return rows;
  }
  #askBody(ask:PendingChatAsk){return this.#askContent(ask).text;}
@@ -578,8 +579,8 @@ export class TelegramChannelService implements ChatTransport {
   const options=ask.question.options??[],kind=options.length?ask.question.kind:'text',call=ask.question.call;
   const hint=kind==='single'?'아래에서 하나를 고르세요.':kind==='multi'?'여러 개를 고른 뒤 완료를 누르세요.':'아래 버튼을 눌러 답을 입력하세요.';
   let text=askText(ask.question,hint);
-  if(!call||telegramHtml(text).length<=telegramAskMax)return {text,cut:false};
-  let max=call.input.length;
+  if((!call&&!ask.question.automation)||telegramHtml(text).length<=telegramAskMax)return {text,cut:false};
+  let max=call?.input.length??ask.question.automation?.details.length??0;
   do{max=Math.floor(max*0.8);text=askText(ask.question,hint,max);}while(max>0&&telegramHtml(text).length>telegramAskMax);
   return {text,cut:true};
  }
@@ -646,7 +647,8 @@ export class TelegramChannelService implements ChatTransport {
   const sent=await this.#html(connection,'sendMessage',{...this.#where(ask.target),reply_markup:{inline_keyboard:this.#keyboard(ask)}},content.text,this.#mention(ask.target,ask.requesterId));
   const id=String(z.object({message_id:z.number().int()}).loose().parse(sent).message_id);
   // The whole call when the card could not hold it: a file under the card.
-  if(content.cut&&ask.question.call)await this.#document(connection,ask.target,callFileName,ask.question.call.input).then(file=>{if(file!==undefined)ask.fileId=String(file);}).catch(()=>this.#report('확인 카드의 전체 입력을 파일로 보내지 못했습니다.'));
+  const full=ask.question.automation?.details??ask.question.call?.input;
+  if(content.cut&&full)await this.#document(connection,ask.target,ask.question.automation?'automation.txt':callFileName,full).then(file=>{if(file!==undefined)ask.fileId=String(file);}).catch(()=>this.#report('확인 카드의 전체 입력을 파일로 보내지 못했습니다.'));
   return id;
  }
  async publishAsk(ask:PendingChatAsk,signal:AbortSignal){

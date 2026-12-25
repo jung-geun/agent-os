@@ -1,3 +1,4 @@
+import {refreshChoice} from './composer-refresh.ts';
 import {useEffect,useId,useRef,useState,type KeyboardEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {z} from 'zod';
@@ -87,28 +88,29 @@ export function PermissionModeChip({sessionId}:{sessionId:string|null}){
  const view=useQuery({queryKey:['native-agent','permission-mode',sessionId],queryFn:async()=>ModeView.parse(await api(sessionId?'/api/native-agent/sessions/'+sessionId+'/permission-mode':'/api/native-agent/permission-mode')),retry:false,refetchOnWindowFocus:false,
   // A change made elsewhere with no event in this window (another window, the full-access expiry, a channel conversation not open here).
   refetchInterval:30_000});
- const current=view.data?.mode??null,info=current?permissionModeInfo[current]:null,until=view.data?.until;
+ const [pending,setPending]=useState<{session:string|null;mode:Mode}|null>(null);
+ const current=(pending?.session===sessionId?pending.mode:null)??view.data?.mode??null,info=current?permissionModeInfo[current]:null,until=pending?.session===sessionId?undefined:view.data?.until;
  // What is left of 전체 권한, a minute at a time; once it ended the server says the conversation is back in auto.
  const timed=current==='full'&&typeof until==='string';
  useEffect(()=>{
   if(!timed)return;
-  const timer=setInterval(()=>{const at=Date.now();setNow(at);if(Date.parse(until)<=at)void cache.invalidateQueries({queryKey:['native-agent']});},30_000);
+  const timer=setInterval(()=>{const at=Date.now();setNow(at);if(Date.parse(until)<=at)void refreshChoice(cache,'mode',sessionId);},30_000);
   return ()=>clearInterval(timer);
- },[timed,until,cache]);
+ },[timed,until,cache,sessionId]);
  async function pick(mode:Mode,chosen?:string){
   if(saving)return;
   // 전체 권한 is switched on only through its confirmation dialog.
   if(mode==='full'&&chosen===undefined){setError('');setDuration(defaultDuration);menu.current?.hidePopover();dialog.current?.showModal();return;}
-  setSaving(true);setError('');
+  setSaving(true);setError('');setPending({session:sessionId,mode});
   try{
    if(sessionId)await api('/api/native-agent/sessions/'+sessionId+'/permission-mode',mode==='full'&&chosen?{mode,duration:chosen}:{mode},'PUT');
    else await api('/api/agentos-settings/agent.permissionMode',{value:mode,...mode==='full'?{confirm:true}:{}},'PUT');
    cache.setQueryData(['native-agent','permission-mode',sessionId],{mode,own:true});
    menu.current?.hidePopover();
    if(dialog.current?.open)dialog.current.close();
-   void cache.invalidateQueries({queryKey:['native-agent']});
+   await refreshChoice(cache,'mode',sessionId);
   }catch(reason){setError(reason instanceof Error?reason.message:'권한 모드를 바꾸지 못했습니다.');}
-  finally{setSaving(false);}
+  finally{setPending(null);setSaving(false);}
  }
  const onKey=(event:KeyboardEvent<HTMLDivElement>)=>{
   if(event.altKey||event.ctrlKey||event.metaKey)return;

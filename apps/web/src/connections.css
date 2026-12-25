@@ -157,6 +157,8 @@
 .conn-simple-head>div{display:grid;gap:4px;min-width:0}
 .conn-simple .mcp-imports{margin-top:0}
 
+.workspace-types{max-block-size:min(35vh,280px);overflow:auto;grid-auto-rows:max-content;scrollbar-width:thin}
+
 /* A narrow window or a phone: the service and its types above, the pane below; the sheet scrolls as one. */
 @container app-window (max-width:640px){
  .conn-modal-grid{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);overflow-y:auto}
@@ -190,3 +192,8 @@
 .conn-registry-existing li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .conn-registry-header{padding-top:4px}
 .conn-registry-header input[type=text],.conn-registry-header input[type=password]{width:100%;max-width:100%}
+
+.mcp-workspace-products { min-width: 0; margin-block: 1rem; border: 1px solid var(--border); border-radius: 8px; }
+.mcp-workspace-products > div { display: flex; flex-wrap: wrap; gap: .3rem 1rem; padding-block: .45rem; }
+.mcp-workspace-products small { flex-basis: 100%; }
+.conn-command { white-space: pre-wrap; overflow-wrap: anywhere; }

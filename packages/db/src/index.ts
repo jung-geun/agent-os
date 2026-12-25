@@ -39,4 +39,4 @@ export async function currentAgentPrincipal(sql:Sql,agentId:string,runId:string,
  for(const delegation of delegations){const allowed=z.array(z.string()).parse(delegation.permissions);permissions=permissions.filter(permission=>allowed.includes(permission));}
  return {id:'agent:'+agentId,kind:'agent',agentId,runId,sessionId:row.session_id,leaseEpoch:epoch,permissions,prefixes:[]};
 }
-export async function findIdempotent(sql:Sql,principalId:string,key:string,payload:unknown){const [row]=await sql`SELECT * FROM idempotency WHERE principal_id=${principalId} AND key=${key} FOR UPDATE`;if(row&&row.payload_hash!==payloadHash(payload))throw new AppError('idempotency_conflict','Key already used with different payload',409);return row;}
+export async function findIdempotent(sql:Sql,principalId:string,key:string,payload:unknown){const [row]=await sql`SELECT principal_id,key,payload_hash,resource_type,resource_id,response,created_at FROM idempotency WHERE principal_id=${principalId} AND key=${key} FOR UPDATE`;if(row&&row.payload_hash!==payloadHash(payload))throw new AppError('idempotency_conflict','Key already used with different payload',409);return row;}

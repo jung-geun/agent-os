@@ -25,12 +25,14 @@ export async function startAutomations({app,auth,store,liveRoot,agent,upgrade,ap
    try{await bridge.send(await bridge.openDm(user),body);}catch{/* skipped silently */}
   }
  };
- const automations=new AutomationService({store,deferredStore:deferredStore(agent.db),liveRoot,agent,notify,publicUrl,destinations,...checkContext?{checkContext}:{},reports,upgrades:()=>upgrade.list(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Automation engine reported a problem')});
+ const automations=new AutomationService({store,deferredStore:deferredStore(agent.db),liveRoot,agent,agentWorkspace:agent.options.workspaceRoot,defaultAgentModel:async()=>(await agent.status()).config.model,notify,publicUrl,destinations,...checkContext?{checkContext}:{},reports,upgrades:()=>upgrade.list(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Automation engine reported a problem')});
  await automations.start();
+ agent.automationApprovals=automations;
  // Per run (main runs only): the tool checks who the run works for before it sets a report route.
  const tools=agent.runTools;
- agent.runTools=run=>[...tools(run),...run.role==='main'?automationTools(automations,run):[]];
- registerAutomationRoutes(app,{automations,auth});
+ agent.automationInfo={nameOf:id=>automations.nameOf(id),sessionCrons:id=>automations.sessionCrons(id)};
+ agent.runTools=run=>[...tools(run),...run.role==='main'?automationTools(automations,run,request=>agent.showAutomationApproval(request)):[]];
+ registerAutomationRoutes(app,{automations,auth,agent});
  await registerWebhookInbox(app,automations);
  app.addHook('preClose',async()=>{await automations.close();});
  return automations;

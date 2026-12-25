@@ -47,6 +47,8 @@ export interface UpgradeView {id:string;state:string;summary:string;createdAt:st
 export interface GenerationSelf {id:string;state:string;leader:boolean}
 
 export interface AgentOSStatusDeps {
+ latency?:()=>string;
+ storageBudget?:()=>Promise<{used:number;limit:number;exceeded:boolean}|null>;
  /** The running Control's own version (its package.json). */
  version:string;
  /** The running Control's install root (CHANGELOG.md). */
@@ -170,6 +172,11 @@ export class AgentOSStatus {
   const lines:string[]=[];
   const method=d.installMethod();
   lines.push('AgentOS (실행 중인 Control): '+this.s(d.version,40)+' · 설치 방식 '+this.s(method,20)+(d.edition?' · '+this.s(d.edition(),60):''));
+  if(d.latency)lines.push(d.latency());
+  if(d.storageBudget){
+   const budget=await this.item(d.storageBudget);
+   if(budget.ok&&budget.value){const {used,limit,exceeded}=budget.value;const gib=(n:number)=>(n/1024**3).toFixed(1)+' GiB';lines.push('저장 공간: '+gib(used)+' / '+gib(limit)+(exceeded?' · ⚠️ AgentOS 저장 공간 예산 초과':'')+' (추정 상한)');}
+  }
   // Installed release and what is newest.
   if(method==='source'){
    if(!releases.ok)lines.push('릴리스 태그: '+unknown(releases.reason));

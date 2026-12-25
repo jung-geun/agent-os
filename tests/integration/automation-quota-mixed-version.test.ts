@@ -76,6 +76,16 @@ describe('quota retry across AgentOS versions',{timeout:60_000},()=>{
   const who=await recorded(runId);
   expect(who).toEqual([{kind:'automation',id:'auto-1'}]);expect(released0150.safeParse(who[0]).success).toBe(true);
  });
+ it('a queued run that cannot be claimed is tried once per pass: the next one starts and the process keeps answering',async()=>{
+  const {agent}=await start(null),rows=(agent as unknown as {runRows:{claim(at:unknown,id:unknown):Promise<unknown[]>}}).runRows,claim=rows.claim.bind(rows);
+  const [one,two]=[await agent.createSession({title:'a'}),await agent.createSession({title:'b'})];let stuck:unknown=null,tries=0;
+  // The first queued run is refused every time. The guard ends a loop that would otherwise never let this test fail.
+  rows.claim=async(at,id)=>{stuck??=id;if(id!==stuck)return claim(at,id);if(++tries>50)throw new Error('the same run was tried without end');return [];};
+  const first=await agent.submit(one.id,{message:'첫째',idempotencyKey:'stuck-1'});
+  const second=await agent.submit(two.id,{message:'둘째',idempotencyKey:'free-1'});
+  expect((await agent.completion(second.runId)).state).toBe('succeeded');
+  expect(stuck).toBe(first.runId);expect((await row(first.runId)).state).toBe('queued');expect(tries).toBeLessThan(10);
+ });
  it.each(['gen-old-1',null] as const)('rollback: the older version alone (%s) ends an unfinished retry and never runs it',async generation=>{
   const model=held(),next=await start(generation?'gen-new-1':null,()=>({hold:model.hold,text:'done'}));
   const session=await next.agent.createSession({title:'t'}),{runId}=await next.agent.startQuotaRetry(session.id,input,'auto-1',binding);

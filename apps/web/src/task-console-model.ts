@@ -4,6 +4,7 @@ import {NativeAttachment,NativeEvent,NativeQuestion,NativeRunState,NativeSession
 import {NativeCompactionFailure,NativeCompactionRecord} from '@agent-os/contracts/native-compaction';
 import {StudioSavedEvent} from '@agent-os/contracts/studio';
 import {handoffNotice} from '@agent-os/contracts/native-activity';
+import {wakeOf,type NativeWake} from '@agent-os/contracts/native-wake';
 
 const count=z.number().int().nonnegative();
 const replyField=z.unknown().optional();
@@ -13,7 +14,7 @@ const tool=z.object({toolCallId:z.string(),name:z.string()});
 const extra=z.unknown().optional();
 /** The envelope is the shared contract; each type's payload is checked on top of it so a malformed step is dropped, not rendered. */
 export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
- z.object({type:z.literal('run.queued'),payload:z.object({position:count})}),
+ z.object({type:z.literal('run.queued'),payload:z.object({position:count,waitReason:z.string().optional()})}),
  z.object({type:z.literal('run.started'),payload:z.object({model:z.string().nullable(),engine:extra,effort:extra,tier:extra,connectionLabel:extra,auto:extra})}),
  z.object({type:z.literal('message.delta'),payload:text}),
  // Reasoning the model showed: `final` closes it, `redacted` says the provider kept it hidden.
@@ -25,7 +26,7 @@ export const ConsoleEvent=NativeEvent.and(z.discriminatedUnion('type',[
  z.object({type:z.literal('tool.result'),payload:tool.extend({isError:z.boolean(),durationMs:count.nullable(),summary:z.string(),sources:z.unknown().optional(),exitCode:extra,hook:extra,reply:replyField,reportedReply:extra,externalName:extra,externalFailed:extra})}),
  z.object({type:z.literal('run.usage'),payload:z.object({contextTokens:count,contextWindow:count,totalTokens:count,turns:count,reply:replyField,changeReason:extra})}),
  z.object({type:z.literal('run.aux_reply'),payload:z.object({reply:extra,purpose:extra})}),
- z.object({type:z.literal('run.steered'),payload:z.object({text:z.string(),attachments:z.array(NativeAttachment).optional().catch(undefined),sender:z.string().max(100).optional().catch(undefined)})}),
+ z.object({type:z.literal('run.steered'),payload:z.object({text:z.string(),attachments:z.array(NativeAttachment).optional().catch(undefined),sender:z.string().max(100).optional().catch(undefined),wake:extra})}),
  z.object({type:z.literal('session.titled'),payload:z.object({title:z.string()})}),
  // A child agent's failed attempt starting again: every field is optional, a malformed one is left out of what is shown.
  z.object({type:z.literal('run.retry'),payload:z.object({attempt:extra,of:extra,reason:extra,model:extra,effort:extra,tier:extra,connectionLabel:extra,ladder:extra,kind:extra,change:extra})}),
@@ -71,6 +72,11 @@ export function parseSessionDetail(raw:unknown):z.infer<typeof NativeSessionDeta
 }
 
 const textOf=(value:unknown,max=200)=>typeof value==='string'&&value.trim()?(value.trim().length>max?value.trim().slice(0,max-1)+'…':value.trim()):undefined;
+const monitorStats=(value:unknown):MonitorStats|undefined=>{
+ if(typeof value!=='object'||value===null)return undefined;
+ const record=value as Record<string,unknown>,filter=textOf(record.filter),until=countOf(record.until);
+ return {lines:countOf(record.lines)??0,delivered:countOf(record.delivered)??0,batches:countOf(record.batches)??0,throttled:record.throttled===true,...until?{until}:{},...filter?{filter}:{}};
+};
 const countOf=(value:unknown)=>typeof value==='number'&&Number.isInteger(value)&&value>=0?value:undefined;
 /** The model, reasoning effort, tier and account a run (or its latest retry) works with, as far as its events said. */
 export interface RunAttempt {model?:string;engine?:string;effort?:string;tier?:string;connectionLabel?:string;/** Set after a retry: this attempt's number of how many. */attempt?:number;of?:number;/** A child's model ladder so far (agent.modelEscalation): "haiku·low → effort high → sonnet·medium". */ladder?:string;/** Why the start model was picked from the task: "자동: 난이도 moderate · 중요도 high → sonnet·high" (optional, native-task-class.ts). */auto?:string}
@@ -109,6 +115,7 @@ function foldRun(current:NativeRun|undefined,event:ConsoleEvent):NativeRun{
  // A terminal state is final: a late or replayed event never reopens a finished run.
  if(nativeTerminalStates.includes(run.state))return run;
  switch(event.type){
+  case 'run.queued':return event.payload.waitReason&&run.state==='queued'?{...run,waitReason:event.payload.waitReason}:run;
   case 'run.started':return {...run,state:'running',model:event.payload.model??run.model,startedAt:event.at};
   case 'message.final':return {...run,finalText:event.payload.text};
   case 'run.usage':return {...run,totalTokens:event.payload.totalTokens,turns:event.payload.turns};
@@ -182,7 +189,7 @@ export interface TextStep {kind:'text';id:string;text:string}
 /** Reasoning the model showed while it worked: `live` while more of it streams, `hidden` when the provider kept it hidden. */
 export interface ThinkingStep {kind:'thinking';id:string;text:string;live:boolean;hidden:boolean}
 /** A message the owner sent while the run worked. */
-export interface OwnerStep {kind:'owner';id:string;text:string;attachments?:NativeAttachment[];/** When it was sent, and who sent it from a chat channel (absent: the owner here). */at?:string;sender?:string}
+export interface OwnerStep {kind:'owner';id:string;text:string;attachments?:NativeAttachment[];/** When it was sent, and who sent it from a chat channel (absent: the owner here). */at?:string;sender?:string;/** AgentOS put it in, and why: shown as one line, never as somebody's words. */wake?:NativeWake}
 /** A context compaction at the point it happened (or an attempt that failed): shown as a notice in the conversation. */
 export interface CompactionStep {kind:'compaction';id:string;at:string;record?:NativeCompactionRecord;failure?:NativeCompactionFailure}
 /** A notice in the conversation where it happened: a switch to another model after errors ("⚠️ Opus 5.5 오류로 GPT-6.2 Sol로 전환"), with why. */
@@ -196,10 +203,12 @@ export type TimelineStep=ReplyStretch|ExternalStep|TextStep|ToolStep|OwnerStep|C
 export interface AsyncAskView {askId:string;state:'waiting'|'answered'|'closed';delivered?:'run'|'next';refused?:number;
  /** The question as asked (a confirmation card has no ask_user step of its own, so the conversation draws it from here). */question?:NativeQuestion;
  /** Closed without an answer (its run ended, or nobody answered in time): what its card says now. */note?:string;
- /** Where a confirmation card comes from (conversation, sub-agent, run), and once answered what was chosen and by whom. */source?:string;answer?:string;by?:string;
+ /** Where a confirmation card comes from (conversation, sub-agent, run), and once answered what was chosen and by whom. */source?:string;answer?:string;by?:string;trial?:string;
  /** Answered by a typed chat message, not on the card (native-chat-answer.ts). */via?:'chat'}
 /** A tool call made with background:true, as its newest `run.job` said. */
-export interface JobView {detached?:boolean;jobId:string;tool:string;label:string;state:'running'|'succeeded'|'failed'|'cancelled';startedAt:string;durationMs?:number;summary?:string;runId:string;/** A command that moved here from the foreground because a message arrived (native-async.ts). */handedOff?:boolean;/** After a restart of AgentOS: taken over, ended by it, or run again (native-durable-jobs.ts). */recovered?:boolean;interrupted?:boolean;reruns?:number}
+/** What a monitor (exec with `monitor`) saw and delivered so far. */
+export interface MonitorStats {lines:number;delivered:number;batches:number;throttled:boolean;until?:number;filter?:string}
+export interface JobView {/** The call that started it; its row in the conversation sits there. */toolCallId?:string;command?:string;/** How it ended, in words. */note?:string;monitor?:MonitorStats;detached?:boolean;jobId:string;tool:string;label:string;state:'running'|'succeeded'|'failed'|'cancelled';startedAt:string;durationMs?:number;summary?:string;runId:string;/** A command that moved here from the foreground because a message arrived (native-async.ts). */handedOff?:boolean;/** After a restart of AgentOS: taken over, ended by it, or run again (native-durable-jobs.ts). */recovered?:boolean;interrupted?:boolean;reruns?:number}
 export interface RunView {
  run:NativeRun;
  /** What the agent said and did, in order. */
@@ -327,7 +336,7 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     if(event.type==='message.final'||event.payload.web!==false&&text.trim())fold.timeline.push({kind:'text',id:'text-'+event.seq,text});
     fold.pending='';break;
    }
-   case 'run.steered':fold.timeline.push({kind:'owner',id:'owner-'+event.seq,text:event.payload.text,at:event.at,...event.payload.attachments?.length?{attachments:event.payload.attachments}:{},...event.payload.sender?{sender:event.payload.sender}:{}});break;
+   case 'run.steered':{const wake=wakeOf(event.payload.wake,event.payload.sender,event.payload.text);fold.timeline.push({...wake?{wake}:{},kind:'owner',id:'owner-'+event.seq,text:event.payload.text,at:event.at,...event.payload.attachments?.length?{attachments:event.payload.attachments}:{},...event.payload.sender?{sender:event.payload.sender}:{}});break;}
    case 'tool.start':{
     const {toolCallId:id,name,input}=event.payload;
     closeThinking(fold.timeline);
@@ -369,6 +378,7 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
      if(answer)entry.answer=answer;if(by)entry.by=by;
      if(event.payload.via==='chat')entry.via='chat';
     }
+    else if(state==='trial'&&entry.question?.automation){const note=textOf(event.payload.note,3000);if(note)entry.trial=note;}
     else if(state==='refused')entry.refused=(entry.refused??0)+1;
     else if(state==='closed'&&entry.state==='waiting'){entry.state='closed';entry.note=textOf(event.payload.note,300)||'⏹ 작업이 끝나 더 이상 필요 없음';}
     break;
@@ -379,7 +389,8 @@ export function buildRunTree(history:ConsoleHistory):RunView[]{
     const jobs=fold.jobs??=new Map(),before=jobs.get(jobId),durationMs=countOf(event.payload.durationMs),summary=textOf(event.payload.summary,400);
     const handedOff=event.payload.handedOff===true||before?.handedOff===true;
     const recovered=event.payload.recovered===true||before?.recovered===true,interrupted=event.payload.interrupted===true||before?.interrupted===true,reruns=countOf(event.payload.reruns)??before?.reruns;
-    jobs.set(jobId,{...event.payload.detached===true||before?.detached?{detached:true}:{},jobId,runId:event.runId,tool:textOf(event.payload.tool,60)??before?.tool??'tool',label:textOf(event.payload.label,200)??before?.label??'',state,startedAt:before?.startedAt??event.at,...durationMs!==undefined?{durationMs}:{},...summary?{summary}:{},...handedOff?{handedOff}:{},...recovered?{recovered}:{},...interrupted?{interrupted}:{},...reruns?{reruns}:{}});
+    const monitor=monitorStats(event.payload.monitor)??before?.monitor,command=textOf(event.payload.command,1000)??before?.command,note=textOf(event.payload.note,300)??before?.note,toolCallId=textOf(event.payload.toolCallId,200)??before?.toolCallId;
+    jobs.set(jobId,{...monitor?{monitor}:{},...command?{command}:{},...note?{note}:{},...toolCallId?{toolCallId}:{},...event.payload.detached===true||before?.detached?{detached:true}:{},jobId,runId:event.runId,tool:textOf(event.payload.tool,60)??before?.tool??'tool',label:textOf(event.payload.label,200)??before?.label??'',state,startedAt:before?.startedAt??event.at,...durationMs!==undefined?{durationMs}:{},...summary?{summary}:{},...handedOff?{handedOff}:{},...recovered?{recovered}:{},...interrupted?{interrupted}:{},...reruns?{reruns}:{}});
     // Said in the conversation where it happened: the run moved its command aside to read the message that just arrived.
     if(handedOff&&!before&&state==='running')fold.timeline.push({kind:'notice',id:'handoff-'+event.seq,text:handoffNotice(textOf(event.payload.label,200)??'명령',jobId),at:event.at});
     break;

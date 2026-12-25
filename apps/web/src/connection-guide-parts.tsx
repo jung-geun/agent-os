@@ -1,3 +1,4 @@
+import {refreshChoice} from './composer-refresh.ts';
 /**
  * The first-time guide of the AI provider screen: choosing what to connect (subscription · API key · this computer), the provider's own
  * steps with its links, a connection check in plain words, what an error means for this connection and how to fix it, and what to do
@@ -119,7 +120,7 @@ export function DefaultModelForm({connectionId,models,busy}:{connectionId:string
    const status=await api<{config:unknown}>('/api/native-agent');
    const current=NativeConfig.parse(status.config);
    await api('/api/native-agent/config',NativeConfig.parse({...current,connectionId,model,enabled:true}),'PUT');
-   await cache.invalidateQueries({queryKey:['native-agent']});
+   await refreshChoice(cache,'config',null);
    setDone('기본 모델을 '+model+'(으)로 지정했습니다.'+(current.enabled?'':' 에이전트도 켰습니다.'));
   }catch(reason){setError(reason instanceof Error?reason.message:'기본 모델을 지정하지 못했습니다.');}
   finally{setWorking(false);}

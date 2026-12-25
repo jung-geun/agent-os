@@ -8,6 +8,8 @@ export type WorkerRequest = {
   connection: StoredConnection; modelId?: string; context?: Context; options?: StreamRequestOptions;
   /** Installed Claude Code version (x.y.z) the host found, for the Claude subscription identity; absent when none was found. */
   claudeCodeVersion?: string;
+  /** The owner asked to check a gated model: this one request may run although the model is not confirmed yet. */
+  probe?: boolean;
 };
 export type WorkerResult = { connection: StoredConnection; models?: Model[]; methods?: ProviderInventoryEntry['authMethods'] };
 export type WorkerMessage =

@@ -37,7 +37,8 @@ export interface GenerationDeps {
  now?():number;
  sleep?(ms:number):Promise<void>;
 }
-export const generationDefaults={healthMs:180_000,watchMs:30_000,maxDrainMs:30*60_000,graceMs:30_000,pollMs:1_000,suspendGraceMs:30_000};
+/** `watchMisses`: failed health checks in a row after promotion before the switch is undone (a process that ended is undone at once). */
+export const generationDefaults={healthMs:180_000,watchMs:30_000,watchMisses:5,maxDrainMs:30*60_000,graceMs:30_000,pollMs:1_000,suspendGraceMs:30_000};
 
 const Process=z.object({id:z.string(),version:z.string(),root:z.string(),port:z.number().int(),pid:z.number().int().nullable()});
 export const GenerationsFile=z.object({format:z.literal(1),active:Process.nullable(),draining:z.array(Process.extend({drainStartedAt:z.string()})),updatedAt:z.string()});
@@ -95,12 +96,14 @@ export class GenerationSwitcher {
   }
   this.state={...this.state,active:fresh,draining:[...this.state.draining.filter(item=>item.id!==old.id),{...old,drainStartedAt:new Date(this.now()).toISOString()}]};
   await this.persist();
-  // 3. Watch the new generation for a moment: a crash or failed health goes back to the old one, which is still alive and draining.
-  const watchUntil=this.now()+limits.watchMs;
-  while(this.now()<watchUntil){
+  // 3. Watch the new generation for a moment: a crash, or health that keeps failing, goes back to the old one, which is still alive and
+  // draining. One late answer is no failure: on a busy small computer both generations answer late (2026-12-25, load 15 on 8 GB).
+  const watchUntil=this.now()+limits.watchMs;let misses=0;
+  while(this.now()<watchUntil||misses>0){
    await this.wait(limits.pollMs);
-   const healthy=await this.deps.alive(fresh)&&await this.deps.health(port).catch(()=>false);
-   if(!healthy){
+   const alive=await this.deps.alive(fresh);
+   misses=alive&&await this.deps.health(port).catch(()=>false)?0:misses+1;
+   if(!alive||misses>=limits.watchMisses){
     const back=await this.rollback(old,fresh);
     return {outcome:'rolled_back',stage:'watch',reason:'승격 뒤 새 세대가 '+(back?'응답하지 않아 이전 세대로 되돌림':'응답하지 않고 이전 세대도 다시 활성화하지 못함')};
    }

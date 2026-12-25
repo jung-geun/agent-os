@@ -253,6 +253,7 @@ export class DiscordChannelService {
  #unoutside:(()=>void)|undefined;
  /** Stops listening for the questions runs of Discord conversations end on (see #followAsk). */
  #unasked:(()=>void)|undefined;
+ #automationTrials:(()=>void)|undefined;
  #unclosedAsks:(()=>void)|undefined;
  #unansweredAsks:(()=>void)|undefined;
  /** Stops listening for conversation titles (see #titlePost). */
@@ -517,6 +518,7 @@ export class DiscordChannelService {
   this.#unansweredAsks??=this.agent.onAskAnswered?.(item=>void this.forms.answerAsk(item.askId,item.answer,item.by,item.via).catch(()=>undefined));
   // An automation's run shown on its report route (reportFollow): a question it asks while it goes on is posted in that channel (its
   // card answers into the run's own conversation, managers only); the question it ends on comes below its answer (#live).
+  this.#automationTrials??=this.agent.onAutomationTrial?.(item=>void this.forms.trialAsk(item.askId,item.note).catch(()=>undefined));
   this.#unasked??=this.agent.onAsked?.(item=>{
    const report=item.askId?this.#reportRuns.get(item.runId):undefined;
    if(report){void this.#liveAsk({...item,externalRef:report.channelId}).catch(()=>{if(!this.#closed)this.#report('보고 채널에 질문 선택지를 올리지 못했습니다.');});return;}
@@ -540,6 +542,7 @@ export class DiscordChannelService {
   this.#unpaired?.();this.#unpaired=undefined;
   this.#unresumed?.();this.#unresumed=undefined;
   this.#unoutside?.();this.#unoutside=undefined;
+  this.#automationTrials?.();this.#automationTrials=undefined;
   this.#unasked?.();this.#unasked=undefined;this.#unclosedAsks?.();this.#unclosedAsks=undefined;this.#unansweredAsks?.();this.#unansweredAsks=undefined;
   this.#untitled?.();this.#untitled=undefined;
   for(const stop of this.#projectWatch.values())stop();

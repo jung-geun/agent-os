@@ -39,6 +39,7 @@ export interface NeonModels {
  streamNeonPlan?(connectionId:string,request:ModelStreamRequest,authority:Authority,timeoutMs:number):AsyncIterable<ModelStreamEvent>;
 }
 export interface NeonHost {
+ inboxChanged?:()=>void;
  store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};
  models:NeonModels;
  /** Whether this requester is the owner or a manager now. */
@@ -105,6 +106,7 @@ export class NeonPlans {
    let cards=0;
    for(const [,item] of newest)if(item.card&&++cards>keepCards)delete item.card;
    await this.host.store.set(neonFile,JSON.stringify({sessions:Object.fromEntries(newest)}));
+   this.host.inboxChanged?.();
    return result;
   });
   this.writing=next;return next;
@@ -121,6 +123,10 @@ export class NeonPlans {
  async view(sessionId:string):Promise<NeonView>{
   const [enabled,planner,card]=await Promise.all([this.enabled(sessionId),this.planner(),this.card(sessionId)]);
   return {enabled,ready:planner.connectionId!==null,reason:planner.reason,connection:planner.label,model:neonModelId,card:card?NeonPlanCard.parse(card):null};
+ }
+ /** Ready plans only; the dashboard still uses run/discard and their revision checks. */
+ async pendingPlans(){
+  return Object.entries(await this.load()).flatMap(([sessionId,entry])=>entry.card?.state==='ready'?[{sessionId,card:NeonPlanCard.parse(entry.card)}]:[]);
  }
  private permit(requester:NativeRequester){if(!this.host.allowed(requester))throw new AppError('forbidden',neonManagersOnly,403);}
 

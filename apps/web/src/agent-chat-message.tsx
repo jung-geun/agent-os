@@ -1,3 +1,4 @@
+import {AutomationApprovalCard} from './automation-approval-card.tsx';
 import {ExternalReplyCard,ReplyStretchLine,ReplySummary} from './agent-chat-replies.tsx';
 import {Fragment,useId,useMemo,useState,type FormEvent,type ReactNode} from 'react';
 import {nativeTerminalStates,type NativeAttachment,type NativeQuestion,type NativeTodo,type NativeRole,type NativeRun} from '@agent-os/contracts/native-agent';
@@ -8,6 +9,7 @@ import {answerText,audienceNote,surveyAnswerText,attemptLabel,chatItems,collectS
 import {thinkingTail,toolIcons,toolOutcome} from '@agent-os/contracts/native-activity';
 import {ThinkingBlock,useShowThinking} from './agent-chat-thinking.tsx';
 import {spawnPlacement,subAgentTitle,taskStats} from './agent-chat-tasks.ts';
+import {AgentRow,JobRow,LiveMeter,WakeNotice,type WorkTarget} from './agent-chat-work.tsx';
 import {parseMarkdown} from './agent-chat-model.ts';
 import {WaitingLine} from './agent-chat-questions.tsx';
 import {waitingCount} from './agent-chat-questions-model.ts';
@@ -76,6 +78,8 @@ export function StatePill({state}:{state:NativeRun['state']|null}){
 /** The instruction a run started from: the owner's for a main run, the parent agent's for a sub-agent. */
 export function OwnerMessage({run,from='owner'}:{run:NativeRun;from?:NativeRole|'owner'}){
  if(!run.prompt)return null;
+ // AgentOS's own notice, or an automation's instruction: one line says why, never as words the owner typed.
+ if(run.wake)return <WakeNotice wake={run.wake} text={run.prompt} at={run.createdAt}/>;
  return <article className="chat-message">
   <Avatar who={from} name={from==='owner'?run.sender:null}/>
   <div className="chat-message-body">
@@ -103,7 +107,7 @@ function inputText(step:ToolStep){
  */
 /** The confirmation card of a tool call, at its row: a badge on the row and the card itself (open while it waits, a line once settled). */
 export interface RowCard {badge:string;tone:CardVerdict['tone']|'waiting';waiting:boolean;card:ReactNode}
-function ToolRow({step,nowMs,childTitle,below,card}:{step:ToolStep;nowMs:number;childTitle?:(runId:string)=>string|undefined;/** The sub-agent this call started (spawn_agent): its small card sits right under the call. */below?:ReactNode;card?:RowCard|undefined}){
+export function ToolRow({step,nowMs,childTitle,below,card}:{step:ToolStep;nowMs:number;childTitle?:(runId:string)=>string|undefined;/** The sub-agent this call started (spawn_agent): its small card sits right under the call. */below?:ReactNode;card?:RowCard|undefined}){
  const [open,setOpen]=useState(step.state==='failed'),{verb,detail}=toolLabel(step,childTitle?{childTitle}:{}),more=useId();
  const started=step.startedAt?Date.parse(step.startedAt):Number.NaN;
  const time=step.state==='running'?'실행 중'+(Number.isFinite(started)?' · '+formatElapsed(started,Math.max(started,nowMs)):''):step.durationMs!=null?formatElapsed(0,step.durationMs):step.state==='failed'?'실패':'완료';
@@ -144,23 +148,6 @@ function WorkGroup({steps:all,live,nowMs,childTitle,latestThinking,childCard,car
    ?<ThinkingBlock key={step.id} step={step} expanded={live&&step.id===latestThinking}/>
    :<ToolRow key={step.id} step={step} nowMs={nowMs} card={cards?.get(step.id)} {...childTitle?{childTitle}:{}} {...childCard?{below:childCard(step.id)}:{}}/>)}</ol>}
  </section>;
-}
-
-/**
- * A child agent started by the spawn_agent call above it, as one small line: state dot, title, model · effort, turns, tokens,
- * elapsed and "열기 ›". Finished ones stay at their call (folded with 작업 내역); the full record is its sub-session, and the task
- * panel lists them all.
- */
-function SubSessionCard({view,title,nowMs,onOpen,detached}:{detached:boolean;view:RunView;title:string;nowMs:number;onOpen:(sessionId:string)=>void}){
- const {run}=view,{label,tone}=threadState(run.state),works=attemptLabel(view.attempt),stats=taskStats(view,nowMs).replace(/^effort \S+( · )?/,'');
- const meta=[detached?'분리 실행 중':'',works,stats].filter(Boolean).join(' · ');
- return <button type="button" className="chat-thread-card" data-state={run.state} data-tone={tone} title={title+' · '+label+(meta?' · '+meta:'')} onClick={()=>onOpen(run.sessionId)}>
-  <i className="chat-thread-dot" aria-hidden="true"/>
-  <span className="chat-sr">{label}: </span>
-  <span className="chat-thread-prompt">{title}</span>
-  {meta&&<small className="chat-thread-meta">{meta}</small>}
-  <span className="chat-thread-open">열기 ›</span>
- </button>;
 }
 
 const todoMarks={pending:'대기',in_progress:'진행 중',completed:'완료',stopped:'끝내지 못함'} as const;
@@ -302,7 +289,7 @@ export function asyncSummary(view:RunView,terminal:boolean,jobsShown=false):stri
  const asks=Object.values(view.asks??{}).filter(ask=>ask.state==='waiting').length,jobs=jobsShown?0:(view.jobs??[]).filter(job=>job.state==='running'&&(!terminal||job.detached)).length;
  return [asks?'질문 대기 '+asks:'',jobs?'백그라운드 작업 '+jobs:''].filter(Boolean).join(' · ');
 }
-export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf=promptTitle,onAnswer,sending=false,answerError='',answerUncertain=false,resumable=false,live,background=null}:{/** On the newest run once it ended: work the conversation started that still runs (agent-chat-background.tsx). */background?:BackgroundView|null;view:RunView;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks?:()=>void;titleOf?:(view:RunView)=>string;onAnswer?:(text:string)=>void;sending?:boolean;answerError?:string;answerUncertain?:boolean;/** The newest run of its session ended without finishing: offer "이어서 진행" (agent-chat-resume.tsx). */resumable?:boolean;
+export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,onOpenWork,titleOf=promptTitle,onAnswer,sending=false,answerError='',answerUncertain=false,resumable=false,live,background=null}:{/** On the newest run once it ended: work the conversation started that still runs (agent-chat-background.tsx). */background?:BackgroundView|null;view:RunView;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks?:()=>void;/** Shows one sub-agent or background command in the side panel (agent-chat-work-panel.tsx). */onOpenWork?:(target:WorkTarget)=>void;titleOf?:(view:RunView)=>string;onAnswer?:(text:string)=>void;sending?:boolean;answerError?:string;answerUncertain?:boolean;/** The newest run of its session ended without finishing: offer "이어서 진행" (agent-chat-resume.tsx). */resumable?:boolean;
  /** Answers to questions asked without waiting (ask_user, waiting in its call or with wait:false), by their step: sent like a message, they go into the working run. */live?:LiveAnswers}){
  const {run}=view,terminal=nativeTerminalStates.includes(run.state),items=chatItems(view.timeline),todos=useMemo(()=>runTodos(view.timeline),[view.timeline]);
  const sources=useMemo(()=>collectSources([view]),[view]),searches=sources.visits.filter(visit=>visit.kind==='search').length,total=sourceCount(sources);
@@ -312,7 +299,10 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
  // Finished sub-agents are not drawn here any more (owner, 2026-12-20: they covered half of the conversation): only those at work keep
  // their small card, the rest is one chip with the count that opens the 태스크 side panel, where every one of them is listed.
  const finishedChildren=view.children.filter(child=>!isLiveState(child.run.state)),failedChildren=finishedChildren.filter(child=>child.run.state==='failed'||child.run.state==='interrupted').length;
- const childBlock=(child:RunView)=>!isLiveState(child.run.state)&&onOpenTasks?null:<div key={child.run.id} className="chat-thread-slot"><SubSessionCard detached={terminal&&isLiveState(child.run.state)} view={child} title={titleOf(child)} nowMs={nowMs} onOpen={onOpenSession}/><WorktreeLine view={child} onOpen={onOpenSession}/></div>;
+ const openAgent=(sessionId:string)=>onOpenWork?onOpenWork({kind:'agent',sessionId}):onOpenSession(sessionId);
+ // A background command or monitor sits at the call that started it.
+ const jobRow=(stepId:string)=>{const job=onOpenWork&&view.jobs?.find(item=>item.toolCallId===stepId);return job?<JobRow job={job} nowMs={nowMs} onOpen={()=>onOpenWork!({kind:'job',runId:job.runId,jobId:job.jobId})}/>:null;};
+ const childBlock=(child:RunView)=>!isLiveState(child.run.state)&&onOpenTasks?null:<div key={child.run.id} className="chat-thread-slot"><AgentRow detached={terminal&&isLiveState(child.run.state)} view={child} title={titleOf(child)} nowMs={nowMs} onOpen={()=>openAgent(child.run.sessionId)}/><WorktreeLine view={child} onOpen={onOpenSession}/></div>;
  // Work that outlives this run: the pill and one line say so. The answer, its failure and the composer stay as they are.
  const work=terminal?background:null,asyncLine=asyncSummary(view,terminal,work!==null);
  const showThinking=useShowThinking(),lastTool=view.timeline.at(-1),waiting=!terminal&&!view.streaming&&!(lastTool?.kind==='tool'&&lastTool.state==='running')&&!(showThinking&&lastTool?.kind==='thinking'&&lastTool.live);
@@ -345,13 +335,13 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
  for(const [stepId,ask] of childCards)bottomCards.push(cardOf(stepId,ask));
  const finalIndex=run.state==='succeeded'&&run.finalText?.trim()?items.findLastIndex(item=>item.kind==='say'&&item.step.text===run.finalText):-1;
  // Never hide a question or an owner intervention; they may still need attention.
- const fold=finalIndex>0&&!items.slice(0,finalIndex).some(item=>item.kind==='reply'||item.kind==='external'||item.kind==='notice'&&item.step.external)&&!items.slice(0,finalIndex).some(item=>item.kind==='ask'||item.kind==='steer')&&!confirmCards.some(([,ask])=>ask.state==='waiting');
+ const fold=finalIndex>0&&!items.slice(0,finalIndex).some(item=>item.kind==='reply'||item.kind==='external'||item.kind==='notice'&&item.step.external)&&!items.slice(0,finalIndex).some(item=>item.kind==='ask'||item.kind==='steer'&&!item.step.wake)&&!confirmCards.some(([,ask])=>ask.state==='waiting');
  const renderItem=(item:typeof items[number],index:number)=>item.kind==='say'
     ?<div key={item.step.id} className="chat-say" data-final={index===finalIndex||index===items.length-1&&terminal||undefined}><Markdown text={item.step.text}/></div>
     :item.kind==='reply'?<ReplyStretchLine key={item.step.id} step={item.step}/>
     :item.kind==='external'?<ExternalReplyCard key={item.step.id} step={item.step}/>
     :item.kind==='steer'
-     ?<div key={item.step.id} className="chat-steer">
+     ?item.step.wake?<WakeNotice key={item.step.id} wake={item.step.wake} text={item.step.text} at={item.step.at} working/>:<div key={item.step.id} className="chat-steer">
       {/* What the owner typed while the run worked: shown as their input, as it was entered. */}
       <header><Avatar who="owner" name={item.step.sender}/><strong>{item.step.sender??'소유자'}</strong>{item.step.sender&&<small className="chat-channel-tag">Discord</small>}{item.step.at&&<time dateTime={item.step.at}>{formatTime(item.step.at)}</time>}</header>
       <p>{item.step.text}</p><Pictures items={item.step.attachments}/>
@@ -369,7 +359,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
      ?view.asks?.[item.step.id]
       ?<QuestionCard key={item.step.id} question={item.question} status={liveAskStatus(view.asks[item.step.id]!,terminal,live?.answered.has(item.step.id)??false)} {...view.asks[item.step.id]!.state==='waiting'&&live&&!live.answered.has(item.step.id)?{onAnswer:(text:string)=>live.send(item.step.id,text),sending:live.sending,error:live.error,uncertain:live.uncertain,...live.close?closeProps(live,view.asks[item.step.id]!.askId):{}}:{sending:false,error:''}}/>
       :<QuestionCard key={item.step.id} question={item.question} {...index===items.length-1?{onAnswer,sending,error:answerError,uncertain:answerUncertain}:{sending:false,error:''}}/>
-     :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking} cards={rowCards} childCard={stepId=>{const child=placement.bySpawn.get(stepId);return child?childBlock(child):null;}}/>;
+     :<WorkGroup key={item.id} steps={item.steps} live={!terminal} nowMs={nowMs} childTitle={childTitle} latestThinking={latestThinking} cards={rowCards} childCard={stepId=>{const child=placement.bySpawn.get(stepId);return child?childBlock(child):jobRow(stepId);}}/>;
  return <article className="chat-message chat-agent" data-state={run.state}>
   <Avatar who={run.role}/>
   <div className="chat-message-body">
@@ -388,6 +378,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
    </>:items.map(renderItem)}
    {/* Confirmation cards (native-safety.ts confirmQuestion) have no ask_user step: drawn from the run's questions, with the call they ask about.
        The card of a call listed above sits at that tool row; the rest (a worker's, or one whose call is not listed) stay here. */}
+   {Object.values(view.asks??{}).filter(ask=>ask.question?.automation).map(ask=><AutomationApprovalCard key={ask.askId} card={ask.question!.automation!} trial={ask.trial} closed={ask.state==='waiting'?undefined:ask.answer??ask.note??'승인 요청이 닫혔습니다.'}/>)}
    {bottomCards.filter(card=>card.verdict===null).map(card=>card.node)}
    <SettledCards verdicts={bottomCards.flatMap(card=>card.verdict?[card.verdict]:[])} ended={terminal}>{bottomCards.filter(card=>card.verdict!==null).map(card=>card.node)}</SettledCards>
    {terminal&&<ReplySummary entries={view.replies??[]} external={view.externalReplies??[]}/>}
@@ -397,7 +388,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
    {view.children.map(child=>{
     const live=isLiveState(child.run.state),reply=live?child.timeline.findLast(step=>step.kind==='reply')?.turns.at(-1):child.finalReply;
     const started=Date.parse(child.run.startedAt??child.run.createdAt),finished=Date.parse(child.run.finishedAt??'');
-    return <ExternalReplyCard key={'result-'+child.run.id} step={{kind:'external',id:child.run.id,source:child.attempt?.engine?'cli':'worker',state:live?'running':child.run.state==='succeeded'?'done':'failed',sourceName:titleOf(child).slice(0,50),body:live?undefined:child.run.finalText??child.run.errorMessage??undefined,reply,reported:child.reportedReply,durationMs:Number.isFinite(finished)?Math.max(0,finished-started):undefined}}/>;
+    return <ExternalReplyCard key={'result-'+child.run.id} onOpen={()=>openAgent(child.run.sessionId)} step={{kind:'external',id:child.run.id,source:child.attempt?.engine?'cli':'worker',state:live?'running':child.run.state==='succeeded'?'done':'failed',sourceName:titleOf(child).slice(0,50),body:live?undefined:child.run.finalText??child.run.errorMessage??undefined,reply,reported:child.reportedReply,durationMs:Number.isFinite(finished)?Math.max(0,finished-started):undefined}}/>;
    })}
    {finishedChildren.length>0&&onOpenTasks&&<button type="button" className="chat-children-chip" data-failed={failedChildren>0||undefined} onClick={onOpenTasks} title="끝난 하위 에이전트와 백그라운드 작업은 오른쪽 태스크 패널에서 봅니다">
     <svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="10" height="7.5" rx="2"/><path d="M8 2.5V5M6 8.5h.01M10 8.5h.01"/></svg>
@@ -406,6 +397,7 @@ export function AgentMessage({view,nowMs,onCancel,onOpenSession,onOpenSources,on
    {work&&<BackgroundLine work={work} nowMs={nowMs} onOpenSession={onOpenSession}/>}
    {asyncLine&&<p className="chat-async-status" role="status">{asyncLine}</p>}
    {waiting&&<p className="chat-typing" role="status"><i/><i/><i/><span className="chat-sr">{run.state==='queued'?'대기 중':'생각 중'}</span></p>}
+   {!terminal&&run.state!=='queued'&&<LiveMeter view={view} nowMs={nowMs}/>}
    {run.state==='failed'&&<div role="alert" className="chat-failure">
     <strong>실행이 실패했습니다.{run.errorCode&&<> <code>{run.errorCode}</code></>}</strong>
     {run.errorMessage?<p>{run.errorMessage}</p>:<p className="chat-muted">모델 공급자가 원인을 알려 주지 않았습니다.</p>}

@@ -1,3 +1,4 @@
+import {automationApprovalChoices as approvalChoices,automationApprovalHint} from '@agent-os/contracts/automation-approval';
 import {channelDeadline} from './channel-deadline.ts';
 import {deliveryDraft,DeliveryMessageMissing,type DeliveryRoute} from './channel-delivery.ts';
 import {safety} from './safety-runtime.ts';
@@ -401,6 +402,7 @@ export interface ChatSendOptions {replyTo?:string|undefined;retry?:string|undefi
 
 export interface ChatTransport {
  readonly platform:Exclude<NativeChatPlatform,'discord'>;
+ isManager?(userId:string):boolean;
  /** Longest Markdown chunk of an answer, and of a live view. */
  readonly limits:{message:number;live:number};
  /** The current connection's signal: aborted when the channel reconnects or closes. */
@@ -584,6 +586,7 @@ export class ChatCore {
    const result=await this.agent.submitExternal({channel:'discord',externalRef:guest?guestSessionKey(target.ref,input.userId):target.ref,title,message,idempotencyKey:input.key??t.platform+':'+target.chatId+':'+input.messageId+(input.retry?':retry:'+input.retry:''),...input.userName?{sender:input.userName}:{},...pictures.length?{attachments:pictures}:{},origin:this.origin(input)});
    ({runId,steered,merged,card}=result);submitted=result;
    input.submitted?.();
+   if(result.automationApproval){mark('succeeded');if(!result.automationApproval.waiting)await this.reply(target,result.automationApproval.message);return;}
   }catch(error){
    if(!(error instanceof AppError))throw error;
    mark('failed');
@@ -891,6 +894,7 @@ export class ChatCore {
  #ended=new Map<string,string>();
  #unclosed:(()=>void)|undefined;
  #unanswered:(()=>void)|undefined;
+ #approvalTrials:(()=>void)|undefined;
  /**
   * The question `askId` was answered somewhere else (the web console, the CLI, Discord, another chat): its cards here show the answer
   * and who chose it, without buttons; a late click hears it was answered already.
@@ -917,6 +921,12 @@ export class ChatCore {
   }
  }
  async postAsk(target:ChatTarget,runId:string,asked:NativeQuestion,fallback:string,live=false,askId?:string){
+  if(asked.automation&&askId){
+   if([...this.#asks.values()].some(item=>item.askId===askId&&item.target.ref===target.ref))return;
+   this.#approvalTrials??=this.agent.onAutomationTrial?.(item=>{
+    for(const ask of this.#asks.values())if(ask.askId===item.askId)void this.reply(ask.target,item.note,ask.messageId??undefined).catch(()=>undefined);
+   });
+  }
   if(askId)this.#unclosed??=this.agent.onAskClosed?.(item=>this.closeAsk(item.askId,item.note));
   if(askId)this.#unanswered??=this.agent.onAskAnswered?.(item=>this.answerAsk(item.askId,item.answer,item.by,item.via));
   // A poll or survey is collected from several people only in Discord; here it takes one answer: a choice, or text for a survey.
@@ -958,6 +968,11 @@ export class ChatCore {
   const ask=this.#asks.get(token);
   if(!ask&&this.#ended.has(token))return {note:this.#ended.get(token)!};
   if(!ask||ask.target.chatId!==chatId)return {note:'이 질문은 이미 답했거나 만료되었습니다(AgentOS가 다시 시작됐을 수 있습니다). 메시지로 답해 주세요.'};
+  if(ask.question.automation){
+   if(Date.parse(ask.question.automation.expiresAt)<=Date.now())return {note:'자동화 승인 요청이 만료되었습니다.'};
+   if(ask.question.automation.ownerOnly)return {note:automationApprovalHint(ask.question.automation)};
+   if(!this.transport.isManager?.(user.id))return {note:'관리자만 자동화 승인에 답할 수 있습니다.'};
+  }
   const options=ask.question.options??[];
   let chosen:string[]=[],other='';
   if(action.kind==='open')return {open:ask};
@@ -974,6 +989,11 @@ export class ChatCore {
   if(action.kind==='option'){const option=options[action.index];if(!option)return {note:'선택한 내용을 읽지 못했습니다.'};chosen=[option.label];}
   else if(action.kind==='done'){if(!ask.selected.length)return {note:'하나 이상 고른 뒤 완료를 누르세요.'};chosen=ask.selected.map(index=>options[index]!.label);}
   else{other=action.value.trim();if(!other)return {note:'답변이 비어 있습니다.'};}
+  if(ask.question.automation){
+   if(chosen[0]===approvalChoices.refuse||chosen[0]===approvalChoices.revise)return {open:ask};
+   if(!this.admit(()=>this.deliver({target:ask.target,messageId:ask.messageId??'',userId:user.id,userName:user.name,text:answerText(ask.question,chosen,other),key})))return {note:ChatCore.busyText};
+   return {answered:'자동화 결정 요청을 보냈습니다.'};
+  }
   // Taken before anything is sent, so a double click answers once.
   this.#asks.delete(token);
   if(this.#askByRef.get(ask.target.ref)===token)this.#askByRef.delete(ask.target.ref);
@@ -1016,6 +1036,10 @@ export function callText(call:NativeQuestionCall,max=Number.POSITIVE_INFINITY):{
 }
 /** The question as text with its choices, for the message that carries the buttons; a confirmation card shows its call (callText). */
 export function askText(question:NativeQuestion,hint:string,callMax?:number){
+ if(question.automation){
+  const card=question.automation,body=escapeFence(card.details),limit=callMax??body.length;
+  return ['**'+oneLine(question.question)+'**','```',body.length<=limit?body:clip(body,limit)+'\n전체 정의는 첨부 파일에서 확인하세요.','```',automationApprovalHint(card)].join('\n');
+ }
  const options=question.options??[],kind=options.length?question.kind:'text';
  const described=options.filter(option=>option.description).map(option=>'**'+oneLine(option.label)+'** — '+oneLine(option.description!));
  const call=question.call?callText(question.call,callMax).text:'';

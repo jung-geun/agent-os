@@ -1,7 +1,7 @@
 // 도구·스킬 → MCP 서버 for ui-window-audit.test.ts and mcp-connections-browser.test.ts: servers in every state, long names, long commands
 // and addresses, secrets shown only as 설정됨, a connection test with many tools, the catalog's servers and the connection dialogs.
 import type {McpServerList,McpServerView,McpTestResult} from '@agent-os/contracts/mcp-servers';
-import type {McpConnectorCheck,McpConnectorList} from '@agent-os/contracts/mcp-connectors';
+import {mcpConnectors,type McpConnectorCheck,type McpConnectorList} from '@agent-os/contracts/mcp-connectors';
 import type {McpRegistryItem,McpRegistryList} from '@agent-os/contracts/mcp-registry';
 type Page=import('playwright').Page;
 
@@ -62,6 +62,7 @@ export const testMcpServer=async(page:Page)=>{
 
 /** The connector catalog (mcp-connectors.tsx): every state a card can show; the servers above are what it made. */
 export const mcpConnectorList:McpConnectorList={google:{configured:false,hasSecret:false,updatedAt:null},items:[
+ ...mcpConnectors.filter(item=>['figma','sentry','supabase','linear','cloudflare','stripe','google-workspace','google-ads','adsense'].includes(item.id)).map(item=>({id:item.id,state:'not-connected' as const,servers:[],variants:item.variants.map(variant=>({id:variant.id,missing:variant.requirements.filter(value=>value==='google-client')}))})),
  {id:'notion',state:'connected',servers:[{id:id(11),name:'notion',variant:'remote',enabled:true,state:'connected',auth:'logged-in'}],variants:[{id:'remote',missing:[]},{id:'token',missing:[]}]},
  {id:'gog',state:'connected',servers:[{id:id(12),name:'gog',variant:'stdio',enabled:true,state:'connected',auth:null},{id:id(13),name:'gog-workspace-for-the-long-account-name',variant:'stdio',enabled:false,state:'off',auth:null}],variants:[{id:'stdio',missing:[]}]},
  {id:'google-calendar',state:'not-connected',servers:[],variants:[{id:'gog',missing:[]},{id:'remote',missing:['google-client']}]},
@@ -126,6 +127,16 @@ export const mcpAuditWindows=[
  {id:'tools-skills-mcp-registry-host',path:'/tools',prepare:openMcpRegistry('Loom',/인증 없음/)},
  {id:'tools-skills-mcp-connector-notion',path:'/tools',prepare:openMcpConnector('Notion')},
  {id:'tools-skills-mcp-connector-notion-token',path:'/tools',prepare:openMcpConnector('Notion',{type:/통합 토큰/})},
+ {id:'tools-skills-mcp-workspace-picker',path:'/tools',prepare:async(page:Page)=>{
+  await openMcpConnector('Google Workspace')(page);
+  const dialog=page.getByRole('dialog',{name:'Google Workspace'});
+  await dialog.getByRole('button',{name:'Workspace 제품 선택'}).click();
+  await dialog.getByRole('checkbox',{name:'Gmail',exact:true}).check();
+  await settle(page);
+ }},
+ {id:'tools-skills-mcp-figma',path:'/tools',prepare:openMcpConnector('Figma')},
+ {id:'tools-skills-mcp-google-ads',path:'/tools',prepare:openMcpConnector('Google Ads')},
+ {id:'tools-skills-mcp-adsense',path:'/tools',prepare:openMcpConnector('Google AdSense')},
  {id:'tools-skills-mcp-connector-gog',path:'/tools',prepare:openMcpConnector('Google Workspace',{steps:true})},
  {id:'tools-skills-mcp-connector-calendar',path:'/tools',prepare:openMcpConnector('Google Workspace',{type:/Google 캘린더/,steps:true})},
  {id:'tools-skills-mcp-connector-cloud',path:'/tools',prepare:openMcpConnector('Google Cloud',{steps:true})},
