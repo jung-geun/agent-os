@@ -40,7 +40,8 @@ export interface TaskProcess {
  disk:{readBytesPerSecond:number;writtenBytesPerSecond:number}|null;
  network:{receivedBytesPerSecond:number;sentBytesPerSecond:number}|null;
 }
-export interface TaskProcessList {sampledAt:number;platform:string;selfUid:number|null;controlPid:number;rows:TaskProcess[];omitted:number;source:string;error:string|null}
+export interface TaskCommandView {limit:number;commands:{sessionId:string;runId:string;jobId:string|null;command:string;state:string;cpuPercent:number|null;rssBytes:number|null}[]}
+export interface TaskProcessList {localCommands?:TaskCommandView;sampledAt:number;platform:string;selfUid:number|null;controlPid:number;rows:TaskProcess[];omitted:number;source:string;error:string|null}
 export interface TaskConnection {
  pid:number|null;process:string|null;uid:number|null;
  protocol:'tcp'|'udp';family:'ipv4'|'ipv6';

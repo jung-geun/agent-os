@@ -150,7 +150,7 @@ if [ "$helpers" = 1 ] && [ "$build" = 1 ]; then
     if [ -z "$cargo_version" ] || [ "$cargo_major" -lt 1 ] || { [ "$cargo_major" -eq 1 ] && [ "${cargo_minor:-0}" -lt 78 ]; }; then
       say "cargo ${cargo_version:-?} ($cargo_bin) is older than 1.78 and cannot read Cargo.lock: skipping the Rust helpers. Install a current Rust: $rust_hint"
     else
-      for helper in build-exec-sandbox build-host-pty build-host-bridge; do
+      for helper in build-exec-sandbox build-host-pty build-job-runner build-supervisor build-host-bridge; do
         "$node" --import "$root/node_modules/tsx/dist/loader.mjs" "$root/scripts/$helper.ts" || say "$helper failed$([ "$helper" = build-host-bridge ] || echo ' (the helper is optional; continuing)')"
       done
     fi

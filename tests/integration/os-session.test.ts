@@ -21,9 +21,8 @@ async function files(dir:string):Promise<string[]>{
 
 describe('AgentOS Linux session (infra/os/session)',()=>{
  it('runs the same supervisor command as the macOS LaunchAgent',async()=>{
-  const [wrapper,services]=await Promise.all([read('session/agentos-service'),readFile(join(root,'scripts/services.ts'),'utf8')]);
-  expect(services).toContain("'up','--foreground','--home'");
-  expect(services).toContain("'node_modules/tsx/dist/loader.mjs'");
+  const wrapper=await read('session/agentos-service'),{supervisorArgumentsFor}=await import('../../scripts/services.ts');
+  expect(supervisorArgumentsFor('/app','/home/x','/node')).toEqual(['/node','--import','/app/node_modules/tsx/dist/loader.mjs','/app/scripts/agent-os.ts','up','--foreground','--home','/home/x']);
   expect(wrapper).toContain('--import "$loader" "$app/scripts/agent-os.ts" up --foreground --home "$AGENT_OS_HOME"');
   expect(wrapper).toContain('loader="$app/node_modules/tsx/dist/loader.mjs"');
  });

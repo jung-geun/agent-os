@@ -71,6 +71,8 @@ export function taintRiskOf(tool:string,args:unknown,context:{root:string;readSe
  // Words the agent chose, to a provider of the owner's own: sending only counts after a secret path was read.
  if(tool==='image_generate'||tool==='tts'||tool==='neon_plan')return context.readSecret?{risk:'network',summary:tool}:{risk:'none'};
  if(tool==='agentos_settings')return action(args)==='set'?{risk:'admin',summary:short(input.key)+' = '+short(input.value,80)}:{risk:'none'};
+ // Recording changes nothing outside; only the claim that something is gone is weighed.
+ if(tool==='cloud_resources')return action(args)!=='mark_deleted'?{risk:'none'}:{risk:'admin',summary:'cloud_resources '+(action(args)??'')};
  if(tool==='remote_vm'||tool==='remote_agent')return readOnlyActions.has(action(args)??'')?{risk:'none'}:{risk:'admin',summary:tool+' '+(action(args)??'')};
  if(tool==='automation_save'||tool==='agentos_upgrade')return {risk:'admin',summary:tool+(action(args)?' '+action(args):'')};
  // The browser mostly reads pages; it counts as sending only after a secret path was read (read → send).

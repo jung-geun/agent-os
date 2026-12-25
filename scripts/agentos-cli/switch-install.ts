@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {chmod,lstat,mkdir,open,readFile,readlink,realpath,rename,rmdir,statfs,stat,symlink,unlink,writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {dirname,join,resolve,sep} from 'node:path';
+import {resolveEntry} from '../entry-command.ts';
 import {parseArgs} from 'node:util';
 import {updateSettingsFile} from '@agent-os/contracts/npm-package';
 import {devMarkerFile} from '../../apps/control/src/dev-mode.ts';
@@ -97,7 +98,7 @@ export function defaultSwitchHost(deps:{home:string;bundleRoot:string;env:NodeJS
  const refuseUnderTest=(what:string)=>{if(underTest(env))throw new Error('테스트 실행 중에는 실제 '+what+'을(를) 쓰지 않습니다 (가짜 SwitchHost를 주세요)');};
  const uid=String(process.getuid?.()??'');
  return {
-  source:async(root,script,args,timeoutMs)=>{refuseUnderTest('소스 설치 명령');return run(process.execPath,['--import',join(root,'node_modules','tsx','dist','loader.mjs'),join(root,'scripts',script),...args,'--home',home],{cwd:root,timeoutMs,env:{...env,AGENT_OS_HOME:home}});},
+  source:async(root,script,args,timeoutMs)=>{refuseUnderTest('소스 설치 명령');return run(process.execPath,[...resolveEntry(root,'scripts/'+script).args,...args,'--home',home],{cwd:root,timeoutMs,env:{...env,AGENT_OS_HOME:home}});},
   bundle:async(args,timeoutMs)=>{refuseUnderTest('번들 agentos');return releaseCli(home,run,env)(bundleRoot,args,timeoutMs);},
   unit:async(action,unit)=>{
    refuseUnderTest(unit.kind==='launchd'?'launchctl':'systemctl');

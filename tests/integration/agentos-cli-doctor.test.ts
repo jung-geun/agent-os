@@ -58,6 +58,16 @@ describe('agentos doctor',()=>{
  const doctor=(processes:string[]=[])=>runDoctor({home,root,userHome:user,skipHostTools:true,env:{PATH:'/usr/bin:/bin'},processes:async()=>processes});
  const deps=(extra:Partial<Parameters<typeof applyFix>[1]>={})=>({home,root,userHome:user,env:{PATH:'/usr/bin:/bin'},processes:async()=>[] as string[],...extra});
 
+ it('reports the native job runner and explains fallback when it cannot execute',async()=>{
+  const installation=join(user,'install'),path=join(installation,'.build','job-runner','job-runner');
+  const checkRunner=async()=>check(await runDoctor({home,root:installation,userHome:user,skipHostTools:true,env:{PATH:'/usr/bin:/bin'},processes:async()=>[]}),'job-runner');
+  expect(await checkRunner()).toMatchObject({state:'warn',detail:expect.stringContaining('Node')});
+  await mkdir(dirname(path),{recursive:true});await writeFile(path,'#!/bin/sh\nexit 0\n',{mode:0o600});
+  expect(await checkRunner()).toMatchObject({state:'warn',detail:expect.stringContaining('Node')});
+  await chmod(path,0o700);
+  expect(await checkRunner()).toMatchObject({state:'ok',detail:expect.stringContaining('Rust')});
+ });
+
  it('reports Control health, the API overview (no secrets) and the missing services with a start fix',async()=>{
   const report=await doctor();
   expect(check(report,'config')?.state).toBe('ok');

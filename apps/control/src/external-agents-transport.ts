@@ -3,8 +3,9 @@ import {lookup} from 'node:dns/promises';
 import {isIP,BlockList} from 'node:net';
 import {request as httpRequest} from 'node:http';
 import {request as httpsRequest} from 'node:https';
-import {GatewayClient,startGatewayClientWhenEventLoopReady,isGatewayProtocolResponseError,type DeviceIdentity} from '@openclaw/gateway-client';
-import {PROTOCOL_VERSION} from '@openclaw/gateway-protocol/version';
+import type {GatewayClient,DeviceIdentity} from '@openclaw/gateway-client';
+// The OpenClaw gateway client (about 19 MiB of resident memory) is loaded on the first external connection, not when Control starts.
+const gatewayModules=()=>Promise.all([import('@openclaw/gateway-client'),import('@openclaw/gateway-protocol/version')]);
 import type {EventFrame} from '@openclaw/gateway-protocol';
 import {AppError} from '@agent-os/contracts';
 import {WebSocket} from 'ws';
@@ -68,6 +69,7 @@ export interface ExternalGatewayObserver{scopes?:('operator.read'|'operator.writ
 export async function externalGateway<T>(target:ExternalTarget,signal:AbortSignal,work:(client:GatewayClient,methods:Set<string>)=>Promise<T>,observer:ExternalGatewayObserver={}):Promise<T>{
  const resolved=await resolveExternalTarget(target,signal),url=new URL(resolved.url);url.hostname=resolved.family===6?'['+resolved.address+']':resolved.address;
  if(url.protocol==='wss:'&&process.env.NODE_TLS_REJECT_UNAUTHORIZED==='0')throw new AppError('external_unavailable','TLS 검증이 비활성화된 프로세스에서는 외부 OpenClaw에 연결할 수 없습니다',503);
+ const [{GatewayClient,startGatewayClientWhenEventLoopReady,isGatewayProtocolResponseError},{PROTOCOL_VERSION}]=await gatewayModules();
  const ready=Promise.withResolvers<Set<string>>();let authenticated=false;
  void ready.promise.catch(()=>{});
  const client=new GatewayClient({url:url.toString(),tlsServerName:resolved.hostname,...url.protocol==='wss:'?{edgeAuthHeaders:{Host:resolved.url.host}}:{},token:target.token,deviceIdentity:target.identity,maxProtocol:PROTOCOL_VERSION,clientName:'gateway-client',clientDisplayName:'AgentOS external connection',clientVersion:'1.0.0',platform:process.platform,mode:'backend',role:'operator',scopes:observer.scopes??['operator.read','operator.write'],requestTimeoutMs:EXTERNAL_TIMEOUT,connectChallengeTimeoutMs:5000,preauthHandshakeTimeoutMs:5000,env:{},hostDeps:{signDevicePayload:signPayload,publicKeyRawBase64UrlFromPem:publicKeyRaw,loadDeviceAuthToken:()=>null,storeDeviceAuthToken:()=>{},clearDeviceAuthToken:()=>{},logDebug:()=>{},logError:()=>{},redactForLog:()=> '[external gateway diagnostic redacted]'},...observer.onEvent?{onEvent:observer.onEvent}:{},...observer.onGap?{onGap:()=>observer.onGap!()}:{},onHelloOk:hello=>{

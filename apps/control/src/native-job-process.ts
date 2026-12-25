@@ -1,18 +1,25 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {execFile,spawn,type ChildProcess} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
+import {accessSync,constants,statSync} from 'node:fs';
 import {uptime} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {jobRunner} from '@agent-os/contracts/npm-package';
+import {lowerPriority} from './exec-load.ts';
 
 /*
  * The process side of durable background jobs (native-durable-jobs.ts): an exec of a run that keeps jobs starts under
- * native-job-runner.mjs. The job's record carries a random token that is also in the runner's command line, so a process found by
+ * job-runner (or native-job-runner.mjs). The job's record carries a random token that is also in the runner's command line, so a process found by
  * its pid after a restart is taken for the job only when the token matches: a reused pid is never adopted and never signalled.
  */
 
 /** What exec learns of the job it runs for (AsyncLocalStorage, set by BackgroundJobs around the tool call). */
 export interface ExecLink {
+ identity?:{sessionId:string;runId:string;jobId?:string;mask:(command:string)=>string};
+ admission?:(reason:string)=>void;
+ /** Set only after the durable job opens. Commit the transition out of the queue BEFORE anything can launch. */
+ queueState?:(root:string,scope:string,waiting:boolean)=>Promise<void>;
  token:string;
  /** The job's folder (output.txt, exit.json), under private state. */
  dir:string;
@@ -35,12 +42,49 @@ export const execLink=new AsyncLocalStorage<ExecLink>();
 export class JobReleased extends Error {constructor(){super('AgentOS is restarting; the job is continued afterwards');this.name='JobReleased';}}
 
 const runner=fileURLToPath(new URL('./native-job-runner.mjs',import.meta.url));
+const runnerBinary=fileURLToPath(new URL('../../../'+jobRunner.target,import.meta.url));
 const tokenArgument=(token:string)=>'--aos-job='+token;
+let warnedFallback=false;
+/** Also used by doctor. A directory with its search bit set is not an executable file. */
+export function jobRunnerAvailable(path=runnerBinary):boolean{
+ try{accessSync(path,constants.X_OK);return statSync(path).isFile();}catch{return false;}
+}
+/** Tests can opt either process implementation in, including in fresh Control processes. */
+function runnerLaunch(local:boolean):{file:string;prefix:string[];native:boolean}{
+ const override=process.env.NODE_ENV==='test'?process.env.AGENTOS_TEST_JOB_RUNNER:undefined;
+ const path=override&&override!=='node'?override:runnerBinary;
+ const node={file:process.execPath,prefix:[runner],native:false};
+ if(override==='node')return node;
+ // Pre-Rust generations scan command lines for this marker when admitting heavy local jobs.
+ // It is not a script to execute: Rust reads the command from stdin, just as the Node runner does.
+ if(jobRunnerAvailable(path))return {file:path,prefix:local?['native-job-runner.mjs']:[],native:true};
+ if(override)throw new Error('Test job runner is not executable: '+path);
+ warnFallback(path);
+ return node;
+}
+function warnFallback(path:string){
+ if(warnedFallback)return;
+ warnedFallback=true;
+ process.emitWarning('Native job runner is missing or not executable; using the Node runner ('+path+')',{code:'AGENTOS_JOB_RUNNER_FALLBACK'});
+}
 
-export interface RunnerCommand extends Command {cwd?:string|undefined;stdin:'pipe'|'ignore';timeoutMs:number;remove?:Command|undefined}
+export interface RunnerCommand extends Command {local?:boolean;cwd?:string|undefined;stdin:'pipe'|'ignore';timeoutMs:number;remove?:Command|undefined}
 /** The command under the runner, a process group of its own like a plain exec. */
 export function spawnUnderRunner(link:ExecLink,command:RunnerCommand):ChildProcess{
- const child=spawn(process.execPath,[runner,tokenArgument(link.token)],{env:{PATH:process.env.PATH??'/usr/bin:/bin',...process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{}},detached:true,stdio:['pipe','pipe','pipe']});
+ const {file,prefix,native}=runnerLaunch(command.local===true);
+ const args=[tokenArgument(link.token),...command.local?['--aos-local']:[]];
+ const options={env:{PATH:process.env.PATH??'/usr/bin:/bin',...process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{}},detached:true,stdio:'pipe' as const};
+ const start=(file:string,prefix:string[])=>spawn(file,[...prefix,...args],options);
+ let child=start(file,prefix);
+ // uv_spawn can still fail between access() and exec (e.g. the binary disappeared). No PID
+ // means it never started; do not retry anything with a PID, even if it fails before reading stdin.
+ if(native&&!child.pid&&!(process.env.NODE_ENV==='test'&&process.env.AGENTOS_TEST_JOB_RUNNER)){
+  child.on('error',()=>{});
+  warnFallback(file);child=start(process.execPath,[runner]);
+ }
+
+ // The command inherits the runner’s nice value. Set it before the header can launch it.
+ if(command.local)lowerPriority(child.pid);
  const keep=link.keep;
  child.stdin!.on('error',()=>{});
  child.stdin!.write(JSON.stringify({file:command.file,args:command.args,env:command.env,cwd:command.cwd,stdin:command.stdin,timeoutMs:command.timeoutMs,remove:command.remove,dir:link.dir,keep,mask:[...(link.hide??[]).map((value):[string,string]=>[value,'⟪secret⟫']),...link.mask(command.args.join('\n'))]})+'\n');

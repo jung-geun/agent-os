@@ -1,0 +1,254 @@
+[
+  [
+    "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,?,?) RETURNING seq,created_at",
+    {
+      "n": 484,
+      "ms": 1217.106611999985
+    }
+  ],
+  [
+    "WITH mains AS (SELECT id FROM native_sessions WHERE parent_session_id IS NULL AND (archived_at IS NOT NULL)=? ORDER BY (pinned_at IS NULL),updated_at DESC LIMIT 50),\n   subs AS (SELECT id FROM (SELECT id,row_number() OVER (PARTITION BY parent_session_id ORDER BY updated_at DESC) AS n FROM native_sessions WHERE parent_session_id IN (SELECT id FROM mains)) WHERE n<=20)\n   SELECT s.*,coalesce(s.permission_mode,(SELECT p.permission_mode FROM native_sessions p WHERE p.id=s.parent_session_id)) AS mode_now,(CASE WHEN s.parent_session_id IS NULL THEN s.full_access_until ELSE (SELECT p.full_access_until FROM native_sessions p WHERE p.id=s.parent_session_id) END) AS full_now,\n   (SELECT json_extract(o.payload,'$.origin') AS \"json_extract\" FROM native_events o WHERE o.session_id=s.id AND o.type IN ('run.queued','run.steered') AND json_extract(o.payload,'$.origin') IS NOT NULL ORDER BY o.seq DESC LIMIT 1) AS origin,\n   EXISTS(SELECT 1 FROM native_runs c JOIN native_runs p ON p.id=c.parent_run_id WHERE c.session_id=s.id AND c.state IN ('queued','running') AND p.state NOT IN ('queued','running')) AS detached,\n   (SELECT r.role FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at,r.rowid LIMIT 1) AS run_role,\n   coalesce((SELECT r.state FROM native_runs r WHERE r.session_id=s.id AND r.state IN ('running','queued') ORDER BY r.state='running' DESC LIMIT 1),(SELECT r.state FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1)) AS last_state,\n   (SELECT substr(coalesce(r.final_text,r.prompt),1,200) AS \"substr\" FROM native_runs r WHERE r.session_id=s.id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1) AS preview,\n   (SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.idempotency_key LIKE 'automation:%' LIMIT 1) AS from_automation,\n   (SELECT 1 FROM native_runs r WHERE r.session_id=s.id AND r.idempotency_key LIKE 'mcp:%' LIMIT 1) AS from_mcp\n   FROM native_sessions s WHERE s.id IN (SELECT id FROM mains) OR s.id IN (SELECT id FROM subs) ORDER BY (s.pinned_at IS NULL),s.updated_at DESC",
+    {
+      "n": 10,
+      "ms": 10.401843999989069
+    }
+  ],
+  [
+    "INSERT OR IGNORE INTO native_dashboard_measurements\n     SELECT * FROM native_dashboard_measurement_source WHERE seq>? AND seq<=? ORDER BY seq\n     RETURNING substr(at,1,16) AS minute,kind,provider,model,name,reason,coalesce(duration,-1) AS duration,input,cached,output,tokens,cost",
+    {
+      "n": 6,
+      "ms": 1.9263149999933376
+    }
+  ],
+  [
+    "WITH inserted AS (\n     SELECT aos_jsonb_text(value,'minute') AS minute,aos_jsonb_text(value,'kind') AS kind,aos_jsonb_text(value,'provider') AS provider,aos_jsonb_text(value,'model') AS model,\n      aos_jsonb_text(value,'name') AS name,aos_jsonb_text(value,'reason') AS reason,aos_jsonb_text(value,'duration') AS duration,aos_jsonb_text(value,'input') AS input,\n      aos_jsonb_text(value,'cached') AS cached,aos_jsonb_text(value,'output') AS output,aos_jsonb_text(value,'tokens') AS tokens,aos_jsonb_text(value,'cost') AS cost\n     FROM json_each(?)\n    ) INSERT INTO native_dashboard_usage_minutes\n     SELECT minute,kind,provider,model,name,reason,duration,count(*) AS \"count\",sum(input) AS \"sum\",sum(cached) AS \"sum\",sum(output) AS \"sum\",sum(tokens) AS \"sum\",sum(cost) AS \"sum\"\n     FROM inserted GROUP BY minute,kind,provider,model,name,reason,duration\n     ON CONFLICT(minute,kind,provider,model,name,reason,duration) DO UPDATE SET\n      n=n+excluded.n,input=input+excluded.input,cached=cached+excluded.cached,output=output+excluded.output,tokens=tokens+excluded.tokens,\n      cost=CASE WHEN cost IS NULL AND excluded.cost IS NULL THEN NULL ELSE coalesce(cost,0)+coalesce(excluded.cost,0) END",
+    {
+      "n": 5,
+      "ms": 1.5765169999976933
+    }
+  ],
+  [
+    "SELECT id,session_id,parent_run_id,role,prompt,state,final_text,error_code,error_message,model,total_tokens,turns,created_at,started_at,finished_at,rewound_at,rewind_id,idempotency_key,prompt_hash,owner_generation FROM native_runs WHERE state='queued' AND role='main' ORDER BY created_at,rowid LIMIT ?",
+    {
+      "n": 15,
+      "ms": 1.3256620000138355
+    }
+  ],
+  [
+    "INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,'model.usage',?)",
+    {
+      "n": 32,
+      "ms": 0.601702000010846
+    }
+  ],
+  [
+    "SELECT seq,run_id,CAST(created_at AS TEXT) AS anchor_at FROM native_events WHERE seq=(\n     SELECT max(seq) AS \"max\" FROM (SELECT seq FROM native_events WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?)\n    )",
+    {
+      "n": 6,
+      "ms": 0.5517719999952533
+    }
+  ],
+  [
+    "SELECT connection_id,model FROM native_sessions WHERE id=?",
+    {
+      "n": 33,
+      "ms": 0.5308159999931377
+    }
+  ],
+  [
+    "SELECT r.state AS state,r.role AS role,s.channel AS channel,count(*) AS n FROM native_runs r JOIN native_sessions s ON s.id=r.session_id GROUP BY r.state,r.role,s.channel",
+    {
+      "n": 1,
+      "ms": 0.47244100000170874
+    }
+  ],
+  [
+    "SELECT permission_mode,full_access_until FROM native_sessions WHERE id=?",
+    {
+      "n": 32,
+      "ms": 0.42702199999257573
+    }
+  ],
+  [
+    "SELECT r.id FROM native_runs r WHERE r.id IN (?,?) AND r.finished_at IS NOT NULL\n     AND (EXISTS(SELECT 1 FROM native_channel_deliveries d WHERE d.run_id=r.id) OR EXISTS(SELECT 1 FROM native_events e WHERE e.run_id=r.id AND e.type='run.finished'))",
+    {
+      "n": 15,
+      "ms": 0.4219689999863476
+    }
+  ],
+  [
+    "SELECT e.*,r.parent_run_id,r.role FROM native_events e JOIN native_runs r ON r.id=e.run_id WHERE e.seq>? AND e.seq<=? AND r.owner_generation IS NOT NULL AND r.owner_generation<>? AND e.type<>'model.usage' ORDER BY e.seq LIMIT 1000",
+    {
+      "n": 15,
+      "ms": 0.40495100000407547
+    }
+  ],
+  [
+    "SELECT coalesce(max(seq),0) AS value FROM native_events",
+    {
+      "n": 15,
+      "ms": 0.3763580000049842
+    }
+  ],
+  [
+    "UPDATE native_background_jobs SET lease_until=? WHERE owner=? AND (state='running' OR delivered_at IS NULL)",
+    {
+      "n": 10,
+      "ms": 0.31334800001059193
+    }
+  ],
+  [
+    "SELECT id,session_id,parent_run_id,role,state,owner_generation FROM native_runs WHERE state IN ('queued','running') AND owner_generation IS NOT NULL AND owner_generation<>?",
+    {
+      "n": 15,
+      "ms": 0.28561599999557075
+    }
+  ],
+  [
+    "SELECT DISTINCT s.id,s.parent_session_id AS parent FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.state IN ('queued','running') AND s.parent_session_id IS NOT NULL",
+    {
+      "n": 11,
+      "ms": 0.2787550000102783
+    }
+  ],
+  [
+    "SELECT * FROM native_task_graphs WHERE state='running' OR (state IN ('succeeded','failed') AND notified_at IS NULL) ORDER BY created_at",
+    {
+      "n": 11,
+      "ms": 0.22623600001315936
+    }
+  ],
+  [
+    "SELECT state,turns,started_at,finished_at FROM native_runs WHERE role='main' AND started_at IS NOT NULL AND started_at<=? AND (finished_at IS NULL OR finished_at>=?)",
+    {
+      "n": 1,
+      "ms": 0.1980249999996886
+    }
+  ],
+  [
+    "SELECT DISTINCT g.session_id FROM native_task_graphs g JOIN native_sessions s ON s.id=g.session_id WHERE s.archived_at IS NOT NULL AND (g.state='running' OR g.notified_at IS NULL)",
+    {
+      "n": 11,
+      "ms": 0.17586299999675248
+    }
+  ],
+  [
+    "SELECT session_id FROM native_runs WHERE state='running' AND role='main' AND owner_generation IS NOT NULL AND owner_generation<>?",
+    {
+      "n": 15,
+      "ms": 0.169302999993306
+    }
+  ],
+  [
+    "SELECT CASE WHEN e.run_id=b.cursor_run AND e.created_at=b.cursor_at THEN b.cursor ELSE 0 END AS cursor,\n   (SELECT coalesce(max(seq),0) AS \"coalesce\" FROM native_events) AS target\n   FROM native_dashboard_backfill b LEFT JOIN native_events e ON e.seq=b.cursor WHERE b.id=1",
+    {
+      "n": 6,
+      "ms": 0.16170399999100482
+    }
+  ],
+  [
+    "SELECT r.id,r.session_id,r.role,r.state,r.model,substr(r.prompt,1,400) AS prompt,r.created_at,r.started_at,s.title,s.channel,s.external_ref,s.parent_session_id,s.model AS session_model\n   FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.state IN ('queued','running') ORDER BY r.created_at LIMIT ?",
+    {
+      "n": 1,
+      "ms": 0.14373299999897426
+    }
+  ],
+  [
+    "SELECT r.id,r.session_id FROM native_runs r WHERE r.state='queued' AND r.role='main' AND r.idempotency_key IS NOT NULL\n   AND EXISTS(SELECT 1 FROM native_events e WHERE e.session_id=r.session_id AND e.type='run.steered' AND e.run_id<>r.id AND json_extract(e.payload,'$.key')=r.idempotency_key)",
+    {
+      "n": 15,
+      "ms": 0.13474399998995068
+    }
+  ],
+  [
+    "SELECT session_id FROM native_task_graphs WHERE state='running'",
+    {
+      "n": 11,
+      "ms": 0.10975299999699928
+    }
+  ],
+  [
+    "SELECT seq,session_id,run_id,payload,created_at FROM native_events WHERE seq>? AND seq<=? AND type='model.usage' ORDER BY seq LIMIT ?",
+    {
+      "n": 2,
+      "ms": 0.10534199999892735
+    }
+  ],
+  [
+    "SELECT id,session_id,role,model,error_code,error_message,finished_at FROM native_runs WHERE state='failed' AND finished_at>=? AND finished_at<=? ORDER BY finished_at DESC LIMIT ?",
+    {
+      "n": 3,
+      "ms": 0.08828199999879871
+    }
+  ],
+  [
+    "SELECT * FROM native_loops WHERE state='active' AND (next_at IS NULL OR next_at<=?) ORDER BY next_at",
+    {
+      "n": 2,
+      "ms": 0.08261300000594929
+    }
+  ],
+  [
+    "SELECT r.role AS role,s.channel AS channel,r.state AS state,count(*) AS n FROM native_runs r JOIN native_sessions s ON s.id=r.session_id WHERE r.state IN ('queued','running') GROUP BY r.role,s.channel,r.state",
+    {
+      "n": 1,
+      "ms": 0.06667099999685888
+    }
+  ],
+  [
+    "SELECT seq,json_extract(payload,'$.name') AS name,json_extract(payload,'$.isError') AS failed FROM native_events WHERE seq>? AND seq<=? AND type='tool.result' ORDER BY seq LIMIT 5000",
+    {
+      "n": 1,
+      "ms": 0.06561099999817088
+    }
+  ],
+  [
+    "SELECT state,count(*) AS n FROM native_runs GROUP BY state",
+    {
+      "n": 1,
+      "ms": 0.0609809999987192
+    }
+  ],
+  [
+    "SELECT count(DISTINCT session_id) AS n FROM native_runs WHERE state IN ('queued','running')",
+    {
+      "n": 1,
+      "ms": 0.03354100000069593
+    }
+  ],
+  [
+    "UPDATE native_dashboard_backfill SET cursor=?,cursor_run=?,cursor_at=? WHERE id=1",
+    {
+      "n": 6,
+      "ms": 0.030440999998972984
+    }
+  ],
+  [
+    "SELECT coalesce(max(seq),0) AS top FROM native_events",
+    {
+      "n": 4,
+      "ms": 0.030070000000705477
+    }
+  ],
+  [
+    "SELECT id,total_tokens FROM native_runs WHERE turns>0 AND finished_at>=? AND finished_at<=? AND created_at<=?",
+    {
+      "n": 3,
+      "ms": 0.025400000002264278
+    }
+  ],
+  [
+    "SELECT count(*) AS n FROM native_runs WHERE state='failed' AND finished_at>=? AND finished_at<=?",
+    {
+      "n": 3,
+      "ms": 0.023620000001756125
+    }
+  ],
+  [
+    "SELECT parent_session_id FROM native_sessions WHERE id=?",
+    {
+      "n": 1,
+      "ms": 0.010500000000320142
+    }
+  ]
+]

@@ -1,3 +1,5 @@
+import {heavySlots} from './exec-load.ts';
+import {hostProfile} from './machine-profile.ts';
 import {budgetSeconds,foregroundFiles,foregroundPolicy} from './native-foreground.ts';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -13,10 +15,12 @@ import {AppError} from '@agent-os/contracts';
 
 export const agentLimitsFile='native-agent-limits.json';
 export const agentLimitRanges={
- childrenPerRun:{min:1,max:256,default:64},
- activeAgents:{min:2,max:128,default:64},
- concurrentMainRuns:{min:1,max:32,default:8},
- perAccount:{min:1,max:64,default:12},
+ childrenPerRun:{min:1,max:256,default:hostProfile.childrenPerRun},
+ activeAgents:{min:2,max:128,default:hostProfile.activeAgents},
+ concurrentMainRuns:{min:1,max:32,default:hostProfile.concurrentMainRuns},
+ heavyCommandSlots:{min:1,max:32,default:heavySlots()},
+ backgroundJobs:{min:1,max:32,default:hostProfile.backgroundJobs},
+ perAccount:{min:1,max:64,default:hostProfile.perAccount},
 } as const;
 /** Children waiting for a slot across all runs at most: past it a spawn is refused (each one is a recorded run and a prompt in memory). */
 export const maxQueuedChildren=256;
@@ -26,6 +30,8 @@ export const AgentLimits=z.object({
  childrenPerRun:range('childrenPerRun').default(agentLimitRanges.childrenPerRun.default),
  activeAgents:range('activeAgents').default(agentLimitRanges.activeAgents.default),
  concurrentMainRuns:range('concurrentMainRuns').default(agentLimitRanges.concurrentMainRuns.default),
+ heavyCommandSlots:range('heavyCommandSlots').default(agentLimitRanges.heavyCommandSlots.default),
+ backgroundJobs:range('backgroundJobs').default(agentLimitRanges.backgroundJobs.default),
  perAccount:range('perAccount').default(agentLimitRanges.perAccount.default),
 });
 export type AgentLimits=z.infer<typeof AgentLimits>;
@@ -61,7 +67,7 @@ export function parseAgentLimits(input:unknown,current:AgentLimits):AgentLimits{
  if(!value||typeof value!=='object'||Array.isArray(value))throw new AppError('invalid_input','agent.limits는 JSON 객체여야 합니다.',422);
  const next={...current};
  for(const [key,item] of Object.entries(value as Record<string,unknown>)){
-  if(!Object.hasOwn(agentLimitRanges,key))throw new AppError('invalid_input','agent.limits에 없는 항목입니다: '+key+' (childrenPerRun, activeAgents, concurrentMainRuns, perAccount)',422);
+  if(!Object.hasOwn(agentLimitRanges,key))throw new AppError('invalid_input','agent.limits에 없는 항목입니다: '+key+' (childrenPerRun, activeAgents, concurrentMainRuns, perAccount, backgroundJobs, heavyCommandSlots)',422);
   const name=key as keyof AgentLimits,bounds=agentLimitRanges[name];
   if(item===null){next[name]=bounds.default;continue;}
   const parsed=range(name).safeParse(typeof item==='string'?Number(item):item);
@@ -76,7 +82,7 @@ export function agentLimitSettingRows(store:Store,changed?:()=>void){
  const ranges=Object.entries(agentLimitRanges).map(([key,item])=>key+' '+item.min+'~'+item.max+'(기본 '+item.default+')').join(', ');
  return [{
   key:'agent.limits',group:'에이전트',
-  description:'에이전트 수 한도. childrenPerRun: 한 실행이 만들 수 있는 하위 에이전트 수(이어서 진행은 새로 세지 않음). activeAgents: 동시에 실제로 도는 에이전트 수(넘으면 거절하지 않고 대기열에서 기다렸다 자동 시작). concurrentMainRuns: 동시에 도는 대화 수. perAccount: 모델 계정 하나에서 동시에 도는 에이전트 수(계정 동시 요청 한도 보호). 다음 시작부터 적용.',
+  description:(hostProfile.small?'8 GiB 이하: 메모리 압축·스왑을 줄이는 소형 컴퓨터 기본값. 저장한 값 우선. ':'')+'heavyCommandSlots: 이 컴퓨터 전체의 고부하 명령 슬롯(코어·RAM 기준). backgroundJobs: 실행 하나의 동시 백그라운드 작업 수. 에이전트 수 한도. childrenPerRun: 한 실행이 만들 수 있는 하위 에이전트 수(이어서 진행은 새로 세지 않음). activeAgents: 동시에 실제로 도는 에이전트 수(넘으면 거절하지 않고 대기열에서 기다렸다 자동 시작). concurrentMainRuns: 동시에 도는 대화 수. perAccount: 모델 계정 하나에서 동시에 도는 하위 에이전트 수(계정 동시 요청 한도 보호. 대화와 대기 중인 것은 세지 않음). 다음 시작부터 적용.',
   values:'JSON 객체 — '+ranges+'. null은 기본값',who:'owner' as const,
   read:async()=>readAgentLimits(store),
   parse:async(input:unknown)=>parseAgentLimits(input,await readAgentLimits(store)),

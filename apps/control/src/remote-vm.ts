@@ -1,3 +1,5 @@
+import {inspectInstances,digest} from './cloud-resource-monitor.ts';
+import {CloudLedger,testName,type ResourcePlan,type PlanChild} from './cloud-resources.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {isIP} from 'node:net';
 import {z} from 'zod';
@@ -13,7 +15,7 @@ import type {AgentSshIdentity} from './ssh-identity.ts';
 import {AwsDriver} from './remote-vm-aws.ts';
 import {GcpDriver,parseServiceAccountKey} from './remote-vm-gcp.ts';
 import {OpenStackDriver} from './remote-vm-openstack.ts';
-import {checkedBaseUrl,cloudRequest,guessLoginUser,isPrivateV4,localRouteSource,matchingFingerprints,parseConsoleHostKeys,tagValue,type CloudDriver,type CloudRemoveReport,type CloudVm,type Fetcher} from './remote-vm-common.ts';
+import {cloudChildName,checkedBaseUrl,cloudRequest,guessLoginUser,isPrivateV4,localRouteSource,matchingFingerprints,parseConsoleHostKeys,tagValue,type CloudDriver,type CloudRemoveReport,type CloudVm,type Fetcher} from './remote-vm-common.ts';
 
 /*
  * Remote VMs: the owner connects cloud accounts (AWS, GCP, OpenStack), lists, creates, powers and deletes VMs, and "connects" a VM to
@@ -85,6 +87,7 @@ export interface RemoteVmEndpoints {
  routeSource?:(host:string)=>Promise<string|null>;
 }
 export interface RemoteVmServiceOptions {
+ notifyOwner?:(text:string)=>Promise<void>;
  store:Pick<PrivateStore,'get'|'set'>;db:Database;ssh:SshHostService;identity?:AgentSshIdentity;
  resolve?:(value:string)=>Promise<string>;fetch?:Fetcher;endpoints?:RemoteVmEndpoints;
  /** Tests only: plain http to loopback fake clouds. */
@@ -93,7 +96,7 @@ export interface RemoteVmServiceOptions {
 export interface RemoteVmAgentActor {kind:string;id:string}
 /** The run an agent action belongs to (the tool checked role, requester and taint before calling). */
 export interface RemoteVmAgentContext {actor:RemoteVmAgentActor;sessionId:string;runId?:string;/** requesterLabel() of the run, for the audit. */requester:string}
-export interface RemoteVmAgentCreateInput {account?:string;name:string;image:string;size:string;diskGb?:number;network?:string;sshCidr?:string;userData?:string;reason:string;floatingIp?:boolean;floatingNetwork?:string}
+export interface RemoteVmAgentCreateInput {account?:string;name:string;image:string;size:string;diskGb?:number;network?:string;sshCidr?:string;userData?:string;reason:string;floatingIp?:boolean;floatingNetwork?:string;environment?:'test'|'production'|undefined;removalAt?:string|undefined}
 type Remover={kind:'owner';principal:Principal}|{kind:'agent';ctx:RemoteVmAgentContext}|{kind:'auto';hours:number};
 const AUTO_DELETE_INTERVAL=3600_000,AUTO_DELETE_FIRST=60_000;
 /** SshHostService calls made for the agent or the cleanup (the policy was checked here): recorded as created_by agent:remote-vm…. */
@@ -286,8 +289,13 @@ export class RemoteVmService{
  }
  /** Managed VMs that the cloud no longer has (deleted elsewhere) stop counting toward the limits. */
  private async reconcile(account:StoredAccount,vms:CloudVm[]){
-  const live=new Map(vms.filter(vm=>vm.state!=='terminated').map(vm=>[vm.id,vm]));
-  return this.mutate(state=>{for(const record of state.vms)if(record.accountId===account.id&&record.managed&&!record.deletedAt&&!live.has(record.vmId))record.deletedAt=now();return state;});
+  const observed=new Map(vms.map(vm=>[vm.id,vm])),ended=new Set<string>(),snapshot=await this.read();
+  for(const record of snapshot.vms){if(record.accountId!==account.id||!record.managed||record.deletedAt)continue;
+   const vm=observed.get(record.vmId);if(vm?.state==='terminated')ended.add(record.vmId);
+   else if(!vm)try{if((await(await this.driver(account)).get(record.vmId)).state==='terminated')ended.add(record.vmId);}catch(error){if(gone(error))ended.add(record.vmId);}
+  }
+  if(!ended.size)return snapshot;
+  return this.mutate(state=>{for(const record of state.vms)if(record.accountId===account.id&&!record.deletedAt&&ended.has(record.vmId))record.deletedAt=now();return state;});
  }
  async listVms(owner:Principal,id:string){
   requireOwner(owner);const account=await this.account(id),vms=await(await this.driver(account)).list(),aliases=await this.activeAliases();
@@ -312,13 +320,15 @@ export class RemoteVmService{
   if(input.confirm!==true)throw new AppError('confirmation_required','VM 생성은 과금됩니다. 크기 '+input.size+(input.diskGb?' · 디스크 '+input.diskGb+'GB':'')+'를 확인하고 confirm:true로 다시 요청하세요. '+BILLING_WARNING,428);
   const {confirm:_confirm,...spec}=input;
   const result=await this.createCore(await this.account(id),spec,{kind:'owner',principal:owner});
-  return {vm:result.vm,billingWarning:BILLING_WARNING,next:'VM이 부팅되고 cloud-init이 끝나면(보통 1~3분) "연결"로 SSH 서버에 등록하세요. 호스트 키는 콘솔 출력에서 읽어 고정합니다.'};
+  return {vm:result.vm,tracked:result.tracked,billingWarning:BILLING_WARNING,next:'VM이 부팅되고 cloud-init이 끝나면(보통 1~3분) "연결"로 SSH 서버에 등록하세요. 호스트 키는 콘솔 출력에서 읽어 고정합니다.'};
  }
  /**
   * Limit checks (in-flight creations count, so two requests never pass together), the cloud call, the local record and the audit.
   * The agent additionally has its own limit (maxVms live agent VMs) and its VMs carry the agentos.* markers.
   */
  private async createCore(account:StoredAccount,input:Omit<RemoteVmCreateInput,'confirm'>,by:{kind:'owner';principal:Principal}|{kind:'agent';ctx:RemoteVmAgentContext;reason:string;maxVms:number}){
+  const environment=input.environment??(by.kind==='agent'?'test':'production');
+  if(environment==='test')input={...input,name:testName(input.name)};
   const agent=by.kind==='agent'?by:undefined;
   const state=await this.read(),live=state.vms.filter(vm=>vm.accountId===account.id&&vm.managed&&!vm.deletedAt),active=live.length+(this.creating.get(account.id)??0);
   if(active>=account.maxCreated)throw new AppError('remote_vm_limit','이 계정에서 AgentOS가 만든 VM이 이미 '+active+'대로 상한('+account.maxCreated+'대)에 도달했습니다. '+(agent?'에이전트가 만든 VM 중 쓰지 않는 것을 지우거나 소유자에게 상한을 늘려 달라고 요청하세요':'사용하지 않는 VM을 삭제하거나 계정 설정에서 상한을 바꾸세요'),409);
@@ -330,43 +340,86 @@ export class RemoteVmService{
    const driver=await this.driver(account),{identity,created}=await this.identity.ensure();
    if(created)await this.audit('ssh.identity_created',{fingerprint:identity.fingerprint,...agent?{actor:{kind:agent.ctx.actor.kind,id:agent.ctx.actor.id}}:{owner:by.kind==='owner'?by.principal.id:''}});
    const loginUser=input.loginUser??(account.provider==='gcp'?'agentos':'ubuntu');
-   const keyName='agentos-'+createHash('sha256').update(identity.publicKey.split(' ')[1]!).digest('hex').slice(0,16);
-   const reason=agent?tagValue(agent.reason,250):'';
-   const tags=agent?{'agentos.createdBy':'agent','agentos.session':tagValue(agent.ctx.sessionId,120),'agentos.reason':reason}:undefined;
-   const result=await driver.create({...input,publicKey:identity.publicKey,keyName,loginUser,...tags?{tags}:{}});
+   const reason=agent?tagValue(agent.reason,250):'',settings=account.settings;
+   const hours=agent?manageOf(account).autoDeleteHours:null;
+   const plan:ResourcePlan={provider:account.provider,account:account.id,user:settings.username??settings.clientEmail,domain:settings.userDomainName??settings.projectDomainName,project:settings.projectId??settings.projectName??settings.project,region:settings.zone??settings.region,...await driver.resourceScope?.(),network:input.network,kind:'instance',name:input.name,purpose:input.purpose??(reason||'Owner VM'),environment,session:agent?.ctx.sessionId,run:agent?.ctx.runId,requester:by.kind==='owner'?by.principal.id:by.ctx.requester,removal:input.removalAt??(hours?new Date(Date.now()+hours*3600_000).toISOString():undefined)};
+   await this.checkLedgerInput({plan,reason});
+   const ledger=this.ledger,ticket=await ledger.plan(plan,true);
+   const planChild:PlanChild=(kind,name,options)=>ledger.plan({...plan,kind,name,parent:ticket.id,...options},true);
+   const keyName=(environment==='test'?'tarsus-for-testing-':'agentos-')+'key-'+ticket.id;
+   const tags={...ticket.tags,classification:environment==='test'?'for testing':'production',...agent?{'agentos.createdBy':'agent','agentos.session':tagValue(agent.ctx.sessionId,120),'agentos.reason':reason}:{}};
+   const result=await driver.create({...input,description:ticket.description,publicKey:identity.publicKey,keyName,loginUser,tags,planChild});
+   await ticket.created(result.vm.id);if(result.network)await this.options.db.sql`UPDATE cloud_resources SET network_ref=${result.network} WHERE id=${ticket.id} OR (parent_id=${ticket.id} AND kind='port')`;
    const record:StoredVm={accountId:account.id,vmId:result.vm.id,name:input.name,managed:true,createdAt:now(),deletedAt:null,loginUser,extras:result.extras,sshHostId:null,alias:null,
     createdBy:agent?'agent':'owner',...agent?{agent:{sessionId:agent.ctx.sessionId,runId:agent.ctx.runId??null,reason}}:{}};
    await this.mutate(state=>{state.vms=state.vms.filter(vm=>!(vm.accountId===account.id&&vm.vmId===record.vmId));state.vms.push(record);});
    // user-data may hold secrets of the owner: only whether it was given is recorded.
    await this.audit('remote_vm.created',{accountId:account.id,provider:account.provider,vmId:record.vmId,name:input.name,size:input.size,image:input.image,diskGb:input.diskGb??driver.defaultDiskGb,sshCidr:input.sshCidr,...input.extraSshCidrs?.length?{extraSshCidrs:input.extraSshCidrs}:{},userData:input.userData?'제공됨':'없음',keyFingerprint:identity.fingerprint,
     createdBy:record.createdBy,...agent?{actor:{kind:agent.ctx.actor.kind,id:agent.ctx.actor.id},sessionId:agent.ctx.sessionId,runId:agent.ctx.runId??null,requester:agent.ctx.requester,reason}:{owner:by.kind==='owner'?by.principal.id:''}});
-   return {vm:this.vmView(result.vm,record,new Set(),account),record};
+   const tracked=await this.options.db.sql`SELECT id,provider,source,account_id,provider_account,account_user,domain_name,project,region,kind,provider_id,name,network_ref,state,removal_at FROM cloud_resources WHERE id=${ticket.id} OR parent_id=${ticket.id} OR parent_id IN (SELECT id FROM cloud_resources WHERE parent_id=${ticket.id}) ORDER BY created_at,id`;
+   return {vm:this.vmView(result.vm,record,new Set(),account),record,tracked};
   }finally{bump(this.creating,-1);if(agent)bump(this.creatingAgent,-1);}
+ }
+ /** Observe rather than adopt an existing VM. This row never grants agent management or changes provider metadata. */
+ private async trackTarget(account:StoredAccount,driver:CloudDriver,vm:CloudVm,operation:string,who:Record<string,unknown>){
+  const sql=this.options.db.sql,scope=await driver.resourceScope?.();
+  const [prior]=await sql`SELECT * FROM cloud_resources WHERE account_id=${account.id} AND provider=${account.provider} AND kind='instance' AND provider_id=${vm.id} AND state<>'deleted' AND COALESCE(source,'')=${scope?.source??''} AND COALESCE(project,'')=${scope?.project??''} AND COALESCE(provider_account,'')=${scope?.providerAccount??''} ORDER BY created_at DESC LIMIT 1`;
+  if(prior?.provisioned_here&&prior.id!==vm.tags.ledger)throw new AppError('revision_conflict','공급자 소유 표식이 바뀐 VM을 변경하지 않습니다',409);
+  const actor=typeof who.requester==='string'?who.requester:typeof who.owner==='string'?who.owner:'AgentOS';
+  let id=prior?.id as string|undefined;if(!id){
+   const ticket=await this.ledger.plan({provider:account.provider,account:account.id,...scope,kind:'instance',name:vm.name,environment:vm.tags.environment==='test'?'test':'production',purpose:'Observed VM: '+operation,requester:actor,session:typeof who.sessionId==='string'?who.sessionId:undefined,run:typeof who.runId==='string'?who.runId:undefined});
+   await ticket.created(vm.id);id=ticket.id;
+  }
+  const receipt={ledgerId:id,provider:account.provider,account:account.id,...scope,instance:vm.id,operation,requester:actor};
+  await this.audit('cloud_resources.change_planned',Object.fromEntries(Object.entries(receipt).filter(([,v])=>v!==undefined)));return receipt;
  }
  async power(owner:Principal,id:string,vmId:string,value:unknown){
   requireOwner(owner);const {action}=RemoteVmPowerInput.parse(value),account=await this.account(id),vm=vmIdOf(vmId);
-  await(await this.driver(account)).power(vm,action);
+  const driver=await this.driver(account),tracked=await this.trackTarget(account,driver,await driver.get(vm),action,{owner:owner.id});await driver.power(vm,action);
   await this.audit('remote_vm.power',{accountId:account.id,provider:account.provider,vmId:vm,action,actor:'owner',owner:owner.id});
-  return {ok:true,action,vmId:vm};
+  return {ok:true,action,vmId:vm,tracked};
  }
  async deleteVm(owner:Principal,id:string,vmId:string,value:unknown){
   requireOwner(owner);const {confirm}=RemoteVmDeleteInput.parse(value),account=await this.account(id),target=vmIdOf(vmId),driver=await this.driver(account);
   const vm=await driver.get(target);
+  return this.confirmDelete(owner,account,driver,vm,confirm);
+ }
+ /** The ledger screen cannot delete an imported-but-unverified target, a replacement VM of the same name, or anything by arbitrary provider ID. */
+ async deleteLedgerVm(owner:Principal,id:string,value:unknown){
+  requireOwner(owner);const [row]=await this.options.db.sql`SELECT * FROM cloud_resources WHERE id=${z.uuid().parse(id)} AND kind='instance' AND provider_id IS NOT NULL AND state<>'deleted'`;
+  if(!row?.provisioned_here)throw new AppError('not_found','이 설치에서 만든 VM 원장 항목이 없습니다',404);
+  const account=await this.account(row.account_id),driver=await this.driver(account),scope=await driver.resourceScope?.();
+  if(row.provider!==account.provider||!scope||row.source!==scope.source||(row.provider_account??null)!==(scope.providerAccount??null)||(row.project??null)!==(scope.project??null)||(row.region??null)!==(scope.region??null)||(row.domain_name??null)!==(scope.domain??null)||(row.account_user??null)!==(scope.user??null))throw new AppError('revision_conflict','클라우드 원본 계정이나 프로젝트가 달라 삭제하지 않습니다',409);
+  const vm=await driver.get(vmIdOf(row.provider_id));if(vm.tags.ledger!==row.id||vm.tags.agentos!=='managed')throw new AppError('revision_conflict','공급자의 원장 표식이 달라 삭제하지 않습니다',409);
+  return this.confirmDelete(owner,account,driver,vm,RemoteVmDeleteInput.parse(value).confirm);
+ }
+ private confirmDelete(owner:Principal,account:StoredAccount,driver:CloudDriver,vm:CloudVm,confirm:string){
   if(confirm!==vm.name&&confirm!==vm.id)throw new AppError('invalid_input','삭제할 VM 이름(또는 ID)을 정확히 입력하세요',422);
   return this.removeCore(account,driver,vm,{kind:'owner',principal:owner});
  }
  /** Deletes the VM with what AgentOS made next to it (security group / firewall) and its SSH host record; marks the local record deleted. */
  private async removeCore(account:StoredAccount,driver:CloudDriver,vm:CloudVm,by:Remover){
   const target=vm.id,records=(await this.read()).vms.filter(item=>item.accountId===account.id&&item.vmId===target),record=records.find(item=>!item.deletedAt)??records[0];
+  const tracked=await this.trackTarget(account,driver,vm,'delete',by.kind==='owner'?{owner:by.principal.id}:by.kind==='agent'?agentWho(by.ctx):{requester:'auto-delete'});
+  await this.options.db.sql`UPDATE cloud_resources SET state='deleting',delete_requested=1 WHERE id=${tracked.ledgerId}`;
+  const children=await this.options.db.sql`SELECT id,provider_id,kind FROM cloud_resources WHERE parent_id=${tracked.ledgerId} AND provisioned_here=1 AND state<>'deleted'`;
+  for(const child of children){
+   // A detached/owner EIP stays allocated. Implicit addresses, boot disks, ports and the VM's own firewall are requested for removal.
+   const id=child.provider_id as string|null;
+   if(!['volume','port','security_group'].includes(child.kind)&&!(child.kind==='floating_ip'&&id&&(id.includes('/')||id===record?.extras.allocationId||id===record?.extras.floatingIpId)))continue;
+   await this.options.db.sql`UPDATE cloud_resources SET delete_requested=1,state='deleting' WHERE id=${child.id} OR (parent_id=${child.id} AND provisioned_here=1 AND state<>'deleted')`;
+  }
   const report:CloudRemoveReport=(await driver.remove(target,record?.managed?record.extras:{}))??{released:[],warnings:[]};
+  let observed='deleting';try{if((await driver.get(target)).state==='terminated')observed='deleted';}catch(error){observed=gone(error)?'deleted':'unknown';}
+  await this.options.db.sql`UPDATE cloud_resources SET state=${observed} WHERE id=${tracked.ledgerId} AND delete_requested=1`;
   let sshRemoved=false;
   const principal=by.kind==='owner'?by.principal:internalPrincipal(by.kind==='agent'?'agent:remote-vm:'+by.ctx.actor.id:'agent:remote-vm:auto-delete');
-  if(record?.sshHostId&&record.alias){try{await this.options.ssh.remove(principal,record.sshHostId,{confirm:record.alias});sshRemoved=true;}catch{/* already removed */}}
-  await this.mutate(state=>{const item=state.vms.find(entry=>entry.accountId===account.id&&entry.vmId===target);if(item){item.deletedAt=now();item.sshHostId=null;item.alias=null;}});
+  if(observed==='deleted'&&record?.sshHostId&&record.alias){try{await this.options.ssh.remove(principal,record.sshHostId,{confirm:record.alias});sshRemoved=true;}catch{/* already removed */}}
+  await this.mutate(state=>{const item=state.vms.find(entry=>entry.accountId===account.id&&entry.vmId===target);if(item&&observed==='deleted'){item.deletedAt=now();item.sshHostId=null;item.alias=null;}});
   const who=by.kind==='owner'?{owner:by.principal.id}:by.kind==='agent'?{actor:{kind:by.ctx.actor.kind,id:by.ctx.actor.id},sessionId:by.ctx.sessionId,runId:by.ctx.runId??null,requester:by.ctx.requester}:{actor:{kind:'auto-delete',id:'remote-vm'},autoDeleteHours:by.hours,createdAt:record?.createdAt??null};
-  await this.audit(by.kind==='auto'?'remote_vm.auto_deleted':'remote_vm.deleted',{accountId:account.id,provider:account.provider,vmId:target,name:vm.name,managed:record?.managed===true,createdBy:record?.managed?record.createdBy??'owner':null,sshHostRemoved:sshRemoved,...report.released.length?{floatingIpsReleased:report.released}:{},...report.warnings.length?{floatingIpWarnings:report.warnings}:{},...who});
+  await this.audit(observed!=='deleted'?'remote_vm.deletion_pending':by.kind==='auto'?'remote_vm.auto_deleted':'remote_vm.deleted',{accountId:account.id,provider:account.provider,vmId:target,name:vm.name,managed:record?.managed===true,createdBy:record?.managed?record.createdBy??'owner':null,sshHostRemoved:sshRemoved,...report.released.length?{floatingIpsReleased:report.released}:{},...report.warnings.length?{floatingIpWarnings:report.warnings}:{},...who});
   for(const address of report.released)await this.audit('remote_vm.floating_ip_released',{accountId:account.id,provider:account.provider,vmId:target,name:vm.name,address,via:'delete',...who});
-  return {deleted:true,vmId:target,sshHostRemoved:sshRemoved,floating:report};
+  return {deleted:observed==='deleted',vmId:target,sshHostRemoved:sshRemoved,floating:report,ledgerState:observed,tracked};
  }
  /** Host key fingerprints cloud-init printed on the VM's console (empty before it booted). */
  async hostKeys(owner:Principal,id:string,vmId:string){
@@ -377,9 +430,10 @@ export class RemoteVmService{
  async installKey(owner:Principal,id:string,vmId:string,value:unknown){
   requireOwner(owner);const {user}=z.object({user:z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/)}).strict().parse(value),account=await this.account(id),driver=await this.driver(account);
   if(!driver.installKey)throw new AppError('invalid_input',remoteVmProviderLabels[account.provider]+'는 실행 중인 VM에 키를 넣는 API가 없습니다. SSH 연결 화면의 "AgentOS 키 설치"를 쓰거나 호스트 사용자 키로 연결하세요',422);
+  const tracked=await this.trackTarget(account,driver,await driver.get(vmIdOf(vmId)),'install_key',{owner:owner.id});
   const {identity}=await this.identity.ensure();await driver.installKey(vmIdOf(vmId),user,identity.publicKey);
   await this.audit('remote_vm.key_installed',{accountId:account.id,vmId,user,fingerprint:identity.fingerprint,owner:owner.id});
-  return {installed:true,user,fingerprint:identity.fingerprint};
+  return {installed:true,user,fingerprint:identity.fingerprint,tracked};
  }
  /**
   * Registers the VM as an AgentOS SSH host through SshHostService.register (which re-scans and pins only a fingerprint the live server
@@ -414,7 +468,9 @@ export class RemoteVmService{
    fingerprint=input.confirmFingerprint;pinnedFrom=matches.length?'console':'owner';
   }else if(matches.length){fingerprint=matches[0]!.fingerprint;pinnedFrom='console';}
   else return {state:'needs_confirmation',reason:'VM 콘솔 출력에서 cloud-init의 호스트 키 지문을 찾지 못했습니다(부팅 직후이거나 콘솔 출력이 꺼져 있음). 아래 지문을 클라우드 콘솔의 직렬 출력이나 VM 안의 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 결과와 비교해 확인한 뒤 고정하세요. 잠시 후 다시 시도하면 콘솔에서 자동으로 읽을 수도 있습니다.',user,address,keys:live};
+  const tracked=await this.trackTarget(account,driver,vm,'connect',who);
   const host=await this.options.ssh.register(owner,{target:sshTarget,alias:input.alias,label:input.label??vm.name+' ('+remoteVmProviderLabels[account.provider]+')',confirmFingerprint:fingerprint},{auth,byOwner:typeof who.owner==='string'});
+  await this.options.db.sql`UPDATE cloud_resources SET ssh_host_id=${host.id} WHERE id=${tracked.ledgerId}`;
   await this.mutate(state=>{
    const existing=state.vms.find(item=>item.accountId===account.id&&item.vmId===target&&!item.deletedAt);
    if(existing){existing.sshHostId=host.id;existing.alias=host.alias;existing.loginUser=user;}
@@ -482,9 +538,9 @@ export class RemoteVmService{
   const {account:item,driver,vm:found}=await this.agentTarget(account,vm);
   const record=(await this.read()).vms.find(entry=>entry.accountId===item.id&&entry.vmId===found.id&&!entry.deletedAt);
   if(!record)throw new AppError('forbidden','이 VM은 AgentOS가 만들거나 연결한 VM이 아니라서 에이전트가 시작·정지할 수 없습니다. 소유자에게 요청하세요',403);
-  await driver.power(found.id,action);
+  const tracked=await this.trackTarget(item,driver,found,action,{requester:actor.id});await driver.power(found.id,action);
   await this.audit('remote_vm.power',{accountId:item.id,provider:item.provider,vmId:found.id,action,actor:{kind:actor.kind,id:actor.id}});
-  return {account:item.label,vm:found.name,id:found.id,action,previousState:found.state};
+  return {account:item.label,vm:found.name,id:found.id,action,previousState:found.state,tracked};
  }
  /** What the agent may create in an account: images, sizes (narrowed to allowedSizes), networks, default SSH CIDR, limits. No secrets. */
  async agentOptions(account:string|undefined){
@@ -504,13 +560,13 @@ export class RemoteVmService{
   const account=await this.pick(raw.account),manage=manageOf(account);
   if(!manage.enabled)throw disabled(account.label);
   const reason=raw.reason.trim();if(!reason)throw new AppError('invalid_input','reason(왜 이 VM이 필요한지)을 주세요',422);
-  const name=raw.name.startsWith(REMOTE_VM_AGENT_PREFIX)?raw.name:REMOTE_VM_AGENT_PREFIX+raw.name;
+  const name=raw.name.startsWith('tarsus-')||raw.name.startsWith(REMOTE_VM_AGENT_PREFIX)?raw.name:REMOTE_VM_AGENT_PREFIX+raw.name;
   const parsedName=RemoteVmName.safeParse(name);if(!parsedName.success)throw new AppError('invalid_input','VM 이름 '+name+': 영문 소문자로 시작하고 소문자·숫자·- 만 쓸 수 있습니다 (agent- 포함 최대 63자)',422);
   if(manage.allowedSizes.length&&!manage.allowedSizes.includes(raw.size))throw new AppError('remote_vm_agent_size','크기 '+raw.size+'는 이 계정에서 에이전트에게 허용되지 않았습니다. 허용된 크기: '+manage.allowedSizes.join(', '),403);
   if(raw.floatingIp&&!manage.allowFloatingIp)throw new AppError('remote_vm_agent_floating_disabled','계정 '+account.label+'에서는 에이전트의 플로팅 IP 연결이 꺼져 있습니다. 소유자나 Discord 관리자에게 켜 달라고 하거나(agentos_settings remoteVm.<계정 id>.agentManage의 allowFloatingIp, 또는 웹 콘솔 계정 카드) floatingIp 없이 만드세요',403);
   const detected=raw.sshCidr?{cidrs:[raw.sshCidr],note:null}:await this.defaultSshCidrs(account),sshCidr=detected.cidrs[0];
   if(!sshCidr)throw new AppError('invalid_input','이 호스트의 공인 IP를 확인하지 못했습니다. sshCidr(예: 이 호스트가 VM에 닿는 주소의 /32 또는 사설망 /24)를 직접 주세요',422);
-  const parsed=RemoteVmCreateInput.safeParse({name:parsedName.data,image:raw.image,size:raw.size,sshCidr,...detected.cidrs.length>1?{extraSshCidrs:detected.cidrs.slice(1)}:{},...raw.diskGb!==undefined?{diskGb:raw.diskGb}:{},...raw.network?{network:raw.network}:{},...raw.userData?{userData:raw.userData}:{}});
+  const parsed=RemoteVmCreateInput.safeParse({name:parsedName.data,environment:raw.environment,removalAt:raw.removalAt,image:raw.image,size:raw.size,sshCidr,...detected.cidrs.length>1?{extraSshCidrs:detected.cidrs.slice(1)}:{},...raw.diskGb!==undefined?{diskGb:raw.diskGb}:{},...raw.network?{network:raw.network}:{},...raw.userData?{userData:raw.userData}:{}});
   if(!parsed.success)throw new AppError('invalid_input',parsed.error.issues.map(issue=>issue.path.join('.')+': '+issue.message).join('; '),422);
   // Records of agent VMs deleted elsewhere must not hold the limit.
   try{await this.reconcile(account,await(await this.driver(account)).list());}catch{/* the create call reports a broken account */}
@@ -518,7 +574,7 @@ export class RemoteVmService{
   if(raw.floatingIp)await this.mutate(state=>{const item=state.vms.find(entry=>entry.accountId===account.id&&entry.vmId===created.vm.id&&!entry.deletedAt);if(item){item.floatingIp=true;if(raw.floatingNetwork)item.floatingNetwork=raw.floatingNetwork;}});
   let connection:RemoteVmAgentConnectResult|{state:'failed';reason:string};
   try{connection=await this.agentConnectVm(ctx,account,created.vm.id);}catch(error){connection={state:'failed',reason:messageOf(error)};}
-  return {account:account.label,provider:account.provider,vm:created.vm,connection,sshCidrs:[parsed.data.sshCidr,...parsed.data.extraSshCidrs??[]],sshNote:detected.note,floatingNote:raw.floatingIp&&account.provider!=='openstack'?'이 클라우드는 만들 때 공인 IP를 자동으로 붙이므로 플로팅 IP를 따로 붙이지 않습니다.':null,autoDeleteHours:manage.autoDeleteHours,agentCreated:(await this.agentCount(account.id)),maxVms:manage.maxVms};
+  return {account:account.label,provider:account.provider,vm:created.vm,tracked:created.tracked,connection,sshCidrs:[parsed.data.sshCidr,...parsed.data.extraSshCidrs??[]],sshNote:detected.note,floatingNote:raw.floatingIp&&account.provider!=='openstack'?'이 클라우드는 만들 때 공인 IP를 자동으로 붙이므로 플로팅 IP를 따로 붙이지 않습니다.':null,autoDeleteHours:manage.autoDeleteHours,agentCreated:(await this.agentCount(account.id)),maxVms:manage.maxVms};
  }
  private async agentCount(accountId:string){return (await this.read()).vms.filter(vm=>vm.accountId===accountId&&isAgentVm(vm)).length;}
  /** Retry the SSH registration of an agent VM (boot takes a while). */
@@ -578,25 +634,43 @@ export class RemoteVmService{
   if(!driver.attachFloatingIp)throw new AppError('invalid_input',remoteVmProviderLabels[account.provider]+'에서는 플로팅 IP를 붙일 수 없습니다',422);
   if(vm.state!=='running')throw new AppError('remote_vm_conflict','플로팅 IP는 실행 중인 VM에만 붙일 수 있습니다 (현재 '+(vm.rawState||vm.state)+')',409);
   if(vm.publicIp)return {address:vm.publicIp,already:true,allocated:false,tracked:false};
-  const result=await driver.attachFloatingIp(vm.id,{network:options.network,extras:record?.managed?record.extras:undefined});
+  const target=await this.trackTarget(account,driver,vm,'attach_address',who);
+  const planAddress=async()=>{
+   const [parent]=await this.options.db.sql`SELECT * FROM cloud_resources WHERE id=${target.ledgerId}`;
+   return new CloudLedger(this.options.db).plan({provider:account.provider,account:account.id,kind:'floating_ip',name:cloudChildName(parent?.environment==='test'?testName(vm.name):vm.name,'-ip-'+randomUUID().slice(0,8)),purpose:parent?.purpose??'External VM address',parent:parent?.id,environment:parent?.environment??'production',region:account.settings.zone??account.settings.region,user:account.settings.username??account.settings.clientEmail,project:account.settings.projectId??account.settings.projectName??account.settings.project,domain:account.settings.userDomainName,...await driver.resourceScope?.(),network:options.network,requester:String(who.requester??who.owner??'owner'),session:typeof who.sessionId==='string'?who.sessionId:undefined,run:typeof who.runId==='string'?who.runId:undefined,removal:parent?.removal_at??undefined},true);
+  };
+  const result=await driver.attachFloatingIp(vm.id,{planAddress,network:options.network,extras:record?.managed?record.extras:undefined});
+  // Observing an owner's idle address is not permission to release it (only extras from a fresh allocation grant that).
+  if(!result.allocated&&result.providerId){
+   const sql=this.options.db.sql,[known]=await sql`SELECT id FROM cloud_resources WHERE account_id=${account.id} AND kind='floating_ip' AND provider_id=${result.providerId} AND state<>'deleted' AND COALESCE(source,'')=${target.source??''} AND COALESCE(project,'')=${target.project??''}`;
+   if(!known){const t=await this.ledger.plan({provider:account.provider,account:account.id,source:target.source,providerAccount:target.providerAccount,user:target.user,domain:target.domain,project:target.project,region:target.region,kind:'floating_ip',name:result.address,parent:target.ledgerId,environment:'production',purpose:'Existing address (reused, not owned)',requester:target.requester});await t.created(result.providerId);}
+  }
   const tracked=options.track&&Object.keys(result.extras).length>0&&!!record;
   if(tracked)await this.mutate(state=>{const item=state.vms.find(entry=>entry.accountId===account.id&&entry.vmId===vm.id&&!entry.deletedAt);if(item)Object.assign(item.extras,result.extras);});
   await this.audit('remote_vm.floating_ip_attached',{accountId:account.id,provider:account.provider,vmId:vm.id,name:vm.name,address:result.address,allocated:result.allocated,reused:!result.allocated,releasedAtDelete:tracked,...who});
-  return {address:result.address,already:false,allocated:result.allocated,tracked};
+  return {address:result.address,already:false,allocated:result.allocated,tracked,receipt:{...target,addressId:result.providerId??null,address:result.address}};
  }
  private async detachCore(account:StoredAccount,driver:CloudDriver,vm:CloudVm,record:StoredVm|undefined,options:{release:boolean;any:boolean},who:Record<string,unknown>){
   if(!driver.detachFloatingIp)throw new AppError('invalid_input',remoteVmProviderLabels[account.provider]+'에서는 플로팅 IP를 뗄 수 없습니다',422);
+  const receipt=await this.trackTarget(account,driver,vm,'detach_address',who);
   const result=await driver.detachFloatingIp(vm.id,record?.managed?record.extras:{},options);
+  for(const releasedId of result.releasedIds??[])await this.options.db.sql`UPDATE cloud_resources SET delete_requested=1,state='deleting' WHERE account_id=${account.id} AND kind='floating_ip' AND provider_id=${releasedId} AND state<>'deleted' AND COALESCE(source,'')=${receipt.source??''} AND COALESCE(project,'')=${receipt.project??''}`;
   if(result.clearExtras.length)await this.mutate(state=>{const item=state.vms.find(entry=>entry.accountId===account.id&&entry.vmId===vm.id&&!entry.deletedAt);if(item)for(const key of result.clearExtras)delete item.extras[key];});
   await this.audit('remote_vm.floating_ip_detached',{accountId:account.id,provider:account.provider,vmId:vm.id,name:vm.name,address:result.address,released:result.released,...who});
   if(result.released)await this.audit('remote_vm.floating_ip_released',{accountId:account.id,provider:account.provider,vmId:vm.id,name:vm.name,address:result.address,via:'detach',...who});
-  return result;
+  return {...result,receipt};
  }
  private async sshAccessCore(account:StoredAccount,driver:CloudDriver,vm:CloudVm,record:StoredVm|undefined,input:{cidr:string;mode:'add'|'replace'},who:Record<string,unknown>){
   if(!record?.managed||!driver.updateSshAccess)throw new AppError('forbidden','SSH 허용 CIDR은 AgentOS가 만든 VM(AgentOS가 만든 보안 그룹/방화벽)만 바꿉니다',403);
-  const cidr=sshCidrOf(input.cidr),result=await driver.updateSshAccess(record.extras,[cidr],input.mode);
+  const tracked=await this.trackTarget(account,driver,vm,'update_ssh',who);
+  const rule=async(cidr:string)=>{
+   const [parent]=await this.options.db.sql`SELECT environment,purpose,removal_at FROM cloud_resources WHERE id=${tracked.ledgerId}`;
+   const [group]=await this.options.db.sql`SELECT id FROM cloud_resources WHERE parent_id=${tracked.ledgerId} AND kind='security_group' AND provider_id=${record.extras.securityGroupId??null} LIMIT 1`;
+   return this.ledger.plan({kind:'other',subkind:'security_group_rule',name:(parent!.environment==='test'?testName(vm.name):vm.name)+'-ssh-'+cidr.replace(/[^a-z0-9]/g,'-'),environment:parent!.environment,purpose:parent!.purpose,removal:parent!.removal_at??undefined,parent:group?.id??tracked.ledgerId,provider:account.provider,account:account.id,source:tracked.source,project:tracked.project,region:tracked.region,user:tracked.user,domain:tracked.domain,providerAccount:tracked.providerAccount,requester:tracked.requester,session:typeof who.sessionId==='string'?who.sessionId:undefined,run:typeof who.runId==='string'?who.runId:undefined},true);
+  };
+  const cidr=sshCidrOf(input.cidr),result=await driver.updateSshAccess(record.extras,[cidr],input.mode,rule);
   await this.audit('remote_vm.ssh_access_changed',{accountId:account.id,provider:account.provider,vmId:vm.id,name:vm.name,mode:input.mode,cidr,before:result.before,after:result.after,...who});
-  return {cidr,mode:input.mode,before:result.before,after:result.after};
+  return {cidr,mode:input.mode,before:result.before,after:result.after,tracked};
  }
  /** Owner (web console): attach or detach a floating IP of any VM of the account; what the owner attaches is never given back at delete. */
  async floatingIp(owner:Principal,id:string,vmId:string,value:unknown){
@@ -604,7 +678,7 @@ export class RemoteVmService{
   const record=(await this.read()).vms.find(item=>item.accountId===account.id&&item.vmId===vm.id&&!item.deletedAt),who={actor:'owner',owner:owner.id};
   if(input.action==='attach')return {action:'attach' as const,...await this.attachCore(account,driver,vm,record,{network:input.network,track:false},who)};
   const result=await this.detachCore(account,driver,vm,record,{release:input.release===true,any:true},who);
-  return {action:'detach' as const,address:result.address,released:result.released};
+  return {action:'detach' as const,address:result.address,released:result.released,receipt:{...result.receipt,releasedIds:result.releasedIds??[]}};
  }
  /** Owner (web console): add to or replace the SSH sources of a VM AgentOS created. */
  async sshAccess(owner:Principal,id:string,vmId:string,value:unknown){
@@ -623,7 +697,7 @@ export class RemoteVmService{
    return {account:item.label,vm:found.name,id:found.id,action:'attach' as const,...await this.attachCore(item,driver,found,record,{network:input.network,track:true},agentWho(ctx))};
   }
   const result=await this.detachCore(item,driver,found,record,{release:input.release===true,any:false},agentWho(ctx));
-  return {account:item.label,vm:found.name,id:found.id,action:'detach' as const,address:result.address,released:result.released};
+  return {account:item.label,vm:found.name,id:found.id,action:'detach' as const,address:result.address,released:result.released,receipt:{...result.receipt,releasedIds:result.releasedIds??[]}};
  }
  /** The agent changes the SSH sources of the security group it created for its own VM. */
  async agentSshAccess(ctx:RemoteVmAgentContext,account:string|undefined,vm:string,input:{cidr:string;mode:'add'|'replace'}){
@@ -752,17 +826,45 @@ export class RemoteVmService{
   }
   return results;
  }
+ /** Never resolve references or contact a provider merely to screen free-form fields. Compare the configured secret values,
+  * and ask already-loaded drivers to compare resolved values privately; only a generic refusal can escape this boundary. */
+ async checkLedgerInput(value:unknown){
+  const strings:string[]=[];const visit=(v:unknown)=>{if(typeof v==='string')strings.push(v);else if(Array.isArray(v))v.forEach(visit);else if(v&&typeof v==='object')Object.values(v).forEach(visit);};visit(value);
+  const joined=strings.join('\n'),exact=new Set(strings);
+  const matches=(secret:string)=>!!secret&&(secret.length<4?exact.has(secret):joined.includes(secret));
+  for(const account of (await this.read()).accounts){
+   const found=Object.values(account.secrets).some(secret=>matches(secret));
+   const driver=this.drivers.get(account.id)?.driver;
+   if(found||driver?.containsSecret?.(joined))throw new AppError('invalid_input','원장에 인증 정보를 기록할 수 없습니다',422);
+   const raw=account.secrets.serviceAccountKey;if(raw?.startsWith('{')){let key:unknown;try{key=JSON.parse(raw);}catch{/* A reference, not JSON. */}
+    if(key&&typeof key==='object'&&'private_key' in key&&typeof key.private_key==='string'&&matches(key.private_key))throw new AppError('invalid_input','원장에 인증 정보를 기록할 수 없습니다',422);}
+  }
+ }
+ get ledger(){return new CloudLedger(this.options.db);}
+ async monitorResources(){
+  const holder=randomUUID(),sql=this.options.db.sql,at=Date.now();
+  const [lease]=await sql`INSERT INTO cloud_resource_monitor_lease(id,holder,expires_at) VALUES(1,${holder},${at+3600000}) ON CONFLICT(id) DO UPDATE SET holder=excluded.holder,expires_at=excluded.expires_at WHERE cloud_resource_monitor_lease.expires_at<${at} RETURNING id`;
+  if(!lease)return;
+  try{
+  const accounts=(await this.read()).accounts.filter(a=>Object.values(a.secrets).some(Boolean));
+  for(const account of accounts){try{await inspectInstances(this.ledger,account,()=>this.driver(account));}catch{
+   await sql`UPDATE cloud_resources SET state='unknown' WHERE account_id=${account.id} AND provider=${account.provider} AND state<>'deleted'`;
+  }}
+  await this.options.db.sql`UPDATE cloud_resources SET state='unknown' WHERE state NOT IN ('deleted','unknown') AND (provider || ':' || account_id) NOT IN ${this.options.db.sql(accounts.length?accounts.map(a=>a.provider+':'+a.id):[''])}`;
+  if(this.options.notifyOwner)await digest(this.ledger,this.options.notifyOwner,async(sql,summary)=>{await appendEvent(sql,{type:'cloud_resources.digest',payload:{...summary}});});
+  }finally{await sql`DELETE FROM cloud_resource_monitor_lease WHERE id=1 AND holder=${holder}`;}
+ }
  /** Hourly sweep inside Control (first one a minute after start); timers never keep the process alive. */
  startAutoDelete(options:{intervalMs?:number;firstMs?:number}={}){
   if(this.timers.length)return;
-  const tick=()=>{if(this.sweeping)return;this.sweeping=true;void this.sweepAgentVms().catch(()=>undefined).finally(()=>{this.sweeping=false;});};
+  const tick=()=>{if(this.sweeping)return;this.sweeping=true;void this.sweepAgentVms().catch(()=>undefined).then(()=>this.monitorResources()).catch(()=>undefined).finally(()=>{this.sweeping=false;});};
   this.timers.push(setTimeout(tick,options.firstMs??AUTO_DELETE_FIRST),setInterval(tick,options.intervalMs??AUTO_DELETE_INTERVAL));
   for(const timer of this.timers)timer.unref();
  }
  stopAutoDelete(){for(const timer of this.timers){clearTimeout(timer);clearInterval(timer);}this.timers=[];}
 }
 /** The cloud says the VM does not exist (GCP/OpenStack 404, EC2 InvalidInstanceID.NotFound). */
-function gone(error:unknown){return error instanceof AppError&&(error.code==='not_found'||/NotFound/.test(String((error.details as {cloudCode?:string}|undefined)?.cloudCode??'')));}
+function gone(error:unknown){return error instanceof AppError&&(error.code==='not_found'||(error.details as {cloudCode?:string}|undefined)?.cloudCode==='InvalidInstanceID.NotFound');}
 function publicSettings(account:StoredAccount){const out:Record<string,string>={};for(const key of SETTING_FIELDS[account.provider])if(account.settings[key])out[key]=account.settings[key]!;return out;}
 function isPublicV4(ip:string){
  const [a,b]=ip.split('.').map(Number) as [number,number];

@@ -8,7 +8,10 @@ import {initializeConfig,loadConfig,readPrivateConfig,updatePrivateConfig,defaul
 import {prepareGateway,inspectGateway,gatewaySupport} from '@agent-os/runtime';
 import {prepareMem0Secrets} from '../apps/control/src/mem0-setup.ts';
 import {doctor} from './doctor.ts';
-import {up,down,status,supervise,installService,uninstallService,operator,inspectService,gatewayConfiguration,ownedWorkQuiescent,activeWorkSummary,repoRoot} from './services.ts';
+import {up,down,status,supervise,installService,uninstallService,operator,inspectService,configuredHostEnvironment,imageEnvironment,appendServiceLog,gatewayConfiguration,ownedWorkQuiescent,activeWorkSummary,repoRoot} from './services.ts';
+import {resolveEntry} from './entry-command.ts';
+import {entryNodeFlags} from './install-root.ts';
+import {execRustSupervisor} from './rust-supervisor.ts';
 import {resetPassword} from './reset-password.ts';
 import {upgradeCommand} from './upgrade.ts';
 
@@ -34,7 +37,7 @@ export async function main(args=process.argv.slice(2)){
   case 'reset-password':await resetPassword(config);break;
   case 'setup-owner':await resetPassword(config,'account');break;
   case 'config':if(!values['config-file'])throw new Error('config requires --config-file PRIVATE_JSON');await assertConfigStopped(config);await updatePrivateConfig(JSON.parse(await keyFromFile(values['config-file'])),home);console.log(JSON.stringify({configured:true,home,next:'Run setup to refresh gateway configuration, then up. No secret values are returned.'},null,2));break;
-  case 'up':if(values.foreground)await supervise(config);else console.log(JSON.stringify(await up(config),null,2));break;
+  case 'up':if(values.foreground)await superviseChosen(config);else console.log(JSON.stringify(await up(config),null,2));break;
   case 'down':{let stop=Boolean(values['stop-active']);if(!stop&&process.stdin.isTTY&&await inspectService(config,'control')){const current=await operator(config,'quiesce');if(!ownedWorkQuiescent(current)){console.log('Active or unresolved work: '+activeWorkSummary(current));const input=createInterface({input:process.stdin,output:process.stdout});try{stop=(await input.question('Type STOP to cancel owned isolated work and stop AgentOS; connected host daemons remain untouched: '))==='STOP';}finally{input.close();}}}console.log(JSON.stringify(await down(config,stop),null,2));break;}
   case 'status':console.log(JSON.stringify(await status(config),null,2));break;
   case 'upgrade':console.log(JSON.stringify(await upgradeCommand(config,positionals[1],positionals[2]),null,2));break;
@@ -42,6 +45,16 @@ export async function main(args=process.argv.slice(2)){
   case 'uninstall-service':console.log(JSON.stringify(await uninstallService(config),null,2));break;
   default:throw new Error('Unknown subcommand');
  }
+}
+/** Becomes the Rust supervisor when that is chosen and there (scripts/rust-supervisor.ts); the TypeScript one otherwise, saying why. */
+async function superviseChosen(config:AppConfig){
+ const choice=await execRustSupervisor(config,repoRoot,configuredHostEnvironment(config,{...imageEnvironment(),AGENT_OS_HOME:config.home,AGENT_OS_CONTROL_URL:'http://127.0.0.1:'+config.controlPort}));
+ const entry=resolveEntry(repoRoot,'scripts/agent-os.ts');
+ // Service files name the TypeScript entry (supervisorArgumentsFor): a package goes on as compiled JavaScript, without tsx and esbuild.
+ if(entry.form==='js'&&import.meta.url.endsWith('.ts'))
+  try{process.execve!(process.execPath,[process.execPath,...entryNodeFlags(repoRoot),...entry.args,'up','--foreground','--home',config.home],process.env as Record<string,string>);}catch{/* goes on through tsx */}
+ await appendServiceLog(config,'supervisor','TypeScript supervisor ('+choice.reason+')').catch(()=>{});
+ await supervise(config);
 }
 async function assertConfigStopped(config:AppConfig){for(const name of ['control','host-bridge','supervisor'] as const)if(await inspectService(config,name))throw new Error('Stop AgentOS services and its supervisor before changing private configuration');if((await inspectGateway(gatewayConfiguration(config))).state==='running')throw new Error('Stop the dedicated gateway before changing private configuration');}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{console.error(error instanceof Error?error.message:'Operator command failed');process.exitCode=1;});

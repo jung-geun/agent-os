@@ -117,6 +117,7 @@ const ipv4=/^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 export const RemoteVmSshCidr=z.string().trim().refine(value=>{const [ip,bits,...rest]=value.split('/');if(rest.length||!ip||!bits||!ipv4.test(ip)||!/^\d{1,2}$/.test(bits))return false;const n=Number(bits);return n>=8&&n<=32;},'SSH 허용 범위는 IPv4 CIDR(/8~/32)이어야 합니다 (예: 203.0.113.7/32). 0.0.0.0/0처럼 전체 공개는 허용하지 않습니다');
 export const RemoteVmCreateInput=z.object({
  name:RemoteVmName,
+ environment:z.enum(['test','production']).optional(),purpose:z.string().trim().min(1).max(250).optional(),removalAt:z.iso.datetime().optional(),
  image:z.string().trim().min(1).max(300).regex(/^[A-Za-z0-9._:/-]+$/,'이미지 ID 형식이 올바르지 않습니다'),
  size:RemoteVmSize,
  diskGb:z.number().int().min(8).max(2048).optional(),
@@ -169,6 +170,7 @@ export const RemoteVmToolInput=z.object({
  action:z.enum(['list','status','options','start','stop','create','connect','delete','attach_floating_ip','detach_floating_ip','ssh_access']),
  account:z.string().max(100).optional(),
  vm:z.string().max(200).optional(),
+ environment:z.enum(['test','production']).optional(),removalAt:z.iso.datetime().optional(),
  /** create: VM name ("agent-" is prepended when missing). */
  name:z.string().trim().min(1).max(63).optional(),
  image:z.string().trim().min(1).max(300).optional(),

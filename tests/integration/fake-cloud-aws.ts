@@ -32,13 +32,15 @@ export async function startFakeAws(credentials:{accessKeyId:string;secretAccessK
   const send=(status:number,text:string)=>{response.writeHead(status,{'content-type':'text/xml;charset=UTF-8'});response.end(text);};
   const authorization=String(request.headers.authorization??''),match=/^AWS4-HMAC-SHA256 Credential=([^/]+)\/(\d{8})\/([^/]+)\/([^/]+)\/aws4_request, SignedHeaders=([a-z0-9;-]+), Signature=([0-9a-f]{64})$/.exec(authorization);
   if(!match||match[1]!==credentials.accessKeyId)return send(401,error('AuthFailure','AWS was not able to validate the provided access credentials'));
-  if(match[3]!==credentials.region||match[4]!=='ec2')return send(401,error('SignatureDoesNotMatch','Credential should be scoped to a valid region'));
+  const service=new URLSearchParams(body).get('Action')==='GetCallerIdentity'?'sts':'ec2';
+  if(match[3]!==credentials.region||match[4]!==service)return send(401,error('SignatureDoesNotMatch','Credential should be scoped to a valid region'));
   const headers:Record<string,string>={};for(const name of match[5]!.split(';'))headers[name]=String(request.headers[name]??'');
   if(!headers.host||!headers['x-amz-date']||!headers['content-type'])return send(400,error('MissingParameter','host, content-type and x-amz-date must be signed'));
   if(credentials.sessionToken&&request.headers['x-amz-security-token']!==credentials.sessionToken)return send(401,error('AuthFailure','security token'));
-  const expected=signV4({method:request.method!,url:new URL('http://'+headers.host+request.url),headers,body,region:credentials.region,service:'ec2',accessKeyId:credentials.accessKeyId,secretAccessKey:credentials.secretAccessKey}).signature;
+  const expected=signV4({method:request.method!,url:new URL('http://'+headers.host+request.url),headers,body,region:credentials.region,service,accessKeyId:credentials.accessKeyId,secretAccessKey:credentials.secretAccessKey}).signature;
   if(expected!==match[6])return send(403,error('SignatureDoesNotMatch','The request signature we calculated does not match the signature you provided.'));
   const params=Object.fromEntries(new URLSearchParams(body)),action=params.Action!;
+  if(service==='sts'&&params.Version==='2011-06-15')return send(200,xml(action,'<GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:iam::123456789012:user/tarsus-test</Arn></GetCallerIdentityResult>'));
   if(params.Version!=='2016-11-15')return send(400,error('InvalidParameterValue','Version'));
   const {Action:_a,Version:_v,...rest}=params;calls.push({action,params:rest,securityToken:(request.headers['x-amz-security-token'] as string|undefined)??null});
   const instance=(id:string|undefined)=>{const item=id?instances.get(id):undefined;return item;};

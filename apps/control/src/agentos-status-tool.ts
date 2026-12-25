@@ -15,7 +15,7 @@ export const StatusInput=z.object({
  action:z.enum(['summary','history','changes']).optional(),
  from:z.string().trim().min(1).max(40).optional(),
 }).strict();
-export const statusDescription='AgentOS\'s own state, read-only. summary (default): running and installed version, newest release and auto-apply, zero-downtime generations (active/draining, runs left), services, uptime, DB migration, channels, runs and queue, open confirm cards, collector, recent errors. history: updates (from → to, result, rollback), generation switches, restarts. changes {from?}: CHANGELOG since the previous version. Use it to check whether an update was applied instead of exec into private/.';
+export const statusDescription='AgentOS\'s own state, read-only. summary (default): running and installed version, newest release and auto-apply, zero-downtime generations (active/draining, runs left), services, uptime, DB migration, channels, runs and queue, local command CPU/RSS and heavy-slot waits, open confirm cards, collector, recent errors. history: updates (from → to, result, rollback), generation switches, restarts. changes {from?}: CHANGELOG since the previous version. Use it to check whether an update was applied instead of exec into private/.';
 /** The system prompt line (main runs). */
 export const statusGuide='AgentOS\'s own version, state and whether an update was applied: agentos_status (never exec into private/).';
 
@@ -46,7 +46,8 @@ export function statusTool(status:AgentOSStatus,run:NativeRunContext):AgentTool{
    const action=input.action??'summary';
    if(action==='history')return text(await status.history());
    if(action==='changes')return text(await status.changes(input.from));
-   return text(await status.summary());
+   const {requester,taintedBy}=run.authority();
+   return text(await status.summary(requester?.kind==='owner'&&!taintedBy&&(run.runRole?.()??'owner')==='owner'));
   },
  };
 }

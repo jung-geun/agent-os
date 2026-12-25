@@ -125,6 +125,19 @@ describe('built package and manifest',()=>{
   const refused=await materializeNatives(release,PACKAGE_NAME,{platform:'linux-x64',env:{}});
   expect(refused.problems.join(' ')).toContain('host-pty');
   expect(await lstat(join(release,'.build','host-pty','host-pty')).then(()=>true,()=>false)).toBe(false);
+  const runnerPath=join(release,'.build','job-runner','job-runner');
+  await chmod(runnerPath,0o600);
+  expect((await materializeNatives(release,PACKAGE_NAME,{platform:'linux-x64',env:{}})).installed).toContain('job-runner');
+  expect((await lstat(runnerPath)).mode&0o777).toBe(0o700);
+  await writeFile(join(release,'node_modules',...platformPackageName('linux-x64').split('/'),'bin','job-runner'),'tampered runner');
+  await rm(join(release,'.build','job-runner','job-runner'));
+  const refusedRunner=await materializeNatives(release,PACKAGE_NAME,{platform:'linux-x64',env:{}});
+  expect(refusedRunner.problems.join(' ')).toContain('job-runner');
+  expect(await lstat(join(release,'.build','job-runner','job-runner')).then(()=>true,()=>false)).toBe(false);
+  await rm(join(release,'node_modules',...platformPackageName('linux-x64').split('/'),'manifest.json'));
+  const unverified=await materializeNatives(release,PACKAGE_NAME,{platform:'linux-x64',env:{}});
+  expect(unverified.problems.join(' ')).toContain('manifest.json');
+  expect(await lstat(runnerPath).then(()=>true,()=>false)).toBe(false);
   // Without any platform package: nothing installed, doctor names what is missing.
   const bare=join(base,'bare');await cp(result.mainDir,bare,{recursive:true});
   expect((await materializeNatives(bare,PACKAGE_NAME,{platform:'linux-x64',env:{}})).missing.map(item=>item.file)).toContain('host-bridge');

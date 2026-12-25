@@ -7,7 +7,7 @@
 //  2. `agentos setup` / `agentos install` (also `npx <package> install`) from a package that is not a release yet → copy this
 //     package to <home>/releases/<version>/lib/node_modules/<name>, link its workspace packages and continue there
 //     (scripts/agentos-cli/package-setup.ts finishes: manifest check, native helpers, current link, configuration).
-//  3. Otherwise run scripts/agentos.ts of this package with its own tsx loader, on the pinned Node of the home when there is one.
+//  3. Otherwise run scripts/agentos.js of this package (emitted JavaScript) or, without it, scripts/agentos.ts with its own tsx loader, on the pinned Node of the home when there is one.
 // No install scripts (postinstall) are used anywhere: npm 12 blocks them by default and they run with the installer's rights.
 import {spawn,spawnSync} from 'node:child_process';
 import {existsSync,mkdirSync,readFileSync,readdirSync,realpathSync,rmSync,renameSync,symlinkSync,lstatSync,cpSync} from 'node:fs';
@@ -64,9 +64,14 @@ else{
  if(!isRelease&&!selfInstall&&!['--help','-h','help','--version'].some(flag=>args.includes(flag))&&!process.env.AGENTOS_PACKAGE_DIRECT)
   fail('아직 설치되지 않았습니다. 먼저 agentos setup 을 실행하세요 (홈: '+home+'). 이 명령은 패키지를 '+join(home,'releases')+' 에 설치하고 서비스가 쓰는 '+join(home,'current')+' 링크를 만듭니다.',2);
  linkWorkspace(root,true);
- const loader=join(root,'node_modules','tsx','dist','loader.mjs');
- if(!existsSync(loader))fail('tsx 로더가 없습니다: '+loader+' — 패키지 의존성이 설치되지 않았습니다. agentos update --repair 또는 npm install -g '+pkg.name+'@'+pkg.version+' 후 agentos setup 을 다시 실행하세요.',127);
- run(pinnedNode()??process.execPath,['--import',loader,join(root,'scripts','agentos.ts'),...args],{AGENTOS_CLI_ROOT:root});
+ // Emitted JavaScript (scripts/build-js.ts) when the package has it: no tsx loader and no esbuild child. Otherwise the TypeScript through tsx.
+ const compiled=join(root,'scripts','agentos.js');
+ if(existsSync(compiled)&&process.env.AGENTOS_ENTRY!=='tsx')run(pinnedNode()??process.execPath,['--enable-source-maps',compiled,...args],{AGENTOS_CLI_ROOT:root});
+ else{
+  const loader=join(root,'node_modules','tsx','dist','loader.mjs');
+  if(!existsSync(loader))fail('tsx 로더가 없습니다: '+loader+' — 패키지 의존성이 설치되지 않았습니다. agentos update --repair 또는 npm install -g '+pkg.name+'@'+pkg.version+' 후 agentos setup 을 다시 실행하세요.',127);
+  run(pinnedNode()??process.execPath,['--import',loader,join(root,'scripts','agentos.ts'),...args],{AGENTOS_CLI_ROOT:root});
+ }
 }
 
 /** The pinned Node of the AgentOS home (<home>/runtime/node/node-v24*), which the services also use; AGENTOS_NODE_BIN wins. */

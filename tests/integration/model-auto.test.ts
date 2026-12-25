@@ -26,12 +26,12 @@ describe('the models an automatic choice may pick',()=>{
   const list=[claude(),openai(),gemini()];
   expect(modelsOf(list,'light')).toEqual(['claude-haiku-5-5','gpt-6-luna']);
   expect(modelsOf(list,'standard')).toEqual(['claude-sonnet-5-5','gpt-6.2-sol']);
-  // OpenAI has no heavy model: Astra fills in only when no other provider has one (it costs twice Opus).
-  expect(modelsOf(list,'heavy')).toEqual(['claude-opus-5-5']);
+  // OpenAI has no heavy model: Sol stands in (at high effort), never Astra (owner, 2026-12-26).
+  expect(modelsOf(list,'heavy')).toEqual(['claude-opus-5-5','gpt-6.2-sol']);
   expect(modelsOf(list,'frontier')).toEqual(['claude-fable-5-2','gpt-6.3-astra']);
-  // OpenAI alone: heavy is Astra; the name rule's "pro → heavy" no longer puts gpt-5.5-pro there.
-  expect(modelsOf([openai()],'heavy')).toEqual(['gpt-6.3-astra']);
-  expect(modelsOf([openai(['gpt-5.6-pro','gpt-6.3-astra-pro'])],'heavy')).toEqual(['gpt-6.3-astra']);
+  // OpenAI alone: heavy is Sol too; the name rule's "pro → heavy" no longer puts gpt-5.5-pro there.
+  expect(modelsOf([openai()],'heavy')).toEqual(['gpt-6.2-sol']);
+  expect(modelsOf([openai(['gpt-5.6-pro','gpt-6.3-astra-pro'])],'heavy')).toEqual(['gpt-6.2-sol']);
   // Only models outside the list connected: nothing to pick (the parent's model stays), whatever the tier.
   const stray=connection(OA,'openai-codex',['gpt-5.5-pro','gpt-5.5','gpt-5.4-mini']);
   for(const tier of tiers)expect(modelsOf([stray],tier)).toEqual([]);
@@ -122,7 +122,7 @@ describe('the models an automatic choice may pick',()=>{
    expect(JSON.parse(files.get(modelTiersFile)!).google.heavy).toEqual(['carbon']);
    const list=[claude(),openai(),gemini()];
    expect(modelsOf(list,'standard')).toEqual(['claude-sonnet-5-5','gpt-6.2-sol','gemini-4-hydrogen']);
-   expect(modelsOf(list,'heavy')).toEqual(['claude-opus-5-5','gemini-4-carbon']);
+   expect(modelsOf(list,'heavy')).toEqual(['claude-opus-5-5','gpt-6.2-sol','gemini-4-carbon']);
    // OpenAI has only the standard slot now: its light and frontier models are no longer picked.
    expect(modelsOf(list,'light')).toEqual(['claude-haiku-5-5']);
    expect(autoTierOf({id:'gpt-6.3-astra'})).toBeNull();

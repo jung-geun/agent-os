@@ -146,8 +146,8 @@ tree_hash(){ # <root> <paths…>: hash of the files under the paths (missing pat
   [ "${#existing[@]}" -eq 0 ] && { echo none; return; }
   (cd "$root" && find "${existing[@]}" \( -name target -o -name node_modules -o -name .DS_Store \) -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-64)
 }
-RUST_INPUTS=(infra/host-tools scripts/build-cargo.ts scripts/build-host-bridge.ts scripts/build-host-pty.ts scripts/build-metrics.ts)
-RUST_OUTPUTS=(.build/host-bridge .build/host-pty .build/metrics)
+RUST_INPUTS=(infra/host-tools scripts/build-cargo.ts scripts/build-host-bridge.ts scripts/build-host-pty.ts scripts/build-job-runner.ts scripts/build-supervisor.ts scripts/build-metrics.ts)
+RUST_OUTPUTS=(.build/host-bridge .build/host-pty .build/job-runner .build/supervisor .build/metrics)
 VZ_INPUTS=(infra/vz scripts/build-vz.ts); VZ_OUTPUTS=(.build/vz)
 aos(){ (cd "$DIR" && node --import "$DIR/node_modules/tsx/dist/loader.mjs" "$DIR/scripts/agent-os.ts" "$@" </dev/null); }
 agent_loaded(){ launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; }
@@ -234,7 +234,7 @@ helpers_group(){ # NAME "inputs" "outputs" scripts…
 }
 build(){
   (cd "$NEW" && $PNPM run build:web) || return 1
-  helpers_group rust "${RUST_INPUTS[*]}" "${RUST_OUTPUTS[*]}" host-bridge:build host-pty:build metrics:build || return 1
+  helpers_group rust "${RUST_INPUTS[*]}" "${RUST_OUTPUTS[*]}" host-bridge:build host-pty:build job-runner:build supervisor:build metrics:build || return 1
   helpers_group vz "${VZ_INPUTS[*]}" "${VZ_OUTPUTS[*]}" vz:build || return 1
 }
 swap(){

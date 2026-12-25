@@ -1,3 +1,4 @@
+import {cloudResourceTool} from './cloud-resource-tool.ts';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
 import {z} from 'zod';
@@ -18,7 +19,7 @@ import type {RemoteVmAgentActor,RemoteVmAgentContext,RemoteVmService} from './re
  */
 
 export const remoteVmDescription='The owner\'s cloud VMs (AWS EC2, Google Compute Engine, OpenStack). Read: list {account?} (state, IPs, size, creator; [에이전트] = you), status {vm}, options {account?} (images, sizes, networks, default SSH CIDR, your limits). start/stop {vm}: VMs AgentOS created or connected. '
- +'Main agent only, when the owner or a channel manager asked in this conversation: create {name (prefix agent-), image, size, diskGb?, network?, sshCidr? (default this host\'s IP/32), userData?, floatingIp?, reason}; then AgentOS registers it as an SSH host (connected / needs_confirmation: a person confirms the host key on a card / booting: retry with connect). attach_floating_ip / detach_floating_ip {vm, release?}; ssh_access {vm, cidr, mode add|replace} (never 0.0.0.0/0 or wider than /8); delete {vm}: only VMs you created. '
+ +'Main agent only, when the owner or a channel manager asked in this conversation: create {name (tests: tarsus-), environment? (default test), removalAt?, image, size, diskGb?, network?, sshCidr? (default this host\'s IP/32), userData?, floatingIp?, reason}; then AgentOS registers it as an SSH host (connected / needs_confirmation: a person confirms the host key on a card / booting: retry with connect). attach_floating_ip / detach_floating_ip {vm, release?}; ssh_access {vm, cidr, mode add|replace} (never 0.0.0.0/0 or wider than /8); delete {vm}: only VMs you created. '
  +'These need 에이전트 VM 관리 on for the account (setting remoteVm.<account id>.agentManage); if it is off, ask the owner, and switch it on only when a manager explicitly asked (confirm:true after warning about cost). Respect the owner\'s limits and delete VMs you no longer need. Commands on a VM go through its SSH alias and need the owner\'s approval.';
 
 const line=(vm:RemoteVmView)=>vm.id+'  '+vm.name+'  '+vm.state+(vm.rawState&&vm.rawState.toLowerCase()!==vm.state?' ('+vm.rawState+')':'')+'  '+(vm.publicIp??'-')+' / '+(vm.privateIp??'-')+'  '+vm.size+'  '+vm.location
@@ -71,9 +72,9 @@ export function remoteVmTool(service:RemoteVmService,actor:RemoteVmAgentActor={k
    }
    if(input.action==='create'){
     const ctx=authorized('만들기');
-    const result=await service.agentCreate(ctx,{account:input.account,name:need(input.name,'name','예: agent-build-1'),image:need(input.image,'image','options로 볼 수 있습니다'),size:need(input.size,'size','options로 볼 수 있습니다'),
+    const result=await service.agentCreate(ctx,{account:input.account,environment:input.environment,removalAt:input.removalAt,name:need(input.name,'name','예: agent-build-1'),image:need(input.image,'image','options로 볼 수 있습니다'),size:need(input.size,'size','options로 볼 수 있습니다'),
      reason:need(input.reason,'reason','누가 무엇 때문에 요청했는지 적으세요'),diskGb:input.diskGb,network:input.network,sshCidr:input.sshCidr,userData:input.userData,floatingIp:input.floatingIp,floatingNetwork:input.floatingNetwork});
-    return text(result.account+' ('+result.provider+')에 VM을 만들었습니다.\n'+line(result.vm)+'\n에이전트 VM '+result.agentCreated+'/'+result.maxVms+'대'+(result.autoDeleteHours?' · '+result.autoDeleteHours+'시간 뒤 자동 삭제':'')+'\nSSH 허용 CIDR: '+result.sshCidrs.join(', ')+(result.sshNote?'\n'+result.sshNote:'')+(result.floatingNote?'\n'+result.floatingNote:'')+'\n'+connectionText(result.connection)+'\n다 쓰면 delete로 지우세요.');
+    return text(result.account+' ('+result.provider+')에 VM을 만들었습니다.\n'+line(result.vm)+'\n원장: '+JSON.stringify(result.tracked)+'\n에이전트 VM '+result.agentCreated+'/'+result.maxVms+'대'+(result.autoDeleteHours?' · '+result.autoDeleteHours+'시간 뒤 자동 삭제':'')+'\nSSH 허용 CIDR: '+result.sshCidrs.join(', ')+(result.sshNote?'\n'+result.sshNote:'')+(result.floatingNote?'\n'+result.floatingNote:'')+'\n'+connectionText(result.connection)+'\n다 쓰면 delete로 지우세요.');
    }
    const vm=need(input.vm,'vm(ID 또는 이름)','action "list"로 볼 수 있습니다.');
    if(input.action==='status'){const result=await service.agentStatus(input.account,vm);return text(result.account+' ('+result.provider+')\n'+line(result.vm)+(result.vm.loginUser?'\n로그인 사용자: '+result.vm.loginUser:''));}
@@ -81,27 +82,28 @@ export function remoteVmTool(service:RemoteVmService,actor:RemoteVmAgentActor={k
    if(input.action==='attach_floating_ip'){
     const result=await service.agentFloatingIp(authorized('플로팅 IP 연결'),input.account,vm,{action:'attach',network:input.floatingNetwork});
     if(result.action!=='attach')throw new AppError('invalid_input','플로팅 IP 연결 결과를 확인하지 못했습니다',502);
-    return text(result.account+': '+result.vm+' ('+result.id+') '+(result.already?'에는 이미 외부 IP '+result.address+'가 있습니다.':'에 외부 IP '+result.address+'를 붙였습니다 ('+(result.allocated?'새로 할당'+(result.tracked?': VM을 삭제할 때 반납합니다':''):'프로젝트의 놀던 IP를 재사용: 삭제해도 반납하지 않고 남깁니다')+'). 이제 connect로 SSH 호스트를 등록하세요.'));
+    return text(result.account+': '+result.vm+' ('+result.id+') '+(result.already?'에는 이미 외부 IP '+result.address+'가 있습니다.':'에 외부 IP '+result.address+'를 붙였습니다 ('+(result.allocated?'새로 할당'+(result.tracked?': VM을 삭제할 때 반납합니다':''):'프로젝트의 놀던 IP를 재사용: 삭제해도 반납하지 않고 남깁니다')+'). 이제 connect로 SSH 호스트를 등록하세요.')+(result.receipt?'\n원장: '+JSON.stringify(result.receipt):''));
    }
    if(input.action==='detach_floating_ip'){
     const result=await service.agentFloatingIp(authorized('플로팅 IP 해제'),input.account,vm,{action:'detach',release:input.release});
-    return text(result.account+': '+result.vm+' ('+result.id+')에서 외부 IP '+(result.address??'')+'를 뗐습니다'+(result.released?' (할당도 반납)':input.release?' (AgentOS가 할당한 IP가 아니라서 반납하지 않고 남겼습니다)':' (할당은 그대로 남아 있습니다. 반납하려면 release:true)')+'. SSH 호스트로 등록돼 있었다면 그 주소로는 더 닿지 않습니다.');
+    return text(result.account+': '+result.vm+' ('+result.id+')에서 외부 IP '+(result.address??'')+'를 뗐습니다'+(result.released?' (할당도 반납)':input.release?' (AgentOS가 할당한 IP가 아니라서 반납하지 않고 남겼습니다)':' (할당은 그대로 남아 있습니다. 반납하려면 release:true)')+'. SSH 호스트로 등록돼 있었다면 그 주소로는 더 닿지 않습니다.\n원장: '+JSON.stringify(result.receipt));
    }
    if(input.action==='ssh_access'){
     const result=await service.agentSshAccess(authorized('SSH 허용 CIDR 변경'),input.account,vm,{cidr:need(input.cidr,'cidr','예: 198.51.100.50/32'),mode:input.mode??'add'});
-    return text(result.account+': '+result.vm+' ('+result.id+') SSH(22) 허용 CIDR '+(result.mode==='replace'?'교체':'추가')+' 완료.\n이전: '+(result.before.join(', ')||'(없음)')+'\n지금: '+result.after.join(', '));
+    return text(result.account+': '+result.vm+' ('+result.id+') SSH(22) 허용 CIDR '+(result.mode==='replace'?'교체':'추가')+' 완료.\n이전: '+(result.before.join(', ')||'(없음)')+'\n지금: '+result.after.join(', ')+'\n원장: '+JSON.stringify(result.tracked));
    }
-   if(input.action==='delete'){const result=await service.agentDelete(authorized('삭제'),input.account,vm);return text(result.account+': '+result.vm+' ('+result.vmId+')를 삭제했습니다'+(result.sshHostRemoved?' (SSH 호스트 등록도 제거)':'')+'.'+(result.floating.released.length?' 에이전트가 할당한 플로팅 IP '+result.floating.released.join(', ')+'를 반납했습니다.':'')+(result.floating.warnings.length?' 주의: '+result.floating.warnings.join(' '):''));}
+   if(input.action==='delete'){const result=await service.agentDelete(authorized('삭제'),input.account,vm);return text(result.account+': '+result.vm+' ('+result.vmId+')'+(result.deleted?'를 삭제했습니다':' 삭제를 요청했습니다. 아직 공급자에서 확인되지 않았습니다')+(result.sshHostRemoved?' (SSH 호스트 등록도 제거)':'')+'.'+(result.floating.released.length?' 에이전트가 할당한 플로팅 IP '+result.floating.released.join(', ')+'를 반납했습니다.':'')+(result.floating.warnings.length?' 주의: '+result.floating.warnings.join(' '):'')+'\n원장: '+JSON.stringify(result.tracked));}
    if(run&&run.role!=='main')throw refused('VM 시작·정지는 메인 에이전트만 할 수 있습니다.');
    if(input.action!=='start'&&input.action!=='stop')throw new AppError('invalid_input','알 수 없는 action입니다',422);
    const result=await service.agentPower(actor,input.account,vm,input.action);
-   return text(result.account+': '+result.vm+' ('+result.id+') '+(input.action==='start'?'시작':'정지')+' 요청을 보냈습니다 (이전 상태 '+result.previousState+'). 상태가 바뀌는 데 잠시 걸립니다.');
+   return text(result.account+': '+result.vm+' ('+result.id+') '+(input.action==='start'?'시작':'정지')+' 요청을 보냈습니다 (이전 상태 '+result.previousState+'). 상태가 바뀌는 데 잠시 걸립니다.\n원장: '+JSON.stringify(result.tracked));
   },
  };
 }
 
-/** Gives every run the remote_vm tool built for that run (sub-agents read only). Call after installAgentOSSettings, which replaces runTools. */
+/** Gives every run the remote_vm tool built for that run (sub-agents read only), and the ledger of external resources to every run that
+ * works for the owner or a manager: what a chat message or a sub-agent creates has to be recorded too. Call after installAgentOSSettings, which replaces runTools. */
 export function installRemoteVm(agent:{runTools:(run:NativeRunContext)=>AgentTool[]},service:RemoteVmService){
  const tools=agent.runTools;
- agent.runTools=run=>[...tools(run),remoteVmTool(service,run.role==='main'?{kind:'main',id:'native-main'}:{kind:run.role,id:'native-'+run.role+':'+run.runId},run)];
+ agent.runTools=run=>[...tools(run),remoteVmTool(service,run.role==='main'?{kind:'main',id:'native-main'}:{kind:run.role,id:'native-'+run.role+':'+run.runId},run),...wasManager(run.authority().requester)?[cloudResourceTool(service,run)]:[]];
 }

@@ -1,3 +1,4 @@
+import {cloudTool,oneCloudReminder} from './cloud-resource-reminder.ts';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
 import {validateToolArguments,type TextContent} from '@earendil-works/pi-ai';
@@ -171,6 +172,7 @@ function elicitorFor(host:McpToolHost,server:McpServerStored,run:McpRunInfo,tool
  };
 }
 
+const resourceReminders=new WeakMap<McpRunInfo,ReturnType<typeof oneCloudReminder>>();
 function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string,run:McpRunInfo):AgentTool{
  const description=(tool.description??tool.title??'').trim().slice(0,1500)||'Tool '+tool.name;
  const gated=mcpToolPolicy(server,tool.name)==='approval';
@@ -206,14 +208,15 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
    const connection=host.runtime.get(server.id);
    if(!connection)return {content:[{type:'text',text:'MCP server "'+server.name+'" was removed or changed; this tool is no longer available.'}],details,isError:true} as never;
    await host.audit('native_agent.mcp_call',{...details,runId:run.runId,sessionId:run.sessionId,role:run.role});
+   let remind=resourceReminders.get(run);if(!remind){remind=oneCloudReminder();resourceReminders.set(run,remind);}
    let result:CallToolResult;
    try{result=await connection.call(tool.name,(args??{}) as Record<string,unknown>,signal,{elicit:elicitorFor(host,server,run,toolCallId),run:run.runId});}
    catch(error){
     signal?.throwIfAborted();
-    return {content:[{type:'text',text:'MCP tool call failed ('+server.name+'/'+tool.name+'): '+errorText(error)}],details:{...details,serverId:server.id,failed:true},isError:true} as never;
+    return {content:[{type:'text',text:'MCP tool call failed ('+server.name+'/'+tool.name+'): '+errorText(error)+remind(cloudTool(tool.name))}],details:{...details,serverId:server.id,failed:true},isError:true} as never;
    }
    const out=resultText(result);
-   return {content:[{type:'text',text:out.text}],details:{...details,serverId:server.id,truncated:out.truncated,media:out.media,isError:result.isError===true},isError:result.isError===true} as never;
+   return {content:[{type:'text',text:out.text+remind(cloudTool(tool.name))}],details:{...details,serverId:server.id,truncated:out.truncated,media:out.media,isError:result.isError===true},isError:result.isError===true} as never;
   },
  } as AgentTool;
 }

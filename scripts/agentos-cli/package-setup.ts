@@ -8,6 +8,7 @@ import {hostPackagePlatform,platformPackageName} from '@agent-os/contracts/npm-p
 import {currentLink,findPlatformPackage,linkWorkspace,materializeNatives,readCurrent,releasesDir,switchCurrent,updateState,verifyManifest} from './package-release.ts';
 import {defaultRunner,type UpdateDeps} from './update.ts';
 import {entryNodeFlags} from '../install-root.ts';
+import {resolveEntry} from '../entry-command.ts';
 
 /*
  * `agentos setup` (also `agentos install`, `npx <package> install`) of an npm install, run inside the release the launcher
@@ -28,7 +29,7 @@ const portOption=(value:string|undefined,name:string)=>{if(value===undefined)ret
 /** `node --import <tsx loader> <root>/scripts/agent-os.ts …` of the active release (named through <home>/current). */
 export function agentOs(deps:UpdateDeps,root:string,args:string[]){
  const run=deps.run??defaultRunner,env=deps.env??process.env;
- return run(process.execPath,[...entryNodeFlags(root),'--import',join(root,'node_modules','tsx','dist','loader.mjs'),join(root,'scripts','agent-os.ts'),...args],{cwd:root,timeoutMs:900_000,env:{...env,AGENT_OS_HOME:deps.home}});
+ return run(process.execPath,[...entryNodeFlags(root),...resolveEntry(root,'scripts/agent-os.ts').args,...args],{cwd:root,timeoutMs:900_000,env:{...env,AGENT_OS_HOME:deps.home}});
 }
 
 export async function setupCommand(argv:readonly string[],deps:UpdateDeps):Promise<number>{

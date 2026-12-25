@@ -1,6 +1,7 @@
+import {copyGitIndex} from './git-index-copy.ts';
 import {execFile} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {copyFile,mkdir,readdir,realpath,rm,stat,unlink,writeFile} from 'node:fs/promises';
+import {mkdir,readdir,realpath,rm,stat,unlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {splitArguments} from './custom-commands.ts';
@@ -175,7 +176,7 @@ export async function collectDiff(scope:ReviewScope,cwd:string):Promise<Collecte
  const index=join(tmpdir(),'agentos-review-index-'+randomBytes(6).toString('hex'));
  try{
   const real=(await git(['rev-parse','--git-path','index'])).stdout.trim();
-  const copied=real?await copyFile(resolve(top,real),index).then(()=>true,()=>false):false;
+  const copied=real?await copyGitIndex(resolve(top,real),index).then(()=>true,()=>false):false;
   const env={GIT_INDEX_FILE:index};
   if(!copied&&hasHead)await git(['read-tree','HEAD'],env);
   await git(['add','-A','-N','--','.',':(exclude).agentos'],env);
