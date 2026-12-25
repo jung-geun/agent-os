@@ -1,3 +1,4 @@
+import {automationApprovalHint} from '@agent-os/contracts/automation-approval';
 import {randomBytes} from 'node:crypto';
 import {z} from 'zod';
 import type {NativeQuestion,NativeQuestionCall} from '@agent-os/contracts/native-agent';
@@ -131,6 +132,13 @@ function permissionMessage(question:NativeQuestion,token:string,who:AskAudience)
 
 /** The question message: an embed card and the components that answer it. Nothing in it is repeated. */
 export function askMessage(question:NativeQuestion,token:string,who:AskAudience=anyone){
+ if(question.automation){
+  const card=question.automation,head=cardHead('📅',question.question),hint=automationApprovalHint(card);
+  const input={tool:'자동화 정의',input:card.details},body=callMarkdown(input,limits.embedDescription-hint.length-head.lead.length-8);
+  const buttons=(question.options??[]).map((option,index)=>({type:2,style:index===0?3:2,label:option.label,custom_id:'ask:'+token+':o'+index}));
+  if(card.ownerOnly&&card.reviewUrl)buttons.push({type:2,style:5,label:'소유자 승인 열기',url:card.reviewUrl} as unknown as typeof buttons[number]);
+  return {content:'',embeds:[{title:head.title,description:joinDescription(head.lead,body.text,hint),color:colors.open}],components:[{type:1,components:buttons}],...body.attached?{attachedFiles:[callFile(input)]}:{}};
+ }
  if(permissionCardChoices(question))return permissionMessage(question,token,who);
  const options=question.options??[];
  const kind=options.length?question.kind==='multi'?'multi':'single':'text';
@@ -176,8 +184,8 @@ export function privateCard(token:string,requesterId:string){
 
 /** The form a "직접 입력" button opens. */
 export function askModal(question:NativeQuestion,token:string){
- return {custom_id:'ask:'+token+':m',title:clipTo('답변 입력',limits.modalTitle),components:[{type:1,components:[
-  {type:4,custom_id:'answer',style:2,label:clipTo(oneLine(question.question),limits.inputLabel),required:true,max_length:limits.answer,placeholder:clipTo(question.placeholder??'답변을 입력하세요',limits.placeholder)},
+ return {custom_id:'ask:'+token+':m',title:clipTo(question.automation?'거절 또는 수정 요청':'답변 입력',limits.modalTitle),components:[{type:1,components:[
+  {type:4,custom_id:'answer',style:2,label:clipTo(oneLine(question.question),limits.inputLabel),required:true,max_length:limits.answer,placeholder:clipTo(question.placeholder??(question.automation?'거절: 이유 또는 수정 요청: 바꿀 내용':'답변을 입력하세요'),limits.placeholder)},
  ]}]};
 }
 

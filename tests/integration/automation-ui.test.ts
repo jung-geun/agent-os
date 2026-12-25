@@ -1,3 +1,4 @@
+import type {AutomationApprovalCard} from '@agent-os/contracts/automation-approval';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -25,9 +26,10 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
  },120_000);
  afterAll(async()=>{await browser?.close();await server?.close();});
 
- async function open(calls:Call[],width=1100,pending=false):Promise<Page>{
+ async function open(calls:Call[],width=1100,pending=false,approval?:AutomationApprovalCard):Promise<Page>{
+  let approvals=approval?[approval]:[];
   const items=structuredClone((pending?automationDeferredList:automationList).items);
-  const page=await browser.newPage({viewport:{width:1200,height:1000},locale:'ko-KR',timezoneId:'Asia/Seoul'});
+  const page=await browser.newPage({viewport:{width:approval?width:1200,height:1000},locale:'ko-KR',timezoneId:'Asia/Seoul'});
   page.setDefaultTimeout(5000);
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
   await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
@@ -36,7 +38,8 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
    if(url.pathname==='/api/me')return json({id:'owner:1'});
    if(url.pathname==='/api/owner/session')return json({csrfToken:'test'});
    if(method!=='GET')calls.push({method,url:url.pathname,body});
-   if(url.pathname==='/api/automations'&&method==='GET')return json({...automationList,items});
+   if(url.pathname==='/api/automations'&&method==='GET')return json({...automationList,items,approvals});
+   if(url.pathname==='/api/automations/approvals/'+approval?.id&&method==='POST'){if(body?.decision==='trial')return json({message:'시험 실행 ok: 결과',waiting:true});approvals=[];return json({message:'처리했습니다.',waiting:false});}
    if(url.pathname==='/api/automations'&&method==='POST')return json({...items[0],id:'99999999-9999-4999-8999-999999999999',...body},201);
    if(url.pathname==='/api/automations/preview'){
     const expr=String(body?.expr);
@@ -58,6 +61,26 @@ describe.skipIf(chrome===null)('자동화 window in real Chrome',()=>{
   await page.waitForSelector('#audit-content .automation-item',{timeout:20_000});
   return page;
  }
+
+ it('keeps the exact approval card readable at a 390px Chrome viewport, runs a trial and refuses with a reason',async()=>{
+  const calls:Call[]=[],approval:AutomationApprovalCard={id:'a-abcdef12345678',automationId:ids.daily,name:'검토할 작업',operation:'enable',ownerOnly:true,hash:'a'.repeat(64),expiresAt:'2099-12-31T00:00:00Z',details:'명령: printf '+ 'x'.repeat(600)+'\n다음 실행: 2026-12-26',next:[],perDay:1};
+  const page=await open(calls,390,false,approval);
+  try{
+   const card=page.locator('.automation-approval-card');
+   await card.waitFor();
+   expect(await page.evaluate(()=>window.innerWidth)).toBe(390);
+   expect(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+   expect(await card.getByRole('button',{name:'켜기',exact:true}).isVisible()).toBe(true);
+   await card.getByRole('button',{name:'한 번 시험 실행'}).click();
+   await card.getByText('시험 실행 ok: 결과').waitFor();
+   await card.getByRole('button',{name:'거절',exact:true}).click();
+   expect(await card.getByRole('button',{name:'이유와 함께 거절'}).isDisabled()).toBe(true);
+   await card.getByLabel('거절 이유').fill('일정 중복');
+   await card.getByRole('button',{name:'이유와 함께 거절'}).click();
+   await card.waitFor({state:'detached'});
+   expect(calls.map(call=>call.body)).toEqual([{decision:'trial',hash:approval.hash},{decision:'refuse',hash:approval.hash,reason:'일정 중복'}]);
+  }finally{await page.close();}
+ });
 
  it('lists hooks and cron jobs with Korean trigger summaries, built-in marks and the last run',async()=>{
   const page=await open([]);

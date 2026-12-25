@@ -1,3 +1,4 @@
+import {refreshCommand,refreshConversation} from './composer-refresh.ts';
 import {useCallback,useEffect,useLayoutEffect,useId,useMemo,useRef,useState,type Dispatch,type FormEvent,type KeyboardEvent,type ReactNode,type SetStateAction} from 'react';
 import {keepPreviousData,useQuery,useQueryClient} from '@tanstack/react-query';
 import {Navigate} from 'react-router';
@@ -13,6 +14,8 @@ import {AgentMessage,Avatar,Markdown,OwnerMessage,roleNames,TodoDock,type LiveAn
 import {collectSources,composerRoute,threadState,isLiveState,originLabel,pendingQuestion,plainText,relativeTime,runStopped,runTodos,sideTag,sourceCount,turnPage,visibleTurns} from './agent-chat-model.ts';
 import {OpenQuestionsContext,QuestionsChip,useQuestionCount,useQuestionSessions} from './agent-chat-questions.tsx';
 import {useSessionGit} from './agent-chat-changes.tsx';
+import type {WorkTarget} from './agent-chat-work.tsx';
+import {WakeNotice} from './agent-chat-work.tsx';
 import {ChatSidePanel,SettingsLink,sideViews,type SideView} from './agent-chat-panel.tsx';
 import {subAgentTitle,subAgentViews,subsessionLive,taskSummary,visibleSubsessions} from './agent-chat-tasks.ts';
 import {buildRunTree,contextUsage,isBusy,sessionTitle,type ConsoleEvent,type RunView} from './task-console-model.ts';
@@ -184,10 +187,10 @@ function AgentChat(){
   if(event.type==='run.finished'||event.type==='run.worktree')void cache.invalidateQueries({queryKey:['native-agent','session-git',event.sessionId]});
   if(event.type==='run.question')void cache.invalidateQueries({queryKey:['native-agent','questions']});
   // The waiting messages changed (sent, started, ended, steered in, edited or reordered elsewhere): the queue above the composer is read again.
-  if(queueEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','queue']});
+  if(queueEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','queue',event.sessionId]});
   // The permission mode may have changed with that run: `/mode` or `/preset` typed here or in a channel, a plan approved (exit_plan_mode),
   // full access switched on or expired. The chip under the composer reads it again (before, it kept "자동" after `/mode full`).
-  if(modeEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','permission-mode']});
+  if(modeEvents.has(event.type))void cache.invalidateQueries({queryKey:['native-agent','permission-mode',event.sessionId]});
  },[cache]);
  const {history,session:loaded,live,error:loadError,reconnect,load:reload}=useNativeSession(sessionId,onEvent);
  // The sidebar entry when listed; otherwise the session from its snapshot (a sub-session opened before the list refreshed, or one whose main session is not listed).
@@ -213,6 +216,9 @@ function AgentChat(){
  const promptCache=useRef(new Map<string,string>());
  const prompts=useMemo(()=>{for(const view of flatten(roots))if(view.run.prompt)promptCache.current.set(view.run.sessionId,view.run.prompt);return new Map(promptCache.current);},[roots]);
  const openTasks=()=>side.show('tasks');
+ // One sub-agent or background command, shown whole beside the conversation; another conversation starts without one.
+ const [shownWork,setShownWork]=useState<{sessionId:string|null;target:WorkTarget}|null>(null),allRuns=useMemo(()=>flatten(roots),[roots]);
+ const openWork=(target:WorkTarget)=>{setShownWork({sessionId,target});side.show('work');};
  // A row of the sidebar's 저장소 section: its changes and commits open in the side panel (over a narrow window, with the list sheet closed).
  const [repoId,setRepoId]=useState<string|null>(readRepo);
  const pickRepo=(id:string)=>{setRepoId(id);try{localStorage.setItem(repoKey,id);}catch{/* private mode: kept for this view */}setListOpen(false);side.show('repo');};
@@ -231,7 +237,7 @@ function AgentChat(){
   if(sessionId){
    try{
     const answer=NativeSideAnswer.parse(await api('/api/native-agent/side',{message:('/new '+title).trim(),sessionId}));
-    if(answer.channelBound){text=answer.text;next=answer.sessionId??null;void cache.invalidateQueries({queryKey:['native-agent']});}
+    if(answer.channelBound){text=answer.text;next=answer.sessionId??null;void cache.invalidateQueries({queryKey:['native-agent','sessions']});}
    }catch(reason){setActionError(messageOf(reason));return;}
   }
   open(next);setDraft('');setNotice(text);
@@ -244,7 +250,7 @@ function AgentChat(){
   catch(reason){setActionError(messageOf(reason));}
  }
  const blocker=status.data?.blocker??null;
- const sent=(id:string)=>{setPicked(id);void cache.invalidateQueries({queryKey:['native-agent']});};
+ const sent=(id:string)=>{setPicked(id);void refreshConversation(cache,id,'send');};
  // The composer and the question card each keep their own request key, so a retry on one never changes the other's.
  const sender=useSender(sessionId,sent),answerSender=useSender(sessionId,sent);
  // `/model` alone opens the composer's model picker instead of answering with a list.
@@ -263,7 +269,7 @@ function AgentChat(){
   setClosingAsks(before=>new Set([...before,askId]));setCloseErrors(before=>{const next=new Map(before);next.delete(askId);return next;});
   void api('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/questions/close',{askIds:[askId]})
    .catch(reason=>{setCloseErrors(before=>new Map(before).set(askId,reason instanceof ApiError&&reason.status===409?'이미 답했거나 닫힌 질문입니다.':messageOf(reason)));})
-   .finally(()=>{setClosingAsks(before=>{const next=new Set(before);next.delete(askId);return next;});void cache.invalidateQueries({queryKey:['native-agent']});});
+   .finally(()=>{setClosingAsks(before=>{const next=new Set(before);next.delete(askId);return next;});void refreshConversation(cache,sessionId,'question');});
  };
  const liveAnswers:LiveAnswers|undefined=subsession?undefined:{send:(stepId,text)=>void liveSender.send(text).then(ok=>{if(ok)setLiveAnswered(before=>new Set([...before,stepId]));}),answered:liveAnswered,sending:liveSender.sending,error:liveSender.error,uncertain:liveSender.uncertain,close:closeAsk,closing:closingAsks,closeErrors};
  // Work this conversation started that still runs; it counts as "background" once the newest run of its own is over.
@@ -277,13 +283,13 @@ function AgentChat(){
  // Conversation branches (agent-chat-branch.tsx): fork, rewind and edit-and-resend under the owner's messages, "< 1/2 >", folded rewinds.
  const tree=useBranchTree(sessionId,!subsession&&known,branchKey(roots));
  const branch:BranchActions|null=sessionId&&!subsession?{sessionId,busy,tree:tree.data,
-  changed:()=>{void reload(sessionId).catch(()=>undefined);void cache.invalidateQueries({queryKey:['native-agent']});},
+  changed:()=>{void reload(sessionId).catch(()=>undefined);void refreshConversation(cache,sessionId,'branch');},
   forked:id=>{openSession(id);setNotice('분기한 새 대화를 열었습니다. 원래 대화는 그대로입니다.');},draft:setDraft}:null;
  // Sub-agents at work are shown once, by the header's 태스크 button (its live dot and count) and their cards in the conversation; the
  // composer's row keeps the questions waiting for an answer (a different thing) at its left end.
  const subsSlot:ReactNode=<><QuestionsChip count={questionCount} open={side.view==='questions'} onOpen={openQuestions}/><BackgroundChip work={work} open={side.view==='tasks'} onOpen={()=>side.toggle('tasks')}/></>;
- return <OpenQuestionsContext.Provider value={subsession?null:openQuestions}><div className="agent-chat" ref={side.root} data-side={side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
-  <SessionSidebar items={archiveView?archived.data?.items??[]:items} archiveView={archiveView} onArchiveView={()=>setArchiveView(value=>!value)} onImport={()=>setImporting(true)} onChanged={()=>{void cache.invalidateQueries({queryKey:['native-agent','sessions']});}} onDeleted={id=>{if(id===sessionId)open(null);void cache.invalidateQueries({queryKey:['native-agent']});}} prompts={prompts} loading={archiveView?archived.isPending:sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}
+ return <OpenQuestionsContext.Provider value={subsession?null:openQuestions}><div className="agent-chat" ref={side.root} data-side={!dashboard&&side.view?'open':'closed'} data-narrow={side.narrow||undefined} data-list={listOpen?'open':'closed'}>
+  <SessionSidebar items={archiveView?archived.data?.items??[]:items} archiveView={archiveView} onArchiveView={()=>setArchiveView(value=>!value)} onImport={()=>setImporting(true)} onChanged={()=>{void cache.invalidateQueries({queryKey:['native-agent','sessions']});}} onDeleted={id=>{if(id===sessionId)open(null);void refreshConversation(cache,id,'send');void cache.invalidateQueries({queryKey:['native-agent','dashboard']});}} prompts={prompts} loading={archiveView?archived.isPending:sessions.isPending} selectedId={sessionId} nowMs={now} status={status.data} onPick={open} dashboard={dashboard} onDashboard={()=>{setDashboard(value=>!value);setListOpen(false);}} onClose={()=>setListOpen(false)}
    repoId={side.view==='repo'?repoId:null} onPickRepo={pickRepo} onOpenSession={openSession}/>
   {importing&&<ImportDialog onClose={()=>setImporting(false)} onImported={id=>{setImporting(false);setArchiveView(false);if(id)openSession(id);}}/>}
   {dashboard&&<section className="chat-main" aria-label="대시보드"><AgentDashboard onOpen={open} onClose={()=>setDashboard(false)}/></section>}
@@ -299,7 +305,7 @@ function AgentChat(){
    {!!history?.forwarded?.length&&<details className="chat-notice"><summary>전달된 콘텐츠 ({history.forwarded.length})</summary>
     {history.forwarded.map((entry,index)=><article key={entry.at+':'+index}><time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{entry.content}</pre></article>)}
    </details>}
-   <Timeline key={sessionId??'new'} background={idle?background:null} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
+   <Timeline key={sessionId??'new'} background={idle?background:null} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} onOpenWork={openWork} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
    {sessionId&&known&&!subsession&&<GoalStrip sessionId={sessionId} events={history?.events??[]}/>}
    {sessionId&&known&&!subsession&&<NeonPlanStrip sessionId={sessionId}/>}
    {!known?null:subsession
@@ -307,10 +313,11 @@ function AgentChat(){
     :<>{sessionId&&<NextInputSuggestions sessionId={sessionId} busy={busy} draft={draft} onPick={text=>{setDraft(text);(document.querySelector('textarea[aria-label="에이전트에게 보낼 지시"]') as HTMLTextAreaElement|null)?.focus();}}/>}<Composer sessionId={sessionId} busy={busy} blocked={blocker!==null} draft={draft} onDraft={setDraft} sender={sender} waiting={waiting!==null} onNew={title=>void startNew(title)} onModelPicker={()=>modelPicker.current?.()??false} onLiveSession={sent}
       controls={<ComposerControls status={status.data} session={sessionId?{sessionId,connectionId:(current??loaded)?.connectionId??null,model:(current??loaded)?.model??null}:null} usage={contextUsage(history)} run={runUsage} working={busy} opener={modelPicker} contextOpen={side.view==='context'} onContext={()=>side.toggle('context')} modeSlot={modeSlot} subsSlot={subsSlot}/>}/></>}
   </section>
-  <ChatSidePanel working={windowActive&&(busy||isLiveState(current?.lastState??null)||roots.some(view=>view.run.sessionId===sessionId&&isLiveState(view.run.state)))} onOpenTask={openChanges} view={side.view} overlay={side.narrow} onClose={side.close} onShow={view=>side.show(view)} focusRequest={side.focusRequest} status={status.data} sessionId={sessionId} subsession={subsession} nowMs={now}
+  {!dashboard&&<ChatSidePanel working={windowActive&&(busy||isLiveState(current?.lastState??null)||roots.some(view=>view.run.sessionId===sessionId&&isLiveState(view.run.state)))} onOpenTask={openChanges} view={side.view} overlay={side.narrow} onClose={side.close} onShow={view=>side.show(view)} focusRequest={side.focusRequest} status={status.data} sessionId={sessionId} subsession={subsession} nowMs={now}
    events={history?.events??[]} sources={sourceView?collectSources([sourceView]):allSources} sourcesScoped={sourceView!==undefined} sourcesKey={sourceRun??'all'} onShowAllSources={()=>setSourceRun(null)}
+   work={shownWork?.sessionId===sessionId?shownWork.target:null} runs={allRuns} truncated={history?.truncated===true} onOpenWork={openWork}
    tasks={tasks} jobs={jobs} terminals={background?.items.filter(item=>item.kind==='terminal')??[]} titleOf={titleOf} onOpenSession={openSession} onModelPicker={()=>modelPicker.current?.()??false} repoId={repoId} onPickRepo={pickRepo}
-   sessionTodos={dockTodos&&todoView?{todos:dockTodos,live:isLiveState(todoView.run.state),stopped:runStopped(todoView.run.state)}:null}/>
+   sessionTodos={dockTodos&&todoView?{todos:dockTodos,live:isLiveState(todoView.run.state),stopped:runStopped(todoView.run.state)}:null}/>}
  </div></OpenQuestionsContext.Provider>;
 }
 
@@ -444,7 +451,9 @@ function SessionRow({item,sub,title,selectedId,nowMs,onPick,fold,subs,menu}:{ite
 }
 
 /** Messages in order. It follows new activity while the reader is at the bottom and says so, instead of jumping, when they have scrolled up. */
-function Timeline({background,roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,titleOf,onSuggest,branch=null}:{background:BackgroundView|null;branch?:BranchActions|null;roots:RunView[];answer:{runId:string;send:(text:string)=>void;sending:boolean;error:string;uncertain:boolean}|null;live?:LiveAnswers|undefined;lastSeq:number;truncated:boolean;loaded:boolean;empty:boolean;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks:()=>void;titleOf:(view:RunView)=>string;onSuggest:(text:string)=>void}){
+/** A notice recorded for the next run without a model call (NativeAgentService.postNotice): nobody asked and nobody answered. */
+const noticeOnly=(run:RunView['run'])=>!!run.wake&&!run.prompt&&run.turns===0&&run.state==='succeeded'&&!!run.finalText;
+function Timeline({background,roots,answer,live,lastSeq,truncated,loaded,empty,nowMs,onCancel,onOpenSession,onOpenSources,onOpenTasks,onOpenWork,titleOf,onSuggest,branch=null}:{onOpenWork:(target:WorkTarget)=>void;background:BackgroundView|null;branch?:BranchActions|null;roots:RunView[];answer:{runId:string;send:(text:string)=>void;sending:boolean;error:string;uncertain:boolean}|null;live?:LiveAnswers|undefined;lastSeq:number;truncated:boolean;loaded:boolean;empty:boolean;nowMs:number;onCancel:(runId:string)=>void;onOpenSession:(sessionId:string)=>void;onOpenSources:(runId:string)=>void;onOpenTasks:()=>void;titleOf:(view:RunView)=>string;onSuggest:(text:string)=>void}){
  const ref=useRef<HTMLDivElement>(null),stick=useRef(true),[away,setAway]=useState(false);
  // The size and position the conversation was last seen at (by the observer below, its own scrolling or the reader's).
  const seen=useRef({width:0,height:0,top:0});
@@ -488,10 +497,10 @@ function Timeline({background,roots,answer,live,lastSeq,truncated,loaded,empty,n
   observer.observe(node);
   return ()=>observer.disconnect();
  },[more]);
- const turn=(view:RunView,folded:boolean)=><div className="chat-turn" key={view.run.id}>
+ const turn=(view:RunView,folded:boolean)=>noticeOnly(view.run)?<div className="chat-turn" key={view.run.id}><WakeNotice wake={view.run.wake!} text={view.run.finalText??''} at={view.run.createdAt} working/></div>:<div className="chat-turn" key={view.run.id}>
   <OwnerMessage run={view.run} from={view.run.parentRunId?'main':'owner'}/>
   {branch&&!folded&&!view.run.parentRunId&&<MessageBranchMenu actions={branch} run={view.run}/>}
-  <AgentMessage view={view} nowMs={nowMs} onCancel={onCancel} onOpenSession={onOpenSession} onOpenSources={onOpenSources} onOpenTasks={onOpenTasks} titleOf={titleOf} resumable={!folded&&view.run.id===resumeId} background={!folded&&view.run.id===newestId?background:null} {...live?{live}:{}} {...answer?.runId===view.run.id?{onAnswer:answer.send,sending:answer.sending,answerError:answer.error,answerUncertain:answer.uncertain}:{}}/>
+  <AgentMessage view={view} nowMs={nowMs} onCancel={onCancel} onOpenSession={onOpenSession} onOpenSources={onOpenSources} onOpenTasks={onOpenTasks} onOpenWork={onOpenWork} titleOf={titleOf} resumable={!folded&&view.run.id===resumeId} background={!folded&&view.run.id===newestId?background:null} {...live?{live}:{}} {...answer?.runId===view.run.id?{onAnswer:answer.send,sending:answer.sending,answerError:answer.error,answerUncertain:answer.uncertain}:{}}/>
  </div>;
  return <div className="chat-timeline-wrap">
   <div className="chat-timeline" ref={ref} onScroll={onScroll} role="log" aria-live="off">
@@ -528,7 +537,7 @@ function useSideAsk(sessionId:string|null){
    const answer=NativeSideAnswer.parse(await api('/api/native-agent/side?storedQuota=1',sessionId?{message,sessionId}:{message}));
    if(id===latest.current)setCard({command:answer.command?(answer.command.startsWith('/')?answer.command:'/'+answer.command):command,state:'answered',text:answer.text,...answer.usages?{usages:answer.usages}:{}});
    // A setting changed beside the conversation (`/mode full`, `/model x`…): the chips under the composer read it again.
-   if(parseNativeCommand(message)?.args)void cache.invalidateQueries({queryKey:['native-agent']});
+   void refreshCommand(cache,sessionId,parseNativeCommand(message));
    return true;
   }catch(reason){
    if(id===latest.current)setCard({command,state:'failed',error:messageOf(reason)});
@@ -596,7 +605,7 @@ function Composer({sessionId,busy,blocked,draft,onDraft,sender,waiting,controls,
   if(!await sender.send(message,pictures.ids,mode))return;
   onDraft('');pictures.clear();
   // Control has already answered a command when the send returns, so a changed model, effort or fast mode shows at once.
-  if(parseNativeCommand(message))await cache.invalidateQueries({queryKey:['native-agent']});
+  await refreshCommand(cache,sessionId,parseNativeCommand(message));
  }
  function complete(name:string){
   // Picking /model from the list opens the model picker; `/model <name>` can still be typed.

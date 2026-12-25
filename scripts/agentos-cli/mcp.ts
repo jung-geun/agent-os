@@ -15,7 +15,8 @@ const usageOf=(kind:ExternalAgentKind)=>[
  '       agentos '+kind+' token create 이름 [--read] [--trusted] [--root 폴더]… [--mode acceptEdits|manual|plan|auto]… [--days N|--no-expiry] [--rate N] [--concurrent N]',
  '       agentos '+kind+' token list [--json] | token revoke ID',
  ...kind==='mcp'?['       agentos mcp connect [--remote | --url URL] [--env NAME] [--json]',
-  '       agentos mcp check [--remote | --url URL] [--env NAME] [--json]']:
+  '       agentos mcp check [--remote | --url URL] [--env NAME] [--json]',
+  '       agentos mcp connectors help   외부 서비스 커넥터 찾아보기·연결']:
   ['       agentos a2a connect [--token 토큰]   연결 예시'],
 ].join('\n');
 const kindName={mcp:'MCP',a2a:'A2A'} as const;
@@ -67,6 +68,7 @@ export async function mcpCommand(argv:readonly string[],{home,io,kind='mcp'}:{ho
  const json=flag('--json');
  const action=args[0]??'status';
  if(action==='help'||action==='--help'||action==='-h'){io.out(usage);return 0;}
+ if(kind==='mcp'&&action==='connectors'){const {mcpConnectorCommand}=await import('./mcp-connectors.ts');return mcpConnectorCommand(args.slice(1),{home,io,json});}
  if(kind==='mcp'&&(action==='connect'||action==='check')){
   const setup=action==='connect',explicit=take('--url'),remote=flag('--remote');
   const env=take('--env')??(setup?mcpDefaultEnv:undefined);

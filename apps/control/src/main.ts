@@ -1,7 +1,11 @@
 import {ChannelDelivery} from './channel-delivery.ts';
+import {readHostMemory} from './host-memory-admission.ts';
+import {registerControlLatency} from './control-latency.ts';
 import {configuredHostAliases} from './ssh-hosts.ts';
 import {createHousekeeping} from './housekeeping-inventory.ts';
 import {housekeepingTool,registerHousekeepingRoutes} from './housekeeping-routes.ts';
+import {StorageCleaner} from './storage-clean.ts';
+import {registerStorageCleanRoutes,registerStorageOperatorRoutes} from './storage-clean-routes.ts';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import staticFiles from '@fastify/static';
@@ -212,6 +216,7 @@ export async function createControl(config:AppConfig,options:{webRoot?:string}={
  if(config.dockerContext){process.env.DOCKER_CONTEXT=config.dockerContext;delete process.env.DOCKER_HOST;}
  const db=new Database(config.databasePath);await db.sql`SELECT 1`;
  const app=Fastify({bodyLimit:1048576,logger:{level:'info',redact:['req.headers.authorization','req.headers.cookie','req.body','res.headers.set-cookie'],serializers:{req:(request:FastifyRequest)=>({method:request.method,url:request.url.split('?')[0],hostname:request.hostname,remoteAddress:request.ip})}},trustProxy:trustedProxy});
+ const latency=registerControlLatency(app);
  const shutdownFailures:unknown[]=[];
  const settleShutdown=async(work:()=>Promise<unknown>)=>{try{await work();}catch(error){shutdownFailures.push(error);}};
  try{
@@ -393,7 +398,7 @@ pluginServices['host-bridge:feeds']={summarize:(system:string,content:string,sig
 pluginServices['host-bridge:package-update']={home:config.home,store:hostPrivate,onError:(error:unknown)=>app.log.warn({err:error},'npm update check failed')};
 // Owner approvals (upgrade proposals) are also asked in Discord: in the conversation whose run proposed, else the owner's DM.
 const approvals=new DiscordApprovals(hostPrivate,upgrade,{publicUrl:config.publicUrl,sessionChannel:async id=>{const session=await nativeAgent.getSession(id).catch(()=>null);return session?.channel==='discord'&&!/^(telegram|slack):/.test(session.externalRef??'')?session.externalRef??null:null;},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord approvals reported a problem')});
-const nativeAgent=new NativeAgentService(db,{home:config.home,workspaceRoot:agentWorkspace,memory:memoryFacade,protectedRoots:[await realpath(config.privateDir)],environment:await detectEnvironmentKind(),models,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},browser:(input,signal)=>{effectors.assert();return realChrome.agentAction(input,signal);},...generation?{generation}:{},onError:error=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Native agent could not record an event')});
+const nativeAgent=new NativeAgentService(db,{memoryPressure:async()=>(await readHostMemory()).level!==1,home:config.home,workspaceRoot:agentWorkspace,memory:memoryFacade,protectedRoots:[await realpath(config.privateDir)],environment:await detectEnvironmentKind(),models,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},browser:(input,signal)=>{effectors.assert();return realChrome.agentAction(input,signal);},...generation?{generation}:{},onError:error=>app.log.error({errorName:error instanceof Error?error.name:'UnknownError'},'Native agent could not record an event')});
 nativeAgent.delivery=new ChannelDelivery(db,()=>app.log.warn('Chat final delivery pending or unconfirmed'));
 // Plugins start once every service they get exists, before the agent takes runs (memory provider, plugin tools), so a run continued
 // after an upgrade restart already has agentos_upgrade. Their tools and prompt guides (agentos_upgrade in dev mode, agentos_update everywhere).
@@ -453,6 +458,8 @@ models.setReauthenticationNotice(text=>automations.notifyOwner(text));
 const mcpServers=await installMcpServers(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,origin:config.origin,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});
 // 'Approval required' MCP calls: cards with buttons in the Discord/Telegram conversation the run came from (else the managers' DM).
 if(mcpServers.approvals){
+ const stopInbox=mcpServers.approvals.onChange(()=>nativeAgent.inboxChanged());
+ app.addHook('preClose',async()=>{stopInbox();});
  const mcpSessionRef=async(id:string)=>(await nativeAgent.getSession(id).catch(()=>null))?.externalRef??null;
  const discordMcpApprovals=new DiscordMcpApprovals(mcpServers.approvals,{isManager:id=>discord.isManager(id),sessionChannel:async id=>{const ref=await mcpSessionRef(id);return ref&&!/^(telegram|slack):/.test(ref)?ref.split('#')[0]!:null;},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Discord MCP approvals reported a problem')});
  discord.connectMcpApprovals(discordMcpApprovals);
@@ -543,6 +550,50 @@ const agentToolSettings=await installAgentTools(nativeAgent,{app,auth:ownerAuth,
 const housekeeping=createHousekeeping({store:hostPrivate,db,automations,skills:skillWorkshop,mcp:mcpServers,hooks:nativeAgent.hooks,hostAliases:configuredHostAliases,catalog:()=>nativeAgent.toolCatalog(),library:workshopLibrary,accounts:async()=>(await models.connections()).items.map(c=>c.id),onError:error=>app.log.warn({err:error},'Housekeeping inspection failed')});
 agentosSettings.deps.housekeeping=housekeeping;
 registerHousekeepingRoutes(app,{service:housekeeping,auth:ownerAuth});
+const storageClean=new StorageCleaner({home:await realpath(config.home),
+ tempExecs:async()=>{
+  const rows=await db.sql`SELECT s.session_id AS session,s.created_at AS started,r.created_at AS ended,
+   json_extract(s.payload,'$.input.command') AS command,json_extract(r.payload,'$.summary') AS summary
+   FROM native_events s JOIN native_events r ON r.session_id=s.session_id AND r.run_id=s.run_id AND r.seq>s.seq
+     AND json_extract(r.payload,'$.toolCallId')=json_extract(s.payload,'$.toolCallId')
+   WHERE s.type='tool.start' AND json_extract(s.payload,'$.name')='exec'
+     AND (json_extract(s.payload,'$.input.command') LIKE 'mkdir %/tmp/%' OR json_extract(s.payload,'$.input.command') LIKE 'mktemp -d %/tmp/%'
+      OR json_extract(s.payload,'$.input.command') LIKE 'cp %/tmp/%' OR json_extract(s.payload,'$.input.command') LIKE 'git clone %/tmp/%'
+      OR json_extract(s.payload,'$.input.command') LIKE 'git worktree add %/tmp/%')
+     AND coalesce(json_extract(s.payload,'$.input.host'),'local')='local'
+     AND r.type='tool.result' AND json_extract(r.payload,'$.name')='exec' AND json_extract(r.payload,'$.exitCode')=0
+     AND json_extract(r.payload,'$.isError')=0 AND json_extract(r.payload,'$.permissionRefused')=0
+     AND coalesce(json_extract(r.payload,'$.devHost'),'local')='local' ORDER BY s.seq DESC LIMIT 500`;
+  return rows.map(row=>({session:String(row.session),command:String(row.command),summary:String(row.summary),started:Date.parse(String(row.started)),ended:Date.parse(String(row.ended))}));
+ },
+ scratchFinished:async session=>{
+  const [run]=await db.sql`SELECT MAX(finished_at) AS ended,SUM(CASE WHEN finished_at IS NULL OR state IN ('queued','running') THEN 1 ELSE 0 END) AS pending FROM native_runs WHERE session_id=${session}`;
+  const [job]=await db.sql`SELECT MAX(finished_at) AS ended,SUM(CASE WHEN finished_at IS NULL OR state='running' THEN 1 ELSE 0 END) AS pending FROM native_background_jobs WHERE session_id=${session}`;
+  const at=Date.parse(String(run?.ended));
+  return Number.isFinite(at)&&!Number(run?.pending)&&!Number(job?.pending)?Math.max(at,job?.ended?Date.parse(String(job.ended)):0):null;
+ },
+ leader:()=>operator.isAccepting()&&effectors.ready&&effectors.alone&&isLeaderProcess(),
+ idle:async()=>{
+  const owned=await nativeAgent.ownedWork();if(owned.running||owned.queued)return false;
+  const active=await db.sql`SELECT id FROM native_runs WHERE state IN ('queued','running') UNION ALL SELECT id FROM runs WHERE state NOT IN ('succeeded','failed','cancelled','interrupted') LIMIT 1`;
+  return !active.length;
+ },
+ protectedPaths:async()=>{
+  const roots=await db.sql`SELECT work_dir AS path FROM projects UNION SELECT root AS path FROM project_workspaces WHERE on_control=1`;
+  return [liveRoot,config.privateDir,...roots.flatMap(row=>typeof row.path==='string'&&row.path?[row.path]:[])];
+ },
+ runActive:async record=>{
+  if(!record.sessionId||!record.parentSessionId)return true;
+  const owned=await db.sql`SELECT id FROM native_runs WHERE session_id IN (${record.sessionId},${record.parentSessionId}) AND state IN ('queued','running') LIMIT 1`;
+  if(owned.length)return true;
+  const [last]=await db.sql`SELECT state FROM native_runs WHERE session_id=${record.sessionId} ORDER BY created_at DESC,rowid DESC LIMIT 1`;
+  return last?.state!=='succeeded';
+ },
+ notify:text=>automations.notifyOwner(text),
+ onError:error=>app.log.warn({errorName:error instanceof Error?error.name:'UnknownError'},'Storage housekeeping failed')});
+registerStorageCleanRoutes(app,{service:storageClean,auth});
+registerStorageOperatorRoutes(app,{service:storageClean,store:settings.store,accepting:()=>operator.isAccepting()});
+storageClean.start();app.addHook('preClose',()=>storageClean.close());
 const beforeHousekeeping=nativeAgent.runTools;nativeAgent.runTools=run=>[...beforeHousekeeping(run),...run.role==='main'?[housekeepingTool(housekeeping)]:[]];
 housekeeping.start();app.addHook('preClose',()=>housekeeping.close());
 
@@ -569,7 +620,7 @@ const externalOwners={mcp:externalAgentOwner(mcpClients,externalAccess,externalT
 const nativeExec=new NativeExecService({agent:nativeAgent,store:hostPrivate,tokens:{ownsSession:(id,sessionId)=>apiTokens.ownsSession(id,sessionId),rememberSession:(id,sessionId)=>apiTokens.rememberSession(id,sessionId)},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'agentos exec reported a problem')});
 const ownVersion=generationIdentity?.version??sourceVersion;
 const kubernetes=new KubernetesService();
-await registerCliRoutes(app,{kubernetes,quotaControl,gitSources:()=>gitSources,exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
+await registerCliRoutes(app,{mcpServers,mcpCallbackOrigin:config.origin,kubernetes,quotaControl,gitSources:()=>gitSources,exec:nativeExec,external:externalOwners,questions:nativeAgent.questionQueue,sharedToken:!!generation,agent:nativeAgent,settings:agentosSettings,discord,upgrade,get releases(){return releases??undefined;},models,store:hostPrivate,controlPort:config.controlPort,projects,workspaces:{workspaces:workspaceProjects,hostId:controlHostId},
  ollama,
  fast:{explorer,protectedRoots,metrics:()=>metrics.status(),status:async()=>{
   const [state,release,stored,runs]=await Promise.all([readUpdateState(config.home),releases?.status(),hostPrivate.get('native-agent.json'),db.sql`SELECT count(*) AS n FROM native_runs WHERE state='running'`]);
@@ -633,7 +684,7 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
  // journals and publishes `agentos.updated` and tells the working main runs; a draining generation tells its runs which version took over.
  {
   const warnStatus=(error:unknown)=>app.log.warn({reason:error instanceof Error?error.message.slice(0,200):'unknown'},'AgentOS status tracking reported a problem');
-  const agentosStatus=new AgentOSStatus({version:ownVersion,root:ownRoot,home:config.home,store:hostPrivate,db,startedAt:Date.now()-process.uptime()*1000,
+  const agentosStatus=new AgentOSStatus({latency:()=>latency.summary(),storageBudget:()=>storageClean.budget(),version:ownVersion,root:ownRoot,home:config.home,store:hostPrivate,db,startedAt:Date.now()-process.uptime()*1000,
    installMethod:()=>currentEdition()==='os'?'os':currentInstallMethod(),edition:()=>describeEdition(),
    generation:()=>generation?{id:generation.id,state:generation.state,leader:generation.gate.leader}:null,
    releases:async()=>releases?await releases.status():null,
@@ -690,7 +741,8 @@ app.addHook('preClose',async()=>{await settleShutdown(()=>slack.close());await s
   // Leader services: the chat channels (one gateway / poller / socket per bot). onLead also takes over the cron schedule and follows
   // chat runs another generation still works on, so their answers are posted by this generation's channels.
   for(const [name,service] of [['discord',discord],['telegram',telegram],['slack',slack]] as const)generation.gate.add({name,start:()=>service.start(),stop:()=>service.close()});
-  generation.gate.onLead=async()=>{await automations.takeOver();await nativeAgent.followForeignChannelRuns();};
+  generation.gate.add({name:'automation-writes',start:()=>automations.takeOver(),stop:()=>automations.releaseWriter()});
+  generation.gate.onLead=async()=>{await nativeAgent.followForeignChannelRuns();};
   generation.agent=nativeAgent;
   await registerGenerationRoutes(app,{generation,store:hostPrivate});
   // The clean-up skipped above (another generation used the effectors) runs once this generation is the only live one and the leader.

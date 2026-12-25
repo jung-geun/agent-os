@@ -15,6 +15,7 @@ import {NativeStatusbar,NativeStatusbarQuery,quotaSummary,statusbarChannel,type 
 const minute=60_000,day=24*60*minute,listLimit=20,scanLimit=500;
 export interface NativeStatusbarOptions {
  db:Database;
+ waitingReason?:(runId:string)=>string|undefined;
  /** The 사용량 통계 answer for a range (NativeAgentService.stats). */
  stats:(query:{range:NativeStatsRange;tzOffset:number})=>Promise<NativeStats>;
  /** The `/usages` overview (NativeAgentService.sideCommand('/usages')); refreshes provider readings older than 10 minutes. */
@@ -102,14 +103,14 @@ export class NativeStatusbarService {
  private now(){return this.options.now?.()??Date.now();}
 
  async read(input:unknown):Promise<NativeStatusbar>{
-  const {tzOffset}=NativeStatusbarQuery.parse(input??{}),now=this.now(),since=localDayStart(now,tzOffset);
+  const {tzOffset,waitReasons}=NativeStatusbarQuery.parse(input??{}),now=this.now(),since=localDayStart(now,tzOffset);
   const [runs,activity,tokens,quota]=await Promise.all([
    this.runs.get('runs',()=>this.readRuns()),
    this.activity.get(String(tzOffset),()=>this.readActivity(since,now)),
    this.tokens.get(String(tzOffset),()=>this.readTokens(tzOffset,since)),
    this.readQuota(),
   ]);
-  return NativeStatusbar.parse({generatedAt:iso(now),sessions:{count:runs.sessionCount,items:runs.sessions},subagents:{count:runs.subagentCount,items:runs.subagents},activity,quota,tokens});
+  return NativeStatusbar.parse({generatedAt:iso(now),sessions:{count:runs.sessionCount,items:runs.sessions},subagents:{count:runs.subagentCount,items:waitReasons==='1'?runs.subagents:runs.subagents.map(({waitReason:_reason,...legacy})=>legacy)},activity,quota,tokens});
  }
 
  /** The last quota overview (the same cached reading the bar shows), for the metrics export. */
@@ -124,7 +125,8 @@ export class NativeStatusbarService {
   // The tier a child runs at is recorded in its newest run.started (it can rise on a retry); read for the listed children only.
   const subagents=await Promise.all(children.slice(0,listLimit).map(async(row):Promise<NativeStatusbarSubagent>=>{
    const [started]=row.state==='running'?await this.options.db.sql`SELECT json_extract(payload,'$.tier') AS tier,json_extract(payload,'$.model') AS model FROM native_events WHERE session_id=${row.sessionId} AND run_id=${row.id} AND type='run.started' ORDER BY seq DESC LIMIT 1`:[];
-   return {sessionId:row.sessionId,runId:row.id,parentSessionId:row.parentSessionId,title:clip(row.title||firstLine(row.prompt)||'하위 에이전트',200),role:row.role==='coding'?'coding':'task',
+   const reason=row.state==='queued'?this.options.waitingReason?.(row.id):undefined;
+   return {...reason?{waitReason:reason}:{},sessionId:row.sessionId,runId:row.id,parentSessionId:row.parentSessionId,title:clip(row.title||firstLine(row.prompt)||'하위 에이전트',200),role:row.role==='coding'?'coding':'task',
     tier:text(started?.tier),model:text(started?.model)??row.model,state:row.state,startedAt:Number.isFinite(row.startedAt)?iso(row.startedAt):null,createdAt:iso(row.createdAt)};
   }));
   return {sessions:sessions.slice(0,listLimit),sessionCount:sessions.length,subagents,subagentCount:children.length};

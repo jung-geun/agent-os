@@ -49,12 +49,12 @@ afterEach(async()=>{await app.close();await service.close();await rm(dir,{recurs
 describe('automation routes are owner-only',()=>{
  it('are all classified deny for agent credentials',()=>{
   const routes=agentRoutePolicies.filter(([,url])=>url.startsWith('/api/automations'));
-  expect(routes.map(([method,url])=>method+' '+url).sort()).toEqual(['DELETE /api/automations/:id','DELETE /api/automations/:id/deferred','GET /api/automations','GET /api/automations/:id/history','PATCH /api/automations/:id','POST /api/automations','POST /api/automations/:id/run','POST /api/automations/:id/webhook-secret','POST /api/automations/preview']);
+  expect(routes.map(([method,url])=>method+' '+url).sort()).toEqual(['DELETE /api/automations/:id','DELETE /api/automations/:id/deferred','GET /api/automations','GET /api/automations/:id/history','PATCH /api/automations/:id','POST /api/automations','POST /api/automations/:id/run','POST /api/automations/:id/webhook-secret','POST /api/automations/approvals/:id','POST /api/automations/preview']);
   expect(routes.every(([,,policy])=>policy==='deny')).toBe(true);
  });
  it('refuse agents, delegated owner credentials and anonymous callers',async()=>{
   const id='00000000-0000-4000-8000-0000000000aa';
-  const requests:[('GET'|'POST'|'PATCH'|'DELETE'),string,unknown?][]=[['GET','/api/automations'],['POST','/api/automations',hook],['POST','/api/automations/preview',{expr:'* * * * *'}],['PATCH','/api/automations/'+id,{enabled:false}],['DELETE','/api/automations/'+id],['POST','/api/automations/'+id+'/run'],['POST','/api/automations/'+id+'/webhook-secret'],['GET','/api/automations/'+id+'/history']];
+  const requests:[('GET'|'POST'|'PATCH'|'DELETE'),string,unknown?][]=[['GET','/api/automations'],['POST','/api/automations',hook],['POST','/api/automations/preview',{expr:'* * * * *'}],['POST','/api/automations/approvals/a-0123456789abcd',{decision:'approve',hash:'a'.repeat(64)}],['PATCH','/api/automations/'+id,{enabled:false}],['DELETE','/api/automations/'+id],['POST','/api/automations/'+id+'/run'],['POST','/api/automations/'+id+'/webhook-secret'],['GET','/api/automations/'+id+'/history']];
   for(const [method,url,body] of requests){
    expect((await call(method,url,'agent',body)).statusCode,'agent '+method+' '+url).toBe(403);
    expect((await call(method,url,'delegated',body)).statusCode,'delegated '+method+' '+url).toBe(403);

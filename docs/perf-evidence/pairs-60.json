@@ -1,0 +1,101 @@
+{
+  "offered": 60,
+  "mains": 30,
+  "children": 30,
+  "sqlMs": 2131.2229099999004,
+  "topSql": [
+    {
+      "sql": "UPDATE native_sessions SET title=? WHERE id=? AND title=? AND title<>? AND title_manual=0 AND NOT EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1) RETURNING id",
+      "ms": 466.1315319999949
+    },
+    {
+      "sql": "UPDATE native_runs SET state=?,final_text=?,error_code=?,error_message=?,total_tokens=?,turns=?,finished_at=? WHERE id=? AND state IN ('queued','running') RETURNING id",
+      "ms": 432.47181099999216
+    },
+    {
+      "sql": "SELECT id FROM native_sessions WHERE id=? AND (title_manual=1 OR EXISTS(SELECT 1 FROM native_events WHERE session_id=? AND type='session.titled' AND json_extract(payload,'$.manual')=1))",
+      "ms": 211.68364599999495
+    },
+    {
+      "sql": "UPDATE native_agent_boards SET stopped=1 WHERE session_id=?",
+      "ms": 195.9882230000003
+    },
+    {
+      "sql": "UPDATE native_runs SET state='running',started_at=? WHERE id=? AND state='queued' RETURNING id,prompt",
+      "ms": 189.1043129999971
+    }
+  ],
+  "peakLive": 60,
+  "modelRequests": 290,
+  "load": [
+    17.39,
+    17.46,
+    18.2
+  ],
+  "peakSampledRss": 437198848,
+  "peakSampledProcesses": 3,
+  "loopP99Ms": 76.021759,
+  "loopMaxMs": 238.944255,
+  "ms": {
+    "messageAccepted": {
+      "count": 30,
+      "p50": 753.3603139999996,
+      "p95": 1473.315463,
+      "p99": 1515.161201
+    },
+    "webDelivery": {
+      "count": 97,
+      "p50": 7.177555000000211,
+      "p95": 35.38889599999948,
+      "p99": 52.20713499999874
+    },
+    "tuiDelivery": {
+      "count": 97,
+      "p50": 7.345017999999982,
+      "p95": 35.551157999999305,
+      "p99": 52.35696699999971
+    },
+    "fakeDiscordEdit": {
+      "count": 49,
+      "p50": 13.358249999999316,
+      "p95": 66.64556899999934,
+      "p99": 79.51677399999971
+    },
+    "health": {
+      "count": 20,
+      "p50": 53.702234999998836,
+      "p95": 94.3291390000013,
+      "p99": 139.37993600000027
+    },
+    "dashboard": {
+      "count": 20,
+      "p50": 53.773855999999796,
+      "p95": 94.38292000000001,
+      "p99": 139.38548599999922
+    },
+    "sessions": {
+      "count": 20,
+      "p50": 69.64412700000139,
+      "p95": 146.2293869999994,
+      "p99": 170.09171100000003
+    },
+    "mode": {
+      "count": 20,
+      "p50": 104.50502500000039,
+      "p95": 222.32752400000027,
+      "p99": 247.7988239999995
+    },
+    "model": {
+      "count": 20,
+      "p50": 178.25460399999974,
+      "p95": 358.50091799999973,
+      "p99": 398.1792660000001
+    },
+    "stop": {
+      "count": 30,
+      "p50": 932.8290300000008,
+      "p95": 1082.1935080000003,
+      "p99": 1082.2483090000005
+    }
+  }
+}

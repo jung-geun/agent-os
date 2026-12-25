@@ -1,7 +1,9 @@
+import {DashboardUsagePeriod} from '@agent-os/contracts/native-dashboard';
 import {parseArgs} from 'node:util';
 import {defaultHomeLabel} from '../../apps/control/src/config.ts';
 import {NativeEffortSetting} from '@agent-os/contracts/native-agent';
 import {permissionModes,type PermissionMode} from '@agent-os/contracts/permission-mode';
+import {StorageArea,storageAreas} from '@agent-os/contracts/storage-clean';
 import {execLimits} from '@agent-os/contracts/native-exec';
 
 /** What one `agentos …` invocation asks for. Parsing is pure so it can be tested without a terminal. */
@@ -14,10 +16,12 @@ export type CliCommand=
  |{kind:'exec';prompt:string;session?:string;continue:boolean;json:boolean;quiet:boolean;stdin:boolean;model?:string;effort?:NativeEffortSetting;mode?:PermissionMode;maxTurns?:number;cwd?:string;outputSchema?:string}
  |{kind:'settings';action:'list'|'get'|'set'|'history';key?:string;value?:string;json:boolean;confirm:boolean;reason?:string}
  |{kind:'status';json:boolean}
+ |{kind:'usage';period:DashboardUsagePeriod;json:boolean}
  |{kind:'kube';action:'contexts'|'status'|'logs'|'proposals'|'confirm'|'change';json:boolean;context?:string;namespace?:string;pod?:string;container?:string;id?:string;change?:{action:'restart'|'scale'|'delete';kind:string;name:string;replicas?:number}}
  |{kind:'edition';json:boolean}
  /** `viewer`: in a terminal without flags, the full-screen log viewer. */
  |{kind:'logs';name:LogName;follow:boolean;lines:number;errors:boolean;viewer?:boolean}
+ |{kind:'clean';dryRun:boolean;areas?:StorageArea[];json:boolean}
  |{kind:'service';action:'up'|'down';stopActive:boolean}
  |{kind:'restart';graceful:boolean;resume:boolean;yes:boolean;json:boolean;stopActive:boolean;source:'cli'|'web'|'chat';reason?:string;by?:string;id?:string;waitSeconds:number}
  |{kind:'upgrade';action:'status';json:boolean}
@@ -104,6 +108,8 @@ export const usage=`agentos — AgentOS 터미널 도구
   agentos kube restart|delete KIND NAME · scale KIND NAME 개수   --context C --namespace N
                                   터미널에서 대상 이름을 입력해야 적용됩니다
   agentos kube proposals · confirm ID    에이전트가 올린 변경 제안 확인 (터미널에서만)
+  agentos usage [today|7d|30d] [--json]
+                                  프로바이더·모델·도구별 대시보드 사용량
   agentos status [--json]         서비스·에이전트·Discord·업그레이드 상태
   agentos edition [--json]        에디션(macOS 네이티브 / Linux 네이티브 / AgentOS OS)과 그 에디션의 능력
   agentos logs [control|host-bridge|supervisor|launchd] [--follow] [--lines N] [--errors]
@@ -113,6 +119,8 @@ export const usage=`agentos — AgentOS 터미널 도구
                                   전체 다시 시작. 기본은 진행 중 작업을 기다리지 않고 멈춰 기록한 뒤 재시작 후 자동으로 이어서 실행
                                   (하위 에이전트 포함). --graceful: 작업이 끝나길 기다림 · --no-resume: 이어서 실행 안 함 (agentos restart --help)
   agentos upgrade status [--json]
+  agentos clean [--dry-run] [--area 영역]… [--json]
+                                  AgentOS 저장 공간 정리 · 영역: ${storageAreas.join(', ')}
   agentos update [--check|--rollback|status] [--channel stable|beta] [--version X] [--yes]
                                   npm 패키지 설치의 업데이트 (agentos update --help). 소스 설치는 upgrade
   agentos setup [--vault PATH] [--port N] [--install-service]
@@ -151,6 +159,7 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
    home:{type:'string'},help:{type:'boolean',short:'h'},version:{type:'boolean'},json:{type:'boolean'},fix:{type:'boolean'},
    session:{type:'string'},new:{type:'boolean'},follow:{type:'boolean',short:'f'},lines:{type:'string',short:'n'},errors:{type:'boolean'},
    confirm:{type:'boolean'},yes:{type:'boolean'},reason:{type:'string'},'stop-active':{type:'boolean'},all:{type:'boolean'},
+   'dry-run':{type:'boolean'},area:{type:'string',multiple:true},
    graceful:{type:'boolean'},'no-resume':{type:'boolean'},wait:{type:'string'},source:{type:'string'},by:{type:'string'},id:{type:'string'},
    print:{type:'boolean',short:'p'},context:{type:'string'},namespace:{type:'string'},container:{type:'string'},model:{type:'string'},effort:{type:'string'},mode:{type:'string'},'max-turns':{type:'string'},cwd:{type:'string'},
    continue:{type:'boolean',short:'c'},'output-schema':{type:'string'},quiet:{type:'boolean',short:'q'},'no-stdin':{type:'boolean'},
@@ -218,6 +227,11 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
    throw bad();
   }
   case 'edition':only(['json'],'edition');if(rest.length)throw new UsageError('edition은 인수를 받지 않습니다.');return {command:{kind:'edition',json},home};
+  case 'usage':{
+   only(['json'],'usage');const period=DashboardUsagePeriod.safeParse(rest[0]??'today');
+   if(rest.length>1||!period.success)throw new UsageError('사용법: agentos usage [today|7d|30d] [--json]');
+   return {command:{kind:'usage',period:period.data,json},home};
+  }
   case 'status':only(['json'],'status');if(rest.length)throw new UsageError('status는 인수를 받지 않습니다.');return {command:{kind:'status',json},home};
   case 'logs':{
    only(['follow','lines','errors'],'logs');
@@ -229,6 +243,13 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
    return {command:{kind:'logs',name:name as LogName,follow:Boolean(values.follow),lines,errors:Boolean(values.errors),...plain?{}:{viewer:true}},home};
   }
   case 'up':only([],action);if(rest.length)throw new UsageError(action+'는 인수를 받지 않습니다.');return {command:{kind:'service',action,stopActive:false},home};
+  case 'clean':{
+   only(['dry-run','area','json'],'clean');if(rest.length)throw new UsageError('clean은 인수를 받지 않습니다. --area 옵션을 쓰세요.');
+   const areas=values.area?.flatMap(value=>value.split(','));
+   const parsed=StorageArea.array().safeParse(areas??[]);
+   if(!parsed.success)throw new UsageError('--area: '+storageAreas.join(', '));
+   return {command:{kind:'clean',dryRun:Boolean(values['dry-run']),...areas?{areas:[...new Set(parsed.data)]}:{},json},home};
+  }
   case 'restart':{
    // --source/--by/--id: set by Control when the web button or /restart starts this command (apps/control/src/agentos-restart.ts).
    only(['graceful','no-resume','wait','yes','json','reason','stop-active','source','by','id'],'restart');
@@ -269,7 +290,7 @@ export function parseCli(argv:readonly string[],tty=true):CliInvocation{
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** `agentos exec` / `-p` (scripts/agentos-cli/exec.ts): the instruction is the words after it; `-` (or none) reads it from stdin. */
-function execCommand(values:Record<string,string|boolean|undefined>,words:readonly string[],only:(allowed:readonly string[],name:string)=>void):Extract<CliCommand,{kind:'exec'}>{
+function execCommand(values:Record<string,string|string[]|boolean|undefined>,words:readonly string[],only:(allowed:readonly string[],name:string)=>void):Extract<CliCommand,{kind:'exec'}>{
  only(['print','session','continue','json','quiet','model','effort','mode','max-turns','cwd','output-schema','no-stdin'],'exec');
  const text=(key:string)=>typeof values[key]==='string'?(values[key] as string).trim():undefined;
  const session=text('session');

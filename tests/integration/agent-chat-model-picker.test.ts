@@ -204,6 +204,25 @@ describe.skipIf(chrome===null)('the composer model picker and /usages in a real 
   await page.close();
  },90_000);
 
+ it.each(['model','mode'] as const)('shows the chosen %s while PUT is pending and restores the confirmed choice on rejection',async kind=>{
+  const {page}=await open();const release=Promise.withResolvers<void>(),received=Promise.withResolvers<void>();
+  const model=kind==='model',chip=page.locator(model?'.chat-model-button':'.perm-mode-chip');
+  try{
+   // Intercept only the mutation; reads retain the fixture's confirmed state.
+   await page.route(model?'**/sessions/*/model':'**/sessions/*/permission-mode',async route=>{
+    if(route.request().method()!=='PUT')return route.fallback();
+    received.resolve();await release.promise;await route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:{code:'conflict',message:'test rejection'}})});
+   });
+   await chip.click();const initial=await chip.getAttribute('aria-label');
+   if(model){await page.locator('.chat-model-providers button',{hasText:'Claude'}).click();await page.locator('.chat-model-step li button',{hasText:'Claude Mythos 5'}).click();}
+   else await page.locator('.perm-mode-menu button[data-mode="plan"]').click();
+   await received.promise;
+   if(model)expect(await chip.getAttribute('aria-label')).toContain('Claude Mythos 5');
+   else expect(await chip.getAttribute('data-mode')).toBe('plan');
+   release.resolve();await page.waitForSelector(model?'.chat-controls-error':'.perm-mode-error');expect(await chip.getAttribute('aria-label')).toBe(initial);
+  }finally{release.resolve();await page.close();}
+ },30_000);
+
  it('fits a narrow window: both steps stay inside the viewport without sideways scrolling',async()=>{
   const {page,errors}=await open({width:420,height:820});
   await page.locator('.chat-model-button').click();

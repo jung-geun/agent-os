@@ -1,10 +1,12 @@
+import {approvalFile,ApprovalLedger,defaultApprovalCwd,isOwnerReviewed,makeApproval,proposedHash,refusalHash,revisionHash,type ApprovalOrigin,type StoredApproval} from './automation-approval.ts';
+import {AutomationApprovalDecision,type AutomationApprovalOperation,type AutomationApprovalResult} from '@agent-os/contracts/automation-approval';
 import {AutomationContextSource,AutomationDelivery} from '@agent-os/contracts/automation';
 import {ForwardDestination,sessionDestinationId} from '@agent-os/contracts/report-route';
 import {maskDestinationText,ownerConsole,type ContentDestinations,type DestinationSession} from './content-destinations.ts';
 import type {Deferred,DeferredStore} from './automation-deferred.ts';
 import {isAutomationSubscription,selectAutomationQuotaRoute,storedAutomationQuota} from './automation-quota-preflight.ts';
 import {existsSync} from 'node:fs';
-import {pinBackgroundModel} from './background-model.ts';
+import {pinBackgroundModel,readBackgroundModelMode} from './background-model.ts';
 import {isLeaderProcess} from './control-generation.ts';
 import {execFile,spawn} from 'node:child_process';
 import {randomBytes,randomInt,randomUUID} from 'node:crypto';
@@ -55,6 +57,9 @@ export interface AutomationOptions {
  /** The running install's root: built-ins use its scripts. */
  liveRoot:string;
  agent?:AutomationAgent|undefined;
+ /** Where agent actions run and which model they inherit without an explicit binding. */
+ agentWorkspace?:string|undefined;
+ defaultAgentModel?:()=>Promise<string|null>;
  upgrades?:(()=>Promise<readonly AutomationUpgradeItem[]>)|undefined;
  /** Posts one line to the owner (Discord DMs, or `channelId`); absent or failing: skipped silently. */
  notify?:((text:string,target?:{channelId?:string})=>Promise<void>)|undefined;
@@ -220,10 +225,149 @@ export class AutomationService {
   const route=project?.report&&project.report.route!=='dm'?{route:project.report.route,label:project.report.label,from:'project' as const}:null;
   await this.deliver(route,text,'프로젝트 "'+(project?.name??projectId)+'"');
  }
+ private edits:Promise<unknown>=Promise.resolve();
+ private writerReady=false;
+ private approvalLedger: z.infer<typeof ApprovalLedger>={pending:[],refused:[]};
+ private assertWriter(){
+  if(!isLeaderProcess()||!this.writerReady||this.takingOver||this.closed)throw new AppError('conflict','자동화 담당 Control이 바뀌는 중입니다. 잠시 뒤 다시 시도하세요.',409);
+ }
+ private edit<T>(job:()=>Promise<T>):Promise<T>{
+  const next=this.edits.catch(()=>undefined).then(()=>{this.assertWriter();return job();});
+  this.edits=next;return next;
+ }
+ private async loadApprovals(){
+  const raw=await this.options.store.get(approvalFile);
+  this.approvalLedger=raw?ApprovalLedger.parse(JSON.parse(raw)):{pending:[],refused:[]};
+ }
+ private async writeApprovals(next:z.infer<typeof ApprovalLedger>){
+  this.assertWriter();
+  await this.persist(approvalFile,()=>{this.assertWriter();return next;});
+  this.approvalLedger=next;
+ }
+ private fresh(item:StoredApproval){
+  const current=this.items.find(row=>row.id===item.card.automationId);
+  return Date.parse(item.card.expiresAt)>+this.now()&&!!current&&revisionHash(current,this.routeOf(current))===item.base&&proposedHash(item.card.operation,item.candidate,this.routeOf(item.candidate))===item.card.hash;
+ }
+ pendingApprovals(){return this.approvalLedger.pending.filter(item=>this.fresh(item));}
+ private async approvalModel(item:Automation):Promise<string>{
+  const {action}=item;
+  if(action.type!=='agent'&&action.type!=='skill')return '사용 안 함';
+  if(action.model)return action.model+' (고정)';
+  const agent=this.options.agent,sessionId=action.sessionMode==='fixed'?action.sessionId:action.sessionMode==='dedicated'?this.sessions[item.id]:null;
+  if(sessionId){
+   const session=await agent?.getSession(sessionId).catch(()=>null);
+   if(session&&typeof session==='object'&&'model' in session&&typeof session.model==='string')return session.model+' (대화 설정을 따름)';
+  }else if(await readBackgroundModelMode(this.options.store)==='light'){
+   const light=await agent?.lightSessionModel?.().catch(()=>null);
+   if(light)return light.model+' (새 대화의 백그라운드 설정을 따름)';
+  }
+  const model=await this.options.defaultAgentModel?.().catch(()=>null);
+  return model?model+' (기본 모델을 따름)':'대화 또는 백그라운드 기본 모델을 따름';
+ }
+ private async requestApproval(operation:AutomationApprovalOperation,current:Automation,candidate:Automation,origin:ApprovalOrigin){
+  const pending=this.pendingApprovals(),hash=proposedHash(operation,candidate,this.routeOf(candidate)),base=revisionHash(current,this.routeOf(current));
+  if(this.approvalLedger.refused.includes(refusalHash(operation,candidate,this.routeOf(candidate))))return {saved:this.view(current),refused:true} as const;
+  const same=pending.find(item=>item.card.hash===hash&&item.base===base);
+  if(same)return {saved:this.view(current),request:same,created:false} as const;
+  const other=pending.filter(item=>item.card.automationId!==current.id);
+  if(other.length>=automationLimits.maxAutomations)throw new AppError('capacity_exceeded','대기 중인 자동화 승인 요청이 너무 많습니다.',409);
+  const [beforeModel,model]=await Promise.all([this.approvalModel(current),this.approvalModel(candidate)]);
+  const card=makeApproval(operation,current,candidate,this.now(),item=>this.routeOf(item),item=>item===candidate?model:beforeModel,item=>item.action.type==='command'?this.commandCwd(item.action,item).path:defaultApprovalCwd(item,this.options.agentWorkspace),hash);
+  if(this.options.publicUrl){
+   const url=new URL('/automations#'+card.id,this.options.publicUrl);
+   if(url.protocol==='https:'||url.protocol==='http:')card.reviewUrl=url.href;
+  }
+  const request={card,base,candidate,origin};
+  // The latest proposal for this automation is the only one the scheduler will accept.
+  await this.writeApprovals({...this.approvalLedger,pending:[...other,request]});
+  return {saved:this.view(current),request,created:true} as const;
+ }
+ async saveFromAgent(id:string|undefined,input:unknown,origin:ApprovalOrigin){
+  return this.edit(async()=>{
+   if(!id){
+    const value=AutomationInput.parse(input),{item,password}=await this.prepareCreate(value,'agent');
+    if(value.enabled&&isOwnerReviewed(item)){
+     const candidate={...item,enabled:true},fingerprint=refusalHash('enable',candidate,this.routeOf(candidate));
+     const same=(other:Automation)=>refusalHash('enable',{...other,enabled:true},this.routeOf(other))===fingerprint;
+     const pending=this.pendingApprovals().find(request=>request.card.operation==='enable'&&request.origin.sessionId===origin.sessionId&&same(request.candidate));
+     if(pending)return {saved:this.view(this.find(pending.card.automationId)),request:pending,created:false} as const;
+     if(this.approvalLedger.refused.includes(fingerprint)){
+      const existing=this.items.find(same);
+      return {saved:existing?this.view(existing):await this.insertItem(item,password),refused:true} as const;
+     }
+     await this.insertItem(item,password);
+     return this.requestApproval('enable',item,candidate,origin);
+    }
+    const saved=await this.insertItem(item,password);
+    return {saved} as const;
+   }
+   const {current,merged,password,patch}=await this.prepareUpdate(id,input,'agent');
+   const changed=proposedHash('change',{...current,enabled:true},this.routeOf(current))!==proposedHash('change',{...merged,enabled:true},this.routeOf(merged));
+   // An explicit OFF is immediate, but it cannot amend the contents of a live schedule without approval.
+   if(patch.enabled===false&&current.enabled){
+    const off=await this.applyUpdate(current,{...current,enabled:false,updatedAt:this.nextRevision(current)},'agent');
+    if(changed)return this.requestApproval('change',this.find(id),{...merged,enabled:false},origin);
+    return {saved:off} as const;
+   }
+   if(current.enabled&&changed||!current.enabled&&patch.enabled===true)return this.requestApproval(current.enabled?'change':'enable',current,merged,origin);
+   return {saved:await this.applyUpdate(current,merged,'agent',password)} as const;
+  });
+ }
+ async deleteFromAgent(id:string,origin:ApprovalOrigin){return this.edit(async()=>{
+  const current=this.find(id);this.requireAgentEdit(current);
+  return this.requestApproval('delete',current,current,origin);
+ });}
+ async decideApproval(id:string,input:unknown,role:'owner'|'manager',trialTicket?:string):Promise<{request:StoredApproval;result:AutomationApprovalResult;completion?:Promise<string>}>{
+  const decision=AutomationApprovalDecision.parse(input);
+  return this.edit(async()=>{
+   const request=this.approvalLedger.pending.find(item=>item.card.id===id);
+   if(!request||!this.fresh(request)||request.card.hash!==decision.hash)throw new AppError('revision_conflict','자동화가 변경되었거나 요청이 만료되었습니다. 새 승인 요청을 받아 주세요.',409);
+   const {card,candidate}=request,current=this.find(card.automationId);
+   if(role!=='owner'&&(isOwnerReviewed(current)||isOwnerReviewed(candidate)))throw new AppError('forbidden','이 자동화는 소유자만 결정할 수 있습니다.',403);
+   if(decision.decision==='trial'){
+    if(card.operation==='delete')throw new AppError('invalid_input','삭제 요청은 시험 실행할 수 없습니다.',422);
+    if(this.approvalTrials.has(id))throw new AppError('conflict','이미 시험 실행 중입니다.',409);
+    const prior=trialTicket&&this.trialTickets.get(trialTicket);if(prior)return {request,result:{message:prior,waiting:true}};
+    const entry=await this.fire(candidate,'manual',undefined,{trial:()=>isLeaderProcess()&&this.fresh(request)&&this.approvalLedger.pending.includes(request)});
+    const completion=(this.chains.get(candidate.id)??Promise.resolve()).then(()=>{
+     const done=this.history[candidate.id]?.find(row=>row.id===entry?.id)??entry;
+     const message=done?'시험 실행 '+done.status+': '+maskDestinationText(done.excerpt):'시험 실행을 시작하지 못했습니다.';
+     if(trialTicket){this.trialTickets.set(trialTicket,message);if(this.trialTickets.size>200)this.trialTickets.delete(this.trialTickets.keys().next().value!);}
+     return message;
+    }).then(async message=>{
+     await this.edit(async()=>{
+      if(this.approvalLedger.pending.includes(request)&&this.fresh(request)){
+       const updated={...request,card:{...request.card,trialResult:message.slice(0,3000)}};
+       await this.writeApprovals({...this.approvalLedger,pending:this.approvalLedger.pending.map(item=>item===request?updated:item)});
+      }
+     }).catch(error=>this.options.onError?.(error));
+     return message;
+    }).finally(()=>this.approvalTrials.delete(id));
+    this.approvalTrials.add(id);
+    return {request,result:{message:'시험 실행을 요청했습니다. 승인 요청은 계속 대기합니다.',waiting:true},completion};
+   }
+   let message:string;
+   if(decision.decision==='approve'){
+    if(card.operation==='delete'){await this.removeItem(current.id);message='자동화를 삭제했습니다.';}
+    else{
+     this.validate(candidate);await this.checkScopes(candidate,current);this.assertWriter();
+     if(!this.fresh(request))throw new AppError('revision_conflict','자동화가 변경되었습니다. 새 승인 요청을 받아 주세요.',409);
+     const saved=await this.applyUpdate(current,{...candidate,updatedAt:this.nextRevision(current)},'approval');
+     message=(saved.enabled?'자동화를 켰습니다. 다음 실행: '+(saved.nextRun??'이벤트 수신 시'):'자동화 변경을 적용했습니다 (꺼짐).');
+    }
+   }else message=(decision.decision==='refuse'?'자동화 승인 거절':'자동화 수정 요청')+': '+decision.reason+(current.enabled?' (기존 승인 버전을 계속 실행합니다.)':' (자동화는 꺼진 상태입니다.)');
+   await this.writeApprovals({pending:this.approvalLedger.pending.filter(item=>item!==request&&this.fresh(item)),refused:decision.decision==='refuse'?[...this.approvalLedger.refused,refusalHash(card.operation,candidate,this.routeOf(candidate))]:this.approvalLedger.refused});
+   return {request,result:{message,waiting:false}};
+  });
+ }
+ private readonly approvalTrials=new Set<string>();
+ private readonly trialTickets=new Map<string,string>();
+ private nextRevision(current:Automation){return new Date(Math.max(+this.now(),Date.parse(current.updatedAt)+1||0)).toISOString();}
  private now(){return this.options.now?.()??new Date();}
 
  async start(){
   this.items=await this.readItems();
+  await this.loadApprovals();
   await this.refreshDeferred();
   const history=await this.readHistory();
   this.history=history.history;this.sessions=history.sessions;
@@ -231,7 +375,7 @@ export class AutomationService {
   this.secrets=await this.read(files.secrets,z.record(z.string(),z.string()),{});
   this.mailSecrets=await this.read(files.mailSecrets,z.record(z.string(),z.string()),{});
   this.mailState=await this.read(files.mailState,z.record(z.string(),z.object({uidValidity:z.number().optional(),lastUid:z.number().optional(),lastCheckAt:z.string().optional(),lastError:z.string().nullable().optional()})),{});
-  await this.createBuiltins();
+  if(isLeaderProcess())await this.createBuiltins();
   for(const item of this.items)this.schedule(item);
   const cron=await this.read(files.cron,z.object({checkedAt:z.number()}),{checkedAt:0});
   this.checkedAt=cron.checkedAt;
@@ -247,6 +391,7 @@ export class AutomationService {
    if(this.options.upgrades)every(automationLimits.upgradePollMs,()=>this.pollUpgrades());
   }
   if(this.options.upgrades&&isLeaderProcess())await this.pollUpgrades().catch(error=>this.options.onError?.(error));
+  this.writerReady=isLeaderProcess();
   publish('control.started',{at:this.now().toISOString(),version:null});
  }
  /**
@@ -258,10 +403,14 @@ export class AutomationService {
  async takeOver(){
   if(this.closed)return;
   this.takingOver=true;
-  try{await this.reloadLeaderState();}finally{this.takingOver=false;}
+  try{await this.edits.catch(()=>undefined);await this.reloadLeaderState();this.writerReady=true;}finally{this.takingOver=false;}
  }
+ /** Drain in-flight definition writes before the generation releases its scheduler lease. */
+ async releaseWriter(){this.writerReady=false;await this.edits.catch(()=>undefined);await this.writing.catch(()=>undefined);}
  private async reloadLeaderState(){
   this.items=await this.readItems();
+  await this.createBuiltins();
+  await this.loadApprovals();
   await this.refreshDeferred();
   const history=await this.readHistory();
   this.history=history.history;this.sessions=history.sessions;
@@ -293,6 +442,7 @@ export class AutomationService {
   this.closed=true;for(const timer of this.timers)clearInterval(timer);this.timers=[];this.unsubscribe?.();
   for(const controller of this.controllers)controller.abort();
   await Promise.race([Promise.allSettled([...this.inflight]),new Promise(resolve=>setTimeout(resolve,5_000).unref())]);
+  await this.edits.catch(()=>undefined);
   await this.writing.catch(()=>undefined);
  }
  /** Resolves when every started run has finished and been recorded. */
@@ -348,6 +498,16 @@ export class AutomationService {
  });}
  async destinationList(){return await this.options.destinations?.list()??[];}
  private readonly contextRuns=new Map<string,{item:Automation;sessionId:string;entryId:string}>();
+ nameOf(id:string):string|undefined{return this.items.find(item=>item.id===id)?.name;}
+ /** The schedules that start a run in this conversation (Stop hooks: `session_crons`). */
+ sessionCrons(sessionId:string):{id:string;schedule:string;recurring:boolean;prompt:string}[]{
+  return this.items.flatMap(item=>{
+   const {trigger,action}=item;
+   if(!item.enabled||trigger.type!=='cron'||!('sessionMode' in action))return [];
+   const target=action.sessionMode==='fixed'?action.sessionId:action.sessionMode==='dedicated'?this.sessions[item.id]:undefined;
+   return target===sessionId?[{id:item.id,schedule:trigger.expr,recurring:true,prompt:'prompt' in action&&typeof action.prompt==='string'?action.prompt:item.name}]:[];
+  });
+ }
  async contextFor(runId:string,sessionId:string,automationId:string){
   const scope=this.contextRuns.get(runId);
   if(scope?.sessionId!==sessionId||scope.item.id!==automationId||this.items.find(row=>row.id===automationId)!==scope.item)return undefined;
@@ -463,10 +623,12 @@ export class AutomationService {
  private async saveMail(){await this.persist(files.mailSecrets,()=>this.mailSecrets);await this.persist(files.mailState,()=>this.mailState);}
  private needsSecret(trigger:AutomationTrigger){return trigger.type==='webhook'&&trigger.hookId!==undefined&&!this.secrets[trigger.hookId];}
  /** Makes (or replaces) the secret of a webhook automation. It is returned once and cannot be read again. */
- async rotateSecret(id:string){
+ async rotateSecret(id:string){return this.edit(()=>this.rotateItemSecret(id));}
+ private async rotateItemSecret(id:string){
   const item=this.find(id);
   if(item.trigger.type!=='webhook'||!item.trigger.hookId)throw new AppError('invalid_input','웹훅 트리거가 아닌 자동화입니다.',422);
   await this.dropDeferred(id);
+  this.assertWriter();
   const secret=this.newSecret();this.secrets[item.trigger.hookId]=secret;await this.saveSecrets();
   return {secret,hookId:item.trigger.hookId,url:webhookPath(item.trigger.hookId)};
  }
@@ -487,9 +649,11 @@ export class AutomationService {
   this.lastFired.set(item.id,now);
   return this.fire(item,'webhook',event);
  }
- async create(input:unknown,createdBy:'owner'|'agent'='owner'){
+ async create(input:unknown,createdBy:'owner'|'agent'='owner'){return this.edit(async()=>{
+  const {item,password}=await this.prepareCreate(input,createdBy);return this.insertItem(item,password);
+ });}
+ private async prepareCreate(input:unknown,createdBy:'owner'|'agent'){
   const value=AutomationInput.parse(input);
-  if(this.items.length>=automationLimits.maxAutomations)throw new AppError('capacity_exceeded','자동화는 '+automationLimits.maxAutomations+'개까지 만들 수 있습니다.',409);
   const now=this.now().toISOString();
   const password=this.takeMailPassword(value.trigger,createdBy);
   const trigger=this.withHookId(value.trigger);
@@ -500,28 +664,48 @@ export class AutomationService {
   if(createdBy==='agent'&&draft.contextSource)throw new AppError('forbidden','Only the console owner can grant channel context.',403);
   await this.checkScopes(draft);
   const item=Automation.parse({...draft,...await this.reportFields(report,projectId)});
+  return {item,password};
+ }
+ private async insertItem(item:Automation,password?:string){
+  this.assertWriter();
+  if(this.items.length>=automationLimits.maxAutomations)throw new AppError('capacity_exceeded','자동화는 '+automationLimits.maxAutomations+'개까지 만들 수 있습니다.',409);
   // The owner gets the secret of a new webhook right away (once, in this answer); a webhook the agent made has none until the owner sets one.
-  const secret=createdBy==='owner'&&this.needsSecret(item.trigger)?this.newSecret():undefined;
+  const secret=item.createdBy==='owner'&&this.needsSecret(item.trigger)?this.newSecret():undefined;
   if(secret)this.secrets[(item.trigger as WebhookTrigger).hookId!]=secret;
   if(password&&item.trigger.type==='email')this.mailSecrets[item.trigger.mailId!]=password;
   this.items.push(item);this.schedule(item);await this.saveItems();if(secret)await this.saveSecrets();if(password)await this.saveMail();
   return {...this.view(item),...secret?{secret}:{}};
  }
- async update(id:string,input:unknown,by:'owner'|'agent'='owner'){
+ async update(id:string,input:unknown,by:'owner'|'agent'='owner'){return this.edit(async()=>{
+  const {current,merged,password}=await this.prepareUpdate(id,input,by);
+  if(by==='agent'&&isOwnerReviewed(merged)&&merged.enabled){
+   if(current.enabled&&isOwnerReviewed(current))throw new AppError('forbidden','이 자동화의 변경은 소유자 승인 요청이 필요합니다.',403);
+   merged.enabled=false;
+  }
+  return this.applyUpdate(current,merged,by,password);
+ });}
+ private requireAgentEdit(current:Automation){
+  if(current.createdBy!=='agent')throw new AppError('forbidden','에이전트는 자기가 만든 자동화만 바꿀 수 있습니다.',403);
+  if(current.contextSource||current.forwardTo)throw new AppError('forbidden','Only the console owner can manage a scoped automation.',403);
+ }
+ private async prepareUpdate(id:string,input:unknown,by:'owner'|'agent'){
   const current=this.find(id),patch=AutomationPatch.parse(input??{});
-  if(by==='agent'&&current.createdBy!=='agent')throw new AppError('forbidden','에이전트는 자기가 만든 자동화만 바꿀 수 있습니다.',403);
+  if(by==='agent')this.requireAgentEdit(current);
   const {notify,report,projectId,forwardTo,contextSource,...rest}=patch;
   if(by==='agent'&&(contextSource!==undefined||current.contextSource))throw new AppError('forbidden','Only the console owner can manage a context-enabled automation.',403);
   const password=rest.trigger?this.takeMailPassword(rest.trigger,by):undefined;
   if(rest.trigger)rest.trigger=this.withHookId(rest.trigger,current.trigger);
   const {report:_report,reportLabel:_label,projectId:_project,...kept}=current;
-  const draft=Automation.parse({...kept,...rest,...forwardTo!==undefined?{forwardTo:forwardTo??undefined}:{},...contextSource!==undefined?{contextSource:contextSource??undefined}:{},...notify===null?{notify:undefined}:notify?{notify}:{},updatedAt:this.now().toISOString()});
+  const draft=Automation.parse({...kept,...rest,...forwardTo!==undefined?{forwardTo:forwardTo??undefined}:{},...contextSource!==undefined?{contextSource:contextSource??undefined}:{},...notify===null?{notify:undefined}:notify?{notify}:{},updatedAt:this.nextRevision(current)});
   if(notify===null)delete draft.notify;
-  const changedAction=patch.action!==undefined,enabling=patch.enabled===true;
-  if(by==='agent'&&(changedAction||enabling))draft.enabled=this.reviewed(draft.action,draft.enabled,by,draft.trigger);
   this.validate(draft);
   await this.checkScopes(draft,current);
   const merged=Automation.parse({...draft,...await this.reportFields(report,projectId,current)});
+  return {current,merged,password,patch};
+ }
+ private async applyUpdate(current:Automation,merged:Automation,by:'owner'|'agent'|'approval',password?:string){
+  this.assertWriter();
+  const id=current.id;
   const secret=by==='owner'&&this.needsSecret(merged.trigger)?this.newSecret():undefined;
   if(secret)this.secrets[(merged.trigger as WebhookTrigger).hookId!]=secret;
   const old=current.trigger.type==='webhook'?current.trigger.hookId:undefined;
@@ -545,11 +729,13 @@ export class AutomationService {
   * (automation_save with only id and report/project, routeRefusal passed), also on automations the owner made: the route is checked
   * like any other, and what the automation does, when and with which rights stays as the owner left it.
   */
- async setReport(id:string,input:{report?:string|null|undefined;projectId?:string|null|undefined}){
+ async setReport(id:string,input:{report?:string|null|undefined;projectId?:string|null|undefined}){return this.edit(()=>this.setReportFields(id,input));}
+ private async setReportFields(id:string,input:{report?:string|null|undefined;projectId?:string|null|undefined}){
   const current=this.find(id);
   const report=input.report===undefined?undefined:input.report===null?null:AutomationPatch.shape.report.parse(input.report);
   const {report:_report,reportLabel:_label,projectId:_project,...kept}=current;
-  const merged=Automation.parse({...kept,...await this.reportFields(report,input.projectId,current),updatedAt:this.now().toISOString()});
+  const merged=Automation.parse({...kept,...await this.reportFields(report,input.projectId,current),updatedAt:this.nextRevision(current)});
+  this.assertWriter();
   this.items=this.items.map(item=>item.id===id?merged:item);
   await this.dropDeferred(id);await this.saveItems();
   return this.view(merged);
@@ -557,12 +743,14 @@ export class AutomationService {
  /** The retry option is left out (a restored automation starts with it off): older versions refuse a definition with a field they do not know. */
  /** Restores the stored definition, not its run history or inbound credentials. */
  definition(id:string){const {retryAfterQuotaReset:_retry,...item}=this.find(id);return structuredClone(item as Automation);}
- async restoreDefinition(value:unknown){
+ async restoreDefinition(value:unknown){return this.edit(()=>this.restoreItem(value));}
+ private async restoreItem(value:unknown){
   const item=Automation.parse(value);
   if(this.items.some(i=>i.id===item.id||i.name===item.name)||item.builtin||item.createdBy==='builtin'||this.items.length>=automationLimits.maxAutomations)throw new AppError('revision_conflict','자동화를 복원할 수 없습니다.',409);
   this.validate(item);this.items.push(item);this.schedule(item);await this.saveItems();
  }
- async remove(id:string){
+ async remove(id:string){return this.edit(()=>this.removeItem(id));}
+ private async removeItem(id:string){
   const gone=this.find(id);this.items=this.items.filter(item=>item.id!==id);this.next.delete(id);this.occurrence.delete(id);
   await this.dropDeferred(id);
   delete this.history[id];delete this.sessions[id];
@@ -815,7 +1003,7 @@ export class AutomationService {
   return {id:event?.event==='webhook'&&typeof event.data.deliveryId==='string'?event.data.deliveryId:randomUUID(),automationId:item.id,startedAt:now,endedAt:status==='running'?null:now,status,excerpt,reason,depth,...detail?{detail}:{},...event?{event:event.event}:{},...scheduledFor?{scheduledFor}:{}};
  }
  /** Starts one run of an automation, subject to the rate limit and its overlap rule. Returns its history entry (null: dropped). */
- async fire(item:Automation,reason:AutomationHistoryEntry['reason'],event?:AutomationBusEvent,opts:{depth?:number;scheduledFor?:string;deferred?:Deferred}={}):Promise<AutomationHistoryEntry|null>{
+ async fire(item:Automation,reason:AutomationHistoryEntry['reason'],event?:AutomationBusEvent,opts:{depth?:number;scheduledFor?:string;deferred?:Deferred;trial?:()=>boolean}={}):Promise<AutomationHistoryEntry|null>{
   if(!opts.deferred&&reason!=='manual'){
    this.occurrence.set(item.id,(this.occurrence.get(item.id)??0)+1);
    if(item.retryAfterQuotaReset||this.deferred.has(item.id))await this.dropDeferred(item.id);
@@ -843,13 +1031,14 @@ export class AutomationService {
    if(busy)this.queued.set(item.id,Math.max(0,(this.queued.get(item.id)??1)-1));
    await this.acquire();
    try{
-    const current=this.items.find(candidate=>candidate.id===item.id),latest=current??item;
+    const current=this.items.find(candidate=>candidate.id===item.id),latest=opts.trial?item:current??item;
+    if(opts.trial&&!opts.trial()){this.record({...entry,status:'skipped',detail:'cancelled',excerpt:'자동화 승인 요청이 바뀌어 시험 실행을 취소했습니다.',endedAt:this.now().toISOString()});return;}
     if((item.forwardTo||item.contextSource)&&current!==item){
      this.record({...entry,status:'skipped',detail:'cancelled',excerpt:'콘텐츠 범위가 바뀌어 예약된 실행을 취소했습니다.',endedAt:this.now().toISOString(),...item.forwardTo?{delivery:'undelivered' as const}:{}});
      return;
     }
     const {route,resetAt,...result}=await (opts.deferred&&(current!==item||this.occurrence.get(item.id)!==occurrence)?Promise.resolve<Outcome>({status:'failed',detail:'cancelled',excerpt:'자동화가 변경되었거나 정규 실행이 먼저 도착해 재시도하지 않았습니다.'}):this.execute(latest,entry,{event,depth},opts.deferred)).catch((error:unknown):Outcome=>({status:'failed',detail:'error',excerpt:error instanceof Error?error.message:'실행하지 못했습니다.'}));
-    if(!opts.deferred&&resetAt&&latest===item&&this.occurrence.get(item.id)===occurrence)await this.defer(item,entry,resetAt,latest.forwardTo||latest.contextSource?maskDestinationText(result.excerpt):result.excerpt,occurrence,event).catch(error=>this.options.onError?.(error));
+    if(!opts.trial&&!opts.deferred&&resetAt&&latest===item&&this.occurrence.get(item.id)===occurrence)await this.defer(item,entry,resetAt,latest.forwardTo||latest.contextSource?maskDestinationText(result.excerpt):result.excerpt,occurrence,event).catch(error=>this.options.onError?.(error));
     const excerpt=result.excerpt||'(출력 없음)';
     const done:AutomationHistoryEntry={...entry,...result,excerpt:head((opts.deferred?'한도 초기화 후 재시도 · ':'')+(latest.forwardTo||latest.contextSource?maskDestinationText(excerpt):excerpt)),endedAt:this.now().toISOString()};
     if(latest.forwardTo){

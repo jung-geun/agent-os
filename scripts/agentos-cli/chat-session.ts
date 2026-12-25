@@ -69,7 +69,7 @@ export class ChatSession {
   if(this.refreshing)return;
   this.refreshing=this.client.detail(this.sessionId).then(detail=>{
    const fresh=chatFromDetail(detail);
-   for(const run of fresh.runs){const known=this.model.runs.find(item=>item.id===run.id);if(known&&!known.prompt)known.prompt=run.prompt;}
+   for(const run of fresh.runs){const known=this.model.runs.find(item=>item.id===run.id);if(known&&!known.prompt)known.prompt=run.prompt;if(known&&run.wake)known.wake=run.wake;}
    if(fresh.title)this.model.title=fresh.title;
    this.onChange();
   },()=>undefined).finally(()=>{this.refreshing=null;});

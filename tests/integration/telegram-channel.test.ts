@@ -1,3 +1,4 @@
+import {standingApprovalQuestion} from './automation-approval-fixtures.ts';
 import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -222,6 +223,20 @@ describe('Telegram channel for the native agent',()=>{
   await until(()=>telegram.of('editMessageText').some(call=>call.body.message_id===ask.messageId&&String(call.body.text).includes('작업에 전달됨')),'card shows it went to the work');
   agent.steerNext=false;
   agent.open!();
+ });
+
+ it('posts a standing approval with the exact definition and a private owner review link',async()=>{
+  agent.hold();telegram.message(OWNER,'매일 보고해 줘');
+  try{
+   await until(()=>!!agent.listener,'schedule run');
+   const question=standingApprovalQuestion();agent.emit('run.question',{state:'asked',askId:question.automation.id,ask:question});
+   const card=()=>telegram.sent(OWNER).find(call=>JSON.stringify(call.body.reply_markup??{}).includes('소유자 승인 열기'));
+   await until(()=>!!card(),'standing approval card');
+   expect(card()!.body.text).toContain('printf review');
+   const rows=(card()!.body.reply_markup as {inline_keyboard:{text:string;url?:string}[][]}).inline_keyboard;
+   expect(rows.flat().map(button=>button.text)).toEqual(['켜기','한 번 시험 실행','거절','수정 요청','소유자 승인 열기']);
+   expect(rows.flat().at(-1)?.url).toBe(question.automation.reviewUrl);
+  }finally{agent.open?.();}
  });
 
  it('shows model, effort, turns and quota under the live view, and keeps the account name out of it',async()=>{

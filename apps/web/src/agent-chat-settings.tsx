@@ -1,3 +1,4 @@
+import {refreshChoice} from './composer-refresh.ts';
 import {AntigravityEffortAliases} from '@agent-os/contracts/antigravity-gemini';
 import {useEffect,useState,type FormEvent} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
@@ -46,7 +47,7 @@ export function SettingsPanel({status,open=false}:{status:NativeStatus;open?:boo
  const container=status.environment.kind==='container';
  async function save(event:FormEvent){
   event.preventDefault();setSaving(true);setError('');setSaved(false);
-  try{await api('/api/native-agent/config',NativeConfig.parse(config),'PUT');await cache.invalidateQueries({queryKey:['native-agent']});setSaved(true);}
+  try{await api('/api/native-agent/config',NativeConfig.parse(config),'PUT');await refreshChoice(cache,'config',null);setSaved(true);}
   catch(reason){setError(messageOf(reason));}
   finally{setSaving(false);}
  }

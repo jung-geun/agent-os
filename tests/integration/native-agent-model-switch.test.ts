@@ -135,7 +135,7 @@ describe('a model chosen while the run works: runs',()=>{
   const session=await service.createSession({});
   await command(service,session.id,'/model '+C+'/gpt-6.2-astra');
   expect(await command(service,session.id,'/model')).toContain('OpenAI API (별도 과금)');
-  expect(await command(service,session.id,'/model gpt-6.3-astra')).toContain('GPT-6.2 Astra를 직접 선택');
+  expect(await command(service,session.id,'/model gpt-6.3-astra')).toContain('GPT-6.3 Astra 사용 여부를 아직 확인하지 못했습니다');
   expect(await service.getSession(session.id)).toMatchObject({connectionId:C,model:'gpt-6.2-astra'});
   expect(calls).toEqual([]);
   await command(service,session.id,'/model openai-api/gpt-6.3-astra');
@@ -144,9 +144,28 @@ describe('a model chosen while the run works: runs',()=>{
   expect(calls.length).toBeGreaterThan(0);
   expect(calls.every(call=>call.connectionId===key&&call.model==='gpt-6.3-astra')).toBe(true);
   await f.db.sql`UPDATE native_sessions SET connection_id=${C} WHERE id=${session.id}`;
-  expect(await service.blocker(session.id)).toContain('GPT-6.3 Astra 사용 권한이 확인되지 않았습니다');
+  expect(await service.blocker(session.id)).toContain('GPT-6.3 Astra 사용 여부를 아직 확인하지 못했습니다');
   expect(await service.getSession(session.id)).toMatchObject({connectionId:C,model:'gpt-6.3-astra'});
   await expect(service.submit(session.id,{message:'stale binding',idempotencyKey:'stale'})).rejects.toThrow(/GPT-6.3 Astra/);
+ });
+
+ it('checks an explicitly picked ChatGPT sign-in once and never calls its paid counterpart',async()=>{
+  const {service}=await make(()=>({text:'fake'})),models=service.options.models;
+  const paid='44444444-4444-4444-8444-444444444444';
+  const astra=spec('gpt-6.3-astra','GPT-6.3 Astra','openai','openai-chatgpt-responses');
+  const checked:string[]=[];
+  let confirmed=false;
+  models.connections=async()=>({items:[claudeConnection,{id:C,providerId:'openai',methodId:'oauth',status:'configured',models:confirmed?[astra]:[]},{id:paid,providerId:'openai',methodId:'api-key',status:'configured',models:[astra]}]});
+  models.models=async id=>({items:id===C?(confirmed?[astra]:[]):id===paid?[astra]:claude});
+  models.checkModelAccess=async(id,input,authority)=>{await authority.assertCurrent();expect(input.modelId).toBe(astra.id);checked.push(id);confirmed=true;return {state:'confirmed',message:'확인했습니다.'};};
+  const session=await service.createSession({});
+  expect((await service.sideCommand({sessionId:session.id,message:'/model'})).text).toContain('아직 확인하지 못했습니다');
+  expect(checked).toEqual([]);
+  const message='/model '+C+'/'+astra.id;
+  expect((await service.sideCommand({sessionId:session.id,message})).text).toContain('확인했습니다');
+  expect(await service.getSession(session.id)).toMatchObject({connectionId:C,model:astra.id});
+  await service.sideCommand({sessionId:session.id,message});
+  expect(checked).toEqual([C]);
  });
 
  it('to another provider: the turn in progress ends on the old model, the next turn runs on the new one with a portable transcript',async()=>{

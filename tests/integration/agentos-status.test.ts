@@ -63,6 +63,11 @@ describe('agentos_status',()=>{
   collector:async()=>({enabled:true,phase:'running',running:true}),
   ...over,
  });
+ it('reports estimated storage above the owner budget without exposing paths',async()=>{
+  const summary=await new AgentOSStatus(deps({storageBudget:async()=>({used:12*1024**3,limit:10*1024**3,exceeded:true})})).summary();
+  expect(summary).toContain('12.0 GiB / 10.0 GiB · ⚠️ AgentOS 저장 공간 예산 초과');
+  expect(summary).not.toContain(home);
+ });
  const secretFree=(text:string)=>{
   expect(text).not.toContain(home);
   expect(text).not.toMatch(/\/Users\/(?!<사용자>)|\/home\/(?!<사용자>)/);

@@ -17,9 +17,9 @@ const askWaitFile='ask-wait.json';
  */
 export function askUserText(minutes:number=askWaitLimits.defaultMinutes):string{
  return [
-  'Ask the owner (or the people of a chat channel) a question: by default the call waits here and returns their answer (labels chosen, typed text, who answered); children and background jobs keep running.',
-  'For a long poll or survey, or a question you will not wait for, use wait:false (the default of poll/survey): it returns the id at once, the answer arrives between your steps, ask_wait waits for it; up to '+asyncLimits.openQuestions+' may be open.',
-  'With no answer in '+minutes+' minutes the call returns "no answer yet" and the question stays open: do other work, or sum up and finish (a later answer starts a new run).',
+  'Ask the owner (or the people of a chat channel) a question: by default the call waits and returns their answer (labels, typed text, who answered); children and jobs keep running.',
+  'wait:false (default of poll/survey) returns the id at once: the answer arrives between your steps, ask_wait waits for it; up to '+asyncLimits.openQuestions+' may be open.',
+  'With no answer in '+minutes+' minutes the call returns "no answer yet" and stays open: do other work or finish (a later answer starts a new run).',
   'kind: single|multi (2-8 options: label, description; allowOther adds typed text), text, poll (multiple, anonymous), survey (1-5 fields: label, hint, long, optional); poll/survey close after durationMinutes (default '+nativePollMinutes.default+'/'+nativeSurveyMinutes.default+'); audience: requester (default), private, everyone (poll/survey).',
  ].join(' ');
 }

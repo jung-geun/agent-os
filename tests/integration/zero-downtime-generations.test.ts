@@ -273,6 +273,23 @@ describe('zero-downtime update: two Control generations',()=>{
   }finally{for(const service of services)await service.close();await discord.close();}
  },60_000);
 
+ it('keeps the new generation when it answers late now and then, and goes back when it stays silent',async()=>{
+  const old=await startOld(),byId=new Map([[old.id,old]]);
+  let promoted=false,checks=0,silent=false;
+  const late=deps(byId,{health:async port=>{const harness=[...byId.values()].find(item=>item.port===port);if(!promoted||port===old.port)return harness?.alive??false;checks++;return silent?false:checks%3===0;},
+   call:async(port,path,body,timeoutMs)=>{const value=await client.call(port,path,body,timeoutMs);if(path==='promote')promoted=true;return value as never;}});
+  const switcher=new GenerationSwitcher(late,fileFor(old));
+  const kept=await switcher.switchTo({version:'2.0.0',root:'/fake/new'},fast);
+  expect(kept.outcome).toBe('promoted');expect(checks).toBeGreaterThan(3);
+  if(kept.outcome!=='promoted')return;
+  const second=byId.get(kept.active.id)!;expect(router.target?.id).toBe(second.id);
+  // Alive but silent for the whole limit: undone.
+  promoted=false;checks=0;silent=true;
+  const gone=await new GenerationSwitcher(deps(byId,{health:async port=>{const harness=[...byId.values()].find(item=>item.port===port);if(!promoted||port===second.port)return harness?.alive??false;checks++;return false;},
+   call:async(port,path,body,timeoutMs)=>{const value=await client.call(port,path,body,timeoutMs);if(path==='promote')promoted=true;return value as never;}}),switcher.state).switchTo({version:'2.0.1',root:'/fake/new2'},fast);
+  expect(gone).toMatchObject({outcome:'rolled_back',stage:'watch'});expect(checks).toBe(5);expect(router.target?.id).toBe(second.id);
+ },60000);
+
  it('rolls back when the new generation fails its health check, or dies right after promotion: the old one stays (or is again) active',async()=>{
   const old=await startOld(),byId=new Map([[old.id,old]]);
   // 1. Never healthy: nothing changes for the old generation.

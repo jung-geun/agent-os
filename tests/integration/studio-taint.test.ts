@@ -42,7 +42,13 @@ describe('artifacts and the provenance of a run',()=>{
  afterEach(async()=>{await agent?.close();await f?.close();safety.reset();},60_000);
  const events=async(sessionId:string,type:string)=>(await f.db.sql`SELECT payload FROM native_events WHERE session_id=${sessionId} AND type=${type} ORDER BY seq`).map(row=>(typeof row.payload==='string'?JSON.parse(row.payload):row.payload) as Record<string,unknown>);
  const until=async<T,>(read:()=>Promise<T|undefined>,what:string):Promise<T>=>{for(let attempt=0;attempt<750;attempt++){const found=await read();if(found !== undefined)return found;await new Promise(done=>setTimeout(done,20));}throw new Error('timed out waiting for '+what);};
- const card=(sessionId:string)=>until(async()=>(await events(sessionId,'run.question')).find(event=>event.state==='asked')?.ask as NativeQuestion|undefined,'a card');
+ const card=async(sessionId:string)=>{
+  const ask=await until(async()=>(await events(sessionId,'run.question')).find(event=>event.state==='asked'),'a card');
+  const [order]=await f.db.sql`SELECT min(CASE WHEN type='safety.taint_confirm' THEN seq END) AS provenance,min(CASE WHEN type='run.question' THEN seq END) AS card FROM native_events WHERE session_id=${sessionId} AND json_extract(payload,'$.askId')=${ask.askId} AND json_extract(payload,'$.state')='asked'`;
+  expect(Number(order!.provenance)).toBeGreaterThan(0);
+  expect(Number(order!.provenance)).toBeLessThan(Number(order!.card));
+  return ask.ask as NativeQuestion;
+ };
  const refuse=async(sessionId:string,ask:NativeQuestion)=>agent.submit(sessionId,{message:'질문: '+ask.question+'\n답변: 거절',idempotencyKey:'refuse-'+crypto.randomUUID()});
  const sources=async(sessionId:string)=>(await events(sessionId,'safety.taint_confirm')).find(event=>event.state==='asked')?.sources;
 

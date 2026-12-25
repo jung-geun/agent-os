@@ -1,4 +1,4 @@
-import {isAstra63,isOpenAIApiKey,isOpenAIChatGPT} from './openai-model-access.ts';
+import {isGatedModel,isOpenAIApiKey,isOpenAIChatGPT} from './openai-model-access.ts';
 import {antigravityGemini,antigravityEffortVariant,type AntigravityEffortAliases} from './antigravity-gemini.ts';
 
 /**
@@ -161,7 +161,7 @@ export function representativeConnection(group:Pick<ProviderGroup<CatalogConnect
 export function selectorModelOptions<C extends CatalogConnection>(group:ProviderGroup<C>,current?:string|null){
  return group.models.flatMap(entry=>{
   const accounts=group.connections.filter(item=>entry.connectionIds.includes(item.id));
-  const scopeOf=(item:C)=>isAstra63(entry.id)&&isOpenAIChatGPT(item)?'openai-chatgpt':isAstra63(entry.id)&&item.providerId==='openai'&&isOpenAIApiKey(item.methodId)?'openai-api':item.providerId??item.id;
+  const scopeOf=(item:C)=>isGatedModel(entry.id)&&isOpenAIChatGPT(item)?'openai-chatgpt':isGatedModel(entry.id)&&item.providerId==='openai'&&isOpenAIApiKey(item.methodId)?'openai-api':item.providerId??item.id;
   const scopes=[...new Set(accounts.map(scopeOf))];
   return scopes.map(scope=>{
    const transportAccounts=accounts.filter(item=>scopeOf(item)===scope);

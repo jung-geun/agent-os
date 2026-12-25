@@ -664,7 +664,8 @@ export class SlackChannelService implements ChatTransport {
   if('note' in result){await tell(result.note);return;}
   if('ticked' in result){await this.lane(chatId).run(()=>this.updateAsk(result.ticked,{})).catch(()=>undefined);return;}
   // Slack has no "reply to this" prompt: a message typed in the conversation while the question waits is its answer.
-  if('open' in result)await tell('✏️ '+oneLine(result.open.question.question)+'\n이 대화'+(result.open.target.threadId&&!result.open.target.dm?' 스레드':'')+'에 답을 메시지로 입력하세요.');
+  if('open' in result&&result.open.question.automation)await tell('이 대화에 다음 형식으로 답을 보내세요:\n질문: '+result.open.question.question+'\n답변: 거절: 이유 (또는 수정 요청: 바꿀 내용)');
+  else if('open' in result)await tell('✏️ '+oneLine(result.open.question.question)+'\n이 대화'+(result.open.target.threadId&&!result.open.target.dm?' 스레드':'')+'에 답을 메시지로 입력하세요.');
  }
 
  /** The acknowledgement text of a slash command from someone who may not use it here (shown only to them), or null. */
@@ -767,7 +768,8 @@ export class SlackChannelService implements ChatTransport {
    for(const [index,option] of options.entries())buttons.push(button((ask.selected.includes(index)?'☑️ ':'⬜ ')+clip(oneLine(option.label),66),'t'+index));
    buttons.push(button('✅ 완료'+(ask.selected.length?' ('+ask.selected.length+')':''),'d','primary'));
   }
-  if(kind==='text'||ask.question.allowOther)buttons.push(button(kind==='text'?'✏️ 답변 입력':permission?'✏️ 이유 적고 거절':'✏️ 직접 입력','x'));
+  if(ask.question.automation?.ownerOnly&&ask.question.automation.reviewUrl)buttons.push({type:'button',text:{type:'plain_text',text:'소유자 승인 열기'},action_id:'review-'+ask.token,url:ask.question.automation.reviewUrl});
+  if(!ask.question.automation&&(kind==='text'||ask.question.allowOther))buttons.push(button(kind==='text'?'✏️ 답변 입력':permission?'✏️ 이유 적고 거절':'✏️ 직접 입력','x'));
   const blocks:object[]=[];
   // An actions block holds at most 25 elements; a block id is new on every redraw (Slack's advice for updated messages).
   for(let start=0;start<buttons.length;start+=25)blocks.push({type:'actions',block_id:'ask-'+ask.token+'-'+start+'-'+ask.selected.join('.'),elements:buttons.slice(start,start+25)});

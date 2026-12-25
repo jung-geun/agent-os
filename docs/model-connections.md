@@ -208,3 +208,11 @@ Claude 구독          구독 · anthropic    정상      연결됨 · 쓸 수 �
 공급자별 외부 보고 범위는 다릅니다. [OpenAI Usage·Costs](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage)는 조직 또는 프로젝트, [Anthropic Usage·Cost](https://platform.claude.com/docs/en/manage-claude/usage-cost-api)는 조직 또는 워크스페이스 범위입니다. 일반 추론 키와는 별도 권한이 필요합니다. [Google Cloud Billing 내보내기](https://cloud.google.com/billing/docs/how-to/export-data-bigquery)는 결제 계정·프로젝트 비용과 적용 크레딧을 보고하지만, Gemini API 키별 사용량이나 남은 선불 잔액과 같지 않습니다. [Ollama Cloud 사용량](https://docs.ollama.com/api/cloud-usage)과 [잔액](https://docs.ollama.com/api/balance)은 계정 또는 팀 기준입니다. 지원하지 않거나 확인하지 못한 잔액은 0으로 표시하지 않습니다.
 
 OpenAI 계정 표 아래의 **조직·프로젝트 사용량 보고**에서 소유자가 관리자 키의 SecretRef를 등록하고 수동으로 조회할 수 있습니다. 프로젝트 ID를 비우면 조직 전체이며, 선택하면 해당 프로젝트를 조회합니다. 토큰 보고는 Completions 집계에 한정됩니다. 설정·조회 계약과 제한은 [OpenAI 보고 API](openai-provider-billing.md)를 참고하세요. Anthropic에서는 별도 관리자 키 참조로 조직 전체 Messages 토큰과 공급자 보고 비용을 조회할 수 있습니다. 이 연동은 기존 Usage·Cost API를 사용하며 잔여 크레딧은 제공하지 않습니다. Ollama에서는 별도 Cloud API 키 참조로 Cloud 사용량과 기본 제공·구매 크레딧 잔액을 수동 조회합니다. 로컬 Ollama에는 적용하지 않습니다. Gemini 탭에서는 사전 설정한 BigQuery 결제 보고 뷰를 수동 조회해 통화별 비용과 적용 크레딧을 볼 수 있습니다. [소유자 설정 및 조회 범위](gemini-billing-export.md)를 참고하세요.
+
+## ChatGPT에서 GPT-6.3 Astra 확인
+
+- **확인됨**: 해당 로그인으로 조회한 Codex 목록에 모델이 있거나 실제 요청에 성공했습니다. 그 연결에서 직접 및 자동 선택이 가능합니다.
+- **미확인**: 아직 어느 쪽인지 모릅니다. 고정된 플러그인은 Codex 목록을 클라이언트 버전 `0.160.0`으로 조회합니다. 모델이 안 나온다고 이 구독에 없다고 판단하지 않습니다.
+- **거부됨**: 해당 로그인에서 실제 요청에 대해 ChatGPT가 모델 접근을 거부했습니다. 24시간 동안 기록하며 성공 또는 새 로그인으로 지웁니다. 한도·네트워크·로그인 오류로는 상태가 바뀌지 않습니다.
+
+**AI 프로바이더 → ChatGPT 계정 → 상세 → 사용 가능한지 확인**에서 해당 로그인의 평소 Codex 경로로 짧은 요청을 한 건 보냅니다. **구독 한도를 조금 사용합니다.** 터미널은 `agentos model list`에서 연결 ID를 찾고 `agentos model check <연결ID>`를 실행합니다. TUI는 `/model-check <연결ID>`를 씁니다. 대화 모델 선택기 또는 `/model <연결ID>/gpt-6.3-astra`에서 미확인 모델을 직접 선택할 때도 같은 확인을 한 번 합니다. 확인된 경우에만 선택을 저장하며 백그라운드에서 확인하거나 자동 반복하지 않습니다. 다른 계정·API 키로 확인 요청을 넘기지 않습니다. API를 사용하려면 별도 과금 표시가 있는 API 연결을 직접 선택하세요.

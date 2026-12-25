@@ -34,6 +34,15 @@ describe('conversation queue: merging into the newest queued run when full',()=>
  const send=(service:NativeAgentService,sessionId:string,message:string,key:string=randomUUID(),requester?:Parameters<NativeAgentService['submit']>[2])=>service.submit(sessionId,{message,idempotencyKey:key},requester);
  const runOf=async(service:NativeAgentService,sessionId:string,runId:string)=>(await service.detail(sessionId)).runs.find(run=>run.id===runId)!;
 
+ it('queues under host pressure and retries without another message or changing owner limits',async()=>{
+  let pressured=true,probes=0;const model=scriptedModel(()=>({text:'done'}));
+  const service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'vm',evidence:['test']},memoryPressure:async()=>{probes++;return pressured;},models:model.api,store:f.store,audit:async()=>{}});
+  services.push(service);await service.start();await service.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:true});
+  const limits=service.limits(),session=await service.createSession({}),run=await send(service,session.id,'work');
+  await expect.poll(()=>probes).toBe(1);expect((await runOf(service,session.id,run.runId)).state).toBe('queued');expect(model.requests).toHaveLength(0);
+  pressured=false;expect((await service.completion(run.runId,AbortSignal.timeout(15000))).state).toBe('succeeded');expect(service.limits()).toEqual(limits);
+ },30000);
+
  it('defaults to 20 and is the manager setting agent.maxQueuedPerSession (1~50), kept across a restart',async()=>{
   const service=await make();
   expect(nativeLimits.maxQueuedPerSession).toBe(20);

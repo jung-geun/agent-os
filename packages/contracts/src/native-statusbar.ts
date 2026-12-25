@@ -30,6 +30,7 @@ export const NativeStatusbarSession=z.object({
 export type NativeStatusbarSession=z.infer<typeof NativeStatusbarSession>;
 /** A child agent at work: its sub-session (title), role, tier and model, and the conversation it belongs to. */
 export const NativeStatusbarSubagent=z.object({
+ waitReason:z.string().max(200).optional(),
  sessionId:id,runId:id,parentSessionId:id.nullable(),title:z.string().max(200),role:z.enum(['coding','task']),
  tier:z.string().max(20).nullable(),model:z.string().max(256).nullable(),state:z.enum(['running','queued']),startedAt:z.string().nullable(),createdAt:z.string(),
 }).strict();
@@ -87,7 +88,7 @@ export const NativeStatusbar=z.object({
  tokens:NativeStatusbarTokens,
 }).strict();
 export type NativeStatusbar=z.infer<typeof NativeStatusbar>;
-export const NativeStatusbarQuery=z.object({tzOffset:z.coerce.number().int().min(-840).max(840).default(0)});
+export const NativeStatusbarQuery=z.object({waitReasons:z.enum(['0','1']).optional(),tzOffset:z.coerce.number().int().min(-840).max(840).default(0)});
 
 /** Same thresholds as the `/usages` bars: orange from 80% used, red once spent (98%). */
 export const quotaTone=(remaining:number):'ok'|'warn'|'bad'=>remaining<=2?'bad':remaining<=20?'warn':'ok';

@@ -42,5 +42,5 @@ export function pureDelay(command:unknown):boolean{
 
 /** Used before an approval card and at execution (after tool hooks have had their say). */
 export function delayRefusal(policy:ForegroundPolicy|undefined,tool:string,input:Record<string,unknown>){
- return policy?.guard&&tool==='exec'&&input.background!==true&&pureDelay(input.command)?delayAdvice:null;
+ return policy?.guard&&tool==='exec'&&input.background!==true&&input.monitor==null&&pureDelay(input.command)?delayAdvice:null;
 }

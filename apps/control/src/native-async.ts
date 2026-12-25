@@ -1,5 +1,6 @@
 import {delayRefusal,shortWait,type ForegroundPolicy} from './native-foreground.ts';
 import {execLink,JobReleased,type ExecLink} from './native-job-process.ts';
+import {execWatch,MonitorFeed,MonitorInput,monitorDescription,monitorEnd,type MonitorBatch,type MonitorDelivery,type MonitorTimes,type MonitorView} from './native-monitor.ts';
 import {randomBytes} from 'node:crypto';
 import type {AgentTool,AgentToolResult} from '@earendil-works/pi-agent-core';
 import {Type} from 'typebox';
@@ -18,7 +19,8 @@ import {permissionCardChoices} from '@agent-os/contracts/tool-permissions';
  *   Kept in memory per conversation (AsyncQuestions); NativeAgentService.start restores the open ones from the journal after a restart.
  * - Background tool calls (`background:true` on the tools in `backgroundTools`): the call returns a job id at once and its result is
  *   put into the run between its steps when done; `jobs` lists, waits for and cancels them (BackgroundJobs, one per run). Eligible calls
- *   transfer to the conversation on normal completion; the rest stop with the run. Each job is recorded (JobRecorder,
+ *   transfer to the conversation on normal completion; the rest stop with the run. `exec` with `monitor` is such a job that also
+ *   delivers its new output lines as they arrive (native-monitor.ts). Each job is recorded (JobRecorder,
  *   native-durable-jobs.ts): a restart or update leaves it for the next Control instead of stopping it.
  * - A user message while the run works (Attention, human in the loop like Codex, Claude Code and pi): Pi reads a steered message only
  *   at the next turn boundary, after every tool call of the turn has returned. So calls that only wait (jobs wait, ask_wait,
@@ -179,18 +181,20 @@ export function mayAnswer(ask:Pick<AsyncAsk,'question'|'requester'>,by:NativeReq
 /** Open questions per conversation (main session), in memory. */
 export class AsyncQuestions {
  readonly #bySession=new Map<string,AsyncAsk[]>();
+ readonly #unpublished=new WeakSet<AsyncAsk>();
  /** Questions still waiting for an answer in a conversation, oldest first. */
- open(sessionId:string):AsyncAsk[]{
+ open(sessionId:string):AsyncAsk[]{return this.#waiting(sessionId).filter(ask=>!this.#unpublished.has(ask));}
+ #waiting(sessionId:string):AsyncAsk[]{
   // Answered questions are kept a while, so ask_wait can still return their answer; expired ones are dropped.
   const now=Date.now(),kept=(this.#bySession.get(sessionId)??[]).filter(ask=>now-ask.askedAt<asyncLimits.questionTtlMs&&(ask.state==='waiting'||now-ask.askedAt<24*3600_000)).slice(-50);
   if(kept.length)this.#bySession.set(sessionId,kept);else this.#bySession.delete(sessionId);
   return kept.filter(ask=>ask.state==='waiting');
  }
- get(sessionId:string,id:string){return (this.#bySession.get(sessionId)??[]).find(ask=>ask.id===id);}
+ get(sessionId:string,id:string){return (this.#bySession.get(sessionId)??[]).find(ask=>ask.id===id&&!this.#unpublished.has(ask));}
  /** Every question still waiting, in all conversations, oldest first (the question queue). */
  allOpen():AsyncAsk[]{return [...this.#bySession.keys()].flatMap(sessionId=>this.open(sessionId)).sort((a,b)=>a.askedAt-b.askedAt);}
  /** A question of any conversation by id, in any state. */
- find(id:string):AsyncAsk|undefined{for(const list of this.#bySession.values()){const ask=list.find(item=>item.id===id);if(ask)return ask;}return undefined;}
+ find(id:string):AsyncAsk|undefined{for(const list of this.#bySession.values()){const ask=list.find(item=>item.id===id&&!this.#unpublished.has(item));if(ask)return ask;}return undefined;}
  /** Questions waiting for an answer in this process, every conversation (agentos_status); confirmation cards counted apart. */
  counts():{questions:number;confirmCards:number}{
   let questions=0,confirmCards=0;
@@ -198,13 +202,21 @@ export class AsyncQuestions {
   return {questions,confirmCards};
  }
  /** A new open question; the same question text already waiting is returned instead (one card, one match). Null when the limit is reached. */
- add(input:Omit<AsyncAsk,'id'|'askedAt'|'state'|'waiters'>):{ask:AsyncAsk;created:boolean}|null{
-  const open=this.open(input.sessionId),same=open.find(ask=>ask.question.question.trim()===input.question.question.trim());
-  if(same)return {ask:same,created:false};
+ add(input:Omit<AsyncAsk,'id'|'askedAt'|'state'|'waiters'>,deferPublication=false):{ask:AsyncAsk;created:boolean}|null{
+  const open=this.#waiting(input.sessionId),same=open.find(ask=>ask.question.question.trim()===input.question.question.trim());
+  if(same)return this.#unpublished.has(same)?null:{ask:same,created:false};
   if(open.length>=asyncLimits.openQuestions)return null;
   const ask:AsyncAsk={...input,id:shortId('q-'),askedAt:Date.now(),state:'waiting',waiters:new Set()};
+  if(deferPublication)this.#unpublished.add(ask);
   this.#bySession.set(input.sessionId,[...this.#bySession.get(input.sessionId)??[],ask]);
   return {ask,created:true};
+ }
+ /** Reveal a reserved card once its journal entry and provenance are committed. */
+ publish(ask:AsyncAsk){this.#unpublished.delete(ask);}
+ discardUnpublished(ask:AsyncAsk){
+  if(!this.#unpublished.delete(ask))return;
+  const kept=(this.#bySession.get(ask.sessionId)??[]).filter(item=>item!==ask);
+  if(kept.length)this.#bySession.set(ask.sessionId,kept);else this.#bySession.delete(ask.sessionId);
  }
  /** The open question an answer message is for, if any. */
  match(sessionId:string,message:string):AsyncAsk|undefined{
@@ -218,7 +230,7 @@ export class AsyncQuestions {
   const named=answeredQuestion(message);
   if(!named)return undefined;
   this.open(sessionId);
-  return [...this.#bySession.get(sessionId)??[]].reverse().find(ask=>ask.state==='closed'&&namesQuestion(ask.question.question,message));
+  return [...this.#bySession.get(sessionId)??[]].reverse().find(ask=>!this.#unpublished.has(ask)&&ask.state==='closed'&&namesQuestion(ask.question.question,message));
  }
  /** Closes a question nobody answered (its run ended, or the time is up): waiters wake, later answers are refused (matchClosed). */
  close(ask:AsyncAsk,note:string):boolean{
@@ -238,7 +250,7 @@ export class AsyncQuestions {
   if(!named)return undefined;
   for(const id of sessionIds)this.open(id);
   const all=sessionIds.flatMap(id=>this.#bySession.get(id)??[]).sort((a,b)=>a.askedAt-b.askedAt);
-  return all.reverse().find(ask=>namesQuestion(ask.question.question,message));
+  return all.reverse().find(ask=>!this.#unpublished.has(ask)&&namesQuestion(ask.question.question,message));
  }
  /** Records the answer and wakes ask_wait calls waiting for it; true when one took it (then nothing more is put into the run). */
  answer(ask:AsyncAsk,text:string,via?:'chat'):boolean{
@@ -309,6 +321,8 @@ export interface BackgroundJob {
  /** Whether the result was read by jobs wait (or the job was cancelled). */delivered:boolean;
  /** A foreground call that moved here when a user message arrived (handoffTools), not one started with background:true. */handedOff?:boolean;
  controller:AbortController;done:Promise<void>;
+ /** A monitor (exec with `monitor`): what it saw and delivered so far, and the words of its end. */monitor?:MonitorView;note?:string;
+ /** The command it runs, for hooks and screens. */command?:string;
  /** Its record (native-durable-jobs.ts). */record?:string;
  /** Left for the next Control (a restart): still running as far as its record says. */released?:boolean;
  /** Taken over after a restart; ended because of one; how often it ran again. */recovered?:boolean;interrupted?:boolean;reruns?:number;
@@ -346,6 +360,8 @@ export interface JobsHost {
  /** User messages arriving while the run works: `jobs wait` returns, a long foreground call of `handoffTools` becomes a job. */
  attention?:Attention;
  foreground?:ForegroundPolicy;
+ /** Gives a monitor's new lines to the conversation; absent: this run offers no monitors (a remote sandbox shows no output while a command runs). */
+ monitor?:{deliver(job:BackgroundJob,batch:MonitorBatch):Promise<MonitorDelivery>;/** Secrets out of what is delivered and shown; `source`: the command itself. */mask(text:string,source:string):string;onError(error:unknown):void;times?:MonitorTimes|undefined};
 }
 const JobsInput=z.object({action:z.enum(['list','wait','cancel']),id:z.string().min(3).max(20).optional(),ids:z.array(z.string().min(3).max(20)).min(1).max(asyncLimits.jobsPerRun).optional(),timeoutMs:z.number().int().min(1000).max(asyncLimits.maxWaitMs).optional(),any:z.boolean().optional()}).strict();
 export const jobsDescription='Background jobs (calls made with background:true): action list; wait (id or ids, any:true for the first, timeoutMs, default '+asyncLimits.waitMs+'; a user message ends it) returns finished results; cancel. Results also arrive by themselves between steps; keep working instead of waiting.';
@@ -358,6 +374,7 @@ export function jobMarks(job:Pick<BackgroundJob,'recovered'|'reruns'>):string{
 /** What a job is about, for lists and the injected result: the tool and its query, url, command or action. */
 export function jobLabel(tool:string,args:unknown):string{
  const record=typeof args==='object'&&args!==null?args as Record<string,unknown>:{};
+ if(tool==='exec'&&record.monitor)tool='monitor';
  const about=['query','url','command','action','path'].map(key=>record[key]).find((value):value is string=>typeof value==='string'&&value.trim().length>0);
  return tool+(about?' '+JSON.stringify(clip(oneLine(about),120)):'');
 }
@@ -367,6 +384,8 @@ export class BackgroundJobs {
  readonly #jobs=new Map<string,BackgroundJob>();
  /** Jobs a `jobs wait` call waits for right now: their result is returned there instead of being put into the run. */
  readonly #waiting=new Set<string>();
+ /** Ends a `jobs wait` on a monitor when new lines of it came. */
+ readonly #arrived=new Map<string,()=>void>();
  // Reserve capacity before an interactive call starts; it must never be stranded in the foreground.
  #reserved=0;
  #closed=false;
@@ -376,10 +395,17 @@ export class BackgroundJobs {
  /** The tool as the run gets it: with `background` in its parameters, and that call starting a job instead. */
  wrap(tool:AgentTool):AgentTool{
   const schema=(tool.parameters??{}) as Record<string,unknown>,properties=(schema.properties??{}) as Record<string,unknown>;
-  const parameters={...schema,type:'object',properties:{...properties,background:{type:'boolean',description:'Run in the background: returns a job id now, the result arrives later (see jobs).'}}};
+  const watched=tool.name==='exec'&&!!this.host.monitor;
+  const {$schema:_dialect,...monitor}=z.toJSONSchema(MonitorInput,{io:'input'}) as Record<string,unknown>;
+  const parameters={...schema,type:'object',properties:{...properties,background:{type:'boolean',description:'Returns a job id now, the result later (see jobs).'},...watched?{monitor:{...monitor,description:monitorDescription}}:{}}};
   return {...tool,parameters:Type.Unsafe<Record<string,unknown>>(parameters),
    execute:async(toolCallId,args,signal,onUpdate)=>{
     const {background,...rest}=(args??{}) as Record<string,unknown>;
+    if(watched&&rest.monitor!=null){
+     signal?.throwIfAborted();
+     const input=MonitorInput.parse(rest.monitor),job=this.start(tool,toolCallId,{...rest,monitor:input});
+     return {content:[{type:'text',text:'Started monitor '+job.id+' ('+job.label+') for at most '+(input.minutes??5)+' min. New stdout lines come to you by themselves, batched, between your steps or as a new turn; its end is announced once. jobs action "cancel" with id "'+job.id+'" stops it. If AgentOS restarts, the monitor stops and you are told.'}],details:{job:job.id}};
+    }
     if(background!==true){
      const policy=this.host.foreground;
      const refusal=delayRefusal(policy,tool.name,rest);
@@ -408,14 +434,31 @@ export class BackgroundJobs {
   const record=this.host.record,link=tool.name==='exec'?record?.link(true):undefined;
   // A job released already (DetachedJobs.release) stays released, whatever the run it came from says by now.
   if(link)link.releasing=()=>!!job.released||!!record?.releasing()&&job.state==='running';
-  const run=()=>tool.execute(toolCallId+':'+job.id,args as never,signal);
+  const {monitor:watch,...call}=args;
+  if(typeof args.command==='string')job.command=args.command;
+  const feed=watch&&this.host.monitor?this.#feed(job,watch as MonitorInput):undefined;
+  const plain=()=>tool.execute(toolCallId+':'+job.id,call as never,signal),run=feed?()=>execWatch.run(feed,plain):plain;
+  if(feed){
+   signal.addEventListener('abort',()=>feed.close(),{once:true});
+   this.host.changed(job);
+  }
   this.#follow(job,record?async()=>{
    // Recorded before the work starts.
    await record.open(job,args,link);
    signal.throwIfAborted();
    return link?execLink.run(link,run):run();
-  }:run,signal);
+  }:run,signal,feed);
   return job;
+ }
+ #feed(job:BackgroundJob,input:MonitorInput):MonitorFeed{
+  const host=this.host.monitor!,mask=(text:string)=>host.mask(text,job.command??'');
+  const feed=new MonitorFeed(input,{
+   deliver:batch=>job.state==='running'&&!job.released?host.deliver(job,batch).then(how=>{const wake=this.#arrived.get(job.id);if(how==='steered')wake?.();return how;}):Promise.resolve('lost'),
+   mask,changed:view=>{job.monitor=view;if(job.state==='running'&&!job.released)this.host.changed(job);},
+   stop:why=>{if(job.state!=='running')return;job.note=why;this.expire(job,why);this.host.deliver(job,this.#completionNotice(job)+'\n'+why);},onError:host.onError,
+  },host.times);
+  job.monitor=feed.view;
+  return feed;
  }
  #open(tool:string,toolCallId:string,args:Record<string,unknown>,controller:AbortController,startedAt:number,handedOff=false):BackgroundJob{
   const job:BackgroundJob={id:shortId('j-'),tool,toolCallId,label:jobLabel(tool,args),state:'running',startedAt,delivered:false,...handedOff?{handedOff:true}:{},controller,done:Promise.resolve()};
@@ -424,12 +467,18 @@ export class BackgroundJobs {
   return job;
  }
  /** Waits for a job's call and records how it ended: its result goes into the run unless a `jobs wait` call takes it. */
- #follow(job:BackgroundJob,call:()=>Promise<AgentToolResult<unknown>>,signal:AbortSignal){
+ #follow(job:BackgroundJob,call:()=>Promise<AgentToolResult<unknown>>,signal:AbortSignal,feed?:MonitorFeed){
   job.done=(async()=>{
    let text:string,failed=false;
    try{
     const result=await call();
     text=textOf(result)||'(빈 결과)';failed=result.isError===true;
+    if(feed){
+     // Its time being up is how a monitor normally ends.
+     const deadline=(result.details as {timedOut?:unknown}|null)?.timedOut===true,left=signal.aborted?'':await feed.finish();
+     if(deadline)failed=false;
+     job.note=monitorEnd(feed.view,deadline?'deadline':'exit',feed.timeoutMs/60_000)+(left?'\n'+left:'');
+    }
    }catch(error){text=error instanceof Error?error.message:String(error);failed=true;}
    if(job.state!=='running'||job.released)return;
    // A restart cut it off: not an outcome. Its record stays running and the next Control takes it from there.
@@ -488,7 +537,7 @@ export class BackgroundJobs {
  }
  /** Completion is a signal; the original output is fetched only when needed. */
  #completionNotice(job:BackgroundJob):string{
-  return '[AgentOS] 백그라운드 작업 '+job.id+' '+(job.state==='succeeded'?'완료':'실패')+' ('+seconds((job.finishedAt??Date.now())-job.startedAt)+'). 결과는 jobs action "wait" id "'+job.id+'"로 확인하세요.';
+  return '[AgentOS] 백그라운드 작업 '+job.id+' '+(job.state==='succeeded'?'완료':'실패')+' ('+seconds((job.finishedAt??Date.now())-job.startedAt)+'). 결과는 jobs action "wait" id "'+job.id+'"로 확인하세요.'+(job.note?'\n'+job.note:'');
  }
  #visible(){return [...this.list(),...this.host.peers?.()??[]].filter((job,i,all)=>all.indexOf(job)===i);}
  #line(job:BackgroundJob){return job.id+'  '+(job.interrupted?'interrupted':job.state)+'  '+job.label+'  ('+seconds((job.finishedAt??Date.now())-job.startedAt)+(job.state==='running'?' so far':'')+')'+jobMarks(job);}
@@ -504,25 +553,27 @@ export class BackgroundJobs {
   for(const job of open){this.#waiting.add(job.id);job.waits=(job.waits??0)+1;}
   // A user message ends the wait (at once when one already waits to be read): the jobs go on and report by themselves.
   const message=this.host.attention?.next();
-  let interrupted=false;
+  let interrupted=false,fresh=false;
   try{
    signal?.throwIfAborted();
    if(open.length){
-    const all=input.any?Promise.race(open.map(job=>job.done)):Promise.all(open.map(job=>job.done));
+    // New lines of a monitor end the wait: they are read at the next step.
+    const lines=new Promise<void>(resolve=>{for(const job of open)if(job.monitor)this.#arrived.set(job.id,()=>{fresh=true;resolve();});});
+    const all=Promise.race([lines,input.any?Promise.race(open.map(job=>job.done)):Promise.all(open.map(job=>job.done))]);
     let timer:NodeJS.Timeout|undefined;
     let stop=()=>{};const aborted=new Promise<void>(resolve=>{stop=resolve;signal?.addEventListener('abort',stop,{once:true});});
     const arrived=message?message.arrived.then(()=>{interrupted=true;}):new Promise<void>(()=>undefined);
     await Promise.race([all,new Promise<void>(resolve=>{timer=setTimeout(resolve,shortWait(input.timeoutMs??asyncLimits.waitMs,this.host.foreground));timer.unref?.();}),aborted,arrived]);
     clearTimeout(timer);signal?.removeEventListener('abort',stop);
    }
-  }finally{message?.off();for(const job of open){this.#waiting.delete(job.id);job.waits=Math.max(0,(job.waits??1)-1);}}
+  }finally{message?.off();for(const job of open){this.#waiting.delete(job.id);this.#arrived.delete(job.id);job.waits=Math.max(0,(job.waits??1)-1);}}
   signal?.throwIfAborted();
   const finished=jobs.filter(job=>job.state!=='running'),running=jobs.length-finished.length;
   // Finished while waited for: the result is here, so nothing more is put into the run for it.
   // One that finished just before the wait began has its notice queued already: that is taken back.
   for(const job of finished){job.delivered=true;if(job.detached||job.recovered)this.host.readPeer?.(job);else{this.host.record?.read(job);this.host.retract?.(job);}}
   // Jobs still running when a user message ended the wait announce completion when they finish.
-  return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n')+(interrupted&&running?'\n\n'+interruptedNote+' 아직 실행 중인 작업은 끝나면 상태를 알려 드립니다. 결과는 jobs wait로 읽을 수 있습니다.':running&&this.host.foreground?'\n아직 진행 중 — 끝나면 알려 드립니다.':'');
+  return (jobs.length>1?finished.length+'/'+jobs.length+' finished'+(running?'; '+running+' still running':'')+'\n\n':'')+jobs.map(job=>this.#line(job)+(job.state==='running'?'':'\n'+(job.text??''))).join('\n\n---\n\n')+(interrupted&&running?'\n\n'+interruptedNote+' 아직 실행 중인 작업은 끝나면 상태를 알려 드립니다. 결과는 jobs wait로 읽을 수 있습니다.':fresh?'\n\n[AgentOS] 모니터의 새 출력이 와서 기다림을 멈췄습니다. 다음 단계에 들어옵니다.':running&&this.host.foreground?'\n아직 진행 중 — 끝나면 알려 드립니다.':'');
  }
  cancel(input:{id?:string|undefined;ids?:string[]|undefined}):string{
   const jobs=this.#pick(input,()=>this.#visible().filter(job=>job.state==='running')),stopped=jobs.filter(job=>this.#jobs.has(job.id)?this.#stop(job):this.host.cancelPeer?.(job));

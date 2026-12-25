@@ -1,3 +1,4 @@
+import {gatedModel,isOpenAIChatGPT,modelAccessText,modelAccessUnchanged} from '@agent-os/contracts/openai-model-access';
 import {randomUUID,createHash} from 'node:crypto';
 import {constants} from 'node:fs';
 import {lstat,mkdir,open,rmdir} from 'node:fs/promises';
@@ -39,7 +40,7 @@ function safeModels(models:readonly Model[]):{models:SafeModel[];issues:Connecti
  for(const model of models){try{out.push(safeModel(model));}catch{issues.push({code:'model_invalid',message:'모델 정보가 AgentOS 모델 형식과 맞지 않아 뺐습니다',...typeof model?.id==='string'?{modelId:model.id.slice(0,120)}:{}});}}
  return {models:out,issues};
 }
-function safeConnection(connection:ConnectionInfo){return {id:connection.id,providerId:connection.providerId,label:connection.label,methodId:connection.methodId,status:connection.status,verification:connection.verification,createdAt:connection.createdAt,...(connection.verifiedAt?{verifiedAt:connection.verifiedAt}:{}),...(connection.plan?{plan:connection.plan}:{}),...(connection.account?{account:connection.account}:{}),...(connection.secretRef?{secretRef:connection.secretRef}:{})};}
+function safeConnection(connection:ConnectionInfo){return {id:connection.id,providerId:connection.providerId,label:connection.label,methodId:connection.methodId,status:connection.status,verification:connection.verification,createdAt:connection.createdAt,...(connection.verifiedAt?{verifiedAt:connection.verifiedAt}:{}),...(connection.plan?{plan:connection.plan}:{}),...(connection.account?{account:connection.account}:{}),...(connection.modelAccess?{modelAccess:connection.modelAccess}:{}),...(connection.secretRef?{secretRef:connection.secretRef}:{})};}
 function safeInventory(provider:ProviderInventoryEntry){return {id:provider.id,pluginId:provider.pluginId,label:provider.label,aliases:provider.aliases,categories:provider.categories,chat:provider.chat,source:provider.source,packageName:provider.packageName,packageVersion:provider.packageVersion,envVars:provider.envVars,authMethods:provider.authMethods.map(method=>({id:method.id,label:method.label,kind:method.kind})),discovery:provider.discovery,models:provider.models.map(safeModel)};}
 function providerError(error:unknown):AppError{
  if(error instanceof AppError)return error;
@@ -373,6 +374,20 @@ export class ModelConnectionService {
   * that lists models but has no credit (OpenAI insufficient_quota) fails here instead of in the first agent run. Subscriptions of
   * Claude and ChatGPT also report their 5-hour and 7-day windows. Never throws for a provider failure: the result says where it stopped.
   */
+ /** No routing or retry: the owner selected this exact sign-in. */
+ async checkModelAccess(id:string,input:unknown,authority:LoginAuthority){
+  Id.parse(id);
+  const parsed=z.object({modelId:z.string().max(200)}).safeParse(input),gated=parsed.success?gatedModel(parsed.data.modelId):undefined;
+  if(!gated)throw new AppError('invalid_input','확인할 모델을 고르세요.',422);
+  const connection=await this.connection(id);
+  if(!isOpenAIChatGPT(connection))throw new AppError('model_access_not_applicable','ChatGPT 로그인에서만 사용 여부를 확인할 수 있습니다.',422);
+  const scoped=this.scoped(id,authority);
+  try{
+   const result=await this.runtime.checkModelAccess(id,gated.id,scoped.authority);
+   const message=result.state==='unchanged'?modelAccessUnchanged:modelAccessText({...connection,models:[],modelAccess:{[gated.id]:{state:result.state,at:result.at??new Date().toISOString()}}},gated.id)!;
+   return {...result,message};
+  }catch(error){throw providerError(error);}finally{scoped.release();}
+ }
  async check(id:string,authority:LoginAuthority,input?:unknown):Promise<ConnectionCheckResult>{
   Id.parse(id);boundedJson(input??{},4096);
   const body=z.object({inference:z.boolean().default(true),model:z.string().min(1).max(200).optional()}).strict().safeParse(input??{});
@@ -566,6 +581,7 @@ export function registerModelConnectionRoutes(app:FastifyInstance,{models,auth}:
  app.post<{Params:{id:string}}>('/api/model-connections/:id/inspect',privateRoute,async request=>{const context=await owner(request,true);return models.inspect(request.params.id,context.authority);});
  app.post<{Params:{id:string}}>('/api/model-connections/:id/usage',privateRoute,async request=>{const context=await owner(request,true);return models.usage(request.params.id,context.authority);});
  app.post<{Params:{id:string}}>('/api/model-connections/:id/rename',privateRoute,async request=>{const context=await owner(request,true);return models.rename(request.params.id,request.body,context.authority);});
+ app.post<{Params:{id:string}}>('/api/model-connections/:id/model-access',privateRoute,async request=>{const context=await owner(request,true);return models.checkModelAccess(request.params.id,request.body,context.authority);});
  app.post<{Params:{id:string}}>('/api/model-connections/:id/check',privateRoute,async request=>{const context=await owner(request,true);return models.check(request.params.id,context.authority,request.body);});
  app.post<{Params:{id:string}}>('/api/model-connections/:id/discover',privateRoute,async request=>{const context=await owner(request,true);return models.discover(request.params.id,context.authority);});
  app.post<{Params:{id:string}}>('/api/model-connections/:id/disconnect',privateRoute,async request=>{const context=await owner(request,true);return models.disconnect(request.params.id,context.authority);});

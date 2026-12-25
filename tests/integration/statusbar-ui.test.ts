@@ -158,7 +158,7 @@ describe.skipIf(chrome===null)('agent items in the desktop top bar',()=>{
     expect(await page.evaluate(()=>window.__opened.at(-1))).toBe('usage-stats');
 
     // One read on load; the bar polls once a minute, never on every popover.
-    expect(statusbar).toEqual(['?background=1&storedQuota=1&tzOffset=-540']);
+    expect(statusbar).toEqual(['?background=1&storedQuota=1&waitReasons=1&tzOffset=-540']);
     expect(errors).toEqual([]);
    }finally{await page.close();}
   },60_000);

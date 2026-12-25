@@ -32,7 +32,7 @@ export function useNativeSession(sessionId:string|null,onEvent:(event:ConsoleEve
  handler.current=onEvent;open.current=sessionId;
  const load=useCallback(async(id:string)=>{
   // An event type this web does not know yet is dropped, not a reason to fail the whole snapshot.
-  const detail=parseSessionDetail(await api('/api/native-agent/sessions/'+encodeURIComponent(id)));
+  const detail=parseSessionDetail(await api('/api/native-agent/sessions/'+encodeURIComponent(id)+'?waitReasons=1'));
   // A reload that returns after the reader moved to another session must not replace that session's history.
   if(open.current===id){dispatch({type:'snapshot',detail});setSession(detail.session);}
   return detail;

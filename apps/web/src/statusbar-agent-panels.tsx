@@ -45,7 +45,7 @@ function AgentBody({data,titleId,now,actions}:{data:NativeStatusbar;titleId:stri
    {subagents.items.length?<ul>{subagents.items.map(item=><li key={item.runId}>
     <button type="button" className="statusbar-run" onClick={()=>open(item.sessionId)} aria-label={item.title+' 하위 에이전트 열기 · '+(item.state==='running'?'실행 중':'대기')+' · '+elapsedLabel(item,now)}>
      <span className="statusbar-run-title"><i data-state={item.state} aria-hidden="true"/>{item.title}</span>
-     <span className="statusbar-run-meta"><span className="statusbar-chip">{item.role==='coding'?'코딩':'작업'}</span>{item.tier&&<span>티어 {item.tier}</span>}{shortModel(item.model)&&<span>{shortModel(item.model)}</span>}<b>{elapsedLabel(item,now)}</b></span>
+     <span className="statusbar-run-meta"><span className="statusbar-chip">{item.role==='coding'?'코딩':'작업'}</span>{item.state==='queued'&&item.waitReason&&<span>{item.waitReason}</span>}{item.tier&&<span>티어 {item.tier}</span>}{shortModel(item.model)&&<span>{shortModel(item.model)}</span>}<b>{elapsedLabel(item,now)}</b></span>
     </button>
    </li>)}</ul>:<p className="statusbar-empty">실행 중인 하위 에이전트가 없습니다.</p>}
    {subagents.count>subagents.items.length&&<p className="statusbar-more">외 {subagents.count-subagents.items.length}개</p>}

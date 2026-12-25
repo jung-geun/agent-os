@@ -3,7 +3,7 @@ import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it} from 'vitest';
 import {z} from 'zod';
-import {AppError} from '@agent-os/contracts';
+import {AppError,type Principal} from '@agent-os/contracts';
 import {NativeEvent} from '@agent-os/contracts/native-agent';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {registerNativeAgentRoutes} from '../../apps/control/src/native-agent-routes.ts';
@@ -12,9 +12,9 @@ import {connectionId,nativeSpec,scriptedModel,toolResults,nativeLightSpec} from 
 
 // Real Fastify server over a real socket, real SQLite, scripted model. Owner authentication is a stand-in that can be switched off.
 describe('native agent owner routes',()=>{
- let f:IntegrationFixture,app:FastifyInstance,service:NativeAgentService,base:string,signedIn:boolean;
+ let f:IntegrationFixture,app:FastifyInstance,service:NativeAgentService,base:string,signedIn:boolean,principal:Principal;
  beforeEach(async()=>{
-  f=await integrationFixture();signedIn=true;
+  f=await integrationFixture();signedIn=true;principal=f.owner;
   const workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});
   const model=scriptedModel(request=>toolResults(request).length?{text:'답변 완료'}:{tools:[{name:'exec',args:{command:'echo route-ok'}}]},[nativeSpec,nativeLightSpec]);
   service=new NativeAgentService(f.db,{home:f.config.home,workspaceRoot:workspace,protectedRoots:[f.config.privateDir],environment:{kind:'vm',evidence:['test']},models:model.api,store:f.store,audit:async()=>{}});
@@ -26,7 +26,7 @@ describe('native agent owner routes',()=>{
    if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message}});
    throw error;
   });
-  const owner=async()=>{if(!signedIn)throw new AppError('unauthorized','Owner sign-in required',401);return f.owner;};
+  const owner=async()=>{if(!signedIn)throw new AppError('unauthorized','Owner sign-in required',401);return principal;};
   registerNativeAgentRoutes(app,{agent:service,auth:{ownerPrincipal:owner,requireOwnerMutation:owner}});
   base=await app.listen({host:'127.0.0.1',port:0});
  },60000);
@@ -66,6 +66,35 @@ describe('native agent owner routes',()=>{
   expect((await service.listSessions()).items).toHaveLength(0);
  });
 
+ it('requires a real owner for the dashboard, live inbox stream, and question decisions',async()=>{
+  const routes=[
+   ['GET','/dashboard'],['GET','/dashboard/usage'],['GET','/dashboard/plans'],['GET','/dashboard/inbox-events'],
+   ['GET','/questions'],['POST','/questions/answer',{items:[{askId:'a-00000000000000',answer:'켜기'}]}],
+   ['POST','/questions/dismiss',{items:[{askId:'a-00000000000000'}]}],
+  ] as const;
+  signedIn=false;
+  for(const [method,path,body] of routes)expect((await call(method,'/api/native-agent'+path,body)).status,path).toBe(401);
+  signedIn=true;
+  const channel:Principal={kind:'channel',id:'chat-manager',permissions:['*'],prefixes:[]};
+  const delegated:Principal={...f.owner,delegated:true};
+  for(principal of [channel,delegated]){
+   for(const [method,path,body] of routes)expect((await call(method,'/api/native-agent'+path,body)).status,`${principal.kind} ${path}`).toBe(403);
+  }
+  principal=f.owner;
+  for(const path of ['/dashboard','/dashboard/usage','/dashboard/plans','/questions']){
+   expect(await call('GET','/api/native-agent'+path)).toMatchObject({status:200,cache:'no-store'});
+  }
+  const abort=new AbortController();
+  try{
+   const response=await fetch(base+'/api/native-agent/dashboard/inbox-events',{signal:abort.signal});
+   expect(response.status).toBe(200);
+   expect(response.headers.get('content-type')).toContain('text/event-stream');
+   expect(response.headers.get('cache-control')).toBe('no-store');
+   const frame=await response.body!.getReader().read();
+   expect(new TextDecoder().decode(frame.value)).toBe('event: changed\ndata: {}\n\n');
+  }finally{abort.abort();}
+ });
+
  it('keeps Neon advisory owner-only, explicit, and separate from native sessions',async()=>{
   const path='/api/native-agent/neon-advisory';
   const input={connectionId,brief:'Review this plan',optIn:true};
@@ -100,15 +129,9 @@ describe('native agent owner routes',()=>{
   expect(accepted.status).toBe(202);
   // The small model's titles are background work; waiting for it makes the recorded steps complete.
   await service.completion(String(accepted.json.runId),AbortSignal.timeout(15_000));await service.whenIdle();
-  // The small model's own reply is recorded after the title, sometimes after the run: the journal has to be quiet before it is compared.
-  const recorded=async()=>(await f.db.sql`SELECT seq FROM native_events WHERE session_id=${id} AND type<>'model.usage' ORDER BY seq`).map(row=>Number(row.seq));
-  let expected=await recorded();
-  for(let quiet=0,tries=0;quiet<10&&tries<200;tries++){
-   await new Promise(resolve=>setTimeout(resolve,50));
-   const next=await recorded();quiet=next.length===expected.length?quiet+1:0;expected=next;
-  }
+  const expected=f.db.raw.prepare("SELECT seq FROM native_events WHERE session_id=? AND type<>'model.usage' ORDER BY seq").all(id).map(row=>Number(row.seq));
   const live=await frames('/api/native-agent/sessions/'+id+'/events?after=0',events=>events.at(-1)?.seq===expected.at(-1));
-  expect(live.events.map(event=>event.seq)).toEqual(expected);
+  expect(live.events.map(e=>e.seq)).toEqual(expected);
   expect(live.names[0]).toBe('ready');
   // The title written from the first message arrives while the run works, at no fixed point among its steps.
   expect(live.events.map(event=>event.type).filter(type=>type!=='session.titled'&&type!=='run.aux_reply')).toEqual(['run.queued','run.started','run.usage','tool.start','tool.result','message.delta','run.usage','message.final','run.finished']);
@@ -143,6 +166,16 @@ describe('native agent owner routes',()=>{
   signedIn=false;
   expect((await get('md')).status).toBe(401);
  },30_000);
+
+ it('continues replay past full pages of unknown newer-generation events',async()=>{
+  const session=await service.createSession({}),run=crypto.randomUUID();
+  f.db.raw.prepare("INSERT INTO native_runs(id,session_id,role,prompt,prompt_hash,state) VALUES(?,?,'main','test',?,'succeeded')").run(run,session.id,'0'.repeat(64));
+  const insert=f.db.raw.prepare('INSERT INTO native_events(session_id,run_id,type,payload) VALUES(?,?,?,?)');
+  const known:number[]=[];
+  await f.db.tx(async()=>{for(let i=0;i<67;i++){const type=i<33?'future.event':'message.delta',row=insert.run(session.id,run,type,'{"text":"ok"}');if(i>=33)known.push(Number(row.lastInsertRowid));}});
+  const stream=await frames('/api/native-agent/sessions/'+session.id+'/events?after=0',events=>events.at(-1)?.seq===known.at(-1));
+  expect(stream.events.map(e=>e.seq)).toEqual(known);
+ });
 
  it('streams events that happen after the stream opened',async()=>{
   await call('PUT','/api/native-agent/config',{enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});

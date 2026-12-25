@@ -45,7 +45,7 @@ export function PermissionCard({question,choices,onAnswer,sending,error,uncertai
  if(verdict)return <details className="perm-card perm-card-done" data-tone={verdict.tone}>
   <summary><span aria-hidden="true">🛡️</span> <span className="perm-card-done-tool">{question.call?.tool??'도구'} 확인</span><span className="perm-card-done-verdict">{verdict.text}</span><span className="perm-card-done-more"><span className="perm-card-when-closed">펼치기 ▸</span><span className="perm-card-when-open">접기 ▾</span></span></summary>
   <div className="perm-card-done-body">
-   {source&&<p className="perm-card-source" title={source}>📍 {source}</p>}
+   {source&&<small className="perm-card-source" title={source}>📍 {source}</small>}
    <p className="perm-card-done-question">{text}</p>
    {question.call&&<CallBlock call={question.call}/>}
    {choices.rules&&<p className="perm-card-rule">항상 허용 규칙 <code>{choices.rules}</code></p>}
@@ -54,7 +54,7 @@ export function PermissionCard({question,choices,onAnswer,sending,error,uncertai
  </details>;
  return <form className="chat-ask perm-card" data-open={onAnswer!==undefined||undefined} onSubmit={refuseWithReason}>
   <fieldset disabled={!open}>
-   {source&&<p className="perm-card-source" title={source}>📍 {source}</p>}
+   {source&&<small className="perm-card-source" title={source}>📍 {source}</small>}
    <legend><span className="chat-ask-kind">도구 실행 확인<span className="chat-sr">: </span></span>{text}</legend>
    {question.call&&<CallBlock call={question.call}/>}
    {status&&<p className="chat-ask-live" role="status">{status}</p>}

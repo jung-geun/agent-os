@@ -101,6 +101,8 @@ function rowOf(raw:Record<string,unknown>):JobRow{
   deliveryKey:nullable(raw.delivery_key),deliveredAt:nullable(raw.delivered_at),startedAt:String(raw.started_at),finishedAt:nullable(raw.finished_at)};
 }
 
+/** A monitor does not go on after a restart: its lines would have a gap nobody sees. */
+const monitorCut='AgentOS가 다시 시작되어 모니터를 멈췄습니다. 이어서 지켜보지 않습니다. 계속 보려면 모니터를 다시 시작하세요.';
 interface Held {row:JobRow;job:BackgroundJob;cancel():void;release():void}
 
 export class DurableJobs {
@@ -289,7 +291,7 @@ export class DurableJobs {
   }
   await this.sql`UPDATE native_background_jobs SET recovered=1 WHERE id=${row.id}`;
   row.recovered=true;
-  const allowed=!!row.requester&&this.host.allowed(row.requester);
+  const allowed=!!row.requester&&this.host.allowed(row.requester),monitor=!!row.args.monitor;
   const pid=row.spec.pid??(row.spec.dir?await readPid(row.spec.dir):null)??undefined;
   if(pid!==undefined&&row.spec.dir&&row.spec.token){
    row.spec.pid=pid;
@@ -301,15 +303,16 @@ export class DurableJobs {
    if(running){
     // A command that was admitted goes on, whatever its requester may do now (a running command is not stopped for a demotion either,
     // and channel lists may not be loaded yet). A guest's or member's (no requester kept) stops, as at a restart.
-    if(row.requester)return this.watch(row);
+    if(row.requester&&!monitor)return this.watch(row);
     await stopRunner(pid,row.spec.token,row.spec.remove);
-    return this.interrupted(row,this.jobOf(row),'이 작업을 이어받을 수 없는 요청자의 작업이라 멈췄습니다.');
+    return this.interrupted(row,this.jobOf(row),monitor?monitorCut:'이 작업을 이어받을 수 없는 요청자의 작업이라 멈췄습니다.');
    }
    // It may have ended between the two looks.
    const last=await readExit(row.spec.dir);
    if(last)return this.exited(row,this.jobOf(row),last);
    if(groupLeft(pid,Date.parse(row.startedAt)))return this.interrupted(row,this.jobOf(row),'관리 프로세스는 사라졌지만 명령의 프로세스가 아직 남아 있을 수 있습니다(프로세스 그룹 '+pid+'). 다시 실행하기 전에 확인하세요.');
   }
+  if(monitor)return this.interrupted(row,this.jobOf(row),monitorCut);
   return this.gone(row,this.jobOf(row),allowed);
  }
  /** The work is gone: again when safe, else interrupted (`cut`: what is known of how it ended). */

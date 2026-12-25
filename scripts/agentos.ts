@@ -197,6 +197,12 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
     if(io.tty&&io.ask&&!command.json){const {askFixes}=await import('./agentos-cli/doctor-ask.ts');report=await askFixes(report,{out:io.out,ask:io.ask},{home,root,check:()=>runDoctor({home,root})});}
     return report.summary.error?1:0;
    }
+   case 'usage':{
+    const {client}=await ControlClient.forHome(home),{usageLines}=await import('./agentos-cli/usage.ts');
+    const usage=await client.dashboardUsage(command.period);
+    io.out(command.json?json(usage):usageLines(usage).join('\n'));
+    return 0;
+   }
    case 'status':{
     await useDockerContext(home);
     const status=await collectStatus(home,root);
@@ -208,6 +214,7 @@ export async function main(argv=process.argv.slice(2),io:CliIo=terminalIo()):Pro
    case 'logs':
     if(command.viewer&&io.tty){const {runLogs}=await import('./agentos-cli/tui.ts');await runLogs({home,root,name:command.name});return 0;}
     return await logs(command,home,io);
+   case 'clean':{const {cleanCommand}=await import('./agentos-cli/clean.ts');return await cleanCommand(command,await loadConfig(home),io);}
    case 'service':return await service(command,home,io);
    case 'restart':{
     await useDockerContext(home);await requireOwnInstall(home,root);

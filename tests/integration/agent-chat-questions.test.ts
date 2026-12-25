@@ -1,11 +1,13 @@
-import {join} from 'node:path';
+import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer,type ViteDevServer} from 'vite';
 import {chromium,type Browser,type Page} from 'playwright';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
+import {approvalQuestion} from '../../apps/control/src/automation-approval.ts';
 import type {NativeQueuedQuestion} from '@agent-os/contracts/native-agent';
 import {draftAnswer,draftItem,draftReady,emptyDraft,resultSummary,sameAnswerFits,waitingCount} from '../../apps/web/src/agent-chat-questions-model.ts';
 import {Markdown} from '../../apps/web/src/agent-chat-message.tsx';
@@ -56,17 +58,26 @@ const root=fileURLToPath(new URL('../..',import.meta.url));
 let server:ViteDevServer|undefined;
 const chrome=await chromium.launch({channel:'chrome',headless:true}).catch(()=>process.env.UI_AUDIT_CHROMIUM==='1'?chromium.launch({headless:true}):null);
 describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
- let browser:Browser,base:string;
+ let browser:Browser,base:string,cacheDir:string|undefined;
  beforeAll(async()=>{
   browser=chrome!;
-  server=await createServer({root,configFile:false,logLevel:'error',cacheDir:join(tmpdir(),'agentos-ui-audit-vite'),
+  // Another checkout's Vite server must not replace optimized dependencies while these pages are loading.
+  cacheDir=await mkdtemp(join(tmpdir(),'ao-questions-'));
+  server=await createServer({root,configFile:false,logLevel:'error',cacheDir,
    server:{host:'127.0.0.1',port:0,fs:{allow:[root]},hmr:false,watch:null},optimizeDeps:{entries:['tests/integration/ui-window-audit-harness.ts']}});
   await server.listen();base=server.resolvedUrls!.local[0]!.replace(/\/$/,'');
  },120_000);
- afterAll(async()=>{await browser?.close();await server?.close();});
+ afterAll(async()=>{await browser?.close();await server?.close();if(cacheDir)await rm(cacheDir,{recursive:true,force:true});});
 
+ const externalPosts:{path:string;body:unknown}[]=[];
+ const mcpId='ad5b07da-d883-4ea9-a370-221fea547477',planId='ad5b07da-d883-4ea9-a370-221fea547478',fixtureSession='b72dea03-140c-423f-8869-61d794adbeb6';
+ const automationRows=(['enable','delete','change'] as const).map((operation,index)=>{
+  const id=`a-${String(index+1).repeat(14)}`;
+  return queued({askId:id,sessionId:fixtureSession,kind:'card',question:approvalQuestion({id,automationId:'ad5b07da-d883-4ea9-a370-221fea547479',name:`예약 작업 ${index+1}`,operation,ownerOnly:true,hash:String(index+1).repeat(64),expiresAt:'2099-12-31T00:00:00Z',details:`실행 정의 ${index+1}: 백업 기록 확인`,next:[],perDay:1})});
+ });
+ const extraTool=queued({askId:'q-a00006',sessionId:fixtureSession,kind:'card',question:{question:'[안전 확인 b2c3d4] 로그를 읽을까요?',kind:'single',options:[{label:'한 번 허용'},{label:'거절'}],call:{tool:'exec',input:'cat release.log'}}});
  const posts:{path:string;body:{items:{askId:string;answer?:string}[]}}[]=[];
- async function open(width:number,mode:'light'|'dark'='light',withAsk=false):Promise<Page>{
+ async function open(width:number,mode:'light'|'dark'='light',withAsk=false,mixedInbox:boolean|'automation'=false):Promise<Page>{
   const page=await browser.newPage({viewport:{width:1680,height:1000},deviceScaleFactor:1,locale:'ko-KR',timezoneId:'Asia/Seoul'});
   await page.clock.setFixedTime(new Date('2026-12-09T09:30:00.000Z'));
   await page.addInitScript(()=>localStorage.setItem('agentos.chat.side','closed'));
@@ -74,6 +85,20 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
   await page.route(base+'/audit.html*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ko"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/tests/integration/ui-window-audit-harness.ts"></script></body></html>'}));
   await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
    const request=route.request(),url=new URL(request.url());
+   if(mixedInbox){
+    const mcpPath='/api/mcp/approvals/'+mcpId+'/decision',planPath=`/api/native-agent/sessions/${fixtureSession}/neon/plan/run`;
+    const result=(body:unknown)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
+    if(request.method()==='POST'&&(url.pathname===mcpPath||url.pathname===planPath)){
+     externalPosts.push({path:url.pathname,body:request.postDataJSON()});return result({});
+    }
+    if(url.pathname==='/api/mcp/approvals')return result({items:externalPosts.some(row=>row.path===mcpPath)?[]:[{
+     id:mcpId,runId:'run',sessionId:fixtureSession,server:'docs',tool:'read',args:'{"path":"release.md"}',requestedAt:'2026-12-09T09:24:00.000Z',expiresAt:'2026-12-09T10:00:00.000Z',origin:{kind:'owner'},status:'pending',decision:null,
+    }],recent:[]});
+    if(url.pathname==='/api/native-agent/dashboard/plans')return result({items:externalPosts.some(row=>row.path===planPath)?[]:[{
+     sessionId:fixtureSession,title:'릴리스 준비',card:{id:planId,revision:2,state:'ready',goal:'릴리스 계획',draft:null,reason:null,startedAt:'2026-12-09T09:20:00.000Z',durationMs:6400,tokens:1800,
+      plan:{assumptions:[],risks:[],nodes:[{id:'validate',title:'배포 목록 검증',task:'배포 목록을 읽고 검증합니다.',role:'task',dependsOn:[],check:'목록 검증 완료'}]}},
+    }]});
+   }
    if(request.method()==='POST'&&url.pathname.startsWith('/api/native-agent/questions/')){
     const body=JSON.parse(request.postData()??'{}') as {items:{askId:string;answer?:string}[]};
     posts.push({path:url.pathname,body});
@@ -95,7 +120,7 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
     const at='2026-12-09T09:29:00.000Z',event=(seq:number,type:string,payload:Record<string,unknown>)=>({...first,seq,type,payload,at});
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({...detail,lastSeq:Math.max(detail.lastSeq??0,63),events:[...detail.events,event(60,'tool.start',{toolCallId:'qa1',name:'ask_user',input:question}),event(61,'run.question',{askId:'q-live01',state:'asked',toolCallId:'qa1',ask:question}),event(62,'tool.result',{toolCallId:'qa1',name:'ask_user',isError:false,durationMs:5,summary:'Question q-live01 is shown to the owner; your run goes on.'})]})});
    }
-   if(reply&&url.pathname==='/api/native-agent/questions'){const body=reply.body as {questions:{askId:string}[]};return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({...body,questions:body.questions.filter(item=>!gone.has(item.askId))})});}
+   if(reply&&url.pathname==='/api/native-agent/questions'){const body=reply.body as {questions:{askId:string}[]};return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({...body,questions:[...body.questions,...(mixedInbox==='automation'?[extraTool,...automationRows]:[])].filter(item=>!gone.has(item.askId))})});}
    return route.fulfill({status:reply?200:404,contentType:'application/json',body:JSON.stringify(reply?reply.body:{error:{code:'unmocked',message:'없음'}})});
   });
   await page.goto(`${base}/audit.html?path=%2Ftask-console&width=${width}&height=820`);
@@ -214,6 +239,10 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
   await panel(page).getByLabel('전체 선택').check();
   const bar=panel(page).getByRole('toolbar',{name:'선택한 질문 처리'});
   await bar.getByRole('button',{name:'한 번 허용 1'}).click();
+  const review=panel(page).getByRole('region',{name:'일괄 허용 확인'});
+  expect(await review.innerText()).toContain('pnpm test --maxWorkers=2');
+  expect(posts).toHaveLength(0);
+  await review.getByRole('button',{name:'확인 후 허용'}).click();
   await expect.poll(()=>posts.length).toBe(1);
   expect(posts[0]!.body.items).toEqual([{askId:'q-a00003',answer:'한 번 허용'}]);
   await expect.poll(()=>rows.count()).toBe(4);
@@ -226,6 +255,124 @@ describe.skipIf(chrome===null)('질문함 in the real chat',()=>{
   expect(await panel(page).locator('[role="status"]').innerText()).toContain('건너뜀 2개');
   await page.close();
  });
+
+ it.each(['light','dark'] as const)('shows the dashboard at 390px in %s and confirms before running selected cards',async scheme=>{
+  posts.length=0;
+  const page=await open(390,scheme);
+  try{
+   const opener=page.locator('.chat-dashboard-button');
+   if(!await opener.isVisible())await page.getByRole('button',{name:'세션 목록',exact:true}).first().click();
+   await opener.focus();await page.keyboard.press('Enter');
+   const dashboard=page.getByRole('region',{name:'에이전트 대시보드'});
+   const usage=dashboard.getByRole('article',{name:'사용량',exact:true});
+   await usage.getByRole('button',{name:'Anthropic',exact:true}).click();
+   await usage.getByRole('button',{name:'Claude Sonnet',exact:true}).waitFor();
+   await usage.getByRole('button',{name:'7일',exact:true}).click();
+   await usage.getByRole('button',{name:'도구',exact:true}).click();
+   await usage.getByRole('region',{name:'도구 사용량 표'}).waitFor();
+   expect(await usage.getByRole('region',{name:'도구 사용량 표'}).innerText()).toContain('권한 거절');
+   const inbox=dashboard.getByRole('article',{name:'승인·질문 대기'});
+   const card=inbox.locator('li[data-kind=card]');await card.waitFor();
+   expect(await card.getByRole('checkbox').isChecked()).toBe(false);
+   await card.getByRole('checkbox').check();
+   await inbox.getByRole('toolbar').getByRole('button',{name:'한 번 허용 1'}).click();
+   const review=inbox.getByRole('region',{name:'일괄 허용 확인'});
+   expect(await review.innerText()).toContain('pnpm test --maxWorkers=2');
+   expect(posts).toHaveLength(0);
+   await review.getByRole('button',{name:'확인 후 허용'}).click();
+   await expect.poll(()=>posts.length).toBe(1);
+   await expect.poll(()=>card.count()).toBe(0);
+   const overflow=await dashboard.evaluate(node=>{
+    if(node.scrollWidth<=node.clientWidth+1)return [];
+    const edge=node.getBoundingClientRect().right;
+    return [...node.querySelectorAll('*')].filter(el=>!el.closest('.dash-table-scroll')&&el.getBoundingClientRect().right>edge+1).slice(0,15).map(el=>[el.tagName,el.className,el.textContent?.slice(0,50),el.getBoundingClientRect().right-edge]);
+   });
+   expect(overflow).toEqual([]);
+   expect(await dashboard.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
+  }finally{await page.close();}
+ },30_000);
+
+ it('reviews a tool, MCP request and plan together, then uses their existing endpoints',async()=>{
+  posts.length=0;externalPosts.length=0;
+  const page=await open(1200,'light',false,true);
+  try{
+   await page.locator('.chat-dashboard-button').click();
+   const inbox=page.getByRole('article',{name:'승인·질문 대기'});
+   const mcp=inbox.locator('li.chat-question-item').filter({hasText:'MCP 도구 승인'}),plan=inbox.locator('li.chat-question-item').filter({hasText:'Neon의 계획'}),tool=inbox.locator('li[data-kind=card]');
+   await mcp.waitFor();await plan.waitFor();await tool.waitFor();
+   await inbox.getByLabel('종류').selectOption('mcp');
+   expect(await plan.count()).toBe(0);expect(await tool.count()).toBe(0);
+   await inbox.getByLabel('종류').selectOption('');
+   for(const row of [tool,mcp,plan]){expect(await row.getByRole('checkbox').isChecked()).toBe(false);await row.getByRole('checkbox').check();}
+   await inbox.getByRole('toolbar').getByRole('button',{name:'한 번 허용 3'}).click();
+   const review=inbox.getByRole('region',{name:'일괄 허용 확인'}),summary=await review.innerText();
+   for(const text of ['pnpm test --maxWorkers=2','release.md','요청자 웹 콘솔','배포 목록 검증','할 일: 배포 목록을 읽고 검증합니다.','확인: 목록 검증 완료'])expect(summary).toContain(text);
+   expect(posts).toHaveLength(0);expect(externalPosts).toHaveLength(0);
+   await review.getByRole('button',{name:'확인 후 허용'}).click();
+   await expect.poll(()=>externalPosts.length).toBe(2);
+   expect(posts).toEqual([{path:'/api/native-agent/questions/answer',body:{items:[{askId:'q-a00003',answer:'한 번 허용'}]}}]);
+   expect(externalPosts).toEqual([{path:`/api/mcp/approvals/${mcpId}/decision`,body:{decision:'approve-once'}},{path:`/api/native-agent/sessions/${fixtureSession}/neon/plan/run`,body:{planId,revision:2}}]);
+   await expect.poll(()=>inbox.locator('li[data-kind=card],.mcp-approval,.neon-card').count()).toBe(0);
+  }finally{await page.close();}
+ },30_000);
+
+ it('keeps tool, question, MCP and automation decisions separate in a mixed selection',async()=>{
+  posts.length=0;externalPosts.length=0;
+  const page=await open(1200,'dark',false,'automation');
+  try{
+   await page.locator('.chat-dashboard-button').click();
+   const inbox=page.getByRole('article',{name:'승인·질문 대기'}),bar=inbox.getByRole('toolbar');
+   const tool1=inbox.getByRole('checkbox',{name:/웹에서 읽은 내용/}),tool2=inbox.getByRole('checkbox',{name:/로그를 읽을까요/});
+   const question=inbox.getByRole('checkbox',{name:/배포 대상은 어디로/});
+   const mcp=inbox.locator('li.chat-question-item').filter({hasText:'MCP 도구 승인'}).getByRole('checkbox');
+   const automation=inbox.locator('li.chat-question-item').filter({has:page.locator('.automation-approval-card')});
+   const schedule=(index:number)=>automation.nth(index).getByRole('checkbox');
+   await expect.poll(()=>automation.count()).toBe(3);
+   await inbox.getByLabel('질문 일괄 선택').check();
+   expect(await question.isChecked()).toBe(true);
+   for(const box of [tool1,tool2,mcp,schedule(0),schedule(1),schedule(2)])expect(await box.isChecked()).toBe(false);
+   for(const box of [tool1,tool2,mcp,schedule(0),schedule(1),schedule(2)])await box.check();
+   await bar.getByRole('button',{name:'한 번 허용 3'}).click();
+   const ordinaryReview=inbox.getByRole('region',{name:'일괄 허용 확인'}),summary=await ordinaryReview.innerText();
+   for(const text of ['pnpm test --maxWorkers=2','cat release.log','release.md'])expect(summary).toContain(text);
+   for(const text of ['배포 대상은 어디로','실행 정의'])expect(summary).not.toContain(text);
+   expect(posts).toEqual([]);expect(externalPosts).toEqual([]);
+   await ordinaryReview.getByRole('button',{name:'확인 후 허용'}).click();
+   await expect.poll(()=>externalPosts.length).toBe(1);
+   expect(posts).toEqual([{path:'/api/native-agent/questions/answer',body:{items:[{askId:'q-a00003',answer:'한 번 허용'},{askId:'q-a00006',answer:'한 번 허용'}]}}]);
+   expect(externalPosts).toEqual([{path:`/api/mcp/approvals/${mcpId}/decision`,body:{decision:'approve-once'}}]);
+   expect(await automation.count()).toBe(3);
+   await question.check();await schedule(0).check();
+   await bar.getByRole('button',{name:'닫기 1',exact:true}).click();
+   await expect.poll(()=>posts.length).toBe(2);
+   expect(posts[1]).toEqual({path:'/api/native-agent/questions/dismiss',body:{items:[{askId:'q-a00001'}]}});
+   await inbox.getByLabel('종류').selectOption('automation');
+   expect(await inbox.locator('li.chat-question-item').count()).toBe(3);
+   expect(await bar.getByRole('button',{name:'닫기',exact:true}).isDisabled()).toBe(true);
+   await schedule(0).check();await schedule(1).check();
+   await bar.getByRole('button',{name:'선택한 자동화 2개 승인'}).click();
+   const scheduleReview=inbox.getByRole('region',{name:'자동화 일괄 결정 확인'}),definition=await scheduleReview.innerText();
+   for(const text of ['실행 정의 1','실행 정의 2'])expect(definition).toContain(text);
+   expect(definition).not.toContain('실행 정의 3');
+   expect(posts).toHaveLength(2);
+   // A check made after review opened cannot add a new definition to the confirmed set.
+   await schedule(2).check();
+   await scheduleReview.getByRole('button',{name:'확인 후 승인'}).click();
+   await expect.poll(()=>posts.length).toBe(3);
+   expect(posts[2]).toEqual({path:'/api/native-agent/questions/answer',body:{items:[{askId:automationRows[0]!.askId,answer:'켜기'},{askId:automationRows[1]!.askId,answer:'삭제'}]}});
+   await expect.poll(()=>automation.count()).toBe(1);
+   await schedule(0).check();
+   const refuse=bar.getByRole('button',{name:'선택한 자동화 거절'}),reason=bar.getByLabel('선택한 자동화의 거절 이유');
+   expect(await refuse.isDisabled()).toBe(true);
+   await reason.fill('실행 시간 변경 필요');await refuse.click();
+   expect(await scheduleReview.innerText()).toContain('실행 시간 변경 필요');
+   expect(posts).toHaveLength(3);
+   await scheduleReview.getByRole('button',{name:'확인 후 거절'}).click();
+   await expect.poll(()=>posts.length).toBe(4);
+   expect(posts[3]).toEqual({path:'/api/native-agent/questions/answer',body:{items:[{askId:automationRows[2]!.askId,answer:'거절: 실행 시간 변경 필요'}]}});
+   await expect.poll(()=>automation.count()).toBe(0);
+  }finally{await page.close();}
+ },30_000);
 
  it.each([420,760,1200,1600])('fits at %ipx in light and dark: no sideways scroll, controls inside the panel, readable colours',async width=>{
   for(const mode of ['light','dark'] as const){

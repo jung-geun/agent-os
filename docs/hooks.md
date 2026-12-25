@@ -181,6 +181,24 @@ fi
 exit 0
 ```
 
+### 끝난 것과 기다리는 것 구별하기
+
+`Stop`과 `SubagentStop`의 입력에는 대화가 아직 기다리는 일이 들어갑니다. 테스트를 백그라운드로 돌려 두고 턴을 마친 것인지, 정말 끝난 것인지 훅이 구별할 수 있습니다.
+
+```json
+{"background_tasks":[{"id":"j-1a2b3c","type":"shell","status":"running","description":"exec \"npm test\"","command":"npm test"}],
+ "session_crons":[{"id":"…","schedule":"0 9 * * 1-5","recurring":true,"prompt":"…"}]}
+```
+
+- `background_tasks`: 백그라운드 명령(`shell`), 모니터(`monitor`), 하위 에이전트(`subagent`). 없으면 빈 배열입니다.
+- `session_crons`: 이 대화에서 실행을 시작하는 켜진 예약입니다.
+- 긴 값은 1000자에서 자르고 `… [+N chars]`를 붙입니다. 비밀 값은 가립니다.
+- 예: 기다리는 일이 있으면 막지 않기 → `jq -e '.background_tasks|length>0' >/dev/null && exit 0`
+
+### 설정 화면에서 시험하기
+
+설정 › 훅의 **시험**은 적용 중인 명령 훅을 지어낸 이벤트(`"hook_test":true`)로 한 번 실행하고, 종료 코드·출력·실제였다면 일어날 일을 보여 줍니다. 대화를 막거나 깨우지 않고 모델도 부르지 않습니다. 명령이 하는 일은 실제로 일어나므로 먼저 묻습니다. 20초가 지나면 멈춥니다. 깨우기와 모니터는 [background-work.md](background-work.md)에 있습니다.
+
 ## 7. Claude Code 훅 참조와의 대조표
 
 > 🆕는 이번에 추가한 구현을 뜻하며 Claude Code와 모든 경우에 동일하다는 뜻은 아닙니다. neo에서 훅 통합 시험 4개 파일의 65건 중 처음에 63건이 통과했습니다. 실패한 2건(권한 훅이 바꾼 인수의 타입, worktree 제거 시험의 도구 등록)을 고친 뒤 영향받는 5건을 다시 실행해 모두 통과했습니다. 타입 검사와 웹 빌드도 통과했습니다.
@@ -209,9 +227,9 @@ exit 0
 | `Notification` | 🔸 | `permission_prompt`(바로, 6초를 기다리지 않음)·`elicitation_dialog`만 |
 | `MessageDisplay` | ➖ | 답변은 웹·TUI·메신저가 각자 그립니다. 한곳에서 바꿀 화면이 없습니다 |
 | `SubagentStart` | 🆕 | `spawn_agent` 하위 에이전트가 시작·재개될 때, 맥락 추가. 외부 CLI 하위 에이전트에는 부르지 않습니다 |
-| `SubagentStop` | ✅🆕 | `agent_id`·`agent_type`·`agent_transcript_path`와 matcher 추가. `background_tasks`·`session_crons`는 ❌ |
+| `SubagentStop` | ✅🆕 | `agent_id`·`agent_type`·`agent_transcript_path`와 matcher 추가. `background_tasks`·`session_crons` 🆕 |
 | `TaskCreated` / `TaskCompleted` | 🔸 | `todo_write`가 새 항목을 만들거나 완료로 바꿀 때. 차단하면 그 `todo_write` 전체가 저장되지 않습니다. `task_id`는 항목 글로 만든 값입니다 |
-| `Stop` | 🔸 | 이어가기 상한 5번(문서는 8번), 턴·토큰 한도에 가까우면 부르지 않음. `additionalContext`로 이어가기 🆕. `background_tasks`·`session_crons`는 ❌ |
+| `Stop` | 🔸 | 이어가기 상한 5번(문서는 8번), 턴·토큰 한도에 가까우면 부르지 않음. `additionalContext`로 이어가기 🆕. `background_tasks`·`session_crons` 🆕 |
 | `StopFailure` | 🆕 | 메인 실행이 실패로 끝날 때 |
 | `Interrupt` | 🆕 | 메인 실행이 취소될 때. `user`/`stop`과 `user`/`permission_denied`, 훅이 멈춘 때는 `system`/`permission_denied` |
 | `TeammateIdle` | ➖ | 에이전트 팀이 없습니다 |
@@ -265,7 +283,7 @@ exit 0
 | `if`의 Bash 하위 명령, `VAR=값` 제거, `$()`·백틱 안, 명령 이름보다 자세한 패턴과 `$VAR` | 🆕 문서의 표 5줄을 그대로 테스트 |
 | 나눌 수 없는 Bash 명령은 훅 실행 | 🆕 |
 | 경로 패턴(`*.ts`, `src/**`, `**/src/**`, `~/`, `//절대`) | 🆕 |
-| `Bash` matcher가 Monitor에도 | ➖ Monitor 도구가 없습니다 |
+| `Bash` matcher가 Monitor에도 | ✅ 모니터는 `exec`의 `monitor` 옵션이라 `Bash` matcher와 `if`가 그대로 적용됩니다 |
 
 ### 7.4 종료 코드와 JSON
 
