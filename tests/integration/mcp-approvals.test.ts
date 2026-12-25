@@ -75,6 +75,7 @@ describe('approval of MCP tool calls',()=>{
   await approvals.decide(item!.id,{decision:'deny',reason:'너무 위험함'},{kind:'owner'});
   const result=await running;
   expect(result.isError).toBe(true);expect(result.content[0]!.text).toMatch(/^Denied: the owner refused/);expect(result.content[0]!.text).toContain('너무 위험함');
+  expect(result).toMatchObject({details:{permissionRefused:true}});
   expect(audits.find(entry=>entry.type==='mcp_approval.denied')!.payload).toMatchObject({reason:'너무 위험함'});
  },30000);
 
@@ -82,6 +83,7 @@ describe('approval of MCP tool calls',()=>{
   await build({expiryMs:150});await service!.create(stdio());
   const result=await call(await toolOf(),{text:'x'});
   expect(result.isError).toBe(true);expect(result.content[0]!.text).toMatch(/did not approve.*expired/);
+  expect(result).toMatchObject({details:{permissionRefused:false}});
   expect((await approvals.list()).recent[0]).toMatchObject({status:'expired'});
   expect(audits.some(entry=>entry.type==='mcp_approval.expired')).toBe(true);
  },30000);
@@ -314,6 +316,7 @@ describe('MCP approvals in Discord',()=>{
   expect(audits.find(entry=>entry.type==='mcp_approval.approved')!.payload).toMatchObject({byKind:'discord',byUserId:OWNER});
   // Posted once only.
   expect(cards()).toHaveLength(0);expect(discord.deleted).toHaveLength(1);
+  expect(discord.deleted.filter(item=>item.channel===DM)).toMatchObject([{message:id}]);
  },30000);
 
  it('denies with the ❌ button after a restart of the same card, and shows a decision made in the web',async()=>{
@@ -329,14 +332,19 @@ describe('MCP approvals in Discord',()=>{
   expect(cards()).toHaveLength(1);
   await callbackOf(discord.interact(3,id,{custom_id:buttons[2]!.custom_id,component_type:2},OWNER,DM));
   await until(()=>discord.deleted.some(item=>item.message===id&&item.content.includes('거부됨')),'denied card gone');
+  expect(discord.edits.filter(edit=>edit.message===id).at(-1)?.body.components).toEqual([]);
   expect(approvals.get(buttons[2]!.custom_id.split(':')[1]!)).toMatchObject({status:'denied',decision:{by:{kind:'discord',userId:OWNER}}});
   // A second request decided in the web: its card is edited to the result.
   const again=call(await toolOf({runId:'run-2',sessionId:'sess-1',role:'main'}),{text:'b'});
-  await until(()=>cards().length===1,'second card');
+  await until(()=>cards().length===1&&discord.deleted.length===1,'second card, first already removed');
   const [item]=await pendingCount(1);
   await approvals.decide(item!.id,{decision:'approve-once'},{kind:'owner'});
   await again;
-  await until(()=>discord.deleted.some(item=>item.message!==id&&item.content.includes('승인됨')),'web decision shown');
+  await until(()=>discord.deleted.some(item=>item.message!==id&&item.content.includes('승인됨')),'web decision edited and removed');
+  const decided=discord.deleted.find(item=>item.message!==id)!;
+  expect(discord.edits.filter(edit=>edit.message===decided.message).at(-1)?.body.components).toEqual([]);
+  expect(discord.deleted.filter(item=>item.channel===DM)).toHaveLength(2);
+  expect(cards()).toHaveLength(0);
  },30000);
 });
 

@@ -1,3 +1,4 @@
+import {DashboardUsage,type DashboardUsagePeriod} from '@agent-os/contracts/native-dashboard';
 import {CliModelTiers,CliUsageStats,CliTasks,type CliModelTierChange,type CliUsageRange} from '@agent-os/contracts/cli-models';
 import type {NativeTier} from '@agent-os/contracts/native-agent';
 import {request as httpRequest,type IncomingMessage} from 'node:http';
@@ -82,9 +83,11 @@ export class ControlClient {
   }
   return schema.parse(data);
  }
+ checkModelAccess(connectionId:string,modelId:string){return this.call('POST','/api/cli/model-connections/'+encodeURIComponent(connectionId)+'/model-access',z.object({state:z.enum(['confirmed','refused','unchanged']),message:z.string()}),{modelId});}
  modelTiers(){return this.call('GET','/api/cli/model-tiers',CliModelTiers);}
  setModelTier(tier:NativeTier,change:CliModelTierChange){return this.call('PUT','/api/cli/model-tiers/'+encodeURIComponent(tier),CliModelTiers,change);}
  refreshProvider(key:string){return this.call('POST','/api/cli/model-providers/'+encodeURIComponent(key)+'/refresh',CliModelTiers);}
+ dashboardUsage(period:DashboardUsagePeriod){return this.call('GET',`/api/cli/usage?period=${period}&tzOffset=${new Date().getTimezoneOffset()}`,DashboardUsage);}
  usageStats(range:CliUsageRange){return this.call('GET','/api/cli/stats?range='+encodeURIComponent(range),CliUsageStats);}
  /** The sub-agents and background jobs of all conversations, those of `sessionId` first (← ←). A Control without the route answers 404. */
  tasks(sessionId?:string){return this.call('GET','/api/cli/tasks'+(sessionId?'?session='+encodeURIComponent(sessionId):''),CliTasks);}

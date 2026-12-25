@@ -57,8 +57,16 @@ export interface HookContext {
  /** Told when the model will read something an http or mcp_tool hook answered. */
  external?:()=>void;
  /** Wakes the conversation with a background hook's words (`asyncRewake`). */
- wake?:(text:string)=>Promise<unknown>;
+ wake?:(text:string,hook:string)=>Promise<unknown>;
+ /** Work of the conversation that goes on by itself, and its schedules: Stop and SubagentStop input. */
+ waiting?:()=>Promise<HookWaiting>;
 }
+/** `background_tasks` and `session_crons` of Claude Code's Stop input: "finished" or "waiting for background work". */
+export interface HookBackgroundTask {id:string;type:string;status:string;description:string;command?:string;agent_type?:string}
+export interface HookSessionCron {id:string;schedule:string;recurring:boolean;prompt:string}
+export interface HookWaiting {background_tasks:HookBackgroundTask[];session_crons:HookSessionCron[]}
+/** The documented cut of a long field: 1000 characters and how many are left out. */
+export const hookField=(text:string,max=1000)=>text.length>max?text.slice(0,max)+'… [+'+(text.length-max)+' chars]':text;
 export interface HookRunOptions {match?:readonly string[]|null;tool?:string;call?:unknown;signal?:AbortSignal}
 
 const sha256=(text:string)=>createHash('sha256').update(text).digest('hex');
@@ -322,6 +330,21 @@ export class LifecycleHooks {
   for(const notice of outcome.notices)context.say?.('🪝 '+this.mask(notice));
   return outcome;
  }
+ /**
+  * The settings screen's 시험: one approved command hook, run once with a made-up event. No conversation hears of it: nothing is blocked,
+  * nobody is woken and no model is called; the command itself does whatever it does.
+  */
+ async test(id:string,cwd:string):Promise<{outcome:string;exitCode:number|null;timedOut:boolean;durationMs:number;output:string;effect:string}>{
+  const handler=(await this.listing(cwd)).files.filter(file=>file.status==='active').flatMap(file=>file.handlers).find(item=>item.id===id);
+  if(!handler)throw Object.assign(new Error('적용 중인 훅 가운데 그런 훅이 없습니다.'),{code:'hook_missing'});
+  if(handler.type!=='command')throw Object.assign(new Error('명령 훅만 시험할 수 있습니다. 다른 유형은 외부 요청이나 모델 사용량이 생깁니다.'),{code:'hook_refused'});
+  const context:HookContext={sessionId:'hook-test',transcriptPath:'',cwd,projectHooks:true},input=JSON.stringify({session_id:'hook-test',transcript_path:'',cwd,permission_mode:'default',hook_event_name:handler.event,hook_test:true,...isToolEvent(handler.event)?{tool_name:'Bash',tool_input:{command:'echo hook-test'},tool_use_id:'hook-test'}:{},...handler.event==='Stop'||handler.event==='SubagentStop'?{stop_hook_active:false,last_assistant_message:'훅 시험입니다.',background_tasks:[],session_crons:[]}:{},...handler.event==='UserPromptSubmit'?{prompt:'훅 시험입니다.'}:{}});
+  const result=await runHookCommand({...handler,timeoutSec:Math.min(handler.timeoutSec,hookLimits.testSec)},input,cwd,undefined,cwd);
+  this.record(handler.event,result,context);
+  const last=this.recentRuns.at(-1)!,two=result.exitCode===2;
+  const effect=result.timedOut?hookLimits.testSec+'초 안에 끝나지 않아 시험을 멈췄습니다. 실제로는 '+handler.timeoutSec+'초까지 기다립니다.':result.exitCode===null?'실행하지 못했습니다.':handler.background==='rewake'?two?'실제였다면 대화를 깨우고 아래 내용을 전합니다.':'실제였다면 대화를 깨우지 않습니다(종료 코드 2일 때만 깨웁니다).':handler.background?'백그라운드 훅이라 결과가 작업을 막지 않습니다.':two?'실제였다면 막거나 계속하게 하고, 아래 내용을 이유로 전합니다.':result.exitCode===0?'실제였다면 그대로 진행합니다(출력한 JSON이 있으면 그 지시를 따릅니다).':'실제였다면 경고만 남기고 진행합니다.';
+  return {outcome:last.outcome,exitCode:result.exitCode,timedOut:result.timedOut,durationMs:result.durationMs,output:clip(this.mask([result.stderr.trim(),result.stdout.trim(),result.error??''].filter(Boolean).join('\n')),2000),effect};
+ }
  private noticed:readonly HookFileView[]=[];
  /**
   * ConfigChange: a hook file that differs from when it was last read (not by the settings screen). Noticed at the next event, told once,
@@ -391,7 +414,7 @@ export class LifecycleHooks {
    if(handler.background==='rewake'&&result.exitCode===2){
     const text=hookWakePrefix+' ('+clip(oneLine(hookLabel(handler)),80)+', 종료 코드 2):\n'+longHookText(result.stderr.trim()||result.stdout.trim()||'(내용 없음)',null);
     const count=this.wakes.get(context.sessionId)??0;
-    if(context.wake&&count<hookLimits.rewakes){this.wakes.set(context.sessionId,count+1);await context.wake(text);}
+    if(context.wake&&count<hookLimits.rewakes){this.wakes.set(context.sessionId,count+1);await context.wake(text,this.mask(hookLabel(handler)));}
     else this.later(context.sessionId,handler.id,text);
     return;
    }
@@ -503,7 +526,7 @@ export function stopFailureType(code:string|null,message:string|null):string{
 }
 
 export interface HookTask {content:string;status:string}
-export interface HookRunInit {/** A child's: its definition's name, else its role. */agentType?:string;transcripts?:{main:string;own:string};sandbox?:boolean;sessionId:string;transcriptPath:string;cwd:string;projectDir?:string;projectHooks:()=>boolean;subagent:boolean;permissionMode:()=>Promise<string>;signal?:AbortSignal;facts?:HookContext['facts'];say?:HookContext['say'];save?:HookContext['save'];wake?:HookContext['wake'];judge?:HookContext['judge'];external?:HookContext['external']}
+export interface HookRunInit {/** A child's: its definition's name, else its role. */agentType?:string;transcripts?:{main:string;own:string};sandbox?:boolean;sessionId:string;transcriptPath:string;cwd:string;projectDir?:string;projectHooks:()=>boolean;subagent:boolean;permissionMode:()=>Promise<string>;signal?:AbortSignal;facts?:HookContext['facts'];say?:HookContext['say'];save?:HookContext['save'];wake?:HookContext['wake'];waiting?:HookContext['waiting'];judge?:HookContext['judge'];external?:HookContext['external']}
 /** The hooks of one agent run: what they add to calls, and how often Stop hooks sent it back. */
 export class HookRun {
  /** One line per tool call a hook spoke about (tool.result `hook`). */
@@ -630,8 +653,8 @@ export class HookRun {
  /** Stop / SubagentStop: the text to send the agent back with, or null to let it stop. */
  async stop(message:unknown):Promise<string|null>{
   if(this.continues>=hookLimits.stopContinues)return null;
-  const context=await this.context(),event:HookEvent=this.init.subagent?'SubagentStop':'Stop';
-  const outcome=await this.hooks.run(event,context,{stop_hook_active:this.stopActive,last_assistant_message:textOfMessage(message),...this.init.subagent?this.agentFields():{}},this.options(this.init.subagent?this.agentNames():null));
+  const context=await this.context(),event:HookEvent=this.init.subagent?'SubagentStop':'Stop',waiting=await this.init.waiting?.();
+  const outcome=await this.hooks.run(event,context,{stop_hook_active:this.stopActive,last_assistant_message:textOfMessage(message),...waiting??{},...this.init.subagent?this.agentFields():{}},this.options(this.init.subagent?this.agentNames():null));
   if(!outcome.ran||outcome.stop||!outcome.block&&!outcome.context){this.stopActive=false;return null;}
   this.stopActive=true;this.continues++;
   const count='('+this.continues+'/'+hookLimits.stopContinues+')';

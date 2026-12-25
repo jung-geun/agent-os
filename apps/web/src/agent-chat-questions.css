@@ -45,6 +45,7 @@
 .chat-question-full{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:#1d2a38}
 .chat-question-call strong{display:block;margin-bottom:2px}
 .chat-question-call pre{margin:0;max-height:160px;overflow:auto;padding:6px 8px;border-radius:4px;background:#1f2933;color:#e8eef4;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-questions .chat-question-review-input{box-sizing:border-box;min-width:0;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
 .chat-question-options{margin:0;padding-left:18px}
 .chat-question-note{margin:0;font-size:12px}
 .chat-question-form{display:grid;gap:6px;min-width:0}

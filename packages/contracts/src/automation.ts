@@ -1,3 +1,4 @@
+import {AutomationApprovalCard} from './automation-approval.ts';
 import {z} from 'zod';
 import {NativeEffort} from './native-agent.ts';
 import {DestinationMetadata,ForwardDestination,ReportRoute,ReportRouteInEffect} from './report-route.ts';
@@ -275,7 +276,7 @@ export const automationLimits={historyPerAutomation:200,perHour:30,webhookPerHou
 export const AutomationView=Automation.extend({deferred:AutomationDeferred.optional(),nextRun:z.string().nullable(),/** Where its reports go now (its own route, its project's, or the DM). */reportRoute:ReportRouteInEffect.optional(),/** The project it belongs to (absent: none, or the project is gone). */project:z.object({id:z.uuid(),slug:z.string(),name:z.string()}).nullable().optional(),last:AutomationHistoryEntry.nullable(),running:z.boolean(),/** Webhook triggers: whether a secret is set (never the secret itself). */webhook:z.object({hasSecret:z.boolean()}).optional(),/** Email triggers: whether a password is set, and the last check (never the password). */email:z.object({hasPassword:z.boolean(),lastCheckAt:z.string().nullable(),lastError:z.string().nullable()}).optional()});
 export type AutomationView=z.infer<typeof AutomationView>;
 /** GET /api/automations (with ?history=1 also `history`, the latest runs of all automations, newest first). */
-export const AutomationList=z.object({destinations:z.array(DestinationMetadata).optional(),items:z.array(AutomationView),timezone:z.string(),events:z.array(AutomationEventName),history:z.array(AutomationHistoryEntry).optional(),/** The configured public HTTPS origin (webhook URLs are built from it); absent: use the page's own origin. */publicOrigin:z.string().optional()}).strict();
+export const AutomationList=z.object({approvals:z.array(AutomationApprovalCard).optional(),destinations:z.array(DestinationMetadata).optional(),items:z.array(AutomationView),timezone:z.string(),events:z.array(AutomationEventName),history:z.array(AutomationHistoryEntry).optional(),/** The configured public HTTPS origin (webhook URLs are built from it); absent: use the page's own origin. */publicOrigin:z.string().optional()}).strict();
 export type AutomationList=z.infer<typeof AutomationList>;
 /** GET /api/automations/:id/history, newest first. */
 export const AutomationHistory=z.object({items:z.array(AutomationHistoryEntry)}).strict();

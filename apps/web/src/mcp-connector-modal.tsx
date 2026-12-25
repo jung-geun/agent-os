@@ -1,6 +1,6 @@
 import {useEffect,useId,useLayoutEffect,useRef,useState,type FormEvent,type KeyboardEvent} from 'react';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
-import {McpConnectorCheck,McpConnectorConnected,McpConnectorFinish,gogServices,mcpConnectorAuthLabels,mcpConnectorKindLabels,mcpConnectorRequirementLabels,mcpConnectors,mcpOAuthCallbackPath,
+import {McpConnectorCheck,McpConnectorConnected,McpConnectorFinish,McpWorkspaceConnected,workspaceSetupUrl,gogServices,mcpConnectorAuthLabels,mcpConnectorKindLabels,mcpConnectorRequirementLabels,mcpConnectors,mcpOAuthCallbackPath,
  type McpConnectorField,type McpConnectorList,type McpConnectorRequirement,type McpConnectorValues,type McpConnectorVariant} from '@agent-os/contracts/mcp-connectors';
 import {mcpTransportLabels,type McpServerView,type McpTransport} from '@agent-os/contracts/mcp-servers';
 import {api} from './api.ts';
@@ -52,8 +52,9 @@ export function GoogleClientBox({google,startOpen=false}:{google:McpConnectorLis
    <button type="button" className="secondary" aria-expanded={open} onClick={()=>setOpen(value=>!value)}>{open?'닫기':ready?'바꾸기':'설정'}</button>
    {ready&&!open&&<button type="button" className="secondary" disabled={busy} onClick={()=>remove.mutate()}>삭제</button>}
   </div>
-  <p className="mcp-help">Google 캘린더(공식)·BigQuery·Compute Engine·Google Home 서버는 Google 로그인에 소유자의 OAuth 클라이언트가 필요합니다(Google은 자동 등록을 지원하지 않습니다). 한 번 넣으면 이 서버들이 같이 씁니다.</p>
+  <p className="mcp-help">Google Workspace·AdSense·BigQuery·Compute Engine·Google Home 서버는 Google 로그인에 소유자의 OAuth 클라이언트가 필요합니다(Google은 자동 등록을 지원하지 않습니다). 한 번 넣으면 이 서버들이 같이 씁니다.</p>
   {open&&<form className="mcp-google-form" onSubmit={submit}>
+   <p><a href={workspaceSetupUrl} target="_blank" rel="noreferrer">Google Workspace 개인용 빠른 설정</a></p>
    <ol className="mcp-google-steps">
     <li>Google Cloud 콘솔 › API 및 서비스 › 사용자 인증 정보에서 <strong>OAuth 클라이언트 ID</strong>(애플리케이션 유형: 웹 애플리케이션)를 만듭니다.</li>
     <li>승인된 리디렉션 URI에 아래 주소를 넣습니다. AgentOS를 여는 주소가 여러 개면 각각 넣으세요.<CopyField label="리디렉션 URI" value={window.location.origin+mcpOAuthCallbackPath}/></li>
@@ -215,11 +216,38 @@ function TypeOverview({type,entry,headingId,onConnect}:{type:ConnectorType;entry
      :<ul className="conn-needs">{variant.requirements.map(need=>{const missing=type.missing.includes(need);
       return <li key={need} className={missing?'is-missing':'is-ok'}><span className="mcp-requirement-mark" aria-hidden="true">{missing?'!':'✓'}</span>{mcpConnectorRequirementLabels[need as McpConnectorRequirement]??need}<small>{missing?'필요':'준비됨 (간단 확인)'}</small></li>;})}</ul>}
     {variant.googleApis&&<p className="mcp-help">Google Cloud 프로젝트에서 켤 API: {variant.googleApis.join(', ')}</p>}
-    <ul className="mcp-setup-notes">{variant.setup.map(line=><li key={line}>{line}</li>)}</ul>
+    <ul className="mcp-setup-notes">{variant.setup.map(line=><li key={line}>{line.startsWith('gcloud auth ')?<code className="conn-command">{line}</code>:line}</li>)}</ul>{variant.docs&&<p><a href={variant.docs.url} target="_blank" rel="noreferrer">{variant.docs.label}</a></p>}
    </section>
   </div>
   <div className="conn-pane-footer"><span className="conn-footer-start"/><button type="button" onClick={onConnect}>연결</button></div>
  </div>;
+}
+
+function WorkspaceSetup({entry,google,onPick}:{entry:ConnectorEntry;google:McpConnectorList['google'];onPick:(key:string,serverId?:string)=>void}){
+ const client=useQueryClient();
+ const [products,setProducts]=useState<Record<string,boolean>>({});
+ const variants=entry.definition.variants;
+ const ready=google.configured&&google.hasSecret;
+ const ids=Object.keys(products);
+ const connect=useMutation({retry:false,mutationFn:async()=>McpWorkspaceConnected.parse(await api('/api/mcp-connectors/google-workspace/connect-products',{products:ids.map(variant=>({variant,allowWrite:products[variant]}))})),onSuccess:()=>refreshMcp(client)});
+ return <div className="conn-pane"><div className="conn-pane-body">
+  <h3>Workspace 제품 선택</h3>
+  <p>제품마다 서버가 하나씩 만들어집니다. 필요한 제품만 골라 저장한 뒤 각 서버에 로그인하세요.</p>
+  <p><a href={workspaceSetupUrl} target="_blank" rel="noreferrer">Google 개인용 빠른 설정</a>에서 웹 클라이언트를 만들거나, 기존 클라이언트에서 “AI 기반 에이전트에 이 클라이언트 사용”을 선택하세요.</p>
+  <CopyField label="리디렉션 URI" value={window.location.origin+mcpOAuthCallbackPath}/>
+  {!ready&&<GoogleClientBox google={google} startOpen/>}
+  {connect.data?<ul className="mcp-setup-notes">{connect.data.connections.map(({server})=>{
+   const ref=entry.servers.find(ref=>ref.server.id===server.id);
+   return <li key={server.id}><button type="button" className="secondary" disabled={!ref} onClick={()=>onPick('google-workspace/'+ref?.server.variant,server.id)}>{server.name} · {ref?.server.auth==='logged-in'?'관리':'로그인 필요'}</button></li>;
+  })}</ul>:<fieldset className="mcp-workspace-products" disabled={connect.isPending}><legend>제품 (기본 읽기 전용)</legend>
+   {variants.map(variant=><div key={variant.id}>
+    <label><input type="checkbox" checked={Object.hasOwn(products,variant.id)} onChange={event=>{const checked=event.target.checked;setProducts(prev=>{const next={...prev};if(checked)next[variant.id]=false;else delete next[variant.id];return next;});}}/> {variant.title}</label>
+    {Object.hasOwn(products,variant.id)&&variant.writeScopes&&<label><input type="checkbox" checked={products[variant.id]===true} onChange={event=>setProducts(prev=>({...prev,[variant.id]:event.target.checked}))}/> {variant.title} 쓰기 허용</label>}
+    <small>{variant.description}</small>
+   </div>)}
+  </fieldset>}
+  {connect.error&&<p role="alert" className="mcp-notice is-error">{errorText(connect.error)}</p>}
+ </div>{!connect.data&&<div className="conn-pane-footer"><span className="conn-footer-start"/><button type="button" disabled={!ready||!ids.length||connect.isPending} onClick={()=>connect.mutate()}>선택한 제품 저장</button></div>}</div>;
 }
 
 /** Vertical tabs: the arrow keys move between them (WAI-ARIA tabs pattern). */
@@ -240,6 +268,7 @@ export function ConnectorModal({entry,google,initialServerId,onClose}:{entry:Con
   const ref=entry.servers.find(item=>item.server.id===initialServerId)??entry.servers.find(item=>item.server.state==='connected')??entry.servers[0];
   return ref?typeOf(ref):(entry.types.find(type=>type.variant.recommended)??entry.types[0])?.key??'';
  });
+ const [workspace,setWorkspace]=useState(entry.definition.id==='google-workspace'&&entry.servers.length===0);
  const [setup,setSetup]=useState(false),[serverId,setServerId]=useState<string|null>(initialServerId??null);
  const [dirty,setDirty]=useState(false),[notice,setNotice]=useState('');
  const type=entry.types.find(item=>item.key===typeKey)??entry.types[0];
@@ -248,7 +277,7 @@ export function ConnectorModal({entry,google,initialServerId,onClose}:{entry:Con
  const view=current?servers.data?.items.find(item=>item.id===current.server.id):undefined;
  const usedTypes=entry.types.filter(item=>entry.servers.some(ref=>typeOf(ref)===item.key)).length;
  const connected=entry.state==='connected';
- const pick=(key:string)=>{setTypeKey(key);setSetup(false);setServerId(null);setDirty(false);setNotice('');};
+ const pick=(key:string,chosenId?:string)=>{setWorkspace(false);setTypeKey(key);setSetup(false);setServerId(chosenId??null);setDirty(false);setNotice('');};
  const panelHeading=id+'-panel-title';
  return <UiModal labelledBy={id+'-title'} onClose={onClose} confirmClose={dirty?unsavedQuestion:null} className="conn-modal">
   <div className="conn-modal-grid">
@@ -260,18 +289,19 @@ export function ConnectorModal({entry,google,initialServerId,onClose}:{entry:Con
      <p className="conn-modal-count">{entry.types.length}개 유형 중 {usedTypes}개 연결됨</p>
     </div>
     <p className="conn-modal-description">{entry.definition.description}</p>
-    <div className="conn-type-list" role="tablist" aria-orientation="vertical" aria-label="연결 방식" onKeyDown={moveTab}>
+    {entry.definition.id==='google-workspace'&&<button type="button" className="secondary" onClick={()=>{setWorkspace(true);setSetup(false);}}>Workspace 제품 선택</button>}
+    <div className={'conn-type-list'+(entry.definition.id==='google-workspace'?' workspace-types':'')} role="tablist" aria-orientation="vertical" aria-label="연결 방식" onKeyDown={moveTab}>
      {entry.types.map(item=>{const used=entry.servers.filter(ref=>typeOf(ref)===item.key);const selected=item.key===type?.key;
-      return <button key={item.key} type="button" role="tab" id={id+'-tab-'+item.key} aria-selected={selected} aria-controls={id+'-panel'} tabIndex={selected?0:-1}
+      return <button key={item.key} type="button" role="tab" id={id+'-tab-'+item.key} aria-selected={!workspace&&selected} aria-controls={id+'-panel'} tabIndex={selected?0:-1}
        className={'conn-type'+(selected?' is-selected':'')} onClick={()=>pick(item.key)}>
        <span className="conn-type-title">{item.title}</span>
-       <span className="conn-type-sub">{used.length?(used.length>1?'연결됨 '+used.length+'개':'연결됨'):item.variant.recommended?'권장 · '+typeMeta(item.variant):typeMeta(item.variant)}</span>
+       <span className="conn-type-sub">{used.length?(used.some(ref=>ref.server.auth==='needs-login'||ref.server.auth==='expired')?'로그인 필요':used.length>1?'연결됨 '+used.length+'개':'연결됨'):item.variant.recommended?'권장 · '+typeMeta(item.variant):typeMeta(item.variant)}</span>
       </button>;})}
     </div>
    </aside>
    <div className="conn-modal-main" role="tabpanel" id={id+'-panel'} aria-labelledby={type?id+'-tab-'+type.key:undefined}>
     {notice&&<p className="mcp-notice conn-modal-notice" role="status">{notice}</p>}
-    {!type?<p className="mcp-help">이 컴퓨터에서 쓸 수 있는 연결 방식이 없습니다.</p>
+    {workspace?<WorkspaceSetup entry={entry} google={google} onPick={pick}/>:!type?<p className="mcp-help">이 컴퓨터에서 쓸 수 있는 연결 방식이 없습니다.</p>
      :setup?<ConnectorSetup key={type.key} type={type} google={google} onNotice={setNotice} onDirty={setDirty} onBack={()=>{setSetup(false);setDirty(false);}} onDone={saved=>{setSetup(false);setDirty(false);setServerId(saved);}}/>
      :current?<>
       <header className="conn-type-head conn-type-head-manage">

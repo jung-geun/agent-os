@@ -40,6 +40,41 @@ function details(handler:Handler):string[]{
  ];
 }
 
+interface TestResult {outcome:string;exitCode:number|null;durationMs:number;output:string;effect:string}
+/** Runs one command hook once with a made-up event: no conversation is blocked or woken by it. */
+function HookTest({handler,busy}:{handler:Handler;busy:boolean}){
+ const [running,setRunning]=useState(false),[result,setResult]=useState<TestResult|null>(null),[error,setError]=useState(''),cache=useQueryClient();
+ async function run(){
+  if(!window.confirm('이 훅의 명령을 지금 한 번 실행할까요?\n대화에는 영향이 없지만, 명령이 하는 일(파일 수정, 요청 등)은 실제로 일어납니다.\n\n'+handler.command))return;
+  setRunning(true);setResult(null);setError('');
+  try{setResult(await api<TestResult>('/api/agent-hooks/hooks/'+encodeURIComponent(handler.id)+'/test',{},'POST'));void cache.invalidateQueries({queryKey:['agent-hooks']});}
+  catch(caught){setError(errorText(caught));}
+  finally{setRunning(false);}
+ }
+ return <>
+  <button type="button" className="secondary" disabled={busy||running} aria-label={'시험: '+handler.event+' '+handler.command} onClick={()=>void run()}>{running?'시험 중…':'시험'}</button>
+  {error&&<p className="error" role="alert">{error}</p>}
+  {result&&<div className="hooks-test" role="status"><strong>{outcomeLabel[result.outcome]??result.outcome} · {result.exitCode===null?'종료 코드 없음':'종료 코드 '+result.exitCode} · {(result.durationMs/1000).toFixed(1)}초</strong><p>{result.effect}</p>{result.output&&<pre tabIndex={0} aria-label="시험 출력">{result.output}</pre>}</div>}
+ </>;
+}
+
+/** What `gh` says about the checks of the pushed branch, waited for in the background; it wakes the conversation only when they fail. */
+export const ciExample='input=$(cat); printf %s "$input" | grep -q "git push" || exit 0; out=$(gh pr checks --watch --fail-fast 2>&1) && exit 0; printf "CI가 실패했습니다. 원인을 확인하고 고치세요.\\n%s\\n" "$(printf %s "$out" | tail -n 20)" >&2; exit 2';
+/** The three things a hook can do with the agent's work, in plain words, and one that can be added as it is. */
+function HookWays({busy,act}:{busy:boolean;act:(run:()=>Promise<unknown>)=>Promise<void>}){
+ return <details className="hooks-ways">
+  <summary>훅으로 할 수 있는 세 가지</summary>
+  <dl>
+   <dt>끝내지 못하게 막기</dt><dd>에이전트가 답을 마치려 할 때 확인하고, 모자라면 이유를 주어 계속 일하게 합니다. 예: 테스트가 실패하면 고칠 때까지. <code>Stop</code> 이벤트에서 종료 코드 2.</dd>
+   <dt>백그라운드로 실행</dt><dd>에이전트를 기다리게 하지 않고 옆에서 실행합니다. 예: 기록 남기기, 알림 보내기. <code>async</code>.</dd>
+   <dt>끝나면 깨우기</dt><dd>백그라운드로 기다리다가 알릴 일이 생기면 쉬고 있는 대화도 다시 시작합니다. 예: CI 실패. <code>asyncRewake</code>에서 종료 코드 2. 사람이 다시 말하기 전까지 3번만 깨웁니다.</dd>
+  </dl>
+  <p>예시: <code>git push</code> 뒤에 GitHub CI를 백그라운드로 기다리고, 실패하면 대화를 깨웁니다. <code>gh</code> 로그인과 열린 PR이 필요하며 10분까지 기다립니다.</p>
+  <pre tabIndex={0} aria-label="CI 대기 훅 예시">{ciExample}</pre>
+  <button type="button" className="secondary" disabled={busy} onClick={()=>void act(()=>api('/api/agent-hooks/hooks',{event:'PostToolUse',matcher:'Bash',handler:{type:'command',command:ciExample,if:'Bash(git push *)',asyncRewake:true},timeoutSec:600},'POST'))}>이 예시를 전역 훅으로 추가</button>
+ </details>;
+}
+
 function HookFile({file,busy,act}:{file:FileView;busy:boolean;act:(run:()=>Promise<unknown>)=>Promise<void>}){
  const waiting=file.kind==='project'&&(file.status==='pending'||file.status==='changed')&&!!file.hash;
  return <li className="hooks-file" data-status={file.status}>
@@ -69,6 +104,7 @@ function HookFile({file,busy,act}:{file:FileView;busy:boolean;act:(run:()=>Promi
     <div className="hooks-handler-side">
      <small>{handler.timeoutSec}초{handler.disabled?' · 꺼짐':''}</small>
      <button type="button" className="secondary" disabled={busy} onClick={()=>void act(()=>api('/api/agent-hooks/hooks/'+encodeURIComponent(handler.id),{disabled:!handler.disabled},'PUT'))} aria-label={(handler.disabled?'켜기: ':'끄기: ')+handler.event+' '+handler.command}>{handler.disabled?'켜기':'끄기'}</button>
+     {file.status==='active'&&(handler.type??'command')==='command'&&<HookTest handler={handler} busy={busy}/>}
      {file.kind==='global'&&file.status==='active'&&<button type="button" className="secondary" disabled={busy} onClick={()=>{if(window.confirm('이 훅을 전역 훅 파일에서 지울까요?\n'+handler.event+': '+handler.command))void act(()=>api('/api/agent-hooks/hooks/'+encodeURIComponent(handler.id),undefined,'DELETE'));}} aria-label={'삭제: '+handler.event+' '+handler.command}>삭제</button>}
     </div>
    </li>)}
@@ -85,7 +121,7 @@ const matcherHint:Record<string,string>={PreToolUse:toolHint,PostToolUse:toolHin
 function AddHook({events,types,busy,act}:{events:string[];types:HookType[];busy:boolean;act:(run:()=>Promise<unknown>)=>Promise<void>}){
  const base=useId();
  const [event,setEvent]=useState('PreToolUse'),[matcher,setMatcher]=useState(''),[command,setCommand]=useState(''),[timeout,setTimeoutSec]=useState('');
- const [type,setType]=useState<HookType>('command'),[server,setServer]=useState(''),[condition,setCondition]=useState(''),[blockOnFailure,setBlock]=useState(false),[background,setBackground]=useState(false);
+ const [type,setType]=useState<HookType>('command'),[server,setServer]=useState(''),[condition,setCondition]=useState(''),[blockOnFailure,setBlock]=useState(false),[background,setBackground]=useState(false),[rewake,setRewake]=useState(false);
  const field={command:{label:'명령',hint:'~/.agentos-hooks/guard.sh'},http:{label:'URL',hint:'https://hooks.example.com/pre-tool-use'},mcp_tool:{label:'도구',hint:'security_scan'},prompt:{label:'프롬프트',hint:'.env를 읽는 명령을 막으세요. $ARGUMENTS'},agent:{label:'프롬프트',hint:'모든 문서에 제목이 있어야 합니다. $ARGUMENTS'}}[type];
  const toolEvent=['PreToolUse','PostToolUse','PostToolUseFailure','PermissionRequest','PermissionDenied'].includes(event),canBlock=type==='command'||type==='http'||type==='mcp_tool';
  const usesMatcher=event in matcherHint;
@@ -93,11 +129,11 @@ function AddHook({events,types,busy,act}:{events:string[];types:HookType[];busy:
   form.preventDefault();
   if(!command.trim()||type==='mcp_tool'&&!server.trim())return;
   const text=command.trim(),main=type==='command'?{command:text}:type==='http'?{url:text}:type==='mcp_tool'?{server:server.trim(),tool:text}:{prompt:text};
-  const handler={type,...main,...toolEvent&&condition.trim()?{if:condition.trim()}:{},...canBlock&&blockOnFailure?{onFailure:'block'}:{},...type==='command'&&background?{async:true}:{}};
+  const handler={type,...main,...toolEvent&&condition.trim()?{if:condition.trim()}:{},...canBlock&&blockOnFailure?{onFailure:'block'}:{},...type==='command'&&background?rewake?{asyncRewake:true}:{async:true}:{}};
   const seconds=Number(timeout);
   await act(async()=>{
    await api('/api/agent-hooks/hooks',{event,matcher:usesMatcher?matcher.trim():'',handler,...timeout.trim()&&Number.isInteger(seconds)&&seconds>0?{timeoutSec:seconds}:{}},'POST');
-   setCommand('');setMatcher('');setTimeoutSec('');setServer('');setCondition('');setBlock(false);setBackground(false);
+   setCommand('');setMatcher('');setTimeoutSec('');setServer('');setCondition('');setBlock(false);setBackground(false);setRewake(false);
   });
  }
  return <form className="hooks-add" onSubmit={form=>void submit(form)} aria-labelledby={base+'title'}>
@@ -132,6 +168,7 @@ function AddHook({events,types,busy,act}:{events:string[];types:HookType[];busy:
   </div>
   {canBlock&&<label className="hooks-add-check"><input type="checkbox" checked={blockOnFailure} onChange={change=>setBlock(change.target.checked)} disabled={busy}/> 훅이 실패하면 작업을 막기</label>}
   {type==='command'&&<label className="hooks-add-check"><input type="checkbox" checked={background} onChange={change=>setBackground(change.target.checked)} disabled={busy}/> 기다리지 않고 백그라운드에서 실행</label>}
+  {type==='command'&&background&&<label className="hooks-add-check"><input type="checkbox" checked={rewake} onChange={change=>setRewake(change.target.checked)} disabled={busy}/> 종료 코드 2로 끝나면 대화를 깨우기</label>}
   <p className="hooks-add-note">{type==='command'?<>명령은 작업 폴더에서 <code>/bin/sh -c</code>로, 이벤트 JSON을 표준 입력으로 받아 실행됩니다. 종료 코드 2는 막기(이유는 stderr)입니다.</>
    :type==='http'?<>이벤트 JSON을 POST로 보내고 응답 JSON을 읽습니다. 사설 주소와 <code>http://</code>는 전역 파일의 <code>allowedHttpHookUrls</code>에 적은 URL만 부릅니다.</>
    :type==='mcp_tool'?'켜져 있는 MCP 서버의 승인이 필요 없는 도구만 부를 수 있습니다.'
@@ -164,6 +201,7 @@ export function LifecycleHooksSettings(){
   {list.isPending&&<p role="status">불러오는 중…</p>}
   {list.error&&<p className="error" role="alert">{errorText(list.error)}</p>}
   {error&&<p className="error" role="alert">{error}</p>}
+  <HookWays busy={busy} act={act}/>
   {data&&<ul className="hooks-files" aria-label="훅 파일">{data.files.map(file=><HookFile key={file.path} file={file} busy={busy} act={act}/>)}</ul>}
   {data&&<AddHook events={data.events.length?data.events:defaultEvents} types={data.types??['command']} busy={busy} act={act}/>}
   {data&&<section className="hooks-recent" aria-labelledby={base+'recent'}>

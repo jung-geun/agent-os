@@ -1,3 +1,4 @@
+import {refreshConversation} from './composer-refresh.ts';
 import {useState} from 'react';
 import {useQueryClient} from '@tanstack/react-query';
 import type {ConsoleEvent} from './task-console-model.ts';
@@ -42,7 +43,7 @@ export function GoalStrip({sessionId,events}:{sessionId:string;events:readonly C
  if(!view||!open.has(view.state))return null;
  const command=async(message:string)=>{
   setBusy(true);setError('');
-  try{await api('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/messages',{message,idempotencyKey:crypto.randomUUID()});await cache.invalidateQueries({queryKey:['native-agent']});}
+  try{await api('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/messages',{message,idempotencyKey:crypto.randomUUID()});await refreshConversation(cache,sessionId,'send');}
   catch(reason){setError(messageOf(reason));}
   finally{setBusy(false);}
  };

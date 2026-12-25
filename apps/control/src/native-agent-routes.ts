@@ -10,6 +10,7 @@ import type {NativeAgentService} from './native-agent.ts';
 import {exportConversation,exportFormats} from './native-export.ts';
 import {hookEvents,hookLimits} from './lifecycle-hooks.ts';
 import {NativeDashboardService} from './native-dashboard.ts';
+import {collectUsagePage,NativeDashboardUsage} from './native-dashboard-usage.ts';
 import {NativeStatusbarService} from './native-statusbar.ts';
 import {requestHeaders} from './settings.ts';
 import {parseTrustedSites,safety,trustedSiteLimits} from './safety-runtime.ts';
@@ -109,6 +110,10 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   try{await agent.hooks.addGlobal({event:body.event,matcher:body.matcher,...body.command?{command:body.command}:{},...body.handler?{handler:body.handler}:{},...body.timeoutSec?{timeoutSec:body.timeoutSec}:{}});}catch(error){throw hookFileError(error);}
   return agent.hooks.listing();
  });
+ app.post('/api/agent-hooks/hooks/:id/test',async request=>{
+  await owner(request,true);const {id}=z.object({id:z.string().regex(/^hk-[0-9a-f]{12}$/)}).parse(request.params);
+  try{return await agent.hooks.test(id,agent.options.workspaceRoot);}catch(error){throw hookFileError(error);}
+ });
  app.delete('/api/agent-hooks/hooks/:id',async request=>{
   await owner(request,true);const {id}=z.object({id:z.string().regex(/^hk-[0-9a-f]{12}$/)}).parse(request.params);
   try{await agent.hooks.removeGlobal(id);}catch(error){throw hookFileError(error);}
@@ -146,10 +151,12 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  // Work the conversation started that still runs after its last run (native-background.ts); the open conversation polls it while there is any.
  app.get('/api/native-agent/sessions/:id/background',async request=>{await owner(request);return agent.sessionBackground(Id.parse(request.params).id);});
  // Its task graphs (native-task-graph.ts): the 태스크 panel shows every task with its state, dependencies and sub-agent.
+ app.post('/api/native-agent/sessions/:id/background/stop',async request=>{await owner(request,true);return agent.stopJob(Id.parse(request.params).id,request.body);});
+ app.post('/api/native-agent/sessions/:id/child-message',{bodyLimit:64*1024},async(request,reply)=>{await owner(request,true);return reply.code(202).send(await agent.ownerChildMessage(Id.parse(request.params).id,request.body));});
  app.get('/api/native-agent/sessions/:id/task-graphs',async request=>{await owner(request);return agent.taskGraphs(Id.parse(request.params).id);});
  app.get('/api/native-agent/sessions/:id/task-boards',async request=>{await owner(request);return agent.taskBoards(Id.parse(request.params).id);});
  app.post('/api/native-agent/sessions',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await agent.createSession(request.body));});
- app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id);});
+ app.get('/api/native-agent/sessions/:id',async request=>{await owner(request);return agent.detail(Id.parse(request.params).id,z.object({waitReasons:z.string().optional()}).parse(request.query??{}).waitReasons==='1');});
  // The chat's side panel: what the next request carries part by part (estimated), the compaction setting, tools and workspace.
  app.get('/api/native-agent/context',async request=>{await owner(request);return agent.context();});
  app.get('/api/native-agent/sessions/:id/context',async request=>{await owner(request);return agent.context(Id.parse(request.params).id);});
@@ -201,7 +208,7 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  /** Adds how many conversations have only background work left, for a client that asked (older ones refuse an unknown field). */
  const withBackground=async<T extends object>(query:unknown,answer:T)=>z.object({background:z.string().optional()}).parse(query??{}).background==='1'?{...answer,background:await agent.backgroundConversations()}:answer;
  // The desktop's top status bar: work in progress, today's activity, the tightest subscription quota and tokens (native-statusbar.ts).
- const statusbar=new NativeStatusbarService({db:agent.db,stats:query=>agent.stats(query),usages:async()=>(await agent.sideCommand({message:'/usages'})).usages});
+ const statusbar=new NativeStatusbarService({db:agent.db,waitingReason:id=>agent.waitingReason(id),stats:query=>agent.stats(query),usages:async()=>(await agent.sideCommand({message:'/usages'})).usages});
  app.get('/api/native-agent/statusbar',async request=>{
   await owner(request);
   const bar=await statusbar.read(request.query??{});
@@ -209,6 +216,42 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
  });
  // The agent chat's 대시보드: what each run is doing, today's endings, questions waiting, newest errors, per channel (native-dashboard.ts).
  const dashboard=new NativeDashboardService({db:agent.db});
+ const dashboardUsage=new NativeDashboardUsage(agent.db);
+ let usageTimer:NodeJS.Timeout|undefined,usageClosed=false;
+ const tickUsage=(delay=100)=>{
+  if(usageClosed)return;
+  usageTimer=setTimeout(async()=>{
+   try{tickUsage(await collectUsagePage(agent.db)?100:5000);}
+   catch(error){app.log.warn({err:error},'Dashboard usage collection paused');tickUsage(5000);}
+  },delay).unref();
+ };
+ app.addHook('onReady',async()=>{tickUsage();});
+ app.addHook('onClose',async()=>{usageClosed=true;clearTimeout(usageTimer);});
+ // Owner-only invalidation stream. No conversation data or event replay.
+ const inboxStreams=new Set<()=>void>();
+ app.addHook('preClose',async()=>{for(const close of inboxStreams)close();});
+ app.get('/api/native-agent/dashboard/inbox-events',async(request,reply)=>{
+  await owner(request);
+  if(inboxStreams.size>=32)throw new AppError('rate_limited','대시보드 연결이 너무 많습니다.',429);
+  const stream=reply.raw;
+  reply.hijack();
+  stream.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store','connection':'keep-alive','x-accel-buffering':'no'});
+  const close=()=>stream.destroy();
+  const send=()=>{if(stream.writableNeedDrain)close();else if(!stream.destroyed)stream.write('event: changed\ndata: {}\n\n');};
+  inboxStreams.add(close);
+  const off=agent.onInboxChange(send),heartbeat=setInterval(()=>{if(!stream.writableNeedDrain&&!stream.destroyed)stream.write(': keepalive\n\n');},15_000).unref();
+  stream.once('close',()=>{off();clearInterval(heartbeat);inboxStreams.delete(close);});
+  send();
+ });
+ app.get('/api/native-agent/dashboard/plans',async request=>{
+  await owner(request);
+  const items=await agent.neon.pendingPlans();
+  return {items:(await Promise.all(items.map(async item=>{
+   const session=await agent.getSession(item.sessionId).catch(()=>null);
+   return session?{...item,title:session.title}:null;
+  }))).filter(item=>item!==null)};
+ });
+ app.get('/api/native-agent/dashboard/usage',async request=>{await owner(request);return dashboardUsage.read(request.query??{});});
  app.get('/api/native-agent/dashboard',async request=>{await owner(request);return withBackground(request.query,await dashboard.read(request.query??{}));});
  // Agent sessions as panes (native-panes.ts): the tree the pane tool shows, for the owner's dashboard (guests' conversations marked).
  const PanesQuery=z.object({state:z.enum(['working','queued','blocked','idle','done','failed']).optional(),offset:z.coerce.number().int().min(0).max(10_000).optional(),limit:z.coerce.number().int().min(1).max(200).optional()});
@@ -238,9 +281,8 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
   const stream=reply.raw;
   reply.hijack();
   stream.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store','connection':'keep-alive','x-accel-buffering':'no'});
-  let cursor=after,closed=false,replaying=true;
-  const buffered:Parameters<Parameters<NativeAgentService['subscribe']>[1]>[0][]=[];
-  const write=(event:(typeof buffered)[number])=>{
+  let cursor=after,closed=false,replaying=true,dirty=false;
+  const write=(event:Parameters<Parameters<NativeAgentService['subscribe']>[1]>[0])=>{
    if(closed||event.seq<=cursor)return;
    cursor=event.seq;
    // The cap guards a slow live consumer. A replay is bounded by the stored history and is paced by drain() between pages instead.
@@ -256,21 +298,22 @@ export function registerNativeAgentRoutes(app:FastifyInstance,{agent,auth}:{agen
    return promise;
   };
   // Subscribing before the replay read means no event can fall between the two.
-  const unsubscribe=agent.subscribe(id,event=>{if(replaying)buffered.push(event);else write(event);});
-  const heartbeat=setInterval(()=>{if(!closed)stream.write(': keepalive\n\n');},10_000);
+  const unsubscribe=agent.subscribe(id,event=>{if(replaying)dirty=true;else write(event);});
+  const heartbeat=setInterval(()=>{if(!closed&&!stream.writableNeedDrain)stream.write(': keepalive\n\n');},10_000);
   heartbeat.unref();
   stream.once('close',()=>{closed=true;clearInterval(heartbeat);unsubscribe();});
   try{
    stream.write('event: ready\ndata: '+JSON.stringify({lastSeq:await agent.lastSeq(id)})+'\n\n');
-   for(;;){
-    const page=await agent.eventsAfter(id,cursor);
-    for(const event of page)write(event);
-    // A closed stream never advances the cursor, so without this exit the same full page would be read forever on the event loop.
-    if(closed||stream.destroyed||page.length<500)break;
-    await drain();
+   // The journal *is* the backlog. A blocked socket keeps one bounded page and a dirty bit,
+   // not every live payload since it connected. Move past unknown newer-generation types too.
+   while(!closed&&!stream.destroyed){
+    dirty=false;
+    const page=await agent.replayPage(id,cursor,32);
+    for(const event of page.events){if(closed)break;write(event);if(stream.writableNeedDrain)await drain();}
+    cursor=page.cursor;
+    if(!page.full&&!dirty)break;
    }
    replaying=false;
-   for(const event of buffered.splice(0))write(event);
   }catch{stream.destroy();}
  });
 }

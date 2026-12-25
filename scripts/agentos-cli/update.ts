@@ -14,6 +14,7 @@ import {planZeroDowntime,readGenerations,zeroDowntimeAvailable,type GenerationLi
 import {downloadPercent,downloadText,updateStageLabel,updateStageText,type UpdateProgressFile} from '@agent-os/contracts/update-progress';
 import {UpdateProgressRecorder,progressIdVariable,updateProgressView} from '../../apps/control/src/update-progress.ts';
 import {availableReleases,downgradeGuidance,keepReleasesOf,keptReleases,migrationFiles,readDatabase,switchCompat,type AvailableReleases} from '../../apps/control/src/update-service.ts';
+import type {ReleaseUse} from './process-paths.ts';
 import {forgetSuccessfulRun,generationReleaseVersions,recordSuccessfulRun,withCurrentRelease,linkWorkspace,listReleases,materializeNatives,pruneReleases,readCurrent,readPackageInfo,readState,readUpdateSettings,releasePrefix,releaseRoot,releasesDir,safeVersion,switchCurrent,updateDir,updateState,verifyManifest,withUpdateLock,writeUpdateSettings} from './package-release.ts';
 export {appliedMigrations,migrationFiles,readDatabase} from '../../apps/control/src/update-service.ts';
 
@@ -39,12 +40,14 @@ export type CommandRunner=(program:string,args:string[],options:{cwd?:string;env
 export interface ServiceControl {
  running():Promise<boolean>;
  stop(root:string):Promise<void>;
+ /** After a failed stop: lifts the pause `down` left and starts what it already stopped; running work goes on. */
+ resume?(root:string):Promise<void>;
  start(root:string):Promise<void>;
  healthy(timeoutMs:number):Promise<{ok:boolean;detail:string}>;
 }
 /** The supervisor's generation switch (control-generations.ts); the default asks it through private/generation-request.json. */
 export interface GenerationSwitch {switch(request:SwitchRequest,timeoutMs:number):Promise<SwitchReply>}
-export interface UpdateDeps {home:string;root:string;io:UpdateIo;env?:NodeJS.ProcessEnv;fetch?:FetchLike;run?:CommandRunner;services?:ServiceControl;now?:()=>number;generations?:GenerationSwitch;
+export interface UpdateDeps {readReleaseUse?:()=>Promise<ReleaseUse>; home:string;root:string;io:UpdateIo;env?:NodeJS.ProcessEnv;fetch?:FetchLike;run?:CommandRunner;services?:ServiceControl;now?:()=>number;generations?:GenerationSwitch;
  /** The Control generations of the database, looked at while the supervisor switches (progress only). */
  generationLines?:(home:string)=>Promise<GenerationLine[]>}
 
@@ -83,6 +86,8 @@ export function defaultServices(home:string,run:CommandRunner=defaultRunner,env:
    return false;
   },
   stop:root=>check(root,['down'],'서비스 정지 (agentos down)'),
+  // Not start(): that also restarts the launchd/systemd service and would cut running work off.
+  resume:root=>check(root,['up'],'서비스 재개 (agentos up)'),
   start:async root=>{await restartServiceManager(home,root,run,env);await check(root,['up'],'서비스 시작 (agentos up)');},
   healthy:async timeoutMs=>{
    const port=await readFile(join(home,'private','config.json'),'utf8').then(text=>Number((JSON.parse(text) as {controlPort?:number}).controlPort??4310),()=>4310);
@@ -447,7 +452,7 @@ async function runUpdate(deps:UpdateDeps,request:UpdateRequest,progress:UpdatePr
    return {...value,retentionKeep:request.keep,downloaded:pending&&PackageVersion.safeParse(pending.version).success&&
     pending.version!==consumed&&compareSemver(pending.version,active)>0&&(value.rolledBack[pending.version]??0)<2?pending:null};
   });
-  return await pruneReleases(home,{protect}).catch(error=>{io.err('릴리스 정리 연기: '+describe(error));return [];});
+  return await pruneReleases(home,{keep:request.keep,protect,...deps.readReleaseUse?{readUse:deps.readReleaseUse}:{}}).catch(error=>{io.err('릴리스 정리 연기: '+describe(error));return [];});
  }
  const installed=(value:Awaited<ReturnType<typeof readState>>)=>({...value,releases:[{version:target.version,installedAt:stamp()},...value.releases.filter(item=>item.version!==target.version)].slice(0,20)});
  const finish=async(ran:boolean)=>{
@@ -510,7 +515,11 @@ async function runUpdate(deps:UpdateDeps,request:UpdateRequest,progress:UpdatePr
   if(holdForRuns){const busy=await activeAgentRuns(home);if(busy)return await defer(busy,refused,true);}
  }
  // 4b. Switch: stop (old code), snapshot, link, start (new code), health.
- if(wasRunning){progress?.stage('restart');await progress?.flush();step('서비스 정지 ('+current.version+') …');try{await services.stop(current.root);}catch(error){await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:describe(error).slice(0,1000)}}));throw new Error(describe(error)+'\n아무것도 바꾸지 않았습니다 (새 릴리스는 '+newRoot+'에 준비됨). 진행 중인 작업이 끝난 뒤 다시 하세요.');}}
+ if(wasRunning){progress?.stage('restart');await progress?.flush();step('서비스 정지 ('+current.version+') …');const pausedBefore=await lstat(join(home,'private','operator-paused')).then(()=>true,()=>false);try{await services.stop(current.root);}catch(error){
+  // `down` pauses admission first: without this a failed stop leaves AgentOS running but refusing all new work (2026-12-25).
+  let resumed='';
+  if(!pausedBefore&&services.resume)try{await services.resume(current.root);resumed=' 서비스는 다시 작업을 받습니다.';}catch(problem){resumed=' 새 작업 접수를 다시 열지 못했습니다. 터미널에서 agentos up 을 실행하세요 ('+describe(problem).split('\n')[0]+').';}
+  await updateState(home,value=>({...value,last:{at:stamp(),from:current.version,to:target.version,outcome:'failed',error:describe(error).slice(0,1000)}}));throw new Error(describe(error)+'\n아무것도 바꾸지 않았습니다 (새 릴리스는 '+newRoot+'에 준비됨).'+resumed+' 진행 중인 작업이 끝난 뒤 다시 하세요.');}}
  const snapshot=await snapshotDatabase(home,current.version,now());
  if(snapshot)step('데이터베이스 스냅샷: '+snapshot.dir);
  await switchCurrent(home,target.version,current.name);

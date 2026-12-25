@@ -160,6 +160,29 @@ describe('agent TUI: one turn against a fake Control',()=>{
   items=[row(busy,'running','2026-12-23T08:59:00Z'),row(unused,null,'2026-12-23T06:00:00Z')];
   const again=await open();expect(again.chat.session!.sessionId).toBe(unused);await again.chat.close();
  });
+ it('keeps a standing schedule card after the run ends, tests once and refuses with a reason',async()=>{
+  const fake=fakeControl();
+  const {app,screens}=buildApp({home:'/home/me/.agentos',root:'/repo',screen:'chat',invalidate:()=>{},colour:false,client:fake.client as never,setup:setupFake(),agent:{readDir:()=>[]}});
+  const chat=screens.get('chat') as AgentScreen;app.go('chat');
+  try{
+   await vi.waitFor(()=>expect(chat.session).not.toBeNull());await tick();
+   const run=fake.run(),id='a-abcdef12345678';
+   fake.emit(run,'run.started',{model:'claude-sonnet-5'});
+   fake.emit(run,'run.question',{state:'asked',askId:id,ask:{question:'[자동화 승인 '+id+'] 일일 요약',kind:'single',options:['켜기','한 번 시험 실행','거절','수정 요청'].map(label=>({label})),automation:{id,automationId:randomUUID(),name:'일일 요약',ownerOnly:true,operation:'enable',hash:'a'.repeat(64),expiresAt:'2099-12-31T00:00:00Z',details:'실행 내용: 명령: printf review\n다음 실행: 내일',next:[],perDay:1}}});
+   fake.emit(run,'run.finished',{state:'succeeded',finalText:'승인을 요청했습니다.'});
+   const frame=()=>strip(app.frame(90,32).lines.join('\n'));
+   expect(frame()).toContain('자동화 승인 대기');expect(frame()).toContain('printf review');
+   await app.handle({name:'down'});await app.handle({name:'enter'});
+   expect(fake.calls).toContain('answer:'+id+'=한 번 시험 실행');
+   fake.emit(run,'run.question',{state:'trial',askId:id,note:'시험 실행 ok: review'});
+   expect(frame()).toContain('시험 실행 ok: review');
+   await app.handle({name:'down'});await app.handle({name:'enter'});
+   expect(fake.calls.filter(call=>call.startsWith('answer:'))).toEqual(['answer:'+id+'=한 번 시험 실행']);
+   await type(app,'중복 일정');await app.handle({name:'enter'});
+   expect(fake.calls).toContain('answer:'+id+'=거절: 중복 일정');
+   expect(frame()).not.toContain('자동화 승인 대기');
+  }finally{await chat.close();}
+ });
  it('keeps an empty row between tool calls and around the todo list, and drops the latter on a low terminal',async()=>{
   const fake=fakeControl();
   const {app,screens}=buildApp({home:'/home/me/.agentos',root:'/repo',screen:'chat',invalidate:()=>{},colour:false,client:fake.client as never,setup:setupFake(),agent:{readDir:()=>[],now:()=>1_000_000}});

@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {wakeIcons,wakeLine,wakeOf} from '@agent-os/contracts/native-wake';
 import {AppError} from '@agent-os/contracts';
 import type {Database} from '@agent-os/db';
 import {NativeRequester,type NativeEvent} from '@agent-os/contracts/native-agent';
@@ -57,7 +58,7 @@ export interface NativeOutsideMessage {
 
 const lineMax=300;
 /** The line a chat shows for a message sent from outside it; null when it shows none (an internal continuation, a hand-over). */
-export function outsideLine(input:{mode:NativeOutsideMessage['mode'];text:string;attachments:readonly string[];sender:string|null;requester:NativeRequester|null;key:string}):string|null{
+export function outsideLine(input:{wake?:unknown;mode:NativeOutsideMessage['mode'];text:string;attachments:readonly string[];sender:string|null;requester:NativeRequester|null;key:string}):string|null{
  const {requester}=input;
  // Words steered too late into a run start one of their own: the chat already showed them when they arrived.
  if(input.key.startsWith('steered-after:'))return null;
@@ -66,9 +67,10 @@ export function outsideLine(input:{mode:NativeOutsideMessage['mode'];text:string
  const how=input.mode==='steered'?' (진행 중인 작업에 추가)':input.mode==='merged'?' (대기 중인 메시지에 합침)':'';
  // AgentOS's own notices (a project's report, a resumed sub-agent's result): only one that starts a run is said; one read by a run
  // already at work is part of that run.
- if(input.sender==='AgentOS')return input.mode==='queued'?'⚙️ AgentOS 알림(작업 결과·보고)으로 이어서 작업합니다.':null;
+ const wake=wakeOf(input.wake,input.sender,input.text);
+ if(input.sender==='AgentOS')return input.mode!=='queued'?null:wake&&wake.kind!=='notice'?wakeIcons[wake.kind]+' '+clip(wakeLine(wake),120):'⚙️ AgentOS 알림(작업 결과·보고)으로 이어서 작업합니다.';
  // An automation's words may come from outside (a feed, a hook): only that it started something is said.
- if(requester?.kind==='automation')return '⚙️ 자동화('+clip(requester.id.replace(/\s+/g,' '),60)+')'+(input.mode==='queued'?'로 시작된 작업입니다.':how);
+ if(requester?.kind==='automation')return '⚙️ 자동화('+clip((wake?.kind==='schedule'&&wake.name||requester.id).replace(/\s+/g,' '),60)+')'+(input.mode==='queued'?'로 시작된 작업입니다.':how);
  const lines=input.text.replace(/\r/g,'').split('\n').map(line=>line.trim()).filter(Boolean);
  let first=clip(lines[0]??'',lineMax);
  if(lines.length>1&&!first.endsWith('…'))first+=' …';
@@ -116,7 +118,7 @@ export class ChannelMirror {
    const text=mode==='queued'?String(row.prompt??''):typeof payload.text==='string'?payload.text:'';
    const files=mode==='queued'?await this.deps.attachmentsOf(event.runId).catch(()=>[]):Array.isArray(payload.attachments)?payload.attachments as {name?:unknown}[]:[];
    const names=files.map(item=>typeof item?.name==='string'?item.name:'').filter(Boolean);
-   line=outsideLine({mode,text,attachments:names,sender:typeof payload.sender==='string'?payload.sender:null,requester:who,key});
+   line=outsideLine({wake:payload.wake,mode,text,attachments:names,sender:typeof payload.sender==='string'?payload.sender:null,requester:who,key});
   }
   // Told also when both are off: a Discord project channel followed such runs before this mirror existed (discord-projects.ts).
   const item:NativeOutsideMessage={runId:event.runId,sessionId:event.sessionId,channel,externalRef,mode,line,follow:settings.runs&&mode==='queued',requester:who,notifyFinal:who?.kind==='owner'&&payload.sender!=='AgentOS'&&!key.startsWith('steered-after:')};

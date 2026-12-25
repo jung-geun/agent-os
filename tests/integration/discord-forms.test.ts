@@ -132,6 +132,10 @@ describe('Discord question audiences, polls and surveys',()=>{
   say('질문해 줘');
   const {id,embed,buttons}=await card('❓');
   expect(embed.footer!.text).toContain('누구나 답할 수 있습니다');
+  // This fixture asks with wait:false and checks delivery to the next run, not steering into the still-running asker.
+  const session=(await agent.listSessions()).items.find(item=>item.channel==='discord')!;
+  const [askingRun]=(await agent.detail(session.id)).runs;
+  expect((await agent.completion(askingRun!.id,AbortSignal.timeout(8000))).state).toBe('succeeded');
   const first=click(3,id,{custom_id:buttons[1]!.custom_id,component_type:2},MINA,'mina');
   expect((((await callbackOf(first)).data!.embeds) as Embed[])[0]!.description).toBe('✅ **mina**: 오후');
   const late=await callbackOf(click(3,id,{custom_id:buttons[0]!.custom_id,component_type:2},OWNER,'owner'));

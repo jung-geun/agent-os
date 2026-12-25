@@ -1,3 +1,4 @@
+import {refreshConversation} from './composer-refresh.ts';
 import {useEffect,useId,useMemo,useRef,useState,type MouseEvent,type ReactNode} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Link} from 'react-router';
@@ -10,6 +11,8 @@ import {kindLabels,messageOf} from './agent-chat-settings.tsx';
 import {SourcesPanel} from './agent-chat-sources.tsx';
 import {TaskBoardPanel,useTaskBoards} from './agent-chat-task-board.tsx';
 import {TasksPanel} from './agent-chat-task-panel.tsx';
+import {WorkPanel} from './agent-chat-work-panel.tsx';
+import type {WorkTarget} from './agent-chat-work.tsx';
 import {TaskGraphs,useTaskGraphs} from './agent-chat-task-graph.tsx';
 import type {NativeBackgroundItem} from '@agent-os/contracts/native-agent';
 import {QuestionsPanel} from './agent-chat-questions.tsx';
@@ -33,9 +36,9 @@ import './agent-chat-panel.css';
  * `SettingsLink`. A stored "settings" view of an older version reads as 세션 정보 (agent-chat.tsx readView). 저장소 is the row pressed in
  * the session list's 저장소 section (agent-chat-repos.tsx): a repository's or worktree's changed files, diff and commits, read only.
  */
-export type SideView='sources'|'tasks'|'questions'|'context'|'session'|'changes'|'browser'|'repo';
-export const sideViews:readonly SideView[]=['sources','tasks','questions','context','session','changes','browser','repo'];
-export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',changes:'변경 사항',browser:'브라우저',repo:'저장소'};
+export type SideView='sources'|'tasks'|'questions'|'context'|'session'|'changes'|'browser'|'repo'|'work';
+export const sideViews:readonly SideView[]=['sources','tasks','questions','context','session','changes','browser','repo','work'];
+export const sideTitles:Record<SideView,string>={sources:'출처',tasks:'태스크',questions:'질문함',context:'컨텍스트',session:'세션 정보',changes:'변경 사항',browser:'브라우저',repo:'저장소',work:'백그라운드 작업'};
 /** Section colours of the context bar and list (not text: each is paired with its label). */
 const partColors:Record<NativeContextPartKey,string>={messages:'#3b6fd8',toolResults:'#2f9e63',images:'#c58a1a',summary:'#8a63d2',system:'#5b6b7c',tools:'#1f8a8a',memoryTools:'#d0568b',extraTools:'#7a8a2e',memory:'#b0602c'};
 
@@ -129,6 +132,8 @@ export interface ChatSidePanelProps {
  /** The newest run's own todo list (todo_write, the "세션 TODO"), for the 태스크 panel's tab in a project's conversation. */
  sessionTodos?:{todos:NativeTodo[];live:boolean;stopped:boolean}|null;
  /** The repository or worktree the 저장소 view shows (a row of the sidebar's 저장소 section), and how to show another one. */
+ /** The sub-agent or background command the 백그라운드 작업 view shows, every run it may come from, and how to show another one. */
+ work?:WorkTarget|null;runs?:readonly RunView[];truncated?:boolean;onOpenWork?:(target:WorkTarget)=>void;
  repoId?:string|null;onPickRepo?:(id:string)=>void;
 }
 type TaskTab='work'|'session'|'project';
@@ -139,10 +144,10 @@ const taskTabLabels:Record<TaskTab,string>={work:'작업',session:'세션 TODO',
  */
 function TaskViews(props:ChatSidePanelProps){
  const [tab,setTab]=useState<TaskTab>('work'),base=useId().replace(/:/g,'');
- const board=useSessionProjectTodos(props.sessionId,props.view==='tasks');
- const graphs=useTaskGraphs(props.sessionId,props.view==='tasks'),openTask=props.onOpenTask??props.onOpenSession;
- const taskBoards=useTaskBoards(props.view==='tasks'?props.sessionId:null);
- const work=<TasksPanel graphs={(taskBoards.length>0||graphs.length>0)&&<><TaskBoardPanel boards={taskBoards}/>{graphs.length>0&&<TaskGraphs graphs={graphs} nowMs={props.nowMs} onOpen={openTask}/>}</>} views={props.tasks} jobs={props.jobs??[]} terminals={props.terminals??[]} titleOf={props.titleOf} nowMs={props.nowMs} onOpen={openTask}/>;
+ const board=useSessionProjectTodos(props.sessionId,(props.view==='tasks'||props.view==='work'));
+ const graphs=useTaskGraphs(props.sessionId,(props.view==='tasks'||props.view==='work')),openTask=props.onOpenTask??props.onOpenSession;
+ const taskBoards=useTaskBoards((props.view==='tasks'||props.view==='work')?props.sessionId:null);
+ const work=<TasksPanel graphs={(taskBoards.length>0||graphs.length>0)&&<><TaskBoardPanel boards={taskBoards}/>{graphs.length>0&&<TaskGraphs graphs={graphs} nowMs={props.nowMs} onOpen={openTask}/>}</>} views={props.tasks} jobs={props.jobs??[]} terminals={props.terminals??[]} titleOf={props.titleOf} nowMs={props.nowMs} onOpen={openTask} {...props.onOpenWork?{onWork:props.onOpenWork}:{}}/>;
  if(!board.data?.project)return work;
  const open=board.data.counts?board.data.counts.open+board.data.counts.claimed+board.data.counts.in_progress+board.data.counts.blocked:0;
  const tabs:TaskTab[]=['work','session','project'];
@@ -179,7 +184,7 @@ export function ChatSidePanel(props:ChatSidePanelProps){
  async function compactNow(){
   if(!sessionId)return;
   setSaving(true);setError('');setNotice('');
-  try{await api('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/messages',{message:'/compact',idempotencyKey:crypto.randomUUID()});setNotice('압축을 요청했습니다. 결과는 대화에 압축 표시로 남습니다.');await cache.invalidateQueries({queryKey:['native-agent']});}
+  try{await api('/api/native-agent/sessions/'+encodeURIComponent(sessionId)+'/messages',{message:'/compact',idempotencyKey:crypto.randomUUID()});setNotice('압축을 요청했습니다. 결과는 대화에 압축 표시로 남습니다.');await refreshConversation(cache,sessionId,'compact');}
   catch(reason){setError(messageOf(reason));}
   finally{setSaving(false);}
  }
@@ -282,7 +287,9 @@ export function ChatSidePanel(props:ChatSidePanelProps){
    {error&&<p role="alert" className="chat-error chat-side-alert">{error}</p>}
    {needsContext&&context.error&&<p role="alert" className="chat-error chat-side-alert">컨텍스트 정보를 불러오지 못했습니다: {messageOf(context.error)}</p>}
    {view==='sources'&&<SourcesPanel key={props.sourcesKey} sources={props.sources} scoped={props.sourcesScoped} onShowAll={props.onShowAllSources}/>}
-   {view==='tasks'&&<TaskViews {...props}/>}
+   {/* Nothing picked (a reload kept only the view): the list to pick from. */}
+   {(view==='tasks'||view==='work'&&(!props.work||!sessionId))&&<TaskViews {...props}/>}
+   {view==='work'&&props.work&&sessionId&&<WorkPanel target={props.work} runs={props.runs??[]} jobs={(props.runs??[]).flatMap(item=>item.jobs??[])} sessionId={sessionId} titleOf={props.titleOf} nowMs={nowMs} truncated={!!props.truncated} onBack={()=>onShow('tasks')} onOpenSession={props.onOpenSession}/>}
    {view==='questions'&&<QuestionsPanel sessionId={subsession?null:sessionId} nowMs={nowMs} onOpenSession={props.onOpenSession}/>}
    {view==='context'&&contextView}
    {view==='session'&&sessionView}

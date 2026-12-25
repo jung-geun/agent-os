@@ -1,3 +1,5 @@
+import {approvalQuestion,parseApprovalAnswer,type StoredApproval} from './automation-approval.ts';
+import {AutomationApprovalId,automationApprovalChoices,type AutomationApprovalDecision,type AutomationApprovalResult} from '@agent-os/contracts/automation-approval';
 import {AppError} from '@agent-os/contracts';
 import {NativeQuestionCloseBody,NativeQueueAnswerBody,NativeQueueDismissBody,NativeQuestionScope,questionCardCloseNote,questionQueueDismissNote,type NativeQueuedQuestion,type NativeQuestionQueue,type NativeQueueResult} from '@agent-os/contracts/native-agent';
 import {alwaysChoiceLabel,permissionChoice,permissionCardChoices,toolRuleScopes} from '@agent-os/contracts/tool-permissions';
@@ -15,6 +17,8 @@ import {isConfirmCard,type AsyncAsk,type AsyncQuestions} from './native-async.ts
 
 export interface QuestionQueueHost {
  questions:()=>AsyncQuestions;
+ approvals?:()=>StoredApproval[];
+ decideApproval?:(id:string,input:AutomationApprovalDecision)=>Promise<AutomationApprovalResult>;
  titles:(sessionIds:readonly string[])=>Promise<Map<string,string>>;
  /** The conversation (main session) a session belongs to. */
  mainSession:(sessionId:string)=>Promise<string>;
@@ -55,12 +59,14 @@ export class NativeQuestionQueueService {
   const mains=new Map<string,string>();
   for(const id of new Set(all.map(ask=>ask.sessionId)))mains.set(id,await this.host.mainSession(id).catch(()=>id));
   const wanted=scope==='all'?all:all.filter(ask=>(mains.get(ask.sessionId)??ask.sessionId)===scope.slice('session:'.length));
-  const titles=await this.host.titles([...new Set(wanted.map(ask=>ask.sessionId))]);
+  const approvals=(this.host.approvals?.()??[]).filter(item=>scope==='all'||scope==='session:'+item.origin.sessionId);
+  const titles=await this.host.titles([...new Set([...wanted.map(ask=>ask.sessionId),...approvals.map(item=>item.origin.sessionId)])]);
   const questions=wanted.slice(0,500).map((ask):NativeQueuedQuestion=>{
    const kind=this.kindOf(ask),sub=/하위 에이전트 「(.+?)」/u.exec(ask.source??'')?.[1]??null;
    return {askId:ask.id,sessionId:ask.sessionId,sessionTitle:oneLine(titles.get(ask.sessionId)??'')||'제목 없음',subAgent:sub,runId:(ask.askerRunId??ask.runId).slice(0,8),kind,askedAt:new Date(ask.askedAt).toISOString(),question:ask.question,batchable:kind!=='card'||permissionCardChoices(ask.question)!==null};
   });
-  return {scope,questions};
+  for(const {card,origin} of approvals)questions.push({askId:card.id,sessionId:origin.sessionId,sessionTitle:oneLine(titles.get(origin.sessionId)??'')||'제목 없음',subAgent:null,runId:origin.runId.slice(0,8),kind:'card',askedAt:new Date(Date.parse(card.expiresAt)-7*24*3600_000).toISOString(),question:approvalQuestion(card),batchable:true});
+  return {scope,questions:questions.sort((a,b)=>a.askedAt.localeCompare(b.askedAt)).slice(0,500)};
  }
  private fail(askId:string,error:unknown):NativeQueueResult{
   if(error instanceof AppError)return {askId,ok:false,status:error.status,code:error.code,message:error.message};
@@ -71,17 +77,31 @@ export class NativeQuestionQueueService {
  }
  /** Answers many at once; each result is its own (a late one is 409 question_closed / question_answered). */
  async answer(body:unknown):Promise<NativeQueueResult[]>{
-  const {items}=NativeQueueAnswerBody.parse(body),results:NativeQueueResult[]=[];
+  const {items,singleCard}=NativeQueueAnswerBody.parse(body),results:NativeQueueResult[]=[];
   for(const item of items){
    const ask=this.host.questions().find(item.askId);
    try{
-    if(!ask)throw new AppError('not_found','질문을 찾을 수 없습니다. 이미 사라졌을 수 있습니다.',404);
+    if(AutomationApprovalId.safeParse(item.askId).success&&this.host.decideApproval){
+     const request=this.host.approvals?.().find(row=>row.card.id===item.askId);
+     if(!request)throw this.closedError({state:'closed'} as AsyncAsk);
+     const text=(item.answer??'').trim(),input=parseApprovalAnswer(text,request.card.hash);
+     if(!input||text===automationApprovalChoices.enable&&request.card.operation==='delete'||text===automationApprovalChoices.delete&&request.card.operation!=='delete')throw new AppError('invalid_input','카드의 선택지를 고르세요. 거절·수정 요청에는 이유를 적어 주세요.',422);
+     const result=await this.host.decideApproval(item.askId,input);
+     results.push({askId:item.askId,ok:true,status:200,message:result.message});continue;
+    }
+    if(!ask)throw new AppError('not_found' ,'질문을 찾을 수 없습니다. 이미 사라졌을 수 있습니다.',404);
     if(ask.state!=='waiting')throw this.closedError(ask);
-    if(isConfirmCard(ask.question)){
+    if(isConfirmCard(ask.question)&&ask.question.call?.tool!=='plan'){
      const text=(item.answer??'').trim();
      // A confirmation card is answered once or refused here; "항상 허용" adds a rule, so it is chosen on the card alone.
-     if(isAlwaysAnswer(text))throw new AppError('invalid_input','"항상 허용"은 질문함에서 한꺼번에 고를 수 없습니다. 카드에서 하나씩 고르세요.',422);
-     if(text!==permissionChoice.once&&text!==permissionChoice.refuse)throw new AppError('invalid_input','확인 카드는 "한 번 허용" 또는 "거절"로만 답할 수 있습니다.',422);
+     const choices=singleCard?permissionCardChoices(ask.question):null;
+     if(choices){
+      const allowed=[choices.once.label,choices.refuse.label,choices.abort?.label,...choices.always.map(choice=>choice.label)];
+      if(!allowed.includes(text)&&!(ask.question.allowOther&&text&&!isAlwaysAnswer(text)))throw new AppError('invalid_input','이 카드에서 고를 수 없는 답입니다.',422);
+     }else{
+      if(isAlwaysAnswer(text))throw new AppError('invalid_input','"항상 허용"은 질문함에서 한꺼번에 고를 수 없습니다. 카드에서 하나씩 고르세요.',422);
+      if(text!==permissionChoice.once&&text!==permissionChoice.refuse)throw new AppError('invalid_input','확인 카드는 "한 번 허용" 또는 "거절"로만 답할 수 있습니다.',422);
+     }
     }
     else if(ask.question.kind==='survey'&&!item.values?.length)throw new AppError('invalid_input','설문은 항목별 답이 필요합니다.',422);
     else if(ask.question.kind!=='survey'&&!item.answer?.trim())throw new AppError('invalid_input','답이 비어 있습니다.',422);
@@ -100,9 +120,10 @@ export class NativeQuestionQueueService {
   for(const item of items){
    const ask=this.host.questions().find(item.askId);
    try{
+    if(AutomationApprovalId.safeParse(item.askId).success)throw new AppError('invalid_input','자동화 승인 카드에서 이유를 적어 거절하거나 수정 요청하세요.',422);
     if(!ask||sessionId!==undefined&&await this.host.mainSession(ask.sessionId).catch(()=>ask.sessionId)!==sessionId)throw new AppError('not_found','질문을 찾을 수 없습니다. 이미 사라졌을 수 있습니다.',404);
     if(ask.state!=='waiting')throw this.closedError(ask);
-    if(isConfirmCard(ask.question)){await this.host.send(ask,queueAnswerMessage(ask,{answer:permissionChoice.refuse}),'question-close:'+ask.id);results.push({askId:ask.id,ok:true,status:200});continue;}
+    if(isConfirmCard(ask.question)||ask.question.call?.tool==='plan'){await this.host.send(ask,queueAnswerMessage(ask,{answer:permissionChoice.refuse}),'question-close:'+ask.id);results.push({askId:ask.id,ok:true,status:200});continue;}
     if(!closing.includes(ask))closing.push(ask);
     results.push({askId:ask.id,ok:true,status:200});
    }catch(error){results.push(this.fail(item.askId,error));}

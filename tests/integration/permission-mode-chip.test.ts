@@ -25,10 +25,12 @@ describe('permission mode chip',()=>{
   expect((await read()).mode).toBe('auto');
   mode='full';
   expect((await read()).mode).toBe('auto');
-  await client.invalidateQueries({queryKey:['native-agent','permission-mode']});
+  client.setQueryData(['native-agent','permission-mode','other'],{mode:'plan'});
+  await client.invalidateQueries({queryKey:['native-agent','permission-mode',id]});
+  expect(client.getQueryState(['native-agent','permission-mode','other'])?.isInvalidated).toBe(false);
   expect((await read()).mode).toBe('full');
   const source=await readFile(new URL('../../apps/web/src/agent-chat.tsx',import.meta.url),'utf8');
-  expect(source).toMatch(/modeEvents\.has\(event\.type\)\)void cache\.invalidateQueries\(\{queryKey:\['native-agent','permission-mode'\]\}\)/);
+  expect(source).toMatch(/modeEvents\.has\(event\.type\)\)void cache\.invalidateQueries\(\{queryKey:\['native-agent','permission-mode',event\.sessionId\]\}\)/);
  });
 
  it('shows the conversation\'s mode as a small chip that opens the popover, disabled until it is known',()=>{

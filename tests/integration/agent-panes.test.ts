@@ -58,8 +58,8 @@ describe('agent limits and the waiting room in a running service',()=>{
  const isChild=(request:Parameters<Parameters<typeof scriptedModel>[0]>[0])=>systemPromptOf(request).includes('agent started by AgentOS Agent');
  const firstUser=(request:Parameters<Parameters<typeof scriptedModel>[0]>[0])=>userTexts(request)[0]??'';
 
- it('queues children past activeAgents instead of refusing them and starts them as slots free; refuses past childrenPerRun',async()=>{
-  await f.store.set(agentLimitsFile,JSON.stringify({activeAgents:2,childrenPerRun:4}));
+ it.each(['activeAgents','perAccount'] as const)('queues children past %s instead of refusing them and starts them as slots free; refuses past childrenPerRun',async limit=>{
+  await f.store.set(agentLimitsFile,JSON.stringify({activeAgents:limit==='activeAgents'?2:64,perAccount:limit==='perAccount'?3:12,childrenPerRun:4}));
   let release!:()=>void;const hold=new Promise<void>(resolve=>{release=resolve;});
   const {service}=await make((request):Turn=>{
    if(isChild(request))return {hold,text:'child finished'};
@@ -69,13 +69,16 @@ describe('agent limits and the waiting room in a running service',()=>{
    if(!results.some(item=>item.name==='wait_agent'))return {tools:[{name:'wait_agent',args:{runIds:ids,timeoutMs:30000}}]};
    return {text:'all collected'};
   });
-  expect(await service.reloadLimits()).toMatchObject({activeAgents:2,childrenPerRun:4});
+  expect(await service.reloadLimits()).toMatchObject({activeAgents:limit==='activeAgents'?2:64,childrenPerRun:4});
   const session=await service.createSession({});
   const accepted=await service.submit(session.id,{message:'나눠서 해줘',idempotencyKey:'q1'});
   const children=async()=>(await service.detail(session.id)).runs.filter(run=>run.parentRunId===accepted.runId);
   // Two run, two wait as queued (not refused); the fifth is past childrenPerRun.
   await waitFor(async()=>{const runs=await children();return runs.length===4&&runs.filter(run=>run.state==='queued').length===2;});
   expect((await children()).filter(run=>run.state==='running')).toHaveLength(2);
+  const waiting=(await service.detail(session.id,true)).runs.filter(run=>run.state==='queued');expect(waiting).toHaveLength(2);
+  for(const run of waiting){expect(run.waitReason).toContain('agent.limits.'+limit);if(limit==='perAccount')expect(run.waitReason).toContain('대화 포함 3/3');}
+  expect((await children()).every(run=>run.waitReason===undefined)).toBe(true); // old strict clients
   release();
   const result=await service.completion(accepted.runId,AbortSignal.timeout(30_000));
   expect(result).toMatchObject({state:'succeeded',finalText:'all collected'});

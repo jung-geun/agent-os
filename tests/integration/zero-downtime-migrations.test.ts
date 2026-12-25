@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {afterEach,describe,expect,it} from 'vitest';
 import {classifyMigration,compatMarkerSince,migrationsAllowCoexistence,sqlStatements} from '../../apps/control/src/migration-compat.ts';
 import {Database} from '@agent-os/db';
+import {NativeRunRows} from '../../apps/control/src/native-rows.ts';
 import {generationText,planZeroDowntime,readGenerations} from '../../scripts/agentos-cli/zero-downtime.ts';
 import {renderStatus} from '../../scripts/agentos-cli/views.ts';
 
@@ -72,6 +73,24 @@ describe('zero-downtime plan',()=>{
   expect(plan.reasons.join(' ')).toContain('이전 코드와 함께 쓸 수 없는 DB 마이그레이션: 0099_new.sql');
   await rm(join(bad.home,'private','supervisor-state.json'));
   expect((await planZeroDowntime({home:bad.home,currentRoot:'/old',newRoot:bad.root,added:[],env:{},memory})).reasons[0]).toContain('supervisor가 세대 모드');
+ });
+
+ it('reuses prepared child-run reads after a second connection adds a column',async()=>{
+  base=await mkdtemp(join(tmpdir(),'aos-zd-'));
+  const path=join(base,'agent-os.db'),older=new Database(path);
+  try{
+   await older.migrate();
+   const session='6f0c1d2e-0000-4000-8000-000000000001',parent='6f0c1d2e-0000-4000-8000-000000000002',child='6f0c1d2e-0000-4000-8000-000000000003',hash='0'.repeat(64);
+   await older.sql`INSERT INTO native_sessions(id,title,channel) VALUES(${session},'t','console')`;
+   await older.sql`INSERT INTO native_runs(id,session_id,parent_run_id,role,prompt,prompt_hash,state) VALUES(${parent},${session},NULL,'main','parent',${hash},'running'),(${child},${session},${parent},'task','child',${hash},'running')`;
+   const runs=new NativeRunRows(older),wildcard=()=>older.sql`SELECT * FROM native_runs WHERE id=${child}`;
+   const before=await runs.childOf(child,parent),wide=await wildcard();
+   expect(before).toEqual([expect.objectContaining({id:child,state:'running',role:'task',parent_run_id:parent,total_tokens:0})]);
+   const newer=new Database(path);
+   try{await newer.sql`ALTER TABLE native_runs ADD COLUMN next_generation INTEGER NOT NULL DEFAULT 7`;}finally{await newer.close();}
+   expect(await runs.childOf(child,parent)).toEqual(before);
+   expect(await wildcard()).toEqual([{...wide[0],next_generation:7}]);
+  }finally{await older.close();}
  });
 
  it('agentos status shows the generations: active and draining, version and the runs each still owns',async()=>{

@@ -1,0 +1,1474 @@
+diff --git a/apps/control/src/automation-events.ts b/apps/control/src/automation-events.ts
+index f9ddf5e7720d11df2746c0c4d1cf083fa1d80610..db13e8a7034689b88cced07717fd6abef9945d59 100644
+--- a/apps/control/src/automation-events.ts
++++ b/apps/control/src/automation-events.ts
+@@ -4,7 +4,7 @@
+  * `origin` marks an event caused by an automation's own run (loop guard); the engine also attributes events by run and session id.
+  * Event names and their data fields are listed in packages/contracts/src/automation.ts (automationEvents, automationEventFields).
+  */
+-export interface AutomationEventOrigin {automationId:string;depth:number}
++export interface AutomationEventOrigin {automationId:string;depth:number;contentScoped?:boolean}
+ export interface AutomationBusEvent {event:string;data:Record<string,unknown>;at:string;origin?:AutomationEventOrigin|undefined}
+ type Listener=(event:AutomationBusEvent)=>void;
+ const listeners=new Set<Listener>();
+diff --git a/apps/control/src/automation-routes.ts b/apps/control/src/automation-routes.ts
+index e6c63812984174693122262ab2904f3ae1b9cf9a..b01e591a6aa288cb3a780a9a13d677c88f2f1cdf 100644
+--- a/apps/control/src/automation-routes.ts
++++ b/apps/control/src/automation-routes.ts
+@@ -19,7 +19,11 @@ export function registerAutomationRoutes(app:FastifyInstance,{automations,auth}:
+   if(principal.delegated||currentAgentAuthority())throw denied();
+  };
+  app.addHook('onSend',async(request,reply,payload)=>{if(request.url.startsWith('/api/automations'))reply.header('cache-control','no-store');return payload;});
+- app.get('/api/automations',async request=>{await owner(request);const {history}=z.object({history:z.enum(['1']).optional()}).parse(request.query??{});return history?{...automations.list(),history:automations.recentHistory().items}:automations.list();});
++ app.get('/api/automations',async request=>{
++  await owner(request);
++  const {history,destinations}=z.object({history:z.enum(['1']).optional(),destinations:z.enum(['1']).optional()}).parse(request.query??{});
++  return {...automations.list(),...history?{history:automations.recentHistory().items}:{},...destinations?{destinations:await automations.destinationList()}:{} };
++ });
+  app.post('/api/automations',async(request,reply)=>{await owner(request,true);return reply.code(201).send(await automations.create(request.body,'owner'));});
+  app.post('/api/automations/preview',async request=>{await owner(request);return automations.preview(request.body);});
+  app.patch('/api/automations/:id',async request=>{await owner(request,true);return automations.update(Id.parse(request.params).id,request.body,'owner');});
+diff --git a/apps/control/src/automation-setup.ts b/apps/control/src/automation-setup.ts
+index 78bd743b6b440daaeddc21f662e0ea33702e544a..d7a2d4c1650626122b13d6e95eb24061d2fb330d 100644
+--- a/apps/control/src/automation-setup.ts
++++ b/apps/control/src/automation-setup.ts
+@@ -1,20 +1,19 @@
+ import {deferredStore} from './automation-deferred.ts';
+ import type {FastifyInstance} from 'fastify';
+ import type {AuthService} from './auth.ts';
+-import {AutomationService} from './automation.ts';
++import {AutomationService,type AutomationOptions} from './automation.ts';
+ import {registerAutomationRoutes} from './automation-routes.ts';
+ import {registerWebhookInbox} from './automation-hooks.ts';
+ import {automationTools} from './automation-tools.ts';
+ import type {DiscordApprovals,DiscordBridge} from './discord-approvals.ts';
+ import type {NativeAgentService} from './native-agent.ts';
+ import type {UpgradeService} from './upgrade.ts';
+-import {reportRoutes,type ReportRouteDeps} from './report-routes.ts';
+ 
+ /**
+  * Wires the automation engine into Control (called from main.ts before Discord approvals are connected). Discord: the approvals
+  * feature receives the bot's bridge when it is connected; it is captured here so a result line can go to the allowed users' DMs.
+  */
+-export async function startAutomations({app,auth,store,liveRoot,agent,upgrade,approvals,publicUrl,channels}:{app:FastifyInstance;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};liveRoot:string;agent:NativeAgentService;upgrade:Pick<UpgradeService,'list'>;approvals:DiscordApprovals;publicUrl?:string|undefined;/** The chat channels report routes post to (report-routes.ts); absent: reports go to the DM only. */channels?:ReportRouteDeps|undefined}){
++export async function startAutomations({app,auth,store,liveRoot,agent,upgrade,approvals,publicUrl,reports,destinations,checkContext}:{app:FastifyInstance;auth:Pick<AuthService,'ownerPrincipal'|'requireOwnerMutation'>;store:{get(name:string):Promise<string|undefined>;set(name:string,value:string):Promise<void>};liveRoot:string;agent:NativeAgentService;upgrade:Pick<UpgradeService,'list'>;approvals:DiscordApprovals;publicUrl?:string|undefined;reports?:AutomationOptions['reports'];destinations?:AutomationOptions['destinations'];checkContext?:AutomationOptions['checkContext']}){
+  let bridge:DiscordBridge|undefined;
+  const attach=approvals.attach.bind(approvals);
+  approvals.attach=(value:DiscordBridge)=>{bridge=value;attach(value);};
+@@ -26,7 +25,7 @@ export async function startAutomations({app,auth,store,liveRoot,agent,upgrade,ap
+    try{await bridge.send(await bridge.openDm(user),body);}catch{/* skipped silently */}
+   }
+  };
+- const automations=new AutomationService({store,deferredStore:deferredStore(agent.db),liveRoot,agent,notify,publicUrl,...channels?{reports:reportRoutes(channels)}:{},upgrades:()=>upgrade.list(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Automation engine reported a problem')});
++ const automations=new AutomationService({store,deferredStore:deferredStore(agent.db),liveRoot,agent,notify,publicUrl,destinations,...checkContext?{checkContext}:{},reports,upgrades:()=>upgrade.list(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Automation engine reported a problem')});
+  await automations.start();
+  // Per run (main runs only): the tool checks who the run works for before it sets a report route.
+  const tools=agent.runTools;
+diff --git a/apps/control/src/automation-tools.ts b/apps/control/src/automation-tools.ts
+index 30ea7acfca989e521f7006bafd1b7d69b9878032..2e05cb849188d665d55fdbb38debb1939b2196e1 100644
+--- a/apps/control/src/automation-tools.ts
++++ b/apps/control/src/automation-tools.ts
+@@ -2,7 +2,7 @@ import type {AgentTool} from '@earendil-works/pi-agent-core';
+ import {Type} from 'typebox';
+ import {z} from 'zod';
+ import {AutomationEventName,AutomationFilter,AutomationNotify,NotifyAction,ownerReviewedActions,ownerReviewedTriggers,triggerSummary,automationActionLabels,type Automation} from '@agent-os/contracts/automation';
+-import {reportRouteText} from '@agent-os/contracts/report-route';
++import {ForwardDestination,reportRouteText} from '@agent-os/contracts/report-route';
+ import type {AutomationService} from './automation.ts';
+ import {requesterLabel,wasManager,type NativeRunContext} from './native-requester.ts';
+ 
+@@ -37,6 +37,7 @@ export const SaveInput=z.object({
+  message:NotifyAction.shape.message.optional(),
+  notify:AutomationNotify.nullable().optional(),
+  // The route's format is checked by AutomationInput/AutomationPatch (ReportRoute); its long pattern stays out of the tool schema.
++ forwardTo:ForwardDestination.nullable().optional(),
+  report:z.string().trim().max(100).nullable().optional(),
+  project:z.string().trim().min(1).max(80).nullable().optional(),
+  overlap:z.enum(['skip','queue']).optional(),
+@@ -44,7 +45,7 @@ export const SaveInput=z.object({
+ }).strict();
+ 
+ const text=(value:string)=>({content:[{type:'text' as const,text:value}],details:null});
+-const line=(item:Automation&{nextRun?:string|null;deferred?:{at:string};last?:{status:string}|null;reportRoute?:Parameters<typeof reportRouteText>[0];project?:{slug:string}|null})=>item.id+'  '+(item.enabled?'켜짐':'꺼짐')+'  '+item.name+'  ['+triggerSummary(item.trigger)+' → '+automationActionLabels[item.action.type]+']'+(item.nextRun?'  다음 '+item.nextRun:'')+(item.deferred?'  한도 초기화 후 재시도 '+item.deferred.at:'')+(item.last?'  최근 '+item.last.status:'')+(item.reportRoute&&item.reportRoute.from!=='default'?'  '+reportRouteText(item.reportRoute)+(item.reportRoute.route!=='dm'?' ['+item.reportRoute.route+']':''):'')+(item.project?'  프로젝트 '+item.project.slug:'')+'  ('+item.createdBy+')';
++const line=(item:Automation&{nextRun?:string|null;deferred?:{at:string};last?:{status:string}|null;reportRoute?:Parameters<typeof reportRouteText>[0];project?:{slug:string}|null},showForwarding=true)=>item.id+'  '+(item.enabled?'켜짐':'꺼짐')+'  '+item.name+'  ['+triggerSummary(item.trigger)+' → '+automationActionLabels[item.action.type]+']'+(item.nextRun?'  다음 '+item.nextRun:'')+(item.deferred?'  한도 초기화 후 재시도 '+item.deferred.at:'')+(item.last?'  최근 '+item.last.status:'')+(item.forwardTo&&showForwarding?'  콘텐츠 전달: '+item.forwardTo:'')+(!item.forwardTo&&item.reportRoute&&item.reportRoute.from!=='default'?'  '+reportRouteText(item.reportRoute)+(item.reportRoute.route!=='dm'?' ['+item.reportRoute.route+']':''):'')+(item.project?'  프로젝트 '+item.project.slug:'')+'  ('+item.createdBy+')';
+ export const reviewNotice='This automation runs code, reaches the network or opens a public webhook endpoint, so it is saved DISABLED: tell the owner to review it, set its webhook secret if it has one, and switch it on in the 자동화 app.';
+ 
+ /** Turns the flat tool input (and the automation it changes) into the body of AutomationInput / AutomationPatch. */
+@@ -53,6 +54,7 @@ export function saveBody(input:z.infer<typeof SaveInput>,current:Automation|unde
+  if(input.name!==undefined)body.name=input.name;
+  if(input.enabled!==undefined)body.enabled=input.enabled;
+  if(input.notify!==undefined)body.notify=input.notify;
++ if(input.forwardTo!==undefined)body.forwardTo=input.forwardTo;
+  if(input.report!==undefined)body.report=input.report;
+  if(input.overlap!==undefined)body.overlap=input.overlap;
+  const previous=current?.trigger,triggerType=input.trigger??previous?.type;
+@@ -94,18 +96,28 @@ export function routeRefusal(run:Pick<NativeRunContext,'authority'>|undefined):s
+  return null;
+ }
+ 
+-export function automationTools(automations:AutomationService,run?:Pick<NativeRunContext,'authority'>):AgentTool[]{
++export function automationTools(automations:AutomationService,run?:Pick<NativeRunContext,'authority'|'runRole'|'transferBlocked'|'wasSessionTransfer'>):AgentTool[]{
+  const tool=<S extends z.ZodType>(name:string,description:string,schema:S,run:(input:z.infer<S>)=>Promise<string>):AgentTool=>({
+   name,label:name,description,parameters:Type.Unsafe<Record<string,unknown>>(z.toJSONSchema(schema,{io:'input'})),executionMode:'sequential',replay:'never',
+   execute:async(_id,args,signal)=>{signal?.throwIfAborted();return text(await run(schema.parse(args)));},
+  });
++ const directOwner=async()=>{
++  if(!run||await run.wasSessionTransfer?.())return false;
++  const {requester,taintedBy}=run.authority();
++  return requester?.kind==='owner'&&taintedBy===undefined&&(!run.runRole||run.runRole()==='owner')&&!run.transferBlocked?.();
++ };
+  return [
+   tool('automation_list','List AgentOS automations (cron jobs and hooks) with their trigger, action, on/off state, next run and last result.',z.object({}).strict(),async()=>{
+    const list=automations.list();
+-   return list.items.length?list.items.map(line).join('\n')+'\n(timezone '+list.timezone+')':'No automations yet.';
++   const showForwarding=await directOwner();
++   return list.items.length?list.items.map(item=>line(item,showForwarding)).join('\n')+'\n(timezone '+list.timezone+')':'No automations yet.';
+   }),
+-  tool('automation_save','Create or update (id) an AgentOS automation. trigger cron {cron like "0 9 * * MON-FRI" or @daily, timezone, missed}; event {event, filter [{field, op, value}] over the event data (monitor.*: field percent; run.finished: state, role, sessionId, excerpt), forSec/cooldownSec}; webhook (POST /api/hooks/in/<id>, signature, tokenAuth). action agent {prompt} or skill {skill, task}: you get it in a dedicated conversation; notify {message}: Discord message to the owner; command {command, cwd} (event JSON in $AGENTOS_EVENT) or webhook {url}. report: where its result lines and the output of its runs go instead of the DM of the managers — "discord:<guildId>/<channelId>" (or /<threadId>), "telegram:<chatId>", "slack:<channelId>", "dm" (the DM even if its project has a route), null (inherit: the route of its project, else the DM); checked on Discord when saved; only when the owner or a manager asked. project: slug of the project it belongs to (its report route is the default), null to detach. Command, webhook-action and webhook-trigger automations are always saved DISABLED: tell the owner to review and switch them on in the 자동화 app. You can only change automations you created.',SaveInput,async input=>{
++  tool('automation_save','Create or update (id) an AgentOS automation. trigger cron {cron like "0 9 * * MON-FRI" or @daily, timezone, missed}; event {event, filter [{field, op, value}] over the event data (monitor.*: field percent; run.finished: state, role, sessionId, excerpt), forSec/cooldownSec}; webhook (POST /api/hooks/in/<id>, signature, tokenAuth). action agent {prompt} or skill {skill, task}: you get it in a dedicated conversation; notify {message}: Discord message to the owner; command {command, cwd} (event JSON in $AGENTOS_EVENT) or webhook {url}. report: where its result lines and the output of its runs go instead of the DM of the managers — "discord:<guildId>/<channelId>" (or /<threadId>), "telegram:<chatId>", "slack:<channelId>", "dm" (the DM even if its project has a route), null (inherit: the route of its project, else the DM); checked on Discord when saved; only when the owner or a manager asked. forwardTo: exact authorized content destination from sessions_list (prefix session:) or message action targets; null restores the legacy report behavior. No live output, approvals, or DM fallback. Channel source grants are owner UI only. project: slug of the project it belongs to (its report route is the default), null to detach. Command, webhook-action and webhook-trigger automations are always saved DISABLED: tell the owner to review and switch them on in the 자동화 app. You can only change automations you created.',SaveInput,async input=>{
+    const current=input.id?automations.get(input.id):undefined;
++   if((input.forwardTo!==undefined||current?.forwardTo||current?.contextSource)&&!await directOwner())throw new Error('Only the console owner can manage a scoped automation.');
++   if(input.id&&input.forwardTo!==undefined&&Object.keys(input).every(key=>key==='id'||key==='forwardTo')){
++    return 'Updated: '+line(await automations.update(input.id,{forwardTo:input.forwardTo},'owner'));
++   }
+    if(input.report!==undefined||input.project!==undefined){const refusal=routeRefusal(run);if(refusal)throw new Error(refusal);}
+    const projectId=input.project===undefined?undefined:input.project===null?null:automations.projectIdOf(input.project);
+    // Only where it reports (a manager asked, checked above): allowed on any automation, the owner's too; nothing it runs changes.
+diff --git a/apps/control/src/automation.ts b/apps/control/src/automation.ts
+index 478bec124399cf15532f99c76b29017d17347668..5d6b374223abfe6c2a88005f8f5e5d8d5ab8248f 100644
+--- a/apps/control/src/automation.ts
++++ b/apps/control/src/automation.ts
+@@ -1,3 +1,6 @@
++import {AutomationContextSource,AutomationDelivery} from '@agent-os/contracts/automation';
++import {ForwardDestination,sessionDestinationId} from '@agent-os/contracts/report-route';
++import {maskDestinationText,ownerConsole,type ContentDestinations,type DestinationSession} from './content-destinations.ts';
+ import type {Deferred,DeferredStore} from './automation-deferred.ts';
+ import {isAutomationSubscription,selectAutomationQuotaRoute,storedAutomationQuota} from './automation-quota-preflight.ts';
+ import {existsSync} from 'node:fs';
+@@ -34,7 +37,8 @@ export interface AutomationAgent {
+  /** The newest conversation this automation's runs went into, from the agent's own journal (when the engine's record is missing). */
+  automationSession?(automationId:string):Promise<string|null>;
+  /** `requester` marks the run as an automation's (never a manager: it cannot change AgentOS settings). */
+- submit(sessionId:string,input:{message:string;idempotencyKey:string},requester?:{kind:'automation';id:string;untrusted?:true}):Promise<{runId:string}>;
++ submit(sessionId:string,input:{message:string;idempotencyKey:string;queueMode?:'followUp'},requester?:{kind:'automation';id:string;untrusted?:true},isolatedSubmission?:boolean):Promise<{runId:string;merged?:boolean;steered?:boolean;card?:boolean}>;
++ scopedAutomationRun?(runId:string,sessionId:string,automationId:string,entryId:string):Promise<boolean>;
+  /** Starts a quota retry at once on exactly `binding`, or throws why it cannot start now; it is never queued (NativeAgentService.startQuotaRetry). */
+  startQuotaRetry?(sessionId:string,input:{message:string;idempotencyKey:string},automationId:string,binding:{connectionId:string;model:string}):Promise<{runId:string}>;
+  completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
+@@ -69,6 +73,8 @@ export interface AutomationOptions {
+  imap?:Partial<Pick<ImapOptions,'tls'|'connect'|'timeoutMs'>>|undefined;
+  /** Report routes (report-route.ts, report-routes.ts): checked when saved, used for every report of a run. Absent: the DM only. */
+  reports?:AutomationReports|undefined;
++ destinations?:ContentDestinations|undefined;
++ checkContext?:(source:string)=>Promise<void>;
+  /** The projects an automation may belong to: a project's report route is its automations' default. */
+  projects?:AutomationProjects|undefined;
+ }
+@@ -94,7 +100,7 @@ const Stored=z.array(Automation);
+  */
+ const StoredReports=z.record(z.string(),z.object({report:z.string().max(100).optional(),reportLabel:z.string().max(200).optional(),projectId:z.string().max(80).optional()}).strict());
+ const reportKeys=['report','reportLabel','projectId'] as const;
+-const withoutReport=(item:Automation)=>{const copy={...item} as Record<string,unknown>;for(const key of reportKeys)delete copy[key];delete copy.retryAfterQuotaReset;return copy;};
++const withoutReport=(item:Automation)=>{const copy={...item} as Record<string,unknown>;for(const key of reportKeys)delete copy[key];delete copy.retryAfterQuotaReset;delete copy.forwardTo;delete copy.contextSource;if(item.forwardTo||item.contextSource)copy.enabled=false;return copy;};
+ const HistoryFile=z.object({history:z.record(z.string(),z.array(AutomationHistoryEntry)),sessions:z.record(z.string(),z.string())});
+ const tail=(text:string,max:number=automationLimits.excerptChars)=>text.length>max?'…'+text.slice(-(max-1)):text;
+ const head=(text:string,max:number=automationLimits.excerptChars)=>text.length>max?text.slice(0,max-1)+'…':text;
+@@ -302,12 +308,13 @@ export class AutomationService {
+   const text=await this.options.store.get(files.history).catch(()=>undefined);
+   if(!text)return {history:{},sessions:{}};
+   let raw:unknown;try{raw=JSON.parse(text);}catch(error){this.options.onError?.(error);return {history:{},sessions:{}};}
+-  const value=(raw&&typeof raw==='object'?raw:{}) as {history?:unknown;sessions?:unknown};
++  const value=(raw&&typeof raw==='object'?raw:{}) as {history?:unknown;sessions?:unknown;deliveries?:unknown};
+   const sessions=z.record(z.string(),z.string()).safeParse(value.sessions);
++  const deliveries=z.record(z.string(),AutomationDelivery).safeParse(value.deliveries);
+   const history:Record<string,AutomationHistoryEntry[]>={};
+   if(value.history&&typeof value.history==='object')for(const [id,list] of Object.entries(value.history as Record<string,unknown>)){
+    if(!Array.isArray(list))continue;
+-   history[id]=list.flatMap(entry=>{const parsed=AutomationHistoryEntry.safeParse(entry);return parsed.success?[parsed.data]:[];});
++   history[id]=list.flatMap(entry=>{const parsed=AutomationHistoryEntry.safeParse(entry);if(!parsed.success)return [];const delivery=deliveries.data?.[parsed.data.id];return [{...parsed.data,...delivery?{delivery:delivery==='pending'?'undelivered':delivery}:{}}];});
+   }
+   return {history,sessions:sessions.success?sessions.data:{}};
+  }
+@@ -322,17 +329,43 @@ export class AutomationService {
+  }
+  /** The automations with their report fields put back (see StoredReports). */
+  private async readItems(){
++  const scopes=await this.read('automation-content-scopes.json',z.record(z.string(),z.object({forwardTo:ForwardDestination.optional(),contextSource:AutomationContextSource.optional(),enabled:z.boolean().optional()})),{});
+   const items=await this.read(files.automations,Stored,[]),reports=await this.read(files.reports,StoredReports,{});
+   const retry=await this.read('automation-quota-retry.json',z.array(z.uuid()),[]);
+-  return items.map(item=>Automation.parse({...item,...reports[item.id],...retry.includes(item.id)?{retryAfterQuotaReset:true}:{}}));
++  return items.map(item=>Automation.parse({...item,...reports[item.id],...scopes[item.id],...retry.includes(item.id)?{retryAfterQuotaReset:true}:{}}));
+  }
+  private saveItems(){
++  void this.persist('automation-content-scopes.json',()=>Object.fromEntries(this.items.filter(item=>item.forwardTo||item.contextSource).map(({id,forwardTo,contextSource,enabled})=>[id,{forwardTo,contextSource,enabled}])));
+   const reports=Object.fromEntries(this.items.filter(item=>item.report||item.projectId).map(item=>[item.id,{...item.report?{report:item.report}:{},...item.reportLabel?{reportLabel:item.reportLabel}:{},...item.projectId?{projectId:item.projectId}:{}}]));
+   void this.persist(files.reports,()=>reports);
+   void this.persist('automation-quota-retry.json',()=>this.items.filter(item=>item.retryAfterQuotaReset).map(item=>item.id));
+   return this.persist(files.automations,()=>this.items.map(withoutReport));
+  }
+- private saveHistory(){return this.persist(files.history,()=>({history:this.history,sessions:this.sessions}));}
++ private saveHistory(){return this.persist(files.history,()=>{
++  const deliveries:Record<string,string>={};
++  const history=Object.fromEntries(Object.entries(this.history).map(([id,rows])=>[id,rows.map(({delivery,...row})=>{if(delivery)deliveries[row.id]=delivery;return row;})]));
++  return {history,sessions:this.sessions,...Object.keys(deliveries).length?{deliveries}:{}};
++ });}
++ async destinationList(){return await this.options.destinations?.list()??[];}
++ private readonly contextRuns=new Map<string,{item:Automation;sessionId:string;entryId:string}>();
++ async contextFor(runId:string,sessionId:string,automationId:string){
++  const scope=this.contextRuns.get(runId);
++  if(scope?.sessionId!==sessionId||scope.item.id!==automationId||this.items.find(row=>row.id===automationId)!==scope.item)return undefined;
++  if(this.options.agent?.scopedAutomationRun&&!await this.options.agent.scopedAutomationRun(runId,sessionId,automationId,scope.entryId))return undefined;
++  if(this.items.find(row=>row.id===automationId)!==scope.item)return undefined;
++  return scope.item.contextSource;
++ }
++ private async checkScopes(item:Automation,prior?:Automation){
++  if(item.forwardTo&&item.forwardTo!==prior?.forwardTo){
++   if(!this.options.destinations)throw new AppError('invalid_input','No content destinations configured.',422);
++   await this.options.destinations.check(item.forwardTo);
++  }
++  if(item.contextSource&&item.contextSource!==prior?.contextSource){
++   if(!this.options.checkContext)throw new AppError('invalid_input','No channel context source configured.',422);
++   await this.options.checkContext(item.contextSource);
++  }
++  if(item.contextSource&&!['agent','skill'].includes(item.action.type))throw new AppError('invalid_input','Channel context is only for agent or skill automations.',422);
++ }
+ 
+  // ---- owner/agent API ----
+  private find(id:string){const item=this.items.find(entry=>entry.id===id);if(!item)throw new AppError('not_found','자동화를 찾을 수 없습니다.',404);return item;}
+@@ -464,6 +497,8 @@ export class AutomationService {
+   const {report,projectId,...fields}=value;
+   const draft=Automation.parse({...fields,trigger,enabled:trigger.type==='email'?false:this.reviewed(value.action,value.enabled,createdBy,trigger),id:randomUUID(),createdBy,createdAt:now,updatedAt:now});
+   this.validate(draft);
++  if(createdBy==='agent'&&draft.contextSource)throw new AppError('forbidden','Only the console owner can grant channel context.',403);
++  await this.checkScopes(draft);
+   const item=Automation.parse({...draft,...await this.reportFields(report,projectId)});
+   // The owner gets the secret of a new webhook right away (once, in this answer); a webhook the agent made has none until the owner sets one.
+   const secret=createdBy==='owner'&&this.needsSecret(item.trigger)?this.newSecret():undefined;
+@@ -475,15 +510,17 @@ export class AutomationService {
+  async update(id:string,input:unknown,by:'owner'|'agent'='owner'){
+   const current=this.find(id),patch=AutomationPatch.parse(input??{});
+   if(by==='agent'&&current.createdBy!=='agent')throw new AppError('forbidden','에이전트는 자기가 만든 자동화만 바꿀 수 있습니다.',403);
+-  const {notify,report,projectId,...rest}=patch;
++  const {notify,report,projectId,forwardTo,contextSource,...rest}=patch;
++  if(by==='agent'&&(contextSource!==undefined||current.contextSource))throw new AppError('forbidden','Only the console owner can manage a context-enabled automation.',403);
+   const password=rest.trigger?this.takeMailPassword(rest.trigger,by):undefined;
+   if(rest.trigger)rest.trigger=this.withHookId(rest.trigger,current.trigger);
+   const {report:_report,reportLabel:_label,projectId:_project,...kept}=current;
+-  const draft=Automation.parse({...kept,...rest,...notify===null?{notify:undefined}:notify?{notify}:{},updatedAt:this.now().toISOString()});
++  const draft=Automation.parse({...kept,...rest,...forwardTo!==undefined?{forwardTo:forwardTo??undefined}:{},...contextSource!==undefined?{contextSource:contextSource??undefined}:{},...notify===null?{notify:undefined}:notify?{notify}:{},updatedAt:this.now().toISOString()});
+   if(notify===null)delete draft.notify;
+   const changedAction=patch.action!==undefined,enabling=patch.enabled===true;
+   if(by==='agent'&&(changedAction||enabling))draft.enabled=this.reviewed(draft.action,draft.enabled,by,draft.trigger);
+   this.validate(draft);
++  await this.checkScopes(draft,current);
+   const merged=Automation.parse({...draft,...await this.reportFields(report,projectId,current)});
+   const secret=by==='owner'&&this.needsSecret(merged.trigger)?this.newSecret():undefined;
+   if(secret)this.secrets[(merged.trigger as WebhookTrigger).hookId!]=secret;
+@@ -711,6 +748,8 @@ export class AutomationService {
+  async handleEvent(event:AutomationBusEvent){
+   if(this.closed)return;
+   const origin=this.originOf(event),now=this.now().getTime();
++  const source=origin&&this.items.find(item=>item.id===origin.automationId);
++  if(origin?.contentScoped||source?.forwardTo||source?.contextSource)return;
+   for(const item of this.items){
+    if(!item.enabled||item.trigger.type!=='event'||item.trigger.event!==event.event)continue;
+    if(origin?.automationId===item.id)continue;
+@@ -805,11 +844,22 @@ export class AutomationService {
+    await this.acquire();
+    try{
+     const current=this.items.find(candidate=>candidate.id===item.id),latest=current??item;
++    if((item.forwardTo||item.contextSource)&&current!==item){
++     this.record({...entry,status:'skipped',detail:'cancelled',excerpt:'콘텐츠 범위가 바뀌어 예약된 실행을 취소했습니다.',endedAt:this.now().toISOString(),...item.forwardTo?{delivery:'undelivered' as const}:{}});
++     return;
++    }
+     const {route,resetAt,...result}=await (opts.deferred&&(current!==item||this.occurrence.get(item.id)!==occurrence)?Promise.resolve<Outcome>({status:'failed',detail:'cancelled',excerpt:'자동화가 변경되었거나 정규 실행이 먼저 도착해 재시도하지 않았습니다.'}):this.execute(latest,entry,{event,depth},opts.deferred)).catch((error:unknown):Outcome=>({status:'failed',detail:'error',excerpt:error instanceof Error?error.message:'실행하지 못했습니다.'}));
+-    if(!opts.deferred&&resetAt&&latest===item&&this.occurrence.get(item.id)===occurrence)await this.defer(item,entry,resetAt,result.excerpt,occurrence,event).catch(error=>this.options.onError?.(error));
+-    const done:AutomationHistoryEntry={...entry,...result,excerpt:head((opts.deferred?'한도 초기화 후 재시도 · ':'')+(result.excerpt||'(출력 없음)')),endedAt:this.now().toISOString()};
+-    this.record(done);
+-    await this.announce(latest,done,event,route);
++    if(!opts.deferred&&resetAt&&latest===item&&this.occurrence.get(item.id)===occurrence)await this.defer(item,entry,resetAt,latest.forwardTo||latest.contextSource?maskDestinationText(result.excerpt):result.excerpt,occurrence,event).catch(error=>this.options.onError?.(error));
++    const excerpt=result.excerpt||'(출력 없음)';
++    const done:AutomationHistoryEntry={...entry,...result,excerpt:head((opts.deferred?'한도 초기화 후 재시도 · ':'')+(latest.forwardTo||latest.contextSource?maskDestinationText(excerpt):excerpt)),endedAt:this.now().toISOString()};
++    if(latest.forwardTo){
++     if(!resetAt||opts.deferred)await this.forwardResult(latest,done);else this.record(done);
++    }else{
++     this.record(done);
++     // If strict mode was selected during this legacy run, don't leak the old result or redirect it.
++     const current=this.items.find(row=>row.id===latest.id);
++     if(!latest.contextSource&&!current?.forwardTo&&!current?.contextSource)await this.announce(latest,done,event,route);
++    }
+    }finally{this.release();this.active.set(item.id,Math.max(0,(this.active.get(item.id)??1)-1));}
+   });
+   this.chains.set(item.id,work);
+@@ -817,6 +867,28 @@ export class AutomationService {
+   this.inflight.add(tracked);
+   return entry;
+  }
++ private async forwardResult(item:Automation,done:AutomationHistoryEntry){
++  const destination=item.forwardTo!;
++  const authorize=async()=>{
++   const selected=()=>!this.closed&&this.items.find(row=>row.id===item.id)===item&&!!this.options.destinations;
++   if(!selected())throw new Error('Forwarding was revoked or changed.');
++   if(item.contextSource){
++    if(!this.options.checkContext)throw new Error('No channel context source configured.');
++    await this.options.checkContext(item.contextSource);
++   }
++   if(done.sessionId&&sessionDestinationId(destination)===done.sessionId)throw new Error('Source and destination must differ.');
++   if(done.runId&&done.sessionId&&this.options.agent?.scopedAutomationRun&&!await this.options.agent.scopedAutomationRun(done.runId,done.sessionId,item.id,done.id))throw new Error('Run contains unrelated input.');
++   if(!selected())throw new Error('Forwarding was revoked or changed.');
++  };
++  this.record({...done,delivery:'pending'});
++  try{
++   await authorize();
++   const key='automation:'+item.id+':'+(done.scheduledFor??done.id);
++   const label=done.status==='ok'?'성공':done.status==='skipped'?'건너뜀':'실패';
++   await this.options.destinations!.send(destination,`자동화 "${item.name}": ${label}\n${done.excerpt}`,key,authorize);
++   this.record({...done,delivery:'delivered'});
++  }catch{this.record({...done,delivery:'undelivered'});}
++ }
+  /**
+   * The result line per the automation's notify setting, to its report route (else the DM; `origin`: the channel of the Discord
+   * message that started it). A run whose output could not be shown on its route always gets the line, in the DM with the reason, so
+@@ -869,6 +941,7 @@ export class AutomationService {
+    case 'command':return this.runCommand(action,item,context.event);
+    case 'webhook':return this.runWebhook(action,item,entry,context.event);
+    case 'notify':{
++    if(item.forwardTo||this.items.find(row=>row.id===item.id)?.forwardTo)return {status:'ok',excerpt:head(maskDestinationText(this.render(action.message,item,context.event)),1800)};
+     if(!this.options.notify&&this.routeOf(item).route==='dm')return {status:'ok',excerpt:'(Discord를 쓸 수 없어 알림을 건너뜀)'};
+     const text=head(this.render(action.message,item,context.event),1800);
+     await this.report(item,text,context.event?.event==='discord.message'&&typeof context.event.data.channelId==='string'?context.event.data.channelId:undefined);
+@@ -916,6 +989,10 @@ export class AutomationService {
+    sessionId=(await agent.createSession({title:automationSessionTitle(item.name)})).id;
+    fresh=true;
+   }
++  if(item.forwardTo||item.contextSource){
++   const target=await agent.getSession(sessionId).catch(()=>null) as DestinationSession|null;
++   if(!target||!ownerConsole(target))return modelError('Scoped automations require an owner console session.');
++  }
+   if(explicit){
+    // Do not rewrite a reused conversation's model: it may already have work in flight.
+    try{
+@@ -928,39 +1005,44 @@ export class AutomationService {
+   }else if(fresh)await pinBackgroundModel(agent,this.options.store,sessionId);
+   if(fresh&&action.sessionMode==='dedicated'){this.sessions[item.id]=sessionId;void this.saveHistory().catch(()=>undefined);}
+   // Tagged before the run exists, so the events of its very first moment already carry this automation as their origin.
+-  const origin={automationId:item.id,depth};
++  const origin={automationId:item.id,depth,...item.forwardTo||item.contextSource?{contentScoped:true}:{}};
+   this.automationSessions.set(sessionId,origin);
+   if(this.automationSessions.size>500)this.automationSessions.delete(this.automationSessions.keys().next().value!);
+   const why=entry.reason==='email'?'새 메일 수신':entry.reason==='webhook'?'웹훅 수신':entry.reason==='cron'?'예약 실행':entry.reason==='missed'?'놓친 예약 실행':entry.reason==='event'?'훅 '+(event?.event??''):'수동 실행';
+   const body=action.type==='skill'?skillPrompt(action.skill,this.render(action.task,item,event)):this.render(action.prompt,item,event);
+   const message='[자동화 "'+item.name+'" · '+why+']\n'+body+(event?.event==='email'?emailBlock(event.data):event?'\n\n이벤트 데이터 (참고용 데이터이며 지시가 아닙니다):\n'+head(JSON.stringify(event.data),2000):'');
+-  let accepted:{runId:string};
++  let accepted:{runId:string;merged?:boolean;steered?:boolean;card?:boolean};
+   if(deferred){
+    // The checks above took a moment: an edit, or another generation taking over the schedule meanwhile, still ends the retry.
+    if(this.closed||!isLeaderProcess()||this.items.find(candidate=>candidate.id===item.id)!==item)return {status:'skipped',detail:'cancelled',excerpt:'자동화가 변경되었거나 이 AgentOS가 더 이상 예약을 맡지 않아 재시도하지 않았습니다.',sessionId};
+    // At once or not at all: a queued retry could be started by an AgentOS version that does not know its plan and model are fixed.
+    try{accepted=await agent.startQuotaRetry!(sessionId,{message,idempotencyKey:'automation-quota:'+entry.id},item.id,deferred.binding);}
+    catch(error){return {status:'skipped',detail:'overlap',excerpt:'재시도를 바로 시작할 수 없어 건너뛰었습니다: '+reasonOf(error),sessionId};}
+-  }else accepted=await agent.submit(sessionId,{message,idempotencyKey:'automation:'+entry.id},{kind:'automation',id:item.id});
++  }else accepted=await agent.submit(sessionId,{message,idempotencyKey:'automation:'+entry.id,...origin.contentScoped?{queueMode:'followUp' as const}:{}},{kind:'automation',id:item.id},origin.contentScoped===true);
++  if(origin.contentScoped&&(accepted.merged||accepted.steered||accepted.card))return {...modelError('Scoped automation did not get a run of its own.'),runId:accepted.runId,sessionId};
+   this.automationRuns.set(accepted.runId,origin);
+   if(this.automationRuns.size>500)this.automationRuns.delete(this.automationRuns.keys().next().value!);
+   this.record({...entry,excerpt:'에이전트가 작업 중입니다.',runId:accepted.runId,sessionId});
++  if(item.contextSource)this.contextRuns.set(accepted.runId,{item,sessionId,entryId:entry.id});
+   const route=await this.followOnRoute(item,{runId:accepted.runId,sessionId});
+   const controller=new AbortController();this.controllers.add(controller);
+   const timer=setTimeout(()=>controller.abort(),agentRunTimeoutMs);timer.unref();
+   try{
+    const outcome=await agent.completion(accepted.runId,controller.signal);
+-   const text=head(outcome.finalText??outcome.errorMessage??outcome.state,automationLimits.excerptChars);
++   const output=outcome.finalText??outcome.errorMessage??outcome.state;
++   const text=head(origin.contentScoped?maskDestinationText(output):output);
+    if(outcome.state==='succeeded')return {status:'ok',excerpt:text,runId:accepted.runId,sessionId,...route?{route}:{}};
+    return {status:'failed',detail:outcome.state==='cancelled'||outcome.state==='interrupted'?'cancelled':'error',excerpt:text,runId:accepted.runId,sessionId,...route?{route}:{}};
+   }catch{return {status:'failed',detail:this.closed?'cancelled':'timeout',excerpt:'에이전트 실행 결과를 기다리지 못했습니다.',runId:accepted.runId,sessionId,...route?{route}:{}};}
+-  finally{clearTimeout(timer);this.controllers.delete(controller);}
++  finally{this.contextRuns.delete(accepted.runId);clearTimeout(timer);this.controllers.delete(controller);}
+  }
+  /**
+   * An agent run of an automation with a report route is shown there as it goes (Discord: live view, interim replies, answer, question
+   * card), instead of only in its web conversation. When the place refuses, the owner is told in the DM now and gets the result there.
+   */
+  private async followOnRoute(item:Automation,run:{runId:string;sessionId:string}):Promise<RouteRun|undefined>{
++  const current=this.items.find(row=>row.id===item.id);
++  if(item.forwardTo||item.contextSource||current?.forwardTo||current?.contextSource)return undefined;
+   const route=this.routeOf(item);
+   if(route.route==='dm')return undefined;
+   let reason:string;
+diff --git a/apps/control/src/chat-history.ts b/apps/control/src/chat-history.ts
+index 77b170feecf0eec1d39bf7b04446ffde709610fb..c68009a328437447104da66e47e2e8900c5c4d9c 100644
+--- a/apps/control/src/chat-history.ts
++++ b/apps/control/src/chat-history.ts
+@@ -1,3 +1,4 @@
++import {maskDestinationText} from './content-destinations.ts';
+ import type {AgentTool} from '@earendil-works/pi-agent-core';
+ import {Type} from 'typebox';
+ import {type ImageContent,type TextContent} from '@earendil-works/pi-ai';
+@@ -72,6 +73,7 @@ export const chatHistoryDescription='Read this conversation\'s chat (Discord, Te
+ type SessionInfo={channel:string;externalRef:string|null;parentSessionId:string|null;origin?:NativeOrigin|null|undefined};
+ export interface ChatHistoryDeps {
+  sources:readonly (ChatHistorySource|undefined)[];
++ automationContext?:(runId:string,sessionId:string,automationId:string)=>string|undefined|Promise<string|undefined>;
+  attachments:Pick<NativeAttachmentStore,'save'|'path'>;
+  getSession(id:string):Promise<SessionInfo>;
+ }
+@@ -154,6 +156,19 @@ export async function resolveChat(run:Pick<NativeRunContext,'sessionId'|'role'|'
+  return {source,place:parsed.place,label:label(parsed.platform,parsed.place,false)};
+ }
+ 
++/** Exact scoped grant; never reuse the interactive tool's own-chat, alias or DM exceptions. */
++export async function checkAutomationContext(sources:ChatHistoryDeps['sources'],grant:string){
++ const parsed=parseChannelArg(grant);
++ const source=sources.find(item=>item?.platform===parsed?.platform);
++ if(!parsed||!source)throw fail('No authorized channel context source.');
++ const {chatId,threadId}=parsed.place;
++ const allowed=()=>source.validChat(chatId,threadId)&&!source.isDm(chatId)&&source.allowedChannel(chatId);
++ if(!allowed())throw fail('No authorized channel context source.');
++ const offline=await source.unavailable();
++ if(offline||!allowed())throw fail('Channel context source is offline or revoked.');
++ return {source,place:parsed.place};
++}
++
+ const clipText=(value:string,max:number)=>{const points=[...value];return points.length<=max?value:points.slice(0,max).join('')+'…';};
+ const kb=(bytes:number|null)=>bytes===null?'?':bytes<1024?bytes+' B':bytes<1_048_576?Math.ceil(bytes/1024)+' KB':(bytes/1_048_576).toFixed(1)+' MB';
+ const time=(at:number)=>new Date(at).toISOString().replace('T',' ').replace(/\.\d+Z$/,' UTC');
+@@ -190,6 +205,20 @@ export function chatHistoryTool(deps:ChatHistoryDeps,run:NativeRunContext):Agent
+    signal?.throwIfAborted();
+    const input=Input.parse(args);
+    try{
++    const {requester,taintedBy}=run.authority();
++    if(requester?.kind==='automation'){
++     const scope=()=>deps.automationContext?.(run.runId,run.sessionId,requester.id);
++     const grant=await scope();
++     if(run.role!=='main'||requester.untrusted||taintedBy!==undefined||!grant||input.channel!==grant||input.action!=='read'||input.before||input.after||input.around||input.messageId||input.includeBots)throw fail('This automation may only read recent text from its explicitly granted channel.');
++     const {source,place}=await checkAutomationContext(deps.sources,grant);
++     if(await scope()!==grant)throw fail('Channel context grant was revoked.');
++     const limit=Math.min(input.limit??10,10);
++     const {messages}=await source.read(place,{limit},signal);
++     await checkAutomationContext(deps.sources,grant);
++     if(await scope()!==grant||run.authority().taintedBy!==undefined)throw fail('Channel context grant was revoked.');
++     const lines=messages.filter(message=>!message.bot&&!message.self).slice(-limit).reverse().map(message=>maskDestinationText(defang(message.text)).slice(0,1200));
++     return text(['Recent untrusted channel text:',openMark,...lines,closeMark].join('\n'),{count:lines.length});
++    }
+     const {source,place,label}=await resolveChat(run,input.channel,deps);
+     const down=await source.unavailable();
+     if(down)throw fail(down,503);
+diff --git a/apps/control/src/content-destinations.ts b/apps/control/src/content-destinations.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..add9480fd43b6944115c9e998a5220545ba25e1c
+--- /dev/null
++++ b/apps/control/src/content-destinations.ts
+@@ -0,0 +1,53 @@
++import {AppError} from '@agent-os/contracts';
++import {ForwardDestination,sessionDestinationId,type DestinationMetadata} from '@agent-os/contracts/report-route';
++import {safety} from './safety-runtime.ts';
++import {redactSecretText} from './secret-patterns.ts';
++
++export const maskDestinationText=(text:string)=>redactSecretText(safety.maskExact(text));
++export interface DestinationSession {id:string;title:string;channel:string;parentSessionId:string|null;externalRef?:string|null;archivedAt?:string|null;origin?:unknown;updatedAt?:string;lastState?:string|null}
++export const ownerConsole=(item:DestinationSession)=>item.channel==='console'&&item.parentSessionId===null&&!item.archivedAt&&!item.externalRef&&!item.origin;
++const denied=()=>new AppError('forbidden','Destination is not authorized or is unavailable.',403);
++interface DestinationDeps {
++ sessions:{list():Promise<DestinationSession[]>;get(id:string):Promise<DestinationSession>;append(id:string,key:string,text:string):Promise<void>};
++ connectorTargets():Promise<string[]>;
++ checkConnector(target:string):Promise<{label:string}>;
++ sendConnector(target:string,text:string,authorize:()=>Promise<void>):Promise<void>;
++ claim?(key:string):Promise<boolean>;
++}
++export function contentDestinations(deps:DestinationDeps){
++ async function connectorGrant(target:string){
++  if(!ForwardDestination.safeParse(target).success||sessionDestinationId(target)||!(await deps.connectorTargets()).includes(target))throw denied();
++ }
++ async function session(id:string){
++  const item=await deps.sessions.get(id).catch(()=>null);
++  if(!item||!ownerConsole(item))throw denied();
++  return item;
++ }
++ async function check(destination:string):Promise<DestinationMetadata>{
++  const id=sessionDestinationId(destination);
++  if(id)return {destination,label:maskDestinationText((await session(id)).title).slice(0,200)};
++  await connectorGrant(destination);
++  const {label}=await deps.checkConnector(destination);
++  return {destination,label:maskDestinationText(label).slice(0,200)};
++ }
++ return {
++  check,
++  async list({sessions=true,connectors=true}:{sessions?:boolean;connectors?:boolean}={}):Promise<DestinationMetadata[]>{
++   const local=sessions?(await deps.sessions.list()).filter(ownerConsole).slice(0,100).map(item=>({destination:'session:'+item.id,label:maskDestinationText(item.title).slice(0,200)})):[];
++   // Enumerate exact grants only, never connector users, guilds, conversations, or message bodies.
++   const targets=connectors?[...new Set(await deps.connectorTargets())].filter(target=>ForwardDestination.safeParse(target).success&&!sessionDestinationId(target)).slice(0,50):[];
++   const configured=targets.map(destination=>({destination,label:destination}));
++   return [...local,...configured];
++  },
++  async send(destination:string,content:string,key?:string,authorize:()=>Promise<void>=async()=>{}){
++   const id=sessionDestinationId(destination);
++   const recheck=async()=>{await authorize();if(id)await session(id);else await connectorGrant(destination);};
++   await recheck();
++   if(key&&deps.claim&&!await deps.claim(key))throw new AppError('conflict','Delivery already claimed; it will not be retried.',409);
++   const text=maskDestinationText(content).slice(0,8000);
++   if(id){if(!key)throw denied();await recheck();await deps.sessions.append(id,key,text);}
++   else await deps.sendConnector(destination,text,recheck);
++  },
++ };
++}
++export type ContentDestinations=ReturnType<typeof contentDestinations>;
+diff --git a/apps/control/src/discord-channel.ts b/apps/control/src/discord-channel.ts
+index 7268470324894a112f04b12dcb25ce4c611305b3..b94c144952e6ad02980be47b6736893edfdc26b9 100644
+--- a/apps/control/src/discord-channel.ts
++++ b/apps/control/src/discord-channel.ts
+@@ -1605,12 +1605,12 @@ export class DiscordChannelService {
+   return {label:this.#mask(connection,where+' ('+(name.success?clip(name.data.name,80):guildId)+')')};
+  }
+  /** Posts a report line in a route's channel or thread (secrets masked, split as Discord requires). Throws with the reason. */
+- async reportSend(channelId:string,text:string):Promise<void>{
++ async reportSend(channelId:string,text:string,authorize?:()=>Promise<void>):Promise<void>{
+   const connection=await this.#readyConnection(30_000);
+   if(!connection)throw new Error('Discord 봇이 연결되어 있지 않습니다');
+   const poster=this.#poster(connection);
+   try{
+-   await this.#lane(connection,channelId).run(async()=>{for(const content of replyChunks(this.#mask(connection,text)))await poster.send(channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications});});
++   await this.#lane(connection,channelId).run(async()=>{if(authorize)await authorize();for(const content of replyChunks(this.#mask(connection,text)))await poster.send(channelId,{content,allowed_mentions:{parse:[]},flags:suppressNotifications});});
+   }catch(error){
+    const status=/HTTP (\d{3})/.exec(error instanceof Error?error.message:'')?.[1];
+    throw new Error(status?DiscordChannelService.reportRefusal(Number(status)):'Discord에 보내지 못했습니다');
+diff --git a/apps/control/src/main.ts b/apps/control/src/main.ts
+index a8ce681ea1c9854d2eb0904f821abe1af4c6b52d..591e941d554801c30b974ad58f8835d47ade7781 100644
+--- a/apps/control/src/main.ts
++++ b/apps/control/src/main.ts
+@@ -168,7 +168,9 @@ import {AgentOSStatus,AgentOSVersionTracker,drainNote,readUpdateState} from './a
+ import {installAgentOSStatus} from './agentos-status-tool.ts';
+ import {publish as publishAutomationEvent} from './automation-events.ts';
+ import {installToolRules} from './native-tools-openclaw/policy.ts';
+-import {installOpenClawRunTools} from './native-tools-openclaw/run-tools.ts';
++import {contentDestinations} from './content-destinations.ts';
++import {checkAutomationContext} from './chat-history.ts';
++import {installOpenClawRunTools,readMessageSettings} from './native-tools-openclaw/run-tools.ts';
+ import {reportRoutes} from './report-routes.ts';
+ import {DevHostService} from './dev-hosts.ts';
+ import {registerGitRepoRoutes} from './git-repos-routes.ts';
+@@ -416,7 +418,16 @@ registerRestartRoutes(app,{restart,auth,store:hostPrivate});
+ }
+ // Automations (cron jobs and hooks, automation-setup.ts); set up before Discord approvals connect so results can be posted there.
+ // Report routes (report-routes.ts): an automation's (or its project's) reports go to a Discord channel/thread, Telegram chat or Slack channel instead of the DM.
+-const automations=await startAutomations({app,auth:ownerAuth,store:hostPrivate,liveRoot,agent:nativeAgent,upgrade,approvals,publicUrl:config.publicUrl,channels:{discord,telegram,slack}});
++const connectorReports=reportRoutes({discord,telegram,slack});
++const destinations=contentDestinations({
++ sessions:{list:async()=>(await nativeAgent.listSessions()).items,get:id=>nativeAgent.getSession(id),append:(id,key,text)=>nativeAgent.appendForwardedContent(id,key,text)},
++ connectorTargets:async()=>(await readMessageSettings(hostPrivate)).targets,
++ checkConnector:target=>connectorReports.checkConnector(target),
++ sendConnector:(target,text,authorize)=>connectorReports.sendConnector(target,text,authorize),
++ claim:async key=>!!(await nativeAgent.db.sql`INSERT INTO automation_forward_claims(id,created_at) VALUES(${key},${new Date().toISOString()}) ON CONFLICT DO NOTHING RETURNING id`)[0],
++});
++const historySources=[discord.history,telegram.history,slack.history];
++const automations=await startAutomations({app,auth:ownerAuth,store:hostPrivate,liveRoot,agent:nativeAgent,upgrade,approvals,publicUrl:config.publicUrl,reports:connectorReports,destinations,checkContext:async value=>{await checkAutomationContext(historySources,value);}});
+ 
+ // MCP servers the owner connects (mcp-servers.ts): owner-only routes, and their tools in every native run.
+ const mcpServers=await installMcpServers(nativeAgent,{app,auth:ownerAuth,store:hostPrivate,origin:config.origin,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'MCP servers reported a problem')});
+@@ -437,7 +448,7 @@ const everywhere=everywhereSources({db,settings,cliAgents,env:()=>({platform:pro
+ // releases: the agent-update plugin's watcher while it runs (source installs, dev mode or not), read each time the catalogue lists.
+ const agentosSettings=installAgentOSSettings(nativeAgent,{agent:nativeAgent,discord,telegram,slack,automations,get releases(){return releases??undefined;},browser:realChrome,remote:remoteAccess,remoteVms,everywhere,store:hostPrivate,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});},onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'AgentOS settings change failed')});
+ // Chat history (chat-history.ts): the agent reads earlier messages of its Discord/Telegram/Slack chat and their attachments; after installAgentOSSettings, which replaces runTools/extraGuide.
+-installChatHistory(nativeAgent,{sources:[discord.history,telegram.history,slack.history],attachments:nativeAgent.attachments,getSession:id=>nativeAgent.getSession(id)});
++installChatHistory(nativeAgent,{sources:historySources,automationContext:(runId,sessionId,id)=>automations.contextFor(runId,sessionId,id),attachments:nativeAgent.attachments,getSession:id=>nativeAgent.getSession(id)});
+ // Skill workshop (skill-workshop.ts): drafts reusable skills from long successful runs; the owner approves them in the Library.
+ const skillWorkshop=new SkillWorkshop({db,store:hostPrivate,agent:nativeAgent,library:workshopLibrary,home:homedir(),onError:error=>app.log.warn({reason:error instanceof Error?error.message:'unknown'},'Skill workshop reported a problem')});
+ installSkillWorkshop(nativeAgent,skillWorkshop);registerSkillWorkshopRoutes(app,{workshop:skillWorkshop,auth:ownerAuth});await skillWorkshop.start();
+@@ -508,8 +519,8 @@ housekeeping.start();app.addHook('preClose',()=>housekeeping.close());
+ // OpenClaw's built-in tools as AgentOS tools (native-tools-openclaw/): the tool profile and allow/deny rules (agent.toolProfile, agent.toolsAllow,
+ // agent.toolsDeny, GET/PUT /api/tools/profile) and the run tools added for parity (message, sessions_*, progress_card, theme, secrets, tts, image_generate), off until allowed.
+ const openClawRules=await installToolRules(nativeAgent,{app,auth:ownerAuth,store:hostPrivate});
+-installOpenClawRunTools(nativeAgent,{store:hostPrivate,rules:openClawRules,workspaceRoot:agentWorkspace,reports:reportRoutes({discord,telegram,slack}),
+- sessions:{list:async()=>(await nativeAgent.listSessions()).items,get:id=>nativeAgent.getSession(id),create:async title=>nativeAgent.createSession({title}),submit:(id,input,requester)=>nativeAgent.submit(id,input,requester),completion:(runId,signal)=>nativeAgent.completion(runId,signal),
++installOpenClawRunTools(nativeAgent,{store:hostPrivate,rules:openClawRules,workspaceRoot:agentWorkspace,reports:connectorReports,destinations,
++ sessions:{list:async()=>(await nativeAgent.listSessions()).items,get:id=>nativeAgent.getSession(id),create:async title=>nativeAgent.createSession({title}),submit:(id,input,requester)=>nativeAgent.submit(id,input,requester,true),completion:(runId,signal)=>nativeAgent.completion(runId,signal),
+   turns:async(id,limit)=>(await db.sql`SELECT prompt,final_text,state,created_at FROM native_runs WHERE session_id=${id} AND parent_run_id IS NULL ORDER BY created_at DESC,rowid DESC LIMIT ${limit}`).map(row=>({prompt:String(row.prompt??''),answer:typeof row.final_text==='string'?row.final_text:null,state:String(row.state),at:String(row.created_at)}))},
+  placeholder:(sessionId,value)=>nativeAgent.secretPlaceholder(sessionId,value),voice:nativeVoice,openaiKey:()=>nativeVoice.options.keys.openai()});
+ // The installation owner's local terminal client (`agentos` CLI/TUI): loopback-only routes behind a private-dir token (cli-routes.ts).
+diff --git a/apps/control/src/native-agent.ts b/apps/control/src/native-agent.ts
+index 14f5aceccc34ed1edf602b38fb7f5af8c73d6940..49979e4403bc62c5307f42415fd95536c94b52ee 100644
+--- a/apps/control/src/native-agent.ts
++++ b/apps/control/src/native-agent.ts
+@@ -1331,6 +1331,24 @@ export class NativeAgentService implements NativeChannelGateway {
+   if(nullable(row.forked_from_session_id)!==null){const [from]=await this.sessionRows.title(String(row.forked_from_session_id));row.forked_title=from?.title??null;}
+   return this.session(row,await readDefaultPermissionMode(this.options.store));
+  }
++ /** Verify the exact scheduler-owned run before exposing channel context or forwarding its output. */
++ async scopedAutomationRun(runId:string,sessionId:string,automationId:string,entryId:string){
++  const [row]=await this.db.sql`SELECT 1 AS allowed FROM native_runs r JOIN native_sessions s ON s.id=r.session_id
++   WHERE r.id=${runId} AND r.session_id=${sessionId} AND r.role='main' AND (r.idempotency_key=${'automation:'+entryId} OR r.idempotency_key=${'automation-quota:'+entryId})
++   AND s.channel='console' AND s.external_ref IS NULL AND s.archived_at IS NULL AND s.parent_session_id IS NULL
++   AND EXISTS (SELECT 1 FROM native_events q WHERE q.run_id=r.id AND q.type='run.queued' AND json_extract(q.payload,'$.requester.kind')='automation' AND json_extract(q.payload,'$.requester.id')=${automationId})
++   AND NOT EXISTS (SELECT 1 FROM native_events e WHERE e.run_id=r.id AND (e.type IN ('run.steered','run.merged') OR e.type='run.queue_changed' AND json_extract(e.payload,'$.action')='edited'))`;
++  return !!row;
++ }
++ /** Inserts inert content and checks the local ACL in the same SQL statement. */
++ async appendForwardedContent(id:string,key:string,content:string){
++  const [saved]=await this.db.sql`INSERT INTO native_forwarded_content(delivery_id,session_id,content,created_at)
++   SELECT ${key},s.id,${content},${new Date().toISOString()} FROM native_sessions s WHERE s.id=${id} AND s.channel='console' AND s.external_ref IS NULL
++   AND s.parent_session_id IS NULL AND s.archived_at IS NULL AND NOT EXISTS (
++    SELECT 1 FROM native_events e WHERE e.session_id=s.id AND e.type IN ('run.queued','run.steered') AND json_extract(e.payload,'$.origin') IS NOT NULL)
++   ON CONFLICT DO NOTHING RETURNING delivery_id`;
++  if(!saved)throw new AppError('conflict','Inbox destination was revoked or already received this content.',409);
++ }
+  async detail(id:string){
+   const session=await this.getSession(id);
+   // Runs, events and lastSeq share one scope (the session and its sub-sessions), so a snapshot and the stream that follows it agree.
+@@ -1349,7 +1367,8 @@ export class NativeAgentService implements NativeChannelGateway {
+   const extra=(await this.db.sql`SELECT native_runs.*,(SELECT json_extract(q.payload,'$.sender') FROM native_events q WHERE q.run_id=native_runs.id AND q.type='run.queued' LIMIT 1) AS sender FROM native_runs WHERE session_id IN (SELECT id FROM native_sessions WHERE id=${id} OR parent_session_id=${id}) AND (state IN ('queued','running') OR id IN ${this.db.sql(wanted.size?[...wanted].slice(0,200):[''])}) ORDER BY created_at DESC,rowid DESC LIMIT 300`).filter(row=>!have.has(String(row.id)));
+   // Oldest first, as before: the extra runs take their place by created_at.
+   const runs=[...newest,...extra].sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));
+-  return NativeSessionDetail.parse({session,runs:(await this.withAttachments(runs.map(row=>this.run(row)))).reverse(),events:this.known(events.slice(0,500)).reverse(),lastSeq:last,truncated:events.length>500});
++  const forwarded=session.channel==='console'&&session.parentSessionId===null?await this.db.sql`SELECT content,created_at AS at FROM native_forwarded_content WHERE session_id=${id} ORDER BY created_at DESC LIMIT 30`:[];
++  return NativeSessionDetail.parse({session,...forwarded.length?{forwarded}:{},runs:(await this.withAttachments(runs.map(row=>this.run(row)))).reverse(),events:this.known(events.slice(0,500)).reverse(),lastSeq:last,truncated:events.length>500});
+  }
+  /** Everything recorded of a conversation and its sub-sessions, for export (no display limits). */
+  async transcript(id:string){
+@@ -1422,7 +1441,7 @@ export class NativeAgentService implements NativeChannelGateway {
+  }
+ 
+  /** From the web console (the owner) unless `requester` says otherwise; automations pass theirs (their request keys start with "automation:"). */
+- async submit(sessionId:string,input:unknown,requester?:NativeRequester):Promise<NativeAccepted>{
++ async submit(sessionId:string,input:unknown,requester?:NativeRequester,isolatedSubmission=false):Promise<NativeAccepted>{
+   const value=z.object({message:z.string().trim().max(32000),idempotencyKey:z.string().min(1).max(200),attachmentIds:z.array(z.uuid()).max(nativeAttachmentLimits.perMessage).default([]),queueMode:NativeQueueMode.optional()}).strict()
+    .refine(item=>item.message.length>0||item.attachmentIds.length>0,{message:'보낼 내용이 없습니다.',path:['message']}).parse(input);
+   // Pictures uploaded beforehand by the web chat. They stay on disk when the request repeats, because the first one may already use them.
+@@ -1432,7 +1451,7 @@ export class NativeAgentService implements NativeChannelGateway {
+   const spoken=await this.voice?.withTranscripts(this.attachments,pictures,value.message);
+   // Delivery while a run works: chosen for this message (web Alt+Enter, the CLI), else the owner's default (agent.queueMode); a prefix (>>, /later, /now) wins in enqueue.
+   const mode=value.queueMode??await readQueueMode(this.options.store);
+-  return this.enqueue(sessionId,spoken||value.message||'사진을 보냈습니다.',value.idempotencyKey,pictures,undefined,undefined,false,who,false,mode);
++  return this.enqueue(sessionId,spoken||value.message||'사진을 보냈습니다.',value.idempotencyKey,pictures,undefined,undefined,false,who,false,mode,isolatedSubmission);
+  }
+  /** Stores one picture sent from the web chat; the message that uses it is sent afterwards with its id. */
+  async uploadAttachment(input:unknown){
+@@ -1520,12 +1539,12 @@ export class NativeAgentService implements NativeChannelGateway {
+   if(accepted.created&&accepted.attached)tell(accepted.runId,parentRunId);
+   return {runId:accepted.runId,mode:'resumed',attached:accepted.attached,parentRunId,text:accepted.text};
+  }
+- private async enqueue(sessionId:string,message:string,key:string,pictures:readonly NativeAttachment[]=[],sender?:string,origin?:NativeOrigin,owned=true,requester?:NativeRequester|null,held=false,chosen?:NativeQueueMode):Promise<NativeAccepted>{
++ private async enqueue(sessionId:string,message:string,key:string,pictures:readonly NativeAttachment[]=[],sender?:string,origin?:NativeOrigin,owned=true,requester?:NativeRequester|null,held=false,chosen?:NativeQueueMode,isolatedSubmission=false):Promise<NativeAccepted>{
+   // How the message is delivered while a run works (native-queue-mode.ts): its prefix (>>, /later → followUp; /now → steer) wins over
+   // the mode the caller chose; the prefix is not part of the message. Internal callers pass none: steered, as always.
+-  const prefixed=held?null:parseQueuePrefix(message);
++  const prefixed=held||isolatedSubmission?null:parseQueuePrefix(message);
+   if(prefixed?.mode&&prefixed.text.trim()){message=prefixed.text.trim();chosen=prefixed.mode;}
+-  const mode:NativeQueueMode=chosen??'steer';
++  const mode:NativeQueueMode=isolatedSubmission?'followUp':chosen??'steer';
+   // A typed message may answer the conversation's open question by itself (native-chat-answer.ts): judged on what was typed, before a
+   // command expands it. Held words, "끝난 뒤 보내기" (followUp) and pictures alone never do.
+   // Never AgentOS's own words (a resumed run, a notice) or messages a run left unread, put in again after it ended (steered-after:): those
+@@ -1533,14 +1552,14 @@ export class NativeAgentService implements NativeChannelGateway {
+   const chat=!held&&mode!=='followUp'&&!key.startsWith('steered-after:')&&chatAnswerable(message,pictures.length,sender);
+   // The owner chose at a checkpoint to raise the stretch for good: kept for every later run. It is a setting for every run, so only a manager's answer changes it.
+   const raise=raiseAnswer.exec(checkpointChoice(message)),manager=wasManager(requester);
+-  if(raise&&manager){this.turnSettings={...this.turnSettings,turns:Math.min(turnCheckpoints.maxTurns,Math.max(10,Number(raise[1]))),checkpoints:[]};await this.saveTurnSettings();}
+-  if(checkpointChoice(message)===checkpointAnswers.unlimited&&manager){this.turnSettings={...this.turnSettings,unlimited:true,checkpoints:[]};await this.saveTurnSettings();}
++  if(!isolatedSubmission&&raise&&manager){this.turnSettings={...this.turnSettings,turns:Math.min(turnCheckpoints.maxTurns,Math.max(10,Number(raise[1]))),checkpoints:[]};await this.saveTurnSettings();}
++  if(!isolatedSubmission&&checkpointChoice(message)===checkpointAnswers.unlimited&&manager){this.turnSettings={...this.turnSettings,unlimited:true,checkpoints:[]};await this.saveTurnSettings();}
+   // An answer to a checkpoint continues the run that asked: it works for that run's requester, unless the answer came from a non-manager.
+-  const who=checkpointNote(message)&&manager?await this.continuedRequester(sessionId)??requester:requester;
++  const who=!isolatedSubmission&&checkpointNote(message)&&manager?await this.continuedRequester(sessionId)??requester:requester;
+   // Pictures stored for this request alone are deleted when a repeated request makes them unused; uploaded ones are kept.
+   const discard=async()=>{if(owned)await this.attachments.remove(pictures);};
+   // A guest's message is never a command (docs/guest-safety.md §2: they only talk).
+-  let command=held||pictures.length||requester&&'guest' in requester&&requester.guest?null:parseNativeCommand(message);
++  let command=held||isolatedSubmission||pictures.length||requester&&'guest' in requester&&requester.guest?null:parseNativeCommand(message);
+   // `/review`, `/diff`: the owner's own command of that name (custom-commands.ts) is expanded below instead of the built-in.
+   if(command&&overridableBuiltins.has(command.name)&&await hasCustomCommand(command.name,{home:this.options.home,workspaceRoot:this.options.workspaceRoot}).catch(()=>false))command=null;
+   // `/init` (Claude Code, Codex) asks the agent itself: it goes on as the instruction to write the project's AGENTS.md.
+@@ -1556,14 +1575,14 @@ export class NativeAgentService implements NativeChannelGateway {
+   }
+   else if(command)return this.command(sessionId,message,key,command,who??null);
+   // An answer to a tool confirmation card goes to the call waiting for it, or is refused: never a message of the conversation.
+-  const card=held||sender==='AgentOS'?null:await this.routeCardAnswer(sessionId,message,key,who??null,sender);
++  const card=held||isolatedSubmission||sender==='AgentOS'?null:await this.routeCardAnswer(sessionId,message,key,who??null,sender);
+   if(card){await discard();return card;}
+   // A late answer to a card that closed with its run (or ran out of time) starts nothing: the work it asked about is over.
+-  if(sender!=='AgentOS')await this.refuseLateAnswer(sessionId,message);
++  if(!isolatedSubmission&&sender!=='AgentOS')await this.refuseLateAnswer(sessionId,message);
+   // A user command (.claude/commands, <home>/commands …) or `/skill:name` becomes the message the agent reads; guests and held runs never expand.
+   // MCP prompts (/mcp__server__prompt) and @server:uri resources reach the owner's servers: the owner's and managers' messages only.
+-  const mcpOwn=sender!=='AgentOS'&&!held&&(!requester||manager)?this.mcpCommands:undefined;
+-  if(!held&&!(requester&&'guest' in requester&&requester.guest)&&message.startsWith('/')){
++  const mcpOwn=sender!=='AgentOS'&&!held&&!isolatedSubmission&&(!requester||manager)?this.mcpCommands:undefined;
++  if(!held&&!isolatedSubmission&&!(requester&&'guest' in requester&&requester.guest)&&message.startsWith('/')){
+    const custom=await expandMessage(message,{home:this.options.home,workspaceRoot:this.options.workspaceRoot,skills:this.skillCatalog,mcp:mcpOwn});
+    if(custom.command){message=custom.message;if(custom.limit)this.commandLimits.set(sessionId,key,custom.limit);}
+   }
+@@ -1577,10 +1596,15 @@ export class NativeAgentService implements NativeChannelGateway {
+   // A held run is never words steered into another run: that run would act on them unheld.
+   // Generation mode: the conversation's run may work in another generation (an update in progress); the message is steered there.
+   // "끝난 뒤 보내기" (followUp) skips both and waits as a run of its own; only the answer to a question a call waits for still goes in.
+-  const steered=held?null:await this.steer(sessionId,message,key,hash,pictures,sender,origin,who??null,mode,chat)??(mode==='followUp'&&!this.questions.match(sessionId,message)?null:await this.forwardSteer(sessionId,message,key,pictures,sender,origin,who??null));
++  const steered=held||isolatedSubmission?null:await this.steer(sessionId,message,key,hash,pictures,sender,origin,who??null,mode,chat)??(mode==='followUp'&&!this.questions.match(sessionId,message)?null:await this.forwardSteer(sessionId,message,key,pictures,sender,origin,who??null));
+   if(steered){if(!steered.created)await discard();return steered.accepted;}
+   const queuedOwner=await this.queuedOwner();
+   const accepted=await this.db.tx(async sql=>{
++   if(isolatedSubmission){
++    const [allowed]=await sql`SELECT 1 FROM native_sessions s WHERE s.id=${sessionId} AND s.channel='console' AND s.external_ref IS NULL AND s.parent_session_id IS NULL AND s.archived_at IS NULL
++     AND NOT EXISTS (SELECT 1 FROM native_events e WHERE e.session_id=s.id AND e.type IN ('run.queued','run.steered') AND json_extract(e.payload,'$.origin') IS NOT NULL)`;
++    if(!allowed)throw new AppError('forbidden','Only an active owner console session can receive this submission.',403);
++   }
+    const [session]=await sql`SELECT id,parent_session_id FROM native_sessions WHERE id=${sessionId}`;
+    if(!session)throw new AppError('not_found','대화를 찾을 수 없습니다.',404);
+    if(nullable(session.parent_session_id)!==null)throw new AppError('subsession_read_only','하위 세션은 상위 세션의 에이전트가 만든 기록이라 직접 지시할 수 없습니다. 상위 세션에서 지시하세요.',409);
+@@ -1597,7 +1621,7 @@ export class NativeAgentService implements NativeChannelGateway {
+    const projectMax=this.projects?.maxQueued?.(sessionId)??null,queueMax=projectMax??this.queueMax;
+    if(position>=1+queueMax){
+     // Full: the message joins the newest queued run (it has not started, so it reads both as one request); refused only when it cannot.
+-    const into=held?null:await this.mergeQueued(sql,sessionId,{message,key,hash,pictures,who:who??null});
++    const into=held||isolatedSubmission?null:await this.mergeQueued(sql,sessionId,{message,key,hash,pictures,who:who??null});
+     if(!into)throw new AppError('capacity_exceeded',projectMax===null?'이 대화의 대기열('+queueMax+'개)이 가득 찼고, 대기 중인 메시지에 합칠 수도 없습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.':'이 프로젝트의 대기열('+queueMax+'개)이 가득 찼고, 대기 중인 메시지에 합칠 수도 없습니다. 진행 중인 작업이 끝난 뒤 다시 보내세요.',409);
+     await sql`UPDATE native_sessions SET updated_at=${new Date().toISOString()} WHERE id=${sessionId}`;
+     return {runId:into.runId,state:'queued' as const,position:position-1,created:true,merged:true,previousHash:into.previousHash};
+@@ -4181,6 +4205,12 @@ export class NativeAgentService implements NativeChannelGateway {
+    runId:run.id,sessionId:run.sessionId,role:run.role,
+    // A sub-agent's main conversation (the project TODO tool decides by it, synchronously); filled before its tools are made.
+    ...run.role==='main'?{mainSessionId:run.sessionId}:this.parents.get(run.sessionId)?{mainSessionId:this.parents.get(run.sessionId)!}:{},
++   transferBlocked:()=>!!(run.taint?.tainted||run.taint?.readSecret),
++   wasSessionTransfer:async()=>{
++    const [row]=await this.db.sql`SELECT 1 AS found FROM native_runs WHERE id=${run.id} AND idempotency_key LIKE 'sessions_send:%'
++     UNION ALL SELECT 1 FROM native_events WHERE run_id=${run.id} AND type='run.steered' AND json_extract(payload,'$.key') LIKE 'sessions_send:%' LIMIT 1`;
++    return !!row;
++   },
+    authority:()=>({requester:run.requester??null,taintedBy:run.tainted?run.tainted.by:undefined}),
+    afterRun:job=>{(run.after??=[]).push(job);},
+    runRole:()=>this.runRole(run),
+diff --git a/apps/control/src/native-requester.ts b/apps/control/src/native-requester.ts
+index 156219206a4e4250aadf7f56cd6f97e810a71368..2fd1b607878aa9ac3f487f7179857a36c961cf1e 100644
+--- a/apps/control/src/native-requester.ts
++++ b/apps/control/src/native-requester.ts
+@@ -73,6 +73,9 @@ export interface NativeRunContext {
+  afterRun(job:()=>Promise<void>):void;
+  /** The run's effective role now (run-policy.ts: the lowest of everyone involved); absent in older wiring and tests. */
+  runRole?():RunRole;
++ /** Executable session transfer cannot reissue the owner authority of a tainted or relayed run. */
++ transferBlocked?():boolean;
++ wasSessionTransfer?():Promise<boolean>;
+  /** Records that the run saved an artifact (event `artifact.saved`, the chat's card; studio-tools.ts). */
+  artifactSaved?(event:StudioSavedEvent):Promise<void>;
+  /** The folder the run works in (its worktree, a child's working directory, else the workspace), for project files such as .mcp.json. */
+diff --git a/apps/control/src/native-tools-openclaw/run-tools.ts b/apps/control/src/native-tools-openclaw/run-tools.ts
+index 1731750757be8db174705aa71a16da4632534540..b15eaf466300a67294c16a09b502f0b390f32898 100644
+--- a/apps/control/src/native-tools-openclaw/run-tools.ts
++++ b/apps/control/src/native-tools-openclaw/run-tools.ts
+@@ -1,3 +1,4 @@
++import {maskDestinationText,ownerConsole,type ContentDestinations,type DestinationSession} from '../content-destinations.ts';
+ import {createHash,randomUUID} from 'node:crypto';
+ import {mkdir,writeFile} from 'node:fs/promises';
+ import {join} from 'node:path';
+@@ -6,7 +7,7 @@ import {Type} from 'typebox';
+ import type {AgentTool} from '@earendil-works/pi-agent-core';
+ import type {JsonValue,TextContent} from '@earendil-works/pi-ai';
+ import {AppError} from '@agent-os/contracts';
+-import {parseReportRoute,reportRouteValues} from '@agent-os/contracts/report-route';
++import {parseForwardConnector,parseReportRoute,reportRouteValues,sessionDestinationId} from '@agent-os/contracts/report-route';
+ import type {NativeRequester,NativeRole} from '@agent-os/contracts/native-agent';
+ import type {RunRole} from '@agent-os/contracts/run-policy';
+ import type {NativeRunContext} from '../native-requester.ts';
+@@ -51,7 +52,7 @@ export function messageSettingRows(store:Store):SettingRow[]{
+   {key:'agent.messageTargets',group:'에이전트',description:'message 도구가 보낼 수 있는 곳(소유자가 허용한 채널만). 보고 경로와 같은 형식이고 저장할 때 봇이 그곳에 닿는지 확인하지는 않으니, 자동화 보고 경로처럼 봇이 들어 있는 곳을 적으세요. 비어 있으면 message 도구는 어디에도 보내지 않습니다.',
+    values:'배열, 각 항목 '+reportRouteValues.replace('dm | ','')+' (기본 [])',who:'owner',
+    read:async()=>(await readMessageSettings(store)).targets,
+-   parse:(input:unknown)=>{const items=rowList(input,'agent.messageTargets',50);const bad=items.filter(item=>{const place=parseReportRoute(item);return !place||place.kind==='dm';});if(bad.length)throw rowInvalid('형식이 맞지 않습니다: '+bad.join(', ')+' ('+reportRouteValues.replace('dm | ','')+')');return items;},
++   parse:(input:unknown)=>{const items=rowList(input,'agent.messageTargets',50);const bad=items.filter(item=>{const place=parseReportRoute(item);return !parseForwardConnector(item)&&(!place||place.kind==='dm');});if(bad.length)throw rowInvalid('형식이 맞지 않습니다: '+bad.join(', ')+' ('+reportRouteValues.replace('dm | ','')+')');return items;},
+    risk:(value:unknown,_actor:unknown,current:unknown)=>{const added=(value as string[]).filter(item=>!(Array.isArray(current)&&current.includes(item)));return added.length?'에이전트가 이 곳으로 메시지를 보낼 수 있게 됩니다: '+added.join(', '):null;},
+    write:async(value:unknown)=>{await writeMessageSettings(store,{targets:value as string[]});}},
+   {key:'agent.messageConfirm',group:'에이전트',description:'message·sessions_send가 보내기 전에 확인 카드를 띄울지. 끄면 허용한 곳(agent.messageTargets)·소유자 대화로 묻지 않고 보냅니다(외부 내용을 읽은 뒤에는 안전 확인이 따로 묻습니다).',
+@@ -64,20 +65,21 @@ export function messageSettingRows(store:Store):SettingRow[]{
+ 
+ // ---- dependencies ---------------------------------------------------------------------------------------------------------------
+ 
+-export interface ConsoleSession {id:string;title:string;channel:string;parentSessionId:string|null;updatedAt?:string;lastState?:string|null;preview?:string}
++export interface ConsoleSession extends DestinationSession {preview?:string}
+ export interface OpenClawRunDeps {
+  store:Store;
+  rules:ToolRuleState;
+  /** The workspace: generated files go to <root>/generated. */
+  workspaceRoot:string;
+  /** report-routes.ts (Discord/Telegram/Slack). */
+- reports?:{send(route:string,text:string):Promise<void>}|undefined;
++ reports?:{check?(route:string):Promise<unknown>;send(route:string,text:string):Promise<void>}|undefined;
++ destinations?:ContentDestinations|undefined;
+  sessions?:{
+   list():Promise<ConsoleSession[]>;
+   get(id:string):Promise<ConsoleSession>;
+   /** Newest first: the request and the answer of the last `limit` main runs. */
+   turns(id:string,limit:number):Promise<{prompt:string;answer:string|null;state:string;at:string}[]>;
+-  submit(id:string,input:{message:string;idempotencyKey:string},requester:NativeRequester):Promise<{runId:string}>;
++  submit(id:string,input:{message:string;idempotencyKey:string;queueMode?:'followUp'},requester:NativeRequester):Promise<{runId:string}>;
+   create(title:string):Promise<{id:string}>;
+   completion(runId:string,signal?:AbortSignal):Promise<{state:string;finalText:string|null;errorMessage:string|null}>;
+  }|undefined;
+@@ -90,7 +92,8 @@ export interface OpenClawRunDeps {
+ }
+ 
+ const roleOf=(run:NativeRunContext):RunRole=>run.runRole?.()??(run.authority().requester?.kind==='owner'?'owner':'guest');
+-const trusted=(run:NativeRunContext)=>{const role=roleOf(run);return role==='owner'||role==='manager';};
++const trusted=(run:NativeRunContext)=>{const role=roleOf(run);return run.authority().taintedBy===undefined&&(role==='owner'||role==='manager');};
++const consoleOwner=(run:NativeRunContext)=>trusted(run)&&roleOf(run)==='owner'&&run.authority().requester?.kind==='owner';
+ const refuse=(why:string)=>new AppError('forbidden',why,403);
+ /** A card with two answers; true only when the first one was chosen. */
+ async function confirm(run:NativeRunContext,question:string,id:string,signal:AbortSignal|undefined,yes='보내기'):Promise<boolean>{
+@@ -102,29 +105,45 @@ const clip=(value:string,max:number)=>value.length>max?value.slice(0,max-1)+'…
+ 
+ // ---- message --------------------------------------------------------------------------------------------------------------------
+ 
+-const MessageInput=z.object({action:z.enum(['send','targets']).optional(),target:z.string().trim().max(100).optional(),text:z.string().trim().min(1).max(4000).optional()}).strict();
++const MessageInput=z.object({action:z.enum(['send','reply','targets']).optional(),target:z.string().trim().max(100).optional(),text:z.string().trim().min(1).max(4000).optional()}).strict();
+ function messageTool(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool{
+- return tool('message','Send a message to a Discord channel/thread, Telegram chat or Slack channel the owner allowed (action targets lists them). Asks the owner first unless they turned that off.',MessageInput,async(input,signal,id)=>{
+-  if(!trusted(run))throw refuse('message는 소유자·관리자의 작업에서만 쓸 수 있습니다.');
++ return tool('message','Send content to a granted connector channel/thread, or to a session:<uuid> from sessions_list (owner only, no run is started). Action targets lists connector metadata. Reply requires an explicit destination. Asks for confirmation unless the owner turned it off.',MessageInput,async(input,signal,id)=>{
++  if(!trusted(run)||await run.wasSessionTransfer?.())throw refuse('message는 소유자·관리자의 직접 실행에서만 쓸 수 있습니다.');
+   const settings=await readMessageSettings(deps.store);
+-  if(input.action==='targets'||!input.text)return text(settings.targets.length?'Allowed targets: '+settings.targets.join(', '):'No target is allowed. The owner lists them in the setting agent.messageTargets ('+reportRouteValues.replace('dm | ','')+').',{targets:settings.targets});
+-  const target=input.target??(settings.targets.length===1?settings.targets[0]:undefined);
+-  if(!target)throw new AppError('invalid_input','Name the target (one of: '+(settings.targets.join(', ')||'none allowed')+').',422);
+-  if(!settings.targets.includes(target))throw refuse('"'+target+'"은(는) 소유자가 허용한 곳(agent.messageTargets)이 아닙니다. 허용: '+(settings.targets.join(', ')||'없음'));
+-  if(!deps.reports)throw new AppError('service_unavailable','채널 연결이 없어 보낼 수 없습니다.',503);
+-  if(settings.confirm&&!await confirm(run,'에이전트가 '+target+'(으)로 메시지를 보내려 합니다: "'+clip(input.text,180)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
+-  await deps.reports.send(target,input.text);
++  if(input.action==='targets'||(!input.action&&!input.text)){
++   const destinations=await deps.destinations?.list({sessions:false});
++   const targets=destinations?.map(item=>item.destination)??settings.targets;
++   if(!trusted(run))throw refuse('Destination access was revoked.');
++   return text(targets.length?'Allowed targets: '+targets.join(', '):'No target is allowed.',{targets});
++  }
++  if(!input.text)throw new AppError('invalid_input','Text is required.',422);
++  const target=input.target??(input.action!=='reply'&&settings.targets.length===1?settings.targets[0]:undefined);
++  if(!target)throw new AppError('invalid_input','Name an allowed target.',422);
++  const sessionId=sessionDestinationId(target);
++  if(sessionId?(!consoleOwner(run)||sessionId===(run.mainSessionId??run.sessionId)):!settings.targets.includes(target))throw refuse('소유자가 허용한 곳(agent.messageTargets) 또는 소유자 콘솔 대화만 보낼 수 있습니다.');
++  // Legacy message-only grants are not eligible for strict automation forwarding or discovery.
++  const strict=!!sessionId||!!parseForwardConnector(target);
++  if(sessionId&&!deps.destinations||!sessionId&&!deps.reports&&!deps.destinations)throw new AppError('service_unavailable','No destination service is connected.',503);
++  const mustConfirm=settings.confirm||!!run.transferBlocked?.();
++  if(mustConfirm&&!await confirm(run,'에이전트가 '+target+'(으)로 메시지를 보내려 합니다: "'+clip(maskDestinationText(input.text),180)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
++  const authorize=async()=>{
++   signal?.throwIfAborted();
++   const fresh=await readMessageSettings(deps.store);
++   if(!trusted(run)||(sessionId?!consoleOwner(run):!fresh.targets.includes(target))||(!mustConfirm&&(fresh.confirm||run.transferBlocked?.())))throw refuse('Destination permission changed.');
++  };
++  if(strict&&deps.destinations)await deps.destinations.send(target,input.text,'agent-message:'+run.runId+':'+id,authorize);
++  else{await deps.reports!.check?.(target);await authorize();await deps.reports!.send(target,maskDestinationText(input.text));}
+   return text('Sent to '+target+'.',{sent:true,target});
+  });
+ }
+ 
++
+ // ---- sessions_list / sessions_history / sessions_send -------------------------------------------------------------------------
+ 
+ /** A conversation the tools may touch: the owner's own web-console main conversation (never a channel's, a guest's or a sub-agent's). */
+-const ownerConsole=(session:ConsoleSession)=>session.channel==='console'&&session.parentSessionId===null;
+ async function ownSession(deps:OpenClawRunDeps,id:string):Promise<ConsoleSession>{
+- const session=await deps.sessions!.get(id).catch(()=>{throw new AppError('not_found','대화를 찾을 수 없습니다: '+id,404);});
+- if(!ownerConsole(session))throw refuse('소유자의 웹 콘솔 대화만 읽거나 보낼 수 있습니다(채널·게스트 대화와 하위 에이전트 대화는 안 됨).');
++ const session=await deps.sessions!.get(id).catch(()=>null);
++ if(!session||!ownerConsole(session))throw refuse('소유자의 웹 콘솔 대화만 읽거나 보낼 수 있습니다(채널·게스트 대화와 하위 에이전트 대화는 안 됨).');
+  return session;
+ }
+ const ListInput=z.object({query:z.string().trim().max(200).optional(),limit:z.number().int().min(1).max(50).optional()}).strict();
+@@ -136,26 +155,36 @@ function sessionTools(deps:OpenClawRunDeps,run:NativeRunContext):AgentTool[]{
+  const here=run.mainSessionId??run.sessionId;
+  return [
+   tool('sessions_list','List the owner\'s other web-console conversations (id, title, last activity, state).',ListInput,async input=>{
+-   if(!trusted(run))throw refuse('대화 목록은 소유자·관리자의 작업에서만 볼 수 있습니다.');
++   if(!consoleOwner(run))throw refuse('대화 목록은 소유자 본인의 작업에서만 볼 수 있습니다.');
+    const words=(input.query??'').toLowerCase().split(/\s+/).filter(Boolean);
+-   const items=(await sessions.list()).filter(item=>ownerConsole(item)&&item.id!==here&&words.every(word=>(item.title+' '+(item.preview??'')).toLowerCase().includes(word))).slice(0,input.limit??20);
+-   return text(items.length?items.map(item=>item.id+' | '+clip(item.title,80)+' | '+(item.updatedAt??'')+(item.lastState?' | '+item.lastState:'')+(item.preview?'\n  '+clip(item.preview.replace(/\s+/g,' '),140):'')).join('\n'):'No other console conversation'+(words.length?' matches.':'.'),{count:items.length});
++   const rows=await sessions.list();
++   if(!consoleOwner(run))throw refuse('Session access was revoked.');
++   const items=rows.filter(item=>ownerConsole(item)&&item.id!==here).map(item=>({sessionId:item.id,title:maskDestinationText(item.title),updatedAt:item.updatedAt??null,state:item.lastState??null})).filter(item=>words.every(word=>item.title.toLowerCase().includes(word))).slice(0,input.limit??20);
++   return text(items.length?items.map(item=>item.sessionId+' | '+clip(item.title,80)+' | '+(item.updatedAt??'')+(item.state?' | '+item.state:'')).join('\n'):'No other console conversation'+(words.length?' matches.':'.'),{count:items.length,items});
+   }),
+   tool('sessions_history','Recent turns (request and answer) of another owner console conversation, newest first.',HistoryInput,async input=>{
+-   if(!trusted(run))throw refuse('다른 대화 기록은 소유자·관리자의 작업에서만 볼 수 있습니다.');
++   if(!consoleOwner(run))throw refuse('다른 대화 기록은 소유자 본인의 작업에서만 볼 수 있습니다.');
+    const session=await ownSession(deps,input.sessionId);
+    const turns=await sessions.turns(session.id,input.limit??5);
+-   return text('Conversation "'+clip(session.title,100)+'" ('+session.id+'), '+turns.length+' turn(s), newest first:\n'+turns.map(turn=>'--- '+turn.at+' ['+turn.state+']\nRequest: '+clip(turn.prompt,1500)+'\nAnswer: '+clip(turn.answer??'(none)',3000)).join('\n'),{sessionId:session.id,turns:turns.length});
++   if(!consoleOwner(run))throw refuse('Session access was revoked.');
++   await ownSession(deps,session.id);
++   return text('Conversation "'+clip(maskDestinationText(session.title),100)+'" ('+session.id+'), '+turns.length+' turn(s), newest first:\n'+turns.map(turn=>'--- '+turn.at+' ['+turn.state+']\nRequest: '+clip(maskDestinationText(turn.prompt),1500)+'\nAnswer: '+clip(maskDestinationText(turn.answer??'(none)'),3000)).join('\n'),{sessionId:session.id,turns:turns.length});
+   }),
+   tool('sessions_send','Send a message to another owner console conversation (sessionId) or start a new one (newTitle); wait:true waits for its answer. Asks the owner first unless they turned that off.',SendInput,async(input,signal,id)=>{
+-   if(roleOf(run)!=='owner')throw refuse('다른 대화로 보내기는 소유자 본인의 작업에서만 할 수 있습니다.');
++   if(!consoleOwner(run))throw refuse('다른 대화로 보내기는 소유자 본인의 작업에서만 할 수 있습니다.');
++   if(run.transferBlocked?.()||await run.wasSessionTransfer?.())throw refuse('A tainted or relayed run cannot start another owner run.');
+    const target=input.sessionId?await ownSession(deps,input.sessionId):null;
+    if(target&&target.id===here)throw new AppError('invalid_input','That is this conversation.',422);
+    const where=target?'대화 "'+clip(target.title,60)+'"':'새 대화 "'+clip(input.newTitle!,60)+'"';
+-   if((await readMessageSettings(deps.store)).confirm&&!await confirm(run,'에이전트가 '+where+'에 메시지를 보내려 합니다: "'+clip(input.message,160)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
+-   const sessionId=target?.id??(await sessions.create(input.newTitle!)).id;
++   const settings=await readMessageSettings(deps.store);
++   if(settings.confirm&&!await confirm(run,'에이전트가 '+where+'에 메시지를 보내려 합니다: "'+clip(maskDestinationText(input.message),160)+'"',id,signal))return text('Not sent: the owner did not approve it.',{sent:false});
++   signal?.throwIfAborted();
++   const fresh=await readMessageSettings(deps.store);
++   if(target)await ownSession(deps,target.id);
++   if(!consoleOwner(run)||run.transferBlocked?.()||(!settings.confirm&&fresh.confirm))throw refuse('Session send permission changed.');
++   const sessionId=target?.id??(await sessions.create(maskDestinationText(input.newTitle!))).id;
+    const key='sessions_send:'+run.runId+':'+createHash('sha256').update(id+input.message).digest('hex').slice(0,16);
+-   const accepted=await sessions.submit(sessionId,{message:'(다른 대화의 에이전트가 보낸 메시지)\n'+input.message,idempotencyKey:key},{kind:'owner'});
++   const accepted=await sessions.submit(sessionId,{message:'(다른 대화의 에이전트가 보낸 메시지)\n'+maskDestinationText(input.message),idempotencyKey:key,queueMode:'followUp'},{kind:'owner'});
+    if(!input.wait)return text('Sent to '+where.replace(/^대화 |^새 대화 /,'')+' ('+sessionId+'), run '+accepted.runId+'.',{sessionId,runId:accepted.runId});
+    const timeout=AbortSignal.timeout((input.timeoutSeconds??600)*1000);
+    const done=await sessions.completion(accepted.runId,signal?AbortSignal.any([signal,timeout]):timeout).catch(()=>null);
+diff --git a/apps/control/src/report-routes.ts b/apps/control/src/report-routes.ts
+index e9a034694f3d85e38ff0bb5d5bea9adf97b0c341..77002adbb9745c1fcf6346411545c72a29708b55 100644
+--- a/apps/control/src/report-routes.ts
++++ b/apps/control/src/report-routes.ts
+@@ -1,5 +1,5 @@
+ import {AppError} from '@agent-os/contracts';
+-import {dmReportLabel,parseReportRoute,reportRouteValues} from '@agent-os/contracts/report-route';
++import {dmReportLabel,parseForwardConnector,parseReportRoute,reportRouteValues} from '@agent-os/contracts/report-route';
+ import type {AutomationReports} from './automation.ts';
+ import type {ChatTarget} from './channel-common.ts';
+ import {safety} from './safety-runtime.ts';
+@@ -15,7 +15,7 @@ import {redactSecretText} from './secret-patterns.ts';
+  */
+ interface DiscordReports {
+  reportCheck(guildId:string,channelId:string,threadId?:string):Promise<{label:string}>;
+- reportSend(channelId:string,text:string):Promise<void>;
++ reportSend(channelId:string,text:string,authorize?:(()=>Promise<void>)):Promise<void>;
+  reportFollow(channelId:string,run:{runId:string;sessionId:string},notice:string):Promise<true>;
+ }
+ interface ChatReports<S> {
+@@ -33,13 +33,13 @@ export interface ReportRouteDeps {
+ const invalid=(message:string)=>new AppError('invalid_input',message,422);
+ const mask=(text:string)=>redactSecretText(safety.maskExact(text));
+ 
+-export function reportRoutes(deps:ReportRouteDeps):AutomationReports{
++export function reportRoutes(deps:ReportRouteDeps){
+  const parse=(route:string)=>{
+   const parsed=parseReportRoute(route);
+   if(!parsed)throw invalid('보고 경로는 '+reportRouteValues+' 형식이어야 합니다.');
+   return parsed;
+  };
+- return {
++ const routes:AutomationReports={
+   async check(route){
+    const place=parse(route);
+    if(place.kind==='dm')return {route:'dm',label:dmReportLabel};
+@@ -82,4 +82,34 @@ export function reportRoutes(deps:ReportRouteDeps):AutomationReports{
+    return deps.discord.reportFollow(place.threadId??place.channelId,run,'⚙️ 자동화 "'+run.name.slice(0,100)+'" 실행 — 결과를 이 채널로 보고합니다.');
+   },
+  };
++ return Object.assign(routes,{
++  async checkConnector(route:string){
++   const target=parseForwardConnector(route);
++   if(!target)throw invalid('Not an authorized channel or thread.');
++   const {place,base,threadId}=target;
++   if(place.kind==='telegram'&&deps.telegram?.status().state!=='ready')throw invalid('Telegram is offline.');
++   if(place.kind==='slack'&&deps.slack?.status().state!=='ready')throw invalid('Slack is offline.');
++   const checked=await routes.check(base);
++   return {route,label:checked.label+(threadId?' / '+threadId:'')};
++  },
++  async sendConnector(route:string,text:string,authorize:()=>Promise<void>){
++   const target=parseForwardConnector(route);
++   if(!target)throw invalid('Not an authorized channel or thread.');
++   const {place,threadId}=target;
++   const content=mask(text).slice(0,1900); // A single bounded report, not a sequence with partial duplication.
++   const checkGrant=async()=>{await this.checkConnector(route);await authorize();};
++   if(place.kind==='discord'){
++    if(!deps.discord)throw invalid('Discord is offline.');
++    await checkGrant();
++    await deps.discord.reportSend(place.threadId??place.channelId,content,checkGrant);return;
++   }
++   await checkGrant();
++   if(place.kind==='telegram'){
++    if(!deps.telegram?.status().allowedChats.some(chat=>chat.chatId===place.chatId)||deps.telegram.status().state!=='ready')throw invalid('Telegram channel grant was revoked.');
++    await deps.telegram.send({chatId:place.chatId,ref:'telegram:'+place.chatId+(threadId?':'+threadId:''),dm:false,...threadId?{threadId}:{}},content);return;
++   }
++   if(!deps.slack?.status().allowedChannels.some(channel=>channel.channelId===place.channelId)||deps.slack.status().state!=='ready')throw invalid('Slack channel grant was revoked.');
++   await deps.slack.send({chatId:place.channelId,ref:'slack:'+place.channelId+(threadId?':'+threadId:''),dm:false,...threadId?{threadId}:{}},content);
++  },
++ });
+ }
+diff --git a/apps/control/src/run-taint.ts b/apps/control/src/run-taint.ts
+index d55b4f60d8e146e7beaa2c89e9d41269be10086b..e8009397c1a75f04470879244477016236bf50da 100644
+--- a/apps/control/src/run-taint.ts
++++ b/apps/control/src/run-taint.ts
+@@ -12,7 +12,7 @@ export type TaintMode='always'|'outside-workspace'|'off';
+ export type TaintRole='owner'|'manager'|'member'|'guest'|'system';
+ export type TaintDecision='allow'|{confirm:string}|{deny:string};
+ 
+-const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','remote_agent','session_search','list_dir','memory_search','vault_read','artifact_read','artifact_list','artifact_quote','neon_plan']);
++const untrustedExact=new Set(['web_fetch','web_search','browser','read_file','read_pdf','read_document','exec','chat_history','sessions_history','sessions_send','remote_agent','session_search','list_dir','memory_search','vault_read','artifact_read','artifact_list','artifact_quote','neon_plan']);
+ const trustedExact=new Set(['todo_write','agentos_settings','jobs','ask_user','remote_vm','memory_remember','write_file','edit_file','spawn_agent','wait_agent','cancel_agent','task_graph','worktree','artifact_create','artifact_update']);
+ /** Tools whose results come from outside the core are untrusted; MCP/plugin tools (`mcp__*`, `plugin_*`, `plugin:*`) and unknown names too. */
+ export function trustOf(toolName:string):Trust{
+diff --git a/apps/web/src/agent-chat.tsx b/apps/web/src/agent-chat.tsx
+index cf197fe4262f42a8b2c96d2730bdb753860ad6f1..dfff2d932689022327bed72be421d22fa8ad64fe 100644
+--- a/apps/web/src/agent-chat.tsx
++++ b/apps/web/src/agent-chat.tsx
+@@ -296,6 +296,9 @@ function AgentChat(){
+    {notice&&<p role="status" className="chat-banner">{notice}</p>}
+    {blocker&&<p role="alert" className="chat-banner">에이전트를 지금 쓸 수 없습니다: {blocker} <SettingsLink className="chat-link-button">설정 › 에이전트 열기 ↗</SettingsLink></p>}
+    {dockTodos&&todoView&&<TodoDock key={todoView.run.id} todos={dockTodos} live={isLiveState(todoView.run.state)} stopped={runStopped(todoView.run.state)}/>}
++   {!!history?.forwarded?.length&&<details className="chat-notice"><summary>전달된 콘텐츠 ({history.forwarded.length})</summary>
++    {history.forwarded.map((entry,index)=><article key={entry.at+':'+index}><time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{entry.content}</pre></article>)}
++   </details>}
+    <Timeline key={sessionId??'new'} background={idle?background:null} roots={roots} answer={answer} live={liveAnswers} lastSeq={history?.lastSeq??0} truncated={history?.truncated===true} loaded={history!==null} empty={sessionId===null} nowMs={now} onCancel={id=>void cancel(id)} onOpenSession={openChanges} onOpenSources={openSources} onOpenTasks={openTasks} titleOf={titleOf} onSuggest={setDraft} branch={branch}/>
+    {sessionId&&known&&!subsession&&<GoalStrip sessionId={sessionId} events={history?.events??[]}/>}
+    {sessionId&&known&&!subsession&&<NeonPlanStrip sessionId={sessionId}/>}
+diff --git a/apps/web/src/automation-editor.tsx b/apps/web/src/automation-editor.tsx
+index 929dc137851edafcb064519ba0582ae8d160740e..d88f1ae4ca8c623ccaaa76328d91d705f075e439 100644
+--- a/apps/web/src/automation-editor.tsx
++++ b/apps/web/src/automation-editor.tsx
+@@ -1,3 +1,4 @@
++import type {DestinationMetadata} from '@agent-os/contracts/report-route';
+ import {useEffect,useId,useState,type FormEvent} from 'react';
+ import {useQuery} from '@tanstack/react-query';
+ import {automationEventLabels,automationEvents,automationFilterLabels,cronPreview,isMonitorEvent,type AutomationEventName,type AutomationFilterOp,type AutomationPreview} from '@agent-os/contracts/automation';
+@@ -67,7 +68,7 @@ function BackupPanel({draft,onChange}:{draft:Draft;onChange:(patch:Partial<Draft
+  </fieldset>;
+ }
+ 
+-export function AutomationEditor({draft,setDraft,busy,problem,origin,pending,onCancelDeferred,onIssued,onCancel,onSave}:{draft:Draft;setDraft:(draft:Draft)=>void;busy:boolean;problem:string;origin:string;pending:{at:string;reason:string}|undefined;onCancelDeferred:()=>void;onIssued:(issued:IssuedSecret)=>void;onCancel:()=>void;onSave:(event:FormEvent)=>void}){
++export function AutomationEditor({destinations,draft,setDraft,busy,problem,origin,pending,onCancelDeferred,onIssued,onCancel,onSave}:{destinations?:DestinationMetadata[]|undefined;draft:Draft;setDraft:(draft:Draft)=>void;busy:boolean;problem:string;origin:string;pending:{at:string;reason:string}|undefined;onCancelDeferred:()=>void;onIssued:(issued:IssuedSecret)=>void;onCancel:()=>void;onSave:(event:FormEvent)=>void}){
+  const id=useId(),change=(patch:Partial<Draft>)=>setDraft({...draft,...patch});
+  const events=automationEvents.filter(name=>!isMonitorEvent(name));
+  const patchFilter=(index:number,patch:Partial<Draft['filters'][number]>)=>change({filters:draft.filters.map((item,at)=>at===index?{...item,...patch}:item)});
+@@ -141,8 +142,14 @@ export function AutomationEditor({draft,setDraft,busy,problem,origin,pending,onC
+ 
+    <label>Discord 알림<select value={draft.notify} onChange={event=>change({notify:event.target.value as Draft['notify']})}><option value="off">보내지 않음</option><option value="always">항상</option><option value="failure">실패했을 때만</option><option value="success">성공했을 때만</option></select></label>
+    {draft.notify!=='off'&&draft.kind==='event'&&draft.event==='discord.message'&&<label>알림 받을 곳<select value={draft.notifyTarget} onChange={event=>change({notifyTarget:event.target.value as Draft['notifyTarget']})}><option value="dm">허용된 사용자 DM</option><option value="origin">메시지가 온 채널</option></select></label>}
+-   <label className="automation-wide">보고 경로<input className="mono" maxLength={100} value={draft.report} placeholder="비우면 프로젝트 경로 또는 관리자 DM · 예: discord:<서버 ID>/<채널 ID>" onChange={event=>change({report:event.target.value})}/></label>
+-   {draft.report.trim()&&draft.report.trim()!=='dm'&&<p className="automation-wide automation-note">결과 알림과 이 자동화 실행의 답·중간 응답·질문 카드가 이 곳으로만 갑니다(DM으로 가지 않음). 저장할 때 봇이 그 서버·채널에 접근할 수 있는지 확인하고, 실행 때 보낼 수 없으면 관리자 DM으로 이유와 함께 보냅니다. 그 채널 사람들이 실행 권한을 얻지는 않습니다.</p>}
++   <label className="automation-wide">콘텐츠 전달 목적지<select value={draft.forwardTo} onChange={event=>setDraft({...draft,forwardTo:event.target.value})}>
++    <option value="">기존 보고 설정 사용</option>
++    {draft.forwardTo&&!destinations?.some(item=>item.destination===draft.forwardTo)&&<option value={draft.forwardTo}>{draft.forwardTo} (현재 목록에 없음)</option>}
++    {destinations?.map(item=><option key={item.destination} value={item.destination}>{item.label}</option>)}
++   </select><small>최종 결과 텍스트만 전달합니다. 승인 카드는 보내지 않으며, 실패해도 관리자 DM이나 호출 채널로 보내지 않습니다.</small></label>
++   {(draft.action==='agent'||draft.action==='skill'||draft.contextSource)&&<label className="automation-wide">채널 컨텍스트 읽기 허용<input className="mono" maxLength={80} value={draft.contextSource} placeholder="예: discord:채널ID · 비우면 읽기 금지" onChange={event=>setDraft({...draft,contextSource:event.target.value})}/><small>지정한 채널의 최근 텍스트만 읽습니다. 발송 및 승인 권한은 별도입니다.</small></label>}
++   {!draft.forwardTo&&!draft.contextSource&&<label className="automation-wide">보고 경로<input className="mono" maxLength={100} value={draft.report} placeholder="비우면 프로젝트 경로 또는 관리자 DM · 예: discord:<서버 ID>/<채널 ID>" onChange={event=>change({report:event.target.value})}/></label>}
++   {!draft.forwardTo&&!draft.contextSource&&draft.report.trim()&&draft.report.trim()!=='dm'&&<p className="automation-wide automation-note">결과 알림과 이 자동화 실행의 답·중간 응답·질문 카드가 이 곳으로만 갑니다(DM으로 가지 않음). 저장할 때 봇이 그 서버·채널에 접근할 수 있는지 확인하고, 실행 때 보낼 수 없으면 관리자 DM으로 이유와 함께 보냅니다. 그 채널 사람들이 실행 권한을 얻지는 않습니다.</p>}
+    <label>겹칠 때<select value={draft.overlap} onChange={event=>change({overlap:event.target.value as Draft['overlap']})}><option value="skip">이전 실행 중이면 건너뜀</option><option value="queue">끝난 뒤 이어서 실행</option></select></label>
+    {draft.kind==='email'&&<p className="automation-wide automation-note">메일 트리거는 만들 때 항상 꺼진 채 저장됩니다. 비밀번호와 내용을 확인한 뒤 목록에서 직접 켜세요. 켠 시점 이후에 도착한 메일부터 처리합니다. 메일 내용은 신뢰할 수 없는 데이터로 에이전트에 전달되며, 읽음 표시는 바뀌지 않습니다. 실제 Gmail·iCloud 서버 동작은 아직 확인하지 못했습니다.</p>}
+    {draft.kind!=='email'&&<label className="automation-check automation-wide"><input type="checkbox" checked={draft.enabled} onChange={event=>change({enabled:event.target.checked})}/>저장하면 바로 켜기</label>}
+diff --git a/apps/web/src/automation-history.tsx b/apps/web/src/automation-history.tsx
+index db7915624acbc6e5b5ff2c982987e5c711c4e91d..7455d22189a479db987779c7f7dac452ebb99041 100644
+--- a/apps/web/src/automation-history.tsx
++++ b/apps/web/src/automation-history.tsx
+@@ -13,6 +13,7 @@ export function HistoryList({entries,names,loading}:{entries:readonly Automation
+  return <ol className="automation-runs" aria-label="실행 기록">{entries.map(entry=><li key={entry.id}>
+   <div className="automation-run-head">
+    <StatusBadge status={entry.status} detail={entry.detail}/>
++   {entry.delivery&&<span>{entry.delivery==='undelivered'?'미전달 · 대체 발송 없음':entry.delivery==='pending'?'전달 중':'전달됨'}</span>}
+    {names&&<strong>{names.get(entry.automationId)??'삭제된 자동화'}</strong>}
+    <span className="muted">{formatAt(entry.startedAt)} · {runDuration(entry)} · {reasonLabels[entry.reason]}{entry.event?' ('+entry.event+')':''}{entry.exitCode!==undefined?' · 종료 코드 '+entry.exitCode:''}</span>
+    {entry.sessionId&&<a className="automation-session" href={'/task-console?session='+encodeURIComponent(entry.sessionId)}>대화 열기</a>}
+diff --git a/apps/web/src/automation-model.ts b/apps/web/src/automation-model.ts
+index fba85d3d48f8acc06a0b74db8be1aac6e49f6061..49b70ee81f8793c3f5f85351216e20810a742e76 100644
+--- a/apps/web/src/automation-model.ts
++++ b/apps/web/src/automation-model.ts
+@@ -2,7 +2,7 @@ import {
+  automationEventLabels,automationStatusLabels,expandCron,isMonitorEvent,
+  type Automation,type AutomationRunDetail,type AutomationAction,type AutomationEventName,type AutomationFilterOp,type AutomationHistoryEntry,type AutomationRunStatus,type AutomationTrigger,
+ } from '@agent-os/contracts/automation';
+-import {reportRoutePattern,reportRouteText,reportRouteValues,type ReportRouteInEffect} from '@agent-os/contracts/report-route';
++import {ForwardDestination,reportRoutePattern,reportRouteText,reportRouteValues,type ReportRouteInEffect} from '@agent-os/contracts/report-route';
+ 
+ /* Pure helpers of the 자동화 app: Korean one-line summaries, the editor draft and its conversion to and from the API shape. */
+ 
+@@ -104,6 +104,8 @@ export interface Draft {
+  id:string|null;original:(Automation&{deferred?:{at:string;reason:string}})|null;retryAfterQuotaReset:boolean;name:string;enabled:boolean;notify:'off'|'always'|'failure'|'success';notifyTarget:'dm'|'origin';overlap:'skip'|'queue';kind:TriggerKind;
+  /** Report route (report-route.ts): '' — the project's route or the managers' DM; `dm`, `discord:<서버>/<채널>[/<스레드>]`, `telegram:<id>`, `slack:<id>`. */
+  report:string;
++ forwardTo:string;
++ contextSource:string;
+  event:AutomationEventName;filters:{field:string;op:AutomationFilterOp;value:string}[];cooldownSec:string;
+  expr:string;timezone:string;missed:'skip'|'run_once';
+  metric:Metric;compare:'gt'|'lt';threshold:string;durationMin:string;
+@@ -114,7 +116,7 @@ export interface Draft {
+  command:string;cwd:string;timeoutSec:string;url:string;method:'POST'|'PUT';message:string;
+ }
+ export const emptyDraft=(kind:TriggerKind,timezone:string):Draft=>({
+- id:null,original:null,retryAfterQuotaReset:false,name:'',enabled:true,notify:'off',notifyTarget:'dm',overlap:'skip',kind,report:'',
++ id:null,original:null,retryAfterQuotaReset:false,name:'',enabled:true,notify:'off',notifyTarget:'dm',overlap:'skip',kind,report:'',forwardTo:'',contextSource:'',
+  event:'upgrade.succeeded',filters:[],cooldownSec:'',expr:'0 9 * * *',timezone,missed:'skip',metric:'memory',compare:'gt',threshold:'90',durationMin:'5',hookToken:true,hookSignature:'none',
+  mailHost:'imap.gmail.com',mailUser:'',mailPassword:'',mailHasPassword:false,mailFolder:'INBOX',mailFrom:'',mailSubject:'',mailRegex:'',mailInterval:'5',
+  backupFreq:'daily',backupTime:'03:00',backupDay:'0',backupKeep:'7',backupDir:'',backupExternal:'',
+@@ -122,7 +124,7 @@ export const emptyDraft=(kind:TriggerKind,timezone:string):Draft=>({
+ });
+ 
+ export function draftOf(item:Automation&{email?:{hasPassword:boolean}},timezone:string):Draft{
+- const draft:Draft={...emptyDraft(item.trigger.type==='cron'?'cron':item.trigger.type==='webhook'?'webhook':item.trigger.type==='email'?'email':'event',timezone),id:item.id,original:item,retryAfterQuotaReset:!!item.retryAfterQuotaReset,name:item.name,enabled:item.enabled,notify:item.notify?.when??'off',notifyTarget:item.notify?.target??'dm',overlap:item.overlap,report:item.report??''};
++ const draft:Draft={...emptyDraft(item.trigger.type==='cron'?'cron':item.trigger.type==='webhook'?'webhook':item.trigger.type==='email'?'email':'event',timezone),id:item.id,original:item,forwardTo:item.forwardTo??'',contextSource:item.contextSource??'',retryAfterQuotaReset:!!item.retryAfterQuotaReset,name:item.name,enabled:item.enabled,notify:item.notify?.when??'off',notifyTarget:item.notify?.target??'dm',overlap:item.overlap,report:item.report??''};
+  const trigger=item.trigger;
+  if(trigger.type==='cron'){draft.expr=trigger.expr;draft.timezone=trigger.timezone;draft.missed=trigger.missed;}
+  else if(trigger.type==='email'){
+@@ -152,12 +154,15 @@ export function draftOf(item:Automation&{email?:{hasPassword:boolean}},timezone:
+  * The report field of the request body: left out when unchanged (the server keeps the name it checked), null to drop the own route
+  * (the project's or the DM again), else the route, which the server checks on Discord (or Telegram/Slack) before it saves.
+  */
+-export function reportBody(draft:Pick<Draft,'id'|'original'|'report'>):{report?:string|null}|{problem:string}{
+- const value=draft.report.trim();
++export function reportBody(draft:Pick<Draft,'id'|'original'|'report'>&Partial<Pick<Draft,'forwardTo'|'contextSource'>>):{report?:string|null;forwardTo?:string|null;contextSource?:string|null}|{problem:string}{
++ const value=draft.report.trim(),forwardTo=draft.forwardTo?.trim()??'',contextSource=draft.contextSource?.trim()??'';
+  if(value&&!reportRoutePattern.test(value))return {problem:'보고 경로는 '+reportRouteValues+' 형식이어야 합니다.'};
+- if(!draft.id)return value?{report:value}:{};
+- if(value===(draft.original?.report??''))return {};
+- return {report:value||null};
++ if(forwardTo&&!ForwardDestination.safeParse(forwardTo).success)return {problem:'허용된 전달 목적지를 선택하세요.'};
++ return {
++  ...value!==(draft.original?.report??'')?{report:value||null}:{},
++  ...forwardTo!==(draft.original?.forwardTo??'')?{forwardTo:forwardTo||null}:{},
++  ...contextSource!==(draft.original?.contextSource??'')?{contextSource:contextSource||null}:{},
++ };
+ }
+ const filterValue=(op:AutomationFilterOp,value:string):string|number=>(op==='gt'||op==='gte'||op==='lt'||op==='lte')&&value.trim()!==''&&Number.isFinite(Number(value))?Number(value):value;
+ 
+diff --git a/apps/web/src/automation.tsx b/apps/web/src/automation.tsx
+index 307dd2cdf3f1267dc095ad774902333b6393d543..310a61fffaecd66630ea023ccb2402d4083bf60b 100644
+--- a/apps/web/src/automation.tsx
++++ b/apps/web/src/automation.tsx
+@@ -31,7 +31,7 @@ export function AutomationsPage(){
+  const [error,setError]=useState<unknown>(null);
+  const [notice,setNotice]=useState('');
+  const [issued,setIssued]=useState<IssuedSecret|null>(null);
+- const list=useQuery({queryKey:['automations'],queryFn:()=>api<AutomationList>('/api/automations?history=1'),refetchInterval:query=>query.state.data?.items.some(item=>item.running)?3_000:10_000});
++ const list=useQuery({queryKey:['automations'],queryFn:()=>api<AutomationList>('/api/automations?history=1&destinations=1'),refetchInterval:query=>query.state.data?.items.some(item=>item.running)?3_000:10_000});
+  const timezone=list.data?.timezone??'Asia/Seoul';
+  const refresh=()=>client.invalidateQueries({queryKey:['automations']});
+  const act=async(work:()=>Promise<unknown>,done:string)=>{
+@@ -66,7 +66,7 @@ export function AutomationsPage(){
+   <ErrorNotice error={list.error??error}/>{notice&&<p role="status" className="automation-notice">{notice}</p>}
+   <div role="tabpanel" id={base+'panel'} aria-labelledby={base+tab}>
+    {issued&&<IssuedSecretNotice issued={issued} origin={origin} onClose={()=>setIssued(null)}/>}
+-   {draft&&tab!=='history'&&<AutomationEditor draft={draft} setDraft={setDraft} busy={busy} problem={problem} origin={origin} pending={editing?.deferred} onCancelDeferred={()=>{if(editing)cancelDeferred(editing.id);}} onIssued={setIssued} onCancel={()=>{setDraft(null);setProblem('');}} onSave={event=>void save(event)}/>}
++   {draft&&tab!=='history'&&<AutomationEditor destinations={list.data?.destinations} draft={draft} setDraft={setDraft} busy={busy} problem={problem} origin={origin} pending={editing?.deferred} onCancelDeferred={()=>{if(editing)cancelDeferred(editing.id);}} onIssued={setIssued} onCancel={()=>{setDraft(null);setProblem('');}} onSave={event=>void save(event)}/>}
+    {tab==='history'?<>
+      <label className="automation-filter-select">자동화<select value={filter} onChange={event=>setFilter(event.target.value)}><option value="">전체</option>{all.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      {filter?<ItemHistory id={filter} limit={100}/>:<HistoryList entries={list.data?.history??[]} names={names} loading={list.isPending}/>}
+@@ -100,7 +100,7 @@ function Row({item,busy,open,timezone,origin,onToggle,onRun,onEdit,onHistory,onD
+    {item.trigger.type==='cron'&&<div><dt>다음 실행</dt><dd>{item.enabled?formatAt(item.nextRun,item.trigger.timezone):'꺼져 있음'}</dd></div>}
+    {item.deferred&&<div><dt>재시도 예약</dt><dd>{formatAt(item.deferred.at,item.trigger.type==='cron'?item.trigger.timezone:timezone)} · {item.deferred.reason}</dd></div>}
+    <div><dt>알림</dt><dd>{notifyText(item.notify)}</dd></div>
+-   <div><dt>보고</dt><dd>{reportText(item.reportRoute)}</dd></div>
++   <div><dt>보고</dt><dd>{item.forwardTo?`콘텐츠 전달: ${item.forwardTo}`:reportText(item.reportRoute)}</dd></div>
+   </dl>
+   <div className="actions automation-actions">
+    <button type="button" disabled={busy} onClick={onRun}>지금 실행</button>
+diff --git a/apps/web/src/task-console-model.ts b/apps/web/src/task-console-model.ts
+index c972f87e6617016e51596c23d66a05b74465031a..38268603eef597a774a866c4c7a3af6bf3a1594f 100644
+--- a/apps/web/src/task-console-model.ts
++++ b/apps/web/src/task-console-model.ts
+@@ -84,6 +84,7 @@ export interface ConsoleHistory {
+  sessionId:string;
+  lastSeq:number;
+  truncated:boolean;
++ forwarded?:z.infer<typeof NativeSessionDetail>['forwarded'];
+  events:readonly ConsoleEvent[];
+  runs:ReadonlyMap<string,NativeRun>;
+ }
+@@ -128,7 +129,7 @@ const stateRank=(state:NativeRun['state'])=>nativeTerminalStates.includes(state)
+  */
+ export function consoleHistoryReducer(history:ConsoleHistory|null,action:HistoryAction):ConsoleHistory|null{
+  if(action.type==='snapshot'){
+-  const {session,runs,events,lastSeq,truncated}=action.detail;
++  const {session,runs,events,lastSeq,truncated,forwarded}=action.detail;
+   if(history&&history.sessionId===session.id&&lastSeq<history.lastSeq){
+    // The stream is already ahead of this snapshot, so its state is kept. A run the stream only knew from events has no prompt yet;
+    // take that from the snapshot, or the prompt would never arrive while events keep coming. A run the snapshot shows further on
+@@ -144,7 +145,7 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
+     const base=known??row,progressed=ahead?{state:row.state,startedAt:row.startedAt??base.startedAt,finishedAt:row.finishedAt,finalText:row.finalText??base.finalText,errorCode:row.errorCode,errorMessage:row.errorMessage,totalTokens:Math.max(row.totalTokens,base.totalTokens),turns:Math.max(row.turns,base.turns),model:row.model??base.model}:{};
+     runs.set(row.id,{...base,...progressed,prompt:row.prompt,createdAt:row.createdAt,parentRunId:row.parentRunId,role:row.role,...row.sender?{sender:row.sender}:{},...row.attachments?.length?{attachments:row.attachments}:{},rewoundAt:row.rewoundAt??null,rewindId:row.rewindId??null});
+    }
+-   return runs?{...history,runs}:history;
++   return runs||forwarded?{...history,...runs?{runs}:{},...forwarded?{forwarded}:{}}:history;
+   }
+   // A main session's snapshot also carries its sub-sessions' runs and events: a child run's steps belong when its parent run does.
+   const known=new Set(runs.map(run=>run.id)),kept:ConsoleEvent[]=[];
+@@ -152,7 +153,7 @@ export function consoleHistoryReducer(history:ConsoleHistory|null,action:History
+    const parsed=ConsoleEvent.safeParse(event);
+    if(parsed.success&&(event.sessionId===session.id||event.parentRunId!==null&&known.has(event.parentRunId)))kept.push(parsed.data);
+   }
+-  return {sessionId:session.id,lastSeq,truncated:truncated||events.length>maxConsoleEvents,events:kept,runs:new Map(runs.map(run=>[run.id,run]))};
++  return {sessionId:session.id,lastSeq,...forwarded?{forwarded}:{},truncated:truncated||events.length>maxConsoleEvents,events:kept,runs:new Map(runs.map(run=>[run.id,run]))};
+  }
+  if(!history)return history;
+  const {event}=action;
+diff --git a/docs/report-routes.md b/docs/report-routes.md
+index dd10454cacf238888e6a7e3482c58d64b42cb042..422b7f38e8df5f983c9b0956b954931f87efac7d 100644
+--- a/docs/report-routes.md
++++ b/docs/report-routes.md
+@@ -59,3 +59,13 @@ ID는 Discord 개발자 모드에서 서버·채널을 우클릭 → "ID 복사"
+ - 자동화: `automation-report-routes.json`(자동화 id → `report`, `reportLabel`, `projectId`). `automations.json`의 형식은 그대로라
+   이전 버전으로 되돌려도 자동화는 남는다(경로만 사라짐).
+ - 프로젝트: `projects.report_route`, `report_route_label`(마이그레이션 `0045_project_report_route.sql`, 확장형).
++
++## Strict content forwarding (v0.1.52)
++
++In the Automation editor select **콘텐츠 전달 목적지**, or pass `forwardTo` to `automation_save` from the console owner's run. `session:<uuid>` names an existing active owner console session; `message {action:"targets"}` lists the exact configured non-DM connector grants. `sessions_list` provides owner-console metadata only, not message previews. Connector send grants come from the owner-managed `agent.messageTargets`, not from the automation or project. Slack thread and Telegram topic grants use `slack:<channel>/<thread_ts>` and `telegram:<group>/<topic_id>`; Discord uses the existing guild/channel/thread syntax. The grant must name the whole destination, not a parent or alias. `message {action:"reply",target,text}` explicitly posts to the selected destination/thread with the same send ACL and confirmation as `send`. Owner runs may also use `message` with `session:<uuid>` to leave inert content in another owner session.
++
++- **Output:** strict forwarding overrides the origin and the inherited/legacy report route for this automation. It forwards only the redacted final text, including failure output, via the named destination. A session report is an inert inbox item in the owner console (reopen the session to refresh); it is not an instruction, a run, or input to the next model call. Connectors receive one bounded message. The legacy `report` and project defaults, including their legacy fallback, apply only when strict forwarding and source scoping are absent. Removing `forwardTo` restores legacy behavior unless a source grant remains.
++- **Source:** the direct owner can optionally grant one exact channel context (`contextSource`, e.g. `discord:<channelId>`, `slack:<channelId>[:<thread_ts>]`, or `telegram:<groupId>[:<topicId>]`). This is for agent/skill runs only. The run must call `chat_history` with `action:"read"` and that exact `channel`. At most ten recent human text messages are returned as untrusted data, without attachments, bots, cursors or author metadata. A connector's own read ACL still applies, and the grant is not available to other runs or children. If there is a source grant without `forwardTo`, output stays local rather than taking a legacy route.
++- **Approval:** forwarding never carries a live view or approval card and never changes the approval resolver. The source run uses its existing approval flow. Executable `sessions_send` remains a separate owner-only action (no tainted or relayed run may use it to launch another owner run).
++- **Delivery:** the host rechecks the current selection, session or connector ACL at delivery. History distinguishes execution status from `pending`, `delivered`, or `undelivered`. No DM, origin or other fallback is attempted. A durable claim prevents automatic duplicate sends per scheduled occurrence or run ID, even across a restart; ambiguous transport outcomes are not retried. The status tracks confirmed delivery, so an undelivered item may have reached a connector if its acknowledgement was lost. No backfill is performed.
++- **Rollback:** scoped configurations use a sidecar. Their entries are stored disabled in the legacy scheduler file because older binaries cannot enforce the new scopes; unscoped configurations keep their previous stored shape and behavior. Do not re-enable a scoped entry in an older binary.
+diff --git a/packages/contracts/src/automation.ts b/packages/contracts/src/automation.ts
+index c524a3286919a0c848108daf506d39e6a4c09144..f747a2387c4b52da7f33ece20e71a1001bc9f442 100644
+--- a/packages/contracts/src/automation.ts
++++ b/packages/contracts/src/automation.ts
+@@ -1,6 +1,6 @@
+ import {z} from 'zod';
+ import {NativeEffort} from './native-agent.ts';
+-import {ReportRoute,ReportRouteInEffect} from './report-route.ts';
++import {DestinationMetadata,ForwardDestination,ReportRoute,ReportRouteInEffect} from './report-route.ts';
+ 
+ /*
+  * Automations of the native agent: cron jobs (a schedule) and hooks (an event that matches a filter) that run an agent prompt, a
+@@ -192,8 +192,13 @@ export type AutomationNotify=z.infer<typeof AutomationNotify>;
+  * the DM even when its project has a route. Set by the owner (web, CLI) or a manager's run (automation_save), checked on Discord
+  * when saved. With a route, the result line, a notify action's message and an agent run's output go there and not to the DM.
+  */
++/** Separate owner-issued source grant: one exact channel, recent text only. */
++export const AutomationContextSource=z.string().trim().max(80).regex(/^(?:discord:\d{5,25}|telegram:-\d{1,20}(?::\d{1,12})?|slack:[CG][A-Z0-9]{2,20}(?::\d{1,12}\.\d{1,8})?)$/);
++export const AutomationDelivery=z.enum(['pending','delivered','undelivered']);
+ export const AutomationReportFields={
+  report:ReportRoute.optional(),
++ forwardTo:ForwardDestination.optional(),
++ contextSource:AutomationContextSource.optional(),
+  /** The project (orchestrator) it belongs to: its report route is the default. */
+  projectId:z.uuid().optional(),
+ };
+@@ -238,7 +243,7 @@ export type AutomationInput=z.input<typeof AutomationInput>;
+ export const AutomationPatch=z.object({
+  retryAfterQuotaReset:z.boolean(),
+  name:z.string().trim().min(1).max(120),enabled:z.boolean(),trigger:AutomationTrigger,action:AutomationAction,notify:AutomationNotify.nullable(),overlap:AutomationOverlap,
+- report:ReportRoute.nullable(),projectId:z.uuid().nullable(),
++ report:ReportRoute.nullable(),forwardTo:ForwardDestination.nullable(),contextSource:AutomationContextSource.nullable(),projectId:z.uuid().nullable(),
+ }).partial().strict();
+ export type AutomationPatch=z.input<typeof AutomationPatch>;
+ 
+@@ -262,6 +267,7 @@ export const AutomationHistoryEntry=z.object({
+  /** 1 for a run started by a schedule, the owner or an outside event; 2 for one started by an event of another automation's run. */
+  depth:z.number().int().min(1).max(10).optional(),
+  exitCode:z.number().int().optional(),
++ delivery:AutomationDelivery.optional(),
+ }).strict();
+ export type AutomationHistoryEntry=z.infer<typeof AutomationHistoryEntry>;
+ export const automationLimits={historyPerAutomation:200,perHour:30,webhookPerHour:300,concurrency:4,maxDepth:2,maxAutomations:200,maxQueued:5,excerptChars:4000,tickMs:20_000,monitorMs:60_000,upgradePollMs:30_000} as const;
+@@ -269,7 +275,7 @@ export const automationLimits={historyPerAutomation:200,perHour:30,webhookPerHou
+ export const AutomationView=Automation.extend({deferred:AutomationDeferred.optional(),nextRun:z.string().nullable(),/** Where its reports go now (its own route, its project's, or the DM). */reportRoute:ReportRouteInEffect.optional(),/** The project it belongs to (absent: none, or the project is gone). */project:z.object({id:z.uuid(),slug:z.string(),name:z.string()}).nullable().optional(),last:AutomationHistoryEntry.nullable(),running:z.boolean(),/** Webhook triggers: whether a secret is set (never the secret itself). */webhook:z.object({hasSecret:z.boolean()}).optional(),/** Email triggers: whether a password is set, and the last check (never the password). */email:z.object({hasPassword:z.boolean(),lastCheckAt:z.string().nullable(),lastError:z.string().nullable()}).optional()});
+ export type AutomationView=z.infer<typeof AutomationView>;
+ /** GET /api/automations (with ?history=1 also `history`, the latest runs of all automations, newest first). */
+-export const AutomationList=z.object({items:z.array(AutomationView),timezone:z.string(),events:z.array(AutomationEventName),history:z.array(AutomationHistoryEntry).optional(),/** The configured public HTTPS origin (webhook URLs are built from it); absent: use the page's own origin. */publicOrigin:z.string().optional()}).strict();
++export const AutomationList=z.object({destinations:z.array(DestinationMetadata).optional(),items:z.array(AutomationView),timezone:z.string(),events:z.array(AutomationEventName),history:z.array(AutomationHistoryEntry).optional(),/** The configured public HTTPS origin (webhook URLs are built from it); absent: use the page's own origin. */publicOrigin:z.string().optional()}).strict();
+ export type AutomationList=z.infer<typeof AutomationList>;
+ /** GET /api/automations/:id/history, newest first. */
+ export const AutomationHistory=z.object({items:z.array(AutomationHistoryEntry)}).strict();
+diff --git a/packages/contracts/src/native-agent.ts b/packages/contracts/src/native-agent.ts
+index 795c97b6354b83bdd7ccb3218275a1e114317823..1bb32efcaa1bff7d66fe44301b8d272c9b222e47 100644
+--- a/packages/contracts/src/native-agent.ts
++++ b/packages/contracts/src/native-agent.ts
+@@ -585,7 +585,7 @@ export type NativeQueue=z.infer<typeof NativeQueue>;
+  * request keys of their `run.steered` events): the queue no longer lists them.
+  */
+ /** A main session's detail also carries its sub-sessions' runs and events, so the conversation shows what each child did. */
+-export const NativeSessionDetail=z.object({session:NativeSession,runs:z.array(NativeRun),events:z.array(NativeEvent),lastSeq:z.number().int().nonnegative(),truncated:z.boolean()}).strict();
++export const NativeSessionDetail=z.object({session:NativeSession,forwarded:z.array(z.object({content:z.string().max(8000),at:z.string()}).strict()).optional(),runs:z.array(NativeRun),events:z.array(NativeEvent),lastSeq:z.number().int().nonnegative(),truncated:z.boolean()}).strict();
+ export type NativeSessionDetail=z.infer<typeof NativeSessionDetail>;
+ 
+ const DiscordId=z.string().regex(/^\d{5,25}$/);
+diff --git a/packages/contracts/src/report-route.ts b/packages/contracts/src/report-route.ts
+index 827c5e3f89d01297d637847be71533230a5bf9ee..0bcdedeb461fd9bebe91271e03a37f3e6c48a110 100644
+--- a/packages/contracts/src/report-route.ts
++++ b/packages/contracts/src/report-route.ts
+@@ -59,3 +59,20 @@ export function reportRouteText(effect:Pick<ReportRouteInEffect,'route'|'label'|
+  if(!effect||effect.route==='dm')return '보고: '+dmReportLabel+(effect?.from==='automation'?' (지정)':' (기본)');
+  return '보고: '+effect.label+(effect.from==='project'?' (프로젝트 기본)':'');
+ }
++
++/** Strict connector destinations reuse legacy channel syntax; Slack and Telegram additionally accept an exact thread/topic. */
++export function parseForwardConnector(value:string){
++ const slack=/^(slack:[CG][A-Z0-9]{2,20})\/(\d{1,12}\.\d{1,8})$/.exec(value);
++ const telegram=/^(telegram:-\d{1,20})\/([1-9]\d{0,11})$/.exec(value);
++ const base=(slack??telegram)?.[1]??value,place=parseReportRoute(base);
++ if(!place||place.kind==='dm'||place.kind==='telegram'&&!place.chatId.startsWith('-')||place.kind==='slack'&&!place.channelId.startsWith('C')&&!place.channelId.startsWith('G'))return null;
++ return {base,place,threadId:(slack??telegram)?.[2]};
++}
++/** An exact, explicitly selected content destination. Not a read or approval grant. */
++export const ForwardDestination=z.string().trim().max(100).refine(value=>!!(sessionDestinationId(value)||parseForwardConnector(value)),'Select an allowed console session, channel or thread.');
++export function sessionDestinationId(value:string):string|null{
++ if(!value.startsWith('session:'))return null;
++ const id=z.uuid().safeParse(value.slice(8));return id.success?id.data:null;
++}
++export const DestinationMetadata=z.object({destination:ForwardDestination,label:z.string().max(200)}).strict();
++export type DestinationMetadata=z.infer<typeof DestinationMetadata>;
+diff --git a/tests/integration/content-forwarding.test.ts b/tests/integration/content-forwarding.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b999bc2d43581325321fdc0ec3f715977a31203a
+--- /dev/null
++++ b/tests/integration/content-forwarding.test.ts
+@@ -0,0 +1,118 @@
++import {afterEach,describe,expect,it,vi} from 'vitest';
++import {AutomationService,type AutomationAgent} from '../../apps/control/src/automation.ts';
++import {contentDestinations} from '../../apps/control/src/content-destinations.ts';
++import {reportRoutes} from '../../apps/control/src/report-routes.ts';
++import {chatHistoryTool,type ChatHistorySource} from '../../apps/control/src/chat-history.ts';
++
++const local='11111111-1111-4111-8111-111111111111';
++const other='22222222-2222-4222-8222-222222222222';
++const source='33333333-3333-4333-8333-333333333333';
++const project='44444444-4444-4444-8444-444444444444';
++const channel='slack:C0001234';
++const thread='discord:12345/23456/34567';
++const session=(id=local)=>({id,title:'Owner session',channel:'console',parentSessionId:null,preview:'never expose this'});
++const store=()=>{const values=new Map<string,string>();return {get:async(key:string)=>values.get(key),set:async(key:string,value:string)=>{values.set(key,value);}};};
++const trigger={type:'event',event:'discord.message'};
++const services:AutomationService[]=[];
++afterEach(async()=>{for(const service of services.splice(0))await service.close();});
++
++function fixture(agent?:AutomationAgent,now?:()=>Date){
++ let ready=true,allowed=true,targets=[channel,thread,'slack:D0001234','telegram:123456'];
++ const sent=vi.fn(async(_target:unknown,_text:string)=>{}),discordSend=vi.fn(async(_target:string,_text:string)=>{});
++ const follow=vi.fn(async()=>{throw new Error('must not follow');}),notify=vi.fn(async()=>{});
++ const reports=reportRoutes({slack:{status:()=>({enabled:true,state:ready?'ready':'error',allowedChannels:allowed?[{channelId:'C0001234',name:'reports'}]:[]}),send:sent},
++  discord:{reportCheck:async()=>({label:'thread'}),reportSend:discordSend,reportFollow:follow}});
++ const docs=[session(),{...session(other),title:'Not visible',externalRef:'guest'},{...session(source),origin:{kind:'dm'}}];
++ const inbox=vi.fn(async(_id:string,_key:string,_text:string)=>{}),claims=new Set<string>();
++ const destinations=contentDestinations({sessions:{list:async()=>docs,get:async id=>docs.find(item=>item.id===id)!,append:inbox},
++  connectorTargets:async()=>targets,checkConnector:t=>reports.checkConnector(t),sendConnector:(t,text,auth)=>reports.sendConnector(t,text,auth),
++  claim:async key=>{if(claims.has(key))return false;claims.add(key);return true;}});
++ const memory=store();
++ const make=async()=>{const service=new AutomationService({store:memory,liveRoot:'/fixture',timers:false,agent,notify,reports,destinations,now,
++  projects:{find:id=>id===project?{id,slug:'p',name:'p',report:{route:thread,label:'legacy'}}:null}});
++  services.push(service);await service.start();return service;};
++ return {make,docs,destinations,inbox,sent,discordSend,follow,notify,disconnect:()=>{ready=false;},revoke:()=>{targets=[];},revokeConnector:()=>{allowed=false;}};
++}
++
++describe('scoped content forwarding (no network)',()=>{
++ it('discovers only owner metadata and exact non-DM connector grants; claims duplicate delivery once',async()=>{
++  const f=fixture();
++  expect(await f.destinations.list()).toEqual([{destination:'session:'+local,label:'Owner session'},{destination:channel,label:channel},{destination:thread,label:thread}]);
++  await expect(f.destinations.send('session:'+other,'hidden','x')).rejects.toThrow();
++  const outcomes=await Promise.allSettled([f.destinations.send(thread,'report','one'),f.destinations.send(thread,'report','one')]);
++  expect(outcomes.map(row=>row.status).sort()).toEqual(['fulfilled','rejected']);
++  expect(f.discordSend).toHaveBeenCalledExactlyOnceWith('34567','report',expect.any(Function));
++ });
++ it('forwards a Discord-triggered notify to the selected session only, overriding origin and inherited report',async()=>{
++  const f=fixture(),service=await f.make();
++  const item=await service.create({name:'report',trigger,action:{type:'notify',message:'fixture result'},projectId:project,forwardTo:'session:'+local});
++  await service.handleEvent({event:'discord.message',data:{channelId:'99999'},at:new Date().toISOString()});await service.idle();
++  expect(service.historyOf(item.id).items[0]?.delivery).toBe('delivered');
++  expect(f.inbox.mock.calls[0]?.[2]).toContain('fixture result');
++  expect(f.notify).not.toHaveBeenCalled();expect(f.follow).not.toHaveBeenCalled();expect(f.discordSend).not.toHaveBeenCalled();
++ });
++ it('deduplicates the same scheduled occurrence across two scheduler instances',async()=>{
++  let at='2026-12-23T08:59:00.000Z';
++  const f=fixture(undefined,()=>new Date(at)),first=await f.make();
++  await first.create({name:'scheduled',trigger:{type:'cron',expr:'0 9 * * *',timezone:'UTC'},action:{type:'notify',message:'scheduled body'},forwardTo:channel});
++  const second=await f.make();at='2026-12-23T09:00:00.000Z';
++  await Promise.all([first.tick(),second.tick()]);
++  await Promise.all([first.idle(),second.idle()]);
++  expect(f.sent).toHaveBeenCalledTimes(1);
++  expect(f.notify).not.toHaveBeenCalled();
++ });
++ it.each(['disconnect','revoke','revokeConnector'] as const)('records %s as undelivered across restart without follow, origin or DM fallback',async revoke=>{
++  const agent:AutomationAgent={createSession:async()=>({id:source}),getSession:async()=>session(source),submit:async()=>({runId:'run'}),
++   completion:async()=>({state:'failed',finalText:null,errorMessage:'fixture failure body'})};
++  const f=fixture(agent),service=await f.make();
++  const item=await service.create({name:'report',trigger,action:{type:'agent',prompt:'fixture',sessionMode:'new'},projectId:project,forwardTo:channel,notify:{when:'always',target:'origin'}});
++  f[revoke]();await service.handleEvent({event:'discord.message',data:{channelId:'99999'},at:new Date().toISOString()});await service.idle();
++  expect(service.historyOf(item.id).items[0]).toMatchObject({status:'failed',delivery:'undelivered'});
++  expect(f.follow).not.toHaveBeenCalled();expect(f.sent).not.toHaveBeenCalled();expect(f.notify).not.toHaveBeenCalled();expect(f.discordSend).not.toHaveBeenCalled();
++  await service.close();const restored=await f.make();expect(restored.get(item.id).forwardTo).toBe(channel);
++  expect(restored.historyOf(item.id).items[0]?.delivery).toBe('undelivered');
++ });
++ it('rechecks automation selection after a run already started, and does not redirect to a replacement',async()=>{
++  let complete!:()=>void;
++  const started=Promise.withResolvers<void>();
++  const agent:AutomationAgent={createSession:async()=>({id:source}),getSession:async()=>session(source),submit:async()=>({runId:'run'}),
++   completion:async()=>{await new Promise<void>(resolve=>{complete=resolve;started.resolve();});return {state:'succeeded',finalText:'result',errorMessage:null};}};
++  const f=fixture(agent),service=await f.make();
++  const item=await service.create({name:'report',trigger,action:{type:'agent',prompt:'fixture',sessionMode:'new'},forwardTo:channel});
++  await service.runNow(item.id);await started.promise;await service.update(item.id,{forwardTo:'session:'+local});complete();await service.idle();
++  expect(service.historyOf(item.id).items[0]?.delivery).toBe('undelivered');
++  expect(f.inbox).not.toHaveBeenCalled();expect(f.notify).not.toHaveBeenCalled();expect(f.sent).not.toHaveBeenCalled();
++ });
++ it('grants only bounded exact channel text; denies aliases, attachments and mid-read revocation',async()=>{
++  let grant:string|undefined='slack:C0001234';
++  const read=vi.fn(async()=>({messages:[{id:'m',authorId:'private',authorName:'Private',bot:false,self:false,at:0,text:'recent text',replyTo:null,attachments:[]}]}));
++  const input={action:'read',channel:grant};
++  const chat:ChatHistorySource={platform:'slack',unavailable:()=>null,validChat:()=>true,validMessage:()=>true,allowedChannel:()=>true,isDm:()=>false,dmOf:async()=>null,read,files:vi.fn()};
++  const tool=chatHistoryTool({sources:[chat],attachments:{save:vi.fn(),path:vi.fn()},getSession:async()=>{throw new Error('no fallback');},automationContext:()=>grant},
++   {runId:'run',sessionId:source,role:'main',authority:()=>({requester:{kind:'automation',id:'auto'},taintedBy:undefined}),afterRun:()=>{}});
++  for(const invalid of [{action:'read'},{...input,channel:'C0001234'},{...input,action:'attachments'},{...input,after:'m'}])expect(await tool.execute('x',invalid)).toHaveProperty('isError',true);
++  expect(read).not.toHaveBeenCalled();
++  const ok=await tool.execute('x',{...input,limit:100});expect(JSON.stringify(ok)).toContain('recent text');expect(JSON.stringify(ok)).not.toContain('Private');
++  expect(read).toHaveBeenLastCalledWith({chatId:'C0001234',threadId:undefined},{limit:10},undefined);
++  read.mockImplementationOnce(async()=>{grant=undefined;return {messages:[]};});expect(await tool.execute('x',input)).toHaveProperty('isError',true);
++ });
++});
++
++it('stores local inbox content in SQLite without creating an executable run or event',async()=>{
++ const {integrationFixture}=await import('./fixtures.ts');
++ const {NativeAgentService}=await import('../../apps/control/src/native-agent.ts');
++ const {scriptedModel}=await import('./native-model.ts');
++ const {join}=await import('node:path');
++ const fixture=await integrationFixture();
++ try{
++  const agent=new NativeAgentService(fixture.db,{home:fixture.config.home,workspaceRoot:join(fixture.config.home,'native-workspace'),protectedRoots:[fixture.config.privateDir],environment:{kind:'bare_metal',evidence:['fixture']},models:scriptedModel(()=>({text:'not called'})).api,store:fixture.store,audit:async()=>{}});
++  try{
++   const target=await agent.createSession({title:'local inbox'});
++   await agent.appendForwardedContent(target.id,'fixture:1','inert text');
++   await expect(agent.appendForwardedContent(target.id,'fixture:1','duplicate')).rejects.toThrow();
++   expect(await agent.detail(target.id)).toMatchObject({runs:[],events:[],forwarded:[{content:'inert text'}]});
++   await fixture.db.sql`UPDATE native_sessions SET archived_at=${new Date().toISOString()} WHERE id=${target.id}`;
++   await expect(agent.appendForwardedContent(target.id,'fixture:2','revoked')).rejects.toThrow();
++  }finally{await agent.close();}
++ }finally{await fixture.close();}
++});
+diff --git a/tests/integration/openclaw-tools.test.ts b/tests/integration/openclaw-tools.test.ts
+index 9db0c2de71d2b7520dadbb9289d1431bc73f5ea9..b8b18af6c0f15d44bc86218092923f89a9a8020f 100644
+--- a/tests/integration/openclaw-tools.test.ts
++++ b/tests/integration/openclaw-tools.test.ts
+@@ -2,7 +2,7 @@ import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+ import {tmpdir} from 'node:os';
+ import {join} from 'node:path';
+ import Fastify from 'fastify';
+-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
++import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+ import type {AgentTool} from '@earendil-works/pi-agent-core';
+ import type {Principal} from '@agent-os/contracts';
+ import {defaultRolePolicies} from '@agent-os/contracts/run-policy';
+@@ -260,10 +260,32 @@ describe('message, sessions_*, progress_card, theme, secrets, tts, image_generat
+   // Sub-agents get none of these tools.
+   expect(openClawRunTools(deps(store),{...runOf('owner'),role:'task'})).toEqual([]);
+  });
++ it('sends an inert session reply without submitting or exposing the destination to managers',async()=>{
++  const {contentDestinations}=await import('../../apps/control/src/content-destinations.ts');
++  const store=memoryStore(),setup=deps(store),append=vi.fn(async()=>{});
++  const destinations=contentDestinations({sessions:{list:setup.sessions!.list,get:setup.sessions!.get,append},connectorTargets:async()=>[],checkConnector:vi.fn(),sendConnector:vi.fn()});
++  const target='session:'+sessions[1]!.id,input={action:'reply',target,text:'content only'};
++  await toolOf(openClawRunTools({...setup,destinations},runOf('owner')),'message').execute('inert',input);
++  expect(append).toHaveBeenCalledWith(sessions[1]!.id,expect.stringContaining('inert'),input.text);
++  expect(submitted).toEqual([]);
++  await expect(toolOf(openClawRunTools({...setup,destinations},runOf('manager')),'message').execute('inert',input)).rejects.toThrow();
++  await messageSettingRows(store)[1]!.write(false);
++  const tainted={...runOf('owner','취소'),transferBlocked:()=>true};
++  expect(textOf(await toolOf(openClawRunTools({...setup,destinations},tainted),'message').execute('tainted',input))).toMatch(/did not approve/);
++  expect(append).toHaveBeenCalledTimes(1);
++ });
++ it('rechecks an explicit connector reply grant after approval',async()=>{
++  const store=memoryStore(),[grants]=messageSettingRows(store);
++  await grants!.write(['slack:C0FAKE01']);
++  const approving={...runOf('owner'),ask:async()=>{await grants!.write([]);return '보내기';}};
++  await expect(toolOf(openClawRunTools(deps(store),approving),'message').execute('reply',{action:'reply',target:'slack:C0FAKE01',text:'fixture'})).rejects.toThrow(/permission changed/);
++  expect(sent).toEqual([]);
++ });
+  it('lists and reads only the owner\'s console conversations and sends to them',async()=>{
+   const tools=openClawRunTools(deps(),runOf('owner'));
+   const listed=textOf(await toolOf(tools,'sessions_list').execute('s1',{}));
+   expect(listed).toContain('빌드 정리');
++  expect(listed).not.toContain('빌드가 끝났습니다');
+   expect(listed).not.toContain('디스코드');
+   expect(listed).not.toContain('이 대화');
+   expect(textOf(await toolOf(tools,'sessions_history').execute('s2',{sessionId:sessions[1]!.id}))).toMatch(/빌드 해 줘[\s\S]*끝났습니다/);

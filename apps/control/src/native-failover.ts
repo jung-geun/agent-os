@@ -1,4 +1,4 @@
-import {astraAccessReason,sameAstraRoute} from '@agent-os/contracts/openai-model-access';
+import {astraAccessReason,isGatedModel,isOpenAIChatGPT,sameAstraRoute} from '@agent-os/contracts/openai-model-access';
 import {isOllamaProvider} from '@agent-os/contracts/ollama';
 import {antigravityGemini} from '@agent-os/contracts/antigravity-gemini';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -168,6 +168,7 @@ export function modelKey(list:readonly RouterConnection[],binding:Binding):strin
 function billingAllows(list:readonly RouterConnection[],from:Binding,to:RouterConnection):boolean{
  if(!payPerUse(to))return true;
  const origin=list.find(item=>item.id===from.connectionId);
+ if(origin&&isGatedModel(from.model)&&isOpenAIChatGPT(origin))return false;
  if(origin&&payPerUse(origin)&&providerKey(origin)===providerKey(to))return true;
  // Sign-ins that agent runs can use (the text-only CLI and local models are not prepaid quota for this).
  return !list.some(item=>usable(item)&&!payPerUse(item)&&item.providerId!==antigravityGemini.providerId&&!isOllamaProvider(item.providerId));
@@ -389,7 +390,7 @@ export class NativeFailover {
   if(!payPerUse(target))return true;
   if(from.pinnedBilling==='subscription'||!this.host.fallbacks()?.length)return false;
   const origin=list.find(item=>item.id===from.connectionId);
-  if(!origin)return false;
+  if(!origin||isGatedModel(from.model)&&isOpenAIChatGPT(origin))return false;
   // A configured API fallback grants permission, not evidence. An explicitly API-only start keeps its billing route.
   const covered=family(list,target).filter(item=>!payPerUse(item)&&sameAstraRoute(target,item,to.model)&&findCatalogModel(item.models,to.model));
   return (payPerUse(origin)||this.exhausted(list,from))&&covered.every(item=>this.host.accounts?.quotaConfirmed?.(item,to.model)??confirmedSpentWindows(item,to.model,Date.now()).length>0);
@@ -446,7 +447,7 @@ export class NativeFailover {
   * tier. Never one that cannot be served. Null when nothing can.
   */
  private async standInFor(list:readonly RouterConnection[],run:FailoverRun,state:RunState,binding:Binding):Promise<Binding|null>{
-  if(astraAccessReason(list.find(item=>item.id===binding.connectionId),binding.model))return null;
+  if(binding.pinned||astraAccessReason(list.find(item=>item.id===binding.connectionId),binding.model))return null;
   const fallback=this.host.defaultBinding();
   const fallbackAccount=list.find(item=>item.id===fallback?.connectionId);
   if(fallback&&fallbackAccount&&(fallback.connectionId!==binding.connectionId||fallback.model!==binding.model)&&implicitFallbackAllowed(list,state.origin??binding,fallbackAccount)&&!unservable(list,fallback))return fallback;

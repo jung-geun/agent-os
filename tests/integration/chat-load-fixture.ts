@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -126,12 +127,16 @@ export async function seedLongChat(path:string,home:string,shape:ChatLoadShape=o
  return {sessionId,mainRuns:shape.runs,events,childSessions,firstRunId};
 }
 
-/** Counts and times the statements the shared SQLite facade runs while `work` runs (every Database in the process). */
-export async function countSql<T>(work:()=>Promise<T>):Promise<{result:T;statements:number;sqlMs:number;slowest:{sql:string;ms:number}[]}>{
+// Keep the HTTP wall-clock measurement, but attribute statements to the request's async chain.
+// The owner dashboard backfill on its own timer can run on the same connection during a request.
+const requestSql=new AsyncLocalStorage<boolean>();
+/** Counts and times SQL while `work` runs, optionally only from requests on the fixture server. */
+export async function countSql<T>(work:()=>Promise<T>,requestOnly=false):Promise<{result:T;statements:number;sqlMs:number;slowest:{sql:string;ms:number}[]}>{
  const proto=SqliteDatabase.prototype as unknown as {statement:(tr:{parts:unknown[]},...rest:unknown[])=>unknown};
  const original=proto.statement;
  let statements=0,sqlMs=0;const seen:{sql:string;ms:number}[]=[];
  proto.statement=function(this:unknown,tr:{parts:unknown[]},...rest:unknown[]){
+  if(requestOnly&&!requestSql.getStore())return original.call(this,tr,...rest);
   const began=performance.now();
   try{return original.call(this,tr,...rest);}
   finally{const ms=performance.now()-began;statements++;sqlMs+=ms;seen.push({sql:tr.parts.filter(part=>typeof part==='string').join('?').replace(/\s+/g,' ').slice(0,140),ms});}
@@ -153,6 +158,7 @@ export async function chatLoadServer(shape:ChatLoadShape=ownerSizedChat):Promise
  await service.start();
  await service.updateConfig({enabled:true,connectionId,model:nativeSpec.id,restrictToWorkspace:false});
  const app=Fastify();
+ app.addHook('onRequest',(_request,_reply,done)=>requestSql.run(true,done));
  app.setErrorHandler((error,_request,reply)=>{
   if(error instanceof z.ZodError)return reply.code(422).send({error:{code:'invalid_input'}});
   if(error instanceof AppError)return reply.code(error.status).send({error:{code:error.code,message:error.message}});
@@ -164,11 +170,11 @@ export async function chatLoadServer(shape:ChatLoadShape=ownerSizedChat):Promise
  return {f,app,service,base,seeded,close:async()=>{await service.close();await app.close();await f.close();}};
 }
 
-/** The statements (as bound, with their values) the shared SQLite facade runs while `work` runs. */
+/** The statements (as bound, with their values) run by requests on the fixture server. */
 export async function boundSql<T>(work:()=>Promise<T>):Promise<{result:T;statements:{sql:string;params:unknown[]}[]}>{
  const proto=SqliteDatabase.prototype as unknown as {bind:(...args:unknown[])=>{sql:string;params:unknown[]}};
  const original=proto.bind,statements:{sql:string;params:unknown[]}[]=[];
- proto.bind=function(this:unknown,...args:unknown[]){const bound=original.apply(this,args);statements.push(bound);return bound;};
+ proto.bind=function(this:unknown,...args:unknown[]){const bound=original.apply(this,args);if(requestSql.getStore())statements.push(bound);return bound;};
  try{return {result:await work(),statements};}finally{proto.bind=original;}
 }
 /** The query plan lines of `sql` in the database at `path` that read a whole table instead of searching an index. */

@@ -185,7 +185,7 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
    const policy=mcpToolPolicy(current,tool.name);
    if(policy==='block'){
     await host.audit('native_agent.mcp_refused',{...details,runId:run.runId,reason:'blocked'});
-    return {content:[{type:'text',text:'Refused: the owner blocked MCP tool "'+server.name+'/'+tool.name+'". Tell the owner what you wanted to do; they can allow it in 설정 → MCP 서버.'} satisfies TextContent],details:{...details,refused:true,reason:'blocked'},isError:true} as never;
+    return {content:[{type:'text',text:'Refused: the owner blocked MCP tool "'+server.name+'/'+tool.name+'". Tell the owner what you wanted to do; they can allow it in 설정 → MCP 서버.'} satisfies TextContent],details:{...details,refused:true,reason:'blocked',permissionRefused:true},isError:true} as never;
    }
    const needsApproval=policy==='approval';
    if(needsApproval&&host.approvals){
@@ -196,12 +196,12 @@ function agentTool(host:McpToolHost,server:McpServerStored,tool:Tool,name:string
     signal?.throwIfAborted();
     if(!outcome.approved){
      await host.audit('native_agent.mcp_refused',{...details,runId:run.runId,reason:outcome.reason});
-     return {content:[{type:'text',text:refusalText(server.name,tool.name,outcome)} satisfies TextContent],details:{...details,refused:true,reason:outcome.reason},isError:true} as never;
+     return {content:[{type:'text',text:refusalText(server.name,tool.name,outcome)} satisfies TextContent],details:{...details,refused:true,reason:outcome.reason,permissionRefused:outcome.reason==='denied'},isError:true} as never;
     }
    }
    else if(needsApproval){
     await host.audit('native_agent.mcp_refused',{...details,runId:run.runId,reason:'requires_approval'});
-    return {content:[{type:'text',text:'Refused: the owner marked MCP server "'+server.name+'" as requiring approval, and AgentOS cannot ask for approval in the middle of a run, so its tools are not run by agents. Tell the owner which tool you wanted to call with which arguments and why; they can run it themselves or switch off "승인 필요" for this server in 설정 → MCP 서버.'} satisfies TextContent],details:{...details,refused:true},isError:true} as never;
+    return {content:[{type:'text',text:'Refused: the owner marked MCP server "'+server.name+'" as requiring approval, and AgentOS cannot ask for approval in the middle of a run, so its tools are not run by agents. Tell the owner which tool you wanted to call with which arguments and why; they can run it themselves or switch off "승인 필요" for this server in 설정 → MCP 서버.'} satisfies TextContent],details:{...details,refused:true,permissionRefused:true},isError:true} as never;
    }
    const connection=host.runtime.get(server.id);
    if(!connection)return {content:[{type:'text',text:'MCP server "'+server.name+'" was removed or changed; this tool is no longer available.'}],details,isError:true} as never;
@@ -235,7 +235,7 @@ function resourcesTool(host:McpToolHost,ready:readonly Ready[],run:McpRunInfo):A
   execute:async(_id,args,signal)=>{
    signal?.throwIfAborted();
    const input=(args??{}) as {action?:string;server?:string;uri?:string};
-   const fail=(text:string)=>({content:[{type:'text',text} satisfies TextContent],details:null,isError:true}) as never;
+   const fail=(text:string,permissionRefused=false)=>({content:[{type:'text',text} satisfies TextContent],details:permissionRefused?{permissionRefused}:null,isError:true}) as never;
    const pick=input.server?ready.filter(item=>item.server.name===input.server):ready;
    if(!pick.length)return fail('No MCP server with resources named "'+(input.server??'')+'". Servers with resources: '+names.join(', '));
    if(input.action==='read'){
@@ -243,11 +243,11 @@ function resourcesTool(host:McpToolHost,ready:readonly Ready[],run:McpRunInfo):A
     const {server,connection}=pick[0]!;
     const current=host.servers().find(item=>item.id===server.id)??server;
     if(current.requireApproval){
-     if(!host.approvals)return fail('Refused: the owner marked MCP server "'+server.name+'" as requiring approval, so its resources are not read by agents.');
+     if(!host.approvals)return fail('Refused: the owner marked MCP server "'+server.name+'" as requiring approval, so its resources are not read by agents.',true);
      let who:McpApprovalWho|undefined;try{who=run.requester?.();}catch{who=undefined;}
      const outcome=await host.approvals.request({runId:run.runId,sessionId:run.sessionId,server:server.name,tool:'resources/read',args:{uri:input.uri},...who?{origin:who}:{},signal});
      signal?.throwIfAborted();
-     if(!outcome.approved)return fail(refusalText(server.name,'resources/read',outcome));
+     if(!outcome.approved)return fail(refusalText(server.name,'resources/read',outcome),outcome.reason==='denied');
     }
     await host.audit('native_agent.mcp_resource',{runId:run.runId,sessionId:run.sessionId,server:server.name,uri:input.uri.slice(0,500)});
     try{return {content:[{type:'text',text:resourceText(await connection.readResource(input.uri,signal))} satisfies TextContent],details:{server:server.name,serverId:server.id,uri:input.uri}} as never;}

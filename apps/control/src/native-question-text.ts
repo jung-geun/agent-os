@@ -7,5 +7,5 @@ export function questionText(question:Question):string{
  const hint=question.kind==='multi'||question.kind==='poll'&&question.multiple?'(여러 개를 고를 수 있습니다)':question.kind==='single'||question.kind==='poll'?'(하나를 고르세요)':question.kind==='survey'?'(각 항목에 답해 주세요)':'';
  // A confirmation card's text form (when its buttons cannot be posted) shows the call too: the tool and its input whole.
  const call=question.call?['도구: '+question.call.tool,'```',question.call.input.replace(/```/g,'`\u200b`\u200b`'),'```']:[];
- return [question.question,...call,...options,...fields,[hint,question.allowOther&&question.kind!=='text'?'직접 입력해도 됩니다.':''].filter(Boolean).join(' ')].filter(Boolean).join('\n');
+ return [question.question,question.automation?.details,...call,...options,...fields,[hint,question.allowOther&&question.kind!=='text'?'직접 입력해도 됩니다.':''].filter(Boolean).join(' ')].filter(Boolean).join('\n');
 }

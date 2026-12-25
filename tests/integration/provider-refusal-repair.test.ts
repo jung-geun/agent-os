@@ -205,6 +205,8 @@ describe('a refused request in a run',()=>{
   const {origin,state}=await anthropic(),{agent,ask}=await service(origin);
   const session=await agent.createSession({});
   expect(await ask(session.id,'첫 질문')).toMatchObject({state:'succeeded'});
+  const before=newRunStatus();
+  for(const event of (await agent.detail(session.id)).events)applyRunStatus(before,{type:event.type,payload:event.payload as Record<string,unknown>});
   state.mode='refuse-always';
   const failed=await ask(session.id,'이어서 해');
   expect(failed.state).toBe('failed');
@@ -222,6 +224,7 @@ describe('a refused request in a run',()=>{
   const status=newRunStatus();
   for(const event of events)applyRunStatus(status,{type:event.type,payload:event.payload as Record<string,unknown>});
   expect(status.context?.tokens).toBeGreaterThan(0);
+  expect(status.context).toEqual(before.context);
   expect(events.filter(event=>event.type==='run.usage').every(event=>(event.payload as {contextTokens:number}).contextTokens>0)).toBe(true);
  },120_000);
 });

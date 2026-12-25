@@ -77,6 +77,8 @@ describe.skipIf(chrome===null)('저장소 section and panel',()=>{
   if(await toggle.count())await toggle.first().click();
   await page.locator('.chat-sidebar .chat-row').first().waitFor({state:'visible'});
   await page.waitForTimeout(250);
+  // The sheet slides in: on a busy computer it still moves after the pause, and positions read one after the other would not match.
+  await expect.poll(async()=>{const x=async()=>(await page.locator('.chat-sidebar').boundingBox())?.x,before=await x();await page.waitForTimeout(120);return before!==undefined&&before===await x();},{timeout:10_000}).toBe(true);
  }
  type Box={left:number;right:number;top:number;bottom:number};
  /** Every row of the section: what it shows, where its parts are, and anything drawn outside it. */

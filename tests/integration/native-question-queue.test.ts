@@ -93,6 +93,17 @@ describe('question queue API',()=>{
   expect(b).toBeTruthy();
  });
 
+ it('accepts the still-open item when another item in the batch was answered elsewhere',async()=>{
+  const one=await asked('대화 하나'),two=await asked('대화 둘');
+  const a=(await list('session:'+one.id)).questions[0]!,b=(await list('session:'+two.id)).questions[0]!;
+  const entry=(ask:typeof a)=>({askId:ask.askId,answer:ask.question.kind==='single'?'스테이징':'30일'});
+  await service.submit(one.id,{message:'질문: '+a.question.question+'\n답변: '+entry(a).answer,idempotencyKey:randomUUID()});
+  const batch=await call<{results:NativeQueueResult[]}>('POST','/api/native-agent/questions/answer',{items:[entry(a),entry(b)]});
+  expect(batch.status).toBe(200);
+  expect(batch.body.results.map(item=>[item.askId,item.status])).toEqual([[a.askId,409],[b.askId,200]]);
+  expect((await list('all')).questions.map(item=>item.askId)).not.toContain(b.askId);
+ });
+
  it('closes many at once like a withdraw: closed, the note recorded, a late answer is 409 question_closed',async()=>{
   const one=await asked('첫 대화');
   const ids=(await list('session:'+one.id)).questions.map(item=>item.askId);
@@ -132,6 +143,16 @@ describe('question queue API',()=>{
   expect(orphan.state).toBe('closed');
  });
 
+ it('allows a scope offered by exactly one card, not a scope it did not offer',async()=>{
+  const session=await service.createSession({title:'권한 선택'}),one=card(session.id,'exec: test one'),two=card(session.id,'exec: test two');
+  const callCard=(askId:string,answer:string)=>call<{results:NativeQueueResult[]}>('POST','/api/native-agent/questions/answer',{singleCard:true,items:[{askId,answer}]});
+  expect((await callCard(one.ask.id,alwaysChoiceLabel('global'))).body.results[0]).toMatchObject({ok:false,status:422});
+  const batch=await call('POST','/api/native-agent/questions/answer',{singleCard:true,items:[{askId:one.ask.id,answer:alwaysChoiceLabel('session')},{askId:two.ask.id,answer:alwaysChoiceLabel('session')}]});
+  expect(batch.status).toBe(422);expect(one.ask.state).toBe('waiting');expect(two.ask.state).toBe('waiting');
+  expect((await callCard(one.ask.id,alwaysChoiceLabel('session'))).body.results[0]).toMatchObject({ok:true,status:200});
+  expect(one.answered()).toContain(alwaysChoiceLabel('session'));
+ });
+
  it('is the owner’s alone: a delegated credential is refused, and the agent policy denies the routes',async()=>{
   delegated=true;
   expect((await call('GET','/api/native-agent/questions?scope=all')).status).toBe(403);
@@ -139,6 +160,14 @@ describe('question queue API',()=>{
   expect((await call('POST','/api/native-agent/questions/dismiss',{items:[{askId:'q-abc123'}]})).status).toBe(403);
   const rules=agentRoutePolicies.filter(rule=>rule[1].startsWith('/api/native-agent/questions'));
   expect(rules.map(rule=>rule[2])).toEqual(['deny','deny','deny']);
+ });
+
+ it('denies delegated viewers every dashboard endpoint before opening a stream',async()=>{
+  delegated=true;
+  for(const path of ['/dashboard','/dashboard/usage','/dashboard/plans','/dashboard/inbox-events']){
+   expect((await call('GET','/api/native-agent'+path)).status).toBe(403);
+   expect(agentRoutePolicies.find(([method,url])=>method==='GET'&&url==='/api/native-agent'+path)?.[2]).toBe('deny');
+  }
  });
 
  it('ends a final answer with one short line, never the questions’ text',()=>{

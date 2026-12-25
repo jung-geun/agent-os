@@ -1,3 +1,4 @@
+import {gatedModels,isOpenAIChatGPT,modelAccessAction,modelAccessQuotaNotice,modelAccessState,modelAccessText} from '@agent-os/contracts/openai-model-access';
 import {Fragment,useId,useState} from 'react';
 import {geminiTransportName} from '@agent-os/contracts/model-catalog';
 import {connectionBadge,connectionFix,connectionKindOf,kindLabels,providerGuide,type ConnectionCheckResult,type ConnectionKindId,type FixAction} from '@agent-os/contracts/model-connection-guide';
@@ -71,10 +72,11 @@ export interface AccountRowActions {
  onImport:()=>void;
  onNotice:(text:string)=>void;
  onAddSubscription:(providerId:string)=>void;
+ onModelAccess?:(connection:ModelConnection,modelId:string)=>Promise<void>;
  onCheck:(connection:ModelConnection,inference:boolean)=>Promise<ConnectionCheckResult|undefined>;
 }
 const columns=7;
-function AccountRow({connection,providers,sameAccount,day,week,busy,onAction,onRename,onImport,onNotice,onAddSubscription,onCheck}:AccountRowActions&{connection:ModelConnection;providers:readonly Provider[]|undefined;sameAccount:number;day:UsageReading;week:UsageReading}){
+function AccountRow({connection,providers,sameAccount,day,week,busy,onAction,onRename,onImport,onNotice,onAddSubscription,onCheck,onModelAccess}:AccountRowActions&{connection:ModelConnection;providers:readonly Provider[]|undefined;sameAccount:number;day:UsageReading;week:UsageReading}){
  const [open,setOpen]=useState(false),[signingIn,setSigningIn]=useState(false),[renaming,setRenaming]=useState<string|null>(null),[check,setCheck]=useState<ConnectionCheckResult|null>(null);
  const detailId=useId(),kind=connectionKind(connection,providers),account=accountSummary(connection,kind);
  const problems=connectionProblems(connection),badge=connectionBadge(connection,kind);
@@ -126,6 +128,10 @@ function AccountRow({connection,providers,sameAccount,day,week,busy,onAction,onR
     <button type="button" className="danger" disabled={busy} onClick={()=>onAction(connection,'disconnect')}>연결 해제</button>
     {billing&&<SecureLink url={billing} label="결제·크레딧 페이지"/>}
    </div>
+   {connection.status==='configured'&&isOpenAIChatGPT(connection)&&gatedModels.map(gated=><div key={gated.id} className="account-model-access">
+    <p>{modelAccessText(connection,gated.id)}</p>
+    {modelAccessState(connection,gated.id).state==='unknown'&&onModelAccess&&<><p>{modelAccessQuotaNotice}</p><button type="button" className="secondary" disabled={busy} onClick={()=>void onModelAccess(connection,gated.id)}>{modelAccessAction}</button></>}
+   </div>)}
    {renaming!==null&&<form className="agent-inline" onSubmit={event=>{event.preventDefault();void onRename(connection,renaming).then(()=>setRenaming(null));}}><label>연결 이름<input value={renaming} maxLength={200} required onChange={event=>setRenaming(event.target.value)}/></label><button type="submit" disabled={busy||!renaming.trim()}>저장</button><button type="button" className="secondary" onClick={()=>setRenaming(null)}>취소</button></form>}
    <UsageDetail day={dayUsage} week={weekUsage} kind={kind}/>
    <dl className="provider-facts">

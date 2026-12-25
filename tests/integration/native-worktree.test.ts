@@ -168,11 +168,18 @@ describe('native worktrees (git worktree / copy isolation for child agents)',()=
   await mkdir(join(plain,'docs'),{recursive:true});
   await writeFile(join(plain,'notes.md'),'alpha\nbeta\n');await writeFile(join(plain,'docs','old.md'),'old\n');
   await mkdir(join(plain,'node_modules','dep'),{recursive:true});await writeFile(join(plain,'node_modules','dep','index.js'),'1\n');
+  await mkdir(join(plain,'python','.venv'),{recursive:true});await writeFile(join(plain,'python','.venv','pyvenv.cfg'),'home = /usr/bin');
+  await writeFile(join(plain,'python','app.py'),'print(1)');
+  await mkdir(join(plain,'python','node_modules','dep'),{recursive:true});await writeFile(join(plain,'python','node_modules','dep','index.js'),'2\n');
   const record=await make('edit notes',plain);
   expect(record).toMatchObject({mode:'copy',branch:null,repo:plain});
   expect(record.dir).toBe(join(home,'worktrees','plain',record.id.slice(0,8)));
   expect(await readFile(join(record.dir,'notes.md'),'utf8')).toBe('alpha\nbeta\n');
   expect(await readlink(join(record.dir,'node_modules','dep'))).toBe(join(plain,'node_modules','dep'));
+  expect(await readlink(join(record.dir,'python','node_modules','dep'))).toBe(join(plain,'python','node_modules','dep'));
+  expect(await exists(join(record.dir,'python','.venv'))).toBe(false);
+  expect(await exists(join(plain,'python','.venv','pyvenv.cfg'))).toBe(true);
+  expect(await readFile(join(record.dir,'python','app.py'),'utf8')).toBe('print(1)');
   await writeFile(join(record.dir,'notes.md'),'alpha\nBETA\n');await writeFile(join(record.dir,'added.md'),'added\n');await rm(join(record.dir,'docs','old.md'));
   const done=(await worktrees.finish(record.id,'succeeded'))!;
   expect(done.stat).toEqual({files:3,insertions:2,deletions:2});

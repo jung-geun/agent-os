@@ -1,3 +1,4 @@
+import {gatedModel,modelAccessAction,modelAccessQuotaNotice,openAIAstra} from '@agent-os/contracts/openai-model-access';
 import {constants} from 'node:fs';
 import {lstat,open} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
@@ -24,6 +25,8 @@ export const modelUsage=`agentos model — 이 AgentOS의 모델 연결 (터미�
         API 키 연결을 추가합니다 (같은 공급자·라벨이 있으면 키만 교체). FILE은 본인 소유 0600 일반 파일(절대 경로)이어야 합니다.
         --default: 이 연결의 모델(--model, 없으면 첫 모델)을 에이전트 기본 모델로 지정합니다 (Control이 실행 중이어야 함).
   agentos model list [--json]      모델 연결 목록 (비밀값 없음)
+  agentos model check CONNECTION_ID [--model 모델ID]    ${modelAccessAction} (${openAIAstra})
+        ${modelAccessQuotaNotice}
   옵션: --home PATH`;
 
 export interface ModelIo {out:(text:string)=>void;err:(text:string)=>void}
@@ -102,6 +105,16 @@ export async function modelCommand(argv:string[],deps:ModelDeps):Promise<number>
  catch(error){io.err(failure(error)+'\n\n'+modelUsage);return 2;}
  const {values,positionals}=parsed,action=positionals[0];
  if(values.help||!action){io.out(modelUsage);return action||values.help?0:2;}
+ if(action==='check'){
+  const id=positionals[1],gated=gatedModel(values.model??openAIAstra);
+  if(positionals.length!==2||!id||!gated){io.err(modelUsage);return 2;}
+  io.err(modelAccessQuotaNotice);
+  const {ControlClient}=await import('./client.ts');
+  const {endpoint}=await ControlClient.forHome(deps.home);
+  const result=await new ControlClient(endpoint.port,endpoint.token,150_000,deps.home).checkModelAccess(id,gated.id);
+  io.out(result.message);
+  return result.state==='confirmed'?0:1;
+ }
  if(positionals.length!==1||!['add','list'].includes(action)){io.err('알 수 없는 명령입니다: '+positionals.join(' ')+'\n\n'+modelUsage);return 2;}
  const privateRoot=join(deps.home,'private','model-providers');
  const runtime=await(deps.runtime??defaultRuntime)(privateRoot);

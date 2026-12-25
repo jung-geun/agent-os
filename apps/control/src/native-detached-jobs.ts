@@ -29,6 +29,13 @@ export class DetachedJobs {
  recoveredOf(sessionId:string){
   return [...[...this.entries].filter(([job,entry])=>job.recovered&&entry.sessionId===sessionId).map(([job])=>job),...[...this.history.values()].filter(e=>e.job.recovered&&e.sessionId===sessionId).map(e=>e.job)];
  }
+ /** Whom a job that runs apart from its run works for; null: it does not (any more). */
+ requesterOf(job:BackgroundJob){return this.entries.get(job)?.requester??null;}
+ /** The owner stops one job of a conversation (or of its sub-agent `conversationId`). */
+ cancelOf(conversationId:string,runId:string,jobId:string){
+  for(const [job,entry] of this.entries)if(entry.parentRunId===runId&&job.id===jobId&&(entry.conversationId===conversationId||entry.sessionId===conversationId))return this.cancel(job);
+  return false;
+ }
  cancel(job:BackgroundJob){
   const entry=this.entries.get(job);if(!entry)return false;
   entry.cancel();
@@ -61,7 +68,7 @@ export class DetachedJobs {
   clearTimeout(entry.timer);this.entries.delete(job);
   job.text=mask(text).slice(0,6000);job.label=mask(job.label);
   this.remember({...job,state},entry);
-  if(state!=='cancelled'&&!job.waits)this.completed({jobId:job.id,runId:entry.parentRunId+':'+job.id,conversationId:entry.conversationId,parentRunId:entry.parentRunId,...entry.requester?{requester:entry.requester}:{},title:job.label,state,finalText:null,errorMessage:null},job);
+  if(state!=='cancelled'&&!job.waits)this.completed({jobId:job.id,runId:entry.parentRunId+':'+job.id,conversationId:entry.conversationId,parentRunId:entry.parentRunId,...entry.requester?{requester:entry.requester}:{},title:job.label,state,finalText:null,errorMessage:null,...job.monitor?{monitor:true}:{},...job.note?{note:mask(job.note)}:{}},job);
   return true;
  }
  /** Before a restart: the jobs go on without this process (their records hand them to the next one). */

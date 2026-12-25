@@ -34,8 +34,8 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
  afterAll(async()=>{for(const context of contexts)await context.close();await server?.close();await browser?.close();});
 
  /** The page with a fake API; `calls` records the changes it was asked for. */
- async function open(width:number,{inWindow=false,registryComplete=true,configure}:{inWindow?:boolean;registryComplete?:boolean;configure?:(servers:McpServerView[])=>void}={}){
-  const context=await browser.newContext({viewport:{width,height:inWindow?760:844},locale:'ko-KR',reducedMotion:'reduce'});
+ async function open(width:number,{inWindow=false,registryComplete=true,configure,colorScheme}:{inWindow?:boolean;registryComplete?:boolean;configure?:(servers:McpServerView[])=>void;colorScheme?:'light'|'dark'}={}){
+  const context=await browser.newContext({viewport:{width,height:inWindow?760:844},locale:'ko-KR',reducedMotion:'reduce',...colorScheme?{colorScheme}:{}});
   contexts.push(context);
   const page=await context.newPage();
   const servers:McpServerView[]=structuredClone(mcpServers),connectors:McpConnectorList=structuredClone(mcpConnectorList);
@@ -96,9 +96,9 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
 
  it('browses by category with search and filters, names services (not their tools) and switches tabs by keyboard',async()=>{
   const {page,errors}=await open(1200);
-  expect(await page.locator('.conn-category h3').allInnerTexts()).toEqual(['생산성','클라우드·인프라','스마트홈','직접 추가','GitHub MCP 레지스트리 · 원격 서버']);
+  expect(await page.locator('.conn-category h3').allInnerTexts()).toEqual(['생산성','개발·디자인','클라우드·인프라','광고·분석','스마트홈','직접 추가','GitHub MCP 레지스트리 · 원격 서버']);
   // Services by their own names: Google Workspace (gog is a type inside it), Afterglow is a third-party OpenStack management connector.
-  expect(await cardNames(page)).toEqual(['Notion 관리','Google Workspace 관리','Google Cloud 연결','Afterglow 관리','Google Home 관리','Apple Home 관리','원격 MCP 서버 (URL) 추가','로컬 명령 (stdio) 추가','설정 파일에서 가져오기 추가']);
+  expect(await cardNames(page)).toEqual(['Google Workspace 관리','Notion 관리','Figma 연결','Sentry 연결','Supabase 연결','Linear 연결','Cloudflare 연결','Google Cloud 연결','Afterglow 관리','Stripe 연결','Google AdSense 연결','Google Ads 연결','Google Home 관리','Apple Home 관리','원격 MCP 서버 (URL) 추가','로컬 명령 (stdio) 추가','설정 파일에서 가져오기 추가']);
   expect(await page.getByRole('tabpanel').innerText()).not.toMatch(/\bgog\b/);
   // Afterglow's server is failing in the fixture, so it has no connected check.
   expect(await page.locator('.conn-category:not(.conn-registry) .conn-card.is-connected').count()).toBe(3);
@@ -114,10 +114,10 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   expect(await cardNames(page)).toEqual(['Google Home 관리','Apple Home 관리']);
   await page.getByRole('combobox',{name:'카테고리'}).selectOption({label:'모든 카테고리'});
   await page.getByRole('combobox',{name:'연결 방식'}).selectOption({label:'내장'});
-  expect(await cardNames(page)).toEqual(['Apple Home 관리']);
+  expect(await cardNames(page)).toEqual(['Google AdSense 연결','Apple Home 관리']);
   await page.getByRole('combobox',{name:'연결 방식'}).selectOption({label:'로컬 명령'});
   // A type is filed by how it signs in: Notion's local server with an integration token counts as 토큰, not 로컬 명령.
-  expect(await cardNames(page)).toEqual(['Google Workspace 관리','Google Cloud 연결','로컬 명령 (stdio) 추가','설정 파일에서 가져오기 추가']);
+  expect(await cardNames(page)).toEqual(['Google Workspace 관리','Figma 연결','Google Cloud 연결','Google Ads 연결','로컬 명령 (stdio) 추가','설정 파일에서 가져오기 추가']);
   await page.getByRole('combobox',{name:'연결 방식'}).selectOption({label:'토큰'});
   expect(await cardNames(page)).toEqual(['Notion 관리','Afterglow 관리','원격 MCP 서버 (URL) 추가','설정 파일에서 가져오기 추가']);
   await page.getByRole('combobox',{name:'연결 방식'}).selectOption({label:'모든 연결 방식'});
@@ -371,6 +371,23 @@ describe.skipIf(chrome===null)('MCP 연결 화면 (찾아보기 · 연결됨 · 
   const {page}=await open(1200,{registryComplete:false});
   await page.locator('.conn-registry').getByRole('alert').waitFor();
   expect(await page.locator('.conn-registry').getByRole('alert').innerText()).toMatch(/전체 목록으로 검증되지 않았습니다.*page 7 failed/);
+ },60000);
+
+ it.each(['light','dark'] as const)('selects Workspace products with the keyboard in a 390px %s window',async colorScheme=>{
+  const {page,errors}=await open(390,{colorScheme});
+  await page.getByRole('button',{name:'Google Workspace 관리'}).click();
+  const dialog=page.getByRole('dialog',{name:'Google Workspace'});
+  await dialog.getByRole('button',{name:'Workspace 제품 선택'}).press('Enter');
+  const gmail=dialog.getByRole('checkbox',{name:'Gmail',exact:true});
+  await gmail.press('Space');
+  expect(await gmail.isChecked()).toBe(true);
+  expect(await dialog.getByRole('checkbox',{name:'Gmail 쓰기 허용'}).isChecked()).toBe(false);
+  await dialog.getByRole('checkbox',{name:'Drive',exact:true}).press('Space');
+  await dialog.getByRole('checkbox',{name:'Drive 쓰기 허용'}).press('Space');
+  expect(await dialog.getByRole('checkbox',{name:'Drive 쓰기 허용'}).isChecked()).toBe(true);
+  expect(await dialog.getByRole('textbox',{name:'리디렉션 URI'}).first().inputValue()).toBe(base+'/api/mcp/oauth/callback');
+  expect(await overflow(page)).toBeLessThanOrEqual(0);
+  expect(errors).toEqual([]);
  },60000);
 
  it('becomes a full-screen sheet on a phone without sideways scrolling',async()=>{

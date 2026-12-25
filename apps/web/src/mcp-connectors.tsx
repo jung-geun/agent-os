@@ -23,7 +23,7 @@ import './connections.css';
 export {mcpConnectorsQuery};
 type Tab='browse'|'connected'|'manage';
 type Category=McpConnectorCategory|'custom'|'registry';
-const categoryOrder:Category[]=['productivity','cloud','home','custom'];
+const categoryOrder:Category[]=['productivity','development','cloud','ads','home','custom'];
 const categoryLabels:Record<Category,string>={...mcpConnectorCategoryLabels,custom:'직접 추가',registry:'GitHub MCP 레지스트리'};
 export type McpDialog={kind:'connector';entry:McpConnectorId;server?:string|null}|{kind:'server';server:string}|{kind:'add';transport:McpTransport}|{kind:'import'};
 

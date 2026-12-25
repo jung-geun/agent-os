@@ -1,3 +1,5 @@
+import {DashboardUsagePeriod,type DashboardUsage} from '@agent-os/contracts/native-dashboard';
+import {usageLines,type UsageGroup} from './usage.ts';
 import {CliUsageRange,type CliUsageStats,type CliModelTiers} from '@agent-os/contracts/cli-models';
 import metadata from '../../package.json' with {type:'json'};
 import type {AppContext,Rendered,Screen} from './tui-app.ts';
@@ -18,6 +20,9 @@ const part=<T>():Part<T>=>({value:null,state:'loading',request:0});
 export class StatusScreen implements Screen {
  readonly id='status' as const;
  private range=1;
+ private dashboard=false;
+ private dashboardRange=0;
+ private readonly dashboardUsage=part<DashboardUsage>();
  private section=0;
  private offset=0;
  private page=5;
@@ -32,18 +37,29 @@ export class StatusScreen implements Screen {
   void fetch().then(value=>{if(id===part.request){part.value=value;part.state='ready';}},()=>{if(id===part.request)part.state='error';}).finally(()=>this.ctx.invalidate());
  }
  private stats(clear=false){const range=ranges[this.range]!;this.request(this.usage,async()=> (await this.ctx.client()).usageStats(range),clear);}
+ private readDashboard(clear=false){
+  this.request(this.dashboardUsage,async()=> (await this.ctx.client()).dashboardUsage(DashboardUsagePeriod.options[this.dashboardRange]!),clear);
+ }
  private refresh(){
   const client=this.ctx.client();
   this.request(this.system,async()=>this.collect(this.ctx.home,this.ctx.root,await client.catch(()=>undefined),{summary:true}));
   this.request(this.quotas,async()=> (await client).modelTiers());
-  this.stats();
+  if(this.dashboard)this.readDashboard();else this.stats();
  }
  key(key:Key):boolean{
   if(key.name==='escape'){this.ctx.go('chat');return true;}
+  if(key.name==='char'&&key.text==='u'){
+   this.dashboard=!this.dashboard;this.offset=0;this.section=0;
+   if(this.dashboard)this.readDashboard();else this.stats();return true;
+  }
+  if(this.dashboard&&(key.name==='left'||key.name==='right'||key.name==='char'&&/^[1-3]$/.test(key.text??''))){
+   const next=key.name==='char'?Number(key.text)-1:(this.dashboardRange+(key.name==='left'?2:1))%3;
+   if(next!==this.dashboardRange){this.dashboardRange=next;this.offset=0;this.readDashboard(true);}return true;
+  }
   let next=this.range;
   if(key.name==='left'||key.name==='right')next=(this.range+(key.name==='left'?-1:1)+ranges.length)%ranges.length;
   else if(key.name==='char'&&/^[1-5]$/.test(key.text??''))next=Number(key.text)-1;
-  else if(key.name==='tab'||key.name==='backtab'){this.section=(this.section+(key.name==='tab'?1:-1)+sections.length)%sections.length;this.offset=0;return true;}
+  else if(key.name==='tab'||key.name==='backtab'){this.section=(this.section+(key.name==='tab'?1:-1)+(this.dashboard?3:sections.length))%(this.dashboard?3:sections.length);this.offset=0;return true;}
   else if(key.name==='up'||key.name==='down'||key.name==='pageup'||key.name==='pagedown'){this.offset=Math.max(0,Math.min(this.limit,this.offset+({up:-1,down:1,pageup:-this.page,pagedown:this.page}[key.name])));return true;}
   else if(key.name==='char'&&key.text==='r'){this.refresh();return true;}
   else return false;
@@ -51,6 +67,13 @@ export class StatusScreen implements Screen {
   return true;
  }
  render(width:number,height:number):Rendered{
+  if(this.dashboard){
+   const header=[this.ctx.paint('bold','대시보드 사용량'),clip(ui(['오늘','7일','30일'].map((name,i)=>i===this.dashboardRange?'['+name+']':name).join(' · ')+' | '+sections[this.section]),width)];
+   const group:UsageGroup=(['models','providers','tools'] as const)[this.section]??'models';
+   const body=this.dashboardUsage.value?usageLines(this.dashboardUsage.value,group):[this.dashboardUsage.state==='loading'?'사용량 읽는 중…':'사용량 읽기 실패'];
+   this.page=Math.max(1,height-header.length);this.limit=Math.max(0,body.length-this.page);this.offset=Math.min(this.offset,this.limit);
+   return {lines:[...header,...body.slice(this.offset,this.offset+this.page).map(line=>clip(ui(line),width))].slice(0,height)};
+  }
   const header=[this.ctx.paint('bold','상태'),clip(ui(ranges.map((r,i)=>i===this.range?'['+r+']':r).join(' · ')+'  |  '+sections[this.section]),width)];
   const body:string[]=[],status=this.system.value,overview=status?.overview;
   const loading=(name:string,p:Part<unknown>)=>{if(p.state!=='ready')body.push(name+': '+(p.state==='loading'?'읽는 중…':'읽기 실패')+(p.value?' (이전 값 표시)':''));};
@@ -90,5 +113,5 @@ export class StatusScreen implements Screen {
   this.page=Math.max(1,height-header.length);this.limit=Math.max(0,body.length-this.page);this.offset=Math.min(this.offset,this.limit);
   return {lines:[...header,...body.slice(this.offset,this.offset+this.page).map(line=>clip(ui(line),width))].slice(0,height)};
  }
- hints(){return ui('←→/1-5 기간 · Tab 섹션 · ↑↓/PgUp/PgDn 스크롤 · r 갱신 · Esc');}
+ hints(){return ui((this.dashboard?'←→/1-3':'←→/1-5')+' 기간 · Tab 섹션 · ↑↓/PgUp/PgDn 스크롤 · u 대시보드/기존 사용량 · r 갱신 · Esc');}
 }
