@@ -68,3 +68,6 @@
  .rvm-summary dd{margin-bottom:4px}
  .rvm-actions button{flex:1 1 auto}
 }
+
+.resource-ledger{font-size:14px;overflow-wrap:anywhere;min-width:0;color:var(--text)}
+.resource-ledger h3{font-size:16px;margin:0}.resource-ledger article{border-top:1px solid var(--border);padding-block:12px;min-width:0}.resource-ledger details{margin-block:6px}.resource-ledger .rvm-summary>div{display:contents}.resource-ledger dd{min-width:0;overflow-wrap:anywhere}.resource-ledger .rvm-field{min-width:0;max-width:100%}.resource-ledger select{max-width:100%}

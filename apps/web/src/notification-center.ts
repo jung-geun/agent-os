@@ -81,6 +81,7 @@ const approvalKeys=['shell-host-approvals','notification-host-approvals'],policy
 export function invalidationKeys(event:Pick<OwnerEvent,'type'>):string[]{
  if(event.type.startsWith('source_dev.'))return ['notification-source-patches','source-dev-patches','source-dev-root'];
  switch(event.type){
+  case 'cloud_resources.digest':return ['cloud-resources'];
   case 'agent.host_approval_requested':case 'agent.host_approval_resolved':case 'computer.approval_requested':case 'computer.approval_consumed':case 'host.approval_resolved':case 'ssh.approval_requested':return approvalKeys;
   case 'agent.host_scope_created':case 'computer.approvals_revoked':return [...approvalKeys,'shell-host-scopes'];
   case 'host.policy_changed':return [...approvalKeys,...policyKeys];
@@ -114,6 +115,10 @@ const proposedText=(value:string|undefined)=>(value??'').replace(/[\u0000-\u001f
 /** Turn one owner event into a notification using typed safe fields only; anything else is not a notification. */
 export function notificationFromEvent(event:OwnerEvent):CenterNotification|null{
  const at=event.at;
+ if(event.type==='cloud_resources.digest'){
+  const parsed=z.object({count:z.number().int().nonnegative(),unknownPrices:z.number().int().nonnegative(),estimatedUsd:z.number().nonnegative(),dailyUsd:z.number().nonnegative()}).safeParse(event.payload);if(!parsed.success)return null;
+  const s=parsed.data;return {id:'resources:'+event.seq,at,source:'클라우드 리소스',title:'원장 점검 · '+s.count+'건',tone:s.count?'warning':'success',body:`가격 확인분 추정 누적 $${s.estimatedUsd.toFixed(2)} · 하루 $${s.dailyUsd.toFixed(2)} · 가격 알 수 없음 ${s.unknownPrices}건`,target:{app:'control-panel',path:'/agent-settings/cloud-resources'}};
+ }
  if(event.type==='run.state'&&event.runId){
   const parsed=RunState.safeParse(event.payload);if(!parsed.success)return null;
   const [title,tone]=runText[parsed.data.state];

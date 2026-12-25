@@ -1,7 +1,7 @@
 # macOS host helpers. No third-party crates on purpose: these run on the production Mac outside any
 # sandbox, are built offline with the pinned toolchain, and ship as hash-checked binaries.
 [workspace]
-members = ["host-pty", "cache-cleanup", "host-sensors", "host-bridge"]
+members = ["host-pty", "cache-cleanup", "host-sensors", "host-bridge", "job-runner", "supervisor"]
 resolver = "2"
 
 [profile.release]

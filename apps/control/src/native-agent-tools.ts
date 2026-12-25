@@ -1,5 +1,9 @@
 import {scratchTmpDir} from './native-scratch.ts';
-import {execLoadEnv,lowerPriority} from './exec-load.ts';
+import {localDurations} from './exec-duration.ts';
+import {observeLocal} from './exec-observation.ts';
+import {admissionCandidate,commandAdmission,trackLocalCommand} from './exec-admission.ts';
+import {execLoadEnv,execWorkers,lowerPriority} from './exec-load.ts';
+import {workerAdvice} from './exec-worker-advice.ts';
 import {StringDecoder} from 'node:string_decoder';
 import {execWatch,type ExecWatch} from './native-monitor.ts';
 import {execLink,JobReleased,releaseRunner,spawnUnderRunner,type ExecLink} from './native-job-process.ts';
@@ -272,11 +276,23 @@ function watched(watch:ExecWatch,git:GitExecSession|null|undefined){
 async function execCommand(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined):Promise<ToolOutput>{
  const host=input.host??context.devHosts?.defaultHost,remote=host&&host!=='local'?host:undefined;
  const refused=await context.devHosts?.refuse?.(input.command);if(refused)throw new AppError('ssh_connection_off',refused,403);
+ const link=execLink.getStore();
+ const observation=remote?undefined:observeLocal(link,input.command),duration=remote?undefined:localDurations.probe(context.scope,context.root,input.cwd,input.command);
+ let release:(()=>void)|undefined;
+ try{
+ // A monitor only watches, often the very command that holds the slot: it never queues.
+ if(!remote&&!execWatch.getStore()&&(duration?.knownLong||admissionCandidate(!!link?.keep,input.timeoutMs))){
+  await link?.queueState?.(context.root,context.scope,true);
+  release=await commandAdmission.wait(signal,observation?.wait??link?.admission,link?dirname(dirname(link.dir)):undefined); // private state, shared by the generations
+  await link?.queueState?.(context.root,context.scope,false);
+ }
+ signal?.throwIfAborted();
  // Only commands that mention git get a session (git, pip install git+…, go get through git): others run exactly as before.
  const git=context.git&&gitCommand.test(input.command)?await context.git.open(remote).catch(()=>null):null;
- try{return await execCommandWith(context,input,signal,git);}finally{git?.close();}
+ try{return await execCommandWith(context,input,signal,git,child=>{if(duration)child.once('close',duration.started());observation?.started(child.pid);release?.();});}finally{git?.close();}
+ }finally{observation?.close();release?.();}
 }
-async function execCommandWith(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined,git:GitExecSession|null):Promise<ToolOutput>{
+async function execCommandWith(context:NativeToolContext,input:{command:string;cwd?:string;timeoutMs?:number;host?:string},signal:AbortSignal|undefined,git:GitExecSession|null,started?:(child:ChildProcess)=>void):Promise<ToolOutput>{
  const limits=execLimits[context.scope],watchMs=execWatch.getStore()?.timeoutMs,timeoutMs=watchMs??Math.min(input.timeoutMs??limits.defaultMs,limits.maxMs);
  const host=input.host??context.devHosts?.defaultHost;
  if(host&&host!=='local')return remoteExec(context,host,input,timeoutMs,signal,git);
@@ -302,8 +318,9 @@ async function execCommandWith(context:NativeToolContext,input:{command:string;c
  // A run that keeps its jobs starts it under the runner, so a background command outlives Control (native-job-process.ts).
  const link=execLink.getStore(),remove=container?.remove,watch=execWatch.getStore();
  if(link&&git&&!container)link.hide=Object.values(git.env).filter(value=>git.mask(value)!==value);
- const child=link?spawnUnderRunner(link,{file:launcher.file,args:launcher.args,env:container?.env??env,cwd,stdin:'ignore',timeoutMs,remove}):spawn(launcher.file,launcher.args,{cwd,env:container?.env??env,detached:true,stdio:['ignore','pipe','pipe']});
- lowerPriority(child.pid);
+ const child=link?spawnUnderRunner(link,{file:launcher.file,args:launcher.args,env:container?.env??env,cwd,local:true,stdin:'ignore',timeoutMs,remove}):spawn(launcher.file,launcher.args,{cwd,env:container?.env??env,detached:true,stdio:['ignore','pipe','pipe']});
+ const untrack=trackLocalCommand(child.pid);started?.(child);child.once('close',untrack);child.once('error',untrack);
+ if(!link)lowerPriority(child.pid);
  if(link&&child.pid!==undefined)link.started({pid:child.pid,root:context.root,cwd,scope:context.scope,command:input.command,timeoutMs,remove});
  const head:Buffer[]=[],tail:Buffer[]=[];let headBytes=0,tailBytes=0,total=0,timedOut=false;
  const keep=(chunk:Buffer)=>{
@@ -328,7 +345,7 @@ async function execCommandWith(context:NativeToolContext,input:{command:string;c
  // Colour codes, redraws and repeated lines go; a long output keeps head and tail and is saved whole (native-tool-output.ts).
  const compacted=await compactOutput(out.text,{limitBytes:context.toolOutputLimitBytes??toolOutputLimits.defaultKb*1024,save:toolOutputSaver(context)});
  const truncated=out.truncated||compacted.cut;
- return {content:[{type:'text',text:'$ '+input.command.slice(0,300)+'\n'+compacted.text+(container?'':gitNotes(git))+'\n['+status+(truncated?'; output truncated':'')+(compacted.savedTo?'; full output: '+compacted.savedTo:'')+']'}],details:{cwd,exitCode,signal:exitSignal,timedOut,truncated,...container?{sandbox:container.label,container:container.name}:{},...compacted.savedTo?{savedTo:compacted.savedTo}:{}},isError:timedOut||exitCode!==0};
+ return {content:[{type:'text',text:'$ '+input.command.slice(0,300)+'\n'+compacted.text+(container?'':gitNotes(git))+workerAdvice(input.command,container?Math.min(2,execWorkers()):undefined)+'\n['+status+(truncated?'; output truncated':'')+(compacted.savedTo?'; full output: '+compacted.savedTo:'')+']'}],details:{cwd,exitCode,signal:exitSignal,timedOut,truncated,...container?{sandbox:container.label,container:container.name}:{},...compacted.savedTo?{savedTo:compacted.savedTo}:{}},isError:timedOut||exitCode!==0};
 }
 
 const ExecInput=z.object({command:z.string().min(1).max(20000),cwd:z.string().min(1).max(4096).optional(),timeoutMs:z.number().int().min(1000).max(900_000).optional(),host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional(),

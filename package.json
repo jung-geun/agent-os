@@ -1,6 +1,6 @@
 {
   "name": "agent-os",
-  "version": "0.1.54",
+  "version": "0.1.55",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.16.1",
@@ -18,8 +18,10 @@
     "images:build": "docker buildx bake -f infra/docker-bake.hcl --load",
     "images:smoke": "tsx scripts/images-smoke.ts",
     "metrics:build": "tsx scripts/build-metrics.ts",
+    "job-runner:build": "tsx scripts/build-job-runner.ts",
     "host-pty:build": "tsx scripts/build-host-pty.ts",
     "host-bridge:build": "tsx scripts/build-host-bridge.ts",
+    "supervisor:build": "tsx scripts/build-supervisor.ts",
     "vz:build": "tsx scripts/build-vz.ts",
     "agent-os": "tsx scripts/agent-os.ts",
     "dev": "tsx apps/control/src/main.ts"

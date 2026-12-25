@@ -10,6 +10,9 @@ import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import {fakeHosts} from './durable-jobs-hosts.ts';
 import {connectionId,nativeSpec,scriptedModel,toolResults,userTexts,type Turn} from './native-model.ts';
 
+import {commandHostPressure,localRunnerScan} from '../../apps/control/src/exec-admission.ts';
+// As in the parent fixture: only the ambient host (its pressure, commands of other checkouts) is synthetic.
+commandHostPressure.read=async()=>false;localRunnerScan.read=async()=>'';
 const [databasePath,privateDir,home,workspace,mode,command,extra]=process.argv.slice(2) as [string,string,string,string,'exec'|'wait'|'recover',string?,string?];
 const say=(value:Record<string,unknown>)=>process.stdout.write(JSON.stringify(value)+'\n');
 const db=new Database(databasePath);

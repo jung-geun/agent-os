@@ -3,7 +3,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {describe,expect,it} from 'vitest';
-import {NextInputService,parseSuggestions,registerNextInputRoutes,nextInputSettingRows,type NextInputHost} from '../../apps/control/src/next-input.ts';
+import {NextInputService,nextInputLimits,parseSuggestions,registerNextInputRoutes,nextInputSettingRows,type NextInputHost} from '../../apps/control/src/next-input.ts';
 import {NextInputSuggestions,tabFills} from '../../apps/web/src/next-input-suggestions.tsx';
 import {agentRoutePolicy as routePolicy} from '../../apps/control/src/agent-route-policy.ts';
 
@@ -55,6 +55,13 @@ describe('next input suggestions (server)',()=>{
   state.clock+=61_000;
   await service.suggestNextInputs(sid);
   expect(state.calls).toHaveLength(2);
+ });
+ it('bounds retained sessions without evicting live cooldowns',async()=>{
+  const {service,state}=setup([done('a','b')]),limit=nextInputLimits.cacheSessions;
+  for(let i=0;i<limit;i++)await service.suggestNextInputs('s'+i);
+  expect((await service.suggestNextInputs('overflow')).items).toEqual([]);expect(state.calls).toHaveLength(limit);
+  state.clock+=61000;await service.suggestNextInputs('overflow');await service.suggestNextInputs('s1');expect(state.calls).toHaveLength(limit+1);
+  await service.suggestNextInputs('s0');expect(state.calls).toHaveLength(limit+2);
  });
  it('runs one model call at a time',async()=>{
   const {service,state}=setup([done('a','b')]);

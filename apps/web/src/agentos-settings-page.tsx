@@ -97,8 +97,8 @@ function Editor({item,busy,save,name,optionLabel}:{item:SettingItem;busy:boolean
  if(!item.canChange&&item.reason)return <p className="muted aos-readonly">{item.reason} 현재 값: <code>{showValue(item.value)}</code></p>;
  if(item.key==='agent.limits'&&item.value&&typeof item.value==='object'){
   const limits=item.value as Record<string,unknown>;
-  const fields=[['childrenPerRun','한 실행이 만들 수 있는 하위 작업',1,256,32],['activeAgents','동시에 실행할 하위 작업',2,128,4],['concurrentMainRuns','동시에 실행할 대화',1,32,2],['perAccount','계정별 실행 (대화 포함)',1,64,4]] as const;
-  return <fieldset><legend>작업 한도</legend><small>8코어 · 메모리 8GB에서 시작할 권장값입니다. 저장하기 전에는 적용되지 않습니다.</small>{fields.map(([key,label,min,max,recommended])=><div key={key}><label htmlFor={'limit-'+key}>{label} ({key})</label><NumberEditor item={{...item,value:limits[key]}} busy={busy} save={(_,value)=>save(item.key,{[key]:value})} min={min} max={max} id={'limit-'+key} label={label} hint={'권장 '+recommended}/></div>)}</fieldset>;
+  const fields=[['childrenPerRun','한 실행이 만들 수 있는 하위 작업',1,256],['activeAgents','동시에 실행할 하위 작업',2,128],['concurrentMainRuns','동시에 실행할 대화',1,32],['perAccount','계정별 실행 (대화 포함)',1,64],['backgroundJobs','실행별 백그라운드 작업',1,32],['heavyCommandSlots','이 컴퓨터의 고부하 명령',1,32]] as const;
+  return <fieldset><legend>작업 한도</legend><small>현재 적용되는 값입니다. 직접 저장한 값이 컴퓨터 기본값보다 우선합니다.</small>{fields.filter(([key])=>key in limits).map(([key,label,min,max])=><div key={key}><label htmlFor={'limit-'+key}>{label} ({key})</label><NumberEditor item={{...item,value:limits[key]}} busy={busy} save={(_,value)=>save(item.key,{[key]:value})} min={min} max={max} id={'limit-'+key} label={label}/></div>)}</fieldset>;
  }
  if(kind.kind==='boolean')return <Switch item={item} busy={busy} save={save} aria={name}/>;
  if(kind.kind==='number')return <NumberEditor item={item} busy={busy} save={save} min={kind.min} max={kind.max} label={name}/>;

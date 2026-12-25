@@ -15,7 +15,7 @@ import {useMcpServersStatus} from './mcp-servers.tsx';
 import {RemoteAccessSettings,remoteAccessQuery} from './remote-access.tsx';
 import {WebSearchSettings,webSearchQuery} from './web-search-settings.tsx';
 import {MetricsSettings} from './metrics-settings.tsx';
-import {RemoteVmSettings} from './remote-vm.tsx';
+import {RemoteVmSettings,ResourceLedger} from './remote-vm.tsx';
 import {SshConnections,sshConnectionsQuery} from './ssh-connections.tsx';
 import {CliAccounts,cliAccountsQuery} from './cli-accounts.tsx';
 import {GitSourcesSettings,gitSourcesQuery} from './git-sources.tsx';
@@ -114,6 +114,7 @@ export const controlPanelItems:readonly ControlPanelItem[]=[
  {id:'git-sources',title:'Git 소스',icon:'terminal',group:'AgentOS',section:'실행 환경',alsoIn:'에이전트',summary:'GitHub·GitLab(자체 호스팅)·Gitea·Bitbucket 인증 등록 · 토큰/SSH 키 · 호스트 키 고정 · 허용 저장소·보호 브랜치 · 에이전트 git clone·pull·push 자동 인증(비밀은 에이전트에 안 보임) · 연결 시험',path:'/agent-settings/git-sources',component:GitSourcesSettings,useStatus:useGitSources},
  {id:'environment',title:'실행 환경',icon:'terminal',group:'AgentOS',section:'실행 환경',summary:'호스트 플랫폼 · 데이터 루트 · 서비스 origin',path:'/agent-settings/environment',component:EnvironmentSettings,useStatus:useEnvironment},
  {id:'macos-vm',title:'컴퓨터 관리',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'컴퓨터 관리 앱에서 에이전트 VM 이미지·상태·할당 열기',path:'/macos-vm'},
+ {id:'cloud-resources',title:'클라우드 리소스 원장',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'리소스의 원본·사용자·프로젝트·비용과 제거 일정',path:'/agent-settings/cloud-resources',component:ResourceLedger},
  {id:'remote-vm',title:'원격 VM',icon:'macos-vm',group:'AgentOS',section:'실행 환경',summary:'AWS·GCP·OpenStack 계정 연결 · VM 목록·만들기 · SSH 서버로 연결',path:'/agent-settings/remote-vm',component:RemoteVmSettings},
  {id:'metrics',title:'관측성',icon:'gauge',group:'AgentOS',section:'진단',summary:'Prometheus /metrics · 스크래핑 토큰 · OTLP 내보내기',path:'/agent-settings/metrics',component:MetricsSettings},
 ];

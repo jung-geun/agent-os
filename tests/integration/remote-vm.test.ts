@@ -36,7 +36,7 @@ const noConfig:SshConfigSource={read:async()=>undefined,list:async()=>[]};
 interface SshCall {program:string;args:string[]}
 
 /** Real SshHostService (registration, pinning, approvals); only the OpenSSH binaries are doubles: every address presents `hostKey`. */
-async function harness(options:{endpoints?:ConstructorParameters<typeof RemoteVmService>[0]['endpoints'];env?:Record<string,string>}={}){
+async function harness(options:{fetch?:typeof fetch;endpoints?:ConstructorParameters<typeof RemoteVmService>[0]['endpoints'];env?:Record<string,string>}={}){
  const f=await integrationFixture(),hostKey=ed25519(),agentKey=ed25519(),calls:SshCall[]=[],keys={current:hostKey};
  const run:typeof runProcess=async(program,args)=>{
   calls.push({program,args:[...args]});
@@ -49,7 +49,7 @@ async function harness(options:{endpoints?:ConstructorParameters<typeof RemoteVm
  const identity={ensure:async()=>({identity:identityStatus,created:false}),status:async()=>identityStatus,identityFile:async()=>join(f.config.privateDir,'ssh-identity','id_ed25519')} as unknown as AgentSshIdentity;
  const ssh=new SshHostService(f.db,{privateDir:f.config.privateDir,home:'/h',env:{HOME:'/h'},run,config:noConfig,identity,agent:{locate:async()=>({socket:'/private/tmp/agent.sock',source:'env' as const,rejected:[]}),invalidate:()=>{}}});
  const resolver=new SecretRefResolver({env:options.env??{}});
- const service=new RemoteVmService({store:f.store,db:f.db,ssh,resolve:value=>resolver.resolve(value),allowInsecureLoopback:true,pollMs:5,waitMs:2000,endpoints:{checkIp:null,...options.endpoints}});
+ const service=new RemoteVmService({store:f.store,db:f.db,ssh,resolve:value=>resolver.resolve(value),allowInsecureLoopback:true,pollMs:5,waitMs:2000,fetch:options.fetch,endpoints:{checkIp:null,...options.endpoints}});
  const events=async()=>JSON.stringify(await f.db.sql`SELECT type,payload FROM events WHERE type LIKE 'remote_vm.%' OR type LIKE 'ssh.%' ORDER BY seq`);
  return {f,ssh,service,hostKey,agentKey,keys,calls,identityStatus,events};
 }
@@ -147,7 +147,9 @@ test('GCP: service-account JWT, aggregated list, create with firewall + ssh-keys
   const firewall=[...gcp.firewalls.values()][0]!;assert.deepEqual(firewall.sourceRanges,['198.51.100.0/24']);assert.deepEqual(firewall.allowed,[{IPProtocol:'tcp',ports:['22']}]);
   const vm=gcp.instances.get('asia-northeast3-a/gce-box')!;
   assert.deepEqual(vm.tags,firewall.targetTags,'the rule applies only to this VM');
-  assert.deepEqual(vm.metadata.items,[{key:'ssh-keys',value:'agentos:'+x.identityStatus.publicKey},{key:'user-data',value:'#cloud-config\n'}]);
+  const [plan]=await x.f.db.sql`SELECT * FROM cloud_resources WHERE name='gce-box' AND kind='instance'`;
+  const parts=await x.f.db.sql`SELECT kind,description FROM cloud_resources WHERE parent_id=${plan!.id}`;
+  assert.deepEqual(vm.metadata.items,[{key:'ssh-keys',value:'agentos:'+x.identityStatus.publicKey},{key:'user-data',value:'#cloud-config\n'},...Object.entries({ledger:plan!.id,creator:'AgentOS (Tarsus)',environment:'production',purpose:'Owner VM',created:plan!.created_at,removal:'not planned',classification:'production'}).map(([key,value])=>({key,value})),{key:'agentos-public-ip',value:parts.find(r=>r.kind==='floating_ip')!.description},{key:'agentos-nic',value:parts.find(r=>r.kind==='port')!.description}]);
   vm.status='RUNNING';vm.console=cloudInitConsole('[  22.1] cloud-init[640]: ',[x.hostKey]);
   const connected=await x.service.connect(x.f.owner,account.id,created.vm.id,{alias:'gce-box'});
   assert.equal(connected.state,'connected');if(connected.state==='connected'){assert.equal(connected.pinnedFrom,'console');assert.equal(connected.user,'agentos');assert.equal(connected.address,vm.natIP);}
@@ -198,7 +200,7 @@ test('OpenStack: Keystone password and application credential, catalog endpoints
   await assert.rejects(()=>x.service.createVm(x.f.owner,account.id,spec),code('confirmation_required'));
   const created=await x.service.createVm(x.f.owner,account.id,{...spec,confirm:true});
   const server=os.servers.get(created.vm.id)!;
-  assert.equal(server.bootVolume,40);assert.equal(server.keyName.startsWith('agentos-'),true);assert.equal(os.keypairs.get(server.keyName),x.identityStatus.publicKey);
+  assert.equal(server.bootVolume,40);assert.equal(server.keyName.startsWith('agentos-'),true);const [keyRow]=await x.f.db.sql`SELECT description FROM cloud_resources WHERE kind='key_pair' AND name=${server.keyName}`;assert.equal(os.keypairs.get(server.keyName),x.identityStatus.publicKey+' '+keyRow!.description);
   const group=[...os.groups.values()][0]!;assert.deepEqual(group.rules,[{cidr:'192.0.2.0/28',min:22,max:22,protocol:'tcp',direction:'ingress'}]);assert.deepEqual(server.securityGroups,[group.name]);
   await x.service.power(x.f.owner,account.id,created.vm.id,{action:'start'});assert.equal(server.status,'ACTIVE');
   server.floating='192.0.2.50';server.console=cloudInitConsole('',[x.hostKey],false);
@@ -277,7 +279,7 @@ test('routes: owner session + CSRF only; agents, delegated principals and missin
    assert.equal((await app.inject({method:'POST',url,headers:owner,payload:{action:'bogus',cidr:'0.0.0.0/0',mode:'add'}})).statusCode,422,path+' validates the body');
   }
   const credential=await principals.mint({actor:{kind:'main',id:'external:'+randomUUID()},purpose:'tools'});
-  for(const [method,url] of [['GET','/api/remote-vm/accounts'],['POST','/api/remote-vm/accounts'],['GET','/api/remote-vm/accounts/'+accountId+'/vms'],['POST','/api/remote-vm/accounts/'+accountId+'/vms'],['DELETE','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/connect'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/floating-ip'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/ssh-access'],['PATCH','/api/remote-vm/accounts/'+accountId]] as const){
+  for(const [method,url] of [['GET','/api/cloud-resources'],['GET','/api/cloud-resources/export'],['POST','/api/cloud-resources/import'],['DELETE','/api/cloud-resources/'+randomUUID()],['GET','/api/remote-vm/accounts'],['POST','/api/remote-vm/accounts'],['GET','/api/remote-vm/accounts/'+accountId+'/vms'],['POST','/api/remote-vm/accounts/'+accountId+'/vms'],['DELETE','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/connect'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/floating-ip'],['POST','/api/remote-vm/accounts/'+accountId+'/vms/i-0123456789abcdef0/ssh-access'],['PATCH','/api/remote-vm/accounts/'+accountId]] as const){
    const response=await app.inject({method,url,headers:{authorization:'Bearer '+credential.token,host:new URL(x.f.config.origin).host},...method==='GET'?{}:{payload:method==='PATCH'?{agentManage:{enabled:true}}:{confirm:true}}});
    assert.equal(response.statusCode,403,method+' '+url);
   }
@@ -296,3 +298,23 @@ async function ownerCsrf(_app:ReturnType<typeof Fastify>,auth:AuthService,header
  assert.equal(response.status,200);
  return (await response.json() as {csrfToken:string}).csrfToken;
 }
+
+test('tracked partial OpenStack create: plans precede requests, named attachments survive lost Nova response, monitor never deletes',async()=>{
+ const creds={username:'tarsus-user',password:randomUUID(),project:'tarsus-project',appId:'app',appSecret:randomUUID(),region:'RegionOne'},os=await startFakeOpenStack(creds);
+ let checked=false;const x=await harness({fetch:async(url,init)=>{
+  assert.equal(new URL(String(url)).origin,new URL(os.url).origin);
+  if(init?.method==='POST'&&String(url).endsWith('/servers')){
+   const rows=await x.service.ledger.list();assert.equal(rows.find(r=>r.kind==='instance')!.state,'planned');
+   for(const kind of ['key_pair','security_group','port','volume']){const r=rows.find(r=>r.kind===kind)!;assert.equal(r.state,'active');assert.ok(r.provider_id);assert.match(r.name,/^tarsus-/);assert.match(r.description,/for testing/);}
+   checked=true;await fetch(url,init);throw new Error('lost response');
+  }return fetch(url,init);
+ }});
+ try{const a=await x.service.addAccount(x.f.owner,{provider:'openstack',label:'tarsus-test',authUrl:os.authUrl,method:'password',username:creds.username,password:creds.password,projectName:creds.project,region:creds.region});
+  await assert.rejects(()=>x.service.createVm(x.f.owner,a.id,{name:'private',environment:'test',purpose:'for testing '+creds.password,image:OS_IMAGE,size:'f1',sshCidr:'192.0.2.0/28',confirm:true}),code('invalid_input'));assert.equal((await x.service.ledger.list()).length,0);
+  await assert.rejects(()=>x.service.createVm(x.f.owner,a.id,{name:'partial',environment:'test',purpose:'for testing',image:OS_IMAGE,size:'f1',diskGb:20,network:OS_NETWORK,sshCidr:'192.0.2.0/28',confirm:true}));assert.equal(checked,true);
+  const before=os.calls.length;await x.service.monitorResources();assert.equal(os.calls.slice(before).some(c=>c.startsWith('DELETE ')),false);
+  const rows=await x.service.ledger.list(),vm=rows.find(r=>r.kind==='instance')!;assert.equal(vm.state,'active');assert.ok(rows.every(r=>r.state==='active'),JSON.stringify(rows.map(r=>[r.kind,r.state])));assert.ok(rows.some(r=>r.subkind==='security_group_rule'&&r.parent_id===rows.find(r=>r.kind==='security_group')!.id));assert.equal(vm.project,os.projectId);assert.equal(vm.provider_id,[...os.servers.values()].find(i=>i.name==='tarsus-partial')!.id);
+  assert.ok(!JSON.stringify(rows).includes(creds.password));await assert.rejects(()=>x.service.deleteLedgerVm(x.f.owner,vm.id,{confirm:'wrong'}),code('invalid_input'));
+  os.servers.get(vm.provider_id)!.metadata!.ledger=randomUUID();await assert.rejects(()=>x.service.deleteLedgerVm(x.f.owner,vm.id,{confirm:vm.name}),code('revision_conflict'));assert.ok(os.servers.has(vm.provider_id));
+ }finally{await os.close();await x.f.close();}
+});

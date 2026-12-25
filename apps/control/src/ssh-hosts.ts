@@ -377,6 +377,8 @@ export class SshHostService{
   const outcome=!failure?'completed':failure.effects==='none'?'failed':'uncertain';
   await appendEvent(this.db.sql,{type:'ssh.exec_result',payload:{approvalId:decision.id,actor,alias:body.alias,outcome,exitCode:result.code,outputBytes:Buffer.byteLength(result.output),outputHash:payloadHash(result.output),truncated:result.truncated,...failure?{code:failure.code}:{}}});
   if(failure)throw new AppError(failure.effects==='none'?failure.code:'ssh_exec_uncertain',failure.message,failure.effects==='none'?422:502,false,{approvalId:decision.id,uncertainEffects:failure.effects!=='none'});
+  // Only a completed command is usage evidence. Never copy argv, output, keys or tokens into the cost ledger.
+  await this.db.sql`UPDATE cloud_resources SET last_used_at=${new Date().toISOString()},usage_source='AgentOS SSH' WHERE ssh_host_id=${body.hostId} AND state<>'deleted'`;
   return {approvalId:decision.id,alias:body.alias,exitCode:result.code,output:result.output,truncated:result.truncated};
  }
 }

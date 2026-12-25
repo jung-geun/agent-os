@@ -170,7 +170,7 @@ const steps=['이미지','크기','네트워크·SSH','디스크·추가 설정'
 function CreateWizard({account,onCreated,onClose}:{account:Account;onCreated:()=>void;onClose:()=>void}){
  const options=useQuery({queryKey:['remote-vm-options',account.id],queryFn:()=>api<Options>('/api/remote-vm/accounts/'+account.id+'/options'),retry:false,refetchOnWindowFocus:false});
  const [step,setStep]=useState(0),action=useAction(),[ipNote,setIpNote]=useState('');
- const [form,setForm]=useState({name:'',image:'',size:'',sshCidr:'',network:'',diskGb:'',userData:'',loginUser:''}),[agreed,setAgreed]=useState(false);
+ const [form,setForm]=useState({name:'',environment:'test',purpose:'',removal:'',image:'',size:'',sshCidr:'',network:'',diskGb:'',userData:'',loginUser:''}),[agreed,setAgreed]=useState(false);
  const set=(key:keyof typeof form)=>(value:string)=>{setForm(current=>({...current,[key]:value}));setAgreed(false);};
  const [done,setDone]=useState<string>('');
  useEffect(()=>{void api<{cidr:string|null;source:string}>('/api/remote-vm/public-ip').then(result=>{if(result.cidr)setForm(current=>current.sshCidr?current:{...current,sshCidr:result.cidr!});setIpNote(result.cidr?'제안: '+result.cidr+' · '+result.source:result.source);}).catch(()=>setIpNote('공인 IP를 확인하지 못했습니다. 직접 입력하세요.'));},[]);
@@ -180,7 +180,7 @@ function CreateWizard({account,onCreated,onClose}:{account:Account;onCreated:()=
  const user=form.loginUser||(account.provider==='gcp'?'agentos':image?.defaultUser??'ubuntu');
  const valid=[!!form.image,!!form.size,/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(form.sshCidr),true,/^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(form.name)];
  async function create(){
-  const body={name:form.name,image:form.image,size:form.size,sshCidr:form.sshCidr,...form.network?{network:form.network}:{},...form.diskGb?{diskGb:Number(form.diskGb)}:{},...form.userData.trim()?{userData:form.userData}:{},loginUser:user,confirm:agreed};
+  const body={name:form.name,environment:form.environment,...form.purpose?{purpose:form.purpose}:{},...form.removal?{removalAt:new Date(form.removal).toISOString()}:{},image:form.image,size:form.size,sshCidr:form.sshCidr,...form.network?{network:form.network}:{},...form.diskGb?{diskGb:Number(form.diskGb)}:{},...form.userData.trim()?{userData:form.userData}:{},loginUser:user,confirm:agreed};
   const result=await action.run(()=>api<{vm:Vm;next:string}>('/api/remote-vm/accounts/'+account.id+'/vms',body));
   if(result){setDone(result.vm.name+'('+result.vm.id+')을(를) 만들었습니다. '+result.next);onCreated();}
  }
@@ -204,6 +204,9 @@ function CreateWizard({account,onCreated,onClose}:{account:Account;onCreated:()=
    <Field label="cloud-init user-data (선택)" hint="비밀번호나 토큰을 넣지 마세요. 클라우드 메타데이터로 VM 안에서 읽을 수 있습니다."><textarea rows={5} value={form.userData} spellCheck={false} placeholder={'#cloud-config\npackages: [git]'} onChange={event=>set('userData')(event.target.value)}/></Field>
   </div>}
   {step===4&&<div className="rvm-form">
+   <Field label="환경"><select value={form.environment} onChange={e=>set('environment')(e.target.value)}><option value="test">테스트 (tarsus- 접두사)</option><option value="production">운영</option></select></Field>
+   <Field label="용도"><input value={form.purpose} maxLength={250} onChange={e=>set('purpose')(e.target.value)}/></Field>
+   <Field label="제거 예정 시각 (현지 시간)"><input type="datetime-local" value={form.removal} onChange={e=>set('removal')(e.target.value)}/></Field>
    <Field label="VM 이름" hint="영문 소문자로 시작, 소문자·숫자·- (최대 63자)"><input value={form.name} required placeholder="agent-box-1" onChange={event=>set('name')(event.target.value.trim())}/></Field>
    <dl className="rvm-summary"><dt>이미지</dt><dd>{image?.name??form.image}</dd><dt>크기</dt><dd>{form.size}{size?' · '+size.description:''}</dd><dt>디스크</dt><dd>{form.diskGb?form.diskGb+'GB':account.provider==='openstack'?'flavor 기본':data.defaultDiskGb+'GB'}</dd><dt>SSH 허용</dt><dd>{form.sshCidr}</dd><dt>로그인</dt><dd>{user} · AgentOS 공개 키만 등록</dd><dt>계정 상한</dt><dd>{account.created}/{account.maxCreated}대 사용 중</dd></dl>
    <p className="rvm-warning" role="note"><strong>과금 안내.</strong> {data.billingWarning} 선택한 크기: <strong>{form.size||'(미선택)'}</strong>{size?' ('+size.description+')':''}.</p>
@@ -354,10 +357,33 @@ export function RemoteVmSettings(){
  const list=accounts.data.accounts,current=list.find(item=>item.id===selected)??(list.length===1?list[0]:undefined);
  return <div className="rvm">
   <p className="muted">AWS·Google Cloud·OpenStack 계정을 연결해 VM을 보고, 만들고, AgentOS의 SSH 서버로 연결합니다. 에이전트는 목록 조회와 AgentOS가 만들거나 연결한 VM의 시작·정지를 할 수 있고, 계정 카드에서 “에이전트 VM 관리”를 켠 계정에서만 VM을 직접 만들고 자기가 만든 VM을 지울 수 있습니다.</p>
+  <a href="/agent-settings/cloud-resources">클라우드 리소스 원장 열기</a>
   <p className="rvm-warning">{accounts.data.billingWarning}</p>
   {list.length>0&&<section aria-label="클라우드 계정" className="rvm-accounts">{list.map(account=><AccountCard key={account.id} account={account} selected={current?.id===account.id} onSelect={()=>setSelected(account.id)} onChanged={refresh}/>)}</section>}
   {current&&<VmPanel key={current.id} account={current} onAccountsChanged={refresh}/>}
   {list.length===0||adding?<AddAccount defaultMax={accounts.data.defaultMaxCreated} onAdded={id=>{setSelected(id);setAdding(false);refresh();}}/>
    :<div className="rvm-actions"><button type="button" className="secondary" onClick={()=>setAdding(true)}>클라우드 계정 추가…</button></div>}
  </div>;
+}
+
+const resourceStates:Record<string,string>={planned:'생성 계획',active:'활성',stopped:'정지',deleting:'삭제 확인 중',deleted:'삭제 확인',missing:'공급자에 없음',unknown:'확인 불가'};
+const resourceKinds:Record<string,string>={instance:'인스턴스',volume:'볼륨',snapshot:'스냅샷',image:'이미지',network:'네트워크',subnet:'서브넷',router:'라우터',port:'포트',floating_ip:'공인 IP',security_group:'보안 그룹',key_pair:'키 쌍',load_balancer:'부하 분산기',bucket:'버킷',database:'데이터베이스',cluster:'클러스터',domain:'도메인',project:'프로젝트',user:'사용자',other:'기타'};
+export function ResourceLedger(){
+ const q=useQuery({queryKey:['cloud-resources'],queryFn:()=>api<{id:string;name:string;provider:string;account_id:string;source:string|null;provider_account:string|null;provider_id:string|null;account_user:string|null;domain_name:string|null;parent_id:string|null;region:string|null;purpose:string;requester:string;created_at:string;last_seen:string|null;removal_at:string|null;price_source:string|null;hourly_usd:number|null;project:string|null;state:string;environment:string;kind:string;flags:string[];dailyUsd:number|null;estimatedUsd:number|null;provisioned_here:number}[]>('/api/cloud-resources'),retry:false});
+ const transfer=useAction(),[deleting,setDeleting]=useState<string|null>(null),[confirmation,setConfirmation]=useState('');
+ const [limit,setLimit]=useState(50),[flagged,setFlagged]=useState(false),[cost,setCost]=useState('');
+ const [filters,setFilters]=useState<Record<string,string>>({});const rows=q.data??[];
+ const keys={provider:'공급자',project:'프로젝트',state:'상태',environment:'테스트/운영'} as const;
+ const fields=Object.keys(keys) as (keyof typeof keys)[];
+ const matched=rows.filter(r=>(!flagged||r.flags.length>0)&&(!cost||(cost==='known')===(r.hourly_usd!=null))&&fields.every(k=>!filters[k]||filters[k]===r[k]));
+ const price=(n:number|null)=>n===null?'알 수 없음':'$'+n.toFixed(2);
+ return <section className="rvm rvm-card resource-ledger" aria-label="클라우드 리소스 원장"><h3>클라우드 리소스 원장</h3>
+ <div className="rvm-actions">{fields.map(k=><Field key={k} label={keys[k]}><select value={filters[k]??''} onChange={e=>setFilters({...filters,[k]:e.target.value})}><option value="">전체</option>{[...new Set(rows.map(r=>r[k]))].filter((v):v is string=>!!v).map(v=><option key={v} value={v}>{k==='state'?resourceStates[v]:k==='environment'?v==='test'?'테스트':'운영':v}</option>)}</select></Field>)}<Field label="가격"><select value={cost} onChange={e=>setCost(e.target.value)}><option value="">전체</option><option value="known">단가 있음</option><option value="unknown">단가 미확인</option></select></Field><label><input type="checkbox" checked={flagged} onChange={e=>setFlagged(e.target.checked)}/> 점검 대상만</label><button type="button" onClick={()=>void q.refetch()}>다시 조회</button></div>
+ <div className="rvm-actions"><a href="/api/cloud-resources/export" download>원장 JSON 내보내기</a><Field label="원장 JSON 가져오기"><input type="file" accept="application/json,.json" disabled={transfer.busy} onChange={event=>{const file=event.target.files?.[0];event.target.value='';if(file)void transfer.run(async()=>{if(file.size>4*1024*1024)throw new Error('4 MiB 이하 파일을 선택하세요.');await api('/api/cloud-resources/import',JSON.parse(await file.text()));await q.refetch();});}}/></Field></div>
+ {transfer.error&&<p role="alert">{transfer.error}</p>}
+ {q.error?<p role="alert">원장을 불러오지 못했습니다.</p>:q.isLoading?<p>조회 중…</p>:!matched.length?<p>표시할 리소스가 없습니다.</p>:matched.slice(0,limit).map(r=><article key={r.id}><strong>{r.name}</strong> · {resourceKinds[r.kind]??r.kind} · {resourceStates[r.state]??r.state}<br/>{r.provider} / {r.account_id} / {r.project??'프로젝트 미지정'} · {r.environment==='test'?'테스트':'운영'}<br/>추정 누적 {price(r.estimatedUsd)} · 하루 {price(r.dailyUsd)}{r.flags.length>0&&<p className="rvm-warning">{r.flags.join(' · ')}</p>}
+ <details><summary>원본·용도·제거 일정</summary><dl className="rvm-summary">{Object.entries({'원본':r.source,'공급자 계정':r.provider_account,'사용자':r.account_user,'도메인':r.domain_name,'리전':r.region,'공급자 ID':r.provider_id,'원장 ID':r.id,'상위 원장':r.parent_id,'용도':r.purpose,'요청자':r.requester,'생성':r.created_at,'마지막 확인':r.last_seen,'제거 예정':r.removal_at??'미정','시간당 단가':price(r.hourly_usd??null),'가격 근거':r.price_source}).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v??'알 수 없음'}</dd></div>)}</dl></details>
+ {!!r.provisioned_here&&r.kind==='instance'&&['active','stopped'].includes(r.state)&&(deleting===r.id?<div className="rvm-danger"><strong>VM과 부팅 디스크가 영구 삭제됩니다.</strong><Field label="승인하려면 VM 이름 입력"><input autoComplete="off" value={confirmation} onChange={e=>setConfirmation(e.target.value)}/></Field><div className="rvm-actions"><button type="button" disabled={transfer.busy||confirmation!==r.name} onClick={()=>void transfer.run(async()=>{await api('/api/cloud-resources/'+r.id,{confirm:confirmation},'DELETE');setDeleting(null);await q.refetch();})}>삭제 승인</button><button type="button" onClick={()=>setDeleting(null)}>취소</button></div></div>:<button type="button" className="secondary" onClick={()=>{setDeleting(r.id);setConfirmation('');}}>VM 삭제…</button>)}</article>)}
+ {matched.length>limit&&<button type="button" onClick={()=>setLimit(limit+50)}>다음 50건 보기</button>}
+ </section>;
 }

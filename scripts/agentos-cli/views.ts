@@ -71,7 +71,7 @@ export function renderStatus(status:StatusSnapshot,options:ViewOptions):string[]
  const {lines,push}=writer(options);
  push('서비스','bold');
  for(const service of status.services){
-  push((service.running?'✅ ':status.paused?'⏸ ':'❌ ')+serviceLabel[service.name]+': '+(service.running?'실행 중 (pid '+service.pid+')':status.paused?'중지됨 (down)':'꺼짐')+(service.note?' — '+service.note:''),service.running?undefined:'warn','  ');
+  push((service.running?'✅ ':status.paused?'⏸ ':'❌ ')+serviceLabel[service.name]+': '+(service.running?'실행 중 (pid '+service.pid+(service.implementation?', '+(service.implementation==='rust'?'Rust':'TypeScript'):'')+')':status.paused?'중지됨 (down)':'꺼짐')+(service.note?' — '+service.note:''),service.running?undefined:'warn','  ');
  }
  push((status.health.ok?'✅ ':'❌ ')+'Control 응답: '+(status.health.ok?'정상':status.health.detail)+' (127.0.0.1:'+status.port+')',status.health.ok?undefined:'error','  ');
  // A zero-downtime update in progress: the active generation takes new work, a draining one finishes its runs.

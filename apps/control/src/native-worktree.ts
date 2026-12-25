@@ -1,6 +1,7 @@
+import {copyGitIndex} from './git-index-copy.ts';
 import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {copyFile,lstat,mkdir,open,readFile,readdir,readlink,realpath,rename,rm,rmdir,stat,symlink,unlink,writeFile} from 'node:fs/promises';
+import {lstat,mkdir,open,readFile,readdir,readlink,realpath,rename,rm,rmdir,stat,symlink,unlink,writeFile} from 'node:fs/promises';
 import {homedir,tmpdir} from 'node:os';
 import {basename,dirname,isAbsolute,join,relative,resolve} from 'node:path';
 import {AppError} from '@agent-os/contracts';
@@ -341,7 +342,7 @@ export class NativeWorktrees {
   const index=join(tmpdir(),'agentos-index-'+randomUUID());
   try{
    const real=(await gitOk(['rev-parse','--git-path','index'],repo.top)).trim();
-   await copyFile(resolve(repo.top,real),index).catch(()=>undefined);
+   await copyGitIndex(resolve(repo.top,real),index).catch(()=>undefined);
    const env={GIT_INDEX_FILE:index};
    await gitOk(['add','-A','--','.'],repo.top,env);
    const tree=(await gitOk(['write-tree'],repo.top,env)).trim(),headTree=(await gitOk(['rev-parse','HEAD^{tree}'],repo.top)).trim();
@@ -443,7 +444,7 @@ export class NativeWorktrees {
    let diffEnv=env;
    if(index){
     const real=(await gitOk(['rev-parse','--git-path','index'],cwd,env)).trim();
-    await copyFile(resolve(cwd,real),index).catch(()=>undefined);
+    await copyGitIndex(resolve(cwd,real),index).catch(()=>undefined);
     diffEnv={...env,GIT_INDEX_FILE:index};
     await git(['add','-A','-N','--','.'],cwd,diffEnv);
    }

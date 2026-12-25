@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {cp,lstat,mkdir,mkdtemp,readdir,readFile,realpath,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {AppError} from '@agent-os/contracts';
 import {PACKAGE_MANIFEST_FORMAT,PACKAGE_NAME,hostPackagePlatform,type PackageManifest} from '@agent-os/contracts/npm-package';
 import {hashTree} from '../../scripts/build-npm-package.ts';
@@ -36,6 +36,9 @@ async function fixturePackage(dir:string,version:string){
  const manifest:PackageManifest={format:PACKAGE_MANIFEST_FORMAT,name:PACKAGE_NAME,version,builtAt:new Date().toISOString(),sourceHash:'0'.repeat(64),node:'>=24',packageJson:sha256(packageText),platforms:[],files:await hashTree(dir)};
  await writeFile(join(dir,'manifest.json'),JSON.stringify(manifest,null,1)+'\n');
 }
+
+// Whole updates with real files and health waits of a second or more: near five seconds on a busy machine.
+vi.setConfig({testTimeout:30_000});
 
 describe('agentos update',()=>{
  let base:string,home:string,fixtures:string,out:string[],err:string[],calls:string[],tags:Record<string,string>,healthyVersions:Set<string>,running:boolean,tampered:Set<string>,unpublished:boolean,github:Map<string,Buffer|object>,githubCalls:{url:string;auth:boolean}[];
@@ -596,6 +599,22 @@ describe('agentos update',()=>{
   expect(await agentos('update','--yes')).toBe(0);
   expect(await readProgressFile(home)).toBeNull();
  });
+
+ it('a person at a terminal reads a few lines; the steps show with --verbose and when it fails (owner, 2026-12-26)',async()=>{
+  const at=async(answer:string,...args:string[])=>{out=[];err=[];return await packageCommand(args,{home,root:await realpath(join(home,'current')),io:{...io(),tty:true,ask:async question=>{out.push(question);return answer;}},fetch:fakeFetch,run:fakeRun,services,env:env()});};
+  expect(await at('n','update')).toBe(1);
+  expect(out).toEqual(['현재 버전 0.1.0-test.1 · 새 버전 0.1.0-test.2','업데이트할까요? 서비스가 잠시 멈췄다가 다시 시작됩니다. [y/N] ','적용하지 않았습니다.']);expect(err).toEqual([]);
+  expect(await at('y','update')).toBe(0);
+  expect(out.length).toBeLessThanOrEqual(5);
+  expect(out[0]).toBe('현재 버전 0.1.0-test.1 · 새 버전 0.1.0-test.2');
+  expect(out.at(-1)).toBe('✓ 업데이트 완료: 0.1.0-test.1 → 0.1.0-test.2 (되돌리기: agentos update rollback)');
+  expect(out.join('\n')).not.toMatch(/▸|manifest|package verify/);expect(err).toEqual([]);
+  expect(await at('y','update')).toBe(0);expect(out).toEqual(['✓ 최신 버전입니다 (0.1.0-test.2)']);
+  expect(await at('y','update','rollback','--verbose')).toBe(0);expect(out).toContain('▸ 새 버전 자체 검사');
+  tags.latest='0.1.0-test.3';
+  expect(await at('y','update','apply','--version','0.1.0-test.3','--health-timeout','1')).toBe(1);
+  expect(err.join('\n')).toContain('진행 과정:');expect(err.join('\n')).toContain('▸ 새 버전 자체 검사');
+ },30_000);
 
  it('progress: a release that does not come up is on record as taken back, with the reason; the screen as who started it',async()=>{
   tags.latest='0.1.0-test.3';const seen:string[]=[];

@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {closeSync,openSync} from 'node:fs';
 import {lstat,mkdir,readdir,readFile,realpath,rename,rm,stat,writeFile} from 'node:fs/promises';
 import {join,relative,sep} from 'node:path';
+import {resolveEntry} from '../../../scripts/entry-command.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {AppError} from '@agent-os/contracts';
@@ -65,7 +66,7 @@ export function detachedRunner(liveRoot:string,home:string):UpgradeServiceOption
  return (args,dir)=>{
   const log=openSync(join(dir,'runner.log'),'a',0o600);
   try{
-   const child=spawn(process.execPath,['--import',join(liveRoot,'node_modules/tsx/dist/loader.mjs'),join(liveRoot,'scripts/agent-os.ts'),'upgrade',...args,'--home',home],{cwd:liveRoot,detached:true,stdio:['ignore',log,log],env:process.env});
+   const child=spawn(process.execPath,[...resolveEntry(liveRoot,'scripts/agent-os.ts').args,'upgrade',...args,'--home',home],{cwd:liveRoot,detached:true,stdio:['ignore',log,log],env:process.env});
    child.unref();
   }finally{closeSync(log);}
  };

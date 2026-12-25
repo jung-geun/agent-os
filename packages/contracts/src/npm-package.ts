@@ -28,15 +28,17 @@ export function hostPackagePlatform(platform:NodeJS.Platform=process.platform,ar
  */
 export interface NativeBinary {file:string;target:string;required:boolean;purpose:string}
 const hostBridge:NativeBinary={file:'host-bridge',target:'.build/host-bridge/host-bridge',required:true,purpose:'host bridge daemon (Control ↔ this computer)'};
+const supervisor:NativeBinary={file:'supervisor',target:'.build/supervisor/supervisor',required:false,purpose:'supervisor and Control router (without it the TypeScript supervisor runs)'};
 const hostPty:NativeBinary={file:'host-pty',target:'.build/host-pty/host-pty',required:false,purpose:'terminal (PTY) helper for host agent terminals'};
+export const jobRunner:NativeBinary={file:'job-runner',target:'.build/job-runner/job-runner',required:false,purpose:'durable command runner (Node fallback)'};
 export const nativeBinaries:Record<PackagePlatform,readonly NativeBinary[]>={
- 'darwin-arm64':[hostBridge,hostPty,
+ 'darwin-arm64':[hostBridge,supervisor,hostPty,jobRunner,
   {file:'host-sensors',target:'.build/metrics/host-sensors',required:false,purpose:'host sensors (temperature, power)'},
   {file:'cache-cleanup',target:'.build/metrics/cache-cleanup',required:false,purpose:'npm cache cleanup helper'},
   {file:'vz-sandbox-runner',target:'.build/vz/vz-sandbox-runner',required:false,purpose:'macOS VZ computers (signed, virtualization entitlement)'},
   {file:'vz-linux-runner',target:'.build/vz/vz-linux-runner',required:false,purpose:'agentos vm (Linux VM on this Mac, signed)'}],
- 'linux-arm64':[hostBridge,hostPty,{file:'native-exec-sandbox',target:'.build/native-exec-sandbox/native-exec-sandbox',required:false,purpose:'Landlock + seccomp exec sandbox'}],
- 'linux-x64':[hostBridge,hostPty,{file:'native-exec-sandbox',target:'.build/native-exec-sandbox/native-exec-sandbox',required:false,purpose:'Landlock + seccomp exec sandbox'}],
+ 'linux-arm64':[hostBridge,supervisor,hostPty,jobRunner,{file:'native-exec-sandbox',target:'.build/native-exec-sandbox/native-exec-sandbox',required:false,purpose:'Landlock + seccomp exec sandbox'}],
+ 'linux-x64':[hostBridge,supervisor,hostPty,jobRunner,{file:'native-exec-sandbox',target:'.build/native-exec-sandbox/native-exec-sandbox',required:false,purpose:'Landlock + seccomp exec sandbox'}],
 };
 
 /** Update channels and the npm dist-tag each follows. */
@@ -60,6 +62,9 @@ export type UpdateAuto=z.infer<typeof UpdateAuto>;
  * finish its runs before they are stopped at a safe point and continued by the new one.
  */
 export const ZeroDowntimeSetting=z.enum(['auto','off']);
+/** Which supervisor runs: auto is the platform's default (scripts/rust-supervisor.ts); an older release ignores and drops it. */
+export const SupervisorSetting=z.enum(['auto','rust','node']);
+export type SupervisorSetting=z.infer<typeof SupervisorSetting>;
 export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),auto:UpdateAuto.default('check'),zeroDowntime:ZeroDowntimeSetting.optional(),maxDrainMinutes:z.number().int().min(1).max(1440).optional(),
  /** Releases kept under <home>/releases for going back (default 2; the current and last successfully run one are always kept). */
  keepReleases:z.number().int().min(2).max(10).optional(),
@@ -69,7 +74,7 @@ export const UpdateSettings=z.object({channel:UpdateChannel.default('stable'),au
   * Whether Control looks for new versions on its schedule while `auto` neither downloads nor applies. Absent: whatever `auto` always
   * meant — check looks, off does not. The owner's "check now" and `agentos update` work either way.
   */
- periodicCheck:z.boolean().optional()}).strip();
+ periodicCheck:z.boolean().optional(),supervisor:SupervisorSetting.optional()}).strip();
 /** Absent settings: two kept releases, ten minutes of watching after an update. */
 export const updateDefaults={keepReleases:2,watchMinutes:10} as const;
 /** Whether the setting downloads or applies by itself (off and check never do). */

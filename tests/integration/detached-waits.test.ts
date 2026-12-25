@@ -2,6 +2,7 @@ import {createServer,type Server} from 'node:http';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import {commandHostPressure} from '../../apps/control/src/exec-admission.ts';
 import type {ModelStreamEvent,ModelStreamRequest} from '@agent-os/contracts';
 import {NativeAgentService,type NativeModels} from '../../apps/control/src/native-agent.ts';
 import {ProjectWake,type WorkerResult} from '../../apps/control/src/project-wake.ts';
@@ -26,7 +27,8 @@ async function overHttp(model:NativeModels){
 
 describe('conversation completion hooks',()=>{
  let f:IntegrationFixture,service:NativeAgentService,server:Server|undefined,session:string;
- beforeEach(async()=>{f=await integrationFixture();});
+ // How busy this computer is must not decide when a background command starts (exec-admission.ts).
+ beforeEach(async()=>{vi.spyOn(commandHostPressure,'read').mockResolvedValue(false);f=await integrationFixture();});
  afterEach(async()=>{await service?.close();if(server){server.closeAllConnections();await new Promise<void>(r=>server!.close(()=>r()));server=undefined;}await f.close();});
  async function build(decide:(r:ModelStreamRequest)=>Turn,opts:{http?:boolean;maxMs?:number}={}){
   const workspace=join(f.config.home,'workspace');await mkdir(workspace,{recursive:true});const model=scriptedModel(decide);

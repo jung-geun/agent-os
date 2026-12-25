@@ -1,14 +1,15 @@
+import {commandHostPressure,localRunnerScan} from '../../apps/control/src/exec-admission.ts';
 import {spawn,type ChildProcess} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {access,cp,mkdir,mkdtemp,readdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {appendEvent,Database} from '@agent-os/db';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
 import type {NativeMemory} from '../../apps/control/src/native-memory.ts';
 import {DurableJobs,jobLimits,type DurableHost,type JobRow} from '../../apps/control/src/native-durable-jobs.ts';
-import {processLookup,runnerAlive,stopRunner} from '../../apps/control/src/native-job-process.ts';
+import {jobRunnerAvailable,processLookup,runnerAlive,stopRunner} from '../../apps/control/src/native-job-process.ts';
 import {DetachedJobs} from '../../apps/control/src/native-detached-jobs.ts';
 import {createServer} from 'node:http';
 import {fakeHosts} from './durable-jobs-hosts.ts';
@@ -24,17 +25,20 @@ const until=async<T>(check:()=>Promise<T|undefined|false>|T|undefined|false,what
  throw new Error('timed out waiting for '+what);
 };
 const timing={sweepMs:200,pollMs:100,startingMs:500};
+const rustRunner=resolve(process.env.AGENTOS_TEST_JOB_BINARY??'.build/job-runner/job-runner');
 
 describe('durable background jobs',()=>{
  let f:IntegrationFixture,workspace:string;
  const services:NativeAgentService[]=[],children:ChildProcess[]=[],groups:number[]=[];
- beforeEach(async()=>{f=await integrationFixture();workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});},60_000);
+ // Durability tests exercise actual runners, groups, slots and probe locks. Host load belongs to unrelated shared CI jobs.
+ beforeEach(async()=>{vi.spyOn(commandHostPressure,'read').mockResolvedValue(false);vi.spyOn(localRunnerScan,'read').mockResolvedValue(''); // other checkouts test on the same computer
+  f=await integrationFixture();workspace=join(f.config.home,'native-workspace');await mkdir(workspace,{recursive:true});},60_000);
  afterEach(async()=>{
   for(const child of children.splice(0))child.kill('SIGKILL');
   for(const service of services.splice(0))await service.close();
   for(const row of await rows())if(typeof row.spec.pid==='number')groups.push(row.spec.pid);
   for(const pid of groups.splice(0))try{process.kill(-pid,'SIGKILL');}catch{}
-  await f?.close();
+  await f?.close();vi.restoreAllMocks();
  },60_000);
 
  const rows=async():Promise<JobRow[]>=>(await f.db.sql`SELECT * FROM native_background_jobs ORDER BY started_at`).map(row=>({id:String(row.id),jobId:String(row.job_id),state:String(row.state),result:row.result===null?null:String(row.result),args:JSON.parse(String(row.args)),spec:JSON.parse(String(row.spec)),history:JSON.parse(String(row.history)),reruns:Number(row.reruns),recovered:Number(row.recovered)===1,owner:row.owner===null?null:String(row.owner),deliveredAt:row.delivered_at===null?null:String(row.delivered_at),label:String(row.label)} as unknown as JobRow));
@@ -74,6 +78,63 @@ describe('durable background jobs',()=>{
  const jobFolder=()=>join(f.config.privateDir,'native-jobs');
  /** The first job's saved output, once it holds `marker`. */
  const savedBy=(marker:string)=>until(async()=>{const row=(await rows())[0];const saved=row?await readFile(join(row.spec.dir!,'output.txt'),'utf8').catch(()=>''):'';return saved.includes(marker)?saved:undefined;},'the saved output');
+
+ it('jobs wait does not hold a heavy slot: a short foreground command bypasses pressure and a waiting job starts on relief',async()=>{
+  const {localCommands}=await import('../../apps/control/src/exec-observation.ts');
+  let pressure=true,waiting=false,read='';const sensor=vi.mocked(commandHostPressure.read).mockImplementation(async()=>pressure);
+  try{
+   const model=scriptedModel((request):Turn=>{
+    const results=toolResults(request),short=userTexts(request).some(text=>text.includes('short conversation'));
+    if(short)return results.length?{text:'ready'}:{tools:[{name:'exec',args:{command:'echo quick >> short.log'}}]};
+    if(!results.length)return {tools:[{name:'exec',args:{command:'echo once >> queued.log; echo finished-on-relief',background:true,timeoutMs:1000}}]};
+    const id=/j-[a-z0-9]+/.exec(results[0]!.text)?.[0];
+    if(id&&!results.some(r=>r.name==='jobs')){waiting=true;return {tools:[{name:'jobs',args:{action:'wait',id}}]};}
+    read=results.at(-1)?.text??'';return {text:'done'};
+   });
+   const service=await control(model),first=await service.createSession({});
+   const accepted=await service.submit(first.id,{message:'queued conversation',idempotencyKey:randomUUID()});
+   await until(async()=>waiting&&(await localCommands()).commands.some(c=>c.sessionId===first.id&&c.state.includes('pressure')),'agent waiting, with visible pressure');
+   const second=await service.createSession({});await service.submit(second.id,{message:'short conversation',idempotencyKey:randomUUID()});
+   await until(()=>lines('short.log'),'short command while blocked');expect(await lines('queued.log')).toBe(0);
+   pressure=false;await service.completion(accepted.runId,AbortSignal.timeout(15000));expect(read).toContain('finished-on-relief');expect(await lines('queued.log')).toBe(1);
+  }finally{sensor.mockRestore();}
+ },60000);
+
+ it('SIGKILL while waiting: restores only unstarted work, does not spend the timeout or opt into retries',async()=>{
+  const {default:lockfile}=await import('proper-lockfile');
+  const unlock=await lockfile.lock(f.config.privateDir,{lockfilePath:join(f.config.privateDir,'.heavy-command-probe.lock')});
+  let sessionId:string;
+  try{
+   const first=await separate('exec','echo started >> once.log',{timeoutMs:3000});sessionId=first.sessionId;
+   await until(async()=>(await rows())[0]?.spec.queued,'the durable admission marker');
+   await first.kill();const service=await control();await service.recoverJobs();
+   await until(async()=>(await only()).recovered,'the successor to claim the waiting job');
+   // Longer than the command's own limit, which must also cover the start of a container on a busy computer.
+   await sleep(3300);expect(await lines('once.log')).toBe(0);expect((await only()).spec.pid).toBeUndefined();
+  }finally{await unlock();}
+  await until(async()=>(await only()).state==='succeeded','first execution after the probe is freed');
+  const row=await only();expect(row).toMatchObject({reruns:0,history:[],recovered:true});expect(row.spec.queued).toBeUndefined();
+  await until(async()=>(await notices(sessionId,row.jobId)).length,'the result');expect(await lines('once.log')).toBe(1);
+ },90_000);
+
+ it.skipIf(!jobRunnerAvailable(rustRunner)).each(['node','rust'])('adopts a %s job from a different runner generation',async(kind)=>{
+  const from=kind==='node'?'node':rustRunner,to=kind==='node'?rustRunner:'node';
+  const first=await separate('exec','echo once >> mixed.log; while [ ! -f continue ]; do sleep 0.05; done; echo mixed-handoff',undefined,{...process.env,AGENTOS_TEST_JOB_RUNNER:from});
+  await until(()=>lines('mixed.log'),'the predecessor command');
+  const before=await only();
+  // `separate` executes the same Control-side protocol in both modes; only its launcher changes.
+  await first.kill();
+  expect(await runnerAlive(before.spec.pid!,before.spec.token!)).toBe(true);
+  vi.stubEnv('AGENTOS_TEST_JOB_RUNNER',to);
+  try{
+   const successor=await control();await successor.recoverJobs();
+   await until(async()=>{const row=await only();return row.recovered&&row.state==='running';},'the successor lease');
+   await writeFile(join(workspace,'continue'),'');
+   await until(async()=>(await notices(first.sessionId,before.jobId)).length,'the mixed-runner notice');
+   const row=await only();expect(row).toMatchObject({state:'succeeded',reruns:0,spec:{pid:before.spec.pid}});
+   expect(row.result).toContain('mixed-handoff');expect(await lines('mixed.log')).toBe(1);
+  }finally{vi.unstubAllEnvs();}
+ },60_000);
 
  it('SIGKILL of Control: a command that survived is watched again and its result is delivered once, without running it twice',async()=>{
   const first=await separate('exec','echo ran >> ran.log; for i in 1 2 3 4 5 6; do echo tick $i; sleep 0.5; done; echo the-end-marker');
@@ -299,8 +360,11 @@ describe('durable background jobs',()=>{
   const pid=(await only()).spec.pid!;
   const service=await control();await service.recoverJobs();
   await until(async()=>(await only()).recovered,'the takeover');
+  const {localCommands}=await import('../../apps/control/src/exec-observation.ts');
+  await until(async()=>(await localCommands()).commands.find(c=>c.sessionId===first.sessionId&&c.jobId&&Number(c.rssBytes)>0),'verified recovered group metrics');
   await service.cancelWorkers(first.sessionId);
   await until(()=>!alive(pid),'the command to stop');
+  await until(async()=>!(await localCommands()).commands.some(c=>c.sessionId===first.sessionId),'the observed command to clear');
   expect(await only()).toMatchObject({state:'cancelled'});
   expect(await notices(first.sessionId,(await only()).jobId)).toHaveLength(0);
  },90_000);
@@ -514,7 +578,8 @@ describe('durable background jobs',()=>{
   const model=scriptedModel(():Turn=>{
    const call=calls++;
    if(call===0)return {tools:[{name:'exec',args:{command:'echo ran >> ran.log; echo quick',background:true}}]};
-   if(call===1)return {tools:[{name:'exec',args:{command:'sleep 1'}}]};
+   // Not before the job has ended: how long it waits for admission depends on the commands before it.
+   if(call===1)return {hold:until(async()=>(await rows())[0]?.state==='succeeded','the job to end').then(()=>undefined),tools:[{name:'exec',args:{command:'sleep 1'}}]};
    return {hold:held,text:'all done'};
   });
   const service=await control(model),session=await service.createSession({});
@@ -756,8 +821,10 @@ describe('durable background jobs',()=>{
   // Exercise the runner's local process group, not a container that recovery removes before retrying.
   const first=await separate('exec',"echo ran >> ran.log; (trap '' TERM; echo ready > survivor.ready; exec sleep 30 >/dev/null 2>&1) & sleep 40",{onRestart:'rerun'},{...process.env,AGENTOS_EXEC_SANDBOX:'os'});
   await until(()=>lines('survivor.ready'),'the signal-ignoring child');
+  // The native runner can produce the shell marker before Control's async SQL write.
+  const row=await until(async()=>{const row=await only();return row.spec.pid?row:undefined;},'the recorded runner identity');
   await first.kill();
-  const row=await only(),pid=row.spec.pid!;
+  const pid=row.spec.pid!;
   expect(row.spec.remove).toBeUndefined();
   process.kill(-pid,'SIGTERM');
   await until(()=>!alive(pid),'the runner to end');

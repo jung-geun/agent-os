@@ -9,7 +9,7 @@ import type {NativeQuestion} from '@agent-os/contracts/native-agent';
 import {permissionChoice} from '@agent-os/contracts/tool-permissions';
 import {appendEvent} from '@agent-os/db';
 import {NativeAgentService} from '../../apps/control/src/native-agent.ts';
-import {LlmRedaction,llmRedactionSettingRows,redactionPromptLine,SecretVault} from '../../apps/control/src/llm-redaction.ts';
+import {cacheBudget,LlmRedaction,llmRedactionSettingRows,redactionPromptLine,SecretVault} from '../../apps/control/src/llm-redaction.ts';
 import {lightText} from '../../apps/control/src/light-model.ts';
 import {safety} from '../../apps/control/src/safety-runtime.ts';
 import {integrationFixture,type IntegrationFixture} from './fixtures.ts';
@@ -248,6 +248,32 @@ describe('the vault',()=>{
   expect(vault.restore('⟦secret:api-key:99⟧').count).toBe(0);
   // The escaped form a tool-result boundary leaves goes back to the placeholder.
   expect(vault.text('x ⟪secret:api-key:1⟫')).toBe('x ⟦secret:api-key:1⟧');
+ });
+
+ it('does not serialise an image for the cache, but still masks surrounding text in both passes',()=>{
+  const vault=new SecretVault(),image={type:'image',data:'fixture',toJSON(){throw Error('image serialised for cache');}};
+  const body={context:{messages:[{content:[{type:'text',text:PASSWORD},image]},{content:'DB_PASSWORD='+PASSWORD}]},options:{}};
+  const reply=vault.request(body).context as typeof body.context;
+  expect(reply.messages[0]!.content).toEqual([{type:'text',text:'⟦secret:password:1⟧'},image]);
+ });
+
+ it('masks only the new message of a long conversation again (1.6 million characters)',()=>{
+  const vault=new SecretVault(),known:string[]=[],messages=Array.from({length:400},(_,index)=>({role:'user',content:index+' '+'a'.repeat(4000)}));
+  const mask=(count:number)=>(vault.request({context:{messages:messages.slice(0,count)},options:{}},known).context as {messages:unknown[]}).messages;
+  const first=mask(399),next=mask(400);
+  expect(next).toHaveLength(400);expect(first.every((message,index)=>message===next[index])).toBe(true);
+ });
+
+ it('shares one cache budget between conversations: the one used longest ago is dropped, without changing its masked result',async()=>{
+  const known:string[]=[],service=new LlmRedaction(undefined,()=>known),count=Math.floor(cacheBudget/2.5/8400),ask=async(scope:string,letter:string)=>{
+   const redactor=(await service.forScope(scope))!,out=await redactor.request({context:{messages:Array.from({length:count},(_,index)=>({role:'user',content:index+' '+letter.repeat(4000)}))},options:{}});
+   return {vault:redactor.vault,message:(out.context as {messages:unknown[]}).messages[0]};
+  };
+  const a=await ask('a','a'),b=await ask('b','b');expect((await ask('a','a')).message).toBe(a.message);
+  const c=await ask('c','c');
+  expect(b.vault.cacheBytes).toBe(0);expect(a.vault.cacheBytes+b.vault.cacheBytes+c.vault.cacheBytes).toBeLessThanOrEqual(cacheBudget);
+  expect((await ask('a','a')).message).toBe(a.message);
+  const again=await ask('b','b');expect(again.message).not.toBe(b.message);expect(again.message).toEqual(b.message);
  });
 
  it('persists per conversation, encrypted',async()=>{

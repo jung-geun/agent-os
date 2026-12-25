@@ -292,7 +292,7 @@ const remoteAccess=await new RemoteAccessService({db,auth:ownerAuth,store:hostPr
   const failure=results.find(result=>result.status==='rejected');if(failure?.status==='rejected')throw failure.reason;
  }});registerExternalAgentRoutes(app,{externalAgents,auth});
  const remoteProposals=new RemoteProposalService(db,externalAgents);registerRemoteProposalRoutes(app,{proposals:remoteProposals,auth});
- const sshHosts=new SshHostService(db,{store:hostPrivate,privateDir:config.privateDir,identity:new AgentSshIdentity(config.privateDir)});sshServers=sshHosts;registerSshHostRoutes(app,{ssh:sshHosts,auth});remoteVms=new RemoteVmService({store:hostPrivate,db,ssh:sshHosts});registerRemoteVmRoutes(app,{remoteVms,auth});
+ const sshHosts=new SshHostService(db,{store:hostPrivate,privateDir:config.privateDir,identity:new AgentSshIdentity(config.privateDir)});sshServers=sshHosts;registerSshHostRoutes(app,{ssh:sshHosts,auth});remoteVms=new RemoteVmService({store:hostPrivate,db,ssh:sshHosts,notifyOwner:text=>automations.notifyOwner(text)});registerRemoteVmRoutes(app,{remoteVms,auth});
  remoteAgents=new RemoteAgentService({store:hostPrivate,shell:new SshRemoteShell(sshHosts),legacy:externalAgents,audit:async(type,payload)=>{await appendEvent(db.sql,{type,payload});}});registerRemoteAgentRoutes(app,{remoteAgents,auth});
  const externalEvidence=externalAgents.ontologyReader();
  const controlEvidence={describe:(id:string)=>standaloneControlDescriptor(hostPrivate,id)};

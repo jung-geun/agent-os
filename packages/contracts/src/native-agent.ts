@@ -403,6 +403,7 @@ export const nativeCommands=[
  {name:'btw',args:'<질문>',description:'하던 작업과 대화 기록을 건드리지 않고 곁가지로 묻습니다'},
  {name:'model',args:'[모델|default|cancel]',description:'이 대화의 모델을 보거나 바꿉니다 (작업 중이면 다음 턴부터)'},
  {name:'usage',args:'',description:'이 대화의 컨텍스트와 남은 사용량을 봅니다'},
+ {name:'resources',args:'',description:'소유자의 클라우드 리소스와 예상 비용을 봅니다'},
  {name:'usages',args:'',description:'연결된 모든 프로바이더·계정의 구독 한도를 한눈에 봅니다'},
  {name:'stop',args:'',description:'이 대화에서 실행 중인 작업과 분리된 하위를 멈춥니다'},
  {name:'clear',args:'',description:'이 대화의 맥락을 비웁니다 (기록은 남습니다)'},
@@ -460,7 +461,7 @@ export function isSideCommand(command:{name:NativeCommandName;args:string}):bool
  if(command.name==='queue')return !command.args;
  // `/goal` and `/loop` without arguments only show the conversation's goal and loops (native-goals.ts).
  if(command.name==='goal'||command.name==='loop')return !command.args;
- if(command.name==='help'||command.name==='usage'||command.name==='usages'||command.name==='settings'||command.name==='tree')return true;
+ if(command.name==='resources'||command.name==='help'||command.name==='usage'||command.name==='usages'||command.name==='settings'||command.name==='tree')return true;
  // `/permissions` only lists; `/permissions rm <id>` changes the rules, so it stays on record.
  if(command.name==='permissions')return !command.args;
  // Channel binding commands: answered beside the conversation (they act on the channel, not on a conversation's record).

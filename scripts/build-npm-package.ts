@@ -6,6 +6,7 @@ import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {parseArgs,promisify} from 'node:util';
 import {parseAllDocuments} from 'yaml';
+import {emitJavaScript,verifyEmitted} from './build-js.ts';
 import {PACKAGE_MANIFEST_FORMAT,PACKAGE_NAME,PackageVersion,nativeBinaries,packagePlatforms,platformPackageName,type PackageManifest,type PackagePlatform,type PlatformManifest} from '../packages/contracts/src/npm-package.ts';
 
 /*
@@ -36,7 +37,7 @@ export const repoRoot=fileURLToPath(new URL('../',import.meta.url));
 const sha256=(bytes:Buffer|string)=>createHash('sha256').update(bytes).digest('hex');
 
 /** scripts/ that only build, test or release AgentOS; they are not needed where it runs. */
-export const devOnlyScripts=new Set(['build-npm-package.ts','build-host-bridge.ts','build-host-pty.ts','build-metrics.ts','build-vz.ts','build-exec-sandbox.ts','build-cargo.ts','build-os-image.ts',
+export const devOnlyScripts=new Set(['build-npm-package.ts','build-js.ts','build-host-bridge.ts','build-host-pty.ts','build-job-runner.ts','build-supervisor.ts','build-metrics.ts','build-vz.ts','build-exec-sandbox.ts','build-cargo.ts','build-os-image.ts',
  'images-smoke.ts','desktop-mac-build.sh','make-bot-assets.sh','linux-test.Containerfile','linux-test.sh','linux-remote-test.sh','linux-install-check.sh',
  'sync-dev-branch.sh','sync-dev-branch.allow','install-linux.sh','npm-package','build-release-bundle.ts','install.sh',
  'build-agentos-go.sh','build-disk-scan.sh','disk-scan-bench.ts']);
@@ -234,6 +235,10 @@ export async function buildNpmPackage(options:BuildOptions={}):Promise<BuildResu
  if(!await stat(join(web,'index.html')).then(()=>true,()=>false))throw new Error('웹 빌드 결과가 없습니다: '+web+' (--skip-web 이면 apps/web/dist 가 있어야 합니다)');
  await cp(web,join(mainDir,'apps','web','dist'),{recursive:true});
  if(webTemp)await rm(webTemp,{recursive:true,force:true});
+ // Compiled output next to the sources (scripts/build-js.ts): the services start it without tsx; the TypeScript stays for source maps,
+ // user-plugin imports and a rollback to a tsx-started release. A stale or missing output stops the build.
+ log('JavaScript 변환 (esbuild, 파일별) …');
+ await emitJavaScript(mainDir,{root,log});
  await mkdir(join(mainDir,'bin'),{recursive:true});
  await copyFile(join(root,'scripts','npm-package','launcher.mjs'),join(mainDir,'bin','agentos.mjs'));await chmod(join(mainDir,'bin','agentos.mjs'),0o755);
  await copyFile(join(root,'scripts','npm-package','publish-guard.mjs'),join(mainDir,'bin','publish-guard.mjs'));
@@ -257,6 +262,9 @@ export async function buildNpmPackage(options:BuildOptions={}):Promise<BuildResu
  }
  const packageText=JSON.stringify(generated.packageJson,null,2)+'\n';
  await writeFile(join(mainDir,'package.json'),packageText);
+ // The emitted files are checked last, with the root package.json in place (JSON imports), right before the manifest hashes them.
+ const emitProblems=await verifyEmitted(mainDir);
+ if(emitProblems.length)throw new Error('변환 결과가 맞지 않습니다: '+emitProblems.slice(0,8).join('; '));
  const manifest:PackageManifest={format:PACKAGE_MANIFEST_FORMAT,name,version,builtAt:new Date().toISOString(),sourceHash:await sourceHash(root,sources),
   node:String((generated.packageJson.engines as {node:string}).node),packageJson:sha256(packageText),platforms:Object.keys(platformDirs) as PackagePlatform[],files:await hashTree(mainDir)};
  await writeFile(join(mainDir,'manifest.json'),JSON.stringify(manifest,null,1)+'\n');
@@ -285,7 +293,7 @@ async function writePlatformPackage(out:string,name:string,version:string,platfo
   if(!await stat(from).then(info=>info.isFile(),()=>false)){missing.push(binary.file);continue;}
   await copyFile(from,join(dir,'bin',binary.file));await chmod(join(dir,'bin',binary.file),0o755);
  }
- const required=nativeBinaries[platform].filter(binary=>binary.required&&missing.includes(binary.file));
+ const required=nativeBinaries[platform].filter(binary=>(binary.required||binary.file==='job-runner')&&missing.includes(binary.file));
  if(required.length)throw new Error(platform+': 필수 네이티브 도우미가 빌드되지 않았습니다: '+required.map(binary=>binary.file).join(', '));
  const [os,cpu]=platform.split('-') as [string,string];
  await writeFile(join(dir,'package.json'),JSON.stringify({name:packageName,version,description:'AgentOS native helpers for '+platform+' (installed by '+name+')',license:'UNLICENSED',os:[os],cpu:[cpu],
@@ -302,11 +310,11 @@ export async function buildNatives(root:string,out:string,platform:PackagePlatfo
  if(platform==='darwin-arm64'){
   if(process.platform!=='darwin'||process.arch!=='arm64')throw new Error('darwin-arm64 도우미는 Apple Silicon Mac에서만 빌드합니다');
   const cargo=join(homedir(),'.cargo','bin','cargo'),targetDir=join(cache,'target-darwin-arm64');
-  log('darwin-arm64: cargo (host-bridge, host-pty, host-sensors, cache-cleanup) …');
+  log('darwin-arm64: cargo (host-bridge, supervisor, host-pty, job-runner, host-sensors, cache-cleanup) …');
   // The macOS 14 floor the host-tools comments name (infra/host-tools/.cargo/config.toml in the release tree).
-  await run(cargo,['build','--release','--locked','--offline','--manifest-path',join(root,'infra','host-tools','Cargo.toml'),'--target-dir',targetDir,'-p','host-bridge','-p','host-pty','-p','host-sensors','-p','cache-cleanup'],
+  await run(cargo,['build','--release','-j','4','--locked','--offline','--manifest-path',join(root,'infra','host-tools','Cargo.toml'),'--target-dir',targetDir,'-p','host-bridge','-p','supervisor','-p','host-pty','-p','job-runner','-p','host-sensors','-p','cache-cleanup'],
    {cwd:join(root,'infra','host-tools'),timeout:900_000,maxBuffer:8*1024*1024,env:{...process.env,MACOSX_DEPLOYMENT_TARGET:'14.0'}});
-  for(const name of ['host-bridge','host-pty','host-sensors','cache-cleanup']){await copyFile(join(targetDir,'release',name),join(target,name));await chmod(join(target,name),0o755);}
+  for(const name of ['host-bridge','supervisor','host-pty','job-runner','host-sensors','cache-cleanup']){await copyFile(join(targetDir,'release',name),join(target,name));await chmod(join(target,name),0o755);}
   const env={PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:homedir(),TMPDIR:tmpdir(),LANG:'C',LC_ALL:'C'};
   for(const name of ['vz-sandbox-runner','vz-linux-runner']){
    log('darwin-arm64: swiftc + codesign '+name+' …');
@@ -320,19 +328,19 @@ export async function buildNatives(root:string,out:string,platform:PackagePlatfo
  // Linux: the same crates in the rust:1-bookworm container (Debian 12 glibc 2.36; runs on Fedora, Ubuntu 24.04, Debian 12 and newer).
  // Not plain rust:1: that tag moved to Debian 13 (glibc 2.41), whose binaries may ask for symbols older distributions lack.
  const arch=platform==='linux-arm64'?'linux/arm64':'linux/amd64';
- log(platform+': docker rust:1-bookworm ('+arch+') cargo (host-bridge, host-pty, native-exec-sandbox) …');
+ log(platform+': docker rust:1-bookworm ('+arch+') cargo (host-bridge, supervisor, host-pty, job-runner, native-exec-sandbox) …');
  const script=['set -e',
-  'cargo build --release --locked --offline --manifest-path /src/host-tools/Cargo.toml --target-dir /cache/target -p host-bridge -p host-pty',
-  'cargo build --release --locked --offline --manifest-path /src/native-exec-sandbox/Cargo.toml --target-dir /cache/target-sandbox',
-  'cp /cache/target/release/host-bridge /cache/target/release/host-pty /cache/target-sandbox/release/native-exec-sandbox /out/',
+  'cargo build --release -j 4 --locked --offline --manifest-path /src/host-tools/Cargo.toml --target-dir /cache/target -p host-bridge -p supervisor -p host-pty -p job-runner',
+  'cargo build --release -j 4 --locked --offline --manifest-path /src/native-exec-sandbox/Cargo.toml --target-dir /cache/target-sandbox',
+  'cp /cache/target/release/host-bridge /cache/target/release/supervisor /cache/target/release/host-pty /cache/target/release/job-runner /cache/target-sandbox/release/native-exec-sandbox /out/',
   // The container runs as root: on a Linux host (GitHub's runners) its files would stay root-owned and the chmod below would fail
   // with EPERM (Docker Desktop on macOS maps ownership, so it never showed there). Hand them, and the cargo cache, back.
-  'chmod 755 /out/host-bridge /out/host-pty /out/native-exec-sandbox',
+  'chmod 755 /out/host-bridge /out/supervisor /out/host-pty /out/job-runner /out/native-exec-sandbox',
   'chown -R "$HOST_UID:$HOST_GID" /out /cache'].join('\n');
  const owner=['-e','HOST_UID='+(process.getuid?.()??0),'-e','HOST_GID='+(process.getgid?.()??0)];
  await mkdir(join(cache,'target-'+platform),{recursive:true});
  await run('docker',['run','--rm','--platform',arch,...owner,'-v',join(root,'infra')+':/src:ro','-v',join(cache,'target-'+platform)+':/cache','-v',target+':/out','rust:1-bookworm','sh','-c',script],{timeout:3_600_000,maxBuffer:16*1024*1024});
- for(const name of ['host-bridge','host-pty','native-exec-sandbox'])await chmod(join(target,name),0o755).catch(async error=>{if((await lstat(join(target,name))).mode&0o111)return;throw error;});
+ for(const name of ['host-bridge','supervisor','host-pty','job-runner','native-exec-sandbox'])await chmod(join(target,name),0o755).catch(async error=>{if((await lstat(join(target,name))).mode&0o111)return;throw error;});
  return target;
 }
 
